@@ -82,7 +82,7 @@ USBPORT_CancelPendingTransferIrp(
 
     KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock, OldIrql);
 
-    USBPORT_CompleteTransferSafe(Transfer, USBD_STATUS_CANCELED);
+    USBPORT_CompleteTransfer(Transfer, USBD_STATUS_CANCELED);
 }
 
 static
@@ -356,7 +356,7 @@ USBPORT_StartTransfer(
     KeReleaseSpinLock(&FdoExtension->FlushTransferSpinLock, OldIrql);
 
     if (IsCanceled)
-        USBPORT_CompleteTransferSafe(Transfer, USBD_STATUS_CANCELED);
+        USBPORT_CompleteTransfer(Transfer, USBD_STATUS_CANCELED);
 
     InterlockedDecrement(&Endpoint->FlushPendingLock);
 
@@ -495,7 +495,7 @@ USBPORT_QueuePendingTransferIrp(
     KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock, OldIrql);
 
     if (IsCanceled)
-        USBPORT_CompleteTransferSafe(Transfer, USBD_STATUS_CANCELED);
+        USBPORT_CompleteTransfer(Transfer, USBD_STATUS_CANCELED);
 }
 
 static
