@@ -861,6 +861,29 @@ LsapLookupFullyQualifiedWellKnownName(PUNICODE_STRING AccountName,
 }
 
 
+BOOLEAN
+LsapIsReservedDomainName(
+    _In_ PUNICODE_STRING DomainName)
+{
+    PWELL_KNOWN_SID Entry;
+    PLIST_ENTRY ListEntry;
+
+    if (LsapLookupIsolatedWellKnownName(DomainName) ||
+        RtlEqualUnicodeString(DomainName, &BuiltinDomainName, TRUE) ||
+        RtlEqualUnicodeString(DomainName, &AccountDomainName, TRUE))
+    {
+        return TRUE;
+    }
+    for (ListEntry = WellKnownSidListHead.Flink; ListEntry != &WellKnownSidListHead; ListEntry = ListEntry->Flink)
+    {
+        Entry = CONTAINING_RECORD(ListEntry, WELL_KNOWN_SID, ListEntry);
+        if (RtlEqualUnicodeString(DomainName, &Entry->DomainName, TRUE))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+
 static
 NTSTATUS
 LsapSplitNames(DWORD Count,
@@ -1093,7 +1116,7 @@ LsapAddAuthorityToDomainsList(
 }
 
 
-static BOOLEAN
+BOOLEAN
 LsapIsPrefixSid(IN PSID PrefixSid,
                 IN PSID Sid)
 {
@@ -1928,6 +1951,59 @@ done:
 }
 
 
+static
+NTSTATUS
+LookupMappedNames(
+    _In_ DWORD Count,
+    _In_reads_(Count) PRPC_UNICODE_STRING DomainNames,
+    _In_reads_(Count) PRPC_UNICODE_STRING AccountNames,
+    _Inout_ PLSAPR_REFERENCED_DOMAIN_LIST DomainsBuffer,
+    _Inout_updates_(Count) PLSAPR_TRANSLATED_SID_EX2 SidsBuffer,
+    _Inout_ PULONG Mapped)
+{
+    PLSAP_SID_MAPPING *Mappings, Mapping, Domain;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG i, DomainIndex;
+
+    Mappings = RtlAllocateHeap(RtlGetProcessHeap(), 0, Count * sizeof(*Mappings));
+    if (!Mappings)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    LsapReferenceMappedNames(Count, DomainNames, AccountNames, SidsBuffer, Mappings);
+
+    for (i = 0; i < Count; i++)
+    {
+        Mapping = Mappings[i];
+        if (!Mapping)
+            continue;
+        if (!NT_SUCCESS(Status))
+        {
+            LsapDereferenceMapping(Mapping);
+            continue;
+        }
+
+        Domain = Mapping->Domain ? Mapping->Domain : Mapping;
+        Status = LsapAddDomainToDomainsList(DomainsBuffer, &Domain->Name, Domain->Sid, &DomainIndex);
+        if (NT_SUCCESS(Status))
+        {
+            SidsBuffer[i].Sid = LsapCopySid(Mapping->Sid);
+            if (SidsBuffer[i].Sid)
+            {
+                SidsBuffer[i].Use = Mapping->Domain ? SidTypeWellKnownGroup : SidTypeDomain;
+                SidsBuffer[i].DomainIndex = DomainIndex;
+                (*Mapped)++;
+            }
+            else
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+            }
+        }
+        LsapDereferenceMapping(Mapping);
+    }
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Mappings);
+    return Status;
+}
+
+
 NTSTATUS
 LsapLookupNames(DWORD Count,
                 PRPC_UNICODE_STRING Names,
@@ -2067,6 +2143,10 @@ LsapLookupNames(DWORD Count,
     }
 
     if (Mapped == Count)
+        goto done;
+
+    Status = LookupMappedNames(Count, DomainNames, AccountNames, DomainsBuffer, SidsBuffer, &Mapped);
+    if (!NT_SUCCESS(Status) || Mapped == Count)
         goto done;
 
     Status = LsapLookupBuiltinNames(Count,
@@ -2586,6 +2666,60 @@ done:
 }
 
 
+static
+NTSTATUS
+LookupMappedSids(
+    _In_ PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
+    _Inout_ PLSAPR_TRANSLATED_NAME_EX NamesBuffer,
+    _Inout_ PLSAPR_REFERENCED_DOMAIN_LIST DomainsBuffer,
+    _Inout_ PULONG Mapped)
+{
+    PLSAP_SID_MAPPING *Mappings, Mapping, Domain;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG i, DomainIndex;
+
+    Mappings = RtlAllocateHeap(RtlGetProcessHeap(), 0, SidEnumBuffer->Entries * sizeof(*Mappings));
+    if (!Mappings)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    LsapReferenceMappedSids(SidEnumBuffer, NamesBuffer, Mappings);
+
+    for (i = 0; i < SidEnumBuffer->Entries; i++)
+    {
+        Mapping = Mappings[i];
+        if (!Mapping)
+            continue;
+        if (!NT_SUCCESS(Status))
+        {
+            LsapDereferenceMapping(Mapping);
+            continue;
+        }
+
+        Domain = Mapping->Domain ? Mapping->Domain : Mapping;
+        Status = LsapAddDomainToDomainsList(DomainsBuffer, &Domain->Name, Domain->Sid, &DomainIndex);
+        if (NT_SUCCESS(Status))
+        {
+            NamesBuffer[i].Name.Buffer = MIDL_user_allocate(Mapping->Name.MaximumLength);
+            if (NamesBuffer[i].Name.Buffer)
+            {
+                RtlCopyMemory(NamesBuffer[i].Name.Buffer, Mapping->Name.Buffer, Mapping->Name.MaximumLength);
+                NamesBuffer[i].Name.Length = Mapping->Name.Length;
+                NamesBuffer[i].Name.MaximumLength = Mapping->Name.MaximumLength;
+                NamesBuffer[i].Use = Mapping->Domain ? SidTypeWellKnownGroup : SidTypeDomain;
+                NamesBuffer[i].DomainIndex = DomainIndex;
+                (*Mapped)++;
+            }
+            else
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+            }
+        }
+        LsapDereferenceMapping(Mapping);
+    }
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Mappings);
+    return Status;
+}
+
+
 NTSTATUS
 LsapLookupSids(PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
                PLSAPR_REFERENCED_DOMAIN_LIST *ReferencedDomains,
@@ -2649,6 +2783,10 @@ LsapLookupSids(PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
         goto done;
 
     if (Mapped == SidEnumBuffer->Entries)
+        goto done;
+
+    Status = LookupMappedSids(SidEnumBuffer, NamesBuffer, DomainsBuffer, &Mapped);
+    if (!NT_SUCCESS(Status) || Mapped == SidEnumBuffer->Entries)
         goto done;
 
     /* Look-up builtin domain SIDs */

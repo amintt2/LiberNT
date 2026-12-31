@@ -6,7 +6,8 @@ include_directories(
 
 add_rpc_files(server
     ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/dssetup.idl
-    ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/lsa.idl)
+    ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/lsa.idl
+    ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/sidnamemap.idl)
 add_custom_target(lsasrv_lsa_s_header DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/lsa_s.h)
 spec2def(lsasrv.dll lsasrv.spec ADD_IMPORTLIB)
 
@@ -25,11 +26,13 @@ list(APPEND SOURCE
     security.c
     service.c
     session.c
+    sidnamemap.c
     srm.c
     utils.c
     lsasrv.h
     ${CMAKE_CURRENT_BINARY_DIR}/dssetup_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/lsa_s.c
+    ${CMAKE_CURRENT_BINARY_DIR}/sidnamemap_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/lsasrv_stubs.c)
 
 add_library(lsasrv MODULE
