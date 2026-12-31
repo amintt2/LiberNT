@@ -1312,6 +1312,126 @@ DiUninstallDriverA(
     return DiUninstallDriverW(hwndParent, InfPathW, Flags, NeedReboot);
 }
 
+typedef struct _DEVICE_ID_LIST
+{
+    WCHAR (*Ids)[MAX_DEVICE_ID_LEN];
+    DWORD Count;
+    DWORD Capacity;
+} DEVICE_ID_LIST;
+
+static BOOL
+AddDescendants(
+    IN DEVINST Parent,
+    IN OUT DEVICE_ID_LIST *List)
+{
+    WCHAR (*Ids)[MAX_DEVICE_ID_LEN];
+    DEVINST Child;
+    CONFIGRET cr;
+
+    for (cr = CM_Get_Child(&Child, Parent, 0); cr == CR_SUCCESS; cr = CM_Get_Sibling(&Child, Child, 0))
+    {
+        if (List->Count == List->Capacity)
+        {
+            DWORD Capacity = List->Capacity ? List->Capacity * 2 : 8;
+
+            if (List->Ids)
+                Ids = HeapReAlloc(GetProcessHeap(), 0, List->Ids, Capacity * sizeof(*Ids));
+            else
+                Ids = HeapAlloc(GetProcessHeap(), 0, Capacity * sizeof(*Ids));
+            if (!Ids)
+            {
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+            List->Ids = Ids;
+            List->Capacity = Capacity;
+        }
+        if (CM_Get_Device_IDW(Child, List->Ids[List->Count], MAX_DEVICE_ID_LEN, 0) == CR_SUCCESS)
+            List->Count++;
+        if (!AddDescendants(Child, List))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL WINAPI
+DiUninstallDevice(
+    IN HWND hwndParent,
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData,
+    IN DWORD Flags,
+    OUT PBOOL NeedReboot OPTIONAL)
+{
+    SP_REMOVEDEVICE_PARAMS Params;
+    DEVICE_ID_LIST Children = { NULL };
+    DEVINSTDATA DevInstData;
+    DEVINST Child;
+    DWORD Error;
+    BOOL Reboot, Result, Wow64 = FALSE;
+
+    TRACE("DiUninstallDevice(%p %p %p 0x%lx %p)\n", hwndParent, DeviceInfoSet, DeviceInfoData, Flags, NeedReboot);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE || !DeviceInfoData)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (Flags)
+    {
+        SetLastError(ERROR_INVALID_FLAGS);
+        return FALSE;
+    }
+    if (IsWow64Process(GetCurrentProcess(), &Wow64) && Wow64)
+    {
+        SetLastError(ERROR_IN_WOW64);
+        return FALSE;
+    }
+    if (!IsUserAdmin())
+    {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+
+    if (NeedReboot)
+        *NeedReboot = FALSE;
+
+    ZeroMemory(&Params, sizeof(Params));
+    Params.ClassInstallHeader.cbSize = sizeof(Params.ClassInstallHeader);
+    Params.ClassInstallHeader.InstallFunction = DIF_REMOVE;
+    Params.Scope = DI_REMOVEDEVICE_GLOBAL;
+
+    /* TODO: children that are not present stay, because the last parent of a device is not recorded */
+    Result = AddDescendants(DeviceInfoData->DevInst, &Children) &&
+             SetupDiSetClassInstallParamsW(DeviceInfoSet, DeviceInfoData, &Params.ClassInstallHeader, sizeof(Params)) &&
+             SetupDiCallClassInstaller(DIF_REMOVE, DeviceInfoSet, DeviceInfoData);
+    Error = GetLastError();
+    if (Result)
+    {
+        while (Children.Count-- > 0)
+        {
+            if (CM_Locate_DevNodeW(&Child, Children.Ids[Children.Count], CM_LOCATE_DEVNODE_PHANTOM) != CR_SUCCESS ||
+                CM_Uninstall_DevNode(Child, 0) != CR_SUCCESS)
+            {
+                WARN("The child %s was not uninstalled\n", debugstr_w(Children.Ids[Children.Count]));
+            }
+        }
+
+        ZeroMemory(&DevInstData, sizeof(DevInstData));
+        DevInstData.hDevInfo = DeviceInfoSet;
+        DevInstData.devInfoData = *DeviceInfoData;
+        Reboot = InstallNeedsReboot(&DevInstData);
+        if (NeedReboot)
+            *NeedReboot = Reboot;
+        else if (Reboot)
+            SetupPromptReboot(NULL, hwndParent, FALSE);
+    }
+    if (Children.Ids)
+        HeapFree(GetProcessHeap(), 0, Children.Ids);
+
+    SetLastError(Result ? ERROR_SUCCESS : Error);
+    return Result;
+}
+
 /* Directory and InfFile MUST NOT be specified simultaneously */
 static DRIVER_SEARCH_RESULT
 SearchDriverResult(
