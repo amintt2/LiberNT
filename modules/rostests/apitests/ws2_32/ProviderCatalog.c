@@ -233,6 +233,137 @@ TestApplications(VOID)
     RegCloseKey(Key);
 }
 
+#ifdef _WIN64
+static GUID Native = {0x6d1a0a6e, 0x2b0f, 0x4c0e, {0x9a, 0x11, 0x5e, 0x21, 0x7c, 0x3d, 0x80, 0x11}};
+static GUID Other = {0x6d1a0a6e, 0x2b0f, 0x4c0e, {0x9a, 0x11, 0x5e, 0x21, 0x7c, 0x3d, 0x80, 0x12}};
+static GUID Both = {0x6d1a0a6e, 0x2b0f, 0x4c0e, {0x9a, 0x11, 0x5e, 0x21, 0x7c, 0x3d, 0x80, 0x13}};
+
+typedef INT (WSPAPI *PENUM_PROTOCOLS)(LPINT, LPWSAPROTOCOL_INFOW, LPDWORD, LPINT);
+typedef INT (WSAAPI *PENUM_NAME_SPACES)(LPDWORD, LPWSANAMESPACE_INFOW);
+
+/* Returns the catalog identifier, or 0 */
+static
+DWORD
+FindProtocol(PENUM_PROTOCOLS Enum, LPGUID Provider)
+{
+    LPWSAPROTOCOL_INFOW Info;
+    DWORD Length = 0, Id = 0;
+    INT Count, Error = 0, i;
+
+    ok_dec(Enum(NULL, NULL, &Length, &Error), SOCKET_ERROR);
+    ok_dec(Error, WSAENOBUFS);
+    Info = HeapAlloc(GetProcessHeap(), 0, Length);
+    Count = Enum(NULL, Info, &Length, &Error);
+    ok(Count > 0, "Count %d, error %d\n", Count, Error);
+    for (i = 0; i < Count; i++)
+    {
+        if (IsEqualGUID(&Info[i].ProviderId, Provider))
+            Id = Info[i].dwCatalogEntryId;
+    }
+    HeapFree(GetProcessHeap(), 0, Info);
+    return Id;
+}
+
+/* Returns 0 when the provider is missing, 1 when it is disabled and 2 when it is enabled */
+static
+INT
+FindNameSpace(PENUM_NAME_SPACES Enum, LPGUID Provider)
+{
+    LPWSANAMESPACE_INFOW Info;
+    DWORD Length = 0;
+    INT Count, Found = 0, i;
+
+    ok_dec(Enum(&Length, NULL), SOCKET_ERROR);
+    ok_dec(WSAGetLastError(), WSAEFAULT);
+    Info = HeapAlloc(GetProcessHeap(), 0, Length);
+    Count = Enum(&Length, Info);
+    ok(Count > 0, "Count %d, error %d\n", Count, WSAGetLastError());
+    for (i = 0; i < Count; i++)
+    {
+        if (IsEqualGUID(&Info[i].NSProviderId, Provider))
+        {
+            ok_wstr(Info[i].lpszIdentifier, L"LiberNT 32");
+            Found = Info[i].fActive ? 2 : 1;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, Info);
+    return Found;
+}
+
+static
+VOID
+TestBothCatalogs(HMODULE Module)
+{
+    static WCHAR Dll[] = L"%SystemRoot%\\system32\\none.dll", Changed[] = L"%SystemRoot%\\system32\\changed.dll";
+    static WCHAR Name[] = L"LiberNT 32";
+    PENUM_PROTOCOLS EnumProtocols32 = (PVOID)GetProcAddress(Module, "WSCEnumProtocols32");
+    PENUM_NAME_SPACES EnumNameSpaces32 = (PVOID)GetProcAddress(Module, "WSCEnumNameSpaceProviders32");
+    INT (WSPAPI *Deinstall32)(LPGUID, LPINT) = (PVOID)GetProcAddress(Module, "WSCDeinstallProvider32");
+    INT (WSPAPI *Update32)(LPGUID, const WCHAR *, const LPWSAPROTOCOL_INFOW, DWORD, LPINT) = (PVOID)GetProcAddress(Module, "WSCUpdateProvider32");
+    INT (WSPAPI *GetPath32)(LPGUID, WCHAR *, LPINT, LPINT) = (PVOID)GetProcAddress(Module, "WSCGetProviderPath32");
+    INT (WSPAPI *InstallBoth)(LPGUID, const WCHAR *, const LPWSAPROTOCOL_INFOW, DWORD, LPINT) = (PVOID)GetProcAddress(Module, "WSCInstallProvider64_32");
+    INT (WSPAPI *InstallNameSpace32)(LPWSTR, LPWSTR, DWORD, DWORD, LPGUID) = (PVOID)GetProcAddress(Module, "WSCInstallNameSpace32");
+    INT (WSPAPI *UnInstallNameSpace32)(LPGUID) = (PVOID)GetProcAddress(Module, "WSCUnInstallNameSpace32");
+    INT (WSPAPI *EnableNameSpace32)(LPGUID, BOOL) = (PVOID)GetProcAddress(Module, "WSCEnableNSProvider32");
+    WSAPROTOCOL_INFOW Entry;
+    WCHAR Path[MAX_PATH];
+    INT Error = 0, Length;
+    DWORD Id;
+
+    ok(EnumProtocols32 && EnumNameSpaces32 && Deinstall32 && Update32 && GetPath32 && InstallBoth && InstallNameSpace32 &&
+       UnInstallNameSpace32 && EnableNameSpace32, "A function for the 32-bit catalog is not exported\n");
+    if (!EnumProtocols32 || !EnumNameSpaces32 || !Deinstall32 || !Update32 || !GetPath32 || !InstallBoth ||
+        !InstallNameSpace32 || !UnInstallNameSpace32 || !EnableNameSpace32)
+    {
+        return;
+    }
+
+    ZeroMemory(&Entry, sizeof(Entry));
+    Entry.ProtocolChain.ChainLen = LAYERED_PROTOCOL;
+    Entry.dwProviderFlags = PFL_HIDDEN;
+    Entry.iAddressFamily = 0x7FF0;
+    wcscpy(Entry.szProtocol, L"LiberNT test");
+
+    if (WSCInstallProvider(&Native, Dll, &Entry, 1, &Error) != 0)
+    {
+        skip("The protocol cannot be installed, error %d\n", Error);
+        return;
+    }
+    ok(FindProtocol(WSCEnumProtocols, &Native) != 0, "Not in the 64-bit catalog\n");
+    ok(FindProtocol(EnumProtocols32, &Native) == 0, "Also in the 32-bit catalog\n");
+    ok_dec(Deinstall32(&Native, &Error), SOCKET_ERROR);
+    ok_dec(Error, WSAEINVAL);
+
+    ok_dec(InstallBoth(&Both, Dll, &Entry, 1, &Error), 0);
+    Id = FindProtocol(WSCEnumProtocols, &Both);
+    ok(Id != 0, "Not in the 64-bit catalog\n");
+    ok_dec(FindProtocol(EnumProtocols32, &Both), Id);
+
+    /* A change of the 32-bit entry does not reach the other one */
+    Entry.dwCatalogEntryId = Id;
+    ok_dec(Update32(&Both, Changed, &Entry, 1, &Error), 0);
+    Length = ARRAYSIZE(Path);
+    ok_dec(GetPath32(&Both, Path, &Length, &Error), 0);
+    ok_wstr(Path, Changed);
+    ok_dec(Deinstall32(&Both, &Error), 0);
+    ok(FindProtocol(EnumProtocols32, &Both) == 0, "Still in the 32-bit catalog\n");
+    ok(FindProtocol(WSCEnumProtocols, &Both) != 0, "No longer in the 64-bit catalog\n");
+
+    ok_dec(WSCDeinstallProvider(&Both, &Error), 0);
+    ok_dec(WSCDeinstallProvider(&Native, &Error), 0);
+
+    ok_dec(InstallNameSpace32(Name, Dll, NS_EMAIL, 7, &Other), 0);
+    ok_dec(FindNameSpace(EnumNameSpaces32, &Other), 2);
+    ok_dec(FindNameSpace(WSAEnumNameSpaceProvidersW, &Other), 0);
+    ok_dec(WSCEnableNSProvider(&Other, FALSE), SOCKET_ERROR);
+    ok_dec(EnableNameSpace32(&Other, FALSE), 0);
+    ok_dec(FindNameSpace(EnumNameSpaces32, &Other), 1);
+    ok_dec(WSCUnInstallNameSpace(&Other), SOCKET_ERROR);
+    ok_dec(UnInstallNameSpace32(&Other), 0);
+    ok_dec(FindNameSpace(EnumNameSpaces32, &Other), 0);
+}
+#endif
+
 START_TEST(ProviderCatalog)
 {
     HMODULE Module = GetModuleHandleW(L"ws2_32.dll");
@@ -257,5 +388,8 @@ START_TEST(ProviderCatalog)
     TestNameSpaces();
     TestProtocols();
     TestApplications();
+#ifdef _WIN64
+    TestBothCatalogs(Module);
+#endif
     WSACleanup();
 }

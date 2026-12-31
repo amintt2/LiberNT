@@ -44,7 +44,6 @@ list(APPEND SOURCE
     src/send.c
     src/sockctrl.c
     src/socklife.c
-    src/spinstal.c
     src/sputil.c
     src/startup.c
     src/wine.c
