@@ -5020,6 +5020,7 @@ DwmD3dVisualDrawSurface(const DWM_VISUAL_SURFACE_DESC *SurfaceDesc,
                         FLOAT Opacity,
                         BOOL NearestFilter,
                         BOOL Premultiplied,
+                        BOOL Tile,
                         ULONG CompositeMode)
 {
     if (!State.Active || SurfaceDesc == NULL || WorldMatrix == NULL || ScissorClip == NULL)
@@ -5052,6 +5053,16 @@ DwmD3dVisualDrawSurface(const DWM_VISUAL_SURFACE_DESC *SurfaceDesc,
     Data.SourceSize[1] = (FLOAT)SurfaceDesc->SourceHeight;
     Data.SourceScale[0] = (FLOAT)SurfaceDesc->SourceWidth / SurfaceDesc->Width;
     Data.SourceScale[1] = (FLOAT)SurfaceDesc->SourceHeight / SurfaceDesc->Height;
+    if (Tile)
+    {
+        Data.SampleOrigin[0] = (FLOAT)SurfaceDesc->SourceX / SurfaceDesc->Width;
+        Data.SampleOrigin[1] = (FLOAT)SurfaceDesc->SourceY / SurfaceDesc->Height;
+        Data.SampleOrigin[2] = (SurfaceDesc->SourceX + 0.5f) / SurfaceDesc->Width;
+        Data.SampleOrigin[3] = (SurfaceDesc->SourceY + 0.5f) / SurfaceDesc->Height;
+        Data.SampleExtent[2] = (SurfaceDesc->SourceX + SurfaceDesc->SourceWidth - 0.5f) / SurfaceDesc->Width;
+        Data.SampleExtent[3] = (SurfaceDesc->SourceY + SurfaceDesc->SourceHeight - 0.5f) / SurfaceDesc->Height;
+        Data.SourceScale[3] = 1.0f;
+    }
     Data.SourceSize[2] = Opacity;
     Data.SourceScale[2] = SurfaceDesc->Format == DWM_DX_FORMAT_R16G16B16A16_FLOAT && !GpuSurf->Foreign ? 1.0f : 0.0f;
     Data.Flags[0] = 0.0f;
