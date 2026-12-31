@@ -1565,6 +1565,8 @@ class CSecondaryTrayWindow :
 
         if (!GetClientRect(&rcClient) || m_StartButton.m_hWnd == NULL)
             return;
+        if (!IsTaskStrip() && m_Search.m_hWnd)
+            m_Search.ShowWindow(SW_HIDE);
         if (m_Dock)
         {
             AlignDock(&rcClient);
@@ -1581,8 +1583,6 @@ class CSecondaryTrayWindow :
                 StartSize.cx = MulDiv(StartSize.cy, 6, 5);
         }
         StartSize.cx = min(StartSize.cx, rcClient.right);
-        if (!IsTaskStrip() && m_Search.m_hWnd)
-            m_Search.ShowWindow(SW_HIDE);
         if (!IsTaskStrip())
             m_StartButton.SetWindowPos(NULL, 0, 0, StartSize.cx, StartSize.cy, SWP_NOZORDER | SWP_NOACTIVATE);
 
