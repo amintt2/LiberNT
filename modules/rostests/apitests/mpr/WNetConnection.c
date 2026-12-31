@@ -31,6 +31,7 @@ static DWORD (WINAPI *pWNetGetResourceParentW)(LPNETRESOURCEW, LPVOID, LPDWORD);
 static DWORD (WINAPI *pMultinetGetConnectionPerformanceW)(LPNETRESOURCEW, LPNETCONNECTINFOSTRUCT);
 static DWORD (WINAPI *pWNetAddConnection4W)(HWND, LPNETRESOURCEW, PVOID, DWORD, DWORD, PBYTE, DWORD);
 static DWORD (WINAPI *pWNetUseConnection4W)(HWND, LPNETRESOURCEW, PVOID, DWORD, DWORD, PBYTE, DWORD, LPWSTR, LPDWORD, LPDWORD);
+static DWORD (WINAPI *pWNetConnectionDialog)(HWND, DWORD);
 static DWORD (WINAPI *pWNetConnectionDialog1W)(LPCONNECTDLGSTRUCTW);
 static DWORD (WINAPI *pWNetDisconnectDialog)(HWND, DWORD);
 static DWORD (WINAPI *pWNetDisconnectDialog1W)(LPDISCDLGSTRUCTW);
@@ -229,13 +230,42 @@ static void Test_Options(void)
     ok_long(Added.Calls4, 2);
 }
 
+static int PathReadOnly;
+
+static BOOL CALLBACK FindPath(HWND Window, LPARAM Parameter)
+{
+    WCHAR Class[16];
+
+    if (!GetClassNameW(Window, Class, ARRAYSIZE(Class)) || _wcsicmp(Class, L"Edit"))
+        return TRUE;
+    PathReadOnly = !!(GetWindowLongPtrW(Window, GWL_STYLE) & ES_READONLY);
+    return FALSE;
+}
+
 static LRESULT CALLBACK CancelDialog(int Code, WPARAM wParam, LPARAM lParam)
 {
     WCHAR Class[16];
 
     if (Code == HCBT_ACTIVATE && GetClassNameW((HWND)wParam, Class, ARRAYSIZE(Class)) && !wcscmp(Class, L"#32770"))
+    {
+        EnumChildWindows((HWND)wParam, FindPath, 0);
         PostMessageW((HWND)wParam, WM_COMMAND, IDCANCEL, 0);
+    }
     return CallNextHookEx(NULL, Code, wParam, lParam);
+}
+
+static void Check_Path(LPWSTR Path, DWORD Flags, int ReadOnly)
+{
+    CONNECTDLGSTRUCTW Connect = { sizeof(Connect) };
+    NETRESOURCEW Resource = { 0 };
+
+    Resource.dwType = RESOURCETYPE_DISK;
+    Resource.lpRemoteName = Path;
+    Connect.lpConnRes = &Resource;
+    Connect.dwFlags = Flags;
+    PathReadOnly = -1;
+    ok_long(pWNetConnectionDialog1W(&Connect), 0xffffffff);
+    ok(PathReadOnly == ReadOnly, "Path %s, flags %lx: read-only is %d\n", wine_dbgstr_w(Path), Flags, PathReadOnly);
 }
 
 static void Test_Dialogs(void)
@@ -261,8 +291,14 @@ static void Test_Dialogs(void)
     ok(Hook != NULL, "No hook: %lu\n", GetLastError());
     if (!Hook)
         return;
-    Connect.dwFlags = CONNDLG_RO_PATH;
-    ok_long(pWNetConnectionDialog1W(&Connect), 0xffffffff);
+    Check_Path(L"\\\\server\\share", CONNDLG_RO_PATH, 1);
+    Check_Path(L"\\\\server\\share", 0, 0);
+    Check_Path(NULL, 0, 1);
+    Check_Path(L"", 0, 1);
+    Check_Path(NULL, CONNDLG_USE_MRU, 0);
+    PathReadOnly = -1;
+    ok_long(pWNetConnectionDialog(NULL, RESOURCETYPE_DISK), 0xffffffff);
+    ok(PathReadOnly == 0, "WNetConnectionDialog: read-only is %d\n", PathReadOnly);
     ok_long(pWNetDisconnectDialog(NULL, RESOURCETYPE_DISK), 0xffffffff);
     UnhookWindowsHookEx(Hook);
 }
@@ -313,6 +349,7 @@ START_TEST(WNetConnection)
     GET(MultinetGetConnectionPerformanceW);
     GET(WNetAddConnection4W);
     GET(WNetUseConnection4W);
+    GET(WNetConnectionDialog);
     GET(WNetConnectionDialog1W);
     GET(WNetDisconnectDialog);
     GET(WNetDisconnectDialog1W);

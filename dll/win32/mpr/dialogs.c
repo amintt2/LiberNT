@@ -104,6 +104,14 @@ static void Connect(HWND Dialog, CONNECTDLGSTRUCTW *Data)
     free(Remote);
 }
 
+/* Without a path and without a choice of the caller the dialog shows a read-only path */
+static BOOL IsPathReadOnly(const CONNECTDLGSTRUCTW *Data)
+{
+    if (Data->dwFlags & (CONNDLG_RO_PATH | CONNDLG_USE_MRU))
+        return !!(Data->dwFlags & CONNDLG_RO_PATH);
+    return !Data->lpConnRes->lpRemoteName || !*Data->lpConnRes->lpRemoteName;
+}
+
 static INT_PTR CALLBACK ConnectProc(HWND Dialog, UINT Message, WPARAM wParam, LPARAM lParam)
 {
     CONNECTDLGSTRUCTW *Data = (CONNECTDLGSTRUCTW *)GetWindowLongPtrW(Dialog, DWLP_USER);
@@ -115,7 +123,7 @@ static INT_PTR CALLBACK ConnectProc(HWND Dialog, UINT Message, WPARAM wParam, LP
             SetWindowLongPtrW(Dialog, DWLP_USER, lParam);
             FillDrives(GetDlgItem(Dialog, IDC_DRIVE));
             SetDlgItemTextW(Dialog, IDC_FOLDER, Data->lpConnRes->lpRemoteName);
-            SendDlgItemMessageW(Dialog, IDC_FOLDER, EM_SETREADONLY, !!(Data->dwFlags & CONNDLG_RO_PATH), 0);
+            SendDlgItemMessageW(Dialog, IDC_FOLDER, EM_SETREADONLY, IsPathReadOnly(Data), 0);
             CheckDlgButton(Dialog, IDC_RECONNECT, Data->dwFlags & CONNDLG_NOT_PERSIST ? BST_UNCHECKED : BST_CHECKED);
             if (Data->dwFlags & CONNDLG_HIDE_BOX)
                 ShowWindow(GetDlgItem(Dialog, IDC_RECONNECT), SW_HIDE);

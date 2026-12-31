@@ -2800,6 +2800,10 @@ DWORD WINAPI WNetConnectionDialog( HWND hwnd, DWORD dwType )
     conn_dlg.lpConnRes = &net_res;
     conn_dlg.hwndOwner = hwnd;
     net_res.dwType = dwType;
+#ifdef __LIBERNT__
+    /* Without this flag a dialog without a path is read-only */
+    conn_dlg.dwFlags = CONNDLG_USE_MRU;
+#endif
 
     return WNetConnectionDialog1W(&conn_dlg);
 }
