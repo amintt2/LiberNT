@@ -529,6 +529,10 @@ DWORD write_proxy_info( DWORD, const WCHAR *, const WCHAR *, WINHTTP_PROXY_INFO 
 void get_session_proxy( struct session *, DWORD *, const WCHAR **, const WCHAR ** );
 DWORD set_request_target( struct request * );
 BOOL next_request_target( struct request *, DWORD );
+
+DWORD run_proxy_script( const WCHAR *, const WCHAR *, DWORD, char ** );
+void reset_proxy_script_cache( BOOL, BOOL );
+DWORD resolve_proxies( const WCHAR *, const WINHTTP_AUTOPROXY_OPTIONS *, WINHTTP_PROXY_RESULT_ENTRY **, DWORD * );
 #endif
 
 extern HRESULT WinHttpRequest_create( void ** );

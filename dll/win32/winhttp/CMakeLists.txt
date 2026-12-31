@@ -16,6 +16,7 @@ list(APPEND SOURCE
     net.c
     proxy.c
     request.c
+    resolver.c
     session.c
     socket.c
     url.c
