@@ -648,6 +648,11 @@ struct InetContext
     DWORD  error;
 #ifdef __LIBERNT__
     LONG   refs;
+    ULONGLONG deadline;
+    /* wininet writes here even after the caller stopped waiting, so it lives as long as the request handle */
+    DWORD  available;
+    INTERNET_BUFFERSA buffer;
+    BYTE  *data;
 #endif
 };
 
@@ -669,6 +674,8 @@ static struct InetContext *CRYPT_MakeInetContext(DWORD dwTimeout)
             context->error = ERROR_SUCCESS;
 #ifdef __LIBERNT__
             context->refs = 1;
+            context->deadline = GetTickCount64() + dwTimeout;
+            context->data = NULL;
 #endif
         }
     }
@@ -691,10 +698,104 @@ static void CRYPT_ReleaseInetContext(struct InetContext *context)
     if (refs)
         return;
     CloseHandle(context->event);
+    CryptMemFree(context->data);
     CryptMemFree(context);
 }
-#endif
 
+/* The timeout is for the whole retrieval, not for each step */
+static BOOL CRYPT_FinishInetStep(struct InetContext *context, BOOL ret)
+{
+    ULONGLONG now;
+
+    if (ret || !context || GetLastError() != ERROR_IO_PENDING)
+        return ret;
+    now = GetTickCount64();
+    if (WaitForSingleObject(context->event, now < context->deadline ? (DWORD)(context->deadline - now) : 0) != WAIT_OBJECT_0)
+        SetLastError(ERROR_TIMEOUT);
+    else if (context->error)
+        SetLastError(context->error);
+    else
+        ret = TRUE;
+    return ret;
+}
+
+static BOOL CRYPT_DownloadObject(DWORD dwRetrievalFlags, HINTERNET hHttp, struct InetContext *context,
+                                 PCRYPT_BLOB_ARRAY pObject, PCRYPT_RETRIEVE_AUX_INFO pAuxInfo)
+{
+    struct InetContext local = { 0 }, *state = context ? context : &local;
+    CRYPT_DATA_BLOB object = { 0, NULL };
+    BYTE *grown;
+    BOOL ret;
+
+    for (;;)
+    {
+        if (context)
+        {
+            ResetEvent(context->event);
+            if (GetTickCount64() >= context->deadline)
+            {
+                SetLastError(ERROR_TIMEOUT);
+                ret = FALSE;
+                break;
+            }
+        }
+        state->available = 0;
+        ret = CRYPT_FinishInetStep(context, InternetQueryDataAvailable(hHttp, &state->available, 0, 0));
+        if (!ret || !state->available) break;
+        if (state->available > CERT_CHAIN_MAX_URL_RETRIEVAL_BYTE_COUNT_DEFAULT - object.cbData)
+        {
+            SetLastError(ERROR_FILE_TOO_LARGE);
+            ret = FALSE;
+            break;
+        }
+        if (!(state->data = CryptMemAlloc(state->available)))
+        {
+            SetLastError(ERROR_OUTOFMEMORY);
+            ret = FALSE;
+            break;
+        }
+        memset(&state->buffer, 0, sizeof(state->buffer));
+        state->buffer.dwStructSize = sizeof(state->buffer);
+        state->buffer.dwBufferLength = state->available;
+        state->buffer.lpvBuffer = state->data;
+        if (context) ResetEvent(context->event);
+        ret = CRYPT_FinishInetStep(context, InternetReadFileExA(hHttp, &state->buffer, IRF_NO_WAIT, (DWORD_PTR)context));
+        if (!ret) break;
+        if (state->buffer.dwBufferLength)
+        {
+            grown = object.pbData ? CryptMemRealloc(object.pbData, object.cbData + state->buffer.dwBufferLength)
+                                  : CryptMemAlloc(state->buffer.dwBufferLength);
+            if (!grown)
+            {
+                SetLastError(ERROR_OUTOFMEMORY);
+                ret = FALSE;
+                break;
+            }
+            object.pbData = grown;
+            memcpy(object.pbData + object.cbData, state->data, state->buffer.dwBufferLength);
+            object.cbData += state->buffer.dwBufferLength;
+        }
+        CryptMemFree(state->data);
+        state->data = NULL;
+    }
+    if (ret && !(pObject->rgBlob = CryptMemAlloc(sizeof(CRYPT_DATA_BLOB))))
+    {
+        SetLastError(ERROR_OUTOFMEMORY);
+        ret = FALSE;
+    }
+    if (ret)
+    {
+        pObject->rgBlob[0] = object;
+        pObject->cBlob = 1;
+    }
+    else
+        CryptMemFree(object.pbData);
+    /* Data of a request that is still running is released with its context */
+    if (!context) CryptMemFree(local.data);
+    TRACE("returning %d\n", ret);
+    return ret;
+}
+#else
 static BOOL CRYPT_DownloadObject(DWORD dwRetrievalFlags, HINTERNET hHttp,
  struct InetContext *context, PCRYPT_BLOB_ARRAY pObject,
  PCRYPT_RETRIEVE_AUX_INFO pAuxInfo)
@@ -748,10 +849,6 @@ static BOOL CRYPT_DownloadObject(DWORD dwRetrievalFlags, HINTERNET hHttp,
             if (WaitForSingleObject(context->event, context->timeout) ==
              WAIT_TIMEOUT)
                 SetLastError(ERROR_TIMEOUT);
-#ifdef __LIBERNT__
-            else if (context->error)
-                SetLastError(context->error);
-#endif
             else
                 ret = TRUE;
         }
@@ -775,6 +872,7 @@ static BOOL CRYPT_DownloadObject(DWORD dwRetrievalFlags, HINTERNET hHttp,
     TRACE("returning %d\n", ret);
     return ret;
 }
+#endif
 
 /* Finds the object specified by pszURL in the cache.  If it's not found,
  * creates a new cache entry for the object and writes the object to it.
@@ -994,6 +1092,13 @@ static BOOL WINAPI HTTP_RetrieveEncodedObjectW(LPCWSTR pszURL,
                         InternetSetOptionW(hHttp, INTERNET_OPTION_SEND_TIMEOUT,
                          &dwTimeout, sizeof(dwTimeout));
                     }
+#ifdef __LIBERNT__
+                    ret = CRYPT_FinishInetStep(context, HttpSendRequestExW(hHttp, NULL, NULL, 0, (DWORD_PTR)context));
+                    if (ret && context)
+                        ResetEvent(context->event);
+                    if (ret)
+                        ret = CRYPT_FinishInetStep(context, HttpEndRequestW(hHttp, NULL, 0, (DWORD_PTR)context));
+#else
                     ret = HttpSendRequestExW(hHttp, NULL, NULL, 0,
                      (DWORD_PTR)context);
                     if (!ret && GetLastError() == ERROR_IO_PENDING)
@@ -1001,10 +1106,6 @@ static BOOL WINAPI HTTP_RetrieveEncodedObjectW(LPCWSTR pszURL,
                         if (WaitForSingleObject(context->event,
                          context->timeout) == WAIT_TIMEOUT)
                             SetLastError(ERROR_TIMEOUT);
-#ifdef __LIBERNT__
-                        else if (context->error)
-                            SetLastError(context->error);
-#endif
                         else
                             ret = TRUE;
                     }
@@ -1015,13 +1116,10 @@ static BOOL WINAPI HTTP_RetrieveEncodedObjectW(LPCWSTR pszURL,
                         if (WaitForSingleObject(context->event,
                          context->timeout) == WAIT_TIMEOUT)
                             SetLastError(ERROR_TIMEOUT);
-#ifdef __LIBERNT__
-                        else if (context->error)
-                            SetLastError(context->error);
-#endif
                         else
                             ret = TRUE;
                     }
+#endif
                     if (ret)
                         ret = CRYPT_DownloadObject(dwRetrievalFlags, hHttp,
                          context, pObject, pAuxInfo);
