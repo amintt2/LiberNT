@@ -385,6 +385,10 @@ public:
     VOID GetSystemIcons(PTRAYICONLIST pList);
     VOID SetPanel(BOOL bPanel, BOOL bJoined);
     BOOL InStrip() { return m_bJoined && !m_bPanel; }
+    BOOL IsJoined(INT Kind)
+    {
+        return m_bJoined && Kind != TRAYICON_APP && (m_bPanel || Kind != TRAYICON_BLUETOOTH);
+    }
     VOID DrawInputLanguage(HDC hdc, const RECT *prc, LANGID Language);
     BOOL SetPromoted(HWND hWnd, UINT uID, BOOL bPromoted);
     POINT GetIconAnchor(INT iBtn);
@@ -1245,7 +1249,7 @@ BOOL CNotifyToolbar::GetItemPlace(int Index, PRECT prc)
     }
     if (IsItemVisible(pItem))
         return GetItemRect(Index, prc) && ClientToScreen(prc);
-    if (m_bJoined && pItem->Kind != TRAYICON_APP)
+    if (IsJoined(pItem->Kind))
         return (BOOL)::SendMessageW(::GetParent(::GetParent(m_hWnd)), TNWM_GETSYSTEMICONRECT, pItem->Kind, (LPARAM)prc);
 
     GetIcons(&List);
@@ -1541,7 +1545,7 @@ BOOL CNotifyToolbar::IsItemVisible(InternalIconData *pItem)
 {
     if (pItem->dwState & NIS_HIDDEN)
         return FALSE;
-    if (m_bModern && m_bJoined && pItem->Kind != TRAYICON_APP)
+    if (m_bModern && IsJoined(pItem->Kind))
         return FALSE;
     if (!m_bModern || pItem->Kind != TRAYICON_APP || (InStrip() && TrayIsInputIcon(pItem->hWnd, pItem->uID)))
         return TRUE;
@@ -1634,7 +1638,7 @@ VOID CNotifyToolbar::GetIcons(PTRAYICONLIST pList)
         TBBUTTON btn;
         PTRAYICONITEM pOut;
 
-        if ((pItem->dwState & NIS_HIDDEN) || IsItemVisible(pItem) || (m_bJoined && pItem->Kind != TRAYICON_APP))
+        if ((pItem->dwState & NIS_HIDDEN) || IsItemVisible(pItem) || IsJoined(pItem->Kind))
             continue;
 
         GetButton(i, &btn);
@@ -1659,7 +1663,7 @@ VOID CNotifyToolbar::GetSystemIcons(PTRAYICONLIST pList)
         TBBUTTON btn;
         PTRAYICONITEM pOut;
 
-        if ((pItem->dwState & NIS_HIDDEN) || pItem->Kind == TRAYICON_APP)
+        if ((pItem->dwState & NIS_HIDDEN) || pItem->Kind == TRAYICON_APP || (m_bJoined && !IsJoined(pItem->Kind)))
             continue;
         GetButton(i, &btn);
         pOut = &pList->Items[pList->cItems++];
