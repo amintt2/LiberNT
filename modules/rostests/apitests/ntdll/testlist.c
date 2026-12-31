@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_CriticalSectionLeak(void);
 extern void func_LdrSystemDllRelocation(void);
 extern void func_LdrTlsVector(void);
 extern void func_InformationClassWin11(void);
@@ -460,6 +461,7 @@ extern void func_RtlRegistryKeys(void);
 extern void func_RtlUserHeapBoundary(void);
 const struct test winetest_testlist[] =
 {
+    { "CriticalSectionLeak", func_CriticalSectionLeak },
     { "LdrSystemDllRelocation", func_LdrSystemDllRelocation },
     { "LdrTlsVector", func_LdrTlsVector },
     { "InformationClassWin11", func_InformationClassWin11 },
