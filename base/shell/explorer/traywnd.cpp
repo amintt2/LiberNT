@@ -3990,6 +3990,9 @@ ChangePos:
             WndSize.cx = g_TaskbarSettings.sr.Size.cx;
         if (WndSize.cy < g_TaskbarSettings.sr.Size.cy)
             WndSize.cy = g_TaskbarSettings.sr.Size.cy;
+        /* The saved height is in pixels of the scale it was saved at */
+        if (IsTaskStrip())
+            WndSize.cy = GetDefaultTrayHeight();
 
         /* Save the calculated size */
         m_TraySize = WndSize;
