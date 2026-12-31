@@ -314,9 +314,67 @@ static void Test_PathFindOnPathW(void)
     }
 }
 
+static void Test_LongPathVar(void)
+{
+    static WCHAR OldPath[0x8000], NewPath[0x8000];
+    static const UINT Lengths[] = { 240, 258, 259, 260, 261, 1000, 20000 };
+    WCHAR Dir[MAX_PATH], File[MAX_PATH], Found[MAX_PATH];
+    CHAR FoundA[MAX_PATH], FileA[MAX_PATH], LongA[1001];
+    LPCSTR DirsA[2] = { LongA, NULL };
+    HANDLE Handle;
+    BOOL Ret;
+    UINT i, j;
+
+    GetTempPathW(_countof(Dir), Dir);
+    PathAppendW(Dir, L"PathFindOnPath");
+    CreateDirectoryW(Dir, NULL);
+    PathCombineW(File, Dir, L"pathfindonpath_test.txt");
+    Handle = CreateFileW(File, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    ok(Handle != INVALID_HANDLE_VALUE, "CreateFileW failed: %lu\n", GetLastError());
+    CloseHandle(Handle);
+    WideCharToMultiByte(CP_ACP, 0, File, -1, FileA, _countof(FileA), NULL, NULL);
+    ok(GetEnvironmentVariableW(L"PATH", OldPath, _countof(OldPath)) != 0, "no PATH: %lu\n", GetLastError());
+
+    for (i = 0; i < _countof(Lengths); i++)
+    {
+        lstrcpyW(NewPath, L"C:\\");
+        for (j = 3; j < Lengths[i]; j++)
+            NewPath[j] = L'a';
+        NewPath[j++] = L';';
+        lstrcpyW(NewPath + j, Dir);
+        ok(SetEnvironmentVariableW(L"PATH", NewPath), "SetEnvironmentVariableW failed: %lu\n", GetLastError());
+
+        lstrcpyW(Found, L"pathfindonpath_test.txt");
+        Ret = PathFindOnPathW(Found, NULL);
+        ok(Ret, "%u: not found\n", Lengths[i]);
+        ok(!lstrcmpiW(Found, File), "%u: found %ls\n", Lengths[i], Found);
+
+        lstrcpyA(FoundA, "pathfindonpath_test.txt");
+        Ret = PathFindOnPathA(FoundA, NULL);
+        ok(Ret, "%u: not found\n", Lengths[i]);
+        ok(!lstrcmpiA(FoundA, FileA), "%u: found %s\n", Lengths[i], FoundA);
+
+        lstrcpyW(Found, L"pathfindonpath_none.txt");
+        ok(!PathFindOnPathW(Found, NULL), "%u: found %ls\n", Lengths[i], Found);
+        ok(!lstrcmpW(Found, L"pathfindonpath_none.txt"), "%u: changed to %ls\n", Lengths[i], Found);
+    }
+
+    FillMemory(LongA, sizeof(LongA) - 1, 'a');
+    LongA[sizeof(LongA) - 1] = ANSI_NULL;
+    lstrcpyA(FoundA, "pathfindonpath_test.txt");
+    ok(PathFindOnPathA(FoundA, DirsA), "a long directory: not found\n");
+    ok(!lstrcmpiA(FoundA, FileA), "a long directory: found %s\n", FoundA);
+
+    SetEnvironmentVariableW(L"PATH", OldPath);
+    DeleteFileW(File);
+    RemoveDirectoryW(Dir);
+}
+
 START_TEST(PathFindOnPath)
 {
     LPWSTR pch;
+
+    Test_LongPathVar();
 
     GetWindowsDirectoryW(s_WinDir, _countof(s_WinDir));
     GetSystemDirectoryW(s_SysDir, _countof(s_SysDir));

@@ -333,20 +333,22 @@ static BOOL SHLWAPI_PathFindInOtherDirs(LPWSTR lpszFile, DWORD dwWhich)
     while (*lpszEnd == ' ')
       lpszEnd++;
     while (*lpszEnd && *lpszEnd != ';')
-      *pBuff++ = *lpszEnd++;
-    *pBuff = '\0';
+    {
+      if (pBuff < buff + ARRAY_SIZE(buff))
+        *pBuff++ = *lpszEnd;
+      lpszEnd++;
+    }
 
     if (*lpszEnd)
       lpszCurr = lpszEnd + 1;
     else
       lpszCurr = NULL; /* Last Path, terminate after this */
 
-    if (!PathAppendW(buff, lpszFile))
-    {
-      free(lpszPATH);
-      return FALSE;
-    }
-    if (PathFileExistsDefExtW(buff, dwWhich))
+    if (pBuff == buff + ARRAY_SIZE(buff))
+      continue;
+    *pBuff = '\0';
+
+    if (PathAppendW(buff, lpszFile) && PathFileExistsDefExtW(buff, dwWhich))
     {
       lstrcpyW(lpszFile, buff);
       free(lpszPATH);
@@ -381,7 +383,8 @@ BOOL WINAPI PathFindOnPathExA(LPSTR lpszFile,LPCSTR *lppszOtherDirs,DWORD dwWhic
   if (!lpszFile || !PathIsFileSpecA(lpszFile))
     return FALSE;
 
-  MultiByteToWideChar(CP_ACP,0,lpszFile,-1,szFile,MAX_PATH);
+  if (!MultiByteToWideChar(CP_ACP,0,lpszFile,-1,szFile,MAX_PATH))
+    return FALSE;
 
   /* Search provided directories first */
   if (lppszOtherDirs && *lppszOtherDirs)
@@ -391,9 +394,8 @@ BOOL WINAPI PathFindOnPathExA(LPSTR lpszFile,LPCSTR *lppszOtherDirs,DWORD dwWhic
 
     while (lpszOtherPath && *lpszOtherPath && (*lpszOtherPath)[0])
     {
-      MultiByteToWideChar(CP_ACP,0,*lpszOtherPath,-1,szOther,MAX_PATH);
-      PathCombineW(buff, szOther, szFile);
-      if (PathFileExistsDefExtW(buff, dwWhich))
+      if (MultiByteToWideChar(CP_ACP,0,*lpszOtherPath,-1,szOther,MAX_PATH) &&
+          PathCombineW(buff, szOther, szFile) && PathFileExistsDefExtW(buff, dwWhich))
       {
         WideCharToMultiByte(CP_ACP,0,buff,-1,lpszFile,MAX_PATH,0,0);
         return TRUE;
