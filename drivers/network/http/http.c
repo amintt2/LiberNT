@@ -3049,6 +3049,70 @@ static NTSTATUS HttpShutdownQueue(PHTTP_REQUEST_QUEUE Queue, PFILE_OBJECT FileOb
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS HttpFindUrlGroup(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    PHTTP_URL_ENTRY Best = NULL;
+    HTTP_URL_GROUP_ID Group = HTTP_NULL_ID;
+    PLIST_ENTRY Entry;
+    const char *Url;
+    size_t UrlLength;
+    NTSTATUS Status;
+
+    Irp->IoStatus.Information = 0;
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(Group))
+        return STATUS_INVALID_PARAMETER;
+    Status = HttpGetFragmentName(Irp, 0, &Url, &UrlLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    for (Entry = Queue->UrlList.Flink; Entry != &Queue->UrlList; Entry = Entry->Flink)
+    {
+        PHTTP_URL_ENTRY UrlEntry = CONTAINING_RECORD(Entry, HTTP_URL_ENTRY, Entry);
+
+        if (UrlEntry->Group && (!Best || UrlEntry->UrlLength > Best->UrlLength) &&
+            HttpUrlIsBelow(Url, UrlLength, UrlEntry->Url, UrlEntry->UrlLength))
+            Best = UrlEntry;
+    }
+    if (Best)
+        Group = Best->Group;
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    if (!Group)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    *(HTTP_URL_GROUP_ID *)Irp->AssociatedIrp.SystemBuffer = Group;
+    Irp->IoStatus.Information = sizeof(Group);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS HttpCheckId(PHTTP_REQUEST_QUEUE Queue, PIRP Irp, BOOLEAN Request)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS Status = STATUS_CONNECTION_INVALID;
+    HTTP_OPAQUE_ID Id;
+    PLIST_ENTRY Entry;
+
+    Irp->IoStatus.Information = 0;
+    if (Stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(Id))
+        return STATUS_INVALID_PARAMETER;
+    Id = *(HTTP_OPAQUE_ID *)Irp->AssociatedIrp.SystemBuffer;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    for (Entry = g_ConnectionsList.Flink; Entry != &g_ConnectionsList; Entry = Entry->Flink)
+    {
+        PHTTP_CONNECTION Conn = CONTAINING_RECORD(Entry, HTTP_CONNECTION, Entry);
+
+        if (Conn->Queue == Queue && Id == (Request ? Conn->RequestId : Conn->ConnectionId))
+        {
+            Status = STATUS_SUCCESS;
+            break;
+        }
+    }
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    return Status;
+}
+
 static NTSTATUS HttpWaitDemandStart(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
 {
     PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation(Irp)->FileObject;
@@ -3554,6 +3618,18 @@ static NTSTATUS NTAPI HttpDispatchDeviceControl(
             break;
         case IOCTL_HTTP_WAIT_DEMAND_START:
             Status = HttpWaitDemandStart(Queue, Irp);
+            break;
+        case IOCTL_HTTP_FIND_URL_GROUP:
+            Status = HttpFindUrlGroup(Queue, Irp);
+            break;
+        case IOCTL_HTTP_CHECK_REQUEST:
+            Status = HttpCheckId(Queue, Irp, TRUE);
+            break;
+        case IOCTL_HTTP_RECEIVE_CERTIFICATE:
+            /* TODO: TLS connections; a plain connection never has a client certificate */
+            Status = HttpCheckId(Queue, Irp, FALSE);
+            if (NT_SUCCESS(Status))
+                Status = STATUS_NOT_FOUND;
             break;
         case IOCTL_HTTP_ADD_FRAGMENT:
             Status = HttpAddFragment(Queue, Irp);

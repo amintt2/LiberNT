@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    RequestInfo.c
     ServiceConfig.c
     NamedQueue.c
     FragmentCache.c

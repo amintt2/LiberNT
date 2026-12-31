@@ -942,6 +942,205 @@ ULONG WINAPI HttpFlushResponseCache(HANDLE queue, const WCHAR *url, ULONG flags,
     return ret;
 }
 
+/***********************************************************************
+ *        HttpFindUrlGroupId     (HTTPAPI.@)
+ */
+ULONG WINAPI HttpFindUrlGroupId(const WCHAR *url, HANDLE queue, HTTP_URL_GROUP_ID *id)
+{
+    ULONG ret, size;
+    char *name;
+
+    TRACE("url %s, queue %p, id %p.\n", debugstr_w(url), queue, id);
+
+    if (!url || !*url || !id)
+        return ERROR_INVALID_PARAMETER;
+    *id = HTTP_NULL_ID;
+    if (!(name = alloc_named_params(0, url, wcslen(url), &size)))
+        return ERROR_INVALID_PARAMETER;
+    ret = queue_ioctl(queue, IOCTL_HTTP_FIND_URL_GROUP, name, size, id, sizeof(*id));
+    free(name);
+    return ret;
+}
+
+/***********************************************************************
+ *        HttpIsFeatureSupported     (HTTPAPI.@)
+ */
+BOOL WINAPI HttpIsFeatureSupported(HTTP_FEATURE_ID feature)
+{
+    TRACE("feature %d.\n", feature);
+
+    /* None of the optional features of HTTP_FEATURE_ID exists in http.sys yet */
+    return FALSE;
+}
+
+static BOOL is_zero_length(const HTTP_KNOWN_HEADER *header)
+{
+    USHORT i;
+
+    for (i = 0; i < header->RawValueLength; ++i)
+    {
+        if (header->pRawValue[i] != '0' && header->pRawValue[i] != ' ')
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *        HttpDeclarePush     (HTTPAPI.@)
+ */
+ULONG WINAPI HttpDeclarePush(HANDLE queue, HTTP_REQUEST_ID id, HTTP_VERB verb, const WCHAR *path,
+        const char *query, HTTP_REQUEST_HEADERS *headers)
+{
+    TRACE("queue %p, id %s, verb %d, path %s, query %s, headers %p.\n", queue, wine_dbgstr_longlong(id), verb,
+          debugstr_w(path), debugstr_a(query), headers);
+
+    if ((verb != HttpVerbGET && verb != HttpVerbHEAD) || !path || *path != '/' || (query && *query == '?'))
+        return ERROR_INVALID_PARAMETER;
+    if (headers && (headers->KnownHeaders[HttpHeaderTransferEncoding].RawValueLength ||
+                    !is_zero_length(&headers->KnownHeaders[HttpHeaderContentLength])))
+        return ERROR_INVALID_PARAMETER;
+
+    /* http.sys speaks HTTP/1.1 only, which has no server push: a valid declaration has no further effect */
+    return queue_ioctl(queue, IOCTL_HTTP_CHECK_REQUEST, &id, sizeof(id), NULL, 0);
+}
+
+/***********************************************************************
+ *        HttpReceiveClientCertificate     (HTTPAPI.@)
+ */
+ULONG WINAPI HttpReceiveClientCertificate(HANDLE queue, HTTP_CONNECTION_ID id, ULONG flags,
+        HTTP_SSL_CLIENT_CERT_INFO *info, ULONG size, ULONG *ret_size, OVERLAPPED *ovl)
+{
+    ULONG min_size = (flags & HTTP_RECEIVE_SECURE_CHANNEL_TOKEN) ? sizeof(HTTP_REQUEST_CHANNEL_BIND_STATUS)
+                                                                 : sizeof(*info);
+
+    TRACE("queue %p, id %s, flags %#lx, info %p, size %lu, ret_size %p, ovl %p.\n", queue,
+          wine_dbgstr_longlong(id), flags, info, size, ret_size, ovl);
+
+    if ((flags & ~HTTP_RECEIVE_SECURE_CHANNEL_TOKEN) || !info || (!ret_size && !ovl))
+        return ERROR_INVALID_PARAMETER;
+    if (size < min_size)
+        return ERROR_INSUFFICIENT_BUFFER;
+    if (ret_size)
+        *ret_size = 0;
+    return queue_ioctl_overlapped(queue, IOCTL_HTTP_RECEIVE_CERTIFICATE, &id, sizeof(id), ovl);
+}
+
+static ULONG prepare_host(const WCHAR *host, int length, WCHAR *out, int out_size)
+{
+    int i;
+
+    if (!length)
+        return 0;
+    if (*host == '[' || (length == 1 && (*host == '+' || *host == '*')))
+    {
+        if (length > out_size)
+            return 0;
+        memcpy(out, host, length * sizeof(WCHAR));
+    }
+    else if (!(length = IdnToAscii(0, host, length, out, out_size)))
+    {
+        return 0;
+    }
+    for (i = 0; i < length; ++i)
+    {
+        if (out[i] >= 'A' && out[i] <= 'Z')
+            out[i] += 'a' - 'A';
+    }
+    return length;
+}
+
+static WCHAR *prepare_path(const WCHAR *path, WCHAR *out)
+{
+    static const WCHAR digits[] = L"0123456789ABCDEF";
+    char utf8[4];
+    int i, count, units;
+
+    while (*path)
+    {
+        if (*path > ' ' && *path < 0x7f)
+        {
+            *out++ = *path++;
+            continue;
+        }
+        units = IS_HIGH_SURROGATE(path[0]) && IS_LOW_SURROGATE(path[1]) ? 2 : 1;
+        if (*path < ' ' || *path == 0x7f ||
+            !(count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, units, utf8, sizeof(utf8), NULL, NULL)))
+            return NULL;
+        for (i = 0; i < count; ++i)
+        {
+            *out++ = '%';
+            *out++ = digits[(UCHAR)utf8[i] >> 4];
+            *out++ = digits[utf8[i] & 0xf];
+        }
+        path += units;
+    }
+    *out = 0;
+    return out;
+}
+
+/***********************************************************************
+ *        HttpPrepareUrl     (HTTPAPI.@)
+ */
+ULONG WINAPI HttpPrepareUrl(void *reserved, ULONG flags, const WCHAR *url, WCHAR **prepared)
+{
+    const WCHAR *host, *host_end, *path, *scheme = L"http";
+    WCHAR host_buffer[256], *result, *stop, *out;
+    ULONG port = 80, host_len;
+    size_t size;
+
+    TRACE("reserved %p, flags %#lx, url %s, prepared %p.\n", reserved, flags, debugstr_w(url), prepared);
+
+    if (reserved || flags || !url || !prepared)
+        return ERROR_INVALID_PARAMETER;
+    *prepared = NULL;
+
+    if (!_wcsnicmp(url, L"http://", 7))
+    {
+        host = url + 7;
+    }
+    else if (!_wcsnicmp(url, L"https://", 8))
+    {
+        host = url + 8;
+        scheme = L"https";
+        port = 443;
+    }
+    else
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    if (*host == '[')
+        host_end = wcschr(host, ']') ? wcschr(host, ']') + 1 : host;
+    else
+        host_end = host + wcscspn(host, L":/?#");
+    path = host_end;
+    if (*path == ':')
+    {
+        if (path[1] < '0' || path[1] > '9')
+            return ERROR_INVALID_PARAMETER;
+        port = wcstoul(path + 1, &stop, 10);
+        if (!port || port > USHRT_MAX)
+            return ERROR_INVALID_PARAMETER;
+        path = stop;
+    }
+    if ((*path && *path != '/' && *path != '?') || wcschr(path, '#') ||
+        !(host_len = prepare_host(host, host_end - host, host_buffer, ARRAYSIZE(host_buffer))))
+        return ERROR_INVALID_PARAMETER;
+
+    size = host_len + wcslen(path) * 9 + 32;
+    if (!(result = HeapAlloc(GetProcessHeap(), 0, size * sizeof(WCHAR))))
+        return ERROR_OUTOFMEMORY;
+    out = result + swprintf(result, size, L"%s://%.*s:%lu%s", scheme, (int)host_len, host_buffer, port,
+                            *path == '/' ? L"" : L"/");
+    if (!prepare_path(path, out))
+    {
+        HeapFree(GetProcessHeap(), 0, result);
+        return ERROR_INVALID_PARAMETER;
+    }
+    *prepared = result;
+    return ERROR_SUCCESS;
+}
+
 static ULONG get_chunk_lengths(USHORT count, const HTTP_DATA_CHUNK *chunks, ULONGLONG **file_lengths,
         ULONG *memory_len, ULONGLONG *body_len)
 {
