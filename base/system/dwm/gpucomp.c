@@ -212,7 +212,7 @@ DwmGpuComposeBlurWindow(const DWM_WIN *Window, const RECTL *Rectangles,
 }
 
 BOOL
-DwmGpuComposeWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY)
+DwmGpuComposeWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY, BOOL BelowContent)
 {
     DPT_SCOPE Trace;
     BOOL Result;
@@ -220,7 +220,7 @@ DwmGpuComposeWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG Ori
     if (!DwmD3dIsActive())
         return FALSE;
     Trace = DptBegin(&g_DwmPresentTrace, DPT_WINDOW);
-    Result = DwmD3dWindowExtendedButtons(Window, OriginX, OriginY);
+    Result = DwmD3dWindowExtendedButtons(Window, OriginX, OriginY, BelowContent);
     DptEnd(&g_DwmPresentTrace, Trace, Result, 0);
     return Result;
 }

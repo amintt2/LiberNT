@@ -4376,6 +4376,8 @@ FlattenWindowToTexture(const DWM_WIN *Window, const BYTE *Pixels,
     BOOL Ok = ChromeOnly ? ReadClient == NULL || DrawClientLayer(Window, OrgX, OrgY, ReadClient) : TRUE;
     if (Ok)
         Ok = DwmBackdropRenderWindow(&Flat, NULL, OrgX, OrgY, 0);
+    if (Ok)
+        Ok = DwmChromeRenderExtendedButtons(&Flat, OrgX, OrgY, TRUE);
     if (Ok && !ChromeOnly)
     {
         if (UseExistingSurfacesOnly)
@@ -4405,7 +4407,7 @@ FlattenWindowToTexture(const DWM_WIN *Window, const BYTE *Pixels,
         }
     }
     if (Ok)
-        Ok = DwmChromeRenderExtendedButtons(&Flat, OrgX, OrgY);
+        Ok = DwmChromeRenderExtendedButtons(&Flat, OrgX, OrgY, FALSE);
     if (Ok && (!ChromeOnly || ReadVisuals))
         Ok = DwmD3dVisualTree(&Whole, FALSE, OrgX, OrgY);
     for (ULONG Index = 1; Ok && Index <= Children; ++Index)
@@ -5467,9 +5469,9 @@ DwmD3dBlurWindow(const DWM_WIN *Window, const RECTL *Rectangles,
 }
 
 BOOL
-DwmD3dWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY)
+DwmD3dWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY, BOOL BelowContent)
 {
-    return DwmChromeRenderExtendedButtons(Window, OriginX, OriginY);
+    return DwmChromeRenderExtendedButtons(Window, OriginX, OriginY, BelowContent);
 }
 
 BOOL

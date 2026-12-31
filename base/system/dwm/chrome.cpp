@@ -739,7 +739,7 @@ DwmChromeResetResources(void)
 }
 
 extern "C" BOOL
-DwmChromeRenderExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY)
+DwmChromeRenderExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY, BOOL BelowContent)
 {
     if (!DwmGpuInternalIsActive() || Window == NULL)
         return FALSE;
@@ -754,7 +754,9 @@ DwmChromeRenderExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY
     BOOL HasExtendedButtons = !HasDwmCaption &&
                               ((Window->LayerFlags & DWM_WINDOW_FRAME_ALPHA) != 0 ||
                                (NoRedirection && (Window->CaptionState & DWM_CAPTION_STATE_VALID) != 0));
-    if (!HasExtendedButtons)
+    COLORREF Fill;
+    BOOL Filled = (Window->ChromeFlags & DWM_CHROME_CLASSIC) != 0 || DwmFrameFillColor(Window, &Fill);
+    if (!HasExtendedButtons || BelowContent == Filled)
         return TRUE;
 
     DWM_GPU_WINDOW_GEOMETRY Geometry;
