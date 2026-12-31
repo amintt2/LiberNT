@@ -21,6 +21,8 @@ extern void func_limits(void);
 extern void func_properties(void);
 extern void func_smallbuffer(void);
 extern void func_driverbuffers(void);
+extern void func_driverfragments(void);
+extern void func_driverlengths(void);
 extern void func_drivernoinput(void);
 
 const struct test winetest_testlist[] =
@@ -37,6 +39,8 @@ const struct test winetest_testlist[] =
     { "properties", func_properties },
     { "smallbuffer", func_smallbuffer },
     { "driverbuffers", func_driverbuffers },
+    { "driverfragments", func_driverfragments },
+    { "driverlengths", func_driverlengths },
     { "drivernoinput", func_drivernoinput },
     { 0, 0 }
 };

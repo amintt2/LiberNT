@@ -141,4 +141,17 @@ struct http_receive_body_params
     ULONG flags;
 };
 
+/* 32-bit and 64-bit programs send the same structures to the driver */
+C_ASSERT(sizeof(struct http_version_ea_value) == 8);
+C_ASSERT(sizeof(struct http_url_config_params) == 24);
+C_ASSERT(FIELD_OFFSET(struct http_url_config_params, config) == 8);
+C_ASSERT(FIELD_OFFSET(struct http_add_url_params, url) == 32);
+C_ASSERT(sizeof(struct http_receive_request_params) == 24);
+C_ASSERT(FIELD_OFFSET(struct http_response, buffer) == 24);
+C_ASSERT(sizeof(struct http_queue_property) == 8);
+C_ASSERT(FIELD_OFFSET(struct http_add_fragment_params, name) == 8);
+C_ASSERT(FIELD_OFFSET(struct http_read_fragment_params, name) == 16);
+C_ASSERT(FIELD_OFFSET(struct http_flush_fragments_params, name) == 4);
+C_ASSERT(sizeof(struct http_receive_body_params) == 16);
+
 #endif

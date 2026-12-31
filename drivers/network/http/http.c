@@ -1888,7 +1888,8 @@ static NTSTATUS HttpGetFragmentName(PIRP Irp, ULONG NameOffset, const char **Nam
     ULONG InputLength = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.InputBufferLength;
     const char *End;
 
-    if (InputLength <= NameOffset)
+    /* The I/O manager makes no buffer for a direct request when a length comes with a NULL address */
+    if (!Irp->AssociatedIrp.SystemBuffer || InputLength <= NameOffset)
         return STATUS_INVALID_PARAMETER;
     *Name = (const char *)Irp->AssociatedIrp.SystemBuffer + NameOffset;
     End = memchr(*Name, '\0', InputLength - NameOffset);
@@ -1920,6 +1921,8 @@ static NTSTATUS HttpAddFragment(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
         return STATUS_INSUFFICIENT_RESOURCES;
     if (DataLength)
     {
+        if (!Irp->MdlAddress)
+            return STATUS_INVALID_PARAMETER;
         Data = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority | MdlMappingNoExecute);
         if (!Data)
             return STATUS_INSUFFICIENT_RESOURCES;
@@ -1970,6 +1973,8 @@ static NTSTATUS HttpReadFragment(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
         return Status;
     if (OutputLength)
     {
+        if (!Irp->MdlAddress)
+            return STATUS_INVALID_PARAMETER;
         Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority | MdlMappingNoExecute);
         if (!Buffer)
             return STATUS_INSUFFICIENT_RESOURCES;
@@ -1992,6 +1997,8 @@ static NTSTATUS HttpReadFragment(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
         Length = Fragment->DataLength - (ULONG)Params->offset;
         if (Params->length != HTTP_BYTE_RANGE_TO_EOF)
             Length = (ULONG)Params->length;
+        /* This is the size the caller needs, also when its buffer is smaller. The request is METHOD_OUT_DIRECT,
+           so the I/O manager copies nothing and Information may exceed the buffer */
         Irp->IoStatus.Information = Length;
         if (Length > OutputLength)
             Status = STATUS_BUFFER_OVERFLOW;
