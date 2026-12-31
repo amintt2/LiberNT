@@ -13,11 +13,14 @@
 
 #define KEY_TOTAL 1100
 
+static WCHAR Folder[MAX_PATH];
 static WCHAR HiveName[MAX_PATH];
 static BYTE Big[40000];
 
-static void Test_Build(void)
+/* TRUE when this call created the hive file */
+static BOOL Test_Build(void)
 {
+    BOOL Created;
     ORHKEY Root = NULL, Key = NULL, Again = NULL, Child = NULL;
     DWORD Error, Disposition = 0, Major, Minor, Flags, Number = 0x12345678, i;
     PSECURITY_DESCRIPTOR Descriptor;
@@ -29,7 +32,7 @@ static void Test_Build(void)
     Error = ORCreateHive(&Root);
     ok(Error == ERROR_SUCCESS && Root, "Got error %lu\n", Error);
     if (Error)
-        return;
+        return FALSE;
 
     Error = ORCreateKey(Root, L"Software\\Vendor", L"Class", REG_OPTION_NON_VOLATILE, NULL, &Key, &Disposition);
     ok(Error == ERROR_SUCCESS, "Got error %lu\n", Error);
@@ -90,14 +93,19 @@ static void Test_Build(void)
 
     Error = ORSaveHive(Root, HiveName, 6, 1);
     ok(Error == ERROR_SUCCESS, "Got error %lu\n", Error);
-    Error = ORSaveHive(Root, HiveName, 6, 1);
-    ok(Error == ERROR_ALREADY_EXISTS, "Got error %lu\n", Error);
+    Created = Error == ERROR_SUCCESS;
+    if (Created)
+    {
+        Error = ORSaveHive(Root, HiveName, 6, 1);
+        ok(Error == ERROR_ALREADY_EXISTS, "Got error %lu\n", Error);
+    }
     Error = ORSaveHive(Root, L"never", 4, 0);
     ok(Error == ERROR_INVALID_PARAMETER, "Got error %lu\n", Error);
 
     ORCloseKey(Key);
     Error = ORCloseHive(Root);
     ok(Error == ERROR_SUCCESS, "Got error %lu\n", Error);
+    return Created;
 }
 
 static void Test_Read(void)
@@ -195,22 +203,40 @@ static void Test_Damaged(void)
 {
     ORHKEY Root;
     HANDLE File;
-    DWORD Error, Done;
+    DWORD Error, Done = 0, Size;
     BYTE Byte = 0xff;
+    BOOL Changed;
 
     File = CreateFileW(HiveName, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
     ok(File != INVALID_HANDLE_VALUE, "Error %lu\n", GetLastError());
-    SetFilePointer(File, 40, NULL, FILE_BEGIN);
-    WriteFile(File, &Byte, 1, &Done, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    Changed = SetFilePointer(File, 40, NULL, FILE_BEGIN) == 40;
+    ok(Changed, "Seek: error %lu\n", GetLastError());
+    if (Changed)
+    {
+        Changed = WriteFile(File, &Byte, 1, &Done, NULL) && Done == 1;
+        ok(Changed, "Write: error %lu, %lu bytes\n", GetLastError(), Done);
+    }
     CloseHandle(File);
 
-    Root = (ORHKEY)1;
-    Error = OROpenHive(HiveName, &Root);
-    ok(Error != ERROR_SUCCESS, "A hive with a wrong checksum was opened\n");
-    ok(!Root, "Got %p\n", Root);
+    if (Changed)
+    {
+        Root = (ORHKEY)1;
+        Error = OROpenHive(HiveName, &Root);
+        ok(Error != ERROR_SUCCESS, "A hive with a wrong checksum was opened\n");
+        ok(!Root, "Got %p\n", Root);
+    }
 
     File = CreateFileW(HiveName, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "Truncate: error %lu\n", GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    Size = GetFileSize(File, NULL);
+    ok(Size == 0, "The file still has %lu bytes\n", Size);
     CloseHandle(File);
+    if (Size)
+        return;
     Error = OROpenHive(HiveName, &Root);
     ok(Error != ERROR_SUCCESS, "An empty file was opened\n");
 }
@@ -248,17 +274,51 @@ static void Test_Kernel(void)
     RegCloseKey(Key);
 }
 
+/* The kernel adds its log files next to the hive. The folder is new, so all files in it are from this run. */
+static void Remove_Folder(void)
+{
+    WCHAR Path[MAX_PATH];
+    WIN32_FIND_DATAW Data;
+    HANDLE Find;
+
+    wsprintfW(Path, L"%s\\*", Folder);
+    Find = FindFirstFileW(Path, &Data);
+    if (Find != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                continue;
+            wsprintfW(Path, L"%s\\%s", Folder, Data.cFileName);
+            ok(DeleteFileW(Path), "%ls was not deleted: error %lu\n", Path, GetLastError());
+        } while (FindNextFileW(Find, &Data));
+        FindClose(Find);
+    }
+    ok(RemoveDirectoryW(Folder), "The folder was not deleted: error %lu\n", GetLastError());
+}
+
 START_TEST(offreg)
 {
-    WCHAR Folder[MAX_PATH];
+    WCHAR Temp[MAX_PATH - 64];
+    DWORD Length;
 
-    GetTempPathW(ARRAYSIZE(Folder), Folder);
-    GetTempFileNameW(Folder, L"off", 0, HiveName);
-    DeleteFileW(HiveName);
+    Length = GetTempPathW(ARRAYSIZE(Temp), Temp);
+    ok(Length && Length < ARRAYSIZE(Temp), "Temporary path: %lu, error %lu\n", Length, GetLastError());
+    if (!Length || Length >= ARRAYSIZE(Temp))
+        return;
+    wsprintfW(Folder, L"%soffreg_%lu_%lu", Temp, GetCurrentProcessId(), GetTickCount());
+    wsprintfW(HiveName, L"%s\\hive", Folder);
+    if (!CreateDirectoryW(Folder, NULL))
+    {
+        ok(FALSE, "No new folder %ls: error %lu\n", Folder, GetLastError());
+        return;
+    }
 
-    Test_Build();
-    Test_Read();
-    Test_Kernel();
-    Test_Damaged();
-    DeleteFileW(HiveName);
+    if (Test_Build())
+    {
+        Test_Read();
+        Test_Kernel();
+        Test_Damaged();
+    }
+    Remove_Folder();
 }
