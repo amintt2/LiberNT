@@ -1074,4 +1074,6 @@ BEGIN
     IDS_DESKMENU_SORTBY "S&ort by"
     IDS_DESKMENU_DISPLAY "&Display settings"
     IDS_DESKMENU_PERSONALIZE "Pe&rsonalize"
+    IDS_FOLDERMENU_HIDDEN "&Hidden files"
+    IDS_FOLDERMENU_EXTENSIONS "File e&xtensions"
 END

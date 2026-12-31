@@ -1070,4 +1070,6 @@ BEGIN
     IDS_DESKMENU_SORTBY "S&ortieren nach"
     IDS_DESKMENU_DISPLAY "Anzeige&einstellungen"
     IDS_DESKMENU_PERSONALIZE "&Anpassen"
+    IDS_FOLDERMENU_HIDDEN "Aus&geblendete Dateien"
+    IDS_FOLDERMENU_EXTENSIONS "Datei&erweiterungen"
 END
