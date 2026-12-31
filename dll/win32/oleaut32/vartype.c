@@ -6581,60 +6581,42 @@ HRESULT WINAPI VarBstrFromI4(LONG lIn, LCID lcid, ULONG dwFlags, BSTR* pbstrOut)
 static BSTR VARIANT_BstrReplaceDecimal(const WCHAR * buff, LCID lcid, ULONG dwFlags)
 {
   BSTR bstrOut;
-  WCHAR lpDecimalSep[16];
+  WCHAR lpDecimalSep[16], sign[16] = L"";
 
   /* Native oleaut32 uses the locale-specific decimal separator even in the
      absence of the LOCALE_USE_NLS flag. For example, the Spanish/Latin 
      American locales will see "one thousand and one tenth" as "1000,1" 
      instead of "1000.1" (notice the comma). The following code checks for
-     the need to replace the decimal separator, and if so, will prepare an
-     appropriate NUMBERFMTW structure to do the job via GetNumberFormatW().
+     the need to replace the decimal separator. GetNumberFormatW() cannot do
+     it, because it takes at most nine decimal digits.
    */
-  GetLocaleInfoW(lcid, LOCALE_SDECIMAL | (dwFlags & LOCALE_NOUSEROVERRIDE),
-                 lpDecimalSep, ARRAY_SIZE(lpDecimalSep));
-  if (lpDecimalSep[0] == '.' && lpDecimalSep[1] == '\0')
+  if (!GetLocaleInfoW(lcid, LOCALE_SDECIMAL | (dwFlags & LOCALE_NOUSEROVERRIDE),
+                      lpDecimalSep, ARRAY_SIZE(lpDecimalSep)) ||
+      (lpDecimalSep[0] == '.' && lpDecimalSep[1] == '\0') ||
+      (buff[0] == '-' && !GetLocaleInfoW(lcid, LOCALE_SNEGATIVESIGN | (dwFlags & LOCALE_NOUSEROVERRIDE),
+                                         sign, ARRAY_SIZE(sign))))
   {
-    /* locale is compatible with English - return original string */
+    /* locale is unknown or compatible with English - return original string */
     bstrOut = SysAllocString(buff);
   }
   else
   {
-    WCHAR *p, *e;
-    WCHAR numbuff[256];
-    WCHAR empty[] = L"";
-    NUMBERFMTW minFormat;
-
-    minFormat.NumDigits = 0;
-    minFormat.Grouping = 0;
-    minFormat.lpDecimalSep = lpDecimalSep;
-    minFormat.lpThousandSep = empty;
-    minFormat.NegativeOrder = 1; /* NLS_NEG_LEFT */
+    const WCHAR *digits = buff, *point;
+    WCHAR numbuff[300];
+    DWORD leading_zero = 1;
+    int len;
 
     GetLocaleInfoW(lcid, LOCALE_ILZERO | LOCALE_RETURN_NUMBER | (dwFlags & LOCALE_NOUSEROVERRIDE),
-                   (WCHAR *)&minFormat.LeadingZero, sizeof(DWORD)/sizeof(WCHAR) );
+                   (WCHAR *)&leading_zero, sizeof(DWORD)/sizeof(WCHAR) );
+    if (*digits == '-') digits++;
+    if (!leading_zero && digits[0] == '0' && digits[1] == '.') digits++;
 
-    /* count number of decimal digits in string */
-    p = wcschr(buff, '.');
-    e = wcschr(p ? ++p : buff, 'E');
-    if (p) minFormat.NumDigits = e ? e - p : lstrlenW(p);
-
-    if (e) *e = '\0';
-    numbuff[0] = '\0';
-    if (!GetNumberFormatW(lcid, 0, buff, &minFormat, numbuff, ARRAY_SIZE(numbuff)))
-    {
-      WARN("GetNumberFormatW() failed, returning raw number string instead\n");
-      bstrOut = SysAllocString(buff);
-    }
+    if ((point = wcschr(digits, '.')))
+      len = swprintf(numbuff, ARRAY_SIZE(numbuff), L"%ls%.*ls%ls%ls", sign, (int)(point - digits), digits, lpDecimalSep, point + 1);
     else
-    {
-      if (e)
-      {
-        *e = 'E';
-        wcscat(numbuff, e);
-      }
-      TRACE("created minimal NLS string %s\n", debugstr_w(numbuff));
-      bstrOut = SysAllocString(numbuff);
-    }
+      len = swprintf(numbuff, ARRAY_SIZE(numbuff), L"%ls%ls", sign, digits);
+    TRACE("created minimal NLS string %s\n", debugstr_w(len < 0 ? buff : numbuff));
+    bstrOut = SysAllocString(len < 0 ? buff : numbuff);
   }
   return bstrOut;
 }
