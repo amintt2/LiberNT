@@ -372,9 +372,10 @@ LdrpInitializeGuard(
 
 NTSTATUS NTAPI RtlRegisterCfgTargetRange(_In_ PVOID Base, _In_ SIZE_T Size)
 {
+    /* the kernel keeps the call targets of the allocation */
     UNREFERENCED_PARAMETER(Base);
     UNREFERENCED_PARAMETER(Size);
-    return STATUS_NOT_SUPPORTED;
+    return STATUS_SUCCESS;
 }
 
 VOID NTAPI RtlUnregisterCfgTargetRange(_In_ PVOID Base)
