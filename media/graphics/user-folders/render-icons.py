@@ -9,7 +9,7 @@ Papirus design size nearest above it. BADGED icons draw a Papirus emblem,
 unmodified, over the bottom-right quarter of another Papirus icon; ON_SCREEN
 icons draw the stroked lines of another Papirus icon, without its filled
 background tile, centered on the screen of the Papirus computer at the screen
-height. Oxygen frames use the Oxygen PNG of the frame size, or the scalable
+height. FOLDER_PARTS icons draw only some shapes of a Papirus folder. Oxygen frames use the Oxygen PNG of the frame size, or the scalable
 Oxygen SVG where Oxygen has no PNG of that size. ClassicOS frames use the
 design of the frame size, else the largest design of at least 24 pixels that
 divides it, else the nearest design above it.
@@ -17,6 +17,7 @@ divides it, else the nearest design above it.
 
 import gzip
 import io
+import itertools
 import json
 import re
 from pathlib import Path
@@ -51,6 +52,11 @@ ICONS = (
     ("preferences-system-windows", ("base/applications/dwmsettings/res/dwm-settings.ico",)),
     ("yast-vm-install", ("base/setup/libernt/res/libernt.ico",)),
     ("tux", ("subsystems/linux/lxwinhost/res/linux.ico",)),
+)
+# The shapes of the folder that lie behind and before its contents, by their place in the drawing
+FOLDER_PARTS = (
+    ("folder-yellow", (0, 1, 5), "dll/win32/shell32/res/icons/16725.ico"),
+    ("folder-yellow", (2, 4), "dll/win32/shell32/res/icons/16726.ico"),
 )
 SCREENS = {
     "computer": {16: (2, 3, 14, 11), 22: (1, 2, 21, 16), 24: (2, 3, 22, 17), 32: (3, 5, 29, 22), 48: (4, 6, 44, 34), 64: (6, 9, 58, 44)},
@@ -92,6 +98,7 @@ MOREWAITA = (
 FLUENTUI = (
     ("settings", ("base/applications/systemsettings/res/systemsettings.ico",)),
     ("key", ("dll/win32/shell32/res/icons/16723.ico",)),
+    ("laptop", ("dll/win32/shell32/res/icons/16724.ico",)),
 )
 OXYGEN = (
     ("computer", ("dll/win32/devmgr/resources/computer.ico",)),
@@ -166,10 +173,13 @@ def write_bitmap(image, path):
     path.write_bytes(header + info + pixels)
 
 
-def render(svg, size, strokes_only=False):
+def render(svg, size, strokes_only=False, shapes=None):
     text = gzip.decompress(svg.read_bytes()).decode() if svg.suffix == ".svgz" else svg.read_text()
     if strokes_only:
         text = re.sub(r"<(?:path|rect)\b(?![^>]*stroke:)[^>]*/>", "", text)
+    if shapes is not None:
+        places = itertools.count()
+        text = re.sub(r"<(?:path|rect)\b[^>]*/>", lambda shape: shape[0] if next(places) in shapes else "", text)
     png = bytes(resvg_py.svg_to_bytes(svg_string=text, width=size, height=size))
     with Image.open(io.BytesIO(png)) as image:
         return image.convert("RGBA")
@@ -232,6 +242,11 @@ def main():
         for target in targets:
             write_frames(frames, root / target)
             print(f"{name} -> {target}")
+    for name, shapes, target in FOLDER_PARTS:
+        # The 16 pixel design is one shape without parts
+        write_frames([render(designs[name][pick(name, max(size, 22))], size, shapes=shapes) for size in SIZES],
+                     root / target)
+        print(f"{name} {shapes} -> {target}")
     for name, badge, targets in BADGED:
         frames = []
         for size in SIZES:
