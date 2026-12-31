@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <wine/test.h>
 
+extern void func_UserMarshal64(void);
 extern void func_globaloptions(void);
 extern void func_initializespy(void);
 extern void func_localserver(void);
@@ -29,6 +30,7 @@ extern void func_MtaCallTeardown(void);
 extern void func_ObjectCollectionMta(void);
 const struct test winetest_testlist[] =
 {
+    { "UserMarshal64", func_UserMarshal64 },
     { "globaloptions", func_globaloptions },
     { "initializespy", func_initializespy },
     { "localserver", func_localserver },

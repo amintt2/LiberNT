@@ -49,7 +49,8 @@ list(APPEND SOURCE
     stg_prop.c
     stg_stream.c
     storage32.c
-    usrmarshal.c)
+    usrmarshal.c
+    usrmarshal64.c)
 
 if(MSVC AND (ARCH STREQUAL "i386"))
     add_definitions(-D__ASM_EXTERN_THISCALL_WRAPPER)

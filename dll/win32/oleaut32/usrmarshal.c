@@ -673,7 +673,11 @@ void WINAPI VARIANT_UserFree(ULONG *pFlags, VARIANT *pvar)
 /* LPSAFEARRAY */
 
 /* Get the number of cells in a SafeArray */
+#ifdef __LIBERNT__
+ULONG SAFEARRAY_GetCellCount(const SAFEARRAY *psa)
+#else
 static ULONG SAFEARRAY_GetCellCount(const SAFEARRAY *psa)
+#endif
 {
     const SAFEARRAYBOUND* psab = psa->rgsabound;
     USHORT cCount = psa->cDims;
@@ -690,7 +694,11 @@ static ULONG SAFEARRAY_GetCellCount(const SAFEARRAY *psa)
     return ulNumCells;
 }
 
+#ifdef __LIBERNT__
+SF_TYPE SAFEARRAY_GetUnionType(SAFEARRAY *psa)
+#else
 static inline SF_TYPE SAFEARRAY_GetUnionType(SAFEARRAY *psa)
+#endif
 {
     VARTYPE vt;
     HRESULT hr;

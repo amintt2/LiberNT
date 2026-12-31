@@ -27,6 +27,7 @@ list(APPEND SOURCE
     ${OLEAUT32_THUNKS_SOURCE}
     typelib.c
     usrmarshal.c
+    usrmarshal64.c
     varformat.c
     variant.c
     vartype.c)

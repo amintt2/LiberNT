@@ -148,6 +148,10 @@ IMPL_WIREM_HANDLE(HDC)
 IMPL_WIREM_HANDLE(HICON)
 IMPL_WIREM_HANDLE(HMENU)
 IMPL_WIREM_HANDLE(HWND)
+#ifdef __LIBERNT__
+IMPL_WIREM_HANDLE(HMONITOR)
+IMPL_WIREM_HANDLE(HRGN)
+#endif
 
 #ifdef __LIBERNT__
 #define IMPL_WIREM_HANDLE64(type) \
@@ -181,6 +185,8 @@ IMPL_WIREM_HANDLE64(HDC)
 IMPL_WIREM_HANDLE64(HICON)
 IMPL_WIREM_HANDLE64(HMENU)
 IMPL_WIREM_HANDLE64(HWND)
+IMPL_WIREM_HANDLE64(HMONITOR)
+IMPL_WIREM_HANDLE64(HRGN)
 #endif
 
 /******************************************************************************
@@ -732,8 +738,19 @@ void __RPC_USER HBITMAP_UserFree64(ULONG *flags, HBITMAP *bmp)
  */
 ULONG __RPC_USER HPALETTE_UserSize(ULONG *pFlags, ULONG StartingSize, HPALETTE *phPal)
 {
+#ifdef __LIBERNT__
+    TRACE("%s, %lu, %p.\n", debugstr_user_flags(pFlags), StartingSize, *phPal);
+
+    ALIGN_LENGTH(StartingSize, 3);
+    StartingSize += 2 * sizeof(ULONG);
+    if (LOWORD(*pFlags) != MSHCTX_INPROC && *phPal)
+        StartingSize += sizeof(ULONG) + 2 * sizeof(WORD) +
+                        GetPaletteEntries(*phPal, 0, 0, NULL) * sizeof(PALETTEENTRY);
+    return StartingSize;
+#else
     FIXME(":stub\n");
     return StartingSize;
+#endif
 }
 
 /******************************************************************************
@@ -757,8 +774,34 @@ ULONG __RPC_USER HPALETTE_UserSize(ULONG *pFlags, ULONG StartingSize, HPALETTE *
  */
 unsigned char * __RPC_USER HPALETTE_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, HPALETTE *phPal)
 {
+#ifdef __LIBERNT__
+    LOGPALETTE *remote;
+    UINT count;
+
+    TRACE("%s, %p, %p.\n", debugstr_user_flags(pFlags), pBuffer, *phPal);
+
+    while ((ULONG_PTR)pBuffer & 3)
+        *pBuffer++ = 0;
+    *(ULONG *)pBuffer = LOWORD(*pFlags) == MSHCTX_INPROC ? WDT_INPROC_CALL : WDT_REMOTE_CALL;
+    pBuffer += sizeof(ULONG);
+    *(ULONG *)pBuffer = HandleToULong(*phPal);
+    pBuffer += sizeof(ULONG);
+    if (LOWORD(*pFlags) == MSHCTX_INPROC || !*phPal)
+        return pBuffer;
+
+    count = GetPaletteEntries(*phPal, 0, 0, NULL);
+    *(ULONG *)pBuffer = count;
+    pBuffer += sizeof(ULONG);
+    remote = (LOGPALETTE *)pBuffer;
+    remote->palVersion = 0x300;
+    remote->palNumEntries = count;
+    if (GetPaletteEntries(*phPal, 0, count, remote->palPalEntry) != count)
+        RaiseException(E_INVALIDARG, 0, 0, NULL);
+    return pBuffer + FIELD_OFFSET(LOGPALETTE, palPalEntry) + count * sizeof(PALETTEENTRY);
+#else
     FIXME(":stub\n");
     return pBuffer;
+#endif
 }
 
 /******************************************************************************
@@ -782,8 +825,39 @@ unsigned char * __RPC_USER HPALETTE_UserMarshal(ULONG *pFlags, unsigned char *pB
  */
 unsigned char * __RPC_USER HPALETTE_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer, HPALETTE *phPal)
 {
+#ifdef __LIBERNT__
+    const LOGPALETTE *remote;
+    ULONG context, count;
+    LONG handle;
+
+    TRACE("%s, %p, %p.\n", debugstr_user_flags(pFlags), pBuffer, phPal);
+
+    ALIGN_POINTER(pBuffer, 3);
+    context = *(ULONG *)pBuffer;
+    pBuffer += sizeof(ULONG);
+    handle = *(LONG *)pBuffer;
+    pBuffer += sizeof(LONG);
+    if (context != WDT_INPROC_CALL && context != WDT_REMOTE_CALL)
+        RaiseException(RPC_S_INVALID_TAG, 0, 0, NULL);
+    if (context == WDT_INPROC_CALL || !handle)
+    {
+        *phPal = LongToHandle(handle);
+        return pBuffer;
+    }
+
+    count = *(ULONG *)pBuffer;
+    pBuffer += sizeof(ULONG);
+    remote = (const LOGPALETTE *)pBuffer;
+    if (count != remote->palNumEntries)
+        RaiseException(RPC_X_BAD_STUB_DATA, 0, 0, NULL);
+    *phPal = CreatePalette(remote);
+    if (!*phPal)
+        RaiseException(E_OUTOFMEMORY, 0, 0, NULL);
+    return pBuffer + FIELD_OFFSET(LOGPALETTE, palPalEntry) + count * sizeof(PALETTEENTRY);
+#else
     FIXME(":stub\n");
     return pBuffer;
+#endif
 }
 
 /******************************************************************************
@@ -1025,7 +1099,14 @@ void __RPC_USER HGLOBAL_UserFree(ULONG *pFlags, HGLOBAL *phGlobal)
  */
 void __RPC_USER HPALETTE_UserFree(ULONG *pFlags, HPALETTE *phPal)
 {
+#ifdef __LIBERNT__
+    TRACE("%s, %p.\n", debugstr_user_flags(pFlags), *phPal);
+
+    if (LOWORD(*pFlags) != MSHCTX_INPROC && *phPal)
+        DeleteObject(*phPal);
+#else
     FIXME(":stub\n");
+#endif
 }
 
 /******************************************************************************
