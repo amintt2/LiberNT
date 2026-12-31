@@ -10,11 +10,13 @@ private:
     HKEY hkeyProgID;
     BOOL bByExeName;
     BOOL bUserChoice;
+    BOOL bUnknown;
 
 #ifdef __LIBERNT__
     void CloseKeys();
 #endif
     HRESULT GetValue(HKEY hkey, const WCHAR *name, void **data, DWORD *data_size);
+    static HRESULT GetUnknownCommand(LPCWSTR verb, WCHAR **command);
     HRESULT GetCommand(const WCHAR *extra, WCHAR **command);
     HRESULT GetExecutable(LPCWSTR pszExtra, LPWSTR path, DWORD pathlen, DWORD *len);
     HRESULT ReturnData(void *out, DWORD *outlen, const void *data, DWORD datalen);
