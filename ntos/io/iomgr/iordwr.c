@@ -377,7 +377,9 @@ IopIssueRequest(
     PIO_STATUS_BLOCK CallerIosb = NULL;
     IO_STATUS_BLOCK LocalIosb;
     KEVENT LocalEvent;
+    BOOLEAN Synchronous;
     BOOLEAN LocalWait;
+    BOOLEAN Is32Bit = FALSE;
     BOOLEAN Deferred;
     NTSTATUS Status, FinalStatus;
 
@@ -389,9 +391,17 @@ IopIssueRequest(
     KeClearEvent(&Request->FileObject->Event);
 
     /* A synchronous service returns only once its request is done, even on a file opened for asynchronous I/O */
-    LocalWait = !Request->SynchIo && (Request->Irp->Flags & IRP_SYNCHRONOUS_API);
+    Synchronous = BooleanFlagOn(Request->Irp->Flags, IRP_SYNCHRONOUS_API);
+    LocalWait = !Request->SynchIo && Synchronous;
+
+    /* A filter may turn an inline success into an error, which signals nothing. Only the deferred completion tells */
+    if (Synchronous) Request->Irp->Flags |= IRP_DEFER_IO_COMPLETION;
+
     if (LocalWait)
     {
+        /* The file may be gone once the request is done */
+        Is32Bit = IopIs32BitFileIo(Request->FileObject, Request->PreviousMode);
+
         ASSERT(Request->Irp->UserEvent == NULL);
 
         KeInitializeEvent(&LocalEvent, NotificationEvent, FALSE);
@@ -418,16 +428,21 @@ IopIssueRequest(
     if (Deferred && Status != STATUS_PENDING)
     {
         FinalStatus = IopCompleteDeferredIrp(Request->Irp, Request->FileObject);
-        if (LocalWait) Status = FinalStatus;
+        if (Synchronous) Status = FinalStatus;
     }
 
     if (LocalWait)
     {
-        /* An error the driver gave straight back left the status block alone and signalled nothing */
-        if (Status != STATUS_PENDING && NT_ERROR(Status)) return Status;
-
-        IopWaitForLocalRequest(&LocalEvent, Request->Irp, Request->PreviousMode);
-        if (Status == STATUS_PENDING) Status = LocalIosb.Status;
+        if (Status == STATUS_PENDING)
+        {
+            IopWaitForLocalRequest(&LocalEvent, Request->Irp, Request->PreviousMode);
+            Status = LocalIosb.Status;
+        }
+        else if (NT_ERROR(Status))
+        {
+            /* An error without a wait left the status block alone */
+            return Status;
+        }
 
         if (Request->PreviousMode == KernelMode)
         {
@@ -437,9 +452,7 @@ IopIssueRequest(
 
         _SEH2_TRY
         {
-            IopWriteIoStatusBlock(CallerIosb,
-                                  &LocalIosb,
-                                  IopIs32BitFileIo(Request->FileObject, Request->PreviousMode));
+            IopWriteIoStatusBlock(CallerIosb, &LocalIosb, Is32Bit);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
