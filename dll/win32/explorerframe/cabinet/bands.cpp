@@ -760,19 +760,11 @@ CCabinetAddressBand::ButtonScreenRect(UINT id)
 }
 
 void
-CCabinetAddressBand::AnimateChevron(UINT id, BOOL open)
+CCabinetAddressBand::ShowChevron(UINT id, BOOL open)
 {
-    static const int Frames[] = { 2, 3, 4 };
-
     SendMessageW(m_Toolbar, TB_PRESSBUTTON, id, MAKELONG(open, 0));
-    for (int i = 0; i < (int)_countof(Frames); i++)
-    {
-        int frame = open ? Frames[i] : (i + 1 < (int)_countof(Frames) ? Frames[_countof(Frames) - 2 - i] : 0);
-        SendMessageW(m_Toolbar, TB_CHANGEBITMAP, id, MAKELPARAM(frame, 0));
-        UpdateWindow(m_Toolbar);
-        if (i + 1 < (int)_countof(Frames))
-            Sleep(16);
-    }
+    SendMessageW(m_Toolbar, TB_CHANGEBITMAP, id, MAKELPARAM(open ? 4 : 0, 0));
+    UpdateWindow(m_Toolbar);
 }
 
 void
@@ -853,12 +845,12 @@ CCabinetAddressBand::ShowChildren(int index)
     if (count)
     {
         UINT id = index < 0 ? IDC_CRUMB_ROOT_CHEVRON : IDC_CRUMB_CHEVRON(index);
-        AnimateChevron(id, TRUE);
+        ShowChevron(id, TRUE);
         command = TrackPopupMenuEx(popup, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, anchor.left, anchor.bottom,
                                    m_hwnd, NULL);
         NoteMenuDismiss(id);
         if (m_Toolbar)
-            AnimateChevron(id, FALSE);
+            ShowChevron(id, FALSE);
     }
     else
         command = 0;

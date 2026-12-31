@@ -2984,8 +2984,6 @@ public:
                 // TODO:
                 break;
             case TRAYCMD_SWITCH_USER_DIALOG:
-                UpdateWindow();
-                Sleep(100);
                 //DisconnectWindowsDialog(m_DesktopWnd); // FIXME: shell32
                 break;
             case IDM_SEARCH:
