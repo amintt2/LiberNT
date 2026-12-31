@@ -577,6 +577,20 @@ BOOL WINAPI GetStandardColorSpaceProfileW( PCWSTR machine, DWORD id, PWSTR profi
         return FALSE;
     }
 
+#ifdef __LIBERNT__
+    if (get_standard_space( id, rgbprofile ))
+    {
+        len = (lstrlenW( rgbprofile ) + 1) * sizeof(WCHAR);
+        if (*size < len)
+        {
+            *size = len;
+            SetLastError( ERROR_MORE_DATA );
+            return FALSE;
+        }
+        lstrcpyW( profile, rgbprofile );
+        return TRUE;
+    }
+#endif
     GetColorDirectoryW( machine, rgbprofile, &len );
 
     switch (id)
@@ -1248,6 +1262,9 @@ BOOL WINAPI SetColorProfileElement( HPROFILE handle, TAGTYPE type, DWORD offset,
         return FALSE;
     }
     ret = set_tag_data( profile, type, offset, buffer, size );
+#ifdef __LIBERNT__
+    if (ret) reload_profile( profile );
+#endif
     release_object( &profile->hdr );
     return ret;
 }
@@ -1279,6 +1296,9 @@ BOOL WINAPI SetColorProfileHeader( HPROFILE handle, PPROFILEHEADER header )
         return FALSE;
     }
     set_profile_header( profile, header );
+#ifdef __LIBERNT__
+    reload_profile( profile );
+#endif
     release_object( &profile->hdr );
     return TRUE;
 }
@@ -1383,6 +1403,9 @@ void close_profile( struct object *obj )
             {
                 ERR( "Unable to write color profile\n" );
             }
+#ifdef __LIBERNT__
+            else SetEndOfFile( profile->file );
+#endif
         }
         CloseHandle( profile->file );
     }
@@ -1550,6 +1573,7 @@ BOOL WINAPI CloseColorProfile( HPROFILE handle )
     return TRUE;
 }
 
+#ifndef __LIBERNT__
 /******************************************************************************
  * WcsGetUsePerUserProfiles               [MSCMS.@]
  */
@@ -1559,6 +1583,7 @@ BOOL WINAPI WcsGetUsePerUserProfiles( const WCHAR* name, DWORD class, BOOL* use_
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
 }
+#endif
 
 /******************************************************************************
  * WcsEnumColorProfilesSize               [MSCMS.@]
@@ -1617,7 +1642,7 @@ BOOL WINAPI WcsEnumColorProfilesSize( WCS_PROFILE_MANAGEMENT_SCOPE scope, ENUMTY
  * WcsGetDefaultColorProfile         [MSCMS.@]
  */
 #ifdef __LIBERNT__
-static HKEY wcs_open_default_key( WCS_PROFILE_MANAGEMENT_SCOPE scope, PCWSTR device_name, BOOL create )
+HKEY wcs_open_default_key( WCS_PROFILE_MANAGEMENT_SCOPE scope, PCWSTR device_name, BOOL create )
 {
     WCHAR path[MAX_PATH];
     HKEY key = NULL;
@@ -1774,6 +1799,7 @@ BOOL WINAPI WcsGetDefaultColorProfileSize( WCS_PROFILE_MANAGEMENT_SCOPE scope, P
 }
 #endif
 
+#ifndef __LIBERNT__
 /******************************************************************************
  * WcsGetDefaultRednderingIntent      [MSCMS.@]
  */
@@ -1783,6 +1809,7 @@ BOOL WINAPI WcsGetDefaultRenderingIntent( WCS_PROFILE_MANAGEMENT_SCOPE scope, PD
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
 }
+#endif
 
 /******************************************************************************
  * WcsOpenColorProfileA               [MSCMS.@]

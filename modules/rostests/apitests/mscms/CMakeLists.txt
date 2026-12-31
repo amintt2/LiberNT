@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    ColorTransforms.c
     DisplayProfile.c
     InstallProfileName.c
     ProfileSize.c

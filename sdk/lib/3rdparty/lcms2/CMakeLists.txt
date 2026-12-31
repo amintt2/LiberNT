@@ -15,6 +15,7 @@ add_library(lcms2
     src/cmspack.c
     src/cmspcs.c
     src/cmsplugin.c
+    src/cmsps2.c
     src/cmssamp.c
     src/cmstypes.c
     src/cmsvirt.c
