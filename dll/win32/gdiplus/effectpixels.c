@@ -552,6 +552,25 @@ int effect_to_palette(const unsigned char *bits, int width, int height, int diff
         else if (transparent == palette_count) transparent = i;
     }
 
+    /* without a transparent entry the nearest one to transparent black stands for it */
+    if (transparent == palette_count)
+    {
+        unsigned int best_distance = ~0u;
+
+        for (i = 0; i < palette_count; i++)
+        {
+            unsigned int distance = 0;
+
+            for (c = 0; c < EFFECT_CHANNELS; c++)
+                distance += (palette[i] >> (c * 8) & 0xff) * (palette[i] >> (c * 8) & 0xff);
+            if (distance < best_distance)
+            {
+                best_distance = distance;
+                transparent = i;
+            }
+        }
+    }
+
     if (diffused)
     {
         errors = calloc(width, 6 * sizeof(*errors));
@@ -567,7 +586,7 @@ int effect_to_palette(const unsigned char *bits, int width, int height, int diff
             int value[3];
             unsigned int color, best = 0, best_distance = ~0u;
 
-            if (transparent != palette_count && bits[EFFECT_ALPHA] < alpha_limit)
+            if (bits[EFFECT_ALPHA] < alpha_limit)
             {
                 *indexes++ = transparent;
                 continue;
