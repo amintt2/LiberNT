@@ -84,6 +84,22 @@ BEGIN
     IDS_TRAYQUICKSETTINGS_TOOLTIP "Quick settings"
     IDS_TASKBAR_MORE "Show hidden taskbar buttons"
     IDS_TASKBAR_SEARCH "Search"
+    IDS_QS_SOUND "Sound"
+    IDS_QS_BRIGHTNESS "Brightness"
+    IDS_QS_POWERMODE "Power mode"
+    IDS_QS_ON "On"
+    IDS_QS_OFF "Off"
+    IDS_QS_NOTAVAILABLE "Not available"
+    IDS_QS_CONNECTED "Connected"
+    IDS_QS_NOTCONNECTED "Not connected"
+    IDS_QS_OUTPUT "Sound output"
+    IDS_QS_APPS "Volume per app"
+    IDS_QS_RESET "Reset all to 100"
+    IDS_QS_MUTED "Muted"
+    IDS_QS_MOREOUTPUTS "More outputs"
+    IDS_QS_BATTERY "Battery"
+    IDS_QS_SETTINGS "Settings"
+    IDS_QS_SYSTEMSOUNDS "System sounds"
 END
 
 STRINGTABLE

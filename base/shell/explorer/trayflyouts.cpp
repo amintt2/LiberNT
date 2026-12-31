@@ -6,6 +6,7 @@
 #include <libernt/dwmframe.h>
 #include <libernt/nlaprobe.h>
 #include <shellframe.h>
+#include "quicksound.h"
 #include <winioctl.h>
 #include <ntddvdeo.h>
 #include <libernt/rddm/rxgkmonitor.h>
@@ -3924,6 +3925,8 @@ struct TFYVOLUME
     }
 };
 
+#define TFY_MAX_SESSIONS 8
+
 struct TFYMIXROW
 {
     ISimpleAudioVolume *pVolume;
@@ -5835,6 +5838,98 @@ BOOL TrayVolume_HandleAppCommand(UINT uAppCmd)
 
 VOID TrayMixer_Open(const RECT *prcAnchor);
 
+static BOOL
+TfyProcessPath(DWORD dwPid, LPWSTR pszPath, DWORD cchPath)
+{
+    HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, dwPid);
+    BOOL bResult;
+
+    if (!hProcess)
+        hProcess = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, dwPid);
+    if (!hProcess)
+        return FALSE;
+    bResult = QueryFullProcessImageNameW(hProcess, 0, pszPath, &cchPath);
+    CloseHandle(hProcess);
+    return bResult;
+}
+
+static VOID
+TfyFreeSessions(CAtlArray<TFYMIXROW> &Rows)
+{
+    for (SIZE_T i = 0; i < Rows.GetCount(); i++)
+    {
+        Rows[i].pVolume->Release();
+        Rows[i].pControl->Release();
+    }
+    Rows.SetCount(0);
+}
+
+static VOID
+TfyCollectSessions(IMMDevice *pDevice, CAtlArray<TFYMIXROW> &Rows)
+{
+    CComPtr<IAudioSessionManager2> pManager;
+    CComPtr<IAudioSessionEnumerator> pSessions;
+    int nCount = 0;
+
+    TfyFreeSessions(Rows);
+    if (FAILED(pDevice->Activate(IID_IAudioSessionManager2, CLSCTX_INPROC_SERVER, NULL, (void **)&pManager)) ||
+        FAILED(pManager->GetSessionEnumerator(&pSessions)) || FAILED(pSessions->GetCount(&nCount)))
+    {
+        return;
+    }
+    for (int i = 0; i < nCount && Rows.GetCount() < TFY_MAX_SESSIONS; i++)
+    {
+        CComPtr<IAudioSessionControl> pControl;
+        TFYMIXROW row;
+        AudioSessionState state;
+        LPWSTR pszName = NULL;
+        WCHAR szPath[MAX_PATH];
+        float fLevel = 1.0f;
+
+        ZeroMemory(&row, sizeof(row));
+        if (FAILED(pSessions->GetSession(i, &pControl)) ||
+            FAILED(pControl->QueryInterface(IID_PPV_ARG(IAudioSessionControl2, &row.pControl))))
+        {
+            continue;
+        }
+        if ((SUCCEEDED(row.pControl->GetState(&state)) && state == AudioSessionStateExpired) ||
+            FAILED(pControl->QueryInterface(IID_PPV_ARG(ISimpleAudioVolume, &row.pVolume))))
+        {
+            row.pControl->Release();
+            continue;
+        }
+        row.pControl->GetProcessId(&row.dwPid);
+        if (SUCCEEDED(row.pControl->GetDisplayName(&pszName)) && pszName)
+        {
+            StringCchCopyW(row.szName, _countof(row.szName), pszName);
+            CoTaskMemFree(pszName);
+        }
+        if (!row.szName[0] && row.dwPid && TfyProcessPath(row.dwPid, szPath, _countof(szPath)))
+        {
+            StringCchCopyW(row.szName, _countof(row.szName), PathFindFileNameW(szPath));
+            PathRemoveExtensionW(row.szName);
+        }
+        if (!row.szName[0])
+            ShellLoadString(IDS_QS_SYSTEMSOUNDS, L"System sounds", row.szName, _countof(row.szName));
+        row.pVolume->GetMasterVolume(&fLevel);
+        row.pVolume->GetMute(&row.bMute);
+        row.nPercent = (int)(fLevel * 100.0f + 0.5f);
+        Rows.Add(row);
+    }
+}
+
+static VOID
+TfyApplySession(TFYMIXROW &row, int nPercent)
+{
+    row.nPercent = nPercent;
+    row.pVolume->SetMasterVolume((float)nPercent / 100.0f, NULL);
+    if (row.bMute && nPercent > 0)
+    {
+        row.bMute = FALSE;
+        row.pVolume->SetMute(FALSE, NULL);
+    }
+}
+
 class CTrayVolumeWnd :
     public CWindowImpl<CTrayVolumeWnd, CWindow, CTrayFlyoutTraits>,
     public CTrayFlyoutAnimation
@@ -5847,7 +5942,6 @@ public:
     CComPtr<IMMDeviceEnumerator> m_pEnum;
     CComPtr<IMMDevice> m_pDevice;
     CComPtr<IAudioEndpointVolume> m_pEndpointVolume;
-    CComPtr<IAudioSessionManager2> m_pSessionMgr;
     CAtlArray<TFYMIXROW> m_Rows;
     BOOL m_bComVolume;
     BOOL m_bAudioLoaded;
@@ -5880,52 +5974,9 @@ public:
 
     int Sc(int v) const { return ShellScaleForDpi(v); }
 
-    VOID FreeRows()
-    {
-        for (SIZE_T i = 0; i < m_Rows.GetCount(); i++)
-        {
-            if (m_Rows[i].pVolume)
-                m_Rows[i].pVolume->Release();
-            if (m_Rows[i].pControl)
-                m_Rows[i].pControl->Release();
-        }
-        m_Rows.SetCount(0);
-    }
-
-    VOID ResolveSessionName(TFYMIXROW *pRow)
-    {
-        if (pRow->szName[0])
-            return;
-
-        if (pRow->dwPid)
-        {
-            HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pRow->dwPid);
-            if (!hProcess)
-                hProcess = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pRow->dwPid);
-            if (hProcess)
-            {
-                WCHAR szPath[MAX_PATH];
-                DWORD cch = _countof(szPath);
-                if (QueryFullProcessImageNameW(hProcess, 0, szPath, &cch))
-                {
-                    LPCWSTR pszFile = PathFindFileNameW(szPath);
-                    StringCchCopyW(pRow->szName, _countof(pRow->szName), pszFile);
-                    PathRemoveExtensionW(pRow->szName);
-                }
-                CloseHandle(hProcess);
-            }
-        }
-
-        if (!pRow->szName[0])
-            StringCchCopyW(pRow->szName, _countof(pRow->szName), L"System Sounds");
-    }
-
     VOID BuildAudio()
     {
-        CComPtr<IAudioSessionEnumerator> pSessions;
-        int nCount = 0;
-        FreeRows();
-        m_pSessionMgr.Release();
+        TfyFreeSessions(m_Rows);
         m_pEndpointVolume.Release();
         m_pDevice.Release();
         m_pEnum.Release();
@@ -5951,54 +6002,7 @@ public:
                 }
             }
 
-            if (SUCCEEDED(m_pDevice->Activate(IID_IAudioSessionManager2, CLSCTX_INPROC_SERVER,
-                                              NULL, (void **)&m_pSessionMgr)) &&
-                SUCCEEDED(m_pSessionMgr->GetSessionEnumerator(&pSessions)) &&
-                SUCCEEDED(pSessions->GetCount(&nCount)))
-            {
-                for (int i = 0; i < nCount && m_Rows.GetCount() < 8; i++)
-                {
-                    CComPtr<IAudioSessionControl> pControl;
-                    TFYMIXROW row;
-                    AudioSessionState state;
-                    LPWSTR pszName = NULL;
-
-                    ZeroMemory(&row, sizeof(row));
-
-                    if (FAILED(pSessions->GetSession(i, &pControl)))
-                        continue;
-                    if (FAILED(pControl->QueryInterface(IID_PPV_ARG(IAudioSessionControl2, &row.pControl))))
-                        continue;
-                    if (SUCCEEDED(row.pControl->GetState(&state)) &&
-                        state == AudioSessionStateExpired)
-                    {
-                        row.pControl->Release();
-                        continue;
-                    }
-                    if (FAILED(pControl->QueryInterface(IID_PPV_ARG(ISimpleAudioVolume, &row.pVolume))))
-                    {
-                        row.pControl->Release();
-                        continue;
-                    }
-
-                    row.pControl->GetProcessId(&row.dwPid);
-                    if (SUCCEEDED(row.pControl->GetDisplayName(&pszName)) && pszName)
-                    {
-                        StringCchCopyW(row.szName, _countof(row.szName), pszName);
-                        CoTaskMemFree(pszName);
-                    }
-                    ResolveSessionName(&row);
-
-                    float fLevel = 1.0f;
-                    BOOL bMute = FALSE;
-                    row.pVolume->GetMasterVolume(&fLevel);
-                    row.pVolume->GetMute(&bMute);
-                    row.nPercent = (int)(fLevel * 100.0f + 0.5f);
-                    row.bMute = bMute;
-
-                    m_Rows.Add(row);
-                }
-            }
+            TfyCollectSessions(m_pDevice, m_Rows);
         }
 
         if (!m_bComVolume && m_Fallback.Open())
@@ -6139,17 +6143,7 @@ public:
     {
         if (iRow < 0 || iRow >= (int)m_Rows.GetCount())
             return;
-        TFYMIXROW &row = m_Rows[iRow];
-        row.nPercent = nPercent;
-        if (row.pVolume)
-        {
-            row.pVolume->SetMasterVolume((float)nPercent / 100.0f, NULL);
-            if (row.bMute && nPercent > 0)
-            {
-                row.bMute = FALSE;
-                row.pVolume->SetMute(FALSE, NULL);
-            }
-        }
+        TfyApplySession(m_Rows[iRow], nPercent);
         InvalidateRect(NULL, FALSE);
         UpdateWindow();
     }
@@ -6495,8 +6489,7 @@ public:
     {
         KillTimer(TFY_TIMER_ANIM);
         KillTimer(TFY_TIMER_AUDIOLOAD);
-        FreeRows();
-        m_pSessionMgr.Release();
+        TfyFreeSessions(m_Rows);
         m_pEndpointVolume.Release();
         m_pDevice.Release();
         m_pEnum.Release();
@@ -11787,7 +11780,8 @@ enum
     TFY_QSTILE_WIFI,
     TFY_QSTILE_ETHERNET,
     TFY_QSTILE_BLUETOOTH,
-    TFY_QSTILE_POWER
+    TFY_QSTILE_POWER,
+    TFY_QSTILE_HDR
 };
 
 #define TFY_QSHIT_NONE      -1
@@ -11807,6 +11801,11 @@ enum
 #define TFY_QSHIT_EZDARK    0x403
 #define TFY_QSHIT_EZMEDIA   0x410
 #define TFY_QSHIT_EZOUTPUT  0x420
+#define TFY_QSHIT_OUTPUT    0x430
+#define TFY_QSHIT_APPMUTE   0x440
+#define TFY_QSHIT_APPSLIDER 0x450
+#define TFY_QSHIT_RESETAPPS 0x460
+#define TFY_QSHIT_MOREOUTPUTS 0x461
 
 enum
 {
@@ -11977,6 +11976,103 @@ TfyQsOpenSettings(LPCWSTR pszUri)
     ShellExecuteW(NULL, L"open", pszUri, NULL, NULL, SW_SHOWNORMAL);
 }
 
+static BOOL
+TfyHdrState(BOOL *pbOn, const BOOL *pbSet)
+{
+    DISPLAYCONFIG_PATH_INFO *pPaths = NULL;
+    DISPLAYCONFIG_MODE_INFO *pModes = NULL;
+    UINT32 cPaths = 0, cModes = 0;
+    BOOL bSupported = FALSE;
+
+    *pbOn = FALSE;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &cPaths, &cModes) != ERROR_SUCCESS || !cPaths || !cModes)
+        return FALSE;
+    pPaths = (DISPLAYCONFIG_PATH_INFO *)HeapAlloc(hProcessHeap, HEAP_ZERO_MEMORY, cPaths * sizeof(*pPaths));
+    pModes = (DISPLAYCONFIG_MODE_INFO *)HeapAlloc(hProcessHeap, HEAP_ZERO_MEMORY, cModes * sizeof(*pModes));
+    if (pPaths && pModes &&
+        QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &cPaths, pPaths, &cModes, pModes, NULL) == ERROR_SUCCESS)
+    {
+        for (UINT32 i = 0; i < cPaths; i++)
+        {
+            DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO Info;
+
+            ZeroMemory(&Info, sizeof(Info));
+            Info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+            Info.header.size = sizeof(Info);
+            Info.header.adapterId = pPaths[i].targetInfo.adapterId;
+            Info.header.id = pPaths[i].targetInfo.id;
+            if (DisplayConfigGetDeviceInfo(&Info.header) != ERROR_SUCCESS || !Info.advancedColorSupported)
+                continue;
+            bSupported = TRUE;
+            if (pbSet)
+            {
+                DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE State;
+
+                ZeroMemory(&State, sizeof(State));
+                State.header = Info.header;
+                State.header.type = DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE;
+                State.header.size = sizeof(State);
+                State.enableAdvancedColor = *pbSet != FALSE;
+                if (DisplayConfigSetDeviceInfo(&State.header) == ERROR_SUCCESS)
+                    Info.advancedColorEnabled = State.enableAdvancedColor;
+            }
+            if (Info.advancedColorEnabled)
+                *pbOn = TRUE;
+        }
+    }
+    if (pPaths)
+        HeapFree(hProcessHeap, 0, pPaths);
+    if (pModes)
+        HeapFree(hProcessHeap, 0, pModes);
+    return bSupported;
+}
+
+enum TFYQSTEXT
+{
+    TFY_QSTEXT_SOUND,
+    TFY_QSTEXT_BRIGHTNESS,
+    TFY_QSTEXT_POWERMODE,
+    TFY_QSTEXT_ON,
+    TFY_QSTEXT_OFF,
+    TFY_QSTEXT_NOTAVAILABLE,
+    TFY_QSTEXT_CONNECTED,
+    TFY_QSTEXT_NOTCONNECTED,
+    TFY_QSTEXT_OUTPUT,
+    TFY_QSTEXT_APPS,
+    TFY_QSTEXT_RESET,
+    TFY_QSTEXT_MUTED,
+    TFY_QSTEXT_MOREOUTPUTS,
+    TFY_QSTEXT_BATTERY,
+    TFY_QSTEXT_SETTINGS,
+    TFY_QSTEXT_COUNT
+};
+
+static const struct
+{
+    UINT Id;
+    LPCWSTR pszEnglish;
+} g_TfyQsTexts[TFY_QSTEXT_COUNT] =
+{
+    { IDS_QS_SOUND, L"Sound" },
+    { IDS_QS_BRIGHTNESS, L"Brightness" },
+    { IDS_QS_POWERMODE, L"Power mode" },
+    { IDS_QS_ON, L"On" },
+    { IDS_QS_OFF, L"Off" },
+    { IDS_QS_NOTAVAILABLE, L"Not available" },
+    { IDS_QS_CONNECTED, L"Connected" },
+    { IDS_QS_NOTCONNECTED, L"Not connected" },
+    { IDS_QS_OUTPUT, L"Sound output" },
+    { IDS_QS_APPS, L"Volume per app" },
+    { IDS_QS_RESET, L"Reset all to 100" },
+    { IDS_QS_MUTED, L"Muted" },
+    { IDS_QS_MOREOUTPUTS, L"More outputs" },
+    { IDS_QS_BATTERY, L"Battery" },
+    { IDS_QS_SETTINGS, L"Settings" },
+};
+
+static int g_cTfyLastOutputs = 0;
+static int g_cTfyLastApps = 0;
+
 static VOID TrayMediaCard_Open(HWND hwndOwner, const RECT *prcQuickSettings);
 static VOID TrayMediaCard_Close(VOID);
 
@@ -11994,6 +12090,14 @@ public:
     HFONT m_hFontTitle;
     HFONT m_hFontSmall;
     TFYQSTILE m_Tiles[8];
+    WCHAR m_szTexts[TFY_QSTEXT_COUNT][48];
+    BOOL m_bHdr, m_bHdrOn;
+    CAtlArray<TFYAUDIODEV> m_Outputs;
+    CAtlArray<TFYMIXROW> m_Apps;
+    HICON m_hAppIcons[TFY_MAX_SESSIONS];
+    QUICK_SOUND_FIT m_SoundFit;
+    int m_iOutputTop, m_iAppTop, m_iDragApp, m_iFocus;
+    RECT m_rcOutputTitle, m_rcMoreOutputs, m_rcOutputs, m_rcAppsTitle, m_rcResetApps, m_rcApps, m_rcSoundValue;
     UINT m_cTiles;
     BOOL m_bHasWlan;
     BOOL m_bWifiOn;
@@ -12046,6 +12150,8 @@ public:
     RECT m_rcEzRow[3], m_rcEzOrb[3], m_rcEzMini[2], m_rcEzMediaBtn[3];
 
     CTrayQuickSettingsWnd() : m_hwndOwner(NULL), m_hFont(NULL), m_hFontTitle(NULL), m_hFontSmall(NULL),
+                              m_bHdr(FALSE), m_bHdrOn(FALSE), m_iOutputTop(0), m_iAppTop(0), m_iDragApp(-1),
+                              m_iFocus(TFY_QSHIT_NONE),
                               m_cTiles(0), m_bHasWlan(FALSE), m_bWifiOn(FALSE), m_bNetConnected(FALSE),
                               m_bAirplane(FALSE), m_bComVolume(FALSE), m_bLoaded(FALSE), m_bFrameStarted(FALSE),
                               m_nMaster(0), m_bMute(FALSE), m_bDragSlider(FALSE),
@@ -12056,6 +12162,12 @@ public:
                               m_hFontEzBody(NULL), m_hFontEzStrong(NULL), m_hFontEzMini(NULL),
                               m_iEzOutputTop(0), m_cEzOutputRows(0)
     {
+        ZeroMemory(m_hAppIcons, sizeof(m_hAppIcons));
+        ZeroMemory(&m_SoundFit, sizeof(m_SoundFit));
+        SetRectEmpty(&m_rcSoundValue);
+        ClearSoundRects();
+        for (UINT i = 0; i < TFY_QSTEXT_COUNT; i++)
+            ShellLoadString(g_TfyQsTexts[i].Id, g_TfyQsTexts[i].pszEnglish, m_szTexts[i], _countof(m_szTexts[i]));
         ZeroMemory(&m_Ez, sizeof(m_Ez));
         ZeroMemory(&m_EzMedia, sizeof(m_EzMedia));
         m_szEzDevice[0] = UNICODE_NULL;
@@ -12100,7 +12212,7 @@ public:
 
     VOID WifiStatus(LPWSTR pszStatus, SIZE_T cchStatus)
     {
-        StringCchCopyW(pszStatus, cchStatus, m_bWifiOn ? L"On" : L"Off");
+        StringCchCopyW(pszStatus, cchStatus, m_szTexts[m_bWifiOn ? TFY_QSTEXT_ON : TFY_QSTEXT_OFF]);
         if (!m_bWifiOn)
             return;
         AcquireSRWLockShared(&g_NetCacheLock);
@@ -12154,22 +12266,372 @@ public:
         ZeroMemory(m_Tiles, sizeof(m_Tiles));
         WifiStatus(szStatus, _countof(szStatus));
         AddTile(TFY_QSTILE_WIFI, TRUE, TRUE, m_bHasWlan && m_bWifiOn,
-                m_bHasWlan ? szStatus : L"Not available")->bEnabled = m_bHasWlan;
+                m_bHasWlan ? szStatus : m_szTexts[TFY_QSTEXT_NOTAVAILABLE])->bEnabled = m_bHasWlan;
         bOn = TfyDevicesOn(&m_Radios);
         AddTile(TFY_QSTILE_BLUETOOTH, TRUE, TRUE, bOn,
-                !m_Radios.cDevices ? L"Not available" : bOn ? L"On" : L"Off")->bEnabled = m_Radios.cDevices != 0;
+                m_szTexts[!m_Radios.cDevices ? TFY_QSTEXT_NOTAVAILABLE : bOn ? TFY_QSTEXT_ON : TFY_QSTEXT_OFF])
+            ->bEnabled = m_Radios.cDevices != 0;
         bOn = TfyDevicesOn(&m_Wired);
         AddTile(TFY_QSTILE_ETHERNET, TRUE, TRUE, bOn,
-                !m_Wired.cDevices ? L"Not available" : !bOn ? L"Off" : NetworkConnected() ? L"Connected" :
-                L"Not connected")->bEnabled = m_Wired.cDevices != 0;
+                m_szTexts[!m_Wired.cDevices ? TFY_QSTEXT_NOTAVAILABLE : !bOn ? TFY_QSTEXT_OFF :
+                          NetworkConnected() ? TFY_QSTEXT_CONNECTED : TFY_QSTEXT_NOTCONNECTED])
+            ->bEnabled = m_Wired.cDevices != 0;
         m_bAirplane = CTrayNetworkWnd::LoadAirplane(&bRestore);
         AddTile(TFY_QSTILE_POWER, FALSE, TRUE, FALSE, m_szPowerPlan);
+        if (m_bHdr && !m_bPane && !m_bEarzu)
+            AddTile(TFY_QSTILE_HDR, TRUE, FALSE, m_bHdrOn, m_szTexts[m_bHdrOn ? TFY_QSTEXT_ON : TFY_QSTEXT_OFF]);
     }
 
     VOID QueryDevices()
     {
         TfyQueryWiredAdapters(&m_Wired);
         TfyQueryBluetoothRadios(&m_Radios);
+        m_bHdr = TfyHdrState(&m_bHdrOn, NULL);
+    }
+
+    VOID ClearSoundRects()
+    {
+        SetRectEmpty(&m_rcOutputTitle);
+        SetRectEmpty(&m_rcMoreOutputs);
+        SetRectEmpty(&m_rcOutputs);
+        SetRectEmpty(&m_rcAppsTitle);
+        SetRectEmpty(&m_rcResetApps);
+        SetRectEmpty(&m_rcApps);
+    }
+
+    int OutputCount() const { return m_bLoaded ? (int)m_Outputs.GetCount() : g_cTfyLastOutputs; }
+    int AppCount() const { return m_bLoaded ? (int)m_Apps.GetCount() : g_cTfyLastApps; }
+
+    int LayoutSound(int y, int pad, int cyBelow)
+    {
+        QUICK_SOUND_SIZES Sizes = { Sc(88), Sc(94), Sc(32), Sc(46) };
+        MONITORINFO mi;
+        RECT rcBar;
+        HWND hwndBar = GetAncestor(m_hwndOwner, GA_ROOT);
+        int cyRoom = 0;
+
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(MonitorFromRect(&m_rcAnchor, MONITOR_DEFAULTTONEAREST), &mi))
+        {
+            if (!hwndBar || !::GetWindowRect(hwndBar, &rcBar))
+                rcBar = m_rcAnchor;
+            if (rcBar.top > (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2)
+                cyRoom = rcBar.top - mi.rcMonitor.top;
+            else
+                cyRoom = mi.rcMonitor.bottom - rcBar.bottom;
+            cyRoom -= 2 * Sc(TFY_FLYOUT_GAP) + y + cyBelow;
+        }
+        QuickSoundFit(&Sizes, cyRoom, OutputCount(), AppCount(), &m_SoundFit);
+        m_iOutputTop = QuickSoundTop(m_iOutputTop, OutputCount(), m_SoundFit.Outputs);
+        m_iAppTop = QuickSoundTop(m_iAppTop, AppCount(), m_SoundFit.Apps);
+
+        SetRect(&m_rcSound, pad, y, m_size.cx - pad, y + m_SoundFit.Height);
+        SetRect(&m_rcSoundTitle, m_rcSound.left + Sc(16), m_rcSound.top + Sc(10), m_rcSound.right - Sc(16),
+                m_rcSound.top + Sc(34));
+        SetRect(&m_rcMute, m_rcSound.left + Sc(8), m_rcSound.top + Sc(40), m_rcSound.left + Sc(44),
+                m_rcSound.top + Sc(76));
+        SetRect(&m_rcSlider, m_rcMute.right + Sc(10), (m_rcMute.top + m_rcMute.bottom) / 2 - Sc(2),
+                m_rcSound.right - Sc(54), (m_rcMute.top + m_rcMute.bottom) / 2 + Sc(2));
+        SetRect(&m_rcSoundValue, m_rcSlider.right + Sc(8), m_rcMute.top, m_rcSound.right - Sc(8), m_rcMute.bottom);
+        SetRectEmpty(&m_rcSoundMore);
+        ClearSoundRects();
+        y += Sizes.Master;
+        if (m_SoundFit.Outputs)
+        {
+            SetRect(&m_rcOutputTitle, m_rcSoundTitle.left, y, m_rcSoundTitle.right - Sc(32), y + Sc(24));
+            if (OutputCount() > m_SoundFit.Outputs)
+                SetRect(&m_rcMoreOutputs, m_rcSound.right - Sc(40), y, m_rcSound.right - Sc(12), y + Sc(24));
+            SetRect(&m_rcOutputs, m_rcSound.left + Sc(12), y + Sc(28), m_rcSound.right - Sc(12), y + Sc(84));
+            y += Sizes.Outputs;
+        }
+        if (m_SoundFit.Apps)
+        {
+            int xMiddle = (m_rcSound.left + m_rcSound.right) / 2;
+
+            SetRect(&m_rcAppsTitle, m_rcSoundTitle.left, y, xMiddle + Sc(8), y + Sc(28));
+            SetRect(&m_rcResetApps, xMiddle + Sc(8), y, m_rcSound.right - Sc(8), y + Sc(28));
+            y += Sizes.AppsTitle;
+            SetRect(&m_rcApps, m_rcSound.left, y, m_rcSound.right, y + m_SoundFit.Apps * Sizes.AppRow);
+        }
+        return m_rcSound.bottom;
+    }
+
+    VOID OutputRect(int iOutput, RECT *prc) const
+    {
+        int gap = Sc(6), cx = (m_rcOutputs.right - m_rcOutputs.left + gap) / max(m_SoundFit.Outputs, 1);
+
+        prc->left = m_rcOutputs.left + (iOutput - m_iOutputTop) * cx;
+        prc->right = prc->left + cx - gap;
+        prc->top = m_rcOutputs.top;
+        prc->bottom = m_rcOutputs.bottom;
+    }
+
+    VOID AppRects(int iApp, RECT *prcIcon, RECT *prcSlider) const
+    {
+        int y = m_rcApps.top + (iApp - m_iAppTop) * Sc(46);
+
+        SetRect(prcIcon, m_rcMute.left, y + Sc(4), m_rcMute.right, y + Sc(40));
+        SetRect(prcSlider, m_rcSlider.left, y + Sc(29), m_rcSlider.right, y + Sc(33));
+    }
+
+    int VisibleOutputs() const { return m_bLoaded ? m_SoundFit.Outputs : 0; }
+    int VisibleApps() const { return m_bLoaded ? m_SoundFit.Apps : 0; }
+
+    BOOL HitRect(int iHit, RECT *prc) const
+    {
+        RECT rcOther;
+
+        if (iHit >= 0 && iHit < (int)m_cTiles)
+        {
+            *prc = m_Tiles[iHit].rc;
+            if (m_Tiles[iHit].bMore)
+                prc->right = m_Tiles[iHit].rcMore.left;
+        }
+        else if (iHit >= TFY_QSHIT_ARROW && iHit < TFY_QSHIT_ARROW + (int)m_cTiles)
+            *prc = m_Tiles[iHit - TFY_QSHIT_ARROW].bToggle ? m_Tiles[iHit - TFY_QSHIT_ARROW].rcMore :
+                   m_Tiles[iHit - TFY_QSHIT_ARROW].rc;
+        else if (iHit >= TFY_QSHIT_OUTPUT && iHit < TFY_QSHIT_OUTPUT + (int)m_Outputs.GetCount())
+            OutputRect(iHit - TFY_QSHIT_OUTPUT, prc);
+        else if (iHit >= TFY_QSHIT_APPMUTE && iHit < TFY_QSHIT_APPMUTE + (int)m_Apps.GetCount())
+            AppRects(iHit - TFY_QSHIT_APPMUTE, prc, &rcOther);
+        else if (iHit >= TFY_QSHIT_APPSLIDER && iHit < TFY_QSHIT_APPSLIDER + (int)m_Apps.GetCount())
+        {
+            AppRects(iHit - TFY_QSHIT_APPSLIDER, &rcOther, prc);
+            InflateRect(prc, Sc(8), Sc(10));
+        }
+        else
+        {
+            switch (iHit)
+            {
+                case TFY_QSHIT_BRIGHTNESS: *prc = m_rcBrightSlider; InflateRect(prc, Sc(8), Sc(12)); break;
+                case TFY_QSHIT_SLIDER: *prc = m_rcSlider; InflateRect(prc, Sc(8), Sc(12)); break;
+                case TFY_QSHIT_MUTE: *prc = m_rcMute; break;
+                case TFY_QSHIT_MOREOUTPUTS: *prc = m_rcMoreOutputs; break;
+                case TFY_QSHIT_RESETAPPS: *prc = m_rcResetApps; break;
+                case TFY_QSHIT_BATTERY: *prc = m_rcBattery; break;
+                case TFY_QSHIT_SETTINGS: *prc = m_rcSettings; break;
+                default: return FALSE;
+            }
+        }
+        return TRUE;
+    }
+
+    int FocusItems(int *pItems, int cMax) const
+    {
+        int c = 0;
+
+        ASSERT(cMax >= 2 * (int)_countof(m_Tiles) + 16 + 2 * TFY_MAX_SESSIONS + 6);
+        for (UINT i = 0; i < m_cTiles; i++)
+        {
+            if (m_Tiles[i].bToggle && m_Tiles[i].bEnabled)
+                pItems[c++] = (int)i;
+            if (m_Tiles[i].bMore)
+                pItems[c++] = TFY_QSHIT_ARROW + (int)i;
+        }
+        if (m_nBrightness >= 0)
+            pItems[c++] = TFY_QSHIT_BRIGHTNESS;
+        pItems[c++] = TFY_QSHIT_MUTE;
+        pItems[c++] = TFY_QSHIT_SLIDER;
+        for (int i = 0; VisibleOutputs() && i < (int)m_Outputs.GetCount(); i++)
+            pItems[c++] = TFY_QSHIT_OUTPUT + i;
+        if (VisibleApps())
+            pItems[c++] = TFY_QSHIT_RESETAPPS;
+        for (int i = 0; VisibleApps() && i < (int)m_Apps.GetCount(); i++)
+        {
+            pItems[c++] = TFY_QSHIT_APPMUTE + i;
+            pItems[c++] = TFY_QSHIT_APPSLIDER + i;
+        }
+        if (m_bBattery)
+            pItems[c++] = TFY_QSHIT_BATTERY;
+        pItems[c++] = TFY_QSHIT_SETTINGS;
+        return c;
+    }
+
+    VOID AnnounceFocus()
+    {
+        WCHAR szName[192];
+        LPCWSTR pszName = L"", pszState = L"";
+        WCHAR szState[16];
+        int nPercent = -1;
+        int iFocus = m_iFocus;
+
+        if (iFocus >= 0 && iFocus < (int)m_cTiles)
+        {
+            pszName = TileLabel(&m_Tiles[iFocus]);
+            pszState = m_Tiles[iFocus].szStatus;
+        }
+        else if (iFocus >= TFY_QSHIT_ARROW && iFocus < TFY_QSHIT_ARROW + (int)m_cTiles)
+        {
+            pszName = TileLabel(&m_Tiles[iFocus - TFY_QSHIT_ARROW]);
+            pszState = m_szTexts[TFY_QSTEXT_SETTINGS];
+        }
+        else if (iFocus >= TFY_QSHIT_OUTPUT && iFocus < TFY_QSHIT_OUTPUT + (int)m_Outputs.GetCount())
+        {
+            pszName = m_Outputs[iFocus - TFY_QSHIT_OUTPUT].szName;
+            if (m_Outputs[iFocus - TFY_QSHIT_OUTPUT].bDefault)
+                pszState = m_szTexts[TFY_QSTEXT_ON];
+        }
+        else if (iFocus >= TFY_QSHIT_APPMUTE && iFocus < TFY_QSHIT_APPMUTE + (int)m_Apps.GetCount())
+        {
+            const TFYMIXROW &row = m_Apps[iFocus - TFY_QSHIT_APPMUTE];
+
+            pszName = row.szName;
+            pszState = m_szTexts[row.bMute ? TFY_QSTEXT_MUTED : TFY_QSTEXT_ON];
+        }
+        else if (iFocus >= TFY_QSHIT_APPSLIDER && iFocus < TFY_QSHIT_APPSLIDER + (int)m_Apps.GetCount())
+        {
+            pszName = m_Apps[iFocus - TFY_QSHIT_APPSLIDER].szName;
+            nPercent = m_Apps[iFocus - TFY_QSHIT_APPSLIDER].nPercent;
+        }
+        else
+        {
+            switch (iFocus)
+            {
+                case TFY_QSHIT_BRIGHTNESS:
+                    pszName = m_szTexts[TFY_QSTEXT_BRIGHTNESS];
+                    nPercent = m_nBrightness;
+                    break;
+                case TFY_QSHIT_MUTE:
+                    pszName = m_szTexts[TFY_QSTEXT_SOUND];
+                    pszState = m_szTexts[m_bMute ? TFY_QSTEXT_MUTED : TFY_QSTEXT_ON];
+                    break;
+                case TFY_QSHIT_SLIDER:
+                    pszName = m_szTexts[TFY_QSTEXT_SOUND];
+                    nPercent = m_nMaster;
+                    break;
+                case TFY_QSHIT_RESETAPPS:
+                    pszName = m_szTexts[TFY_QSTEXT_RESET];
+                    break;
+                case TFY_QSHIT_BATTERY:
+                    pszName = m_szTexts[TFY_QSTEXT_BATTERY];
+                    nPercent = m_sps.BatteryLifePercent <= 100 ? m_sps.BatteryLifePercent : 0;
+                    break;
+                case TFY_QSHIT_SETTINGS:
+                    pszName = m_szTexts[TFY_QSTEXT_SETTINGS];
+                    break;
+                default:
+                    return;
+            }
+        }
+        if (nPercent >= 0)
+        {
+            StringCchPrintfW(szState, _countof(szState), L"%d %%", nPercent);
+            pszState = szState;
+        }
+        StringCchPrintfW(szName, _countof(szName), pszState[0] ? L"%s, %s" : L"%s", pszName, pszState);
+        SetWindowTextW(szName);
+        NotifyWinEvent(EVENT_OBJECT_FOCUS, m_hWnd, OBJID_CLIENT, CHILDID_SELF);
+    }
+
+    VOID MoveFocus(int nStep)
+    {
+        int Items[64], c = FocusItems(Items, _countof(Items));
+
+        m_iFocus = QuickSoundMove(Items, c, m_iFocus, nStep);
+        if (m_iFocus >= TFY_QSHIT_OUTPUT && m_iFocus < TFY_QSHIT_OUTPUT + (int)m_Outputs.GetCount())
+            m_iOutputTop = QuickSoundReveal(m_iOutputTop, m_iFocus - TFY_QSHIT_OUTPUT, OutputCount(), VisibleOutputs());
+        else if (m_iFocus >= TFY_QSHIT_APPMUTE && m_iFocus < TFY_QSHIT_APPMUTE + (int)m_Apps.GetCount())
+            m_iAppTop = QuickSoundReveal(m_iAppTop, m_iFocus - TFY_QSHIT_APPMUTE, AppCount(), VisibleApps());
+        else if (m_iFocus >= TFY_QSHIT_APPSLIDER && m_iFocus < TFY_QSHIT_APPSLIDER + (int)m_Apps.GetCount())
+            m_iAppTop = QuickSoundReveal(m_iAppTop, m_iFocus - TFY_QSHIT_APPSLIDER, AppCount(), VisibleApps());
+        AnnounceFocus();
+        InvalidateRect(NULL, FALSE);
+    }
+
+    BOOL StepFocused(int nStep)
+    {
+        if (m_iFocus == TFY_QSHIT_SLIDER)
+            ApplyVolume(QuickSoundStep(m_nMaster, nStep));
+        else if (m_iFocus == TFY_QSHIT_BRIGHTNESS)
+            ApplyBrightness(QuickSoundStep(m_nBrightness, nStep));
+        else if (m_iFocus >= TFY_QSHIT_APPSLIDER && m_iFocus < TFY_QSHIT_APPSLIDER + (int)m_Apps.GetCount())
+            ApplyApp(m_iFocus - TFY_QSHIT_APPSLIDER,
+                     QuickSoundStep(m_Apps[m_iFocus - TFY_QSHIT_APPSLIDER].nPercent, nStep));
+        else
+            return FALSE;
+        AnnounceFocus();
+        return TRUE;
+    }
+
+    VOID ApplyApp(int iApp, int nPercent)
+    {
+        TfyApplySession(m_Apps[iApp], QuickSoundStep(nPercent, 0));
+        InvalidateRect(NULL, FALSE);
+        UpdateWindow();
+    }
+
+    VOID ToggleAppMute(int iApp)
+    {
+        TFYMIXROW &row = m_Apps[iApp];
+
+        if (SUCCEEDED(row.pVolume->SetMute(!row.bMute, NULL)))
+            row.bMute = !row.bMute;
+    }
+
+    VOID FreeApps()
+    {
+        TfyFreeSessions(m_Apps);
+        for (UINT i = 0; i < _countof(m_hAppIcons); i++)
+        {
+            if (m_hAppIcons[i])
+                DestroyIcon(m_hAppIcons[i]);
+            m_hAppIcons[i] = NULL;
+        }
+    }
+
+    VOID LoadApps()
+    {
+        WCHAR szPath[MAX_PATH];
+
+        m_SoundFit.Apps = 0;
+        FreeApps();
+        if (m_pDevice)
+            TfyCollectSessions(m_pDevice, m_Apps);
+        for (SIZE_T i = 0; i < m_Apps.GetCount(); i++)
+        {
+            if (m_Apps[i].dwPid && TfyProcessPath(m_Apps[i].dwPid, szPath, _countof(szPath)))
+                m_hAppIcons[i] = TfyExtractAppIcon(szPath);
+        }
+        g_cTfyLastApps = (int)m_Apps.GetCount();
+    }
+
+    VOID LoadOutputs()
+    {
+        TfyEnumRenderDevices(m_pEnum, m_Outputs);
+        g_cTfyLastOutputs = (int)m_Outputs.GetCount();
+        for (int i = 0; i < g_cTfyLastOutputs; i++)
+        {
+            if (m_Outputs[i].bDefault)
+                m_iOutputTop = QuickSoundReveal(0, i, g_cTfyLastOutputs, QUICK_SOUND_OUTPUTS);
+        }
+    }
+
+    VOID ApplySize()
+    {
+        RECT rc;
+        int cyOld;
+
+        GetClientRect(&rc);
+        cyOld = rc.bottom;
+        Layout();
+        SetWindowPos(NULL, 0, 0, m_size.cx, m_size.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        Reposition();
+        if (!m_bPane && !m_bEarzu && cyOld != m_size.cy)
+        {
+            SetRect(&rc, m_ptFinal.x, m_ptFinal.y, m_ptFinal.x + m_size.cx, m_ptFinal.y + m_size.cy);
+            TrayMediaCard_Open(m_hWnd, &rc);
+        }
+        InvalidateRect(NULL, FALSE);
+    }
+
+    VOID SelectOutput(int iOutput)
+    {
+        if (m_Outputs[iOutput].bDefault || !UseOutput(m_Outputs[iOutput]))
+            return;
+        for (int i = 0; i < (int)m_Outputs.GetCount(); i++)
+            m_Outputs[i].bDefault = i == iOutput;
+        LoadApps();
+        ApplySize();
     }
 
     VOID Layout()
@@ -12219,15 +12681,7 @@ public:
             y = m_rcBright.bottom + gap;
         }
 
-        SetRect(&m_rcSound, pad, y, m_size.cx - pad, y + Sc(88));
-        SetRect(&m_rcSoundTitle, m_rcSound.left + Sc(16), m_rcSound.top + Sc(10), m_rcSound.right - Sc(16),
-                m_rcSound.top + Sc(34));
-        SetRect(&m_rcMute, m_rcSound.left + Sc(8), m_rcSound.top + Sc(40), m_rcSound.left + Sc(44),
-                m_rcSound.top + Sc(76));
-        SetRect(&m_rcSoundMore, m_rcSound.right - Sc(44), m_rcMute.top, m_rcSound.right - Sc(8), m_rcMute.bottom);
-        SetRect(&m_rcSlider, m_rcMute.right + Sc(10), (m_rcMute.top + m_rcMute.bottom) / 2 - Sc(2),
-                m_rcSoundMore.left - Sc(10), (m_rcMute.top + m_rcMute.bottom) / 2 + Sc(2));
-        y = m_rcSound.bottom + pad;
+        y = LayoutSound(y, pad, pad + Sc(48)) + pad;
 
         SetRect(&m_rcFooter, 0, y, m_size.cx, y + Sc(48));
         SetRect(&m_rcBattery, Sc(12), y + Sc(8), Sc(100), y + Sc(40));
@@ -12716,11 +13170,14 @@ public:
             if (m_pDevice)
                 TfyGetDeviceFriendlyName(m_pDevice, m_szEzDevice, _countof(m_szEzDevice));
         }
+        if (!m_bPane && !m_bEarzu)
+        {
+            LoadOutputs();
+            LoadApps();
+        }
         m_bLoaded = TRUE;
         BuildTiles();
-        Layout();
-        SetWindowPos(NULL, 0, 0, m_size.cx, m_size.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        Reposition();
+        ApplySize();
         if (m_bEarzu && m_PlasmaStyle)
             ShellPlasmaShadow(m_hWnd, m_PlasmaStyle, m_size.cx, m_size.cy, ShellScaleForDpi(96), LNT_FRAME_BORDER_ALL);
         InvalidateRect(NULL, FALSE);
@@ -12779,7 +13236,7 @@ public:
         return TRUE;
     }
 
-    VOID EzSelectOutput(SIZE_T i)
+    BOOL UseOutput(const TFYAUDIODEV &Device)
     {
         CComPtr<IMMDevice> pDevice;
         CComPtr<IAudioEndpointVolume> pVolume;
@@ -12787,28 +13244,35 @@ public:
         float fLevel = 0.0f;
         BOOL bMute = FALSE;
 
-        ASSERT(i < m_EzOutputs.GetCount());
         ASSERT(m_pEnum != NULL);
+        if (FAILED(m_pEnum->GetDevice(Device.szId, &pDevice)) || FAILED(pDevice->GetState(&dwState)) ||
+            dwState != DEVICE_STATE_ACTIVE ||
+            FAILED(pDevice->Activate(IID_IAudioEndpointVolume, CLSCTX_INPROC_SERVER, NULL, (void **)&pVolume)) ||
+            FAILED(pVolume->GetMasterVolumeLevelScalar(&fLevel)) || FAILED(pVolume->GetMute(&bMute)) ||
+            !TrayAudio_SetDefaultDevice(Device.szId, FALSE))
+        {
+            return FALSE;
+        }
+        m_pDevice = pDevice;
+        m_pEndpointVolume = pVolume;
+        m_bComVolume = TRUE;
+        m_nMaster = (int)(fLevel * 100.0f + 0.5f);
+        m_bMute = bMute;
+        InterlockedExchange(&g_TfyAudioPercent, m_nMaster);
+        InterlockedExchange(&g_TfyAudioMute, m_bMute);
+        return TRUE;
+    }
+
+    VOID EzSelectOutput(SIZE_T i)
+    {
+        ASSERT(i < m_EzOutputs.GetCount());
         const TFYAUDIODEV Device = m_EzOutputs[i];
 
         m_EzOutputs.SetCount(0);
         m_iEzOutputTop = 0;
         m_iHot = TFY_QSHIT_NONE;
-        if (SUCCEEDED(m_pEnum->GetDevice(Device.szId, &pDevice)) && SUCCEEDED(pDevice->GetState(&dwState)) &&
-            dwState == DEVICE_STATE_ACTIVE &&
-            SUCCEEDED(pDevice->Activate(IID_IAudioEndpointVolume, CLSCTX_INPROC_SERVER, NULL, (void **)&pVolume)) &&
-            SUCCEEDED(pVolume->GetMasterVolumeLevelScalar(&fLevel)) && SUCCEEDED(pVolume->GetMute(&bMute)) &&
-            TrayAudio_SetDefaultDevice(Device.szId, FALSE))
-        {
-            m_pDevice = pDevice;
-            m_pEndpointVolume = pVolume;
-            m_bComVolume = TRUE;
-            m_nMaster = (int)(fLevel * 100.0f + 0.5f);
-            m_bMute = bMute;
-            InterlockedExchange(&g_TfyAudioPercent, m_nMaster);
-            InterlockedExchange(&g_TfyAudioMute, m_bMute);
-            TfyGetDeviceFriendlyName(pDevice, m_szEzDevice, _countof(m_szEzDevice));
-        }
+        if (UseOutput(Device))
+            TfyGetDeviceFriendlyName(m_pDevice, m_szEzDevice, _countof(m_szEzDevice));
         EzResize();
     }
 
@@ -13612,8 +14076,27 @@ public:
         }
         if (PtInRect(&m_rcMute, pt))
             return TFY_QSHIT_MUTE;
-        if (PtInRect(&m_rcSoundMore, pt))
-            return TFY_QSHIT_SOUNDMORE;
+        for (int i = m_iOutputTop; i < m_iOutputTop + VisibleOutputs(); i++)
+        {
+            OutputRect(i, &rcSliderHit);
+            if (PtInRect(&rcSliderHit, pt))
+                return TFY_QSHIT_OUTPUT + i;
+        }
+        for (int i = m_iAppTop; i < m_iAppTop + VisibleApps(); i++)
+        {
+            RECT rcIcon;
+
+            AppRects(i, &rcIcon, &rcSliderHit);
+            InflateRect(&rcSliderHit, Sc(4), Sc(12));
+            if (PtInRect(&rcIcon, pt))
+                return TFY_QSHIT_APPMUTE + i;
+            if (PtInRect(&rcSliderHit, pt))
+                return TFY_QSHIT_APPSLIDER + i;
+        }
+        if (VisibleOutputs() && PtInRect(&m_rcMoreOutputs, pt))
+            return TFY_QSHIT_MOREOUTPUTS;
+        if (VisibleApps() && PtInRect(&m_rcResetApps, pt))
+            return TFY_QSHIT_RESETAPPS;
         if (m_bBattery && PtInRect(&m_rcBattery, pt))
             return TFY_QSHIT_BATTERY;
         if (PtInRect(&m_rcSettings, pt))
@@ -13628,6 +14111,7 @@ public:
             case TFY_QSTILE_WIFI: return pTile->bOn ? L"wifi_1_20_regular" : L"wifi_off_20_regular";
             case TFY_QSTILE_ETHERNET: return L"plug_connected_20_regular";
             case TFY_QSTILE_BLUETOOTH: return L"bluetooth_20_regular";
+            case TFY_QSTILE_HDR: return L"desktop_20_regular";
             default: return L"battery_saver_20_regular";
         }
     }
@@ -13639,7 +14123,8 @@ public:
             case TFY_QSTILE_WIFI: return L"Wi-Fi";
             case TFY_QSTILE_ETHERNET: return L"Ethernet";
             case TFY_QSTILE_BLUETOOTH: return L"Bluetooth";
-            default: return L"Power mode";
+            case TFY_QSTILE_HDR: return L"HDR";
+            default: return m_szTexts[TFY_QSTEXT_POWERMODE];
         }
     }
 
@@ -13750,7 +14235,8 @@ public:
         if (m_nBrightness < 0)
             return;
         canvas.FillRound(m_rcBright, (float)Sc(18), CardFill(FALSE, FALSE));
-        canvas.Text(L"Brightness", m_rcBrightTitle, m_hFontTitle, m_Pal.PanelText, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        canvas.Text(m_szTexts[TFY_QSTEXT_BRIGHTNESS], m_rcBrightTitle, m_hFontTitle, m_Pal.PanelText,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         CenterGlyph(canvas, &m_rcBrightIcon, Sc(20), L"brightness_high_20_regular", m_Pal.PanelText);
         DrawSliderAt(canvas, m_rcBrightSlider, m_nBrightness, m_iHot == TFY_QSHIT_BRIGHTNESS || m_bDragBrightness);
         SetRect(&rcValue, m_rcBrightSlider.right + Sc(8), m_rcBrightIcon.top, m_rcBright.right - Sc(8), m_rcBrightIcon.bottom);
@@ -13763,7 +14249,8 @@ public:
         LPCWSTR pszSpeaker;
 
         canvas.FillRound(m_rcSound, (float)Sc(18), CardFill(FALSE, FALSE));
-        canvas.Text(L"Sound", m_rcSoundTitle, m_hFontTitle, m_Pal.PanelText, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        canvas.Text(m_szTexts[TFY_QSTEXT_SOUND], m_rcSoundTitle, m_hFontTitle, m_Pal.PanelText,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         if (m_bMute)
             pszSpeaker = L"speaker_mute_20_regular";
         else if (m_nMaster == 0)
@@ -13775,8 +14262,119 @@ public:
         DrawHoverPill(canvas, &m_rcMute, TFY_QSHIT_MUTE);
         CenterGlyph(canvas, &m_rcMute, Sc(20), pszSpeaker, m_Pal.PanelText);
         DrawSlider(canvas);
-        DrawHoverPill(canvas, &m_rcSoundMore, TFY_QSHIT_SOUNDMORE);
-        CenterGlyph(canvas, &m_rcSoundMore, Sc(12), L"chevron_right_12_regular", m_Pal.PanelText);
+        DrawPercent(canvas, m_rcSoundValue, m_nMaster);
+        if (VisibleOutputs())
+            DrawOutputs(canvas);
+        else if (m_Outputs.GetCount())
+            DrawCurrentOutput(canvas);
+        if (VisibleApps())
+            DrawApps(canvas);
+    }
+
+    VOID DrawPercent(ShellFrame::Canvas &canvas, const RECT &rc, int nPercent)
+    {
+        WCHAR szValue[8];
+
+        StringCchPrintfW(szValue, _countof(szValue), L"%d", nPercent);
+        canvas.Text(szValue, rc, m_hFont, m_Pal.PanelText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    VOID DrawCurrentOutput(ShellFrame::Canvas &canvas)
+    {
+        RECT rc = m_rcSoundTitle;
+
+        rc.left += (rc.right - rc.left) / 3;
+        for (int i = 0; i < (int)m_Outputs.GetCount(); i++)
+        {
+            if (m_Outputs[i].bDefault)
+                canvas.Text(m_Outputs[i].szName, rc, m_hFontSmall, m_Pal.DimText,
+                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+
+    VOID DrawOutputs(ShellFrame::Canvas &canvas)
+    {
+        canvas.Text(m_szTexts[TFY_QSTEXT_OUTPUT], m_rcOutputTitle, m_hFontSmall, m_Pal.DimText,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        if (!IsRectEmpty(&m_rcMoreOutputs))
+        {
+            DrawHoverPill(canvas, &m_rcMoreOutputs, TFY_QSHIT_MOREOUTPUTS);
+            CenterGlyph(canvas, &m_rcMoreOutputs, Sc(12), L"chevron_right_12_regular", m_Pal.PanelText);
+        }
+        for (int i = m_iOutputTop; i < m_iOutputTop + VisibleOutputs(); i++)
+        {
+            const TFYAUDIODEV &Device = m_Outputs[i];
+            BOOL bHot = m_iHot == TFY_QSHIT_OUTPUT + i;
+            RECT rc, rcIcon, rcName;
+
+            OutputRect(i, &rc);
+            canvas.FillRound(rc, (float)Sc(8), TfyMix(m_Pal.PanelBg, m_Pal.PanelText,
+                                                      !bHot ? 40 : m_iPressed == m_iHot ? 32 : 54));
+            if (Device.bDefault)
+                canvas.FrameRound(rc, (float)Sc(8), m_Pal.AccentBg, (float)Sc(2));
+            SetRect(&rcIcon, rc.left, rc.top + Sc(6), rc.right, rc.top + Sc(30));
+            CenterGlyph(canvas, &rcIcon, Sc(20), Device.bDefault ? L"checkmark_20_regular" : L"speaker_2_20_regular",
+                        m_Pal.PanelText);
+            SetRect(&rcName, rc.left + Sc(6), rc.top + Sc(32), rc.right - Sc(6), rc.bottom - Sc(4));
+            canvas.Text(Device.szName, rcName, m_hFontSmall, m_Pal.PanelText,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+
+    VOID DrawApps(ShellFrame::Canvas &canvas)
+    {
+        int cApps = (int)m_Apps.GetCount();
+        RECT rcReset = m_rcResetApps;
+
+        canvas.Text(m_szTexts[TFY_QSTEXT_APPS], m_rcAppsTitle, m_hFontSmall, m_Pal.DimText,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawHoverPill(canvas, &m_rcResetApps, TFY_QSHIT_RESETAPPS);
+        InflateRect(&rcReset, -Sc(8), 0);
+        canvas.Text(m_szTexts[TFY_QSTEXT_RESET], rcReset, m_hFontSmall, m_Pal.PanelText,
+                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        for (int i = m_iAppTop; i < m_iAppTop + VisibleApps(); i++)
+        {
+            const TFYMIXROW &row = m_Apps[i];
+            RECT rcIcon, rcSlider, rcName, rcValue;
+
+            AppRects(i, &rcIcon, &rcSlider);
+            DrawHoverPill(canvas, &rcIcon, TFY_QSHIT_APPMUTE + i);
+            if (row.bMute)
+                CenterGlyph(canvas, &rcIcon, Sc(20), L"speaker_mute_20_regular", m_Pal.PanelText);
+            else if (m_hAppIcons[i])
+            {
+                canvas.Graphics().Flush(Gdiplus::FlushIntentionSync);
+                DrawIconEx(canvas.Dc(), (rcIcon.left + rcIcon.right - Sc(20)) / 2,
+                           (rcIcon.top + rcIcon.bottom - Sc(20)) / 2, m_hAppIcons[i], Sc(20), Sc(20), 0, NULL,
+                           DI_NORMAL);
+            }
+            else
+                CenterGlyph(canvas, &rcIcon, Sc(20), row.dwPid ? L"apps_20_regular" : L"alert_20_regular",
+                            m_Pal.PanelText);
+            SetRect(&rcName, rcSlider.left, rcIcon.top - Sc(2), rcSlider.right, rcIcon.top + Sc(16));
+            canvas.Text(row.szName, rcName, m_hFontSmall, m_Pal.PanelText,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            DrawSliderAt(canvas, rcSlider, row.nPercent, m_iHot == TFY_QSHIT_APPSLIDER + i || m_iDragApp == i);
+            SetRect(&rcValue, m_rcSoundValue.left, rcSlider.top - Sc(10), m_rcSoundValue.right,
+                    rcSlider.bottom + Sc(10));
+            DrawPercent(canvas, rcValue, row.nPercent);
+        }
+        if (cApps > VisibleApps())
+        {
+            int cyList = m_rcApps.bottom - m_rcApps.top, cyThumb = cyList * VisibleApps() / cApps;
+            int yThumb = m_rcApps.top + (cyList - cyThumb) * m_iAppTop / (cApps - VisibleApps());
+            RECT rcThumb = { m_rcApps.right - Sc(6), yThumb, m_rcApps.right - Sc(3), yThumb + cyThumb };
+
+            canvas.FillRound(rcThumb, (float)Sc(1), m_Pal.DimText);
+        }
+    }
+
+    VOID DrawFocus(ShellFrame::Canvas &canvas)
+    {
+        RECT rc;
+
+        if (HitRect(m_iFocus, &rc))
+            canvas.FrameRound(rc, (float)Sc(6), m_Pal.PanelText, (float)Sc(2));
     }
 
     VOID DrawCanvasDialog(ShellFrame::Canvas &canvas, const RECT &rc)
@@ -13851,6 +14449,7 @@ public:
             }
             DrawHoverPill(canvas, &m_rcSettings, TFY_QSHIT_SETTINGS);
             CenterGlyph(canvas, &m_rcSettings, Sc(20), L"settings_20_regular", m_Pal.PanelText);
+            DrawFocus(canvas);
             canvas.Graphics().Flush(Gdiplus::FlushIntentionSync);
             if (!m_PlasmaStyle)
                 TfyDrawFlyoutFrame(canvas.Dc(), &rc, &m_Pal);
@@ -13885,6 +14484,11 @@ public:
             ApplyBrightness(DragPercent(pt, TRUE));
             return 0;
         }
+        if (m_iDragApp >= 0)
+        {
+            ApplyApp(m_iDragApp, PercentFromX(pt.x));
+            return 0;
+        }
         if (iHit != m_iHot)
         {
             m_iHot = iHit;
@@ -13896,7 +14500,7 @@ public:
     LRESULT OnMouseLeave(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
         m_bTracking = FALSE;
-        if (m_iHot != TFY_QSHIT_NONE && !m_bDragSlider && !m_bDragBrightness)
+        if (m_iHot != TFY_QSHIT_NONE && !m_bDragSlider && !m_bDragBrightness && m_iDragApp < 0)
         {
             m_iHot = TFY_QSHIT_NONE;
             InvalidateRect(NULL, FALSE);
@@ -13909,6 +14513,7 @@ public:
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
 
         m_iPressed = HitTest(pt);
+        m_iFocus = TFY_QSHIT_NONE;
         if (m_iPressed == TFY_QSHIT_SLIDER)
         {
             m_bDragSlider = TRUE;
@@ -13920,6 +14525,12 @@ public:
             m_bDragBrightness = TRUE;
             SetCapture();
             ApplyBrightness(DragPercent(pt, TRUE));
+        }
+        else if (m_iPressed >= TFY_QSHIT_APPSLIDER && m_iPressed < TFY_QSHIT_APPSLIDER + (int)m_Apps.GetCount())
+        {
+            m_iDragApp = m_iPressed - TFY_QSHIT_APPSLIDER;
+            SetCapture();
+            ApplyApp(m_iDragApp, PercentFromX(pt.x));
         }
         InvalidateRect(NULL, FALSE);
         return 0;
@@ -13972,6 +14583,13 @@ public:
                 m_bWifiOn = !m_bWifiOn;
                 TfyQsWlanSetRadio(m_bWifiOn);
                 break;
+            case TFY_QSTILE_HDR:
+            {
+                BOOL bEnable = !m_bHdrOn;
+
+                m_bHdr = TfyHdrState(&m_bHdrOn, &bEnable);
+                break;
+            }
         }
         BuildTiles();
         Layout();
@@ -13983,12 +14601,11 @@ public:
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         int iPressed = m_iPressed;
         int iHit = HitTest(pt);
-        RECT rcAnchor = m_rcAnchor;
-        HWND hwndOwner = m_hwndOwner;
 
         m_iPressed = TFY_QSHIT_NONE;
-        if (m_bDragSlider || m_bDragBrightness)
+        if (m_bDragSlider || m_bDragBrightness || m_iDragApp >= 0)
         {
+            m_iDragApp = -1;
             m_bDragSlider = FALSE;
             m_bDragBrightness = FALSE;
             ReleaseCapture();
@@ -14044,17 +14661,31 @@ public:
             EzSelectOutput((SIZE_T)(iHit - TFY_QSHIT_EZOUTPUT));
             return 0;
         }
+        Activate(iHit);
+        return 0;
+    }
+
+    VOID Activate(int iHit)
+    {
+        RECT rcAnchor = m_rcAnchor;
+        HWND hwndOwner = m_hwndOwner;
+
         if (iHit >= 0 && iHit < (int)m_cTiles)
             ActivateTile((UINT)iHit, FALSE);
         else if (iHit >= TFY_QSHIT_ARROW && iHit < TFY_QSHIT_ARROW + (int)m_cTiles)
             ActivateTile((UINT)(iHit - TFY_QSHIT_ARROW), TRUE);
         else if (iHit == TFY_QSHIT_MUTE)
             ToggleMute();
-        else if (iHit == TFY_QSHIT_SOUNDMORE)
+        else if (iHit >= TFY_QSHIT_OUTPUT && iHit < TFY_QSHIT_OUTPUT + (int)m_Outputs.GetCount())
+            SelectOutput(iHit - TFY_QSHIT_OUTPUT);
+        else if (iHit >= TFY_QSHIT_APPMUTE && iHit < TFY_QSHIT_APPMUTE + (int)m_Apps.GetCount())
+            ToggleAppMute(iHit - TFY_QSHIT_APPMUTE);
+        else if (iHit == TFY_QSHIT_MOREOUTPUTS)
+            m_iOutputTop = QuickSoundNextPage(m_iOutputTop, OutputCount(), VisibleOutputs());
+        else if (iHit == TFY_QSHIT_RESETAPPS)
         {
-            HandOffFlyout(m_hWnd);
-            FadeOut();
-            TrayVolume_Toggle(hwndOwner, &rcAnchor);
+            for (int i = 0; i < (int)m_Apps.GetCount(); i++)
+                TfyApplySession(m_Apps[i], 100);
         }
         else if (iHit == TFY_QSHIT_BATTERY)
         {
@@ -14067,7 +14698,7 @@ public:
             TfyQsOpenSettings(L"ms-settings:");
             FadeOut();
         }
-        return 0;
+        InvalidateRect(NULL, FALSE);
     }
 
     LRESULT OnMouseWheel(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
@@ -14078,6 +14709,30 @@ public:
         ScreenToClient(&pt);
         if (EzScrollOutputs(pt, nDelta))
             return 0;
+        if (m_iDragApp >= 0)
+            return 0;
+        if (VisibleOutputs() && PtInRect(&m_rcOutputs, pt))
+        {
+            m_iOutputTop = QuickSoundTop(m_iOutputTop + (nDelta > 0 ? -1 : 1), OutputCount(), VisibleOutputs());
+            m_iHot = HitTest(pt);
+            InvalidateRect(NULL, FALSE);
+            return 0;
+        }
+        if (VisibleApps() && PtInRect(&m_rcApps, pt))
+        {
+            int iHit = HitTest(pt);
+
+            if (iHit >= TFY_QSHIT_APPSLIDER && iHit < TFY_QSHIT_APPSLIDER + (int)m_Apps.GetCount())
+            {
+                ApplyApp(iHit - TFY_QSHIT_APPSLIDER,
+                         QuickSoundStep(m_Apps[iHit - TFY_QSHIT_APPSLIDER].nPercent, nDelta > 0 ? 2 : -2));
+                return 0;
+            }
+            m_iAppTop = QuickSoundTop(m_iAppTop + (nDelta > 0 ? -1 : 1), AppCount(), VisibleApps());
+            m_iHot = HitTest(pt);
+            InvalidateRect(NULL, FALSE);
+            return 0;
+        }
         ApplyVolume(m_nMaster + (nDelta > 0 ? 2 : -2));
         return 0;
     }
@@ -14146,7 +14801,38 @@ public:
     LRESULT OnKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
         if (wParam == VK_ESCAPE)
+        {
             FadeOut();
+            return 0;
+        }
+        if (m_bPane || m_bEarzu || m_AnimPhase == TFY_CLOSE || m_iDragApp >= 0)
+            return 0;
+        switch (wParam)
+        {
+            case VK_TAB:
+                MoveFocus(GetKeyState(VK_SHIFT) < 0 ? -1 : 1);
+                break;
+            case VK_UP:
+                MoveFocus(-1);
+                break;
+            case VK_DOWN:
+                MoveFocus(1);
+                break;
+            case VK_LEFT:
+            case VK_RIGHT:
+                if (!StepFocused(wParam == VK_RIGHT ? 2 : -2))
+                    MoveFocus(wParam == VK_RIGHT ? 1 : -1);
+                break;
+            case VK_SPACE:
+            case VK_RETURN:
+                Activate(m_iFocus);
+                if (m_AnimPhase != TFY_CLOSE)
+                    AnnounceFocus();
+                break;
+            case 'M':
+                ToggleMute();
+                break;
+        }
         return 0;
     }
 
@@ -14197,6 +14883,7 @@ public:
             }
         }
         TfyMediaFree(&m_EzMedia);
+        FreeApps();
         if (m_bFrameStarted)
         {
             ShellFrame::Shutdown();
