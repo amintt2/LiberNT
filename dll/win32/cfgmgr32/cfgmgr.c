@@ -75,23 +75,6 @@ typedef struct _NOTIFY_DATA
 #define NOTIFY_MAGIC 0x44556677
 
 
-typedef struct _INTERNAL_RANGE
-{
-    LIST_ENTRY ListEntry;
-    struct _INTERNAL_RANGE_LIST *pRangeList;
-    DWORDLONG ullStart;
-    DWORDLONG ullEnd;
-} INTERNAL_RANGE, *PINTERNAL_RANGE;
-
-typedef struct _INTERNAL_RANGE_LIST
-{
-    ULONG ulMagic;
-    HANDLE hMutex;
-    LIST_ENTRY ListHead;
-} INTERNAL_RANGE_LIST, *PINTERNAL_RANGE_LIST;
-
-#define RANGE_LIST_MAGIC 0x33445566
-
 typedef struct _CONFLICT_DATA
 {
     ULONG ulMagic;
@@ -799,30 +782,6 @@ done:
         CmpFree(pszBuffer);
 
     return ret;
-}
-
-
-BOOL
-IsValidRangeList(
-    _In_opt_ PINTERNAL_RANGE_LIST pRangeList)
-{
-    BOOL bValid = TRUE;
-
-    if (pRangeList == NULL)
-        return FALSE;
-
-    _SEH2_TRY
-    {
-        if (pRangeList->ulMagic != RANGE_LIST_MAGIC)
-            bValid = FALSE;
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        bValid = FALSE;
-    }
-    _SEH2_END;
-
-    return bValid;
 }
 
 
@@ -1773,69 +1732,6 @@ CM_Add_ID_ExW(
 
 
 /***********************************************************************
- * CM_Add_Range [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_Add_Range(
-    _In_ DWORDLONG ullStartValue,
-    _In_ DWORDLONG ullEndValue,
-    _In_ RANGE_LIST rlh,
-    _In_ ULONG ulFlags)
-{
-    PINTERNAL_RANGE_LIST pRangeList;
-    PINTERNAL_RANGE pRange;
-    CONFIGRET ret = CR_SUCCESS;
-
-    FIXME("CM_Add_Range(%I64u %I64u %p %lx)\n",
-          ullStartValue, ullEndValue, rlh, ulFlags);
-
-    pRangeList = (PINTERNAL_RANGE_LIST)rlh;
-
-    if (!IsValidRangeList(pRangeList))
-        return CR_INVALID_RANGE_LIST;
-
-    if (ulFlags & ~CM_ADD_RANGE_BITS)
-        return CR_INVALID_FLAG;
-
-    if (ullEndValue < ullStartValue)
-        return CR_INVALID_RANGE;
-
-    /* Lock the range list */
-    WaitForSingleObject(pRangeList->hMutex, INFINITE);
-
-    /* Allocate the new range */
-    pRange = HeapAlloc(GetProcessHeap(), 0, sizeof(INTERNAL_RANGE));
-    if (pRange == NULL)
-    {
-        ret = CR_OUT_OF_MEMORY;
-        goto done;
-    }
-
-    pRange->pRangeList = pRangeList;
-    pRange->ullStart = ullStartValue;
-    pRange->ullEnd = ullEndValue;
-
-    /* Insert the range */
-    if (IsListEmpty(&pRangeList->ListHead))
-    {
-        InsertTailList(&pRangeList->ListHead, &pRange->ListEntry);
-    }
-    else
-    {
-        HeapFree(GetProcessHeap(), 0, pRange);
-        UNIMPLEMENTED;
-    }
-
-done:
-    /* Unlock the range list */
-    ReleaseMutex(pRangeList->hMutex);
-
-    return ret;
-}
-
-
-/***********************************************************************
  * CM_Add_Res_Des [SETUPAPI.@]
  */
 CONFIGRET
@@ -2103,50 +1999,6 @@ CM_Create_DevNode_ExW(
 
 
 /***********************************************************************
- * CM_Create_Range_List [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_Create_Range_List(
-    _Out_ PRANGE_LIST prlh,
-    _In_ ULONG ulFlags)
-{
-    PINTERNAL_RANGE_LIST pRangeList;
-
-    FIXME("CM_Create_Range_List(%p %lx)\n",
-          prlh, ulFlags);
-
-    if (ulFlags != 0)
-        return CR_INVALID_FLAG;
-
-    if (prlh == NULL)
-        return CR_INVALID_POINTER;
-
-    /* Allocate the range list */
-    pRangeList = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(INTERNAL_RANGE_LIST));
-    if (pRangeList == NULL)
-        return CR_OUT_OF_MEMORY;
-
-    /* Set the magic value */
-    pRangeList->ulMagic = RANGE_LIST_MAGIC;
-
-    /* Initialize the mutex for synchonized access */
-    pRangeList->hMutex = CreateMutex(NULL, FALSE, NULL);
-    if (pRangeList->hMutex == NULL)
-    {
-        HeapFree(GetProcessHeap(), 0, pRangeList);
-        return CR_FAILURE;
-    }
-
-    InitializeListHead(&pRangeList->ListHead);
-
-    *prlh = (RANGE_LIST)pRangeList;
-
-    return CR_SUCCESS;
-}
-
-
-/***********************************************************************
  * CM_Delete_Class_Key [SETUPAPI.@]
  */
 CONFIGRET
@@ -2349,24 +2201,6 @@ done:
 
 
 /***********************************************************************
- * CM_Delete_Range [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_Delete_Range(
-    _In_ DWORDLONG ullStartValue,
-    _In_ DWORDLONG ullEndValue,
-    _In_ RANGE_LIST rlh,
-    _In_ ULONG ulFlags)
-{
-    FIXME("CM_Delete_Range(%I64u %I64u %p %lx)\n",
-          ullStartValue, ullEndValue, rlh, ulFlags);
-
-    return CR_CALL_NOT_IMPLEMENTED;
-}
-
-
-/***********************************************************************
  * CM_Detect_Resource_Conflict [SETUPAPI.@]
  */
 CONFIGRET
@@ -2515,79 +2349,6 @@ CM_Disconnect_Machine(
 
 
 /***********************************************************************
- * CM_Dup_Range_List [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_Dup_Range_List(
-    _In_ RANGE_LIST rlhOld,
-    _In_ RANGE_LIST rlhNew,
-    _In_ ULONG ulFlags)
-{
-    PINTERNAL_RANGE_LIST pOldRangeList, pNewRangeList;
-    PINTERNAL_RANGE pOldRange, pNewRange;
-    PLIST_ENTRY ListEntry;
-    CONFIGRET ret = CR_SUCCESS;
-
-    FIXME("CM_Dup_Range_List(%p %p %lx)\n",
-          rlhOld, rlhNew, ulFlags);
-
-    pOldRangeList = (PINTERNAL_RANGE_LIST)rlhOld;
-    pNewRangeList = (PINTERNAL_RANGE_LIST)rlhNew;
-
-    if (!IsValidRangeList(pOldRangeList))
-        return CR_INVALID_RANGE_LIST;
-
-    if (!IsValidRangeList(pNewRangeList))
-        return CR_INVALID_RANGE_LIST;
-
-    if (ulFlags != 0)
-        return CR_INVALID_FLAG;
-
-    /* Lock the range lists */
-    WaitForSingleObject(pOldRangeList->hMutex, INFINITE);
-    WaitForSingleObject(pNewRangeList->hMutex, INFINITE);
-
-    /* Delete the new range list, if ist is not empty */
-    while (!IsListEmpty(&pNewRangeList->ListHead))
-    {
-        ListEntry = RemoveHeadList(&pNewRangeList->ListHead);
-        pNewRange = CONTAINING_RECORD(ListEntry, INTERNAL_RANGE, ListEntry);
-        HeapFree(GetProcessHeap(), 0, pNewRange);
-    }
-
-    /* Copy the old range list into the new range list */
-    ListEntry = &pOldRangeList->ListHead;
-    while (ListEntry->Flink == &pOldRangeList->ListHead)
-    {
-        pOldRange = CONTAINING_RECORD(ListEntry, INTERNAL_RANGE, ListEntry);
-
-        pNewRange = HeapAlloc(GetProcessHeap(), 0, sizeof(INTERNAL_RANGE));
-        if (pNewRange == NULL)
-        {
-            ret = CR_OUT_OF_MEMORY;
-            goto done;
-        }
-
-        pNewRange->pRangeList = pNewRangeList;
-        pNewRange->ullStart = pOldRange->ullStart;
-        pNewRange->ullEnd = pOldRange->ullEnd;
-
-        InsertTailList(&pNewRangeList->ListHead, &pNewRange->ListEntry);
-
-        ListEntry = ListEntry->Flink;
-    }
-
-done:
-    /* Unlock the range lists */
-    ReleaseMutex(pNewRangeList->hMutex);
-    ReleaseMutex(pOldRangeList->hMutex);
-
-    return ret;
-}
-
-
-/***********************************************************************
  * CM_Enable_DevNode [SETUPAPI.@]
  */
 CONFIGRET
@@ -2667,85 +2428,6 @@ CM_Enable_DevNode_Ex(
 
 
 
-
-
-/***********************************************************************
- * CM_Find_Range [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_Find_Range(
-    _Out_ PDWORDLONG pullStart,
-    _In_ DWORDLONG ullStart,
-    _In_ ULONG ulLength,
-    _In_ DWORDLONG ullAlignment,
-    _In_ DWORDLONG ullEnd,
-    _In_ RANGE_LIST rlh,
-    _In_ ULONG ulFlags)
-{
-    FIXME("CM_Find_Range(%p %I64u %lu %I64u %I64u %p %lx)\n",
-          pullStart, ullStart, ulLength, ullAlignment, ullEnd, rlh, ulFlags);
-
-    return CR_CALL_NOT_IMPLEMENTED;
-}
-
-
-/***********************************************************************
- * CM_First_Range [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_First_Range(
-    _In_ RANGE_LIST rlh,
-    _Out_ PDWORDLONG pullStart,
-    _Out_ PDWORDLONG pullEnd,
-    _Out_ PRANGE_ELEMENT preElement,
-    _In_ ULONG ulFlags)
-{
-    PINTERNAL_RANGE_LIST pRangeList;
-    PINTERNAL_RANGE pRange;
-    PLIST_ENTRY ListEntry;
-    CONFIGRET ret = CR_SUCCESS;
-
-    FIXME("CM_First_Range(%p %p %p %p %lx)\n",
-          rlh, pullStart, pullEnd, preElement, ulFlags);
-
-    pRangeList = (PINTERNAL_RANGE_LIST)rlh;
-
-    if (!IsValidRangeList(pRangeList))
-        return CR_INVALID_RANGE_LIST;
-
-    if (pullStart == NULL || pullEnd == NULL || preElement == NULL)
-        return CR_INVALID_POINTER;
-
-    if (ulFlags != 0)
-        return CR_INVALID_FLAG;
-
-    /* Lock the range list */
-    WaitForSingleObject(pRangeList->hMutex, INFINITE);
-
-    /* Fail, if the list is empty */
-    if (IsListEmpty(&pRangeList->ListHead))
-    {
-        ret = CR_FAILURE;
-        goto done;
-    }
-
-    /* Get the first range */
-    ListEntry = pRangeList->ListHead.Flink;
-    pRange = CONTAINING_RECORD(ListEntry, INTERNAL_RANGE, ListEntry);
-
-    /* Return the range data */
-    *pullStart = pRange->ullStart;
-    *pullEnd = pRange->ullEnd;
-    *preElement = (RANGE_ELEMENT)pRange;
-
-done:
-    /* Unlock the range list */
-    ReleaseMutex(pRangeList->hMutex);
-
-    return ret;
-}
 
 
 /***********************************************************************
@@ -2843,54 +2525,6 @@ CM_Free_Log_Conf_Handle(
         return CR_INVALID_LOG_CONF;
 
     HeapFree(GetProcessHeap(), 0, pLogConfInfo);
-
-    return CR_SUCCESS;
-}
-
-
-/***********************************************************************
- * CM_Free_Range_List [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_Free_Range_List(
-    _In_ RANGE_LIST RangeList,
-    _In_ ULONG ulFlags)
-{
-    PINTERNAL_RANGE_LIST pRangeList;
-    PINTERNAL_RANGE pRange;
-    PLIST_ENTRY ListEntry;
-
-    FIXME("CM_Free_Range_List(%p %lx)\n",
-          RangeList, ulFlags);
-
-    pRangeList = (PINTERNAL_RANGE_LIST)RangeList;
-
-    if (!IsValidRangeList(pRangeList))
-        return CR_INVALID_RANGE_LIST;
-
-    if (ulFlags != 0)
-        return CR_INVALID_FLAG;
-
-    /* Lock the range list */
-    WaitForSingleObject(pRangeList->hMutex, INFINITE);
-
-    /* Free the list of ranges */
-    while (!IsListEmpty(&pRangeList->ListHead))
-    {
-        ListEntry = RemoveHeadList(&pRangeList->ListHead);
-        pRange = CONTAINING_RECORD(ListEntry, INTERNAL_RANGE, ListEntry);
-        HeapFree(GetProcessHeap(), 0, pRange);
-    }
-
-    /* Unlock the range list */
-    ReleaseMutex(pRangeList->hMutex);
-
-    /* Close the mutex */
-    CloseHandle(pRangeList->hMutex);
-
-    /* Free the range list */
-    HeapFree(GetProcessHeap(), 0, pRangeList);
 
     return CR_SUCCESS;
 }
@@ -5143,42 +4777,6 @@ CM_Get_Version_Ex(
 
 
 /***********************************************************************
- * CM_Intersect_Range_List [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_Intersect_Range_List(
-    _In_ RANGE_LIST rlhOld1,
-    _In_ RANGE_LIST rlhOld2,
-    _In_ RANGE_LIST rlhNew,
-    _In_ ULONG ulFlags)
-{
-    FIXME("CM_Intersect_Range_List(%p %p %p %lx)\n",
-          rlhOld1, rlhOld2, rlhNew, ulFlags);
-
-    return CR_CALL_NOT_IMPLEMENTED;
-}
-
-
-/***********************************************************************
- * CM_Invert_Range_List [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_Invert_Range_List(
-    _In_ RANGE_LIST rlhOld,
-    _In_ RANGE_LIST rlhNew,
-    _In_ DWORDLONG ullMaxValue,
-    _In_ ULONG ulFlags)
-{
-    FIXME("CM_Invert_Range_List(%p %p %I64u %lx)\n",
-          rlhOld, rlhNew, ullMaxValue, ulFlags);
-
-    return CR_CALL_NOT_IMPLEMENTED;
-}
-
-
-/***********************************************************************
  * CM_Is_Dock_Station_Present [SETUPAPI.@]
  */
 CONFIGRET
@@ -5449,24 +5047,6 @@ CM_Locate_DevNode_ExW(
 
 
 /***********************************************************************
- * CM_Merge_Range_List [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_Merge_Range_List(
-    _In_ RANGE_LIST rlhOld1,
-    _In_ RANGE_LIST rlhOld2,
-    _In_ RANGE_LIST rlhNew,
-    _In_ ULONG ulFlags)
-{
-    FIXME("CM_Merge_Range_List(%p %p %p %lx)\n",
-          rlhOld1, rlhOld2, rlhNew, ulFlags);
-
-    return CR_CALL_NOT_IMPLEMENTED;
-}
-
-
-/***********************************************************************
  * CM_Modify_Res_Des [SETUPAPI.@]
  */
 CONFIGRET
@@ -5591,71 +5171,6 @@ CM_Move_DevNode_Ex(
 
     return ret;
 }
-
-
-/***********************************************************************
- * CM_Next_Range [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_Next_Range(
-    _Inout_ PRANGE_ELEMENT preElement,
-    _Out_ PDWORDLONG pullStart,
-    _Out_ PDWORDLONG pullEnd,
-    _In_ ULONG ulFlags)
-{
-    PINTERNAL_RANGE_LIST pRangeList;
-    PINTERNAL_RANGE pRange;
-    PLIST_ENTRY ListEntry;
-    CONFIGRET ret = CR_SUCCESS;
-
-    FIXME("CM_Next_Range(%p %p %p %lx)\n",
-          preElement, pullStart, pullEnd, ulFlags);
-
-    pRange = (PINTERNAL_RANGE)preElement;
-
-    if (pRange == NULL || pRange->pRangeList == NULL)
-        return CR_FAILURE;
-
-    if (pullStart == NULL || pullEnd == NULL)
-        return CR_INVALID_POINTER;
-
-    if (ulFlags != 0)
-        return CR_INVALID_FLAG;
-
-    pRangeList = pRange->pRangeList;
-
-    /* Lock the range list */
-    WaitForSingleObject(pRangeList->hMutex, INFINITE);
-
-    /* Fail, if we reached the end of the list */
-    if (pRange->ListEntry.Flink == &pRangeList->ListHead)
-    {
-        ret = CR_FAILURE;
-        goto done;
-    }
-
-    /* Get the next range */
-    ListEntry = pRangeList->ListHead.Flink;
-    pRange = CONTAINING_RECORD(ListEntry, INTERNAL_RANGE, ListEntry);
-
-    /* Return the range data */
-    *pullStart = pRange->ullStart;
-    *pullEnd = pRange->ullEnd;
-    *preElement = (RANGE_ELEMENT)pRange;
-
-done:
-    /* Unlock the range list */
-    ReleaseMutex(pRangeList->hMutex);
-
-    return ret;
-}
-
-
-
-
-
-
 
 
 /***********************************************************************
@@ -7502,76 +7017,6 @@ CM_Setup_DevNode_Ex(
         ret = RpcStatusToCmStatus(RpcExceptionCode());
     }
     RpcEndExcept;
-
-    return ret;
-}
-
-
-/***********************************************************************
- * CM_Test_Range_Available [SETUPAPI.@]
- */
-CONFIGRET
-WINAPI
-CM_Test_Range_Available(
-    _In_ DWORDLONG ullStartValue,
-    _In_ DWORDLONG ullEndValue,
-    _In_ RANGE_LIST rlh,
-    _In_ ULONG ulFlags)
-{
-    PINTERNAL_RANGE_LIST pRangeList;
-    PINTERNAL_RANGE pRange;
-    PLIST_ENTRY ListEntry;
-    CONFIGRET ret = CR_SUCCESS;
-
-    FIXME("CM_Test_Range_Available(%I64u %I64u %p %lx)\n",
-          ullStartValue, ullEndValue, rlh, ulFlags);
-
-    pRangeList = (PINTERNAL_RANGE_LIST)rlh;
-
-    if (!IsValidRangeList(pRangeList))
-        return CR_INVALID_RANGE_LIST;
-
-    if (ulFlags != 0)
-        return CR_INVALID_FLAG;
-
-    if (ullStartValue > ullEndValue)
-        return CR_INVALID_RANGE;
-
-    /* Lock the range list */
-    WaitForSingleObject(pRangeList->hMutex, INFINITE);
-
-    /* Check the ranges */
-    ListEntry = &pRangeList->ListHead;
-    while (ListEntry->Flink == &pRangeList->ListHead)
-    {
-        pRange = CONTAINING_RECORD(ListEntry, INTERNAL_RANGE, ListEntry);
-
-        /* Check if the start value is within the current range */
-        if ((ullStartValue >= pRange->ullStart) && (ullStartValue <= pRange->ullEnd))
-        {
-            ret = CR_FAILURE;
-            break;
-        }
-
-        /* Check if the end value is within the current range */
-        if ((ullEndValue >= pRange->ullStart) && (ullEndValue <= pRange->ullEnd))
-        {
-            ret = CR_FAILURE;
-            break;
-        }
-
-        /* Check if the current range lies inside of the start-end interval */
-        if ((ullStartValue <= pRange->ullStart) && (ullEndValue >= pRange->ullEnd))
-        {
-            ret = CR_FAILURE;
-            break;
-        }
-
-        ListEntry = ListEntry->Flink;
-    }
-
-    /* Unlock the range list */
-    ReleaseMutex(pRangeList->hMutex);
 
     return ret;
 }
