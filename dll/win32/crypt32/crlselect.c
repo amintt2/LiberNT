@@ -165,7 +165,7 @@ CrlFindNewest(HCERTSTORE Store, PCCERT_CONTEXT Subject, PCCERT_CONTEXT Issuer, B
     PCCRL_CONTEXT Crl = NULL, Best = NULL, Doubt = NULL;
 
     *Present = FALSE;
-    while ((Crl = CertFindCRLInStore(Store, X509_ASN_ENCODING, 0, CRL_FIND_ISSUED_BY, Issuer, Crl)))
+    while ((Crl = CertFindCRLInStore(Store, X509_ASN_ENCODING, CRL_FIND_ISSUED_BY_AKI_FLAG, CRL_FIND_ISSUED_BY, Issuer, Crl)))
     {
         PCCRL_CONTEXT *Target = &Best;
 

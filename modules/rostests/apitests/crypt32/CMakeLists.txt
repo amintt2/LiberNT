@@ -17,6 +17,7 @@ list(APPEND SOURCE
     ChainNotBefore.c
     ChainPolicy.c
     ChainRevocation.c
+    ChainRevocationErrors.c
     ChainServerName.c
     ChainStrongSign.c
     CmsEnvelope.c
@@ -41,6 +42,7 @@ list(APPEND SOURCE
     RevocationTimeout.c
     RootProgram.c
     SerializedStore.c
+    SignatureAlgorithm.c
     StoredKeySign.c
     StrToName.c
     SystemStoreCa.c

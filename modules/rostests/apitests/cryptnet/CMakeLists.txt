@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    RevocationAnswers.c
     UrlRetrieval.c
     testlist.c)
 

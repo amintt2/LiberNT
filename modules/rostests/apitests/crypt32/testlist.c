@@ -20,6 +20,7 @@ extern void func_ChainNameConstraints(void);
 extern void func_ChainNotBefore(void);
 extern void func_ChainPolicy(void);
 extern void func_ChainRevocation(void);
+extern void func_ChainRevocationErrors(void);
 extern void func_ChainServerName(void);
 extern void func_ChainStrongSign(void);
 extern void func_Countersign(void);
@@ -45,6 +46,7 @@ extern void func_StoredKeySign(void);
 extern void func_StrToName(void);
 extern void func_SystemStoreCa(void);
 extern void func_SerializedStore(void);
+extern void func_SignatureAlgorithm(void);
 extern void func_SystemStoreService(void);
 extern void func_SystemStoreLowIntegrity(void);
 extern void func_SystemStoreLowIntegrityChild(void);
@@ -72,6 +74,7 @@ const struct test winetest_testlist[] =
     { "ChainNotBefore", func_ChainNotBefore },
     { "ChainPolicy", func_ChainPolicy },
     { "ChainRevocation", func_ChainRevocation },
+    { "ChainRevocationErrors", func_ChainRevocationErrors },
     { "ChainServerName", func_ChainServerName },
     { "ChainStrongSign", func_ChainStrongSign },
     { "Countersign", func_Countersign },
@@ -97,6 +100,7 @@ const struct test winetest_testlist[] =
     { "StrToName", func_StrToName },
     { "SystemStoreCa", func_SystemStoreCa },
     { "SerializedStore", func_SerializedStore },
+    { "SignatureAlgorithm", func_SignatureAlgorithm },
     { "SystemStoreService", func_SystemStoreService },
     { "SystemStoreLowIntegrity", func_SystemStoreLowIntegrity },
     { "SystemStoreLowIntegrityChild", func_SystemStoreLowIntegrityChild },

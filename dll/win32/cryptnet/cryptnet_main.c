@@ -43,6 +43,10 @@
 #endif
 
 #include "wine/debug.h"
+#ifdef __LIBERNT__
+#include "../crypt32/crlselect.h"
+#include "ocspcheck.h"
+#endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(cryptnet);
 
@@ -1797,16 +1801,50 @@ static DWORD revocation_url_timeout(const CERT_REVOCATION_PARA *params)
 }
 #endif
 
+#ifdef __LIBERNT__
+static BOOL crl_is_usable(const CRL_CONTEXT *crl, const CERT_CONTEXT *cert, const CERT_CONTEXT *issuer)
+{
+    CRL_ENTRY *entry = NULL;
+
+    if (!CrlIsSignedBy(crl, issuer) || !CrlCoversCertificate(crl, cert))
+        return FALSE;
+    return !CertVerifyCRLTimeValidity(NULL, crl->pCrlInfo) ||
+           (CertFindCertificateInCRL(cert, crl, 0, NULL, &entry) && entry);
+}
+
+static const CRL_CONTEXT *retrieve_usable_crl(const WCHAR *url, DWORD flags, DWORD timeout,
+        const CERT_CONTEXT *cert, const CERT_CONTEXT *issuer)
+{
+    const CRL_CONTEXT *crl;
+
+    if (!CryptRetrieveObjectByUrlW(url, CONTEXT_OID_CRL, flags, timeout, (void **)&crl, NULL, NULL, NULL, NULL))
+        return NULL;
+    if (crl_is_usable(crl, cert, issuer))
+        return crl;
+    WARN("CRL from %s does not answer for the certificate\n", debugstr_w(url));
+    CertFreeCRLContext(crl);
+    SetLastError(CRYPT_E_REVOCATION_OFFLINE);
+    return NULL;
+}
+#endif
+
 /* Try to retrieve a CRL from any one of the specified distribution points. */
 static const CRL_CONTEXT *retrieve_crl_from_dist_points(const CRYPT_URL_ARRAY *array,
+#ifdef __LIBERNT__
+        DWORD verify_flags, DWORD timeout, const CERT_CONTEXT *cert, const CERT_CONTEXT *issuer)
+{
+#else
         DWORD verify_flags, DWORD timeout)
 {
     DWORD retrieve_flags = 0;
+#endif
     const CRL_CONTEXT *crl;
     DWORD i;
 
+#ifndef __LIBERNT__
     if (verify_flags & CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION)
         retrieve_flags |= CRYPT_CACHE_ONLY_RETRIEVAL;
+#endif
 
     /* Yes, this is a weird algorithm, but the documentation for
      * CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT specifies this, and
@@ -1816,9 +1854,18 @@ static const CRL_CONTEXT *retrieve_crl_from_dist_points(const CRYPT_URL_ARRAY *a
 
     for (i = 0; i < array->cUrl; ++i)
     {
+#ifdef __LIBERNT__
+        if ((crl = retrieve_usable_crl(array->rgwszUrl[i], CRYPT_CACHE_ONLY_RETRIEVAL, timeout, cert, issuer)))
+            return crl;
+        if (verify_flags & CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION)
+            continue;
+        if ((crl = retrieve_usable_crl(array->rgwszUrl[i], CRYPT_WIRE_ONLY_RETRIEVAL, timeout, cert, issuer)))
+            return crl;
+#else
         if (CryptRetrieveObjectByUrlW(array->rgwszUrl[i], CONTEXT_OID_CRL, retrieve_flags,
                 timeout, (void **)&crl, NULL, NULL, NULL, NULL))
             return crl;
+#endif
 
         /* We don't check the current time here. This may result in less
          * accurate timeouts, but this too seems to be true of Windows. */
@@ -1863,7 +1910,11 @@ static DWORD verify_cert_revocation_from_dist_points_ext(const CRYPT_DATA_BLOB *
         timeout = params->dwUrlRetrievalTimeout;
 #endif
 
+#ifdef __LIBERNT__
+    if (!(crl = retrieve_crl_from_dist_points(url_array, flags, timeout, cert, params->pIssuerCert)))
+#else
     if (!(crl = retrieve_crl_from_dist_points(url_array, flags, timeout)))
+#endif
     {
         CryptMemFree(url_array);
         return CRYPT_E_REVOCATION_OFFLINE;
@@ -2077,8 +2128,16 @@ static DWORD check_ocsp_response_info(const CERT_INFO *cert, const CERT_INFO *is
         OCSP_BASIC_RESPONSE_ENTRY *entry = &info->rgResponseEntry[i];
         if (match_cert_id(&entry->CertId, cert, issuer))
         {
+#ifdef __LIBERNT__
+            if (*status == CRYPT_E_REVOKED)
+                continue;
+#endif
             *status = map_ocsp_status(entry->dwCertStatus);
             *next_update = entry->NextUpdate;
+#ifdef __LIBERNT__
+            if (*status == ERROR_SUCCESS && !OcspEntryIsCurrent(info, entry))
+                *status = CRYPT_E_REVOCATION_OFFLINE;
+#endif
         }
     }
 
@@ -2086,6 +2145,23 @@ static DWORD check_ocsp_response_info(const CERT_INFO *cert, const CERT_INFO *is
     return ERROR_SUCCESS;
 }
 
+#ifdef __LIBERNT__
+static DWORD verify_signed_ocsp_response_info(const CERT_INFO *cert, const CERT_INFO *issuer,
+                                              const CRYPT_OBJID_BLOB *blob, FILETIME *next_update)
+{
+    OCSP_BASIC_SIGNED_RESPONSE_INFO *info;
+    DWORD size, error, status = CRYPT_E_REVOCATION_OFFLINE;
+
+    if (!CryptDecodeObjectEx(X509_ASN_ENCODING, OCSP_BASIC_SIGNED_RESPONSE, blob->pbData, blob->cbData,
+                             CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size)) return GetLastError();
+    if (OcspIsSignedFor(info, issuer))
+        error = check_ocsp_response_info(cert, issuer, &info->ToBeSigned, &status, next_update);
+    else
+        error = CRYPT_E_REVOCATION_OFFLINE;
+    LocalFree(info);
+    return error ? error : status;
+}
+#else
 static DWORD verify_signed_ocsp_response_info(const CERT_INFO *cert, const CERT_INFO *issuer,
                                               const CRYPT_OBJID_BLOB *blob, FILETIME *next_update)
 {
@@ -2137,6 +2213,7 @@ done:
     if (error) return error;
     return status;
 }
+#endif
 
 static DWORD handle_ocsp_response(const CERT_INFO *cert, const CERT_INFO *issuer, const BYTE *encoded,
                                   DWORD encoded_size, FILETIME *next_update)
@@ -2406,6 +2483,11 @@ static DWORD verify_cert_revocation(const CERT_CONTEXT *cert, FILETIME *pTime,
         if (pRevPara && pRevPara->hCrlStore && pRevPara->pIssuerCert)
         {
             PCCRL_CONTEXT crl = NULL;
+#ifdef __LIBERNT__
+            BOOL present;
+
+            crl = CrlFindNewest(pRevPara->hCrlStore, cert, pRevPara->pIssuerCert, FALSE, &present);
+#else
             BOOL canSignCRLs;
 
             /* If the caller told us about the issuer, make sure the issuer
@@ -2449,6 +2531,7 @@ static DWORD verify_cert_revocation(const CERT_CONTEXT *cert, FILETIME *pTime,
                  CRL_FIND_ISSUED_BY_AKI_FLAG,
                  CRL_FIND_ISSUED_BY, pRevPara->pIssuerCert, NULL);
             }
+#endif
             if (crl)
             {
                 error = verify_cert_revocation_with_crl_offline(cert, crl, pTime, pRevStatus);
@@ -2457,7 +2540,11 @@ static DWORD verify_cert_revocation(const CERT_CONTEXT *cert, FILETIME *pTime,
             else
             {
                 TRACE("no CRL found\n");
+#ifdef __LIBERNT__
+                error = present ? CRYPT_E_REVOCATION_OFFLINE : CRYPT_E_NO_REVOCATION_CHECK;
+#else
                 error = CRYPT_E_NO_REVOCATION_CHECK;
+#endif
             }
         }
         else
