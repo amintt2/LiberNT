@@ -164,6 +164,16 @@ class CTaskbarButton :
         return 0;
     }
 
+    LRESULT OnKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        /* The character of the key comes first: it would close a menu that the click opens */
+        if (wParam == VK_RETURN)
+            GetParent().PostMessageW(WM_COMMAND, MAKEWPARAM(0, BN_CLICKED), (LPARAM)m_hWnd);
+        else if (wParam == VK_SPACE || !GetParent().SendMessageW(uMsg, wParam, lParam))
+            bHandled = FALSE;
+        return 0;
+    }
+
     LRESULT OnRedraw(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         LRESULT Result = DefWindowProc(uMsg, wParam, lParam);
@@ -239,6 +249,7 @@ public:
         MESSAGE_HANDLER(WM_LBUTTONDBLCLK, OnLButtonDown)
         MESSAGE_HANDLER(WM_LBUTTONUP, OnLButtonUp)
         MESSAGE_HANDLER(WM_CAPTURECHANGED, OnCaptureChanged)
+        MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(BM_SETSTATE, OnRedraw)
         MESSAGE_HANDLER(WM_SETFOCUS, OnRedraw)
         MESSAGE_HANDLER(WM_KILLFOCUS, OnRedraw)

@@ -616,10 +616,7 @@ public:
 
     LRESULT OnKeyDownToolbar(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
-        if (wParam == VK_ESCAPE)
-            GetParent().SendMessageW(TSWM_LEAVETASKS, 0, 0);
-        else
-            bHandled = FALSE;
+        bHandled = (BOOL)GetParent().SendMessageW(uMsg, wParam, lParam);
         return 0;
     }
 
@@ -2196,6 +2193,33 @@ public:
         return 0;
     }
 
+    INT FocusableTasks()
+    {
+        return InStrip() && m_Fitting < (INT)m_ButtonCount ? m_Fitting + 1 : m_ButtonCount;
+    }
+
+    INT FocusedTask()
+    {
+        HWND Focus = ::GetFocus();
+
+        if (!Focus)
+            return -1;
+        if (Focus == m_More.m_hWnd)
+            return m_Fitting;
+        return Focus == m_TaskBar.m_hWnd ? m_TaskBar.GetHotItem() : -1;
+    }
+
+    VOID FocusTask(IN INT Index)
+    {
+        if (InStrip() && Index >= m_Fitting && m_More.m_hWnd)
+        {
+            m_More.SetFocus();
+            return;
+        }
+        m_TaskBar.SetFocus();
+        m_TaskBar.SendMessageW(TB_SETHOTITEM, Index, 0);
+    }
+
     VOID PlaceMoreButton(IN INT Left, IN INT Height)
     {
         if (m_Fitting >= (INT)m_ButtonCount)
@@ -2217,7 +2241,7 @@ public:
 
     VOID UpdateStripButtons()
     {
-        const INT Count = m_ButtonCount;
+        const INT Count = m_ButtonCount, Focused = FocusedTask();
         CAtlArray<INT> Widths;
         RECT rcClient;
         INT Used = 0;
@@ -2240,7 +2264,7 @@ public:
             PTASK_ITEM Item = Group ? NULL : FindTaskItemByIndex(i);
 
             Info.cx = (WORD)Widths[i];
-            Info.fsState = TBSTATE_ENABLED;
+            Info.fsState = i < m_Fitting ? TBSTATE_ENABLED : 0;
             if ((i + 1) % m_ButtonsPerLine == 0)
                 Info.fsState |= TBSTATE_WRAP;
             if (Group ? GroupContainsActive(Group) : (Item && Item == m_ActiveTaskItem))
@@ -2249,9 +2273,12 @@ public:
                 Info.fsState |= TBSTATE_MARKED;
             m_TaskBar.SetButtonInfo(i, &Info);
         }
-        PlaceMoreButton(Used, rcClient.bottom);
-        if (WantsLabels() != m_ShowLabels)
-            PostMessageW(TSWM_UPDATELABELS, 0, 0);
+        if (m_Fitting < Count)
+            PlaceMoreButton(Used, rcClient.bottom);
+        if (Focused >= 0 && Count > 0)
+            FocusTask(min(Focused, FocusableTasks() - 1));
+        if (m_Fitting >= Count)
+            PlaceMoreButton(Used, rcClient.bottom);
     }
 
     BOOL UseSmallTaskIcons()
@@ -5457,26 +5484,39 @@ public:
 
     LRESULT OnFocusTasks(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
-        INT Count = InStrip() ? min(m_Fitting, (INT)m_ButtonCount) : m_ButtonCount, Index = -1;
+        const INT Count = FocusableTasks();
+        INT Index = FocusedTask();
 
         if (Count <= 0)
             return FALSE;
-        if (::GetFocus() == m_TaskBar.m_hWnd)
-        {
-            Index = m_TaskBar.GetHotItem();
-        }
-        else
+        if (::GetFocus() != m_TaskBar.m_hWnd && ::GetFocus() != m_More.m_hWnd)
         {
             m_FocusReturn = GetForegroundWindow();
             ::SetForegroundWindow(m_Tray->GetHWND());
-            m_TaskBar.SetFocus();
         }
         if (wParam)
             Index = Index > 0 ? Index - 1 : Count - 1;
         else
             Index = (Index + 1) % Count;
-        m_TaskBar.SendMessageW(TB_SETHOTITEM, Index, 0);
+        FocusTask(Index);
         return TRUE;
+    }
+
+    LRESULT OnKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        switch (wParam)
+        {
+            case VK_ESCAPE:
+                SendMessageW(TSWM_LEAVETASKS, 0, 0);
+                return TRUE;
+            case VK_LEFT:
+            case VK_UP:
+            case VK_RIGHT:
+            case VK_DOWN:
+                return InStrip() && SendMessageW(TSWM_FOCUSTASKS, wParam == VK_LEFT || wParam == VK_UP, 0);
+            default:
+                return FALSE;
+        }
     }
 
     LRESULT OnLeaveTasks(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -5851,6 +5891,7 @@ public:
         MESSAGE_HANDLER(TSWM_UPDATELABELS, OnUpdateLabels)
         MESSAGE_HANDLER(TSWM_FOCUSTASKS, OnFocusTasks)
         MESSAGE_HANDLER(TSWM_LEAVETASKS, OnLeaveTasks)
+        MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(WM_COPYDATA, OnCopyData)
         MESSAGE_HANDLER(WM_WINDOWPOSCHANGED, OnWindowPosChanged)
     END_MSG_MAP()
