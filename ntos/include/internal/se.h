@@ -895,6 +895,11 @@ NTSTATUS
 SepMarkLessPrivilegedAppContainer(
     _Inout_ PTOKEN Token);
 
+NTSTATUS
+SepTokenFromAccessInformation(
+    _In_ PTOKEN_ACCESS_INFORMATION Information,
+    _Out_ PTOKEN *NewToken);
+
 VOID
 SepNoteTokenPrivilegeFlags(
     _Inout_ PTOKEN Token);

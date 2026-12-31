@@ -214,6 +214,97 @@ TestTrustAndFilter(VOID)
     ExFreePoolWithTag(AuxData, 'SAmK');
 }
 
+/* Only a descriptor with an owner is checked for a user mode caller, and the rights of its entries must be specific */
+static
+PSECURITY_DESCRIPTOR
+BuildOwnedDescriptor(
+    _In_ PSID Sid)
+{
+    PSECURITY_DESCRIPTOR Descriptor = BuildDescriptor(Sid, FALSE, 0);
+    PACCESS_ALLOWED_ACE Ace;
+
+    if (Descriptor == NULL)
+        return NULL;
+    ok_eq_hex(RtlSetOwnerSecurityDescriptor(Descriptor, SeExports->SeLocalSystemSid, FALSE), STATUS_SUCCESS);
+    ok_eq_hex(RtlSetGroupSecurityDescriptor(Descriptor, SeExports->SeLocalSystemSid, FALSE), STATUS_SUCCESS);
+    ok_eq_hex(RtlGetAce(((PISECURITY_DESCRIPTOR)Descriptor)->Dacl, 0, (PVOID *)&Ace), STATUS_SUCCESS);
+    Ace->Mask = FILE_ALL_ACCESS;
+    return Descriptor;
+}
+
+/* A check against captured access information answers as one against the token it was captured from */
+static
+VOID
+TestAccessCheckFromState(
+    _In_ PACCESS_TOKEN Token)
+{
+    static GENERIC_MAPPING Mapping = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+    PSECURITY_DESCRIPTOR Descriptors[3];
+    PTOKEN_ACCESS_INFORMATION Information = NULL;
+    TOKEN_ACCESS_INFORMATION Broken;
+    ACCESS_MASK Granted, ExpectedGranted;
+    NTSTATUS AccessStatus, ExpectedStatus, Status;
+    BOOLEAN Allowed, Expected;
+    ULONG Index;
+
+    Status = SeQueryInformationToken(Token, TokenAccessInformation, (PVOID *)&Information);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (skip(NT_SUCCESS(Status), "no access information\n"))
+        return;
+
+    Descriptors[0] = BuildOwnedDescriptor(SeExports->SeWorldSid);
+    Descriptors[1] = BuildOwnedDescriptor(SeExports->SeLocalSystemSid);
+    Descriptors[2] = BuildOwnedDescriptor(SeExports->SeNullSid);
+    for (Index = 0; Index < RTL_NUMBER_OF(Descriptors); Index++)
+    {
+        if (skip(Descriptors[Index] != NULL, "no descriptor %lu\n", Index))
+            continue;
+        ExpectedGranted = Granted = 0x5A5A5A5A;
+        ExpectedStatus = AccessStatus = STATUS_PENDING;
+        Expected = SeAccessCheckFromStateEx(Descriptors[Index], Token, NULL, FILE_READ_DATA, 0, NULL, &Mapping,
+                                            UserMode, &ExpectedGranted, &ExpectedStatus);
+        Allowed = SeAccessCheckFromState(Descriptors[Index], Information, NULL, FILE_READ_DATA, 0, NULL, &Mapping,
+                                         UserMode, &Granted, &AccessStatus);
+        ok(Allowed == Expected, "descriptor %lu: allowed %u, expected %u\n", Index, Allowed, Expected);
+        ok_eq_hex(Granted, ExpectedGranted);
+        ok_eq_hex(AccessStatus, ExpectedStatus);
+        if (Index == 0)
+            ok_eq_bool(Allowed, TRUE);
+        if (Index == 2)
+            ok_eq_bool(Allowed, FALSE);
+    }
+
+    if (Descriptors[0] != NULL)
+    {
+        Broken = *Information;
+        Broken.SidHash = NULL;
+        Allowed = SeAccessCheckFromState(Descriptors[0], &Broken, NULL, FILE_READ_DATA, 0, NULL, &Mapping,
+                                         UserMode, &Granted, &AccessStatus);
+        ok_eq_bool(Allowed, FALSE);
+        ok_eq_hex(Granted, 0UL);
+    }
+    for (Index = 0; Index < RTL_NUMBER_OF(Descriptors); Index++)
+    {
+        if (Descriptors[Index] != NULL)
+            ExFreePoolWithTag(Descriptors[Index], 'dsTK');
+    }
+    ExFreePool(Information);
+}
+
+static
+VOID
+TestCveEvent(VOID)
+{
+    UNICODE_STRING Cve = RTL_CONSTANT_STRING(L"CVE-2015-0000");
+    UNICODE_STRING Details = RTL_CONSTANT_STRING(L"kmtest");
+    UNICODE_STRING Empty = { 0 };
+
+    ok_eq_hex(SeEtwWriteKMCveEvent(&Cve, &Details), STATUS_SUCCESS);
+    ok_eq_hex(SeEtwWriteKMCveEvent(&Cve, NULL), STATUS_SUCCESS);
+    ok_eq_hex(SeEtwWriteKMCveEvent(NULL, &Details), STATUS_INVALID_PARAMETER);
+    ok_eq_hex(SeEtwWriteKMCveEvent(&Empty, NULL), STATUS_INVALID_PARAMETER);
+}
+
 START_TEST(SeExtras)
 {
     SECURITY_SUBJECT_CONTEXT Subject;
@@ -239,6 +330,11 @@ START_TEST(SeExtras)
     ok_eq_hex(Status, STATUS_SUCCESS);
     ok(Service == TRUE || Service == FALSE, "IsServiceSession %u\n", Service);
     trace("session %lu, service session %u\n", SessionId, Service);
+
+#ifdef _WIN64
+    TestAccessCheckFromState(SeQuerySubjectContextToken(&Subject));
+    TestCveEvent();
+#endif
 
     Critical = BuildDescriptor(SeExports->SeWorldSid, TRUE, SE_DACL_AUTO_INHERITED);
     Plain = BuildDescriptor(SeExports->SeLocalSystemSid, FALSE, 0);

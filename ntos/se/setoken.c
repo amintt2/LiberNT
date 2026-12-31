@@ -348,6 +348,62 @@ SepAssembleToken(
     return STATUS_SUCCESS;
 }
 
+NTSTATUS
+SepTokenFromAccessInformation(
+    _In_ PTOKEN_ACCESS_INFORMATION Information,
+    _Out_ PTOKEN *NewToken)
+{
+    SEP_TOKEN_CONTENTS Contents;
+    ULONG Index;
+
+    PAGED_CODE();
+
+    *NewToken = NULL;
+    if (Information->SidHash == NULL || Information->SidHash->SidCount == 0 || Information->SidHash->SidAttr == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(&Contents, sizeof(Contents));
+    Contents.UserAndGroups = Information->SidHash->SidAttr;
+    Contents.UserAndGroupCount = Information->SidHash->SidCount;
+    Contents.PrimaryGroup = Contents.UserAndGroups[0].Sid;
+    if (Information->RestrictedSidHash != NULL)
+    {
+        Contents.RestrictedSids = Information->RestrictedSidHash->SidAttr;
+        Contents.RestrictedSidCount = Information->RestrictedSidHash->SidCount;
+    }
+    if (Information->CapabilitiesHash != NULL)
+    {
+        Contents.Capabilities = Information->CapabilitiesHash->SidAttr;
+        Contents.CapabilityCount = Information->CapabilitiesHash->SidCount;
+    }
+    if (Information->Privileges != NULL)
+    {
+        for (Index = 0; Index < Information->Privileges->PrivilegeCount; Index++)
+        {
+            PLUID_AND_ATTRIBUTES Privilege = &Information->Privileges->Privileges[Index];
+
+            if (Privilege->Luid.HighPart != 0 || Privilege->Luid.LowPart < SE_MIN_WELL_KNOWN_PRIVILEGE ||
+                Privilege->Luid.LowPart > SE_MAX_WELL_KNOWN_PRIVILEGE)
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
+            Contents.Privileges.Present |= SEP_PRIVILEGE_BIT(Privilege->Luid.LowPart);
+            if (Privilege->Attributes & SE_PRIVILEGE_ENABLED)
+                Contents.Privileges.Enabled |= SEP_PRIVILEGE_BIT(Privilege->Luid.LowPart);
+        }
+    }
+    Contents.Package = Information->PackageSid;
+    Contents.Type = Information->TokenType;
+    Contents.Level = Information->ImpersonationLevel;
+    Contents.MandatoryPolicy = Information->MandatoryPolicy.Policy;
+    Contents.Flags = Information->Flags & ~TOKEN_SESSION_NOT_REFERENCED;
+    /* The logon the information was read from may have ended, and an access check does not ask for it */
+    Contents.AuthenticationId = SeSystemAuthenticationId;
+    /* TODO: the security attributes and the trust level are not taken over, so conditions about them do not hold */
+
+    return SepAssembleToken(&Contents, NULL, KernelMode, 0, NewToken);
+}
+
 /* An unchanged duplicate stands for the same security context, so it keeps the source's ModifiedId */
 /* TODO: whether a copy made EffectiveOnly keeps the ModifiedId is not documented; it gets a new one */
 static
