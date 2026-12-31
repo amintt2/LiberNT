@@ -16,7 +16,10 @@ enum
     SM2_CONTEXT_UNPIN = 0x7002,
     SM2_CONTEXT_MOVE_LEFT = 0x7003,
     SM2_CONTEXT_MOVE_RIGHT = 0x7004,
-    SM2_CONTEXT_UNINSTALL = 0x7005
+    SM2_CONTEXT_UNINSTALL = 0x7005,
+    SM2_CONTEXT_OPEN = 0x7006,
+    SM2_CONTEXT_RUNAS = 0x7007,
+    SM2_CONTEXT_LOCATION = 0x7008
 };
 
 enum START_MENU_ITEM
@@ -48,6 +51,7 @@ public:
     BOOL HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT *pResult);
 
 private:
+    static HMENU CreateRemote(START_MENU_ITEM Kind);
     VOID Run(CStartMenuHost *pHost, SM2ITEM *pItem, IShellFolder *pParent, PCIDLIST_ABSOLUTE pidl, PCUITEMID_CHILD pidlChild,
              IContextMenu *pContextMenu, UINT uCommand, POINT ptScreen);
 

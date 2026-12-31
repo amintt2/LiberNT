@@ -71,8 +71,11 @@ UninstallFolderMatch(PCWSTR Folder, PCWSTR Target)
         return 0;
     for (Index = 0; Index < _countof(Shared); Index++)
     {
-        if (SUCCEEDED(SHGetFolderPathW(NULL, Shared[Index], NULL, SHGFP_TYPE_CURRENT, Other)) && PathIsPrefixW(Own, Other))
+        if (SUCCEEDED(SHGetFolderPathW(NULL, Shared[Index] | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, Other)) &&
+            PathIsPrefixW(Own, Other))
+        {
             return 0;
+        }
     }
     return lstrlenW(Own);
 }

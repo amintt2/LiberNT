@@ -22,6 +22,8 @@ struct SM2ITEM
     CStringW szName;
     CStringW szPath;
     CStringW szTargetPath;
+    /* The product of an advertised shortcut */
+    CStringW szProduct;
     ULONGLONG Created;
     ULONGLONG Written;
     BOOL bFolder;
@@ -32,11 +34,16 @@ struct SM2ITEM
     INT cxTile;
     BOOL bSmallTried;
     BOOL bTargetTried;
+    /* What the item starts is a program and no document. FALSE until that is known */
+    BOOL bProgram;
+    /* The program starts in a folder on the network */
+    BOOL bRemoteFolder;
     BOOL bNamed;
     CAtlArray<SM2ITEM*> Children;
 
     SM2ITEM() : Created(0), Written(0), bFolder(FALSE), bExpanded(FALSE), hSmallIcon(NULL), hLargeIcon(NULL),
-                hTileIcon(NULL), cxTile(0), bSmallTried(FALSE), bTargetTried(FALSE), bNamed(TRUE) {}
+                hTileIcon(NULL), cxTile(0), bSmallTried(FALSE), bTargetTried(FALSE), bProgram(FALSE), bRemoteFolder(FALSE),
+                bNamed(TRUE) {}
 
     ~SM2ITEM()
     {
@@ -53,7 +60,10 @@ struct SM2ITEM
         if (hTileIcon) { DestroyIcon(hTileIcon); hTileIcon = NULL; }
         bSmallTried = FALSE;
         bTargetTried = FALSE;
+        bProgram = FALSE;
+        bRemoteFolder = FALSE;
         szTargetPath.Empty();
+        szProduct.Empty();
         bExpanded = FALSE;
     }
 };
@@ -153,8 +163,21 @@ VOID StartMenu2_ForgetUsage(IN SM2ITEM *pItem);
 PCWSTR StartMenu2_ItemTarget(IN SM2ITEM *pItem);
 VOID StartMenu2_OpenTransition(IN HWND hwnd, IN INT x, IN INT y, IN INT cx, IN INT cy, IN UINT uMs);
 const CAtlArray<SM2ITEM*> *StartMenu2_Search(IN PCWSTR pszQuery);
+enum START_LAUNCH
+{
+    StartLaunchOpen,
+    StartLaunchRunAs,
+    StartLaunchLocation
+};
+
+/* Waits a moment at most for what the item starts */
+VOID StartMenu2_Resolve(IN SM2ITEM *pItem);
+/* Whether anything that opens the item could wait for a server */
+BOOL StartMenu2_IsRemote(IN SM2ITEM *pItem);
+VOID StartMenu2_Launch(IN SM2ITEM *pItem, IN START_LAUNCH Kind);
 VOID StartMenu2_LaunchItem(IN SM2ITEM *pItem);
 VOID StartMenu2_TrackLaunch(IN PCWSTR pszPath);
+VOID StartMenu2_DeleteRecent(IN SM2ITEM *pItem);
 VOID StartMenu2_RenameUsage(IN PCWSTR pszOldPath, IN PCWSTR pszNewPath);
 BOOL StartMenu2_Execute(IN PCWSTR pszVerb, IN PCWSTR pszFile);
 BOOL StartMenu2_UninstallLink(IN const SM2ITEM *pItem, OUT CStringW &Link);

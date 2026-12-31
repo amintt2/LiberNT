@@ -156,23 +156,58 @@ StartMenuAddPinCommands(HMENU hMenu, PCWSTR pszPins, PCWSTR pszPath)
     ShellFrame::SetMenuGlyph(hMenu, uCommand, FALSE, bPinned ? L"pin_off_16_regular" : L"pin_16_regular");
 }
 
+static VOID
+StartMenuAppend(HMENU hMenu, UINT uCommand, UINT uLabel, PCWSTR pszGlyph)
+{
+    AppendMenuW(hMenu, MF_STRING, uCommand, SM2Str(uLabel));
+    ShellFrame::SetMenuGlyph(hMenu, uCommand, FALSE, pszGlyph);
+}
+
+/* The shell looks at the file to make its menu, which the taskbar must not wait for when a server has it */
+HMENU
+CStartItemMenu::CreateRemote(START_MENU_ITEM Kind)
+{
+    HMENU hMenu = CreatePopupMenu();
+
+    if (!hMenu)
+        return NULL;
+    StartMenuAppend(hMenu, SM2_CONTEXT_OPEN, IDS_SP_OPEN, L"open_16_regular");
+    if (Kind != StartMenuFile)
+        StartMenuAppend(hMenu, SM2_CONTEXT_RUNAS, IDS_SP_RUNAS, L"shield_16_regular");
+    StartMenuAppend(hMenu, SM2_CONTEXT_LOCATION, IDS_SP_LOCATION, L"folder_open_16_regular");
+    return hMenu;
+}
+
 VOID
 CStartItemMenu::Show(CStartMenuHost *pHost, SM2ITEM *pItem, START_MENU_ITEM Kind, POINT ptScreen)
 {
     CStringW ItemPath = pItem->szPath, UninstallLink;
     HWND hwnd = pHost->MenuWindow();
-    PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(ItemPath);
+    PIDLIST_ABSOLUTE pidl = NULL;
     CComPtr<IShellFolder> Parent;
     CComPtr<IContextMenu> ContextMenu;
     PCUITEMID_CHILD pidlChild = NULL;
     HMENU hMenu = NULL;
-    HRESULT hr = pidl ? SHBindToParent(pidl, IID_PPV_ARG(IShellFolder, &Parent), &pidlChild) : E_FAIL;
+    BOOL bRemote;
+    HRESULT hr = S_OK;
 
-    if (SUCCEEDED(hr))
-        hr = Parent->GetUIObjectOf(hwnd, 1, &pidlChild, IID_NULL_PPV_ARG(IContextMenu, &ContextMenu));
-    if (SUCCEEDED(hr))
-        hMenu = CreatePopupMenu();
-    if (hMenu)
+    if (!pItem->bFolder)
+        StartMenu2_Resolve(pItem);
+    bRemote = !pItem->bFolder && StartMenu2_IsRemote(pItem);
+    if (bRemote)
+    {
+        hMenu = CreateRemote(Kind);
+    }
+    else
+    {
+        pidl = ILCreateFromPathW(ItemPath);
+        hr = pidl ? SHBindToParent(pidl, IID_PPV_ARG(IShellFolder, &Parent), &pidlChild) : E_FAIL;
+        if (SUCCEEDED(hr))
+            hr = Parent->GetUIObjectOf(hwnd, 1, &pidlChild, IID_NULL_PPV_ARG(IContextMenu, &ContextMenu));
+        if (SUCCEEDED(hr))
+            hMenu = CreatePopupMenu();
+    }
+    if (hMenu && !bRemote)
         hr = ContextMenu->QueryContextMenu(hMenu, 0, SM2_CONTEXT_FIRST, SM2_CONTEXT_LAST,
                                            CMF_NORMAL | CMF_CANRENAME | (GetKeyState(VK_SHIFT) < 0 ? CMF_EXTENDEDVERBS : 0));
     if (!hMenu || FAILED(hr))
@@ -197,7 +232,7 @@ CStartItemMenu::Show(CStartMenuHost *pHost, SM2ITEM *pItem, START_MENU_ITEM Kind
         static const PCWSTR Verbs[] = { L"cut", L"delete", L"link", L"createlink", L"rename" };
         UINT cVerbs = _countof(Verbs) - (Kind == StartMenuUsedApp && !lstrcmpiW(PathFindExtensionW(ItemPath), L".lnk"));
 
-        for (UINT i = 0; i < cVerbs; i++)
+        for (UINT i = 0; i < cVerbs && ContextMenu; i++)
             StartMenuRemoveVerb(ContextMenu, hMenu, cCommands, Verbs[i]);
         StartMenuCleanSeparators(hMenu);
         if (GetMenuItemCount(hMenu) > 0)
@@ -217,8 +252,9 @@ CStartItemMenu::Show(CStartMenuHost *pHost, SM2ITEM *pItem, START_MENU_ITEM Kind
     {
         m_ContextMenu2.Release();
         m_ContextMenu3.Release();
-        ContextMenu->QueryInterface(IID_PPV_ARG(IContextMenu3, &m_ContextMenu3));
-        if (!m_ContextMenu3)
+        if (ContextMenu)
+            ContextMenu->QueryInterface(IID_PPV_ARG(IContextMenu3, &m_ContextMenu3));
+        if (ContextMenu && !m_ContextMenu3)
             ContextMenu->QueryInterface(IID_PPV_ARG(IContextMenu2, &m_ContextMenu2));
 
         m_bOpen = TRUE;
@@ -241,6 +277,13 @@ CStartItemMenu::Show(CStartMenuHost *pHost, SM2ITEM *pItem, START_MENU_ITEM Kind
         {
             StartMenu_ChangePin(pHost->MenuPins(), ItemPath, uCommand);
             pHost->MenuRefresh();
+        }
+        else if (uCommand >= SM2_CONTEXT_OPEN && uCommand <= SM2_CONTEXT_LOCATION)
+        {
+            pHost->MenuHide();
+            StartMenu2_Launch(pItem, uCommand == SM2_CONTEXT_OPEN    ? StartLaunchOpen
+                                     : uCommand == SM2_CONTEXT_RUNAS ? StartLaunchRunAs
+                                                                     : StartLaunchLocation);
         }
         else if (uCommand >= SM2_CONTEXT_FIRST && uCommand < SM2_CONTEXT_FIRST + cCommands)
         {

@@ -16,6 +16,8 @@
 #include <libernt/startusage.h>
 #include "starticons.h"
 #include "startitemmenu.h"
+#include "startlinks.h"
+#include "uninstlink.h"
 #include "startpanel.h"
 
 enum
@@ -244,12 +246,19 @@ public:
     {
         static const PCWSTR Programs[] = { L"explorer.exe", L"lntget.exe", L"notepad.exe", L"calc.exe", L"mspaint.exe",
                                            L"cmd.exe", L"taskmgr.exe" };
-        WCHAR szBrowser[MAX_PATH];
+        WCHAR szBrowser[MAX_PATH * 2];
         DWORD cchBrowser = _countof(szBrowser);
+        CStringW Browser;
         PWSTR pszPins = StartPinsAdd(L"", L"");
 
-        if (SUCCEEDED(AssocQueryStringW(0, ASSOCSTR_EXECUTABLE, L"http", L"open", szBrowser, &cchBrowser)))
-            AddDefaultPin(pszPins, PathFindFileNameW(szBrowser), szBrowser);
+        /* Asking for the program would make the shell look for its file, which can be on the network */
+        if (SUCCEEDED(AssocQueryStringW(0, ASSOCSTR_COMMAND, L"http", L"open", szBrowser, &cchBrowser)))
+        {
+            UninstallKeepProgram(szBrowser);
+            if (!PathIsFileSpecW(szBrowser))
+                StartNormalizePath(szBrowser, Browser);
+            AddDefaultPin(pszPins, PathFindFileNameW(szBrowser), Browser.IsEmpty() ? NULL : (PCWSTR)Browser);
+        }
         if (m_Data.Settings)
             AddDefaultPin(pszPins, NULL, m_Data.Settings->szPath);
         for (UINT i = 0; i < _countof(Programs); i++)
@@ -736,7 +745,7 @@ public:
             return;
         m_PicturePath = szPath;
         delete m_pPicture;
-        m_pPicture = szPath[0] ? new Gdiplus::Bitmap(szPath, FALSE) : NULL;
+        m_pPicture = szPath[0] && !StartMenu2_IsNetworkPath(szPath) ? new Gdiplus::Bitmap(szPath, FALSE) : NULL;
         if (m_pPicture && (m_pPicture->GetLastStatus() != Gdiplus::Ok || !m_pPicture->GetWidth()))
         {
             delete m_pPicture;
@@ -1406,25 +1415,16 @@ public:
     VOID RunItem(SM2ITEM *pItem, START_ACTION Action)
     {
         CStringW Path = pItem->szPath, Link;
-        PIDLIST_ABSOLUTE pidl;
 
         switch (Action)
         {
             case StartActionOpen:
-                Hide();
-                StartMenu2_LaunchItem(pItem);
-                break;
             case StartActionRunAs:
-                Hide();
-                if (StartMenu2_Execute(L"runas", Path))
-                    StartMenu2_TrackLaunch(Path);
-                break;
             case StartActionLocation:
                 Hide();
-                pidl = ILCreateFromPathW(Path);
-                if (pidl)
-                    SHOpenFolderAndSelectItems(pidl, 0, NULL, 0);
-                ILFree(pidl);
+                StartMenu2_Launch(pItem, Action == StartActionOpen    ? StartLaunchOpen
+                                         : Action == StartActionRunAs ? StartLaunchRunAs
+                                                                      : StartLaunchLocation);
                 break;
             case StartActionPin:
             case StartActionUnpin:
@@ -1618,6 +1618,17 @@ public:
         Layout();
     }
 
+    /* The items changed without the user doing anything */
+    VOID Refresh()
+    {
+        if (m_bMenu || m_ItemMenu.IsOpen())
+            return;
+        MenuRefresh();
+        if (::GetFocus() == m_hWnd)
+            FocusSearch();
+        NotifyWinEvent(EVENT_OBJECT_REORDER, m_hWnd, OBJID_CLIENT, 0);
+    }
+
     VOID MenuRemove(SM2ITEM *pItem) override
     {
         BOOL bFile = FALSE;
@@ -1626,7 +1637,7 @@ public:
             bFile |= m_Recent[i].pItem == pItem && m_Recent[i].bFile;
         if (bFile)
         {
-            DeleteFileW(pItem->szPath);
+            StartMenu2_DeleteRecent(pItem);
             StartUsageForgetDocuments();
         }
         else
@@ -2317,6 +2328,13 @@ StartPanel_Warm(VOID)
         g_pStartPanel = new CStartPanelWnd();
     if (g_pStartPanel)
         g_pStartPanel->Warm();
+}
+
+VOID
+StartPanel_Refresh(VOID)
+{
+    if (g_pStartPanel)
+        g_pStartPanel->Refresh();
 }
 
 VOID

@@ -15,6 +15,7 @@ HRESULT StartPanel_Popup(ITrayWindow *Tray, HWND hwndTray, HWND hwndTaskbar, con
                          BOOL bFromClick);
 BOOL StartPanel_IsVisible(VOID);
 VOID StartPanel_Warm(VOID);
+VOID StartPanel_Refresh(VOID);
 VOID StartPanel_Hide(VOID);
 VOID StartPanel_Dismiss(VOID);
 VOID StartPanel_Destroy(VOID);
