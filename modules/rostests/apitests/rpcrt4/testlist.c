@@ -8,6 +8,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_EncodingServices(void);
 extern void func_EndpointSecurity(void);
 extern void func_AsyncCall(void);
 extern void func_CertPrincipal(void);
@@ -28,6 +29,7 @@ extern void func_TypePickling(void);
 
 const struct test winetest_testlist[] =
 {
+    { "EncodingServices", func_EncodingServices },
     { "EndpointSecurity", func_EndpointSecurity },
     { "AsyncCall", func_AsyncCall },
     { "CertPrincipal", func_CertPrincipal },

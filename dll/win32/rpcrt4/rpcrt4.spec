@@ -117,7 +117,7 @@
 @ stdcall MesEncodeIncrementalHandleCreate(ptr ptr ptr ptr)
 @ stdcall MesHandleFree(ptr)
 @ stdcall MesIncrementalHandleReset(ptr ptr ptr ptr ptr long)
-@ stub MesInqProcEncodingId
+@ stdcall MesInqProcEncodingId(ptr ptr ptr)
 @ stdcall NDRCContextBinding(ptr)
 @ stdcall NDRCContextMarshall(ptr ptr)
 @ stdcall NDRCContextUnmarshall(ptr ptr ptr long)
@@ -238,18 +238,26 @@
 @ stub NdrIsAppDoneWithPipes
 @ stdcall NdrMapCommAndFaultStatus(ptr ptr ptr long)
 @ stub NdrMarkNextActivePipe
-@ stub NdrMesProcEncodeDecode2
+@ varargs NdrMesProcEncodeDecode2(ptr ptr ptr)
+@ varargs NdrMesProcEncodeDecode3(ptr ptr long ptr)
 @ varargs NdrMesProcEncodeDecode(ptr ptr ptr)
-@ stub NdrMesSimpleTypeAlignSize
-@ stub NdrMesSimpleTypeDecode
-@ stub NdrMesSimpleTypeEncode
+@ stdcall NdrMesSimpleTypeAlignSize(ptr)
+@ stdcall NdrMesSimpleTypeAlignSizeAll(ptr ptr)
+@ stdcall NdrMesSimpleTypeDecode(ptr ptr long)
+@ stdcall NdrMesSimpleTypeDecodeAll(ptr ptr ptr long)
+@ stdcall NdrMesSimpleTypeEncode(ptr ptr ptr long)
+@ stdcall NdrMesSimpleTypeEncodeAll(ptr ptr ptr long)
 @ stdcall NdrMesTypeAlignSize2(ptr ptr ptr ptr ptr)
-@ stub NdrMesTypeAlignSize
+@ stdcall NdrMesTypeAlignSize3(ptr ptr ptr ptr long ptr)
+@ stdcall NdrMesTypeAlignSize(ptr ptr ptr ptr)
 @ stdcall NdrMesTypeDecode2(ptr ptr ptr ptr ptr)
-@ stub NdrMesTypeDecode
+@ stdcall NdrMesTypeDecode3(ptr ptr ptr ptr long ptr)
+@ stdcall NdrMesTypeDecode(ptr ptr ptr ptr)
 @ stdcall NdrMesTypeEncode2(ptr ptr ptr ptr ptr)
-@ stub NdrMesTypeEncode
+@ stdcall NdrMesTypeEncode3(ptr ptr ptr ptr long ptr)
+@ stdcall NdrMesTypeEncode(ptr ptr ptr ptr)
 @ stdcall NdrMesTypeFree2(ptr ptr ptr ptr ptr)
+@ stdcall NdrMesTypeFree3(ptr ptr ptr ptr long ptr)
 @ stdcall NdrNonConformantStringBufferSize(ptr ptr ptr)
 @ stdcall NdrNonConformantStringMarshall(ptr ptr ptr)
 @ stdcall NdrNonConformantStringMemorySize(ptr ptr)
