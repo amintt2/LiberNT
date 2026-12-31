@@ -432,8 +432,10 @@ static void TestBer(void)
     Copy = ber_bvdup(Flat);
     ok(Copy && Copy != Flat && Copy->bv_val != Flat->bv_val && Copy->bv_len == Flat->bv_len && !memcmp(Copy->bv_val, Flat->bv_val, Flat->bv_len), "ber_bvdup made no copy\n");
 
-    Ber = ber_init(Flat);
+    Ber = Copy ? ber_init(Flat) : NULL;
     ok(Ber != NULL, "ber_init failed\n");
+    if (!Ber)
+        goto Cleanup;
     ok(ber_peek_tag(Ber, &Length) == 0x30, "Wrong tag\n");
     ok(ber_scanf(Ber, (char *)"{iabV}", &Number, &String, &Flag, &Vector) != LBER_ERROR, "ber_scanf failed\n");
     ok(Number == 300 && String && !strcmp(String, "ab") && Flag, "Values %d '%s' %d\n", Number, String, Flag);
@@ -444,6 +446,9 @@ static void TestBer(void)
     ber_free(Ber, 1);
 
     Ber = ber_init(Copy);
+    ok(Ber != NULL, "ber_init failed\n");
+    if (!Ber)
+        goto Cleanup;
     Tag = ber_first_element(Ber, &Length, &Opaque);
     ok(Tag == 0x02 && Length == 2, "First element 0x%lx, %lu bytes\n", Tag, Length);
     ok(ber_scanf(Ber, (char *)"i", &Number) != LBER_ERROR && Number == 300, "Number %d\n", Number);
@@ -452,10 +457,16 @@ static void TestBer(void)
     ber_free(Ber, 1);
 
     Ber = ber_init(Copy);
+    ok(Ber != NULL, "ber_init failed\n");
+    if (!Ber)
+        goto Cleanup;
     ok(ber_skip_tag(Ber, &Length) == 0x30, "Wrong tag\n");
     ok(ber_peek_tag(Ber, &Length) == 0x02 && Length == 2, "ber_skip_tag did not move\n");
     ber_free(Ber, 1);
-    ber_bvfree(Copy);
+
+Cleanup:
+    if (Copy)
+        ber_bvfree(Copy);
     ber_bvfree(Flat);
 }
 
@@ -470,6 +481,9 @@ static void TestBitString(void)
     ULONG Count = 0;
 
     Ber = ber_init(&Small);
+    ok(Ber != NULL, "ber_init failed\n");
+    if (!Ber)
+        return;
     ok(ber_scanf(Ber, (char *)"B", &Bits, &Count) != LBER_ERROR, "ber_scanf failed\n");
     ok(Count == 8 && Bits && (BYTE)Bits[0] == 0xa5, "%lu bits\n", Count);
     ldap_memfreeA(Bits);
@@ -479,6 +493,9 @@ static void TestBitString(void)
     memset(Data + 6, 0xa5, sizeof(Data) - 6);
     Bits = NULL;
     Ber = ber_init(&Large);
+    ok(Ber != NULL, "ber_init failed\n");
+    if (!Ber)
+        return;
     ok(ber_scanf(Ber, (char *)"B", &Bits, &Count) != LBER_ERROR, "ber_scanf failed\n");
     ok(Count == 0x40000 * 8 - 4, "%lu bits\n", Count);
     ok(Bits && !memcmp(Bits, Data + 6, 0x40000), "Wrong bits\n");
@@ -497,6 +514,9 @@ static void TestEmptySequence(void)
     for (Index = 0; Index < RTL_NUMBER_OF(Formats); Index++)
     {
         Ber = ber_init(&Data);
+        ok(Ber != NULL, "ber_init failed\n");
+        if (!Ber)
+            continue;
         Result = (void *)1;
         ok(ber_scanf(Ber, (char *)Formats[Index], &Result) != LBER_ERROR, "%s: ber_scanf failed\n", Formats[Index]);
         ok(Result == NULL, "%s: %p\n", Formats[Index], Result);
