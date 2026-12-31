@@ -170,3 +170,6 @@ host_c_test(NAME explorer.full_screen_taskbars SOURCE t_full_screen_taskbars.cpp
                      ${CMAKE_CURRENT_BINARY_DIR}
             DEFINES _ATL_NO_EXCEPTIONS
             OPTIONS -fno-access-control)
+
+host_c_test(NAME explorer.zone_mark SOURCE t_zone_mark.c
+    DEFINES __u_char_defined _SYS_SELECT_H __timeval_defined)
