@@ -7,6 +7,7 @@
 
 #include <windef.h>
 #include <winuser.h>
+#include <commctrl.h>
 #include "resource.h"
 #include "shresdef.h"
 
@@ -26,6 +27,17 @@ IDR_USERSFILES REGISTRY "res/rgs/usersfiles.rgs"
 IDR_QUICKACCESS REGISTRY "res/rgs/quickaccess.rgs"
 IDR_PINTOFREQUENT REGISTRY "res/rgs/pintofrequent.rgs"
 IDR_UNPINFROMFREQUENT REGISTRY "res/rgs/unpinfromfrequent.rgs"
+IDR_APPSFOLDER REGISTRY "res/rgs/appsfolder.rgs"
+
+IDD_APPS_LEFTOVERS DIALOGEX 0, 0, 320, 170
+STYLE DS_SHELLFONT | DS_CENTER | DS_SETFOREGROUND | WS_POPUP | WS_CAPTION | WS_SYSMENU
+FONT 8, "MS Shell Dlg", 0, 0, 0
+BEGIN
+    LTEXT "", IDC_APPS_TEXT, 10, 10, 300, 32, SS_NOPREFIX
+    CONTROL "", IDC_APPS_FOLDERS, "SysListView32", LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | WS_BORDER | WS_TABSTOP, 10, 46, 300, 90
+    PUSHBUTTON "", IDOK, 60, 146, 140, 16
+    DEFPUSHBUTTON "", IDCANCEL, 210, 146, 100, 16
+END
 
 IDI_USERSFILES ICON "res/usersfiles.ico"
 

@@ -906,7 +906,7 @@ START_TEST(FilesNavigation)
     HWINEVENTHOOK Hook, Focus = NULL;
     HWND Window = NULL, Host, Tree = NULL;
     MSG Message;
-    UINT Expected = 1 + 6 + 1 + 2, Count;
+    UINT Expected = 1 + 6 + 1 + 3, Count;
     HDC Dc;
     COLORREF Bar;
 
@@ -953,8 +953,8 @@ START_TEST(FilesNavigation)
     ok(SendMessageW(Tree, TVM_GETITEMHEIGHT, 0, 0) == 36, "Navigation items are %ld pixels apart instead of 34 plus 2\n",
        (LONG)SendMessageW(Tree, TVM_GETITEMHEIGHT, 0, 0));
     Count = (UINT)SendMessageW(Tree, TVM_GETCOUNT, 0, 0);
-    ok(Count == Expected, "The navigation lists %u items instead of Home, 6 pinned folders, This PC, %u drives, Network and "
-       "Recycle Bin\n", Count, Expected - 10);
+    ok(Count == Expected, "The navigation lists %u items instead of Home, 6 pinned folders, This PC, %u drives, Network, "
+       "Applications and Recycle Bin\n", Count, Expected - 11);
     ok(!(GetWindowLongW(Tree, GWL_STYLE) & (TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT)),
        "The navigation still shows tree expanders or lines\n");
     RedrawWindow(Tree, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);

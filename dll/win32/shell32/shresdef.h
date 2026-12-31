@@ -473,6 +473,13 @@
 #define IDS_HOME_OPENED          4621
 #define IDS_HOME_MODIFIED        4622
 #define IDS_HOME_FORGET          4623
+#define IDS_APPS_PUBLISHER       4624
+#define IDS_APPS_VERSION         4625
+#define IDS_APPS_UNINSTALL       4626
+#define IDS_APPS_QUESTION        4627
+#define IDS_APPS_LEFTOVERS       4628
+#define IDS_APPS_RECYCLE         4629
+#define IDS_APPS_KEEP            4630
 
 /* Properties dialog */
 #define IDD_FILE_PROPERTIES        8

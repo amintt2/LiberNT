@@ -2337,14 +2337,16 @@ CCabinetWindow::LoadNavigationRoots()
     if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, NULL, IID_PPV_ARG(IShellItem, &item))))
         AppendNavigationRoot(item, expand);
     m_DriveOffset = m_NavigationRootCount - m_LocationStart;
-    count = m_NavigationRootCount + 2 < _countof(m_NavigationRoots)
-                ? QueryNavigationDrives(pins, _countof(m_NavigationRoots) - m_NavigationRootCount - 2)
+    count = m_NavigationRootCount + 3 < _countof(m_NavigationRoots)
+                ? QueryNavigationDrives(pins, _countof(m_NavigationRoots) - m_NavigationRootCount - 3)
                 : 0;
     for (UINT i = 0; i < count; i++)
         AppendNavigationRoot(pins[i], expand);
     m_DriveCount = m_NavigationRootCount - m_LocationStart - m_DriveOffset;
     if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_NetworkFolder, KF_FLAG_DEFAULT, NULL, IID_PPV_ARG(IShellItem, &item))))
         AppendNavigationRoot(item, expand);
+    if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, NULL, IID_PPV_ARG(IShellItem, &item))))
+        AppendNavigationRoot(item, 0);
     if (m_Spec &&
         SUCCEEDED(SHGetKnownFolderItem(FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, NULL, IID_PPV_ARG(IShellItem, &item))))
         AppendNavigationRoot(item, 0);

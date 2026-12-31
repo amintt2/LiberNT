@@ -42,3 +42,6 @@ host_c_test(NAME shell32.desktop_icon_places SOURCE t_desktop_icon_places.cpp
 
 host_c_test(NAME shell32.recent_filter SOURCE t_recent_filter.c
     DEFINES __u_char_defined _SYS_SELECT_H __timeval_defined)
+
+host_c_test(NAME shell32.app_leftovers SOURCE t_app_leftovers.c
+    DEFINES __u_char_defined _SYS_SELECT_H __timeval_defined)
