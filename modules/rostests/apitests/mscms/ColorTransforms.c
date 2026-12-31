@@ -8,10 +8,14 @@
 #include <apitest.h>
 #include <wingdi.h>
 #include <winuser.h>
+#include <winreg.h>
+#include <stdio.h>
 #include <icm.h>
 
 #define TEST_TAG 0x6c6e7430
 #define TEST_SPACE 0x4c4e5431
+#define TEST_MATCHER 0x4c4e5439
+#define ICM_KEY L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ICM"
 
 static DWORD Swap(DWORD Value)
 {
@@ -160,26 +164,38 @@ static void Test_PostScript(BYTE *Data)
     CloseColorProfile(Profile);
 }
 
-static void Test_Settings(void)
+static BOOL HasKey(HKEY Root, LPCWSTR Path)
 {
-    static const WCHAR Device[] = L"LiberNT test printer";
-    DWORD Intent, OldIntent;
-    BOOL PerUser = 2, HadIntent;
-    WCHAR Path[MAX_PATH];
-    DWORD Size = sizeof(Path);
+    HKEY Key;
 
-    HadIntent = WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &OldIntent);
-    ok(WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, INTENT_SATURATION), "error %lu\n", GetLastError());
-    Intent = 99;
-    ok(WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &Intent), "error %lu\n", GetLastError());
-    ok(Intent == INTENT_SATURATION, "intent %lu\n", Intent);
-    ok(!WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, 77), "Intent 77 was accepted\n");
-    ok(WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, MAXDWORD), "error %lu\n", GetLastError());
-    ok(!WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &Intent), "The setting is still there\n");
-    if (HadIntent)
-        WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, OldIntent);
+    if (RegOpenKeyExW(Root, Path, 0, KEY_QUERY_VALUE, &Key))
+        return FALSE;
+    RegCloseKey(Key);
+    return TRUE;
+}
+
+/* Only for keys that were missing before the test */
+static void RemoveKey(HKEY Root, LPCWSTR Path)
+{
+    LONG Error = RegDeleteKeyW(Root, Path);
+
+    ok(Error == ERROR_SUCCESS || Error == ERROR_FILE_NOT_FOUND, "%ls stays: error %ld\n", Path, Error);
+}
+
+static void Test_Device(void)
+{
+    WCHAR Device[64], Path[160];
+    BOOL PerUser = 2;
 
     ok(!WcsGetUsePerUserProfiles(NULL, CLASS_PRINTER, &PerUser), "No device was accepted\n");
+
+    swprintf(Device, ARRAYSIZE(Device), L"LiberNT test printer %lx-%lx", GetCurrentProcessId(), GetTickCount());
+    swprintf(Path, ARRAYSIZE(Path), ICM_KEY L"\\DefaultProfiles\\%ls", Device);
+    if (HasKey(HKEY_CURRENT_USER, Path))
+    {
+        skip("%ls exists\n", Path);
+        return;
+    }
     if (WcsSetUsePerUserProfiles(Device, CLASS_PRINTER, TRUE))
     {
         ok(WcsGetUsePerUserProfiles(Device, CLASS_PRINTER, &PerUser) && PerUser == TRUE, "%d\n", PerUser);
@@ -188,14 +204,112 @@ static void Test_Settings(void)
     }
     else
         skip("The device has to exist here: error %lu\n", GetLastError());
+    RemoveKey(HKEY_CURRENT_USER, Path);
+}
 
-    ok(!GetStandardColorSpaceProfileW(NULL, TEST_SPACE, Path, &Size), "The test space is registered already\n");
+static void Test_StandardSpace(void)
+{
+    static const WCHAR Key[] = ICM_KEY L"\\DefaultProfiles\\*";
+    BOOL HadKey = HasKey(HKEY_CURRENT_USER, Key);
+    WCHAR Path[MAX_PATH];
+    DWORD Size = sizeof(Path);
+
+    if (GetStandardColorSpaceProfileW(NULL, TEST_SPACE, Path, &Size) ||
+        WcsGetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, NULL, CPT_ICC, CPST_NONE, TEST_SPACE,
+                                  sizeof(Path), Path))
+    {
+        skip("The test space is registered already\n");
+        return;
+    }
     ok(!SetStandardColorSpaceProfileW(NULL, TEST_SPACE, (PWSTR)L"no such profile.icm"), "A missing profile was registered\n");
     ok(SetStandardColorSpaceProfileW(NULL, TEST_SPACE, (PWSTR)L"sRGB Color Space Profile.icm"), "error %lu\n", GetLastError());
     Size = sizeof(Path);
     ok(GetStandardColorSpaceProfileW(NULL, TEST_SPACE, Path, &Size), "error %lu\n", GetLastError());
     ok(GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES, "%ls does not exist\n", Path);
-    WcsSetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, NULL, CPT_ICC, CPST_NONE, TEST_SPACE, NULL);
+
+    ok(WcsSetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, NULL, CPT_ICC, CPST_NONE, TEST_SPACE, NULL),
+       "error %lu\n", GetLastError());
+    Size = sizeof(Path);
+    ok(!GetStandardColorSpaceProfileW(NULL, TEST_SPACE, Path, &Size), "The test space stays registered\n");
+    if (!HadKey)
+        RemoveKey(HKEY_CURRENT_USER, Key);
+}
+
+/* A module that is registered but not used for the transforms must not be selected with success */
+static void Test_Matcher(void)
+{
+    static const WCHAR Key[] = ICM_KEY L"\\ICMatchers", Name[] = L"LNT9";
+    BOOL HadKey = HasKey(HKEY_LOCAL_MACHINE, Key), Selected;
+    BYTE *Data = CreateProfileData(FALSE);
+    DWORD Intents[2] = { INTENT_PERCEPTUAL, INTENT_PERCEPTUAL };
+    HPROFILE Profiles[2];
+    HTRANSFORM Transform;
+
+    ok(SelectCMM(0), "error %lu\n", GetLastError());
+    if (!RegGetValueW(HKEY_LOCAL_MACHINE, Key, Name, RRF_RT_ANY, NULL, NULL, NULL))
+    {
+        skip("The test module is registered already\n");
+        GlobalFree(Data);
+        return;
+    }
+    SetLastError(0xdeadbeef);
+    ok(!SelectCMM(TEST_MATCHER), "An unknown module was selected\n");
+    ok(GetLastError() == ERROR_INVALID_CMM, "error %lu\n", GetLastError());
+
+    if (!RegisterCMMW(NULL, TEST_MATCHER, L"lnt no such module.dll"))
+    {
+        skip("RegisterCMM needs an administrator: error %lu\n", GetLastError());
+        GlobalFree(Data);
+        return;
+    }
+    Selected = SelectCMM(TEST_MATCHER);
+    if (Selected && Data)
+    {
+        Profiles[0] = OpenMemory(Data, PROFILE_READ);
+        Profiles[1] = OpenMemory(Data, PROFILE_READ);
+        Transform = CreateMultiProfileTransform(Profiles, 2, Intents, 2, 0, INDEX_DONT_CARE);
+        ok(!Transform || GetCMMInfo(Transform, CMM_IDENT) == TEST_MATCHER, "The default module works for the selected one\n");
+        if (Transform)
+            DeleteColorTransform(Transform);
+        CloseColorProfile(Profiles[0]);
+        CloseColorProfile(Profiles[1]);
+    }
+    ok(SelectCMM(0), "error %lu\n", GetLastError());
+    ok(UnregisterCMMW(NULL, TEST_MATCHER), "error %lu\n", GetLastError());
+    ok(RegGetValueW(HKEY_LOCAL_MACHINE, Key, Name, RRF_RT_ANY, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND,
+       "The module stays registered\n");
+    if (!HadKey)
+        RemoveKey(HKEY_LOCAL_MACHINE, Key);
+    GlobalFree(Data);
+}
+
+static void Test_Settings(void)
+{
+    DWORD Intent, OldIntent = MAXDWORD;
+    BOOL HadIntent, HadKey = HasKey(HKEY_CURRENT_USER, ICM_KEY);
+
+    SetLastError(0xdeadbeef);
+    HadIntent = WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &OldIntent);
+    if (!HadIntent && GetLastError() != ERROR_FILE_NOT_FOUND)
+    {
+        skip("The present intent cannot be saved: error %lu\n", GetLastError());
+        return;
+    }
+    ok(WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, INTENT_SATURATION), "error %lu\n", GetLastError());
+    Intent = 99;
+    ok(WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &Intent), "error %lu\n", GetLastError());
+    ok(Intent == INTENT_SATURATION, "intent %lu\n", Intent);
+    ok(!WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, 77), "Intent 77 was accepted\n");
+    ok(WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, MAXDWORD), "error %lu\n", GetLastError());
+    ok(!WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &Intent), "The setting is still there\n");
+    if (HadIntent)
+    {
+        ok(WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, OldIntent), "error %lu\n", GetLastError());
+        ok(WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &Intent) && Intent == OldIntent,
+           "intent %lu, before %lu\n", Intent, OldIntent);
+    }
+    if (!HadKey)
+        RemoveKey(HKEY_CURRENT_USER, ICM_KEY);
 }
 
 static void Test_Icm32(BYTE *WideData, BYTE *SmallData)
@@ -257,6 +371,9 @@ START_TEST(ColorTransforms)
         Test_Icm32(Wide, Small);
     }
     Test_Settings();
+    Test_Device();
+    Test_StandardSpace();
+    Test_Matcher();
     GlobalFree(Wide);
     GlobalFree(Small);
 }

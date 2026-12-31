@@ -463,6 +463,87 @@ static void test_creation( void )
     CloseColorProfile( handles[1] );
 }
 
+static void write_big( void *data, DWORD value )
+{
+    value = RtlUlongByteSwap( value );
+    memcpy( data, &value, sizeof(value) );
+}
+
+/* Tables that lie about counts, places and sizes, as a tag that overlaps the table can write them into an open profile. */
+static void test_crafted( void )
+{
+    static const DWORD counts[] = { 0xffffffff, 0x80000000, 0x15555556, 0x2aaaaaab, 1000000 };
+    static const DWORD places[][2] =
+    {
+        { 0xffffffff, 1 }, { 1, 0xffffffff }, { 0xfffffff0, 0x20 }, { 0x80000000, 0x80000000 }
+    };
+    HPROFILE handle = open_named();
+    struct profile *profile = (struct profile *)grab_object( handle, OBJECT_TYPE_PROFILE );
+    DWORD count = get_tag_count( profile ), size = profile->size, i, j;
+    struct tag_entry tag, colors;
+    NAMED_PROFILE_INFO info;
+    COLOR_NAME name = "Red";
+    DWORD index;
+    BYTE *copy = malloc( size ), *entry;
+
+    memcpy( copy, profile->data, size );
+    CHECK( count && get_adjusted_tag( profile, 0x6e636c32, &colors ), "no named colors" );
+
+    for (i = 0; i < ARRAY_SIZE(counts); i++)
+    {
+        write_big( profile->data + 128, counts[i] );
+        CHECK( !get_tag_count( profile ), "count %#x was accepted", counts[i] );
+        CHECK( !get_tag_entry( profile, 1, &tag ), "count %#x: entry", counts[i] );
+        CHECK( !SetColorProfileElementSize( handle, 0x6c6e7430, 8 ) && last_error == ERROR_INVALID_PROFILE, "error %u",
+               last_error );
+        CHECK( !SetColorProfileElementReference( handle, 0x6c6e7430, 0x6e636c32 ) && last_error == ERROR_INVALID_PROFILE,
+               "error %u", last_error );
+    }
+    memcpy( profile->data, copy, size );
+
+    for (i = 0; i < ARRAY_SIZE(places); i++)
+    {
+        for (j = 0; j < count; j++)
+        {
+            entry = (BYTE *)profile->data + 132 + 12 * j;
+            write_big( entry + 4, places[i][0] );
+            write_big( entry + 8, places[i][1] );
+        }
+        CHECK( !get_tag_entry( profile, 1, &tag ) && !get_adjusted_tag( profile, 0x6e636c32, &tag ), "place %u", i );
+        CHECK( !GetNamedProfileInfo( handle, &info ), "place %u: named colors", i );
+        CHECK( !SetColorProfileElementSize( handle, 0x6c6e7430, 8 ) && last_error == ERROR_INVALID_PROFILE, "error %u",
+               last_error );
+    }
+    memcpy( profile->data, copy, size );
+
+    write_big( profile->data + colors.offset + 12, 0xffffffff );
+    CHECK( !GetNamedProfileInfo( handle, &info ), "color count" );
+    CHECK( !ConvertColorNameToIndex( handle, &name, &index, 1 ), "color count" );
+    write_big( profile->data + colors.offset + 12, 2 );
+    write_big( profile->data + colors.offset + 16, 0x7fffffff );
+    CHECK( !GetNamedProfileInfo( handle, &info ), "coordinate count" );
+    memcpy( profile->data, copy, size );
+
+    for (i = 0; i < 132; i++)
+    {
+        char *data = profile->data;
+
+        profile->data = malloc( i ? i : 1 );
+        memcpy( profile->data, data, i );
+        profile->size = i;
+        CHECK( !get_tag_count( profile ) && !SetColorProfileElementSize( handle, 0x6c6e7430, 8 ), "%u bytes", i );
+        free( profile->data );
+        profile->data = data;
+        profile->size = size;
+    }
+    CHECK( GetNamedProfileInfo( handle, &info ) && info.dwCount == 2, "the profile no longer works" );
+    CHECK( !SetColorProfileElementSize( handle, 0x6c6e7430, 0xffffffff ) && last_error == ERROR_NOT_ENOUGH_MEMORY, "error %u",
+           last_error );
+    free( copy );
+    release_object( &profile->hdr );
+    CloseColorProfile( handle );
+}
+
 static void test_damaged( void )
 {
     unsigned int round, state = 4711, i, opened = 0;
@@ -520,6 +601,7 @@ int main( void )
     test_elements();
     test_named();
     test_creation();
+    test_crafted();
     test_damaged();
     printf( "%u checks, %u failures\n", checks, failures );
     return failures != 0;

@@ -256,13 +256,14 @@ BOOL WINAPI UnregisterCMMA( PCSTR machine, DWORD id )
 BOOL WINAPI SelectCMM( DWORD id )
 {
     WCHAR name[5];
+    DWORD error;
 
-    /* TODO: load the module; all transforms come from the default one */
     if (!id || id == CMM_WINDOWS_DEFAULT) return TRUE;
     if (!is_matcher( NULL, id )) return FALSE;
     get_matcher_name( id, name );
-    if (!RegGetValueW( HKEY_LOCAL_MACHINE, MATCHERS_KEY, name, RRF_RT_REG_SZ, NULL, NULL, NULL )) return TRUE;
-    return set_result( ERROR_INVALID_CMM );
+    /* TODO: load the module; all transforms come from the default one */
+    error = RegGetValueW( HKEY_LOCAL_MACHINE, MATCHERS_KEY, name, RRF_RT_REG_SZ, NULL, NULL, NULL );
+    return set_result( error ? ERROR_INVALID_CMM : ERROR_NOT_SUPPORTED );
 }
 
 /* Gives the path of a profile that SetStandardColorSpaceProfile registered. */
