@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     DcLocator.c
     DsRoleGetPrimaryDomainInformation.c
+    NetDfs.c
     NetGetAadJoinInformation.c
     NetLocalGroupAddMembers.c
     NetLocalGroupEnum.c
