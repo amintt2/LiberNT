@@ -16,6 +16,7 @@ extern void func_SerializeAttributes(void);
 extern void func_SinkWriter(void);
 extern void func_StreamOwnership(void);
 extern void func_VideoFormats(void);
+extern void func_Wrappers(void);
 
 const struct test winetest_testlist[] =
 {
@@ -34,5 +35,6 @@ const struct test winetest_testlist[] =
     { "SinkWriter", func_SinkWriter },
     { "StreamOwnership", func_StreamOwnership },
     { "VideoFormats", func_VideoFormats },
+    { "Wrappers", func_Wrappers },
     { 0, 0 }
 };
