@@ -216,6 +216,17 @@ static void test_reduce(void)
         indexes[0], indexes[1], indexes[2], indexes[3]);
     effect_to_palette(bits, 4, 1, 0, 100.0f, palette + 1, 3, indexes);
     CHECK(indexes[0] == 2 && indexes[1] == 2, "indexes without transparent entry %d %d", indexes[0], indexes[1]);
+    for (i = 0; i < 2; i++)
+    {
+        static const unsigned int black_red[] = { 0xffff0000, 0xff000000 }, faint[] = { 0xff000000, 0x20100000, 0xffff0000 };
+
+        fill(bits, 3, 255, 0, 0, 255);
+        bits[EFFECT_ALPHA] = 5;
+        effect_to_palette(bits, 3, 1, i, 127.5f, black_red, 2, indexes);
+        CHECK(indexes[0] == 1 && indexes[1] == 0 && indexes[2] == 0, "low alpha red: %d %d %d", indexes[0], indexes[1], indexes[2]);
+        effect_to_palette(bits, 3, 1, i, 127.5f, faint, 3, indexes);
+        CHECK(indexes[0] == 1 && indexes[1] == 2, "low alpha red, faint entry: %d %d", indexes[0], indexes[1]);
+    }
 
     fill(bits, 64 * 64, 128, 128, 128, 255);
     effect_to_palette(bits, 64, 64, 1, 0.0f, palette + 1, 2, indexes);
