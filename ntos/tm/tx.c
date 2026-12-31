@@ -1078,6 +1078,7 @@ NtSetInformationTransaction(
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     TRANSACTION_PROPERTIES_INFORMATION Properties;
     PKTRANSACTION Transaction;
+    PWCHAR Description = NULL, OldDescription = NULL;
     NTSTATUS Status;
     PAGED_CODE();
 
@@ -1100,6 +1101,27 @@ NtSetInformationTransaction(
         RtlCopyMemory(&Properties,
                       TransactionInformation,
                       FIELD_OFFSET(TRANSACTION_PROPERTIES_INFORMATION, Description));
+        if (Properties.DescriptionLength > MAX_TRANSACTION_DESCRIPTION_LENGTH * sizeof(WCHAR) ||
+            Properties.DescriptionLength % sizeof(WCHAR) != 0 ||
+            Properties.DescriptionLength > TransactionInformationLength -
+                                           FIELD_OFFSET(TRANSACTION_PROPERTIES_INFORMATION, Description))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+        }
+        else if (Properties.DescriptionLength != 0)
+        {
+            Description = ExAllocatePoolWithTag(PagedPool, Properties.DescriptionLength, TAG_TM);
+            if (Description == NULL)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+            }
+            else
+            {
+                RtlCopyMemory(Description,
+                              ((PTRANSACTION_PROPERTIES_INFORMATION)TransactionInformation)->Description,
+                              Properties.DescriptionLength);
+            }
+        }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1109,6 +1131,10 @@ NtSetInformationTransaction(
 
     if (!NT_SUCCESS(Status))
     {
+        if (Description != NULL)
+        {
+            ExFreePoolWithTag(Description, TAG_TM);
+        }
         return Status;
     }
 
@@ -1120,14 +1146,29 @@ NtSetInformationTransaction(
                                        NULL);
     if (!NT_SUCCESS(Status))
     {
+        if (Description != NULL)
+        {
+            ExFreePoolWithTag(Description, TAG_TM);
+        }
         return Status;
     }
 
     TmpAcquireMutex(&Transaction->Mutex);
+    if (Description != NULL)
+    {
+        OldDescription = Transaction->Description.Buffer;
+        Transaction->Description.Buffer = Description;
+        Transaction->Description.Length = (USHORT)Properties.DescriptionLength;
+        Transaction->Description.MaximumLength = (USHORT)Properties.DescriptionLength;
+    }
     Transaction->IsolationLevel = Properties.IsolationLevel;
     Transaction->IsolationFlags = Properties.IsolationFlags;
     TmpReleaseMutex(&Transaction->Mutex);
 
+    if (OldDescription != NULL)
+    {
+        ExFreePoolWithTag(OldDescription, TAG_TM);
+    }
     if (Properties.Timeout.QuadPart != 0)
     {
         TmpSetTimeout(Transaction, Properties.Timeout);
