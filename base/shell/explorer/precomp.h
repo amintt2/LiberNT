@@ -78,6 +78,7 @@ typedef HRESULT(WINAPI *PFN_LNT_OPEN_LAYOUT_STYLE)(DWORD, HLNTSTYLE *);
 #define TWM_DOCKCONTENTCHANGED (WM_APP + 0x102)
 #define TWM_GETDOCKCELL (WM_APP + 0x103)
 #define TWM_ISTASKSTRIP (WM_APP + 0x108)
+#define TWM_GETTASKROOM (WM_APP + 0x109)
 
 typedef struct _SHELL_THEME_ENGINE
 {
@@ -388,6 +389,8 @@ BOOL GetVersionInfoString(IN LPCWSTR szFileName, IN LPCWSTR szVersionInfo, OUT L
 #define TRAY_PILL_CHECKED 3
 
 VOID ShellDrawTrayPill(IN HDC hdc, IN const RECT *prc, IN INT iState);
+VOID ShellBlendRoundRect(IN HDC hdc, IN const RECT *prc, IN FLOAT Radius, IN COLORREF Color, IN BYTE Opacity);
+VOID TrayPaintBuffered(HWND hWnd, HDC hdc, VOID (*pfnPaint)(HWND, HDC, const RECT *, PVOID), PVOID pContext);
 VOID ShellGetTrayPillRect(IN const RECT *prcClient, OUT RECT *prcPill);
 VOID ShellDrawTrayGlyph(IN HDC hdc, IN const RECT *prc, IN UINT nIconId);
 VOID ShellDrawTrayGlyphEx(IN HDC hdc, IN const RECT *prc, IN UINT nIconId, IN BOOL bLight, IN BOOL bShadow);
@@ -605,6 +608,7 @@ HRESULT CSysPagerWnd_CreateInstance(HWND hwndParent, REFIID riid, void **ppv);
 #define TSWM_GETIDEALWIDTH      (WM_USER + 9)
 #define TSWM_ICONANSWERED       (WM_USER + 10)
 #define TSWM_REFRESHPLACES      (WM_USER + 11)
+#define TSWM_UPDATELABELS       (WM_USER + 12)
 
 HRESULT CTaskSwitchWnd_CreateInstance(IN HWND hWndParent, IN OUT ITrayWindow *Tray, REFIID riid, void **ppv);
 

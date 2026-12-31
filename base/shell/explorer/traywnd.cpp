@@ -247,6 +247,7 @@ class CStartButton
     BOOL m_bModernTaskbar;
     BOOL m_bWhiteLogo;
     BOOL m_bInitialized;
+    INT m_OrbBox;
     COLORREF m_crMaterial;
 
     HBITMAP m_OrbSource[3];
@@ -270,6 +271,7 @@ public:
           m_bModernTaskbar(FALSE),
           m_bWhiteLogo(FALSE),
           m_bInitialized(FALSE),
+          m_OrbBox(0),
           m_crMaterial(0),
           m_OrbSize(0),
           m_bPressed(FALSE),
@@ -454,13 +456,15 @@ public:
         BOOL bModernTaskbar = ShellGetTaskbarMaterial(&crMaterial);
         BOOL bThemeStyle = Engine && Engine->OpenActiveStyle(0, &ActiveStyle) == S_OK && ActiveStyle;
         BOOL bWhiteLogo = bModernTaskbar && !bThemeStyle && !ShellColorIsLight(crMaterial);
-        BOOL bRebuildImages = (bModernTaskbar != m_bModernTaskbar || bWhiteLogo != m_bWhiteLogo || !m_ImageList);
+        INT OrbBox = ShellScaleForDpi(!bModernTaskbar ? 20 : bThemeStyle ? 42 : 37);
+        BOOL bRebuildImages = (bModernTaskbar != m_bModernTaskbar || bWhiteLogo != m_bWhiteLogo || OrbBox != m_OrbBox || !m_ImageList);
         WCHAR szStartCaption[32];
 
         if (ActiveStyle)
             Engine->CloseStyle(ActiveStyle);
         m_bModernTaskbar = bModernTaskbar;
         m_bWhiteLogo = bWhiteLogo;
+        m_OrbBox = OrbBox;
         m_crMaterial = crMaterial;
         ClosePlasmaStyle();
         if (ShellOpenTaskbarStyle(0, &m_PlasmaStyle) != S_OK)
@@ -469,7 +473,7 @@ public:
         if (bRebuildImages)
         {
             ClearImageList();
-            m_ImageList = CreateStartOrbImageList(ShellScaleForDpi(m_bModernTaskbar ? 42 : 20), m_bWhiteLogo);
+            m_ImageList = CreateStartOrbImageList(m_OrbBox, m_bWhiteLogo);
             if (m_ImageList)
             {
                 const INT Margin = ShellScaleForDpi(1);
@@ -479,7 +483,7 @@ public:
                 SendMessageW(BCM_SETIMAGELIST, 0, (LPARAM)&bil);
                 m_bOrbIcon = TRUE;
                 if (m_bModernTaskbar)
-                    CreateOrbSources(ShellScaleForDpi(42));
+                    CreateOrbSources(m_OrbBox);
             }
             else if (!m_bModernTaskbar)
             {
@@ -1040,12 +1044,12 @@ public:
 #define TRAY_MAX_SECONDARY 7
 
 static VOID
-StripGroup(INT TasksWidth, INT Height, TASKBAR_GROUP *Group)
+StripGroup(INT TasksWidth, TASKBAR_GROUP *Group)
 {
     ZeroMemory(Group, sizeof(*Group));
-    Group->StartWidth = MulDiv(Height, 6, 5);
+    Group->StartWidth = ShellScaleForDpi(g_TaskbarSettings.bCentered ? 44 : 48);
     Group->TasksWidth = TasksWidth;
-    Group->CellWidth = ShellScaleForDpi(62);
+    Group->CellWidth = ShellScaleForDpi(44);
 }
 
 /* The taskbar of a monitor that does not hold the main taskbar. It shows the main taskbar's task buttons and the
@@ -1077,6 +1081,7 @@ class CSecondaryTrayWindow :
     BOOL m_Placing;
     BOOL m_StripAligning;
     INT m_StripTasks;
+    INT m_StripRoom;
     RECT m_rcPlace;
     DWORD m_Edge;
     UINT m_HideState;
@@ -1510,8 +1515,9 @@ class CSecondaryTrayWindow :
         TASKBAR_GROUP Group;
         TASKBAR_PLACES Places;
 
-        m_StripTasks = TasksWidth();
-        StripGroup(m_StripTasks, prcClient->bottom, &Group);
+        StripGroup(0, &Group);
+        m_StripRoom = Room - Group.StartWidth;
+        m_StripTasks = Group.TasksWidth = TasksWidth();
         TaskbarPlaceGroup(&Group, g_TaskbarSettings.bCentered, prcClient->right, Room, &Places);
         m_StartButton.SetWindowPos(NULL, Places.StartLeft, 0, Group.StartWidth, prcClient->bottom,
                                    SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1622,6 +1628,7 @@ public:
           m_Placing(FALSE),
           m_StripAligning(FALSE),
           m_StripTasks(-1),
+          m_StripRoom(0),
           m_Edge(ABE_BOTTOM),
           m_HideState(AUTOHIDE_SHOWN),
           m_HideOffset(0),
@@ -1929,6 +1936,11 @@ public:
         return IsTaskStrip();
     }
 
+    LRESULT OnGetTaskRoom(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return m_StripRoom;
+    }
+
     LRESULT OnCtlColorBtn(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         SetBkMode((HDC)wParam, TRANSPARENT);
@@ -2009,6 +2021,7 @@ public:
         MESSAGE_HANDLER(TWM_GETDOCKCELL, OnGetDockCell)
         MESSAGE_HANDLER(TWM_DOCKCONTENTCHANGED, OnDockContentChanged)
         MESSAGE_HANDLER(TWM_ISTASKSTRIP, OnIsTaskStrip)
+        MESSAGE_HANDLER(TWM_GETTASKROOM, OnGetTaskRoom)
         MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
         MESSAGE_HANDLER(WM_TIMER, OnTimer)
     END_MSG_MAP()
@@ -2243,6 +2256,7 @@ class CTrayWindow :
     BOOL m_DockRelayout;
     BOOL m_StripAligning;
     INT m_StripTasks;
+    INT m_StripRoom;
     BOOL m_TrayPanelDeferred;
     INT m_DockHeight;
     LNT_PANEL_ALIGNMENT m_DockAlign;
@@ -2336,6 +2350,7 @@ public:
         m_DockRelayout(FALSE),
         m_StripAligning(FALSE),
         m_StripTasks(-1),
+        m_StripRoom(0),
         m_TrayPanelDeferred(FALSE),
         m_DockHeight(0),
         m_DockAlign(LntPanelAlignCenter),
@@ -3834,6 +3849,11 @@ ChangePos:
         return IsTaskStrip();
     }
 
+    LRESULT OnGetTaskRoom(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return m_StripRoom;
+    }
+
     LRESULT OnThemeRelayout(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         RECT rcScreen;
@@ -4076,8 +4096,10 @@ ChangePos:
         {
             TASKBAR_GROUP Group;
 
+            StripGroup(0, &Group);
+            m_StripRoom = ptTrayNotify.x - Group.StartWidth;
             m_StripTasks = m_TaskSwitch ? (INT)::SendMessageW(m_TaskSwitch, TSWM_GETIDEALWIDTH, 0, 0) : 0;
-            StripGroup(m_StripTasks, rcClient.bottom, &Group);
+            Group.TasksWidth = m_StripTasks;
             TaskbarPlaceGroup(&Group, g_TaskbarSettings.bCentered, rcClient.right, ptTrayNotify.x, &Places);
             if (m_StartButton.m_hWnd != NULL)
             {
@@ -6837,6 +6859,7 @@ HandleTrayContextMenu:
         MESSAGE_HANDLER(TWM_DOCKCONTENTCHANGED, OnDockContentChanged)
         MESSAGE_HANDLER(TWM_GETDOCKCELL, OnGetDockCell)
         MESSAGE_HANDLER(TWM_ISTASKSTRIP, OnIsTaskStrip)
+        MESSAGE_HANDLER(TWM_GETTASKROOM, OnGetTaskRoom)
         MESSAGE_HANDLER(TWM_UPDATEDOCKSOLID, OnUpdateDockSolid)
         MESSAGE_HANDLER(TWM_SETDOCKPROGRESS, OnSetDockProgress)
         MESSAGE_HANDLER(TWM_HOLDDOCKBAND, OnHoldDockBand)

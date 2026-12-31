@@ -61,6 +61,7 @@ struct TaskbarSettings
     TrayIconsMode eCompactTrayIcons;
     BOOL bShowDesktopButton;
     BOOL bCentered;
+    DWORD GlomLevel;
     TASKBAR_PLACEMENT sr;
 
     BOOL Load();

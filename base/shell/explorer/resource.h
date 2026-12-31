@@ -206,6 +206,7 @@
 #define IDS_QL_SHUT_DOWN                   1619
 #define IDS_QL_RESTART                     1620
 #define IDS_QL_DESKTOP                     1621
+#define IDS_TASKBAR_MORE                   1700
 #define IDS_SM2_RESTART                    833
 #define IDS_SM2_LOGOFF                     834
 #define IDS_SM2_LOCK                       835

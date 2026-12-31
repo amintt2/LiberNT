@@ -33,7 +33,7 @@ static const WCHAR szTrayNotifyWndClass[] = L"TrayNotifyWnd";
 static const WCHAR szTrayChevronClass[] = L"TrayChevronButton";
 static const WCHAR szTrayQuickSettingsClass[] = L"TrayQuickSettingsButton";
 
-static VOID
+VOID
 TrayPaintBuffered(HWND hWnd, HDC hdc, VOID (*pfnPaint)(HWND, HDC, const RECT *, PVOID), PVOID pContext)
 {
     RECT rc;

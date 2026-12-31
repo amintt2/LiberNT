@@ -26,6 +26,8 @@
 #include <commoncontrols.h>
 #include <regstr.h>
 #include <shlwapi_undoc.h>
+#include "tasklayout.h"
+#include "taskbarbutton.h"
 
 /* Set DUMP_TASKS to 1 to enable a dump of the tasks and task groups every
    5 seconds */
@@ -211,6 +213,7 @@ typedef struct _TASK_GROUP
     DWORD dwTaskCount;
     DWORD dwProcessId;
     INT Index;
+    INT LastSlot;
     INT IconIndex;
     HICON hPinnedIcon;
     HANDLE hLaunchProcess;
@@ -694,6 +697,10 @@ class CTaskSwitchWnd :
     BOOL m_IsDestroying;
     UINT m_IconWaits;
     DWORD m_TaskPlaces;
+    BOOL m_ShowLabels;
+    INT m_LabelWidth;
+    INT m_Fitting;
+    CTaskbarButton m_More;
 
     INT m_nRudeAppValidationCounter;
     CSimpleArray<HWND> m_MarkedFullscreen;
@@ -740,6 +747,10 @@ public:
         m_IsDestroying(FALSE),
         m_IconWaits(0),
         m_TaskPlaces(TASK_PLACES_ALL),
+        m_ShowLabels(FALSE),
+        m_LabelWidth(0),
+        m_Fitting(0),
+        m_More(L"more_horizontal_20_regular", 20),
         m_nRudeAppValidationCounter(0),
         m_bTrayLoweredForRude(FALSE),
         m_bDragging(FALSE),
@@ -1233,7 +1244,7 @@ public:
                            pRecord->szShortcut);
             if (TaskGroup->IsCollapsed && TaskGroup->Index >= 0)
                 UpdateTaskGroupButton(TaskGroup);
-            else
+            else if (ShouldCombine(TaskGroup))
             {
                 TaskGroup->IsCollapsed = FALSE;
                 CollapseTaskGroup(TaskGroup);
@@ -1442,14 +1453,16 @@ public:
     VOID SaveTaskbarPinOrder()
     {
         CAtlArray<TASKBAR_PIN_ORDER> Order;
+        CAtlArray<PTASK_GROUP> Seen;
 
         for (INT i = 0; i < (INT)m_ButtonCount; ++i)
         {
-            PTASK_GROUP TaskGroup = FindTaskGroupByIndex(i);
+            PTASK_GROUP TaskGroup = GroupOfIndex(i);
             TASKBAR_PIN_ORDER Entry;
 
-            if (!TaskGroup || !TaskGroup->IsPinned || !TaskGroupKey(TaskGroup)[0])
+            if (!TaskGroup || !TaskGroup->IsPinned || !TaskGroupKey(TaskGroup)[0] || IsGroupListed(Seen, TaskGroup))
                 continue;
+            Seen.Add(TaskGroup);
             if (SUCCEEDED(StringCchCopyW(Entry.szTarget, _countof(Entry.szTarget),
                                          TaskGroupKey(TaskGroup))))
             {
@@ -1925,7 +1938,8 @@ public:
             }
         }
         if (iIndex < 0)
-            iIndex = m_ButtonCount;
+            iIndex = TaskGroup->LastSlot ? min(TaskGroup->LastSlot - 1, (INT)m_ButtonCount) : m_ButtonCount;
+        TaskGroup->LastSlot = 0;
 
         for (;;)
         {
@@ -2013,7 +2027,7 @@ public:
             tbBtn.fsState = TBSTATE_ENABLED | TBSTATE_ELLIPSES;
             tbBtn.fsStyle = BTNS_CHECK | BTNS_NOPREFIX | BTNS_SHOWTEXT;
             windowText[0] = 0;
-            if (!m_IsGroupingEnabled)
+            if (ButtonsHaveText())
                 GetWndTextFromTaskItem(TaskItem, windowText, _countof(windowText));
             tbBtn.iString = (DWORD_PTR)windowText;
             tbBtn.idCommand = iInsert;
@@ -2032,8 +2046,15 @@ public:
         m_TaskBar.EndUpdate();
     }
 
+    BOOL ButtonsHaveText()
+    {
+        return !m_IsGroupingEnabled || m_ShowLabels;
+    }
+
     BOOL ShouldCombine(IN PTASK_GROUP TaskGroup)
     {
+        if (m_ShowLabels)
+            return TaskGroup && TaskGroup->IsPinned && !TaskGroup->dwTaskCount;
         return TaskGroup && (TaskGroup->IsPinned ||
                (m_IsGroupingEnabled && TaskGroup->dwTaskCount > 1));
     }
@@ -2078,7 +2099,7 @@ public:
             if (item->Index < 0)
                 continue;
             text[0] = 0;
-            if (!m_IsGroupingEnabled)
+            if (ButtonsHaveText())
                 GetWndTextFromTaskItem(item, text, _countof(text));
             m_TaskBar.SetButtonInfo(item->Index, &info);
         }
@@ -2087,6 +2108,129 @@ public:
     BOOL IsModernTaskbar()
     {
         return m_bMaterial;
+    }
+
+    BOOL InStrip()
+    {
+        return IsModernTaskbar() && !m_PlasmaStyle && m_Tray && m_Tray->IsHorizontal();
+    }
+
+    static INT StripCell()
+    {
+        return ShellScaleForDpi(44);
+    }
+
+    INT StripButtonWidth(IN INT Index)
+    {
+        return m_ShowLabels && FindTaskItemByIndex(Index) ? m_LabelWidth : StripCell();
+    }
+
+    VOID UpdateLabelWidth()
+    {
+        INT Labels = 0;
+
+        for (INT i = 0; i < m_TaskItemCount; ++i)
+        {
+            if (m_TaskItems[i].Index >= 0)
+                Labels++;
+        }
+        m_LabelWidth = TaskbarLabelWidth(Labels, m_ButtonCount - Labels, StripCell(), StripRoom(), ShellScaleForDpi(160));
+    }
+
+    INT StripRoom()
+    {
+        return (INT)::SendMessageW(m_Tray->GetHWND(), TWM_GETTASKROOM, 0, 0);
+    }
+
+    BOOL WantsLabels()
+    {
+        INT Labels = m_TaskItemCount, Plain = 0;
+
+        if (!InStrip() || !g_TaskbarSettings.GlomLevel)
+            return FALSE;
+        if (g_TaskbarSettings.GlomLevel == 2)
+            return TRUE;
+        for (PTASK_GROUP Group = m_TaskGroups; Group; Group = Group->Next)
+        {
+            if (!Group->dwTaskCount)
+                Plain++;
+        }
+        return Labels * ShellScaleForDpi(100) + Plain * StripCell() <= StripRoom();
+    }
+
+    LRESULT OnUpdateLabels(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        BOOL ShowLabels;
+
+        if (m_IsDestroying || DeferWhileAskingForIcon(uMsg, wParam, lParam))
+            return 0;
+        ShowLabels = WantsLabels();
+        if (ShowLabels != m_ShowLabels)
+        {
+            m_ShowLabels = ShowLabels;
+            UpdateTaskGroupLayout();
+            RefreshTaskButtonLabels();
+            UpdateButtonsSize(FALSE);
+            m_TaskBar.InvalidateRect(NULL, TRUE);
+        }
+        return 0;
+    }
+
+    VOID PlaceMoreButton(IN INT Left, IN INT Height)
+    {
+        if (m_Fitting >= (INT)m_ButtonCount)
+        {
+            if (m_More.m_hWnd)
+                m_More.ShowWindow(SW_HIDE);
+            return;
+        }
+        if (!m_More.m_hWnd)
+        {
+            WCHAR Text[64] = L"";
+
+            LoadStringW(hExplorerInstance, IDS_TASKBAR_MORE, Text, _countof(Text));
+            if (!m_More.Create(m_hWnd, Text))
+                return;
+        }
+        m_More.SetWindowPos(HWND_TOP, Left, 0, StripCell(), Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+
+    VOID UpdateStripButtons()
+    {
+        CAtlArray<INT> Widths;
+        RECT rcClient;
+        INT Used = 0;
+
+        GetClientRect(&rcClient);
+        UpdateLabelWidth();
+        for (INT i = 0; i < (INT)m_ButtonCount; ++i)
+            Widths.Add(StripButtonWidth(i));
+        m_Fitting = TaskbarFittingButtons(Widths.GetData(), m_ButtonCount, rcClient.right, StripCell());
+        for (INT i = 0; i < m_Fitting; ++i)
+            Used += Widths[i];
+        m_ButtonsPerLine = max(m_Fitting, 1);
+        m_ButtonSize.cx = StripCell();
+        m_TaskBar.SetWindowPos(NULL, 0, 0, m_Fitting < (INT)m_ButtonCount ? Used : rcClient.right, rcClient.bottom,
+                               SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+        for (INT i = 0; i < (INT)m_ButtonCount; ++i)
+        {
+            TBBUTTONINFOW Info = { sizeof(Info), TBIF_BYINDEX | TBIF_SIZE | TBIF_STATE };
+            PTASK_GROUP Group = FindTaskGroupByIndex(i);
+            PTASK_ITEM Item = Group ? NULL : FindTaskItemByIndex(i);
+
+            Info.cx = (WORD)Widths[i];
+            Info.fsState = TBSTATE_ENABLED;
+            if ((i + 1) % m_ButtonsPerLine == 0)
+                Info.fsState |= TBSTATE_WRAP;
+            if (Group ? GroupContainsActive(Group) : (Item && Item == m_ActiveTaskItem))
+                Info.fsState |= TBSTATE_CHECKED;
+            if (Group ? GroupHasFlash(Group) : (Item && Item->RenderFlashed))
+                Info.fsState |= TBSTATE_MARKED;
+            m_TaskBar.SetButtonInfo(i, &Info);
+        }
+        PlaceMoreButton(Used, rcClient.bottom);
+        if (WantsLabels() != m_ShowLabels)
+            PostMessageW(TSWM_UPDATELABELS, 0, 0);
     }
 
     BOOL UseSmallTaskIcons()
@@ -2129,6 +2273,8 @@ public:
     {
         LRESULT Cell = DockCell();
 
+        if (InStrip())
+            return ShellScaleForDpi(24);
         return Cell ? HIWORD(Cell) : GetSystemMetrics(UseSmallTaskIcons() ? SM_CXSMICON : SM_CXICON);
     }
 
@@ -2152,6 +2298,13 @@ public:
         dwSize = (DWORD)m_TaskBar.SendMessageW(TB_GETBUTTONSIZE, 0, 0);
         cyPad = (INT)HIWORD(dwSize) - cyIcon;
         cyWant = m_cyTaskRow;
+        if (InStrip())
+        {
+            RECT rcClient;
+
+            if (GetClientRect(&rcClient) && rcClient.bottom > 0)
+                cyWant = rcClient.bottom;
+        }
         if (cyWant <= 0)
             return;
         if (cyPad < 0 || cyWant - cyPad <= cyIcon)
@@ -2251,7 +2404,7 @@ public:
             tbbi.fsState |= TBSTATE_WRAP;
         }
 
-        if (m_IsGroupingEnabled)
+        if (!ButtonsHaveText())
         {
             windowText[0] = 0;
             tbbi.pszText = windowText;
@@ -2432,6 +2585,11 @@ public:
         if (TaskItem->Group != NULL &&
             TaskItem->Group->IsCollapsed)
         {
+            if (!ShouldCombine(TaskItem->Group))
+            {
+                ExpandTaskGroup(TaskItem->Group);
+                return TaskItem->Index;
+            }
             /* The task group is collapsed, we only need to update the group button */
             return UpdateTaskGroupButton(TaskItem->Group);
         }
@@ -2446,7 +2604,7 @@ public:
         tbBtn.fsStyle = BTNS_CHECK | BTNS_NOPREFIX | BTNS_SHOWTEXT;
         tbBtn.dwData = TaskItem->Index;
 
-        if (m_IsGroupingEnabled)
+        if (!ButtonsHaveText())
         {
             windowText[0] = 0;
             tbBtn.iString = (DWORD_PTR) windowText;
@@ -2500,6 +2658,8 @@ public:
                 iIndex = TaskItem->Index;
                 if (m_TaskBar.DeleteButton(iIndex))
                 {
+                    if (TaskGroup)
+                        TaskGroup->LastSlot = iIndex + 1;
                     TaskItem->Index = -1;
                     m_ButtonCount--;
 
@@ -3166,6 +3326,15 @@ public:
 
         if (m_ButtonCount <= 0)
             return 0;
+        if (InStrip())
+        {
+            INT Width = 0;
+
+            UpdateLabelWidth();
+            for (INT i = 0; i < (INT)m_ButtonCount; ++i)
+                Width += StripButtonWidth(i);
+            return Width;
+        }
         m_TaskBar.GetMetrics(&tbm);
         if (Cell)
             return m_ButtonCount * uiMax + (m_ButtonCount - 1) * DockGap(Cell) + MulDiv(4, LOWORD(Cell), 48);
@@ -3228,7 +3397,16 @@ public:
         DWORD ButtonSize = (DWORD)m_TaskBar.SendMessageW(TB_GETBUTTONSIZE, 0, 0);
         m_ButtonSize.cy = HIWORD(ButtonSize);
 
-        if (GetClientRect(&rcClient) && !IsRectEmpty(&rcClient))
+        if (!InStrip() && m_More.m_hWnd)
+            m_More.ShowWindow(SW_HIDE);
+        if (InStrip())
+        {
+            if (!bRedrawDisabled)
+                m_TaskBar.BeginUpdate();
+            m_TaskBar.UpdateTbButtonSpacing(TRUE, TRUE);
+            UpdateStripButtons();
+        }
+        else if (GetClientRect(&rcClient) && !IsRectEmpty(&rcClient))
         {
             if (m_ButtonCount > 0)
             {
@@ -4087,6 +4265,78 @@ public:
         return cmd;
     }
 
+    HBITMAP CreateMenuIcon(IN PTASK_GROUP TaskGroup, IN PTASK_ITEM TaskItem)
+    {
+        INT Size = GetSystemMetrics(SM_CXSMICON), Index = TaskItem ? TaskItem->IconIndex : TaskGroup ? TaskGroup->IconIndex : -1;
+        HICON Icon = Index >= 0 ? ImageList_GetIcon(m_ImageList, Index, ILD_TRANSPARENT) : NULL;
+        BITMAPINFO Info = { { sizeof(BITMAPINFOHEADER), Size, -Size, 1, 32, BI_RGB } };
+        PVOID Bits = NULL;
+        HBITMAP Bitmap = Icon ? CreateDIBSection(NULL, &Info, DIB_RGB_COLORS, &Bits, NULL, 0) : NULL;
+        HDC hdc = Bitmap ? CreateCompatibleDC(NULL) : NULL;
+
+        if (hdc)
+        {
+            HGDIOBJ Old = SelectObject(hdc, Bitmap);
+
+            DrawIconEx(hdc, 0, 0, Icon, Size, Size, 0, NULL, DI_NORMAL);
+            SelectObject(hdc, Old);
+            DeleteDC(hdc);
+        }
+        if (Icon)
+            DestroyIcon(Icon);
+        return Bitmap;
+    }
+
+    VOID ShowHiddenTasks()
+    {
+        HMENU hMenu = CreatePopupMenu();
+        CAtlArray<HBITMAP> Bitmaps;
+        CAtlArray<HWND> Windows;
+        CAtlArray<CStringW> Keys;
+        PTASK_GROUP TaskGroup;
+        PTASK_ITEM TaskItem;
+        RECT rc;
+        INT Index, Choice;
+
+        if (!hMenu)
+            return;
+        CancelTaskPreview();
+        for (Index = m_Fitting; Index < (INT)m_ButtonCount; ++Index)
+        {
+            WCHAR Text[255] = L"";
+            MENUITEMINFOW Info = { sizeof(Info), MIIM_ID | MIIM_STRING | MIIM_BITMAP };
+
+            TaskGroup = FindTaskGroupByIndex(Index);
+            TaskItem = TaskGroup ? NULL : FindTaskItemByIndex(Index);
+            GetButtonTip(Index, Text, _countof(Text));
+            Bitmaps.Add(CreateMenuIcon(TaskGroup, TaskItem));
+            Windows.Add(TaskItem ? TaskItem->hWnd : NULL);
+            Keys.Add(TaskGroup ? TaskGroupKey(TaskGroup) : L"");
+            Info.wID = (UINT)Windows.GetCount();
+            Info.dwTypeData = Text;
+            Info.hbmpItem = Bitmaps[Bitmaps.GetCount() - 1];
+            InsertMenuItemW(hMenu, GetMenuItemCount(hMenu), TRUE, &Info);
+        }
+        m_More.GetWindowRect(&rc);
+        SetForegroundWindow(m_hWnd);
+        Choice = TrackPopupMenuEx(hMenu, TPM_RETURNCMD | TPM_CENTERALIGN | TPM_BOTTOMALIGN, (rc.left + rc.right) / 2, rc.top,
+                                  m_hWnd, NULL);
+        PostMessageW(WM_NULL, 0, 0);
+        DestroyMenu(hMenu);
+        for (SIZE_T i = 0; i < Bitmaps.GetCount(); ++i)
+        {
+            if (Bitmaps[i])
+                DeleteObject(Bitmaps[i]);
+        }
+        if (Choice <= 0)
+            return;
+        TaskItem = Windows[Choice - 1] ? FindTaskItem(Windows[Choice - 1]) : NULL;
+        TaskGroup = TaskItem ? TaskItem->Group : FindTaskGroupByKey(Keys[Choice - 1]);
+        Index = TaskItem && TaskItem->Index >= 0 ? TaskItem->Index : TaskGroup ? TaskGroup->Index : -1;
+        if (Index >= 0)
+            HandleButtonClick((WORD)Index);
+    }
+
     VOID ShowJumpList(IN PTASK_GROUP TaskGroup, IN PTASK_ITEM TaskItem)
     {
         HMENU hMenu = CreatePopupMenu();
@@ -4473,8 +4723,67 @@ public:
         }
     }
 
+    LRESULT DrawStripButton(IN const NMTBCUSTOMDRAW *nmtbcd, IN INT IconIndex, IN INT Windows, IN PTASK_ITEM LabelItem)
+    {
+        HDC hdc = nmtbcd->nmcd.hdc;
+        UINT State = nmtbcd->nmcd.uItemState;
+        BOOL Light = ShellColorIsLight(m_crMaterial), Active = (State & CDIS_CHECKED) != 0;
+        BOOL Attention = (State & CDIS_MARKED) != 0;
+        COLORREF Ink = Light ? RGB(0, 0, 0) : RGB(255, 255, 255), Caution = Light ? RGB(157, 93, 0) : RGB(252, 225, 0);
+        INT Plate = ShellScaleForDpi(40), Icon = TaskIconSize(), IconLeft;
+        RECT rcPlate = nmtbcd->nmcd.rc, rcPill;
+
+        InflateRect(&rcPlate, -ShellScaleForDpi(2), 0);
+        rcPlate.top += (rcPlate.bottom - rcPlate.top - Plate) / 2;
+        rcPlate.bottom = rcPlate.top + Plate;
+        if (Attention)
+            ShellBlendRoundRect(hdc, &rcPlate, (FLOAT)ShellScaleForDpi(4), Caution, 48);
+        if (State & CDIS_SELECTED)
+            ShellDrawTrayPill(hdc, &rcPlate, TRAY_PILL_PRESSED);
+        else if ((State & CDIS_HOT) && Active)
+            ShellDrawTrayPill(hdc, &rcPlate, TRAY_PILL_CHECKED);
+        else if ((State & CDIS_HOT) || Active)
+            ShellDrawTrayPill(hdc, &rcPlate, TRAY_PILL_HOT);
+
+        IconLeft = LabelItem ? rcPlate.left + ShellScaleForDpi(8) : (rcPlate.left + rcPlate.right - Icon) / 2;
+        if (IconIndex >= 0 && m_ImageList)
+            ImageList_Draw(m_ImageList, IconIndex, hdc, IconLeft, (rcPlate.top + rcPlate.bottom - Icon) / 2, ILD_TRANSPARENT);
+        if (LabelItem)
+        {
+            RECT rcText = { IconLeft + Icon + ShellScaleForDpi(8), rcPlate.top, rcPlate.right - ShellScaleForDpi(8), rcPlate.bottom };
+            HGDIOBJ OldFont = SelectObject(hdc, (HFONT)m_TaskBar.SendMessageW(WM_GETFONT, 0, 0));
+            WCHAR Text[255] = L"";
+
+            GetWndTextFromTaskItem(LabelItem, Text, _countof(Text));
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, Ink);
+            DrawTextW(hdc, Text, -1, &rcText, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(hdc, OldFont);
+        }
+        if (Windows > 0)
+        {
+            INT Width = ShellScaleForDpi(Active || Attention ? 16 : 6), Height = ShellScaleForDpi(3);
+
+            rcPill.left = IconLeft + (Icon - Width) / 2;
+            rcPill.right = rcPill.left + Width;
+            rcPill.bottom = rcPlate.bottom - ShellScaleForDpi(1);
+            rcPill.top = rcPill.bottom - Height;
+            ShellBlendRoundRect(hdc, &rcPill, Height / 2.0f,
+                                Attention ? Caution : Active ? ShellFrame::SystemAccent(!Light) : Ink,
+                                Active || Attention ? 255 : Light ? 0x72 : 0x8B);
+        }
+        return CDRF_SKIPDEFAULT;
+    }
+
     LRESULT DrawWin7TaskButtonWorker(IN OUT NMTBCUSTOMDRAW *nmtbcd, IN INT IconIndex, IN INT nLayers)
     {
+        if (InStrip())
+        {
+            PTASK_ITEM LabelItem = m_ShowLabels ? FindTaskItemByIndex((INT)nmtbcd->nmcd.dwItemSpec) : NULL;
+
+            return DrawStripButton(nmtbcd, IconIndex, nLayers, LabelItem);
+        }
+
         HDC hdc = nmtbcd->nmcd.hdc;
         RECT rc = nmtbcd->nmcd.rc;
         UINT uState = nmtbcd->nmcd.uItemState;
@@ -4675,6 +4984,39 @@ public:
         return Ret;
     }
 
+    VOID GetButtonTip(IN INT Index, OUT LPWSTR Text, IN INT cchText)
+    {
+        PTASK_ITEM TaskItem = FindTaskItemByIndex(Index);
+        PTASK_GROUP TaskGroup = TaskItem ? NULL : FindTaskGroupByIndex(Index);
+
+        if (TaskItem)
+        {
+            GetWndTextFromTaskItem(TaskItem, Text, cchText);
+            return;
+        }
+        if (!TaskGroup)
+            return;
+        TaskItem = FirstTaskOfGroup(TaskGroup);
+        if (TaskItem)
+        {
+            WCHAR szTitle[255] = L"";
+
+            GetWndTextFromTaskItem(TaskItem, szTitle, _countof(szTitle));
+            if (TaskGroup->dwTaskCount > 1 || !InStrip())
+                StringCchPrintfW(Text, cchText, L"%s (%lu)", szTitle, TaskGroup->dwTaskCount);
+            else
+                StringCchCopyW(Text, cchText, szTitle);
+        }
+        else if (TaskGroup->IsPinned)
+        {
+            Text[0] = 0;
+            if (TaskGroup->szPinAppId[0])
+                GetPinnedLinkName(TaskGroup, Text, cchText);
+            if (!Text[0])
+                GetAppDisplayName(TaskGroup->szExePath, Text, cchText);
+        }
+    }
+
     LRESULT HandleToolbarNotification(IN const NMHDR *nmh)
     {
         LRESULT Ret = 0;
@@ -4684,34 +5026,9 @@ public:
         case TBN_GETINFOTIPW:
         {
             LPNMTBGETINFOTIPW pTip = (LPNMTBGETINFOTIPW) nmh;
-            PTASK_ITEM TaskItem = FindTaskItemByIndex(pTip->iItem);
-            if (TaskItem == NULL)
-            {
-                PTASK_GROUP TaskGroup = FindTaskGroupByIndex(pTip->iItem);
-                if (TaskGroup != NULL)
-                    TaskItem = FirstTaskOfGroup(TaskGroup);
-                if (TaskItem != NULL && pTip->pszText != NULL && pTip->cchTextMax > 0)
-                {
-                    WCHAR szTitle[255];
-                    szTitle[0] = 0;
-                    GetWndTextFromTaskItem(TaskItem, szTitle, _countof(szTitle));
-                    StringCchPrintfW(pTip->pszText, pTip->cchTextMax, L"%s (%lu)",
-                                     szTitle, TaskGroup->dwTaskCount);
-                }
-                else if (TaskGroup != NULL && TaskGroup->IsPinned &&
-                         pTip->pszText != NULL && pTip->cchTextMax > 0)
-                {
-                    pTip->pszText[0] = 0;
-                    if (TaskGroup->szPinAppId[0])
-                        GetPinnedLinkName(TaskGroup, pTip->pszText, pTip->cchTextMax);
-                    if (!pTip->pszText[0])
-                        GetAppDisplayName(TaskGroup->szExePath, pTip->pszText,
-                                          pTip->cchTextMax);
-                }
-                break;
-            }
+
             if (pTip->pszText != NULL && pTip->cchTextMax > 0)
-                GetWndTextFromTaskItem(TaskItem, pTip->pszText, pTip->cchTextMax);
+                GetButtonTip(pTip->iItem, pTip->pszText, pTip->cchTextMax);
             break;
         }
 
@@ -4965,6 +5282,10 @@ public:
         {
             HandleButtonClick(LOWORD(wParam));
         }
+        else if (lParam != 0 && (HWND)lParam == m_More.m_hWnd && HIWORD(wParam) == BN_CLICKED)
+        {
+            ShowHiddenTasks();
+        }
         return Ret;
     }
 
@@ -5005,6 +5326,12 @@ public:
         {
             bSettingsChanged = TRUE;
             g_TaskbarSettings.bSmallIcons = newSettings->bSmallIcons;
+        }
+
+        if (newSettings && newSettings->GlomLevel != g_TaskbarSettings.GlomLevel)
+        {
+            bSettingsChanged = TRUE;
+            g_TaskbarSettings.GlomLevel = newSettings->GlomLevel;
         }
 
         if (bSettingsChanged && !DeferWhileAskingForIcon(uMsg, 0, 0))
@@ -5087,6 +5414,8 @@ public:
             m_TaskBar.GetWindowRect(&rcToolbar);
 
             OffsetRect(&rcItem, rcToolbar.left, rcToolbar.top);
+            if (InStrip() && iIndex >= m_Fitting && m_More.m_hWnd)
+                m_More.GetWindowRect(&rcItem);
 
             *prcMinRect = rcItem;
             return TRUE;
@@ -5454,6 +5783,7 @@ public:
         MESSAGE_HANDLER(TSWM_GETIDEALWIDTH, OnGetIdealWidth)
         MESSAGE_HANDLER(TSWM_ICONANSWERED, OnIconAnswered)
         MESSAGE_HANDLER(TSWM_REFRESHPLACES, OnRefreshPlaces)
+        MESSAGE_HANDLER(TSWM_UPDATELABELS, OnUpdateLabels)
         MESSAGE_HANDLER(WM_COPYDATA, OnCopyData)
         MESSAGE_HANDLER(WM_WINDOWPOSCHANGED, OnWindowPosChanged)
     END_MSG_MAP()

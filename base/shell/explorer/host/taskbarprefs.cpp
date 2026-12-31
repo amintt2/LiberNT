@@ -24,6 +24,16 @@ ReadPreference(LPCWSTR Key, LPCWSTR Name, BOOL Fallback)
     return Data != 0;
 }
 
+static DWORD
+ReadLevel(LPCWSTR Key, LPCWSTR Name, DWORD Highest)
+{
+    DWORD Data, Size = sizeof(Data);
+
+    if (RegGetValueW(HKEY_CURRENT_USER, Key, Name, RRF_RT_REG_DWORD, NULL, &Data, &Size) != ERROR_SUCCESS)
+        return 0;
+    return Data <= Highest ? Data : 0;
+}
+
 static VOID
 DefaultPlacement(TASKBAR_PLACEMENT *Placement)
 {
@@ -47,6 +57,7 @@ TaskbarSettings::Load()
     bShowSeconds = ReadPreference(ADVANCED_KEY, L"ShowSeconds", FALSE);
     bShowDesktopButton = ReadPreference(ADVANCED_KEY, L"TaskbarSd", TRUE);
     bCentered = ReadPreference(ADVANCED_KEY, L"TaskbarAl", TRUE);
+    GlomLevel = ReadLevel(ADVANCED_KEY, L"TaskbarGlomLevel", 2);
     bHideInactiveIcons = ReadPreference(EXPLORER_KEY, L"EnableAutotray", TRUE);
 
     if (RegGetValueW(HKEY_CURRENT_USER, PLACEMENT_KEY, L"Settings", RRF_RT_REG_BINARY, NULL, &Placement, &Size) !=

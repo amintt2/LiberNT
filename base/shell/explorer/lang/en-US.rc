@@ -82,6 +82,7 @@ BEGIN
     IDS_TRAYCLOCK_NEWNOTIFICATION "%u new notification"
     IDS_TRAYCLOCK_NEWNOTIFICATIONS "%u new notifications"
     IDS_TRAYQUICKSETTINGS_TOOLTIP "Quick settings"
+    IDS_TASKBAR_MORE "Show hidden taskbar buttons"
 END
 
 STRINGTABLE

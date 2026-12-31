@@ -86,6 +86,7 @@ BEGIN
     IDS_TRAYCLOCK_NEWNOTIFICATION "%u neue Benachrichtigung"
     IDS_TRAYCLOCK_NEWNOTIFICATIONS "%u neue Benachrichtigungen"
     IDS_TRAYQUICKSETTINGS_TOOLTIP "Schnelleinstellungen"
+    IDS_TASKBAR_MORE "Ausgeblendete Taskleistenschaltflächen anzeigen"
 END
 
 STRINGTABLE
