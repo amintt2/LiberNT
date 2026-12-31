@@ -1605,6 +1605,15 @@ RefreshRecord:
         }
         if (RefreshedRecord)
             NtfsFileRecordDestroy(RefreshedRecord);
+
+        if (NT_SUCCESS(Status) && NtfsFileRecordNamesAreOutdated(FileCB->FileRec))
+        {
+            NTSTATUS NamesStatus = NtfsFileRecordRefreshNames(FileCB->FileRec);
+
+            if (!NT_SUCCESS(NamesStatus))
+                DPRINT1("The listed attributes of a file were not updated: 0x%08lx\n", NamesStatus);
+            InterlockedIncrement(&VolCB->DirGeneration);
+        }
     }
 
     ExFreePoolWithTag(NewName.Buffer, TAG_NTFS);
