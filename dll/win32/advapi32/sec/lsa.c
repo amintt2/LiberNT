@@ -16,6 +16,261 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(advapi);
 
+typedef struct _LSAP_PACK
+{
+    PUCHAR Block;
+    SIZE_T Size;
+    BOOLEAN Free;
+} LSAP_PACK, *PLSAP_PACK;
+
+typedef VOID (*PLSAP_PACK_ROUTINE)(PLSAP_PACK Pack, PVOID *Root, ULONG Count);
+
+/*
+ * Counts the size of the node, moves it into the block or frees it. The routines visit a node after everything it points
+ * to, so that it can be freed at once. The block fills from its end, which puts the root at its start.
+ */
+static
+VOID
+LsapPackNode(
+    _Inout_ PLSAP_PACK Pack,
+    _Inout_ PVOID *Node,
+    _In_ SIZE_T Size)
+{
+    PVOID Copy = NULL;
+
+    if (*Node == NULL)
+        return;
+
+    if (Pack->Block == NULL && !Pack->Free)
+    {
+        Pack->Size += ALIGN_UP_BY(Size, MEMORY_ALLOCATION_ALIGNMENT);
+        return;
+    }
+
+    if (Pack->Block != NULL)
+    {
+        Pack->Size -= ALIGN_UP_BY(Size, MEMORY_ALLOCATION_ALIGNMENT);
+        Copy = Pack->Block + Pack->Size;
+        RtlCopyMemory(Copy, *Node, Size);
+    }
+    midl_user_free(*Node);
+    *Node = Copy;
+}
+
+static
+VOID
+LsapPackString(
+    _Inout_ PLSAP_PACK Pack,
+    _Inout_ PRPC_UNICODE_STRING String)
+{
+    LsapPackNode(Pack, (PVOID *)&String->Buffer, String->MaximumLength & ~1);
+}
+
+static
+VOID
+LsapPackSid(
+    _Inout_ PLSAP_PACK Pack,
+    _Inout_ PRPC_SID *Sid)
+{
+    if (*Sid != NULL)
+        LsapPackNode(Pack, (PVOID *)Sid, RtlLengthSid(*Sid));
+}
+
+static
+VOID
+LsapPackStrings(
+    _Inout_ PLSAP_PACK Pack,
+    _Inout_ PVOID *Root,
+    _In_ ULONG Count)
+{
+    PRPC_UNICODE_STRING Strings;
+    ULONG Index;
+
+    Strings = *Root;
+    for (Index = 0; Index < Count; Index++)
+        LsapPackString(Pack, &Strings[Index]);
+    LsapPackNode(Pack, Root, Count * sizeof(*Strings));
+}
+
+static
+VOID
+LsapPackPrivileges(
+    _Inout_ PLSAP_PACK Pack,
+    _Inout_ PVOID *Root,
+    _In_ ULONG Count)
+{
+    PLSAPR_POLICY_PRIVILEGE_DEF Privileges;
+    ULONG Index;
+
+    Privileges = *Root;
+    for (Index = 0; Index < Count; Index++)
+        LsapPackString(Pack, &Privileges[Index].Name);
+    LsapPackNode(Pack, Root, Count * sizeof(*Privileges));
+}
+
+static
+VOID
+LsapPackAccounts(
+    _Inout_ PLSAP_PACK Pack,
+    _Inout_ PVOID *Root,
+    _In_ ULONG Count)
+{
+    PLSAPR_ACCOUNT_INFORMATION Accounts;
+    ULONG Index;
+
+    Accounts = *Root;
+    for (Index = 0; Index < Count; Index++)
+        LsapPackSid(Pack, &Accounts[Index].Sid);
+    LsapPackNode(Pack, Root, Count * sizeof(*Accounts));
+}
+
+static
+VOID
+LsapPackNames(
+    _Inout_ PLSAP_PACK Pack,
+    _Inout_ PVOID *Root,
+    _In_ ULONG Count)
+{
+    PLSAPR_TRANSLATED_NAME Names;
+    ULONG Index;
+
+    Names = *Root;
+    for (Index = 0; Index < Count; Index++)
+        LsapPackString(Pack, &Names[Index].Name);
+    LsapPackNode(Pack, Root, Count * sizeof(*Names));
+}
+
+static
+VOID
+LsapPackSids(
+    _Inout_ PLSAP_PACK Pack,
+    _Inout_ PVOID *Root,
+    _In_ ULONG Count)
+{
+    PLSAPR_TRANSLATED_SID_EX2 Sids;
+    ULONG Index;
+
+    Sids = *Root;
+    for (Index = 0; Index < Count; Index++)
+        LsapPackSid(Pack, &Sids[Index].Sid);
+    LsapPackNode(Pack, Root, Count * sizeof(*Sids));
+}
+
+static
+VOID
+LsapPackDomains(
+    _Inout_ PLSAP_PACK Pack,
+    _Inout_ PVOID *Root,
+    _In_ ULONG Count)
+{
+    PLSAPR_REFERENCED_DOMAIN_LIST List;
+    ULONG Index;
+
+    ASSERT(Count == 1);
+    List = *Root;
+    if (List->Domains != NULL)
+    {
+        for (Index = 0; Index < List->Entries; Index++)
+        {
+            LsapPackString(Pack, &List->Domains[Index].Name);
+            LsapPackSid(Pack, &List->Domains[Index].Sid);
+        }
+        LsapPackNode(Pack, (PVOID *)&List->Domains, List->Entries * sizeof(*List->Domains));
+    }
+    LsapPackNode(Pack, Root, sizeof(*List));
+}
+
+static
+VOID
+LsapPackPolicy(
+    _Inout_ PLSAP_PACK Pack,
+    _Inout_ PVOID *Root,
+    _In_ ULONG InformationClass)
+{
+    PLSAPR_POLICY_INFORMATION Policy;
+
+    Policy = *Root;
+    switch (InformationClass)
+    {
+        case PolicyAuditEventsInformation:
+            LsapPackNode(Pack,
+                         (PVOID *)&Policy->PolicyAuditEventsInfo.EventAuditingOptions,
+                         Policy->PolicyAuditEventsInfo.MaximumAuditEventCount * sizeof(DWORD));
+            break;
+
+        case PolicyPrimaryDomainInformation:
+            LsapPackString(Pack, &Policy->PolicyPrimaryDomInfo.Name);
+            LsapPackSid(Pack, &Policy->PolicyPrimaryDomInfo.Sid);
+            break;
+
+        case PolicyPdAccountInformation:
+            LsapPackString(Pack, &Policy->PolicyPdAccountInfo.Name);
+            break;
+
+        case PolicyAccountDomainInformation:
+        case PolicyLocalAccountDomainInformation:
+            LsapPackString(Pack, &Policy->PolicyAccountDomainInfo.DomainName);
+            LsapPackSid(Pack, &Policy->PolicyAccountDomainInfo.Sid);
+            break;
+
+        case PolicyReplicaSourceInformation:
+            LsapPackString(Pack, (PRPC_UNICODE_STRING)&Policy->PolicyReplicaSourceInfo.ReplicaSource);
+            LsapPackString(Pack, (PRPC_UNICODE_STRING)&Policy->PolicyReplicaSourceInfo.ReplicaAccountName);
+            break;
+
+        case PolicyDnsDomainInformation:
+        case PolicyDnsDomainInformationInt:
+            LsapPackString(Pack, &Policy->PolicyDnsDomainInfo.Name);
+            LsapPackString(Pack, &Policy->PolicyDnsDomainInfo.DnsDomainName);
+            LsapPackString(Pack, &Policy->PolicyDnsDomainInfo.DnsForestName);
+            LsapPackSid(Pack, &Policy->PolicyDnsDomainInfo.Sid);
+            break;
+    }
+    LsapPackNode(Pack, Root, sizeof(*Policy));
+}
+
+/*
+ * The caller frees a result with one LsaFreeMemory, so everything it points to has to share its block. Without memory for
+ * the block there is no result.
+ */
+static
+NTSTATUS
+LsapPackResult(
+    _In_ NTSTATUS Status,
+    _In_opt_ PVOID Root,
+    _In_ PLSAP_PACK_ROUTINE Routine,
+    _In_ ULONG Count,
+    _Out_ PVOID *Result)
+{
+    LSAP_PACK Pack = { NULL, 0, FALSE };
+
+    *Result = NULL;
+    if (Root == NULL)
+        return Status;
+
+    Routine(&Pack, &Root, Count);
+    Pack.Block = midl_user_allocate(Pack.Size);
+    Pack.Free = (Pack.Block == NULL);
+    Routine(&Pack, &Root, Count);
+    if (Pack.Free)
+        return STATUS_NO_MEMORY;
+
+    ASSERT(Pack.Size == 0);
+    ASSERT(Root == Pack.Block);
+    *Result = Root;
+    return Status;
+}
+
+static
+VOID
+LsapFreeResult(
+    _Inout_ PVOID *Result)
+{
+    if (*Result != NULL)
+        midl_user_free(*Result);
+    *Result = NULL;
+}
+
 static
 BOOL
 LsapIsLocalComputer(PLSA_UNICODE_STRING ServerName)
@@ -429,8 +684,8 @@ LsaEnumerateAccountRights(IN LSA_HANDLE PolicyHandle,
                                             AccountSid,
                                             &UserRightsSet);
 
-        *UserRights = (PUNICODE_STRING)UserRightsSet.UserRights;
-        *CountOfRights = UserRightsSet.Entries;
+        Status = LsapPackResult(Status, UserRightsSet.UserRights, LsapPackStrings, UserRightsSet.Entries, (PVOID *)UserRights);
+        *CountOfRights = (*UserRights != NULL) ? UserRightsSet.Entries : 0;
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -457,6 +712,7 @@ LsaEnumerateAccounts(IN LSA_HANDLE PolicyHandle,
                      OUT PULONG CountReturned)
 {
     LSAPR_ACCOUNT_ENUM_BUFFER AccountEnumBuffer;
+    LSA_ENUMERATION_HANDLE Resume = *EnumerationContext;
     NTSTATUS Status = STATUS_UNSUCCESSFUL;
 
     TRACE("LsaEnumerateAccounts(%p %p %p %lu %p)\n",
@@ -473,8 +729,10 @@ LsaEnumerateAccounts(IN LSA_HANDLE PolicyHandle,
                                        &AccountEnumBuffer,
                                        PreferedMaximumLength);
 
-        *Buffer = AccountEnumBuffer.Information;
-        *CountReturned = AccountEnumBuffer.EntriesRead;
+        Status = LsapPackResult(Status, AccountEnumBuffer.Information, LsapPackAccounts, AccountEnumBuffer.EntriesRead, Buffer);
+        *CountReturned = (*Buffer != NULL) ? AccountEnumBuffer.EntriesRead : 0;
+        if (Status == STATUS_NO_MEMORY)
+            *EnumerationContext = Resume;
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -514,8 +772,8 @@ LsaEnumerateAccountsWithUserRight(IN LSA_HANDLE PolicyHandle,
                                                     (PRPC_UNICODE_STRING)UserRight,
                                                     &AccountEnumBuffer);
 
-        *Buffer = AccountEnumBuffer.Information;
-        *CountReturned = AccountEnumBuffer.EntriesRead;
+        Status = LsapPackResult(Status, AccountEnumBuffer.Information, LsapPackAccounts, AccountEnumBuffer.EntriesRead, Buffer);
+        *CountReturned = (*Buffer != NULL) ? AccountEnumBuffer.EntriesRead : 0;
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -542,6 +800,7 @@ LsaEnumeratePrivileges(IN LSA_HANDLE PolicyHandle,
                        OUT PULONG CountReturned)
 {
     LSAPR_PRIVILEGE_ENUM_BUFFER PrivilegeEnumBuffer;
+    LSA_ENUMERATION_HANDLE Resume = *EnumerationContext;
     NTSTATUS Status = STATUS_UNSUCCESSFUL;
 
     TRACE("LsaEnumeratePrivileges(%p %p %p %lu %p)\n",
@@ -558,9 +817,10 @@ LsaEnumeratePrivileges(IN LSA_HANDLE PolicyHandle,
                                          &PrivilegeEnumBuffer,
                                          PreferedMaximumLength);
 
-        *Buffer = PrivilegeEnumBuffer.Privileges;
-        *CountReturned = PrivilegeEnumBuffer.Entries;
-
+        Status = LsapPackResult(Status, PrivilegeEnumBuffer.Privileges, LsapPackPrivileges, PrivilegeEnumBuffer.Entries, Buffer);
+        *CountReturned = (*Buffer != NULL) ? PrivilegeEnumBuffer.Entries : 0;
+        if (Status == STATUS_NO_MEMORY)
+            *EnumerationContext = Resume;
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -762,10 +1022,17 @@ LsaGetRemoteUserName(IN PLSA_UNICODE_STRING SystemName OPTIONAL,
                                  &UserNameString,
                                  (DomainName != NULL) ? &DomainNameString : NULL);
 
-        *UserName = (PLSA_UNICODE_STRING)UserNameString;
+        Status = LsapPackResult(Status, UserNameString, LsapPackStrings, 1, (PVOID *)UserName);
 
         if (DomainName != NULL)
-            *DomainName = (PLSA_UNICODE_STRING)DomainNameString;
+        {
+            Status = LsapPackResult(Status, DomainNameString, LsapPackStrings, 1, (PVOID *)DomainName);
+            if (Status == STATUS_NO_MEMORY)
+            {
+                LsapFreeResult((PVOID *)UserName);
+                LsapFreeResult((PVOID *)DomainName);
+            }
+        }
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -832,10 +1099,17 @@ LsaGetUserName(OUT PUNICODE_STRING *UserName,
                                  &UserNameString,
                                  (DomainName != NULL) ? &DomainNameString : NULL);
 
-        *UserName = (PUNICODE_STRING)UserNameString;
+        Status = LsapPackResult(Status, UserNameString, LsapPackStrings, 1, (PVOID *)UserName);
 
         if (DomainName != NULL)
-            *DomainName = (PUNICODE_STRING)DomainNameString;
+        {
+            Status = LsapPackResult(Status, DomainNameString, LsapPackStrings, 1, (PVOID *)DomainName);
+            if (Status == STATUS_NO_MEMORY)
+            {
+                LsapFreeResult((PVOID *)UserName);
+                LsapFreeResult((PVOID *)DomainName);
+            }
+        }
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -889,12 +1163,19 @@ LsaLookupNames(IN LSA_HANDLE PolicyHandle,
                                  LsapLookupWksta,
                                  &MappedCount);
 
+        Status = LsapPackResult(Status, *ReferencedDomains, LsapPackDomains, 1, (PVOID *)ReferencedDomains);
         *Sids = (PLSA_TRANSLATED_SID)TranslatedSids.Sids;
+        if (Status == STATUS_NO_MEMORY)
+        {
+            LsapFreeResult((PVOID *)ReferencedDomains);
+            LsapFreeResult((PVOID *)Sids);
+        }
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
         if (TranslatedSids.Sids != NULL)
             MIDL_user_free(TranslatedSids.Sids);
+        LsapFreeResult((PVOID *)ReferencedDomains);
 
         Status = I_RpcMapWin32Status(RpcExceptionCode());
     }
@@ -943,12 +1224,19 @@ LsaLookupNames2(IN LSA_HANDLE PolicyHandle,
                                   Flags,
                                   2);
 
-        *Sids = (PLSA_TRANSLATED_SID2)TranslatedSids.Sids;
+        Status = LsapPackResult(Status, *ReferencedDomains, LsapPackDomains, 1, (PVOID *)ReferencedDomains);
+        Status = LsapPackResult(Status, TranslatedSids.Sids, LsapPackSids, TranslatedSids.Entries, (PVOID *)Sids);
+        if (Status == STATUS_NO_MEMORY)
+        {
+            LsapFreeResult((PVOID *)ReferencedDomains);
+            LsapFreeResult((PVOID *)Sids);
+        }
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
         if (TranslatedSids.Sids != NULL)
             MIDL_user_free(TranslatedSids.Sids);
+        LsapFreeResult((PVOID *)ReferencedDomains);
 
         Status = I_RpcMapWin32Status(RpcExceptionCode());
     }
@@ -983,7 +1271,7 @@ LsaLookupPrivilegeDisplayName(IN LSA_HANDLE PolicyHandle,
                                                 &DisplayNameBuffer,
                                                 LanguageReturned);
 
-        *DisplayName = (PUNICODE_STRING)DisplayNameBuffer;
+        Status = LsapPackResult(Status, DisplayNameBuffer, LsapPackStrings, 1, (PVOID *)DisplayName);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1019,7 +1307,7 @@ LsaLookupPrivilegeName(IN LSA_HANDLE PolicyHandle,
                                          Value,
                                          &NameBuffer);
 
-        *Name = (PUNICODE_STRING)NameBuffer;
+        Status = LsapPackResult(Status, NameBuffer, LsapPackStrings, 1, (PVOID *)Name);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1107,7 +1395,13 @@ LsaLookupSids(IN LSA_HANDLE PolicyHandle,
                                 LsapLookupWksta,
                                 &MappedCount);
 
-        *Names = (PLSA_TRANSLATED_NAME)TranslatedNames.Names;
+        Status = LsapPackResult(Status, *ReferencedDomains, LsapPackDomains, 1, (PVOID *)ReferencedDomains);
+        Status = LsapPackResult(Status, TranslatedNames.Names, LsapPackNames, TranslatedNames.Entries, (PVOID *)Names);
+        if (Status == STATUS_NO_MEMORY)
+        {
+            LsapFreeResult((PVOID *)ReferencedDomains);
+            LsapFreeResult((PVOID *)Names);
+        }
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1115,6 +1409,7 @@ LsaLookupSids(IN LSA_HANDLE PolicyHandle,
         {
             MIDL_user_free(TranslatedNames.Names);
         }
+        LsapFreeResult((PVOID *)ReferencedDomains);
 
         Status = I_RpcMapWin32Status(RpcExceptionCode());
     }
@@ -1494,7 +1789,7 @@ LsaQueryInformationPolicy(IN LSA_HANDLE PolicyHandle,
         Status = LsarQueryInformationPolicy((LSAPR_HANDLE)PolicyHandle,
                                             InformationClass,
                                             &PolicyInformation);
-        *Buffer = PolicyInformation;
+        Status = LsapPackResult(Status, PolicyInformation, LsapPackPolicy, InformationClass, Buffer);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1628,10 +1923,16 @@ done:
     }
 
     if (EncryptedCurrentValue != NULL)
+    {
+        midl_user_free(EncryptedCurrentValue->Buffer);
         midl_user_free(EncryptedCurrentValue);
+    }
 
     if (EncryptedOldValue != NULL)
+    {
+        midl_user_free(EncryptedOldValue->Buffer);
         midl_user_free(EncryptedOldValue);
+    }
 
     return Status;
 }
@@ -1881,7 +2182,10 @@ done:
     }
 
     if (EncryptedData != NULL)
+    {
+        midl_user_free(EncryptedData->Buffer);
         midl_user_free(EncryptedData);
+    }
 
     return Status;
 }
@@ -2321,10 +2625,16 @@ LsaLookupSids2(IN LSA_HANDLE PolicyHandle,
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
+        if (TranslatedNames.Names != NULL)
+            midl_user_free(TranslatedNames.Names);
+        TranslatedNames.Names = NULL;
+        LsapFreeResult((PVOID *)ReferencedDomains);
+
         Status = I_RpcMapWin32Status(RpcExceptionCode());
     }
     RpcEndExcept;
 
+    Status = LsapPackResult(Status, *ReferencedDomains, LsapPackDomains, 1, (PVOID *)ReferencedDomains);
     if (TranslatedNames.Names == NULL)
         return Status;
 
@@ -2332,14 +2642,10 @@ LsaLookupSids2(IN LSA_HANDLE PolicyHandle,
     for (Index = 0; Index < TranslatedNames.Entries; Index++)
         Size += TranslatedNames.Names[Index].Name.MaximumLength;
 
-    Output = midl_user_allocate(Size);
+    Output = (Status != STATUS_NO_MEMORY) ? midl_user_allocate(Size) : NULL;
     if (Output == NULL)
     {
-        if (*ReferencedDomains != NULL)
-        {
-            LsaFreeMemory(*ReferencedDomains);
-            *ReferencedDomains = NULL;
-        }
+        LsapFreeResult((PVOID *)ReferencedDomains);
         Status = STATUS_NO_MEMORY;
     }
     else
