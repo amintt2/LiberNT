@@ -49,7 +49,69 @@ struct counter
     BOOL collected;
     PERF_SAMPLE_LIST samples;
     PERF_SAMPLE_LIST previous;
+    DWORD log_field;
+    double log_value;
 };
+
+#define PDH_MAGIC_QUERY 0x50444830
+
+struct log;
+
+struct query
+{
+    DWORD magic;
+    DWORD_PTR user;
+    HANDLE thread;
+    DWORD interval;
+    HANDLE wait;
+    HANDLE stop;
+    struct list counters;
+    struct log *log;
+    LONGLONG log_start;
+    LONGLONG log_end;
+    DWORD log_position;
+};
+
+extern CRITICAL_SECTION pdh_handle_cs;
+
+PDH_STATUS
+log_open_file(
+    _In_ const WCHAR *name,
+    _Out_ struct log **result);
+
+struct log *
+log_from_handle(
+    _In_ PDH_HLOG handle);
+
+void
+log_release(
+    _In_opt_ struct log *log);
+
+void
+log_forget_query(
+    _In_ const struct query *query);
+
+PDH_STATUS
+log_validate_path(
+    _In_ const struct log *log,
+    _In_opt_ const WCHAR *path);
+
+PDH_STATUS
+log_expand_path(
+    _In_ const struct log *log,
+    _In_ const WCHAR *path,
+    _Out_ WCHAR **result,
+    _Out_ SIZE_T *result_len);
+
+PDH_STATUS
+log_open_counter(
+    _In_ const struct log *log,
+    _Inout_ struct counter *counter,
+    _In_ const WCHAR *path);
+
+PDH_STATUS
+log_collect(
+    _Inout_ struct query *query);
 
 PDH_STATUS
 parse_counter_path(

@@ -15,6 +15,7 @@ list(APPEND SOURCE
     ProcessData.c
     ProcessorFrequency.c
     Statistics.c
+    LogFile.c
     testlist.c)
 
 add_executable(pdh_apitest ${SOURCE})

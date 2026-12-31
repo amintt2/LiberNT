@@ -2,6 +2,7 @@
 spec2def(pdh.dll pdh.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    logfile.c
     pdh_main.c
     perfcounter.c
     perfdata.c
