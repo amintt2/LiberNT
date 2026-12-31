@@ -72,10 +72,12 @@ typedef struct _WELL_KNOWN_SID
     UNICODE_STRING AccountName;
     UNICODE_STRING DomainName;
     SID_NAME_USE Use;
+    BOOLEAN Mapped;
 } WELL_KNOWN_SID, *PWELL_KNOWN_SID;
 
 
 LIST_ENTRY WellKnownSidListHead;
+static RTL_SRWLOCK WellKnownSidListLock = RTL_SRWLOCK_INIT;
 static SID_IDENTIFIER_AUTHORITY AppPackageAuthority = {SECURITY_APP_PACKAGE_AUTHORITY};
 static SID_IDENTIFIER_AUTHORITY MandatoryLabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
 static PSID LsapServiceDomainSid;
@@ -816,7 +818,8 @@ LsapLookupIsolatedWellKnownName(PUNICODE_STRING AccountName)
         Ptr = CONTAINING_RECORD(ListEntry,
                                 WELL_KNOWN_SID,
                                 ListEntry);
-        if (Ptr->Sid != LsapAllServicesSid && RtlEqualUnicodeString(AccountName, &Ptr->AccountName, TRUE))
+        if (Ptr->Sid != LsapAllServicesSid && (!Ptr->Mapped || Ptr->Use == SidTypeDomain) &&
+            RtlEqualUnicodeString(AccountName, &Ptr->AccountName, TRUE))
         {
             return Ptr;
         }
@@ -1124,6 +1127,158 @@ LsapIsPrefixSid(IN PSID PrefixSid,
     }
 
     return TRUE;
+}
+
+
+static
+PWELL_KNOWN_SID
+FindMappedName(
+    _In_ PCUNICODE_STRING DomainName,
+    _In_opt_ PCUNICODE_STRING AccountName)
+{
+    PWELL_KNOWN_SID Entry;
+    PLIST_ENTRY ListEntry;
+
+    for (ListEntry = WellKnownSidListHead.Flink; ListEntry != &WellKnownSidListHead; ListEntry = ListEntry->Flink)
+    {
+        Entry = CONTAINING_RECORD(ListEntry, WELL_KNOWN_SID, ListEntry);
+        if (Entry->Mapped && (Entry->Use == SidTypeDomain) == !AccountName &&
+            RtlEqualUnicodeString(DomainName, &Entry->DomainName, TRUE) &&
+            (!AccountName || RtlEqualUnicodeString(AccountName, &Entry->AccountName, TRUE)))
+        {
+            return Entry;
+        }
+    }
+    return NULL;
+}
+
+
+static
+NTSTATUS
+CheckNewMapping(
+    _In_ PUNICODE_STRING DomainName,
+    _In_ PUNICODE_STRING AccountName,
+    _In_ PSID Sid,
+    _Out_ PULONG MappingError)
+{
+    PWELL_KNOWN_SID Domain;
+
+    if (AccountName->Length)
+    {
+        Domain = FindMappedName(DomainName, NULL);
+        if (!Domain)
+        {
+            *MappingError = LsaSidNameMappingOperation_DomainNotFound;
+            return STATUS_NO_SUCH_DOMAIN;
+        }
+        if (!LsapIsPrefixSid(Domain->Sid, Sid))
+        {
+            *MappingError = LsaSidNameMappingOperation_DomainSidPrefixMismatch;
+            return STATUS_INVALID_SID;
+        }
+    }
+
+    if (AccountName->Length ? FindMappedName(DomainName, AccountName) != NULL
+                            : LsapLookupIsolatedWellKnownName(DomainName) ||
+                              RtlEqualUnicodeString(DomainName, &BuiltinDomainName, TRUE) ||
+                              RtlEqualUnicodeString(DomainName, &AccountDomainName, TRUE))
+    {
+        *MappingError = LsaSidNameMappingOperation_NameCollision;
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+    if (LsapLookupWellKnownSid(Sid))
+    {
+        *MappingError = LsaSidNameMappingOperation_SidCollision;
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+    return STATUS_SUCCESS;
+}
+
+
+NTSTATUS
+LsapAddSidMapping(
+    _In_ PUNICODE_STRING DomainName,
+    _In_ PUNICODE_STRING AccountName,
+    _In_opt_ PSID Sid,
+    _Out_ PULONG MappingError)
+{
+    PUNICODE_STRING Name = AccountName->Length ? AccountName : DomainName;
+    PWELL_KNOWN_SID Entry;
+    ULONG SidLength;
+    NTSTATUS Status;
+    PUCHAR Data;
+
+    *MappingError = LsaSidNameMappingOperation_NonMappingError;
+    if (!Sid || !RtlValidSid(Sid) || !*RtlSubAuthorityCountSid(Sid) ||
+        !RtlEqualMemory(RtlIdentifierAuthoritySid(Sid), &NtAuthority, sizeof(NtAuthority)) ||
+        *RtlSubAuthoritySid(Sid, 0) < SECURITY_SERVICE_ID_BASE_RID || *RtlSubAuthoritySid(Sid, 0) > SECURITY_MAX_BASE_RID)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    SidLength = RtlLengthSid(Sid);
+    Entry = RtlAllocateHeap(RtlGetProcessHeap(),
+                            HEAP_ZERO_MEMORY,
+                            sizeof(*Entry) + SidLength + Name->Length + DomainName->Length + 2 * sizeof(WCHAR));
+    if (!Entry)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Data = (PUCHAR)(Entry + 1);
+    Entry->Sid = Data;
+    RtlCopySid(SidLength, Entry->Sid, Sid);
+    Data += SidLength;
+    RtlInitEmptyUnicodeString(&Entry->AccountName, (PWCHAR)Data, Name->Length + sizeof(WCHAR));
+    RtlCopyUnicodeString(&Entry->AccountName, Name);
+    Data += Entry->AccountName.MaximumLength;
+    RtlInitEmptyUnicodeString(&Entry->DomainName, (PWCHAR)Data, DomainName->Length + sizeof(WCHAR));
+    RtlCopyUnicodeString(&Entry->DomainName, DomainName);
+    Entry->Use = AccountName->Length ? SidTypeWellKnownGroup : SidTypeDomain;
+    Entry->Mapped = TRUE;
+
+    RtlAcquireSRWLockExclusive(&WellKnownSidListLock);
+    Status = CheckNewMapping(DomainName, AccountName, Sid, MappingError);
+    if (NT_SUCCESS(Status))
+    {
+        InsertTailList(&WellKnownSidListHead, &Entry->ListEntry);
+        *MappingError = LsaSidNameMappingOperation_Success;
+    }
+    RtlReleaseSRWLockExclusive(&WellKnownSidListLock);
+
+    if (!NT_SUCCESS(Status))
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Entry);
+    return Status;
+}
+
+
+NTSTATUS
+LsapRemoveSidMapping(
+    _In_ PUNICODE_STRING DomainName,
+    _In_ PUNICODE_STRING AccountName,
+    _Out_ PULONG MappingError)
+{
+    PLIST_ENTRY ListEntry, Next;
+    PWELL_KNOWN_SID Entry;
+    BOOLEAN Found = FALSE;
+
+    RtlAcquireSRWLockExclusive(&WellKnownSidListLock);
+    for (ListEntry = WellKnownSidListHead.Flink; ListEntry != &WellKnownSidListHead; ListEntry = Next)
+    {
+        Next = ListEntry->Flink;
+        Entry = CONTAINING_RECORD(ListEntry, WELL_KNOWN_SID, ListEntry);
+        if (!Entry->Mapped || !RtlEqualUnicodeString(DomainName, &Entry->DomainName, TRUE))
+            continue;
+        if (AccountName->Length &&
+            (Entry->Use == SidTypeDomain || !RtlEqualUnicodeString(AccountName, &Entry->AccountName, TRUE)))
+        {
+            continue;
+        }
+        RemoveEntryList(ListEntry);
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Entry);
+        Found = TRUE;
+    }
+    RtlReleaseSRWLockExclusive(&WellKnownSidListLock);
+
+    *MappingError = Found ? LsaSidNameMappingOperation_Success : LsaSidNameMappingOperation_MappingNotFound;
+    return Found ? STATUS_SUCCESS : STATUS_NOT_FOUND;
 }
 
 
@@ -1999,12 +2154,14 @@ LsapLookupNames(DWORD Count,
     }
 
 
+    RtlAcquireSRWLockShared(&WellKnownSidListLock);
     Status = LsapLookupIsolatedNames(Count,
                                      DomainNames,
                                      AccountNames,
                                      DomainsBuffer,
                                      SidsBuffer,
                                      &Mapped);
+    RtlReleaseSRWLockShared(&WellKnownSidListLock);
     if (!NT_SUCCESS(Status) &&
         Status != STATUS_NONE_MAPPED &&
         Status != STATUS_SOME_NOT_MAPPED)
@@ -2052,12 +2209,14 @@ LsapLookupNames(DWORD Count,
     if (Mapped == Count)
         goto done;
 
+    RtlAcquireSRWLockShared(&WellKnownSidListLock);
     Status = LsapLookupFullyQualifiedWellKnownNames(Count,
                                                     DomainNames,
                                                     AccountNames,
                                                     DomainsBuffer,
                                                     SidsBuffer,
                                                     &Mapped);
+    RtlReleaseSRWLockShared(&WellKnownSidListLock);
     if (!NT_SUCCESS(Status) &&
         Status != STATUS_NONE_MAPPED &&
         Status != STATUS_SOME_NOT_MAPPED)
@@ -2639,10 +2798,12 @@ LsapLookupSids(PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
     }
 
     /* Look-up well-known SIDs */
+    RtlAcquireSRWLockShared(&WellKnownSidListLock);
     Status = LsapLookupWellKnownSids(SidEnumBuffer,
                                      NamesBuffer,
                                      DomainsBuffer,
                                      &Mapped);
+    RtlReleaseSRWLockShared(&WellKnownSidListLock);
     if (!NT_SUCCESS(Status) &&
         Status != STATUS_NONE_MAPPED &&
         Status != STATUS_SOME_NOT_MAPPED)

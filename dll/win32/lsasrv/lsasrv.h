@@ -38,6 +38,7 @@
 
 #include <srmp.h>
 
+#include <libernt/lsasidname.h>
 #include <lsass.h>
 #include <lsa_s.h>
 
@@ -227,6 +228,23 @@ LsapLookupSids(PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
                DWORD *MappedCount,
                DWORD LookupOptions,
                DWORD ClientRevision);
+
+NTSTATUS
+LsapAddSidMapping(
+    _In_ PUNICODE_STRING DomainName,
+    _In_ PUNICODE_STRING AccountName,
+    _In_opt_ PSID Sid,
+    _Out_ PULONG MappingError);
+
+NTSTATUS
+LsapRemoveSidMapping(
+    _In_ PUNICODE_STRING DomainName,
+    _In_ PUNICODE_STRING AccountName,
+    _Out_ PULONG MappingError);
+
+/* sidnamemap.c */
+VOID
+LsapSidNameMappingInit(VOID);
 
 /* lsarpc.c */
 extern GENERIC_MAPPING LsapPolicyMapping;
