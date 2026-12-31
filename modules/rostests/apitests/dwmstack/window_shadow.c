@@ -134,9 +134,11 @@ START_TEST(window_shadow)
     ok(Back && Window && Other, "The test windows could not be created\n");
     if (!Back || !Window || !Other)
         goto Done;
-    ok(GetWindowRect(Window, &Outer) &&
-       DwmGetWindowAttribute(Window, DWMWA_EXTENDED_FRAME_BOUNDS, &Frame, sizeof(Frame)) == S_OK,
-       "The frame of the window was not read\n");
+    Set = GetWindowRect(Window, &Outer) &&
+          DwmGetWindowAttribute(Window, DWMWA_EXTENDED_FRAME_BOUNDS, &Frame, sizeof(Frame)) == S_OK;
+    ok(Set, "The frame of the window was not read, error %lu\n", GetLastError());
+    if (!Set)
+        goto Done;
     SetWindowPos(Window, NULL, Outer.left + SHADOW_LEFT - Frame.left, Outer.top + SHADOW_TOP - Frame.top,
                  SHADOW_WIDTH + (Outer.right - Outer.left) - (Frame.right - Frame.left),
                  SHADOW_HEIGHT + (Outer.bottom - Outer.top) - (Frame.bottom - Frame.top), SWP_NOZORDER);
