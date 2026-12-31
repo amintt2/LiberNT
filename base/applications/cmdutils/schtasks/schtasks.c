@@ -21,6 +21,11 @@
 #include <stdio.h>
 #include "initguid.h"
 #include "taskschd.h"
+#ifdef __LIBERNT__
+#include <sddl.h>
+#include <wtsapi32.h>
+#include <xmllite.h>
+#endif
 
 #include "wine/debug.h"
 
@@ -66,6 +71,9 @@ static ITaskFolder *get_tasks_root_folder(void)
     hres = ITaskService_Connect(service, empty, empty, empty, empty);
     if (FAILED(hres)) {
         FIXME("Connect failed: %08lx\n", hres);
+#ifdef __LIBERNT__
+        ITaskService_Release(service);
+#endif
         return NULL;
     }
 
@@ -256,31 +264,165 @@ static int change_command(int argc, WCHAR *argv[])
 }
 
 #ifdef __LIBERNT__
-static BOOL is_system_account(const WCHAR *user)
+struct task_info {
+    WCHAR user[256];
+    WCHAR group[256];
+    BOOL logon_trigger;
+    BOOL other_trigger;
+};
+
+static BOOL is_path(const WCHAR *path, const WCHAR *expected)
 {
-    return !*user || !wcsicmp(user, L"SYSTEM") || !wcsicmp(user, L"NT AUTHORITY\\SYSTEM") || !wcsicmp(user, L"S-1-5-18");
+    return !wcscmp(path, expected);
 }
 
-static HRESULT get_logon_type(const WCHAR *user, TASK_LOGON_TYPE *logon)
+/* The path has the local names of the open elements, so prefixes and comments do not matter */
+static HRESULT walk_task_xml(IXmlReader *reader, struct task_info *info)
 {
-    WCHAR domain[256];
-    BYTE sid[SECURITY_MAX_SID_SIZE];
-    DWORD sid_size = sizeof(sid), domain_size = ARRAYSIZE(domain);
-    SID_NAME_USE use;
+    WCHAR path[256] = L"";
+    const WCHAR *text;
+    XmlNodeType type;
+    WCHAR *end;
+    UINT length;
+    HRESULT hres;
 
-    if (is_system_account(user)) {
-        *logon = TASK_LOGON_SERVICE_ACCOUNT;
-        return S_OK;
+    while ((hres = IXmlReader_Read(reader, &type)) == S_OK) {
+        if (type == XmlNodeType_Element) {
+            BOOL empty = IXmlReader_IsEmptyElement(reader);
+
+            hres = IXmlReader_GetLocalName(reader, &text, &length);
+            if (FAILED(hres))
+                return hres;
+            if (is_path(path, L"/Task/Triggers")) {
+                if (!wcscmp(text, L"LogonTrigger"))
+                    info->logon_trigger = TRUE;
+                else
+                    info->other_trigger = TRUE;
+            }
+            if (empty)
+                continue;
+            if (wcslen(path) + length + 2 > ARRAYSIZE(path))
+                return SCHED_E_MALFORMEDXML;
+            wcscat(path, L"/");
+            wcscat(path, text);
+        } else if (type == XmlNodeType_EndElement) {
+            end = wcsrchr(path, '/');
+            if (end)
+                *end = 0;
+        } else if (type == XmlNodeType_Text || type == XmlNodeType_CDATA) {
+            WCHAR *target = is_path(path, L"/Task/Principals/Principal/UserId") ? info->user :
+                            is_path(path, L"/Task/Principals/Principal/GroupId") ? info->group : NULL;
+
+            if (!target)
+                continue;
+            hres = IXmlReader_GetValue(reader, &text, &length);
+            if (FAILED(hres))
+                return hres;
+            if (wcslen(target) + length + 1 > ARRAYSIZE(info->user))
+                return SCHED_E_MALFORMEDXML;
+            wcscat(target, text);
+        }
+    }
+    return FAILED(hres) ? hres : S_OK;
+}
+
+static HRESULT read_task_info(BSTR xml, struct task_info *info)
+{
+    IXmlReader *reader = NULL;
+    IStream *stream;
+    HGLOBAL memory;
+    HRESULT hres;
+
+    memset(info, 0, sizeof(*info));
+    memory = GlobalAlloc(GMEM_MOVEABLE, SysStringByteLen(xml));
+    if (!memory)
+        return E_OUTOFMEMORY;
+    memcpy(GlobalLock(memory), xml, SysStringByteLen(xml));
+    GlobalUnlock(memory);
+    hres = CreateStreamOnHGlobal(memory, TRUE, &stream);
+    if (FAILED(hres)) {
+        GlobalFree(memory);
+        return hres;
     }
 
-    if (!LookupAccountNameW(NULL, user, sid, &sid_size, domain, &domain_size, &use))
-        return HRESULT_FROM_WIN32(GetLastError());
-
-    *logon = use == SidTypeUser ? TASK_LOGON_INTERACTIVE_TOKEN : TASK_LOGON_GROUP;
-    return S_OK;
+    hres = CreateXmlReader(&IID_IXmlReader, (void **)&reader, NULL);
+    if (SUCCEEDED(hres))
+        hres = IXmlReader_SetInput(reader, (IUnknown *)stream);
+    if (SUCCEEDED(hres))
+        hres = walk_task_xml(reader, info);
+    if (reader)
+        IXmlReader_Release(reader);
+    IStream_Release(stream);
+    return hres;
 }
 
-static HRESULT register_task_as(ITaskFolder *root, BSTR name, BSTR xml, LONG flags, const WCHAR *user,
+static BOOL get_account_sid(const WCHAR *account, BYTE sid[SECURITY_MAX_SID_SIZE], SID_NAME_USE *use)
+{
+    WCHAR name[256], domain[256];
+    DWORD sid_size = SECURITY_MAX_SID_SIZE, name_size = ARRAYSIZE(name), domain_size = ARRAYSIZE(domain);
+    PSID parsed;
+    BOOL ret;
+
+    if (!ConvertStringSidToSidW(account, &parsed))
+        return LookupAccountNameW(NULL, account, sid, &sid_size, domain, &domain_size, use);
+
+    ret = CopySid(sid_size, sid, parsed) &&
+          LookupAccountSidW(NULL, sid, name, &name_size, domain, &domain_size, use);
+    LocalFree(parsed);
+    return ret;
+}
+
+static BOOL is_console_user(PSID sid)
+{
+    WCHAR *user = NULL, *domain = NULL, account[512];
+    BYTE console_sid[SECURITY_MAX_SID_SIZE];
+    DWORD session = WTSGetActiveConsoleSessionId(), size;
+    SID_NAME_USE use;
+    BOOL ret = FALSE;
+
+    if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, WTSUserName, &user, &size) && *user &&
+        WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, WTSDomainName, &domain, &size)) {
+        swprintf(account, ARRAYSIZE(account), L"%s\\%s", domain, user);
+        ret = get_account_sid(account, console_sid, &use) && EqualSid(sid, console_sid);
+    }
+    WTSFreeMemory(user);
+    WTSFreeMemory(domain);
+    return ret;
+}
+
+/* The service has no stored passwords, so it can start a task only as itself or with the token of a user who is there */
+static BOOL get_principal(const WCHAR *account, WCHAR **principal, TASK_LOGON_TYPE *logon)
+{
+    BYTE sid[SECURITY_MAX_SID_SIZE];
+    SID_NAME_USE use;
+
+    if (!*account)
+        account = L"S-1-5-18";
+    if (!get_account_sid(account, sid, &use)) {
+        print_hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+        return FALSE;
+    }
+
+    if (IsWellKnownSid(sid, WinLocalSystemSid))
+        *logon = TASK_LOGON_SERVICE_ACCOUNT;
+    else if (use == SidTypeUser && is_console_user(sid))
+        *logon = TASK_LOGON_INTERACTIVE_TOKEN;
+    else if ((use == SidTypeGroup || use == SidTypeAlias || use == SidTypeWellKnownGroup) &&
+             !IsWellKnownSid(sid, WinLocalServiceSid) && !IsWellKnownSid(sid, WinNetworkServiceSid))
+        *logon = TASK_LOGON_GROUP;
+    else {
+        FIXME("LiberNT runs tasks only as SYSTEM, as the user of the console session or for a group, not as %ls\n", account);
+        return FALSE;
+    }
+
+    if (!ConvertSidToStringSidW(sid, principal)) {
+        print_hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static HRESULT register_task_as(ITaskFolder *root, BSTR name, BSTR xml, LONG flags, const WCHAR *principal,
                                 TASK_LOGON_TYPE logon, IRegisteredTask **task)
 {
     ITaskService *service;
@@ -304,26 +446,12 @@ static HRESULT register_task_as(ITaskFolder *root, BSTR name, BSTR xml, LONG fla
     hres = ITaskDefinition_put_XmlText(definition, xml);
     if (SUCCEEDED(hres)) {
         V_VT(&account) = VT_BSTR;
-        V_BSTR(&account) = SysAllocString(is_system_account(user) ? L"S-1-5-18" : user);
+        V_BSTR(&account) = SysAllocString(principal);
         hres = ITaskFolder_RegisterTaskDefinition(root, name, definition, flags, account, empty, logon, empty, task);
         VariantClear(&account);
     }
     ITaskDefinition_Release(definition);
     return hres;
-}
-
-static BOOL has_unsupported_trigger(const WCHAR *xml)
-{
-    static const WCHAR *const triggers[] = {
-        L"<BootTrigger", L"<CalendarTrigger", L"<EventTrigger", L"<IdleTrigger",
-        L"<RegistrationTrigger", L"<SessionStateChangeTrigger", L"<TimeTrigger"
-    };
-    unsigned int i;
-
-    for (i = 0; i < ARRAYSIZE(triggers); i++)
-        if (wcsstr(xml, triggers[i]))
-            return TRUE;
-    return FALSE;
 }
 #endif
 
@@ -338,8 +466,9 @@ static int create_command(int argc, WCHAR *argv[])
     HRESULT hres;
 #ifdef __LIBERNT__
     const WCHAR *user = NULL;
+    WCHAR *principal = NULL;
     TASK_LOGON_TYPE logon;
-    BOOL unsupported_trigger;
+    struct task_info info;
 #endif
 
     while (argc) {
@@ -409,22 +538,32 @@ static int create_command(int argc, WCHAR *argv[])
         return E_FAIL;
     }
 
-#ifdef __LIBERNT__
-    if (user) {
-        hres = get_logon_type(user, &logon);
-        if (FAILED(hres)) {
-            print_hresult_error(hres);
-            return 1;
-        }
-    }
-#endif
-
     xml = read_file_to_bstr(xml_file);
     if (!xml)
         return 1;
 
+#ifdef __LIBERNT__
+    hres = read_task_info(xml, &info);
+    if (FAILED(hres)) {
+        SysFreeString(xml);
+        print_hresult_error(hres);
+        return 1;
+    }
+    if (!user && *info.user)
+        user = info.user;
+    else if (!user && *info.group)
+        user = info.group;
+    if (user && !get_principal(user, &principal, &logon)) {
+        SysFreeString(xml);
+        return 1;
+    }
+#endif
+
     root = get_tasks_root_folder();
     if (!root) {
+#ifdef __LIBERNT__
+        LocalFree(principal);
+#endif
         SysFreeString(xml);
         return 1;
     }
@@ -432,9 +571,8 @@ static int create_command(int argc, WCHAR *argv[])
     V_VT(&empty) = VT_EMPTY;
     str = SysAllocString(task_name);
 #ifdef __LIBERNT__
-    unsupported_trigger = has_unsupported_trigger(xml);
-    if (user)
-        hres = register_task_as(root, str, xml, flags, user, logon, &task);
+    if (principal)
+        hres = register_task_as(root, str, xml, flags, principal, logon, &task);
     else
 #endif
     hres = ITaskFolder_RegisterTask(root, str, xml, flags, empty, empty,
@@ -443,13 +581,16 @@ static int create_command(int argc, WCHAR *argv[])
     SysFreeString(xml);
     ITaskFolder_Release(root);
 #ifdef __LIBERNT__
+    LocalFree(principal);
     if (FAILED(hres)) {
         print_hresult_error(hres);
         return 1;
     }
 
-    if (unsupported_trigger)
-        fputs("WARNING: LiberNT starts tasks only at logon or with /run. The other triggers of this task have no effect.\n", stderr);
+    if (info.other_trigger && info.logon_trigger)
+        fputs("WARNING: LiberNT starts this task only at logon and with /run. Its other triggers have no effect.\n", stderr);
+    else if (info.other_trigger)
+        fputs("WARNING: LiberNT does not support the triggers of this task. It will not start by itself, only with /run.\n", stderr);
     wprintf(L"SUCCESS: The scheduled task \"%s\" has successfully been created.\n", task_name);
 #else
     if (FAILED(hres))
@@ -527,11 +668,19 @@ static void print_hresult_error(HRESULT hres)
     if (FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
                        NULL, hres, 0, (WCHAR *)&text, 0, NULL) && text)
     {
+#ifdef __LIBERNT__
         fwprintf(stderr, L"ERROR: %s", text);
+#else
+        wprintf(L"ERROR: %s", text);
+#endif
         LocalFree(text);
     }
     else
+#ifdef __LIBERNT__
         fwprintf(stderr, L"ERROR: 0x%08lx\n", hres);
+#else
+        wprintf(L"ERROR: 0x%08lx\n", hres);
+#endif
 }
 
 static int run_command(int argc, WCHAR *argv[])
@@ -564,8 +713,15 @@ static int run_command(int argc, WCHAR *argv[])
     }
 
     task = get_registered_task(task_name);
+#ifdef __LIBERNT__
     if (!task)
         return 1;
+#else
+    if (!task) {
+        print_hresult_error(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+        return 1;
+    }
+#endif
 
     V_VT(&params) = VT_EMPTY;
     hres = IRegisteredTask_RunEx(task, params, flags, 0, NULL, &running);
@@ -705,6 +861,11 @@ static int query_command(int argc, WCHAR *argv[])
             FIXME("Unsupported argument %s\n", debugstr_w(argv[0]));
             return 1;
         }
+    }
+
+    if (!header && format == FORMAT_LIST) {
+        FIXME("/nh is valid only for the TABLE and CSV formats\n");
+        return 1;
     }
 
     if (task_name)
