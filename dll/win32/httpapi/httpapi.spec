@@ -1,4 +1,4 @@
-@ stub HttpAddFragmentToCache
+@ stdcall HttpAddFragmentToCache(ptr wstr ptr ptr ptr)
 @ stdcall HttpAddUrl(ptr wstr ptr)
 @ stdcall HttpAddUrlToUrlGroup(int64 wstr int64 long)
 @ stdcall HttpCancelHttpRequest(ptr int64 ptr)
@@ -11,14 +11,14 @@
 @ stdcall HttpCreateServerSession(long ptr long)
 @ stdcall HttpCreateUrlGroup(int64 ptr long)
 @ stdcall HttpDeleteServiceConfiguration(ptr long ptr long ptr)
-@ stub HttpFlushResponseCache
+@ stdcall HttpFlushResponseCache(ptr wstr long ptr)
 @ stub HttpGetCounters
 @ stdcall HttpInitialize(long long ptr)
 @ stdcall HttpQueryRequestQueueProperty(ptr long ptr long long ptr ptr)
 @ stdcall HttpQueryServerSessionProperty(int64 long ptr long ptr)
 @ stdcall HttpQueryServiceConfiguration(ptr long ptr long ptr long ptr ptr)
 @ stdcall HttpQueryUrlGroupProperty(int64 long ptr long ptr)
-@ stub HttpReadFragmentFromCache
+@ stdcall HttpReadFragmentFromCache(ptr wstr ptr ptr long ptr ptr)
 @ stub HttpReceiveClientCertificate
 @ stdcall HttpReceiveHttpRequest(ptr int64 long ptr long ptr ptr)
 @ stdcall HttpReceiveRequestEntityBody(ptr int64 long ptr long ptr ptr)

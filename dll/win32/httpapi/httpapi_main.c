@@ -663,6 +663,284 @@ static ULONG get_file_chunk_length(const HTTP_DATA_CHUNK *chunk, ULONGLONG *leng
     return ERROR_SUCCESS;
 }
 
+static void *alloc_named_params(ULONG offset, const WCHAR *name, int name_len, ULONG *size)
+{
+    char *params;
+    int len;
+
+    len = WideCharToMultiByte(CP_ACP, 0, name, name_len, NULL, 0, NULL, NULL);
+    if (!len || !(params = calloc(1, offset + len + 1)))
+        return NULL;
+    WideCharToMultiByte(CP_ACP, 0, name, name_len, params + offset, len, NULL, NULL);
+    *size = offset + len + 1;
+    return params;
+}
+
+static ULONG read_fragment(HANDLE queue, const WCHAR *name, int name_len, const HTTP_BYTE_RANGE *range,
+        void *buffer, ULONG size, ULONG *ret_size, OVERLAPPED *ovl)
+{
+    struct http_read_fragment_params *params;
+    OVERLAPPED sync_ovl = {0};
+    ULONG ret = ERROR_SUCCESS, params_size;
+
+    if (!(params = alloc_named_params(FIELD_OFFSET(struct http_read_fragment_params, name), name, name_len,
+            &params_size)))
+        return ERROR_INVALID_PARAMETER;
+    params->offset = range ? range->StartingOffset.QuadPart : 0;
+    params->length = range ? range->Length.QuadPart : HTTP_BYTE_RANGE_TO_EOF;
+
+    if (!ovl)
+    {
+        if (!(sync_ovl.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL)))
+        {
+            free(params);
+            return GetLastError();
+        }
+        sync_ovl.hEvent = (HANDLE)((ULONG_PTR)sync_ovl.hEvent | 1);
+    }
+    if (!DeviceIoControl(queue, IOCTL_HTTP_READ_FRAGMENT, params, params_size, buffer, size, NULL,
+            ovl ? ovl : &sync_ovl))
+        ret = GetLastError();
+    if (!ovl)
+    {
+        if (ret_size)
+            *ret_size = (!ret || ret == ERROR_MORE_DATA) ? (ULONG)sync_ovl.InternalHigh : 0;
+        CloseHandle(sync_ovl.hEvent);
+    }
+    free(params);
+    return ret;
+}
+
+static ULONG load_fragment(HANDLE queue, const HTTP_DATA_CHUNK *chunk, HTTP_DATA_CHUNK *memory)
+{
+    const HTTP_BYTE_RANGE *range = NULL;
+    void *buffer = NULL, *new_buffer;
+    const WCHAR *name;
+    ULONG ret, size = 0;
+    int name_len;
+
+    if (chunk->DataChunkType == HttpDataChunkFromFragmentCache)
+    {
+        name = chunk->FromFragmentCache.pFragmentName;
+        name_len = chunk->FromFragmentCache.FragmentNameLength / sizeof(WCHAR);
+    }
+    else
+    {
+        name = chunk->FromFragmentCacheEx.pFragmentName;
+        name_len = name ? wcslen(name) : 0;
+        range = &chunk->FromFragmentCacheEx.ByteRange;
+    }
+    if (!name || !name_len)
+        return ERROR_INVALID_PARAMETER;
+
+    while ((ret = read_fragment(queue, name, name_len, range, buffer, size, &size, NULL)) == ERROR_MORE_DATA)
+    {
+        if (!(new_buffer = realloc(buffer, size)))
+        {
+            ret = ERROR_OUTOFMEMORY;
+            break;
+        }
+        buffer = new_buffer;
+    }
+    if (ret)
+    {
+        free(buffer);
+        return ret;
+    }
+
+    memory->DataChunkType = HttpDataChunkFromMemory;
+    memory->FromMemory.pBuffer = buffer;
+    memory->FromMemory.BufferLength = size;
+    return ERROR_SUCCESS;
+}
+
+static BOOL is_fragment_chunk(const HTTP_DATA_CHUNK *chunk)
+{
+    return chunk->DataChunkType == HttpDataChunkFromFragmentCache ||
+           chunk->DataChunkType == HttpDataChunkFromFragmentCacheEx;
+}
+
+static void free_resolved_chunks(USHORT count, const HTTP_DATA_CHUNK *chunks, HTTP_DATA_CHUNK *resolved)
+{
+    USHORT i;
+
+    if (!resolved)
+        return;
+    for (i = 0; i < count; ++i)
+    {
+        if (is_fragment_chunk(&chunks[i]) && !is_fragment_chunk(&resolved[i]))
+            free(resolved[i].FromMemory.pBuffer);
+    }
+    free(resolved);
+}
+
+static ULONG resolve_fragment_chunks(HANDLE queue, USHORT count, const HTTP_DATA_CHUNK *chunks,
+        HTTP_DATA_CHUNK **resolved)
+{
+    ULONG ret;
+    USHORT i;
+
+    *resolved = NULL;
+    for (i = 0; i < count; ++i)
+    {
+        if (!is_fragment_chunk(&chunks[i]))
+            continue;
+        if (!*resolved)
+        {
+            if (!(*resolved = malloc(count * sizeof(*chunks))))
+                return ERROR_OUTOFMEMORY;
+            memcpy(*resolved, chunks, count * sizeof(*chunks));
+        }
+        if ((ret = load_fragment(queue, &chunks[i], &(*resolved)[i])))
+        {
+            free_resolved_chunks(count, chunks, *resolved);
+            *resolved = NULL;
+            return ret;
+        }
+    }
+    return ERROR_SUCCESS;
+}
+
+static ULONG read_file_chunk(const HTTP_DATA_CHUNK *chunk, void **buffer, ULONG *size)
+{
+    ULONGLONG length, offset = chunk->FromFileHandle.ByteRange.StartingOffset.QuadPart;
+    OVERLAPPED ovl;
+    HANDLE event;
+    ULONG ret;
+    DWORD read;
+
+    if ((ret = get_file_chunk_length(chunk, &length)))
+        return ret;
+    if (length > LONG_MAX)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    *size = 0;
+    if (!(*buffer = malloc(length ? length : 1)))
+        return ERROR_OUTOFMEMORY;
+    if (!(event = CreateEventW(NULL, TRUE, FALSE, NULL)))
+    {
+        ret = GetLastError();
+        free(*buffer);
+        return ret;
+    }
+
+    while (!ret && *size < length)
+    {
+        memset(&ovl, 0, sizeof(ovl));
+        ovl.Offset = (DWORD)(offset + *size);
+        ovl.OffsetHigh = (DWORD)((offset + *size) >> 32);
+        ovl.hEvent = (HANDLE)((ULONG_PTR)event | 1);
+        if (!ReadFile(chunk->FromFileHandle.FileHandle, (char *)*buffer + *size, (DWORD)length - *size, &read, &ovl) &&
+                (GetLastError() != ERROR_IO_PENDING ||
+                 !GetOverlappedResult(chunk->FromFileHandle.FileHandle, &ovl, &read, TRUE)))
+            ret = GetLastError();
+        else if (!read)
+            ret = ERROR_FILE_INVALID;
+        else
+            *size += read;
+    }
+    CloseHandle(event);
+    if (ret)
+        free(*buffer);
+    return ret;
+}
+
+/***********************************************************************
+ *        HttpAddFragmentToCache     (HTTPAPI.@)
+ */
+ULONG WINAPI HttpAddFragmentToCache(HANDLE queue, const WCHAR *url, HTTP_DATA_CHUNK *chunk,
+        HTTP_CACHE_POLICY *policy, OVERLAPPED *ovl)
+{
+    struct http_add_fragment_params *params;
+    OVERLAPPED sync_ovl = {0};
+    void *file_data = NULL, *data;
+    ULONG ret = ERROR_SUCCESS, params_size, size;
+
+    TRACE("queue %p, url %s, chunk %p, policy %p, ovl %p.\n", queue, debugstr_w(url), chunk, policy, ovl);
+
+    if (!url || !*url || !chunk || !policy ||
+        (policy->Policy != HttpCachePolicyUserInvalidates && policy->Policy != HttpCachePolicyTimeToLive))
+        return ERROR_INVALID_PARAMETER;
+
+    if (chunk->DataChunkType == HttpDataChunkFromMemory)
+    {
+        data = chunk->FromMemory.pBuffer;
+        size = chunk->FromMemory.BufferLength;
+        if (!data && size)
+            return ERROR_INVALID_PARAMETER;
+    }
+    else if (chunk->DataChunkType == HttpDataChunkFromFileHandle)
+    {
+        if ((ret = read_file_chunk(chunk, &file_data, &size)))
+            return ret;
+        data = file_data;
+    }
+    else
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    if (!(params = alloc_named_params(FIELD_OFFSET(struct http_add_fragment_params, name), url, wcslen(url),
+            &params_size)))
+    {
+        free(file_data);
+        return ERROR_INVALID_PARAMETER;
+    }
+    params->policy = policy->Policy;
+    params->seconds = policy->SecondsToLive;
+
+    if (!ovl)
+    {
+        if (!(sync_ovl.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL)))
+            ret = GetLastError();
+        else
+            sync_ovl.hEvent = (HANDLE)((ULONG_PTR)sync_ovl.hEvent | 1);
+    }
+    if (!ret && !DeviceIoControl(queue, IOCTL_HTTP_ADD_FRAGMENT, params, params_size, data, size, NULL,
+            ovl ? ovl : &sync_ovl))
+        ret = GetLastError();
+
+    if (sync_ovl.hEvent)
+        CloseHandle(sync_ovl.hEvent);
+    free(params);
+    free(file_data);
+    return ret;
+}
+
+/***********************************************************************
+ *        HttpReadFragmentFromCache     (HTTPAPI.@)
+ */
+ULONG WINAPI HttpReadFragmentFromCache(HANDLE queue, const WCHAR *url, HTTP_BYTE_RANGE *range,
+        void *buffer, ULONG size, ULONG *ret_size, OVERLAPPED *ovl)
+{
+    TRACE("queue %p, url %s, range %p, buffer %p, size %lu, ret_size %p, ovl %p.\n",
+            queue, debugstr_w(url), range, buffer, size, ret_size, ovl);
+
+    if (!url || !*url || (!buffer && size) || (!ret_size && !ovl))
+        return ERROR_INVALID_PARAMETER;
+    return read_fragment(queue, url, wcslen(url), range, buffer, size, ret_size, ovl);
+}
+
+/***********************************************************************
+ *        HttpFlushResponseCache     (HTTPAPI.@)
+ */
+ULONG WINAPI HttpFlushResponseCache(HANDLE queue, const WCHAR *url, ULONG flags, OVERLAPPED *ovl)
+{
+    struct http_flush_fragments_params *params;
+    ULONG ret, size;
+
+    TRACE("queue %p, url %s, flags %#lx, ovl %p.\n", queue, debugstr_w(url), flags, ovl);
+
+    if (!url || !*url || (flags & ~HTTP_FLUSH_RESPONSE_FLAG_RECURSIVE))
+        return ERROR_INVALID_PARAMETER;
+    if (!(params = alloc_named_params(FIELD_OFFSET(struct http_flush_fragments_params, name), url, wcslen(url),
+            &size)))
+        return ERROR_INVALID_PARAMETER;
+    params->flags = flags;
+    ret = queue_ioctl_overlapped(queue, IOCTL_HTTP_FLUSH_FRAGMENTS, params, size, ovl);
+    free(params);
+    return ret;
+}
+
 static ULONG get_chunk_lengths(USHORT count, const HTTP_DATA_CHUNK *chunks, ULONGLONG **file_lengths,
         ULONG *memory_len, ULONGLONG *body_len)
 {
@@ -813,6 +1091,8 @@ ULONG WINAPI HttpSendHttpResponse(HANDLE queue, HTTP_REQUEST_ID id, ULONG flags,
     struct response_sender sender = {queue, id};
     struct http_response *buffer;
     ULONGLONG *file_lengths, body_len;
+    HTTP_DATA_CHUNK *resolved;
+    const HTTP_DATA_CHUNK *chunks;
     ULONG ret, memory_len;
     const HTTP_KNOWN_HEADER *server;
     char *p, dummy[21];
@@ -834,9 +1114,17 @@ ULONG WINAPI HttpSendHttpResponse(HANDLE queue, HTTP_REQUEST_ID id, ULONG flags,
     if (log_data)
         WARN("Ignoring log_data.\n");
 
-    if ((ret = get_chunk_lengths(response->s.EntityChunkCount, response->s.pEntityChunks,
-            &file_lengths, &memory_len, &body_len)))
+    if ((ret = resolve_fragment_chunks(queue, response->s.EntityChunkCount, response->s.pEntityChunks, &resolved)))
     {
+        if (ret_size)
+            *ret_size = 0;
+        return ret;
+    }
+    chunks = resolved ? resolved : response->s.pEntityChunks;
+
+    if ((ret = get_chunk_lengths(response->s.EntityChunkCount, chunks, &file_lengths, &memory_len, &body_len)))
+    {
+        free_resolved_chunks(response->s.EntityChunkCount, response->s.pEntityChunks, resolved);
         if (ret != ERROR_CALL_NOT_IMPLEMENTED && ret != ERROR_OUTOFMEMORY)
             reset_response(queue, id);
         if (ret_size)
@@ -868,6 +1156,7 @@ ULONG WINAPI HttpSendHttpResponse(HANDLE queue, HTTP_REQUEST_ID id, ULONG flags,
         sender.size = max(sender.size, FILE_PIECE_SIZE);
     if (!(buffer = malloc(FIELD_OFFSET(struct http_response, buffer) + sender.size)))
     {
+        free_resolved_chunks(response->s.EntityChunkCount, response->s.pEntityChunks, resolved);
         free(file_lengths);
         return ERROR_OUTOFMEMORY;
     }
@@ -903,8 +1192,9 @@ ULONG WINAPI HttpSendHttpResponse(HANDLE queue, HTTP_REQUEST_ID id, ULONG flags,
     memcpy(p, "\r\n", 2);
 
     sender.buffer = buffer;
-    ret = send_response_chunks(&sender, flags, response->s.EntityChunkCount, response->s.pEntityChunks,
+    ret = send_response_chunks(&sender, flags, response->s.EntityChunkCount, chunks,
             file_lengths, ret_size, ovl);
+    free_resolved_chunks(response->s.EntityChunkCount, response->s.pEntityChunks, resolved);
 
     free(file_lengths);
     free(buffer);
@@ -938,6 +1228,8 @@ ULONG WINAPI HttpSendResponseEntityBody(HANDLE queue, HTTP_REQUEST_ID id,
 {
     struct response_sender sender = {queue, id};
     ULONGLONG *file_lengths, body_len;
+    HTTP_DATA_CHUNK *resolved;
+    const HTTP_DATA_CHUNK *chunks;
     ULONG ret, memory_len;
 
     TRACE("queue %p, id %s, flags %#lx, entity_chunk_count %u, entity_chunks %p, "
@@ -954,8 +1246,17 @@ ULONG WINAPI HttpSendResponseEntityBody(HANDLE queue, HTTP_REQUEST_ID id,
     if (log_data)
         WARN("Ignoring log_data.\n");
 
-    if ((ret = get_chunk_lengths(entity_chunk_count, entity_chunks, &file_lengths, &memory_len, &body_len)))
+    if ((ret = resolve_fragment_chunks(queue, entity_chunk_count, entity_chunks, &resolved)))
     {
+        if (ret_size)
+            *ret_size = 0;
+        return ret;
+    }
+    chunks = resolved ? resolved : entity_chunks;
+
+    if ((ret = get_chunk_lengths(entity_chunk_count, chunks, &file_lengths, &memory_len, &body_len)))
+    {
+        free_resolved_chunks(entity_chunk_count, entity_chunks, resolved);
         if (ret != ERROR_CALL_NOT_IMPLEMENTED && ret != ERROR_OUTOFMEMORY)
             reset_response(queue, id);
         if (ret_size)
@@ -968,11 +1269,13 @@ ULONG WINAPI HttpSendResponseEntityBody(HANDLE queue, HTTP_REQUEST_ID id,
         sender.size = max(sender.size, FILE_PIECE_SIZE);
     if (!(sender.buffer = malloc(FIELD_OFFSET(struct http_response, buffer) + sender.size)))
     {
+        free_resolved_chunks(entity_chunk_count, entity_chunks, resolved);
         free(file_lengths);
         return ERROR_OUTOFMEMORY;
     }
     sender.buffer->len = 0;
-    ret = send_response_chunks(&sender, flags, entity_chunk_count, entity_chunks, file_lengths, ret_size, ovl);
+    ret = send_response_chunks(&sender, flags, entity_chunk_count, chunks, file_lengths, ret_size, ovl);
+    free_resolved_chunks(entity_chunk_count, entity_chunks, resolved);
 
     free(file_lengths);
     free(sender.buffer);

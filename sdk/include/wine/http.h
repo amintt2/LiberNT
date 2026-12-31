@@ -37,6 +37,10 @@
 #define IOCTL_HTTP_CANCEL_REQUEST   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x809, METHOD_BUFFERED, 0)
 #define IOCTL_HTTP_WAIT_DISCONNECT  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x80a, METHOD_BUFFERED, 0)
 
+#define IOCTL_HTTP_ADD_FRAGMENT     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x80b, METHOD_IN_DIRECT, 0)
+#define IOCTL_HTTP_READ_FRAGMENT    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x80c, METHOD_OUT_DIRECT, 0)
+#define IOCTL_HTTP_FLUSH_FRAGMENTS  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x80d, METHOD_BUFFERED, 0)
+
 #define HTTP_VERSION_EA_NAME "HttpApiVersion"
 
 struct http_version_ea
@@ -94,6 +98,26 @@ struct http_queue_property
 {
     ULONG property;
     ULONG value;
+};
+
+struct http_add_fragment_params
+{
+    ULONG policy;
+    ULONG seconds;
+    char name[1];
+};
+
+struct http_read_fragment_params
+{
+    ULONGLONG offset;
+    ULONGLONG length;
+    char name[1];
+};
+
+struct http_flush_fragments_params
+{
+    ULONG flags;
+    char name[1];
 };
 
 struct http_receive_body_params

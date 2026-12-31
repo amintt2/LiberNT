@@ -9,6 +9,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_FragmentCache(void);
 extern void func_chunked(void);
 extern void func_connlimit(void);
 extern void func_filechunk(void);
@@ -18,6 +19,7 @@ extern void func_properties(void);
 
 const struct test winetest_testlist[] =
 {
+    { "FragmentCache", func_FragmentCache },
     { "chunked", func_chunked },
     { "connlimit", func_connlimit },
     { "filechunk", func_filechunk },

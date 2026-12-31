@@ -33,6 +33,7 @@ static WSK_PROVIDER_NPI g_WskProviderNpi;
 static BOOLEAN g_WskRegistered;
 static BOOLEAN g_WskCaptured;
 static LONG g_ConnectionCount;
+static LONG64 g_FragmentBytes;
 static ULONG g_MaxConnections = MAXULONG;
 static LIST_ENTRY g_GroupConnectionsList;
 static KSPIN_LOCK g_GroupConnectionsLock;
@@ -1799,6 +1800,218 @@ static VOID NTAPI HttpConnectionWorker(PDEVICE_OBJECT DeviceObject, PVOID Contex
     HttpConnectionDereference(Connection);
 }
 
+static BOOLEAN HttpUrlIsBelow(const char *Url, size_t UrlLength, const char *Prefix, size_t PrefixLength)
+{
+    if (UrlLength < PrefixLength || _strnicmp(Url, Prefix, PrefixLength))
+        return FALSE;
+    return UrlLength == PrefixLength || Prefix[PrefixLength - 1] == '/' || Url[PrefixLength] == '/';
+}
+
+static BOOLEAN HttpQueueOwnsUrl(PHTTP_REQUEST_QUEUE Queue, const char *Url, size_t UrlLength)
+{
+    PLIST_ENTRY Entry;
+    BOOLEAN Found = FALSE;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    for (Entry = Queue->UrlList.Flink; Entry != &Queue->UrlList && !Found; Entry = Entry->Flink)
+    {
+        PHTTP_URL_ENTRY UrlEntry = CONTAINING_RECORD(Entry, HTTP_URL_ENTRY, Entry);
+
+        Found = HttpUrlIsBelow(Url, UrlLength, UrlEntry->Url, UrlEntry->UrlLength);
+    }
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    return Found;
+}
+
+static VOID HttpRemoveFragment(PHTTP_FRAGMENT Fragment)
+{
+    RemoveEntryList(&Fragment->Entry);
+    InterlockedExchangeAdd64(&g_FragmentBytes, -(LONG64)Fragment->Size);
+    ExFreePoolWithTag(Fragment, TAG_HTTP);
+}
+
+static PHTTP_FRAGMENT HttpFindFragment(PHTTP_REQUEST_QUEUE Queue, const char *Name, size_t NameLength)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = Queue->FragmentList.Flink; Entry != &Queue->FragmentList; Entry = Entry->Flink)
+    {
+        PHTTP_FRAGMENT Fragment = CONTAINING_RECORD(Entry, HTTP_FRAGMENT, Entry);
+
+        if (Fragment->NameLength != NameLength || _strnicmp(Fragment->Name, Name, NameLength))
+            continue;
+        if (Fragment->ExpirationTime > KeQueryInterruptTime())
+            return Fragment;
+        HttpRemoveFragment(Fragment);
+        return NULL;
+    }
+    return NULL;
+}
+
+static VOID HttpPurgeFragments(PHTTP_REQUEST_QUEUE Queue, ULONGLONG Now)
+{
+    PLIST_ENTRY Entry;
+
+    ExAcquireFastMutex(&Queue->FragmentMutex);
+    for (Entry = Queue->FragmentList.Flink; Entry != &Queue->FragmentList; )
+    {
+        PHTTP_FRAGMENT Fragment = CONTAINING_RECORD(Entry, HTTP_FRAGMENT, Entry);
+
+        Entry = Entry->Flink;
+        if (Fragment->ExpirationTime <= Now)
+            HttpRemoveFragment(Fragment);
+    }
+    ExReleaseFastMutex(&Queue->FragmentMutex);
+}
+
+static NTSTATUS HttpGetFragmentName(PIRP Irp, ULONG NameOffset, const char **Name, size_t *NameLength)
+{
+    ULONG InputLength = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.InputBufferLength;
+    const char *End;
+
+    if (InputLength <= NameOffset)
+        return STATUS_INVALID_PARAMETER;
+    *Name = (const char *)Irp->AssociatedIrp.SystemBuffer + NameOffset;
+    End = memchr(*Name, '\0', InputLength - NameOffset);
+    if (!End || End == *Name)
+        return STATUS_INVALID_PARAMETER;
+    *NameLength = End - *Name;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS HttpAddFragment(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
+{
+    const struct http_add_fragment_params *Params = Irp->AssociatedIrp.SystemBuffer;
+    ULONG DataLength = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength;
+    PHTTP_FRAGMENT Fragment, Old;
+    PVOID Data = NULL;
+    const char *Name;
+    size_t NameLength;
+    SIZE_T Size;
+    NTSTATUS Status;
+
+    Irp->IoStatus.Information = 0;
+    Status = HttpGetFragmentName(Irp, FIELD_OFFSET(struct http_add_fragment_params, name), &Name, &NameLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if ((Params->policy != HttpCachePolicyUserInvalidates && Params->policy != HttpCachePolicyTimeToLive) ||
+        !HttpQueueOwnsUrl(Queue, Name, NameLength))
+        return STATUS_INVALID_PARAMETER;
+    if (DataLength > HTTP_MAX_FRAGMENT_BYTES)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    if (DataLength)
+    {
+        Data = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority | MdlMappingNoExecute);
+        if (!Data)
+            return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Size = FIELD_OFFSET(HTTP_FRAGMENT, Name) + NameLength + 1 + DataLength;
+    if (InterlockedExchangeAdd64(&g_FragmentBytes, Size) + (LONG64)Size > HTTP_MAX_FRAGMENT_BYTES ||
+        !(Fragment = ExAllocatePoolWithTag(PagedPool, Size, TAG_HTTP)))
+    {
+        InterlockedExchangeAdd64(&g_FragmentBytes, -(LONG64)Size);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Fragment->Size = Size;
+    Fragment->NameLength = NameLength;
+    memcpy(Fragment->Name, Name, NameLength + 1);
+    Fragment->DataLength = DataLength;
+    Fragment->Data = Fragment->Name + NameLength + 1;
+    if (DataLength)
+        memcpy(Fragment->Data, Data, DataLength);
+    Fragment->ExpirationTime = MAXULONGLONG;
+    if (Params->policy == HttpCachePolicyTimeToLive)
+        Fragment->ExpirationTime = KeQueryInterruptTime() + Params->seconds * 10000000ULL;
+
+    ExAcquireFastMutex(&Queue->FragmentMutex);
+    Old = HttpFindFragment(Queue, Name, NameLength);
+    if (Old)
+        HttpRemoveFragment(Old);
+    InsertTailList(&Queue->FragmentList, &Fragment->Entry);
+    ExReleaseFastMutex(&Queue->FragmentMutex);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS HttpReadFragment(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
+{
+    const struct http_read_fragment_params *Params = Irp->AssociatedIrp.SystemBuffer;
+    ULONG OutputLength = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength;
+    PHTTP_FRAGMENT Fragment;
+    PVOID Buffer = NULL;
+    const char *Name;
+    size_t NameLength;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Irp->IoStatus.Information = 0;
+    Status = HttpGetFragmentName(Irp, FIELD_OFFSET(struct http_read_fragment_params, name), &Name, &NameLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (OutputLength)
+    {
+        Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority | MdlMappingNoExecute);
+        if (!Buffer)
+            return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    ExAcquireFastMutex(&Queue->FragmentMutex);
+    Fragment = HttpFindFragment(Queue, Name, NameLength);
+    if (!Fragment)
+    {
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    else if (Params->offset > Fragment->DataLength ||
+             (Params->length != HTTP_BYTE_RANGE_TO_EOF &&
+              Params->length > Fragment->DataLength - Params->offset))
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    else
+    {
+        Length = Fragment->DataLength - (ULONG)Params->offset;
+        if (Params->length != HTTP_BYTE_RANGE_TO_EOF)
+            Length = (ULONG)Params->length;
+        Irp->IoStatus.Information = Length;
+        if (Length > OutputLength)
+            Status = STATUS_BUFFER_OVERFLOW;
+        else if (Length)
+            memcpy(Buffer, Fragment->Data + Params->offset, Length);
+    }
+    ExReleaseFastMutex(&Queue->FragmentMutex);
+    return Status;
+}
+
+static NTSTATUS HttpFlushFragments(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
+{
+    const struct http_flush_fragments_params *Params = Irp->AssociatedIrp.SystemBuffer;
+    PLIST_ENTRY Entry;
+    const char *Name;
+    size_t NameLength;
+    NTSTATUS Status;
+
+    Irp->IoStatus.Information = 0;
+    Status = HttpGetFragmentName(Irp, FIELD_OFFSET(struct http_flush_fragments_params, name), &Name, &NameLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if ((Params->flags & ~HTTP_FLUSH_RESPONSE_FLAG_RECURSIVE) || !HttpQueueOwnsUrl(Queue, Name, NameLength))
+        return STATUS_INVALID_PARAMETER;
+
+    ExAcquireFastMutex(&Queue->FragmentMutex);
+    for (Entry = Queue->FragmentList.Flink; Entry != &Queue->FragmentList; )
+    {
+        PHTTP_FRAGMENT Fragment = CONTAINING_RECORD(Entry, HTTP_FRAGMENT, Entry);
+
+        Entry = Entry->Flink;
+        if (HttpUrlIsBelow(Fragment->Name, Fragment->NameLength, Name, NameLength) &&
+            ((Params->flags & HTTP_FLUSH_RESPONSE_FLAG_RECURSIVE) || Fragment->NameLength == NameLength))
+            HttpRemoveFragment(Fragment);
+    }
+    ExReleaseFastMutex(&Queue->FragmentMutex);
+    return STATUS_SUCCESS;
+}
+
 static BOOLEAN HttpQueryParameter(PCWSTR Name, PULONG Result)
 {
     UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)];
@@ -1889,6 +2102,8 @@ static VOID NTAPI HttpTimeoutWorker(PDEVICE_OBJECT DeviceObject, PVOID Context)
         HttpConnectionReference(Connection);
         InsertTailList(&ExpiredList, &Connection->TimeoutEntry);
     }
+    for (Entry = g_RequestQueuesList.Flink; Entry != &g_RequestQueuesList; Entry = Entry->Flink)
+        HttpPurgeFragments(CONTAINING_RECORD(Entry, HTTP_REQUEST_QUEUE, Entry), KeQueryInterruptTime());
     ExReleaseFastMutex(&g_HttpGlobalLock);
 
     while (!IsListEmpty(&ExpiredList))
@@ -2918,7 +3133,9 @@ static NTSTATUS NTAPI HttpDispatchCreate(
     InitializeListHead(&Queue->UrlList);
     InitializeListHead(&Queue->PendingIrpQueue);
     InitializeListHead(&Queue->PendingBodyIrpQueue);
+    InitializeListHead(&Queue->FragmentList);
     ExInitializeFastMutex(&Queue->Mutex);
+    ExInitializeFastMutex(&Queue->FragmentMutex);
     {
         NTSTATUS Status = HttpInitializeRequestQueue(Queue);
         if (!NT_SUCCESS(Status))
@@ -3053,6 +3270,7 @@ static NTSTATUS NTAPI HttpDispatchClose(
             HttpConnectionDereference(Connection);
         }
 
+        HttpPurgeFragments(Queue, MAXULONGLONG);
         ExFreePoolWithTag(Queue, TAG_HTTP);
         Stack->FileObject->FsContext = NULL;
     }
@@ -3115,6 +3333,15 @@ static NTSTATUS NTAPI HttpDispatchDeviceControl(
             break;
         case IOCTL_HTTP_WAIT_DISCONNECT:
             Status = HttpWaitDisconnect(Queue, Irp);
+            break;
+        case IOCTL_HTTP_ADD_FRAGMENT:
+            Status = HttpAddFragment(Queue, Irp);
+            break;
+        case IOCTL_HTTP_READ_FRAGMENT:
+            Status = HttpReadFragment(Queue, Irp);
+            break;
+        case IOCTL_HTTP_FLUSH_FRAGMENTS:
+            Status = HttpFlushFragments(Queue, Irp);
             break;
         default:
             Status = STATUS_INVALID_DEVICE_REQUEST;
