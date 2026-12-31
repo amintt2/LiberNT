@@ -12,7 +12,10 @@
 #include <mfidl.h>
 #include <mferror.h>
 #include <mfreadwrite.h>
+#include <tempfile.h>
+#include "RecorderStream.h"
 
+#undef FRAMES
 #define RATE 8000
 #define FRAMES 12000
 
@@ -165,6 +168,37 @@ static void TestFile(PCWSTR Name, const WAVE_OPTIONS *Options)
     IMFSourceReader_Release(Reader);
 }
 
+/* IMFByteStream::Read may return less than it was asked for */
+static void TestShortReads(ULONG Limit)
+{
+    static const WAVE_OPTIONS Options = { "short reads", 2 };
+    static RECORDER Recorder;
+    IMFSourceReader *Reader = NULL;
+    PROPVARIANT Value;
+    DWORD Total;
+    HRESULT hr;
+
+    InitRecorder(&Recorder, MFBYTESTREAM_IS_READABLE | MFBYTESTREAM_IS_SEEKABLE);
+    Recorder.Length = MakeFile(&Options);
+    Recorder.ReadLimit = Limit;
+    memcpy(Recorder.Data, File, Recorder.Length);
+    hr = MFCreateSourceReaderFromByteStream(&Recorder.IMFByteStream_iface, NULL, &Reader);
+    ok(hr == S_OK, "%lu bytes: hr 0x%08lx\n", Limit, hr);
+    if (Reader)
+    {
+        Total = ReadAll(__LINE__, Reader, 0, 4);
+        ok(Total == FRAMES * 4, "%lu bytes: read %lu bytes\n", Limit, Total);
+        PropVariantInit(&Value);
+        Value.vt = VT_I8;
+        Value.hVal.QuadPart = 5000000;
+        hr = IMFSourceReader_SetCurrentPosition(Reader, &GUID_NULL, &Value);
+        ok(hr == S_OK, "%lu bytes: hr 0x%08lx\n", Limit, hr);
+        Total = ReadAll(__LINE__, Reader, RATE / 2 * 4, 4);
+        ok(Total == (FRAMES - RATE / 2) * 4, "%lu bytes: read %lu bytes\n", Limit, Total);
+        IMFSourceReader_Release(Reader);
+    }
+}
+
 static void TestBadFile(PCWSTR Name)
 {
     static const WAVE_OPTIONS Mono = { "bad", 1 }, Extensible = { "bad", 2, TRUE }, Other = { "bad", 1, FALSE, TRUE };
@@ -223,17 +257,22 @@ START_TEST(WaveSource)
         { "cut in a sample", 2, FALSE, FALSE, FALSE, 0, 0, 44 + 32003, 8000 },
         { "extensible with a wrong byte rate", 2, TRUE, FALSE, FALSE, 0, 0, 0, 0, 1 },
     };
-    WCHAR Path[MAX_PATH], Name[MAX_PATH];
+    WCHAR Folder[MAX_PATH], Name[MAX_PATH];
     ULONG i;
 
     ok_hex(CoInitializeEx(NULL, COINIT_MULTITHREADED), S_OK);
     ok_hex(MFStartup(MF_VERSION, MFSTARTUP_FULL), S_OK);
-    GetTempPathW(ARRAYSIZE(Path), Path);
-    _snwprintf(Name, ARRAYSIZE(Name), L"%sWaveSource%lu.wav", Path, GetCurrentProcessId());
-    for (i = 0; i < ARRAYSIZE(Files); i++)
-        TestFile(Name, &Files[i]);
-    TestBadFile(Name);
-    DeleteFileW(Name);
+    if (CreateTestFolder(L"WaveSource", 16, Folder))
+    {
+        _snwprintf(Name, ARRAYSIZE(Name), L"%s\\sound.wav", Folder);
+        for (i = 0; i < ARRAYSIZE(Files); i++)
+            TestFile(Name, &Files[i]);
+        TestBadFile(Name);
+        ok(DeleteFileW(Name), "error %lu\n", GetLastError());
+        ok(RemoveDirectoryW(Folder), "error %lu\n", GetLastError());
+    }
+    TestShortReads(4096);
+    TestShortReads(1000);
     MFShutdown();
     CoUninitialize();
 }

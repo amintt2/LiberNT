@@ -42,17 +42,18 @@ static NTSTATUS WaveReadBytes(WAVE_DEMUXER *Wave, void *Buffer, ULONG Size, ULON
 
     for (*Read = 0; *Read < Size; *Read += Step)
     {
-        if (!Context->size)
+        /* The stream may return less than it was asked for. Only nothing at all is its end. */
+        Offset = Context->position % Context->capacity;
+        while (Offset >= Context->size)
         {
-            Step = Context->capacity;
-            Status = Stream->p_read(Stream, Context->buffer, &Step);
+            Step = Context->capacity - Context->size;
+            Status = Stream->p_read(Stream, Context->buffer + Context->size, &Step);
             if (Status)
                 return Status;
-            Context->size = Step;
+            if (!Step)
+                return STATUS_SUCCESS;
+            Context->size += Step;
         }
-        Offset = Context->position % Context->capacity;
-        if (Offset >= Context->size)
-            break;
         Step = min(Size - *Read, Context->size - Offset);
         memcpy((BYTE *)Buffer + *Read, Context->buffer + Offset, Step);
         Context->position += Step;
