@@ -1201,6 +1201,7 @@ START_TEST(ThemeShellTransition)
 
             click_screen_point(Point);
             Calendar = FindWindowW(L"TrayCalendar", NULL);
+            Gap = MulDiv(6, GetDeviceCaps(GetDC(NULL), LOGPIXELSY), 96);
             ok(Calendar && IsWindowVisible(Calendar), "The calendar did not open\n");
             if (Calendar && GetWindowRect(Calendar, &MenuRect))
             {
