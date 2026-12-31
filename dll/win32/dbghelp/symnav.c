@@ -392,13 +392,22 @@ BOOL WINAPI SymEnumSymbolsForAddrW(HANDLE hProcess, DWORD64 Address,
     return enum_symbols_at(hProcess, Address, NULL, EnumSymbolsCallback, UserContext);
 }
 
+/* Inline sites are not in the tables that are enumerated, so a caller who asks for them has to know that they are missing */
+static BOOL check_enum_options(DWORD options)
+{
+    if (!(options & ~SYMENUM_OPTIONS_DEFAULT)) return TRUE;
+    FIXME("Unsupported options %#lx\n", options);
+    SetLastError(options & ~(SYMENUM_OPTIONS_DEFAULT | SYMENUM_OPTIONS_INLINE) ? ERROR_INVALID_PARAMETER : ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
 /******************************************************************
  *		SymEnumSymbolsEx (DBGHELP.@)
  */
 BOOL WINAPI SymEnumSymbolsEx(HANDLE hProcess, ULONG64 BaseOfDll, PCSTR Mask,
                              PSYM_ENUMERATESYMBOLS_CALLBACK EnumSymbolsCallback, PVOID UserContext, DWORD Options)
 {
-    if (Options & ~SYMENUM_OPTIONS_DEFAULT) FIXME("Unsupported options %#lx\n", Options);
+    if (!check_enum_options(Options)) return FALSE;
     return SymEnumSymbols(hProcess, BaseOfDll, Mask, EnumSymbolsCallback, UserContext);
 }
 
@@ -408,7 +417,7 @@ BOOL WINAPI SymEnumSymbolsEx(HANDLE hProcess, ULONG64 BaseOfDll, PCSTR Mask,
 BOOL WINAPI SymEnumSymbolsExW(HANDLE hProcess, ULONG64 BaseOfDll, PCWSTR Mask,
                               PSYM_ENUMERATESYMBOLS_CALLBACKW EnumSymbolsCallback, PVOID UserContext, DWORD Options)
 {
-    if (Options & ~SYMENUM_OPTIONS_DEFAULT) FIXME("Unsupported options %#lx\n", Options);
+    if (!check_enum_options(Options)) return FALSE;
     return SymEnumSymbolsW(hProcess, BaseOfDll, Mask, EnumSymbolsCallback, UserContext);
 }
 

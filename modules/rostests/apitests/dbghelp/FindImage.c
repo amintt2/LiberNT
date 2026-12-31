@@ -32,15 +32,18 @@ static BOOL CALLBACK Filter(HANDLE File, PCSTR Path, PVOID Context)
     return !Search->Reject || !strstr(Path, Search->Reject);
 }
 
-static VOID MakeFile(PCSTR Name)
+static BOOL MakeFile(PCSTR Name)
 {
     CHAR Path[MAX_PATH];
     HANDLE File;
 
     sprintf(Path, "%s\\%s", Root, Name);
-    File = CreateFileA(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    File = CreateFileA(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
     ok(File != INVALID_HANDLE_VALUE, "%s: %lu\n", Path, GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
     CloseHandle(File);
+    return TRUE;
 }
 
 static VOID CheckFound(ULONG Line, HANDLE Handle, PCSTR Path, PCSTR Name)
@@ -64,7 +67,7 @@ static VOID CheckFound(ULONG Line, HANDLE Handle, PCSTR Path, PCSTR Name)
 
 static VOID TestFind(HMODULE Module)
 {
-    static const PCSTR Dirs[] = { "", "\\one", "\\two", "\\one\\Symbols", "\\one\\Symbols\\dll", "\\one\\dll" };
+    static const PCSTR Dirs[] = { "\\one", "\\two", "\\one\\Symbols", "\\one\\Symbols\\dll", "\\one\\dll" };
     static const PCSTR Files[] = { "one\\first.dll", "two\\first.dll", "two\\second.dll", "one\\Symbols\\dll\\first.dbg",
                                    "one\\dll\\first.dbg", "one\\first.dbg", "two\\second.dbg" };
     SYM_FIND FindImage = (SYM_FIND)GetProcAddress(Module, "SymFindExecutableImage");
@@ -82,10 +85,13 @@ static VOID TestFind(HMODULE Module)
     for (i = 0; i < ARRAYSIZE(Dirs); i++)
     {
         sprintf(Path, "%s%s", Root, Dirs[i]);
-        CreateDirectoryA(Path, NULL);
+        ok(CreateDirectoryA(Path, NULL), "%s: %lu\n", Path, GetLastError());
     }
     for (i = 0; i < ARRAYSIZE(Files); i++)
-        MakeFile(Files[i]);
+    {
+        if (!MakeFile(Files[i]))
+            goto Done;
+    }
 
     sprintf(Path, "%s\\one;%s\\two", Root, Root);
     ok(SymInitialize(Process, Path, FALSE), "SymInitialize failed: %lu\n", GetLastError());
@@ -125,12 +131,13 @@ static VOID TestFind(HMODULE Module)
        "Unknown process: %lu\n", GetLastError());
     SymCleanup(Process);
 
+Done:
     for (i = 0; i < ARRAYSIZE(Files); i++)
     {
         sprintf(Path, "%s\\%s", Root, Files[i]);
         DeleteFileA(Path);
     }
-    for (i = ARRAYSIZE(Dirs) - 1; i > 0; i--)
+    for (i = ARRAYSIZE(Dirs) - 1; i >= 0; i--)
     {
         sprintf(Path, "%s%s", Root, Dirs[i]);
         RemoveDirectoryA(Path);
@@ -148,7 +155,6 @@ static VOID TestHome(HMODULE Module)
     ok(GetHome && GetHomeW, "Exports missing\n");
     if (!GetHome || !GetHomeW)
         return;
-    CreateDirectoryA(Root, NULL);
     ok(GetHome(hdBase, Dir, ARRAYSIZE(Dir)) == Dir && Dir[0], "No default directory: %lu\n", GetLastError());
 
     ok(SymSetHomeDirectory(Process, Root) == Root, "SymSetHomeDirectory failed: %lu\n", GetLastError());
@@ -164,7 +170,6 @@ static VOID TestHome(HMODULE Module)
     ok(!GetHome(17, Dir, ARRAYSIZE(Dir)), "Unknown type accepted\n");
     ok(SymSetHomeDirectory(Process, NULL) != NULL, "Reset failed: %lu\n", GetLastError());
     ok(GetHome(hdBase, Dir, ARRAYSIZE(Dir)) == Dir && lstrcmpiA(Dir, Root), "Still %s\n", Dir);
-    RemoveDirectoryA(Root);
 }
 
 START_TEST(FindImage)
@@ -174,7 +179,14 @@ START_TEST(FindImage)
 
     GetTempPathA(ARRAYSIZE(Temp), Temp);
     GetLongPathNameA(Temp, Temp, ARRAYSIZE(Temp));
-    sprintf(Root, "%sdbghelp_find", Temp);
+    /* The directory is new, so all that is in it belongs to this run */
+    sprintf(Root, "%sdbghelp_find_%lx_%lx", Temp, GetCurrentProcessId(), GetTickCount());
+    if (!CreateDirectoryA(Root, NULL))
+    {
+        ok(FALSE, "%s: %lu\n", Root, GetLastError());
+        return;
+    }
     TestFind(Module);
     TestHome(Module);
+    ok(RemoveDirectoryA(Root), "%s: %lu\n", Root, GetLastError());
 }

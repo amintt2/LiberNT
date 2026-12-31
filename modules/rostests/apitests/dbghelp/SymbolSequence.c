@@ -15,6 +15,8 @@ typedef BOOL (WINAPI *STEP)(HANDLE, PSYMBOL_INFO);
 typedef BOOL (WINAPI *STEPW)(HANDLE, PSYMBOL_INFOW);
 typedef BOOL (WINAPI *ENUM_FOR_ADDR)(HANDLE, DWORD64, PSYM_ENUMERATESYMBOLS_CALLBACK, PVOID);
 typedef BOOL (WINAPI *ENUM_FOR_ADDRW)(HANDLE, DWORD64, PSYM_ENUMERATESYMBOLS_CALLBACKW, PVOID);
+typedef BOOL (WINAPI *ENUM_EX)(HANDLE, ULONG64, PCSTR, PSYM_ENUMERATESYMBOLS_CALLBACK, PVOID, DWORD);
+typedef BOOL (WINAPI *ENUM_EXW)(HANDLE, ULONG64, PCWSTR, PSYM_ENUMERATESYMBOLS_CALLBACKW, PVOID, DWORD);
 typedef BOOL (WINAPI *DELETE_SYMBOL)(HANDLE, ULONG64, PCSTR, DWORD64, DWORD);
 typedef BOOL (WINAPI *DELETE_SYMBOLW)(HANDLE, ULONG64, PCWSTR, DWORD64, DWORD);
 typedef BOOL (WINAPI *ENUM_PROCESSES)(PSYM_ENUMPROCESSES_CALLBACK, PVOID);
@@ -145,6 +147,33 @@ static VOID TestForAddress(HMODULE Module)
     ok(!EnumForAddr(Process, BASE - 1, CollectNames, &Names) && !Names.Count, "Outside: %lu\n", Names.Count);
 }
 
+static VOID TestEnumOptions(HMODULE Module)
+{
+    ENUM_EX EnumEx = (ENUM_EX)GetProcAddress(Module, "SymEnumSymbolsEx");
+    ENUM_EXW EnumExW = (ENUM_EXW)GetProcAddress(Module, "SymEnumSymbolsExW");
+    struct names Names;
+
+    ok(EnumEx && EnumExW, "SymEnumSymbolsEx missing\n");
+    if (!EnumEx || !EnumExW)
+        return;
+
+    memset(&Names, 0, sizeof(Names));
+    ok(EnumEx(Process, BASE, "*", CollectNames, &Names, SYMENUM_OPTIONS_DEFAULT) && Names.Count == 3, "Got %lu\n", Names.Count);
+    memset(&Names, 0, sizeof(Names));
+    ok(EnumExW(Process, BASE, L"*", CollectNamesW, &Names, SYMENUM_OPTIONS_DEFAULT) && Names.Count == 3, "Got %lu\n", Names.Count);
+
+    /* LiberNT cannot enumerate inline symbols yet. It has to say so and not pass off the other symbols as all there are.
+       Windows 11 supports the option: change this test when LiberNT does too. */
+    memset(&Names, 0, sizeof(Names));
+    SetLastError(0xdeadbeef);
+    ok(!EnumEx(Process, BASE, "*", CollectNames, &Names, SYMENUM_OPTIONS_DEFAULT | SYMENUM_OPTIONS_INLINE),
+       "Inline symbols are left out without an error\n");
+    ok(GetLastError() == ERROR_NOT_SUPPORTED && !Names.Count, "Error %lu, %lu symbols\n", GetLastError(), Names.Count);
+    SetLastError(0xdeadbeef);
+    ok(!EnumExW(Process, BASE, L"*", CollectNamesW, &Names, SYMENUM_OPTIONS_INLINE), "Inline symbols are left out without an error\n");
+    ok(GetLastError() == ERROR_NOT_SUPPORTED && !Names.Count, "Error %lu, %lu symbols\n", GetLastError(), Names.Count);
+}
+
 static VOID TestProcesses(HMODULE Module)
 {
     ENUM_PROCESSES EnumProcesses = (ENUM_PROCESSES)GetProcAddress(Module, "SymEnumProcesses");
@@ -210,6 +239,7 @@ START_TEST(SymbolSequence)
     CHECK_PREV(0x1000, NULL, 0);
     CHECK_NEXT(0x10000, NULL, 0);
     TestForAddress(Module);
+    TestEnumOptions(Module);
 
     /* symbols added or deleted later take part at once */
     ok(SymAddSymbol(Process, BASE, "delta", BASE + 0x1800, 4, 0), "delta: %lu\n", GetLastError());
