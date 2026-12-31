@@ -66,9 +66,11 @@ typedef struct _SELECT_CALL
 static DWORD WINAPI SelectThread(void *Parameter)
 {
     SELECT_CALL *Call = Parameter;
+    /* Only for a request that can be neither cancelled nor woken: the test then fails instead of waiting forever */
+    struct timeval Limit = { 30 };
 
     WSASetLastError(0xdead);
-    Call->Result = select(0, &Call->Set, NULL, NULL, NULL);
+    Call->Result = select(0, &Call->Set, NULL, NULL, &Limit);
     Call->Error = WSAGetLastError();
     return 0;
 }
