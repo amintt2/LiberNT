@@ -6581,7 +6581,7 @@ HRESULT WINAPI VarBstrFromI4(LONG lIn, LCID lcid, ULONG dwFlags, BSTR* pbstrOut)
 static BSTR VARIANT_BstrReplaceDecimal(const WCHAR * buff, LCID lcid, ULONG dwFlags)
 {
   BSTR bstrOut;
-  WCHAR lpDecimalSep[16];
+  WCHAR lpDecimalSep[16], sign[16] = L"";
 
   /* Native oleaut32 uses the locale-specific decimal separator even in the
      absence of the LOCALE_USE_NLS flag. For example, the Spanish/Latin 
@@ -6590,34 +6590,33 @@ static BSTR VARIANT_BstrReplaceDecimal(const WCHAR * buff, LCID lcid, ULONG dwFl
      the need to replace the decimal separator. GetNumberFormatW() cannot do
      it, because it takes at most nine decimal digits.
    */
-  GetLocaleInfoW(lcid, LOCALE_SDECIMAL | (dwFlags & LOCALE_NOUSEROVERRIDE),
-                 lpDecimalSep, ARRAY_SIZE(lpDecimalSep));
-  if (lpDecimalSep[0] == '.' && lpDecimalSep[1] == '\0')
+  if (!GetLocaleInfoW(lcid, LOCALE_SDECIMAL | (dwFlags & LOCALE_NOUSEROVERRIDE),
+                      lpDecimalSep, ARRAY_SIZE(lpDecimalSep)) ||
+      (lpDecimalSep[0] == '.' && lpDecimalSep[1] == '\0') ||
+      (buff[0] == '-' && !GetLocaleInfoW(lcid, LOCALE_SNEGATIVESIGN | (dwFlags & LOCALE_NOUSEROVERRIDE),
+                                         sign, ARRAY_SIZE(sign))))
   {
-    /* locale is compatible with English - return original string */
+    /* locale is unknown or compatible with English - return original string */
     bstrOut = SysAllocString(buff);
   }
   else
   {
     const WCHAR *digits = buff, *point;
-    WCHAR numbuff[300], sign[16] = L"";
+    WCHAR numbuff[300];
     DWORD leading_zero = 1;
+    int len;
 
     GetLocaleInfoW(lcid, LOCALE_ILZERO | LOCALE_RETURN_NUMBER | (dwFlags & LOCALE_NOUSEROVERRIDE),
                    (WCHAR *)&leading_zero, sizeof(DWORD)/sizeof(WCHAR) );
-    if (*digits == '-')
-    {
-      GetLocaleInfoW(lcid, LOCALE_SNEGATIVESIGN | (dwFlags & LOCALE_NOUSEROVERRIDE), sign, ARRAY_SIZE(sign));
-      digits++;
-    }
+    if (*digits == '-') digits++;
     if (!leading_zero && digits[0] == '0' && digits[1] == '.') digits++;
 
     if ((point = wcschr(digits, '.')))
-      swprintf(numbuff, ARRAY_SIZE(numbuff), L"%ls%.*ls%ls%ls", sign, (int)(point - digits), digits, lpDecimalSep, point + 1);
+      len = swprintf(numbuff, ARRAY_SIZE(numbuff), L"%ls%.*ls%ls%ls", sign, (int)(point - digits), digits, lpDecimalSep, point + 1);
     else
-      swprintf(numbuff, ARRAY_SIZE(numbuff), L"%ls%ls", sign, digits);
-    TRACE("created minimal NLS string %s\n", debugstr_w(numbuff));
-    bstrOut = SysAllocString(numbuff);
+      len = swprintf(numbuff, ARRAY_SIZE(numbuff), L"%ls%ls", sign, digits);
+    TRACE("created minimal NLS string %s\n", debugstr_w(len < 0 ? buff : numbuff));
+    bstrOut = SysAllocString(len < 0 ? buff : numbuff);
   }
   return bstrOut;
 }
