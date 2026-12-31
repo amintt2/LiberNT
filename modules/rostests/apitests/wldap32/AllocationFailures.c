@@ -236,7 +236,10 @@ static void TestModify(void)
         StartCounting(0); \
         Result_ = (void *)(Create); \
         Before_ = LiveCount; \
-        Free; \
+        if (Result_) \
+        { \
+            Free; \
+        } \
         After_ = LiveCount; \
         StopCounting(); \
         ok(Result_ && Before_ && !After_, "%s: %lu blocks, %lu after the release\n", Name, Before_, After_); \
@@ -275,6 +278,8 @@ static void *MakeVector(void)
     BerElement *Ber = ber_init(&Source);
     BERVAL **Vector = NULL;
 
+    if (!Ber)
+        return NULL;
     ber_scanf(Ber, (char *)"V", &Vector);
     ber_free(Ber, 1);
     return Vector;
