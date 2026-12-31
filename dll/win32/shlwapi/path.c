@@ -1224,7 +1224,7 @@ BOOL WINAPI PathUnmakeSystemFolderA(LPCSTR lpszPath)
       !(dwAttr & FILE_ATTRIBUTE_DIRECTORY))
     return FALSE;
 
-  dwAttr &= ~(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+  dwAttr &= ~(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY);
   return SetFileAttributesA(lpszPath, dwAttr);
 }
 
@@ -1243,7 +1243,7 @@ BOOL WINAPI PathUnmakeSystemFolderW(LPCWSTR lpszPath)
     !(dwAttr & FILE_ATTRIBUTE_DIRECTORY))
     return FALSE;
 
-  dwAttr &= ~(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+  dwAttr &= ~(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY);
   return SetFileAttributesW(lpszPath, dwAttr);
 }
 
@@ -1290,7 +1290,7 @@ VOID WINAPI PathSetDlgItemPathW(HWND hDlg, int id, LPCWSTR lpszPath)
   HWND hwItem;
   RECT rect;
   HDC hdc;
-  HGDIOBJ hPrevObj;
+  HGDIOBJ hFont, hPrevObj = NULL;
 
   TRACE("(%p,%8x,%s)\n",hDlg, id, debugstr_w(lpszPath));
 
@@ -1304,13 +1304,15 @@ VOID WINAPI PathSetDlgItemPathW(HWND hDlg, int id, LPCWSTR lpszPath)
 
   GetClientRect(hwItem, &rect);
   hdc = GetDC(hDlg);
-  hPrevObj = SelectObject(hdc, (HGDIOBJ)SendMessageW(hwItem,WM_GETFONT,0,0));
+
+  /* An item without a font draws with the system font, which a new DC already has */
+  if ((hFont = (HGDIOBJ)SendMessageW(hwItem, WM_GETFONT, 0, 0)))
+    hPrevObj = SelectObject(hdc, hFont);
+
+  PathCompactPathW(hdc, path, rect.right);
 
   if (hPrevObj)
-  {
-    PathCompactPathW(hdc, path, rect.right);
     SelectObject(hdc, hPrevObj);
-  }
 
   ReleaseDC(hDlg, hdc);
   SetWindowTextW(hwItem, path);
