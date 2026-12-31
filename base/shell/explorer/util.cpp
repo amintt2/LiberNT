@@ -350,6 +350,14 @@ ShellDrawTrayPill(IN HDC hdc, IN const RECT *prc, IN INT iState)
     DeleteDC(hdcMem);
 }
 
+/* A language without the string leaves it empty, also in a build with that language only */
+VOID
+ShellLoadString(IN UINT Id, IN PCWSTR English, OUT PWSTR Text, IN INT Count)
+{
+    if (!LoadStringW(hExplorerInstance, Id, Text, Count))
+        StringCchCopyW(Text, Count, English);
+}
+
 VOID
 ShellBlendRoundRect(IN HDC hdc, IN const RECT *prc, IN FLOAT Radius, IN COLORREF Color, IN BYTE Opacity)
 {

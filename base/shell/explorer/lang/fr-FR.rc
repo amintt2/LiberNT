@@ -69,6 +69,13 @@ END
 
 STRINGTABLE
 BEGIN
+    IDS_TRAYQUICKSETTINGS_TOOLTIP "Paramètres rapides"
+    IDS_TASKBAR_MORE "Afficher les boutons masqués de la barre des tâches"
+    IDS_TASKBAR_SEARCH "Rechercher"
+END
+
+STRINGTABLE
+BEGIN
     IDS_START "Démarrer"
     IDS_STARTUP_ERROR "Le système ne peut pas démarrer explorer parce que le registre est corrompu ou indisponible."
 END

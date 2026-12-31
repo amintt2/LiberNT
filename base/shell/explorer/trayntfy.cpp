@@ -392,8 +392,7 @@ public:
             return NULL;
 
         m_bFrameStarted = ShellFrame::Startup();
-        if (!LoadStringW(hExplorerInstance, IDS_TRAYQUICKSETTINGS_TOOLTIP, m_szTip, _countof(m_szTip)))
-            StringCchCopyW(m_szTip, _countof(m_szTip), L"Quick settings");
+        ShellLoadString(IDS_TRAYQUICKSETTINGS_TOOLTIP, L"Quick settings", m_szTip, _countof(m_szTip));
         m_Tooltip.Create(m_hWnd, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP);
         TTTOOLINFOW ti = { 0 };
         ti.cbSize = TTTOOLINFOW_V1_SIZE;

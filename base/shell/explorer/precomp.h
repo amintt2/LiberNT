@@ -396,6 +396,7 @@ BOOL GetVersionInfoString(IN LPCWSTR szFileName, IN LPCWSTR szVersionInfo, OUT L
 
 VOID ShellDrawTrayPill(IN HDC hdc, IN const RECT *prc, IN INT iState);
 VOID ShellBlendRoundRect(IN HDC hdc, IN const RECT *prc, IN FLOAT Radius, IN COLORREF Color, IN BYTE Opacity);
+VOID ShellLoadString(IN UINT Id, IN PCWSTR English, OUT PWSTR Text, IN INT Count);
 VOID TrayPaintBuffered(HWND hWnd, HDC hdc, VOID (*pfnPaint)(HWND, HDC, const RECT *, PVOID), PVOID pContext);
 VOID ShellGetTrayPillRect(IN const RECT *prcClient, OUT RECT *prcPill);
 VOID ShellDrawTrayGlyph(IN HDC hdc, IN const RECT *prc, IN UINT nIconId);

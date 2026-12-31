@@ -1063,9 +1063,9 @@ StripGroup(CTaskbarButton &Search, TASKBAR_GROUP *Group)
 static VOID
 CreateSearchButton(CTaskbarButton &Search, HWND hwndTray)
 {
-    WCHAR Text[64] = L"";
+    WCHAR Text[64];
 
-    LoadStringW(hExplorerInstance, IDS_TASKBAR_SEARCH, Text, _countof(Text));
+    ShellLoadString(IDS_TASKBAR_SEARCH, L"Search", Text, _countof(Text));
     Search.Create(hwndTray, Text);
 }
 

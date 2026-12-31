@@ -2206,9 +2206,9 @@ public:
         }
         if (!m_More.m_hWnd)
         {
-            WCHAR Text[64] = L"";
+            WCHAR Text[64];
 
-            LoadStringW(hExplorerInstance, IDS_TASKBAR_MORE, Text, _countof(Text));
+            ShellLoadString(IDS_TASKBAR_MORE, L"Show hidden taskbar buttons", Text, _countof(Text));
             if (!m_More.Create(m_hWnd, Text))
                 return;
         }
