@@ -557,27 +557,51 @@ RecentReadLinks(CSimpleArray<RECENT_LINK> &Links)
     FindClose(Find);
 }
 
-static UINT
-RecentForget(PCWSTR Target)
+/* Goes on after a failure and returns the first one. A record that cannot be read may be the one to remove. */
+static HRESULT
+RecentForget(PCWSTR Target, UINT &Removed)
 {
     WCHAR Pattern[MAX_PATH], Link[MAX_PATH], Path[MAX_PATH];
+    HRESULT Failure = S_OK, Unread = S_OK, hr;
     WIN32_FIND_DATAW Data;
-    UINT Count = 0;
+    BOOL Found = FALSE;
+    DWORD Error;
     HANDLE Find;
 
     if (!RecentLinkPath(L"*.lnk", Pattern))
-        return 0;
+        return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
     Find = FindFirstFileW(Pattern, &Data);
     if (Find == INVALID_HANDLE_VALUE)
-        return 0;
+    {
+        Error = GetLastError();
+        return Error == ERROR_FILE_NOT_FOUND ? S_OK : HRESULT_FROM_WIN32(Error);
+    }
     do
     {
-        if (!(Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && RecentLinkPath(Data.cFileName, Link) &&
-            SUCCEEDED(RecentLinkTarget(Link, Path)) && !_wcsicmp(Path, Target) && DeleteFileW(Link))
-            Count++;
+        if (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        hr = RecentLinkPath(Data.cFileName, Link) ? RecentLinkTarget(Link, Path) : HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+        if (FAILED(hr))
+        {
+            if (SUCCEEDED(Unread) && hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) && hr != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
+                Unread = hr;
+            continue;
+        }
+        if (_wcsicmp(Path, Target))
+            continue;
+        Found = TRUE;
+        if (DeleteFileW(Link))
+            Removed++;
+        else if (SUCCEEDED(Failure))
+            Failure = HRESULT_FROM_WIN32(GetLastError());
     } while (FindNextFileW(Find, &Data));
+    Error = GetLastError();
     FindClose(Find);
-    return Count;
+    if (FAILED(Failure))
+        return Failure;
+    if (Error != ERROR_NO_MORE_FILES)
+        return HRESULT_FROM_WIN32(Error);
+    return Found ? S_OK : Unread;
 }
 
 class CQuickAccessEnum :
@@ -688,12 +712,13 @@ RecentActivity(PCUIDLIST_RELATIVE pidl, CStringW &Text)
 }
 
 static HRESULT
-InvokeRecent(IDataObject *Data, BOOL Forget)
+InvokeRecent(HWND Owner, IDataObject *Data, BOOL Forget)
 {
     PIDLIST_ABSOLUTE Folder;
     PUITEMID_CHILD *Items;
     UINT Count, Removed = 0;
-    HRESULT hr = SH_GetApidlFromDataObject(Data, &Folder, &Items, &Count);
+    HRESULT hr = SH_GetApidlFromDataObject(Data, &Folder, &Items, &Count), Failure = S_OK;
+    WCHAR Text[512];
 
     if (FAILED(hr))
         return hr;
@@ -707,17 +732,24 @@ InvokeRecent(IDataObject *Data, BOOL Forget)
             continue;
         Full.Attach(QuickAccessFullTarget(Items[i]));
         if (!Full)
-            continue;
-        if (!Forget)
+            hr = E_OUTOFMEMORY;
+        else if (!Forget)
             hr = SHOpenFolderAndSelectItems(Full, 0, NULL, 0);
         else if (SHGetPathFromIDListW(Full, Path))
-            Removed += RecentForget(Path);
+            hr = RecentForget(Path, Removed);
+        else
+            hr = E_INVALIDARG;
+        if (FAILED(hr) && SUCCEEDED(Failure))
+            Failure = hr;
     }
     if (Removed)
         QuickAccessNotify();
     SHFree(Folder);
     _ILFreeaPidl(Items, Count);
-    return hr;
+    if (FAILED(Failure) && Owner &&
+        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, Failure, 0, Text, _countof(Text), NULL))
+        MessageBoxW(Owner, Text, CStringW(MAKEINTRESOURCEW(Forget ? IDS_HOME_FORGET : IDS_OPENFILELOCATION)), MB_OK | MB_ICONERROR);
+    return Failure;
 }
 
 static HRESULT
@@ -1110,7 +1142,7 @@ STDMETHODIMP CQuickAccessFolder::CallBack(IShellFolder *psf, HWND hwndOwner, IDa
             return E_FAIL;
         case DFM_INVOKECOMMAND:
             if (wParam == RECENT_CMD_LOCATION || wParam == RECENT_CMD_FORGET)
-                return InvokeRecent(pdtobj, wParam == RECENT_CMD_FORGET);
+                return InvokeRecent(hwndOwner, pdtobj, wParam == RECENT_CMD_FORGET);
             return wParam == (WPARAM)DFM_CMD_PROPERTIES ? S_FALSE : E_FAIL;
     }
     return E_NOTIMPL;

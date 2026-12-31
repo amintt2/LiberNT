@@ -598,6 +598,7 @@ public:
     void ApplyShellState();
     CComPtr<IShellItemArray> GetOpenedItems();
     static void RecordOpenedItems(IShellItemArray *Items);
+    static BOOL IsOpeningCommand(IContextMenu *Menu, UINT Command);
     LRESULT DoColumnContextMenu(LRESULT lParam);
     HRESULT SelectAndPositionItem(int Idx, UINT fSVSI, POINT *ppt);
     UINT GetSelections();
@@ -4138,6 +4139,15 @@ void CDefView::RecordOpenedItems(IShellItemArray *Items)
     }
 }
 
+/* Print, play or a command of another program does not count as opening the file */
+BOOL CDefView::IsOpeningCommand(IContextMenu *Menu, UINT Command)
+{
+    WCHAR Verb[32];
+
+    return SUCCEEDED(Menu->GetCommandString(Command, GCS_VERBW, NULL, (LPSTR)Verb, _countof(Verb))) &&
+           (!lstrcmpiW(Verb, L"open") || !lstrcmpiW(Verb, L"edit"));
+}
+
 HRESULT CDefView::OpenSelectedItems(PCSTR pszVerb)
 {
     HMENU hMenu;
@@ -4176,7 +4186,8 @@ HRESULT CDefView::OpenSelectedItems(PCSTR pszVerb)
     if (!pszVerb)
     {
         pszVerb = MAKEINTRESOURCEA(uCommand);
-        Opened = GetOpenedItems();
+        if (IsOpeningCommand(pCM, uCommand))
+            Opened = GetOpenedItems();
     }
 
     POINT pt;
@@ -4310,11 +4321,8 @@ LRESULT CDefView::OnContextMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &b
     {
         UINT idCommand = uCommand - CONTEXT_MENU_BASE_ID;
         CComPtr<IShellItemArray> Opened;
-        WCHAR szVerb[32];
 
-        if (count && uCommand >= CONTEXT_MENU_BASE_ID &&
-            SUCCEEDED(m_pCM->GetCommandString(idCommand, GCS_VERBW, NULL, (LPSTR)szVerb, _countof(szVerb))) &&
-            (!lstrcmpiW(szVerb, L"open") || !lstrcmpiW(szVerb, L"edit")))
+        if (count && uCommand >= CONTEXT_MENU_BASE_ID && IsOpeningCommand(m_pCM, idCommand))
             Opened = GetOpenedItems();
         if (SUCCEEDED(InvokeContextMenuCommand(m_pCM, MAKEINTRESOURCEA(idCommand), &pt)))
             RecordOpenedItems(Opened);
