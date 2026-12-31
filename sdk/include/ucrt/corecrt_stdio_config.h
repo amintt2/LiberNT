@@ -76,6 +76,26 @@ _CRT_BEGIN_C_HEADER
     #endif
 #endif
 
+#define _CRT_INTERNAL_PRINTF_LEGACY_VSPRINTF_NULL_TERMINATION (1ULL << 0)
+#define _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR       (1ULL << 1)
+#define _CRT_INTERNAL_PRINTF_LEGACY_WIDE_SPECIFIERS           (1ULL << 2)
+#define _CRT_INTERNAL_PRINTF_LEGACY_MSVCRT_COMPATIBILITY      (1ULL << 3)
+#define _CRT_INTERNAL_PRINTF_LEGACY_THREE_DIGIT_EXPONENTS     (1ULL << 4)
+#define _CRT_INTERNAL_PRINTF_STANDARD_ROUNDING                (1ULL << 5)
+
+
+#define _CRT_INTERNAL_SCANF_SECURECRT                   (1ULL << 0)
+#define _CRT_INTERNAL_SCANF_LEGACY_WIDE_SPECIFIERS      (1ULL << 1)
+#define _CRT_INTERNAL_SCANF_LEGACY_MSVCRT_COMPATIBILITY (1ULL << 2)
+
+#ifdef _CRT_STDIO_ISO_WIDE_SPECIFIERS
+    #define _CRT_INTERNAL_PRINTF_DEFAULT_OPTIONS 0
+    #define _CRT_INTERNAL_SCANF_DEFAULT_OPTIONS  0
+#else
+    #define _CRT_INTERNAL_PRINTF_DEFAULT_OPTIONS _CRT_INTERNAL_PRINTF_LEGACY_WIDE_SPECIFIERS
+    #define _CRT_INTERNAL_SCANF_DEFAULT_OPTIONS  _CRT_INTERNAL_SCANF_LEGACY_WIDE_SPECIFIERS
+#endif
+
 // If we're compiling mixed managed code, make sure these inline functions are
 // compiled as native to ensure that there is only one instance of each of the
 // function-local static variables.
@@ -84,7 +104,7 @@ _CRT_BEGIN_C_HEADER
 #endif
 
 #if _CRT_FUNCTIONS_REQUIRED
-    __declspec(selectany) unsigned __int64 __local_stdio_printf_options_storage;
+    __declspec(selectany) unsigned __int64 __local_stdio_printf_options_storage = _CRT_INTERNAL_PRINTF_DEFAULT_OPTIONS;
     _Check_return_ _Ret_notnull_
     _CRT_INLINE_PURE_SECURITYCRITICAL_ATTRIBUTE
 #if defined __GNUC__
@@ -96,7 +116,7 @@ _CRT_BEGIN_C_HEADER
         return &__local_stdio_printf_options_storage;
     }
 
-    __declspec(selectany) unsigned __int64 __local_stdio_scanf_options_storage;
+    __declspec(selectany) unsigned __int64 __local_stdio_scanf_options_storage = _CRT_INTERNAL_SCANF_DEFAULT_OPTIONS;
     _Check_return_ _Ret_notnull_
     _CRT_INLINE_PURE_SECURITYCRITICAL_ATTRIBUTE
 #if defined __GNUC__
@@ -115,20 +135,6 @@ _CRT_BEGIN_C_HEADER
 
 #define _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS (*__local_stdio_printf_options())
 #define _CRT_INTERNAL_LOCAL_SCANF_OPTIONS  (*__local_stdio_scanf_options ())
-
-
-
-#define _CRT_INTERNAL_PRINTF_LEGACY_VSPRINTF_NULL_TERMINATION (1ULL << 0)
-#define _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR       (1ULL << 1)
-#define _CRT_INTERNAL_PRINTF_LEGACY_WIDE_SPECIFIERS           (1ULL << 2)
-#define _CRT_INTERNAL_PRINTF_LEGACY_MSVCRT_COMPATIBILITY      (1ULL << 3)
-#define _CRT_INTERNAL_PRINTF_LEGACY_THREE_DIGIT_EXPONENTS     (1ULL << 4)
-#define _CRT_INTERNAL_PRINTF_STANDARD_ROUNDING                (1ULL << 5)
-
-
-#define _CRT_INTERNAL_SCANF_SECURECRT                   (1ULL << 0)
-#define _CRT_INTERNAL_SCANF_LEGACY_WIDE_SPECIFIERS      (1ULL << 1)
-#define _CRT_INTERNAL_SCANF_LEGACY_MSVCRT_COMPATIBILITY (1ULL << 2)
 
 
 
