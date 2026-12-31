@@ -776,6 +776,18 @@ static void METAFILE_RemoveLastRecord(GpMetafile *metafile, EmfPlusRecordHeader 
     metafile->comment_data_length -=  record->Size;
 }
 
+#ifdef __LIBERNT__
+static GpStatus METAFILE_WriteRecords(GpMetafile *metafile)
+{
+    BOOL ret = TRUE;
+
+    if (metafile->comment_data_length > 4)
+    {
+        ret = GdiComment(metafile->record_dc, metafile->comment_data_length, metafile->comment_data);
+        metafile->comment_data_length = 4;
+    }
+    return ret ? Ok : GenericError;
+#else
 static void METAFILE_WriteRecords(GpMetafile *metafile)
 {
     if (metafile->comment_data_length > 4)
@@ -783,6 +795,7 @@ static void METAFILE_WriteRecords(GpMetafile *metafile)
         GdiComment(metafile->record_dc, metafile->comment_data_length, metafile->comment_data);
         metafile->comment_data_length = 4;
     }
+#endif
 }
 
 static GpStatus METAFILE_WriteHeader(GpMetafile *metafile, HDC hdc)
@@ -1848,7 +1861,7 @@ GpStatus METAFILE_Comment(GpMetafile* metafile, UINT size, const BYTE *data)
 
         memset(record + 1, 0, data_size);
         memcpy(record + 1, data, size);
-        METAFILE_WriteRecords(metafile);
+        return METAFILE_WriteRecords(metafile);
     }
     else if (!GdiComment(metafile->record_dc, size, data))
         return GenericError;
@@ -4794,6 +4807,7 @@ static UINT remove_embedded_emf(BYTE *bits, UINT size)
     static const DWORD wmfc_magic = 0x43464d57;
     METAHEADER *header = (METAHEADER *)bits;
     UINT from = sizeof(METAHEADER), to = from;
+    DWORD max_record = 0;
 
     while (from + FIELD_OFFSET(METARECORD, rdParm) <= size)
     {
@@ -4807,12 +4821,14 @@ static UINT remove_embedded_emf(BYTE *bits, UINT size)
         if (record->rdFunction != META_ESCAPE || record_size < 14 || record->rdParm[0] != MFCOMMENT ||
             memcmp(&record->rdParm[2], &wmfc_magic, sizeof(wmfc_magic)))
         {
+            max_record = max(max_record, record->rdSize);
             memmove(bits + to, record, record_size);
             to += record_size;
         }
         from += record_size;
     }
     header->mtSize = to / sizeof(WORD);
+    header->mtMaxRecord = max_record;
 
     return to;
 }
@@ -4856,6 +4872,7 @@ UINT WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
 
     TRACE("(%p, %d, %p, %d, %d)\n", hemf, cbData16, pData16, iMapMode, eFlags);
 
+    /* EmfToWmfBitsFlagsNoXORClip needs nothing: GetWinMetaFileBits never clips with XOR */
     if (eFlags & EmfToWmfBitsFlagsIncludePlaceable)
     {
         if (!init_placeable_header(hemf, &placeable))
