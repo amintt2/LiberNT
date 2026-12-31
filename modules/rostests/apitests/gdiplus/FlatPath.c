@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT API tests
- * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test the integer variants and the state functions of GDI+ paths
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
@@ -193,7 +193,9 @@ static void TestState(void)
 {
     static const GpPoint Points[] = { { 0, 0 }, { 10, 0 }, { 10, 10 } };
     static const BYTE Types[] = { START, LINE, LINE | CLOSE };
-    GpPoint Read[3] = { { 7, 7 } };
+    GpPoint Read[3] = { { 7, 7 } };    GpPoint More[8];
+    UINT Extra;
+
     GpFillMode Mode = 99;
     GpPath *Copy = NULL, *Created = NULL, *Saved = Path;
     GpPen *Pen = NULL;
@@ -248,6 +250,12 @@ static void TestState(void)
     ok_status(GdipGetPathPointsI(Created, Read, 3), Ok);
     ok(!memcmp(Read, Points, sizeof(Points)), "wrong points\n");
     ok_status(GdipGetPathPointsI(Created, Read, 2), InsufficientBuffer);
+    /* A larger array: the rest stays */
+    memset(More, 0x55, sizeof(More));
+    ok_status(GdipGetPathPointsI(Created, More, 8), Ok);
+    ok(!memcmp(More, Points, sizeof(Points)), "wrong points\n");
+    for (Extra = 3; Extra < 8; Extra++)
+        ok(More[Extra].X == 0x55555555 && More[Extra].Y == 0x55555555, "point %u was written: (%d, %d)\n", Extra, More[Extra].X, More[Extra].Y);
     ok_status(GdipGetPathPointsI(Created, NULL, 3), InvalidParameter);
     ok_status(GdipCreatePath2I(NULL, Types, 3, FillModeWinding, &Copy), InvalidParameter);
     GdipDeletePath(Created);

@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT API tests
- * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test recording, loading and enumerating GDI+ metafiles
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
@@ -21,8 +21,6 @@
 
 #define ok_near(Value, Expected) \
     ok(fabs((Value) - (Expected)) < 0.001, "%s is %f, expected %f\n", #Value, (double)(Value), (double)(Expected))
-
-#define FILE_NAME L"flatmeta.emf"
 
 struct expected_records
 {
@@ -97,35 +95,83 @@ static void TestEnumerate(GpMetafile *Metafile)
     ok_status(GdipEnumerateMetafileSrcRectDestRect(Graphics, NULL, &Rect, &Rect, UnitPixel, CountRecord, &Seen, NULL), InvalidParameter);
 }
 
+/* A new file name in the temporary directory; the file exists and is empty */
+static BOOL MakeFileName(WCHAR *Path)
+{
+    WCHAR Folder[MAX_PATH];
+
+    if (GetTempPathW(MAX_PATH, Folder) && GetTempFileNameW(Folder, L"gdp", 0, Path))
+        return TRUE;
+    ok(FALSE, "no temporary file, error %lu\n", GetLastError());
+    return FALSE;
+}
+
 static void TestFile(void)
 {
+    WCHAR FileName[MAX_PATH];
     static const GpRectF Rect = { 0, 0, 100, 100 };
     static const GpRect RectI = { 0, 0, 100, 100 };
     GpMetafile *Metafile = NULL;
     MetafileHeader Header;
 
-    ok_status(GdipRecordMetafileFileName(FILE_NAME, Dc, EmfTypeEmfPlusOnly, &Rect, MetafileFrameUnitPixel, NULL, &Metafile), Ok);
+    if (!MakeFileName(FileName)) return;
+    ok_status(GdipRecordMetafileFileName(FileName, Dc, EmfTypeEmfPlusOnly, &Rect, MetafileFrameUnitPixel, NULL, &Metafile), Ok);
     FinishRecording(__LINE__, Metafile);
     GdipDisposeImage((GpImage *)Metafile);
-    DeleteFileW(FILE_NAME);
+    DeleteFileW(FileName);
     Metafile = NULL;
-    ok_status(GdipRecordMetafileFileNameI(FILE_NAME, Dc, EmfTypeEmfPlusOnly, &RectI, MetafileFrameUnitPixel, NULL, &Metafile), Ok);
+    ok_status(GdipRecordMetafileFileNameI(FileName, Dc, EmfTypeEmfPlusOnly, &RectI, MetafileFrameUnitPixel, NULL, &Metafile), Ok);
     FinishRecording(__LINE__, Metafile);
     GdipDisposeImage((GpImage *)Metafile);
     Metafile = NULL;
 
     memset(&Header, 0, sizeof(Header));
-    ok_status(GdipGetMetafileHeaderFromFile(FILE_NAME, &Header), Ok);
+    ok_status(GdipGetMetafileHeaderFromFile(FileName, &Header), Ok);
     ok_int(Header.Type, MetafileTypeEmfPlusOnly);
     ok_int(Header.Width, 100);
-    ok_status(GdipCreateMetafileFromFile(FILE_NAME, &Metafile), Ok);
+    ok_status(GdipCreateMetafileFromFile(FileName, &Metafile), Ok);
     if (Metafile) TestEnumerate(Metafile);
     GdipDisposeImage((GpImage *)Metafile);
-    DeleteFileW(FILE_NAME);
-    ok(GdipCreateMetafileFromFile(FILE_NAME, &Metafile) != Ok, "a missing file was loaded\n");
-    ok(GdipGetMetafileHeaderFromFile(FILE_NAME, &Header) != Ok, "a missing file has a header\n");
-    ok_status(GdipRecordMetafileFileName(FILE_NAME, NULL, EmfTypeEmfPlusOnly, &Rect, MetafileFrameUnitPixel, NULL, &Metafile), InvalidParameter);
-    ok_status(GdipRecordMetafileFileNameI(FILE_NAME, NULL, EmfTypeEmfPlusOnly, &RectI, MetafileFrameUnitPixel, NULL, &Metafile), InvalidParameter);
+    DeleteFileW(FileName);
+    ok(GdipCreateMetafileFromFile(FileName, &Metafile) != Ok, "a missing file was loaded\n");
+    ok(GdipGetMetafileHeaderFromFile(FileName, &Header) != Ok, "a missing file has a header\n");
+    ok_status(GdipRecordMetafileFileName(FileName, NULL, EmfTypeEmfPlusOnly, &Rect, MetafileFrameUnitPixel, NULL, &Metafile), InvalidParameter);
+    ok_status(GdipRecordMetafileFileNameI(FileName, NULL, EmfTypeEmfPlusOnly, &RectI, MetafileFrameUnitPixel, NULL, &Metafile), InvalidParameter);
+}
+
+static DWORD LargestRecord(const BYTE *Bits, UINT Size)
+{
+    UINT Offset = sizeof(METAHEADER);
+    DWORD Largest = 0;
+
+    while (Offset + 6 <= Size)
+    {
+        const METARECORD *Record = (const METARECORD *)(Bits + Offset);
+
+        if (Record->rdSize < 3) break;
+        Largest = max(Largest, Record->rdSize);
+        Offset += Record->rdSize * sizeof(WORD);
+    }
+    return Largest;
+}
+
+/* The device context of the recording is closed under it, so nothing can be written any more */
+static void TestLostComment(EmfType Type)
+{
+    static const GpRect Rect = { 0, 0, 100, 100 };
+    GpMetafile *Metafile = NULL;
+    GpGraphics *Recorder = NULL;
+    HDC Record = NULL;
+
+    GdipRecordMetafileI(Dc, Type, &Rect, MetafileFrameUnitPixel, NULL, &Metafile);
+    GdipGetImageGraphicsContext((GpImage *)Metafile, &Recorder);
+    ok_status(GdipComment(Recorder, 4, (const BYTE *)"note"), Ok);
+    ok_status(GdipGetDC(Recorder, &Record), Ok);
+    ok_status(GdipReleaseDC(Recorder, Record), Ok);
+    DeleteEnhMetaFile(CloseEnhMetaFile(Record));
+    ok(GdipComment(Recorder, 4, (const BYTE *)"note") != Ok, "type %d: a comment was written to a closed metafile\n", Type);
+    GdipDeleteGraphics(Recorder);
+    GdipDisposeImage((GpImage *)Metafile);
 }
 
 static void TestStream(void)
@@ -190,7 +236,10 @@ static void TestStream(void)
     ok_int(((METAHEADER *)Bits)->mtHeaderSize, sizeof(METAHEADER) / sizeof(WORD));
     ok_int(((METAHEADER *)Bits)->mtVersion, 0x300);
     ok_int(((METAHEADER *)Bits)->mtSize, Size / sizeof(WORD));
+    ok_int(((METAHEADER *)Bits)->mtMaxRecord, LargestRecord(Bits, Size));
     HeapFree(GetProcessHeap(), 0, Bits);
+    /* A picture without a complicated clipping region has nothing that the flag could change */
+    ok_int(GdipEmfToWmfBits(Emf, 0, NULL, MM_ANISOTROPIC, EmfToWmfBitsFlagsNoXORClip), Size);
 
     /* The embedded enhanced metafile makes it larger, the placeable header adds 22 bytes with the XOR of its words */
     ok(GdipEmfToWmfBits(Emf, 0, NULL, MM_ANISOTROPIC, EmfToWmfBitsFlagsEmbedEmf) > Size, "nothing embedded\n");
@@ -218,6 +267,8 @@ START_TEST(FlatMetafile)
     GdipGetImageGraphicsContext((GpImage *)Target, &Graphics);
     TestFile();
     TestStream();
+    TestLostComment(EmfTypeEmfPlusOnly);
+    TestLostComment(EmfTypeEmfOnly);
     GdipDeleteGraphics(Graphics);
     GdipDisposeImage((GpImage *)Target);
     DeleteDC(Dc);

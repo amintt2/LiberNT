@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT API tests
- * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test drawing, loading and copying images with the GDI+ flat functions
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
@@ -172,6 +172,20 @@ static void TestAttributes(void)
         GdipDrawImageRectRectI(Graphics, (GpImage *)Bitmap, 20, 20, 20, 20, 0, 0, 20, 20, UnitPixel, Attributes, NULL, NULL);
         ok_pixel(30, 30, 0xffc04020);
         ok_status(GdipSetImageAttributesToIdentity(NULL, ColorAdjustTypeBitmap), InvalidParameter);
+
+        /* "As soon as you specify any color- or grayscale-adjustment setting for a certain category, the default
+           adjustment settings no longer apply to that category" */
+        GdipSetImageAttributesColorMatrix(Attributes, ColorAdjustTypeDefault, FALSE, NULL, NULL, ColorMatrixFlagsDefault);
+        ok_status(GdipSetImageAttributesThreshold(Attributes, ColorAdjustTypeDefault, TRUE, 0.5), Ok);
+        GdipDrawImageRectRectI(Graphics, (GpImage *)Bitmap, 20, 20, 20, 20, 0, 0, 20, 20, UnitPixel, Attributes, NULL, NULL);
+        ok_pixel(30, 30, 0xffc04020);
+        /* The threshold of the category itself still counts */
+        ok_status(GdipSetImageAttributesThreshold(Attributes, ColorAdjustTypeBitmap, TRUE, 0.2), Ok);
+        GdipDrawImageRectRectI(Graphics, (GpImage *)Bitmap, 20, 20, 20, 20, 0, 0, 20, 20, UnitPixel, Attributes, NULL, NULL);
+        ok_pixel(30, 30, 0xffffff00);
+        ok_status(GdipResetImageAttributes(Attributes, ColorAdjustTypeBitmap), Ok);
+        GdipDrawImageRectRectI(Graphics, (GpImage *)Bitmap, 20, 20, 20, 20, 0, 0, 20, 20, UnitPixel, Attributes, NULL, NULL);
+        ok_pixel(30, 30, RED);
     }
     ok_status(GdipSetImageAttributesThreshold(NULL, ColorAdjustTypeDefault, TRUE, 0.5), InvalidParameter);
     ok_status(GdipSetImageAttributesThreshold(Attributes, ColorAdjustTypeCount, TRUE, 0.5), InvalidParameter);
@@ -195,9 +209,20 @@ static void CheckLoaded(int Line, GpBitmap *Bitmap)
     ok_(__FILE__, Line)(Width == 20 && Left == RED && Right == BLUE, "width %u, colors %#lx %#lx\n", Width, Left, Right);
 }
 
+/* A new file name in the temporary directory; the file exists and is empty */
+static BOOL MakeFileName(WCHAR *Path)
+{
+    WCHAR Folder[MAX_PATH];
+
+    if (GetTempPathW(MAX_PATH, Folder) && GetTempFileNameW(Folder, L"gdp", 0, Path))
+        return TRUE;
+    ok(FALSE, "no temporary file, error %lu\n", GetLastError());
+    return FALSE;
+}
+
 static void TestLoad(void)
 {
-    static const WCHAR File[] = L"flatimage.png";
+    WCHAR File[MAX_PATH];
     static const CLSID PngEncoder = { 0x557cf406, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
     GpBitmap *Bitmap = NULL;
     IStream *Stream = NULL;
@@ -209,6 +234,7 @@ static void TestLoad(void)
     ICONINFO Info;
     BITMAP Shape;
 
+    if (!MakeFileName(File)) return;
     ok_status(GdipCreateStreamOnFile(File, GENERIC_WRITE, &Stream), Ok);
     ok_status(GdipSaveImageToStream((GpImage *)Source, Stream, &PngEncoder, NULL), Ok);
     if (Stream) IStream_Release(Stream);
@@ -235,7 +261,7 @@ static void TestLoad(void)
     ok_status(GdipCreateBitmapFromStreamICM(NULL, &Bitmap), InvalidParameter);
     ok_status(GdipLoadImageFromStreamICM(NULL, (GpImage **)&Bitmap), InvalidParameter);
     ok_status(GdipImageForceValidation(NULL), InvalidParameter);
-    ok(GdipCreateStreamOnFile(L"flatimage.png", GENERIC_READ, &Stream) != Ok, "a missing file was opened\n");
+    ok(GdipCreateStreamOnFile(File, GENERIC_READ, &Stream) != Ok, "a missing file was opened\n");
 
     ok_status(GdipCloneBitmapArea(10, 0, 5, 6, PixelFormat32bppARGB, Source, &Bitmap), Ok);
     GdipGetImageWidth((GpImage *)Bitmap, &Size);
