@@ -12,6 +12,7 @@
 #endif
 
 #include <windows.h>
+#include <assert.h>
 #include <d3dkmthk.h>
 #include <libernt/dwmframe.h>
 
@@ -106,10 +107,14 @@ static PFN_DWM_D3DKMT_GETSHAREDRESOURCEADAPTERLUID g_GetSharedResourceAdapterLui
 static BOOL g_GetSharedResourceAdapterLuidResolved;
 static PFN_DWM_D3DKMT_OPENADAPTERFROMLUID g_OpenAdapterFromLuid;
 static BOOL g_OpenAdapterFromLuidResolved;
-static D3DKMT_HANDLE g_VBlankAdapter;
-static D3DDDI_VIDEO_PRESENT_SOURCE_ID g_VBlankSource;
-static DWORD g_VBlankRetryTick;
-static BOOL g_VBlankFailed;
+static struct
+{
+    POINT Place;
+    D3DKMT_HANDLE Adapter;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID Source;
+    DWORD RetryTick;
+    BOOL Failed;
+} g_VBlank[DWM_MAX_GPU_OUTPUTS];
 
 static BOOL
 DwmDxLuidEqual(const LUID *Left, const LUID *Right)
@@ -919,56 +924,63 @@ DwmDxReleaseRedirectionMappings(void)
 }
 
 static void
-DwmDxCloseVBlankAdapter(void)
+DwmDxCloseVBlankAdapter(ULONG Output)
 {
     D3DKMT_CLOSEADAPTER CloseAdapter;
 
-    if (g_VBlankAdapter == 0)
+    if (g_VBlank[Output].Adapter == 0)
         return;
     RtlZeroMemory(&CloseAdapter, sizeof(CloseAdapter));
-    CloseAdapter.hAdapter = g_VBlankAdapter;
+    CloseAdapter.hAdapter = g_VBlank[Output].Adapter;
     (void)D3DKMTCloseAdapter(&CloseAdapter);
-    g_VBlankAdapter = 0;
+    g_VBlank[Output].Adapter = 0;
 }
 
+/* Waits for the monitor at Place; Output says which slot keeps its adapter */
 BOOL
-DwmDxWaitForVBlank(void)
+DwmDxWaitForVBlank(ULONG Output, POINT Place)
 {
     D3DKMT_WAITFORVERTICALBLANKEVENT Wait;
     NTSTATUS Status;
 
-    if (g_VBlankAdapter == 0)
+    assert(Output < DWM_MAX_GPU_OUTPUTS);
+    if (g_VBlank[Output].Place.x != Place.x || g_VBlank[Output].Place.y != Place.y)
+    {
+        DwmDxCloseVBlankAdapter(Output);
+        g_VBlank[Output].Place = Place;
+        g_VBlank[Output].Failed = FALSE;
+    }
+    if (g_VBlank[Output].Adapter == 0)
     {
         D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME Open;
         MONITORINFOEXW Info;
-        POINT Origin = {0, 0};
 
-        if (g_VBlankFailed && GetTickCount() - g_VBlankRetryTick < 1000)
+        if (g_VBlank[Output].Failed && GetTickCount() - g_VBlank[Output].RetryTick < 1000)
             return FALSE;
-        g_VBlankFailed = TRUE;
-        g_VBlankRetryTick = GetTickCount();
+        g_VBlank[Output].Failed = TRUE;
+        g_VBlank[Output].RetryTick = GetTickCount();
         Info.cbSize = sizeof(Info);
-        if (!GetMonitorInfoW(MonitorFromPoint(Origin, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)&Info))
+        if (!GetMonitorInfoW(MonitorFromPoint(Place, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)&Info))
             return FALSE;
         RtlZeroMemory(&Open, sizeof(Open));
         lstrcpynW(Open.DeviceName, Info.szDevice, RTL_NUMBER_OF(Open.DeviceName));
         Status = D3DKMTOpenAdapterFromGdiDisplayName(&Open);
         if (!NT_SUCCESS(Status) || Open.hAdapter == 0)
             return FALSE;
-        g_VBlankAdapter = Open.hAdapter;
-        g_VBlankSource = Open.VidPnSourceId;
+        g_VBlank[Output].Adapter = Open.hAdapter;
+        g_VBlank[Output].Source = Open.VidPnSourceId;
     }
 
     RtlZeroMemory(&Wait, sizeof(Wait));
-    Wait.hAdapter = g_VBlankAdapter;
-    Wait.VidPnSourceId = g_VBlankSource;
+    Wait.hAdapter = g_VBlank[Output].Adapter;
+    Wait.VidPnSourceId = g_VBlank[Output].Source;
     Status = D3DKMTWaitForVerticalBlankEvent(&Wait);
     if (NT_SUCCESS(Status))
     {
-        g_VBlankFailed = FALSE;
+        g_VBlank[Output].Failed = FALSE;
         return TRUE;
     }
-    DwmDxCloseVBlankAdapter();
+    DwmDxCloseVBlankAdapter(Output);
     return FALSE;
 }
 
@@ -996,5 +1008,6 @@ DwmDxCleanupSurfaces(void)
     for (Index = 0; Index < DWM_DX_MAX_DEVICES; ++Index)
         DwmDxCloseDevice(&g_Devices[Index]);
     g_CurrentFrame = 0;
-    DwmDxCloseVBlankAdapter();
+    for (Index = 0; Index < ARRAYSIZE(g_VBlank); ++Index)
+        DwmDxCloseVBlankAdapter(Index);
 }

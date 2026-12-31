@@ -254,6 +254,8 @@ typedef struct _DWM_GHOST
 
 static ULONGLONG g_qpcPerSecond;
 static ULONGLONG g_refreshPeriodQpc;
+static ULONG g_paceOutput;
+static POINT g_pacePlace;
 static DWM_GHOST g_ghosts[DWM_MAX_CLOSED_WINDOWS];
 static DWM_WIN g_stack[DWM_MAX_WINDOWS];
 static ULONG g_stackCount;
@@ -290,7 +292,7 @@ static void
 DwmGhostIntake(const DWM_FRAME_HEADER *Header)
 {
     LARGE_INTEGER Now;
-    ULONG Index, View, Slot, Last;
+    ULONG Index, View, Slot, Last, Output;
 
     if (Header->ClosedCount == 0)
         return;
@@ -331,7 +333,10 @@ DwmGhostIntake(const DWM_FRAME_HEADER *Header)
         }
         g_ghosts[Slot].Used = TRUE;
         g_ghosts[Slot].View = Found;
-        g_ghosts[Slot].Start = (ULONGLONG)Now.QuadPart - g_refreshPeriodQpc;
+        Output = DwmRateOutput(Header, g_ghosts[Slot].Window.x, g_ghosts[Slot].Window.y,
+                               g_ghosts[Slot].Window.x + g_ghosts[Slot].Window.cx,
+                               g_ghosts[Slot].Window.y + g_ghosts[Slot].Window.cy, FALSE);
+        g_ghosts[Slot].Start = (ULONGLONG)Now.QuadPart - g_qpcPerSecond / DwmRefreshRate(Header->Rates[Output].Rate);
         g_ghosts[Slot].Duration = ((Closed->Transition >> 10) & 0xFFu) * DWM_TRANSITION_UNIT_MS;
         g_ghosts[Slot].Scale = Closed->Transition & 0x3FFu;
         g_ghosts[Slot].Curve = Closed->Curve;
@@ -344,9 +349,36 @@ DwmGhostIntake(const DWM_FRAME_HEADER *Header)
     }
 }
 
-static BOOL
-DwmGhostFrame(PDWM_WIN Windows, ULONG *Count, ULONG Driven)
+/* The next frame follows the fastest monitor that this one changed; the others are not presented */
+static VOID
+DwmPaceTo(const DWM_FRAME_HEADER *Header, const RECT *Parts, ULONG Count)
 {
+    const DWM_OUTPUT_RATE *Output;
+    ULONG Index, Best = 0, Rate = 0;
+
+    for (Index = 0; Index < Count; ++Index)
+    {
+        ULONG Touched = DwmRateOutput(Header, Parts[Index].left + g_originX, Parts[Index].top + g_originY,
+                                      Parts[Index].right + g_originX, Parts[Index].bottom + g_originY, TRUE);
+
+        if (Header->Rates[Touched].Rate > Rate)
+        {
+            Rate = Header->Rates[Touched].Rate;
+            Best = Touched;
+        }
+    }
+    Output = &Header->Rates[Best];
+    g_paceOutput = Best;
+    g_pacePlace.x = Output->Left;
+    g_pacePlace.y = Output->Top;
+    g_refreshPeriodQpc = g_qpcPerSecond / DwmRefreshRate(Rate);
+}
+
+static BOOL
+DwmGhostFrame(PDWM_FRAME_HEADER Header, PDWM_WIN Windows)
+{
+    ULONG *Count = &Header->Count, Driven = Header->CloseProgress;
+    RECT Damage = {Header->DmgL, Header->DmgT, Header->DmgR, Header->DmgB};
     BOOL Shown = FALSE;
     ULONG Slot;
 
@@ -354,12 +386,15 @@ DwmGhostFrame(PDWM_WIN Windows, ULONG *Count, ULONG Driven)
     {
         DWM_GHOST *Ghost = &g_ghosts[Slot];
         DWM_WIN Window;
+        RECT Place;
         double Progress, Eased, Scale;
         LONG Width, Height;
 
         if (!Ghost->Used)
             continue;
         Shown = TRUE;
+        SetRect(&Place, Ghost->Window.x, Ghost->Window.y, Ghost->Window.x + Ghost->Window.cx, Ghost->Window.y + Ghost->Window.cy);
+        UnionRect(&Damage, &Damage, &Place);
         if (Driven >= 1 && Driven <= 1001)
             Progress = (Driven - 1) / 1000.0;
         else
@@ -416,6 +451,14 @@ DwmGhostFrame(PDWM_WIN Windows, ULONG *Count, ULONG Driven)
             Windows[Position] = Window;
             (*Count)++;
         }
+    }
+    if (Shown)
+    {
+        Header->Dirty = 1;
+        Header->DmgL = Damage.left;
+        Header->DmgT = Damage.top;
+        Header->DmgR = Damage.right;
+        Header->DmgB = Damage.bottom;
     }
     return Shown;
 }
@@ -1380,7 +1423,7 @@ DwmComposeLoop(HANDLE hStopEvent)
 
                 if (WaitMs != 0)
                 {
-                    if (DwmDxWaitForVBlank())
+                    if (DwmDxWaitForVBlank(g_paceOutput, g_pacePlace))
                     {
                         if (WaitForSingleObject(hStopEvent, 0) == WAIT_OBJECT_0)
                             break;
@@ -1452,7 +1495,6 @@ DwmComposeLoop(HANDLE hStopEvent)
             continue;
         }
 
-        g_refreshPeriodQpc = g_qpcPerSecond / DwmRefreshRate(hdr->RefreshRate);
         if (hdr->FullDamage)
             backdropStale = TRUE;
         wins = (PDWM_WIN)(g_buf + hdr->WinArrayBase);
@@ -1481,9 +1523,7 @@ DwmComposeLoop(HANDLE hStopEvent)
         for (i = 0; i < hdr->Count; ++i)
             DwmApplyResizeBorders(&wins[i], (PRECTL)(g_buf + hdr->BlurRectArrayBase), hdr->BlurRectCount);
         DwmGhostIntake(hdr);
-        fading = DwmGhostFrame(wins, &hdr->Count, hdr->CloseProgress);
-        if (fading)
-            forceFull = TRUE;
+        fading = DwmGhostFrame(hdr, wins);
         DwmRememberStack(wins, hdr->Count);
         DwmPruneViews(wins, hdr->Count);
         if (DwmShadowConfigure(hdcScreen, hdr->Shadow))
@@ -1810,6 +1850,10 @@ DwmComposeLoop(HANDLE hStopEvent)
             }
 
             forceFull = FALSE;
+            if (redrawAll || damagePartCount == 0)
+                DwmPaceTo(hdr, &(RECT){pl, pt, pr, pb}, 1);
+            else
+                DwmPaceTo(hdr, damageParts, damagePartCount);
 
             if (pr > pl && pb > pt)
             {
