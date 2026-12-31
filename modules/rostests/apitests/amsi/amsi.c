@@ -93,9 +93,33 @@ static void Test_NoProvider(void)
     pAmsiUninitialize(Context);
 }
 
-static BOOL RegisterProvider(void)
+/* The keys are for the whole machine, so they are only made on a system that may be changed */
+static BOOL IsDisposableSystem(void)
+{
+    WCHAR Value[2];
+
+    return GetEnvironmentVariableW(L"LIBERNT_TEST_DISPOSABLE_VM", Value, RTL_NUMBER_OF(Value)) == 1 && Value[0] == L'1';
+}
+
+/* Fails when the key is already there. Volatile keys do not survive a restart after a crash of the test. */
+static LONG CreateNewKey(HKEY Parent, PCWSTR Name, HKEY *Key)
+{
+    DWORD Disposition;
+    LONG Error;
+
+    Error = RegCreateKeyExW(Parent, Name, 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL, Key, &Disposition);
+    if (Error == ERROR_SUCCESS && Disposition != REG_CREATED_NEW_KEY)
+    {
+        RegCloseKey(*Key);
+        Error = ERROR_ALREADY_EXISTS;
+    }
+    return Error;
+}
+
+static BOOL RegisterProvider(BOOL *OwnClass, BOOL *OwnProvider)
 {
     WCHAR Path[MAX_PATH], *Name;
+    HKEY Class, Server, Provider;
     LONG Error;
 
     GetModuleFileNameW(NULL, Path, RTL_NUMBER_OF(Path));
@@ -109,13 +133,30 @@ static BOOL RegisterProvider(void)
         return FALSE;
     }
 
-    Error = RegSetKeyValueW(HKEY_LOCAL_MACHINE, CLASS_KEY L"\\InprocServer32", NULL, REG_SZ, Path,
-                            (wcslen(Path) + 1) * sizeof(WCHAR));
+    Error = CreateNewKey(HKEY_LOCAL_MACHINE, CLASS_KEY, &Class);
+    *OwnClass = Error == ERROR_SUCCESS;
     if (Error == ERROR_SUCCESS)
-        Error = RegSetKeyValueW(HKEY_LOCAL_MACHINE, CLASS_KEY L"\\InprocServer32", L"ThreadingModel", REG_SZ, L"Both",
-                                sizeof(L"Both"));
+    {
+        Error = CreateNewKey(Class, L"InprocServer32", &Server);
+        if (Error == ERROR_SUCCESS)
+        {
+            Error = RegSetValueExW(Server, NULL, 0, REG_SZ, (PBYTE)Path, (wcslen(Path) + 1) * sizeof(WCHAR));
+            if (Error == ERROR_SUCCESS)
+                Error = RegSetValueExW(Server, L"ThreadingModel", 0, REG_SZ, (PBYTE)L"Both", sizeof(L"Both"));
+            RegCloseKey(Server);
+        }
+        RegCloseKey(Class);
+    }
     if (Error == ERROR_SUCCESS)
-        Error = RegSetKeyValueW(HKEY_LOCAL_MACHINE, PROVIDERS_KEY L"\\" PROVIDER_CLASS, NULL, REG_SZ, L"Test", sizeof(L"Test"));
+    {
+        Error = CreateNewKey(HKEY_LOCAL_MACHINE, PROVIDERS_KEY L"\\" PROVIDER_CLASS, &Provider);
+        *OwnProvider = Error == ERROR_SUCCESS;
+        if (Error == ERROR_SUCCESS)
+        {
+            Error = RegSetValueExW(Provider, NULL, 0, REG_SZ, (PBYTE)L"Test", sizeof(L"Test"));
+            RegCloseKey(Provider);
+        }
+    }
     if (Error != ERROR_SUCCESS)
         skip("Cannot register a provider: %ld\n", Error);
     return Error == ERROR_SUCCESS;
@@ -130,13 +171,19 @@ static void Test_Provider(void)
     HAMSISESSION Session;
     AMSI_RESULT Result;
     HMODULE Module;
+    BOOL OwnClass = FALSE, OwnProvider = FALSE;
 
+    if (!IsDisposableSystem())
+    {
+        skip("Set LIBERNT_TEST_DISPOSABLE_VM=1 on a disposable system to register a provider\n");
+        return;
+    }
     if (HasOtherProviders())
     {
         skip("Another provider would answer too\n");
         return;
     }
-    if (!RegisterProvider())
+    if (!RegisterProvider(&OwnClass, &OwnProvider))
         goto Cleanup;
 
     ok_hex(pAmsiInitialize(L"LiberNT", &Context), S_OK);
@@ -193,8 +240,10 @@ static void Test_Provider(void)
 Cleanup:
     if (Context)
         pAmsiUninitialize(Context);
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, PROVIDERS_KEY L"\\" PROVIDER_CLASS);
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, CLASS_KEY);
+    if (OwnProvider)
+        ok_long(RegDeleteTreeW(HKEY_LOCAL_MACHINE, PROVIDERS_KEY L"\\" PROVIDER_CLASS), ERROR_SUCCESS);
+    if (OwnClass)
+        ok_long(RegDeleteTreeW(HKEY_LOCAL_MACHINE, CLASS_KEY), ERROR_SUCCESS);
 }
 
 static void Test_ClassObject(void)
