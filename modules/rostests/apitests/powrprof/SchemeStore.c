@@ -1,0 +1,247 @@
+/*
+ * PROJECT:     LiberNT API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Test importing and restoring power schemes, their icons and the configured power modes
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
+#include <apitest.h>
+
+#define WIN32_NO_STATUS
+#include <windows.h>
+#include <powrprof.h>
+#include <powersetting.h>
+
+static const GUID Balanced = {0x381b4222, 0xf694, 0x41f0, {0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e}};
+static const GUID PowerSaver = {0xa1841308, 0x3541, 0x4fab, {0xbc, 0x81, 0xf7, 0x15, 0x56, 0xf2, 0x0b, 0x4a}};
+static const GUID ProcessorSubgroup = {0x54533251, 0x82be, 0x4824, {0x96, 0xc1, 0x47, 0xb6, 0x0b, 0x74, 0x0d, 0x00}};
+static const GUID ProcessorMinimum = {0x893dee8e, 0x2bef, 0x41e0, {0x89, 0xc6, 0xb5, 0x5d, 0x09, 0x29, 0x96, 0x4c}};
+static const GUID CoolingPolicy = {0x94d3a615, 0xa899, 0x4ac5, {0xae, 0x2b, 0xe4, 0xd8, 0xf6, 0x34, 0x36, 0x7f}};
+static const GUID BestEfficiency = {0x961cc777, 0x2547, 0x4f9d, {0x81, 0x74, 0x7d, 0x86, 0x18, 0x1b, 0x8a, 0x7a}};
+static const GUID BestPerformance = {0xded574b5, 0x45a0, 0x4f42, {0x87, 0x37, 0x46, 0x34, 0x5c, 0x09, 0xc2, 0x38}};
+static const GUID UnknownScheme = {0xdeadbeef, 0x1234, 0x5678, {0x9a, 0xbc, 0xde, 0xf0, 0x12, 0x34, 0x56, 0x78}};
+
+static BOOL IsSchemeListed(const GUID *Scheme)
+{
+    GUID Guid;
+    DWORD Size;
+    ULONG Index;
+
+    for (Index = 0; Index < 256; Index++)
+    {
+        Size = sizeof(Guid);
+        if (PowerEnumerate(NULL, NULL, NULL, ACCESS_SCHEME, Index, (UCHAR *)&Guid, &Size) != ERROR_SUCCESS)
+            break;
+        if (IsEqualGUID(&Guid, Scheme))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static void TestIcon(void)
+{
+    static const WCHAR Icon[] = L"%SystemRoot%\\system32\\powrprof.dll,-600";
+    WCHAR Buffer[64];
+    GUID *Scheme = NULL;
+    DWORD Size;
+
+    ok_long(PowerDuplicateScheme(NULL, &Balanced, &Scheme), ERROR_SUCCESS);
+    if (Scheme == NULL)
+        return;
+
+    ok_long(PowerWriteIconResourceSpecifier(NULL, Scheme, NULL, NULL, (UCHAR *)Icon, sizeof(Icon)), ERROR_SUCCESS);
+    Size = 0;
+    ok_long(PowerReadIconResourceSpecifier(NULL, Scheme, NULL, NULL, NULL, &Size), ERROR_SUCCESS);
+    ok_long(Size, sizeof(Icon));
+    Size = 4;
+    ok_long(PowerReadIconResourceSpecifier(NULL, Scheme, NULL, NULL, (UCHAR *)Buffer, &Size), ERROR_MORE_DATA);
+    ok_long(Size, sizeof(Icon));
+    Size = sizeof(Buffer);
+    Buffer[0] = UNICODE_NULL;
+    ok_long(PowerReadIconResourceSpecifier(NULL, Scheme, NULL, NULL, (UCHAR *)Buffer, &Size), ERROR_SUCCESS);
+    ok_wstr(Buffer, Icon);
+
+    ok_long(PowerDeleteScheme(NULL, Scheme), ERROR_SUCCESS);
+    LocalFree(Scheme);
+}
+
+static void TestModes(void)
+{
+    GUID OldAc, OldDc, Mode;
+    DWORD ret;
+
+    ok_long(PowerGetUserConfiguredACPowerMode(&OldAc), ERROR_SUCCESS);
+    ok_long(PowerGetUserConfiguredDCPowerMode(&OldDc), ERROR_SUCCESS);
+
+    ok(PowerSetUserConfiguredACPowerMode(&UnknownScheme) != ERROR_SUCCESS, "An unknown power mode was accepted\n");
+    ret = PowerSetUserConfiguredACPowerMode(&BestPerformance);
+    if (ret == ERROR_ACCESS_DENIED)
+    {
+        skip("No right to change the power mode\n");
+        return;
+    }
+    ok_long(ret, ERROR_SUCCESS);
+    ok_long(PowerSetUserConfiguredDCPowerMode(&BestEfficiency), ERROR_SUCCESS);
+    ok_long(PowerGetUserConfiguredACPowerMode(&Mode), ERROR_SUCCESS);
+    ok(IsEqualGUID(&Mode, &BestPerformance), "The AC mode is %s\n", wine_dbgstr_guid(&Mode));
+    ok_long(PowerGetUserConfiguredDCPowerMode(&Mode), ERROR_SUCCESS);
+    ok(IsEqualGUID(&Mode, &BestEfficiency), "The DC mode is %s\n", wine_dbgstr_guid(&Mode));
+
+    ok_long(PowerSetUserConfiguredACPowerMode(&OldAc), ERROR_SUCCESS);
+    ok_long(PowerSetUserConfiguredDCPowerMode(&OldDc), ERROR_SUCCESS);
+}
+
+static BOOL WriteSchemeFile(PCWSTR Path)
+{
+    static const WCHAR Name[] = L"Imported scheme";
+    HKEY Root, Key;
+    DWORD Ac = 37, Dc = 12;
+    LSTATUS Status;
+
+    Status = RegLoadAppKeyW(Path, &Root, KEY_ALL_ACCESS, 0, 0);
+    ok_long(Status, ERROR_SUCCESS);
+    if (Status != ERROR_SUCCESS)
+        return FALSE;
+    ok_long(RegSetValueExW(Root, L"FriendlyName", 0, REG_SZ, (const BYTE *)Name, sizeof(Name)), ERROR_SUCCESS);
+    Status = RegCreateKeyExW(Root, L"54533251-82be-4824-96c1-47b60b740d00\\893dee8e-2bef-41e0-89c6-b55d0929964c",
+                             0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, NULL);
+    ok_long(Status, ERROR_SUCCESS);
+    if (Status == ERROR_SUCCESS)
+    {
+        RegSetValueExW(Key, L"ACSettingIndex", 0, REG_DWORD, (const BYTE *)&Ac, sizeof(Ac));
+        RegSetValueExW(Key, L"DCSettingIndex", 0, REG_DWORD, (const BYTE *)&Dc, sizeof(Dc));
+        RegCloseKey(Key);
+    }
+    RegFlushKey(Root);
+    RegCloseKey(Root);
+    return Status == ERROR_SUCCESS;
+}
+
+static void TestImport(void)
+{
+    WCHAR Directory[MAX_PATH], Path[MAX_PATH], Log[MAX_PATH + 8], Name[64];
+    GUID *Scheme = NULL, Copy;
+    DWORD Value, Size;
+    HANDLE File;
+
+    GetTempPathW(ARRAYSIZE(Directory), Directory);
+    swprintf(Path, ARRAYSIZE(Path), L"%lsscheme%lu.pow", Directory, GetCurrentProcessId());
+
+    DeleteFileW(Path);
+    ok(PowerImportPowerScheme(NULL, Path, &Scheme) != ERROR_SUCCESS, "A missing file was imported\n");
+    ok_ptr(Scheme, NULL);
+    ok(GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES, "The import created the file\n");
+
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    WriteFile(File, "not a scheme", 12, &Size, NULL);
+    CloseHandle(File);
+    ok(PowerImportPowerScheme(NULL, Path, &Scheme) != ERROR_SUCCESS, "A broken file was imported\n");
+    ok_ptr(Scheme, NULL);
+    DeleteFileW(Path);
+
+    if (WriteSchemeFile(Path))
+    {
+        ok_long(PowerImportPowerScheme(NULL, Path, &Scheme), ERROR_SUCCESS);
+        if (Scheme != NULL)
+        {
+            ok(IsSchemeListed(Scheme), "The imported scheme is not listed\n");
+            Size = sizeof(Name);
+            Name[0] = UNICODE_NULL;
+            ok_long(PowerReadFriendlyName(NULL, Scheme, NULL, NULL, (UCHAR *)Name, &Size), ERROR_SUCCESS);
+            ok_wstr(Name, L"Imported scheme");
+            Value = 0;
+            ok_long(PowerReadACValueIndex(NULL, Scheme, &ProcessorSubgroup, &ProcessorMinimum, &Value), ERROR_SUCCESS);
+            ok_long(Value, 37);
+            ok_long(PowerReadDCValueIndex(NULL, Scheme, &ProcessorSubgroup, &ProcessorMinimum, &Value), ERROR_SUCCESS);
+            ok_long(Value, 12);
+
+            Copy = *Scheme;
+            ok_long(PowerDeleteScheme(NULL, Scheme), ERROR_SUCCESS);
+            LocalFree(Scheme);
+
+            Scheme = &Copy;
+            ok_long(PowerImportPowerScheme(NULL, Path, &Scheme), ERROR_SUCCESS);
+            ok_ptr(Scheme, &Copy);
+            ok(IsSchemeListed(&Copy), "The scheme was not imported under the given name\n");
+            ok_long(PowerDeleteScheme(NULL, &Copy), ERROR_SUCCESS);
+        }
+    }
+
+    DeleteFileW(Path);
+    swprintf(Log, ARRAYSIZE(Log), L"%ls.LOG1", Path);
+    DeleteFileW(Log);
+    swprintf(Log, ARRAYSIZE(Log), L"%ls.LOG2", Path);
+    DeleteFileW(Log);
+}
+
+static void TestRestoreOne(void)
+{
+    DWORD Default, Value;
+
+    ok(PowerCanRestoreIndividualDefaultPowerScheme(&UnknownScheme) != ERROR_SUCCESS, "An unknown scheme can be restored\n");
+    ok(PowerRestoreIndividualDefaultPowerScheme(&UnknownScheme) != ERROR_SUCCESS, "An unknown scheme was restored\n");
+    ok_long(PowerCanRestoreIndividualDefaultPowerScheme(&PowerSaver), ERROR_SUCCESS);
+
+    ok_long(PowerRestoreIndividualDefaultPowerScheme(&PowerSaver), ERROR_SUCCESS);
+    ok_long(PowerReadACValueIndex(NULL, &PowerSaver, &ProcessorSubgroup, &ProcessorMinimum, &Default), ERROR_SUCCESS);
+    ok_long(PowerWriteACValueIndex(NULL, &PowerSaver, &ProcessorSubgroup, &ProcessorMinimum, Default + 11), ERROR_SUCCESS);
+    ok_long(PowerRestoreIndividualDefaultPowerScheme(&PowerSaver), ERROR_SUCCESS);
+    ok_long(PowerReadACValueIndex(NULL, &PowerSaver, &ProcessorSubgroup, &ProcessorMinimum, &Value), ERROR_SUCCESS);
+    ok_long(Value, Default);
+}
+
+static void TestRestoreAll(void)
+{
+    GUID *Kept = NULL, *Lost = NULL, *Active = NULL;
+    DWORD ret;
+
+    ok_long(PowerDuplicateScheme(NULL, &Balanced, &Kept), ERROR_SUCCESS);
+    if (Kept == NULL)
+        return;
+
+    ret = PowerReplaceDefaultPowerSchemes();
+    if (ret == ERROR_ACCESS_DENIED)
+    {
+        skip("Not an administrator\n");
+        PowerDeleteScheme(NULL, Kept);
+        LocalFree(Kept);
+        return;
+    }
+    ok_long(ret, ERROR_SUCCESS);
+
+    ok_long(PowerDeleteScheme(NULL, Kept), ERROR_SUCCESS);
+    ok(!IsSchemeListed(Kept), "The deleted scheme is listed\n");
+    ok_long(PowerCanRestoreIndividualDefaultPowerScheme(Kept), ERROR_SUCCESS);
+    ok_long(PowerRestoreIndividualDefaultPowerScheme(Kept), ERROR_SUCCESS);
+    ok(IsSchemeListed(Kept), "The scheme was not restored\n");
+
+    ok_long(PowerDuplicateScheme(NULL, &Balanced, &Lost), ERROR_SUCCESS);
+    if (Lost != NULL)
+    {
+        ok_long(PowerSetActiveScheme(NULL, Lost), ERROR_SUCCESS);
+        ok_long(PowerRestoreDefaultPowerSchemes(), ERROR_SUCCESS);
+        ok(!IsSchemeListed(Lost), "A scheme that is no default survived\n");
+        ok(IsSchemeListed(Kept), "The default scheme is gone\n");
+        ok_long(PowerGetActiveScheme(NULL, &Active), ERROR_SUCCESS);
+        ok(Active != NULL && !IsEqualGUID(Active, Lost), "The active scheme does not exist\n");
+        LocalFree(Active);
+        LocalFree(Lost);
+    }
+
+    ok_long(PowerDeleteScheme(NULL, Kept), ERROR_SUCCESS);
+    ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_SUCCESS);
+    ok(PowerCanRestoreIndividualDefaultPowerScheme(Kept) != ERROR_SUCCESS, "The default scheme was not replaced\n");
+    LocalFree(Kept);
+}
+
+START_TEST(SchemeStore)
+{
+    ok(PowerIsSettingRangeDefined(&ProcessorSubgroup, &ProcessorMinimum), "The minimum processor state is no range\n");
+    ok(!PowerIsSettingRangeDefined(&ProcessorSubgroup, &CoolingPolicy), "The cooling policy is a range\n");
+
+    TestIcon();
+    TestModes();
+    TestImport();
+    TestRestoreOne();
+    TestRestoreAll();
+}

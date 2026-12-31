@@ -3,6 +3,7 @@
 #include <apitest.h>
 
 extern void func_BatteriesPresent(void);
+extern void func_DevicePower(void);
 extern void func_EnergySaver(void);
 extern void func_HibernateFileCleanup(void);
 extern void func_HibernateUnsupported(void);
@@ -14,6 +15,7 @@ extern void func_PowerNotification(void);
 extern void func_PowerOverlay(void);
 extern void func_PowerRequest(void);
 extern void func_PowerScheme(void);
+extern void func_SchemeStore(void);
 extern void func_SettingAttributes(void);
 extern void func_SettingDefinition(void);
 extern void func_SettingValueLevels(void);
@@ -24,6 +26,7 @@ extern void func_ThermalEvent(void);
 const struct test winetest_testlist[] =
 {
     { "BatteriesPresent", func_BatteriesPresent },
+    { "DevicePower", func_DevicePower },
     { "EnergySaver", func_EnergySaver },
     { "HibernateFileCleanup", func_HibernateFileCleanup },
     { "HibernateUnsupported", func_HibernateUnsupported },
@@ -35,6 +38,7 @@ const struct test winetest_testlist[] =
     { "PowerOverlay", func_PowerOverlay },
     { "PowerRequest", func_PowerRequest },
     { "PowerScheme", func_PowerScheme },
+    { "SchemeStore", func_SchemeStore },
     { "SettingAttributes", func_SettingAttributes },
     { "SettingDefinition", func_SettingDefinition },
     { "SettingValueLevels", func_SettingValueLevels },

@@ -347,6 +347,7 @@ static const WCHAR szDefaultPowerSchemeValues[] = L"DefaultPowerSchemeValues";
 static const WCHAR szFriendlyName[] = L"FriendlyName";
 static const WCHAR szSettingDescription[] = L"Description";
 static const WCHAR szAttributes[] = L"Attributes";
+static const WCHAR szIconResourceSpecifier[] = L"IconResourceSpecifier";
 
 static DWORD
 POWRPROF_OpenDefinitionKey(
@@ -1838,6 +1839,28 @@ POWRPROF_SetMissingSchemeText(
 }
 
 static DWORD
+POWRPROF_CreateSchemeKey(
+    const GUID *Scheme,
+    HKEY *Key)
+{
+    DWORD Error;
+
+    if (POWRPROF_FindScheme(Scheme))
+        return ERROR_ALREADY_EXISTS;
+    Error = POWRPROF_OpenSchemeKey(Scheme, KEY_QUERY_VALUE, FALSE, Key);
+    if (Error == ERROR_SUCCESS)
+    {
+        RegCloseKey(*Key);
+        if (!POWRPROF_FindBuiltinScheme(Scheme))
+            return ERROR_ALREADY_EXISTS;
+        Error = POWRPROF_DeleteSchemeKey(Scheme);
+        if (Error != ERROR_SUCCESS)
+            return Error;
+    }
+    return POWRPROF_OpenSchemeKey(Scheme, KEY_ALL_ACCESS, TRUE, Key);
+}
+
+static DWORD
 POWRPROF_CopyScheme(
     const GUID *Source,
     const GUID *Destination)
@@ -1849,19 +1872,7 @@ POWRPROF_CopyScheme(
     Defaults = POWRPROF_FindScheme(Source);
     if (!Defaults)
         return ERROR_FILE_NOT_FOUND;
-    if (POWRPROF_FindScheme(Destination))
-        return ERROR_ALREADY_EXISTS;
-    Error = POWRPROF_OpenSchemeKey(Destination, KEY_QUERY_VALUE, FALSE, &DestinationKey);
-    if (Error == ERROR_SUCCESS)
-    {
-        RegCloseKey(DestinationKey);
-        if (!POWRPROF_FindBuiltinScheme(Destination))
-            return ERROR_ALREADY_EXISTS;
-        Error = POWRPROF_DeleteSchemeKey(Destination);
-        if (Error != ERROR_SUCCESS)
-            return Error;
-    }
-    Error = POWRPROF_OpenSchemeKey(Destination, KEY_ALL_ACCESS, TRUE, &DestinationKey);
+    Error = POWRPROF_CreateSchemeKey(Destination, &DestinationKey);
     if (Error != ERROR_SUCCESS)
         return Error;
     Error = POWRPROF_OpenSchemeKey(Source, KEY_READ, FALSE, &SourceKey);
@@ -2043,7 +2054,7 @@ POWRPROF_ReadDefinedText(
     const GUID *Scheme,
     const GUID *SubGroup,
     const GUID *PowerSettings,
-    BOOL Description,
+    LPCWSTR ValueName,
     UCHAR *Buffer,
     DWORD *BufferSize)
 {
@@ -2062,7 +2073,7 @@ POWRPROF_ReadDefinedText(
         return ERROR_FILE_NOT_FOUND;
 
     Size = Buffer ? *BufferSize : 0;
-    Error = RegQueryValueExW(Key, Description ? szSettingDescription : szFriendlyName, NULL, &Type, Buffer, &Size);
+    Error = RegQueryValueExW(Key, ValueName, NULL, &Type, Buffer, &Size);
     RegCloseKey(Key);
     if (Error == ERROR_SUCCESS || Error == ERROR_MORE_DATA)
     {
@@ -2086,7 +2097,8 @@ POWRPROF_ReadText(
     UINT Index;
     DWORD Error;
 
-    Error = POWRPROF_ReadDefinedText(Scheme, SubGroup, PowerSettings, Description, Buffer, BufferSize);
+    Error = POWRPROF_ReadDefinedText(Scheme, SubGroup, PowerSettings, Description ? szSettingDescription : szFriendlyName,
+                                     Buffer, BufferSize);
     if (Error != ERROR_FILE_NOT_FOUND)
         return Error;
 
@@ -2999,6 +3011,56 @@ DWORD WINAPI PowerSetActiveOverlayScheme(GUID OverlaySchemeGuid)
     return Error;
 }
 
+static DWORD
+POWRPROF_SetUserPowerMode(
+    BOOL AcValue,
+    const GUID *PowerMode)
+{
+    DWORD Error;
+
+    if (!PowerMode ||
+        (!IsEqualGUID(PowerMode, &GUID_POWER_MODE_NONE) &&
+         !IsEqualGUID(PowerMode, &GUID_POWER_MODE_BEST_EFFICIENCY) &&
+         !IsEqualGUID(PowerMode, &GUID_POWER_MODE_BEST_PERFORMANCE)))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+    Error = AcquirePwrProfSemaphoreError();
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = POWRPROF_WritePowerMode(AcValue, PowerMode);
+    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    return Error;
+}
+
+DWORD WINAPI PowerGetUserConfiguredACPowerMode(GUID *PowerModeGuid)
+{
+    TRACE("(%p)\n", PowerModeGuid);
+
+    return PowerModeGuid ? POWRPROF_ReadPowerMode(TRUE, PowerModeGuid) : ERROR_INVALID_PARAMETER;
+}
+
+DWORD WINAPI PowerGetUserConfiguredDCPowerMode(GUID *PowerModeGuid)
+{
+    TRACE("(%p)\n", PowerModeGuid);
+
+    return PowerModeGuid ? POWRPROF_ReadPowerMode(FALSE, PowerModeGuid) : ERROR_INVALID_PARAMETER;
+}
+
+DWORD WINAPI PowerSetUserConfiguredACPowerMode(const GUID *PowerModeGuid)
+{
+    TRACE("(%s)\n", debugstr_guid(PowerModeGuid));
+
+    return POWRPROF_SetUserPowerMode(TRUE, PowerModeGuid);
+}
+
+DWORD WINAPI PowerSetUserConfiguredDCPowerMode(const GUID *PowerModeGuid)
+{
+    TRACE("(%s)\n", debugstr_guid(PowerModeGuid));
+
+    return POWRPROF_SetUserPowerMode(FALSE, PowerModeGuid);
+}
+
 /* TODO: PowerGetOverlaySchemes and PowerGet/SetUserConfiguredOverlayScheme are not provided */
 
 typedef struct _POWRPROF_EFFECTIVE_MODE_REGISTRATION
@@ -3416,6 +3478,446 @@ DWORD WINAPI PowerWriteDescription(HKEY RootPowerKey, const GUID *SchemeGuid, co
 {
     TRACE("(%p,%s,%s,%s,%p,%lu)\n", RootPowerKey, debugstr_guid(SchemeGuid), debugstr_guid(SubGroupOfPowerSettingsGuid), debugstr_guid(PowerSettingGuid), Buffer, BufferSize);
     return POWRPROF_WriteDefinitionText(SchemeGuid, SubGroupOfPowerSettingsGuid, PowerSettingGuid, szSettingDescription, Buffer, BufferSize);
+}
+
+DWORD WINAPI PowerReadIconResourceSpecifier(HKEY RootPowerKey, const GUID *SchemeGuid, const GUID *SubGroupOfPowerSettingsGuid, const GUID *PowerSettingGuid, PUCHAR Buffer, LPDWORD BufferSize)
+{
+    TRACE("(%p,%s,%s,%s,%p,%p)\n", RootPowerKey, debugstr_guid(SchemeGuid), debugstr_guid(SubGroupOfPowerSettingsGuid), debugstr_guid(PowerSettingGuid), Buffer, BufferSize);
+    return POWRPROF_ReadDefinedText(SchemeGuid, SubGroupOfPowerSettingsGuid, PowerSettingGuid, szIconResourceSpecifier, Buffer, BufferSize);
+}
+
+DWORD WINAPI PowerWriteIconResourceSpecifier(HKEY RootPowerKey, const GUID *SchemeGuid, const GUID *SubGroupOfPowerSettingsGuid, const GUID *PowerSettingGuid, UCHAR *Buffer, DWORD BufferSize)
+{
+    TRACE("(%p,%s,%s,%s,%p,%lu)\n", RootPowerKey, debugstr_guid(SchemeGuid), debugstr_guid(SubGroupOfPowerSettingsGuid), debugstr_guid(PowerSettingGuid), Buffer, BufferSize);
+    return POWRPROF_WriteDefinitionText(SchemeGuid, SubGroupOfPowerSettingsGuid, PowerSettingGuid, szIconResourceSpecifier, Buffer, BufferSize);
+}
+
+BOOLEAN WINAPI PowerIsSettingRangeDefined(const GUID *SubKeyGuid, const GUID *SettingGuid)
+{
+    DWORD Minimum, Maximum;
+
+    TRACE("(%s,%s)\n", debugstr_guid(SubKeyGuid), debugstr_guid(SettingGuid));
+
+    return POWRPROF_ReadRange(SubKeyGuid, SettingGuid, L"ValueMin", &Minimum) == ERROR_SUCCESS &&
+           POWRPROF_ReadRange(SubKeyGuid, SettingGuid, L"ValueMax", &Maximum) == ERROR_SUCCESS;
+}
+
+/* Key names in an exported scheme have no braces */
+static BOOL
+POWRPROF_GuidFromText(
+    LPCWSTR Text,
+    GUID *Guid)
+{
+    WCHAR Bare[37];
+    SIZE_T Length = wcslen(Text);
+
+    if (Length == 38 && Text[0] == L'{' && Text[37] == L'}')
+        Text++;
+    else if (Length != 36)
+        return FALSE;
+    memcpy(Bare, Text, 36 * sizeof(WCHAR));
+    Bare[36] = UNICODE_NULL;
+    return UuidFromStringW(Bare, Guid) == RPC_S_OK;
+}
+
+static DWORD
+POWRPROF_ImportText(
+    HKEY Source,
+    HKEY Destination,
+    LPCWSTR ValueName,
+    BOOL Required)
+{
+    WCHAR Text[1024];
+    DWORD Type, Size = sizeof(Text) - sizeof(WCHAR), Error;
+
+    Error = RegQueryValueExW(Source, ValueName, NULL, &Type, (BYTE *)Text, &Size);
+    if (Error == ERROR_FILE_NOT_FOUND && !Required)
+        return ERROR_SUCCESS;
+    if (Error != ERROR_SUCCESS || (Type != REG_SZ && Type != REG_EXPAND_SZ))
+        return ERROR_INVALID_DATA;
+    Text[Size / sizeof(WCHAR)] = UNICODE_NULL;
+    return RegSetValueExW(Destination, ValueName, 0, Type, (const BYTE *)Text, (DWORD)(wcslen(Text) + 1) * sizeof(WCHAR));
+}
+
+static DWORD
+POWRPROF_ImportValue(
+    HKEY Source,
+    const GUID *Scheme,
+    const GUID *Subgroup,
+    const GUID *Setting,
+    BOOL AcValue)
+{
+    LPCWSTR ValueName = AcValue ? szAcSettingIndex : szDcSettingIndex;
+    DWORD Type, Value, Size = sizeof(Value), Error;
+    HKEY Key;
+
+    Error = RegQueryValueExW(Source, ValueName, NULL, &Type, (BYTE *)&Value, &Size);
+    if (Error == ERROR_FILE_NOT_FOUND)
+        return ERROR_SUCCESS;
+    if (Error != ERROR_SUCCESS || Type != REG_DWORD || Size != sizeof(Value))
+        return ERROR_INVALID_DATA;
+    Error = POWRPROF_WriteValueIndex(Scheme, Subgroup, Setting, AcValue, Value);
+    if (Error != ERROR_FILE_NOT_FOUND)
+        return Error;
+
+    /* A setting this system does not define is kept with the scheme */
+    Error = POWRPROF_OpenSettingKey(Scheme, Subgroup, Setting, KEY_SET_VALUE, TRUE, &Key);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = RegSetValueExW(Key, ValueName, 0, REG_DWORD, (const BYTE *)&Value, sizeof(Value));
+    RegCloseKey(Key);
+    return Error;
+}
+
+static DWORD
+POWRPROF_ImportSettings(
+    HKEY Source,
+    const GUID *Scheme,
+    const GUID *Subgroup)
+{
+    WCHAR Name[40];
+    DWORD Index, Length, Error;
+    GUID Guid;
+    HKEY Key;
+
+    for (Index = 0;; Index++)
+    {
+        Length = _countof(Name);
+        Error = RegEnumKeyExW(Source, Index, Name, &Length, NULL, NULL, NULL, NULL);
+        if (Error == ERROR_MORE_DATA)
+            continue;
+        if (Error != ERROR_SUCCESS)
+            return Error == ERROR_NO_MORE_ITEMS ? ERROR_SUCCESS : Error;
+        if (!POWRPROF_GuidFromText(Name, &Guid))
+            continue;
+        Error = RegOpenKeyExW(Source, Name, 0, KEY_READ, &Key);
+        if (Error != ERROR_SUCCESS)
+            return Error;
+        if (!Subgroup)
+            Error = POWRPROF_ImportSettings(Key, Scheme, &Guid);
+        else if ((Error = POWRPROF_ImportValue(Key, Scheme, Subgroup, &Guid, TRUE)) == ERROR_SUCCESS)
+            Error = POWRPROF_ImportValue(Key, Scheme, Subgroup, &Guid, FALSE);
+        RegCloseKey(Key);
+        if (Error != ERROR_SUCCESS)
+            return Error;
+    }
+}
+
+static const GUID *
+POWRPROF_ReadImportedPersonality(
+    HKEY Source)
+{
+    WCHAR Subgroup[37], Setting[37], Path[80];
+    DWORD Value, Size = sizeof(Value);
+
+    POWRPROF_FormatKeyGuid(Subgroup, &NO_SUBGROUP_GUID);
+    POWRPROF_FormatKeyGuid(Setting, &GUID_POWERSCHEME_PERSONALITY);
+    swprintf(Path, L"%s\\%s", Subgroup, Setting);
+    if (RegGetValueW(Source, Path, szAcSettingIndex, RRF_RT_REG_DWORD, NULL, &Value, &Size) == ERROR_SUCCESS)
+    {
+        if (Value == 0)
+            return &GUID_MAX_POWER_SAVINGS;
+        if (Value == 1)
+            return &GUID_MIN_POWER_SAVINGS;
+    }
+    return &GUID_TYPICAL_POWER_SAVINGS;
+}
+
+static DWORD
+POWRPROF_ImportScheme(
+    HKEY Source,
+    const GUID *Scheme)
+{
+    HKEY Key;
+    DWORD Error;
+
+    Error = POWRPROF_CreateSchemeKey(Scheme, &Key);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = RegSetValueExW(Key, szPersonality, 0, REG_BINARY, (const BYTE *)POWRPROF_ReadImportedPersonality(Source), sizeof(GUID));
+    if (Error == ERROR_SUCCESS)
+        Error = POWRPROF_ImportText(Source, Key, szFriendlyName, TRUE);
+    if (Error == ERROR_SUCCESS)
+        Error = POWRPROF_ImportText(Source, Key, szSettingDescription, FALSE);
+    if (Error == ERROR_SUCCESS)
+        Error = POWRPROF_ImportText(Source, Key, szIconResourceSpecifier, FALSE);
+    RegCloseKey(Key);
+    if (Error == ERROR_SUCCESS)
+        Error = POWRPROF_ImportSettings(Source, Scheme, NULL);
+    if (Error != ERROR_SUCCESS)
+        (void)POWRPROF_DeleteSchemeKey(Scheme);
+    return Error;
+}
+
+DWORD WINAPI PowerImportPowerScheme(HKEY RootPowerKey, LPCWSTR ImportFileNamePath, GUID **DestinationSchemeGuid)
+{
+    GUID *Allocated = NULL;
+    GUID Scheme;
+    RPC_STATUS RpcStatus;
+    HKEY Source;
+    DWORD Error;
+
+    TRACE("(%p,%s,%p)\n", RootPowerKey, debugstr_w(ImportFileNamePath), DestinationSchemeGuid);
+
+    if (!ImportFileNamePath || !DestinationSchemeGuid)
+        return ERROR_INVALID_PARAMETER;
+    /* Loading a file that does not exist would create it */
+    if (GetFileAttributesW(ImportFileNamePath) == INVALID_FILE_ATTRIBUTES)
+        return GetLastError();
+
+    if (*DestinationSchemeGuid)
+    {
+        Scheme = **DestinationSchemeGuid;
+    }
+    else
+    {
+        RpcStatus = UuidCreate(&Scheme);
+        if (RpcStatus != RPC_S_OK && RpcStatus != RPC_S_UUID_LOCAL_ONLY)
+            return RpcStatus;
+        Allocated = LocalAlloc(LMEM_FIXED, sizeof(*Allocated));
+        if (!Allocated)
+            return ERROR_NOT_ENOUGH_MEMORY;
+        *Allocated = Scheme;
+    }
+
+    Error = RegLoadAppKeyW(ImportFileNamePath, &Source, KEY_READ, 0, 0);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = AcquirePwrProfSemaphoreError();
+        if (Error == ERROR_SUCCESS)
+        {
+            Error = POWRPROF_ImportScheme(Source, &Scheme);
+            ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+        }
+        RegCloseKey(Source);
+    }
+    if (Error != ERROR_SUCCESS)
+    {
+        LocalFree(Allocated);
+        return Error;
+    }
+    if (Allocated)
+        *DestinationSchemeGuid = Allocated;
+    return ERROR_SUCCESS;
+}
+
+/* The schemes of the default user are the ones that users restore */
+static const WCHAR szDefaultUserPowerConfig[] = L".DEFAULT\\Control Panel\\PowerCfg";
+static const WCHAR szPowerSchemesSubKey[] = L"PowerSchemes";
+
+static BOOL
+POWRPROF_IsAdministrator(VOID)
+{
+    BYTE Sid[SECURITY_MAX_SID_SIZE];
+    DWORD Size = sizeof(Sid);
+    BOOL Member;
+
+    return CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, Sid, &Size) &&
+           CheckTokenMembership(NULL, Sid, &Member) && Member;
+}
+
+/* The local system account keeps its own settings in the profile of the default user */
+static BOOL
+POWRPROF_IsDefaultUser(VOID)
+{
+    DECLSPEC_ALIGN(8) BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD Size;
+    HANDLE Token;
+    BOOL Result;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return FALSE;
+    Result = GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Size) &&
+             IsWellKnownSid(((TOKEN_USER *)Buffer)->User.Sid, WinLocalSystemSid);
+    CloseHandle(Token);
+    return Result;
+}
+
+static DWORD
+POWRPROF_CopySchemeStore(
+    HKEY Source,
+    HKEY Destination)
+{
+    HKEY SourceKey, DestinationKey;
+    DWORD Error;
+
+    Error = RegDeleteTreeW(Destination, szPowerSchemesSubKey);
+    if (Error != ERROR_SUCCESS && Error != ERROR_FILE_NOT_FOUND)
+        return Error;
+    Error = RegOpenKeyExW(Source, szPowerSchemesSubKey, 0, KEY_READ, &SourceKey);
+    if (Error == ERROR_FILE_NOT_FOUND)
+        return ERROR_SUCCESS;
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = RegCreateKeyExW(Destination, szPowerSchemesSubKey, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &DestinationKey, NULL);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = RegCopyTreeW(SourceKey, NULL, DestinationKey);
+        RegCloseKey(DestinationKey);
+    }
+    RegCloseKey(SourceKey);
+    return Error;
+}
+
+static DWORD
+POWRPROF_OpenDefaultScheme(
+    const GUID *Scheme,
+    HKEY *Key)
+{
+    WCHAR SchemeString[39], Path[MAX_PATH];
+    DWORD Error;
+
+    POWRPROF_FormatGuid(SchemeString, Scheme);
+    swprintf(Path, L"%s\\%s\\%s", szDefaultUserPowerConfig, szPowerSchemesSubKey, SchemeString);
+    Error = RegOpenKeyExW(HKEY_USERS, Path, 0, KEY_READ, Key);
+    if (Error == ERROR_SUCCESS && RegQueryValueExW(*Key, szDeleted, NULL, NULL, NULL, NULL) == ERROR_SUCCESS)
+    {
+        RegCloseKey(*Key);
+        Error = ERROR_FILE_NOT_FOUND;
+    }
+    return Error;
+}
+
+DWORD WINAPI PowerReplaceDefaultPowerSchemes(void)
+{
+    HKEY UserKey, DefaultKey;
+    GUID Active;
+    DWORD Error;
+
+    TRACE("()\n");
+
+    if (!POWRPROF_IsAdministrator())
+        return ERROR_ACCESS_DENIED;
+    if (POWRPROF_IsDefaultUser())
+        return ERROR_SUCCESS;
+    Error = AcquirePwrProfSemaphoreError();
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = POWRPROF_ReadActiveScheme(&Active, NULL);
+    if (Error == ERROR_SUCCESS)
+        Error = RegCreateKeyExW(HKEY_CURRENT_USER, szUserPowerConfigSubKey, 0, NULL, 0, KEY_READ, NULL, &UserKey, NULL);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = RegCreateKeyExW(HKEY_USERS, szDefaultUserPowerConfig, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &DefaultKey, NULL);
+        if (Error == ERROR_SUCCESS)
+        {
+            Error = POWRPROF_CopySchemeStore(UserKey, DefaultKey);
+            if (Error == ERROR_SUCCESS)
+                Error = RegSetValueExW(DefaultKey, szActivePowerScheme, 0, REG_BINARY, (const BYTE *)&Active, sizeof(Active));
+            RegCloseKey(DefaultKey);
+        }
+        RegCloseKey(UserKey);
+    }
+    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    return Error;
+}
+
+DWORD WINAPI PowerRestoreDefaultPowerSchemes(void)
+{
+    HKEY UserKey, DefaultKey;
+    GUID Active = GUID_TYPICAL_POWER_SAVINGS, Stored;
+    DWORD Size = sizeof(Stored), Error;
+
+    TRACE("()\n");
+
+    if (!POWRPROF_IsAdministrator())
+        return ERROR_ACCESS_DENIED;
+    Error = AcquirePwrProfSemaphoreError();
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = RegCreateKeyExW(HKEY_CURRENT_USER, szUserPowerConfigSubKey, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &UserKey, NULL);
+    if (Error == ERROR_SUCCESS)
+    {
+        if (POWRPROF_IsDefaultUser())
+        {
+            Error = RegDeleteTreeW(UserKey, szPowerSchemesSubKey);
+            if (Error == ERROR_FILE_NOT_FOUND)
+                Error = ERROR_SUCCESS;
+        }
+        else
+        {
+            Error = RegCreateKeyExW(HKEY_USERS, szDefaultUserPowerConfig, 0, NULL, 0, KEY_READ, NULL, &DefaultKey, NULL);
+            if (Error == ERROR_SUCCESS)
+            {
+                Error = POWRPROF_CopySchemeStore(DefaultKey, UserKey);
+                if (Error == ERROR_SUCCESS &&
+                    RegGetValueW(DefaultKey, NULL, szActivePowerScheme, RRF_RT_REG_BINARY, NULL, &Stored, &Size) == ERROR_SUCCESS &&
+                    Size == sizeof(Stored) && POWRPROF_FindScheme(&Stored))
+                {
+                    Active = Stored;
+                }
+                RegCloseKey(DefaultKey);
+            }
+        }
+        RegCloseKey(UserKey);
+    }
+    /* The scheme that was active may be gone, and applying a scheme reads the active one */
+    if (Error == ERROR_SUCCESS)
+        Error = POWRPROF_PersistActiveScheme(&GUID_TYPICAL_POWER_SAVINGS, 0, TRUE);
+    if (Error == ERROR_SUCCESS)
+        Error = POWRPROF_ApplyScheme(&Active, TRUE);
+    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    return Error;
+}
+
+DWORD WINAPI PowerCanRestoreIndividualDefaultPowerScheme(const GUID *SchemeGuid)
+{
+    HKEY Key;
+    DWORD Error;
+
+    TRACE("(%s)\n", debugstr_guid(SchemeGuid));
+
+    if (!SchemeGuid)
+        return ERROR_INVALID_PARAMETER;
+    Error = POWRPROF_OpenDefaultScheme(SchemeGuid, &Key);
+    if (Error == ERROR_SUCCESS)
+        RegCloseKey(Key);
+    else if (Error == ERROR_FILE_NOT_FOUND && POWRPROF_FindBuiltinScheme(SchemeGuid))
+        Error = ERROR_SUCCESS;
+    return Error;
+}
+
+DWORD WINAPI PowerRestoreIndividualDefaultPowerScheme(const GUID *SchemeGuid)
+{
+    HKEY DefaultKey, Key;
+    GUID Active;
+    BOOL WasActive;
+    DWORD Error;
+
+    TRACE("(%s)\n", debugstr_guid(SchemeGuid));
+
+    if (!SchemeGuid)
+        return ERROR_INVALID_PARAMETER;
+    Error = AcquirePwrProfSemaphoreError();
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    WasActive = POWRPROF_ReadActiveScheme(&Active, NULL) == ERROR_SUCCESS && IsEqualGUID(&Active, SchemeGuid);
+    Error = POWRPROF_OpenDefaultScheme(SchemeGuid, &DefaultKey);
+    if (Error != ERROR_SUCCESS)
+        DefaultKey = NULL;
+    if (Error == ERROR_FILE_NOT_FOUND && POWRPROF_FindBuiltinScheme(SchemeGuid))
+        Error = ERROR_SUCCESS;
+    if (Error == ERROR_SUCCESS && (!DefaultKey || !POWRPROF_IsDefaultUser()))
+    {
+        Error = POWRPROF_DeleteSchemeKey(SchemeGuid);
+        if (Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND)
+            Error = ERROR_SUCCESS;
+        if (Error == ERROR_SUCCESS && DefaultKey)
+        {
+            Error = POWRPROF_OpenSchemeKey(SchemeGuid, KEY_ALL_ACCESS, TRUE, &Key);
+            if (Error == ERROR_SUCCESS)
+            {
+                Error = RegCopyTreeW(DefaultKey, NULL, Key);
+                RegCloseKey(Key);
+            }
+        }
+        if (Error == ERROR_SUCCESS && WasActive)
+            Error = POWRPROF_ApplyScheme(SchemeGuid, FALSE);
+    }
+    if (DefaultKey)
+        RegCloseKey(DefaultKey);
+    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    return Error;
 }
 
 DWORD WINAPI PowerWritePossibleFriendlyName(HKEY RootPowerKey, const GUID *SubGroupOfPowerSettingsGuid, const GUID *PowerSettingGuid, ULONG PossibleSettingIndex, UCHAR *Buffer, DWORD BufferSize)
