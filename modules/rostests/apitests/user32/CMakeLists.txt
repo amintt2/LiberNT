@@ -320,6 +320,7 @@ list(APPEND SOURCE
 
 list(APPEND PCH_SKIP_SOURCE
     RegisterTouchWindow.c
+    IconInfoAnsi.c
     testlist.c)
 
 add_executable(user32_apitest

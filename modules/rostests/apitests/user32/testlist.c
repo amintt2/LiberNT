@@ -327,6 +327,7 @@ extern void func_CallWindowProc(void);
 extern void func_WindowOrderEvents(void);
 extern void func_WndProc(void);
 extern void func_wsprintfApi(void);
+extern void func_IconInfoAnsi(void);
 
 const struct test winetest_testlist[] =
 {
@@ -655,5 +656,6 @@ const struct test winetest_testlist[] =
     { "WindowOrderEvents", func_WindowOrderEvents },
     { "WndProc", func_WndProc },
     { "wsprintfApi", func_wsprintfApi },
+    { "IconInfoAnsi", func_IconInfoAnsi },
     { 0, 0 }
 };
