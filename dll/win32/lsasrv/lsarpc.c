@@ -3745,7 +3745,7 @@ LsarRetrievePrivateData(
         goto done;
 
     /* Allocate a buffer for the encrypted current value */
-    EncCurrentValue = midl_user_allocate(sizeof(LSAPR_CR_CIPHER_VALUE) + CurrentValueLength);
+    EncCurrentValue = midl_user_allocate(sizeof(LSAPR_CR_CIPHER_VALUE));
     if (EncCurrentValue == NULL)
     {
         Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -3755,10 +3755,7 @@ LsarRetrievePrivateData(
     /* FIXME: Encrypt the current value */
     EncCurrentValue->Length = (USHORT)CurrentValueLength;
     EncCurrentValue->MaximumLength = (USHORT)CurrentValueLength;
-    EncCurrentValue->Buffer = (PBYTE)(EncCurrentValue + 1);
-    RtlCopyMemory(EncCurrentValue->Buffer,
-                  CurrentValue,
-                  CurrentValueLength);
+    EncCurrentValue->Buffer = CurrentValue;
 
 done:
     if (NT_SUCCESS(Status))
@@ -3771,8 +3768,8 @@ done:
         if (EncryptedData != NULL)
             *EncryptedData = NULL;
 
-        if (EncCurrentValue != NULL)
-            midl_user_free(EncCurrentValue);
+        if (CurrentValue != NULL)
+            midl_user_free(CurrentValue);
     }
 
     if (SecretObject != NULL)

@@ -60,6 +60,16 @@ typedef struct _RpcQualityOfService
     RPC_SECURITY_QOS_V2_W *qos;
 } RpcQualityOfService;
 
+/* The security context of a client. A connection keeps the one it was opened under. */
+typedef struct _RpcIdentity
+{
+  BOOL known;
+  LUID AuthenticationId;
+  LUID ModifiedId;
+  TOKEN_TYPE TokenType;
+  SECURITY_IMPERSONATION_LEVEL ImpersonationLevel;
+} RpcIdentity;
+
 struct connection_ops;
 
 typedef struct _RpcConnection
@@ -85,6 +95,7 @@ typedef struct _RpcConnection
   LPWSTR CookieAuth;
 
   /* client-only */
+  RpcIdentity identity;
   struct list conn_pool_entry;
   ULONG assoc_group_id; /* association group returned during binding */
   RPC_ASYNC_STATE *async_state;
@@ -128,6 +139,7 @@ struct connection_ops {
   RPC_STATUS (*revert_to_self)(RpcConnection *conn);
   RPC_STATUS (*inquire_auth_client)(RpcConnection *, RPC_AUTHZ_HANDLE *, RPC_WSTR *, ULONG *, ULONG *, ULONG *, ULONG);
   RPC_STATUS (*inquire_client_pid)(RpcConnection *conn, ULONG *pid);
+  BOOL (*is_connected)(RpcConnection *conn); /* only for transports whose idle connections can linger */
 };
 
 /* don't know what MS's structure looks like */
@@ -150,6 +162,7 @@ typedef struct _RpcBinding
   RpcAuthInfo *AuthInfo;
   RpcQualityOfService *QOS;
   LPWSTR CookieAuth;
+  RpcIdentity identity; /* protected by Assoc->cs, taken from the first call */
 #ifdef __LIBERNT__
   unsigned int ComTimeout;
   ULONG_PTR Options[RPC_C_OPT_MAX_OPTIONS];
@@ -167,6 +180,8 @@ BOOL RpcAuthInfo_IsEqual(const RpcAuthInfo *AuthInfo1, const RpcAuthInfo *AuthIn
 ULONG RpcQualityOfService_AddRef(RpcQualityOfService *qos);
 ULONG RpcQualityOfService_Release(RpcQualityOfService *qos);
 BOOL RpcQualityOfService_IsEqual(const RpcQualityOfService *qos1, const RpcQualityOfService *qos2);
+void RpcIdentity_Get(RpcIdentity *identity);
+BOOL RpcIdentity_IsEqual(const RpcIdentity *identity1, const RpcIdentity *identity2);
 
 RPC_STATUS RPCRT4_CreateConnection(RpcConnection** Connection, BOOL server, LPCSTR Protseq,
     LPCSTR NetworkAddr, LPCSTR Endpoint, LPCWSTR NetworkOptions, RpcAuthInfo* AuthInfo,
