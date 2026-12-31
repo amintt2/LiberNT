@@ -39,22 +39,27 @@ static __inline BOOL EnterDirectory(TEST_DIRECTORY *Directory)
 
 static __inline void LeaveDirectory(TEST_DIRECTORY *Directory)
 {
+    WCHAR Name[2 * MAX_PATH];
     WIN32_FIND_DATAW Data;
-    HANDLE Find = FindFirstFileW(L"*", &Data);
+    HANDLE Find;
 
+    /* The test may have left another directory as the current one, so only full names are safe to delete */
+    SetCurrentDirectoryW(Directory->Old);
+    swprintf(Name, ARRAYSIZE(Name), L"%ls\\*", Directory->Path);
+    Find = FindFirstFileW(Name, &Data);
     if (Find != INVALID_HANDLE_VALUE)
     {
         do
         {
             if (!(Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
             {
-                SetFileAttributesW(Data.cFileName, FILE_ATTRIBUTE_NORMAL);
-                DeleteFileW(Data.cFileName);
+                swprintf(Name, ARRAYSIZE(Name), L"%ls\\%ls", Directory->Path, Data.cFileName);
+                SetFileAttributesW(Name, FILE_ATTRIBUTE_NORMAL);
+                DeleteFileW(Name);
             }
         } while (FindNextFileW(Find, &Data));
         FindClose(Find);
     }
-    SetCurrentDirectoryW(Directory->Old);
     ok(RemoveDirectoryW(Directory->Path), "Cannot remove the directory, error %lu\n", GetLastError());
 }
 

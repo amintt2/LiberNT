@@ -25,6 +25,18 @@
 #define FILE_NAME "o_file.tmp"
 
 static wchar_t Directory[MAX_PATH];
+static char NarrowFile[MAX_PATH];
+
+/* The name of the file in the ANSI code page, which can take more room than the wide one */
+static BOOL GetNarrowFile(void)
+{
+    DWORD Length = GetCurrentDirectoryA(MAX_PATH, NarrowFile);
+
+    if (!Length || Length + 1 + sizeof(FILE_NAME) > MAX_PATH)
+        return FALSE;
+    _snprintf(NarrowFile + Length, MAX_PATH - Length, "%s%s", Length > 3 ? "\\" : "", FILE_NAME);
+    return TRUE;
+}
 
 /* A new file with 6 bytes, opened for reading and writing */
 static int Open6(void)
@@ -953,23 +965,17 @@ static void TestNames(void)
         ok_int(pfn(Bad, 4), EINVAL);
         ok_int(Bad[0], 0));
     BOTH(_searchenv, "_searchenv", "_o__searchenv",
-        char Buffer[_MAX_PATH], Expected[_MAX_PATH];
+        char Buffer[_MAX_PATH];
         _close(Open6());
-        GetCurrentDirectoryA(MAX_PATH, Expected);
-        if (strlen(Expected) > 3) strcat(Expected, "\\");
-        strcat(Expected, "o_file.tmp");
         pfn("o_file.tmp", "O_PATH", Buffer);
-        ok_a(Buffer, Expected);
+        ok_a(Buffer, NarrowFile);
         pfn("o_missing", "O_PATH", Buffer);
         ok_int(Buffer[0], 0));
     BOTH(_searchenv_s, "_searchenv_s", "_o__searchenv_s",
-        char Buffer[_MAX_PATH], Expected[_MAX_PATH];
+        char Buffer[_MAX_PATH];
         _close(Open6());
-        GetCurrentDirectoryA(MAX_PATH, Expected);
-        if (strlen(Expected) > 3) strcat(Expected, "\\");
-        strcat(Expected, "o_file.tmp");
         ok_int(pfn("o_file.tmp", "O_PATH", Buffer, _MAX_PATH), 0);
-        ok_a(Buffer, Expected);
+        ok_a(Buffer, NarrowFile);
         ok_int(pfn("o_missing", "O_PATH", Buffer, _MAX_PATH), ENOENT);
         ok_int(Buffer[0], 0);
         ok_int(pfn("o_file.tmp", "O_PATH", NULL, 9), EINVAL));
@@ -1213,7 +1219,10 @@ START_TEST(o_file)
     _wputenv_s(L"O_PATH", Directory);
     TestDescriptors();
     TestInformation();
-    TestNames();
+    if (GetNarrowFile())
+        TestNames();
+    else
+        skip("The ANSI name of the directory is too long\n");
     RestoreVariable(L"O_PATH", Variable);
     LeaveDirectory(&Test);
     _set_invalid_parameter_handler(Previous);
