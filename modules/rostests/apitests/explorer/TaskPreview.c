@@ -39,6 +39,7 @@ typedef struct _BUTTONS
 static const GUID AppIdFormat = { 0x9f4c2855, 0x9f79, 0x4b39, { 0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3 } };
 static const GUID PropertyStoreId = { 0x886d8eeb, 0x8cf2, 0x4446, { 0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99 } };
 static HWND TaskWindow, Toolbar, Preview;
+static BOOL PreviewLost;
 static DWORD ExplorerId;
 static HANDLE Explorer;
 
@@ -50,8 +51,11 @@ static LRESULT CALLBACK TestProc(HWND Window, UINT Message, WPARAM WParam, LPARA
     {
         if (Test->ChangeTheme)
         {
+            HWND Opening = FindWindowW(L"TrayTaskPreview", NULL);
+
             Test->ChangeTheme = FALSE;
             SendMessageTimeoutW(TaskWindow, WM_THEMECHANGED, 0, 0, SMTO_NORMAL, WATCHDOG, NULL);
+            PreviewLost = Opening && !IsWindow(Opening);
         }
         Test->IconAsked = TRUE;
         return (LRESULT)LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
@@ -364,6 +368,7 @@ START_TEST(TaskPreview)
         Plain.ChangeTheme = TRUE;
         CheckPreview(&Plain, PAINTED_PIXEL, PICTURE_PIXEL, "Theme change while a preview opens");
         ok(!Plain.ChangeTheme, "The preview did not ask the window for its icon\n");
+        ok(!PreviewLost, "The preview was destroyed while it asked the window for its icon\n");
     }
 
 Cleanup:
