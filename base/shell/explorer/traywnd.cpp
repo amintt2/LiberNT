@@ -3852,7 +3852,8 @@ ChangePos:
                                        GetSystemMetrics(SM_CYDLGFRAME));
         }
 
-        INT Height = StartSize.cy - GetSystemMetrics(SM_CYEDGE);
+        INT Height = m_StartButton.IsModernTaskbar() && !m_PlasmaStyle ? ShellScaleForDpi(48)
+                                                                       : StartSize.cy - GetSystemMetrics(SM_CYEDGE);
         if (!g_TaskbarSettings.bLock)
             Height += GetSystemMetrics(SM_CYSIZEFRAME);
         return Height;
