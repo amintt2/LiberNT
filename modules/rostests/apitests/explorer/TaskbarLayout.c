@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test where the taskbar puts the Start button and the task buttons
+ * PURPOSE:     Test where the taskbar puts the Start button, the search box and the task buttons
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -14,6 +14,8 @@
 #include <uxtheme.h>
 
 #define TASK_WINDOWS 64
+#define TSWM_UPDATELABELS (WM_USER + 12)
+#define SEARCH_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Search"
 #define ADVANCED_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"
 
 static const GUID AppIdFormat = { 0x9f4c2855, 0x9f79, 0x4b39, { 0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3 } };
@@ -55,16 +57,31 @@ FindTaskbar(TASKBAR *Bar)
 }
 
 static VOID
-SetAlignment(const TASKBAR *Bar, const DWORD *Value)
+SetPreference(const TASKBAR *Bar, PCWSTR Key, PCWSTR Name, const DWORD *Value)
 {
     LSTATUS Status;
 
     if (Value)
-        Status = RegSetKeyValueW(HKEY_CURRENT_USER, ADVANCED_KEY, L"TaskbarAl", REG_DWORD, Value, sizeof(*Value));
+        Status = RegSetKeyValueW(HKEY_CURRENT_USER, Key, Name, REG_DWORD, Value, sizeof(*Value));
     else
-        Status = RegDeleteKeyValueW(HKEY_CURRENT_USER, ADVANCED_KEY, L"TaskbarAl");
-    ok(Status == ERROR_SUCCESS || (!Value && Status == ERROR_FILE_NOT_FOUND), "TaskbarAl was not changed: %ld\n", Status);
+        Status = RegDeleteKeyValueW(HKEY_CURRENT_USER, Key, Name);
+    ok(Status == ERROR_SUCCESS || (!Value && Status == ERROR_FILE_NOT_FOUND), "%ls was not changed: %ld\n", Name, Status);
     SendMessageW(Bar->Tray, WM_SETTINGCHANGE, 0, (LPARAM)L"TraySettings");
+    SendMessageW(Bar->Tasks, TSWM_UPDATELABELS, 0, 0);
+}
+
+static BOOL
+SavePreference(PCWSTR Key, PCWSTR Name, DWORD *Value)
+{
+    DWORD Size = sizeof(*Value);
+
+    return RegGetValueW(HKEY_CURRENT_USER, Key, Name, RRF_RT_REG_DWORD, NULL, Value, &Size) == ERROR_SUCCESS;
+}
+
+static VOID
+SetAlignment(const TASKBAR *Bar, const DWORD *Value)
+{
+    SetPreference(Bar, ADVANCED_KEY, L"TaskbarAl", Value);
 }
 
 static VOID
@@ -133,14 +150,6 @@ OpenLayoutTest(TASKBAR *Bar)
     return TRUE;
 }
 
-static BOOL
-SaveAlignment(DWORD *Value)
-{
-    DWORD Size = sizeof(*Value);
-
-    return RegGetValueW(HKEY_CURRENT_USER, ADVANCED_KEY, L"TaskbarAl", RRF_RT_REG_DWORD, NULL, Value, &Size) == ERROR_SUCCESS;
-}
-
 START_TEST(TaskbarAlignment)
 {
     static const DWORD Left = 0, Center = 1;
@@ -151,7 +160,7 @@ START_TEST(TaskbarAlignment)
 
     if (!OpenLayoutTest(&Bar))
         return;
-    HadValue = SaveAlignment(&Saved);
+    HadValue = SavePreference(ADVANCED_KEY, L"TaskbarAl", &Saved);
 
     SetAlignment(&Bar, NULL);
     CheckCentered(&Bar, "TaskbarAl absent");
@@ -168,7 +177,7 @@ START_TEST(TaskbarOverflow)
 {
     static const DWORD Center = 1;
     UINT ShellHook = RegisterWindowMessageW(L"SHELLHOOK");
-    HWND Windows[TASK_WINDOWS] = { NULL };
+    HWND Windows[TASK_WINDOWS] = { NULL }, More;
     RECT Tray, Group, Notify, Before, Start;
     INT Index, Overlaps = 0, Centered = 0, Shifted = 0;
     WNDCLASSW Class = { 0 };
@@ -179,7 +188,7 @@ START_TEST(TaskbarOverflow)
     if (!OpenLayoutTest(&Bar))
         return;
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    HadValue = SaveAlignment(&Saved);
+    HadValue = SavePreference(ADVANCED_KEY, L"TaskbarAl", &Saved);
     SetAlignment(&Bar, &Center);
     GetGroup(&Bar, &Tray, &Before, &Notify);
     Class.lpfnWndProc = DefWindowProcW;
@@ -206,6 +215,14 @@ START_TEST(TaskbarOverflow)
     ok(Centered > 1, "The group did not stay in the middle while it grew\n");
     ok(Shifted > 1, "The group did not move aside for the notification area\n");
     ok(SendMessageW(Bar.Toolbar, TB_BUTTONCOUNT, 0, 0) >= TASK_WINDOWS, "The taskbar lost buttons\n");
+    More = FindWindowExW(Bar.Tasks, NULL, L"Button", NULL);
+    ok(More && IsWindowVisible(More), "Nothing leads to the buttons that do not fit\n");
+    if (More)
+    {
+        GetWindowRect(More, &Start);
+        ok(Start.right <= Notify.left, "The button for the others at %s overlaps %s\n", wine_dbgstr_rect(&Start),
+           wine_dbgstr_rect(&Notify));
+    }
 
     for (Index = 0; Index < TASK_WINDOWS; Index++)
     {
@@ -213,8 +230,100 @@ START_TEST(TaskbarOverflow)
         DestroyWindow(Windows[Index]);
     }
     GetGroup(&Bar, &Tray, &Group, &Notify);
+    ok(!More || !IsWindowVisible(More), "The button for the others stays without them\n");
     ok(EqualRect(&Group, &Before), "The group is at %s and was at %s\n", wine_dbgstr_rect(&Group), wine_dbgstr_rect(&Before));
     SetAlignment(&Bar, HadValue ? &Saved : NULL);
     UnregisterClassW(L"TaskbarLayout", GetModuleHandleW(NULL));
     CoUninitialize();
+}
+
+static LONG
+TasksWidth(const TASKBAR *Bar)
+{
+    RECT Tasks;
+
+    GetWindowRect(Bar->Tasks, &Tasks);
+    return Tasks.right - Tasks.left;
+}
+
+START_TEST(TaskbarLabels)
+{
+    UINT ShellHook = RegisterWindowMessageW(L"SHELLHOOK");
+    WNDCLASSW Class = { 0 };
+    LONG Before, Icon, Label;
+    DWORD Saved, Level;
+    BOOL HadValue;
+    TASKBAR Bar;
+    HWND Window;
+
+    if (!OpenLayoutTest(&Bar))
+        return;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    HadValue = SavePreference(ADVANCED_KEY, L"TaskbarGlomLevel", &Saved);
+    Class.lpfnWndProc = DefWindowProcW;
+    Class.hInstance = GetModuleHandleW(NULL);
+    Class.lpszClassName = L"TaskbarLayout";
+    RegisterClassW(&Class);
+
+    for (Level = 0; Level <= 2; Level++)
+    {
+        SetPreference(&Bar, ADVANCED_KEY, L"TaskbarGlomLevel", NULL);
+        Before = TasksWidth(&Bar);
+        Window = CreateTask(&Bar, ShellHook, 0);
+        Icon = TasksWidth(&Bar) - Before;
+        SendMessageW(Bar.Tasks, ShellHook, HSHELL_WINDOWDESTROYED, (LPARAM)Window);
+        SetPreference(&Bar, ADVANCED_KEY, L"TaskbarGlomLevel", &Level);
+        Before = TasksWidth(&Bar);
+        SendMessageW(Bar.Tasks, ShellHook, HSHELL_WINDOWCREATED, (LPARAM)Window);
+        Label = TasksWidth(&Bar) - Before;
+        ok(Icon > 0, "A window has no button\n");
+        if (Level)
+            ok(Label >= 2 * Icon, "TaskbarGlomLevel %lu: a button is %ld wide, %ld without a label\n", Level, Label, Icon);
+        else
+            ok(Label == Icon, "TaskbarGlomLevel 0: a button is %ld wide and was %ld\n", Label, Icon);
+        SendMessageW(Bar.Tasks, ShellHook, HSHELL_WINDOWDESTROYED, (LPARAM)Window);
+        DestroyWindow(Window);
+        ok(TasksWidth(&Bar) == Before, "TaskbarGlomLevel %lu: the taskbar kept the button\n", Level);
+    }
+
+    SetPreference(&Bar, ADVANCED_KEY, L"TaskbarGlomLevel", HadValue ? &Saved : NULL);
+    UnregisterClassW(L"TaskbarLayout", GetModuleHandleW(NULL));
+    CoUninitialize();
+}
+
+START_TEST(TaskbarSearch)
+{
+    static const DWORD Hidden = 0, Icon = 1;
+    RECT Start, Search = { 0 }, Tasks;
+    BOOL HadValue;
+    DWORD Saved;
+    TASKBAR Bar;
+    HWND Button;
+
+    if (!OpenLayoutTest(&Bar))
+        return;
+    HadValue = SavePreference(SEARCH_KEY, L"SearchboxTaskbarMode", &Saved);
+
+    SetPreference(&Bar, SEARCH_KEY, L"SearchboxTaskbarMode", NULL);
+    Button = FindWindowExW(Bar.Tray, Bar.Start, L"Button", NULL);
+    ok(Button && IsWindowVisible(Button), "The taskbar has no search box\n");
+    if (Button)
+    {
+        GetWindowRect(Bar.Start, &Start);
+        GetWindowRect(Button, &Search);
+        GetWindowRect(Bar.Tasks, &Tasks);
+        ok(Start.right <= Search.left && (Tasks.left == Tasks.right || Search.right <= Tasks.left),
+           "The search box %s is not between %s and %s\n", wine_dbgstr_rect(&Search), wine_dbgstr_rect(&Start),
+           wine_dbgstr_rect(&Tasks));
+        ok(Search.right - Search.left > 2 * (Start.right - Start.left), "The search box %s is no box\n",
+           wine_dbgstr_rect(&Search));
+        CheckCentered(&Bar, "With the search box");
+        SetPreference(&Bar, SEARCH_KEY, L"SearchboxTaskbarMode", &Icon);
+        GetWindowRect(Button, &Search);
+        ok(IsWindowVisible(Button) && Search.right - Search.left < 2 * (Start.right - Start.left),
+           "SearchboxTaskbarMode 1 shows %s\n", wine_dbgstr_rect(&Search));
+        SetPreference(&Bar, SEARCH_KEY, L"SearchboxTaskbarMode", &Hidden);
+        ok(!IsWindowVisible(Button), "SearchboxTaskbarMode 0 keeps the search box\n");
+    }
+    SetPreference(&Bar, SEARCH_KEY, L"SearchboxTaskbarMode", HadValue ? &Saved : NULL);
 }

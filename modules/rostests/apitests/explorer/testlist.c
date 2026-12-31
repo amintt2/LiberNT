@@ -68,7 +68,9 @@ extern void func_TaskIconWait(void);
 extern void func_TaskbarAutoHide(void);
 extern void func_TaskbarAlignment(void);
 extern void func_TaskbarGrouping(void);
+extern void func_TaskbarLabels(void);
 extern void func_TaskbarOverflow(void);
+extern void func_TaskbarSearch(void);
 extern void func_TaskbarPlaces(void);
 extern void func_SecondaryTaskbarFollows(void);
 extern void func_TrayChevronRestart(void);
@@ -148,7 +150,9 @@ const struct test winetest_testlist[] =
     { "TaskbarAutoHide", func_TaskbarAutoHide },
     { "TaskbarAlignment", func_TaskbarAlignment },
     { "TaskbarGrouping", func_TaskbarGrouping },
+    { "TaskbarLabels", func_TaskbarLabels },
     { "TaskbarOverflow", func_TaskbarOverflow },
+    { "TaskbarSearch", func_TaskbarSearch },
     { "TaskbarPlaces", func_TaskbarPlaces },
     { "SecondaryTaskbarFollows", func_SecondaryTaskbarFollows },
     { "TrayChevronRestart", func_TrayChevronRestart },
