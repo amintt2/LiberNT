@@ -9,7 +9,7 @@
 
 START_TEST(InstanceClone)
 {
-    static const WCHAR *const Names[] = { L"Caption", L"__CLASS", L"__RELPATH" };
+    static const WCHAR *const Names[] = { L"Caption", L"__CLASS", L"__RELPATH", L"__PATH" };
     IWbemClassObject *Object = NULL, *Copy = NULL;
     WCHAR Expected[ARRAYSIZE(Names)][512];
     IWbemServices *Services;
@@ -29,6 +29,8 @@ START_TEST(InstanceClone)
             ok(WmiGetString(Object, Names[i], Expected[i], ARRAYSIZE(Expected[i])), "%ls is not text\n", Names[i]);
         hr = IWbemClassObject_Clone(Object, &Copy);
         ok_hex(hr, S_OK);
+        ok(Copy != NULL, "No copy\n");
+        ok(Copy != Object, "The copy is the object itself\n");
         IWbemClassObject_Release(Object);
     }
     if (Copy)

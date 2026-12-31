@@ -29,7 +29,6 @@
 #include "wbemprox_private.h"
 #ifdef __LIBERNT__
 #include "wmirepo.h"
-#include "wmirepo.h"
 #endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(wbemprox);

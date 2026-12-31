@@ -1182,7 +1182,7 @@ WmiImportMethods(WMI_OBJECT *Object, IWbemClassObject *Source)
     return hr;
 }
 
-/* TODO: copy the qualifiers other than key, and the methods of objects from other modules */
+/* TODO: copy the qualifiers other than key and singleton, and the methods of objects from other modules */
 HRESULT
 WmiObjectImport(IWbemClassObject *Source, IWbemClassObject **Result)
 {
@@ -1206,6 +1206,15 @@ WmiObjectImport(IWbemClassObject *Source, IWbemClassObject **Result)
     hr = WmiImportDerivation(Object, Source);
     if (SUCCEEDED(hr))
         hr = WmiImportProperties(Object, Source, &Path);
+    if (SUCCEEDED(hr) && Path.Singleton)
+    {
+        VARIANT Singleton;
+
+        /* An instance without a key needs it for its path */
+        V_VT(&Singleton) = VT_BOOL;
+        V_BOOL(&Singleton) = VARIANT_TRUE;
+        hr = WmiQualifierSet(&Object->Qualifiers, L"Singleton", &Singleton, WMI_KEY_FLAVOR);
+    }
     if (SUCCEEDED(hr))
         hr = WmiImportMethods(Object, Source);
     WmiFreePath(&Path);
