@@ -19,6 +19,63 @@ static const GUID TestAuditLogon = { 0x69979849, 0x797a, 0x11d9, { 0xbe, 0xd3, 0
 static const GUID TestAuditLogonLogon = { 0x0cce9215, 0x69ae, 0x11d9, { 0xbe, 0xd3, 0x50, 0x50, 0x54, 0x50, 0x30, 0x30 } };
 static const GUID TestAuditProcessCreation = { 0x0cce922b, 0x69ae, 0x11d9, { 0xbe, 0xd3, 0x50, 0x50, 0x54, 0x50, 0x30, 0x30 } };
 
+static void TestEffectivePolicyByToken(const GUID *Query)
+{
+    TEST_AUDIT_POLICY_INFORMATION *Policy = NULL;
+    HANDLE Token;
+    BOOLEAN Ret;
+
+    ok(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token), "no token: %lu\n", GetLastError());
+    Ret = AuditComputeEffectivePolicyByToken(Token, Query, 2, (PAUDIT_POLICY_INFORMATION *)&Policy);
+    ok(Ret || GetLastError() == ERROR_ACCESS_DENIED || GetLastError() == ERROR_PRIVILEGE_NOT_HELD, "error %lu\n",
+       Ret ? 0 : GetLastError());
+    if (Ret && Policy)
+    {
+        ok(IsEqualGUID(&Policy[0].AuditSubCategoryGuid, &TestAuditLogonLogon), "the first subcategory changed\n");
+        ok(IsEqualGUID(&Policy[0].AuditCategoryGuid, &TestAuditLogon), "the category of Logon is wrong\n");
+        AuditFree(Policy);
+    }
+    CloseHandle(Token);
+    SetLastError(0xdeadbeef);
+    Ret = AuditComputeEffectivePolicyByToken(NULL, Query, 2, (PAUDIT_POLICY_INFORMATION *)&Policy);
+    ok(!Ret, "no token has a policy\n");
+}
+
+static void TestCategoryIds(void)
+{
+    POLICY_AUDIT_EVENT_TYPE Id = AuditCategorySystem;
+    GUID Guid;
+    ULONG i;
+
+    ok(AuditLookupCategoryIdFromCategoryGuid(&TestAuditLogon, &Id) && Id == AuditCategoryLogon, "Logon has id %d\n", Id);
+    for (i = AuditCategorySystem; i <= AuditCategoryAccountLogon; i++)
+    {
+        ok(AuditLookupCategoryGuidFromCategoryId(i, &Guid), "id %lu: error %lu\n", i, GetLastError());
+        ok(AuditLookupCategoryIdFromCategoryGuid(&Guid, &Id) && (ULONG)Id == i, "id %lu became %d\n", i, Id);
+    }
+    SetLastError(0xdeadbeef);
+    ok(!AuditLookupCategoryGuidFromCategoryId(AuditCategoryAccountLogon + 1, &Guid), "a tenth category exists\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    ok(!AuditLookupCategoryIdFromCategoryGuid(&TestAuditLogonLogon, &Id), "a subcategory has a category id\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+}
+
+static void TestAnsiNames(void)
+{
+    PSTR Name = NULL;
+    PACL Acl = NULL;
+
+    ok(AuditLookupCategoryNameA(&TestAuditLogon, &Name) && !strcmp(Name, "Logon/Logoff"), "category %s\n", Name);
+    if (Name) AuditFree(Name);
+    Name = NULL;
+    ok(AuditLookupSubCategoryNameA(&TestAuditProcessCreation, &Name) && !strcmp(Name, "Process Creation"), "subcategory %s\n", Name);
+    if (Name) AuditFree(Name);
+    ok(!AuditLookupCategoryNameA(&TestAuditLogonLogon, &Name), "a subcategory is a category\n");
+    ok(!AuditQueryGlobalSaclA("LiberNTNoSuchType", &Acl), "an unknown object type has a global SACL\n");
+    ok(!AuditSetGlobalSaclA(NULL, NULL), "a missing object type was accepted\n");
+}
+
 START_TEST(AuditPolicy)
 {
     GUID *Categories = NULL, *Subcategories = NULL, Bad = { 1 };
@@ -91,9 +148,17 @@ START_TEST(AuditPolicy)
     if (CreateWellKnownSid(WinBuiltinUsersSid, NULL, SidBuffer, &SidSize))
     {
         Ret = AuditComputeEffectivePolicyBySid(SidBuffer, Query, 2, (PAUDIT_POLICY_INFORMATION *)&Policy);
-        ok(!Ret && GetLastError() == ERROR_NOT_SUPPORTED, "AuditComputeEffectivePolicyBySid: %d, %lu\n", Ret, Ret ? 0 : GetLastError());
-        if (Ret && Policy) AuditFree(Policy);
+        ok(Ret || GetLastError() == ERROR_ACCESS_DENIED || GetLastError() == ERROR_PRIVILEGE_NOT_HELD,
+           "AuditComputeEffectivePolicyBySid: %d, %lu\n", Ret, Ret ? 0 : GetLastError());
+        if (Ret && Policy)
+        {
+            ok(IsEqualGUID(&Policy[1].AuditSubCategoryGuid, &TestAuditProcessCreation), "the second subcategory changed\n");
+            AuditFree(Policy);
+        }
     }
+    TestEffectivePolicyByToken(Query);
+    TestCategoryIds();
+    TestAnsiNames();
     Ret = AuditEnumeratePerUserPolicy(&SidArray);
     trace("AuditEnumeratePerUserPolicy: %d, %lu, %lu users\n", Ret, Ret ? 0 : GetLastError(), SidArray ? SidArray->UsersCount : 0);
     if (Ret && SidArray) AuditFree(SidArray);

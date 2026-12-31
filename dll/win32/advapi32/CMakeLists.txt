@@ -34,6 +34,7 @@ list(APPEND SOURCE
     misc/wmi.c
     sec/ac.c
     sec/audit.c
+    sec/auditpolicy.c
     sec/lsa.c
     sec/credprotect.c
     sec/misc.c

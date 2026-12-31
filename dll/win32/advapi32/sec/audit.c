@@ -11,9 +11,82 @@
 /* INCLUDES *****************************************************************/
 
 #include <advapi32.h>
-WINE_DEFAULT_DEBUG_CHANNEL(advapi);
 
 /* FUNCTIONS ****************************************************************/
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtAccessCheckByTypeAndAuditAlarm(
+    PUNICODE_STRING, PVOID, PUNICODE_STRING, PUNICODE_STRING, PSECURITY_DESCRIPTOR, PSID, ACCESS_MASK,
+    AUDIT_EVENT_TYPE, ULONG, POBJECT_TYPE_LIST, ULONG, PGENERIC_MAPPING, BOOLEAN, PACCESS_MASK, PNTSTATUS,
+    PBOOLEAN);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtAccessCheckByTypeResultListAndAuditAlarm(
+    PUNICODE_STRING, PVOID, PUNICODE_STRING, PUNICODE_STRING, PSECURITY_DESCRIPTOR, PSID, ACCESS_MASK,
+    AUDIT_EVENT_TYPE, ULONG, POBJECT_TYPE_LIST, ULONG, PGENERIC_MAPPING, BOOLEAN, PACCESS_MASK, PNTSTATUS,
+    PBOOLEAN);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtAccessCheckByTypeResultListAndAuditAlarmByHandle(
+    PUNICODE_STRING, PVOID, HANDLE, PUNICODE_STRING, PUNICODE_STRING, PSECURITY_DESCRIPTOR, PSID, ACCESS_MASK,
+    AUDIT_EVENT_TYPE, ULONG, POBJECT_TYPE_LIST, ULONG, PGENERIC_MAPPING, BOOLEAN, PACCESS_MASK, PNTSTATUS,
+    PBOOLEAN);
+
+typedef struct _AUDITED_NAMES
+{
+    UNICODE_STRING Subsystem;
+    UNICODE_STRING ObjectType;
+    UNICODE_STRING Object;
+} AUDITED_NAMES, *PAUDITED_NAMES;
+
+static
+VOID
+InitAuditedNames(
+    _Out_ PAUDITED_NAMES Names,
+    _In_ PCWSTR Subsystem,
+    _In_ PCWSTR ObjectType,
+    _In_opt_ PCWSTR Object)
+{
+    RtlInitUnicodeString(&Names->Subsystem, Subsystem);
+    RtlInitUnicodeString(&Names->ObjectType, ObjectType);
+    RtlInitUnicodeString(&Names->Object, Object);
+}
+
+static
+VOID
+FreeAuditedNames(
+    _Inout_ PAUDITED_NAMES Names)
+{
+    RtlFreeUnicodeString(&Names->Subsystem);
+    RtlFreeUnicodeString(&Names->ObjectType);
+    RtlFreeUnicodeString(&Names->Object);
+}
+
+static
+BOOL
+CreateAuditedNames(
+    _Out_ PAUDITED_NAMES Names,
+    _In_ PCSTR Subsystem,
+    _In_ PCSTR ObjectType,
+    _In_opt_ PCSTR Object)
+{
+    RtlZeroMemory(Names, sizeof(*Names));
+    if (RtlCreateUnicodeStringFromAsciiz(&Names->Subsystem, Subsystem) &&
+        RtlCreateUnicodeStringFromAsciiz(&Names->ObjectType, ObjectType) &&
+        (Object == NULL || RtlCreateUnicodeStringFromAsciiz(&Names->Object, Object)))
+    {
+        return TRUE;
+    }
+    FreeAuditedNames(Names);
+    SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return FALSE;
+}
 
 /*
  * @implemented
@@ -31,53 +104,16 @@ AccessCheckAndAuditAlarmA(LPCSTR SubsystemName,
                           LPBOOL AccessStatus,
                           LPBOOL pfGenerateOnClose)
 {
-    UNICODE_STRING SubsystemNameU;
-    UNICODE_STRING ObjectTypeNameU;
-    UNICODE_STRING ObjectNameU;
-    NTSTATUS LocalAccessStatus;
-    BOOLEAN GenerateOnClose;
-    NTSTATUS Status;
+    AUDITED_NAMES Names;
+    BOOL Result;
 
-    RtlCreateUnicodeStringFromAsciiz(&SubsystemNameU,
-                                     (PCHAR)SubsystemName);
-    RtlCreateUnicodeStringFromAsciiz(&ObjectTypeNameU,
-                                     (PCHAR)ObjectTypeName);
-    RtlCreateUnicodeStringFromAsciiz(&ObjectNameU,
-                                     (PCHAR)ObjectName);
-
-    Status = NtAccessCheckAndAuditAlarm(&SubsystemNameU,
-                                        HandleId,
-                                        &ObjectTypeNameU,
-                                        &ObjectNameU,
-                                        SecurityDescriptor,
-                                        DesiredAccess,
-                                        GenericMapping,
-                                        ObjectCreation,
-                                        GrantedAccess,
-                                        &LocalAccessStatus,
-                                        &GenerateOnClose);
-    RtlFreeUnicodeString(&SubsystemNameU);
-    RtlFreeUnicodeString(&ObjectTypeNameU);
-    RtlFreeUnicodeString(&ObjectNameU);
-
-    *pfGenerateOnClose = (BOOL)GenerateOnClose;
-
-    if (!NT_SUCCESS(Status))
-    {
-        SetLastError(RtlNtStatusToDosError(Status));
+    if (!CreateAuditedNames(&Names, SubsystemName, ObjectTypeName, ObjectName))
         return FALSE;
-    }
-
-    if (!NT_SUCCESS (LocalAccessStatus))
-    {
-        *AccessStatus = FALSE;
-        SetLastError(RtlNtStatusToDosError(Status));
-        return FALSE;
-    }
-
-    *AccessStatus = TRUE;
-
-    return TRUE;
+    Result = AccessCheckAndAuditAlarmW(Names.Subsystem.Buffer, HandleId, Names.ObjectType.Buffer, Names.Object.Buffer,
+                                       SecurityDescriptor, DesiredAccess, GenericMapping, ObjectCreation,
+                                       GrantedAccess, AccessStatus, pfGenerateOnClose);
+    FreeAuditedNames(&Names);
+    return Result;
 }
 
 
@@ -502,167 +538,301 @@ PrivilegedServiceAuditAlarmW(LPCWSTR SubsystemName,
 }
 
 
-/*
- * @unimplemented
- */
-BOOL WINAPI
-AccessCheckByTypeResultListAndAuditAlarmByHandleW(IN LPCWSTR SubsystemName,
-                                                  IN LPVOID HandleId,
-                                                  IN HANDLE ClientToken,
-                                                  IN LPCWSTR ObjectTypeName,
-                                                  IN LPCWSTR ObjectName,
-                                                  IN PSECURITY_DESCRIPTOR pSecurityDescriptor,
-                                                  IN PSID PrincipalSelfSid,
-                                                  IN DWORD DesiredAccess,
-                                                  IN AUDIT_EVENT_TYPE AuditType,
-                                                  IN DWORD Flags,
-                                                  IN POBJECT_TYPE_LIST ObjectTypeList,
-                                                  IN DWORD ObjectTypeListLength,
-                                                  IN PGENERIC_MAPPING GenericMapping,
-                                                  IN BOOL ObjectCreation,
-                                                  OUT LPDWORD GrantedAccess,
-                                                  OUT LPDWORD AccessStatusList,
-                                                  OUT LPBOOL pfGenerateOnClose)
+typedef struct _AUDITED_CHECK
 {
-    FIXME("%s() not implemented!\n", __FUNCTION__);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    PVOID HandleId;
+    HANDLE ClientToken;
+    PSECURITY_DESCRIPTOR SecurityDescriptor;
+    PSID PrincipalSelfSid;
+    ACCESS_MASK DesiredAccess;
+    AUDIT_EVENT_TYPE AuditType;
+    ULONG Flags;
+    POBJECT_TYPE_LIST ObjectTypeList;
+    ULONG ObjectTypeListLength;
+    PGENERIC_MAPPING GenericMapping;
+    BOOL ObjectCreation;
+} AUDITED_CHECK, *PAUDITED_CHECK;
+
+static
+BOOL
+CheckAudited(
+    _In_ PAUDITED_NAMES Names,
+    _In_ const AUDITED_CHECK *Check,
+    _Out_ LPDWORD GrantedAccess,
+    _Out_ LPBOOL AccessStatus,
+    _Out_ LPBOOL GenerateOnClose)
+{
+    ACCESS_MASK Granted;
+    NTSTATUS Status, Result;
+    BOOLEAN Generate;
+
+    Status = NtAccessCheckByTypeAndAuditAlarm(&Names->Subsystem, Check->HandleId, &Names->ObjectType, &Names->Object,
+                                              Check->SecurityDescriptor, Check->PrincipalSelfSid, Check->DesiredAccess,
+                                              Check->AuditType, Check->Flags, Check->ObjectTypeList,
+                                              Check->ObjectTypeListLength, Check->GenericMapping,
+                                              Check->ObjectCreation != FALSE, &Granted, &Result, &Generate);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+
+    *GrantedAccess = Granted;
+    *GenerateOnClose = Generate;
+    *AccessStatus = NT_SUCCESS(Result);
+    /* The check itself worked, so a refusal is a result and not a failure */
+    if (!NT_SUCCESS(Result))
+        SetLastError(RtlNtStatusToDosError(Result));
+    return TRUE;
 }
 
-
-/*
- * @unimplemented
- */
-BOOL WINAPI
-AccessCheckByTypeResultListAndAuditAlarmByHandleA(IN LPCSTR SubsystemName,
-                                                  IN LPVOID HandleId,
-                                                  IN HANDLE ClientToken,
-                                                  IN LPCSTR ObjectTypeName,
-                                                  IN LPCSTR ObjectName,
-                                                  IN PSECURITY_DESCRIPTOR pSecurityDescriptor,
-                                                  IN PSID PrincipalSelfSid,
-                                                  IN DWORD DesiredAccess,
-                                                  IN AUDIT_EVENT_TYPE AuditType,
-                                                  IN DWORD Flags,
-                                                  IN POBJECT_TYPE_LIST ObjectTypeList,
-                                                  IN DWORD ObjectTypeListLength,
-                                                  IN PGENERIC_MAPPING GenericMapping,
-                                                  IN BOOL ObjectCreation,
-                                                  OUT LPDWORD GrantedAccess,
-                                                  OUT LPDWORD AccessStatusList,
-                                                  OUT LPBOOL pfGenerateOnClose)
+static
+BOOL
+CheckAuditedList(
+    _In_ PAUDITED_NAMES Names,
+    _In_ const AUDITED_CHECK *Check,
+    _In_ BOOL ByHandle,
+    _Out_ LPDWORD GrantedAccess,
+    _Out_ LPDWORD AccessStatusList,
+    _Out_ LPBOOL GenerateOnClose)
 {
-    FIXME("%s() not implemented!\n", __FUNCTION__);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    PNTSTATUS Results = (PNTSTATUS)AccessStatusList;
+    NTSTATUS Status;
+    BOOLEAN Generate;
+    ULONG Index;
+
+    if (ByHandle)
+    {
+        Status = NtAccessCheckByTypeResultListAndAuditAlarmByHandle(&Names->Subsystem, Check->HandleId,
+                                                                    Check->ClientToken, &Names->ObjectType,
+                                                                    &Names->Object, Check->SecurityDescriptor,
+                                                                    Check->PrincipalSelfSid, Check->DesiredAccess,
+                                                                    Check->AuditType, Check->Flags,
+                                                                    Check->ObjectTypeList, Check->ObjectTypeListLength,
+                                                                    Check->GenericMapping,
+                                                                    Check->ObjectCreation != FALSE, GrantedAccess,
+                                                                    Results, &Generate);
+    }
+    else
+    {
+        Status = NtAccessCheckByTypeResultListAndAuditAlarm(&Names->Subsystem, Check->HandleId, &Names->ObjectType,
+                                                            &Names->Object, Check->SecurityDescriptor,
+                                                            Check->PrincipalSelfSid, Check->DesiredAccess,
+                                                            Check->AuditType, Check->Flags, Check->ObjectTypeList,
+                                                            Check->ObjectTypeListLength, Check->GenericMapping,
+                                                            Check->ObjectCreation != FALSE, GrantedAccess, Results,
+                                                            &Generate);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+
+    for (Index = 0; Index < Check->ObjectTypeListLength; Index++)
+        AccessStatusList[Index] = RtlNtStatusToDosError(Results[Index]);
+    *GenerateOnClose = Generate;
+    return TRUE;
 }
 
-
-/*
- * @unimplemented
- */
-BOOL WINAPI
-AccessCheckByTypeResultListAndAuditAlarmW(IN LPCWSTR SubsystemName,
-                                          IN LPVOID HandleId,
-                                          IN LPCWSTR ObjectTypeName,
-                                          IN LPCWSTR ObjectName,
-                                          IN PSECURITY_DESCRIPTOR pSecurityDescriptor,
-                                          IN PSID PrincipalSelfSid,
-                                          IN DWORD DesiredAccess,
-                                          IN AUDIT_EVENT_TYPE AuditType,
-                                          IN DWORD Flags,
-                                          IN POBJECT_TYPE_LIST ObjectTypeList,
-                                          IN DWORD ObjectTypeListLength,
-                                          IN PGENERIC_MAPPING GenericMapping,
-                                          IN BOOL ObjectCreation,
-                                          OUT LPDWORD GrantedAccess,
-                                          OUT LPDWORD AccessStatusList,
-                                          OUT LPBOOL pfGenerateOnClose)
+BOOL
+WINAPI
+AccessCheckByTypeResultListAndAuditAlarmByHandleW(
+    _In_ LPCWSTR SubsystemName,
+    _In_opt_ LPVOID HandleId,
+    _In_ HANDLE ClientToken,
+    _In_ LPCWSTR ObjectTypeName,
+    _In_opt_ LPCWSTR ObjectName,
+    _In_ PSECURITY_DESCRIPTOR pSecurityDescriptor,
+    _In_opt_ PSID PrincipalSelfSid,
+    _In_ DWORD DesiredAccess,
+    _In_ AUDIT_EVENT_TYPE AuditType,
+    _In_ DWORD Flags,
+    _Inout_updates_opt_(ObjectTypeListLength) POBJECT_TYPE_LIST ObjectTypeList,
+    _In_ DWORD ObjectTypeListLength,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_ BOOL ObjectCreation,
+    _Out_writes_(ObjectTypeListLength) LPDWORD GrantedAccess,
+    _Out_writes_(ObjectTypeListLength) LPDWORD AccessStatusList,
+    _Out_ LPBOOL pfGenerateOnClose)
 {
-    FIXME("%s() not implemented!\n", __FUNCTION__);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    const AUDITED_CHECK Check =
+    {
+        HandleId, ClientToken, pSecurityDescriptor, PrincipalSelfSid, DesiredAccess, AuditType, Flags, ObjectTypeList,
+        ObjectTypeListLength, GenericMapping, ObjectCreation
+    };
+    AUDITED_NAMES Names;
+
+    InitAuditedNames(&Names, SubsystemName, ObjectTypeName, ObjectName);
+    return CheckAuditedList(&Names, &Check, TRUE, GrantedAccess, AccessStatusList, pfGenerateOnClose);
 }
 
-
-/*
- * @unimplemented
- */
-BOOL WINAPI
-AccessCheckByTypeResultListAndAuditAlarmA(IN LPCSTR SubsystemName,
-                                          IN LPVOID HandleId,
-                                          IN LPCSTR ObjectTypeName,
-                                          IN LPCSTR ObjectName,
-                                          IN PSECURITY_DESCRIPTOR pSecurityDescriptor,
-                                          IN PSID PrincipalSelfSid,
-                                          IN DWORD DesiredAccess,
-                                          IN AUDIT_EVENT_TYPE AuditType,
-                                          IN DWORD Flags,
-                                          IN POBJECT_TYPE_LIST ObjectTypeList,
-                                          IN DWORD ObjectTypeListLength,
-                                          IN PGENERIC_MAPPING GenericMapping,
-                                          IN BOOL ObjectCreation,
-                                          OUT LPDWORD GrantedAccess,
-                                          OUT LPDWORD AccessStatusList,
-                                          OUT LPBOOL pfGenerateOnClose)
+BOOL
+WINAPI
+AccessCheckByTypeResultListAndAuditAlarmByHandleA(
+    _In_ LPCSTR SubsystemName,
+    _In_opt_ LPVOID HandleId,
+    _In_ HANDLE ClientToken,
+    _In_ LPCSTR ObjectTypeName,
+    _In_opt_ LPCSTR ObjectName,
+    _In_ PSECURITY_DESCRIPTOR pSecurityDescriptor,
+    _In_opt_ PSID PrincipalSelfSid,
+    _In_ DWORD DesiredAccess,
+    _In_ AUDIT_EVENT_TYPE AuditType,
+    _In_ DWORD Flags,
+    _Inout_updates_opt_(ObjectTypeListLength) POBJECT_TYPE_LIST ObjectTypeList,
+    _In_ DWORD ObjectTypeListLength,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_ BOOL ObjectCreation,
+    _Out_writes_(ObjectTypeListLength) LPDWORD GrantedAccess,
+    _Out_writes_(ObjectTypeListLength) LPDWORD AccessStatusList,
+    _Out_ LPBOOL pfGenerateOnClose)
 {
-    FIXME("%s() not implemented!\n", __FUNCTION__);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    const AUDITED_CHECK Check =
+    {
+        HandleId, ClientToken, pSecurityDescriptor, PrincipalSelfSid, DesiredAccess, AuditType, Flags, ObjectTypeList,
+        ObjectTypeListLength, GenericMapping, ObjectCreation
+    };
+    AUDITED_NAMES Names;
+    BOOL Result;
+
+    if (!CreateAuditedNames(&Names, SubsystemName, ObjectTypeName, ObjectName))
+        return FALSE;
+    Result = CheckAuditedList(&Names, &Check, TRUE, GrantedAccess, AccessStatusList, pfGenerateOnClose);
+    FreeAuditedNames(&Names);
+    return Result;
 }
 
-
-/*
- * @unimplemented
- */
-BOOL WINAPI
-AccessCheckByTypeAndAuditAlarmW(IN LPCWSTR SubsystemName,
-                                IN LPVOID HandleId,
-                                IN LPCWSTR ObjectTypeName,
-                                IN LPCWSTR ObjectName,
-                                IN PSECURITY_DESCRIPTOR pSecurityDescriptor,
-                                IN PSID PrincipalSelfSid,
-                                IN DWORD DesiredAccess,
-                                IN AUDIT_EVENT_TYPE AuditType,
-                                IN DWORD Flags,
-                                IN POBJECT_TYPE_LIST ObjectTypeList,
-                                IN DWORD ObjectTypeListLength,
-                                IN PGENERIC_MAPPING GenericMapping,
-                                IN BOOL ObjectCreation,
-                                OUT LPDWORD GrantedAccess,
-                                OUT LPBOOL AccessStatus,
-                                OUT LPBOOL pfGenerateOnClose)
+BOOL
+WINAPI
+AccessCheckByTypeResultListAndAuditAlarmW(
+    _In_ LPCWSTR SubsystemName,
+    _In_opt_ LPVOID HandleId,
+    _In_ LPCWSTR ObjectTypeName,
+    _In_opt_ LPCWSTR ObjectName,
+    _In_ PSECURITY_DESCRIPTOR pSecurityDescriptor,
+    _In_opt_ PSID PrincipalSelfSid,
+    _In_ DWORD DesiredAccess,
+    _In_ AUDIT_EVENT_TYPE AuditType,
+    _In_ DWORD Flags,
+    _Inout_updates_opt_(ObjectTypeListLength) POBJECT_TYPE_LIST ObjectTypeList,
+    _In_ DWORD ObjectTypeListLength,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_ BOOL ObjectCreation,
+    _Out_writes_(ObjectTypeListLength) LPDWORD GrantedAccess,
+    _Out_writes_(ObjectTypeListLength) LPDWORD AccessStatusList,
+    _Out_ LPBOOL pfGenerateOnClose)
 {
-    FIXME("%s() not implemented!\n", __FUNCTION__);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    const AUDITED_CHECK Check =
+    {
+        HandleId, NULL, pSecurityDescriptor, PrincipalSelfSid, DesiredAccess, AuditType, Flags, ObjectTypeList,
+        ObjectTypeListLength, GenericMapping, ObjectCreation
+    };
+    AUDITED_NAMES Names;
+
+    InitAuditedNames(&Names, SubsystemName, ObjectTypeName, ObjectName);
+    return CheckAuditedList(&Names, &Check, FALSE, GrantedAccess, AccessStatusList, pfGenerateOnClose);
 }
 
-
-/*
- * @unimplemented
- */
-BOOL WINAPI
-AccessCheckByTypeAndAuditAlarmA(IN LPCSTR SubsystemName,
-                                IN LPVOID HandleId,
-                                IN LPCSTR ObjectTypeName,
-                                IN LPCSTR ObjectName,
-                                IN PSECURITY_DESCRIPTOR pSecurityDescriptor,
-                                IN PSID PrincipalSelfSid,
-                                IN DWORD DesiredAccess,
-                                IN AUDIT_EVENT_TYPE AuditType,
-                                IN DWORD Flags,
-                                IN POBJECT_TYPE_LIST ObjectTypeList,
-                                IN DWORD ObjectTypeListLength,
-                                IN PGENERIC_MAPPING GenericMapping,
-                                IN BOOL ObjectCreation,
-                                OUT LPDWORD GrantedAccess,
-                                OUT LPBOOL AccessStatus,
-                                OUT LPBOOL pfGenerateOnClose)
+BOOL
+WINAPI
+AccessCheckByTypeResultListAndAuditAlarmA(
+    _In_ LPCSTR SubsystemName,
+    _In_opt_ LPVOID HandleId,
+    _In_ LPCSTR ObjectTypeName,
+    _In_opt_ LPCSTR ObjectName,
+    _In_ PSECURITY_DESCRIPTOR pSecurityDescriptor,
+    _In_opt_ PSID PrincipalSelfSid,
+    _In_ DWORD DesiredAccess,
+    _In_ AUDIT_EVENT_TYPE AuditType,
+    _In_ DWORD Flags,
+    _Inout_updates_opt_(ObjectTypeListLength) POBJECT_TYPE_LIST ObjectTypeList,
+    _In_ DWORD ObjectTypeListLength,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_ BOOL ObjectCreation,
+    _Out_writes_(ObjectTypeListLength) LPDWORD GrantedAccess,
+    _Out_writes_(ObjectTypeListLength) LPDWORD AccessStatusList,
+    _Out_ LPBOOL pfGenerateOnClose)
 {
-    FIXME("%s() not implemented!\n", __FUNCTION__);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    const AUDITED_CHECK Check =
+    {
+        HandleId, NULL, pSecurityDescriptor, PrincipalSelfSid, DesiredAccess, AuditType, Flags, ObjectTypeList,
+        ObjectTypeListLength, GenericMapping, ObjectCreation
+    };
+    AUDITED_NAMES Names;
+    BOOL Result;
+
+    if (!CreateAuditedNames(&Names, SubsystemName, ObjectTypeName, ObjectName))
+        return FALSE;
+    Result = CheckAuditedList(&Names, &Check, FALSE, GrantedAccess, AccessStatusList, pfGenerateOnClose);
+    FreeAuditedNames(&Names);
+    return Result;
+}
+
+BOOL
+WINAPI
+AccessCheckByTypeAndAuditAlarmW(
+    _In_ LPCWSTR SubsystemName,
+    _In_opt_ LPVOID HandleId,
+    _In_ LPCWSTR ObjectTypeName,
+    _In_opt_ LPCWSTR ObjectName,
+    _In_ PSECURITY_DESCRIPTOR pSecurityDescriptor,
+    _In_opt_ PSID PrincipalSelfSid,
+    _In_ DWORD DesiredAccess,
+    _In_ AUDIT_EVENT_TYPE AuditType,
+    _In_ DWORD Flags,
+    _Inout_updates_opt_(ObjectTypeListLength) POBJECT_TYPE_LIST ObjectTypeList,
+    _In_ DWORD ObjectTypeListLength,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_ BOOL ObjectCreation,
+    _Out_ LPDWORD GrantedAccess,
+    _Out_ LPBOOL AccessStatus,
+    _Out_ LPBOOL pfGenerateOnClose)
+{
+    const AUDITED_CHECK Check =
+    {
+        HandleId, NULL, pSecurityDescriptor, PrincipalSelfSid, DesiredAccess, AuditType, Flags, ObjectTypeList,
+        ObjectTypeListLength, GenericMapping, ObjectCreation
+    };
+    AUDITED_NAMES Names;
+
+    InitAuditedNames(&Names, SubsystemName, ObjectTypeName, ObjectName);
+    return CheckAudited(&Names, &Check, GrantedAccess, AccessStatus, pfGenerateOnClose);
+}
+
+BOOL
+WINAPI
+AccessCheckByTypeAndAuditAlarmA(
+    _In_ LPCSTR SubsystemName,
+    _In_opt_ LPVOID HandleId,
+    _In_ LPCSTR ObjectTypeName,
+    _In_opt_ LPCSTR ObjectName,
+    _In_ PSECURITY_DESCRIPTOR pSecurityDescriptor,
+    _In_opt_ PSID PrincipalSelfSid,
+    _In_ DWORD DesiredAccess,
+    _In_ AUDIT_EVENT_TYPE AuditType,
+    _In_ DWORD Flags,
+    _Inout_updates_opt_(ObjectTypeListLength) POBJECT_TYPE_LIST ObjectTypeList,
+    _In_ DWORD ObjectTypeListLength,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_ BOOL ObjectCreation,
+    _Out_ LPDWORD GrantedAccess,
+    _Out_ LPBOOL AccessStatus,
+    _Out_ LPBOOL pfGenerateOnClose)
+{
+    const AUDITED_CHECK Check =
+    {
+        HandleId, NULL, pSecurityDescriptor, PrincipalSelfSid, DesiredAccess, AuditType, Flags, ObjectTypeList,
+        ObjectTypeListLength, GenericMapping, ObjectCreation
+    };
+    AUDITED_NAMES Names;
+    BOOL Result;
+
+    if (!CreateAuditedNames(&Names, SubsystemName, ObjectTypeName, ObjectName))
+        return FALSE;
+    Result = CheckAudited(&Names, &Check, GrantedAccess, AccessStatus, pfGenerateOnClose);
+    FreeAuditedNames(&Names);
+    return Result;
 }
 
 /* EOF */
