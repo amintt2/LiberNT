@@ -359,19 +359,21 @@ ULONG CDECL ldap_sasl_bind_sW( LDAP *ld, const PWCHAR dn, const PWCHAR mechanism
     credU.bv_val = cred->bv_val;
     ret = map_error( ldap_sasl_bind_s( CTX(ld), dnU, mechanismU, &credU, serverctrlsU, clientctrlsU, &dataU ) );
 
+#ifdef __LIBERNT__
+    /* the server credentials are optional; those of an unfinished bind are the challenge for the next step */
+    *serverdata = NULL;
+    if (dataU && (ret == WLDAP32_LDAP_SUCCESS || ret == WLDAP32_LDAP_SASL_BIND_IN_PROGRESS) &&
+        !(*serverdata = bervalUtoW( dataU ))) ret = WLDAP32_LDAP_NO_MEMORY;
+    ber_bvfree( dataU );
+#else
     if (ret == WLDAP32_LDAP_SUCCESS)
     {
         BERVAL *ptr;
-#ifdef __LIBERNT__
-        /* the server credentials are optional */
-        if (!dataU) *serverdata = NULL;
-        else if (!(ptr = bervalUtoW( dataU ))) ret = WLDAP32_LDAP_NO_MEMORY;
-#else
         if (!(ptr = bervalUtoW( dataU ))) ret = WLDAP32_LDAP_NO_MEMORY;
-#endif
         else *serverdata = ptr;
         ber_bvfree( dataU );
     }
+#endif
 
 exit:
     free( dnU );
