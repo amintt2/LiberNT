@@ -1227,6 +1227,18 @@ BOOL WINAPI CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert,
     {
         ret = CRYPT_AcquirePrivateKeyFromProvInfo(pCert, dwFlags, info,
          &keyContext.hCryptProv, &keyContext.dwKeySpec);
+#ifdef __LIBERNT__
+        if (ret && (dwFlags & CRYPT_ACQUIRE_COMPARE_KEY_FLAG) &&
+         !CertIsPrivateKeyOf(pCert, keyContext.hCryptProv, keyContext.dwKeySpec))
+        {
+            if (keyContext.dwKeySpec == CERT_NCRYPT_KEY_SPEC)
+                NCryptFreeObject(keyContext.hCryptProv);
+            else
+                CryptReleaseContext(keyContext.hCryptProv, 0);
+            SetLastError(NTE_BAD_PUBLIC_KEY);
+            ret = FALSE;
+        }
+#endif
         if (ret)
         {
             *phCryptProv = keyContext.hCryptProv;
@@ -2195,6 +2207,23 @@ BOOL WINAPI CertVerifySubjectCertificateContext(PCCERT_CONTEXT pSubject,
     }
     if (*pdwFlags & CERT_STORE_REVOCATION_FLAG)
     {
+#ifdef __LIBERNT__
+        PCCRL_CONTEXT crl = NULL;
+        DWORD flags;
+
+        /* FIXME: what if the CRL has expired? */
+        do {
+            flags = CERT_STORE_SIGNATURE_FLAG;
+            crl = pIssuer ? CertGetCRLFromStore(pSubject->hCertStore, pIssuer, crl, &flags) : NULL;
+        } while (crl && flags);
+        if (crl)
+        {
+            if (CertVerifyCRLRevocation(pSubject->dwCertEncodingType,
+             pSubject->pCertInfo, 1, (PCRL_INFO *)&crl->pCrlInfo))
+                *pdwFlags &= ~CERT_STORE_REVOCATION_FLAG;
+            CertFreeCRLContext(crl);
+        }
+#else
         DWORD flags = 0;
         PCCRL_CONTEXT crl = CertGetCRLFromStore(pSubject->hCertStore, pSubject,
          NULL, &flags);
@@ -2206,6 +2235,7 @@ BOOL WINAPI CertVerifySubjectCertificateContext(PCCERT_CONTEXT pSubject,
              pSubject->pCertInfo, 1, (PCRL_INFO *)&crl->pCrlInfo))
                 *pdwFlags &= CERT_STORE_REVOCATION_FLAG;
         }
+#endif
         else
             *pdwFlags |= CERT_STORE_NO_CRL_FLAG;
     }
@@ -4135,6 +4165,7 @@ end:
     return context;
 }
 
+#ifndef __LIBERNT__
 BOOL WINAPI CertVerifyCTLUsage(DWORD dwEncodingType, DWORD dwSubjectType,
                                void *pvSubject, PCTL_USAGE pSubjectUsage, DWORD dwFlags,
                                PCTL_VERIFY_USAGE_PARA pVerifyUsagePara,
@@ -4146,6 +4177,7 @@ BOOL WINAPI CertVerifyCTLUsage(DWORD dwEncodingType, DWORD dwSubjectType,
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
+#endif
 
 const void * WINAPI CertCreateContext(DWORD dwContextType, DWORD dwEncodingType,
                                       const BYTE *pbEncoded, DWORD cbEncoded,

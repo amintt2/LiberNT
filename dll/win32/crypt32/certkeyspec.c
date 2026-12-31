@@ -77,3 +77,18 @@ CertSetKeySpec(PCCERT_CONTEXT Context, const DWORD *KeySpec)
     return CertSetCertificateContextProperty(Context, CERT_KEY_CONTEXT_PROP_ID, CERT_STORE_NO_CRYPT_RELEASE_FLAG,
                                              &KeyContext);
 }
+
+BOOL
+CertIsPrivateKeyOf(PCCERT_CONTEXT Context, HCRYPTPROV_OR_NCRYPT_KEY_HANDLE Key, DWORD KeySpec)
+{
+    CERT_PUBLIC_KEY_INFO *Public;
+    DWORD Size = 0;
+    BOOL Matches;
+
+    if (!CryptExportPublicKeyInfo(Key, KeySpec, X509_ASN_ENCODING, NULL, &Size) || !(Public = CryptMemAlloc(Size)))
+        return FALSE;
+    Matches = CryptExportPublicKeyInfo(Key, KeySpec, X509_ASN_ENCODING, Public, &Size) &&
+              CertComparePublicKeyInfo(X509_ASN_ENCODING, &Context->pCertInfo->SubjectPublicKeyInfo, Public);
+    CryptMemFree(Public);
+    return Matches;
+}

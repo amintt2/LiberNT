@@ -1138,7 +1138,11 @@ HCERTSTORE WINAPI CertOpenStore(LPCSTR lpszStoreProvider,
     else if (!stricmp(lpszStoreProvider, sz_CERT_STORE_PROV_MEMORY))
         openFunc = CRYPT_MemOpenStore;
     else if (!stricmp(lpszStoreProvider, sz_CERT_STORE_PROV_FILENAME_W))
+#ifdef __LIBERNT__
+        openFunc = CRYPT_FileNameOpenStoreW;
+#else
         openFunc = CRYPT_FileOpenStore;
+#endif
     else if (!stricmp(lpszStoreProvider, sz_CERT_STORE_PROV_SYSTEM))
         openFunc = CRYPT_SysOpenStoreW;
     else if (!stricmp(lpszStoreProvider, sz_CERT_STORE_PROV_PKCS7))
@@ -1233,6 +1237,7 @@ BOOL WINAPI CertDeleteCertificateFromStore(PCCERT_CONTEXT pCertContext)
     return ret;
 }
 
+#ifndef __LIBERNT__
 BOOL WINAPI CertAddCRLContextToStore(HCERTSTORE hCertStore,
  PCCRL_CONTEXT pCrlContext, DWORD dwAddDisposition,
  PCCRL_CONTEXT* ppStoreContext)
@@ -1356,6 +1361,7 @@ BOOL WINAPI CertAddCRLContextToStore(HCERTSTORE hCertStore,
     TRACE("returning %d\n", ret);
     return ret;
 }
+#endif
 
 BOOL WINAPI CertDeleteCRLFromStore(PCCRL_CONTEXT pCrlContext)
 {

@@ -403,8 +403,14 @@ PCCRL_CONTEXT WINAPI CertFindCRLInStore(HCERTSTORE hCertStore,
         compare = compare_crl_issued_for;
         break;
     default:
+#ifdef __LIBERNT__
+        CertFreeCRLContext(pPrevCrlContext);
+        SetLastError(E_INVALIDARG);
+        return NULL;
+#else
         FIXME("find type %08lx unimplemented\n", dwFindType);
         compare = NULL;
+#endif
     }
 
     if (compare)

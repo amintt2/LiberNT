@@ -562,6 +562,15 @@ struct export_cert_store_params
 #ifdef __LIBERNT__
 PCCERT_CONTEXT CertFindBySearchType(HCERTSTORE Store, DWORD Encoding, DWORD Flags, DWORD Type,
  const void *Parameter, PCCERT_CONTEXT Previous);
+BOOL CertIsPrivateKeyOf(PCCERT_CONTEXT Context, HCRYPTPROV_OR_NCRYPT_KEY_HANDLE Key, DWORD KeySpec);
+BOOL CtlIsSearchValid(DWORD Type, const void *Parameter);
+BOOL CtlMatchesUsage(PCCTL_CONTEXT Ctl, DWORD Type, DWORD Flags, const void *Parameter);
+BOOL CtlMatchesSubject(PCCTL_CONTEXT Ctl, DWORD Type, DWORD Flags, const void *Parameter);
+LPCWSTR CRYPT_StrongSignKeyName(const CERT_PUBLIC_KEY_INFO *key);
+const WCHAR *CRYPT_FindStrongSignPair(const WCHAR *list, LPCWSTR first, LPCWSTR second);
+BOOL StrongSignIsValid(const CERT_STRONG_SIGN_PARA *Para);
+void StrongSignCheckChain(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Para, DWORD Flags, BOOL Revocation);
+void ChainCheckIssuancePolicy(CERT_CHAIN_CONTEXT *Chain, const CERT_USAGE_MATCH *Request);
 
 #endif
 enum unix_funcs

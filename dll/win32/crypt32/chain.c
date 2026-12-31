@@ -133,6 +133,11 @@ HCERTCHAINENGINE CRYPT_CreateChainEngine(HCERTSTORE root, DWORD system_store, co
         if(config->cbSize >= sizeof(CERT_CHAIN_ENGINE_CONFIG) && config->hExclusiveRoot)
 #endif
             root = CertDuplicateStore(config->hExclusiveRoot);
+#ifdef __LIBERNT__
+        /* FIXME: peer trust is not granted; without exclusive roots nothing is trusted */
+        else if (config->cbSize >= FIELD_OFFSET(CERT_CHAIN_ENGINE_CONFIG, dwExclusiveFlags) && config->hExclusiveTrustedPeople)
+            root = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+#endif
         else if (config->hRestrictedRoot)
             root = CertDuplicateStore(config->hRestrictedRoot);
         else
@@ -2828,6 +2833,7 @@ typedef struct _CERT_CHAIN_PARA_NO_EXTRA_FIELDS {
 } CERT_CHAIN_PARA_NO_EXTRA_FIELDS;
 
 #ifdef __LIBERNT__
+#define CHAIN_PARA_NO_STRONG_SIGN_SIZE FIELD_OFFSET(CERT_CHAIN_PARA, pStrongSignPara)
 #define CHAIN_DEFAULT_ACCUMULATIVE_URL_TIMEOUT 20000
 #endif
 
@@ -2875,7 +2881,11 @@ static void CRYPT_VerifyChainRevocation(const CertificateChainEngine *engine,
             revocationPara.rgCertStore = &hAdditionalStore;
             revocationPara.hCrlStore = hAdditionalStore;
         }
+#ifdef __LIBERNT__
+        if (pChainPara->cbSize >= CHAIN_PARA_NO_STRONG_SIGN_SIZE)
+#else
         if (pChainPara->cbSize == sizeof(CERT_CHAIN_PARA))
+#endif
         {
             revocationPara.dwUrlRetrievalTimeout =
              pChainPara->dwUrlRetrievalTimeout;
@@ -3057,9 +3067,14 @@ static void CRYPT_CheckUsages(PCERT_CHAIN_CONTEXT chain,
              CERT_TRUST_IS_NOT_VALID_FOR_USAGE;
         }
     }
+#ifdef __LIBERNT__
+    if (pChainPara->cbSize >= CHAIN_PARA_NO_STRONG_SIGN_SIZE)
+        ChainCheckIssuancePolicy(chain, &pChainPara->RequestedIssuancePolicy);
+#else
     if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA) &&
      pChainPara->RequestedIssuancePolicy.Usage.cUsageIdentifier)
         FIXME("unimplemented for RequestedIssuancePolicy\n");
+#endif
 }
 
 static void dump_usage_match(LPCSTR name, const CERT_USAGE_MATCH *usageMatch)
@@ -3080,7 +3095,11 @@ static void dump_chain_para(const CERT_CHAIN_PARA *pChainPara)
     TRACE_(chain)("%ld\n", pChainPara->cbSize);
     if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA_NO_EXTRA_FIELDS))
         dump_usage_match("RequestedUsage", &pChainPara->RequestedUsage);
+#ifdef __LIBERNT__
+    if (pChainPara->cbSize >= CHAIN_PARA_NO_STRONG_SIGN_SIZE)
+#else
     if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA))
+#endif
     {
         dump_usage_match("RequestedIssuancePolicy",
          &pChainPara->RequestedIssuancePolicy);
@@ -3192,6 +3211,12 @@ BOOL WINAPI CertGetCertificateChain(HCERTCHAINENGINE hChainEngine,
         return FALSE;
     }
 
+#ifdef __LIBERNT__
+    if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA) && pChainPara->pStrongSignPara &&
+     !StrongSignIsValid(pChainPara->pStrongSignPara))
+        return FALSE;
+#endif
+
     if (TRACE_ON(chain))
         dump_chain_para(pChainPara);
     /* FIXME: what about HCCE_LOCAL_MACHINE? */
@@ -3221,6 +3246,10 @@ BOOL WINAPI CertGetCertificateChain(HCERTCHAINENGINE hChainEngine,
          pChainPara, dwFlags);
         CRYPT_CheckUsages(pChain, pChainPara);
 #ifdef __LIBERNT__
+        if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA) && pChainPara->pStrongSignPara)
+            StrongSignCheckChain(pChain, pChainPara->pStrongSignPara, pChainPara->dwStrongSignFlags,
+             (dwFlags & (CERT_CHAIN_REVOCATION_CHECK_END_CERT | CERT_CHAIN_REVOCATION_CHECK_CHAIN |
+             CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT)) != 0);
         CRYPT_CheckRootNotBefore(pChain, pChainPara);
 #endif
         TRACE_(chain)("error status: %08lx\n",
@@ -3259,6 +3288,7 @@ VOID WINAPI CertFreeCertificateChain(PCCERT_CHAIN_CONTEXT pChainContext)
     }
 }
 
+#ifndef __LIBERNT__
 PCCERT_CHAIN_CONTEXT WINAPI CertFindChainInStore(HCERTSTORE store,
  DWORD certEncodingType, DWORD findFlags, DWORD findType,
  const void *findPara, PCCERT_CHAIN_CONTEXT prevChainContext)
@@ -3267,6 +3297,7 @@ PCCERT_CHAIN_CONTEXT WINAPI CertFindChainInStore(HCERTSTORE store,
      findFlags, findType, findPara, prevChainContext);
     return NULL;
 }
+#endif
 
 static void find_element_with_error(PCCERT_CHAIN_CONTEXT chain, DWORD error,
  LONG *iChain, LONG *iElement)

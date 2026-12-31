@@ -16,14 +16,18 @@ list(APPEND SOURCE
     certkeyspec.c
     certname.c
     chain.c
+    chainfind.c
     cmsenvelope.c
     collectionstore.c
     context.c
+    contextadd.c
     crl.c
     ctl.c
+    ctlusage.c
     decode.c
     encode.c
     filestore.c
+    issuancepolicy.c
     keysign.c
     main.c
     message.c
@@ -42,6 +46,7 @@ list(APPEND SOURCE
     sip.c
     store.c
     str.c
+    strongsign.c
     reactos/lntcrypt.c
     reactos/store.c
     reactos/unixlib.c

@@ -1192,6 +1192,8 @@ typedef struct _CERT_CHAIN_PARA {
     BOOL             fCheckRevocationFreshnessTime;
     DWORD            dwRevocationFreshnessTime;
     LPFILETIME       pftCacheResync;
+    const struct _CERT_STRONG_SIGN_PARA *pStrongSignPara;
+    DWORD            dwStrongSignFlags;
 #endif
 } CERT_CHAIN_PARA, *PCERT_CHAIN_PARA;
 
@@ -9893,6 +9895,10 @@ struct _CERT_CHAIN_FIND_BY_ISSUER_PARA
     CERT_NAME_BLOB *rgIssuer;
     PFN_CERT_CHAIN_FIND_BY_ISSUER_CALLBACK pfnFindCallback;
     void *pvFindArg;
+#ifdef CERT_CHAIN_FIND_BY_ISSUER_PARA_HAS_EXTRA_FIELDS
+    DWORD *pdwIssuerChainIndex;
+    DWORD *pdwIssuerElementIndex;
+#endif
 };
 
 typedef struct _CERT_CHAIN_FIND_BY_ISSUER_PARA CERT_CHAIN_FIND_BY_ISSUER_PARA;
