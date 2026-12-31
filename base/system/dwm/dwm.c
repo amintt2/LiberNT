@@ -395,7 +395,9 @@ DwmGhostFrame(PDWM_FRAME_HEADER Header, PDWM_WIN Windows)
         Shown = TRUE;
         SetRect(&Place, Ghost->Window.x, Ghost->Window.y, Ghost->Window.x + Ghost->Window.cx, Ghost->Window.y + Ghost->Window.cy);
         UnionRect(&Damage, &Damage, &Place);
-        if (Driven >= 1 && Driven <= 1001)
+        if (Header->ReducedMotion)
+            Progress = 1.0;
+        else if (Driven >= 1 && Driven <= 1001)
             Progress = (Driven - 1) / 1000.0;
         else
         {

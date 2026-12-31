@@ -235,6 +235,38 @@ static VOID StaysInPlaceWhenReduced(VOID)
     HOST_CHECK(!IntCompositionEvaluateAnimation(Entry, PreciseTime, &Window.rcClient, &Window.rcClient));
 }
 
+static VOID StopsWhenSwitchedOff(VOID)
+{
+    ULONG Alpha;
+    LONG Offset;
+
+    Begin(60);
+    Pull(&Alpha);
+    PreciseTime += 20 * SECOND / 1000;
+    Offset = Pull(&Alpha);
+    HOST_CHECK(Offset > 0 && Alpha > 0 && Alpha < 255);
+    PreciseTime += SECOND / 1000;
+    gspv.dwUserPrefMask = 0;
+    HOST_CHECK_MSG(Pull(&Alpha) == 0, "a slide goes on after the switch");
+    HOST_CHECK(Alpha == 255);
+    HOST_CHECK(Frame.Header.ReducedMotion == 1 && Frame.Header.Dirty == 1);
+    HOST_CHECK(Frame.Header.DmgT <= Window.rcWindow.top && Frame.Header.DmgB >= Window.rcWindow.bottom + Offset);
+
+    Begin(60);
+    PreciseTime += SECOND;
+    Pull(&Alpha);
+    PreciseTime += SECOND;
+    HOST_CHECK(Pull(&Alpha) == 0 && Alpha == 255);
+    Request = DWM_TRANSITION_PACK(2, 255, 0, LENGTH);
+    Pull(&Alpha);
+    PreciseTime += 20 * SECOND / 1000;
+    Pull(&Alpha);
+    HOST_CHECK(Alpha > 0 && Alpha < 255);
+    gspv.dwUserPrefMask = 0;
+    Pull(&Alpha);
+    HOST_CHECK_MSG(Alpha == 0, "a closing panel still shows %u after the switch", Alpha);
+}
+
 /* DWM_PROP_TRANSITION_PROGRESS holds an animation at one place for longer than it would take */
 static VOID MovesOnFromWhereItIsHeld(VOID)
 {
@@ -318,6 +350,7 @@ int main(void)
     }
     MovesOnFromWhereItIs();
     StaysInPlaceWhenReduced();
+    StopsWhenSwitchedOff();
     MovesOnFromWhereItIsHeld();
     OnItsOwnMonitor(60, 144, TRUE);
     OnItsOwnMonitor(60, 144, FALSE);

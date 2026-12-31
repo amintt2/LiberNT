@@ -4244,6 +4244,12 @@ IntCompositionReducedMotion(VOID)
     return !(gspv.dwUserPrefMask & UPM_CLIENTAREAANIMATION);
 }
 
+static LONGLONG
+IntCompositionReducedLength(_In_ ULONG ToAlpha)
+{
+    return MotionGet(ToAlpha != 0 ? MotionWindowOpen : MotionWindowClose, 100, TRUE).Length * 10000LL;
+}
+
 static ULONG
 IntCompositionBezierAxis(_In_ ULONG t, _In_ ULONG P1, _In_ ULONG P2)
 {
@@ -4520,10 +4526,8 @@ IntCompositionApplyTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd, _In_
 
     if (IntCompositionReducedMotion())
     {
-        MOTION Motion = MotionGet(Entry->TransToAlpha != 0 ? MotionWindowOpen : MotionWindowClose, 100, TRUE);
-
         From = *(PRECTL)&Wnd->rcWindow;
-        Entry->TransDuration = min(Entry->TransDuration, (LONGLONG)Motion.Length * 10000LL);
+        Entry->TransDuration = min(Entry->TransDuration, IntCompositionReducedLength(Entry->TransToAlpha));
     }
     Entry->TransDriven = -1;
     Entry->TransDx = From.left - Wnd->rcWindow.left;
@@ -4606,6 +4610,10 @@ IntCompositionEvaluateTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd,
     Elapsed = IntCompositionDrivenElapsed(Wnd, Now - Entry->TransStart, Entry->TransDuration, &Entry->TransDriven);
     if (Elapsed < 0)
         Elapsed = 0;
+    /* The switch was turned while it ran: only what a new transition may still do goes on */
+    if (IntCompositionReducedMotion() &&
+        (Entry->TransDx != 0 || Entry->TransDy != 0 || Entry->TransDuration > IntCompositionReducedLength(Entry->TransToAlpha)))
+        Elapsed = Entry->TransDuration;
     if (Elapsed >= Entry->TransDuration)
     {
         Entry->TransActive = FALSE;
@@ -7344,6 +7352,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
     if (UserGetDesktopWindow() != NULL && AtomDwmCloseTransitionProgress != 0)
         Frame.CloseProgress = (ULONG)(ULONG_PTR)UserGetProp(UserGetDesktopWindow(), AtomDwmCloseTransitionProgress, FALSE);
     Frame.ClosedCount = g_DwmClosedCount;
+    Frame.ReducedMotion = IntCompositionReducedMotion();
     Frame.Displays = gpmdev != NULL ? gpmdev->cDev : 1;
     Frame.GlassClip = UserGetDesktopWindow() != NULL && AtomDwmGlassClip != 0 &&
                       UserGetProp(UserGetDesktopWindow(), AtomDwmGlassClip, FALSE) != NULL;

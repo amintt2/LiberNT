@@ -159,6 +159,22 @@ void DwmGpuComposeDirectOutput(const RECT *Output)
 
 DWM_GPU_RESULT DwmGpuComposeEnd(void) { return DWM_GPU_COMPLETE; }
 
+BOOL WINAPI SetRect(LPRECT Rect, int Left, int Top, int Right, int Bottom)
+{
+    *Rect = (RECT){Left, Top, Right, Bottom};
+    return TRUE;
+}
+
+BOOL WINAPI UnionRect(LPRECT Rect, const RECT *First, const RECT *Second)
+{
+    if (First->left >= First->right || First->top >= First->bottom)
+        *Rect = *Second;
+    else
+        *Rect = (RECT){min(First->left, Second->left), min(First->top, Second->top), max(First->right, Second->right),
+                       max(First->bottom, Second->bottom)};
+    return TRUE;
+}
+
 ULONG_PTR Zero(void) { return 0; }
 ULONG_PTR One(void) { return 1; }
 #pragma GCC diagnostic ignored "-Wattribute-alias"
@@ -223,8 +239,34 @@ static void PacesTheChangedMonitor(ULONG Primary, ULONG Second)
     g_originX = 0;
 }
 
+static void ClosingWindowStops(void)
+{
+    static DWM_FRAME_HEADER Header;
+    static DWM_WIN Windows[DWM_MAX_WINDOWS];
+
+    memset(&Header, 0, sizeof(Header));
+    Header.CloseProgress = 1 + 500;
+    g_ghosts[0].Used = TRUE;
+    g_ghosts[0].View = &g_views[5];
+    g_views[5].Pinned = TRUE;
+    g_ghosts[0].Scale = 960;
+    g_ghosts[0].Window.x = 100;
+    g_ghosts[0].Window.y = 50;
+    g_ghosts[0].Window.cx = 200;
+    g_ghosts[0].Window.cy = 80;
+    HOST_CHECK(DwmGhostFrame(&Header, Windows) && Header.Count == 1 && Windows[0].Alpha > 0 && Windows[0].Alpha < 255);
+    Header.Count = Header.Dirty = 0;
+    Header.DmgR = Header.DmgB = 0;
+    Header.ReducedMotion = 1;
+    HOST_CHECK(DwmGhostFrame(&Header, Windows) && Header.Dirty == 1);
+    HOST_CHECK_MSG(Header.Count == 0 && !g_ghosts[0].Used && !g_views[5].Pinned, "a closing window goes on after the switch");
+    HOST_CHECK(Header.DmgL == 100 && Header.DmgT == 50 && Header.DmgR == 300 && Header.DmgB == 130);
+    HOST_CHECK(!DwmGhostFrame(&Header, Windows));
+}
+
 int main(void)
 {
+    ClosingWindowStops();
     PacesTheChangedMonitor(60, 144);
     PacesTheChangedMonitor(144, 60);
     g_qpcPerSecond = g_refreshPeriodQpc = 0;

@@ -735,6 +735,7 @@ typedef struct _DWM_FRAME_HEADER
     ULONG FlipDirect;         /* out: a window outside this frame is shown on the monitor below without dwm */
     LONG  FlipL, FlipT;       /* out: that monitor, screen px */
     LONG  FlipR, FlipB;
+    ULONG ReducedMotion;      /* out: animation effects are off, no closing window goes on */
     ULONG RateCount;          /* out: monitors in Rates, at least 1, the primary one first */
     DWM_OUTPUT_RATE Rates[DWM_MAX_GPU_OUTPUTS];
 } DWM_FRAME_HEADER, *PDWM_FRAME_HEADER;

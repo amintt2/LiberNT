@@ -726,6 +726,9 @@ ShellMotion(MOTION_ACTION Action)
 double
 ShellPlasmaSlideValue(ULONGLONG Elapsed, BOOL bOut)
 {
+    if (!ShellPlasmaAnimations())
+        return bOut ? 0.0 : 1.0;
+
     double Value = MotionPosition(Elapsed, ShellMotion(bOut ? MotionPanelClose : MotionPanelOpen).Length) / (double)MotionOne;
 
     return bOut ? 1.0 - Value : Value;
