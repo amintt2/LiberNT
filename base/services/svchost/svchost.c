@@ -1314,4 +1314,7 @@ wmainCRTStartup (
 
     /* And call into ADVAPI32 to get our services going */
     StartServiceCtrlDispatcherW(pServiceTable);
+
+    /* Returning would end only this thread and leave the process to its idle pool threads */
+    ExitProcess(0);
 }
