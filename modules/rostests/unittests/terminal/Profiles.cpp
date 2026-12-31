@@ -232,6 +232,44 @@ static void TestMerge(void)
     ok(settings.Profiles[0].CommandLine == L"C:\\Gone\\pwsh.exe", "a profile changed with no pwsh installed\n");
 }
 
+static void TestUnixShell(void)
+{
+    DetectedPrograms none, all;
+    Profile cmd = Named(L"Command Prompt", L"%SystemRoot%\\System32\\cmd.exe");
+    Settings settings;
+
+    all.UnixShell = true;
+    all.WindowsPowerShell = true;
+
+    settings.Profiles.assign(1, cmd);
+    SettingsStore::MergeDetectedProfiles(settings, cmd, all);
+    SettingsStore::ChooseDefaultProfile(settings);
+    ok(settings.DefaultProfile == L"Unix Shell", "the default profile is %ls\n", settings.DefaultProfile.c_str());
+    ok(settings.Profiles.size() == 3, "%u profiles\n", (unsigned)settings.Profiles.size());
+    if (settings.Profiles.size() == 3)
+    {
+        ok(settings.Profiles[0].CommandLine == L"%SystemRoot%\\UnixTools\\sh.exe -l -d .", "the Unix shell runs %ls\n",
+           settings.Profiles[0].CommandLine.c_str());
+        ok(settings.Profiles[1].Name == L"Command Prompt" && settings.Profiles[1].CommandLine == cmd.CommandLine,
+           "profile 1 is %ls\n", settings.Profiles[1].Name.c_str());
+        ok(settings.Profiles[2].Name == L"Windows PowerShell", "profile 2 is %ls\n", settings.Profiles[2].Name.c_str());
+    }
+
+    settings = Settings();
+    settings.Profiles.assign(1, cmd);
+    SettingsStore::MergeDetectedProfiles(settings, cmd, none);
+    SettingsStore::ChooseDefaultProfile(settings);
+    ok(settings.DefaultProfile == L"Command Prompt", "without a Unix shell the default profile is %ls\n",
+       settings.DefaultProfile.c_str());
+    ok(settings.Profiles.size() == 1, "%u profiles without a Unix shell\n", (unsigned)settings.Profiles.size());
+
+    settings.DefaultProfile = L"Command Prompt";
+    SettingsStore::MergeDetectedProfiles(settings, cmd, all);
+    ok(settings.DefaultProfile == L"Command Prompt", "an existing choice became %ls\n", settings.DefaultProfile.c_str());
+    ok(settings.Profiles.front().Name == L"Command Prompt", "an existing list now starts with %ls\n",
+       settings.Profiles.front().Name.c_str());
+}
+
 static void TestSchemes(void)
 {
     Settings settings = SettingsStore::Defaults();
@@ -268,6 +306,7 @@ START_TEST(Profiles)
     TestFindPowerShell();
     TestRoots();
     TestMerge();
+    TestUnixShell();
     TestSchemes();
     RemoveTree(Base);
 }

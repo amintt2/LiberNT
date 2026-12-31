@@ -123,6 +123,7 @@ struct Settings
 
 struct DetectedPrograms
 {
+    bool UnixShell = false;
     bool WindowsPowerShell = false;
     std::wstring PowerShell;
     bool Ubuntu = false;
@@ -136,6 +137,7 @@ std::vector<std::wstring> PowerShellRoots();
 std::wstring FindPowerShell(const std::vector<std::wstring> &roots);
 DetectedPrograms DetectPrograms();
 void MergeDetectedProfiles(Settings &settings, const Profile &base, const DetectedPrograms &found);
+void ChooseDefaultProfile(Settings &settings);
 Settings Defaults();
 /* Loads the settings file, creating it with the defaults when it does not exist. */
 Settings Load(std::wstring *error);

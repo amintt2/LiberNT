@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "json.h"
 
+#include <algorithm>
 #include <shlobj.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -63,6 +64,8 @@ struct SchemeSource
     COLORREF Selection;
     COLORREF Table[16];
 };
+
+const wchar_t UnixShellName[] = L"Unix Shell";
 
 /* The LiberNT schemes are this project's own palettes; Solarized and Tango keep the
    published values of those palettes, and the Campbell schemes those of Windows Terminal. */
@@ -208,6 +211,16 @@ bool FileExistsInSystem(const wchar_t *name)
         return false;
     wcscat_s(path, MAX_PATH, L"\\");
     wcscat_s(path, MAX_PATH, name);
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool UnixShellExists()
+{
+    wchar_t path[MAX_PATH];
+    UINT length = GetSystemWindowsDirectoryW(path, MAX_PATH);
+
+    if (!length || length >= MAX_PATH || wcscat_s(path, MAX_PATH, L"\\UnixTools\\sh.exe"))
+        return false;
     return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
@@ -516,6 +529,7 @@ DetectPrograms()
 {
     DetectedPrograms found;
 
+    found.UnixShell = UnixShellExists();
     found.WindowsPowerShell = FileExistsInSystem(L"WindowsPowerShell\\v1.0\\powershell.exe");
     found.PowerShell = FindPowerShell(PowerShellRoots());
     found.Ubuntu = FileExistsInSystem(L"lxterm.exe");
@@ -525,6 +539,13 @@ DetectPrograms()
 void
 MergeDetectedProfiles(Settings &settings, const Profile &base, const DetectedPrograms &found)
 {
+    if (found.UnixShell && ShouldAdd(settings, UnixShellName))
+    {
+        Profile shell = base;
+        shell.Name = UnixShellName;
+        shell.CommandLine = L"%SystemRoot%\\UnixTools\\sh.exe -l -d .";
+        settings.Profiles.push_back(shell);
+    }
     if (found.WindowsPowerShell && ShouldAdd(settings, L"Windows PowerShell"))
     {
         Profile powershell = base;
@@ -566,6 +587,17 @@ MergeDetectedProfiles(Settings &settings, const Profile &base, const DetectedPro
     }
 }
 
+void
+ChooseDefaultProfile(Settings &settings)
+{
+    std::vector<Profile>::iterator shell = std::find_if(settings.Profiles.begin(), settings.Profiles.end(),
+        [](const Profile &profile) { return profile.Name == UnixShellName; });
+
+    if (shell != settings.Profiles.end())
+        std::rotate(settings.Profiles.begin(), shell, shell + 1);
+    settings.DefaultProfile = settings.Profiles.front().Name;
+}
+
 Settings
 Defaults()
 {
@@ -579,11 +611,10 @@ Defaults()
     cmd.FontFace = L"Lucida Console";
     settings.Profiles.push_back(cmd);
     MergeDetectedProfiles(settings, cmd, DetectPrograms());
+    ChooseDefaultProfile(settings);
 
     for (const SchemeSource &source : BuiltInSchemes)
         settings.Schemes.push_back(SchemeFromSource(source));
-
-    settings.DefaultProfile = cmd.Name;
 
     AddBinding(settings, Action::NewTab, 0, L"ctrl+shift+t");
     AddBinding(settings, Action::DuplicateTab, 0, L"ctrl+shift+d");
