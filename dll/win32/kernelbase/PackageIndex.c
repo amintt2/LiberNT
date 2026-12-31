@@ -108,14 +108,40 @@ GetPackagesByPackageFamily(
 
 LONG
 WINAPI
+GetStagedPackagePathByFullName(
+    _In_ PCWSTR PackageFullName,
+    _Inout_ UINT32 *PathLength,
+    _Out_writes_opt_(*PathLength) PWSTR Path)
+{
+    UINT32 Required;
+    PWSTR Folder;
+    LONG Error;
+
+    if (!PackageFullName || !PathLength || (!Path && *PathLength) || !IsValidPackageFullName(PackageFullName))
+        return ERROR_INVALID_PARAMETER;
+
+    Error = AppxIndexReadStagedPath(PackageFullName, &Folder);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+
+    Required = lstrlenW(Folder) + 1;
+    if (*PathLength < Required)
+        Error = ERROR_INSUFFICIENT_BUFFER;
+    else
+        CopyMemory(Path, Folder, Required * sizeof(WCHAR));
+    *PathLength = Required;
+    AppxIndexFree(Folder);
+    return Error;
+}
+
+LONG
+WINAPI
 GetPackagePathByFullName(
     _In_ PCWSTR PackageFullName,
     _Inout_ UINT32 *PathLength,
     _Out_writes_opt_(*PathLength) PWSTR Path)
 {
     WCHAR Sid[APPX_INDEX_NAME_SIZE];
-    UINT32 Required;
-    PWSTR Folder;
     LONG Error;
 
     if (!PackageFullName || !PathLength || (!Path && *PathLength) || !IsValidPackageFullName(PackageFullName))
@@ -126,16 +152,5 @@ GetPackagePathByFullName(
         return Error;
     if (!AppxIndexHasUser(Sid, PackageFullName))
         return ERROR_NOT_FOUND;
-    Error = AppxIndexReadString(PackageFullName, APPX_VALUE_PATH, &Folder);
-    if (Error != ERROR_SUCCESS)
-        return Error == ERROR_FILE_NOT_FOUND || Error == ERROR_KEY_DELETED ? ERROR_NOT_FOUND : Error;
-
-    Required = lstrlenW(Folder) + 1;
-    if (*PathLength < Required)
-        Error = ERROR_INSUFFICIENT_BUFFER;
-    else
-        CopyMemory(Path, Folder, Required * sizeof(WCHAR));
-    *PathLength = Required;
-    AppxIndexFree(Folder);
-    return Error;
+    return GetStagedPackagePathByFullName(PackageFullName, PathLength, Path);
 }

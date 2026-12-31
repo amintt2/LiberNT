@@ -48,6 +48,7 @@ LONG AppxIndexListUser(_In_ PCWSTR Sid, _Outptr_ PAPPX_NAME_LIST *List);
 LONG AppxIndexCurrentUser(_Out_writes_(APPX_INDEX_NAME_SIZE) PWSTR Sid);
 BOOL AppxIndexHasUser(_In_ PCWSTR Sid, _In_ PCWSTR FullName);
 LONG AppxIndexReadString(_In_ PCWSTR FullName, _In_ PCWSTR Value, _Outptr_ PWSTR *Data);
+LONG AppxIndexReadStagedPath(_In_ PCWSTR FullName, _Outptr_ PWSTR *Folder);
 LONG AppxIndexReadInstallTime(_In_ PCWSTR Sid, _In_ PCWSTR FullName, _Out_ PULONGLONG Time);
 DWORD AppxIndexReadState(_In_ PCWSTR Root, _In_opt_ PCWSTR Sid, _In_ PCWSTR FullName);
 

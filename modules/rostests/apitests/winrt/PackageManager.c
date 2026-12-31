@@ -17,6 +17,7 @@
 #include <appmodel.h>
 #include <lm.h>
 #include <sddl.h>
+#include <appxindex.h>
 #include <shlobj.h>
 
 static const WCHAR ListClass[] = L"Windows.Foundation.Collections.IVector`1<Windows.ApplicationModel.Package>";
@@ -1002,6 +1003,7 @@ CheckKernelQueries(
     PFN_FINDPACKAGES Find = (PFN_FINDPACKAGES)GetProcAddress(Library, "FindPackagesByPackageFamily");
     PFN_GETPACKAGES GetPackages = (PFN_GETPACKAGES)GetProcAddress(Library, "GetPackagesByPackageFamily");
     PFN_GETPATH GetPath = (PFN_GETPATH)GetProcAddress(Library, "GetPackagePathByFullName");
+    PFN_GETPATH GetStagedPath = (PFN_GETPATH)GetProcAddress(Library, "GetStagedPackagePathByFullName");
     const UINT32 FullLength = FullName ? (UINT32)wcslen(FullName) + 1 : 0;
     UINT32 Count, Length, Properties = 0xdeadbeef, PathLength;
     WCHAR Buffer[MAX_PATH], Path[MAX_PATH];
@@ -1064,6 +1066,19 @@ CheckKernelQueries(
     ok(Error == ERROR_SUCCESS && PathLength == wcslen(Path) + 1, "%s: GetPath returned %ld, %u\n", Module, Error, PathLength);
     if (Error == ERROR_SUCCESS)
         ok(!wcscmp(Buffer, Path), "%s: GetPath found %ls\n", Module, Buffer);
+
+    ok(GetStagedPath != NULL, "%s lacks GetStagedPackagePathByFullName\n", Module);
+    if (!GetStagedPath)
+        return;
+    PathLength = 0;
+    Error = GetStagedPath(FullName, &PathLength, NULL);
+    ok(Error == ERROR_INSUFFICIENT_BUFFER && PathLength == wcslen(Path) + 1, "%s: GetStagedPath size query returned %ld, %u\n",
+       Module, Error, PathLength);
+    PathLength = ARRAYSIZE(Buffer);
+    Buffer[0] = UNICODE_NULL;
+    Error = GetStagedPath(FullName, &PathLength, Buffer);
+    ok(Error == ERROR_SUCCESS && PathLength == wcslen(Path) + 1, "%s: GetStagedPath returned %ld, %u\n", Module, Error, PathLength);
+    ok(!wcscmp(Buffer, Path), "%s: GetStagedPath found %ls\n", Module, Buffer);
 }
 
 static BOOL
@@ -1294,13 +1309,14 @@ TestOtherAccount(
     _In_ const char *OwnerSid)
 {
     PFN_GETPATH GetPath = (PFN_GETPATH)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetPackagePathByFullName");
+    PFN_GETPATH GetStagedPath = (PFN_GETPATH)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetStagedPackagePathByFullName");
     PFN_GETPACKAGES GetPackages = (PFN_GETPACKAGES)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
                                                                   "GetPackagesByPackageFamily");
     IIterable_Package *Packages;
     IPackageManager *Manager = NULL;
     UINT32 Count, Length;
     char LogPath[MAX_PATH];
-    WCHAR Sid[128];
+    WCHAR Sid[128], Path[MAX_PATH], Buffer[MAX_PATH] = L"";
     HSTRING Owner;
     HRESULT hr, Detail;
     LONG Error;
@@ -1333,6 +1349,11 @@ TestOtherAccount(
     Length = 0;
     Error = GetPath ? GetPath(LOOSE_V1, &Length, NULL) : -1;
     ok(Error == ERROR_NOT_FOUND && !Length, "GetPath returned %ld, %u characters\n", Error, Length);
+    swprintf(Path, ARRAYSIZE(Path), L"%ls\\a", LooseRoot);
+    Length = ARRAYSIZE(Buffer);
+    Error = GetStagedPath ? GetStagedPath(LOOSE_V1, &Length, Buffer) : -1;
+    ok(Error == ERROR_SUCCESS && Length == wcslen(Path) + 1, "GetStagedPath returned %ld, %u characters\n", Error, Length);
+    ok(!wcscmp(Buffer, Path), "GetStagedPath found %ls\n", Buffer);
     WindowsDeleteString(Owner);
 }
 
@@ -1392,6 +1413,181 @@ TestTwoAccounts(
     NetUserDel(NULL, OTHER_ACCOUNT);
     RemoveLooseRoot();
     IPackageManager_Release(Manager);
+}
+
+#define GOOD_PATH L"C:\\LiberNT.Staged"
+#define BAD_PATH L"C:\\LiberNT.NotStaged"
+#define ENTRY_ROUNDS 1000
+
+/* The name and the key of the entry that this run creates */
+static WCHAR PendingPackage[80], PendingKey[ARRAYSIZE(APPX_INDEX_PACKAGES) + ARRAYSIZE(PendingPackage)];
+static LONG volatile EntryStop;
+static LONG WrongPaths, StagedPaths, MissingPaths;
+
+static BOOL
+EnableBackupRestore(VOID)
+{
+    static const WCHAR *const Names[] = { L"SeBackupPrivilege", L"SeRestorePrivilege" };
+    TOKEN_PRIVILEGES Privileges = { 1, { { { 0 }, SE_PRIVILEGE_ENABLED } } };
+    BOOL Ret = TRUE;
+    HANDLE Token;
+    ULONG i;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &Token))
+        return FALSE;
+    for (i = 0; i < ARRAYSIZE(Names) && Ret; i++)
+    {
+        Ret = LookupPrivilegeValueW(NULL, Names[i], &Privileges.Privileges[0].Luid) &&
+              AdjustTokenPrivileges(Token, FALSE, &Privileges, 0, NULL, NULL) && GetLastError() == ERROR_SUCCESS;
+    }
+    CloseHandle(Token);
+    return Ret;
+}
+
+/* Only the service may write to the index, so the entry gets its own security descriptor. An entry that exists is left alone. */
+static HKEY
+CreateEntry(VOID)
+{
+    SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes) };
+    DWORD Disposition = 0;
+    HKEY Key = NULL;
+    LONG Error;
+
+    ok(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;KA;;;SY)(A;;KA;;;BA)", SDDL_REVISION_1,
+                                                            &Attributes.lpSecurityDescriptor, NULL), "error %lu\n", GetLastError());
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, PendingKey, 0, NULL, REG_OPTION_VOLATILE | REG_OPTION_BACKUP_RESTORE,
+                            KEY_ALL_ACCESS | KEY_WOW64_64KEY, &Attributes, &Key, &Disposition);
+    ok(Error == ERROR_SUCCESS && Disposition == REG_CREATED_NEW_KEY, "Creating the entry returned %ld, %lu\n", Error, Disposition);
+    LocalFree(Attributes.lpSecurityDescriptor);
+    if (Error != ERROR_SUCCESS)
+        return NULL;
+    if (Disposition != REG_CREATED_NEW_KEY)
+    {
+        RegCloseKey(Key);
+        return NULL;
+    }
+    return Key;
+}
+
+static BOOL
+DeleteEntry(
+    _In_ HKEY Key)
+{
+    RegCloseKey(Key);
+    return RegDeleteKeyExW(HKEY_LOCAL_MACHINE, PendingKey, KEY_WOW64_64KEY, 0) == ERROR_SUCCESS;
+}
+
+static BOOL
+WriteEntry(
+    _In_ HKEY Key,
+    _In_opt_ const WCHAR *Path,
+    _In_ DWORD State)
+{
+    return (!Path || !RegSetValueExW(Key, APPX_VALUE_PATH, 0, REG_SZ, (const BYTE *)Path, (DWORD)(wcslen(Path) + 1) * sizeof(WCHAR))) &&
+           (!State || !RegSetValueExW(Key, APPX_VALUE_STATE, 0, REG_DWORD, (const BYTE *)&State, sizeof(State)));
+}
+
+static void
+CheckEntry(
+    _In_ PFN_GETPATH GetPath,
+    _In_ const char *Moment,
+    _In_ BOOL Staged)
+{
+    WCHAR Buffer[MAX_PATH] = L"";
+    UINT32 Length = 0;
+    LONG Error;
+
+    Error = GetPath(PendingPackage, &Length, NULL);
+    ok(Error == (Staged ? ERROR_INSUFFICIENT_BUFFER : ERROR_NOT_FOUND) && Length == (Staged ? ARRAYSIZE(GOOD_PATH) : 0),
+       "%s: size query returned %ld, %u\n", Moment, Error, Length);
+    Length = ARRAYSIZE(Buffer);
+    Error = GetPath(PendingPackage, &Length, Buffer);
+    ok(Error == (Staged ? ERROR_SUCCESS : ERROR_NOT_FOUND), "%s: returned %ld\n", Moment, Error);
+    ok(!wcscmp(Buffer, Staged ? GOOD_PATH : L""), "%s: found %ls\n", Moment, Buffer);
+}
+
+static DWORD WINAPI
+ReadEntryThread(
+    _In_ void *Function)
+{
+    PFN_GETPATH GetPath = (PFN_GETPATH)Function;
+    WCHAR Buffer[MAX_PATH];
+    UINT32 Length;
+    LONG Error;
+
+    while (!EntryStop)
+    {
+        Length = ARRAYSIZE(Buffer);
+        Error = GetPath(PendingPackage, &Length, Buffer);
+        if (Error == ERROR_NOT_FOUND)
+            InterlockedIncrement(&MissingPaths);
+        else
+            InterlockedIncrement(Error == ERROR_SUCCESS && !wcscmp(Buffer, GOOD_PATH) ? &StagedPaths : &WrongPaths);
+    }
+    return 0;
+}
+
+/* Plays the writes of the deployment service: pending, path, ready, and pending again before the entry goes away */
+static void
+TestPendingEntry(VOID)
+{
+    PFN_GETPATH GetPath = (PFN_GETPATH)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetStagedPackagePathByFullName");
+    HANDLE Threads[2];
+    ULONG Started, Round;
+    BOOL Written;
+    HKEY Key;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPX_INDEX_PACKAGES, 0, KEY_READ | KEY_WOW64_64KEY, &Key) != ERROR_SUCCESS)
+    {
+        skip("This system has no package index of LiberNT\n");
+        return;
+    }
+    RegCloseKey(Key);
+    ok(EnableBackupRestore(), "No backup and restore privileges, error %lu\n", GetLastError());
+    swprintf(PendingPackage, ARRAYSIZE(PendingPackage), L"LiberNT.PendingTest.%lx.%lx_1.0.0.0_neutral__3m4fkjhr2ab88",
+             GetCurrentProcessId(), GetTickCount());
+    swprintf(PendingKey, ARRAYSIZE(PendingKey), L"%ls\\%ls", APPX_INDEX_PACKAGES, PendingPackage);
+    if (!GetPath || !(Key = CreateEntry()))
+        return;
+
+    ok(WriteEntry(Key, GOOD_PATH, 0), "Writing failed\n");
+    CheckEntry(GetPath, "no state", FALSE);
+    ok(WriteEntry(Key, NULL, APPX_STATE_PENDING), "Writing failed\n");
+    CheckEntry(GetPath, "pending install", FALSE);
+    ok(WriteEntry(Key, NULL, APPX_STATE_READY), "Writing failed\n");
+    CheckEntry(GetPath, "ready", TRUE);
+    ok(WriteEntry(Key, NULL, APPX_STATE_PENDING), "Writing failed\n");
+    CheckEntry(GetPath, "pending removal", FALSE);
+    Written = DeleteEntry(Key);
+    ok(Written, "The entry was not deleted\n");
+    CheckEntry(GetPath, "removed", FALSE);
+
+    for (Started = 0; Started < ARRAYSIZE(Threads); Started++)
+    {
+        Threads[Started] = CreateThread(NULL, 0, ReadEntryThread, (void *)GetPath, 0, NULL);
+        ok(Threads[Started] != NULL, "CreateThread failed, error %lu\n", GetLastError());
+        if (!Threads[Started])
+            break;
+    }
+    /* As in the service, an entry is ready once and never again after its removal has begun. The wrong path is only there while it is pending. */
+    for (Round = 0; Round < ENTRY_ROUNDS && Written; Round++)
+    {
+        Key = CreateEntry();
+        if (!Key)
+            break;
+        Written = WriteEntry(Key, NULL, APPX_STATE_PENDING) && WriteEntry(Key, BAD_PATH, 0) &&
+                  WriteEntry(Key, GOOD_PATH, 0) && WriteEntry(Key, NULL, APPX_STATE_READY) && WriteEntry(Key, NULL, APPX_STATE_PENDING);
+        Written = DeleteEntry(Key) && Written;
+    }
+    InterlockedExchange(&EntryStop, TRUE);
+    if (Started)
+        WaitForMultipleObjects(Started, Threads, TRUE, INFINITE);
+    while (Started)
+        CloseHandle(Threads[--Started]);
+    ok(Written && Round == ENTRY_ROUNDS, "Writing failed in round %lu\n", Round);
+    ok(!WrongPaths, "%ld queries saw an entry that was not ready\n", WrongPaths);
+    trace("%lu rounds, %ld queries found the path and %ld did not\n", Round, StagedPaths, MissingPaths);
+    CheckEntry(GetPath, "removed again", FALSE);
 }
 
 static void
@@ -1504,7 +1700,10 @@ START_TEST(PackageManager)
             TestAddPackageByUri(Instance);
         TestLoosePackages(Instance, StandardUser);
         if (!StandardUser && IsAdministrator())
+        {
             TestTwoAccounts(Instance);
+            TestPendingEntry();
+        }
 
         hr = IInspectable_QueryInterface(Instance, &IID_IAgileObject, (void **)&Agile);
         ok(hr == S_OK, "IAgileObject query failed, hr %#lx\n", hr);
