@@ -183,6 +183,8 @@
 #define IDS_TRAYCLOCK_NEWNOTIFICATION      816
 #define IDS_TRAYCLOCK_NEWNOTIFICATIONS     817
 #define IDS_TRAYQUICKSETTINGS_TOOLTIP      818
+#define IDS_TASKBAR_MORE                   1700
+#define IDS_TASKBAR_SEARCH                 1701
 #define IDS_SM2_SHUTDOWN                   832
 #define IDS_QL_INSTALLED_APPS              1600
 #define IDS_QL_POWER_OPTIONS               1601
@@ -206,8 +208,6 @@
 #define IDS_QL_SHUT_DOWN                   1619
 #define IDS_QL_RESTART                     1620
 #define IDS_QL_DESKTOP                     1621
-#define IDS_TASKBAR_MORE                   1700
-#define IDS_TASKBAR_SEARCH                 1701
 #define IDS_SM2_RESTART                    833
 #define IDS_SM2_LOGOFF                     834
 #define IDS_SM2_LOCK                       835
