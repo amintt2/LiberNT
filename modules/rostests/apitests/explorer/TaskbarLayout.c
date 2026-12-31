@@ -109,8 +109,33 @@ CheckCentered(const TASKBAR *Bar, const char *Name)
        wine_dbgstr_rect(&Tray));
 }
 
+/* Returns once the taskbar handled the messages posted to it so far, such as those about new windows */
+static VOID
+FinishTaskbarUpdates(const TASKBAR *Bar)
+{
+    const COLORREF Color = (COLORREF)SendMessageW(Bar->Toolbar, TB_GETINSERTMARKCOLOR, 0, 0);
+    MSG Message;
+    UINT Step;
+
+    for (Step = 0; Step < 2; Step++)
+    {
+        const COLORREF Wanted = Step ? Color : Color ^ 1;
+
+        if (!PostMessageW(Bar->Toolbar, TB_SETINSERTMARKCOLOR, 0, Wanted))
+        {
+            ok(0, "The taskbar takes no message: %lu\n", GetLastError());
+            return;
+        }
+        while ((COLORREF)SendMessageW(Bar->Toolbar, TB_GETINSERTMARKCOLOR, 0, 0) != Wanted)
+        {
+            while (PeekMessageW(&Message, NULL, 0, 0, PM_REMOVE))
+                DispatchMessageW(&Message);
+        }
+    }
+}
+
 static HWND
-CreateTask(const TASKBAR *Bar, UINT ShellHook, INT Index)
+CreateTask(const TASKBAR *Bar, INT Index)
 {
     PROPERTYKEY Key = { AppIdFormat, 5 };
     IPropertyStore *Store;
@@ -130,7 +155,8 @@ CreateTask(const TASKBAR *Bar, UINT ShellHook, INT Index)
         IPropertyStore_SetValue(Store, &Key, &Value);
         IPropertyStore_Release(Store);
     }
-    SendMessageW(Bar->Tasks, ShellHook, HSHELL_WINDOWCREATED, (LPARAM)Window);
+    ShowWindow(Window, SW_SHOWNOACTIVATE);
+    FinishTaskbarUpdates(Bar);
     return Window;
 }
 
@@ -164,6 +190,9 @@ START_TEST(TaskbarAlignment)
 
     SetAlignment(&Bar, NULL);
     CheckCentered(&Bar, "TaskbarAl absent");
+    GetGroup(&Bar, &Tray, &Group, &Notify);
+    ok(Tray.bottom - Tray.top == MulDiv(48, GetDpiForSystem(), 96), "The taskbar is %ld pixels high\n",
+       Tray.bottom - Tray.top);
     SetAlignment(&Bar, &Left);
     GetGroup(&Bar, &Tray, &Group, &Notify);
     ok(Group.left == Tray.left, "TaskbarAl 0: the Start button is at %ld on a taskbar from %ld\n", Group.left, Tray.left);
@@ -176,7 +205,6 @@ START_TEST(TaskbarAlignment)
 START_TEST(TaskbarOverflow)
 {
     static const DWORD Center = 1;
-    UINT ShellHook = RegisterWindowMessageW(L"SHELLHOOK");
     HWND Windows[TASK_WINDOWS] = { NULL }, More;
     RECT Tray, Group, Notify, Before, Start;
     INT Index, Overlaps = 0, Centered = 0, Shifted = 0;
@@ -198,7 +226,7 @@ START_TEST(TaskbarOverflow)
 
     for (Index = 0; Index < TASK_WINDOWS; Index++)
     {
-        Windows[Index] = CreateTask(&Bar, ShellHook, Index);
+        Windows[Index] = CreateTask(&Bar, Index);
         GetGroup(&Bar, &Tray, &Group, &Notify);
         GetWindowRect(Bar.Start, &Start);
         if (Group.right > Notify.left || Start.left < Tray.left)
@@ -225,10 +253,8 @@ START_TEST(TaskbarOverflow)
     }
 
     for (Index = 0; Index < TASK_WINDOWS; Index++)
-    {
-        SendMessageW(Bar.Tasks, ShellHook, HSHELL_WINDOWDESTROYED, (LPARAM)Windows[Index]);
         DestroyWindow(Windows[Index]);
-    }
+    FinishTaskbarUpdates(&Bar);
     GetGroup(&Bar, &Tray, &Group, &Notify);
     ok(!More || !IsWindowVisible(More), "The button for the others stays without them\n");
     ok(EqualRect(&Group, &Before), "The group is at %s and was at %s\n", wine_dbgstr_rect(&Group), wine_dbgstr_rect(&Before));
@@ -246,15 +272,26 @@ TasksWidth(const TASKBAR *Bar)
     return Tasks.right - Tasks.left;
 }
 
+static LONG
+ButtonWidth(const TASKBAR *Bar)
+{
+    LONG Before = TasksWidth(Bar), Width;
+    HWND Window = CreateTask(Bar, 0);
+
+    Width = TasksWidth(Bar) - Before;
+    DestroyWindow(Window);
+    FinishTaskbarUpdates(Bar);
+    ok(TasksWidth(Bar) == Before, "The taskbar kept the button\n");
+    return Width;
+}
+
 START_TEST(TaskbarLabels)
 {
-    UINT ShellHook = RegisterWindowMessageW(L"SHELLHOOK");
     WNDCLASSW Class = { 0 };
-    LONG Before, Icon, Label;
+    LONG Icon, Label;
     DWORD Saved, Level;
     BOOL HadValue;
     TASKBAR Bar;
-    HWND Window;
 
     if (!OpenLayoutTest(&Bar))
         return;
@@ -265,25 +302,17 @@ START_TEST(TaskbarLabels)
     Class.lpszClassName = L"TaskbarLayout";
     RegisterClassW(&Class);
 
+    SetPreference(&Bar, ADVANCED_KEY, L"TaskbarGlomLevel", NULL);
+    Icon = ButtonWidth(&Bar);
+    ok(Icon > 0, "A window has no button\n");
     for (Level = 0; Level <= 2; Level++)
     {
-        SetPreference(&Bar, ADVANCED_KEY, L"TaskbarGlomLevel", NULL);
-        Before = TasksWidth(&Bar);
-        Window = CreateTask(&Bar, ShellHook, 0);
-        Icon = TasksWidth(&Bar) - Before;
-        SendMessageW(Bar.Tasks, ShellHook, HSHELL_WINDOWDESTROYED, (LPARAM)Window);
         SetPreference(&Bar, ADVANCED_KEY, L"TaskbarGlomLevel", &Level);
-        Before = TasksWidth(&Bar);
-        SendMessageW(Bar.Tasks, ShellHook, HSHELL_WINDOWCREATED, (LPARAM)Window);
-        Label = TasksWidth(&Bar) - Before;
-        ok(Icon > 0, "A window has no button\n");
+        Label = ButtonWidth(&Bar);
         if (Level)
             ok(Label >= 2 * Icon, "TaskbarGlomLevel %lu: a button is %ld wide, %ld without a label\n", Level, Label, Icon);
         else
             ok(Label == Icon, "TaskbarGlomLevel 0: a button is %ld wide and was %ld\n", Label, Icon);
-        SendMessageW(Bar.Tasks, ShellHook, HSHELL_WINDOWDESTROYED, (LPARAM)Window);
-        DestroyWindow(Window);
-        ok(TasksWidth(&Bar) == Before, "TaskbarGlomLevel %lu: the taskbar kept the button\n", Level);
     }
 
     SetPreference(&Bar, ADVANCED_KEY, L"TaskbarGlomLevel", HadValue ? &Saved : NULL);
@@ -326,4 +355,28 @@ START_TEST(TaskbarSearch)
         ok(!IsWindowVisible(Button), "SearchboxTaskbarMode 0 keeps the search box\n");
     }
     SetPreference(&Bar, SEARCH_KEY, L"SearchboxTaskbarMode", HadValue ? &Saved : NULL);
+}
+
+START_TEST(TaskbarHotkeys)
+{
+    static const WCHAR Keys[] = L"0123456789TB";
+    TASKBAR Bar;
+    UINT Index;
+
+    if (!FindTaskbar(&Bar))
+    {
+        skip("There is no taskbar\n");
+        return;
+    }
+    for (Index = 0; Keys[Index]; Index++)
+    {
+        BOOL Free;
+
+        SetLastError(ERROR_SUCCESS);
+        Free = RegisterHotKey(NULL, 1, MOD_WIN, Keys[Index]);
+        ok(!Free && GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED, "The taskbar does not own Win+%c, error %lu\n",
+           (char)Keys[Index], GetLastError());
+        if (Free)
+            UnregisterHotKey(NULL, 1);
+    }
 }

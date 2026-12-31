@@ -68,6 +68,7 @@ extern void func_TaskIconWait(void);
 extern void func_TaskbarAutoHide(void);
 extern void func_TaskbarAlignment(void);
 extern void func_TaskbarGrouping(void);
+extern void func_TaskbarHotkeys(void);
 extern void func_TaskbarLabels(void);
 extern void func_TaskbarOverflow(void);
 extern void func_TaskbarSearch(void);
@@ -150,6 +151,7 @@ const struct test winetest_testlist[] =
     { "TaskbarAutoHide", func_TaskbarAutoHide },
     { "TaskbarAlignment", func_TaskbarAlignment },
     { "TaskbarGrouping", func_TaskbarGrouping },
+    { "TaskbarHotkeys", func_TaskbarHotkeys },
     { "TaskbarLabels", func_TaskbarLabels },
     { "TaskbarOverflow", func_TaskbarOverflow },
     { "TaskbarSearch", func_TaskbarSearch },
