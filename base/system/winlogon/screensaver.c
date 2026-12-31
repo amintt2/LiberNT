@@ -73,6 +73,21 @@ LoadScreenSaverParameters(
 
 static
 DWORD
+RemainingIdleTime(
+    _In_ DWORD Timeout,
+    _In_ DWORD LastActivity,
+    _In_ DWORD Now)
+{
+    DWORD Idle = Now - LastActivity;
+
+    if (Timeout == INFINITE)
+        return INFINITE;
+    return Idle >= Timeout ? 0 : Timeout - Idle;
+}
+
+
+static
+DWORD
 WINAPI
 ScreenSaverThreadMain(
     IN LPVOID lpParameter)
@@ -81,9 +96,9 @@ ScreenSaverThreadMain(
     HANDLE HandleArray[3];
 #ifdef USE_GETLASTINPUTINFO
     LASTINPUTINFO lastInputInfo;
-#else
-    DWORD LastActivity;
 #endif
+    DWORD LastActivity, LastRun = 0;
+    BOOL HasRun = FALSE;
     DWORD TimeToWait;
     DWORD Timeout; /* Timeout before screen saver starts, in milliseconds */
     DWORD ret;
@@ -124,22 +139,21 @@ ScreenSaverThreadMain(
         /* See the time of last activity and calculate a timeout */
 #ifndef USE_GETLASTINPUTINFO
         LastActivity = InterlockedCompareExchange((LONG*)&Session->LastActivity, 0, 0);
-        TimeToWait = Timeout - (GetTickCount() - LastActivity);
+        TimeToWait = RemainingIdleTime(Timeout, LastActivity, GetTickCount());
 #else
         if (GetLastInputInfo(&lastInputInfo))
-            TimeToWait = Timeout - (GetTickCount() - lastInputInfo.dwTime);
+        {
+            LastActivity = lastInputInfo.dwTime;
+            if (HasRun && (LONG)(LastRun - LastActivity) > 0)
+                LastActivity = LastRun;
+            TimeToWait = RemainingIdleTime(Timeout, LastActivity, GetTickCount());
+        }
         else
         {
             WARN("GetLastInputInfo() failed with error %lu\n", GetLastError());
             TimeToWait = 10; /* Try again in 10 ms */
         }
 #endif
-
-        if (TimeToWait > Timeout)
-        {
-            /* GetTickCount() got back to 0 */
-            TimeToWait = Timeout;
-        }
 
         /* Wait for the timeout, or the end of this thread */
         ret = WaitForMultipleObjects(2, HandleArray, FALSE, TimeToWait);
@@ -151,7 +165,7 @@ ScreenSaverThreadMain(
         /* Check if we didn't had recent activity */
 #ifndef USE_GETLASTINPUTINFO
         LastActivity = InterlockedCompareExchange((LONG*)&Session->LastActivity, 0, 0);
-        if (LastActivity + Timeout > GetTickCount())
+        if (RemainingIdleTime(Timeout, LastActivity, GetTickCount()) != 0)
             continue;
 #else
         if (!GetLastInputInfo(&lastInputInfo))
@@ -160,7 +174,10 @@ ScreenSaverThreadMain(
             continue;
         }
 
-        if (lastInputInfo.dwTime + Timeout > GetTickCount())
+        LastActivity = lastInputInfo.dwTime;
+        if (HasRun && (LONG)(LastRun - LastActivity) > 0)
+            LastActivity = LastRun;
+        if (RemainingIdleTime(Timeout, LastActivity, GetTickCount()) != 0)
             continue;
 #endif
 
@@ -175,6 +192,9 @@ ScreenSaverThreadMain(
             LoadScreenSaverParameters(&Timeout);
         else if (ret == WAIT_OBJECT_0 + 2)
             SystemParametersInfoW(SPI_SETSCREENSAVERRUNNING, FALSE, NULL, 0);
+
+        LastRun = GetTickCount();
+        HasRun = TRUE;
     }
 
 cleanup:
@@ -435,6 +455,7 @@ cleanup:
     if (!ret)
     {
         PostMessageW(Session->SASWindow, WLX_WM_SAS, WLX_SAS_TYPE_SCRNSVR_ACTIVITY, 0);
+        SetEvent(Session->hEndOfScreenSaver);
 #ifndef USE_GETLASTINPUTINFO
         InterlockedExchange((LONG*)&Session->LastActivity, GetTickCount());
 #endif
