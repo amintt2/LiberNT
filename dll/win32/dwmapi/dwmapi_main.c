@@ -50,6 +50,7 @@ static HRESULT (WINAPI * volatile dcomp_create_device3_import)(IUnknown *, REFII
         = DCompositionCreateDevice3;
 DWORD_PTR NTAPI NtUserCallOneParam(DWORD_PTR Param, DWORD Routine);
 DWORD_PTR NTAPI NtUserCallTwoParam(DWORD_PTR Param1, DWORD_PTR Param2, DWORD Routine);
+HRESULT DwmPrivateGetColorizationParameters(void *Parameters);
 #endif
 
 /* Shared with the themed non-client renderer in uxtheme.dll. */
@@ -382,7 +383,11 @@ HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
  */
 HRESULT WINAPI DwmEnableComposition(UINT uCompositionAction)
 {
+#ifdef __LIBERNT__
+    TRACE("(%d)\n", uCompositionAction);
+#else
     FIXME("(%d) stub\n", uCompositionAction);
+#endif
 
     return S_OK;
 }
@@ -563,7 +568,17 @@ HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attr
     value = *(const DWORD *)attribute;
     switch (attributenum)
     {
+#ifdef __LIBERNT__
+        case DWMWA_FLIP3D_POLICY:
+            return value < DWMFLIP3D_LAST ? S_OK : E_INVALIDARG;
+#endif
+
         case DWMWA_NCRENDERING_POLICY:
+#ifdef __LIBERNT__
+            if (value >= DWMNCRP_LAST)
+                return E_INVALIDARG;
+            /* fall through */
+#endif
         case DWMWA_TRANSITIONS_FORCEDISABLED:
         case DWMWA_ALLOW_NCPAINT:
         case DWMWA_NONCLIENT_RTL_LAYOUT:
@@ -622,9 +637,17 @@ HRESULT WINAPI DwmGetGraphicsStreamClient(UINT uIndex, UUID *pClientUuid)
  */
 HRESULT WINAPI DwmGetTransportAttributes(BOOL *pfIsRemoting, BOOL *pfIsConnected, DWORD *pDwGeneration)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p, %p, %p)\n", pfIsRemoting, pfIsConnected, pDwGeneration);
+
+    if (!pfIsRemoting || !pfIsConnected || !pDwGeneration)
+        return E_INVALIDARG;
+    *pfIsRemoting = GetSystemMetrics(SM_REMOTESESSION) != 0;
+#else
     FIXME("(%p, %p, %p) stub\n", pfIsRemoting, pfIsConnected, pDwGeneration);
 
     *pfIsRemoting = FALSE;
+#endif
     *pfIsConnected = TRUE;
     *pDwGeneration = 1;
     return S_OK;
@@ -636,8 +659,15 @@ HRESULT WINAPI DwmGetTransportAttributes(BOOL *pfIsRemoting, BOOL *pfIsConnected
 HRESULT WINAPI DwmGetUnmetTabRequirements(
     HWND hwnd, enum DWM_TAB_WINDOW_REQUIREMENTS *requirements)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p, %p)\n", hwnd, requirements);
+
+    if (!requirements)
+        return E_INVALIDARG;
+#else
     FIXME("(%p, %p) stub\n", hwnd, requirements);
 
+#endif
     *requirements = DWMTWR_IMPLEMENTED_BY_SYSTEM;
     return S_OK;
 }
@@ -951,7 +981,11 @@ HRESULT WINAPI DwmDetachMilContent(HWND hwnd)
 HRESULT WINAPI DwmModifyPreviousDxFrameDuration(HWND hwnd, INT refreshes,
                                                 BOOL relative)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p, %d, %d)\n", hwnd, refreshes, relative);
+#else
     FIXME("(%p, %d, %d) stub\n", hwnd, refreshes, relative);
+#endif
     return E_NOTIMPL;
 }
 
@@ -960,7 +994,11 @@ HRESULT WINAPI DwmModifyPreviousDxFrameDuration(HWND hwnd, INT refreshes,
  */
 HRESULT WINAPI DwmSetDxFrameDuration(HWND hwnd, INT refreshes)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p, %d)\n", hwnd, refreshes);
+#else
     FIXME("(%p, %d) stub\n", hwnd, refreshes);
+#endif
     return E_NOTIMPL;
 }
 
@@ -978,7 +1016,11 @@ HRESULT WINAPI DwmUpdateThumbnailProperties(HTHUMBNAIL thumbnail, const DWM_THUM
  */
 HRESULT WINAPI DwmSetPresentParameters(HWND hwnd, DWM_PRESENT_PARAMETERS *params)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p %p)\n", hwnd, params);
+#else
     FIXME("(%p %p) stub\n", hwnd, params);
+#endif
     return E_NOTIMPL;
 };
 
@@ -1005,8 +1047,14 @@ HRESULT WINAPI DwmSetIconicThumbnail(HWND hwnd, HBITMAP hbmp, DWORD flags)
  */
 HRESULT WINAPI DwmpGetColorizationParameters(void *params)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p)\n", params);
+
+    return DwmPrivateGetColorizationParameters(params);
+#else
     FIXME("(%p) stub\n", params);
     return E_NOTIMPL;
+#endif
 }
 
 /**********************************************************************

@@ -1038,6 +1038,46 @@ Exit:
     return Result;
 }
 
+HRESULT
+DwmPrivateGetColorizationParameters(void *Buffer)
+{
+    static const struct
+    {
+        const WCHAR *Name;
+        DWORD Default;
+        DWORD Maximum;
+    } Values[] =
+    {
+        {L"ColorizationColor", 0xC40078D7, MAXDWORD},
+        {L"ColorizationAfterglow", 0xC40078D7, MAXDWORD},
+        {L"ColorizationColorBalance", 27, 100},
+        {L"ColorizationAfterglowBalance", 0, 100},
+        {L"ColorizationBlurBalance", 73, 100},
+        {L"EnableWindowColorization", TRUE, TRUE},
+        {L"ColorizationGlassAttribute", 1, MAXDWORD}
+    };
+    DWORD *Parameters = Buffer, Value;
+    HKEY Key = NULL;
+    UINT Index;
+
+    if (Parameters == NULL)
+        return E_INVALIDARG;
+    if (FAILED(DwmPrivateOpenColorizationKey(KEY_QUERY_VALUE, FALSE, &Key)))
+        Key = NULL;
+    for (Index = 0; Index < ARRAYSIZE(Values); ++Index)
+    {
+        if (Key == NULL || FAILED(DwmPrivateReadDword(Key, Values[Index].Name, &Value)) ||
+            Value > Values[Index].Maximum)
+        {
+            Value = Values[Index].Default;
+        }
+        Parameters[Index] = Value;
+    }
+    if (Key != NULL)
+        RegCloseKey(Key);
+    return S_OK;
+}
+
 HRESULT WINAPI
 DwmpCreateSessionShutdownEvent(DWORD SessionId, HANDLE *Event)
 {
