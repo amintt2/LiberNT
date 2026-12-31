@@ -37,14 +37,16 @@ target_compile_options(afd_packets PRIVATE -Wall -Wextra -UNDEBUG)
 add_test(NAME afd.packet_completion_bytes COMMAND afd_packets)
 
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/afd_position.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/drivers/network/afd/afd/transmit.c
-    FUNCTIONS AfdTransmitFileData AfdTransmitPktFileData AfdTransmitPktFileIntoBuffer)
+    FUNCTIONS AfdTransmitLengthFits AfdTransmitFileData AfdTransmitPktFileData AfdTransmitPktFileIntoBuffer
+    BLOCKS "#define AFD_TRANSMIT_MAXIMUM" "#define AFD_TRANSMIT_MAXIMUM")
 add_executable(afd_position afd/position-test.c ${CMAKE_CURRENT_BINARY_DIR}/afd_position.h)
 target_include_directories(afd_position PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(afd_position PRIVATE -Wall -Wextra -UNDEBUG)
 add_test(NAME afd.transmit_position COMMAND afd_position)
 
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/afd_transmit_file.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/drivers/network/afd/afd/transmit.c
-    FUNCTIONS AfdTransmitSendBuffers AfdTransmitSetBuffer AfdTransmitFileData AfdTransmitThread)
+    FUNCTIONS AfdTransmitSendBuffers AfdTransmitSetBuffer AfdTransmitLengthFits AfdCheckTransmitFile AfdTransmitFileData AfdTransmitThread
+    BLOCKS "#define AFD_TRANSMIT_MAXIMUM" "#define AFD_TRANSMIT_MAXIMUM")
 add_executable(afd_transmit_file afd/transmit-file-test.c ${CMAKE_CURRENT_BINARY_DIR}/afd_transmit_file.h)
 target_include_directories(afd_transmit_file PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(afd_transmit_file PRIVATE -Wall -Wextra -UNDEBUG)

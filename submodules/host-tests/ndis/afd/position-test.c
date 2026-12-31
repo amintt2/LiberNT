@@ -11,6 +11,7 @@
 
 typedef int NTSTATUS, OBJECT_ATTRIBUTES;
 typedef unsigned int ULONG, *PULONG;
+typedef uint64_t ULONGLONG;
 typedef uintptr_t ULONG_PTR, *PULONG_PTR;
 typedef void *PVOID, *HANDLE;
 typedef unsigned char *PUCHAR, BOOLEAN;
@@ -41,6 +42,7 @@ typedef struct { FILE_OBJECT *FileObject; LARGE_INTEGER FileOffset; ULONG Length
 #define ZwClearEvent(h) ((void)(h))
 #define ZwClose(h) ((void)(h))
 #define ZwWaitForSingleObject(...) abort()
+#define STATUS_INVALID_PARAMETER (-5)
 #define MAXLONGLONG INT64_MAX
 #define AFD_TRANSMIT_BUFFERS 3
 #define FsRtlGetFileSize(f,s) ((s)->QuadPart = 12, STATUS_SUCCESS)
