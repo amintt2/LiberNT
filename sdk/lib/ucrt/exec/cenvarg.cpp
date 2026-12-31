@@ -129,11 +129,11 @@ static errno_t __cdecl construct_environment_block(
     if (!os_environment)
         return EINVAL;
 
-    // Find the first shell environment variable:
+    // Find the first shell environment variable, if there is one:
     Character* const first_cwd = [&]
     {
         Character* it = os_environment.get();
-        while (*it != '=')
+        while (*it != '=' && *it != '\0')
             it += traits::tcslen(it) + 1;
         return it;
     }();
