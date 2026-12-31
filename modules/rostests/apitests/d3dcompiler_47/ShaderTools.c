@@ -85,6 +85,49 @@ Test_PrivateData(ID3DBlob *Shader)
     ID3D10Blob_Release(Changed);
 }
 
+/* Only the presence and the order of the offsets are checked, the digits around them are not documented. */
+static void
+Test_RegionOffsets(const BYTE *Code, SIZE_T Size, const SIZE_T *Offsets, SIZE_T Count)
+{
+    ID3DBlob *Text = NULL, *Plain = NULL;
+    const char *Position, *Next;
+    SIZE_T First = Count / 2, Finish = 0, Index;
+    char Number[16];
+    HRESULT hr;
+
+    ok(First > 0, "the shader has only %Iu instructions\n", Count);
+    hr = pD3DDisassembleRegion(Code, Size, 0, "// region\n", Offsets[First], Count - First, NULL, &Plain);
+    ok(hr == S_OK && Plain, "D3DDisassembleRegion returned %#lx\n", hr);
+    if (hr != S_OK)
+        return;
+    hr = pD3DDisassembleRegion(Code, Size, D3D_DISASM_ENABLE_INSTRUCTION_OFFSET, "// region\n", Offsets[First],
+                               Count - First, &Finish, &Text);
+    ok(hr == S_OK && Text, "D3DDisassembleRegion with offsets returned %#lx\n", hr);
+    if (hr != S_OK)
+    {
+        ID3D10Blob_Release(Plain);
+        return;
+    }
+
+    ok(Finish == Offsets[Count - 1] + 4, "the region ends at %Iu, expected %Iu\n", Finish, Offsets[Count - 1] + 4);
+    Position = ID3D10Blob_GetBufferPointer(Text);
+    ok(!strncmp(Position, "// region\n", 10), "no comment at the start of %s\n", Position);
+    for (Index = First; Index < Count; Index++)
+    {
+        sprintf(Number, "%08X", (UINT)Offsets[Index]);
+        ok(!strstr(ID3D10Blob_GetBufferPointer(Plain), Number), "%s is in the text without offsets\n", Number);
+        Next = strstr(Position, Number);
+        ok(Next != NULL, "offset %s is not in %s\n", Number, Position);
+        if (Next)
+            Position = Next + strlen(Number);
+    }
+    ok(strstr(Position, "ret") != NULL, "no ret after the last offset: %s\n", Position);
+    sprintf(Number, "%08X", (UINT)Offsets[First - 1]);
+    ok(!strstr(ID3D10Blob_GetBufferPointer(Text), Number), "%s is before the region\n", Number);
+    ID3D10Blob_Release(Text);
+    ID3D10Blob_Release(Plain);
+}
+
 static void
 Test_Instructions(ID3DBlob *Shader)
 {
@@ -140,6 +183,9 @@ Test_Instructions(ID3DBlob *Shader)
         }
         ID3D10Blob_Release(Text);
     }
+
+    if (Executable > 1)
+        Test_RegionOffsets(Code, Size, Offsets, Executable);
 
     hr = pD3DDisassembleRegion(Code, Size, 0, NULL, Offsets[0] + 1, 1, NULL, &Text);
     ok(FAILED(hr), "a region in the middle of an instruction: %#lx\n", hr);

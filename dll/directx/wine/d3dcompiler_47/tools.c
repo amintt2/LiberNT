@@ -190,7 +190,7 @@ HRESULT WINAPI D3DGetTraceInstructionOffsets(const void *data, SIZE_T data_size,
 }
 
 static HRESULT disassemble_tokens(const struct instruction_reader *reader, uint32_t start, uint32_t end, BOOL colour,
-        const char *comments, ID3DBlob **blob)
+        struct vkd3d_shader_code *text)
 {
     struct vkd3d_shader_compile_option option =
     {
@@ -198,11 +198,10 @@ static HRESULT disassemble_tokens(const struct instruction_reader *reader, uint3
         .value = colour ? VKD3D_SHADER_COMPILE_OPTION_FORMATTING_COLOUR : VKD3D_SHADER_COMPILE_OPTION_FORMATTING_NONE,
     };
     struct vkd3d_shader_compile_info info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO};
-    size_t comments_size = comments ? strlen(comments) : 0, count = reader->desc.section_count, i;
     struct vkd3d_shader_dxbc_section_desc *sections;
-    struct vkd3d_shader_code dxbc, text;
+    size_t count = reader->desc.section_count, i;
+    struct vkd3d_shader_code dxbc;
     uint32_t *tokens;
-    HRESULT hr;
     int ret;
 
     sections = malloc(count * sizeof(*sections));
@@ -233,20 +232,97 @@ static HRESULT disassemble_tokens(const struct instruction_reader *reader, uint3
     info.options = &option;
     info.option_count = 1;
     info.log_level = VKD3D_SHADER_LOG_NONE;
-    ret = vkd3d_shader_compile(&info, &text, NULL);
+    ret = vkd3d_shader_compile(&info, text, NULL);
     vkd3d_shader_free_shader_code(&dxbc);
-    if (ret < 0)
-        return disassembly_error(ret);
+    return ret < 0 ? disassembly_error(ret) : S_OK;
+}
 
-    if (SUCCEEDED(hr = D3DCreateBlob(comments_size + text.size + 1, blob)))
+struct text_buffer
+{
+    char *data;
+    size_t size, capacity;
+};
+
+static HRESULT text_buffer_append(struct text_buffer *buffer, const char *data, size_t size)
+{
+    if (size > buffer->capacity - buffer->size)
     {
-        char *dst = ID3D10Blob_GetBufferPointer(*blob);
+        size_t capacity = max(buffer->capacity * 2, buffer->size + size);
+        char *new_data;
 
-        if (comments_size)
-            memcpy(dst, comments, comments_size);
-        memcpy(dst + comments_size, text.code, text.size);
+        if (!(new_data = realloc(buffer->data, capacity)))
+            return E_OUTOFMEMORY;
+        buffer->data = new_data;
+        buffer->capacity = capacity;
     }
-    vkd3d_shader_free_shader_code(&text);
+    if (size)
+        memcpy(buffer->data + buffer->size, data, size);
+    buffer->size += size;
+    return S_OK;
+}
+
+/* The disassembler cannot print offsets, so every instruction is given to it alone. The text is the same as that of
+   the whole region, which is not indented. */
+static HRESULT disassemble_with_offsets(const struct instruction_reader *reader, uint32_t start, uint32_t end,
+        BOOL colour, struct text_buffer *buffer)
+{
+    struct instruction_reader region = *reader;
+    struct vkd3d_shader_code text;
+    const char *code, *line;
+    uint32_t position;
+    char prefix[16];
+    BOOL executable;
+    size_t size;
+    HRESULT hr;
+
+    region.position = start;
+    while (region.position < end)
+    {
+        if (FAILED(hr = instruction_reader_next(&region, &position, &executable)))
+            return hr;
+        if (FAILED(hr = disassemble_tokens(reader, position, region.position, colour, &text)))
+            return hr;
+
+        /* The first line is the version of the shader. */
+        code = text.code;
+        line = memchr(code, '\n', text.size);
+        size = line ? line + 1 - code : text.size;
+        if (position == start)
+            hr = text_buffer_append(buffer, code, size);
+        if (SUCCEEDED(hr) && size < text.size)
+        {
+            sprintf(prefix, "0x%08X: ", (unsigned int)(reader->offset + position * sizeof(uint32_t)));
+            if (SUCCEEDED(hr = text_buffer_append(buffer, prefix, strlen(prefix))))
+                hr = text_buffer_append(buffer, code + size, text.size - size);
+        }
+        vkd3d_shader_free_shader_code(&text);
+        if (FAILED(hr))
+            return hr;
+    }
+    return S_OK;
+}
+
+static HRESULT disassemble_region(const struct instruction_reader *reader, uint32_t start, uint32_t end, UINT flags,
+        const char *comments, ID3DBlob **blob)
+{
+    BOOL colour = flags & D3D_DISASM_ENABLE_COLOR_CODE;
+    struct text_buffer buffer = {0};
+    struct vkd3d_shader_code text;
+    HRESULT hr;
+
+    hr = text_buffer_append(&buffer, comments, comments ? strlen(comments) : 0);
+    if (SUCCEEDED(hr) && (flags & D3D_DISASM_ENABLE_INSTRUCTION_OFFSET) && start != end)
+        hr = disassemble_with_offsets(reader, start, end, colour, &buffer);
+    else if (SUCCEEDED(hr) && SUCCEEDED(hr = disassemble_tokens(reader, start, end, colour, &text)))
+    {
+        hr = text_buffer_append(&buffer, text.code, text.size);
+        vkd3d_shader_free_shader_code(&text);
+    }
+    if (SUCCEEDED(hr))
+        hr = text_buffer_append(&buffer, "", 1);
+    if (SUCCEEDED(hr))
+        hr = blob_from_data(buffer.data, buffer.size, blob);
+    free(buffer.data);
     return hr;
 }
 
@@ -263,7 +339,7 @@ HRESULT WINAPI D3DDisassembleRegion(const void *data, SIZE_T data_size, UINT fla
 
     if (!disassembly)
         return D3DERR_INVALIDCALL;
-    if (flags & ~D3D_DISASM_ENABLE_COLOR_CODE)
+    if (flags & ~(D3D_DISASM_ENABLE_COLOR_CODE | D3D_DISASM_ENABLE_INSTRUCTION_OFFSET))
         FIXME("Ignoring flags %#x.\n", flags);
     if (FAILED(hr = instruction_reader_init(&reader, data, data_size)))
         return hr;
@@ -281,8 +357,7 @@ HRESULT WINAPI D3DDisassembleRegion(const void *data, SIZE_T data_size, UINT fla
         }
     }
     if (SUCCEEDED(hr))
-        hr = start ? disassemble_tokens(&reader, start, end, flags & D3D_DISASM_ENABLE_COLOR_CODE, comments, disassembly)
-                : D3DERR_INVALIDCALL;
+        hr = start ? disassemble_region(&reader, start, end, flags, comments, disassembly) : D3DERR_INVALIDCALL;
     if (SUCCEEDED(hr) && finish_offset)
         *finish_offset = reader.offset + end * sizeof(uint32_t);
     vkd3d_shader_free_dxbc(&reader.desc);
