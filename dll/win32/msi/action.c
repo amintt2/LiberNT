@@ -759,7 +759,11 @@ static UINT ITERATE_CreateFolders(MSIRECORD *row, LPVOID param)
     TRACE("folder is %s\n", debugstr_w(full_path));
 
     folder = msi_get_loaded_folder( package, dir );
+#ifdef __LIBERNT__
+    if (folder->State == FOLDER_STATE_UNINITIALIZED || folder->State == FOLDER_STATE_REMOVED) msi_create_full_path( package, full_path );
+#else
     if (folder->State == FOLDER_STATE_UNINITIALIZED) msi_create_full_path( package, full_path );
+#endif
     folder->State = FOLDER_STATE_CREATED;
 
     return ERROR_SUCCESS;
@@ -841,6 +845,9 @@ static UINT ITERATE_RemoveFolders( MSIRECORD *row, LPVOID param )
 
     folder = msi_get_loaded_folder( package, dir );
     remove_persistent_folder( folder );
+#ifdef __LIBERNT__
+    if (folder->State == FOLDER_STATE_REMOVED) msi_remove_empty_folders( package, folder );
+#endif
     return ERROR_SUCCESS;
 }
 
@@ -4190,6 +4197,9 @@ static UINT ITERATE_RemoveShortcuts( MSIRECORD *row, LPVOID param )
     TRACE("Removing shortcut file %s\n", debugstr_w( link_file ));
     if (!msi_delete_file( package, link_file )) WARN( "failed to remove shortcut file %lu\n", GetLastError() );
     free( link_file );
+#ifdef __LIBERNT__
+    msi_remove_empty_folders( package, msi_get_loaded_folder( package, MSI_RecordGetString( row, 2 ) ) );
+#endif
 
     return ERROR_SUCCESS;
 }

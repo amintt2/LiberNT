@@ -649,7 +649,11 @@ static UINT create_folder( MSIPACKAGE *package, const WCHAR *dir )
     if (!install_path) return ERROR_FUNCTION_FAILED;
 
     folder = msi_get_loaded_folder( package, dir );
+#ifdef __LIBERNT__
+    if (folder->State == FOLDER_STATE_UNINITIALIZED || folder->State == FOLDER_STATE_REMOVED)
+#else
     if (folder->State == FOLDER_STATE_UNINITIALIZED)
+#endif
     {
         msi_create_full_path( package, install_path );
         folder->State = FOLDER_STATE_CREATED;
@@ -1684,6 +1688,50 @@ done:
     return ret;
 }
 
+#ifdef __LIBERNT__
+/* A package can name a folder of the system by its property or put a folder of its own at the same place */
+static BOOL is_system_folder( MSIPACKAGE *package, const MSIFOLDER *folder )
+{
+    static const WCHAR * const properties[] =
+    {
+        L"TARGETDIR", L"AdminToolsFolder", L"AppDataFolder", L"CommonAppDataFolder", L"CommonFilesFolder",
+        L"CommonFiles64Folder", L"DesktopFolder", L"FavoritesFolder", L"FontsFolder", L"LocalAppDataFolder",
+        L"MyPicturesFolder", L"NetHoodFolder", L"PersonalFolder", L"PrintHoodFolder", L"ProgramFilesFolder",
+        L"ProgramFiles64Folder", L"ProgramMenuFolder", L"RecentFolder", L"SendToFolder", L"StartMenuFolder",
+        L"StartupFolder", L"System16Folder", L"System64Folder", L"SystemFolder", L"TempFolder", L"TemplateFolder",
+        L"WindowsFolder", L"WindowsVolume"
+    };
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(properties); i++)
+    {
+        WCHAR *path;
+        BOOL same;
+
+        if (!wcscmp( folder->Directory, properties[i] )) return TRUE;
+        if (!(path = msi_dup_property( package->db, properties[i] ))) continue;
+        same = !wcsicmp( path, folder->ResolvedTarget );
+        free( path );
+        if (same) return TRUE;
+    }
+    return FALSE;
+}
+
+/* Remove a folder that has become empty, and those above it that held nothing else */
+void msi_remove_empty_folders( MSIPACKAGE *package, MSIFOLDER *folder )
+{
+    while (folder && folder->ResolvedTarget && !is_system_folder( package, folder ))
+    {
+        if (folder->State != FOLDER_STATE_REMOVED)
+        {
+            if (folder->persistent || !msi_remove_directory( package, folder->ResolvedTarget )) break;
+            folder->State = FOLDER_STATE_REMOVED;
+        }
+        folder = folder->Parent && folder->Parent[0] ? msi_get_loaded_folder( package, folder->Parent ) : NULL;
+    }
+}
+#endif
+
 static void remove_folder( MSIFOLDER *folder )
 {
     FolderList *fl;
@@ -1792,6 +1840,9 @@ UINT ACTION_RemoveFiles( MSIPACKAGE *package )
         {
             MSIFOLDER *folder = msi_get_loaded_folder( package, comp->Directory );
             if (folder) remove_folder( folder );
+#ifdef __LIBERNT__
+            if (folder && folder->State == FOLDER_STATE_REMOVED) msi_remove_empty_folders( package, folder );
+#endif
         }
     }
     return ERROR_SUCCESS;
