@@ -21,3 +21,13 @@ ReadAuthUserName(
     _In_ ULONG Size,
     _Out_writes_(Chars) PWSTR UserName,
     _In_ ULONG Chars);
+
+/* Packs for the prompt, WholeName leaves the domain in front of the user name */
+BOOL
+PackAuthStrings(
+    _In_ DWORD Flags,
+    _In_ BOOL WholeName,
+    _In_ PCWSTR UserName,
+    _In_ PWSTR Password,
+    _Out_writes_bytes_opt_(*Size) PBYTE Buffer,
+    _Inout_ DWORD *Size);

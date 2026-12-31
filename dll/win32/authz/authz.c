@@ -21,12 +21,6 @@ typedef struct _AUTHZP_RESULTS
     PSECURITY_DESCRIPTOR Descriptors[ANYSIZE_ARRAY];
 } AUTHZP_RESULTS, *PAUTHZP_RESULTS;
 
-typedef struct _AUTHZP_CAP_SUBSCRIPTION
-{
-    LPTHREAD_START_ROUTINE Callback;
-    PVOID CallbackContext;
-} AUTHZP_CAP_SUBSCRIPTION, *PAUTHZP_CAP_SUBSCRIPTION;
-
 static
 BOOL
 AuthzpResult(
@@ -343,7 +337,7 @@ AuthzFreeCentralAccessPolicyCache(VOID)
     return TRUE;
 }
 
-/* TODO: no central access policy reaches this system, so the callback is never due */
+/* TODO: watch the central access policies of the system, nothing reports a change of them yet */
 BOOL
 WINAPI
 AuthzRegisterCapChangeNotification(
@@ -351,18 +345,12 @@ AuthzRegisterCapChangeNotification(
     _In_ LPTHREAD_START_ROUTINE pfnCapChangeCallback,
     _In_opt_ PVOID pCallbackContext)
 {
-    PAUTHZP_CAP_SUBSCRIPTION Subscription;
+    UNREFERENCED_PARAMETER(pCallbackContext);
 
     if (phCapChangeSubscription == NULL || pfnCapChangeCallback == NULL)
         return AuthzpResult(ERROR_INVALID_PARAMETER);
     *phCapChangeSubscription = NULL;
-    Subscription = LocalAlloc(LMEM_FIXED, sizeof(*Subscription));
-    if (Subscription == NULL)
-        return AuthzpResult(ERROR_NOT_ENOUGH_MEMORY);
-    Subscription->Callback = pfnCapChangeCallback;
-    Subscription->CallbackContext = pCallbackContext;
-    *phCapChangeSubscription = (AUTHZ_CAP_CHANGE_SUBSCRIPTION_HANDLE)Subscription;
-    return TRUE;
+    return AuthzpResult(ERROR_NOT_SUPPORTED);
 }
 
 BOOL
@@ -370,10 +358,7 @@ WINAPI
 AuthzUnregisterCapChangeNotification(
     _In_ AUTHZ_CAP_CHANGE_SUBSCRIPTION_HANDLE hCapChangeSubscription)
 {
-    if (hCapChangeSubscription == NULL)
-        return AuthzpResult(ERROR_INVALID_PARAMETER);
-    LocalFree(hCapChangeSubscription);
-    return TRUE;
+    return AuthzpResult(hCapChangeSubscription == NULL ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
 }
 
 /* SECURITY EVENT SOURCES *****************************************************/

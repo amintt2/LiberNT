@@ -246,6 +246,47 @@ WriteBuffer(
 }
 
 BOOL
+PackAuthStrings(
+    _In_ DWORD Flags,
+    _In_ BOOL WholeName,
+    _In_ PCWSTR UserName,
+    _In_ PWSTR Password,
+    _Out_writes_bytes_opt_(*Size) PBYTE Buffer,
+    _Inout_ DWORD *Size)
+{
+    BOOL Wide = sizeof(PVOID) == sizeof(ULONGLONG) && !(Flags & CRED_PACK_WOW_BUFFER);
+    PCWSTR Separator;
+    PWSTR Protected = NULL;
+    PACKED_TEXT Texts[TextCount] = {0};
+    BOOL Result;
+
+    if (IsCertificateName(UserName))
+        return Fail(ERROR_NOT_SUPPORTED);
+
+    Texts[DomainText].Text = Texts[UserText].Text = (const BYTE *)UserName;
+    Texts[UserText].Chars = wcslen(UserName);
+    if (!WholeName && (Separator = wcschr(UserName, L'\\')))
+    {
+        Texts[DomainText].Chars = Separator - UserName;
+        Texts[UserText].Text = (const BYTE *)(Separator + 1);
+        Texts[UserText].Chars = wcslen(Separator + 1);
+    }
+
+    if ((Flags & CRED_PACK_PROTECTED_CREDENTIALS) && *Password)
+    {
+        if (!(Protected = ProtectPassword(Password)))
+            return FALSE;
+        Password = Protected;
+    }
+    Texts[PasswordText].Text = (const BYTE *)Password;
+    Texts[PasswordText].Chars = wcslen(Password);
+
+    Result = WriteBuffer(Wide, Texts, Buffer, Size);
+    free(Protected);
+    return Result;
+}
+
+BOOL
 WINAPI
 CredPackAuthenticationBufferW(
     _In_ DWORD dwFlags,
@@ -254,37 +295,12 @@ CredPackAuthenticationBufferW(
     _Out_writes_bytes_opt_(*pcbPackedCredentials) PBYTE pPackedCredentials,
     _Inout_ DWORD *pcbPackedCredentials)
 {
-    BOOL Wide = sizeof(PVOID) == sizeof(ULONGLONG) && !(dwFlags & CRED_PACK_WOW_BUFFER);
-    PWSTR Protected = NULL, Separator;
-    PACKED_TEXT Texts[TextCount] = {0};
-    BOOL Result;
-
     if (!pszUserName || !pszPassword || !pcbPackedCredentials || (dwFlags & ~PACK_VALID_FLAGS))
         return Fail(ERROR_INVALID_PARAMETER);
-    if ((dwFlags & CRED_PACK_ID_PROVIDER_CREDENTIALS) || IsCertificateName(pszUserName))
+    /* TODO: the layouts of generic and of online credentials, the first one is not documented */
+    if (dwFlags & (CRED_PACK_GENERIC_CREDENTIALS | CRED_PACK_ID_PROVIDER_CREDENTIALS))
         return Fail(ERROR_NOT_SUPPORTED);
-
-    Texts[DomainText].Text = Texts[UserText].Text = (const BYTE *)pszUserName;
-    Texts[UserText].Chars = wcslen(pszUserName);
-    if (!(dwFlags & CRED_PACK_GENERIC_CREDENTIALS) && (Separator = wcschr(pszUserName, L'\\')))
-    {
-        Texts[DomainText].Chars = Separator - pszUserName;
-        Texts[UserText].Text = (const BYTE *)(Separator + 1);
-        Texts[UserText].Chars = wcslen(Separator + 1);
-    }
-
-    if ((dwFlags & CRED_PACK_PROTECTED_CREDENTIALS) && *pszPassword)
-    {
-        if (!(Protected = ProtectPassword(pszPassword)))
-            return FALSE;
-        pszPassword = Protected;
-    }
-    Texts[PasswordText].Text = (const BYTE *)pszPassword;
-    Texts[PasswordText].Chars = wcslen(pszPassword);
-
-    Result = WriteBuffer(Wide, Texts, pPackedCredentials, pcbPackedCredentials);
-    free(Protected);
-    return Result;
+    return PackAuthStrings(dwFlags, FALSE, pszUserName, pszPassword, pPackedCredentials, pcbPackedCredentials);
 }
 
 static
