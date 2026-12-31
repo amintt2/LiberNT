@@ -284,6 +284,34 @@ TestOpaquePaintButtons(VOID)
     DestroyWindow(Frame);
 }
 
+static VOID
+CheckFrameScheme(HWND Frame, DWORD Scheme)
+{
+    COLORREF Expected = Scheme == DWM_COLOR_SCHEME_LIGHT ? RGB(243, 243, 243) : RGB(32, 32, 32);
+    ULONG_PTR Color;
+
+    ok(DwmSettingsWriteColorScheme(Scheme) == ERROR_SUCCESS, "The color scheme was not written\n");
+    SendMessageW(Frame, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet");
+    Color = (ULONG_PTR)GetPropW(Frame, DWM_PROP_BACKDROP_COLOR);
+    ok(Color == (ULONG_PTR)Expected + 1, "The open frame has the color 0x%Ix instead of 0x%06lx in scheme %lu\n",
+       (size_t)(Color ? Color - 1 : 0), Expected, Scheme);
+}
+
+static VOID
+TestColorSchemeChange(VOID)
+{
+    DWORD Saved = DwmSettingsReadColorScheme();
+    HWND Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, FALSE, 0);
+
+    if (!Frame)
+        return;
+    CheckFrameScheme(Frame, DWM_COLOR_SCHEME_LIGHT);
+    CheckFrameScheme(Frame, DWM_COLOR_SCHEME_DARK);
+    DwmSettingsWriteColorScheme(Saved);
+    SendMessageW(Frame, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet");
+    DestroyWindow(Frame);
+}
+
 START_TEST(win11_frame)
 {
     WNDCLASSW Class = { 0, FrameProc, 0, 0, GetModuleHandleW(NULL), NULL, NULL, (HBRUSH)(COLOR_WINDOW + 1), NULL,
@@ -304,5 +332,6 @@ START_TEST(win11_frame)
     TestTransparentBorder();
     TestTitleOnBlack();
     TestOpaquePaintButtons();
+    TestColorSchemeChange();
     UnregisterClassW(L"Win11Frame", GetModuleHandleW(NULL));
 }
