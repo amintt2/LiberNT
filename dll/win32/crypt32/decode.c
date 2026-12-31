@@ -3390,6 +3390,13 @@ static BOOL CRYPT_AsnDecodePKCSContent(const BYTE *pbEncoded, DWORD cbEncoded,
 
         pbEncoded += 1 + lenBytes;
         cbEncoded -= 1 + lenBytes;
+#ifdef __LIBERNT__
+        if (dataLen == CMSG_INDEFINITE_LENGTH && cbEncoded < 2)
+        {
+            SetLastError(CRYPT_E_ASN1_EOD);
+            return FALSE;
+        }
+#endif
         if (dataLen == CMSG_INDEFINITE_LENGTH)
             cbEncoded -= 2; /* space for 0 TLV */
         /* Check the inner length is valid: */
@@ -4493,6 +4500,14 @@ static BOOL CRYPT_AsnDecodeBitsInternal(const BYTE *pbEncoded, DWORD cbEncoded,
 
     if ((ret = CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen)))
     {
+#ifdef __LIBERNT__
+        /* X.690, 8.6.2: the byte with the number of unused bits is always there */
+        if (!dataLen)
+        {
+            SetLastError(CRYPT_E_ASN1_CORRUPT);
+            return FALSE;
+        }
+#endif
         if (dwFlags & CRYPT_DECODE_NOCOPY_FLAG)
             bytesNeeded = sizeof(CRYPT_BIT_BLOB);
         else
@@ -4915,6 +4930,13 @@ static BOOL WINAPI CRYPT_AsnDecodeEnumerated(DWORD dwCertEncodingType,
                     SetLastError(CRYPT_E_ASN1_LARGE);
                     return FALSE;
                 }
+#ifdef __LIBERNT__
+                if (pbEncoded[1] > cbEncoded - 2)
+                {
+                    SetLastError(CRYPT_E_ASN1_EOD);
+                    return FALSE;
+                }
+#endif
                 for (i = 0; i < pbEncoded[1]; i++)
                 {
                     val <<= 8;
@@ -5039,6 +5061,10 @@ static BOOL CRYPT_AsnDecodeUtcTimeInternal(const BYTE *pbEncoded,
             /* long-form date strings really can't be valid */
             SetLastError(CRYPT_E_ASN1_CORRUPT);
         }
+#ifdef __LIBERNT__
+        else if (pbEncoded[1] > cbEncoded - 2)
+            SetLastError(CRYPT_E_ASN1_EOD);
+#endif
         else
         {
             SYSTEMTIME sysTime = { 0 };
@@ -5142,6 +5168,10 @@ static BOOL CRYPT_AsnDecodeGeneralizedTime(const BYTE *pbEncoded,
             /* long-form date strings really can't be valid */
             SetLastError(CRYPT_E_ASN1_CORRUPT);
         }
+#ifdef __LIBERNT__
+        else if (pbEncoded[1] > cbEncoded - 2)
+            SetLastError(CRYPT_E_ASN1_EOD);
+#endif
         else
         {
             BYTE len = pbEncoded[1];
@@ -6399,6 +6429,13 @@ static BOOL CRYPT_AsnDecodeOCSPResponseBytes(const BYTE *pbEncoded,
              pvStructInfo, pcbStructInfo, &bytesNeeded, NULL);
             if (ret) *pcbDecoded = bytesNeeded + lenBytes + 1;
          }
+#ifdef __LIBERNT__
+         else
+         {
+            SetLastError(CRYPT_E_ASN1_CORRUPT);
+            ret = FALSE;
+         }
+#endif
     }
     return ret;
 }
@@ -6523,6 +6560,13 @@ static BOOL CRYPT_AsnDecodeOCSPHashAlgorithm(const BYTE *pbEncoded,
              pvStructInfo, pcbStructInfo, &bytesDecoded);
             if (ret) *pcbDecoded = bytesDecoded + lenBytes + 1;
          }
+#ifdef __LIBERNT__
+         else
+         {
+            SetLastError(CRYPT_E_ASN1_CORRUPT);
+            ret = FALSE;
+         }
+#endif
     }
     return ret;
 }
@@ -6555,10 +6599,38 @@ static BOOL CRYPT_AsnDecodeOCSPNextUpdate(const BYTE *pbEncoded,
              pvStructInfo, pcbStructInfo, &bytesDecoded);
             if (ret) *pcbDecoded = bytesDecoded + lenBytes + 1;
          }
+#ifdef __LIBERNT__
+         else
+         {
+            SetLastError(CRYPT_E_ASN1_CORRUPT);
+            ret = FALSE;
+         }
+#endif
     }
     return ret;
 }
 
+#ifdef __LIBERNT__
+/* RFC 6960, 4.2.1, RevokedInfo: revocationReason [0] EXPLICIT CRLReason, after the date */
+static BOOL CRYPT_DecodeRevocationReason(const BYTE *encoded, DWORD size, DWORD *reason)
+{
+    static const BYTE header[] = { ASN_CONTEXT | ASN_CONSTRUCTOR, 3, ASN_ENUMERATED, 1 };
+
+    if (!size)
+    {
+        *reason = CRL_REASON_UNSPECIFIED;
+        return TRUE;
+    }
+    if (size != sizeof(header) + 1 || memcmp(encoded, header, sizeof(header)))
+    {
+        SetLastError(CRYPT_E_ASN1_CORRUPT);
+        return FALSE;
+    }
+    *reason = encoded[sizeof(header)];
+    return TRUE;
+}
+
+#endif
 static BOOL CRYPT_AsnDecodeCertStatus(const BYTE *pbEncoded,
  DWORD cbEncoded, DWORD dwFlags, void *pvStructInfo, DWORD *pcbStructInfo,
  DWORD *pcbDecoded)
@@ -6622,12 +6694,30 @@ static BOOL CRYPT_AsnDecodeCertStatus(const BYTE *pbEncoded,
             BYTE lenBytes = GET_LEN_BYTES(pbEncoded[1]);
             DWORD bytesDecoded, size;
             FILETIME date;
+#ifdef __LIBERNT__
+            DWORD reason;
+
+            if (!dataLen)
+            {
+                SetLastError(CRYPT_E_ASN1_CORRUPT);
+                return FALSE;
+            }
+#endif
 
             if (dataLen)
             {
                 size = sizeof(date);
                 ret = CRYPT_AsnDecodeGeneralizedTime(pbEncoded + 1 + lenBytes, cbEncoded - 1 - lenBytes,
                  dwFlags, &date, &size, &bytesDecoded);
+#ifdef __LIBERNT__
+                if (ret && bytesDecoded > dataLen)
+                {
+                    SetLastError(CRYPT_E_ASN1_CORRUPT);
+                    return FALSE;
+                }
+                ret = ret && CRYPT_DecodeRevocationReason(pbEncoded + 1 + lenBytes + bytesDecoded,
+                 dataLen - bytesDecoded, &reason);
+#endif
                 if (ret)
                 {
                     OCSP_BASIC_REVOKED_INFO *info;
@@ -6648,9 +6738,16 @@ static BOOL CRYPT_AsnDecodeCertStatus(const BYTE *pbEncoded,
                             + FIELD_OFFSET(OCSP_BASIC_RESPONSE_ENTRY, pRevokedInfo)
                             - FIELD_OFFSET(OCSP_BASIC_RESPONSE_ENTRY, dwCertStatus));
                         info->RevocationDate = date;
+#ifdef __LIBERNT__
+                        info->dwCrlReasonCode = reason;
+#endif
                     }
                     *pcbStructInfo = bytesNeeded;
+#ifdef __LIBERNT__
+                    *pcbDecoded = 1 + lenBytes + dataLen;
+#else
                     *pcbDecoded = 1 + lenBytes + bytesDecoded;
+#endif
                 }
             }
         }
@@ -6694,10 +6791,19 @@ static BOOL CRYPT_AsnDecodeOCSPBasicResponseEntry(const BYTE *pbEncoded, DWORD c
        CRYPT_AsnDecodeCertExtensions, FINALMEMBERSIZE(OCSP_BASIC_RESPONSE_ENTRY, cExtension),
        TRUE, TRUE, offsetof(OCSP_BASIC_RESPONSE_ENTRY, rgExtension), 0 },
     };
+#ifdef __LIBERNT__
+    OCSP_BASIC_RESPONSE_ENTRY *entry = pvStructInfo;
+
+    /* The data of each entry goes where the array decoder says; behind the entry lies the next one */
+    return CRYPT_AsnDecodeSequence(items, ARRAY_SIZE(items),
+     pbEncoded, cbEncoded, dwFlags, NULL, pvStructInfo,
+     pcbStructInfo, pcbDecoded, entry ? entry->CertId.HashAlgorithm.pszObjId : NULL);
+#else
 
     return CRYPT_AsnDecodeSequence(items, ARRAY_SIZE(items),
      pbEncoded, cbEncoded, dwFlags, NULL, pvStructInfo,
      pcbStructInfo, pcbDecoded, NULL);
+#endif
 }
 
 static BOOL CRYPT_AsnDecodeOCSPBasicResponseEntriesArray(const BYTE *pbEncoded,
@@ -6708,7 +6814,11 @@ static BOOL CRYPT_AsnDecodeOCSPBasicResponseEntriesArray(const BYTE *pbEncoded,
      offsetof(OCSP_BASIC_RESPONSE_INFO, cResponseEntry), offsetof(OCSP_BASIC_RESPONSE_INFO, rgResponseEntry),
      MEMBERSIZE(OCSP_BASIC_RESPONSE_INFO, cResponseEntry, cExtension),
      CRYPT_AsnDecodeOCSPBasicResponseEntry, sizeof(OCSP_BASIC_RESPONSE_ENTRY),
+#ifdef __LIBERNT__
+     TRUE, offsetof(OCSP_BASIC_RESPONSE_ENTRY, CertId.HashAlgorithm.pszObjId) };
+#else
      FALSE, 0 };
+#endif
 
     return CRYPT_AsnDecodeArray(&arrayDesc, pbEncoded, cbEncoded,
      dwFlags, NULL, pvStructInfo, pcbStructInfo, pcbDecoded);
@@ -6735,7 +6845,11 @@ static BOOL CRYPT_AsnDecodeResponderIDByName(const BYTE *pbEncoded,
     lenBytes = GET_LEN_BYTES(pbEncoded[1]);
     cbEncoded -= 1 + lenBytes;
 
+#ifdef __LIBERNT__
+    if (!dataLen || dataLen > cbEncoded)
+#else
     if (dataLen > cbEncoded)
+#endif
     {
         SetLastError(CRYPT_E_ASN1_EOD);
         return FALSE;
@@ -6808,7 +6922,11 @@ static BOOL CRYPT_AsnDecodeResponderIDByKey(const BYTE *pbEncoded,
     cbEncoded -= 1 + lenBytes;
     decodedLen = 1 + lenBytes;
 
+#ifdef __LIBERNT__
+    if (!dataLen || dataLen > cbEncoded)
+#else
     if (dataLen > cbEncoded)
+#endif
     {
         SetLastError(CRYPT_E_ASN1_EOD);
         return FALSE;
