@@ -18,6 +18,7 @@ list(APPEND SOURCE
     DateAltCalendar.c
     DosDevices.c
     ErrorModes.c
+    InheritedErrorMode.c
     FileApisCodePage.c
     FileIdentity.c
     FileInformationClasses.c

@@ -9,6 +9,7 @@ extern void func_ComputerNames(void);
 extern void func_DateAltCalendar(void);
 extern void func_DosDevices(void);
 extern void func_ErrorModes(void);
+extern void func_InheritedErrorMode(void);
 extern void func_FileApisCodePage(void);
 extern void func_FileIdentity(void);
 extern void func_FileInformationClasses(void);
@@ -435,6 +436,7 @@ const struct test winetest_testlist[] =
     { "DateAltCalendar", func_DateAltCalendar },
     { "DosDevices", func_DosDevices },
     { "ErrorModes", func_ErrorModes },
+    { "InheritedErrorMode", func_InheritedErrorMode },
     { "FileApisCodePage", func_FileApisCodePage },
     { "FileIdentity", func_FileIdentity },
     { "FileInformationClasses", func_FileInformationClasses },
