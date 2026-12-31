@@ -281,6 +281,8 @@ DeleteDC(HDC hdc)
 {
     ULONG hType = GDI_HANDLE_GET_TYPE(hdc);
 
+    IntForgetDcProfile(hdc);
+
     if (hType != GDILoObjType_LO_DC_TYPE)
     {
         return METADC_RosGlueDeleteDC(hdc);
@@ -370,12 +372,13 @@ SetArcDirection(
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOL
 WINAPI
 GdiReleaseDC(HDC hdc)
 {
+    IntReleaseDcProfile(hdc);
     return 0;
 }
 

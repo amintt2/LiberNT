@@ -680,7 +680,7 @@ GetCharacterPlacementA(
     memcpy(&resultsW, lpResults, sizeof(resultsW));
     if(lpResults->lpOutString)
     {
-        resultsW.lpOutString = HeapAlloc(GetProcessHeap(), 0, sizeof(WCHAR)*uCountW);
+        resultsW.lpOutString = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(WCHAR)*uCountW);
         if (resultsW.lpOutString == NULL)
         {
             HeapFree(GetProcessHeap(), 0, lpStringW);
@@ -706,6 +706,79 @@ GetCharacterPlacementA(
 }
 
 
+static INT *
+GcpCreateAdvances(
+    _In_ HDC hdc,
+    _In_reads_(cch) LPCWSTR pwsz,
+    _In_ INT cch,
+    _In_ BOOL Kerning,
+    _Out_ PSIZE pSize)
+{
+    INT *Extents, *Advances, i;
+    KERNINGPAIR *Pairs;
+    DWORD Count, Pair;
+
+    Extents = HeapAlloc(GetProcessHeap(), 0, cch * 2 * sizeof(*Extents));
+    if (!Extents)
+        return NULL;
+    if (!GetTextExtentExPointW(hdc, pwsz, cch, 0, NULL, Extents, pSize))
+    {
+        HeapFree(GetProcessHeap(), 0, Extents);
+        return NULL;
+    }
+    for (i = cch - 1; i > 0; i--)
+        Extents[i] -= Extents[i - 1];
+
+    Advances = Extents + cch;
+    RtlZeroMemory(Advances, cch * sizeof(*Advances));
+    if (!Kerning)
+        return Extents;
+
+    Count = GetKerningPairsW(hdc, 0, NULL);
+    Pairs = Count ? HeapAlloc(GetProcessHeap(), 0, Count * sizeof(*Pairs)) : NULL;
+    if (!Pairs)
+        return Extents;
+    Count = GetKerningPairsW(hdc, Count, Pairs);
+    for (i = 0; i + 1 < cch; i++)
+    {
+        for (Pair = 0; Pair < Count; Pair++)
+        {
+            if (Pairs[Pair].wFirst == pwsz[i] && Pairs[Pair].wSecond == pwsz[i + 1])
+            {
+                Advances[i] = Pairs[Pair].iKernAmount;
+                break;
+            }
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, Pairs);
+    return Extents;
+}
+
+static VOID
+GcpJustify(
+    _In_reads_(cch) LPCWSTR pwsz,
+    _In_ INT cch,
+    _In_ INT Space,
+    _Inout_updates_(cch) INT *Advances)
+{
+    INT i, Gaps = 0, Seen = 0;
+    BOOL UseSpaces;
+
+    for (i = 0; i < cch; i++)
+        Gaps += pwsz[i] == L' ';
+    UseSpaces = Gaps != 0;
+    if (!UseSpaces)
+        Gaps = cch;
+
+    for (i = 0; i < cch; i++)
+    {
+        if (UseSpaces && pwsz[i] != L' ')
+            continue;
+        Advances[i] += MulDiv(Space, Seen + 1, Gaps) - MulDiv(Space, Seen, Gaps);
+        Seen++;
+    }
+}
+
 /*
  * @implemented
  */
@@ -720,37 +793,85 @@ GetCharacterPlacementW(
     DWORD dwFlags
 )
 {
-    DWORD ret=0;
+    BOOL LimitExtent = (dwFlags & GCP_MAXEXTENT) != 0;
+    BOOL Justify = LimitExtent && (dwFlags & GCP_JUSTIFY);
+    INT *Extents = NULL, *Adjust = NULL;
+    INT i, nSet, Width = 0;
     SIZE size;
-    UINT i, nSet;
-    DPRINT("GetCharacterPlacementW\n");
 
-    if (!uCount)
+    if (uCount <= 0)
         return 0;
 
-    if (!lpResults)
+    if (!lpResults && !(dwFlags & (GCP_MAXEXTENT | GCP_USEKERNING)))
         return GetTextExtentPoint32W(hdc, lpString, uCount, &size) ? MAKELONG(size.cx, size.cy) : 0;
 
-    if (dwFlags&(~GCP_REORDER)) DPRINT("flags 0x%08lx ignored\n", dwFlags);
-    if (lpResults->lpClass) DPRINT("classes not implemented\n");
-
-    nSet = (UINT)uCount;
-    if (nSet > lpResults->nGlyphs)
-        nSet = lpResults->nGlyphs;
-
-    /* return number of initialized fields */
-    lpResults->nGlyphs = nSet;
-
-    if (dwFlags & GCP_REORDER)
+    if (dwFlags & (GCP_MAXEXTENT | GCP_USEKERNING))
     {
-        if (LoadLPK(LPK_GCP))
-            return LpkGetCharacterPlacement(hdc, lpString, uCount, nMaxExtent, lpResults, dwFlags, 0);
+        Extents = GcpCreateAdvances(hdc, lpString, uCount, (dwFlags & GCP_USEKERNING) != 0, &size);
+        if (!Extents)
+            return 0;
+        Adjust = Extents + uCount;
+
+        for (i = 0; i < uCount; i++)
+        {
+            if (LimitExtent && Width + Extents[i] > nMaxExtent)
+                break;
+            Width += Extents[i] + Adjust[i];
+        }
+        if (i < uCount && i > 0)
+        {
+            Width -= Adjust[i - 1];
+            Adjust[i - 1] = 0;
+        }
+        uCount = i;
+
+        if (Justify && uCount)
+        {
+            while (uCount && lpString[uCount - 1] == L' ')
+            {
+                uCount--;
+                Width -= Extents[uCount] + Adjust[uCount];
+            }
+            if (!uCount)
+            {
+                HeapFree(GetProcessHeap(), 0, Extents);
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+            GcpJustify(lpString, uCount, nMaxExtent - Width, Adjust);
+            Width = nMaxExtent;
+        }
+        size.cx = Width;
+    }
+    else if (!GetTextExtentPoint32W(hdc, lpString, uCount, &size))
+    {
+        return 0;
     }
 
-    /* Treat the case where no special handling was requested in a fastpath way */
-    /* copy will do if the GCP_REORDER flag is not set */
-    if (lpResults->lpOutString)
-        lstrcpynW( lpResults->lpOutString, lpString, nSet );
+    if (!lpResults)
+    {
+        HeapFree(GetProcessHeap(), 0, Extents);
+        return MAKELONG(size.cx, size.cy);
+    }
+
+    if (dwFlags & ~(GCP_REORDER | GCP_MAXEXTENT | GCP_USEKERNING | GCP_JUSTIFY))
+        DPRINT("flags 0x%08lx ignored\n", dwFlags);
+    if (lpResults->lpClass) DPRINT("classes not implemented\n");
+
+    nSet = min((UINT)uCount, lpResults->nGlyphs);
+    lpResults->nGlyphs = nSet;
+    lpResults->nMaxFit = uCount;
+
+    /* FIXME: reordered text gets neither kerning nor justification */
+    if ((dwFlags & GCP_REORDER) && uCount && LoadLPK(LPK_GCP))
+    {
+        if (Extents)
+            HeapFree(GetProcessHeap(), 0, Extents);
+        return LpkGetCharacterPlacement(hdc, lpString, uCount, nMaxExtent, lpResults, dwFlags, 0);
+    }
+
+    if (lpResults->lpOutString && nSet)
+        lstrcpynW(lpResults->lpOutString, lpString, nSet);
 
     if (lpResults->lpOrder)
     {
@@ -758,34 +879,36 @@ GetCharacterPlacementW(
             lpResults->lpOrder[i] = i;
     }
 
-    /* FIXME: Will use the placement chars */
     if (lpResults->lpDx)
     {
         int c;
+
         for (i = 0; i < nSet; i++)
         {
             if (GetCharWidth32W(hdc, lpString[i], lpString[i], &c))
-                lpResults->lpDx[i]= c;
+                lpResults->lpDx[i] = c + (Adjust ? Adjust[i] : 0);
         }
     }
 
-    if (lpResults->lpCaretPos && !(dwFlags & GCP_REORDER))
+    if (lpResults->lpCaretPos && nSet && !(dwFlags & GCP_REORDER))
     {
+        SIZE Char;
         int pos = 0;
 
         lpResults->lpCaretPos[0] = 0;
         for (i = 1; i < nSet; i++)
-            if (GetTextExtentPoint32W(hdc, &(lpString[i - 1]), 1, &size))
-                lpResults->lpCaretPos[i] = (pos += size.cx);
+        {
+            if (GetTextExtentPoint32W(hdc, &lpString[i - 1], 1, &Char))
+                lpResults->lpCaretPos[i] = (pos += Char.cx + (Adjust ? Adjust[i - 1] : 0));
+        }
     }
 
-    if (lpResults->lpGlyphs)
+    if (lpResults->lpGlyphs && nSet)
         NtGdiGetGlyphIndicesW(hdc, lpString, nSet, lpResults->lpGlyphs, 0);
 
-    if (GetTextExtentPoint32W(hdc, lpString, uCount, &size))
-        ret = MAKELONG(size.cx, size.cy);
-
-    return ret;
+    if (Extents)
+        HeapFree(GetProcessHeap(), 0, Extents);
+    return MAKELONG(size.cx, size.cy);
 }
 
 DWORD
