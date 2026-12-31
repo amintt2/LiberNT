@@ -2341,7 +2341,9 @@ NtfsRecheckOverwrittenFile(_In_ PVolumeContextBlock VolCB,
     if (NT_SUCCESS(Status))
         Status = NtfsFileRecordGetBasicInformation(FreshRecord, &Basic);
     if (NT_SUCCESS(Status) &&
-        (((Basic.FileAttributes & FILE_ATTRIBUTE_READONLY) && Disposition != FILE_SUPERSEDE) ||
+        (((Basic.FileAttributes & FILE_ATTRIBUTE_READONLY) &&
+          (Disposition != FILE_SUPERSEDE ||
+           (FileCB->DesiredAccess & (FILE_WRITE_DATA | FILE_APPEND_DATA)))) ||
          (Basic.FileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) & ~RequestedAttributes)))
     {
         Status = STATUS_ACCESS_DENIED;

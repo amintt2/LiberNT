@@ -246,6 +246,8 @@ TestNamedStream(VOID)
 typedef struct _OVERWRITE_RACE
 {
     PUNICODE_STRING Name;
+    ACCESS_MASK Access;
+    ULONG Disposition;
     volatile NTSTATUS Status;
 } OVERWRITE_RACE;
 
@@ -259,8 +261,8 @@ OverwriteDuringBreak(LPVOID Context)
     NTSTATUS Status;
 
     InitializeObjectAttributes(&Attributes, Race->Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    Status = NtCreateFile(&Handle, GENERIC_WRITE | SYNCHRONIZE, &Attributes, &Io, NULL, FILE_ATTRIBUTE_NORMAL,
-                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OVERWRITE_IF,
+    Status = NtCreateFile(&Handle, Race->Access | SYNCHRONIZE, &Attributes, &Io, NULL, FILE_ATTRIBUTE_NORMAL,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, Race->Disposition,
                           FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
     if (NT_SUCCESS(Status))
         NtClose(Handle);
@@ -270,6 +272,8 @@ OverwriteDuringBreak(LPVOID Context)
 
 typedef struct _OVERWRITE_BREAK_TEST
 {
+    ACCESS_MASK Access;
+    ULONG Disposition;
     DWORD Set;
     NTSTATUS Status;
     DWORD After;
@@ -322,6 +326,8 @@ TestAttributeDuringBreak(ULONG Index, const OVERWRITE_BREAK_TEST *Test)
         goto ReleaseHolder;
 
     Race.Name = &Name;
+    Race.Access = Test->Access;
+    Race.Disposition = Test->Disposition;
     Race.Status = STATUS_PENDING;
     Thread = CreateThread(NULL, 0, OverwriteDuringBreak, &Race, 0, NULL);
     ok(Thread != NULL, "break %lu: the overwrite worker was not created: %lu\n", Index, GetLastError());
@@ -385,9 +391,13 @@ TestAttributesDuringBreak(VOID)
 {
     static const OVERWRITE_BREAK_TEST Tests[] =
     {
-        { OW_H, STATUS_ACCESS_DENIED, OW_H | OW_A },
-        { OW_S, STATUS_ACCESS_DENIED, OW_S | OW_A },
-        { OW_R, STATUS_ACCESS_DENIED, OW_R | OW_A },
+        { GENERIC_WRITE, FILE_OVERWRITE_IF, OW_H, STATUS_ACCESS_DENIED, OW_H | OW_A },
+        { GENERIC_WRITE, FILE_OVERWRITE_IF, OW_S, STATUS_ACCESS_DENIED, OW_S | OW_A },
+        { GENERIC_WRITE, FILE_OVERWRITE_IF, OW_R, STATUS_ACCESS_DENIED, OW_R | OW_A },
+        { FILE_WRITE_DATA, FILE_SUPERSEDE, OW_R, STATUS_ACCESS_DENIED, OW_R | OW_A },
+        { FILE_APPEND_DATA, FILE_SUPERSEDE, OW_R, STATUS_ACCESS_DENIED, OW_R | OW_A },
+        { DELETE, FILE_SUPERSEDE, OW_R, STATUS_SUCCESS, OW_A },
+        { DELETE, FILE_OVERWRITE_IF, OW_R, STATUS_ACCESS_DENIED, OW_R | OW_A },
     };
     ULONG Index;
 
