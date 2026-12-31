@@ -649,6 +649,28 @@ static inline char *strreplace( const char *s, const char *before, const char *a
     return ret;
 }
 
+#ifdef __LIBERNT__
+static inline void strarrayfreeA( char ** );
+static inline void strarrayfreeU( char ** );
+static inline void strarrayfreeW( WCHAR ** );
+static inline void bvarrayfreeU( struct berval ** );
+static inline void bvarrayfreeW( struct WLDAP32_berval ** );
+static inline void modfreeU( LDAPMod * );
+static inline void modfreeW( LDAPModW * );
+static inline void modarrayfreeU( LDAPMod ** );
+static inline void modarrayfreeW( LDAPModW ** );
+static inline void controlfreeA( LDAPControlA * );
+static inline void controlfreeU( LDAPControl * );
+static inline void controlfreeW( LDAPControlW * );
+static inline void controlarrayfreeA( LDAPControlA ** );
+static inline void controlarrayfreeU( LDAPControl ** );
+static inline void controlarrayfreeW( LDAPControlW ** );
+static inline void sortkeyfreeU( LDAPSortKey * );
+static inline void sortkeyfreeW( LDAPSortKeyW * );
+static inline void sortkeyarrayfreeU( LDAPSortKey ** );
+static inline void sortkeyarrayfreeW( LDAPSortKeyW ** );
+#endif
+
 static inline DWORD bvarraylenW( struct WLDAP32_berval **bv )
 {
     struct WLDAP32_berval **p = bv;
@@ -676,7 +698,18 @@ static inline char **strarrayWtoU( WCHAR **strarray )
             WCHAR **p = strarray;
             char **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = strWtoU( *p++ )))
+                {
+                    strarrayfreeU( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = strWtoU( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -695,7 +728,18 @@ static inline WCHAR **strarraydupW( WCHAR **strarray )
         {
             WCHAR **p = strarray, **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = wcsdup( *p++ )))
+                {
+                    strarrayfreeW( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = wcsdup( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -726,7 +770,18 @@ static inline char **strarrayWtoA( WCHAR **strarray )
             WCHAR **p = strarray;
             char **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = strWtoA( *p++ )))
+                {
+                    strarrayfreeA( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = strWtoA( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -794,7 +849,18 @@ static inline struct WLDAP32_berval **bvarrayUtoW( struct berval **bv )
             struct berval **p = bv;
             struct WLDAP32_berval **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = bervalUtoW( *p++ )))
+                {
+                    bvarrayfreeW( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = bervalUtoW( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -814,7 +880,18 @@ static inline struct berval **bvarrayWtoU( struct WLDAP32_berval **bv )
             struct WLDAP32_berval **p = bv;
             struct berval **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = bervalWtoU( *p++ )))
+                {
+                    bvarrayfreeU( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = bervalWtoU( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -834,6 +911,14 @@ static inline LDAPMod *modWtoU( const LDAPModW *mod )
             ret->mod_vals.modv_bvals = bvarrayWtoU( mod->mod_vals.modv_bvals );
         else
             ret->mod_vals.modv_strvals = strarrayWtoU( mod->mod_vals.modv_strvals );
+
+#ifdef __LIBERNT__
+        if ((mod->mod_type && !ret->mod_type) || (mod->mod_vals.modv_strvals && !ret->mod_vals.modv_strvals))
+        {
+            modfreeU( ret );
+            return NULL;
+        }
+#endif
     }
     return ret;
 }
@@ -851,7 +936,18 @@ static inline LDAPMod **modarrayWtoU( LDAPModW **modarray )
             LDAPModW **p = modarray;
             LDAPMod **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = modWtoU( *p++ )))
+                {
+                    modarrayfreeU( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = modWtoU( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -861,6 +957,9 @@ static inline LDAPMod **modarrayWtoU( LDAPModW **modarray )
 static inline void bvarrayfreeU( struct berval **bv )
 {
     struct berval **p = bv;
+#ifdef __LIBERNT__
+    if (!bv) return;
+#endif
     while (*p) free( *p++ );
     free( bv );
 }
@@ -930,7 +1029,18 @@ static inline struct WLDAP32_berval **bvarrayWtoW( struct WLDAP32_berval **bv )
         {
             struct WLDAP32_berval **p = bv, **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = bervalWtoW( *p++ )))
+                {
+                    bvarrayfreeW( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = bervalWtoW( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -957,7 +1067,18 @@ static inline WCHAR **strarrayAtoW( char **strarray )
             char **p = strarray;
             WCHAR **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = strAtoW( *p++ )))
+                {
+                    strarrayfreeW( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = strAtoW( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -977,6 +1098,14 @@ static inline LDAPModW *modAtoW( const LDAPModA *mod )
             ret->mod_vals.modv_bvals = bvarrayWtoW( mod->mod_vals.modv_bvals );
         else
             ret->mod_vals.modv_strvals = strarrayAtoW( mod->mod_vals.modv_strvals );
+
+#ifdef __LIBERNT__
+        if ((mod->mod_type && !ret->mod_type) || (mod->mod_vals.modv_strvals && !ret->mod_vals.modv_strvals))
+        {
+            modfreeW( ret );
+            return NULL;
+        }
+#endif
     }
     return ret;
 }
@@ -994,7 +1123,18 @@ static inline LDAPModW **modarrayAtoW( LDAPModA **modarray )
             LDAPModA **p = modarray;
             LDAPModW **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = modAtoW( *p++ )))
+                {
+                    modarrayfreeW( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = modAtoW( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -1004,6 +1144,9 @@ static inline LDAPModW **modarrayAtoW( LDAPModA **modarray )
 static inline void bvarrayfreeW( struct WLDAP32_berval **bv )
 {
     struct WLDAP32_berval **p = bv;
+#ifdef __LIBERNT__
+    if (!bv) return;
+#endif
     while (*p) free( *p++ );
     free( bv );
 }
@@ -1068,6 +1211,13 @@ static inline LDAPControlW *controlAtoW( const LDAPControlA *control )
     ret->ldctl_value.bv_val = val;
     ret->ldctl_iscritical = control->ldctl_iscritical;
 
+#ifdef __LIBERNT__
+    if (control->ldctl_oid && !ret->ldctl_oid)
+    {
+        controlfreeW( ret );
+        return NULL;
+    }
+#endif
     return ret;
 }
 
@@ -1084,7 +1234,18 @@ static inline LDAPControlW **controlarrayAtoW( LDAPControlA **controlarray )
             LDAPControlA **p = controlarray;
             LDAPControlW **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = controlAtoW( *p++ )))
+                {
+                    controlarrayfreeW( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = controlAtoW( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -1141,6 +1302,13 @@ static inline LDAPControlA *controlWtoA( const LDAPControlW *control )
     ret->ldctl_value.bv_val = val;
     ret->ldctl_iscritical = control->ldctl_iscritical;
 
+#ifdef __LIBERNT__
+    if (control->ldctl_oid && !ret->ldctl_oid)
+    {
+        controlfreeA( ret );
+        return NULL;
+    }
+#endif
     return ret;
 }
 
@@ -1197,6 +1365,13 @@ static inline LDAPControl *controlWtoU( const LDAPControlW *control )
     ret->ldctl_value.bv_val = val;
     ret->ldctl_iscritical = control->ldctl_iscritical;
 
+#ifdef __LIBERNT__
+    if (control->ldctl_oid && !ret->ldctl_oid)
+    {
+        controlfreeU( ret );
+        return NULL;
+    }
+#endif
     return ret;
 }
 
@@ -1213,7 +1388,18 @@ static inline LDAPControl **controlarrayWtoU( LDAPControlW **controlarray )
             LDAPControlW **p = controlarray;
             LDAPControl **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = controlWtoU( *p++ )))
+                {
+                    controlarrayfreeU( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = controlWtoU( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -1270,6 +1456,13 @@ static inline LDAPControlW *controldupW( LDAPControlW *control )
     ret->ldctl_value.bv_val = val;
     ret->ldctl_iscritical = control->ldctl_iscritical;
 
+#ifdef __LIBERNT__
+    if (control->ldctl_oid && !ret->ldctl_oid)
+    {
+        controlfreeW( ret );
+        return NULL;
+    }
+#endif
     return ret;
 }
 
@@ -1285,7 +1478,18 @@ static inline LDAPControlW **controlarraydupW( LDAPControlW **controlarray )
         {
             LDAPControlW **p = controlarray, **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = controldupW( *p++ )))
+                {
+                    controlarrayfreeW( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = controldupW( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -1305,7 +1509,18 @@ static inline LDAPControlA **controlarrayWtoA( LDAPControlW **controlarray )
             LDAPControlW **p = controlarray;
             LDAPControlA **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = controlWtoA( *p++ )))
+                {
+                    controlarrayfreeA( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = controlWtoA( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -1343,7 +1558,18 @@ static inline WCHAR **strarrayUtoW( char **strarray )
             char **p = strarray;
             WCHAR **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = strUtoW( *p++ )))
+                {
+                    strarrayfreeW( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = strUtoW( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -1362,7 +1588,18 @@ static inline char **strarrayUtoU( char **strarray )
         {
             char **p = strarray, **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = strdup( *p++ )))
+                {
+                    strarrayfreeU( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = strdup( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -1392,6 +1629,13 @@ static inline LDAPControlW *controlUtoW( const LDAPControl *control )
     ret->ldctl_value.bv_val = val;
     ret->ldctl_iscritical = control->ldctl_iscritical;
 
+#ifdef __LIBERNT__
+    if (control->ldctl_oid && !ret->ldctl_oid)
+    {
+        controlfreeW( ret );
+        return NULL;
+    }
+#endif
     return ret;
 }
 
@@ -1408,7 +1652,18 @@ static inline LDAPControlW **controlarrayUtoW( LDAPControl **controlarray )
             LDAPControl **p = controlarray;
             LDAPControlW **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = controlUtoW( *p++ )))
+                {
+                    controlarrayfreeW( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = controlUtoW( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -1431,6 +1686,13 @@ static inline LDAPSortKeyW *sortkeyAtoW( const LDAPSortKeyA *sortkey )
         ret->sk_attrtype = strAtoW( sortkey->sk_attrtype );
         ret->sk_matchruleoid = strAtoW( sortkey->sk_matchruleoid );
         ret->sk_reverseorder = sortkey->sk_reverseorder;
+#ifdef __LIBERNT__
+        if ((sortkey->sk_attrtype && !ret->sk_attrtype) || (sortkey->sk_matchruleoid && !ret->sk_matchruleoid))
+        {
+            sortkeyfreeW( ret );
+            return NULL;
+        }
+#endif
     }
     return ret;
 }
@@ -1448,7 +1710,18 @@ static inline LDAPSortKeyW **sortkeyarrayAtoW( LDAPSortKeyA **sortkeyarray )
             LDAPSortKeyA **p = sortkeyarray;
             LDAPSortKeyW **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = sortkeyAtoW( *p++ )))
+                {
+                    sortkeyarrayfreeW( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = sortkeyAtoW( *p++ );
+#endif
             *q = NULL;
         }
     }
@@ -1491,6 +1764,13 @@ static inline LDAPSortKey *sortkeyWtoU( const LDAPSortKeyW *sortkey )
         ret->attributeType = strWtoU( sortkey->sk_attrtype );
         ret->orderingRule = strWtoU( sortkey->sk_matchruleoid );
         ret->reverseOrder = sortkey->sk_reverseorder;
+#ifdef __LIBERNT__
+        if ((sortkey->sk_attrtype && !ret->attributeType) || (sortkey->sk_matchruleoid && !ret->orderingRule))
+        {
+            sortkeyfreeU( ret );
+            return NULL;
+        }
+#endif
     }
     return ret;
 }
@@ -1508,7 +1788,18 @@ static inline LDAPSortKey **sortkeyarrayWtoU( LDAPSortKeyW **sortkeyarray )
             LDAPSortKeyW **p = sortkeyarray;
             LDAPSortKey **q = ret;
 
+#ifdef __LIBERNT__
+            while (*p)
+            {
+                if (!(*q++ = sortkeyWtoU( *p++ )))
+                {
+                    sortkeyarrayfreeU( ret );
+                    return NULL;
+                }
+            }
+#else
             while (*p) *q++ = sortkeyWtoU( *p++ );
+#endif
             *q = NULL;
         }
     }

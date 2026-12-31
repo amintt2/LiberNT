@@ -48,7 +48,11 @@ ULONG CDECL ldap_create_page_controlA( LDAP *ld, ULONG pagesize, struct WLDAP32_
     ret = ldap_create_page_controlW( ld, pagesize, cookie, critical, &controlW );
     if (ret == WLDAP32_LDAP_SUCCESS)
     {
+#ifdef __LIBERNT__
+        if (!(*control = controlWtoA( controlW ))) ret = WLDAP32_LDAP_NO_MEMORY;
+#else
         *control = controlWtoA( controlW );
+#endif
         ldap_control_freeW( controlW );
     }
     return ret;
@@ -76,11 +80,27 @@ static ULONG create_page_control( ULONG pagesize, struct WLDAP32_berval *cookie,
     ret = WLDAP32_ber_flatten( ber, &berval );
     WLDAP32_ber_free( ber, 1 );
 
+#ifdef __LIBERNT__
+    if (ret == -1) return WLDAP32_LDAP_NO_MEMORY;
+    if (len == WLDAP32_LBER_ERROR)
+    {
+        WLDAP32_ber_bvfree( berval );
+        return WLDAP32_LDAP_ENCODING_ERROR;
+    }
+
+    /* copy the berval so it can be properly freed by the caller */
+    if (!(val = malloc( berval->bv_len )))
+    {
+        WLDAP32_ber_bvfree( berval );
+        return WLDAP32_LDAP_NO_MEMORY;
+    }
+#else
     if (len == WLDAP32_LBER_ERROR) return WLDAP32_LDAP_ENCODING_ERROR;
     if (ret == -1) return WLDAP32_LDAP_NO_MEMORY;
 
     /* copy the berval so it can be properly freed by the caller */
     if (!(val = malloc( berval->bv_len ))) return WLDAP32_LDAP_NO_MEMORY;
+#endif
 
     len = berval->bv_len;
     memcpy( val, berval->bv_val, len );

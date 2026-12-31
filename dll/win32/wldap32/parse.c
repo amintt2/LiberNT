@@ -169,6 +169,33 @@ ULONG CDECL ldap_parse_resultA( LDAP *ld, WLDAP32_LDAPMessage *result, ULONG *re
     if (error) *error = strWtoA( errorW );
     if (referrals) *referrals = strarrayWtoA( referralsW );
     if (serverctrls) *serverctrls = controlarrayWtoA( serverctrlsW );
+#ifdef __LIBERNT__
+    if ((matched && matchedW && !*matched) || (error && errorW && !*error) ||
+        (referrals && referralsW && !*referrals) || (serverctrls && serverctrlsW && !*serverctrls))
+    {
+        if (matched)
+        {
+            ldap_memfreeA( *matched );
+            *matched = NULL;
+        }
+        if (error)
+        {
+            ldap_memfreeA( *error );
+            *error = NULL;
+        }
+        if (referrals)
+        {
+            ldap_value_freeA( *referrals );
+            *referrals = NULL;
+        }
+        if (serverctrls)
+        {
+            ldap_controls_freeA( *serverctrls );
+            *serverctrls = NULL;
+        }
+        ret = WLDAP32_LDAP_NO_MEMORY;
+    }
+#endif
 
     ldap_memfreeW( matchedW );
     ldap_memfreeW( errorW );
@@ -204,13 +231,39 @@ ULONG CDECL ldap_parse_resultW( LDAP *ld, WLDAP32_LDAPMessage *result, ULONG *re
     if (error) *error = strUtoW( errorU );
     if (referrals) *referrals = strarrayUtoW( referralsU );
     if (serverctrls) *serverctrls = controlarrayUtoW( serverctrlsU );
-
 #ifdef __LIBERNT__
+    if ((matched && matchedU && !*matched) || (error && errorU && !*error) ||
+        (referrals && referralsU && !*referrals) || (serverctrls && serverctrlsU && !*serverctrls))
+    {
+        if (matched)
+        {
+            ldap_memfreeW( *matched );
+            *matched = NULL;
+        }
+        if (error)
+        {
+            ldap_memfreeW( *error );
+            *error = NULL;
+        }
+        if (referrals)
+        {
+            ldap_value_freeW( *referrals );
+            *referrals = NULL;
+        }
+        if (serverctrls)
+        {
+            ldap_controls_freeW( *serverctrls );
+            *serverctrls = NULL;
+        }
+        ret = WLDAP32_LDAP_NO_MEMORY;
+    }
+
     if (free) WLDAP32_ldap_msgfree( result );
     ldap_memfree( matchedU );
     ldap_memfree( errorU );
     ldap_memvfree( (void **)referralsU );
 #else
+
     if (free) ldap_msgfree( result );
     ldap_memfree( matchedU );
     ldap_memfree( errorU );

@@ -209,6 +209,17 @@ ULONG CDECL ldap_encode_sort_controlA( LDAP *ld, LDAPSortKeyA **sortkeys, LDAPCo
         ret->ldctl_oid = strdup( control->ldctl_oid );
         bv_val_dup( &control->ldctl_value, &ret->ldctl_value );
         ret->ldctl_iscritical = control->ldctl_iscritical;
+#ifdef __LIBERNT__
+        if (!ret->ldctl_oid || !ret->ldctl_value.bv_val)
+        {
+            free( ret->ldctl_oid );
+            RtlFreeHeap( GetProcessHeap(), 0, ret->ldctl_value.bv_val );
+            ret->ldctl_oid = NULL;
+            ret->ldctl_value.bv_val = NULL;
+            ret->ldctl_value.bv_len = 0;
+            result = WLDAP32_LDAP_NO_MEMORY;
+        }
+#endif
         ldap_control_freeA( control );
     }
     return result;
@@ -227,6 +238,17 @@ ULONG CDECL ldap_encode_sort_controlW( LDAP *ld, LDAPSortKeyW **sortkeys, LDAPCo
         ret->ldctl_oid = wcsdup( control->ldctl_oid );
         bv_val_dup( &control->ldctl_value, &ret->ldctl_value );
         ret->ldctl_iscritical = control->ldctl_iscritical;
+#ifdef __LIBERNT__
+        if (!ret->ldctl_oid || !ret->ldctl_value.bv_val)
+        {
+            free( ret->ldctl_oid );
+            RtlFreeHeap( GetProcessHeap(), 0, ret->ldctl_value.bv_val );
+            ret->ldctl_oid = NULL;
+            ret->ldctl_value.bv_val = NULL;
+            ret->ldctl_value.bv_len = 0;
+            result = WLDAP32_LDAP_NO_MEMORY;
+        }
+#endif
         ldap_control_freeW( control );
     }
     return result;
