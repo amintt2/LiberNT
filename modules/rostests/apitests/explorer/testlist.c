@@ -48,6 +48,7 @@ extern void func_RunOnceCommand(void);
 extern void func_RunOnceEntries(void);
 extern void func_RunOnceLogon(void);
 extern void func_RunOnceSetup(void);
+extern void func_SearchBar(void);
 extern void func_SecondaryClockPanel(void);
 extern void func_SecondaryTaskbarFullScreen(void);
 extern void func_SecondaryTaskbarStays(void);
@@ -144,6 +145,7 @@ const struct test winetest_testlist[] =
     { "RunOnceEntries", func_RunOnceEntries },
     { "RunOnceLogon", func_RunOnceLogon },
     { "RunOnceSetup", func_RunOnceSetup },
+    { "SearchBar", func_SearchBar },
     { "SecondaryClockPanel", func_SecondaryClockPanel },
     { "SecondaryTaskbarFullScreen", func_SecondaryTaskbarFullScreen },
     { "SecondaryTaskbarStays", func_SecondaryTaskbarStays },

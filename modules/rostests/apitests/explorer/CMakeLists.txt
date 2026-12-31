@@ -20,6 +20,7 @@ list(APPEND SOURCE
     QuickLinks.c
     RoundShapes.c
     RunOnce.c
+    SearchBar.c
     SecondaryClockPanel.c
     SecondaryTaskbarFullScreen.c
     SecondaryTaskbars.c

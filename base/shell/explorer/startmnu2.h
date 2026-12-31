@@ -143,6 +143,7 @@ VOID StartMenu2_Dismiss(VOID);
 BOOL StartMenu2_IsVisible(VOID);
 VOID StartMenu2_RecordUsage(IN HWND hWnd);
 VOID StartMenu2_ClearHistory(VOID);
+BOOL StartMenu2_Tracks(IN BOOL bDocuments);
 VOID StartMenu2_Destroy(VOID);
 
 typedef struct _SM2_DATA

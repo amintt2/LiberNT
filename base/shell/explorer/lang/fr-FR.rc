@@ -148,4 +148,13 @@ BEGIN
     IDS_SP_HOURS "Il y a %u h"
     IDS_SP_YESTERDAY "Hier"
     IDS_SP_LETTERS "Choisir une lettre"
+    IDS_SB_PROMPT "Rechercher sur ce PC"
+    IDS_SB_ALL "Tout"
+    IDS_SB_SETTINGS "Paramètres"
+    IDS_SB_SETTING "Paramètre"
+    IDS_SB_FILES "Fichiers"
+    IDS_SB_RECENT_FILE "Fichier récent"
+    IDS_SB_COPY_PATH "Copier le chemin"
+    IDS_SB_COPY "Copier"
+    IDS_SB_HINT "Entrée pour ouvrir  ·  Tab pour filtrer  ·  Ctrl+K pour les actions"
 END

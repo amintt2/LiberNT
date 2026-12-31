@@ -112,8 +112,8 @@ public:
 
         if (hr != S_OK)
             return hr;
-        return ReturnString(Child == CHILDID_SELF         ? CStringW((LPCWSTR)SM2Str(IDS_START))
-                            : Child == SearchChild(pView) ? CStringW((LPCWSTR)SM2Str(IDS_SP_SEARCH))
+        return ReturnString(Child == CHILDID_SELF         ? CStringW((LPCWSTR)SM2Str(pView->ViewTitle()))
+                            : Child == SearchChild(pView) ? CStringW((LPCWSTR)SM2Str(pView->ViewPrompt()))
                                                           : pView->ViewName(Child - 1),
                             pszName);
     }
