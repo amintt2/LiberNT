@@ -1,7 +1,8 @@
 spec2def(bcp47mrm.dll bcp47mrm.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
-    bcp47mrm.c)
+    bcp47mrm.c
+    distance.c)
 
 add_library(bcp47mrm MODULE
     ${SOURCE}

@@ -1,4 +1,5 @@
 list(APPEND SOURCE
+    GetDistanceOfClosestLanguageInList.c
     IsWellFormedTag.c
     testlist.c)
 
