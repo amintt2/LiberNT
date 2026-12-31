@@ -468,6 +468,8 @@ extern void func_RtlUnloadEvents(void);
 extern void func_RtlTraceDatabase(void);
 extern void func_RtlRegistryKeys(void);
 extern void func_RtlUserHeapBoundary(void);
+extern void func_RtlLibraryExports(void);
+extern void func_Utf8ShortBuffer(void);
 const struct test winetest_testlist[] =
 {
     { "CriticalSectionLeak", func_CriticalSectionLeak },
@@ -939,5 +941,7 @@ const struct test winetest_testlist[] =
     { "RtlTraceDatabase", func_RtlTraceDatabase },
     { "RtlRegistryKeys", func_RtlRegistryKeys },
     { "RtlUserHeapBoundary",            func_RtlUserHeapBoundary },
+    { "RtlLibraryExports", func_RtlLibraryExports },
+    { "Utf8ShortBuffer", func_Utf8ShortBuffer },
     { 0, 0 }
 };
