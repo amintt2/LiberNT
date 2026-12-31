@@ -312,7 +312,7 @@
 @ stdcall FlsAlloc(ptr)
 @ stdcall FlsFree(long)
 @ stdcall FlsGetValue(long)
-@ stdcall FlsGetValue2(long)
+@ stdcall -version=0xA00+ FlsGetValue2(long)
 @ stdcall FlsSetValue(long ptr)
 @ stdcall FlushConsoleInputBuffer(long)
 @ stdcall -thunk FlushFileBuffers(long) kernel32.FlushFileBuffers
@@ -1350,7 +1350,7 @@
 @ stdcall TlsAlloc()
 @ stdcall TlsFree(long)
 @ stdcall -norelay TlsGetValue(long)
-@ stdcall -norelay TlsGetValue2(long)
+@ stdcall -norelay -version=0xA00+ TlsGetValue2(long)
 @ stdcall -norelay TlsSetValue(long ptr)
 @ stdcall TraceEvent(int64 ptr) ntdll.EtwLogTraceEvent
 @ varargs TraceMessage(int64 long ptr long) ntdll.EtwTraceMessage

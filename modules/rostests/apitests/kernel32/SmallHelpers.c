@@ -80,12 +80,21 @@ static void TestLanguages(void)
     ok(!wcsncmp(Short, Name, 3) && !Short[3], "%s\n", wine_dbgstr_wn(Short, 4));
     ok_int(VerLanguageNameA(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), NameA, 64), lstrlenA(NameA));
     ok(strstr(NameA, "English") != NULL, "%s\n", NameA);
+
+    /* An unknown identifier is no error */
+    ok_int(VerLanguageNameW(0xffff, Name, 64), 16);
+    ok_wstr(Name, L"Language Neutral");
+    ok_int(VerLanguageNameA(0xffff, NameA, 64), 16);
+    ok_str(NameA, "Language Neutral");
+    ok_int(VerLanguageNameW(0xffff, Short, 4), 3);
+    ok_wstr(Short, L"Lan");
 }
 
 static void TestHandles(void)
 {
     HANDLE First = CreateEventW(NULL, FALSE, FALSE, NULL), Second = CreateEventW(NULL, FALSE, FALSE, NULL), Copy;
     CRITICAL_SECTION Section;
+    SYSTEM_INFO System;
     ULONG64 Before = 0, After = 0;
     volatile int i;
 
@@ -96,10 +105,11 @@ static void TestHandles(void)
     CloseHandle(First);
     CloseHandle(Second);
 
-    /* The previous spin count is returned */
+    /* The previous spin count is returned. With one processor it is always 0. */
+    GetSystemInfo(&System);
     ok(InitializeCriticalSectionAndSpinCount(&Section, 1000), "error %lu\n", GetLastError());
-    ok_int(SetCriticalSectionSpinCount(&Section, 2000), 1000);
-    ok_int(SetCriticalSectionSpinCount(&Section, 0), 2000);
+    ok_int(SetCriticalSectionSpinCount(&Section, 2000), System.dwNumberOfProcessors > 1 ? 1000 : 0);
+    ok_int(SetCriticalSectionSpinCount(&Section, 0), System.dwNumberOfProcessors > 1 ? 2000 : 0);
     DeleteCriticalSection(&Section);
 
     ok(QueryThreadCycleTime(GetCurrentThread(), &Before), "error %lu\n", GetLastError());
@@ -115,9 +125,7 @@ static void TestMemory(void)
     HANDLE Mapping = CreateFileMappingFromApp(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0x20000, NULL);
     MEMORY_BASIC_INFORMATION Info;
     BYTE *First, *Second;
-    SYSTEM_INFO System;
 
-    GetSystemInfo(&System);
     ok(Mapping != NULL, "error %lu\n", GetLastError());
     First = MapViewOfFileFromApp(Mapping, FILE_MAP_WRITE, 0, 0);
     Second = MapViewOfFileFromApp(Mapping, FILE_MAP_READ, 0x10000, 0x1000);

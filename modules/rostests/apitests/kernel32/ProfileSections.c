@@ -6,9 +6,11 @@
  */
 
 #include <apitest.h>
+#include <wingdi.h>
+#include <winuser.h>
+#include <winnls.h>
 
 #define SECTION L"LiberNT profile test"
-#define SECTION_A "LiberNT profile test"
 
 static WCHAR File[MAX_PATH];
 
@@ -54,37 +56,43 @@ static void TestPrivate(void)
 /* These functions use win.ini */
 static void TestWinIni(void)
 {
-    WCHAR Text[64];
-    char TextA[64];
+    WCHAR Text[64], Section[64];
+    char TextA[64], SectionA[64];
+    DWORD Number = GetTickCount();
 
-    ok(WriteProfileSectionW(SECTION, L"number=42\0word=text\0"), "error %lu\n", GetLastError());
-    ok_int(GetProfileIntW(SECTION, L"number", 7), 42);
-    ok_int(GetProfileIntA(SECTION_A, "number", 7), 42);
-    ok_int(GetProfileIntW(SECTION, L"missing", 7), 7);
-    ok_int(GetProfileIntA(SECTION_A, "missing", 7), 7);
-    ok_int(GetProfileSectionW(SECTION, Text, 64), 20);
+    /* A name that win.ini does not have: the test deletes this section */
+    do wsprintfW(Section, L"LiberNT profile test %lu", Number++);
+    while (GetProfileSectionW(Section, Text, 64));
+    WideCharToMultiByte(CP_ACP, 0, Section, -1, SectionA, sizeof(SectionA), NULL, NULL);
+
+    ok(WriteProfileSectionW(Section, L"number=42\0word=text\0"), "error %lu\n", GetLastError());
+    ok_int(GetProfileIntW(Section, L"number", 7), 42);
+    ok_int(GetProfileIntA(SectionA, "number", 7), 42);
+    ok_int(GetProfileIntW(Section, L"missing", 7), 7);
+    ok_int(GetProfileIntA(SectionA, "missing", 7), 7);
+    ok_int(GetProfileSectionW(Section, Text, 64), 20);
     ok(!memcmp(Text, L"number=42\0word=text\0", 21 * sizeof(WCHAR)), "other keys: %s\n", wine_dbgstr_wn(Text, 21));
-    ok_int(GetProfileSectionA(SECTION_A, TextA, 64), 20);
+    ok_int(GetProfileSectionA(SectionA, TextA, 64), 20);
     ok(!memcmp(TextA, "number=42\0word=text\0", 21), "other keys: %s\n", wine_dbgstr_an(TextA, 21));
-    ok_int(GetProfileStringW(SECTION, L"word", L"default", Text, 64), 4);
+    ok_int(GetProfileStringW(Section, L"word", L"default", Text, 64), 4);
     ok(!wcscmp(Text, L"text"), "%s\n", wine_dbgstr_w(Text));
-    ok_int(GetProfileStringW(SECTION, L"missing", L"default", Text, 64), 7);
+    ok_int(GetProfileStringW(Section, L"missing", L"default", Text, 64), 7);
     ok(!wcscmp(Text, L"default"), "%s\n", wine_dbgstr_w(Text));
 
-    ok(WriteProfileStringW(SECTION, L"word", L"wide"), "error %lu\n", GetLastError());
-    ok_int(GetProfileStringW(SECTION, L"word", L"", Text, 64), 4);
+    ok(WriteProfileStringW(Section, L"word", L"wide"), "error %lu\n", GetLastError());
+    ok_int(GetProfileStringW(Section, L"word", L"", Text, 64), 4);
     ok(!wcscmp(Text, L"wide"), "%s\n", wine_dbgstr_w(Text));
-    ok(WriteProfileStringA(SECTION_A, "word", "ansi"), "error %lu\n", GetLastError());
-    GetProfileStringW(SECTION, L"word", L"", Text, 64);
+    ok(WriteProfileStringA(SectionA, "word", "ansi"), "error %lu\n", GetLastError());
+    GetProfileStringW(Section, L"word", L"", Text, 64);
     ok(!wcscmp(Text, L"ansi"), "%s\n", wine_dbgstr_w(Text));
-    ok(WriteProfileStringA(SECTION_A, "word", NULL), "error %lu\n", GetLastError());
-    ok_int(GetProfileStringW(SECTION, L"word", L"", Text, 64), 0);
+    ok(WriteProfileStringA(SectionA, "word", NULL), "error %lu\n", GetLastError());
+    ok_int(GetProfileStringW(Section, L"word", L"", Text, 64), 0);
 
-    ok(WriteProfileSectionA(SECTION_A, "other=5\0"), "error %lu\n", GetLastError());
-    ok_int(GetProfileIntA(SECTION_A, "number", 7), 7);
-    ok_int(GetProfileIntA(SECTION_A, "other", 7), 5);
-    ok(WriteProfileSectionA(SECTION_A, NULL), "error %lu\n", GetLastError());
-    ok_int(GetProfileSectionA(SECTION_A, TextA, 64), 0);
+    ok(WriteProfileSectionA(SectionA, "other=5\0"), "error %lu\n", GetLastError());
+    ok_int(GetProfileIntA(SectionA, "number", 7), 7);
+    ok_int(GetProfileIntA(SectionA, "other", 7), 5);
+    ok(WriteProfileSectionA(SectionA, NULL), "error %lu\n", GetLastError());
+    ok_int(GetProfileSectionA(SectionA, TextA, 64), 0);
 }
 
 START_TEST(ProfileSections)
