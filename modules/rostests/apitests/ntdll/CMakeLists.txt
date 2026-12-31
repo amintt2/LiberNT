@@ -50,6 +50,7 @@ add_dependencies(ntdll_crt_test_lib psdk)
 set(ALPC_SOURCE
     AlpcCompletionList.c
     AlpcMessageAttribute.c
+    CriticalSectionLeak.c
     NtAlpcCallback.c
     NtAlpcConnectMatrix.c
     NtAlpcImpersonateConnection.c
@@ -67,6 +68,7 @@ set(ALPC_SOURCE
 list(APPEND SOURCE
     RtlEncodableLength.c
     RtlUserHeapBoundary.c
+    ThreadExitLeak.c
     ThreadLastSystemCall.c
     LdrSystemDllRelocation.c
     CurrentDirectoryBlock.c

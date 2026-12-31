@@ -216,10 +216,13 @@ VOID NTAPI RtlRaiseStatus(NTSTATUS Status)
     abort();
 }
 
+static LONG HeapBlocks;
+
 PVOID NTAPI RtlAllocateHeap(PVOID Heap, ULONG Flags, SIZE_T Size)
 {
     (void)Heap;
     (void)Flags;
+    __atomic_fetch_add(&HeapBlocks, 1, __ATOMIC_RELAXED);
     return malloc(Size);
 }
 
@@ -227,6 +230,7 @@ LOGICAL NTAPI RtlFreeHeap(PVOID Heap, ULONG Flags, PVOID Pointer)
 {
     (void)Heap;
     (void)Flags;
+    __atomic_fetch_sub(&HeapBlocks, 1, __ATOMIC_RELAXED);
     free(Pointer);
     return TRUE;
 }
@@ -398,6 +402,38 @@ static void TestSingleThread(void)
     HOST_CHECK(RtlDeleteCriticalSection(&Lock) == STATUS_SUCCESS);
 }
 
+/* The pool serves the first 64 sections and the heap the others */
+static void TestDebugInfo(void)
+{
+    static RTL_CRITICAL_SECTION Locks[200];
+    RTL_CRITICAL_SECTION_DEBUG Static = { 0 };
+    RTL_CRITICAL_SECTION Lock, Copy;
+    LIST_ENTRY Foreign = { &Static.ProcessLocksList, &Static.ProcessLocksList };
+    LONG Before = __atomic_load_n(&HeapBlocks, __ATOMIC_RELAXED);
+    unsigned int i;
+
+    for (i = 0; i < 200; i++)
+        CHECK(RtlInitializeCriticalSectionEx(&Locks[i], 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO) == STATUS_SUCCESS);
+    CHECK(__atomic_load_n(&HeapBlocks, __ATOMIC_RELAXED) == Before + 200 - 64);
+
+    CHECK(RtlInitializeCriticalSection(&Lock) == STATUS_SUCCESS);
+    Static.CriticalSection = &Lock;
+    Static.ProcessLocksList.Flink = Static.ProcessLocksList.Blink = &Foreign;
+    Lock.DebugInfo = &Static;
+    CHECK(RtlDeleteCriticalSection(&Lock) == STATUS_SUCCESS);
+    CHECK(Foreign.Flink == &Static.ProcessLocksList && Static.CriticalSection == &Lock);
+
+    Copy = Locks[199];
+    CHECK(RtlDeleteCriticalSection(&Copy) == STATUS_SUCCESS);
+    CHECK(__atomic_load_n(&HeapBlocks, __ATOMIC_RELAXED) == Before + 200 - 64);
+
+    for (i = 0; i < 200; i += 2)
+        CHECK(RtlDeleteCriticalSection(&Locks[i]) == STATUS_SUCCESS);
+    for (i = 1; i < 200; i += 2)
+        CHECK(RtlDeleteCriticalSection(&Locks[i]) == STATUS_SUCCESS);
+    CHECK(__atomic_load_n(&HeapBlocks, __ATOMIC_RELAXED) == Before);
+}
+
 int main(int argc, char **argv)
 {
     static const int Enter4[] = { RoleEnter, RoleEnter, RoleEnter, RoleEnter };
@@ -421,6 +457,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("critical section host test (%u CPUs, %.2f s per mix)\n", Peb.NumberOfProcessors, Seconds);
     TestSingleThread();
+    TestDebugInfo();
     RunMix("4 enter, default spin", Enter4, 4, -1, Seconds);
     RunMix("4 enter, no spin", Enter4, 4, 0, Seconds);
     RunMix("mixed recursive + try", Mixed, 5, -1, Seconds);

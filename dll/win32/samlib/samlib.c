@@ -1456,10 +1456,14 @@ done:
             }
 
             midl_user_free(*Names);
+            *Names = NULL;
         }
 
         if (Use != NULL && *Use != NULL)
+        {
             midl_user_free(*Use);
+            *Use = NULL;
+        }
     }
 
     if (NamesBuffer.Element != NULL)
@@ -1476,7 +1480,7 @@ done:
     if (UseBuffer.Element != NULL)
         midl_user_free(UseBuffer.Element);
 
-    return 0;
+    return Status;
 }
 
 
@@ -1541,10 +1545,16 @@ done:
     if (!NT_SUCCESS(Status))
     {
         if (*RelativeIds != NULL)
+        {
             midl_user_free(*RelativeIds);
+            *RelativeIds = NULL;
+        }
 
         if (*Use != NULL)
+        {
             midl_user_free(*Use);
+            *Use = NULL;
+        }
     }
 
     if (RidBuffer.Element != NULL)
