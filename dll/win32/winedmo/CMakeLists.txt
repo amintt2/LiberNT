@@ -1,7 +1,8 @@
 spec2def(winedmo.dll winedmo.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
-    main.c)
+    main.c
+    wave_demuxer.c)
 
 if(FFMPEG_ROOT)
     list(APPEND SOURCE

@@ -13,6 +13,7 @@ extern void func_PluginControl(void);
 extern void func_ResolverFailure(void);
 extern void func_SinkWriter(void);
 extern void func_StreamOwnership(void);
+extern void func_WaveSource(void);
 
 const struct test winetest_testlist[] =
 {
@@ -28,5 +29,6 @@ const struct test winetest_testlist[] =
     { "ResolverFailure", func_ResolverFailure },
     { "SinkWriter", func_SinkWriter },
     { "StreamOwnership", func_StreamOwnership },
+    { "WaveSource", func_WaveSource },
     { 0, 0 }
 };
