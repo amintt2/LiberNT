@@ -11320,7 +11320,11 @@ func_fail:
 
     /* not found, look for it in inherited interfaces */
     ITypeInfo2_GetTypeKind(iface, &type_kind);
+#ifdef __LIBERNT__
     if(type_kind == TKIND_INTERFACE || type_kind == TKIND_DISPATCH || type_kind == TKIND_COCLASS) {
+#else
+    if(type_kind == TKIND_INTERFACE || type_kind == TKIND_DISPATCH) {
+#endif
         if(This->impltypes) {
             /* recursive search */
             ITypeInfo *pTInfo;
