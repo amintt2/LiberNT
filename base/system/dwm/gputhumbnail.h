@@ -24,6 +24,12 @@ DwmGpuThumbnailEdge(LONGLONG Edge, LONGLONG Source, LONGLONG SourceSize, LONGLON
     return Destination + Result;
 }
 
+static inline LONGLONG
+DwmGpuThumbnailFit(LONGLONG Size, LONGLONG Source, LONGLONG SourceSize)
+{
+    return max((Size * Source * 2 + SourceSize) / (SourceSize * 2), 1);
+}
+
 static inline BOOL
 DwmGpuPlaceThumbnail(const DWM_THUMBNAIL *Thumbnail, const DWM_WIN *Source, const DWM_WIN *Destination,
                      LONG OriginX, LONG OriginY, DWM_GPU_THUMBNAIL *Place)
@@ -76,6 +82,22 @@ DwmGpuPlaceThumbnail(const DWM_THUMBNAIL *Thumbnail, const DWM_WIN *Source, cons
     /* Larger sizes would overflow the scaled edges */
     if (Width <= 0 || Height <= 0 || Width > MAXSHORT || Height > MAXSHORT)
         return FALSE;
+    /* One scale for both directions.
+       FIXME: that Windows 11 centers the picture in the rest of the rectangle was not compared */
+    if (Width * (SourceBottom - SourceTop) > Height * (SourceRight - SourceLeft))
+    {
+        const LONGLONG Fit = DwmGpuThumbnailFit(Height, SourceRight - SourceLeft, SourceBottom - SourceTop);
+
+        Left += (Width - Fit) / 2;
+        Width = Fit;
+    }
+    else
+    {
+        const LONGLONG Fit = DwmGpuThumbnailFit(Width, SourceBottom - SourceTop, SourceRight - SourceLeft);
+
+        Top += (Height - Fit) / 2;
+        Height = Fit;
+    }
 
 #define EDGE_X(Edge) DwmGpuThumbnailEdge(Edge, SourceLeft, SourceRight - SourceLeft, Left, Width)
 #define EDGE_Y(Edge) DwmGpuThumbnailEdge(Edge, SourceTop, SourceBottom - SourceTop, Top, Height)

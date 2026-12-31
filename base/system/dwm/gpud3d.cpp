@@ -4722,6 +4722,7 @@ DwmD3dThumbnail(const DWM_THUMBNAIL *Thumbnail, const DWM_WIN *Source, const DWM
                 const BYTE *Pixels, LONG OriginX, LONG OriginY)
 {
     DWM_GPU_THUMBNAIL Place;
+    DWM_GPU_WINDOW_GEOMETRY Owner;
     FLOAT Alpha = min(Thumbnail->Opacity, 255u) / 255.0f;
     RECT Bounds;
 
@@ -4730,6 +4731,7 @@ DwmD3dThumbnail(const DWM_THUMBNAIL *Thumbnail, const DWM_WIN *Source, const DWM
     if (Destination->LayerFlags & DWM_LWA_ALPHA)
         Alpha *= min(Destination->Alpha, 255u) / 255.0f;
     if (Alpha <= 0.0f || !DwmGpuPlaceThumbnail(Thumbnail, Source, Destination, OriginX, OriginY, &Place) ||
+        !DwmGpuWindowGeometry(Destination, OriginX, OriginY, &Owner) ||
         !DwmGpuDamageBounds(&Bounds, State.Width, State.Height, Place.ClipLeft, Place.ClipTop, Place.ClipRight,
                             Place.ClipBottom))
         return TRUE;
@@ -4749,7 +4751,23 @@ DwmD3dThumbnail(const DWM_THUMBNAIL *Thumbnail, const DWM_WIN *Source, const DWM
     Data.SourceSize[0] = (FLOAT)Image->Width;
     Data.SourceSize[1] = (FLOAT)Image->Height;
     Data.SourceSize[2] = Alpha;
-    return Draw(State.Canvas, DwmShaderPictureLayer, ClipDraw(Bounds), Data, Image->View, NULL, TRUE, TRUE);
+    Data.SourceSize[3] = (FLOAT)min(Destination->CornerRadius,
+                                    (ULONG)min(max(Owner.Width, 0L) / 2, max(Owner.Height, 0L) / 2));
+    Data.CaptureRect[0] = (FLOAT)Owner.Left;
+    Data.CaptureRect[1] = (FLOAT)Owner.Top;
+    Data.CaptureRect[2] = (FLOAT)Owner.Width;
+    Data.CaptureRect[3] = (FLOAT)Owner.Height;
+    Data.Extra[3] = 1.0f;
+    const RECT Clip = ClipDraw(Bounds);
+    if (!(Destination->LayerFlags & DWM_WINDOW_SHAPED))
+        return Draw(State.Canvas, DwmShaderWindow, Clip, Data, Image->View, NULL, TRUE, TRUE);
+    RECT Part;
+    for (ULONG Index = 0; DwmWindowShapeClip(Destination, Index, &Clip, OriginX, OriginY, &Part); ++Index)
+    {
+        if (!Draw(State.Canvas, DwmShaderWindow, Part, Data, Image->View, NULL, TRUE, TRUE))
+            return FALSE;
+    }
+    return TRUE;
 }
 
 void

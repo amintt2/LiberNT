@@ -95,6 +95,28 @@ START_TEST(ThumbnailPlace)
     SetRect((RECT *)&Thumbnail.DestinationRect, MINLONG, 0, MAXLONG, 100);
     ok_int(DwmGpuPlaceThumbnail(&Thumbnail, &Source, &Destination, 0, 0, &Place), FALSE);
 
+    /* One scale for both directions, the rest of the rectangle stays empty */
+    Reset();
+    Thumbnail.Flags = DWM_THUMBNAIL_HAS_DESTINATION;
+    SetRect((RECT *)&Thumbnail.DestinationRect, 0, 0, 100, 100);
+    ok_int(DwmGpuPlaceThumbnail(&Thumbnail, &Source, &Destination, 0, 0, &Place), TRUE);
+    ok_place(1005, 555, 1105, 605);
+    ok_clip(1005, 555, 1105, 605);
+    SetRect((RECT *)&Thumbnail.DestinationRect, 0, 0, 100, 20);
+    ok_int(DwmGpuPlaceThumbnail(&Thumbnail, &Source, &Destination, 0, 0, &Place), TRUE);
+    ok_place(1035, 530, 1075, 550);
+    ok_clip(1035, 530, 1075, 550);
+    Thumbnail.Flags |= DWM_THUMBNAIL_HAS_SOURCE;
+    SetRect((RECT *)&Thumbnail.SourceRect, 0, 0, 100, 100);
+    SetRect((RECT *)&Thumbnail.DestinationRect, 0, 0, 200, 50);
+    ok_int(DwmGpuPlaceThumbnail(&Thumbnail, &Source, &Destination, 0, 0, &Place), TRUE);
+    ok_place(1080, 530, 1180, 580);
+    ok_clip(1080, 530, 1130, 580);
+    SetRect((RECT *)&Thumbnail.SourceRect, 0, 0, 200, 1);
+    SetRect((RECT *)&Thumbnail.DestinationRect, 0, 0, 50, 51);
+    ok_int(DwmGpuPlaceThumbnail(&Thumbnail, &Source, &Destination, 0, 0, &Place), TRUE);
+    ok_clip(1005, 555, 1055, 556);
+
     /* The invisible resize borders are no part of the picture */
     Reset();
     Source.ResizeBorderLeft = Source.ResizeBorderRight = Source.ResizeBorderBottom = 7;

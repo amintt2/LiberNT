@@ -118,6 +118,52 @@ Test_Registration(HWND Source, HWND Destination)
     ok_hex(DwmUnregisterThumbnail(Second), S_OK);
 }
 
+/* The blue half of the source fills the left part of the destination, a white window lies behind it */
+static void
+Test_Clipping(HWND Destination, HTHUMBNAIL Thumbnail)
+{
+    HWND Behind = CreateTestWindow(L"ThumbnailBehind", DefWindowProcW, 240, 200, 120);
+    DWORD Corner = DWMWCP_ROUND;
+    DWM_THUMBNAIL_PROPERTIES Properties = {0};
+    POINT Point = {0, 0};
+    HRGN Region, Part;
+    COLORREF Color;
+    HDC Screen;
+
+    ok(Behind != NULL, "No window: %lu\n", GetLastError());
+    SetWindowPos(Destination, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    Properties.dwFlags = DWM_TNP_RECTDESTINATION;
+    SetRect((RECT *)&Properties.rcDestination, 0, 0, 90, 120);
+    ok_hex(DwmUpdateThumbnailProperties(Thumbnail, &Properties), S_OK);
+    CheckPixel(Destination, 45, 60, BLUE);
+    CheckPixel(Destination, 80, 20, BLUE);
+
+    Region = CreateRectRgn(0, 0, 60, 120);
+    Part = CreateRectRgn(20, 40, 40, 80);
+    CombineRgn(Region, Region, Part, RGN_DIFF);
+    DeleteObject(Part);
+    ok(SetWindowRgn(Destination, Region, TRUE) != 0, "SetWindowRgn failed\n");
+    CheckPixel(Destination, 10, 60, BLUE);
+    CheckPixel(Destination, 50, 60, BLUE);
+    CheckPixel(Destination, 30, 20, BLUE);
+    CheckPixel(Destination, 30, 60, WHITE);
+    CheckPixel(Destination, 75, 60, WHITE);
+    ok(SetWindowRgn(Destination, NULL, TRUE) != 0, "SetWindowRgn failed\n");
+    CheckPixel(Destination, 30, 60, BLUE);
+
+    ok_hex(DwmSetWindowAttribute(Destination, DWMWA_WINDOW_CORNER_PREFERENCE, &Corner, sizeof(Corner)), S_OK);
+    CheckPixel(Destination, 20, 20, BLUE);
+    Screen = GetDC(NULL);
+    ClientToScreen(Destination, &Point);
+    Color = GetPixel(Screen, Point.x, Point.y);
+    ReleaseDC(NULL, Screen);
+    /* white in the shadow of the window */
+    ok(GetRValue(Color) >= 64, "The corner is %06lx\n", Color);
+    Corner = DWMWCP_DEFAULT;
+    ok_hex(DwmSetWindowAttribute(Destination, DWMWA_WINDOW_CORNER_PREFERENCE, &Corner, sizeof(Corner)), S_OK);
+    DestroyWindow(Behind);
+}
+
 static void
 Test_Picture(HWND Source, HWND Destination)
 {
@@ -135,8 +181,11 @@ Test_Picture(HWND Source, HWND Destination)
     Properties.fVisible = TRUE;
     SetRect((RECT *)&Properties.rcDestination, 20, 20, 140, 60);
     ok_hex(DwmUpdateThumbnailProperties(Thumbnail, &Properties), S_OK);
-    CheckPixel(Destination, 40, 40, RED);
-    CheckPixel(Destination, 120, 40, BLUE);
+    /* 120x80 in 120x40 is 60x40, the rest of the rectangle stays empty */
+    CheckPixel(Destination, 60, 40, RED);
+    CheckPixel(Destination, 100, 40, BLUE);
+    CheckPixel(Destination, 30, 40, WHITE);
+    CheckPixel(Destination, 130, 40, WHITE);
     CheckPixel(Destination, 10, 40, WHITE);
     CheckPixel(Destination, 150, 40, WHITE);
     CheckPixel(Destination, 40, 70, WHITE);
@@ -144,29 +193,32 @@ Test_Picture(HWND Source, HWND Destination)
 
     LeftColor = GREEN;
     RedrawWindow(Source, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
-    CheckPixel(Destination, 40, 40, GREEN);
+    CheckPixel(Destination, 60, 40, GREEN);
 
     Properties.dwFlags = DWM_TNP_RECTSOURCE;
     SetRect((RECT *)&Properties.rcSource, SOURCE_WIDTH / 2, 0, SOURCE_WIDTH, SOURCE_HEIGHT);
     ok_hex(DwmUpdateThumbnailProperties(Thumbnail, &Properties), S_OK);
-    CheckPixel(Destination, 25, 40, BLUE);
-    CheckPixel(Destination, 120, 40, BLUE);
+    CheckPixel(Destination, 70, 40, BLUE);
+    CheckPixel(Destination, 90, 40, BLUE);
+    CheckPixel(Destination, 40, 40, WHITE);
+    CheckPixel(Destination, 120, 40, WHITE);
 
     Properties.dwFlags = DWM_TNP_OPACITY;
     Properties.opacity = 127;
     ok_hex(DwmUpdateThumbnailProperties(Thumbnail, &Properties), S_OK);
-    CheckPixel(Destination, 40, 40, RGB(128, 128, 255));
+    CheckPixel(Destination, 80, 40, RGB(128, 128, 255));
 
     Properties.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
     Properties.opacity = 255;
     Properties.fVisible = FALSE;
     ok_hex(DwmUpdateThumbnailProperties(Thumbnail, &Properties), S_OK);
-    CheckPixel(Destination, 40, 40, WHITE);
+    CheckPixel(Destination, 80, 40, WHITE);
 
     Properties.dwFlags = DWM_TNP_VISIBLE;
     Properties.fVisible = TRUE;
     ok_hex(DwmUpdateThumbnailProperties(Thumbnail, &Properties), S_OK);
-    CheckPixel(Destination, 40, 40, BLUE);
+    CheckPixel(Destination, 80, 40, BLUE);
+    Test_Clipping(Destination, Thumbnail);
 
     DestroyWindow(Source);
     CheckPixel(Destination, 40, 40, WHITE);
