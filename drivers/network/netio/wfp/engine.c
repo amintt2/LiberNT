@@ -46,6 +46,9 @@ typedef struct _WFP_GENERAL_CONTEXT
 C_ASSERT(FIELD_OFFSET(WFP_GENERAL_CONTEXT, Link) == 0);
 C_ASSERT(FIELD_OFFSET(WFP_GENERAL_CONTEXT, Data) >= FIELD_OFFSET(WFP_IOCTL_BLOCK, Data));
 C_ASSERT(FIELD_OFFSET(WFP_PROVIDER, Link) == 0);
+C_ASSERT(FIELD_OFFSET(WFP_SESSION, Link) == 0);
+C_ASSERT(FIELD_OFFSET(WFP_SUBLAYER, Link) == 0);
+C_ASSERT(FIELD_OFFSET(WFP_CALLOUT, Link) == 0);
 C_ASSERT(FIELD_OFFSET(WFP_PROVIDER, Data) >= FIELD_OFFSET(WFP_IOCTL_BLOCK, Data));
 C_ASSERT(sizeof(WFP_IOCTL_PROVIDER) == sizeof(GUID) + 5 * sizeof(ULONG));
 C_ASSERT(sizeof(WFP_IOCTL_GENERAL_CONTEXT) == 64);
@@ -238,6 +241,24 @@ WfpFindGeneralContextLocked(
         PWFP_GENERAL_CONTEXT Context = CONTAINING_RECORD(Entry, WFP_GENERAL_CONTEXT, Link);
 
         if (!(Context->State & WFP_STATE_DELETE_PENDING) && IsEqualGUID(&Context->Data.Key, Key))
+            return Context;
+    }
+    return NULL;
+}
+
+static
+PWFP_GENERAL_CONTEXT
+WfpFindGeneralContextByIdLocked(
+    _In_ UINT64 Id)
+{
+    PLIST_ENTRY Entry;
+
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+    for (Entry = WfpGeneralContexts.Flink; Entry != &WfpGeneralContexts; Entry = Entry->Flink)
+    {
+        PWFP_GENERAL_CONTEXT Context = CONTAINING_RECORD(Entry, WFP_GENERAL_CONTEXT, Link);
+
+        if (!(Context->State & WFP_STATE_DELETE_PENDING) && Context->Data.Id == Id)
             return Context;
     }
     return NULL;
@@ -779,25 +800,69 @@ WfpSubLayerInUseLocked(
     return FALSE;
 }
 
+static
 NTSTATUS
-NTAPI
-FwpmEngineOpen0(
-    _In_opt_ const wchar_t *serverName,
-    _In_ UINT32 authnService,
-    _In_opt_ SEC_WINNT_AUTH_IDENTITY_W *authIdentity,
-    _In_opt_ const FWPM_SESSION0 *session,
-    _Out_ HANDLE *engineHandle)
+WfpCreateSessionRecord(
+    _In_opt_ const FWPM_SESSION0 *Template,
+    _In_ BOOLEAN KernelMode,
+    _Out_ PWFP_IOCTL_RECORD *Record)
+{
+    static const GUID Zero = { 0 };
+    const VOID *Sections[WfpSectionMax] = { NULL };
+    SECURITY_SUBJECT_CONTEXT Subject;
+    WFP_IOCTL_RECORD Header;
+    PTOKEN_USER User;
+    NTSTATUS Status;
+
+    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    RtlZeroMemory(&Header, sizeof(Header));
+    Header.Kind = WfpObjectSession;
+    Header.KernelMode = KernelMode;
+    Header.ProcessId = HandleToULong(PsGetCurrentProcessId());
+    if (Template)
+    {
+        Header.Key = Template->sessionKey;
+        Header.Flags = Template->flags;
+        Header.Value = Template->txnWaitTimeoutInMSec;
+        Sections[WfpSectionName] = Template->displayData.name;
+        Sections[WfpSectionDescription] = Template->displayData.description;
+        Header.Lengths[WfpSectionName] = WfpTextLength(Template->displayData.name);
+        Header.Lengths[WfpSectionDescription] = WfpTextLength(Template->displayData.description);
+    }
+    if (IsEqualGUID(&Header.Key, &Zero))
+    {
+        Status = ExUuidCreate(&Header.Key);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    SeCaptureSubjectContext(&Subject);
+    Status = SeQueryInformationToken(SeQuerySubjectContextToken(&Subject), TokenUser, (PVOID *)&User);
+    SeReleaseSubjectContext(&Subject);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Sections[WfpSectionExtra] = User->User.Sid;
+    Header.Lengths[WfpSectionExtra] = RtlLengthSid(User->User.Sid);
+
+    Header.Size = WfpRecordSize(&Header);
+    *Record = Header.Size ? ExAllocatePoolWithTag(NonPagedPoolNx, Header.Size, WFP_TAG) : NULL;
+    if (*Record)
+        WfpPackRecord(&Header, Sections, *Record);
+    else
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+    ExFreePool(User);
+    return Status;
+}
+
+NTSTATUS
+WfpOpenSession(
+    _In_opt_ const FWPM_SESSION0 *Template,
+    _In_ BOOLEAN KernelMode,
+    _Out_ HANDLE *EngineHandle)
 {
     PWFP_SESSION Session;
+    NTSTATUS Status;
     KIRQL OldIrql;
-
-    UNREFERENCED_PARAMETER(authnService);
-    UNREFERENCED_PARAMETER(authIdentity);
-
-    if (engineHandle == NULL || serverName != NULL)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
 
     WfpInitialize();
 
@@ -808,18 +873,43 @@ FwpmEngineOpen0(
     }
 
     RtlZeroMemory(Session, sizeof(*Session));
-    if (session != NULL)
+    if (Template != NULL)
     {
-        Session->Flags = session->flags;
-        Session->TransactionTimeout = session->txnWaitTimeoutInMSec;
+        Session->Flags = Template->flags;
+        Session->TransactionTimeout = Template->txnWaitTimeoutInMSec;
+    }
+    Status = WfpCreateSessionRecord(Template, KernelMode, &Session->Record);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Session, WFP_TAG);
+        return Status;
     }
 
     KeAcquireSpinLock(&WfpLock, &OldIrql);
     InsertTailList(&WfpSessions, &Session->Link);
     KeReleaseSpinLock(&WfpLock, OldIrql);
 
-    *engineHandle = Session;
+    *EngineHandle = Session;
     return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+FwpmEngineOpen0(
+    _In_opt_ const wchar_t *serverName,
+    _In_ UINT32 authnService,
+    _In_opt_ SEC_WINNT_AUTH_IDENTITY_W *authIdentity,
+    _In_opt_ const FWPM_SESSION0 *session,
+    _Out_ HANDLE *engineHandle)
+{
+    UNREFERENCED_PARAMETER(authnService);
+    UNREFERENCED_PARAMETER(authIdentity);
+
+    if (engineHandle == NULL || serverName != NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    return WfpOpenSession(session, TRUE, engineHandle);
 }
 
 static
@@ -940,6 +1030,7 @@ FwpmEngineClose0(
     RemoveEntryList(&Session->Link);
     KeReleaseSpinLock(&WfpLock, OldIrql);
     WfpFreeSessionEnums(Session);
+    ExFreePoolWithTag(Session->Record, WFP_TAG);
     ExFreePoolWithTag(Session, WFP_TAG);
     return STATUS_SUCCESS;
 }
@@ -1269,7 +1360,8 @@ WfpGetProviderObject(
 NTSTATUS
 WfpDeleteGeneralContext(
     _In_ HANDLE EngineHandle,
-    _In_ const GUID *Key)
+    _In_opt_ const GUID *Key,
+    _In_ UINT64 Id)
 {
     PWFP_GENERAL_CONTEXT Context;
     PWFP_SESSION Session;
@@ -1284,7 +1376,7 @@ WfpDeleteGeneralContext(
     if (!Implicit && Session->ReadOnly)
         return STATUS_FWP_INCOMPATIBLE_TXN;
     KeAcquireSpinLock(&WfpLock, &OldIrql);
-    Context = WfpFindGeneralContextLocked(Key);
+    Context = Key ? WfpFindGeneralContextLocked(Key) : WfpFindGeneralContextByIdLocked(Id);
     if (!Context)
         Status = STATUS_FWP_PROVIDER_CONTEXT_NOT_FOUND;
     else if (Context->Owner && Context->Owner != Session)
@@ -1425,6 +1517,18 @@ WfpCopyManagement(
                           DisplayCopy, DataCopy, Cursor);
 }
 
+static
+NTSTATUS
+WfpChooseKey(
+    _In_ const GUID *Wanted,
+    _Out_ GUID *Key)
+{
+    static const GUID Zero = { 0 };
+
+    *Key = *Wanted;
+    return IsEqualGUID(Key, &Zero) ? ExUuidCreate(Key) : STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 FwpmSubLayerAdd0(
@@ -1437,6 +1541,7 @@ FwpmSubLayerAdd0(
     BOOLEAN Implicit;
     NTSTATUS Status;
     SIZE_T Size;
+    GUID Key;
     KIRQL OldIrql;
 
     UNREFERENCED_PARAMETER(sd);
@@ -1445,6 +1550,9 @@ FwpmSubLayerAdd0(
     {
         return STATUS_INVALID_PARAMETER;
     }
+    Status = WfpChooseKey(&subLayer->subLayerKey, &Key);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     Status = WfpBeginOperation(engineHandle, &Session, &Implicit);
     if (!NT_SUCCESS(Status))
@@ -1467,7 +1575,7 @@ FwpmSubLayerAdd0(
                       subLayer->flags,
                       subLayer->providerKey,
                       &subLayer->providerData);
-    SubLayer->Key = subLayer->subLayerKey;
+    SubLayer->Key = Key;
     SubLayer->Weight = subLayer->weight;
     SubLayer->State = WFP_STATE_UNCOMMITTED;
     SubLayer->Owner = (Session->Flags & FWPM_SESSION_FLAG_DYNAMIC) ? Session : NULL;
@@ -1556,6 +1664,7 @@ FwpmCalloutAdd0(
     UINT16 LayerId;
     NTSTATUS Status;
     SIZE_T Size;
+    GUID Key;
     KIRQL OldIrql;
 
     UNREFERENCED_PARAMETER(sd);
@@ -1564,6 +1673,9 @@ FwpmCalloutAdd0(
     {
         return STATUS_INVALID_PARAMETER;
     }
+    Status = WfpChooseKey(&callout->calloutKey, &Key);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     Status = WfpBeginOperation(engineHandle, &Session, &Implicit);
     if (!NT_SUCCESS(Status))
@@ -1582,7 +1694,7 @@ FwpmCalloutAdd0(
         return WfpEndOperation(Implicit, STATUS_INSUFFICIENT_RESOURCES);
     }
     RtlZeroMemory(New, sizeof(*New));
-    New->Key = callout->calloutKey;
+    New->Key = Key;
 
     Size = WfpManagementSize(&callout->displayData, &callout->providerData);
     Management = ExAllocatePoolWithTag(NonPagedPoolNx, ALIGN_UP_BY(sizeof(*Management), sizeof(UINT64)) + Size, WFP_TAG);
@@ -1600,7 +1712,7 @@ FwpmCalloutAdd0(
                       &callout->providerData);
 
     KeAcquireSpinLock(&WfpLock, &OldIrql);
-    Callout = WfpFindCalloutByKeyLocked(&callout->calloutKey);
+    Callout = WfpFindCalloutByKeyLocked(&Key);
     if (callout->providerKey != NULL && WfpFindProviderLocked(callout->providerKey) == NULL)
     {
         Status = STATUS_FWP_PROVIDER_NOT_FOUND;
@@ -3234,6 +3346,219 @@ FwpmSubLayerDestroyEnumHandle0(
     _Inout_ HANDLE enumHandle)
 {
     return WfpDestroyEnum(engineHandle, enumHandle, WfpEnumSubLayer);
+}
+
+static
+VOID
+WfpDescribeManagement(
+    _In_ const WFP_MANAGEMENT *Management,
+    _Inout_ PWFP_IOCTL_RECORD Header,
+    _Out_writes_(WfpSectionMax) const VOID **Sections)
+{
+    Header->Flags = Management->Flags;
+    Header->HasProvider = Management->HasProvider;
+    Header->ProviderKey = Management->ProviderKey;
+    Sections[WfpSectionName] = Management->Name;
+    Sections[WfpSectionDescription] = Management->Description;
+    Sections[WfpSectionProviderData] = Management->ProviderData.data;
+    Header->Lengths[WfpSectionName] = WfpTextLength(Management->Name);
+    Header->Lengths[WfpSectionDescription] = WfpTextLength(Management->Description);
+    Header->Lengths[WfpSectionProviderData] = Management->ProviderData.size;
+}
+
+static
+BOOLEAN
+WfpDescribeObjectLocked(
+    _In_ WFP_OBJECT_KIND Kind,
+    _In_ PVOID Object,
+    _Out_ PWFP_IOCTL_RECORD Header,
+    _Out_writes_(WfpSectionMax) const VOID **Sections)
+{
+    PWFP_GENERAL_CONTEXT Context;
+    PWFP_PROVIDER Provider;
+    PWFP_SUBLAYER SubLayer;
+    PWFP_CALLOUT Callout;
+    const UCHAR *Cursor;
+    ULONG Index;
+
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+
+    RtlZeroMemory(Header, sizeof(*Header));
+    RtlZeroMemory(Sections, WfpSectionMax * sizeof(*Sections));
+    Header->Kind = Kind;
+    switch (Kind)
+    {
+        case WfpObjectSession:
+            *Header = *((PWFP_SESSION)Object)->Record;
+            for (Index = 0; Index < WfpSectionMax; Index++)
+                Sections[Index] = WfpRecordSection(((PWFP_SESSION)Object)->Record, Index);
+            break;
+
+        case WfpObjectProvider:
+            Provider = Object;
+            if (Provider->State & WFP_STATE_DELETE_PENDING)
+                return FALSE;
+            Header->Key = Provider->Data.Key;
+            Header->Flags = Provider->Data.Flags;
+            Header->Lengths[WfpSectionName] = Provider->Data.NameSize;
+            Header->Lengths[WfpSectionDescription] = Provider->Data.DescriptionSize;
+            Header->Lengths[WfpSectionProviderData] = Provider->Data.DataSize;
+            Header->Lengths[WfpSectionExtra] = Provider->Data.ServiceSize;
+            Cursor = (const UCHAR *)(&Provider->Data + 1);
+            Sections[WfpSectionName] = Cursor;
+            Cursor += Provider->Data.NameSize;
+            Sections[WfpSectionDescription] = Cursor;
+            Cursor += Provider->Data.DescriptionSize;
+            Sections[WfpSectionExtra] = Cursor;
+            Cursor += Provider->Data.ServiceSize;
+            Sections[WfpSectionProviderData] = Cursor;
+            break;
+
+        case WfpObjectContext:
+            Context = Object;
+            if (Context->State & WFP_STATE_DELETE_PENDING)
+                return FALSE;
+            Header->Id = Context->Data.Id;
+            Header->Key = Context->Data.Key;
+            Header->ProviderKey = Context->Data.ProviderKey;
+            Header->HasProvider = Context->Data.HasProvider;
+            Header->Flags = Context->Data.Flags;
+            Header->Lengths[WfpSectionName] = Context->Data.NameSize;
+            Header->Lengths[WfpSectionDescription] = Context->Data.DescriptionSize;
+            Header->Lengths[WfpSectionProviderData] = Context->Data.ProviderSize;
+            Header->Lengths[WfpSectionExtra] = Context->Data.DataSize;
+            Cursor = (const UCHAR *)(&Context->Data + 1);
+            for (Index = 0; Index < WfpSectionMax; Index++)
+            {
+                Sections[Index] = Cursor;
+                Cursor += Header->Lengths[Index];
+            }
+            break;
+
+        case WfpObjectSubLayer:
+            SubLayer = Object;
+            if (SubLayer->State & WFP_STATE_DELETE_PENDING)
+                return FALSE;
+            WfpDescribeManagement(&SubLayer->Management, Header, Sections);
+            Header->Key = SubLayer->Key;
+            Header->Value = SubLayer->Weight;
+            break;
+
+        case WfpObjectCallout:
+            Callout = Object;
+            if (!Callout->Added || (Callout->State & WFP_STATE_DELETE_PENDING))
+                return FALSE;
+            ASSERT(Callout->Management != NULL);
+            ASSERT(Callout->LayerId < WfpLayerCount);
+            WfpDescribeManagement(Callout->Management, Header, Sections);
+            Header->Id = Callout->Id;
+            Header->Key = Callout->Key;
+            Header->LayerKey = WfpLayers[Callout->LayerId].Key;
+            if (Callout->Registered)
+                Header->Flags |= FWPM_CALLOUT_FLAG_REGISTERED;
+            break;
+
+        default:
+            return FALSE;
+    }
+    Header->Size = WfpRecordSize(Header);
+    return Header->Size != 0;
+}
+
+static
+ULONG
+WfpCollectObjectsLocked(
+    _In_ const WFP_IOCTL_SELECTION *Selection,
+    _Out_writes_bytes_opt_(Capacity) PUCHAR Buffer,
+    _In_ ULONG Capacity,
+    _Out_ PULONG Count)
+{
+    const VOID *Sections[WfpSectionMax];
+    WFP_IOCTL_RECORD Header;
+    PLIST_ENTRY List, Entry;
+    ULONG64 Length = 0;
+
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+
+    *Count = 0;
+    switch (Selection->Kind)
+    {
+        case WfpObjectSession: List = &WfpSessions; break;
+        case WfpObjectProvider: List = &WfpProviders; break;
+        case WfpObjectContext: List = &WfpGeneralContexts; break;
+        case WfpObjectSubLayer: List = &WfpSubLayers; break;
+        case WfpObjectCallout: List = &WfpCallouts; break;
+        default: return 0;
+    }
+    for (Entry = List->Flink; Entry != List; Entry = Entry->Flink)
+    {
+        if (!WfpDescribeObjectLocked(Selection->Kind, Entry, &Header, Sections))
+            continue;
+        if (((Selection->Select & WFP_SELECT_KEY) && !IsEqualGUID(&Header.Key, &Selection->Key)) ||
+            ((Selection->Select & WFP_SELECT_ID) && Header.Id != Selection->Id) ||
+            ((Selection->Select & WFP_SELECT_PROVIDER) &&
+             (!Header.HasProvider || !IsEqualGUID(&Header.ProviderKey, &Selection->ProviderKey))) ||
+            ((Selection->Select & WFP_SELECT_LAYER) && !IsEqualGUID(&Header.LayerKey, &Selection->LayerKey)))
+            continue;
+        if (Buffer && Length + Header.Size <= Capacity)
+            WfpPackRecord(&Header, Sections, (PWFP_IOCTL_RECORD)(Buffer + Length));
+        Length += Header.Size;
+        if (Length > MAXLONG)
+            return MAXULONG;
+        (*Count)++;
+    }
+    return (ULONG)Length;
+}
+
+/* The transaction keeps the objects; sessions and callout registrations can still come between the two passes */
+NTSTATUS
+WfpSnapshotObjects(
+    _In_ HANDLE EngineHandle,
+    _In_ const WFP_IOCTL_SELECTION *Selection,
+    _In_ ULONG HeaderSize,
+    _Outptr_ PVOID *Buffer,
+    _Out_ PULONG Length,
+    _Out_ PULONG Count)
+{
+    ULONG Capacity = 0;
+    PWFP_SESSION Session;
+    PUCHAR Memory = NULL;
+    BOOLEAN Implicit;
+    NTSTATUS Status;
+    KIRQL OldIrql;
+
+    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    ASSERT(HeaderSize % sizeof(ULONG64) == 0);
+
+    Status = WfpBeginOperation(EngineHandle, &Session, &Implicit);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    for (;;)
+    {
+        KeAcquireSpinLock(&WfpLock, &OldIrql);
+        *Length = WfpCollectObjectsLocked(Selection, Memory ? Memory + HeaderSize : NULL, Capacity, Count);
+        KeReleaseSpinLock(&WfpLock, OldIrql);
+        if (Memory && *Length <= Capacity)
+            break;
+        if (Memory)
+            ExFreePoolWithTag(Memory, WFP_TAG);
+        Memory = NULL;
+        Capacity = *Length;
+        if (Capacity < MAXLONG)
+        {
+            Memory = ExAllocatePoolWithQuotaTag(NonPagedPoolNx | POOL_QUOTA_FAIL_INSTEAD_OF_RAISE,
+                                                max((SIZE_T)HeaderSize + Capacity, sizeof(ULONG64)), WFP_TAG);
+        }
+        if (!Memory)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            break;
+        }
+    }
+    if (Implicit)
+        KeReleaseSemaphore(&WfpTransactionLock, IO_NO_INCREMENT, 1, FALSE);
+    *Buffer = Memory;
+    return Status;
 }
 
 static

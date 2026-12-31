@@ -1,3 +1,4 @@
+host_c_test(NAME netio.wfp_objects SOURCE t_wfp_objects.c COMPONENT netio)
 host_c_test(NAME netio.wfp_sid_length SOURCE t_wfp_sid_length.c COMPONENT netio)
 host_c_test(NAME netio.wfp_stream SOURCE t_wfp_stream.c COMPONENT netio)
 host_c_test(NAME netio.wsk_datagram SOURCE t_wsk_datagram.c COMPONENT netio

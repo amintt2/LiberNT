@@ -3,6 +3,7 @@ list(APPEND SOURCE
     ale.c
     DriverOrder.c
     FilterGet.c
+    Objects.c
     ProviderContext.c
     ProviderGet.c
     mpssvc.c)

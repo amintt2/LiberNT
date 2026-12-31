@@ -18,10 +18,12 @@
 #include <ndk/rtlfuncs.h>
 #include <fwpmu.h>
 #include <drivers/wfp/wfpioctl.h>
+#include <drivers/wfp/wfprecord.h>
 #include <drivers/wfp/wfprelocate.h>
 
 #define FWP_FACILITY_STATUS 0xC0220000
 #define FWP_FACILITY_ERROR  0x80320000
+#define WFP_MAX_USER_NAME   (2 * 256)
 
 static
 DWORD
@@ -70,25 +72,51 @@ static
 VOID
 WfpEncodeObject(
     _Out_ PWFP_IOCTL_OBJECT Object,
-    _In_ const GUID *Key,
-    _In_opt_ const GUID *ProviderKey,
-    _In_opt_ const GUID *LayerKey,
-    _In_ ULONG Flags,
-    _In_ USHORT Weight)
+    _In_ const GUID *Key)
 {
     ZeroMemory(Object, sizeof(*Object));
     Object->Key = *Key;
-    Object->Flags = Flags;
-    Object->Weight = Weight;
-    if (ProviderKey != NULL)
+}
+
+static
+DWORD
+WfpSendRecord(
+    _In_ HANDLE EngineHandle,
+    _In_ ULONG ControlCode,
+    _Inout_ PWFP_IOCTL_RECORD Header,
+    _In_ const FWPM_DISPLAY_DATA0 *DisplayData,
+    _In_opt_ const GUID *ProviderKey,
+    _In_opt_ const FWP_BYTE_BLOB *ProviderData,
+    _Out_opt_ UINT32 *Id)
+{
+    const VOID *Sections[WfpSectionMax] = { DisplayData->name, DisplayData->description };
+    PWFP_IOCTL_RECORD Record;
+    DWORD Error;
+
+    Header->Lengths[WfpSectionName] = WfpTextLength(DisplayData->name);
+    Header->Lengths[WfpSectionDescription] = WfpTextLength(DisplayData->description);
+    if (ProviderData)
     {
-        Object->HasProvider = TRUE;
-        Object->ProviderKey = *ProviderKey;
+        if (ProviderData->size && !ProviderData->data)
+            return FWP_E_NULL_POINTER;
+        Sections[WfpSectionProviderData] = ProviderData->data;
+        Header->Lengths[WfpSectionProviderData] = ProviderData->size;
     }
-    if (LayerKey != NULL)
+    if (ProviderKey)
     {
-        Object->LayerKey = *LayerKey;
+        Header->HasProvider = TRUE;
+        Header->ProviderKey = *ProviderKey;
     }
+    Header->Size = WfpRecordSize(Header);
+    if (!Header->Size)
+        return ERROR_ARITHMETIC_OVERFLOW;
+    Record = HeapAlloc(GetProcessHeap(), 0, Header->Size);
+    if (!Record)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    WfpPackRecord(Header, Sections, Record);
+    Error = WfpControl(EngineHandle, ControlCode, Record, Header->Size, Id, Id ? sizeof(*Id) : 0);
+    HeapFree(GetProcessHeap(), 0, Record);
+    return Error;
 }
 
 void
@@ -112,7 +140,8 @@ FwpmEngineOpen0(
     _In_opt_ const FWPM_SESSION0 *session,
     _Out_ HANDLE *engineHandle)
 {
-    WFP_IOCTL_OPEN Open;
+    static const FWPM_DISPLAY_DATA0 NoDisplay = { 0 };
+    WFP_IOCTL_RECORD Record;
     HANDLE Handle;
     DWORD Error;
 
@@ -141,9 +170,16 @@ FwpmEngineOpen0(
         return GetLastError();
     }
 
-    Open.Flags = session != NULL ? session->flags : 0;
-    Open.TransactionTimeout = session != NULL ? session->txnWaitTimeoutInMSec : 0;
-    Error = WfpControl(Handle, IOCTL_WFP_OPEN, &Open, sizeof(Open), NULL, 0);
+    ZeroMemory(&Record, sizeof(Record));
+    Record.Kind = WfpObjectSession;
+    if (session != NULL)
+    {
+        Record.Key = session->sessionKey;
+        Record.Flags = session->flags;
+        Record.Value = session->txnWaitTimeoutInMSec;
+    }
+    Error = WfpSendRecord(Handle, IOCTL_WFP_OPEN, &Record, session != NULL ? &session->displayData : &NoDisplay,
+                          NULL, NULL, NULL);
     if (Error != ERROR_SUCCESS)
     {
         CloseHandle(Handle);
@@ -234,7 +270,7 @@ FwpmProviderDeleteByKey0(
     {
         return ERROR_INVALID_PARAMETER;
     }
-    WfpEncodeObject(&Object, key, NULL, NULL, 0, 0);
+    WfpEncodeObject(&Object, key);
     return WfpControl(engineHandle, IOCTL_WFP_PROVIDER_DELETE, &Object, sizeof(Object), NULL, 0);
 }
 
@@ -245,7 +281,7 @@ FwpmSubLayerAdd0(
     _In_ const FWPM_SUBLAYER0 *subLayer,
     _In_opt_ PSECURITY_DESCRIPTOR sd)
 {
-    WFP_IOCTL_OBJECT Object;
+    WFP_IOCTL_RECORD Record;
 
     UNREFERENCED_PARAMETER(sd);
 
@@ -253,8 +289,13 @@ FwpmSubLayerAdd0(
     {
         return ERROR_INVALID_PARAMETER;
     }
-    WfpEncodeObject(&Object, &subLayer->subLayerKey, subLayer->providerKey, NULL, subLayer->flags, subLayer->weight);
-    return WfpControl(engineHandle, IOCTL_WFP_SUBLAYER_ADD, &Object, sizeof(Object), NULL, 0);
+    ZeroMemory(&Record, sizeof(Record));
+    Record.Kind = WfpObjectSubLayer;
+    Record.Key = subLayer->subLayerKey;
+    Record.Flags = subLayer->flags;
+    Record.Value = subLayer->weight;
+    return WfpSendRecord(engineHandle, IOCTL_WFP_SUBLAYER_ADD, &Record, &subLayer->displayData, subLayer->providerKey,
+                         &subLayer->providerData, NULL);
 }
 
 DWORD
@@ -269,22 +310,8 @@ FwpmSubLayerDeleteByKey0(
     {
         return ERROR_INVALID_PARAMETER;
     }
-    WfpEncodeObject(&Object, key, NULL, NULL, 0, 0);
+    WfpEncodeObject(&Object, key);
     return WfpControl(engineHandle, IOCTL_WFP_SUBLAYER_DELETE, &Object, sizeof(Object), NULL, 0);
-}
-
-DWORD
-WINAPI
-FwpmSubLayerGetByKey0(
-    _In_ HANDLE engineHandle,
-    _In_ const GUID *key,
-    _Outptr_ FWPM_SUBLAYER0 **subLayer)
-{
-    UNREFERENCED_PARAMETER(engineHandle);
-    UNREFERENCED_PARAMETER(key);
-
-    *subLayer = NULL;
-    return RPC_S_CANNOT_SUPPORT;
 }
 
 DWORD
@@ -295,11 +322,8 @@ FwpmCalloutAdd0(
     _In_opt_ PSECURITY_DESCRIPTOR sd,
     _Out_opt_ UINT32 *id)
 {
-    union
-    {
-        WFP_IOCTL_OBJECT Object;
-        UINT32 Id;
-    } Buffer;
+    WFP_IOCTL_RECORD Record;
+    UINT32 Id;
     DWORD Error;
 
     UNREFERENCED_PARAMETER(sd);
@@ -308,11 +332,16 @@ FwpmCalloutAdd0(
     {
         return ERROR_INVALID_PARAMETER;
     }
-    WfpEncodeObject(&Buffer.Object, &callout->calloutKey, callout->providerKey, &callout->applicableLayer, callout->flags, 0);
-    Error = WfpControl(engineHandle, IOCTL_WFP_CALLOUT_ADD, &Buffer, sizeof(Buffer), &Buffer, sizeof(Buffer));
+    ZeroMemory(&Record, sizeof(Record));
+    Record.Kind = WfpObjectCallout;
+    Record.Key = callout->calloutKey;
+    Record.LayerKey = callout->applicableLayer;
+    Record.Flags = callout->flags;
+    Error = WfpSendRecord(engineHandle, IOCTL_WFP_CALLOUT_ADD, &Record, &callout->displayData, callout->providerKey,
+                          &callout->providerData, &Id);
     if (Error == ERROR_SUCCESS && id != NULL)
     {
-        *id = Buffer.Id;
+        *id = Id;
     }
     return Error;
 }
@@ -338,7 +367,7 @@ FwpmCalloutDeleteByKey0(
     {
         return ERROR_INVALID_PARAMETER;
     }
-    WfpEncodeObject(&Object, key, NULL, NULL, 0, 0);
+    WfpEncodeObject(&Object, key);
     return WfpControl(engineHandle, IOCTL_WFP_CALLOUT_DELETE_KEY, &Object, sizeof(Object), NULL, 0);
 }
 
@@ -403,7 +432,7 @@ FwpmFilterDeleteByKey0(
     {
         return ERROR_INVALID_PARAMETER;
     }
-    WfpEncodeObject(&Object, key, NULL, NULL, 0, 0);
+    WfpEncodeObject(&Object, key);
     return WfpControl(engineHandle, IOCTL_WFP_FILTER_DELETE_KEY, &Object, sizeof(Object), NULL, 0);
 }
 
@@ -812,17 +841,52 @@ FwpmFilterCreateEnumHandle0(
     return Error;
 }
 
+static
+DWORD
+WfpDestroyEnum(
+    _In_ HANDLE EngineHandle,
+    _In_ HANDLE EnumHandle)
+{
+    ULONG Id = HandleToULong(EnumHandle);
+
+    if (!Id || ULongToHandle(Id) != EnumHandle)
+        return ERROR_INVALID_HANDLE;
+    return WfpControl(EngineHandle, IOCTL_WFP_FILTER_ENUM_DESTROY, &Id, sizeof(Id), NULL, 0);
+}
+
 DWORD
 WINAPI
 FwpmFilterDestroyEnumHandle0(
     _In_ HANDLE engineHandle,
     _Inout_ HANDLE enumHandle)
 {
-    ULONG Id = HandleToULong(enumHandle);
+    return WfpDestroyEnum(engineHandle, enumHandle);
+}
 
-    if (!Id || ULongToHandle(Id) != enumHandle)
+static
+DWORD
+WfpReadPage(
+    _In_ HANDLE EngineHandle,
+    _In_ HANDLE EnumHandle,
+    _In_ WFP_OBJECT_KIND Kind,
+    _In_ UINT32 Requested,
+    _Outptr_ PWFP_IOCTL_BLOCK *Block)
+{
+    WFP_IOCTL_ENUM_PAGE Page;
+    DWORD Error;
+
+    Page.Id = HandleToULong(EnumHandle);
+    if (!Page.Id || ULongToHandle(Page.Id) != EnumHandle)
         return ERROR_INVALID_HANDLE;
-    return WfpControl(engineHandle, IOCTL_WFP_FILTER_ENUM_DESTROY, &Id, sizeof(Id), NULL, 0);
+    Page.Requested = Requested;
+    Page.Kind = Kind;
+    Error = WfpQueryBlock(EngineHandle, IOCTL_WFP_FILTER_ENUM_PAGE, &Page, sizeof(Page), Block);
+    if (!Error && (*Block)->Count > Requested)
+    {
+        HeapFree(GetProcessHeap(), 0, *Block);
+        return ERROR_INVALID_DATA;
+    }
+    return Error;
 }
 
 static
@@ -890,7 +954,6 @@ FwpmFilterEnum0(
     _Outptr_ FWPM_FILTER0 ***entries,
     _Out_ UINT32 *numEntriesReturned)
 {
-    WFP_IOCTL_ENUM_PAGE Page;
     PWFP_IOCTL_BLOCK Block;
     DWORD Error;
 
@@ -898,18 +961,551 @@ FwpmFilterEnum0(
         return ERROR_INVALID_PARAMETER;
     *entries = NULL;
     *numEntriesReturned = 0;
-    Page.Id = HandleToULong(enumHandle);
-    if (!Page.Id || ULongToHandle(Page.Id) != enumHandle)
-        return ERROR_INVALID_HANDLE;
-    Page.Requested = numEntriesRequested;
-    Error = WfpQueryBlock(engineHandle, IOCTL_WFP_FILTER_ENUM_PAGE, &Page, sizeof(Page), &Block);
+    Error = WfpReadPage(engineHandle, enumHandle, WfpObjectFilter, numEntriesRequested, &Block);
     if (Error)
         return Error;
-    Error = Block->Count <= numEntriesRequested ? WfpExpandFilterPage(Block, entries) : ERROR_INVALID_DATA;
+    Error = WfpExpandFilterPage(Block, entries);
     if (!Error)
         *numEntriesReturned = Block->Count;
     HeapFree(GetProcessHeap(), 0, Block);
     return Error;
+}
+
+/* The versions of a context differ only in the types that its data pointer can have */
+C_ASSERT(sizeof(FWPM_PROVIDER_CONTEXT0) == sizeof(FWPM_PROVIDER_CONTEXT2));
+C_ASSERT(sizeof(FWPM_PROVIDER_CONTEXT1) == sizeof(FWPM_PROVIDER_CONTEXT2));
+C_ASSERT(sizeof(FWPM_PROVIDER_CONTEXT3) == sizeof(FWPM_PROVIDER_CONTEXT2));
+C_ASSERT(FIELD_OFFSET(FWPM_PROVIDER_CONTEXT0, providerContextId) == FIELD_OFFSET(FWPM_PROVIDER_CONTEXT2, providerContextId));
+
+static
+VOID
+WfpNameUser(
+    _In_ PSID Sid,
+    _Out_writes_(WFP_MAX_USER_NAME) PWSTR Name)
+{
+    WCHAR User[WFP_MAX_USER_NAME / 2], Domain[WFP_MAX_USER_NAME / 2];
+    DWORD UserLength = ARRAYSIZE(User), DomainLength = ARRAYSIZE(Domain);
+    SID_NAME_USE Use;
+
+    Name[0] = UNICODE_NULL;
+    if (!LookupAccountSidW(NULL, Sid, User, &UserLength, Domain, &DomainLength, &Use))
+        return;
+    if (Domain[0])
+    {
+        lstrcpyW(Name, Domain);
+        lstrcatW(Name, L"\\");
+    }
+    lstrcatW(Name, User);
+}
+
+static
+DWORD
+WfpExpandObjects(
+    _In_ const WFP_IOCTL_BLOCK *Block,
+    _In_ WFP_OBJECT_KIND Kind,
+    _In_ BOOLEAN Single,
+    _Outptr_ PVOID *Result)
+{
+    const ULONG Header = FIELD_OFFSET(WFP_IOCTL_BLOCK, Data);
+    const ULONG CopySize = (sizeof(WFP_OBJECT_COPY) + sizeof(UINT64) - 1) & ~(sizeof(UINT64) - 1);
+    const ULONG NameSize = Kind == WfpObjectSession ? WFP_MAX_USER_NAME * sizeof(WCHAR) : 0;
+    const UCHAR *Data = (const UCHAR *)Block->Data;
+    const WFP_IOCTL_RECORD *Record;
+    PWFP_IOCTL_RECORD Local;
+    PWFP_OBJECT_COPY Copy;
+    ULONG Offset = 0, Index;
+    SIZE_T Total = 0, Start;
+    PUCHAR Memory;
+
+    if (Block->Size < Header || (Single && Block->Count != 1))
+        return ERROR_INVALID_DATA;
+    for (Index = 0; Index < Block->Count; Index++)
+    {
+        Record = (const WFP_IOCTL_RECORD *)(Data + Offset);
+        if (!WfpValidRecord(Record, Block->Size - Header - Offset, Kind))
+            return ERROR_INVALID_DATA;
+        Offset += Record->Size;
+        Total += CopySize + NameSize + Record->Size;
+    }
+    if (Offset != Block->Size - Header)
+        return ERROR_INVALID_DATA;
+    if (!Block->Count)
+        return ERROR_SUCCESS;
+
+    Start = Single ? 0 : (Block->Count * sizeof(PVOID) + sizeof(UINT64) - 1) & ~(sizeof(UINT64) - 1);
+    Memory = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Start + Total);
+    if (!Memory)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    *Result = Memory;
+    Offset = 0;
+    for (Index = 0; Index < Block->Count; Index++)
+    {
+        Record = (const WFP_IOCTL_RECORD *)(Data + Offset);
+        Copy = (PWFP_OBJECT_COPY)(Memory + Start);
+        Local = (PWFP_IOCTL_RECORD)(Memory + Start + CopySize + NameSize);
+        CopyMemory(Local, Record, Record->Size);
+        WfpExpandRecord(Local, Copy);
+        if (Kind == WfpObjectSession && Copy->Session.sid)
+        {
+            Copy->Session.username = (PWSTR)(Memory + Start + CopySize);
+            WfpNameUser(Copy->Session.sid, Copy->Session.username);
+        }
+        if (!Single)
+            ((PVOID *)Memory)[Index] = Copy;
+        Offset += Record->Size;
+        Start += CopySize + NameSize + Record->Size;
+    }
+    return ERROR_SUCCESS;
+}
+
+static
+DWORD
+WfpGetObject(
+    _In_ HANDLE EngineHandle,
+    _In_ WFP_OBJECT_KIND Kind,
+    _In_opt_ const GUID *Key,
+    _In_ UINT64 Id,
+    _Outptr_ PVOID *Object)
+{
+    WFP_IOCTL_SELECTION Selection;
+    PWFP_IOCTL_BLOCK Block;
+    DWORD Error;
+
+    if (!Object)
+        return ERROR_INVALID_PARAMETER;
+    *Object = NULL;
+    ZeroMemory(&Selection, sizeof(Selection));
+    Selection.Kind = Kind;
+    Selection.Select = Key ? WFP_SELECT_KEY : WFP_SELECT_ID;
+    Selection.Id = Id;
+    if (Key)
+        Selection.Key = *Key;
+    Error = WfpQueryBlock(EngineHandle, IOCTL_WFP_OBJECT_GET, &Selection, sizeof(Selection), &Block);
+    if (Error)
+        return Error;
+    Error = WfpExpandObjects(Block, Kind, TRUE, Object);
+    HeapFree(GetProcessHeap(), 0, Block);
+    return Error;
+}
+
+static
+DWORD
+WfpGetObjectByKey(
+    _In_ HANDLE EngineHandle,
+    _In_ WFP_OBJECT_KIND Kind,
+    _In_ const GUID *Key,
+    _Outptr_ PVOID *Object)
+{
+    return Key ? WfpGetObject(EngineHandle, Kind, Key, 0, Object) : ERROR_INVALID_PARAMETER;
+}
+
+static
+DWORD
+WfpCreateObjectEnum(
+    _In_ HANDLE EngineHandle,
+    _In_ WFP_OBJECT_KIND Kind,
+    _In_opt_ const GUID *ProviderKey,
+    _In_opt_ const GUID *LayerKey,
+    _Out_ HANDLE *EnumHandle)
+{
+    static const GUID Zero = { 0 };
+    WFP_IOCTL_SELECTION Selection;
+    ULONG Id;
+    DWORD Error;
+
+    if (!EnumHandle)
+        return ERROR_INVALID_PARAMETER;
+    *EnumHandle = NULL;
+    ZeroMemory(&Selection, sizeof(Selection));
+    Selection.Kind = Kind;
+    if (ProviderKey)
+    {
+        Selection.Select |= WFP_SELECT_PROVIDER;
+        Selection.ProviderKey = *ProviderKey;
+    }
+    if (LayerKey && !IsEqualGUID(LayerKey, &Zero))
+    {
+        Selection.Select |= WFP_SELECT_LAYER;
+        Selection.LayerKey = *LayerKey;
+    }
+    Error = WfpControl(EngineHandle, IOCTL_WFP_OBJECT_ENUM_CREATE, &Selection, sizeof(Selection), &Id, sizeof(Id));
+    if (!Error)
+        *EnumHandle = ULongToHandle(Id);
+    return Error;
+}
+
+static
+DWORD
+WfpEnumObjects(
+    _In_ HANDLE EngineHandle,
+    _In_ HANDLE EnumHandle,
+    _In_ WFP_OBJECT_KIND Kind,
+    _In_ UINT32 Requested,
+    _Outptr_ PVOID *Entries,
+    _Out_ UINT32 *Returned)
+{
+    PWFP_IOCTL_BLOCK Block;
+    DWORD Error;
+
+    if (!Entries || !Returned)
+        return ERROR_INVALID_PARAMETER;
+    *Entries = NULL;
+    *Returned = 0;
+    Error = WfpReadPage(EngineHandle, EnumHandle, Kind, Requested, &Block);
+    if (Error)
+        return Error;
+    Error = WfpExpandObjects(Block, Kind, FALSE, Entries);
+    if (!Error)
+        *Returned = Block->Count;
+    HeapFree(GetProcessHeap(), 0, Block);
+    return Error;
+}
+
+DWORD
+WINAPI
+FwpmSessionCreateEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _In_opt_ const FWPM_SESSION_ENUM_TEMPLATE0 *enumTemplate,
+    _Out_ HANDLE *enumHandle)
+{
+    UNREFERENCED_PARAMETER(enumTemplate);
+
+    return WfpCreateObjectEnum(engineHandle, WfpObjectSession, NULL, NULL, enumHandle);
+}
+
+DWORD
+WINAPI
+FwpmSessionEnum0(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_SESSION0 ***entries,
+    _Out_ UINT32 *numEntriesReturned)
+{
+    return WfpEnumObjects(engineHandle, enumHandle, WfpObjectSession, numEntriesRequested, (PVOID *)entries, numEntriesReturned);
+}
+
+DWORD
+WINAPI
+FwpmSessionDestroyEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE enumHandle)
+{
+    return WfpDestroyEnum(engineHandle, enumHandle);
+}
+
+DWORD
+WINAPI
+FwpmProviderCreateEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _In_opt_ const FWPM_PROVIDER_ENUM_TEMPLATE0 *enumTemplate,
+    _Out_ HANDLE *enumHandle)
+{
+    UNREFERENCED_PARAMETER(enumTemplate);
+
+    return WfpCreateObjectEnum(engineHandle, WfpObjectProvider, NULL, NULL, enumHandle);
+}
+
+DWORD
+WINAPI
+FwpmProviderEnum0(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_PROVIDER0 ***entries,
+    _Out_ UINT32 *numEntriesReturned)
+{
+    return WfpEnumObjects(engineHandle, enumHandle, WfpObjectProvider, numEntriesRequested, (PVOID *)entries, numEntriesReturned);
+}
+
+DWORD
+WINAPI
+FwpmProviderDestroyEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE enumHandle)
+{
+    return WfpDestroyEnum(engineHandle, enumHandle);
+}
+
+DWORD
+WINAPI
+FwpmSubLayerCreateEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _In_opt_ const FWPM_SUBLAYER_ENUM_TEMPLATE0 *enumTemplate,
+    _Out_ HANDLE *enumHandle)
+{
+    return WfpCreateObjectEnum(engineHandle, WfpObjectSubLayer, enumTemplate ? enumTemplate->providerKey : NULL, NULL,
+                               enumHandle);
+}
+
+DWORD
+WINAPI
+FwpmSubLayerEnum0(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_SUBLAYER0 ***entries,
+    _Out_ UINT32 *numEntriesReturned)
+{
+    return WfpEnumObjects(engineHandle, enumHandle, WfpObjectSubLayer, numEntriesRequested, (PVOID *)entries, numEntriesReturned);
+}
+
+DWORD
+WINAPI
+FwpmSubLayerDestroyEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE enumHandle)
+{
+    return WfpDestroyEnum(engineHandle, enumHandle);
+}
+
+DWORD
+WINAPI
+FwpmSubLayerGetByKey0(
+    _In_ HANDLE engineHandle,
+    _In_ const GUID *key,
+    _Outptr_ FWPM_SUBLAYER0 **subLayer)
+{
+    return WfpGetObjectByKey(engineHandle, WfpObjectSubLayer, key, (PVOID *)subLayer);
+}
+
+DWORD
+WINAPI
+FwpmCalloutCreateEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _In_opt_ const FWPM_CALLOUT_ENUM_TEMPLATE0 *enumTemplate,
+    _Out_ HANDLE *enumHandle)
+{
+    return WfpCreateObjectEnum(engineHandle, WfpObjectCallout, enumTemplate ? enumTemplate->providerKey : NULL,
+                               enumTemplate ? &enumTemplate->layerKey : NULL, enumHandle);
+}
+
+DWORD
+WINAPI
+FwpmCalloutEnum0(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_CALLOUT0 ***entries,
+    _Out_ UINT32 *numEntriesReturned)
+{
+    return WfpEnumObjects(engineHandle, enumHandle, WfpObjectCallout, numEntriesRequested, (PVOID *)entries, numEntriesReturned);
+}
+
+DWORD
+WINAPI
+FwpmCalloutDestroyEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE enumHandle)
+{
+    return WfpDestroyEnum(engineHandle, enumHandle);
+}
+
+DWORD
+WINAPI
+FwpmCalloutGetById0(
+    _In_ HANDLE engineHandle,
+    _In_ UINT32 id,
+    _Outptr_ FWPM_CALLOUT0 **callout)
+{
+    return WfpGetObject(engineHandle, WfpObjectCallout, NULL, id, (PVOID *)callout);
+}
+
+DWORD
+WINAPI
+FwpmCalloutGetByKey0(
+    _In_ HANDLE engineHandle,
+    _In_ const GUID *key,
+    _Outptr_ FWPM_CALLOUT0 **callout)
+{
+    return WfpGetObjectByKey(engineHandle, WfpObjectCallout, key, (PVOID *)callout);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextCreateEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _In_opt_ const FWPM_PROVIDER_CONTEXT_ENUM_TEMPLATE0 *enumTemplate,
+    _Out_ HANDLE *enumHandle)
+{
+    /* Only general contexts can be added, so a template of another type matches nothing */
+    if (enumTemplate && enumTemplate->providerContextType != FWPM_GENERAL_CONTEXT)
+    {
+        static const GUID NoProvider = { 0 };
+
+        return WfpCreateObjectEnum(engineHandle, WfpObjectContext, &NoProvider, NULL, enumHandle);
+    }
+    return WfpCreateObjectEnum(engineHandle, WfpObjectContext, enumTemplate ? enumTemplate->providerKey : NULL, NULL,
+                               enumHandle);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextEnum0(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_PROVIDER_CONTEXT0 ***entries,
+    _Out_ UINT32 *numEntriesReturned)
+{
+    return WfpEnumObjects(engineHandle, enumHandle, WfpObjectContext, numEntriesRequested, (PVOID *)entries, numEntriesReturned);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextEnum1(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_PROVIDER_CONTEXT1 ***entries,
+    _Out_ UINT32 *numEntriesReturned)
+{
+    return WfpEnumObjects(engineHandle, enumHandle, WfpObjectContext, numEntriesRequested, (PVOID *)entries, numEntriesReturned);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextEnum2(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_PROVIDER_CONTEXT2 ***entries,
+    _Out_ UINT32 *numEntriesReturned)
+{
+    return WfpEnumObjects(engineHandle, enumHandle, WfpObjectContext, numEntriesRequested, (PVOID *)entries, numEntriesReturned);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextEnum3(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_PROVIDER_CONTEXT3 ***entries,
+    _Out_ UINT32 *numEntriesReturned)
+{
+    return WfpEnumObjects(engineHandle, enumHandle, WfpObjectContext, numEntriesRequested, (PVOID *)entries, numEntriesReturned);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextDestroyEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE enumHandle)
+{
+    return WfpDestroyEnum(engineHandle, enumHandle);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextGetById0(
+    _In_ HANDLE engineHandle,
+    _In_ UINT64 id,
+    _Outptr_ FWPM_PROVIDER_CONTEXT0 **providerContext)
+{
+    return WfpGetObject(engineHandle, WfpObjectContext, NULL, id, (PVOID *)providerContext);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextGetById1(
+    _In_ HANDLE engineHandle,
+    _In_ UINT64 id,
+    _Outptr_ FWPM_PROVIDER_CONTEXT1 **providerContext)
+{
+    return WfpGetObject(engineHandle, WfpObjectContext, NULL, id, (PVOID *)providerContext);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextGetById2(
+    _In_ HANDLE engineHandle,
+    _In_ UINT64 id,
+    _Outptr_ FWPM_PROVIDER_CONTEXT2 **providerContext)
+{
+    return WfpGetObject(engineHandle, WfpObjectContext, NULL, id, (PVOID *)providerContext);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextGetById3(
+    _In_ HANDLE engineHandle,
+    _In_ UINT64 id,
+    _Outptr_ FWPM_PROVIDER_CONTEXT3 **providerContext)
+{
+    return WfpGetObject(engineHandle, WfpObjectContext, NULL, id, (PVOID *)providerContext);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextGetByKey0(
+    _In_ HANDLE engineHandle,
+    _In_ const GUID *key,
+    _Outptr_ FWPM_PROVIDER_CONTEXT0 **providerContext)
+{
+    return WfpGetObjectByKey(engineHandle, WfpObjectContext, key, (PVOID *)providerContext);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextAdd0(
+    _In_ HANDLE engineHandle,
+    _In_ const FWPM_PROVIDER_CONTEXT0 *providerContext,
+    _In_opt_ PSECURITY_DESCRIPTOR sd,
+    _Out_opt_ UINT64 *id)
+{
+    return FwpmProviderContextAdd2(engineHandle, (const FWPM_PROVIDER_CONTEXT2 *)providerContext, sd, id);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextGetByKey1(
+    _In_ HANDLE engineHandle,
+    _In_ const GUID *key,
+    _Outptr_ FWPM_PROVIDER_CONTEXT1 **providerContext)
+{
+    return WfpGetObjectByKey(engineHandle, WfpObjectContext, key, (PVOID *)providerContext);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextAdd1(
+    _In_ HANDLE engineHandle,
+    _In_ const FWPM_PROVIDER_CONTEXT1 *providerContext,
+    _In_opt_ PSECURITY_DESCRIPTOR sd,
+    _Out_opt_ UINT64 *id)
+{
+    return FwpmProviderContextAdd2(engineHandle, (const FWPM_PROVIDER_CONTEXT2 *)providerContext, sd, id);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextGetByKey3(
+    _In_ HANDLE engineHandle,
+    _In_ const GUID *key,
+    _Outptr_ FWPM_PROVIDER_CONTEXT3 **providerContext)
+{
+    return WfpGetObjectByKey(engineHandle, WfpObjectContext, key, (PVOID *)providerContext);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextAdd3(
+    _In_ HANDLE engineHandle,
+    _In_ const FWPM_PROVIDER_CONTEXT3 *providerContext,
+    _In_opt_ PSECURITY_DESCRIPTOR sd,
+    _Out_opt_ UINT64 *id)
+{
+    return FwpmProviderContextAdd2(engineHandle, (const FWPM_PROVIDER_CONTEXT2 *)providerContext, sd, id);
+}
+
+DWORD
+WINAPI
+FwpmProviderContextDeleteById0(
+    _In_ HANDLE engineHandle,
+    _In_ UINT64 id)
+{
+    return WfpControl(engineHandle, IOCTL_WFP_CONTEXT_DELETE_ID, &id, sizeof(id), NULL, 0);
 }
 
 DWORD
