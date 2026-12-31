@@ -18,6 +18,7 @@ extern void func_KeyChecks(void);
 extern void func_KeyDerivation(void);
 extern void func_KeyExport(void);
 extern void func_LegacyBlob(void);
+extern void func_ObjectState(void);
 extern void func_Provider(void);
 extern void func_ResolveProviders(void);
 extern void func_RsaPadding(void);
@@ -34,6 +35,7 @@ const struct test winetest_testlist[] =
     { "KeyDerivation", func_KeyDerivation },
     { "KeyExport", func_KeyExport },
     { "LegacyBlob", func_LegacyBlob },
+    { "ObjectState", func_ObjectState },
     { "Provider", func_Provider },
     { "ResolveProviders", func_ResolveProviders },
     { "RsaPadding", func_RsaPadding },

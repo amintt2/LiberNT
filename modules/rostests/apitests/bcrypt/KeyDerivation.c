@@ -54,6 +54,7 @@ static void Derive(BCRYPT_KEY_HANDLE Key, PCSTR Name, ULONG Flags, PCSTR Expecte
 {
     UCHAR Output[129], Wanted[128];
     ULONG Size = FromHex(Expected, Wanted), Result = 0;
+    BCRYPT_KEY_HANDLE Copy;
     NTSTATUS Status;
 
     memset(Output, 0xcc, sizeof(Output));
@@ -61,6 +62,16 @@ static void Derive(BCRYPT_KEY_HANDLE Key, PCSTR Name, ULONG Flags, PCSTR Expecte
     ok(Status == STATUS_SUCCESS && Result == Size, "%s: status 0x%08lx, size %lu\n", Name, Status, Result);
     ok(!memcmp(Output, Wanted, Size), "%s: wrong key\n", Name);
     ok(Output[Size] == 0xcc, "%s: wrote after the key\n", Name);
+
+    Status = BCryptDuplicateKey(Key, &Copy, NULL, 0, 0);
+    ok(Status == STATUS_SUCCESS, "%s: duplicate returned 0x%08lx\n", Name, Status);
+    if (Status)
+        return;
+    memset(Output, 0, sizeof(Output));
+    Status = BCryptKeyDerivation(Copy, &List, Output, Size, &Result, Flags);
+    ok(Status == STATUS_SUCCESS && !memcmp(Output, Wanted, Size), "%s: copy: 0x%08lx\n", Name, Status);
+    Status = BCryptDestroyKey(Copy);
+    ok(Status == STATUS_SUCCESS, "%s: destroy returned 0x%08lx\n", Name, Status);
 }
 
 static void Refuse(BCRYPT_KEY_HANDLE Key, PCSTR Name, ULONG Size, ULONG Flags)
