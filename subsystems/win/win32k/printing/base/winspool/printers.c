@@ -1926,9 +1926,39 @@ Cleanup:
 BOOL WINAPI
 FlushPrinter(HANDLE hPrinter, PVOID pBuf, DWORD cbBuf, PDWORD pcWritten, DWORD cSleep)
 {
+    BYTE DummyData = 0;
+    DWORD cbDummy;
+    DWORD dwErrorCode;
+    PSPOOLER_HANDLE pHandle = (PSPOOLER_HANDLE)hPrinter;
+
     TRACE("FlushPrinter(%p, %p, %lu, %p, %lu)\n", hPrinter, pBuf, cbBuf, pcWritten, cSleep);
-    UNIMPLEMENTED;
-    return FALSE;
+
+    if (!pHandle)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (cbBuf && !pBuf)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    // Do the RPC call
+    RpcTryExcept
+    {
+        dwErrorCode = _RpcFlushPrinter(pHandle->hPrinter, cbBuf ? pBuf : &DummyData, cbBuf, pcWritten ? pcWritten : &cbDummy, cSleep);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwErrorCode = RpcExceptionCode();
+        ERR("_RpcFlushPrinter failed with exception code %lu!\n", dwErrorCode);
+    }
+    RpcEndExcept;
+
+    SetLastError(dwErrorCode);
+    return (dwErrorCode == ERROR_SUCCESS);
 }
 
 BOOL WINAPI
@@ -2700,8 +2730,11 @@ OpenPrinterW(LPWSTR pPrinterName, LPHANDLE phPrinter, LPPRINTER_DEFAULTSW pDefau
     if (pDefault)
     {
         pDatatype = pDefault->pDatatype;
-        DevModeContainer.cbBuf = sizeof(DEVMODEW);
-        DevModeContainer.pDevMode = (BYTE*)pDefault->pDevMode;
+        if (pDefault->pDevMode && pDefault->pDevMode->dmSize)
+        {
+            DevModeContainer.cbBuf = pDefault->pDevMode->dmSize + pDefault->pDevMode->dmDriverExtra;
+            DevModeContainer.pDevMode = (BYTE*)pDefault->pDevMode;
+        }
         AccessRequired = pDefault->DesiredAccess;
     }
 
@@ -2953,48 +2986,103 @@ BOOL WINAPI
 ResetPrinterA(HANDLE hPrinter, PPRINTER_DEFAULTSA pDefault)
 {
     BOOL ret;
-    UNICODE_STRING pNameW;
+    DWORD dwErrorCode;
     PDEVMODEW pdmw = NULL;
-    PPRINTER_DEFAULTSW pdw = (PPRINTER_DEFAULTSW)pDefault;
+    PRINTER_DEFAULTSW Default = { 0 };
+    UNICODE_STRING DatatypeW = { 0 };
 
     TRACE("ResetPrinterA(%p, %p)\n", hPrinter, pDefault);
 
-    if ( pDefault->pDatatype == (LPSTR)-1 )
+    if (!pDefault)
     {
-        pdw->pDatatype = (LPWSTR)-1;
+        SetLastError(hPrinter ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
+        return FALSE;
     }
+
+    if (pDefault->pDatatype == (LPSTR)-1)
+        Default.pDatatype = (LPWSTR)-1;
     else
+        Default.pDatatype = AsciiToUnicode(&DatatypeW, pDefault->pDatatype);
+
+    if (pDefault->pDevMode == (LPDEVMODEA)-1)
     {
-        pdw->pDatatype = AsciiToUnicode( &pNameW, pDefault->pDatatype );
+        Default.pDevMode = (LPDEVMODEW)-1;
     }
-    if ( pDefault->pDevMode == (LPDEVMODEA)-1)
+    else if (pDefault->pDevMode)
     {
-        pdw->pDevMode = (LPDEVMODEW)-1;
-    }
-    else
-    {
-        if ( pDefault->pDevMode )//&& IsValidDevmodeNoSizeW( pDefault->pDevMode ) )
-        {
-            RosConvertAnsiDevModeToUnicodeDevmode( pDefault->pDevMode, &pdmw );
-            pdw->pDevMode = pdmw;
-        }
+        RosConvertAnsiDevModeToUnicodeDevmode(pDefault->pDevMode, &pdmw);
+        Default.pDevMode = pdmw;
     }
 
-    ret = ResetPrinterW( hPrinter, pdw );
+    ret = ResetPrinterW(hPrinter, &Default);
+    dwErrorCode = GetLastError();
 
-    if (pdmw) HeapFree(hProcessHeap, 0, pdmw);
+    if (pdmw)
+        HeapFree(hProcessHeap, 0, pdmw);
+    RtlFreeUnicodeString(&DatatypeW);
 
-    RtlFreeUnicodeString( &pNameW );
-
+    SetLastError(dwErrorCode);
     return ret;
 }
 
 BOOL WINAPI
 ResetPrinterW(HANDLE hPrinter, PPRINTER_DEFAULTSW pDefault)
 {
+    DWORD dwErrorCode;
+    DWORD dwFlags = 0;
+    PSPOOLER_HANDLE pHandle = (PSPOOLER_HANDLE)hPrinter;
+    PWSTR pDatatype = NULL;
+    WINSPOOL_DEVMODE_CONTAINER DevModeContainer = { 0 };
+
     TRACE("ResetPrinterW(%p, %p)\n", hPrinter, pDefault);
-    UNIMPLEMENTED;
-    return FALSE;
+
+    if (!pHandle)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (!pDefault)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (pDefault->pDatatype == (PWSTR)-1)
+        dwFlags |= RESETPRINTERDEFAULTDATATYPE;
+    else
+        pDatatype = pDefault->pDatatype;
+
+    if (pDefault->pDevMode == (PDEVMODEW)-1)
+    {
+        dwFlags |= RESETPRINTERDEFAULTDEVMODE;
+    }
+    else if (pDefault->pDevMode)
+    {
+        if (!IsValidDevmodeNoSizeW(pDefault->pDevMode))
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+
+        DevModeContainer.cbBuf = pDefault->pDevMode->dmSize + pDefault->pDevMode->dmDriverExtra;
+        DevModeContainer.pDevMode = (BYTE*)pDefault->pDevMode;
+    }
+
+    // Do the RPC call
+    RpcTryExcept
+    {
+        dwErrorCode = _RpcResetPrinterEx(pHandle->hPrinter, pDatatype, &DevModeContainer, dwFlags);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwErrorCode = RpcExceptionCode();
+        ERR("_RpcResetPrinterEx failed with exception code %lu!\n", dwErrorCode);
+    }
+    RpcEndExcept;
+
+    SetLastError(dwErrorCode);
+    return (dwErrorCode == ERROR_SUCCESS);
 }
 
 BOOL WINAPI
@@ -4122,4 +4210,57 @@ PlayGdiScriptOnPrinterIC(
 {
     UNIMPLEMENTED;
     return FALSE;
+}
+
+BOOL WINAPI
+GetPrintExecutionData(PRINT_EXECUTION_DATA* pData)
+{
+    DWORD cch;
+    PWSTR pwszName;
+    WCHAR wszPath[MAX_PATH];
+
+    if (!pData)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    cch = GetModuleFileNameW(NULL, wszPath, _countof(wszPath));
+    pwszName = (cch && cch < _countof(wszPath)) ? wcsrchr(wszPath, L'\\') : NULL;
+
+    pData->context = (pwszName && _wcsicmp(pwszName, L"\\spoolsv.exe") == 0) ? PRINT_EXECUTION_CONTEXT_SPOOLER_SERVICE : PRINT_EXECUTION_CONTEXT_APPLICATION;
+    pData->clientAppPID = 0;
+    return TRUE;
+}
+
+DWORD WINAPI
+RouterFreeBidiResponseContainer(PBIDI_RESPONSE_CONTAINER pData)
+{
+    DWORD i;
+
+    if (!pData)
+        return ERROR_INVALID_PARAMETER;
+
+    for (i = 0; i < pData->Count; i++)
+    {
+        PBIDI_RESPONSE_DATA pResponse = &pData->aData[i];
+
+        midl_user_free(pResponse->pSchema);
+
+        switch (pResponse->data.dwBidiType)
+        {
+            case BIDI_STRING:
+            case BIDI_TEXT:
+            case BIDI_ENUM:
+                midl_user_free(pResponse->data.u.sData);
+                break;
+
+            case BIDI_BLOB:
+                midl_user_free(pResponse->data.u.biData.pData);
+                break;
+        }
+    }
+
+    midl_user_free(pData);
+    return ERROR_SUCCESS;
 }

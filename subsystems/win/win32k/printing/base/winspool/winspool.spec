@@ -121,7 +121,7 @@
 220 stub -noname PrintUIPrinterPropPages
 221 stub -noname PrintUIDocumentDefaults
 222 stub -noname SendRecvBidiData
-223 stub -noname RouterFreeBidiResponseContainer
+223 stdcall -noname RouterFreeBidiResponseContainer(ptr)
 224 stub -noname ExternalConnectToLd64In32Server
 225 stdcall EnumPrinterKeyA(ptr str str long ptr)
 226 stub -noname PrintUIWebPnpEntry
@@ -195,11 +195,14 @@
 294 stdcall StartDocPrinterA(ptr long ptr)
 295 stdcall StartDocPrinterW(ptr long ptr)
 296 stdcall StartPagePrinter(ptr)
-297 stub WaitForPrinterChange
+297 stdcall WaitForPrinterChange(ptr long)
 298 stdcall WritePrinter(ptr ptr long ptr)
 299 stdcall XcvDataW(ptr wstr ptr long ptr long ptr ptr)
 @ stdcall DeletePrinterDriverPackageA(str str str)
 @ stdcall DeletePrinterDriverPackageW(wstr wstr wstr)
+@ stdcall GetPrintExecutionData(ptr)
+@ stdcall GetPrinterDriver2A(ptr ptr str long ptr long ptr)
+@ stdcall GetPrinterDriver2W(ptr ptr wstr long ptr long ptr)
 @ stdcall InstallPrinterDriverFromPackageA(str str str str long)
 @ stdcall InstallPrinterDriverFromPackageW(wstr wstr wstr wstr long)
 @ stdcall OpenPrinter2A(str ptr ptr ptr)

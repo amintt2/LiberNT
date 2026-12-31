@@ -8,6 +8,7 @@ list(APPEND SOURCE
     PackStrings.c
     ReallocSplStr.c
     SplInitializeWinSpoolDrv.c
+    JobAttributes.c
     testlist.c)
 
 add_executable(spoolss_apitest ${SOURCE})

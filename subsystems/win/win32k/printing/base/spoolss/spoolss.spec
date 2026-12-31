@@ -71,13 +71,14 @@
 @ stdcall EnumPrintProcessorDatatypesW(wstr wstr long ptr long ptr ptr)
 @ stdcall EnumPrintProcessorsW(wstr wstr long ptr long ptr ptr)
 @ stub FindClosePrinterChangeNotification
-@ stub FlushPrinter
+@ stdcall FlushPrinter(ptr ptr long ptr long)
 @ stub FormatPrinterForRegistryKey
 @ stub FormatRegistryKeyForPrinter
 @ stdcall FreeOtherNames(ptr long)
 @ stub GetClientUserHandle
 @ stdcall GetFormW(ptr wstr long ptr long ptr)
-@ stub GetJobAttributes
+@ stdcall GetJobAttributes(wstr ptr ptr)
+@ stdcall GetJobAttributesEx(wstr ptr long ptr long long)
 @ stdcall GetJobW(long long long ptr long ptr)
 @ stub GetNetworkId
 @ stdcall GetPrinterDataExW(long wstr wstr ptr ptr long ptr)
@@ -121,14 +122,14 @@
 @ stub ReplyClosePrinter
 @ stub ReplyOpenPrinter
 @ stdcall ReplyPrinterChangeNotification(ptr long ptr ptr)
-@ stdcall -stub ResetPrinterW(ptr ptr)
+@ stdcall ResetPrinterW(ptr ptr)
 @ stdcall RevertToPrinterSelf()
-@ stub RouterAllocBidiMem
-@ stub RouterAllocBidiResponseContainer
+@ stdcall RouterAllocBidiMem(ptr)
+@ stdcall RouterAllocBidiResponseContainer(long)
 @ stdcall RouterAllocPrinterNotifyInfo(long)
 @ stub RouterFindFirstPrinterChangeNotification
 @ stub RouterFindNextPrinterChangeNotification
-@ stub RouterFreeBidiMem
+@ stdcall RouterFreeBidiMem(ptr)
 @ stdcall RouterFreePrinterNotifyInfo(ptr)
 @ stub RouterRefreshPrinterChangeNotification
 @ stub RouterReplyPrinter

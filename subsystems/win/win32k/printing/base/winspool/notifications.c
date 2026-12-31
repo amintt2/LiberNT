@@ -256,3 +256,32 @@ FreePrinterNotifyInfo(PPRINTER_NOTIFY_INFO pPrinterNotifyInfo)
     midl_user_free(pInfo);
     return TRUE;
 }
+
+DWORD WINAPI
+WaitForPrinterChange(HANDLE hPrinter, DWORD Flags)
+{
+    DWORD dwChange = 0;
+    DWORD dwErrorCode = ERROR_SUCCESS;
+    HANDLE hChange;
+
+    TRACE("WaitForPrinterChange(%p, %lx)\n", hPrinter, Flags);
+
+    hChange = FindFirstPrinterChangeNotification(hPrinter, Flags, 0, NULL);
+    if (hChange == INVALID_HANDLE_VALUE)
+        return 0;
+
+    while (!dwChange)
+    {
+        if (WaitForSingleObject(hChange, INFINITE) != WAIT_OBJECT_0 ||
+            !FindNextPrinterChangeNotification(hChange, &dwChange, NULL, NULL))
+        {
+            dwErrorCode = GetLastError();
+            break;
+        }
+    }
+
+    FindClosePrinterChangeNotification(hChange);
+
+    SetLastError(dwErrorCode);
+    return dwErrorCode == ERROR_SUCCESS ? dwChange : 0;
+}
