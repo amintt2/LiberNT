@@ -574,6 +574,7 @@ search_lfind.c
     o_file.c
     o_time.c
     o_memory.c
+    o_console.c
     testlist.c
     _mbctohira_l.c
 )
@@ -606,5 +607,5 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     target_link_libraries(ucrtbase_apitest -lgcc)
 endif()
 
-add_importlibs(ucrtbase_apitest ucrtbase kernel32 ntdll)
+add_importlibs(ucrtbase_apitest ucrtbase user32 kernel32 ntdll)
 add_rostests_file(TARGET ucrtbase_apitest)
