@@ -340,6 +340,7 @@ done:
     controlarrayfreeW( serverctrlsW );
     controlarrayfreeW( clientctrlsW );
     sortkeyarrayfreeW( sortkeysW );
+    if (!search) SetLastError( ld->ld_errno );
     return search;
 #else
     FIXME( "(%p, %s, %#lx, %s, %p, %#lx, %p, %p, %#lx, %#lx, %p)\n", ld, debugstr_a(dn), scope,
@@ -364,6 +365,9 @@ LDAPSearch * CDECL ldap_search_init_pageW( LDAP *ld, WCHAR *dn, ULONG scope, WCH
     if (!(search = calloc( 1, sizeof(*search) )))
     {
         ld->ld_errno = WLDAP32_LDAP_NO_MEMORY;
+#ifdef __LIBERNT__
+        SetLastError( WLDAP32_LDAP_NO_MEMORY );
+#endif
         return NULL;
     }
 
@@ -405,6 +409,7 @@ fail:
     ldap_search_abandon_page( ld, search );
 #ifdef __LIBERNT__
     ld->ld_errno = err;
+    SetLastError( err );
 #else
     ld->ld_errno = WLDAP32_LDAP_NO_MEMORY;
 #endif
