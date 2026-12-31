@@ -7,6 +7,7 @@ list(APPEND SOURCE
     AssocCreateElement.cpp
     AssocCreateForClasses.cpp
     DefaultProperties.cpp
+    DeleteJunction.cpp
     ILLoadFromStreamEx.cpp
     ItemPropertyStores.cpp
     KnownFolderThreading.cpp
