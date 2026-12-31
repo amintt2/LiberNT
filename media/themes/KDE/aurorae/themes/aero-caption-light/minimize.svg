@@ -5,13 +5,13 @@
 <image id="20-20-active-glyph" x="50" y="0" width="20" height="20" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAHklEQVR42mNgGAWjYASAeUB8gEQ8j64GjoJRMCwAAK8QFHlsjVeWAAAAAElFTkSuQmCC"/>
 <image id="24-24-active-glyph" x="74" y="0" width="24" height="24" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAJElEQVR42mNgGAWjYBSMApLBUSD+TyE+PKAWjIJRMApGARYAALm6IvEDT6gVAAAAAElFTkSuQmCC"/>
 <image id="28-28-active-glyph" x="102" y="0" width="28" height="28" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAYAAAByDd+UAAAAKElEQVR42mNgGAWjYBSMglEw5MERIP5PZXx4UFk4CkbBKBgFo2AIAAD1IyrnNu2sogAAAABJRU5ErkJggg=="/>
-<rect id="hover-center" x="0" y="32" width="10" height="10" fill="#e9e9e9"/>
+<rect id="hover-center" x="0" y="32" width="10" height="10" fill="#000000" fill-opacity="0.0373"/>
 <image id="12-12-hover-glyph" x="14" y="32" width="12" height="12" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAAF0lEQVR42mNgGOFgHhAfwIHnUUXDiAEAHasLeTCsfmAAAAAASUVORK5CYII="/>
 <image id="16-16-hover-glyph" x="30" y="32" width="16" height="16" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAG0lEQVR42mNgGAXDEMwD4gME8DyaGjAKhiQAAFPPDnlmx63iAAAAAElFTkSuQmCC"/>
 <image id="20-20-hover-glyph" x="50" y="32" width="20" height="20" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAHklEQVR42mNgGAWjYASAeUB8gEQ8j64GjoJRMCwAAK8QFHlsjVeWAAAAAElFTkSuQmCC"/>
 <image id="24-24-hover-glyph" x="74" y="32" width="24" height="24" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAJElEQVR42mNgGAWjYBSMApLBUSD+TyE+PKAWjIJRMApGARYAALm6IvEDT6gVAAAAAElFTkSuQmCC"/>
 <image id="28-28-hover-glyph" x="102" y="32" width="28" height="28" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAYAAAByDd+UAAAAKElEQVR42mNgGAWjYBSMglEw5MERIP5PZXx4UFk4CkbBKBgFo2AIAAD1IyrnNu2sogAAAABJRU5ErkJggg=="/>
-<rect id="pressed-center" x="0" y="64" width="10" height="10" fill="#ededed"/>
+<rect id="pressed-center" x="0" y="64" width="10" height="10" fill="#000000" fill-opacity="0.0241"/>
 <image id="12-12-pressed-glyph" x="14" y="64" width="12" height="12" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAAF0lEQVR42mNgGOFgHhAfwIHnUUXDiAEAHasLeTCsfmAAAAAASUVORK5CYII="/>
 <image id="16-16-pressed-glyph" x="30" y="64" width="16" height="16" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAG0lEQVR42mNgGAXDEMwD4gME8DyaGjAKhiQAAFPPDnlmx63iAAAAAElFTkSuQmCC"/>
 <image id="20-20-pressed-glyph" x="50" y="64" width="20" height="20" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAHklEQVR42mNgGAWjYASAeUB8gEQ8j64GjoJRMCwAAK8QFHlsjVeWAAAAAElFTkSuQmCC"/>
@@ -29,13 +29,13 @@
 <image id="20-20-inactive-glyph" x="50" y="128" width="20" height="20" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAKElEQVR42mOYNGkSAzUxw6iBowYOQgPnAfEBEvE8uho4GsujBg4LAwHr+cD36sBriwAAAABJRU5ErkJggg=="/>
 <image id="24-24-inactive-glyph" x="74" y="128" width="24" height="24" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAALklEQVR42mOYNGkSAy0xw6gFoxaMWjAMLTgKxP8pxIcH1ILRSB61YNSCUQuwYACfNvyeaVRTOQAAAABJRU5ErkJggg=="/>
 <image id="28-28-inactive-glyph" x="102" y="128" width="28" height="28" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAYAAAByDd+UAAAANUlEQVR42u3SsQ0AIAwEsd+/zEqwFzBEhEBycbWbS1XlZgECgUBgOzhPq7nxFGgaIBAI/ADcwQ1okokO+HoAAAAASUVORK5CYII="/>
-<rect id="hover-inactive-center" x="0" y="160" width="10" height="10" fill="#e9e9e9"/>
+<rect id="hover-inactive-center" x="0" y="160" width="10" height="10" fill="#000000" fill-opacity="0.0373"/>
 <image id="12-12-hover-inactive-glyph" x="14" y="160" width="12" height="12" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAAF0lEQVR42mNgGOFgHhAfwIHnUUXDiAEAHasLeTCsfmAAAAAASUVORK5CYII="/>
 <image id="16-16-hover-inactive-glyph" x="30" y="160" width="16" height="16" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAG0lEQVR42mNgGAXDEMwD4gME8DyaGjAKhiQAAFPPDnlmx63iAAAAAElFTkSuQmCC"/>
 <image id="20-20-hover-inactive-glyph" x="50" y="160" width="20" height="20" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAHklEQVR42mNgGAWjYASAeUB8gEQ8j64GjoJRMCwAAK8QFHlsjVeWAAAAAElFTkSuQmCC"/>
 <image id="24-24-hover-inactive-glyph" x="74" y="160" width="24" height="24" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAJElEQVR42mNgGAWjYBSMApLBUSD+TyE+PKAWjIJRMApGARYAALm6IvEDT6gVAAAAAElFTkSuQmCC"/>
 <image id="28-28-hover-inactive-glyph" x="102" y="160" width="28" height="28" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAYAAAByDd+UAAAAKElEQVR42mNgGAWjYBSMglEw5MERIP5PZXx4UFk4CkbBKBgFo2AIAAD1IyrnNu2sogAAAABJRU5ErkJggg=="/>
-<rect id="pressed-inactive-center" x="0" y="192" width="10" height="10" fill="#ededed"/>
+<rect id="pressed-inactive-center" x="0" y="192" width="10" height="10" fill="#000000" fill-opacity="0.0241"/>
 <image id="12-12-pressed-inactive-glyph" x="14" y="192" width="12" height="12" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAAF0lEQVR42mNgGOFgHhAfwIHnUUXDiAEAHasLeTCsfmAAAAAASUVORK5CYII="/>
 <image id="16-16-pressed-inactive-glyph" x="30" y="192" width="16" height="16" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAG0lEQVR42mNgGAXDEMwD4gME8DyaGjAKhiQAAFPPDnlmx63iAAAAAElFTkSuQmCC"/>
 <image id="20-20-pressed-inactive-glyph" x="50" y="192" width="20" height="20" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAHklEQVR42mNgGAWjYASAeUB8gEQ8j64GjoJRMCwAAK8QFHlsjVeWAAAAAElFTkSuQmCC"/>
