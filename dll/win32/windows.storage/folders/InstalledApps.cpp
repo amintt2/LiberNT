@@ -526,7 +526,7 @@ struct LEFTOVER_DIALOG
     CSimpleArray<LEFTOVER> *Found;
 };
 
-static CStringW
+CStringW
 AppsText(UINT Id, PCWSTR Name)
 {
     CStringW Format(MAKEINTRESOURCEW(Id)), Text;

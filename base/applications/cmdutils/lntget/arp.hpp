@@ -35,6 +35,8 @@ struct ArpEntry
     std::vector<std::wstring> pathEntries;
     bool filesTracked = false;
     std::vector<std::wstring> files;
+    std::vector<std::wstring> folders;
+    std::wstring startLink;
     unsigned long long estimatedBytes = 0;
 
     std::string Identity() const;

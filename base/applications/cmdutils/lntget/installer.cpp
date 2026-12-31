@@ -131,7 +131,7 @@ bool SafeRelativeArchivePath(const std::string &name, std::wstring &relative)
     {
         const std::size_t end = path.find(L'\\', start);
         const std::wstring component = path.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
-        if (component == L".." || (component.empty() && end != std::wstring::npos && end + 1 < path.size()))
+        if (component == L".." || (component != L"." && !component.empty() && component.find_first_not_of(L" .") == std::wstring::npos) || (component.empty() && end != std::wstring::npos && end + 1 < path.size()))
             return false;
         if (end == std::wstring::npos)
             break;
@@ -185,7 +185,51 @@ void DeleteTree(const std::wstring &directory)
     RemoveDirectoryW(directory.c_str());
 }
 
-Status ExtractArchive(const std::wstring &archivePath, const std::wstring &destination)
+bool IsArchiveLink(const unz_file_info64 &information)
+{
+    constexpr unsigned long UnixHost = 3, UnixTypeMask = 0170000, UnixLink = 0120000;
+    if ((information.version >> 8) == UnixHost)
+        return ((information.external_fa >> 16) & UnixTypeMask) == UnixLink;
+    return (information.external_fa & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+/* The size in the archive is only a claim, so no byte beyond it is written */
+Status ExtractEntry(unzFile archive, const std::string &name, unsigned long long size, const std::wstring &path)
+{
+    if (unzOpenCurrentFile(archive) != UNZ_OK)
+        return Status::Fail(ERROR_BAD_COMPRESSION_BUFFER, "cannot decompress " + name);
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        const DWORD error = GetLastError();
+        unzCloseCurrentFile(archive);
+        return Status::Fail(error, "cannot create " + name + ": " + WindowsErrorMessage(error));
+    }
+    std::vector<uint8_t> buffer(64 * 1024);
+    unsigned long long total = 0;
+    DWORD error = ERROR_SUCCESS;
+    int read = 0;
+    while (error == ERROR_SUCCESS && (read = unzReadCurrentFile(archive, buffer.data(), static_cast<unsigned>(buffer.size()))) > 0)
+    {
+        DWORD written = 0;
+        total += static_cast<unsigned>(read);
+        if (total > size)
+            error = ERROR_CRC;
+        else if (!WriteFile(file, buffer.data(), static_cast<DWORD>(read), &written, nullptr))
+            error = GetLastError();
+        else if (written != static_cast<DWORD>(read))
+            error = ERROR_DISK_FULL;
+    }
+    CloseHandle(file);
+    const int closed = unzCloseCurrentFile(archive);
+    if (error == ERROR_SUCCESS && (read < 0 || closed != UNZ_OK || total != size))
+        error = ERROR_CRC;
+    if (error == ERROR_CRC)
+        return Status::Fail(error, "archive entry failed decompression or CRC validation: " + name);
+    return error == ERROR_SUCCESS ? Status::Ok() : Status::Fail(error, "cannot write " + name + ": " + WindowsErrorMessage(error));
+}
+
+Status ExtractArchive(const std::wstring &archivePath, const std::wstring &destination, bool refuseLinks)
 {
     DeleteTree(destination);
     Status status = EnsureDirectory(destination);
@@ -215,6 +259,11 @@ Status ExtractArchive(const std::wstring &archivePath, const std::wstring &desti
             unzClose(archive);
             return Status::Fail(ERROR_BAD_FORMAT, std::string("the downloaded archive contains an unsafe path: ") + name);
         }
+        if (refuseLinks && IsArchiveLink(information))
+        {
+            unzClose(archive);
+            return Status::Fail(ERROR_BAD_FORMAT, std::string("the archive contains a link: ") + name);
+        }
         total += information.uncompressed_size;
         if (total > MaximumExtractedBytes)
         {
@@ -230,24 +279,7 @@ Status ExtractArchive(const std::wstring &archivePath, const std::wstring &desti
             const std::size_t slash = relative.rfind(L'\\');
             status = slash == std::wstring::npos ? Status::Ok() : EnsureDirectoryTree(destination, relative.substr(0, slash));
             if (status)
-            {
-                if (unzOpenCurrentFile(archive) != UNZ_OK)
-                    status = Status::Fail(ERROR_BAD_COMPRESSION_BUFFER, std::string("cannot decompress ") + name);
-                else
-                {
-                    std::vector<uint8_t> bytes;
-                    bytes.reserve(static_cast<std::size_t>(information.uncompressed_size));
-                    uint8_t buffer[64 * 1024];
-                    int read = 0;
-                    while ((read = unzReadCurrentFile(archive, buffer, sizeof(buffer))) > 0)
-                        bytes.insert(bytes.end(), buffer, buffer + read);
-                    const int closed = unzCloseCurrentFile(archive);
-                    if (read < 0 || closed != UNZ_OK || bytes.size() != information.uncompressed_size)
-                        status = Status::Fail(ERROR_CRC, std::string("archive entry failed decompression or CRC validation: ") + name);
-                    else
-                        status = WriteFileBytes(JoinPath(destination, relative), bytes);
-                }
-            }
+                status = ExtractEntry(archive, name, information.uncompressed_size, JoinPath(destination, relative));
         }
         if (!status)
         {
@@ -270,9 +302,9 @@ bool SamePath(const std::wstring &left, const std::wstring &right)
 
 } // namespace
 
-Status ExtractArchiveInto(const std::wstring &archivePath, const std::wstring &destination)
+Status ExtractArchiveInto(const std::wstring &archivePath, const std::wstring &destination, bool refuseLinks)
 {
-    return ExtractArchive(archivePath, destination);
+    return ExtractArchive(archivePath, destination, refuseLinks);
 }
 
 void DeleteDirectoryTree(const std::wstring &directory)
@@ -409,7 +441,7 @@ Status InstallerService::Install(const PackageRecord &package, const InstallerEn
         }
         const std::wstring extracted = path + L".extracted";
         std::printf("Extracting archive...\n");
-        status = ExtractArchive(path, extracted);
+        status = ExtractArchive(path, extracted, false);
         if (!status)
         {
             CloseHandle(lockedInstaller);
@@ -468,7 +500,8 @@ Status RunInstallerSelfTests()
         !SafeRelativeArchivePath("docs/", relative) || relative != L"docs\\" ||
         SafeRelativeArchivePath("../evil.exe", relative) || SafeRelativeArchivePath("a\\..\\..\\b", relative) ||
         SafeRelativeArchivePath("C:\\Windows\\x.dll", relative) || SafeRelativeArchivePath("/etc/x", relative) ||
-        SafeRelativeArchivePath("a//b", relative))
+        SafeRelativeArchivePath("a//b", relative) || SafeRelativeArchivePath("a/.. /b", relative) ||
+        SafeRelativeArchivePath("...", relative) || !SafeRelativeArchivePath("a/..b", relative))
         return Status::Fail(ERROR_ASSERTION_FAILURE, "archive path validation self-test failed");
     InstallerEntry installer;
     installer.type = "exe";

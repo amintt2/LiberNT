@@ -7,6 +7,7 @@
 
 #include <precomp.h>
 #include "CAppsFolder.h"
+#include "AppsDrop.h"
 #include "InstalledApps.h"
 
 #define APPS_ITEM_TAG 0x41504C50
@@ -466,6 +467,8 @@ STDMETHODIMP CAppsFolder::CreateViewObject(HWND hwndOwner, REFIID riid, LPVOID *
         DEFCONTEXTMENU Menu = { hwndOwner, NULL, m_pidlRoot, this };
         return SHCreateDefaultContextMenu(&Menu, riid, ppvOut);
     }
+    if (IsEqualIID(riid, IID_IDropTarget))
+        return AppsDropCreate(m_pidlRoot, riid, ppvOut);
     return E_NOINTERFACE;
 }
 
@@ -475,7 +478,7 @@ STDMETHODIMP CAppsFolder::GetAttributesOf(UINT cidl, PCUITEMID_CHILD_ARRAY apidl
         return E_INVALIDARG;
     if (!cidl)
     {
-        *rgfInOut &= SFGAO_FOLDER | SFGAO_NONENUMERATED;
+        *rgfInOut &= SFGAO_FOLDER | SFGAO_NONENUMERATED | SFGAO_DROPTARGET;
         return S_OK;
     }
     for (UINT i = 0; i < cidl; i++)
@@ -505,6 +508,8 @@ STDMETHODIMP CAppsFolder::GetUIObjectOf(HWND hwndOwner, UINT cidl, PCUITEMID_CHI
         return E_INVALIDARG;
     if (IsEqualIID(riid, IID_IContextMenu))
         return ShellObjectCreatorInit<CAppsMenu>(cidl, apidl, riid, ppvOut);
+    if (IsEqualIID(riid, IID_IDropTarget))
+        return AppsDropCreate(m_pidlRoot, riid, ppvOut);
     if (IsEqualIID(riid, IID_IDataObject))
     {
         CComPtr<IDataObject> Data;

@@ -15,6 +15,7 @@
 #include "installer.hpp"
 #include "manifest.hpp"
 #include "details.hpp"
+#include "dropped.hpp"
 #include "gui.hpp"
 #include "source.hpp"
 #include "util.hpp"
@@ -57,6 +58,7 @@ void PrintHelp()
         "  lntget list [[-q] <query>] [--id|--name <value>] [-e] [-n <count>]\n"
         "  lntget upgrade [[-q] <query>] [--id <id>] [-e] [-v <version>] [--all] [--silent|--interactive]\n"
         "  lntget uninstall <query> [--id <id>] [--name <name>] [--product-code <code>] [-e] [--silent|--interactive]\n"
+        "  lntget add <file.exe|file.zip> [--program <path in the archive>]\n"
         "  lntget source list|update|import <source2.msix>\n"
         "  lntget gui [[-q] <query>]\n"
         "  lntget selftest\n\n"
@@ -575,7 +577,11 @@ Status UninstallCommand(SourceManager &source, const CommandOptions &options)
     if (!status)
         return status;
     std::vector<InstalledPackage> packages;
-    CollectInstalled(source, packages);
+    /* A product code names an entry of this PC, so the online index is not asked */
+    if (options.field == SearchField::ProductCode)
+        CollectInstalledPackages(nullptr, packages);
+    else
+        CollectInstalled(source, packages);
     InstalledGroup group;
     status = SelectInstalledGroup(GroupInstalled(packages, options), group);
     if (!status)
@@ -693,6 +699,9 @@ Status SelfTestCommand()
     status = RunPortableSelfTests();
     if (!status)
         return status;
+    status = RunDroppedSelfTests();
+    if (!status)
+        return status;
     status = RunHttpSelfTests();
     if (!status)
         return status;
@@ -742,6 +751,14 @@ int Main(const std::vector<std::string> &arguments)
     }
     if (arguments[1] == "selftest")
         return Report(SelfTestCommand());
+    if (arguments[1] == "add")
+    {
+        if (arguments.size() == 3)
+            return Report(AddProgram(WideFromUtf8(arguments[2]), std::wstring()));
+        if (arguments.size() == 5 && arguments[3] == "--program")
+            return Report(AddProgram(WideFromUtf8(arguments[2]), WideFromUtf8(arguments[4])));
+        return Report(Status::Fail(ERROR_INVALID_PARAMETER, "usage: lntget add <file.exe|file.zip> [--program <path in the archive>]"));
+    }
 
     SourceManager source;
     if (arguments[1] == "source")

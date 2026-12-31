@@ -404,6 +404,123 @@ Test_Shared(IShellFolder *Folder)
         ok(FALSE, "The program without a link is missing\n");
 }
 
+static HRESULT
+FileData(PCWSTR Path, CComPtr<IDataObject> &Data)
+{
+    CComHeapPtr<ITEMIDLIST> Pidl;
+    CComPtr<IShellFolder> Parent;
+    PCUITEMID_CHILD Child;
+    HRESULT hr = SHParseDisplayName(Path, NULL, &Pidl, 0, NULL);
+
+    Data.Release();
+    if (SUCCEEDED(hr))
+        hr = SHBindToParent(Pidl, IID_PPV_ARG(IShellFolder, &Parent), &Child);
+    return SUCCEEDED(hr) ? Parent->GetUIObjectOf(NULL, 1, &Child, IID_IDataObject, NULL, (void **)&Data) : hr;
+}
+
+static DWORD
+DropOn(IDropTarget *Target, IDataObject *Data, DWORD Allowed)
+{
+    DWORD Effect = Allowed, Dropped = Allowed;
+    POINTL Point = { 0, 0 };
+
+    if (Target->DragEnter(Data, MK_LBUTTON, Point, &Effect) != S_OK || !Effect)
+    {
+        Target->DragLeave();
+        return DROPEFFECT_NONE;
+    }
+    Target->Drop(Data, 0, Point, &Dropped);
+    WaitForThreads();
+    ok(Effect == Dropped, "The drop returned %lu after %lu\n", Dropped, Effect);
+    return Dropped;
+}
+
+static void
+MakeProgram(PCWSTR Path, BOOL Installer)
+{
+    static const BYTE Nsis[] = { 0xEF, 0xBE, 0xAD, 0xDE, 'N', 'u', 'l', 'l', 's', 'o', 'f', 't', 'I', 'n', 's', 't' };
+    BYTE Data[1024] = { 0 };
+    IMAGE_DOS_HEADER *Dos = (IMAGE_DOS_HEADER *)Data;
+    IMAGE_NT_HEADERS64 *Image = (IMAGE_NT_HEADERS64 *)(Dos + 1);
+    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    DWORD Written = 0;
+
+    Dos->e_magic = IMAGE_DOS_SIGNATURE;
+    Dos->e_lfanew = sizeof(*Dos);
+    Image->Signature = IMAGE_NT_SIGNATURE;
+    Image->FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+    Image->FileHeader.SizeOfOptionalHeader = sizeof(Image->OptionalHeader);
+    Image->FileHeader.Characteristics = IMAGE_FILE_EXECUTABLE_IMAGE;
+    Image->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    Image->OptionalHeader.Subsystem = IMAGE_SUBSYSTEM_WINDOWS_GUI;
+    if (Installer)
+        CopyMemory(Data + 516, Nsis, sizeof(Nsis));
+    ok(WriteFile(File, Data, sizeof(Data), &Written, NULL), "Cannot write %ls: %lu\n", Path, GetLastError());
+    CloseHandle(File);
+}
+
+static void
+Test_Drop(IShellFolder *Folder)
+{
+    static const WCHAR Added[] = L"LntGetAdd_LNT Dropped";
+    CComPtr<IDropTarget> Target;
+    CComPtr<IDataObject> Data;
+    CComHeapPtr<ITEMIDLIST> Item;
+    WCHAR Temp[MAX_PATH], Program[MAX_PATH], Text[MAX_PATH], Copy[MAX_PATH];
+    DWORD Effect;
+    HRESULT hr = Folder->CreateViewObject(NULL, IID_PPV_ARG(IDropTarget, &Target));
+
+    ok(hr == S_OK, "The folder has no drop target: 0x%lx\n", hr);
+    if (FAILED(hr))
+        return;
+    GetTempPathW(_countof(Temp), Temp);
+    PathCombineW(Program, Temp, L"LNT Dropped.exe");
+    PathCombineW(Text, Temp, L"LNT Dropped.txt");
+    StringCchCopyW(Copy, _countof(Copy), g_Shared);
+    PathRemoveFileSpecW(Copy);
+    PathAppendW(Copy, L"LNT Dropped\\LNT Dropped.exe");
+    ok(MakeFile(Temp, L"LNT Dropped.txt"), "No text file: %lu\n", GetLastError());
+
+    Reset(IDNO, IDCANCEL);
+    ok(FileData(Text, Data) == S_OK, "No data for the text file\n");
+    if (Data)
+        ok(DropOn(Target, Data, DROPEFFECT_COPY | DROPEFFECT_MOVE) == DROPEFFECT_NONE, "A text file is accepted\n");
+    if (FindItem(Folder, L"LNT Delta", Item) &&
+        SUCCEEDED(Folder->GetUIObjectOf(NULL, 1, (PCUITEMID_CHILD_ARRAY)&Item, IID_IDataObject, NULL, (void **)&Data)))
+        ok(DropOn(Target, Data, DROPEFFECT_COPY) == DROPEFFECT_NONE, "A program of the folder is accepted\n");
+
+    MakeProgram(Program, TRUE);
+    ok(FileData(Program, Data) == S_OK, "No data for the program\n");
+    if (Data)
+    {
+        ok(DropOn(Target, Data, DROPEFFECT_MOVE) == DROPEFFECT_NONE, "The program would be moved\n");
+        Effect = DropOn(Target, Data, DROPEFFECT_COPY | DROPEFFECT_MOVE);
+        ok(Effect == DROPEFFECT_COPY, "The installer returned %lu\n", Effect);
+        ok(g_Questions == 1, "%u questions were asked about the installer\n", g_Questions);
+        ok(!PathFileExistsW(Copy) && !HasEntry(Added), "The installer was added\n");
+
+        Reset(IDNO, IDCANCEL);
+        MakeProgram(Program, FALSE);
+        Effect = DropOn(Target, Data, DROPEFFECT_COPY | DROPEFFECT_MOVE);
+        ok(Effect == DROPEFFECT_COPY, "The program returned %lu\n", Effect);
+        ok(g_Questions == 0, "%u questions were asked about the program\n", g_Questions);
+        ok(PathFileExistsW(Copy), "The program was not copied\n");
+        ok(PathFileExistsW(Program), "The original is gone\n");
+        ok(FindItem(Folder, L"LNT Dropped", Item) == 1, "The program is not shown once\n");
+        if (Item && HasEntry(Added))
+        {
+            Reset(IDYES, IDCANCEL);
+            hr = Invoke(Folder, Item, "uninstall", 0);
+            ok(hr == S_OK, "The removal returned 0x%lx\n", hr);
+            WaitForThreads();
+            ok(!PathFileExistsW(Copy) && !HasEntry(Added), "The program is still there\n");
+            ok(g_Offers == 0, "%u lists of left folders were shown\n", g_Offers);
+        }
+    }
+    DeleteFileW(Program);
+    DeleteFileW(Text);
+}
+
 static void
 Clean(void)
 {
@@ -494,6 +611,7 @@ START_TEST(AppsFolder)
         Test_Question(Folder);
         Test_Leftovers(Folder);
         Test_Shared(Folder);
+        Test_Drop(Folder);
         pSetReference(NULL);
     }
     if (Hook)

@@ -48,3 +48,4 @@ void StartLinksLoad(CSimpleArray<START_LINK> &Links);
 
 HRESULT InstalledAppUninstall(HWND Owner, PCWSTR Id);
 void AppsFolderNotify();
+CStringW AppsText(UINT Id, PCWSTR Name);

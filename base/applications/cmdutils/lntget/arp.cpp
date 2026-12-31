@@ -140,6 +140,8 @@ void EnumerateView(bool machine, bool wow64View, std::vector<ArpEntry> &entries)
             entry.pathEntries = ReadArpMultiString(key, L"LntGetPathEntries");
             entry.filesTracked = HasValue(key, L"LntGetFiles");
             entry.files = ReadArpMultiString(key, L"LntGetFiles");
+            entry.folders = ReadArpMultiString(key, L"LntGetFolders");
+            ReadString(key, L"LntGetStartLink", entry.startLink);
             std::wstring symlink;
             if (entry.symlinks.empty() && ReadString(key, L"SymlinkFullPath", symlink))
                 entry.symlinks.push_back(symlink);

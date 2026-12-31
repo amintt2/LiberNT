@@ -45,7 +45,7 @@ private:
     HttpClient http_;
 };
 
-Status ExtractArchiveInto(const std::wstring &archivePath, const std::wstring &destination);
+Status ExtractArchiveInto(const std::wstring &archivePath, const std::wstring &destination, bool refuseLinks = false);
 void DeleteDirectoryTree(const std::wstring &directory);
 Status RunInstallerSelfTests();
 

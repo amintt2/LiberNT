@@ -33,6 +33,8 @@ void TracePortable(const std::string &message)
     OutputDebugStringA(line.c_str());
 }
 
+} // namespace
+
 std::wstring KnownFolder(int folder)
 {
     wchar_t path[MAX_PATH]{};
@@ -40,6 +42,9 @@ std::wstring KnownFolder(int folder)
         return std::wstring();
     return path;
 }
+
+namespace
+{
 
 std::wstring PortableRoot(bool machineScope)
 {
@@ -106,6 +111,8 @@ struct PortableLink
     std::wstring alias;
 };
 
+} // namespace
+
 Status SetString(HKEY key, const wchar_t *name, const std::wstring &value)
 {
     const LONG result = RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE *>(value.c_str()),
@@ -144,6 +151,9 @@ std::wstring InstallDate()
     swprintf(text, ARRAYSIZE(text), L"%04u%02u%02u", now.wYear, now.wMonth, now.wDay);
     return text;
 }
+
+namespace
+{
 
 Status CopyIntoPackage(const std::wstring &source, const std::wstring &target)
 {
@@ -199,6 +209,18 @@ bool InsidePackage(const std::wstring &path, const std::wstring &directory)
            (path + L"\\").find(L"\\..\\", directory.size()) == std::wstring::npos && path.find(L'/') == std::wstring::npos;
 }
 
+/* The user may have put a link in place of a folder of the program: what is behind it is not the program's */
+bool BehindLink(const std::wstring &path, const std::wstring &directory)
+{
+    for (std::size_t slash = path.find(L'\\', directory.size() + 1); slash != std::wstring::npos; slash = path.find(L'\\', slash + 1))
+    {
+        const DWORD attributes = GetFileAttributesW(path.substr(0, slash).c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            return true;
+    }
+    return false;
+}
+
 Status RemovePackageEntries(const std::vector<std::wstring> &entries, const std::wstring &directory)
 {
     for (const std::wstring &entry : entries)
@@ -208,10 +230,74 @@ Status RemovePackageEntries(const std::vector<std::wstring> &entries, const std:
             TracePortable("ignoring the recorded file " + Utf8FromWide(entry) + " outside " + Utf8FromWide(directory));
             continue;
         }
+        if (BehindLink(entry, directory))
+        {
+            TracePortable("ignoring the recorded file " + Utf8FromWide(entry) + " behind a link");
+            continue;
+        }
         const Status status = RemovePackageEntry(entry);
         if (!status) return status;
     }
     return Status::Ok();
+}
+
+void RemoveEmptyFolders(std::vector<std::wstring> folders, const std::wstring &directory)
+{
+    std::sort(folders.begin(), folders.end(),
+              [](const std::wstring &left, const std::wstring &right) { return left.size() > right.size(); });
+    for (const std::wstring &folder : folders)
+    {
+        const DWORD attributes = GetFileAttributesW(folder.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+            InsidePackage(folder, directory) && !BehindLink(folder, directory))
+            RemoveDirectoryW(folder.c_str());
+    }
+}
+
+/* A null target reads the link, any other one writes it */
+HRESULT UseStartLink(const std::wstring &link, const std::wstring *target, std::wstring &current)
+{
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IShellLinkW *shellLink = nullptr;
+    IPersistFile *file = nullptr;
+    wchar_t path[MAX_PATH]{};
+    HRESULT result = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
+                                      reinterpret_cast<void **>(&shellLink));
+    if (SUCCEEDED(result))
+        result = shellLink->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&file));
+    if (SUCCEEDED(result) && target)
+    {
+        result = shellLink->SetPath(target->c_str());
+        if (SUCCEEDED(result))
+            result = shellLink->SetWorkingDirectory(ParentPath(*target).c_str());
+        if (SUCCEEDED(result))
+            result = file->Save(link.c_str(), TRUE);
+    }
+    else if (SUCCEEDED(result))
+    {
+        result = file->Load(link.c_str(), STGM_READ);
+        if (SUCCEEDED(result))
+            result = shellLink->GetPath(path, ARRAYSIZE(path), nullptr, SLGP_RAWPATH);
+        current = path;
+    }
+    if (file) file->Release();
+    if (shellLink) shellLink->Release();
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    return result;
+}
+
+Status RemoveStartLink(const ArpEntry &entry)
+{
+    std::wstring target;
+    if (entry.startLink.empty() || !PathExists(entry.startLink))
+        return Status::Ok();
+    if (!InsidePackage(entry.startLink, KnownFolder(CSIDL_PROGRAMS)) ||
+        FAILED(UseStartLink(entry.startLink, nullptr, target)) || !InsidePackage(target, entry.location))
+    {
+        TracePortable("keeping " + Utf8FromWide(entry.startLink) + ", which does not open this program");
+        return Status::Ok();
+    }
+    return RemovePackageEntry(entry.startLink);
 }
 
 bool PreviousInstallation(bool machineScope, const std::string &productCode, ArpEntry &previous)
@@ -252,6 +338,14 @@ void AddTrackedEntry(std::vector<std::wstring> &entries, const std::wstring &pat
 }
 
 } // namespace
+
+Status CreateStartLink(const std::wstring &link, const std::wstring &target)
+{
+    std::wstring ignored;
+    const HRESULT result = UseStartLink(link, &target, ignored);
+    return SUCCEEDED(result) ? Status::Ok() :
+           Status::Fail(static_cast<DWORD>(result), "cannot create the Start menu link: " + WindowsErrorMessage(static_cast<DWORD>(result)));
+}
 
 std::string PortableProductCode(const std::string &packageId)
 {
@@ -430,8 +524,10 @@ Status UninstallPortable(const ArpEntry &entry)
     }
     if (entry.filesTracked)
     {
-        const Status status = RemovePackageEntries(entry.files, entry.location);
+        Status status = RemovePackageEntries(entry.files, entry.location);
+        if (status) status = RemoveStartLink(entry);
         if (!status) return status;
+        RemoveEmptyFolders(entry.folders, entry.location);
         if (entry.installDirectoryCreated && !entry.location.empty() && PathExists(entry.location) &&
             !RemoveDirectoryW(entry.location.c_str()))
             std::printf("Files remain in install directory: %s\n", Utf8FromWide(entry.location).c_str());

@@ -480,6 +480,12 @@
 #define IDS_APPS_LEFTOVERS       4628
 #define IDS_APPS_RECYCLE         4629
 #define IDS_APPS_KEEP            4630
+#define IDS_APPS_INSTALLER       4631
+#define IDS_APPS_PRESENT         4632
+#define IDS_APPS_ADDFAILED       4633
+#define IDS_APPS_CHOOSE          4634
+#define IDS_APPS_ADD             4635
+#define IDS_APPS_CANCEL          4636
 
 /* Properties dialog */
 #define IDD_FILE_PROPERTIES        8

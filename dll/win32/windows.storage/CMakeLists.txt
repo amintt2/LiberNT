@@ -62,6 +62,7 @@ list(APPEND SHELL_SOURCE
     folders/CQuickAccessFolder.cpp
     folders/CSearchFolder.cpp
     folders/CUsersFilesFolder.cpp
+    folders/AppsDrop.cpp
     folders/InstalledApps.cpp
     folders/virtualdrive.cpp
     shellmodule.cpp)
