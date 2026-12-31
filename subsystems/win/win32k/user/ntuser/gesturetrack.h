@@ -156,9 +156,16 @@ GestureReport(const GESTURE_TRACK *Track, const GESTURE_CONTACT *Contacts, ULONG
         X = (LONG)(((LONGLONG)X + Contacts[1].X) / 2);
         Y = (LONG)(((LONGLONG)Y + Contacts[1].Y) / 2);
         if (Track->Kind == GID_ROTATE)
-            Arguments = GestureAngleArgument((LONG)(GestureAngle(&Contacts[0], &Contacts[1]) - Track->StartAngle));
+        {
+            /* The begin tells the angle of the fingers, and what follows tells how far they turned since */
+            ULONG From = (Flags & GF_BEGIN) ? 0 : Track->StartAngle;
+
+            Arguments = GestureAngleArgument((LONG)(GestureAngle(&Contacts[0], &Contacts[1]) - From));
+        }
         else
+        {
             Arguments = (ULONG)GestureDistance(&Contacts[0], &Contacts[1]);
+        }
     }
     GestureAdd(Events, Track->Kind, Flags, X, Y, Arguments);
 }
