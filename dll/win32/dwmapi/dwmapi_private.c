@@ -56,6 +56,8 @@ typedef struct _DWM_PRIVATE_OBJECT
     LARGE_INTEGER Time;
 } DWM_PRIVATE_OBJECT;
 
+#define DWM_DEFAULT_COLORIZATION_COLOR 0xC40078D7
+
 typedef struct _DWM_PRIVATE_COLORIZATION
 {
     DWORD ColorizationColor;
@@ -981,6 +983,24 @@ DwmPrivateReadDword(HKEY Key, const WCHAR *Name, DWORD *Value)
         return S_OK;
     return HRESULT_FROM_WIN32(Error == ERROR_SUCCESS ?
                               ERROR_DATATYPE_MISMATCH : Error);
+}
+
+void
+DwmPrivateGetColorizationColor(DWORD *Color, BOOL *OpaqueBlend)
+{
+    HKEY Key;
+    DWORD Value;
+
+    *Color = DWM_DEFAULT_COLORIZATION_COLOR;
+    *OpaqueBlend = FALSE;
+    if (FAILED(DwmPrivateOpenColorizationKey(KEY_QUERY_VALUE, FALSE, &Key)))
+        return;
+
+    if (SUCCEEDED(DwmPrivateReadDword(Key, L"ColorizationColor", &Value)))
+        *Color = Value;
+    if (SUCCEEDED(DwmPrivateReadDword(Key, L"ColorizationOpaqueBlend", &Value)))
+        *OpaqueBlend = Value != 0;
+    RegCloseKey(Key);
 }
 
 HRESULT WINAPI
