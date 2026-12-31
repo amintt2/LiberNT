@@ -30,27 +30,6 @@ BOOL WINAPI pSetupRegistryDelnode(DWORD x, DWORD y)
 }
 
 /***********************************************************************
- *              SetupDiDrawMiniIcon  (SETUPAPI.@)
- */
-INT WINAPI SetupDiDrawMiniIcon(HDC hdc, RECT rect, INT index, DWORD flags)
-{
-    FIXME("(%p, %s, %d, %lx) stub\n", hdc, wine_dbgstr_rect(&rect), index, flags);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return 0;
-}
-
-/***********************************************************************
- *              SetupDiGetClassBitmapIndex  (SETUPAPI.@)
- */
-BOOL WINAPI SetupDiGetClassBitmapIndex(const GUID *class, PINT index)
-{
-    FIXME("(%s, %p) stub\n", debugstr_guid(class), index);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
-}
-
-
-/***********************************************************************
  *      SetupDiUnremoveDevice(SETUPAPI.@)
  */
 BOOL WINAPI
@@ -59,59 +38,6 @@ SetupDiUnremoveDevice(
     IN PSP_DEVINFO_DATA DeviceInfoData)
 {
     FIXME ("Stub %p %p\n", DeviceInfoSet, DeviceInfoData);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
-}
-
-
-/***********************************************************************
- *      SetupVerifyInfFileA(SETUPAPI.@)
- */
-BOOL WINAPI
-SetupVerifyInfFileA(
-    IN PCSTR InfName,
-    IN PSP_ALTPLATFORM_INFO AltPlatformInfo,
-    OUT PSP_INF_SIGNER_INFO_A InfFileName)
-{
-    FIXME ("Stub %s %p %p\n", debugstr_a(InfName), AltPlatformInfo, InfFileName);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
-}
-
-/***********************************************************************
- *      SetupVerifyInfFileW(SETUPAPI.@)
- */
-BOOL WINAPI
-SetupVerifyInfFileW(
-    IN PCWSTR InfName,
-    IN PSP_ALTPLATFORM_INFO AltPlatformInfo,
-    OUT PSP_INF_SIGNER_INFO_W InfFileName)
-{
-    FIXME ("Stub %s %p %p\n", debugstr_w(InfName), AltPlatformInfo, InfFileName);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
-}
-
-BOOL WINAPI
-SetupDiSetDriverInstallParamsA(
-    _In_ HDEVINFO DeviceInfoSet,
-    _In_opt_ PSP_DEVINFO_DATA DeviceInfoData,
-    _In_ PSP_DRVINFO_DATA_A DriverInfoData,
-    _In_ PSP_DRVINSTALL_PARAMS DriverInstallParams)
-{
-    FIXME("Stub %p %p %p %p\n", DeviceInfoSet, DeviceInfoData, DriverInfoData, DriverInstallParams);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
-}
-
-BOOL WINAPI
-SetupDiSetDriverInstallParamsW(
-    _In_ HDEVINFO DeviceInfoSet,
-    _In_opt_ PSP_DEVINFO_DATA DeviceInfoData,
-    _In_ PSP_DRVINFO_DATA_W DriverInfoData,
-    _In_ PSP_DRVINSTALL_PARAMS DriverInstallParams)
-{
-    FIXME("Stub %p %p %p %p\n", DeviceInfoSet, DeviceInfoData, DriverInfoData, DriverInstallParams);
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }

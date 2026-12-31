@@ -503,6 +503,21 @@ BOOL
 DestroyDeviceInterface(
     struct DeviceInterface* deviceInterface);
 
+/* devclass.c */
+
+HICON
+SETUP_LoadClassIconSize(
+    IN CONST GUID *ClassGuid OPTIONAL,
+    IN INT Width,
+    IN INT Height);
+
+/* miniicon.c */
+
+BOOL
+SETUP_FindMiniIcon(
+    IN CONST GUID *ClassGuid OPTIONAL,
+    OUT PINT Index);
+
 PWSTR
 SETUP_GetPresentInterfaces(
     CONST GUID *InterfaceGuid);

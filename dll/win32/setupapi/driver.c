@@ -2175,6 +2175,115 @@ SetupDiGetDriverInstallParamsW(
     return ret;
 }
 
+static BOOL
+IsListedDriver(
+    IN PLIST_ENTRY ListHead,
+    IN struct DriverInfoElement *DriverInfo)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = ListHead->Flink; Entry != ListHead; Entry = Entry->Flink)
+    {
+        if (CONTAINING_RECORD(Entry, struct DriverInfoElement, ListEntry) == DriverInfo)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/***********************************************************************
+ *		SetupDiSetDriverInstallParamsW (SETUPAPI.@)
+ */
+BOOL WINAPI
+SetupDiSetDriverInstallParamsW(
+    _In_ HDEVINFO DeviceInfoSet,
+    _In_opt_ PSP_DEVINFO_DATA DeviceInfoData,
+    _In_ PSP_DRVINFO_DATA_W DriverInfoData,
+    _In_ PSP_DRVINSTALL_PARAMS DriverInstallParams)
+{
+    static const DWORD Writable = DNF_ALWAYSEXCLUDEFROMLIST | DNF_BAD_DRIVER | DNF_EXCLUDEFROMLIST | DNF_NODRIVER |
+                                  DNF_REQUESTADDITIONALSOFTWARE;
+    struct DeviceInfoSet *Set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DriverInfoElement *DriverInfo;
+    struct DeviceInfo *Device = NULL;
+    PLIST_ENTRY ListHead;
+
+    TRACE("%p %p %p %p\n", DeviceInfoSet, DeviceInfoData, DriverInfoData, DriverInstallParams);
+
+    if (!Set || !DriverInfoData || !DriverInstallParams)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (DeviceInfoSet == (HDEVINFO)INVALID_HANDLE_VALUE || Set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if ((DeviceInfoData && DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA)) ||
+        (DriverInfoData->cbSize != sizeof(SP_DRVINFO_DATA_V1_W) &&
+         DriverInfoData->cbSize != sizeof(SP_DRVINFO_DATA_V2_W)) ||
+        DriverInstallParams->cbSize != sizeof(SP_DRVINSTALL_PARAMS))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+
+    if (DeviceInfoData)
+        Device = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    if (DeviceInfoData && (!Device || Device->set != Set))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!Device || (Device->CreationFlags & DICD_INHERIT_CLASSDRVS))
+        ListHead = &Set->DriverListHead;
+    else
+        ListHead = &Device->DriverListHead;
+
+    DriverInfo = (struct DriverInfoElement *)DriverInfoData->Reserved;
+    if (!DriverInfo || !IsListedDriver(ListHead, DriverInfo))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    DriverInfo->Params.Rank = DriverInstallParams->Rank;
+    DriverInfo->Params.PrivateData = DriverInstallParams->PrivateData;
+    DriverInfo->Params.Flags = (DriverInfo->Params.Flags & ~Writable) | (DriverInstallParams->Flags & Writable);
+    return TRUE;
+}
+
+/***********************************************************************
+ *		SetupDiSetDriverInstallParamsA (SETUPAPI.@)
+ */
+BOOL WINAPI
+SetupDiSetDriverInstallParamsA(
+    _In_ HDEVINFO DeviceInfoSet,
+    _In_opt_ PSP_DEVINFO_DATA DeviceInfoData,
+    _In_ PSP_DRVINFO_DATA_A DriverInfoData,
+    _In_ PSP_DRVINSTALL_PARAMS DriverInstallParams)
+{
+    SP_DRVINFO_DATA_V2_W DriverInfoW;
+
+    if (!DriverInfoData)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (DriverInfoData->cbSize != sizeof(SP_DRVINFO_DATA_V1_A) && DriverInfoData->cbSize != sizeof(SP_DRVINFO_DATA_V2_A))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+
+    ZeroMemory(&DriverInfoW, sizeof(DriverInfoW));
+    DriverInfoW.cbSize = sizeof(DriverInfoW);
+    DriverInfoW.DriverType = DriverInfoData->DriverType;
+    DriverInfoW.Reserved = DriverInfoData->Reserved;
+    return SetupDiSetDriverInstallParamsW(DeviceInfoSet, DeviceInfoData, (PSP_DRVINFO_DATA_W)&DriverInfoW,
+                                          DriverInstallParams);
+}
+
 /***********************************************************************
  *		SetupDiSelectBestCompatDrv (SETUPAPI.@)
  */
@@ -2197,6 +2306,8 @@ SetupDiSelectBestCompatDrv(
          Index++)
     {
         Driver = (struct DriverInfoElement *)drvInfoData.Reserved;
+        if (Driver->Params.Flags & DNF_BAD_DRIVER)
+            continue;
         if (!BestDriver ||
             Driver->Params.Rank < BestDriver->Params.Rank ||
             (Driver->Params.Rank == BestDriver->Params.Rank &&

@@ -846,6 +846,7 @@ BOOL WINAPI SetupGetInfDriverStoreLocationW(
     return TRUE;
 }
 
+#ifndef __LIBERNT__
 BOOL WINAPI SetupQueryInfVersionInformationA(SP_INF_INFORMATION *info, UINT index, const char *key, char *buff,
     DWORD size, DWORD *req_size)
 {
@@ -863,3 +864,4 @@ BOOL WINAPI SetupQueryInfVersionInformationW(SP_INF_INFORMATION *info, UINT inde
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
+#endif

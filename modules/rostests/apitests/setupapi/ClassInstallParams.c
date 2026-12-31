@@ -15,6 +15,7 @@ START_TEST(ClassInstallParams)
 {
     SP_REMOVEDEVICE_PARAMS Params, Read;
     SP_PROPCHANGE_PARAMS Change, ReadChange;
+    SP_ADDPROPERTYPAGE_DATA Pages;
     SP_DEVINFO_DATA Device;
     HDEVINFO Set;
     DWORD Required = 0;
@@ -84,6 +85,24 @@ START_TEST(ClassInstallParams)
            ReadChange.ClassInstallHeader.InstallFunction, ReadChange.StateChange,
            ReadChange.Scope, ReadChange.HwProfile);
     }
+
+    memset(&Read, 0, sizeof(Read));
+    Read.ClassInstallHeader.cbSize = sizeof(Read.ClassInstallHeader);
+    Params.Scope = DI_REMOVEDEVICE_GLOBAL;
+    Ret = SetupDiSetClassInstallParamsA(Set, &Device, &Params.ClassInstallHeader, sizeof(Params));
+    ok(Ret, "SetupDiSetClassInstallParamsA(DIF_REMOVE): %lu\n", GetLastError());
+    Ret = SetupDiGetClassInstallParamsA(Set, &Device, &Read.ClassInstallHeader, sizeof(Read), &Required);
+    ok(Ret && Required == sizeof(Read) && Read.Scope == DI_REMOVEDEVICE_GLOBAL,
+       "SetupDiGetClassInstallParamsA: ret %d size %lu scope %lu error %lu\n", Ret, Required, Read.Scope, GetLastError());
+
+    memset(&Pages, 0, sizeof(Pages));
+    Pages.ClassInstallHeader.cbSize = sizeof(Pages.ClassInstallHeader);
+    Pages.ClassInstallHeader.InstallFunction = DIF_ADDPROPERTYPAGE_ADVANCED;
+    SetLastError(0xdeadbeef);
+    Ret = SetupDiSetClassInstallParamsW(Set, &Device, &Pages.ClassInstallHeader, sizeof(SP_PROPCHANGE_PARAMS));
+    ok(!Ret && GetLastError() == ERROR_INVALID_PARAMETER, "Short property page data: ret %d error %lu\n", Ret, GetLastError());
+    Ret = SetupDiSetClassInstallParamsW(Set, &Device, &Pages.ClassInstallHeader, sizeof(Pages));
+    ok(Ret, "Property page data: %lu\n", GetLastError());
 
     SetupDiDestroyDeviceInfoList(Set);
 }
