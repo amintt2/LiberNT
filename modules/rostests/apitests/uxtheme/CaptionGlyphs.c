@@ -193,7 +193,7 @@ static void CheckThemeButton(const char *Name, HTHEME Theme, int Part, const REC
        Width, Height, Size.cx, Size.cy);
 }
 
-static void CheckRedClose(const RECT *Close)
+static void CheckPlainClose(const RECT *Close)
 {
     GLYPH_SCAN Scan;
 
@@ -202,9 +202,8 @@ static void CheckRedClose(const RECT *Close)
         ok(0, "close button: cannot read the button pixels\n");
         return;
     }
-    ok(GetRValue(Scan.Background) > GetGValue(Scan.Background) + 64 &&
-       GetRValue(Scan.Background) > GetBValue(Scan.Background) + 64,
-       "close button: normal background %06lx is not the red theme part\n", Scan.Background);
+    ok(GetRValue(Scan.Background) <= GetGValue(Scan.Background) + 32,
+       "close button: background %06lx is red without the mouse over it\n", Scan.Background);
 }
 
 static void CheckHover(const RECT *Max, const RECT *Close, UINT Dpi)
@@ -662,7 +661,7 @@ static void TestCaptionButtons(void)
             CheckThemeButton("min button", Theme, WP_MINBUTTON, &Info.rgrect[2]);
             CheckThemeButton("max button", Theme, WP_MAXBUTTON, &Info.rgrect[3]);
             CheckThemeButton("close button", Theme, WP_CLOSEBUTTON, &Info.rgrect[5]);
-            CheckRedClose(&Info.rgrect[5]);
+            CheckPlainClose(&Info.rgrect[5]);
             CloseThemeData(Theme);
         }
     }

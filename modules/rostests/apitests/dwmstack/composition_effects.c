@@ -297,9 +297,10 @@ CheckThemeGlassBorder(HWND Lower, HWND Framed)
     RedrawWindow(Lower, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
     RedrawWindow(Framed, NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_UPDATENOW);
     Compose();
-    if (GetPropW(Framed, DWM_PROP_UXTHEME_BACKDROP_TYPE) != (HANDLE)(ULONG_PTR)DWM_BACKDROP_TRANSIENT)
+    if (GetPropW(Framed, DWM_PROP_UXTHEME_BACKDROP_TYPE) != (HANDLE)(ULONG_PTR)DWM_BACKDROP_TRANSIENT &&
+        !GetPropW(Framed, DWM_PROP_RESIZE_ONLY_FRAME))
     {
-        skip("The active theme does not make its frames of glass\n");
+        skip("The active theme draws opaque resize borders\n");
         return;
     }
 
@@ -311,7 +312,7 @@ CheckThemeGlassBorder(HWND Lower, HWND Framed)
     Compose();
     ReadScreenColor(Window.left + 4, Y, OverWhite);
     ok(OverWhite[1] > OverRed[1] + 4 && OverWhite[2] > OverRed[2] + 4,
-       "the glass border of an own-caption window is %u, %u, %u over red and %u, %u, %u over white\n",
+       "the resize border of an own-caption window is %u, %u, %u over red and %u, %u, %u over white\n",
        OverRed[0], OverRed[1], OverRed[2], OverWhite[0], OverWhite[1], OverWhite[2]);
 }
 

@@ -33,6 +33,7 @@ ATOM AtomImeLevel;
 ATOM AtomTouchWindow;
 ATOM AtomSnapQuarter;
 ATOM AtomSnapPlace;
+ATOM AtomSnapBorders;
 ATOM AtomDwmDarkMode;
 ATOM AtomDwmSystemBackdropType;
 ATOM AtomDwmUxthemeBackdropType;
@@ -266,6 +267,7 @@ InitUserAtoms(VOID)
     AtomTouchWindow = IntAddGlobalAtom(L"LiberNT.TouchWindow", TRUE);
     AtomSnapQuarter = IntAddGlobalAtom(L"LiberNT.SnapQuarter", TRUE);
     AtomSnapPlace = IntAddGlobalAtom(L"LiberNT.SnapPlace", TRUE);
+    AtomSnapBorders = IntAddGlobalAtom(L"LiberNT.SnapBorders", TRUE);
     AtomDwmDarkMode = IntAddUserPropertyAtom(L"LiberNT.Dwm.ImmersiveDarkMode");
     AtomDwmSystemBackdropType = IntAddUserPropertyAtom(DWM_PROP_SYSTEM_BACKDROP_TYPE);
     AtomDwmUxthemeBackdropType = IntAddUserPropertyAtom(DWM_PROP_UXTHEME_BACKDROP_TYPE);

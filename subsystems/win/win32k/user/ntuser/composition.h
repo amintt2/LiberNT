@@ -236,6 +236,7 @@ VOID IntCompositionScreenReadServed(_In_ ULONG Request);
 VOID IntCompositionContentTaken(VOID);
 VOID IntCompositionAnimateMove(_In_opt_ PWND Wnd, _In_opt_ const RECTL *From);
 VOID IntCompositionDamageWindowMetadata(_In_opt_ PWND Wnd);
+VOID IntCompositionDamageCaption(_In_ PWND Wnd);
 VOID IntCompositionFramePropChanged(_In_ PWND Wnd, _In_ ATOM Atom);
 VOID IntCompositionOnLayeredStyleChange(_In_ PWND Wnd);
 BOOLEAN IntCompositionIsFrameAtom(_In_ ATOM Atom);

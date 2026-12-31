@@ -418,7 +418,7 @@ void DwmGpuLog(const char *Text) { }
 LONG DwmPublishLatePipelines(HKEY Root, DWORD Count) { return 0; }
 void DwmBackdropNotifyWallpaperUpdated(ULONG Color) { }
 BOOL DwmBackdropRenderWindow(const DWM_WIN *Window, const RECTL *Blur, LONG OriginX, LONG OriginY, ULONG Radius) { return TRUE; }
-BOOL DwmChromeRenderExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY) { return TRUE; }
+BOOL DwmChromeRenderExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY, BOOL BelowContent) { return TRUE; }
 BOOL DwmChromeRenderWindow(const DWM_WIN *Window, LONG OriginX, LONG OriginY) { return TRUE; }
 BOOL DwmVisualTreeHasTarget(ULONGLONG Window, BOOL Topmost) { return FALSE; }
 
