@@ -333,22 +333,36 @@ static BOOL SHLWAPI_PathFindInOtherDirs(LPWSTR lpszFile, DWORD dwWhich)
     while (*lpszEnd == ' ')
       lpszEnd++;
     while (*lpszEnd && *lpszEnd != ';')
+#ifdef __LIBERNT__
     {
       if (pBuff < buff + ARRAY_SIZE(buff))
         *pBuff++ = *lpszEnd;
       lpszEnd++;
     }
+#else
+      *pBuff++ = *lpszEnd++;
+    *pBuff = '\0';
+#endif
 
     if (*lpszEnd)
       lpszCurr = lpszEnd + 1;
     else
       lpszCurr = NULL; /* Last Path, terminate after this */
 
+#ifdef __LIBERNT__
     if (pBuff == buff + ARRAY_SIZE(buff))
       continue;
     *pBuff = '\0';
 
     if (PathAppendW(buff, lpszFile) && PathFileExistsDefExtW(buff, dwWhich))
+#else
+    if (!PathAppendW(buff, lpszFile))
+    {
+      free(lpszPATH);
+      return FALSE;
+    }
+    if (PathFileExistsDefExtW(buff, dwWhich))
+#endif
     {
       lstrcpyW(lpszFile, buff);
       free(lpszPATH);
@@ -383,8 +397,12 @@ BOOL WINAPI PathFindOnPathExA(LPSTR lpszFile,LPCSTR *lppszOtherDirs,DWORD dwWhic
   if (!lpszFile || !PathIsFileSpecA(lpszFile))
     return FALSE;
 
+#ifdef __LIBERNT__
   if (!MultiByteToWideChar(CP_ACP,0,lpszFile,-1,szFile,MAX_PATH))
     return FALSE;
+#else
+  MultiByteToWideChar(CP_ACP,0,lpszFile,-1,szFile,MAX_PATH);
+#endif
 
   /* Search provided directories first */
   if (lppszOtherDirs && *lppszOtherDirs)
@@ -394,8 +412,14 @@ BOOL WINAPI PathFindOnPathExA(LPSTR lpszFile,LPCSTR *lppszOtherDirs,DWORD dwWhic
 
     while (lpszOtherPath && *lpszOtherPath && (*lpszOtherPath)[0])
     {
+#ifdef __LIBERNT__
       if (MultiByteToWideChar(CP_ACP,0,*lpszOtherPath,-1,szOther,MAX_PATH) &&
           PathCombineW(buff, szOther, szFile) && PathFileExistsDefExtW(buff, dwWhich))
+#else
+      MultiByteToWideChar(CP_ACP,0,*lpszOtherPath,-1,szOther,MAX_PATH);
+      PathCombineW(buff, szOther, szFile);
+      if (PathFileExistsDefExtW(buff, dwWhich))
+#endif
       {
         WideCharToMultiByte(CP_ACP,0,buff,-1,lpszFile,MAX_PATH,0,0);
         return TRUE;
@@ -432,8 +456,12 @@ BOOL WINAPI PathFindOnPathExW(LPWSTR lpszFile,LPCWSTR *lppszOtherDirs,DWORD dwWh
     LPCWSTR *lpszOtherPath = lppszOtherDirs;
     while (lpszOtherPath && *lpszOtherPath && (*lpszOtherPath)[0])
     {
+#ifdef __LIBERNT__
+      if (PathCombineW(buff, *lpszOtherPath, lpszFile) && PathFileExistsDefExtW(buff, dwWhich))
+#else
       PathCombineW(buff, *lpszOtherPath, lpszFile);
       if (PathFileExistsDefExtW(buff, dwWhich))
+#endif
       {
         lstrcpyW(lpszFile, buff);
         return TRUE;

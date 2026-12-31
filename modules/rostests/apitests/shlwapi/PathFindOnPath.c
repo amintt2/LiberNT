@@ -321,6 +321,8 @@ static void Test_LongPathVar(void)
     WCHAR Dir[MAX_PATH], File[MAX_PATH], Found[MAX_PATH];
     CHAR FoundA[MAX_PATH], FileA[MAX_PATH], LongA[1001];
     LPCSTR DirsA[2] = { LongA, NULL };
+    WCHAR LongW[1001];
+    LPCWSTR DirsW[2] = { LongW, NULL };
     HANDLE Handle;
     BOOL Ret;
     UINT i, j;
@@ -364,6 +366,11 @@ static void Test_LongPathVar(void)
     lstrcpyA(FoundA, "pathfindonpath_test.txt");
     ok(PathFindOnPathA(FoundA, DirsA), "a long directory: not found\n");
     ok(!lstrcmpiA(FoundA, FileA), "a long directory: found %s\n", FoundA);
+
+    MultiByteToWideChar(CP_ACP, 0, LongA, -1, LongW, _countof(LongW));
+    lstrcpyW(Found, L"pathfindonpath_test.txt");
+    ok(PathFindOnPathW(Found, DirsW), "a long directory: not found\n");
+    ok(!lstrcmpiW(Found, File), "a long directory: found %ls\n", Found);
 
     SetEnvironmentVariableW(L"PATH", OldPath);
     DeleteFileW(File);
