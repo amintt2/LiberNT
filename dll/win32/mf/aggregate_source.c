@@ -439,6 +439,14 @@ static void stop_children(struct aggregate_source *source, UINT64 mask)
         finish_request(request);
 }
 
+/* The children are in different states: only the stopped state is the same for all of them. */
+static void stop_after_failure(struct aggregate_source *source)
+{
+    stop_children(source, source->active);
+    source->active = source->ended = 0;
+    source->state = SOURCE_STOPPED;
+}
+
 static HRESULT WINAPI aggregate_source_Start(IMFMediaSource *iface, IMFPresentationDescriptor *pd, const GUID *format,
         const PROPVARIANT *position)
 {
@@ -483,9 +491,7 @@ static HRESULT WINAPI aggregate_source_Start(IMFMediaSource *iface, IMFPresentat
                 request->silent = TRUE;
                 if (!request->pending)
                     finish_request(request);
-                stop_children(source, source->active);
-                source->active = 0;
-                source->state = SOURCE_STOPPED;
+                stop_after_failure(source);
             }
         }
     }
@@ -556,12 +562,14 @@ static HRESULT WINAPI aggregate_source_Pause(IMFMediaSource *iface)
             if (source->active >> i & 1 && SUCCEEDED(hr = IMFMediaSource_Pause(source->children[i].source)))
                 request->pending |= (UINT64)1 << i;
         }
-        if (SUCCEEDED(hr))
-            source->state = SOURCE_PAUSED;
-        else
+        if (FAILED(hr))
             request->silent = TRUE;
         if (!request->pending)
             finish_request(request);
+        if (SUCCEEDED(hr))
+            source->state = SOURCE_PAUSED;
+        else
+            stop_after_failure(source);
     }
     LeaveCriticalSection(&source->cs);
     return hr;
@@ -737,12 +745,10 @@ static void answer_request(struct aggregate_source *source, unsigned int child, 
             PropVariantInit(&value);
             if (SUCCEEDED(request->status))
                 IMFMediaEvent_GetValue(event, &value);
-            else if (type == MESourceStarted)
+            else if (type == MESourceStarted || (type == MESourcePaused && source->state == SOURCE_PAUSED))
             {
-                request->event = MESourceStarted;
-                stop_children(source, source->active);
-                source->active = 0;
-                source->state = SOURCE_STOPPED;
+                request->event = type;
+                stop_after_failure(source);
             }
             IMFMediaEventQueue_QueueEventParamVar(source->queue, request->event, &GUID_NULL, request->status, &value);
             PropVariantClear(&value);
