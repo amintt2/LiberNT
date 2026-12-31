@@ -1307,7 +1307,15 @@ RtlWalkFrameChain(OUT PVOID *Callers,
     if (Callers == NULL || Count == 0)
         return 0;
 
-    if (RtlpGetMode() == KernelMode)
+    if (RtlpGetMode() == UserMode)
+    {
+        if ((Flags & ~(0xFF << RTL_STACK_WALKING_MODE_FRAMES_TO_SKIP_SHIFT)) ||
+            (Flags >> RTL_STACK_WALKING_MODE_FRAMES_TO_SKIP_SHIFT) > 0xFE)
+        {
+            return 0;
+        }
+    }
+    else
     {
         RtlpGetStackLimits(&StackLow, &StackHigh);
         StackPointer = (ULONG_PTR)&StackLow;
