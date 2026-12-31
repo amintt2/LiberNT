@@ -29,12 +29,12 @@ struct SEARCH_ENTRY
     CStringW Keywords;
     /* What opens the entry: a file, a link to it or an address */
     CStringW Path;
-    PCWSTR Glyph;
+    CStringW Glyph;
     ULONGLONG Written;
     INT Use;
     INT Score;
 
-    SEARCH_ENTRY() : Kind(SearchKindApp), Glyph(NULL), Written(0), Use(0), Score(0) {}
+    SEARCH_ENTRY() : Kind(SearchKindApp), Written(0), Use(0), Score(0) {}
 };
 
 /* What can be found without the index of file names, copied so that it outlives the lists of the Start menu */
@@ -49,11 +49,13 @@ public:
     VOID Record(const SEARCH_ENTRY &Entry);
 
 private:
+    VOID LoadSettings();
     VOID AddApps(const SM2_DATA &Data);
     VOID AddRecentFiles();
     VOID ReadUse();
 
     CAtlArray<SEARCH_ENTRY> m_Entries;
+    CAtlArray<SEARCH_ENTRY> m_Settings;
 };
 
 VOID SearchBar_Toggle(HWND hwndTray);

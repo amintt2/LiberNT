@@ -57,6 +57,69 @@ CSearchData::Clear()
     m_Entries.SetCount(0);
 }
 
+static CStringW
+SearchSettingsText(HMODULE hSettings, UINT uId)
+{
+    static const WORD English = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
+    WCHAR szText[1024];
+    HRSRC hResource;
+    const WCHAR *pBlock;
+
+    if (!uId)
+        return CStringW();
+    if (LoadStringW(hSettings, uId, szText, _countof(szText)))
+        return szText;
+    hResource = FindResourceExW(hSettings, RT_STRING, MAKEINTRESOURCEW(uId / 16 + 1), English);
+    pBlock = hResource ? (const WCHAR *)LockResource(LoadResource(hSettings, hResource)) : NULL;
+    if (!pBlock)
+        return CStringW();
+    for (UINT i = uId % 16; i; i--)
+        pBlock += *pBlock + 1;
+    return CStringW(pBlock + 1, *pBlock);
+}
+
+/* Settings lists its pages for the search itself, in searchlist.rc */
+VOID
+CSearchData::LoadSettings()
+{
+    WCHAR szFile[MAX_PATH];
+    HMODULE hSettings;
+    HRSRC hList;
+    const WCHAR *pNext, *pEnd;
+
+    if (m_Settings.GetCount() || !GetWindowsDirectoryW(szFile, _countof(szFile)) ||
+        !PathAppendW(szFile, L"ImmersiveControlPanel\\SystemSettings.exe"))
+    {
+        return;
+    }
+    hSettings = LoadLibraryExW(szFile, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!hSettings)
+        return;
+    hList = FindResourceW(hSettings, L"SEARCHLIST", RT_RCDATA);
+    pNext = hList ? (const WCHAR *)LockResource(LoadResource(hSettings, hList)) : NULL;
+    pEnd = pNext ? pNext + SizeofResource(hSettings, hList) / sizeof(WCHAR) : NULL;
+    while (pEnd - pNext > 3 && *pNext)
+    {
+        SIZE_T cchAddress = wcsnlen(pNext + 3, pEnd - pNext - 3), cchGlyph;
+        const WCHAR *pGlyph = pNext + 3 + cchAddress + 1;
+        SEARCH_ENTRY Entry;
+
+        if (pGlyph >= pEnd)
+            break;
+        cchGlyph = wcsnlen(pGlyph, pEnd - pGlyph);
+        Entry.Kind = SearchKindSetting;
+        Entry.Name = SearchSettingsText(hSettings, pNext[0]);
+        Entry.Detail = SearchSettingsText(hSettings, pNext[1]);
+        Entry.Keywords = SearchSettingsText(hSettings, pNext[2]);
+        Entry.Path = CStringW(L"ms-settings:") + CStringW(pNext + 3, (INT)cchAddress);
+        Entry.Glyph = CStringW(pGlyph, (INT)cchGlyph);
+        if (!Entry.Name.IsEmpty())
+            m_Settings.Add(Entry);
+        pNext = pGlyph + cchGlyph + 1;
+    }
+    FreeLibrary(hSettings);
+}
+
 VOID
 CSearchData::AddApps(const SM2_DATA &Data)
 {
@@ -114,6 +177,7 @@ CSearchData::AddRecentFiles()
 VOID
 CSearchData::ReadUse()
 {
+    BOOL bTracked[] = { StartMenu2_Tracks(FALSE), StartMenu2_Tracks(TRUE) };
     ULONGLONG Now = SearchNow();
     SEARCH_USE Use;
     HKEY hKey;
@@ -122,7 +186,7 @@ CSearchData::ReadUse()
         return;
     for (SIZE_T i = 0; i < m_Entries.GetCount(); i++)
     {
-        if (SearchReadUse(hKey, m_Entries[i].Path, &Use))
+        if (bTracked[m_Entries[i].Kind == SearchKindFile] && SearchReadUse(hKey, m_Entries[i].Path, &Use))
             m_Entries[i].Use = SearchUseBonus(&Use, Now);
     }
     RegCloseKey(hKey);
@@ -136,6 +200,9 @@ CSearchData::Refresh()
     Clear();
     if (StartMenu2_RefreshItems(&Data))
         AddApps(Data);
+    LoadSettings();
+    for (SIZE_T i = 0; i < m_Settings.GetCount(); i++)
+        m_Entries.Add(m_Settings[i]);
     AddRecentFiles();
     ReadUse();
 }

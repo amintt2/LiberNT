@@ -356,10 +356,10 @@ public:
 
     VOID Icon(ShellFrame::Canvas &Canvas, const POINT &Origin, const SEARCH_ENTRY &Entry, LONG x, LONG y, LONG Size, COLORREF Color)
     {
-        HICON hIcon = Entry.Glyph || Entry.Kind == SearchKindSum ? NULL : m_Icons.Get(Entry.Path, Entry.Written, Size);
+        HICON hIcon = !Entry.Glyph.IsEmpty() || Entry.Kind == SearchKindSum ? NULL : m_Icons.Get(Entry.Path, Entry.Written, Size);
         RECT rc = { x - Origin.x, y - Origin.y, x - Origin.x + Size, y - Origin.y + Size };
 
-        if (Entry.Glyph)
+        if (!Entry.Glyph.IsEmpty())
         {
             InflateRect(&rc, -Size / 8, -Size / 8);
             Canvas.Icon(Entry.Glyph, rc, Color);
