@@ -82,6 +82,41 @@ QuickSoundStep(int Percent, int Step)
     return Percent < 0 ? 0 : Percent > 100 ? 100 : Percent;
 }
 
+typedef struct _QUICK_SOUND_TARGET
+{
+    void *Context;
+    long (*SetPercent)(void *Context, int Percent);
+    long (*SetMute)(void *Context, int Mute);
+    long (*Read)(void *Context, int *Percent, int *Mute);
+} QUICK_SOUND_TARGET;
+
+/* The sliders show what the sound system took, not what was asked for */
+static inline int
+QuickSoundApply(const QUICK_SOUND_TARGET *Target, int Percent, int *ShownPercent, int *ShownMute)
+{
+    long Result = Target->SetPercent(Target->Context, Percent);
+    int ActualPercent, ActualMute;
+
+    if (Result >= 0)
+    {
+        *ShownPercent = Percent;
+        if (!*ShownMute || Percent <= 0)
+            return 1;
+        Result = Target->SetMute(Target->Context, 0);
+        if (Result >= 0)
+        {
+            *ShownMute = 0;
+            return 1;
+        }
+    }
+    if (Target->Read(Target->Context, &ActualPercent, &ActualMute) >= 0)
+    {
+        *ShownPercent = ActualPercent;
+        *ShownMute = ActualMute;
+    }
+    return 0;
+}
+
 static inline int
 QuickSoundMove(const int *Items, int Count, int Current, int Step)
 {

@@ -15,6 +15,8 @@
 #include <audioclient.h>
 #include <audiopolicy.h>
 #include <endpointvolume.h>
+#include <uxtheme.h>
+#include <libernt/lnttheme.h>
 
 #define WAIT_LIMIT   5000
 #define MAX_ITEMS    64
@@ -45,6 +47,39 @@ FindButton(VOID)
     HWND Notify = Tray ? FindWindowExW(Tray, NULL, L"TrayNotifyWnd", NULL) : NULL;
 
     return Notify ? FindWindowExW(Notify, NULL, L"TrayQuickSettingsButton", NULL) : NULL;
+}
+
+/* The classic look, a dock and a Plasma style have a panel of their own. The settings say so, not the panel. */
+static PCSTR
+OtherLook(VOID)
+{
+    HRESULT (WINAPI *GetLayout)(PLNT_PANEL_LAYOUT);
+    HRESULT (WINAPI *OpenStyle)(DWORD, HLNTSTYLE *);
+    HRESULT (WINAPI *HasFrame)(HLNTSTYLE, PCWSTR, PCWSTR);
+    VOID (WINAPI *CloseStyle)(HLNTSTYLE);
+    HMODULE Module = LoadLibraryW(L"lnttheme.dll");
+    LNT_PANEL_LAYOUT Layout;
+    HLNTSTYLE Style = NULL;
+    BOOL Plasma;
+
+    if (!IsThemeActive())
+        return "the classic look";
+    if (!Module)
+        return NULL;
+    GetLayout = (void *)GetProcAddress(Module, "LntThemeGetActivePanelLayout");
+    OpenStyle = (void *)GetProcAddress(Module, "LntThemeOpenActiveStyle");
+    HasFrame = (void *)GetProcAddress(Module, "LntThemeHasFrame");
+    CloseStyle = (void *)GetProcAddress(Module, "LntThemeCloseStyle");
+    if (GetLayout && GetLayout(&Layout) == S_OK && (Layout.Flags & LNT_PANEL_THEME_DOCK))
+        return "a dock";
+    if (OpenStyle && HasFrame && CloseStyle && OpenStyle(0, &Style) == S_OK && Style)
+    {
+        Plasma = HasFrame(Style, L"dialogs/background", NULL) == S_OK;
+        CloseStyle(Style);
+        if (Plasma)
+            return "a Plasma style";
+    }
+    return NULL;
 }
 
 static HWND
@@ -221,20 +256,26 @@ START_TEST(QuickSound)
     TEST_SESSION Session;
     WCHAR Text[192];
     BOOL HasSession, HasTile;
+    PCSTR Look = OtherLook();
 
-    if (!Button)
+    if (Look)
     {
-        skip("The taskbar has no quick settings button\n");
+        skip("The panel belongs to %s\n", Look);
         return;
     }
+    if (!FindWindowW(L"Shell_TrayWnd", NULL))
+    {
+        skip("There is no taskbar\n");
+        return;
+    }
+    ok(Button != NULL, "The taskbar has no quick settings button\n");
+    if (!Button)
+        return;
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     HasSession = OpenSession(&Session);
     Panel = OpenPanel(Button);
-    if (!Panel)
-    {
-        skip("This look does not have the default quick settings\n");
-    }
-    else
+    ok(Panel != NULL, "The quick settings did not open\n");
+    if (Panel)
     {
         PressKey(Panel, VK_TAB, Text, ARRAYSIZE(Text));
         ok(Text[0] != UNICODE_NULL, "The first item has no name\n");

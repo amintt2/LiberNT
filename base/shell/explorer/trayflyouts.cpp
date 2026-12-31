@@ -5918,16 +5918,37 @@ TfyCollectSessions(IMMDevice *pDevice, CAtlArray<TFYMIXROW> &Rows)
     }
 }
 
+static long
+TfySetSessionPercent(void *pContext, int nPercent)
+{
+    return ((ISimpleAudioVolume *)pContext)->SetMasterVolume((float)nPercent / 100.0f, NULL);
+}
+
+static long
+TfySetSessionMute(void *pContext, int bMute)
+{
+    return ((ISimpleAudioVolume *)pContext)->SetMute(bMute, NULL);
+}
+
+static long
+TfyReadSession(void *pContext, int *pnPercent, int *pbMute)
+{
+    ISimpleAudioVolume *pVolume = (ISimpleAudioVolume *)pContext;
+    float fLevel = 0.0f;
+    HRESULT hr = pVolume->GetMasterVolume(&fLevel);
+
+    if (FAILED(hr) || FAILED(hr = pVolume->GetMute(pbMute)))
+        return hr;
+    *pnPercent = (int)(fLevel * 100.0f + 0.5f);
+    return hr;
+}
+
 static VOID
 TfyApplySession(TFYMIXROW &row, int nPercent)
 {
-    row.nPercent = nPercent;
-    row.pVolume->SetMasterVolume((float)nPercent / 100.0f, NULL);
-    if (row.bMute && nPercent > 0)
-    {
-        row.bMute = FALSE;
-        row.pVolume->SetMute(FALSE, NULL);
-    }
+    const QUICK_SOUND_TARGET Target = { row.pVolume, TfySetSessionPercent, TfySetSessionMute, TfyReadSession };
+
+    QuickSoundApply(&Target, nPercent, &row.nPercent, &row.bMute);
 }
 
 class CTrayVolumeWnd :

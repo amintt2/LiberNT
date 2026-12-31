@@ -57,6 +57,64 @@ TestInvariants(void)
     CHECK_EQ(Broken, 0);
 }
 
+static struct
+{
+    int Percent, Mute, RejectPercent, RejectMute, RejectRead, Reads;
+} Audio;
+
+static long
+SetAudioPercent(void *Context, int Percent)
+{
+    CHECK_EQ(Context == &Audio, 1);
+    if (Audio.RejectPercent)
+        return -1;
+    Audio.Percent = Percent;
+    return 0;
+}
+
+static long
+SetAudioMute(void *Context, int Mute)
+{
+    CHECK_EQ(Context == &Audio, 1);
+    if (Audio.RejectMute)
+        return -1;
+    Audio.Mute = Mute;
+    return 0;
+}
+
+static long
+ReadAudio(void *Context, int *Percent, int *Mute)
+{
+    CHECK_EQ(Context == &Audio, 1);
+    Audio.Reads++;
+    if (Audio.RejectRead)
+        return -1;
+    *Percent = Audio.Percent;
+    *Mute = Audio.Mute;
+    return 0;
+}
+
+/* Starts at 40 %, asks for a level and compares what is shown with what is expected */
+static void
+TestApply(int Muted, int Asked, int RejectPercent, int RejectMute, int RejectRead, int Percent, int Mute)
+{
+    static const QUICK_SOUND_TARGET Target = { &Audio, SetAudioPercent, SetAudioMute, ReadAudio };
+    int ShownPercent = 40, ShownMute = Muted, Failed = RejectPercent || (RejectMute && Muted && Asked > 0);
+
+    Audio.Percent = 40;
+    Audio.Mute = Muted;
+    Audio.RejectPercent = RejectPercent;
+    Audio.RejectMute = RejectMute;
+    Audio.RejectRead = RejectRead;
+    Audio.Reads = 0;
+    CHECK_EQ(QuickSoundApply(&Target, Asked, &ShownPercent, &ShownMute), !Failed);
+    CHECK_EQ(ShownPercent, Percent);
+    CHECK_EQ(ShownMute, Mute);
+    CHECK_EQ(Audio.Reads, Failed);
+    CHECK_EQ(ShownPercent, Audio.Percent);
+    CHECK_EQ(ShownMute, Audio.Mute);
+}
+
 int
 main(void)
 {
@@ -105,6 +163,15 @@ main(void)
     CHECK_EQ(QuickSoundMove(Items, 3, 7, 1), 3);
     CHECK_EQ(QuickSoundMove(Items, 3, 3, -1), 7);
     CHECK_EQ(QuickSoundMove(Items, 0, 5, 1), 5);
+
+    TestApply(0, 70, 0, 0, 0, 70, 0);
+    TestApply(1, 70, 0, 0, 0, 70, 0);
+    TestApply(1, 0, 0, 0, 0, 0, 1);
+    TestApply(0, 70, 1, 0, 0, 40, 0);
+    TestApply(1, 70, 1, 0, 0, 40, 1);
+    TestApply(1, 70, 0, 1, 0, 70, 1);
+    TestApply(0, 70, 0, 1, 0, 70, 0);
+    TestApply(1, 70, 1, 1, 1, 40, 1);
 
     TestInvariants();
     printf("%u checks, %u failures\n", Checks, Failures);
