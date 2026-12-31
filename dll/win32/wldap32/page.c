@@ -176,6 +176,9 @@ ULONG CDECL ldap_get_paged_count( LDAP *ld, LDAPSearch *search, ULONG *count, WL
 
     if (!server_ctrls) /* assume end of paged results */
     {
+#ifdef __LIBERNT__
+        if (search->cookie != &null_cookieW) free( search->cookie );
+#endif
         search->cookie = &null_cookieW;
         return WLDAP32_LDAP_SUCCESS;
     }
@@ -260,11 +263,21 @@ ULONG CDECL ldap_search_abandon_page( LDAP *ld, LDAPSearch *search )
     free( search->dn );
     free( search->filter );
     strarrayfreeW( search->attrs );
+#ifdef __LIBERNT__
+    if ((ctrls = search->serverctrls))
+    {
+        controlfreeW( ctrls[0] ); /* page control */
+        ctrls++;
+        while (*ctrls) controlfreeW( *ctrls++ );
+        free( search->serverctrls );
+    }
+#else
     ctrls = search->serverctrls;
     controlfreeW( ctrls[0] ); /* page control */
     ctrls++;
     while (*ctrls) controlfreeW( *ctrls++ );
     free( search->serverctrls );
+#endif
     controlarrayfreeW( search->clientctrls );
     if (search->cookie != &null_cookieW) free( search->cookie );
     free( search );
@@ -296,9 +309,11 @@ LDAPSearch * CDECL ldap_search_init_pageA( LDAP *ld, char *dn, ULONG scope, char
 
     search = ldap_search_init_pageW( ld, dnW, scope, filterW, attrsW, attrsonly, serverctrlsW, clientctrlsW,
                                      timelimit, sizelimit, sortkeysW );
+    goto done;
 
 exit:
-    if (!search) ld->ld_errno = WLDAP32_LDAP_NO_MEMORY;
+    ld->ld_errno = WLDAP32_LDAP_NO_MEMORY;
+done:
     free( dnW );
     free( filterW );
     strarrayfreeW( attrsW );
@@ -319,6 +334,9 @@ LDAPSearch * CDECL ldap_search_init_pageW( LDAP *ld, WCHAR *dn, ULONG scope, WCH
 {
     LDAPSearch *search;
     DWORD i, len;
+#ifdef __LIBERNT__
+    ULONG err = WLDAP32_LDAP_NO_MEMORY;
+#endif
 
     TRACE( "(%p, %s, %#lx, %s, %p, %#lx, %p, %p, %#lx, %#lx, %p)\n", ld, debugstr_w(dn), scope,
            debugstr_w(filter), attrs, attrsonly, serverctrls, clientctrls, timelimit, sizelimit, sortkeys );
@@ -334,13 +352,24 @@ LDAPSearch * CDECL ldap_search_init_pageW( LDAP *ld, WCHAR *dn, ULONG scope, WCH
     if (attrs && !(search->attrs = strarraydupW( attrs ))) goto fail;
 
     len = serverctrls ? controlarraylenW( serverctrls ) : 0;
+#ifdef __LIBERNT__
+    /* reserve 0 for page control and the last one for the sort control */
+    if (!(search->serverctrls = calloc( len + 3, sizeof(LDAPControlW *) ))) goto fail;
+#else
     if (!(search->serverctrls = malloc( sizeof(LDAPControlW *) * (len + 2) ))) goto fail;
     search->serverctrls[0] = NULL; /* reserve 0 for page control */
+#endif
     for (i = 0; i < len; i++)
     {
         if (!(search->serverctrls[i + 1] = controldupW( serverctrls[i] ))) goto fail;
     }
+#ifdef __LIBERNT__
+    if (sortkeys && *sortkeys &&
+        (err = ldap_create_sort_controlW( ld, sortkeys, TRUE, &search->serverctrls[len + 1] ))) goto fail;
+    err = WLDAP32_LDAP_NO_MEMORY;
+#else
     search->serverctrls[len + 1] = NULL;
+#endif
 
     if (clientctrls && !(search->clientctrls = controlarraydupW( clientctrls ))) goto fail;
 
@@ -354,6 +383,10 @@ LDAPSearch * CDECL ldap_search_init_pageW( LDAP *ld, WCHAR *dn, ULONG scope, WCH
 
 fail:
     ldap_search_abandon_page( ld, search );
+#ifdef __LIBERNT__
+    ld->ld_errno = err;
+#else
     ld->ld_errno = WLDAP32_LDAP_NO_MEMORY;
+#endif
     return NULL;
 }
