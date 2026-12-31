@@ -854,7 +854,8 @@ static BOOL SHELL_TryAppPathW( LPCWSTR szName, LPWSTR lpResult, WCHAR **env)
 
     if (env) *env = NULL;
     wcscpy(buffer, L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\");
-    wcscat(buffer, szName);
+    if (FAILED(StringCchCatW(buffer, _countof(buffer), szName)))
+        return FALSE;
     res = RegOpenKeyExW(HKEY_LOCAL_MACHINE, buffer, 0, KEY_READ, &hkApp);
     if (res)
     {
@@ -1030,9 +1031,9 @@ static UINT SHELL_FindExecutable(LPCWSTR lpPath, LPCWSTR lpFile, LPCWSTR lpVerb,
         search_paths[0] = curdir;
     }
 
-    lstrcpyW(xlpFile, lpFile);
-    if (PathResolveW(xlpFile, search_paths, PRF_TRYPROGRAMEXTENSIONS | PRF_VERIFYEXISTS) ||
-        PathFindOnPathW(xlpFile, search_paths))
+    if (SUCCEEDED(StringCchCopyW(xlpFile, _countof(xlpFile), lpFile)) &&
+        (PathResolveW(xlpFile, search_paths, PRF_TRYPROGRAMEXTENSIONS | PRF_VERIFYEXISTS) ||
+         PathFindOnPathW(xlpFile, search_paths)))
     {
         TRACE("PathResolveW returned non-zero\n");
         lpFile = xlpFile;
@@ -1165,7 +1166,7 @@ static UINT SHELL_FindExecutable(LPCWSTR lpPath, LPCWSTR lpFile, LPCWSTR lpVerb,
             if (*target == '"')
             {
                 WCHAR *p = target;
-                while (*(p + 1) != '"')
+                while (*(p + 1) != '"' && *(p + 1) != '\0')
                 {
                     *p = *(p + 1);
                     p++;
@@ -2783,6 +2784,8 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
             for(s = beg; (space = const_cast<LPWSTR>(strchrW(s, L' '))); s = space + 1)
             {
                 int idx = space - sei_tmp.lpFile;
+                if (idx >= (int)_countof(buffer))
+                    break;
                 memcpy(buffer, sei_tmp.lpFile, idx * sizeof(WCHAR));
                 buffer[idx] = '\0';
 
@@ -2953,11 +2956,16 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
     else if (!strncmpiW(lpFile, L"www", 3))
     {
         /* if so, prefix lpFile with http:// and call ShellExecute */
-        WCHAR lpstrTmpFile[256];
-        strcpyW(lpstrTmpFile, L"http://");
-        strcatW(lpstrTmpFile, lpFile); // FIXME: Possible buffer overflow
-        // FIXME: This will not correctly return the hProcess to the caller
-        retval = (UINT_PTR)ShellExecuteW(sei_tmp.hwnd, sei_tmp.lpVerb, lpstrTmpFile, NULL, NULL, 0);
+        CHeapPtr<WCHAR, CLocalAllocator> lpstrTmpFile;
+        if (lpstrTmpFile.Allocate(_countof(L"http://") + strlenW(lpFile)))
+        {
+            strcpyW(lpstrTmpFile, L"http://");
+            strcatW(lpstrTmpFile, lpFile);
+            // FIXME: This will not correctly return the hProcess to the caller
+            retval = (UINT_PTR)ShellExecuteW(sei_tmp.hwnd, sei_tmp.lpVerb, lpstrTmpFile, NULL, NULL, 0);
+        }
+        else
+            retval = 0;
     }
 
     TRACE("retval %lu\n", retval);
