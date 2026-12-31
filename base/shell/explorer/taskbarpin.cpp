@@ -676,6 +676,14 @@ TaskbarPin_Create(PCWSTR pszSource, CStringW *pShortcut, HICON hIcon)
                 Link->SetWorkingDirectory(szWorking);
         }
 
+        WCHAR szShell[MAX_PATH];
+        if (SUCCEEDED(hr) && GetWindowsDirectoryW(szShell, _countof(szShell)) && PathAppendW(szShell, L"explorer.exe") &&
+            Target.CompareNoCase(szShell) == 0 && GetSystemDirectoryW(szShell, _countof(szShell)) &&
+            PathAppendW(szShell, L"shell32.dll"))
+        {
+            hr = Link->SetIconLocation(szShell, -4);
+        }
+
         CComPtr<IPersistFile> Persist;
         if (SUCCEEDED(hr))
             hr = Link->QueryInterface(IID_PPV_ARG(IPersistFile, &Persist));
