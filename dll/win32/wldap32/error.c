@@ -148,14 +148,16 @@ void CDECL WLDAP32_ldap_perror( LDAP *ld, const PCHAR msg )
  */
 ULONG CDECL WLDAP32_ldap_result2error( LDAP *ld, LDAPMessage *res, ULONG free )
 {
+    ULONG ret = ~0u;
     int error;
 
     TRACE( "(%p, %p, %#lx)\n", ld, res, free );
 
-    if (ld && res && !ldap_parse_result( CTX(ld), MSG(res), &error, NULL, NULL, NULL, NULL, free ))
-        return error;
+    if (!ld || !res) return ~0u;
 
-    return ~0u;
+    if (!ldap_parse_result( CTX(ld), MSG(res), &error, NULL, NULL, NULL, NULL, 0 )) ret = error;
+    if (free) WLDAP32_ldap_msgfree( res );
+    return ret;
 }
 
 /***********************************************************************

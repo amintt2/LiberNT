@@ -276,9 +276,35 @@ LDAPSearch * CDECL ldap_search_init_pageA( LDAP *ld, char *dn, ULONG scope, char
                                            ULONG attrsonly, LDAPControlA **serverctrls, LDAPControlA **clientctrls,
                                            ULONG timelimit, ULONG sizelimit, LDAPSortKeyA **sortkeys )
 {
-    FIXME( "(%p, %s, %#lx, %s, %p, %#lx, %p, %p, %#lx, %#lx, %p)\n", ld, debugstr_a(dn), scope,
+    LDAPSearch *search = NULL;
+    WCHAR *dnW = NULL, *filterW = NULL, **attrsW = NULL;
+    LDAPControlW **serverctrlsW = NULL, **clientctrlsW = NULL;
+    LDAPSortKeyW **sortkeysW = NULL;
+
+    TRACE( "(%p, %s, %#lx, %s, %p, %#lx, %p, %p, %#lx, %#lx, %p)\n", ld, debugstr_a(dn), scope,
            debugstr_a(filter), attrs, attrsonly, serverctrls, clientctrls, timelimit, sizelimit, sortkeys );
-    return NULL;
+
+    if (!ld) return NULL;
+
+    if (dn && !(dnW = strAtoW( dn ))) goto exit;
+    if (filter && !(filterW = strAtoW( filter ))) goto exit;
+    if (attrs && !(attrsW = strarrayAtoW( attrs ))) goto exit;
+    if (serverctrls && !(serverctrlsW = controlarrayAtoW( serverctrls ))) goto exit;
+    if (clientctrls && !(clientctrlsW = controlarrayAtoW( clientctrls ))) goto exit;
+    if (sortkeys && !(sortkeysW = sortkeyarrayAtoW( sortkeys ))) goto exit;
+
+    search = ldap_search_init_pageW( ld, dnW, scope, filterW, attrsW, attrsonly, serverctrlsW, clientctrlsW,
+                                     timelimit, sizelimit, sortkeysW );
+
+exit:
+    if (!search) ld->ld_errno = WLDAP32_LDAP_NO_MEMORY;
+    free( dnW );
+    free( filterW );
+    strarrayfreeW( attrsW );
+    controlarrayfreeW( serverctrlsW );
+    controlarrayfreeW( clientctrlsW );
+    sortkeyarrayfreeW( sortkeysW );
+    return search;
 }
 
 LDAPSearch * CDECL ldap_search_init_pageW( LDAP *ld, WCHAR *dn, ULONG scope, WCHAR *filter, WCHAR **attrs,
