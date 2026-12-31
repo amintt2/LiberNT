@@ -605,7 +605,10 @@ static BOOL wts_get_session_ids(ULONG *sessions, ULONG max_sessions, ULONG *sess
 BOOL wts_session_exists(DWORD session_id)
 {
     ULONG sessions[64], count = 0, i;
+    DWORD own_session;
 
+    if (ProcessIdToSessionId(GetCurrentProcessId(), &own_session) && own_session == session_id)
+        return TRUE;
     if (!wts_get_session_ids(sessions, ARRAY_SIZE(sessions), &count))
         return FALSE;
     for (i = 0; i < count; ++i)
