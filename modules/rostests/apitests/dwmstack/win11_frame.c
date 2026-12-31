@@ -14,7 +14,9 @@
 
 #define CAPTION_BAND 40
 #define OWN_COLOR 0x3060A0u
+#define SET_MONITOR_DPI 0x1012
 
+typedef DWORD_PTR (WINAPI *CALL_TWO_PARAM)(DWORD_PTR, DWORD_PTR, DWORD);
 typedef HRESULT (WINAPI *SET_VISUAL_STYLE)(PCWSTR, PCWSTR, PCWSTR, ULONG);
 
 static BOOL s_OwnCaption;
@@ -370,6 +372,46 @@ TestShortExtension(VOID)
     DestroyWindow(Frame);
 }
 
+static LONG
+CloseWidth(HWND Frame)
+{
+    TITLEBARINFOEX Bar = { sizeof(Bar) };
+    RECT Bounds = { 0 }, Window;
+
+    SendMessageW(Frame, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Bar);
+    GetWindowRect(Frame, &Window);
+    ok(DwmGetWindowAttribute(Frame, DWMWA_CAPTION_BUTTON_BOUNDS, &Bounds, sizeof(Bounds)) == S_OK &&
+           Bounds.left == Bar.rgrect[2].left - Window.left && Bounds.right == Bar.rgrect[5].right - Window.left,
+       "The published buttons %s are not where the title bar reports them, %ld to %ld\n", wine_dbgstr_rect(&Bounds),
+       Bar.rgrect[2].left - Window.left, Bar.rgrect[5].right - Window.left);
+    return Bar.rgrect[5].right - Bar.rgrect[5].left;
+}
+
+static VOID
+TestMonitorDpi(VOID)
+{
+    CALL_TWO_PARAM CallTwoParam = (CALL_TWO_PARAM)GetProcAddress(GetModuleHandleW(L"win32u.dll"), "NtUserCallTwoParam");
+    HWND Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    HMONITOR Monitor = MonitorFromWindow(Frame, MONITOR_DEFAULTTONEAREST);
+    UINT Saved = GetDpiForWindow(Frame), Steps[3] = { Saved, Saved == 144 ? 96 : 144, Saved };
+
+    ok(CallTwoParam != NULL, "NtUserCallTwoParam is missing\n");
+    if (!Frame || !CallTwoParam)
+        return;
+    for (UINT i = 0; i < ARRAYSIZE(Steps); i++)
+    {
+        LONG Width;
+
+        if (i != 0)
+            ok(CallTwoParam((DWORD_PTR)Monitor, Steps[i], SET_MONITOR_DPI), "The monitor did not take %u DPI\n", Steps[i]);
+        Pump();
+        ok(GetDpiForWindow(Frame) == Steps[i], "The window has %u DPI instead of %u\n", GetDpiForWindow(Frame), Steps[i]);
+        Width = CloseWidth(Frame);
+        ok(Width == MulDiv(46, Steps[i], 96), "Step %u: the close button is %ld pixels wide at %u DPI\n", i, Width, Steps[i]);
+    }
+    DestroyWindow(Frame);
+}
+
 static VOID
 CheckThemeFrame(HWND Frame, BOOL Themed, PCSTR Name)
 {
@@ -448,5 +490,6 @@ START_TEST(win11_frame)
     TestOpaquePaintButtons();
     TestColorSchemeChange();
     TestShortExtension();
+    TestMonitorDpi();
     UnregisterClassW(L"Win11Frame", GetModuleHandleW(NULL));
 }

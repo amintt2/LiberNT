@@ -231,6 +231,26 @@ void ThemeDestroyWndData(HWND hWnd)
     ThemeDestroyWndDataInternal(hWnd, TRUE);
 }
 
+static VOID
+ThemeFollowDpi(HWND hWnd, PWND_DATA pwndData)
+{
+    UINT Dpi = GetDpiForWindow(hWnd);
+
+    if (pwndData->ThemeDpi == Dpi)
+        return;
+    pwndData->ThemeDpi = Dpi;
+    if (pwndData->hthemeWindow)
+    {
+        CloseThemeData(pwndData->hthemeWindow);
+        pwndData->hthemeWindow = NULL;
+    }
+    if (pwndData->hthemeScrollbar)
+    {
+        CloseThemeData(pwndData->hthemeScrollbar);
+        pwndData->hthemeScrollbar = NULL;
+    }
+}
+
 HTHEME GetNCCaptionTheme(HWND hWnd, DWORD style)
 {
     PWND_DATA pwndData;
@@ -253,6 +273,8 @@ HTHEME GetNCCaptionTheme(HWND hWnd, DWORD style)
         }
         return NULL;
     }
+
+    ThemeFollowDpi(hWnd, pwndData);
 
     /* If the theme data was not cached, open it now */
     if (!pwndData->hthemeWindow)
@@ -302,6 +324,8 @@ HTHEME GetNCScrollbarTheme(HWND hWnd, DWORD style)
         }
         return NULL;
     }
+
+    ThemeFollowDpi(hWnd, pwndData);
 
     /* If the theme data was not cached, open it now */
     if (!pwndData->hthemeScrollbar)
@@ -716,6 +740,10 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
                 ThemeCalculateCaptionButtonsPos(hWnd, NULL);
             break;
         }
+        case WM_DPICHANGED:
+            if (UXTHEME_IsAppThemed() && (GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
+                ThemeCalculateCaptionButtonsPos(hWnd, NULL);
+            break;
         case WM_THEMECHANGED:
         {
             PWND_DATA pwndData = ThemeGetWndData(hWnd);
@@ -1208,6 +1236,7 @@ ThemeInitApiHook(UAPIHK State, PUSERAPIHOOK puah)
     UAH_HOOK_MESSAGE(puah->WndProcArray, WM_MENUCHAR);
     UAH_HOOK_MESSAGE(puah->WndProcArray, WM_MDISETMENU);
     UAH_HOOK_MESSAGE(puah->WndProcArray, WM_THEMECHANGED);
+    UAH_HOOK_MESSAGE(puah->WndProcArray, WM_DPICHANGED);
     UAH_HOOK_MESSAGE(puah->WndProcArray, WM_UAHINIT);
 
     puah->DlgProcArray.MsgBitArray = gabDLGPmessages;
