@@ -25,6 +25,22 @@ static const CHAR TestInf[] =
     "\"Other driver\"=Inst,ROOT\\LNTDRVOTHER,ROOT\\LNTDRVPARAMS\r\n"
     "[Inst]\r\n";
 
+/* A directory that did not exist before, so nothing in it belongs to anyone else */
+static BOOL
+CreateTestDirectory(PWSTR Directory, PWSTR InfPath)
+{
+    WCHAR Temp[MAX_PATH - 64];
+    LARGE_INTEGER Counter;
+    DWORD Length = GetTempPathW(ARRAYSIZE(Temp), Temp);
+
+    if (!Length || Length >= ARRAYSIZE(Temp))
+        return FALSE;
+    QueryPerformanceCounter(&Counter);
+    wsprintfW(Directory, L"%slnt%08lx%08lx", Temp, GetCurrentProcessId(), Counter.LowPart);
+    wsprintfW(InfPath, L"%s\\test.inf", Directory);
+    return CreateDirectoryW(Directory, NULL);
+}
+
 static BOOL
 SelectedIs(HDEVINFO Set, PSP_DEVINFO_DATA Device, PCWSTR Description)
 {
@@ -88,21 +104,30 @@ START_TEST(DriverInstallParams)
     static const WCHAR HardwareId[] = L"ROOT\\LNTDRVPARAMS\0";
     SP_DEVINSTALL_PARAMS_W InstallParams = { sizeof(InstallParams) };
     SP_DEVINFO_DATA Device = { sizeof(Device) };
-    WCHAR Path[MAX_PATH];
+    WCHAR Directory[MAX_PATH], Path[MAX_PATH];
     DWORD Written = 0;
     HANDLE File;
     HDEVINFO Set;
     BOOL Ret;
 
-    GetTempPathW(ARRAYSIZE(Path), Path);
-    lstrcatW(Path, L"lntdrvparams.inf");
-    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    Ret = CreateTestDirectory(Directory, Path);
+    ok(Ret, "The directory was not created, error %lu\n", GetLastError());
+    if (!Ret)
+        return;
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
     ok(File != INVALID_HANDLE_VALUE, "The INF was not created, error %lu\n", GetLastError());
-    WriteFile(File, TestInf, sizeof(TestInf) - 1, &Written, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        goto Cleanup;
+    Ret = WriteFile(File, TestInf, sizeof(TestInf) - 1, &Written, NULL) && Written == sizeof(TestInf) - 1;
+    ok(Ret, "The INF was not written, error %lu\n", GetLastError());
     CloseHandle(File);
+    if (!Ret)
+        goto Cleanup;
 
     Set = SetupDiCreateDeviceInfoList(&GUID_DEVCLASS_MOUSE, NULL);
     ok(Set != INVALID_HANDLE_VALUE, "SetupDiCreateDeviceInfoList: 0x%lx\n", GetLastError());
+    if (Set == INVALID_HANDLE_VALUE)
+        goto Cleanup;
     Ret = SetupDiCreateDeviceInfoW(Set, L"ROOT\\LNTDRVPARAMS\\0000", &GUID_DEVCLASS_MOUSE, NULL, NULL, 0, &Device) &&
           SetupDiSetDeviceRegistryPropertyW(Set, &Device, SPDRP_HARDWAREID, (const BYTE *)HardwareId, sizeof(HardwareId)) &&
           SetupDiGetDeviceInstallParamsW(Set, &Device, &InstallParams);
@@ -118,5 +143,8 @@ START_TEST(DriverInstallParams)
             TestParams(Set, &Device);
     }
     SetupDiDestroyDeviceInfoList(Set);
+
+Cleanup:
     DeleteFileW(Path);
+    ok(RemoveDirectoryW(Directory), "The directory was not removed, error %lu\n", GetLastError());
 }

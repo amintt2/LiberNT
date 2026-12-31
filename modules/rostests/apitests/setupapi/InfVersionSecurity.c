@@ -7,24 +7,28 @@
 
 #include <apitest.h>
 #include <windows.h>
+#include <objbase.h>
 #include <sddl.h>
 #include <setupapi.h>
+#include <stdio.h>
 
 #define SECURITY_KEY L"SYSTEM\\CurrentControlSet\\Control\\WMI\\Security"
-#define FIRST_CLASS L"6c1ab7f0-5f0e-4b57-9d0c-3f0a5b0c7e01"
-#define SECOND_CLASS L"6c1ab7f0-5f0e-4b57-9d0c-3f0a5b0c7e02"
 
-static const CHAR TestInf[] =
+/* Classes of this run only, made by MakeClasses */
+static WCHAR FirstClass[40], SecondClass[40];
+
+/* The three inserts are the first, the second and the first class */
+static const CHAR TestInfFormat[] =
     "[Version]\r\n"
     "Signature=\"$Windows NT$\"\r\n"
     "Class=System\r\n"
-    "Provider=%Lnt%\r\n"
+    "Provider=%%Lnt%%\r\n"
     "DriverVer=01/02/2026,1.2.3.4\r\n"
     "[Test.WMI]\r\n"
-    "WMIInterface={6c1ab7f0-5f0e-4b57-9d0c-3f0a5b0c7e01},,First\r\n"
-    "WMIInterface={6c1ab7f0-5f0e-4b57-9d0c-3f0a5b0c7e02},Twice\r\n"
+    "WMIInterface={%ls},,First\r\n"
+    "WMIInterface={%ls},Twice\r\n"
     "[Clobber.WMI]\r\n"
-    "WMIInterface={6c1ab7f0-5f0e-4b57-9d0c-3f0a5b0c7e01},1,Second\r\n"
+    "WMIInterface={%ls},1,Second\r\n"
     "[Bad.WMI]\r\n"
     "WMIInterface={not-a-guid},,First\r\n"
     "[First]\r\n"
@@ -42,15 +46,32 @@ static const CHAR CatalogInf[] =
     "Signature=\"$Windows NT$\"\r\n"
     "CatalogFile=lntmissing.cat\r\n";
 
+/* A directory that did not exist before, so nothing in it belongs to anyone else */
 static BOOL
-WriteInf(PCWSTR Path, PCSTR Text)
+CreateTestDirectory(PWSTR Directory, PWSTR InfPath)
+{
+    WCHAR Temp[MAX_PATH - 64];
+    LARGE_INTEGER Counter;
+    DWORD Length = GetTempPathW(ARRAYSIZE(Temp), Temp);
+
+    if (!Length || Length >= ARRAYSIZE(Temp))
+        return FALSE;
+    QueryPerformanceCounter(&Counter);
+    wsprintfW(Directory, L"%slnt%08lx%08lx", Temp, GetCurrentProcessId(), Counter.LowPart);
+    wsprintfW(InfPath, L"%s\\test.inf", Directory);
+    return CreateDirectoryW(Directory, NULL);
+}
+
+static BOOL
+WriteInf(PCWSTR Path, PCSTR Text, DWORD Disposition)
 {
     DWORD Written = 0, Length = lstrlenA(Text);
-    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, Disposition, 0, NULL);
 
     if (File == INVALID_HANDLE_VALUE)
         return FALSE;
-    WriteFile(File, Text, Length, &Written, NULL);
+    if (!WriteFile(File, Text, Length, &Written, NULL))
+        Written = 0;
     CloseHandle(File);
     return Written == Length;
 }
@@ -108,7 +129,10 @@ TestUnsigned(PCWSTR Path)
     ok(!Ret && GetLastError() == ERROR_INVALID_USER_BUFFER, "Bad size: ret %d error 0x%lx\n", Ret, GetLastError());
 
     Signer.cbSize = sizeof(Signer);
-    ok(WriteInf(Path, CatalogInf), "The INF was not written\n");
+    Ret = WriteInf(Path, CatalogInf, TRUNCATE_EXISTING);
+    ok(Ret, "The INF was not written, error %lu\n", GetLastError());
+    if (!Ret)
+        return;
     ok(!SetupVerifyInfFileW(Path, NULL, &Signer), "Verified without its catalog\n");
     ok(!Signer.DigitalSigner[0], "Signer %s\n", wine_dbgstr_w(Signer.DigitalSigner));
 }
@@ -130,6 +154,24 @@ HasSecurity(PCWSTR Class, PCWSTR Trustee)
     return Found;
 }
 
+static BOOL
+MakeClass(PWSTR Class)
+{
+    GUID Guid;
+    WCHAR Text[40];
+    LONG Error;
+
+    if (FAILED(CoCreateGuid(&Guid)) || StringFromGUID2(&Guid, Text, ARRAYSIZE(Text)) != 39)
+        return FALSE;
+    Text[37] = UNICODE_NULL;
+    lstrcpyW(Class, Text + 1);
+
+    Error = RegGetValueW(HKEY_LOCAL_MACHINE, SECURITY_KEY, Class, RRF_RT_ANY, NULL, NULL, NULL);
+    ok(Error == ERROR_FILE_NOT_FOUND, "The class %s is not free, error %ld\n", wine_dbgstr_w(Class), Error);
+    return Error == ERROR_FILE_NOT_FOUND;
+}
+
+/* Only removes the values of the two classes that were free when the test began */
 static VOID
 DeleteSecurity(VOID)
 {
@@ -137,8 +179,8 @@ DeleteSecurity(VOID)
 
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, SECURITY_KEY, 0, KEY_SET_VALUE, &Key) != ERROR_SUCCESS)
         return;
-    RegDeleteValueW(Key, FIRST_CLASS);
-    RegDeleteValueW(Key, SECOND_CLASS);
+    RegDeleteValueW(Key, FirstClass);
+    RegDeleteValueW(Key, SecondClass);
     RegCloseKey(Key);
 }
 
@@ -151,19 +193,18 @@ TestWmi(PCWSTR Path)
     ok(Inf != INVALID_HANDLE_VALUE, "SetupOpenInfFileW: 0x%lx\n", GetLastError());
     if (Inf == INVALID_HANDLE_VALUE)
         return;
-    DeleteSecurity();
 
     Ret = SetupConfigureWmiFromInfSectionW(Inf, L"Test.WMI", 0);
     ok(Ret, "SetupConfigureWmiFromInfSectionW: 0x%lx\n", GetLastError());
-    ok(HasSecurity(FIRST_CLASS, L";;;BA)"), "The security of the first class is missing\n");
-    ok(!HasSecurity(SECOND_CLASS, L";;;"), "A class with two Security entries got one\n");
+    ok(HasSecurity(FirstClass, L";;;BA)"), "The security of the first class is missing\n");
+    ok(!HasSecurity(SecondClass, L";;;"), "A class with two Security entries got one\n");
 
     Ret = SetupConfigureWmiFromInfSectionA(Inf, "Clobber.WMI", 0);
-    ok(Ret && HasSecurity(FIRST_CLASS, L";;;SY)"), "The clobber flag of the line: ret %d error 0x%lx\n", Ret, GetLastError());
+    ok(Ret && HasSecurity(FirstClass, L";;;SY)"), "The clobber flag of the line: ret %d error 0x%lx\n", Ret, GetLastError());
     Ret = SetupConfigureWmiFromInfSectionW(Inf, L"Test.WMI", 0);
-    ok(Ret && HasSecurity(FIRST_CLASS, L";;;SY)"), "Existing security was replaced, ret %d\n", Ret);
+    ok(Ret && HasSecurity(FirstClass, L";;;SY)"), "Existing security was replaced, ret %d\n", Ret);
     Ret = SetupConfigureWmiFromInfSectionW(Inf, L"Test.WMI", SCWMI_CLOBBER_SECURITY);
-    ok(Ret && HasSecurity(FIRST_CLASS, L";;;BA)"), "Existing security was kept, ret %d\n", Ret);
+    ok(Ret && HasSecurity(FirstClass, L";;;BA)"), "Existing security was kept, ret %d\n", Ret);
 
     ok(!SetupConfigureWmiFromInfSectionW(Inf, L"Bad.WMI", 0), "Invalid GUID accepted\n");
     SetLastError(0xdeadbeef);
@@ -176,13 +217,34 @@ TestWmi(PCWSTR Path)
 
 START_TEST(InfVersionSecurity)
 {
-    WCHAR Path[MAX_PATH];
+    WCHAR Directory[MAX_PATH], Path[MAX_PATH];
+    CHAR TestInf[sizeof(TestInfFormat) + 3 * 40];
+    HKEY Key;
+    BOOL Ret, Wmi = FALSE;
 
-    GetTempPathW(ARRAYSIZE(Path), Path);
-    lstrcatW(Path, L"lntversion.inf");
-    ok(WriteInf(Path, TestInf), "The INF was not written, error %lu\n", GetLastError());
-    TestVersion(Path);
-    TestWmi(Path);
-    TestUnsigned(Path);
+    /* The test must not leave a new key behind, so it needs one that exists */
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, SECURITY_KEY, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &Key) == ERROR_SUCCESS)
+    {
+        RegCloseKey(Key);
+        Wmi = MakeClass(FirstClass) && MakeClass(SecondClass);
+    }
+    sprintf(TestInf, TestInfFormat, FirstClass, SecondClass, FirstClass);
+
+    Ret = CreateTestDirectory(Directory, Path);
+    ok(Ret, "The directory was not created, error %lu\n", GetLastError());
+    if (!Ret)
+        return;
+    Ret = WriteInf(Path, TestInf, CREATE_NEW);
+    ok(Ret, "The INF was not written, error %lu\n", GetLastError());
+    if (Ret)
+    {
+        TestVersion(Path);
+        if (Wmi)
+            TestWmi(Path);
+        else
+            skip("The WMI security key cannot be used\n");
+        TestUnsigned(Path);
+    }
     DeleteFileW(Path);
+    ok(RemoveDirectoryW(Directory), "The directory was not removed, error %lu\n", GetLastError());
 }
