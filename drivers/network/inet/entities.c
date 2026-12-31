@@ -211,9 +211,12 @@ InfoTdiSetInformationEx(PTDI_REQUEST Request, TDIObjectID *Id, PVOID Input, UINT
     NTSTATUS Status = TDI_INVALID_REQUEST;
 
     ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
-    if (!Id || (!Input && Size) || Id->toi_class != INFO_CLASS_PROTOCOL)
+    if (!Id || (!Input && Size) || (Id->toi_class != INFO_CLASS_PROTOCOL && Id->toi_class != INFO_CLASS_IMPLEMENTATION))
         return STATUS_INVALID_PARAMETER;
     Entity = Id->toi_entity;
+    if (Id->toi_class == INFO_CLASS_IMPLEMENTATION &&
+        (Id->toi_type != INFO_TYPE_PROVIDER || Entity.tei_entity != CL_NL_ENTITY))
+        return TDI_INVALID_REQUEST;
     if (Id->toi_type == INFO_TYPE_ADDRESS_OBJECT && Request && Request->Handle.AddressHandle)
         return SetAddressFileInfo(Id, Request->Handle.AddressHandle, Input, Size);
     if (Id->toi_type == INFO_TYPE_CONNECTION && Request && Request->Handle.AddressHandle)
@@ -237,6 +240,8 @@ InfoTdiSetInformationEx(PTDI_REQUEST Request, TDIObjectID *Id, PVOID Input, UINT
             return TDI_INVALID_PARAMETER;
         if (Entity.tei_entity == AT_ENTITY)
             Status = InfoTdiSetArptableMIB(Interface, Input, Size);
+        else if (Id->toi_class == INFO_CLASS_IMPLEMENTATION)
+            Status = InfoTdiSetRouteMetric(Interface, Input, Size);
         else
             Status = InfoTdiSetRoute(Interface, Input, Size);
         IPDereferenceInterface(Interface);

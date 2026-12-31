@@ -32,3 +32,16 @@ InfoTdiSetRoute(PIP_INTERFACE Interface, PVOID Buffer, UINT BufferSize)
             return TDI_INVALID_REQUEST;
     }
 }
+
+TDI_STATUS
+InfoTdiSetRouteMetric(PIP_INTERFACE Interface, PVOID Buffer, UINT BufferSize)
+{
+    IPROUTE_ENTRY Change;
+
+    if (!Interface || !Buffer || BufferSize != sizeof(Change))
+        return TDI_INVALID_PARAMETER;
+    RtlCopyMemory(&Change, Buffer, sizeof(Change));
+    if (Change.Index != Interface->Index)
+        return TDI_INVALID_PARAMETER;
+    return RouterSetRouteMetricV4(Interface, Change.Dest, Change.Mask, Change.Gw, Change.Metric1);
+}
