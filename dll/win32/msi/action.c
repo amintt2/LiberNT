@@ -3644,7 +3644,18 @@ static UINT ACTION_ProcessComponents(MSIPACKAGE *package)
 
         refcount_component( package, comp );
 
+#ifdef __LIBERNT__
+        if (package->need_rollback)
+        {
+            action = msi_get_component_action( package, comp );
+            /* the installation counted this product as a client */
+            if (action == INSTALLSTATE_ABSENT && comp->num_clients > 0 &&
+                (comp->ActionRequest == INSTALLSTATE_LOCAL || comp->ActionRequest == INSTALLSTATE_SOURCE))
+                comp->num_clients--;
+        }
+#else
         if (package->need_rollback) action = comp->Installed;
+#endif
         else action = comp->ActionRequest;
 
         TRACE("Component %s (%s) Keypath=%s RefCount=%u Clients=%u Action=%u\n",
