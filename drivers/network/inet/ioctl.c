@@ -113,6 +113,10 @@ DispTdiSetInformationEx(PIRP Irp, PIO_STACK_LOCATION Stack)
 
     if (!Input || Size < Header || Input->BufferSize > Size - Header)
         return STATUS_INVALID_PARAMETER;
+    /* Provider requests change the whole machine; only the TCP device limits write access to administrators */
+    if (Input->ID.toi_type == INFO_TYPE_PROVIDER && Irp->RequestorMode != KernelMode &&
+        (Stack->DeviceObject != TCPDeviceObject || Kind != TDI_CONTROL_CHANNEL_FILE))
+        return STATUS_ACCESS_DENIED;
     if (Input->ID.toi_type == INFO_TYPE_CONNECTION && Kind == TDI_CONNECTION_FILE)
         return SetConnectionEndpointInfo(&Input->ID, Transport->Handle.ConnectionContext, Input->Buffer, Input->BufferSize);
     if (Input->ID.toi_type == INFO_TYPE_CONNECTION || Input->ID.toi_type == INFO_TYPE_ADDRESS_OBJECT)
