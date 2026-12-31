@@ -13,22 +13,53 @@ typedef LONG (WINAPI *PGET_PACKAGES_BY_PACKAGE_FAMILY)(PCWSTR, UINT32 *, PWSTR *
 typedef LONG (WINAPI *PGET_PACKAGE_PATH_BY_FULL_NAME)(PCWSTR, UINT32 *, PWSTR);
 
 static VOID
+CheckPathFunction(
+    _In_ HMODULE Module,
+    _In_ PCSTR Provider,
+    _In_ PCSTR Function)
+{
+    static const WCHAR FullName[] = L"OpenAI.Codex_1.0.0.0_x64__8wekyb3d8bbwe";
+    PGET_PACKAGE_PATH_BY_FULL_NAME GetPath;
+    UINT32 Length;
+    WCHAR Buffer[8];
+    LONG Result;
+
+    GetPath = (PGET_PACKAGE_PATH_BY_FULL_NAME)(PVOID)GetProcAddress(Module, Function);
+    ok(GetPath != NULL, "%s lacks %s\n", Provider, Function);
+    if (!GetPath)
+        return;
+
+    Length = 0;
+    Result = GetPath(FullName, &Length, NULL);
+    ok(Result == ERROR_NOT_FOUND && !Length, "%s!%s: missing package: result %ld, %u\n", Provider, Function, Result, Length);
+    Length = ARRAYSIZE(Buffer);
+    Result = GetPath(FullName, &Length, Buffer);
+    ok(Result == ERROR_NOT_FOUND, "%s!%s: missing package with a buffer: result %ld, %u\n", Provider, Function, Result, Length);
+    Length = 0;
+    Result = GetPath(NULL, &Length, NULL);
+    ok(Result == ERROR_INVALID_PARAMETER, "%s!%s: NULL name: result %ld\n", Provider, Function, Result);
+    Result = GetPath(L"notafullname", &Length, NULL);
+    ok(Result == ERROR_INVALID_PARAMETER, "%s!%s: malformed name: result %ld\n", Provider, Function, Result);
+    Result = GetPath(FullName, NULL, NULL);
+    ok(Result == ERROR_INVALID_PARAMETER, "%s!%s: NULL path length: result %ld\n", Provider, Function, Result);
+    Length = 7;
+    Result = GetPath(FullName, &Length, NULL);
+    ok(Result == ERROR_INVALID_PARAMETER && Length == 7, "%s!%s: length without a buffer: result %ld, %u\n", Provider, Function, Result, Length);
+}
+
+static VOID
 CheckRelatedFunctions(
     _In_ HMODULE Module,
     _In_ PCSTR Provider)
 {
     static const WCHAR Family[] = L"OpenAI.Codex_8wekyb3d8bbwe";
-    static const WCHAR FullName[] = L"OpenAI.Codex_1.0.0.0_x64__8wekyb3d8bbwe";
     PGET_PACKAGES_BY_PACKAGE_FAMILY GetPackages;
-    PGET_PACKAGE_PATH_BY_FULL_NAME GetPath;
     UINT32 Count, Length;
-    WCHAR Buffer[8];
     LONG Result;
 
     GetPackages = (PGET_PACKAGES_BY_PACKAGE_FAMILY)(PVOID)GetProcAddress(Module, "GetPackagesByPackageFamily");
-    GetPath = (PGET_PACKAGE_PATH_BY_FULL_NAME)(PVOID)GetProcAddress(Module, "GetPackagePathByFullName");
-    ok(GetPackages != NULL && GetPath != NULL, "%s lacks an export\n", Provider);
-    if (!GetPackages || !GetPath)
+    ok(GetPackages != NULL, "%s lacks GetPackagesByPackageFamily\n", Provider);
+    if (!GetPackages)
         return;
 
     Count = Length = 0;
@@ -49,22 +80,8 @@ CheckRelatedFunctions(
     ok(Result == ERROR_INVALID_PARAMETER, "%s: sizes without buffers: result %ld\n", Provider, Result);
     ok(Count == 5 && Length == 7, "%s: sizes without buffers: %u, %u\n", Provider, Count, Length);
 
-    Length = 0;
-    Result = GetPath(FullName, &Length, NULL);
-    ok(Result == ERROR_NOT_FOUND && !Length, "%s: missing package: result %ld, %u\n", Provider, Result, Length);
-    Length = ARRAYSIZE(Buffer);
-    Result = GetPath(FullName, &Length, Buffer);
-    ok(Result == ERROR_NOT_FOUND, "%s: missing package with a buffer: result %ld, %u\n", Provider, Result, Length);
-    Length = 0;
-    Result = GetPath(NULL, &Length, NULL);
-    ok(Result == ERROR_INVALID_PARAMETER, "%s: NULL name: result %ld\n", Provider, Result);
-    Result = GetPath(L"notafullname", &Length, NULL);
-    ok(Result == ERROR_INVALID_PARAMETER, "%s: malformed name: result %ld\n", Provider, Result);
-    Result = GetPath(FullName, NULL, NULL);
-    ok(Result == ERROR_INVALID_PARAMETER, "%s: NULL path length: result %ld\n", Provider, Result);
-    Length = 7;
-    Result = GetPath(FullName, &Length, NULL);
-    ok(Result == ERROR_INVALID_PARAMETER && Length == 7, "%s: length without a buffer: result %ld, %u\n", Provider, Result, Length);
+    CheckPathFunction(Module, Provider, "GetPackagePathByFullName");
+    CheckPathFunction(Module, Provider, "GetStagedPackagePathByFullName");
 }
 
 static VOID

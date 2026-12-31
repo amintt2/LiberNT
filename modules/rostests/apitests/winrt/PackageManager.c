@@ -1002,6 +1002,7 @@ CheckKernelQueries(
     PFN_FINDPACKAGES Find = (PFN_FINDPACKAGES)GetProcAddress(Library, "FindPackagesByPackageFamily");
     PFN_GETPACKAGES GetPackages = (PFN_GETPACKAGES)GetProcAddress(Library, "GetPackagesByPackageFamily");
     PFN_GETPATH GetPath = (PFN_GETPATH)GetProcAddress(Library, "GetPackagePathByFullName");
+    PFN_GETPATH GetStagedPath = (PFN_GETPATH)GetProcAddress(Library, "GetStagedPackagePathByFullName");
     const UINT32 FullLength = FullName ? (UINT32)wcslen(FullName) + 1 : 0;
     UINT32 Count, Length, Properties = 0xdeadbeef, PathLength;
     WCHAR Buffer[MAX_PATH], Path[MAX_PATH];
@@ -1064,6 +1065,19 @@ CheckKernelQueries(
     ok(Error == ERROR_SUCCESS && PathLength == wcslen(Path) + 1, "%s: GetPath returned %ld, %u\n", Module, Error, PathLength);
     if (Error == ERROR_SUCCESS)
         ok(!wcscmp(Buffer, Path), "%s: GetPath found %ls\n", Module, Buffer);
+
+    ok(GetStagedPath != NULL, "%s lacks GetStagedPackagePathByFullName\n", Module);
+    if (!GetStagedPath)
+        return;
+    PathLength = 0;
+    Error = GetStagedPath(FullName, &PathLength, NULL);
+    ok(Error == ERROR_INSUFFICIENT_BUFFER && PathLength == wcslen(Path) + 1, "%s: GetStagedPath size query returned %ld, %u\n",
+       Module, Error, PathLength);
+    PathLength = ARRAYSIZE(Buffer);
+    Buffer[0] = UNICODE_NULL;
+    Error = GetStagedPath(FullName, &PathLength, Buffer);
+    ok(Error == ERROR_SUCCESS && PathLength == wcslen(Path) + 1, "%s: GetStagedPath returned %ld, %u\n", Module, Error, PathLength);
+    ok(!wcscmp(Buffer, Path), "%s: GetStagedPath found %ls\n", Module, Buffer);
 }
 
 static BOOL
@@ -1294,13 +1308,14 @@ TestOtherAccount(
     _In_ const char *OwnerSid)
 {
     PFN_GETPATH GetPath = (PFN_GETPATH)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetPackagePathByFullName");
+    PFN_GETPATH GetStagedPath = (PFN_GETPATH)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetStagedPackagePathByFullName");
     PFN_GETPACKAGES GetPackages = (PFN_GETPACKAGES)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
                                                                   "GetPackagesByPackageFamily");
     IIterable_Package *Packages;
     IPackageManager *Manager = NULL;
     UINT32 Count, Length;
     char LogPath[MAX_PATH];
-    WCHAR Sid[128];
+    WCHAR Sid[128], Path[MAX_PATH], Buffer[MAX_PATH] = L"";
     HSTRING Owner;
     HRESULT hr, Detail;
     LONG Error;
@@ -1333,6 +1348,11 @@ TestOtherAccount(
     Length = 0;
     Error = GetPath ? GetPath(LOOSE_V1, &Length, NULL) : -1;
     ok(Error == ERROR_NOT_FOUND && !Length, "GetPath returned %ld, %u characters\n", Error, Length);
+    swprintf(Path, ARRAYSIZE(Path), L"%ls\\a", LooseRoot);
+    Length = ARRAYSIZE(Buffer);
+    Error = GetStagedPath ? GetStagedPath(LOOSE_V1, &Length, Buffer) : -1;
+    ok(Error == ERROR_SUCCESS && Length == wcslen(Path) + 1, "GetStagedPath returned %ld, %u characters\n", Error, Length);
+    ok(!wcscmp(Buffer, Path), "GetStagedPath found %ls\n", Buffer);
     WindowsDeleteString(Owner);
 }
 
