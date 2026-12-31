@@ -34,6 +34,7 @@ VOID NTAPI UserSetPrimaryMonitor(IN HDEV hDev);
 PMONITOR NTAPI UserGetMonitorObject(IN HMONITOR);
 HMONITOR FASTCALL IntGetMonitorFromRect(_In_ LPCRECTL pRect, _In_ DWORD dwFlags);
 PMONITOR NTAPI UserGetPrimaryMonitor(VOID);
+PMONITOR NTAPI UserGetNextMonitor(_In_opt_ PMONITOR Monitor);
 PMONITOR NTAPI UserGetMonitorFromHDev(HDEV hDev);
 PMONITOR NTAPI UserMonitorFromRect(PRECTL,DWORD);
 PMONITOR FASTCALL UserMonitorFromPoint(POINT,DWORD);

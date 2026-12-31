@@ -5970,11 +5970,18 @@ DwmD3dEnd(void)
         return DWM_GPU_FAILED;
     UnbindTextures();
     const BOOL Direct = ShownDirectly(State.OutputRect);
+    DWM_REPAIR_SET Damage;
+    OutputDamage(State.OutputRect, Damage);
+    /* A present here would hold a faster monitor back to the rate of this one */
+    const BOOL Unchanged = !Direct && State.ExtraCount != 0 && State.PresentedBuffers != 0 && Damage.Count == 0 &&
+                           State.OverlayCount == 0 && State.PreviousOverlayCount == 0;
     if (Direct)
     {
         State.PresentedBuffers = 0;
         State.OverlayCount = 0;
     }
+    else if (Unchanged)
+        ;
     else if (State.ScanoutDevice == NULL)
         CopyOutput(State.BackBuffer, State.OutputRect, State.PresentedBuffers);
     else if (!CopyThroughStaging(State.ScanoutStaging, State.ScanoutContext, State.BackBuffer, State.OutputRect,
@@ -5983,13 +5990,11 @@ DwmD3dEnd(void)
     for (ULONG Index = 0; Index < State.ExtraCount; ++Index)
     {
         ExtraOutput &Output = State.Extras[Index];
-        DWM_REPAIR_SET Damage;
-        if (!ShownDirectly(Output.Rect) && !OutputUnchanged(Output, Damage) && !CopyExtraOutput(Output))
+        DWM_REPAIR_SET Changed;
+        if (!ShownDirectly(Output.Rect) && !OutputUnchanged(Output, Changed) && !CopyExtraOutput(Output))
             return DWM_GPU_FAILED;
     }
     State.WorkPending = TRUE;
-    DWM_REPAIR_SET Damage;
-    OutputDamage(State.OutputRect, Damage);
     DXGI_PRESENT_PARAMETERS Present = {};
     Present.DirtyRectsCount = Damage.Count;
     Present.pDirtyRects = Damage.Parts;
@@ -6001,7 +6006,7 @@ DwmD3dEnd(void)
     /* The flip waits for the rendering anyway, and the display for the flip: let the clients go on before it. */
     if (FinishGpuReads())
         DwmDxIdleFrames(Scanout, State.OverlayCount);
-    if (Direct)
+    if (Direct || Unchanged)
         Status = S_OK;
     else if (State.OverlayCount != 0)
     {
@@ -6076,8 +6081,11 @@ DwmD3dEnd(void)
         State.PresentedBuffers = 0;
         return DWM_GPU_DEFERRED;
     }
-    DwmOutputPresented(&State.History, &State.Repair);
-    State.PresentedBuffers = Direct ? 0 : DwmOutputCount(State.PresentedBuffers);
+    if (!Unchanged)
+    {
+        DwmOutputPresented(&State.History, &State.Repair);
+        State.PresentedBuffers = Direct ? 0 : DwmOutputCount(State.PresentedBuffers);
+    }
     State.FrameValid = TRUE;
     State.Scene.Valid = TRUE;
     return DWM_GPU_COMPLETE;

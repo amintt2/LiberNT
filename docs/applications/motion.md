@@ -29,3 +29,7 @@ Every wait, length, distance and scale is a row of `MOTION_ACTIONS` in `sdk/incl
 `Reduced` is true when the person turned animation effects off (`SPI_GETCLIENTAREAANIMATION`). Nothing moves or grows then; windows and panels keep a short fade.
 
 `SPI_GETMENUSHOWDELAY` still answers programs with the stored delay.
+
+## Refresh rate
+
+An animation steps once per refresh of the monitor it is on. `DWM_FRAME_HEADER.Rates` lists the monitors with their rates. dwm paces each frame by the fastest monitor that the frame before it changed, and does not present a monitor on which nothing changed. When two monitors with different rates change at the same time, the slower one can hold the faster one back.

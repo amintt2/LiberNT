@@ -21,6 +21,9 @@ static union { DWM_FRAME_HEADER Header; UCHAR Space[DWM_FRAME_BYTES]; } Frame;
 static SERVERINFO ServerInfo;
 static SYSTEM_CURSORINFO Cursor;
 static ULONG_PTR Request;
+static PMONITOR Monitors;
+static MONITOR Pair[2];
+static PDEVOBJ Further;
 
 PSERVERINFO gpsi = &ServerInfo;
 SPIVALUES gspv;
@@ -47,6 +50,8 @@ LONG NTAPI UserGetSystemMetrics(ULONG Index) { return 0; }
 LONG NTAPI UserGetWindowViewMetric(PWND Wnd, ULONG Index) { return 0; }
 BOOL UserHasWindowEdge(DWORD Style, DWORD ExStyle) { return FALSE; }
 VOID UserGetWindowBorders(PWND Wnd, DWORD Style, DWORD ExStyle, SIZE *Size, BOOL Client) { Size->cx = Size->cy = 0; }
+PMONITOR NTAPI UserGetPrimaryMonitor(VOID) { return Monitors ? &Pair[0] : NULL; }
+PMONITOR NTAPI UserGetNextMonitor(PMONITOR Monitor) { return Monitor ? Monitor->pMonitorNext : Monitors; }
 PMONITOR NTAPI UserMonitorFromRect(PRECTL Rect, DWORD Flags) { return NULL; }
 PWND FASTCALL UserGetDesktopWindow(VOID) { return &Desktop; }
 PWND FASTCALL UserGetInputDesktopWindow(VOID) { return &Desktop; }
@@ -117,7 +122,8 @@ static VOID OnEveryRefresh(ULONG Reported, ULONG Rate)
     for (Index = 0; Index < Frames - 1; Index++)
     {
         Offset = Pull(&Alpha);
-        HOST_CHECK(Frame.Header.RefreshRate == Rate);
+        HOST_CHECK(Frame.Header.Rates[DwmRateOutput(&Frame.Header, Window.rcWindow.left, Window.rcWindow.top,
+                                                    Window.rcWindow.right, Window.rcWindow.bottom, FALSE)].Rate == Rate);
         HOST_CHECK_MSG(Offset < Last || (Offset == Last && Offset <= 3), "%u Hz: frame %u stays at %d", Rate, Index, Offset);
         HOST_CHECK_MSG(Alpha >= LastAlpha, "%u Hz: frame %u fades back", Rate, Index);
         Steps += Offset != Last;
@@ -147,6 +153,33 @@ static VOID TurnsBack(ULONG Rate)
     HOST_CHECK_MSG(Alpha + 2 >= Before - Before * Step / MotionOne, "%u Hz: turning back jumps from %u to %u", Rate, Before, Alpha);
 }
 
+static VOID OnItsOwnMonitor(ULONG Primary, ULONG Second, BOOL OnSecond)
+{
+    ULONG Rate = OnSecond ? Second : Primary, Alpha;
+    LONG Alone, Width = 1920;
+
+    Begin(Rate);
+    Alone = Pull(&Alpha);
+
+    Begin(Primary);
+    Further.gdiinfo.ulVRefresh = Second;
+    RtlZeroMemory(Pair, sizeof(Pair));
+    Pair[0].hDev = (HDEV)&Display;
+    Pair[1].hDev = (HDEV)&Further;
+    /* The list has the further monitor first */
+    Pair[1].pMonitorNext = &Pair[0];
+    RECTL_vSetRect((PRECTL)&Pair[0].rcMonitor, OnSecond ? -Width : 0, 0, OnSecond ? 0 : Width, 1080);
+    RECTL_vSetRect((PRECTL)&Pair[1].rcMonitor, OnSecond ? 0 : Width, 0, OnSecond ? Width : 2 * Width, 1080);
+    Monitors = &Pair[1];
+    HOST_CHECK_MSG(Pull(&Alpha) == Alone, "%u and %u Hz: the first step is not one of %u Hz", Primary, Second, Rate);
+    HOST_CHECK(Frame.Header.RateCount == 2);
+    HOST_CHECK(Frame.Header.Rates[0].Rate == Primary && Frame.Header.Rates[1].Rate == Second);
+    HOST_CHECK(DwmRateOutput(&Frame.Header, 10, 10, 20, 20, TRUE) == OnSecond);
+    HOST_CHECK(Frame.Header.Rates[DwmRateOutput(&Frame.Header, -Width, 0, 2 * Width, 1080, TRUE)].Rate == max(Primary, Second));
+    HOST_CHECK(DwmRateOutput(&Frame.Header, 0, 5000, 10, 5010, TRUE) == 0);
+    Monitors = NULL;
+}
+
 int main(void)
 {
     static const ULONG Rates[] = {60, 75, 120, 144, 165, 180, 240};
@@ -157,6 +190,10 @@ int main(void)
         OnEveryRefresh(Rates[Index], Rates[Index]);
         TurnsBack(Rates[Index]);
     }
+    OnItsOwnMonitor(60, 144, TRUE);
+    OnItsOwnMonitor(60, 144, FALSE);
+    OnItsOwnMonitor(144, 60, TRUE);
+    OnItsOwnMonitor(144, 60, FALSE);
     OnEveryRefresh(0, 60);
     OnEveryRefresh(1, 60);
     OnEveryRefresh(1000, 500);

@@ -6240,6 +6240,41 @@ IntCompositionDamageChildLayer(
     return Moved || Pending;
 }
 
+static VOID
+IntCompositionReadRates(_Inout_ PDWM_FRAME_HEADER Frame, _In_ PPDEVOBJ Device, _In_ const SIZEL *Size)
+{
+    PMONITOR Primary = UserGetPrimaryMonitor(), Monitor = NULL;
+
+    ASSERT(UserIsEntered());
+    Frame->RateCount = 1;
+    Frame->Rates[0].Right = Size->cx;
+    Frame->Rates[0].Bottom = Size->cy;
+    Frame->Rates[0].Rate = DwmRefreshRate(Device->gdiinfo.ulVRefresh);
+    while ((Monitor = UserGetNextMonitor(Monitor)) != NULL)
+    {
+        PDWM_OUTPUT_RATE Output = &Frame->Rates[Monitor == Primary ? 0 : Frame->RateCount];
+
+        if (Monitor->hDev == NULL || (Monitor != Primary && Frame->RateCount == DWM_MAX_GPU_OUTPUTS))
+            continue;
+        Output->Left = Monitor->rcMonitor.left;
+        Output->Top = Monitor->rcMonitor.top;
+        Output->Right = Monitor->rcMonitor.right;
+        Output->Bottom = Monitor->rcMonitor.bottom;
+        Output->Rate = DwmRefreshRate(((PPDEVOBJ)Monitor->hDev)->gdiinfo.ulVRefresh);
+        if (Monitor != Primary)
+            ++Frame->RateCount;
+    }
+}
+
+/* The first frame of an animation already shows one step of it, as long as a refresh of the monitor it is on */
+static LONGLONG
+IntCompositionFirstStep(_In_ const DWM_FRAME_HEADER *Frame, _In_ const RECTL *Window, _In_ LONGLONG Now)
+{
+    ULONG Output = DwmRateOutput(Frame, Window->left, Window->top, Window->right, Window->bottom, FALSE);
+
+    return Now - 10000000LL / Frame->Rates[Output].Rate;
+}
+
 /*
  * NtUserDwmGetFrame (ONEPARAM_ROUTINE_DWMGETFRAME): hand the user-mode dwm.exe
  * one frame. Fills the dwm-provided buffer with [header][DWM_WIN...][pixels]:
@@ -6350,12 +6385,10 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
         return STATUS_DEVICE_NOT_READY;
     PDEVOBJ_sizl(ppdev, &sizl);
     RtlZeroMemory(&Frame, sizeof(Frame));
-    Frame.RefreshRate = DwmRefreshRate(ppdev->gdiinfo.ulVRefresh);
+    IntCompositionReadRates(&Frame, ppdev, &sizl);
     IntCompositionDereferenceDevice(ppdev);
     ppdev = NULL;
 
-    /* The first frame of an animation already shows one step of it */
-    AnimStart = AnimNow - 10000000LL / Frame.RefreshRate;
     Frame.Magic = DWM_FRAME_MAGIC;
     IntCompositionUpdateCursorSuppression(Input.PointerComposed != 0);
     g_DwmScreenMirror = Input.ScreenMirror != 0;
@@ -6943,6 +6976,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
                     Frame->ResizeBorderTop = max(0, min(Border.cy, Frame->ClientY));
             }
         }
+        AnimStart = IntCompositionFirstStep(&Frame, (w->style & WS_MINIMIZE) ? &e->AnimRect : (PRECTL)&w->rcWindow, AnimNow);
         if (AtomDwmTransition != 0)
         {
             ULONG_PTR Request = (ULONG_PTR)UserGetProp(w, AtomDwmTransition, FALSE);
