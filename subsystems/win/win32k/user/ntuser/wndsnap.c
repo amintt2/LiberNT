@@ -345,6 +345,27 @@ IntGetSnapMonitor(PWND Wnd)
 }
 
 VOID FASTCALL
+IntInflateByResizeBorders(PWND Wnd, INT Sign, RECT *Rect)
+{
+    ULONG ResizeOnly = AtomDwmResizeOnlyFrame ? PtrToUlong(UserGetProp(Wnd, AtomDwmResizeOnlyFrame, FALSE)) : 0;
+    SIZE Border;
+
+    if (!ResizeOnly || !IntCompositionIsEnabled())
+        return;
+    UserGetWindowBorders(Wnd, Wnd->style, Wnd->ExStyle, &Border, FALSE);
+    if (ResizeOnly != DWM_RESIZE_ONLY_ALL)
+    {
+        Border.cx -= UserGetSystemMetrics(SM_CXBORDER);
+        Border.cy -= UserGetSystemMetrics(SM_CYBORDER);
+    }
+    Rect->left -= Sign * Border.cx;
+    Rect->right += Sign * Border.cx;
+    Rect->bottom += Sign * Border.cy;
+    if (ResizeOnly == DWM_RESIZE_ONLY_ALL)
+        Rect->top -= Sign * Border.cy;
+}
+
+VOID FASTCALL
 co_IntCalculateSnapPosition(PWND Wnd, UINT Edge, OUT RECT *Pos)
 {
     POINT maxs, mint, maxt;
@@ -383,6 +404,8 @@ co_IntCalculateSnapPosition(PWND Wnd, UINT Edge, OUT RECT *Pos)
         return;
     }
     UserSnapRect(Pos, Edge, width, height, Pos);
+    if (Edge != HTTOP)
+        IntInflateByResizeBorders(Wnd, 1, Pos);
 }
 
 VOID FASTCALL

@@ -1008,7 +1008,7 @@ static void UXTHEME_ApplyLiquidProperties(HWND hwnd, LPCWSTR classList,
     {
         UXTHEME_ClearWidgetFrameGlass(hwnd);
         role = L"NonClient";
-        backdropType = DWM_BACKDROP_TRANSIENT;
+        backdropType = DWM_BACKDROP_MAIN;
         region = DWM_BACKDROP_REGION_NONCLIENT;
         shell = FALSE;
     }

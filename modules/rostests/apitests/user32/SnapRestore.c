@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include <dwmapi.h>
 
 static UINT s_Moves;
 static BOOL s_Dragged;
@@ -45,7 +46,8 @@ SnapProc(HWND Window, UINT Message, WPARAM wParam, LPARAM lParam)
 static void
 TestRestore(PCSTR Name, const RECT *Work, LONG x, LONG y, BOOL Quarter)
 {
-    RECT Window, Snapped, Restored;
+    HRESULT (WINAPI *GetAttribute)(HWND, DWORD, PVOID, DWORD);
+    RECT Window, Snapped, Restored, Visible;
     LONG GrabX, GrabY;
     INPUT Input[3];
     MSG Message;
@@ -80,6 +82,12 @@ TestRestore(PCSTR Name, const RECT *Work, LONG x, LONG y, BOOL Quarter)
        (Snapped.bottom - Snapped.top > (Work->bottom - Work->top) * 3 / 4) == !Quarter &&
        Snapped.bottom - Snapped.top > 300,
        "%s: the window dropped at (%ld,%ld) snapped to %s\n", Name, x, y, wine_dbgstr_rect(&Snapped));
+    GetAttribute = (PVOID)GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmGetWindowAttribute");
+    if (GetAttribute && GetAttribute(Wnd, DWMWA_EXTENDED_FRAME_BOUNDS, &Visible, sizeof(Visible)) == S_OK)
+        ok(Visible.left == Work->left && Visible.top == Work->top && Visible.right == (Work->left + Work->right) / 2,
+           "%s: the visible frame %s does not fill its half of %s\n", Name, wine_dbgstr_rect(&Visible), wine_dbgstr_rect(Work));
+    else
+        skip("%s: no compositor\n", Name);
     ShowWindow(Wnd, SW_MINIMIZE);
     ok(IsIconic(Wnd), "%s: the window is not minimized\n", Name);
     ShowWindow(Wnd, SW_RESTORE);

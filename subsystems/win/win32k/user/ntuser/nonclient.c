@@ -638,6 +638,8 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
                   if ((snapTo = GetSnapActivationPoint(pwnd, pt)) != 0)
                   {
                       co_IntCalculateSnapPosition(pwnd, snapTo, &snapPreviewRect);
+                      if (snapTo != HTTOP)
+                          IntInflateByResizeBorders(pwnd, -1, &snapPreviewRect);
                       if (DragFullWindows)
                       {
                           /* The preview is a window of its own, so the dragged

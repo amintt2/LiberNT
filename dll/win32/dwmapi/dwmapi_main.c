@@ -392,6 +392,9 @@ static void dwm_inset_resize_borders(HWND hwnd, RECT *rect)
 {
     WINDOWINFO info;
     MONITORINFO monitor;
+    ULONG_PTR resize_only = (ULONG_PTR)GetPropW(hwnd, DWM_PROP_RESIZE_ONLY_FRAME);
+    LONG edge_x = resize_only == DWM_RESIZE_ONLY_ALL ? 0 : GetSystemMetrics(SM_CXBORDER);
+    LONG edge_y = resize_only == DWM_RESIZE_ONLY_ALL ? 0 : GetSystemMetrics(SM_CYBORDER);
 
     info.cbSize = sizeof(info);
     monitor.cbSize = sizeof(monitor);
@@ -403,13 +406,14 @@ static void dwm_inset_resize_borders(HWND hwnd, RECT *rect)
         return;
     }
     if (GetWindowInfo(hwnd, &info) && !(info.dwStyle & (WS_CHILD | WS_MINIMIZE | WS_MAXIMIZE)) &&
-        GetPropW(hwnd, DWM_PROP_RESIZE_ONLY_FRAME) &&
+        resize_only &&
         ((info.dwStyle & WS_THICKFRAME) || (info.dwStyle & WS_CAPTION) == WS_CAPTION))
     {
-        rect->left += max(0, min((LONG)info.cxWindowBorders, info.rcClient.left - info.rcWindow.left));
-        rect->right -= max(0, min((LONG)info.cxWindowBorders, info.rcWindow.right - info.rcClient.right));
-        rect->bottom -= max(0, min((LONG)info.cyWindowBorders, info.rcWindow.bottom - info.rcClient.bottom));
-        rect->top += max(0, min((LONG)info.cyWindowBorders, info.rcClient.top - info.rcWindow.top));
+        rect->left += max(0, min((LONG)info.cxWindowBorders, info.rcClient.left - info.rcWindow.left) - edge_x);
+        rect->right -= max(0, min((LONG)info.cxWindowBorders, info.rcWindow.right - info.rcClient.right) - edge_x);
+        rect->bottom -= max(0, min((LONG)info.cyWindowBorders, info.rcWindow.bottom - info.rcClient.bottom) - edge_y);
+        if (resize_only == DWM_RESIZE_ONLY_ALL)
+            rect->top += max(0, min((LONG)info.cyWindowBorders, info.rcClient.top - info.rcWindow.top));
         return;
     }
     if (!GetWindowInfo(hwnd, &info) || (info.dwStyle & (WS_CHILD | WS_MINIMIZE)) ||
@@ -418,9 +422,9 @@ static void dwm_inset_resize_borders(HWND hwnd, RECT *rect)
         ((ULONG_PTR)GetPropW(hwnd, DWM_PROP_CAPTION_STATE) & DWM_CAPTION_STATE_VALID) ||
         (!(info.dwStyle & WS_THICKFRAME) && (info.dwStyle & WS_CAPTION) != WS_CAPTION))
         return;
-    rect->left += max(0, min((LONG)info.cxWindowBorders, info.rcClient.left - info.rcWindow.left) - GetSystemMetrics(SM_CXBORDER));
-    rect->right -= max(0, min((LONG)info.cxWindowBorders, info.rcWindow.right - info.rcClient.right) - GetSystemMetrics(SM_CXBORDER));
-    rect->bottom -= max(0, min((LONG)info.cyWindowBorders, info.rcWindow.bottom - info.rcClient.bottom) - GetSystemMetrics(SM_CYBORDER));
+    rect->left += max(0, min((LONG)info.cxWindowBorders, info.rcClient.left - info.rcWindow.left) - edge_x);
+    rect->right -= max(0, min((LONG)info.cxWindowBorders, info.rcWindow.right - info.rcClient.right) - edge_x);
+    rect->bottom -= max(0, min((LONG)info.cyWindowBorders, info.rcWindow.bottom - info.rcClient.bottom) - edge_y);
 }
 
 static BOOL dwm_get_caption_button_bounds(HWND hwnd, RECT *rect)

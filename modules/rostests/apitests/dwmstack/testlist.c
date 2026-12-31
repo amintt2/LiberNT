@@ -70,6 +70,7 @@ extern void func_flush_desktop(void);
 extern void func_frame_content(void);
 extern void func_frame_opaque_paint(void);
 extern void func_extended_caption_buttons(void);
+extern void func_win11_frame(void);
 extern void func_extended_frame_fill(void);
 extern void func_frame_buttons(void);
 extern void func_frame_outline(void);
@@ -163,6 +164,7 @@ const struct test winetest_testlist[] =
     { "frame_content", func_frame_content },
     { "frame_opaque_paint", func_frame_opaque_paint },
     { "extended_caption_buttons", func_extended_caption_buttons },
+    { "win11_frame", func_win11_frame },
     { "extended_frame_fill", func_extended_frame_fill },
     { "frame_buttons", func_frame_buttons },
     { "frame_outline", func_frame_outline },

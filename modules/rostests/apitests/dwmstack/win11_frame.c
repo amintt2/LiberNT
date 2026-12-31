@@ -1,0 +1,244 @@
+/*
+ * PROJECT:     LiberNT API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Geometry and stacking of the Windows 11 window frame and its caption buttons
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
+#include <apitest.h>
+#include <windows.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
+#include <libernt/dwmframe.h>
+
+#define CAPTION_BAND 40
+#define OWN_COLOR 0x3060A0u
+
+static BOOL s_OwnCaption;
+static ULONG s_ClientPixel;
+
+static LRESULT CALLBACK
+FrameProc(HWND Window, UINT Message, WPARAM wParam, LPARAM lParam)
+{
+    if (s_OwnCaption && Message == WM_NCCALCSIZE && wParam)
+        return 0;
+    if (s_OwnCaption && Message == WM_ERASEBKGND)
+    {
+        BITMAPINFO Info = { { sizeof(BITMAPINFOHEADER) } };
+        HDC Memory = CreateCompatibleDC((HDC)wParam);
+        ULONG *Bits = NULL;
+        HBITMAP Bitmap;
+        HGDIOBJ Old;
+        RECT Client;
+
+        GetClientRect(Window, &Client);
+        Info.bmiHeader.biWidth = Client.right;
+        Info.bmiHeader.biHeight = -Client.bottom;
+        Info.bmiHeader.biPlanes = 1;
+        Info.bmiHeader.biBitCount = 32;
+        Bitmap = CreateDIBSection(Memory, &Info, DIB_RGB_COLORS, (PVOID *)&Bits, NULL, 0);
+        if (Bitmap)
+        {
+            for (LONG i = 0; i < Client.right * Client.bottom; i++)
+                Bits[i] = s_ClientPixel;
+            Old = SelectObject(Memory, Bitmap);
+            BitBlt((HDC)wParam, 0, 0, Client.right, Client.bottom, Memory, 0, 0, SRCCOPY);
+            SelectObject(Memory, Old);
+            DeleteObject(Bitmap);
+        }
+        DeleteDC(Memory);
+        return 1;
+    }
+    return DefWindowProcW(Window, Message, wParam, lParam);
+}
+
+static HWND
+ShowFrame(DWORD ExStyle, DWORD Style, BOOL OwnCaption, ULONG ClientPixel)
+{
+    static const MARGINS Band = { 0, 0, CAPTION_BAND, 0 };
+    BOOL NoTransition = TRUE;
+    HWND Window;
+
+    s_OwnCaption = OwnCaption;
+    s_ClientPixel = ClientPixel;
+    Window = CreateWindowExW(WS_EX_TOPMOST | ExStyle, L"Win11Frame", L"Windows 11 frame", Style, 200, 160, 480, 320, NULL,
+                             NULL, GetModuleHandleW(NULL), NULL);
+    ok(Window != NULL, "CreateWindowEx failed with %lu\n", GetLastError());
+    if (!Window)
+        return NULL;
+    DwmSetWindowAttribute(Window, DWMWA_TRANSITIONS_FORCEDISABLED, &NoTransition, sizeof(NoTransition));
+    if (OwnCaption)
+        ok(DwmExtendFrameIntoClientArea(Window, &Band) == S_OK, "The frame was not extended\n");
+    SetWindowPos(Window, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    ShowWindow(Window, SW_SHOWNORMAL);
+    SetForegroundWindow(Window);
+    RedrawWindow(Window, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+    ok(DwmFlush() == S_OK, "DwmFlush failed\n");
+    ok(DwmFlush() == S_OK, "DwmFlush failed\n");
+    return Window;
+}
+
+static VOID
+TestGeometry(VOID)
+{
+    TITLEBARINFOEX Bar = { sizeof(Bar) };
+    RECT Window, Client, Visible, Bounds, Inner;
+    POINT Origin = { 0, 0 };
+    LONG Width, Border, Resize;
+    HWND Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    UINT Dpi;
+
+    if (!Frame)
+        return;
+    Dpi = GetDpiForWindow(Frame);
+    Width = MulDiv(46, Dpi, 96);
+    Border = GetSystemMetrics(SM_CXBORDER);
+    Resize = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+    GetWindowRect(Frame, &Window);
+    GetClientRect(Frame, &Client);
+    ClientToScreen(Frame, &Origin);
+    OffsetRect(&Client, Origin.x, Origin.y);
+    ok(DwmGetWindowAttribute(Frame, DWMWA_EXTENDED_FRAME_BOUNDS, &Visible, sizeof(Visible)) == S_OK, "No frame bounds\n");
+    ok(Visible.top == Window.top && Visible.left == Window.left + Resize - Border &&
+           Visible.right == Window.right - Resize + Border && Visible.bottom == Window.bottom - Resize + Border,
+       "The visible frame is %s in the window %s with a resize border of %ld\n", wine_dbgstr_rect(&Visible),
+       wine_dbgstr_rect(&Window), Resize);
+
+    SendMessageW(Frame, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Bar);
+    ok(Bar.rgrect[5].right - Bar.rgrect[5].left == Width && Bar.rgrect[3].right - Bar.rgrect[3].left == Width &&
+           Bar.rgrect[2].right - Bar.rgrect[2].left == Width,
+       "The caption buttons are %ld, %ld and %ld wide instead of %ld\n", Bar.rgrect[2].right - Bar.rgrect[2].left,
+       Bar.rgrect[3].right - Bar.rgrect[3].left, Bar.rgrect[5].right - Bar.rgrect[5].left, Width);
+    ok(Bar.rgrect[5].right == Client.right && Bar.rgrect[3].right == Bar.rgrect[5].left &&
+           Bar.rgrect[2].right == Bar.rgrect[3].left,
+       "The buttons end at %ld, %ld and %ld, the client area at %ld\n", Bar.rgrect[2].right, Bar.rgrect[3].right,
+       Bar.rgrect[5].right, Client.right);
+    ok(Bar.rgrect[5].top - Window.top <= Border && Bar.rgrect[5].bottom == Client.top,
+       "The close button spans %ld to %ld, the caption %ld to %ld\n", Bar.rgrect[5].top, Bar.rgrect[5].bottom,
+       Window.top, Client.top);
+    ok(DwmGetWindowAttribute(Frame, DWMWA_CAPTION_BUTTON_BOUNDS, &Bounds, sizeof(Bounds)) == S_OK, "No button bounds\n");
+    ok(Bounds.left == Bar.rgrect[2].left - Window.left && Bounds.right == Bar.rgrect[5].right - Window.left,
+       "DWMWA_CAPTION_BUTTON_BOUNDS is %s, the buttons span %ld to %ld\n", wine_dbgstr_rect(&Bounds),
+       Bar.rgrect[2].left - Window.left, Bar.rgrect[5].right - Window.left);
+
+    Inner = Bar.rgrect[5];
+    ok(SendMessageW(Frame, WM_NCHITTEST, 0, MAKELPARAM(Inner.right - 1, Inner.bottom - 1)) == HTCLOSE,
+       "The last pixel of the close button is not HTCLOSE\n");
+    ok(SendMessageW(Frame, WM_NCHITTEST, 0, MAKELPARAM(Inner.left, Inner.bottom - 1)) == HTCLOSE &&
+           SendMessageW(Frame, WM_NCHITTEST, 0, MAKELPARAM(Inner.left - 1, Inner.bottom - 1)) == HTMAXBUTTON,
+       "The close and maximize buttons do not meet at %ld\n", Inner.left);
+    ok(SendMessageW(Frame, WM_NCHITTEST, 0, MAKELPARAM(Window.left + 1, Client.top + 40)) == HTLEFT &&
+           SendMessageW(Frame, WM_NCHITTEST, 0, MAKELPARAM(Window.right - 2, Client.top + 40)) == HTRIGHT &&
+           SendMessageW(Frame, WM_NCHITTEST, 0, MAKELPARAM(Client.left + 100, Window.bottom - 2)) == HTBOTTOM,
+       "The invisible borders do not resize the window\n");
+    DestroyWindow(Frame);
+}
+
+static UINT
+CountOther(HWND Frame, COLORREF Color)
+{
+    RECT Window, Bounds;
+    UINT Count = 0;
+    HDC Screen;
+
+    GetWindowRect(Frame, &Window);
+    SetRectEmpty(&Bounds);
+    ok(DwmGetWindowAttribute(Frame, DWMWA_CAPTION_BUTTON_BOUNDS, &Bounds, sizeof(Bounds)) == S_OK && !IsRectEmpty(&Bounds),
+       "No button bounds\n");
+    Screen = GetDC(NULL);
+    for (LONG y = Bounds.top + 10; y < Bounds.bottom - 4; y++)
+    {
+        for (LONG x = Bounds.left + 1; x < Bounds.right - 12; x++)
+        {
+            COLORREF Pixel = GetPixel(Screen, Window.left + x, Window.top + y);
+
+            if (abs(GetRValue(Pixel) - GetRValue(Color)) > 2 || abs(GetGValue(Pixel) - GetGValue(Color)) > 2 ||
+                abs(GetBValue(Pixel) - GetBValue(Color)) > 2)
+                Count++;
+        }
+    }
+    ReleaseDC(NULL, Screen);
+    return Count;
+}
+
+static VOID
+TestOwnButtons(VOID)
+{
+    COLORREF Own = RGB((OWN_COLOR >> 16) & 0xFF, (OWN_COLOR >> 8) & 0xFF, OWN_COLOR & 0xFF);
+    POINT Saved;
+    HWND Frame;
+    UINT Count;
+
+    GetCursorPos(&Saved);
+    SetCursorPos(10, 10);
+    Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, TRUE, 0xFF000000u | OWN_COLOR);
+    if (Frame)
+    {
+        Count = CountOther(Frame, Own);
+        ok(Count == 0, "DWM drew %u pixels of its caption buttons over the program's own opaque caption\n", Count);
+        DestroyWindow(Frame);
+    }
+    Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, TRUE, 0);
+    if (Frame)
+    {
+        RECT Window, Bounds;
+        COLORREF Back;
+        HDC Screen = GetDC(NULL);
+
+        GetWindowRect(Frame, &Window);
+        DwmGetWindowAttribute(Frame, DWMWA_CAPTION_BUTTON_BOUNDS, &Bounds, sizeof(Bounds));
+        Back = GetPixel(Screen, Window.left + Bounds.left + 3, Window.top + (Bounds.top + Bounds.bottom) / 2);
+        ReleaseDC(NULL, Screen);
+        Count = CountOther(Frame, Back);
+        ok(Count > 20, "Only %u pixels of DWM's caption buttons show through the transparent caption\n", Count);
+        DestroyWindow(Frame);
+    }
+    SetCursorPos(Saved.x, Saved.y);
+}
+
+static VOID
+TestTransparentBorder(VOID)
+{
+    HWND Below, Frame;
+    RECT Window;
+    COLORREF Pixel;
+    HDC Screen;
+
+    Below = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", NULL, WS_POPUP | WS_VISIBLE | SS_WHITERECT, 100, 100,
+                            700, 500, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    ok(Below != NULL, "CreateWindowEx failed with %lu\n", GetLastError());
+    UpdateWindow(Below);
+    Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    if (Frame)
+    {
+        GetWindowRect(Frame, &Window);
+        Screen = GetDC(NULL);
+        Pixel = GetPixel(Screen, Window.left + 1, Window.top + 60);
+        ReleaseDC(NULL, Screen);
+        ok(GetRValue(Pixel) > 128 && GetGValue(Pixel) > 128 && GetBValue(Pixel) > 128,
+           "The resize border shows 0x%06lx instead of the shaded white window below\n", Pixel);
+        DestroyWindow(Frame);
+    }
+    DestroyWindow(Below);
+}
+
+START_TEST(win11_frame)
+{
+    WNDCLASSW Class = { 0, FrameProc, 0, 0, GetModuleHandleW(NULL), NULL, NULL, (HBRUSH)(COLOR_WINDOW + 1), NULL,
+                        L"Win11Frame" };
+    BOOL Composed = FALSE;
+
+    if (FAILED(DwmIsCompositionEnabled(&Composed)) || !Composed || !IsThemeActive())
+    {
+        skip("The compositor or the visual style is not active\n");
+        return;
+    }
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    Class.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    ok(RegisterClassW(&Class) != 0, "RegisterClass failed with %lu\n", GetLastError());
+    ok(DWM_CORNER_RADIUS_96 == 8, "Top-level windows have a corner radius of %u\n", DWM_CORNER_RADIUS_96);
+    TestGeometry();
+    TestOwnButtons();
+    TestTransparentBorder();
+    UnregisterClassW(L"Win11Frame", GetModuleHandleW(NULL));
+}

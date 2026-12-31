@@ -6221,7 +6221,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
     BOOL PaintDamageDeferred = FALSE;
     BOOL ReadyDamage = FALSE;
     BOOL AnimRunning = FALSE;
-    BOOL ResizeOnly;
+    ULONG ResizeOnly;
     BOOL PositionDamageValid;
     BOOLEAN Direct;
     RECTL PositionDamage;
@@ -6851,14 +6851,14 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
                 }
             }
         }
-        ResizeOnly = !(w->style & (WS_CHILD | WS_MINIMIZE | WS_MAXIMIZE)) &&
-                     IntCompositionFrameProperty(w, AtomDwmResizeOnlyFrame) != 0;
+        ResizeOnly = (w->style & (WS_CHILD | WS_MINIMIZE | WS_MAXIMIZE)) ? 0 :
+                     (ULONG)IntCompositionFrameProperty(w, AtomDwmResizeOnlyFrame);
         if (!(w->style & (WS_CHILD | WS_MINIMIZE)) &&
             ((w->style & WS_THICKFRAME) || (w->style & WS_CAPTION) == WS_CAPTION))
         {
             PDWM_WIN Frame = &g_DwmFrameWindows[count];
-            LONG EdgeX = ResizeOnly ? 0 : UserGetSystemMetrics(SM_CXBORDER);
-            LONG EdgeY = ResizeOnly ? 0 : UserGetSystemMetrics(SM_CYBORDER);
+            LONG EdgeX = ResizeOnly == DWM_RESIZE_ONLY_ALL ? 0 : UserGetSystemMetrics(SM_CXBORDER);
+            LONG EdgeY = ResizeOnly == DWM_RESIZE_ONLY_ALL ? 0 : UserGetSystemMetrics(SM_CYBORDER);
             SIZE Border;
 
             if (w->style & WS_MAXIMIZE)
@@ -6886,7 +6886,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
                 Frame->ResizeBorderLeft = max(0, min(Border.cx, Frame->ClientX) - EdgeX);
                 Frame->ResizeBorderRight = max(0, min(Border.cx, Frame->cx - Frame->ClientX - Frame->ClientWidth) - EdgeX);
                 Frame->ResizeBorderBottom = max(0, min(Border.cy, Frame->cy - Frame->ClientY - Frame->ClientHeight) - EdgeY);
-                if (ResizeOnly)
+                if (ResizeOnly == DWM_RESIZE_ONLY_ALL)
                     Frame->ResizeBorderTop = max(0, min(Border.cy, Frame->ClientY));
             }
         }
