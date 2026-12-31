@@ -459,6 +459,51 @@ static void TestBer(void)
     ber_bvfree(Flat);
 }
 
+/* X.690: a bit string starts with the number of unused bits in its last byte */
+static void TestBitString(void)
+{
+    static BYTE Data[6 + 0x40000] = { 0x03, 0x83, 0x04, 0x00, 0x01, 0x04 };
+    static BYTE Short[] = { 0x03, 0x02, 0x00, 0xa5 };
+    BERVAL Large = { sizeof(Data), (char *)Data }, Small = { sizeof(Short), (char *)Short };
+    BerElement *Ber;
+    char *Bits = NULL;
+    ULONG Count = 0;
+
+    Ber = ber_init(&Small);
+    ok(ber_scanf(Ber, (char *)"B", &Bits, &Count) != LBER_ERROR, "ber_scanf failed\n");
+    ok(Count == 8 && Bits && (BYTE)Bits[0] == 0xa5, "%lu bits\n", Count);
+    ldap_memfreeA(Bits);
+    ber_free(Ber, 1);
+
+    /* The count is in bits: as many bytes would be far behind the data */
+    memset(Data + 6, 0xa5, sizeof(Data) - 6);
+    Bits = NULL;
+    Ber = ber_init(&Large);
+    ok(ber_scanf(Ber, (char *)"B", &Bits, &Count) != LBER_ERROR, "ber_scanf failed\n");
+    ok(Count == 0x40000 * 8 - 4, "%lu bits\n", Count);
+    ok(Bits && !memcmp(Bits, Data + 6, 0x40000), "Wrong bits\n");
+    ldap_memfreeA(Bits);
+    ber_free(Ber, 1);
+}
+
+static void TestEmptySequence(void)
+{
+    static const char *const Formats[] = { "v", "V" };
+    BERVAL Data = { 2, (char *)"\x30\x00" };
+    BerElement *Ber;
+    void *Result;
+    ULONG Index;
+
+    for (Index = 0; Index < RTL_NUMBER_OF(Formats); Index++)
+    {
+        Ber = ber_init(&Data);
+        Result = (void *)1;
+        ok(ber_scanf(Ber, (char *)Formats[Index], &Result) != LBER_ERROR, "%s: ber_scanf failed\n", Formats[Index]);
+        ok(Result == NULL, "%s: %p\n", Formats[Index], Result);
+        ber_free(Ber, 1);
+    }
+}
+
 static void TestUnicode(void)
 {
     /* RFC 3629 */
@@ -485,6 +530,8 @@ START_TEST(LdapResults)
     if (Listener == INVALID_SOCKET)
         return;
     TestBer();
+    TestBitString();
+    TestEmptySequence();
     TestUnicode();
     for (Form = 0; Form < 3; Form++)
     {
