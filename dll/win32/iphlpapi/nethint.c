@@ -148,10 +148,34 @@ GetAdapterLevel(const IP_ADAPTER_ADDRESSES *Adapter)
     return RankLevel(Level4) >= RankLevel(Level6) ? Level4 : Level6;
 }
 
+/* TODO: Windows also has a metered setting for each network; here only the setting of the medium exists */
+static NL_NETWORK_CONNECTIVITY_COST_HINT
+GetAdapterCost(const IP_ADAPTER_ADDRESSES *Adapter)
+{
+    DWORD Value, Size = sizeof(Value);
+    PCWSTR Medium = L"Default";
+
+    if (Adapter->IfType == IF_TYPE_ETHERNET_CSMACD)
+        Medium = L"Ethernet";
+    else if (Adapter->IfType == IF_TYPE_IEEE80211)
+        Medium = L"WiFi";
+
+    if (RegGetValueW(HKEY_LOCAL_MACHINE,
+                     L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\DefaultMediaCost",
+                     Medium, RRF_RT_REG_DWORD, NULL, &Value, &Size))
+    {
+        return NetworkConnectivityCostHintUnknown;
+    }
+    if (Value == 1)
+        return NetworkConnectivityCostHintUnrestricted;
+    return Value == 2 ? NetworkConnectivityCostHintFixed : NetworkConnectivityCostHintUnknown;
+}
+
 static DWORD
 GetHint(NET_IFINDEX Index, NL_NETWORK_CONNECTIVITY_HINT *Hint)
 {
     NL_NETWORK_CONNECTIVITY_LEVEL_HINT Best = NetworkConnectivityLevelHintNone, Level;
+    NL_NETWORK_CONNECTIVITY_COST_HINT Cost = NetworkConnectivityCostHintUnknown;
     IP_ADAPTER_ADDRESSES *Adapters, *Adapter;
     DWORD Error;
 
@@ -165,16 +189,17 @@ GetHint(NET_IFINDEX Index, NL_NETWORK_CONNECTIVITY_HINT *Hint)
             continue;
         Level = GetAdapterLevel(Adapter);
         if (RankLevel(Level) > RankLevel(Best))
+        {
             Best = Level;
+            Cost = GetAdapterCost(Adapter);
+        }
     }
     if (Adapters)
         HeapFree(GetProcessHeap(), 0, Adapters);
 
     ZeroMemory(Hint, sizeof(*Hint));
     Hint->ConnectivityLevel = Best;
-    /* TODO: read the metered setting of the connection profile */
-    Hint->ConnectivityCost = Best == NetworkConnectivityLevelHintNone ? NetworkConnectivityCostHintUnknown
-                                                                      : NetworkConnectivityCostHintUnrestricted;
+    Hint->ConnectivityCost = Cost;
     return NO_ERROR;
 }
 
