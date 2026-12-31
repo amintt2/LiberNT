@@ -314,6 +314,7 @@ set(COMPAT_RUNTIME_MODULES
     objsel
     odbc32
     odbccp32
+    offreg
     ole32
     oleacc
     oleaut32
