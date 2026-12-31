@@ -133,6 +133,13 @@ public:
                 pdbi->ptIntegral.y = GET_Y_LPARAM(size);
             }
 
+            /* These buttons are as high as the band, so they cannot limit its height */
+            if (ShellTrayInStrip(m_hWnd))
+            {
+                pdbi->ptMinSize.y = ShellScaleForDpi(40);
+                pdbi->ptIntegral.y = 1;
+            }
+
             /* Ignored: pdbi->ptMaxSize.x */
             pdbi->ptMaxSize.y = -1;
 
