@@ -2740,6 +2740,40 @@ LdrpConvertCorImageHeader(
     return STATUS_SUCCESS;
 }
 
+static
+VOID
+LdrpInitializeLongPaths(
+    _Inout_ PPEB Peb)
+{
+    static const WCHAR Namespace[] = L"http://schemas.microsoft.com/SMI/2016/WindowsSettings";
+    UNICODE_STRING KeyName =
+        RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\FileSystem");
+    UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"LongPathsEnabled");
+    KEY_VALUE_PARTIAL_INFORMATION Value;
+    OBJECT_ATTRIBUTES Attributes;
+    WCHAR Setting[16];
+    NTSTATUS Status;
+    ULONG Length;
+    HANDLE Key;
+
+    C_ASSERT(sizeof(Value) >= FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG));
+    ASSERT(!Peb->IsLongPathAwareProcess);
+
+    /* The size leaves out the terminating null */
+    Status = RtlQueryActivationContextApplicationSettings(0, NULL, Namespace, L"longPathAware", Setting,
+                                                          RTL_NUMBER_OF(Setting) - 1, NULL);
+    if (!NT_SUCCESS(Status) || _wcsicmp(Setting, L"true") != 0)
+        return;
+
+    InitializeObjectAttributes(&Attributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(NtOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
+        return;
+    Status = NtQueryValueKey(Key, &ValueName, KeyValuePartialInformation, &Value, sizeof(Value), &Length);
+    NtClose(Key);
+    if (NT_SUCCESS(Status) && Value.Type == REG_DWORD && Value.DataLength == sizeof(ULONG))
+        Peb->IsLongPathAwareProcess = *(PULONG)Value.Data == 1;
+}
+
 NTSTATUS
 NTAPI
 LdrpInitializeProcess(IN PCONTEXT Context,
@@ -3351,6 +3385,7 @@ LdrpInitializeProcess(IN PCONTEXT Context,
 
     ASSERT(LdrpImageEntry->DllBase == Peb->ImageBaseAddress);
     RtlpInitializeActCtx(&OldShimData);
+    LdrpInitializeLongPaths(Peb);
 
     /* Check if the Application Verifier was enabled */
     if (Peb->NtGlobalFlag & FLG_APPLICATION_VERIFIER)

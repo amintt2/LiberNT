@@ -246,6 +246,7 @@ extern void func_LoadLibraryEmptyName(void);
 extern void func_LoadLibraryExW(void);
 extern void func_LoaderForwards(void);
 extern void func_LockFileClose(void);
+extern void func_LongPathAware(void);
 extern void func_LockFileEx(void);
 extern void func_QuantumRoundRobin(void);
 extern void func_RegisterWaitPeriodic(void);
@@ -672,6 +673,7 @@ const struct test winetest_testlist[] =
     { "LoadLibraryExW",              func_LoadLibraryExW },
     { "LoaderForwards",              func_LoaderForwards },
     { "LockFileClose",               func_LockFileClose },
+    { "LongPathAware",               func_LongPathAware },
     { "LockFileEx",                  func_LockFileEx },
     { "SignaturePolicyCatalog",         func_SignaturePolicyCatalog },
     { "SignaturePolicyNested",         func_SignaturePolicyNested },

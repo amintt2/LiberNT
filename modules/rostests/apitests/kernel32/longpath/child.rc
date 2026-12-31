@@ -1,0 +1,9 @@
+/*
+ * PROJECT:     LiberNT API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Embed the manifest that asks for long paths
+ * COPYRIGHT:   Copyright 2027 LiberNT
+ */
+
+#include <winuser.h>
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "../xmlns.manifest"
