@@ -5,7 +5,8 @@ list(APPEND SOURCE
     main.c
     mediatype.c
     queue.c
-    sample.c)
+    sample.c
+    videoformat.c)
 
 add_library(mfplat MODULE ${SOURCE} ${CMAKE_CURRENT_BINARY_DIR}/mfplat.def ${CMAKE_CURRENT_BINARY_DIR}/mfplat_stubs.c)
 set_module_type(mfplat win32dll)

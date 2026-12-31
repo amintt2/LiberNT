@@ -28,16 +28,16 @@
 @ stdcall MFBeginRegisterWorkQueueWithMMCSSEx(long wstr long long ptr ptr) rtworkq.RtwqBeginRegisterWorkQueueWithMMCSS
 @ stdcall MFBeginUnregisterWorkQueueWithMMCSS(long ptr ptr) rtworkq.RtwqBeginUnregisterWorkQueueWithMMCSS
 @ stub MFBlockThread
-@ stub MFCalculateBitmapImageSize
+@ stdcall MFCalculateBitmapImageSize(ptr long ptr ptr)
 @ stdcall MFCalculateImageSize(ptr long long ptr)
 @ stdcall MFCancelCreateFile(ptr)
 @ stdcall MFCancelWorkItem(int64) rtworkq.RtwqCancelWorkItem
 @ stdcall MFCompareFullToPartialMediaType(ptr ptr)
 @ stub MFCompareSockaddrAddresses
-@ stub MFConvertColorInfoFromDXVA
+@ stdcall MFConvertColorInfoFromDXVA(ptr long)
 @ stdcall MFConvertColorInfoToDXVA(ptr ptr)
-@ stub MFConvertFromFP16Array
-@ stub MFConvertToFP16Array
+@ stdcall MFConvertFromFP16Array(ptr ptr long)
+@ stdcall MFConvertToFP16Array(ptr ptr long)
 @ stdcall MFCopyImage(ptr long ptr long long long)
 @ stdcall MFCreate2DMediaBuffer(long long long long ptr)
 @ stdcall MFCreateAMMediaTypeFromMFMediaType(ptr int128 ptr)
@@ -79,8 +79,8 @@
 @ stub MFCreateURLFromPath
 @ stub MFCreateUdpSockets
 @ stdcall MFCreateVideoMediaType(ptr ptr)
-@ stub MFCreateVideoMediaTypeFromBitMapInfoHeader
-@ stub MFCreateVideoMediaTypeFromBitMapInfoHeaderEx
+@ stdcall MFCreateVideoMediaTypeFromBitMapInfoHeader(ptr long long long int64 int64 int64 long ptr)
+@ stdcall MFCreateVideoMediaTypeFromBitMapInfoHeaderEx(ptr long long long long int64 long long long ptr)
 @ stdcall MFCreateVideoMediaTypeFromSubtype(ptr ptr)
 @ stub MFCreateVideoMediaTypeFromVideoInfoHeader2
 @ stdcall MFCreateVideoMediaTypeFromVideoInfoHeader(ptr long long long long int64 ptr ptr)
@@ -103,7 +103,7 @@
 @ stub MFGetConfigurationPolicy
 @ stub MFGetConfigurationStore
 @ stub MFGetConfigurationString
-@ stub MFGetMFTMerit
+@ stdcall MFGetMFTMerit(ptr long ptr ptr)
 @ stub MFGetNumericNameFromSockaddr
 @ stdcall MFGetPlaneSize(long long long ptr)
 @ stub MFGetPlatform
@@ -113,7 +113,7 @@
 @ stdcall MFGetStrideForBitmapInfoHeader(long long ptr)
 @ stdcall MFGetSystemTime()
 @ stdcall MFGetTimerPeriodicity(ptr)
-@ stub MFGetUncompressedVideoFormat
+@ stdcall MFGetUncompressedVideoFormat(ptr)
 @ stdcall MFGetWorkQueueMMCSSClass(long ptr ptr) rtworkq.RtwqGetWorkQueueMMCSSClass
 @ stdcall MFGetWorkQueueMMCSSTaskId(long ptr) rtworkq.RtwqGetWorkQueueMMCSSTaskId
 @ stdcall MFGetWorkQueueMMCSSPriority(long ptr) rtworkq.RtwqGetWorkQueueMMCSSPriority
@@ -128,7 +128,7 @@
 @ stdcall MFInitMediaTypeFromVideoInfoHeader2(ptr ptr long ptr)
 @ stdcall MFInitMediaTypeFromVideoInfoHeader(ptr ptr long ptr)
 @ stdcall MFInitMediaTypeFromWaveFormatEx(ptr ptr long)
-@ stub MFInitVideoFormat
+@ stdcall MFInitVideoFormat(ptr long)
 @ stdcall MFInitVideoFormat_RGB(ptr long long long)
 @ stdcall MFInvokeCallback(ptr)
 @ stub MFJoinIoPort
@@ -178,7 +178,7 @@
 @ stdcall MFUnlockPlatform() rtworkq.RtwqUnlockPlatform
 @ stdcall MFUnlockWorkQueue(long) rtworkq.RtwqUnlockWorkQueue
 @ stdcall MFUnwrapMediaType(ptr ptr)
-@ stub MFValidateMediaTypeSize
+@ stdcall MFValidateMediaTypeSize(int128 ptr long)
 @ stdcall MFWrapMediaType(ptr ptr ptr ptr)
 @ stdcall -ret64 MFllMulDiv(int64 int64 int64 int64)
 @ stub PropVariantFromStream
