@@ -8,6 +8,7 @@
 #include <apitest.h>
 #include <windows.h>
 #include <winwlx.h>
+#include "signinpage.h"
 
 #define WM_RUN_NOTICE    (WM_APP + 100)
 #define WM_OPEN_SIGN_IN  (WM_APP + 101)
@@ -65,8 +66,8 @@ HasText(PCWSTR ValueName)
 }
 
 /* The setting that leaves the page out, or NULL on a system that has to show it */
-static PCSTR
-WhyNoPage(VOID)
+PCSTR
+WhyNoSignInPage(VOID)
 {
     if (GetSystemMetrics(SM_REMOTESESSION))
         return "a remote session";
@@ -207,7 +208,7 @@ START_TEST(SignInPage)
     VOID (WINAPI *DisplayNotice)(PVOID);
     HMODULE Module = LoadLibraryW(L"msgina.dll");
     WCHAR Station[] = L"WinSta0";
-    PCSTR Reason = WhyNoPage();
+    PCSTR Reason = WhyNoSignInPage();
 
     Initialize = Module ? (void *)GetProcAddress(Module, "WlxInitialize") : NULL;
     DisplayNotice = Module ? (void *)GetProcAddress(Module, "WlxDisplaySASNotice") : NULL;

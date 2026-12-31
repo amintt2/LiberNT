@@ -3,6 +3,7 @@ add_executable(msgina_apitest
     PowerDialogKeys.c
     SecurityScreenKeys.c
     ShellDimScreen.cpp
+    SignInAccess.c
     SignInPage.c
     testlist.c)
 
