@@ -65,11 +65,21 @@ void set_profile_header( const struct profile *profile, const PROFILEHEADER *hea
 
 DWORD get_tag_count( const struct profile *profile )
 {
+#ifdef __LIBERNT__
+    DWORD num_tags;
+
+    if (profile->size < sizeof(PROFILEHEADER) + sizeof(DWORD)) return 0;
+    num_tags = *(DWORD *)(profile->data + sizeof(PROFILEHEADER));
+    adjust_endianness32( &num_tags );
+    if (num_tags > (profile->size - sizeof(PROFILEHEADER) - sizeof(DWORD)) / sizeof(struct tag_entry)) return 0;
+    return num_tags;
+#else
     DWORD num_tags = *(DWORD *)(profile->data + sizeof(PROFILEHEADER));
     adjust_endianness32( &num_tags );
     if ((const BYTE *)(first_tag( profile ) + num_tags) > (const BYTE *)profile->data + profile->size)
         return 0;
     return num_tags;
+#endif
 }
 
 BOOL get_tag_entry( const struct profile *profile, DWORD index, struct tag_entry *tag )

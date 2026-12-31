@@ -17,6 +17,7 @@
 #define TABLE_START 128
 #define ENTRY_SIZE 12
 #define MAX_PROFILE_SIZE 0x7fffff00
+#define MAX_TAGS 1024
 
 #define NAMED_COLOR2_TYPE 0x6e636c32 /* 'ncl2' */
 #define NAMED_COLOR2_HEADER 84
@@ -53,7 +54,7 @@ static struct tag *read_table( const unsigned char *data, unsigned int size, uns
 
     if (size < TABLE_START + 4) return NULL;
     *count = get32( data + TABLE_START );
-    if (*count > (size - TABLE_START - 4) / ENTRY_SIZE) return NULL;
+    if (*count > (size - TABLE_START - 4) / ENTRY_SIZE || *count > MAX_TAGS) return NULL;
     if (!(tags = calloc( *count + 1, sizeof(*tags) ))) return NULL;
 
     for (i = 0; i < *count; i++)
