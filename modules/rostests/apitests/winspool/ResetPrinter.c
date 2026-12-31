@@ -31,7 +31,7 @@ static BOOL GetDefaults(HANDLE Printer, DEVMODEW *Mode, SIZE_T Size)
     return Result;
 }
 
-static short JobCopies(HANDLE Printer)
+static short JobCopies(HANDLE Printer, DWORD *JobId)
 {
     WCHAR Name[] = L"LiberNT ResetPrinter test", Datatype[] = L"RAW";
     DOC_INFO_1W Doc = { Name, NULL, Datatype };
@@ -41,6 +41,8 @@ static short JobCopies(HANDLE Printer)
 
     Job = StartDocPrinterW(Printer, 1, (BYTE *)&Doc);
     ok(Job != 0, "StartDocPrinterW failed with error %lu\n", GetLastError());
+    if (JobId)
+        *JobId = Job;
     if (!Job)
         return Copies;
 
@@ -90,17 +92,17 @@ static void Test_Reset(HANDLE Printer)
         return;
     }
 
-    Original = JobCopies(Printer);
+    Original = JobCopies(Printer, NULL);
     Mode.dmCopies = Original + 6;
     Mode.dmFields |= DM_COPIES;
     Defaults.pDatatype = NULL;
     Defaults.pDevMode = &Mode;
     ok(ResetPrinterW(Printer, &Defaults), "Error %lu\n", GetLastError());
-    ok(JobCopies(Printer) == Original + 6, "New jobs do not use the new device mode\n");
+    ok(JobCopies(Printer, NULL) == Original + 6, "New jobs do not use the new device mode\n");
 
     Defaults.pDevMode = (DEVMODEW *)-1;
     ok(ResetPrinterW(Printer, &Defaults), "Error %lu\n", GetLastError());
-    ok(JobCopies(Printer) == Original, "New jobs do not use the default device mode again\n");
+    ok(JobCopies(Printer, NULL) == Original, "New jobs do not use the default device mode again\n");
 }
 
 static DWORD CALLBACK WaitThread(void *Printer)
@@ -108,33 +110,103 @@ static DWORD CALLBACK WaitThread(void *Printer)
     return WaitForPrinterChange(Printer, PRINTER_CHANGE_ADD_JOB);
 }
 
-static void Test_Wait(HANDLE Printer)
+#define MAX_TRIES 10
+
+/* Whether the notification contains a job that this test did not add. Without the list of jobs nobody knows. */
+static BOOL SawOtherJob(HANDLE Change, const DWORD *Own, DWORD Count)
 {
-    HANDLE Thread;
-    DWORD Change = 0, Tries;
+    PRINTER_NOTIFY_INFO *Info = NULL;
+    BOOL Other = FALSE;
+    DWORD Flags, i, j;
+
+    if (WaitForSingleObject(Change, 5000) != WAIT_OBJECT_0)
+        return FALSE;
+    if (!FindNextPrinterChangeNotification(Change, &Flags, NULL, (void **)&Info) || !Info)
+        return TRUE;
+
+    if (Info->Flags & PRINTER_NOTIFY_INFO_DISCARDED)
+        Other = TRUE;
+    for (i = 0; i < Info->Count; i++)
+    {
+        for (j = 0; j < Count && Own[j] != Info->aData[i].Id; j++)
+            ;
+        if (Info->aData[i].Type == JOB_NOTIFY_TYPE && j == Count)
+            Other = TRUE;
+    }
+    FreePrinterNotifyInfo(Info);
+    return Other;
+}
+
+/* Returns FALSE if a thread still uses the handle */
+static BOOL Test_Wait(HANDLE Printer, WCHAR *Name)
+{
+    WORD Fields[] = { JOB_NOTIFY_FIELD_DOCUMENT };
+    PRINTER_NOTIFY_OPTIONS_TYPE Type = { JOB_NOTIFY_TYPE, 0, 0, 0, _countof(Fields), Fields };
+    PRINTER_NOTIFY_OPTIONS Options = { 2, 0, 1, &Type };
+    HANDLE Thread, Watcher, Change;
+    DWORD Jobs[MAX_TRIES] = { 0 }, Result = 0, Tries = 0;
+    BOOL Early, Done;
 
     SetLastError(0xdeadbeef);
     ok(WaitForPrinterChange(NULL, PRINTER_CHANGE_ADD_JOB) == 0, "Succeeded without a handle\n");
     ok(GetLastError() == ERROR_INVALID_HANDLE, "Error %lu\n", GetLastError());
 
-    Thread = CreateThread(NULL, 0, WaitThread, Printer, 0, NULL);
-    if (!Thread)
-        return;
+    /* Other programs can print too. This handle tells whose jobs were added since before the wait. */
+    if (!OpenPrinterW(Name, &Watcher, NULL))
+    {
+        ok(FALSE, "OpenPrinterW failed with error %lu\n", GetLastError());
+        return TRUE;
+    }
+    Change = FindFirstPrinterChangeNotification(Watcher, PRINTER_CHANGE_ADD_JOB, 0, &Options);
+    ok(Change != INVALID_HANDLE_VALUE, "FindFirstPrinterChangeNotification failed with error %lu\n", GetLastError());
+    if (Change == INVALID_HANDLE_VALUE)
+    {
+        ClosePrinter(Watcher);
+        return TRUE;
+    }
 
-    ok(WaitForSingleObject(Thread, 300) == WAIT_TIMEOUT, "Returned without a change\n");
-    for (Tries = 0; Tries < 10; Tries++)
+    Thread = CreateThread(NULL, 0, WaitThread, Printer, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed with error %lu\n", GetLastError());
+    if (!Thread)
     {
-        JobCopies(Printer);
-        if (WaitForSingleObject(Thread, 500) == WAIT_OBJECT_0)
-            break;
+        FindClosePrinterChangeNotification(Change);
+        ClosePrinter(Watcher);
+        return TRUE;
     }
-    ok(Tries < 10, "The new job was not reported\n");
-    if (Tries < 10)
+
+    Early = Done = WaitForSingleObject(Thread, 300) == WAIT_OBJECT_0;
+    while (!Done && Tries < MAX_TRIES)
     {
-        GetExitCodeThread(Thread, &Change);
-        ok(Change & PRINTER_CHANGE_ADD_JOB, "Change %lx\n", Change);
+        JobCopies(Printer, &Jobs[Tries++]);
+        Done = WaitForSingleObject(Thread, 500) == WAIT_OBJECT_0;
     }
+
+    if (Done && SawOtherJob(Change, Jobs, Tries))
+    {
+        skip("Another program printed during the test\n");
+    }
+    else
+    {
+        ok(!Early, "Returned without a change\n");
+        ok(Done, "The new job was not reported\n");
+        if (Done)
+        {
+            GetExitCodeThread(Thread, &Result);
+            ok(Result == PRINTER_CHANGE_ADD_JOB, "Change %lx\n", Result);
+        }
+    }
+
+    /* The function gives up after ten minutes */
+    if (!Done)
+    {
+        Done = WaitForSingleObject(Thread, 11 * 60 * 1000) == WAIT_OBJECT_0;
+        ok(Done, "The wait has no end\n");
+    }
+
     CloseHandle(Thread);
+    FindClosePrinterChangeNotification(Change);
+    ClosePrinter(Watcher);
+    return Done;
 }
 
 static void Test_Datatypes(void)
@@ -189,6 +261,6 @@ START_TEST(ResetPrinter)
     }
 
     Test_Reset(Printer);
-    Test_Wait(Printer);
-    ClosePrinter(Printer);
+    if (Test_Wait(Printer, Name))
+        ClosePrinter(Printer);
 }

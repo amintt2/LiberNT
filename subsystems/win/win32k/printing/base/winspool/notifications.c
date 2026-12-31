@@ -13,6 +13,9 @@ C_ASSERT(sizeof(WINSPOOL_V2_NOTIFY_INFO_DATA) == sizeof(PRINTER_NOTIFY_INFO_DATA
 C_ASSERT(FIELD_OFFSET(WINSPOOL_V2_NOTIFY_INFO_DATA, Data) == FIELD_OFFSET(PRINTER_NOTIFY_INFO_DATA, NotifyData));
 C_ASSERT(FIELD_OFFSET(WINSPOOL_V2_NOTIFY_INFO, aData) == FIELD_OFFSET(PRINTER_NOTIFY_INFO, aData));
 
+/* Windows waits for up to 600 seconds, see [MS-RPRN] 3.1.4.10.1 and its product behavior note */
+#define WAIT_FOR_CHANGE_TIMEOUT (600 * 1000)
+
 typedef struct _CHANGE_ENTRY
 {
     LIST_ENTRY Entry;
@@ -261,7 +264,10 @@ DWORD WINAPI
 WaitForPrinterChange(HANDLE hPrinter, DWORD Flags)
 {
     DWORD dwChange = 0;
+    DWORD dwElapsed;
     DWORD dwErrorCode = ERROR_SUCCESS;
+    DWORD dwStart;
+    DWORD dwWait;
     HANDLE hChange;
 
     TRACE("WaitForPrinterChange(%p, %lx)\n", hPrinter, Flags);
@@ -270,9 +276,19 @@ WaitForPrinterChange(HANDLE hPrinter, DWORD Flags)
     if (hChange == INVALID_HANDLE_VALUE)
         return 0;
 
+    // A wake-up without a change continues the same wait, it does not start a new one.
+    dwStart = GetTickCount();
     while (!dwChange)
     {
-        if (WaitForSingleObject(hChange, INFINITE) != WAIT_OBJECT_0 ||
+        dwElapsed = GetTickCount() - dwStart;
+        dwWait = WaitForSingleObject(hChange, dwElapsed < WAIT_FOR_CHANGE_TIMEOUT ? WAIT_FOR_CHANGE_TIMEOUT - dwElapsed : 0);
+        if (dwWait == WAIT_TIMEOUT)
+        {
+            dwChange = PRINTER_CHANGE_TIMEOUT;
+            break;
+        }
+
+        if (dwWait != WAIT_OBJECT_0 ||
             !FindNextPrinterChangeNotification(hChange, &dwChange, NULL, NULL))
         {
             dwErrorCode = GetLastError();
