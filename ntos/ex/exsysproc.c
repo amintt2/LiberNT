@@ -175,12 +175,18 @@ ExpCountProcessThreads(
     PLIST_ENTRY Entry;
     ULONG Count = 0;
 
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared(&Process->ProcessLock);
+
     for (Entry = Process->ThreadListHead.Flink;
          Entry != &Process->ThreadListHead;
          Entry = Entry->Flink)
     {
         Count++;
     }
+
+    ExReleasePushLockShared(&Process->ProcessLock);
+    KeLeaveCriticalRegion();
 
     return Count;
 }
@@ -417,6 +423,9 @@ ExpQueryProcessInformation(
                 ThreadRecord += ThreadSize;
                 Written++;
             }
+
+            /* The process got another thread after they were counted */
+            if (Thread != NULL) ObDereferenceObject(Thread);
 
             /* A thread that went away leaves one record fewer to read. */
             Info->NumberOfThreads = Written;
