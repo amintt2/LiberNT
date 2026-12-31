@@ -4,6 +4,7 @@
 
 extern void func_LsaResultLeak(void);
 extern void func_RpcBindingLeak(void);
+extern void func_RpcLinger(void);
 extern void func_TraceCallback(void);
 extern void func_TraceClassDelivery(void);
 extern void func_BcdStoreAccess(void);
@@ -149,6 +150,7 @@ const struct test winetest_testlist[] =
 {
     { "LsaResultLeak", func_LsaResultLeak },
     { "RpcBindingLeak", func_RpcBindingLeak },
+    { "RpcLinger", func_RpcLinger },
     { "TraceCallback", func_TraceCallback },
     { "TraceClassDelivery", func_TraceClassDelivery },
     { "BcdStoreAccess", func_BcdStoreAccess },

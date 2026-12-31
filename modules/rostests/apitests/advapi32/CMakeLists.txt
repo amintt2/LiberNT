@@ -5,6 +5,7 @@ add_rpc_files(client ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/seclogon.idl)
 list(APPEND SOURCE
     LsaResultLeak.c
     RpcBindingLeak.c
+    RpcLinger.c
     TokenRegLsaAppMgmt.c
     InstallTraceGuids.c
     AuditPolicy.c

@@ -195,6 +195,16 @@ static RPC_STATUS RPCRT4_CompleteBindingW(RpcBinding* Binding, LPCWSTR NetworkAd
   return RPC_S_OK;
 }
 
+static void RPCRT4_ReleaseAssociation(RpcBinding *Binding)
+{
+  if (!Binding->Assoc) return;
+
+  /* The option is valid for the whole association */
+  if (Binding->Options[RPC_C_OPT_DONT_LINGER]) Binding->Assoc->can_linger = FALSE;
+  RpcAssoc_Release(Binding->Assoc);
+  Binding->Assoc = NULL;
+}
+
 RPC_STATUS RPCRT4_ResolveBinding(RpcBinding* Binding, LPCSTR Endpoint)
 {
   RPC_STATUS status;
@@ -204,8 +214,7 @@ RPC_STATUS RPCRT4_ResolveBinding(RpcBinding* Binding, LPCSTR Endpoint)
   free(Binding->Endpoint);
   Binding->Endpoint = strdup(Endpoint);
 
-  if (Binding->Assoc) RpcAssoc_Release(Binding->Assoc);
-  Binding->Assoc = NULL;
+  RPCRT4_ReleaseAssociation(Binding);
   status = RPCRT4_GetAssociation(Binding->Protseq, Binding->NetworkAddr,
                                  Binding->Endpoint, Binding->NetworkOptions,
                                  &Binding->Assoc);
@@ -251,7 +260,7 @@ RPC_STATUS RPCRT4_ReleaseBinding(RpcBinding* Binding)
     return RPC_S_OK;
 
   TRACE("binding: %p\n", Binding);
-  if (Binding->Assoc) RpcAssoc_Release(Binding->Assoc);
+  RPCRT4_ReleaseAssociation(Binding);
   free(Binding->Endpoint);
   free(Binding->NetworkAddr);
   free(Binding->Protseq);
@@ -263,6 +272,42 @@ RPC_STATUS RPCRT4_ReleaseBinding(RpcBinding* Binding)
   return RPC_S_OK;
 }
 
+void RpcIdentity_Get(RpcIdentity *identity)
+{
+  TOKEN_STATISTICS statistics;
+  DWORD size;
+
+  identity->known = GetTokenInformation(GetCurrentThreadEffectiveToken(), TokenStatistics,
+                                        &statistics, sizeof(statistics), &size);
+  if (!identity->known) return;
+  identity->AuthenticationId = statistics.AuthenticationId;
+  identity->ModifiedId = statistics.ModifiedId;
+  identity->TokenType = statistics.TokenType;
+  identity->ImpersonationLevel = statistics.TokenType == TokenImpersonation ? statistics.ImpersonationLevel
+                                                                            : SecurityAnonymous;
+}
+
+BOOL RpcIdentity_IsEqual(const RpcIdentity *identity1, const RpcIdentity *identity2)
+{
+  return identity1->known && identity2->known &&
+         RtlEqualLuid(&identity1->AuthenticationId, &identity2->AuthenticationId) &&
+         RtlEqualLuid(&identity1->ModifiedId, &identity2->ModifiedId) &&
+         identity1->TokenType == identity2->TokenType &&
+         identity1->ImpersonationLevel == identity2->ImpersonationLevel;
+}
+
+/* With static tracking, the default, a binding keeps the identity of its first call. Dynamic tracking asks at each call. */
+static void RPCRT4_GetBindingIdentity(RpcBinding *Binding, RpcIdentity *identity)
+{
+  BOOL dynamic = Binding->QOS && Binding->QOS->qos->IdentityTracking == RPC_C_QOS_IDENTITY_DYNAMIC;
+
+  EnterCriticalSection(&Binding->Assoc->cs);
+  if (dynamic || !Binding->identity.known)
+    RpcIdentity_Get(&Binding->identity);
+  *identity = Binding->identity;
+  LeaveCriticalSection(&Binding->Assoc->cs);
+}
+
 RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
                               const RPC_SYNTAX_IDENTIFIER *TransferSyntax,
                               const RPC_SYNTAX_IDENTIFIER *InterfaceId, BOOL *from_cache)
@@ -270,8 +315,11 @@ RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
   TRACE("(Binding == ^%p)\n", Binding);
 
   if (!Binding->server) {
+     RpcIdentity identity;
+
+     RPCRT4_GetBindingIdentity(Binding, &identity);
      return RpcAssoc_GetClientConnection(Binding->Assoc, InterfaceId,
-         TransferSyntax, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Connection, from_cache);
+         TransferSyntax, &identity, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Connection, from_cache);
   } else {
     /* we already have a connection with acceptable binding, so use it */
     if (Binding->FromConn) {
@@ -1023,8 +1071,9 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
   DestBinding->Endpoint = strdup(SrcBinding->Endpoint);
   DestBinding->NetworkOptions = wcsdup(SrcBinding->NetworkOptions);
   DestBinding->CookieAuth = wcsdup(SrcBinding->CookieAuth);
-  if (SrcBinding->Assoc) SrcBinding->Assoc->refs++;
+  if (SrcBinding->Assoc) RpcAssoc_AddRef(SrcBinding->Assoc);
   DestBinding->Assoc = SrcBinding->Assoc;
+  DestBinding->identity = SrcBinding->identity;
 
   if (SrcBinding->AuthInfo) RpcAuthInfo_AddRef(SrcBinding->AuthInfo);
   DestBinding->AuthInfo = SrcBinding->AuthInfo;
@@ -1046,8 +1095,7 @@ RPC_STATUS RPC_ENTRY RpcBindingReset(RPC_BINDING_HANDLE Binding)
 
     free(bind->Endpoint);
     bind->Endpoint = NULL;
-    if (bind->Assoc) RpcAssoc_Release(bind->Assoc);
-    bind->Assoc = NULL;
+    RPCRT4_ReleaseAssociation(bind);
 
     return RPC_S_OK;
 }
@@ -1789,6 +1837,8 @@ RpcBindingSetAuthInfoExA( RPC_BINDING_HANDLE Binding, RPC_CSTR ServerPrincName,
   TRACE("%p %s %lu %lu %p %lu %p\n", Binding, debugstr_a((const char*)ServerPrincName),
         AuthnLevel, AuthnSvc, AuthIdentity, AuthzSvr, SecurityQos);
 
+  bind->identity.known = FALSE;
+
   if (SecurityQos)
   {
       RPC_STATUS status;
@@ -1810,6 +1860,8 @@ RpcBindingSetAuthInfoExA( RPC_BINDING_HANDLE Binding, RPC_CSTR ServerPrincName,
                     SecurityQos2->u.HttpCredentials->ServerCertificateSubject);
       }
       TRACE("}\n");
+      if (bind->QOS) RpcQualityOfService_Release(bind->QOS);
+      bind->QOS = NULL;
       status = RpcQualityOfService_Create(SecurityQos, FALSE, &bind->QOS);
       if (status != RPC_S_OK)
           return status;
@@ -1923,6 +1975,8 @@ RpcBindingSetAuthInfoExW( RPC_BINDING_HANDLE Binding, RPC_WSTR ServerPrincName, 
   TRACE("%p %s %lu %lu %p %lu %p\n", Binding, debugstr_w(ServerPrincName),
         AuthnLevel, AuthnSvc, AuthIdentity, AuthzSvr, SecurityQos);
 
+  bind->identity.known = FALSE;
+
   if (SecurityQos)
   {
       RPC_STATUS status;
@@ -1944,6 +1998,8 @@ RpcBindingSetAuthInfoExW( RPC_BINDING_HANDLE Binding, RPC_WSTR ServerPrincName, 
                     debugstr_w(SecurityQos2->u.HttpCredentials->ServerCertificateSubject));
       }
       TRACE("}\n");
+      if (bind->QOS) RpcQualityOfService_Release(bind->QOS);
+      bind->QOS = NULL;
       status = RpcQualityOfService_Create(SecurityQos, TRUE, &bind->QOS);
       if (status != RPC_S_OK)
           return status;
