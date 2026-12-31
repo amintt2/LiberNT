@@ -1,0 +1,31 @@
+# Desktop animations
+
+This page says how long the desktop's animations take, how they move, and how the person's settings change them.
+
+Every wait, length, distance and scale is a row of `MOTION_ACTIONS` in `sdk/include/libernt/motion.h`. Code takes its values from there and holds no number of its own, so that one change moves the whole desktop.
+
+## Rules
+
+- What the person did shows on the next frame. A press, a selection, a drag or typed text never waits for an animation.
+- Every animation uses the one curve of `MotionPosition`: it starts fast and ends slowly, `cubic-bezier(.2, .7, .2, 1)`. Only progress bars are linear.
+- Every animation can be turned back. It goes back from where it is, in `MotionBackLength` of the closing length, so that nothing jumps.
+- A slow machine keeps the lengths and drops frames or effects. An animation never takes longer because frames are late.
+- Input works from the first frame of an opening window, menu or panel.
+
+## Values
+
+`MotionGet(Action, Percent, Reduced)` gives a row with the person's settings applied. `Motion<Action>Wait`, `Motion<Action>Length`, `Motion<Action>Scale` and `Motion<Action>Distance` are the same values as constants, for code that needs one at compile time.
+
+| Field | Meaning |
+| --- | --- |
+| `Wait` | Milliseconds before the action starts. The settings do not change it |
+| `Length` | Milliseconds of movement, 0 = at once |
+| `Scale` | Size at the hidden end, in thousandths |
+| `Distance` | Pixels at 96 DPI from the hidden place, away from the edge or button the thing belongs to |
+| `Fades` | Whether it also fades |
+
+`Percent` is the animation speed setting (`DWM_PROP_ANIMATION_SCALE`), from 25 to 200. Any other value counts as 100.
+
+`Reduced` is true when the person turned animation effects off (`SPI_GETCLIENTAREAANIMATION`). Nothing moves or grows then; windows and panels keep a short fade.
+
+`SPI_GETMENUSHOWDELAY` still answers programs with the stored delay.

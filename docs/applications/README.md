@@ -11,3 +11,4 @@ The tests of an application live in its own `apitests` directory. `add_self_test
 - `<application> /selftest` runs every test, `<application> /selftest <test>` one of them. The exit code is the number of failures, and the results go to the standard output.
 - A test that starts the application starts `GetModuleFileNameW(NULL)`, so it always tests the program it is part of.
 - `START_TEST` registers a test by itself. There is no list to keep.
+- [Desktop animations](motion.md): lengths, the one curve, turning back and reduced motion.

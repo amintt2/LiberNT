@@ -44,6 +44,10 @@ add_executable(explorer_start_layout t_start_layout.c)
 target_include_directories(explorer_start_layout PRIVATE ${LIBERNT_HOST_SOURCE_ROOT})
 target_compile_options(explorer_start_layout PRIVATE -Wall -Wextra -Werror)
 add_test(NAME explorer.start_layout COMMAND explorer_start_layout)
+add_executable(explorer_motion t_motion.c)
+target_include_directories(explorer_motion PRIVATE ${LIBERNT_HOST_SOURCE_ROOT})
+target_compile_options(explorer_motion PRIVATE -Wall -Wextra -Werror)
+add_test(NAME explorer.motion COMMAND explorer_motion)
 
 
 
