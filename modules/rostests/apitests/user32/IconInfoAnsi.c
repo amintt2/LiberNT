@@ -84,7 +84,7 @@ static void TestLongName(GET_ICON_INFO_A pGetIconInfoExA)
     static ICON_IMAGE Image = { { sizeof(BITMAPINFOHEADER), 32, 64, 1, 1 } };
     ICON_GROUP Group = { 0, 1, 1, 32, 32, 2, 0, 1, 1, sizeof(Image), 1 };
     WCHAR Name[201], Source[MAX_PATH], Folder[MAX_PATH], File[MAX_PATH];
-    DWORD Before, After;
+    DWORD Before, After, Length;
     ICONINFOEXW Wide;
     ICONINFOEXA Info;
     HMODULE Module;
@@ -100,7 +100,10 @@ static void TestLongName(GET_ICON_INFO_A pGetIconInfoExA)
     }
     for (i = 0; i < 200; i++) Name[i] = 0x3042;
     Name[200] = 0;
-    GetSystemDirectoryW(Source, MAX_PATH - 16);
+    Length = GetSystemDirectoryW(Source, MAX_PATH - 16);
+    ok(Length && Length < MAX_PATH - 16, "The system directory has %lu characters, error %lu\n", Length, GetLastError());
+    if (!Length || Length >= MAX_PATH - 16)
+        return;
     lstrcatW(Source, L"\\version.dll");
     if (!CreateTestFolder(L"IconInfo", 16, Folder))
         return;
