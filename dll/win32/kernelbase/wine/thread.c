@@ -786,6 +786,7 @@ LPVOID WINAPI DECLSPEC_HOTPATCH TlsGetValue( DWORD index )
 }
 
 
+#ifdef __LIBERNT__
 /**********************************************************************
  *           TlsGetValue2   (kernelbase.@)
  */
@@ -798,6 +799,7 @@ LPVOID WINAPI DECLSPEC_HOTPATCH TlsGetValue2( DWORD index )
     if (!NtCurrentTeb()->TlsExpansionSlots) return NULL;
     return NtCurrentTeb()->TlsExpansionSlots[index];
 }
+#endif
 
 
 /**********************************************************************
@@ -1296,6 +1298,7 @@ PVOID WINAPI DECLSPEC_HOTPATCH FlsGetValue( DWORD index )
 }
 
 
+#ifdef __LIBERNT__
 /***********************************************************************
  *           FlsGetValue2   (kernelbase.@)
  */
@@ -1306,6 +1309,7 @@ PVOID WINAPI DECLSPEC_HOTPATCH FlsGetValue2( DWORD index )
     if (!set_ntstatus( RtlFlsGetValue( index, &data ))) return NULL;
     return data;
 }
+#endif
 
 
 /***********************************************************************
