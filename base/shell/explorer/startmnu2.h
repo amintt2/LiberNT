@@ -140,9 +140,15 @@ typedef struct _SM2_DATA
     const CAtlArray<SM2ITEM*> *Recent;
     const CAtlArray<SM2ITEM*> *RecentFiles;
     PCWSTR UserName;
+    SM2ITEM *Settings;
 } SM2_DATA;
 
 BOOL StartMenu2_RefreshData(OUT SM2_DATA *pData);
+BOOL StartMenu2_RefreshItems(OUT SM2_DATA *pData);
+SIZE_T StartMenu2_SetPins(IN PCWSTR pszPins, IN SIZE_T cUsed);
+VOID StartMenu2_ForgetUsage(IN SM2ITEM *pItem);
+PCWSTR StartMenu2_ItemTarget(IN SM2ITEM *pItem);
+VOID StartMenu2_OpenTransition(IN HWND hwnd, IN INT x, IN INT y, IN INT cx, IN INT cy, IN UINT uMs);
 const CAtlArray<SM2ITEM*> *StartMenu2_Search(IN PCWSTR pszQuery);
 VOID StartMenu2_LaunchItem(IN SM2ITEM *pItem);
 VOID StartMenu2_TrackLaunch(IN PCWSTR pszPath);

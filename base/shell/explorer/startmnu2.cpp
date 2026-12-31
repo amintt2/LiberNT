@@ -12,6 +12,7 @@
 #include <libernt/roundshape.h>
 #include <shellframe.h>
 #include "startitemmenu.h"
+#include "startpanel.h"
 
 #define SM2_KEY             L"Software\\ReactOS\\StartMenu2"
 #define SM2_RECENT_LINK_KEY L"Software\\ReactOS\\StartMenu2\\RecentApps\\Links"
@@ -301,8 +302,7 @@ SM2Ease(double t)
 static const UINT g_uSM2SettingsPoint = RegisterWindowMessageW(L"LiberNT.Launcher.SettingsPoint");
 static ULONG g_SM2TransitionSeq;
 
-static VOID
-SM2RequestOpenTransition(HWND hwnd, int x, int y, int cx, int cy)
+VOID StartMenu2_OpenTransition(IN HWND hwnd, IN INT x, IN INT y, IN INT cx, IN INT cy, IN UINT uMs)
 {
     ULONG Seq = (++g_SM2TransitionSeq) & 0xFFu;
 
@@ -311,7 +311,7 @@ SM2RequestOpenTransition(HWND hwnd, int x, int y, int cx, int cy)
     SetPropW(hwnd, DWM_PROP_TRANSITION_FROM_LT, (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(x, y));
     SetPropW(hwnd, DWM_PROP_TRANSITION_FROM_RB, (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(x + cx, y + cy));
     SetPropW(hwnd, DWM_PROP_TRANSITION_CURVE, (HANDLE)(ULONG_PTR)SM2_EARZU_FLYOUT_CURVE);
-    SetPropW(hwnd, DWM_PROP_TRANSITION, (HANDLE)(ULONG_PTR)DWM_TRANSITION_PACK(Seq, 0, 255, 300));
+    SetPropW(hwnd, DWM_PROP_TRANSITION, (HANDLE)(ULONG_PTR)DWM_TRANSITION_PACK(Seq, 0, 255, uMs));
 }
 
 static int __cdecl
@@ -638,6 +638,21 @@ HICON StartMenu2_TileIcon(IN SM2ITEM *pItem, IN INT cxIcon)
 }
 
 static HWND g_hwndStartPanel = NULL;
+
+static LNT_LAUNCHER
+SM2Launcher()
+{
+    const SHELL_THEME_ENGINE *Engine = ShellThemeEngine();
+    LNT_LAUNCHER Launcher;
+
+    return Engine && Engine->ActiveLauncher(&Launcher) == S_OK ? Launcher : LntLauncherDefault;
+}
+
+static BOOL
+SM2UsesPanel()
+{
+    return IsAppThemed() && SM2Launcher() == LntLauncherDefault && !StartMenu2_DockDesign();
+}
 
 static BOOL
 SM2ExecuteOnPanel(SHELLEXECUTEINFOW *pInfo)
@@ -1576,9 +1591,9 @@ public:
             return m_pEzSettings;
         if (SHRestricted(REST_NOCONTROLPANEL) || !GetWindowsDirectoryW(szPath, _countof(szPath)) ||
             !PathAppendW(szPath, L"ImmersiveControlPanel\\SystemSettings.exe") ||
-            GetFileAttributesW(szPath) == INVALID_FILE_ATTRIBUTES ||
-            !LoadStringW(hExplorerInstance, IDS_SM2_SETTINGS, szName, _countof(szName)))
+            GetFileAttributesW(szPath) == INVALID_FILE_ATTRIBUTES)
             return NULL;
+        StartMenu2_LoadString(IDS_SM2_SETTINGS, szName, _countof(szName));
         m_pEzSettings = new SM2ITEM;
         if (!m_pEzSettings)
             return NULL;
@@ -1600,6 +1615,7 @@ public:
     SM2ITEM *PinItem(PCWSTR pszPath)
     {
         SM2ITEM *pSettings = EzSettingsItem(), *pItem;
+        WCHAR szDescription[128];
 
         if (pSettings && !pSettings->szPath.CompareNoCase(pszPath))
             return pSettings;
@@ -1615,6 +1631,8 @@ public:
             return NULL;
         pItem->szName = PathFindFileNameW(pszPath);
         pItem->szName = pItem->szName.Left((int)(PathFindExtensionW(pItem->szName) - (LPCWSTR)pItem->szName));
+        if (GetVersionInfoString(pszPath, L"FileDescription", szDescription, _countof(szDescription)) && szDescription[0])
+            pItem->szName = szDescription;
         pItem->szPath = pszPath;
         m_PinItems.Add(pItem);
         return pItem;
@@ -1952,7 +1970,7 @@ public:
     VOID WarmStep()
     {
         /* Kickoff shows the same items */
-        if (IsWindowVisible() || Kickoff_IsVisible())
+        if (IsWindowVisible() || Kickoff_IsVisible() || StartPanel_IsVisible())
         {
             KillTimer(SM2_TIMER_WARM);
             return;
@@ -1972,12 +1990,16 @@ public:
         if (m_WarmNext >= m_Flat.GetCount())
         {
             KillTimer(SM2_TIMER_WARM);
-            RebuildData();
+            if (SM2UsesPanel())
+                StartPanel_Warm();
+            else
+                RebuildData();
         }
     }
 
     VOID RebuildItems()
     {
+        KillTimer(SM2_TIMER_WARM);
         RebuildTree();
         AddRecentlyAddedList();
         AddRecentlyAdded();
@@ -3576,7 +3598,7 @@ public:
         if (m_bEarzu)
         {
             SetWindowPos(HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
-            SM2RequestOpenTransition(m_hWnd, x, y + Sc(32), w, h);
+            StartMenu2_OpenTransition(m_hWnd, x, y + Sc(32), w, h, 300);
         }
         SetLayeredWindowAttributes(m_hWnd, 0, 0, LWA_ALPHA);
         SetWindowPos(HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -4506,16 +4528,17 @@ HRESULT StartMenu2_Create(IN ITrayWindow *Tray, IN HWND hwndTray)
 
 HRESULT StartMenu2_Popup(IN HWND hwndPanel, IN const RECT *prcStartBtn, IN UINT uPosition, IN BOOL bFromClick)
 {
-    const SHELL_THEME_ENGINE *Engine = ShellThemeEngine();
-    LNT_LAUNCHER Launcher = LntLauncherDefault;
     HRESULT hr;
 
     g_hwndStartPanel = hwndPanel;
     if (!g_pStartMenu2)
         return E_FAIL;
-    if (Engine && Engine->ActiveLauncher(&Launcher) != S_OK)
-        Launcher = LntLauncherDefault;
-    if (Launcher != LntLauncherDefault)
+    if (SM2UsesPanel())
+    {
+        return StartPanel_Popup(g_pStartMenu2->m_Tray, g_pStartMenu2->m_hwndTray, hwndPanel, prcStartBtn, uPosition,
+                                bFromClick);
+    }
+    if (SM2Launcher() != LntLauncherDefault)
     {
         /* TODO: Kicker and the application dashboard open Kickoff until they exist */
         hr = Kickoff_Popup(g_pStartMenu2->m_Tray, g_pStartMenu2->m_hwndTray, hwndPanel, prcStartBtn, uPosition, bFromClick);
@@ -4528,13 +4551,14 @@ HRESULT StartMenu2_Popup(IN HWND hwndPanel, IN const RECT *prcStartBtn, IN UINT 
 VOID StartMenu2_Hide(VOID)
 {
     Kickoff_Hide();
+    StartPanel_Hide();
     if (g_pStartMenu2)
         g_pStartMenu2->Hide();
 }
 
 BOOL StartMenu2_IsVisible(VOID)
 {
-    return Kickoff_IsVisible() || (g_pStartMenu2 && g_pStartMenu2->IsMenuVisible());
+    return Kickoff_IsVisible() || StartPanel_IsVisible() || (g_pStartMenu2 && g_pStartMenu2->IsMenuVisible());
 }
 
 VOID StartMenu2_ClearHistory(VOID)
@@ -4571,15 +4595,44 @@ VOID StartMenu2_RecordUsage(IN HWND hWnd)
 
 BOOL StartMenu2_RefreshData(OUT SM2_DATA *pData)
 {
+    if (!StartMenu2_RefreshItems(pData))
+        return FALSE;
+    g_pStartMenu2->BuildRecent();
+    g_pStartMenu2->BuildTreeVis();
+    return TRUE;
+}
+
+BOOL StartMenu2_RefreshItems(OUT SM2_DATA *pData)
+{
     if (!g_pStartMenu2)
         return FALSE;
-    g_pStartMenu2->RebuildData();
+    g_pStartMenu2->RebuildItems();
     pData->Root = &g_pStartMenu2->m_Root;
     pData->Apps = &g_pStartMenu2->m_Flat;
     pData->Recent = &g_pStartMenu2->m_Recent;
     pData->RecentFiles = &g_pStartMenu2->m_RecentFiles;
     pData->UserName = g_pStartMenu2->m_szUser;
+    pData->Settings = g_pStartMenu2->EzSettingsItem();
     return TRUE;
+}
+
+SIZE_T StartMenu2_SetPins(IN PCWSTR pszPins, IN SIZE_T cUsed)
+{
+    if (!g_pStartMenu2)
+        return 0;
+    g_pStartMenu2->SetPins(pszPins, cUsed);
+    return g_pStartMenu2->m_nPinned;
+}
+
+VOID StartMenu2_ForgetUsage(IN SM2ITEM *pItem)
+{
+    if (g_pStartMenu2)
+        g_pStartMenu2->ForgetUsage(pItem);
+}
+
+PCWSTR StartMenu2_ItemTarget(IN SM2ITEM *pItem)
+{
+    return SM2GetTargetPath(pItem) ? (PCWSTR)pItem->szTargetPath : NULL;
 }
 
 const CAtlArray<SM2ITEM*> *StartMenu2_Search(IN PCWSTR pszQuery)
@@ -4608,6 +4661,7 @@ VOID StartMenu2_OpenPlace(IN INT nCmd)
 VOID StartMenu2_Destroy(VOID)
 {
     Kickoff_Destroy();
+    StartPanel_Destroy();
     if (g_pStartMenu2)
     {
         g_pStartMenu2->Term();

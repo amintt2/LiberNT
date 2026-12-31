@@ -56,6 +56,7 @@ extern void func_ShowDesktopHotkey(void);
 extern void func_StartButton(void);
 extern void func_StartLogo(void);
 extern void func_StartOnSecondaryTaskbar(void);
+extern void func_StartPanel(void);
 extern void func_StartSearchCommand(void);
 extern void func_StartSearchField(void);
 extern void func_StartSearchPrefix(void);
@@ -134,6 +135,7 @@ const struct test winetest_testlist[] =
     { "StartButton", func_StartButton },
     { "StartLogo", func_StartLogo },
     { "StartOnSecondaryTaskbar", func_StartOnSecondaryTaskbar },
+    { "StartPanel", func_StartPanel },
     { "StartSearchCommand", func_StartSearchCommand },
     { "StartSearchField", func_StartSearchField },
     { "StartSearchPrefix", func_StartSearchPrefix },

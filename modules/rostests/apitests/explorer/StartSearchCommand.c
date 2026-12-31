@@ -46,8 +46,10 @@ static void Key(WORD VirtualKey, BOOL Up)
 
 static HWND VisibleStartMenu(void)
 {
-    HWND Menu = FindWindowW(L"StartMenu2", NULL);
+    HWND Menu = FindWindowW(L"StartMenuPanel", NULL);
 
+    if (!Menu || !IsWindowVisible(Menu))
+        Menu = FindWindowW(L"StartMenu2", NULL);
     return Menu && IsWindowVisible(Menu) ? Menu : NULL;
 }
 

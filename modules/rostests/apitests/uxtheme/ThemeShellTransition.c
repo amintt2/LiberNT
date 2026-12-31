@@ -91,7 +91,7 @@ find_start_menu(HWND Window, LPARAM Context)
         return TRUE;
     if (!lstrcmpW(ClassName, L"BaseBar"))
         Find->Classic = Window;
-    else if (!lstrcmpW(ClassName, L"StartMenu2"))
+    else if (!lstrcmpW(ClassName, L"StartMenu2") || !lstrcmpW(ClassName, L"StartMenuPanel"))
         Find->Modern = Window;
     return TRUE;
 }
