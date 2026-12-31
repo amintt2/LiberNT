@@ -12,6 +12,7 @@ list(APPEND LIBCNTPR_MATH_SOURCE
     math/_dsign.c
     math/_dtest.c
     math/_dpcomp.c
+    math/_dexp.c
     math/_dnorm.c
     math/_dpoly.c
     math/_dscale.c

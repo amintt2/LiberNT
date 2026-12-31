@@ -300,7 +300,7 @@
 @ cdecl _cwait(ptr long long)
 @ cdecl _d_int(ptr long)
 @ cdecl _dclass(double)
-@ cdecl -stub _dexp(ptr double long)
+@ cdecl _dexp(ptr double long)
 @ cdecl _difftime32(long long)
 @ cdecl _difftime64(int64 int64)
 @ cdecl _dlog(double long)
@@ -322,7 +322,7 @@
 @ cdecl _endthreadex(long)
 @ cdecl _eof(long)
 @ cdecl _errno()
-@ cdecl -stub _except1(long long double double long ptr)
+@ cdecl _except1(long long double double long ptr)
 @ cdecl -arch=i386 _except_handler2(ptr ptr ptr ptr)
 @ cdecl -arch=i386 _except_handler3(ptr ptr ptr ptr)
 @ cdecl -arch=i386 _except_handler4_common(ptr ptr ptr ptr ptr ptr)
@@ -344,7 +344,7 @@
 @ cdecl _fcvt_s(ptr long double long ptr ptr)
 @ cdecl _fd_int(ptr long)
 @ cdecl _fdclass(float)
-@ cdecl -stub _fdexp(ptr float long)
+@ cdecl _fdexp(ptr float long)
 @ cdecl _fdlog(float long)
 @ cdecl _fdnorm(ptr)
 @ cdecl _fdopen(long str)
@@ -959,7 +959,7 @@
 @ cdecl _o__dsign(double) _dsign
 @ cdecl _o__dsin(double long) _dsin
 @ cdecl _o__dtest(ptr) _dtest
-@ cdecl _o__dunscalee(ptr ptr) _dunscale
+@ cdecl _o__dunscale(ptr ptr) _dunscale
 @ cdecl _o__dup(long) _dup
 @ cdecl _o__dup2(long long) _dup2
 @ cdecl _o__dupenv_s(ptr ptr str) _dupenv_s

@@ -562,6 +562,7 @@ search_lfind.c
     secure_controlfp.c
     o_math.c
     complex_forms.c
+    o_exponent.c
     testlist.c
     _mbctohira_l.c
 )
