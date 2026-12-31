@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Media sinks that write AVI, 3GP, ADTS, AC-3 and MP3 files
+ * PURPOSE:     Media sinks that write AVI, 3GP, fragmented MP4, ADTS, AC-3 and MP3 files
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -500,6 +500,90 @@ Test_Mp3(void)
     IMFMediaType_Release(Type);
 }
 
+static DWORD
+Big(DWORD Offset)
+{
+    return (DWORD)Contents[Offset] << 24 | Contents[Offset + 1] << 16 | Contents[Offset + 2] << 8 | Contents[Offset + 3];
+}
+
+static void
+CheckFragments(DWORD Size)
+{
+    DWORD Offset, Length, Fragments = 0, Samples = 0, Data = 0, Movies = 0, First;
+
+    ok(!memcmp(Contents + 4, "ftyp", 4), "the file starts with %.4s\n", (char *)Contents + 4);
+    for (Offset = 0; Offset + 8 <= Size; Offset += Length)
+    {
+        Length = Big(Offset);
+        if (Length < 8)
+            break;
+        if (!memcmp(Contents + Offset + 4, "moov", 4))
+        {
+            ok(!Fragments, "the movie comes after a fragment\n");
+            Movies++;
+        }
+        else if (!memcmp(Contents + Offset + 4, "moof", 4))
+        {
+            /* moof 8, mfhd 16, traf 8, tfhd 16, tfdt 20, trun 20 */
+            Fragments++;
+            ok(Big(Offset + 20) == Fragments, "fragment %lu has the number %lu\n", Fragments, Big(Offset + 20));
+            ok(!memcmp(Contents + Offset + 52, "tfdt", 4) && !memcmp(Contents + Offset + 72, "trun", 4), "unexpected boxes\n");
+            ok(Big(Offset + 64) == Samples * 1024, "fragment %lu starts at %lu after %lu packets\n",
+               Fragments, Big(Offset + 64), Samples);
+            Samples += Big(Offset + 80);
+            First = Offset + Big(Offset + 84);
+            ok(First + sizeof(Packet) <= Size && !memcmp(Contents + First, Packet, sizeof(Packet)),
+               "fragment %lu points to the wrong data\n", Fragments);
+        }
+        else if (!memcmp(Contents + Offset + 4, "mdat", 4))
+            Data += Length - 8;
+    }
+    ok(Offset == Size, "the boxes end at %lu of %lu\n", Offset, Size);
+    ok(Movies == 1, "%lu movies\n", Movies);
+    ok(Fragments >= 2, "%lu fragments\n", Fragments);
+    ok(Samples == 150, "%lu packets\n", Samples);
+    ok(Data == 150 * sizeof(Packet), "%lu bytes of data\n", Data);
+}
+
+static void
+Test_Fragments(void)
+{
+    IMFMediaType *Type = CreateSoundType(&MFAudioFormat_AAC, 48000);
+    IMFByteStream *Stream = CreateStream();
+    IMFSinkWriter *Writer;
+    IMFMediaSink *Sink;
+    LONGLONG Time;
+    HRESULT hr;
+    DWORD i;
+
+    if (Stream)
+    {
+        hr = MFCreateFMPEG4MediaSink(Stream, NULL, Type, &Sink);
+        ok(hr == S_OK, "MFCreateFMPEG4MediaSink returned %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            Writer = StartWriter(Sink, Type, NULL);
+            if (Writer)
+            {
+                /* 3.2 seconds */
+                for (i = 0; i < 150; i++)
+                {
+                    Time = (LONGLONG)i * 1024 * 10000000 / 48000;
+                    WritePacket(Writer, 0, Packet, sizeof(Packet), Time, (LONGLONG)(i + 1) * 1024 * 10000000 / 48000 - Time);
+                }
+                hr = IMFSinkWriter_Finalize(Writer);
+                ok(hr == S_OK, "Finalize returned %#lx\n", hr);
+                IMFSinkWriter_Release(Writer);
+                CheckFragments(ReadStream(Stream));
+            }
+            IMFMediaSink_Shutdown(Sink);
+            IMFMediaSink_Release(Sink);
+        }
+        IMFByteStream_Release(Stream);
+    }
+    IMFMediaType_Release(Type);
+}
+
 START_TEST(FileSinks)
 {
     HRESULT hr;
@@ -517,6 +601,7 @@ START_TEST(FileSinks)
         CheckPackets(WriteSound(&CLSID_MFAC3SinkClassFactory, &MFAudioFormat_Dolby_AC3, 48000));
         Test_3gp();
         Test_Mp3();
+        Test_Fragments();
         MFShutdown();
     }
     CoUninitialize();

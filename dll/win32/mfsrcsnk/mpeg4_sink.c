@@ -482,15 +482,14 @@ static HRESULT stream_sink_convert_aac(struct stream_sink *stream, const BYTE *d
     return output->failed ? E_OUTOFMEMORY : S_OK;
 }
 
-static HRESULT mp4_process(struct media_sink *media_sink, struct stream_sink *stream, IMFSample *sample)
+static HRESULT mp4_convert_sample(struct stream_sink *stream, IMFSample *sample, struct mp4_buffer *output, BOOL *sync)
 {
-    struct mp4_buffer output = {0};
     IMFMediaBuffer *media_buffer;
     DWORD length;
-    BOOL sync = FALSE;
     BYTE *data;
     HRESULT hr;
 
+    *sync = FALSE;
     if (FAILED(hr = IMFSample_ConvertToContiguousBuffer(sample, &media_buffer)))
         return hr;
     if (FAILED(hr = IMFMediaBuffer_Lock(media_buffer, &data, NULL, &length)))
@@ -500,21 +499,28 @@ static HRESULT mp4_process(struct media_sink *media_sink, struct stream_sink *st
     }
 
     if (stream->codec == MP4_CODEC_H264 && h264_is_annexb(data, length))
-        hr = stream_sink_convert_h264(stream, data, length, &output, &sync);
+        hr = stream_sink_convert_h264(stream, data, length, output, sync);
     else if (stream->codec == MP4_CODEC_AAC)
     {
-        hr = stream_sink_convert_aac(stream, data, length, &output);
-        sync = TRUE;
+        hr = stream_sink_convert_aac(stream, data, length, output);
+        *sync = TRUE;
     }
     else
-        mp4_put_bytes(&output, data, length);
+        mp4_put_bytes(output, data, length);
 
     IMFMediaBuffer_Unlock(media_buffer);
     IMFMediaBuffer_Release(media_buffer);
 
-    if (SUCCEEDED(hr) && output.failed)
-        hr = E_OUTOFMEMORY;
-    if (SUCCEEDED(hr) && output.size
+    return SUCCEEDED(hr) && output->failed ? E_OUTOFMEMORY : hr;
+}
+
+static HRESULT mp4_process(struct media_sink *media_sink, struct stream_sink *stream, IMFSample *sample)
+{
+    struct mp4_buffer output = {0};
+    BOOL sync;
+    HRESULT hr;
+
+    if (SUCCEEDED(hr = mp4_convert_sample(stream, sample, &output, &sync)) && output.size
             && SUCCEEDED(hr = media_sink_write(media_sink, media_sink->write_offset, output.data, output.size)))
     {
         hr = stream_sink_add_sample(stream, sample, media_sink->write_offset, output.size, sync);
@@ -831,15 +837,12 @@ static void stream_sink_write_trak(struct stream_sink *stream, struct mp4_buffer
     mp4_box_end(buffer, trak);
 }
 
-static HRESULT mp4_finalize(struct media_sink *media_sink)
+static void mp4_put_moov(struct media_sink *media_sink, struct mp4_buffer *buffer, BOOL fragmented)
 {
-    struct mp4_buffer buffer = {0};
     struct stream_sink *stream;
     UINT64 duration = 0, track_duration;
-    UINT32 track_id = 0, timescale;
-    SIZE_T moov, box;
-    BYTE size[8];
-    HRESULT hr;
+    UINT32 track_id = 0, timescale, i;
+    SIZE_T moov, moov_extends, box;
 
     LIST_FOR_EACH_ENTRY(stream, &media_sink->stream_sinks, struct stream_sink, entry)
     {
@@ -850,26 +853,49 @@ static HRESULT mp4_finalize(struct media_sink *media_sink)
         track_id++;
     }
 
-    moov = mp4_box_begin(&buffer, "moov");
+    moov = mp4_box_begin(buffer, "moov");
 
-    box = mp4_full_box_begin(&buffer, "mvhd", 1, 0);
-    mp4_put_u64(&buffer, 0);
-    mp4_put_u64(&buffer, 0);
-    mp4_put_u32(&buffer, MP4_MOVIE_TIMESCALE);
-    mp4_put_u64(&buffer, duration);
-    mp4_put_u32(&buffer, 0x00010000);
-    mp4_put_u16(&buffer, 0x0100);
-    mp4_put_bytes(&buffer, NULL, 10);
-    mp4_put_matrix(&buffer);
-    mp4_put_bytes(&buffer, NULL, 24);
-    mp4_put_u32(&buffer, track_id + 1);
-    mp4_box_end(&buffer, box);
+    box = mp4_full_box_begin(buffer, "mvhd", 1, 0);
+    mp4_put_u64(buffer, 0);
+    mp4_put_u64(buffer, 0);
+    mp4_put_u32(buffer, MP4_MOVIE_TIMESCALE);
+    mp4_put_u64(buffer, duration);
+    mp4_put_u32(buffer, 0x00010000);
+    mp4_put_u16(buffer, 0x0100);
+    mp4_put_bytes(buffer, NULL, 10);
+    mp4_put_matrix(buffer);
+    mp4_put_bytes(buffer, NULL, 24);
+    mp4_put_u32(buffer, track_id + 1);
+    mp4_box_end(buffer, box);
 
     track_id = 0;
     LIST_FOR_EACH_ENTRY(stream, &media_sink->stream_sinks, struct stream_sink, entry)
-        stream_sink_write_trak(stream, &buffer, ++track_id);
+        stream_sink_write_trak(stream, buffer, ++track_id);
 
-    mp4_box_end(&buffer, moov);
+    if (fragmented)
+    {
+        moov_extends = mp4_box_begin(buffer, "mvex");
+        for (i = 1; i <= track_id; i++)
+        {
+            box = mp4_full_box_begin(buffer, "trex", 0, 0);
+            mp4_put_u32(buffer, i);
+            mp4_put_u32(buffer, 1);
+            mp4_put_bytes(buffer, NULL, 12);
+            mp4_box_end(buffer, box);
+        }
+        mp4_box_end(buffer, moov_extends);
+    }
+
+    mp4_box_end(buffer, moov);
+}
+
+static HRESULT mp4_finalize(struct media_sink *media_sink)
+{
+    struct mp4_buffer buffer = {0};
+    BYTE size[8];
+    HRESULT hr;
+
+    mp4_put_moov(media_sink, &buffer, FALSE);
 
     if (buffer.failed)
         hr = E_OUTOFMEMORY;
@@ -889,6 +915,213 @@ static HRESULT mp4_finalize(struct media_sink *media_sink)
     }
 
     free(buffer.data);
+    return hr;
+}
+
+#define FRAGMENT_DURATION MF_TIMESCALE
+#define FRAGMENT_MAX_SIZE (32 * 1024 * 1024)
+
+/* Fragmented files are written from start to end, so that the byte stream does not have to seek. */
+static HRESULT media_sink_append(struct media_sink *media_sink, const struct mp4_buffer *buffer)
+{
+    ULONG written;
+    HRESULT hr;
+
+    if (buffer->failed)
+        return E_OUTOFMEMORY;
+    if (!buffer->size)
+        return S_OK;
+    if (FAILED(hr = IMFByteStream_Write(media_sink->bytestream, buffer->data, buffer->size, &written)))
+        return hr;
+    return written == buffer->size ? S_OK : E_FAIL;
+}
+
+static HRESULT fragment_write_header(struct media_sink *media_sink)
+{
+    return S_OK;
+}
+
+static HRESULT fragment_write_movie(struct media_sink *media_sink)
+{
+    struct mp4_buffer buffer = {0};
+    struct stream_sink *stream;
+    SIZE_T box, *counts;
+    unsigned int i = 0;
+    HRESULT hr;
+
+    if (media_sink->movie_written)
+        return S_OK;
+    if (list_empty(&media_sink->stream_sinks))
+        return MF_E_INVALIDREQUEST;
+    if (!(counts = calloc(list_count(&media_sink->stream_sinks), sizeof(*counts))))
+        return E_OUTOFMEMORY;
+
+    box = mp4_box_begin(&buffer, "ftyp");
+    mp4_put_fourcc(&buffer, "iso5");
+    mp4_put_u32(&buffer, 0x200);
+    mp4_put_fourcc(&buffer, "iso5");
+    mp4_put_fourcc(&buffer, "iso6");
+    mp4_put_fourcc(&buffer, "avc1");
+    mp4_put_fourcc(&buffer, "mp41");
+    mp4_box_end(&buffer, box);
+
+    /* The samples belong to the fragments: the tables of the movie stay empty. */
+    LIST_FOR_EACH_ENTRY(stream, &media_sink->stream_sinks, struct stream_sink, entry)
+    {
+        counts[i++] = stream->sample_count;
+        stream->sample_count = 0;
+    }
+    mp4_put_moov(media_sink, &buffer, TRUE);
+    i = 0;
+    LIST_FOR_EACH_ENTRY(stream, &media_sink->stream_sinks, struct stream_sink, entry)
+        stream->sample_count = counts[i++];
+
+    if (SUCCEEDED(hr = media_sink_append(media_sink, &buffer)))
+        media_sink->movie_written = TRUE;
+    free(counts);
+    free(buffer.data);
+    return hr;
+}
+
+static void mp4_put_traf(struct media_sink *media_sink, struct stream_sink *stream, struct mp4_buffer *buffer,
+        UINT32 track_id, UINT32 data_offset)
+{
+    UINT32 timescale = stream_sink_timescale(stream), delta;
+    const struct mp4_sample *sample = stream->samples;
+    SIZE_T traf, box, i;
+    UINT64 time;
+
+    if (sample->has_time && media_sink->has_start_time)
+    {
+        time = mp4_time_to_timescale(sample->time - media_sink->start_time, timescale);
+        stream->decode_time = max(stream->decode_time, time);
+    }
+
+    traf = mp4_box_begin(buffer, "traf");
+    box = mp4_full_box_begin(buffer, "tfhd", 0, 0x020000);
+    mp4_put_u32(buffer, track_id);
+    mp4_box_end(buffer, box);
+    box = mp4_full_box_begin(buffer, "tfdt", 1, 0);
+    mp4_put_u64(buffer, stream->decode_time);
+    mp4_box_end(buffer, box);
+    box = mp4_full_box_begin(buffer, "trun", 0, 0x000701);
+    mp4_put_u32(buffer, stream->sample_count);
+    mp4_put_u32(buffer, data_offset);
+    for (i = 0; i < stream->sample_count; i++)
+    {
+        delta = stream_sink_sample_delta(stream, i, timescale);
+        stream->decode_time += delta;
+        mp4_put_u32(buffer, delta);
+        mp4_put_u32(buffer, stream->samples[i].size);
+        mp4_put_u32(buffer, stream->samples[i].sync ? 0x02000000 : 0x01010000);
+    }
+    mp4_box_end(buffer, box);
+    mp4_box_end(buffer, traf);
+}
+
+static HRESULT fragment_flush(struct media_sink *media_sink)
+{
+    struct mp4_buffer buffer = {0};
+    UINT32 moof_size = 24, data_size = 0, offset, track_id = 0;
+    struct stream_sink *stream;
+    SIZE_T moof, box;
+    HRESULT hr;
+
+    if (FAILED(hr = fragment_write_movie(media_sink)))
+        return hr;
+
+    LIST_FOR_EACH_ENTRY(stream, &media_sink->stream_sinks, struct stream_sink, entry)
+    {
+        if (stream->sample_count)
+            moof_size += 8 + 16 + 20 + 20 + 12 * stream->sample_count;
+        data_size += stream->pending.size;
+    }
+    if (!data_size)
+        return S_OK;
+
+    moof = mp4_box_begin(&buffer, "moof");
+    box = mp4_full_box_begin(&buffer, "mfhd", 0, 0);
+    mp4_put_u32(&buffer, ++media_sink->fragment_count);
+    mp4_box_end(&buffer, box);
+    offset = moof_size + 8;
+    LIST_FOR_EACH_ENTRY(stream, &media_sink->stream_sinks, struct stream_sink, entry)
+    {
+        track_id++;
+        if (!stream->sample_count)
+            continue;
+        mp4_put_traf(media_sink, stream, &buffer, track_id, offset);
+        offset += stream->pending.size;
+    }
+    mp4_box_end(&buffer, moof);
+    mp4_put_u32(&buffer, data_size + 8);
+    mp4_put_fourcc(&buffer, "mdat");
+
+    hr = media_sink_append(media_sink, &buffer);
+    LIST_FOR_EACH_ENTRY(stream, &media_sink->stream_sinks, struct stream_sink, entry)
+    {
+        if (SUCCEEDED(hr))
+            hr = media_sink_append(media_sink, &stream->pending);
+        stream->pending.size = 0;
+        stream->sample_count = 0;
+    }
+    free(buffer.data);
+    return hr;
+}
+
+/* A fragment starts with a picture that needs no other one. */
+static BOOL fragment_is_complete(struct media_sink *media_sink, struct stream_sink *stream, IMFSample *sample,
+        BOOL sync, SIZE_T size)
+{
+    struct stream_sink *leader = NULL, *other;
+    LONGLONG time;
+    SIZE_T total = size;
+
+    LIST_FOR_EACH_ENTRY(other, &media_sink->stream_sinks, struct stream_sink, entry)
+    {
+        if (!leader || (leader->codec != MP4_CODEC_H264 && other->codec == MP4_CODEC_H264))
+            leader = other;
+        total += other->pending.size;
+    }
+    if (total > FRAGMENT_MAX_SIZE)
+        return TRUE;
+    if (stream != leader || !sync || !stream->sample_count)
+        return FALSE;
+    if (stream->samples[0].has_time && SUCCEEDED(IMFSample_GetSampleTime(sample, &time)))
+        return time - stream->samples[0].time >= FRAGMENT_DURATION;
+    return stream->sample_count * stream_sink_default_duration(stream) >= FRAGMENT_DURATION;
+}
+
+static HRESULT fragment_process(struct media_sink *media_sink, struct stream_sink *stream, IMFSample *sample)
+{
+    struct mp4_buffer output = {0};
+    UINT32 value;
+    BOOL sync;
+    HRESULT hr;
+
+    if (SUCCEEDED(hr = mp4_convert_sample(stream, sample, &output, &sync)) && output.size)
+    {
+        if (!sync && SUCCEEDED(IMFSample_GetUINT32(sample, &MFSampleExtension_CleanPoint, &value)) && value)
+            sync = TRUE;
+        if (!media_sink->has_start_time && SUCCEEDED(IMFSample_GetSampleTime(sample, &media_sink->start_time)))
+            media_sink->has_start_time = TRUE;
+        if (fragment_is_complete(media_sink, stream, sample, sync, output.size))
+            hr = fragment_flush(media_sink);
+        if (SUCCEEDED(hr))
+        {
+            mp4_put_bytes(&stream->pending, output.data, output.size);
+            hr = stream->pending.failed ? E_OUTOFMEMORY : stream_sink_add_sample(stream, sample, 0, output.size, sync);
+        }
+    }
+    free(output.data);
+    return hr;
+}
+
+static HRESULT fragment_finalize(struct media_sink *media_sink)
+{
+    HRESULT hr;
+
+    if (SUCCEEDED(hr = fragment_flush(media_sink)))
+        hr = IMFByteStream_Flush(media_sink->bytestream);
     return hr;
 }
 
@@ -941,6 +1174,7 @@ static ULONG WINAPI stream_sink_Release(IMFStreamSink *iface)
         IMFFinalizableMediaSink_Release(&stream_sink->media_sink->IMFFinalizableMediaSink_iface);
         IMFMediaType_Release(stream_sink->type);
         free(stream_sink->samples);
+        free(stream_sink->pending.data);
         free(stream_sink->sps);
         free(stream_sink->pps);
         free(stream_sink->asc);
@@ -2070,4 +2304,19 @@ HRESULT threegp_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type,
         IMFMediaSink **out)
 {
     return file_sink_create(&threegp_ops, bytestream, video_type, audio_type, out);
+}
+
+static const struct container_ops fragment_ops =
+{
+    mp4_get_codec,
+    fragment_write_header,
+    fragment_process,
+    fragment_finalize,
+    ~0u,
+};
+
+HRESULT fragmented_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, IMFMediaType *audio_type,
+        IMFMediaSink **out)
+{
+    return file_sink_create(&fragment_ops, bytestream, video_type, audio_type, out);
 }

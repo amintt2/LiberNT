@@ -113,6 +113,29 @@ static struct sink_class_factory threegp_sink_factory =
 
 IClassFactory *threegp_sink_class_factory = &threegp_sink_factory.IClassFactory_iface;
 
+static HRESULT WINAPI fragmented_sink_factory_CreateMediaSink(IMFSinkClassFactory *iface, IMFByteStream *bytestream,
+        IMFMediaType *video_type, IMFMediaType *audio_type, IMFMediaSink **out)
+{
+    TRACE("iface %p, bytestream %p, video_type %p, audio_type %p, out %p.\n", iface, bytestream, video_type, audio_type, out);
+    return fragmented_sink_create(bytestream, video_type, audio_type, out);
+}
+
+static const IMFSinkClassFactoryVtbl fragmented_sink_factory_vtbl =
+{
+    sink_class_factory_QueryInterface,
+    sink_class_factory_AddRef,
+    sink_class_factory_Release,
+    fragmented_sink_factory_CreateMediaSink,
+};
+
+static struct sink_class_factory fragmented_sink_factory =
+{
+    {&file_sink_class_factory_vtbl},
+    {&fragmented_sink_factory_vtbl},
+};
+
+IClassFactory *fragmented_sink_class_factory = &fragmented_sink_factory.IClassFactory_iface;
+
 static HRESULT WINAPI avi_sink_factory_CreateMediaSink(IMFSinkClassFactory *iface, IMFByteStream *bytestream,
         IMFMediaType *video_type, IMFMediaType *audio_type, IMFMediaSink **out)
 {

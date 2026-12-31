@@ -38,6 +38,8 @@ HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
         return IClassFactory_QueryInterface(mpeg4_sink_class_factory, riid, out);
     if (IsEqualGUID(clsid, &CLSID_MF3GPSinkClassFactory))
         return IClassFactory_QueryInterface(threegp_sink_class_factory, riid, out);
+    if (IsEqualGUID(clsid, &CLSID_MFFMPEG4SinkClassFactory))
+        return IClassFactory_QueryInterface(fragmented_sink_class_factory, riid, out);
     if (IsEqualGUID(clsid, &CLSID_MFAC3SinkClassFactory))
         return IClassFactory_QueryInterface(ac3_sink_class_factory, riid, out);
     if (IsEqualGUID(clsid, &CLSID_MFADTSSinkClassFactory))
