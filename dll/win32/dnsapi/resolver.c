@@ -473,7 +473,6 @@ ResolverBuildQuery(PCWSTR Name, WORD Type, WORD Id, BOOL Recursion, PUCHAR Packe
     return Offset;
 }
 
-static
 INT
 ResolverReadName(const UCHAR *Packet, INT Length, INT Offset, PWSTR Name, INT Count)
 {
@@ -509,6 +508,8 @@ ResolverReadName(const UCHAR *Packet, INT Length, INT Offset, PWSTR Name, INT Co
         Out += Label;
         Offset += Label;
     }
+    if (!Out)
+        Utf8[Out++] = '.';
     Utf8[Out] = 0;
     if (!MultiByteToWideChar(CP_UTF8, 0, Utf8, -1, Name, Count))
         return -1;
@@ -553,7 +554,71 @@ ResolverDword(const UCHAR *P)
     return ((DWORD)P[0] << 24) | ((DWORD)P[1] << 16) | ((DWORD)P[2] << 8) | P[3];
 }
 
-static
+BOOL
+ResolverCanParseType(WORD Type)
+{
+    switch (Type)
+    {
+    case DNS_TYPE_WKS:
+    case DNS_TYPE_NXT:
+    case DNS_TYPE_LOC:
+    case DNS_TYPE_ATMA:
+    case DNS_TYPE_NAPTR:
+    case DNS_TYPE_NSEC:
+    case DNS_TYPE_DHCID:
+    case DNS_TYPE_NSEC3:
+    case DNS_TYPE_NSEC3PARAM:
+    case DNS_TYPE_TLSA:
+    case DNS_TYPE_TKEY:
+    case DNS_TYPE_TSIG:
+    case DNS_TYPE_WINS:
+    case DNS_TYPE_WINSR:
+        /* TODO: these types have their own structure in windns.h and are left out of the answer */
+        return FALSE;
+    default:
+        return TRUE;
+    }
+}
+
+BOOL
+ResolverIsFlatType(WORD Type)
+{
+    switch (Type)
+    {
+    case DNS_TYPE_A:
+    case DNS_TYPE_NS:
+    case DNS_TYPE_MD:
+    case DNS_TYPE_MF:
+    case DNS_TYPE_CNAME:
+    case DNS_TYPE_SOA:
+    case DNS_TYPE_MB:
+    case DNS_TYPE_MG:
+    case DNS_TYPE_MR:
+    case DNS_TYPE_PTR:
+    case DNS_TYPE_HINFO:
+    case DNS_TYPE_MINFO:
+    case DNS_TYPE_MX:
+    case DNS_TYPE_TEXT:
+    case DNS_TYPE_RP:
+    case DNS_TYPE_AFSDB:
+    case DNS_TYPE_X25:
+    case DNS_TYPE_ISDN:
+    case DNS_TYPE_RT:
+    case DNS_TYPE_SIG:
+    case DNS_TYPE_KEY:
+    case DNS_TYPE_AAAA:
+    case DNS_TYPE_SRV:
+    case DNS_TYPE_DNAME:
+    case DNS_TYPE_OPT:
+    case DNS_TYPE_DS:
+    case DNS_TYPE_RRSIG:
+    case DNS_TYPE_DNSKEY:
+        return FALSE;
+    default:
+        return ResolverCanParseType(Type);
+    }
+}
+
 PDNS_RECORDW
 ResolverParseRecord(const UCHAR *Packet, INT Length, PCWSTR Owner, WORD Type, DWORD Ttl, INT Data, WORD DataLength)
 {
@@ -562,7 +627,15 @@ ResolverParseRecord(const UCHAR *Packet, INT Length, PCWSTR Owner, WORD Type, DW
     DWORD Strings = 0;
     BOOL Ok = TRUE;
 
-    if (Type == DNS_TYPE_TEXT)
+    if (!ResolverCanParseType(Type))
+        return NULL;
+
+    switch (Type)
+    {
+    case DNS_TYPE_TEXT:
+    case DNS_TYPE_HINFO:
+    case DNS_TYPE_ISDN:
+    case DNS_TYPE_X25:
     {
         INT Offset = Data;
 
@@ -575,6 +648,14 @@ ResolverParseRecord(const UCHAR *Packet, INT Length, PCWSTR Owner, WORD Type, DW
             FIELD_OFFSET(DNS_TXT_DATAW, pStringArray[Strings]) > MAXWORD)
             return NULL;
         Size = FIELD_OFFSET(DNS_RECORDW, Data.TXT.pStringArray[Strings]);
+        break;
+    }
+
+    default:
+        if (DataLength > MAXWORD - sizeof(DNS_SIG_DATAW))
+            return NULL;
+        Size = FIELD_OFFSET(DNS_RECORDW, Data) + sizeof(DNS_SIG_DATAW) + DataLength;
+        break;
     }
 
     Record = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, max(Size, sizeof(DNS_RECORDW)));
@@ -607,11 +688,19 @@ ResolverParseRecord(const UCHAR *Packet, INT Length, PCWSTR Owner, WORD Type, DW
     case DNS_TYPE_CNAME:
     case DNS_TYPE_PTR:
     case DNS_TYPE_NS:
+    case DNS_TYPE_MB:
+    case DNS_TYPE_MD:
+    case DNS_TYPE_MF:
+    case DNS_TYPE_MG:
+    case DNS_TYPE_MR:
+    case DNS_TYPE_DNAME:
         Ok = Ok && ResolverReadDataName(Packet, Length, Data, &Record->Data.PTR.pNameHost);
         Record->wDataLength = sizeof(DNS_PTR_DATAW);
         break;
 
     case DNS_TYPE_MX:
+    case DNS_TYPE_AFSDB:
+    case DNS_TYPE_RT:
         Ok = Ok && DataLength > 2 && ResolverReadDataName(Packet, Length, Data + 2, &Record->Data.MX.pNameExchange);
         if (Ok)
             Record->Data.MX.wPreference = ResolverWord(Packet + Data);
@@ -628,6 +717,87 @@ ResolverParseRecord(const UCHAR *Packet, INT Length, PCWSTR Owner, WORD Type, DW
         }
         Record->wDataLength = sizeof(DNS_SRV_DATAW);
         break;
+
+    case DNS_TYPE_MINFO:
+    case DNS_TYPE_RP:
+    {
+        WCHAR Name[DNS_MAX_NAME_BUFFER_LENGTH];
+        INT Offset = ResolverReadName(Packet, Length, Data, Name, ARRAYSIZE(Name));
+
+        Ok = Ok && Offset > 0 && Offset < Data + DataLength &&
+             (Record->Data.MINFO.pNameMailbox = ResolverDupName(Name)) != NULL &&
+             ResolverReadDataName(Packet, Length, Offset, &Record->Data.MINFO.pNameErrorsMailbox);
+        Record->wDataLength = sizeof(DNS_MINFO_DATAW);
+        break;
+    }
+
+    case DNS_TYPE_SIG:
+    case DNS_TYPE_RRSIG:
+    {
+        WCHAR Name[DNS_MAX_NAME_BUFFER_LENGTH];
+        INT Offset = DataLength > 18 ? ResolverReadName(Packet, Length, Data + 18, Name, ARRAYSIZE(Name)) : -1;
+
+        Ok = Ok && Offset > 0 && Offset <= Data + DataLength &&
+             (Record->Data.SIG.pNameSigner = ResolverDupName(Name)) != NULL;
+        if (Ok)
+        {
+            Record->Data.SIG.wTypeCovered = ResolverWord(Packet + Data);
+            Record->Data.SIG.chAlgorithm = Packet[Data + 2];
+            Record->Data.SIG.chLabelCount = Packet[Data + 3];
+            Record->Data.SIG.dwOriginalTtl = ResolverDword(Packet + Data + 4);
+            Record->Data.SIG.dwExpiration = ResolverDword(Packet + Data + 8);
+            Record->Data.SIG.dwTimeSigned = ResolverDword(Packet + Data + 12);
+            Record->Data.SIG.wKeyTag = ResolverWord(Packet + Data + 16);
+            RtlCopyMemory(Record->Data.SIG.Signature, Packet + Offset, Data + DataLength - Offset);
+            Record->wDataLength = (WORD)(FIELD_OFFSET(DNS_SIG_DATAW, Signature) + Data + DataLength - Offset);
+        }
+        break;
+    }
+
+    case DNS_TYPE_KEY:
+    case DNS_TYPE_DNSKEY:
+    {
+        DNS_DNSKEY_DATA *Key = (DNS_DNSKEY_DATA *)&Record->Data;
+
+        Ok = Ok && DataLength >= 4;
+        if (Ok)
+        {
+            Key->wFlags = ResolverWord(Packet + Data);
+            Key->chProtocol = Packet[Data + 2];
+            Key->chAlgorithm = Packet[Data + 3];
+            Key->wKeyLength = DataLength - 4;
+            RtlCopyMemory(Key->Key, Packet + Data + 4, DataLength - 4);
+            Record->wDataLength = (WORD)(FIELD_OFFSET(DNS_DNSKEY_DATA, Key) + DataLength - 4);
+        }
+        break;
+    }
+
+    case DNS_TYPE_DS:
+    {
+        DNS_DS_DATA *Digest = (DNS_DS_DATA *)&Record->Data;
+
+        Ok = Ok && DataLength >= 4;
+        if (Ok)
+        {
+            Digest->wKeyTag = ResolverWord(Packet + Data);
+            Digest->chAlgorithm = Packet[Data + 2];
+            Digest->chDigestType = Packet[Data + 3];
+            Digest->wDigestLength = DataLength - 4;
+            RtlCopyMemory(Digest->Digest, Packet + Data + 4, DataLength - 4);
+            Record->wDataLength = (WORD)(FIELD_OFFSET(DNS_DS_DATA, Digest) + DataLength - 4);
+        }
+        break;
+    }
+
+    case DNS_TYPE_OPT:
+    {
+        DNS_OPT_DATA *Option = (DNS_OPT_DATA *)&Record->Data;
+
+        Option->wDataLength = DataLength;
+        RtlCopyMemory(Option->Data, Packet + Data, DataLength);
+        Record->wDataLength = (WORD)(FIELD_OFFSET(DNS_OPT_DATA, Data) + DataLength);
+        break;
+    }
 
     case DNS_TYPE_SOA:
     {
@@ -651,6 +821,9 @@ ResolverParseRecord(const UCHAR *Packet, INT Length, PCWSTR Owner, WORD Type, DW
     }
 
     case DNS_TYPE_TEXT:
+    case DNS_TYPE_HINFO:
+    case DNS_TYPE_ISDN:
+    case DNS_TYPE_X25:
     {
         INT Offset = Data;
         DWORD i;
@@ -677,7 +850,9 @@ ResolverParseRecord(const UCHAR *Packet, INT Length, PCWSTR Owner, WORD Type, DW
     }
 
     default:
-        Ok = FALSE;
+        Record->Data.Null.dwByteCount = DataLength;
+        RtlCopyMemory(Record->Data.Null.Data, Packet + Data, DataLength);
+        Record->wDataLength = (WORD)(FIELD_OFFSET(DNS_NULL_DATA, Data) + DataLength);
         break;
     }
 
