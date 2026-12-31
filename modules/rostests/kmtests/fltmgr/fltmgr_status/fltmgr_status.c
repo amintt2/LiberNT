@@ -105,6 +105,8 @@ InstanceSetup(
 static CONST FLT_OPERATION_REGISTRATION Operations[] =
 {
     { IRP_MJ_QUERY_INFORMATION, 0, PreOperation, PostOperation },
+    { IRP_MJ_SET_INFORMATION, 0, PreOperation, PostOperation },
+    { IRP_MJ_QUERY_VOLUME_INFORMATION, 0, PreOperation, PostOperation },
     { IRP_MJ_OPERATION_END }
 };
 

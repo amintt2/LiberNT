@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     A file query returns only with the final result of a request that was pending
+ * PURPOSE:     The query and set services return only with the final result of a request that was pending
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -12,6 +12,9 @@
 typedef enum
 {
     QueryFile,
+    SetFile,
+    QueryVolume,
+    SetVolume,
     ServiceCount
 } SERVICE;
 
@@ -26,6 +29,9 @@ typedef struct
     union
     {
         FILE_STANDARD_INFORMATION Standard;
+        FILE_BASIC_INFORMATION Basic;
+        FILE_FS_SIZE_INFORMATION Size;
+        FILE_FS_LABEL_INFORMATION Label;
         UCHAR Bytes[64];
     } Buffer, SeenBuffer;
 } REQUEST;
@@ -43,9 +49,21 @@ RequestThread(
 
     switch (Request->Service)
     {
-        default:
+        case QueryFile:
             Request->Status = NtQueryInformationFile(Request->File, &Request->IoStatus, &Request->Buffer,
                                                      sizeof(Request->Buffer.Standard), FileStandardInformation);
+            break;
+        case SetFile:
+            Request->Status = NtSetInformationFile(Request->File, &Request->IoStatus, &Request->Buffer,
+                                                   sizeof(Request->Buffer.Basic), FileBasicInformation);
+            break;
+        case QueryVolume:
+            Request->Status = NtQueryVolumeInformationFile(Request->File, &Request->IoStatus, &Request->Buffer,
+                                                           sizeof(Request->Buffer.Size), FileFsSizeInformation);
+            break;
+        default:
+            Request->Status = NtSetVolumeInformationFile(Request->File, &Request->IoStatus, &Request->Buffer,
+                                                         sizeof(Request->Buffer.Label), FileFsLabelInformation);
             break;
     }
     Request->SeenIoStatus = Request->IoStatus;
@@ -61,8 +79,8 @@ TestRequest(
     _In_ SERVICE Service,
     _In_ BOOL Fail)
 {
-    static const PCSTR Names[] = { "query file" };
-    static const ULONG Lengths[] = { sizeof(FILE_STANDARD_INFORMATION) };
+    static const PCSTR Names[] = { "query file", "set file", "query volume", "set volume" };
+    static const ULONG Lengths[] = { sizeof(FILE_STANDARD_INFORMATION), 0, sizeof(FILE_FS_SIZE_INFORMATION), 0 };
     REQUEST *Request = &Requests[Asynchronous][Service][Fail];
     NTSTATUS Expected = Fail ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_SUCCESS;
     ULONG Length = Fail ? 0 : Lengths[Service];
@@ -73,7 +91,8 @@ TestRequest(
     Request->Service = Service;
     Request->File = File;
     RtlFillMemory(&Request->IoStatus, sizeof(Request->IoStatus), 0x5A);
-    RtlFillMemory(&Request->Buffer, sizeof(Request->Buffer), 0x5A);
+    if (Service == QueryFile || Service == QueryVolume)
+        RtlFillMemory(&Request->Buffer, sizeof(Request->Buffer), 0x5A);
 
     Thread = CreateThread(NULL, 0, RequestThread, Request, 0, NULL);
     ok(Thread != NULL, "No thread: %lu\n", GetLastError());

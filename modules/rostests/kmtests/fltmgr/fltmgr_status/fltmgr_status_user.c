@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     A file query reports the final status, also when a filter changed it after an inline completion
+ * PURPOSE:     The query and set services report the final status, also when a filter changed it after an inline completion
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -12,6 +12,8 @@
 typedef enum
 {
     QueryFile,
+    SetFile,
+    QueryVolume,
     ServiceCount
 } SERVICE;
 
@@ -22,6 +24,8 @@ typedef struct
     NTSTATUS Status;
     IO_STATUS_BLOCK IoStatus;
     FILE_STANDARD_INFORMATION Standard;
+    FILE_BASIC_INFORMATION Basic;
+    FILE_FS_SIZE_INFORMATION Size;
 } REQUEST;
 
 /* A service that never returns keeps using its request */
@@ -37,9 +41,18 @@ RequestThread(
 
     switch (Request->Service)
     {
-        default:
+        case QueryFile:
             Request->Status = NtQueryInformationFile(Request->File, &Request->IoStatus, &Request->Standard,
                                                      sizeof(Request->Standard), FileStandardInformation);
+            break;
+        case SetFile:
+            /* Zero members leave the file as it is */
+            Request->Status = NtSetInformationFile(Request->File, &Request->IoStatus, &Request->Basic,
+                                                   sizeof(Request->Basic), FileBasicInformation);
+            break;
+        default:
+            Request->Status = NtQueryVolumeInformationFile(Request->File, &Request->IoStatus, &Request->Size,
+                                                           sizeof(Request->Size), FileFsSizeInformation);
             break;
     }
     return 0;
@@ -52,7 +65,7 @@ TestFile(
     _In_ BOOL Warning,
     _In_ BOOL Asynchronous)
 {
-    static const PCSTR Names[] = { "query file" };
+    static const PCSTR Names[] = { "query file", "set file", "query volume" };
     NTSTATUS Expected = Warning ? STATUS_BUFFER_OVERFLOW : STATUS_ACCESS_DENIED;
     WCHAR Directory[MAX_PATH], Path[MAX_PATH + 64];
     REQUEST *Request;

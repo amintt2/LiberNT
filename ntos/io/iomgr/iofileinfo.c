@@ -1298,15 +1298,12 @@ NtSetInformationFile(
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     PIO_STACK_LOCATION StackPtr;
     PDEVICE_OBJECT DeviceObject;
-    IO_STATUS_BLOCK LocalIosb;
     PFILE_OBJECT FileObject;
     HANDLE TargetHandle = NULL;
     BOOLEAN Locked = FALSE;
-    KEVENT LocalEvent;
     NTSTATUS Status;
     PVOID Buffer;
     PIRP Irp;
-    BOOLEAN Deferred;
 
     PAGED_CODE();
 
@@ -1643,15 +1640,6 @@ NtSetInformationFile(
     Irp->RequestorMode = PreviousMode;
     Irp->Flags = IRP_BUFFERED_IO | IRP_DEALLOCATE_BUFFER |
                  IRP_DEFER_IO_COMPLETION;
-
-    /* The service has no event to signal, so on a file opened for asynchronous I/O it waits for the request itself */
-    if (!(FileObject->Flags & FO_SYNCHRONOUS_IO))
-    {
-        KeInitializeEvent(&LocalEvent, NotificationEvent, FALSE);
-        Irp->UserIosb = &LocalIosb;
-        Irp->UserEvent = &LocalEvent;
-        Irp->Flags |= IRP_SYNCHRONOUS_API;
-    }
     Irp->Tail.Overlay.Thread = PsGetCurrentThread();
     Irp->Tail.Overlay.OriginalFileObject = FileObject;
 
@@ -1711,59 +1699,7 @@ NtSetInformationFile(
         }
     }
 
-    KeClearEvent(&FileObject->Event);
-    IopQueueIrpToThread(Irp);
-
-    IopUpdateOperationCount(IopOtherTransfer);
-
-    Deferred = BooleanFlagOn(Irp->Flags, IRP_DEFER_IO_COMPLETION);
-
-    Status = IoCallDriver(DeviceObject, Irp);
-
-    if (Deferred && Status != STATUS_PENDING) IopCompleteDeferredIrp(Irp, FileObject);
-
-    if (FileObject->Flags & FO_SYNCHRONOUS_IO)
-    {
-        if (Status == STATUS_PENDING)
-        {
-            Status = KeWaitForSingleObject(&FileObject->Event,
-                                           Executive,
-                                           PreviousMode,
-                                           BooleanFlagOn(FileObject->Flags,
-                                                         FO_ALERTABLE_IO),
-                                           NULL);
-            if (Status == STATUS_ALERTED || Status == STATUS_USER_APC)
-            {
-                IopAbortInterruptedIrp(&FileObject->Event, Irp);
-            }
-
-            Status = FileObject->FinalStatus;
-        }
-
-        if (Locked) IopUnlockFileObject(FileObject);
-    }
-    else if (Status == STATUS_PENDING || !NT_ERROR(Status))
-    {
-        IopWaitForLocalRequest(&LocalEvent, Irp, PreviousMode);
-        if (Status == STATUS_PENDING) Status = LocalIosb.Status;
-
-        if (PreviousMode == KernelMode)
-        {
-            *IoStatusBlock = LocalIosb;
-        }
-        else
-        {
-            _SEH2_TRY
-            {
-                IopWriteIoStatusBlock(IoStatusBlock, &LocalIosb, FALSE);
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                Status = _SEH2_GetExceptionCode();
-            }
-            _SEH2_END;
-        }
-    }
+    Status = IopSendFileRequest(DeviceObject, FileObject, Irp, Locked);
 
     if (TargetHandle != NULL) ObCloseHandle(TargetHandle, KernelMode);
 
@@ -1825,7 +1761,6 @@ NtQueryVolumeInformationFile(
     _In_ FS_INFORMATION_CLASS FsInformationClass)
 {
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
-    PIO_STATUS_BLOCK UserIosb = IoStatusBlock;
     PIO_STACK_LOCATION StackPtr;
     PDEVICE_OBJECT DeviceObject;
     PFILE_OBJECT FileObject;
@@ -1833,7 +1768,6 @@ NtQueryVolumeInformationFile(
     NTSTATUS Status;
     PVOID Buffer;
     PIRP Irp;
-    BOOLEAN Deferred;
 
     PAGED_CODE();
 
@@ -1876,13 +1810,6 @@ NtQueryVolumeInformationFile(
         (PVOID *)&FileObject,
         NULL);
     if (!NT_SUCCESS(Status)) return Status;
-
-    Status = IopCaptureUserIoStatusBlock(FileObject, PreviousMode, &UserIosb);
-    if (!NT_SUCCESS(Status))
-    {
-        ObDereferenceObject(FileObject);
-        return Status;
-    }
 
     if (FsInformationClass == FileFsDeviceInformation)
     {
@@ -1935,7 +1862,7 @@ NtQueryVolumeInformationFile(
 
     Irp->AssociatedIrp.SystemBuffer = Buffer;
     Irp->UserBuffer = FsInformation;
-    Irp->UserIosb = UserIosb;
+    Irp->UserIosb = IoStatusBlock;
     Irp->RequestorMode = PreviousMode;
     Irp->Flags = IRP_BUFFERED_IO | IRP_DEALLOCATE_BUFFER |
                  IRP_INPUT_OPERATION | IRP_DEFER_IO_COMPLETION;
@@ -1948,39 +1875,7 @@ NtQueryVolumeInformationFile(
     StackPtr->Parameters.QueryVolume.Length = Length;
     StackPtr->Parameters.QueryVolume.FsInformationClass = FsInformationClass;
 
-    KeClearEvent(&FileObject->Event);
-    IopQueueIrpToThread(Irp);
-
-    IopUpdateOperationCount(IopOtherTransfer);
-
-    Deferred = BooleanFlagOn(Irp->Flags, IRP_DEFER_IO_COMPLETION);
-
-    Status = IoCallDriver(DeviceObject, Irp);
-
-    if (Deferred && Status != STATUS_PENDING) IopCompleteDeferredIrp(Irp, FileObject);
-
-    if (FileObject->Flags & FO_SYNCHRONOUS_IO)
-    {
-        if (Status == STATUS_PENDING)
-        {
-            Status = KeWaitForSingleObject(&FileObject->Event,
-                                           Executive,
-                                           PreviousMode,
-                                           BooleanFlagOn(FileObject->Flags,
-                                                         FO_ALERTABLE_IO),
-                                           NULL);
-            if (Status == STATUS_ALERTED || Status == STATUS_USER_APC)
-            {
-                IopAbortInterruptedIrp(&FileObject->Event, Irp);
-            }
-
-            Status = FileObject->FinalStatus;
-        }
-
-        if (Locked) IopUnlockFileObject(FileObject);
-    }
-
-    return Status;
+    return IopSendFileRequest(DeviceObject, FileObject, Irp, Locked);
 }
 
 NTSTATUS
@@ -1993,7 +1888,6 @@ NtSetVolumeInformationFile(
     _In_ FS_INFORMATION_CLASS FsInformationClass)
 {
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
-    PIO_STATUS_BLOCK UserIosb = IoStatusBlock;
     PIO_STACK_LOCATION StackPtr;
     PDEVICE_OBJECT DeviceObject;
     PFILE_OBJECT FileObject;
@@ -2001,7 +1895,6 @@ NtSetVolumeInformationFile(
     NTSTATUS Status;
     PVOID Buffer;
     PIRP Irp;
-    BOOLEAN Deferred;
 
     PAGED_CODE();
 
@@ -2043,13 +1936,6 @@ NtSetVolumeInformationFile(
         (PVOID *)&FileObject,
         NULL);
     if (!NT_SUCCESS(Status)) return Status;
-
-    Status = IopCaptureUserIoStatusBlock(FileObject, PreviousMode, &UserIosb);
-    if (!NT_SUCCESS(Status))
-    {
-        ObDereferenceObject(FileObject);
-        return Status;
-    }
 
     DeviceObject = IoGetRelatedDeviceObject(FileObject);
     if (DeviceObject == NULL)
@@ -2110,7 +1996,7 @@ NtSetVolumeInformationFile(
     }
 
     Irp->AssociatedIrp.SystemBuffer = Buffer;
-    Irp->UserIosb = UserIosb;
+    Irp->UserIosb = IoStatusBlock;
     Irp->RequestorMode = PreviousMode;
     Irp->Flags = IRP_BUFFERED_IO | IRP_DEALLOCATE_BUFFER |
                  IRP_DEFER_IO_COMPLETION;
@@ -2123,39 +2009,7 @@ NtSetVolumeInformationFile(
     StackPtr->Parameters.SetVolume.Length = Length;
     StackPtr->Parameters.SetVolume.FsInformationClass = FsInformationClass;
 
-    KeClearEvent(&FileObject->Event);
-    IopQueueIrpToThread(Irp);
-
-    IopUpdateOperationCount(IopOtherTransfer);
-
-    Deferred = BooleanFlagOn(Irp->Flags, IRP_DEFER_IO_COMPLETION);
-
-    Status = IoCallDriver(DeviceObject, Irp);
-
-    if (Deferred && Status != STATUS_PENDING) IopCompleteDeferredIrp(Irp, FileObject);
-
-    if (FileObject->Flags & FO_SYNCHRONOUS_IO)
-    {
-        if (Status == STATUS_PENDING)
-        {
-            Status = KeWaitForSingleObject(&FileObject->Event,
-                                           Executive,
-                                           PreviousMode,
-                                           BooleanFlagOn(FileObject->Flags,
-                                                         FO_ALERTABLE_IO),
-                                           NULL);
-            if (Status == STATUS_ALERTED || Status == STATUS_USER_APC)
-            {
-                IopAbortInterruptedIrp(&FileObject->Event, Irp);
-            }
-
-            Status = FileObject->FinalStatus;
-        }
-
-        if (Locked) IopUnlockFileObject(FileObject);
-    }
-
-    return Status;
+    return IopSendFileRequest(DeviceObject, FileObject, Irp, Locked);
 }
 
 static

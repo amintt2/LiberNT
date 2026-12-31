@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Driver that holds a query until its test lets it go
+ * PURPOSE:     Driver that holds a query or set request until its test lets it go
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -54,6 +54,8 @@ Release(
     {
         if (Stack->MajorFunction == IRP_MJ_QUERY_INFORMATION)
             Length = Stack->Parameters.QueryFile.Length;
+        else if (Stack->MajorFunction == IRP_MJ_QUERY_VOLUME_INFORMATION)
+            Length = Stack->Parameters.QueryVolume.Length;
         RtlFillMemory(Irp->AssociatedIrp.SystemBuffer, Length, LATE_QUERY_FILL);
     }
     Irp->IoStatus.Status = Status;
@@ -112,6 +114,9 @@ TestEntry(
     *Flags = TESTENTRY_NO_EXCLUSIVE_DEVICE | TESTENTRY_NO_READONLY_DEVICE;
 
     KmtRegisterIrpHandler(IRP_MJ_QUERY_INFORMATION, NULL, HoldRequest);
+    KmtRegisterIrpHandler(IRP_MJ_SET_INFORMATION, NULL, HoldRequest);
+    KmtRegisterIrpHandler(IRP_MJ_QUERY_VOLUME_INFORMATION, NULL, HoldRequest);
+    KmtRegisterIrpHandler(IRP_MJ_SET_VOLUME_INFORMATION, NULL, HoldRequest);
     KmtRegisterMessageHandler(0, NULL, ControlRequest);
     return STATUS_SUCCESS;
 }
