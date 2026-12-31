@@ -24,4 +24,18 @@
 void wnetInit(HINSTANCE hInstDll);
 void wnetFree(void);
 
+#ifdef __LIBERNT__
+#include <npapi.h>
+
+extern HINSTANCE mpr_instance;
+
+BOOL errorInit(void);
+void errorFree(void);
+void errorThreadDetach(void);
+
+BOOL wnetGetProvider(DWORD index, HMODULE *module, LPCWSTR *name, PF_NPGetCaps *getCaps);
+
+LPWSTR strdupFromAnsi(LPCSTR string);
+#endif
+
 #endif /* ndef __WNET_PRIV_H__ */

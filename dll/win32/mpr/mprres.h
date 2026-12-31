@@ -32,4 +32,12 @@
 #define IDC_SAVEPASSWORD 0x405
 #define IDC_EXPLAIN      0x406
 
+#define IDD_CONNECT      0x500
+#define IDD_DISCONNECT   0x501
+
+#define IDC_DRIVE        0x510
+#define IDC_FOLDER       0x511
+#define IDC_RECONNECT    0x512
+#define IDC_CONNECTIONS  0x513
+
 #endif /* ndef __WINE_MPRRES_H__ */
