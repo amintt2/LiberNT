@@ -8,12 +8,13 @@
 #include <apitest.h>
 #include <winreg.h>
 #include <shlwapi.h>
+#include <strsafe.h>
 
-#define TEST_KEY L"Software\\LiberNT SHRegDeleteUS Test"
+static WCHAR TestKey[80], FullKey[88];
 
 static BOOL HasValue(HKEY Root, LPCWSTR Name)
 {
-    return SHGetValueW(Root, TEST_KEY, Name, NULL, NULL, NULL) == ERROR_SUCCESS;
+    return SHGetValueW(Root, TestKey, Name, NULL, NULL, NULL) == ERROR_SUCCESS;
 }
 
 static BOOL HasKey(HKEY Root, LPCWSTR Name)
@@ -30,8 +31,22 @@ static void SetValues(LPCWSTR Name)
 {
     DWORD Data = 1;
 
-    ok_long(SHSetValueW(HKEY_CURRENT_USER, TEST_KEY, Name, REG_DWORD, &Data, sizeof(Data)), ERROR_SUCCESS);
-    ok_long(SHSetValueW(HKEY_LOCAL_MACHINE, TEST_KEY, Name, REG_DWORD, &Data, sizeof(Data)), ERROR_SUCCESS);
+    ok_long(SHSetValueW(HKEY_CURRENT_USER, TestKey, Name, REG_DWORD, &Data, sizeof(Data)), ERROR_SUCCESS);
+    ok_long(SHSetValueW(HKEY_LOCAL_MACHINE, TestKey, Name, REG_DWORD, &Data, sizeof(Data)), ERROR_SUCCESS);
+}
+
+/* Fails if the key is already there, so the test never touches a key that it did not make */
+static LONG CreateNew(HKEY Root)
+{
+    DWORD Disposition;
+    HKEY Key;
+    LONG Error;
+
+    Error = RegCreateKeyExW(Root, TestKey, 0, NULL, 0, KEY_READ, NULL, &Key, &Disposition);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    RegCloseKey(Key);
+    return Disposition == REG_CREATED_NEW_KEY ? ERROR_SUCCESS : ERROR_ALREADY_EXISTS;
 }
 
 START_TEST(SHRegDeleteUS)
@@ -40,14 +55,26 @@ START_TEST(SHRegDeleteUS)
     HUSKEY Key;
     LONG Error;
 
-    Error = SHSetValueW(HKEY_LOCAL_MACHINE, TEST_KEY, L"Probe", REG_DWORD, &Data, sizeof(Data));
+    StringCchPrintfW(TestKey, ARRAYSIZE(TestKey), L"Software\\LiberNT SHRegDeleteUS %08lx %08lx", GetCurrentProcessId(), GetTickCount());
+    StringCchPrintfW(FullKey, ARRAYSIZE(FullKey), L"%s\\Full", TestKey);
+    Error = CreateNew(HKEY_LOCAL_MACHINE);
+    if (Error == ERROR_ACCESS_DENIED)
+    {
+        skip("HKEY_LOCAL_MACHINE is not writable\n");
+        return;
+    }
+    ok_long(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        return;
+    Error = CreateNew(HKEY_CURRENT_USER);
+    ok_long(Error, ERROR_SUCCESS);
     if (Error != ERROR_SUCCESS)
     {
-        skip("HKEY_LOCAL_MACHINE is not writable (%ld)\n", Error);
+        RegDeleteKeyW(HKEY_LOCAL_MACHINE, TestKey);
         return;
     }
     SetValues(L"Value");
-    Error = SHRegOpenUSKeyW(TEST_KEY, KEY_ALL_ACCESS, NULL, &Key, FALSE);
+    Error = SHRegOpenUSKeyW(TestKey, KEY_ALL_ACCESS, NULL, &Key, FALSE);
     ok_long(Error, ERROR_SUCCESS);
     if (Error == ERROR_SUCCESS)
     {
@@ -72,14 +99,14 @@ START_TEST(SHRegDeleteUS)
         ok_int(HasValue(HKEY_LOCAL_MACHINE, L"Value"), FALSE);
 
         /* Only an empty key goes away */
-        ok_long(SHSetValueW(HKEY_CURRENT_USER, TEST_KEY L"\\Full", L"Value", REG_DWORD, &Data, sizeof(Data)), ERROR_SUCCESS);
+        ok_long(SHSetValueW(HKEY_CURRENT_USER, FullKey, L"Value", REG_DWORD, &Data, sizeof(Data)), ERROR_SUCCESS);
         ok(SHRegDeleteEmptyUSKeyW(Key, L"Full", SHREGDEL_HKCU) != ERROR_SUCCESS, "A key with a value was deleted\n");
-        ok_int(HasKey(HKEY_CURRENT_USER, TEST_KEY L"\\Full"), TRUE);
-        ok_long(SHDeleteValueW(HKEY_CURRENT_USER, TEST_KEY L"\\Full", L"Value"), ERROR_SUCCESS);
+        ok_int(HasKey(HKEY_CURRENT_USER, FullKey), TRUE);
+        ok_long(SHDeleteValueW(HKEY_CURRENT_USER, FullKey, L"Value"), ERROR_SUCCESS);
         ok_long(SHRegDeleteEmptyUSKeyA(Key, "Full", SHREGDEL_HKCU), ERROR_SUCCESS);
-        ok_int(HasKey(HKEY_CURRENT_USER, TEST_KEY L"\\Full"), FALSE);
+        ok_int(HasKey(HKEY_CURRENT_USER, FullKey), FALSE);
         SHRegCloseUSKey(Key);
     }
-    SHDeleteKeyW(HKEY_CURRENT_USER, TEST_KEY);
-    SHDeleteKeyW(HKEY_LOCAL_MACHINE, TEST_KEY);
+    SHDeleteKeyW(HKEY_CURRENT_USER, TestKey);
+    SHDeleteKeyW(HKEY_LOCAL_MACHINE, TestKey);
 }

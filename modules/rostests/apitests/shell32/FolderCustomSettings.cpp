@@ -13,7 +13,7 @@ static const CLSID TestClass = { 0x5b1f4a60, 0x7d6e, 0x4f0b, { 0x9a, 0x11, 0x20,
 
 START_TEST(FolderCustomSettings)
 {
-    WCHAR Folder[MAX_PATH], Ini[MAX_PATH], Icon[MAX_PATH], Tip[MAX_PATH], Logo[MAX_PATH], Small[4];
+    WCHAR Folder[MAX_PATH], Ini[MAX_PATH], Icon[MAX_PATH], Tip[MAX_PATH], Logo[MAX_PATH], Small[4], Unique[40];
     WCHAR IconText[] = L"C:\\icons\\test.ico", TipText[] = L"A tip \x03A9 text", OtherTip[] = L"Second", LogoText[] = L"C:\\logo.bmp";
     SHFOLDERCUSTOMSETTINGSW Settings;
     CLSID Class;
@@ -27,10 +27,14 @@ START_TEST(FolderCustomSettings)
         skip("SHGetSetFolderCustomSettings is missing\n");
         return;
     }
-    GetTempPathW(_countof(Folder), Folder);
-    PathAppendW(Folder, L"FolderCustomSettingsTest");
+    /* Only a folder that this run makes itself is used and removed */
+    if (!GetTempPathW(_countof(Folder), Folder) || FAILED(CoCreateGuid(&Class)) ||
+        !StringFromGUID2(Class, Unique, _countof(Unique)) || !PathAppendW(Folder, Unique) || !CreateDirectoryW(Folder, NULL))
+    {
+        ok(FALSE, "No folder for the test, error %lu\n", GetLastError());
+        return;
+    }
     PathCombineW(Ini, Folder, L"desktop.ini");
-    ok(CreateDirectoryW(Folder, NULL), "CreateDirectoryW failed with %lu\n", GetLastError());
 
     ZeroMemory(&Settings, sizeof(Settings));
     Settings.dwSize = sizeof(Settings);
