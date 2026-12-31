@@ -1009,9 +1009,10 @@ public:
     VOID DrawPane(PAINT &Paint)
     {
         SM2ITEM *pItem = m_Result < m_Results.GetCount() ? m_Results[m_Result] : NULL;
-        LONG Side = Sc(START_PANEL_SIDE), Width = StartClamp(Sc(START_RESULT_WIDTH), 1, (m_Metrics.Width - 2 * Side) / 2);
-        LONG Size = Sc(64);
-        RECT rc = { Side + Width + Sc(16), Sc(START_HEADER_HEIGHT + 8), m_Metrics.Width - Side, m_Metrics.Height - Sc(24) }, rcText;
+        LONG Side = Sc(START_PANEL_SIDE), Size, Step;
+        START_PANE Pane;
+        RECT rc, rcText;
+        UINT Format;
 
         if (!pItem)
         {
@@ -1022,20 +1023,36 @@ public:
             Line(Paint, Message, rcText, ShellFrame::TextStyle::Body, m_Colors.Secondary, DT_CENTER);
             return;
         }
+        StartLayoutPane(&m_Metrics, &Pane);
+        rc = Pane.Card;
         Paint.Canvas.FillRound(Paint.Local(rc), (float)Sc(8), m_Colors.Card);
         Paint.Canvas.FrameRound(Paint.Local(rc), (float)Sc(8), m_Colors.Divider);
+        Size = Sc(Pane.Compact ? 32 : 64);
         if (m_pBestIconItem != pItem)
         {
             DropBestIcon();
             m_hBestIcon = StartMenu2_LoadItemIcon(pItem, Size);
             m_pBestIconItem = pItem;
         }
-        Icon(Paint, m_hBestIcon, (rc.left + rc.right - Size) / 2, rc.top + Sc(28), Size);
         SetRect(&rcText, rc.left + Sc(16), rc.top + Sc(104), rc.right - Sc(16), rc.top + Sc(134));
-        Line(Paint, pItem->szName, rcText, ShellFrame::TextStyle::Subtitle, m_Colors.Text, DT_CENTER);
-        OffsetRect(&rcText, 0, Sc(28));
-        Line(Paint, ResultType(pItem), rcText, ShellFrame::TextStyle::Caption, m_Colors.Secondary, DT_CENTER);
-        SetRect(&rcText, rc.left + Sc(1), rc.top + Sc(172), rc.right - Sc(1), rc.top + Sc(172) + max(1L, Sc(1)));
+        Step = Sc(28);
+        Format = DT_CENTER;
+        if (Pane.Compact)
+        {
+            Icon(Paint, m_hBestIcon, rc.left + Sc(16), rc.top + Sc(8), Size);
+            SetRect(&rcText, rc.left + Sc(16) + Size + Sc(12), rc.top + Sc(6), rc.right - Sc(16), rc.top + Sc(24));
+            Step = Sc(18);
+            Format = DT_LEFT;
+        }
+        else
+        {
+            Icon(Paint, m_hBestIcon, (rc.left + rc.right - Size) / 2, rc.top + Sc(28), Size);
+        }
+        Line(Paint, pItem->szName, rcText, Pane.Compact ? ShellFrame::TextStyle::BodyStrong : ShellFrame::TextStyle::Subtitle, m_Colors.Text, Format);
+        OffsetRect(&rcText, 0, Step);
+        Line(Paint, ResultType(pItem), rcText, ShellFrame::TextStyle::Caption, m_Colors.Secondary, Format);
+        rcText.top = Pane.Actions - Sc(Pane.Compact ? 3 : 8);
+        SetRect(&rcText, rc.left + Sc(1), rcText.top, rc.right - Sc(1), rcText.top + max(1L, Sc(1)));
         Paint.Canvas.Fill(Paint.Local(rcText), m_Colors.Divider);
     }
 
