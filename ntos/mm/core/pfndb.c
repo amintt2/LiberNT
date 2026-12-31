@@ -1158,7 +1158,8 @@ ULONG
 MiPfnZeroFreeRun(
     _Inout_ PMI_PFN_DATABASE Db,
     _Inout_ PMI_PFN_SHARD Shard,
-    _In_ ULONG MaximumPages)
+    _In_ ULONG MaximumPages,
+    _In_ BOOLEAN FromHead)
 {
     PMI_PFN_LIST Free = &Shard->List[MiPageFree];
     PMI_PFN_LIST Zeroed = &Shard->List[MiPageZeroed];
@@ -1176,18 +1177,30 @@ MiPfnZeroFreeRun(
     MI_SPIN_ACQUIRE(&Shard->Lock, &OldIrql);
     while (Count < MaximumPages && Free->Tail != MI_FRAME_INVALID)
     {
-        ULONG Frame = Free->Tail;
+        ULONG Frame = FromHead ? Free->Head : Free->Tail;
         PMI_PFN Entry = &Db->Pfn[Frame];
 
         MI_ASSERT(MiPfnShardOf(Db, Frame, MiPageFree) == Shard);
         MI_ASSERT(Entry->State == MiPageFree);
-        MI_ASSERT(Entry->Flink == MI_FRAME_INVALID);
         MI_ASSERT(Free->Count != 0);
-        Free->Tail = Entry->Blink;
-        if (Free->Tail != MI_FRAME_INVALID)
-            Db->Pfn[Free->Tail].Flink = MI_FRAME_INVALID;
+        if (FromHead)
+        {
+            MI_ASSERT(Entry->Blink == MI_FRAME_INVALID);
+            Free->Head = Entry->Flink;
+            if (Free->Head != MI_FRAME_INVALID)
+                Db->Pfn[Free->Head].Blink = MI_FRAME_INVALID;
+            else
+                Free->Tail = MI_FRAME_INVALID;
+        }
         else
-            Free->Head = MI_FRAME_INVALID;
+        {
+            MI_ASSERT(Entry->Flink == MI_FRAME_INVALID);
+            Free->Tail = Entry->Blink;
+            if (Free->Tail != MI_FRAME_INVALID)
+                Db->Pfn[Free->Tail].Flink = MI_FRAME_INVALID;
+            else
+                Free->Head = MI_FRAME_INVALID;
+        }
         MI_ATOMIC_ADD64(&Free->Count, -1);
         Entry->State = MiPageTransition;
         Entry->Flink = Entry->Blink = MI_FRAME_INVALID;
@@ -1229,17 +1242,37 @@ MiPfnZeroFreeRun(
     return Count;
 }
 
+VOID
+MiPfnSetZeroReserve(
+    _Inout_ PMI_PFN_DATABASE Db,
+    _In_ ULONG Pages)
+{
+    Db->ZeroReserve = Pages;
+}
+
 ULONG
 MiPfnZeroFreePages(
     _Inout_ PMI_PFN_DATABASE Db,
     _In_ ULONG MaximumPages)
 {
-    ULONG RunLength = Db->RegionRotation ? MI_PFN_CACHE_RUN : MaximumPages;
+    BOOLEAN Bounded = Db->ZeroReserve != 0;
+    ULONG RunLength;
     ULONG Zeroed = 0;
     ULONG Taken;
 
     if (MI_ATOMIC_READ32(&Db->ZeroingPaused))
         return 0;
+
+    if (Bounded)
+    {
+        ULONG64 Present = MiPfnListCount(Db, MiPageZeroed);
+
+        if (Present >= Db->ZeroReserve)
+            return 0;
+        if (MaximumPages > Db->ZeroReserve - Present)
+            MaximumPages = (ULONG)(Db->ZeroReserve - Present);
+    }
+    RunLength = Db->RegionRotation ? MI_PFN_CACHE_RUN : MaximumPages;
 
     do
     {
@@ -1253,7 +1286,7 @@ MiPfnZeroFreePages(
             while (Run < RunLength && Zeroed < MaximumPages)
             {
                 ULONG Wanted = (RunLength - Run < MaximumPages - Zeroed) ? RunLength - Run : MaximumPages - Zeroed;
-                ULONG Count = MiPfnZeroFreeRun(Db, &Db->Shard[Shard], Wanted);
+                ULONG Count = MiPfnZeroFreeRun(Db, &Db->Shard[Shard], Wanted, Bounded);
 
                 if (Count == 0)
                     break;

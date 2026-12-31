@@ -191,3 +191,10 @@ MiArchBootClearUserHalf(
     __asm__ __volatile__("dsb ishst" ::: "memory");
     MiArchInvalidateTlbAll(MiTlbAllProcessors);
 }
+
+BOOLEAN
+MiArchMemoryIsHostBacked(VOID)
+{
+    /* TODO: detect a hypervisor, so that a guest keeps a bounded zeroed list here too */
+    return FALSE;
+}
