@@ -4756,6 +4756,30 @@ static UINT ACTION_WriteIniValues(MSIPACKAGE *package)
     return rc;
 }
 
+#ifdef __LIBERNT__
+/* The uninstall leaves neither an empty section nor an empty file behind */
+static void remove_empty_ini( MSIPACKAGE *package, const WCHAR *section, const WCHAR *filename )
+{
+    HANDLE file;
+    WCHAR key[2];
+    char data[256];
+    DWORD size = 0, i;
+    BOOL empty;
+
+    if (GetPrivateProfileStringW( section, NULL, L"", key, ARRAY_SIZE(key), filename )) return;
+    WritePrivateProfileStringW( section, NULL, NULL, filename );
+
+    file = msi_create_file( package, filename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0 );
+    if (file == INVALID_HANDLE_VALUE) return;
+    empty = ReadFile( file, data, sizeof(data), &size, NULL ) && size < sizeof(data);
+    CloseHandle( file );
+    for (i = 0; i < size; i++)
+        if (!strchr( " \t\r\n", data[i] ) || !data[i]) empty = FALSE;
+    if (empty && !msi_delete_file( package, filename ))
+        WARN( "failed to delete %s (%lu)\n", debugstr_w(filename), GetLastError() );
+}
+#endif
+
 static UINT ITERATE_RemoveIniValuesOnUninstall( MSIRECORD *row, LPVOID param )
 {
     MSIPACKAGE *package = param;
@@ -4804,6 +4828,9 @@ static UINT ITERATE_RemoveIniValuesOnUninstall( MSIRECORD *row, LPVOID param )
         {
             WARN( "unable to remove key %lu\n", GetLastError() );
         }
+#ifdef __LIBERNT__
+        remove_empty_ini( package, deformated_section, filename );
+#endif
         free( filename );
     }
     else
