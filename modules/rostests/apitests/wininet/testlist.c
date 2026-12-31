@@ -12,6 +12,7 @@ extern void func_ProxyTunnel(void);
 extern void func_RequestFragment(void);
 extern void func_StatusCodeSize(void);
 extern void func_UrlCacheSyncTime(void);
+extern void func_WriteUnconnected(void);
 const struct test winetest_testlist[] =
 {
     { "HeadCache", func_HeadCache },
@@ -24,5 +25,6 @@ const struct test winetest_testlist[] =
     { "RequestFragment", func_RequestFragment },
     { "StatusCodeSize", func_StatusCodeSize },
     { "UrlCacheSyncTime", func_UrlCacheSyncTime },
+    { "WriteUnconnected", func_WriteUnconnected },
     { 0, 0 }
 };
