@@ -4,6 +4,7 @@
 #include "taskbarpin.h"
 #include <msi.h>
 #include <libernt/startpins.h>
+#include <libernt/startusage.h>
 #include <commctrl.h>
 #include <menuglyphs.h>
 #include <windowsx.h>
@@ -15,8 +16,8 @@
 #include "startpanel.h"
 
 #define SM2_KEY             L"Software\\ReactOS\\StartMenu2"
-#define SM2_RECENT_LINK_KEY L"Software\\ReactOS\\StartMenu2\\RecentApps\\Links"
-#define SM2_RECENT_EXE_KEY  L"Software\\ReactOS\\StartMenu2\\RecentApps\\Executables"
+#define SM2_RECENT_LINK_KEY START_USAGE_LINKS_KEY
+#define SM2_RECENT_EXE_KEY  START_USAGE_PROGRAMS_KEY
 
 enum SM2VIEW { SM2V_MAIN, SM2V_PROGRAMS, SM2V_SEARCH };
 
@@ -676,10 +677,29 @@ BOOL StartMenu2_Execute(IN PCWSTR pszVerb, IN PCWSTR pszFile)
     return SM2ExecuteOnPanel(&Info);
 }
 
-VOID StartMenu2_TrackLaunch(IN PCWSTR pszPath)
+static BOOL
+SM2Restricted(PCWSTR pszPolicy)
 {
-    if (GetAdvancedBool(L"Start_TrackProgs", TRUE))
-        SM2SetLastUsed(SM2_RECENT_LINK_KEY, pszPath);
+    return SHGetRestriction(NULL, L"Explorer", pszPolicy) != 0;
+}
+
+static BOOL
+SM2TracksPrograms()
+{
+    return GetAdvancedBool(L"Start_TrackProgs", TRUE) && !SM2Restricted(L"NoInstrumentation");
+}
+
+static BOOL
+SM2ShowsUsedPrograms()
+{
+    return SM2TracksPrograms() && !SM2Restricted(L"NoStartMenuMFUprogramsList");
+}
+
+static BOOL
+SM2ShowsDocuments()
+{
+    return GetAdvancedBool(L"Start_TrackDocs", TRUE) && !SM2Restricted(L"NoRecentDocsHistory") &&
+           !SM2Restricted(L"NoRecentDocsMenu") && !SM2Restricted(L"NoInstrumentation");
 }
 
 VOID StartMenu2_RenameUsage(IN PCWSTR pszOldPath, IN PCWSTR pszNewPath)
@@ -696,11 +716,15 @@ VOID StartMenu2_RenameUsage(IN PCWSTR pszOldPath, IN PCWSTR pszNewPath)
 static VOID
 SM2LaunchItem(SM2ITEM *pItem)
 {
+    CStringW Path;
+
     if (!pItem || pItem->bFolder)
         return;
 
-    if (StartMenu2_Execute(NULL, pItem->szPath))
-        StartMenu2_TrackLaunch(pItem->szPath);
+    /* The item can go away while the shell waits for the program */
+    Path = pItem->szPath;
+    if (StartMenu2_Execute(NULL, Path))
+        StartMenu2_TrackLaunch(Path);
 }
 
 static DWORD
@@ -1568,6 +1592,7 @@ public:
 
         if (!SM2GetLastUsed(SM2_KEY, L"RecentlyAddedSince"))
             SM2SetLastUsed(SM2_KEY, L"RecentlyAddedSince");
+        StartUsageForgetDocuments();
 
         return Create(hwndTray, CWindow::rcDefault, NULL) != NULL;
     }
@@ -1656,7 +1681,7 @@ public:
     {
         m_Recent.SetCount(0);
         BuildPinned(pszPins, MAXDWORD);
-        if (GetAdvancedBool(L"Start_TrackProgs", TRUE))
+        if (SM2ShowsUsedPrograms())
             AddUsedApps(m_nPinned + cUsed);
     }
 
@@ -1697,7 +1722,7 @@ public:
         m_Recent.SetCount(0);
         BuildPinned(pszPins, cMax);
         LocalFree(pszPins);
-        if (GetAdvancedBool(L"Start_TrackProgs", TRUE))
+        if (SM2ShowsUsedPrograms())
             AddUsedApps(cMax);
         LoadRecentIcons();
     }
@@ -1801,7 +1826,7 @@ public:
         Now.LowPart = ft.dwLowDateTime;
         Now.HighPart = ft.dwHighDateTime;
 
-        if (dwType == REG_MULTI_SZ)
+        if (dwType == REG_MULTI_SZ && SM2TracksPrograms())
         {
             for (LPCWSTR pszEntry = szList; *pszEntry; pszEntry += wcslen(pszEntry) + 1)
             {
@@ -1832,6 +1857,8 @@ public:
         ULONGLONG Since = SM2GetLastUsed(SM2_KEY, L"RecentlyAddedSince");
         ULONGLONG Newest = Since;
 
+        if (!SM2TracksPrograms())
+            return;
         if (!Since)
         {
             SM2SetLastUsed(SM2_KEY, L"RecentlyAddedSince");
@@ -1890,6 +1917,9 @@ public:
         HKEY hKey;
         WCHAR szWindows[MAX_PATH];
         UINT cchWindows = GetWindowsDirectoryW(szWindows, _countof(szWindows));
+
+        if (!SM2TracksPrograms())
+            return;
         if (!cchWindows || cchWindows >= _countof(szWindows))
             szWindows[0] = UNICODE_NULL;
         if (RegOpenKeyExW(HKEY_CURRENT_USER, SM2_RECENT_EXE_KEY, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
@@ -2028,7 +2058,7 @@ public:
         HANDLE hFind;
 
         ClearRecentFiles();
-        if (!GetAdvancedBool(L"Start_TrackDocs", TRUE) ||
+        if (!SM2ShowsDocuments() ||
             FAILED(SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, szDir)) ||
             !PathCombineW(szFind, szDir, L"*.lnk"))
         {
@@ -4570,7 +4600,7 @@ BOOL StartMenu2_IsVisible(VOID)
 VOID StartMenu2_ClearHistory(VOID)
 {
     SHAddToRecentDocs(SHARD_PIDL, NULL);
-    SHDeleteKeyW(HKEY_CURRENT_USER, L"Software\\ReactOS\\StartMenu2\\RecentApps");
+    SHDeleteKeyW(HKEY_CURRENT_USER, START_USAGE_KEY);
     /* TODO: clear the jump lists too, as the policy that calls this documents */
 }
 
@@ -4580,7 +4610,7 @@ VOID StartMenu2_RecordUsage(IN HWND hWnd)
     WCHAR szPath[MAX_PATH];
     DWORD cchPath = _countof(szPath);
 
-    if (!hWnd || !GetWindowThreadProcessId(hWnd, &dwProcessId))
+    if (!hWnd || !SM2TracksPrograms() || !GetWindowThreadProcessId(hWnd, &dwProcessId))
         return;
 
     HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, dwProcessId);
@@ -4628,6 +4658,21 @@ SIZE_T StartMenu2_SetPins(IN PCWSTR pszPins, IN SIZE_T cUsed)
         return 0;
     g_pStartMenu2->SetPins(pszPins, cUsed);
     return g_pStartMenu2->m_nPinned;
+}
+
+/* Only what Start lists as an app is recorded. A recent or pinned document never is, however it was opened */
+VOID StartMenu2_TrackLaunch(IN PCWSTR pszPath)
+{
+    if (!g_pStartMenu2 || !SM2TracksPrograms())
+        return;
+    for (SIZE_T i = 0; i < g_pStartMenu2->m_Flat.GetCount(); i++)
+    {
+        if (!g_pStartMenu2->m_Flat[i]->szPath.CompareNoCase(pszPath))
+        {
+            SM2SetLastUsed(SM2_RECENT_LINK_KEY, pszPath);
+            return;
+        }
+    }
 }
 
 VOID StartMenu2_ForgetUsage(IN SM2ITEM *pItem)

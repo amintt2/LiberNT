@@ -13,6 +13,7 @@
 #include <shellframe.h>
 #include <libernt/dwmframe.h>
 #include <libernt/startpins.h>
+#include <libernt/startusage.h>
 #include "startitemmenu.h"
 #include "startpanel.h"
 
@@ -1609,7 +1610,10 @@ public:
         for (SIZE_T i = 0; i < m_Recent.GetCount(); i++)
             bFile |= m_Recent[i].pItem == pItem && m_Recent[i].bFile;
         if (bFile)
+        {
             DeleteFileW(pItem->szPath);
+            StartUsageForgetDocuments();
+        }
         else
             StartMenu2_ForgetUsage(pItem);
         MenuRefresh();
