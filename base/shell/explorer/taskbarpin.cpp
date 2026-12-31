@@ -998,6 +998,7 @@ TaskbarPin_CreateDefaults()
     WCHAR szPath[MAX_PATH];
     DWORD Done = 1;
     BOOL Found = FALSE;
+    LSTATUS Status;
     HRESULT hr;
 
     if (TaskbarPin_IsDisabled() ||
@@ -1006,13 +1007,17 @@ TaskbarPin_CreateDefaults()
         return S_FALSE;
     }
     hr = TaskbarPin_Enum(StopAtTaskbarPin, (LPARAM)&Found);
-    if (SUCCEEDED(hr) && !Found)
-    {
-        if (!GetWindowsDirectoryW(szPath, _countof(szPath)) || !PathAppendW(szPath, L"explorer.exe"))
-            return E_FAIL;
+    if (FAILED(hr))
+        return hr;
+    if (!GetWindowsDirectoryW(szPath, _countof(szPath)) || !PathAppendW(szPath, L"explorer.exe"))
+        return E_FAIL;
+    /* A pin without the mark would come back each time the user removes it */
+    Status = SHSetValueW(HKEY_CURRENT_USER, TASKBAR_PIN_ORDER_KEY, TASKBAR_PIN_DEFAULTS, REG_DWORD, &Done, sizeof(Done));
+    if (Status != ERROR_SUCCESS)
+        return HRESULT_FROM_WIN32(Status);
+    if (!Found)
         hr = TaskbarPin_Create(szPath);
-    }
-    if (SUCCEEDED(hr))
-        SHSetValueW(HKEY_CURRENT_USER, TASKBAR_PIN_ORDER_KEY, TASKBAR_PIN_DEFAULTS, REG_DWORD, &Done, sizeof(Done));
+    if (FAILED(hr))
+        SHDeleteValueW(HKEY_CURRENT_USER, TASKBAR_PIN_ORDER_KEY, TASKBAR_PIN_DEFAULTS);
     return hr;
 }
