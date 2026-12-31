@@ -1961,17 +1961,25 @@ LookupMappedNames(
     _Inout_updates_(Count) PLSAPR_TRANSLATED_SID_EX2 SidsBuffer,
     _Inout_ PULONG Mapped)
 {
-    PLSAP_SID_MAPPING Mapping, Domain;
+    PLSAP_SID_MAPPING *Mappings, Mapping, Domain;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG i, DomainIndex;
 
-    for (i = 0; i < Count && NT_SUCCESS(Status); i++)
+    Mappings = RtlAllocateHeap(RtlGetProcessHeap(), 0, Count * sizeof(*Mappings));
+    if (!Mappings)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    LsapReferenceMappedNames(Count, DomainNames, AccountNames, SidsBuffer, Mappings);
+
+    for (i = 0; i < Count; i++)
     {
-        if (SidsBuffer[i].Use != SidTypeUnknown)
-            continue;
-        Mapping = LsapReferenceMappedName((PUNICODE_STRING)&DomainNames[i], (PUNICODE_STRING)&AccountNames[i]);
+        Mapping = Mappings[i];
         if (!Mapping)
             continue;
+        if (!NT_SUCCESS(Status))
+        {
+            LsapDereferenceMapping(Mapping);
+            continue;
+        }
 
         Domain = Mapping->Domain ? Mapping->Domain : Mapping;
         Status = LsapAddDomainToDomainsList(DomainsBuffer, &Domain->Name, Domain->Sid, &DomainIndex);
@@ -1991,6 +1999,7 @@ LookupMappedNames(
         }
         LsapDereferenceMapping(Mapping);
     }
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Mappings);
     return Status;
 }
 
@@ -2665,17 +2674,25 @@ LookupMappedSids(
     _Inout_ PLSAPR_REFERENCED_DOMAIN_LIST DomainsBuffer,
     _Inout_ PULONG Mapped)
 {
-    PLSAP_SID_MAPPING Mapping, Domain;
+    PLSAP_SID_MAPPING *Mappings, Mapping, Domain;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG i, DomainIndex;
 
-    for (i = 0; i < SidEnumBuffer->Entries && NT_SUCCESS(Status); i++)
+    Mappings = RtlAllocateHeap(RtlGetProcessHeap(), 0, SidEnumBuffer->Entries * sizeof(*Mappings));
+    if (!Mappings)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    LsapReferenceMappedSids(SidEnumBuffer, NamesBuffer, Mappings);
+
+    for (i = 0; i < SidEnumBuffer->Entries; i++)
     {
-        if (NamesBuffer[i].Use != SidTypeUnknown)
-            continue;
-        Mapping = LsapReferenceMappedSid(SidEnumBuffer->SidInfo[i].Sid);
+        Mapping = Mappings[i];
         if (!Mapping)
             continue;
+        if (!NT_SUCCESS(Status))
+        {
+            LsapDereferenceMapping(Mapping);
+            continue;
+        }
 
         Domain = Mapping->Domain ? Mapping->Domain : Mapping;
         Status = LsapAddDomainToDomainsList(DomainsBuffer, &Domain->Name, Domain->Sid, &DomainIndex);
@@ -2698,6 +2715,7 @@ LookupMappedSids(
         }
         LsapDereferenceMapping(Mapping);
     }
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Mappings);
     return Status;
 }
 

@@ -256,14 +256,19 @@ typedef struct _LSAP_SID_MAPPING
 VOID
 LsapSidNameMappingInit(VOID);
 
-PLSAP_SID_MAPPING
-LsapReferenceMappedName(
-    _In_ PUNICODE_STRING DomainName,
-    _In_ PUNICODE_STRING AccountName);
+VOID
+LsapReferenceMappedNames(
+    _In_ ULONG Count,
+    _In_reads_(Count) PRPC_UNICODE_STRING DomainNames,
+    _In_reads_(Count) PRPC_UNICODE_STRING AccountNames,
+    _In_reads_(Count) PLSAPR_TRANSLATED_SID_EX2 Sids,
+    _Out_writes_(Count) PLSAP_SID_MAPPING *Mappings);
 
-PLSAP_SID_MAPPING
-LsapReferenceMappedSid(
-    _In_ PSID Sid);
+VOID
+LsapReferenceMappedSids(
+    _In_ PLSAPR_SID_ENUM_BUFFER Sids,
+    _In_ PLSAPR_TRANSLATED_NAME_EX Names,
+    _Out_writes_(Sids->Entries) PLSAP_SID_MAPPING *Mappings);
 
 VOID
 LsapDereferenceMapping(

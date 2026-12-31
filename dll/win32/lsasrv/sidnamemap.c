@@ -92,33 +92,47 @@ FindSid(
     return NULL;
 }
 
-PLSAP_SID_MAPPING
-LsapReferenceMappedName(
-    _In_ PUNICODE_STRING DomainName,
-    _In_ PUNICODE_STRING AccountName)
+/* All names of a request are searched under one lock, so the answer never mixes a removed domain with its successor */
+VOID
+LsapReferenceMappedNames(
+    _In_ ULONG Count,
+    _In_reads_(Count) PRPC_UNICODE_STRING DomainNames,
+    _In_reads_(Count) PRPC_UNICODE_STRING AccountNames,
+    _In_reads_(Count) PLSAPR_TRANSLATED_SID_EX2 Sids,
+    _Out_writes_(Count) PLSAP_SID_MAPPING *Mappings)
 {
-    PLSAP_SID_MAPPING Mapping;
+    ULONG i;
 
     RtlAcquireSRWLockShared(&MappingLock);
-    Mapping = FindName(DomainName->Length ? DomainName : NULL, AccountName);
-    if (Mapping)
-        InterlockedIncrement(&Mapping->References);
+    for (i = 0; i < Count; i++)
+    {
+        Mappings[i] = NULL;
+        if (Sids[i].Use == SidTypeUnknown && !IsListEmpty(&MappingList))
+            Mappings[i] = FindName(DomainNames[i].Length ? (PUNICODE_STRING)&DomainNames[i] : NULL, (PUNICODE_STRING)&AccountNames[i]);
+        if (Mappings[i])
+            InterlockedIncrement(&Mappings[i]->References);
+    }
     RtlReleaseSRWLockShared(&MappingLock);
-    return Mapping;
 }
 
-PLSAP_SID_MAPPING
-LsapReferenceMappedSid(
-    _In_ PSID Sid)
+VOID
+LsapReferenceMappedSids(
+    _In_ PLSAPR_SID_ENUM_BUFFER Sids,
+    _In_ PLSAPR_TRANSLATED_NAME_EX Names,
+    _Out_writes_(Sids->Entries) PLSAP_SID_MAPPING *Mappings)
 {
-    PLSAP_SID_MAPPING Mapping;
+    ULONG i;
 
     RtlAcquireSRWLockShared(&MappingLock);
-    Mapping = FindSid(Sid);
-    if (Mapping)
-        InterlockedIncrement(&Mapping->References);
+    for (i = 0; i < Sids->Entries; i++)
+    {
+        Mappings[i] = NULL;
+        if (Names[i].Use == SidTypeUnknown && !IsListEmpty(&MappingList))
+            Mappings[i] = FindSid(Sids->SidInfo[i].Sid);
+        if (Mappings[i])
+            InterlockedIncrement(&Mappings[i]->References);
+    }
     RtlReleaseSRWLockShared(&MappingLock);
-    return Mapping;
 }
 
 VOID

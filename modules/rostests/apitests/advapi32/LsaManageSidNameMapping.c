@@ -12,6 +12,7 @@
 #include <sddl.h>
 #include <tlhelp32.h>
 #include <libernt/lsasidname.h>
+#include <lm.h>
 
 #define DOMAIN_NAME L"LNT Test Domain"
 #define GROUP_NAME L"LNT Test Group"
@@ -479,6 +480,215 @@ TestThreads(void)
     trace("%lu rounds, %ld lookups found the name and %ld did not\n", i, Hits, Misses);
 }
 
+#define FIRST_ACCOUNT L"LNT First User"
+#define SECOND_ACCOUNT L"LNT Second User"
+#define FIRST_SID L"S-1-5-109-1"
+#define SECOND_SID L"S-1-5-109-2"
+/* Long enough for a whole change of the domain between the first and the last entry */
+#define BATCH 1000
+
+static LONG BatchAnswers[2], BatchMixed;
+
+/* The accounts belong to two domains that have the same SID one after the other */
+static
+void
+CheckBatch(
+    _In_ const BOOLEAN Found[2],
+    _In_ const BOOLEAN WrongDomain[2])
+{
+    ULONG i;
+
+    for (i = 0; i < 2; i++)
+    {
+        if (Found[i])
+            InterlockedIncrement(&BatchAnswers[i]);
+    }
+    if ((Found[0] && Found[1]) || WrongDomain[0] || WrongDomain[1])
+        InterlockedIncrement(&BatchMixed);
+}
+
+static
+BOOLEAN
+IsDomainName(
+    _In_ PLSA_REFERENCED_DOMAIN_LIST Domains,
+    _In_ LONG Index,
+    _In_ PCWSTR Name)
+{
+    UNICODE_STRING Expected;
+
+    RtlInitUnicodeString(&Expected, Name);
+    return Index >= 0 && (ULONG)Index < Domains->Entries && RtlEqualUnicodeString(&Domains->Domains[Index].Name, &Expected, FALSE);
+}
+
+static
+DWORD
+WINAPI
+BatchThread(
+    _In_ PVOID Policy)
+{
+    static const PCWSTR DomainNames[] = { DOMAIN_NAME, OTHER_DOMAIN_NAME };
+    UNICODE_STRING Qualified[2], *Names;
+    PLSA_REFERENCED_DOMAIN_LIST Domains;
+    PLSA_TRANSLATED_NAME Accounts;
+    PLSA_TRANSLATED_SID2 Translated;
+    BOOLEAN Found[2], WrongDomain[2];
+    PSID Expected[2] = { NULL, NULL }, *Sids;
+    NTSTATUS Status;
+    ULONG i;
+
+    Names = HeapAlloc(GetProcessHeap(), 0, BATCH * sizeof(*Names));
+    Sids = HeapAlloc(GetProcessHeap(), 0, BATCH * sizeof(*Sids));
+    if (!Names || !Sids)
+        return 1;
+    ConvertStringSidToSidW(FIRST_SID, &Expected[0]);
+    ConvertStringSidToSidW(SECOND_SID, &Expected[1]);
+    RtlInitUnicodeString(&Qualified[0], DOMAIN_NAME L"\\" FIRST_ACCOUNT);
+    RtlInitUnicodeString(&Qualified[1], OTHER_DOMAIN_NAME L"\\" SECOND_ACCOUNT);
+    for (i = 0; i < BATCH; i++)
+    {
+        Sids[i] = Expected[i % 2];
+        Names[i] = Qualified[i % 2];
+    }
+    while (!Stop)
+    {
+        ZeroMemory(Found, sizeof(Found));
+        ZeroMemory(WrongDomain, sizeof(WrongDomain));
+        Domains = NULL;
+        Accounts = NULL;
+        Status = LsaLookupSids(Policy, BATCH, Sids, &Domains, &Accounts);
+        for (i = 0; NT_SUCCESS(Status) && i < BATCH; i++)
+        {
+            if (Accounts[i].Use != SidTypeWellKnownGroup)
+                continue;
+            Found[i % 2] = TRUE;
+            WrongDomain[i % 2] |= !IsDomainName(Domains, Accounts[i].DomainIndex, DomainNames[i % 2]);
+        }
+        CheckBatch(Found, WrongDomain);
+        LsaFreeMemory(Domains);
+        LsaFreeMemory(Accounts);
+
+        ZeroMemory(Found, sizeof(Found));
+        ZeroMemory(WrongDomain, sizeof(WrongDomain));
+        Domains = NULL;
+        Translated = NULL;
+        Status = LsaLookupNames2(Policy, 0, BATCH, Names, &Domains, &Translated);
+        for (i = 0; NT_SUCCESS(Status) && i < BATCH; i++)
+        {
+            if (Translated[i].Use != SidTypeWellKnownGroup)
+                continue;
+            Found[i % 2] = TRUE;
+            WrongDomain[i % 2] |= !IsDomainName(Domains, Translated[i].DomainIndex, DomainNames[i % 2]);
+        }
+        CheckBatch(Found, WrongDomain);
+        LsaFreeMemory(Domains);
+        LsaFreeMemory(Translated);
+    }
+    LocalFree(Expected[0]);
+    LocalFree(Expected[1]);
+    HeapFree(GetProcessHeap(), 0, Names);
+    HeapFree(GetProcessHeap(), 0, Sids);
+    return 0;
+}
+
+static
+void
+TestBatches(void)
+{
+    static const PCWSTR DomainNames[] = { DOMAIN_NAME, OTHER_DOMAIN_NAME }, AccountNames[] = { FIRST_ACCOUNT, SECOND_ACCOUNT },
+                        AccountSids[] = { FIRST_SID, SECOND_SID };
+    LSA_OBJECT_ATTRIBUTES Attributes = { sizeof(Attributes) };
+    HANDLE Threads[LOOKUP_THREADS];
+    LSA_SID_NAME_MAPPING_OPERATION_ERROR Error;
+    LSA_HANDLE Policy;
+    NTSTATUS Status;
+    ULONG i, Started, Failures = 0;
+
+    Status = LsaOpenPolicy(NULL, &Attributes, POLICY_LOOKUP_NAMES, &Policy);
+    ok(Status == STATUS_SUCCESS, "status %#lx\n", Status);
+    if (!NT_SUCCESS(Status))
+        return;
+    InterlockedExchange(&Stop, FALSE);
+    for (Started = 0; Started < LOOKUP_THREADS; Started++)
+    {
+        Threads[Started] = CreateThread(NULL, 0, BatchThread, Policy, 0, NULL);
+        ok(Threads[Started] != NULL, "error %lu\n", GetLastError());
+        if (!Threads[Started])
+            break;
+    }
+    for (i = 0; i < ROUNDS * 4; i++)
+    {
+        if (Manage(LsaSidNameMappingOperation_Add, DomainNames[i % 2], NULL, DOMAIN_SID, &Error) != STATUS_SUCCESS)
+        {
+            Failures++;
+            break;
+        }
+        if (Manage(LsaSidNameMappingOperation_Add, DomainNames[i % 2], AccountNames[i % 2], AccountSids[i % 2], &Error) != STATUS_SUCCESS)
+            Failures++;
+        if (Manage(LsaSidNameMappingOperation_Remove, DomainNames[i % 2], NULL, NULL, &Error) != STATUS_SUCCESS)
+            Failures++;
+    }
+    InterlockedExchange(&Stop, TRUE);
+    WaitForMultipleObjects(Started, Threads, TRUE, INFINITE);
+    while (Started)
+        CloseHandle(Threads[--Started]);
+    LsaClose(Policy);
+    ok(!Failures, "%lu changes failed\n", Failures);
+    ok(!BatchMixed, "%ld answers mix two domains with the same SID\n", BatchMixed);
+    trace("%lu rounds, %ld requests found the first account and %ld the second\n", i, BatchAnswers[0], BatchAnswers[1]);
+}
+
+static
+void
+TestCase(void)
+{
+    if (!ADD(L"LNT TEST domain", NULL, DOMAIN_SID, STATUS_SUCCESS, Success))
+        return;
+    ADD(DOMAIN_NAME, NULL, OTHER_DOMAIN_SID, STATUS_INVALID_PARAMETER, NameCollision);
+    REMOVE(DOMAIN_NAME, NULL, STATUS_SUCCESS, Success);
+
+    if (!ADD(DOMAIN_NAME, NULL, DOMAIN_SID, STATUS_SUCCESS, Success))
+        return;
+    ADD(L"lnt test DOMAIN", USER_NAME, USER_SID, STATUS_SUCCESS, Success);
+    ADD(DOMAIN_NAME, L"lnt TEST user", L"S-1-5-109-7", STATUS_INVALID_PARAMETER, NameCollision);
+    LOOKUP(USER_SID, L"LNT test DOMAIN\\lnt TEST user", USER_NAME);
+    REMOVE(L"LNT TEST DOMAIN", L"LNT TEST USER", STATUS_SUCCESS, Success);
+    LOOKUP(USER_SID, DOMAIN_NAME L"\\" USER_NAME, NULL);
+    REMOVE(L"lnt test domain", NULL, STATUS_SUCCESS, Success);
+}
+
+/* An account that appears later wins over an added domain with the same name */
+static
+void
+TestLaterAccount(void)
+{
+    WCHAR Name[UNLEN + 1], Password[] = L"Lnt-4711-Later";
+    RESOLVED Domain, Account;
+    USER_INFO_1 Info = { Name, Password, 0, USER_PRIV_USER, NULL, NULL, UF_SCRIPT | UF_ACCOUNTDISABLE, NULL };
+    PSID Sid = NULL;
+    DWORD Error;
+
+    StringCchPrintfW(Name, ARRAYSIZE(Name), L"lnt%08lx%08lx", GetCurrentProcessId(), GetTickCount());
+    if (!ADD(Name, NULL, DOMAIN_SID, STATUS_SUCCESS, Success))
+        return;
+    ok(ConvertStringSidToSidW(DOMAIN_SID, &Sid), "error %lu\n", GetLastError());
+    Resolve(Name, &Domain);
+    ok(Domain.Found && Domain.Use == SidTypeDomain && EqualSid(Domain.Sid, Sid), "The added domain does not resolve\n");
+
+    Error = NetUserAdd(NULL, 1, (LPBYTE)&Info, NULL);
+    ok(Error == NERR_Success, "NetUserAdd returned %lu\n", Error);
+    if (Error == NERR_Success)
+    {
+        Resolve(Name, &Account);
+        ok(Account.Found && Account.Use == SidTypeUser && !EqualSid(Account.Sid, Sid), "The domain hides the new account\n");
+        Error = NetUserDel(NULL, Name);
+        ok(Error == NERR_Success, "NetUserDel returned %lu\n", Error);
+    }
+    Resolve(Name, &Domain);
+    ok(Domain.Found && Domain.Use == SidTypeDomain && EqualSid(Domain.Sid, Sid), "The added domain does not resolve\n");
+    REMOVE(Name, NULL, STATUS_SUCCESS, Success);
+    LocalFree(Sid);
+}
+
 static
 HANDLE
 OpenSystemToken(void)
@@ -552,6 +762,7 @@ RunAsSystem(void)
 START_TEST(LsaManageSidNameMapping)
 {
     LSA_SID_NAME_MAPPING_OPERATION_ERROR Error;
+    WCHAR Unused[64];
     NTSTATUS Status;
     char **Arguments;
 
@@ -564,10 +775,16 @@ START_TEST(LsaManageSidNameMapping)
     {
         TestMappings();
         RemoveCreated();
+        TestCase();
+        RemoveCreated();
+        TestLaterAccount();
+        RemoveCreated();
         TestInvalidInput();
         TestExistingNames();
         RemoveCreated();
         TestThreads();
+        RemoveCreated();
+        TestBatches();
         RemoveCreated();
         return;
     }
@@ -576,7 +793,9 @@ START_TEST(LsaManageSidNameMapping)
     ok(Status == STATUS_PRIVILEGE_NOT_HELD, "An administrator without the TCB privilege got status %#lx\n", Status);
     ok(Error == LsaSidNameMappingOperation_NonMappingError, "mapping error %d\n", Error);
     RemoveCreated();
-    Status = Manage(LsaSidNameMappingOperation_Remove, DOMAIN_NAME, NULL, NULL, &Error);
+    /* A name that nobody else has added */
+    StringCchPrintfW(Unused, ARRAYSIZE(Unused), L"LNT Unused %lx %lx", GetCurrentProcessId(), GetTickCount());
+    Status = Manage(LsaSidNameMappingOperation_Remove, Unused, NULL, NULL, &Error);
     ok(Status == STATUS_PRIVILEGE_NOT_HELD, "status %#lx\n", Status);
     LOOKUP(DOMAIN_SID, DOMAIN_NAME L"\\" USER_NAME, NULL);
     RunAsSystem();
