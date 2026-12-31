@@ -229,22 +229,45 @@ LsapLookupSids(PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
                DWORD LookupOptions,
                DWORD ClientRevision);
 
-NTSTATUS
-LsapAddSidMapping(
-    _In_ PUNICODE_STRING DomainName,
-    _In_ PUNICODE_STRING AccountName,
-    _In_opt_ PSID Sid,
-    _Out_ PULONG MappingError);
+struct _WELL_KNOWN_SID *
+LsapLookupWellKnownSid(
+    _In_ PSID Sid);
 
-NTSTATUS
-LsapRemoveSidMapping(
-    _In_ PUNICODE_STRING DomainName,
-    _In_ PUNICODE_STRING AccountName,
-    _Out_ PULONG MappingError);
+BOOLEAN
+LsapIsReservedDomainName(
+    _In_ PUNICODE_STRING DomainName);
+
+BOOLEAN
+LsapIsPrefixSid(
+    _In_ PSID PrefixSid,
+    _In_ PSID Sid);
 
 /* sidnamemap.c */
+typedef struct _LSAP_SID_MAPPING
+{
+    LIST_ENTRY ListEntry;
+    LONG References;
+    /* NULL for a domain */
+    struct _LSAP_SID_MAPPING *Domain;
+    UNICODE_STRING Name;
+    PSID Sid;
+} LSAP_SID_MAPPING, *PLSAP_SID_MAPPING;
+
 VOID
 LsapSidNameMappingInit(VOID);
+
+PLSAP_SID_MAPPING
+LsapReferenceMappedName(
+    _In_ PUNICODE_STRING DomainName,
+    _In_ PUNICODE_STRING AccountName);
+
+PLSAP_SID_MAPPING
+LsapReferenceMappedSid(
+    _In_ PSID Sid);
+
+VOID
+LsapDereferenceMapping(
+    _In_ PLSAP_SID_MAPPING Mapping);
 
 /* lsarpc.c */
 extern GENERIC_MAPPING LsapPolicyMapping;

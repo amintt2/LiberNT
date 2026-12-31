@@ -1,3 +1,10 @@
+/*
+ * PROJECT:     LiberNT interface definitions
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Attributes of the local interface of LSASS for SID to name mappings
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
 [
     explicit_handle
 ]

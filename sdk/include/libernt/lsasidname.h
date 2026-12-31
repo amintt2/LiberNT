@@ -7,6 +7,11 @@
 
 #pragma once
 
+/*
+ * The numbers are those of OpenSSH for Windows (lsa_missingdefs.h) and of NtCoreLib by Google Project Zero.
+ * Microsoft's pages differ: dn280710 numbers the operations 1 to 3, dn280707 the last two errors 6 and 7.
+ * Both programs are made for Windows, where a wrong number would show. This is an inference: the check on Windows 11 is pending.
+ */
 typedef enum _LSA_SID_NAME_MAPPING_OPERATION_TYPE
 {
     LsaSidNameMappingOperation_Add,
@@ -30,6 +35,7 @@ typedef struct _LSA_SID_NAME_MAPPING_OPERATION_ADD_INPUT
     UNICODE_STRING DomainName;
     UNICODE_STRING AccountName;
     PSID Sid;
+    /* Ignored: no public source describes a flag */
     ULONG Flags;
 } LSA_SID_NAME_MAPPING_OPERATION_ADD_INPUT;
 

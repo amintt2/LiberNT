@@ -2394,7 +2394,7 @@ LsaManageSidNameMapping(
 
     if (OpType != LsaSidNameMappingOperation_Add && OpType != LsaSidNameMappingOperation_Remove)
     {
-        /* TODO: LsaSidNameMappingOperation_AddMultiple, whose input has no published layout */
+        /* TODO: LsaSidNameMappingOperation_AddMultiple */
         return OpType == LsaSidNameMappingOperation_AddMultiple ? STATUS_NOT_IMPLEMENTED : STATUS_INVALID_PARAMETER;
     }
 
