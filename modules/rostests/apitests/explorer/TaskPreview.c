@@ -26,6 +26,7 @@ typedef struct _TEST_WINDOW
 {
     HWND Window;
     BOOL IconAsked;
+    BOOL ChangeTheme;
     INT Index;
 } TEST_WINDOW;
 
@@ -47,6 +48,11 @@ static LRESULT CALLBACK TestProc(HWND Window, UINT Message, WPARAM WParam, LPARA
 
     if (Message == WM_GETICON && Test)
     {
+        if (Test->ChangeTheme)
+        {
+            Test->ChangeTheme = FALSE;
+            SendMessageTimeoutW(TaskWindow, WM_THEMECHANGED, 0, 0, SMTO_NORMAL, WATCHDOG, NULL);
+        }
         Test->IconAsked = TRUE;
         return (LRESULT)LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
     }
@@ -355,6 +361,9 @@ START_TEST(TaskPreview)
     {
         CheckPreview(&Plain, PAINTED_PIXEL, PICTURE_PIXEL, "Plain window");
         CheckPreview(&Layered, PICTURE_PIXEL, PAINTED_PIXEL, "Layered window");
+        Plain.ChangeTheme = TRUE;
+        CheckPreview(&Plain, PAINTED_PIXEL, PICTURE_PIXEL, "Theme change while a preview opens");
+        ok(!Plain.ChangeTheme, "The preview did not ask the window for its icon\n");
     }
 
 Cleanup:
