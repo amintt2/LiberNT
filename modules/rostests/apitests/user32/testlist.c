@@ -330,6 +330,7 @@ extern void func_WindowOrderEvents(void);
 extern void func_WndProc(void);
 extern void func_wsprintfApi(void);
 extern void func_IconInfoAnsi(void);
+extern void func_ProcessDpi(void);
 
 const struct test winetest_testlist[] =
 {
@@ -661,5 +662,6 @@ const struct test winetest_testlist[] =
     { "CharacterHelpers", func_CharacterHelpers },
     { "WindowHelpers", func_WindowHelpers },
     { "IconInfoAnsi", func_IconInfoAnsi },
+    { "ProcessDpi", func_ProcessDpi },
     { 0, 0 }
 };

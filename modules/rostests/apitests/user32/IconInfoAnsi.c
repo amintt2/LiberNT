@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test for GetIconInfoExA and GetSystemDpiForProcess
+ * PURPOSE:     Test for GetIconInfoExA
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -9,7 +9,6 @@
 #include <winnls.h>
 
 typedef BOOL (WINAPI *GET_ICON_INFO_A)(HICON, ICONINFOEXA *);
-typedef UINT (WINAPI *GET_PROCESS_DPI)(HANDLE);
 
 static void TestIcon(GET_ICON_INFO_A pGetIconInfoExA)
 {
@@ -60,31 +59,85 @@ static void TestIcon(GET_ICON_INFO_A pGetIconInfoExA)
     ok(GetLastError() == ERROR_INVALID_CURSOR_HANDLE, "Error %lu\n", GetLastError());
 }
 
-static void TestDpi(GET_PROCESS_DPI pGetSystemDpiForProcess)
+#pragma pack(push, 2)
+typedef struct _ICON_GROUP
 {
-    UINT Dpi = pGetSystemDpiForProcess(GetCurrentProcess()), Expected = USER_DEFAULT_SCREEN_DPI;
+    WORD Reserved, Type, Count;
+    BYTE Width, Height, Colors, Unused;
+    WORD Planes, BitCount;
+    DWORD Size;
+    WORD Id;
+} ICON_GROUP;
+#pragma pack(pop)
 
-    /* The documentation gives 96 for an unaware process and the system DPI for any other one */
-    if (GetAwarenessFromDpiAwarenessContext(GetDpiAwarenessContextForProcess(GetCurrentProcess())) != DPI_AWARENESS_UNAWARE)
-        Expected = GetDpiForSystem();
-    ok(Dpi == Expected, "DPI %u, not %u\n", Dpi, Expected);
+typedef struct _ICON_IMAGE
+{
+    BITMAPINFOHEADER Header;
+    RGBQUAD Colors[2];
+    BYTE Xor[32 * 4], And[32 * 4];
+} ICON_IMAGE;
 
-    ok(SetProcessDPIAware(), "SetProcessDPIAware failed\n");
-    Dpi = pGetSystemDpiForProcess(GetCurrentProcess());
-    ok(Dpi == GetDpiForSystem(), "DPI %u, not %u\n", Dpi, GetDpiForSystem());
-    ok(pGetSystemDpiForProcess((HANDLE)0xdead) == 0, "A wrong handle has a DPI\n");
+/* 200 characters fit into szResName, their 400 or more bytes do not */
+static void TestLongName(GET_ICON_INFO_A pGetIconInfoExA)
+{
+    static ICON_IMAGE Image = { { sizeof(BITMAPINFOHEADER), 32, 64, 1, 1 } };
+    ICON_GROUP Group = { 0, 1, 1, 32, 32, 2, 0, 1, 1, sizeof(Image), 1 };
+    WCHAR Name[201], Folder[MAX_PATH], File[MAX_PATH];
+    DWORD Before, After;
+    ICONINFOEXW Wide;
+    ICONINFOEXA Info;
+    HMODULE Module;
+    HANDLE Update;
+    HICON Icon;
+    int i;
+
+    if (WideCharToMultiByte(CP_ACP, 0, L"\x3042", 1, NULL, 0, NULL, NULL) < 2)
+    {
+        skip("The ANSI code page has no characters of two bytes\n");
+        return;
+    }
+    for (i = 0; i < 200; i++) Name[i] = 0x3042;
+    Name[200] = 0;
+    GetSystemDirectoryW(Folder, MAX_PATH);
+    lstrcatW(Folder, L"\\version.dll");
+    GetTempPathW(MAX_PATH, File);
+    lstrcatW(File, L"IconInfoAnsi.dll");
+    ok(CopyFileW(Folder, File, FALSE), "Error %lu\n", GetLastError());
+    Update = BeginUpdateResourceW(File, FALSE);
+    ok(Update != NULL, "Error %lu\n", GetLastError());
+    ok(UpdateResourceW(Update, (LPCWSTR)RT_GROUP_ICON, Name, 0, &Group, sizeof(Group)), "Error %lu\n", GetLastError());
+    ok(UpdateResourceW(Update, (LPCWSTR)RT_ICON, MAKEINTRESOURCEW(1), 0, &Image, sizeof(Image)), "Error %lu\n", GetLastError());
+    ok(EndUpdateResourceW(Update, FALSE), "Error %lu\n", GetLastError());
+
+    Module = LoadLibraryExW(File, NULL, DONT_RESOLVE_DLL_REFERENCES);
+    ok(Module != NULL, "Error %lu\n", GetLastError());
+    Icon = LoadIconW(Module, Name);
+    ok(Icon != NULL, "Error %lu\n", GetLastError());
+    Wide.cbSize = sizeof(Wide);
+    ok(GetIconInfoExW(Icon, &Wide), "Error %lu\n", GetLastError());
+    ok(!wcscmp(Wide.szResName, Name), "Another name with %Iu characters\n", wcslen(Wide.szResName));
+    DeleteObject(Wide.hbmMask);
+    DeleteObject(Wide.hbmColor);
+
+    Before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (i = 0; i < 10; i++)
+    {
+        Info.cbSize = sizeof(Info);
+        ok(!pGetIconInfoExA(Icon, &Info), "A name that does not fit was accepted\n");
+    }
+    After = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    ok(Before != 0 && After == Before, "%lu, then %lu GDI objects\n", Before, After);
+    FreeLibrary(Module);
+    DeleteFileW(File);
 }
 
 START_TEST(IconInfoAnsi)
 {
-    HMODULE User = GetModuleHandleW(L"user32.dll");
-    GET_ICON_INFO_A pGetIconInfoExA = (GET_ICON_INFO_A)GetProcAddress(User, "GetIconInfoExA");
-    GET_PROCESS_DPI pGetSystemDpiForProcess = (GET_PROCESS_DPI)GetProcAddress(User, "GetSystemDpiForProcess");
+    GET_ICON_INFO_A pGetIconInfoExA = (GET_ICON_INFO_A)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetIconInfoExA");
 
     ok(pGetIconInfoExA != NULL, "GetIconInfoExA is not exported\n");
-    if (pGetIconInfoExA)
-        TestIcon(pGetIconInfoExA);
-    ok(pGetSystemDpiForProcess != NULL, "GetSystemDpiForProcess is not exported\n");
-    if (pGetSystemDpiForProcess)
-        TestDpi(pGetSystemDpiForProcess);
+    if (!pGetIconInfoExA)
+        return;
+    TestIcon(pGetIconInfoExA);
+    TestLongName(pGetIconInfoExA);
 }
