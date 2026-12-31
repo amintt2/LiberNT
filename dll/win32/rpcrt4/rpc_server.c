@@ -1444,7 +1444,11 @@ RPC_STATUS WINAPI RpcServerRegisterIf3( RPC_IF_HANDLE IfSpec, UUID* MgrTypeUuid,
     sif->MgrEpv       = MgrEpv;
   } else {
     memset(&sif->MgrTypeUuid, 0, sizeof(UUID));
+#ifdef __LIBERNT__
     sif->MgrEpv       = MgrEpv ? MgrEpv : If->DefaultManagerEpv;
+#else
+    sif->MgrEpv       = If->DefaultManagerEpv;
+#endif
   }
   sif->Flags        = Flags;
   sif->MaxCalls     = MaxCalls;
