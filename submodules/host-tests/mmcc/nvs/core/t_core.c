@@ -506,6 +506,76 @@ PfnTakeModifiedReuse(void)
     WorldDestroy(&World);
 }
 
+static
+VOID
+PfnZeroReserve(VOID)
+{
+    static TEST_WORLD World;
+    PMI_PFN_DATABASE Db;
+    ULONG Frames[64];
+    ULONG64 Free;
+    LONG64 OnDemand;
+    ULONG Round, i, Untouched;
+
+    WorldCreate(&World, MI_PFN_SHARDS << 12, 1, 100000);
+    Db = &World.System.Pfn;
+    MiPfnDrainCaches(Db);
+    Free = MiPfnListCount(Db, MiPageFree);
+    CHECK(Free > 4096 && MiPfnListCount(Db, MiPageZeroed) == 0);
+
+    MiPfnSetZeroReserve(Db, 100);
+    CHECK(MiPfnZeroFreePages(Db, 64) == 64);
+    CHECK(MiPfnZeroFreePages(Db, 64) == 36);
+    CHECK(MiPfnZeroFreePages(Db, 64) == 0);
+    CHECK(MiPfnListCount(Db, MiPageZeroed) == 100 && MiPfnListCount(Db, MiPageFree) == Free - 100);
+    CHECK(MiPfnDbCheck(Db) == 0);
+
+    for (i = 0; i < Db->FrameCount; i++)
+    {
+        if (Db->Pfn[i].State == MiPageFree)
+            memset(MachineFrame(&World.Machine, i), 0xC5, PAGE_SIZE);
+    }
+
+    OnDemand = Db->ZeroedOnDemand;
+    for (Round = 0; Round < 64; Round++)
+    {
+        for (i = 0; i < RTL_NUMBER_OF(Frames); i++)
+        {
+            PUCHAR Bytes;
+
+            Frames[i] = MiPfnAllocatePage(Db, MI_ALLOCATE_ZEROED);
+            CHECK(Frames[i] != MI_FRAME_INVALID);
+            Bytes = MachineFrame(&World.Machine, Frames[i]);
+            CHECK(Bytes[0] == 0 && memcmp(Bytes, Bytes + 1, PAGE_SIZE - 1) == 0);
+            Bytes[0] = 1;
+        }
+        for (i = 0; i < RTL_NUMBER_OF(Frames); i++)
+            MiPfnShareDecrement(Db, Frames[i], TRUE);
+        MiPfnDrainCaches(Db);
+        while (MiPfnZeroFreePages(Db, 64) != 0)
+        {
+        }
+        CHECK(MiPfnListCount(Db, MiPageZeroed) >= 100);
+        CHECK(MiPfnDbCheck(Db) == 0);
+    }
+
+    for (i = 0, Untouched = 0; i < Db->FrameCount; i++)
+    {
+        if (Db->Pfn[i].State == MiPageFree && ((PUCHAR)MachineFrame(&World.Machine, i))[1] == 0xC5)
+            Untouched++;
+    }
+    CHECK(Untouched >= Free - 512);
+    CHECK(Db->ZeroedOnDemand - OnDemand < 64 * RTL_NUMBER_OF(Frames));
+
+    MiPfnSetZeroReserve(Db, 0);
+    while (MiPfnZeroFreePages(Db, 4096) != 0)
+    {
+    }
+    CHECK(MiPfnListCount(Db, MiPageFree) == 0 && MiPfnListCount(Db, MiPageZeroed) == Free);
+    CHECK(MiPfnDbCheck(Db) == 0);
+    WorldDestroy(&World);
+}
+
 void
 TestPfn(void)
 {
@@ -518,6 +588,7 @@ TestPfn(void)
     PfnRegionRotation();
     PfnZeroingKeepsContiguousRuns();
     PfnZeroPages();
+    PfnZeroReserve();
     PfnPurgeStandby();
     PfnReserveFloor();
     PfnTakeModifiedReuse();

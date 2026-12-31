@@ -227,3 +227,10 @@ MiArchBootClearUserHalf(
     MiArchInvalidateTlbAll(MiTlbAllProcessors);
     DbgPrint("TLB shootdown: broadcast TLBI\n");
 }
+
+BOOLEAN
+MiArchMemoryIsHostBacked(VOID)
+{
+    /* TODO: detect a hypervisor, so that a guest keeps a bounded zeroed list here too */
+    return FALSE;
+}

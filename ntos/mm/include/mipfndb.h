@@ -157,6 +157,7 @@ typedef struct _MI_PFN_DATABASE
     volatile LONG64 ZeroedOnDemand;
     volatile LONG ModifiedCursor;
     volatile LONG ZeroingPaused;
+    ULONG ZeroReserve;
     volatile LONG *ExecClean;
     volatile LONG64 ModifiedEpoch[MI_PFN_MODIFIED_EPOCHS];
 } MI_PFN_DATABASE, *PMI_PFN_DATABASE;
@@ -269,5 +270,6 @@ ULONG64 MiPfnDemoteZeroed(_Inout_ PMI_PFN_DATABASE Db);
 VOID MiPfnPauseZeroing(_Inout_ PMI_PFN_DATABASE Db, _In_ BOOLEAN Pause);
 ULONG64 MiPfnAllocationCount(_In_ PMI_PFN_DATABASE Db);
 VOID MiPfnDrainCaches(_Inout_ PMI_PFN_DATABASE Db);
+VOID MiPfnSetZeroReserve(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG Pages);
 ULONG MiPfnZeroFreePages(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG MaximumPages);
 ULONG MiPfnDbCheck(_In_ PMI_PFN_DATABASE Db);

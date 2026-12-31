@@ -194,3 +194,10 @@ MiArchBootClearUserHalf(_In_ ULONG64 RootFrame)
     MiArchInvalidateTlbAll(MiTlbAllProcessors);
     MiArchUnmapFrame(Root);
 }
+
+BOOLEAN
+MiArchMemoryIsHostBacked(VOID)
+{
+    /* TODO: detect a hypervisor, so that a guest keeps a bounded zeroed list here too */
+    return FALSE;
+}
