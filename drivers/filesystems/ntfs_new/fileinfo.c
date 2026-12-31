@@ -1422,6 +1422,7 @@ NtfsSetLinkInformation(_In_ PVolumeContextBlock VolCB,
     BOOLEAN ReplaceIfExists;
     BOOLEAN ExistingIsDirectory;
     BOOLEAN RecordDeleted = FALSE;
+    BOOLEAN Refreshed = FALSE;
     ULONG LinkAttributes = 0;
 
     if (BufferLength < FIELD_OFFSET(FILE_LINK_INFORMATION, FileName) || LinkInfo->FileNameLength == 0 ||
@@ -1602,11 +1603,12 @@ RefreshRecord:
             RemainingNameLength == 0)
         {
             Status = NtfsFileRecordRefresh(FileCB->FileRec, RefreshedRecord);
+            Refreshed = NT_SUCCESS(Status);
         }
         if (RefreshedRecord)
             NtfsFileRecordDestroy(RefreshedRecord);
 
-        if (NT_SUCCESS(Status) && NtfsFileRecordNamesAreOutdated(FileCB->FileRec))
+        if (Refreshed && NtfsFileRecordNamesAreOutdated(FileCB->FileRec))
         {
             NTSTATUS NamesStatus = NtfsFileRecordRefreshNames(FileCB->FileRec);
 
