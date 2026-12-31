@@ -177,11 +177,14 @@ GetVersionInfoString(IN LPCWSTR szFileName,
     PLANGCODEPAGE lpTranslate = NULL;
     DWORD dwLen;
     DWORD dwHandle;
-    UINT cbTranslate;
+    UINT cbTranslate = 0;
     UINT cbLen;
     BOOL bRet = FALSE;
     UINT i;
 
+    if (cbBufLen < sizeof(WCHAR))
+        return FALSE;
+    szBuffer[0] = UNICODE_NULL;
     dwLen = GetFileVersionInfoSizeW(szFileName, &dwHandle);
 
     if (dwLen > 0)
@@ -222,7 +225,7 @@ GetVersionInfoString(IN LPCWSTR szFileName,
                                            (LPVOID*)&lpszLocalBuf,
                                            &cbLen) != 0)
                         {
-                            wcsncpy(szBuffer, lpszLocalBuf, cbBufLen / sizeof(*szBuffer));
+                            lstrcpynW(szBuffer, lpszLocalBuf, cbBufLen / sizeof(WCHAR));
 
                             bRet = TRUE;
                             break;

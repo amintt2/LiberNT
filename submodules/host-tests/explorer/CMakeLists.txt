@@ -186,3 +186,9 @@ add_executable(atl_array t_atl_array.cpp atl_traits.inc atl_array.inc atl_array_
 target_include_directories(atl_array PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_options(atl_array PRIVATE -Wall -Wextra -Werror)
 add_test(NAME atl.array COMMAND atl_array)
+
+host_extract(version_string.inc SOURCE "${LIBERNT_HOST_SOURCE_ROOT}/base/shell/explorer/util.cpp" FUNCTIONS GetVersionInfoString)
+add_executable(explorer_version_string t_version_string.cpp version_string.inc)
+target_include_directories(explorer_version_string PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_options(explorer_version_string PRIVATE -Wall -Wextra -Werror -fshort-wchar)
+add_test(NAME explorer.version_string COMMAND explorer_version_string)

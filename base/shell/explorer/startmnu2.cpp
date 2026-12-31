@@ -1631,7 +1631,7 @@ public:
             return NULL;
         pItem->szName = PathFindFileNameW(pszPath);
         pItem->szName = pItem->szName.Left((int)(PathFindExtensionW(pItem->szName) - (LPCWSTR)pItem->szName));
-        if (GetVersionInfoString(pszPath, L"FileDescription", szDescription, _countof(szDescription)) && szDescription[0])
+        if (GetVersionInfoString(pszPath, L"FileDescription", szDescription, sizeof(szDescription)) && szDescription[0])
             pItem->szName = szDescription;
         pItem->szPath = pszPath;
         m_PinItems.Add(pItem);
