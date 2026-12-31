@@ -28,6 +28,7 @@ enum algid
     DES,
     DESX,
     TDES_112,
+    KDF,
 #endif
     /* asymmetric */
     RSA,

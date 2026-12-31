@@ -55,7 +55,36 @@ SECURITY_STATUS WINAPI NCryptUnprotectSecret(NCRYPT_DESCRIPTOR_HANDLE *phDescrip
                                              const NCRYPT_ALLOC_PARA *pMemPara, HWND hWnd, BYTE **ppbData,
                                              ULONG *pcbData);
 
-/* TODO: the NCryptStream* protection API is not declared */
+DECLARE_HANDLE(NCRYPT_STREAM_HANDLE);
+
+typedef SECURITY_STATUS (WINAPI *PFNCryptStreamOutputCallback)(void *pvCallbackCtxt, const BYTE *pbData, SIZE_T cbData,
+                                                               BOOL fFinal);
+typedef SECURITY_STATUS (WINAPI *PFNCryptStreamOutputCallbackEx)(void *pvCallbackCtxt, const BYTE *pbData,
+                                                                 SIZE_T cbData, NCRYPT_DESCRIPTOR_HANDLE hDescriptor,
+                                                                 BOOL fFinal);
+
+typedef struct NCRYPT_PROTECT_STREAM_INFO
+{
+    PFNCryptStreamOutputCallback pfnStreamOutput;
+    void                        *pvCallbackCtxt;
+} NCRYPT_PROTECT_STREAM_INFO;
+
+typedef struct NCRYPT_PROTECT_STREAM_INFO_EX
+{
+    PFNCryptStreamOutputCallbackEx pfnStreamOutput;
+    void                          *pvCallbackCtxt;
+} NCRYPT_PROTECT_STREAM_INFO_EX;
+
+SECURITY_STATUS WINAPI NCryptStreamOpenToProtect(NCRYPT_DESCRIPTOR_HANDLE hDescriptor, DWORD dwFlags, HWND hWnd,
+                                                 NCRYPT_PROTECT_STREAM_INFO *pStreamInfo,
+                                                 NCRYPT_STREAM_HANDLE *phStream);
+SECURITY_STATUS WINAPI NCryptStreamOpenToUnprotect(NCRYPT_PROTECT_STREAM_INFO *pStreamInfo, DWORD dwFlags, HWND hWnd,
+                                                   NCRYPT_STREAM_HANDLE *phStream);
+SECURITY_STATUS WINAPI NCryptStreamOpenToUnprotectEx(NCRYPT_PROTECT_STREAM_INFO_EX *pStreamInfo, DWORD dwFlags,
+                                                     HWND hWnd, NCRYPT_STREAM_HANDLE *phStream);
+SECURITY_STATUS WINAPI NCryptStreamUpdate(NCRYPT_STREAM_HANDLE hStream, const BYTE *pbData, SIZE_T cbData,
+                                          BOOL fFinal);
+SECURITY_STATUS WINAPI NCryptStreamClose(NCRYPT_STREAM_HANDLE hStream);
 
 #ifdef __cplusplus
 }

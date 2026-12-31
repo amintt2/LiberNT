@@ -13,6 +13,7 @@
 #include "windef.h"
 #include "winbase.h"
 #include "winnls.h"
+#include "winreg.h"
 #include "wincrypt.h"
 #include "ncrypt.h"
 #include "ncryptprotect.h"
@@ -28,6 +29,12 @@ WINE_DEFAULT_DEBUG_CHANNEL(ncrypt);
 #define NONCE_SIZE 12
 #define TAG_SIZE   16
 #define WRAP_SIZE  (KEY_SIZE + 8)
+
+#define STREAM_MAGIC     0x4d545344
+#define MAX_SECRET_SIZE  0x7ff00000
+
+/* INFO_NEEDED: where Windows keeps the names; the documentation only gives the hive */
+#define DESCRIPTOR_NAMES L"Software\\Microsoft\\Cryptography\\ProtectionDescriptors"
 
 typedef struct _PROTECTOR
 {
@@ -296,6 +303,93 @@ static SECURITY_STATUS ParseDescriptor(LPCWSTR Text, DESCRIPTOR **Out)
     return ERROR_SUCCESS;
 }
 
+static HKEY NameHive(DWORD Flags)
+{
+    return Flags & NCRYPT_MACHINE_KEY_FLAG ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
+}
+
+static SECURITY_STATUS ReadDescriptorName(LPCWSTR Name, DWORD Flags, LPWSTR *Rule)
+{
+    DWORD Size = 0;
+    LSTATUS Error;
+    HKEY Key;
+
+    *Rule = NULL;
+    if ((Error = RegOpenKeyExW(NameHive(Flags), DESCRIPTOR_NAMES, 0, KEY_QUERY_VALUE, &Key)))
+        return HRESULT_FROM_WIN32(Error);
+    /* the value may grow between the two calls */
+    while (!(Error = RegGetValueW(Key, NULL, Name, RRF_RT_REG_SZ, NULL, *Rule, &Size)) || Error == ERROR_MORE_DATA)
+    {
+        if (!Error && *Rule)
+            break;
+        free(*Rule);
+        if (!(*Rule = malloc(Size)))
+        {
+            Error = ERROR_OUTOFMEMORY;
+            break;
+        }
+    }
+    RegCloseKey(Key);
+    if (!Error)
+        return ERROR_SUCCESS;
+    free(*Rule);
+    *Rule = NULL;
+    return Error == ERROR_OUTOFMEMORY ? NTE_NO_MEMORY : HRESULT_FROM_WIN32(Error);
+}
+
+SECURITY_STATUS WINAPI NCryptRegisterProtectionDescriptorName(LPCWSTR Name, LPCWSTR String, DWORD Flags)
+{
+    SIZE_T Length;
+    LSTATUS Error;
+    HKEY Key;
+
+    TRACE("(%s, %s, %#lx)\n", debugstr_w(Name), debugstr_w(String), Flags);
+
+    if (Flags & ~NCRYPT_MACHINE_KEY_FLAG)
+        return NTE_BAD_FLAGS;
+    if (!Name || !*Name)
+        return NTE_INVALID_PARAMETER;
+    if (!String || !*String)
+    {
+        Error = RegDeleteKeyValueW(NameHive(Flags), DESCRIPTOR_NAMES, Name);
+        return Error ? HRESULT_FROM_WIN32(Error) : ERROR_SUCCESS;
+    }
+    Length = wcslen(String) + 1;
+    if (Length > MAXLONG / sizeof(WCHAR))
+        return NTE_INVALID_PARAMETER;
+    Error = RegCreateKeyExW(NameHive(Flags), DESCRIPTOR_NAMES, 0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL);
+    if (Error)
+        return HRESULT_FROM_WIN32(Error);
+    Error = RegSetValueExW(Key, Name, 0, REG_SZ, (const BYTE *)String, (DWORD)(Length * sizeof(WCHAR)));
+    RegCloseKey(Key);
+    return Error ? HRESULT_FROM_WIN32(Error) : ERROR_SUCCESS;
+}
+
+SECURITY_STATUS WINAPI NCryptQueryProtectionDescriptorName(LPCWSTR Name, LPWSTR String, SIZE_T *Count, DWORD Flags)
+{
+    SECURITY_STATUS Status;
+    SIZE_T Length;
+    LPWSTR Rule;
+
+    TRACE("(%s, %p, %p, %#lx)\n", debugstr_w(Name), String, Count, Flags);
+
+    if (Flags & ~NCRYPT_MACHINE_KEY_FLAG)
+        return NTE_BAD_FLAGS;
+    if (!Name || !*Name || !Count)
+        return NTE_INVALID_PARAMETER;
+    if ((Status = ReadDescriptorName(Name, Flags, &Rule)))
+        return Status;
+    /* the count includes the terminator, so that a buffer of this many characters is large enough */
+    Length = wcslen(Rule) + 1;
+    if (String && *Count < Length)
+        Status = NTE_BUFFER_TOO_SMALL;
+    else if (String)
+        memcpy(String, Rule, Length * sizeof(WCHAR));
+    *Count = Length;
+    free(Rule);
+    return Status;
+}
+
 SECURITY_STATUS WINAPI NCryptCreateProtectionDescriptor(LPCWSTR String, DWORD Flags,
                                                         NCRYPT_DESCRIPTOR_HANDLE *Handle)
 {
@@ -311,10 +405,16 @@ SECURITY_STATUS WINAPI NCryptCreateProtectionDescriptor(LPCWSTR String, DWORD Fl
     *Handle = NULL;
     if (Flags & NCRYPT_NAMED_DESCRIPTOR_FLAG)
     {
-        /* TODO: look the name up once NCryptRegisterProtectionDescriptorName stores names */
-        return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+        LPWSTR Rule;
+
+        if ((Status = ReadDescriptorName(String, Flags, &Rule)))
+            return Status;
+        Status = ParseDescriptor(Rule, &Descriptor);
+        free(Rule);
+        if (Status)
+            return Status;
     }
-    if ((Status = ParseDescriptor(String, &Descriptor)))
+    else if ((Status = ParseDescriptor(String, &Descriptor)))
         return Status;
     *Handle = (NCRYPT_DESCRIPTOR_HANDLE)Descriptor;
     return ERROR_SUCCESS;
@@ -726,30 +826,21 @@ static SECURITY_STATUS EncodeRecipient(const PROTECTOR_GROUP *Group, const BYTE 
     return Status;
 }
 
-SECURITY_STATUS WINAPI NCryptProtectSecret(NCRYPT_DESCRIPTOR_HANDLE Handle, DWORD Flags, const BYTE *Data,
-                                           ULONG Size, const NCRYPT_ALLOC_PARA *Para, HWND Window, BYTE **Blob,
-                                           ULONG *BlobSize)
+static SECURITY_STATUS ProtectContent(const DESCRIPTOR *Descriptor, const BYTE *Data, ULONG Size,
+                                      const NCRYPT_ALLOC_PARA *Para, BYTE **Blob, ULONG *BlobSize)
 {
     BUFFER ContentType = { 0 }, Algorithm = { 0 }, AlgorithmId = { 0 }, Nonce = { 0 }, TagSize = { 0 };
     BUFFER Parameters = { 0 }, Content = { 0 }, ContentInfo = { 0 }, Version = { 0 }, Recipients = { 0 };
     BUFFER Enveloped = { 0 }, Explicit = { 0 }, Type = { 0 }, Message = { 0 }, *Parts = NULL;
     static const BYTE Two = 2, Sixteen = TAG_SIZE;
-    DESCRIPTOR *Descriptor = DescriptorFromHandle(Handle);
     BYTE Cek[KEY_SIZE], NonceBytes[NONCE_SIZE], *Sealed = NULL;
     SECURITY_STATUS Status = ERROR_SUCCESS;
     ULONG Index;
 
-    TRACE("(%p, %#lx, %p, %lu, %p, %p, %p, %p)\n", Handle, Flags, Data, Size, Para, Window, Blob, BlobSize);
-
-    if (Flags & ~NCRYPT_SILENT_FLAG)
-        return NTE_BAD_FLAGS;
-    if (!Descriptor)
-        return NTE_INVALID_HANDLE;
-    if (!Data || !Size || !Blob || !BlobSize || !ValidAllocPara(Para))
-        return NTE_INVALID_PARAMETER;
     *Blob = NULL;
     *BlobSize = 0;
-
+    if (Size > MAX_SECRET_SIZE)
+        return NTE_BAD_LEN;
     if (!(Sealed = malloc(Size + TAG_SIZE)) || !(Parts = calloc(Descriptor->Count, sizeof(*Parts))))
         Status = NTE_NO_MEMORY;
     else if (BCryptGenRandom(NULL, Cek, KEY_SIZE, BCRYPT_USE_SYSTEM_PREFERRED_RNG) ||
@@ -804,6 +895,23 @@ SECURITY_STATUS WINAPI NCryptProtectSecret(NCRYPT_DESCRIPTOR_HANDLE Handle, DWOR
     FreeBuffer(&Type);
     FreeBuffer(&Message);
     return Status;
+}
+
+SECURITY_STATUS WINAPI NCryptProtectSecret(NCRYPT_DESCRIPTOR_HANDLE Handle, DWORD Flags, const BYTE *Data,
+                                           ULONG Size, const NCRYPT_ALLOC_PARA *Para, HWND Window, BYTE **Blob,
+                                           ULONG *BlobSize)
+{
+    DESCRIPTOR *Descriptor = DescriptorFromHandle(Handle);
+
+    TRACE("(%p, %#lx, %p, %lu, %p, %p, %p, %p)\n", Handle, Flags, Data, Size, Para, Window, Blob, BlobSize);
+
+    if (Flags & ~NCRYPT_SILENT_FLAG)
+        return NTE_BAD_FLAGS;
+    if (!Descriptor)
+        return NTE_INVALID_HANDLE;
+    if (!Data || !Size || !Blob || !BlobSize || !ValidAllocPara(Para))
+        return NTE_INVALID_PARAMETER;
+    return ProtectContent(Descriptor, Data, Size, Para, Blob, BlobSize);
 }
 
 typedef struct _READER
@@ -1112,4 +1220,213 @@ done:
     SecureZeroMemory(Cek, sizeof(Cek));
     FreeDescriptor(Descriptor);
     return Status;
+}
+
+typedef struct _STREAM
+{
+    DWORD Magic;
+    DESCRIPTOR *Descriptor;
+    PFNCryptStreamOutputCallback Output;
+    PFNCryptStreamOutputCallbackEx OutputEx;
+    void *Context;
+    BYTE *Data;
+    ULONG Size;
+    ULONG Capacity;
+    BOOL Done;
+} STREAM;
+
+static STREAM *StreamFromHandle(NCRYPT_STREAM_HANDLE Handle)
+{
+    STREAM *Stream = (STREAM *)Handle;
+
+    return Stream && Stream->Magic == STREAM_MAGIC ? Stream : NULL;
+}
+
+static DESCRIPTOR *DuplicateDescriptor(const DESCRIPTOR *Source)
+{
+    DESCRIPTOR *Copy = calloc(1, sizeof(*Copy));
+    LPWSTR Name, Value;
+    ULONG Group, Item;
+
+    if (!Copy)
+        return NULL;
+    Copy->Magic = DESCRIPTOR_MAGIC;
+    for (Group = 0; Group < Source->Count; Group++)
+    {
+        for (Item = 0; Item < Source->Groups[Group].Count; Item++)
+        {
+            Name = _wcsdup(Source->Groups[Group].Items[Item].Name);
+            Value = _wcsdup(Source->Groups[Group].Items[Item].Value);
+            if (!Name || !Value || AddProtector(Copy, !Item, Name, Value))
+            {
+                free(Name);
+                free(Value);
+                FreeDescriptor(Copy);
+                return NULL;
+            }
+        }
+    }
+    return Copy;
+}
+
+static void DropStreamData(STREAM *Stream)
+{
+    if (Stream->Data)
+        SecureZeroMemory(Stream->Data, Stream->Size);
+    free(Stream->Data);
+    Stream->Data = NULL;
+    Stream->Size = Stream->Capacity = 0;
+}
+
+static SECURITY_STATUS AppendStream(STREAM *Stream, const BYTE *Data, SIZE_T Size)
+{
+    SIZE_T Capacity;
+    BYTE *Grown;
+
+    if (Size > MAX_SECRET_SIZE - Stream->Size)
+        return NTE_BAD_LEN;
+    if (Size > Stream->Capacity - Stream->Size)
+    {
+        Capacity = max((SIZE_T)Stream->Capacity * 2, Stream->Size + Size);
+        Capacity = min(max(Capacity, 4096), MAX_SECRET_SIZE);
+        if (!(Grown = malloc(Capacity)))
+            return NTE_NO_MEMORY;
+        if (Stream->Data)
+        {
+            memcpy(Grown, Stream->Data, Stream->Size);
+            SecureZeroMemory(Stream->Data, Stream->Size);
+            free(Stream->Data);
+        }
+        Stream->Data = Grown;
+        Stream->Capacity = (ULONG)Capacity;
+    }
+    if (Size)
+        memcpy(Stream->Data + Stream->Size, Data, Size);
+    Stream->Size += (ULONG)Size;
+    return ERROR_SUCCESS;
+}
+
+static SECURITY_STATUS OpenStream(const STREAM *Template, NCRYPT_STREAM_HANDLE *Handle)
+{
+    STREAM *Stream = malloc(sizeof(*Stream));
+
+    if (!Stream)
+        return NTE_NO_MEMORY;
+    *Stream = *Template;
+    Stream->Magic = STREAM_MAGIC;
+    *Handle = (NCRYPT_STREAM_HANDLE)Stream;
+    return ERROR_SUCCESS;
+}
+
+SECURITY_STATUS WINAPI NCryptStreamOpenToProtect(NCRYPT_DESCRIPTOR_HANDLE Handle, DWORD Flags, HWND Window,
+                                                 NCRYPT_PROTECT_STREAM_INFO *Info, NCRYPT_STREAM_HANDLE *Stream)
+{
+    DESCRIPTOR *Descriptor = DescriptorFromHandle(Handle);
+    SECURITY_STATUS Status;
+    STREAM Template = { 0 };
+
+    TRACE("(%p, %#lx, %p, %p, %p)\n", Handle, Flags, Window, Info, Stream);
+
+    if (Flags & ~(NCRYPT_SILENT_FLAG | NCRYPT_MACHINE_KEY_FLAG))
+        return NTE_BAD_FLAGS;
+    if (!Info || !Info->pfnStreamOutput || !Stream)
+        return NTE_INVALID_PARAMETER;
+    *Stream = NULL;
+    if (!Descriptor)
+        return NTE_INVALID_HANDLE;
+    Template.Output = Info->pfnStreamOutput;
+    Template.Context = Info->pvCallbackCtxt;
+    if (!(Template.Descriptor = DuplicateDescriptor(Descriptor)))
+        return NTE_NO_MEMORY;
+    if ((Status = OpenStream(&Template, Stream)))
+        FreeDescriptor(Template.Descriptor);
+    return Status;
+}
+
+SECURITY_STATUS WINAPI NCryptStreamOpenToUnprotect(NCRYPT_PROTECT_STREAM_INFO *Info, DWORD Flags, HWND Window,
+                                                   NCRYPT_STREAM_HANDLE *Stream)
+{
+    STREAM Template = { 0 };
+
+    TRACE("(%p, %#lx, %p, %p)\n", Info, Flags, Window, Stream);
+
+    if (Flags & ~NCRYPT_SILENT_FLAG)
+        return NTE_BAD_FLAGS;
+    if (!Info || !Info->pfnStreamOutput || !Stream)
+        return NTE_INVALID_PARAMETER;
+    *Stream = NULL;
+    Template.Output = Info->pfnStreamOutput;
+    Template.Context = Info->pvCallbackCtxt;
+    return OpenStream(&Template, Stream);
+}
+
+SECURITY_STATUS WINAPI NCryptStreamOpenToUnprotectEx(NCRYPT_PROTECT_STREAM_INFO_EX *Info, DWORD Flags, HWND Window,
+                                                     NCRYPT_STREAM_HANDLE *Stream)
+{
+    STREAM Template = { 0 };
+
+    TRACE("(%p, %#lx, %p, %p)\n", Info, Flags, Window, Stream);
+
+    if (Flags & ~NCRYPT_SILENT_FLAG)
+        return NTE_BAD_FLAGS;
+    if (!Info || !Info->pfnStreamOutput || !Stream)
+        return NTE_INVALID_PARAMETER;
+    *Stream = NULL;
+    Template.OutputEx = Info->pfnStreamOutput;
+    Template.Context = Info->pvCallbackCtxt;
+    return OpenStream(&Template, Stream);
+}
+
+/* The callback runs once, at the end: nothing may leave the stream before the tag of the whole content is verified */
+SECURITY_STATUS WINAPI NCryptStreamUpdate(NCRYPT_STREAM_HANDLE Handle, const BYTE *Data, SIZE_T Size, BOOL Final)
+{
+    STREAM *Stream = StreamFromHandle(Handle);
+    NCRYPT_DESCRIPTOR_HANDLE Descriptor = NULL;
+    SECURITY_STATUS Status;
+    BYTE *Result = NULL;
+    ULONG ResultSize = 0;
+
+    TRACE("(%p, %p, %Iu, %d)\n", Handle, Data, Size, Final);
+
+    if (!Stream)
+        return NTE_INVALID_HANDLE;
+    if (Stream->Done || (!Data && Size))
+        return NTE_INVALID_PARAMETER;
+    if (!(Status = AppendStream(Stream, Data, Size)) && !Final)
+        return ERROR_SUCCESS;
+    Stream->Done = TRUE;
+    if (Status)
+        ;
+    else if (Stream->Descriptor)
+        Status = ProtectContent(Stream->Descriptor, Stream->Data, Stream->Size, NULL, &Result, &ResultSize);
+    else if (!Stream->Size)
+        Status = NTE_BAD_DATA;
+    else
+        Status = NCryptUnprotectSecret(Stream->OutputEx ? &Descriptor : NULL, NCRYPT_SILENT_FLAG, Stream->Data,
+                                       Stream->Size, NULL, NULL, &Result, &ResultSize);
+    DropStreamData(Stream);
+    if (!Status)
+        Status = Stream->OutputEx ? Stream->OutputEx(Stream->Context, Result, ResultSize, Descriptor, TRUE)
+                                  : Stream->Output(Stream->Context, Result, ResultSize, TRUE);
+    if (Descriptor)
+        NCryptCloseProtectionDescriptor(Descriptor);
+    if (Result)
+        SecureZeroMemory(Result, ResultSize);
+    LocalFree(Result);
+    return Status;
+}
+
+SECURITY_STATUS WINAPI NCryptStreamClose(NCRYPT_STREAM_HANDLE Handle)
+{
+    STREAM *Stream = StreamFromHandle(Handle);
+
+    TRACE("(%p)\n", Handle);
+
+    if (!Stream)
+        return NTE_INVALID_HANDLE;
+    DropStreamData(Stream);
+    FreeDescriptor(Stream->Descriptor);
+    Stream->Magic = 0;
+    free(Stream);
+    return ERROR_SUCCESS;
 }

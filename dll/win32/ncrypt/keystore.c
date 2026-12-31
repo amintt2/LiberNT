@@ -84,6 +84,16 @@ static BOOL keystore_directory(BOOL machine, WCHAR *path, DWORD count, BOOL crea
     return CreateDirectoryW(path, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
 }
 
+HANDLE keystore_watch(BOOL machine)
+{
+    WCHAR path[MAX_PATH];
+
+    if (!keystore_directory(machine, path, ARRAYSIZE(path), TRUE))
+        return INVALID_HANDLE_VALUE;
+    return FindFirstChangeNotificationW(path, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE |
+                                        FILE_NOTIFY_CHANGE_LAST_WRITE);
+}
+
 BOOL keystore_unique_name(const WCHAR *name, WCHAR *unique, DWORD count)
 {
     BYTE digest[32];
