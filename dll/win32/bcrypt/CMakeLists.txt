@@ -2,7 +2,9 @@
 spec2def(bcrypt.dll bcrypt.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    aead.c
     bcrypt_main.c
+    kdf.c
     rsaencrypt.c
     rsalegacy.c
     version.rc
