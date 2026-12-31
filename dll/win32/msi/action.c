@@ -4771,12 +4771,19 @@ static UINT ACTION_WriteIniValues(MSIPACKAGE *package)
 static void remove_empty_ini( MSIPACKAGE *package, const WCHAR *section, const WCHAR *filename )
 {
     HANDLE file;
-    WCHAR key[2];
+    WCHAR lines[256];
     char data[256];
     DWORD size = 0, i;
     BOOL empty;
 
-    if (GetPrivateProfileStringW( section, NULL, L"", key, ARRAY_SIZE(key), filename )) return;
+    /* A result that does not fit counts as well, and an error says nothing about the section */
+    SetLastError( ERROR_SUCCESS );
+    if (GetPrivateProfileSectionW( section, lines, ARRAY_SIZE(lines), filename )) return;
+    if (GetLastError() != ERROR_SUCCESS)
+    {
+        TRACE( "section %s of %s not read (%lu)\n", debugstr_w(section), debugstr_w(filename), GetLastError() );
+        return;
+    }
     WritePrivateProfileStringW( section, NULL, NULL, filename );
 
     file = msi_create_file( package, filename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0 );
@@ -4839,7 +4846,7 @@ static UINT ITERATE_RemoveIniValuesOnUninstall( MSIRECORD *row, LPVOID param )
             WARN( "unable to remove key %lu\n", GetLastError() );
         }
 #ifdef __LIBERNT__
-        remove_empty_ini( package, deformated_section, filename );
+        else remove_empty_ini( package, deformated_section, filename );
 #endif
         free( filename );
     }
