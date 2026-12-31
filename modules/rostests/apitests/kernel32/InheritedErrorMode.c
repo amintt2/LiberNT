@@ -11,41 +11,61 @@
 #define QUIET_MODE (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX)
 #define END_LIMIT 30000
 
+/* The test programs of this file start with their own error mode, so everything that fails here is another program */
+static CHAR Child[MAX_PATH];
+
+/* Runs the child in a job, so that a program behind a box does not outlive the test */
 static
 DWORD
-RunProgram(
-    _In_ PCSTR Path,
-    _In_ PCSTR Arguments,
-    _In_ DWORD Flags)
+RunChild(
+    _In_ PCSTR Arguments)
 {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION Limits = { 0 };
     STARTUPINFOA Startup = { sizeof(Startup) };
-    CHAR CommandLine[MAX_PATH * 2];
+    CHAR CommandLine[MAX_PATH * 3];
     PROCESS_INFORMATION Process;
     DWORD ExitCode = 0, Wait;
+    HANDLE Job;
     BOOL Ret;
 
-    StringCchPrintfA(CommandLine, ARRAYSIZE(CommandLine), "\"%s\" InheritedErrorMode %s", Path, Arguments);
-    Ret = CreateProcessA(NULL, CommandLine, NULL, NULL, FALSE, Flags, NULL, NULL, &Startup, &Process);
-    ok(Ret, "%s: CreateProcess failed, error %lu\n", Arguments, GetLastError());
-    if (!Ret)
+    Job = CreateJobObjectW(NULL, NULL);
+    ok(Job != NULL, "error %lu\n", GetLastError());
+    if (!Job)
         return 0;
+    Limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    ok(SetInformationJobObject(Job, JobObjectExtendedLimitInformation, &Limits, sizeof(Limits)), "error %lu\n", GetLastError());
+
+    StringCchPrintfA(CommandLine, ARRAYSIZE(CommandLine), "\"%s\" %s", Child, Arguments);
+    Ret = CreateProcessA(NULL, CommandLine, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &Startup, &Process);
+    ok(Ret, "%s: CreateProcess failed, error %lu\n", CommandLine, GetLastError());
+    if (!Ret)
+    {
+        CloseHandle(Job);
+        return 0;
+    }
+    Ret = AssignProcessToJobObject(Job, Process.hProcess);
+    ok(Ret, "%s: error %lu\n", Arguments, GetLastError());
+    if (!Ret)
+        TerminateProcess(Process.hProcess, 0);
+    ResumeThread(Process.hThread);
+
     Wait = WaitForSingleObject(Process.hProcess, END_LIMIT);
     ok(Wait == WAIT_OBJECT_0, "%s: the program did not end\n", Arguments);
     if (Wait != WAIT_OBJECT_0)
     {
-        TerminateProcess(Process.hProcess, 0);
-        WaitForSingleObject(Process.hProcess, END_LIMIT);
+        TerminateJobObject(Job, 0);
+        WaitForSingleObject(Process.hProcess, INFINITE);
     }
     GetExitCodeProcess(Process.hProcess, &ExitCode);
     CloseHandle(Process.hThread);
     CloseHandle(Process.hProcess);
+    CloseHandle(Job);
     return ExitCode;
 }
 
 static
 UINT
 ModeAtStart(
-    _In_ PCSTR Path,
     _In_ DWORD Flags)
 {
     STARTUPINFOA Startup = { sizeof(Startup) };
@@ -53,7 +73,7 @@ ModeAtStart(
     ULONG Mode = 0;
     NTSTATUS Status;
 
-    if (!CreateProcessA(Path, NULL, NULL, NULL, FALSE, Flags | CREATE_SUSPENDED, NULL, NULL, &Startup, &Process))
+    if (!CreateProcessA(Child, NULL, NULL, NULL, FALSE, Flags | CREATE_SUSPENDED, NULL, NULL, &Startup, &Process))
     {
         ok(0, "CreateProcess failed, error %lu\n", GetLastError());
         return MAXUINT;
@@ -67,90 +87,77 @@ ModeAtStart(
 }
 
 static
-DECLSPEC_NOINLINE
-ULONG
-Recurse(
-    _In_ ULONG Depth)
-{
-    volatile UCHAR Buffer[1024];
-
-    Buffer[Depth % sizeof(Buffer)] = (UCHAR)Depth;
-    return Depth == MAXULONG ? 0 : Recurse(Depth + 1) + Buffer[Depth % sizeof(Buffer)];
-}
-
-static
-VOID
-RunChild(
-    _In_ PCSTR Path,
-    _In_ PCSTR Action,
-    _In_opt_ PCSTR Next)
-{
-    DWORD Result = 0;
-
-    SetUnhandledExceptionFilter(NULL);
-    if (!strcmp(Action, "through"))
-        Result = RunProgram(Next && !strcmp(Next, "broken") ? "broken.exe" : Path, Next, 0);
-    else if (!strcmp(Action, "access"))
-        *(volatile ULONG *)16 = 1;
-    else if (!strcmp(Action, "fastfail"))
-        __fastfail(FAST_FAIL_FATAL_APP_EXIT);
-    else if (!strcmp(Action, "stack"))
-        Result = Recurse(0);
-    else if (!strcmp(Action, "raise"))
-        RaiseException(0xE0001234, 0, 0, NULL);
-    TerminateProcess(GetCurrentProcess(), Result);
-}
-
-static
-ULONG
-FileOffset(
-    _In_ PIMAGE_NT_HEADERS Headers,
-    _In_ ULONG Rva)
-{
-    PIMAGE_SECTION_HEADER Section = IMAGE_FIRST_SECTION(Headers);
-    ULONG Index;
-
-    for (Index = 0; Index < Headers->FileHeader.NumberOfSections; Index++)
-    {
-        if (Rva >= Section[Index].VirtualAddress && Rva - Section[Index].VirtualAddress < Section[Index].SizeOfRawData)
-            return Rva - Section[Index].VirtualAddress + Section[Index].PointerToRawData;
-    }
-    return 0;
-}
-
-/* Copies this program and changes the name of the first DLL it imports from, or of the first function */
-static
 BOOL
-MakeBrokenProgram(
-    _In_ PCSTR Path,
-    _In_ BOOL Function)
+ReadChild(
+    _Out_ PUCHAR *Data,
+    _Out_ PDWORD Size)
 {
-    PUCHAR Image = (PUCHAR)GetModuleHandleW(NULL);
-    PIMAGE_NT_HEADERS Headers = RtlImageNtHeader(Image);
-    PIMAGE_IMPORT_DESCRIPTOR Import;
-    PIMAGE_THUNK_DATA Thunk;
-    ULONG Rva;
-    DWORD Written = 0;
-    HANDLE File;
+    HANDLE File = CreateFileA(Child, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    BOOL Ret;
 
-    Import = (PIMAGE_IMPORT_DESCRIPTOR)(Image + Headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
-    Rva = Import->Name;
-    if (Function)
-    {
-        Thunk = (PIMAGE_THUNK_DATA)(Image + Import->OriginalFirstThunk);
-        while (IMAGE_SNAP_BY_ORDINAL(Thunk->u1.Ordinal))
-            Thunk++;
-        Rva = (ULONG)Thunk->u1.AddressOfData + FIELD_OFFSET(IMAGE_IMPORT_BY_NAME, Name);
-    }
-    if (!CopyFileA(Path, "broken.exe", FALSE))
-        return FALSE;
-    File = CreateFileA("broken.exe", GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
     if (File == INVALID_HANDLE_VALUE)
         return FALSE;
-    SetFilePointer(File, FileOffset(Headers, Rva), NULL, FILE_BEGIN);
-    WriteFile(File, "~", 1, &Written, NULL);
+    *Size = GetFileSize(File, NULL);
+    *Data = HeapAlloc(GetProcessHeap(), 0, *Size);
+    Ret = *Data && ReadFile(File, *Data, *Size, Size, NULL);
     CloseHandle(File);
-    return Written == 1;
+    if (!Ret)
+        HeapFree(GetProcessHeap(), 0, *Data);
+    return Ret;
+}
+
+/* Writes a copy of the child that needs a missing DLL, or a missing function of a DLL, and runs it from the child */
+static
+VOID
+TestBrokenProgram(
+    _In_ BOOL Function,
+    _In_ DWORD Expected)
+{
+    CHAR Folder[MAX_PATH], Path[MAX_PATH], Arguments[MAX_PATH * 2];
+    PIMAGE_IMPORT_DESCRIPTOR Import;
+    PIMAGE_NT_HEADERS Headers;
+    PIMAGE_THUNK_DATA Thunk;
+    DWORD Size, Written = 0, Result;
+    PUCHAR Data;
+    PCHAR Name;
+    HANDLE File;
+
+    if (!ReadChild(&Data, &Size))
+    {
+        ok(0, "%s: error %lu\n", Child, GetLastError());
+        return;
+    }
+    Headers = RtlImageNtHeader(Data);
+    Import = RtlImageRvaToVa(Headers, Data,
+                             Headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress, NULL);
+    Name = RtlImageRvaToVa(Headers, Data, Import->Name, NULL);
+    if (Function)
+    {
+        Thunk = RtlImageRvaToVa(Headers, Data, Import->OriginalFirstThunk, NULL);
+        while (IMAGE_SNAP_BY_ORDINAL(Thunk->u1.Ordinal))
+            Thunk++;
+        Name = RtlImageRvaToVa(Headers, Data, (ULONG)Thunk->u1.AddressOfData + FIELD_OFFSET(IMAGE_IMPORT_BY_NAME, Name), NULL);
+    }
+    *Name = '~';
+
+    GetTempPathA(ARRAYSIZE(Folder), Folder);
+    if (GetTempFileNameA(Folder, "err", 0, Path))
+    {
+        File = CreateFileA(Path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        ok(File != INVALID_HANDLE_VALUE, "%s: error %lu\n", Path, GetLastError());
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            ok(WriteFile(File, Data, Size, &Written, NULL) && Written == Size, "error %lu\n", GetLastError());
+            CloseHandle(File);
+            StringCchPrintfA(Arguments, ARRAYSIZE(Arguments), "run \"%s\" exit", Path);
+            Result = RunChild(Arguments);
+            ok(Result == Expected, "A missing %s ended the program with %#lx\n", Function ? "function" : "DLL", Result);
+        }
+        ok(DeleteFileA(Path), "%s: error %lu\n", Path, GetLastError());
+    }
+    else
+        ok(0, "error %lu\n", GetLastError());
+    HeapFree(GetProcessHeap(), 0, Data);
 }
 
 START_TEST(InheritedErrorMode)
@@ -161,51 +168,42 @@ START_TEST(InheritedErrorMode)
         DWORD ExitCode;
     } Ends[] =
     {
+        { "exit", 77 },
         { "access", STATUS_ACCESS_VIOLATION },
         { "fastfail", STATUS_STACK_BUFFER_OVERRUN },
         { "stack", STATUS_STACK_OVERFLOW },
         { "raise", 0xE0001234 },
     };
-    CHAR Path[MAX_PATH], Folder[MAX_PATH], OldFolder[MAX_PATH], Arguments[64];
+    CHAR Arguments[MAX_PATH * 2];
     UINT OldMode;
     ULONG Index;
     DWORD Result;
-    char **Args;
-    int Count;
 
-    GetModuleFileNameA(NULL, Path, ARRAYSIZE(Path));
-    Count = winetest_get_mainargs(&Args);
-    if (Count > 2)
+    GetModuleFileNameA(NULL, Child, ARRAYSIZE(Child));
+    *strrchr(Child, '\\') = 0;
+    StringCchCatA(Child, ARRAYSIZE(Child), "\\kernel32_errorchild.exe");
+    if (GetFileAttributesA(Child) == INVALID_FILE_ATTRIBUTES)
     {
-        RunChild(Path, Args[2], Count > 3 ? Args[3] : NULL);
+        ok(0, "%s is missing\n", Child);
         return;
     }
-
-    GetCurrentDirectoryA(ARRAYSIZE(OldFolder), OldFolder);
-    GetTempPathA(ARRAYSIZE(Folder), Folder);
-    ok(SetCurrentDirectoryA(Folder), "error %lu\n", GetLastError());
     OldMode = SetErrorMode(QUIET_MODE);
 
-    Result = ModeAtStart(Path, 0);
+    Result = ModeAtStart(0);
     ok(Result == QUIET_MODE, "The child has mode %#lx\n", Result);
-    Result = ModeAtStart(Path, CREATE_DEFAULT_ERROR_MODE);
+    Result = ModeAtStart(CREATE_DEFAULT_ERROR_MODE);
     ok(Result == 0, "The child with the default mode has mode %#lx\n", Result);
 
     for (Index = 0; Index < ARRAYSIZE(Ends); Index++)
     {
-        StringCchPrintfA(Arguments, ARRAYSIZE(Arguments), "through %s", Ends[Index].Action);
-        Result = RunProgram(Path, Arguments, 0);
+        Result = RunChild(Ends[Index].Action);
         ok(Result == Ends[Index].ExitCode, "%s ended with %#lx\n", Ends[Index].Action, Result);
+        StringCchPrintfA(Arguments, ARRAYSIZE(Arguments), "run \"%s\" %s", Child, Ends[Index].Action);
+        Result = RunChild(Arguments);
+        ok(Result == Ends[Index].ExitCode, "%s behind another program ended with %#lx\n", Ends[Index].Action, Result);
     }
 
-    ok(MakeBrokenProgram(Path, FALSE), "error %lu\n", GetLastError());
-    Result = RunProgram(Path, "through broken", 0);
-    ok(Result == STATUS_DLL_NOT_FOUND, "A missing DLL ended the program with %#lx\n", Result);
-    ok(MakeBrokenProgram(Path, TRUE), "error %lu\n", GetLastError());
-    Result = RunProgram(Path, "through broken", 0);
-    ok(Result == STATUS_ENTRYPOINT_NOT_FOUND, "A missing function ended the program with %#lx\n", Result);
-
-    DeleteFileA("broken.exe");
+    TestBrokenProgram(FALSE, STATUS_DLL_NOT_FOUND);
+    TestBrokenProgram(TRUE, STATUS_ENTRYPOINT_NOT_FOUND);
     SetErrorMode(OldMode);
-    SetCurrentDirectoryA(OldFolder);
 }
