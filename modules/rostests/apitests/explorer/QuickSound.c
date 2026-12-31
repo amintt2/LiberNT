@@ -21,6 +21,8 @@
 #define WAIT_LIMIT   5000
 #define MAX_ITEMS    64
 #define SESSION_NAME L"QuickSound test"
+#define LATE_NAME    L"QuickSound late"
+#define LIVE_LIMIT   20000
 
 typedef struct _TEST_SESSION
 {
@@ -160,7 +162,7 @@ CloseSession(TEST_SESSION *Session)
 }
 
 static BOOL
-OpenSession(TEST_SESSION *Session)
+OpenSession(TEST_SESSION *Session, PCWSTR Name)
 {
     IMMDeviceEnumerator *Enumerator = NULL;
     IMMDevice *Device = NULL;
@@ -180,7 +182,7 @@ OpenSession(TEST_SESSION *Session)
         SUCCEEDED(IAudioClient_GetService(Session->Client, &IID_IAudioSessionControl, (void **)&Session->Control)) &&
         SUCCEEDED(IAudioClient_GetService(Session->Client, &IID_ISimpleAudioVolume, (void **)&Session->Volume)))
     {
-        Opened = SUCCEEDED(IAudioSessionControl_SetDisplayName(Session->Control, SESSION_NAME, NULL)) &&
+        Opened = SUCCEEDED(IAudioSessionControl_SetDisplayName(Session->Control, Name, NULL)) &&
                  SUCCEEDED(ISimpleAudioVolume_SetMasterVolume(Session->Volume, 0.5f, NULL));
     }
     CoTaskMemFree(Format);
@@ -250,14 +252,71 @@ TestSession(HWND Panel, TEST_SESSION *Session)
     IAudioEndpointVolume_SetMute(Session->Endpoint, Before, NULL);
 }
 
+/* The other program: it has a session until the test ends it */
+static VOID
+HoldSession(DWORD Parent)
+{
+    HANDLE Process = OpenProcess(SYNCHRONIZE, FALSE, Parent);
+    TEST_SESSION Session;
+
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (Process && OpenSession(&Session, LATE_NAME))
+        WaitForSingleObject(Process, INFINITE);
+    ExitProcess(0);
+}
+
+static BOOL
+WaitForItem(HWND Panel, PCWSTR Name, BOOL Present)
+{
+    DWORD Start = GetTickCount();
+    WCHAR Text[192];
+
+    do
+    {
+        Pump();
+        if (MoveTo(Panel, Name, Text, ARRAYSIZE(Text)) == Present)
+            return TRUE;
+    } while (IsWindow(Panel) && GetTickCount() - Start < LIVE_LIMIT);
+    return FALSE;
+}
+
+static VOID
+TestLiveSession(HWND Panel)
+{
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+    WCHAR Path[MAX_PATH], Command[MAX_PATH + 64], Text[192];
+
+    ok(!MoveTo(Panel, LATE_NAME, Text, ARRAYSIZE(Text)), "The program is there before it starts\n");
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    wsprintfW(Command, L"\"%s\" QuickSound hold %lu", Path, GetCurrentProcessId());
+    if (!CreateProcessW(Path, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Process))
+    {
+        ok(FALSE, "The other program did not start, error %lu\n", GetLastError());
+        return;
+    }
+    ok(WaitForItem(Panel, LATE_NAME, TRUE), "The open panel does not show a program that starts\n");
+    ok(WaitForSingleObject(Process.hProcess, 0) == WAIT_TIMEOUT, "The other program ended too early\n");
+    TerminateProcess(Process.hProcess, 0);
+    WaitForSingleObject(Process.hProcess, WAIT_LIMIT);
+    ok(WaitForItem(Panel, LATE_NAME, FALSE), "The open panel still shows a program that ended\n");
+    ok(MoveTo(Panel, SESSION_NAME, Text, ARRAYSIZE(Text)), "The program that stays is gone\n");
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+}
+
 START_TEST(QuickSound)
 {
+    char **Arguments;
+    int Count = winetest_get_mainargs(&Arguments);
     HWND Button = FindButton(), Panel;
     TEST_SESSION Session;
     WCHAR Text[192];
     BOOL HasSession, HasTile;
     PCSTR Look = OtherLook();
 
+    if (Count >= 4 && !strcmp(Arguments[2], "hold"))
+        HoldSession(strtoul(Arguments[3], NULL, 10));
     if (Look)
     {
         skip("The panel belongs to %s\n", Look);
@@ -272,7 +331,7 @@ START_TEST(QuickSound)
     if (!Button)
         return;
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    HasSession = OpenSession(&Session);
+    HasSession = OpenSession(&Session, SESSION_NAME);
     Panel = OpenPanel(Button);
     ok(Panel != NULL, "The quick settings did not open\n");
     if (Panel)
@@ -282,7 +341,10 @@ START_TEST(QuickSound)
         HasTile = MoveTo(Panel, L"HDR", Text, ARRAYSIZE(Text));
         ok(HasTile == HasHdrDisplay(), "HDR tile %d, display %d\n", HasTile, HasHdrDisplay());
         if (HasSession)
+        {
             TestSession(Panel, &Session);
+            TestLiveSession(Panel);
+        }
         else
             skip("No sound output\n");
         PressKey(Panel, VK_ESCAPE, Text, ARRAYSIZE(Text));

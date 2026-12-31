@@ -3957,6 +3957,7 @@ VOID TrayVolume_SetCachedState(int nPercent, BOOL bMute)
 }
 
 #define TFY_WM_VOLUMECHANGED (WM_APP + 43)
+#define TFY_WM_SESSIONSCHANGED (WM_APP + 48)
 
 static VOID
 TfyBroadcastVolume(VOID)
@@ -4031,6 +4032,95 @@ public:
 };
 
 static CTfyVolumeWatch g_TfyVolumeWatch;
+
+/* The calls come on a thread of the audio library, even after the window is gone */
+class CTfySessionWatch final :
+    public IAudioSessionNotification,
+    public IAudioSessionEvents
+{
+    LONG m_cRef;
+    HWND volatile m_hwnd;
+    LONG m_bPosted;
+    CComPtr<IAudioSessionManager2> m_pManager;
+
+    ~CTfySessionWatch() {}
+
+    HRESULT Post()
+    {
+        HWND hwnd = m_hwnd;
+
+        if (hwnd && !InterlockedExchange(&m_bPosted, TRUE) && !PostMessageW(hwnd, TFY_WM_SESSIONSCHANGED, 0, 0))
+            InterlockedExchange(&m_bPosted, FALSE);
+        return S_OK;
+    }
+
+public:
+    CTfySessionWatch(HWND hwnd) : m_cRef(1), m_hwnd(hwnd), m_bPosted(FALSE) {}
+
+    VOID Taken() { InterlockedExchange(&m_bPosted, FALSE); }
+
+    VOID Start(IMMDevice *pDevice)
+    {
+        Stop();
+        if (FAILED(pDevice->Activate(IID_IAudioSessionManager2, CLSCTX_INPROC_SERVER, NULL, (void **)&m_pManager)))
+            return;
+        if (FAILED(m_pManager->RegisterSessionNotification(this)))
+            m_pManager.Release();
+    }
+
+    VOID Stop()
+    {
+        if (m_pManager)
+            m_pManager->UnregisterSessionNotification(this);
+        m_pManager.Release();
+    }
+
+    VOID Detach()
+    {
+        m_hwnd = NULL;
+        Stop();
+    }
+
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv)
+    {
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IAudioSessionNotification))
+            *ppv = static_cast<IAudioSessionNotification *>(this);
+        else if (IsEqualIID(riid, IID_IAudioSessionEvents))
+            *ppv = static_cast<IAudioSessionEvents *>(this);
+        else
+        {
+            *ppv = NULL;
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+
+    STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&m_cRef); }
+
+    STDMETHODIMP_(ULONG) Release()
+    {
+        ULONG cRef = InterlockedDecrement(&m_cRef);
+
+        if (!cRef)
+            delete this;
+        return cRef;
+    }
+
+    STDMETHODIMP OnSessionCreated(IAudioSessionControl *pSession) { return Post(); }
+    STDMETHODIMP OnDisplayNameChanged(LPCWSTR pszName, LPCGUID pContext) { return Post(); }
+    STDMETHODIMP OnIconPathChanged(LPCWSTR pszPath, LPCGUID pContext) { return S_OK; }
+    STDMETHODIMP OnSimpleVolumeChanged(float fLevel, BOOL bMute, LPCGUID pContext) { return S_OK; }
+    STDMETHODIMP OnChannelVolumeChanged(DWORD c, float *pLevels, DWORD i, LPCGUID pContext) { return S_OK; }
+    STDMETHODIMP OnGroupingParamChanged(LPCGUID pGroup, LPCGUID pContext) { return S_OK; }
+
+    STDMETHODIMP OnStateChanged(AudioSessionState state)
+    {
+        return state == AudioSessionStateExpired ? Post() : S_OK;
+    }
+
+    STDMETHODIMP OnSessionDisconnected(AudioSessionDisconnectReason reason) { return Post(); }
+};
 
 static DWORD WINAPI
 TfyVolumeWatchThread(LPVOID lpParameter)
@@ -12116,6 +12206,8 @@ public:
     CAtlArray<TFYAUDIODEV> m_Outputs;
     CAtlArray<TFYMIXROW> m_Apps;
     HICON m_hAppIcons[TFY_MAX_SESSIONS];
+    CTfySessionWatch *m_pSessionWatch;
+    BOOL m_bAppsStale;
     QUICK_SOUND_FIT m_SoundFit;
     int m_iOutputTop, m_iAppTop, m_iDragApp, m_iFocus;
     RECT m_rcOutputTitle, m_rcMoreOutputs, m_rcOutputs, m_rcAppsTitle, m_rcResetApps, m_rcApps, m_rcSoundValue;
@@ -12171,8 +12263,8 @@ public:
     RECT m_rcEzRow[3], m_rcEzOrb[3], m_rcEzMini[2], m_rcEzMediaBtn[3];
 
     CTrayQuickSettingsWnd() : m_hwndOwner(NULL), m_hFont(NULL), m_hFontTitle(NULL), m_hFontSmall(NULL),
-                              m_bHdr(FALSE), m_bHdrOn(FALSE), m_iOutputTop(0), m_iAppTop(0), m_iDragApp(-1),
-                              m_iFocus(TFY_QSHIT_NONE),
+                              m_bHdr(FALSE), m_bHdrOn(FALSE), m_pSessionWatch(NULL), m_bAppsStale(FALSE),
+                              m_iOutputTop(0), m_iAppTop(0), m_iDragApp(-1), m_iFocus(TFY_QSHIT_NONE),
                               m_cTiles(0), m_bHasWlan(FALSE), m_bWifiOn(FALSE), m_bNetConnected(FALSE),
                               m_bAirplane(FALSE), m_bComVolume(FALSE), m_bLoaded(FALSE), m_bFrameStarted(FALSE),
                               m_nMaster(0), m_bMute(FALSE), m_bDragSlider(FALSE),
@@ -12591,6 +12683,8 @@ public:
 
     VOID FreeApps()
     {
+        for (SIZE_T i = 0; m_pSessionWatch && i < m_Apps.GetCount(); i++)
+            m_Apps[i].pControl->UnregisterAudioSessionNotification(m_pSessionWatch);
         TfyFreeSessions(m_Apps);
         for (UINT i = 0; i < _countof(m_hAppIcons); i++)
         {
@@ -12614,6 +12708,82 @@ public:
                 m_hAppIcons[i] = TfyExtractAppIcon(szPath);
         }
         g_cTfyLastApps = (int)m_Apps.GetCount();
+        for (SIZE_T i = 0; m_pSessionWatch && i < m_Apps.GetCount(); i++)
+        {
+            AudioSessionState state;
+
+            m_Apps[i].pControl->RegisterAudioSessionNotification(m_pSessionWatch);
+            /* It can end between the list and the registration */
+            if (SUCCEEDED(m_Apps[i].pControl->GetState(&state)) && state == AudioSessionStateExpired)
+                PostMessageW(TFY_WM_SESSIONSCHANGED);
+        }
+    }
+
+    VOID WatchApps()
+    {
+        if (!m_pSessionWatch)
+            m_pSessionWatch = new CTfySessionWatch(m_hWnd);
+        if (m_pSessionWatch && m_pDevice)
+            m_pSessionWatch->Start(m_pDevice);
+    }
+
+    static VOID AppIdentity(const TFYMIXROW &row, CComHeapPtr<WCHAR> &pszId)
+    {
+        pszId.Free();
+        row.pControl->GetSessionInstanceIdentifier(&pszId);
+    }
+
+    VOID ReloadApps()
+    {
+        CComHeapPtr<WCHAR> pszFocus, pszId;
+        int iBase = TFY_QSHIT_NONE, iRow = -1;
+
+        if (m_iFocus >= TFY_QSHIT_APPMUTE && m_iFocus < TFY_QSHIT_APPMUTE + (int)m_Apps.GetCount())
+            iBase = TFY_QSHIT_APPMUTE;
+        else if (m_iFocus >= TFY_QSHIT_APPSLIDER && m_iFocus < TFY_QSHIT_APPSLIDER + (int)m_Apps.GetCount())
+            iBase = TFY_QSHIT_APPSLIDER;
+        if (iBase != TFY_QSHIT_NONE)
+        {
+            iRow = m_iFocus - iBase;
+            AppIdentity(m_Apps[iRow], pszFocus);
+        }
+        m_bAppsStale = FALSE;
+        m_iHot = m_iPressed = TFY_QSHIT_NONE;
+        LoadApps();
+        ApplySize();
+        if (iBase == TFY_QSHIT_NONE)
+            return;
+        for (int i = 0; pszFocus && i < (int)m_Apps.GetCount(); i++)
+        {
+            AppIdentity(m_Apps[i], pszId);
+            if (pszId && !wcscmp(pszId, pszFocus))
+            {
+                m_iFocus = iBase + i;
+                m_iAppTop = QuickSoundReveal(m_iAppTop, i, AppCount(), VisibleApps());
+                InvalidateRect(NULL, FALSE);
+                return;
+            }
+        }
+        /* The focus stays in place when its application ends */
+        iRow = min(iRow, (int)m_Apps.GetCount() - 1);
+        m_iFocus = iRow < 0 ? TFY_QSHIT_NONE : iBase + iRow;
+        if (iRow >= 0)
+            m_iAppTop = QuickSoundReveal(m_iAppTop, iRow, AppCount(), VisibleApps());
+        AnnounceFocus();
+        InvalidateRect(NULL, FALSE);
+    }
+
+    LRESULT OnSessionsChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+    {
+        if (m_pSessionWatch)
+            m_pSessionWatch->Taken();
+        if (!m_bLoaded || m_bPane || m_bEarzu || m_AnimPhase == TFY_CLOSE)
+            return 0;
+        if (m_iDragApp >= 0 || m_bDragSlider || m_bDragBrightness)
+            m_bAppsStale = TRUE;
+        else
+            ReloadApps();
+        return 0;
     }
 
     VOID LoadOutputs()
@@ -12651,6 +12821,7 @@ public:
             return;
         for (int i = 0; i < (int)m_Outputs.GetCount(); i++)
             m_Outputs[i].bDefault = i == iOutput;
+        WatchApps();
         LoadApps();
         ApplySize();
     }
@@ -13194,6 +13365,7 @@ public:
         if (!m_bPane && !m_bEarzu)
         {
             LoadOutputs();
+            WatchApps();
             LoadApps();
         }
         m_bLoaded = TRUE;
@@ -14630,6 +14802,8 @@ public:
             m_bDragSlider = FALSE;
             m_bDragBrightness = FALSE;
             ReleaseCapture();
+            if (m_bAppsStale)
+                ReloadApps();
             InvalidateRect(NULL, FALSE);
             return 0;
         }
@@ -14905,6 +15079,12 @@ public:
         }
         TfyMediaFree(&m_EzMedia);
         FreeApps();
+        if (m_pSessionWatch)
+        {
+            m_pSessionWatch->Detach();
+            m_pSessionWatch->Release();
+            m_pSessionWatch = NULL;
+        }
         if (m_bFrameStarted)
         {
             ShellFrame::Shutdown();
@@ -14942,6 +15122,7 @@ public:
     BEGIN_MSG_MAP(CTrayQuickSettingsWnd)
         MESSAGE_HANDLER(TFY_WM_VOLUMECHANGED, OnVolumeChanged)
         MESSAGE_HANDLER(TFY_WM_BRIGHTNESSCHANGED, OnBrightnessChanged)
+        MESSAGE_HANDLER(TFY_WM_SESSIONSCHANGED, OnSessionsChanged)
         MESSAGE_HANDLER(TFY_WM_DEVICESCHANGED, OnDevicesChanged)
         MESSAGE_HANDLER(WM_PAINT, OnPaint)
         MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)
