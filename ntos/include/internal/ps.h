@@ -362,7 +362,8 @@ PspStartUserThreadAtSystemDll(
                         NULL,
                         PspSystemDllBase,
                         NULL,
-                        0);
+                        0,
+                        NULL);
 }
 #endif
 

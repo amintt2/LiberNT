@@ -206,6 +206,33 @@ PspQueueApcSpecialApc(
     ExFreePoolWithTag(Apc, TAG_PS_APC);
 }
 
+/* The delivery saves the registers in the block of the APC and hands it to the rundown routine afterwards */
+static
+VOID
+NTAPI
+PspKeepSpecialUserApc(
+    _In_ PKAPC Apc,
+    _Inout_ PKNORMAL_ROUTINE *NormalRoutine,
+    _Inout_ PVOID *NormalContext,
+    _Inout_ PVOID *SystemArgument1,
+    _Inout_ PVOID *SystemArgument2)
+{
+    UNREFERENCED_PARAMETER(Apc);
+    UNREFERENCED_PARAMETER(NormalRoutine);
+    UNREFERENCED_PARAMETER(NormalContext);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+}
+
+static
+VOID
+NTAPI
+PspFreeSpecialUserApc(
+    _In_ PKAPC Apc)
+{
+    ExFreePoolWithTag(Apc, TAG_PS_APC);
+}
+
 /* SYSTEM CALLS ***************************************************************/
 
 NTSTATUS
@@ -572,6 +599,8 @@ NtQueueApcThreadEx2(
 {
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     PVOID Reserve = NULL;
+    BOOLEAN SpecialUser = (QueueUserApcFlags & QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC) != 0;
+    SIZE_T ApcLength = sizeof(KAPC);
     PETHREAD Thread;
     NTSTATUS Status;
     PKAPC Apc;
@@ -621,7 +650,7 @@ NtQueueApcThreadEx2(
     }
 
     /* TODO: interrupted 32-bit code has no 64-bit stack for the dispatcher, and a pico process has no dispatcher */
-    if ((QueueUserApcFlags & QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC) &&
+    if (SpecialUser &&
         (Thread->Tcb.Header.Minimal || (PsGetProcessWow64Process(PsGetThreadProcess(Thread)) != NULL)))
     {
         ObDereferenceObject(Thread);
@@ -630,7 +659,9 @@ NtQueueApcThreadEx2(
     }
 
     /* TODO: take the control block out of the reserve object when one is given */
-    Apc = ExAllocatePoolWithTag(NonPagedPool, sizeof(KAPC), TAG_PS_APC);
+    if (SpecialUser)
+        ApcLength = KI_USER_APC_STATE_OFFSET + KiArchUserApcStateLength();
+    Apc = ExAllocatePoolWithTag(NonPagedPool, ApcLength, TAG_PS_APC);
     if (Apc == NULL)
     {
         ObDereferenceObject(Thread);
@@ -641,13 +672,13 @@ NtQueueApcThreadEx2(
     KeInitializeApc(Apc,
                     &Thread->Tcb,
                     OriginalApcEnvironment,
-                    PspQueueApcSpecialApc,
-                    NULL,
+                    SpecialUser ? PspKeepSpecialUserApc : PspQueueApcSpecialApc,
+                    SpecialUser ? PspFreeSpecialUserApc : NULL,
                     ApcRoutine,
                     UserMode,
                     NormalContext);
 
-    if (QueueUserApcFlags & QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC)
+    if (SpecialUser)
         Apc->SpareByte0 = KI_APC_SPECIAL_USER;
 
     if (!KeInsertQueueApc(Apc,

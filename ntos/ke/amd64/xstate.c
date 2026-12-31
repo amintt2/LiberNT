@@ -429,40 +429,46 @@ KiSaveUserXState(
     return STATUS_SUCCESS;
 }
 
-/* The user's extended state as a block for user mode, with the scratch space behind it; NULL when there is none */
-_Must_inspect_result_
-PUCHAR
+static
+ULONG
+KiGetUserXStateBlockLength(
+    _Out_ PULONG64 Features,
+    _Out_ PULONG64 Layout)
+{
+    *Features = KiGetUserXStateFeatures();
+    *Layout = SharedUserData->XState.CompactionEnabled ? (*Features | XSTATE_COMPACTION_ENABLE_MASK) : 0;
+    return KiGetUserXStateLength(*Layout, *Features);
+}
+
+/* What KiCaptureUserXState needs, its scratch space included; 0 when the processor has no extended state */
+ULONG
+NTAPI
+KiGetUserXStateStorageLength(VOID)
+{
+    ULONG64 Features, Layout;
+    ULONG Length = KiGetUserXStateBlockLength(&Features, &Layout);
+
+    return Features ? Length + KiGetUserXStateScratchSize() : 0;
+}
+
+/* Stores the user's extended state as a block for user mode and returns the length of the block */
+ULONG
 NTAPI
 KiCaptureUserXState(
-    _Out_ PULONG Length)
+    _Out_ PUCHAR XState)
 {
-    ULONG64 Features = KiGetUserXStateFeatures();
-    ULONG64 Layout = 0;
-    PXSAVE_AREA_HEADER Header;
-    ULONG XStateLength;
-    PUCHAR XState;
+    PXSAVE_AREA_HEADER Header = (PXSAVE_AREA_HEADER)XState;
+    ULONG64 Features, Layout;
+    ULONG Length = KiGetUserXStateBlockLength(&Features, &Layout);
 
-    *Length = 0;
-    if (!Features)
-        return NULL;
-
-    if (SharedUserData->XState.CompactionEnabled)
-        Layout = Features | XSTATE_COMPACTION_ENABLE_MASK;
-    XStateLength = KiGetUserXStateLength(Layout, Features);
-
-    XState = ExAllocatePoolWithTag(NonPagedPool, XStateLength + KiGetUserXStateScratchSize(), TAG_KE_XSTATE);
-    if (XState == NULL)
-        return NULL;
+    ASSERT(Features != 0);
 
     /* The whole block goes to user mode, also the parts of features not in use */
-    RtlZeroMemory(XState, XStateLength);
-    Header = (PXSAVE_AREA_HEADER)XState;
+    RtlZeroMemory(XState, Length);
     Header->Mask = Features;
     Header->CompactionMask = Layout;
-    KiSaveUserXState(XState, XStateLength, XState + XStateLength);
-
-    *Length = XStateLength;
-    return XState;
+    KiSaveUserXState(XState, Length, XState + Length);
+    return Length;
 }
 
 /* Describes the state behind a CONTEXT; the CONTEXT_EX follows the CONTEXT directly */

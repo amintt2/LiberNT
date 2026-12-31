@@ -409,7 +409,8 @@ KiInitializeUserApc(
     _In_ PVOID NormalContext,
     _In_ PVOID SystemArgument1,
     _In_ PVOID SystemArgument2,
-    _In_ ULONG Flags)
+    _In_ ULONG Flags,
+    _In_opt_ PKAPC StateApc)
 {
     PUAPC_FRAME ApcFrame;
     UAPC_FRAME LocalApcFrame = { 0 };
