@@ -4556,13 +4556,39 @@ static inline HRESULT write_element_end(IStream *stream, const WCHAR *name)
     return write_stringW(stream, L">\n");
 }
 
+#ifdef __LIBERNT__
+static HRESULT write_escaped(IStream *stream, const WCHAR *value)
+{
+    HRESULT hr = S_OK;
+    size_t len;
+
+    while (hr == S_OK && *value)
+    {
+        len = wcscspn(value, L"&<>");
+        if (len)
+            hr = IStream_Write(stream, value, len * sizeof(WCHAR), NULL);
+        value += len;
+        if (hr == S_OK && *value)
+        {
+            hr = write_stringW(stream, *value == '&' ? L"&amp;" : *value == '<' ? L"&lt;" : L"&gt;");
+            value++;
+        }
+    }
+    return hr;
+}
+
+#endif
 static inline HRESULT write_text_value(IStream *stream, const WCHAR *name, const WCHAR *value)
 {
     write_indent(stream);
     write_stringW(stream, L"<");
     write_stringW(stream, name);
     write_stringW(stream, L">");
+#ifdef __LIBERNT__
+    write_escaped(stream, value);
+#else
     write_stringW(stream, value);
+#endif
     write_stringW(stream, L"</");
     write_stringW(stream, name);
     return write_stringW(stream, L">\n");

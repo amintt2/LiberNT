@@ -11,6 +11,8 @@
 
 #include <initguid.h>
 #include <taskschd.h>
+#include <sddl.h>
+#include <xmllite.h>
 
 #define TASK_XML(Principals, Triggers) \
     "<?xml version=\"1.0\"?>\n" \
@@ -41,6 +43,14 @@ static const CHAR PrefixedGuestTask[] =
     "  <t:Principals><t:Principal id=\"Author\"><t:UserId>Guest</t:UserId></t:Principal></t:Principals>\n"
     "  <t:Actions><t:Exec><t:Command>cmd.exe</t:Command></t:Exec></t:Actions>\n"
     "</t:Task>\n";
+
+/* The values need escapes in XML, and one is not ASCII */
+static const CHAR SpecialTask[] =
+    "<?xml version=\"1.0\"?>\n"
+    "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n"
+    "  <RegistrationInfo><Description>1 &lt; 2 &amp; caf&#233;</Description></RegistrationInfo>\n"
+    "  <Actions><Exec><Command>cmd.exe</Command><Arguments>/c exit 0 &amp;&amp; exit 0</Arguments></Exec></Actions>\n"
+    "</Task>\n";
 
 static WCHAR Task[64];
 
@@ -92,6 +102,95 @@ QueryContains(PCWSTR Arguments, PCSTR Text)
     return strstr(Output, Text) != NULL;
 }
 
+/* The bytes are one document with the given root. Returns how many tasks it has. */
+static ULONG
+CheckDocument(PCWSTR Arguments, PCWSTR Root)
+{
+    IXmlReader *Reader = NULL;
+    IStream *Stream = NULL;
+    XmlNodeType Type;
+    PCWSTR Name;
+    ULONG Tasks = 0;
+    BOOL First = TRUE;
+    HRESULT Result;
+
+    if (!CheckDone(Arguments))
+        return 0;
+    ok(!strncmp(Output, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", 38), "schtasks %ls wrote %.60s\n", Arguments, Output);
+    Result = CreateStreamOnHGlobal(NULL, TRUE, &Stream);
+    if (SUCCEEDED(Result))
+        Result = IStream_Write(Stream, Output, (ULONG)strlen(Output), NULL);
+    if (SUCCEEDED(Result))
+        Result = IStream_Seek(Stream, (LARGE_INTEGER){ { 0 } }, STREAM_SEEK_SET, NULL);
+    if (SUCCEEDED(Result))
+        Result = CreateXmlReader(&IID_IXmlReader, (PVOID *)&Reader, NULL);
+    if (SUCCEEDED(Result))
+        Result = IXmlReader_SetInput(Reader, (IUnknown *)Stream);
+    while (SUCCEEDED(Result) && (Result = IXmlReader_Read(Reader, &Type)) == S_OK)
+    {
+        if (Type != XmlNodeType_Element || FAILED(IXmlReader_GetLocalName(Reader, &Name, NULL)))
+            continue;
+        if (First)
+            ok(!wcscmp(Name, Root), "schtasks %ls: the root is %ls\n", Arguments, Name);
+        First = FALSE;
+        if (!wcscmp(Name, L"Task"))
+            Tasks++;
+    }
+    ok(Result == S_FALSE, "schtasks %ls: reading ended with 0x%lx\n", Arguments, Result);
+    if (Reader)
+        IXmlReader_Release(Reader);
+    if (Stream)
+        IStream_Release(Stream);
+    return Tasks;
+}
+
+static VOID
+CheckXmlOutput(VOID)
+{
+    ULONG Tasks;
+
+    if (!CheckDone(L"/create /tn %s /xml special.xml"))
+        return;
+    Tasks = CheckDocument(L"/query /xml /tn %s", L"Task");
+    ok(Tasks == 1, "%lu tasks\n", Tasks);
+    ok(strstr(Output, "1 &lt; 2 &amp; caf\xC3\xA9") != NULL, "got %s\n", Output);
+    CheckDone(L"/run /tn %s");
+    if (CheckDone(L"/create /tn %s-2 /xml special.xml"))
+    {
+        Tasks = CheckDocument(L"/query /xml", L"Tasks");
+        ok(Tasks >= 2, "%lu tasks\n", Tasks);
+        CheckDone(L"/delete /f /tn %s-2");
+    }
+    CheckDone(L"/delete /f /tn %s");
+}
+
+/* A task that names nobody belongs to the user who creates it */
+static VOID
+CheckOwner(VOID)
+{
+    BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    CHAR Expected[256];
+    PSTR Sid = NULL;
+    HANDLE Token;
+    DWORD Size;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+    {
+        ok(FALSE, "error %lu\n", GetLastError());
+        return;
+    }
+    ok(GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Size) &&
+       ConvertSidToStringSidA(((TOKEN_USER *)Buffer)->User.Sid, &Sid), "error %lu\n", GetLastError());
+    CloseHandle(Token);
+    if (Sid && CheckDone(L"/create /tn %s /xml logon.xml"))
+    {
+        sprintf(Expected, "<UserId>%s</UserId>", Sid);
+        ok(QueryContains(L"/query /xml /tn %s", Expected), "no %s in %s\n", Expected, Output);
+        CheckDone(L"/delete /f /tn %s");
+    }
+    LocalFree(Sid);
+}
+
 static VOID
 CheckTrigger(PCWSTR Arguments, PCSTR Warning)
 {
@@ -104,9 +203,28 @@ CheckTrigger(PCWSTR Arguments, PCSTR Warning)
     CheckDone(L"/delete /f /tn %s");
 }
 
+/* The service keeps the definition it got as it is, so other clients can store what taskschd would not write */
+static VOID
+ReplaceStoredTask(PCSTR Xml)
+{
+    WCHAR Folder[MAX_PATH], Path[MAX_PATH + 80];
+    DWORD Written = 0;
+    HANDLE File;
+
+    GetSystemDirectoryW(Folder, ARRAYSIZE(Folder));
+    _snwprintf(Path, ARRAYSIZE(Path), L"%ls\\tasks\\%ls", Folder, Task);
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "%ls: error %lu\n", Path, GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    WriteFile(File, Xml, (DWORD)strlen(Xml), &Written, NULL);
+    ok(Written == strlen(Xml), "%lu bytes written\n", Written);
+    CloseHandle(File);
+}
+
 /* The service has to refuse as well, because any program can register a task */
 static HRESULT
-RegisterAndRun(PCSTR Xml)
+RegisterAndRun(PCSTR Xml, PCSTR Stored)
 {
     WCHAR Text[2048];
     ITaskService *Service;
@@ -138,6 +256,8 @@ RegisterAndRun(PCSTR Xml)
     ok(Result == S_OK, "got 0x%lx\n", Result);
     if (SUCCEEDED(Result))
     {
+        if (Stored)
+            ReplaceStoredTask(Stored);
         Result = IRegisteredTask_RunEx(Registered, Empty, 0, 0, NULL, &Running);
         if (Running)
             IRunningTask_Release(Running);
@@ -161,6 +281,20 @@ CheckAccounts(VOID)
         TASK_XML(PRINCIPAL("UserId", "LiberNTNoSuchUser"), LOGON_TRIGGER),
         TASK_XML(PRINCIPAL("GroupId", "S-1-5-32-546"), LOGON_TRIGGER)
     };
+    static const struct
+    {
+        PCSTR Xml;
+        HRESULT Result;
+    } Stored[] =
+    {
+        { TASK_XML(PRINCIPAL("UserId", "<![CDATA[Guest]]>"), LOGON_TRIGGER), SCHED_E_USER_NOT_LOGGED_ON },
+        { TASK_XML(PRINCIPAL("UserId", "S-1-5-<![CDATA[18]]>"), LOGON_TRIGGER), S_OK },
+        { TASK_XML(PRINCIPAL("UserId", ""), LOGON_TRIGGER), SCHED_E_MALFORMEDXML },
+        { TASK_XML(PRINCIPAL("GroupId", ""), LOGON_TRIGGER), SCHED_E_MALFORMEDXML },
+        { TASK_XML("<Principals><Principal><UserId/></Principal></Principals>", LOGON_TRIGGER), SCHED_E_MALFORMEDXML },
+        { "<Task><Actions><Exec><Command>cmd.exe</Command></Exec></Actions><Principals><Principal><UserId>Guest",
+          SCHED_E_MALFORMEDXML }
+    };
     WCHAR User[256], Arguments[400];
     DWORD Length = ARRAYSIZE(User), Session = MAXDWORD;
     HRESULT Result;
@@ -183,8 +317,13 @@ CheckAccounts(VOID)
 
     for (Index = 0; Index < ARRAYSIZE(Others); Index++)
     {
-        Result = RegisterAndRun(Others[Index]);
+        Result = RegisterAndRun(Others[Index], NULL);
         ok(Result == SCHED_E_USER_NOT_LOGGED_ON, "principal %lu: got 0x%lx\n", Index, Result);
+    }
+    for (Index = 0; Index < ARRAYSIZE(Stored); Index++)
+    {
+        Result = RegisterAndRun(TASK_XML("", LOGON_TRIGGER), Stored[Index].Xml);
+        ok(Result == Stored[Index].Result, "stored task %lu: got 0x%lx\n", Index, Result);
     }
 
     ProcessIdToSessionId(GetCurrentProcessId(), &Session);
@@ -199,7 +338,7 @@ CheckAccounts(VOID)
         CheckDone(L"/run /tn %s");
         CheckDone(L"/delete /f /tn %s");
     }
-    Result = RegisterAndRun(TASK_XML(PRINCIPAL("GroupId", "S-1-5-4"), LOGON_TRIGGER));
+    Result = RegisterAndRun(TASK_XML(PRINCIPAL("GroupId", "S-1-5-4"), LOGON_TRIGGER), NULL);
     ok(Result == S_OK, "got 0x%lx\n", Result);
 }
 
@@ -224,6 +363,7 @@ START_TEST(schtasks)
     CreateTestFile(Folder, L"guest.xml", TASK_XML(PRINCIPAL("UserId", "Guest"), LOGON_TRIGGER));
     CreateTestFile(Folder, L"guestcdata.xml", TASK_XML(PRINCIPAL("UserId", "<![CDATA[Guest]]>"), LOGON_TRIGGER));
     CreateTestFile(Folder, L"guestprefix.xml", PrefixedGuestTask);
+    CreateTestFile(Folder, L"special.xml", SpecialTask);
     EnterTestFolder(Folder);
     CoInitialize(NULL);
 
@@ -270,6 +410,8 @@ START_TEST(schtasks)
         CheckTrigger(L"/create /tn %s /xml timeprefix.xml", "will not start by itself");
         CheckTrigger(L"/create /tn %s /xml both.xml", "only at logon");
         CheckTrigger(L"/create /tn %s /xml comment.xml", NULL);
+        CheckOwner();
+        CheckXmlOutput();
         CheckAccounts();
     }
 

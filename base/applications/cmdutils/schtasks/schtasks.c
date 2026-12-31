@@ -422,6 +422,31 @@ static BOOL get_principal(const WCHAR *account, WCHAR **principal, TASK_LOGON_TY
     return TRUE;
 }
 
+/* A task that names nobody belongs to the user who creates it */
+static HRESULT get_caller_principal(WCHAR **principal, TASK_LOGON_TYPE *logon)
+{
+    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    PSID sid = NULL;
+    HANDLE token;
+    DWORD size;
+    BOOL ret;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return HRESULT_FROM_WIN32(GetLastError());
+    ret = GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size);
+    if (ret) {
+        sid = ((TOKEN_USER *)buffer)->User.Sid;
+        ret = ConvertSidToStringSidW(sid, principal);
+    }
+    size = GetLastError();
+    CloseHandle(token);
+    if (!ret)
+        return HRESULT_FROM_WIN32(size);
+
+    *logon = IsWellKnownSid(sid, WinLocalSystemSid) ? TASK_LOGON_SERVICE_ACCOUNT : TASK_LOGON_INTERACTIVE_TOKEN;
+    return S_OK;
+}
+
 static HRESULT register_task_as(ITaskFolder *root, BSTR name, BSTR xml, LONG flags, const WCHAR *principal,
                                 TASK_LOGON_TYPE logon, IRegisteredTask **task)
 {
@@ -447,7 +472,11 @@ static HRESULT register_task_as(ITaskFolder *root, BSTR name, BSTR xml, LONG fla
     if (SUCCEEDED(hres)) {
         V_VT(&account) = VT_BSTR;
         V_BSTR(&account) = SysAllocString(principal);
-        hres = ITaskFolder_RegisterTaskDefinition(root, name, definition, flags, account, empty, logon, empty, task);
+        /* Without the account the task would be registered as somebody else */
+        if (V_BSTR(&account))
+            hres = ITaskFolder_RegisterTaskDefinition(root, name, definition, flags, account, empty, logon, empty, task);
+        else
+            hres = E_OUTOFMEMORY;
         VariantClear(&account);
     }
     ITaskDefinition_Release(definition);
@@ -461,7 +490,9 @@ static int create_command(int argc, WCHAR *argv[])
     ITaskFolder *root = NULL;
     LONG flags = TASK_CREATE;
     IRegisteredTask *task;
+#ifndef __LIBERNT__
     VARIANT empty;
+#endif
     BSTR str, xml;
     HRESULT hres;
 #ifdef __LIBERNT__
@@ -553,8 +584,14 @@ static int create_command(int argc, WCHAR *argv[])
         user = info.user;
     else if (!user && *info.group)
         user = info.group;
-    if (user && !get_principal(user, &principal, &logon)) {
+    if (user) {
+        if (!get_principal(user, &principal, &logon)) {
+            SysFreeString(xml);
+            return 1;
+        }
+    } else if (FAILED(hres = get_caller_principal(&principal, &logon))) {
         SysFreeString(xml);
+        print_hresult_error(hres);
         return 1;
     }
 #endif
@@ -568,15 +605,16 @@ static int create_command(int argc, WCHAR *argv[])
         return 1;
     }
 
+#ifndef __LIBERNT__
     V_VT(&empty) = VT_EMPTY;
+#endif
     str = SysAllocString(task_name);
 #ifdef __LIBERNT__
-    if (principal)
-        hres = register_task_as(root, str, xml, flags, principal, logon, &task);
-    else
-#endif
+    hres = register_task_as(root, str, xml, flags, principal, logon, &task);
+#else
     hres = ITaskFolder_RegisterTask(root, str, xml, flags, empty, empty,
                                     TASK_LOGON_NONE, empty, &task);
+#endif
     SysFreeString(str);
     SysFreeString(xml);
     ITaskFolder_Release(root);
@@ -756,6 +794,51 @@ static const WCHAR *get_state_name(IRegisteredTask *task)
     }
 }
 
+/* The output is UTF-8, as its declaration says, except on a console, which takes UTF-16 */
+static HRESULT write_xml(const WCHAR *text)
+{
+    HANDLE console = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode, written;
+    char *bytes;
+    int size;
+    BOOL ret;
+
+    if (GetConsoleMode(console, &mode)) {
+        fflush(stdout);
+        ret = WriteConsoleW(console, text, wcslen(text), &written, NULL);
+        return ret ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+    }
+
+    size = WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL);
+    bytes = HeapAlloc(GetProcessHeap(), 0, size);
+    if (!bytes)
+        return E_OUTOFMEMORY;
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, bytes, size, NULL, NULL);
+    ret = fputs(bytes, stdout) >= 0;
+    HeapFree(GetProcessHeap(), 0, bytes);
+    return ret ? S_OK : HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
+}
+
+static HRESULT write_xml_declaration(void)
+{
+    return write_xml(L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+}
+
+/* The task comes with a declaration of its own, for UTF-16 */
+static HRESULT write_task_xml(const WCHAR *text)
+{
+    const WCHAR *end;
+    HRESULT hres;
+
+    if (!wcsncmp(text, L"<?xml", 5) && (end = wcsstr(text, L"?>")))
+        text = end + 2;
+    while (iswspace(*text))
+        text++;
+
+    hres = write_xml(text);
+    return SUCCEEDED(hres) ? write_xml(L"\n") : hres;
+}
+
 static HRESULT print_task(IRegisteredTask *task, enum query_format format, BOOL xml)
 {
     HRESULT hres;
@@ -766,7 +849,7 @@ static HRESULT print_task(IRegisteredTask *task, enum query_format format, BOOL 
         return hres;
 
     if (xml)
-        wprintf(L"%s\n", text);
+        hres = write_task_xml(text);
     else if (format == FORMAT_LIST)
         wprintf(L"TaskName:      %s\nNext Run Time: N/A\nStatus:        %s\n\n", text, get_state_name(task));
     else if (format == FORMAT_CSV)
@@ -774,7 +857,7 @@ static HRESULT print_task(IRegisteredTask *task, enum query_format format, BOOL 
     else
         wprintf(L"%-40s %-22s %s\n", text, L"N/A", get_state_name(task));
     SysFreeString(text);
-    return S_OK;
+    return hres;
 }
 
 static HRESULT print_folder(ITaskFolder *folder, enum query_format format, BOOL xml)
@@ -880,11 +963,19 @@ static int query_command(int argc, WCHAR *argv[])
     else if (header && !xml && format == FORMAT_CSV)
         wprintf(L"\"TaskName\",\"Next Run Time\",\"Status\"\n");
 
+    hres = xml ? write_xml_declaration() : S_OK;
     if (task) {
-        hres = print_task(task, format, xml);
+        if (SUCCEEDED(hres))
+            hres = print_task(task, format, xml);
         IRegisteredTask_Release(task);
     } else {
-        hres = print_folder(root, format, xml);
+        /* A document has one root, however many tasks there are */
+        if (SUCCEEDED(hres) && xml)
+            hres = write_xml(L"<Tasks>\n");
+        if (SUCCEEDED(hres))
+            hres = print_folder(root, format, xml);
+        if (SUCCEEDED(hres) && xml)
+            hres = write_xml(L"</Tasks>\n");
         ITaskFolder_Release(root);
     }
     if (FAILED(hres)) {
