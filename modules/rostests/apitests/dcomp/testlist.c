@@ -15,6 +15,7 @@ extern void func_surface_handle(void);
 extern void func_surface_update(void);
 extern void func_target_lifetime(void);
 extern void func_target_commit(void);
+extern void func_virtual_surface(void);
 extern void func_visual_input(void);
 extern void func_visual_relative(void);
 extern void func_visual_reset(void);
@@ -41,6 +42,7 @@ const struct test winetest_testlist[] =
     { "surface_update", func_surface_update },
     { "target_lifetime", func_target_lifetime },
     { "target_commit", func_target_commit },
+    { "virtual_surface", func_virtual_surface },
     { "visual_input", func_visual_input },
     { "visual_relative", func_visual_relative },
     { "visual_reset", func_visual_reset },

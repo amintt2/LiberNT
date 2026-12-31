@@ -9,6 +9,7 @@ add_executable(dcomp_apitest
     surface_handle.c
     surface_update.c
     target_lifetime.c
+    virtual_surface.c
     visual.c
     visual_input.c
     visual_relative.c

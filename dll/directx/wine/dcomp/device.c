@@ -57,6 +57,8 @@ static const GUID IID_IDCompositionVisual3_local =
     {0x2775f462, 0xb6c1, 0x4015, {0xb0, 0xbe, 0xb3, 0xe7, 0xd6, 0xa4, 0x97, 0x6d}};
 static const GUID IID_IDCompositionSurface_local =
     {0xbb8a4953, 0x2c99, 0x4f5a, {0x96, 0xf5, 0x48, 0x19, 0x02, 0x7f, 0xa3, 0xac}};
+static const GUID IID_IDCompositionVirtualSurface_local =
+    {0xae471c51, 0x5f53, 0x4a24, {0x8d, 0x3e, 0xd0, 0xc3, 0x9c, 0x30, 0xb3, 0xf0}};
 static const GUID IID_IDCompositionClip_local =
     {0x64ac3703, 0x9d3f, 0x45ec, {0xa1, 0x09, 0x7c, 0xac, 0x0e, 0x7a, 0x13, 0xa7}};
 static const GUID IID_IDCompositionRectangleClip_local =
@@ -95,6 +97,8 @@ static const GUID IID_IDCompositionAnimation_local =
 #define DCOMP_CLIP_UNBOUNDED 16777216.0f
 #define DCOMP_PI 3.14159265358979323846f
 #define DCOMP_SECTION_BYTES (64u * 1024u)
+#define DCOMP_VIRTUAL_SURFACE_MAX_SIZE 16777216u
+#define DCOMP_TILE_SIZE 512
 
 #ifndef DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED
 #define DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED ((HRESULT)0x88980801L)
@@ -148,6 +152,7 @@ struct dcomp_device
     struct list targets;
     struct list surfaces;
     struct list anim_bindings;
+    struct dcomp_surface *drawing;
 };
 
 struct dcomp_anim_binding
@@ -259,7 +264,29 @@ struct dcomp_surface
     ID2D1Device *d2d_device;
     ID2D1DeviceContext *d2d_context;
     BOOL drawing;
+    BOOL suspended;
     BOOL d2d_drawing;
+};
+
+struct dcomp_tile
+{
+    struct list entry;
+    struct dcomp_surface *surface;
+    RECT rect;
+    HRGN content;
+    UINT *views;
+    UINT view_count;
+    BOOL views_dirty;
+};
+
+struct dcomp_virtual_surface
+{
+    struct dcomp_surface surface;
+    struct list tiles;
+    struct list discarded;
+    struct dcomp_surface *update;
+    struct dcomp_tile *update_tile;
+    RECT update_rect;
 };
 
 struct dcomp_visual
@@ -339,6 +366,7 @@ static const struct IDCompositionDeviceInternal2Vtbl dcomp_internal_vtbl;
 static const IDCompositionTargetVtbl dcomp_target_vtbl;
 static const IDCompositionVisualVtbl dcomp_visual_vtbl;
 static const IDCompositionSurfaceVtbl dcomp_surface_vtbl;
+static const IDCompositionVirtualSurfaceVtbl dcomp_virtual_surface_vtbl;
 static const IDCompositionRectangleClipVtbl dcomp_rectangle_clip_vtbl;
 static const IDCompositionTranslateTransformVtbl dcomp_translate_vtbl;
 static const IDCompositionScaleTransformVtbl dcomp_scale_vtbl;
@@ -380,6 +408,13 @@ static inline struct dcomp_visual *impl_from_IDCompositionVisual(IDCompositionVi
 static inline struct dcomp_surface *impl_from_IDCompositionSurface(IDCompositionSurface *iface)
 {
     return CONTAINING_RECORD(iface, struct dcomp_surface, IDCompositionSurface_iface);
+}
+
+static inline struct dcomp_virtual_surface *dcomp_surface_get_virtual(struct dcomp_surface *surface)
+{
+    if (surface->IDCompositionSurface_iface.lpVtbl != (const IDCompositionSurfaceVtbl *)&dcomp_virtual_surface_vtbl)
+        return NULL;
+    return CONTAINING_RECORD(surface, struct dcomp_virtual_surface, surface);
 }
 
 static inline struct dcomp_rectangle_clip *impl_from_IDCompositionRectangleClip(IDCompositionRectangleClip *iface)
@@ -1399,16 +1434,19 @@ static void dcomp_surface_free_retired(struct dcomp_surface *surface, DWORD time
 static HRESULT STDMETHODCALLTYPE dcomp_surface_QueryInterface(IDCompositionSurface *iface,
         REFIID iid, void **out)
 {
+    struct dcomp_virtual_surface *virtual_surface = dcomp_surface_get_virtual(impl_from_IDCompositionSurface(iface));
+
     if (!out)
         return E_POINTER;
     *out = NULL;
-    if (IsEqualGUID(iid, &IID_ILiberNTCompositionSurface))
+    if (IsEqualGUID(iid, &IID_ILiberNTCompositionSurface) && !virtual_surface)
     {
         iface->lpVtbl->AddRef(iface);
         *out = &impl_from_IDCompositionSurface(iface)->ILiberNTCompositionSurface_iface;
         return S_OK;
     }
-    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDCompositionSurface_local))
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDCompositionSurface_local) ||
+        (virtual_surface && IsEqualGUID(iid, &IID_IDCompositionVirtualSurface_local)))
     {
         iface->lpVtbl->AddRef(iface);
         *out = iface;
@@ -1423,59 +1461,75 @@ static ULONG STDMETHODCALLTYPE dcomp_surface_AddRef(IDCompositionSurface *iface)
     return InterlockedIncrement(&surface->refcount);
 }
 
+static void dcomp_surface_destroy_token(struct dcomp_surface *surface)
+{
+    DWM_DCOMP_EXCHANGE req;
+
+    if (!surface->surface_token)
+        return;
+    memset(&req, 0, sizeof(req));
+    req.StructSize = sizeof(req);
+    req.Op = DWM_DCOMP_OP_SURFACE_DESTROY;
+    req.SurfaceToken = surface->surface_token;
+    NtUserCallOneParam((DWORD_PTR)&req, DWM_ROUTINE_DCOMP);
+    surface->surface_token = 0;
+}
+
+static void dcomp_virtual_surface_clear(struct dcomp_virtual_surface *surface);
+
+static void dcomp_surface_free(struct dcomp_surface *surface)
+{
+    struct dcomp_virtual_surface *virtual_surface = dcomp_surface_get_virtual(surface);
+    UINT i;
+
+    EnterCriticalSection(&surface->device->lock);
+    list_remove(&surface->entry);
+    if (surface->device->drawing == surface)
+        surface->device->drawing = NULL;
+    LeaveCriticalSection(&surface->device->lock);
+
+    if (virtual_surface)
+        dcomp_virtual_surface_clear(virtual_surface);
+    dcomp_surface_destroy_token(surface);
+    for (i = 0; i < 2; ++i)
+        if (surface->release_events[i])
+            WaitForSingleObject(surface->release_events[i], 2000);
+    dcomp_channel_release_resource(surface->device, surface->res_id);
+    if (surface->d2d_context)
+    {
+        if (surface->d2d_drawing)
+        {
+            ID2D1DeviceContext_PopAxisAlignedClip(surface->d2d_context);
+            ID2D1DeviceContext_EndDraw(surface->d2d_context, NULL, NULL);
+            ID2D1DeviceContext_SetTarget(surface->d2d_context, NULL);
+        }
+        ID2D1DeviceContext_Release(surface->d2d_context);
+    }
+    if (surface->d2d_device)
+        ID2D1Device_Release(surface->d2d_device);
+    for (i = 0; i < 2; ++i)
+    {
+        if (surface->textures[i])
+            ID3D11Texture2D_Release(surface->textures[i]);
+        if (surface->release_events[i])
+            CloseHandle(surface->release_events[i]);
+    }
+    dcomp_surface_free_retired(surface, 2000);
+    if (surface->d3d_context)
+        ID3D11DeviceContext_Release(surface->d3d_context);
+    if (surface->d3d_device)
+        ID3D11Device_Release(surface->d3d_device);
+    dcomp_device_release(surface->device);
+    free(surface);
+}
+
 static ULONG STDMETHODCALLTYPE dcomp_surface_Release(IDCompositionSurface *iface)
 {
     struct dcomp_surface *surface = impl_from_IDCompositionSurface(iface);
     ULONG refcount = InterlockedDecrement(&surface->refcount);
 
     if (!refcount)
-    {
-        UINT i;
-
-        EnterCriticalSection(&surface->device->lock);
-        list_remove(&surface->entry);
-        LeaveCriticalSection(&surface->device->lock);
-
-        if (surface->surface_token)
-        {
-            DWM_DCOMP_EXCHANGE req;
-            memset(&req, 0, sizeof(req));
-            req.StructSize = sizeof(req);
-            req.Op = DWM_DCOMP_OP_SURFACE_DESTROY;
-            req.SurfaceToken = surface->surface_token;
-            NtUserCallOneParam((DWORD_PTR)&req, DWM_ROUTINE_DCOMP);
-            for (i = 0; i < 2; ++i)
-                if (surface->release_events[i])
-                    WaitForSingleObject(surface->release_events[i], 2000);
-        }
-        dcomp_channel_release_resource(surface->device, surface->res_id);
-        if (surface->d2d_context)
-        {
-            if (surface->d2d_drawing)
-            {
-                ID2D1DeviceContext_PopAxisAlignedClip(surface->d2d_context);
-                ID2D1DeviceContext_EndDraw(surface->d2d_context, NULL, NULL);
-            }
-            ID2D1DeviceContext_SetTarget(surface->d2d_context, NULL);
-            ID2D1DeviceContext_Release(surface->d2d_context);
-        }
-        if (surface->d2d_device)
-            ID2D1Device_Release(surface->d2d_device);
-        for (i = 0; i < 2; ++i)
-        {
-            if (surface->textures[i])
-                ID3D11Texture2D_Release(surface->textures[i]);
-            if (surface->release_events[i])
-                CloseHandle(surface->release_events[i]);
-        }
-        dcomp_surface_free_retired(surface, 2000);
-        if (surface->d3d_context)
-            ID3D11DeviceContext_Release(surface->d3d_context);
-        if (surface->d3d_device)
-            ID3D11Device_Release(surface->d3d_device);
-        dcomp_device_release(surface->device);
-        free(surface);
-    }
+        dcomp_surface_free(surface);
     return refcount;
 }
 
@@ -1530,84 +1584,81 @@ fail:
 }
 
 /* The caller may have left a guard rectangle on the texture. It is for what the caller draws, not for this copy. */
-static void dcomp_surface_copy_front(struct dcomp_surface *surface, ID3D11Texture2D *tex)
+static void dcomp_surface_copy(struct dcomp_surface *surface, ID3D11Texture2D *dst, UINT x, UINT y,
+        ID3D11Texture2D *src, const RECT *src_rect)
 {
     ILiberNTGuardedDevice *guarded;
     BOOL active = FALSE;
+    D3D11_BOX box;
     RECT guard;
 
     if (FAILED(ID3D11Device_QueryInterface(surface->d3d_device, &IID_ILiberNTGuardedDevice, (void **)&guarded)))
         guarded = NULL;
     if (guarded)
     {
-        active = guarded->lpVtbl->GetGuardRect(guarded, tex, &guard) == S_OK;
+        active = guarded->lpVtbl->GetGuardRect(guarded, dst, &guard) == S_OK;
         if (active)
-            guarded->lpVtbl->SetGuardRect(guarded, tex, NULL);
+            guarded->lpVtbl->SetGuardRect(guarded, dst, NULL);
     }
-    ID3D11DeviceContext_CopyResource(surface->d3d_context, (ID3D11Resource *)tex,
-            (ID3D11Resource *)surface->textures[1 - surface->back_index]);
+    if (src_rect)
+    {
+        box.left = src_rect->left;
+        box.top = src_rect->top;
+        box.front = 0;
+        box.right = src_rect->right;
+        box.bottom = src_rect->bottom;
+        box.back = 1;
+        ID3D11DeviceContext_CopySubresourceRegion(surface->d3d_context, (ID3D11Resource *)dst, 0, x, y, 0,
+                (ID3D11Resource *)src, 0, &box);
+    }
+    else
+    {
+        ID3D11DeviceContext_CopyResource(surface->d3d_context, (ID3D11Resource *)dst, (ID3D11Resource *)src);
+    }
     if (guarded)
     {
         if (active)
-            guarded->lpVtbl->SetGuardRect(guarded, tex, &guard);
+            guarded->lpVtbl->SetGuardRect(guarded, dst, &guard);
         guarded->lpVtbl->Release(guarded);
     }
 }
 
-static HRESULT STDMETHODCALLTYPE dcomp_surface_BeginDraw(IDCompositionSurface *iface,
-        const RECT *update_rect, REFIID iid, void **update_object, POINT *update_offset)
+static ID3D11Texture2D *dcomp_surface_get_back_buffer(struct dcomp_surface *surface, BOOL preserve)
 {
-    struct dcomp_surface *surface = impl_from_IDCompositionSurface(iface);
-    ID3D11Texture2D *tex;
-    RECT rect;
-    HRESULT hr;
-
-    if (!update_object || !update_offset)
-        return E_INVALIDARG;
-    *update_object = NULL;
-    if (surface->drawing)
-        return DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
-
-    if (update_rect)
-    {
-        rect = *update_rect;
-        if (rect.left < 0 || rect.top < 0 || rect.left >= rect.right || rect.top >= rect.bottom ||
-            rect.right > (LONG)surface->width || rect.bottom > (LONG)surface->height)
-            return E_INVALIDARG;
-    }
-    else
-    {
-        SetRect(&rect, 0, 0, surface->width, surface->height);
-    }
+    ID3D11Texture2D *tex = surface->textures[surface->back_index];
 
     dcomp_surface_free_retired(surface, 0);
     WaitForSingleObject(surface->release_events[surface->back_index], 5000);
-    tex = surface->textures[surface->back_index];
-    if (surface->has_published && !surface->dirty &&
-        (rect.left > 0 || rect.top > 0 || rect.right < (LONG)surface->width || rect.bottom < (LONG)surface->height))
-    {
-        dcomp_surface_copy_front(surface, tex);
-    }
+    if (preserve && surface->has_published && !surface->dirty)
+        dcomp_surface_copy(surface, tex, 0, 0, surface->textures[1 - surface->back_index], NULL);
+    return tex;
+}
+
+static ID3D11Texture2D *dcomp_surface_get_content(struct dcomp_surface *surface)
+{
+    if (surface->dirty)
+        return surface->textures[surface->back_index];
+    return surface->has_published ? surface->textures[1 - surface->back_index] : NULL;
+}
+
+static HRESULT dcomp_surface_open(struct dcomp_surface *surface, const RECT *rect, BOOL preserve, REFIID iid,
+        void **update_object)
+{
+    ID3D11Texture2D *tex = dcomp_surface_get_back_buffer(surface, preserve);
+    HRESULT hr;
 
     hr = ID3D11Texture2D_QueryInterface(tex, iid, update_object);
     if (FAILED(hr) && surface->d2d_device)
-        hr = dcomp_surface_begin_d2d_draw(surface, tex, &rect, iid, update_object);
-    if (FAILED(hr))
-        return hr;
-
-    update_offset->x = rect.left;
-    update_offset->y = rect.top;
-    surface->drawing = TRUE;
-    return S_OK;
+        hr = dcomp_surface_begin_d2d_draw(surface, tex, rect, iid, update_object);
+    if (SUCCEEDED(hr))
+        surface->drawing = TRUE;
+    return hr;
 }
 
-static HRESULT STDMETHODCALLTYPE dcomp_surface_EndDraw(IDCompositionSurface *iface)
+static HRESULT dcomp_surface_close(struct dcomp_surface *surface)
 {
-    struct dcomp_surface *surface = impl_from_IDCompositionSurface(iface);
     HRESULT hr = S_OK;
 
-    if (!surface->drawing)
-        return DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
     if (surface->d2d_drawing)
     {
         ID2D1DeviceContext_PopAxisAlignedClip(surface->d2d_context);
@@ -1620,22 +1671,189 @@ static HRESULT STDMETHODCALLTYPE dcomp_surface_EndDraw(IDCompositionSurface *ifa
     return hr;
 }
 
+static HRESULT dcomp_virtual_surface_open(struct dcomp_virtual_surface *surface, const RECT *rect, REFIID iid,
+        void **update_object, POINT *update_offset);
+static HRESULT dcomp_virtual_surface_close(struct dcomp_virtual_surface *surface);
+static HRESULT dcomp_virtual_surface_write(struct dcomp_virtual_surface *surface, const RECT *rect,
+        struct dcomp_surface *source);
+static void dcomp_virtual_surface_read(struct dcomp_virtual_surface *surface, const RECT *rect,
+        struct dcomp_surface *target);
+static HRESULT dcomp_surface_create_part(struct dcomp_surface *surface, UINT width, UINT height, BOOL shared,
+        struct dcomp_surface **out);
+static HRESULT dcomp_surface_clear(struct dcomp_surface *surface, ID3D11Texture2D *texture);
+
+static HRESULT dcomp_surface_get_rect(const struct dcomp_surface *surface, const RECT *rect, RECT *out)
+{
+    SetRect(out, 0, 0, surface->width, surface->height);
+    if (!rect)
+        return S_OK;
+    if (rect->left < 0 || rect->top < 0 || rect->left >= rect->right || rect->top >= rect->bottom ||
+        rect->right > out->right || rect->bottom > out->bottom)
+        return E_INVALIDARG;
+    *out = *rect;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_surface_BeginDraw(IDCompositionSurface *iface,
+        const RECT *update_rect, REFIID iid, void **update_object, POINT *update_offset)
+{
+    struct dcomp_surface *surface = impl_from_IDCompositionSurface(iface);
+    struct dcomp_virtual_surface *virtual_surface = dcomp_surface_get_virtual(surface);
+    RECT rect;
+    HRESULT hr;
+
+    if (!update_object || !update_offset)
+        return E_INVALIDARG;
+    *update_object = NULL;
+
+    EnterCriticalSection(&surface->device->lock);
+    if (surface->drawing || surface->device->drawing)
+        hr = DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
+    else if (SUCCEEDED(hr = dcomp_surface_get_rect(surface, update_rect, &rect)))
+        surface->device->drawing = surface;
+    LeaveCriticalSection(&surface->device->lock);
+    if (FAILED(hr))
+        return hr;
+
+    if (virtual_surface)
+    {
+        hr = dcomp_virtual_surface_open(virtual_surface, &rect, iid, update_object, update_offset);
+    }
+    else
+    {
+        BOOL partial = rect.left > 0 || rect.top > 0 || rect.right < (LONG)surface->width ||
+                rect.bottom < (LONG)surface->height;
+
+        hr = dcomp_surface_open(surface, &rect, partial, iid, update_object);
+        update_offset->x = rect.left;
+        update_offset->y = rect.top;
+    }
+
+    EnterCriticalSection(&surface->device->lock);
+    if (SUCCEEDED(hr))
+        surface->suspended = FALSE;
+    else
+        surface->device->drawing = NULL;
+    LeaveCriticalSection(&surface->device->lock);
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_surface_EndDraw(IDCompositionSurface *iface)
+{
+    struct dcomp_surface *surface = impl_from_IDCompositionSurface(iface);
+    struct dcomp_virtual_surface *virtual_surface = dcomp_surface_get_virtual(surface);
+    HRESULT hr;
+
+    if (!surface->drawing)
+        return DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
+    hr = virtual_surface ? dcomp_virtual_surface_close(virtual_surface) : dcomp_surface_close(surface);
+
+    EnterCriticalSection(&surface->device->lock);
+    if (surface->device->drawing == surface)
+        surface->device->drawing = NULL;
+    LeaveCriticalSection(&surface->device->lock);
+    return hr;
+}
+
 static HRESULT STDMETHODCALLTYPE dcomp_surface_SuspendDraw(IDCompositionSurface *iface)
 {
     struct dcomp_surface *surface = impl_from_IDCompositionSurface(iface);
-    return surface->drawing ? S_OK : DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
+    HRESULT hr = S_OK;
+
+    EnterCriticalSection(&surface->device->lock);
+    if (!surface->drawing || surface->suspended)
+    {
+        hr = DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
+    }
+    else
+    {
+        surface->suspended = TRUE;
+        surface->device->drawing = NULL;
+    }
+    LeaveCriticalSection(&surface->device->lock);
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE dcomp_surface_ResumeDraw(IDCompositionSurface *iface)
 {
     struct dcomp_surface *surface = impl_from_IDCompositionSurface(iface);
-    return surface->drawing ? S_OK : DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
+    HRESULT hr = S_OK;
+
+    EnterCriticalSection(&surface->device->lock);
+    if (!surface->drawing)
+    {
+        hr = DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
+    }
+    else if (surface->device->drawing)
+    {
+        hr = DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
+    }
+    else
+    {
+        surface->suspended = FALSE;
+        surface->device->drawing = surface;
+    }
+    LeaveCriticalSection(&surface->device->lock);
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE dcomp_surface_Scroll(IDCompositionSurface *iface,
         const RECT *scroll_rect, const RECT *clip_rect, int offset_x, int offset_y)
 {
-    return E_NOTIMPL;
+    struct dcomp_surface *surface = impl_from_IDCompositionSurface(iface);
+    struct dcomp_virtual_surface *virtual_surface = dcomp_surface_get_virtual(surface);
+    struct dcomp_surface *copy;
+    RECT src, dst, clip;
+    HRESULT hr;
+
+    EnterCriticalSection(&surface->device->lock);
+    if (surface->drawing)
+    {
+        hr = DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
+        goto done;
+    }
+    if (FAILED(hr = dcomp_surface_get_rect(surface, scroll_rect, &src)))
+        goto done;
+    SetRect(&clip, 0, 0, surface->width, surface->height);
+    if ((clip_rect && !IntersectRect(&clip, &clip, clip_rect)) || !IntersectRect(&src, &src, &clip))
+        goto done;
+    /* Further than this nothing stays inside, and the sums below stay in range */
+    if (offset_x <= -(LONG)surface->width || offset_x >= (LONG)surface->width ||
+        offset_y <= -(LONG)surface->height || offset_y >= (LONG)surface->height)
+        goto done;
+    dst = src;
+    OffsetRect(&dst, offset_x, offset_y);
+    if (!IntersectRect(&dst, &dst, &clip) || (!offset_x && !offset_y))
+        goto done;
+    src = dst;
+    OffsetRect(&src, -offset_x, -offset_y);
+    if (!virtual_surface && !dcomp_surface_get_content(surface))
+        goto done;
+
+    /* A texture cannot be copied onto a part of itself that overlaps */
+    if (FAILED(hr = dcomp_surface_create_part(surface, src.right - src.left, src.bottom - src.top, FALSE, &copy)))
+        goto done;
+    if (virtual_surface)
+    {
+        if (SUCCEEDED(hr = dcomp_surface_clear(copy, copy->textures[0])))
+        {
+            dcomp_virtual_surface_read(virtual_surface, &src, copy);
+            hr = dcomp_virtual_surface_write(virtual_surface, &dst, copy);
+        }
+    }
+    else
+    {
+        dcomp_surface_copy(surface, copy->textures[0], 0, 0, dcomp_surface_get_content(surface), &src);
+        OffsetRect(&src, -src.left, -src.top);
+        dcomp_surface_copy(surface, dcomp_surface_get_back_buffer(surface, TRUE), dst.left, dst.top,
+                copy->textures[0], &src);
+        surface->dirty = TRUE;
+    }
+    dcomp_surface_free(copy);
+
+done:
+    LeaveCriticalSection(&surface->device->lock);
+    return hr;
 }
 
 static const IDCompositionSurfaceVtbl dcomp_surface_vtbl =
@@ -1692,12 +1910,12 @@ static HRESULT dcomp_surface_get_d3d_device(struct dcomp_surface *surface, IUnkn
     return hr;
 }
 
-static HRESULT dcomp_surface_create_buffers(struct dcomp_surface *surface, UINT width, UINT height,
+static HRESULT dcomp_surface_create_buffers(struct dcomp_surface *surface, UINT width, UINT height, BOOL shared,
         ID3D11Texture2D *textures[2], ULONG shared_handles[2], HANDLE release_events[2])
 {
     D3D11_TEXTURE2D_DESC desc;
     IDXGIResource *resource;
-    HANDLE shared;
+    HANDLE handle;
     HRESULT hr;
     UINT i;
 
@@ -1710,30 +1928,32 @@ static HRESULT dcomp_surface_create_buffers(struct dcomp_surface *surface, UINT 
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+    desc.MiscFlags = shared ? D3D11_RESOURCE_MISC_SHARED : 0;
     /* Only a surface of this format hands out a DC */
     if (surface->format == DXGI_FORMAT_B8G8R8A8_UNORM)
         desc.MiscFlags |= D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
 
-    for (i = 0; i < 2; ++i)
+    for (i = 0; i < (shared ? 2 : 1); ++i)
     {
         if (FAILED(hr = ID3D11Device_CreateTexture2D(surface->d3d_device, &desc, NULL, &textures[i])))
             goto fail;
-        if (FAILED(hr = ID3D11Texture2D_QueryInterface(textures[i], &IID_IDXGIResource, (void **)&resource)))
-            goto fail;
-        shared = NULL;
-        hr = IDXGIResource_GetSharedHandle(resource, &shared);
-        IDXGIResource_Release(resource);
-        if (SUCCEEDED(hr) && !shared)
-            hr = E_FAIL;
-        if (FAILED(hr))
-            goto fail;
-        shared_handles[i] = (ULONG)(ULONG_PTR)shared;
         if (!(release_events[i] = CreateEventW(NULL, TRUE, TRUE, NULL)))
         {
             hr = HRESULT_FROM_WIN32(GetLastError());
             goto fail;
         }
+        if (!shared)
+            break;
+        if (FAILED(hr = ID3D11Texture2D_QueryInterface(textures[i], &IID_IDXGIResource, (void **)&resource)))
+            goto fail;
+        handle = NULL;
+        hr = IDXGIResource_GetSharedHandle(resource, &handle);
+        IDXGIResource_Release(resource);
+        if (SUCCEEDED(hr) && !handle)
+            hr = E_FAIL;
+        if (FAILED(hr))
+            goto fail;
+        shared_handles[i] = (ULONG)(ULONG_PTR)handle;
     }
     return S_OK;
 
@@ -1802,7 +2022,7 @@ static HRESULT STDMETHODCALLTYPE dcomp_private_surface_Resize(ILiberNTCompositio
         return DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
     if (!(retired[0] = calloc(1, sizeof(*retired[0]))) || !(retired[1] = calloc(1, sizeof(*retired[1]))))
         hr = E_OUTOFMEMORY;
-    else if (SUCCEEDED(hr = dcomp_surface_create_buffers(surface, width, height, textures, shared_handles, release_events)))
+    else if (SUCCEEDED(hr = dcomp_surface_create_buffers(surface, width, height, TRUE, textures, shared_handles, release_events)))
         hr = dcomp_surface_clear(surface, textures[0]);
     if (FAILED(hr))
     {
@@ -1844,29 +2064,19 @@ static const ILiberNTCompositionSurfaceVtbl dcomp_private_surface_vtbl =
     dcomp_private_surface_Resize,
 };
 
-static HRESULT dcomp_surface_create(struct dcomp_device *device, IUnknown *rendering_device, UINT width, UINT height,
-        DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode, IDCompositionSurface **out)
+static HRESULT dcomp_surface_alloc(struct dcomp_device *device, SIZE_T size, const void *vtbl, UINT width, UINT height,
+        DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode, struct dcomp_surface **out)
 {
-    DWM_DCOMP_EXCHANGE req;
-    DXGI_ADAPTER_DESC adapter_desc;
     struct dcomp_surface *surface;
-    IDXGIDevice *dxgi_device;
-    IDXGIAdapter *adapter;
-    UINT cmd[4];
-    NTSTATUS status;
-    HRESULT hr;
 
-    if (format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
-        return E_INVALIDARG;
-    if (!(surface = calloc(1, sizeof(*surface))))
+    if (!(surface = calloc(1, size)))
         return E_OUTOFMEMORY;
-    surface->IDCompositionSurface_iface.lpVtbl = &dcomp_surface_vtbl;
+    surface->IDCompositionSurface_iface.lpVtbl = vtbl;
     surface->ILiberNTCompositionSurface_iface.lpVtbl = &dcomp_private_surface_vtbl;
     list_init(&surface->retired);
     surface->refcount = 1;
     surface->device = device;
     dcomp_device_addref(device);
-    list_init(&surface->entry);
     surface->width = width;
     surface->height = height;
     surface->format = format;
@@ -1875,57 +2085,767 @@ static HRESULT dcomp_surface_create(struct dcomp_device *device, IUnknown *rende
     EnterCriticalSection(&device->lock);
     list_add_tail(&device->surfaces, &surface->entry);
     LeaveCriticalSection(&device->lock);
+    *out = surface;
+    return S_OK;
+}
+
+static HRESULT dcomp_surface_init_device(struct dcomp_surface *surface, IUnknown *rendering_device)
+{
+    DXGI_ADAPTER_DESC adapter_desc;
+    IDXGIDevice *dxgi_device;
+    IDXGIAdapter *adapter;
+    HRESULT hr;
 
     if (FAILED(hr = dcomp_surface_get_d3d_device(surface, rendering_device)))
-        goto fail;
+        return hr;
     ID3D11Device_GetImmediateContext(surface->d3d_device, &surface->d3d_context);
 
     if (FAILED(hr = ID3D11Device_QueryInterface(surface->d3d_device, &IID_IDXGIDevice, (void **)&dxgi_device)))
-        goto fail;
+        return hr;
     hr = IDXGIDevice_GetAdapter(dxgi_device, &adapter);
     IDXGIDevice_Release(dxgi_device);
     if (FAILED(hr))
-        goto fail;
+        return hr;
     hr = IDXGIAdapter_GetDesc(adapter, &adapter_desc);
     IDXGIAdapter_Release(adapter);
-    if (FAILED(hr))
-        goto fail;
-    surface->adapter_luid = adapter_desc.AdapterLuid;
+    if (SUCCEEDED(hr))
+        surface->adapter_luid = adapter_desc.AdapterLuid;
+    return hr;
+}
 
-    if (FAILED(hr = dcomp_surface_create_buffers(surface, width, height, surface->textures, surface->shared_handles,
-            surface->release_events)))
-    {
-        goto fail;
-    }
+static HRESULT dcomp_surface_init_buffers(struct dcomp_surface *surface, BOOL shared)
+{
+    DWM_DCOMP_EXCHANGE req;
+    NTSTATUS status;
+    HRESULT hr;
+
+    if (FAILED(hr = dcomp_surface_create_buffers(surface, surface->width, surface->height, shared, surface->textures,
+            surface->shared_handles, surface->release_events)) || !shared)
+        return hr;
 
     memset(&req, 0, sizeof(req));
     req.StructSize = sizeof(req);
     req.Op = DWM_DCOMP_OP_SURFACE_CREATE;
     status = (NTSTATUS)NtUserCallOneParam((DWORD_PTR)&req, DWM_ROUTINE_DCOMP);
     if (status < 0)
-    {
-        hr = HRESULT_FROM_NT(status);
-        goto fail;
-    }
+        return HRESULT_FROM_NT(status);
     surface->surface_token = req.SurfaceToken;
+    return S_OK;
+}
 
-    hr = dcomp_channel_create_resource(device, DCOMP_RESOURCE_SURFACE, &surface->res_id);
-    if (FAILED(hr))
-        goto fail;
+static HRESULT dcomp_surface_create_view(struct dcomp_surface *surface, UINT *res_id)
+{
+    UINT cmd[4];
+    HRESULT hr;
+
+    if (FAILED(hr = dcomp_channel_create_resource(surface->device, DCOMP_RESOURCE_SURFACE, res_id)))
+        return hr;
     cmd[0] = DCompCommandSetSurfaceToken;
-    cmd[1] = surface->res_id;
+    cmd[1] = *res_id;
     cmd[2] = (UINT)(surface->surface_token & 0xffffffffu);
     cmd[3] = (UINT)(surface->surface_token >> 32);
-    hr = dcomp_channel_write(device, cmd, sizeof(cmd));
-    if (FAILED(hr))
-        goto fail;
+    return dcomp_channel_write(surface->device, cmd, sizeof(cmd));
+}
 
+static HRESULT dcomp_surface_create(struct dcomp_device *device, IUnknown *rendering_device, UINT width, UINT height,
+        DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode, IDCompositionSurface **out)
+{
+    struct dcomp_surface *surface;
+    HRESULT hr;
+
+    if (format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
+        return E_INVALIDARG;
+    if (FAILED(hr = dcomp_surface_alloc(device, sizeof(*surface), &dcomp_surface_vtbl, width, height, format,
+            alpha_mode, &surface)))
+        return hr;
+    if (FAILED(hr = dcomp_surface_init_device(surface, rendering_device)) ||
+        FAILED(hr = dcomp_surface_init_buffers(surface, TRUE)) ||
+        FAILED(hr = dcomp_surface_create_view(surface, &surface->res_id)))
+    {
+        dcomp_surface_free(surface);
+        return hr;
+    }
     *out = &surface->IDCompositionSurface_iface;
     return S_OK;
+}
 
-fail:
-    dcomp_surface_Release(&surface->IDCompositionSurface_iface);
+/* ==================== IDCompositionVirtualSurface ==================== */
+
+static HRESULT dcomp_surface_create_part(struct dcomp_surface *surface, UINT width, UINT height, BOOL shared,
+        struct dcomp_surface **out)
+{
+    struct dcomp_surface *part;
+    HRESULT hr;
+
+    if (FAILED(hr = dcomp_surface_alloc(surface->device, sizeof(*part), &dcomp_surface_vtbl, width, height,
+            surface->format, surface->alpha_mode, &part)))
+        return hr;
+    part->adapter_luid = surface->adapter_luid;
+    part->d3d_device = surface->d3d_device;
+    ID3D11Device_AddRef(part->d3d_device);
+    part->d3d_context = surface->d3d_context;
+    ID3D11DeviceContext_AddRef(part->d3d_context);
+    if ((part->d2d_device = surface->d2d_device))
+        ID2D1Device_AddRef(part->d2d_device);
+    if ((part->d2d_context = surface->d2d_context))
+        ID2D1DeviceContext_AddRef(part->d2d_context);
+    if (FAILED(hr = dcomp_surface_init_buffers(part, shared)))
+    {
+        dcomp_surface_free(part);
+        return hr;
+    }
+    *out = part;
+    return S_OK;
+}
+
+static BOOL rect_contains(const RECT *outer, const RECT *inner)
+{
+    return outer->left <= inner->left && outer->top <= inner->top &&
+            outer->right >= inner->right && outer->bottom >= inner->bottom;
+}
+
+static RGNDATA *get_region_rects(HRGN region)
+{
+    DWORD size = GetRegionData(region, 0, NULL);
+    RGNDATA *data;
+
+    if (!size || !(data = malloc(size)))
+        return NULL;
+    if (GetRegionData(region, size, data))
+        return data;
+    free(data);
+    return NULL;
+}
+
+static void dcomp_virtual_surface_get_cell(const struct dcomp_virtual_surface *surface, LONG x, LONG y, RECT *cell)
+{
+    cell->left = x / DCOMP_TILE_SIZE * DCOMP_TILE_SIZE;
+    cell->top = y / DCOMP_TILE_SIZE * DCOMP_TILE_SIZE;
+    cell->right = min(cell->left + DCOMP_TILE_SIZE, (LONG)surface->surface.width);
+    cell->bottom = min(cell->top + DCOMP_TILE_SIZE, (LONG)surface->surface.height);
+}
+
+static HRESULT dcomp_tile_create(struct dcomp_virtual_surface *surface, const RECT *rect, struct list *tiles,
+        struct dcomp_tile **out)
+{
+    struct dcomp_tile *tile;
+    HRESULT hr;
+
+    if (!(tile = calloc(1, sizeof(*tile))))
+        return E_OUTOFMEMORY;
+    tile->rect = *rect;
+    if (!(tile->content = CreateRectRgn(0, 0, 0, 0)))
+        hr = E_OUTOFMEMORY;
+    else
+        hr = dcomp_surface_create_part(&surface->surface, rect->right - rect->left, rect->bottom - rect->top, TRUE,
+                &tile->surface);
+    if (FAILED(hr))
+    {
+        if (tile->content)
+            DeleteObject(tile->content);
+        free(tile);
+        return hr;
+    }
+    list_add_tail(tiles, &tile->entry);
+    *out = tile;
+    return S_OK;
+}
+
+/* The next commit takes the tile off the screen. Its buffers stay until then. */
+static void dcomp_tile_discard(struct dcomp_virtual_surface *surface, struct dcomp_tile *tile)
+{
+    UINT i;
+
+    for (i = 0; i < tile->view_count; ++i)
+        dcomp_channel_release_raw(surface->surface.device, tile->views[i]);
+    list_remove(&tile->entry);
+    if (tile->surface->has_published)
+    {
+        list_remove(&tile->surface->entry);
+        list_add_tail(&surface->discarded, &tile->surface->entry);
+    }
+    else
+    {
+        dcomp_surface_free(tile->surface);
+    }
+    DeleteObject(tile->content);
+    free(tile->views);
+    free(tile);
+}
+
+static void dcomp_tile_add_content(struct dcomp_tile *tile, const RECT *rect)
+{
+    HRGN region = CreateRectRgnIndirect(rect);
+
+    CombineRgn(tile->content, tile->content, region, RGN_OR);
+    DeleteObject(region);
+    tile->views_dirty = TRUE;
+}
+
+static BOOL dcomp_tile_has_other_content(const struct dcomp_tile *tile, const RECT *rect)
+{
+    HRGN region = CreateRectRgnIndirect(rect);
+    int type = CombineRgn(region, tile->content, region, RGN_DIFF);
+
+    DeleteObject(region);
+    return type != NULLREGION;
+}
+
+static HRESULT dcomp_tile_update_views(struct dcomp_virtual_surface *surface, struct dcomp_tile *tile)
+{
+    struct dcomp_device *device = surface->surface.device;
+    RGNDATA *data = get_region_rects(tile->content);
+    const RECT *rects;
+    HRESULT hr = S_OK;
+    UINT *views, i;
+
+    if (!data)
+        return E_OUTOFMEMORY;
+    rects = (const RECT *)data->Buffer;
+    if (data->rdh.nCount > tile->view_count)
+    {
+        if (!(views = realloc(tile->views, data->rdh.nCount * sizeof(*views))))
+        {
+            free(data);
+            return E_OUTOFMEMORY;
+        }
+        tile->views = views;
+    }
+    while (tile->view_count > data->rdh.nCount)
+        dcomp_channel_release_raw(device, tile->views[--tile->view_count]);
+
+    for (i = 0; i < data->rdh.nCount && SUCCEEDED(hr); ++i)
+    {
+        const float values[6] =
+        {
+            rects[i].left, rects[i].top, rects[i].right - rects[i].left, rects[i].bottom - rects[i].top,
+            rects[i].left - tile->rect.left, rects[i].top - tile->rect.top,
+        };
+
+        if (i == tile->view_count)
+        {
+            if (FAILED(hr = dcomp_surface_create_view(tile->surface, &tile->views[i])))
+                break;
+            ++tile->view_count;
+            if (FAILED(hr = dcomp_channel_set_ref(device, tile->views[i], DCOMP_REF_TILE_SURFACE,
+                    surface->surface.res_id)))
+                break;
+        }
+        hr = dcomp_channel_set_float_array(device, tile->views[i], DCOMP_FARR_SURFACE_TILE, 6, values);
+    }
+    free(data);
+    if (SUCCEEDED(hr))
+        tile->views_dirty = FALSE;
     return hr;
+}
+
+static HRESULT dcomp_virtual_surface_update_views(struct dcomp_virtual_surface *surface)
+{
+    struct dcomp_tile *tile;
+    HRESULT hr;
+
+    LIST_FOR_EACH_ENTRY(tile, &surface->tiles, struct dcomp_tile, entry)
+    {
+        if (tile->views_dirty && !tile->surface->drawing && FAILED(hr = dcomp_tile_update_views(surface, tile)))
+            return hr;
+    }
+    return S_OK;
+}
+
+static void dcomp_virtual_surface_free_discarded(struct dcomp_virtual_surface *surface)
+{
+    struct dcomp_surface *part, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE(part, next, &surface->discarded, struct dcomp_surface, entry)
+    {
+        dcomp_surface_destroy_token(part);
+        if (WaitForMultipleObjects(2, part->release_events, TRUE, 0) == WAIT_OBJECT_0)
+            dcomp_surface_free(part);
+    }
+}
+
+static void dcomp_virtual_surface_clear(struct dcomp_virtual_surface *surface)
+{
+    struct dcomp_surface *part, *next_part;
+    struct dcomp_tile *tile, *next_tile;
+
+    if (surface->update && !surface->update_tile)
+        dcomp_surface_free(surface->update);
+    LIST_FOR_EACH_ENTRY_SAFE(tile, next_tile, &surface->tiles, struct dcomp_tile, entry)
+    {
+        /* No commit can reach these any more */
+        dcomp_surface_destroy_token(tile->surface);
+        dcomp_tile_discard(surface, tile);
+    }
+    LIST_FOR_EACH_ENTRY_SAFE(part, next_part, &surface->discarded, struct dcomp_surface, entry)
+        dcomp_surface_free(part);
+}
+
+static HRESULT dcomp_tile_split(struct dcomp_virtual_surface *surface, struct dcomp_tile *tile)
+{
+    struct dcomp_tile *part, *next;
+    struct list parts;
+    RECT box, cell;
+    HRESULT hr;
+    LONG x, y;
+
+    list_init(&parts);
+    GetRgnBox(tile->content, &box);
+    for (y = box.top; y < box.bottom; y = (y / DCOMP_TILE_SIZE + 1) * DCOMP_TILE_SIZE)
+    {
+        for (x = box.left; x < box.right; x = (x / DCOMP_TILE_SIZE + 1) * DCOMP_TILE_SIZE)
+        {
+            dcomp_virtual_surface_get_cell(surface, x, y, &cell);
+            if (!RectInRegion(tile->content, &cell))
+                continue;
+            if (FAILED(hr = dcomp_tile_create(surface, &cell, &parts, &part)))
+            {
+                LIST_FOR_EACH_ENTRY_SAFE(part, next, &parts, struct dcomp_tile, entry)
+                    dcomp_tile_discard(surface, part);
+                return hr;
+            }
+            SetRectRgn(part->content, cell.left, cell.top, cell.right, cell.bottom);
+            CombineRgn(part->content, part->content, tile->content, RGN_AND);
+        }
+    }
+
+    LIST_FOR_EACH_ENTRY_SAFE(part, next, &parts, struct dcomp_tile, entry)
+    {
+        RECT rect;
+
+        GetRgnBox(part->content, &rect);
+        x = rect.left - part->rect.left;
+        y = rect.top - part->rect.top;
+        OffsetRect(&rect, -tile->rect.left, -tile->rect.top);
+        dcomp_surface_copy(part->surface, part->surface->textures[0], x, y,
+                dcomp_surface_get_content(tile->surface), &rect);
+        part->surface->dirty = TRUE;
+        part->views_dirty = TRUE;
+        list_remove(&part->entry);
+        list_add_tail(&surface->tiles, &part->entry);
+    }
+    dcomp_tile_discard(surface, tile);
+    return S_OK;
+}
+
+static struct dcomp_tile *dcomp_virtual_surface_find_tile(struct dcomp_virtual_surface *surface, const RECT *rect)
+{
+    struct dcomp_tile *tile;
+
+    LIST_FOR_EACH_ENTRY(tile, &surface->tiles, struct dcomp_tile, entry)
+    {
+        if (rect_contains(&tile->rect, rect))
+            return tile;
+    }
+    return NULL;
+}
+
+static HRESULT dcomp_virtual_surface_allocate(struct dcomp_virtual_surface *surface, const RECT *rect)
+{
+    struct dcomp_tile *tile, *next;
+    RECT cell, common;
+    HRESULT hr;
+    LONG x, y;
+
+    if (dcomp_virtual_surface_find_tile(surface, rect))
+        return S_OK;
+    for (y = rect->top; y < rect->bottom; y = (y / DCOMP_TILE_SIZE + 1) * DCOMP_TILE_SIZE)
+    {
+        for (x = rect->left; x < rect->right; x = (x / DCOMP_TILE_SIZE + 1) * DCOMP_TILE_SIZE)
+        {
+            dcomp_virtual_surface_get_cell(surface, x, y, &cell);
+            tile = dcomp_virtual_surface_find_tile(surface, &cell);
+            if (tile && tile->rect.right - cell.left <= DCOMP_TILE_SIZE && tile->rect.left == cell.left &&
+                tile->rect.bottom - cell.top <= DCOMP_TILE_SIZE && tile->rect.top == cell.top)
+                continue;
+            LIST_FOR_EACH_ENTRY_SAFE(tile, next, &surface->tiles, struct dcomp_tile, entry)
+            {
+                if (IntersectRect(&common, &tile->rect, &cell) && FAILED(hr = dcomp_tile_split(surface, tile)))
+                    return hr;
+            }
+            if (!dcomp_virtual_surface_find_tile(surface, &cell) &&
+                FAILED(hr = dcomp_tile_create(surface, &cell, &surface->tiles, &tile)))
+                return hr;
+        }
+    }
+    return S_OK;
+}
+
+static HRESULT dcomp_virtual_surface_keep(struct dcomp_virtual_surface *surface, HRGN keep)
+{
+    struct dcomp_tile *tile, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE(tile, next, &surface->tiles, struct dcomp_tile, entry)
+    {
+        LONGLONG width = tile->rect.right - tile->rect.left, height = tile->rect.bottom - tile->rect.top, used = 0;
+        HRGN content = CreateRectRgn(0, 0, 0, 0);
+        int type = content ? CombineRgn(content, tile->content, keep, RGN_AND) : ERROR;
+        RGNDATA *data;
+        DWORD i;
+
+        if (type == ERROR)
+        {
+            if (content)
+                DeleteObject(content);
+            return E_OUTOFMEMORY;
+        }
+        if (type == NULLREGION)
+        {
+            DeleteObject(content);
+            dcomp_tile_discard(surface, tile);
+            continue;
+        }
+        if (EqualRgn(content, tile->content))
+        {
+            DeleteObject(content);
+            continue;
+        }
+        DeleteObject(tile->content);
+        tile->content = content;
+        tile->views_dirty = TRUE;
+
+        if (width <= DCOMP_TILE_SIZE && height <= DCOMP_TILE_SIZE)
+            continue;
+        if (!(data = get_region_rects(content)))
+            return E_OUTOFMEMORY;
+        for (i = 0; i < data->rdh.nCount; ++i)
+        {
+            const RECT *rect = (const RECT *)data->Buffer + i;
+            used += (LONGLONG)(rect->right - rect->left) * (rect->bottom - rect->top);
+        }
+        free(data);
+        if (used * 2 <= width * height && FAILED(dcomp_tile_split(surface, tile)))
+            WARN("Not enough memory to make a tile smaller.\n");
+    }
+    return S_OK;
+}
+
+static void dcomp_virtual_surface_read(struct dcomp_virtual_surface *surface, const RECT *rect,
+        struct dcomp_surface *target)
+{
+    struct dcomp_tile *tile;
+    RECT part;
+
+    LIST_FOR_EACH_ENTRY(tile, &surface->tiles, struct dcomp_tile, entry)
+    {
+        ID3D11Texture2D *content = dcomp_surface_get_content(tile->surface);
+        UINT x, y;
+
+        if (!content || !IntersectRect(&part, &tile->rect, rect))
+            continue;
+        x = part.left - rect->left;
+        y = part.top - rect->top;
+        OffsetRect(&part, -tile->rect.left, -tile->rect.top);
+        dcomp_surface_copy(target, target->textures[0], x, y, content, &part);
+    }
+}
+
+static HRESULT dcomp_virtual_surface_write(struct dcomp_virtual_surface *surface, const RECT *rect,
+        struct dcomp_surface *source)
+{
+    struct dcomp_tile *tile;
+    ID3D11Texture2D *tex;
+    RECT part, from;
+    HRESULT hr;
+
+    if (FAILED(hr = dcomp_virtual_surface_allocate(surface, rect)))
+        return hr;
+    LIST_FOR_EACH_ENTRY(tile, &surface->tiles, struct dcomp_tile, entry)
+    {
+        if (!IntersectRect(&part, &tile->rect, rect))
+            continue;
+        from = part;
+        OffsetRect(&from, -rect->left, -rect->top);
+        tex = dcomp_surface_get_back_buffer(tile->surface, dcomp_tile_has_other_content(tile, &part));
+        dcomp_surface_copy(tile->surface, tex, part.left - tile->rect.left, part.top - tile->rect.top,
+                source->textures[0], &from);
+        tile->surface->dirty = TRUE;
+        dcomp_tile_add_content(tile, &part);
+    }
+    return S_OK;
+}
+
+static HRESULT dcomp_virtual_surface_open(struct dcomp_virtual_surface *surface, const RECT *rect, REFIID iid,
+        void **update_object, POINT *update_offset)
+{
+    struct dcomp_surface *base = &surface->surface, *update = NULL;
+    LONG width = rect->right - rect->left, height = rect->bottom - rect->top;
+    struct dcomp_tile *tile, *next;
+    BOOL preserve = FALSE;
+    HRESULT hr = S_OK;
+    RECT local;
+
+    if (width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+        return E_INVALIDARG;
+
+    EnterCriticalSection(&base->device->lock);
+    if (base->d2d_device && !base->d2d_context)
+        hr = ID2D1Device_CreateDeviceContext(base->d2d_device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &base->d2d_context);
+
+    tile = dcomp_virtual_surface_find_tile(surface, rect);
+    if (SUCCEEDED(hr) && !tile)
+    {
+        /* An application that redraws everything gets one tile, which it can draw on without a copy */
+        if (width == (LONG)base->width && height == (LONG)base->height)
+        {
+            hr = dcomp_tile_create(surface, rect, &surface->tiles, &tile);
+        }
+        else if (SUCCEEDED(hr = dcomp_virtual_surface_allocate(surface, rect)) &&
+                 !(tile = dcomp_virtual_surface_find_tile(surface, rect)))
+        {
+            hr = dcomp_surface_create_part(base, width, height, FALSE, &update);
+        }
+    }
+    if (SUCCEEDED(hr))
+    {
+        SetRect(&local, 0, 0, width, height);
+        if (tile)
+        {
+            update = tile->surface;
+            OffsetRect(&local, rect->left - tile->rect.left, rect->top - tile->rect.top);
+            preserve = dcomp_tile_has_other_content(tile, rect);
+        }
+        hr = dcomp_surface_open(update, &local, preserve, iid, update_object);
+    }
+    if (SUCCEEDED(hr))
+    {
+        surface->update = update;
+        surface->update_tile = tile;
+        surface->update_rect = *rect;
+        base->drawing = TRUE;
+        update_offset->x = local.left;
+        update_offset->y = local.top;
+    }
+    else
+    {
+        if (update && !tile)
+            dcomp_surface_free(update);
+        LIST_FOR_EACH_ENTRY_SAFE(tile, next, &surface->tiles, struct dcomp_tile, entry)
+        {
+            RECT box;
+
+            if (GetRgnBox(tile->content, &box) == NULLREGION)
+                dcomp_tile_discard(surface, tile);
+        }
+    }
+    LeaveCriticalSection(&base->device->lock);
+    return hr;
+}
+
+static HRESULT dcomp_virtual_surface_close(struct dcomp_virtual_surface *surface)
+{
+    struct dcomp_tile *update_tile = surface->update_tile, *tile, *next;
+    struct dcomp_surface *base = &surface->surface;
+    HRESULT hr, hr2;
+    RECT common;
+
+    EnterCriticalSection(&base->device->lock);
+    hr = dcomp_surface_close(surface->update);
+    if (update_tile)
+    {
+        dcomp_tile_add_content(update_tile, &surface->update_rect);
+        LIST_FOR_EACH_ENTRY_SAFE(tile, next, &surface->tiles, struct dcomp_tile, entry)
+        {
+            if (tile != update_tile && IntersectRect(&common, &tile->rect, &update_tile->rect))
+                dcomp_tile_discard(surface, tile);
+        }
+    }
+    else
+    {
+        hr2 = dcomp_virtual_surface_write(surface, &surface->update_rect, surface->update);
+        if (SUCCEEDED(hr))
+            hr = hr2;
+        dcomp_surface_free(surface->update);
+    }
+    surface->update = NULL;
+    surface->update_tile = NULL;
+    base->drawing = FALSE;
+    LeaveCriticalSection(&base->device->lock);
+    return hr;
+}
+
+static inline struct dcomp_virtual_surface *impl_from_IDCompositionVirtualSurface(IDCompositionVirtualSurface *iface)
+{
+    return CONTAINING_RECORD((IDCompositionSurface *)iface, struct dcomp_virtual_surface,
+            surface.IDCompositionSurface_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_virtual_surface_QueryInterface(IDCompositionVirtualSurface *iface,
+        REFIID iid, void **out)
+{
+    return dcomp_surface_QueryInterface((IDCompositionSurface *)iface, iid, out);
+}
+
+static ULONG STDMETHODCALLTYPE dcomp_virtual_surface_AddRef(IDCompositionVirtualSurface *iface)
+{
+    return dcomp_surface_AddRef((IDCompositionSurface *)iface);
+}
+
+static ULONG STDMETHODCALLTYPE dcomp_virtual_surface_Release(IDCompositionVirtualSurface *iface)
+{
+    return dcomp_surface_Release((IDCompositionSurface *)iface);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_virtual_surface_BeginDraw(IDCompositionVirtualSurface *iface,
+        const RECT *update_rect, REFIID iid, void **update_object, POINT *update_offset)
+{
+    return dcomp_surface_BeginDraw((IDCompositionSurface *)iface, update_rect, iid, update_object, update_offset);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_virtual_surface_EndDraw(IDCompositionVirtualSurface *iface)
+{
+    return dcomp_surface_EndDraw((IDCompositionSurface *)iface);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_virtual_surface_SuspendDraw(IDCompositionVirtualSurface *iface)
+{
+    return dcomp_surface_SuspendDraw((IDCompositionSurface *)iface);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_virtual_surface_ResumeDraw(IDCompositionVirtualSurface *iface)
+{
+    return dcomp_surface_ResumeDraw((IDCompositionSurface *)iface);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_virtual_surface_Scroll(IDCompositionVirtualSurface *iface,
+        const RECT *scroll_rect, const RECT *clip_rect, int offset_x, int offset_y)
+{
+    return dcomp_surface_Scroll((IDCompositionSurface *)iface, scroll_rect, clip_rect, offset_x, offset_y);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_virtual_surface_Resize(IDCompositionVirtualSurface *iface,
+        UINT width, UINT height)
+{
+    struct dcomp_virtual_surface *surface = impl_from_IDCompositionVirtualSurface(iface);
+    struct dcomp_device *device = surface->surface.device;
+    HRGN keep;
+    HRESULT hr;
+
+    TRACE("iface %p, width %u, height %u.\n", iface, width, height);
+
+    if (!width || !height || width > DCOMP_VIRTUAL_SURFACE_MAX_SIZE || height > DCOMP_VIRTUAL_SURFACE_MAX_SIZE)
+        return E_INVALIDARG;
+    if (!(keep = CreateRectRgn(0, 0, width, height)))
+        return E_OUTOFMEMORY;
+
+    EnterCriticalSection(&device->lock);
+    if (surface->surface.drawing)
+    {
+        hr = DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
+    }
+    else
+    {
+        surface->surface.width = width;
+        surface->surface.height = height;
+        hr = dcomp_virtual_surface_keep(surface, keep);
+    }
+    LeaveCriticalSection(&device->lock);
+    DeleteObject(keep);
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_virtual_surface_Trim(IDCompositionVirtualSurface *iface,
+        const RECT *rectangles, UINT count)
+{
+    struct dcomp_virtual_surface *surface = impl_from_IDCompositionVirtualSurface(iface);
+    struct dcomp_device *device = surface->surface.device;
+    RECT bounds, rect;
+    HRGN keep, part;
+    HRESULT hr;
+    UINT i;
+
+    TRACE("iface %p, rectangles %p, count %u.\n", iface, rectangles, count);
+
+    if (count && !rectangles)
+        return E_INVALIDARG;
+    keep = CreateRectRgn(0, 0, 0, 0);
+    part = CreateRectRgn(0, 0, 0, 0);
+    if (!keep || !part)
+    {
+        hr = E_OUTOFMEMORY;
+        goto done;
+    }
+
+    EnterCriticalSection(&device->lock);
+    if (surface->surface.drawing)
+    {
+        hr = DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
+    }
+    else
+    {
+        hr = S_OK;
+        SetRect(&bounds, 0, 0, surface->surface.width, surface->surface.height);
+        for (i = 0; i < count && SUCCEEDED(hr); ++i)
+        {
+            if (!IntersectRect(&rect, &rectangles[i], &bounds))
+                continue;
+            SetRectRgn(part, rect.left, rect.top, rect.right, rect.bottom);
+            if (CombineRgn(keep, keep, part, RGN_OR) == ERROR)
+                hr = E_OUTOFMEMORY;
+        }
+        if (SUCCEEDED(hr))
+            hr = dcomp_virtual_surface_keep(surface, keep);
+    }
+    LeaveCriticalSection(&device->lock);
+
+done:
+    if (keep)
+        DeleteObject(keep);
+    if (part)
+        DeleteObject(part);
+    return hr;
+}
+
+static const IDCompositionVirtualSurfaceVtbl dcomp_virtual_surface_vtbl =
+{
+    dcomp_virtual_surface_QueryInterface,
+    dcomp_virtual_surface_AddRef,
+    dcomp_virtual_surface_Release,
+    dcomp_virtual_surface_BeginDraw,
+    dcomp_virtual_surface_EndDraw,
+    dcomp_virtual_surface_SuspendDraw,
+    dcomp_virtual_surface_ResumeDraw,
+    dcomp_virtual_surface_Scroll,
+    dcomp_virtual_surface_Resize,
+    dcomp_virtual_surface_Trim,
+};
+
+static HRESULT dcomp_virtual_surface_create(struct dcomp_device *device, IUnknown *rendering_device,
+        UINT width, UINT height, DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode, IDCompositionVirtualSurface **out)
+{
+    struct dcomp_virtual_surface *surface;
+    struct dcomp_surface *base;
+    HRESULT hr;
+
+    if (!out)
+        return E_INVALIDARG;
+    *out = NULL;
+    if (!width || !height || width > DCOMP_VIRTUAL_SURFACE_MAX_SIZE || height > DCOMP_VIRTUAL_SURFACE_MAX_SIZE)
+        return E_INVALIDARG;
+    if (format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM &&
+        format != DXGI_FORMAT_R16G16B16A16_FLOAT)
+        return E_INVALIDARG;
+
+    EnterCriticalSection(&device->lock);
+    if (SUCCEEDED(hr = dcomp_surface_alloc(device, sizeof(*surface), &dcomp_virtual_surface_vtbl, width, height,
+            format, alpha_mode, &base)))
+    {
+        surface = CONTAINING_RECORD(base, struct dcomp_virtual_surface, surface);
+        list_init(&surface->tiles);
+        list_init(&surface->discarded);
+    }
+    LeaveCriticalSection(&device->lock);
+    if (FAILED(hr))
+        return hr;
+
+    if (FAILED(hr = dcomp_surface_init_device(base, rendering_device)) ||
+        FAILED(hr = dcomp_channel_create_resource(device, DCOMP_RESOURCE_SURFACE, &base->res_id)))
+    {
+        dcomp_surface_free(base);
+        return hr;
+    }
+    *out = (IDCompositionVirtualSurface *)&base->IDCompositionSurface_iface;
+    return S_OK;
 }
 
 /* ==================== IDCompositionVisual ==================== */
@@ -2193,7 +3113,7 @@ static HRESULT STDMETHODCALLTYPE dcomp_visual_SetContent(IDCompositionVisual *if
 
         if (SUCCEEDED(IUnknown_QueryInterface(content, &IID_IDCompositionSurface_local, (void **)&surf)))
         {
-            if (surf->lpVtbl != &dcomp_surface_vtbl)
+            if (surf->lpVtbl != &dcomp_surface_vtbl && !dcomp_surface_get_virtual(impl_from_IDCompositionSurface(surf)))
             {
                 surf->lpVtbl->Release(surf);
                 return E_INVALIDARG;
@@ -2808,7 +3728,7 @@ static ULONG STDMETHODCALLTYPE dcomp_device_Release(IDCompositionDevice *iface)
     return dcomp_device_release(impl_from_IDCompositionDevice(iface));
 }
 
-static HRESULT STDMETHODCALLTYPE dcomp_device_WaitForCommitCompletion(IDCompositionDevice *iface);
+static HRESULT dcomp_device_wait_commit(struct dcomp_device *device);
 
 static void CALLBACK dcomp_device_commit_done(PTP_CALLBACK_INSTANCE instance, void *context)
 {
@@ -2819,7 +3739,7 @@ static void CALLBACK dcomp_device_commit_done(PTP_CALLBACK_INSTANCE instance, vo
     commit_id = device->last_commit_id;
     LeaveCriticalSection(&device->lock);
 
-    if (FAILED(dcomp_device_WaitForCommitCompletion(&device->IDCompositionDevice_iface)))
+    if (FAILED(dcomp_device_wait_commit(device)))
         WARN("Commit %u was not confirmed.\n", commit_id);
 
     EnterCriticalSection(&device->lock);
@@ -2834,6 +3754,7 @@ static void CALLBACK dcomp_device_commit_done(PTP_CALLBACK_INSTANCE instance, vo
 static HRESULT STDMETHODCALLTYPE dcomp_device_Commit(IDCompositionDevice *iface)
 {
     struct dcomp_device *device = impl_from_IDCompositionDevice(iface);
+    struct dcomp_virtual_surface *virtual_surface;
     struct dcomp_surface *surface;
     UINT commit_id = 0;
     BOOLEAN state = FALSE;
@@ -2843,6 +3764,12 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_Commit(IDCompositionDevice *iface)
     EnterCriticalSection(&device->lock);
     LIST_FOR_EACH_ENTRY(surface, &device->surfaces, struct dcomp_surface, entry)
     {
+        if ((virtual_surface = dcomp_surface_get_virtual(surface)) &&
+            FAILED(hr = dcomp_virtual_surface_update_views(virtual_surface)))
+        {
+            LeaveCriticalSection(&device->lock);
+            return hr;
+        }
         if (surface->dirty && !surface->drawing)
         {
             hr = dcomp_surface_publish(surface);
@@ -2870,6 +3797,11 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_Commit(IDCompositionDevice *iface)
     status = NtDCompositionCommitChannel(device->channel_id, &commit_id, &state, 1, NULL, NULL, NULL, 0);
     if (status >= 0)
     {
+        LIST_FOR_EACH_ENTRY(surface, &device->surfaces, struct dcomp_surface, entry)
+        {
+            if ((virtual_surface = dcomp_surface_get_virtual(surface)))
+                dcomp_virtual_surface_free_discarded(virtual_surface);
+        }
         device->last_commit_id = commit_id;
         if (device->commit_event)
         {
@@ -2885,9 +3817,8 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_Commit(IDCompositionDevice *iface)
     return status >= 0 ? S_OK : HRESULT_FROM_NT(status);
 }
 
-static HRESULT STDMETHODCALLTYPE dcomp_device_WaitForCommitCompletion(IDCompositionDevice *iface)
+static HRESULT dcomp_device_wait_commit(struct dcomp_device *device)
 {
-    struct dcomp_device *device = impl_from_IDCompositionDevice(iface);
     DWM_DCOMP_EXCHANGE req;
     UINT channel_id, commit_id;
     NTSTATUS status;
@@ -2912,6 +3843,40 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_WaitForCommitCompletion(IDComposit
     if (status == STATUS_TIMEOUT)
         return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
     return status >= 0 ? S_OK : HRESULT_FROM_NT(status);
+}
+
+static HRESULT STDMETHODCALLTYPE dcomp_device_WaitForCommitCompletion(IDCompositionDevice *iface)
+{
+    struct dcomp_device *device = impl_from_IDCompositionDevice(iface);
+    struct dcomp_virtual_surface *virtual_surface;
+    struct dcomp_surface *surface, *next;
+    struct list discarded;
+    HRESULT hr;
+
+    if (FAILED(hr = dcomp_device_wait_commit(device)))
+        return hr;
+
+    /* The frame without these buffers is on the screen, so that the compositor lets go of them now */
+    list_init(&discarded);
+    EnterCriticalSection(&device->lock);
+    LIST_FOR_EACH_ENTRY(surface, &device->surfaces, struct dcomp_surface, entry)
+    {
+        struct dcomp_surface *part, *next_part;
+
+        if (!(virtual_surface = dcomp_surface_get_virtual(surface)))
+            continue;
+        LIST_FOR_EACH_ENTRY_SAFE(part, next_part, &virtual_surface->discarded, struct dcomp_surface, entry)
+        {
+            if (part->surface_token)
+                continue;
+            list_remove(&part->entry);
+            list_add_tail(&discarded, &part->entry);
+        }
+    }
+    LeaveCriticalSection(&device->lock);
+    LIST_FOR_EACH_ENTRY_SAFE(surface, next, &discarded, struct dcomp_surface, entry)
+        dcomp_surface_free(surface);
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE dcomp_device_GetFrameStatistics(IDCompositionDevice *iface, void *statistics)
@@ -3118,8 +4083,12 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_CreateVirtualSurface(IDComposition
         UINT width, UINT height, DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode,
         IDCompositionVirtualSurface **out)
 {
-    if (out) *out = NULL;
-    return E_NOTIMPL;
+    struct dcomp_device *device = impl_from_IDCompositionDevice(iface);
+
+    TRACE("iface %p, width %u, height %u, format %#x, alpha_mode %#x, out %p.\n",
+            iface, width, height, format, alpha_mode, out);
+
+    return dcomp_virtual_surface_create(device, device->rendering_device, width, height, format, alpha_mode, out);
 }
 
 static HRESULT STDMETHODCALLTYPE dcomp_device_CreateSurfaceFromHandle(IDCompositionDevice *iface,
@@ -3463,7 +4432,10 @@ static HRESULT STDMETHODCALLTYPE dcomp_surface_factory_CreateVirtualSurface(IDCo
 {
     struct dcomp_surface_factory *factory = impl_from_IDCompositionSurfaceFactory(iface);
 
-    return dcomp_device_CreateVirtualSurface(&factory->device->IDCompositionDevice_iface,
+    TRACE("iface %p, width %u, height %u, format %#x, alpha_mode %#x, out %p.\n",
+            iface, width, height, format, alpha_mode, out);
+
+    return dcomp_virtual_surface_create(factory->device, factory->rendering_device,
             width, height, format, alpha_mode, out);
 }
 

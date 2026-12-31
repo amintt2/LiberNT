@@ -1813,6 +1813,16 @@ DCompSetReferenceProperty(DCOMP_CHANNEL *Channel, UINT Identifier, UINT Property
             return STATUS_INVALID_PARAMETER;
         Slot = 0;
     }
+    else if (Resource->Type == DCOMP_RESOURCE_SURFACE && Property == DCOMP_REF_TILE_SURFACE)
+    {
+        /* A tile has no tiles of its own, so that surfaces cannot hold each other */
+        if (Resource->RefHolders != 0 ||
+            (Target != NULL && (Target == Resource || Target->Type != DCOMP_RESOURCE_SURFACE || Target->Refs[0] != NULL)))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+        Slot = 0;
+    }
     else
     {
         return STATUS_INVALID_PARAMETER;
@@ -2027,6 +2037,11 @@ DCompSetFloatArray(DCOMP_CHANNEL *Channel, UINT Identifier, UINT Property, UINT 
             Slot = 0;
             break;
         }
+        case DCOMP_FARR_SURFACE_TILE:
+            if (Resource->Type != DCOMP_RESOURCE_SURFACE || Count != 6)
+                return STATUS_INVALID_PARAMETER;
+            Slot = 0;
+            break;
         default:
             return STATUS_INVALID_PARAMETER;
     }

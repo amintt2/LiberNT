@@ -56,6 +56,7 @@ typedef enum _DCOMP_COMMAND
 #define DCOMP_REF_VISUAL_EFFECT       4u
 #define DCOMP_REF_TARGET_ROOT         10u
 #define DCOMP_REF_EFFECT_TRANSFORM3D  20u
+#define DCOMP_REF_TILE_SURFACE        30u /* the virtual surface that a surface is a tile of */
 
 #define DCOMP_FARR_CLIP_RECT          1u
 #define DCOMP_FARR_CLIP_RADII         2u
@@ -66,6 +67,7 @@ typedef enum _DCOMP_COMMAND
 #define DCOMP_FARR_VISUAL_TRANSFORM   7u
 #define DCOMP_FARR_TRANSFORM_2D_PARAMS 8u
 #define DCOMP_FARR_TRANSFORM_GROUP    9u
+#define DCOMP_FARR_SURFACE_TILE       10u /* x, y, width, height, source x, source y */
 
 #define DCOMP_TR2D_KIND_NONE          0u
 #define DCOMP_TR2D_KIND_TRANSLATE     1u
