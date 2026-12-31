@@ -5,6 +5,7 @@ list(APPEND SOURCE
     Calendar.c
     CodecQuery.c
     CoreApplication.c
+    DataWriterValues.c
     DateTimeFormatting.c
     DesignMode.c
     DispatcherQueue.c
