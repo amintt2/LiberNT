@@ -13,7 +13,9 @@ class CQuickAccessFolder :
     public CComCoClass<CQuickAccessFolder, &CLSID_QuickAccessFolder>,
     public CComObjectRootEx<CComMultiThreadModelNoCS>,
     public IShellFolder2,
-    public IPersistFolder2
+    public IPersistFolder2,
+    public IContextMenuCB,
+    public IShellFolderViewCB
 {
 private:
     CComHeapPtr<ITEMIDLIST> m_pidlRoot;
@@ -46,6 +48,10 @@ public:
     STDMETHOD(Initialize)(PCIDLIST_ABSOLUTE pidl) override;
 
     STDMETHOD(GetCurFolder)(PIDLIST_ABSOLUTE *pidl) override;
+
+    STDMETHOD(CallBack)(IShellFolder *psf, HWND hwndOwner, IDataObject *pdtobj, UINT uMsg, WPARAM wParam,
+                        LPARAM lParam) override;
+    STDMETHOD(MessageSFVCB)(UINT uMsg, WPARAM wParam, LPARAM lParam) override;
 
     DECLARE_REGISTRY_RESOURCEID(IDR_QUICKACCESS)
     DECLARE_NOT_AGGREGATABLE(CQuickAccessFolder)

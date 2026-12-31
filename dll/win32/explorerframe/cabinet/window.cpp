@@ -2479,7 +2479,15 @@ CCabinetWindow::QueryNavigationPins(IShellItem **pins, UINT limit)
     if (SUCCEEDED(home->BindToHandler(NULL, BHID_EnumItems, IID_PPV_ARG(IEnumShellItems, &items))))
     {
         while (count < limit && items->Next(1, &item, NULL) == S_OK)
-            pins[count++] = item;
+        {
+            SFGAOF attributes = 0;
+            HRESULT hr = item->GetAttributes(SFGAO_FOLDER | SFGAO_STREAM, &attributes);
+
+            if (SUCCEEDED(hr) && (attributes & (SFGAO_FOLDER | SFGAO_STREAM)) != SFGAO_FOLDER)
+                item->Release();
+            else
+                pins[count++] = item;
+        }
         items->Release();
     }
     home->Release();
@@ -2587,10 +2595,24 @@ CCabinetWindow::ReloadNavigationPins()
 {
     IShellItem *pins[_countof(m_NavigationRoots)];
     SHCONTF expand = m_NavigationSpec ? 0 : SHCONTF_FOLDERS;
-    UINT count, removed = m_PinnedCount - m_PinStart;
+    UINT count, same, removed = m_PinnedCount - m_PinStart;
 
     if (!m_Navigation)
         return;
+    count = QueryNavigationPins(pins, _countof(m_NavigationRoots) - m_NavigationRootCount + removed);
+    for (same = 0; count == removed && same < count; same++)
+    {
+        int order = 1;
+
+        if (FAILED(pins[same]->Compare(m_NavigationRoots[m_PinStart + same], SICHINT_CANONICAL, &order)) || order)
+            break;
+    }
+    if (count == removed && same == count)
+    {
+        for (UINT i = 0; i < count; i++)
+            pins[i]->Release();
+        return;
+    }
     CancelPinGesture();
     for (UINT i = m_PinStart; i < m_PinnedCount; i++)
     {
@@ -2602,7 +2624,6 @@ CCabinetWindow::ReloadNavigationPins()
     m_NavigationRootCount -= removed;
     m_PinnedCount = m_PinStart;
     m_NavigationHot = NULL;
-    count = QueryNavigationPins(pins, _countof(m_NavigationRoots) - m_NavigationRootCount);
     for (UINT i = 0; i < count; i++)
     {
         if (FAILED(m_Navigation->InsertRoot((int)m_PinnedCount, pins[i], expand, NSTCRS_VISIBLE, NULL)))

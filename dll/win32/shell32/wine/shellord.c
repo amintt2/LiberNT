@@ -3051,6 +3051,19 @@ static INT SHADD_create_add_mru_data(HANDLE mruhandle, LPCSTR doc_name, LPCSTR n
  * FIXME
  *  convert to unicode
  */
+#ifdef __LIBERNT__
+static void SHADD_refresh_home(void)
+{
+    LPITEMIDLIST home = NULL;
+
+    if (SUCCEEDED(SHParseDisplayName(L"shell:::{679F85CB-0220-4080-B29B-5540CC05AAB6}", NULL, &home, 0, NULL)))
+    {
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_IDLIST, home, NULL);
+        ILFree(home);
+    }
+}
+#endif
+
 void WINAPI SHAddToRecentDocs (UINT uFlags,LPCVOID pv)
 {
 #ifdef __LIBERNT__
@@ -3181,6 +3194,7 @@ void WINAPI SHAddToRecentDocs (UINT uFlags,LPCVOID pv)
 
         SHDeleteKeyW(hExplorerKey, L"RecentDocs");
         RegCloseKey(hExplorerKey);
+        SHADD_refresh_home();
         return;
     }
 
@@ -3329,6 +3343,7 @@ void WINAPI SHAddToRecentDocs (UINT uFlags,LPCVOID pv)
     {
         ERR("IPersistFile_SaveCompleted: 0x%08X\n", hr);
     }
+    SHADD_refresh_home();
 
 Quit:
     if (hMRUList)
