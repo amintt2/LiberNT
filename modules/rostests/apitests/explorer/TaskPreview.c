@@ -19,6 +19,7 @@
 #define PAINTED_PIXEL  0xFF0000FF
 #define PAINTED_COLOR  RGB(0, 0, 255)
 #define MAX_BUTTONS    64
+#define HOVER_TIMER    6
 /* Only a shell that does not answer reaches this limit */
 #define WATCHDOG       60000
 
@@ -27,7 +28,9 @@ typedef struct _TEST_WINDOW
     HWND Window;
     BOOL IconAsked;
     BOOL ChangeTheme;
+    const struct _TEST_WINDOW *ShowOther;
     INT Index;
+    POINT Middle;
 } TEST_WINDOW;
 
 typedef struct _BUTTONS
@@ -56,6 +59,15 @@ static LRESULT CALLBACK TestProc(HWND Window, UINT Message, WPARAM WParam, LPARA
             Test->ChangeTheme = FALSE;
             SendMessageTimeoutW(TaskWindow, WM_THEMECHANGED, 0, 0, SMTO_NORMAL, WATCHDOG, NULL);
             PreviewLost = Opening && !IsWindow(Opening);
+        }
+        if (Test->ShowOther)
+        {
+            const TEST_WINDOW *Other = Test->ShowOther;
+
+            Test->ShowOther = NULL;
+            SetCursorPos(Other->Middle.x, Other->Middle.y);
+            SendMessageTimeoutW(Toolbar, TB_SETHOTITEM, Other->Index, 0, SMTO_NORMAL, WATCHDOG, NULL);
+            SendMessageTimeoutW(TaskWindow, WM_TIMER, HOVER_TIMER, 0, SMTO_NORMAL, WATCHDOG, NULL);
         }
         Test->IconAsked = TRUE;
         return (LRESULT)LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
@@ -231,6 +243,22 @@ static BOOL WaitFor(const TEST_WINDOW *Test, BOOL ForPreview)
     return TRUE;
 }
 
+static BOOL WaitForNoPreview(void)
+{
+    const ULONGLONG End = GetTickCount64() + WATCHDOG;
+    MSG Message;
+
+    while (IsWindow(Preview))
+    {
+        if (GetTickCount64() >= End)
+            return FALSE;
+        while (PeekMessageW(&Message, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Message);
+        Sleep(10);
+    }
+    return TRUE;
+}
+
 static BOOL AddWindow(TEST_WINDOW *Test, DWORD ExStyle, PCWSTR AppId, INT y)
 {
     BUTTONS Before, After;
@@ -290,7 +318,9 @@ static VOID CheckPreview(TEST_WINDOW *Test, ULONG Expected, ULONG Other, PCSTR N
         return;
     }
     MapWindowPoints(Toolbar, NULL, (POINT *)&Button, 2);
-    SetCursorPos((Button.left + Button.right) / 2, (Button.top + Button.bottom) / 2);
+    Test->Middle.x = (Button.left + Button.right) / 2;
+    Test->Middle.y = (Button.top + Button.bottom) / 2;
+    SetCursorPos(Test->Middle.x, Test->Middle.y);
     /* A preview asks each window it shows for its icon */
     if (!WaitFor(Test, TRUE))
     {
@@ -369,6 +399,10 @@ START_TEST(TaskPreview)
         CheckPreview(&Plain, PAINTED_PIXEL, PICTURE_PIXEL, "Theme change while a preview opens");
         ok(!Plain.ChangeTheme, "The preview did not ask the window for its icon\n");
         ok(!PreviewLost, "The preview was destroyed while it asked the window for its icon\n");
+        SetCursorPos(Cursor.x, Cursor.y);
+        ok(WaitForNoPreview(), "The preview stays without the pointer\n");
+        Plain.ShowOther = &Layered;
+        CheckPreview(&Plain, PICTURE_PIXEL, PAINTED_PIXEL, "Another preview while a preview opens");
     }
 
 Cleanup:
