@@ -90,6 +90,8 @@ typedef struct _REDIRECT_ENTRY
     ULONG        AnimDxRotation;
     ULONG        AnimDxColorSpace;
     LONGLONG     AnimStart;
+    LONGLONG     AnimDriven;   /* where DWM_PROP_TRANSITION_PROGRESS showed it last, -1 = it follows the clock */
+    LONGLONG     TransDriven;
     LONGLONG     AnimDuration;
     RECTL        AnimRect;
     RECTL        AnimTarget;
@@ -4271,14 +4273,13 @@ IntCompositionCurve(_In_ ULONG Progress, _In_ ULONG Curve)
 }
 
 static LONGLONG
-IntCompositionDrivenElapsed(_In_opt_ PWND Wnd, _In_ LONGLONG Elapsed, _In_ LONGLONG Duration)
+IntCompositionDrivenElapsed(_In_opt_ PWND Wnd, _In_ LONGLONG Elapsed, _In_ LONGLONG Duration, _Out_ LONGLONG *Driven)
 {
     ULONG_PTR Progress = Wnd != NULL && AtomDwmTransitionProgress != 0 ?
                          (ULONG_PTR)UserGetProp(Wnd, AtomDwmTransitionProgress, FALSE) : 0;
 
-    if (Progress == 0 || Progress > 1001)
-        return Elapsed;
-    return (LONGLONG)(Progress - 1) * Duration / 1000;
+    *Driven = Progress == 0 || Progress > 1001 ? -1 : (LONGLONG)(Progress - 1) * Duration / 1000;
+    return *Driven >= 0 ? *Driven : Elapsed;
 }
 
 static LONG
@@ -4325,7 +4326,7 @@ IntCompositionStartAnimation(_Inout_ REDIRECT_ENTRY *Entry,
 
     if (Entry->AnimFlags != 0 && !Entry->AnimPending && Entry->AnimDuration > 0)
     {
-        ULONG Position = IntCompositionAnimPosition(Entry, Now - Entry->AnimStart);
+        ULONG Position = IntCompositionAnimPosition(Entry, Entry->AnimDriven >= 0 ? Entry->AnimDriven : Now - Entry->AnimStart);
 
         if (Entry->AnimFlags == DWM_ANIM_MINIMIZE && Flags == DWM_ANIM_RESTORE)
             Lead = MotionTimeAt(Position);
@@ -4359,6 +4360,7 @@ IntCompositionStartAnimation(_Inout_ REDIRECT_ENTRY *Entry,
     Entry->AnimAnchor.x = (Target->left + Target->right) / 2;
     Entry->AnimAnchor.y = Target->top;
     Entry->AnimFlags = Flags;
+    Entry->AnimDriven = -1;
     Entry->AnimDxValid = Flags == DWM_ANIM_MINIMIZE && Entry->Redirect.DxGlobalShare != 0 &&
                          Entry->Redirect.DxPublishedUpdateId != 0 && !IntCompositionFrameHidden(&Entry->Redirect);
     if (Entry->AnimDxValid)
@@ -4416,7 +4418,7 @@ IntCompositionEvaluateAnimation(_Inout_ REDIRECT_ENTRY *Entry,
                                 _In_ LONGLONG Now, _Out_ PRECTL prc,
                                 _Out_ PRECTL prcDamage)
 {
-    LONGLONG Elapsed = IntCompositionDrivenElapsed(Entry->Wnd, Now - Entry->AnimStart, Entry->AnimDuration);
+    LONGLONG Elapsed = IntCompositionDrivenElapsed(Entry->Wnd, Now - Entry->AnimStart, Entry->AnimDuration, &Entry->AnimDriven);
     RECTL rc;
 
     if (!gspv.animationinfo.iMinAnimate || Entry->AnimDuration <= 0 || Elapsed >= Entry->AnimDuration)
@@ -4457,11 +4459,11 @@ IntCompositionStartTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd,
     ULONG CurrentAlpha = 255;
     LONG CurrentDx = 0, CurrentDy = 0;
     BOOL Interrupted = FALSE;
+    LONGLONG Elapsed = max(0, Entry->TransDriven >= 0 ? Entry->TransDriven : Now - Entry->TransStart);
 
-    if (Entry->TransActive && Entry->TransDuration > 0 && Now > Entry->TransStart &&
-        Now - Entry->TransStart < Entry->TransDuration)
+    if (Entry->TransActive && Entry->TransDuration > 0 && Elapsed < Entry->TransDuration)
     {
-        ULONG Progress = (ULONG)(((Now - Entry->TransStart) * COMPOSITION_ANIM_SCALE) / Entry->TransDuration);
+        ULONG Progress = (ULONG)((Elapsed * COMPOSITION_ANIM_SCALE) / Entry->TransDuration);
         ULONG Scale = IntCompositionCurve(Progress, Entry->TransCurve);
 
         CurrentAlpha = (ULONG)((LONG)Entry->TransFromAlpha +
@@ -4509,6 +4511,7 @@ IntCompositionApplyTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd, _In_
 {
     RECTL From = *FromRect;
 
+    Entry->TransDriven = -1;
     Entry->TransDx = From.left - Wnd->rcWindow.left;
     Entry->TransDy = From.top - Wnd->rcWindow.top;
     Entry->TransActive = gspv.animationinfo.iMinAnimate && Entry->TransDuration > 0 &&
@@ -4586,7 +4589,7 @@ IntCompositionEvaluateTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd,
     if (!Entry->TransActive)
         return Entry->TransHold ? Entry->TransToAlpha : 255;
 
-    Elapsed = IntCompositionDrivenElapsed(Wnd, Now - Entry->TransStart, Entry->TransDuration);
+    Elapsed = IntCompositionDrivenElapsed(Wnd, Now - Entry->TransStart, Entry->TransDuration, &Entry->TransDriven);
     if (Elapsed < 0)
         Elapsed = 0;
     if (Elapsed >= Entry->TransDuration)

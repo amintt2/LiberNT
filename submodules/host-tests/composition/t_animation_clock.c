@@ -20,7 +20,7 @@ static ULONGLONG PreciseTime;
 static union { DWM_FRAME_HEADER Header; UCHAR Space[DWM_FRAME_BYTES]; } Frame;
 static SERVERINFO ServerInfo;
 static SYSTEM_CURSORINFO Cursor;
-static ULONG_PTR Request;
+static ULONG_PTR Request, Driven;
 static PMONITOR Monitors;
 static MONITOR Pair[2];
 static PDEVOBJ Further;
@@ -28,7 +28,8 @@ static PDEVOBJ Further;
 PSERVERINFO gpsi = &ServerInfo;
 SPIVALUES gspv;
 PUSER_MESSAGE_QUEUE gpqForeground;
-ATOM AtomDwmTransition = 1, AtomDwmTransitionFromLT = 2, AtomDwmTransitionFromRB = 3, AtomDwmTransitionCurve = 4;
+ATOM AtomDwmTransition = 1, AtomDwmTransitionFromLT = 2, AtomDwmTransitionFromRB = 3, AtomDwmTransitionCurve = 4,
+     AtomDwmTransitionProgress = 5;
 ATOM AtomDwmAnimationScale, AtomDwmBackdropColor, AtomDwmBackdropColorization, AtomDwmBackdropGlass,
      AtomDwmBackdropNcExtend, AtomDwmBackdropNcExtendBottom, AtomDwmBackdropNcExtendLeft, AtomDwmBackdropNcExtendRight,
      AtomDwmBackdropOpacity, AtomDwmBackdropRegion, AtomDwmBackgroundEffect, AtomDwmBorderColor, AtomDwmCaptionClose,
@@ -38,7 +39,7 @@ ATOM AtomDwmAnimationScale, AtomDwmBackdropColor, AtomDwmBackdropColorization, A
      AtomDwmFrameAlpha, AtomDwmGlassClip, AtomDwmMicaEffect, AtomDwmNcRenderingPolicy, AtomDwmNcRtlLayout,
      AtomDwmOpaqueFramePaint, AtomDwmOpenTransition, AtomDwmOpenTransitionCurve, AtomDwmResizeOnlyFrame,
      AtomDwmSheetOfGlass, AtomDwmShellHold, AtomDwmSystemBackdropType, AtomDwmTextColor, AtomDwmThemedFrame,
-     AtomDwmTransitionProgress, AtomDwmUxthemeBackdropType, AtomDwmWallpaperDim;
+     AtomDwmUxthemeBackdropType, AtomDwmWallpaperDim;
 
 BOOL FASTCALL IntCompositionGetLayered(PWND pWnd, BYTE *pAlpha, COLORREF *pKey, DWORD *pFlags) { return FALSE; }
 ULONG IntDCompositionQueryWindowTargets(PWND Wnd) { return 0; }
@@ -75,6 +76,8 @@ HANDLE FASTCALL UserGetProp(PWND Wnd, ATOM Atom, BOOLEAN SystemProp)
         return NULL;
     if (Atom == AtomDwmTransition)
         return (HANDLE)Request;
+    if (Atom == AtomDwmTransitionProgress)
+        return (HANDLE)Driven;
     if (Atom == AtomDwmTransitionCurve)
         return (HANDLE)(ULONG_PTR)DWM_TRANSITION_CURVE(MotionCurveX1, MotionCurveY1, MotionCurveX2, MotionCurveY2);
     if (Atom == AtomDwmTransitionFromLT && Request >> 24 == 1)
@@ -197,6 +200,50 @@ static VOID MovesOnFromWhereItIs(VOID)
     HOST_CHECK(!IntCompositionEvaluateAnimation(Entry, PreciseTime, &After, &Before));
 }
 
+/* DWM_PROP_TRANSITION_PROGRESS holds an animation at one place for longer than it would take */
+static VOID MovesOnFromWhereItIsHeld(VOID)
+{
+    static const RECTL Button = {900, 1040, 940, 1080}, Left = {0, 0, 960, 1040}, Right = {960, 0, 1920, 1040};
+    REDIRECT_ENTRY *Entry;
+    RECTL Before, After;
+    ULONG AlphaBefore, Alpha;
+    LONG Offset, Height;
+
+    Begin(60);
+    Entry = IntCompositionFind(&Window);
+    Driven = 1 + 200;
+    IntCompositionStartAnimation(Entry, &Left, &Right, DWM_ANIM_MOVE);
+    PreciseTime += SECOND;
+    Shown(Entry, &Before);
+    HOST_CHECK(Before.left > 0 && Before.left < 960);
+    IntCompositionStartAnimation(Entry, &Right, &Left, DWM_ANIM_MOVE);
+    Driven = 0;
+    Shown(Entry, &After);
+    HOST_CHECK_MSG(After.left == Before.left, "a held move jumps from %d to %d", Before.left, After.left);
+    IntCompositionCancelAnimation(Entry);
+
+    Driven = 1 + 200;
+    IntCompositionStartAnimation(Entry, &Left, &Button, DWM_ANIM_MINIMIZE);
+    PreciseTime += SECOND;
+    Height = Shown(Entry, &Before);
+    IntCompositionStartAnimation(Entry, &Left, &Button, DWM_ANIM_RESTORE);
+    Driven = 0;
+    HOST_CHECK_MSG(abs(Shown(Entry, &After) - Height) <= 2, "a held minimize jumps from %d", Height);
+    IntCompositionCancelAnimation(Entry);
+
+    Begin(60);
+    Driven = 1 + 200;
+    Pull(&Alpha);
+    PreciseTime += SECOND;
+    Offset = Pull(&AlphaBefore);
+    HOST_CHECK(Offset > 0 && AlphaBefore > 0 && AlphaBefore < 255);
+    Request = DWM_TRANSITION_PACK(2, 255, 0, LENGTH);
+    Driven = 1;
+    HOST_CHECK_MSG(abs(Pull(&Alpha) - Offset) <= 1, "a held slide jumps from %d", Offset);
+    HOST_CHECK_MSG(Alpha == AlphaBefore, "a held fade jumps from %u to %u", AlphaBefore, Alpha);
+    Driven = 0;
+}
+
 static VOID OnItsOwnMonitor(ULONG Primary, ULONG Second, BOOL OnSecond)
 {
     ULONG Rate = OnSecond ? Second : Primary, Alpha;
@@ -235,6 +282,7 @@ int main(void)
         TurnsBack(Rates[Index]);
     }
     MovesOnFromWhereItIs();
+    MovesOnFromWhereItIsHeld();
     OnItsOwnMonitor(60, 144, TRUE);
     OnItsOwnMonitor(60, 144, FALSE);
     OnItsOwnMonitor(144, 60, TRUE);
