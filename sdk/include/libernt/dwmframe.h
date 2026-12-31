@@ -40,6 +40,7 @@
 #define DWM_ROUTINE_PRESENTED    0xfffe001c
 #define DWM_ROUTINE_DCOMP        0xfffe0022
 #define DWM_ROUTINE_CHROME       0xfffe0024
+#define DWM_ROUTINE_THUMBNAIL    0xfffe0026
 #define DWM_ROUTINE_CLOAK        0xfffd005a /* NtUserCallTwoParam(window, cloaked) */
 
 typedef struct _DWM_CHROME_COPY
@@ -721,6 +722,7 @@ typedef struct _DWM_FRAME_HEADER
     ULONGLONG ChromeWindow;
     ULONG Displays;           /* out: displays the desktop is on, each of a duplicated group */
     ULONG ChromeContent;      /* out: DWM_READ_* parts that ChromeRequest wants besides the frame */
+    ULONG ThumbnailCount;     /* out: DWM_THUMBNAIL slots filled */
     ULONG FlipWindow;         /* out: 1 + the DWM_WIN that alone covers the monitor below, 0 = none */
     ULONG FlipDirect;         /* out: a window outside this frame is shown on the monitor below without dwm */
     LONG  FlipL, FlipT;       /* out: that monitor, screen px */
@@ -728,6 +730,38 @@ typedef struct _DWM_FRAME_HEADER
 } DWM_FRAME_HEADER, *PDWM_FRAME_HEADER;
 
 #define DWM_DEFERRED_RETRY_MS 200
+
+#define DWM_MAX_THUMBNAILS             64u
+#define DWM_MAX_PROCESS_THUMBNAILS     256u
+
+#define DWM_THUMBNAIL_VISIBLE          0x00000001u
+#define DWM_THUMBNAIL_CLIENT_ONLY      0x00000002u
+#define DWM_THUMBNAIL_HAS_SOURCE       0x00000004u
+#define DWM_THUMBNAIL_HAS_DESTINATION  0x00000008u
+
+typedef struct _DWM_THUMBNAIL
+{
+    ULONGLONG Destination;
+    ULONGLONG Source;
+    RECTL DestinationRect;    /* client coordinates of the destination window, px */
+    RECTL SourceRect;         /* coordinates of the source window or its client area, px */
+    ULONG Flags;              /* DWM_THUMBNAIL_* */
+    ULONG Opacity;            /* 0..255 */
+} DWM_THUMBNAIL, *PDWM_THUMBNAIL;
+
+#define DWM_THUMBNAIL_REGISTER   0u
+#define DWM_THUMBNAIL_UNREGISTER 1u
+#define DWM_THUMBNAIL_UPDATE     2u
+#define DWM_THUMBNAIL_QUERY      3u
+
+typedef struct _DWM_THUMBNAIL_REQUEST
+{
+    ULONG StructSize;
+    ULONG Operation;
+    ULONG Id;                 /* out for DWM_THUMBNAIL_REGISTER */
+    ULONG Reserved;
+    DWM_THUMBNAIL Thumbnail;  /* out for DWM_THUMBNAIL_QUERY */
+} DWM_THUMBNAIL_REQUEST, *PDWM_THUMBNAIL_REQUEST;
 
 /* DwmEnableBlurBehindWindow exchange. The HRGN is consumed synchronously in
  * the caller's GDI handle table and copied into kernel-owned window state. */
@@ -1007,5 +1041,7 @@ typedef struct _DWM_DCOMP_TARGET_DETACHED_RECORD
     (DWM_WINARRAY_BASE + DWM_MAX_WINDOWS * (ULONG)sizeof(DWM_WIN))
 #define DWM_SHAPERECTARRAY_BASE \
     (DWM_BLURRECTARRAY_BASE + DWM_MAX_BLUR_RECTS * (ULONG)sizeof(RECTL))
-#define DWM_FRAME_BYTES \
+#define DWM_THUMBNAILARRAY_BASE \
     (DWM_SHAPERECTARRAY_BASE + DWM_MAX_SHAPE_RECTS * (ULONG)sizeof(RECTL))
+#define DWM_FRAME_BYTES \
+    (DWM_THUMBNAILARRAY_BASE + DWM_MAX_THUMBNAILS * (ULONG)sizeof(DWM_THUMBNAIL))

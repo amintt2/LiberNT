@@ -172,6 +172,7 @@ NTSTATUS IntCompositionDwmOpenSurface(_In_ PVOID pUser);
 /* Register, publish and retire a D3DKMT window redirection surface. */
 NTSTATUS IntCompositionDwmDxSurface(_In_ PVOID pUser);
 NTSTATUS IntCompositionDwmSetBlur(_In_ PVOID pUser);
+NTSTATUS IntCompositionDwmThumbnail(_Inout_ PVOID pUser);
 NTSTATUS IntCompositionDwmSetGpuOutput(_In_ PVOID pUser);
 
 /* Layered-window alpha/colorkey for the dwm frame descriptor (layered.c). */

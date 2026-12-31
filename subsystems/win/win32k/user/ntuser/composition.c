@@ -1263,6 +1263,95 @@ IntCompositionMarkDamage(_In_ BOOL bFull)
     IntCompositionDwmWake();
 }
 
+typedef struct _THUMBNAIL_ENTRY
+{
+    LIST_ENTRY Link;
+    PEPROCESS Process;
+    ULONG Id;
+    DWM_THUMBNAIL Thumbnail;
+} THUMBNAIL_ENTRY;
+
+static LIST_ENTRY g_Thumbnails = { &g_Thumbnails, &g_Thumbnails };
+static ULONG g_ThumbnailId;
+static BOOL g_ThumbnailsChanged;
+static DWM_THUMBNAIL g_DwmFrameThumbnails[DWM_MAX_THUMBNAILS];
+
+static VOID
+IntCompositionThumbnailsChanged(VOID)
+{
+    ASSERT(UserIsEnteredExclusive());
+    g_ThumbnailsChanged = TRUE;
+    IntCompositionMarkDamage(FALSE);
+}
+
+static VOID
+IntCompositionCleanupThumbnails(_In_ PEPROCESS Process)
+{
+    PLIST_ENTRY Link = g_Thumbnails.Flink;
+
+    ASSERT(UserIsEnteredExclusive());
+    while (Link != &g_Thumbnails)
+    {
+        THUMBNAIL_ENTRY *Entry = CONTAINING_RECORD(Link, THUMBNAIL_ENTRY, Link);
+
+        Link = Link->Flink;
+        if (Entry->Process != Process)
+            continue;
+        RemoveEntryList(&Entry->Link);
+        ExFreePoolWithTag(Entry, 'nTwD');
+        IntCompositionThumbnailsChanged();
+    }
+}
+
+/* The registration stays until its process removes it, but shows nothing any more */
+static VOID
+IntCompositionForgetThumbnailWindow(_In_ PWND Wnd)
+{
+    const ULONGLONG Window = (ULONGLONG)(ULONG_PTR)UserHMGetHandle(Wnd);
+    PLIST_ENTRY Link;
+
+    ASSERT(UserIsEnteredExclusive());
+    for (Link = g_Thumbnails.Flink; Link != &g_Thumbnails; Link = Link->Flink)
+    {
+        THUMBNAIL_ENTRY *Entry = CONTAINING_RECORD(Link, THUMBNAIL_ENTRY, Link);
+
+        if (Entry->Thumbnail.Source != Window && Entry->Thumbnail.Destination != Window)
+            continue;
+        if (Entry->Thumbnail.Source == Window)
+            Entry->Thumbnail.Source = 0;
+        if (Entry->Thumbnail.Destination == Window)
+            Entry->Thumbnail.Destination = 0;
+        IntCompositionThumbnailsChanged();
+    }
+}
+
+static ULONG
+IntCompositionListThumbnails(VOID)
+{
+    ULONG Count = 0;
+    PLIST_ENTRY Link;
+
+    ASSERT(UserIsEnteredExclusive());
+    for (Link = g_Thumbnails.Flink; Link != &g_Thumbnails && Count < DWM_MAX_THUMBNAILS; Link = Link->Flink)
+    {
+        const DWM_THUMBNAIL *Thumbnail = &CONTAINING_RECORD(Link, THUMBNAIL_ENTRY, Link)->Thumbnail;
+        PWND Source, Destination;
+
+        if (!(Thumbnail->Flags & DWM_THUMBNAIL_VISIBLE) || Thumbnail->Opacity == 0 ||
+            Thumbnail->Source == 0 || Thumbnail->Destination == 0)
+            continue;
+        Source = ValidateHwndNoErr((HWND)(ULONG_PTR)Thumbnail->Source);
+        Destination = ValidateHwndNoErr((HWND)(ULONG_PTR)Thumbnail->Destination);
+        if (Source == NULL || Destination == NULL || !IntIsWindowVisible(Source) || !IntIsWindowVisible(Destination))
+            continue;
+        /* A capture of the destination must not reveal a protected source */
+        if (IntGetWindowDisplayAffinity(Source) != WDA_NONE)
+            continue;
+        g_DwmFrameThumbnails[Count++] = *Thumbnail;
+    }
+    return Count;
+}
+
 static VOID
 IntCompositionMarkPending(VOID)
 {
@@ -4100,6 +4189,7 @@ IntCompositionOnWindowDestroy(_In_ PWND Wnd)
 
     if (Wnd != NULL)
     {
+        IntCompositionForgetThumbnailWindow(Wnd);
         IntDCompositionOnWindowDestroy(Wnd);
         IntCompositionDropChrome(Wnd);
     }
@@ -6349,6 +6439,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
         if (IntCompositionIsCompositable(pwndChild))
             s_stack[n++] = pwndChild;
     }
+    Frame.ThumbnailCount = IntCompositionListThumbnails();
     Direct = IntFlipStays(&Frame, s_stack, n);
 
     /* A D3D present may have written a CDD redirection bitmap through the
@@ -7251,7 +7342,8 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
     Frame.FullDamage = fullDamage ? 1 : 0;
     Frame.DCompPending = IntDCompositionHasPending() ? 1 : 0;
     Frame.Dirty = (fullDamage || PositionDamageValid || ReadyDamage ||
-                   AnimRunning || Frame.DCompPending) ? 1 : 0;
+                   AnimRunning || Frame.DCompPending || g_ThumbnailsChanged) ? 1 : 0;
+    g_ThumbnailsChanged = FALSE;
     Frame.IdleRetryMs = PaintDamageDeferred ? DWM_DEFERRED_RETRY_MS : 0;
     if (UserGetDesktopWindow() != NULL && AtomDwmCloseTransitionProgress != 0)
         Frame.CloseProgress = (ULONG)(ULONG_PTR)UserGetProp(UserGetDesktopWindow(), AtomDwmCloseTransitionProgress, FALSE);
@@ -7305,7 +7397,10 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
     OutputBytes = shapeRectCount != 0 ? DWM_SHAPERECTARRAY_BASE + shapeRectCount * sizeof(RECTL) :
                                         DWM_BLURRECTARRAY_BASE + blurRectCount * sizeof(RECTL);
 
-    if (!Direct)
+    if (Frame.ThumbnailCount != 0)
+        OutputBytes = DWM_THUMBNAILARRAY_BASE + Frame.ThumbnailCount * sizeof(DWM_THUMBNAIL);
+
+    if (!Direct && Frame.ThumbnailCount == 0)
         IntFlipChoose(&Frame, s_stack, n);
 
     _SEH2_TRY
@@ -7322,6 +7417,10 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
             RtlCopyMemory((PUCHAR)pUser + DWM_SHAPERECTARRAY_BASE,
                           g_DwmFrameShapeRects,
                           shapeRectCount * sizeof(RECTL));
+        if (Frame.ThumbnailCount != 0)
+            RtlCopyMemory((PUCHAR)pUser + DWM_THUMBNAILARRAY_BASE,
+                          g_DwmFrameThumbnails,
+                          Frame.ThumbnailCount * sizeof(DWM_THUMBNAIL));
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -7330,7 +7429,10 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
     _SEH2_END;
 
     if (!NT_SUCCESS(Status))
+    {
+        IntCompositionThumbnailsChanged();
         IntCompositionMarkDamage(TRUE);
+    }
     else
     {
         g_DwmClosedCount = 0;
@@ -7538,6 +7640,7 @@ IntCompositionCleanupProcess(_In_ PEPROCESS Process)
     }
 
     IntCompositionOrphanDxPublications(Process);
+    IntCompositionCleanupThumbnails(Process);
     if (g_DwmProcess != Process)
         return;
     IntCompositionDwmTeardown();
@@ -8957,6 +9060,142 @@ IntCompositionDwmSetBlur(_In_ PVOID pUser)
     Entry->Damaged = TRUE;
     IntCompositionMarkDamage(TRUE);
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+IntCompositionRegisterThumbnail(_Inout_ DWM_THUMBNAIL_REQUEST *Request)
+{
+    PPROCESSINFO Owner = PsGetCurrentProcessWin32Process();
+    PWND Source, Destination, Desktop;
+    THUMBNAIL_ENTRY *Entry;
+    PLIST_ENTRY Link;
+    ULONG Count = 0;
+
+    ASSERT(UserIsEnteredExclusive());
+    if (Request->Thumbnail.Source > (ULONGLONG)MAXULONG_PTR || Request->Thumbnail.Destination > (ULONGLONG)MAXULONG_PTR)
+        return STATUS_INVALID_PARAMETER;
+    Source = ValidateHwndNoErr((HWND)(ULONG_PTR)Request->Thumbnail.Source);
+    Destination = ValidateHwndNoErr((HWND)(ULONG_PTR)Request->Thumbnail.Destination);
+    if (Source == NULL || Destination == NULL || Source == Destination || !IntCompositionIsTopLevel(Source))
+        return STATUS_INVALID_PARAMETER;
+    Desktop = co_GetDesktopWindow(Destination);
+    if (Destination != Desktop &&
+        (!IntCompositionIsTopLevel(Destination) || Destination->head.pti->ppi != Owner))
+        return STATUS_INVALID_PARAMETER;
+
+    for (Link = g_Thumbnails.Flink; Link != &g_Thumbnails; Link = Link->Flink)
+        Count += CONTAINING_RECORD(Link, THUMBNAIL_ENTRY, Link)->Process == Owner->peProcess;
+    if (Count >= DWM_MAX_PROCESS_THUMBNAILS)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Entry = ExAllocatePoolWithTag(PagedPool, sizeof(*Entry), 'nTwD');
+    if (Entry == NULL)
+        return STATUS_NO_MEMORY;
+    RtlZeroMemory(Entry, sizeof(*Entry));
+    if (++g_ThumbnailId == 0)
+        ++g_ThumbnailId;
+    Entry->Process = Owner->peProcess;
+    Entry->Id = g_ThumbnailId;
+    Entry->Thumbnail.Source = Request->Thumbnail.Source;
+    Entry->Thumbnail.Destination = Request->Thumbnail.Destination;
+    Entry->Thumbnail.Opacity = 255;
+    InsertTailList(&g_Thumbnails, &Entry->Link);
+    Request->Id = Entry->Id;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+IntCompositionUpdateThumbnail(_Inout_ DWM_THUMBNAIL *Thumbnail, _In_ const DWM_THUMBNAIL *New)
+{
+    const ULONG Known = DWM_THUMBNAIL_VISIBLE | DWM_THUMBNAIL_CLIENT_ONLY | DWM_THUMBNAIL_HAS_SOURCE |
+                        DWM_THUMBNAIL_HAS_DESTINATION;
+
+    if ((New->Flags & ~Known) != 0 || New->Opacity > 255)
+        return STATUS_INVALID_PARAMETER;
+    Thumbnail->Flags = New->Flags;
+    Thumbnail->Opacity = New->Opacity;
+    Thumbnail->SourceRect = New->SourceRect;
+    Thumbnail->DestinationRect = New->DestinationRect;
+    IntCompositionThumbnailsChanged();
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+IntCompositionDwmThumbnail(_Inout_ PVOID pUser)
+{
+    DWM_THUMBNAIL_REQUEST Request = {0};
+    NTSTATUS Status = STATUS_SUCCESS;
+    THUMBNAIL_ENTRY *Entry = NULL;
+    PLIST_ENTRY Link;
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(pUser, sizeof(Request), sizeof(ULONG));
+        Request = *(PDWM_THUMBNAIL_REQUEST)pUser;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (Request.StructSize != sizeof(Request))
+        return STATUS_INVALID_PARAMETER;
+    if (Request.Operation != DWM_THUMBNAIL_REGISTER)
+    {
+        for (Link = g_Thumbnails.Flink; Link != &g_Thumbnails && Entry == NULL; Link = Link->Flink)
+        {
+            Entry = CONTAINING_RECORD(Link, THUMBNAIL_ENTRY, Link);
+            if (Entry->Id != Request.Id || Entry->Process != PsGetCurrentProcess())
+                Entry = NULL;
+        }
+        if (Entry == NULL)
+            return STATUS_INVALID_HANDLE;
+    }
+
+    switch (Request.Operation)
+    {
+        case DWM_THUMBNAIL_REGISTER:
+            Status = IntCompositionRegisterThumbnail(&Request);
+            if (!NT_SUCCESS(Status))
+                return Status;
+            Entry = CONTAINING_RECORD(g_Thumbnails.Blink, THUMBNAIL_ENTRY, Link);
+            ASSERT(Entry->Id == Request.Id);
+            break;
+
+        case DWM_THUMBNAIL_UNREGISTER:
+            RemoveEntryList(&Entry->Link);
+            ExFreePoolWithTag(Entry, 'nTwD');
+            IntCompositionThumbnailsChanged();
+            return STATUS_SUCCESS;
+
+        case DWM_THUMBNAIL_UPDATE:
+            return IntCompositionUpdateThumbnail(&Entry->Thumbnail, &Request.Thumbnail);
+
+        case DWM_THUMBNAIL_QUERY:
+            Request.Thumbnail = Entry->Thumbnail;
+            break;
+
+        default:
+            return STATUS_INVALID_PARAMETER;
+    }
+
+    _SEH2_TRY
+    {
+        *(PDWM_THUMBNAIL_REQUEST)pUser = Request;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status) && Request.Operation == DWM_THUMBNAIL_REGISTER)
+    {
+        RemoveEntryList(&Entry->Link);
+        ExFreePoolWithTag(Entry, 'nTwD');
+    }
+    return Status;
 }
 
 /* Subtract pwnd's window rect (narrowed by its window region, if any) from

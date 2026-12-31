@@ -59,6 +59,11 @@ BOOL DwmGpuComposeWindow(const struct _DWM_WIN *Window, const BYTE *Pixels,
                          LONG OriginX, LONG OriginY);
 BOOL DwmGpuComposeAnimatedWindow(const struct _DWM_WIN *Window, const BYTE *Pixels,
                                  LONG OriginX, LONG OriginY);
+/* Draws the source window scaled into its destination window, over what that window shows */
+void DwmGpuComposeShowThumbnails(BOOL Shown);
+BOOL DwmGpuComposeThumbnail(const struct _DWM_THUMBNAIL *Thumbnail, const struct _DWM_WIN *Source,
+                            const struct _DWM_WIN *Destination, ULONG Children, const BYTE *Pixels,
+                            LONG OriginX, LONG OriginY);
 void DwmGpuComposeCommitStableWindow(const struct _DWM_WIN *Window);
 BOOL DwmGpuComposeVisualTree(const struct _DWM_WIN *Window, BOOL Topmost,
                              LONG OriginX, LONG OriginY);

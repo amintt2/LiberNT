@@ -516,7 +516,7 @@ IntFlipStays(DWM_FRAME_HEADER *Frame, PWND const *Windows, ULONG Count)
     Top = IntFlipTop(Windows, Count, &g_Flip.Monitor);
     if (!Top || (ULONG_PTR)UserHMGetHandle(Top) != g_Flip.Window || !gpqForeground ||
         gpqForeground->spwndActive != Top || IntDCompositionQueryWindowTargets(Top) ||
-        g_DwmClosedCount || Frame->ScreenReadRequest || (Frame->PointerHandle && IntFlipPointerOver(&g_Flip.Monitor)))
+        g_DwmClosedCount || Frame->ThumbnailCount || Frame->ScreenReadRequest || (Frame->PointerHandle && IntFlipPointerOver(&g_Flip.Monitor)))
     {
         IntFlipEvent();
         return FALSE;

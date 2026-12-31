@@ -1083,6 +1083,60 @@ static BOOL g_composeDetached;
 
 #define DWM_OCCLUDED_FRAME_MS 16
 
+static ULONG
+DwmWindowChildren(const DWM_WIN *Windows, ULONG Count, ULONG Window)
+{
+    ULONG Last = Window;
+
+    if (!(Windows[Window].LayerFlags & DWM_WINDOW_HAS_CHILD_LAYERS))
+        return 0;
+    while (Last + 1 < Count && !(Windows[Last].LayerFlags & DWM_WINDOW_LAST_CHILD_LAYER))
+        ++Last;
+    return Last - Window;
+}
+
+/* Index is the last entry of the destination window */
+static BOOL
+DwmComposeThumbnails(const DWM_FRAME_HEADER *Frame, const DWM_WIN *Windows, ULONG Index, BOOL *Stale)
+{
+    const DWM_THUMBNAIL *Thumbnails = (const DWM_THUMBNAIL *)(g_buf + DWM_THUMBNAILARRAY_BASE);
+    ULONG Slot, Destination, Source;
+
+    if ((Windows[Index].LayerFlags & DWM_WINDOW_HAS_CHILD_LAYERS) || Windows[Index].WindowHandle == 0)
+        return TRUE;
+    for (Destination = 0; Windows[Destination].WindowHandle != Windows[Index].WindowHandle; ++Destination);
+    if (Windows[Destination].AnimFlags != 0)
+        return TRUE;
+
+    for (Slot = 0; Slot < Frame->ThumbnailCount; ++Slot)
+    {
+        const BYTE *Pixels = NULL;
+
+        if (Thumbnails[Slot].Destination != Windows[Index].WindowHandle)
+            continue;
+        for (Source = 0; Source < Frame->Count; ++Source)
+        {
+            if (Windows[Source].WindowHandle == Thumbnails[Slot].Source)
+                break;
+        }
+        if (Source == Frame->Count)
+            continue;
+        if (DwmGpuComposeNeedsSurfacePixels(&Windows[Source]))
+        {
+            Pixels = DwmGetSurfaceView(&Windows[Source]);
+            if (Pixels == NULL)
+            {
+                *Stale = TRUE;
+                return FALSE;
+            }
+        }
+        if (!DwmGpuComposeThumbnail(&Thumbnails[Slot], &Windows[Source], &Windows[Destination],
+                                    DwmWindowChildren(Windows, Frame->Count, Source), Pixels, g_originX, g_originY))
+            return FALSE;
+    }
+    return TRUE;
+}
+
 /* Whether a client published a Direct3D frame since the last call; such a client waits for its buffer. */
 static BOOL
 DwmHasNewDxFrame(const DWM_WIN *Windows, ULONG Count)
@@ -1132,6 +1186,7 @@ DwmComposeLoop(HANDLE hStopEvent)
     BOOL forceFull = TRUE;
     BOOL fading;
     BOOL backdropStale = TRUE;
+    BOOL thumbnailsShown = FALSE;
     BOOL pointerChanged;
     ULONG screenRead = 0;
     ULONG screenCaptureProbes = 0;
@@ -1437,6 +1492,7 @@ DwmComposeLoop(HANDLE hStopEvent)
             hdr->Count > DWM_MAX_WINDOWS ||
             hdr->BlurRectCount > DWM_MAX_BLUR_RECTS ||
             hdr->ShapeRectCount > DWM_MAX_SHAPE_RECTS ||
+            hdr->ThumbnailCount > DWM_MAX_THUMBNAILS ||
             hdr->ScreenW > MAXLONG || hdr->ScreenH > MAXLONG)
         {
             DwmLog("DWM: invalid frame metadata\n");
@@ -1566,6 +1622,12 @@ DwmComposeLoop(HANDLE hStopEvent)
         ULONGLONG dcompBatchSeq = 0;
 
         DwmVisualTreePull(&dcompBatchSeq, &dcompChanged, &dcompAnimating);
+
+        /* TODO: redraw only the thumbnails whose source changed */
+        if ((thumbnailsShown || hdr->ThumbnailCount != 0) && (hdr->Dirty || dcompChanged || dcompAnimating))
+            forceFull = TRUE;
+        thumbnailsShown = hdr->ThumbnailCount != 0;
+        DwmGpuComposeShowThumbnails(thumbnailsShown);
 
         pointerChanged = DwmPointerUpdate(hdcScreen, hdr);
         screenRead = hdr->ScreenReadRequest;
@@ -1913,6 +1975,8 @@ DwmComposeLoop(HANDLE hStopEvent)
                             DwmGpuComposeCommitStableWindow(&wins[i]);
                         }
                     }
+                    if (gpuFrame && hdr->ThumbnailCount != 0)
+                        gpuFrame = DwmComposeThumbnails(hdr, wins, i, &gpuStale);
                 }
 
                 if (gpuFrame && (screenRead != 0 || (screenMirrorNeeded != 0 && !screenMirrorPrimed)))
