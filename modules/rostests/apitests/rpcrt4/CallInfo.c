@@ -1,0 +1,292 @@
+/*
+ * PROJECT:     LiberNT API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Test for fast binding handles, notifications about clients and questions about the current call
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
+#include <apitest.h>
+#include <stdio.h>
+#include <winsock2.h>
+#include <rpc.h>
+#include <rpcasync.h>
+#include <rpcdcep.h>
+
+#include "callinfo_s.h"
+
+#define TEST_TIMEOUT 20000
+
+static HANDLE Subscribed, Finished;
+
+long s_Inspect(handle_t Binding, long Transport, long Tcp)
+{
+    RPC_ASYNC_NOTIFICATION_INFO Info = { { 0 } };
+    unsigned long Size, Format, Queued;
+    RPC_BINDING_HANDLE Current = NULL;
+    struct sockaddr_in Address;
+    unsigned int Type;
+    RPC_STATUS Status;
+
+    Status = RpcServerInqBindingHandle(&Current);
+    ok(Status == RPC_S_OK, "RpcServerInqBindingHandle returned %ld\n", Status);
+    ok(Current == Binding, "current handle %p, expected %p\n", Current, Binding);
+
+    Type = 0x5555;
+    Status = I_RpcServerInqTransportType(&Type);
+    ok(Status == RPC_S_OK, "I_RpcServerInqTransportType returned %ld\n", Status);
+    ok(Type == (unsigned int)Transport, "transport %u, expected %ld\n", Type, Transport);
+    Type = 0x5555;
+    Status = I_RpcBindingInqTransportType(Binding, &Type);
+    ok(Status == RPC_S_OK, "I_RpcBindingInqTransportType returned %ld\n", Status);
+    ok(Type == (unsigned int)Transport, "transport %u, expected %ld\n", Type, Transport);
+
+    if (Tcp)
+    {
+        Size = sizeof(Address);
+        Format = 0;
+        memset(&Address, 0, sizeof(Address));
+        Status = I_RpcServerInqLocalConnAddress(Binding, &Address, &Size, &Format);
+        ok(Status == RPC_S_OK, "I_RpcServerInqLocalConnAddress returned %ld\n", Status);
+        ok(Format == RPC_P_ADDR_FORMAT_TCP_IPV4, "format %lu\n", Format);
+        ok(Address.sin_family == AF_INET, "family %u\n", Address.sin_family);
+        ok(Address.sin_port == htons(53161), "port %u\n", ntohs(Address.sin_port));
+        ok(Address.sin_addr.s_addr == htonl(INADDR_LOOPBACK), "address %lx\n", ntohl(Address.sin_addr.s_addr));
+    }
+
+    Info.hEvent = Finished;
+    Status = RpcServerSubscribeForNotification(NULL, RpcNotificationClientDisconnect, RpcNotificationTypeNone, &Info);
+    ok(Status == RPC_S_INVALID_ARG, "no type: %ld\n", Status);
+    Status = RpcServerSubscribeForNotification(NULL, 0x10, RpcNotificationTypeEvent, &Info);
+    ok(Status == RPC_S_CANNOT_SUPPORT, "unknown notification: %ld\n", Status);
+    Status = RpcServerSubscribeForNotification(NULL, RpcNotificationClientDisconnect, RpcNotificationTypeEvent, &Info);
+    ok(Status == RPC_S_OK, "RpcServerSubscribeForNotification returned %ld\n", Status);
+    Queued = 0x5555;
+    Status = RpcServerUnsubscribeForNotification(NULL, RpcNotificationClientDisconnect, &Queued);
+    ok(Status == RPC_S_OK, "RpcServerUnsubscribeForNotification returned %ld\n", Status);
+    ok(Queued == 0, "%lu notifications for a present client\n", Queued);
+    return 0x1234;
+}
+
+long s_WaitForDisconnect(handle_t Binding)
+{
+    RPC_ASYNC_NOTIFICATION_INFO Info = { { 0 } };
+    unsigned long Queued = 0x5555;
+    RPC_STATUS Status;
+    DWORD Wait;
+
+    Info.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ok(Info.hEvent != NULL, "CreateEventW failed: %lu\n", GetLastError());
+    Status = RpcServerSubscribeForNotification(Binding, RpcNotificationClientDisconnect, RpcNotificationTypeEvent,
+                                               &Info);
+    ok(Status == RPC_S_OK, "RpcServerSubscribeForNotification returned %ld\n", Status);
+    SetEvent(Subscribed);
+
+    if (Status == RPC_S_OK)
+    {
+        Wait = WaitForSingleObject(Info.hEvent, TEST_TIMEOUT);
+        ok(Wait == WAIT_OBJECT_0, "the client is gone, but the wait returned %lu\n", Wait);
+        Status = RpcServerUnsubscribeForNotification(Binding, RpcNotificationClientDisconnect, &Queued);
+        ok(Status == RPC_S_OK, "RpcServerUnsubscribeForNotification returned %ld\n", Status);
+        ok(Queued == 1, "%lu notifications\n", Queued);
+    }
+    CloseHandle(Info.hEvent);
+    SetEvent(Finished);
+    return 0;
+}
+
+static RPC_STATUS CreateLocalBinding(PCWSTR Endpoint, RPC_BINDING_HANDLE *Binding)
+{
+    RPC_BINDING_HANDLE_TEMPLATE_V1_W Template = { 1 };
+    RPC_BINDING_HANDLE_OPTIONS_V1 Options = { 1 };
+
+    Template.ProtocolSequence = RPC_PROTSEQ_LRPC;
+    Template.StringEndpoint = (RPC_WSTR)Endpoint;
+    Options.ComTimeout = RPC_C_BINDING_DEFAULT_TIMEOUT;
+    return RpcBindingCreateW(&Template, NULL, &Options, Binding);
+}
+
+static void CallInspect(RPC_BINDING_HANDLE Binding, long Transport, long Tcp)
+{
+    long Result;
+
+    RpcTryExcept
+    {
+        Result = Inspect(Binding, Transport, Tcp);
+        ok(Result == 0x1234, "the call returned %lx\n", Result);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ok(0, "the call raised %lx\n", RpcExceptionCode());
+    }
+    RpcEndExcept;
+}
+
+/* Runs in another process, which is terminated during the call. */
+static void RunClient(PCSTR Endpoint)
+{
+    RPC_BINDING_HANDLE Binding = NULL;
+    WCHAR EndpointW[64];
+    RPC_STATUS Status;
+
+    MultiByteToWideChar(CP_ACP, 0, Endpoint, -1, EndpointW, ARRAYSIZE(EndpointW));
+    Status = CreateLocalBinding(EndpointW, &Binding);
+    ok(Status == RPC_S_OK, "RpcBindingCreateW returned %ld\n", Status);
+    if (Status != RPC_S_OK)
+        return;
+    RpcTryExcept
+    {
+        WaitForDisconnect(Binding);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ok(0, "the call raised %lx\n", RpcExceptionCode());
+    }
+    RpcEndExcept;
+    RpcBindingFree(&Binding);
+}
+
+static void TestTemplates(void)
+{
+    RPC_BINDING_HANDLE_TEMPLATE_V1_W Template = { 1 };
+    RPC_BINDING_HANDLE Binding = NULL;
+    UUID Object = { 0x12345678, 1, 2, { 3, 4, 5, 6, 7, 8, 9, 10 } }, Found;
+    RPC_STATUS Status;
+
+    Template.ProtocolSequence = RPC_PROTSEQ_TCP;
+    Status = RpcBindingCreateW(&Template, NULL, NULL, &Binding);
+    ok(Status == RPC_S_CANNOT_SUPPORT, "TCP: %ld\n", Status);
+
+    Template.ProtocolSequence = RPC_PROTSEQ_LRPC;
+    Template.StringEndpoint = (RPC_WSTR)L"LiberNTNoServer";
+    Template.Flags = RPC_BHT_OBJECT_UUID_VALID;
+    Template.ObjectUuid = Object;
+    Status = RpcBindingCreateW(&Template, NULL, NULL, &Binding);
+    ok(Status == RPC_S_OK, "RpcBindingCreateW returned %ld\n", Status);
+    if (Status != RPC_S_OK)
+        return;
+    memset(&Found, 0, sizeof(Found));
+    Status = RpcBindingInqObject(Binding, &Found);
+    ok(Status == RPC_S_OK, "RpcBindingInqObject returned %ld\n", Status);
+    ok(!memcmp(&Found, &Object, sizeof(Found)), "wrong object\n");
+    Status = RpcBindingBind(NULL, Binding, CallInfo_v1_0_c_ifspec);
+    ok(Status == RPC_S_SERVER_UNAVAILABLE, "no server: %ld\n", Status);
+    RpcBindingFree(&Binding);
+}
+
+static void TestMutex(void)
+{
+    I_RPC_MUTEX Mutex = NULL;
+
+    I_RpcRequestMutex(&Mutex);
+    ok(Mutex != NULL, "no mutex\n");
+    I_RpcRequestMutex(&Mutex);
+    I_RpcClearMutex(Mutex);
+    I_RpcClearMutex(Mutex);
+    I_RpcDeleteMutex(Mutex);
+}
+
+static void TestDisconnect(PCWSTR Endpoint)
+{
+    PROCESS_INFORMATION Process;
+    STARTUPINFOA Startup = { sizeof(Startup) };
+    char Command[MAX_PATH + 100];
+    HANDLE Handles[2];
+    char **Arguments;
+    DWORD Wait;
+    BOOL Ret;
+
+    winetest_get_mainargs(&Arguments);
+    snprintf(Command, sizeof(Command), "\"%s\" CallInfo %ls", Arguments[0], Endpoint);
+    Ret = CreateProcessA(NULL, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process);
+    ok(Ret, "CreateProcessA failed: %lu\n", GetLastError());
+    if (!Ret)
+        return;
+
+    Handles[0] = Subscribed;
+    Handles[1] = Process.hProcess;
+    Wait = WaitForMultipleObjects(2, Handles, FALSE, TEST_TIMEOUT);
+    ok(Wait == WAIT_OBJECT_0, "the client did not call: %lu\n", Wait);
+    TerminateProcess(Process.hProcess, 0);
+    if (Wait == WAIT_OBJECT_0)
+    {
+        Wait = WaitForSingleObject(Finished, 2 * TEST_TIMEOUT);
+        ok(Wait == WAIT_OBJECT_0, "the server routine did not end: %lu\n", Wait);
+    }
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+}
+
+START_TEST(CallInfo)
+{
+    RPC_BINDING_HANDLE Binding = NULL;
+    RPC_WSTR StringBinding = NULL;
+    WCHAR Endpoint[64];
+    RPC_STATUS Status;
+    unsigned int Value;
+    char **Arguments;
+
+    if (winetest_get_mainargs(&Arguments) > 2)
+    {
+        RunClient(Arguments[2]);
+        return;
+    }
+
+    Status = RpcServerInqBindingHandle(&Binding);
+    ok(Status == RPC_S_NO_CALL_ACTIVE, "no call: %ld\n", Status);
+    Status = I_RpcServerInqTransportType(&Value);
+    ok(Status == RPC_S_NO_CALL_ACTIVE, "no call: %ld\n", Status);
+    TestMutex();
+    TestTemplates();
+
+    Subscribed = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Finished = CreateEventW(NULL, TRUE, FALSE, NULL);
+    swprintf(Endpoint, ARRAYSIZE(Endpoint), L"LiberNTCallInfo%lu", GetCurrentProcessId());
+    Status = RpcServerUseProtseqEpW((RPC_WSTR)L"ncalrpc", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_WSTR)Endpoint, NULL);
+    ok(Status == RPC_S_OK, "ncalrpc: %ld\n", Status);
+    Status = RpcServerUseProtseqEpW((RPC_WSTR)L"ncacn_ip_tcp", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_WSTR)L"53161",
+                                    NULL);
+    ok(Status == RPC_S_OK, "ncacn_ip_tcp: %ld\n", Status);
+    Status = RpcServerRegisterIfEx(s_CallInfo_v1_0_s_ifspec, NULL, NULL, RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH,
+                                   RPC_C_LISTEN_MAX_CALLS_DEFAULT, NULL);
+    ok(Status == RPC_S_OK, "RpcServerRegisterIfEx returned %ld\n", Status);
+    Status = RpcServerListen(1, RPC_C_LISTEN_MAX_CALLS_DEFAULT, TRUE);
+    ok(Status == RPC_S_OK, "RpcServerListen returned %ld\n", Status);
+
+    Status = CreateLocalBinding(Endpoint, &Binding);
+    ok(Status == RPC_S_OK, "RpcBindingCreateW returned %ld\n", Status);
+    if (Status == RPC_S_OK)
+    {
+        Status = RpcBindingBind(NULL, Binding, CallInfo_v1_0_c_ifspec);
+        ok(Status == RPC_S_OK, "RpcBindingBind returned %ld\n", Status);
+        Value = 0x5555;
+        Status = I_RpcBindingIsServerLocal(Binding, &Value);
+        ok(Status == RPC_S_OK && Value == TRUE, "local server: %ld, flag %u\n", Status, Value);
+        CallInspect(Binding, TRANSPORT_TYPE_LPC, FALSE);
+        Status = RpcBindingUnbind(Binding);
+        ok(Status == RPC_S_OK, "RpcBindingUnbind returned %ld\n", Status);
+        RpcBindingFree(&Binding);
+    }
+
+    Status = RpcStringBindingComposeW(NULL, (RPC_WSTR)L"ncacn_ip_tcp", (RPC_WSTR)L"127.0.0.1", (RPC_WSTR)L"53161",
+                                      NULL, &StringBinding);
+    ok(Status == RPC_S_OK, "RpcStringBindingComposeW returned %ld\n", Status);
+    Status = RpcBindingFromStringBindingW(StringBinding, &Binding);
+    ok(Status == RPC_S_OK, "RpcBindingFromStringBindingW returned %ld\n", Status);
+    RpcStringFreeW(&StringBinding);
+    if (Status == RPC_S_OK)
+    {
+        CallInspect(Binding, TRANSPORT_TYPE_CN, TRUE);
+        RpcBindingFree(&Binding);
+    }
+
+    TestDisconnect(Endpoint);
+
+    Status = RpcMgmtStopServerListening(NULL);
+    ok(Status == RPC_S_OK, "RpcMgmtStopServerListening returned %ld\n", Status);
+    Status = RpcMgmtWaitServerListen();
+    ok(Status == RPC_S_OK, "RpcMgmtWaitServerListen returned %ld\n", Status);
+    Status = RpcServerUnregisterIf(s_CallInfo_v1_0_s_ifspec, NULL, TRUE);
+    ok(Status == RPC_S_OK, "RpcServerUnregisterIf returned %ld\n", Status);
+    CloseHandle(Subscribed);
+    CloseHandle(Finished);
+}

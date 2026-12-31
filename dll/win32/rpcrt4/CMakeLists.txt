@@ -34,6 +34,7 @@ list(APPEND SOURCE
     rpc_assoc.c
     rpc_async.c
     rpc_binding.c
+    rpc_binding_ex.c
     rpc_cert.c
     rpc_epmap.c
     rpc_message.c

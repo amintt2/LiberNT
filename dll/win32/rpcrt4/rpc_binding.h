@@ -103,6 +103,11 @@ typedef struct _RpcConnection
   struct list protseq_entry;
   struct _RpcServerProtseq *protseq;
   struct _RpcBinding *server_binding;
+#ifdef __LIBERNT__
+  RPC_ASYNC_STATE *server_async; /* the current call if its server routine is asynchronous */
+  BOOL read_closed; /* this server stopped reading, the client may still be there */
+  BOOL client_gone; /* guarded by the lock of the notifications */
+#endif
 } RpcConnection;
 
 struct connection_ops {
@@ -173,6 +178,11 @@ RPC_STATUS RPCRT4_CreateConnection(RpcConnection** Connection, BOOL server, LPCS
     RpcQualityOfService *QOS, LPCWSTR CookieAuth);
 RpcConnection *RPCRT4_GrabConnection( RpcConnection *conn );
 void RPCRT4_ReleaseConnection(RpcConnection* Connection);
+#ifdef __LIBERNT__
+RPC_STATUS RPCRT4_InqConnectionAddress(RpcConnection *connection, BOOL remote, void *buffer, ULONG *size, ULONG *format);
+void RPCRT4_NotifyClientDisconnect(RpcConnection *connection);
+void RPCRT4_DropNotifications(RpcConnection *connection);
+#endif
 RPC_STATUS RPCRT4_OpenClientConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_CloseConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_IsServerListening(const char *protseq, const char *endpoint);

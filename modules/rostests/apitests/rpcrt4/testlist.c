@@ -11,6 +11,7 @@
 extern void func_EncodingServices(void);
 extern void func_EndpointSecurity(void);
 extern void func_AsyncCall(void);
+extern void func_CallInfo(void);
 extern void func_CertPrincipal(void);
 extern void func_ClientLocal(void);
 extern void func_ContextBinding(void);
@@ -32,6 +33,7 @@ const struct test winetest_testlist[] =
     { "EncodingServices", func_EncodingServices },
     { "EndpointSecurity", func_EndpointSecurity },
     { "AsyncCall", func_AsyncCall },
+    { "CallInfo", func_CallInfo },
     { "CertPrincipal", func_CertPrincipal },
     { "ClientLocal", func_ClientLocal },
     { "ContextBinding", func_ContextBinding },

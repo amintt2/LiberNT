@@ -1027,6 +1027,7 @@ RPC_STATUS WINAPI RpcBindingToStringBindingW( RPC_BINDING_HANDLE Binding, RPC_WS
   return ret;
 }
 
+#ifndef __LIBERNT__ /* rpc_binding_ex.c */
 /***********************************************************************
  *             I_RpcBindingInqTransportType (RPCRT4.@)
  */
@@ -1037,6 +1038,7 @@ RPC_STATUS WINAPI I_RpcBindingInqTransportType( RPC_BINDING_HANDLE Binding, unsi
   *Type = TRANSPORT_TYPE_LPC;
   return RPC_S_OK;
 }
+#endif
 
 /***********************************************************************
  *             I_RpcBindingSetAsync (RPCRT4.@)

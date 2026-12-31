@@ -1668,7 +1668,12 @@ void WINAPI NdrServerCall( PRPC_MESSAGE msg )
  */
 void WINAPI NdrServerCallAll( PRPC_MESSAGE msg )
 {
+#ifdef __LIBERNT__
+    /* The server only agrees on NDR, and the server information describes the calls in NDR. */
+    NdrServerCall2(msg);
+#else
     FIXME("%p stub\n", msg);
+#endif
 }
 
 /* Helper for ndr_async_client_call, to factor out the part that may or may not be
@@ -2234,6 +2239,10 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
 
     pAsync->StubInfo = async_call_data;
     pAsync->RuntimeInfo = pRpcMsg->Handle;
+#ifdef __LIBERNT__
+    if (pRpcMsg->Handle && ((RpcBinding *)pRpcMsg->Handle)->FromConn)
+        ((RpcBinding *)pRpcMsg->Handle)->FromConn->server_async = pAsync;
+#endif
     TRACE("pAsync %p, pAsync->StubInfo %p, pFormat %p\n", pAsync, pAsync->StubInfo, async_call_data->pHandleFormat);
 
     /* add the implicit pAsync pointer as the first arg to the function */

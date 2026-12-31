@@ -692,6 +692,9 @@ static void RPCRT4_process_packet(RpcConnection* conn, RpcPktHdr* hdr,
                                   ULONG auth_length)
 {
   msg->Handle = (RPC_BINDING_HANDLE)conn->server_binding;
+#ifdef __LIBERNT__
+  conn->server_async = NULL;
+#endif
 
   switch (hdr->common.ptype) {
     case PKT_BIND:
@@ -839,6 +842,9 @@ static DWORD CALLBACK RPCRT4_io_thread(LPVOID the_arg)
     }
   }
 exit:
+#ifdef __LIBERNT__
+  if (!conn->read_closed) RPCRT4_NotifyClientDisconnect(conn);
+#endif
   RPCRT4_ReleaseConnection(conn);
   return 0;
 }
@@ -905,6 +911,9 @@ static DWORD CALLBACK RPCRT4_server_thread(LPVOID the_arg)
   LIST_FOR_EACH_ENTRY(conn, &cps->connections, RpcConnection, protseq_entry)
   {
     RPCRT4_GrabConnection(conn);
+#ifdef __LIBERNT__
+    conn->read_closed = TRUE;
+#endif
     rpcrt4_conn_close_read(conn);
   }
   LeaveCriticalSection(&cps->cs);
