@@ -583,6 +583,8 @@ extern void func_unexpected_handler(void);
 extern void func_o_math(void);
 extern void func_complex_forms(void);
 extern void func_o_string(void);
+extern void func_o_ctype(void);
+extern void func_o_convert(void);
 
 const struct test winetest_testlist[] =
 {
@@ -1165,5 +1167,7 @@ const struct test winetest_testlist[] =
     { "o_math", func_o_math },
     { "complex_forms", func_complex_forms },
     { "o_string", func_o_string },
+    { "o_ctype", func_o_ctype },
+    { "o_convert", func_o_convert },
     { 0, 0 }
 };

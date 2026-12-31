@@ -563,6 +563,8 @@ search_lfind.c
     o_math.c
     complex_forms.c
     o_string.c
+    o_ctype.c
+    o_convert.c
     testlist.c
     _mbctohira_l.c
 )
