@@ -117,13 +117,15 @@ NdisCoDereferenceObject(
     _Inout_ PNDIS_CO_OBJECT Object)
 {
     LONG References = InterlockedDecrement(&Object->References);
-    ULONG Signature = Object->Signature;
     PADAPTER_BINDING Binding = NULL;
+    ULONG Signature;
 
     ASSERT(References >= 0);
     if (References != 0)
         return;
 
+    /* Only the last owner may still read the object */
+    Signature = Object->Signature;
     Object->Signature = 0;
     switch (Signature)
     {
