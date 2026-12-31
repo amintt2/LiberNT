@@ -57,7 +57,6 @@ typedef struct _WND_DATA
     RECT rcCaptionButtons[4];
     BOOL CaptionButtonLeft[4];
     ULONG DwmCaption[DWM_CAPTION_BUTTONS + 2];
-    ULONG ResizeOnlyFrame;
     UINT lastHitTest;
     BOOL HasAppDefinedRgn;
     BOOL HasThemeRgn;
@@ -152,6 +151,8 @@ typedef enum {
 
 LRESULT CALLBACK ThemeWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, WNDPROC DefWndProc);
 void ThemeCalculateCaptionButtonsPos(HWND hWnd, HTHEME htheme);
+void ThemeUpdateResizeOnlyFrame(HWND hWnd);
+void ThemeDwmForgetFrame(HWND hWnd);
 BOOL ThemeDwmHasCaptionButtons(HWND hWnd, const WINDOWINFO *wi);
 BOOL ThemeHasCustomCaptionInset(HWND hWnd, const WINDOWINFO *wi);
 void ThemeDwmRepaintCaptionButtons(HWND hWnd);

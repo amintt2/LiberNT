@@ -331,7 +331,10 @@ static BOOL CALLBACK ThemeCleanupWndContext(HWND hWnd, LPARAM msg)
         EnumChildWindows (hWnd, ThemeCleanupChildWndContext, 0);
         GetWindowThreadProcessId(hWnd, &ProcessId);
         if (ProcessId == GetCurrentProcessId())
+        {
             UXTHEME_ClearNonClientLiquidProperties(hWnd);
+            ThemeDwmForgetFrame(hWnd);
+        }
     }
 
     return TRUE;
@@ -562,6 +565,7 @@ ThemeDwmUpdateThemedFrame(HWND hWnd)
         SetPropW(hWnd, DWM_PROP_THEMED_FRAME, (HANDLE)1);
     else
         RemovePropW(hWnd, DWM_PROP_THEMED_FRAME);
+    ThemeUpdateResizeOnlyFrame(hWnd);
 }
 
 static VOID
@@ -750,7 +754,10 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
             if(UXTHEME_IsAppThemed() && (GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
                 ThemeCalculateCaptionButtonsPos(hWnd, NULL);
             else
+            {
                 UXTHEME_ClearNonClientLiquidProperties(hWnd);
+                ThemeDwmUpdateCaptionButtons(hWnd);
+            }
 
             pwndData->DirtyThemeRegion = TRUE;
             break;

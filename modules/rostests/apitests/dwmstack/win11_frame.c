@@ -15,6 +15,8 @@
 #define CAPTION_BAND 40
 #define OWN_COLOR 0x3060A0u
 
+typedef HRESULT (WINAPI *SET_VISUAL_STYLE)(PCWSTR, PCWSTR, PCWSTR, ULONG);
+
 static BOOL s_OwnCaption;
 static ULONG s_ClientPixel;
 
@@ -366,6 +368,62 @@ TestShortExtension(VOID)
         ok(Top < Height || Last == Height - 1, "With a frame of %ld rows the close button ends at row %ld\n", Top, Last);
     }
     DestroyWindow(Frame);
+}
+
+static VOID
+CheckThemeFrame(HWND Frame, BOOL Themed, PCSTR Name)
+{
+    RECT Window, Visible;
+    LONG Inset;
+
+    DwmFlush();
+    ok(GetWindowRect(Frame, &Window) &&
+           DwmGetWindowAttribute(Frame, DWMWA_EXTENDED_FRAME_BOUNDS, &Visible, sizeof(Visible)) == S_OK,
+       "%s: no frame bounds\n", Name);
+    Inset = Themed ? GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER) - GetSystemMetrics(SM_CXBORDER) : 0;
+    ok(Visible.left - Window.left == Inset && Window.right - Visible.right == Inset,
+       "%s: the visible frame is %s in the window %s, the invisible border should be %ld\n", Name,
+       wine_dbgstr_rect(&Visible), wine_dbgstr_rect(&Window), Inset);
+    ok(!GetPropW(Frame, DWM_PROP_RESIZE_ONLY_FRAME) == !Themed, "%s: the border policy is %p\n", Name,
+       GetPropW(Frame, DWM_PROP_RESIZE_ONLY_FRAME));
+}
+
+START_TEST(win11_theme_switch)
+{
+    WNDCLASSW Class = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, (HBRUSH)(COLOR_WINDOW + 1), NULL,
+                        L"Win11Switch" };
+    SET_VISUAL_STYLE SetVisualStyle = (SET_VISUAL_STYLE)GetProcAddress(GetModuleHandleW(L"uxtheme.dll"), MAKEINTRESOURCEA(65));
+    WCHAR Path[MAX_PATH], Color[64], Size[64];
+    HWND Menu, NoMenu;
+
+    if (!IsThemeActive() || !SetVisualStyle ||
+        FAILED(GetCurrentThemeName(Path, ARRAYSIZE(Path), Color, ARRAYSIZE(Color), Size, ARRAYSIZE(Size))))
+    {
+        skip("The visual style is not active\n");
+        return;
+    }
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    ok(RegisterClassW(&Class) != 0, "RegisterClass failed with %lu\n", GetLastError());
+    Menu = CreateWindowExW(0, Class.lpszClassName, L"Menu", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 400, 300, NULL,
+                           NULL, Class.hInstance, NULL);
+    NoMenu = CreateWindowExW(0, Class.lpszClassName, L"No menu", WS_CAPTION | WS_THICKFRAME | WS_VISIBLE, 300, 200, 400, 300,
+                             NULL, NULL, Class.hInstance, NULL);
+    ok(Menu && NoMenu, "CreateWindowEx failed with %lu\n", GetLastError());
+    Pump();
+    CheckThemeFrame(Menu, TRUE, "window menu, theme on");
+    CheckThemeFrame(NoMenu, TRUE, "no window menu, theme on");
+    ok(SetVisualStyle(NULL, NULL, NULL, 0) == S_OK, "The visual style was not turned off\n");
+    Pump();
+    ok(!IsThemeActive(), "The visual style is still active\n");
+    CheckThemeFrame(Menu, FALSE, "window menu, theme off");
+    CheckThemeFrame(NoMenu, FALSE, "no window menu, theme off");
+    ok(SetVisualStyle(Path, Color, Size, 0) == S_OK, "The visual style was not turned on again\n");
+    Pump();
+    CheckThemeFrame(Menu, TRUE, "window menu, theme on again");
+    CheckThemeFrame(NoMenu, TRUE, "no window menu, theme on again");
+    DestroyWindow(NoMenu);
+    DestroyWindow(Menu);
+    UnregisterClassW(Class.lpszClassName, Class.hInstance);
 }
 
 START_TEST(win11_frame)

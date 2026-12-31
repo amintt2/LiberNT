@@ -516,14 +516,30 @@ ThemeCaptionButtonIsLeft(INT OffsetType, const RECT *ButtonRect, const RECT *Win
     }
 }
 
-static VOID
-ThemeSetResizeOnlyFrame(HWND hWnd, PWND_DATA pwndData, ULONG ResizeOnly)
+void
+ThemeUpdateResizeOnlyFrame(HWND hWnd)
 {
-    if (pwndData->ResizeOnlyFrame == ResizeOnly)
+    LNT_CAPTION_METRICS Metrics;
+    ULONG_PTR ResizeOnly = 0;
+    HTHEME hTheme = NULL;
+    UINT Dpi;
+
+    if (GetAncestor(hWnd, GA_PARENT) != GetDesktopWindow())
         return;
-    pwndData->ResizeOnlyFrame = ResizeOnly;
+    if (UXTHEME_IsAppThemed())
+        hTheme = GetNCCaptionTheme(hWnd, GetWindowLongW(hWnd, GWL_STYLE));
+    if (hTheme && ThemeHasCompositedFrame())
+    {
+        Dpi = MSSTYLES_GetThemeDPI((PTHEME_CLASS)hTheme);
+        if (!UXTHEME_GetWidgetCaptionMetrics(Dpi ? Dpi : 96, &Metrics))
+            ResizeOnly = DWM_RESIZE_ONLY_BELOW_CAPTION;
+        else if (Metrics.Border == 0)
+            ResizeOnly = DWM_RESIZE_ONLY_ALL;
+    }
+    if ((ULONG_PTR)GetPropW(hWnd, DWM_PROP_RESIZE_ONLY_FRAME) == ResizeOnly)
+        return;
     if (ResizeOnly)
-        SetPropW(hWnd, DWM_PROP_RESIZE_ONLY_FRAME, (HANDLE)(ULONG_PTR)ResizeOnly);
+        SetPropW(hWnd, DWM_PROP_RESIZE_ONLY_FRAME, (HANDLE)ResizeOnly);
     else
         RemovePropW(hWnd, DWM_PROP_RESIZE_ONLY_FRAME);
 }
@@ -585,10 +601,6 @@ static void ThemeCalculateCaptionButtonsPosEx(WINDOWINFO* wi, HWND hWnd, HTHEME 
     else
         captionBtnHeight = buttonHeight - 4;
     topOverhang = ThemeGetMaximizedTopOverhang(wi);
-    ThemeSetResizeOnlyFrame(hWnd, pwndData,
-                            !composited ? 0 :
-                            !widgetCaption ? DWM_RESIZE_ONLY_BELOW_CAPTION :
-                            captionMetrics.Border == 0 ? DWM_RESIZE_ONLY_ALL : 0);
     if (composited && widgetCaption && captionMetrics.Border == 0)
     {
         INT bar, button;
@@ -705,6 +717,7 @@ void ThemeCalculateCaptionButtonsPos(HWND hWnd, HTHEME htheme)
         return;
     btnHeight = GetSystemMetrics(wi.dwExStyle & WS_EX_TOOLWINDOW ? SM_CYSMCAPTION : SM_CYCAPTION);
 
+    ThemeUpdateResizeOnlyFrame(hWnd);
     ThemeCalculateCaptionButtonsPosEx(&wi, hWnd, htheme, btnHeight);
     pwndData = ThemeGetWndData(hWnd);
     if (pwndData)
@@ -1037,6 +1050,22 @@ ThemeDwmUpdateCaptionButtons(HWND hWnd)
     if (!pwndData || !GetWindowInfo(hWnd, &wi))
         return;
     ThemeDwmPublishCaptionButtons(hWnd, &wi, HT_ISBUTTON(pwndData->lastHitTest) ? pwndData->lastHitTest : 0, 0);
+}
+
+void
+ThemeDwmForgetFrame(HWND hWnd)
+{
+    static const LPCWSTR Names[] =
+    {
+        DWM_PROP_THEMED_FRAME, DWM_PROP_RESIZE_ONLY_FRAME, DWM_PROP_CAPTION_CLOSE, DWM_PROP_CAPTION_MAXIMIZE,
+        DWM_PROP_CAPTION_MINIMIZE, DWM_PROP_CAPTION_ROW, DWM_PROP_CAPTION_STATE
+    };
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(Names); i++)
+        RemovePropW(hWnd, Names[i]);
+    if ((ULONG_PTR)GetPropW(hWnd, DWM_PROP_BACKDROP_NC_EXTEND) > 1)
+        ThemeDwmUpdateCaptionButtons(hWnd);
 }
 
 void
