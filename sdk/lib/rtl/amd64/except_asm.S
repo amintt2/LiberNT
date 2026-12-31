@@ -294,6 +294,7 @@ PUBLIC RtlRaiseException
     /* Save the return address in EXCEPTION_RECORD.ExceptionAddress */
     mov rdx, [rsp + CONTEXT_FRAME_LENGTH + 8]
     mov [rcx + ErExceptionAddress], rdx
+    or dword ptr [rcx + ErExceptionFlags], EXCEPTION_SOFTWARE_ORIGINATE
 
     /* Capture the current context */
     mov rcx, rsp
