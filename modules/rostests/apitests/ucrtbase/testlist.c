@@ -591,6 +591,7 @@ extern void func_o_mbsedit(void);
 extern void func_o_mbstring(void);
 extern void func_o_stdio(void);
 extern void func_o_format(void);
+extern void func_o_file(void);
 
 const struct test winetest_testlist[] =
 {
@@ -1181,5 +1182,6 @@ const struct test winetest_testlist[] =
     { "o_mbstring", func_o_mbstring },
     { "o_stdio", func_o_stdio },
     { "o_format", func_o_format },
+    { "o_file", func_o_file },
     { 0, 0 }
 };

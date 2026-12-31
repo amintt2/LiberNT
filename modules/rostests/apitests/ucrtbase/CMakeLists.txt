@@ -571,6 +571,7 @@ search_lfind.c
     o_mbstring.c
     o_stdio.c
     o_format.c
+    o_file.c
     testlist.c
     _mbctohira_l.c
 )
