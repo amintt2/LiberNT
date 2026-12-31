@@ -165,13 +165,15 @@ StartMenuAppend(HMENU hMenu, UINT uCommand, UINT uLabel, PCWSTR pszGlyph)
 
 /* The shell looks at the file to make its menu, which the taskbar must not wait for when a server has it */
 HMENU
-CStartItemMenu::CreateRemote(START_MENU_ITEM Kind)
+CStartItemMenu::CreateRemote(START_MENU_ITEM Kind, BOOL bFolder)
 {
     HMENU hMenu = CreatePopupMenu();
 
     if (!hMenu)
         return NULL;
     StartMenuAppend(hMenu, SM2_CONTEXT_OPEN, IDS_SP_OPEN, L"open_16_regular");
+    if (bFolder)
+        return hMenu;
     if (Kind != StartMenuFile)
         StartMenuAppend(hMenu, SM2_CONTEXT_RUNAS, IDS_SP_RUNAS, L"shield_16_regular");
     StartMenuAppend(hMenu, SM2_CONTEXT_LOCATION, IDS_SP_LOCATION, L"folder_open_16_regular");
@@ -193,10 +195,10 @@ CStartItemMenu::Show(CStartMenuHost *pHost, SM2ITEM *pItem, START_MENU_ITEM Kind
 
     if (!pItem->bFolder)
         StartMenu2_Resolve(pItem);
-    bRemote = !pItem->bFolder && StartMenu2_IsRemote(pItem);
+    bRemote = StartMenu2_IsRemote(pItem);
     if (bRemote)
     {
-        hMenu = CreateRemote(Kind);
+        hMenu = CreateRemote(Kind, pItem->bFolder);
     }
     else
     {

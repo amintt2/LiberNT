@@ -67,5 +67,6 @@ private:
 };
 
 BOOL StartNormalizePath(PCWSTR pszPath, CStringW &Path);
-/* FALSE when the folder cannot be read */
-BOOL StartEnumFolder(PCWSTR pszFolder, SM2ITEM *pParent, BOOL bFilesOnly);
+/* FALSE when the folder cannot be read. pLinks lists the folders below that lead to the network, and is NULL on a thread that
+   may wait for them itself */
+BOOL StartEnumFolder(PCWSTR pszFolder, SM2ITEM *pParent, BOOL bFilesOnly, CStartLinks *pLinks);

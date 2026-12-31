@@ -28,11 +28,6 @@ struct SM2ITEM
     ULONGLONG Written;
     BOOL bFolder;
     BOOL bExpanded;
-    HICON hSmallIcon;
-    HICON hLargeIcon;
-    HICON hTileIcon;
-    INT cxTile;
-    BOOL bSmallTried;
     BOOL bTargetTried;
     /* What the item starts is a program and no document. FALSE until that is known */
     BOOL bProgram;
@@ -41,9 +36,8 @@ struct SM2ITEM
     BOOL bNamed;
     CAtlArray<SM2ITEM*> Children;
 
-    SM2ITEM() : Created(0), Written(0), bFolder(FALSE), bExpanded(FALSE), hSmallIcon(NULL), hLargeIcon(NULL),
-                hTileIcon(NULL), cxTile(0), bSmallTried(FALSE), bTargetTried(FALSE), bProgram(FALSE), bRemoteFolder(FALSE),
-                bNamed(TRUE) {}
+    SM2ITEM() : Created(0), Written(0), bFolder(FALSE), bExpanded(FALSE), bTargetTried(FALSE), bProgram(FALSE),
+                bRemoteFolder(FALSE), bNamed(TRUE) {}
 
     ~SM2ITEM()
     {
@@ -55,10 +49,6 @@ struct SM2ITEM
         for (SIZE_T i = 0; i < Children.GetCount(); i++)
             delete Children[i];
         Children.SetCount(0);
-        if (hSmallIcon) { DestroyIcon(hSmallIcon); hSmallIcon = NULL; }
-        if (hLargeIcon) { DestroyIcon(hLargeIcon); hLargeIcon = NULL; }
-        if (hTileIcon) { DestroyIcon(hTileIcon); hTileIcon = NULL; }
-        bSmallTried = FALSE;
         bTargetTried = FALSE;
         bProgram = FALSE;
         bRemoteFolder = FALSE;
@@ -181,13 +171,13 @@ VOID StartMenu2_DeleteRecent(IN SM2ITEM *pItem);
 VOID StartMenu2_RenameUsage(IN PCWSTR pszOldPath, IN PCWSTR pszNewPath);
 BOOL StartMenu2_Execute(IN PCWSTR pszVerb, IN PCWSTR pszFile);
 BOOL StartMenu2_UninstallLink(IN const SM2ITEM *pItem, OUT CStringW &Link);
-HICON StartMenu2_TileIcon(IN SM2ITEM *pItem, IN INT cxIcon);
-HICON StartMenu2_LoadItemIcon(IN SM2ITEM *pItem, IN INT cxIcon);
-/* These touch no window and no item, so another thread can call them */
+/* For the threads of CStartIcons, which may wait for a file. They touch no window and no item */
 HICON StartMenu2_LoadPathIcon(IN PCWSTR pszPath, IN INT cxIcon, IN BOOL bShared);
 HICON StartMenu2_LoadTypeIcon(IN PCWSTR pszPath);
 BOOL StartMenu2_LinkIconFile(IN PCWSTR pszLink, OUT PWSTR pszFile, IN DWORD cchFile);
+/* Whether opening the path could wait for a server, because of its drive or of a link on the way */
 BOOL StartMenu2_IsNetworkPath(IN PCWSTR pszPath);
+VOID StartMenu2_OpenPath(IN PCWSTR pszPath);
 VOID StartMenu2_OpenPlace(IN INT nCmd);
 
 HRESULT Kickoff_Popup(IN ITrayWindow *Tray, IN HWND hwndTray, IN HWND hwndPanel, IN const RECT *prcStartBtn,

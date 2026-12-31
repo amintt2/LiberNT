@@ -9,6 +9,7 @@
 #include <msi.h>
 #include <libernt/startusage.h>
 #include "startlinks.h"
+#include "starturl.h"
 
 enum
 {
@@ -65,7 +66,7 @@ StartFindFolder(SM2ITEM *pParent, PCWSTR pszName, PCWSTR pszPath)
 }
 
 BOOL
-StartEnumFolder(PCWSTR pszFolder, SM2ITEM *pParent, BOOL bFilesOnly)
+StartEnumFolder(PCWSTR pszFolder, SM2ITEM *pParent, BOOL bFilesOnly, CStartLinks *pLinks)
 {
     WCHAR szPath[MAX_PATH];
     WIN32_FIND_DATAW Data;
@@ -90,8 +91,10 @@ StartEnumFolder(PCWSTR pszFolder, SM2ITEM *pParent, BOOL bFilesOnly)
         if (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
             pItem = bFilesOnly ? NULL : StartFindFolder(pParent, Data.cFileName, szPath);
-            if (pItem)
-                StartEnumFolder(szPath, pItem, FALSE);
+            if (pItem && pLinks && (Data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && StartMenu2_IsNetworkPath(szPath))
+                pLinks->List(szPath, FALSE, TRUE, pItem);
+            else if (pItem)
+                StartEnumFolder(szPath, pItem, FALSE, pLinks);
             continue;
         }
         if (lstrcmpiW(pszExtension, L".lnk") && lstrcmpiW(pszExtension, L".url"))
@@ -152,20 +155,18 @@ StartCopyTree(const SM2ITEM *pFrom, SM2ITEM *pTo)
 static BOOL
 StartReadUrl(PCWSTR pszPath)
 {
-    CHAR szText[4096] = "";
-    PCSTR pszUrl;
+    CHAR szText[8192];
     DWORD cb = 0;
     HANDLE hFile = CreateFileW(pszPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                                OPEN_EXISTING, 0, NULL);
 
     if (hFile == INVALID_HANDLE_VALUE)
         return FALSE;
-    if (!ReadFile(hFile, szText, sizeof(szText) - 1, &cb, NULL))
+    if (!ReadFile(hFile, szText, sizeof(szText), &cb, NULL))
         cb = 0;
     CloseHandle(hFile);
-    szText[cb] = ANSI_NULL;
-    pszUrl = StrStrIA(szText, "\nURL=");
-    return pszUrl && StrCmpNIA(pszUrl + 5, "file:", 5);
+    /* What does not fit could name a file */
+    return cb < sizeof(szText) && StartUrlIsProgram(szText, cb);
 }
 
 /* An item of the shell that is no file, such as a page of the control panel */
@@ -278,7 +279,7 @@ struct START_LISTING_JOB : START_LINKS_JOB
     VOID Load(START_QUEUE *pQueue, START_LANE Lane) override
     {
         pTree = new SM2ITEM();
-        if (pTree && !StartEnumFolder(Folder, pTree, bFilesOnly))
+        if (pTree && !StartEnumFolder(Folder, pTree, bFilesOnly, NULL))
         {
             delete pTree;
             pTree = NULL;

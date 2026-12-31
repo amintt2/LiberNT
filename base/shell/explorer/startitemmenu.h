@@ -51,7 +51,7 @@ public:
     BOOL HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT *pResult);
 
 private:
-    static HMENU CreateRemote(START_MENU_ITEM Kind);
+    static HMENU CreateRemote(START_MENU_ITEM Kind, BOOL bFolder);
     VOID Run(CStartMenuHost *pHost, SM2ITEM *pItem, IShellFolder *pParent, PCIDLIST_ABSOLUTE pidl, PCUITEMID_CHILD pidlChild,
              IContextMenu *pContextMenu, UINT uCommand, POINT ptScreen);
 

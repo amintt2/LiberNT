@@ -11,6 +11,7 @@
 #include <windowsx.h>
 #include <libernt/dwmframe.h>
 #include "plasmapopup.h"
+#include "starticons.h"
 #include "taskbarpin.h"
 
 #define KO_KEY START_PINS_KEY
@@ -61,7 +62,9 @@ enum
     KO_TASKBAR,
     KO_EDIT,
     KO_MANAGE,
-    KO_TIMER_ANIM = 1
+    KO_TIMER_ANIM = 1,
+    KO_KEPT_ICONS = 48,
+    KOM_ICONS = WM_APP + 1
 };
 
 static const UINT g_uKoSettingsPoint = RegisterWindowMessageW(L"LiberNT.Launcher.SettingsPoint");
@@ -79,13 +82,6 @@ struct KOCATEGORY
     CStringW Text;
     PCWSTR Glyph;
     SM2ITEM *Folder;
-};
-
-struct KOICON
-{
-    SM2ITEM *Item;
-    INT Size;
-    HICON Icon;
 };
 
 struct KOLEAVE
@@ -286,7 +282,7 @@ public:
     CAtlArray<KOCATEGORY> m_Categories;
     CAtlArray<KOENTRY> m_Entries;
     CAtlArray<KOLEAVE> m_Leave;
-    CAtlArray<KOICON> m_Icons;
+    CStartIcons m_Icons;
     CAtlArray<SM2ITEM *> m_Places;
     CStringW m_Query;
     INT m_Page;
@@ -365,7 +361,6 @@ public:
 
     ~CKickoffWnd()
     {
-        ClearIcons();
         ClearPlaces();
         ClearOwned();
         DeleteFonts();
@@ -385,16 +380,6 @@ public:
             DeleteObject(m_hEditBrush);
         m_hFont = m_hHeading = m_hSection = NULL;
         m_hEditBrush = NULL;
-    }
-
-    VOID ClearIcons()
-    {
-        for (SIZE_T i = 0; i < m_Icons.GetCount(); i++)
-        {
-            if (m_Icons[i].Icon)
-                DestroyIcon(m_Icons[i].Icon);
-        }
-        m_Icons.SetCount(0);
     }
 
     VOID ClearPlaces()
@@ -447,7 +432,7 @@ public:
         SM2ITEM *pItem;
         WCHAR szText[MAX_PATH];
 
-        if (GetFileAttributesW(pszPath) == INVALID_FILE_ATTRIBUTES)
+        if (!StartMenu2_IsNetworkPath(pszPath) && GetFileAttributesW(pszPath) == INVALID_FILE_ATTRIBUTES)
             return NULL;
         pItem = new SM2ITEM;
         if (!pItem)
@@ -550,20 +535,17 @@ public:
         }
     }
 
-    HICON ItemIcon(SM2ITEM *pItem, INT Size)
+    /* NULL while it loads. The launcher is drawn again when it is there */
+    HICON ItemIcon(const SM2ITEM *pItem, INT Size)
     {
-        KOICON Entry;
+        return m_Icons.Get(pItem->szPath, pItem->Written, Size);
+    }
 
-        for (SIZE_T i = 0; i < m_Icons.GetCount(); i++)
-        {
-            if (m_Icons[i].Item == pItem && m_Icons[i].Size == Size)
-                return m_Icons[i].Icon;
-        }
-        Entry.Item = pItem;
-        Entry.Size = Size;
-        Entry.Icon = StartMenu2_LoadItemIcon(pItem, Size);
-        m_Icons.Add(Entry);
-        return Entry.Icon;
+    LRESULT OnIcons(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+    {
+        if (m_Icons.Collect() && IsWindowVisible())
+            Redraw();
+        return 0;
     }
 
     VOID CreateFonts()
@@ -748,7 +730,7 @@ public:
         WCHAR szText[64], szPath[MAX_PATH];
         SM2ITEM *pItem;
 
-        if (csidl >= 0 && FAILED(SHGetFolderPathW(NULL, csidl, NULL, SHGFP_TYPE_CURRENT, szPath)))
+        if (csidl >= 0 && FAILED(SHGetFolderPathW(NULL, csidl | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, szPath)))
             return;
         pItem = new SM2ITEM;
         if (!pItem)
@@ -1576,7 +1558,7 @@ public:
             if (pEntry->Place == SM2C_CONTROL || pEntry->Place == SM2C_COMPUTER)
                 StartMenu2_OpenPlace(pEntry->Place);
             else
-                StartMenu2_Execute(L"open", pEntry->Item->szPath);
+                StartMenu2_OpenPath(pEntry->Item->szPath);
         }
         else
             StartMenu2_LaunchItem(pEntry->Item);
@@ -1612,6 +1594,7 @@ public:
         CStringW Target;
         UINT uCmd;
         INT Favorite;
+        BOOL bRemote;
 
         if (i < 0 || (SIZE_T)i >= m_Entries.GetCount() || m_Entries[i].Kind != KOK_APP || !m_Entries[i].Item ||
             (m_Query.IsEmpty() && m_Page == 1 && m_Category == 1))
@@ -1620,6 +1603,9 @@ public:
         }
         pItem = m_Entries[i].Item;
         Favorite = FavoriteIndex(pItem);
+        StartMenu2_Resolve(pItem);
+        /* What looks at the file is not offered while a server could hold it up */
+        bRemote = StartMenu2_IsRemote(pItem);
         hMenu = CreatePopupMenu();
         if (!hMenu)
             return;
@@ -1630,16 +1616,16 @@ public:
         if (Favorite >= 0 && (SIZE_T)Favorite + 1 < m_Favorites.GetCount() &&
             LoadStringW(hExplorerInstance, IDS_SM2_MOVERIGHT, szText, _countof(szText)))
             AppendMenuW(hMenu, MF_STRING, KO_MOVERIGHT, szText);
-        LoadStringW(hExplorerInstance, IDS_KO_ADDDESKTOP, szText, _countof(szText));
-        AppendMenuW(hMenu, MF_STRING, KO_DESKTOP, szText);
-        if (!TaskbarPin_IsDisabled() && TaskbarPin_IsPinnable(pItem->szPath, &Target) && FAILED(TaskbarPin_Find(Target)))
+        if (!bRemote && LoadStringW(hExplorerInstance, IDS_KO_ADDDESKTOP, szText, _countof(szText)))
+            AppendMenuW(hMenu, MF_STRING, KO_DESKTOP, szText);
+        if (!bRemote && !TaskbarPin_IsDisabled() && TaskbarPin_IsPinnable(pItem->szPath, &Target) && FAILED(TaskbarPin_Find(Target)))
         {
             LoadStringW(hExplorerInstance, IDS_KO_PINTASK, szText, _countof(szText));
             AppendMenuW(hMenu, MF_STRING, KO_TASKBAR, szText);
         }
         AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-        LoadStringW(hExplorerInstance, IDS_KO_EDITAPP, szText, _countof(szText));
-        AppendMenuW(hMenu, MF_STRING, KO_EDIT, szText);
+        if (!bRemote && LoadStringW(hExplorerInstance, IDS_KO_EDITAPP, szText, _countof(szText)))
+            AppendMenuW(hMenu, MF_STRING, KO_EDIT, szText);
         LoadStringW(hExplorerInstance, IDS_KO_MANAGE, szText, _countof(szText));
         AppendMenuW(hMenu, MF_STRING, KO_MANAGE, szText);
         m_bInMenu = TRUE;
@@ -2300,12 +2286,14 @@ public:
             SetWindowSubclass(m_hwndEdit, EditSubclassProc, 1, (DWORD_PTR)this);
             ShellPlasmaAttachChild(m_hwndEdit, m_hWnd);
         }
+        m_Icons.Attach(m_hWnd, KOM_ICONS);
         return 0;
     }
 
     LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
         KillTimer(KO_TIMER_ANIM);
+        m_Icons.Attach(NULL, 0);
         if (m_hwndEdit)
             RemoveWindowSubclass(m_hwndEdit, EditSubclassProc, 1);
         m_hwndEdit = NULL;
@@ -2342,7 +2330,6 @@ public:
         m_Tray = Tray;
         m_hwndTray = hwndTray;
         m_hwndPanel = hwndPanel;
-        ClearIcons();
         ClearOwned();
         if (!StartMenu2_RefreshData(&m_Data))
             ZeroMemory(&m_Data, sizeof(m_Data));
@@ -2427,7 +2414,7 @@ public:
         ShowWindow(SW_HIDE);
         if (m_hwndEdit)
             ::SetWindowTextW(m_hwndEdit, L"");
-        ClearIcons();
+        m_Icons.Trim(KO_KEPT_ICONS);
         if (m_Tray)
             Tray_OnStartMenuDismissed(m_Tray);
     }
@@ -2459,6 +2446,7 @@ public:
 
     BEGIN_MSG_MAP(CKickoffWnd)
         MESSAGE_HANDLER(g_uKoSettingsPoint, OnSettingsPoint)
+        MESSAGE_HANDLER(KOM_ICONS, OnIcons)
         MESSAGE_HANDLER(WM_CREATE, OnCreate)
         MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
         MESSAGE_HANDLER(WM_PAINT, OnPaint)

@@ -871,7 +871,8 @@ TestDocuments(PCWSTR Recent)
 static void
 TestDocumentsInPrograms(PCWSTR App)
 {
-    static const PCWSTR Names[] = { TEST_NAME L" letter.lnk", TEST_NAME L" page.url", TEST_NAME L" folder.lnk" };
+    static const PCWSTR Names[] = { TEST_NAME L" letter.lnk", TEST_NAME L" page.url", TEST_NAME L" folder.lnk",
+                                     TEST_NAME L" quoted.url" };
     WCHAR Path[MAX_PATH], Folder[MAX_PATH], Name[MAX_PATH];
     CHAR Text[MAX_PATH + 64];
     FILETIME Later;
@@ -896,9 +897,10 @@ TestDocumentsInPrograms(PCWSTR App)
         lstrcpyW(Path, App);
         PathRemoveFileSpecW(Path);
         PathAppendW(Path, Names[i]);
-        if (i == 1)
+        if (i == 1 || i == 3)
         {
-            wsprintfA(Text, "[InternetShortcut]\r\nURL=file:///%ls\r\n", StartedFile);
+            wsprintfA(Text, i == 1 ? "[InternetShortcut]\r\nURL=file:///%ls\r\n" : "[InternetShortcut]\r\nURL=\"file:///%ls\"\r\n",
+                      StartedFile);
             File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
             ok(File != INVALID_HANDLE_VALUE && WriteFile(File, Text, lstrlenA(Text), &Size, NULL), "%ls could not be made\n", Names[i]);
             CloseHandle(File);
@@ -1602,6 +1604,159 @@ TestSilentPrograms(void)
     RemoveServerFile(Link);
 }
 
+/* A local folder of programs with a link to the server in it */
+static void
+TestSilentSubfolder(void)
+{
+    WCHAR Link[MAX_PATH], Remote[MAX_PATH], Folder[MAX_PATH], Root[] = L"?:\\";
+    HWINEVENTHOOK Hook;
+    SILENCE Silent;
+
+    SHGetFolderPathW(NULL, CSIDL_PROGRAMS, NULL, SHGFP_TYPE_CURRENT, Folder);
+    PathAppendW(Folder, L"LntSubfolder");
+    Root[0] = ServerDrive[0];
+    if (!CreateSymbolicLinkW(Folder, Root, SYMBOLIC_LINK_FLAG_DIRECTORY))
+    {
+        skip("The file system makes no symbolic links, error %lu\n", GetLastError());
+        return;
+    }
+    ServerPaths(L"LntBelow.lnk", Link, Remote);
+    ok(SaveShortcut(Link, RegistryEditor, NULL), "The shortcut could not be made\n");
+    Hook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, NULL, OnShow, 0, 0, WINEVENT_OUTOFCONTEXT);
+    if (Silence(Link, &Silent))
+    {
+        Popup = NULL;
+        if (OpenInTime("Opening Start with a link to a server"))
+        {
+            ok(IsAskedFor(&Silent), "Nothing read the folder behind the link\n");
+            ok(FindItem(IDS_SP_ALL, ROLE_SYSTEM_LISTITEM, L"LntBelow", 0) < 0, "The taskbar listed the folder of the server itself\n");
+            SendInTime(Tray, WM_NULL, 0, "The taskbar with a link to a server");
+        }
+        EndSilence(&Silent);
+        if (IsWindowVisible(Panel))
+        {
+            ReadItems();
+            ok(FindItem(IDS_SP_ALL, ROLE_SYSTEM_LISTITEM, L"LntBelow", 0) >= 0 || WaitForMenu(FALSE), "Start did not show the answer\n");
+            ReadItems();
+            ok(FindItem(IDS_SP_ALL, ROLE_SYSTEM_LISTITEM, L"LntBelow", 0) >= 0, "The program behind the link is not in All\n");
+            Close();
+        }
+    }
+    UnhookWinEvent(Hook);
+    PathCombineW(Remote, Folder, L"LntBelow.lnk");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, Remote);
+    ok(RemoveDirectoryW(Folder), "The link could not be removed, error %lu\n", GetLastError());
+    RemoveServerFile(Link);
+}
+
+/* The last folder of the tree is on the server. Its menu must come without a look at it */
+static void
+TestSilentFolder(HWND Menu)
+{
+    HWINEVENTHOOK Hook;
+    HDC Screen = GetDC(NULL);
+    INT Dpi = GetDeviceCaps(Screen, LOGPIXELSY), y;
+    GUITHREADINFO Info = { sizeof(Info) };
+    HMENU Commands;
+    RECT Client;
+    POINT Point;
+
+    ReleaseDC(NULL, Screen);
+    GetClientRect(Menu, &Client);
+#define SCALE(Value) MulDiv(Value, Dpi, 96)
+    /* The button that shows all programs is at the right of the first line */
+    Point.x = Client.right - SCALE(56);
+    Point.y = SCALE(82);
+    SendMessageW(Menu, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(Point.x, Point.y));
+    SendMessageW(Menu, WM_LBUTTONUP, 0, MAKELPARAM(Point.x, Point.y));
+    SendMessageW(Menu, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA * 200), 0);
+
+    Hook = SetWinEventHook(EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_MENUPOPUPEND, NULL, OnMenu, 0, 0, WINEVENT_OUTOFCONTEXT);
+    Popup = NULL;
+    PopupsClosed = 0;
+    for (y = Client.bottom - SCALE(90); y > SCALE(110); y -= SCALE(20))
+    {
+        Point.x = Client.right / 2;
+        Point.y = y;
+        ClientToScreen(Menu, &Point);
+        SendNotifyMessageW(Menu, WM_CONTEXTMENU, (WPARAM)Menu, MAKELPARAM(Point.x, Point.y));
+        if (!SendInTime(Menu, WM_NULL, 0, "The menu of a folder"))
+            break;
+        GetGUIThreadInfo(GetWindowThreadProcessId(Menu, NULL), &Info);
+        if (Info.flags & GUI_INMENUMODE)
+            break;
+    }
+#undef SCALE
+    ok((Info.flags & GUI_INMENUMODE) && WaitForMenu(FALSE), "The menu of the folder did not open\n");
+    if (Popup)
+    {
+        Commands = (HMENU)SendMessageW(Popup, MN_GETHMENU, 0, 0);
+        ok(GetMenuItemCount(Commands) == 1 && GetMenuItemID(Commands, 0) == 0x7006,
+           "The menu of a folder on the server has %d commands, the first is %#x\n", GetMenuItemCount(Commands), GetMenuItemID(Commands, 0));
+        PostMessageW(Popup, WM_KEYDOWN, VK_ESCAPE, 1);
+        ok(WaitForMenu(TRUE), "The menu of the folder did not close\n");
+    }
+    UnhookWinEvent(Hook);
+}
+
+/* The launcher of the themes that do not have the panel. The first shortcut keeps the thread that reads the remote ones busy,
+   so only one who does not leave the second to that thread is held up by it */
+static void
+TestSilentLauncher(void)
+{
+    typedef HRESULT(WINAPI * PFN_APPLY)(PCWSTR);
+    typedef HRESULT(WINAPI * PFN_CLEAR)(VOID);
+    HMODULE Engine = GetModuleHandleW(L"lnttheme.dll");
+    PFN_APPLY pApply = (PFN_APPLY)GetProcAddress(Engine, "LntThemeApplyGlobalTheme");
+    PFN_CLEAR pClear = (PFN_CLEAR)GetProcAddress(Engine, "LntThemeClearSelection");
+    WCHAR Links[2][MAX_PATH], Remotes[2][MAX_PATH], Real[MAX_PATH], Folder[MAX_PATH], Root[MAX_PATH];
+    PCWSTR Pins[] = { Remotes[0], Remotes[1] };
+    SILENCE Silent[2];
+    UINT Silenced = 0, i;
+    BOOL Linked;
+    HWND Menu;
+
+    if (!pApply || pApply(L"org.libernt.earzu") != S_OK)
+    {
+        skip("The theme with the other launcher is missing\n");
+        return;
+    }
+    ServerPaths(L"zzz", Real, Root);
+    CreateDirectoryW(Real, NULL);
+    SHGetFolderPathW(NULL, CSIDL_PROGRAMS, NULL, SHGFP_TYPE_CURRENT, Folder);
+    PathAppendW(Folder, L"zzz LntFolder");
+    Linked = CreateSymbolicLinkW(Folder, Root, SYMBOLIC_LINK_FLAG_DIRECTORY);
+    for (i = 0; i < _countof(Links); i++)
+    {
+        ServerPaths(i ? L"LntSecond.lnk" : L"LntFirst.lnk", Links[i], Remotes[i]);
+        ok(SaveShortcut(Links[i], RegistryEditor, NULL), "Shortcut %u could not be made\n", i);
+        if (Silenced == i && Silence(Links[i], &Silent[i]))
+            Silenced++;
+    }
+    PinPaths(Pins, _countof(Pins));
+    if (Silenced == _countof(Links) && SendInTime(Tray, TWM_OPENSTARTMENU, 0, "Opening the other launcher"))
+    {
+        Menu = FindWindowW(L"StartMenu2", NULL);
+        ok(Menu && IsWindowVisible(Menu), "The other launcher did not open\n");
+        ok(IsAskedFor(&Silent[0]), "Nothing read the shortcut\n");
+        if (Menu && SendInTime(Tray, WM_NULL, 0, "The taskbar with the other launcher") && UpdateWindow(Menu) && Linked)
+            TestSilentFolder(Menu);
+        else if (!Linked)
+            skip("The file system makes no symbolic links\n");
+        if (Menu && IsWindowVisible(Menu))
+            SendInTime(Tray, TWM_OPENSTARTMENU, 0, "Closing the other launcher");
+    }
+    for (i = 0; i < Silenced; i++)
+        EndSilence(&Silent[i]);
+    WritePins(NULL, 0);
+    if (Linked)
+        RemoveDirectoryW(Folder);
+    RemoveDirectoryW(Real);
+    for (i = 0; i < _countof(Links); i++)
+        RemoveServerFile(Links[i]);
+    ok(pClear() == S_OK, "The default theme could not be applied\n");
+}
+
 typedef struct _USAGE
 {
     SIZE_T Private;
@@ -1824,6 +1979,8 @@ START_TEST(StartPanelNetwork)
         TestSilentLaunches();
         TestSilentPrograms();
         TestSilentMenu(Recent);
+        TestSilentSubfolder();
+        TestSilentLauncher();
     }
     RemoveServer();
     RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, App);

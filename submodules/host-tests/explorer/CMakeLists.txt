@@ -45,6 +45,11 @@ target_include_directories(explorer_start_layout PRIVATE ${LIBERNT_HOST_SOURCE_R
 target_compile_options(explorer_start_layout PRIVATE -Wall -Wextra -Werror)
 add_test(NAME explorer.start_layout COMMAND explorer_start_layout)
 
+add_executable(explorer_start_url t_start_url.c)
+target_include_directories(explorer_start_url PRIVATE ${LIBERNT_HOST_SOURCE_ROOT})
+target_compile_options(explorer_start_url PRIVATE -Wall -Wextra -Werror)
+add_test(NAME explorer.start_url COMMAND explorer_start_url)
+
 
 
 set(atlcoll "${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/atl/atlcoll.h")

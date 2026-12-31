@@ -61,6 +61,7 @@ extern void func_StartPanel(void);
 extern void func_StartPanelCycles(void);
 extern void func_StartPanelNetwork(void);
 extern void func_StartPanelUsage(void);
+extern void func_StartPath(void);
 extern void func_StartSearchCommand(void);
 extern void func_StartSearchField(void);
 extern void func_StartSearchPrefix(void);
@@ -157,6 +158,7 @@ const struct test winetest_testlist[] =
     { "StartPanelCycles", func_StartPanelCycles },
     { "StartPanelNetwork", func_StartPanelNetwork },
     { "StartPanelUsage", func_StartPanelUsage },
+    { "StartPath", func_StartPath },
     { "StartSearchCommand", func_StartSearchCommand },
     { "StartSearchField", func_StartSearchField },
     { "StartSearchPrefix", func_StartSearchPrefix },
