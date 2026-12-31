@@ -29,6 +29,7 @@ extern void func_more_pipe_input(void);
 extern void func_more_bom_only(void);
 extern void func_reg(void);
 extern void func_format(void);
+extern void func_schtasks(void);
 extern void func_replace(void);
 extern void func_retired(void);
 extern void func_robocopy(void);
@@ -85,6 +86,7 @@ const struct test winetest_testlist[] =
     { "more_bom_only", func_more_bom_only },
     { "reg", func_reg },
     { "format", func_format },
+    { "schtasks", func_schtasks },
     { "replace", func_replace },
     { "retired", func_retired },
     { "robocopy", func_robocopy },

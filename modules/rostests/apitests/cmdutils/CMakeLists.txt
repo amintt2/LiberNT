@@ -20,6 +20,7 @@ list(APPEND SOURCE
     retired.c
     robocopy.c
     run.c
+    schtasks.c
     setx.c
     sort.c
     subst.c
