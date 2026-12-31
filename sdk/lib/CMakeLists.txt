@@ -3,6 +3,7 @@ add_subdirectory(atl)
 add_subdirectory(cmlib)
 add_subdirectory(inflib)
 add_subdirectory(libwim)
+add_subdirectory(lntsearch)
 
 if(CMAKE_CROSSCOMPILING)
 
