@@ -470,10 +470,10 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
 
     TRACE("(%p, %p)\n", hwnd, margins);
 
+    if (!hwnd || !margins)
+        return E_INVALIDARG;
     if (!IsWindow(hwnd))
         return E_HANDLE;
-    if (!margins)
-        return E_INVALIDARG;
 
     /* The frame margins are compositor metadata. Do not rewrite USER window
      * styles here: doing so changes Chromium's output-device selection before
