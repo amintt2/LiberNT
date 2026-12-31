@@ -177,6 +177,54 @@ CheckClass_(int Line, DWORD Queue, PCWSTR Expected)
 #define CheckClass(Queue, Expected) CheckClass_(__LINE__, Queue, Expected)
 
 static void
+CheckPriority_(int Line, DWORD Queue, LONG Expected)
+{
+    LONG Priority = 0xdead;
+    HRESULT hr;
+
+    hr = RtwqGetWorkQueueMMCSSPriority(Queue, &Priority);
+    ok_(__FILE__, Line)(hr == S_OK && Priority == Expected, "priority 0x%lx, %ld, expected %ld\n", hr, Priority, Expected);
+}
+#define CheckPriority(Queue, Expected) CheckPriority_(__LINE__, Queue, Expected)
+
+/* The scheduler has priorities from -2 to 2. A refused one leaves the queue as it was. */
+static void
+TestRefusedPriority(void)
+{
+    DWORD Queue, TaskId = 0, NewTaskId;
+    HRESULT hr;
+
+    hr = RtwqAllocateWorkQueue(RTWQ_STANDARD_WORKQUEUE, &Queue);
+    ok(hr == S_OK, "RtwqAllocateWorkQueue: 0x%lx\n", hr);
+
+    hr = RegisterQueue(Queue, L"Audio", 0, 100, &TaskId);
+    ok(FAILED(hr), "a new task with priority 100: 0x%lx\n", hr);
+    CheckClass(Queue, L"");
+    CheckPriority(Queue, 0);
+    ok(ProbeQueue(Queue) == ERROR_SUCCESS, "the thread stayed in the refused task\n");
+
+    TaskId = 0;
+    hr = RegisterQueue(Queue, L"Audio", 0, 1, &TaskId);
+    ok(hr == S_OK && TaskId != 0, "register: 0x%lx, %lu\n", hr, TaskId);
+    hr = RegisterQueue(Queue, L"Audio", TaskId, 100, &NewTaskId);
+    ok(FAILED(hr), "priority 100 in the same task: 0x%lx\n", hr);
+    CheckClass(Queue, L"Audio");
+    CheckPriority(Queue, 1);
+    hr = RegisterQueue(Queue, L"Playback", 0, -100, &NewTaskId);
+    ok(FAILED(hr), "priority -100 in another task: 0x%lx\n", hr);
+    CheckClass(Queue, L"Audio");
+    CheckPriority(Queue, 1);
+    ok(ProbeQueue(Queue) == ERROR_THREAD_ALREADY_IN_TASK, "the thread has left its task\n");
+
+    hr = RegisterQueue(Queue, L"Audio", 0, 2, &NewTaskId);
+    ok(hr == S_OK, "register again: 0x%lx\n", hr);
+    CheckPriority(Queue, 2);
+    hr = UnregisterQueue(Queue);
+    ok(hr == S_OK, "unregister: 0x%lx\n", hr);
+    ok(RtwqUnlockWorkQueue(Queue) == S_OK, "RtwqUnlockWorkQueue failed\n");
+}
+
+static void
 TestPrivateQueue(void)
 {
     DWORD Queue, SecondQueue, TaskId, SecondTaskId, Length;
@@ -263,6 +311,11 @@ TestPlatform(void)
     hr = RtwqRegisterPlatformWithMMCSS(L"No such task", &TaskId, 0);
     ok(FAILED(hr), "unknown class: 0x%lx\n", hr);
     CheckClass(StandardQueue, L"");
+    TaskId = 0;
+    hr = RtwqRegisterPlatformWithMMCSS(L"Audio", &TaskId, 100);
+    ok(FAILED(hr), "priority 100: 0x%lx\n", hr);
+    CheckClass(StandardQueue, L"");
+    CheckPriority(StandardQueue, 0);
 }
 
 START_TEST(WorkQueueMMCSS)
@@ -273,6 +326,7 @@ START_TEST(WorkQueueMMCSS)
     ok(hr == S_OK, "RtwqStartup: 0x%lx\n", hr);
 
     TestPrivateQueue();
+    TestRefusedPriority();
     TestPlatform();
 
     hr = RtwqShutdown();

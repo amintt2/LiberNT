@@ -82,18 +82,21 @@ static struct mmcss_thread *mmcss_get_thread(void)
     return thread;
 }
 
-static void mmcss_set_thread_priority(HANDLE handle, LONG priority)
+static HRESULT mmcss_set_thread_priority(HANDLE handle, LONG priority)
 {
-    AvSetMmThreadPriority(handle, max(AVRT_PRIORITY_VERYLOW, min(priority, AVRT_PRIORITY_CRITICAL)));
+    return AvSetMmThreadPriority(handle, priority) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
 }
 
 static HRESULT mmcss_join(struct mmcss_thread *thread, const WCHAR *class_name, DWORD *taskid, LONG priority)
 {
+    HRESULT hr;
+
     mmcss_leave(thread);
     if (!(thread->handle = AvSetMmThreadCharacteristicsW(class_name, taskid)))
         return HRESULT_FROM_WIN32(GetLastError());
-    mmcss_set_thread_priority(thread->handle, priority);
-    return S_OK;
+    if (FAILED(hr = mmcss_set_thread_priority(thread->handle, priority)))
+        mmcss_leave(thread);
+    return hr;
 }
 
 static LONG mmcss_set_config(struct queue *queue, const WCHAR *class_name, DWORD taskid, LONG priority)
@@ -207,12 +210,12 @@ static HRESULT WINAPI mmcss_request_GetParameters(IRtwqAsyncCallback *iface, DWO
 static HRESULT mmcss_request_register(struct mmcss_request *request, struct queue *queue, struct mmcss_thread *thread)
 {
     struct mmcss_config config;
-    HRESULT hr = S_OK;
+    HRESULT hr;
 
     mmcss_get_config(queue, &config);
     if (thread->handle && request->taskid && request->taskid == config.taskid
             && !lstrcmpiW(request->class_name, config.class_name))
-        mmcss_set_thread_priority(thread->handle, request->priority);
+        hr = mmcss_set_thread_priority(thread->handle, request->priority);
     else
         hr = mmcss_join(thread, request->class_name, &request->taskid, request->priority);
 
@@ -339,7 +342,14 @@ static DWORD CALLBACK mmcss_keeper_proc(void *param)
     HANDLE stop = keeper->stop, handle;
 
     if ((handle = AvSetMmThreadCharacteristicsW(keeper->class_name, &keeper->taskid)))
-        keeper->hr = S_OK;
+    {
+        /* The threads of the queues cannot report a priority that is refused. */
+        if (FAILED(keeper->hr = mmcss_set_thread_priority(handle, keeper->priority)))
+        {
+            AvRevertMmThreadCharacteristics(handle);
+            handle = NULL;
+        }
+    }
     else
         keeper->hr = HRESULT_FROM_WIN32(GetLastError());
     SetEvent(keeper->ready);
