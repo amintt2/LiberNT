@@ -1170,7 +1170,7 @@ IntDefWindowProc(
                   {
                      /* SC_RESTORE + Snap causes the window to visually move twice, place it manually in the snap position */
                      RECT normalRect = topWnd->InternalPos.NormalRect;
-                     co_IntCalculateSnapPosition(topWnd, edge, &topWnd->InternalPos.NormalRect); /* Calculate edge position */
+                     co_IntCalculateSnapPosition(topWnd, edge, &topWnd->InternalPos.NormalRect, NULL); /* Calculate edge position */
                      IntSetSnapEdge(topWnd, edge); /* Tell everyone the edge we are snapped to */
                      co_IntSendMessage(hwndTop, WM_SYSCOMMAND, SC_RESTORE, MAKELONG(0, 1));
                      IntSetSnapInfo(topWnd, edge, &normalRect); /* Reset the real place to unsnap to */

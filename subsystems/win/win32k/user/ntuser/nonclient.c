@@ -315,7 +315,7 @@ VOID FASTCALL
 DefWndDoSizeMove(PWND pwnd, WORD wParam)
 {
    MSG msg;
-   RECT sizingRect, mouseRect, origRect, unmodRect, snapPreviewRect;
+   RECT sizingRect, mouseRect, origRect, unmodRect, snapPreviewRect, snapOuterRect;
    PRECT pFrameRect = &sizingRect;
    HDC hdc;
    LONG hittest = (LONG)(wParam & 0x0f);
@@ -637,9 +637,7 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
               {
                   if ((snapTo = GetSnapActivationPoint(pwnd, pt)) != 0)
                   {
-                      co_IntCalculateSnapPosition(pwnd, snapTo, &snapPreviewRect);
-                      if (snapTo != HTTOP)
-                          IntInflateByResizeBorders(pwnd, -1, &snapPreviewRect);
+                      co_IntCalculateSnapPosition(pwnd, snapTo, &snapOuterRect, &snapPreviewRect);
                       if (DragFullWindows)
                       {
                           /* The preview is a window of its own, so the dragged
