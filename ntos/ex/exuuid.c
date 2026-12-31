@@ -54,6 +54,9 @@ BOOLEAN ExpUuidSequenceNumberNotSaved = FALSE;
    its own number still cannot repeat a name the last one handed out */
 #define EXP_UUID_SEQUENCE_LEAP 0x400
 
+/* A name has room for 14 bits of the sequence number */
+#define EXP_UUID_SEQUENCE_MASK 0x3FFF
+
 /* PRIVATE FUNCTIONS **********************************************************/
 
 static
@@ -93,10 +96,23 @@ ExpUuidSeedNode(
     NodeId[5] = (UCHAR)(RtlRandomEx(&Seed) & 0xFF);
 }
 
+/* Puts the sequence number into the part of the name that carries it */
+static
+VOID
+ExpUuidApplySequenceNumber(VOID)
+{
+    ExpUuidCachedValues.ClockSeqHiAndReserved =
+        (UCHAR)(EXP_UUID_VARIANT_DCE |
+                ((ExpUuidSequenceNumber >> 8) & 0x3F));
+    ExpUuidCachedValues.ClockSeqLow =
+        (UCHAR)(ExpUuidSequenceNumber & 0xFF);
+}
+
 /*
  * Reads the clock and works out how many names that reading may still cover.
- * A reading that has not moved on since last time leaves nothing, and the caller
- * waits for the clock.
+ * A reading inside the last range leaves nothing, and the caller waits for the
+ * clock. A reading before that range means that the clock was set back. Waiting
+ * could take hours then, so a new sequence number keeps the names apart.
  */
 static
 NTSTATUS
@@ -108,10 +124,18 @@ ExpUuidRefreshTime(VOID)
 
     if (Time.QuadPart <= ExpUuidLastTimeAllocated.QuadPart)
     {
-        return STATUS_RETRY;
+        if (Time.QuadPart + EXP_UUID_VALUES_PER_TICK > ExpUuidLastTimeAllocated.QuadPart)
+        {
+            return STATUS_RETRY;
+        }
+
+        ExpUuidSequenceNumber = (ExpUuidSequenceNumber + 1) & EXP_UUID_SEQUENCE_MASK;
+        ExpUuidSequenceNumberNotSaved = TRUE;
+        ExpUuidApplySequenceNumber();
     }
 
-    ExpUuidLastTimeAllocated.QuadPart = Time.QuadPart;
+    /* A name takes one unit of time, so the next range starts after the last name of this one */
+    ExpUuidLastTimeAllocated.QuadPart = Time.QuadPart + EXP_UUID_VALUES_PER_TICK - 1;
 
     ExpUuidCachedValues.Time = (ULONGLONG)Time.QuadPart + EXP_UUID_EPOCH_BIAS;
     ExpUuidCachedValues.AllocatedCount = EXP_UUID_VALUES_PER_TICK;
@@ -274,7 +298,7 @@ ExpUuidLoadSequenceNumber(VOID)
         Value = RtlRandomEx(&Seed);
     }
 
-    ExpUuidSequenceNumber = Value & 0x3FFF;
+    ExpUuidSequenceNumber = Value & EXP_UUID_SEQUENCE_MASK;
     ExpUuidSequenceNumberValid = TRUE;
     ExpUuidSequenceNumberNotSaved = TRUE;
 
@@ -316,12 +340,7 @@ ExpUuidPrepareValues(VOID)
     {
         RtlCopyMemory(ExpUuidCachedValues.NodeId, Node, sizeof(Node));
 
-        ExpUuidCachedValues.ClockSeqHiAndReserved =
-            (UCHAR)(EXP_UUID_VARIANT_DCE |
-                    ((ExpUuidSequenceNumber >> 8) & 0x3F));
-        ExpUuidCachedValues.ClockSeqLow =
-            (UCHAR)(ExpUuidSequenceNumber & 0xFF);
-
+        ExpUuidApplySequenceNumber();
         ExpUuidCachedValues.AllocatedCount = 0;
         ExpUuidCacheValid = TRUE;
     }
@@ -480,6 +499,7 @@ ExUuidCreate(
     _Out_ UUID *Uuid)
 {
     ULONGLONG Time;
+    BOOLEAN SaveSequence;
     NTSTATUS Status = STATUS_SUCCESS;
 
     PAGED_CODE();
@@ -509,8 +529,14 @@ ExUuidCreate(
     RtlCopyMemory(Uuid->Data4,
                   ExpUuidCachedValues.GuidInit,
                   sizeof(Uuid->Data4));
+    SaveSequence = ExpUuidSequenceNumberNotSaved;
 
     ExReleaseFastMutex(&ExpUuidLock);
+
+    if (SaveSequence)
+    {
+        ExpUuidSaveSequenceNumber();
+    }
 
     /*
      * The node part is drawn rather than taken from a network address, so the
@@ -532,6 +558,7 @@ NtAllocateUuids(
     ULONG SafeRange;
     ULONG SafeSequence;
     UCHAR SafeSeed[6];
+    BOOLEAN SaveSequence;
     NTSTATUS Status;
 
     PAGED_CODE();
@@ -569,8 +596,14 @@ NtAllocateUuids(
     RtlCopyMemory(SafeSeed, ExpUuidCachedValues.NodeId, sizeof(SafeSeed));
 
     ExpUuidCachedValues.AllocatedCount = 0;
+    SaveSequence = ExpUuidSequenceNumberNotSaved;
 
     ExReleaseFastMutex(&ExpUuidLock);
+
+    if (SaveSequence)
+    {
+        ExpUuidSaveSequenceNumber();
+    }
 
     _SEH2_TRY
     {
