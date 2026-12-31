@@ -824,6 +824,8 @@ RPC_STATUS WINAPI RpcBindingInqObject( RPC_BINDING_HANDLE Binding, UUID* ObjectU
 {
   RpcBinding* bind = Binding;
 
+  if (!Binding) return RPC_S_INVALID_BINDING;
+
   TRACE("(%p,%p) = %s\n", Binding, ObjectUuid, debugstr_guid(&bind->ObjectUuid));
   *ObjectUuid = bind->ObjectUuid;
   return RPC_S_OK;
@@ -837,6 +839,7 @@ RPC_STATUS WINAPI RpcBindingSetObject( RPC_BINDING_HANDLE Binding, UUID* ObjectU
   RpcBinding* bind = Binding;
 
   TRACE("(%p,%s)\n", Binding, debugstr_guid(ObjectUuid));
+  if (!Binding) return RPC_S_INVALID_BINDING;
   if (bind->server) return RPC_S_WRONG_KIND_OF_BINDING;
   return RPCRT4_SetBindingObject(Binding, ObjectUuid);
 }
@@ -942,6 +945,7 @@ RPC_STATUS WINAPI RpcBindingToStringBindingA( RPC_BINDING_HANDLE Binding, RPC_CS
 
   TRACE("(%p,%p)\n", Binding, StringBinding);
 
+  if (!Binding) return RPC_S_INVALID_BINDING;
   if (UuidIsNil(&bind->ObjectUuid, &ret))
     ObjectUuid = NULL;
   else
@@ -1013,6 +1017,7 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
 
   TRACE("(%p, %p)\n", SourceBinding, DestinationBinding);
 
+  if (!SourceBinding) return RPC_S_INVALID_BINDING;
   status = RPCRT4_AllocBinding(&DestBinding, SrcBinding->server);
   if (status != RPC_S_OK) return status;
 
@@ -1043,6 +1048,8 @@ RPC_STATUS RPC_ENTRY RpcBindingReset(RPC_BINDING_HANDLE Binding)
     RpcBinding *bind = Binding;
 
     TRACE("(%p)\n", Binding);
+
+    if (!Binding) return RPC_S_INVALID_BINDING;
 
     free(bind->Endpoint);
     bind->Endpoint = NULL;
