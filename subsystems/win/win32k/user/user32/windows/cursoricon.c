@@ -3290,16 +3290,21 @@ BOOL WINAPI GetIconInfoExA(
     if (!GetIconInfoExW(hIcon, &Info))
         return FALSE;
 
+    if (!WideCharToMultiByte(CP_ACP, 0, Info.szModName, -1, piconinfo->szModName, sizeof(piconinfo->szModName), NULL, NULL) ||
+        !WideCharToMultiByte(CP_ACP, 0, Info.szResName, -1, piconinfo->szResName, sizeof(piconinfo->szResName), NULL, NULL))
+    {
+        DeleteObject(Info.hbmMask);
+        if (Info.hbmColor)
+            DeleteObject(Info.hbmColor);
+        return FALSE;
+    }
+
     piconinfo->fIcon = Info.fIcon;
     piconinfo->xHotspot = Info.xHotspot;
     piconinfo->yHotspot = Info.yHotspot;
     piconinfo->hbmMask = Info.hbmMask;
     piconinfo->hbmColor = Info.hbmColor;
     piconinfo->wResID = Info.wResID;
-    WideCharToMultiByte(CP_ACP, 0, Info.szModName, -1, piconinfo->szModName, sizeof(piconinfo->szModName), NULL, NULL);
-    piconinfo->szModName[sizeof(piconinfo->szModName) - 1] = ANSI_NULL;
-    WideCharToMultiByte(CP_ACP, 0, Info.szResName, -1, piconinfo->szResName, sizeof(piconinfo->szResName), NULL, NULL);
-    piconinfo->szResName[sizeof(piconinfo->szResName) - 1] = ANSI_NULL;
     return TRUE;
 }
 
