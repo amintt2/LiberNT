@@ -11,6 +11,7 @@
 #include <winuser.h>
 #include <wingdi.h>
 #include <d3d11.h>
+#include <d2d1_1.h>
 #include <dxgi1_2.h>
 #include <dcomp.h>
 
@@ -264,6 +265,47 @@ static void Test_Creation(void)
     }
 }
 
+static void Test_AlphaModes(void)
+{
+    static const struct { DXGI_ALPHA_MODE Mode; HRESULT Result; } Modes[] =
+    {
+        { DXGI_ALPHA_MODE_UNSPECIFIED, S_OK },
+        { DXGI_ALPHA_MODE_PREMULTIPLIED, S_OK },
+        { DXGI_ALPHA_MODE_STRAIGHT, E_INVALIDARG },
+        { DXGI_ALPHA_MODE_IGNORE, S_OK },
+        { 4, E_INVALIDARG },
+    };
+    IDCompositionVirtualSurface *Surface;
+    HRESULT hr;
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(Modes); i++)
+    {
+        Surface = NULL;
+        hr = IDCompositionDevice_CreateVirtualSurface(Device, 16, 16, DXGI_FORMAT_B8G8R8A8_UNORM, Modes[i].Mode, &Surface);
+        ok(hr == Modes[i].Result, "Alpha mode %d: got 0x%08lx\n", Modes[i].Mode, hr);
+        ok((Surface != NULL) == SUCCEEDED(hr), "Alpha mode %d: got surface %p\n", Modes[i].Mode, Surface);
+        if (Surface)
+            IDCompositionVirtualSurface_Release(Surface);
+    }
+}
+
+/* The device of these surfaces has no Direct2D device */
+static void Test_DeviceContext(void)
+{
+    IDCompositionVirtualSurface *Surface = Create(64, 64);
+    RECT Rect = { 0, 0, 32, 32 };
+    void *Out = &Rect;
+    POINT Offset;
+
+    if (!Surface)
+        return;
+    ok_hex(IDCompositionVirtualSurface_BeginDraw(Surface, &Rect, &IID_ID2D1DeviceContext, &Out, &Offset), E_INVALIDARG);
+    ok(Out == NULL, "got object %p\n", Out);
+    ok_hex(Fill(Surface, 0, 0, 32, 32, 0x204060), S_OK);
+    IDCompositionVirtualSurface_Release(Surface);
+}
+
 static void Test_Rectangles(void)
 {
     static const RECT Invalid[] =
@@ -357,6 +399,7 @@ static void Test_Updates(void)
 {
     IDCompositionVirtualSurface *Surface = Create(1200, 1200);
     RECT Keep[2] = { { 440, 440, 500, 500 }, { 600, 600, 640, 640 } };
+    static const RECT Drawn = { 420, 420, 720, 720 };
 
     if (!Surface)
         return;
@@ -378,7 +421,7 @@ static void Test_Updates(void)
     ok_hex(Fill(Surface, 440, 600, 10, 10, 0x8040c0), S_OK);
     CHECK("one more update", 400, 400, { 445, 605, 0x8040c0 }, { 507, 507, 0x20f030 }, { 600, 600, 0x305070 });
 
-    ok_hex(IDCompositionVirtualSurface_Scroll(Surface, NULL, NULL, 20, -10), S_OK);
+    ok_hex(IDCompositionVirtualSurface_Scroll(Surface, &Drawn, NULL, 20, -10), S_OK);
     CHECK("scrolled", 400, 400, { 465, 595, 0x8040c0 }, { 527, 497, 0x20f030 }, { 521, 491, 0xf01020 });
 
     ok_hex(IDCompositionVirtualSurface_Trim(Surface, Keep, ARRAYSIZE(Keep)), S_OK);
@@ -550,6 +593,109 @@ static void Test_ReleaseOrder(void)
     }
 }
 
+typedef struct
+{
+    IDCompositionVirtualSurface *Surface;
+    HANDLE Start;
+    HRESULT Result;
+} END_CALL;
+
+static DWORD WINAPI EndThread(void *Parameter)
+{
+    END_CALL *Call = Parameter;
+
+    WaitForSingleObject(Call->Start, INFINITE);
+    Call->Result = IDCompositionVirtualSurface_EndDraw(Call->Surface);
+    return 0;
+}
+
+/* One of two threads ends the drawing, and the other one is told that there is none */
+static void Test_TwoEnds(void)
+{
+    RECT Rect = { 0, 0, 32, 32 };
+    ID3D11Texture2D *Texture;
+    HANDLE Thread;
+    POINT Offset;
+    END_CALL Call;
+    HRESULT hr;
+    UINT i;
+
+    Call.Surface = Create(64, 64);
+    Call.Start = CreateEventW(NULL, FALSE, FALSE, NULL);
+    ok(Call.Start != NULL, "Error %lu\n", GetLastError());
+    for (i = 0; i < 50 && Call.Surface && Call.Start; i++)
+    {
+        hr = Begin(Call.Surface, &Rect, &Texture, &Offset);
+        ok_hex(hr, S_OK);
+        if (FAILED(hr))
+            break;
+        ID3D11Texture2D_Release(Texture);
+        Thread = CreateThread(NULL, 0, EndThread, &Call, 0, NULL);
+        ok(Thread != NULL, "Error %lu\n", GetLastError());
+        SetEvent(Call.Start);
+        hr = IDCompositionVirtualSurface_EndDraw(Call.Surface);
+        if (!Thread)
+            break;
+        WaitForSingleObject(Thread, INFINITE);
+        CloseHandle(Thread);
+        ok((hr == S_OK && Call.Result == DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED) ||
+           (hr == DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED && Call.Result == S_OK),
+           "Round %u: got 0x%08lx and 0x%08lx\n", i, hr, Call.Result);
+    }
+    if (Call.Start)
+        CloseHandle(Call.Start);
+    if (Call.Surface)
+        IDCompositionVirtualSurface_Release(Call.Surface);
+}
+
+static LONG StopCommits;
+
+static DWORD WINAPI CommitThread(void *Parameter)
+{
+    HRESULT hr = S_OK;
+
+    while (SUCCEEDED(hr) && !InterlockedCompareExchange(&StopCommits, 0, 0))
+        hr = IDCompositionDevice_Commit(Device);
+    return hr;
+}
+
+/* Commits of another thread go on while surfaces with tiles on and off the screen are released */
+static void Test_ReleaseDuringCommit(void)
+{
+    IDCompositionVirtualSurface *Surfaces[24];
+    DWORD Result = E_FAIL;
+    HANDLE Thread;
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(Surfaces); i++)
+    {
+        if ((Surfaces[i] = Create(1200, 1200)))
+        {
+            ok_hex(Fill(Surfaces[i], 10, 10, 20, 20, 0x305070), S_OK);
+            ok_hex(Fill(Surfaces[i], 600, 600, 20, 20, 0x305070), S_OK);
+        }
+        if (i == ARRAYSIZE(Surfaces) / 2)
+            Commit();
+    }
+    StopCommits = 0;
+    Thread = CreateThread(NULL, 0, CommitThread, NULL, 0, NULL);
+    ok(Thread != NULL, "Error %lu\n", GetLastError());
+    for (i = 0; i < ARRAYSIZE(Surfaces); i++)
+    {
+        if (Surfaces[i])
+            ok(IDCompositionVirtualSurface_Release(Surfaces[i]) == 0, "Surface %u is still referenced\n", i);
+    }
+    InterlockedExchange(&StopCommits, 1);
+    if (Thread)
+    {
+        WaitForSingleObject(Thread, INFINITE);
+        GetExitCodeThread(Thread, &Result);
+        ok(Result == S_OK, "Commit returned 0x%08lx\n", Result);
+        CloseHandle(Thread);
+    }
+    Commit();
+}
+
 START_TEST(virtual_surface)
 {
     WNDCLASSW Class = { 0 };
@@ -585,12 +731,16 @@ START_TEST(virtual_surface)
     ok_hex(IDCompositionTarget_SetRoot(Target, Visual), S_OK);
 
     Test_Creation();
+    Test_AlphaModes();
+    Test_DeviceContext();
     Test_Rectangles();
     Test_DrawState();
     Test_Updates();
     Test_FullRedraw();
     Test_Memory();
     Test_ReleaseOrder();
+    Test_TwoEnds();
+    Test_ReleaseDuringCommit();
 
     IDCompositionVisual_Release(Visual);
     IDCompositionTarget_Release(Target);
