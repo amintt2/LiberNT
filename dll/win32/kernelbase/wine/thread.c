@@ -794,11 +794,7 @@ LPVOID WINAPI DECLSPEC_HOTPATCH TlsGetValue2( DWORD index )
     if (index < TLS_MINIMUM_AVAILABLE) return NtCurrentTeb()->TlsSlots[index];
 
     index -= TLS_MINIMUM_AVAILABLE;
-    if (index >= 8 * sizeof(NtCurrentTeb()->Peb->TlsExpansionBitmapBits))
-    {
-        SetLastError( ERROR_INVALID_PARAMETER );
-        return NULL;
-    }
+    if (index >= 8 * sizeof(NtCurrentTeb()->Peb->TlsExpansionBitmapBits)) return NULL;
     if (!NtCurrentTeb()->TlsExpansionSlots) return NULL;
     return NtCurrentTeb()->TlsExpansionSlots[index];
 }
