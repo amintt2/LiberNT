@@ -181,6 +181,8 @@ KMT_TESTFUNC Test_MmExtras;
 KMT_TESTFUNC Test_MmExtrasMapViewEx;
 KMT_TESTFUNC Test_MmMapMdlTwice;
 KMT_TESTFUNC Test_SeExtras;
+KMT_TESTFUNC Test_SeAccessStatePackage;
+KMT_TESTFUNC Test_SeAccessStateLpac;
 KMT_TESTFUNC Test_IoExtrasFile;
 KMT_TESTFUNC Test_IoExtrasIrp;
 KMT_TESTFUNC Test_IoExtrasWork;
@@ -1384,6 +1386,8 @@ const KMT_TEST TestList[] =
     { "MmExtrasMapViewEx",                  Test_MmExtrasMapViewEx },
     { "MmMapMdlTwice",                      Test_MmMapMdlTwice },
     { "SeExtras",                           Test_SeExtras },
+    { "-SeAccessStatePackage",              Test_SeAccessStatePackage },
+    { "-SeAccessStateLpac",                 Test_SeAccessStateLpac },
     { "IoExtrasFile",                       Test_IoExtrasFile },
     { "IoExtrasIrp",                        Test_IoExtrasIrp },
     { "IoExtrasWork",                       Test_IoExtrasWork },

@@ -22,6 +22,7 @@ KMT_TESTFUNC Test_PipeClientComputerName;
 KMT_TESTFUNC Test_SecureMemoryCache;
 KMT_TESTFUNC Test_NtFilterToken;
 KMT_TESTFUNC Test_NtFilterTokenCapture;
+KMT_TESTFUNC Test_SeAccessStatePackage;
 KMT_TESTFUNC Test_SeLowBoxToken;
 KMT_TESTFUNC Test_SeAuditAlarm;
 KMT_TESTFUNC Test_SeSecurityDirectory;
@@ -182,6 +183,7 @@ const KMT_TEST TestList[] =
     { "SecureMemoryCache",            Test_SecureMemoryCache },
     { "NtFilterToken",                Test_NtFilterToken },
     { "NtFilterTokenCapture",         Test_NtFilterTokenCapture },
+    { "SeAccessStatePackage",         Test_SeAccessStatePackage },
     { "SeLowBoxToken",                Test_SeLowBoxToken },
     { "SeAuditAlarm",                 Test_SeAuditAlarm },
     { "SeSecurityDirectory",          Test_SeSecurityDirectory },

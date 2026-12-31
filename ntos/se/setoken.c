@@ -353,7 +353,9 @@ SepTokenFromAccessInformation(
     _In_ PTOKEN_ACCESS_INFORMATION Information,
     _Out_ PTOKEN *NewToken)
 {
+    PSEP_ACCESS_ATTRIBUTES Attributes = Information->SecurityAttributes;
     SEP_TOKEN_CONTENTS Contents;
+    NTSTATUS Status;
     ULONG Index;
 
     PAGED_CODE();
@@ -399,9 +401,19 @@ SepTokenFromAccessInformation(
     Contents.Flags = Information->Flags & ~TOKEN_SESSION_NOT_REFERENCED;
     /* The logon the information was read from may have ended, and an access check does not ask for it */
     Contents.AuthenticationId = SeSystemAuthenticationId;
-    /* TODO: the security attributes and the trust level are not taken over, so conditions about them do not hold */
+    /* TODO: the trust level is not taken over, so the token has none */
 
-    return SepAssembleToken(&Contents, NULL, KernelMode, 0, NewToken);
+    /* Without them a less privileged package would answer to the entries for every package */
+    if (Attributes != NULL)
+    {
+        if (Attributes->Signature != SEP_ACCESS_ATTRIBUTES_SIGNATURE) return STATUS_INVALID_PARAMETER;
+        Status = SepReadSecurityAttributesAnswer(Attributes->Answer, &Contents.SecurityAttributes);
+        if (!NT_SUCCESS(Status)) return Status;
+    }
+
+    Status = SepAssembleToken(&Contents, NULL, KernelMode, 0, NewToken);
+    if (Contents.SecurityAttributes != NULL) SepFreeSecurityAttributes(Contents.SecurityAttributes);
+    return Status;
 }
 
 /* An unchanged duplicate stands for the same security context, so it keeps the source's ModifiedId */

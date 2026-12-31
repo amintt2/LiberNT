@@ -291,6 +291,212 @@ TestAccessCheckFromState(
     ExFreePool(Information);
 }
 
+typedef struct _TEST_ATTRIBUTE
+{
+    UNICODE_STRING Name;
+    USHORT ValueType;
+    USHORT Reserved;
+    ULONG Flags;
+    ULONG ValueCount;
+    PULONG64 Values;
+} TEST_ATTRIBUTE, *PTEST_ATTRIBUTE;
+
+typedef struct _TEST_ATTRIBUTES
+{
+    USHORT Version;
+    USHORT Reserved;
+    ULONG AttributeCount;
+    PTEST_ATTRIBUTE Attributes;
+} TEST_ATTRIBUTES, *PTEST_ATTRIBUTES;
+
+typedef NTSTATUS (NTAPI *PSE_QUERY_ATTRIBUTES)(PACCESS_TOKEN, PUNICODE_STRING, ULONG, PVOID, ULONG, PULONG);
+
+#define TEST_ACL_SIZE 512
+
+/* Grants everything to everyone and to the package, after a denial with a condition */
+static
+PSECURITY_DESCRIPTOR
+BuildPackageDescriptor(
+    _In_opt_ PSID Package,
+    _In_reads_bytes_opt_(ConditionLength) const UCHAR *Condition,
+    _In_ ULONG ConditionLength)
+{
+    ULONG SidLength = RtlLengthSid(SeExports->SeWorldSid);
+    PSECURITY_DESCRIPTOR Descriptor;
+    PACCESS_DENIED_ACE Ace;
+    PACL Acl;
+
+    Descriptor = ExAllocatePoolZero(PagedPool, sizeof(SECURITY_DESCRIPTOR) + TEST_ACL_SIZE, 'dsTK');
+    if (Descriptor == NULL)
+        return NULL;
+    Acl = (PACL)((PUCHAR)Descriptor + sizeof(SECURITY_DESCRIPTOR));
+    RtlCreateSecurityDescriptor(Descriptor, SECURITY_DESCRIPTOR_REVISION);
+    RtlCreateAcl(Acl, TEST_ACL_SIZE, ACL_REVISION);
+    if (Condition != NULL)
+    {
+        Ace = (PACCESS_DENIED_ACE)(Acl + 1);
+        Ace->Header.AceType = ACCESS_DENIED_CALLBACK_ACE_TYPE;
+        Ace->Header.AceSize = (USHORT)(FIELD_OFFSET(ACCESS_DENIED_ACE, SidStart) + SidLength + ConditionLength);
+        Ace->Mask = FILE_ALL_ACCESS;
+        RtlCopySid(SidLength, &Ace->SidStart, SeExports->SeWorldSid);
+        RtlCopyMemory((PUCHAR)&Ace->SidStart + SidLength, Condition, ConditionLength);
+        Acl->AceCount = 1;
+    }
+    ok_eq_hex(RtlAddAccessAllowedAce(Acl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeWorldSid), STATUS_SUCCESS);
+    if (Package != NULL)
+        ok_eq_hex(RtlAddAccessAllowedAce(Acl, ACL_REVISION, FILE_ALL_ACCESS, Package), STATUS_SUCCESS);
+    ok_eq_hex(RtlSetDaclSecurityDescriptor(Descriptor, TRUE, Acl, FALSE), STATUS_SUCCESS);
+    ok_eq_hex(RtlSetOwnerSecurityDescriptor(Descriptor, SeExports->SeLocalSystemSid, FALSE), STATUS_SUCCESS);
+    ok_eq_hex(RtlSetGroupSecurityDescriptor(Descriptor, SeExports->SeLocalSystemSid, FALSE), STATUS_SUCCESS);
+    return Descriptor;
+}
+
+/* Checks the descriptor with the tokens and with their captured state, both must give the expected answer */
+static
+VOID
+CheckBothWays(
+    _In_ PCSTR Which,
+    _In_opt_ PSECURITY_DESCRIPTOR Descriptor,
+    _In_ PACCESS_TOKEN Primary,
+    _In_opt_ PACCESS_TOKEN Client,
+    _In_ BOOLEAN Expected)
+{
+    static GENERIC_MAPPING Mapping = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+    PTOKEN_ACCESS_INFORMATION PrimaryState = NULL, ClientState = NULL;
+    NTSTATUS Status, TokenStatus = STATUS_PENDING, StateStatus = STATUS_PENDING;
+    ACCESS_MASK TokenGranted = 0, StateGranted = 0;
+    BOOLEAN Allowed;
+
+    if (skip(Descriptor != NULL, "%s: no descriptor\n", Which))
+        return;
+    Status = SeQueryInformationToken(Primary, TokenAccessInformation, (PVOID *)&PrimaryState);
+    if (NT_SUCCESS(Status) && Client != NULL)
+        Status = SeQueryInformationToken(Client, TokenAccessInformation, (PVOID *)&ClientState);
+    ok(Status == STATUS_SUCCESS, "%s: no access information: %08lx\n", Which, Status);
+    if (NT_SUCCESS(Status))
+    {
+        Allowed = SeAccessCheckFromStateEx(Descriptor, Primary, Client, FILE_READ_DATA, 0, NULL, &Mapping, UserMode,
+                                           &TokenGranted, &TokenStatus);
+        ok(Allowed == Expected, "%s, token: allowed %u, status %08lx\n", Which, Allowed, TokenStatus);
+        Allowed = SeAccessCheckFromState(Descriptor, PrimaryState, ClientState, FILE_READ_DATA, 0, NULL, &Mapping,
+                                         UserMode, &StateGranted, &StateStatus);
+        ok(Allowed == Expected, "%s, state: allowed %u, status %08lx\n", Which, Allowed, StateStatus);
+        ok(StateGranted == TokenGranted, "%s: granted %lx, expected %lx\n", Which, StateGranted, TokenGranted);
+        ok(StateStatus == TokenStatus, "%s: status %08lx, expected %08lx\n", Which, StateStatus, TokenStatus);
+    }
+    if (ClientState != NULL)
+        ExFreePool(ClientState);
+    if (PrimaryState != NULL)
+        ExFreePool(PrimaryState);
+    ExFreePoolWithTag(Descriptor, 'dsTK');
+}
+
+/* A process denies its objects to itself, or to others, by the number of its token */
+static
+VOID
+TestProcUniqueFromState(
+    _In_ PACCESS_TOKEN Token)
+{
+    static const WCHAR Name[] = L"TSA://ProcUnique";
+    UNICODE_STRING Routine = RTL_CONSTANT_STRING(L"SeQuerySecurityAttributesToken");
+    UNICODE_STRING Wanted = RTL_CONSTANT_STRING(L"TSA://ProcUnique");
+    UCHAR Condition[96] = { 'a', 'r', 't', 'x', 0xF8 };
+    ULONG Length = sizeof(Name) - sizeof(WCHAR), Size = 0, Used, Index;
+    PSE_QUERY_ATTRIBUTES Query = MmGetSystemRoutineAddress(&Routine);
+    PTEST_ATTRIBUTES Held;
+    ULONG64 Number;
+    NTSTATUS Status;
+    ULONG Pass;
+
+    if (skip(Query != NULL, "no SeQuerySecurityAttributesToken\n"))
+        return;
+    ok_eq_hex(Query(Token, &Wanted, 1, NULL, 0, &Size), STATUS_BUFFER_TOO_SMALL);
+    Held = Size ? ExAllocatePoolZero(PagedPool, Size, 'tsAK') : NULL;
+    if (skip(Held != NULL, "no room for the attribute\n"))
+        return;
+    Status = Query(Token, &Wanted, 1, Held, Size, &Size);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status) && Held->AttributeCount == 1 && Held->Attributes[0].ValueCount == 2)
+    {
+        for (Pass = 0; Pass < 2; Pass++)
+        {
+            Used = 5;
+            RtlCopyMemory(&Condition[Used], &Length, sizeof(Length));
+            Used += sizeof(Length);
+            RtlCopyMemory(&Condition[Used], Name, Length);
+            Used += Length;
+            Condition[Used++] = 0x50;
+            Size = 2 * (3 + sizeof(Number));
+            RtlCopyMemory(&Condition[Used], &Size, sizeof(Size));
+            Used += sizeof(Size);
+            for (Index = 0; Index < 2; Index++)
+            {
+                /* The second pass asks for a number that the token does not have */
+                Number = Held->Attributes[0].Values[Index] + (Pass ? 0x10000 : 0);
+                Condition[Used++] = 0x04;
+                RtlCopyMemory(&Condition[Used], &Number, sizeof(Number));
+                Used += sizeof(Number);
+                Condition[Used++] = 0x03;
+                Condition[Used++] = 0x02;
+            }
+            Condition[Used++] = 0x80;
+            while (Used % sizeof(ULONG))
+                Condition[Used++] = 0;
+            ok(Used <= sizeof(Condition), "condition of %lu bytes\n", Used);
+            CheckBothWays(Pass ? "denied to another process" : "denied to this process",
+                          BuildPackageDescriptor(NULL, Condition, Used), Token, NULL, Pass != 0);
+        }
+    }
+    else
+    {
+        ok(FALSE, "the token has no usable TSA://ProcUnique\n");
+    }
+    ExFreePoolWithTag(Held, 'tsAK');
+}
+
+static
+VOID
+TestPackageFromState(
+    _In_ BOOLEAN AllPackages)
+{
+    static SID_IDENTIFIER_AUTHORITY Authority = { SECURITY_APP_PACKAGE_AUTHORITY };
+    UCHAR Buffer[SECURITY_MAX_SID_SIZE];
+    SECURITY_SUBJECT_CONTEXT Subject;
+    PSID Restricted = (PSID)Buffer;
+
+    RtlInitializeSid(Restricted, &Authority, 2);
+    *RtlSubAuthoritySid(Restricted, 0) = SECURITY_APP_PACKAGE_BASE_RID;
+    *RtlSubAuthoritySid(Restricted, 1) = 2;
+
+    SeCaptureSubjectContext(&Subject);
+    ok(Subject.ClientToken != NULL, "the thread does not impersonate\n");
+    if (Subject.ClientToken != NULL)
+    {
+        CheckBothWays("every package", BuildPackageDescriptor(SeExports->SeAllAppPackagesSid, NULL, 0),
+                      Subject.PrimaryToken, Subject.ClientToken, AllPackages);
+        CheckBothWays("every restricted package", BuildPackageDescriptor(Restricted, NULL, 0),
+                      Subject.PrimaryToken, Subject.ClientToken, TRUE);
+        CheckBothWays("no package", BuildPackageDescriptor(NULL, NULL, 0),
+                      Subject.PrimaryToken, Subject.ClientToken, FALSE);
+    }
+    SeReleaseSubjectContext(&Subject);
+}
+
+/* The user mode part SeAccessStatePackage starts these two while it impersonates a package */
+START_TEST(SeAccessStatePackage)
+{
+#ifdef _WIN64
+    TestPackageFromState(TRUE);
+#endif
+}
+
+START_TEST(SeAccessStateLpac)
+{
+#ifdef _WIN64
+    TestPackageFromState(FALSE);
+#endif
+}
+
 static
 VOID
 TestCveEvent(VOID)
@@ -333,6 +539,7 @@ START_TEST(SeExtras)
 
 #ifdef _WIN64
     TestAccessCheckFromState(SeQuerySubjectContextToken(&Subject));
+    TestProcUniqueFromState(SeQuerySubjectContextToken(&Subject));
     TestCveEvent();
 #endif
 
