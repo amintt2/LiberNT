@@ -20,12 +20,16 @@ static ULONGLONG PreciseTime;
 static union { DWM_FRAME_HEADER Header; UCHAR Space[DWM_FRAME_BYTES]; } Frame;
 static SERVERINFO ServerInfo;
 static SYSTEM_CURSORINFO Cursor;
-static ULONG_PTR Request;
+static ULONG_PTR Request, Driven;
+static PMONITOR Monitors;
+static MONITOR Pair[2];
+static PDEVOBJ Further;
 
 PSERVERINFO gpsi = &ServerInfo;
 SPIVALUES gspv;
 PUSER_MESSAGE_QUEUE gpqForeground;
-ATOM AtomDwmTransition = 1, AtomDwmTransitionFromLT = 2, AtomDwmTransitionFromRB = 3, AtomDwmTransitionCurve = 4;
+ATOM AtomDwmTransition = 1, AtomDwmTransitionFromLT = 2, AtomDwmTransitionFromRB = 3, AtomDwmTransitionCurve = 4,
+     AtomDwmTransitionProgress = 5;
 ATOM AtomDwmAnimationScale, AtomDwmBackdropColor, AtomDwmBackdropColorization, AtomDwmBackdropGlass,
      AtomDwmBackdropNcExtend, AtomDwmBackdropNcExtendBottom, AtomDwmBackdropNcExtendLeft, AtomDwmBackdropNcExtendRight,
      AtomDwmBackdropOpacity, AtomDwmBackdropRegion, AtomDwmBackgroundEffect, AtomDwmBorderColor, AtomDwmCaptionClose,
@@ -35,7 +39,7 @@ ATOM AtomDwmAnimationScale, AtomDwmBackdropColor, AtomDwmBackdropColorization, A
      AtomDwmFrameAlpha, AtomDwmGlassClip, AtomDwmMicaEffect, AtomDwmNcRenderingPolicy, AtomDwmNcRtlLayout,
      AtomDwmOpaqueFramePaint, AtomDwmOpenTransition, AtomDwmOpenTransitionCurve, AtomDwmResizeOnlyFrame,
      AtomDwmSheetOfGlass, AtomDwmShellHold, AtomDwmSystemBackdropType, AtomDwmTextColor, AtomDwmThemedFrame,
-     AtomDwmTransitionProgress, AtomDwmUxthemeBackdropType, AtomDwmWallpaperDim;
+     AtomDwmUxthemeBackdropType, AtomDwmWallpaperDim;
 
 BOOL FASTCALL IntCompositionGetLayered(PWND pWnd, BYTE *pAlpha, COLORREF *pKey, DWORD *pFlags) { return FALSE; }
 ULONG IntDCompositionQueryWindowTargets(PWND Wnd) { return 0; }
@@ -47,6 +51,8 @@ LONG NTAPI UserGetSystemMetrics(ULONG Index) { return 0; }
 LONG NTAPI UserGetWindowViewMetric(PWND Wnd, ULONG Index) { return 0; }
 BOOL UserHasWindowEdge(DWORD Style, DWORD ExStyle) { return FALSE; }
 VOID UserGetWindowBorders(PWND Wnd, DWORD Style, DWORD ExStyle, SIZE *Size, BOOL Client) { Size->cx = Size->cy = 0; }
+PMONITOR NTAPI UserGetPrimaryMonitor(VOID) { return Monitors ? &Pair[0] : NULL; }
+PMONITOR NTAPI UserGetNextMonitor(PMONITOR Monitor) { return Monitor ? Monitor->pMonitorNext : Monitors; }
 PMONITOR NTAPI UserMonitorFromRect(PRECTL Rect, DWORD Flags) { return NULL; }
 PWND FASTCALL UserGetDesktopWindow(VOID) { return &Desktop; }
 PWND FASTCALL UserGetInputDesktopWindow(VOID) { return &Desktop; }
@@ -70,6 +76,8 @@ HANDLE FASTCALL UserGetProp(PWND Wnd, ATOM Atom, BOOLEAN SystemProp)
         return NULL;
     if (Atom == AtomDwmTransition)
         return (HANDLE)Request;
+    if (Atom == AtomDwmTransitionProgress)
+        return (HANDLE)Driven;
     if (Atom == AtomDwmTransitionCurve)
         return (HANDLE)(ULONG_PTR)DWM_TRANSITION_CURVE(MotionCurveX1, MotionCurveY1, MotionCurveX2, MotionCurveY2);
     if (Atom == AtomDwmTransitionFromLT && Request >> 24 == 1)
@@ -118,7 +126,8 @@ static VOID OnEveryRefresh(ULONG Reported, ULONG Rate)
     for (Index = 0; Index < Frames - 1; Index++)
     {
         Offset = Pull(&Alpha);
-        HOST_CHECK(Frame.Header.RefreshRate == Rate);
+        HOST_CHECK(Frame.Header.Rates[DwmRateOutput(&Frame.Header, Window.rcWindow.left, Window.rcWindow.top,
+                                                    Window.rcWindow.right, Window.rcWindow.bottom, FALSE)].Rate == Rate);
         HOST_CHECK_MSG(Offset < Last || (Offset == Last && Offset <= 3), "%u Hz: frame %u stays at %d", Rate, Index, Offset);
         HOST_CHECK_MSG(Alpha >= LastAlpha, "%u Hz: frame %u fades back", Rate, Index);
         Steps += Offset != Last;
@@ -226,6 +235,77 @@ static VOID StaysInPlaceWhenReduced(VOID)
     HOST_CHECK(!IntCompositionEvaluateAnimation(Entry, PreciseTime, &Window.rcClient, &Window.rcClient));
 }
 
+/* DWM_PROP_TRANSITION_PROGRESS holds an animation at one place for longer than it would take */
+static VOID MovesOnFromWhereItIsHeld(VOID)
+{
+    static const RECTL Button = {900, 1040, 940, 1080}, Left = {0, 0, 960, 1040}, Right = {960, 0, 1920, 1040};
+    REDIRECT_ENTRY *Entry;
+    RECTL Before, After;
+    ULONG AlphaBefore, Alpha;
+    LONG Offset, Height;
+
+    Begin(60);
+    Entry = IntCompositionFind(&Window);
+    Driven = 1 + 200;
+    IntCompositionStartAnimation(Entry, &Left, &Right, DWM_ANIM_MOVE);
+    PreciseTime += SECOND;
+    Shown(Entry, &Before);
+    HOST_CHECK(Before.left > 0 && Before.left < 960);
+    IntCompositionStartAnimation(Entry, &Right, &Left, DWM_ANIM_MOVE);
+    Driven = 0;
+    Shown(Entry, &After);
+    HOST_CHECK_MSG(After.left == Before.left, "a held move jumps from %d to %d", Before.left, After.left);
+    IntCompositionCancelAnimation(Entry);
+
+    Driven = 1 + 200;
+    IntCompositionStartAnimation(Entry, &Left, &Button, DWM_ANIM_MINIMIZE);
+    PreciseTime += SECOND;
+    Height = Shown(Entry, &Before);
+    IntCompositionStartAnimation(Entry, &Left, &Button, DWM_ANIM_RESTORE);
+    Driven = 0;
+    HOST_CHECK_MSG(abs(Shown(Entry, &After) - Height) <= 2, "a held minimize jumps from %d", Height);
+    IntCompositionCancelAnimation(Entry);
+
+    Begin(60);
+    Driven = 1 + 200;
+    Pull(&Alpha);
+    PreciseTime += SECOND;
+    Offset = Pull(&AlphaBefore);
+    HOST_CHECK(Offset > 0 && AlphaBefore > 0 && AlphaBefore < 255);
+    Request = DWM_TRANSITION_PACK(2, 255, 0, LENGTH);
+    Driven = 1;
+    HOST_CHECK_MSG(abs(Pull(&Alpha) - Offset) <= 1, "a held slide jumps from %d", Offset);
+    HOST_CHECK_MSG(Alpha == AlphaBefore, "a held fade jumps from %u to %u", AlphaBefore, Alpha);
+    Driven = 0;
+}
+
+static VOID OnItsOwnMonitor(ULONG Primary, ULONG Second, BOOL OnSecond)
+{
+    ULONG Rate = OnSecond ? Second : Primary, Alpha;
+    LONG Alone, Width = 1920;
+
+    Begin(Rate);
+    Alone = Pull(&Alpha);
+
+    Begin(Primary);
+    Further.gdiinfo.ulVRefresh = Second;
+    RtlZeroMemory(Pair, sizeof(Pair));
+    Pair[0].hDev = (HDEV)&Display;
+    Pair[1].hDev = (HDEV)&Further;
+    /* The list has the further monitor first */
+    Pair[1].pMonitorNext = &Pair[0];
+    RECTL_vSetRect((PRECTL)&Pair[0].rcMonitor, OnSecond ? -Width : 0, 0, OnSecond ? 0 : Width, 1080);
+    RECTL_vSetRect((PRECTL)&Pair[1].rcMonitor, OnSecond ? 0 : Width, 0, OnSecond ? Width : 2 * Width, 1080);
+    Monitors = &Pair[1];
+    HOST_CHECK_MSG(Pull(&Alpha) == Alone, "%u and %u Hz: the first step is not one of %u Hz", Primary, Second, Rate);
+    HOST_CHECK(Frame.Header.RateCount == 2);
+    HOST_CHECK(Frame.Header.Rates[0].Rate == Primary && Frame.Header.Rates[1].Rate == Second);
+    HOST_CHECK(DwmRateOutput(&Frame.Header, 10, 10, 20, 20, TRUE) == OnSecond);
+    HOST_CHECK(Frame.Header.Rates[DwmRateOutput(&Frame.Header, -Width, 0, 2 * Width, 1080, TRUE)].Rate == max(Primary, Second));
+    HOST_CHECK(DwmRateOutput(&Frame.Header, 0, 5000, 10, 5010, TRUE) == 0);
+    Monitors = NULL;
+}
+
 int main(void)
 {
     static const ULONG Rates[] = {60, 75, 120, 144, 165, 180, 240};
@@ -238,6 +318,11 @@ int main(void)
     }
     MovesOnFromWhereItIs();
     StaysInPlaceWhenReduced();
+    MovesOnFromWhereItIsHeld();
+    OnItsOwnMonitor(60, 144, TRUE);
+    OnItsOwnMonitor(60, 144, FALSE);
+    OnItsOwnMonitor(144, 60, TRUE);
+    OnItsOwnMonitor(144, 60, FALSE);
     OnEveryRefresh(0, 60);
     OnEveryRefresh(1, 60);
     OnEveryRefresh(1000, 500);

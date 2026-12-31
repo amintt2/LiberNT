@@ -202,9 +202,32 @@ static void SeedView(ULONG Slot, ULONG Id, ULONG Gen, BOOL Pinned)
 }
 
 
+/* Primary and Second Hz side by side, with the canvas starting left of the primary monitor */
+static void PacesTheChangedMonitor(ULONG Primary, ULONG Second)
+{
+    static DWM_FRAME_HEADER Header;
+    const RECT OnPrimary = {1930, 10, 2000, 90}, OnSecond = {10, 10, 90, 90}, Both[2] = {OnPrimary, OnSecond};
+
+    memset(&Header, 0, sizeof(Header));
+    Header.RateCount = 2;
+    Header.Rates[0] = (DWM_OUTPUT_RATE){0, 0, 1920, 1080, Primary};
+    Header.Rates[1] = (DWM_OUTPUT_RATE){-1920, 0, 0, 1080, Second};
+    g_qpcPerSecond = 1440000;
+    g_originX = -1920;
+    DwmPaceTo(&Header, &OnPrimary, 1);
+    HOST_CHECK(g_refreshPeriodQpc == 1440000 / Primary && g_paceOutput == 0 && g_pacePlace.x == 0);
+    DwmPaceTo(&Header, &OnSecond, 1);
+    HOST_CHECK(g_refreshPeriodQpc == 1440000 / Second && g_paceOutput == 1 && g_pacePlace.x == -1920);
+    DwmPaceTo(&Header, Both, 2);
+    HOST_CHECK(g_refreshPeriodQpc == 1440000 / max(Primary, Second));
+    g_originX = 0;
+}
 
 int main(void)
 {
+    PacesTheChangedMonitor(60, 144);
+    PacesTheChangedMonitor(144, 60);
+    g_qpcPerSecond = g_refreshPeriodQpc = 0;
     memset(g_views, 0, sizeof(g_views));
     g_frameSeq = 1;
     SeedView(0, 10, 1, FALSE); /* stays live */

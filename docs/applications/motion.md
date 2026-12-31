@@ -46,3 +46,7 @@ enabled=true
 ```
 
 It can override one with `menu-open-`, `window-open-` or `window-close-` followed by `scale`, `duration` or `curve` (four numbers from 0 to 1), and with `menu-open-offset`. A theme without `enabled` and without these keys leaves windows without an opening animation; menus always have theirs.
+
+## Refresh rate
+
+An animation steps once per refresh of the monitor it is on. `DWM_FRAME_HEADER.Rates` lists the monitors with their rates. dwm paces each frame by the fastest monitor that the frame before it changed, and does not present a monitor on which nothing changed. When two monitors with different rates change at the same time, the slower one can hold the faster one back.

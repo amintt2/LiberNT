@@ -116,6 +116,12 @@ UserGetPrimaryMonitor(VOID)
 }
 
 PMONITOR NTAPI
+UserGetNextMonitor(_In_opt_ PMONITOR Monitor)
+{
+    return Monitor != NULL ? Monitor->pMonitorNext : gMonitorList;
+}
+
+PMONITOR NTAPI
 UserGetMonitorFromHDev(HDEV hDev)
 {
     PMONITOR pMonitor;

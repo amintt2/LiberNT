@@ -661,8 +661,14 @@ public:
         m_AnimStart = GetTickCount64();
         m_AnimDuration = Duration;
         if (Duration == 0)
+        {
             m_LogoScale = Target;
-        SetTimer(TIMER_ID_STARTLOGO, STARTLOGO_INTERVAL, NULL);
+            KillTimer(TIMER_ID_STARTLOGO);
+        }
+        else
+        {
+            SetTimer(TIMER_ID_STARTLOGO, STARTLOGO_INTERVAL, NULL);
+        }
         InvalidateRect(NULL, FALSE);
     }
 

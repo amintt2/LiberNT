@@ -33,6 +33,9 @@ ULONGLONG NTAPI EngGetTickCount(VOID) { return HOLD; }
 BOOLEAN IntDCompositionHasPending(VOID) { return FALSE; }
 PSIZEL FASTCALL PDEVOBJ_sizl(PPDEVOBJ ppdev, PSIZEL psizl) { psizl->cx = CX; psizl->cy = CY; return psizl; }
 
+PMONITOR NTAPI UserGetPrimaryMonitor(VOID) { return NULL; }
+PMONITOR NTAPI UserGetNextMonitor(PMONITOR Monitor) { return NULL; }
+
 HANDLE FASTCALL UserGetProp(PWND Wnd, ATOM Atom, BOOLEAN SystemProp)
 {
     return Hold && Atom == AtomDwmCompositionHold ? (HANDLE)HOLD : NULL;
