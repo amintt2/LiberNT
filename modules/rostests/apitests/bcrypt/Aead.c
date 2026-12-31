@@ -116,6 +116,22 @@ static void TestVector(const VECTOR *Vector)
     ok(Status == STATUS_SUCCESS && Size == PlainSize, "%S: status 0x%08lx, size %lu\n", Name, Status, Size);
     ok(!memcmp(Output, Plain, PlainSize), "%S: wrong plain text\n", Name);
 
+    /* In place: Output has the plain text now */
+    Info.pbTag = NewTag;
+    memset(NewTag, 0, sizeof(NewTag));
+    Status = BCryptEncrypt(Key, Output, PlainSize, &Info, NULL, 0, Output, PlainSize, &Size, 0);
+    ok(Status == STATUS_SUCCESS && Size == PlainSize, "%S: in place: 0x%08lx, size %lu\n", Name, Status, Size);
+    ok(!memcmp(Output, Cipher, PlainSize) && !memcmp(NewTag, Tag, TagSize), "%S: in place: wrong result\n", Name);
+    Status = BCryptDecrypt(Key, Output, PlainSize, &Info, NULL, 0, Output, PlainSize, &Size, 0);
+    ok(Status == STATUS_SUCCESS && Size == PlainSize, "%S: in place: 0x%08lx, size %lu\n", Name, Status, Size);
+    ok(!memcmp(Output, Plain, PlainSize), "%S: in place: wrong plain text\n", Name);
+    memcpy(Output, Cipher, PlainSize);
+    NewTag[0] ^= 1;
+    Status = BCryptDecrypt(Key, Output, PlainSize, &Info, NULL, 0, Output, PlainSize, &Size, 0);
+    ok(Status == STATUS_AUTH_TAG_MISMATCH, "%S: in place, wrong tag: 0x%08lx\n", Name, Status);
+    ok(memcmp(Output, Plain, PlainSize) != 0, "%S: in place, wrong tag: the plain text was released\n", Name);
+    Info.pbTag = Tag;
+
     Status = BCryptDuplicateKey(Key, &Copy, NULL, 0, 0);
     ok(Status == STATUS_SUCCESS, "%S: duplicate returned 0x%08lx\n", Name, Status);
     if (Copy)
