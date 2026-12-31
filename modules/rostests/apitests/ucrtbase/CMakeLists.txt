@@ -569,6 +569,8 @@ search_lfind.c
     o_mbwide.c
     o_mbsedit.c
     o_mbstring.c
+    o_stdio.c
+    o_format.c
     testlist.c
     _mbctohira_l.c
 )
