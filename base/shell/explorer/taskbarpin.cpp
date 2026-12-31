@@ -892,6 +892,7 @@ TaskbarPin_CreateRelaunch(PCWSTR pszCommand, PCWSTR pszName, PCWSTR pszAppId, CS
 }
 
 #define TASKBAR_PIN_ORDER_KEY   L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband"
+#define TASKBAR_PIN_DEFAULTS    L"LiberNTDefaultPins"
 #define TASKBAR_PIN_ORDER_VALUE L"ReactOSPinOrder"
 #define TASKBAR_PIN_ORDER_MAX   0x10000
 
@@ -974,4 +975,36 @@ TaskbarPin_SaveOrder(const CAtlArray<TASKBAR_PIN_ORDER> &Order)
                            (const BYTE *)Buffer.GetData(), (DWORD)(cch * sizeof(WCHAR)));
     RegCloseKey(hKey);
     return error == ERROR_SUCCESS ? S_OK : HRESULT_FROM_WIN32(error);
+}
+
+static BOOL CALLBACK
+StopAtTaskbarPin(PCWSTR pszShortcut, PCWSTR pszTarget, PCWSTR pszAppId, const FILETIME *pCreationTime, LPARAM lParam)
+{
+    *(BOOL *)lParam = TRUE;
+    return FALSE;
+}
+
+HRESULT
+TaskbarPin_CreateDefaults()
+{
+    WCHAR szPath[MAX_PATH];
+    DWORD Done = 1;
+    BOOL Found = FALSE;
+    HRESULT hr;
+
+    if (TaskbarPin_IsDisabled() ||
+        SHGetValueW(HKEY_CURRENT_USER, TASKBAR_PIN_ORDER_KEY, TASKBAR_PIN_DEFAULTS, NULL, NULL, NULL) == ERROR_SUCCESS)
+    {
+        return S_FALSE;
+    }
+    hr = TaskbarPin_Enum(StopAtTaskbarPin, (LPARAM)&Found);
+    if (SUCCEEDED(hr) && !Found)
+    {
+        if (!GetWindowsDirectoryW(szPath, _countof(szPath)) || !PathAppendW(szPath, L"explorer.exe"))
+            return E_FAIL;
+        hr = TaskbarPin_Create(szPath);
+    }
+    if (SUCCEEDED(hr))
+        SHSetValueW(HKEY_CURRENT_USER, TASKBAR_PIN_ORDER_KEY, TASKBAR_PIN_DEFAULTS, REG_DWORD, &Done, sizeof(Done));
+    return hr;
 }

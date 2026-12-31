@@ -3614,6 +3614,8 @@ public:
                          IID_PPV_ARG(IDropTargetHelper, &m_DropTargetHelper));
 
         m_TaskPlaces = ReadTaskPlaces();
+        if (IsMainTaskbar())
+            TaskbarPin_CreateDefaults();
         SyncTaskbarPins();
         RefreshWindowList();
 
