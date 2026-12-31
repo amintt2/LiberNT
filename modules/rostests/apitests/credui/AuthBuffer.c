@@ -10,6 +10,7 @@
 #include <wincred.h>
 #include <sspi.h>
 #include <objbase.h>
+#include <strsafe.h>
 
 DWORD WINAPI CredUIReadSSOCredA(PCSTR Realm, PSTR *UserName);
 
@@ -50,16 +51,8 @@ static VOID TestPacking(DWORD Flags)
     ok(CredUnPackAuthenticationBufferW(Flags & CRED_PACK_PROTECTED_CREDENTIALS, Buffer, Size, User, &Users, Domain,
                                        &Domains, Password, &Passwords),
        "flags %lx, error %lu\n", Flags, GetLastError());
-    if (Flags & CRED_PACK_GENERIC_CREDENTIALS)
-    {
-        ok_wstr(User, L"DOM\\bob");
-        ok_wstr(Domain, L"");
-    }
-    else
-    {
-        ok_wstr(User, L"bob");
-        ok_wstr(Domain, L"DOM");
-    }
+    ok_wstr(User, L"bob");
+    ok_wstr(Domain, L"DOM");
     ok_wstr(Password, L"pass");
 
     if (Flags & CRED_PACK_PROTECTED_CREDENTIALS)
@@ -70,6 +63,33 @@ static VOID TestPacking(DWORD Flags)
            "error %lu\n", GetLastError());
         ok(wcscmp(Password, L"pass") != 0, "the password is not protected\n");
     }
+}
+
+static VOID TestGeneric(VOID)
+{
+    WCHAR User[64] = L"", Domain[64] = L"", Password[64] = L"";
+    DWORD Size = 0, Users = 64, Domains = 64, Passwords = 64;
+    BYTE Buffer[2048];
+    BOOL Result;
+
+    SetLastError(0xDEAD);
+    Result = CredPackAuthenticationBufferW(CRED_PACK_GENERIC_CREDENTIALS, L"DOM\\bob", L"pass", NULL, &Size);
+    ok(!Result, "a missing buffer was accepted\n");
+    if (is_reactos())
+    {
+        ok_err(ERROR_NOT_SUPPORTED);
+        return;
+    }
+    ok_err(ERROR_INSUFFICIENT_BUFFER);
+    ok(Size > 0 && Size <= sizeof(Buffer), "size %lu\n", Size);
+    Size = sizeof(Buffer);
+    Result = CredPackAuthenticationBufferW(CRED_PACK_GENERIC_CREDENTIALS, L"DOM\\bob", L"pass", Buffer, &Size);
+    ok(Result, "error %lu\n", GetLastError());
+    trace("generic buffer: %lu bytes, starts with %08lx\n", Size, *(PULONG)Buffer);
+    Result = CredUnPackAuthenticationBufferW(0, Buffer, Size, User, &Users, Domain, &Domains, Password, &Passwords);
+    ok(Result, "error %lu\n", GetLastError());
+    ok_wstr(User, L"DOM\\bob");
+    ok_wstr(Password, L"pass");
 }
 
 static BOOL CALLBACK FindDialog(HWND Window, LPARAM Param)
@@ -192,21 +212,48 @@ static VOID TestPrompt(VOID)
 
 static VOID TestSingleLogon(VOID)
 {
-    PWSTR User;
-    PSTR AnsiUser;
+    WCHAR Realm[64], Target[80];
+    CHAR AnsiRealm[64];
+    PCREDENTIALW Credential;
+    PWSTR User = NULL;
+    PSTR AnsiUser = NULL;
+    DWORD Error;
 
-    ok_long(CredUIReadSSOCredW(L"libernt.test.realm", &User), ERROR_NOT_FOUND);
+    StringCchPrintfW(Realm, ARRAYSIZE(Realm), L"libernt-%08lx-%08lx.test.invalid", GetCurrentProcessId(),
+                     GetTickCount());
+    StringCchPrintfA(AnsiRealm, ARRAYSIZE(AnsiRealm), "%ls", Realm);
+    StringCchPrintfW(Target, ARRAYSIZE(Target), L"SsoRealm:%ls", Realm);
+
+    Error = CredUIReadSSOCredW(Realm, &User);
+    ok_long(Error, ERROR_NOT_FOUND);
     ok(!User, "user %p\n", User);
-    ok_long(CredUIStoreSSOCredW(L"libernt.test.realm", L"bob", L"pass", FALSE), ERROR_SUCCESS);
-    ok_long(CredUIReadSSOCredW(L"libernt.test.realm", &User), ERROR_SUCCESS);
+    if (Error != ERROR_NOT_FOUND)
+    {
+        LocalFree(User);
+        return;
+    }
+    if (CredReadW(Target, CRED_TYPE_GENERIC, 0, &Credential))
+    {
+        CredFree(Credential);
+        ok(FALSE, "%ls exists\n", Target);
+        return;
+    }
+    Error = CredUIStoreSSOCredW(Realm, L"bob", L"pass", FALSE);
+    ok_long(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        return;
+    ok_long(CredUIReadSSOCredW(Realm, &User), ERROR_SUCCESS);
     if (User)
         ok_wstr(User, L"bob");
     LocalFree(User);
-    ok_long(CredUIReadSSOCredA("libernt.test.realm", &AnsiUser), ERROR_SUCCESS);
+    ok_long(CredUIReadSSOCredA(AnsiRealm, &AnsiUser), ERROR_SUCCESS);
     if (AnsiUser)
         ok_str(AnsiUser, "bob");
     LocalFree(AnsiUser);
-    CredDeleteW(L"SsoRealm:libernt.test.realm", CRED_TYPE_GENERIC, 0);
+    if (is_reactos())
+        ok(CredDeleteW(Target, CRED_TYPE_GENERIC, 0), "error %lu\n", GetLastError());
+    else
+        CredDeleteW(Target, CRED_TYPE_GENERIC, 0);
 }
 
 static VOID TestPromptingNeeded(VOID)
@@ -228,7 +275,7 @@ START_TEST(AuthBuffer)
 {
     TestPacking(0);
     TestPacking(CRED_PACK_WOW_BUFFER);
-    TestPacking(CRED_PACK_GENERIC_CREDENTIALS);
+    TestGeneric();
     TestPacking(CRED_PACK_PROTECTED_CREDENTIALS);
     TestPrompt();
     TestSingleLogon();
