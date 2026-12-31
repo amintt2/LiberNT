@@ -51,6 +51,12 @@ static BOOL TaskExecIsPath(const WCHAR **Stack, UINT Depth, const WCHAR *Parent,
     return Depth >= 2 && !wcscmp(Stack[Depth - 2], Parent) && !wcscmp(Stack[Depth - 1], Leaf);
 }
 
+static BOOL TaskExecIsIdentity(const WCHAR **Stack, UINT Depth)
+{
+    return TaskExecIsPath(Stack, Depth, L"Principal", L"UserId") ||
+           TaskExecIsPath(Stack, Depth, L"Principal", L"GroupId");
+}
+
 static BOOL TaskExecIsSystemAccount(const WCHAR *Value)
 {
     return !_wcsicmp(Value, L"S-1-5-18") || !_wcsicmp(Value, L"SYSTEM") || !_wcsicmp(Value, L"NT AUTHORITY\\SYSTEM");
@@ -111,6 +117,9 @@ static HRESULT TaskExecStoreText(TASKEXEC_DEFINITION *Definition, const WCHAR **
         Definition->Enabled = !wcscmp(Value, L"true");
     else if (TaskExecIsPath(Stack, Depth, L"Settings", L"AllowStartOnDemand"))
         Definition->AllowStartOnDemand = !wcscmp(Value, L"true");
+    else if (TaskExecIsIdentity(Stack, Depth) && *Value == 0)
+        /* A task that names an empty account must not run as whoever is there */
+        return SCHED_E_MALFORMEDXML;
     else if (TaskExecIsPath(Stack, Depth, L"Principal", L"UserId"))
     {
         Definition->SystemPrincipal = TaskExecIsSystemAccount(Value);
@@ -132,20 +141,38 @@ static HRESULT TaskExecStoreText(TASKEXEC_DEFINITION *Definition, const WCHAR **
     return *Target != NULL ? S_OK : E_OUTOFMEMORY;
 }
 
+static HRESULT TaskExecAppend(WCHAR **Text, const WCHAR *Value)
+{
+    SIZE_T Length = *Text != NULL ? wcslen(*Text) : 0, Added = wcslen(Value) + 1;
+    WCHAR *Joined;
+
+    Joined = *Text != NULL ? HeapReAlloc(GetProcessHeap(), 0, *Text, (Length + Added) * sizeof(WCHAR)) :
+                             HeapAlloc(GetProcessHeap(), 0, Added * sizeof(WCHAR));
+    if (Joined == NULL)
+        return E_OUTOFMEMORY;
+    memcpy(Joined + Length, Value, Added * sizeof(WCHAR));
+    *Text = Joined;
+    return S_OK;
+}
+
+/* A value can come in several pieces, so it is stored at the end of its element */
 static HRESULT TaskExecWalk(IXmlReader *Reader, TASKEXEC_DEFINITION *Definition)
 {
-    WCHAR *Stack[TASKEXEC_MAX_DEPTH] = { 0 };
+    WCHAR *Stack[TASKEXEC_MAX_DEPTH] = { 0 }, *Text = NULL;
     const WCHAR *Name, *Value;
     XmlNodeType Type;
     UINT Depth = 0, Index;
     HRESULT hr = S_OK;
 
-    while (SUCCEEDED(hr) && IXmlReader_Read(Reader, &Type) == S_OK)
+    /* A definition that cannot be read to its end is not used at all */
+    while (SUCCEEDED(hr) && (hr = IXmlReader_Read(Reader, &Type)) == S_OK)
     {
         if (Type == XmlNodeType_Element)
         {
             BOOL Empty = IXmlReader_IsEmptyElement(Reader);
 
+            HeapFree(GetProcessHeap(), 0, Text);
+            Text = NULL;
             hr = IXmlReader_GetLocalName(Reader, &Name, NULL);
             if (SUCCEEDED(hr) && Depth != 0 && !wcscmp(Stack[Depth - 1], L"Triggers") && !wcscmp(Name, L"LogonTrigger"))
             {
@@ -153,8 +180,15 @@ static HRESULT TaskExecWalk(IXmlReader *Reader, TASKEXEC_DEFINITION *Definition)
                 if (Definition->LogonTriggerCount < TASKEXEC_MAX_LOGON_TRIGGERS)
                     Definition->LogonTriggers[Definition->LogonTriggerCount++].Enabled = TRUE;
             }
-            if (FAILED(hr) || Empty)
+            if (FAILED(hr))
                 continue;
+            if (Empty)
+            {
+                if (Depth != 0 && !wcscmp(Stack[Depth - 1], L"Principal") &&
+                    (!wcscmp(Name, L"UserId") || !wcscmp(Name, L"GroupId")))
+                    hr = SCHED_E_MALFORMEDXML;
+                continue;
+            }
             if (Depth == TASKEXEC_MAX_DEPTH)
             {
                 hr = SCHED_E_MALFORMEDXML;
@@ -168,21 +202,26 @@ static HRESULT TaskExecWalk(IXmlReader *Reader, TASKEXEC_DEFINITION *Definition)
         }
         else if (Type == XmlNodeType_EndElement && Depth != 0)
         {
+            if (Text != NULL || TaskExecIsIdentity((const WCHAR **)Stack, Depth))
+                hr = TaskExecStoreText(Definition, (const WCHAR **)Stack, Depth, Text != NULL ? Text : L"");
+            HeapFree(GetProcessHeap(), 0, Text);
+            Text = NULL;
             if (!wcscmp(Stack[Depth - 1], L"Exec") && Definition->Command != NULL)
                 Definition->HaveExec = TRUE;
             HeapFree(GetProcessHeap(), 0, Stack[--Depth]);
             Stack[Depth] = NULL;
         }
-        else if (Type == XmlNodeType_Text && Depth != 0)
+        else if ((Type == XmlNodeType_Text || Type == XmlNodeType_CDATA) && Depth != 0)
         {
             hr = IXmlReader_GetValue(Reader, &Value, NULL);
             if (SUCCEEDED(hr))
-                hr = TaskExecStoreText(Definition, (const WCHAR **)Stack, Depth, Value);
+                hr = TaskExecAppend(&Text, Value);
         }
     }
+    HeapFree(GetProcessHeap(), 0, Text);
     for (Index = 0; Index < Depth; Index++)
         HeapFree(GetProcessHeap(), 0, Stack[Index]);
-    return hr;
+    return FAILED(hr) ? hr : S_OK;
 }
 
 static HRESULT TaskExecParse(const WCHAR *Xml, TASKEXEC_DEFINITION *Definition)
