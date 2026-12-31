@@ -8,6 +8,8 @@
 @ stdcall AddSecurityPackageA(str ptr) secur32.AddSecurityPackageA
 @ stdcall AddSecurityPackageW(wstr ptr) secur32.AddSecurityPackageW
 @ stdcall ApplyControlToken(ptr ptr) secur32.ApplyControlToken
+@ stdcall ChangeAccountPasswordA(str str str str str long long ptr) secur32.ChangeAccountPasswordA
+@ stdcall ChangeAccountPasswordW(wstr wstr wstr wstr wstr long long ptr) secur32.ChangeAccountPasswordW
 @ stdcall CompleteAuthToken(ptr ptr) secur32.CompleteAuthToken
 @ stdcall DecryptMessage(ptr ptr long ptr) secur32.DecryptMessage
 @ stdcall DeleteSecurityContext(ptr) secur32.DeleteSecurityContext
@@ -52,6 +54,17 @@
 @ stdcall QuerySecurityPackageInfoA(str ptr) secur32.QuerySecurityPackageInfoA
 @ stdcall QuerySecurityPackageInfoW(wstr ptr) secur32.QuerySecurityPackageInfoW
 @ stdcall RevertSecurityContext(ptr) secur32.RevertSecurityContext
+@ stdcall SaslAcceptSecurityContext(ptr ptr ptr long long ptr ptr ptr ptr) secur32.SaslAcceptSecurityContext
+@ stdcall SaslEnumerateProfilesA(ptr ptr) secur32.SaslEnumerateProfilesA
+@ stdcall SaslEnumerateProfilesW(ptr ptr) secur32.SaslEnumerateProfilesW
+@ stdcall SaslGetContextOption(ptr long ptr long ptr) secur32.SaslGetContextOption
+@ stdcall SaslGetProfilePackageA(str ptr) secur32.SaslGetProfilePackageA
+@ stdcall SaslGetProfilePackageW(wstr ptr) secur32.SaslGetProfilePackageW
+@ stdcall SaslIdentifyPackageA(ptr ptr) secur32.SaslIdentifyPackageA
+@ stdcall SaslIdentifyPackageW(ptr ptr) secur32.SaslIdentifyPackageW
+@ stdcall SaslInitializeSecurityContextA(ptr ptr str long long long ptr long ptr ptr ptr ptr) secur32.SaslInitializeSecurityContextA
+@ stdcall SaslInitializeSecurityContextW(ptr ptr wstr long long long ptr long ptr ptr ptr ptr) secur32.SaslInitializeSecurityContextW
+@ stdcall SaslSetContextOption(ptr long ptr long) secur32.SaslSetContextOption
 @ stdcall SealMessage(ptr long ptr long) secur32.SealMessage
 @ stdcall SetContextAttributesA(ptr long ptr long) secur32.SetContextAttributesA
 @ stdcall SetContextAttributesW(ptr long ptr long) secur32.SetContextAttributesW

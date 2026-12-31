@@ -85,7 +85,7 @@ static SecurityFunctionTableA securityFunctionTableA = {
     DecryptMessage,
     SetContextAttributesA,
     SetCredentialsAttributesA,
-    NULL, /* ChangeAccountPassword */
+    ChangeAccountPasswordA,
     QueryContextAttributesExA,
     NULL /* QueryCredentialsAttributesEx */
 };
@@ -120,7 +120,7 @@ static SecurityFunctionTableW securityFunctionTableW = {
     DecryptMessage,
     SetContextAttributesW,
     SetCredentialsAttributesW,
-    NULL, /* ChangeAccountPassword */
+    ChangeAccountPasswordW,
     QueryContextAttributesExW,
     NULL /* QueryCredentialsAttributesEx */
 };
@@ -987,7 +987,7 @@ BOOLEAN WINAPI GetComputerObjectNameW(
                 DWORD size = sizeof(name)/sizeof(name[0]);
                 if (GetComputerNameW(name, &size))
                 {
-                    DWORD len = domainInfo->Name.Length + size + 3;
+                    DWORD len = domainInfo->Name.Length / sizeof(WCHAR) + size + 3;
                     if (lpNameBuffer)
                     {
                         if (*nSize < len)
@@ -1139,24 +1139,4 @@ BOOLEAN WINAPI GetUserNameExW(
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-}
-
-BOOLEAN WINAPI TranslateNameA(
-  LPCSTR lpAccountName, EXTENDED_NAME_FORMAT AccountNameFormat,
-  EXTENDED_NAME_FORMAT DesiredNameFormat, LPSTR lpTranslatedName,
-  PULONG nSize)
-{
-    FIXME("%p %d %d %p %p\n", lpAccountName, AccountNameFormat,
-          DesiredNameFormat, lpTranslatedName, nSize);
-    return FALSE;
-}
-
-BOOLEAN WINAPI TranslateNameW(
-  LPCWSTR lpAccountName, EXTENDED_NAME_FORMAT AccountNameFormat,
-  EXTENDED_NAME_FORMAT DesiredNameFormat, LPWSTR lpTranslatedName,
-  PULONG nSize)
-{
-    FIXME("%p %d %d %p %p\n", lpAccountName, AccountNameFormat,
-          DesiredNameFormat, lpTranslatedName, nSize);
-    return FALSE;
 }
