@@ -87,6 +87,7 @@ BEGIN
     IDS_TRAYCLOCK_NEWNOTIFICATIONS "%u новых уведомлений"
     IDS_TRAYQUICKSETTINGS_TOOLTIP "Быстрые настройки"
     IDS_TASKBAR_MORE "Показать скрытые кнопки панели задач"
+    IDS_TASKBAR_SEARCH "Поиск"
 END
 
 STRINGTABLE

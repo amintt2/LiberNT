@@ -9,6 +9,7 @@
 
 #include "precomp.h"
 #include "tasklayout.h"
+#include "taskbarbutton.h"
 #include <math.h>
 #include <menuglyphs.h>
 #include <commoncontrols.h>
@@ -1044,12 +1045,35 @@ public:
 #define TRAY_MAX_SECONDARY 7
 
 static VOID
-StripGroup(INT TasksWidth, TASKBAR_GROUP *Group)
+StripGroup(CTaskbarButton &Search, TASKBAR_GROUP *Group)
 {
     ZeroMemory(Group, sizeof(*Group));
     Group->StartWidth = ShellScaleForDpi(g_TaskbarSettings.bCentered ? 44 : 48);
-    Group->TasksWidth = TasksWidth;
     Group->CellWidth = ShellScaleForDpi(44);
+    if (Search.m_hWnd && g_TaskbarSettings.SearchMode)
+    {
+        Group->SearchIconWidth = Group->CellWidth;
+        Group->SearchWidth = g_TaskbarSettings.SearchMode == 1 ? Group->CellWidth : Search.PillWidth();
+    }
+}
+
+static VOID
+CreateSearchButton(CTaskbarButton &Search, HWND hwndTray)
+{
+    WCHAR Text[64] = L"";
+
+    LoadStringW(hExplorerInstance, IDS_TASKBAR_SEARCH, Text, _countof(Text));
+    Search.Create(hwndTray, Text);
+}
+
+static VOID
+PlaceSearchButton(CTaskbarButton &Search, const TASKBAR_PLACES *Places, INT Height)
+{
+    if (!Search.m_hWnd)
+        return;
+    Search.SetWindowPos(NULL, Places->SearchLeft, 0, Places->SearchWidth, Height,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS |
+                            (Places->SearchWidth ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
 }
 
 /* The taskbar of a monitor that does not hold the main taskbar. It shows the main taskbar's task buttons and the
@@ -1082,6 +1106,7 @@ class CSecondaryTrayWindow :
     BOOL m_StripAligning;
     INT m_StripTasks;
     INT m_StripRoom;
+    CTaskbarButton m_Search;
     RECT m_rcPlace;
     DWORD m_Edge;
     UINT m_HideState;
@@ -1515,12 +1540,13 @@ class CSecondaryTrayWindow :
         TASKBAR_GROUP Group;
         TASKBAR_PLACES Places;
 
-        StripGroup(0, &Group);
-        m_StripRoom = Room - Group.StartWidth;
+        StripGroup(m_Search, &Group);
+        m_StripRoom = Room - Group.StartWidth - Group.SearchWidth;
         m_StripTasks = Group.TasksWidth = TasksWidth();
         TaskbarPlaceGroup(&Group, g_TaskbarSettings.bCentered, prcClient->right, Room, &Places);
         m_StartButton.SetWindowPos(NULL, Places.StartLeft, 0, Group.StartWidth, prcClient->bottom,
                                    SWP_NOZORDER | SWP_NOACTIVATE);
+        PlaceSearchButton(m_Search, &Places, prcClient->bottom);
         if (m_TaskSwitch != NULL)
         {
             ::SetWindowPos(m_TaskSwitch, NULL, Places.TasksLeft, 0, Places.TasksWidth, prcClient->bottom,
@@ -1552,6 +1578,8 @@ class CSecondaryTrayWindow :
                 StartSize.cx = MulDiv(StartSize.cy, 6, 5);
         }
         StartSize.cx = min(StartSize.cx, rcClient.right);
+        if (!IsTaskStrip() && m_Search.m_hWnd)
+            m_Search.ShowWindow(SW_HIDE);
         if (!IsTaskStrip())
             m_StartButton.SetWindowPos(NULL, 0, 0, StartSize.cx, StartSize.cy, SWP_NOZORDER | SWP_NOACTIVATE);
 
@@ -1629,6 +1657,7 @@ public:
           m_StripAligning(FALSE),
           m_StripTasks(-1),
           m_StripRoom(0),
+          m_Search(L"search_16_regular", 20),
           m_Edge(ABE_BOTTOM),
           m_HideState(AUTOHIDE_SHOWN),
           m_HideOffset(0),
@@ -1803,6 +1832,7 @@ public:
         m_Theme = OpenThemeData(m_hWnd, L"TaskBar");
         if (m_StartButton.Create(m_hWnd) == NULL)
             return -1;
+        CreateSearchButton(m_Search, m_hWnd);
         hr = CTaskSwitchWnd_CreateInstance(m_hWnd, this, IID_PPV_ARG(IUnknown, &m_TaskSwitchInstance));
         if (SUCCEEDED(hr))
             hr = IUnknown_GetWindow(m_TaskSwitchInstance, &m_TaskSwitch);
@@ -1953,6 +1983,15 @@ public:
         return 0;
     }
 
+    LRESULT OnCommand(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        if (lParam != 0 && (HWND)lParam == m_Search.m_hWnd && HIWORD(wParam) == BN_CLICKED)
+            PostMessageW(TWM_OPENSTARTMENU, 0, 0);
+        else
+            bHandled = FALSE;
+        return 0;
+    }
+
     LRESULT OnContextMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         HWND hwndPrimary = m_Primary->GetHWND();
@@ -2017,6 +2056,7 @@ public:
         MESSAGE_HANDLER(WM_TIMECHANGE, OnForwardToChildren)
         MESSAGE_HANDLER(TWM_SETTINGSCHANGED, OnForwardToChildren)
         MESSAGE_HANDLER(TWM_SETZORDER, OnSetZOrder)
+        MESSAGE_HANDLER(WM_COMMAND, OnCommand)
         MESSAGE_HANDLER(TWM_OPENSTARTMENU, OnOpenStartMenu)
         MESSAGE_HANDLER(TWM_GETDOCKCELL, OnGetDockCell)
         MESSAGE_HANDLER(TWM_DOCKCONTENTCHANGED, OnDockContentChanged)
@@ -2257,6 +2297,7 @@ class CTrayWindow :
     BOOL m_StripAligning;
     INT m_StripTasks;
     INT m_StripRoom;
+    CTaskbarButton m_Search;
     BOOL m_TrayPanelDeferred;
     INT m_DockHeight;
     LNT_PANEL_ALIGNMENT m_DockAlign;
@@ -2351,6 +2392,7 @@ public:
         m_StripAligning(FALSE),
         m_StripTasks(-1),
         m_StripRoom(0),
+        m_Search(L"search_16_regular", 20),
         m_TrayPanelDeferred(FALSE),
         m_DockHeight(0),
         m_DockAlign(LntPanelAlignCenter),
@@ -4029,6 +4071,8 @@ ChangePos:
             ptStart.y = (rcClient.bottom - DockCell) / 2;
         }
 
+        if (!Strip && m_Search.m_hWnd)
+            m_Search.ShowWindow(SW_HIDE);
         if (m_StartButton.m_hWnd != NULL && !Strip)
         {
             /* Resize and reposition the button */
@@ -4096,11 +4140,12 @@ ChangePos:
         {
             TASKBAR_GROUP Group;
 
-            StripGroup(0, &Group);
-            m_StripRoom = ptTrayNotify.x - Group.StartWidth;
+            StripGroup(m_Search, &Group);
+            m_StripRoom = ptTrayNotify.x - Group.StartWidth - Group.SearchWidth;
             m_StripTasks = m_TaskSwitch ? (INT)::SendMessageW(m_TaskSwitch, TSWM_GETIDEALWIDTH, 0, 0) : 0;
             Group.TasksWidth = m_StripTasks;
             TaskbarPlaceGroup(&Group, g_TaskbarSettings.bCentered, rcClient.right, ptTrayNotify.x, &Places);
+            PlaceSearchButton(m_Search, &Places, rcClient.bottom);
             if (m_StartButton.m_hWnd != NULL)
             {
                 dwp = m_StartButton.DeferWindowPos(dwp, NULL, Places.StartLeft, 0, Group.StartWidth, rcClient.bottom,
@@ -5390,6 +5435,7 @@ ChangePos:
 
         /* Create the Start button */
         m_StartButton.Create(m_hWnd);
+        CreateSearchButton(m_Search, m_hWnd);
 
         /* Load the saved tray window settings */
         RegLoadSettings();
@@ -6589,6 +6635,12 @@ HandleTrayContextMenu:
         {
             return FALSE;
         }
+        if (lParam != 0 && (HWND)lParam == m_Search.m_hWnd)
+        {
+            if (HIWORD(wParam) == BN_CLICKED)
+                PostMessageW(TWM_OPENSTARTMENU, 0, 0);
+            return 0;
+        }
 
         if (m_TrayBandSite == NULL || FAILED_UNEXPECTEDLY(m_TrayBandSite->ProcessMessage(m_hWnd, uMsg, wParam, lParam, &Ret)))
         {
@@ -6806,9 +6858,11 @@ HandleTrayContextMenu:
         /* Adjust taskbar size */
         CheckTrayWndPosition();
 
-        if (newSettings->bCentered != g_TaskbarSettings.bCentered)
+        if (newSettings->bCentered != g_TaskbarSettings.bCentered ||
+            newSettings->SearchMode != g_TaskbarSettings.SearchMode)
         {
             g_TaskbarSettings.bCentered = newSettings->bCentered;
+            g_TaskbarSettings.SearchMode = newSettings->SearchMode;
             AlignControls(NULL);
         }
 

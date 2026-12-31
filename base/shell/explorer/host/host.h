@@ -62,6 +62,7 @@ struct TaskbarSettings
     BOOL bShowDesktopButton;
     BOOL bCentered;
     DWORD GlomLevel;
+    DWORD SearchMode;
     TASKBAR_PLACEMENT sr;
 
     BOOL Load();

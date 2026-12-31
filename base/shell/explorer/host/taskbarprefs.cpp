@@ -25,13 +25,13 @@ ReadPreference(LPCWSTR Key, LPCWSTR Name, BOOL Fallback)
 }
 
 static DWORD
-ReadLevel(LPCWSTR Key, LPCWSTR Name, DWORD Highest)
+ReadLevel(LPCWSTR Key, LPCWSTR Name, DWORD Highest, DWORD Fallback)
 {
     DWORD Data, Size = sizeof(Data);
 
     if (RegGetValueW(HKEY_CURRENT_USER, Key, Name, RRF_RT_REG_DWORD, NULL, &Data, &Size) != ERROR_SUCCESS)
-        return 0;
-    return Data <= Highest ? Data : 0;
+        return Fallback;
+    return Data <= Highest ? Data : Fallback;
 }
 
 static VOID
@@ -57,7 +57,8 @@ TaskbarSettings::Load()
     bShowSeconds = ReadPreference(ADVANCED_KEY, L"ShowSeconds", FALSE);
     bShowDesktopButton = ReadPreference(ADVANCED_KEY, L"TaskbarSd", TRUE);
     bCentered = ReadPreference(ADVANCED_KEY, L"TaskbarAl", TRUE);
-    GlomLevel = ReadLevel(ADVANCED_KEY, L"TaskbarGlomLevel", 2);
+    GlomLevel = ReadLevel(ADVANCED_KEY, L"TaskbarGlomLevel", 2, 0);
+    SearchMode = ReadLevel(L"Software\\Microsoft\\Windows\\CurrentVersion\\Search", L"SearchboxTaskbarMode", 3, 3);
     bHideInactiveIcons = ReadPreference(EXPLORER_KEY, L"EnableAutotray", TRUE);
 
     if (RegGetValueW(HKEY_CURRENT_USER, PLACEMENT_KEY, L"Settings", RRF_RT_REG_BINARY, NULL, &Placement, &Size) !=
