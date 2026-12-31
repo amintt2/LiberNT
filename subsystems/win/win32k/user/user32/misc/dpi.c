@@ -557,10 +557,12 @@ GetProcessDpiAwarenessInternal(_In_opt_ HANDLE Process, _Out_ DPI_AWARENESS *Awa
 
 UINT
 WINAPI
-GetSystemDpiForProcess(_In_ HANDLE Process)
+GetSystemDpiForProcess(_In_opt_ HANDLE Process)
 {
     DPI_AWARENESS Awareness;
 
+    if (!Process)
+        return GetDpiForSystem();
     if (!GetProcessDpiAwarenessInternal(Process, &Awareness))
         return 0;
 
