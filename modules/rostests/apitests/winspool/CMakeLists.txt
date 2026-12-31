@@ -13,6 +13,7 @@ list(APPEND SOURCE
     OpenPrinter2.c
     PrinterHandle.c
     StartDocPrinter.c
+    PrinterData.c
     testlist.c)
 
 add_executable(winspool_apitest ${SOURCE})

@@ -318,6 +318,12 @@ BOOL WINAPI LocalSetPort(PWSTR pName, PWSTR pPortName, DWORD dwLevel, PBYTE pPor
 BOOL CreatePortEntry( PCWSTR pwszName, PLOCAL_PRINT_MONITOR pPrintMonitor );
 
 // printerdata.c
+DWORD WINAPI LocalDeletePrinterData(HANDLE hPrinter, PWSTR pValueName);
+DWORD WINAPI LocalDeletePrinterDataEx(HANDLE hPrinter, PCWSTR pKeyName, PCWSTR pValueName);
+DWORD WINAPI LocalDeletePrinterKey(HANDLE hPrinter, PCWSTR pKeyName);
+DWORD WINAPI LocalEnumPrinterData(HANDLE hPrinter, DWORD dwIndex, PWSTR pValueName, DWORD cbValueName, PDWORD pcbValueName, PDWORD pType, PBYTE pData, DWORD cbData, PDWORD pcbData);
+DWORD WINAPI LocalEnumPrinterDataEx(HANDLE hPrinter, PCWSTR pKeyName, PBYTE pEnumValues, DWORD cbEnumValues, PDWORD pcbEnumValues, PDWORD pnEnumValues);
+DWORD WINAPI LocalEnumPrinterKey(HANDLE hPrinter, PCWSTR pKeyName, PWSTR pSubkey, DWORD cbSubkey, PDWORD pcbSubkey);
 DWORD WINAPI LocalGetPrinterData(HANDLE hPrinter, PWSTR pValueName, PDWORD pType, PBYTE pData, DWORD nSize, PDWORD pcbNeeded);
 DWORD WINAPI LocalGetPrinterDataEx(HANDLE hPrinter, PCWSTR pKeyName, PCWSTR pValueName, PDWORD pType, PBYTE pData, DWORD nSize, PDWORD pcbNeeded);
 DWORD WINAPI LocalSetPrinterData(HANDLE hPrinter, PWSTR pValueName, DWORD Type, PBYTE pData, DWORD cbData);
