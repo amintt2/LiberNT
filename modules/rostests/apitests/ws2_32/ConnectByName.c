@@ -46,6 +46,35 @@ OpenPort(SOCKADDR_IN *Address, BOOL Listen)
     return Socket;
 }
 
+/* A failed connection must not leave the test waiting for ever */
+static
+BOOL
+WaitReadable(SOCKET Socket)
+{
+    struct timeval Timeout = {10, 0};
+    fd_set Set;
+    INT Result;
+
+    FD_ZERO(&Set);
+    FD_SET(Socket, &Set);
+    Result = select(0, &Set, NULL, NULL, &Timeout);
+    ok(Result == 1, "select returned %d, error %d\n", Result, WSAGetLastError());
+    return Result == 1;
+}
+
+static
+SOCKET
+AcceptConnection(SOCKET Listener, LPSOCKADDR Peer, LPINT Length)
+{
+    SOCKET Accepted;
+
+    if (!WaitReadable(Listener))
+        return INVALID_SOCKET;
+    Accepted = accept(Listener, Peer, Length);
+    ok(Accepted != INVALID_SOCKET, "accept failed %d\n", WSAGetLastError());
+    return Accepted;
+}
+
 static
 VOID
 CheckConnection(SOCKET Socket, SOCKET Listener, const SOCKADDR_IN *Local, DWORD LocalLength)
@@ -57,15 +86,17 @@ CheckConnection(SOCKET Socket, SOCKET Listener, const SOCKADDR_IN *Local, DWORD 
 
     ok_dec(setsockopt(Socket, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, NULL, 0), 0);
 
-    Accepted = accept(Listener, (LPSOCKADDR)&Peer, &Length);
-    ok(Accepted != INVALID_SOCKET, "accept failed %d\n", WSAGetLastError());
+    Accepted = AcceptConnection(Listener, (LPSOCKADDR)&Peer, &Length);
+    if (Accepted == INVALID_SOCKET)
+        return;
     ok_dec(LocalLength, (DWORD)sizeof(*Local));
     ok_dec(Local->sin_family, AF_INET);
     ok_dec(ntohs(Local->sin_port), ntohs(Peer.sin_port));
     ok_hex(ntohl(Local->sin_addr.s_addr), INADDR_LOOPBACK);
 
     ok_dec(send(Socket, "x", 1, 0), 1);
-    ok_dec(recv(Accepted, &Byte, 1, 0), 1);
+    if (WaitReadable(Accepted))
+        ok_dec(recv(Accepted, &Byte, 1, 0), 1);
     ok_dec(Byte, 'x');
     closesocket(Accepted);
 }
@@ -85,6 +116,7 @@ TestList(VOID)
     struct timeval Timeout = {30, 0};
     WSAOVERLAPPED Overlapped = {0};
     ULONG NonBlocking = 1;
+    BOOL Connected;
 
     RefusedSocket = OpenPort(&Refused, FALSE);
     Listener = OpenPort(&Good, TRUE);
@@ -103,12 +135,15 @@ TestList(VOID)
     ok_dec(ioctlsocket(Socket, FIONBIO, &NonBlocking), 0);
     ZeroMemory(&Local, sizeof(Local));
     ZeroMemory(&Remote, sizeof(Remote));
-    ok(pWSAConnectByList(Socket, &Addresses.List, &LocalLength, (LPSOCKADDR)&Local,
-                         &RemoteLength, (LPSOCKADDR)&Remote, &Timeout, NULL),
-       "WSAConnectByList failed %d\n", WSAGetLastError());
-    ok_dec(RemoteLength, (DWORD)sizeof(Remote));
-    ok_dec(ntohs(Remote.sin_port), ntohs(Good.sin_port));
-    CheckConnection(Socket, Listener, &Local, LocalLength);
+    Connected = pWSAConnectByList(Socket, &Addresses.List, &LocalLength, (LPSOCKADDR)&Local,
+                                  &RemoteLength, (LPSOCKADDR)&Remote, &Timeout, NULL);
+    ok(Connected, "WSAConnectByList failed %d\n", WSAGetLastError());
+    if (Connected)
+    {
+        ok_dec(RemoteLength, (DWORD)sizeof(Remote));
+        ok_dec(ntohs(Remote.sin_port), ntohs(Good.sin_port));
+        CheckConnection(Socket, Listener, &Local, LocalLength);
+    }
     closesocket(Socket);
 
     Addresses.List.iAddressCount = 1;
@@ -137,6 +172,7 @@ TestName(VOID)
     WCHAR PortW[8];
     CHAR PortA[8];
     DWORD V6Only = 0;
+    BOOL Connected;
 
     Listener = OpenPort(&Good, TRUE);
     sprintf(PortA, "%u", ntohs(Good.sin_port));
@@ -152,19 +188,23 @@ TestName(VOID)
 
     LocalLength = sizeof(Local);
     RemoteLength = sizeof(Remote);
-    ok(pWSAConnectByNameW(Socket, L"127.0.0.1", PortW, &LocalLength, (LPSOCKADDR)&Local,
-                          &RemoteLength, (LPSOCKADDR)&Remote, NULL, NULL),
-       "WSAConnectByNameW failed %d\n", WSAGetLastError());
-    ok_dec(RemoteLength, (DWORD)sizeof(Remote));
-    ok_dec(ntohs(Remote.sin_port), ntohs(Good.sin_port));
-    CheckConnection(Socket, Listener, &Local, LocalLength);
+    Connected = pWSAConnectByNameW(Socket, L"127.0.0.1", PortW, &LocalLength, (LPSOCKADDR)&Local,
+                                   &RemoteLength, (LPSOCKADDR)&Remote, NULL, NULL);
+    ok(Connected, "WSAConnectByNameW failed %d\n", WSAGetLastError());
+    if (Connected)
+    {
+        ok_dec(RemoteLength, (DWORD)sizeof(Remote));
+        ok_dec(ntohs(Remote.sin_port), ntohs(Good.sin_port));
+        CheckConnection(Socket, Listener, &Local, LocalLength);
+    }
     closesocket(Socket);
 
     Socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     LocalLength = sizeof(Local);
-    ok(pWSAConnectByNameA(Socket, "localhost", PortA, &LocalLength, (LPSOCKADDR)&Local, NULL, NULL, NULL, NULL),
-       "WSAConnectByNameA failed %d\n", WSAGetLastError());
-    CheckConnection(Socket, Listener, &Local, LocalLength);
+    Connected = pWSAConnectByNameA(Socket, "localhost", PortA, &LocalLength, (LPSOCKADDR)&Local, NULL, NULL, NULL, NULL);
+    ok(Connected, "WSAConnectByNameA failed %d\n", WSAGetLastError());
+    if (Connected)
+        CheckConnection(Socket, Listener, &Local, LocalLength);
     closesocket(Socket);
 
     Socket = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
@@ -177,14 +217,17 @@ TestName(VOID)
         ok_dec(setsockopt(Socket, IPPROTO_IPV6, IPV6_V6ONLY, (PCHAR)&V6Only, sizeof(V6Only)), 0);
         RemoteLength = sizeof(Remote6);
         ZeroMemory(&Remote6, sizeof(Remote6));
-        ok(pWSAConnectByNameW(Socket, L"127.0.0.1", PortW, NULL, NULL, &RemoteLength, (LPSOCKADDR)&Remote6, NULL, NULL),
-           "WSAConnectByNameW failed %d\n", WSAGetLastError());
-        ok_dec(RemoteLength, (DWORD)sizeof(Remote6));
-        ok_dec(Remote6.sin6_family, AF_INET6);
-        ok(IN6_IS_ADDR_V4MAPPED(&Remote6.sin6_addr), "The address is not IPv4-mapped\n");
-        Accepted = accept(Listener, NULL, NULL);
-        ok(Accepted != INVALID_SOCKET, "accept failed %d\n", WSAGetLastError());
-        closesocket(Accepted);
+        Connected = pWSAConnectByNameW(Socket, L"127.0.0.1", PortW, NULL, NULL, &RemoteLength, (LPSOCKADDR)&Remote6, NULL, NULL);
+        ok(Connected, "WSAConnectByNameW failed %d\n", WSAGetLastError());
+        if (Connected)
+        {
+            ok_dec(RemoteLength, (DWORD)sizeof(Remote6));
+            ok_dec(Remote6.sin6_family, AF_INET6);
+            ok(IN6_IS_ADDR_V4MAPPED(&Remote6.sin6_addr), "The address is not IPv4-mapped\n");
+            Accepted = AcceptConnection(Listener, NULL, NULL);
+            if (Accepted != INVALID_SOCKET)
+                closesocket(Accepted);
+        }
         closesocket(Socket);
     }
 
