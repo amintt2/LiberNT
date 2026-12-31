@@ -1112,6 +1112,13 @@ static BOOLEAN HttpUrlMatchesConnection(
            !_strnicmp(Connection->Host, Url->Host, HostLength);
 }
 
+/* The kind of host decides first, then the longer path */
+static BOOLEAN HttpUrlIsBetter(PHTTP_URL_ENTRY Url, PHTTP_URL_ENTRY Best)
+{
+    return !Best || Url->Category < Best->Category ||
+           (Url->Category == Best->Category && Url->PathLength > Best->PathLength);
+}
+
 static ULONG HttpQueuedRequestCount(PHTTP_REQUEST_QUEUE Queue)
 {
     PLIST_ENTRY Entry;
@@ -1160,9 +1167,7 @@ static BOOLEAN HttpQueueConnection(PHTTP_CONNECTION Connection)
                 continue;
             if (!HttpUrlMatchesConnection(Url, Connection))
                 continue;
-            if (!BestUrl || Url->Category < BestUrl->Category ||
-                (Url->Category == BestUrl->Category &&
-                 Url->PathLength > BestUrl->PathLength))
+            if (HttpUrlIsBetter(Url, BestUrl))
             {
                 BestUrl = Url;
                 BestQueue = Queue;
@@ -3049,14 +3054,41 @@ static NTSTATUS HttpShutdownQueue(PHTTP_REQUEST_QUEUE Queue, PFILE_OBJECT FileOb
     return STATUS_SUCCESS;
 }
 
+/* A request for the URL would reach the entry. A wildcard in the URL names only an entry with the same wildcard. */
+static BOOLEAN HttpUrlEntryCovers(
+    PHTTP_URL_ENTRY Entry,
+    HTTP_URL_CATEGORY Category,
+    USHORT Port,
+    const char *Host,
+    size_t HostLength,
+    const char *Path,
+    size_t PathLength,
+    IN_ADDR Address)
+{
+    if (Entry->Port != Port || !HttpUrlIsBelow(Path, PathLength, Entry->Path, Entry->PathLength))
+        return FALSE;
+    if (Category == HttpUrlCategoryStrongWildcard || Category == HttpUrlCategoryWeakWildcard)
+        return Entry->Category == Category;
+    if (Entry->Category == HttpUrlCategoryStrongWildcard || Entry->Category == HttpUrlCategoryWeakWildcard)
+        return TRUE;
+    if (Entry->Category != Category)
+        return FALSE;
+    if (Category == HttpUrlCategoryIPBound)
+        return Entry->BoundAddress.s_addr == Address.s_addr;
+    return strlen(Entry->Host) == HostLength && !_strnicmp(Entry->Host, Host, HostLength);
+}
+
 static NTSTATUS HttpFindUrlGroup(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
     PHTTP_URL_ENTRY Best = NULL;
     HTTP_URL_GROUP_ID Group = HTTP_NULL_ID;
     PLIST_ENTRY Entry;
-    const char *Url;
-    size_t UrlLength;
+    const char *Url, *Host, *Path;
+    size_t UrlLength, HostLength, PathLength, Length;
+    HTTP_URL_CATEGORY Category;
+    IN_ADDR Address;
+    USHORT Port;
     NTSTATUS Status;
 
     Irp->IoStatus.Information = 0;
@@ -3066,13 +3098,18 @@ static NTSTATUS HttpFindUrlGroup(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     if (!NT_SUCCESS(Status))
         return Status;
 
+    /* The query does not decide where a request goes */
+    for (Length = 0; Length < UrlLength && Url[Length] != '?'; Length++) ;
+    if (!ParseUrlPrefix(Url, Length, &Category, &Port, &Host, &HostLength, &Path, &PathLength, &Address))
+        return STATUS_INVALID_PARAMETER;
+
     ExAcquireFastMutex(&g_HttpGlobalLock);
     for (Entry = Queue->UrlList.Flink; Entry != &Queue->UrlList; Entry = Entry->Flink)
     {
         PHTTP_URL_ENTRY UrlEntry = CONTAINING_RECORD(Entry, HTTP_URL_ENTRY, Entry);
 
-        if (UrlEntry->Group && (!Best || UrlEntry->UrlLength > Best->UrlLength) &&
-            HttpUrlIsBelow(Url, UrlLength, UrlEntry->Url, UrlEntry->UrlLength))
+        if (HttpUrlEntryCovers(UrlEntry, Category, Port, Host, HostLength, Path, PathLength, Address) &&
+            HttpUrlIsBetter(UrlEntry, Best))
             Best = UrlEntry;
     }
     if (Best)

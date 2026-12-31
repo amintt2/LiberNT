@@ -73,6 +73,56 @@ static void test_find_group(HANDLE queue, HANDLE other, HTTP_URL_GROUP_ID first,
     ok(ret != NO_ERROR, "the URL of another queue was found\n");
 }
 
+static void check_group(HANDLE queue, const WCHAR *url, HTTP_URL_GROUP_ID expected)
+{
+    HTTP_URL_GROUP_ID id = 0;
+    ULONG ret;
+
+    ret = HttpFindUrlGroupId(url, queue, &id);
+    if (expected)
+        ok(ret == NO_ERROR, "%ls: got %lu\n", url, ret);
+    else
+        ok(ret != NO_ERROR, "%ls was found\n", url);
+    ok(id == expected, "%ls: got %I64x, expected %I64x\n", url, id, expected);
+}
+
+/* The lookup follows the delivery: the strong wildcard, then the named host, then the weak wildcard */
+static void test_find_wildcard_group(HTTP_SERVER_SESSION_ID session, HANDLE queue)
+{
+    static const WCHAR *const urls[] =
+    {
+        L"http://+:59874/strong/", L"http://localhost:59874/", L"http://*:59874/", L"http://*:59874/weak/long/",
+        L"http://localhost:59874/strong/longer/",
+    };
+    HTTP_URL_GROUP_ID groups[ARRAYSIZE(urls)];
+    HTTP_BINDING_INFO binding;
+    ULONG ret, i;
+
+    binding.Flags.Present = 1;
+    binding.RequestQueueHandle = queue;
+    for (i = 0; i < ARRAYSIZE(urls); i++)
+    {
+        groups[i] = 0;
+        ret = HttpCreateUrlGroup(session, &groups[i], 0);
+        ok(ret == NO_ERROR, "got %lu\n", ret);
+        ret = HttpSetUrlGroupProperty(groups[i], HttpServerBindingProperty, &binding, sizeof(binding));
+        ok(ret == NO_ERROR, "got %lu\n", ret);
+        ret = HttpAddUrlToUrlGroup(groups[i], urls[i], 0, 0);
+        ok(ret == NO_ERROR, "%ls: got %lu\n", urls[i], ret);
+    }
+
+    check_group(queue, L"http://localhost:59874/strong/a", groups[0]);
+    check_group(queue, L"http://localhost:59874/strong/longer/a", groups[0]);
+    check_group(queue, L"http://other.example:59874/strong/", groups[0]);
+    check_group(queue, L"http://LOCALHOST:59874/weak/long/a?b=/strong/", groups[1]);
+    check_group(queue, L"http://other.example:59874/weak/long/a", groups[3]);
+    check_group(queue, L"http://other.example:59874/weak/", groups[2]);
+    check_group(queue, L"http://other.example:59875/weak/", 0);
+
+    for (i = 0; i < ARRAYSIZE(urls); i++)
+        HttpCloseUrlGroup(groups[i]);
+}
+
 static void test_request(HANDLE queue)
 {
     static const char text[] = "GET /first/ HTTP/1.1\r\nHost: 127.0.0.1:59874\r\n\r\n";
@@ -164,6 +214,7 @@ START_TEST(RequestInfo)
     test_find_group(queue, other, groups[0], groups[1]);
     if (!ret)
         test_request(queue);
+    test_find_wildcard_group(session, other);
 
     HttpCloseServerSession(session);
     HttpCloseRequestQueue(other);
