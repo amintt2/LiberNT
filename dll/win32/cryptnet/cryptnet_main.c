@@ -1634,7 +1634,12 @@ BOOL WINAPI CryptRetrieveObjectByUrlW(LPCWSTR pszURL, LPCSTR pszObjectOid,
  * contents do not.
  */
 
+#ifdef __LIBERNT__
+/* Files with the old name hold results of answers that were not verified */
+static const char revocation_cache_signature[] = "LiberNT verified revocation 1";
+#else
 static const char revocation_cache_signature[] = "Wine cached revocation";
+#endif
 
 #define CACHED_CERT_HASH_SIZE 20
 
@@ -1649,7 +1654,12 @@ static FILE *open_cached_revocation_file(const CERT_CONTEXT *cert, const CERT_RE
     HCRYPTHASH hash;
     HRESULT hr;
 
+#ifdef __LIBERNT__
+    /* The results are not signed, so they must not lie where a process of low integrity may write */
+    if (FAILED(hr = SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &appdata_path)))
+#else
     if (FAILED(hr = SHGetKnownFolderPath(&FOLDERID_LocalAppDataLow, 0, NULL, &appdata_path)))
+#endif
     {
         ERR("Failed to get LocalAppDataLow path, hr %#lx.\n", hr);
         return NULL;
@@ -2449,9 +2459,22 @@ static DWORD verify_cert_revocation(const CERT_CONTEXT *cert, FILETIME *pTime,
     DWORD error = ERROR_SUCCESS;
     FILETIME next_update = {0};
     PCERT_EXTENSION ext;
+#ifdef __LIBERNT__
+    const BOOL has_ocsp = OcspHasAddress(cert);
+    const BOOL only_ocsp = (dwFlags & CERT_VERIFY_REV_SERVER_OCSP_FLAG) ||
+                           (has_ocsp && (dwFlags & CERT_VERIFY_REV_NO_OCSP_FAILOVER_TO_CRL_FLAG));
+
+    if (only_ocsp && !has_ocsp)
+        return CRYPT_E_NOT_IN_REVOCATION_DATABASE;
+#endif
 
     /* TODO: INFO_NEEDED: how long Windows 11 answers a repeated check of an unreachable URL at once; it does right after the failure, no longer 30 s later */
+#ifdef __LIBERNT__
+    /* A stored result does not say whether it came from OCSP or from a CRL */
+    if (!only_ocsp && find_cached_revocation_status(cert, pRevPara, pTime, pRevStatus))
+#else
     if (find_cached_revocation_status(cert, pRevPara, pTime, pRevStatus))
+#endif
     {
         if (pRevStatus->dwError == ERROR_SUCCESS || pRevStatus->dwError == CRYPT_E_REVOKED)
         {
@@ -2466,6 +2489,9 @@ static DWORD verify_cert_revocation(const CERT_CONTEXT *cert, FILETIME *pTime,
                                                     &next_update);
         TRACE("verify_cert_revocation_from_aia_ext() returned %08lx\n", error);
         if (error == ERROR_SUCCESS || error == CRYPT_E_REVOKED) goto done;
+#ifdef __LIBERNT__
+        if (only_ocsp) goto done;
+#endif
     }
     if ((ext = CertFindExtension(szOID_CRL_DIST_POINTS, cert->pCertInfo->cExtension, cert->pCertInfo->rgExtension)))
     {

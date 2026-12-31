@@ -7,5 +7,6 @@
 
 #pragma once
 
+BOOL OcspHasAddress(PCCERT_CONTEXT Certificate);
 BOOL OcspIsSignedFor(const OCSP_BASIC_SIGNED_RESPONSE_INFO *Response, const CERT_INFO *Issuer);
 BOOL OcspEntryIsCurrent(const OCSP_BASIC_RESPONSE_INFO *Info, const OCSP_BASIC_RESPONSE_ENTRY *Entry);

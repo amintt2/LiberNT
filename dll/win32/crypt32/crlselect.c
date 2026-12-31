@@ -33,6 +33,44 @@ CrlIsSignedBy(PCCRL_CONTEXT Crl, PCCERT_CONTEXT Issuer)
                                              CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, (void *)Issuer, 0, NULL);
 }
 
+/* RFC 5280, 4.2.1.1: the key, or the issuer and serial number of the certificate, of the authority that signed */
+static BOOL
+CrlNamesAuthority(PCCRL_CONTEXT Crl, PCCERT_CONTEXT Issuer)
+{
+    const CERT_EXTENSION *Extension =
+        CertFindExtension(szOID_AUTHORITY_KEY_IDENTIFIER2, Crl->pCrlInfo->cExtension, Crl->pCrlInfo->rgExtension);
+    CERT_AUTHORITY_KEY_ID2_INFO *Info;
+    BYTE KeyId[64];
+    DWORD Size, i;
+    BOOL Names = TRUE;
+
+    if (!Extension)
+        return TRUE;
+    if (!CryptDecodeObjectEx(X509_ASN_ENCODING, X509_AUTHORITY_KEY_ID2, Extension->Value.pbData, Extension->Value.cbData,
+                             CRYPT_DECODE_ALLOC_FLAG, NULL, &Info, &Size))
+        return FALSE;
+    if (Info->KeyId.cbData)
+    {
+        Size = sizeof(KeyId);
+        Names = CertGetCertificateContextProperty(Issuer, CERT_KEY_IDENTIFIER_PROP_ID, KeyId, &Size) &&
+                Size == Info->KeyId.cbData && !memcmp(KeyId, Info->KeyId.pbData, Size);
+    }
+    if (Names && Info->AuthorityCertIssuer.cAltEntry)
+    {
+        Names = FALSE;
+        for (i = 0; !Names && i < Info->AuthorityCertIssuer.cAltEntry; i++)
+        {
+            CERT_ALT_NAME_ENTRY *Entry = &Info->AuthorityCertIssuer.rgAltEntry[i];
+
+            Names = Entry->dwAltNameChoice == CERT_ALT_NAME_DIRECTORY_NAME &&
+                    CertCompareCertificateName(X509_ASN_ENCODING, &Entry->DirectoryName, &Issuer->pCertInfo->Issuer) &&
+                    CertCompareIntegerBlob(&Info->AuthorityCertSerialNumber, &Issuer->pCertInfo->SerialNumber);
+        }
+    }
+    LocalFree(Info);
+    return Names;
+}
+
 static BOOL
 CrlExtensionsAreKnown(const CRL_INFO *Info)
 {
@@ -165,16 +203,19 @@ CrlFindNewest(HCERTSTORE Store, PCCERT_CONTEXT Subject, PCCERT_CONTEXT Issuer, B
     PCCRL_CONTEXT Crl = NULL, Best = NULL, Doubt = NULL;
 
     *Present = FALSE;
-    while ((Crl = CertFindCRLInStore(Store, X509_ASN_ENCODING, CRL_FIND_ISSUED_BY_AKI_FLAG, CRL_FIND_ISSUED_BY, Issuer, Crl)))
+    while ((Crl = CertFindCRLInStore(Store, X509_ASN_ENCODING, 0, CRL_FIND_ISSUED_BY, Issuer, Crl)))
     {
         PCCRL_CONTEXT *Target = &Best;
+        BOOL Named;
 
         if (!CrlIsSignedBy(Crl, Issuer))
             continue;
-        *Present = TRUE;
+        Named = CrlNamesAuthority(Crl, Issuer);
+        if (Named)
+            *Present = TRUE;
         if (Current && CertVerifyCRLTimeValidity(NULL, Crl->pCrlInfo))
             continue;
-        if (!CrlCoversCertificate(Crl, Subject))
+        if (!Named || !CrlCoversCertificate(Crl, Subject))
         {
             if (!CrlListsCertificate(Crl, Subject))
                 continue;

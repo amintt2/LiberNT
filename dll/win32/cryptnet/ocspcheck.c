@@ -91,14 +91,49 @@ IsSignedWith(CRYPT_DATA_BLOB *Signed, const CERT_PUBLIC_KEY_INFO *Key)
                                              CRYPT_VERIFY_CERT_SIGN_ISSUER_PUBKEY, (void *)Key, 0, NULL);
 }
 
-/* RFC 6960, 4.2.2.2: the issuer signs itself or through a certificate it issued for that purpose */
+static BOOL
+IsNamedResponder(const OCSP_BASIC_RESPONSE_INFO *Info, const CERT_INFO *Signer)
+{
+    BYTE Hash[20];
+    DWORD Size = sizeof(Hash);
+
+    if (Info->dwResponderIdChoice == OCSP_BASIC_BY_NAME_RESPONDER_ID)
+        return CertCompareCertificateName(X509_ASN_ENCODING, (CERT_NAME_BLOB *)&Info->ByNameResponderId,
+                                          (CERT_NAME_BLOB *)&Signer->Subject);
+    return Info->dwResponderIdChoice == OCSP_BASIC_BY_KEY_RESPONDER_ID && Info->ByKeyResponderId.cbData == sizeof(Hash) &&
+           CryptHashCertificate(0, CALG_SHA1, 0, Signer->SubjectPublicKeyInfo.PublicKey.pbData,
+                                Signer->SubjectPublicKeyInfo.PublicKey.cbData, Hash, &Size) &&
+           !memcmp(Info->ByKeyResponderId.pbData, Hash, sizeof(Hash));
+}
+
+BOOL
+OcspHasAddress(PCCERT_CONTEXT Certificate)
+{
+    const CERT_EXTENSION *Extension =
+        CertFindExtension(szOID_AUTHORITY_INFO_ACCESS, Certificate->pCertInfo->cExtension, Certificate->pCertInfo->rgExtension);
+    CERT_AUTHORITY_INFO_ACCESS *Access;
+    DWORD Size, i;
+    BOOL Found = FALSE;
+
+    if (!Extension || !CryptDecodeObjectEx(X509_ASN_ENCODING, X509_AUTHORITY_INFO_ACCESS, Extension->Value.pbData,
+                                           Extension->Value.cbData, CRYPT_DECODE_ALLOC_FLAG, NULL, &Access, &Size))
+        return FALSE;
+    for (i = 0; !Found && i < Access->cAccDescr; i++)
+        Found = !strcmp(Access->rgAccDescr[i].pszAccessMethod, szOID_PKIX_OCSP) &&
+                Access->rgAccDescr[i].AccessLocation.dwAltNameChoice == CERT_ALT_NAME_URL;
+    LocalFree(Access);
+    return Found;
+}
+
+/* RFC 6960, 3.2 and 4.2.2.2: the answer names its signer: the issuer, or a responder with a certificate of the issuer */
 BOOL
 OcspIsSignedFor(const OCSP_BASIC_SIGNED_RESPONSE_INFO *Response, const CERT_INFO *Issuer)
 {
     CERT_SIGNED_CONTENT_INFO Content;
+    OCSP_BASIC_RESPONSE_INFO *Info;
     CRYPT_DATA_BLOB Signed;
     BOOL Trusted;
-    DWORD i;
+    DWORD i, Size;
 
     Content.ToBeSigned = Response->ToBeSigned;
     Content.SignatureAlgorithm = Response->SignatureInfo.SignatureAlgorithm;
@@ -107,7 +142,13 @@ OcspIsSignedFor(const OCSP_BASIC_SIGNED_RESPONSE_INFO *Response, const CERT_INFO
                              CRYPT_ENCODE_ALLOC_FLAG | CRYPT_ENCODE_NO_SIGNATURE_BYTE_REVERSAL_FLAG, NULL, &Signed.pbData,
                              &Signed.cbData))
         return FALSE;
-    Trusted = IsSignedWith(&Signed, &Issuer->SubjectPublicKeyInfo);
+    if (!CryptDecodeObjectEx(X509_ASN_ENCODING, OCSP_BASIC_RESPONSE, Response->ToBeSigned.pbData, Response->ToBeSigned.cbData,
+                             CRYPT_DECODE_ALLOC_FLAG, NULL, &Info, &Size))
+    {
+        LocalFree(Signed.pbData);
+        return FALSE;
+    }
+    Trusted = IsNamedResponder(Info, Issuer) && IsSignedWith(&Signed, &Issuer->SubjectPublicKeyInfo);
     for (i = 0; !Trusted && i < Response->SignatureInfo.cCertEncoded; i++)
     {
         const CERT_BLOB *Encoded = &Response->SignatureInfo.rgCertEncoded[i];
@@ -115,10 +156,11 @@ OcspIsSignedFor(const OCSP_BASIC_SIGNED_RESPONSE_INFO *Response, const CERT_INFO
 
         if (!Responder)
             continue;
-        Trusted = ResponderIsTrusted(Responder, Issuer) &&
+        Trusted = IsNamedResponder(Info, Responder->pCertInfo) && ResponderIsTrusted(Responder, Issuer) &&
                   IsSignedWith(&Signed, &Responder->pCertInfo->SubjectPublicKeyInfo);
         CertFreeCertificateContext(Responder);
     }
+    LocalFree(Info);
     LocalFree(Signed.pbData);
     return Trusted;
 }

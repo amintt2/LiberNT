@@ -97,12 +97,14 @@ CheckCrlChoice(void)
     static const ENCODED User[] = { ENCODE(UserCrl) }, Part[] = { ENCODE(PartCrl) }, Indirect[] = { ENCODE(IndirectCrl) };
     static const ENCODED Reason[] = { ENCODE(ReasonCrl) }, OnlyCrls[] = { ENCODE(OnlyCrl) };
     static const ENCODED Client[] = { ENCODE(ClientCert), ENCODE(IssuerCert) }, Issued[] = { ENCODE(CleanCrl), ENCODE(KeyedCrl) };
+    static const ENCODED Strange[] = { ENCODE(CleanCrl), ENCODE(StrangeCrl) };
 
     /* RFC 5280, 5.2, 5.3 and 6.3.3: which CRL covers a certificate, and that unknown critical extensions rule a CRL out */
     CheckCrls("older and newer CRL", Server, OldNew, 2, CERT_STORE_REVOCATION_FLAG);
     /* RFC 5280, 4.2.1.1: the newer one names the authority by the issuer and serial number of its certificate */
     CheckCrls("older CRL of an intermediate", Client, Issued, 1, 0);
     CheckCrls("older and newer CRL of an intermediate", Client, Issued, 2, CERT_STORE_REVOCATION_FLAG);
+    CheckCrls("newer CRL of an intermediate that names another key", Client, Strange, 2, CERT_STORE_REVOCATION_FLAG);
     CheckCrls("expired CRL only", Server, Stale, 1, CERT_STORE_REVOCATION_FLAG);
     CheckCrls("expired and current CRL", Server, StaleOld, 2, 0);
     CheckCrls("delta CRL only", Server, Delta, 1, CERT_STORE_REVOCATION_FLAG);

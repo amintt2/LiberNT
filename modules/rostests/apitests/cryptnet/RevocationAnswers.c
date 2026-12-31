@@ -10,6 +10,7 @@
 #include <winsock2.h>
 #include <wincrypt.h>
 #include <wininet.h>
+#include <shlobj.h>
 #include <strsafe.h>
 #include "RevocationCerts.h"
 
@@ -39,6 +40,10 @@ static const struct
     { "/endless", DATA(EndlessOcsp) },
     { "/critical", DATA(CriticalOcsp) },
     { "/delegated", DATA(DelegatedOcsp) },
+    { "/named", DATA(NamedOcsp) },
+    { "/borrowed", DATA(BorrowedOcsp) },
+    { "/misnamed", DATA(MisnamedOcsp) },
+    { "/swapped", DATA(SwappedOcsp) },
     { "/nousage", DATA(NoUsageOcsp) },
     { "/unchecked", DATA(UncheckedOcsp) },
     { "/stranger", DATA(StrangerOcsp) },
@@ -73,6 +78,10 @@ static const struct
     { "OCSP, no next update", DATA(EndlessCert), CRYPT_E_REVOCATION_OFFLINE },
     { "OCSP, unknown critical extension", DATA(CriticalCert), CRYPT_E_REVOCATION_OFFLINE },
     { "OCSP, responder of the issuer", DATA(DelegatedCert), ERROR_SUCCESS },
+    { "OCSP, responder of the issuer, by name", DATA(NamedCert), ERROR_SUCCESS },
+    { "OCSP, key of the issuer named, signed by its responder", DATA(BorrowedCert), CRYPT_E_REVOCATION_OFFLINE },
+    { "OCSP, name of the issuer, signed by its responder", DATA(MisnamedCert), CRYPT_E_REVOCATION_OFFLINE },
+    { "OCSP, key of a responder named, signed by the issuer", DATA(SwappedCert), CRYPT_E_REVOCATION_OFFLINE },
     { "OCSP, responder without the usage", DATA(NoUsageCert), CRYPT_E_REVOCATION_OFFLINE },
     { "OCSP, responder without the no-check extension", DATA(UncheckedCert), CRYPT_E_REVOCATION_OFFLINE },
     { "OCSP, responder of another CA", DATA(StrangerCert), CRYPT_E_REVOCATION_OFFLINE },
@@ -148,6 +157,144 @@ CheckCertificate(PCCERT_CONTEXT Issuer, DWORD Index)
     CertFreeCertificateContext(Certificate);
 }
 
+static DWORD
+Verify(PCCERT_CONTEXT Certificate, PCCERT_CONTEXT Issuer, HCERTSTORE Store, DWORD Flags)
+{
+    CERT_REVOCATION_PARA Para = { sizeof(Para) };
+    CERT_REVOCATION_STATUS Status = { sizeof(Status) };
+
+    Para.pIssuerCert = Issuer;
+    Para.hCrlStore = Store;
+    Para.dwUrlRetrievalTimeout = 10000;
+    if (CertVerifyRevocation(X509_ASN_ENCODING, CERT_CONTEXT_REVOCATION_TYPE, 1, (void **)&Certificate, Flags, &Para, &Status))
+        return ERROR_SUCCESS;
+    return Status.dwError;
+}
+
+/* Learn, CertVerifyRevocation: only OCSP with this flag, and the error for a certificate without an OCSP address */
+static void
+CheckOcspOnly(PCCERT_CONTEXT Issuer)
+{
+    static const struct
+    {
+        const char *Name;
+        const BYTE *Data;
+        DWORD Size;
+        DWORD Any;
+        DWORD OnlyOcsp;
+        DWORD NoFailover;
+    } Tests[] =
+    {
+        { "good OCSP answer", DATA(DirectCert), ERROR_SUCCESS, ERROR_SUCCESS, ERROR_SUCCESS },
+        { "bad OCSP answer and a good CRL", DATA(BothCert), ERROR_SUCCESS, CRYPT_E_REVOCATION_OFFLINE,
+          CRYPT_E_REVOCATION_OFFLINE },
+        { "CRL only", DATA(GoodCert), ERROR_SUCCESS, CRYPT_E_NOT_IN_REVOCATION_DATABASE, ERROR_SUCCESS },
+    };
+    DWORD i, Pass, Error;
+
+    for (i = 0; i < ARRAYSIZE(Tests); i++)
+    {
+        PCCERT_CONTEXT Certificate = CertCreateCertificateContext(X509_ASN_ENCODING, Tests[i].Data, Tests[i].Size);
+
+        for (Pass = 1; Pass <= 2; Pass++)
+        {
+            Error = Verify(Certificate, Issuer, NULL, CERT_VERIFY_REV_SERVER_OCSP_FLAG);
+            ok(Error == Tests[i].OnlyOcsp, "%s, pass %lu: only OCSP: %#lx, expected %#lx\n", Tests[i].Name, Pass, Error,
+               Tests[i].OnlyOcsp);
+            Error = Verify(Certificate, Issuer, NULL, CERT_VERIFY_REV_NO_OCSP_FAILOVER_TO_CRL_FLAG);
+            ok(Error == Tests[i].NoFailover, "%s, pass %lu: no failover: %#lx, expected %#lx\n", Tests[i].Name, Pass, Error,
+               Tests[i].NoFailover);
+            Error = Verify(Certificate, Issuer, NULL, 0);
+            ok(Error == Tests[i].Any, "%s, pass %lu: any: %#lx, expected %#lx\n", Tests[i].Name, Pass, Error, Tests[i].Any);
+        }
+        CertFreeCertificateContext(Certificate);
+    }
+}
+
+/* The file that cryptnet wrote for "not revoked until 2046" before it verified the answers */
+static BOOL
+PlantOldResult(REFKNOWNFOLDERID Folder, PCCERT_CONTEXT Certificate, PCCERT_CONTEXT Issuer, PWSTR Path, DWORD Count)
+{
+    static const char Signature[] = "Wine cached revocation";
+    static const SYSTEMTIME End = { 2046, 1, 0, 1 };
+    BYTE Input[2048], Hash[20], Content[sizeof(Signature) + sizeof(FILETIME) + sizeof(DWORD)] = { 0 };
+    DWORD Size = sizeof(Hash), Length, i;
+    FILETIME Until;
+    HANDLE File;
+    PWSTR Base;
+    BOOL Written;
+
+    Length = Certificate->cbCertEncoded + sizeof(DWORD) + Issuer->cbCertEncoded;
+    if (Length > sizeof(Input) || FAILED(SHGetKnownFolderPath(Folder, 0, NULL, &Base)))
+        return FALSE;
+    memcpy(Input, Certificate->pbCertEncoded, Certificate->cbCertEncoded);
+    memcpy(Input + Certificate->cbCertEncoded, &Issuer->cbCertEncoded, sizeof(DWORD));
+    memcpy(Input + Certificate->cbCertEncoded + sizeof(DWORD), Issuer->pbCertEncoded, Issuer->cbCertEncoded);
+    StringCchPrintfW(Path, Count, L"%s\\Microsoft\\CryptnetUrlCache\\Content\\", Base);
+    CoTaskMemFree(Base);
+    SHCreateDirectoryExW(NULL, Path, NULL);
+    if (!CryptHashCertificate(0, CALG_SHA1, 0, Input, Length, Hash, &Size))
+        return FALSE;
+    for (i = 0; i < sizeof(Hash); i++)
+        StringCchPrintfW(Path + wcslen(Path), Count - wcslen(Path), L"%02x", Hash[i]);
+    SystemTimeToFileTime(&End, &Until);
+    memcpy(Content, Signature, sizeof(Signature));
+    memcpy(Content + sizeof(Signature), &Until, sizeof(Until));
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Written = WriteFile(File, Content, sizeof(Content), &Size, NULL);
+    CloseHandle(File);
+    return Written;
+}
+
+static void
+CheckOldResults(PCCERT_CONTEXT Issuer)
+{
+    static const KNOWNFOLDERID *const Folders[] = { &FOLDERID_LocalAppDataLow, &FOLDERID_LocalAppData };
+    PCCERT_CONTEXT Certificate = CertCreateCertificateContext(X509_ASN_ENCODING, BadCert, sizeof(BadCert));
+    WCHAR Path[MAX_PATH];
+    DWORD i, Error;
+
+    for (i = 0; i < ARRAYSIZE(Folders); i++)
+    {
+        ok(PlantOldResult(Folders[i], Certificate, Issuer, Path, ARRAYSIZE(Path)), "Folder %lu: no file, error %lu\n", i,
+           GetLastError());
+        Error = Verify(Certificate, Issuer, NULL, 0);
+        ok(Error == CRYPT_E_REVOCATION_OFFLINE, "Folder %lu: an old result was used: %#lx\n", i, Error);
+        DeleteFileW(Path);
+    }
+    CertFreeCertificateContext(Certificate);
+}
+
+/* RFC 5280, 4.2.1.1 and 6.3.3: the newer CRL names the certificate of the authority by issuer and serial number */
+static void
+CheckIntermediateCrls(void)
+{
+    static const struct
+    {
+        const BYTE *Data;
+        DWORD Size;
+    } Crls[] = { { DATA(CleanCrl) }, { DATA(KeyedCrl) } };
+    PCCERT_CONTEXT Issuer = CertCreateCertificateContext(X509_ASN_ENCODING, IssuerCert, sizeof(IssuerCert));
+    PCCERT_CONTEXT Client = CertCreateCertificateContext(X509_ASN_ENCODING, ClientCert, sizeof(ClientCert));
+    DWORD Order, i, Error;
+
+    for (Order = 0; Order < 2; Order++)
+    {
+        HCERTSTORE Store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+
+        for (i = 0; i < 2; i++)
+            ok(CertAddEncodedCRLToStore(Store, X509_ASN_ENCODING, Crls[Order ^ i].Data, Crls[Order ^ i].Size,
+                                        CERT_STORE_ADD_ALWAYS, NULL), "Adding a CRL failed with %#lx\n", GetLastError());
+        Error = Verify(Client, Issuer, Store, 0);
+        ok(Error == CRYPT_E_REVOKED, "Order %lu: older and newer CRL of an intermediate: %#lx\n", Order, Error);
+        CertCloseStore(Store, 0);
+    }
+    CertFreeCertificateContext(Client);
+    CertFreeCertificateContext(Issuer);
+}
+
 START_TEST(RevocationAnswers)
 {
     struct sockaddr_in Address = { AF_INET };
@@ -177,9 +324,12 @@ START_TEST(RevocationAnswers)
         CertFreeCRLContext(Object);
         for (i = 0; i < ARRAYSIZE(Cases); i++)
             CheckCertificate(Issuer, i);
+        CheckOcspOnly(Issuer);
+        CheckOldResults(Issuer);
     }
     else
         skip("No URL retrieval (%lu); Windows 11 retrieves none without a network connection\n", GetLastError());
+    CheckIntermediateCrls();
     CertFreeCertificateContext(Issuer);
     closesocket(Listener);
     WaitForSingleObject(Thread, INFINITE);
