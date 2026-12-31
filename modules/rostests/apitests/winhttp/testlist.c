@@ -17,6 +17,7 @@ extern void func_RedirectPath(void);
 extern void func_Renegotiation(void);
 extern void func_SecureFailure(void);
 extern void func_TimeFromSystemTime(void);
+extern void func_UpgradeUnconnected(void);
 extern void func_WinHttpOpen(void);
 
 const struct test winetest_testlist[] =
@@ -36,6 +37,7 @@ const struct test winetest_testlist[] =
     { "Renegotiation", func_Renegotiation },
     { "SecureFailure", func_SecureFailure },
     { "TimeFromSystemTime", func_TimeFromSystemTime },
+    { "UpgradeUnconnected", func_UpgradeUnconnected },
     { "WinHttpOpen", func_WinHttpOpen },
 
     { 0, 0 }
