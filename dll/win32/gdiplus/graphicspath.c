@@ -1608,7 +1608,11 @@ GpStatus WINGDIPAPI GdipGetPathPointsI(GpPath *path, GpPoint* points, INT count)
 
     ret = GdipGetPathPoints(path,ptf,count);
     if(ret == Ok)
+#ifdef __LIBERNT__
+        for(i = 0;i < path->pathdata.Count;i++){
+#else
         for(i = 0;i < count;i++){
+#endif
             points[i].X = gdip_round(ptf[i].X);
             points[i].Y = gdip_round(ptf[i].Y);
         };
