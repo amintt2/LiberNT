@@ -7,6 +7,7 @@
 
 #include <apitest.h>
 #include <winioctl.h>
+#include <tempfile.h>
 
 #define GAP (16 * 1024 * 1024)
 #define DATA_SIZE 0x10000
@@ -21,8 +22,9 @@ static LONGLONG AllocatedSize(PCWSTR Name)
     return Size.QuadPart;
 }
 
-static void TestWrite(PCWSTR Name, BOOL Sparse, DWORD Flags)
+static void TestWrite(BOOL Sparse, DWORD Flags)
 {
+    WCHAR Name[MAX_PATH];
     FILE_ALLOCATED_RANGE_BUFFER Query = { { { 0 } } }, Ranges[4];
     FILE_STANDARD_INFO Info;
     LARGE_INTEGER Offset;
@@ -32,11 +34,20 @@ static void TestWrite(PCWSTR Name, BOOL Sparse, DWORD Flags)
     DWORD Size;
     ULONG i;
 
+    if (!CreateTestFile(L"spr", Name))
+        return;
     Data = VirtualAlloc(NULL, DATA_SIZE, MEM_COMMIT, PAGE_READWRITE);
     File = CreateFileW(Name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, Flags, NULL);
     ok(Data != NULL && File != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
     if (!Data || File == INVALID_HANDLE_VALUE)
+    {
+        if (File != INVALID_HANDLE_VALUE)
+            CloseHandle(File);
+        if (Data)
+            VirtualFree(Data, 0, MEM_RELEASE);
+        DeleteFileW(Name);
         return;
+    }
     if (Sparse)
         ok(DeviceIoControl(File, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &Size, NULL), "error %lu\n", GetLastError());
 
@@ -118,8 +129,8 @@ static HANDLE FillVolume(PCWSTR Name)
     LONGLONG Step;
     HANDLE File;
 
-    File = CreateFileW(Name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
-    ok(File != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
+    File = CreateFileW(Name, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "%ls: error %lu\n", Name, GetLastError());
     if (File == INVALID_HANDLE_VALUE)
         return File;
     for (Step = 4 * GAP; Step >= 512;)
@@ -148,12 +159,12 @@ static void TestDiskFull(PCWSTR Root)
     _snwprintf(Name, ARRAYSIZE(Name), L"%sSparseFull.tmp", Root);
     _snwprintf(FillerName, ARRAYSIZE(FillerName), L"%sFiller.tmp", Root);
     Data = VirtualAlloc(NULL, DATA_SIZE, MEM_COMMIT, PAGE_READWRITE);
-    File = CreateFileW(Name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_FLAG_NO_BUFFERING, NULL);
-    ok(Data != NULL && File != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
-    if (Data && File != INVALID_HANDLE_VALUE)
+    File = CreateFileW(Name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_NEW, FILE_FLAG_NO_BUFFERING, NULL);
+    ok(Data != NULL && File != INVALID_HANDLE_VALUE, "%ls: error %lu\n", Name, GetLastError());
+    Filler = Data && File != INVALID_HANDLE_VALUE ? FillVolume(FillerName) : INVALID_HANDLE_VALUE;
+    if (Filler != INVALID_HANDLE_VALUE)
     {
         ok(DeviceIoControl(File, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &Size, NULL), "error %lu\n", GetLastError());
-        Filler = FillVolume(FillerName);
         Offset.QuadPart = GAP;
         ok(SetFilePointerEx(File, Offset, NULL, FILE_BEGIN), "error %lu\n", GetLastError());
         SetLastError(0xdeadbeef);
@@ -165,14 +176,14 @@ static void TestDiskFull(PCWSTR Root)
         File = CreateFileW(Name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
         ok(File != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
         CheckEmptyFile(__LINE__, File, Name);
-        if (Filler != INVALID_HANDLE_VALUE)
-            CloseHandle(Filler);
+        CloseHandle(Filler);
         ok(SetFilePointerEx(File, Offset, NULL, FILE_BEGIN), "error %lu\n", GetLastError());
         ok(WriteFile(File, "abcd", 4, &Size, NULL) && Size == 4, "error %lu\n", GetLastError());
         ok(FlushFileBuffers(File), "error %lu\n", GetLastError());
         Allocated = AllocatedSize(Name);
         ok(Allocated > 0 && Allocated <= DATA_SIZE, "%I64d bytes allocated\n", Allocated);
     }
+    /* Only files that this run created get here */
     if (File != INVALID_HANDLE_VALUE)
     {
         CloseHandle(File);
@@ -184,7 +195,7 @@ static void TestDiskFull(PCWSTR Root)
 
 START_TEST(SparseFirstWrite)
 {
-    WCHAR Path[MAX_PATH], Name[MAX_PATH], FileSystem[16], Small[] = L"?:\\";
+    WCHAR Path[MAX_PATH], FileSystem[16], Small[] = L"?:\\";
     WCHAR Root[MAX_PATH];
 
     if (FindSmallVolume(Small))
@@ -200,8 +211,7 @@ START_TEST(SparseFirstWrite)
         skip("The temporary folder is not on NTFS\n");
         return;
     }
-    GetTempFileNameW(Path, L"spr", 0, Name);
-    TestWrite(Name, TRUE, 0);
-    TestWrite(Name, TRUE, FILE_FLAG_NO_BUFFERING);
-    TestWrite(Name, FALSE, 0);
+    TestWrite(TRUE, 0);
+    TestWrite(TRUE, FILE_FLAG_NO_BUFFERING);
+    TestWrite(FALSE, 0);
 }
