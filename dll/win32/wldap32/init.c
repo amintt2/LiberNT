@@ -411,6 +411,13 @@ exit:
         ld->ld_host = hostnameW;
     else
         free( hostnameW );
+#ifdef __LIBERNT__
+    if (ld && WLDAP32_ldap_connect( ld, NULL ) != WLDAP32_LDAP_SUCCESS)
+    {
+        WLDAP32_ldap_unbind( ld );
+        ld = NULL;
+    }
+#endif
     free( hostnameU );
     free( url );
     return ld;
