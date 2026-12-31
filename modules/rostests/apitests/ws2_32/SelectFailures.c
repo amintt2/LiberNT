@@ -75,8 +75,11 @@ static DWORD WINAPI SelectThread(void *Parameter)
 
 static void TestCancelledRequest(void)
 {
+    struct sockaddr_in Address;
+    int Length = sizeof(Address);
     SELECT_CALL Call;
     HANDLE Thread;
+    DWORD Error;
 
     Call.Socket = OpenBoundSocket();
     FD_ZERO(&Call.Set);
@@ -86,8 +89,25 @@ static void TestCancelledRequest(void)
     if (Thread)
     {
         /* there is nothing to cancel until the thread has sent its request */
-        while (!CancelIoEx((HANDLE)Call.Socket, NULL) && GetLastError() == ERROR_NOT_FOUND)
+        while (!CancelIoEx((HANDLE)Call.Socket, NULL))
+        {
+            Error = GetLastError();
+            if (Error != ERROR_NOT_FOUND)
+            {
+                ok(FALSE, "CancelIoEx failed with %lu\n", Error);
+                /* a datagram ends the select that could not be cancelled */
+                ok(!getsockname(Call.Socket, (struct sockaddr *)&Address, &Length) &&
+                   sendto(Call.Socket, "x", 1, 0, (struct sockaddr *)&Address, Length) == 1,
+                   "cannot wake the thread, error %d\n", WSAGetLastError());
+                break;
+            }
+            if (WaitForSingleObject(Thread, 0) == WAIT_OBJECT_0)
+            {
+                ok(FALSE, "select ended without a request to cancel\n");
+                break;
+            }
             SwitchToThread();
+        }
         WaitForSingleObject(Thread, INFINITE);
         CloseHandle(Thread);
         ok(Call.Result == SOCKET_ERROR, "select returned %d\n", Call.Result);
