@@ -131,7 +131,8 @@ CreateNew(
                                Security ? Security->lpSecurityDescriptor : NULL);
     return NtCreateFile(Directory, Access | FILE_LIST_DIRECTORY | SYNCHRONIZE, &Attributes, &Io, NULL,
                         FileAttributes, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_CREATE,
-                        FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT,
+                        FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT |
+                        FILE_OPEN_REPARSE_POINT,
                         Ea, EaSize);
 }
 
