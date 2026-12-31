@@ -11,9 +11,13 @@
 #include <shdispid.h>
 #include <strsafe.h>
 #include <shellutils.h>
+#include "../include/shellfixture.h"
 
-static const WCHAR g_Shown[] = L"shown.lntswitch";
-static const WCHAR g_Hidden[] = L"hidden.lntswitch";
+enum { FILE_SHOWN, FILE_HIDDEN, FILE_PRINTED, FILES };
+
+static WCHAR g_Names[FILES][64], g_Paths[FILES][MAX_PATH], g_Keys[4][128];
+static WCHAR g_Dir[MAX_PATH], g_Recent[MAX_PATH];
+static UINT g_OwnedKeys;
 static const WCHAR g_Advanced[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
 
 static LRESULT CALLBACK
@@ -134,13 +138,7 @@ FindItem(IFolderView *View, IShellFolder *Folder, PCWSTR Name)
 static void
 WaitForList(CEnumDoneSink &Sink)
 {
-    MSG msg;
-
-    while (!Sink.m_Done && GetMessageW(&msg, NULL, 0, 0) > 0)
-    {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
+    ok(FixtureWait(&Sink.m_Done, NULL), "The view was not filled\n");
     Sink.m_Done = FALSE;
 }
 
@@ -215,7 +213,7 @@ TestSwitches(IShellView *ShellView, IFolderView *View, IShellFolder *Folder, HWN
 
     ok_int(SwitchState(ShellView, L"showhidden"), 0);
     ok_int(SwitchState(ShellView, L"showextensions"), 0);
-    ok(FindItem(View, Folder, g_Hidden) < 0, "The hidden file is shown before the switch\n");
+    ok(FindItem(View, Folder, g_Names[FILE_HIDDEN]) < 0, "The hidden file is shown before the switch\n");
 
     Sink.m_Done = FALSE;
     ok_hex(Switch(ShellView, Owner, L"showhidden"), S_OK);
@@ -225,12 +223,12 @@ TestSwitches(IShellView *ShellView, IFolderView *View, IShellFolder *Folder, HWN
     if (State.fShowAllObjects)
     {
         WaitForList(Sink);
-        ok(FindItem(View, Folder, g_Hidden) >= 0, "The hidden file is not shown after the switch\n");
+        ok(FindItem(View, Folder, g_Names[FILE_HIDDEN]) >= 0, "The hidden file is not shown after the switch\n");
         ok_int(SwitchState(ShellView, L"showhidden"), 1);
 
         ok_hex(Switch(ShellView, Owner, L"showhidden"), S_OK);
         WaitForList(Sink);
-        ok(FindItem(View, Folder, g_Hidden) < 0, "The hidden file is still shown\n");
+        ok(FindItem(View, Folder, g_Names[FILE_HIDDEN]) < 0, "The hidden file is still shown\n");
         ok_int(SwitchState(ShellView, L"showhidden"), 0);
     }
 
@@ -243,100 +241,121 @@ TestSwitches(IShellView *ShellView, IFolderView *View, IShellFolder *Folder, HWN
         WaitForList(Sink);
 }
 
-static BOOL
-RecentLink(PCWSTR Name, PWSTR Link)
-{
-    return SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, Link)) && PathAppendW(Link, Name) &&
-           SUCCEEDED(StringCchCatW(Link, MAX_PATH, L".lnk"));
-}
-
 static void
 SetTrack(DWORD Track)
 {
     SHSetValueW(HKEY_CURRENT_USER, g_Advanced, L"Start_TrackDocs", REG_DWORD, &Track, sizeof(Track));
 }
 
+static BOOL
+SelectFile(IFolderView *View, IShellFolder *Folder, UINT Index)
+{
+    int Item = FindItem(View, Folder, g_Names[Index]);
+
+    ok(Item >= 0, "%ls is not in the view\n", g_Names[Index]);
+    return Item >= 0 && SUCCEEDED(View->SelectItem(Item, SVSI_SELECT | SVSI_FOCUSED | SVSI_DESELECTOTHERS));
+}
+
 static void
 TestOpenedFile(IFolderView *View, IShellFolder *Folder)
 {
     CComPtr<IFolderView2> View2;
-    WCHAR Link[MAX_PATH];
-    int Item = FindItem(View, Folder, g_Shown);
 
-    ok(Item >= 0, "%ls is not in the view\n", g_Shown);
-    if (Item < 0 || FAILED(View->QueryInterface(IID_PPV_ARG(IFolderView2, &View2))) || !RecentLink(g_Shown, Link))
+    if (FAILED(View->QueryInterface(IID_PPV_ARG(IFolderView2, &View2))) || !SelectFile(View, Folder, FILE_SHOWN))
         return;
-    DeleteFileW(Link);
-    ok_hex(View->SelectItem(Item, SVSI_SELECT | SVSI_FOCUSED | SVSI_DESELECTOTHERS), S_OK);
-
     SetTrack(0);
     ok_hex(View2->InvokeVerbOnSelection(NULL), S_OK);
-    ok(GetFileAttributesW(Link) == INVALID_FILE_ATTRIBUTES, "An opened file was recorded although recent files are off\n");
+    ok(!FixtureIsRecent(g_Recent, g_Paths[FILE_SHOWN]), "An opened file was recorded although recent files are off\n");
 
     SetTrack(1);
     ok(FAILED(View2->InvokeVerbOnSelection("lnt-no-such-verb")), "An unknown command succeeded\n");
-    ok(GetFileAttributesW(Link) == INVALID_FILE_ATTRIBUTES, "A command that opens nothing recorded the file\n");
+    ok(!FixtureIsRecent(g_Recent, g_Paths[FILE_SHOWN]), "A command that opens nothing recorded the file\n");
     ok_hex(View2->InvokeVerbOnSelection(NULL), S_OK);
-    ok(GetFileAttributesW(Link) != INVALID_FILE_ATTRIBUTES, "The opened file was not recorded as %ls\n", Link);
-    DeleteFileW(Link);
+    ok(FixtureIsRecent(g_Recent, g_Paths[FILE_SHOWN]), "The opened file was not recorded\n");
+    FixtureForget(g_Recent, g_Paths[FILE_SHOWN]);
+
+    if (SelectFile(View, Folder, FILE_PRINTED))
+    {
+        ok_hex(View2->InvokeVerbOnSelection(NULL), S_OK);
+        ok(!FixtureIsRecent(g_Recent, g_Paths[FILE_PRINTED]), "A printed file was recorded as opened\n");
+    }
 }
 
 static void
-TestRecordAgain(PCWSTR Dir)
+TestRecordAgain(void)
 {
     WCHAR Path[MAX_PATH], Link[MAX_PATH];
     WIN32_FILE_ATTRIBUTE_DATA Data = {};
     FILETIME Old = { 0, 0x01C00000 };
     HANDLE File;
 
-    if (!RecentLink(g_Shown, Link))
-        return;
-    StringCchPrintfW(Path, _countof(Path), L"%s\\%s", Dir, g_Shown);
-    SHAddToRecentDocs(SHARD_PATHW, Path);
+    SHAddToRecentDocs(SHARD_PATHW, g_Paths[FILE_SHOWN]);
+    ok(FixtureIsRecent(g_Recent, g_Paths[FILE_SHOWN]), "The file was not recorded\n");
+    StringCchPrintfW(Link, _countof(Link), L"%s\\%s.lnk", g_Recent, g_Names[FILE_SHOWN]);
     File = CreateFileW(Link, FILE_WRITE_ATTRIBUTES, 0, NULL, OPEN_EXISTING, 0, NULL);
     ok(File != INVALID_HANDLE_VALUE, "No recent link %ls\n", Link);
     if (File != INVALID_HANDLE_VALUE)
     {
         ok(SetFileTime(File, NULL, NULL, &Old), "SetFileTime failed: %lu\n", GetLastError());
         CloseHandle(File);
-        SHAddToRecentDocs(SHARD_PATHW, Path);
+        SHAddToRecentDocs(SHARD_PATHW, g_Paths[FILE_SHOWN]);
         ok(GetFileAttributesExW(Link, GetFileExInfoStandard, &Data), "The recent link is gone\n");
         ok(CompareFileTime(&Data.ftLastWriteTime, &Old) > 0, "Opening a file again leaves its old place in the list\n");
     }
-    DeleteFileW(Link);
 
-    StringCchPrintfW(Path, _countof(Path), L"%s\\not-yet.lntswitch", Dir);
-    if (RecentLink(L"not-yet.lntswitch", Link))
-    {
-        SHAddToRecentDocs(SHARD_PATHW, Path);
-        ok(GetFileAttributesW(Link) != INVALID_FILE_ATTRIBUTES, "A file about to be saved was not recorded\n");
-        DeleteFileW(Link);
-        StringCchPrintfW(Path, _countof(Path), L"%s\\no-folder\\not-yet.lntswitch", Dir);
-        SHAddToRecentDocs(SHARD_PATHW, Path);
-        ok(GetFileAttributesW(Link) == INVALID_FILE_ATTRIBUTES, "A file in a missing folder was recorded\n");
-        DeleteFileW(Link);
-    }
+    StringCchPrintfW(Path, _countof(Path), L"%s\\not-yet-%s", g_Dir, g_Names[FILE_SHOWN]);
+    SHAddToRecentDocs(SHARD_PATHW, Path);
+    ok(FixtureIsRecent(g_Recent, Path), "A file about to be saved was not recorded\n");
+    FixtureForget(g_Recent, Path);
+    StringCchPrintfW(Path, _countof(Path), L"%s\\no-folder\\not-yet-%s", g_Dir, g_Names[FILE_SHOWN]);
+    SHAddToRecentDocs(SHARD_PATHW, Path);
+    ok(!FixtureIsRecent(g_Recent, Path), "A file in a missing folder was recorded\n");
 }
 
-static void
-RegisterType(BOOL Register)
+/* One type opens by default, the other one prints */
+static BOOL
+RegisterTypes(PCWSTR Token)
 {
-    static const WCHAR Type[] = L"Software\\Classes\\.lntswitch";
-    static const WCHAR Class[] = L"LiberNT.ApiTest.Switch";
     static const WCHAR Command[] = L"cmd.exe /c exit";
+    static const PCWSTR Verbs[] = { L"open", L"print" };
 
-    if (Register)
+    for (UINT i = 0; i < _countof(Verbs); i++)
     {
-        SHSetValueW(HKEY_CURRENT_USER, Type, NULL, REG_SZ, Class, sizeof(Class));
-        SHSetValueW(HKEY_CURRENT_USER, L"Software\\Classes\\LiberNT.ApiTest.Switch\\shell\\open\\command", NULL, REG_SZ,
-                    Command, sizeof(Command));
-    }
-    else
-    {
-        SHDeleteKeyW(HKEY_CURRENT_USER, Type);
-        SHDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\LiberNT.ApiTest.Switch");
+        WCHAR Class[64], Path[MAX_PATH];
+
+        StringCchPrintfW(Class, _countof(Class), L"LiberNT.ApiTest.%s.%s", Token, Verbs[i]);
+        StringCchPrintfW(g_Keys[g_OwnedKeys], _countof(g_Keys[0]), L"Software\\Classes\\%s", Class);
+        if (!FixtureKey(HKEY_CURRENT_USER, 0, g_Keys[g_OwnedKeys], NULL))
+            return FALSE;
+        StringCchPrintfW(Path, _countof(Path), L"%s\\shell", g_Keys[g_OwnedKeys++]);
+        SHSetValueW(HKEY_CURRENT_USER, Path, NULL, REG_SZ, Verbs[i], (lstrlenW(Verbs[i]) + 1) * sizeof(WCHAR));
+        StringCchCatW(Path, _countof(Path), L"\\");
+        StringCchCatW(Path, _countof(Path), Verbs[i]);
+        StringCchCatW(Path, _countof(Path), L"\\command");
+        SHSetValueW(HKEY_CURRENT_USER, Path, NULL, REG_SZ, Command, sizeof(Command));
+
+        StringCchPrintfW(g_Keys[g_OwnedKeys], _countof(g_Keys[0]), L"Software\\Classes\\.%s%s", i ? L"p" : L"o", Token);
+        if (!FixtureKey(HKEY_CURRENT_USER, 0, g_Keys[g_OwnedKeys], NULL))
+            return FALSE;
+        SHSetValueW(HKEY_CURRENT_USER, g_Keys[g_OwnedKeys++], NULL, REG_SZ, Class, (lstrlenW(Class) + 1) * sizeof(WCHAR));
     }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, NULL, NULL);
+    return TRUE;
+}
+
+static BOOL
+MakeFiles(PCWSTR Token)
+{
+    static const PCWSTR Formats[FILES] = { L"shown.o%s", L"hidden.o%s", L"printed.p%s" };
+
+    for (UINT i = 0; i < FILES; i++)
+    {
+        StringCchPrintfW(g_Names[i], _countof(g_Names[i]), Formats[i], Token);
+        StringCchPrintfW(g_Paths[i], _countof(g_Paths[i]), L"%s\\%s", g_Dir, g_Names[i]);
+        if (!FixtureFile(g_Paths[i], NULL, 0, i == FILE_HIDDEN ? FILE_ATTRIBUTE_HIDDEN : FILE_ATTRIBUTE_NORMAL))
+            return FALSE;
+    }
+    return TRUE;
 }
 
 static void
@@ -392,9 +411,10 @@ TestView(PCWSTR Dir)
 
 START_TEST(FolderMenuSwitches)
 {
-    WCHAR Dir[MAX_PATH], Path[MAX_PATH];
+    WCHAR Token[FIXTURE_TOKEN];
     SHELLSTATE Saved = {}, State = {};
     DWORD Track = 0, Size = sizeof(Track);
+    FIXTURE_RECENT Recent = {};
     BOOL HadTrack;
 
     ok_hex(OleInitialize(NULL), S_OK);
@@ -404,40 +424,33 @@ START_TEST(FolderMenuSwitches)
         OleUninitialize();
         return;
     }
+    if (!FixtureFolder(NULL, L"FolderMenuSwitches", &g_Dir))
+    {
+        ok(FALSE, "No folder for the test: %lu\n", GetLastError());
+        OleUninitialize();
+        return;
+    }
     HadTrack = SHGetValueW(HKEY_CURRENT_USER, g_Advanced, L"Start_TrackDocs", NULL, &Track, &Size) == ERROR_SUCCESS;
     SHGetSetSettings(&Saved, SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS, FALSE);
-    SHGetSetSettings(&State, SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS, TRUE);
-    SetTrack(1);
-    RegisterType(TRUE);
-
-    GetTempPathW(_countof(Dir), Dir);
-    StringCchCatW(Dir, _countof(Dir), L"FolderMenuSwitches");
-    CreateDirectoryW(Dir, NULL);
-    for (UINT i = 0; i < 2; i++)
+    if (FixtureToken(&Token) && RegisterTypes(Token) && MakeFiles(Token) && FixtureFolder(g_Dir, L"recent", &g_Recent) &&
+        FixtureRecentBegin(&Recent, g_Recent))
     {
-        HANDLE File;
-
-        StringCchPrintfW(Path, _countof(Path), L"%s\\%s", Dir, i ? g_Hidden : g_Shown);
-        File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, i ? FILE_ATTRIBUTE_HIDDEN : FILE_ATTRIBUTE_NORMAL,
-                           NULL);
-        ok(File != INVALID_HANDLE_VALUE, "%ls: %lu\n", Path, GetLastError());
-        CloseHandle(File);
+        SHGetSetSettings(&State, SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS, TRUE);
+        SetTrack(1);
+        TestView(g_Dir);
+        TestRecordAgain();
+        SHGetSetSettings(&Saved, SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS, TRUE);
+        if (HadTrack)
+            SetTrack(Track);
+        else
+            SHDeleteValueW(HKEY_CURRENT_USER, g_Advanced, L"Start_TrackDocs");
     }
-
-    TestView(Dir);
-    TestRecordAgain(Dir);
-
-    for (UINT i = 0; i < 2; i++)
-    {
-        StringCchPrintfW(Path, _countof(Path), L"%s\\%s", Dir, i ? g_Hidden : g_Shown);
-        DeleteFileW(Path);
-    }
-    RemoveDirectoryW(Dir);
-    RegisterType(FALSE);
-    SHGetSetSettings(&Saved, SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS, TRUE);
-    if (HadTrack)
-        SetTrack(Track);
     else
-        SHDeleteValueW(HKEY_CURRENT_USER, g_Advanced, L"Start_TrackDocs");
+        ok(FALSE, "The files of the test could not be made: %lu\n", GetLastError());
+    FixtureRecentEnd(&Recent);
+    while (g_OwnedKeys)
+        SHDeleteKeyW(HKEY_CURRENT_USER, g_Keys[--g_OwnedKeys]);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, NULL, NULL);
+    FixtureRemoveFolder(g_Dir);
     OleUninitialize();
 }
