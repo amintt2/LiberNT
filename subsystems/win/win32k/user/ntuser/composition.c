@@ -141,6 +141,7 @@ static volatile LONG   g_CompositionFullDamage = FALSE;
  * them; repainting only the new bounds leaves historical window copies. */
 static RECTL           g_CompositionPositionDamage;
 static BOOL            g_CompositionPositionDamageValid = FALSE;
+static RECTL           g_CompositionCaptionDamage;
 static DWM_WIN         g_DwmFrameWindows[DWM_MAX_WINDOWS];
 static RECTL           g_DwmFrameBlurRects[DWM_MAX_BLUR_RECTS];
 static RECTL           g_DwmFrameShapeRects[DWM_MAX_SHAPE_RECTS];
@@ -1665,7 +1666,7 @@ IntCompositionDwmFlushWithin(_In_ ULONGLONG MaxWait)
     if (Count == 0)
     {
         BOOLEAN Pending = InterlockedCompareExchange(&g_CompositionDamaged, FALSE, FALSE) != FALSE ||
-                          g_CompositionPositionDamageValid;
+                          g_CompositionPositionDamageValid || !RECTL_bIsEmptyRect(&g_CompositionCaptionDamage);
 
         /* An idle caller still needs refresh pacing, but must not make DWM
          * redraw an unchanged desktop. dwmapi handles this result without
@@ -5145,12 +5146,33 @@ IntCompositionDamageWindowMetadata(_In_opt_ PWND Wnd)
 VOID
 IntCompositionDamageCaption(_In_ PWND Wnd)
 {
-    if ((Wnd->ExStyle & WS_EX_NOREDIRECTIONBITMAP) ||
-        ((Wnd->style & WS_VISIBLE) && (Wnd->style & WS_CAPTION) == WS_CAPTION &&
-         AtomDwmThemedFrame != 0 && UserGetProp(Wnd, AtomDwmThemedFrame, FALSE) != NULL))
+    LONG Height = Wnd->rcClient.top - Wnd->rcWindow.top;
+    REDIRECT_ENTRY *e;
+    RECTL Caption;
+
+    if (!gbCompositionEnabled || (Wnd->style & (WS_VISIBLE | WS_MINIMIZE | WS_CHILD)) != WS_VISIBLE ||
+        (Wnd->style & WS_CAPTION) != WS_CAPTION || Height <= 0)
+        return;
+    if (!(Wnd->ExStyle & WS_EX_NOREDIRECTIONBITMAP) &&
+        (Height < UserGetWindowViewMetric(Wnd, (Wnd->ExStyle & WS_EX_TOOLWINDOW) ? SM_CYSMCAPTION : SM_CYCAPTION) ||
+         AtomDwmThemedFrame == 0 || UserGetProp(Wnd, AtomDwmThemedFrame, FALSE) == NULL))
+        return;
+    e = IntCompositionFind(Wnd);
+    if (e == NULL || !e->WindowRectValid)
     {
         IntCompositionDamageWindowMetadata(Wnd);
+        return;
     }
+    IntFlipWindowChanged(Wnd);
+    Caption = e->WindowRect;
+    Caption.bottom = min(Caption.bottom, Caption.top + Height);
+    RECTL_bUnionRect(&g_CompositionCaptionDamage, &g_CompositionCaptionDamage, &Caption);
+    if (IntCompositionHeldRect(&e->Redirect, &e->WindowRect, &Caption))
+    {
+        Caption.bottom = min(Caption.bottom, Caption.top + e->Redirect.rcFrontClient.top);
+        RECTL_bUnionRect(&g_CompositionCaptionDamage, &g_CompositionCaptionDamage, &Caption);
+    }
+    IntCompositionMarkDamage(FALSE);
 }
 
 /*
@@ -6234,6 +6256,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
     BOOL AnimRunning = FALSE;
     ULONG ResizeOnly;
     BOOL PositionDamageValid;
+    BOOL CaptionDamaged;
     BOOLEAN Direct;
     RECTL PositionDamage;
     RECTL rcDmg = {0, 0, 0, 0};
@@ -6396,6 +6419,9 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
     PositionDamageValid = g_CompositionPositionDamageValid;
     PositionDamage = g_CompositionPositionDamage;
     g_CompositionPositionDamageValid = FALSE;
+    rcContent = g_CompositionCaptionDamage;
+    CaptionDamaged = !RECTL_bIsEmptyRect(&rcContent);
+    RECTL_vSetEmptyRect(&g_CompositionCaptionDamage);
 
     if (PositionDamageValid)
         rcDmg = PositionDamage;
@@ -7261,7 +7287,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
     Frame.Count = count;
     Frame.FullDamage = fullDamage ? 1 : 0;
     Frame.DCompPending = IntDCompositionHasPending() ? 1 : 0;
-    Frame.Dirty = (fullDamage || PositionDamageValid || ReadyDamage ||
+    Frame.Dirty = (fullDamage || PositionDamageValid || CaptionDamaged || ReadyDamage ||
                    AnimRunning || Frame.DCompPending) ? 1 : 0;
     Frame.IdleRetryMs = PaintDamageDeferred ? DWM_DEFERRED_RETRY_MS : 0;
     if (UserGetDesktopWindow() != NULL && AtomDwmCloseTransitionProgress != 0)
@@ -9818,6 +9844,7 @@ IntCompositionSetEnabled(_In_ BOOL bEnable)
     if (bEnable)
     {
         g_CompositionPositionDamageValid = FALSE;
+        RECTL_vSetEmptyRect(&g_CompositionCaptionDamage);
         IntCompositionMarkDamage(TRUE);
     }
     else
@@ -9842,6 +9869,7 @@ IntCompositionSetEnabled(_In_ BOOL bEnable)
         for (i = 0; i < COMPOSITION_MAX_GL; i++)
             g_GlWindows[i] = NULL;
         g_CompositionPositionDamageValid = FALSE;
+        RECTL_vSetEmptyRect(&g_CompositionCaptionDamage);
     }
 
     return STATUS_SUCCESS;

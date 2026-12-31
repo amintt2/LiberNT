@@ -11,6 +11,7 @@
 #include <uxtheme.h>
 #include <libernt/dwmframe.h>
 #include <libernt/dwmsettings.h>
+#include "frame_work.h"
 
 #define CAPTION_BAND 40
 #define OWN_COLOR 0x3060A0u
@@ -433,6 +434,56 @@ TestMonitorDpi(VOID)
 }
 
 static VOID
+TestCaptionDamage(VOID)
+{
+    static DPT_SNAPSHOT Snapshot;
+    HMODULE Profiler = LoadLibraryW(L"dwmprof.dll");
+    PROFILE_START Start = Profiler ? (PROFILE_START)GetProcAddress(Profiler, "DwmProfileStartCapture") : NULL;
+    PROFILE_STOP Stop = Profiler ? (PROFILE_STOP)GetProcAddress(Profiler, "DwmProfileStopCapture") : NULL;
+
+    if (!Start || !Stop || !SoftwareCompositor())
+    {
+        skip("The compositor's counters are not available\n");
+        if (Profiler)
+            FreeLibrary(Profiler);
+        return;
+    }
+    for (UINT Own = 0; Own < 2; Own++)
+    {
+        HWND Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, Own, 0xFF000000u | OWN_COLOR);
+        ULONGLONG Drawn = MAXULONGLONG, Most;
+        RECT Window, Client;
+        POINT Origin = { 0, 0 };
+
+        if (!Frame)
+            break;
+        SetWindowPos(Frame, NULL, 40, 40, 800, 500, SWP_NOZORDER);
+        UpdateWindow(Frame);
+        Pump();
+        DwmFlush();
+        GetWindowRect(Frame, &Window);
+        GetClientRect(Frame, &Client);
+        ClientToScreen(Frame, &Origin);
+        Most = (ULONGLONG)(Window.right - Window.left) * (Origin.y - Window.top) * 5 / 4;
+        for (UINT Step = 0; Step < 8; Step++)
+        {
+            ULONG Session = 0;
+
+            ok(Start(&Session) == S_OK, "The capture did not start\n");
+            SetWindowTextW(Frame, (Step & 1) ? L"One title" : L"Another title");
+            DwmFlush();
+            ok(Stop(Session, &Snapshot, sizeof(Snapshot)) == S_OK, "The capture did not stop\n");
+            Drawn = min(Drawn, Snapshot.Domain[0].Counter[DPT_BEGIN].Bytes / sizeof(ULONG));
+        }
+        ok(Drawn <= Most && (Own || Drawn != 0),
+           "A new title in %s caption draws %I64u pixels again, the caption has %I64u\n", Own ? "the program's own" : "DWM's",
+           Drawn, Most * 4 / 5);
+        DestroyWindow(Frame);
+    }
+    FreeLibrary(Profiler);
+}
+
+static VOID
 CheckThemeFrame(HWND Frame, BOOL Themed, PCSTR Name)
 {
     RECT Window, Visible;
@@ -512,5 +563,6 @@ START_TEST(win11_frame)
     TestShortExtension();
     TestNoHiddenHelp();
     TestMonitorDpi();
+    TestCaptionDamage();
     UnregisterClassW(L"Win11Frame", GetModuleHandleW(NULL));
 }
