@@ -1117,7 +1117,20 @@ BOOL WINAPI WINTRUST_AddStore(CRYPT_PROVIDER_DATA *data, HCERTSTORE store)
 
     TRACE("(%p, %p)\n", data, store);
 
+#ifdef __LIBERNT__
+    {
+        HCERTSTORE *stores = realloc(data->pahStores, (data->chStores + 1) * sizeof(HCERTSTORE));
+
+        if (!stores)
+        {
+            SetLastError(ERROR_OUTOFMEMORY);
+            return FALSE;
+        }
+        data->pahStores = stores;
+    }
+#else
     data->pahStores = realloc(data->pahStores, (data->chStores + 1) * sizeof(HCERTSTORE));
+#endif
     if (data->pahStores)
     {
         data->pahStores[data->chStores++] = CertDuplicateStore(store);
@@ -1163,7 +1176,7 @@ BOOL WINAPI WINTRUST_AddSgnr(CRYPT_PROVIDER_DATA *data,
         signer->csCounterSigners++;
         return TRUE;
     }
-    if (sgnr->cbStruct != sizeof(CRYPT_PROVIDER_SGNR))
+    if (sgnr->cbStruct != sizeof(CRYPT_PROVIDER_SGNR) || idxSigner > data->csSigners)
         idxSigner = data->csSigners;
 #else
     if (fCounterSigner)
@@ -1173,13 +1186,31 @@ BOOL WINAPI WINTRUST_AddSgnr(CRYPT_PROVIDER_DATA *data,
         return FALSE;
     }
 #endif
+#ifdef __LIBERNT__
+    {
+        CRYPT_PROVIDER_SGNR *signers = realloc(data->pasSigners, (data->csSigners + 1) * sizeof(*signers));
+
+        if (!signers)
+        {
+            SetLastError(ERROR_OUTOFMEMORY);
+            return FALSE;
+        }
+        data->pasSigners = signers;
+    }
+#else
     data->pasSigners = realloc(data->pasSigners,
      (data->csSigners + 1) * sizeof(CRYPT_PROVIDER_SGNR));
+#endif
     if (data->pasSigners)
     {
         if (idxSigner < data->csSigners)
+#ifdef __LIBERNT__
+            memmove(&data->pasSigners[idxSigner + 1],
+             &data->pasSigners[idxSigner],
+#else
             memmove(&data->pasSigners[idxSigner],
              &data->pasSigners[idxSigner + 1],
+#endif
              (data->csSigners - idxSigner) * sizeof(CRYPT_PROVIDER_SGNR));
         ret = TRUE;
         if (sgnr->cbStruct == sizeof(CRYPT_PROVIDER_SGNR))

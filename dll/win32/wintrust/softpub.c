@@ -1890,7 +1890,8 @@ static void WINTRUST_CreateChainPolicyCreateInfo(
 
 #ifdef __LIBERNT__
 static DWORD SOFTPUB_CreateChainForCounterSigner(CRYPT_PROVIDER_DATA *data, DWORD signerIdx,
- DWORD counterIdx, HCERTSTORE store, PWTD_GENERIC_CHAIN_POLICY_CREATE_INFO createInfo)
+ DWORD counterIdx, HCERTSTORE store, PWTD_GENERIC_CHAIN_POLICY_CREATE_INFO createInfo,
+ CERT_CHAIN_PARA *counterPara)
 {
     CRYPT_PROVIDER_SGNR *counter = &data->pasSigners[signerIdx].pasCounterSigners[counterIdx];
     CERT_CHAIN_PARA chainPara;
@@ -1909,7 +1910,7 @@ static DWORD SOFTPUB_CreateChainForCounterSigner(CRYPT_PROVIDER_DATA *data, DWOR
         flags &= ~(CERT_CHAIN_REVOCATION_CHECK_END_CERT | CERT_CHAIN_REVOCATION_CHECK_CHAIN |
          CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT);
     if (!CertGetCertificateChain(createInfo->hChainEngine, counter->pasCertChain[0].pCert,
-     &counter->sftVerifyAsOf, store, &chainPara, flags, createInfo->pvReserved,
+     &counter->sftVerifyAsOf, store, counterPara ? counterPara : &chainPara, flags, createInfo->pvReserved,
      &counter->pChainContext))
         return GetLastError();
 
@@ -1949,7 +1950,11 @@ static DWORD SOFTPUB_CreateChainForCounterSigner(CRYPT_PROVIDER_DATA *data, DWOR
 #endif
 static DWORD WINTRUST_CreateChainForSigner(CRYPT_PROVIDER_DATA *data,
  DWORD signer, PWTD_GENERIC_CHAIN_POLICY_CREATE_INFO createInfo,
+#ifdef __LIBERNT__
+ PCERT_CHAIN_PARA chainPara, PWTD_GENERIC_CHAIN_POLICY_CREATE_INFO counterInfo)
+#else
  PCERT_CHAIN_PARA chainPara)
+#endif
 {
     DWORD err = ERROR_SUCCESS;
     HCERTSTORE store = NULL;
@@ -2015,7 +2020,8 @@ static DWORD WINTRUST_CreateChainForSigner(CRYPT_PROVIDER_DATA *data,
             DWORD i;
 
             for (i = 0; !err && i < data->pasSigners[signer].csCounterSigners; i++)
-                err = SOFTPUB_CreateChainForCounterSigner(data, signer, i, store, createInfo);
+                err = SOFTPUB_CreateChainForCounterSigner(data, signer, i, store, counterInfo ? counterInfo : createInfo,
+                                                          counterInfo ? counterInfo->pChainPara : NULL);
         }
 #endif
         CertCloseStore(store, 0);
@@ -2040,8 +2046,12 @@ HRESULT WINAPI WintrustCertificateTrust(CRYPT_PROVIDER_DATA *data)
         WINTRUST_CreateChainPolicyCreateInfo(data, &createInfo, &chainPara);
         err = ERROR_SUCCESS;
         for (i = 0; !err && i < data->csSigners; i++)
+#ifdef __LIBERNT__
+            err = WINTRUST_CreateChainForSigner(data, i, &createInfo, &chainPara, NULL);
+#else
             err = WINTRUST_CreateChainForSigner(data, i, &createInfo,
              &chainPara);
+#endif
     }
     if (err)
         data->padwTrustStepErrors[TRUSTERROR_STEP_FINAL_CERTPROV] = err;
@@ -2058,8 +2068,12 @@ HRESULT WINAPI GenericChainCertificateTrust(CRYPT_PROVIDER_DATA *data)
 
     TRACE("(%p)\n", data);
 
+#ifdef __LIBERNT__
+    if (policyData && policyData->cbSize != sizeof(*policyData))
+#else
     if (policyData && policyData->cbSize !=
      sizeof(WTD_GENERIC_CHAIN_POLICY_CREATE_INFO))
+#endif
     {
         err = ERROR_INVALID_PARAMETER;
         goto end;
@@ -2072,11 +2086,23 @@ HRESULT WINAPI GenericChainCertificateTrust(CRYPT_PROVIDER_DATA *data)
         WTD_GENERIC_CHAIN_POLICY_CREATE_INFO createInfo, *pCreateInfo;
         CERT_CHAIN_PARA chainPara, *pChainPara;
 
+#ifdef __LIBERNT__
+        if (policyData && policyData->pSignerChainInfo && policyData->pSignerChainInfo->pChainPara)
+#else
         if (policyData)
+#endif
         {
             pCreateInfo = policyData->pSignerChainInfo;
             pChainPara = pCreateInfo->pChainPara;
         }
+#ifdef __LIBERNT__
+        else if (policyData && policyData->pSignerChainInfo)
+        {
+            WINTRUST_CreateChainPolicyCreateInfo(data, &createInfo, &chainPara);
+            pChainPara = &chainPara;
+            pCreateInfo = policyData->pSignerChainInfo;
+        }
+#endif
         else
         {
             WINTRUST_CreateChainPolicyCreateInfo(data, &createInfo, &chainPara);
@@ -2085,8 +2111,13 @@ HRESULT WINAPI GenericChainCertificateTrust(CRYPT_PROVIDER_DATA *data)
         }
         err = ERROR_SUCCESS;
         for (i = 0; !err && i < data->csSigners; i++)
+#ifdef __LIBERNT__
+            err = WINTRUST_CreateChainForSigner(data, i, pCreateInfo, pChainPara,
+                                                policyData ? policyData->pCounterSignerChainInfo : NULL);
+#else
             err = WINTRUST_CreateChainForSigner(data, i, pCreateInfo,
              pChainPara);
+#endif
     }
 
 end:
@@ -2282,7 +2313,11 @@ static HRESULT WINAPI WINTRUST_DefaultPolicy(CRYPT_PROVIDER_DATA *pProvData,
  DWORD dwStepError, DWORD dwRegPolicySettings, DWORD cSigner,
  PWTD_GENERIC_CHAIN_POLICY_SIGNER_INFO rgpSigner, void *pvPolicyArg)
 {
+#ifdef __LIBERNT__
+    DWORD i, j;
+#else
     DWORD i;
+#endif
     CERT_CHAIN_POLICY_STATUS policyStatus = { sizeof(policyStatus), 0 };
 
     for (i = 0; !policyStatus.dwError && i < cSigner; i++)
@@ -2302,10 +2337,51 @@ static HRESULT WINAPI WINTRUST_DefaultPolicy(CRYPT_PROVIDER_DATA *pProvData,
              CERT_CHAIN_POLICY_IGNORE_ROOT_REV_UNKNOWN_FLAG;
         CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_BASE,
          rgpSigner[i].pChainContext, &policyPara, &policyStatus);
+#ifdef __LIBERNT__
+        /* the time of the signature is only worth as much as the certificate that vouches for it */
+        for (j = 0; !policyStatus.dwError && j < rgpSigner[i].cCounterSigner; j++)
+        {
+            const WTD_GENERIC_CHAIN_POLICY_SIGNER_INFO *counter = &rgpSigner[i].rgpCounterSigner[j];
+            CERT_CHAIN_POLICY_STATUS timeStatus = { sizeof(timeStatus), 0 };
+
+            if (!(counter->dwSignerType & SGNR_TYPE_TIMESTAMP))
+                continue;
+            if (!counter->pChainContext || !CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_BASE,
+             counter->pChainContext, &policyPara, &timeStatus) || timeStatus.dwError)
+                policyStatus.dwError = TRUST_E_TIME_STAMP;
+        }
+#endif
     }
     return policyStatus.dwError;
 }
 
+#ifdef __LIBERNT__
+static DWORD SOFTPUB_FillCounterSigners(const CRYPT_PROVIDER_DATA *data, const CRYPT_PROVIDER_SGNR *signer,
+ WTD_GENERIC_CHAIN_POLICY_SIGNER_INFO *info)
+{
+    DWORD i;
+
+    if (!signer->csCounterSigners)
+        return ERROR_SUCCESS;
+    info->rgpCounterSigner = data->psPfns->pfnAlloc(signer->csCounterSigners * sizeof(*info));
+    if (!info->rgpCounterSigner)
+        return ERROR_OUTOFMEMORY;
+    info->cCounterSigner = signer->csCounterSigners;
+    for (i = 0; i < signer->csCounterSigners; i++)
+    {
+        WTD_GENERIC_CHAIN_POLICY_SIGNER_INFO *counter = &info->rgpCounterSigner[i];
+
+        memset(counter, 0, sizeof(*counter));
+        counter->cbSize = sizeof(*counter);
+        counter->pChainContext = signer->pasCounterSigners[i].pChainContext;
+        counter->dwSignerType = signer->pasCounterSigners[i].dwSignerType;
+        counter->pMsgSignerInfo = signer->pasCounterSigners[i].psSigner;
+        counter->dwError = signer->pasCounterSigners[i].dwError;
+    }
+    return ERROR_SUCCESS;
+}
+
+#endif
 HRESULT WINAPI GenericChainFinalProv(CRYPT_PROVIDER_DATA *data)
 {
     HRESULT err = NO_ERROR; /* not a typo, MS confused the types */
@@ -2335,6 +2411,10 @@ HRESULT WINAPI GenericChainFinalProv(CRYPT_PROVIDER_DATA *data)
         {
             policyCallback = policyData->pfnPolicyCallback;
             policyArg = policyData->pvPolicyArg;
+#ifdef __LIBERNT__
+            if (!policyCallback)
+                policyCallback = WINTRUST_DefaultPolicy;
+#endif
         }
         else
         {
@@ -2358,10 +2438,16 @@ HRESULT WINAPI GenericChainFinalProv(CRYPT_PROVIDER_DATA *data)
                     signers[i].dwSignerType = data->pasSigners[i].dwSignerType;
                     signers[i].pMsgSignerInfo = data->pasSigners[i].psSigner;
                     signers[i].dwError = data->pasSigners[i].dwError;
+#ifndef __LIBERNT__
                     if (data->pasSigners[i].csCounterSigners)
                         FIXME("unimplemented for counter signers\n");
+#endif
                     signers[i].cCounterSigner = 0;
                     signers[i].rgpCounterSigner = NULL;
+#ifdef __LIBERNT__
+                    if (err == NO_ERROR)
+                        err = SOFTPUB_FillCounterSigners(data, &data->pasSigners[i], &signers[i]);
+#endif
                 }
             }
             else
@@ -2370,6 +2456,14 @@ HRESULT WINAPI GenericChainFinalProv(CRYPT_PROVIDER_DATA *data)
         if (err == NO_ERROR)
             err = policyCallback(data, TRUSTERROR_STEP_FINAL_POLICYPROV,
              data->dwRegPolicySettings, data->csSigners, signers, policyArg);
+#ifdef __LIBERNT__
+        {
+            DWORD i;
+
+            for (i = 0; signers && i < data->csSigners; i++)
+                data->psPfns->pfnFree(signers[i].rgpCounterSigner);
+        }
+#endif
         data->psPfns->pfnFree(signers);
     }
     if (err != NO_ERROR)

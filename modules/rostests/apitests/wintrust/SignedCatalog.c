@@ -1275,6 +1275,124 @@ TestTimeStampToken(VOID)
     }
 }
 
+typedef struct _CHAIN_POLICY_CALL
+{
+    DWORD Calls;
+    DWORD Signers;
+    DWORD CounterSigners;
+    DWORD CounterType;
+    BOOL CounterChain;
+    BOOL CounterMessage;
+    HRESULT Result;
+} CHAIN_POLICY_CALL;
+
+static
+HRESULT
+WINAPI
+RecordChainPolicy(PCRYPT_PROVIDER_DATA Data, DWORD StepError, DWORD Settings, DWORD Count,
+                  PWTD_GENERIC_CHAIN_POLICY_SIGNER_INFO Signers, PVOID Argument)
+{
+    CHAIN_POLICY_CALL *Call = Argument;
+
+    Call->Calls++;
+    Call->Signers = Count;
+    if (Count)
+    {
+        Call->CounterSigners = Signers[0].cCounterSigner;
+        if (Signers[0].cCounterSigner && Signers[0].rgpCounterSigner)
+        {
+            Call->CounterType = Signers[0].rgpCounterSigner[0].dwSignerType;
+            Call->CounterChain = Signers[0].rgpCounterSigner[0].pChainContext != NULL;
+            Call->CounterMessage = Signers[0].rgpCounterSigner[0].pMsgSignerInfo != NULL;
+        }
+    }
+    return Call->Result;
+}
+
+static
+LONG
+VerifyChainPolicy(WTD_GENERIC_CHAIN_POLICY_DATA *Policy)
+{
+    GUID Action = WINTRUST_ACTION_GENERIC_CHAIN_VERIFY;
+    WINTRUST_FILE_INFO File = { sizeof(File) };
+    WINTRUST_DATA Data = { sizeof(Data) };
+    LONG Ret;
+
+    File.pcwszFilePath = ImagePath;
+    Data.pPolicyCallbackData = Policy;
+    Data.dwUIChoice = WTD_UI_NONE;
+    Data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    Data.dwProvFlags = WTD_REVOCATION_CHECK_NONE;
+    Data.dwUnionChoice = WTD_CHOICE_FILE;
+    Data.pFile = &File;
+    Data.dwStateAction = WTD_STATEACTION_VERIFY;
+    Ret = WinVerifyTrust(INVALID_HANDLE_VALUE, &Action, &Data);
+    Data.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(INVALID_HANDLE_VALUE, &Action, &Data);
+    return Ret;
+}
+
+static
+VOID
+TestGenericChain(VOID)
+{
+    WTD_GENERIC_CHAIN_POLICY_CREATE_INFO Create = { { sizeof(Create) } };
+    WTD_GENERIC_CHAIN_POLICY_DATA Policy;
+    CERT_CHAIN_PARA Para = { sizeof(Para) };
+    CHAIN_POLICY_CALL Call;
+    FILETIME SigningTime;
+    ULARGE_INTEGER Time;
+    LONG Ret;
+
+    GetSystemTimeAsFileTime(&SigningTime);
+    Time.LowPart = SigningTime.dwLowDateTime;
+    Time.HighPart = SigningTime.dwHighDateTime;
+    Time.QuadPart -= Time.QuadPart % 10000000 + 12ULL * 3600 * 10000000;
+    SigningTime.dwLowDateTime = Time.LowPart;
+    SigningTime.dwHighDateTime = Time.HighPart;
+    Create.pChainPara = &Para;
+
+    /* The signer expired after the time that the countersigner states */
+    DeleteFileW(ImagePath);
+    SigningCert = ExpiredSigner;
+    ok(CreateTimestampedImage(Tsa, &SigningTime, FALSE, FALSE, FALSE), "Cannot create the image (0x%lx)\n",
+       GetLastError());
+    ok_hex(VerifyChainPolicy(NULL), ERROR_SUCCESS);
+
+    ZeroMemory(&Policy, sizeof(Policy));
+    ZeroMemory(&Call, sizeof(Call));
+    Policy.cbSize = sizeof(Policy);
+    Policy.pSignerChainInfo = &Create;
+    Policy.pCounterSignerChainInfo = &Create;
+    Policy.pfnPolicyCallback = RecordChainPolicy;
+    Policy.pvPolicyArg = &Call;
+    ok_hex(VerifyChainPolicy(&Policy), ERROR_SUCCESS);
+    ok_long(Call.Calls, 1);
+    ok_long(Call.Signers, 1);
+    ok_long(Call.CounterSigners, 1);
+    ok_hex(Call.CounterType, SGNR_TYPE_TIMESTAMP);
+    ok_int(Call.CounterChain, TRUE);
+    ok_int(Call.CounterMessage, TRUE);
+
+    /* The callback decides */
+    Call.Result = TRUST_E_EXPLICIT_DISTRUST;
+    ok_hex(VerifyChainPolicy(&Policy), TRUST_E_EXPLICIT_DISTRUST);
+
+    Policy.cbSize = sizeof(Policy) - 1;
+    Call.Calls = 0;
+    Ret = VerifyChainPolicy(&Policy);
+    ok(Ret != ERROR_SUCCESS, "a policy of a wrong size was accepted\n");
+    ok_long(Call.Calls, 0);
+
+    /* The same time stated by an authority that nobody trusts must not revive the expired signer */
+    DeleteFileW(ImagePath);
+    ok(CreateTimestampedImage(RogueTsa, &SigningTime, FALSE, FALSE, FALSE), "Cannot create the image (0x%lx)\n",
+       GetLastError());
+    Ret = VerifyChainPolicy(NULL);
+    ok(Ret != ERROR_SUCCESS, "an untrusted time stamp revived an expired signer\n");
+    SigningCert = NULL;
+}
+
 static
 DWORD
 ElementError(PCCERT_CHAIN_CONTEXT Chain, DWORD Element)
@@ -1522,6 +1640,7 @@ START_TEST(SignedCatalog)
     TestDigestAlgorithm();
     TestTimestamp();
     TestTimeStampToken();
+    TestGenericChain();
     TestRevocation();
     TestFindCerts();
     TestCatalogInImage();
