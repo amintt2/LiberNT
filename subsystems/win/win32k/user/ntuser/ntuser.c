@@ -31,6 +31,7 @@ BOOL ClientPfnInit = FALSE;
 ATOM gaGuiConsoleWndClass;
 ATOM AtomImeLevel;
 ATOM AtomTouchWindow;
+ATOM AtomWindowOptions;
 ATOM AtomSnapQuarter;
 ATOM AtomSnapPlace;
 ATOM AtomDwmDarkMode;
@@ -264,6 +265,7 @@ InitUserAtoms(VOID)
     AtomQOS      = IntAddGlobalAtom(L"SysQOS", TRUE);
     AtomImeLevel = IntAddGlobalAtom(L"SysIMEL", TRUE);
     AtomTouchWindow = IntAddGlobalAtom(L"LiberNT.TouchWindow", TRUE);
+    AtomWindowOptions = IntAddGlobalAtom(L"LiberNT.WindowOptions", TRUE);
     AtomSnapQuarter = IntAddGlobalAtom(L"LiberNT.SnapQuarter", TRUE);
     AtomSnapPlace = IntAddGlobalAtom(L"LiberNT.SnapPlace", TRUE);
     AtomDwmDarkMode = IntAddUserPropertyAtom(L"LiberNT.Dwm.ImmersiveDarkMode");

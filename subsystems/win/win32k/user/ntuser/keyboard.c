@@ -1322,6 +1322,7 @@ IntProcessKeyEvent(
         return TRUE;
 
     bWasSimpleDown = IS_KEY_DOWN(gafAsyncKeyState, wSimpleVk);
+    IntTooltipDismissKey(wSimpleVk, bIsDown);
 
     /* Update key without shifts */
     wVk2 = IntFixVk(wSimpleVk, !bExt);

@@ -1271,10 +1271,15 @@ co_MsqDispatchOneSentMessage(
    }
    else
    {  /* Call the window procedure. */
+      BOOL WasWow64 = pti->pClientInfo && (pti->pClientInfo->CI_flags & CI_ROS_WOW64MESSAGE);
+      PTHREADINFO ptiSender = Message->ptiSender ? Message->ptiSender : Message->ptiCallBackSender;
+
+      UserSetWow64Message(pti, ptiSender && PsGetProcessWow64Process(ptiSender->ppi->peProcess) != NULL);
       Result = co_IntSendMessage( Message->Msg.hwnd,
                                   Message->Msg.message,
                                   Message->Msg.wParam,
                                   Message->Msg.lParam);
+      UserSetWow64Message(pti, WasWow64);
    }
 
    /* If the message is a callback, insert it in the callback senders MessageQueue */
@@ -1776,6 +1781,7 @@ MsqPostMessageEx(PTHREADINFO pti,
    Message->pti = pti;
    if (Source)
       Message->Source = *Source;
+   Message->Wow64Sender = MessageBits == QS_POSTMESSAGE && PsGetCurrentProcessWow64Process() != NULL;
 
    BOOLEAN bDom12 = UserDomainLockExclusive(DLT_POST);
    if (!HardwareMessage)
@@ -2721,6 +2727,7 @@ MsqPeekMessage(IN PTHREADINFO pti,
             return TRUE;
          }
          *Passed = CurrentMessage->dwQEvent == POSTEVENT_PASSED;
+         UserSetWow64Message(pti, CurrentMessage->Wow64Sender);
 
          if (CurrentMessage->RawInput)
             RawInputSetThreadData(pti, CurrentMessage, Remove);

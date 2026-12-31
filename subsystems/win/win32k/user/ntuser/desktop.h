@@ -175,7 +175,8 @@ IntCreateDesktop(
     IN PUNICODE_STRING lpszDesktopDevice OPTIONAL,
     IN LPDEVMODEW lpdmw OPTIONAL,
     IN DWORD dwFlags,
-    IN ACCESS_MASK dwDesiredAccess);
+    IN ACCESS_MASK dwDesiredAccess,
+    IN ULONG ulHeapSize);
 
 VOID APIENTRY UserRedrawDesktop(VOID);
 VOID APIENTRY UserRedrawDesktopPicture(VOID);

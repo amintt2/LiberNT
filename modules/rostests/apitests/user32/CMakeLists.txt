@@ -324,6 +324,8 @@ list(APPEND PCH_SKIP_SOURCE
     WindowHelpers.c
     IconInfoAnsi.c
     ProcessDpi.c
+    WindowOptions.c
+    DdeConnectList.c
     testlist.c)
 
 add_executable(user32_apitest

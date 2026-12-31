@@ -999,6 +999,14 @@ W32KAPI INT     WINAPI NtUserScrollWindowEx( HWND hwnd, INT dx, INT dy, const RE
 W32KAPI HPALETTE WINAPI NtUserSelectPalette( HDC hdc, HPALETTE palette, WORD force_background );
 W32KAPI UINT     WINAPI NtUserSendInput( UINT count, INPUT *inputs, int size );
 W32KAPI HWND     WINAPI NtUserSetActiveWindow( HWND hwnd );
+#ifdef __LIBERNT__
+W32KAPI BOOL    WINAPI NtUserGetWindowFeedbackSetting( HWND hwnd, ULONG feedback, DWORD flags, UINT32 *size, void *config );
+W32KAPI BOOL    WINAPI NtUserRegisterForTooltipDismissNotification( HWND hwnd, ULONG flags );
+W32KAPI BOOL    WINAPI NtUserSetWindowFeedbackSetting( HWND hwnd, ULONG feedback, DWORD flags, UINT32 size, const void *config );
+W32KAPI BOOL    WINAPI NtUserShutdownBlockReasonCreate( HWND hwnd, UNICODE_STRING *reason );
+W32KAPI BOOL    WINAPI NtUserShutdownBlockReasonQuery( HWND hwnd, WCHAR *buffer, DWORD *count );
+W32KAPI BOOL    WINAPI NtUserShutdownReasonDestroy( HWND hwnd );
+#endif
 W32KAPI BOOL     WINAPI NtUserSetAdditionalForegroundBoostProcesses( HWND hwnd, DWORD count, HANDLE *handles );
 W32KAPI HWND     WINAPI NtUserSetCapture( HWND hwnd );
 W32KAPI BOOL     WINAPI NtUserSetCaretBlinkTime( unsigned int time );

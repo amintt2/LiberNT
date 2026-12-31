@@ -288,8 +288,9 @@ BlockScreenPaint(HWND Wnd, PBLOCK_SCREEN Screen)
 {
     PAINTSTRUCT ps;
     RECT Client, Rect;
-    WCHAR Format[128], Text[256];
+    WCHAR Format[128], Text[256], Reason[MAX_STR_BLOCKREASON + 1];
     INT Left, Top, Item;
+    DWORD ReasonLength;
     ULONG Index;
     HDC hdc = BeginPaint(Wnd, &ps);
 
@@ -327,11 +328,12 @@ BlockScreenPaint(HWND Wnd, PBLOCK_SCREEN Screen)
         DrawTextW(hdc, Text, -1, &Rect, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
         if (Screen->Apps[Index].Wnd != Screen->BlockingWnd)
             continue;
-        /* TODO: show the reason the application registered with ShutdownBlockReasonCreate */
-        LoadStringW(UserServerDllInstance, Screen->StringBase + IDS_BLOCK_REASON, Text, ARRAYSIZE(Text));
+        ReasonLength = ARRAYSIZE(Reason);
+        if (!NtUserShutdownBlockReasonQuery(Screen->BlockingWnd, Reason, &ReasonLength) || !Reason[0])
+            LoadStringW(UserServerDllInstance, Screen->StringBase + IDS_BLOCK_REASON, Reason, ARRAYSIZE(Reason));
         SetTextColor(hdc, RGB(160, 160, 160));
         OffsetRect(&Rect, 0, BlockScreenScale(Wnd, 20));
-        DrawTextW(hdc, Text, -1, &Rect, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        DrawTextW(hdc, Reason, -1, &Rect, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
 
     EndPaint(Wnd, &ps);

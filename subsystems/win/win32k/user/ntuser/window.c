@@ -843,6 +843,7 @@ LRESULT co_UserFreeWindow(PWND Window,
    IntLayeredOnWindowDestroy(Window);
    if (Window->PropListItems)
    {
+      IntFreeWindowOptions(Window);
       UserRemoveWindowProps(Window);
       TRACE("Window->PropListItems %lu\n",Window->PropListItems);
       ASSERT(Window->PropListItems==0);

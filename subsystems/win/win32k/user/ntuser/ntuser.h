@@ -43,6 +43,7 @@ extern ATOM AtomDDETrack;
 extern ATOM AtomQOS;
 extern ATOM AtomImeLevel;
 extern ATOM AtomTouchWindow;
+extern ATOM AtomWindowOptions;
 extern ATOM AtomSnapQuarter;
 extern ATOM AtomSnapPlace;
 extern ATOM AtomDwmDarkMode;

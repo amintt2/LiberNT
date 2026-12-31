@@ -28,9 +28,13 @@
 WINE_DEFAULT_DEBUG_CHANNEL(ddeml);
 
 static LRESULT CALLBACK WDML_ClientProc(HWND, UINT, WPARAM, LPARAM);	/* only for one client, not conv list */
+#ifdef __LIBERNT__
+static void WDML_NoteFurtherTopic(WDML_INSTANCE* pInstance, ATOM aSrv, ATOM aTpc);
+#endif
 const char WDML_szClientConvClassA[] = "DDEMLAnsiClient";
 const WCHAR WDML_szClientConvClassW[] = L"DDEMLUnicodeClient";
 
+#ifndef __LIBERNT__
 /******************************************************************************
  * DdeConnectList [USER32.@]  Establishes conversation with DDE servers
  *
@@ -77,34 +81,17 @@ BOOL WINAPI DdeDisconnectList(HCONVLIST hConvList)
     FIXME("(%p): stub\n", hConvList);
     return TRUE;
 }
+#endif
 
-/*****************************************************************
- *            DdeConnect   (USER32.@)
+#ifdef __LIBERNT__
+/******************************************************************
+ *		WDML_CreateClientWindow
+ *
+ * Creates the window of the client side of one conversation
  */
-HCONV WINAPI DdeConnect(DWORD idInst, HSZ hszService, HSZ hszTopic,
-			PCONVCONTEXT pCC)
+static HWND WDML_CreateClientWindow(WDML_INSTANCE* pInstance)
 {
-    HWND		hwndClient;
-    WDML_INSTANCE*	pInstance;
-    WDML_CONV*		pConv;
-    ATOM		aSrv = 0, aTpc = 0;
-
-    TRACE("(0x%x,%p,%p,%p)\n", idInst, hszService, hszTopic, pCC);
-
-    pInstance = WDML_GetInstance(idInst);
-    if (!pInstance)
-        return NULL;
-
-    /* make sure this conv is never created */
-    pConv = WDML_FindConv(pInstance, WDML_CLIENT_SIDE, hszService, hszTopic);
-    if (pConv != NULL)
-    {
-	ERR("This Conv already exists: (%p)\n", pConv);
-	return NULL;
-    }
-
-    /* we need to establish a conversation with
-       server, so create a window for it       */
+    HWND	hwndClient;
 
     if (pInstance->unicode)
     {
@@ -150,6 +137,86 @@ HCONV WINAPI DdeConnect(DWORD idInst, HSZ hszService, HSZ hszTopic,
     }
 
     SetWindowLongPtrW(hwndClient, GWL_WDML_INSTANCE, (ULONG_PTR)pInstance);
+    return hwndClient;
+}
+#endif
+
+/*****************************************************************
+ *            DdeConnect   (USER32.@)
+ */
+HCONV WINAPI DdeConnect(DWORD idInst, HSZ hszService, HSZ hszTopic,
+			PCONVCONTEXT pCC)
+{
+    HWND		hwndClient;
+    WDML_INSTANCE*	pInstance;
+    WDML_CONV*		pConv;
+    ATOM		aSrv = 0, aTpc = 0;
+
+    TRACE("(0x%x,%p,%p,%p)\n", idInst, hszService, hszTopic, pCC);
+
+    pInstance = WDML_GetInstance(idInst);
+    if (!pInstance)
+        return NULL;
+
+    /* make sure this conv is never created */
+    pConv = WDML_FindConv(pInstance, WDML_CLIENT_SIDE, hszService, hszTopic);
+    if (pConv != NULL)
+    {
+	ERR("This Conv already exists: (%p)\n", pConv);
+	return NULL;
+    }
+
+    /* we need to establish a conversation with
+       server, so create a window for it       */
+
+#ifdef __LIBERNT__
+    hwndClient = WDML_CreateClientWindow(pInstance);
+#else
+    if (pInstance->unicode)
+    {
+        WNDCLASSEXW wndclass;
+
+        wndclass.cbSize        = sizeof(wndclass);
+        wndclass.style         = 0;
+        wndclass.lpfnWndProc   = WDML_ClientProc;
+        wndclass.cbClsExtra    = 0;
+        wndclass.cbWndExtra    = 2 * sizeof(ULONG_PTR);
+        wndclass.hInstance     = 0;
+        wndclass.hIcon         = 0;
+        wndclass.hCursor       = 0;
+        wndclass.hbrBackground = 0;
+        wndclass.lpszMenuName  = NULL;
+        wndclass.lpszClassName = WDML_szClientConvClassW;
+        wndclass.hIconSm       = 0;
+
+        RegisterClassExW(&wndclass);
+
+        hwndClient = CreateWindowW(WDML_szClientConvClassW, NULL, WS_POPUP, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+    else
+    {
+        WNDCLASSEXA wndclass;
+
+        wndclass.cbSize        = sizeof(wndclass);
+        wndclass.style         = 0;
+        wndclass.lpfnWndProc   = WDML_ClientProc;
+        wndclass.cbClsExtra    = 0;
+        wndclass.cbWndExtra    = 2 * sizeof(ULONG_PTR);
+        wndclass.hInstance     = 0;
+        wndclass.hIcon         = 0;
+        wndclass.hCursor       = 0;
+        wndclass.hbrBackground = 0;
+        wndclass.lpszMenuName  = NULL;
+        wndclass.lpszClassName = WDML_szClientConvClassA;
+        wndclass.hIconSm       = 0;
+
+        RegisterClassExA(&wndclass);
+
+        hwndClient = CreateWindowA(WDML_szClientConvClassA, NULL, WS_POPUP, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+
+    SetWindowLongPtrW(hwndClient, GWL_WDML_INSTANCE, (ULONG_PTR)pInstance);
+#endif
 
     if (hszService)
     {
@@ -1293,7 +1360,11 @@ static LRESULT CALLBACK WDML_ClientProc(HWND hwnd, UINT iMsg, WPARAM wParam, LPA
 
     if (iMsg == WM_DDE_ACK &&
 	/* in the initial WM_INITIATE sendmessage */
+#ifdef __LIBERNT__
+	((pConv = WDML_GetConvFromWnd(hwnd)) == NULL || pConv->instance->hwndInitiate == hwnd))
+#else
 	((pConv = WDML_GetConvFromWnd(hwnd)) == NULL || pConv->wStatus == XST_INIT1))
+#endif
     {
 	/* In response to WM_DDE_INITIATE, save server window  */
 	char		buf[256];
@@ -1306,6 +1377,9 @@ static LRESULT CALLBACK WDML_ClientProc(HWND hwnd, UINT iMsg, WPARAM wParam, LPA
 	/* FIXME: convlist should be handled here */
 	if (pConv)
 	{
+#ifdef __LIBERNT__
+	    WDML_NoteFurtherTopic(pConv->instance, uiLo, uiHi);
+#endif
 	    /* we already have started the conv with a server, drop other replies */
 	    GlobalDeleteAtom(uiLo);
 	    GlobalDeleteAtom(uiHi);
@@ -1430,3 +1504,305 @@ BOOL WINAPI DdeImpersonateClient(HCONV hConv)
     }
     return ret;
 }
+
+#ifdef __LIBERNT__
+#define WDML_LIST_MAGIC  0x4c495354
+#define WDML_LIST_TIMEOUT 1000
+#define WDML_MAX_TOPICS 64
+
+typedef struct tagWDML_CONVLIST
+{
+    struct tagWDML_CONVLIST*	next;
+    WDML_INSTANCE*		instance;
+} WDML_CONVLIST;
+
+/* the answers of a server after its first one to the same WM_DDE_INITIATE */
+typedef struct tagWDML_TOPICS
+{
+    unsigned	count;
+    ATOM	atoms[WDML_MAX_TOPICS][2];
+} WDML_TOPICS;
+
+static WDML_CONVLIST *WDML_ConvLists;
+static CRITICAL_SECTION WDML_ListSect;
+static CRITICAL_SECTION_DEBUG WDML_ListSectDebug =
+{
+    0, 0, &WDML_ListSect,
+    { &WDML_ListSectDebug.ProcessLocksList, &WDML_ListSectDebug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": WDML_ListSect") }
+};
+static CRITICAL_SECTION WDML_ListSect = { &WDML_ListSectDebug, -1, 0, 0, 0, 0 };
+
+static void WDML_NoteFurtherTopic(WDML_INSTANCE *pInstance, ATOM aSrv, ATOM aTpc)
+{
+    WDML_TOPICS *topics = pInstance->topics;
+    WCHAR name[MAX_BUFFER_LEN];
+
+    if (!topics || topics->count == WDML_MAX_TOPICS) return;
+    /* the atoms of the message are deleted by its receiver, so take references */
+    if (!GlobalGetAtomNameW(aSrv, name, MAX_BUFFER_LEN)) return;
+    topics->atoms[topics->count][0] = GlobalAddAtomW(name);
+    if (!GlobalGetAtomNameW(aTpc, name, MAX_BUFFER_LEN) || !(topics->atoms[topics->count][1] = GlobalAddAtomW(name)))
+    {
+        GlobalDeleteAtom(topics->atoms[topics->count][0]);
+        return;
+    }
+    topics->count++;
+}
+
+/* the list of this handle, when it belongs to the calling thread */
+static WDML_CONVLIST *WDML_GetConvList(HCONVLIST hConvList)
+{
+    WDML_CONVLIST *list;
+
+    EnterCriticalSection(&WDML_ListSect);
+    for (list = WDML_ConvLists; list; list = list->next)
+        if (list == (WDML_CONVLIST *)hConvList) break;
+    if (list && list->instance->threadID != GetCurrentThreadId()) list = NULL;
+    LeaveCriticalSection(&WDML_ListSect);
+    if (!list) WDML_SetAllLastError(DMLERR_INVALIDPARAMETER);
+    return list;
+}
+
+static void WDML_FreeConvList(WDML_CONVLIST *list)
+{
+    WDML_CONVLIST **ptr;
+
+    EnterCriticalSection(&WDML_ListSect);
+    for (ptr = &WDML_ConvLists; *ptr; ptr = &(*ptr)->next)
+    {
+        if (*ptr != list) continue;
+        *ptr = list->next;
+        break;
+    }
+    LeaveCriticalSection(&WDML_ListSect);
+    HeapFree(GetProcessHeap(), 0, list);
+}
+
+void WDML_FreeConvLists(WDML_INSTANCE *pInstance)
+{
+    WDML_CONVLIST *list, *next;
+
+    EnterCriticalSection(&WDML_ListSect);
+    for (list = WDML_ConvLists; list; list = next)
+    {
+        next = list->next;
+        if (list->instance == pInstance) WDML_FreeConvList(list);
+    }
+    LeaveCriticalSection(&WDML_ListSect);
+}
+
+/* the conversation of the list after prev, or its first one */
+static WDML_CONV *WDML_NextInList(WDML_CONVLIST *list, WDML_CONV *prev)
+{
+    WDML_CONV *conv = prev ? prev->next : list->instance->convs[WDML_CLIENT_SIDE];
+
+    while (conv && conv->list != list) conv = conv->next;
+    return conv;
+}
+
+static BOOL WDML_IsInList(WDML_CONVLIST *list, HWND target, HSZ service, HSZ topic)
+{
+    WDML_CONV *conv;
+
+    for (conv = WDML_NextInList(list, NULL); conv; conv = WDML_NextInList(list, conv))
+        if (conv->hwndTarget == target && !DdeCmpStringHandles(conv->hszService, service) &&
+            !DdeCmpStringHandles(conv->hszTopic, topic)) return TRUE;
+    return FALSE;
+}
+
+/* asks one window for a conversation; FALSE when the instance is gone */
+static BOOL WDML_ConnectTarget(DWORD idInst, WDML_CONVLIST *list, HWND target, ATOM aSrv, ATOM aTpc,
+                               const CONVCONTEXT *context, WDML_TOPICS *topics, HWND *client)
+{
+    WDML_INSTANCE *pInstance = list->instance;
+    WDML_TOPICS *topicsBefore = pInstance->topics;
+    HWND initiateBefore = pInstance->hwndInitiate;
+    WDML_CONV *conv;
+
+    if (!*client && !(*client = WDML_CreateClientWindow(pInstance))) return TRUE;
+
+    pInstance->topics = topics;
+    pInstance->hwndInitiate = *client;
+    SendMessageTimeoutW(target, WM_DDE_INITIATE, (WPARAM)*client, MAKELPARAM(aSrv, aTpc),
+                        SMTO_ABORTIFHUNG, WDML_LIST_TIMEOUT, NULL);
+    if (WDML_GetInstance(idInst) != pInstance) return FALSE;
+    pInstance->topics = topicsBefore;
+    pInstance->hwndInitiate = initiateBefore;
+
+    if (!(conv = WDML_GetConvFromWnd(*client))) return TRUE;
+    *client = 0;  /* the conversation owns the window now */
+    if (!conv->hwndServer || WDML_IsInList(list, target, conv->hszService, conv->hszTopic))
+    {
+        DdeDisconnect((HCONV)conv);
+        return WDML_GetInstance(idInst) == pInstance;
+    }
+    conv->wConvst = XST_CONNECTED;
+    conv->convContext = *context;
+    conv->hwndTarget = target;
+    conv->list = list;
+    return TRUE;
+}
+
+typedef struct
+{
+    HWND	*windows;
+    unsigned	count, size;
+} WDML_WINDOWS;
+
+static BOOL CALLBACK WDML_CollectWindow(HWND hwnd, LPARAM lParam)
+{
+    WDML_WINDOWS *found = (WDML_WINDOWS *)lParam;
+
+    if (found->count == found->size)
+    {
+        unsigned size = found->size ? found->size * 2 : 64;
+        HWND *windows = found->windows ? HeapReAlloc(GetProcessHeap(), 0, found->windows, size * sizeof(HWND))
+                                       : HeapAlloc(GetProcessHeap(), 0, size * sizeof(HWND));
+        if (!windows) return FALSE;
+        found->windows = windows;
+        found->size = size;
+    }
+    found->windows[found->count++] = hwnd;
+    return TRUE;
+}
+
+/******************************************************************************
+ * DdeConnectList [USER32.@]  Establishes conversations with all matching servers
+ *
+ * The new list takes over the conversations of the old one that are still up.
+ */
+HCONVLIST WINAPI DdeConnectList(DWORD idInst, HSZ hszService, HSZ hszTopic,
+				HCONVLIST hConvList, PCONVCONTEXT pCC)
+{
+    WDML_INSTANCE *pInstance;
+    WDML_CONVLIST *list, *old = NULL;
+    WDML_CONV *conv, *next;
+    WDML_WINDOWS found = { 0 };
+    WDML_TOPICS topics;
+    CONVCONTEXT context;
+    ATOM aSrv = 0, aTpc = 0;
+    HWND client = 0;
+    BOOL alive = TRUE;
+    unsigned i, j;
+
+    TRACE("(0x%x,%p,%p,%p,%p)\n", idInst, hszService, hszTopic, hConvList, pCC);
+
+    if (!(pInstance = WDML_GetInstance(idInst))) return 0;
+    if (hConvList && (!(old = WDML_GetConvList(hConvList)) || old->instance != pInstance))
+    {
+        pInstance->lastError = DMLERR_INVALIDPARAMETER;
+        return 0;
+    }
+    if ((hszService && !(aSrv = WDML_MakeAtomFromHsz(hszService))) ||
+        (hszTopic && !(aTpc = WDML_MakeAtomFromHsz(hszTopic))) ||
+        !(list = HeapAlloc(GetProcessHeap(), 0, sizeof(*list))))
+    {
+        pInstance->lastError = DMLERR_MEMORY_ERROR;
+        if (aSrv) GlobalDeleteAtom(aSrv);
+        if (aTpc) GlobalDeleteAtom(aTpc);
+        return 0;
+    }
+    list->instance = pInstance;
+    EnterCriticalSection(&WDML_ListSect);
+    list->next = WDML_ConvLists;
+    WDML_ConvLists = list;
+    LeaveCriticalSection(&WDML_ListSect);
+
+    if (old)
+    {
+        for (conv = WDML_NextInList(old, NULL); conv; conv = next)
+        {
+            next = WDML_NextInList(old, conv);
+            if (conv->wStatus & ST_CONNECTED) conv->list = list;
+            else WDML_RemoveConv(conv, WDML_CLIENT_SIDE);
+        }
+        WDML_FreeConvList(old);
+    }
+
+    if (pCC) context = *pCC;
+    else
+    {
+        memset(&context, 0, sizeof(context));
+        context.cb = sizeof(context);
+        context.iCodePage = pInstance->unicode ? CP_WINUNICODE : CP_WINANSI;
+    }
+
+    EnumWindows(WDML_CollectWindow, (LPARAM)&found);
+    for (i = 0; alive && i < found.count; i++)
+    {
+        if (hszService && hszTopic && WDML_IsInList(list, found.windows[i], hszService, hszTopic)) continue;
+        topics.count = 0;
+        alive = WDML_ConnectTarget(idInst, list, found.windows[i], aSrv, aTpc, &context, &topics, &client);
+        for (j = 0; j < topics.count; j++)
+        {
+            if (alive)
+                alive = WDML_ConnectTarget(idInst, list, found.windows[i], topics.atoms[j][0], topics.atoms[j][1],
+                                           &context, NULL, &client);
+            GlobalDeleteAtom(topics.atoms[j][0]);
+            GlobalDeleteAtom(topics.atoms[j][1]);
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, found.windows);
+    if (client) DestroyWindow(client);
+    if (aSrv) GlobalDeleteAtom(aSrv);
+    if (aTpc) GlobalDeleteAtom(aTpc);
+    if (!alive) return 0;  /* the list went with the instance */
+
+    if (!WDML_NextInList(list, NULL))
+    {
+        pInstance->lastError = DMLERR_NO_CONV_ESTABLISHED;
+        WDML_FreeConvList(list);
+        return 0;
+    }
+    return (HCONVLIST)list;
+}
+
+/*****************************************************************
+ * DdeQueryNextServer [USER32.@]
+ */
+HCONV WINAPI DdeQueryNextServer(HCONVLIST hConvList, HCONV hConvPrev)
+{
+    WDML_CONVLIST *list;
+    WDML_CONV *prev = NULL;
+
+    TRACE("(%p,%p)\n", hConvList, hConvPrev);
+
+    if (!(list = WDML_GetConvList(hConvList))) return 0;
+    if (hConvPrev)
+    {
+        for (prev = WDML_NextInList(list, NULL); prev; prev = WDML_NextInList(list, prev))
+            if (prev == (WDML_CONV *)hConvPrev) break;
+        if (!prev)
+        {
+            list->instance->lastError = DMLERR_INVALIDPARAMETER;
+            return 0;
+        }
+    }
+    return (HCONV)WDML_NextInList(list, prev);
+}
+
+/******************************************************************************
+ * DdeDisconnectList [USER32.@]  Destroys list and terminates conversations
+ */
+BOOL WINAPI DdeDisconnectList(HCONVLIST hConvList)
+{
+    WDML_CONVLIST *list;
+    WDML_CONV *conv;
+
+    TRACE("(%p)\n", hConvList);
+
+    if (!(list = WDML_GetConvList(hConvList))) return FALSE;
+    while ((conv = WDML_NextInList(list, NULL)))
+    {
+        /* out of the list first: waiting for the server runs its messages and those of others */
+        conv->list = NULL;
+        if (!(conv->wStatus & ST_CONNECTED)) WDML_RemoveConv(conv, WDML_CLIENT_SIDE);
+        else DdeDisconnect((HCONV)conv);
+        if (WDML_GetConvList(hConvList) != list) return TRUE;
+    }
+    WDML_FreeConvList(list);
+    return TRUE;
+}
+#endif

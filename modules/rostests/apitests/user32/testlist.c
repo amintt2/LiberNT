@@ -331,6 +331,8 @@ extern void func_WndProc(void);
 extern void func_wsprintfApi(void);
 extern void func_IconInfoAnsi(void);
 extern void func_ProcessDpi(void);
+extern void func_WindowOptions(void);
+extern void func_DdeConnectList(void);
 
 const struct test winetest_testlist[] =
 {
@@ -663,5 +665,7 @@ const struct test winetest_testlist[] =
     { "WindowHelpers", func_WindowHelpers },
     { "IconInfoAnsi", func_IconInfoAnsi },
     { "ProcessDpi", func_ProcessDpi },
+    { "WindowOptions", func_WindowOptions },
+    { "DdeConnectList", func_DdeConnectList },
     { 0, 0 }
 };

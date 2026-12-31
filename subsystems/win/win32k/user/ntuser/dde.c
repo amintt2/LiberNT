@@ -37,6 +37,9 @@ typedef struct _DDE_PROP
   PWND spwnd;
   PWND spwndPartner;
   PDDEIMP pddei;
+  HWND hwndPartner;
+  BOOL bPartnerIsClient;
+  SECURITY_QUALITY_OF_SERVICE Qos;
 } DDE_PROP, *PDDE_PROP;
 
 
@@ -418,7 +421,14 @@ IntDdeSendMessageHook(PWND pWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
       // Allow only Acknowledge and Initiate to be sent across borders.
       if (Msg != WM_DDE_ACK )
       {
-         if (Msg == WM_DDE_INITIATE) return TRUE;
+         if (Msg == WM_DDE_INITIATE)
+         {
+            PWND pWndClient = UserGetWindowObject((HWND)wParam);
+
+            if (pWndClient != NULL)
+               IntDdeMarkClient(pWndClient);
+            return TRUE;
+         }
          return FALSE;
       }
 
@@ -441,6 +451,8 @@ IntDdeSendMessageHook(PWND pWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 
       pddeProp->spwnd        = pWndServer;
       pddeProp->spwndPartner = pWnd;
+      pddeProp->hwndPartner  = UserHMGetHandle(pWnd);
+      pddeProp->bPartnerIsClient = IntDdeGetClientQos(pWnd, &pddeProp->Qos);
 
       UserSetProp(pWndServer, AtomDDETrack, (HANDLE)pddeProp, TRUE);
    }
@@ -462,25 +474,53 @@ NtUserDdeGetQualityOfService(
 
 BOOL
 APIENTRY
-NtUserDdeSetQualityOfService(
-   IN  HWND hwndClient,
-   IN  PSECURITY_QUALITY_OF_SERVICE pqosNew,
-   OUT PSECURITY_QUALITY_OF_SERVICE pqosPrev)
-{
-   STUB
-
-   return 0;
-}
-
-BOOL
-APIENTRY
 NtUserImpersonateDdeClientWindow(
    HWND hWndClient,
    HWND hWndServer)
 {
-   STUB
+   SECURITY_CLIENT_CONTEXT Context;
+   SECURITY_QUALITY_OF_SERVICE Qos;
+   PETHREAD Thread = NULL;
+   PWND pWndClient, pWndServer;
+   PDDE_PROP pddeProp;
+   NTSTATUS Status;
 
-   return 0;
+   UserEnterShared();
+   pWndClient = UserGetWindowObject(hWndClient);
+   pWndServer = pWndClient ? UserGetWindowObject(hWndServer) : NULL;
+   if (pWndServer != NULL)
+   {
+      pddeProp = NULL;
+      if (pWndServer->head.pti->ppi == gptiCurrent->ppi)
+         pddeProp = (PDDE_PROP)UserGetProp(pWndServer, AtomDDETrack, TRUE);
+      if (pddeProp != NULL && pddeProp->hwndPartner == hWndClient && pddeProp->bPartnerIsClient)
+      {
+         Qos = pddeProp->Qos;
+         Thread = pWndClient->head.pti->pEThread;
+         ObReferenceObject(Thread);
+      }
+      else
+      {
+         EngSetLastError(ERROR_ACCESS_DENIED);
+      }
+   }
+   UserLeave();
+   if (Thread == NULL)
+      return FALSE;
+
+   Status = SeCreateClientSecurity(Thread, &Qos, FALSE, &Context);
+   ObDereferenceObject(Thread);
+   if (NT_SUCCESS(Status))
+   {
+      Status = SeImpersonateClientEx(&Context, NULL);
+      SeDeleteClientSecurity(&Context);
+   }
+   if (!NT_SUCCESS(Status))
+   {
+      SetLastNtError(Status);
+      return FALSE;
+   }
+   return TRUE;
 }
 
 DWORD

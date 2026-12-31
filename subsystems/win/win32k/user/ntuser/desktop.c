@@ -14,8 +14,18 @@
 DBG_DEFAULT_CHANNEL(UserDesktop);
 
 
+/* In kilobytes: what the desktop and message windows need, and what one caller may take of the session */
+#define MINIMUM_DESKTOP_HEAP 128
+#define MAXIMUM_DESKTOP_HEAP (48 * 1024)
+
+typedef struct _DESKTOP_CREATE_CONTEXT
+{
+    BOOLEAN Created;
+    ULONG HeapSize;
+} DESKTOP_CREATE_CONTEXT, *PDESKTOP_CREATE_CONTEXT;
+
 static NTSTATUS
-UserInitializeDesktop(PDESKTOP pdesk, PUNICODE_STRING DesktopName, PWINSTATION_OBJECT pwinsta);
+UserInitializeDesktop(PDESKTOP pdesk, PUNICODE_STRING DesktopName, PWINSTATION_OBJECT pwinsta, ULONG HeapKilobytes);
 
 static NTSTATUS
 IntMapDesktopView(IN PDESKTOP pdesk);
@@ -103,10 +113,10 @@ IntDesktopObjectParse(IN PVOID ParseObject,
     PDESKTOP Desktop;
     OBJECT_ATTRIBUTES ObjectAttributes;
     PWINSTATION_OBJECT WinStaObject = (PWINSTATION_OBJECT)ParseObject;
-    PBOOLEAN pContext = (PBOOLEAN) Context;
+    PDESKTOP_CREATE_CONTEXT pContext = (PDESKTOP_CREATE_CONTEXT)Context;
 
     if (pContext)
-        *pContext = FALSE;
+        pContext->Created = FALSE;
 
     Desktop = IntReferenceDesktopByName(WinStaObject, RemainingName, (Attributes & OBJ_CASE_INSENSITIVE) != 0);
     if (Desktop)
@@ -175,7 +185,7 @@ IntDesktopObjectParse(IN PVOID ParseObject,
     }
 
     /* Initialize the desktop */
-    Status = UserInitializeDesktop(Desktop, RemainingName, WinStaObject);
+    Status = UserInitializeDesktop(Desktop, RemainingName, WinStaObject, pContext->HeapSize);
     if (!NT_SUCCESS(Status))
     {
         ObDereferenceObject(Desktop);
@@ -184,7 +194,7 @@ IntDesktopObjectParse(IN PVOID ParseObject,
 
     /* Set the desktop object and return success */
     *Object = Desktop;
-    *pContext = TRUE;
+    pContext->Created = TRUE;
     return STATUS_SUCCESS;
 }
 
@@ -1235,7 +1245,8 @@ IntResolveDesktop(
                                           NULL,
                                           NULL,
                                           0,
-                                          MAXIMUM_ALLOWED);
+                                          MAXIMUM_ALLOWED,
+                                          0);
             }
             else
             {
@@ -3074,7 +3085,7 @@ IntPaintDesktop(HDC hDC)
 }
 
 static NTSTATUS
-UserInitializeDesktop(PDESKTOP pdesk, PUNICODE_STRING DesktopName, PWINSTATION_OBJECT pwinsta)
+UserInitializeDesktop(PDESKTOP pdesk, PUNICODE_STRING DesktopName, PWINSTATION_OBJECT pwinsta, ULONG HeapKilobytes)
 {
     static const UNICODE_STRING WinlogonDesktop = RTL_CONSTANT_STRING(L"Winlogon");
     PVOID DesktopHeapSystemBase = NULL;
@@ -3101,6 +3112,8 @@ UserInitializeDesktop(PDESKTOP pdesk, PUNICODE_STRING DesktopName, PWINSTATION_O
     {
         HeapSize = gdwNOIOSectionSize * 1024;
     }
+    if (HeapKilobytes != 0)
+        HeapSize = (ULONG_PTR)max(HeapKilobytes, MINIMUM_DESKTOP_HEAP) * 1024;
 
     /* Link the desktop with the parent window station */
     ObReferenceObject(pwinsta);
@@ -3190,12 +3203,13 @@ IntCreateDesktop(
     IN PUNICODE_STRING lpszDesktopDevice OPTIONAL,
     IN LPDEVMODEW lpdmw OPTIONAL,
     IN DWORD dwFlags,
-    IN ACCESS_MASK dwDesiredAccess)
+    IN ACCESS_MASK dwDesiredAccess,
+    IN ULONG ulHeapSize)
 {
     NTSTATUS Status;
     PDESKTOP pdesk = NULL;
     HDESK hDesk;
-    BOOLEAN Context = FALSE;
+    DESKTOP_CREATE_CONTEXT Context = { FALSE, ulHeapSize };
     UNICODE_STRING ClassName;
     LARGE_STRING WindowName;
     BOOL NoHooks = FALSE;
@@ -3237,7 +3251,7 @@ IntCreateDesktop(
     }
 
     /* In case the object was not created (eg if it existed), return now */
-    if (Context == FALSE)
+    if (!Context.Created)
     {
         TRACE("IntCreateDesktop opened desktop %p\n", hDesk);
         Status = STATUS_SUCCESS;
@@ -3385,18 +3399,25 @@ IntSetDesktopHandleProtection(
 }
 
 HDESK APIENTRY
-NtUserCreateDesktop(
+NtUserCreateDesktopEx(
     POBJECT_ATTRIBUTES ObjectAttributes,
     PUNICODE_STRING lpszDesktopDevice,
     LPDEVMODEW lpdmw,
     DWORD dwFlags,
-    ACCESS_MASK dwDesiredAccess)
+    ACCESS_MASK dwDesiredAccess,
+    ULONG ulHeapSize)
 {
     NTSTATUS Status;
     HDESK hDesk;
     HDESK Ret = NULL;
 
-    TRACE("Enter NtUserCreateDesktop\n");
+    if (ulHeapSize > MAXIMUM_DESKTOP_HEAP)
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+
+    TRACE("Enter NtUserCreateDesktopEx\n");
     UserEnterExclusive();
 
     if (IntIsJobUiLimited(JOB_OBJECT_UILIMIT_DESKTOP))
@@ -3412,7 +3433,8 @@ NtUserCreateDesktop(
                               lpszDesktopDevice,
                               lpdmw,
                               dwFlags,
-                              dwDesiredAccess);
+                              dwDesiredAccess,
+                              ulHeapSize);
     if (!NT_SUCCESS(Status))
     {
         ERR("IntCreateDesktop failed, Status 0x%08lx\n", Status);
@@ -3424,9 +3446,20 @@ NtUserCreateDesktop(
     Ret = hDesk;
 
 Exit:
-    TRACE("Leave NtUserCreateDesktop, ret=0x%p\n", Ret);
+    TRACE("Leave NtUserCreateDesktopEx, ret=0x%p\n", Ret);
     UserLeave();
     return Ret;
+}
+
+HDESK APIENTRY
+NtUserCreateDesktop(
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    PUNICODE_STRING lpszDesktopDevice,
+    LPDEVMODEW lpdmw,
+    DWORD dwFlags,
+    ACCESS_MASK dwDesiredAccess)
+{
+    return NtUserCreateDesktopEx(ObjectAttributes, lpszDesktopDevice, lpdmw, dwFlags, dwDesiredAccess, 0);
 }
 
 /*

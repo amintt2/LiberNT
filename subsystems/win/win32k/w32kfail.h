@@ -338,3 +338,11 @@
     SVC_FAILURE_(UserSetClassLongPtr, SERVICE_FAILURE_ZERO)
     SVC_FAILURE_(UserSetWindowLongPtr, SERVICE_FAILURE_ZERO)
 #endif
+    SVC_FAILURE_(UserCreateDesktopEx, SERVICE_FAILURE_ZERO)
+    SVC_FAILURE_(UserShutdownBlockReasonCreate, SERVICE_FAILURE_ZERO)
+    SVC_FAILURE_(UserShutdownReasonDestroy, SERVICE_FAILURE_ZERO)
+    SVC_FAILURE_(UserShutdownBlockReasonQuery, SERVICE_FAILURE_ZERO)
+    SVC_FAILURE_(UserSetWindowFeedbackSetting, SERVICE_FAILURE_ZERO)
+    SVC_FAILURE_(UserGetWindowFeedbackSetting, SERVICE_FAILURE_ZERO)
+    SVC_FAILURE_(UserRegisterForTooltipDismissNotification, SERVICE_FAILURE_ZERO)
+    SVC_FAILURE_(UserSetAdditionalForegroundBoostProcesses, SERVICE_FAILURE_ZERO)
