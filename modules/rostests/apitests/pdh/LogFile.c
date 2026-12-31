@@ -22,21 +22,26 @@ static const char Tsv[] =
 
 PDH_STATUS WINAPI PdhGetLogFileTypeW(LPCWSTR, LPDWORD);
 
-static WCHAR Folder[MAX_PATH];
+static WCHAR Folder[MAX_PATH - 20];
 
 static VOID MakePath(PWSTR Path, PCWSTR Name)
 {
-    swprintf(Path, MAX_PATH, L"%s%s", Folder, Name);
+    swprintf(Path, MAX_PATH, L"%s\\%s", Folder, Name);
 }
 
-static VOID WriteTestFile(PCWSTR Path, const char *Text)
+static BOOL WriteTestFile(PCWSTR Path, const char *Text)
 {
     DWORD Written;
-    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    BOOL Success;
 
     ok(File != INVALID_HANDLE_VALUE, "%ls: %lu\n", Path, GetLastError());
-    ok(WriteFile(File, Text, strlen(Text), &Written, NULL), "%ls: %lu\n", Path, GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Success = WriteFile(File, Text, strlen(Text), &Written, NULL);
+    ok(Success, "%ls: %lu\n", Path, GetLastError());
     CloseHandle(File);
+    return Success;
 }
 
 static LONGLONG LogTime(WORD Second, WORD Milliseconds)
@@ -236,17 +241,23 @@ static VOID TestWrite(PCWSTR Path)
 
 START_TEST(LogFile)
 {
-    WCHAR CsvPath[MAX_PATH], TsvPath[MAX_PATH], OtherPath[MAX_PATH];
+    WCHAR CsvPath[MAX_PATH], TsvPath[MAX_PATH], OtherPath[MAX_PATH], Temp[MAX_PATH];
     PDH_HQUERY Query;
     DWORD Type;
 
-    GetTempPathW(ARRAYSIZE(Folder), Folder);
+    /* The folder is new, so all that is in it belongs to this run */
+    GetTempPathW(ARRAYSIZE(Temp), Temp);
+    if (_snwprintf(Folder, ARRAYSIZE(Folder) - 1, L"%spdhtest_%lx_%lx", Temp, GetCurrentProcessId(), GetTickCount()) < 0 ||
+        !CreateDirectoryW(Folder, NULL))
+    {
+        ok(FALSE, "%ls: %lu\n", Folder, GetLastError());
+        return;
+    }
     MakePath(CsvPath, L"pdhtest.csv");
     MakePath(TsvPath, L"pdhtest.tsv");
     MakePath(OtherPath, L"pdhtest.txt");
-    WriteTestFile(CsvPath, Csv);
-    WriteTestFile(TsvPath, Tsv);
-    WriteTestFile(OtherPath, "something else\r\n");
+    if (!WriteTestFile(CsvPath, Csv) || !WriteTestFile(TsvPath, Tsv) || !WriteTestFile(OtherPath, "something else\r\n"))
+        goto Done;
 
     TestRead(CsvPath);
     TestHandle(CsvPath, TsvPath);
@@ -257,7 +268,11 @@ START_TEST(LogFile)
     ok(PdhSetDefaultRealTimeDataSource(77) == PDH_INVALID_ARGUMENT, "Unknown source accepted\n");
 
     DeleteFileW(CsvPath);
+    ok(PdhOpenQueryW(CsvPath, 0, &Query) == PDH_FILE_NOT_FOUND, "Opened a missing log\n");
+
+Done:
+    DeleteFileW(CsvPath);
     DeleteFileW(TsvPath);
     DeleteFileW(OtherPath);
-    ok(PdhOpenQueryW(CsvPath, 0, &Query) == PDH_FILE_NOT_FOUND, "Opened a missing log\n");
+    ok(RemoveDirectoryW(Folder), "%ls: %lu\n", Folder, GetLastError());
 }
