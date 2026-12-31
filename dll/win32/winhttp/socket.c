@@ -146,12 +146,14 @@ HINTERNET WINAPI WinHttpWebSocketCompleteUpgrade( HINTERNET hrequest, DWORD_PTR 
         SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_TYPE );
         return NULL;
     }
+#ifdef __LIBERNT__
     if (!request->netconn)
     {
         release_object( &request->hdr );
         SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_STATE );
         return NULL;
     }
+#endif
     if (!(socket = calloc( 1, sizeof(*socket) )))
     {
         release_object( &request->hdr );
