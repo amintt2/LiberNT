@@ -512,6 +512,7 @@ HRESULT WINAPI MFCombineSamples(IMFSample *sample, IMFSample *added, DWORD max_d
     LONGLONG duration, added_duration, limit = (LONGLONG)max_duration * 10000;
     DWORD buffer_count, new_count;
     IMFCollection *parts;
+    IUnknown *previous = NULL;
     HRESULT hr;
 
     TRACE("%p, %p, %lu, %p.\n", sample, added, max_duration, merged);
@@ -530,17 +531,27 @@ HRESULT WINAPI MFCombineSamples(IMFSample *sample, IMFSample *added, DWORD max_d
         return hr;
     if (FAILED(hr = MFCreateCollection(&parts)))
         return hr;
+    IMFSample_GetUnknown(sample, &LNT_SAMPLE_PARTS, &IID_IUnknown, (void **)&previous);
 
     if (SUCCEEDED(hr = sample_add_parts(parts, sample, FALSE)) && SUCCEEDED(hr = sample_add_parts(parts, added, TRUE))
             && SUCCEEDED(hr = sample_append_buffers(sample, added))
             && SUCCEEDED(hr = IMFSample_SetUnknown(sample, &LNT_SAMPLE_PARTS, (IUnknown *)parts))
             && SUCCEEDED(hr = IMFSample_SetSampleDuration(sample, duration + added_duration)))
         *merged = TRUE;
-    else if (SUCCEEDED(IMFSample_GetBufferCount(sample, &new_count)))
+    else
     {
-        while (new_count > buffer_count)
-            IMFSample_RemoveBufferByIndex(sample, --new_count);
+        if (SUCCEEDED(IMFSample_GetBufferCount(sample, &new_count)))
+        {
+            while (new_count > buffer_count)
+                IMFSample_RemoveBufferByIndex(sample, --new_count);
+        }
+        if (previous)
+            IMFSample_SetUnknown(sample, &LNT_SAMPLE_PARTS, previous);
+        else
+            IMFSample_DeleteItem(sample, &LNT_SAMPLE_PARTS);
     }
+    if (previous)
+        IUnknown_Release(previous);
     IMFCollection_Release(parts);
 
     return hr;

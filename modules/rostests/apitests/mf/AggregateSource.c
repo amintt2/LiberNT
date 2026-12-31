@@ -13,6 +13,8 @@
 #include <mfreadwrite.h>
 #include <stdio.h>
 
+#include "private_folder.h"
+
 #define SOUND_RATE 48000
 #define LONG_FRAMES (SOUND_RATE * 2)
 #define SHORT_FRAMES SOUND_RATE
@@ -122,7 +124,7 @@ WriteWave(const WCHAR *Path, DWORD Frames, SHORT Level)
     /* A square wave of 480 Hz has the same level everywhere. */
     for (i = 0; i < Frames; i++)
         Sound[i][0] = Sound[i][1] = i / 50 % 2 ? Level : -Level;
-    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
     ok(File != INVALID_HANDLE_VALUE, "the sound file was not created, error %lu\n", GetLastError());
     if (File == INVALID_HANDLE_VALUE)
         return FALSE;
@@ -157,10 +159,11 @@ OpenSource(const WCHAR *Path)
     return Source;
 }
 
+/* Releases the sources. */
 static IMFMediaSource *
-CreateAggregate(const WCHAR *First, const WCHAR *Second)
+AggregateSources(IMFMediaSource *Sources[2])
 {
-    IMFMediaSource *Sources[2] = { OpenSource(First), OpenSource(Second) }, *Aggregate = NULL;
+    IMFMediaSource *Aggregate = NULL;
     IMFCollection *Collection;
     HRESULT hr;
     UINT i;
@@ -178,6 +181,14 @@ CreateAggregate(const WCHAR *First, const WCHAR *Second)
     ok(hr == S_OK && Aggregate, "MFCreateAggregateSource returned %#lx\n", hr);
     IMFCollection_Release(Collection);
     return Aggregate;
+}
+
+static IMFMediaSource *
+CreateAggregate(const WCHAR *First, const WCHAR *Second)
+{
+    IMFMediaSource *Sources[2] = { OpenSource(First), OpenSource(Second) };
+
+    return AggregateSources(Sources);
 }
 
 static void
@@ -303,6 +314,138 @@ Exit:
     IMFMediaSource_Release(Source);
 }
 
+static const IMFMediaSourceVtbl *SourceVtbl;
+static LONG Pauses, Stops;
+
+static HRESULT WINAPI
+CountPause(IMFMediaSource *This)
+{
+    InterlockedIncrement(&Pauses);
+    return SourceVtbl->Pause(This);
+}
+
+static HRESULT WINAPI
+FailPause(IMFMediaSource *This)
+{
+    InterlockedIncrement(&Pauses);
+    return E_ABORT;
+}
+
+static HRESULT WINAPI
+CountStop(IMFMediaSource *This)
+{
+    InterlockedIncrement(&Stops);
+    return SourceVtbl->Stop(This);
+}
+
+/* Starts the source, checks that it delivers a sample of every stream, and leaves it started. */
+static BOOL
+PlaySource(IMFMediaSource *Source, IMFPresentationDescriptor *Presentation)
+{
+    IMFMediaStream *Streams[2] = { NULL };
+    PROPVARIANT Start = { VT_EMPTY }, Value;
+    MediaEventType Type;
+    IMFMediaEvent *Event;
+    DWORD Count = 0, i;
+    BOOL Success;
+    HRESULT hr;
+
+    hr = IMFMediaSource_Start(Source, Presentation, &GUID_NULL, &Start);
+    ok(hr == S_OK, "Start returned %#lx\n", hr);
+    if (FAILED(hr))
+        return FALSE;
+    do
+    {
+        if (!(Event = NextEvent((IMFMediaEventGenerator *)Source, &Type)))
+            break;
+        if ((Type == MENewStream || Type == MEUpdatedStream) && Count < 2)
+        {
+            IMFMediaEvent_GetValue(Event, &Value);
+            if (SUCCEEDED(IUnknown_QueryInterface(V_UNKNOWN(&Value), &IID_IMFMediaStream, (void **)&Streams[Count])))
+                Count++;
+            PropVariantClear(&Value);
+        }
+        ok(Type == MENewStream || Type == MEUpdatedStream || Type == MESourceStarted, "event %lu during the start\n", Type);
+        IMFMediaEvent_Release(Event);
+    } while (Type != MESourceStarted);
+    ok(Type == MESourceStarted && Count == 2, "%lu streams started\n", Count);
+    Success = Type == MESourceStarted && Count == 2;
+    for (i = 0; i < Count; i++)
+    {
+        hr = IMFMediaStream_RequestSample(Streams[i], NULL);
+        ok(hr == S_OK, "RequestSample returned %#lx for stream %lu\n", hr, i);
+        Type = MEUnknown;
+        while (SUCCEEDED(hr) && Type != MEMediaSample && (Event = NextEvent((IMFMediaEventGenerator *)Streams[i], &Type)))
+            IMFMediaEvent_Release(Event);
+        ok(Type == MEMediaSample, "stream %lu has no sample\n", i);
+        Success = Success && Type == MEMediaSample;
+        IMFMediaStream_Release(Streams[i]);
+    }
+    return Success;
+}
+
+/* The first source is paused already when the second one refuses: both must be stopped, and play again. */
+static void
+Test_PauseFailure(const WCHAR *First, const WCHAR *Second)
+{
+    IMFMediaSource *Sources[2] = { OpenSource(First), OpenSource(Second) }, *Source;
+    IMFPresentationDescriptor *Presentation;
+    IMFMediaSourceVtbl Counting, Failing;
+    IMFMediaEvent *Event;
+    MediaEventType Type;
+    HRESULT hr;
+
+    if (Sources[0] && Sources[1])
+    {
+        SourceVtbl = Sources[0]->lpVtbl;
+        ok(Sources[1]->lpVtbl == SourceVtbl, "the sources are of two kinds\n");
+        Counting = Failing = *SourceVtbl;
+        Counting.Pause = CountPause;
+        Counting.Stop = Failing.Stop = CountStop;
+        Failing.Pause = FailPause;
+        Sources[0]->lpVtbl = &Counting;
+        Sources[1]->lpVtbl = &Failing;
+    }
+    else
+    {
+        SourceVtbl = NULL;
+    }
+    Source = AggregateSources(Sources);
+    if (!Source)
+        return;
+    hr = IMFMediaSource_CreatePresentationDescriptor(Source, &Presentation);
+    ok(hr == S_OK, "CreatePresentationDescriptor returned %#lx\n", hr);
+    if (SUCCEEDED(hr))
+    {
+        if (SourceVtbl && PlaySource(Source, Presentation))
+        {
+            Pauses = Stops = 0;
+            hr = IMFMediaSource_Pause(Source);
+            ok(hr == E_ABORT, "Pause returned %#lx\n", hr);
+            ok(Pauses == 2, "%ld sources were asked to pause\n", Pauses);
+            ok(Stops == 2, "%ld sources were stopped\n", Stops);
+            hr = IMFMediaSource_Pause(Source);
+            ok(hr == MF_E_INVALID_STATE_TRANSITION, "Pause of the stopped source returned %#lx\n", hr);
+
+            /* Counting stays: it is the vtable that works */
+            Sources[1]->lpVtbl = &Counting;
+            if (PlaySource(Source, Presentation))
+            {
+                hr = IMFMediaSource_Pause(Source);
+                ok(hr == S_OK, "Pause returned %#lx\n", hr);
+                if ((Event = NextEvent((IMFMediaEventGenerator *)Source, &Type)))
+                    IMFMediaEvent_Release(Event);
+                ok(Type == MESourcePaused, "event %lu after Pause\n", Type);
+            }
+        }
+        IMFPresentationDescriptor_Release(Presentation);
+    }
+    IMFMediaSource_Shutdown(Source);
+    if (SourceVtbl)
+        Sources[0]->lpVtbl = Sources[1]->lpVtbl = (IMFMediaSourceVtbl *)SourceVtbl;
+    IMFMediaSource_Release(Source);
+}
+
 static void
 Test_Data(const WCHAR *First, const WCHAR *Second)
 {
@@ -363,6 +506,7 @@ Test_Data(const WCHAR *First, const WCHAR *Second)
 START_TEST(AggregateSource)
 {
     WCHAR Folder[MAX_PATH], First[MAX_PATH], Second[MAX_PATH];
+    BOOL HaveFolder;
     HRESULT hr;
 
     pCreateAggregateSource = (void *)GetProcAddress(GetModuleHandleW(L"mf.dll"), "MFCreateAggregateSource");
@@ -373,18 +517,26 @@ START_TEST(AggregateSource)
     hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
     ok(hr == S_OK, "MFStartup returned %#lx\n", hr);
     Waiter.Done = CreateEventW(NULL, FALSE, FALSE, NULL);
-    GetTempPathW(ARRAYSIZE(Folder), Folder);
-    _snwprintf(First, ARRAYSIZE(First), L"%lsaggr%lu_1.wav", Folder, GetCurrentProcessId());
-    _snwprintf(Second, ARRAYSIZE(Second), L"%lsaggr%lu_2.wav", Folder, GetCurrentProcessId());
     Test_Arguments();
-    if (WriteWave(First, LONG_FRAMES, LONG_LEVEL) && WriteWave(Second, SHORT_FRAMES, SHORT_LEVEL))
+    HaveFolder = CreatePrivateFolder(Folder, ARRAYSIZE(Folder));
+    if (HaveFolder)
+    {
+        _snwprintf(First, ARRAYSIZE(First), L"%ls\\first.wav", Folder);
+        _snwprintf(Second, ARRAYSIZE(Second), L"%ls\\second.wav", Folder);
+    }
+    if (HaveFolder && WriteWave(First, LONG_FRAMES, LONG_LEVEL) && WriteWave(Second, SHORT_FRAMES, SHORT_LEVEL))
     {
         Test_Events(First, Second);
+        Test_PauseFailure(First, Second);
         Test_Data(First, Second);
     }
-    DeleteFileW(First);
-    DeleteFileW(Second);
     CloseHandle(Waiter.Done);
     MFShutdown();
+    if (HaveFolder)
+    {
+        DeleteFileW(First);
+        DeleteFileW(Second);
+        ok(RemoveDirectoryW(Folder), "the folder of the test stays, error %lu\n", GetLastError());
+    }
     CoUninitialize();
 }
