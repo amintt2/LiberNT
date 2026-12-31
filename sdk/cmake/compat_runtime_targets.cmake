@@ -123,6 +123,7 @@ set(COMPAT_RUNTIME_MODULES
     dpnlobby
     dpvoice
     drvstore
+    dsparse
     dsrole
     dssenh
     dswave

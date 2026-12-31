@@ -4,6 +4,7 @@ list(APPEND SOURCE
     DsBind.c
     GetSpn.c
     NoDirectory.c
+    ParseModule.c
     PasswordCredentials.c
     RdnValue.c
     testlist.c)

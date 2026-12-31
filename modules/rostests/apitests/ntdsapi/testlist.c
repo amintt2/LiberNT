@@ -12,6 +12,7 @@ extern void func_CrackSpn(void);
 extern void func_DsBind(void);
 extern void func_GetSpn(void);
 extern void func_NoDirectory(void);
+extern void func_ParseModule(void);
 extern void func_PasswordCredentials(void);
 extern void func_RdnValue(void);
 
@@ -21,6 +22,7 @@ const struct test winetest_testlist[] =
     { "DsBind", func_DsBind },
     { "GetSpn", func_GetSpn },
     { "NoDirectory", func_NoDirectory },
+    { "ParseModule", func_ParseModule },
     { "PasswordCredentials", func_PasswordCredentials },
     { "RdnValue", func_RdnValue },
     { 0, 0 }
