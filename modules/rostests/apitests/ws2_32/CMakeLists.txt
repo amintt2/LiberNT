@@ -65,6 +65,7 @@ list(APPEND SOURCE
     udp_queue.c
     ConnectByName.c
     NameSpaceApi.c
+    ProviderCatalog.c
     udp_quic.c
     WSAAsync.c
     WSAIoctl.c

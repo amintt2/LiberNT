@@ -80,8 +80,8 @@
 @ stdcall WSADuplicateSocketA(long long ptr)
 @ stdcall WSADuplicateSocketW(long long ptr)
 @ stdcall WSAEnumNameSpaceProvidersA(ptr ptr)
-@ stdcall -stub -version=0x600+ WSAEnumNameSpaceProvidersExA(ptr ptr)
-@ stdcall -stub -version=0x600+ WSAEnumNameSpaceProvidersExW(ptr ptr)
+@ stdcall -version=0x600+ WSAEnumNameSpaceProvidersExA(ptr ptr)
+@ stdcall -version=0x600+ WSAEnumNameSpaceProvidersExW(ptr ptr)
 @ stdcall WSAEnumNameSpaceProvidersW(ptr ptr)
 @ stdcall WSAEnumNetworkEvents(long long ptr)
 @ stdcall WSAEnumProtocolsA(ptr ptr ptr)
@@ -129,36 +129,36 @@
 @ stdcall -stub -version=0x600+ WSAUnadvertiseProvider(ptr)
 @ stdcall WSAWaitForMultipleEvents(long ptr long long long)
 @ stdcall WSCDeinstallProvider(ptr ptr)
-@ stdcall -stub -arch=win64 WSCDeinstallProvider32(ptr ptr)
+@ stdcall -arch=win64 WSCDeinstallProvider32(ptr ptr) WSCDeinstallProvider
 @ stdcall WSCEnableNSProvider(ptr long)
-@ stdcall -stub -arch=win64 WSCEnableNSProvider32(ptr long)
-@ stdcall -stub -arch=win64 WSCEnumNameSpaceProviders32(ptr ptr)
-@ stdcall -stub -version=0x600+ -arch=win64 WSCEnumNameSpaceProvidersEx32(ptr ptr)
+@ stdcall -arch=win64 WSCEnableNSProvider32(ptr long) WSCEnableNSProvider
+@ stdcall -arch=win64 WSCEnumNameSpaceProviders32(ptr ptr) WSAEnumNameSpaceProvidersW
+@ stdcall -version=0x600+ -arch=win64 WSCEnumNameSpaceProvidersEx32(ptr ptr) WSAEnumNameSpaceProvidersExW
 @ stdcall WSCEnumProtocols(ptr ptr ptr ptr)
-@ stdcall -stub -arch=win64 WSCEnumProtocols32(ptr ptr ptr ptr)
-@ stdcall -stub -version=0x600+ WSCGetApplicationCategory(wstr long wstr long ptr ptr)
-@ stdcall -stub -version=0x600+ WSCGetProviderInfo(ptr long ptr ptr long ptr)
-@ stdcall -stub -version=0x600+ -arch=win64 WSCGetProviderInfo32(ptr long ptr ptr long ptr)
+@ stdcall -arch=win64 WSCEnumProtocols32(ptr ptr ptr ptr) WSCEnumProtocols
+@ stdcall -version=0x600+ WSCGetApplicationCategory(wstr long wstr long ptr ptr)
+@ stdcall -version=0x600+ WSCGetProviderInfo(ptr long ptr ptr long ptr)
+@ stdcall -version=0x600+ -arch=win64 WSCGetProviderInfo32(ptr long ptr ptr long ptr) WSCGetProviderInfo
 @ stdcall WSCGetProviderPath(ptr ptr ptr ptr)
-@ stdcall -stub -arch=win64 WSCGetProviderPath32(ptr ptr ptr ptr)
+@ stdcall -arch=win64 WSCGetProviderPath32(ptr ptr ptr ptr) WSCGetProviderPath
 @ stdcall WSCInstallNameSpace(wstr wstr long long ptr)
-@ stdcall -stub -arch=win64 WSCInstallNameSpace32(wstr wstr long long ptr)
-@ stdcall -stub -version=0x600+ WSCInstallNameSpaceEx(wstr wstr long long ptr ptr)
-@ stdcall -stub -version=0x600+ -arch=win64 WSCInstallNameSpaceEx32(wstr wstr long long ptr ptr)
+@ stdcall -arch=win64 WSCInstallNameSpace32(wstr wstr long long ptr) WSCInstallNameSpace
+@ stdcall -version=0x600+ WSCInstallNameSpaceEx(wstr wstr long long ptr ptr)
+@ stdcall -version=0x600+ -arch=win64 WSCInstallNameSpaceEx32(wstr wstr long long ptr ptr) WSCInstallNameSpaceEx
 @ stdcall WSCInstallProvider(ptr wstr ptr long ptr)
 @ stdcall -arch=win64 WSCInstallProvider64_32(ptr wstr ptr long ptr)
 @ stdcall -stub -version=0x600+ -arch=win64 WSCInstallProviderAndChains64_32(ptr wstr wstr wstr long ptr long ptr ptr)
-@ stdcall -stub -version=0x600+ WSCSetApplicationCategory(wstr long wstr long long ptr ptr)
-@ stdcall -stub -version=0x600+ WSCSetProviderInfo(ptr long ptr long long ptr)
-@ stdcall -stub -version=0x600+ -arch=win64 WSCSetProviderInfo32(ptr long ptr long long ptr)
+@ stdcall -version=0x600+ WSCSetApplicationCategory(wstr long wstr long long ptr ptr)
+@ stdcall -version=0x600+ WSCSetProviderInfo(ptr long ptr long long ptr)
+@ stdcall -version=0x600+ -arch=win64 WSCSetProviderInfo32(ptr long ptr long long ptr) WSCSetProviderInfo
 @ stdcall WSCUnInstallNameSpace(ptr)
-@ stdcall -stub -arch=win64 WSCUnInstallNameSpace32(ptr)
+@ stdcall -arch=win64 WSCUnInstallNameSpace32(ptr) WSCUnInstallNameSpace
 @ stdcall WSCUpdateProvider(ptr wstr ptr long ptr)
-@ stdcall -stub -arch=win64 WSCUpdateProvider32(ptr wstr ptr long ptr)
+@ stdcall -arch=win64 WSCUpdateProvider32(ptr wstr ptr long ptr) WSCUpdateProvider
 @ stdcall WSCWriteNameSpaceOrder(ptr long)
-@ stdcall -stub -arch=win64 WSCWriteNameSpaceOrder32(ptr long)
+@ stdcall -arch=win64 WSCWriteNameSpaceOrder32(ptr long) WSCWriteNameSpaceOrder
 @ stdcall WSCWriteProviderOrder(ptr long)
-@ stdcall -stub -arch=win64 WSCWriteProviderOrder32(ptr long)
+@ stdcall -arch=win64 WSCWriteProviderOrder32(ptr long) WSCWriteProviderOrder
 @ stdcall -version=0x600+ WahCloseApcHelper(long)
 @ stdcall -version=0x600+ WahCloseHandleHelper(long)
 @ stdcall -version=0x600+ WahCloseNotificationHandleHelper(long)

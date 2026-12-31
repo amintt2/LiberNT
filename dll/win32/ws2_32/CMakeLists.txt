@@ -16,6 +16,7 @@ list(APPEND SOURCE
     src/addrinfoex.c
     src/async.c
     src/bhook.c
+    src/catstore.c
     src/connname.c
     src/dcatalog.c
     src/dcatitem.c
@@ -32,7 +33,6 @@ list(APPEND SOURCE
     src/ioctl.c
     src/nscatalo.c
     src/nscatent.c
-    src/nspinstl.c
     src/nsprovid.c
     src/nsquery.c
     src/qos.c

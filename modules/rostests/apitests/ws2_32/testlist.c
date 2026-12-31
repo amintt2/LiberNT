@@ -66,6 +66,7 @@ extern void func_udp_firstsend(void);
 extern void func_udp_queue(void);
 extern void func_ConnectByName(void);
 extern void func_NameSpaceApi(void);
+extern void func_ProviderCatalog(void);
 extern void func_udp_quic(void);
 extern void func_WSAAsync(void);
 extern void func_loopback_fast_path(void);
@@ -140,6 +141,7 @@ const struct test winetest_testlist[] =
     { "udp_queue", func_udp_queue },
     { "ConnectByName", func_ConnectByName },
     { "NameSpaceApi", func_NameSpaceApi },
+    { "ProviderCatalog", func_ProviderCatalog },
     { "udp_quic", func_udp_quic },
     { "WSAAsync", func_WSAAsync },
     { "loopback_fast_path", func_loopback_fast_path },

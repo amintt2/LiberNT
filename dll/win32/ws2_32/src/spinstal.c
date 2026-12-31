@@ -292,29 +292,3 @@ WSCInstallProvider64_32(IN LPGUID lpProviderId,
                               dwNumberOfEntries,
                               lpErrno);
 }
-
-/*
- * @unimplemented
- */
-INT
-WSPAPI
-WSCDeinstallProvider(IN LPGUID lpProviderId,
-                     OUT LPINT lpErrno)
-{
-    UNIMPLEMENTED;
-    SetLastError(WSAEINVAL);
-    return SOCKET_ERROR;
-}
-
-/*
- * @unimplemented
- */
-INT
-WSPAPI
-WSCWriteProviderOrder(IN LPDWORD lpwdCatalogEntryId,
-                      IN DWORD dwNumberOfEntries)
-{
-    UNIMPLEMENTED;
-    SetLastError(WSAEINVAL);
-    return SOCKET_ERROR;
-}
