@@ -63,6 +63,8 @@ list(APPEND SOURCE
     udp_connreset.c
     udp_firstsend.c
     udp_queue.c
+    ConnectByName.c
+    NameSpaceApi.c
     udp_quic.c
     WSAAsync.c
     WSAIoctl.c

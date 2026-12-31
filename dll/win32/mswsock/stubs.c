@@ -27,80 +27,6 @@ typedef struct _NS_ROUTINE {
  */
 INT
 WINAPI
-EnumProtocolsA(LPINT ProtocolCount,
-               LPVOID ProtocolBuffer,
-               LPDWORD BufferLength)
-{
-  OutputDebugStringW(L"w32sock EnumProtocolsA stub called\n");
-
-  return SOCKET_ERROR;
-}
-
-
-/*
- * @unimplemented
- */
-INT
-WINAPI
-EnumProtocolsW(LPINT ProtocolCount,
-               LPVOID ProtocolBuffer,
-               LPDWORD BufferLength)
-{
-  OutputDebugStringW(L"w32sock EnumProtocolsW stub called\n");
-
-  return SOCKET_ERROR;
-}
-
-
-/*
- * @unimplemented
- */
-INT
-WINAPI
-GetAddressByNameA(DWORD NameSpace,
-                  LPGUID ServiceType,
-                  LPSTR ServiceName,
-                  LPINT Protocols,
-                  DWORD Resolution,
-                  LPSERVICE_ASYNC_INFO ServiceAsyncInfo,
-                  LPVOID CsaddrBuffer,
-                  LPDWORD BufferLength,
-                  LPSTR AliasBuffer,
-                  LPDWORD AliasBufferLength)
-{
-  OutputDebugStringW(L"w32sock GetAddressByNameA stub called\n");
-
-  return SOCKET_ERROR;
-}
-
-
-/*
- * @unimplemented
- */
-INT
-WINAPI
-GetAddressByNameW(DWORD NameSpace,
-                  LPGUID ServiceType,
-                  LPWSTR ServiceName,
-                  LPINT Protocols,
-                  DWORD Resolution,
-                  LPSERVICE_ASYNC_INFO ServiceAsyncInfo,
-                  LPVOID CsaddrBuffer,
-                  LPDWORD BufferLength,
-                  LPWSTR AliasBuffer,
-                  LPDWORD AliasBufferLength)
-{
-  OutputDebugStringW(L"w32sock GetAddressByNameW stub called\n");
-
-  return SOCKET_ERROR;
-}
-
-
-/*
- * @unimplemented
- */
-INT
-WINAPI
 GetServiceA(DWORD NameSpace,
             LPGUID Guid,
             LPSTR ServiceName,
@@ -129,34 +55,6 @@ GetServiceW(DWORD NameSpace,
             LPSERVICE_ASYNC_INFO ServiceAsyncInfo)
 {
   OutputDebugStringW(L"w32sock GetServiceW stub called\n");
-
-  return SOCKET_ERROR;
-}
-
-
-/*
- * @unimplemented
- */
-INT
-WINAPI
-GetTypeByNameA(LPSTR ServiceName,
-               LPGUID ServiceType)
-{
-  OutputDebugStringW(L"w32sock GetTypeByNameA stub called\n");
-
-  return SOCKET_ERROR;
-}
-
-
-/*
- * @unimplemented
- */
-INT
-WINAPI
-GetTypeByNameW(LPWSTR ServiceName,
-               LPGUID ServiceType)
-{
-  OutputDebugStringW(L"w32sock GetTypeByNameW stub called\n");
 
   return SOCKET_ERROR;
 }
@@ -208,22 +106,6 @@ SetServiceW(DWORD NameSpace,
             LPDWORD dwStatusFlags)
 {
   OutputDebugStringW(L"w32sock SetServiceW stub called\n");
-
-  return SOCKET_ERROR;
-}
-
-
-/*
- * @unimplemented
- */
-int
-WINAPI
-WSARecvEx(SOCKET Sock,
-          char *Buf,
-          int Len,
-          int *Flags)
-{
-  OutputDebugStringW(L"w32sock WSARecvEx stub called\n");
 
   return SOCKET_ERROR;
 }
@@ -357,29 +239,6 @@ DllMain(HINSTANCE InstDLL,
   return TRUE;
 }
 
-
-/*
- * @unimplemented
- */
-INT
-WINAPI
-GetNameByTypeA(LPGUID lpServiceType,LPSTR lpServiceName,DWORD dwNameLength)
-{
-  OutputDebugStringW(L"w32sock GetNameByTypeA stub called\n");
-  return TRUE;
-}
-
-
-/*
- * @unimplemented
- */
-INT
-WINAPI
-GetNameByTypeW(LPGUID lpServiceType,LPWSTR lpServiceName,DWORD dwNameLength)
-{
-  OutputDebugStringW(L"w32sock GetNameByTypeW stub called\n");
-  return TRUE;
-}
 
 /*
  * @unimplemented
