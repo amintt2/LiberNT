@@ -45,6 +45,8 @@ CheckHash(PCSTR Name, const CERT_STRONG_SIGN_PARA *Para, PCWSTR Hash, const BYTE
     CertFreeCertificateContext(Cert);
 }
 
+static BOOL StatusIsTodo;
+
 static void
 CheckChainFlags(PCSTR Name, HCERTCHAINENGINE Engine, HCERTSTORE Store, const BYTE *Encoded, DWORD Size,
                 CERT_CHAIN_PARA *Para, DWORD Flags, DWORD Expected)
@@ -62,8 +64,9 @@ CheckChainFlags(PCSTR Name, HCERTCHAINENGINE Engine, HCERTSTORE Store, const BYT
        "%s: failed with %#lx\n", Name, GetLastError());
     if (Chain)
     {
-        ok(Chain->TrustStatus.dwErrorStatus == Expected, "%s: status %#lx, expected %#lx\n", Name,
-           Chain->TrustStatus.dwErrorStatus, Expected);
+        todo_if(StatusIsTodo)
+            ok(Chain->TrustStatus.dwErrorStatus == Expected, "%s: status %#lx, expected %#lx\n", Name,
+               Chain->TrustStatus.dwErrorStatus, Expected);
         CertFreeCertificateChain(Chain);
     }
     CertFreeCertificateContext(Cert);
@@ -77,6 +80,37 @@ CheckChain(PCSTR Name, HCERTCHAINENGINE Engine, HCERTSTORE Store, const BYTE *En
 }
 
 static void
+CheckElements(PCSTR Name, HCERTCHAINENGINE Engine, HCERTSTORE Store, CERT_CHAIN_PARA *Para, DWORD Flags, DWORD Leaf, DWORD Issuer)
+{
+    PCCERT_CONTEXT Cert = CertCreateCertificateContext(X509_ASN_ENCODING, ClientCert, sizeof(ClientCert));
+    const DWORD Expected[] = { Leaf, Issuer, 0 };
+    CERT_CHAIN_POLICY_PARA PolicyPara = { sizeof(PolicyPara), CERT_CHAIN_POLICY_IGNORE_END_REV_UNKNOWN_FLAG };
+    CERT_CHAIN_POLICY_STATUS PolicyStatus = { sizeof(PolicyStatus) };
+    PCCERT_CHAIN_CONTEXT Chain = NULL;
+    SYSTEMTIME Time = { 2030, 1, 0, 1 };
+    FILETIME FileTime;
+    DWORD i;
+
+    SystemTimeToFileTime(&Time, &FileTime);
+    ok(CertGetCertificateChain(Engine, Cert, &FileTime, Store, Para, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL | Flags, NULL, &Chain),
+       "%s: failed with %#lx\n", Name, GetLastError());
+    if (Chain)
+    {
+        ok(Chain->rgpChain[0]->cElement == 3, "%s: %lu elements\n", Name, Chain->rgpChain[0]->cElement);
+        for (i = 0; i < min(Chain->rgpChain[0]->cElement, 3); i++)
+        {
+            ok(Chain->rgpChain[0]->rgpElement[i]->TrustStatus.dwErrorStatus == Expected[i], "%s: element %lu has %#lx, expected %#lx\n",
+               Name, i, Chain->rgpChain[0]->rgpElement[i]->TrustStatus.dwErrorStatus, Expected[i]);
+        }
+        ok(Chain->TrustStatus.dwErrorStatus == (Leaf | Issuer), "%s: status %#lx\n", Name, Chain->TrustStatus.dwErrorStatus);
+        ok(CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_BASE, Chain, &PolicyPara, &PolicyStatus), "%s: no policy\n", Name);
+        ok(!PolicyStatus.dwError == !Issuer, "%s: policy error %#lx\n", Name, PolicyStatus.dwError);
+        CertFreeCertificateChain(Chain);
+    }
+    CertFreeCertificateContext(Cert);
+}
+
+static void
 CheckRevocation(HCERTCHAINENGINE Engine, HCERTSTORE Store)
 {
     const DWORD Unknown = CERT_TRUST_IS_OFFLINE_REVOCATION | CERT_TRUST_REVOCATION_STATUS_UNKNOWN;
@@ -84,14 +118,21 @@ CheckRevocation(HCERTCHAINENGINE Engine, HCERTSTORE Store)
 
     ok(CertAddEncodedCRLToStore(Store, X509_ASN_ENCODING, LaterCrl, sizeof(LaterCrl), CERT_STORE_ADD_NEW, NULL),
        "Adding the CRL failed with %#lx\n", GetLastError());
+    ok(CertAddEncodedCRLToStore(Store, X509_ASN_ENCODING, IssuerCrl, sizeof(IssuerCrl), CERT_STORE_ADD_NEW, NULL),
+       "Adding the CRL of the issuer failed with %#lx\n", GetLastError());
     CheckChainFlags("revocation", Engine, Store, ServerCert, sizeof(ServerCert), &Para, CERT_CHAIN_REVOCATION_CHECK_END_CERT, 0);
     /* A CRL whose signature was not rated must not count as a strong answer */
     Para.pStrongSignPara = &Sign;
     CheckChainFlags("strong, revocation", Engine, Store, ServerCert, sizeof(ServerCert), &Para,
                     CERT_CHAIN_REVOCATION_CHECK_END_CERT, Unknown);
+    CheckElements("strong, end certificate", Engine, Store, &Para, CERT_CHAIN_REVOCATION_CHECK_END_CERT, Unknown, 0);
+    CheckElements("strong, without the root", Engine, Store, &Para, CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, Unknown, Unknown);
+    CheckElements("strong, chain", Engine, Store, &Para, CERT_CHAIN_REVOCATION_CHECK_CHAIN, Unknown, Unknown);
+    CheckElements("strong, no revocation", Engine, Store, &Para, 0, 0, 0);
     Para.pStrongSignPara = &List;
     CheckChainFlags("list without CRL check", Engine, Store, ServerCert, sizeof(ServerCert), &Para,
                     CERT_CHAIN_REVOCATION_CHECK_END_CERT, 0);
+    CheckElements("list without CRL check, chain", Engine, Store, &Para, CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, 0, 0);
 }
 
 static void
@@ -131,6 +172,25 @@ CheckTrustedPeople(HCERTSTORE Empty)
 static void
 CheckHashes(void)
 {
+    static struct
+    {
+        PCSTR Name;
+        PWSTR Text;
+        DWORD Expected;
+    } Lengths[] = {
+        { "good length", L"RSA/2048;ECDSA/256", 0 },
+        { "no length", L"RSA/2048;ECDSA/", NTE_BAD_ALGID },
+        { "no length before the next pair", L"ECDSA/;RSA/2048", NTE_BAD_ALGID },
+        { "length that is no number", L"ECDSA/any", NTE_BAD_ALGID },
+        { "length with text behind it", L"ECDSA/256bit", NTE_BAD_ALGID },
+        { "negative length", L"ECDSA/-1", NTE_BAD_ALGID },
+        { "length that wraps", L"ECDSA/4294967296", NTE_BAD_ALGID },
+    };
+    CERT_STRONG_SIGN_SERIALIZED_INFO Damaged = { 0, HashPairs };
+    CERT_STRONG_SIGN_PARA DamagedList = { sizeof(DamagedList), CERT_STRONG_SIGN_SERIALIZED_INFO_CHOICE };
+    DWORD i;
+
+    DamagedList.pSerializedInfo = &Damaged;
     /* Learn, CERT_STRONG_SIGN_PARA (algorithms and key sizes of both identifiers) and CertIsStrongHashToSign (errors) */
     CheckHash("SHA256", &Sign, L"SHA256", NULL, 0, 0);
     CheckHash("SHA512", &Sign, L"SHA512", NULL, 0, 0);
@@ -150,6 +210,118 @@ CheckHashes(void)
     CheckHash("no hash", &Sign, NULL, NULL, 0, E_INVALIDARG);
     CheckHash("no parameters", NULL, L"SHA256", NULL, 0, E_INVALIDARG);
     CheckHash("unknown choice", &Bad, L"SHA256", NULL, 0, E_INVALIDARG);
+    for (i = 0; i < ARRAYSIZE(Lengths); i++)
+    {
+        Damaged.pwszCNGPubKeyMinBitLengths = Lengths[i].Text;
+        CheckHash(Lengths[i].Name, &DamagedList, L"SHA256", ServerCert, sizeof(ServerCert), Lengths[i].Expected);
+    }
+    Damaged.pwszCNGPubKeyMinBitLengths = KeyLengths;
+    Damaged.dwFlags = 0x80;
+    CheckHash("unknown flag", &DamagedList, L"SHA256", NULL, 0, E_INVALIDARG);
+}
+
+static void
+AddCert(HCERTSTORE Store, const BYTE *Encoded, DWORD Size)
+{
+    ok(CertAddEncodedCertificateToStore(Store, X509_ASN_ENCODING, Encoded, Size, CERT_STORE_ADD_ALWAYS, NULL),
+       "Adding a certificate failed with %#lx\n", GetLastError());
+}
+
+static void
+CheckPolicies(HCERTCHAINENGINE Engine)
+{
+    HCERTSTORE Store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+    CERT_CHAIN_PARA Para = { sizeof(Para) };
+    LPSTR Policy = (LPSTR)"2.999.1";
+
+    AddCert(Store, MapCa, sizeof(MapCa));
+    AddCert(Store, StopCa, sizeof(StopCa));
+    AddCert(Store, OpenCa, sizeof(OpenCa));
+    CheckChain("mapped, no policy asked", Engine, Store, MappedCert, sizeof(MappedCert), &Para, 0);
+    CheckChain("inhibited, no policy asked", Engine, Store, StoppedCert, sizeof(StoppedCert), &Para, 0);
+    Para.RequestedIssuancePolicy.Usage.cUsageIdentifier = 1;
+    Para.RequestedIssuancePolicy.Usage.rgpszUsageIdentifier = &Policy;
+    /* RFC 5280, 6.1.3 and 6.1.4 */
+    CheckChain("policy that was mapped away", Engine, Store, MappedCert, sizeof(MappedCert), &Para, CERT_TRUST_IS_NOT_VALID_FOR_USAGE);
+    CheckChain("inhibited anyPolicy", Engine, Store, StoppedCert, sizeof(StoppedCert), &Para, CERT_TRUST_IS_NOT_VALID_FOR_USAGE);
+    CheckChain("anyPolicy above the policy", Engine, Store, OpenCert, sizeof(OpenCert), &Para, 0);
+    /* RFC 5280 accepts this one; LiberNT does not follow mappings and must not guess */
+    StatusIsTodo = TRUE;
+    CheckChain("policy that was mapped to", Engine, Store, MappedToCert, sizeof(MappedToCert), &Para, 0);
+    StatusIsTodo = FALSE;
+    CertCloseStore(Store, 0);
+}
+
+static void
+CheckAlternates(HCERTCHAINENGINE Engine, BOOL WeakFirst, BOOL AskPolicy)
+{
+    HCERTSTORE Store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+    PCCERT_CONTEXT Cert = CertCreateCertificateContext(X509_ASN_ENCODING, ClientCert, sizeof(ClientCert));
+    const DWORD Expected = AskPolicy ? CERT_TRUST_IS_NOT_VALID_FOR_USAGE : WEAK;
+    CERT_CHAIN_PARA Para = { sizeof(Para) };
+    LPSTR Policy = (LPSTR)"2.999.1";
+    PCCERT_CHAIN_CONTEXT Chain = NULL;
+    SYSTEMTIME Time = { 2030, 1, 0, 1 };
+    FILETIME FileTime;
+
+    if (WeakFirst)
+        AddCert(Store, WeakIssuerCert, sizeof(WeakIssuerCert));
+    AddCert(Store, IssuerCert, sizeof(IssuerCert));
+    if (!WeakFirst)
+        AddCert(Store, WeakIssuerCert, sizeof(WeakIssuerCert));
+    if (AskPolicy)
+    {
+        Para.RequestedIssuancePolicy.Usage.cUsageIdentifier = 1;
+        Para.RequestedIssuancePolicy.Usage.rgpszUsageIdentifier = &Policy;
+    }
+    else
+        Para.pStrongSignPara = &Sign;
+    SystemTimeToFileTime(&Time, &FileTime);
+    ok(CertGetCertificateChain(Engine, Cert, &FileTime, Store, &Para,
+                               CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL | CERT_CHAIN_RETURN_LOWER_QUALITY_CONTEXTS, NULL, &Chain),
+       "Alternates %d %d: failed with %#lx\n", WeakFirst, AskPolicy, GetLastError());
+    if (Chain)
+    {
+        ok(!Chain->TrustStatus.dwErrorStatus, "Alternates %d %d: the wrong chain was chosen, status %#lx\n", WeakFirst, AskPolicy,
+           Chain->TrustStatus.dwErrorStatus);
+        ok(Chain->cLowerQualityChainContext == 1, "Alternates %d %d: %lu other chains\n", WeakFirst, AskPolicy,
+           Chain->cLowerQualityChainContext);
+        if (Chain->cLowerQualityChainContext)
+            ok(Chain->rgpLowerQualityChainContext[0]->TrustStatus.dwErrorStatus == Expected, "Alternates %d %d: other chain %#lx\n",
+               WeakFirst, AskPolicy, Chain->rgpLowerQualityChainContext[0]->TrustStatus.dwErrorStatus);
+        CertFreeCertificateChain(Chain);
+    }
+    CertFreeCertificateContext(Cert);
+    CertCloseStore(Store, 0);
+}
+
+static void
+CheckSizes(HCERTCHAINENGINE Engine, HCERTSTORE Store)
+{
+    CERT_CHAIN_PARA Para = { FIELD_OFFSET(CERT_CHAIN_PARA, pStrongSignPara) };
+    PCCERT_CONTEXT Cert = CertCreateCertificateContext(X509_ASN_ENCODING, ClientCert, sizeof(ClientCert));
+    PCCERT_CHAIN_CONTEXT Chain = NULL;
+
+    /* The members past cbSize must not be read */
+    Para.pStrongSignPara = (PCCERT_STRONG_SIGN_PARA)(ULONG_PTR)1;
+    Para.dwStrongSignFlags = 0xffffffff;
+    CheckChain("size without strong signatures", Engine, Store, WeakCert, sizeof(WeakCert), &Para, 0);
+    Para.cbSize = FIELD_OFFSET(CERT_CHAIN_PARA, RequestedIssuancePolicy);
+    Para.RequestedIssuancePolicy.Usage.cUsageIdentifier = 1;
+    Para.RequestedIssuancePolicy.Usage.rgpszUsageIdentifier = (LPSTR *)(ULONG_PTR)1;
+    CheckChain("oldest size", Engine, Store, WeakCert, sizeof(WeakCert), &Para, 0);
+
+    memset(&Para, 0, sizeof(Para));
+    Para.cbSize = sizeof(Para);
+    Para.pStrongSignPara = &Sign;
+    Para.dwStrongSignFlags = 0x80;
+    SetLastError(0xdeadbeef);
+    ok(!CertGetCertificateChain(Engine, Cert, NULL, Store, &Para, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, NULL, &Chain),
+       "An unknown strong signature flag was accepted\n");
+    ok(GetLastError() == (DWORD)E_INVALIDARG, "Error %#lx\n", GetLastError());
+    if (Chain)
+        CertFreeCertificateChain(Chain);
+    CertFreeCertificateContext(Cert);
 }
 
 static void
@@ -223,6 +395,12 @@ START_TEST(ChainStrongSign)
     {
         CheckChains(Engine, Store);
         CheckRevocation(Engine, Store);
+        CheckPolicies(Engine);
+        CheckSizes(Engine, Store);
+        CheckAlternates(Engine, FALSE, FALSE);
+        CheckAlternates(Engine, TRUE, FALSE);
+        CheckAlternates(Engine, FALSE, TRUE);
+        CheckAlternates(Engine, TRUE, TRUE);
         CertFreeCertificateChainEngine(Engine);
     }
     CertCloseStore(Store, 0);

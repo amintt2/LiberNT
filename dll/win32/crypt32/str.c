@@ -1157,6 +1157,19 @@ static DWORD cert_get_friendly_name(PCCERT_CONTEXT cert, WCHAR *name_string, DWO
     return ret;
 }
 
+/* The decoder counts the terminator of UTF-8 strings only */
+static DWORD cert_copy_whole_string(const CERT_NAME_VALUE *value, WCHAR *name_string, DWORD name_len)
+{
+    const WCHAR *text = (const WCHAR *)value->Value.pbData;
+    DWORD len = value->Value.cbData / sizeof(WCHAR);
+
+    if (len && value->dwValueType == CERT_RDN_UTF8_STRING)
+        len--;
+    if (!len || !IS_CERT_RDN_CHAR_STRING(value->dwValueType) || wcslen(text) != len)
+        return 0;
+    return copy_output_str(name_string, text, name_len);
+}
+
 static DWORD cert_get_upn(const CERT_ALT_NAME_INFO *info, WCHAR *name_string, DWORD name_len)
 {
     CERT_NAME_VALUE *value;
@@ -1169,11 +1182,11 @@ static DWORD cert_get_upn(const CERT_ALT_NAME_INFO *info, WCHAR *name_string, DW
         if (entry->dwAltNameChoice != CERT_ALT_NAME_OTHER_NAME ||
             strcmp(entry->pOtherName->pszObjId, szOID_NT_PRINCIPAL_NAME))
             continue;
-        if (!CryptDecodeObjectEx(X509_ASN_ENCODING, X509_UNICODE_ANY_STRING, entry->pOtherName->Value.pbData,
+        if (!CRYPT_IsSingleElement(&entry->pOtherName->Value) ||
+            !CryptDecodeObjectEx(X509_ASN_ENCODING, X509_UNICODE_ANY_STRING, entry->pOtherName->Value.pbData,
                                  entry->pOtherName->Value.cbData, CRYPT_DECODE_ALLOC_FLAG, NULL, &value, &bytes))
             return 0;
-        ret = IS_CERT_RDN_CHAR_STRING(value->dwValueType) ?
-              copy_output_str(name_string, (const WCHAR *)value->Value.pbData, name_len) : 0;
+        ret = cert_copy_whole_string(value, name_string, name_len);
         LocalFree(value);
         return ret;
     }
@@ -1228,7 +1241,11 @@ DWORD WINAPI CertGetNameStringW(PCCERT_CONTEXT cert, DWORD type, DWORD flags, vo
     {
         DWORD param = type_para ? *(DWORD *)type_para : 0;
 
+#ifdef __LIBERNT__
+        if (!cert_name_is_empty(name))
+#else
         if (name->cbData)
+#endif
         {
             ret = CertNameToStrW(cert->dwCertEncodingType, name, param, name_string, name_len);
         }
@@ -1283,7 +1300,6 @@ DWORD WINAPI CertGetNameStringW(PCCERT_CONTEXT cert, DWORD type, DWORD flags, vo
         entry = cert_find_alt_name_entry(cert, alt_name_issuer, CERT_ALT_NAME_RFC822_NAME, &info);
         if (!info) break;
 #ifdef __LIBERNT__
-        if (!entry)
         {
             unsigned int index = 0;
             PCERT_ALT_NAME_ENTRY directory = cert_find_next_alt_name_entry(info, CERT_ALT_NAME_DIRECTORY_NAME, &index);
@@ -1291,9 +1307,9 @@ DWORD WINAPI CertGetNameStringW(PCCERT_CONTEXT cert, DWORD type, DWORD flags, vo
             if (directory && (ret = cert_get_display_name(cert->dwCertEncodingType, &directory->DirectoryName,
                                                           name_string, name_len)))
                 break;
-            if (info->cAltEntry && cert_alt_name_is_string(&info->rgAltEntry[0]))
-                entry = &info->rgAltEntry[0];
         }
+        if (!entry && info->cAltEntry && cert_alt_name_is_string(&info->rgAltEntry[0]))
+            entry = &info->rgAltEntry[0];
 #else
         if (!entry && info->cAltEntry)
             entry = &info->rgAltEntry[0];

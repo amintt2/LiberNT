@@ -568,8 +568,11 @@ BOOL CtlMatchesUsage(PCCTL_CONTEXT Ctl, DWORD Type, DWORD Flags, const void *Par
 BOOL CtlMatchesSubject(PCCTL_CONTEXT Ctl, DWORD Type, DWORD Flags, const void *Parameter);
 LPCWSTR CRYPT_StrongSignKeyName(const CERT_PUBLIC_KEY_INFO *key);
 const WCHAR *CRYPT_FindStrongSignPair(const WCHAR *list, LPCWSTR first, LPCWSTR second);
-BOOL StrongSignIsValid(const CERT_STRONG_SIGN_PARA *Para);
-void StrongSignCheckChain(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Para, DWORD Flags, BOOL Revocation);
+BOOL CRYPT_IsSingleElement(const CRYPT_DATA_BLOB *blob);
+DWORD StrongSignReadBits(const WCHAR *Text);
+BOOL StrongSignIsValid(const CERT_STRONG_SIGN_PARA *Para, DWORD Flags);
+void StrongSignCheckChain(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Para, DWORD Flags);
+void StrongSignCheckRevocation(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Para, DWORD Flags);
 void ChainCheckIssuancePolicy(CERT_CHAIN_CONTEXT *Chain, const CERT_USAGE_MATCH *Request);
 
 #endif

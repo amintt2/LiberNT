@@ -157,6 +157,15 @@ static context_t *CRL_clone(context_t *context, WINECRYPT_CERTSTORE *store, BOOL
 
         dst->ctx.dwCertEncodingType = src->ctx.dwCertEncodingType;
         dst->ctx.pbCrlEncoded = CryptMemAlloc(src->ctx.cbCrlEncoded);
+#ifdef __LIBERNT__
+        if (!dst->ctx.pbCrlEncoded)
+        {
+            dst->ctx.pCrlInfo = NULL;
+            CertFreeCRLContext(&dst->ctx);
+            SetLastError(ERROR_OUTOFMEMORY);
+            return NULL;
+        }
+#endif
         memcpy(dst->ctx.pbCrlEncoded, src->ctx.pbCrlEncoded, src->ctx.cbCrlEncoded);
         dst->ctx.cbCrlEncoded = src->ctx.cbCrlEncoded;
 
@@ -201,7 +210,16 @@ PCCRL_CONTEXT WINAPI CertCreateCRLContext(DWORD dwCertEncodingType,
 
     crl = (crl_t*)Context_CreateDataContext(sizeof(CRL_CONTEXT), &crl_vtbl, &empty_store);
     if (!crl)
+#ifdef __LIBERNT__
+    {
+        LocalFree(crlInfo);
         return NULL;
+    }
+    memset(&crl->ctx, 0, sizeof(crl->ctx));
+    crl->ctx.pCrlInfo = crlInfo;
+#else
+        return NULL;
+#endif
 
     data = CryptMemAlloc(cbCrlEncoded);
     if (!data)

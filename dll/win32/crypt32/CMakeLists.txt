@@ -22,6 +22,7 @@ list(APPEND SOURCE
     context.c
     contextadd.c
     crl.c
+    crlselect.c
     ctl.c
     ctlusage.c
     decode.c

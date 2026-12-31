@@ -27,6 +27,7 @@ list(APPEND SOURCE
     CryptStringToBinaryHex.c
     CryptStringToBinaryHexDump.c
     CtlAndLinks.c
+    DerLength.c
     EncryptionOids.c
     FileStoreOpen.c
     FindOIDInfo.c

@@ -198,6 +198,11 @@ static BOOL MemStore_addContext(WINE_MEMSTORE *store, struct list *list, context
 {
     context_t *context;
 
+#ifdef __LIBERNT__
+    /* A link to a context of the same store would keep the store open for ever */
+    if (orig_context->store == &store->hdr)
+        use_link = FALSE;
+#endif
     context = orig_context->vtbl->clone(orig_context, &store->hdr, use_link);
     if (!context)
         return FALSE;

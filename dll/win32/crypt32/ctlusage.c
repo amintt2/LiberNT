@@ -214,11 +214,51 @@ CtlVerifyUsage(DWORD SubjectType, void *Subject, const CTL_USAGE *Usage, DWORD F
     return Error ? Order[Best] : ERROR_SUCCESS;
 }
 
+static void
+CtlResetStatus(CTL_VERIFY_USAGE_STATUS *Status)
+{
+    Status->dwError = ERROR_SUCCESS;
+    Status->dwFlags = 0;
+    Status->dwCtlEntryIndex = 0;
+    Status->dwSignerIndex = 0;
+    if (Status->ppCtl)
+        *Status->ppCtl = NULL;
+    if (Status->ppSigner)
+        *Status->ppSigner = NULL;
+}
+
+static BOOL
+CtlAskDefaultProviders(HCRYPTOIDFUNCSET FunctionSet, DWORD EncodingType, DWORD SubjectType, void *Subject, CTL_USAGE *Usage,
+                       DWORD Flags, CTL_VERIFY_USAGE_PARA *Para, CTL_VERIFY_USAGE_STATUS *Status)
+{
+    PFN_VERIFY_CTL_USAGE Function;
+    HCRYPTOIDFUNCADDR Address;
+    BOOL Trusted = FALSE;
+    DWORD Length = 0;
+    PWSTR List, Dll;
+
+    if (!CryptGetDefaultOIDDllList(FunctionSet, EncodingType, NULL, &Length) || !(List = CryptMemAlloc(Length * sizeof(WCHAR))))
+        return FALSE;
+    if (CryptGetDefaultOIDDllList(FunctionSet, EncodingType, List, &Length))
+    {
+        for (Dll = List; !Trusted && *Dll; Dll += lstrlenW(Dll) + 1)
+        {
+            if (!CryptGetDefaultOIDFunctionAddress(FunctionSet, EncodingType, Dll, 0, (void **)&Function, &Address))
+                continue;
+            CtlResetStatus(Status);
+            Trusted = Function(EncodingType, SubjectType, Subject, Usage, Flags, Para, Status);
+            CryptFreeOIDFunctionAddress(Address, 0);
+        }
+    }
+    CryptMemFree(List);
+    return Trusted;
+}
+
 BOOL WINAPI
 CertVerifyCTLUsage(DWORD EncodingType, DWORD SubjectType, void *Subject, PCTL_USAGE Usage, DWORD Flags,
                    PCTL_VERIFY_USAGE_PARA Para, PCTL_VERIFY_USAGE_STATUS Status)
 {
-    static HCRYPTOIDFUNCSET FunctionSet;
+    HCRYPTOIDFUNCSET FunctionSet;
     PFN_VERIFY_CTL_USAGE Function = NULL;
     HCRYPTOIDFUNCADDR Address = NULL;
     BOOL Trusted;
@@ -230,23 +270,24 @@ CertVerifyCTLUsage(DWORD EncodingType, DWORD SubjectType, void *Subject, PCTL_US
         SetLastError(E_INVALIDARG);
         return FALSE;
     }
-    Status->dwError = ERROR_SUCCESS;
-    Status->dwFlags = 0;
-    Status->dwCtlEntryIndex = 0;
-    Status->dwSignerIndex = 0;
-    if (Status->ppCtl)
-        *Status->ppCtl = NULL;
-    if (Status->ppSigner)
-        *Status->ppSigner = NULL;
+    CtlResetStatus(Status);
 
+    FunctionSet = CryptInitOIDFunctionSet(CRYPT_OID_VERIFY_CTL_USAGE_FUNC, 0);
     if (!FunctionSet)
-        FunctionSet = CryptInitOIDFunctionSet(CRYPT_OID_VERIFY_CTL_USAGE_FUNC, 0);
+    {
+        Status->dwError = ERROR_OUTOFMEMORY;
+        SetLastError(ERROR_OUTOFMEMORY);
+        return FALSE;
+    }
     if (CryptGetOIDFunctionAddress(FunctionSet, EncodingType, Usage->rgpszUsageIdentifier[0], 0, (void **)&Function, &Address))
     {
         Trusted = Function(EncodingType, SubjectType, Subject, Usage, Flags, Para, Status);
         CryptFreeOIDFunctionAddress(Address, 0);
         return Trusted;
     }
+    if (CtlAskDefaultProviders(FunctionSet, EncodingType, SubjectType, Subject, Usage, Flags, Para, Status))
+        return TRUE;
+    CtlResetStatus(Status);
     Status->dwError = CtlVerifyUsage(SubjectType, Subject, Usage, Flags, Para, Status);
     if (Status->dwError)
         SetLastError(Status->dwError);

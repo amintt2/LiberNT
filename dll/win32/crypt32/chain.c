@@ -2747,6 +2747,9 @@ static DWORD CRYPT_ChainQuality(const CertificateChain *chain)
     if (IS_TRUST_ERROR_SET(&chain->context.TrustStatus,
      CERT_TRUST_IS_NOT_SIGNATURE_VALID))
         quality &= ~CHAIN_QUALITY_SIGNATURE_VALID;
+#ifdef __LIBERNT__
+    quality = quality * 2 + !(chain->context.TrustStatus.dwErrorStatus & CERT_TRUST_IS_NOT_VALID_FOR_USAGE);
+#endif
     return quality;
 }
 
@@ -3177,6 +3180,21 @@ static void CRYPT_CheckRootNotBefore(PCERT_CHAIN_CONTEXT chain,
 }
 #endif
 
+#ifdef __LIBERNT__
+static void ChainCheckRequest(CertificateChain *Chain, const CERT_CHAIN_PARA *Para)
+{
+    CERT_CHAIN_CONTEXT *Context = &Chain->context;
+    DWORD i;
+
+    CRYPT_CheckUsages(Context, Para);
+    if (Para->cbSize >= sizeof(*Para) && Para->pStrongSignPara)
+        StrongSignCheckChain(Context, Para->pStrongSignPara, Para->dwStrongSignFlags);
+    CRYPT_CheckRootNotBefore(Context, Para);
+    for (i = 0; i < Context->cLowerQualityChainContext; i++)
+        ChainCheckRequest((CertificateChain *)Context->rgpLowerQualityChainContext[i], Para);
+}
+#endif
+
 BOOL WINAPI CertGetCertificateChain(HCERTCHAINENGINE hChainEngine,
  PCCERT_CONTEXT pCertContext, LPFILETIME pTime, HCERTSTORE hAdditionalStore,
  PCERT_CHAIN_PARA pChainPara, DWORD dwFlags, LPVOID pvReserved,
@@ -3213,7 +3231,7 @@ BOOL WINAPI CertGetCertificateChain(HCERTCHAINENGINE hChainEngine,
 
 #ifdef __LIBERNT__
     if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA) && pChainPara->pStrongSignPara &&
-     !StrongSignIsValid(pChainPara->pStrongSignPara))
+     !StrongSignIsValid(pChainPara->pStrongSignPara, pChainPara->dwStrongSignFlags))
         return FALSE;
 #endif
 
@@ -3238,19 +3256,20 @@ BOOL WINAPI CertGetCertificateChain(HCERTCHAINENGINE hChainEngine,
             if (alternate)
                 ret = CRYPT_AddAlternateChainToChain(chain, alternate);
         } while (ret && alternate);
+#ifdef __LIBERNT__
+        ChainCheckRequest(chain, pChainPara);
+#endif
         chain = CRYPT_ChooseHighestQualityChain(chain);
         if (!(dwFlags & CERT_CHAIN_RETURN_LOWER_QUALITY_CONTEXTS))
             CRYPT_FreeLowerQualityChains(chain);
         pChain = (PCERT_CHAIN_CONTEXT)chain;
         CRYPT_VerifyChainRevocation(engine, pChain, pTime, hAdditionalStore,
          pChainPara, dwFlags);
-        CRYPT_CheckUsages(pChain, pChainPara);
 #ifdef __LIBERNT__
         if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA) && pChainPara->pStrongSignPara)
-            StrongSignCheckChain(pChain, pChainPara->pStrongSignPara, pChainPara->dwStrongSignFlags,
-             (dwFlags & (CERT_CHAIN_REVOCATION_CHECK_END_CERT | CERT_CHAIN_REVOCATION_CHECK_CHAIN |
-             CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT)) != 0);
-        CRYPT_CheckRootNotBefore(pChain, pChainPara);
+            StrongSignCheckRevocation(pChain, pChainPara->pStrongSignPara, dwFlags);
+#else
+        CRYPT_CheckUsages(pChain, pChainPara);
 #endif
         TRACE_(chain)("error status: %08lx\n",
          pChain->TrustStatus.dwErrorStatus);

@@ -25,7 +25,7 @@ NewStore(void)
 static void
 AddCtl(HCERTSTORE Store, const BYTE *Encoded, DWORD Size, BOOL Damage)
 {
-    BYTE Copy[600];
+    BYTE Copy[1024];
 
     memcpy(Copy, Encoded, min(Size, sizeof(Copy)));
     if (Damage)
@@ -134,6 +134,45 @@ CheckUsage(PCSTR Name, HCERTSTORE Lists, HCERTSTORE Signers, PCSTR Identifier, P
     CertFreeCertificateContext(Signer);
 }
 
+static DWORD ProviderCalls;
+
+__declspec(dllexport) BOOL WINAPI
+CertDllVerifyCTLUsage(DWORD Encoding, DWORD SubjectType, void *Subject, CTL_USAGE *Usage, DWORD Flags, CTL_VERIFY_USAGE_PARA *Para,
+                      CTL_VERIFY_USAGE_STATUS *Status)
+{
+    ProviderCalls++;
+    if (!strcmp(Usage->rgpszUsageIdentifier[0], "2.999.77"))
+        return TRUE;
+    Status->dwError = 0x12345678;
+    Status->dwCtlEntryIndex = 9;
+    return FALSE;
+}
+
+static void
+CheckDefaultProvider(HCERTSTORE Lists, HCERTSTORE Signers, PCCERT_CONTEXT Server)
+{
+    CTL_VERIFY_USAGE_STATUS Status = { sizeof(Status) };
+    LPSTR Identifier = (LPSTR)"2.999.77";
+    CTL_USAGE Usage = { 1, &Identifier };
+    WCHAR Path[MAX_PATH];
+
+    /* Learn, CertVerifyCTLUsage: default functions are asked until one of them verifies the usage */
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    if (!CryptRegisterDefaultOIDFunction(X509_ASN_ENCODING, CRYPT_OID_VERIFY_CTL_USAGE_FUNC, CRYPT_REGISTER_FIRST_INDEX, Path))
+    {
+        skip("Registering a default provider failed with %#lx\n", GetLastError());
+        return;
+    }
+    ok(CertVerifyCTLUsage(X509_ASN_ENCODING, CTL_CERT_SUBJECT_TYPE, (void *)Server, &Usage, 0, NULL, &Status),
+       "The answer of the default provider was not used, error %#lx\n", GetLastError());
+    ok(ProviderCalls == 1, "The default provider was called %lu times\n", ProviderCalls);
+    Identifier = (LPSTR)"2.999.13";
+    ok(!CertVerifyCTLUsage(X509_ASN_ENCODING, CTL_CERT_SUBJECT_TYPE, (void *)Server, &Usage, 0, NULL, &Status), "Trusted\n");
+    ok(Status.dwError == CRYPT_E_NO_VERIFY_USAGE_CHECK && !Status.dwCtlEntryIndex, "Status %#lx, index %lu\n", Status.dwError,
+       Status.dwCtlEntryIndex);
+    ok(CryptUnregisterDefaultOIDFunction(X509_ASN_ENCODING, CRYPT_OID_VERIFY_CTL_USAGE_FUNC, Path), "Error %#lx\n", GetLastError());
+}
+
 static void
 CheckUsages(PCCERT_CONTEXT Client, PCCERT_CONTEXT Server, PCCERT_CONTEXT Signer)
 {
@@ -146,6 +185,9 @@ CheckUsages(PCCERT_CONTEXT Client, PCCERT_CONTEXT Server, PCCERT_CONTEXT Signer)
     AddCtl(Lists, ServerCtl, sizeof(ServerCtl), FALSE);
     AddCtl(Lists, ExpiredCtl, sizeof(ExpiredCtl), FALSE);
     AddCtl(Damaged, ServerCtl, sizeof(ServerCtl), TRUE);
+    AddCtl(Lists, TwoSignersCtl, sizeof(TwoSignersCtl), FALSE);
+    ok(CertAddEncodedCertificateToStore(Signers, X509_ASN_ENCODING, SmallKeyCert, sizeof(SmallKeyCert), CERT_STORE_ADD_NEW, NULL),
+       "Adding the first signer failed\n");
     ok(CertAddCertificateContextToStore(Signers, Signer, CERT_STORE_ADD_NEW, NULL), "Adding the signer failed\n");
 
     /* Learn, CertVerifyCTLUsage; the pages do not say which error an expired list or an unknown usage gives */
@@ -158,6 +200,9 @@ CheckUsages(PCCERT_CONTEXT Client, PCCERT_CONTEXT Server, PCCERT_CONTEXT Signer)
     CheckUsage("bad signature", Damaged, Signers, "2.999.10", Server, 0, CRYPT_E_NO_TRUSTED_SIGNER);
     CheckUsage("expired list", Lists, Signers, "2.999.12", Client, 0, CRYPT_E_VERIFY_USAGE_OFFLINE);
     CheckUsage("expired list, time not checked", Lists, Signers, "2.999.12", Client, CERT_VERIFY_NO_TIME_CHECK_FLAG, 0);
+    /* Learn, CryptMsgGetAndVerifySigner: signers are tried until one is verified */
+    CheckUsage("bad signature before a good one", Lists, Signers, "2.999.14", Server, 0, 0);
+    CheckDefaultProvider(Lists, Signers, Server);
 
     SetLastError(0xdeadbeef);
     ok(!CertVerifyCTLUsage(ENCODING, CTL_CERT_SUBJECT_TYPE, (void *)Server, &Usage, 0, NULL, &Status), "A short status was accepted\n");
@@ -234,11 +279,26 @@ CheckAdding(BOOL Crl)
         ok(GetLastError() == (DWORD)E_INVALIDARG, "%s: link in a collection, error %#lx\n", Name, GetLastError());
         CertCloseStore(Collection, 0);
         FREE(Link);
+        Link = NULL;
+        ok(AddLink(Store, Added, CERT_STORE_ADD_ALWAYS, &Link), "%s: linking inside a store failed with %#lx\n", Name, GetLastError());
+        FREE(Link);
     }
     FREE(Added);
     FREE(Context);
-    CertCloseStore(Links, 0);
-    CertCloseStore(Store, 0);
+    ok(CertCloseStore(Links, CERT_CLOSE_STORE_CHECK_FLAG), "%s: the store of the links is still in use\n", Name);
+    ok(CertCloseStore(Store, CERT_CLOSE_STORE_CHECK_FLAG), "%s: the store of the originals is still in use\n", Name);
+}
+
+static void
+CheckCertificateLink(void)
+{
+    HCERTSTORE Store = NewStore();
+    PCCERT_CONTEXT Cert = NULL;
+
+    ok(CertAddEncodedCertificateToStore(Store, X509_ASN_ENCODING, RootCert, sizeof(RootCert), CERT_STORE_ADD_NEW, &Cert), "No certificate\n");
+    ok(CertAddCertificateLinkToStore(Store, Cert, CERT_STORE_ADD_ALWAYS, NULL), "Linking failed with %#lx\n", GetLastError());
+    CertFreeCertificateContext(Cert);
+    ok(CertCloseStore(Store, CERT_CLOSE_STORE_CHECK_FLAG), "The store is still in use\n");
 }
 
 static void
@@ -300,6 +360,7 @@ START_TEST(CtlAndLinks)
     }
     CheckAdding(TRUE);
     CheckAdding(FALSE);
+    CheckCertificateLink();
     CheckFileProvider();
     CheckCrlFind();
     CertFreeCertificateContext(Client);

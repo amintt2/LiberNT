@@ -479,6 +479,9 @@ PCCTL_CONTEXT WINAPI CertCreateCTLContext(DWORD dwMsgAndCertEncodingType,
                 {
                     BYTE *data = CryptMemAlloc(cbCtlEncoded);
 
+#ifdef __LIBERNT__
+                    memset(&ctl->ctx, 0, sizeof(ctl->ctx));
+#endif
                     if (data)
                     {
                         memcpy(data, pbCtlEncoded, cbCtlEncoded);

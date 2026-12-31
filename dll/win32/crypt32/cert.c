@@ -33,6 +33,7 @@
 #include "rpc.h"
 #include "wine/debug.h"
 #include "crypt32_private.h"
+#include "crlselect.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(crypt);
 
@@ -1157,6 +1158,9 @@ BOOL WINAPI CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert,
     CERT_KEY_CONTEXT keyContext;
     DWORD size;
     PCCERT_CONTEXT cert_in_store = NULL;
+#ifdef __LIBERNT__
+    PCCERT_CONTEXT requested = pCert;
+#endif
 
     TRACE("(%p, %08lx, %p, %p, %p, %p)\n", pCert, dwFlags, pvReserved,
      phCryptProv, pdwKeySpec, pfCallerFreeProv);
@@ -1197,6 +1201,14 @@ BOOL WINAPI CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert,
         if (ret)
         {
             info = CryptMemAlloc(size);
+#ifdef __LIBERNT__
+            if (!info)
+            {
+                CertFreeCertificateContext(cert_in_store);
+                SetLastError(ERROR_OUTOFMEMORY);
+                return FALSE;
+            }
+#endif
             ret = CertGetCertificateContextProperty(pCert,
              CERT_KEY_PROV_INFO_PROP_ID, info, &size);
             if (ret)
@@ -1214,6 +1226,11 @@ BOOL WINAPI CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert,
         if (ret && keyContext.dwKeySpec == CERT_NCRYPT_KEY_SPEC &&
             !(dwFlags & CRYPT_ACQUIRE_NCRYPT_KEY_FLAGS))
             ret = FALSE;
+#ifdef __LIBERNT__
+        if (ret && requested != pCert && (dwFlags & CRYPT_ACQUIRE_COMPARE_KEY_FLAG) &&
+         !CertIsPrivateKeyOf(requested, keyContext.hCryptProv, keyContext.dwKeySpec))
+            ret = FALSE;
+#endif
         if (ret)
         {
             *phCryptProv = keyContext.hCryptProv;
@@ -1229,7 +1246,7 @@ BOOL WINAPI CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert,
          &keyContext.hCryptProv, &keyContext.dwKeySpec);
 #ifdef __LIBERNT__
         if (ret && (dwFlags & CRYPT_ACQUIRE_COMPARE_KEY_FLAG) &&
-         !CertIsPrivateKeyOf(pCert, keyContext.hCryptProv, keyContext.dwKeySpec))
+         !CertIsPrivateKeyOf(requested, keyContext.hCryptProv, keyContext.dwKeySpec))
         {
             if (keyContext.dwKeySpec == CERT_NCRYPT_KEY_SPEC)
                 NCryptFreeObject(keyContext.hCryptProv);
@@ -2200,6 +2217,13 @@ BOOL WINAPI CertVerifySubjectCertificateContext(PCCERT_CONTEXT pSubject,
     static const DWORD supportedFlags = CERT_STORE_REVOCATION_FLAG |
      CERT_STORE_SIGNATURE_FLAG | CERT_STORE_TIME_VALIDITY_FLAG;
 
+#ifdef __LIBERNT__
+    if (!pIssuer && (*pdwFlags & (CERT_STORE_SIGNATURE_FLAG | CERT_STORE_REVOCATION_FLAG)))
+    {
+        SetLastError(E_INVALIDARG);
+        return FALSE;
+    }
+#endif
     if (*pdwFlags & ~supportedFlags)
     {
         SetLastError(E_INVALIDARG);
@@ -2208,14 +2232,9 @@ BOOL WINAPI CertVerifySubjectCertificateContext(PCCERT_CONTEXT pSubject,
     if (*pdwFlags & CERT_STORE_REVOCATION_FLAG)
     {
 #ifdef __LIBERNT__
-        PCCRL_CONTEXT crl = NULL;
-        DWORD flags;
+        BOOL present;
+        PCCRL_CONTEXT crl = CrlFindNewest(pSubject->hCertStore, pSubject, pIssuer, TRUE, &present);
 
-        /* FIXME: what if the CRL has expired? */
-        do {
-            flags = CERT_STORE_SIGNATURE_FLAG;
-            crl = pIssuer ? CertGetCRLFromStore(pSubject->hCertStore, pIssuer, crl, &flags) : NULL;
-        } while (crl && flags);
         if (crl)
         {
             if (CertVerifyCRLRevocation(pSubject->dwCertEncodingType,
@@ -2223,6 +2242,7 @@ BOOL WINAPI CertVerifySubjectCertificateContext(PCCERT_CONTEXT pSubject,
                 *pdwFlags &= ~CERT_STORE_REVOCATION_FLAG;
             CertFreeCRLContext(crl);
         }
+        if (!present)
 #else
         DWORD flags = 0;
         PCCRL_CONTEXT crl = CertGetCRLFromStore(pSubject->hCertStore, pSubject,
@@ -2235,8 +2255,8 @@ BOOL WINAPI CertVerifySubjectCertificateContext(PCCERT_CONTEXT pSubject,
              pSubject->pCertInfo, 1, (PCRL_INFO *)&crl->pCrlInfo))
                 *pdwFlags &= CERT_STORE_REVOCATION_FLAG;
         }
-#endif
         else
+#endif
             *pdwFlags |= CERT_STORE_NO_CRL_FLAG;
     }
     if (*pdwFlags & CERT_STORE_TIME_VALIDITY_FLAG)

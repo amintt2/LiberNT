@@ -6,7 +6,6 @@
  */
 
 #define CRYPT_OID_INFO_HAS_EXTRA_FIELDS
-#include <stdlib.h>
 #include <stdarg.h>
 #include <windef.h>
 #include <winbase.h>
@@ -15,6 +14,7 @@
 
 #define STRONG_RSA_BITS 2047
 #define STRONG_ECDSA_BITS 256
+#define SERIALIZED_FLAGS (CERT_STRONG_SIGN_ENABLE_CRL_CHECK | CERT_STRONG_SIGN_ENABLE_OCSP_CHECK)
 
 static BOOL
 StrongSignIsSha2(PCWSTR Hash)
@@ -29,11 +29,30 @@ StrongSignIsKeyIdentifier(const CERT_STRONG_SIGN_PARA *Para)
     return !strcmp(Para->pszOID, szOID_CERT_STRONG_KEY_OS_1);
 }
 
+/* Returns MAXDWORD, which no key satisfies, when the text up to the next pair is not a number */
+DWORD
+StrongSignReadBits(const WCHAR *Text)
+{
+    DWORD Bits = 0;
+
+    if (!*Text || *Text == L';')
+        return MAXDWORD;
+    for (; *Text && *Text != L';'; Text++)
+    {
+        if (*Text < L'0' || *Text > L'9' || Bits > MAXWORD)
+            return MAXDWORD;
+        Bits = Bits * 10 + (*Text - L'0');
+    }
+    return Bits;
+}
+
 BOOL
-StrongSignIsValid(const CERT_STRONG_SIGN_PARA *Para)
+StrongSignIsValid(const CERT_STRONG_SIGN_PARA *Para, DWORD Flags)
 {
     if (!Para || Para->cbSize != sizeof(*Para) || !Para->pvInfo ||
-        (Para->dwInfoChoice != CERT_STRONG_SIGN_SERIALIZED_INFO_CHOICE && Para->dwInfoChoice != CERT_STRONG_SIGN_OID_INFO_CHOICE))
+        (Para->dwInfoChoice != CERT_STRONG_SIGN_SERIALIZED_INFO_CHOICE && Para->dwInfoChoice != CERT_STRONG_SIGN_OID_INFO_CHOICE) ||
+        (Para->dwInfoChoice == CERT_STRONG_SIGN_SERIALIZED_INFO_CHOICE && (Para->pSerializedInfo->dwFlags & ~SERIALIZED_FLAGS)) ||
+        (Flags & ~CERT_CHAIN_STRONG_SIGN_DISABLE_END_CHECK_FLAG))
     {
         SetLastError(E_INVALIDARG);
         return FALSE;
@@ -82,7 +101,7 @@ StrongSignAllowsKey(const CERT_STRONG_SIGN_PARA *Para, CERT_PUBLIC_KEY_INFO *Key
     if (!Para->pSerializedInfo->pwszCNGPubKeyMinBitLengths)
         return TRUE;
     Minimum = CRYPT_FindStrongSignPair(Para->pSerializedInfo->pwszCNGPubKeyMinBitLengths, KeyName, NULL);
-    return Minimum && Bits >= wcstoul(Minimum, NULL, 10);
+    return Minimum && Bits >= StrongSignReadBits(Minimum);
 }
 
 BOOL WINAPI
@@ -96,7 +115,7 @@ CertIsStrongHashToSign(PCCERT_STRONG_SIGN_PARA Para, LPCWSTR Hash, PCCERT_CONTEX
         SetLastError(E_INVALIDARG);
         return FALSE;
     }
-    if (!StrongSignIsValid(Para))
+    if (!StrongSignIsValid(Para, 0))
         return FALSE;
     if ((Key && (!KeyName || !StrongSignAllowsKey(Para, Key))) || !StrongSignAllowsHash(Para, Hash, KeyName))
     {
@@ -126,13 +145,12 @@ static BOOL
 StrongSignCoversRevocation(const CERT_STRONG_SIGN_PARA *Para)
 {
     return Para->dwInfoChoice == CERT_STRONG_SIGN_OID_INFO_CHOICE ||
-           (Para->pSerializedInfo->dwFlags & (CERT_STRONG_SIGN_ENABLE_CRL_CHECK | CERT_STRONG_SIGN_ENABLE_OCSP_CHECK));
+           (Para->pSerializedInfo->dwFlags & SERIALIZED_FLAGS);
 }
 
 void
-StrongSignCheckChain(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Para, DWORD Flags, BOOL Revocation)
+StrongSignCheckChain(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Para, DWORD Flags)
 {
-    const DWORD Unknown = CERT_TRUST_IS_OFFLINE_REVOCATION | CERT_TRUST_REVOCATION_STATUS_UNKNOWN;
     const DWORD Weak = CERT_TRUST_HAS_WEAK_SIGNATURE | CERT_TRUST_IS_NOT_SIGNATURE_VALID;
     DWORD i, j;
 
@@ -155,11 +173,40 @@ StrongSignCheckChain(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Par
             Chain->TrustStatus.dwErrorStatus |= Weak;
         }
     }
+}
+
+static BOOL
+RevocationWasAsked(const CERT_CHAIN_CONTEXT *Chain, DWORD i, DWORD j, DWORD Flags)
+{
+    const CERT_SIMPLE_CHAIN *Simple = Chain->rgpChain[i];
+
+    if (Flags & CERT_CHAIN_REVOCATION_CHECK_END_CERT)
+        return !i && !j;
+    if (!(Flags & (CERT_CHAIN_REVOCATION_CHECK_CHAIN | CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT)))
+        return FALSE;
+    return j + 1 < Simple->cElement || !CRYPT_IsCertificateSelfSigned(Simple->rgpElement[j]->pCertContext);
+}
+
+void
+StrongSignCheckRevocation(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Para, DWORD Flags)
+{
+    const DWORD Unknown = CERT_TRUST_IS_OFFLINE_REVOCATION | CERT_TRUST_REVOCATION_STATUS_UNKNOWN;
+    DWORD i, j;
+
+    if (!StrongSignCoversRevocation(Para))
+        return;
     /* FIXME: the signatures of CRLs and OCSP responses are not rated, so their answers count as offline */
-    if (Revocation && StrongSignCoversRevocation(Para))
+    for (i = 0; i < Chain->cChain; i++)
     {
-        Chain->rgpChain[0]->rgpElement[0]->TrustStatus.dwErrorStatus |= Unknown;
-        Chain->rgpChain[0]->TrustStatus.dwErrorStatus |= Unknown;
-        Chain->TrustStatus.dwErrorStatus |= Unknown;
+        for (j = 0; j < Chain->rgpChain[i]->cElement; j++)
+        {
+            CERT_TRUST_STATUS *Status = &Chain->rgpChain[i]->rgpElement[j]->TrustStatus;
+
+            if (!RevocationWasAsked(Chain, i, j, Flags) || (Status->dwErrorStatus & CERT_TRUST_IS_REVOKED))
+                continue;
+            Status->dwErrorStatus |= Unknown;
+            Chain->rgpChain[i]->TrustStatus.dwErrorStatus |= Unknown;
+            Chain->TrustStatus.dwErrorStatus |= Unknown;
+        }
     }
 }
