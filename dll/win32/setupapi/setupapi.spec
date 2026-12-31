@@ -258,8 +258,8 @@
 @ stdcall SetupAddToSourceListW(long wstr)
 @ stdcall SetupAdjustDiskSpaceListA(ptr str int64 ptr long)
 @ stdcall SetupAdjustDiskSpaceListW(ptr wstr int64 ptr long)
-@ stub SetupBackupErrorA
-@ stub SetupBackupErrorW
+@ stdcall SetupBackupErrorA(ptr str str str long long)
+@ stdcall SetupBackupErrorW(ptr wstr wstr wstr long long)
 @ stdcall SetupCancelTemporarySourceList()
 @ stdcall SetupCloseFileQueue(ptr)
 @ stdcall SetupCloseInfFile(long)
@@ -529,8 +529,8 @@
 @ stdcall SetupPromptReboot(ptr ptr long)
 @ stdcall SetupQueryDrivesInDiskSpaceListA(ptr ptr long ptr)
 @ stdcall SetupQueryDrivesInDiskSpaceListW(ptr ptr long ptr)
-@ stub SetupQueryFileLogA
-@ stub SetupQueryFileLogW
+@ stdcall SetupQueryFileLogA(ptr str str long ptr long ptr)
+@ stdcall SetupQueryFileLogW(ptr wstr wstr long ptr long ptr)
 @ stdcall SetupQueryInfFileInformationA(ptr long str long ptr)
 @ stdcall SetupQueryInfFileInformationW(ptr long wstr long ptr)
 @ stdcall SetupQueryInfOriginalFileInformationA(ptr long ptr ptr)
@@ -557,8 +557,8 @@
 @ stdcall SetupQueueRenameSectionA(long long long str)
 @ stdcall SetupQueueRenameSectionW(long long long wstr)
 @ stdcall SetupQueueRenameW(long wstr wstr wstr wstr)
-@ stub SetupRemoveFileLogEntryA
-@ stub SetupRemoveFileLogEntryW
+@ stdcall SetupRemoveFileLogEntryA(ptr str str)
+@ stdcall SetupRemoveFileLogEntryW(ptr wstr wstr)
 @ stdcall SetupRemoveFromDiskSpaceListA(ptr str long ptr long)
 @ stdcall SetupRemoveFromDiskSpaceListW(ptr wstr long ptr long)
 @ stdcall SetupRemoveFromSourceListA(long str)
@@ -573,8 +573,8 @@
 @ stdcall SetupScanFileQueueA(long long long ptr ptr ptr)
 @ stdcall SetupScanFileQueueW(long long long ptr ptr ptr)
 @ stdcall SetupSetDirectoryIdA(long long str)
-@ stub SetupSetDirectoryIdExA
-@ stub SetupSetDirectoryIdExW
+@ stdcall SetupSetDirectoryIdExA(ptr long str long long ptr)
+@ stdcall SetupSetDirectoryIdExW(ptr long wstr long long ptr)
 @ stdcall SetupSetDirectoryIdW(long long wstr)
 @ stdcall SetupSetFileQueueAlternatePlatformA(ptr ptr str)
 @ stdcall SetupSetFileQueueAlternatePlatformW(ptr ptr wstr)

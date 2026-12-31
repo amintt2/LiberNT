@@ -24,6 +24,7 @@ list(APPEND SOURCE
     diskspace.c
     driver.c
     drvstore.c
+    filelog.c
     infusers.c
     install.c
     interface.c
@@ -31,6 +32,7 @@ list(APPEND SOURCE
     parser.c
     query.c
     queue.c
+    queueerr.c
     setupcab.c
     stringtable.c
     srclist.c

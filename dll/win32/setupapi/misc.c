@@ -1974,7 +1974,15 @@ HSPFILELOG WINAPI SetupInitializeFileLogW(LPCWSTR LogFileName, DWORD Flags)
         }
 
         /* append path */
-        wcscat(Windir, L"repair\\setup.log");
+        if (wcslen(Windir) + ARRAYSIZE(L"\\repair\\setup.log") > MAX_PATH)
+        {
+            SetLastError(ERROR_FILENAME_EXCED_RANGE);
+            return INVALID_HANDLE_VALUE;
+        }
+        wcscat(Windir, L"\\repair");
+        if (!(Flags & SPFILELOG_QUERYONLY))
+            CreateDirectoryW(Windir, NULL);
+        wcscat(Windir, L"\\setup.log");
     }
     else
     {
@@ -1984,11 +1992,16 @@ HSPFILELOG WINAPI SetupInitializeFileLogW(LPCWSTR LogFileName, DWORD Flags)
             SetLastError(ERROR_INVALID_PARAMETER);
             return INVALID_HANDLE_VALUE;
         }
-        /* copy filename */
-        wcsncpy(Windir, LogFileName, MAX_PATH);
+        ret = GetFullPathNameW(LogFileName, MAX_PATH, Windir, NULL);
+        if (!ret || ret >= MAX_PATH)
+        {
+            if (ret)
+                SetLastError(ERROR_FILENAME_EXCED_RANGE);
+            return INVALID_HANDLE_VALUE;
+        }
     }
 
-    if (FileExists(Windir, NULL))
+    if (!(Flags & SPFILELOG_QUERYONLY) && FileExists(Windir, NULL))
     {
         /* take ownership */
         ret = TakeOwnershipOfFile(Windir);
@@ -2021,7 +2034,7 @@ HSPFILELOG WINAPI SetupInitializeFileLogW(LPCWSTR LogFileName, DWORD Flags)
                        (Flags & SPFILELOG_QUERYONLY) ? GENERIC_READ : GENERIC_WRITE,
                        FILE_SHARE_READ | FILE_SHARE_WRITE,
                        NULL,
-                       OPEN_ALWAYS,
+                       (Flags & SPFILELOG_QUERYONLY) ? OPEN_EXISTING : OPEN_ALWAYS,
                        FILE_ATTRIBUTE_NORMAL,
                        NULL);
 
