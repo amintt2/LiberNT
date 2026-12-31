@@ -305,6 +305,14 @@ Used Version: 2.4.2 (as bundled in Wine-11.14 libs/fluidsynth)
 License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html)
 URL: https://www.fluidsynth.org/
 
+Title: busybox-w32
+Path: submodules/busybox-w32 (feed)
+Path: base/applications/unixtools
+Used Version: FRP-6354 (5f09fb446adf81d005f0aad9dc47eca19ac3b74c)
+License: GPL-2.0 (https://spdx.org/licenses/GPL-2.0-only.html)
+URL: https://github.com/rmyorston/busybox-w32
+Modifications: none; built as a program of its own that no LiberNT code is linked with, from its Unicode configuration with the changes of base/applications/unixtools/busybox.config
+
 Title: bzip2
 Path: submodules/bzip2 (feed)
 Path: sdk/lib/3rdparty/bzip2

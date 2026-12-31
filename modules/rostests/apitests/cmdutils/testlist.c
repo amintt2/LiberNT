@@ -47,6 +47,7 @@ extern void func_timeout_empty_values(void);
 extern void func_timeout_value_whitespace(void);
 extern void func_tree(void);
 extern void func_tzutil(void);
+extern void func_unixtools(void);
 extern void func_wevtutil(void);
 extern void func_wmic(void);
 extern void func_where(void);
@@ -105,6 +106,7 @@ const struct test winetest_testlist[] =
     { "timeout_value_whitespace", func_timeout_value_whitespace },
     { "tree", func_tree },
     { "tzutil", func_tzutil },
+    { "unixtools", func_unixtools },
     { "wevtutil", func_wevtutil },
     { "wmic", func_wmic },
     { "where", func_where },

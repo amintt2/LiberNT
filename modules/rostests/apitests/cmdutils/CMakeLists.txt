@@ -33,6 +33,7 @@ list(APPEND SOURCE
     testlist.c
     where_option_errors.c
     tzutil.c
+    unixtools.c
     wevtutil.c
     wmic.c
     where.c
