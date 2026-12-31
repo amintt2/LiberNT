@@ -587,16 +587,29 @@ START_TEST(FileApis2)
 {
     WCHAR Temp[MAX_PATH], Name[MAX_PATH];
     BOOL HaveJunction;
+    DWORD Length;
 
     Load();
-    GetTempPathW(ARRAYSIZE(Temp), Temp);
-    GetLongPathNameW(Temp, Temp, ARRAYSIZE(Temp));
-    StringCchPrintfW(Base, ARRAYSIZE(Base), L"%sfileapis2_%lu", Temp, GetCurrentProcessId());
+    Length = GetTempPathW(ARRAYSIZE(Temp), Temp);
+    if (Length != 0 && Length < ARRAYSIZE(Temp))
+        Length = GetLongPathNameW(Temp, Temp, ARRAYSIZE(Temp));
+    /* The names below Base are at most 40 characters long */
+    if (Length == 0 || Length >= ARRAYSIZE(Temp) ||
+        FAILED(StringCchPrintfW(Base, ARRAYSIZE(Base) - 40, L"%sfileapis2_%lu_%lu", Temp, GetCurrentProcessId(), GetTickCount())))
+    {
+        skip("No usable temporary path: %lu\n", GetLastError());
+        return;
+    }
     Join(Target, Base, L"target");
     Join(Junction, Base, L"junction");
-    if (!CreateDirectoryW(Base, NULL) || !CreateDirectoryW(Target, NULL))
+    if (!CreateDirectoryW(Base, NULL))
     {
         skip("No directory for the test: %lu\n", GetLastError());
+        return;
+    }
+    if (!CreateDirectoryW(Target, NULL))
+    {
+        skip("No target directory for the test: %lu\n", GetLastError());
         RemoveDirectoryW(Base);
         return;
     }
