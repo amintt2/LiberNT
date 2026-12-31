@@ -147,7 +147,7 @@ static void TestMultiHashHandles(void)
                 continue;
             Status = CreateMultiHash(Algorithm, &Hash, 2, NULL, 0, Cases[Index].KeySize ? Key : NULL,
                                      Cases[Index].KeySize, 0);
-            ok(!Status == Cases[Index].Accepted && !Hash == !Cases[Index].Accepted, "Case %lu, pass %lu: 0x%08lx\n",
+            ok((!Status) == Cases[Index].Accepted && !Hash == !Cases[Index].Accepted, "Case %lu, pass %lu: 0x%08lx\n",
                Index, Pass, Status);
             if (!Status)
             {
@@ -184,7 +184,7 @@ static void TestMultiHashBuffer(BCRYPT_ALG_HANDLE Algorithm, const BCRYPT_MULTI_
         Hash = NULL;
         Status = CreateMultiHash(Algorithm, &Hash, Cases[Index].Count, Cases[Index].Object, Cases[Index].Size, NULL, 0,
                                  0);
-        ok(!Status == Cases[Index].Accepted && !Hash == !Cases[Index].Accepted, "Buffer %lu: 0x%08lx\n", Index, Status);
+        ok((!Status) == Cases[Index].Accepted && !Hash == !Cases[Index].Accepted, "Buffer %lu: 0x%08lx\n", Index, Status);
         if (!Status)
             BCryptDestroyHash(Hash);
     }
