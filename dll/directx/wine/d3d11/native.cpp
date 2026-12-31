@@ -6252,6 +6252,22 @@ static bool NativeBoxInside(const NativeTextureInfo *texture, UINT subresource, 
     return box->right <= width && box->bottom <= height && box->back <= max(1u, texture->depth >> level);
 }
 
+static bool NativeCopyInside(const NativeTextureInfo *dst, UINT dst_subresource, UINT x, UINT y, UINT z,
+        const NativeTextureInfo *src, UINT src_subresource, const D3D11_BOX *box)
+{
+    if (!NativeBoxInside(src, src_subresource, box)) return false;
+    UINT level = src_subresource % src->desc.MipLevels;
+    UINT dst_edge = NativeBlockEdge(dst->desc.Format), src_edge = NativeBlockEdge(src->desc.Format);
+    UINT width = box ? box->right - box->left : max(1u, src->desc.Width >> level);
+    UINT height = box ? box->bottom - box->top : max(1u, src->desc.Height >> level);
+    UINT depth = box ? box->back - box->front : max(1u, src->depth >> level);
+    width = (width + src_edge - 1) / src_edge * dst_edge;
+    height = (height + src_edge - 1) / src_edge * dst_edge;
+    if (x > UINT_MAX - width || y > UINT_MAX - height || z > UINT_MAX - depth) return false;
+    D3D11_BOX target = {x, y, z, x + width, y + height, z + depth};
+    return NativeBoxInside(dst, dst_subresource, &target);
+}
+
 static bool NativeChromaRegionAligned(DXGI_FORMAT format, const D3D11_BOX *box, UINT x, UINT y)
 {
     /* TODO: the alignment rule for P010, P016 and the other subsampled formats */
@@ -6355,6 +6371,7 @@ void NativeContext::CopyRegion(ID3D11Resource *dst, UINT dst_subresource, UINT x
         y = area.top;
         box = &part;
     }
+    else if (!NativeCopyInside(d, dst_subresource, x, y, z, s, src_subresource, box)) return;
     NativeWaitPendingRelease(dst, device);
     NativeCopyRegion(device, d->handle, dst_subresource, x, y, z, s->handle, src_subresource,
             reinterpret_cast<const D3D10_DDI_BOX *>(box), flags);
