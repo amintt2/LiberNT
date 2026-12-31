@@ -992,14 +992,20 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
 {
     UINT x, y;
     INT i;
+#ifdef __LIBERNT__
+    /* the default does not apply to a category with adjustments of its own */
+    const ColorAdjustType fallback = has_own_adjustments(attributes, type) ? type : ColorAdjustTypeDefault;
+#else
+    const ColorAdjustType fallback = ColorAdjustTypeDefault;
+#endif
 
     if ((attributes->noop[type] == IMAGEATTR_NOOP_UNDEFINED &&
-            attributes->noop[ColorAdjustTypeDefault] == IMAGEATTR_NOOP_SET) ||
+            attributes->noop[fallback] == IMAGEATTR_NOOP_SET) ||
             (attributes->noop[type] == IMAGEATTR_NOOP_SET))
         return fmt;
 
     if (attributes->colorkeys[type].enabled ||
-        attributes->colorkeys[ColorAdjustTypeDefault].enabled)
+        attributes->colorkeys[fallback].enabled)
     {
         const struct color_key *key;
         BYTE min_blue, min_green, min_red;
@@ -1011,7 +1017,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
         if (attributes->colorkeys[type].enabled)
             key = &attributes->colorkeys[type];
         else
-            key = &attributes->colorkeys[ColorAdjustTypeDefault];
+            key = &attributes->colorkeys[fallback];
 
         min_blue = key->low&0xff;
         min_green = (key->low>>8)&0xff;
@@ -1037,7 +1043,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
     }
 
     if (attributes->colorremaptables[type].enabled ||
-        attributes->colorremaptables[ColorAdjustTypeDefault].enabled)
+        attributes->colorremaptables[fallback].enabled)
     {
         const struct color_remap_table *table;
 
@@ -1047,7 +1053,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
         if (attributes->colorremaptables[type].enabled)
             table = &attributes->colorremaptables[type];
         else
-            table = &attributes->colorremaptables[ColorAdjustTypeDefault];
+            table = &attributes->colorremaptables[fallback];
 
         for (y=0; y<height; y++)
             for (x=0; x<width; x++)
@@ -1066,7 +1072,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
     }
 
     if (attributes->colormatrices[type].enabled ||
-        attributes->colormatrices[ColorAdjustTypeDefault].enabled)
+        attributes->colormatrices[fallback].enabled)
     {
         const struct color_matrix *colormatrices;
         int color_matrix[5][5];
@@ -1079,7 +1085,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
         if (attributes->colormatrices[type].enabled)
             colormatrices = &attributes->colormatrices[type];
         else
-            colormatrices = &attributes->colormatrices[ColorAdjustTypeDefault];
+            colormatrices = &attributes->colormatrices[fallback];
 
         identity = round_color_matrix(&colormatrices->colormatrix, color_matrix);
 
@@ -1110,7 +1116,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
     }
 
     if (attributes->gamma_enabled[type] ||
-        attributes->gamma_enabled[ColorAdjustTypeDefault])
+        attributes->gamma_enabled[fallback])
     {
         REAL gamma;
 
@@ -1120,7 +1126,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
         if (attributes->gamma_enabled[type])
             gamma = attributes->gamma[type];
         else
-            gamma = attributes->gamma[ColorAdjustTypeDefault];
+            gamma = attributes->gamma[fallback];
 
         for (y=0; y<height; y++)
             for (x=0; x<width; x++)
@@ -1143,9 +1149,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
     }
 
 #ifdef __LIBERNT__
-    /* the default does not apply to a category with adjustments of its own */
-    if (attributes->threshold_enabled[type] ||
-        (attributes->threshold_enabled[ColorAdjustTypeDefault] && !has_own_adjustments(attributes, type)))
+    if (attributes->threshold_enabled[type] || attributes->threshold_enabled[fallback])
     {
         REAL limit;
 
@@ -1155,7 +1159,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
         if (attributes->threshold_enabled[type])
             limit = attributes->threshold[type] * 255.0f;
         else
-            limit = attributes->threshold[ColorAdjustTypeDefault] * 255.0f;
+            limit = attributes->threshold[fallback] * 255.0f;
 
         for (y=0; y<height; y++)
             for (x=0; x<width; x++)
