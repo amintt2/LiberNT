@@ -122,6 +122,26 @@ CancelCallback(PVOID Context, NL_NETWORK_CONNECTIVITY_HINT Hint)
     ok(CancelMibChangeNotify2(*Handle) == NO_ERROR, "Cancelling inside the callback failed\n");
 }
 
+/* Without a setting the cost is unknown, also for a connected interface */
+static NL_NETWORK_CONNECTIVITY_COST_HINT
+ExpectedCost(const MIB_IF_ROW2 *Row)
+{
+    DWORD Value, Size = sizeof(Value);
+    PCWSTR Medium = L"Default";
+
+    if (Row->Type == IF_TYPE_ETHERNET_CSMACD)
+        Medium = L"Ethernet";
+    else if (Row->Type == IF_TYPE_IEEE80211)
+        Medium = L"WiFi";
+    if (RegGetValueW(HKEY_LOCAL_MACHINE,
+                     L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\DefaultMediaCost",
+                     Medium, RRF_RT_REG_DWORD, NULL, &Value, &Size) || (Value != 1 && Value != 2))
+    {
+        return NetworkConnectivityCostHintUnknown;
+    }
+    return Value == 2 ? NetworkConnectivityCostHintFixed : NetworkConnectivityCostHintUnrestricted;
+}
+
 static VOID
 TestHints(VOID)
 {
@@ -147,8 +167,15 @@ TestHints(VOID)
             memset(&One, 0xcc, sizeof(One));
             Error = pGetNetworkConnectivityHintForInterface(Table->Table[i].InterfaceIndex, &One);
             ok(Error == NO_ERROR, "Interface %lu: error %lu\n", Table->Table[i].InterfaceIndex, Error);
-            if (!Error)
-                Best = max(Best, Rank(One.ConnectivityLevel));
+            if (Error)
+                continue;
+            Best = max(Best, Rank(One.ConnectivityLevel));
+            if (Rank(One.ConnectivityLevel))
+                ok(One.ConnectivityCost == ExpectedCost(&Table->Table[i]), "Interface %lu: cost %d, expected %d\n",
+                   Table->Table[i].InterfaceIndex, One.ConnectivityCost, ExpectedCost(&Table->Table[i]));
+            else
+                ok(One.ConnectivityCost == NetworkConnectivityCostHintUnknown, "Interface %lu: cost %d\n",
+                   Table->Table[i].InterfaceIndex, One.ConnectivityCost);
         }
         FreeMibTable(Table);
         ok(Best == Rank(Hint.ConnectivityLevel), "Best interface %lu, aggregate level %d\n", Best, Hint.ConnectivityLevel);
@@ -267,8 +294,10 @@ static VOID
 TestDnsSettings(VOID)
 {
     DNS_SETTINGS Settings = { DNS_SETTINGS_VERSION1 }, Changed = { DNS_SETTINGS_VERSION1 }, Check = { DNS_SETTINGS_VERSION1 };
+    static const WCHAR Parameters[] = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
     WCHAR Name[256];
     DWORD Size = ARRAYSIZE(Name), Error;
+    LSTATUS Saved;
 
     Error = pGetDnsSettings(&Settings);
     ok(Error == NO_ERROR, "Error %lu\n", Error);
@@ -277,6 +306,15 @@ TestDnsSettings(VOID)
     ok(GetComputerNameExW(ComputerNameDnsHostname, Name, &Size), "Error %lu\n", GetLastError());
     ok(Settings.Hostname && !_wcsicmp(Settings.Hostname, Name), "Host name %s, expected %s\n",
        wine_dbgstr_w(Settings.Hostname), wine_dbgstr_w(Name));
+
+    Saved = RegGetValueW(HKEY_LOCAL_MACHINE, Parameters, L"SearchList", RRF_RT_ANY, NULL, NULL, NULL);
+    ok(Saved == ERROR_SUCCESS || Saved == ERROR_FILE_NOT_FOUND, "Error %ld\n", Saved);
+    if (Saved == ERROR_SUCCESS && !Settings.SearchList)
+    {
+        skip("The search list cannot be restored\n");
+        pFreeDnsSettings(&Settings);
+        return;
+    }
 
     Changed.Flags = DNS_SETTING_SEARCHLIST;
     Changed.SearchList = L"one.example,two.example";
@@ -298,6 +336,11 @@ TestDnsSettings(VOID)
         }
         Changed.SearchList = Settings.SearchList ? Settings.SearchList : L"";
         ok(pSetDnsSettings(&Changed) == NO_ERROR, "The search list was not restored\n");
+        if (Saved == ERROR_FILE_NOT_FOUND)
+        {
+            Saved = RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, Parameters, L"SearchList");
+            ok(Saved == ERROR_SUCCESS || Saved == ERROR_FILE_NOT_FOUND, "Error %ld\n", Saved);
+        }
     }
     pFreeDnsSettings(&Settings);
 }
