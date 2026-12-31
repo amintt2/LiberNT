@@ -240,6 +240,29 @@ WCHAR * CDECL ldap_first_attributeW( LDAP *ld, WLDAP32_LDAPMessage *entry, WLDAP
     return ret;
 }
 
+#ifdef __LIBERNT__
+/* Returns the message for msgU from the list that starts at first, or adds it at the end */
+static WLDAP32_LDAPMessage *get_message( LDAP *ld, WLDAP32_LDAPMessage *first, LDAPMessage *msgU )
+{
+    WLDAP32_LDAPMessage *msg = first;
+
+    while (MSG(msg) != msgU)
+    {
+        if (!msg->lm_next)
+        {
+            if (!(msg->lm_next = calloc( 1, sizeof(*msg) )))
+            {
+                ld->ld_errno = WLDAP32_LDAP_NO_MEMORY;
+                return NULL;
+            }
+            MSG(msg->lm_next) = msgU;
+        }
+        msg = msg->lm_next;
+    }
+    return msg;
+}
+#endif
+
 /***********************************************************************
  *      ldap_first_entry     (WLDAP32.@)
 */
@@ -250,10 +273,14 @@ WLDAP32_LDAPMessage * CDECL WLDAP32_ldap_first_entry( LDAP *ld, WLDAP32_LDAPMess
     TRACE( "(%p, %p)\n", ld, res );
 
     if (ld && res && (msgU = ldap_first_entry( CTX(ld), MSG(res) )))
+#ifdef __LIBERNT__
+        return get_message( ld, res, msgU );
+#else
     {
         assert( msgU == MSG(res) );
         return res;
     }
+#endif
     return NULL;
 }
 
@@ -266,11 +293,16 @@ WLDAP32_LDAPMessage * CDECL WLDAP32_ldap_first_reference( LDAP *ld, WLDAP32_LDAP
 
     TRACE( "(%p, %p)\n", ld, res );
 
+#ifdef __LIBERNT__
+    if (ld && res && (msgU = ldap_first_reference( CTX(ld), MSG(res) )))
+        return get_message( ld, res, msgU );
+#else
     if (ld && (msgU = ldap_first_reference( CTX(ld), MSG(res) )))
     {
         assert( msgU == MSG(res) );
         return res;
     }
+#endif
     return NULL;
 }
 
@@ -359,12 +391,18 @@ WCHAR * CDECL ldap_next_attributeW( LDAP *ld, WLDAP32_LDAPMessage *entry, WLDAP3
  */
 WLDAP32_LDAPMessage * CDECL WLDAP32_ldap_next_entry( LDAP *ld, WLDAP32_LDAPMessage *entry )
 {
+#ifndef __LIBERNT__
     WLDAP32_LDAPMessage *msg = NULL;
+#endif
     LDAPMessage *msgU;
 
     TRACE( "(%p, %p)\n", ld, entry );
 
     if (!ld || !entry) return NULL;
+#ifdef __LIBERNT__
+    if (!(msgU = ldap_next_entry( CTX(ld), MSG(entry) ))) return NULL;
+    return get_message( ld, entry, msgU );
+#else
 
     if (entry->lm_next) return entry->lm_next;
 
@@ -382,6 +420,7 @@ WLDAP32_LDAPMessage * CDECL WLDAP32_ldap_next_entry( LDAP *ld, WLDAP32_LDAPMessa
     MSG(msg) = msgU;
     entry->lm_next = msg;
     return msg;
+#endif
 }
 
 /***********************************************************************
@@ -389,12 +428,18 @@ WLDAP32_LDAPMessage * CDECL WLDAP32_ldap_next_entry( LDAP *ld, WLDAP32_LDAPMessa
  */
 WLDAP32_LDAPMessage * CDECL WLDAP32_ldap_next_reference( LDAP *ld, WLDAP32_LDAPMessage *entry )
 {
+#ifndef __LIBERNT__
     WLDAP32_LDAPMessage *msg = NULL;
+#endif
     LDAPMessage *msgU;
 
     TRACE( "(%p, %p)\n", ld, entry );
 
     if (!ld || !entry) return NULL;
+#ifdef __LIBERNT__
+    if (!(msgU = ldap_next_reference( CTX(ld), MSG(entry) ))) return NULL;
+    return get_message( ld, entry, msgU );
+#else
 
     if (entry->lm_next) return entry->lm_next;
 
@@ -412,6 +457,7 @@ WLDAP32_LDAPMessage * CDECL WLDAP32_ldap_next_reference( LDAP *ld, WLDAP32_LDAPM
     MSG(msg) = msgU;
     entry->lm_next = msg;
     return msg;
+#endif
 }
 
 /***********************************************************************
