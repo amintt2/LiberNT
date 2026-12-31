@@ -27,6 +27,7 @@ list(APPEND SOURCE
     StartButton.c
     StartIcons.cpp
     StartPanel.c
+    StartPath.cpp
     StartSearchCommand.c
     TaskbarAddTab.c
     TaskPreview.c
