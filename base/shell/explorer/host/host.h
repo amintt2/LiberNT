@@ -64,6 +64,7 @@ struct TaskbarSettings
     DWORD GlomLevel;
     DWORD SearchMode;
     TASKBAR_PLACEMENT sr;
+    DWORD PlacementDpi;
 
     BOOL Load();
     BOOL Save();

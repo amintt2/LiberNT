@@ -2354,6 +2354,7 @@ class CTrayWindow :
 
     RECT m_TrayRects[4];
     SIZE m_TraySize;
+    BOOL m_WasStrip;
 
     HWND m_RunFileDlgOwner;
 
@@ -2445,6 +2446,7 @@ public:
         ZeroMemory(m_SolidHooks, sizeof(m_SolidHooks));
         ZeroMemory(&m_TrayRects, sizeof(m_TrayRects));
         ZeroMemory(&m_TraySize, sizeof(m_TraySize));
+        m_WasStrip = FALSE;
         ZeroMemory(&m_AutoHideOffset, sizeof(m_AutoHideOffset));
         ZeroMemory(&m_MouseTrackingInfo, sizeof(m_MouseTrackingInfo));
     }
@@ -3905,6 +3907,32 @@ ChangePos:
         return m_StripRoom;
     }
 
+    static BOOL IsDefaultStripHeight(LONG Height)
+    {
+        static const UINT Scales[] = { 96, 120, 144, 168, 192 };
+
+        for (UINT i = 0; i < _countof(Scales); ++i)
+        {
+            INT Row = max(MulDiv(40, Scales[i], 96), 2 * GetSystemMetricsForDpi(SM_CYCAPTION, Scales[i]));
+
+            if (Height == MulDiv(48, Scales[i], 96) || Height == Row - GetSystemMetricsForDpi(SM_CYEDGE, Scales[i]))
+                return TRUE;
+        }
+        return FALSE;
+    }
+
+    INT GetStripHeight()
+    {
+        INT Default = GetDefaultTrayHeight(), Saved = g_TaskbarSettings.sr.Size.cy;
+
+        if (g_TaskbarSettings.PlacementDpi)
+            Saved = MulDiv(Saved, ShellScaleForDpi(96), g_TaskbarSettings.PlacementDpi);
+        /* Without its scale a default of another scale looks like a chosen height */
+        else if (IsDefaultStripHeight(Saved))
+            Saved = Default;
+        return max(Default, Saved);
+    }
+
     LRESULT OnThemeRelayout(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         RECT rcScreen;
@@ -3919,7 +3947,8 @@ ChangePos:
         /* Reset to the same one-row height used by the original startup
            path. The task band can grow it only when the active theme has
            explicitly requested the modern row height. */
-        m_TraySize.cy = GetDefaultTrayHeight();
+        m_TraySize.cy = m_WasStrip && IsTaskStrip() ? GetStripHeight() : GetDefaultTrayHeight();
+        m_WasStrip = IsTaskStrip();
 
         rcScreen = m_TrayRects[m_Position];
         GetScreenRect(m_Monitor, &rcScreen);
@@ -3931,6 +3960,7 @@ ChangePos:
 
         CheckTrayWndPosition();
         g_TaskbarSettings.sr.Size.cy = m_TraySize.cy;
+        g_TaskbarSettings.PlacementDpi = ShellScaleForDpi(96);
         g_TaskbarSettings.Save();
         return 0;
     }
@@ -3953,6 +3983,7 @@ ChangePos:
 
         if (!g_TaskbarSettings.sr.Size.cx || !g_TaskbarSettings.sr.Size.cy)
         {
+            g_TaskbarSettings.PlacementDpi = 0;
             /* Use the minimum size of the taskbar, we'll use the start
                button as a minimum for now. Make sure we calculate the
                entire window size, not just the client size. However, we
@@ -3990,9 +4021,12 @@ ChangePos:
             WndSize.cx = g_TaskbarSettings.sr.Size.cx;
         if (WndSize.cy < g_TaskbarSettings.sr.Size.cy)
             WndSize.cy = g_TaskbarSettings.sr.Size.cy;
-        /* The saved height is in pixels of the scale it was saved at */
-        if (IsTaskStrip())
-            WndSize.cy = GetDefaultTrayHeight();
+        m_WasStrip = IsTaskStrip();
+        if (m_WasStrip)
+        {
+            WndSize.cy = g_TaskbarSettings.sr.Size.cy = GetStripHeight();
+            g_TaskbarSettings.PlacementDpi = ShellScaleForDpi(96);
+        }
 
         /* Save the calculated size */
         m_TraySize = WndSize;
