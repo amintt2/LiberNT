@@ -3611,6 +3611,25 @@ static HRESULT attributes_deserialize_read(struct attr_serialize_context *contex
     return S_OK;
 }
 
+#ifdef __LIBERNT__
+static BOOL attributes_item_in_bounds(const struct attr_serialize_context *context, const struct attributes_store_item *item)
+{
+    UINT32 size = item->u.subheader.size, offset = item->u.subheader.offset;
+    WCHAR last;
+
+    if (item->type != MF_ATTRIBUTE_GUID && item->type != MF_ATTRIBUTE_STRING && item->type != MF_ATTRIBUTE_BLOB)
+        return TRUE;
+    if (size > context->size || offset > context->size - size)
+        return FALSE;
+    if (item->type != MF_ATTRIBUTE_STRING)
+        return TRUE;
+    if (size < sizeof(last) || size % sizeof(last))
+        return FALSE;
+    memcpy(&last, context->buffer + offset + size - sizeof(last), sizeof(last));
+    return !last;
+}
+#endif
+
 /***********************************************************************
  *      MFInitAttributesFromBlob (mfplat.@)
  */
@@ -3645,6 +3664,11 @@ HRESULT WINAPI MFInitAttributesFromBlob(IMFAttributes *dest, const UINT8 *buffer
             break;
 
         hr = E_UNEXPECTED;
+
+#ifdef __LIBERNT__
+        if (!attributes_item_in_bounds(&context, &item))
+            break;
+#endif
 
         switch (item.type)
         {
@@ -10220,6 +10244,7 @@ HRESULT WINAPI MFCreatePathFromURL(const WCHAR *url, WCHAR **ret_path)
     return S_OK;
 }
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *      MFSerializeAttributesToStream (mfplat.@)
  */
@@ -10237,3 +10262,4 @@ HRESULT WINAPI MFDeserializeAttributesFromStream(IMFAttributes *attr, DWORD opti
     FIXME("%p %lx %p: stub!\n", attr, options, stream);
     return E_NOTIMPL;
 }
+#endif

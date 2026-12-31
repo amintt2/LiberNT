@@ -989,19 +989,19 @@ HRESULT STDAPICALLTYPE MFCreateVideoMediaTypeFromBitMapInfoHeaderEx(const BITMAP
 DWORD WINAPI MFGetUncompressedVideoFormat(const MFVIDEOFORMAT *pVideoFormat);
 HRESULT STDAPICALLTYPE MFInitVideoFormat(MFVIDEOFORMAT *pVideoFormat, MFStandardVideoFormat type);
 HRESULT STDAPICALLTYPE MFValidateMediaTypeSize(GUID FormatType, UINT8 *pBlock, UINT32 cbSize);
-
-/* TODO: LiberNT does not implement the functions below yet */
 HRESULT STDAPICALLTYPE MFCombineSamples(IMFSample *pSample, IMFSample *pSampleToAdd, DWORD dwMaxMergedDurationInMS, BOOL *pMerged);
-HRESULT STDAPICALLTYPE MFCreateDXGICrossAdapterBuffer(const IID *const riid, IUnknown *punkDevice, IMFMediaType *pMediaType, UINT uSubresource, IMFMediaBuffer **ppBuffer);
-HRESULT STDAPICALLTYPE MFCreateMediaExtensionActivate(PCWSTR szActivatableClassId, IUnknown *pConfiguration, const IID *const riid, LPVOID *ppvObject);
 HRESULT STDAPICALLTYPE MFCreateMuxStreamAttributes(IMFCollection *pAttributesToMux, IMFAttributes **ppMuxAttribs);
 HRESULT STDAPICALLTYPE MFCreateMuxStreamMediaType(IMFCollection *pMediaTypesToMux, IMFMediaType **ppMuxMediaType);
 HRESULT STDAPICALLTYPE MFCreateMuxStreamSample(IMFCollection *pSamplesToMux, IMFSample **ppMuxSample);
+HRESULT STDAPICALLTYPE MFSplitSample(IMFSample *pSample, IMFSample **pOutputSamples, DWORD dwOutputSampleMaxCount, DWORD *pdwOutputSampleCount);
+
+/* TODO: LiberNT does not implement the functions below yet */
+HRESULT STDAPICALLTYPE MFCreateDXGICrossAdapterBuffer(const IID *const riid, IUnknown *punkDevice, IMFMediaType *pMediaType, UINT uSubresource, IMFMediaBuffer **ppBuffer);
+HRESULT STDAPICALLTYPE MFCreateMediaExtensionActivate(PCWSTR szActivatableClassId, IUnknown *pConfiguration, const IID *const riid, LPVOID *ppvObject);
 HRESULT STDAPICALLTYPE MFCreateWICBitmapBuffer(const IID *const riid, IUnknown *punkSurface, IMFMediaBuffer **ppBuffer);
 HRESULT STDAPICALLTYPE MFGetContentProtectionSystemCLSID(const GUID *const guidProtectionSystemID, CLSID *pclsid);
 HRESULT STDAPICALLTYPE MFGetDXGIDeviceManageMode(IUnknown *pDeviceManager, MF_DXGI_DEVICE_MANAGER_MODE *mode);
 HRESULT STDAPICALLTYPE MFGetMFTMerit(IUnknown *pMFT, UINT32 cbVerifier, const BYTE *verifier, DWORD *merit);
-HRESULT STDAPICALLTYPE MFSplitSample(IMFSample *pSample, IMFSample **pOutputSamples, DWORD dwOutputSampleMaxCount, DWORD *pdwOutputSampleCount);
 
 #ifdef __cplusplus
 }
