@@ -352,11 +352,16 @@ ULONG WINAPIV WLDAP32_ber_scanf( WLDAP32_BerElement *ber, char *fmt, ... )
         case 'B':
         {
             char *strU, **str = va_arg( list, char ** );
+#ifdef __LIBERNT__
+            ULONG *len = va_arg( list, ULONG * ), bytes;
+#else
             int *len = va_arg( list, int * );
+#endif
             if ((ret = ber_scanf( BER(ber), new_fmt, &strU, len )) == -1) break;
 #ifdef __LIBERNT__
             /* the length is in bits */
-            if ((*str = malloc( *len / 8 + 1 ))) memcpy( *str, strU, *len / 8 + (*len % 8 != 0) );
+            bytes = *len / 8 + (*len % 8 != 0);
+            if ((*str = malloc( bytes ? bytes : 1 ))) memcpy( *str, strU, bytes );
             else ret = -1;
 #else
             *str = malloc( *len );
