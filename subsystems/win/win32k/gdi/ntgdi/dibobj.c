@@ -7,6 +7,7 @@
  */
 
 #include <win32k.h>
+#include "gdi/dib/coloradj.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -1745,7 +1746,7 @@ NtGdiStretchDIBitsInternal(
     RECTL rcSrc, rcDst;
     PDC pdc;
     HBITMAP hbmTmp = 0, hbmMask = 0;
-    PSURFACE psurfTmp = 0, psurfDst = 0, psurfMono = NULL;
+    PSURFACE psurfTmp = 0, psurfDst = 0, psurfMono = NULL, psurfAdjusted = NULL;
     SURFOBJ *psoMask = NULL;
     HBITMAP hbmMono = NULL;
     EXLATEOBJ exloMono;
@@ -2143,16 +2144,33 @@ NtGdiStretchDIBitsInternal(
                     IntClipStretchSourceSpan(&rcDstEng.top, &rcDstEng.bottom, &rcSrcEng.top, &rcSrcEng.bottom,
                                              psurfTmp->SurfObj.sizlBitmap.cy));
 
+        if (bSampled && !psurfMono && ROP4_USES_SOURCE(WIN32_ROP3_TO_ENG_ROP4(dwRop)) &&
+            pdc->pdcattr->jStretchBltMode == HALFTONE && DIB_IsColorAdjusted(&pdc->dclevel.ca))
+        {
+            psurfAdjusted = IntCreateAdjustedSource(pdc,
+                                                    psurfTmp,
+                                                    ppalDIB,
+                                                    RGB(0xff, 0xff, 0xff),
+                                                    psoMask ? NULL : &rcSrcEng,
+                                                    &exlo);
+            if (!psurfAdjusted)
+            {
+                EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                LinesCopied = 0;
+                bSampled = FALSE;
+            }
+        }
+
         /* Perform the stretch operation (equal extents delegate to the fast
          * IntEngBitBlt path inside IntEngStretchBlt). */
         if (bSampled)
         {
             IntEngStretchBlt(&psurfDst->SurfObj,
-                             psurfMono ? &psurfMono->SurfObj : &psurfTmp->SurfObj,
+                             psurfMono ? &psurfMono->SurfObj : psurfAdjusted ? &psurfAdjusted->SurfObj : &psurfTmp->SurfObj,
                              psoMask,
                              (CLIPOBJ *)&pdc->co,
                              psurfMono ? &exloMono.xlo : &exlo.xlo,
-                             &pdc->dclevel.ca,
+                             psurfAdjusted ? NULL : &pdc->dclevel.ca,
                              &rcDstEng,
                              &rcSrcEng,
                              psoMask ? &ptlMask : NULL,
@@ -2170,6 +2188,8 @@ NtGdiStretchDIBitsInternal(
             EXLATEOBJ_vCleanup(&exloMono);
             SURFACE_ShareUnlockSurface(psurfMono);
         }
+        if (psurfAdjusted)
+            GDIOBJ_vDeleteObject(&psurfAdjusted->BaseObject);
         EXLATEOBJ_vCleanup(&exlo);
 
     cleanup:

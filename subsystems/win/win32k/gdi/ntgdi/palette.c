@@ -745,13 +745,19 @@ NtGdiSetColorAdjustment(
         return FALSE;
     }
 
+    /* TODO: light sources and the logarithmic filter */
+    if (ca.caIlluminantIndex != ILLUMINANT_DEVICE_DEFAULT || (ca.caFlags & CA_LOG_FILTER))
+    {
+        EngSetLastError(ERROR_NOT_SUPPORTED);
+        return FALSE;
+    }
+
     pdc = DC_LockDc(hdc);
     if (!pdc)
     {
         EngSetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
-    /* FIXME: halftone stretching does not apply the values */
     pdc->dclevel.ca = ca;
     DC_UnlockDc(pdc);
     return TRUE;

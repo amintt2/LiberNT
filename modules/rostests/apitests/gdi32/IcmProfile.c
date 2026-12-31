@@ -195,6 +195,81 @@ static void Test_ColorAdjustment(void)
     ok_int(GetColorAdjustment(NULL, &ca2), FALSE);
 }
 
+static void Check_Stretch(int Line, HDC hdc, DWORD *Bits, HDC hdcSrc, int Mode, COLORREF Expected)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), 2, -2, 1, 32, BI_RGB } };
+    DWORD Source[4];
+    int Kind, i;
+
+    for (i = 0; i < 4; i++)
+        Source[i] = 0x0AC864;
+    SetStretchBltMode(hdc, Mode);
+    SetBrushOrgEx(hdc, 0, 0, NULL);
+    for (Kind = 0; Kind < 2; Kind++)
+    {
+        memset(Bits, 0x55, 8 * 8 * sizeof(DWORD));
+        if (Kind == 0)
+            ok_(__FILE__, Line)(StretchBlt(hdc, 0, 0, 8, 8, hdcSrc, 0, 0, 2, 2, SRCCOPY), "StretchBlt failed\n");
+        else
+            ok_(__FILE__, Line)(StretchDIBits(hdc, 0, 0, 8, 8, 0, 0, 2, 2, Source, &bmi, DIB_RGB_COLORS, SRCCOPY) != 0,
+                                "StretchDIBits failed\n");
+        GdiFlush();
+        for (i = 0; i < 8 * 8; i++)
+        {
+            COLORREF Color = RGB((Bits[i] >> 16) & 0xFF, (Bits[i] >> 8) & 0xFF, Bits[i] & 0xFF);
+
+            if (abs(GetRValue(Color) - GetRValue(Expected)) > 4 || abs(GetGValue(Color) - GetGValue(Expected)) > 4 ||
+                abs(GetBValue(Color) - GetBValue(Expected)) > 4)
+            {
+                break;
+            }
+        }
+        ok_(__FILE__, Line)(i == 8 * 8, "%s: pixel %d is 0x%08lx, expected color 0x%06lx\n",
+                            Kind ? "StretchDIBits" : "StretchBlt", i, i < 8 * 8 ? Bits[i] : 0, Expected);
+    }
+}
+
+static void Test_AdjustedPixels(void)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), 8, -8, 1, 32, BI_RGB } };
+    const COLORREF Plain = RGB(0x0A, 0xC8, 0x64), Negative = RGB(0xF5, 0x37, 0x9B);
+    HDC hdc = CreateCompatibleDC(NULL), hdcSrc = CreateCompatibleDC(NULL);
+    DWORD *Bits = NULL, *SourceBits = NULL;
+    HBITMAP hbm, hbmSrc;
+    COLORADJUSTMENT ca;
+    int i;
+
+    hbm = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, (void **)&Bits, NULL, 0);
+    hbmSrc = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, (void **)&SourceBits, NULL, 0);
+    if (!Bits || !SourceBits)
+    {
+        skip("no DIB section\n");
+        goto Cleanup;
+    }
+    hbm = SelectObject(hdc, hbm);
+    hbmSrc = SelectObject(hdcSrc, hbmSrc);
+    for (i = 0; i < 8 * 8; i++)
+        SourceBits[i] = 0x0AC864;
+
+    Check_Stretch(__LINE__, hdc, Bits, hdcSrc, HALFTONE, Plain);
+    ok_int(SaveDC(hdc), 1);
+    ok_int(GetColorAdjustment(hdc, &ca), TRUE);
+    ca.caFlags = CA_NEGATIVE;
+    ok_int(SetColorAdjustment(hdc, &ca), TRUE);
+    Check_Stretch(__LINE__, hdc, Bits, hdcSrc, HALFTONE, Negative);
+    Check_Stretch(__LINE__, hdc, Bits, hdcSrc, COLORONCOLOR, Plain);
+    ok_int(RestoreDC(hdc, 1), TRUE);
+    Check_Stretch(__LINE__, hdc, Bits, hdcSrc, HALFTONE, Plain);
+    hbm = SelectObject(hdc, hbm);
+    hbmSrc = SelectObject(hdcSrc, hbmSrc);
+
+Cleanup:
+    DeleteObject(hbm);
+    DeleteObject(hbmSrc);
+    DeleteDC(hdc);
+    DeleteDC(hdcSrc);
+}
+
 static int CALLBACK FindAdjustment(HDC hdc, HANDLETABLE *Table, const ENHMETARECORD *Record, int Count, LPARAM lParam)
 {
     if (Record->iType == EMR_SETCOLORADJUSTMENT)
@@ -292,12 +367,15 @@ START_TEST(IcmProfile)
     _snwprintf(g_Broken, _countof(g_Broken), L"%slntbroken.icm", Temp);
 
     Test_ColorAdjustment();
+    Test_AdjustedPixels();
     Test_MetafileAdjustment();
     Test_CharacterPlacement();
 
     if (!CopyFileW(g_Default, g_Copy, FALSE) || !WriteBroken())
     {
         skip("profile files are not available, error %lu\n", GetLastError());
+        DeleteFileW(g_Copy);
+        DeleteFileW(g_Broken);
         return;
     }
     Test_Profile();
