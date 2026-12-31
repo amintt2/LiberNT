@@ -5,10 +5,15 @@ list(APPEND SOURCE
     EncoderParameters.c
     FontFamilyName.c
     SourceCopyLines.c
+    FlatBrush.c
+    FlatImage.c
+    FlatMetafile.c
+    FlatPath.c
+    FlatPen.c
     testlist.c)
 
 add_executable(gdiplus_apitest ${SOURCE})
 target_link_libraries(gdiplus_apitest uuid)
 set_module_type(gdiplus_apitest win32cui)
-add_importlibs(gdiplus_apitest gdiplus user32 gdi32 msvcrt kernel32)
+add_importlibs(gdiplus_apitest gdiplus ole32 user32 gdi32 msvcrt kernel32)
 add_rostests_file(TARGET gdiplus_apitest)
