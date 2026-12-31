@@ -22,6 +22,7 @@
 #define START_RECENT_HEIGHT 56
 #define START_HEADING_HEIGHT 32
 #define START_ROW_HEIGHT 44
+#define START_SECTION_GAP 12
 #define START_LETTER_SIZE 48
 #define START_LETTER_COLUMNS 7
 #define START_RESULT_WIDTH 344
@@ -217,7 +218,7 @@ StartLayoutHome(START_LAYOUT *Layout, const START_METRICS *Metrics, UINT Pins, U
                 const START_GROUP *Groups, UINT GroupCount)
 {
     LONG Indent = StartScale(Metrics->Dpi, START_PANEL_INDENT), Side = StartScale(Metrics->Dpi, START_PANEL_SIDE);
-    LONG Heading = StartScale(Metrics->Dpi, START_HEADING_HEIGHT), Gap = StartScale(Metrics->Dpi, 32);
+    LONG Heading = StartScale(Metrics->Dpi, START_HEADING_HEIGHT), Gap = StartScale(Metrics->Dpi, START_SECTION_GAP);
     LONG CellWidth = StartScale(Metrics->Dpi, START_CELL_WIDTH), CellHeight = StartScale(Metrics->Dpi, START_CELL_HEIGHT);
     LONG Row = StartScale(Metrics->Dpi, START_ROW_HEIGHT), RecentRow = StartScale(Metrics->Dpi, START_RECENT_HEIGHT);
     LONG Outer = Metrics->Width - 2 * Indent, Inner = Metrics->Width - 2 * Side, Top = StartScale(Metrics->Dpi, 22);
