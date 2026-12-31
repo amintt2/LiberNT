@@ -40,15 +40,20 @@ MESSAGES = (
 )
 SETTINGS = (
     ('HKCR,"batfile","",0x00000000,"LiberNT Batch File"', 'HKCR,"batfile","",0x00000000,"@ Batch File"'),
-    ('HKLM,"X","DisplayName",0x00000000,"LiberNT Service"', 'HKLM,"X","DisplayName",0x00000000,"@ Service"'),
+    ('HKLM,"SYSTEM\\CurrentControlSet\\Services\\X","DisplayName",0x00000000,"LiberNT Service"',
+     'HKLM,"SYSTEM\\CurrentControlSet\\Services\\X","DisplayName",0x00000000,"@ Service"'),
+    ('HKLM,"X","DisplayName",0x00000000,"LiberNT Scheme"', None),
+    ('HKCU,"AppEvents\\Schemes\\Names\\.Default","",0x00000002,"LiberNT Default"', None),
     ('BCD,"X","Element",,"LiberNT Setup"', 'BCD,"X","Element",,"@ Setup"'),
     ('HKCU,"X","Recent",0x00010000,"Tools\\LiberNT Explorer.lnk"', 'HKCU,"X","Recent",0x00010000,"Tools\\@ Explorer.lnk"'),
     ('HKLM,"X","ProductName",2,"LiberNT"', None),
     ('HKLM,"SOFTWARE\\LiberNT","",0,"1"', None),
     ('HKCR,".x","",0x00000000,"LiberNT.Paint"', None),
     ('[Strings]', None),
-    ('TITLE=LiberNT Explorer', 'TITLE=@ Explorer'),
-    ('EVENT = "Exit LiberNT"', 'EVENT = "Exit @"'),
+    ('EXPLORER_TITLE=LiberNT Explorer', 'EXPLORER_TITLE=@ Explorer'),
+    ('EVENT_LABEL_21 = "Exit LiberNT"', 'EVENT_LABEL_21 = "Exit @"'),
+    ('DESKTOP_SCHEME_0="LiberNT Standard"', None),
+    ('Provider = "LiberNT Project"', None),
 )
 
 
@@ -104,6 +109,50 @@ def check_source_texts(brand):
     check('"Copyright 2026 LiberNT Team"' in output, "About renames the copyright holder")
 
 
+def registry_values(data):
+    locales, values, strings = {}, [], None
+    for line in data.decode("utf-8-sig").splitlines():
+        section = re.match(r"\s*\[(\w+)(?:\.(\w+))?\]", line)
+        entry = re.match(r"\s*(\w+)\s*=\s*\"([^\"]*)\"", line)
+        if section:
+            strings = locales.setdefault(section.group(2) or "", {}) if section.group(1) == "Strings" else None
+        elif strings is not None and entry:
+            strings[entry.group(1)] = entry.group(2)
+        elif strings is None and line.startswith("HK"):
+            values.append(line)
+    found = {}
+    for locale, texts in locales.items() or {"": {}}.items():
+        for number, value in enumerate(values):
+            found[locale, number] = re.sub(r"%(\w+)%", lambda name: texts.get(name.group(1), name.group(0)), value)
+    return found
+
+
+def check_stored_names(brand):
+    stored = re.compile(r'HKCU,"(?:Control Panel\\|AppEvents\\Schemes|SOFTWARE\\Microsoft\\Windows NT\\)', re.I)
+    schemes = 0
+    for name in ("hivedef", "hivesft", "hivesys", "hivewow64"):
+        source = os.path.join(ROOT, "image/data", name + ".inf")
+        output = os.path.join(WORK, name + ".inf")
+        check(subprocess.call([sys.executable, TEXTS, "inf", brand, source, output]) == 0, name + " failed")
+        before, after = registry_values(read(source)), registry_values(read(output))
+        check(before.keys() == after.keys(), name + " lost values")
+        for key, value in before.items():
+            if stored.match(value):
+                schemes += "LegacyName" in value and "LiberNT" in value
+                check(after[key] == value, "%s [%s]: %s became %s" % (name, key[0], value, after[key]))
+            if '"ProductName"' in value:
+                check(after[key] == value, "%s: %s became %s" % (name, value, after[key]))
+    check(schemes >= 4 * 30, "only %d scheme names were compared" % schemes)
+
+
+def check_images():
+    images = read(os.path.join(ROOT, "image/images.cmake")).decode()
+    bcd = read(os.path.join(ROOT, "image/bcd/CMakeLists.txt")).decode()
+    check('set(ISO_MANUFACTURER "LiberNT Project")' in images, "images.cmake changes the publisher")
+    check('set(ISO_VOLNAME      "${LIBERNT_BRAND_NAME}")' in images, "images.cmake does not label the volume with the name")
+    check('-publisher "LiberNT Project" -preparer "LiberNT Project"' in bcd, "image/bcd changes the publisher")
+
+
 def check_logos(brand):
     sizes = {"about.bmp": (413, 72, 24), "boot.bmp": (190, 224, 4), "logon.bmp": (137, 86, 24),
              "setup.bmp": (413, 72, 24), "system.bmp": (320, 159, 24), "system_mask.bmp": (320, 159, 8),
@@ -129,6 +178,8 @@ def main():
     for brand in definitions + ["Another"]:
         check_texts(brand)
         check_source_texts(brand)
+        check_stored_names(brand)
+    check_images()
     check_logos(definitions[0])
     for failure in FAILURES:
         print("FAIL:", failure)

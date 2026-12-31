@@ -20,8 +20,11 @@ VERSION_VALUE = re.compile(rb'^\s*VALUE\s+"(\w+)"', re.I)
 DIALOG = re.compile(rb'^\s*(\w+)\s+DIALOG(?:EX)?\b', re.I)
 MESSAGE_FIELD = re.compile(rb'^(?:;|\s*\w+\s*=)')
 INF_SECTION = re.compile(rb'^\s*\[([^\]]*)\]')
-INF_STRING = re.compile(rb'^(\s*[\w.]+\s*=\s*"?)([^";]*)(.*)$', re.S)
-INF_VALUE = re.compile(rb'^(\s*(?:HK\w+|BCD),"[^"]*",(?:"(?:DisplayName|Description)?"|"Element"),[^,"]*,")([^"]*)(".*)$', re.S)
+
+# Only fields that are nothing but text on the screen. Programs find a scheme, a printer or a provider by its stored name
+INF_STRING = re.compile(rb'^(\s*(?:EVENT_LABEL_\d+|SCFFILE|\w+_SERVICE(?:_DESCRIPTION)?|\w+_(?:TITLE|DESC))\s*=\s*"?)([^";]*)(.*)$', re.S)
+INF_VALUE = re.compile(rb'^(\s*(?:HKCR,"[^"]*",""|HKLM,"SYSTEM\\CurrentControlSet\\Services\\[^"\\]+","DisplayName"'
+                       rb'|HKLM,"SOFTWARE\\Microsoft\\CTF\\TIP\\[^"]*","Description"|BCD,"[^"]*","Element"),[^,"]*,")([^"]*)(".*)$', re.S)
 INF_SHORTCUT = re.compile(rb'(?<=\\)LiberNT(?= [^"\\]*\.lnk")')
 
 # Tests, and texts about the source project itself: its developers' remote help and the list of its authors in About

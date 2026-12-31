@@ -267,7 +267,7 @@ function(bootloader_media _target _directory _image)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/medialist.cmake
         COMMAND native-mkisofs -quiet -o ${_image}
             -iso-level 4 -relaxed-filenames
-            -publisher "${LIBERNT_BRAND_NAME}" -preparer "${LIBERNT_BRAND_NAME}"
+            -publisher "LiberNT Project" -preparer "LiberNT Project"
             -volid ${LIBERNT_BRAND_NAME} -volset ${LIBERNT_BRAND_NAME}
             ${_bios_boot_options}
             -eltorito-platform efi -eltorito-boot efi/efisys.bin -no-emul-boot
