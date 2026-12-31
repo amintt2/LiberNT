@@ -15,6 +15,9 @@ extern void func_filechunk(void);
 extern void func_httpapi(void);
 extern void func_limits(void);
 extern void func_properties(void);
+extern void func_smallbuffer(void);
+extern void func_driverbuffers(void);
+extern void func_drivernoinput(void);
 
 const struct test winetest_testlist[] =
 {
@@ -24,5 +27,8 @@ const struct test winetest_testlist[] =
     { "httpapi", func_httpapi },
     { "limits", func_limits },
     { "properties", func_properties },
+    { "smallbuffer", func_smallbuffer },
+    { "driverbuffers", func_driverbuffers },
+    { "drivernoinput", func_drivernoinput },
     { 0, 0 }
 };

@@ -2395,8 +2395,12 @@ static NTSTATUS HttpReceiveRequest(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     PHTTP_CONNECTION Conn;
     NTSTATUS Status;
 
-    if (InputLen < sizeof(struct http_receive_request_params))
+    /* The I/O manager makes neither buffer when a length comes with a NULL address */
+    if (!Params || InputLen < sizeof(struct http_receive_request_params))
         return STATUS_INVALID_PARAMETER;
+    if (!Irp->MdlAddress ||
+        Stack->Parameters.DeviceIoControl.OutputBufferLength < FIELD_OFFSET(struct http_request_64, UrlContext))
+        return STATUS_BUFFER_TOO_SMALL;
 
     ExAcquireFastMutex(&Queue->Mutex);
     Status = (Queue->State & HTTP_QUEUE_STATE_SHUTDOWN) ? STATUS_INVALID_HANDLE : STATUS_SUCCESS;
@@ -2502,15 +2506,16 @@ static NTSTATUS HttpSendResponse(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     LIST_ENTRY CompleteList;
     PHTTP_CONNECTION Conn;
     BOOLEAN Finished = FALSE, Removed = FALSE, Close = FALSE, Restart = FALSE, Drain = FALSE, Linger = FALSE;
-    ULONG Sent = (ULONG)Response->len;
+    ULONG Sent;
     NTSTATUS Status;
 
-    if (InputLen < ResponseHeaderSize ||
+    if (!Response || InputLen < ResponseHeaderSize ||
         Response->len < 0 ||
         (ULONG)Response->len > InputLen - ResponseHeaderSize ||
         (Response->response_flags &
          ~(HTTP_SEND_RESPONSE_FLAG_MORE_DATA | HTTP_SEND_RESPONSE_FLAG_DISCONNECT)))
         return STATUS_INVALID_PARAMETER;
+    Sent = (ULONG)Response->len;
 
     InitializeListHead(&CompleteList);
     ExAcquireFastMutex(&g_HttpGlobalLock);
