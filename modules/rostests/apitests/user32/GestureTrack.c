@@ -9,6 +9,7 @@
 #include "user/ntuser/gesturetrack.h"
 
 #define ALL_GESTURES 0x1FF
+#define PI 3.14159265
 #define BOTH_AXES (GESTURE_WANT_PAN_VERTICAL | GESTURE_WANT_PAN_SIDEWAYS)
 
 static GESTURE_TRACK Track;
@@ -66,6 +67,23 @@ Check(ULONG Line, const GESTURE_EVENTS *Events, ULONG Index, ULONG Id, ULONG Fla
 }
 #define CHECK(...) Check(__LINE__, __VA_ARGS__)
 
+/* The recognizer has whole numbers only, so the last digit of an angle can differ */
+static VOID
+CheckAngle(ULONG Line, const GESTURE_EVENTS *Events, ULONG Index, ULONG Flags, LONG X, LONG Y, double Angle)
+{
+    const GESTURE_EVENT *Event = &Events->Event[Index];
+    int Expected = GID_ROTATE_ANGLE_TO_ARGUMENT(Angle);
+
+    ok(Index < Events->Count, "Line %lu: no event %lu of %lu\n", Line, Index, Events->Count);
+    if (Index >= Events->Count)
+        return;
+    ok(Event->Id == GID_ROTATE && Event->Flags == Flags && Event->X == X && Event->Y == Y &&
+       abs((int)Event->Arguments - Expected) <= 1,
+       "Line %lu: event %lu is %lu 0x%lx (%ld,%ld) %I64u, not %d\n", Line, Index, Event->Id, Event->Flags, Event->X, Event->Y,
+       Event->Arguments, Expected);
+}
+#define CHECK_ANGLE(...) CheckAngle(__LINE__, __VA_ARGS__)
+
 static VOID
 Test_Numbers(VOID)
 {
@@ -91,8 +109,8 @@ Test_Numbers(VOID)
     ok_long(GestureDistance(&Center, &Center), 0);
 
     ok_int(GestureAngleArgument(0), GID_ROTATE_ANGLE_TO_ARGUMENT(0.0));
-    ok_int(GestureAngleArgument(0x40000000), GID_ROTATE_ANGLE_TO_ARGUMENT(3.14159265 / 2));
-    ok_int(GestureAngleArgument(-0x40000000), GID_ROTATE_ANGLE_TO_ARGUMENT(-3.14159265 / 2));
+    ok_int(GestureAngleArgument(0x40000000), GID_ROTATE_ANGLE_TO_ARGUMENT(PI / 2));
+    ok_int(GestureAngleArgument(-0x40000000), GID_ROTATE_ANGLE_TO_ARGUMENT(-PI / 2));
 }
 
 static VOID
@@ -166,11 +184,28 @@ Test_TwoFingers(VOID)
     Down(2, 200, 100, 1000, 0, &Events);
     MovePair(150, 150, 150, 50, 1020, FALSE, &Events, &Second);
     ok_long(Events.Count, 3);
-    CHECK(&Events, 1, GID_ROTATE, GF_BEGIN, 150, 100, GID_ROTATE_ANGLE_TO_ARGUMENT(0.0));
-    ok(Events.Event[2].Id == GID_ROTATE &&
-       abs((int)Events.Event[2].Arguments - GID_ROTATE_ANGLE_TO_ARGUMENT(3.14159265 / 2)) <= 1,
-       "Event %lu, argument %I64u\n", Events.Event[2].Id, Events.Event[2].Arguments);
+    CHECK_ANGLE(&Events, 1, GF_BEGIN, 150, 100, 0.0);
+    CHECK_ANGLE(&Events, 2, 0, 150, 100, PI / 2);
     MovePair(150, 150, 150, 50, 1030, TRUE, &Events, &Second);
+    ok_long(Events.Count, 2);
+    CHECK_ANGLE(&Events, 0, GF_END, 150, 100, PI / 2);
+
+    /* Fingers that are not level: the begin has their angle, the rest has the turn since then */
+    Down(1, 100, 200, 1000, ALL_GESTURES, &Events);
+    Down(2, 200, 100, 1000, 0, &Events);
+    MovePair(200, 200, 100, 100, 1020, FALSE, &Events, &Second);
+    ok_long(Events.Count, 3);
+    CHECK_ANGLE(&Events, 1, GF_BEGIN, 150, 150, PI / 4);
+    CHECK_ANGLE(&Events, 2, 0, 150, 150, PI / 2);
+    MovePair(100, 200, 200, 100, 1030, TRUE, &Events, &Second);
+    CHECK_ANGLE(&Events, 0, GF_END, 150, 150, 0.0);
+    Down(1, 100, 100, 1000, ALL_GESTURES, &Events);
+    Down(2, 200, 200, 1000, 0, &Events);
+    MovePair(100, 200, 200, 100, 1020, FALSE, &Events, &Second);
+    ok_long(Events.Count, 3);
+    CHECK_ANGLE(&Events, 1, GF_BEGIN, 150, 150, -PI / 4);
+    CHECK_ANGLE(&Events, 2, 0, 150, 150, PI / 2);
+    MovePair(100, 200, 200, 100, 1030, TRUE, &Events, &Second);
 
     /* The same without rotation is no gesture */
     Down(1, 100, 100, 1000, ALL_GESTURES & ~GESTURE_WANT_ROTATE, &Events);
