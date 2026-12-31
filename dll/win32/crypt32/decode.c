@@ -7103,6 +7103,12 @@ static CryptDecodeObjectExFunc CRYPT_GetBuiltinDecoder(DWORD dwCertEncodingType,
         case LOWORD(X509_PKIX_POLICY_QUALIFIER_USERNOTICE):
             decodeFunc = CRYPT_AsnDecodePolicyQualifierUserNotice;
             break;
+#ifdef __LIBERNT__
+        case LOWORD(TIMESTAMP_INFO):
+        case LOWORD(TIMESTAMP_RESPONSE):
+            decodeFunc = CryptDecodeTimestamp;
+            break;
+#endif
         case LOWORD(PKCS_ATTRIBUTES):
             decodeFunc = CRYPT_AsnDecodePKCSAttributes;
             break;

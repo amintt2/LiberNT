@@ -411,8 +411,30 @@ error:
 
 BOOL WINAPI PFXVerifyPassword( CRYPT_DATA_BLOB *pfx, const WCHAR *password, DWORD flags )
 {
+#ifdef __LIBERNT__
+    cert_store_data_t data = 0;
+    unsigned int key_count = 0;
+    struct open_cert_store_params open_params = { pfx, password, &data, &key_count };
+    struct close_cert_store_params close_params;
+
+    if (!pfx || !pfx->pbData || !pfx->cbData)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    /* opening checks the MAC, which only the right password gives */
+    if (CRYPT32_CALL( open_cert_store, &open_params ))
+    {
+        SetLastError( ERROR_INVALID_PASSWORD );
+        return FALSE;
+    }
+    close_params.data = data;
+    CRYPT32_CALL( close_cert_store, &close_params );
+    return TRUE;
+#else
     FIXME( "(%p, %p, %08lx): stub\n", pfx, password, flags );
     return FALSE;
+#endif
 }
 
 BOOL WINAPI PFXExportCertStore( HCERTSTORE store, CRYPT_DATA_BLOB *pfx, const WCHAR *password, DWORD flags )

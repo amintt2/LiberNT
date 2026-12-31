@@ -5078,6 +5078,11 @@ static CryptEncodeObjectExFunc CRYPT_GetBuiltinEncoder(DWORD dwCertEncodingType,
         case LOWORD(X509_PKIX_POLICY_QUALIFIER_USERNOTICE):
             encodeFunc = CRYPT_AsnEncodePolicyQualifierUserNotice;
             break;
+#ifdef __LIBERNT__
+        case LOWORD(TIMESTAMP_REQUEST):
+            encodeFunc = CryptEncodeTimestampRequest;
+            break;
+#endif
         case LOWORD(PKCS_ATTRIBUTES):
             encodeFunc = CRYPT_AsnEncodePKCSAttributes;
             break;
