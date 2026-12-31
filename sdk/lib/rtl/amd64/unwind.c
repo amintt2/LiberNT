@@ -1212,7 +1212,7 @@ RtlpWalkFrameChain(OUT PVOID *Callers,
     _SEH2_TRY
     {
         /* Loop the frames */
-        for (i = 0; i < FramesToSkip + Count; i++)
+        for (i = 0; i <= Count; i++)
         {
             /* Lookup the FunctionEntry for the current ControlPc */
             FunctionEntry = RtlLookupFunctionEntry(ControlPc, &ImageBase, NULL);
