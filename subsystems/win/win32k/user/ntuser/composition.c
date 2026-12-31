@@ -4223,6 +4223,17 @@ IntCompositionCancelAnimation(_Inout_ REDIRECT_ENTRY *Entry)
         IntCompositionMarkDamage(FALSE);
 }
 
+/* The interrupt time moves on the clock tick only, which is slower than most displays refresh */
+static LONGLONG
+IntCompositionAnimationTime(VOID)
+{
+    LARGE_INTEGER Frequency, Counter = KeQueryPerformanceCounter(&Frequency);
+
+    ASSERT(Frequency.QuadPart > 0);
+    return Counter.QuadPart / Frequency.QuadPart * 10000000LL +
+           Counter.QuadPart % Frequency.QuadPart * 10000000LL / Frequency.QuadPart;
+}
+
 static VOID
 IntCompositionStartAnimation(_Inout_ REDIRECT_ENTRY *Entry,
                              _In_ const RECTL *Window, _In_ const RECTL *Target,
@@ -4251,7 +4262,7 @@ IntCompositionStartAnimation(_Inout_ REDIRECT_ENTRY *Entry,
     Entry->AnimAnchor.x = (Target->left + Target->right) / 2;
     Entry->AnimAnchor.y = Target->top;
     Entry->AnimFlags = Flags;
-    Entry->AnimStart = (LONGLONG)KeQueryInterruptTime();
+    Entry->AnimStart = IntCompositionAnimationTime();
     Entry->AnimDxValid = Flags == DWM_ANIM_MINIMIZE && Entry->Redirect.DxGlobalShare != 0 &&
                          Entry->Redirect.DxPublishedUpdateId != 0 && !IntCompositionFrameHidden(&Entry->Redirect);
     if (Entry->AnimDxValid)
@@ -4459,7 +4470,7 @@ IntCompositionApplyTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd, _In_
 
 static VOID
 IntCompositionStartTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd,
-                              _In_ ULONG_PTR Request, _In_ LONGLONG Now)
+                              _In_ ULONG_PTR Request, _In_ LONGLONG Now, _In_ LONGLONG Start)
 {
     ULONG_PTR FromLT = 0, FromRB = 0;
     RECTL From = *(PRECTL)&Wnd->rcWindow;
@@ -4488,7 +4499,7 @@ IntCompositionStartTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd,
     Entry->TransDuration = (LONGLONG)((Request >> 16) & 0xFFu) *
                            DWM_TRANSITION_UNIT_MS * 10000LL;
     Entry->TransDuration = DwmScaleAnimation(Entry->TransDuration, IntCompositionAnimationScale());
-    Entry->TransStart = Now;
+    Entry->TransStart = Start;
     Entry->TransHold = FALSE;
     Entry->TransCurve = AtomDwmTransitionCurve != 0 ? (ULONG)(ULONG_PTR)UserGetProp(Wnd, AtomDwmTransitionCurve, FALSE) : 0;
     if (AtomDwmTransitionFromLT != 0 && AtomDwmTransitionFromRB != 0)
@@ -4531,6 +4542,7 @@ IntCompositionApplyTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd, _In_
         IntCompositionStartAnimation(Entry, &From, (PRECTL)&Wnd->rcWindow, DWM_ANIM_MOVE);
         if (Entry->AnimFlags == DWM_ANIM_MOVE)
         {
+            Entry->AnimStart = Entry->TransStart;
             Entry->AnimDuration = Entry->TransDuration;
             Entry->AnimCurve = Entry->TransCurve;
         }
@@ -4540,7 +4552,7 @@ IntCompositionApplyTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd, _In_
 }
 
 static VOID
-IntCompositionStartOpenTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd, _In_ LONGLONG Now)
+IntCompositionStartOpenTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd, _In_ LONGLONG Start)
 {
     PWND Desktop = UserGetDesktopWindow();
     ULONG_PTR Open;
@@ -4570,7 +4582,7 @@ IntCompositionStartOpenTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd, 
     Entry->TransToAlpha = 255;
     Entry->TransDuration = DwmScaleAnimation((LONGLONG)((Open >> 10) & 0xFFu) * DWM_TRANSITION_UNIT_MS * 10000LL,
                                              IntCompositionAnimationScale());
-    Entry->TransStart = Now;
+    Entry->TransStart = Start;
     Entry->TransHold = FALSE;
     Entry->TransCurve = AtomDwmOpenTransitionCurve != 0 ?
                         (ULONG)(ULONG_PTR)UserGetProp(Desktop, AtomDwmOpenTransitionCurve, FALSE) : 0;
@@ -6249,6 +6261,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
     SIZEL sizl = {0, 0};
     ULONG count = 0, blurRectCount = 0, shapeRectCount = 0, n = 0, i, OutputBytes;
     LONGLONG now = (LONGLONG)KeQueryInterruptTime();
+    LONGLONG AnimNow = IntCompositionAnimationTime(), AnimStart;
     LONG dirty, fullDamage;
     BOOL DeferredDamage = FALSE;
     BOOL PaintDamageDeferred = FALSE;
@@ -6336,10 +6349,13 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
     if (ppdev == NULL)
         return STATUS_DEVICE_NOT_READY;
     PDEVOBJ_sizl(ppdev, &sizl);
+    RtlZeroMemory(&Frame, sizeof(Frame));
+    Frame.RefreshRate = DwmRefreshRate(ppdev->gdiinfo.ulVRefresh);
     IntCompositionDereferenceDevice(ppdev);
     ppdev = NULL;
 
-    RtlZeroMemory(&Frame, sizeof(Frame));
+    /* The first frame of an animation already shows one step of it */
+    AnimStart = AnimNow - 10000000LL / Frame.RefreshRate;
     Frame.Magic = DWM_FRAME_MAGIC;
     IntCompositionUpdateCursorSuppression(Input.PointerComposed != 0);
     g_DwmScreenMirror = Input.ScreenMirror != 0;
@@ -6934,13 +6950,13 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
             if (((Request >> 24) & 0xFFu) != 0 &&
                 ((Request >> 24) & 0xFFu) != e->TransSeq)
             {
-                IntCompositionStartTransition(e, w, Request, now);
+                IntCompositionStartTransition(e, w, Request, AnimNow, AnimStart);
             }
         }
         if (!e->OpenChecked && !Held)
         {
             e->OpenChecked = TRUE;
-            IntCompositionStartOpenTransition(e, w, now);
+            IntCompositionStartOpenTransition(e, w, AnimStart);
         }
         g_DwmFrameWindows[count].AnimFlags = 0;
         g_DwmFrameWindows[count].AnimX = 0;
@@ -6950,7 +6966,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
         if (e->AnimPending && !Held)
         {
             e->AnimPending = FALSE;
-            e->AnimStart = now;
+            e->AnimStart = AnimStart;
         }
         if (e->AnimFlags != 0 && !e->AnimPending)
         {
@@ -6958,7 +6974,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
             ULONG AnimFlags = e->AnimFlags;
 
             AnimRunning = TRUE;
-            if (IntCompositionEvaluateAnimation(e, now, &rcAnim, &rcAnimDamage))
+            if (IntCompositionEvaluateAnimation(e, AnimNow, &rcAnim, &rcAnimDamage))
             {
                 g_DwmFrameWindows[count].AnimFlags = AnimFlags;
                 g_DwmFrameWindows[count].AnimX = rcAnim.left;
@@ -7040,7 +7056,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
 
             if (e->TransActive)
                 AnimRunning = TRUE;
-            TransAlpha = IntCompositionEvaluateTransition(e, w, now,
+            TransAlpha = IntCompositionEvaluateTransition(e, w, AnimNow,
                                                           &g_DwmFrameWindows[count],
                                                           &rcDmg);
             if (TransAlpha < 255)

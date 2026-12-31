@@ -1,0 +1,164 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     A window animation moves on every refresh of the display, whatever the clock tick is
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
+#include <ntifs.h>
+static ULONGLONG PreciseTime;
+#undef KeQueryInterruptTime
+#define KeQueryInterruptTime() (PreciseTime / 156250 * 156250)
+#include "display_change.h"
+#include <motion.h>
+
+#define SECOND 10000000LL
+#define START  (SECOND * 5)
+#define LENGTH MotionWindowOpenLength
+#define DISTANCE 3000
+
+static union { DWM_FRAME_HEADER Header; UCHAR Space[DWM_FRAME_BYTES]; } Frame;
+static SERVERINFO ServerInfo;
+static SYSTEM_CURSORINFO Cursor;
+static ULONG_PTR Request;
+
+PSERVERINFO gpsi = &ServerInfo;
+SPIVALUES gspv;
+PUSER_MESSAGE_QUEUE gpqForeground;
+ATOM AtomDwmTransition = 1, AtomDwmTransitionFromLT = 2, AtomDwmTransitionFromRB = 3, AtomDwmTransitionCurve = 4;
+ATOM AtomDwmAnimationScale, AtomDwmBackdropColor, AtomDwmBackdropColorization, AtomDwmBackdropGlass,
+     AtomDwmBackdropNcExtend, AtomDwmBackdropNcExtendBottom, AtomDwmBackdropNcExtendLeft, AtomDwmBackdropNcExtendRight,
+     AtomDwmBackdropOpacity, AtomDwmBackdropRegion, AtomDwmBackgroundEffect, AtomDwmBorderColor, AtomDwmCaptionClose,
+     AtomDwmCaptionColor, AtomDwmCaptionMaximize, AtomDwmCaptionMinimize, AtomDwmCaptionRow, AtomDwmCaptionState,
+     AtomDwmCloseTransition, AtomDwmCloseTransitionCurve, AtomDwmCloseTransitionProgress, AtomDwmCompositionHold,
+     AtomDwmContentBackdrop, AtomDwmCornerPreference, AtomDwmCornerRadius, AtomDwmDarkMode, AtomDwmDirectPresent,
+     AtomDwmFrameAlpha, AtomDwmGlassClip, AtomDwmMicaEffect, AtomDwmNcRenderingPolicy, AtomDwmNcRtlLayout,
+     AtomDwmOpaqueFramePaint, AtomDwmOpenTransition, AtomDwmOpenTransitionCurve, AtomDwmResizeOnlyFrame,
+     AtomDwmSheetOfGlass, AtomDwmShellHold, AtomDwmSystemBackdropType, AtomDwmTextColor, AtomDwmThemedFrame,
+     AtomDwmTransitionProgress, AtomDwmUxthemeBackdropType, AtomDwmWallpaperDim;
+
+BOOL FASTCALL IntCompositionGetLayered(PWND pWnd, BYTE *pAlpha, COLORREF *pKey, DWORD *pFlags) { return FALSE; }
+ULONG IntDCompositionQueryWindowTargets(PWND Wnd) { return 0; }
+UINT FASTCALL IntGetWindowSnapEdge(PWND Wnd) { return HTNOWHERE; }
+BOOL FASTCALL IntIsWindowCloaked(PWND pWnd) { return FALSE; }
+void FASTCALL NC_GetInsideRect(PWND Wnd, RECT *rect) { *rect = Wnd->rcClient; }
+PCURICON_OBJECT FASTCALL NC_IconForWindow(PWND Wnd) { return NULL; }
+LONG NTAPI UserGetSystemMetrics(ULONG Index) { return 0; }
+LONG NTAPI UserGetWindowViewMetric(PWND Wnd, ULONG Index) { return 0; }
+BOOL UserHasWindowEdge(DWORD Style, DWORD ExStyle) { return FALSE; }
+VOID UserGetWindowBorders(PWND Wnd, DWORD Style, DWORD ExStyle, SIZE *Size, BOOL Client) { Size->cx = Size->cy = 0; }
+PMONITOR NTAPI UserMonitorFromRect(PRECTL Rect, DWORD Flags) { return NULL; }
+PWND FASTCALL UserGetDesktopWindow(VOID) { return &Desktop; }
+PWND FASTCALL UserGetInputDesktopWindow(VOID) { return &Desktop; }
+PSYSTEM_CURSORINFO IntGetSysCursorInfo(VOID) { return &Cursor; }
+BOOLEAN IntDCompositionHasPending(VOID) { return FALSE; }
+PSIZEL FASTCALL PDEVOBJ_sizl(PPDEVOBJ ppdev, PSIZEL psizl) { psizl->cx = 1920; psizl->cy = 1080; return psizl; }
+
+LARGE_INTEGER NTAPI KeQueryPerformanceCounter(PLARGE_INTEGER Frequency)
+{
+    LARGE_INTEGER Counter;
+
+    if (Frequency != NULL)
+        Frequency->QuadPart = SECOND;
+    Counter.QuadPart = PreciseTime;
+    return Counter;
+}
+
+HANDLE FASTCALL UserGetProp(PWND Wnd, ATOM Atom, BOOLEAN SystemProp)
+{
+    if (Wnd != &Window)
+        return NULL;
+    if (Atom == AtomDwmTransition)
+        return (HANDLE)Request;
+    if (Atom == AtomDwmTransitionCurve)
+        return (HANDLE)(ULONG_PTR)DWM_TRANSITION_CURVE(MotionCurveX1, MotionCurveY1, MotionCurveX2, MotionCurveY2);
+    if (Atom == AtomDwmTransitionFromLT && Request >> 24 == 1)
+        return (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(Window.rcWindow.left, Window.rcWindow.top + DISTANCE);
+    if (Atom == AtomDwmTransitionFromRB && Request >> 24 == 1)
+        return (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(Window.rcWindow.right, Window.rcWindow.bottom + DISTANCE);
+    return NULL;
+}
+
+static LONG Pull(ULONG *Alpha)
+{
+    PDWM_WIN Shown = (PDWM_WIN)(Frame.Space + DWM_WINARRAY_BASE);
+
+    RtlZeroMemory(&Frame.Header, sizeof(Frame.Header));
+    Frame.Header.Magic = DWM_FRAME_MAGIC;
+    Frame.Header.BufBytes = sizeof(Frame);
+    HOST_CHECK(IntCompositionDwmGetFrame(&Frame) == STATUS_SUCCESS);
+    if (Frame.Header.Count != 1)
+        HostFail("the window is not in the frame");
+    *Alpha = Shown->Alpha;
+    return Shown->y - Window.rcWindow.top;
+}
+
+static VOID Begin(ULONG Rate)
+{
+    PWND_REDIRECT Redirect = Open(FALSE);
+
+    Fill(Redirect->psurfFront, 0x112233);
+    Redirect->FrontValid = TRUE;
+    g_DwmProcess = PsGetCurrentProcess();
+    g_CompositionDamaged = TRUE;
+    Desktop.spwndChild = &Window;
+    gspv.animationinfo.iMinAnimate = TRUE;
+    Display.gdiinfo.ulVRefresh = Rate;
+    PreciseTime = START;
+    Request = DWM_TRANSITION_PACK(1, 0, 255, LENGTH);
+}
+
+static VOID OnEveryRefresh(ULONG Reported, ULONG Rate)
+{
+    LONG Last = DISTANCE, Offset;
+    ULONG Index, Alpha, LastAlpha = 0, Steps = 0, Frames = Rate * LENGTH / 1000;
+
+    Begin(Reported);
+    for (Index = 0; Index < Frames - 1; Index++)
+    {
+        Offset = Pull(&Alpha);
+        HOST_CHECK(Frame.Header.RefreshRate == Rate);
+        HOST_CHECK_MSG(Offset < Last || (Offset == Last && Offset <= 3), "%u Hz: frame %u stays at %d", Rate, Index, Offset);
+        HOST_CHECK_MSG(Alpha >= LastAlpha, "%u Hz: frame %u fades back", Rate, Index);
+        Steps += Offset != Last;
+        Last = Offset;
+        LastAlpha = Alpha;
+        PreciseTime += SECOND / Rate;
+    }
+    HOST_CHECK_MSG(Steps >= Frames - 1 - Frames / 8, "%u Hz: %u positions in %u frames", Rate, Steps, Frames);
+    PreciseTime = START + LENGTH * SECOND / 1000;
+    HOST_CHECK(Pull(&Alpha) == 0);
+    HOST_CHECK(Alpha == 255);
+}
+
+static VOID TurnsBack(ULONG Rate)
+{
+    ULONG Alpha, Before, Step = MotionPosition(1000, Rate * LENGTH);
+    LONG Offset;
+
+    Begin(Rate);
+    Pull(&Alpha);
+    PreciseTime += 30 * SECOND / 1000;
+    Offset = Pull(&Before);
+    HOST_CHECK(Offset > 0 && Before > 0 && Before < 255);
+    Request = DWM_TRANSITION_PACK(2, 255, 0, LENGTH);
+    Pull(&Alpha);
+    HOST_CHECK_MSG(Alpha <= Before, "%u Hz: turning back shows %u after %u", Rate, Alpha, Before);
+    HOST_CHECK_MSG(Alpha + 2 >= Before - Before * Step / MotionOne, "%u Hz: turning back jumps from %u to %u", Rate, Before, Alpha);
+}
+
+int main(void)
+{
+    static const ULONG Rates[] = {60, 75, 120, 144, 165, 180, 240};
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Rates); Index++)
+    {
+        OnEveryRefresh(Rates[Index], Rates[Index]);
+        TurnsBack(Rates[Index]);
+    }
+    OnEveryRefresh(0, 60);
+    OnEveryRefresh(1, 60);
+    OnEveryRefresh(1000, 500);
+    return HOST_CHECK_DONE();
+}

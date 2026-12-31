@@ -243,7 +243,7 @@ typedef struct _DWM_GHOST
     DWM_WIN Window;
     BOOL Used;
     DWM_SURFACE *View; /* NULL: the GPU compositor keeps its pictures */
-    ULONG Start;
+    ULONGLONG Start;
     ULONG Duration;
     ULONG Scale;
     ULONG Curve;
@@ -251,6 +251,8 @@ typedef struct _DWM_GHOST
     ULONG AboveGeneration;
 } DWM_GHOST;
 
+static ULONGLONG g_qpcPerSecond;
+static ULONGLONG g_refreshPeriodQpc;
 static DWM_GHOST g_ghosts[DWM_MAX_CLOSED_WINDOWS];
 static DWM_WIN g_stack[DWM_MAX_WINDOWS];
 static ULONG g_stackCount;
@@ -286,8 +288,12 @@ DwmCurveAt(double Progress, ULONG Curve)
 static void
 DwmGhostIntake(const DWM_FRAME_HEADER *Header)
 {
+    LARGE_INTEGER Now;
     ULONG Index, View, Slot, Last;
 
+    if (Header->ClosedCount == 0)
+        return;
+    QueryPerformanceCounter(&Now);
     for (Index = 0; Index < Header->ClosedCount && Index < DWM_MAX_CLOSED_WINDOWS; ++Index)
     {
         const DWM_CLOSED_WINDOW *Closed = &Header->Closed[Index];
@@ -324,7 +330,7 @@ DwmGhostIntake(const DWM_FRAME_HEADER *Header)
         }
         g_ghosts[Slot].Used = TRUE;
         g_ghosts[Slot].View = Found;
-        g_ghosts[Slot].Start = GetTickCount();
+        g_ghosts[Slot].Start = (ULONGLONG)Now.QuadPart - g_refreshPeriodQpc;
         g_ghosts[Slot].Duration = ((Closed->Transition >> 10) & 0xFFu) * DWM_TRANSITION_UNIT_MS;
         g_ghosts[Slot].Scale = Closed->Transition & 0x3FFu;
         g_ghosts[Slot].Curve = Closed->Curve;
@@ -356,7 +362,13 @@ DwmGhostFrame(PDWM_WIN Windows, ULONG *Count, ULONG Driven)
         if (Driven >= 1 && Driven <= 1001)
             Progress = (Driven - 1) / 1000.0;
         else
-            Progress = Ghost->Duration != 0 ? (GetTickCount() - Ghost->Start) / (double)Ghost->Duration : 1.0;
+        {
+            LARGE_INTEGER Now;
+
+            QueryPerformanceCounter(&Now);
+            Progress = Ghost->Duration != 0 && g_qpcPerSecond != 0 ?
+                       ((ULONGLONG)Now.QuadPart - Ghost->Start) * 1000.0 / ((double)Ghost->Duration * g_qpcPerSecond) : 1.0;
+        }
         if (Progress >= 1.0 || *Count >= DWM_MAX_WINDOWS ||
             (Ghost->View == NULL && !DwmGpuComposeHasClosedWindow(&Ghost->Window)))
         {
@@ -850,8 +862,6 @@ DwmGpuFrameOutline(const DWM_WIN *w)
     return DwmGpuComposeOutline(w, g_originX, g_originY, Rgb);
 }
 
-static ULONGLONG g_qpcPerSecond;
-static ULONGLONG g_refreshPeriodQpc;
 static ULONGLONG g_lastFrameQpc;
 
 #define DWM_STAT_FRAMES 60
@@ -1187,14 +1197,11 @@ DwmComposeLoop(HANDLE hStopEvent)
 
     {
         LARGE_INTEGER Frequency;
-        LONG Hz = GetDeviceCaps(hdcScreen, VREFRESH);
 
         if (QueryPerformanceFrequency(&Frequency) && Frequency.QuadPart > 0)
         {
             g_qpcPerSecond = (ULONGLONG)Frequency.QuadPart;
-            if (Hz < 24 || Hz > 480)
-                Hz = 60;
-            g_refreshPeriodQpc = g_qpcPerSecond / (ULONGLONG)Hz;
+            g_refreshPeriodQpc = g_qpcPerSecond / DWM_REFRESH_RATE_DEFAULT;
         }
     }
 
@@ -1444,6 +1451,7 @@ DwmComposeLoop(HANDLE hStopEvent)
             continue;
         }
 
+        g_refreshPeriodQpc = g_qpcPerSecond / DwmRefreshRate(hdr->RefreshRate);
         if (hdr->FullDamage)
             backdropStale = TRUE;
         wins = (PDWM_WIN)(g_buf + hdr->WinArrayBase);

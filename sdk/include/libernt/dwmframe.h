@@ -727,7 +727,21 @@ typedef struct _DWM_FRAME_HEADER
     ULONG FlipDirect;         /* out: a window outside this frame is shown on the monitor below without dwm */
     LONG  FlipL, FlipT;       /* out: that monitor, screen px */
     LONG  FlipR, FlipB;
+    ULONG RefreshRate;        /* out: DwmRefreshRate of the display mode in use */
 } DWM_FRAME_HEADER, *PDWM_FRAME_HEADER;
+
+#define DWM_REFRESH_RATE_DEFAULT 60u
+#define DWM_REFRESH_RATE_MIN     24u
+#define DWM_REFRESH_RATE_MAX     500u
+
+/* A display driver may report 0 or 1 for the rate the hardware chose */
+static __inline ULONG
+DwmRefreshRate(ULONG Reported)
+{
+    if (Reported < DWM_REFRESH_RATE_MIN)
+        return DWM_REFRESH_RATE_DEFAULT;
+    return Reported > DWM_REFRESH_RATE_MAX ? DWM_REFRESH_RATE_MAX : Reported;
+}
 
 #define DWM_DEFERRED_RETRY_MS 200
 
