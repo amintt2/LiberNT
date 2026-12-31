@@ -940,12 +940,12 @@ NtQueryInformationFile(
     _In_ FILE_INFORMATION_CLASS FileInformationClass)
 {
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
-    PIO_STATUS_BLOCK UserIosb = IoStatusBlock;
     PIO_STACK_LOCATION StackPtr;
     PDEVICE_OBJECT DeviceObject;
     OBJECT_HANDLE_INFORMATION HandleInfo;
     PFILE_OBJECT FileObject;
-    IO_STATUS_BLOCK KernelIosb;
+    IO_STATUS_BLOCK LocalIosb;
+    KEVENT LocalEvent;
     ULONG ReturnedLength = 0;
     BOOLEAN Answered = FALSE;
     BOOLEAN Locked = FALSE;
@@ -1003,13 +1003,6 @@ NtQueryInformationFile(
         (PVOID *)&FileObject,
         &HandleInfo);
     if (!NT_SUCCESS(Status)) return Status;
-
-    Status = IopCaptureUserIoStatusBlock(FileObject, PreviousMode, &UserIosb);
-    if (!NT_SUCCESS(Status))
-    {
-        ObDereferenceObject(FileObject);
-        return Status;
-    }
 
     DeviceObject = IoGetRelatedDeviceObject(FileObject);
     if (DeviceObject == NULL)
@@ -1161,10 +1154,19 @@ NtQueryInformationFile(
 
     Irp->AssociatedIrp.SystemBuffer = Buffer;
     Irp->UserBuffer = FileInformation;
-    Irp->UserIosb = UserIosb;
+    Irp->UserIosb = IoStatusBlock;
     Irp->RequestorMode = PreviousMode;
     Irp->Flags = IRP_BUFFERED_IO | IRP_DEALLOCATE_BUFFER |
                  IRP_INPUT_OPERATION | IRP_DEFER_IO_COMPLETION;
+
+    /* The service has no event to signal, so on a file opened for asynchronous I/O it waits for the request itself */
+    if (!Locked)
+    {
+        KeInitializeEvent(&LocalEvent, NotificationEvent, FALSE);
+        Irp->UserIosb = &LocalIosb;
+        Irp->UserEvent = &LocalEvent;
+        Irp->Flags |= IRP_SYNCHRONOUS_API;
+    }
     Irp->Tail.Overlay.Thread = PsGetCurrentThread();
     Irp->Tail.Overlay.OriginalFileObject = FileObject;
 
@@ -1173,8 +1175,6 @@ NtQueryInformationFile(
     StackPtr->FileObject = FileObject;
     StackPtr->Parameters.QueryFile.Length = Length;
     StackPtr->Parameters.QueryFile.FileInformationClass = FileInformationClass;
-
-    UNREFERENCED_PARAMETER(KernelIosb);
 
     KeClearEvent(&FileObject->Event);
     IopQueueIrpToThread(Irp);
@@ -1187,7 +1187,7 @@ NtQueryInformationFile(
 
     if (Deferred && Status != STATUS_PENDING) IopCompleteDeferredIrp(Irp, FileObject);
 
-    if (FileObject->Flags & FO_SYNCHRONOUS_IO)
+    if (Locked)
     {
         if (Status == STATUS_PENDING)
         {
@@ -1205,12 +1205,25 @@ NtQueryInformationFile(
             Status = FileObject->FinalStatus;
         }
 
-        if (Locked) IopUnlockFileObject(FileObject);
+        IopUnlockFileObject(FileObject);
+    }
+    else if (Status == STATUS_PENDING || !NT_ERROR(Status))
+    {
+        IopWaitForLocalRequest(&LocalEvent, Irp, PreviousMode);
+        if (Status == STATUS_PENDING) Status = LocalIosb.Status;
+
+        _SEH2_TRY
+        {
+            IopWriteIoStatusBlock(IoStatusBlock, &LocalIosb, FALSE);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
     }
 
-    /* FIXME: an answer that arrives after this call has returned does not get the three members added */
-    if (FileInformationClass == FileAllInformation &&
-        Status != STATUS_PENDING && !NT_ERROR(Status))
+    if (FileInformationClass == FileAllInformation && !NT_ERROR(Status))
     {
         _SEH2_TRY
         {

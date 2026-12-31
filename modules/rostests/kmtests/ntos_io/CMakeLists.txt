@@ -31,6 +31,16 @@ target_compile_definitions(iocancelopen_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET iocancelopen_drv)
 
 #
+# IoLateQuery
+#
+add_library(iolatequery_drv MODULE ../kmtest_drv/kmtest_standalone.c IoLateQuery_drv.c)
+set_module_type(iolatequery_drv kernelmodedriver)
+target_link_libraries(iolatequery_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(iolatequery_drv ntoskrnl hal)
+target_compile_definitions(iolatequery_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET iolatequery_drv)
+
+#
 # IoSecureOpen
 #
 list(APPEND IOSECUREOPEN_DRV_SOURCE
