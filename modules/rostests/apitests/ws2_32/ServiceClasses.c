@@ -193,6 +193,29 @@ static void CALLBACK ChangeRoutine(DWORD Error, DWORD Transferred, LPWSAOVERLAPP
     InterlockedIncrement(&Notified);
 }
 
+/* A write below the Winsock key that changes no provider completes nothing */
+static void TestUnrelatedChange(HANDLE Event)
+{
+    static const WCHAR Name[] = L"LiberNT ServiceClasses test";
+    DWORD Value = 1;
+    LSTATUS Error;
+    HKEY Key;
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters", 0,
+                          KEY_SET_VALUE, &Key);
+    if (Error)
+    {
+        skip("The Winsock key cannot be written, error %ld\n", Error);
+        return;
+    }
+    ok_dec(RegSetValueExW(Key, Name, 0, REG_DWORD, (const BYTE *)&Value, sizeof(Value)), 0);
+    ok_dec(WaitForSingleObjectEx(Event, 1000, TRUE), WAIT_TIMEOUT);
+    ok_dec(RegDeleteValueW(Key, Name), 0);
+    ok_dec(WaitForSingleObjectEx(Event, 1000, TRUE), WAIT_TIMEOUT);
+    ok_dec(Notified, 0);
+    RegCloseKey(Key);
+}
+
 START_TEST(ServiceClasses)
 {
     HANDLE Change = NULL, Early = NULL, Routine = NULL, Wrong = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -219,6 +242,8 @@ START_TEST(ServiceClasses)
     ok_dec(WSAProviderConfigChange(&Routine, &RoutineOverlapped, ChangeRoutine), SOCKET_ERROR);
     ok_dec(WSAGetLastError(), WSA_IO_PENDING);
 
+    TestUnrelatedChange(Overlapped.hEvent);
+
     GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
     Module = GetModuleHandleW(NULL);
     ok(GetProcAddress(Module, "NSPStartup") != NULL, "NSPStartup is not exported\n");
@@ -236,9 +261,17 @@ START_TEST(ServiceClasses)
         TestParameters();
         TestClasses();
         ok_dec(WSCUnInstallNameSpace(&TestProvider), 0);
+        ResetEvent(Overlapped.hEvent);
+        ok_dec(WSAProviderConfigChange(&Change, &Overlapped, NULL), 0);
+        ok_dec(WaitForSingleObject(Overlapped.hEvent, WAIT_TIME), WAIT_OBJECT_0);
     }
 
+    /* Closing the handle ends a pending request */
+    ResetEvent(Overlapped.hEvent);
+    ok_dec(WSAProviderConfigChange(&Change, &Overlapped, NULL), SOCKET_ERROR);
+    ok_dec(WSAGetLastError(), WSA_IO_PENDING);
     ok(CloseHandle(Change), "CloseHandle failed\n");
+    ok_dec(WaitForSingleObject(Overlapped.hEvent, WAIT_TIME), WAIT_OBJECT_0);
     CloseHandle(Early);
     CloseHandle(Routine);
     CloseHandle(Overlapped.hEvent);
