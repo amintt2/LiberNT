@@ -412,7 +412,7 @@ struct animbuffer
     BOOL timer;
 };
 
-#define ANIMBUFFER_TIMER_INTERVAL 50
+#define ANIMBUFFER_TIMER_INTERVAL USER_TIMER_MINIMUM
 
 /* TODO: running animation buffers of a window destroyed before its timer ends are not pruned */
 static struct list animbuffers = LIST_INIT(animbuffers);
