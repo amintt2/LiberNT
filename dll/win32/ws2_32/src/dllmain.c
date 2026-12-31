@@ -86,7 +86,7 @@ DllMain(HANDLE hModule,
             if (!WsDllHandle) break;
 
             /* Check if this was a FreeLibrary call (ie: not process cleanup) */
-            if (lpReserved)
+            if (!lpReserved)
             {
                 /* Destroy the thread which is exiting */
                 WsThreadDestroyCurrentThread();
@@ -105,10 +105,10 @@ DllMain(HANDLE hModule,
 
                 /* Free the TLS Index */
                 TlsFree(GlobalTlsIndex);
-            }
 
-            /* Cleanup RAS auto-dial helper */
-            WsRasUninitializeAutodial();
+                /* Cleanup RAS auto-dial helper */
+                WsRasUninitializeAutodial();
+            }
 
             /* Clear our handle */
             WsDllHandle = NULL;
