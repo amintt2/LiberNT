@@ -8158,7 +8158,8 @@ DWORD WINAPI DECLSPEC_HOTPATCH VerLanguageNameA( DWORD lang, LPSTR buffer, DWORD
 #ifdef __LIBERNT__
     char name[128];
 
-    if (!GetLocaleInfoA( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, name, ARRAY_SIZE(name) )) return 0;
+    if (!GetLocaleInfoA( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, name, ARRAY_SIZE(name) ))
+        lstrcpyA( name, "Language Neutral" );
     if (!buffer || !size) return lstrlenA( name );
     lstrcpynA( buffer, name, size );
     return lstrlenA( buffer );
@@ -8176,7 +8177,8 @@ DWORD WINAPI DECLSPEC_HOTPATCH VerLanguageNameW( DWORD lang, LPWSTR buffer, DWOR
 #ifdef __LIBERNT__
     WCHAR name[128];
 
-    if (!GetLocaleInfoW( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, name, ARRAY_SIZE(name) )) return 0;
+    if (!GetLocaleInfoW( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, name, ARRAY_SIZE(name) ))
+        lstrcpyW( name, L"Language Neutral" );
     if (!buffer || !size) return lstrlenW( name );
     lstrcpynW( buffer, name, size );
     return lstrlenW( buffer );
