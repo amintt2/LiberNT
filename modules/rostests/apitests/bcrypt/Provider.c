@@ -124,7 +124,6 @@ static void TestSizeQueries(void)
 }
 
 #define LSA_KEY L"System\\CurrentControlSet\\Control\\Lsa"
-#define FIPS_TEST_KEY L"Software\\LiberNT bcrypt_apitest"
 
 static void CheckFips(PCSTR Name, NTSTATUS Expected, BOOLEAN Mode)
 {
@@ -140,6 +139,8 @@ static void TestFips(void)
 {
     DWORD Value = 0, Size = sizeof(Value), One = 1, Zero = 0;
     HKEY Root = NULL, Lsa = NULL, Policy = NULL;
+    DWORD Disposition = 0;
+    WCHAR RootName[80];
     LONG Error;
 
     Error = RegGetValueW(HKEY_LOCAL_MACHINE, LSA_KEY L"\\FIPSAlgorithmPolicy", L"Enabled", RRF_RT_REG_DWORD, NULL,
@@ -152,11 +153,19 @@ static void TestFips(void)
     /* bcrypt of Windows need not read the policy with the functions that follow RegOverridePredefKey */
     if (!is_reactos())
         return;
-    Error = RegCreateKeyExW(HKEY_CURRENT_USER, FIPS_TEST_KEY, 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL, &Root,
-                            NULL);
+    _snwprintf(RootName, _countof(RootName), L"Software\\LiberNT bcrypt_apitest %lu %lu", GetCurrentProcessId(),
+               GetTickCount());
+    Error = RegCreateKeyExW(HKEY_CURRENT_USER, RootName, 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL, &Root,
+                            &Disposition);
     ok(Error == ERROR_SUCCESS, "Private key: %ld\n", Error);
     if (Error)
         return;
+    ok(Disposition == REG_CREATED_NEW_KEY, "The private key was there before: %lu\n", Disposition);
+    if (Disposition != REG_CREATED_NEW_KEY)
+    {
+        RegCloseKey(Root);
+        return;
+    }
     Error = RegCreateKeyExW(Root, LSA_KEY, 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL, &Lsa, NULL);
     if (!Error)
         Error = RegCreateKeyExW(Lsa, L"FIPSAlgorithmPolicy", 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL,
@@ -183,7 +192,7 @@ static void TestFips(void)
     if (Lsa)
         RegCloseKey(Lsa);
     RegCloseKey(Root);
-    Error = RegDeleteTreeW(HKEY_CURRENT_USER, FIPS_TEST_KEY);
+    Error = RegDeleteTreeW(HKEY_CURRENT_USER, RootName);
     ok(Error == ERROR_SUCCESS, "The private key was not deleted: %ld\n", Error);
 }
 
