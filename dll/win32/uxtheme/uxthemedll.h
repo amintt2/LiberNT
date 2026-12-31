@@ -31,6 +31,11 @@
 
 typedef HANDLE HTHEMEFILE;
 
+#ifdef __LIBERNT__
+/* WTNCA_* bits that SetWindowThemeAttribute set for the window */
+#define UXTHEME_NONCLIENT_OPTIONS_PROP L"LiberNT.UxTheme.NonClientOptions"
+#endif
+
 /**********************************************************************
  *              EnumThemeProc
  *

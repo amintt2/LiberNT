@@ -18,8 +18,10 @@ list(APPEND SOURCE
     DrawThemeParentBackgroundEx.c
     FrameMica.c
     GetThemeBackgroundRegion.c
+    GetThemeBitmap.c
     GetThemeMargins.c
     GetThemeParseErrorInfo.c
+    HitTestThemeBackground.c
     MenuTheme.c
     NonClientBorder.c
     MirroredCaption.c
@@ -31,6 +33,7 @@ list(APPEND SOURCE
     ScrollBarParent.c
     SettingsBorderPaint.c
     SetWindowTheme.c
+    SetWindowThemeAttribute.c
     StatusBarTheme.c
     SystemStyleColors.c
     TabPageParts.c
