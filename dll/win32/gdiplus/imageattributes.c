@@ -302,6 +302,7 @@ GpStatus WINGDIPAPI GdipSetImageAttributesRemapTable(GpImageAttributes *imageAtt
 GpStatus WINGDIPAPI GdipSetImageAttributesThreshold(GpImageAttributes *imageAttr,
     ColorAdjustType type, BOOL enableFlag, REAL threshold)
 {
+#ifdef __LIBERNT__
     TRACE("(%p,%u,%i,%0.2f)\n", imageAttr, type, enableFlag, threshold);
 
     if (!imageAttr || !is_valid_ColorAdjustType(type))
@@ -311,16 +312,37 @@ GpStatus WINGDIPAPI GdipSetImageAttributesThreshold(GpImageAttributes *imageAttr
     imageAttr->threshold[type] = threshold;
 
     return Ok;
+#else
+    static int calls;
+
+    TRACE("(%p,%u,%i,%0.2f)\n", imageAttr, type, enableFlag, threshold);
+
+    if(!(calls++))
+        FIXME("not implemented\n");
+
+    return NotImplemented;
+#endif
 }
 
 GpStatus WINGDIPAPI GdipSetImageAttributesToIdentity(GpImageAttributes *imageAttr,
     ColorAdjustType type)
 {
+#ifdef __LIBERNT__
     static const ColorMatrix identity = {{{1,0,0,0,0}, {0,1,0,0,0}, {0,0,1,0,0}, {0,0,0,1,0}, {0,0,0,0,1}}};
 
     TRACE("(%p,%u)\n", imageAttr, type);
 
     return GdipSetImageAttributesColorMatrix(imageAttr, type, TRUE, &identity, NULL, ColorMatrixFlagsDefault);
+#else
+    static int calls;
+
+    TRACE("(%p,%u)\n", imageAttr, type);
+
+    if(!(calls++))
+        FIXME("not implemented\n");
+
+    return NotImplemented;
+#endif
 }
 
 GpStatus WINGDIPAPI GdipResetImageAttributes(GpImageAttributes *imageAttr,
@@ -335,7 +357,9 @@ GpStatus WINGDIPAPI GdipResetImageAttributes(GpImageAttributes *imageAttr,
     GdipSetImageAttributesColorKeys(imageAttr, type, FALSE, 0, 0);
     GdipSetImageAttributesRemapTable(imageAttr, type, FALSE, 0, NULL);
     GdipSetImageAttributesGamma(imageAttr, type, FALSE, 0.0);
+#ifdef __LIBERNT__
     GdipSetImageAttributesThreshold(imageAttr, type, FALSE, 0.0);
+#endif
     imageAttr->noop[type] = IMAGEATTR_NOOP_UNDEFINED;
 
     return Ok;

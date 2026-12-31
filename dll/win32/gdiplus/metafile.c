@@ -43,6 +43,10 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(gdiplus);
 
+#ifdef __LIBERNT__
+#define WMF_PLACEABLE_KEY 0x9ac6cdd7
+#endif
+
 HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT, IWICImagingFactory**);
 
 typedef ARGB EmfPlusARGB;
@@ -772,6 +776,18 @@ static void METAFILE_RemoveLastRecord(GpMetafile *metafile, EmfPlusRecordHeader 
     metafile->comment_data_length -=  record->Size;
 }
 
+#ifdef __LIBERNT__
+static GpStatus METAFILE_WriteRecords(GpMetafile *metafile)
+{
+    BOOL ret = TRUE;
+
+    if (metafile->comment_data_length > 4)
+    {
+        ret = GdiComment(metafile->record_dc, metafile->comment_data_length, metafile->comment_data);
+        metafile->comment_data_length = 4;
+    }
+    return ret ? Ok : GenericError;
+#else
 static void METAFILE_WriteRecords(GpMetafile *metafile)
 {
     if (metafile->comment_data_length > 4)
@@ -779,6 +795,7 @@ static void METAFILE_WriteRecords(GpMetafile *metafile)
         GdiComment(metafile->record_dc, metafile->comment_data_length, metafile->comment_data);
         metafile->comment_data_length = 4;
     }
+#endif
 }
 
 static GpStatus METAFILE_WriteHeader(GpMetafile *metafile, HDC hdc)
@@ -1824,6 +1841,7 @@ GpStatus METAFILE_RestoreGraphics(GpMetafile* metafile, DWORD StackIndex)
     return Ok;
 }
 
+#ifdef __LIBERNT__
 GpStatus METAFILE_Comment(GpMetafile* metafile, UINT size, const BYTE *data)
 {
     EmfPlusRecordHeader *record;
@@ -1843,13 +1861,14 @@ GpStatus METAFILE_Comment(GpMetafile* metafile, UINT size, const BYTE *data)
 
         memset(record + 1, 0, data_size);
         memcpy(record + 1, data, size);
-        METAFILE_WriteRecords(metafile);
+        return METAFILE_WriteRecords(metafile);
     }
     else if (!GdiComment(metafile->record_dc, size, data))
         return GenericError;
 
     return Ok;
 }
+#endif
 
 GpStatus METAFILE_ReleaseDC(GpMetafile* metafile, HDC hdc)
 {
@@ -3961,8 +3980,10 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             return GdipSetRenderingOrigin(real_metafile->playback_graphics, origin->x, origin->y);
         }
+#ifdef __LIBERNT__
         case EmfPlusRecordTypeComment:
             return Ok;
+#endif
         default:
             if (recordType >= GDIP_EMFPLUS_RECORD_BASE)
                 FIXME("Not implemented for EMF+ record type %u\n", recordType - GDIP_EMFPLUS_RECORD_BASE);
@@ -4779,12 +4800,14 @@ GpStatus WINGDIPAPI GdipConvertToEmfPlus(const GpGraphics* ref,
     return NotImplemented;
 }
 
+#ifdef __LIBERNT__
 /* GetWinMetaFileBits stores the enhanced metafile in MFCOMMENT escape records: remove them */
 static UINT remove_embedded_emf(BYTE *bits, UINT size)
 {
     static const DWORD wmfc_magic = 0x43464d57;
     METAHEADER *header = (METAHEADER *)bits;
     UINT from = sizeof(METAHEADER), to = from;
+    DWORD max_record = 0;
 
     while (from + FIELD_OFFSET(METARECORD, rdParm) <= size)
     {
@@ -4798,12 +4821,14 @@ static UINT remove_embedded_emf(BYTE *bits, UINT size)
         if (record->rdFunction != META_ESCAPE || record_size < 14 || record->rdParm[0] != MFCOMMENT ||
             memcmp(&record->rdParm[2], &wmfc_magic, sizeof(wmfc_magic)))
         {
+            max_record = max(max_record, record->rdSize);
             memmove(bits + to, record, record_size);
             to += record_size;
         }
         from += record_size;
     }
     header->mtSize = to / sizeof(WORD);
+    header->mtMaxRecord = max_record;
 
     return to;
 }
@@ -4847,6 +4872,7 @@ UINT WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
 
     TRACE("(%p, %d, %p, %d, %d)\n", hemf, cbData16, pData16, iMapMode, eFlags);
 
+    /* EmfToWmfBitsFlagsNoXORClip needs nothing: GetWinMetaFileBits never clips with XOR */
     if (eFlags & EmfToWmfBitsFlagsIncludePlaceable)
     {
         if (!init_placeable_header(hemf, &placeable))
@@ -4876,6 +4902,13 @@ UINT WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
     ReleaseDC(NULL, hdc);
 
     return ret;
+#else
+GpStatus WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
+    LPBYTE pData16, INT iMapMode, INT eFlags)
+{
+    FIXME("(%p, %d, %p, %d, %d): stub\n", hemf, cbData16, pData16, iMapMode, eFlags);
+    return NotImplemented;
+#endif
 }
 
 GpStatus WINGDIPAPI GdipRecordMetafileFileName(GDIPCONST WCHAR* fileName,
@@ -4994,6 +5027,7 @@ GpStatus WINGDIPAPI GdipRecordMetafileFileNameI(GDIPCONST WCHAR* fileName, HDC h
                             GDIPCONST GpRect *pFrameRect, MetafileFrameUnit frameUnit,
                             GDIPCONST WCHAR *desc, GpMetafile **metafile)
 {
+#ifdef __LIBERNT__
     GpRectF frameRectF, *pFrameRectF = NULL;
 
     TRACE("%s %p %d %p %d %s %p\n", debugstr_w(fileName), hdc, type, pFrameRect,
@@ -5006,6 +5040,12 @@ GpStatus WINGDIPAPI GdipRecordMetafileFileNameI(GDIPCONST WCHAR* fileName, HDC h
     }
 
     return GdipRecordMetafileFileName(fileName, hdc, type, pFrameRectF, frameUnit, desc, metafile);
+#else
+    FIXME("%s %p %d %p %d %s %p stub!\n", debugstr_w(fileName), hdc, type, pFrameRect,
+                                 frameUnit, debugstr_w(desc), metafile);
+
+    return NotImplemented;
+#endif
 }
 
 /*****************************************************************************
