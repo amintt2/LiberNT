@@ -15,12 +15,14 @@
 
 #define BAR_CLASS L"LiberNTSearchBar"
 #define ADVANCED_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"
-#define FILE_NAME L"LiberNT Rech\u00E9rche 4711.txt"
+/* The copy test replaces what the user has copied. It runs with an empty clipboard, or if this variable is 1 */
+#define CLIPBOARD_VARIABLE L"LIBERNT_TEST_CLIPBOARD"
 #define HANG_LIMIT_MS 10000
 
 static HMODULE Explorer;
 static HWND Bar, Edit;
-static WCHAR File[MAX_PATH], Link[MAX_PATH];
+static WCHAR FileName[64], FileQuery[64], File[MAX_PATH], Link[MAX_PATH];
+static BOOL FileOwned, LinkOwned;
 
 static PCWSTR
 Text(UINT Id)
@@ -149,22 +151,34 @@ SetAdvanced(PCWSTR Name, DWORD Value)
 }
 
 static BOOL
+CreateOwned(PCWSTR Path, PBOOL Owned)
+{
+    HANDLE Handle = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+
+    *Owned = Handle != INVALID_HANDLE_VALUE;
+    if (*Owned)
+        CloseHandle(Handle);
+    return *Owned;
+}
+
+static BOOL
 CreateRecent(void)
 {
+    ULONG Number = GetCurrentProcessId() ^ (ULONG)GetTickCount64();
     IShellLinkW *Shell = NULL;
     IPersistFile *Persist = NULL;
-    WCHAR Folder[MAX_PATH];
+    WCHAR Folder[MAX_PATH], LinkName[MAX_PATH];
     BOOL Created = FALSE;
-    HANDLE Handle;
 
-    GetTempPathW(MAX_PATH, File);
-    PathAppendW(File, FILE_NAME);
-    Handle = CreateFileW(File, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    if (Handle == INVALID_HANDLE_VALUE || SHGetFolderPathW(NULL, CSIDL_RECENT | CSIDL_FLAG_CREATE, NULL, 0, Folder) != S_OK)
+    wsprintfW(FileName, L"LiberNT Rech\u00E9rche %08lx.txt", Number);
+    wsprintfW(FileQuery, L"%08lx RECHERCHE", Number);
+    wsprintfW(LinkName, L"%s.lnk", FileName);
+    if (!GetTempPathW(MAX_PATH, Folder) || !GetLongPathNameW(Folder, Folder, MAX_PATH) || !PathCombineW(File, Folder, FileName) ||
+        !CreateOwned(File, &FileOwned) || SHGetFolderPathW(NULL, CSIDL_RECENT | CSIDL_FLAG_CREATE, NULL, 0, Folder) != S_OK ||
+        !PathCombineW(Link, Folder, LinkName) || !CreateOwned(Link, &LinkOwned))
+    {
         return FALSE;
-    CloseHandle(Handle);
-    GetLongPathNameW(File, File, MAX_PATH);
-    PathCombineW(Link, Folder, FILE_NAME L".lnk");
+    }
     if (CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&Shell) == S_OK &&
         IShellLinkW_SetPath(Shell, File) == S_OK && IShellLinkW_QueryInterface(Shell, &IID_IPersistFile, (void **)&Persist) == S_OK)
     {
@@ -175,6 +189,15 @@ CreateRecent(void)
     if (Shell)
         IShellLinkW_Release(Shell);
     return Created;
+}
+
+static void
+DeleteRecent(void)
+{
+    if (LinkOwned)
+        ok(DeleteFileW(Link), "%ls was not deleted, error %lu\n", Link, GetLastError());
+    if (FileOwned)
+        ok(DeleteFileW(File), "%ls was not deleted, error %lu\n", File, GetLastError());
 }
 
 static void
@@ -220,12 +243,50 @@ TestKeys(HWND Before)
 }
 
 static void
-TestResults(void)
+TestCopy(void)
 {
-    static const WORD Tab[] = { VK_TAB }, Copy[] = { VK_CONTROL, VK_SHIFT, 'C' };
-    WCHAR Name[MAX_PATH], Filter[MAX_PATH];
+    static const WORD Copy[] = { VK_CONTROL, VK_SHIFT, 'C' };
+    WCHAR Allowed[2];
     HANDLE Data;
     PCWSTR Path;
+    BOOL Owned = FALSE;
+
+    if (CountClipboardFormats() && (GetEnvironmentVariableW(CLIPBOARD_VARIABLE, Allowed, _countof(Allowed)) != 1 || Allowed[0] != L'1'))
+    {
+        skip("The clipboard is in use. Set LIBERNT_TEST_CLIPBOARD=1 to replace what is in it\n");
+        SendMessageW(Bar, WM_CLOSE, 0, 0);
+        ok(WaitShown(FALSE), "The bar did not close\n");
+        return;
+    }
+    Press(Copy, 3);
+    ok(WaitShown(FALSE), "Copying did not close the bar\n");
+    if (!OpenClipboard(NULL))
+    {
+        ok(FALSE, "The clipboard was not opened, error %lu\n", GetLastError());
+        return;
+    }
+    Data = GetClipboardData(CF_UNICODETEXT);
+    Path = Data ? GlobalLock(Data) : NULL;
+    if (Path)
+    {
+        Owned = !lstrcmpiW(Path, File);
+        ok(Owned, "The copied text is not %ls\n", File);
+        GlobalUnlock(Data);
+    }
+    else
+    {
+        ok(FALSE, "Nothing was copied\n");
+    }
+    if (Owned)
+        EmptyClipboard();
+    CloseClipboard();
+}
+
+static void
+TestResults(void)
+{
+    static const WORD Tab[] = { VK_TAB };
+    WCHAR Name[MAX_PATH], Filter[MAX_PATH];
     LONG State = 0;
     UINT i;
 
@@ -235,31 +296,21 @@ TestResults(void)
     ok(ReadItem(ROLE_SYSTEM_LISTITEM, 0, Name, NULL, &State) && !lstrcmpW(Name, L"36"), "12*3 gave %ls\n", Name);
     ok(State & STATE_SYSTEM_SELECTED, "The first result is not selected, state %#lx\n", State);
 
-    Type(L"4711 RECHERCHE");
-    ok(HasResult(FILE_NAME), "A recent file was not found by two words without accents\n");
+    Type(FileQuery);
+    ok(HasResult(FileName), "A recent file was not found by two words without accents\n");
     ok(ReadItem(ROLE_SYSTEM_PUSHBUTTON, 0, Filter, NULL, NULL) && !lstrcmpW(Filter, Text(IDS_SB_ALL)), "The filter is %ls\n", Filter);
     Press(Tab, 1);
     Sleep(100);
     SendMessageW(Bar, WM_NULL, 0, 0);
     ok(ReadItem(ROLE_SYSTEM_PUSHBUTTON, 0, Filter, NULL, NULL) && !lstrcmpW(Filter, Text(IDS_SM2_APPS)), "After Tab the filter is %ls\n", Filter);
-    ok(!HasResult(FILE_NAME), "A file is shown among the apps\n");
+    ok(!HasResult(FileName), "A file is shown among the apps\n");
     for (i = 0; i < 3; i++)
         Press(Tab, 1);
     Sleep(100);
     SendMessageW(Bar, WM_NULL, 0, 0);
-    ok(HasResult(FILE_NAME), "The filter does not come back to all results\n");
+    ok(HasResult(FileName), "The filter does not come back to all results\n");
 
-    Press(Copy, 3);
-    ok(WaitShown(FALSE), "Copying did not close the bar\n");
-    if (OpenClipboard(NULL))
-    {
-        Data = GetClipboardData(CF_UNICODETEXT);
-        Path = Data ? GlobalLock(Data) : NULL;
-        ok(Path && !lstrcmpiW(Path, File), "The copied path is %ls, not %ls\n", Path ? Path : L"(none)", File);
-        if (Path)
-            GlobalUnlock(Data);
-        CloseClipboard();
-    }
+    TestCopy();
 }
 
 static void
@@ -270,8 +321,8 @@ TestPrivacy(void)
     SetAdvanced(L"Start_TrackDocs", 0);
     if (Open('S'))
     {
-        Type(L"4711 recherche");
-        ok(!HasResult(FILE_NAME), "A recent file is found although they are turned off\n");
+        Type(FileQuery);
+        ok(!HasResult(FileName), "A recent file is found although they are turned off\n");
         Press(Search, 2);
         ok(WaitShown(FALSE), "Win+S did not close the bar\n");
     }
@@ -290,10 +341,16 @@ START_TEST(SearchBar)
         return;
     }
     CoInitialize(NULL);
+    if (!CreateRecent())
+    {
+        ok(FALSE, "The recent file was not created, error %lu\n", GetLastError());
+        DeleteRecent();
+        CoUninitialize();
+        return;
+    }
     Explorer = LoadLibraryExW(L"explorer.exe", NULL, LOAD_LIBRARY_AS_DATAFILE);
     Stored = RegGetValueW(HKEY_CURRENT_USER, ADVANCED_KEY, L"Start_TrackDocs", RRF_RT_REG_DWORD, NULL, &Tracked, &Size) == ERROR_SUCCESS;
     SetAdvanced(L"Start_TrackDocs", 1);
-    ok(CreateRecent(), "The recent file was not created\n");
     Before = CreateWindowExW(0, L"STATIC", L"SearchBar", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 300, 200, NULL, NULL, NULL, NULL);
     SwitchToThisWindow(Before, TRUE);
 
@@ -303,8 +360,7 @@ START_TEST(SearchBar)
     TestPrivacy();
 
     DestroyWindow(Before);
-    DeleteFileW(Link);
-    DeleteFileW(File);
+    DeleteRecent();
     if (Stored)
         SetAdvanced(L"Start_TrackDocs", Tracked);
     else
