@@ -578,9 +578,8 @@ NtQueueApcThreadEx2(
 
     PAGED_CODE();
 
-    /* TODO: honour QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC and the callback-data
-     * context flags; only an ordinary user APC is queued today */
-    if (QueueUserApcFlags != 0) return STATUS_INVALID_PARAMETER;
+    /* FIXME: QUEUE_USER_APC_CALLBACK_DATA_CONTEXT is handled by kernel32; what the service does with it is not documented */
+    if (QueueUserApcFlags & ~QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC) return STATUS_INVALID_PARAMETER;
 
     if (ReserveHandle != NULL)
     {
@@ -621,6 +620,15 @@ NtQueueApcThreadEx2(
         return STATUS_UNSUCCESSFUL;
     }
 
+    /* TODO: interrupted 32-bit code has no 64-bit stack for the dispatcher, and a pico process has no dispatcher */
+    if ((QueueUserApcFlags & QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC) &&
+        (Thread->Tcb.Header.Minimal || (PsGetProcessWow64Process(PsGetThreadProcess(Thread)) != NULL)))
+    {
+        ObDereferenceObject(Thread);
+        if (Reserve != NULL) ObDereferenceObject(Reserve);
+        return STATUS_NOT_SUPPORTED;
+    }
+
     /* TODO: take the control block out of the reserve object when one is given */
     Apc = ExAllocatePoolWithTag(NonPagedPool, sizeof(KAPC), TAG_PS_APC);
     if (Apc == NULL)
@@ -638,6 +646,9 @@ NtQueueApcThreadEx2(
                     ApcRoutine,
                     UserMode,
                     NormalContext);
+
+    if (QueueUserApcFlags & QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC)
+        Apc->SpareByte0 = KI_APC_SPECIAL_USER;
 
     if (!KeInsertQueueApc(Apc,
                           SystemArgument1,

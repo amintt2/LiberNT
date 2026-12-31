@@ -31,13 +31,14 @@ NESTED_END(KiUserExceptionDispatcher)
  * which LdrInitializeThunk uses. */
 NESTED_ENTRY(KiUserApcDispatcher)
     addi    31, 1, USER_FRAME_HEADER
+    mr      30, 7
     lwz     0, 0(6)
     lwz     2, 4(6)
     mtctr   0
     mr      6, 31
     bctrl
     mr      3, 31
-    li      4, 1
+    mr      4, 30
     bl      ..NtContinue
     /* A failed continuation must not return. */
     .long   0

@@ -48,9 +48,9 @@ PUBLIC LdrInitializeThunk
 PUBLIC KiUserApcDispatcher
 .PROC KiUserApcDispatcher
 
-    /* The stack is set up with a UAPC_FRAME, which ends with a MACHINE_FRAME */
+    /* The stack is set up with a UAPC_FRAME: CONTEXT, room for a CONTEXT_EX, MACHINE_FRAME */
     .PUSHFRAME
-    .ALLOCSTACK CONTEXT_FRAME_LENGTH
+    .ALLOCSTACK (CONTEXT_FRAME_LENGTH + 32)
 
     /* The stack points to a CONTEXT structure.
        Create unwind ops for all nonvolatile registers */
@@ -82,9 +82,9 @@ PUBLIC KiUserApcDispatcher
     lea r9, [rsp]                   /* Context */
     call qword ptr [rsp + CONTEXT_P4Home] /* NormalRoutine */
 
-    /* NtContinue(Context, TRUE); */
+    /* NtContinue(Context, Alertable); */
     lea rcx, [rsp]
-    mov dl, 1
+    mov dl, [rsp + CONTEXT_P5Home]
     call NtContinue
 
     nop

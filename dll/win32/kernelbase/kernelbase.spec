@@ -1030,6 +1030,7 @@
 @ stdcall -thunk -version=0x601+ QueryWorkingSet(long ptr long) kernel32.K32QueryWorkingSet
 @ stdcall -thunk -version=0x601+ QueryWorkingSetEx(long ptr long) kernel32.K32QueryWorkingSetEx
 @ stdcall -thunk QueueUserAPC(ptr long long) kernel32.QueueUserAPC
+@ stdcall -thunk -version=0xA00+ QueueUserAPC2(ptr long long long) kernel32.QueueUserAPC2
 @ stdcall QueueUserWorkItem(ptr ptr long)
 @ stdcall QuirkIsEnabled(ptr)
 @ stdcall QuirkIsEnabled3(ptr ptr)

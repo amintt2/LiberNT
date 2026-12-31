@@ -1036,6 +1036,7 @@
 @ stdcall -version=0x600+ QueryUnbiasedInterruptTime(ptr)
 @ stdcall -version=0x602+ QueryUnbiasedInterruptTimePrecise(ptr)
 @ stdcall QueueUserAPC(ptr long long)
+@ stdcall -version=0xA00+ QueueUserAPC2(ptr long long long)
 @ stdcall -thunk QueueUserWorkItem(ptr ptr long) kernelbase.QueueUserWorkItem
 @ stdcall -norelay -arch=x86_64 RaiseException(long long long ptr)
 @ stdcall -thunk -arch=!x86_64 RaiseException(long long long ptr) kernelbase.RaiseException

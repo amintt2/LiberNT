@@ -636,6 +636,19 @@ KiSaveUserXState(
     _In_ ULONG Length,
     _Out_ PVOID Scratch);
 
+_Must_inspect_result_
+PUCHAR
+NTAPI
+KiCaptureUserXState(
+    _Out_ PULONG Length);
+
+VOID
+NTAPI
+KiInitializeContextEx(
+    _Out_ PCONTEXT_EX ContextEx,
+    _In_ PVOID XState,
+    _In_ ULONG XStateLength);
+
 VOID
 NTAPI
 KiRestoreUserXState(

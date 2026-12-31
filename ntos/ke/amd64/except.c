@@ -139,10 +139,8 @@ KiDispatchExceptionToUser(
     ULONG64 UserRsp;
     PKUSER_EXCEPTION_STACK UserStack;
     PCONTEXT_EX ContextEx;
-    PXSAVE_AREA_HEADER Header;
-    PUCHAR XState = NULL;
-    ULONG64 Features, Layout = 0;
-    ULONG XStateLength = 0;
+    PUCHAR XState;
+    ULONG XStateLength;
     BOOLEAN Success = TRUE;
 
     if (TrapFrame->SegSs != (KGDT64_R3_DATA | RPL_MASK))
@@ -153,39 +151,13 @@ KiDispatchExceptionToUser(
         ExceptionRecord = &LocalExceptRecord;
     }
 
-    Features = KiGetUserXStateFeatures();
-    if (Features)
-    {
-        if (SharedUserData->XState.CompactionEnabled)
-            Layout = Features | XSTATE_COMPACTION_ENABLE_MASK;
-        XStateLength = KiGetUserXStateLength(Layout, Features);
-    }
+    _enable();
+
+    XState = KiCaptureUserXState(&XStateLength);
 
     UserRsp = (Context->Rsp - sizeof(KUSER_EXCEPTION_STACK) - XStateLength) & ~63;
 
     UserStack = (PKUSER_EXCEPTION_STACK)UserRsp;
-
-    _enable();
-
-    if (XStateLength)
-    {
-        XState = ExAllocatePoolWithTag(NonPagedPool,
-                                       XStateLength + KiGetUserXStateScratchSize(),
-                                       TAG_KE_XSTATE);
-        if (XState)
-        {
-            /* The whole block goes to user mode, also the parts of features not in use */
-            RtlZeroMemory(XState, XStateLength);
-            Header = (PXSAVE_AREA_HEADER)XState;
-            Header->Mask = Features;
-            Header->CompactionMask = Layout;
-            KiSaveUserXState(XState, XStateLength, XState + XStateLength);
-        }
-        else
-        {
-            XStateLength = 0;
-        }
-    }
 
     _SEH2_TRY
     {
@@ -196,12 +168,7 @@ KiDispatchExceptionToUser(
         UserStack->ExceptionRecord = *ExceptionRecord;
 
         ContextEx = (PCONTEXT_EX)UserStack->ContextEx;
-        ContextEx->Legacy.Offset = -(LONG)sizeof(CONTEXT);
-        ContextEx->Legacy.Length = sizeof(CONTEXT);
-        ContextEx->XState.Offset = (LONG)((ULONG_PTR)(UserStack + 1) - (ULONG_PTR)ContextEx);
-        ContextEx->XState.Length = XStateLength;
-        ContextEx->All.Offset = -(LONG)sizeof(CONTEXT);
-        ContextEx->All.Length = sizeof(CONTEXT) + ContextEx->XState.Offset + XStateLength;
+        KiInitializeContextEx(ContextEx, UserStack + 1, XStateLength);
         if (XStateLength)
         {
             RtlCopyMemory(UserStack + 1, XState, XStateLength);

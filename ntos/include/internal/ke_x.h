@@ -1044,7 +1044,8 @@ KiCheckAlertability(
 
     if (!Alertable)
     {
-        if (Thread->ApcState.UserApcPending)
+        /* A special user APC does not end a wait that is not alertable */
+        if (Thread->ApcState.UserApcPending & KAPC_STATE_NORMAL_USER_APC_PENDING_MASK)
             Status = STATUS_USER_APC;
     }
     else if (Thread->Alerted[(UCHAR)WaitMode])
@@ -1054,7 +1055,7 @@ KiCheckAlertability(
     }
     else if (WaitMode == UserMode && !IsListEmpty(&Thread->ApcState.ApcListHead[UserMode]))
     {
-        Thread->ApcState.UserApcPending = TRUE;
+        Thread->ApcState.UserApcPending |= KAPC_STATE_NORMAL_USER_APC_PENDING_MASK;
         Status = STATUS_USER_APC;
     }
     else if (Thread->Alerted[KernelMode])
@@ -1363,7 +1364,8 @@ KxIsThreadWaitInterrupted(IN PKTHREAD Thread)
                Thread->Alerted[KernelMode];
     }
 
-    return (Thread->WaitMode != KernelMode) && Thread->ApcState.UserApcPending;
+    return (Thread->WaitMode != KernelMode) &&
+           (Thread->ApcState.UserApcPending & KAPC_STATE_NORMAL_USER_APC_PENDING_MASK);
 }
 
 #define KI_WAIT_IN_PROGRESS 0

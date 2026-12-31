@@ -860,6 +860,22 @@ KiCallOnKernelStack(
     _In_ PVOID Context,
     _In_ PVOID StackTop);
 
+/* KAPC.SpareByte0 of an APC that runs without waiting for the thread to be alertable */
+#define KI_APC_SPECIAL_USER             0x01
+
+/* The routine returns to code that did not ask for APCs: every register survives */
+#define KI_USER_APC_FULL_STATE          0x01
+/* Continuing after the routine must not run the ordinary user APCs still queued */
+#define KI_USER_APC_NOT_ALERTABLE       0x02
+
+VOID
+NTAPI
+KiRearmSpecialUserApc(VOID);
+
+VOID
+NTAPI
+KiHoldSpecialUserApcs(VOID);
+
 VOID
 NTAPI
 KiInitializeUserApc(
@@ -868,7 +884,8 @@ KiInitializeUserApc(
     _In_ PKNORMAL_ROUTINE NormalRoutine,
     _In_ PVOID NormalContext,
     _In_ PVOID SystemArgument1,
-    _In_ PVOID SystemArgument2);
+    _In_ PVOID SystemArgument2,
+    _In_ ULONG Flags);
 
 NTSTATUS
 NTAPI

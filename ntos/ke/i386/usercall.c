@@ -19,7 +19,8 @@ KiInitializeUserApc(
     _In_ PKNORMAL_ROUTINE NormalRoutine,
     _In_ PVOID NormalContext,
     _In_ PVOID SystemArgument1,
-    _In_ PVOID SystemArgument2)
+    _In_ PVOID SystemArgument2,
+    _In_ ULONG Flags)
 {
     CONTEXT Context = { 0 };
     ULONG_PTR Stack, AlignedEsp;
@@ -29,6 +30,8 @@ KiInitializeUserApc(
     if (TrapFrame->EFlags & EFLAGS_V86_MASK) return;
 
     Context.ContextFlags = CONTEXT_FULL | CONTEXT_DEBUG_REGISTERS;
+    if (Flags & KI_USER_APC_FULL_STATE)
+        Context.ContextFlags |= CONTEXT_FLOATING_POINT | CONTEXT_EXTENDED_REGISTERS;
     KeTrapFrameToContext(TrapFrame, ExceptionFrame, &Context);
 
     _SEH2_TRY
@@ -37,7 +40,8 @@ KiInitializeUserApc(
 
         AlignedEsp = Context.Esp & ~3;
         ContextLength = CONTEXT_ALIGNED_SIZE + (4 * sizeof(ULONG_PTR));
-        Stack = ((AlignedEsp - 8) & ~3) - ContextLength;
+        /* Above the context: the dispatcher's exception registration, then whether to continue alertably */
+        Stack = AlignedEsp - (3 * sizeof(ULONG_PTR)) - ContextLength;
 
         ProbeForWrite((PVOID)Stack, AlignedEsp - Stack, 1);
         ASSERT(!(Stack & 3));
@@ -65,6 +69,7 @@ KiInitializeUserApc(
         *(PULONG_PTR)(Stack + 1 * sizeof(ULONG_PTR)) = (ULONG_PTR)NormalContext;
         *(PULONG_PTR)(Stack + 2 * sizeof(ULONG_PTR)) = (ULONG_PTR)SystemArgument1;
         *(PULONG_PTR)(Stack + 3 * sizeof(ULONG_PTR)) = (ULONG_PTR)SystemArgument2;
+        *(PULONG_PTR)(Stack + ContextLength + 2 * sizeof(ULONG_PTR)) = !(Flags & KI_USER_APC_NOT_ALERTABLE);
     }
     _SEH2_EXCEPT((RtlCopyMemory(&SehExceptRecord, _SEH2_GetExceptionInformation()->ExceptionRecord, sizeof(EXCEPTION_RECORD)), EXCEPTION_EXECUTE_HANDLER))
     {

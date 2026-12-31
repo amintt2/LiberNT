@@ -408,7 +408,8 @@ KiInitializeUserApc(
     _In_ PKNORMAL_ROUTINE NormalRoutine,
     _In_ PVOID NormalContext,
     _In_ PVOID SystemArgument1,
-    _In_ PVOID SystemArgument2)
+    _In_ PVOID SystemArgument2,
+    _In_ ULONG Flags)
 {
     PUAPC_FRAME ApcFrame;
     UAPC_FRAME LocalApcFrame = { 0 };
@@ -506,7 +507,7 @@ KiInitializeUserApc(
     LocalApcFrame.NormalContext = NormalContext;
     LocalApcFrame.SystemArgument1 = UserSystemArgument1;
     LocalApcFrame.SystemArgument2 = SystemArgument2;
-    LocalApcFrame.Alertable = TRUE;
+    LocalApcFrame.Alertable = !(Flags & KI_USER_APC_NOT_ALERTABLE);
     LocalApcFrame.Context = LocalContext;
     LocalApcFrame.MachineFrame.Pc = TrapFrame->Pc;
     LocalApcFrame.MachineFrame.Sp = TrapFrame->Sp;

@@ -39,15 +39,21 @@ IrqlIsPassive:
 #endif
 ENDM
 
-// Checks for user APCs and delivers them if necessary.
+// Checks for user APCs and delivers them if necessary. Leaves with interrupts
+// off, so that the interrupt of a special user APC queued later arrives in user mode.
 // Clobbers all volatile registers except rax.
 MACRO(HANDLE_USER_APCS, ThreadReg, TrapFrame)
-    LOCAL NoUserApcPending
+    LOCAL NoUserApcPending, DeliverUserApc
     /* Check for pending user APC */
+    cli
     cmp byte ptr [ThreadReg + ThApcState + AsUserApcPending], 0
     jz NoUserApcPending
+DeliverUserApc:
     lea rcx, [TrapFrame]
     call KiInitiateUserApc
+    mov rcx, gs:[PcCurrentThread]
+    test byte ptr [rcx + ThApcState + AsUserApcPending], KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK
+    jnz DeliverUserApc
 NoUserApcPending:
 ENDM
 
@@ -95,14 +101,20 @@ MACRO(ASSERT_IRQL_PASSIVE)
 #endif
 ENDM
 
-// Checks for user APCs and delivers them if necessary.
+// Checks for user APCs and delivers them if necessary. Leaves with interrupts
+// off, so that the interrupt of a special user APC queued later arrives in user mode.
 // Clobbers all volatile registers except rax.
 MACRO(HANDLE_USER_APCS, ThreadReg, TrapFrame)
     /* Check for pending user APC */
+    cli
     cmp byte ptr [ThreadReg + ThApcState + AsUserApcPending], 0
     jz 1f
+4:
     lea rcx, [TrapFrame]
     call KiInitiateUserApc
+    mov rcx, gs:[PcCurrentThread]
+    test byte ptr [rcx + ThApcState + AsUserApcPending], KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK
+    jnz 4b
 1:
 ENDM
 

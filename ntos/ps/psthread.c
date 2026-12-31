@@ -152,7 +152,7 @@ PspUserThreadStartup(
     KeLeaveCriticalRegion();
 
     /* A thread ended through an APC leaves on its way to user mode, with the status it was given */
-    if (Thread->Terminated && !Thread->Tcb.ApcState.UserApcPending)
+    if (Thread->Terminated && !(Thread->Tcb.ApcState.UserApcPending & KAPC_STATE_NORMAL_USER_APC_PENDING_MASK))
     {
         PspTerminateThreadByPointer(Thread, STATUS_SUCCESS, TRUE);
         return;
@@ -164,6 +164,9 @@ PspUserThreadStartup(
                              KeGetExceptionFrame(&Thread->Tcb));
         return;
     }
+
+    /* The loader has to set the thread up before any APC runs in it; it continues alertably when it is done */
+    KiHoldSpecialUserApcs();
 
     /* A new thread's first return to user mode goes through the frames made for it below its stack */
     PspArchInitializeUserThreadStartup(KeGetExceptionFrame(&Thread->Tcb),
