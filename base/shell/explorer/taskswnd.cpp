@@ -2217,22 +2217,23 @@ public:
 
     VOID UpdateStripButtons()
     {
+        const INT Count = m_ButtonCount;
         CAtlArray<INT> Widths;
         RECT rcClient;
         INT Used = 0;
 
         GetClientRect(&rcClient);
         UpdateLabelWidth();
-        for (INT i = 0; i < (INT)m_ButtonCount; ++i)
+        for (INT i = 0; i < Count; ++i)
             Widths.Add(StripButtonWidth(i));
-        m_Fitting = TaskbarFittingButtons(Widths.GetData(), m_ButtonCount, rcClient.right, StripCell());
+        m_Fitting = TaskbarFittingButtons(Widths.GetData(), Count, rcClient.right, StripCell());
         for (INT i = 0; i < m_Fitting; ++i)
             Used += Widths[i];
         m_ButtonsPerLine = max(m_Fitting, 1);
         m_ButtonSize.cx = StripCell();
-        m_TaskBar.SetWindowPos(NULL, 0, 0, m_Fitting < (INT)m_ButtonCount ? Used : rcClient.right, rcClient.bottom,
+        m_TaskBar.SetWindowPos(NULL, 0, 0, m_Fitting < Count ? Used : rcClient.right, rcClient.bottom,
                                SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
-        for (INT i = 0; i < (INT)m_ButtonCount; ++i)
+        for (INT i = 0; i < Count; ++i)
         {
             TBBUTTONINFOW Info = { sizeof(Info), TBIF_BYINDEX | TBIF_SIZE | TBIF_STATE };
             PTASK_GROUP Group = FindTaskGroupByIndex(i);
