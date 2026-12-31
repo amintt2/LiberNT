@@ -157,6 +157,7 @@ static HRESULT set_palette(IWICBitmapFrameEncode *frame, ColorPalette *palette)
     return hr;
 }
 
+#ifndef __LIBERNT__
 GpStatus WINGDIPAPI GdipBitmapApplyEffect(GpBitmap* bitmap, CGpEffect* effect,
     RECT* roi, BOOL useAuxData, VOID** auxData, INT* auxDataSize)
 {
@@ -179,6 +180,7 @@ GpStatus WINGDIPAPI GdipBitmapCreateApplyEffect(GpBitmap** inputBitmaps,
      */
     return NotImplemented;
 }
+#endif
 
 static inline void getpixel_1bppIndexed(BYTE *index, const BYTE *row, UINT x)
 {
@@ -6104,6 +6106,10 @@ GpStatus WINGDIPAPI GdipDeleteEffect(CGpEffect *effect)
     if (!effect)
         return InvalidParameter;
 
+#ifdef __LIBERNT__
+    if (effect->type == RedEyeCorrectionEffect)
+        free(effect->params.redeye.areas);
+#endif
     free(effect);
     return Ok;
 }
@@ -6124,6 +6130,10 @@ GpStatus WINGDIPAPI GdipGetEffectParameterSize(CGpEffect *effect, UINT *size)
     sz = get_effect_parameter_size(effect->type);
     if (!sz)
         status = InvalidParameter;
+#ifdef __LIBERNT__
+    if (effect->type == RedEyeCorrectionEffect)
+        sz += effect->params.redeye.numberOfAreas * sizeof(RECT);
+#endif
 
     *size = sz;
     return status;
@@ -6142,12 +6152,28 @@ GpStatus WINGDIPAPI GdipGetEffectParameters(CGpEffect *effect, UINT *size, void 
         return InvalidParameter;
 
     if (effect->type == RedEyeCorrectionEffect)
+#ifdef __LIBERNT__
+    {
+        RedEyeCorrectionParams *redeye = params;
+        UINT areas_size = effect->params.redeye.numberOfAreas * sizeof(RECT);
+
+        if (*size < sizeof(*redeye) + areas_size)
+            return InvalidParameter;
+
+        redeye->numberOfAreas = effect->params.redeye.numberOfAreas;
+        redeye->areas = areas_size ? (RECT *)(redeye + 1) : NULL;
+        memcpy(redeye + 1, effect->params.redeye.areas, areas_size);
+        *size = sizeof(*redeye) + areas_size;
+        return Ok;
+    }
+#else
     {
         static int calls;
         if (!calls++)
             FIXME("not implemented for RedEyeCorrectionEffect\n");
         return NotImplemented;
     }
+#endif
 
     params_size = get_effect_parameter_size(effect->type);
 
@@ -6174,12 +6200,37 @@ GpStatus WINGDIPAPI GdipSetEffectParameters(CGpEffect *effect,
         return InvalidParameter;
 
     if (effect->type == RedEyeCorrectionEffect)
+#ifdef __LIBERNT__
+    {
+        const RedEyeCorrectionParams *redeye = params;
+        RECT *areas = NULL;
+        UINT areas_size;
+
+        if (size < sizeof(*redeye) || redeye->numberOfAreas > (MAXLONG - sizeof(*redeye)) / sizeof(RECT))
+            return InvalidParameter;
+        areas_size = redeye->numberOfAreas * sizeof(RECT);
+        if ((size != sizeof(*redeye) && size != sizeof(*redeye) + areas_size) || (areas_size && !redeye->areas))
+            return InvalidParameter;
+
+        if (areas_size)
+        {
+            if (!(areas = malloc(areas_size)))
+                return OutOfMemory;
+            memcpy(areas, redeye->areas, areas_size);
+        }
+        free(effect->params.redeye.areas);
+        effect->params.redeye.areas = areas;
+        effect->params.redeye.numberOfAreas = redeye->numberOfAreas;
+        return Ok;
+    }
+#else
     {
         static int calls;
         if (!calls++)
             FIXME("not implemented for RedEyeCorrectionEffect\n");
         return NotImplemented;
     }
+#endif
 
     params_size = get_effect_parameter_size(effect->type);
 
@@ -6421,6 +6472,7 @@ GpStatus WINGDIPAPI GdipImageSetAbort(GpImage *image, GdiplusAbort *pabort)
     return Ok;
 }
 
+#ifndef __LIBERNT__
 /*****************************************************************************
  * GdipBitmapConvertFormat [GDIPLUS.@]
  */
@@ -6430,6 +6482,7 @@ GpStatus WINGDIPAPI GdipBitmapConvertFormat(GpBitmap *bitmap, PixelFormat format
     FIXME("(%p, 0x%08x, %d, %d, %p, %f): stub\n", bitmap, format, dithertype, palettetype, palette, alphathreshold);
     return NotImplemented;
 }
+#endif
 
 static void set_histogram_point_argb(ARGB color, UINT *ch0, UINT *ch1, UINT *ch2, UINT *ch3)
 {

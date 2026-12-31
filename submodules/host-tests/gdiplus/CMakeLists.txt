@@ -8,3 +8,8 @@ host_extract(${CMAKE_CURRENT_BINARY_DIR}/bitmap_read.h
 add_executable(gdiplus_bitmap_read t_bitmap_read.c ${CMAKE_CURRENT_BINARY_DIR}/bitmap_read.h)
 target_include_directories(gdiplus_bitmap_read PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME gdiplus.bitmap_read COMMAND gdiplus_bitmap_read)
+
+add_executable(gdiplus_effectpixels t_effectpixels.c ${LIBERNT_HOST_SOURCE_ROOT}/dll/win32/gdiplus/effectpixels.c)
+target_include_directories(gdiplus_effectpixels PRIVATE ${LIBERNT_HOST_SOURCE_ROOT}/dll/win32/gdiplus)
+target_link_libraries(gdiplus_effectpixels PRIVATE m)
+add_test(NAME gdiplus.effectpixels COMMAND gdiplus_effectpixels)

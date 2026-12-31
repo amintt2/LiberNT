@@ -3727,8 +3727,13 @@ GpStatus WINGDIPAPI GdipDrawImageFX(GpGraphics *graphics, GpImage *image, GpRect
     if (!graphics || !image)
         return InvalidParameter;
 
+#ifdef __LIBERNT__
+    if (effect && image->type != ImageTypeBitmap)
+        FIXME("effect not implemented for image type %d\n", image->type);
+#else
     if (effect)
         FIXME("effect not implemented\n");
+#endif
 
     if (!src_rect)
     {
@@ -3744,6 +3749,11 @@ GpStatus WINGDIPAPI GdipDrawImageFX(GpGraphics *graphics, GpImage *image, GpRect
 
         src_rect = &src_rect_buf;
     }
+
+#ifdef __LIBERNT__
+    if (effect && image->type == ImageTypeBitmap)
+        return draw_image_effect(graphics, (GpBitmap *)image, src_rect, src_unit, transform, effect, imageattr);
+#endif
 
     points[0].X = points[2].X = src_rect->X;
     points[0].Y = points[1].Y = src_rect->Y;
@@ -8813,6 +8823,11 @@ GpStatus WINGDIPAPI GdipTransformPointsI(GpGraphics *graphics, GpCoordinateSpace
 
 HPALETTE WINGDIPAPI GdipCreateHalftonePalette(void)
 {
+#ifdef __LIBERNT__
+    TRACE("\n");
+
+    return CreateHalftonePalette(NULL);
+#else
     static int calls;
 
     TRACE("\n");
@@ -8821,6 +8836,7 @@ HPALETTE WINGDIPAPI GdipCreateHalftonePalette(void)
       FIXME("stub\n");
 
     return NULL;
+#endif
 }
 
 /*****************************************************************************
