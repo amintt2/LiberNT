@@ -39,6 +39,7 @@ add_executable(mmdevapi_apitest
     sandboxaudio.c
     sessionapi.c
     sessioncrossproc.c
+    sessionlive.c
     sessionpublic.c
     sessionregistry.c
     sessionpersist.c

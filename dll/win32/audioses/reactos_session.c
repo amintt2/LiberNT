@@ -28,6 +28,7 @@
 #define SESSION_REGISTRY_MAGIC 0x53534152 /* RASS */
 #define SESSION_REGISTRY_VERSION 3
 #define SESSION_REGISTRY_CAPACITY 128
+#define SESSION_WATCHER_CAPACITY 16
 
 static WCHAR audio_namespace[24] = L"Local\\";
 
@@ -76,6 +77,7 @@ struct shared_audio_session_registry
     struct shared_audio_session sessions[SESSION_REGISTRY_CAPACITY];
 };
 
+static const WCHAR registry_sddl[] = L"D:(A;;GA;;;WD)(A;;GA;;;RC)S:(ML;;NW;;;LW)";
 static INIT_ONCE registry_init_once = INIT_ONCE_STATIC_INIT;
 static HANDLE registry_mapping;
 static HANDLE registry_mutex;
@@ -123,11 +125,33 @@ static void unlock_registry(void)
     ReleaseMutex(registry_mutex);
 }
 
+static void get_watcher_name(UINT32 index, WCHAR *name, size_t size)
+{
+    WCHAR letter[2] = { 'A' + index, 0 };
+
+    swprintf(name, size, L"%sLiberNT.CoreAudio.SessionRegistry.v3.Watcher.%s", reactos_audio_namespace(), letter);
+}
+
+/* A watcher is a named event that exists as long as somebody waits for it */
+static void signal_watchers(void)
+{
+    WCHAR name[104];
+    HANDLE event;
+    UINT32 i;
+
+    for (i = 0; i < SESSION_WATCHER_CAPACITY; ++i)
+    {
+        get_watcher_name(i, name, ARRAYSIZE(name));
+        if (!(event = OpenEventW(EVENT_MODIFY_STATE, FALSE, name)))
+            continue;
+        SetEvent(event);
+        CloseHandle(event);
+    }
+}
+
 static BOOL WINAPI initialize_registry(INIT_ONCE *once, void *parameter,
                                        void **context)
 {
-    static const WCHAR registry_sddl[] =
-        L"D:(A;;GA;;;WD)(A;;GA;;;RC)S:(ML;;NW;;;LW)";
     PSECURITY_DESCRIPTOR security_descriptor = NULL;
     SECURITY_ATTRIBUTES attributes;
     WCHAR registry_name[96], mutex_name[104];
@@ -287,8 +311,9 @@ static void clear_record(struct shared_audio_session *session)
     ZeroMemory(session, sizeof(*session));
 }
 
-static void remove_stale_records(void)
+static BOOL remove_stale_records(void)
 {
+    BOOL removed = FALSE;
     UINT32 i;
 
     for (i = 0; i < SESSION_REGISTRY_CAPACITY; ++i)
@@ -296,8 +321,54 @@ static void remove_stale_records(void)
         struct shared_audio_session *session = &registry->sessions[i];
 
         if (session->occupied && !record_process_is_alive(session))
+        {
             clear_record(session);
+            removed = TRUE;
+        }
     }
+    return removed;
+}
+
+HANDLE reactos_audio_session_create_watch(void)
+{
+    SECURITY_ATTRIBUTES attributes = { sizeof(attributes) };
+    WCHAR name[104];
+    HANDLE event = NULL;
+    UINT32 i;
+
+    if (FAILED(ensure_registry()) ||
+        !ConvertStringSecurityDescriptorToSecurityDescriptorW(registry_sddl, SDDL_REVISION_1,
+                                                              &attributes.lpSecurityDescriptor, NULL))
+        return NULL;
+    for (i = 0; i < SESSION_WATCHER_CAPACITY && !event; ++i)
+    {
+        get_watcher_name(i, name, ARRAYSIZE(name));
+        SetLastError(ERROR_SUCCESS);
+        event = CreateEventW(&attributes, FALSE, FALSE, name);
+        if (event && GetLastError() == ERROR_ALREADY_EXISTS)
+        {
+            CloseHandle(event);
+            event = NULL;
+        }
+    }
+    LocalFree(attributes.lpSecurityDescriptor);
+    return event;
+}
+
+HRESULT reactos_audio_session_remove_ended(void)
+{
+    BOOL removed;
+    HRESULT hr;
+
+    if (FAILED(hr = ensure_registry()))
+        return hr;
+    if (!lock_registry())
+        return HRESULT_FROM_WIN32(GetLastError());
+    removed = remove_stale_records();
+    unlock_registry();
+    if (removed)
+        signal_watchers();
+    return S_OK;
 }
 
 static HRESULT get_endpoint_id(IMMDevice *device, WCHAR endpoint_id[MAX_PATH])
@@ -562,6 +633,7 @@ HRESULT reactos_audio_session_register_flags(
     GUID effective_guid;
     DWORD process_id = GetCurrentProcessId();
     UINT32 i, channel_count;
+    BOOL changed;
     HRESULT hr;
 
     if (!device || !id || !snapshot)
@@ -575,7 +647,7 @@ HRESULT reactos_audio_session_register_flags(
     if (!lock_registry())
         return HRESULT_FROM_WIN32(GetLastError());
 
-    remove_stale_records();
+    changed = remove_stale_records();
     for (i = 0; i < SESSION_REGISTRY_CAPACITY; ++i)
     {
         struct shared_audio_session *candidate = &registry->sessions[i];
@@ -634,6 +706,7 @@ HRESULT reactos_audio_session_register_flags(
         session->generation = 2;
         MemoryBarrier();
         InterlockedExchange(&session->occupied, TRUE);
+        changed = TRUE;
     }
 
     channel_count = min(channels, REACTOS_AUDIO_SESSION_MAX_CHANNELS);
@@ -650,6 +723,8 @@ HRESULT reactos_audio_session_register_flags(
     copy_record_snapshot(session, snapshot);
     snapshot->generation = session->generation;
     unlock_registry();
+    if (changed)
+        signal_watchers();
     return S_OK;
 }
 
@@ -661,6 +736,7 @@ HRESULT reactos_audio_session_enumerate(IMMDevice *device,
     struct reactos_audio_session_id *result = NULL;
     UINT32 i;
     int found = 0, total;
+    BOOL removed;
     HRESULT hr;
 
     if (!device || !ids || !count)
@@ -675,7 +751,7 @@ HRESULT reactos_audio_session_enumerate(IMMDevice *device,
     if (!lock_registry())
         return HRESULT_FROM_WIN32(GetLastError());
 
-    remove_stale_records();
+    removed = remove_stale_records();
     for (i = 0; i < SESSION_REGISTRY_CAPACITY; ++i)
     {
         const struct shared_audio_session *session = &registry->sessions[i];
@@ -704,6 +780,8 @@ HRESULT reactos_audio_session_enumerate(IMMDevice *device,
     }
 
     unlock_registry();
+    if (removed)
+        signal_watchers();
     *ids = result;
     *count = found;
     return S_OK;
@@ -853,6 +931,7 @@ HRESULT reactos_audio_session_set_strings(
                   ARRAYSIZE(session->icon_path));
     finish_record_update(session);
     unlock_registry();
+    signal_watchers();
     return S_OK;
 }
 
@@ -921,6 +1000,7 @@ HRESULT reactos_audio_session_set_state(
     const struct reactos_audio_session_id *id, AudioSessionState state)
 {
     struct shared_audio_session *session;
+    BOOL changed;
     HRESULT hr;
 
     if (FAILED(hr = ensure_registry()))
@@ -932,18 +1012,22 @@ HRESULT reactos_audio_session_set_state(
         unlock_registry();
         return AUDCLNT_E_DEVICE_INVALIDATED;
     }
-    if (session->state != state)
+    changed = session->state != state;
+    if (changed)
     {
         begin_record_update(session);
         session->state = state;
         finish_record_update(session);
     }
     unlock_registry();
+    if (changed)
+        signal_watchers();
     return S_OK;
 }
 
 void reactos_audio_sessions_shutdown(void)
 {
+    BOOL removed = FALSE;
     UINT32 i;
 
     if (!registry)
@@ -962,9 +1046,14 @@ void reactos_audio_sessions_shutdown(void)
                 session->process_id == GetCurrentProcessId() &&
                 file_times_equal(&session->process_start_time,
                                  &current_process_start_time))
+            {
                 clear_record(session);
+                removed = TRUE;
+            }
         }
         unlock_registry();
+        if (removed)
+            signal_watchers();
     }
 
     UnmapViewOfFile(registry);
