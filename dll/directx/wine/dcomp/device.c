@@ -1753,11 +1753,16 @@ static HRESULT STDMETHODCALLTYPE dcomp_surface_EndDraw(IDCompositionSurface *ifa
     /* Only one of two threads may close the drawing */
     EnterCriticalSection(&surface->device->lock);
     if (!surface->drawing)
+    {
+        /* Another thread may be inside BeginDraw, so its reservation of the device stays */
         hr = DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
+    }
     else
+    {
         hr = virtual_surface ? dcomp_virtual_surface_close(virtual_surface) : dcomp_surface_close(surface);
-    if (surface->device->drawing == surface)
-        surface->device->drawing = NULL;
+        if (surface->device->drawing == surface)
+            surface->device->drawing = NULL;
+    }
     LeaveCriticalSection(&surface->device->lock);
     return hr;
 }
