@@ -29,6 +29,7 @@
 #ifdef __LIBERNT__
 #include "winternl.h"
 #include "ntsecapi.h"
+#include "condition.h"
 #endif
 
 #include "wine/debug.h"
@@ -179,7 +180,11 @@ well_known_rids[] =
 };
 
 
+#ifdef __LIBERNT__
+void print_string(const WCHAR *string, int cch, WCHAR **pwptr, ULONG *plen)
+#else
 static void print_string(const WCHAR *string, int cch, WCHAR **pwptr, ULONG *plen)
+#endif
 {
     if (cch == -1)
         cch = wcslen(string);
@@ -249,7 +254,11 @@ BOOL WINAPI DECLSPEC_HOTPATCH ConvertSidToStringSidW( PSID sid, WCHAR **pstr )
     return TRUE;
 }
 
+#ifdef __LIBERNT__
+BOOL print_sid(PSID psid, WCHAR **pwptr, ULONG *plen)
+#else
 static BOOL print_sid(PSID psid, WCHAR **pwptr, ULONG *plen)
+#endif
 {
     size_t i;
     for (i = 0; i < ARRAY_SIZE(well_known_sids); i++)
@@ -368,14 +377,110 @@ static inline BOOL is_object_ace(BYTE type)
     }
 }
 
+#ifdef __LIBERNT__
+static const struct
+{
+    WCHAR str[3];
+    BYTE type;
+    BYTE callback;
+}
+extended_ace_types[] =
+{
+    { L"OA", ACCESS_ALLOWED_OBJECT_ACE_TYPE, FALSE },
+    { L"OD", ACCESS_DENIED_OBJECT_ACE_TYPE, FALSE },
+    { L"OU", SYSTEM_AUDIT_OBJECT_ACE_TYPE, FALSE },
+    { L"OL", SYSTEM_ALARM_OBJECT_ACE_TYPE, FALSE },
+    { L"ML", SYSTEM_MANDATORY_LABEL_ACE_TYPE, FALSE },
+    { L"SP", SYSTEM_SCOPED_POLICY_ID_ACE_TYPE, FALSE },
+    { L"XA", ACCESS_ALLOWED_CALLBACK_ACE_TYPE, TRUE },
+    { L"XD", ACCESS_DENIED_CALLBACK_ACE_TYPE, TRUE },
+    { L"XU", SYSTEM_AUDIT_CALLBACK_ACE_TYPE, TRUE },
+    { L"ZA", ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE, TRUE },
+};
+
+static BOOL is_condition_ace( BYTE type )
+{
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(extended_ace_types); i++)
+        if (extended_ace_types[i].type == type) return extended_ace_types[i].callback;
+    return FALSE;
+}
+
+static void print_label_rights( DWORD mask, WCHAR **pwptr, ULONG *plen )
+{
+    if (mask & SYSTEM_MANDATORY_LABEL_NO_WRITE_UP) print_string( L"NW", -1, pwptr, plen );
+    if (mask & SYSTEM_MANDATORY_LABEL_NO_READ_UP) print_string( L"NR", -1, pwptr, plen );
+    if (mask & SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP) print_string( L"NX", -1, pwptr, plen );
+}
+
+static const DWORD *print_object_guid( const DWORD *data, BOOL present, WCHAR **pwptr, ULONG *plen )
+{
+    WCHAR buf[40];
+    GUID guid;
+
+    if (!present) return data;
+    memcpy( &guid, data, sizeof(guid) );
+    swprintf( buf, ARRAY_SIZE(buf), L"%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x", guid.Data1, guid.Data2,
+              guid.Data3, guid.Data4[0], guid.Data4[1], guid.Data4[2], guid.Data4[3], guid.Data4[4], guid.Data4[5],
+              guid.Data4[6], guid.Data4[7] );
+    print_string( buf, -1, pwptr, plen );
+    return data + sizeof(guid) / sizeof(*data);
+}
+
+static BOOL print_ace_tail( const ACCESS_ALLOWED_ACE *ace, WCHAR **pwptr, ULONG *plen )
+{
+    const DWORD *data = &ace->SidStart, *end = (const DWORD *)((const BYTE *)ace + ace->Header.AceSize);
+    DWORD flags = 0, size;
+    SID *sid;
+
+    if (is_object_ace( ace->Header.AceType ))
+    {
+        flags = *data++;
+        size = !!(flags & ACE_OBJECT_TYPE_PRESENT) + !!(flags & ACE_INHERITED_OBJECT_TYPE_PRESENT);
+        if ((const BYTE *)end - (const BYTE *)data < size * sizeof(GUID)) goto invalid;
+    }
+    data = print_object_guid( data, flags & ACE_OBJECT_TYPE_PRESENT, pwptr, plen );
+    print_string( L";", -1, pwptr, plen );
+    data = print_object_guid( data, flags & ACE_INHERITED_OBJECT_TYPE_PRESENT, pwptr, plen );
+    print_string( L";", -1, pwptr, plen );
+
+    sid = (SID *)data;
+    size = (const BYTE *)end - (const BYTE *)data;
+    if (size < GetSidLengthRequired( 0 ) || size < GetSidLengthRequired( sid->SubAuthorityCount )) goto invalid;
+    if (!print_sid( sid, pwptr, plen )) return FALSE;
+    if (is_condition_ace( ace->Header.AceType ))
+    {
+        print_string( L";", -1, pwptr, plen );
+        size -= GetLengthSid( sid );
+        if (!PrintCondition( (const BYTE *)sid + GetLengthSid( sid ), size, pwptr, plen )) return FALSE;
+    }
+    print_string( L")", -1, pwptr, plen );
+    return TRUE;
+
+invalid:
+    SetLastError( ERROR_INVALID_ACL );
+    return FALSE;
+}
+#endif
+
 static BOOL print_ace(void *pace, WCHAR **pwptr, ULONG *plen)
 {
     ACCESS_ALLOWED_ACE *piace; /* all the supported ACEs have the same memory layout */
+#ifdef __LIBERNT__
+    unsigned int i;
+#else
     DWORD *sid_start;
+#endif
 
     piace = pace;
 
-    if (piace->Header.AceType > ACCESS_MAX_MS_V5_ACE_TYPE || piace->Header.AceSize < sizeof(ACCESS_ALLOWED_ACE))
+#ifdef __LIBERNT__
+    if (piace->Header.AceType > SYSTEM_SCOPED_POLICY_ID_ACE_TYPE ||
+#else
+    if (piace->Header.AceType > ACCESS_MAX_MS_V5_ACE_TYPE ||
+#endif
+        piace->Header.AceSize < sizeof(ACCESS_ALLOWED_ACE))
     {
         SetLastError(ERROR_INVALID_ACL);
         return FALSE;
@@ -396,6 +501,20 @@ static BOOL print_ace(void *pace, WCHAR **pwptr, ULONG *plen)
         case SYSTEM_ALARM_ACE_TYPE:
             print_string(L"AL", -1, pwptr, plen);
             break;
+#ifdef __LIBERNT__
+        default:
+            for (i = 0; i < ARRAY_SIZE(extended_ace_types); i++)
+                if (extended_ace_types[i].type == piace->Header.AceType) break;
+            if (i == ARRAY_SIZE(extended_ace_types))
+            {
+                /* TODO: resource attributes have a text form as well */
+                FIXME( "ACE type %u\n", piace->Header.AceType );
+                SetLastError( ERROR_INVALID_ACL );
+                return FALSE;
+            }
+            print_string( extended_ace_types[i].str, -1, pwptr, plen );
+            break;
+#endif
     }
     print_string(L";", -1, pwptr, plen);
 
@@ -414,6 +533,14 @@ static BOOL print_ace(void *pace, WCHAR **pwptr, ULONG *plen)
     if (piace->Header.AceFlags & FAILED_ACCESS_ACE_FLAG)
         print_string(L"FA", -1, pwptr, plen);
     print_string(L";", -1, pwptr, plen);
+#ifdef __LIBERNT__
+    if (piace->Header.AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+        print_label_rights(piace->Mask, pwptr, plen);
+    else
+        print_rights(piace->Mask, pwptr, plen);
+    print_string(L";", -1, pwptr, plen);
+    return print_ace_tail(piace, pwptr, plen);
+#else
     print_rights(piace->Mask, pwptr, plen);
     print_string(L";", -1, pwptr, plen);
     sid_start = &piace->SidStart;
@@ -435,6 +562,7 @@ static BOOL print_ace(void *pace, WCHAR **pwptr, ULONG *plen)
         return FALSE;
     print_string(L")", -1, pwptr, plen);
     return TRUE;
+#endif
 }
 
 #ifdef __LIBERNT__
@@ -859,8 +987,8 @@ static DWORD get_sid_size( const WCHAR *string, const WCHAR **end )
 }
 
 #ifdef __LIBERNT__
-static BOOL parse_sid( struct sddl_domain_context *context, const WCHAR *string, const WCHAR **end,
-                       SID *pisid, DWORD *size )
+BOOL parse_sid( struct sddl_domain_context *context, const WCHAR *string, const WCHAR **end,
+                SID *pisid, DWORD *size )
 #else
 static BOOL parse_sid( const WCHAR *string, const WCHAR **end, SID *pisid, DWORD *size )
 #endif
@@ -1143,6 +1271,16 @@ static BYTE parse_ace_type( const WCHAR **string_ptr )
     while (*string == ' ')
         string++;
 
+#ifdef __LIBERNT__
+    for (i = 0; i < ARRAY_SIZE(extended_ace_types); ++i)
+    {
+        if (!wcsncmp( string, extended_ace_types[i].str, 2 ))
+        {
+            *string_ptr = string + 2;
+            return extended_ace_types[i].type;
+        }
+    }
+#endif
     for (i = 0; i < ARRAY_SIZE(ace_types); ++i)
     {
         size_t len = wcslen( ace_types[i].str );
@@ -1242,6 +1380,61 @@ static DWORD parse_ace_rights( const WCHAR **string_ptr )
 }
 
 #ifdef __LIBERNT__
+static BOOL parse_object_guid( const WCHAR **string_ptr, DWORD flag, DWORD *flags, GUID *guid )
+{
+    const WCHAR *string = *string_ptr;
+    UNICODE_STRING str;
+    WCHAR buf[39];
+    unsigned int i;
+
+    while (*string == ' ')
+        string++;
+    if (*string != ';')
+    {
+        buf[0] = '{';
+        for (i = 1; i < ARRAY_SIZE(buf) - 2; i++)
+            if (!(buf[i] = *string) || *string++ == ';') return FALSE;
+        buf[i++] = '}';
+        buf[i] = 0;
+        RtlInitUnicodeString( &str, buf );
+        if (RtlGUIDFromString( &str, guid )) return FALSE;
+        *flags |= flag;
+        while (*string == ' ')
+            string++;
+    }
+    *string_ptr = string;
+    return *string == ';';
+}
+
+static BOOL parse_object_types( const WCHAR **string, BYTE type, ACCESS_ALLOWED_ACE *ace, DWORD *offset )
+{
+    DWORD flags = 0;
+    GUID guids[2];
+
+    if (!parse_object_guid( string, ACE_OBJECT_TYPE_PRESENT, &flags, &guids[0] )) return FALSE;
+    (*string)++;
+    if (!parse_object_guid( string, ACE_INHERITED_OBJECT_TYPE_PRESENT, &flags, &guids[1] )) return FALSE;
+    (*string)++;
+
+    *offset = FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart);
+    if (!is_object_ace( type )) return !flags;
+    if (ace) memcpy( (BYTE *)ace + *offset, &flags, sizeof(flags) );
+    *offset += sizeof(flags);
+    if (flags & ACE_OBJECT_TYPE_PRESENT)
+    {
+        if (ace) memcpy( (BYTE *)ace + *offset, &guids[0], sizeof(GUID) );
+        *offset += sizeof(GUID);
+    }
+    if (flags & ACE_INHERITED_OBJECT_TYPE_PRESENT)
+    {
+        if (ace) memcpy( (BYTE *)ace + *offset, &guids[1], sizeof(GUID) );
+        *offset += sizeof(GUID);
+    }
+    return TRUE;
+}
+#endif
+
+#ifdef __LIBERNT__
 static BOOL parse_acl( struct sddl_domain_context *context, const WCHAR *string, DWORD *flags,
                        ACL *acl, DWORD *ret_size )
 #else
@@ -1255,6 +1448,9 @@ static BOOL parse_acl( const WCHAR *string, DWORD *flags, ACL *acl, DWORD *ret_s
     DWORD acecount = 0;
     ACCESS_ALLOWED_ACE *ace = NULL; /* pointer to current ACE */
 #ifdef __LIBERNT__
+    DWORD offset, condition;
+    BYTE type, revision = ACL_REVISION;
+    SID *sid;
     BOOL null;
 #endif
 
@@ -1283,6 +1479,10 @@ static BOOL parse_acl( const WCHAR *string, DWORD *flags, ACL *acl, DWORD *ret_s
 
         /* Parse ACE type */
         val = parse_ace_type( &string );
+#ifdef __LIBERNT__
+        type = val;
+        if (is_object_ace( type )) revision = ACL_REVISION_DS;
+#endif
         if (ace)
             ace->Header.AceType = val;
         if (*string != ';')
@@ -1308,6 +1508,10 @@ static BOOL parse_acl( const WCHAR *string, DWORD *flags, ACL *acl, DWORD *ret_s
             goto err;
         string++;
 
+#ifdef __LIBERNT__
+        if (!parse_object_types( &string, type, ace, &offset ))
+            goto err;
+#else
         /* Parse ACE object guid */
         while (*string == ' ')
             string++;
@@ -1328,14 +1532,26 @@ static BOOL parse_acl( const WCHAR *string, DWORD *flags, ACL *acl, DWORD *ret_s
         }
         string++;
 
+#endif
+
         /* Parse ACE account sid */
 #ifdef __LIBERNT__
-        if (!parse_sid( context, string, &string, ace ? (SID *)&ace->SidStart : NULL, &sidlen ))
+        sid = ace ? (SID *)((BYTE *)ace + offset) : NULL;
+        if (!parse_sid( context, string, &string, sid, &sidlen ))
             return FALSE;
-        if (ace && !IsValidSid( &ace->SidStart ))
+        if (sid && !IsValidSid( sid ))
         {
             SetLastError( ERROR_INVALID_SID );
             return FALSE;
+        }
+        condition = 0;
+        if (is_condition_ace( type ))
+        {
+            while (*string == ' ')
+                string++;
+            if (*string++ != ';' ||
+                !ParseCondition( context, &string, sid ? (BYTE *)sid + sidlen : NULL, &condition ))
+                goto err;
         }
 #else
         if (!parse_sid( string, &string, ace ? (SID *)&ace->SidStart : NULL, &sidlen ))
@@ -1352,7 +1568,13 @@ static BOOL parse_acl( const WCHAR *string, DWORD *flags, ACL *acl, DWORD *ret_s
         while (*string == ' ')
             string++;
 
+#ifdef __LIBERNT__
+        acesize = offset + sidlen + condition;
+        if (acesize > 0xffff)
+            goto err;
+#else
         acesize = sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + sidlen;
+#endif
         length += acesize;
         if (ace)
         {
@@ -1372,7 +1594,11 @@ static BOOL parse_acl( const WCHAR *string, DWORD *flags, ACL *acl, DWORD *ret_s
 
     if (acl)
     {
+#ifdef __LIBERNT__
+        acl->AclRevision = revision;
+#else
         acl->AclRevision = ACL_REVISION;
+#endif
         acl->Sbz1 = 0;
         acl->AclSize = length;
         acl->AceCount = acecount;
