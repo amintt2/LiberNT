@@ -44,6 +44,7 @@ list(APPEND SOURCE
     regstore.c
     rootstore.c
     serialize.c
+    serverocsp.c
     sip.c
     store.c
     str.c
