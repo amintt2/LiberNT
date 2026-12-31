@@ -333,6 +333,48 @@ START_TEST(TaskbarLabels)
     CoUninitialize();
 }
 
+static BOOL
+WaitForMark(const TASKBAR *Bar, INT Button, BOOL Marked)
+{
+    const ULONGLONG End = GetTickCount64() + TASKBAR_TIMEOUT;
+
+    while (!!(SendMessageW(Bar->Toolbar, TB_GETSTATE, Button, 0) & TBSTATE_MARKED) != Marked)
+    {
+        if (!WaitForTaskbar(End))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+START_TEST(TaskbarAttention)
+{
+    const UINT ShellHook = RegisterWindowMessageW(L"SHELLHOOK");
+    WNDCLASSW Class = { 0 };
+    TASKBAR Bar;
+    HWND Window;
+    INT Button;
+
+    if (!OpenLayoutTest(&Bar))
+        return;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    Class.lpfnWndProc = DefWindowProcW;
+    Class.hInstance = GetModuleHandleW(NULL);
+    Class.lpszClassName = L"TaskbarLayout";
+    RegisterClassW(&Class);
+
+    Window = CreateTask(&Bar, 0);
+    Button = (INT)SendMessageW(Bar.Toolbar, TB_BUTTONCOUNT, 0, 0) - 1;
+    ok(WaitForMark(&Bar, Button, FALSE), "The button of a new window asks for attention\n");
+    PostMessageW(Bar.Tasks, ShellHook, HSHELL_FLASH, (LPARAM)Window);
+    ok(WaitForMark(&Bar, Button, TRUE), "The button of a flashing window does not ask for attention\n");
+    PostMessageW(Bar.Tasks, ShellHook, HSHELL_WINDOWACTIVATED, (LPARAM)Window);
+    ok(WaitForMark(&Bar, Button, FALSE), "The button still asks for attention after its window was activated\n");
+
+    DestroyWindow(Window);
+    UnregisterClassW(L"TaskbarLayout", GetModuleHandleW(NULL));
+    CoUninitialize();
+}
+
 START_TEST(TaskbarSearch)
 {
     static const DWORD Hidden = 0, Icon = 1;

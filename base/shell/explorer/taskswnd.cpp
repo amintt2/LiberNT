@@ -3201,6 +3201,11 @@ public:
         if (TaskItem != NULL)
         {
             TRACE("Activate window 0x%p on button %d\n", TaskItem->hWnd, TaskItem->Index);
+            if (TaskItem->RenderFlashed)
+            {
+                TaskItem->RenderFlashed = 0;
+                RedrawTaskItem(TaskItem);
+            }
         }
 
         CheckActivateTaskItem(TaskItem);
