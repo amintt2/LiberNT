@@ -83,23 +83,48 @@ static ULONG STDMETHODCALLTYPE d2d_vertex_buffer_Release(ID2D1VertexBuffer *ifac
     TRACE("%p decreasing refcount to %lu.\n", iface, refcount);
 
     if (!refcount)
+#ifdef __LIBERNT__
+    {
+        free(buffer->data);
         free(buffer);
+    }
+#else
+        free(buffer);
+#endif
 
     return refcount;
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_vertex_buffer_Map(ID2D1VertexBuffer *iface, BYTE **data, UINT32 size)
 {
+#ifdef __LIBERNT__
+    struct d2d_vertex_buffer *buffer = impl_from_ID2D1VertexBuffer(iface);
+
+    TRACE("iface %p, data %p, size %u.\n", iface, data, size);
+
+    if (size > buffer->size)
+        return E_INVALIDARG;
+    *data = buffer->data;
+
+    return S_OK;
+#else
     FIXME("iface %p, data %p, size %u.\n", iface, data, size);
 
     return E_NOTIMPL;
+#endif
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_vertex_buffer_Unmap(ID2D1VertexBuffer *iface)
 {
+#ifdef __LIBERNT__
+    TRACE("iface %p.\n", iface);
+
+    return S_OK;
+#else
     FIXME("iface %p.\n", iface);
 
     return E_NOTIMPL;
+#endif
 }
 
 static const ID2D1VertexBufferVtbl d2d_vertex_buffer_vtbl =
@@ -111,12 +136,26 @@ static const ID2D1VertexBufferVtbl d2d_vertex_buffer_vtbl =
     d2d_vertex_buffer_Unmap,
 };
 
+#ifdef __LIBERNT__
+HRESULT d2d_vertex_buffer_create(const D2D1_VERTEX_BUFFER_PROPERTIES *properties, ID2D1VertexBuffer **buffer)
+#else
 HRESULT d2d_vertex_buffer_create(ID2D1VertexBuffer **buffer)
+#endif
 {
     struct d2d_vertex_buffer *object;
 
     if (!(object = calloc(1, sizeof(*object))))
         return E_OUTOFMEMORY;
+#ifdef __LIBERNT__
+    if (!(object->data = calloc(1, max(properties->byteWidth, 1))))
+    {
+        free(object);
+        return E_OUTOFMEMORY;
+    }
+    object->size = properties->byteWidth;
+    if (properties->data)
+        memcpy(object->data, properties->data, object->size);
+#endif
 
     object->ID2D1VertexBuffer_iface.lpVtbl = &d2d_vertex_buffer_vtbl;
     object->refcount = 1;
@@ -274,12 +313,32 @@ static UINT32 STDMETHODCALLTYPE d2d_blend_transform_GetInputCount(ID2D1BlendTran
     return transform->input_count;
 }
 
+#ifdef __LIBERNT__
+static HRESULT d2d_check_output_buffer(D2D1_BUFFER_PRECISION precision, D2D1_CHANNEL_DEPTH depth)
+{
+    if ((unsigned int)precision > D2D1_BUFFER_PRECISION_32BPC_FLOAT)
+        return E_INVALIDARG;
+    if (depth != D2D1_CHANNEL_DEPTH_DEFAULT && depth != D2D1_CHANNEL_DEPTH_1 && depth != D2D1_CHANNEL_DEPTH_4)
+        return E_INVALIDARG;
+    if (precision != D2D1_BUFFER_PRECISION_UNKNOWN || depth != D2D1_CHANNEL_DEPTH_DEFAULT)
+        FIXME("Ignoring precision %u, depth %u.\n", precision, depth);
+
+    return S_OK;
+}
+#endif
+
 static HRESULT STDMETHODCALLTYPE d2d_blend_transform_SetOutputBuffer(ID2D1BlendTransform *iface,
         D2D1_BUFFER_PRECISION precision, D2D1_CHANNEL_DEPTH depth)
 {
+#ifdef __LIBERNT__
+    TRACE("iface %p, precision %u, depth %u.\n", iface, precision, depth);
+
+    return d2d_check_output_buffer(precision, depth);
+#else
     FIXME("iface %p, precision %u, depth %u stub.\n", iface, precision, depth);
 
     return E_NOTIMPL;
+#endif
 }
 
 static void STDMETHODCALLTYPE d2d_blend_transform_SetCached(ID2D1BlendTransform *iface,
@@ -396,9 +455,15 @@ static UINT32 STDMETHODCALLTYPE d2d_border_transform_GetInputCount(ID2D1BorderTr
 static HRESULT STDMETHODCALLTYPE d2d_border_transform_SetOutputBuffer(
         ID2D1BorderTransform *iface, D2D1_BUFFER_PRECISION precision, D2D1_CHANNEL_DEPTH depth)
 {
+#ifdef __LIBERNT__
+    TRACE("iface %p, precision %u, depth %u.\n", iface, precision, depth);
+
+    return d2d_check_output_buffer(precision, depth);
+#else
     FIXME("iface %p, precision %u, depth %u stub.\n", iface, precision, depth);
 
     return E_NOTIMPL;
+#endif
 }
 
 static void STDMETHODCALLTYPE d2d_border_transform_SetCached(

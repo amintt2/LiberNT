@@ -52,6 +52,9 @@ struct d2d_dc_render_target
 
     RECT dst_rect;
     HDC hdc;
+#ifdef __LIBERNT__
+    BOOL drawing;
+#endif
 
     D2D1_RENDER_TARGET_PROPERTIES desc;
 };

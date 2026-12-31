@@ -299,6 +299,16 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateBitmapFromWicBitmap(ID
 
 static D2D1_RENDER_TARGET_TYPE d2d_device_context_get_type(const struct d2d_device_context *context);
 
+#ifdef __LIBERNT__
+static BOOL d2d_surface_alpha_mode_supported(const D2D1_PIXEL_FORMAT *format)
+{
+    if (format->alphaMode == D2D1_ALPHA_MODE_STRAIGHT)
+        return format->format == DXGI_FORMAT_A8_UNORM;
+
+    return format->alphaMode != D2D1_ALPHA_MODE_UNKNOWN;
+}
+#endif
+
 static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateSharedBitmap(ID2D1DeviceContext6 *iface,
         REFIID iid, void *data, const D2D1_BITMAP_PROPERTIES *desc, ID2D1Bitmap **bitmap)
 {
@@ -341,6 +351,11 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateSharedBitmap(ID2D1Devi
         else
             bitmap_desc.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
         bitmap_desc.colorContext = NULL;
+#ifdef __LIBERNT__
+        if ((IsEqualIID(iid, &IID_IDXGISurface) || IsEqualIID(iid, &IID_IDXGISurface1)
+                || IsEqualIID(iid, &IID_IDXGISurface2)) && !d2d_surface_alpha_mode_supported(&desc->pixelFormat))
+            return D2DERR_UNSUPPORTED_PIXEL_FORMAT;
+#endif
     }
 
     if (SUCCEEDED(hr = d2d_bitmap_create_shared(context, iid, data, desc ? &bitmap_desc : NULL, &object)))
@@ -1295,6 +1310,10 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateBitmapFromDxgiSurface(
                     desc->bitmapOptions, surface_options);
             return E_INVALIDARG;
         }
+#ifdef __LIBERNT__
+        if (!d2d_surface_alpha_mode_supported(&desc->pixelFormat))
+            return D2DERR_UNSUPPORTED_PIXEL_FORMAT;
+#endif
     }
     else
     {
@@ -2095,6 +2114,11 @@ static HRESULT d2d_gdi_interop_get_surface(struct d2d_device_context *context, I
     ID3D11Resource *resource;
     HRESULT hr;
 
+#ifdef __LIBERNT__
+    if (context->target.type == D2D_TARGET_UNKNOWN)
+        return D2DERR_WRONG_STATE;
+#endif
+
     if (context->target.type != D2D_TARGET_BITMAP)
     {
         FIXME("Unimplemented for target type %u.\n", context->target.type);
@@ -2225,8 +2249,24 @@ HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *su
             bitmap_desc.bitmapOptions |= D2D1_BITMAP_OPTIONS_GDI_COMPATIBLE;
         bitmap_desc.colorContext = NULL;
 
+#ifdef __LIBERNT__
+        /* TODO: a render target takes alpha modes here that a bitmap refuses */
+        if (!d2d_surface_alpha_mode_supported(&bitmap_desc.pixelFormat))
+        {
+            struct d2d_bitmap *bitmap_impl;
+
+            if (SUCCEEDED(hr = d2d_bitmap_create_shared(object, &IID_IDXGISurface, surface,
+                    &bitmap_desc, &bitmap_impl)))
+                bitmap = &bitmap_impl->ID2D1Bitmap1_iface;
+        }
+        else
+            hr = ID2D1DeviceContext6_CreateBitmapFromDxgiSurface(&object->ID2D1DeviceContext6_iface,
+                    surface, &bitmap_desc, &bitmap);
+        if (FAILED(hr))
+#else
         if (FAILED(hr = ID2D1DeviceContext6_CreateBitmapFromDxgiSurface(&object->ID2D1DeviceContext6_iface,
                 surface, &bitmap_desc, &bitmap)))
+#endif
         {
             WARN("Failed to create target bitmap, hr %#lx.\n", hr);
             IUnknown_Release(&object->IUnknown_iface);

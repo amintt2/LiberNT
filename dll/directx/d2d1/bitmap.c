@@ -328,6 +328,14 @@ static HRESULT STDMETHODCALLTYPE d2d_bitmap_Map(ID2D1Bitmap1 *iface, D2D1_MAP_OP
     if (!(bitmap->options & D2D1_BITMAP_OPTIONS_CPU_READ))
         return E_INVALIDARG;
 
+#ifdef __LIBERNT__
+    if (options != D2D1_MAP_OPTIONS_READ)
+    {
+        WARN("Invalid mapping options %#x.\n", options);
+        return E_INVALIDARG;
+    }
+#endif
+
     if (bitmap->mapped_resource.pData)
         return D2DERR_WRONG_STATE;
 
