@@ -15,6 +15,20 @@ static SID_IDENTIFIER_AUTHORITY WorldAuthority = {SECURITY_WORLD_SID_AUTHORITY};
 static SID_IDENTIFIER_AUTHORITY LabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
 static SID_IDENTIFIER_AUTHORITY ScopeAuthority = {{0, 0, 0, 0, 0, 17}};
 
+typedef struct _TEST_ATTRIBUTE
+{
+    CLAIM_SECURITY_ATTRIBUTE_RELATIVE_V1 Claim;
+    ULONG64 Value;
+    WCHAR Name[2];
+} TEST_ATTRIBUTE;
+
+static const TEST_ATTRIBUTE TestAttribute =
+{
+    { FIELD_OFFSET(TEST_ATTRIBUTE, Name), CLAIM_SECURITY_ATTRIBUTE_TYPE_UINT64, 0, 0, 1, { { FIELD_OFFSET(TEST_ATTRIBUTE, Value) } } },
+    0,
+    L"a"
+};
+
 /* Appends an entry made of a header, a mask, a SID and an opaque tail */
 static
 NTSTATUS
@@ -24,6 +38,7 @@ AddRawAce(
     _In_ UCHAR Flags,
     _In_ ACCESS_MASK Mask,
     _In_ PSID Sid,
+    _In_reads_bytes_opt_(TailLength) const VOID *Tail,
     _In_ ULONG TailLength)
 {
     UCHAR Buffer[128];
@@ -39,8 +54,54 @@ AddRawAce(
     Header->AceSize = (USHORT)Size;
     *(PACCESS_MASK)(Header + 1) = Mask;
     RtlCopyMemory(Buffer + sizeof(ACE_HEADER) + sizeof(ACCESS_MASK), Sid, SidLength);
+    if (TailLength != 0)
+        RtlCopyMemory(Buffer + Size - TailLength, Tail, TailLength);
 
     return RtlAddAce(Acl, ACL_REVISION, MAXULONG, Header, Size);
+}
+
+static
+NTSTATUS
+AddAttributeAce(
+    _Inout_ PACL Acl,
+    _In_ PSID World,
+    _In_ ULONG64 Value)
+{
+    TEST_ATTRIBUTE Attribute = TestAttribute;
+
+    Attribute.Value = Value;
+    return AddRawAce(Acl, SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE, 0, 0, World, &Attribute, sizeof(Attribute));
+}
+
+static
+ULONG64
+ReadAttributeAce(
+    _In_ PACE_HEADER Ace)
+{
+    CLAIM_SECURITY_ATTRIBUTE_RELATIVE_V1 Claim;
+    PSID Sid = (PUCHAR)Ace + sizeof(ACE_HEADER) + sizeof(ACCESS_MASK);
+    ULONG ClaimOffset, ClaimLength;
+    ULONG64 Value = 0;
+
+    ok_eq_hex(*(PACCESS_MASK)(Ace + 1), 0UL);
+    ok(Ace->AceSize >= sizeof(ACE_HEADER) + sizeof(ACCESS_MASK) + RtlLengthRequiredSid(1), "AceSize is %u\n", Ace->AceSize);
+    if (Ace->AceSize < sizeof(ACE_HEADER) + sizeof(ACCESS_MASK) + RtlLengthRequiredSid(1)) return 0;
+
+    ClaimOffset = sizeof(ACE_HEADER) + sizeof(ACCESS_MASK) + RtlLengthSid(Sid);
+    ok(Ace->AceSize >= ClaimOffset + sizeof(Claim), "AceSize is %u, the claim is at %lu\n", Ace->AceSize, ClaimOffset);
+    if (Ace->AceSize < ClaimOffset + sizeof(Claim)) return 0;
+
+    ClaimLength = Ace->AceSize - ClaimOffset;
+    RtlCopyMemory(&Claim, (PUCHAR)Ace + ClaimOffset, sizeof(Claim));
+    ok_eq_uint(Claim.ValueType, CLAIM_SECURITY_ATTRIBUTE_TYPE_UINT64);
+    ok_eq_ulong(Claim.ValueCount, 1UL);
+    if (Claim.ValueType != CLAIM_SECURITY_ATTRIBUTE_TYPE_UINT64 || Claim.ValueCount != 1) return 0;
+
+    ok(Claim.Values.pUint64[0] <= ClaimLength - sizeof(Value), "The value is at %lu of %lu\n", Claim.Values.pUint64[0], ClaimLength);
+    if (Claim.Values.pUint64[0] > ClaimLength - sizeof(Value)) return 0;
+
+    RtlCopyMemory(&Value, (PUCHAR)Ace + ClaimOffset + Claim.Values.pUint64[0], sizeof(Value));
+    return Value;
 }
 
 /* A SACL with an audit entry, a label, a resource attribute and a scoped policy, in that order */
@@ -52,7 +113,7 @@ BuildFullSacl(
     _In_ PSID World,
     _In_ PSID Low,
     _In_ PSID Scope,
-    _In_ ACCESS_MASK AttributeMask)
+    _In_ ULONG64 AttributeValue)
 {
     NTSTATUS Status;
 
@@ -63,9 +124,9 @@ BuildFullSacl(
     Status = RtlAddMandatoryAce(Acl, ACL_REVISION, 0, Low,
                                 SYSTEM_MANDATORY_LABEL_ACE_TYPE, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP);
     ok_eq_hex(Status, STATUS_SUCCESS);
-    Status = AddRawAce(Acl, SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE, 0, AttributeMask, World, 8);
+    Status = AddAttributeAce(Acl, World, AttributeValue);
     ok_eq_hex(Status, STATUS_SUCCESS);
-    Status = AddRawAce(Acl, SYSTEM_SCOPED_POLICY_ID_ACE_TYPE, 0, 0, Scope, 0);
+    Status = AddRawAce(Acl, SYSTEM_SCOPED_POLICY_ID_ACE_TYPE, 0, 0, Scope, NULL, 0);
     ok_eq_hex(Status, STATUS_SUCCESS);
 }
 
@@ -76,7 +137,7 @@ QueryTypes(
     _In_ HANDLE Event,
     _In_ SECURITY_INFORMATION Information,
     _Out_writes_(4) PUCHAR Types,
-    _Out_opt_ PACCESS_MASK AttributeMask)
+    _Out_opt_ PULONG64 AttributeValue)
 {
     UCHAR Buffer[512];
     PSECURITY_DESCRIPTOR Descriptor = (PSECURITY_DESCRIPTOR)Buffer;
@@ -88,7 +149,7 @@ QueryTypes(
     NTSTATUS Status;
 
     RtlZeroMemory(Types, 4);
-    if (AttributeMask) *AttributeMask = 0;
+    if (AttributeValue) *AttributeValue = 0;
 
     Status = NtQuerySecurityObject(Event, Information, Descriptor, sizeof(Buffer), &Length);
     ok_eq_hex(Status, STATUS_SUCCESS);
@@ -102,8 +163,8 @@ QueryTypes(
     {
         if (!NT_SUCCESS(RtlGetAce(Sacl, Index, (PVOID *)&Ace))) break;
         Types[Index] = Ace->AceType;
-        if (AttributeMask && Ace->AceType == SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE)
-            *AttributeMask = *(PACCESS_MASK)(Ace + 1);
+        if (AttributeValue && Ace->AceType == SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE)
+            *AttributeValue = ReadAttributeAce(Ace);
     }
 
     return Sacl->AceCount;
@@ -134,16 +195,16 @@ CheckParts(
     ULONG OtherBuffer[64];
     PACL Other = (PACL)OtherBuffer;
     HANDLE Limited = NULL;
-    ACCESS_MASK Mask;
+    ULONG64 Value;
     UCHAR Types[4];
     ULONG Count;
     NTSTATUS Status;
 
     /* Each part is read on its own, and the SACL as a whole holds them all */
-    Count = QueryTypes(Event, ATTRIBUTE_SECURITY_INFORMATION, Types, &Mask);
+    Count = QueryTypes(Event, ATTRIBUTE_SECURITY_INFORMATION, Types, &Value);
     ok_eq_ulong(Count, 1UL);
     ok_eq_uint(Types[0], SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE);
-    ok_eq_hex(Mask, 1UL);
+    ok_eq_ulonglong(Value, 1ULL);
     Count = QueryTypes(Event, SCOPE_SECURITY_INFORMATION, Types, NULL);
     ok_eq_ulong(Count, 1UL);
     ok_eq_uint(Types[0], SYSTEM_SCOPED_POLICY_ID_ACE_TYPE);
@@ -157,13 +218,13 @@ CheckParts(
     /* Setting the resource attributes replaces them and keeps the rest */
     Status = RtlCreateAcl(Other, sizeof(OtherBuffer), ACL_REVISION);
     ok_eq_hex(Status, STATUS_SUCCESS);
-    Status = AddRawAce(Other, SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE, 0, 2, World, 8);
+    Status = AddAttributeAce(Other, World, 2);
     ok_eq_hex(Status, STATUS_SUCCESS);
     Status = SetPart(Event, ATTRIBUTE_SECURITY_INFORMATION, Other);
     ok_eq_hex(Status, STATUS_SUCCESS);
-    Count = QueryTypes(Event, SACL_SECURITY_INFORMATION, Types, &Mask);
+    Count = QueryTypes(Event, SACL_SECURITY_INFORMATION, Types, &Value);
     ok_eq_ulong(Count, 4UL);
-    ok_eq_hex(Mask, 2UL);
+    ok_eq_ulonglong(Value, 2ULL);
 
     /* Setting the audit entries keeps the label, the resource attributes and the scoped policies */
     Status = RtlCreateAcl(Other, sizeof(OtherBuffer), ACL_REVISION);
@@ -172,9 +233,9 @@ CheckParts(
     ok_eq_hex(Status, STATUS_SUCCESS);
     Status = SetPart(Event, SACL_SECURITY_INFORMATION, Other);
     ok_eq_hex(Status, STATUS_SUCCESS);
-    Count = QueryTypes(Event, SACL_SECURITY_INFORMATION, Types, &Mask);
+    Count = QueryTypes(Event, SACL_SECURITY_INFORMATION, Types, &Value);
     ok_eq_ulong(Count, 4UL);
-    ok_eq_hex(Mask, 2UL);
+    ok_eq_ulonglong(Value, 2ULL);
     Count = QueryTypes(Event, SCOPE_SECURITY_INFORMATION, Types, NULL);
     ok_eq_ulong(Count, 1UL);
 
