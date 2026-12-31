@@ -5449,6 +5449,7 @@ NTSTATUS WINAPI BCryptDeriveKeyPBKDF2( BCRYPT_ALG_HANDLE handle, UCHAR *pwd, ULO
     if (!iterations) return STATUS_INVALID_PARAMETER;
 
 #ifdef __LIBERNT__
+    if (flags) return STATUS_INVALID_PARAMETER;
     if (!(mac = KdfFindMac( builtin_algorithms[alg->id].name ))) return STATUS_NOT_SUPPORTED;
 #else
     if (!(mac = get_mac_from_alg( alg->id ))) return STATUS_NOT_SUPPORTED;
@@ -5530,7 +5531,11 @@ static NTSTATUS derive_key_raw( const struct secret *secret, UCHAR *output, ULON
     }
 
     len = min( len, output_len );
+#ifdef __LIBERNT__
+    for (i = 0; i < len; i++) output[i] = secret->derived_key[secret->derived_key_len - i - 1];
+#else
     for (i = 0; i < len; i++) output[i] = secret->derived_key[len - i - 1];
+#endif
 
     *ret_len = len;
     return STATUS_SUCCESS;
