@@ -117,7 +117,8 @@ static void FreeMemory(void *Memory)
 
 static HRESULT ResultFromStatus(NTSTATUS Status)
 {
-    return NT_ERROR(Status) ? HRESULT_FROM_WIN32(RtlNtStatusToDosErrorNoTeb(Status)) : S_OK;
+    /* A warning is not a success: STATUS_BUFFER_OVERFLOW says that a message was only read in part */
+    return NT_SUCCESS(Status) ? S_OK : HRESULT_FROM_WIN32(RtlNtStatusToDosErrorNoTeb(Status));
 }
 
 static void DereferenceFiles(PIORING_FILE_SET Files)

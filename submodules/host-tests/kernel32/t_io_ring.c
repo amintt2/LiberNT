@@ -74,6 +74,7 @@ ULONG NTAPI RtlNtStatusToDosErrorNoTeb(NTSTATUS Status)
     {
         case STATUS_INVALID_HANDLE: return ERROR_INVALID_HANDLE;
         case STATUS_NOT_FOUND: return ERROR_NOT_FOUND;
+        case STATUS_BUFFER_OVERFLOW: return ERROR_MORE_DATA;
         case STATUS_CANCELLED: return ERROR_OPERATION_ABORTED;
         case STATUS_INVALID_PARAMETER: return ERROR_INVALID_PARAMETER;
         default: return ERROR_GEN_FAILURE;
@@ -289,6 +290,12 @@ static void TestWait(void)
     HOST_CHECK(SubmitIoRing(Ring, 2, INFINITE, NULL) == S_OK);
     HOST_CHECK(Pop(Ring, 1, S_OK, 1) && Pop(Ring, 2, S_OK, 1));
     CompleteOnSleep = FALSE;
+
+    /* A part of a message: the warning and the bytes both arrive */
+    HOST_CHECK(Read(Ring, PENDING_FILE, 4, 0) == S_OK);
+    HOST_CHECK(SubmitIoRing(Ring, 0, 0, NULL) == S_OK);
+    Finish(WaitCount - 1, STATUS_BUFFER_OVERFLOW, 16);
+    HOST_CHECK(Pop(Ring, 4, HRESULT_FROM_WIN32(ERROR_MORE_DATA), 16));
     FailWait = TRUE;
     HOST_CHECK(Read(Ring, PENDING_FILE, 3, 0) == S_OK);
     HOST_CHECK(SubmitIoRing(Ring, 1, INFINITE, NULL) == S_OK);

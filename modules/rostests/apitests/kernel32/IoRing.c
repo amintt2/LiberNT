@@ -255,9 +255,54 @@ static void TestSegments(const WCHAR *Path)
     VirtualFree(Memory, 0, MEM_RELEASE);
 }
 
+/* A message that does not fit gives its first bytes and ERROR_MORE_DATA, as ReadFile does */
+static void TestMessage(void)
+{
+    WCHAR Name[64];
+    HANDLE Server, Client;
+    UCHAR Data[4] = { 0 };
+    DWORD Written, Mode = PIPE_READMODE_MESSAGE;
+    HIORING Ring;
+    HRESULT Result;
+
+    StringCchPrintfW(Name, ARRAYSIZE(Name), L"\\\\.\\pipe\\kernel32_apitest_ioring_message_%lu", GetCurrentProcessId());
+    Server = CreateNamedPipeW(Name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                              PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, 512, 512, 0, NULL);
+    ok(Server != INVALID_HANDLE_VALUE, "CreateNamedPipeW failed with %lu\n", GetLastError());
+    if (Server == INVALID_HANDLE_VALUE)
+        return;
+    Client = CreateFileW(Name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(Client != INVALID_HANDLE_VALUE, "CreateFileW failed with %lu\n", GetLastError());
+    Ring = CreateRing(IORING_VERSION_3, 4, 8);
+    if (Client != INVALID_HANDLE_VALUE && Ring)
+    {
+        ok(SetNamedPipeHandleState(Client, &Mode, NULL, NULL), "SetNamedPipeHandleState failed with %lu\n", GetLastError());
+        ok(WriteFile(Client, "message", 7, &Written, NULL), "WriteFile failed with %lu\n", GetLastError());
+
+        Result = pBuildIoRingReadFile(Ring, RawFile(Server), RawBuffer(Data), sizeof(Data), 0, 1, IOSQE_FLAGS_NONE);
+        ok(Result == S_OK, "got %lx\n", Result);
+        Result = pSubmitIoRing(Ring, 1, 10000, NULL);
+        ok(Result == S_OK, "got %lx\n", Result);
+        EXPECT(Ring, 1, HRESULT_FROM_WIN32(ERROR_MORE_DATA), 4);
+        ok(!memcmp(Data, "mess", 4), "the first part differs\n");
+
+        Result = pBuildIoRingReadFile(Ring, RawFile(Server), RawBuffer(Data), sizeof(Data), 0, 2, IOSQE_FLAGS_NONE);
+        ok(Result == S_OK, "got %lx\n", Result);
+        Result = pSubmitIoRing(Ring, 1, 10000, NULL);
+        ok(Result == S_OK, "got %lx\n", Result);
+        EXPECT(Ring, 2, S_OK, 3);
+        ok(!memcmp(Data, "age", 3), "the second part differs\n");
+    }
+    if (Ring)
+        pCloseIoRing(Ring);
+    if (Client != INVALID_HANDLE_VALUE)
+        CloseHandle(Client);
+    CloseHandle(Server);
+}
+
 static void TestCancel(void)
 {
-    static const WCHAR Name[] = L"\\\\.\\pipe\\kernel32_apitest_ioring";
+    WCHAR Name[64];
     HANDLE Server, Client;
     UCHAR Data[4] = { 0 };
     UINT32 Submitted = 0;
@@ -266,7 +311,8 @@ static void TestCancel(void)
     HRESULT Result;
     DWORD Written;
 
-    Server = CreateNamedPipeW(Name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE, 1, 512, 512, 0, NULL);
+    StringCchPrintfW(Name, ARRAYSIZE(Name), L"\\\\.\\pipe\\kernel32_apitest_ioring_%lu", GetCurrentProcessId());
+    Server = CreateNamedPipeW(Name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE, 1, 512, 512, 0, NULL);
     ok(Server != INVALID_HANDLE_VALUE, "CreateNamedPipeW failed with %lu\n", GetLastError());
     Client = CreateFileW(Name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
     ok(Client != INVALID_HANDLE_VALUE, "CreateFileW failed with %lu\n", GetLastError());
@@ -277,7 +323,9 @@ static void TestCancel(void)
     Result = pBuildIoRingReadFile(Ring, RawFile(Server), RawBuffer(Data), sizeof(Data), 0, 1, IOSQE_FLAGS_NONE);
     ok(Result == S_OK, "got %lx\n", Result);
     Result = pSubmitIoRing(Ring, 1, 50, &Submitted);
-    ok(Result != S_OK, "the wait for a read of an empty pipe succeeded\n");
+    ok(FAILED(Result), "the wait for a read of an empty pipe gives %lx\n", Result);
+    if (Result != HRESULT_FROM_WIN32(ERROR_TIMEOUT))
+        trace("a wait that ends without a completion gives %lx\n", Result);
     ok(Submitted == 1, "submitted %u\n", Submitted);
     ok(pPopIoRingCompletion(Ring, &Entry) == S_FALSE, "the read completed\n");
 
@@ -323,6 +371,7 @@ START_TEST(IoRing)
     WCHAR Directory[MAX_PATH], Path[MAX_PATH];
     IORING_CAPABILITIES Capabilities = { 0 };
     HRESULT Result;
+    DWORD Length;
     HANDLE File;
 
     if (!LoadFunctions())
@@ -338,10 +387,18 @@ START_TEST(IoRing)
     }
     TestCreate(&Capabilities);
 
-    GetTempPathW(ARRAYSIZE(Directory), Directory);
-    GetTempFileNameW(Directory, L"ior", 0, Path);
+    TestMessage();
+    TestCancel();
+
+    Length = GetTempPathW(ARRAYSIZE(Directory), Directory);
+    if (Length == 0 || Length >= ARRAYSIZE(Directory) || !GetTempFileNameW(Directory, L"ior", 0, Path))
+    {
+        skip("No temporary file: %lu\n", GetLastError());
+        return;
+    }
+    /* GetTempFileNameW has created the file */
     File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                       CREATE_ALWAYS, FILE_FLAG_OVERLAPPED, NULL);
+                       OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
     ok(File != INVALID_HANDLE_VALUE, "CreateFileW failed with %lu\n", GetLastError());
     if (File != INVALID_HANDLE_VALUE)
     {
@@ -349,7 +406,6 @@ START_TEST(IoRing)
         CloseHandle(File);
         if (Capabilities.MaxVersion >= IORING_VERSION_4)
             TestSegments(Path);
-        DeleteFileW(Path);
     }
-    TestCancel();
+    DeleteFileW(Path);
 }
