@@ -56,6 +56,24 @@ TestImageSize(void)
         { 640, 480, MAKEFOURCC('N','V','1','2'), 12, 460800 },
         { 640, 480, MAKEFOURCC('Y','V','1','2'), 12, 460800 },
         { 640, 480, MAKEFOURCC('Y','U','Y','2'), 16, 614400 },
+        { 5, 2, MAKEFOURCC('Y','U','Y','2'), 16, 24 },
+        { 33, 2, MAKEFOURCC('N','V','1','2'), 12, 102 },
+    };
+    /* A size of 0 stands for one that does not fit into 32 bits */
+    static const struct
+    {
+        LONG Width, Height;
+        DWORD Compression;
+        WORD Bits;
+        UINT32 Size;
+    } Large[] =
+    {
+        { 32768, 16384, MAKEFOURCC('N','V','1','2'), 12, 805306368 },
+        { 32768, 65535, MAKEFOURCC('Y','U','Y','2'), 16, 4294901760u },
+        { 32768, 65536, MAKEFOURCC('Y','U','Y','2'), 16, 0 },
+        { 65536, 65536, MAKEFOURCC('N','V','1','2'), 12, 0 },
+        { 0x7fffffff, 0x7fffffff, MAKEFOURCC('N','V','1','2'), 12, 0 },
+        { 0x7fffffff, 0x7fffffff, MAKEFOURCC('A','Y','U','V'), 32, 0 },
     };
     BITMAPINFOHEADER Header;
     MASKED_HEADER Masked;
@@ -81,6 +99,17 @@ TestImageSize(void)
     ok(hr == S_OK && Size == 921600, "without a known flag: 0x%lx, %u\n", hr, Size);
     hr = MFCalculateBitmapImageSize(&Header, sizeof(Header) - 1, &Size, &Known);
     ok(hr == E_INVALIDARG, "short buffer: 0x%lx\n", hr);
+
+    for (i = 0; i < ARRAYSIZE(Large); i++)
+    {
+        InitHeader(&Header, Large[i].Width, Large[i].Height, Large[i].Compression, Large[i].Bits);
+        Size = 0xdeadbeef;
+        hr = MFCalculateBitmapImageSize(&Header, sizeof(Header), &Size, &Known);
+        if (Large[i].Size)
+            ok(hr == S_OK && Size == Large[i].Size, "large %lu: 0x%lx, size %u, expected %u\n", i, hr, Size, Large[i].Size);
+        else
+            ok(FAILED(hr), "large %lu: 0x%lx, size %u\n", i, hr, Size);
+    }
 
     InitHeader(&Header, 640, 480, MAKEFOURCC('z','z','z','9'), 24);
     Known = 0xdeadbeef;
