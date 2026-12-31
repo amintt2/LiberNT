@@ -15,6 +15,7 @@
 #include <strsafe.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include "../include/shellfixture.h"
 
 static HHOOK g_hook;
 static UINT g_activations;
@@ -179,57 +180,62 @@ static void test_results(void)
     ok(!_strnicmp(filea, dira, lstrlenA(dira)), "Got \"%s\"\n", filea);
 }
 
-static BOOL is_recent(PCWSTR name)
-{
-    WCHAR link[MAX_PATH];
-    BOOL found;
-
-    if (FAILED(SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, link)))
-        return FALSE;
-    StringCchCatW(link, ARRAYSIZE(link), L"\\");
-    StringCchCatW(link, ARRAYSIZE(link), name);
-    StringCchCatW(link, ARRAYSIZE(link), L".lnk");
-    found = GetFileAttributesW(link) != INVALID_FILE_ATTRIBUTES;
-    DeleteFileW(link);
-    return found;
-}
-
 static void test_recent(void)
 {
-    static const struct { BOOL save; DWORD flags; PCWSTR name; WPARAM command; BOOL recent; } tests[] =
+    static const struct { BOOL save; DWORD flags; WPARAM command; BOOL recent; } tests[] =
     {
-        { FALSE, 0, L"y.txt", IDOK, TRUE },
-        { FALSE, OFN_DONTADDTORECENT, L"y.txt", IDOK, FALSE },
-        { FALSE, 0, L"y.txt", IDCANCEL, FALSE },
-        { TRUE, 0, L"lnt-new.txt", IDOK, TRUE },
-        { TRUE, OFN_DONTADDTORECENT, L"lnt-new.txt", IDOK, FALSE },
-        { FALSE, OFN_ENABLEHOOK, L"y.txt", IDOK, TRUE },
-        { FALSE, OFN_ENABLEHOOK | OFN_DONTADDTORECENT, L"y.txt", IDOK, FALSE },
+        { FALSE, 0, IDOK, TRUE },
+        { FALSE, OFN_DONTADDTORECENT, IDOK, FALSE },
+        { FALSE, 0, IDCANCEL, FALSE },
+        { TRUE, 0, IDOK, TRUE },
+        { TRUE, OFN_DONTADDTORECENT, IDOK, FALSE },
+        { FALSE, OFN_ENABLEHOOK, IDOK, TRUE },
+        { FALSE, OFN_ENABLEHOOK | OFN_DONTADDTORECENT, IDOK, FALSE },
     };
     static const WCHAR advanced[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
     DWORD track = 1, saved = 0, size = sizeof(saved);
     LONG had = RegGetValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs", RRF_RT_REG_DWORD, NULL, &saved, &size);
+    WCHAR recent[MAX_PATH], paths[2][MAX_PATH], token[FIXTURE_TOKEN];
+    FIXTURE_RECENT storage = {0};
     UINT i;
 
+    if (!FixtureFolder(NULL, L"FileNameDialog", &recent))
+    {
+        ok(FALSE, "No folder for the recent links: %lu\n", GetLastError());
+        return;
+    }
+    if (!FixtureToken(&token) || FAILED(StringCchPrintfW(paths[0], MAX_PATH, L"%s\\open%s.txt", g_dir, token)) ||
+        FAILED(StringCchPrintfW(paths[1], MAX_PATH, L"%s\\save%s.txt", g_dir, token)) ||
+        !FixtureFile(paths[0], NULL, 0, 0) || !FixtureRecentBegin(&storage, recent))
+    {
+        ok(FALSE, "The files of the test could not be made: %lu\n", GetLastError());
+        FixtureRecentEnd(&storage);
+        FixtureRemoveFolder(recent);
+        return;
+    }
     RegSetKeyValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs", REG_DWORD, &track, sizeof(track));
     for (i = 0; i < ARRAYSIZE(tests); i++)
     {
         WCHAR file[MAX_PATH], title[MAX_PATH];
+        PCWSTR path = paths[tests[i].save ? 1 : 0];
         OPENFILENAMEW ofn;
 
-        is_recent(tests[i].name);
-        init_ofn(&ofn, file, ARRAYSIZE(file), title, tests[i].name, OFN_EXPLORER | tests[i].flags);
+        FixtureForget(recent, path);
+        init_ofn(&ofn, file, ARRAYSIZE(file), title, wcsrchr(path, L'\\') + 1, OFN_EXPLORER | tests[i].flags);
         if (tests[i].flags & OFN_ENABLEHOOK)
             ofn.lpfnHook = hook_proc;
         ok(run(tests[i].save, &ofn, tests[i].command) == (tests[i].command == IDOK), "Dialog %u failed, error 0x%lx\n", i,
            CommDlgExtendedError());
-        ok(is_recent(tests[i].name) == tests[i].recent, "Dialog %u %s the file\n", i,
+        ok(FixtureIsRecent(recent, path) == tests[i].recent, "Dialog %u %s the file\n", i,
            tests[i].recent ? "did not record" : "recorded");
     }
     if (had == ERROR_SUCCESS)
         RegSetKeyValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs", REG_DWORD, &saved, sizeof(saved));
     else
         RegDeleteKeyValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs");
+    FixtureRecentEnd(&storage);
+    DeleteFileW(paths[0]);
+    FixtureRemoveFolder(recent);
 }
 
 START_TEST(FileNameDialog)
