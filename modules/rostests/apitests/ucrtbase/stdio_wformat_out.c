@@ -236,15 +236,28 @@ static void TestFwprintf(void)
     _unlink("stdio-wformat.tmp");
 }
 
+static void TestDefaultSpecifiers(void)
+{
+    CHECK_WFORMAT("default string", swprintf(Buffer, 32, L"%s", L"hello"), 5, L"hello");
+    CHECK_WFORMAT("default opposite string", swprintf(Buffer, 32, L"%S", "hello"), 5, L"hello");
+    CHECK_WFORMAT("default character", swprintf(Buffer, 32, L"%c", L'\x20AC'), 1, L"\x20AC");
+    CHECK_WFORMAT("default opposite character", swprintf(Buffer, 32, L"%C", 'A'), 1, L"A");
+    CHECK_WFORMAT("default null string", swprintf(Buffer, 32, L"%s", (wchar_t *)NULL), 6, L"(null)");
+}
+
 START_TEST(stdio_wformat_out)
 {
     _invalid_parameter_handler OldHandler;
+    unsigned __int64 OldOptions = _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS;
 
     OldHandler = _set_invalid_parameter_handler(InvalidHandler);
+    TestDefaultSpecifiers();
+    _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS &= ~_CRT_INTERNAL_PRINTF_LEGACY_WIDE_SPECIFIERS;
     TestSwprintf();
     TestSwprintfBounds();
     TestLegacySnwprintf();
     TestInvalidArguments();
     TestFwprintf();
+    _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS = OldOptions;
     _set_invalid_parameter_handler(OldHandler);
 }

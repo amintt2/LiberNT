@@ -614,11 +614,27 @@ static void TestFwscanf(void)
     _unlink("stdio-wformat-in.tmp");
 }
 
+static void TestDefaultSpecifiers(void)
+{
+    wchar_t Wide[8] = { 0 };
+    char Narrow[8] = { 0 };
+    int Result;
+
+    Result = swscanf(L"ab \x20AC cd", L"%3s %c %3S", Wide, &Wide[4], Narrow);
+    ok(Result == 3, "Default input returned %d\n", Result);
+    ok(!wcscmp(Wide, L"ab"), "Default input stored %ls\n", Wide);
+    ok(Wide[4] == L'\x20AC', "Default input stored character %x\n", Wide[4]);
+    ok(!strcmp(Narrow, "cd"), "Default input stored %s\n", Narrow);
+}
+
 START_TEST(stdio_wformat_in)
 {
     _invalid_parameter_handler OldHandler;
+    unsigned __int64 OldOptions = _CRT_INTERNAL_LOCAL_SCANF_OPTIONS;
 
     OldHandler = _set_invalid_parameter_handler(InvalidHandler);
+    TestDefaultSpecifiers();
+    _CRT_INTERNAL_LOCAL_SCANF_OPTIONS &= ~_CRT_INTERNAL_SCANF_LEGACY_WIDE_SPECIFIERS;
     TestIntegerScanning();
     TestIntegerLengthsAndConversionStops();
     TestCharacterScanning();
@@ -627,5 +643,6 @@ START_TEST(stdio_wformat_in)
     CheckDoubleScan();
     TestCountedInputAndInvalidArguments();
     TestFwscanf();
+    _CRT_INTERNAL_LOCAL_SCANF_OPTIONS = OldOptions;
     _set_invalid_parameter_handler(OldHandler);
 }

@@ -481,11 +481,14 @@ static void TestStreamInput(void)
 START_TEST(stdio_secure_vformat_in)
 {
     _invalid_parameter_handler OldHandler;
+    unsigned __int64 OldOptions = _CRT_INTERNAL_LOCAL_SCANF_OPTIONS;
 
     OldHandler = _set_thread_local_invalid_parameter_handler(InvalidHandler);
+    _CRT_INTERNAL_LOCAL_SCANF_OPTIONS &= ~_CRT_INTERNAL_SCANF_LEGACY_WIDE_SPECIFIERS;
     TestNarrowStringInput();
     TestNarrowCharactersAndInvalidInput();
     TestWideStringInput();
     TestStreamInput();
+    _CRT_INTERNAL_LOCAL_SCANF_OPTIONS = OldOptions;
     _set_thread_local_invalid_parameter_handler(OldHandler);
 }
