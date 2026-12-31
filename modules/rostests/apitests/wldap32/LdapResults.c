@@ -284,6 +284,28 @@ static void TestControls(LDAP *Ldap)
     ok(((INT (CDECL *)(LDAP *, LDAPControlW **, ULONG *, ULONG *, BERVAL **, INT *))GetLdap(Names[PARSE_VLV]))(Ldap, List, &Position, &Count, &Value, &Error) == LDAP_SUCCESS, "%s failed\n", Names[PARSE_VLV]);
     ok(Value == NULL, "%s: context %p\n", Names[PARSE_VLV], Value);
     VlvAnswer[1] = 14;
+
+    /* So is each result */
+    Answer.ldctl_value.bv_len = sizeof(VlvAnswer);
+    ok(((INT (CDECL *)(LDAP *, LDAPControlW **, ULONG *, ULONG *, BERVAL **, INT *))GetLdap(Names[PARSE_VLV]))(Ldap, List, NULL, NULL, NULL, NULL) == LDAP_SUCCESS, "%s failed\n", Names[PARSE_VLV]);
+    Position = Count = 0;
+    ok(((INT (CDECL *)(LDAP *, LDAPControlW **, ULONG *, ULONG *, BERVAL **, INT *))GetLdap(Names[PARSE_VLV]))(Ldap, List, &Position, NULL, NULL, NULL) == LDAP_SUCCESS, "%s failed\n", Names[PARSE_VLV]);
+    ok(Position == 4, "%s: position %lu\n", Names[PARSE_VLV], Position);
+    ok(((INT (CDECL *)(LDAP *, LDAPControlW **, ULONG *, ULONG *, BERVAL **, INT *))GetLdap(Names[PARSE_VLV]))(Ldap, List, NULL, &Count, NULL, NULL) == LDAP_SUCCESS, "%s failed\n", Names[PARSE_VLV]);
+    ok(Count == 100, "%s: count %lu\n", Names[PARSE_VLV], Count);
+    Control = NULL;
+    ok(((VLV_FN)GetLdap(Names[CREATE_VLV]))(Ldap, NULL, TRUE, &Control) != LDAP_SUCCESS && !Control, "%s made a control from nothing\n", Names[CREATE_VLV]);
+
+    /* RFC 2891: the attribute of the answer is optional */
+    SortAnswer[1] = 3;
+    Answer.ldctl_oid = Str(Wide, "1.2.840.113556.1.4.474");
+    Answer.ldctl_value.bv_len = 5;
+    Answer.ldctl_value.bv_val = (char *)SortAnswer;
+    Attribute = (void *)1;
+    Code = 0;
+    ok(((ULONG (CDECL *)(LDAP *, LDAPControlW **, ULONG *, void **))GetLdap(Names[PARSE_SORT]))(Ldap, List, &Code, &Attribute) == LDAP_SUCCESS, "%s failed\n", Names[PARSE_SORT]);
+    ok(Code == LDAP_NO_SUCH_ATTRIBUTE && !Attribute, "%s: code 0x%lx, attribute %p\n", Names[PARSE_SORT], Code, Attribute);
+    SortAnswer[1] = 7;
 }
 
 static void TestPages(LDAP *Ldap)
@@ -326,6 +348,43 @@ static void TestPages(LDAP *Ldap)
     Result2 = ldap_get_next_page_s(Ldap, Search, &Timeout, 1, &Total, &Result);
     ok(Result2 == LDAP_NO_RESULTS_RETURNED, "After the last page: 0x%lx\n", Result2);
     ok(ldap_search_abandon_page(Ldap, Search) == LDAP_SUCCESS, "ldap_search_abandon_page failed\n");
+
+    /* RFC 2891: the sort control goes with each page */
+    {
+        LDAPSortKeyW Key = { Str(Wide, "cn"), NULL, TRUE }, *Keys[] = { &Key, NULL };
+
+        Search = ((INIT_PAGE_FN)GetLdap(Names[SEARCH_INIT_PAGE]))(Ldap, Str(Wide, BASE), LDAP_SCOPE_SUBTREE, Str(Wide, "(objectClass=*)"), NULL, FALSE, NULL, NULL, 0, 0, (void *)Keys);
+        ok(Search != NULL, "%s failed\n", Names[SEARCH_INIT_PAGE]);
+        for (Page = 0; Search && Page < 2; Page++)
+        {
+            Result = NULL;
+            ok(ldap_get_next_page_s(Ldap, Search, &Timeout, 1, &Total, &Result) == LDAP_SUCCESS, "Sorted page %lu failed\n", Page);
+            ok(strstr(LastRequest, PAGE_OID) && strstr(LastRequest, "'1.2.840.113556.1.4.473'"), "Sorted page %lu: %s\n", Page, LastRequest);
+            ldap_msgfree(Result);
+        }
+        if (Search)
+            ldap_search_abandon_page(Ldap, Search);
+    }
+
+    /* Two references */
+    Result = NULL;
+    ldap_search_sA(Ldap, (char *)BASE, LDAP_SCOPE_SUBTREE, (char *)"(cn=references)", NULL, FALSE, &Result);
+    ok(ldap_count_references(Ldap, Result) == 2, "%lu references\n", ldap_count_references(Ldap, Result));
+    if (Result)
+    {
+        LDAPMessage *Second = ldap_next_reference(Ldap, ldap_first_reference(Ldap, Result));
+        void **Addresses = NULL;
+
+        ok(Second != NULL && Second != ldap_first_reference(Ldap, Result), "No second reference\n");
+        if (Second)
+        {
+            ((ULONG (CDECL *)(LDAP *, LDAPMessage *, void ***))GetLdap(Names[PARSE_REFERENCE]))(Ldap, Second, &Addresses);
+            ok(Addresses && SameStr(Wide, Addresses[0], "ldap://second/dc=y"), "Another reference\n");
+            Free(VALUE_FREE, Addresses);
+            ok(ldap_next_reference(Ldap, Second) == NULL, "There is a third reference\n");
+        }
+        ldap_msgfree(Result);
+    }
 }
 
 static void TestNames(void)

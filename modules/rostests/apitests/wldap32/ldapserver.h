@@ -21,6 +21,7 @@
 static char LastRequest[2048];
 static HANDLE RequestEvent;
 static USHORT ServerPort;
+static LONG Connections;
 
 /* Reads the head of an element; returns the size of the head or 0 */
 static __inline ULONG ReadHead(const BYTE *Data, ULONG Size, ULONG *Length)
@@ -115,9 +116,13 @@ static __inline void SendResult(SOCKET Socket, BYTE Id, BYTE Tag, BYTE Code, con
     Used += PutText(Body + Used, 0x04, Code == LDAP_NO_SUCH_OBJECT ? "not there" : "");
     if (Tag == LDAP_RES_EXTENDED && !Code)
     {
-        Used += PutText(Body + Used, 0x8a, "1.2.3.4");
-        Used += PutText(Body + Used, 0x8b, "pong");
+        if (!strstr(LastRequest, "'no name'"))
+            Used += PutText(Body + Used, 0x8a, "1.2.3.4");
+        if (!strstr(LastRequest, "'no data'"))
+            Used += PutText(Body + Used, 0x8b, "pong");
     }
+    if (Tag == LDAP_RES_BIND && Code == LDAP_SASL_BIND_IN_PROGRESS)
+        Used += PutText(Body + Used, 0x87, "challenge");
     SendReply(Socket, Id, Tag, Body, Used, Controls, ControlsLength);
 }
 
@@ -159,6 +164,11 @@ static __inline void AnswerSearch(SOCKET Socket, BYTE Id)
     {
         Used = PutText(Buffer, 0x04, "ldap://other/dc=x");
         SendReply(Socket, Id, LDAP_RES_REFERRAL, Buffer, Used, NULL, 0);
+        if (strstr(LastRequest, "'references'"))
+        {
+            Used = PutText(Buffer, 0x04, "ldap://second/dc=y");
+            SendReply(Socket, Id, LDAP_RES_REFERRAL, Buffer, Used, NULL, 0);
+        }
         SendResult(Socket, Id, LDAP_RES_SEARCH_RESULT, LDAP_SUCCESS, NULL, 0);
         return;
     }
@@ -184,6 +194,8 @@ static __inline void AnswerRequest(SOCKET Socket, const BYTE *Data, ULONG Size)
         Code = LDAP_NO_SUCH_OBJECT;
     if (strstr(LastRequest, "cn=wrong"))
         Code = LDAP_INVALID_CREDENTIALS;
+    if (strstr(LastRequest, "'STEPS'04'first'"))
+        Code = LDAP_SASL_BIND_IN_PROGRESS;
 
     if (Tag == 0x63 && !Code && !strstr(LastRequest, "cn=silent"))
         AnswerSearch(Socket, Id);
@@ -224,7 +236,10 @@ static DWORD WINAPI AcceptConnections(PVOID Context)
     SOCKET Socket;
 
     while ((Socket = accept((SOCKET)Context, NULL, NULL)) != INVALID_SOCKET)
+    {
+        InterlockedIncrement(&Connections);
         CloseHandle(CreateThread(NULL, 0, ServeConnection, (PVOID)Socket, 0, NULL));
+    }
     return 0;
 }
 

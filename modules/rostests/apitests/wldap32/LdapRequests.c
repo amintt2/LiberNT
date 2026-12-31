@@ -94,6 +94,19 @@ static void TestSaslBind(LDAP *Ldap, const char *const *Names)
     CheckSync(((FN7)GetLdap(Name))(Ldap, Str(Wide, "cn=user"), Str(Wide, "TEST"), &Token, NULL, NULL, &Answer), LDAP_SUCCESS,
               "60(02=0304'cn=user'a3(04'TEST'04'tok'))");
     ok(Answer == NULL, "%s: the server sent no data, but there is %p\n", Name, Answer);
+
+    /* RFC 4513, 5.2.1: a bind in two steps; the first answer has the challenge */
+    Token.bv_len = 5;
+    Token.bv_val = (char *)"first";
+    Answer = NULL;
+    CheckSync(((FN7)GetLdap(Name))(Ldap, Str(Wide, "cn=user"), Str(Wide, "STEPS"), &Token, NULL, NULL, &Answer), LDAP_SASL_BIND_IN_PROGRESS,
+              "60(02=0304'cn=user'a3(04'STEPS'04'first'))");
+    ok(Answer && Answer->bv_len == 9 && !memcmp(Answer->bv_val, "challenge", 9), "%s: no challenge\n", Name);
+    ber_bvfree(Answer);
+    Token.bv_len = 6;
+    Token.bv_val = (char *)"second";
+    CheckSync(((FN7)GetLdap(Name))(Ldap, Str(Wide, "cn=user"), Str(Wide, "STEPS"), &Token, NULL, NULL, &Answer), LDAP_SUCCESS,
+              "60(02=0304'cn=user'a3(04'STEPS'04'second'))");
 }
 
 /* Add and modify take the same arguments */
@@ -131,6 +144,15 @@ static void TestChange(LDAP *Ldap, const char *const *Names, BOOL Modify)
     CheckAsync(Ldap, Id, Type, LDAP_SUCCESS, Expected);
     Name = Names[3];
     CheckSync(((FN5)GetLdap(Name))(Ldap, Dn, Changes, Controls, NULL), LDAP_SUCCESS, Expected);
+
+    if (Modify)
+    {
+        /* A deletion with binary values and no value deletes the whole attribute */
+        Second.mod_op = LDAP_MOD_DELETE | LDAP_MOD_BVALUES;
+        Second.mod_vals.modv_bvals = NULL;
+        Name = Names[1];
+        CheckSync(((FN3)GetLdap(Name))(Ldap, Dn, &Changes[1]), LDAP_SUCCESS, "66(04'cn=new'30(30(0a=0130(04'l'31()))))");
+    }
 }
 
 static void TestDelete(LDAP *Ldap, const char *const *Names)
@@ -195,6 +217,43 @@ static void TestRename(LDAP *Ldap, const char *const *Names)
     CheckSync(((RENAME_S)GetLdap(Name))(Ldap, Dn, New, Parent, FALSE, NULL, NULL), LDAP_SUCCESS, "6c(04'cn=a,dc=x'04'cn=b'01=0080'dc=y')");
 }
 
+static void FreeText(void *Text)
+{
+    if (Wide)
+        ldap_memfreeW(Text);
+    else
+        ldap_memfreeA(Text);
+}
+
+static void CheckMissing(LDAP *Ldap, const char *const *Names, const char *Request)
+{
+    BERVAL Data = { 7, (char *)Request }, *RetData = (BERVAL *)1;
+    void *RetOid = (void *)1;
+    LDAP_TIMEVAL Timeout = { 20 };
+    LDAPMessage *Message = NULL;
+    ULONG Id = ~0u, Result;
+
+    ((FN6)GetLdap(Names[0]))(Ldap, Str(Wide, "1.2.3.4"), &Data, NULL, NULL, &Id);
+    ldap_result(Ldap, Id, LDAP_MSG_ALL, &Timeout, &Message);
+    Name = Names[2];
+    Result = ((ULONG (CDECL *)(LDAP *, LDAPMessage *, void **, BERVAL **, BOOLEAN))GetLdap(Name))(Ldap, Message, &RetOid, &RetData, TRUE);
+    ok(Result == LDAP_SUCCESS, "%s: 0x%lx\n", Name, Result);
+    if (!strcmp(Request, "no name"))
+    {
+        ok(RetOid == NULL, "%s: the name %p was not sent\n", Name, RetOid);
+        ok(RetData && RetData != (BERVAL *)1 && RetData->bv_len == 4, "%s: no data\n", Name);
+        if (RetData != (BERVAL *)1)
+            ber_bvfree(RetData);
+    }
+    else
+    {
+        ok(RetData == NULL, "%s: the data %p was not sent\n", Name, RetData);
+        ok(RetOid != (void *)1 && SameStr(Wide, RetOid, "1.2.3.4"), "%s: wrong identifier\n", Name);
+        if (RetOid != (void *)1)
+            FreeText(RetOid);
+    }
+}
+
 static void TestExtended(LDAP *Ldap, const char *const *Names)
 {
     void *Oid = Str(Wide, "1.2.3.4"), *RetOid = NULL, *Controls[2];
@@ -212,8 +271,12 @@ static void TestExtended(LDAP *Ldap, const char *const *Names)
     ok(((ULONG (CDECL *)(LDAP *, LDAPMessage *, void **, BERVAL **, BOOLEAN))GetLdap(Name))(Ldap, Message, &RetOid, &RetData, TRUE) == LDAP_SUCCESS, "%s failed\n", Name);
     ok(SameStr(Wide, RetOid, "1.2.3.4"), "%s: wrong identifier\n", Name);
     ok(RetData && RetData->bv_len == 4 && !memcmp(RetData->bv_val, "pong", 4), "%s: wrong data\n", Name);
-    ldap_memfreeW(RetOid);
+    FreeText(RetOid);
     ber_bvfree(RetData);
+
+    /* RFC 4511, 4.12: the name and the data are optional */
+    CheckMissing(Ldap, Names, "no name");
+    CheckMissing(Ldap, Names, "no data");
 
     if (!Names[1])
         return;
@@ -223,6 +286,8 @@ static void TestExtended(LDAP *Ldap, const char *const *Names)
     CheckSync(((FN7)GetLdap(Name))(Ldap, Oid, &Data, NULL, NULL, &RetOid, &RetData), LDAP_SUCCESS, "77(80'1.2.3.4'81'ping')");
     ok(SameStr(Wide, RetOid, "1.2.3.4"), "%s: wrong identifier\n", Name);
     ok(RetData && RetData->bv_len == 4 && !memcmp(RetData->bv_val, "pong", 4), "%s: wrong data\n", Name);
+    FreeText(RetOid);
+    ber_bvfree(RetData);
 }
 
 static void TestOptions(LDAP *Ldap, const char *Get, const char *Set)
@@ -323,8 +388,12 @@ static void TestForm(ULONG Form)
     ok(!strcmp(LastRequest, "42''"), "ldap_unbind sent %s\n", LastRequest);
 
     /* ldap_open connects at once, ldap_sslinit without security is ldap_init */
+    Connections = 0;
     Ldap = ((LDAP *(CDECL *)(void *, ULONG))GetLdap(Open[Form]))(Str(Wide, "127.0.0.1"), ServerPort);
     ok(Ldap != NULL, "%s failed\n", Open[Form]);
+    for (Version = 0; Version < 100 && !Connections; Version++)
+        Sleep(50);
+    ok(Connections == 1, "%s made %ld connections\n", Open[Form], Connections);
     ok(ldap_unbind_s(Ldap) == LDAP_SUCCESS, "ldap_unbind_s failed\n");
     Ldap = ((LDAP *(CDECL *)(void *, ULONG, int))GetLdap(SslInit[Form]))(Str(Wide, "127.0.0.1"), ServerPort, 0);
     ok(Ldap != NULL, "%s failed\n", SslInit[Form]);
