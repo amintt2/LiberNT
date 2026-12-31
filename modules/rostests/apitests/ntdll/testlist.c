@@ -60,6 +60,7 @@ extern void func_LdrBaseAddressIndex(void);
 extern void func_LdrBoundImports(void);
 extern void func_LdrEnumResources(void);
 extern void func_LdrFindResource_U(void);
+extern void func_LdrResources(void);
 extern void func_LdrForwarderPath(void);
 extern void func_LdrInitOrder(void);
 extern void func_LdrGetProcedureAddress(void);
@@ -428,10 +429,16 @@ extern void func_RtlIpv6StringToAddressEx(void);
 extern void func_RtlIpv4StringToAddressEx(void);
 extern void func_RtlEthernetAddress(void);
 extern void func_RtlRunOnce(void);
+extern void func_RtlRandom(void);
+extern void func_RtlResource(void);
+extern void func_RtlStatusErrors(void);
+extern void func_RtlChecksum(void);
+extern void func_RtlCompression(void);
 extern void func_TpActivationContext(void);
 extern void func_RtlSecurityObjects(void);
 extern void func_RtlSystemVolumeFolder(void);
 extern void func_RtlRXact(void);
+extern void func_RtlPathNames(void);
 extern void func_RtlPrivileges(void);
 extern void func_RtlSecurityDescriptor(void);
 extern void func_RtlAcl(void);
@@ -516,6 +523,7 @@ const struct test winetest_testlist[] =
     { "LdrBoundImports",                func_LdrBoundImports },
     { "LdrEnumResources",               func_LdrEnumResources },
     { "LdrFindResource_U",              func_LdrFindResource_U },
+    { "LdrResources",                   func_LdrResources },
     { "LdrForwarderPath",               func_LdrForwarderPath },
     { "LdrInitOrder",                   func_LdrInitOrder },
     { "LdrGetProcedureAddress",         func_LdrGetProcedureAddress },
@@ -889,10 +897,16 @@ const struct test winetest_testlist[] =
     { "RtlIpv4StringToAddressEx", func_RtlIpv4StringToAddressEx },
     { "RtlEthernetAddress", func_RtlEthernetAddress },
     { "RtlRunOnce", func_RtlRunOnce },
+    { "RtlRandom", func_RtlRandom },
+    { "RtlResource", func_RtlResource },
+    { "RtlStatusErrors", func_RtlStatusErrors },
+    { "RtlChecksum", func_RtlChecksum },
+    { "RtlCompression", func_RtlCompression },
     { "TpActivationContext", func_TpActivationContext },
     { "RtlSecurityObjects", func_RtlSecurityObjects },
     { "RtlSystemVolumeFolder", func_RtlSystemVolumeFolder },
     { "RtlRXact", func_RtlRXact },
+    { "RtlPathNames",                                  func_RtlPathNames },
     { "RtlPrivileges", func_RtlPrivileges },
     { "RtlSecurityDescriptor", func_RtlSecurityDescriptor },
     { "RtlAcl", func_RtlAcl },
