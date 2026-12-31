@@ -362,6 +362,7 @@
 @ stdcall -thunk FlsAlloc(ptr) kernelbase.FlsAlloc
 @ stdcall -thunk FlsFree(long) kernelbase.FlsFree
 @ stdcall -thunk FlsGetValue(long) kernelbase.FlsGetValue
+@ stdcall -thunk -version=0xA00+ FlsGetValue2(long) kernelbase.FlsGetValue2
 @ stdcall -thunk FlsSetValue(long ptr) kernelbase.FlsSetValue
 @ stdcall -thunk FlushConsoleInputBuffer(long) kernelbase.FlushConsoleInputBuffer
 @ stdcall FlushFileBuffers(long)
@@ -911,6 +912,7 @@
 @ stdcall -thunk LocalAlloc(long long) kernelbase.LocalAlloc
 @ stdcall LocalCompact(long)
 @ stdcall LocalFileTimeToFileTime(ptr ptr)
+@ stdcall -version=0xA00+ LocalFileTimeToLocalSystemTime(ptr ptr ptr)
 @ stdcall LocalFlags(long)
 @ stdcall -thunk LocalFree(long) kernelbase.LocalFree
 @ stdcall LocalHandle(ptr)
@@ -918,6 +920,7 @@
 @ stdcall -thunk LocalReAlloc(long long long) kernelbase.LocalReAlloc
 @ stdcall LocalShrink(long long)
 @ stdcall LocalSize(long)
+@ stdcall -version=0xA00+ LocalSystemTimeToLocalFileTime(ptr ptr ptr)
 @ stdcall -thunk LocalUnlock(long) kernelbase.LocalUnlock
 @ stdcall -thunk -version=0x600+ LocaleNameToLCID(wstr long) kernelbase.LocaleNameToLCID
 @ stdcall -thunk -version=0x601+ -arch=i386,x86_64,arm64,arm64ec LocateXStateFeature(ptr long ptr) kernelbase.LocateXStateFeature
@@ -1342,6 +1345,7 @@
 @ stdcall -thunk TlsAlloc() kernelbase.TlsAlloc
 @ stdcall -thunk TlsFree(long) kernelbase.TlsFree
 @ stdcall -thunk -norelay TlsGetValue(long) kernelbase.TlsGetValue
+@ stdcall -thunk -norelay -version=0xA00+ TlsGetValue2(long) kernelbase.TlsGetValue2
 @ stdcall -thunk -norelay TlsSetValue(long ptr) kernelbase.TlsSetValue
 @ stdcall Toolhelp32ReadProcessMemory(long ptr ptr long ptr)
 @ stdcall -thunk TransactNamedPipe(long ptr long ptr long ptr ptr) kernelbase.TransactNamedPipe

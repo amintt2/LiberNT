@@ -787,6 +787,24 @@ LPVOID WINAPI DECLSPEC_HOTPATCH TlsGetValue( DWORD index )
 
 
 /**********************************************************************
+ *           TlsGetValue2   (kernelbase.@)
+ */
+LPVOID WINAPI DECLSPEC_HOTPATCH TlsGetValue2( DWORD index )
+{
+    if (index < TLS_MINIMUM_AVAILABLE) return NtCurrentTeb()->TlsSlots[index];
+
+    index -= TLS_MINIMUM_AVAILABLE;
+    if (index >= 8 * sizeof(NtCurrentTeb()->Peb->TlsExpansionBitmapBits))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return NULL;
+    }
+    if (!NtCurrentTeb()->TlsExpansionSlots) return NULL;
+    return NtCurrentTeb()->TlsExpansionSlots[index];
+}
+
+
+/**********************************************************************
  *           TlsSetValue   (kernelbase.@)
  */
 BOOL WINAPI DECLSPEC_HOTPATCH TlsSetValue( DWORD index, LPVOID value )
@@ -1278,6 +1296,18 @@ PVOID WINAPI DECLSPEC_HOTPATCH FlsGetValue( DWORD index )
 
     if (!set_ntstatus( RtlFlsGetValue( index, &data ))) return NULL;
     SetLastError( ERROR_SUCCESS );
+    return data;
+}
+
+
+/***********************************************************************
+ *           FlsGetValue2   (kernelbase.@)
+ */
+PVOID WINAPI DECLSPEC_HOTPATCH FlsGetValue2( DWORD index )
+{
+    void *data;
+
+    if (!set_ntstatus( RtlFlsGetValue( index, &data ))) return NULL;
     return data;
 }
 
