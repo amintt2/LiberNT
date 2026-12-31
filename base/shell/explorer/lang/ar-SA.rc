@@ -82,6 +82,8 @@ BEGIN
     IDS_TRAYCLOCK_NEWNOTIFICATION "%u إعلام جديد"
     IDS_TRAYCLOCK_NEWNOTIFICATIONS "%u إعلامات جديدة"
     IDS_TRAYQUICKSETTINGS_TOOLTIP "الإعدادات السريعة"
+    IDS_TASKBAR_MORE "إظهار أزرار شريط المهام المخفية"
+    IDS_TASKBAR_SEARCH "بحث"
 END
 
 STRINGTABLE

@@ -65,8 +65,21 @@ extern void func_TaskPreview(void);
 extern void func_TaskbarAddTab(void);
 extern void func_TaskIconScale(void);
 extern void func_TaskIconWait(void);
+extern void func_TaskbarAttention(void);
 extern void func_TaskbarAutoHide(void);
+extern void func_TaskbarAlignment(void);
+extern void func_TaskbarAutoHideKeys(void);
+extern void func_TaskbarClassic(void);
+extern void func_TaskbarHeight(void);
 extern void func_TaskbarGrouping(void);
+extern void func_TaskbarHotkeys(void);
+extern void func_TaskbarLabels(void);
+extern void func_TaskbarLabelsEnd(void);
+extern void func_TaskbarOverflow(void);
+extern void func_TaskbarOverflowKeys(void);
+extern void func_TaskbarSearch(void);
+extern void func_TaskbarRestart(void);
+extern void func_TaskbarSystemIcons(void);
 extern void func_TaskbarPlaces(void);
 extern void func_SecondaryTaskbarFollows(void);
 extern void func_TrayChevronRestart(void);
@@ -143,8 +156,21 @@ const struct test winetest_testlist[] =
     { "TaskbarAddTab", func_TaskbarAddTab },
     { "TaskIconScale", func_TaskIconScale },
     { "TaskIconWait", func_TaskIconWait },
+    { "TaskbarAttention", func_TaskbarAttention },
     { "TaskbarAutoHide", func_TaskbarAutoHide },
+    { "TaskbarAlignment", func_TaskbarAlignment },
+    { "TaskbarAutoHideKeys", func_TaskbarAutoHideKeys },
+    { "TaskbarClassic", func_TaskbarClassic },
+    { "TaskbarHeight", func_TaskbarHeight },
     { "TaskbarGrouping", func_TaskbarGrouping },
+    { "TaskbarHotkeys", func_TaskbarHotkeys },
+    { "TaskbarLabels", func_TaskbarLabels },
+    { "TaskbarLabelsEnd", func_TaskbarLabelsEnd },
+    { "TaskbarOverflow", func_TaskbarOverflow },
+    { "TaskbarOverflowKeys", func_TaskbarOverflowKeys },
+    { "TaskbarSearch", func_TaskbarSearch },
+    { "TaskbarRestart", func_TaskbarRestart },
+    { "TaskbarSystemIcons", func_TaskbarSystemIcons },
     { "TaskbarPlaces", func_TaskbarPlaces },
     { "SecondaryTaskbarFollows", func_SecondaryTaskbarFollows },
     { "TrayChevronRestart", func_TrayChevronRestart },

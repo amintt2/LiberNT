@@ -36,3 +36,8 @@ add_executable(systemsettings_network_rows t_network_rows.cpp)
 add_test(NAME systemsettings.network_rows COMMAND systemsettings_network_rows)
 
 host_c_test(NAME explorer.tray_icon_alpha SOURCE t_tray_icon_alpha.c)
+add_executable(explorer_task_layout t_task_layout.c)
+target_include_directories(explorer_task_layout PRIVATE ${LIBERNT_HOST_SOURCE_ROOT})
+target_compile_options(explorer_task_layout PRIVATE -Wall -Wextra -Werror)
+add_test(NAME explorer.task_layout COMMAND explorer_task_layout)
+
