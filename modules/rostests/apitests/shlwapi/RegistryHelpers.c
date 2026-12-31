@@ -31,6 +31,23 @@
 
 START_TEST(RegistryHelpers)
 {
+    WCHAR Name[80];
+    DWORD Disposition = 0;
+    HKEY Key;
+
+    /* A new key stands in for HKEY_CURRENT_USER, so nothing of the user is touched */
+    wsprintfW(Name, L"Software\\LiberNT_RegistryHelpers_%lx_%lx", GetCurrentProcessId(), GetTickCount());
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, Name, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, &Disposition) != ERROR_SUCCESS)
+    {
+        skip("No key for the test\n");
+        return;
+    }
+    if (Disposition != REG_CREATED_NEW_KEY || RegOverridePredefKey(HKEY_CURRENT_USER, Key) != ERROR_SUCCESS)
+    {
+        skip("The key exists or cannot stand in for the user key\n");
+        RegCloseKey(Key);
+        return;
+    }
     TestKeys_A();
     TestKeys_W();
     TestStreams_A();
@@ -39,4 +56,7 @@ START_TEST(RegistryHelpers)
     TestPaths_W();
     TestUserKeys_A();
     TestUserKeys_W();
+    ok_status(RegOverridePredefKey(HKEY_CURRENT_USER, NULL), ERROR_SUCCESS);
+    RegCloseKey(Key);
+    ok_status(RegDeleteTreeW(HKEY_CURRENT_USER, Name), ERROR_SUCCESS);
 }

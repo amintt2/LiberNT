@@ -59,11 +59,17 @@ static void NAME(TestPath)(void)
     DestroyWindow(Dialog);
     DeleteDC(Dc);
 
-    FN(GetTempPath)(MAX_PATH, Folder);
-    FN(PathAppend)(Folder, T("UrlAndPath"));
-    FN(CreateDirectory)(Folder, NULL);
+    /* A new folder with a new file */
+    FN(GetTempPath)(MAX_PATH, Text);
+    FN(wsprintf)(Folder, T("%sUrlAndPath_%lx_%lx"), Text, GetCurrentProcessId(), GetTickCount());
+    if (!FN(CreateDirectory)(Folder, NULL))
+    {
+        skip("No folder for the test, error %lu\n", GetLastError());
+        return;
+    }
     FN(PathCombine)(Path, Folder, T("only here.txt"));
-    File = FN(CreateFile)(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    File = FN(CreateFile)(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "no file, error %lu\n", GetLastError());
     CloseHandle(File);
 
     FN(lstrcpy)(Text, T("only here.txt"));
@@ -82,8 +88,9 @@ static void NAME(TestPath)(void)
     ok(FN(PathUnmakeSystemFolder)(Folder), "failed, error %lu\n", GetLastError());
     ok(!(FN(GetFileAttributes)(Folder) & (FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY)), "the attribute is still there\n");
     ok(!FN(PathIsSystemFolder)(Folder, 0), "still a system folder\n");
-    ok(!FN(PathMakeSystemFolder)(T("C:\\no such folder")), "a missing folder: succeeded\n");
-    ok(!FN(PathUnmakeSystemFolder)(T("C:\\no such folder")), "a missing folder: succeeded\n");
+    FN(PathCombine)(Text, Folder, T("no such folder"));
+    ok(!FN(PathMakeSystemFolder)(Text), "a missing folder: succeeded\n");
+    ok(!FN(PathUnmakeSystemFolder)(Text), "a missing folder: succeeded\n");
 
     FN(DeleteFile)(Path);
     FN(RemoveDirectory)(Folder);

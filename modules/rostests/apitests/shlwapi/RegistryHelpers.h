@@ -11,7 +11,7 @@ static void NAME(TestKeys)(void)
 {
     HKEY Key;
     CH Name[40];
-    DWORD Size, Type, Value = 0x12345678, Read, Counts[4];
+    DWORD Size, Type, Value = 0x12345678, Read, Counts[4], Index, Seen;
 
     FN(RegDeleteTree)(HKEY_CURRENT_USER, ROOT);
     ok_status(FN(SHSetValue)(HKEY_CURRENT_USER, ROOT T("\\sub1"), T("number"), REG_DWORD, &Value, sizeof(Value)), ERROR_SUCCESS);
@@ -28,23 +28,31 @@ static void NAME(TestKeys)(void)
     ok_int(Counts[3], 6);
     ok_status(FN(SHQueryInfoKey)((HKEY)0x1234, &Counts[0], NULL, NULL, NULL), ERROR_INVALID_HANDLE);
 
-    Size = 40;
-    ok_status(FN(SHEnumKeyEx)(Key, 1, Name, &Size), ERROR_SUCCESS);
-    ok(EQUAL(Name, T("subkey2")), "another key\n");
-    ok_int(Size, 7);
+    /* The order is not documented */
+    for (Seen = Index = 0; Index < 2; Index++)
+    {
+        Size = 40;
+        ok_status(FN(SHEnumKeyEx)(Key, Index, Name, &Size), ERROR_SUCCESS);
+        if (EQUAL(Name, T("sub1")) && Size == 4) Seen |= 1;
+        if (EQUAL(Name, T("subkey2")) && Size == 7) Seen |= 2;
+    }
+    ok_int(Seen, 3);
     Size = 4;
     ok_status(FN(SHEnumKeyEx)(Key, 1, Name, &Size), ERROR_MORE_DATA);
     Size = 40;
     ok_status(FN(SHEnumKeyEx)(Key, 2, Name, &Size), ERROR_NO_MORE_ITEMS);
 
-    Size = 40;
-    Read = sizeof(Value);
-    Value = 0;
-    ok_status(FN(SHEnumValue)(Key, 0, Name, &Size, &Type, &Value, &Read), ERROR_SUCCESS);
-    ok(EQUAL(Name, T("four")), "another value\n");
-    ok_int(Size, 4);
-    ok_int(Type, REG_DWORD);
-    ok_hex(Value, 0x12345678);
+    for (Seen = Index = 0; Index < 2; Index++)
+    {
+        CH Data[8] = { 0 };
+
+        Size = 40;
+        Read = sizeof(Data);
+        ok_status(FN(SHEnumValue)(Key, Index, Name, &Size, &Type, Data, &Read), ERROR_SUCCESS);
+        if (EQUAL(Name, T("four")) && Size == 4 && Type == REG_DWORD && Read == 4 && *(DWORD *)Data == 0x12345678) Seen |= 1;
+        if (EQUAL(Name, T("second")) && Size == 6 && Type == REG_SZ && EQUAL(Data, T("text"))) Seen |= 2;
+    }
+    ok_int(Seen, 3);
     Size = 40;
     ok_status(FN(SHEnumValue)(Key, 2, Name, &Size, NULL, NULL, NULL), ERROR_NO_MORE_ITEMS);
     RegCloseKey(Key);
@@ -127,7 +135,7 @@ static void NAME(TestUserKeys)(void)
 {
     HUSKEY Key = NULL, Sub = NULL;
     CH Name[40], Text[40];
-    DWORD Type, Bytes, Size, Counts[4], Value = 7, Default = 99;
+    DWORD Type, Bytes, Size, Counts[4], Value = 7, Default = 99, Index, Seen;
 
     ok_status(FN(SHRegCreateUSKey)(ROOT, KEY_ALL_ACCESS, NULL, &Key, SHREGSET_HKCU), ERROR_SUCCESS);
     if (!Key) return;
@@ -171,10 +179,15 @@ static void NAME(TestUserKeys)(void)
     ok(EQUAL(Name, T("sub")), "another key\n");
     Size = 40;
     ok_status(FN(SHRegEnumUSKey)(Key, 1, Name, &Size, SHREGENUM_HKCU), ERROR_NO_MORE_ITEMS);
-    Size = 40;
-    Bytes = sizeof(Value);
-    ok_status(FN(SHRegEnumUSValue)(Key, 0, Name, &Size, &Type, &Value, &Bytes, SHREGENUM_HKCU), ERROR_SUCCESS);
-    ok(EQUAL(Name, T("number")) && Value == 7, "another value\n");
+    for (Seen = Index = 0; Index < 2; Index++)
+    {
+        Size = 40;
+        Bytes = sizeof(Text);
+        ok_status(FN(SHRegEnumUSValue)(Key, Index, Name, &Size, &Type, Text, &Bytes, SHREGENUM_HKCU), ERROR_SUCCESS);
+        if (EQUAL(Name, T("number")) && Type == REG_DWORD && *(DWORD *)Text == 7) Seen |= 1;
+        if (EQUAL(Name, T("text")) && Type == REG_SZ && EQUAL(Text, T("no"))) Seen |= 2;
+    }
+    ok_int(Seen, 3);
     Size = 40;
     ok_status(FN(SHRegEnumUSValue)(Key, 2, Name, &Size, NULL, NULL, NULL, SHREGENUM_HKCU), ERROR_NO_MORE_ITEMS);
 
