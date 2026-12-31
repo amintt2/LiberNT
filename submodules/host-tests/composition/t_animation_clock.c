@@ -133,7 +133,7 @@ static VOID OnEveryRefresh(ULONG Reported, ULONG Rate)
 
 static VOID TurnsBack(ULONG Rate)
 {
-    ULONG Alpha, Before, Step = MotionPosition(1000, Rate * LENGTH);
+    ULONG Alpha, Before, Step;
     LONG Offset;
 
     Begin(Rate);
@@ -141,10 +141,54 @@ static VOID TurnsBack(ULONG Rate)
     PreciseTime += 30 * SECOND / 1000;
     Offset = Pull(&Before);
     HOST_CHECK(Offset > 0 && Before > 0 && Before < 255);
+    Step = MotionPosition(1000 * 255, Rate * LENGTH * Before);
     Request = DWM_TRANSITION_PACK(2, 255, 0, LENGTH);
     Pull(&Alpha);
     HOST_CHECK_MSG(Alpha <= Before, "%u Hz: turning back shows %u after %u", Rate, Alpha, Before);
     HOST_CHECK_MSG(Alpha + 2 >= Before - Before * Step / MotionOne, "%u Hz: turning back jumps from %u to %u", Rate, Before, Alpha);
+}
+
+static LONG Shown(REDIRECT_ENTRY *Entry, RECTL *Bounds)
+{
+    RECTL Damage;
+
+    HOST_CHECK(IntCompositionEvaluateAnimation(Entry, PreciseTime, Bounds, &Damage));
+    return Bounds->bottom - Bounds->top;
+}
+
+static VOID MovesOnFromWhereItIs(VOID)
+{
+    static const RECTL Button = {900, 1040, 940, 1080}, Left = {0, 0, 960, 1040}, Right = {960, 0, 1920, 1040};
+    REDIRECT_ENTRY *Entry;
+    RECTL Before, After;
+    LONG Height, Back;
+
+    Begin(60);
+    Entry = IntCompositionFind(&Window);
+    IntCompositionStartAnimation(Entry, &Left, &Button, DWM_ANIM_MINIMIZE);
+    PreciseTime += 20 * SECOND / 1000;
+    Height = Shown(Entry, &Before);
+    HOST_CHECK(Height > 100 && Height < 1000);
+    IntCompositionStartAnimation(Entry, &Left, &Button, DWM_ANIM_RESTORE);
+    Back = Shown(Entry, &After);
+    HOST_CHECK_MSG(abs(Back - Height) <= 2, "restore jumps from %d to %d", Height, Back);
+    PreciseTime += 20 * SECOND / 1000;
+    Height = Shown(Entry, &Before);
+    HOST_CHECK(Height > Back);
+    IntCompositionStartAnimation(Entry, &Left, &Button, DWM_ANIM_MINIMIZE);
+    Back = Shown(Entry, &After);
+    HOST_CHECK_MSG(abs(Back - Height) <= 2, "minimize jumps from %d to %d", Height, Back);
+    IntCompositionCancelAnimation(Entry);
+
+    IntCompositionStartAnimation(Entry, &Left, &Right, DWM_ANIM_MOVE);
+    PreciseTime += 20 * SECOND / 1000;
+    Shown(Entry, &Before);
+    HOST_CHECK(Before.left > 0 && Before.left < 960);
+    IntCompositionStartAnimation(Entry, &Right, &Left, DWM_ANIM_MOVE);
+    Shown(Entry, &After);
+    HOST_CHECK_MSG(After.left == Before.left && After.right == Before.right, "a move jumps from %d to %d", Before.left, After.left);
+    PreciseTime += MotionWindowMoveLength * SECOND / 1000;
+    HOST_CHECK(!IntCompositionEvaluateAnimation(Entry, PreciseTime, &After, &Before));
 }
 
 int main(void)
@@ -157,6 +201,7 @@ int main(void)
         OnEveryRefresh(Rates[Index], Rates[Index]);
         TurnsBack(Rates[Index]);
     }
+    MovesOnFromWhereItIs();
     OnEveryRefresh(0, 60);
     OnEveryRefresh(1, 60);
     OnEveryRefresh(1000, 500);

@@ -14,6 +14,7 @@
 #include <dpfilter.h>
 #include <libernt/dwmcore.h>
 #include <libernt/dwmframe.h>
+#include <libernt/motion.h>
 #include <libernt/ntdcomp.h>
 
 #include "backdrop.h"
@@ -273,7 +274,7 @@ DwmCurveAt(double Progress, ULONG Curve)
     int Step;
 
     if (Curve == 0)
-        return Progress * Progress * (3.0 - 2.0 * Progress);
+        return MotionPosition((ULONG)(Progress * MotionOne), MotionOne) / (double)MotionOne;
     for (Step = 0; Step < 40; ++Step)
     {
         T = (Low + High) / 2.0;

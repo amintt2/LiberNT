@@ -75,12 +75,34 @@ TestCurve(void)
     CHECK(MotionBackLength(100, 0) == 0);
 }
 
+static void
+TestBetween(void)
+{
+    unsigned int Position;
+
+    CHECK(MotionTimeAt(0) == 0);
+    CHECK(MotionTimeAt(MotionOne) == MotionOne);
+    for (Position = 0; Position < MotionOne; Position += 257)
+    {
+        unsigned int Time = MotionTimeAt(Position);
+
+        CHECK(MotionPosition(Time, MotionOne) <= Position);
+        CHECK(MotionPosition(Time + 1, MotionOne) > Position);
+    }
+    CHECK(MotionBetween(-40, 60, 0, 150) == -40);
+    CHECK(MotionBetween(-40, 60, 150, 150) == 60);
+    CHECK(MotionBetween(-40, 60, 0, 0) == 60);
+    CHECK(MotionBetween(255, 0, 50, 150) < 64);
+    CHECK(MotionBetween(-2000000000, 2000000000, 0, 150) == -2000000000);
+}
+
 int
 main(void)
 {
     TestValues();
     TestReduced();
     TestCurve();
+    TestBetween();
     printf("%d failures\n", Failures);
     return Failures != 0;
 }

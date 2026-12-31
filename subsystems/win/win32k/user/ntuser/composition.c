@@ -15,6 +15,7 @@
 #include "composition.h"
 #include "dcomposition.h"
 #include <libernt/dwmframe.h>
+#include <libernt/motion.h>
 #include "captioncache.h"
 #include "flushwait.h"
 #include "screencopy.h"
@@ -121,9 +122,9 @@ typedef enum _COMPOSITION_DISPLAY_CHANGE
 } COMPOSITION_DISPLAY_CHANGE;
 
 #define COMPOSITION_ANIM_SCALE          65536
-#define COMPOSITION_ANIM_MINIMIZE_100NS (200LL * 10000LL)
-#define COMPOSITION_ANIM_RESTORE_100NS  (250LL * 10000LL)
-#define COMPOSITION_ANIM_MOVE_100NS     (175LL * 10000LL)
+#define COMPOSITION_ANIM_MINIMIZE_100NS (MotionWindowMinimizeLength * 10000LL)
+#define COMPOSITION_ANIM_RESTORE_100NS  (MotionWindowRestoreLength * 10000LL)
+#define COMPOSITION_ANIM_MOVE_100NS     (MotionWindowMoveLength * 10000LL)
 
 static REDIRECT_ENTRY  g_Redirects[COMPOSITION_MAX_WINDOWS];
 static volatile LONG   g_DisplayChange = CompositionDisplayStable;
@@ -4234,97 +4235,6 @@ IntCompositionAnimationTime(VOID)
            Counter.QuadPart % Frequency.QuadPart * 10000000LL / Frequency.QuadPart;
 }
 
-static VOID
-IntCompositionStartAnimation(_Inout_ REDIRECT_ENTRY *Entry,
-                             _In_ const RECTL *Window, _In_ const RECTL *Target,
-                             _In_ ULONG Flags)
-{
-    /* A replaced animation leaves its last frame behind just like a cancelled one */
-    IntCompositionCancelAnimation(Entry);
-
-    if (!gspv.animationinfo.iMinAnimate)
-        return;
-    if (Window->right <= Window->left || Window->bottom <= Window->top ||
-        Target->right <= Target->left || Target->bottom <= Target->top)
-    {
-        return;
-    }
-
-    if (Entry->Redirect.FrontHeld && Entry->Wnd != NULL && Flags != DWM_ANIM_MAXIMIZE)
-    {
-        IntCompositionDamageHeld(&Entry->Redirect, (PRECTL)&Entry->Wnd->rcWindow);
-        Entry->Redirect.FrontScaled = TRUE;
-        Entry->Redirect.FrontOffset.x = Entry->Redirect.FrontOffset.y = 0;
-    }
-    Entry->AnimRect = *Window;
-    Entry->AnimTarget = *Target;
-    Entry->AnimCurve = 0;
-    Entry->AnimAnchor.x = (Target->left + Target->right) / 2;
-    Entry->AnimAnchor.y = Target->top;
-    Entry->AnimFlags = Flags;
-    Entry->AnimStart = IntCompositionAnimationTime();
-    Entry->AnimDxValid = Flags == DWM_ANIM_MINIMIZE && Entry->Redirect.DxGlobalShare != 0 &&
-                         Entry->Redirect.DxPublishedUpdateId != 0 && !IntCompositionFrameHidden(&Entry->Redirect);
-    if (Entry->AnimDxValid)
-    {
-        Entry->AnimDxGlobalShare = Entry->Redirect.DxGlobalShare;
-        Entry->AnimDxGeneration = Entry->Redirect.DxGeneration;
-        Entry->AnimDxAdapterLuid = Entry->Redirect.DxAdapterLuid;
-        Entry->AnimDxUpdateId = Entry->Redirect.DxPublishedUpdateId;
-        Entry->AnimDxInfo = Entry->Redirect.DxInfo;
-        Entry->AnimDxDrawWidth = Entry->Redirect.DxDrawWidth;
-        Entry->AnimDxDrawHeight = Entry->Redirect.DxDrawHeight;
-        Entry->AnimDxSourceWidth = Entry->Redirect.DxSourceWidth;
-        Entry->AnimDxSourceHeight = Entry->Redirect.DxSourceHeight;
-        Entry->AnimDxRotation = Entry->Redirect.DxRotation;
-        Entry->AnimDxColorSpace = Entry->Redirect.DxColorSpace;
-    }
-    if (Flags == DWM_ANIM_MINIMIZE)
-        Entry->AnimDuration = COMPOSITION_ANIM_MINIMIZE_100NS;
-    else if (Flags == DWM_ANIM_MOVE || Flags == DWM_ANIM_MAXIMIZE)
-        Entry->AnimDuration = COMPOSITION_ANIM_MOVE_100NS;
-    else
-        Entry->AnimDuration = COMPOSITION_ANIM_RESTORE_100NS;
-    Entry->AnimDuration = DwmScaleAnimation(Entry->AnimDuration, IntCompositionAnimationScale());
-    Entry->AnimDamage = (Flags == DWM_ANIM_MINIMIZE) ? *Window : *Target;
-    if (Flags == DWM_ANIM_MOVE || Flags == DWM_ANIM_MAXIMIZE)
-        RECTL_bUnionRect(&Entry->AnimDamage, (PRECTL)Window, (PRECTL)Target);
-    IntCompositionMarkDamage(FALSE);
-}
-
-static ULONG
-IntCompositionCubeRoot(_In_ ULONGLONG Value)
-{
-    ULONG Low = 0, High = COMPOSITION_ANIM_SCALE;
-
-    while (Low < High)
-    {
-        ULONG Mid = (Low + High + 1) >> 1;
-
-        if ((ULONGLONG)Mid * Mid * Mid <= Value)
-            Low = Mid;
-        else
-            High = Mid - 1;
-    }
-    return Low;
-}
-
-static ULONG
-IntCompositionEase(_In_ ULONG Progress, _In_ BOOL Accelerate)
-{
-    ULONGLONG t, p;
-
-    if (Accelerate)
-        Progress = COMPOSITION_ANIM_SCALE - Progress;
-    t = IntCompositionCubeRoot((ULONGLONG)Progress << 32);
-    p = ((3 * t * t) >> 16) - ((2 * t * t * t) >> 32);
-    if (p > COMPOSITION_ANIM_SCALE)
-        p = COMPOSITION_ANIM_SCALE;
-    if (Accelerate)
-        return COMPOSITION_ANIM_SCALE - (ULONG)p;
-    return (ULONG)p;
-}
-
 static ULONG
 IntCompositionBezierAxis(_In_ ULONG t, _In_ ULONG P1, _In_ ULONG P2)
 {
@@ -4345,6 +4255,8 @@ IntCompositionCurve(_In_ ULONG Progress, _In_ ULONG Curve)
 
     if (Progress >= COMPOSITION_ANIM_SCALE)
         return COMPOSITION_ANIM_SCALE;
+    if (Curve == 0)
+        return MotionPosition(Progress, COMPOSITION_ANIM_SCALE);
     for (Index = 0; Index < 20 && Low < High; ++Index)
     {
         ULONG Mid = (Low + High) / 2;
@@ -4376,6 +4288,107 @@ IntCompositionAnimEdge(_In_ LONG Edge, _In_ LONG Anchor, _In_ ULONG Scale)
                            COMPOSITION_ANIM_SCALE);
 }
 
+static ULONG
+IntCompositionAnimPosition(_In_ const REDIRECT_ENTRY *Entry, _In_ LONGLONG Elapsed)
+{
+    ULONG Position;
+
+    if (Elapsed >= Entry->AnimDuration)
+        Position = COMPOSITION_ANIM_SCALE;
+    else if (Elapsed <= 0)
+        Position = 0;
+    else
+        Position = IntCompositionCurve((ULONG)(Elapsed * COMPOSITION_ANIM_SCALE / Entry->AnimDuration), Entry->AnimCurve);
+    return Entry->AnimFlags == DWM_ANIM_MINIMIZE ? COMPOSITION_ANIM_SCALE - Position : Position;
+}
+
+static VOID
+IntCompositionAnimBounds(_In_ const REDIRECT_ENTRY *Entry, _In_ ULONG Position, _Out_ PRECTL Bounds)
+{
+    RECTL Hidden = {Entry->AnimAnchor.x, Entry->AnimAnchor.y, Entry->AnimAnchor.x, Entry->AnimAnchor.y};
+    BOOL Move = Entry->AnimFlags == DWM_ANIM_MOVE || Entry->AnimFlags == DWM_ANIM_MAXIMIZE;
+    const RECTL *From = Move ? &Entry->AnimRect : &Hidden, *To = Move ? &Entry->AnimTarget : &Entry->AnimRect;
+
+    Bounds->left = IntCompositionAnimEdge(To->left, From->left, Position);
+    Bounds->top = IntCompositionAnimEdge(To->top, From->top, Position);
+    Bounds->right = max(IntCompositionAnimEdge(To->right, From->right, Position), Bounds->left + 1);
+    Bounds->bottom = max(IntCompositionAnimEdge(To->bottom, From->bottom, Position), Bounds->top + 1);
+}
+
+static VOID
+IntCompositionStartAnimation(_Inout_ REDIRECT_ENTRY *Entry,
+                             _In_ const RECTL *Window, _In_ const RECTL *Target,
+                             _In_ ULONG Flags)
+{
+    LONGLONG Now = IntCompositionAnimationTime(), Lead = 0;
+    RECTL Shown = *Window;
+
+    if (Entry->AnimFlags != 0 && !Entry->AnimPending && Entry->AnimDuration > 0)
+    {
+        ULONG Position = IntCompositionAnimPosition(Entry, Now - Entry->AnimStart);
+
+        if (Entry->AnimFlags == DWM_ANIM_MINIMIZE && Flags == DWM_ANIM_RESTORE)
+            Lead = MotionTimeAt(Position);
+        else if (Entry->AnimFlags == DWM_ANIM_RESTORE && Flags == DWM_ANIM_MINIMIZE)
+            Lead = MotionTimeAt(COMPOSITION_ANIM_SCALE - Position);
+        else if ((Entry->AnimFlags == DWM_ANIM_MOVE || Entry->AnimFlags == DWM_ANIM_MAXIMIZE) &&
+                 (Flags == DWM_ANIM_MOVE || Flags == DWM_ANIM_MAXIMIZE))
+            IntCompositionAnimBounds(Entry, Position, &Shown);
+    }
+
+    /* A replaced animation leaves its last frame behind just like a cancelled one */
+    IntCompositionCancelAnimation(Entry);
+
+    if (!gspv.animationinfo.iMinAnimate)
+        return;
+    if (Window->right <= Window->left || Window->bottom <= Window->top ||
+        Target->right <= Target->left || Target->bottom <= Target->top)
+    {
+        return;
+    }
+
+    if (Entry->Redirect.FrontHeld && Entry->Wnd != NULL && Flags != DWM_ANIM_MAXIMIZE)
+    {
+        IntCompositionDamageHeld(&Entry->Redirect, (PRECTL)&Entry->Wnd->rcWindow);
+        Entry->Redirect.FrontScaled = TRUE;
+        Entry->Redirect.FrontOffset.x = Entry->Redirect.FrontOffset.y = 0;
+    }
+    Entry->AnimRect = Shown;
+    Entry->AnimTarget = *Target;
+    Entry->AnimCurve = 0;
+    Entry->AnimAnchor.x = (Target->left + Target->right) / 2;
+    Entry->AnimAnchor.y = Target->top;
+    Entry->AnimFlags = Flags;
+    Entry->AnimDxValid = Flags == DWM_ANIM_MINIMIZE && Entry->Redirect.DxGlobalShare != 0 &&
+                         Entry->Redirect.DxPublishedUpdateId != 0 && !IntCompositionFrameHidden(&Entry->Redirect);
+    if (Entry->AnimDxValid)
+    {
+        Entry->AnimDxGlobalShare = Entry->Redirect.DxGlobalShare;
+        Entry->AnimDxGeneration = Entry->Redirect.DxGeneration;
+        Entry->AnimDxAdapterLuid = Entry->Redirect.DxAdapterLuid;
+        Entry->AnimDxUpdateId = Entry->Redirect.DxPublishedUpdateId;
+        Entry->AnimDxInfo = Entry->Redirect.DxInfo;
+        Entry->AnimDxDrawWidth = Entry->Redirect.DxDrawWidth;
+        Entry->AnimDxDrawHeight = Entry->Redirect.DxDrawHeight;
+        Entry->AnimDxSourceWidth = Entry->Redirect.DxSourceWidth;
+        Entry->AnimDxSourceHeight = Entry->Redirect.DxSourceHeight;
+        Entry->AnimDxRotation = Entry->Redirect.DxRotation;
+        Entry->AnimDxColorSpace = Entry->Redirect.DxColorSpace;
+    }
+    if (Flags == DWM_ANIM_MINIMIZE)
+        Entry->AnimDuration = COMPOSITION_ANIM_MINIMIZE_100NS;
+    else if (Flags == DWM_ANIM_MOVE || Flags == DWM_ANIM_MAXIMIZE)
+        Entry->AnimDuration = COMPOSITION_ANIM_MOVE_100NS;
+    else
+        Entry->AnimDuration = COMPOSITION_ANIM_RESTORE_100NS;
+    Entry->AnimDuration = DwmScaleAnimation(Entry->AnimDuration, IntCompositionAnimationScale());
+    Entry->AnimStart = Now - Entry->AnimDuration * Lead / COMPOSITION_ANIM_SCALE;
+    Entry->AnimDamage = (Flags == DWM_ANIM_MINIMIZE) ? *Window : *Target;
+    if (Flags == DWM_ANIM_MOVE || Flags == DWM_ANIM_MAXIMIZE)
+        RECTL_bUnionRect(&Entry->AnimDamage, &Shown, (PRECTL)Target);
+    IntCompositionMarkDamage(FALSE);
+}
+
 static VOID
 IntCompositionRaiseMinimizeAnimations(_In_ ULONG Count)
 {
@@ -4404,7 +4417,6 @@ IntCompositionEvaluateAnimation(_Inout_ REDIRECT_ENTRY *Entry,
                                 _Out_ PRECTL prcDamage)
 {
     LONGLONG Elapsed = IntCompositionDrivenElapsed(Entry->Wnd, Now - Entry->AnimStart, Entry->AnimDuration);
-    ULONG u, s;
     RECTL rc;
 
     if (!gspv.animationinfo.iMinAnimate || Entry->AnimDuration <= 0 || Elapsed >= Entry->AnimDuration)
@@ -4418,40 +4430,8 @@ IntCompositionEvaluateAnimation(_Inout_ REDIRECT_ENTRY *Entry,
         Entry->AnimFlags = 0;
         return FALSE;
     }
-    if (Elapsed < 0)
-        Elapsed = 0;
 
-    u = (ULONG)((Elapsed * COMPOSITION_ANIM_SCALE) / Entry->AnimDuration);
-    if (Entry->AnimFlags == DWM_ANIM_MINIMIZE)
-        s = COMPOSITION_ANIM_SCALE - IntCompositionEase(u, TRUE);
-    else if (Entry->AnimCurve != 0)
-        s = IntCompositionCurve(u, Entry->AnimCurve);
-    else
-        s = IntCompositionEase(u, FALSE);
-
-    if (Entry->AnimFlags == DWM_ANIM_MOVE || Entry->AnimFlags == DWM_ANIM_MAXIMIZE)
-    {
-        rc.left = IntCompositionAnimEdge(Entry->AnimTarget.left,
-                                         Entry->AnimRect.left, s);
-        rc.top = IntCompositionAnimEdge(Entry->AnimTarget.top,
-                                        Entry->AnimRect.top, s);
-        rc.right = IntCompositionAnimEdge(Entry->AnimTarget.right,
-                                          Entry->AnimRect.right, s);
-        rc.bottom = IntCompositionAnimEdge(Entry->AnimTarget.bottom,
-                                           Entry->AnimRect.bottom, s);
-    }
-    else
-    {
-        rc.left = IntCompositionAnimEdge(Entry->AnimRect.left, Entry->AnimAnchor.x, s);
-        rc.top = IntCompositionAnimEdge(Entry->AnimRect.top, Entry->AnimAnchor.y, s);
-        rc.right = IntCompositionAnimEdge(Entry->AnimRect.right, Entry->AnimAnchor.x, s);
-        rc.bottom = IntCompositionAnimEdge(Entry->AnimRect.bottom, Entry->AnimAnchor.y, s);
-    }
-    if (rc.right <= rc.left)
-        rc.right = rc.left + 1;
-    if (rc.bottom <= rc.top)
-        rc.bottom = rc.top + 1;
-
+    IntCompositionAnimBounds(Entry, IntCompositionAnimPosition(Entry, Elapsed), &rc);
     RECTL_bUnionRect(prcDamage, &Entry->AnimDamage, &rc);
     Entry->AnimDamage = rc;
     *prc = rc;
@@ -4482,8 +4462,7 @@ IntCompositionStartTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd,
         Now - Entry->TransStart < Entry->TransDuration)
     {
         ULONG Progress = (ULONG)(((Now - Entry->TransStart) * COMPOSITION_ANIM_SCALE) / Entry->TransDuration);
-        ULONG Scale = Entry->TransCurve != 0 ? IntCompositionCurve(Progress, Entry->TransCurve) :
-                                               IntCompositionEase(Progress, FALSE);
+        ULONG Scale = IntCompositionCurve(Progress, Entry->TransCurve);
 
         CurrentAlpha = (ULONG)((LONG)Entry->TransFromAlpha +
                                (LONG)(((LONGLONG)((LONG)Entry->TransToAlpha - (LONG)Entry->TransFromAlpha) *
@@ -4514,6 +4493,11 @@ IntCompositionStartTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd,
     }
     else if (Interrupted)
     {
+        LONG Whole = abs((LONG)Entry->TransToAlpha - (LONG)Entry->TransFromAlpha);
+        LONG Left = abs((LONG)Entry->TransToAlpha - (LONG)CurrentAlpha);
+
+        if (Left < Whole)
+            Entry->TransDuration = Entry->TransDuration * Left / Whole;
         Entry->TransFromAlpha = CurrentAlpha;
         RECTL_vOffsetRect(&From, CurrentDx, CurrentDy);
     }
@@ -4615,7 +4599,7 @@ IntCompositionEvaluateTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd,
     }
 
     Progress = (ULONG)((Elapsed * COMPOSITION_ANIM_SCALE) / Entry->TransDuration);
-    Scale = Entry->TransCurve != 0 ? IntCompositionCurve(Progress, Entry->TransCurve) : IntCompositionEase(Progress, FALSE);
+    Scale = IntCompositionCurve(Progress, Entry->TransCurve);
     x = Frame->x +
         (LONG)(((LONGLONG)Entry->TransDx * (COMPOSITION_ANIM_SCALE - Scale)) / COMPOSITION_ANIM_SCALE);
     y = Frame->y +

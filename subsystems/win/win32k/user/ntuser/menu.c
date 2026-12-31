@@ -9,6 +9,7 @@
 
 #include <win32k.h>
 #include <libernt/dwmframe.h>
+#include <libernt/motion.h>
 DBG_DEFAULT_CHANNEL(UserMenu);
 
 /* INTERNAL ******************************************************************/
@@ -3847,50 +3848,40 @@ static BOOL FASTCALL MENU_ShowPopup(PWND pwndOwner, PMENU menu, UINT id, UINT fl
         ULONG_PTR Theme = pwndDesktop && AtomDwmMenuTransition != 0 ?
                           (ULONG_PTR)UserGetProp(pwndDesktop, AtomDwmMenuTransition, FALSE) : 0;
         ULONG Scale = (ULONG)Theme & 0x3FFu, Units = ((ULONG)Theme >> 10) & 0xFFu;
-        LONG dx = 0, dy = 0, Distance = min(height, 12);
+        LONG OriginX = min(max(ptIn.x, x), x + width), OriginY = min(max(ptIn.y, y), y + height);
+        LONG OffsetY = (LONG)(CHAR)(((ULONG)Theme >> 18) & 0xFFu);
+        HANDLE Curve = NULL;
 
-        if (++MenuTransitionSeq == 0)
-            MenuTransitionSeq = 1;
-        if (Scale != 0 && Scale <= 1000 && Units != 0 && AtomDwmTransitionCurve != 0)
+        if (Scale != 0 && Scale <= 1000 && Units != 0)
         {
-            LONG OriginX = min(max(ptIn.x, x), x + width), OriginY = min(max(ptIn.y, y), y + height);
-            LONG OffsetY = (LONG)(CHAR)(((ULONG)Theme >> 18) & 0xFFu);
-
-            UserSetProp(pWnd, AtomDwmTransitionCurve,
-                        UserGetProp(pwndDesktop, AtomDwmMenuTransitionCurve, FALSE), FALSE);
-            UserSetProp(pWnd, AtomDwmTransitionFromLT,
-                        (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(OriginX + (x - OriginX) * (LONG)Scale / 1000,
-                                                                OriginY + (y - OriginY) * (LONG)Scale / 1000 + OffsetY),
-                        FALSE);
-            UserSetProp(pWnd, AtomDwmTransitionFromRB,
-                        (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(
-                            OriginX + (x + width - OriginX) * (LONG)Scale / 1000,
-                            OriginY + (y + height - OriginY) * (LONG)Scale / 1000 + OffsetY),
-                        FALSE);
-            UserSetProp(pWnd, AtomDwmTransition,
-                        (HANDLE)(ULONG_PTR)DWM_TRANSITION_PACK(MenuTransitionSeq, 0, 255,
-                                                               Units * DWM_TRANSITION_UNIT_MS), FALSE);
+            Curve = UserGetProp(pwndDesktop, AtomDwmMenuTransitionCurve, FALSE);
         }
         else
         {
-            if (!(gspv.dwUserPrefMask & UPM_MENUFADE))
-            {
-                if (flags & TPM_HORPOSANIMATION)
-                    dx = -Distance;
-                else if (flags & TPM_HORNEGANIMATION)
-                    dx = Distance;
-                else if (flags & TPM_VERNEGANIMATION)
-                    dy = Distance;
-                else
-                    dy = -Distance;
-            }
-            UserSetProp(pWnd, AtomDwmTransitionFromLT,
-                        (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(x + dx, y + dy), FALSE);
-            UserSetProp(pWnd, AtomDwmTransitionFromRB,
-                        (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(x + dx + width, y + dy + height), FALSE);
-            UserSetProp(pWnd, AtomDwmTransition,
-                        (HANDLE)(ULONG_PTR)DWM_TRANSITION_PACK(MenuTransitionSeq, 0, 255, 150), FALSE);
+            Scale = MotionMenuOpenScale;
+            Units = MotionMenuOpenLength / DWM_TRANSITION_UNIT_MS;
+            OffsetY = 0;
         }
+        if (++MenuTransitionSeq == 0)
+            MenuTransitionSeq = 1;
+        if (AtomDwmTransitionCurve != 0)
+        {
+            if (Curve != NULL)
+                UserSetProp(pWnd, AtomDwmTransitionCurve, Curve, FALSE);
+            else
+                UserRemoveProp(pWnd, AtomDwmTransitionCurve, FALSE);
+        }
+        UserSetProp(pWnd, AtomDwmTransitionFromLT,
+                    (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(OriginX + (x - OriginX) * (LONG)Scale / 1000,
+                                                            OriginY + (y - OriginY) * (LONG)Scale / 1000 + OffsetY),
+                    FALSE);
+        UserSetProp(pWnd, AtomDwmTransitionFromRB,
+                    (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(OriginX + (x + width - OriginX) * (LONG)Scale / 1000,
+                                                            OriginY + (y + height - OriginY) * (LONG)Scale / 1000 + OffsetY),
+                    FALSE);
+        UserSetProp(pWnd, AtomDwmTransition,
+                    (HANDLE)(ULONG_PTR)DWM_TRANSITION_PACK(MenuTransitionSeq, 0, 255, Units * DWM_TRANSITION_UNIT_MS),
+                    FALSE);
     }
     co_WinPosSetWindowPos( pWnd, 0, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     if (!menu->cItems)
