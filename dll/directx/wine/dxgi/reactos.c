@@ -1064,4 +1064,10 @@ HRESULT WINAPI DXGIDeclareAdapterRemovalSupport(void)
     return S_OK;
 }
 
+/* Vertical blanks are never virtualized here, so the process already sees the real refresh rate. */
+HRESULT WINAPI DXGIDisableVBlankVirtualization(void)
+{
+    return S_OK;
+}
+
 #endif /* __LIBERNT__ */

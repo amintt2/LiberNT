@@ -2,6 +2,7 @@
 #include <wine/test.h>
 
 extern void func_adapter_identity(void);
+extern void func_create9on12ex(void);
 extern void func_createflags(void);
 extern void func_createwindow(void);
 extern void func_d3dx_imports(void);
@@ -16,6 +17,7 @@ extern void func_updatetexture(void);
 const struct test winetest_testlist[] =
 {
     { "adapter_identity", func_adapter_identity },
+    { "create9on12ex", func_create9on12ex },
     { "createflags", func_createflags },
     { "createwindow", func_createwindow },
     { "d3dx_imports", func_d3dx_imports },
