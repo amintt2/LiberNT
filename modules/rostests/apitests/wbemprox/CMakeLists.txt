@@ -9,6 +9,7 @@ list(APPEND SOURCE
     EventQueryError.c
     Firmware.c
     InstanceEvent.c
+    InstanceClone.c
     Marshal.c
     MarshalObject.c
     NetClass.c
