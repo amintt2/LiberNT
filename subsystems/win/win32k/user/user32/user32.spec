@@ -318,6 +318,7 @@
 @ stdcall -version=0x601+ GetGestureInfo(long ptr)
 @ stdcall GetGuiResources(long long) NtUserGetGuiResources
 @ stdcall GetIconInfo(long ptr)
+@ stdcall -version=0x600+ GetIconInfoExA(long ptr)
 @ stdcall -version=0x600+ GetIconInfoExW(long ptr)
 @ stdcall GetInputDesktop()
 @ stdcall GetInputState()
@@ -407,6 +408,7 @@
 @ stdcall GetSubMenu(long long)
 @ stdcall GetSysColor(long)
 @ stdcall GetSysColorBrush(long)
+@ stdcall -version=0xA00+ GetSystemDpiForProcess(ptr)
 @ stdcall GetSystemMenu(long long) ; NtUserGetSystemMenu
 @ stdcall GetSystemMetrics(long)
 @ stdcall GetTabbedTextExtentA(long str long long ptr)

@@ -555,6 +555,18 @@ GetProcessDpiAwarenessInternal(_In_opt_ HANDLE Process, _Out_ DPI_AWARENESS *Awa
     return TRUE;
 }
 
+UINT
+WINAPI
+GetSystemDpiForProcess(_In_ HANDLE Process)
+{
+    DPI_AWARENESS Awareness;
+
+    if (!GetProcessDpiAwarenessInternal(Process, &Awareness))
+        return 0;
+
+    return Awareness == DPI_AWARENESS_UNAWARE ? USER_DEFAULT_SCREEN_DPI : GetRawSystemDpi();
+}
+
 BOOL
 WINAPI
 SetProcessDpiAwarenessInternal(_In_ DPI_AWARENESS Awareness)
