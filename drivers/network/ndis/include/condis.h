@@ -75,7 +75,6 @@ typedef struct _NDIS_CO_VC
     BOOLEAN Activating;
     BOOLEAN Deactivating;
     BOOLEAN Deleting;
-    UNICODE_STRING InstanceName;
 } NDIS_CO_VC, *PNDIS_CO_VC;
 
 typedef struct _NDIS_CO_PARTY

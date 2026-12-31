@@ -38,18 +38,6 @@ static void Expect(const char *Expected, int Line)
 
 VOID NTAPI MiniRequestComplete(IN NDIS_HANDLE Adapter, IN NDIS_STATUS Status) { (void)Adapter; (void)Status; Note("MiniRequestComplete", NULL); }
 
-NTSTATUS NTAPI RtlInt64ToUnicodeString(ULONGLONG Value, ULONG Base, PUNICODE_STRING String)
-{
-    char Digits[24];
-    int i, Length = snprintf(Digits, sizeof(Digits), "%llu", (unsigned long long)Value);
-
-    HOST_CHECK(Base == 10 && String->MaximumLength >= (Length + 1) * sizeof(WCHAR));
-    for (i = 0; i <= Length; i++)
-        String->Buffer[i] = Digits[i];
-    String->Length = Length * sizeof(WCHAR);
-    return STATUS_SUCCESS;
-}
-
 static NDIS_STATUS NTAPI CmCreateVc(NDIS_HANDLE Af, NDIS_HANDLE Vc, PNDIS_HANDLE Context) { Note("CmCreateVc", Af); SeenVc = Vc; *Context = CTX(CM_VC); return NextStatus; }
 static NDIS_STATUS NTAPI CmDeleteVc(NDIS_HANDLE Vc) { Note("CmDeleteVc", Vc); return NDIS_STATUS_SUCCESS; }
 static NDIS_STATUS NTAPI CmOpenAf(NDIS_HANDLE Binding, PCO_ADDRESS_FAMILY Family, NDIS_HANDLE Af, PNDIS_HANDLE Context)
@@ -196,8 +184,9 @@ static void TestOutgoingCall(void)
 {
     NDIS_HANDLE Af = OpenAf(), Vc, Party, Second;
     struct { VAR_STRING Header; WCHAR Text[17]; } Id;
-    UNICODE_STRING Name, Again, Base = RTL_CONSTANT_STRING(L"Circuit");
+    UNICODE_STRING Name, Base = RTL_CONSTANT_STRING(L"Circuit");
     UNICODE_STRING Text;
+    ULONG i;
     NDIS_HANDLE Context;
     NDIS_PACKET Packet;
     PNDIS_PACKET Packets[2] = { &Packet, &Packet };
@@ -255,10 +244,15 @@ static void TestOutgoingCall(void)
     Text.Length = Text.MaximumLength = (USHORT)Id.Header.ulStringSize;
     HOST_CHECK(NdisClGetProtocolVcContextFromTapiCallId(Text, &Context) == NDIS_STATUS_SUCCESS && Context == CTX(CL_VC));
 
-    HOST_CHECK(NdisCoAssignInstanceName(Vc, &Base, &Name) == NDIS_STATUS_SUCCESS && Name.Length > Base.Length && memcmp(Name.Buffer, Base.Buffer, Base.Length) == 0);
-    HOST_CHECK(NdisCoAssignInstanceName(Vc, &Text, &Again) == NDIS_STATUS_SUCCESS && Again.Length == Name.Length && memcmp(Again.Buffer, Name.Buffer, Name.Length) == 0);
-    ExFreePool(Name.Buffer);
-    ExFreePool(Again.Buffer);
+    /* The name is not registered with WMI, so neither the first call nor a repeated one gives a name */
+    for (i = 0; i < 2; i++)
+    {
+        Name.Buffer = Base.Buffer;
+        Name.Length = Name.MaximumLength = Base.Length;
+        HOST_CHECK(NdisCoAssignInstanceName(Vc, &Base, &Name) == NDIS_STATUS_FAILURE);
+        HOST_CHECK(Name.Buffer == NULL && Name.Length == 0 && Name.MaximumLength == 0);
+        HOST_CHECK(NdisCoAssignInstanceName(Vc, &Base, NULL) == NDIS_STATUS_FAILURE);
+    }
 
     HOST_CHECK(NdisClCloseCall(Vc, Party, NULL, 7) == NDIS_STATUS_PENDING);
     HOST_CHECK(NdisCmDeactivateVc(Vc) == NDIS_STATUS_PENDING);

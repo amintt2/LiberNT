@@ -106,9 +106,6 @@ NdisCoDestroyVc(
     RemoveEntryList(&Vc->ListEntry);
     KeReleaseSpinLock(&NdisCoLock, OldIrql);
 
-    if (Vc->InstanceName.Buffer)
-        ExFreePoolWithTag(Vc->InstanceName.Buffer, NDIS_CO_TAG);
-
     if (Vc->Af)
         NdisCoDereferenceObject(&Vc->Af->Object);
     else
@@ -1409,25 +1406,8 @@ NdisClGetProtocolVcContextFromTapiCallId(
     return Status;
 }
 
-static
-BOOLEAN
-NdisCoDuplicateName(
-    _In_ PCUNICODE_STRING Source,
-    _Out_ PUNICODE_STRING Copy)
-{
-    RtlZeroMemory(Copy, sizeof(*Copy));
-    Copy->Buffer = ExAllocatePoolWithTag(NonPagedPool, Source->MaximumLength, NDIS_CO_TAG);
-    if (!Copy->Buffer)
-        return FALSE;
-
-    RtlCopyMemory(Copy->Buffer, Source->Buffer, Source->MaximumLength);
-    Copy->Length = Source->Length;
-    Copy->MaximumLength = Source->MaximumLength;
-    return TRUE;
-}
-
 /*
- * @implemented
+ * @unimplemented
  */
 NDIS_STATUS
 EXPORT
@@ -1436,49 +1416,11 @@ NdisCoAssignInstanceName(
     IN PNDIS_STRING  BaseInstanceName,
     OUT PNDIS_STRING  VcInstanceName)
 {
-    PNDIS_CO_VC Vc = NdisCoVcFromHandle(NdisVcHandle);
-    WCHAR IndexBuffer[24];
-    UNICODE_STRING Index, Name;
-    BOOLEAN Assigned = FALSE;
-    KIRQL OldIrql;
+    UNREFERENCED_PARAMETER(NdisVcHandle);
+    UNREFERENCED_PARAMETER(BaseInstanceName);
 
-    if (!Vc)
-        return NDIS_STATUS_FAILURE;
-
-    if (!Vc->InstanceName.Buffer)
-    {
-        RtlInitEmptyUnicodeString(&Index, IndexBuffer, sizeof(IndexBuffer));
-        if (!NT_SUCCESS(RtlInt64ToUnicodeString(Vc->Id, 10, &Index)) ||
-            BaseInstanceName->Length > UNICODE_STRING_MAX_BYTES - Index.Length - 2 * sizeof(WCHAR))
-        {
-            return NDIS_STATUS_FAILURE;
-        }
-
-        Name.Length = 0;
-        Name.MaximumLength = BaseInstanceName->Length + Index.Length + 2 * sizeof(WCHAR);
-        Name.Buffer = ExAllocatePoolWithTag(NonPagedPool, Name.MaximumLength, NDIS_CO_TAG);
-        if (!Name.Buffer)
-            return NDIS_STATUS_RESOURCES;
-
-        RtlZeroMemory(Name.Buffer, Name.MaximumLength);
-        RtlAppendUnicodeStringToString(&Name, BaseInstanceName);
-        RtlAppendUnicodeToString(&Name, L" ");
-        RtlAppendUnicodeStringToString(&Name, &Index);
-
-        KeAcquireSpinLock(&NdisCoLock, &OldIrql);
-        if (!Vc->InstanceName.Buffer)
-        {
-            Vc->InstanceName = Name;
-            Assigned = TRUE;
-        }
-        KeReleaseSpinLock(&NdisCoLock, OldIrql);
-        if (!Assigned)
-            ExFreePoolWithTag(Name.Buffer, NDIS_CO_TAG);
-    }
-
-    /* TODO: register the instance name with WMI */
-    if (VcInstanceName && !NdisCoDuplicateName(&Vc->InstanceName, VcInstanceName))
-        return NDIS_STATUS_RESOURCES;
-
-    return NDIS_STATUS_SUCCESS;
+    /* TODO: register a GUID and the name with WMI; success promises both, so there is no name before */
+    if (VcInstanceName)
+        RtlInitEmptyUnicodeString(VcInstanceName, NULL, 0);
+    return NDIS_STATUS_FAILURE;
 }
