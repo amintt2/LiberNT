@@ -136,6 +136,9 @@ typedef struct FileDialogImpl {
     LPWSTR set_filename;
     LPWSTR default_ext;
     LPWSTR custom_title;
+#ifdef __LIBERNT__
+    WCHAR open_title[64];
+#endif
     LPWSTR custom_okbutton;
     LPWSTR custom_cancelbutton;
     LPWSTR custom_filenamelabel;
@@ -273,6 +276,21 @@ static void events_OnTypeChange(FileDialogImpl *This)
         DeactivateActCtx(0, ctx_cookie);
 }
 
+#ifdef __LIBERNT__
+static LPCWSTR get_title(FileDialogImpl *This, WCHAR *buf, UINT size)
+{
+    if (This->custom_title && This->custom_title[0])
+        return This->custom_title;
+    if (This->options & FOS_PICKFOLDERS)
+        LoadStringW(COMDLG32_hInstance, IDS_SELECT_FOLDER, buf, size);
+    else if (This->dlg_type == ITEMDLG_TYPE_SAVE)
+        LoadStringW(COMDLG32_hInstance, IDS_SAVE_AS, buf, size);
+    else
+        lstrcpynW(buf, This->open_title, size);
+    return buf;
+}
+#endif
+
 static HRESULT events_OnOverwrite(FileDialogImpl *This, IShellItem *shellitem)
 {
     ULONG_PTR ctx_cookie = 0;
@@ -304,10 +322,17 @@ static HRESULT events_OnOverwrite(FileDialogImpl *This, IShellItem *shellitem)
         if (response == FDEOR_DEFAULT)
         {
             WCHAR buf[100];
+#ifdef __LIBERNT__
+            WCHAR title[64];
+#endif
             int answer;
 
             LoadStringW(COMDLG32_hInstance, IDS_OVERWRITEFILE, buf, 100);
+#ifdef __LIBERNT__
+            answer = MessageBoxW(This->dlg_hwnd, buf, get_title(This, title, ARRAY_SIZE(title)),
+#else
             answer = MessageBoxW(This->dlg_hwnd, buf, This->custom_title,
+#endif
                        MB_YESNO | MB_ICONEXCLAMATION);
             if (answer == IDNO || answer == IDCANCEL)
             {
@@ -1007,9 +1032,16 @@ static HRESULT on_default_action(FileDialogImpl *This)
                 if(hr != S_OK)
                 {
                     WCHAR buf[64];
+#ifdef __LIBERNT__
+                    WCHAR title[64];
+#endif
                     LoadStringW(COMDLG32_hInstance, IDS_INVALID_FOLDERNAME, buf, ARRAY_SIZE(buf));
 
+#ifdef __LIBERNT__
+                    MessageBoxW(This->dlg_hwnd, buf, get_title(This, title, ARRAY_SIZE(title)), MB_OK | MB_ICONEXCLAMATION);
+#else
                     MessageBoxW(This->dlg_hwnd, buf, This->custom_title, MB_OK | MB_ICONEXCLAMATION);
+#endif
 
                     IShellItemArray_Release(This->psia_results);
                     This->psia_results = NULL;
@@ -2388,8 +2420,17 @@ static void update_control_text(FileDialogImpl *This)
     UINT min_width = MulDiv(50, This->dpi_x, USER_DEFAULT_SCREEN_DPI);
     UINT max_width = MulDiv(250, This->dpi_x, USER_DEFAULT_SCREEN_DPI);
 
+#ifdef __LIBERNT__
+    if(This->dlg_hwnd)
+    {
+        WCHAR title[64];
+
+        SetWindowTextW(This->dlg_hwnd, get_title(This, title, ARRAY_SIZE(title)));
+    }
+#else
     if(This->custom_title)
         SetWindowTextW(This->dlg_hwnd, This->custom_title);
+#endif
 
     if(This->hmenu_opendropdown && (item = get_first_item(&This->cctrl_opendropdown)))
         custom_okbutton = item->label;
@@ -2478,6 +2519,7 @@ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LPARAM)This);
     This->dlg_hwnd = hwnd;
 #ifdef __LIBERNT__
+    GetWindowTextW(hwnd, This->open_title, ARRAY_SIZE(This->open_title));
     if (SetPropW(hwnd, L"itemdlg_this", This))
         This->key_hook = SetWindowsHookExW(WH_MSGFILTER, itemdlg_msgfilter_proc, NULL, GetCurrentThreadId());
 #endif
@@ -2569,7 +2611,14 @@ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
         events_OnTypeChange(This);
 
     if ((hitem = GetDlgItem(This->dlg_hwnd, IDC_FILENAME)))
+#ifdef __LIBERNT__
+    {
         SetFocus(hitem);
+        SendMessageW(hitem, EM_SETSEL, 0, -1);
+    }
+#else
+        SetFocus(hitem);
+#endif
 
     return FALSE;
 }
@@ -3082,14 +3131,19 @@ static HRESULT WINAPI IFileDialog2_fnSetOptions(IFileDialog2 *iface, FILEOPENDIA
         return E_INVALIDARG;
     }
 
+#ifndef __LIBERNT__
     if( !(This->options & FOS_PICKFOLDERS) && (fos & FOS_PICKFOLDERS) )
     {
         WCHAR buf[30];
         LoadStringW(COMDLG32_hInstance, IDS_SELECT_FOLDER, buf, ARRAY_SIZE(buf));
         IFileDialog2_SetTitle(iface, buf);
     }
+#endif
 
     This->options = fos;
+#ifdef __LIBERNT__
+    update_control_text(This);
+#endif
 
     return S_OK;
 }
@@ -5320,8 +5374,6 @@ static HRESULT FileDialog_constructor(IUnknown *pUnkOuter, REFIID riid, void **p
         LoadStringW(COMDLG32_hInstance, IDS_SAVE, buf, ARRAY_SIZE(buf));
 #ifdef __LIBERNT__
         fdimpl->custom_okbutton = StrDupW(buf);
-        LoadStringW(COMDLG32_hInstance, IDS_SAVE_AS, buf, ARRAY_SIZE(buf));
-        fdimpl->custom_title = StrDupW(buf);
 #else
         fdimpl->custom_title = StrDupW(buf);
         fdimpl->custom_okbutton = StrDupW(buf);
