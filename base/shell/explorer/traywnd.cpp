@@ -2851,10 +2851,12 @@ public:
             break;
         case IDHK_PAGER:
             ::SendMessageW(m_TrayNotify, TNWM_FOCUSTRAY, 0, 0);
+            RevealForKeyboard();
             break;
         case IDHK_FOCUS_TASKS:
         case IDHK_FOCUS_TASKS_BACK:
             ::SendMessageW(m_TaskSwitch, TSWM_FOCUSTASKS, id == IDHK_FOCUS_TASKS_BACK, 0);
+            RevealForKeyboard();
             break;
         case IDHK_SCREENSHOT:
             TrayScreenshot_Capture();
@@ -4464,6 +4466,22 @@ ChangePos:
         }
     }
 
+    BOOL HasKeyboardFocus()
+    {
+        HWND Focus = ::GetFocus();
+
+        return Focus && GetForegroundWindow() == GetAncestor(Focus, GA_ROOT) &&
+               (IsChild(Focus) || (m_TrayPanel.m_hWnd && m_TrayPanel.IsChild(Focus)));
+    }
+
+    VOID RevealForKeyboard()
+    {
+        if (!IsAutoHideState())
+            return;
+        SetTimer(TIMER_ID_MOUSETRACK, MOUSETRACK_INTERVAL, NULL);
+        ProcessMouseTracking();
+    }
+
     void ProcessMouseTracking()
     {
         POINT pt;
@@ -4473,7 +4491,7 @@ ChangePos:
         GetWindowRect(&rcCurrent);
 
         BOOL over = PtInRect(&rcCurrent, pt);
-        if (m_StartButton.SendMessage(BM_GETSTATE, 0, 0) != BST_UNCHECKED)
+        if (m_StartButton.SendMessage(BM_GETSTATE, 0, 0) != BST_UNCHECKED || HasKeyboardFocus())
             over = TRUE;
 
         UINT state = m_AutoHideState;
