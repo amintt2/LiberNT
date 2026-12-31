@@ -10,6 +10,7 @@
  */
 
 #include "precomp.h"
+#include <libernt/version.h>
 
 #include <winnls.h>
 #include <powrprof.h>
@@ -805,9 +806,7 @@ INT_PTR CALLBACK GeneralPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM 
 
             if (nmhdr->idFrom == IDC_ROSHOMEPAGE_LINK && nmhdr->code == NM_CLICK)
             {
-                PNMLINK nml = (PNMLINK)nmhdr;
-
-                ShellExecuteW(hwndDlg, L"open", nml->item.szUrl, NULL, NULL, SW_SHOWNORMAL);
+                ShellExecuteW(hwndDlg, L"open", LIBERNT_HOMEPAGE_URL_W, NULL, NULL, SW_SHOWNORMAL);
             }
             break;
         }
