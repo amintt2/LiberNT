@@ -11,6 +11,7 @@
 
 static WCHAR LastTitle[64];
 static UINT DialogCount;
+static WORD DialogAnswer = IDCANCEL;
 
 static LRESULT CALLBACK
 CbtHook(INT Code, WPARAM wParam, LPARAM lParam)
@@ -21,7 +22,7 @@ CbtHook(INT Code, WPARAM wParam, LPARAM lParam)
     {
         GetWindowTextW((HWND)wParam, LastTitle, ARRAYSIZE(LastTitle));
         DialogCount++;
-        PostMessageW((HWND)wParam, WM_COMMAND, IDCANCEL, 0);
+        PostMessageW((HWND)wParam, WM_COMMAND, DialogAnswer, 0);
     }
     return CallNextHookEx(NULL, Code, wParam, lParam);
 }
@@ -90,6 +91,98 @@ TestReboot(VOID)
     DeleteFileW(Target);
 }
 
+static UINT ExitCalls;
+static BOOL ShutdownEnabledInCall;
+
+static BOOL
+IsShutdownEnabled(VOID)
+{
+    PRIVILEGE_SET Set = { 1, PRIVILEGE_SET_ALL_NECESSARY };
+    BOOL Enabled = FALSE;
+    HANDLE Token;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return FALSE;
+    LookupPrivilegeValueW(NULL, L"SeShutdownPrivilege", &Set.Privilege[0].Luid);
+    PrivilegeCheck(Token, &Set, &Enabled);
+    CloseHandle(Token);
+    return Enabled;
+}
+
+static BOOL WINAPI
+FailingExitWindowsEx(UINT Flags, DWORD Reason)
+{
+    ExitCalls++;
+    ShutdownEnabledInCall = IsShutdownEnabled();
+    SetLastError(ERROR_SHUTDOWN_IN_PROGRESS);
+    return FALSE;
+}
+
+/* The place where setupapi keeps the address of ExitWindowsEx, or NULL */
+static PVOID *
+FindExitImport(VOID)
+{
+    PBYTE Base = (PBYTE)GetModuleHandleW(L"setupapi.dll");
+    PVOID Function = (PVOID)GetProcAddress(GetModuleHandleW(L"user32.dll"), "ExitWindowsEx");
+    PIMAGE_NT_HEADERS Headers = (PIMAGE_NT_HEADERS)(Base + ((PIMAGE_DOS_HEADER)Base)->e_lfanew);
+    PIMAGE_DATA_DIRECTORY Directory = &Headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    PIMAGE_IMPORT_DESCRIPTOR Import = (PIMAGE_IMPORT_DESCRIPTOR)(Base + Directory->VirtualAddress);
+    PVOID *Address;
+
+    if (!Directory->Size || !Function)
+        return NULL;
+    for (; Import->Name; Import++)
+    {
+        for (Address = (PVOID *)(Base + Import->FirstThunk); *Address; Address++)
+        {
+            if (*Address == Function)
+                return Address;
+        }
+    }
+    return NULL;
+}
+
+/* Nothing here can restart the machine: setupapi only gets to call FailingExitWindowsEx */
+static VOID
+TestFailedRestart(VOID)
+{
+    PVOID *Address = FindExitImport(), Original;
+    BOOL Enabled = IsShutdownEnabled();
+    DWORD Protection;
+    HHOOK Hook;
+    INT Result;
+
+    if (!Address || !VirtualProtect(Address, sizeof(*Address), PAGE_READWRITE, &Protection))
+    {
+        skip("The import of ExitWindowsEx cannot be replaced\n");
+        return;
+    }
+    Original = *Address;
+    *Address = (PVOID)FailingExitWindowsEx;
+
+    DialogCount = 0;
+    DialogAnswer = IDYES;
+    Hook = SetWindowsHookExW(WH_CBT, CbtHook, NULL, GetCurrentThreadId());
+    ok(Hook != NULL, "Error %lu\n", GetLastError());
+    if (Hook)
+    {
+        SetLastError(0xdeadbeef);
+        Result = SetupPromptReboot(NULL, NULL, FALSE);
+        ok(GetLastError() == ERROR_SHUTDOWN_IN_PROGRESS, "Error %lu\n", GetLastError());
+        ok(Result == -1, "Result %d\n", Result);
+        ok(DialogCount == 1, "%u dialogs\n", DialogCount);
+        ok(ExitCalls == 1, "%u calls\n", ExitCalls);
+        ok(ShutdownEnabledInCall, "The privilege was not enabled for the call\n");
+        ok(IsShutdownEnabled() == Enabled, "The privilege was not put back\n");
+        UnhookWindowsHookEx(Hook);
+    }
+    DialogAnswer = IDCANCEL;
+    DialogCount = 0;
+
+    *Address = Original;
+    VirtualProtect(Address, sizeof(*Address), Protection, &Protection);
+}
+
 static VOID
 TestPlatform(VOID)
 {
@@ -156,6 +249,7 @@ START_TEST(SetupErrorDialogs)
 {
     TestDialogs();
     TestReboot();
+    TestFailedRestart();
     TestPlatform();
     TestDirectoryIds();
 }

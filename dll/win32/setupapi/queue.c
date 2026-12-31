@@ -2347,6 +2347,35 @@ UINT WINAPI SetupDefaultQueueCallbackW( PVOID context, UINT notification,
     return 0;
 }
 
+/* Returns ERROR_SUCCESS when the restart was started. The privilege is only enabled for the call. */
+static DWORD restart_system(void)
+{
+    TOKEN_PRIVILEGES enable, previous;
+    DWORD size = sizeof(previous), error = ERROR_SUCCESS;
+    HANDLE token;
+
+    if (!OpenProcessToken( GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token )) return GetLastError();
+    enable.PrivilegeCount = 1;
+    enable.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    previous.PrivilegeCount = 0;
+    if (!LookupPrivilegeValueW( NULL, SE_SHUTDOWN_NAME, &enable.Privileges[0].Luid ) ||
+        !AdjustTokenPrivileges( token, FALSE, &enable, sizeof(previous), &previous, &size ))
+        error = GetLastError();
+    else
+    {
+        if (!ExitWindowsEx( EWX_REBOOT, SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_MINOR_INSTALLATION |
+                            SHTDN_REASON_FLAG_PLANNED ))
+        {
+            error = GetLastError();
+            if (error == ERROR_SUCCESS) error = ERROR_GEN_FAILURE;
+        }
+        /* holds an entry only when the state was changed */
+        if (previous.PrivilegeCount) AdjustTokenPrivileges( token, FALSE, &previous, 0, NULL, NULL );
+    }
+    CloseHandle( token );
+    return error;
+}
+
 /***********************************************************************
  *      SetupPromptReboot(SETUPAPI.@)
  */
@@ -2379,10 +2408,15 @@ INT WINAPI SetupPromptReboot( HSPFILEQ handle, HWND owner, BOOL scan_only )
     LoadStringW( hInstance, IDS_QUERY_REBOOT_CAPTION, caption, ARRAY_SIZE(caption) );
     if (MessageBoxW( owner, text, caption, MB_YESNO | MB_ICONQUESTION ) == IDYES)
     {
-        pSetupEnablePrivilege( SE_SHUTDOWN_NAME, TRUE );
-        if (ExitWindowsEx( EWX_REBOOT, SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_MINOR_INSTALLATION |
-                           SHTDN_REASON_FLAG_PLANNED ))
-            flags |= SPFILEQ_REBOOT_IN_PROGRESS;
+        DWORD error = restart_system();
+
+        if (error != ERROR_SUCCESS)
+        {
+            ERR( "restart failed, error %lu\n", error );
+            SetLastError( error );
+            return -1;
+        }
+        flags |= SPFILEQ_REBOOT_IN_PROGRESS;
     }
     return flags;
 }
