@@ -35,6 +35,7 @@ host_c_test(NAME explorer.volume_capture SOURCE t_volume_capture.cpp COMPONENT e
 add_executable(systemsettings_network_rows t_network_rows.cpp)
 add_test(NAME systemsettings.network_rows COMMAND systemsettings_network_rows)
 
+host_c_test(NAME explorer.refresh_tick SOURCE t_refresh_tick.cpp COMPONENT explorer)
 host_c_test(NAME explorer.tray_icon_alpha SOURCE t_tray_icon_alpha.c)
 add_executable(explorer_task_layout t_task_layout.c)
 target_include_directories(explorer_task_layout PRIVATE ${LIBERNT_HOST_SOURCE_ROOT})
