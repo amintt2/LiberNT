@@ -22,6 +22,7 @@ extern void func_WinHttpOpen(void);
 extern void func_ExtendedHeaders(void);
 extern void func_ProxyOption(void);
 extern void func_ProxyResolver(void);
+extern void func_SessionModes(void);
 
 const struct test winetest_testlist[] =
 {
@@ -45,6 +46,7 @@ const struct test winetest_testlist[] =
     { "ExtendedHeaders", func_ExtendedHeaders },
     { "ProxyOption", func_ProxyOption },
     { "ProxyResolver", func_ProxyResolver },
+    { "SessionModes", func_SessionModes },
 
     { 0, 0 }
 };

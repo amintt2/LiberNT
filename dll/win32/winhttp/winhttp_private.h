@@ -68,6 +68,7 @@ struct session
     struct object_header hdr;
 #ifdef __LIBERNT__
     LONG id;
+    BOOL secure_defaults;
 #endif
     CRITICAL_SECTION cs;
     WCHAR *agent;
