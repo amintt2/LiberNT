@@ -380,6 +380,7 @@ GpStatus WINGDIPAPI GdipResetImageAttributes(GpImageAttributes *imageAttr,
     GdipSetImageAttributesGamma(imageAttr, type, FALSE, 0.0);
 #ifdef __LIBERNT__
     GdipSetImageAttributesThreshold(imageAttr, type, FALSE, 0.0);
+    GdipSetImageAttributesOutputChannel(imageAttr, type, FALSE, ColorChannelFlagsC);
 #endif
     imageAttr->noop[type] = IMAGEATTR_NOOP_UNDEFINED;
 

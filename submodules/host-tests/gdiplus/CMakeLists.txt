@@ -14,7 +14,7 @@ target_include_directories(gdiplus_effectpixels PRIVATE ${LIBERNT_HOST_SOURCE_RO
 target_link_libraries(gdiplus_effectpixels PRIVATE m)
 add_test(NAME gdiplus.effectpixels COMMAND gdiplus_effectpixels)
 
-foreach(Test malformed_metafile malformed_region)
+foreach(Test malformed_metafile malformed_region malformed_image)
     host_c_test(NAME gdiplus.${Test} SOURCE t_${Test}.c COMPONENT gdiplus
         OPTIONS -fsanitize=address -fno-omit-frame-pointer
         LIBS -fsanitize=address)

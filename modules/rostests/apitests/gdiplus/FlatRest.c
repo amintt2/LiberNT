@@ -267,8 +267,92 @@ static void TestChannel(void)
     ok_status(GdipSetImageAttributesOutputChannel(Attributes, ColorAdjustTypeBitmap, FALSE, ColorChannelFlagsC), Ok);
     ok_status(GdipDrawImageRectRectI(Graphics, (GpImage *)Source, 0, 0, 10, 10, 0, 0, 10, 10, UnitPixel, Attributes, NULL, NULL), Ok);
     ok_pixel(5, 5, 0xff00ffff);
+
+    GdipGraphicsClear(Graphics, 0xffffffff);
+    ok_status(GdipSetImageAttributesOutputChannel(Attributes, ColorAdjustTypeBitmap, TRUE, ColorChannelFlagsM), Ok);
+    ok_status(GdipResetImageAttributes(Attributes, ColorAdjustTypeBitmap), Ok);
+    ok_status(GdipDrawImageRectRectI(Graphics, (GpImage *)Source, 0, 0, 10, 10, 0, 0, 10, 10, UnitPixel, Attributes, NULL, NULL), Ok);
+    ok_pixel(5, 5, 0xff00ffff);
     GdipDisposeImageAttributes(Attributes);
     GdipDisposeImage((GpImage *)Source);
+}
+
+static GpImage *SaveAndReopen(GpImage *Image)
+{
+    static const CLSID Jpeg = { 0x557cf401, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
+    LARGE_INTEGER Zero = { { 0 } };
+    GpImage *Reopened = NULL;
+    IStream *Stream = NULL;
+
+    ok(CreateStreamOnHGlobal(NULL, TRUE, &Stream) == S_OK, "no stream\n");
+    ok_status(GdipSaveImageToStream(Image, Stream, &Jpeg, NULL), Ok);
+    IStream_Seek(Stream, Zero, STREAM_SEEK_SET, NULL);
+    ok_status(GdipLoadImageFromStream(Stream, &Reopened), Ok);
+    IStream_Release(Stream);
+    GdipDisposeImage(Image);
+    return Reopened;
+}
+
+static void CheckProperty(INT Line, GpImage *Image, const PropertyItem *Expected)
+{
+    BYTE Buffer[128];
+    PropertyItem *Item = (PropertyItem *)Buffer;
+    UINT Size = 0;
+    GpStatus Status;
+
+    Status = GdipGetPropertyItemSize(Image, Expected->id, &Size);
+    ok_(__FILE__, Line)(Status == Ok && Size == sizeof(*Item) + Expected->length, "property %#lx: status %d, size %u\n",
+        Expected->id, Status, Size);
+    if (Status != Ok || Size > sizeof(Buffer))
+        return;
+    Status = GdipGetPropertyItem(Image, Expected->id, Size, Item);
+    ok_(__FILE__, Line)(Status == Ok && Item->type == Expected->type && !memcmp(Item->value, Expected->value, Expected->length),
+        "property %#lx: status %d, type %u\n", Expected->id, Status, Item->type);
+}
+
+static void TestSavedProperties(void)
+{
+    static char First[] = "First title", Second[] = "Changed", Date[] = "2026:12:31 23:59:59";
+    ULONG Exposure[2] = { 1, 250 }, Latitude[6] = { 48, 1, 51, 1, 30, 1 };
+    USHORT Orientation = 3;
+    PropertyItem Title = { PropertyTagImageTitle, sizeof(First), PropertyTagTypeASCII, First };
+    PropertyItem Others[] =
+    {
+        { PropertyTagOrientation, sizeof(Orientation), PropertyTagTypeShort, &Orientation },
+        { PropertyTagExifDTOrig, sizeof(Date), PropertyTagTypeASCII, Date },
+        { PropertyTagExifExposureTime, sizeof(Exposure), PropertyTagTypeRational, Exposure },
+        { PropertyTagGpsLatitude, sizeof(Latitude), PropertyTagTypeRational, Latitude },
+    };
+    GpBitmap *Bitmap = NULL;
+    GpImage *Image;
+    UINT Size, i;
+
+    ok_status(GdipCreateBitmapFromScan0(16, 16, 0, PixelFormat24bppRGB, NULL, &Bitmap), Ok);
+    Image = (GpImage *)Bitmap;
+    ok_status(GdipSetPropertyItem(Image, &Title), Ok);
+    for (i = 0; i < _countof(Others); i++)
+        ok_status(GdipSetPropertyItem(Image, &Others[i]), Ok);
+
+    Image = SaveAndReopen(Image);
+    if (!Image)
+        return;
+    CheckProperty(__LINE__, Image, &Title);
+    for (i = 0; i < _countof(Others); i++)
+        CheckProperty(__LINE__, Image, &Others[i]);
+
+    Title.value = Second;
+    Title.length = sizeof(Second);
+    ok_status(GdipSetPropertyItem(Image, &Title), Ok);
+    ok_status(GdipRemovePropertyItem(Image, PropertyTagExifDTOrig), Ok);
+    Image = SaveAndReopen(Image);
+    if (!Image)
+        return;
+    CheckProperty(__LINE__, Image, &Title);
+    ok_status(GdipGetPropertyItemSize(Image, PropertyTagExifDTOrig, &Size), PropertyNotFound);
+    CheckProperty(__LINE__, Image, &Others[0]);
+    CheckProperty(__LINE__, Image, &Others[2]);
+    CheckProperty(__LINE__, Image, &Others[3]);
+    GdipDisposeImage(Image);
 }
 
 static void TestConvertToStream(void)
@@ -316,6 +400,7 @@ START_TEST(FlatRest)
     TestEnumerate();
     TestStrokeCaps();
     TestProperties();
+    TestSavedProperties();
     TestChannel();
     TestConvertToStream();
     TestPenUnit();

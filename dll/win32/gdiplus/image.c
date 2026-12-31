@@ -1909,6 +1909,11 @@ GpStatus WINGDIPAPI GdipCreateBitmapFromScan0(INT width, INT height, INT stride,
     stat = get_screen_resolution(&xres, &yres);
     if (stat != Ok) return stat;
 
+#ifdef __LIBERNT__
+    if (!scan0 && (((LONGLONG)width * PIXELFORMATBPP(format) + 31) / 32) * 4 > MAXLONG / height)
+        return OutOfMemory;
+#endif
+
     row_size = (width * PIXELFORMATBPP(format)+7) / 8;
 
     if (scan0)
@@ -2546,8 +2551,23 @@ GpStatus WINGDIPAPI GdipGetPropertyIdList(GpImage *image, UINT num, PROPID *list
     return hr == S_OK ? Ok : hresult_to_status(hr);
 }
 
+#ifdef __LIBERNT__
+/* Larger values would overflow the 32-bit sizes of the property functions */
+#define MAX_PROPERTY_SIZE 0x40000000
+#endif
+
 static UINT propvariant_size(PROPVARIANT *value)
 {
+#ifdef __LIBERNT__
+    UINT type = value->vt & ~VT_VECTOR;
+
+    if (type == VT_BLOB && value->blob.cbSize > MAX_PROPERTY_SIZE)
+        return 0;
+    if ((value->vt & VT_VECTOR) &&
+        (type == VT_LPSTR || type == VT_BLOB || value->cac.cElems > MAX_PROPERTY_SIZE / sizeof(ULONGLONG)))
+        return 0;
+
+#endif
     switch (value->vt & ~VT_VECTOR)
     {
     case VT_EMPTY:
@@ -2840,7 +2860,19 @@ GpStatus WINGDIPAPI GdipGetPropertySize(GpImage *image, UINT *size, UINT *count)
         if (hr != S_OK) break;
 
         item_size = propvariant_size(&value);
+#ifdef __LIBERNT__
+        /* The array holds an entry for every item, empty ones too */
+        if (sizeof(PropertyItem) + item_size > MAX_PROPERTY_SIZE - prop_size)
+        {
+            PropVariantClear(&id);
+            PropVariantClear(&value);
+            IWICEnumMetadataItem_Release(enumerator);
+            return OutOfMemory;
+        }
+        prop_size += sizeof(PropertyItem) + item_size;
+#else
         if (item_size) prop_size += sizeof(PropertyItem) + item_size;
+#endif
 
         PropVariantClear(&id);
         PropVariantClear(&value);
@@ -2918,9 +2950,19 @@ GpStatus WINGDIPAPI GdipGetAllPropertyItems(GpImage *image, UINT size,
         hr = IWICEnumMetadataItem_Next(enumerator, 1, NULL, &id, &value, &items_returned);
         if (hr != S_OK) break;
 
+#ifdef __LIBERNT__
+        buf[i].id = id.vt == VT_UI2 ? id.uiVal : 0;
+        buf[i].type = PropertyTagTypeUndefined;
+        buf[i].length = 0;
+        buf[i].value = item_value;
+#endif
         if (id.vt != VT_UI2)
         {
             FIXME("not supported propvariant type for id: %u\n", id.vt);
+#ifdef __LIBERNT__
+            PropVariantClear(&id);
+            PropVariantClear(&value);
+#endif
             continue;
         }
 
@@ -2933,7 +2975,17 @@ GpStatus WINGDIPAPI GdipGetAllPropertyItems(GpImage *image, UINT size,
                 RaiseException(STATUS_NO_MEMORY, EXCEPTION_NONCONTINUABLE, 0, NULL);
 #endif
 
+#ifdef __LIBERNT__
+            if (propvariant_to_item(&value, item, item_size + sizeof(*item), id.uiVal) != Ok)
+            {
+                free(item);
+                PropVariantClear(&id);
+                PropVariantClear(&value);
+                continue;
+            }
+#else
             propvariant_to_item(&value, item, item_size + sizeof(*item), id.uiVal);
+#endif
             buf[i].id = item->id;
             buf[i].type = item->type;
             buf[i].length = item_size;
@@ -3081,6 +3133,9 @@ static void add_property(GpBitmap *bitmap, PropertyItem *item)
         char *item_value;
 
         GdipGetPropertySize(&bitmap->image, &prop_size, &prop_count);
+#ifdef __LIBERNT__
+        if (prop_size > MAX_PROPERTY_SIZE || item->length > MAX_PROPERTY_SIZE) return;
+#endif
 
         prop_item = calloc(1, prop_size + item->length + sizeof(PropertyItem));
         if (!prop_item) return;
@@ -3160,7 +3215,11 @@ static PropertyItem *get_property(IWICMetadataReader *reader, const GUID *guid, 
         {
             item_size += sizeof(*item);
             item = calloc(1, item_size);
+#ifdef __LIBERNT__
+            if (item && propvariant_to_item(&value, item, item_size, 0) != Ok)
+#else
             if (propvariant_to_item(&value, item, item_size, 0) != Ok)
+#endif
             {
                 free(item);
                 item = NULL;
@@ -3352,7 +3411,12 @@ static void gif_metadata_reader(GpBitmap *bitmap, IWICBitmapDecoder *decoder, UI
     PropertyItem *delay = NULL, *comment = NULL, *background = NULL;
     PropertyItem *transparent_idx = NULL, *loop = NULL, *palette = NULL;
 
+#ifdef __LIBERNT__
+    if (FAILED(IWICBitmapDecoder_GetFrameCount(decoder, &frame_count)) || frame_count > MAX_PROPERTY_SIZE / sizeof(LONG))
+        return;
+#else
     IWICBitmapDecoder_GetFrameCount(decoder, &frame_count);
+#endif
     delay = calloc(1, sizeof(*delay) + frame_count * sizeof(LONG));
     if (delay)
     {
@@ -3473,7 +3537,11 @@ static PropertyItem* create_prop(PROPID propid, PROPVARIANT* value)
     {
         item_size += sizeof(*item);
         item = calloc(1, item_size);
+#ifdef __LIBERNT__
+        if (item && propvariant_to_item(value, item, item_size, propid) != Ok)
+#else
         if (propvariant_to_item(value, item, item_size, propid) != Ok)
+#endif
         {
             free(item);
             item = NULL;
@@ -4084,13 +4152,24 @@ static HRESULT blit_gif_frame(GpBitmap *bitmap, IWICBitmapFrameDecode *frame, BO
     if(FAILED(hr))
         return hr;
 
+#ifdef __LIBERNT__
+    if (height && width > MAXLONG / 4 / height)
+        return E_OUTOFMEMORY;
+#endif
     hr = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, (IWICBitmapSource*)frame, &source);
     if(FAILED(hr))
         return hr;
 
     new_bits = calloc(width * height, 4);
     if(!new_bits)
+#ifdef __LIBERNT__
+    {
+        IWICBitmapSource_Release(source);
         return E_OUTOFMEMORY;
+    }
+#else
+        return E_OUTOFMEMORY;
+#endif
 
     hr = IWICBitmapSource_CopyPixels(source, NULL, width*4, width*height*4, new_bits);
     IWICBitmapSource_Release(source);
@@ -4118,7 +4197,11 @@ static DWORD get_gif_background_color(GpBitmap *bitmap)
     UINT i;
 
     for(i=0; i<bitmap->prop_count; i++) {
+#ifdef __LIBERNT__
+        if(bitmap->prop_item[i].id == PropertyTagIndexBackground && bitmap->prop_item[i].length)
+#else
         if(bitmap->prop_item[i].id == PropertyTagIndexBackground)
+#endif
             bgcolor_idx = *(BYTE*)bitmap->prop_item[i].value;
         else if(bitmap->prop_item[i].id == PropertyTagIndexTransparent)
             return 0;
@@ -4232,12 +4315,71 @@ static GpStatus decode_image_bmp(IStream* stream, GpImage **image)
 }
 
 #ifdef __LIBERNT__
+/* Adds the properties of a directory and of its Exif and GPS directories, up to the space left in the segment. */
+static void add_ifd_properties(GpBitmap *bitmap, IWICMetadataReader *reader, UINT *space, BOOL nested)
+{
+    IWICMetadataReader *child;
+    PROPVARIANT id, value;
+    PropertyItem *item;
+    UINT count, i;
+
+    if (FAILED(IWICMetadataReader_GetCount(reader, &count)))
+        return;
+
+    for (i = 0; i < count; i++)
+    {
+        PropVariantInit(&id);
+        PropVariantInit(&value);
+        if (FAILED(IWICMetadataReader_GetValueByIndex(reader, i, NULL, &id, &value)))
+            continue;
+
+        if (id.vt == VT_UI2 && value.vt == VT_UNKNOWN)
+        {
+            if (!nested && (id.uiVal == PropertyTagExifIFD || id.uiVal == PropertyTagGpsIFD) && value.punkVal &&
+                SUCCEEDED(IUnknown_QueryInterface(value.punkVal, &IID_IWICMetadataReader, (void **)&child)))
+            {
+                add_ifd_properties(bitmap, child, space, TRUE);
+                IWICMetadataReader_Release(child);
+            }
+        }
+        else if (id.vt == VT_UI2 && propvariant_size(&value) <= *space && (item = create_prop(id.uiVal, &value)))
+        {
+            *space -= item->length;
+            add_property(bitmap, item);
+            free(item);
+        }
+        PropVariantClear(&id);
+        PropVariantClear(&value);
+    }
+}
+
+static void add_exif_properties(GpBitmap *bitmap, IWICMetadataReader *app1)
+{
+    IWICMetadataReader *ifd;
+    PROPVARIANT id, value;
+    UINT space = 0xffff;
+
+    PropVariantInit(&value);
+    id.vt = VT_UI2;
+    id.uiVal = 0;
+    if (FAILED(IWICMetadataReader_GetValue(app1, NULL, &id, &value)))
+        return;
+    if (value.vt == VT_UNKNOWN && value.punkVal &&
+        SUCCEEDED(IUnknown_QueryInterface(value.punkVal, &IID_IWICMetadataReader, (void **)&ifd)))
+    {
+        add_ifd_properties(bitmap, ifd, &space, FALSE);
+        IWICMetadataReader_Release(ifd);
+    }
+    PropVariantClear(&value);
+}
+
 static void jpeg_metadata_reader(GpBitmap *bitmap, IWICBitmapDecoder *decoder, UINT frame_index)
 {
     IWICBitmapFrameDecode *frame;
     IWICMetadataBlockReader *blocks;
     IWICMetadataReader *reader;
     PropertyItem *item;
+    BOOL has_exif = FALSE;
     UINT count, i;
     GUID format;
     HRESULT hr;
@@ -4257,9 +4399,19 @@ static void jpeg_metadata_reader(GpBitmap *bitmap, IWICBitmapDecoder *decoder, U
         if (FAILED(IWICMetadataBlockReader_GetReaderByIndex(blocks, i, &reader)))
             continue;
 
-        if (SUCCEEDED(IWICMetadataReader_GetMetadataFormat(reader, &format)) &&
-                (IsEqualGUID(&format, &GUID_MetadataFormatJpegLuminance) ||
-                IsEqualGUID(&format, &GUID_MetadataFormatJpegChrominance)))
+        if (FAILED(IWICMetadataReader_GetMetadataFormat(reader, &format)))
+        {
+            IWICMetadataReader_Release(reader);
+            continue;
+        }
+
+        if (IsEqualGUID(&format, &GUID_MetadataFormatApp1) && !has_exif)
+        {
+            add_exif_properties(bitmap, reader);
+            has_exif = TRUE;
+        }
+        else if (IsEqualGUID(&format, &GUID_MetadataFormatJpegLuminance) ||
+                IsEqualGUID(&format, &GUID_MetadataFormatJpegChrominance))
         {
             item = get_property(reader, &format, L"TableEntry");
             if (item)
@@ -4437,6 +4589,11 @@ static GpStatus load_wmf(IStream *stream, GpMetafile **metafile)
     hr = IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL);
     if (FAILED(hr)) return hresult_to_status(hr);
 
+#ifdef __LIBERNT__
+    if (mh.mtSize < sizeof(mh) / 2 || mh.mtSize > MAXDWORD / 2)
+        return GenericError;
+
+#endif
     buf = malloc(mh.mtSize * 2);
     if (!buf) return OutOfMemory;
 
@@ -4506,6 +4663,11 @@ static GpStatus load_emf(IStream *stream, GpMetafile **metafile)
     hr = IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL);
     if (FAILED(hr)) return hresult_to_status(hr);
 
+#ifdef __LIBERNT__
+    if (emh.nBytes < sizeof(emh))
+        return GenericError;
+
+#endif
     buf = malloc(emh.nBytes);
     if (!buf) return OutOfMemory;
 
@@ -4778,13 +4940,15 @@ static GpStatus replace_property(GpBitmap *bitmap, UINT index, const PropertyIte
 {
     UINT count = bitmap->prop_count, i, out = 0;
     PropertyItem *items;
-    SIZE_T size;
+    ULONGLONG size;
     BYTE *value;
 
     if (index == count) count++;
-    size = (SIZE_T)count * sizeof(*items) + (item ? item->length : 0);
+    size = (ULONGLONG)count * sizeof(*items) + (item ? item->length : 0);
     for (i = 0; i < bitmap->prop_count; i++)
         if (i != index) size += bitmap->prop_item[i].length;
+    if (size > MAX_PROPERTY_SIZE)
+        return OutOfMemory;
 
     items = malloc(size);
     if (!items)
@@ -4880,7 +5044,6 @@ GpStatus WINGDIPAPI GdipSetPropertyItem(GpImage *image, GDIPCONST PropertyItem* 
         if (bitmap->prop_item[i].id == item->id)
             break;
 
-    /* TODO: write changed properties when the image is saved */
     return replace_property(bitmap, i, item);
 #else
     static int calls;
@@ -5038,6 +5201,199 @@ static HRESULT write_halftone_pixels(IWICBitmapFrameEncode *frame, GpBitmap *bit
 
 #endif
 
+#ifdef __LIBERNT__
+enum property_directory
+{
+    PROPERTY_IFD,
+    PROPERTY_EXIF,
+    PROPERTY_GPS,
+    PROPERTY_DIRECTORIES,
+    PROPERTY_NOT_WRITTEN = PROPERTY_DIRECTORIES
+};
+
+static enum property_directory get_property_directory(PROPID id)
+{
+    static const struct { USHORT first, last; BYTE directory; } ranges[] =
+    {
+        { 0x0000, 0x001f, PROPERTY_GPS },
+        { 0x00fe, 0x0109, PROPERTY_NOT_WRITTEN }, /* layout of the pixels in the source file */
+        { 0x0111, 0x0111, PROPERTY_NOT_WRITTEN },
+        { 0x0115, 0x0117, PROPERTY_NOT_WRITTEN },
+        { 0x011c, 0x011c, PROPERTY_NOT_WRITTEN },
+        { 0x0120, 0x0125, PROPERTY_NOT_WRITTEN },
+        { 0x013d, 0x013d, PROPERTY_NOT_WRITTEN },
+        { 0x0140, 0x0156, PROPERTY_NOT_WRITTEN },
+        { 0x0200, 0x0214, PROPERTY_NOT_WRITTEN },
+        { 0x02bc, 0x02bc, PROPERTY_NOT_WRITTEN }, /* XMP, IPTC, Photoshop and ICC data have segments of their own */
+        { 0x5000, 0x5fff, PROPERTY_NOT_WRITTEN }, /* GDI+ values of other formats, thumbnails and encoder tables */
+        { 0x829a, 0x829a, PROPERTY_EXIF },
+        { 0x829d, 0x829d, PROPERTY_EXIF },
+        { 0x83bb, 0x83bb, PROPERTY_NOT_WRITTEN },
+        { 0x8649, 0x8649, PROPERTY_NOT_WRITTEN },
+        { 0x8769, 0x8773, PROPERTY_NOT_WRITTEN },
+        { 0x8822, 0x8822, PROPERTY_EXIF },
+        { 0x8824, 0x8824, PROPERTY_EXIF },
+        { 0x8825, 0x8825, PROPERTY_NOT_WRITTEN },
+        { 0x8827, 0x8835, PROPERTY_EXIF },
+        { 0x9000, 0x9fff, PROPERTY_EXIF },
+        { 0xa005, 0xa005, PROPERTY_NOT_WRITTEN },
+        { 0xa000, 0xa4ff, PROPERTY_EXIF },
+    };
+    UINT i;
+
+    for (i = 0; i < ARRAY_SIZE(ranges); i++)
+        if (id >= ranges[i].first && id <= ranges[i].last)
+            return ranges[i].directory;
+    return id > MAXWORD ? PROPERTY_NOT_WRITTEN : PROPERTY_IFD;
+}
+
+/* The value refers to the memory of the item, except for text, which gets its terminating null. */
+static HRESULT item_to_propvariant(const PropertyItem *item, PROPVARIANT *value)
+{
+    static const struct { VARTYPE vt; UINT width; } types[] =
+    {
+        [PropertyTagTypeByte] = { VT_UI1, 1 },
+        [PropertyTagTypeASCII] = { VT_LPSTR, 1 },
+        [PropertyTagTypeShort] = { VT_UI2, 2 },
+        [PropertyTagTypeLong] = { VT_UI4, 4 },
+        [PropertyTagTypeRational] = { VT_UI8, 8 },
+        [PropertyTagTypeSByte] = { VT_I1, 1 },
+        [PropertyTagTypeUndefined] = { VT_BLOB, 1 },
+        [PropertyTagTypeSShort] = { VT_I2, 2 },
+        [PropertyTagTypeSLONG] = { VT_I4, 4 },
+        [PropertyTagTypeSRational] = { VT_I8, 8 },
+        [PropertyTagTypeFloat] = { VT_R4, 4 },
+        [PropertyTagTypeDouble] = { VT_R8, 8 },
+    };
+    UINT width;
+
+    if (item->type >= ARRAY_SIZE(types) || !types[item->type].vt)
+        return E_INVALIDARG;
+    width = types[item->type].width;
+    if (item->length % width)
+        return E_INVALIDARG;
+
+    value->vt = types[item->type].vt;
+    if (value->vt == VT_LPSTR)
+    {
+        value->pszVal = CoTaskMemAlloc((SIZE_T)item->length + 1);
+        if (!value->pszVal)
+        {
+            value->vt = VT_EMPTY;
+            return E_OUTOFMEMORY;
+        }
+        memcpy(value->pszVal, item->value, item->length);
+        value->pszVal[item->length] = 0;
+    }
+    else if (value->vt == VT_BLOB)
+    {
+        value->blob.cbSize = item->length;
+        value->blob.pBlobData = item->value;
+    }
+    else if (item->length == width)
+        memcpy(&value->bVal, item->value, width);
+    else
+    {
+        value->vt |= VT_VECTOR;
+        value->caub.cElems = item->length / width;
+        value->caub.pElems = item->value;
+    }
+    return S_OK;
+}
+
+static HRESULT add_child_directory(IWICMetadataWriter *parent, USHORT tag, IWICMetadataWriter *child)
+{
+    PROPVARIANT id, value;
+
+    id.vt = VT_UI2;
+    id.uiVal = tag;
+    value.vt = VT_UNKNOWN;
+    value.punkVal = (IUnknown *)child;
+    return IWICMetadataWriter_SetValue(parent, NULL, &id, &value);
+}
+
+/* TODO: write the properties into TIFF and PNG files, once their encoders take metadata */
+static HRESULT write_exif_properties(IWICBitmapFrameEncode *frame, GpBitmap *bitmap)
+{
+    static const GUID *const formats[PROPERTY_DIRECTORIES] =
+        { &GUID_MetadataFormatIfd, &GUID_MetadataFormatExif, &GUID_MetadataFormatGps };
+    IWICMetadataWriter *directories[PROPERTY_DIRECTORIES] = { NULL }, *app1 = NULL;
+    IWICMetadataBlockWriter *blocks = NULL;
+    IWICComponentFactory *components = NULL;
+    IWICImagingFactory *factory;
+    PROPVARIANT id, value;
+    HRESULT hr = S_OK;
+    UINT i;
+
+    if (cache_properties(bitmap) != Ok)
+        return E_FAIL;
+
+    for (i = 0; i < bitmap->prop_count; i++)
+        if (get_property_directory(bitmap->prop_item[i].id) != PROPERTY_NOT_WRITTEN)
+            break;
+    if (i == bitmap->prop_count)
+        return S_OK;
+
+    hr = WICCreateImagingFactory_Proxy(WINCODEC_SDK_VERSION, &factory);
+    if (FAILED(hr))
+        return hr;
+    hr = IWICImagingFactory_QueryInterface(factory, &IID_IWICComponentFactory, (void **)&components);
+    IWICImagingFactory_Release(factory);
+    if (SUCCEEDED(hr))
+        hr = IWICBitmapFrameEncode_QueryInterface(frame, &IID_IWICMetadataBlockWriter, (void **)&blocks);
+    if (SUCCEEDED(hr))
+        hr = IWICComponentFactory_CreateMetadataWriter(components, &GUID_MetadataFormatApp1, NULL,
+            WICMetadataCreationFailUnknown, &app1);
+    if (SUCCEEDED(hr))
+        hr = IWICComponentFactory_CreateMetadataWriter(components, formats[PROPERTY_IFD], NULL,
+            WICMetadataCreationFailUnknown, &directories[PROPERTY_IFD]);
+
+    for (i = 0; SUCCEEDED(hr) && i < bitmap->prop_count; i++)
+    {
+        const PropertyItem *item = &bitmap->prop_item[i];
+        enum property_directory directory = get_property_directory(item->id);
+
+        if (directory == PROPERTY_NOT_WRITTEN || !item->length)
+            continue;
+        if (!directories[directory])
+            hr = IWICComponentFactory_CreateMetadataWriter(components, formats[directory], NULL,
+                WICMetadataCreationFailUnknown, &directories[directory]);
+        if (FAILED(hr))
+            break;
+
+        hr = item_to_propvariant(item, &value);
+        if (SUCCEEDED(hr))
+        {
+            id.vt = VT_UI2;
+            id.uiVal = item->id;
+            hr = IWICMetadataWriter_SetValue(directories[directory], NULL, &id, &value);
+            if (value.vt == VT_LPSTR)
+                CoTaskMemFree(value.pszVal);
+        }
+    }
+
+    if (SUCCEEDED(hr) && directories[PROPERTY_EXIF])
+        hr = add_child_directory(directories[PROPERTY_IFD], PropertyTagExifIFD, directories[PROPERTY_EXIF]);
+    if (SUCCEEDED(hr) && directories[PROPERTY_GPS])
+        hr = add_child_directory(directories[PROPERTY_IFD], PropertyTagGpsIFD, directories[PROPERTY_GPS]);
+    if (SUCCEEDED(hr))
+        hr = add_child_directory(app1, 0, directories[PROPERTY_IFD]);
+    if (SUCCEEDED(hr))
+        hr = IWICMetadataBlockWriter_AddWriter(blocks, app1);
+
+    for (i = 0; i < PROPERTY_DIRECTORIES; i++)
+        if (directories[i])
+            IWICMetadataWriter_Release(directories[i]);
+    if (app1)
+        IWICMetadataWriter_Release(app1);
+    if (blocks)
+        IWICMetadataBlockWriter_Release(blocks);
+    if (components)
+        IWICComponentFactory_Release(components);
+    return hr;
+}
+#endif
+
 static GpStatus encode_frame_wic(IWICBitmapEncoder *encoder, GpImage *image)
 {
     GpStatus stat;
@@ -5089,6 +5445,16 @@ static GpStatus encode_frame_wic(IWICBitmapEncoder *encoder, GpImage *image)
         if (SUCCEEDED(hr))
             hr = IWICBitmapFrameEncode_Initialize(frameencode, encoderoptions);
 
+#ifdef __LIBERNT__
+        if (SUCCEEDED(hr) && (bitmap->prop_item || bitmap->metadata_reader))
+        {
+            if (IsEqualGUID(&container_format, &GUID_ContainerFormatJpeg))
+                hr = write_exif_properties(frameencode, bitmap);
+            else
+                FIXME("properties are not written to %s\n", debugstr_guid(&container_format));
+        }
+
+#endif
         if (SUCCEEDED(hr))
             hr = IWICBitmapFrameEncode_SetSize(frameencode, width, height);
 
