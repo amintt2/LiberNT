@@ -44,7 +44,9 @@
 #include "wine/plugplay.h"
 #endif
 
+#ifndef __LIBERNT__
 WINE_DEFAULT_DEBUG_CHANNEL(win);
+#endif
 #ifndef __LIBERNT__
 WINE_DECLARE_DEBUG_CHANNEL(keyboard);
 
@@ -1094,6 +1096,7 @@ HWND WINAPI GetTaskmanWindow(void)
 }
 #endif
 
+#ifndef __LIBERNT__
 #if (NTDDI_VERSION < NTDDI_WIN10_RS5)
 DECLARE_HANDLE(HSYNTHETICPOINTERDEVICE);
 #endif
@@ -1104,3 +1107,4 @@ HSYNTHETICPOINTERDEVICE WINAPI CreateSyntheticPointerDevice(POINTER_INPUT_TYPE t
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return NULL;
 }
+#endif

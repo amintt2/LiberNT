@@ -15,6 +15,7 @@ DBG_DEFAULT_CHANNEL(UserInput);
 
 #define TOUCHINPUT_USAGE_CERTIFICATION_STATUS 0x00C5
 #define TOUCHINPUT_COORDINATE_MAX 0xFFFF
+#define TOUCHINPUT_PRODUCT_LENGTH 128
 #define TOUCHINPUT_MAX_FEATURE_CAPS 8
 #define TOUCHINPUT_ROTATION_UNKNOWN MAXULONG
 #define TOUCHINPUT_RETRY_DELAY (-100LL * 10000)
@@ -363,6 +364,7 @@ TouchInputAttach(
 {
     HID_COLLECTION_INFORMATION Information;
     PTOUCHINPUT_DEVICE Device = NULL;
+    WCHAR Product[TOUCHINPUT_PRODUCT_LENGTH] = { 0 };
     ULONG Maximum = 0;
     ULONG Index;
     NTSTATUS Status;
@@ -433,6 +435,13 @@ TouchInputAttach(
         TouchInputClose(Device);
         return;
     }
+
+    if (!NT_SUCCESS(InputHoldIoctl(&Device->File, IOCTL_HID_GET_PRODUCT_STRING, Product, sizeof(Product) - sizeof(WCHAR))))
+        Product[0] = UNICODE_NULL;
+    Product[RTL_NUMBER_OF(Product) - 1] = UNICODE_NULL;
+    UserEnterExclusive();
+    PointerAddHardware(Device->Source, Path, Product);
+    UserLeave();
 
     InputHoldFollow(&State->Hold, &Device->File, Path, Device, gTouchInputDriverObject);
     Device->Status = STATUS_SUCCESS;

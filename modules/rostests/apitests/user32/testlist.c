@@ -330,6 +330,7 @@ extern void func_wsprintfApi(void);
 extern void func_TouchInput(void);
 extern void func_Gesture(void);
 extern void func_GestureTrack(void);
+extern void func_PointerDevices(void);
 
 const struct test winetest_testlist[] =
 {
@@ -661,5 +662,6 @@ const struct test winetest_testlist[] =
     { "TouchInput", func_TouchInput },
     { "Gesture", func_Gesture },
     { "GestureTrack", func_GestureTrack },
+    { "PointerDevices", func_PointerDevices },
     { 0, 0 }
 };

@@ -6,6 +6,11 @@
  */
 
 #include <user32.h>
+#include <libernt/usertouch.h>
+
+#if (NTDDI_VERSION < NTDDI_WIN10_RS5)
+DECLARE_HANDLE(HSYNTHETICPOINTERDEVICE);
+#endif
 
 static
 BOOL
@@ -239,17 +244,300 @@ GetAutoRotationState(
     return TRUE;
 }
 
+static
+VOID
+PointerConvertDevice(
+    _In_ const ROS_POINTER_DEVICE *Source,
+    _Out_ POINTER_DEVICE_INFO *Device)
+{
+    MONITORINFOEXW Monitor;
+    DEVMODEW Mode;
+
+    ZeroMemory(Device, sizeof(*Device));
+    Device->device = UlongToHandle(Source->Device);
+    Device->pointerDeviceType = Source->Type;
+    Device->monitor = UlongToHandle(Source->Monitor);
+    Device->startingCursorId = Source->StartingCursor;
+    Device->maxActiveContacts = (USHORT)Source->MaxContacts;
+    C_ASSERT(sizeof(Source->Product) <= sizeof(Device->productString));
+    CopyMemory(Device->productString, Source->Product, sizeof(Source->Product));
+    if (!Source->Hardware)
+        return;
+
+    Monitor.cbSize = sizeof(Monitor);
+    ZeroMemory(&Mode, sizeof(Mode));
+    Mode.dmSize = sizeof(Mode);
+    if (GetMonitorInfoW(Device->monitor, (MONITORINFO *)&Monitor) &&
+        EnumDisplaySettingsW(Monitor.szDevice, ENUM_CURRENT_SETTINGS, &Mode) && (Mode.dmFields & DM_DISPLAYORIENTATION))
+    {
+        Device->displayOrientation = DISPLAYCONFIG_ROTATION_IDENTITY + Mode.dmDisplayOrientation;
+    }
+    else
+    {
+        Device->displayOrientation = DISPLAYCONFIG_ROTATION_IDENTITY;
+    }
+}
+
+BOOL
+WINAPI
+GetPointerDevices(
+    _Inout_ UINT32 *deviceCount,
+    _Out_writes_opt_(*deviceCount) POINTER_DEVICE_INFO *pointerDevices)
+{
+    ROS_POINTER_DEVICE *Devices;
+    ULONG Count, Capacity, Index;
+
+    if (deviceCount == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    Count = (ULONG)NtUserCallTwoParam(0, 0, ROS_POINTER_GETDEVICES);
+    if (pointerDevices == NULL)
+    {
+        *deviceCount = Count;
+        return TRUE;
+    }
+    if (Count == 0)
+    {
+        SetLastError(ERROR_SYSTEM_DEVICE_NOT_FOUND);
+        return FALSE;
+    }
+
+    Capacity = min(*deviceCount, Count);
+    Devices = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, max(Capacity, 1) * sizeof(*Devices));
+    if (Devices == NULL)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    Count = (ULONG)NtUserCallTwoParam((DWORD_PTR)Devices, Capacity, ROS_POINTER_GETDEVICES);
+    if (Count == ROS_POINTER_FAILED || Count > Capacity)
+    {
+        HeapFree(GetProcessHeap(), 0, Devices);
+        if (Count != ROS_POINTER_FAILED)
+        {
+            *deviceCount = Count;
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        }
+        return FALSE;
+    }
+    for (Index = 0; Index < Count; Index++)
+        PointerConvertDevice(&Devices[Index], &pointerDevices[Index]);
+    *deviceCount = Count;
+    HeapFree(GetProcessHeap(), 0, Devices);
+    return TRUE;
+}
+
 BOOL
 WINAPI
 GetPointerDevice(
     _In_ HANDLE device,
     _Out_ POINTER_DEVICE_INFO *pointerDevice)
 {
-    UNREFERENCED_PARAMETER(device);
-    UNREFERENCED_PARAMETER(pointerDevice);
+    ROS_POINTER_DEVICE Device;
 
-    SetLastError(ERROR_INVALID_HANDLE);
-    return FALSE;
+    if (pointerDevice == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!NtUserCallTwoParam((DWORD_PTR)device, (DWORD_PTR)&Device, ROS_POINTER_GETDEVICE))
+        return FALSE;
+    PointerConvertDevice(&Device, pointerDevice);
+    return TRUE;
+}
+
+BOOL
+WINAPI
+GetPointerDeviceCursors(
+    _In_ HANDLE device,
+    _Inout_ UINT32 *cursorCount,
+    _Out_writes_opt_(*cursorCount) POINTER_DEVICE_CURSOR_INFO *deviceCursors)
+{
+    ROS_POINTER_DEVICE Device;
+    UINT32 Index, Capacity;
+
+    if (cursorCount == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!NtUserCallTwoParam((DWORD_PTR)device, (DWORD_PTR)&Device, ROS_POINTER_GETDEVICE))
+        return FALSE;
+
+    Capacity = *cursorCount;
+    *cursorCount = Device.CursorCount;
+    if (deviceCursors == NULL)
+        return TRUE;
+    if (Capacity < Device.CursorCount)
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    for (Index = 0; Index < Device.CursorCount; Index++)
+    {
+        deviceCursors[Index].cursorId = Device.StartingCursor + Index;
+        deviceCursors[Index].cursor = Index ? POINTER_DEVICE_CURSOR_TYPE_ERASER : POINTER_DEVICE_CURSOR_TYPE_TIP;
+    }
+    return TRUE;
+}
+
+BOOL
+WINAPI
+RegisterPointerDeviceNotifications(
+    _In_ HWND window,
+    _In_ BOOL notifyRange)
+{
+    return (BOOL)NtUserCallTwoParam((DWORD_PTR)window, notifyRange, ROS_POINTER_NOTIFY);
+}
+
+BOOL
+WINAPI
+RegisterPointerInputTarget(
+    _In_ HWND hwnd,
+    _In_ POINTER_INPUT_TYPE pointerType)
+{
+    return (BOOL)NtUserCallTwoParam((DWORD_PTR)hwnd, pointerType, ROS_POINTER_SETTARGET);
+}
+
+BOOL
+WINAPI
+RegisterPointerInputTargetEx(
+    _In_ HWND hwnd,
+    _In_ POINTER_INPUT_TYPE pointerType,
+    _In_ BOOL fObserve)
+{
+    if (fObserve)
+    {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return FALSE;
+    }
+    return RegisterPointerInputTarget(hwnd, pointerType);
+}
+
+BOOL
+WINAPI
+UnregisterPointerInputTarget(
+    _In_ HWND hwnd,
+    _In_ POINTER_INPUT_TYPE pointerType)
+{
+    return (BOOL)NtUserCallTwoParam((DWORD_PTR)hwnd, pointerType, ROS_POINTER_CLEARTARGET);
+}
+
+BOOL
+WINAPI
+UnregisterPointerInputTargetEx(
+    _In_ HWND hwnd,
+    _In_ POINTER_INPUT_TYPE pointerType)
+{
+    return UnregisterPointerInputTarget(hwnd, pointerType);
+}
+
+HSYNTHETICPOINTERDEVICE
+WINAPI
+CreateSyntheticPointerDevice(
+    _In_ POINTER_INPUT_TYPE pointerType,
+    _In_ ULONG maxCount,
+    _In_ POINTER_FEEDBACK_MODE mode)
+{
+    if (mode != POINTER_FEEDBACK_DEFAULT && mode != POINTER_FEEDBACK_INDIRECT && mode != POINTER_FEEDBACK_NONE)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    return (HSYNTHETICPOINTERDEVICE)NtUserCallTwoParam(pointerType, maxCount, ROS_POINTER_CREATE);
+}
+
+/* TODO: the physical size of the device and touchpads */
+HSYNTHETICPOINTERDEVICE
+WINAPI
+CreateSyntheticPointerDevice2(
+    _In_ SYNTHETIC_DEVICE_CREATION_PARAMS *pParams)
+{
+    MONITORINFO Monitor = { sizeof(Monitor) };
+
+    if (pParams == NULL || (pParams->options & ~(SDCO_PHYSICAL_SIZE | SDCO_TOUCHPAD_GESTURE_ONLY)))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    if (pParams->pointerType == PT_TOUCHPAD)
+    {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return NULL;
+    }
+    if (pParams->hMonitor != NULL && !GetMonitorInfoW(pParams->hMonitor, &Monitor))
+        return NULL;
+    return CreateSyntheticPointerDevice(pParams->pointerType, pParams->maxCount, pParams->feedbackMode);
+}
+
+VOID
+WINAPI
+DestroySyntheticPointerDevice(
+    _In_ HSYNTHETICPOINTERDEVICE device)
+{
+    NtUserCallTwoParam((DWORD_PTR)device, 0, ROS_POINTER_DESTROY);
+}
+
+BOOL
+WINAPI
+InjectSyntheticPointerInput(
+    _In_ HSYNTHETICPOINTERDEVICE device,
+    _In_reads_(count) const POINTER_TYPE_INFO *pointerInfo,
+    _In_ UINT32 count)
+{
+    ROS_POINTER_CONTACT *Contact;
+    ROS_POINTER_INPUT *Input;
+    UINT32 Index;
+    BOOL Ret;
+
+    if (pointerInfo == NULL || count == 0 || count > MAX_TOUCH_COUNT)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    Input = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, FIELD_OFFSET(ROS_POINTER_INPUT, Contacts[count]));
+    if (Input == NULL)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    Input->Count = count;
+    for (Index = 0; Index < count; Index++)
+    {
+        const POINTER_TOUCH_INFO *Touch = &pointerInfo[Index].touchInfo;
+        const POINTER_PEN_INFO *Pen = &pointerInfo[Index].penInfo;
+
+        Contact = &Input->Contacts[Index];
+        Contact->Type = pointerInfo[Index].type;
+        Contact->Id = Touch->pointerInfo.pointerId;
+        Contact->Flags = Touch->pointerInfo.pointerFlags;
+        Contact->X = Touch->pointerInfo.ptPixelLocation.x;
+        Contact->Y = Touch->pointerInfo.ptPixelLocation.y;
+        if (Contact->Type == PT_PEN)
+        {
+            Contact->Mask = Pen->penMask;
+            Contact->PenFlags = Pen->penFlags;
+            Contact->Pressure = Pen->pressure;
+            Contact->Orientation = Pen->rotation;
+            Contact->TiltX = Pen->tiltX;
+            Contact->TiltY = Pen->tiltY;
+        }
+        else
+        {
+            Contact->Mask = Touch->touchMask;
+            Contact->Left = Touch->rcContact.left;
+            Contact->Top = Touch->rcContact.top;
+            Contact->Right = Touch->rcContact.right;
+            Contact->Bottom = Touch->rcContact.bottom;
+            Contact->Orientation = Touch->orientation;
+            Contact->Pressure = Touch->pressure;
+        }
+    }
+    Ret = (BOOL)NtUserCallTwoParam((DWORD_PTR)device, (DWORD_PTR)Input, ROS_POINTER_INJECT);
+    HeapFree(GetProcessHeap(), 0, Input);
+    return Ret;
 }
 
 BOOL
@@ -327,18 +615,23 @@ SkipPointerFrameMessages(
     return GetPointerInfo(pointerId, &Info);
 }
 
-/* TODO: the cursors of a pen. The mouse and touch have none. */
 BOOL
 WINAPI
 GetPointerCursorId(
     _In_ UINT32 pointerId,
     _Out_ UINT32 *cursorId)
 {
-    UNREFERENCED_PARAMETER(pointerId);
-    UNREFERENCED_PARAMETER(cursorId);
+    ULONG Cursor;
 
-    SetLastError(ERROR_INVALID_PARAMETER);
-    return FALSE;
+    if (cursorId == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!NtUserCallTwoParam(pointerId, (DWORD_PTR)&Cursor, ROS_POINTER_GETCURSOR))
+        return FALSE;
+    *cursorId = Cursor;
+    return TRUE;
 }
 
 BOOL
@@ -432,9 +725,10 @@ GetPointerDeviceProperties(
     _Inout_ UINT32 *propertyCount,
     _Out_writes_opt_(*propertyCount) POINTER_DEVICE_PROPERTY *pointerProperties)
 {
-    POINTER_DEVICE_PROPERTY Properties[10];
+    POINTER_DEVICE_PROPERTY Properties[11];
+    ROS_POINTER_DEVICE Device;
+    UINT32 Count, Capacity;
     INT32 Width, Height;
-    BOOL Fits;
     HDC Screen;
 
     if (device == NULL || propertyCount == NULL)
@@ -442,27 +736,43 @@ GetPointerDeviceProperties(
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    if (device != TOUCH_INJECTION_DEVICE)
-    {
-        SetLastError(ERROR_INVALID_HANDLE);
+    if (!NtUserCallTwoParam((DWORD_PTR)device, (DWORD_PTR)&Device, ROS_POINTER_GETDEVICE))
         return FALSE;
-    }
 
-    Fits = pointerProperties != NULL && *propertyCount >= RTL_NUMBER_OF(Properties);
-    if (pointerProperties != NULL && !Fits)
+    Count = Device.Type == POINTER_DEVICE_TYPE_TOUCH ? 10 : 11;
+    Capacity = *propertyCount;
+    *propertyCount = Count;
+    if (pointerProperties == NULL)
+        return TRUE;
+    if (Capacity < Count)
     {
-        *propertyCount = RTL_NUMBER_OF(Properties);
         SetLastError(ERROR_INSUFFICIENT_BUFFER);
         return FALSE;
     }
-    *propertyCount = RTL_NUMBER_OF(Properties);
-    if (pointerProperties == NULL)
-        return TRUE;
 
     Screen = GetDC(NULL);
     Width = GetDeviceCaps(Screen, HORZSIZE) * 1000 / 254;
     Height = GetDeviceCaps(Screen, VERTSIZE) * 1000 / 254;
     ReleaseDC(NULL, Screen);
+
+    if (Device.Type != POINTER_DEVICE_TYPE_TOUCH)
+    {
+        TouchDeviceProperty(&Properties[0], HID_USAGE_PAGE_GENERIC, 0x30, GetSystemMetrics(SM_CXVIRTUALSCREEN), Width);
+        TouchDeviceProperty(&Properties[1], HID_USAGE_PAGE_GENERIC, 0x31, GetSystemMetrics(SM_CYVIRTUALSCREEN), Height);
+        TouchDeviceProperty(&Properties[2], HID_USAGE_PAGE_DIGITIZER, 0x30, 1024, 0);
+        TouchDeviceProperty(&Properties[3], HID_USAGE_PAGE_DIGITIZER, 0x41, 359, 0);
+        TouchDeviceProperty(&Properties[4], HID_USAGE_PAGE_DIGITIZER, 0x3D, 90, 0);
+        TouchDeviceProperty(&Properties[5], HID_USAGE_PAGE_DIGITIZER, 0x3E, 90, 0);
+        TouchDeviceProperty(&Properties[6], HID_USAGE_PAGE_DIGITIZER, 0x42, 1, 0);
+        TouchDeviceProperty(&Properties[7], HID_USAGE_PAGE_DIGITIZER, 0x44, 1, 0);
+        TouchDeviceProperty(&Properties[8], HID_USAGE_PAGE_DIGITIZER, 0x3C, 1, 0);
+        TouchDeviceProperty(&Properties[9], HID_USAGE_PAGE_DIGITIZER, 0x45, 1, 0);
+        TouchDeviceProperty(&Properties[10], HID_USAGE_PAGE_DIGITIZER, 0x32, 1, 0);
+        Properties[4].logicalMin = -90;
+        Properties[5].logicalMin = -90;
+        CopyMemory(pointerProperties, Properties, Count * sizeof(*Properties));
+        return TRUE;
+    }
 
     TouchDeviceProperty(&Properties[0], HID_USAGE_PAGE_DIGITIZER, 0x51, 1, Height);
     TouchDeviceProperty(&Properties[1], HID_USAGE_PAGE_DIGITIZER, 0x3F, 359, Height);
@@ -474,7 +784,7 @@ GetPointerDeviceProperties(
     TouchDeviceProperty(&Properties[7], HID_USAGE_PAGE_VENDOR, 0xCF, 1, 0);
     TouchDeviceProperty(&Properties[8], HID_USAGE_PAGE_DIGITIZER, 0x42, 1, 0);
     TouchDeviceProperty(&Properties[9], HID_USAGE_PAGE_DIGITIZER, 0x32, 1, 0);
-    RtlCopyMemory(pointerProperties, Properties, sizeof(Properties));
+    CopyMemory(pointerProperties, Properties, Count * sizeof(*Properties));
     return TRUE;
 }
 

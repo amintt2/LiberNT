@@ -466,6 +466,7 @@ BOOL WINAPI IsWindowRedirectedForPrint( HWND hwnd )
     return FALSE;
 }
 
+#ifndef __LIBERNT__
 /**********************************************************************
  * RegisterPointerDeviceNotifications [USER32.@]
  */
@@ -487,15 +488,13 @@ BOOL WINAPI GetPointerDevices(UINT32 *device_count, POINTER_DEVICE_INFO *devices
 
     if (devices)
     {
-#ifdef __LIBERNT__
-        SetLastError(ERROR_SYSTEM_DEVICE_NOT_FOUND);
-#endif
         return FALSE;
     }
 
     *device_count = 0;
     return TRUE;
 }
+#endif
 
 /**********************************************************************
  * RegisterTouchHitTestingWindow [USER32.@]

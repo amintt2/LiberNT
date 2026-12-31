@@ -161,6 +161,7 @@ list(APPEND SOURCE
     user/ntuser/painting.c
     user/ntuser/pointer.c
     user/ntuser/gesture.c
+    user/ntuser/pointerdevice.c
     user/ntuser/power.c
     user/ntuser/prop.c
     user/ntuser/rawinput.c
