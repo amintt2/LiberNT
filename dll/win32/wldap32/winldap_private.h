@@ -1575,6 +1575,9 @@ static inline LDAPVLVInfo *vlvinfoWtoU( const WLDAP32_LDAPVLVInfo *info )
 
 static inline void vlvinfofreeU( LDAPVLVInfo *info )
 {
+#ifdef __LIBERNT__
+    if (!info) return;
+#endif
     free( info->ldvlv_attrvalue );
     free( info->ldvlv_context );
     free( info );

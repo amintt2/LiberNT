@@ -237,7 +237,12 @@ ULONG CDECL ldap_parse_sort_controlA( LDAP *ld, LDAPControlA **control, ULONG *r
 
     ret = ldap_parse_sort_controlW( ld, controlW, result, &attrW );
 
+#ifdef __LIBERNT__
+    if (attr && !(*attr = strWtoA( attrW )) && attrW) ret = WLDAP32_LDAP_NO_MEMORY;
+    ldap_memfreeW( attrW );
+#else
     *attr = strWtoA( attrW );
+#endif
     controlarrayfreeW( controlW );
     return ret;
 }
@@ -273,6 +278,16 @@ ULONG CDECL ldap_parse_sort_controlW( LDAP *ld, LDAPControlW **control, ULONG *r
     ret = map_error( ldap_parse_sortresponse_control( CTX(ld), sortcontrol, &res, &attrU ) );
     if (ret == WLDAP32_LDAP_SUCCESS)
     {
+#ifdef __LIBERNT__
+        WCHAR *str = NULL;
+        /* the server can leave out the attribute, and the caller any of the results */
+        if (attr && attrU && !(str = strUtoW( attrU ))) ret = WLDAP32_LDAP_NO_MEMORY;
+        else
+        {
+            if (attr) *attr = str;
+            if (result) *result = res;
+        }
+#else
         WCHAR *str;
         if ((str = strUtoW( attrU )))
         {
@@ -280,6 +295,7 @@ ULONG CDECL ldap_parse_sort_controlW( LDAP *ld, LDAPControlW **control, ULONG *r
             *result = res;
         }
         else ret = WLDAP32_LDAP_NO_MEMORY;
+#endif
         ldap_memfree( attrU );
     }
 
@@ -343,18 +359,24 @@ int CDECL ldap_parse_vlv_controlW( LDAP *ld, LDAPControlW **control, ULONG *targ
     {
 #ifdef __LIBERNT__
         struct WLDAP32_berval *bv = NULL;
-        /* the context is optional */
-        if (!ctxU || (bv = bervalUtoW( ctxU )))
+        /* the server can leave out the context, and the caller any of the results */
+        if (context && ctxU && !(bv = bervalUtoW( ctxU ))) ret = WLDAP32_LDAP_NO_MEMORY;
+        else
+        {
+            if (context) *context = bv;
+            if (targetpos) *targetpos = pos;
+            if (listcount) *listcount = count;
+        }
 #else
         struct WLDAP32_berval *bv;
         if ((bv = bervalUtoW( ctxU )))
-#endif
         {
             *context = bv;
             *targetpos = pos;
             *listcount = count;
         }
         else ret = WLDAP32_LDAP_NO_MEMORY;
+#endif
         ber_bvfree( ctxU );
     }
 
