@@ -139,6 +139,50 @@ static void TestClockSetBack(LONGLONG Back)
     ok(!Failed, "%lu of %u names failed\n", Failed, NAMES);
 }
 
+static DWORD WINAPI CreateOneName(PVOID Parameter)
+{
+    ULONG (WINAPI *Control)(ULONG, LPGUID) = Parameter;
+    GUID Name;
+
+    return Control(EVENT_ACTIVITY_CTRL_CREATE_ID, &Name);
+}
+
+/* The memory for a name faults. Others still get names after that. */
+static void TestFault(void)
+{
+    ULONG (WINAPI *Control)(ULONG, LPGUID) = (PVOID)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "EtwEventActivityIdControl");
+    GUID *Guarded = VirtualAlloc(NULL, sizeof(*Guarded), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE | PAGE_GUARD);
+    NTSTATUS Status = STATUS_SUCCESS;
+    DWORD Wait, Error = ~0u;
+    HANDLE Thread;
+
+    ok(Guarded != NULL, "error %lu\n", GetLastError());
+    if (!Control || !Guarded)
+        return;
+    _SEH2_TRY
+    {
+        Control(EVENT_ACTIVITY_CTRL_CREATE_ID, Guarded);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    ok_ntstatus(Status, STATUS_GUARD_PAGE_VIOLATION);
+    Thread = CreateThread(NULL, 0, CreateOneName, Control, 0, NULL);
+    ok(Thread != NULL, "error %lu\n", GetLastError());
+    if (Thread)
+    {
+        Wait = WaitForSingleObject(Thread, 10000);
+        ok(Wait == WAIT_OBJECT_0, "the next name does not come, wait 0x%lx\n", Wait);
+        if (Wait == WAIT_OBJECT_0)
+            GetExitCodeThread(Thread, &Error);
+        ok(Error == ERROR_SUCCESS, "error %lu\n", Error);
+        CloseHandle(Thread);
+    }
+    VirtualFree(Guarded, 0, MEM_RELEASE);
+}
+
 START_TEST(UuidRanges)
 {
     TestActivityIds();
@@ -146,4 +190,6 @@ START_TEST(UuidRanges)
     TestClockSetBack(10000000);
     TestClockSetBack(36000000000);
     TestActivityIds();
+    /* Last, because a lock that stays held would stop the others */
+    TestFault();
 }

@@ -221,6 +221,7 @@ EtwpCreateActivityId(
     LARGE_INTEGER Delay;
     ULONG Attempt;
     NTSTATUS Status = STATUS_SUCCESS;
+    GUID NewId;
 
     RtlAcquireSRWLockExclusive(&EtwpActivityIdLock);
     if (EtwpActivityIdsLeft == 0)
@@ -247,13 +248,16 @@ EtwpCreateActivityId(
     Time = EtwpActivityIdTime;
     EtwpActivityIdTime.QuadPart++;
     EtwpActivityIdsLeft--;
-    ActivityId->Data1 = Time.LowPart;
-    ActivityId->Data2 = (USHORT)Time.HighPart;
-    ActivityId->Data3 = (USHORT)(((Time.HighPart >> 16) & 0x0fff) | 0x1000);
-    ActivityId->Data4[0] = (UCHAR)(((EtwpActivityIdSequence >> 8) & 0x3f) | 0x80);
-    ActivityId->Data4[1] = (UCHAR)EtwpActivityIdSequence;
-    RtlCopyMemory(&ActivityId->Data4[2], EtwpActivityIdSeed, sizeof(EtwpActivityIdSeed));
+    NewId.Data1 = Time.LowPart;
+    NewId.Data2 = (USHORT)Time.HighPart;
+    NewId.Data3 = (USHORT)(((Time.HighPart >> 16) & 0x0fff) | 0x1000);
+    NewId.Data4[0] = (UCHAR)(((EtwpActivityIdSequence >> 8) & 0x3f) | 0x80);
+    NewId.Data4[1] = (UCHAR)EtwpActivityIdSequence;
+    RtlCopyMemory(&NewId.Data4[2], EtwpActivityIdSeed, sizeof(EtwpActivityIdSeed));
     RtlReleaseSRWLockExclusive(&EtwpActivityIdLock);
+
+    /* A fault in the memory of the caller must not leave the lock held */
+    *ActivityId = NewId;
     return ERROR_SUCCESS;
 }
 
