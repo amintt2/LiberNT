@@ -6352,6 +6352,7 @@ void NativeContext::CopyRegion(ID3D11Resource *dst, UINT dst_subresource, UINT x
                 || box->bottom != max(1u, s->desc.Height >> level)))) return;
     }
     if ((d->desc.BindFlags & D3D11_BIND_DEPTH_STENCIL) && device->feature_level < D3D_FEATURE_LEVEL_10_1) return;
+    if (!NativeCopyInside(d, dst_subresource, x, y, z, s, src_subresource, box)) return;
     NativeLock guard(device);
     RECT area;
     D3D11_BOX part;
@@ -6371,7 +6372,6 @@ void NativeContext::CopyRegion(ID3D11Resource *dst, UINT dst_subresource, UINT x
         y = area.top;
         box = &part;
     }
-    else if (!NativeCopyInside(d, dst_subresource, x, y, z, s, src_subresource, box)) return;
     NativeWaitPendingRelease(dst, device);
     NativeCopyRegion(device, d->handle, dst_subresource, x, y, z, s->handle, src_subresource,
             reinterpret_cast<const D3D10_DDI_BOX *>(box), flags);
