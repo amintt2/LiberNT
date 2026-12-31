@@ -59,7 +59,8 @@ typedef struct _RTL_NLS_LOCALE_DATA
     UINT SName;
     UCHAR Reserved1[0x06e - 0x004];
     USHORT IDefaultAnsiCodePage;
-    UCHAR Reserved2[0x114 - 0x070];
+    USHORT IDefaultCodePage;
+    UCHAR Reserved2[0x114 - 0x072];
     UINT SConsoleFallbackName;
 } RTL_NLS_LOCALE_DATA;
 
@@ -67,9 +68,13 @@ C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_HEADER, LocalesOffset) == 0x24);
 C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_HEADER, LcnamesOffset) == 0x30);
 C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_HEADER, StringsOffset) == 0x40);
 C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_DATA, IDefaultAnsiCodePage) == 0x06e);
+C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_DATA, IDefaultCodePage) == 0x070);
 C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_DATA, SConsoleFallbackName) == 0x114);
 
 #define RTL_MUI_MAX_PROCESS_LANGUAGES 5
+#define NLS_SECTION_CODEPAGE 11
+
+VOID NTAPI RtlpSetNlsTables(_In_ PUSHORT AnsiTableBase, _In_ PUSHORT OemTableBase, _In_ PUSHORT CaseTableBase);
 
 static PWSTR RtlpProcessPreferredLanguages;
 static ULONG RtlpProcessPreferredLanguageCharacters;
@@ -665,6 +670,52 @@ RtlpFindLocaleData(PCWSTR Name, PCWSTR *Strings)
                                                   (ULONG)Index[Middle].Index * Header->LocaleSize);
     }
     return NULL;
+}
+
+static PUSHORT
+RtlpGetCodePageData(USHORT CodePage)
+{
+    static USHORT Utf8Data[] = { 0, CP_UTF8 };
+    PVOID Data;
+    SIZE_T Size;
+
+    if (CodePage == CP_UTF8) return Utf8Data;
+    if (!NT_SUCCESS(NtGetNlsSectionPtr(NLS_SECTION_CODEPAGE, CodePage, NULL, &Data, &Size))) return NULL;
+    return Data;
+}
+
+/* Runs before any DLL reads the code pages of the PEB. A value that names no locale keeps those of the system. */
+VOID NTAPI
+RtlpApplyManifestCodePage(PPEB Peb)
+{
+    WCHAR Value[LOCALE_NAME_MAX_LENGTH];
+    const RTL_NLS_LOCALE_DATA *Locale;
+    PUSHORT AnsiData, OemData;
+    PCWSTR Strings;
+
+    if (!NT_SUCCESS(RtlQueryActivationContextApplicationSettings(0, NULL,
+                                                                 L"http://schemas.microsoft.com/SMI/2019/WindowsSettings",
+                                                                 L"activeCodePage", Value, RTL_NUMBER_OF(Value), NULL)))
+    {
+        return;
+    }
+
+    if (_wcsicmp(Value, L"UTF-8") == 0)
+    {
+        AnsiData = OemData = RtlpGetCodePageData(CP_UTF8);
+    }
+    else
+    {
+        Locale = RtlpFindLocaleData(Value, &Strings);
+        if (!Locale) return;
+        AnsiData = RtlpGetCodePageData(Locale->IDefaultAnsiCodePage);
+        OemData = RtlpGetCodePageData(Locale->IDefaultCodePage);
+    }
+    if (!AnsiData || !OemData) return;
+
+    Peb->AnsiCodePageData = AnsiData;
+    Peb->OemCodePageData = OemData;
+    RtlpSetNlsTables(AnsiData, OemData, Peb->UnicodeCaseTableData);
 }
 
 static BOOLEAN
