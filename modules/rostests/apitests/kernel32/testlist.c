@@ -431,6 +431,7 @@ extern void func_ProfileSections(void);
 extern void func_ThreadpoolHelpers(void);
 extern void func_ProcessModules(void);
 extern void func_SmallHelpers(void);
+extern void func_TlsAndLocalTime(void);
 const struct test winetest_testlist[] =
 {
     { "ActCtxInformation", func_ActCtxInformation },
@@ -860,5 +861,6 @@ const struct test winetest_testlist[] =
     { "ThreadpoolHelpers", func_ThreadpoolHelpers },
     { "ProcessModules", func_ProcessModules },
     { "SmallHelpers", func_SmallHelpers },
+    { "TlsAndLocalTime", func_TlsAndLocalTime },
     { 0, 0 }
 };

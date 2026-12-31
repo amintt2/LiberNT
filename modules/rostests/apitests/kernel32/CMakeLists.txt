@@ -426,6 +426,7 @@ list(APPEND PCH_SKIP_SOURCE
     ThreadpoolHelpers.c
     ProcessModules.c
     SmallHelpers.c
+    TlsAndLocalTime.c
     testlist.c)
 
 add_executable(kernel32_apitest
