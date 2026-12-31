@@ -390,10 +390,10 @@ static void QuerySecret(BCRYPT_SECRET_HANDLE Secret, PCWSTR Kdf)
     ok(Status == STATUS_SUCCESS && Result == Size, "%S: queried size: 0x%08lx, %lu bytes\n", Kdf, Status, Result);
 }
 
-/* RFC 7518 has the secret in big endian; the raw secret is little endian, and a short buffer gets its start */
+/* RFC 7518 has the secret in big endian; the raw secret is little endian */
 static void TestRawSecret(BCRYPT_SECRET_HANDLE Secret)
 {
-    static const ULONG Sizes[] = { 32, 31, 16, 1, 40 };
+    static const ULONG Sizes[] = { 32, 40 };
     UCHAR BigEndian[32], Output[41];
     ULONG Index, Byte, Wrong, Size, Result;
     NTSTATUS Status;

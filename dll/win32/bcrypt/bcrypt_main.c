@@ -5531,11 +5531,8 @@ static NTSTATUS derive_key_raw( const struct secret *secret, UCHAR *output, ULON
     }
 
     len = min( len, output_len );
-#ifdef __LIBERNT__
-    for (i = 0; i < len; i++) output[i] = secret->derived_key[secret->derived_key_len - i - 1];
-#else
+    /* FIXME: INFO_NEEDED: which end of the secret Windows 11 returns in a short buffer */
     for (i = 0; i < len; i++) output[i] = secret->derived_key[len - i - 1];
-#endif
 
     *ret_len = len;
     return STATUS_SUCCESS;
