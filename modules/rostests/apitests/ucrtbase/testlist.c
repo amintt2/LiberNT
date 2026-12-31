@@ -585,6 +585,8 @@ extern void func_complex_forms(void);
 extern void func_o_string(void);
 extern void func_o_ctype(void);
 extern void func_o_convert(void);
+extern void func_o_mbchar(void);
+extern void func_o_mbwide(void);
 
 const struct test winetest_testlist[] =
 {
@@ -1169,5 +1171,7 @@ const struct test winetest_testlist[] =
     { "o_string", func_o_string },
     { "o_ctype", func_o_ctype },
     { "o_convert", func_o_convert },
+    { "o_mbchar", func_o_mbchar },
+    { "o_mbwide", func_o_mbwide },
     { 0, 0 }
 };
