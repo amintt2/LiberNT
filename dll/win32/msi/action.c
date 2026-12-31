@@ -7475,7 +7475,10 @@ static UINT ITERATE_RemoveEnvironmentString( MSIRECORD *rec, LPVOID param )
     MSIPACKAGE *package = param;
     LPCWSTR name, value, component;
     WCHAR *p, *q, *deformatted = NULL, *new_value = NULL;
-    DWORD flags, type, size, len, len_value = 0, len_new_value;
+    DWORD flags, type, size, len_value = 0, len_new_value;
+#ifndef __LIBERNT__
+    DWORD len;
+#endif
     HKEY env = NULL;
     MSICOMPONENT *comp;
     MSIRECORD *uirow;
@@ -7562,6 +7565,26 @@ static UINT ITERATE_RemoveEnvironmentString( MSIRECORD *rec, LPVOID param )
         goto done;
 
     len_new_value = size / sizeof(WCHAR) - 1;
+#ifdef __LIBERNT__
+    /* A value without [~] is the whole variable. A part of a list can hold separators itself. */
+    if (value && !(flags & ENV_MOD_MASK))
+    {
+        if (!wcscmp( new_value, value )) new_value[0] = 0;
+        else goto done;
+    }
+    for (p = new_value; value && *p; p = q + 1)
+    {
+        if (!wcsncmp( p, value, len_value ) && (!p[len_value] || p[len_value] == ';'))
+        {
+            q = p + len_value;
+            if (*q) q++;
+            else if (p > new_value) p--;
+            memmove( p, q, (len_new_value - (q - new_value) + 1) * sizeof(WCHAR) );
+            break;
+        }
+        if (!(q = wcschr( p, ';' ))) break;
+    }
+#else
     p = q = new_value;
     for (;;)
     {
@@ -7576,6 +7599,7 @@ static UINT ITERATE_RemoveEnvironmentString( MSIRECORD *rec, LPVOID param )
         if (!*q) break;
         p = ++q;
     }
+#endif
 
     if (!new_value[0] || !value)
     {

@@ -5112,8 +5112,8 @@ static void test_envvar(void)
     CHECK_DEL_REG_STR(env, "MSITESTVAR14", ";1;");
     CHECK_DEL_REG_STR(env, "MSITESTVAR15", ";;1;;");
     CHECK_DEL_REG_STR(env, "MSITESTVAR16", " 1 ");
-    CHECK_DEL_REG_STR_TODO(env, "MSITESTVAR17", "1");
-    CHECK_DEL_REG_STR_TODO(env, "MSITESTVAR18", "1");
+    CHECK_DEL_REG_STR(env, "MSITESTVAR17", "1");
+    CHECK_DEL_REG_STR(env, "MSITESTVAR18", "1");
     CHECK_DEL_REG_STR(env, "MSITESTVAR23", "1");
     check_reg_str_type(env, "MSITESTVAR27", "0", REG_SZ);
     check_reg_str_type(env, "MSITESTVAR29", "%MSITESTVAR1%", REG_EXPAND_SZ);
