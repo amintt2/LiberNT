@@ -339,13 +339,47 @@ static void TestDynamicGroups(HANDLE Token)
     LocalFree(Made);
 }
 
+static DWORD WINAPI PolicyChanged(PVOID Context)
+{
+    return 0;
+}
+
+static void TestPolicyChange(void)
+{
+    HMODULE Module = GetModuleHandleW(L"authz.dll");
+    BOOL (WINAPI *Register)(PVOID *, LPTHREAD_START_ROUTINE, PVOID);
+    BOOL (WINAPI *Unregister)(PVOID);
+    PVOID Subscription = (PVOID)(ULONG_PTR)0x5555;
+    BOOL Result;
+
+    Register = (PVOID)GetProcAddress(Module, "AuthzRegisterCapChangeNotification");
+    Unregister = (PVOID)GetProcAddress(Module, "AuthzUnregisterCapChangeNotification");
+    ok(Register != NULL && Unregister != NULL, "a function is not exported\n");
+    if (Register == NULL || Unregister == NULL)
+        return;
+    SetLastError(0xdeadbeef);
+    Result = Register(&Subscription, PolicyChanged, NULL);
+    if (is_reactos())
+    {
+        ok(!Result && GetLastError() == ERROR_NOT_SUPPORTED && Subscription == NULL,
+           "a subscription that never reports: %d, %lu, %p\n", Result, GetLastError(), Subscription);
+        return;
+    }
+    ok(Result && Subscription != NULL, "register: %lu, %p\n", GetLastError(), Subscription);
+    if (Result)
+        ok(Unregister(Subscription), "unregister: %lu\n", GetLastError());
+}
+
 static void TestEventSource(void)
 {
-    static WCHAR Source[] = L"LiberNT authz test";
+    static const WCHAR Sources[] = L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\Security\\";
+    WCHAR Source[64], Path[160];
     AUTHZ_SOURCE_SCHEMA_REGISTRATION Registration = {0}, *Entries;
     WCHAR Text[MAX_PATH];
     DWORD Size = sizeof(Text), Count = 0, Length = 0, Index, Found = 0;
 
+    swprintf(Source, _countof(Source), L"LiberNT-authz-%08lx-%08lx", GetCurrentProcessId(), GetTickCount());
+    swprintf(Path, _countof(Path), L"%ls%ls", Sources, Source);
     Registration.szEventSourceName = Source;
     Registration.szEventMessageFile = L"%SystemRoot%\\System32\\authz.dll";
     if (!AuthzInstallSecurityEventSource(0, &Registration))
@@ -354,8 +388,7 @@ static void TestEventSource(void)
         skip("a security event source needs an administrator\n");
         return;
     }
-    ok(RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\Security\\LiberNT authz test",
-                    L"EventMessageFile", RRF_RT_REG_SZ, NULL, Text, &Size) == ERROR_SUCCESS &&
+    ok(RegGetValueW(HKEY_LOCAL_MACHINE, Path, L"EventMessageFile", RRF_RT_REG_SZ, NULL, Text, &Size) == ERROR_SUCCESS &&
        !wcscmp(Text, Registration.szEventMessageFile), "wrong message file\n");
     ok(!AuthzInstallSecurityEventSource(0, &Registration), "installed twice\n");
 
@@ -400,6 +433,7 @@ START_TEST(AccessCheck)
     TestCache(Context);
     TestClaims(Context);
     TestDynamicGroups(Token);
+    TestPolicyChange();
     TestEventSource();
     ok(AuthzFreeContext(Context), "AuthzFreeContext: %lu\n", GetLastError());
     ok(!AuthzFreeContext(NULL), "freed nothing\n");
