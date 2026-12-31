@@ -680,6 +680,114 @@ PMIB_IPNETTABLE getArpTable(void)
     return IpArpTable;
 }
 
+static DWORD openArpEntity(DWORD Index, HANDLE *TcpFile, TDIEntityID *Entity)
+{
+    TCP_REQUEST_QUERY_INFORMATION_EX Request = TCP_REQUEST_QUERY_INFORMATION_INIT;
+    TDIEntityID *Entities;
+    DWORD Count, Size, i;
+    ULONG Stats[2];
+    NTSTATUS Status;
+
+    Status = openTcpFile(TcpFile, FILE_READ_DATA | FILE_WRITE_DATA);
+    if (!NT_SUCCESS(Status))
+        return Status == STATUS_ACCESS_DENIED ? ERROR_ACCESS_DENIED : ERROR_NOT_SUPPORTED;
+    Status = tdiGetEntityIDSet(*TcpFile, &Entities, &Count);
+    if (!NT_SUCCESS(Status))
+    {
+        closeTcpFile(*TcpFile);
+        return RtlNtStatusToDosError(Status);
+    }
+
+    Request.ID.toi_class = INFO_CLASS_PROTOCOL;
+    Request.ID.toi_type = INFO_TYPE_PROVIDER;
+    Request.ID.toi_id = IP_MIB_STATS_ID;
+    for (i = 0; i < Count; i++)
+    {
+        if (Entities[i].tei_entity != AT_ENTITY)
+            continue;
+        Request.ID.toi_entity = Entities[i];
+        if (DeviceIoControl(*TcpFile, IOCTL_TCP_QUERY_INFORMATION_EX, &Request, sizeof(Request),
+                            Stats, sizeof(Stats), &Size, NULL) &&
+            Size == sizeof(Stats) && Stats[1] == Index)
+        {
+            break;
+        }
+    }
+    if (i < Count)
+        *Entity = Entities[i];
+    tdiFreeThingSet(Entities);
+    if (i < Count)
+        return NO_ERROR;
+    closeTcpFile(*TcpFile);
+    return ERROR_INVALID_PARAMETER;
+}
+
+static DWORD writeArpEntry(HANDLE TcpFile, TDIEntityID Entity, const MIB_IPNETROW *Row)
+{
+    TCP_REQUEST_SET_INFORMATION_EX_ARP_ENTRY Request = { 0 };
+    DWORD Size;
+
+    Request.Req.ID.toi_entity = Entity;
+    Request.Req.ID.toi_class = INFO_CLASS_PROTOCOL;
+    Request.Req.ID.toi_type = INFO_TYPE_PROVIDER;
+    Request.Req.ID.toi_id = IP_MIB_ARPTABLE_ENTRY_ID;
+    Request.Req.BufferSize = sizeof(*Row);
+    memcpy(Request.Req.Buffer, Row, sizeof(*Row));
+    return DeviceIoControl(TcpFile, IOCTL_TCP_SET_INFORMATION_EX, &Request, sizeof(Request),
+                           NULL, 0, &Size, NULL) ? NO_ERROR : GetLastError();
+}
+
+DWORD setArpEntry(PMIB_IPNETROW Row)
+{
+    TDIEntityID Entity;
+    HANDLE TcpFile;
+    ULONG Address;
+    DWORD Error;
+
+    if (!Row || Row->dwType < MIB_IPNET_TYPE_INVALID || Row->dwType > MIB_IPNET_TYPE_STATIC)
+        return ERROR_INVALID_PARAMETER;
+    Address = ntohl(Row->dwAddr);
+    if (!(Address >> 24) || Address >> 24 == 127 || Address == INADDR_BROADCAST)
+        return ERROR_INVALID_PARAMETER;
+    if (Row->dwType != MIB_IPNET_TYPE_INVALID && (!Row->dwPhysAddrLen || Row->dwPhysAddrLen > MAXLEN_PHYSADDR))
+        return ERROR_INVALID_PARAMETER;
+
+    Error = openArpEntity(Row->dwIndex, &TcpFile, &Entity);
+    if (Error)
+        return Error;
+    Error = writeArpEntry(TcpFile, Entity, Row);
+    closeTcpFile(TcpFile);
+    return Error;
+}
+
+DWORD flushArpTable(DWORD Index)
+{
+    PMIB_IPNETROW Rows = NULL;
+    TDIEntityID Entity;
+    HANDLE TcpFile;
+    DWORD Count = 0, Error, i;
+    NTSTATUS Status;
+
+    Error = openArpEntity(Index, &TcpFile, &Entity);
+    if (Error)
+        return Error;
+    Status = tdiGetSetOfThings(TcpFile, INFO_CLASS_PROTOCOL, INFO_TYPE_PROVIDER, IP_MIB_ARPTABLE_ENTRY_ID,
+                               AT_ENTITY, Entity.tei_instance, 0, sizeof(*Rows), (PVOID *)&Rows, &Count);
+    if (!NT_SUCCESS(Status))
+        Error = RtlNtStatusToDosError(Status);
+    for (i = 0; !Error && i < Count; i++)
+    {
+        Rows[i].dwType = MIB_IPNET_TYPE_INVALID;
+        Error = writeArpEntry(TcpFile, Entity, &Rows[i]);
+        if (Error == ERROR_NOT_FOUND)
+            Error = NO_ERROR;
+    }
+    if (Rows)
+        tdiFreeThingSet(Rows);
+    closeTcpFile(TcpFile);
+    return Error;
+}
+
 struct _TABLE_CALL
 {
     DWORD TOIID;

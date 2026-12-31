@@ -237,15 +237,13 @@ DWORD WINAPI CreateIpForwardEntry(PMIB_IPFORWARDROW pRoute)
  * RETURNS
  *  Success: NO_ERROR
  *  Failure: error code from winerror.h
- *
- * FIXME
- *  Stub, always returns NO_ERROR.
  */
 DWORD WINAPI CreateIpNetEntry(PMIB_IPNETROW pArpEntry)
 {
-  FIXME("(pArpEntry %p)\n", pArpEntry);
-  /* could use SIOCSARP on systems that support it, not sure I want to */
-  return 0;
+    TRACE("(pArpEntry %p)\n", pArpEntry);
+
+    if (!pArpEntry || pArpEntry->dwType == MIB_IPNET_TYPE_INVALID) return ERROR_INVALID_PARAMETER;
+    return setArpEntry(pArpEntry);
 }
 
 
@@ -474,15 +472,18 @@ DWORD WINAPI DeleteIpForwardEntry(PMIB_IPFORWARDROW pRoute)
  * RETURNS
  *  Success: NO_ERROR
  *  Failure: error code from winerror.h
- *
- * FIXME
- *  Stub, returns NO_ERROR.
  */
 DWORD WINAPI DeleteIpNetEntry(PMIB_IPNETROW pArpEntry)
 {
-  FIXME("(pArpEntry %p): stub\n", pArpEntry);
-  /* could use SIOCDARP on systems that support it, not sure I want to */
-  return 0;
+    MIB_IPNETROW row = {0};
+
+    TRACE("(pArpEntry %p)\n", pArpEntry);
+
+    if (!pArpEntry) return ERROR_INVALID_PARAMETER;
+    row.dwIndex = pArpEntry->dwIndex;
+    row.dwAddr = pArpEntry->dwAddr;
+    row.dwType = MIB_IPNET_TYPE_INVALID;
+    return setArpEntry(&row);
 }
 
 
@@ -548,15 +549,12 @@ DWORD WINAPI EnableRouter(HANDLE * pHandle, OVERLAPPED * pOverlapped)
  * RETURNS
  *  Success: NO_ERROR
  *  Failure: error code from winerror.h
- *
- * FIXME
- *  Stub, returns ERROR_NOT_SUPPORTED.
  */
 DWORD WINAPI FlushIpNetTable(DWORD dwIfIndex)
 {
-  FIXME("(dwIfIndex 0x%08lx): stub\n", dwIfIndex);
-  /* this flushes the arp cache of the given index */
-  return ERROR_NOT_SUPPORTED;
+    TRACE("(dwIfIndex 0x%08lx)\n", dwIfIndex);
+
+    return flushArpTable(dwIfIndex);
 }
 
 /******************************************************************
@@ -4856,15 +4854,12 @@ DWORD WINAPI SetIpForwardEntry(PMIB_IPFORWARDROW pRoute)
  * RETURNS
  *  Success: NO_ERROR
  *  Failure: error code from winerror.h
- *
- * FIXME
- *  Stub, returns NO_ERROR.
  */
 DWORD WINAPI SetIpNetEntry(PMIB_IPNETROW pArpEntry)
 {
-  FIXME("(pArpEntry %p): stub\n", pArpEntry);
-  /* same as CreateIpNetEntry here, could use SIOCSARP, not sure I want to */
-  return 0;
+    TRACE("(pArpEntry %p)\n", pArpEntry);
+
+    return setArpEntry(pArpEntry);
 }
 
 

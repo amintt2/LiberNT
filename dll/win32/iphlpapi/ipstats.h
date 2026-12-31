@@ -93,6 +93,9 @@ DWORD getNumArpEntries(void);
  */
 PMIB_IPNETTABLE getArpTable(void);
 
+DWORD setArpEntry(PMIB_IPNETROW Row);
+DWORD flushArpTable(DWORD Index);
+
 /* Returns the number of entries in the UDP state table. */
 DWORD getNumUdpEntries(void);
 
