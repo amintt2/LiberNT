@@ -3047,6 +3047,18 @@ HKLM,"SYSTEM\CurrentControlSet\Services\NlaSvc","Start",0x00010001,0x00000002
 HKLM,"SYSTEM\CurrentControlSet\Services\NlaSvc","Type",0x00010001,0x00000010
 HKLM,"SYSTEM\CurrentControlSet\Services\NlaSvc\Parameters\Internet","",0x00000000,""
 
+; File name index of the search bar
+; TODO: start it by itself (Start 2) when lntindex_apitest has passed. Until then the search bar finds recent files only
+HKLM,"SYSTEM\CurrentControlSet\Services\LntIndex","DelayedAutostart",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\LntIndex","Description",0x00000000,"Finds files by name for the search bar. Every user only gets names from folders they can open."
+HKLM,"SYSTEM\CurrentControlSet\Services\LntIndex","DisplayName",0x00000000,"File Name Index"
+HKLM,"SYSTEM\CurrentControlSet\Services\LntIndex","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\LntIndex","ImagePath",0x00020000,"%SystemRoot%\system32\lntindex.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\LntIndex","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\LntIndex","RequiredPrivileges",0x00010000,"SeChangeNotifyPrivilege","SeImpersonatePrivilege"
+HKLM,"SYSTEM\CurrentControlSet\Services\LntIndex","Start",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Services\LntIndex","Type",0x00010001,0x00000010
+
 ; Winsock transports and catalogs
 HKLM,"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\WinSock","UseDelayedAcceptance",0x00010001,0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\WinSock","MaxSockAddrLength",0x00010001,0x00000010

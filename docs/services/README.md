@@ -23,6 +23,10 @@ If your service needs another one, say so:
 
 In safe mode only the services allowed for it start.
 
+## Other pages
+
+- [File name index](file-name-index.md)
+
 ## Source
 
 `ScmAutoStartServices`, `ScmStartDependencies` and `ScmWaitForDependency` in `base/system/services/database.c`, and the group list in `groupdb.c`.
