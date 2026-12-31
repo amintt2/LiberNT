@@ -154,7 +154,7 @@ public:
     LRESULT OnMouseLeave(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         m_bTracking = FALSE;
-        m_bHot = FALSE;
+        m_bHot = ::GetFocus() == m_hWnd;
         Invalidate(FALSE);
         return 0;
     }
@@ -450,7 +450,7 @@ public:
     {
         m_TipIcon = -1;
         m_bTracking = FALSE;
-        m_bHot = FALSE;
+        m_bHot = ::GetFocus() == m_hWnd;
         Invalidate(FALSE);
         return 0;
     }
@@ -1068,8 +1068,11 @@ public:
             return FALSE;
         if (!lParam)
         {
-            m_FocusReturn = GetForegroundWindow();
-            ::SetForegroundWindow(GetAncestor(m_hWnd, GA_ROOT));
+            HWND Taskbar = GetAncestor(m_hWnd, GA_ROOT), Foreground = GetForegroundWindow();
+
+            if (Foreground != Taskbar)
+                m_FocusReturn = Foreground;
+            ::SetForegroundWindow(Taskbar);
             ::SetFocus(m_bChevron ? m_Chevron.m_hWnd : m_QuickSettings.m_hWnd);
         }
         else if (wParam == VK_ESCAPE)
