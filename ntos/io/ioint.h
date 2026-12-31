@@ -15,6 +15,11 @@
 #define IOP_FILE_OBJECT_EXT_FILTER        0x0004
 #define IOP_FILE_OBJECT_EXT_IGNORE_SHARING 0x0008
 #define IOP_FILE_OBJECT_EXT_SHADOW_FILE    0x0010
+#define IOP_FILE_OBJECT_EXT_COPY_SOURCE    0x0020
+#define IOP_FILE_OBJECT_EXT_COPY_DESTINATION 0x0040
+
+/* A plain create has no pipe parameters, so that member of its open packet points to its oplock keys */
+#define IOP_EX_CREATE_OPLOCK_KEYS 0x100000000LL
 
 #define IOP_DEVICE_LIST_MASK 0x00000003
 
