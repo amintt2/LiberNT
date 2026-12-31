@@ -525,8 +525,10 @@ ULONG CDECL ldap_search_ext_sA( LDAP *, char *, ULONG, char *, char **, ULONG, L
                                 struct l_timeval *, ULONG, WLDAP32_LDAPMessage ** );
 ULONG CDECL ldap_search_ext_sW( LDAP *, WCHAR *, ULONG, WCHAR *, WCHAR **, ULONG, LDAPControlW **, LDAPControlW **,
                                 struct l_timeval *, ULONG, WLDAP32_LDAPMessage ** );
+#ifdef __LIBERNT__
 LDAPSearch * CDECL ldap_search_init_pageW( LDAP *, WCHAR *, ULONG, WCHAR *, WCHAR **, ULONG, LDAPControlW **,
                                            LDAPControlW **, ULONG, ULONG, LDAPSortKeyW ** );
+#endif
 ULONG CDECL ldap_get_paged_count( LDAP *, LDAPSearch *, ULONG *, WLDAP32_LDAPMessage * );
 ULONG CDECL ldap_parse_resultA( LDAP *, WLDAP32_LDAPMessage *, ULONG *, char **, char **, char ***,
                                 LDAPControlA ***, BOOLEAN );
@@ -1544,15 +1546,23 @@ static inline LDAPVLVInfo *vlvinfoWtoU( const WLDAP32_LDAPVLVInfo *info )
         ret->ldvlv_after_count   = info->ldvlv_after_count;
         ret->ldvlv_offset        = info->ldvlv_offset;
         ret->ldvlv_count         = info->ldvlv_count;
+#ifdef __LIBERNT__
         ret->ldvlv_attrvalue = NULL;
         ret->ldvlv_context = NULL;
         /* both values are optional */
         if (info->ldvlv_attrvalue && !(ret->ldvlv_attrvalue = bervalWtoU( info->ldvlv_attrvalue )))
+#else
+        if (!(ret->ldvlv_attrvalue = bervalWtoU( info->ldvlv_attrvalue )))
+#endif
         {
             free( ret );
             return NULL;
         }
+#ifdef __LIBERNT__
         if (info->ldvlv_context && !(ret->ldvlv_context = bervalWtoU( info->ldvlv_context )))
+#else
+        if (!(ret->ldvlv_context = bervalWtoU( info->ldvlv_context )))
+#endif
         {
             free( ret->ldvlv_attrvalue );
             free( ret );

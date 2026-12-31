@@ -69,8 +69,12 @@ ULONG CDECL ldap_parse_extended_resultW( LDAP *ld, WLDAP32_LDAPMessage *result, 
     if (!result) return WLDAP32_LDAP_NO_RESULTS_RETURNED;
     else
     {
+#ifdef __LIBERNT__
         ret = map_error( ldap_parse_extended_result( CTX(ld), MSG(result), &oidU, &dataU, 0 ) );
         if (free) WLDAP32_ldap_msgfree( result );
+#else
+        ret = map_error( ldap_parse_extended_result( CTX(ld), result, &oidU, &dataU, free ) );
+#endif
     }
     if (oid && oidU)
     {
@@ -123,14 +127,22 @@ ULONG CDECL ldap_parse_referenceW( LDAP *ld, WLDAP32_LDAPMessage *message, WCHAR
 
     TRACE( "(%p, %p, %p)\n", ld, message, referrals );
 
+#ifdef __LIBERNT__
     if (ld && message) ret = map_error( ldap_parse_reference( CTX(ld), MSG(message), &referralsU, NULL, 0 ) );
+#else
+    if (ld) ret = map_error( ldap_parse_reference( CTX(ld), message, &referralsU, NULL, 0 ) );
+#endif
 
     if (referralsU)
     {
         WCHAR **ref;
         if ((ref = strarrayUtoW( referralsU ))) *referrals = ref;
         else ret = WLDAP32_LDAP_NO_MEMORY;
+#ifdef __LIBERNT__
         ldap_memvfree( (void **)referralsU );
+#else
+        ldap_memfree( referralsU );
+#endif
     }
     return ret;
 }
@@ -182,17 +194,28 @@ ULONG CDECL ldap_parse_resultW( LDAP *ld, WLDAP32_LDAPMessage *result, ULONG *re
     if (!result) return WLDAP32_LDAP_NO_RESULTS_RETURNED;
 
     ret = map_error( ldap_parse_result( CTX(ld), MSG(result), (int *)retcode, &matchedU, &errorU, &referralsU,
+#ifdef __LIBERNT__
                                         &serverctrlsU, 0 ) );
+#else
+                                        &serverctrlsU, free ) );
+#endif
 
     if (matched) *matched = strUtoW( matchedU );
     if (error) *error = strUtoW( errorU );
     if (referrals) *referrals = strarrayUtoW( referralsU );
     if (serverctrls) *serverctrls = controlarrayUtoW( serverctrlsU );
 
+#ifdef __LIBERNT__
     if (free) WLDAP32_ldap_msgfree( result );
     ldap_memfree( matchedU );
     ldap_memfree( errorU );
     ldap_memvfree( (void **)referralsU );
+#else
+    if (free) ldap_msgfree( result );
+    ldap_memfree( matchedU );
+    ldap_memfree( errorU );
+    ldap_memfree( referralsU );
+#endif
     ldap_controls_free( serverctrlsU );
     return ret;
 }
@@ -291,7 +314,11 @@ int CDECL ldap_parse_vlv_controlW( LDAP *ld, LDAPControlW **control, ULONG *targ
 {
     int ret, pos, count;
     LDAPControl **controlU, *vlvcontrolU = NULL;
+#ifdef __LIBERNT__
     struct berval *ctxU = NULL;
+#else
+    struct berval *ctxU;
+#endif
     unsigned int i;
 
     TRACE( "(%p, %p, %p, %p, %p, %p)\n", ld, control, targetpos, listcount, context, errcode );
@@ -314,9 +341,14 @@ int CDECL ldap_parse_vlv_controlW( LDAP *ld, LDAPControlW **control, ULONG *targ
     ret = map_error( ldap_parse_vlvresponse_control( CTX(ld), vlvcontrolU, &pos, &count, &ctxU, errcode ) );
     if (ret == WLDAP32_LDAP_SUCCESS)
     {
+#ifdef __LIBERNT__
         struct WLDAP32_berval *bv = NULL;
         /* the context is optional */
         if (!ctxU || (bv = bervalUtoW( ctxU )))
+#else
+        struct WLDAP32_berval *bv;
+        if ((bv = bervalUtoW( ctxU )))
+#endif
         {
             *context = bv;
             *targetpos = pos;

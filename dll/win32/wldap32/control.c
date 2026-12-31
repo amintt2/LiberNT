@@ -168,10 +168,14 @@ INT CDECL ldap_create_vlv_controlW( LDAP *ld, WLDAP32_LDAPVLVInfo *info, UCHAR c
     ret = map_error( ldap_create_vlv_control( CTX(ld), infoU, &controlU ) );
     if (ret == WLDAP32_LDAP_SUCCESS)
     {
+#ifdef __LIBERNT__
         LDAPControlW *controlW;
 
         controlU->ldctl_iscritical = critical;
         controlW = controlUtoW( controlU );
+#else
+        LDAPControlW *controlW = controlUtoW( controlU );
+#endif
         if (controlW) *control = controlW;
         else ret = WLDAP32_LDAP_NO_MEMORY;
         ldap_control_free( controlU );

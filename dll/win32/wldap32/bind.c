@@ -337,7 +337,11 @@ ULONG CDECL ldap_sasl_bind_sW( LDAP *ld, const PWCHAR dn, const PWCHAR mechanism
     ULONG ret;
     char *dnU, *mechanismU = NULL;
     LDAPControl **serverctrlsU = NULL, **clientctrlsU = NULL;
+#ifdef __LIBERNT__
     struct berval *dataU = NULL, credU;
+#else
+    struct berval *dataU, credU;
+#endif
 
     TRACE( "(%p, %s, %s, %p, %p, %p, %p)\n", ld, debugstr_w(dn),
            debugstr_w(mechanism), cred, serverctrls, clientctrls, serverdata );
@@ -358,9 +362,13 @@ ULONG CDECL ldap_sasl_bind_sW( LDAP *ld, const PWCHAR dn, const PWCHAR mechanism
     if (ret == WLDAP32_LDAP_SUCCESS)
     {
         BERVAL *ptr;
+#ifdef __LIBERNT__
         /* the server credentials are optional */
         if (!dataU) *serverdata = NULL;
         else if (!(ptr = bervalUtoW( dataU ))) ret = WLDAP32_LDAP_NO_MEMORY;
+#else
+        if (!(ptr = bervalUtoW( dataU ))) ret = WLDAP32_LDAP_NO_MEMORY;
+#endif
         else *serverdata = ptr;
         ber_bvfree( dataU );
     }

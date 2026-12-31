@@ -276,6 +276,7 @@ LDAPSearch * CDECL ldap_search_init_pageA( LDAP *ld, char *dn, ULONG scope, char
                                            ULONG attrsonly, LDAPControlA **serverctrls, LDAPControlA **clientctrls,
                                            ULONG timelimit, ULONG sizelimit, LDAPSortKeyA **sortkeys )
 {
+#ifdef __LIBERNT__
     LDAPSearch *search = NULL;
     WCHAR *dnW = NULL, *filterW = NULL, **attrsW = NULL;
     LDAPControlW **serverctrlsW = NULL, **clientctrlsW = NULL;
@@ -305,6 +306,11 @@ exit:
     controlarrayfreeW( clientctrlsW );
     sortkeyarrayfreeW( sortkeysW );
     return search;
+#else
+    FIXME( "(%p, %s, %#lx, %s, %p, %#lx, %p, %p, %#lx, %#lx, %p)\n", ld, debugstr_a(dn), scope,
+           debugstr_a(filter), attrs, attrsonly, serverctrls, clientctrls, timelimit, sizelimit, sortkeys );
+    return NULL;
+#endif
 }
 
 LDAPSearch * CDECL ldap_search_init_pageW( LDAP *ld, WCHAR *dn, ULONG scope, WCHAR *filter, WCHAR **attrs,
