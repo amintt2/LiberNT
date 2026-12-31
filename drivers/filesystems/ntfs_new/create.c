@@ -2319,7 +2319,8 @@ static
 NTSTATUS
 NtfsRecheckOverwrittenFile(_In_ PVolumeContextBlock VolCB,
                            _In_ PFileContextBlock FileCB,
-                           _In_ ULONG RequestedAttributes)
+                           _In_ ULONG RequestedAttributes,
+                           _In_ ULONG Disposition)
 {
     NtfsFileBasicInformation Basic;
     PNtfsFileRecord FreshRecord = NULL;
@@ -2340,7 +2341,7 @@ NtfsRecheckOverwrittenFile(_In_ PVolumeContextBlock VolCB,
     if (NT_SUCCESS(Status))
         Status = NtfsFileRecordGetBasicInformation(FreshRecord, &Basic);
     if (NT_SUCCESS(Status) &&
-        ((Basic.FileAttributes & FILE_ATTRIBUTE_READONLY) ||
+        (((Basic.FileAttributes & FILE_ATTRIBUTE_READONLY) && Disposition != FILE_SUPERSEDE) ||
          (Basic.FileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) & ~RequestedAttributes)))
     {
         Status = STATUS_ACCESS_DENIED;
@@ -3932,7 +3933,7 @@ LookupName:
         ExAcquireResourceExclusiveLite(NtfsGetMainResource(FileCB), TRUE);
         ExAcquireResourceExclusiveLite(NtfsGetPagingIoResource(FileCB), TRUE);
         NtfsAcquireMetadata(VolCB);
-        Status = NtfsRecheckOverwrittenFile(VolCB, FileCB, IrpSp->Parameters.Create.FileAttributes);
+        Status = NtfsRecheckOverwrittenFile(VolCB, FileCB, IrpSp->Parameters.Create.FileAttributes, Disposition);
         if (NT_SUCCESS(Status) && !FileCB->RequestedStream)
         {
             Status = NtfsFileRecordDeleteExternalBacking(FileCB->FileRec);
