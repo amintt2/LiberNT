@@ -70,7 +70,9 @@ static HRESULT WINAPI com_stream_Read(IStream *iface, void *data, ULONG size, UL
     hr = IMFByteStream_Read(impl_from_IStream(iface)->bytestream, data, size, &done);
     if (read_size)
         *read_size = done;
-    return hr;
+    if (FAILED(hr))
+        return hr;
+    return done < size ? S_FALSE : S_OK;
 }
 
 static HRESULT WINAPI com_stream_Write(IStream *iface, const void *data, ULONG size, ULONG *written)

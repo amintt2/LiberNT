@@ -93,7 +93,13 @@ Test_Stream(void)
     ok(FAILED(hr), "seeking before the start gave %#lx\n", hr);
     memset(Buffer, 0, sizeof(Buffer));
     hr = IStream_Read(Stream, Buffer, sizeof(Buffer), &Done);
-    ok(SUCCEEDED(hr) && Done == 8 && !strcmp(Buffer, "89abcdef"), "Read returned %#lx, %lu, %s\n", hr, Done, Buffer);
+    ok(hr == S_FALSE && Done == 8 && !strcmp(Buffer, "89abcdef"), "Read returned %#lx, %lu, %s\n", hr, Done, Buffer);
+    Done = 0xdead;
+    hr = IStream_Read(Stream, Buffer, sizeof(Buffer), &Done);
+    ok(hr == S_FALSE && Done == 0, "Read at the end returned %#lx, %lu\n", hr, Done);
+    SeekStream(Stream, 8, STREAM_SEEK_SET, &Position);
+    hr = IStream_Read(Stream, Buffer, 8, &Done);
+    ok(hr == S_OK && Done == 8, "a full Read returned %#lx, %lu\n", hr, Done);
 
     hr = IStream_Stat(Stream, &Stat, STATFLAG_NONAME);
     ok(hr == S_OK, "Stat returned %#lx\n", hr);
