@@ -577,6 +577,7 @@ search_lfind.c
     o_console.c
     SpawnEnvironment.c
     o_process.c
+    o_gamma.c
     testlist.c
     _mbctohira_l.c
 )
