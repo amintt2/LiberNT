@@ -605,6 +605,27 @@ BOOL SHELL_DeleteDirectoryW(FILE_OPERATION *op, LPCWSTR pszDir, BOOL bShowUI)
         return FALSE;
     }
 
+    /* A junction or a link goes alone: what is behind it does not belong to this directory */
+    DWORD dwAttributes = GetFileAttributesW(pszDir);
+    if (dwAttributes == INVALID_FILE_ATTRIBUTES)
+    {
+        if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)
+            return FALSE;
+    }
+    else if (dwAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+    {
+        if (FAILED(FileOpCallback(op, FOCE_PREDELETEITEM, pszDir, NULL, dwAttributes)))
+            return FALSE;
+        if (bShowUI && !SHELL_ConfirmDialogW(op->hWndOwner, ASK_DELETE_FOLDER, pszDir, NULL))
+            return FALSE;
+        DWORD dwError = SHNotifyRemoveDirectoryW(pszDir);
+        FileOpCallback(op, FOCE_POSTDELETEITEM, pszDir, NULL, dwAttributes, HRESULT_FROM_WIN32(dwError));
+        if (dwError == ERROR_SUCCESS)
+            _OperationItemComplete(op, 0);
+        SetLastError(dwError);
+        return dwError == ERROR_SUCCESS;
+    }
+
     /* Make sure the directory exists before eventually prompting the user */
     CStringW szPattern = SH32AppendFileOpPath(pszDir, L"*");
     hFind = FindFirstFileW((LPCWSTR)szPattern, &wfd);
