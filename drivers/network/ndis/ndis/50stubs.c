@@ -124,7 +124,7 @@ NdisAllocateFromBlockPool(
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 NDIS_STATUS
 EXPORT
@@ -132,9 +132,44 @@ NdisQueryBindInstanceName(
     OUT PNDIS_STRING  pAdapterInstanceName,
     IN NDIS_HANDLE  BindingContext)
 {
-    UNIMPLEMENTED;
+    PNDIS_BIND_HEADER Bind = BindingContext;
+    DEVICE_REGISTRY_PROPERTY Property = DevicePropertyFriendlyName;
+    PDEVICE_OBJECT PhysicalDeviceObject;
+    ULONG Length = 256, Needed;
+    NTSTATUS Status;
+    PWSTR Buffer;
 
-    return NDIS_STATUS_FAILURE;
+    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    ASSERT(Bind->Signature == NDIS_BIND_SIGNATURE);
+
+    RtlInitEmptyUnicodeString(pAdapterInstanceName, NULL, 0);
+
+    PhysicalDeviceObject = Bind->Adapter->NdisMiniportBlock.PhysicalDeviceObject;
+    if (!PhysicalDeviceObject || PhysicalDeviceObject == Bind->Adapter->NdisMiniportBlock.DeviceObject)
+        return NDIS_STATUS_FAILURE;
+
+    for (;;)
+    {
+        Buffer = ExAllocatePoolWithTag(NonPagedPool, Length + sizeof(WCHAR), NDIS_TAG);
+        if (!Buffer)
+            return NDIS_STATUS_RESOURCES;
+
+        Status = IoGetDeviceProperty(PhysicalDeviceObject, Property, Length, Buffer, &Needed);
+        if (NT_SUCCESS(Status))
+            break;
+
+        ExFreePoolWithTag(Buffer, NDIS_TAG);
+        if (Status == STATUS_BUFFER_TOO_SMALL && Needed > Length && Needed < UNICODE_STRING_MAX_BYTES)
+            Length = Needed;
+        else if (Property == DevicePropertyFriendlyName)
+            Property = DevicePropertyDeviceDescription;
+        else
+            return NDIS_STATUS_FAILURE;
+    }
+
+    Buffer[Needed / sizeof(WCHAR)] = UNICODE_NULL;
+    RtlInitUnicodeString(pAdapterInstanceName, Buffer);
+    return NDIS_STATUS_SUCCESS;
 }
 
 /*
@@ -344,7 +379,7 @@ NdisMPromoteMiniport(
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 NDIS_STATUS
 EXPORT
@@ -357,9 +392,16 @@ NdisMRemoveMiniport(
  *    NDIS 5.0
  */
 {
-    UNIMPLEMENTED;
+    PLOGICAL_ADAPTER Adapter = GET_LOGICAL_ADAPTER(MiniportAdapterHandle);
+    PDEVICE_OBJECT PhysicalDeviceObject = Adapter->NdisMiniportBlock.PhysicalDeviceObject;
 
-    return NDIS_STATUS_FAILURE;
+    if (!PhysicalDeviceObject || PhysicalDeviceObject == Adapter->NdisMiniportBlock.DeviceObject)
+        return NDIS_STATUS_FAILURE;
+
+    InterlockedOr((PLONG)&Adapter->NdisMiniportBlock.PnPFlags, PNP_DEVICE_FAILED);
+    IoInvalidateDeviceState(PhysicalDeviceObject);
+
+    return NDIS_STATUS_SUCCESS;
 }
 
 
@@ -408,7 +450,7 @@ NdisIMAssociateMiniport(
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 NDIS_STATUS
 EXPORT
@@ -422,8 +464,10 @@ NdisIMCancelInitializeDeviceInstance(
  *    NDIS 5.0
  */
 {
-    UNIMPLEMENTED;
+    UNREFERENCED_PARAMETER(DriverHandle);
+    UNREFERENCED_PARAMETER(DeviceInstance);
 
+    /* NdisIMInitializeDeviceInstanceEx initializes the instance before it returns, so none is ever left to cancel */
     return NDIS_STATUS_FAILURE;
 }
 

@@ -1607,10 +1607,17 @@ Ndis6DispatchPnp(
             }
             return Ndis6PassThroughIrp(LowerDevice, Irp);
 
+        case IRP_MN_QUERY_PNP_DEVICE_STATE:
+            if (Adapter->NdisMiniportBlock.PnPFlags & PNP_DEVICE_FAILED)
+            {
+                Irp->IoStatus.Information |= PNP_DEVICE_FAILED;
+                Irp->IoStatus.Status = STATUS_SUCCESS;
+            }
+            return Ndis6PassThroughIrp(LowerDevice, Irp);
+
         default:
             /* Every other PnP IRP — IRP_MN_QUERY_INTERFACE (critical:
              * BUS_INTERFACE_STANDARD), IRP_MN_QUERY_CAPABILITIES,
-             * IRP_MN_QUERY_PNP_DEVICE_STATE,
              * IRP_MN_QUERY_DEVICE_RELATIONS, IRP_MN_QUERY_ID,
              * IRP_MN_QUERY_BUS_INFORMATION, etc. — pass through to PCI. */
             return Ndis6PassThroughIrp(LowerDevice, Irp);

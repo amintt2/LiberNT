@@ -303,14 +303,11 @@ Ndis6BuildBindParameters(
 
 typedef struct _NDIS6_BIND_OPERATION
 {
-    ULONG Signature;
-    PLOGICAL_ADAPTER Adapter;
+    NDIS_BIND_HEADER Header;
     KEVENT CompleteEvent;
     volatile LONG Completed;
     NDIS_STATUS CompletionStatus;
 } NDIS6_BIND_OPERATION, *PNDIS6_BIND_OPERATION;
-
-#define NDIS6_BIND_OPERATION_SIGNATURE 'bBNn'
 
 VOID
 EXPORT
@@ -321,7 +318,7 @@ NdisCompleteBindAdapterEx(
     PNDIS6_BIND_OPERATION Operation = BindAdapterContext;
 
     if (Operation == NULL ||
-        Operation->Signature != NDIS6_BIND_OPERATION_SIGNATURE)
+        Operation->Header.Signature != NDIS_BIND_SIGNATURE)
     {
         return;
     }
@@ -430,8 +427,8 @@ Ndis6InvokeProtocolBind(
     }
 
     RtlZeroMemory(&Operation, sizeof(Operation));
-    Operation.Signature = NDIS6_BIND_OPERATION_SIGNATURE;
-    Operation.Adapter = Adapter;
+    Operation.Header.Signature = NDIS_BIND_SIGNATURE;
+    Operation.Header.Adapter = Adapter;
     Operation.CompletionStatus = NDIS_STATUS_PENDING;
     KeInitializeEvent(&Operation.CompleteEvent, NotificationEvent, FALSE);
 
@@ -452,7 +449,7 @@ Ndis6InvokeProtocolBind(
             : (NDIS_STATUS)WaitStatus;
     }
 
-    Operation.Signature = 0;
+    Operation.Header.Signature = 0;
     ExFreePoolWithTag(ProtocolSection.Buffer, NDIS6_TAG);
     return Status;
 }
@@ -1430,8 +1427,8 @@ NdisOpenAdapterEx(
      * not an adapter handle: protocols may retain it only until they complete
      * a pending bind through NdisCompleteBindAdapterEx. */
     BindOperation = (PNDIS6_BIND_OPERATION)BindContext;
-    Adapter = (BindOperation->Signature == NDIS6_BIND_OPERATION_SIGNATURE)
-        ? BindOperation->Adapter
+    Adapter = (BindOperation->Header.Signature == NDIS_BIND_SIGNATURE)
+        ? BindOperation->Header.Adapter
         : NULL;
     if (Adapter == NULL)
     {

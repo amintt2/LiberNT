@@ -30,6 +30,8 @@ typedef struct _ADAPTER_BINDING {
     PLOGICAL_ADAPTER  Adapter;                  /* Adapter opened by protocol */
     EX_RUNDOWN_REF    RundownRef;               /* Pending send/request/transfer ownership */
     volatile LONG     Closing;                  /* Blocks new asynchronous operations */
+    WORK_QUEUE_ITEM   CoWorkItem;               /* Announces the address families of the adapter */
+    ULONGLONG         CoSequence;               /* Order of this binding among the address families */
 } ADAPTER_BINDING, *PADAPTER_BINDING;
 
 static __inline BOOLEAN
@@ -72,9 +74,18 @@ typedef struct _NDIS_UNBIND_CONTEXT {
     NDIS_STATUS Status;
 } NDIS_UNBIND_CONTEXT, *PNDIS_UNBIND_CONTEXT;
 
+/* Common start of the bind contexts of NDIS 5 and NDIS 6 protocols */
+#define NDIS_BIND_SIGNATURE 'bBNn'
+
+typedef struct _NDIS_BIND_HEADER {
+    ULONG            Signature;
+    PLOGICAL_ADAPTER Adapter;
+} NDIS_BIND_HEADER, *PNDIS_BIND_HEADER;
+
 typedef struct _NDIS_BIND_CONTEXT {
-    KEVENT      Event;
-    NDIS_STATUS Status;
+    NDIS_BIND_HEADER Header;
+    KEVENT           Event;
+    NDIS_STATUS      Status;
 } NDIS_BIND_CONTEXT, *PNDIS_BIND_CONTEXT;
 
 PLOGICAL_ADAPTER

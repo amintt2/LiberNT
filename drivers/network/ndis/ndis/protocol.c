@@ -11,6 +11,7 @@
  */
 
 #include "ndissys.h"
+#include "condis.h"
 #include "ndis6_internal.h"
 
 #define SERVICES_KEY L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\"
@@ -934,6 +935,7 @@ NdisCloseAdapter(
      * asynchronous send, request, and transfer completion has returned. */
     ExInterlockedRemoveEntryList(&AdapterBinding->AdapterListEntry, &AdapterBinding->Adapter->NdisMiniportBlock.Lock);
     ExWaitForRundownProtectionRelease(&AdapterBinding->RundownRef);
+    NdisCoBindingClosing(AdapterBinding);
 
     /* Keep the protocol block linked until rundown completes so completion
      * callbacks cannot race NdisDeregisterProtocol freeing it. */
@@ -1115,9 +1117,10 @@ NdisOpenAdapter(
         }
     }
 
-  MiniDereferenceAdapter(Adapter);
-
   *NdisBindingHandle = (NDIS_HANDLE)AdapterBinding;
+  NdisCoBindingOpened(AdapterBinding);
+
+  MiniDereferenceAdapter(Adapter);
 
   *Status = NDIS_STATUS_SUCCESS;
 }
@@ -1416,6 +1419,8 @@ ndisBindMiniportsToProtocol(OUT PNDIS_STATUS Status, IN PPROTOCOL_BINDING Protoc
             {
                 KeInitializeEvent(&BindContext.Event, NotificationEvent, FALSE);
                 BindContext.Status = NDIS_STATUS_SUCCESS;
+                BindContext.Header.Signature = NDIS_BIND_SIGNATURE;
+                BindContext.Header.Adapter = Adapter;
                 BindHandler(Status, &BindContext, &DeviceName, &RegistryPath, 0);
                 if (*Status == NDIS_STATUS_PENDING)
                 {

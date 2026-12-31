@@ -148,6 +148,9 @@ typedef struct _LOGICAL_ADAPTER
 
 #define GET_LOGICAL_ADAPTER(Handle)((PLOGICAL_ADAPTER)Handle)
 
+#define MINI_PACKET_REFERENCE_COUNT(Packet) ((Packet)->WrapperReserved[0])
+#define MINI_PACKET_INDICATION_ACTIVE(Packet) ((Packet)->WrapperReserved[sizeof(PVOID)])
+
 extern LIST_ENTRY MiniportListHead;
 extern KSPIN_LOCK MiniportListLock;
 extern LIST_ENTRY AdapterListHead;

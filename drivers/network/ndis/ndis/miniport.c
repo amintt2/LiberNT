@@ -12,6 +12,7 @@
  */
 
 #include "ndissys.h"
+#include "condis.h"
 
 #include <ndisguid.h>
 
@@ -255,8 +256,6 @@ MiniIndicateData(
   NDIS_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 }
 
-#define MINI_PACKET_REFERENCE_COUNT(Packet) ((Packet)->WrapperReserved[0])
-#define MINI_PACKET_INDICATION_ACTIVE(Packet) ((Packet)->WrapperReserved[sizeof(PVOID)])
 
 /*
  * @implemented
@@ -1708,9 +1707,10 @@ MiniDoRequest(
     }
     else
     {
+        ((PNDIS_REQUEST_MAC_BLOCK)NdisRequest->MacReserved)->Unknown4 = NULL;
         Status = (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.CoRequestHandler)(
             Adapter->NdisMiniportBlock.MiniportAdapterContext,
-            NULL, /* FIXME */
+            NULL,
             NdisRequest);
     }
 
@@ -2764,6 +2764,7 @@ NdisIPnPStartDevice(
   if (NdisStatus != NDIS_STATUS_SUCCESS)
     {
       NDIS_DbgPrint(MIN_TRACE, ("MiniportInitialize() failed for an adapter (%lx).\n", NdisStatus));
+      NdisCoAdapterStopping(Adapter);
       MiniRemoveAdapter(Adapter);
       if (Adapter->NdisMiniportBlock.Interrupt)
       {
@@ -2787,6 +2788,7 @@ NdisIPnPStartDevice(
   if (SelectedMediumIndex >= MEDIA_ARRAY_SIZE)
     {
       NDIS_DbgPrint(MIN_TRACE, ("MiniportInitialize() selected a bad index\n"));
+      NdisCoAdapterStopping(Adapter);
       MiniRemoveAdapter(Adapter);
       return NDIS_STATUS_UNSUPPORTED_MEDIA;
     }
@@ -2809,6 +2811,7 @@ NdisIPnPStartDevice(
             {
                MiniRemoveAdapter(Adapter);
                NDIS_DbgPrint(MIN_TRACE, ("MiniQueryInformation failed (%x)\n", NdisStatus));
+               NdisCoAdapterStopping(Adapter);
                return NdisStatus;
             }
 
@@ -2823,6 +2826,9 @@ NdisIPnPStartDevice(
         break;
 
       default:
+        if (NdisCoIsAdapter(Adapter))
+          break;
+
         /* FIXME: Support other types of media */
         NDIS_DbgPrint(MIN_TRACE, ("error: unsupported media\n"));
         ASSERT(FALSE);
@@ -2833,6 +2839,7 @@ NdisIPnPStartDevice(
   if (NdisStatus != NDIS_STATUS_SUCCESS)
     {
       NDIS_DbgPrint(MIN_TRACE, ("couldn't create filter (%x)\n", NdisStatus));
+      NdisCoAdapterStopping(Adapter);
       MiniRemoveAdapter(Adapter);
       return NdisStatus;
     }
@@ -2863,7 +2870,7 @@ NdisIPnPStartDevice(
       ndisDereferenceProtocols(Protocols, ProtocolCount);
   }
 
-  if (Ndis6LegacyDatapathStart(Adapter))
+  if (Adapter->NdisMiniportBlock.MediaType == NdisMedium802_3 && Ndis6LegacyDatapathStart(Adapter))
   {
       InterlockedExchange(&Adapter->Ndis6LegacyBindingsClosing, 0);
       Ndis6BindAllProtocolsToAdapter(Adapter);
@@ -2908,6 +2915,7 @@ NdisIPnPStopDevice(
   MiniStopHangTimer(Adapter);
 
   ndisUnbindProtocolsFromAdapter(Adapter);
+  NdisCoAdapterStopping(Adapter);
 
   ExWaitForRundownProtectionRelease(&Adapter->AddressingResetRundown);
 
@@ -3043,6 +3051,7 @@ NdisIPnPRemoveDevice(
     }
 
     ndisUnbindProtocolsFromAdapter(Adapter);
+    NdisCoAdapterStopping(Adapter);
 
     if (Adapter->NdisMiniportBlock.SymbolicLinkName.Buffer)
     {
@@ -3782,7 +3791,7 @@ NdisMSynchronizeWithInterrupt(
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 NDIS_STATUS
 EXPORT
@@ -3791,36 +3800,34 @@ NdisMWriteLogData(
     IN  PVOID       LogBuffer,
     IN  UINT        LogBufferSize)
 {
-    PUCHAR Buffer = LogBuffer;
-    UINT i, j, idx;
+    PNDIS_LOG Log = LogHandle;
+    PUCHAR Data = LogBuffer;
+    UINT Overwritten, Part;
+    KIRQL OldIrql;
 
-    UNIMPLEMENTED;
-    for (i = 0; i < LogBufferSize; i += 16)
+    if (LogBufferSize > Log->TotalSize)
+        return NDIS_STATUS_BUFFER_OVERFLOW;
+
+    KeAcquireSpinLock(&Log->LogLock, &OldIrql);
+
+    if (LogBufferSize > Log->TotalSize - Log->CurrentSize)
     {
-        DbgPrint("%08x |", i);
-        for (j = 0; j < 16; j++)
-        {
-            idx = i + j;
-            if (idx < LogBufferSize)
-                DbgPrint(" %02x", Buffer[idx]);
-            else
-                DbgPrint("   ");
-        }
-        DbgPrint(" | ");
-        for (j = 0; j < 16; j++)
-        {
-            idx = i + j;
-            if (idx == LogBufferSize)
-                break;
-            if (Buffer[idx] >= ' ') /* FIXME: not portable! replace by if (isprint(Buffer[idx])) ? */
-                DbgPrint("%c", Buffer[idx]);
-            else
-                DbgPrint(".");
-        }
-        DbgPrint("\n");
+        Overwritten = LogBufferSize - (Log->TotalSize - Log->CurrentSize);
+        Log->OutPtr = (Log->OutPtr + Overwritten) % Log->TotalSize;
+        Log->CurrentSize -= Overwritten;
     }
 
-    return NDIS_STATUS_FAILURE;
+    Part = min(LogBufferSize, Log->TotalSize - Log->InPtr);
+    RtlCopyMemory(&Log->LogBuf[Log->InPtr], Data, Part);
+    RtlCopyMemory(&Log->LogBuf[0], Data + Part, LogBufferSize - Part);
+    if (LogBufferSize != 0)
+        Log->InPtr = (Log->InPtr + LogBufferSize) % Log->TotalSize;
+    Log->CurrentSize += LogBufferSize;
+
+    KeReleaseSpinLock(&Log->LogLock, OldIrql);
+
+    /* TODO: complete a pending IOCTL_NDIS_GET_LOG_DATA request */
+    return NDIS_STATUS_SUCCESS;
 }
 
 /*
