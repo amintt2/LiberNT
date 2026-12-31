@@ -422,11 +422,12 @@ list(APPEND PCH_SKIP_SOURCE
     MapViewOfFile3.c
     SmartIoctl.c
     TokenExports.c
-    ProfileSections.c
-    ThreadpoolHelpers.c
     ProcessModules.c
+    ProfileSections.c
     SmallHelpers.c
-    TlsAndLocalTime.c
+    ThreadpoolHelpers.c
+    LocalTimeConversions.c
+    ThreadSlots.c
     testlist.c)
 
 add_executable(kernel32_apitest
