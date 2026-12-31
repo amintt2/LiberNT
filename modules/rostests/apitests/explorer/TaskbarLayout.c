@@ -13,7 +13,9 @@
 #include <shellapi.h>
 #include <uxtheme.h>
 
+#define TASKBAR_TIMEOUT 5000
 #define TASK_WINDOWS 64
+#define TSWM_GETIDEALWIDTH (WM_USER + 9)
 #define TSWM_UPDATELABELS (WM_USER + 12)
 #define SEARCH_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Search"
 #define ADVANCED_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"
@@ -109,35 +111,33 @@ CheckCentered(const TASKBAR *Bar, const char *Name)
        wine_dbgstr_rect(&Tray));
 }
 
-/* Returns once the taskbar handled the messages posted to it so far, such as those about new windows */
-static VOID
-FinishTaskbarUpdates(const TASKBAR *Bar)
+/* The taskbar puts messages about windows off while it waits for an icon, so only the result tells that it is done */
+static BOOL
+WaitForTaskbar(ULONGLONG End)
 {
-    const COLORREF Color = (COLORREF)SendMessageW(Bar->Toolbar, TB_GETINSERTMARKCOLOR, 0, 0);
     MSG Message;
-    UINT Step;
 
-    for (Step = 0; Step < 2; Step++)
-    {
-        const COLORREF Wanted = Step ? Color : Color ^ 1;
+    while (PeekMessageW(&Message, NULL, 0, 0, PM_REMOVE))
+        DispatchMessageW(&Message);
+    Sleep(10);
+    return GetTickCount64() < End;
+}
 
-        if (!PostMessageW(Bar->Toolbar, TB_SETINSERTMARKCOLOR, 0, Wanted))
-        {
-            ok(0, "The taskbar takes no message: %lu\n", GetLastError());
-            return;
-        }
-        while ((COLORREF)SendMessageW(Bar->Toolbar, TB_GETINSERTMARKCOLOR, 0, 0) != Wanted)
-        {
-            while (PeekMessageW(&Message, NULL, 0, 0, PM_REMOVE))
-                DispatchMessageW(&Message);
-        }
-    }
+static LONG
+TasksWidth(const TASKBAR *Bar)
+{
+    RECT Tasks;
+
+    GetWindowRect(Bar->Tasks, &Tasks);
+    return Tasks.right - Tasks.left;
 }
 
 static HWND
 CreateTask(const TASKBAR *Bar, INT Index)
 {
     PROPERTYKEY Key = { AppIdFormat, 5 };
+    const LRESULT Count = SendMessageW(Bar->Toolbar, TB_BUTTONCOUNT, 0, 0);
+    const ULONGLONG End = GetTickCount64() + TASKBAR_TIMEOUT;
     IPropertyStore *Store;
     PROPVARIANT Value;
     WCHAR Name[40];
@@ -156,7 +156,7 @@ CreateTask(const TASKBAR *Bar, INT Index)
         IPropertyStore_Release(Store);
     }
     ShowWindow(Window, SW_SHOWNOACTIVATE);
-    FinishTaskbarUpdates(Bar);
+    while (SendMessageW(Bar->Toolbar, TB_BUTTONCOUNT, 0, 0) <= Count && WaitForTaskbar(End));
     return Window;
 }
 
@@ -209,6 +209,7 @@ START_TEST(TaskbarOverflow)
     RECT Tray, Group, Notify, Before, Start;
     INT Index, Overlaps = 0, Centered = 0, Shifted = 0;
     WNDCLASSW Class = { 0 };
+    ULONGLONG End;
     DWORD Saved;
     BOOL HadValue;
     TASKBAR Bar;
@@ -254,8 +255,10 @@ START_TEST(TaskbarOverflow)
 
     for (Index = 0; Index < TASK_WINDOWS; Index++)
         DestroyWindow(Windows[Index]);
-    FinishTaskbarUpdates(&Bar);
-    GetGroup(&Bar, &Tray, &Group, &Notify);
+    End = GetTickCount64() + TASKBAR_TIMEOUT;
+    do
+        GetGroup(&Bar, &Tray, &Group, &Notify);
+    while (!EqualRect(&Group, &Before) && WaitForTaskbar(End));
     ok(!More || !IsWindowVisible(More), "The button for the others stays without them\n");
     ok(EqualRect(&Group, &Before), "The group is at %s and was at %s\n", wine_dbgstr_rect(&Group), wine_dbgstr_rect(&Before));
     SetAlignment(&Bar, HadValue ? &Saved : NULL);
@@ -264,24 +267,34 @@ START_TEST(TaskbarOverflow)
 }
 
 static LONG
-TasksWidth(const TASKBAR *Bar)
+SettledTasksWidth(const TASKBAR *Bar)
 {
-    RECT Tasks;
+    const ULONGLONG End = GetTickCount64() + TASKBAR_TIMEOUT;
+    LONG Width = TasksWidth(Bar), Last;
+    INT Same = 0;
 
-    GetWindowRect(Bar->Tasks, &Tasks);
-    return Tasks.right - Tasks.left;
+    while (Same < 10 && WaitForTaskbar(End))
+    {
+        Last = Width;
+        Width = TasksWidth(Bar);
+        Same = Width == Last && Width == SendMessageW(Bar->Tasks, TSWM_GETIDEALWIDTH, 0, 0) ? Same + 1 : 0;
+    }
+    return Width;
 }
 
 static LONG
 ButtonWidth(const TASKBAR *Bar)
 {
-    LONG Before = TasksWidth(Bar), Width;
+    LONG Before = SettledTasksWidth(Bar), Width, After;
     HWND Window = CreateTask(Bar, 0);
+    ULONGLONG End = GetTickCount64() + TASKBAR_TIMEOUT;
 
-    Width = TasksWidth(Bar) - Before;
+    while (TasksWidth(Bar) == Before && WaitForTaskbar(End));
+    Width = SettledTasksWidth(Bar) - Before;
     DestroyWindow(Window);
-    FinishTaskbarUpdates(Bar);
-    ok(TasksWidth(Bar) == Before, "The taskbar kept the button\n");
+    End = GetTickCount64() + TASKBAR_TIMEOUT;
+    while ((After = TasksWidth(Bar)) != Before && WaitForTaskbar(End));
+    ok(After == Before, "The tasks are %ld wide and were %ld before the window\n", After, Before);
     return Width;
 }
 
