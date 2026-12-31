@@ -61,7 +61,7 @@ AddCommasW(DWORD lValue, LPWSTR lpNumber)
             dwGrouping *= 10;
     }
     numFormat.NumDigits = 0;
-    numFormat.LeadingZero = 0;
+    numFormat.LeadingZero = 1;
     numFormat.Grouping = dwGrouping;
     numFormat.lpDecimalSep = szSeparator;
     numFormat.lpThousandSep = szSeparator;
