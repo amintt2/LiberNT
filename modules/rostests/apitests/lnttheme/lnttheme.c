@@ -27,6 +27,7 @@
 #include <dwmapi.h>
 #include <libernt/shelltoast.h>
 #include <libernt/mediasession.h>
+#include <libernt/version.h>
 
 #include "fixture.h"
 #include "events.h"
@@ -12049,7 +12050,7 @@ TestScrimTeardown(HWND Tray)
     HWND Files, Assert = NULL;
     UINT i;
 
-    ok(ChooseThemeInSettings(L"LiberNT"), "Settings did not apply LiberNT\n");
+    ok(ChooseThemeInSettings(LIBERNT_BRAND_NAME_W), "Settings did not apply the default theme\n");
     ShellExecuteW(NULL, L"open", L"explorer.exe", L"::{450D8FBA-AD25-11D0-98A8-0800361B1103}", NULL, SW_SHOWNORMAL);
     ok(WaitShown(FilesShown, NULL), "File Explorer did not open\n");
     Files = FindWindowW(L"CabinetWClass", NULL);
@@ -12079,7 +12080,7 @@ TestScrimTeardown(HWND Tray)
         PostMessageW(Assert, WM_COMMAND, IDIGNORE, 0);
     if (Files)
         PostMessageW(Files, WM_CLOSE, 0, 0);
-    ChooseThemeInSettings(L"LiberNT");
+    ChooseThemeInSettings(LIBERNT_BRAND_NAME_W);
 }
 
 START_TEST(lntscrim)

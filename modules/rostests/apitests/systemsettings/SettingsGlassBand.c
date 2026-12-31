@@ -13,6 +13,7 @@
 #include <libernt/lnttheme.h>
 #include <uxtheme.h>
 #include <vssym32.h>
+#include <libernt/version.h>
 
 typedef HRESULT (WINAPI *PFN_DWM_FLUSH)(VOID);
 typedef HRESULT (WINAPI *PFN_DWM_GET_ATTRIBUTE)(HWND, DWORD, PVOID, DWORD);
@@ -396,7 +397,7 @@ START_TEST(SettingsGlassText)
     SystemParametersInfoW(SPI_SETANIMATION, sizeof(Still), &Still, 0);
     CheckGlassLabel(L"Breeze", NULL, pFlush);
     CheckGlassLabel(L"Oxygen Light", NULL, pFlush);
-    CheckGlassLabel(L"LiberNT", L"Light", pFlush);
+    CheckGlassLabel(LIBERNT_BRAND_NAME_W, L"Light", pFlush);
     RestoreGlassState(&State);
 }
 
@@ -415,7 +416,7 @@ START_TEST(SettingsDefaultBand)
     if (!pFlush || SettingsAlreadyOpen())
         return;
     SaveGlassState(&State);
-    ok(ChooseGlassTheme(L"LiberNT") == 0, "The LiberNT theme could not be chosen\n");
+    ok(ChooseGlassTheme(LIBERNT_BRAND_NAME_W) == 0, "The LiberNT theme could not be chosen\n");
     ok(ChooseGlassSetting(L"Theme mode", L"Dark") == 0, "The Dark theme mode could not be chosen\n");
     SystemParametersInfoW(SPI_SETANIMATION, sizeof(Still), &Still, 0);
     GetWindowsDirectoryW(Path, _countof(Path));

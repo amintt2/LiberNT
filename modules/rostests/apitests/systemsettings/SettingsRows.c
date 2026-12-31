@@ -12,6 +12,7 @@
 #include <shlwapi.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <libernt/version.h>
 #include "backdrop.h"
 #include "builtintheme.h"
 
@@ -505,8 +506,9 @@ ReadDevice(PWSTR Name, DWORD NameCount, PWSTR Model, DWORD ModelCount)
         return;
     Size = ModelCount * sizeof(WCHAR);
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"ProductName",
-                     RRF_RT_REG_SZ, NULL, Model, &Size) != ERROR_SUCCESS || !Model[0])
-        lstrcpynW(Model, L"LiberNT", ModelCount);
+                     RRF_RT_REG_SZ, NULL, Model, &Size) != ERROR_SUCCESS || !Model[0] ||
+        !wcscmp(Model, L"LiberNT"))
+        lstrcpynW(Model, LIBERNT_BRAND_NAME_W, ModelCount);
 }
 
 static PCWSTR ShownText[2];
