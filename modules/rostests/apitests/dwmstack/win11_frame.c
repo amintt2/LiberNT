@@ -321,6 +321,53 @@ TestColorSchemeChange(VOID)
     DestroyWindow(Frame);
 }
 
+static VOID
+Pump(VOID)
+{
+    MSG Message;
+
+    while (PeekMessageW(&Message, NULL, 0, 0, PM_REMOVE))
+    {
+        TranslateMessage(&Message);
+        DispatchMessageW(&Message);
+    }
+}
+
+static VOID
+TestShortExtension(VOID)
+{
+    HWND Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, TRUE, 0);
+    TITLEBARINFOEX Bar = { sizeof(Bar) };
+    LONG Height, Top;
+    RECT Window;
+
+    if (!Frame)
+        return;
+    GetWindowRect(Frame, &Window);
+    SendMessageW(Frame, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Bar);
+    Height = Bar.rgrect[5].bottom - Window.top;
+    ok(Height > 24, "The close button ends at %ld\n", Height);
+    for (Top = Height - 9; Top <= Height; Top += 3)
+    {
+        MARGINS Margins = { 0, 0, Top, 0 };
+        LONG Row, Last = -1;
+
+        ok(DwmExtendFrameIntoClientArea(Frame, &Margins) == S_OK, "The frame was not extended by %ld\n", Top);
+        Pump();
+        for (Row = 1; Row < Height + 4; Row++)
+        {
+            LPARAM Point = MAKELPARAM((Bar.rgrect[5].left + Bar.rgrect[5].right) / 2, Window.top + Row);
+            LRESULT Result = HTNOWHERE;
+
+            if (DwmDefWindowProc(Frame, WM_NCHITTEST, 0, Point, &Result) && Result == HTCLOSE)
+                Last = Row;
+        }
+        ok(Last < Top, "With a frame of %ld rows, row %ld of the client area is still the close button\n", Top, Last);
+        ok(Top < Height || Last == Height - 1, "With a frame of %ld rows the close button ends at row %ld\n", Top, Last);
+    }
+    DestroyWindow(Frame);
+}
+
 START_TEST(win11_frame)
 {
     WNDCLASSW Class = { 0, FrameProc, 0, 0, GetModuleHandleW(NULL), NULL, NULL, (HBRUSH)(COLOR_WINDOW + 1), NULL,
@@ -342,5 +389,6 @@ START_TEST(win11_frame)
     TestBlackCaption();
     TestOpaquePaintButtons();
     TestColorSchemeChange();
+    TestShortExtension();
     UnregisterClassW(L"Win11Frame", GetModuleHandleW(NULL));
 }

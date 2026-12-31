@@ -890,7 +890,6 @@ BOOL
 ThemeDwmHasCaptionButtons(HWND hWnd, const WINDOWINFO *wi)
 {
     PWND_DATA pwndData;
-    const RECT *Close;
     LONG ClientTop = wi->rcClient.top - wi->rcWindow.top;
     ULONG_PTR ExtendTop = 0;
     BOOL OwnCaption = !(wi->dwExStyle & WS_EX_NOREDIRECTIONBITMAP) && !(wi->dwStyle & WS_MINIMIZE) &&
@@ -932,9 +931,7 @@ ThemeDwmHasCaptionButtons(HWND hWnd, const WINDOWINFO *wi)
         return FALSE;
     if (!OwnCaption)
         return TRUE;
-    Close = &pwndData->rcCaptionButtons[CLOSEBUTTON];
-    return (LONGLONG)ClientTop + (LONGLONG)(ExtendTop - 1) >=
-           min((LONGLONG)Close->bottom, (LONGLONG)Close->top + GetSystemMetrics(SM_CYSIZE));
+    return (LONGLONG)ClientTop + (LONGLONG)(ExtendTop - 1) >= pwndData->rcCaptionButtons[CLOSEBUTTON].bottom;
 }
 
 static VOID

@@ -38,7 +38,6 @@ enum
 static WND_DATA Data;
 static BOOL Themed, Alpha = TRUE, g_bThemeHooksActive = TRUE;
 static unsigned Top, Cases, Failures;
-#define min(a, b) ((a) < (b) ? (a) : (b))
 #define IsThemeActive() Themed
 #define UXTHEME_IsAppThemed() Themed
 #define GetThemeAppProperties() STAP_ALLOW_NONCLIENT
@@ -77,7 +76,7 @@ main(void)
     for (Themed = FALSE; Themed <= TRUE; Themed++)
     {
         g_bThemeHooksActive = Themed;
-        Bottom = Themed ? GetSystemMetrics(SM_CYSIZE) : 22;
+        Bottom = Themed ? 40 : 22;
         Top = 0;
         Check(!ThemeDwmHasCaptionButtons(1, &wi), "no extension");
         Top = 2;
