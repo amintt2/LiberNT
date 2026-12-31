@@ -1569,7 +1569,7 @@ UINT MSI_OpenPackageW(LPCWSTR szPackage, DWORD dwOptions, MSIPACKAGE **pPackage)
             if (GetFileAttributesW( file ) == INVALID_FILE_ATTRIBUTES)
                 return ERROR_FILE_NOT_FOUND;
 #ifdef __LIBERNT__
-            if (r == ERROR_FUNCTION_FAILED)
+            if (r == ERROR_FUNCTION_FAILED || r == ERROR_OPEN_FAILED)
                 return ERROR_INSTALL_PACKAGE_INVALID;
 #endif
             return r;

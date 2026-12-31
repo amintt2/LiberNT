@@ -78,6 +78,11 @@ START_TEST(database)
     MsiCloseHandle(Database);
     DeleteFileW(Path);
 
+    Database = 0;
+    Result = MsiOpenDatabaseW(Path, (LPCWSTR)MSIDBOPEN_READONLY, &Database);
+    ok(Result == ERROR_OPEN_FAILED, "Missing file: MsiOpenDatabaseW returned %u\n", Result);
+    ok(Database == 0, "Missing file: got a database\n");
+
     Result = MsiGetPatchInfoW(L"{00000000-0000-0000-0000-000000000001}", INSTALLPROPERTY_LOCALPACKAGEW, Buffer, NULL);
     ok(Result == ERROR_INVALID_PARAMETER, "MsiGetPatchInfoW returned %u\n", Result);
     Result = MsiGetPatchInfoA("{00000000-0000-0000-0000-000000000001}", INSTALLPROPERTY_LOCALPACKAGEA, (PSTR)Buffer, NULL);
