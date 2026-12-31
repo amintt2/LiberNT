@@ -29,12 +29,13 @@ struct SM2ITEM
     HICON hSmallIcon;
     HICON hLargeIcon;
     HICON hTileIcon;
+    INT cxTile;
     BOOL bSmallTried;
     BOOL bTargetTried;
     CAtlArray<SM2ITEM*> Children;
 
     SM2ITEM() : Created(0), Written(0), bFolder(FALSE), bExpanded(FALSE), hSmallIcon(NULL), hLargeIcon(NULL),
-                hTileIcon(NULL), bSmallTried(FALSE), bTargetTried(FALSE) {}
+                hTileIcon(NULL), cxTile(0), bSmallTried(FALSE), bTargetTried(FALSE) {}
 
     ~SM2ITEM()
     {
@@ -107,6 +108,16 @@ enum SM2SHUTCMD
     SM2F_HIBERNATE
 };
 
+VOID StartMenu2_LoadString(IN UINT nId, OUT PWSTR pszText, IN INT cchText);
+
+struct SM2Str
+{
+    WCHAR sz[128];
+
+    explicit SM2Str(UINT nId) { StartMenu2_LoadString(nId, sz, _countof(sz)); }
+    operator LPCWSTR() const { return sz; }
+};
+
 VOID StartMenu2_GetFlyoutPalette(OUT SM2_FLYOUT_PALETTE *pPal);
 BOOL StartMenu2_DockDesign(VOID);
 VOID StartMenu2_GetEarzuPalette(OUT SM2_EARZU_PALETTE *pPal);
@@ -134,8 +145,11 @@ typedef struct _SM2_DATA
 BOOL StartMenu2_RefreshData(OUT SM2_DATA *pData);
 const CAtlArray<SM2ITEM*> *StartMenu2_Search(IN PCWSTR pszQuery);
 VOID StartMenu2_LaunchItem(IN SM2ITEM *pItem);
+VOID StartMenu2_TrackLaunch(IN PCWSTR pszPath);
+VOID StartMenu2_RenameUsage(IN PCWSTR pszOldPath, IN PCWSTR pszNewPath);
 BOOL StartMenu2_Execute(IN PCWSTR pszVerb, IN PCWSTR pszFile);
 BOOL StartMenu2_UninstallLink(IN const SM2ITEM *pItem, OUT CStringW &Link);
+HICON StartMenu2_TileIcon(IN SM2ITEM *pItem, IN INT cxIcon);
 HICON StartMenu2_LoadItemIcon(IN SM2ITEM *pItem, IN INT cxIcon);
 VOID StartMenu2_OpenPlace(IN INT nCmd);
 

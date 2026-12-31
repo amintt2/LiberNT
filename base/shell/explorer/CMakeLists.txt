@@ -24,6 +24,7 @@ list(APPEND SOURCE
     plasmatray.cpp
     quicklinks.cpp
     startbutton.cpp
+    startitemmenu.cpp
     taskicon.cpp
     startmnu2.cpp
     syspager.cpp
