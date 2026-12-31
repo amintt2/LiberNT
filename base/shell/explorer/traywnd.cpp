@@ -68,7 +68,6 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define IDHK_SYS_PROPERTIES 0x1fd
 #define IDHK_DESKTOP 0x1fe
 #define IDHK_PAGER 0x1ff
-#define IDHK_ACTIVATE_TASK 0x209
 #define IDHK_QUICK_SETTINGS 0x20a
 #define IDHK_SETTINGS 0x20b
 #define IDHK_ACCESSIBILITY 0x20c
@@ -78,6 +77,8 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define IDHK_CAPTURE_RECORD 0x210
 #define IDHK_FOCUS_TASKS 0x211
 #define IDHK_FOCUS_TASKS_BACK 0x212
+#define IDHK_ACTIVATE_TASK 0x300
+#define IDHK_ACTIVATE_TASK_LAST 0x331
 
 enum { NONE, TILED, CASCADED } g_Arrangement = NONE;
 
@@ -5542,7 +5543,7 @@ ChangePos:
             for (UINT i = 0; i < _countof(taskmods); ++i)
             {
                 for (UINT key = '0'; key <= '9'; ++key)
-                    RegisterHotKey(m_hWnd, IDHK_ACTIVATE_TASK, taskmods[i], key);
+                    RegisterHotKey(m_hWnd, IDHK_ACTIVATE_TASK + i * 10 + key - '0', taskmods[i], key);
             }
         }
 
@@ -6473,7 +6474,7 @@ HandleTrayContextMenu:
 
     LRESULT OnHotkey(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
-        if (wParam == IDHK_ACTIVATE_TASK)
+        if (wParam >= IDHK_ACTIVATE_TASK && wParam <= IDHK_ACTIVATE_TASK_LAST)
         {
             UINT key = HIWORD(lParam);
             UINT index = (key == '0') ? 9 : key - '1';
