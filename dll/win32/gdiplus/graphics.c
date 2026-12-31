@@ -1133,6 +1133,32 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
             }
     }
 
+    if (attributes->threshold_enabled[type] ||
+        attributes->threshold_enabled[ColorAdjustTypeDefault])
+    {
+        REAL limit;
+
+        if (!data || fmt != PixelFormat32bppARGB)
+            return PixelFormat32bppARGB;
+
+        if (attributes->threshold_enabled[type])
+            limit = attributes->threshold[type] * 255.0f;
+        else
+            limit = attributes->threshold[ColorAdjustTypeDefault] * 255.0f;
+
+        for (y=0; y<height; y++)
+            for (x=0; x<width; x++)
+            {
+                ARGB *color = (ARGB*)(data + stride * y + sizeof(ARGB) * x);
+                ARGB result = *color & 0xff000000;
+
+                for (i=0; i<24; i+=8)
+                    if (((*color >> i) & 0xff) > limit)
+                        result |= 0xff << i;
+                *color = result;
+            }
+    }
+
     return fmt;
 }
 
@@ -7701,8 +7727,12 @@ GpStatus WINGDIPAPI GdipBeginContainerI(GpGraphics *graphics, GDIPCONST GpRect *
 
 GpStatus WINGDIPAPI GdipComment(GpGraphics *graphics, UINT sizeData, GDIPCONST BYTE *data)
 {
-    FIXME("(%p, %d, %p): stub\n", graphics, sizeData, data);
-    return NotImplemented;
+    TRACE("(%p, %d, %p)\n", graphics, sizeData, data);
+
+    if (!graphics || (sizeData && !data) || !is_metafile_graphics(graphics))
+        return InvalidParameter;
+
+    return METAFILE_Comment((GpMetafile*)graphics->image, sizeData, data);
 }
 
 static GpStatus end_container(GpGraphics *graphics, GraphicsContainerType type,
@@ -8327,7 +8357,7 @@ GpStatus WINGDIPAPI GdipDrawPolygonI(GpGraphics *graphics,GpPen *pen,GDIPCONST G
 
     TRACE("(%p, %p, %p, %d)\n", graphics, pen, points, count);
 
-    if(count <= 0) return InvalidParameter;
+    if(!points || count <= 0) return InvalidParameter;
     ptf = malloc(sizeof(GpPointF) * count);
     if (!ptf) return OutOfMemory;
 

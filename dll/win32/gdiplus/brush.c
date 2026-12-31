@@ -501,6 +501,9 @@ GpStatus WINGDIPAPI GdipCreateLineBrushFromRectI(GDIPCONST GpRect* rect,
     TRACE("(%p, %lx, %lx, %d, %d, %p)\n", rect, startcolor, endcolor, mode,
           wrap, line);
 
+    if (!rect)
+        return InvalidParameter;
+
     set_rect(&rectF, rect->X, rect->Y, rect->Width, rect->Height);
     return GdipCreateLineBrushFromRect(&rectF, startcolor, endcolor, mode, wrap, line);
 }
@@ -616,11 +619,16 @@ GpStatus WINGDIPAPI GdipCreateLineBrushFromRectWithAngleI(GDIPCONST GpRect* rect
     ARGB startcolor, ARGB endcolor, REAL angle, BOOL isAngleScalable, GpWrapMode wrap,
     GpLineGradient **line)
 {
+    GpRectF rectF;
+
     TRACE("(%p, %lx, %lx, %.2f, %d, %d, %p)\n", rect, startcolor, endcolor, angle, isAngleScalable,
           wrap, line);
 
-    return GdipCreateLineBrushFromRectI(rect, startcolor, endcolor, LinearGradientModeForwardDiagonal,
-                                        wrap, line);
+    if (!rect)
+        return InvalidParameter;
+
+    set_rect(&rectF, rect->X, rect->Y, rect->Width, rect->Height);
+    return GdipCreateLineBrushFromRectWithAngle(&rectF, startcolor, endcolor, angle, isAngleScalable, wrap, line);
 }
 
 static GpStatus create_path_gradient(GpPath *path, ARGB centercolor, GpPathGradient **grad)
@@ -2251,15 +2259,10 @@ GpStatus WINGDIPAPI GdipGetLineRectI(GpLineGradient *brush, GpRect *rect)
 GpStatus WINGDIPAPI GdipRotateLineTransform(GpLineGradient* brush,
     REAL angle, GpMatrixOrder order)
 {
-    static int calls;
-
     TRACE("(%p,%0.2f,%u)\n", brush, angle, order);
 
     if(!brush || brush->brush.bt != BrushTypeLinearGradient)
         return InvalidParameter;
 
-    if(!(calls++))
-        FIXME("(%p, %.2f, %d) stub\n", brush, angle, order);
-
-    return NotImplemented;
+    return GdipRotateMatrix(&brush->transform, angle, order);
 }

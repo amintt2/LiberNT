@@ -1824,6 +1824,33 @@ GpStatus METAFILE_RestoreGraphics(GpMetafile* metafile, DWORD StackIndex)
     return Ok;
 }
 
+GpStatus METAFILE_Comment(GpMetafile* metafile, UINT size, const BYTE *data)
+{
+    EmfPlusRecordHeader *record;
+    GpStatus stat;
+
+    if (size > MAXLONG / 4)
+        return InvalidParameter;
+
+    if (metafile->metafile_type == MetafileTypeEmfPlusOnly || metafile->metafile_type == MetafileTypeEmfPlusDual)
+    {
+        /* The size of a record is a multiple of 4 */
+        UINT data_size = (size + 3) & ~3;
+
+        stat = METAFILE_AllocateRecord(metafile, EmfPlusRecordTypeComment, sizeof(*record) + data_size, (void **)&record);
+        if (stat != Ok)
+            return stat;
+
+        memset(record + 1, 0, data_size);
+        memcpy(record + 1, data, size);
+        METAFILE_WriteRecords(metafile);
+    }
+    else if (!GdiComment(metafile->record_dc, size, data))
+        return GenericError;
+
+    return Ok;
+}
+
 GpStatus METAFILE_ReleaseDC(GpMetafile* metafile, HDC hdc)
 {
     if (hdc != metafile->record_dc)
@@ -3934,6 +3961,8 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             return GdipSetRenderingOrigin(real_metafile->playback_graphics, origin->x, origin->y);
         }
+        case EmfPlusRecordTypeComment:
+            return Ok;
         default:
             if (recordType >= GDIP_EMFPLUS_RECORD_BASE)
                 FIXME("Not implemented for EMF+ record type %u\n", recordType - GDIP_EMFPLUS_RECORD_BASE);
@@ -4750,11 +4779,103 @@ GpStatus WINGDIPAPI GdipConvertToEmfPlus(const GpGraphics* ref,
     return NotImplemented;
 }
 
-GpStatus WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
+/* GetWinMetaFileBits stores the enhanced metafile in MFCOMMENT escape records: remove them */
+static UINT remove_embedded_emf(BYTE *bits, UINT size)
+{
+    static const DWORD wmfc_magic = 0x43464d57;
+    METAHEADER *header = (METAHEADER *)bits;
+    UINT from = sizeof(METAHEADER), to = from;
+
+    while (from + FIELD_OFFSET(METARECORD, rdParm) <= size)
+    {
+        METARECORD *record = (METARECORD *)(bits + from);
+        UINT record_size;
+
+        if (record->rdSize < 3 || record->rdSize > (size - from) / sizeof(WORD))
+            return 0;
+
+        record_size = record->rdSize * sizeof(WORD);
+        if (record->rdFunction != META_ESCAPE || record_size < 14 || record->rdParm[0] != MFCOMMENT ||
+            memcmp(&record->rdParm[2], &wmfc_magic, sizeof(wmfc_magic)))
+        {
+            memmove(bits + to, record, record_size);
+            to += record_size;
+        }
+        from += record_size;
+    }
+    header->mtSize = to / sizeof(WORD);
+
+    return to;
+}
+
+static BOOL init_placeable_header(HENHMETAFILE hemf, WmfPlaceableFileHeader *placeable)
+{
+    ENHMETAHEADER header;
+    WORD words[10];
+    LONG inch = 1440, width, height;
+    UINT i;
+
+    if (!GetEnhMetaFileHeader(hemf, sizeof(header), &header))
+        return FALSE;
+
+    /* The frame is in units of 0.01 mm. The box has 16-bit members, so a large picture needs larger units. */
+    width = header.rclFrame.right - header.rclFrame.left;
+    height = header.rclFrame.bottom - header.rclFrame.top;
+    while (inch > 1 && (MulDiv(width, inch, 2540) > SHRT_MAX || MulDiv(height, inch, 2540) > SHRT_MAX))
+        inch /= 2;
+
+    memset(placeable, 0, sizeof(*placeable));
+    placeable->Key = WMF_PLACEABLE_KEY;
+    placeable->BoundingBox.Right = MulDiv(width, inch, 2540);
+    placeable->BoundingBox.Bottom = MulDiv(height, inch, 2540);
+    placeable->Inch = inch;
+
+    memcpy(words, placeable, sizeof(words));
+    for (i = 0; i < ARRAY_SIZE(words); i++)
+        placeable->Checksum ^= words[i];
+
+    return TRUE;
+}
+
+UINT WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
     LPBYTE pData16, INT iMapMode, INT eFlags)
 {
-    FIXME("(%p, %d, %p, %d, %d): stub\n", hemf, cbData16, pData16, iMapMode, eFlags);
-    return NotImplemented;
+    WmfPlaceableFileHeader placeable;
+    UINT size, offset = 0, ret = 0;
+    BYTE *bits = NULL;
+    HDC hdc;
+
+    TRACE("(%p, %d, %p, %d, %d)\n", hemf, cbData16, pData16, iMapMode, eFlags);
+
+    if (eFlags & EmfToWmfBitsFlagsIncludePlaceable)
+    {
+        if (!init_placeable_header(hemf, &placeable))
+            return 0;
+        offset = sizeof(placeable);
+    }
+
+    hdc = GetDC(NULL);
+    size = GetWinMetaFileBits(hemf, 0, NULL, iMapMode, hdc);
+    if (size)
+        bits = malloc(size);
+    if (bits && GetWinMetaFileBits(hemf, size, bits, iMapMode, hdc) == size)
+    {
+        if (!(eFlags & EmfToWmfBitsFlagsEmbedEmf))
+            size = remove_embedded_emf(bits, size);
+        if (size && (!pData16 || cbData16 >= offset + size))
+        {
+            ret = offset + size;
+            if (pData16)
+            {
+                memcpy(pData16, &placeable, offset);
+                memcpy(pData16 + offset, bits, size);
+            }
+        }
+    }
+    free(bits);
+    ReleaseDC(NULL, hdc);
+
+    return ret;
 }
 
 GpStatus WINGDIPAPI GdipRecordMetafileFileName(GDIPCONST WCHAR* fileName,
@@ -4873,10 +4994,18 @@ GpStatus WINGDIPAPI GdipRecordMetafileFileNameI(GDIPCONST WCHAR* fileName, HDC h
                             GDIPCONST GpRect *pFrameRect, MetafileFrameUnit frameUnit,
                             GDIPCONST WCHAR *desc, GpMetafile **metafile)
 {
-    FIXME("%s %p %d %p %d %s %p stub!\n", debugstr_w(fileName), hdc, type, pFrameRect,
+    GpRectF frameRectF, *pFrameRectF = NULL;
+
+    TRACE("%s %p %d %p %d %s %p\n", debugstr_w(fileName), hdc, type, pFrameRect,
                                  frameUnit, debugstr_w(desc), metafile);
 
-    return NotImplemented;
+    if (pFrameRect)
+    {
+        set_rect(&frameRectF, pFrameRect->X, pFrameRect->Y, pFrameRect->Width, pFrameRect->Height);
+        pFrameRectF = &frameRectF;
+    }
+
+    return GdipRecordMetafileFileName(fileName, hdc, type, pFrameRectF, frameUnit, desc, metafile);
 }
 
 /*****************************************************************************

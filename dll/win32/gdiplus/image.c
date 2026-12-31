@@ -40,7 +40,6 @@ WINE_DEFAULT_DEBUG_CHANNEL(gdiplus);
 
 HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT, IWICImagingFactory**);
 
-#define WMF_PLACEABLE_KEY 0x9ac6cdd7
 
 static const struct
 {
@@ -6231,7 +6230,7 @@ GpStatus WINGDIPAPI GdipImageForceValidation(GpImage *image)
 {
     TRACE("%p\n", image);
 
-    return Ok;
+    return image ? Ok : InvalidParameter;
 }
 
 /*****************************************************************************
