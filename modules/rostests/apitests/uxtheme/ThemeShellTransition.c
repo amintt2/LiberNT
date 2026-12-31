@@ -722,6 +722,16 @@ colors_close(COLORREF First, COLORREF Second, INT Tolerance)
            abs((INT)GetBValue(First) - (INT)GetBValue(Second)) <= Tolerance;
 }
 
+static INT
+screen_dpi(void)
+{
+    HDC ScreenDc = GetDC(NULL);
+    INT Dpi = GetDeviceCaps(ScreenDc, LOGPIXELSY);
+
+    ReleaseDC(NULL, ScreenDc);
+    return Dpi;
+}
+
 static UINT
 compare_taskbar_background(const RECT *StartRect, const RECT *TaskSwitchRect, COLORREF *ExpectedColor, COLORREF *ActualColor)
 {
@@ -1060,7 +1070,7 @@ START_TEST(ThemeShellTransition)
     ok(PanelIcons == 1, "Without a visual style %u Control Panel items show shell32.dll,-20036\n", PanelIcons);
     PanelIcons = count_control_panel_icons(20037);
     ok(PanelIcons == 1, "Without a visual style %u Control Panel items show shell32.dll,-20037\n", PanelIcons);
-    TrayIconSize = MulDiv(MulDiv(22, GetDeviceCaps(GetDC(NULL), LOGPIXELSY), 96), 4, 5);
+    TrayIconSize = MulDiv(MulDiv(22, screen_dpi(), 96), 4, 5);
     ExpandEnvironmentStringsW(L"%SystemRoot%\\explorer.exe", ShellProgram, ARRAY_SIZE(ShellProgram));
     if (!waveOutGetNumDevs())
     {
@@ -1180,7 +1190,7 @@ START_TEST(ThemeShellTransition)
     if (StartButton)
     {
         MONITORINFO Monitor = { sizeof(Monitor) };
-        LONG Gap = MulDiv(12, GetDeviceCaps(GetDC(NULL), LOGPIXELSY), 96), Left;
+        LONG Gap = MulDiv(12, screen_dpi(), 96), Left;
         DWORD Align = 1, Size = sizeof(Align);
 
         open_start_menu(g_TrayWindow, StartButton, &ClassicMenu, &ModernMenu, &MenuRect);
@@ -1201,7 +1211,7 @@ START_TEST(ThemeShellTransition)
 
             click_screen_point(Point);
             Calendar = FindWindowW(L"TrayCalendar", NULL);
-            Gap = MulDiv(6, GetDeviceCaps(GetDC(NULL), LOGPIXELSY), 96);
+            Gap = MulDiv(6, screen_dpi(), 96);
             ok(Calendar && IsWindowVisible(Calendar), "The calendar did not open\n");
             if (Calendar && GetWindowRect(Calendar, &MenuRect))
             {
