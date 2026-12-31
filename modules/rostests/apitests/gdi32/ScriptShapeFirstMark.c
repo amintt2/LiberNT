@@ -18,7 +18,7 @@ TestText(HDC hDC, SCRIPT_CACHE *Cache, const WCHAR *Text, BOOL Rtl, const char *
     SCRIPT_CHARPROP CharProps[MAX_GLYPHS];
     WORD Glyphs[MAX_GLYPHS], Clusters[MAX_GLYPHS];
     SCRIPT_ITEM Items[8];
-    int Length = lstrlenW(Text), ItemCount = 0, GlyphCount = 0;
+    int Length = lstrlenW(Text), ItemCount = 0, GlyphCount = 0, Count = 0, MaxGlyphs;
     HRESULT hr;
 
     hr = ScriptItemize(Text, Length, _countof(Items) - 1, NULL, NULL, Items, &ItemCount);
@@ -28,15 +28,23 @@ TestText(HDC hDC, SCRIPT_CACHE *Cache, const WCHAR *Text, BOOL Rtl, const char *
     Items[0].a.fRTL = Rtl;
     Items[0].a.fLogicalOrder = FALSE;
 
+    hr = ScriptShapeOpenType(hDC, Cache, &Items[0].a, THAI_TAG, 0, NULL, NULL, 0, Text, Length, MAX_GLYPHS, Clusters,
+                             CharProps, Glyphs, Props + 1, &Count);
+    ok(hr == S_OK, "%s: ScriptShapeOpenType returned %#lx\n", Name, hr);
+    ok(Count > 0 && Count <= MAX_GLYPHS, "%s: %d glyphs\n", Name, Count);
+    if (hr != S_OK || Count <= 0 || Count > MAX_GLYPHS)
+        return;
+    MaxGlyphs = max(Count, Length);
+
     memset(&Guard, 0xff, sizeof(Guard));
     memset(Props, 0, sizeof(Props));
-    Props[0] = Props[Length + 1] = Guard;
-    hr = ScriptShapeOpenType(hDC, Cache, &Items[0].a, THAI_TAG, 0, NULL, NULL, 0, Text, Length, Length, Clusters,
+    Props[0] = Props[MaxGlyphs + 1] = Guard;
+    hr = ScriptShapeOpenType(hDC, Cache, &Items[0].a, THAI_TAG, 0, NULL, NULL, 0, Text, Length, MaxGlyphs, Clusters,
                              CharProps, Glyphs, Props + 1, &GlyphCount);
     ok(hr == S_OK, "%s: ScriptShapeOpenType returned %#lx\n", Name, hr);
-    ok(GlyphCount > 0 && GlyphCount <= Length, "%s: %d glyphs\n", Name, GlyphCount);
+    ok(GlyphCount == Count, "%s: %d glyphs instead of %d\n", Name, GlyphCount, Count);
     ok(!memcmp(&Props[0], &Guard, sizeof(Guard)), "%s: the entry before the array was changed\n", Name);
-    ok(!memcmp(&Props[Length + 1], &Guard, sizeof(Guard)), "%s: the entry after the array was changed\n", Name);
+    ok(!memcmp(&Props[MaxGlyphs + 1], &Guard, sizeof(Guard)), "%s: the entry after the array was changed\n", Name);
 }
 
 START_TEST(ScriptShapeFirstMark)
