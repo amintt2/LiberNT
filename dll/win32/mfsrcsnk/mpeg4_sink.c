@@ -22,100 +22,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "mfsrcsnk_private.h"
+#include "file_sink.h"
 
 #include "wine/debug.h"
-#include "wine/list.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
 
 #define MP4_MOVIE_TIMESCALE 1000
 #define MP4_VIDEO_TIMESCALE 90000
-#define MF_TIMESCALE 10000000
-
-struct mp4_buffer
-{
-    BYTE *data;
-    SIZE_T size;
-    SIZE_T capacity;
-    BOOL failed;
-};
-
-struct mp4_sample
-{
-    UINT64 offset;
-    UINT32 size;
-    LONGLONG time;
-    LONGLONG duration;
-    BOOL has_time;
-    BOOL has_duration;
-    BOOL sync;
-};
-
-enum mp4_codec
-{
-    MP4_CODEC_H264,
-    MP4_CODEC_AAC,
-};
-
-struct stream_sink
-{
-    IMFStreamSink IMFStreamSink_iface;
-    IMFMediaTypeHandler IMFMediaTypeHandler_iface;
-    LONG refcount;
-    DWORD id;
-
-    IMFMediaType *type;
-    struct media_sink *media_sink;
-    IMFMediaEventQueue *event_queue;
-    BOOL removed;
-    enum mp4_codec codec;
-
-    struct mp4_sample *samples;
-    SIZE_T sample_count;
-    SIZE_T sample_capacity;
-    UINT64 data_size;
-    UINT32 max_sample_size;
-
-    BYTE *sps;
-    UINT32 sps_size;
-    BYTE *pps;
-    UINT32 pps_size;
-    BYTE *asc;
-    UINT32 asc_size;
-
-    struct list entry;
-};
-
-struct media_sink
-{
-    IMFFinalizableMediaSink IMFFinalizableMediaSink_iface;
-    IMFMediaEventGenerator IMFMediaEventGenerator_iface;
-    IMFClockStateSink IMFClockStateSink_iface;
-    IMFGetService IMFGetService_iface;
-    LONG refcount;
-    CRITICAL_SECTION cs;
-
-    enum
-    {
-        STATE_OPENED,
-        STATE_STARTED,
-        STATE_STOPPED,
-        STATE_PAUSED,
-        STATE_FINALIZED,
-        STATE_SHUTDOWN,
-    } state;
-
-    IMFByteStream *bytestream;
-    IMFMediaEventQueue *event_queue;
-    IMFPresentationClock *clock;
-
-    BOOL header_written;
-    QWORD mdat_offset;
-    QWORD write_offset;
-
-    struct list stream_sinks;
-};
 
 static struct stream_sink *impl_from_IMFStreamSink(IMFStreamSink *iface)
 {
@@ -165,7 +79,7 @@ static void mp4_buffer_reserve(struct mp4_buffer *buffer, SIZE_T size)
     buffer->capacity = capacity;
 }
 
-static void mp4_put_bytes(struct mp4_buffer *buffer, const void *data, SIZE_T size)
+void mp4_put_bytes(struct mp4_buffer *buffer, const void *data, SIZE_T size)
 {
     mp4_buffer_reserve(buffer, size);
     if (buffer->failed)
@@ -387,7 +301,7 @@ static void stream_sink_parse_media_type(struct stream_sink *stream)
         return;
     }
 
-    if (stream->asc)
+    if (stream->codec != MP4_CODEC_AAC || stream->asc)
         return;
 
     if (SUCCEEDED(IMFMediaType_GetAllocatedBlob(stream->type, &MF_MT_USER_DATA, &data, &size)))
@@ -417,7 +331,7 @@ static void stream_sink_parse_media_type(struct stream_sink *stream)
     }
 }
 
-static HRESULT media_sink_write(struct media_sink *media_sink, QWORD offset, const BYTE *data, ULONG size)
+HRESULT media_sink_write(struct media_sink *media_sink, QWORD offset, const BYTE *data, ULONG size)
 {
     ULONG written;
     HRESULT hr;
@@ -429,18 +343,26 @@ static HRESULT media_sink_write(struct media_sink *media_sink, QWORD offset, con
     return written == size ? S_OK : E_FAIL;
 }
 
-static HRESULT media_sink_write_header(struct media_sink *media_sink)
+static const struct container_ops mp4_ops, threegp_ops;
+
+static HRESULT mp4_write_header(struct media_sink *media_sink)
 {
     struct mp4_buffer buffer = {0};
     SIZE_T box;
     HRESULT hr;
 
-    if (media_sink->header_written)
-        return S_OK;
-
     box = mp4_box_begin(&buffer, "ftyp");
-    mp4_put_fourcc(&buffer, "isom");
-    mp4_put_u32(&buffer, 0x200);
+    if (media_sink->ops == &threegp_ops)
+    {
+        mp4_put_fourcc(&buffer, "3gp6");
+        mp4_put_u32(&buffer, 0x100);
+        mp4_put_fourcc(&buffer, "3gp6");
+    }
+    else
+    {
+        mp4_put_fourcc(&buffer, "isom");
+        mp4_put_u32(&buffer, 0x200);
+    }
     mp4_put_fourcc(&buffer, "isom");
     mp4_put_fourcc(&buffer, "iso2");
     mp4_put_fourcc(&buffer, "avc1");
@@ -455,16 +377,24 @@ static HRESULT media_sink_write_header(struct media_sink *media_sink)
     if (buffer.failed)
         hr = E_OUTOFMEMORY;
     else if (SUCCEEDED(hr = media_sink_write(media_sink, 0, buffer.data, buffer.size)))
-    {
         media_sink->write_offset = buffer.size;
-        media_sink->header_written = TRUE;
-    }
 
     free(buffer.data);
     return hr;
 }
 
-static HRESULT stream_sink_add_sample(struct stream_sink *stream, IMFSample *sample, UINT64 offset, UINT32 size, BOOL sync)
+static HRESULT media_sink_write_header(struct media_sink *media_sink)
+{
+    HRESULT hr;
+
+    if (media_sink->header_written)
+        return S_OK;
+    if (SUCCEEDED(hr = media_sink->ops->write_header(media_sink)))
+        media_sink->header_written = TRUE;
+    return hr;
+}
+
+HRESULT stream_sink_add_sample(struct stream_sink *stream, IMFSample *sample, UINT64 offset, UINT32 size, BOOL sync)
 {
     struct mp4_sample *entry, *samples;
     SIZE_T capacity;
@@ -552,7 +482,7 @@ static HRESULT stream_sink_convert_aac(struct stream_sink *stream, const BYTE *d
     return output->failed ? E_OUTOFMEMORY : S_OK;
 }
 
-static HRESULT media_sink_process(struct media_sink *media_sink, struct stream_sink *stream, IMFSample *sample)
+static HRESULT mp4_process(struct media_sink *media_sink, struct stream_sink *stream, IMFSample *sample)
 {
     struct mp4_buffer output = {0};
     IMFMediaBuffer *media_buffer;
@@ -560,9 +490,6 @@ static HRESULT media_sink_process(struct media_sink *media_sink, struct stream_s
     BOOL sync = FALSE;
     BYTE *data;
     HRESULT hr;
-
-    if (FAILED(hr = media_sink_write_header(media_sink)))
-        return hr;
 
     if (FAILED(hr = IMFSample_ConvertToContiguousBuffer(sample, &media_buffer)))
         return hr;
@@ -904,7 +831,7 @@ static void stream_sink_write_trak(struct stream_sink *stream, struct mp4_buffer
     mp4_box_end(buffer, trak);
 }
 
-static HRESULT media_sink_finalize(struct media_sink *media_sink)
+static HRESULT mp4_finalize(struct media_sink *media_sink)
 {
     struct mp4_buffer buffer = {0};
     struct stream_sink *stream;
@@ -913,9 +840,6 @@ static HRESULT media_sink_finalize(struct media_sink *media_sink)
     SIZE_T moov, box;
     BYTE size[8];
     HRESULT hr;
-
-    if (FAILED(hr = media_sink_write_header(media_sink)))
-        return hr;
 
     LIST_FOR_EACH_ENTRY(stream, &media_sink->stream_sinks, struct stream_sink, entry)
     {
@@ -1133,7 +1057,9 @@ static HRESULT WINAPI stream_sink_ProcessSample(IMFStreamSink *iface, IMFSample 
     if (SUCCEEDED(hr = stream_sink_check_state(stream_sink))
             && media_sink->state != STATE_STARTED && media_sink->state != STATE_PAUSED)
         hr = MF_E_INVALIDREQUEST;
-    if (SUCCEEDED(hr) && FAILED(hr = media_sink_process(media_sink, stream_sink, sample)))
+    if (SUCCEEDED(hr))
+        hr = media_sink_write_header(media_sink);
+    if (SUCCEEDED(hr) && FAILED(hr = media_sink->ops->process(media_sink, stream_sink, sample)))
         WARN("Failed to write sample, hr %#lx.\n", hr);
     if (SUCCEEDED(hr) && media_sink->state == STATE_STARTED)
         hr = IMFMediaEventQueue_QueueEventParamVar(stream_sink->event_queue, MEStreamSinkRequestSample,
@@ -1351,7 +1277,7 @@ static const IMFMediaTypeHandlerVtbl stream_sink_type_handler_vtbl =
     stream_sink_type_handler_GetMajorType,
 };
 
-static HRESULT stream_sink_get_codec(IMFMediaType *media_type, enum mp4_codec *codec)
+static HRESULT mp4_get_codec(IMFMediaType *media_type, enum mp4_codec *codec)
 {
     GUID major, subtype;
 
@@ -1387,7 +1313,7 @@ static HRESULT stream_sink_create(DWORD stream_sink_id, IMFMediaType *media_type
 
     if (!media_type)
         return E_INVALIDARG;
-    if (FAILED(hr = stream_sink_get_codec(media_type, &codec)))
+    if (FAILED(hr = media_sink->ops->get_codec(media_type, &codec)))
         return hr;
 
     if (!(stream_sink = calloc(1, sizeof(*stream_sink))))
@@ -1570,6 +1496,8 @@ static HRESULT WINAPI media_sink_AddStreamSink(IMFFinalizableMediaSink *iface, D
         hr = MF_E_INVALIDREQUEST;
     else if (media_sink_get_stream_sink_by_id(media_sink, stream_sink_id))
         hr = MF_E_STREAMSINK_EXISTS;
+    else if (list_count(&media_sink->stream_sinks) >= media_sink->ops->max_streams)
+        hr = MF_E_STREAMSINKS_FIXED;
     else if (SUCCEEDED(hr = stream_sink_create(stream_sink_id, media_type, media_sink, &object)))
     {
         list_add_tail(&media_sink->stream_sinks, &object->entry);
@@ -1778,7 +1706,9 @@ static HRESULT WINAPI media_sink_BeginFinalize(IMFFinalizableMediaSink *iface, I
 
     if (media_sink->state != STATE_FINALIZED)
     {
-        if (FAILED(status = media_sink_finalize(media_sink)))
+        if (SUCCEEDED(status = media_sink_write_header(media_sink)))
+            status = media_sink->ops->finalize(media_sink);
+        if (FAILED(status))
             WARN("Failed to finalize, hr %#lx.\n", status);
         IMFByteStream_Close(media_sink->bytestream);
         media_sink->state = STATE_FINALIZED;
@@ -2060,8 +1990,8 @@ static const IMFGetServiceVtbl media_sink_get_service_vtbl =
     media_sink_get_service_GetService,
 };
 
-HRESULT mpeg4_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, IMFMediaType *audio_type,
-        IMFMediaSink **out)
+HRESULT file_sink_create(const struct container_ops *ops, IMFByteStream *bytestream, IMFMediaType *video_type,
+        IMFMediaType *audio_type, IMFMediaSink **out)
 {
     struct media_sink *media_sink;
     HRESULT hr;
@@ -2085,6 +2015,7 @@ HRESULT mpeg4_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, I
     media_sink->IMFClockStateSink_iface.lpVtbl = &media_sink_clock_sink_vtbl;
     media_sink->IMFGetService_iface.lpVtbl = &media_sink_get_service_vtbl;
     media_sink->refcount = 1;
+    media_sink->ops = ops;
     media_sink->state = STATE_OPENED;
     InitializeCriticalSection(&media_sink->cs);
     IMFByteStream_AddRef((media_sink->bytestream = bytestream));
@@ -2098,7 +2029,7 @@ HRESULT mpeg4_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, I
         return hr;
     }
     if (audio_type && FAILED(hr = IMFFinalizableMediaSink_AddStreamSink(&media_sink->IMFFinalizableMediaSink_iface,
-            2, audio_type, NULL)))
+            ops->max_streams == 1 ? 1 : 2, audio_type, NULL)))
     {
         IMFFinalizableMediaSink_Shutdown(&media_sink->IMFFinalizableMediaSink_iface);
         IMFFinalizableMediaSink_Release(&media_sink->IMFFinalizableMediaSink_iface);
@@ -2109,4 +2040,34 @@ HRESULT mpeg4_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, I
     *out = (IMFMediaSink *)&media_sink->IMFFinalizableMediaSink_iface;
 
     return S_OK;
+}
+
+static const struct container_ops mp4_ops =
+{
+    mp4_get_codec,
+    mp4_write_header,
+    mp4_process,
+    mp4_finalize,
+    ~0u,
+};
+
+static const struct container_ops threegp_ops =
+{
+    mp4_get_codec,
+    mp4_write_header,
+    mp4_process,
+    mp4_finalize,
+    2,
+};
+
+HRESULT mpeg4_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, IMFMediaType *audio_type,
+        IMFMediaSink **out)
+{
+    return file_sink_create(&mp4_ops, bytestream, video_type, audio_type, out);
+}
+
+HRESULT threegp_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, IMFMediaType *audio_type,
+        IMFMediaSink **out)
+{
+    return file_sink_create(&threegp_ops, bytestream, video_type, audio_type, out);
 }

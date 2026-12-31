@@ -37,3 +37,24 @@ coclass MFMP3SinkClassFactory {}
     uuid(a22c4fc7-6e91-4e1d-89e9-53b2667b72ba)
 ]
 coclass MFMPEG4SinkClassFactory {}
+
+[
+    helpstring("MF 3GP Sink Class Factory"),
+    threading(both),
+    uuid(e54cdfaf-2381-4cad-ab99-f38517127d5c)
+]
+coclass MF3GPSinkClassFactory {}
+
+[
+    helpstring("MF AC3 Sink Class Factory"),
+    threading(both),
+    uuid(255a6fda-6f93-4e8a-9611-ded1169eefb4)
+]
+coclass MFAC3SinkClassFactory {}
+
+[
+    helpstring("MF ADTS Sink Class Factory"),
+    threading(both),
+    uuid(d7ca55ab-5022-4db3-a599-abafa358e6f3)
+]
+coclass MFADTSSinkClassFactory {}

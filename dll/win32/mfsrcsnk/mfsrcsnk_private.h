@@ -29,9 +29,20 @@
 extern IClassFactory *wave_sink_class_factory;
 extern IClassFactory *mp3_sink_class_factory;
 extern IClassFactory *mpeg4_sink_class_factory;
+extern IClassFactory *threegp_sink_class_factory;
+extern IClassFactory *ac3_sink_class_factory;
+extern IClassFactory *adts_sink_class_factory;
+extern IClassFactory *avi_sink_class_factory;
 
 HRESULT mpeg4_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, IMFMediaType *audio_type,
         IMFMediaSink **out);
+HRESULT threegp_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, IMFMediaType *audio_type,
+        IMFMediaSink **out);
+HRESULT avi_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, IMFMediaType *audio_type,
+        IMFMediaSink **out);
+HRESULT mp3_sink_create(IMFByteStream *bytestream, IMFMediaType *audio_type, IMFMediaSink **out);
+HRESULT ac3_sink_create(IMFByteStream *bytestream, IMFMediaType *audio_type, IMFMediaSink **out);
+HRESULT adts_sink_create(IMFByteStream *bytestream, IMFMediaType *audio_type, IMFMediaSink **out);
 HRESULT asf_get_stream_language(IMFByteStream *stream, UINT index, WCHAR *buffer, UINT buffer_size);
 
 static inline HRESULT WINAPI class_factory_QueryInterface(IClassFactory *iface, REFIID riid, void **out)

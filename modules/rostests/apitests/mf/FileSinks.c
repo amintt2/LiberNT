@@ -1,0 +1,523 @@
+/*
+ * PROJECT:     LiberNT API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Media sinks that write AVI, 3GP, ADTS, AC-3 and MP3 files
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
+#define COBJMACROS
+#include <apitest.h>
+#include <initguid.h>
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <wine/mfinternal.h>
+
+#define FRAME_WIDTH 6
+#define FRAME_HEIGHT 4
+#define FRAME_STRIDE 20
+#define FRAME_TIME 1000000
+#define SOUND_BYTES 1600
+#define FILE_LIMIT 65536
+
+static BYTE Contents[FILE_LIMIT];
+static BYTE Sound[SOUND_BYTES];
+static const BYTE Packet[] = { 0x21, 0x10, 0x05, 0x20, 0xa4, 0x1b, 0xff, 0xc0, 0x77 };
+
+typedef HRESULT (WINAPI *CREATE_SINK)(IMFByteStream *, IMFMediaType *, IMFMediaType *, IMFMediaSink **);
+
+static DWORD
+Little(DWORD Offset)
+{
+    return Contents[Offset] | Contents[Offset + 1] << 8 | Contents[Offset + 2] << 16 | (DWORD)Contents[Offset + 3] << 24;
+}
+
+static IMFByteStream *
+CreateStream(void)
+{
+    IMFByteStream *Stream = NULL;
+    HRESULT hr = MFCreateTempFile(MF_ACCESSMODE_READWRITE, MF_OPENMODE_DELETE_IF_EXIST, MF_FILEFLAGS_NONE, &Stream);
+
+    ok(hr == S_OK, "MFCreateTempFile returned %#lx\n", hr);
+    return SUCCEEDED(hr) ? Stream : NULL;
+}
+
+static DWORD
+ReadStream(IMFByteStream *Stream)
+{
+    QWORD Length = 0;
+    ULONG Read = 0;
+    HRESULT hr;
+
+    memset(Contents, 0, sizeof(Contents));
+    hr = IMFByteStream_GetLength(Stream, &Length);
+    ok(hr == S_OK && Length <= sizeof(Contents), "the file has %I64u bytes, %#lx\n", Length, hr);
+    IMFByteStream_SetCurrentPosition(Stream, 0);
+    hr = IMFByteStream_Read(Stream, Contents, sizeof(Contents), &Read);
+    ok(hr == S_OK && Read == Length, "%lu of %I64u bytes were read, %#lx\n", Read, Length, hr);
+    return Read;
+}
+
+static IMFMediaType *
+CreateSoundType(const GUID *Subtype, DWORD Rate)
+{
+    BOOL Pcm = IsEqualGUID(Subtype, &MFAudioFormat_PCM);
+    IMFMediaType *Type;
+
+    MFCreateMediaType(&Type);
+    IMFMediaType_SetGUID(Type, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+    IMFMediaType_SetGUID(Type, &MF_MT_SUBTYPE, Subtype);
+    IMFMediaType_SetUINT32(Type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, Rate);
+    IMFMediaType_SetUINT32(Type, &MF_MT_AUDIO_NUM_CHANNELS, Pcm ? 1 : 2);
+    IMFMediaType_SetUINT32(Type, &MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    IMFMediaType_SetUINT32(Type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, Pcm ? 2 : 1);
+    IMFMediaType_SetUINT32(Type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, Pcm ? Rate * 2 : 16000);
+    return Type;
+}
+
+static IMFMediaType *
+CreatePictureType(void)
+{
+    IMFMediaType *Type;
+
+    MFCreateMediaType(&Type);
+    IMFMediaType_SetGUID(Type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
+    IMFMediaType_SetGUID(Type, &MF_MT_SUBTYPE, &MFVideoFormat_RGB24);
+    IMFMediaType_SetUINT64(Type, &MF_MT_FRAME_SIZE, (UINT64)FRAME_WIDTH << 32 | FRAME_HEIGHT);
+    IMFMediaType_SetUINT64(Type, &MF_MT_FRAME_RATE, (UINT64)10 << 32 | 1);
+    IMFMediaType_SetUINT32(Type, &MF_MT_DEFAULT_STRIDE, FRAME_STRIDE);
+    IMFMediaType_SetUINT32(Type, &MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+    return Type;
+}
+
+static void
+WritePacket(IMFSinkWriter *Writer, DWORD Index, const BYTE *Data, DWORD Size, LONGLONG Time, LONGLONG Duration)
+{
+    IMFMediaBuffer *Buffer;
+    IMFSample *Sample;
+    BYTE *Memory;
+    HRESULT hr;
+
+    MFCreateSample(&Sample);
+    MFCreateMemoryBuffer(Size, &Buffer);
+    IMFMediaBuffer_Lock(Buffer, &Memory, NULL, NULL);
+    memcpy(Memory, Data, Size);
+    IMFMediaBuffer_Unlock(Buffer);
+    IMFMediaBuffer_SetCurrentLength(Buffer, Size);
+    IMFSample_AddBuffer(Sample, Buffer);
+    IMFSample_SetSampleTime(Sample, Time);
+    IMFSample_SetSampleDuration(Sample, Duration);
+    hr = IMFSinkWriter_WriteSample(Writer, Index, Sample);
+    ok(hr == S_OK, "WriteSample for stream %lu returned %#lx\n", Index, hr);
+    IMFMediaBuffer_Release(Buffer);
+    IMFSample_Release(Sample);
+}
+
+static void
+WritePicture(IMFSinkWriter *Writer, DWORD Number)
+{
+    BYTE Picture[FRAME_STRIDE * FRAME_HEIGHT];
+    DWORD Row;
+
+    for (Row = 0; Row < FRAME_HEIGHT; Row++)
+        memset(Picture + Row * FRAME_STRIDE, 0x10 * (Number + 1) + Row, FRAME_STRIDE);
+    WritePacket(Writer, 0, Picture, sizeof(Picture), (LONGLONG)Number * FRAME_TIME, FRAME_TIME);
+}
+
+static IMFSinkWriter *
+StartWriter(IMFMediaSink *Sink, IMFMediaType *First, IMFMediaType *Second)
+{
+    IMFSinkWriter *Writer = NULL;
+    HRESULT hr;
+
+    hr = MFCreateSinkWriterFromMediaSink(Sink, NULL, &Writer);
+    ok(hr == S_OK, "MFCreateSinkWriterFromMediaSink returned %#lx\n", hr);
+    if (FAILED(hr))
+        return NULL;
+    hr = IMFSinkWriter_SetInputMediaType(Writer, 0, First, NULL);
+    ok(hr == S_OK, "the first input type gave %#lx\n", hr);
+    if (SUCCEEDED(hr) && Second)
+    {
+        hr = IMFSinkWriter_SetInputMediaType(Writer, 1, Second, NULL);
+        ok(hr == S_OK, "the second input type gave %#lx\n", hr);
+    }
+    if (SUCCEEDED(hr))
+    {
+        hr = IMFSinkWriter_BeginWriting(Writer);
+        ok(hr == S_OK, "BeginWriting returned %#lx\n", hr);
+    }
+    if (FAILED(hr))
+    {
+        IMFSinkWriter_Release(Writer);
+        return NULL;
+    }
+    return Writer;
+}
+
+/* Finds a chunk between two offsets and returns the offset of its contents. */
+static DWORD
+FindChunk(DWORD Start, DWORD End, const char *Id, const char *Type)
+{
+    while (Start + 8 <= End)
+    {
+        if (!memcmp(Contents + Start, Id, 4) && (!Type || !memcmp(Contents + Start + 8, Type, 4)))
+            return Start + 8;
+        Start += 8 + ((Little(Start + 4) + 1) & ~1);
+    }
+    ok(FALSE, "no chunk %s %s\n", Id, Type ? Type : "");
+    return 0;
+}
+
+static void
+CheckAvi(DWORD Size)
+{
+    static const char Ids[][5] = { "00db", "00db", "01wb", "00db", "00db" };
+    static const DWORD Sizes[] = { 80, 80, SOUND_BYTES, 0, 80 };
+    DWORD Header, Main, List, Format, Movie, Index, Entry, Data, i;
+
+    ok(!memcmp(Contents, "RIFF", 4) && !memcmp(Contents + 8, "AVI ", 4), "not an AVI file\n");
+    ok(Little(4) == Size - 8, "the file size is %lu, not %lu\n", Little(4), Size - 8);
+    Header = FindChunk(12, Size, "LIST", "hdrl");
+    Movie = FindChunk(12, Size, "LIST", "movi");
+    Index = FindChunk(12, Size, "idx1", NULL);
+    if (!Header || !Movie || !Index)
+        return;
+
+    Main = FindChunk(Header + 4, Header + Little(Header - 4), "avih", NULL);
+    if (Main)
+    {
+        ok(Little(Main) == 100000, "a frame takes %lu us\n", Little(Main));
+        ok(Little(Main + 12) & 0x10, "no index flag: %#lx\n", Little(Main + 12));
+        ok(Little(Main + 16) == 4, "%lu frames\n", Little(Main + 16));
+        ok(Little(Main + 24) == 2, "%lu streams\n", Little(Main + 24));
+        ok(Little(Main + 32) == FRAME_WIDTH && Little(Main + 36) == FRAME_HEIGHT, "the size is %lux%lu\n",
+           Little(Main + 32), Little(Main + 36));
+    }
+    List = FindChunk(Header + 4, Header + Little(Header - 4), "LIST", "strl");
+    if (List)
+    {
+        ok(!memcmp(Contents + List + 12, "vids", 4), "the first stream is %.4s\n", (char *)Contents + List + 12);
+        ok(Little(List + 12 + 20) == 1 && Little(List + 12 + 24) == 10, "the rate is %lu/%lu\n",
+           Little(List + 12 + 24), Little(List + 12 + 20));
+        ok(Little(List + 12 + 32) == 4, "the video has %lu frames\n", Little(List + 12 + 32));
+        Format = FindChunk(List + 4, List + Little(List - 4), "strf", NULL);
+        ok(Format && Little(Format + 8) == FRAME_HEIGHT, "the height is %ld\n", (LONG)Little(Format + 8));
+        ok(Format && Little(Format + 12) == (24 << 16 | 1), "planes and bits are %#lx\n", Little(Format + 12));
+        List = FindChunk(List + Little(List - 4), Header + Little(Header - 4), "LIST", "strl");
+    }
+    if (List)
+    {
+        ok(!memcmp(Contents + List + 12, "auds", 4), "the second stream is %.4s\n", (char *)Contents + List + 12);
+        ok(Little(List + 12 + 32) == SOUND_BYTES / 2, "the sound has %lu blocks\n", Little(List + 12 + 32));
+        ok(Little(List + 12 + 44) == 2, "a block has %lu bytes\n", Little(List + 12 + 44));
+    }
+
+    ok(Little(Index - 4) == 16 * ARRAYSIZE(Ids), "the index has %lu bytes\n", Little(Index - 4));
+    if (Little(Index - 4) != 16 * ARRAYSIZE(Ids))
+        return;
+    for (i = 0; i < ARRAYSIZE(Ids); i++)
+    {
+        Entry = Index + i * 16;
+        Data = Movie + Little(Entry + 8);
+        ok(!memcmp(Contents + Entry, Ids[i], 4), "entry %lu is %.4s\n", i, (char *)Contents + Entry);
+        ok(Little(Entry + 12) == Sizes[i], "entry %lu has %lu bytes\n", i, Little(Entry + 12));
+        ok(!(Little(Entry + 4) & 0x10) == !Sizes[i], "entry %lu has the flags %#lx\n", i, Little(Entry + 4));
+        ok(Data + 8 <= Size && !memcmp(Contents + Data, Ids[i], 4) && Little(Data + 4) == Sizes[i],
+           "entry %lu points to %#lx, which is no such chunk\n", i, Data);
+    }
+    Data = Movie + Little(Index + 8) + 8;
+    ok(Contents[Data] == 0x13, "the file starts with row %#x instead of the bottom row\n", Contents[Data]);
+    ok(Contents[Data + 60] == 0x10, "the file ends with row %#x instead of the top row\n", Contents[Data + 60]);
+    ok(!Contents[Data + 18] && !Contents[Data + 19], "the padding is %#x, %#x\n", Contents[Data + 18], Contents[Data + 19]);
+    Data = Movie + Little(Index + 2 * 16 + 8) + 8;
+    ok(!memcmp(Contents + Data, Sound, SOUND_BYTES), "the sound was changed\n");
+}
+
+static void
+ReadBackAvi(IMFByteStream *Stream)
+{
+#ifdef HAVE_DECODERS
+    DWORD Flags, Pictures = 0, Bytes = 0, Length, i;
+    IMFSourceReader *Reader;
+    IMFAttributes *Attributes;
+    LONGLONG Time, Last = -1;
+    IMFSample *Sample;
+    HRESULT hr;
+
+    hr = IMFByteStream_QueryInterface(Stream, &IID_IMFAttributes, (void **)&Attributes);
+    ok(hr == S_OK, "the byte stream has no attributes: %#lx\n", hr);
+    if (FAILED(hr))
+        return;
+    IMFAttributes_SetString(Attributes, &MF_BYTESTREAM_CONTENT_TYPE, L"video/avi");
+    IMFAttributes_Release(Attributes);
+    IMFByteStream_SetCurrentPosition(Stream, 0);
+    hr = MFCreateSourceReaderFromByteStream(Stream, NULL, &Reader);
+    ok(hr == S_OK, "MFCreateSourceReaderFromByteStream returned %#lx\n", hr);
+    if (FAILED(hr))
+        return;
+    for (i = 0; i < 50; i++)
+    {
+        hr = IMFSourceReader_ReadSample(Reader, MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &Flags, &Time, &Sample);
+        ok(hr == S_OK, "reading a picture returned %#lx\n", hr);
+        if (FAILED(hr))
+            break;
+        if (Sample)
+        {
+            Pictures++;
+            Last = Time;
+            IMFSample_Release(Sample);
+        }
+        if (Flags & MF_SOURCE_READERF_ENDOFSTREAM)
+            break;
+    }
+    ok(Pictures >= 3 && Pictures <= 4, "%lu pictures were read\n", Pictures);
+    ok(Last == 3 * FRAME_TIME, "the last picture is at %I64d\n", Last);
+    for (i = 0; i < 50; i++)
+    {
+        hr = IMFSourceReader_ReadSample(Reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, NULL, &Flags, &Time, &Sample);
+        ok(hr == S_OK, "reading sound returned %#lx\n", hr);
+        if (FAILED(hr))
+            break;
+        if (Sample)
+        {
+            IMFSample_GetTotalLength(Sample, &Length);
+            Bytes += Length;
+            IMFSample_Release(Sample);
+        }
+        if (Flags & MF_SOURCE_READERF_ENDOFSTREAM)
+            break;
+    }
+    ok(Bytes == SOUND_BYTES, "%lu bytes of sound were read\n", Bytes);
+    IMFSourceReader_Release(Reader);
+#else
+    skip("there is no reader for AVI files\n");
+#endif
+}
+
+static void
+Test_Avi(void)
+{
+    IMFMediaType *Picture = CreatePictureType(), *Wave = CreateSoundType(&MFAudioFormat_PCM, 8000);
+    HMODULE Module = LoadLibraryW(L"mfsrcsnk.dll");
+    CREATE_SINK Create = (CREATE_SINK)GetProcAddress(Module, "MFCreateAVIMediaSink");
+    IMFByteStream *Stream = CreateStream();
+    IMFSinkWriter *Writer;
+    IMFMediaSink *Sink;
+    DWORD Count = 0;
+    HRESULT hr;
+
+    ok(Create != NULL, "MFCreateAVIMediaSink is missing\n");
+    if (!Create || !Stream)
+        goto Done;
+    hr = Create(Stream, Wave, NULL, &Sink);
+    ok(FAILED(hr), "a sound type as the video type gave %#lx\n", hr);
+    if (SUCCEEDED(hr))
+        IMFMediaSink_Release(Sink);
+    hr = Create(Stream, Picture, Wave, &Sink);
+    ok(hr == S_OK, "MFCreateAVIMediaSink returned %#lx\n", hr);
+    if (FAILED(hr))
+        goto Done;
+    hr = IMFMediaSink_GetStreamSinkCount(Sink, &Count);
+    ok(hr == S_OK && Count == 2, "the sink has %lu streams, %#lx\n", Count, hr);
+    Writer = StartWriter(Sink, Picture, Wave);
+    if (Writer)
+    {
+        WritePicture(Writer, 0);
+        WritePicture(Writer, 1);
+        WritePacket(Writer, 1, Sound, sizeof(Sound), 0, FRAME_TIME);
+        WritePicture(Writer, 3);
+        hr = IMFSinkWriter_Finalize(Writer);
+        ok(hr == S_OK, "Finalize returned %#lx\n", hr);
+        IMFSinkWriter_Release(Writer);
+        CheckAvi(ReadStream(Stream));
+        ReadBackAvi(Stream);
+    }
+    IMFMediaSink_Shutdown(Sink);
+    IMFMediaSink_Release(Sink);
+Done:
+    if (Stream)
+        IMFByteStream_Release(Stream);
+    IMFMediaType_Release(Picture);
+    IMFMediaType_Release(Wave);
+    if (Module)
+        FreeLibrary(Module);
+}
+
+static HRESULT
+CreateSoundSink(const GUID *Class, IMFByteStream *Stream, IMFMediaType *Type, IMFMediaSink **Sink)
+{
+    IMFSinkClassFactory *Factory;
+    HRESULT hr;
+
+    hr = CoCreateInstance(Class, NULL, CLSCTX_INPROC_SERVER, &IID_IMFSinkClassFactory, (void **)&Factory);
+    ok(hr == S_OK, "the class %s gave %#lx\n", wine_dbgstr_guid(Class), hr);
+    if (FAILED(hr))
+        return hr;
+    hr = IMFSinkClassFactory_CreateMediaSink(Factory, Stream, NULL, Type, Sink);
+    IMFSinkClassFactory_Release(Factory);
+    return hr;
+}
+
+/* Writes two packets and leaves the file in Contents. */
+static DWORD
+WriteSound(const GUID *Class, const GUID *Subtype, DWORD Rate)
+{
+    IMFMediaType *Type = CreateSoundType(Subtype, Rate), *Wrong = CreateSoundType(&MFAudioFormat_PCM, Rate);
+    IMFByteStream *Stream = CreateStream();
+    IMFSinkWriter *Writer;
+    IMFStreamSink *Second;
+    IMFMediaSink *Sink;
+    DWORD Size = 0;
+    HRESULT hr;
+
+    if (Stream)
+    {
+        hr = CreateSoundSink(Class, Stream, Wrong, &Sink);
+        ok(FAILED(hr), "PCM was accepted: %#lx\n", hr);
+        if (SUCCEEDED(hr))
+            IMFMediaSink_Release(Sink);
+        hr = CreateSoundSink(Class, Stream, Type, &Sink);
+        ok(hr == S_OK, "CreateMediaSink returned %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            if (!IsEqualGUID(Class, &CLSID_MF3GPSinkClassFactory))
+            {
+                hr = IMFMediaSink_AddStreamSink(Sink, 7, Type, &Second);
+                ok(FAILED(hr), "a second stream was accepted: %#lx\n", hr);
+                if (SUCCEEDED(hr))
+                    IMFStreamSink_Release(Second);
+            }
+            Writer = StartWriter(Sink, Type, NULL);
+            if (Writer)
+            {
+                WritePacket(Writer, 0, Packet, sizeof(Packet), 0, 213333);
+                WritePacket(Writer, 0, Packet, sizeof(Packet) - 2, 213333, 213333);
+                hr = IMFSinkWriter_Finalize(Writer);
+                ok(hr == S_OK, "Finalize returned %#lx\n", hr);
+                IMFSinkWriter_Release(Writer);
+                Size = ReadStream(Stream);
+            }
+            IMFMediaSink_Shutdown(Sink);
+            IMFMediaSink_Release(Sink);
+        }
+        IMFByteStream_Release(Stream);
+    }
+    IMFMediaType_Release(Type);
+    IMFMediaType_Release(Wrong);
+    return Size;
+}
+
+static void
+CheckPackets(DWORD Size)
+{
+    ok(Size == 2 * sizeof(Packet) - 2, "the file has %lu bytes\n", Size);
+    ok(!memcmp(Contents, Packet, sizeof(Packet)) && !memcmp(Contents + sizeof(Packet), Packet, sizeof(Packet) - 2),
+       "the packets were changed\n");
+}
+
+static void
+Test_Adts(void)
+{
+    /* AAC-LC, 48000 Hz, two channels, 16 and 14 bytes with the header */
+    static const BYTE First[] = { 0xff, 0xf1, 0x4c, 0x80, 0x02, 0x1f, 0xfc };
+    static const BYTE Second[] = { 0xff, 0xf1, 0x4c, 0x80, 0x01, 0xdf, 0xfc };
+    DWORD Size = WriteSound(&CLSID_MFADTSSinkClassFactory, &MFAudioFormat_AAC, 48000);
+
+    ok(Size == 30, "the file has %lu bytes\n", Size);
+    ok(!memcmp(Contents, First, sizeof(First)), "the first header is wrong: %02x %02x %02x %02x %02x %02x %02x\n",
+       Contents[0], Contents[1], Contents[2], Contents[3], Contents[4], Contents[5], Contents[6]);
+    ok(!memcmp(Contents + 7, Packet, sizeof(Packet)), "the first packet was changed\n");
+    ok(!memcmp(Contents + 16, Second, sizeof(Second)), "the second header is wrong: %02x %02x %02x %02x %02x %02x %02x\n",
+       Contents[16], Contents[17], Contents[18], Contents[19], Contents[20], Contents[21], Contents[22]);
+    ok(!memcmp(Contents + 23, Packet, sizeof(Packet) - 2), "the second packet was changed\n");
+}
+
+static void
+Test_3gp(void)
+{
+    DWORD Size = WriteSound(&CLSID_MF3GPSinkClassFactory, &MFAudioFormat_AAC, 48000), Offset = 0, Length;
+    BOOL Movie = FALSE, Data = FALSE;
+
+    ok(!memcmp(Contents + 4, "ftyp3gp", 7), "the file starts with %.8s\n", (char *)Contents + 4);
+    while (Offset + 8 <= Size)
+    {
+        Length = (DWORD)Contents[Offset] << 24 | Contents[Offset + 1] << 16 | Contents[Offset + 2] << 8 | Contents[Offset + 3];
+        Movie |= !memcmp(Contents + Offset + 4, "moov", 4);
+        Data |= !memcmp(Contents + Offset + 4, "mdat", 4);
+        if (Length == 1)
+            Length = (DWORD)Contents[Offset + 12] << 24 | Contents[Offset + 13] << 16 | Contents[Offset + 14] << 8 | Contents[Offset + 15];
+        if (Length < 8)
+            break;
+        Offset += Length;
+    }
+    ok(Offset == Size, "the boxes end at %lu of %lu\n", Offset, Size);
+    ok(Movie && Data, "moov %d, mdat %d\n", Movie, Data);
+}
+
+static void
+Test_Mp3(void)
+{
+    IMFMediaType *Type = CreateSoundType(&MFAudioFormat_MP3, 44100);
+    IMFByteStream *Stream = CreateStream();
+    IMFMediaTypeHandler *Handler;
+    IMFSinkWriter *Writer;
+    IMFStreamSink *Track;
+    IMFMediaSink *Sink;
+    HRESULT hr;
+
+    if (Stream)
+    {
+        hr = MFCreateMP3MediaSink(Stream, &Sink);
+        ok(hr == S_OK, "MFCreateMP3MediaSink returned %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            hr = IMFMediaSink_GetStreamSinkByIndex(Sink, 0, &Track);
+            ok(hr == S_OK, "the sink has no stream: %#lx\n", hr);
+            if (SUCCEEDED(hr))
+            {
+                IMFStreamSink_GetMediaTypeHandler(Track, &Handler);
+                hr = IMFMediaTypeHandler_SetCurrentMediaType(Handler, Type);
+                ok(hr == S_OK, "SetCurrentMediaType returned %#lx\n", hr);
+                IMFMediaTypeHandler_Release(Handler);
+                IMFStreamSink_Release(Track);
+            }
+            Writer = SUCCEEDED(hr) ? StartWriter(Sink, Type, NULL) : NULL;
+            if (Writer)
+            {
+                WritePacket(Writer, 0, Packet, sizeof(Packet), 0, 261224);
+                WritePacket(Writer, 0, Packet, sizeof(Packet) - 2, 261224, 261224);
+                hr = IMFSinkWriter_Finalize(Writer);
+                ok(hr == S_OK, "Finalize returned %#lx\n", hr);
+                IMFSinkWriter_Release(Writer);
+                CheckPackets(ReadStream(Stream));
+            }
+            IMFMediaSink_Shutdown(Sink);
+            IMFMediaSink_Release(Sink);
+        }
+        IMFByteStream_Release(Stream);
+    }
+    IMFMediaType_Release(Type);
+}
+
+START_TEST(FileSinks)
+{
+    HRESULT hr;
+    DWORD i;
+
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+    ok(hr == S_OK, "MFStartup returned %#lx\n", hr);
+    if (SUCCEEDED(hr))
+    {
+        for (i = 0; i < sizeof(Sound); i++)
+            Sound[i] = i * 7;
+        Test_Avi();
+        Test_Adts();
+        CheckPackets(WriteSound(&CLSID_MFAC3SinkClassFactory, &MFAudioFormat_Dolby_AC3, 48000));
+        Test_3gp();
+        Test_Mp3();
+        MFShutdown();
+    }
+    CoUninitialize();
+}

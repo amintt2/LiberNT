@@ -36,6 +36,12 @@ HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
         return IClassFactory_QueryInterface(mp3_sink_class_factory, riid, out);
     if (IsEqualGUID(clsid, &CLSID_MFMPEG4SinkClassFactory))
         return IClassFactory_QueryInterface(mpeg4_sink_class_factory, riid, out);
+    if (IsEqualGUID(clsid, &CLSID_MF3GPSinkClassFactory))
+        return IClassFactory_QueryInterface(threegp_sink_class_factory, riid, out);
+    if (IsEqualGUID(clsid, &CLSID_MFAC3SinkClassFactory))
+        return IClassFactory_QueryInterface(ac3_sink_class_factory, riid, out);
+    if (IsEqualGUID(clsid, &CLSID_MFADTSSinkClassFactory))
+        return IClassFactory_QueryInterface(adts_sink_class_factory, riid, out);
 
     FIXME("Unknown clsid %s.\n", debugstr_guid(clsid));
     return CLASS_E_CLASSNOTAVAILABLE;
