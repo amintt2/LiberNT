@@ -7,6 +7,7 @@ extern void func_DnsQueryEx(void);
 extern void func_DnsQueryTwoAdapters(void);
 extern void func_HostsFile(void);
 extern void func_Messages(void);
+extern void func_MulticastDns(void);
 extern void func_ResolverCore(void);
 extern void func_ReverseLoopback(void);
 
@@ -18,6 +19,7 @@ const struct test winetest_testlist[] =
     { "DnsQueryTwoAdapters", func_DnsQueryTwoAdapters },
     { "HostsFile", func_HostsFile },
     { "Messages", func_Messages },
+    { "MulticastDns", func_MulticastDns },
     { "ResolverCore", func_ResolverCore },
     { "ReverseLoopback", func_ReverseLoopback },
     { 0, 0 }

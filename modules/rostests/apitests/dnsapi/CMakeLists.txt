@@ -6,6 +6,7 @@ list(APPEND SOURCE
     DnsQueryTwoAdapters.c
     HostsFile.c
     Messages.c
+    MulticastDns.c
     ResolverCore.c
     ReverseLoopback.c
     testlist.c)
