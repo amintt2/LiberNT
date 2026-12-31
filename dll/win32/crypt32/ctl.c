@@ -43,8 +43,24 @@ static context_t *CTL_clone(context_t *context, WINECRYPT_CERTSTORE *store, BOOL
     ctl_t *ctl;
 
     if(!use_link) {
+#ifdef __LIBERNT__
+        const CTL_CONTEXT *source = context_ptr(context);
+        PCCTL_CONTEXT copy = CertCreateCTLContext(source->dwMsgAndCertEncodingType,
+         source->pbCtlEncoded, source->cbCtlEncoded);
+
+        if (!copy)
+            return NULL;
+        Context_CopyProperties(copy, source);
+        ctl = ctl_from_ptr(copy);
+        ctl->base.store->vtbl->release(ctl->base.store, 0);
+        store->vtbl->addref(store);
+        ctl->base.store = store;
+        ctl->ctx.hCertStore = store;
+        return &ctl->base;
+#else
         FIXME("Only links supported\n");
         return NULL;
+#endif
     }
 
     ctl = (ctl_t*)Context_CreateLinkContext(sizeof(CTL_CONTEXT), context, store);
@@ -60,6 +76,7 @@ static const context_vtbl_t ctl_vtbl = {
     CTL_clone
 };
 
+#ifndef __LIBERNT__
 BOOL WINAPI CertAddCTLContextToStore(HCERTSTORE hCertStore,
  PCCTL_CONTEXT pCtlContext, DWORD dwAddDisposition,
  PCCTL_CONTEXT* ppStoreContext)
@@ -177,6 +194,7 @@ BOOL WINAPI CertAddCTLContextToStore(HCERTSTORE hCertStore,
     TRACE("returning %d\n", ret);
     return ret;
 }
+#endif
 
 BOOL WINAPI CertAddEncodedCTLToStore(HCERTSTORE hCertStore,
  DWORD dwMsgAndCertEncodingType, const BYTE *pbCtlEncoded, DWORD cbCtlEncoded,
@@ -316,9 +334,22 @@ PCCTL_CONTEXT WINAPI CertFindCTLInStore(HCERTSTORE hCertStore,
     case CTL_FIND_EXISTING:
         compare = compare_ctl_existing;
         break;
+#ifdef __LIBERNT__
+    case CTL_FIND_USAGE:
+    case CTL_FIND_SUBJECT:
+        compare = dwFindType == CTL_FIND_USAGE ? CtlMatchesUsage : CtlMatchesSubject;
+        if (CtlIsSearchValid(dwFindType, pvFindPara))
+            break;
+        /* fall through */
+    default:
+        CertFreeCTLContext(pPrevCtlContext);
+        SetLastError(E_INVALIDARG);
+        return NULL;
+#else
     default:
         FIXME("find type %08lx unimplemented\n", dwFindType);
         compare = NULL;
+#endif
     }
 
     if (compare)
@@ -448,6 +479,9 @@ PCCTL_CONTEXT WINAPI CertCreateCTLContext(DWORD dwMsgAndCertEncodingType,
                 {
                     BYTE *data = CryptMemAlloc(cbCtlEncoded);
 
+#ifdef __LIBERNT__
+                    memset(&ctl->ctx, 0, sizeof(ctl->ctx));
+#endif
                     if (data)
                     {
                         memcpy(data, pbCtlEncoded, cbCtlEncoded);

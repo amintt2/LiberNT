@@ -33,6 +33,7 @@
 #include "rpc.h"
 #include "wine/debug.h"
 #include "crypt32_private.h"
+#include "crlselect.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(crypt);
 
@@ -1157,6 +1158,9 @@ BOOL WINAPI CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert,
     CERT_KEY_CONTEXT keyContext;
     DWORD size;
     PCCERT_CONTEXT cert_in_store = NULL;
+#ifdef __LIBERNT__
+    PCCERT_CONTEXT requested = pCert;
+#endif
 
     TRACE("(%p, %08lx, %p, %p, %p, %p)\n", pCert, dwFlags, pvReserved,
      phCryptProv, pdwKeySpec, pfCallerFreeProv);
@@ -1197,6 +1201,14 @@ BOOL WINAPI CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert,
         if (ret)
         {
             info = CryptMemAlloc(size);
+#ifdef __LIBERNT__
+            if (!info)
+            {
+                CertFreeCertificateContext(cert_in_store);
+                SetLastError(ERROR_OUTOFMEMORY);
+                return FALSE;
+            }
+#endif
             ret = CertGetCertificateContextProperty(pCert,
              CERT_KEY_PROV_INFO_PROP_ID, info, &size);
             if (ret)
@@ -1214,6 +1226,11 @@ BOOL WINAPI CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert,
         if (ret && keyContext.dwKeySpec == CERT_NCRYPT_KEY_SPEC &&
             !(dwFlags & CRYPT_ACQUIRE_NCRYPT_KEY_FLAGS))
             ret = FALSE;
+#ifdef __LIBERNT__
+        if (ret && requested != pCert && (dwFlags & CRYPT_ACQUIRE_COMPARE_KEY_FLAG) &&
+         !CertIsPrivateKeyOf(requested, keyContext.hCryptProv, keyContext.dwKeySpec))
+            ret = FALSE;
+#endif
         if (ret)
         {
             *phCryptProv = keyContext.hCryptProv;
@@ -1227,6 +1244,18 @@ BOOL WINAPI CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert,
     {
         ret = CRYPT_AcquirePrivateKeyFromProvInfo(pCert, dwFlags, info,
          &keyContext.hCryptProv, &keyContext.dwKeySpec);
+#ifdef __LIBERNT__
+        if (ret && (dwFlags & CRYPT_ACQUIRE_COMPARE_KEY_FLAG) &&
+         !CertIsPrivateKeyOf(requested, keyContext.hCryptProv, keyContext.dwKeySpec))
+        {
+            if (keyContext.dwKeySpec == CERT_NCRYPT_KEY_SPEC)
+                NCryptFreeObject(keyContext.hCryptProv);
+            else
+                CryptReleaseContext(keyContext.hCryptProv, 0);
+            SetLastError(NTE_BAD_PUBLIC_KEY);
+            ret = FALSE;
+        }
+#endif
         if (ret)
         {
             *phCryptProv = keyContext.hCryptProv;
@@ -2188,6 +2217,13 @@ BOOL WINAPI CertVerifySubjectCertificateContext(PCCERT_CONTEXT pSubject,
     static const DWORD supportedFlags = CERT_STORE_REVOCATION_FLAG |
      CERT_STORE_SIGNATURE_FLAG | CERT_STORE_TIME_VALIDITY_FLAG;
 
+#ifdef __LIBERNT__
+    if (!pIssuer && (*pdwFlags & (CERT_STORE_SIGNATURE_FLAG | CERT_STORE_REVOCATION_FLAG)))
+    {
+        SetLastError(E_INVALIDARG);
+        return FALSE;
+    }
+#endif
     if (*pdwFlags & ~supportedFlags)
     {
         SetLastError(E_INVALIDARG);
@@ -2195,6 +2231,19 @@ BOOL WINAPI CertVerifySubjectCertificateContext(PCCERT_CONTEXT pSubject,
     }
     if (*pdwFlags & CERT_STORE_REVOCATION_FLAG)
     {
+#ifdef __LIBERNT__
+        BOOL present;
+        PCCRL_CONTEXT crl = CrlFindNewest(pSubject->hCertStore, pSubject, pIssuer, TRUE, &present);
+
+        if (crl)
+        {
+            if (CertVerifyCRLRevocation(pSubject->dwCertEncodingType,
+             pSubject->pCertInfo, 1, (PCRL_INFO *)&crl->pCrlInfo))
+                *pdwFlags &= ~CERT_STORE_REVOCATION_FLAG;
+            CertFreeCRLContext(crl);
+        }
+        if (!present)
+#else
         DWORD flags = 0;
         PCCRL_CONTEXT crl = CertGetCRLFromStore(pSubject->hCertStore, pSubject,
          NULL, &flags);
@@ -2207,6 +2256,7 @@ BOOL WINAPI CertVerifySubjectCertificateContext(PCCERT_CONTEXT pSubject,
                 *pdwFlags &= CERT_STORE_REVOCATION_FLAG;
         }
         else
+#endif
             *pdwFlags |= CERT_STORE_NO_CRL_FLAG;
     }
     if (*pdwFlags & CERT_STORE_TIME_VALIDITY_FLAG)
@@ -2290,6 +2340,11 @@ BOOL WINAPI CertVerifyRevocation(DWORD dwEncodingType, DWORD dwRevType,
     {
         static HCRYPTOIDFUNCSET set = NULL;
         DWORD size;
+#ifdef __LIBERNT__
+        BOOL asked = FALSE;
+
+        SetLastError(ERROR_SUCCESS);
+#endif
 
         if (!set)
             set = CryptInitOIDFunctionSet(CRYPT_OID_VERIFY_REVOCATION_FUNC, 0);
@@ -2322,6 +2377,10 @@ BOOL WINAPI CertVerifyRevocation(DWORD dwEncodingType, DWORD dwRevType,
                              dwEncodingType, ptr, 0, (void **)&func, &hFunc);
                             if (ret)
                             {
+#ifdef __LIBERNT__
+                                asked = TRUE;
+                                memset(&pRevStatus->dwIndex, 0, pRevStatus->cbSize - sizeof(DWORD));
+#endif
                                 ret = func(dwEncodingType, dwRevType, cContext,
                                  rgpvContext, dwFlags, pRevPara, pRevStatus);
                                 CryptFreeOIDFunctionAddress(hFunc, 0);
@@ -2337,6 +2396,20 @@ BOOL WINAPI CertVerifyRevocation(DWORD dwEncodingType, DWORD dwRevType,
                 }
             }
         }
+#ifdef __LIBERNT__
+        if (!asked)
+        {
+            memset(&pRevStatus->dwIndex, 0, pRevStatus->cbSize - sizeof(DWORD));
+            if (ret)
+                SetLastError(CRYPT_E_NO_REVOCATION_DLL);
+            ret = FALSE;
+        }
+        if (!ret && !pRevStatus->dwError)
+        {
+            pRevStatus->dwError = GetLastError() ? GetLastError() : CRYPT_E_NO_REVOCATION_CHECK;
+            SetLastError(pRevStatus->dwError);
+        }
+#endif
     }
     else
         ret = TRUE;
@@ -3197,12 +3270,33 @@ static BOOL CRYPT_VerifyCertSignatureFromPublicKeyInfo(HCRYPTPROV_LEGACY hCryptP
         return CRYPT_VerifySignature(hCryptProv, dwCertEncodingType, pubKeyInfo, signedCert, info);
 }
 
+#ifdef __LIBERNT__
+static BOOL CRYPT_HasNoParameters(const CRYPT_ALGORITHM_IDENTIFIER *alg)
+{
+    return !alg->Parameters.cbData ||
+     (alg->Parameters.cbData == 2 && alg->Parameters.pbData[0] == ASN_NULL && !alg->Parameters.pbData[1]);
+}
+
+static BOOL CRYPT_IsSameAlgorithm(const CRYPT_ALGORITHM_IDENTIFIER *one, const CRYPT_ALGORITHM_IDENTIFIER *two)
+{
+    if (!one->pszObjId || !two->pszObjId || strcmp(one->pszObjId, two->pszObjId))
+        return FALSE;
+    if (CRYPT_HasNoParameters(one) || CRYPT_HasNoParameters(two))
+        return CRYPT_HasNoParameters(one) && CRYPT_HasNoParameters(two);
+    return one->Parameters.cbData == two->Parameters.cbData &&
+     !memcmp(one->Parameters.pbData, two->Parameters.pbData, one->Parameters.cbData);
+}
+#endif
+
 BOOL WINAPI CryptVerifyCertificateSignatureEx(HCRYPTPROV_LEGACY hCryptProv,
  DWORD dwCertEncodingType, DWORD dwSubjectType, void *pvSubject,
  DWORD dwIssuerType, void *pvIssuer, DWORD dwFlags, void *pvReserved)
 {
     BOOL ret = TRUE;
     CRYPT_DATA_BLOB subjectBlob;
+#ifdef __LIBERNT__
+    const CRYPT_ALGORITHM_IDENTIFIER *signedAlgorithm = NULL;
+#endif
 
     TRACE("(%08Ix, %ld, %ld, %p, %ld, %p, %08lx, %p)\n", hCryptProv,
      dwCertEncodingType, dwSubjectType, pvSubject, dwIssuerType, pvIssuer,
@@ -3224,6 +3318,9 @@ BOOL WINAPI CryptVerifyCertificateSignatureEx(HCRYPTPROV_LEGACY hCryptProv,
 
         subjectBlob.pbData = context->pbCertEncoded;
         subjectBlob.cbData = context->cbCertEncoded;
+#ifdef __LIBERNT__
+        signedAlgorithm = &context->pCertInfo->SignatureAlgorithm;
+#endif
         break;
     }
     case CRYPT_VERIFY_CERT_SIGN_SUBJECT_CRL:
@@ -3232,6 +3329,9 @@ BOOL WINAPI CryptVerifyCertificateSignatureEx(HCRYPTPROV_LEGACY hCryptProv,
 
         subjectBlob.pbData = context->pbCrlEncoded;
         subjectBlob.cbData = context->cbCrlEncoded;
+#ifdef __LIBERNT__
+        signedAlgorithm = &context->pCrlInfo->SignatureAlgorithm;
+#endif
         break;
     }
     default:
@@ -3248,6 +3348,15 @@ BOOL WINAPI CryptVerifyCertificateSignatureEx(HCRYPTPROV_LEGACY hCryptProv,
          subjectBlob.pbData, subjectBlob.cbData,
          CRYPT_DECODE_ALLOC_FLAG | CRYPT_DECODE_NOCOPY_FLAG, NULL,
          &signedCert, &size);
+#ifdef __LIBERNT__
+        /* RFC 5280, 4.1.1.2 and 5.1.1.2: both fields name the same algorithm */
+        if (ret && signedAlgorithm && !CRYPT_IsSameAlgorithm(signedAlgorithm, &signedCert->SignatureAlgorithm))
+        {
+            LocalFree(signedCert);
+            SetLastError(NTE_BAD_SIGNATURE);
+            return FALSE;
+        }
+#endif
         if (ret)
         {
             switch (dwIssuerType)
@@ -4135,6 +4244,7 @@ end:
     return context;
 }
 
+#ifndef __LIBERNT__
 BOOL WINAPI CertVerifyCTLUsage(DWORD dwEncodingType, DWORD dwSubjectType,
                                void *pvSubject, PCTL_USAGE pSubjectUsage, DWORD dwFlags,
                                PCTL_VERIFY_USAGE_PARA pVerifyUsagePara,
@@ -4146,6 +4256,7 @@ BOOL WINAPI CertVerifyCTLUsage(DWORD dwEncodingType, DWORD dwSubjectType,
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
+#endif
 
 const void * WINAPI CertCreateContext(DWORD dwContextType, DWORD dwEncodingType,
                                       const BYTE *pbEncoded, DWORD cbEncoded,
