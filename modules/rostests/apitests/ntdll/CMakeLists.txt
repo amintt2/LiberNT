@@ -68,6 +68,7 @@ set(ALPC_SOURCE
 list(APPEND SOURCE
     RtlEncodableLength.c
     RtlUserHeapBoundary.c
+    ThreadExitLeak.c
     ThreadLastSystemCall.c
     LdrSystemDllRelocation.c
     CurrentDirectoryBlock.c

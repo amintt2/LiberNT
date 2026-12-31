@@ -8,6 +8,7 @@ extern void func_LdrTlsVector(void);
 extern void func_InformationClassWin11(void);
 extern void func_CurrentDirectoryBlock(void);
 extern void func_RtlCreateUserProcessCurrentDirectory(void);
+extern void func_ThreadExitLeak(void);
 extern void func_ThreadLastSystemCall(void);
 extern void func_NtNotifyChangeKey(void);
 extern void func__i64toa(void);
@@ -467,6 +468,7 @@ const struct test winetest_testlist[] =
     { "InformationClassWin11", func_InformationClassWin11 },
     { "CurrentDirectoryBlock", func_CurrentDirectoryBlock },
     { "RtlCreateUserProcessCurrentDirectory", func_RtlCreateUserProcessCurrentDirectory },
+    { "ThreadExitLeak", func_ThreadExitLeak },
     { "ThreadLastSystemCall", func_ThreadLastSystemCall },
     { "NtNotifyChangeKey", func_NtNotifyChangeKey },
     // CRT tests from ../crt
