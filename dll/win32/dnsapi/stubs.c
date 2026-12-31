@@ -411,42 +411,6 @@ DnsModifyRecordSet_W()
 }
 
 DNS_STATUS WINAPI
-DnsModifyRecordsInSet_A(PDNS_RECORD pAddRecords,
-                        PDNS_RECORD pDeleteRecords,
-                        DWORD Options,
-                        HANDLE hContext,
-                        PIP4_ARRAY pExtraList,
-                        PVOID pReserved)
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsModifyRecordsInSet_UTF8(PDNS_RECORD pAddRecords,
-                           PDNS_RECORD pDeleteRecords,
-                           DWORD Options,
-                           HANDLE hContext,
-                           PIP4_ARRAY pExtraList,
-                           PVOID pReserved)
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsModifyRecordsInSet_W(PDNS_RECORD pAddRecords,
-                        PDNS_RECORD pDeleteRecords,
-                        DWORD Options,
-                        HANDLE hContext,
-                        PIP4_ARRAY pExtraList,
-                        PVOID pReserved)
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
 DnsNameCompareEx_A()
 {
     UNIMPLEMENTED;
@@ -1269,39 +1233,6 @@ DnsRelationalCompare_W()
 
 DNS_STATUS WINAPI
 DnsRemoveRegistrations()
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsReplaceRecordSetA(PDNS_RECORD pNewSet,
-                     DWORD Options,
-                     HANDLE hContext,
-                     PIP4_ARRAY pExtraInfo,
-                     PVOID pReserved)
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsReplaceRecordSetUTF8(PDNS_RECORD pNewSet,
-                        DWORD Options,
-                        HANDLE hContext,
-                        PIP4_ARRAY pExtraInfo,
-                        PVOID pReserved)
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsReplaceRecordSetW(PDNS_RECORD pNewSet,
-                     DWORD Options,
-                     HANDLE hContext,
-                     PIP4_ARRAY pExtraInfo,
-                     PVOID pReserved)
 {
     UNIMPLEMENTED;
     return ERROR_OUTOFMEMORY;

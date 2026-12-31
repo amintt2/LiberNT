@@ -25,6 +25,8 @@ list(APPEND SOURCE
     rpc.c
     service.c
     stubs.c
+    update.c
+    updatemsg.c
     precomp.h
     ${CMAKE_CURRENT_BINARY_DIR}/dnsrslvr_c.c)
 

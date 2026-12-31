@@ -4,6 +4,7 @@ list(APPEND SOURCE
     DnsQuery.c
     DnsQueryEx.c
     DnsQueryTwoAdapters.c
+    DynamicUpdate.c
     HostsFile.c
     Messages.c
     MulticastDns.c
