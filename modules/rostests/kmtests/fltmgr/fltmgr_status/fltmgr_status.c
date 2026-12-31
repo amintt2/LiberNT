@@ -19,17 +19,12 @@ static PFLT_FILTER Filter;
 static
 NTSTATUS
 ChangedStatus(
-    _In_ PCFLT_RELATED_OBJECTS FltObjects)
+    _In_ PCUNICODE_STRING Name)
 {
     static const UNICODE_STRING ErrorSuffix = RTL_CONSTANT_STRING(FLTSTATUS_ERROR_SUFFIX);
     static const UNICODE_STRING WarningSuffix = RTL_CONSTANT_STRING(FLTSTATUS_WARNING_SUFFIX);
-    PCUNICODE_STRING Name;
     UNICODE_STRING End;
 
-    if (FltObjects->FileObject == NULL)
-        return STATUS_SUCCESS;
-
-    Name = &FltObjects->FileObject->FileName;
     if (Name->Length >= ErrorSuffix.Length)
     {
         End.Length = End.MaximumLength = ErrorSuffix.Length;
@@ -55,9 +50,22 @@ PreOperation(
     _In_ PCFLT_RELATED_OBJECTS FltObjects,
     _Outptr_result_maybenull_ PVOID *CompletionContext)
 {
-    NTSTATUS Status = ChangedStatus(FltObjects);
+    PFLT_FILE_NAME_INFORMATION Name;
+    NTSTATUS Status;
 
-    if (Status == STATUS_SUCCESS || Data->RequestorMode == KernelMode)
+    if (Data->RequestorMode == KernelMode || KeGetCurrentIrql() > PASSIVE_LEVEL || FltObjects->FileObject == NULL)
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    /* The test needs its lock, only the unlock changes */
+    if (Data->Iopb->MajorFunction == IRP_MJ_LOCK_CONTROL && Data->Iopb->MinorFunction != IRP_MN_UNLOCK_SINGLE)
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+
+    /* The name in the file object is valid only during the create */
+    Status = FltGetFileNameInformation(Data, FLT_FILE_NAME_OPENED | FLT_FILE_NAME_QUERY_DEFAULT, &Name);
+    if (!NT_SUCCESS(Status))
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    Status = ChangedStatus(&Name->Name);
+    FltReleaseFileNameInformation(Name);
+    if (Status == STATUS_SUCCESS)
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     if (FLT_IS_FASTIO_OPERATION(Data))
         return FLT_PREOP_DISALLOW_FASTIO;
@@ -107,6 +115,8 @@ static CONST FLT_OPERATION_REGISTRATION Operations[] =
     { IRP_MJ_QUERY_INFORMATION, 0, PreOperation, PostOperation },
     { IRP_MJ_SET_INFORMATION, 0, PreOperation, PostOperation },
     { IRP_MJ_QUERY_VOLUME_INFORMATION, 0, PreOperation, PostOperation },
+    { IRP_MJ_SET_EA, 0, PreOperation, PostOperation },
+    { IRP_MJ_LOCK_CONTROL, 0, PreOperation, PostOperation },
     { IRP_MJ_OPERATION_END }
 };
 
