@@ -152,7 +152,7 @@ RtlFindCharInUnicodeString(ULONG Flags, PCUNICODE_STRING Text, PCUNICODE_STRING 
     if (!Position)
         return STATUS_INVALID_PARAMETER;
     *Position = 0;
-    if ((Flags & ~7UL) || !Text || !Set)
+    if (Flags & ~7UL)
         return STATUS_INVALID_PARAMETER;
 
     Count = Text->Length / sizeof(WCHAR);

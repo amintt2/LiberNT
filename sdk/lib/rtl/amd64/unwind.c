@@ -1212,7 +1212,7 @@ RtlpWalkFrameChain(OUT PVOID *Callers,
     _SEH2_TRY
     {
         /* Loop the frames */
-        for (i = 0; i < FramesToSkip + Count; i++)
+        for (i = 0; i <= Count; i++)
         {
             /* Lookup the FunctionEntry for the current ControlPc */
             FunctionEntry = RtlLookupFunctionEntry(ControlPc, &ImageBase, NULL);
@@ -1307,7 +1307,15 @@ RtlWalkFrameChain(OUT PVOID *Callers,
     if (Callers == NULL || Count == 0)
         return 0;
 
-    if (RtlpGetMode() == KernelMode)
+    if (RtlpGetMode() == UserMode)
+    {
+        if ((Flags & ~(0xFF << RTL_STACK_WALKING_MODE_FRAMES_TO_SKIP_SHIFT)) ||
+            (Flags >> RTL_STACK_WALKING_MODE_FRAMES_TO_SKIP_SHIFT) > 0xFE)
+        {
+            return 0;
+        }
+    }
+    else
     {
         RtlpGetStackLimits(&StackLow, &StackHigh);
         StackPointer = (ULONG_PTR)&StackLow;
