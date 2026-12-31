@@ -211,18 +211,29 @@ CheckOcspOnly(PCCERT_CONTEXT Issuer)
     }
 }
 
-/* The file that cryptnet wrote for "not revoked until 2046" before it verified the answers */
-static BOOL
-PlantOldResult(REFKNOWNFOLDERID Folder, PCCERT_CONTEXT Certificate, PCCERT_CONTEXT Issuer, PWSTR Path, DWORD Count)
+static void
+AddDays(FILETIME *Time, LONG Days)
 {
-    static const char Signature[] = "Wine cached revocation";
-    static const SYSTEMTIME End = { 2046, 1, 0, 1 };
-    BYTE Input[2048], Hash[20], Content[sizeof(Signature) + sizeof(FILETIME) + sizeof(DWORD)] = { 0 };
+    ULARGE_INTEGER Value;
+
+    Value.LowPart = Time->dwLowDateTime;
+    Value.HighPart = Time->dwHighDateTime;
+    Value.QuadPart += Days * 864000000000LL;
+    Time->dwLowDateTime = Value.LowPart;
+    Time->dwHighDateTime = Value.HighPart;
+}
+
+/* The file in which cryptnet stores "not revoked" */
+static BOOL
+PlantResult(REFKNOWNFOLDERID Folder, const char *Signature, const FILETIME *Until, const FILETIME *Written,
+            PCCERT_CONTEXT Certificate, PCCERT_CONTEXT Issuer, PWSTR Path, DWORD Count)
+{
+    const DWORD SignatureSize = (DWORD)strlen(Signature) + 1;
+    BYTE Input[2048], Hash[20], Content[64 + sizeof(FILETIME) + sizeof(DWORD)] = { 0 };
     DWORD Size = sizeof(Hash), Length, i;
-    FILETIME Until;
     HANDLE File;
     PWSTR Base;
-    BOOL Written;
+    BOOL Result;
 
     Length = Certificate->cbCertEncoded + sizeof(DWORD) + Issuer->cbCertEncoded;
     if (Length > sizeof(Input) || FAILED(SHGetKnownFolderPath(Folder, 0, NULL, &Base)))
@@ -237,15 +248,15 @@ PlantOldResult(REFKNOWNFOLDERID Folder, PCCERT_CONTEXT Certificate, PCCERT_CONTE
         return FALSE;
     for (i = 0; i < sizeof(Hash); i++)
         StringCchPrintfW(Path + wcslen(Path), Count - wcslen(Path), L"%02x", Hash[i]);
-    SystemTimeToFileTime(&End, &Until);
-    memcpy(Content, Signature, sizeof(Signature));
-    memcpy(Content + sizeof(Signature), &Until, sizeof(Until));
+    memcpy(Content, Signature, SignatureSize);
+    memcpy(Content + SignatureSize, Until, sizeof(*Until));
     File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     if (File == INVALID_HANDLE_VALUE)
         return FALSE;
-    Written = WriteFile(File, Content, sizeof(Content), &Size, NULL);
+    Result = WriteFile(File, Content, SignatureSize + sizeof(*Until) + sizeof(DWORD), &Size, NULL) &&
+             (!Written || SetFileTime(File, NULL, NULL, Written));
     CloseHandle(File);
-    return Written;
+    return Result;
 }
 
 static void
@@ -253,15 +264,70 @@ CheckOldResults(PCCERT_CONTEXT Issuer)
 {
     static const KNOWNFOLDERID *const Folders[] = { &FOLDERID_LocalAppDataLow, &FOLDERID_LocalAppData };
     PCCERT_CONTEXT Certificate = CertCreateCertificateContext(X509_ASN_ENCODING, BadCert, sizeof(BadCert));
+    static const SYSTEMTIME End = { 2046, 1, 0, 1 };
     WCHAR Path[MAX_PATH];
+    FILETIME Until;
     DWORD i, Error;
 
+    SystemTimeToFileTime(&End, &Until);
     for (i = 0; i < ARRAYSIZE(Folders); i++)
     {
-        ok(PlantOldResult(Folders[i], Certificate, Issuer, Path, ARRAYSIZE(Path)), "Folder %lu: no file, error %lu\n", i,
-           GetLastError());
+        ok(PlantResult(Folders[i], "Wine cached revocation", &Until, NULL, Certificate, Issuer, Path, ARRAYSIZE(Path)),
+           "Folder %lu: no file, error %lu\n", i, GetLastError());
         Error = Verify(Certificate, Issuer, NULL, 0);
         ok(Error == CRYPT_E_REVOCATION_OFFLINE, "Folder %lu: an old result was used: %#lx\n", i, Error);
+        DeleteFileW(Path);
+    }
+    CertFreeCertificateContext(Certificate);
+}
+
+/* The server says "revoked" since 1 January 2026, and the store still holds an older "good" for the same certificate */
+static void
+CheckStoredResults(PCCERT_CONTEXT Issuer)
+{
+    static const struct
+    {
+        const char *Name;
+        LONG Expires;
+        LONG Written;
+        LONG Used;
+        DWORD Freshness;
+        DWORD Error;
+    } Tests[] =
+    {
+        { "valid result", 10, -1, 0, 0, ERROR_SUCCESS },
+        { "result after its period", -1, -10, 0, 0, CRYPT_E_REVOKED },
+        { "result after its period, earlier time asked", -1, -10, -5, 0, CRYPT_E_REVOKED },
+        { "result younger than asked", 10, -1, 0, 2 * 86400, ERROR_SUCCESS },
+        { "result older than asked", 10, -3, 0, 2 * 86400, CRYPT_E_REVOKED },
+        { "result from the future, age asked", 10, 3, 0, 2 * 86400, CRYPT_E_REVOKED },
+    };
+    PCCERT_CONTEXT Certificate = CertCreateCertificateContext(X509_ASN_ENCODING, RevokedCert, sizeof(RevokedCert));
+    WCHAR Path[MAX_PATH];
+    DWORD i;
+
+    for (i = 0; i < ARRAYSIZE(Tests); i++)
+    {
+        CERT_REVOCATION_PARA Para = { sizeof(Para) };
+        CERT_REVOCATION_STATUS Status = { sizeof(Status) };
+        FILETIME Expires, Written, Used;
+        BOOL Result;
+
+        GetSystemTimeAsFileTime(&Used);
+        Expires = Written = Used;
+        AddDays(&Expires, Tests[i].Expires);
+        AddDays(&Written, Tests[i].Written);
+        AddDays(&Used, Tests[i].Used);
+        ok(PlantResult(&FOLDERID_LocalAppData, "LiberNT verified revocation 1", &Expires, &Written, Certificate, Issuer, Path,
+                       ARRAYSIZE(Path)), "%s: no file, error %lu\n", Tests[i].Name, GetLastError());
+        Para.pIssuerCert = Issuer;
+        Para.dwUrlRetrievalTimeout = 10000;
+        Para.pftTimeToUse = &Used;
+        Para.fCheckFreshnessTime = Tests[i].Freshness != 0;
+        Para.dwFreshnessTime = Tests[i].Freshness;
+        Result = CertVerifyRevocation(X509_ASN_ENCODING, CERT_CONTEXT_REVOCATION_TYPE, 1, (void **)&Certificate, 0, &Para, &Status);
+        ok(Result == !Tests[i].Error && (Result || Status.dwError == Tests[i].Error), "%s: result %d, error %#lx, expected %#lx\n",
+           Tests[i].Name, Result, Status.dwError, Tests[i].Error);
         DeleteFileW(Path);
     }
     CertFreeCertificateContext(Certificate);
@@ -326,6 +392,7 @@ START_TEST(RevocationAnswers)
             CheckCertificate(Issuer, i);
         CheckOcspOnly(Issuer);
         CheckOldResults(Issuer);
+        CheckStoredResults(Issuer);
     }
     else
         skip("No URL retrieval (%lu); Windows 11 retrieves none without a network connection\n", GetLastError());

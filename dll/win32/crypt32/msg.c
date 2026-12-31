@@ -5523,6 +5523,9 @@ static BOOL CRYPT_IsStrongSignPara(const CERT_STRONG_SIGN_PARA *para)
     return TRUE;
 }
 
+#ifndef __LIBERNT__
+static
+#endif
 LPCWSTR CRYPT_StrongSignKeyName(const CERT_PUBLIC_KEY_INFO *key)
 {
     if (!strcmp(key->Algorithm.pszObjId, szOID_RSA_RSA))
@@ -5533,6 +5536,9 @@ LPCWSTR CRYPT_StrongSignKeyName(const CERT_PUBLIC_KEY_INFO *key)
 }
 
 /* Finds "<first>/<second>" in a list of pairs separated by semicolons */
+#ifndef __LIBERNT__
+static
+#endif
 const WCHAR *CRYPT_FindStrongSignPair(const WCHAR *list, LPCWSTR first, LPCWSTR second)
 {
     size_t firstLen = lstrlenW(first), secondLen = second ? lstrlenW(second) : 0;

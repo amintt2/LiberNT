@@ -1703,6 +1703,36 @@ static FILE *open_cached_revocation_file(const CERT_CONTEXT *cert, const CERT_RE
     return _wfsopen(path, mode, sharing);
 }
 
+#ifdef __LIBERNT__
+/* The time of the caller may lie in the past: a result counts only while its answer is still valid today */
+static BOOL stored_result_is_current(FILE *file, const FILETIME *expires, const CERT_REVOCATION_PARA *params)
+{
+    ULARGE_INTEGER age, stored;
+    FILETIME now, written;
+
+    GetSystemTimeAsFileTime(&now);
+    if (CompareFileTime(&now, expires) > 0)
+        return FALSE;
+    if (!params || params->cbSize < RTL_SIZEOF_THROUGH_FIELD(CERT_REVOCATION_PARA, dwFreshnessTime) ||
+        !params->fCheckFreshnessTime)
+        return TRUE;
+    if (!GetFileTime((HANDLE)_get_osfhandle(_fileno(file)), NULL, NULL, &written) || CompareFileTime(&now, &written) < 0)
+        return FALSE;
+    age.LowPart = now.dwLowDateTime;
+    age.HighPart = now.dwHighDateTime;
+    stored.LowPart = written.dwLowDateTime;
+    stored.HighPart = written.dwHighDateTime;
+    return age.QuadPart - stored.QuadPart <= params->dwFreshnessTime * 10000000ULL;
+}
+
+static DWORD revocation_decode_error(void)
+{
+    const DWORD error = GetLastError();
+
+    return error ? error : CRYPT_E_REVOCATION_OFFLINE;
+}
+
+#endif
 static BOOL find_cached_revocation_status(const CERT_CONTEXT *cert, const CERT_REVOCATION_PARA *params,
         const FILETIME *time, CERT_REVOCATION_STATUS *status)
 {
@@ -1729,7 +1759,11 @@ static BOOL find_cached_revocation_status(const CERT_CONTEXT *cert, const CERT_R
         return FALSE;
     }
 
+#ifdef __LIBERNT__
+    if (CompareFileTime(time, &update_time) > 0 || !stored_result_is_current(file, &update_time, params))
+#else
     if (CompareFileTime(time, &update_time) > 0)
+#endif
     {
         TRACE("Cached revocation status is potentially out of date.\n");
         fclose(file);
@@ -1902,7 +1936,11 @@ static DWORD verify_cert_revocation_from_dist_points_ext(const CRYPT_DATA_BLOB *
     }
 
     if (!CRYPT_GetUrlFromCRLDistPointsExt(value, NULL, &url_array_size, NULL, NULL))
+#ifdef __LIBERNT__
+        return revocation_decode_error();
+#else
         return GetLastError();
+#endif
 
     if (!(url_array = CryptMemAlloc(url_array_size)))
         return ERROR_OUTOFMEMORY;
@@ -1910,7 +1948,11 @@ static DWORD verify_cert_revocation_from_dist_points_ext(const CRYPT_DATA_BLOB *
     if (!CRYPT_GetUrlFromCRLDistPointsExt(value, url_array, &url_array_size, NULL, NULL))
     {
         CryptMemFree(url_array);
+#ifdef __LIBERNT__
+        return revocation_decode_error();
+#else
         return GetLastError();
+#endif
     }
 
 #ifdef __LIBERNT__
@@ -2130,7 +2172,11 @@ static DWORD check_ocsp_response_info(const CERT_INFO *cert, const CERT_INFO *is
 
     memset(next_update, 0, sizeof(*next_update));
     if (!CryptDecodeObjectEx(X509_ASN_ENCODING, OCSP_BASIC_RESPONSE, blob->pbData, blob->cbData,
+#ifdef __LIBERNT__
+                             CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size)) return revocation_decode_error();
+#else
                              CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size)) return GetLastError();
+#endif
 
     FIXME("check responder id\n");
     for (i = 0; i < info->cResponseEntry; i++)
@@ -2163,7 +2209,7 @@ static DWORD verify_signed_ocsp_response_info(const CERT_INFO *cert, const CERT_
     DWORD size, error, status = CRYPT_E_REVOCATION_OFFLINE;
 
     if (!CryptDecodeObjectEx(X509_ASN_ENCODING, OCSP_BASIC_SIGNED_RESPONSE, blob->pbData, blob->cbData,
-                             CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size)) return GetLastError();
+                             CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size)) return revocation_decode_error();
     if (OcspIsSignedFor(info, issuer))
         error = check_ocsp_response_info(cert, issuer, &info->ToBeSigned, &status, next_update);
     else
@@ -2185,7 +2231,11 @@ static DWORD verify_signed_ocsp_response_info(const CERT_INFO *cert, const CERT_
     DWORD algid;
 
     if (!CryptDecodeObjectEx(X509_ASN_ENCODING, OCSP_BASIC_SIGNED_RESPONSE, blob->pbData, blob->cbData,
+#ifdef __LIBERNT__
+                             CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size)) return revocation_decode_error();
+#else
                              CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size)) return GetLastError();
+#endif
 
     if ((error = check_ocsp_response_info(cert, issuer, &info->ToBeSigned, &status, next_update))) goto done;
 
@@ -2232,7 +2282,11 @@ static DWORD handle_ocsp_response(const CERT_INFO *cert, const CERT_INFO *issuer
     DWORD size, error = CRYPT_E_NO_REVOCATION_CHECK;
 
     if (!CryptDecodeObjectEx(X509_ASN_ENCODING, OCSP_RESPONSE, encoded, encoded_size, CRYPT_DECODE_ALLOC_FLAG, NULL,
+#ifdef __LIBERNT__
+                             &info, &size)) return revocation_decode_error();
+#else
                              &info, &size)) return GetLastError();
+#endif
 
     switch (info->dwStatus)
     {
@@ -2389,7 +2443,11 @@ static DWORD verify_cert_revocation_from_aia_ext(const CRYPT_DATA_BLOB *value, c
 
     ret = CryptDecodeObjectEx(X509_ASN_ENCODING, X509_AUTHORITY_INFO_ACCESS, value->pbData, value->cbData,
                               CRYPT_DECODE_ALLOC_FLAG, NULL, &aia, &size);
+#ifdef __LIBERNT__
+    if (!ret) return revocation_decode_error();
+#else
     if (!ret) return GetLastError();
+#endif
 
     for (i = 0; i < aia->cAccDescr; i++)
     {
