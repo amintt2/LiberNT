@@ -13,6 +13,8 @@
 #include <mfreadwrite.h>
 #include <stdio.h>
 
+#include "private_folder.h"
+
 #define SOUND_RATE 48000
 #define SOUND_FRAMES (SOUND_RATE * 2)
 #define WAIT_LIMIT 60000
@@ -155,7 +157,7 @@ WriteWave(const WCHAR *Path)
     /* A square wave of 480 Hz has the same level everywhere. */
     for (i = 0; i < SOUND_FRAMES; i++)
         Sound[i][0] = Sound[i][1] = i / 50 % 2 ? 5000 : -5000;
-    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
     ok(File != INVALID_HANDLE_VALUE, "the sound file was not created, error %lu\n", GetLastError());
     if (File == INVALID_HANDLE_VALUE)
         return FALSE;
@@ -489,6 +491,7 @@ START_TEST(Transcode)
     WCHAR Folder[MAX_PATH], Input[MAX_PATH], Output[MAX_PATH], WaveOutput[MAX_PATH];
     HMODULE Module = GetModuleHandleW(L"mf.dll");
     IMFMediaSource *Source;
+    BOOL HaveFolder;
     HRESULT hr;
 
     pCreateProfile = (void *)GetProcAddress(Module, "MFCreateTranscodeProfile");
@@ -503,14 +506,16 @@ START_TEST(Transcode)
     hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
     ok(hr == S_OK, "MFStartup returned %#lx\n", hr);
     Waiter.Done = CreateEventW(NULL, FALSE, FALSE, NULL);
-    GetTempPathW(ARRAYSIZE(Folder), Folder);
-    _snwprintf(Input, ARRAYSIZE(Input), L"%lstrans%lu_in.wav", Folder, GetCurrentProcessId());
-    _snwprintf(Output, ARRAYSIZE(Output), L"%lstrans%lu.mp4", Folder, GetCurrentProcessId());
-    _snwprintf(WaveOutput, ARRAYSIZE(WaveOutput), L"%lstrans%lu.wav", Folder, GetCurrentProcessId());
-
     Test_Profile();
-    Test_Sink(WaveOutput);
-    if (WriteWave(Input))
+    HaveFolder = CreatePrivateFolder(Folder, ARRAYSIZE(Folder));
+    if (HaveFolder)
+    {
+        _snwprintf(Input, ARRAYSIZE(Input), L"%ls\\in.wav", Folder);
+        _snwprintf(Output, ARRAYSIZE(Output), L"%ls\\out.mp4", Folder);
+        _snwprintf(WaveOutput, ARRAYSIZE(WaveOutput), L"%ls\\out.wav", Folder);
+        Test_Sink(WaveOutput);
+    }
+    if (HaveFolder && WriteWave(Input))
     {
         Source = OpenSource(Input);
         if (Source)
@@ -523,8 +528,12 @@ START_TEST(Transcode)
         Test_Transcode(Input, Output, &MFTranscodeContainerType_MPEG4, &MFAudioFormat_AAC, FALSE, FALSE);
         Test_Transcode(Input, Output, &MFTranscodeContainerType_MPEG4, &MFAudioFormat_AAC, FALSE, TRUE);
     }
-    DeleteFileW(Input);
     CloseHandle(Waiter.Done);
     MFShutdown();
+    if (HaveFolder)
+    {
+        DeleteFileW(Input);
+        ok(RemoveDirectoryW(Folder), "the folder of the test stays, error %lu\n", GetLastError());
+    }
     CoUninitialize();
 }
