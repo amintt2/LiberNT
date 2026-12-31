@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT API tests
- * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test the UUID helpers, binding handles and protocol sequences of the RPC runtime
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
@@ -27,7 +27,8 @@ static UUID Node = { 0x00000001, 2, 3, { 4, 5, 6, 7, 8, 9, 10, 12 } };
 
 static void TestUuid(void)
 {
-    UUID Uuid, Copy = Low;
+    UUID Uuid, Copy = Low, Node2;
+    ULONG i;
     RPC_STATUS Status = 99;
     unsigned short Hash;
 
@@ -49,7 +50,10 @@ static void TestUuid(void)
     Hash = UuidHash(&Low, &Status);
     ok_int(Status, RPC_S_OK);
     ok_int(UuidHash(&Copy, &Status), Hash);
-    ok(UuidHash(&Node, &Status) != Hash, "the same hash for a neighbour\n");
+    /* Two UUIDs can have the same hash, but not all of them */
+    for (i = 0, Node2 = Low; i < 64 && UuidHash(&Node2, &Status) == Hash; i++)
+        Node2.Data1 = i * 0x01234567 + 2;
+    ok(i < 64, "64 UUIDs have the hash %u\n", Hash);
 }
 
 static void TestBinding(void)
@@ -74,6 +78,12 @@ static void TestBinding(void)
     ok_rpc(RpcBindingToStringBindingW(Copy, &Text), RPC_S_OK);
     ok_wstr((WCHAR *)Text, L"00000001-0002-0003-0405-060708090a0b@ncalrpc:[uuidtest]");
     RpcStringFreeW(&Text);
+
+    /* A null pointer means that the caller does not want the string */
+    ok_rpc(RpcBindingToStringBindingA(Copy, NULL), RPC_S_OK);
+    ok_rpc(RpcBindingToStringBindingW(Copy, NULL), RPC_S_OK);
+    ok_rpc(RpcStringBindingComposeA(NULL, (RPC_CSTR)"ncalrpc", NULL, (RPC_CSTR)"uuidtest", NULL, NULL), RPC_S_OK);
+    ok_rpc(RpcStringBindingComposeW(NULL, (RPC_WSTR)L"ncalrpc", NULL, (RPC_WSTR)L"uuidtest", NULL, NULL), RPC_S_OK);
     RpcBindingFree(&Copy);
 
     ok_rpc(RpcBindingInqObject(NULL, &Uuid), RPC_S_INVALID_BINDING);
@@ -86,6 +96,7 @@ static void TestProtocols(void)
     RPC_PROTSEQ_VECTORW *Wide = NULL;
     RPC_PROTSEQ_VECTORA *Ansi = NULL;
     BOOL Found = FALSE;
+    WCHAR Name[64];
     unsigned int i;
 
     ok_rpc(RpcNetworkIsProtseqValidW((RPC_WSTR)L"ncalrpc"), RPC_S_OK);
@@ -94,9 +105,15 @@ static void TestProtocols(void)
 
     ok_rpc(RpcNetworkInqProtseqsW(&Wide), RPC_S_OK);
     ok_rpc(RpcNetworkInqProtseqsA(&Ansi), RPC_S_OK);
+    ok(Wide && Ansi, "vectors %p and %p\n", Wide, Ansi);
     if (Wide && Ansi)
     {
         ok(Wide->Count == Ansi->Count, "%u and %u sequences\n", Wide->Count, Ansi->Count);
+        for (i = 0; i < Wide->Count && i < Ansi->Count; i++)
+        {
+            MultiByteToWideChar(CP_ACP, 0, (char *)Ansi->Protseq[i], -1, Name, ARRAYSIZE(Name));
+            ok(!wcscmp((WCHAR *)Wide->Protseq[i], Name), "sequence %u is %ls and %ls\n", i, (WCHAR *)Wide->Protseq[i], Name);
+        }
         for (i = 0; i < Wide->Count; i++)
         {
             ok_rpc(RpcNetworkIsProtseqValidW(Wide->Protseq[i]), RPC_S_OK);
@@ -111,6 +128,25 @@ static void TestProtocols(void)
     ok(Wide == NULL, "the pointer is not cleared\n");
     ok_rpc(RpcProtseqVectorFreeA(&Ansi), RPC_S_OK);
     ok(Ansi == NULL, "the pointer is not cleared\n");
+}
+
+static ULONG CountBindings(const WCHAR *Start)
+{
+    RPC_BINDING_VECTOR *Bindings = NULL;
+    ULONG i, Count = 0;
+    RPC_WSTR Text;
+
+    if (RpcServerInqBindings(&Bindings) != RPC_S_OK)
+        return 0;
+    for (i = 0; i < Bindings->Count; i++)
+    {
+        Text = NULL;
+        RpcBindingToStringBindingW(Bindings->BindingH[i], &Text);
+        if (Text && wcsstr((WCHAR *)Text, Start)) Count++;
+        RpcStringFreeW(&Text);
+    }
+    RpcBindingVectorFree(&Bindings);
+    return Count;
 }
 
 /* The documentation has both errors and does not say which one an unknown sequence gives */
@@ -134,7 +170,7 @@ static void TestServer(void)
     RPC_WSTR Text;
     RPC_MGR_EPV *Manager = NULL;
     BOOL Found = FALSE;
-    ULONG i;
+    ULONG i, Before;
 
     ok_rpc(RpcServerRegisterIf2(&Interface, NULL, &Marker, 0, 10, 1000, NULL), RPC_S_OK);
     ok_rpc(RpcServerInqIf(&Interface, NULL, &Manager), RPC_S_OK);
@@ -146,7 +182,10 @@ static void TestServer(void)
     ok(Manager == (void *)&Marker, "another manager\n");
     ok_rpc(RpcServerUnregisterIf(&Interface, NULL, FALSE), RPC_S_OK);
 
-    /* A dynamic endpoint */
+    /* Dynamic endpoints */
+    Before = CountBindings(L"ncalrpc:");
+    ok_rpc(RpcServerUseProtseqExA((RPC_CSTR)"ncalrpc", 10, NULL, &Policy), RPC_S_OK);
+    ok(CountBindings(L"ncalrpc:") > Before, "no endpoint was made\n");
     ok_rpc(RpcServerUseProtseqW((RPC_WSTR)L"ncalrpc", 10, NULL), RPC_S_OK);
     ok_rpc(RpcServerInqBindings(&Bindings), RPC_S_OK);
     ok(Bindings && Bindings->Count >= 1, "no binding\n");
