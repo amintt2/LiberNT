@@ -21,6 +21,7 @@ extern void func_NetUserAddSid(void);
 extern void func_NetUserEnum(void);
 extern void func_NetUserGetLocalGroups(void);
 extern void func_RemoteComputerSupports(void);
+extern void func_SamResultLeak(void);
 
 const struct test winetest_testlist[] =
 {
@@ -37,6 +38,7 @@ const struct test winetest_testlist[] =
     { "NetUserEnum", func_NetUserEnum },
     { "NetUserGetLocalGroups", func_NetUserGetLocalGroups },
     { "RemoteComputerSupports", func_RemoteComputerSupports },
+    { "SamResultLeak", func_SamResultLeak },
 
     { 0, 0 }
 };

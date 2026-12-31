@@ -223,6 +223,50 @@ NetpBuildDisplayBuffer(
     return NERR_Success;
 }
 
+static VOID
+NetpFreeSamDisplayBuffer(
+    _In_ DOMAIN_DISPLAY_INFORMATION DisplayClass,
+    _In_ ULONG Count,
+    _In_opt_ PVOID SamBuffer)
+{
+    ULONG i;
+
+    if (SamBuffer == NULL)
+        return;
+
+    for (i = 0; i < Count; i++)
+    {
+        switch (DisplayClass)
+        {
+            case DomainDisplayUser:
+            {
+                PDOMAIN_DISPLAY_USER User = &((PDOMAIN_DISPLAY_USER)SamBuffer)[i];
+                SamFreeMemory(User->LogonName.Buffer);
+                SamFreeMemory(User->AdminComment.Buffer);
+                SamFreeMemory(User->FullName.Buffer);
+                break;
+            }
+
+            case DomainDisplayMachine:
+            {
+                PDOMAIN_DISPLAY_MACHINE Machine = &((PDOMAIN_DISPLAY_MACHINE)SamBuffer)[i];
+                SamFreeMemory(Machine->Machine.Buffer);
+                SamFreeMemory(Machine->Comment.Buffer);
+                break;
+            }
+
+            default:
+            {
+                PDOMAIN_DISPLAY_GROUP Group = &((PDOMAIN_DISPLAY_GROUP)SamBuffer)[i];
+                SamFreeMemory(Group->Group.Buffer);
+                SamFreeMemory(Group->Comment.Buffer);
+                break;
+            }
+        }
+    }
+    SamFreeMemory(SamBuffer);
+}
+
 NET_API_STATUS
 WINAPI
 NetQueryDisplayInformation(
@@ -276,8 +320,7 @@ NetQueryDisplayInformation(
 
     MoreEntries = (Status == STATUS_MORE_ENTRIES);
     ApiStatus = NetpBuildDisplayBuffer(DisplayClass, Returned, SamBuffer, SortedBuffer);
-    if (SamBuffer != NULL)
-        SamFreeMemory(SamBuffer);
+    NetpFreeSamDisplayBuffer(DisplayClass, Returned, SamBuffer);
     NetpCloseDisplayDomain(ServerHandle, DomainHandle);
 
     if (ApiStatus != NERR_Success)
