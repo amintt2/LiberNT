@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT NTFS tests
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Exercise file-size queries with a poisoned file record
+ * PURPOSE:     Exercise file-size queries with a poisoned file record and hard links with a failing refresh
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -947,6 +947,93 @@ void CheckRollbackDriver(PNtfsVolume Disk, PNtfsFileRecord Record, LONGLONG Size
           "unexpected cache access across rollback");
 }
 #else
+static NTSTATUS RereadStatus, RefreshStatus;
+static bool RecordKnowsLink;
+static int LinksCreated, NamesWritten, StaleNamesWritten;
+
+VOID NtfsEvictCachedRecord(PVolumeContextBlock, PCWSTR, USHORT, BOOLEAN) {}
+VOID NtfsEvictCachedRecordsOfFile(PVolumeContextBlock, ULONGLONG) {}
+VOID NtfsForgetMissingName(PVolumeContextBlock, PCWSTR, USHORT) {}
+NTSTATUS NtfsTxfCheckNewName(PVolumeContextBlock, PCUNICODE_STRING) { return STATUS_SUCCESS; }
+NTSTATUS NtfsTxfRename(PVolumeContextBlock, PFileContextBlock, PFileContextBlock, PCUNICODE_STRING, BOOLEAN, BOOLEAN)
+{
+    std::abort();
+}
+NTSTATUS NtfsCheckRecordAccess(PNtfsFileRecord, PSECURITY_SUBJECT_CONTEXT, ACCESS_MASK Desired, ACCESS_MASK, KPROCESSOR_MODE,
+                               PACCESS_MASK Granted, PPRIVILEGE_SET* Privileges)
+{
+    *Granted = Desired;
+    *Privileges = nullptr;
+    return STATUS_SUCCESS;
+}
+BOOLEAN NtfsSplitParentName(PUNICODE_STRING Name, PUSHORT ParentLength, PWCHAR* LeafName, PUSHORT LeafLength)
+{
+    *ParentLength = 1;
+    *LeafName = Name->Buffer + 1;
+    *LeafLength = 1;
+    return TRUE;
+}
+extern "C" VOID NtfsFileRecordDestroy(PNtfsFileRecord) {}
+extern "C" NTSTATUS NtfsMasterFileTableRenameFile(PNtfsMasterFileTable, PWCHAR, ULONG, PWCHAR, ULONG) { std::abort(); }
+extern "C" NTSTATUS NtfsMasterFileTableDeleteFileEx(PNtfsMasterFileTable, PWCHAR, ULONG, BOOLEAN, PNtfsFileRecord, BOOLEAN,
+                                                    PBOOLEAN)
+{
+    std::abort();
+}
+extern "C" NTSTATUS NtfsMasterFileTableGetFileRecordFromQueryEx(PNtfsMasterFileTable, PWCHAR Name, ULONG Length, BOOLEAN,
+                                                                PULONG Remaining, PNtfsFileRecord* Record)
+{
+    static int Reread;
+
+    *Record = nullptr;
+    *Remaining = 0;
+    if (Name[Length - 1] == L'n')
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (Name[Length - 1] == L'o' && !NT_SUCCESS(RereadStatus))
+        return RereadStatus;
+    *Record = reinterpret_cast<PNtfsFileRecord>(&Reread);
+    return STATUS_SUCCESS;
+}
+extern "C" NTSTATUS NtfsMasterFileTableCreateHardLink(PNtfsMasterFileTable, PWCHAR, ULONG, PWCHAR, ULONG)
+{
+    ++LinksCreated;
+    return STATUS_SUCCESS;
+}
+extern "C" NTSTATUS NtfsFileRecordRefresh(PNtfsFileRecord, PNtfsFileRecord)
+{
+    RecordKnowsLink = NT_SUCCESS(RefreshStatus);
+    return RefreshStatus;
+}
+extern "C" BOOLEAN NtfsFileRecordNamesAreOutdated(PNtfsFileRecord) { return TRUE; }
+extern "C" NTSTATUS NtfsFileRecordRefreshNames(PNtfsFileRecord)
+{
+    ++NamesWritten;
+    StaleNamesWritten += !RecordKnowsLink;
+    return STATUS_SUCCESS;
+}
+
+static void CheckHardLink(VolumeContextBlock& Volume, FileContextBlock& File, NTSTATUS Reread, NTSTATUS Refresh)
+{
+    static WCHAR OldName[] = { L'\\', L'o' };
+    struct { FILE_LINK_INFORMATION Link; WCHAR More[4]; } Buffer = {};
+    IO_STACK_LOCATION Stack = {};
+    const bool Written = NT_SUCCESS(Reread) && NT_SUCCESS(Refresh);
+
+    File.FileName.Buffer = OldName;
+    File.FileName.Length = File.FileName.MaximumLength = sizeof(OldName);
+    Buffer.Link.FileNameLength = sizeof(WCHAR);
+    Buffer.Link.FileName[0] = L'n';
+    RereadStatus = Reread;
+    RefreshStatus = Refresh;
+    RecordKnowsLink = false;
+    LinksCreated = NamesWritten = StaleNamesWritten = 0;
+    const NTSTATUS Status = NtfsSetLinkInformation(&Volume, &File, &Stack, &Buffer.Link, sizeof(Buffer), 0);
+    Check(LinksCreated == 1, "the hard link was not created once");
+    Check(Status == Refresh, "the hard link returns the wrong status");
+    Check(StaleNamesWritten == 0, "a record that does not know the new link was written");
+    Check(NamesWritten == (Written ? 1 : 0), "the listed attributes were not written after a hard link");
+}
+
 int main()
 {
     VolumeContextBlock Volume = {};
@@ -991,6 +1078,9 @@ int main()
     Check(Stream.MainResource.Acquisitions == 0, "poisoned size query leaks its stream resource");
 
     DurableStatus = STATUS_SUCCESS;
+    CheckHardLink(Volume, File, STATUS_SUCCESS, STATUS_SUCCESS);
+    CheckHardLink(Volume, File, STATUS_INSUFFICIENT_RESOURCES, STATUS_SUCCESS);
+    CheckHardLink(Volume, File, STATUS_SUCCESS, STATUS_INSUFFICIENT_RESOURCES);
     if (RunStreamEnumerationTests(Volume, Object) != 0)
     {
         std::fprintf(stderr, "stream enumeration: %d failure(s)\n", StreamFailures);
