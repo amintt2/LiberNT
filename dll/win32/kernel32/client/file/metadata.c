@@ -444,10 +444,17 @@ DWORD
 WINAPI
 GetFileAttributesW(LPCWSTR Name)
 {
-    FILE_NETWORK_OPEN_INFORMATION Info;
-    NTSTATUS Status;
+    FILE_BASIC_INFORMATION Info;
+    UNICODE_STRING Path;
+    OBJECT_ATTRIBUTES Object;
+    NTSTATUS Status = STATUS_OBJECT_PATH_NOT_FOUND;
 
-    Status = BasepPathInfo(Name, &Info);
+    if (RtlDosPathNameToNtPathName_U(Name, &Path, NULL, NULL))
+    {
+        InitializeObjectAttributes(&Object, &Path, OBJ_CASE_INSENSITIVE, NULL, NULL);
+        Status = NtQueryAttributesFile(&Object, &Info);
+        RtlFreeUnicodeString(&Path);
+    }
     if (NT_SUCCESS(Status))
         return Info.FileAttributes;
     /* Only the simple query synthesizes attributes for DOS device names. */
@@ -511,7 +518,8 @@ SetFileAttributesW(LPCWSTR Name, DWORD Attributes)
     Status = BasepOpenForMetadata(Name, FILE_WRITE_ATTRIBUTES, FILE_OPEN_REPARSE_POINT, &File);
     if (!BasepMetadataResult(Status))
         return FALSE;
-    Result = SetFileAttributesByHandle(File, Attributes, 0);
+    /* the file system drops the normal attribute when others come with it */
+    Result = SetFileAttributesByHandle(File, Attributes | FILE_ATTRIBUTE_NORMAL, 0);
     NtClose(File);
     return Result;
 }
