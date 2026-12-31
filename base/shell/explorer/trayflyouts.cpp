@@ -1089,14 +1089,19 @@ VOID CTaskPreviewWnd::FadeOut()
     g_TpDismissGroup = m_nGroupId;
 }
 
+static ULONG g_TpRequests = 0;
+
 static VOID TaskPreview_ShowEx(IN HWND hwndOwner, IN const RECT *prcAnchor,
                                IN const HWND *pahWnd, IN UINT cWindows,
                                IN INT_PTR nGroupId, IN BOOL bHover)
 {
+    ULONG Request;
+
     if (nGroupId == g_TpDismissGroup &&
         GetTickCount64() - g_TpDismissTick < TFY_REOPEN_GUARD_MS)
         return;
 
+    Request = ++g_TpRequests;
     TaskPreview_Hide();
 
     if (cWindows == 0)
@@ -1108,9 +1113,10 @@ static VOID TaskPreview_ShowEx(IN HWND hwndOwner, IN const RECT *prcAnchor,
 
     /* Asking the windows lets other messages in, which may hide the current preview or show another one */
     pPreview->BuildCards(pahWnd, cWindows);
-    TaskPreview_Hide();
+    if (Request == g_TpRequests)
+        TaskPreview_Hide();
 
-    if (!pPreview->Create(hwndOwner, CWindow::rcDefault, NULL))
+    if (Request != g_TpRequests || !::IsWindow(hwndOwner) || !pPreview->Create(hwndOwner, CWindow::rcDefault, NULL))
     {
         pPreview->FreeCards();
         delete pPreview;
