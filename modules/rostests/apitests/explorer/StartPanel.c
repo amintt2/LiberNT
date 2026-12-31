@@ -9,15 +9,30 @@
 #include <apitest.h>
 #include <windows.h>
 #include <oleacc.h>
+#include <shlobj.h>
 #include <shlwapi.h>
+#include <psapi.h>
+#include <winioctl.h>
 #include <libernt/dwmframe.h>
 #include <libernt/lnttheme.h>
 #include <libernt/startpins.h>
+#include <libernt/startusage.h>
 #include "../../../../base/shell/explorer/resource.h"
 
 #define TWM_OPENSTARTMENU (WM_USER + 260)
 #define ADVANCED_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"
 #define PANEL_CLASS L"StartMenuPanel"
+#define POLICY_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer"
+#define CLASSES_KEY L"Software\\Classes\\"
+#define TEST_KEY L"Software\\LiberNT Start test"
+#define TEST_NAME L"LiberNT start test"
+#define TEST_EXTENSION L".lntstart"
+#define STAGE_TIMEOUT 20000
+#define CYCLES 500
+
+#ifndef FSCTL_REQUEST_BATCH_OPLOCK
+#define FSCTL_REQUEST_BATCH_OPLOCK CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 2, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#endif
 
 typedef struct _ITEM
 {
@@ -34,6 +49,11 @@ static IAccessible *Root;
 static ITEM *Items;
 static LONG ItemCount;
 static HMODULE Explorer;
+static HWND Popup;
+static UINT PopupsClosed;
+static HKEY StartedKey;
+static HANDLE StartedEvent;
+static WCHAR StartedFile[MAX_PATH], RegistryEditor[MAX_PATH];
 
 static PCWSTR
 Text(UINT Id)
@@ -607,45 +627,521 @@ TestFocusReturns(void)
     DestroyWindow(Window);
 }
 
-START_TEST(StartPanel)
+
+static BOOL
+HasClass(HWND Window, PCWSTR Class)
 {
-    typedef HRESULT(WINAPI * PFN_APPLY)(PCWSTR);
-    typedef HRESULT(WINAPI * PFN_CLEAR)(VOID);
-    static const PCWSTR Values[] = { L"TaskbarAl", L"Start_TrackDocs", L"Start_TrackProgs" };
-    HMODULE Engine = LoadLibraryW(L"lnttheme.dll");
-    PFN_APPLY pApply = Engine ? (PFN_APPLY)GetProcAddress(Engine, "LntThemeApplyGlobalTheme") : NULL;
-    PFN_CLEAR pClear = Engine ? (PFN_CLEAR)GetProcAddress(Engine, "LntThemeClearSelection") : NULL;
-    WCHAR Path[MAX_PATH], Previous[MAX_PATH] = L"";
-    DWORD Size = sizeof(Previous), Saved[_countof(Values)];
-    BOOL Had[_countof(Values)], Animation = TRUE;
-    PWSTR Pins;
+    WCHAR Name[64];
+
+    return GetClassNameW(Window, Name, _countof(Name)) && !lstrcmpW(Name, Class);
+}
+
+static void CALLBACK
+OnMenu(HWINEVENTHOOK Hook, DWORD Event, HWND Window, LONG Object, LONG Child, DWORD Thread, DWORD Time)
+{
+    if (Event == EVENT_SYSTEM_MENUPOPUPSTART && Window && HasClass(Window, L"#32768"))
+        Popup = Window;
+    if (Event == EVENT_SYSTEM_MENUPOPUPEND)
+        PopupsClosed++;
+}
+
+static BOOL
+WaitForMenu(BOOL Closed)
+{
+    ULONGLONG End = GetTickCount64() + STAGE_TIMEOUT, Now;
+    MSG Message;
+
+    while (!(Closed ? PopupsClosed != 0 : Popup != NULL) && (Now = GetTickCount64()) < End)
+    {
+        MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)(End - Now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        while (PeekMessageW(&Message, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Message);
+    }
+    return Closed ? PopupsClosed != 0 : Popup != NULL;
+}
+
+/* Opens the menu of an item and carries out the command that Key goes to first */
+static BOOL
+RunFromMenu(LONG Item, UINT Key)
+{
+    HWINEVENTHOOK Hook = SetWinEventHook(EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_MENUPOPUPEND, NULL, OnMenu, 0, 0, WINEVENT_OUTOFCONTEXT);
+    POINT Point = { (Items[Item].Rect.left + Items[Item].Rect.right) / 2, (Items[Item].Rect.top + Items[Item].Rect.bottom) / 2 };
+    BOOL Done;
+
+    Popup = NULL;
+    PopupsClosed = 0;
+    PostMessageW(Panel, WM_CONTEXTMENU, (WPARAM)Panel, MAKELPARAM(Point.x, Point.y));
+    Done = WaitForMenu(FALSE);
+    if (Done)
+    {
+        PostMessageW(Popup, WM_KEYDOWN, Key, 1);
+        PostMessageW(Popup, WM_KEYDOWN, VK_RETURN, 1);
+        Done = WaitForMenu(TRUE);
+    }
+    UnhookWinEvent(Hook);
+    SendMessageW(Panel, WM_NULL, 0, 0);
+    return Done;
+}
+
+static BOOL
+SaveShortcut(PCWSTR File, PCWSTR Target, PCWSTR Arguments)
+{
+    IShellLinkW *Link;
+    IPersistFile *Persist;
+    HRESULT hr = CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&Link);
+
+    if (FAILED(hr))
+        return FALSE;
+    hr = IShellLinkW_SetPath(Link, Target);
+    if (SUCCEEDED(hr) && Arguments)
+        hr = IShellLinkW_SetArguments(Link, Arguments);
+    if (SUCCEEDED(hr))
+        hr = IShellLinkW_QueryInterface(Link, &IID_IPersistFile, (void **)&Persist);
+    if (SUCCEEDED(hr))
+    {
+        hr = IPersistFile_Save(Persist, File, TRUE);
+        IPersistFile_Release(Persist);
+    }
+    IShellLinkW_Release(Link);
+    return SUCCEEDED(hr);
+}
+
+static BOOL
+IsRecorded(PCWSTR Path)
+{
+    return RegGetValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, Path, RRF_RT_ANY, NULL, NULL, NULL) == ERROR_SUCCESS;
+}
+
+static void
+Record(PCWSTR Path)
+{
+    FILETIME Now;
+
+    GetSystemTimeAsFileTime(&Now);
+    ok(RegSetKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, Path, REG_QWORD, &Now, sizeof(Now)) == ERROR_SUCCESS,
+       "%ls was not recorded\n", Path);
+}
+
+static void
+SetText(PCWSTR Key, PCWSTR Text)
+{
+    ok(RegSetKeyValueW(HKEY_CURRENT_USER, Key, NULL, REG_SZ, Text, (lstrlenW(Text) + 1) * sizeof(WCHAR)) == ERROR_SUCCESS,
+       "%ls was not stored\n", Key);
+}
+
+/* The registry editor shows no window for a file it is told to import, so it leaves the focus alone, and the value it writes
+   tells the test that it ran */
+static void
+MakeStartedFile(void)
+{
+    static const char Text[] = "REGEDIT4\r\n\r\n[HKEY_CURRENT_USER\\Software\\LiberNT Start test]\r\n\"Started\"=dword:00000001\r\n";
+    HANDLE File;
+    DWORD Size;
+
+    GetWindowsDirectoryW(RegistryEditor, _countof(RegistryEditor));
+    PathAppendW(RegistryEditor, L"regedit.exe");
+    GetTempPathW(_countof(StartedFile), StartedFile);
+    PathAppendW(StartedFile, TEST_NAME TEST_EXTENSION);
+    File = CreateFileW(StartedFile, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE && WriteFile(File, Text, sizeof(Text) - 1, &Size, NULL), "The document could not be made, error %lu\n", GetLastError());
+    CloseHandle(File);
+    StartedEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    ok(RegCreateKeyExW(HKEY_CURRENT_USER, TEST_KEY, 0, NULL, 0, KEY_NOTIFY, NULL, &StartedKey, NULL) == ERROR_SUCCESS, "The key could not be made\n");
+}
+
+static void
+RemoveStartedFile(void)
+{
+    RegCloseKey(StartedKey);
+    CloseHandle(StartedEvent);
+    SHDeleteKeyW(HKEY_CURRENT_USER, TEST_KEY);
+    DeleteFileW(StartedFile);
+}
+
+static void
+ExpectStart(void)
+{
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, TEST_KEY, L"Started");
+    RegNotifyChangeKeyValue(StartedKey, FALSE, REG_NOTIFY_CHANGE_LAST_SET, StartedEvent, TRUE);
+}
+
+static BOOL
+WaitForStart(void)
+{
+    BOOL Started = WaitForSingleObject(StartedEvent, STAGE_TIMEOUT) == WAIT_OBJECT_0;
+
+    SendMessageW(Panel, WM_NULL, 0, 0);
+    return Started;
+}
+
+static void
+TestDocuments(PCWSTR Recent)
+{
+    WCHAR Link[MAX_PATH], Command[MAX_PATH + 16];
+    UINT Pass;
+    LONG Item;
+
+    PathCombineW(Link, Recent, TEST_NAME L".lnk");
+    ok(SaveShortcut(Link, StartedFile, NULL), "The recent document could not be made\n");
+    wsprintfW(Command, L"\"%s\" /s \"%%1\"", RegistryEditor);
+    SetText(CLASSES_KEY TEST_EXTENSION, TEST_NAME);
+    SetText(CLASSES_KEY TEST_NAME L"\\shell\\open\\command", Command);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, NULL, NULL);
+
+    for (Pass = 0; Pass < 2; Pass++)
+    {
+        if (!Open())
+            break;
+        Item = FindItem(IDS_SP_RECENT, ROLE_SYSTEM_LISTITEM, TEST_NAME, 0);
+        ok(Item >= 0, "The recent document is not in Recent\n");
+        if (Item < 0)
+        {
+            Close();
+            break;
+        }
+        ExpectStart();
+        if (Pass)
+            ok(RunFromMenu(Item, VK_DOWN), "The menu of the document did not open and close\n");
+        else
+            Activate(Item);
+        ok(WaitForStart(), "Pass %u: the document was not opened\n", Pass);
+        ok(!IsWindowVisible(Panel), "Pass %u: opening a document left Start open\n", Pass);
+        if (IsWindowVisible(Panel))
+            Close();
+        ok(!IsRecorded(Link), "Pass %u: the document was recorded as a program\n", Pass);
+    }
+
+    Record(Link);
+    if (Open())
+    {
+        Item = FindItem(IDS_SP_RECENT, ROLE_SYSTEM_LISTITEM, TEST_NAME, 0);
+        ok(Item >= 0 && RunFromMenu(Item, VK_UP), "The document could not be removed\n");
+        ReadItems();
+        ok(FindItem(IDS_SP_RECENT, ROLE_SYSTEM_LISTITEM, TEST_NAME, 0) < 0 && !PathFileExistsW(Link), "The removed document is still in Recent\n");
+        ok(!IsRecorded(Link), "Removing the document left its record\n");
+        Close();
+    }
+
+    DeleteFileW(Link);
+    SHDeleteKeyW(HKEY_CURRENT_USER, CLASSES_KEY TEST_EXTENSION);
+    SHDeleteKeyW(HKEY_CURRENT_USER, CLASSES_KEY TEST_NAME);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+}
+
+/* What Settings calls to clear the recent documents, besides emptying their folder */
+static void
+TestForget(PCWSTR Recent, PCWSTR App)
+{
+    WCHAR Link[MAX_PATH], Document[MAX_PATH];
+
+    PathCombineW(Link, Recent, L"report.docx.lnk");
+    PathCombineW(Document, Recent, L"..\\report.docx");
+    Record(Link);
+    Record(Document);
+    Record(App);
+    StartUsageForgetDocuments();
+    ok(!IsRecorded(Link), "A record of a recent document is left\n");
+    ok(!IsRecorded(Document), "A record of a pinned document is left\n");
+    ok(IsRecorded(App), "The record of a program is gone\n");
+}
+
+static void
+TestPolicies(PCWSTR Recent, PCWSTR App)
+{
+    static const struct
+    {
+        PCWSTR Name;
+        BOOL Documents, Programs;
+    } Policies[] =
+    {
+        { NULL, TRUE, TRUE },
+        { L"NoRecentDocsHistory", FALSE, TRUE },
+        { L"NoRecentDocsMenu", FALSE, TRUE },
+        { L"NoStartMenuMFUprogramsList", TRUE, FALSE },
+        { L"NoInstrumentation", FALSE, FALSE },
+    };
+    WCHAR Link[MAX_PATH];
+    DWORD Value = 1;
+    LONG Item;
     UINT i;
 
+    PathCombineW(Link, Recent, TEST_NAME L" document.lnk");
+    ok(SaveShortcut(Link, App, NULL), "The recent document could not be made\n");
+    for (i = 0; i < _countof(Policies); i++)
+    {
+        Record(App);
+        if (Policies[i].Name)
+            ok(RegSetKeyValueW(HKEY_CURRENT_USER, POLICY_KEY, Policies[i].Name, REG_DWORD, &Value, sizeof(Value)) == ERROR_SUCCESS,
+               "%ls was not stored\n", Policies[i].Name);
+        if (Open())
+        {
+            Item = FindItem(IDS_SP_RECENT, ROLE_SYSTEM_LISTITEM, TEST_NAME L" document", 0);
+            ok((Item >= 0) == Policies[i].Documents, "%ls: the recent document is item %ld\n", Policies[i].Name, Item);
+            Item = FindItem(IDS_SP_RECENT, ROLE_SYSTEM_LISTITEM, TEST_NAME, 0);
+            ok((Item >= 0) == Policies[i].Programs, "%ls: the used program is item %ld\n", Policies[i].Name, Item);
+            Item = FindItem(IDS_SP_ALL, ROLE_SYSTEM_LISTITEM, TEST_NAME, 0);
+            ok(Item >= 0, "%ls: the program is not in All\n", Policies[i].Name);
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, App);
+            if (Item >= 0)
+            {
+                ExpectStart();
+                Activate(Item);
+                ok(WaitForStart(), "%ls: the program was not started\n", Policies[i].Name);
+            }
+            else
+            {
+                Close();
+            }
+            ok(IsRecorded(App) == (!Policies[i].Name || lstrcmpW(Policies[i].Name, L"NoInstrumentation")), "%ls: starting the program was%s recorded\n",
+               Policies[i].Name, IsRecorded(App) ? "" : " not");
+        }
+        if (Policies[i].Name)
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, POLICY_KEY, Policies[i].Name);
+    }
+    DeleteFileW(Link);
+}
+
+/* A drive whose target names a redirector passes for the network. An oplock on its file holds up whoever opens it, as a server
+   that does not answer does */
+static void
+TestSilentServer(PCWSTR Recent)
+{
+    WCHAR Folder[MAX_PATH], Program[MAX_PATH], Remote[] = L"?:\\LntNetwork.exe", Drive[] = L"?:", Link[MAX_PATH], Target[MAX_PATH + 8];
+    DWORD Drives = GetLogicalDrives(), Letter = 25;
+    BOOL Locked;
+    PWSTR Empty, Pins;
+    OVERLAPPED Lock = { 0 };
+    DWORD_PTR Result;
+    HANDLE File;
+    UINT Pass;
+    LONG Item;
+
+    while (Letter > 3 && (Drives & (1 << Letter)))
+        Letter--;
+    Remote[0] = Drive[0] = (WCHAR)(L'A' + Letter);
+    GetTempPathW(_countof(Folder), Folder);
+    PathAppendW(Folder, L"LntRedirector");
+    CreateDirectoryW(Folder, NULL);
+    PathCombineW(Program, Folder, L"LntNetwork.exe");
+    GetSystemDirectoryW(Target, MAX_PATH);
+    PathAppendW(Target, L"hostname.exe");
+    ok(CopyFileW(Target, Program, FALSE), "The program could not be copied, error %lu\n", GetLastError());
+    PathCombineW(Link, Recent, TEST_NAME L".lnk");
+    wsprintfW(Target, L"\\??\\%s", Folder);
+    ok(DefineDosDeviceW(DDD_RAW_TARGET_PATH, Drive, Target), "The drive could not be made, error %lu\n", GetLastError());
+    ok(SaveShortcut(Link, Remote, NULL), "The recent document could not be made\n");
+    Empty = StartPinsAdd(L"", L"");
+    Pins = Empty ? StartPinsAdd(Empty, Remote) : NULL;
+    ok(Pins && StartPinsWrite(Pins), "The pin was not stored\n");
+    LocalFree(Empty);
+    LocalFree(Pins);
+
+    Lock.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    File = CreateFileW(Program, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    Locked = File != INVALID_HANDLE_VALUE && !DeviceIoControl(File, FSCTL_REQUEST_BATCH_OPLOCK, NULL, 0, NULL, 0, NULL, &Lock) &&
+             GetLastError() == ERROR_IO_PENDING;
+    if (!Locked)
+    {
+        skip("The file system grants no oplock, error %lu\n", GetLastError());
+    }
+    else
+    {
+        AllowSetForegroundWindow(ASFW_ANY);
+        for (Pass = 0; Pass < 2; Pass++)
+        {
+            ok(SendMessageTimeoutW(Tray, TWM_OPENSTARTMENU, 0, 0, SMTO_NORMAL, STAGE_TIMEOUT, &Result) != 0,
+               "Pass %u: opening Start waits for a server that does not answer\n", Pass);
+            ok(WaitForSingleObject(Lock.hEvent, STAGE_TIMEOUT) == WAIT_OBJECT_0, "Pass %u: nothing looked for the icon\n", Pass);
+            if (!SendMessageTimeoutW(Tray, WM_NULL, 0, 0, SMTO_NORMAL, STAGE_TIMEOUT, &Result))
+            {
+                ok(FALSE, "Pass %u: the taskbar waits for a server that does not answer\n", Pass);
+                break;
+            }
+            Panel = FindWindowW(PANEL_CLASS, NULL);
+            ReadItems();
+            Item = FindItem(IDS_SP_PINNED, ROLE_SYSTEM_LISTITEM, NULL, 0);
+            ok(Item >= 0 && !lstrcmpW(Items[Item].Name, L"LntNetwork"), "Pass %u: the pinned program is not shown under the name of its file\n", Pass);
+            Item = FindItem(IDS_SP_RECENT, ROLE_SYSTEM_LISTITEM, TEST_NAME, 0);
+            ok(Item >= 0, "Pass %u: the recent file is not shown\n", Pass);
+            if (Pass && Item >= 0)
+                Activate(Item);
+            else
+                SendMessageW(Panel, WM_CLOSE, 0, 0);
+            ok(SendMessageTimeoutW(Tray, WM_NULL, 0, 0, SMTO_NORMAL, STAGE_TIMEOUT, &Result) != 0,
+               "Pass %u: the taskbar waits after Start closed\n", Pass);
+            ok(!IsWindowVisible(Panel), "Pass %u: Start did not close\n", Pass);
+        }
+    }
+    CancelIo(File);
+    if (Locked)
+        WaitForSingleObject(Lock.hEvent, INFINITE);
+    CloseHandle(File);
+    CloseHandle(Lock.hEvent);
+    SendMessageW(Tray, WM_NULL, 0, 0);
+    DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_RAW_TARGET_PATH | DDD_EXACT_MATCH_ON_REMOVE, Drive, Target);
+    DeleteFileW(Link);
+    if (!DeleteFileW(Program))
+        MoveFileExW(Program, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
+    RemoveDirectoryW(Folder);
+}
+
+typedef struct _USAGE
+{
+    SIZE_T Private;
+    DWORD Handles, Gdi, User;
+} USAGE;
+
+static void
+ReadUsage(HANDLE Process, USAGE *Usage)
+{
+    PROCESS_MEMORY_COUNTERS_EX Memory = { sizeof(Memory) };
+
+    Usage->Private = GetProcessMemoryInfo(Process, (PPROCESS_MEMORY_COUNTERS)&Memory, sizeof(Memory)) ? Memory.PrivateUsage : 0;
+    if (!GetProcessHandleCount(Process, &Usage->Handles))
+        Usage->Handles = 0;
+    Usage->Gdi = GetGuiResources(Process, GR_GDIOBJECTS);
+    Usage->User = GetGuiResources(Process, GR_USEROBJECTS);
+}
+
+static double
+Cycle(void)
+{
+    LARGE_INTEGER Start, End, Frequency;
+
+    QueryPerformanceFrequency(&Frequency);
+    QueryPerformanceCounter(&Start);
+    SendMessageW(Tray, TWM_OPENSTARTMENU, 0, 0);
+    Panel = FindWindowW(PANEL_CLASS, NULL);
+    UpdateWindow(Panel);
+    QueryPerformanceCounter(&End);
+    Edit = FindWindowExW(Panel, NULL, L"EDIT", NULL);
+    SendMessageW(Edit, WM_CHAR, L'n', 1);
+    UpdateWindow(Panel);
+    SendMessageW(Edit, WM_CHAR, L'o', 1);
+    UpdateWindow(Panel);
+    SendMessageW(Panel, WM_CLOSE, 0, 0);
+    return (End.QuadPart - Start.QuadPart) * 1000.0 / Frequency.QuadPart;
+}
+
+static void
+TestCycles(void)
+{
+    HANDLE Process;
+    USAGE Closed, Before, After;
+    DWORD ProcessId;
+    double First, Tenth = 0;
+    UINT i;
+
+    GetWindowThreadProcessId(Tray, &ProcessId);
+    Process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, ProcessId);
+    ok(Process != NULL, "Explorer cannot be read, error %lu\n", GetLastError());
+    if (!Process)
+        return;
+    ReadUsage(Process, &Closed);
+    First = Cycle();
+    for (i = 2; i <= 10; i++)
+        Tenth = Cycle();
+    for (; i <= 50; i++)
+        Cycle();
+    ReadUsage(Process, &Before);
+    for (i = 0; i < CYCLES; i++)
+        Cycle();
+    ReadUsage(Process, &After);
+    CloseHandle(Process);
+    trace("First opening %d us, tenth %d us\n", (int)(First * 1000), (int)(Tenth * 1000));
+    trace("Private memory %lu KB at the start, %lu KB after 50 openings, %lu KB after %u more\n", (ULONG)(Closed.Private / 1024),
+          (ULONG)(Before.Private / 1024), (ULONG)(After.Private / 1024), CYCLES);
+    trace("Handles %lu, %lu, %lu. GDI objects %lu, %lu, %lu. USER objects %lu, %lu, %lu\n", Closed.Handles, Before.Handles, After.Handles,
+          Closed.Gdi, Before.Gdi, After.Gdi, Closed.User, Before.User, After.User);
+    /* The heap takes a few hundred KB more before it settles. What an opening kept for good was 6 KB */
+    ok(Before.Private && After.Private <= Before.Private + (SIZE_T)CYCLES * 2048, "%u openings took %ld KB\n", CYCLES,
+       (LONG)(After.Private / 1024) - (LONG)(Before.Private / 1024));
+    ok(Before.Handles && After.Handles < Before.Handles + CYCLES / 10, "%lu handles became %lu\n", Before.Handles, After.Handles);
+    ok(Before.Gdi && After.Gdi < Before.Gdi + CYCLES / 10, "%lu GDI objects became %lu\n", Before.Gdi, After.Gdi);
+    ok(Before.User && After.User < Before.User + CYCLES / 10, "%lu USER objects became %lu\n", Before.User, After.User);
+}
+
+static const PCWSTR Values[] = { L"TaskbarAl", L"Start_TrackDocs", L"Start_TrackProgs" };
+static WCHAR PreviousTheme[MAX_PATH];
+static DWORD Saved[_countof(Values)];
+static BOOL Had[_countof(Values)], Animation;
+static HMODULE Engine;
+static PWSTR SavedPins;
+
+/* Tracking is 1 for the tests that look at the recent items */
+static BOOL
+Begin(DWORD Tracking)
+{
+    typedef HRESULT(WINAPI * PFN_CLEAR)(VOID);
+    PFN_CLEAR pClear;
+    WCHAR Path[MAX_PATH];
+    DWORD Size = sizeof(PreviousTheme);
+    UINT i;
+
+    Engine = LoadLibraryW(L"lnttheme.dll");
+    pClear = Engine ? (PFN_CLEAR)GetProcAddress(Engine, "LntThemeClearSelection") : NULL;
     SetProcessDPIAware();
     Tray = FindWindowW(L"Shell_TrayWnd", NULL);
     GetWindowsDirectoryW(Path, _countof(Path));
     PathAppendW(Path, L"explorer.exe");
     Explorer = LoadLibraryExW(Path, NULL, LOAD_LIBRARY_AS_DATAFILE);
-    if (!Tray || !Explorer || !pApply || !pClear || !FindWindowW(L"StartMenu2", NULL))
+    if (!Tray || !Explorer || !pClear || !FindWindowW(L"StartMenu2", NULL))
     {
         skip("Requires the LiberNT Start menu and theme engine\n");
-        return;
+        return FALSE;
     }
     CoInitialize(NULL);
-    if (RegGetValueW(HKEY_CURRENT_USER, LNT_THEME_KEY, LNT_THEME_VALUE_GLOBAL, RRF_RT_REG_SZ, NULL, Previous, &Size) != ERROR_SUCCESS)
-        Previous[0] = UNICODE_NULL;
+    if (RegGetValueW(HKEY_CURRENT_USER, LNT_THEME_KEY, LNT_THEME_VALUE_GLOBAL, RRF_RT_REG_SZ, NULL, PreviousTheme, &Size) != ERROR_SUCCESS)
+        PreviousTheme[0] = UNICODE_NULL;
     for (i = 0; i < _countof(Values); i++)
     {
         Size = sizeof(Saved[i]);
         Had[i] = RegGetValueW(HKEY_CURRENT_USER, ADVANCED_KEY, Values[i], RRF_RT_REG_DWORD, NULL, &Saved[i], &Size) == ERROR_SUCCESS;
-        SetAdvanced(Values[i], i == 0);
+        SetAdvanced(Values[i], i == 0 || Tracking);
     }
-    Pins = StartPinsRead();
+    SavedPins = StartPinsRead();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &Animation, 0);
     SystemParametersInfoW(SPI_SETCLIENTAREAANIMATION, 0, (PVOID)FALSE, 0);
     SetCursorPos(0, 0);
     ok(pClear() == S_OK, "The default theme could not be applied\n");
+    return TRUE;
+}
 
+static void
+End(void)
+{
+    typedef HRESULT(WINAPI * PFN_APPLY)(PCWSTR);
+    PFN_APPLY pApply = (PFN_APPLY)GetProcAddress(Engine, "LntThemeApplyGlobalTheme");
+    UINT i;
+
+    if (Root)
+        IAccessible_Release(Root);
+    Root = NULL;
+    free(Items);
+    Items = NULL;
+    SystemParametersInfoW(SPI_SETCLIENTAREAANIMATION, 0, (PVOID)(ULONG_PTR)Animation, 0);
+    if (SavedPins)
+        StartPinsWrite(SavedPins);
+    else
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, START_PINS_KEY, START_PINS_VALUE);
+    LocalFree(SavedPins);
+    for (i = 0; i < _countof(Values); i++)
+    {
+        if (Had[i])
+            SetAdvanced(Values[i], Saved[i]);
+        else
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, ADVANCED_KEY, Values[i]);
+    }
+    if (PreviousTheme[0] && pApply)
+        pApply(PreviousTheme);
+    FreeLibrary(Explorer);
+    CoUninitialize();
+}
+
+START_TEST(StartPanel)
+{
+    if (!Begin(0))
+        return;
     TestPlace();
     TestSections();
     TestPins();
@@ -658,25 +1154,53 @@ START_TEST(StartPanel)
     TestScrollBar();
     TestFocusReturns();
     TestDragAndType();
+    End();
+}
 
-    if (Root)
-        IAccessible_Release(Root);
-    free(Items);
-    SystemParametersInfoW(SPI_SETCLIENTAREAANIMATION, 0, (PVOID)(ULONG_PTR)Animation, 0);
-    if (Pins)
-        StartPinsWrite(Pins);
-    else
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, START_PINS_KEY, START_PINS_VALUE);
-    LocalFree(Pins);
-    for (i = 0; i < _countof(Values); i++)
+START_TEST(StartPanelUsage)
+{
+    WCHAR Recent[MAX_PATH], App[MAX_PATH], Arguments[MAX_PATH + 8];
+
+    if (!Begin(1))
+        return;
+    WritePins(NULL, 0);
+    SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, Recent);
+    SHGetFolderPathW(NULL, CSIDL_PROGRAMS, NULL, SHGFP_TYPE_CURRENT, App);
+    PathAppendW(App, TEST_NAME L".lnk");
+    MakeStartedFile();
+    wsprintfW(Arguments, L"/s \"%s\"", StartedFile);
+    ok(SaveShortcut(App, RegistryEditor, Arguments), "The app could not be made\n");
+    TestForget(Recent, App);
+    TestPolicies(Recent, App);
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, App);
+    ok(DeleteFileW(App), "The app could not be removed, error %lu\n", GetLastError());
+    TestDocuments(Recent);
+    RemoveStartedFile();
+    End();
+}
+
+START_TEST(StartPanelNetwork)
+{
+    WCHAR Recent[MAX_PATH];
+
+    if (!Begin(1))
+        return;
+    SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, Recent);
+    if (Open())
     {
-        if (Had[i])
-            SetAdvanced(Values[i], Saved[i]);
-        else
-            RegDeleteKeyValueW(HKEY_CURRENT_USER, ADVANCED_KEY, Values[i]);
+        Close();
+        TestSilentServer(Recent);
     }
-    if (Previous[0])
-        pApply(Previous);
-    FreeLibrary(Explorer);
-    CoUninitialize();
+    End();
+}
+
+START_TEST(StartPanelCycles)
+{
+    static const PCWSTR Pins[] = { L"notepad.exe", L"cmd.exe", L"taskmgr.exe", L"calc.exe" };
+
+    if (!Begin(1))
+        return;
+    WritePins(Pins, _countof(Pins));
+    TestCycles();
+    End();
 }

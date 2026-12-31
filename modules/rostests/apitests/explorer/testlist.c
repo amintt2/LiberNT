@@ -57,6 +57,9 @@ extern void func_StartButton(void);
 extern void func_StartLogo(void);
 extern void func_StartOnSecondaryTaskbar(void);
 extern void func_StartPanel(void);
+extern void func_StartPanelCycles(void);
+extern void func_StartPanelNetwork(void);
+extern void func_StartPanelUsage(void);
 extern void func_StartSearchCommand(void);
 extern void func_StartSearchField(void);
 extern void func_StartSearchPrefix(void);
@@ -136,6 +139,9 @@ const struct test winetest_testlist[] =
     { "StartLogo", func_StartLogo },
     { "StartOnSecondaryTaskbar", func_StartOnSecondaryTaskbar },
     { "StartPanel", func_StartPanel },
+    { "StartPanelCycles", func_StartPanelCycles },
+    { "StartPanelNetwork", func_StartPanelNetwork },
+    { "StartPanelUsage", func_StartPanelUsage },
     { "StartSearchCommand", func_StartSearchCommand },
     { "StartSearchField", func_StartSearchField },
     { "StartSearchPrefix", func_StartSearchPrefix },
