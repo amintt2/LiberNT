@@ -1,0 +1,5 @@
+
+add_executable(kernel32_errorchild errorchild.c)
+set_module_type(kernel32_errorchild win32cui)
+add_importlibs(kernel32_errorchild msvcrt kernel32)
+add_rostests_file(TARGET kernel32_errorchild)
