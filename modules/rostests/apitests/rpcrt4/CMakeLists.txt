@@ -25,6 +25,7 @@ list(APPEND SOURCE
     RpcSsAllocate.c
     ServerRestart.c
     TypePickling.c
+    UuidAndBinding.c
     testlist.c
     ${CMAKE_CURRENT_BINARY_DIR}/embedded_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/embedded_s.c
