@@ -275,7 +275,7 @@ static void test_distinct(void)
     {
         SIID_DOCNOASSOC, SIID_APPLICATION, SIID_FOLDER, SIID_DRIVEREMOVE, SIID_DRIVEFIXED, SIID_DRIVENET,
         SIID_DRIVECD, SIID_PRINTER, SIID_RECYCLER, SIID_RECYCLERFULL, SIID_LOCK, SIID_KEY, SIID_SHIELD, SIID_WARNING, SIID_INFO,
-        SIID_ERROR, SIID_USERS, SIID_SETTINGS,
+        SIID_ERROR, SIID_USERS, SIID_SETTINGS, SIID_DESKTOPPC, SIID_MOBILEPC, SIID_FOLDERBACK, SIID_FOLDERFRONT,
     };
     PIXELS icons[ARRAYSIZE(ids)] = { 0 };
     SHSTOCKICONINFO info;
@@ -293,6 +293,26 @@ static void test_distinct(void)
     }
     for (i = 0; i < ARRAYSIZE(ids); i++)
         free_pixels(&icons[i]);
+}
+
+/* What lies between the two parts of a folder shows above the front part */
+static void test_folder_parts(void)
+{
+    PIXELS back, front;
+    SHSTOCKICONINFO info;
+    UINT seen = 0;
+    LONG i;
+
+    if (!get_stock(SIID_FOLDERBACK, SHGSI_LARGEICON, &info, &back))
+        return;
+    if (get_stock(SIID_FOLDERFRONT, SHGSI_LARGEICON, &info, &front))
+    {
+        for (i = 0; i < back.width * back.height && i < front.width * front.height; i++)
+            seen += (back.color[i] >> 24) == 0xff && !(front.color[i] >> 24);
+        ok(seen >= (UINT)back.width, "the front covers all but %u pixels of the back\n", seen);
+        free_pixels(&front);
+    }
+    free_pixels(&back);
 }
 
 static void test_sizes(void)
@@ -666,6 +686,7 @@ START_TEST(StockIconInfo)
     test_messages();
     test_files();
     test_distinct();
+    test_folder_parts();
     test_sizes();
     test_modifiers(SIID_FOLDER, SHGSI_LARGEICON);
     test_modifiers(SIID_FOLDER, SHGSI_SMALLICON);
