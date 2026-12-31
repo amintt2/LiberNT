@@ -220,11 +220,47 @@ static void remove_quotes( WCHAR *str )
     }
 }
 
+#ifdef __LIBERNT__
+/* Reads one value and gives its length in the command line, or -1 if the quotes do not match. Two quotes in a quoted value stand for one. */
+static int parse_prop_value( const WCHAR *str, WCHAR *value )
+{
+    const WCHAR *p = str;
+    int len, quotes;
+
+    if (*p != '"')
+    {
+        len = parse_prop( str, value, &quotes );
+        if (!(quotes % 2))
+        {
+            if (value) remove_quotes( value );
+            return len;
+        }
+        /* A single quote inside a value without quotes is a character like any other */
+        len = wcscspn( str, L" " );
+        if (value) lstrcpynW( value, str, len + 1 );
+        return len;
+    }
+
+    for (p++; *p; p++)
+    {
+        if (*p == '"' && *++p != '"')
+        {
+            if (value) *value = 0;
+            return !*p || *p == ' ' ? p - str : -1;
+        }
+        if (value) *value++ = *p;
+    }
+    return -1;
+}
+#endif
+
 UINT msi_parse_command_line( MSIPACKAGE *package, LPCWSTR szCommandLine,
                              BOOL preserve_case )
 {
     LPCWSTR ptr, ptr2;
+#ifndef __LIBERNT__
     int num_quotes;
+#endif
     DWORD len;
     WCHAR *prop, *val;
     UINT r;
@@ -258,21 +294,30 @@ UINT msi_parse_command_line( MSIPACKAGE *package, LPCWSTR szCommandLine,
         ptr2++;
         while (*ptr2 == ' ') ptr2++;
 
+#ifndef __LIBERNT__
         num_quotes = 0;
+#endif
         val = malloc( (wcslen( ptr2 ) + 1) * sizeof(WCHAR) );
 #ifdef __LIBERNT__
         if (!val)
             RaiseException(STATUS_NO_MEMORY, EXCEPTION_NONCONTINUABLE, 0, NULL);
 #endif
+#ifdef __LIBERNT__
+        len = parse_prop_value( ptr2, val );
+        if (len == (DWORD)-1)
+#else
         len = parse_prop( ptr2, val, &num_quotes );
         if (num_quotes % 2)
+#endif
         {
             WARN("unbalanced quotes\n");
             free( val );
             free( prop );
             return ERROR_INVALID_COMMAND_LINE;
         }
+#ifndef __LIBERNT__
         remove_quotes( val );
+#endif
         TRACE("Found commandline property %s = %s\n", debugstr_w(prop), debugstr_w(val));
 
         r = msi_set_property( package->db, prop, val, -1 );
@@ -311,7 +356,12 @@ const WCHAR *msi_get_command_line_option(const WCHAR *cmd, const WCHAR *option, 
         while (*cmd == ' ') cmd++;
         if (!*cmd) break;
 
+#ifdef __LIBERNT__
+        *len = parse_prop_value( cmd, NULL );
+        if (*len == (UINT)-1) *len = lstrlenW( cmd );
+#else
         *len = parse_prop( cmd, NULL, NULL);
+#endif
         if (found) return cmd;
         cmd += *len;
     }
