@@ -7,6 +7,8 @@
 
 #include "urlmon_main.h"
 #include "winreg.h"
+#include "winver.h"
+#include "shlwapi.h"
 #include "aclapi.h"
 #include "docobj.h"
 #include "wine/debug.h"
@@ -133,14 +135,30 @@ HRESULT WINAPI GetComponentIDFromCLSSPEC(uCLSSPEC *spec, LPSTR *component)
     return S_OK;
 }
 
+/* The text is major,minor,build,revision */
+static void parse_version(const WCHAR *text, DWORD *ms, DWORD *ls)
+{
+    DWORD parts[4] = {0}, i;
+    WCHAR *end;
+
+    for(i = 0; *text && i < ARRAY_SIZE(parts); i++) {
+        parts[i] = wcstoul(text, &end, 10);
+        if(*end != ',')
+            break;
+        text = end + 1;
+    }
+    *ms = MAKELONG(parts[1], parts[0]);
+    *ls = MAKELONG(parts[3], parts[2]);
+}
+
 /***********************************************************************
  *           FaultInIEFeature (URLMON.@)
  */
 HRESULT WINAPI FaultInIEFeature(HWND hwnd, uCLSSPEC *spec, QUERYCONTEXT *query, DWORD flags)
 {
     static const WCHAR prefix[] = ACTIVE_SETUP_KEY L"Installed Components\\";
-    WCHAR feature[39], path[ARRAY_SIZE(prefix) + 39], version[64], *p;
-    DWORD size = sizeof(version), parts[4] = {0}, installed, i;
+    WCHAR feature[39], path[ARRAY_SIZE(prefix) + 39], version[64];
+    DWORD size = sizeof(version), installed;
     HRESULT hres;
     HKEY key;
 
@@ -166,18 +184,62 @@ HRESULT WINAPI FaultInIEFeature(HWND hwnd, uCLSSPEC *spec, QUERYCONTEXT *query, 
     if(!installed)
         return E_ACCESSDENIED;
 
-    if(query) {
-        for(p = version, i = 0; *p && i < ARRAY_SIZE(parts); i++) {
-            parts[i] = wcstoul(p, &p, 10);
-            if(*p != ',')
-                break;
-            p++;
-        }
-        query->dwVersionHi = MAKELONG(parts[1], parts[0]);
-        query->dwVersionLo = MAKELONG(parts[3], parts[2]);
-    }
+    if(query)
+        parse_version(version, &query->dwVersionHi, &query->dwVersionLo);
 
     return S_OK;
+}
+
+static BOOL get_server_version(HKEY key, const WCHAR *server, DWORD *ms, DWORD *ls)
+{
+    WCHAR value[MAX_PATH], *path = value, *end;
+    DWORD size = sizeof(value), handle;
+    VS_FIXEDFILEINFO *info;
+    BOOL found = FALSE;
+    UINT length;
+    void *data;
+
+    if(RegGetValueW(key, server, NULL, RRF_RT_REG_SZ, NULL, value, &size) != ERROR_SUCCESS)
+        return FALSE;
+    /* The command line of a local server can have arguments */
+    if(*path == '"') {
+        if((end = wcschr(++path, '"')))
+            *end = 0;
+    }else if((end = StrStrIW(path, L".exe"))) {
+        end[4] = 0;
+    }
+
+    size = GetFileVersionInfoSizeW(path, &handle);
+    if(!size || !(data = malloc(size)))
+        return FALSE;
+    if(GetFileVersionInfoW(path, 0, size, data) && VerQueryValueW(data, L"\\", (void **)&info, &length)
+            && length >= sizeof(*info)) {
+        *ms = info->dwFileVersionMS;
+        *ls = info->dwFileVersionLS;
+        found = TRUE;
+    }
+    free(data);
+    return found;
+}
+
+/* A registered class without a version is older than every version */
+static BOOL is_class_outdated(const CLSID *clsid, DWORD version_ms, DWORD version_ls)
+{
+    WCHAR path[ARRAY_SIZE(L"CLSID\\") + 39] = L"CLSID\\", version[64];
+    DWORD size = sizeof(version), ms = 0, ls = 0;
+    HKEY key;
+
+    StringFromGUID2(clsid, path + ARRAY_SIZE(L"CLSID\\") - 1, 39);
+    if(RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return FALSE;
+
+    if(RegGetValueW(key, L"InstalledVersion", NULL, RRF_RT_REG_SZ, NULL, version, &size) == ERROR_SUCCESS)
+        parse_version(version, &ms, &ls);
+    else if(!get_server_version(key, L"InprocServer32", &ms, &ls))
+        get_server_version(key, L"LocalServer32", &ms, &ls);
+    RegCloseKey(key);
+
+    return ms < version_ms || (ms == version_ms && ls < version_ls);
 }
 
 /***********************************************************************
@@ -190,6 +252,7 @@ HRESULT WINAPI CoGetClassObjectFromURL(REFCLSID rclsid, LPCWSTR code_url, DWORD 
     DWORD compat_flags, misc_flags;
     HRESULT hres;
     CLSID clsid;
+    BOOL update;
 
     TRACE("(%s %s %ld %ld %s %p %ld %p %s %p)\n", debugstr_guid(rclsid), debugstr_w(code_url),
             version_ms, version_ls, debugstr_w(content_type), bctx, context, reserved,
@@ -210,6 +273,16 @@ HRESULT WINAPI CoGetClassObjectFromURL(REFCLSID rclsid, LPCWSTR code_url, DWORD 
 
     if(CompatFlagsFromClsid(&clsid, &compat_flags, &misc_flags) == S_OK && (compat_flags & COMPAT_FLAG_KILLBIT))
         return INET_E_CANNOT_INSTANTIATE_OBJECT;
+
+    /* The highest version asks for a new download each time */
+    if(version_ms == ~0u && version_ls == ~0u)
+        update = code_url != NULL;
+    else
+        update = (version_ms || version_ls) && is_class_outdated(&clsid, version_ms, version_ls);
+    if(update) {
+        FIXME("Download of %s is not supported\n", debugstr_w(code_url));
+        return INET_E_DOWNLOAD_FAILURE;
+    }
 
     hres = CoGetClassObject(&clsid, context, NULL, riid, ppv);
     if(hres == REGDB_E_CLASSNOTREG && code_url)

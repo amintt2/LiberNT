@@ -13,6 +13,7 @@
 #include <aclapi.h>
 #include <sddl.h>
 #include <urlmon.h>
+#include "override.h"
 
 static HRESULT (WINAPI *pCoInternetIsFeatureEnabledForIUri)(INTERNETFEATURELIST, DWORD, IUri *, IInternetSecurityManagerEx2 *);
 static HRESULT (WINAPI *pCompatFlagsFromClsid)(CLSID *, LPDWORD, LPDWORD);
@@ -85,10 +86,26 @@ static void SetMachineValue(PCWSTR Key, PCWSTR Name, DWORD Type, const void *Val
     ok(Status == ERROR_SUCCESS, "%ls: %ld\n", Key, Status);
 }
 
+static void CheckVersion(DWORD High, DWORD Low, PCWSTR Url, BOOL Installed)
+{
+    IClassFactory *Factory = (void *)1;
+    HRESULT hr;
+
+    hr = CoGetClassObjectFromURL(&MonikerClass, Url, High, Low, NULL, NULL, CLSCTX_INPROC_SERVER, NULL,
+                                 &IID_IClassFactory, (void **)&Factory);
+    if (Installed)
+        ok(hr == S_OK && Factory, "%lx.%lx: hr %08lx\n", High, Low, hr);
+    else
+        ok(hr != S_OK && !Factory, "%lx.%lx: hr %08lx, object %p\n", High, Low, hr, Factory);
+    if (hr == S_OK && Factory)
+        IClassFactory_Release(Factory);
+}
+
 static void TestCompatFlags(void)
 {
     DWORD Compat = 1, Misc = 1, Value;
     IClassFactory *Factory;
+    WCHAR KeyName[64];
     HRESULT hr;
 
     hr = pCompatFlagsFromClsid(NULL, &Compat, &Misc);
@@ -96,6 +113,8 @@ static void TestCompatFlags(void)
     hr = pCompatFlagsFromClsid((CLSID *)&NoClass, &Compat, &Misc);
     ok(hr == S_FALSE && !Compat && !Misc, "hr %08lx, %lx %lx\n", hr, Compat, Misc);
 
+    if (!ReplaceRoot(HKEY_LOCAL_MACHINE, KeyName))
+        return;
     Value = 0x420;
     SetMachineValue(COMPAT_KEY, L"Compatibility Flags", REG_DWORD, &Value, sizeof(Value));
     hr = pCompatFlagsFromClsid((CLSID *)&TestClass, &Compat, &Misc);
@@ -105,13 +124,20 @@ static void TestCompatFlags(void)
     SetMachineValue(COMPAT_KEY, L"MiscStatus Flags", REG_DWORD, &Value, sizeof(Value));
     hr = pCompatFlagsFromClsid((CLSID *)&TestClass, &Compat, &Misc);
     ok(hr == S_OK && Compat == 0x420 && Misc == 0x180, "hr %08lx, %lx %lx\n", hr, Compat, Misc);
-    RegDeleteKeyW(HKEY_LOCAL_MACHINE, COMPAT_KEY);
+    RestoreRoot(HKEY_LOCAL_MACHINE, KeyName);
 
     hr = CoGetClassObjectFromURL(&MonikerClass, NULL, 0, 0, NULL, NULL, CLSCTX_INPROC_SERVER, NULL,
                                  &IID_IClassFactory, (void **)&Factory);
     ok(hr == S_OK, "hr %08lx\n", hr);
     if (hr == S_OK)
         IClassFactory_Release(Factory);
+
+    /* The class of the http protocol is in urlmon.dll. Nothing answers at the URL. */
+    CheckVersion(0, 1, NULL, TRUE);
+    CheckVersion(0, 1, L"http://127.0.0.1:1/none.cab", TRUE);
+    CheckVersion(0x7fffffff, 0, L"http://127.0.0.1:1/none.cab", FALSE);
+    CheckVersion(0xffffffff, 0xffffffff, L"http://127.0.0.1:1/none.cab", FALSE);
+
     Factory = (void *)1;
     hr = CoGetClassObjectFromURL(&NoClass, NULL, 0, 0, NULL, NULL, CLSCTX_INPROC_SERVER, NULL,
                                  &IID_IClassFactory, (void **)&Factory);
@@ -124,6 +150,7 @@ static void TestFeatures(void)
     QUERYCONTEXT Query = { 0 };
     uCLSSPEC Spec;
     LPSTR Name = (LPSTR)1;
+    WCHAR KeyName[64];
     DWORD Value = 1;
     HRESULT hr;
 
@@ -136,6 +163,8 @@ static void TestFeatures(void)
     hr = pGetComponentIDFromCLSSPEC(NULL, &Name);
     ok(hr == E_INVALIDARG, "hr %08lx\n", hr);
 
+    if (!ReplaceRoot(HKEY_LOCAL_MACHINE, KeyName))
+        return;
     SetMachineValue(SETUP_KEY L"ClsidFeature", TEST_CLASS, REG_SZ, Feature, sizeof(Feature));
     SetMachineValue(SETUP_KEY L"FeatureComponentID", TEST_FEATURE, REG_SZ, Id, sizeof(Id));
     SetMachineValue(SETUP_KEY L"Installed Components\\" TEST_FEATURE, L"IsInstalled", REG_DWORD, &Value, sizeof(Value));
@@ -152,9 +181,7 @@ static void TestFeatures(void)
     ok(Query.dwVersionHi == 0x00070001 && Query.dwVersionLo == 0x0014012c, "version %lx %lx\n",
        Query.dwVersionHi, Query.dwVersionLo);
 
-    RegDeleteKeyW(HKEY_LOCAL_MACHINE, SETUP_KEY L"Installed Components\\" TEST_FEATURE);
-    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, SETUP_KEY L"ClsidFeature", TEST_CLASS);
-    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, SETUP_KEY L"FeatureComponentID", TEST_FEATURE);
+    RestoreRoot(HKEY_LOCAL_MACHINE, KeyName);
 
     hr = pIEInstallScope(&Value);
     ok(hr == S_OK && (Value == 1 || Value == 2), "hr %08lx, scope %lu\n", hr, Value);
