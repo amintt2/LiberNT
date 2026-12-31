@@ -28,6 +28,7 @@ list(APPEND SOURCE
     starticons.cpp
     startitemmenu.cpp
     startpanel.cpp
+    startqueue.cpp
     taskicon.cpp
     startmnu2.cpp
     syspager.cpp

@@ -6,7 +6,6 @@
  */
 
 #include "precomp.h"
-#include <errhandlingapi.h>
 #include "starticons.h"
 
 enum
@@ -15,204 +14,91 @@ enum
     START_ICONS_PENDING = 64
 };
 
-/* A share that does not answer holds up the files on the network alone */
-enum START_ICON_LANE
+struct START_ICON_JOB : START_JOB
 {
-    StartLaneLocal,
-    StartLaneNetwork,
-    StartLaneCount
-};
+    WCHAR Path[MAX_PATH];
+    ULONGLONG Written;
+    INT Size;
+    HICON hIcon;
+    /* The description of a program, empty for other files */
+    WCHAR Name[128];
+    /* FALSE for a stand-in that the network lane replaces */
+    BOOL bFinal;
+    BOOL bStandIn;
 
-struct START_ICON_QUEUE
-{
-    LONG References;
-    CRITICAL_SECTION Lock;
-    HWND hwnd;
-    UINT Message;
-    BOOL bAbandoned;
-    START_ICON_JOB *First[StartLaneCount];
-    BOOL bRunning[StartLaneCount];
-    START_ICON_JOB *Done;
-};
-
-struct START_ICON_THREAD
-{
-    START_ICON_QUEUE *pQueue;
-    START_ICON_LANE Lane;
-};
-
-static VOID
-StartFreeJobs(START_ICON_JOB *pJob)
-{
-    while (pJob)
+    ~START_ICON_JOB() override
     {
-        START_ICON_JOB *pNext = pJob->Next;
+        if (hIcon)
+            DestroyIcon(hIcon);
+    }
 
-        if (pJob->hIcon)
-            DestroyIcon(pJob->hIcon);
-        delete pJob;
-        pJob = pNext;
+    VOID Load(START_QUEUE *pQueue, START_LANE Lane) override;
+
+private:
+    VOID LoadStandIn(START_QUEUE *pQueue, PCWSTR pszSource);
+};
+
+/* The stand-in is finished before the network lane gets the file, so it cannot come after the icon */
+VOID
+START_ICON_JOB::LoadStandIn(START_QUEUE *pQueue, PCWSTR pszSource)
+{
+    START_ICON_JOB *pLater = new START_ICON_JOB();
+
+    hIcon = StartMenu2_LoadTypeIcon(pszSource);
+    bStandIn = TRUE;
+    bFinal = !pLater;
+    if (pLater)
+    {
+        StringCchCopyW(pLater->Path, _countof(pLater->Path), Path);
+        pLater->Written = Written;
+        pLater->Size = Size;
+    }
+    StartQueue_Finish(pQueue, this);
+    if (pLater && !StartQueue_Add(pQueue, StartLaneNetwork, pLater, START_ICONS_PENDING))
+    {
+        pLater->bFinal = pLater->bStandIn = TRUE;
+        StartQueue_Finish(pQueue, pLater);
     }
 }
 
-static VOID
-StartReleaseQueue(START_ICON_QUEUE *pQueue)
-{
-    if (InterlockedDecrement(&pQueue->References))
-        return;
-    for (UINT i = 0; i < StartLaneCount; i++)
-        StartFreeJobs(pQueue->First[i]);
-    StartFreeJobs(pQueue->Done);
-    DeleteCriticalSection(&pQueue->Lock);
-    delete pQueue;
-}
-
-static VOID
-StartAppendJob(START_ICON_JOB **ppList, START_ICON_JOB *pJob)
-{
-    while (*ppList)
-        ppList = &(*ppList)->Next;
-    pJob->Next = NULL;
-    *ppList = pJob;
-}
-
-static VOID
-StartFinishJob(START_ICON_QUEUE *pQueue, START_ICON_JOB *pJob)
-{
-    BOOL bNotify;
-
-    EnterCriticalSection(&pQueue->Lock);
-    bNotify = !pQueue->Done && pQueue->hwnd;
-    StartAppendJob(&pQueue->Done, pJob);
-    if (bNotify)
-        PostMessageW(pQueue->hwnd, pQueue->Message, 0, 0);
-    LeaveCriticalSection(&pQueue->Lock);
-}
-
-static BOOL StartQueueJob(START_ICON_QUEUE *pQueue, START_ICON_LANE Lane, START_ICON_JOB *pJob);
-
-static VOID
-StartLoadJob(START_ICON_QUEUE *pQueue, START_ICON_LANE Lane, START_ICON_JOB *pJob)
+VOID
+START_ICON_JOB::Load(START_QUEUE *pQueue, START_LANE Lane)
 {
     WCHAR szSource[MAX_PATH];
-    BOOL bLink = !lstrcmpiW(PathFindExtensionW(pJob->Path), L".lnk");
+    BOOL bLink = !lstrcmpiW(PathFindExtensionW(Path), L".lnk");
 
     if (Lane == StartLaneLocal)
     {
-        if (!bLink || !StartMenu2_LinkIconFile(pJob->Path, szSource, _countof(szSource)))
-            StringCchCopyW(szSource, _countof(szSource), pJob->Path);
+        if (StartMenu2_IsNetworkPath(Path) || !bLink || !StartMenu2_LinkIconFile(Path, szSource, _countof(szSource)))
+            StringCchCopyW(szSource, _countof(szSource), Path);
         if (StartMenu2_IsNetworkPath(szSource))
         {
-            START_ICON_JOB *pLater = new START_ICON_JOB(*pJob);
-
-            pJob->hIcon = StartMenu2_LoadTypeIcon(szSource);
-            pJob->bFinal = !pLater || !StartQueueJob(pQueue, StartLaneNetwork, pLater);
-            if (pJob->bFinal)
-                delete pLater;
-            StartFinishJob(pQueue, pJob);
+            LoadStandIn(pQueue, szSource);
             return;
         }
     }
-    pJob->hIcon = StartMenu2_LoadPathIcon(pJob->Path, pJob->Size, Lane == StartLaneLocal);
+    hIcon = StartMenu2_LoadPathIcon(Path, Size, Lane == StartLaneLocal);
     if (!bLink)
-        GetVersionInfoString(pJob->Path, L"FileDescription", pJob->Name, sizeof(pJob->Name));
-    pJob->bFinal = TRUE;
-    StartFinishJob(pQueue, pJob);
-}
-
-static DWORD WINAPI
-StartIconThread(PVOID pParameter)
-{
-    START_ICON_THREAD Thread = *(START_ICON_THREAD *)pParameter;
-    START_ICON_JOB *pJob;
-    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-
-    delete (START_ICON_THREAD *)pParameter;
-    SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, NULL);
-    for (;;)
-    {
-        EnterCriticalSection(&Thread.pQueue->Lock);
-        pJob = Thread.pQueue->bAbandoned ? NULL : Thread.pQueue->First[Thread.Lane];
-        if (pJob)
-            Thread.pQueue->First[Thread.Lane] = pJob->Next;
-        else
-            Thread.pQueue->bRunning[Thread.Lane] = FALSE;
-        LeaveCriticalSection(&Thread.pQueue->Lock);
-        if (!pJob)
-            break;
-        pJob->Next = NULL;
-        StartLoadJob(Thread.pQueue, Thread.Lane, pJob);
-    }
-    StartReleaseQueue(Thread.pQueue);
-    if (SUCCEEDED(hr))
-        CoUninitialize();
-    return 0;
-}
-
-/* The thread of a lane lives as long as there is something to load. The caller keeps the job on failure */
-static BOOL
-StartQueueJob(START_ICON_QUEUE *pQueue, START_ICON_LANE Lane, START_ICON_JOB *pJob)
-{
-    START_ICON_THREAD *pThread;
-    HANDLE hThread;
-    BOOL bQueued;
-
-    EnterCriticalSection(&pQueue->Lock);
-    bQueued = pQueue->bRunning[Lane];
-    if (!bQueued)
-    {
-        pThread = new START_ICON_THREAD;
-        if (pThread)
-        {
-            pThread->pQueue = pQueue;
-            pThread->Lane = Lane;
-            InterlockedIncrement(&pQueue->References);
-            hThread = CreateThread(NULL, 0, StartIconThread, pThread, 0, NULL);
-            bQueued = hThread != NULL;
-            if (bQueued)
-                CloseHandle(hThread);
-            else
-            {
-                InterlockedDecrement(&pQueue->References);
-                delete pThread;
-            }
-        }
-        pQueue->bRunning[Lane] = bQueued;
-    }
-    if (bQueued)
-        StartAppendJob(&pQueue->First[Lane], pJob);
-    LeaveCriticalSection(&pQueue->Lock);
-    return bQueued;
+        GetVersionInfoString(Path, L"FileDescription", Name, sizeof(Name));
+    bFinal = TRUE;
+    StartQueue_Finish(pQueue, this);
 }
 
 CStartIcons::~CStartIcons()
 {
     while (m_Icons.GetCount())
         Remove(m_Icons.GetCount() - 1);
-    if (!m_pQueue)
-        return;
-    EnterCriticalSection(&m_pQueue->Lock);
-    m_pQueue->hwnd = NULL;
-    m_pQueue->bAbandoned = TRUE;
-    LeaveCriticalSection(&m_pQueue->Lock);
-    StartReleaseQueue(m_pQueue);
+    if (m_pQueue)
+        StartQueue_Release(m_pQueue);
 }
 
 VOID
 CStartIcons::Attach(HWND hwnd, UINT Message)
 {
     if (!m_pQueue)
-    {
-        m_pQueue = new START_ICON_QUEUE();
-        if (!m_pQueue)
-            return;
-        m_pQueue->References = 1;
-        InitializeCriticalSection(&m_pQueue->Lock);
-    }
-    EnterCriticalSection(&m_pQueue->Lock);
-    m_pQueue->hwnd = hwnd;
-    m_pQueue->Message = Message;
-    LeaveCriticalSection(&m_pQueue->Lock);
+        m_pQueue = StartQueue_Create();
+    if (m_pQueue)
+        StartQueue_Attach(m_pQueue, hwnd, Message);
 }
 
 START_ICON *
@@ -231,7 +117,7 @@ CStartIcons::Remove(SIZE_T i)
 {
     if (m_Icons[i]->hIcon)
         DestroyIcon(m_Icons[i]->hIcon);
-    m_cPending -= m_Icons[i]->bPending;
+    m_cPending -= m_Icons[i]->bPending && m_Icons[i]->Lane == StartLaneLocal;
     delete m_Icons[i];
     m_Icons[i] = m_Icons[m_Icons.GetCount() - 1];
     m_Icons.SetCount(m_Icons.GetCount() - 1);
@@ -246,7 +132,8 @@ CStartIcons::Queue(START_ICON *pIcon)
         return FALSE;
     pJob->Written = pIcon->Written;
     pJob->Size = pIcon->Size;
-    if (FAILED(StringCchCopyW(pJob->Path, _countof(pJob->Path), pIcon->Path)) || !StartQueueJob(m_pQueue, StartLaneLocal, pJob))
+    if (FAILED(StringCchCopyW(pJob->Path, _countof(pJob->Path), pIcon->Path)) ||
+        !StartQueue_Add(m_pQueue, StartLaneLocal, pJob, START_ICONS_MAX))
     {
         delete pJob;
         return FALSE;
@@ -260,6 +147,7 @@ CStartIcons::Get(PCWSTR pszPath, ULONGLONG Written, INT Size)
     START_ICON *pIcon = Find(pszPath, Written, Size);
     SIZE_T Oldest = 0;
 
+    m_cKeep = 0;
     if (pIcon)
     {
         pIcon->Used = ++m_Clock;
@@ -275,6 +163,8 @@ CStartIcons::Get(PCWSTR pszPath, ULONGLONG Written, INT Size)
             if (!m_Icons[i]->bPending && (m_Icons[Oldest]->bPending || m_Icons[i]->Used < m_Icons[Oldest]->Used))
                 Oldest = i;
         }
+        if (m_Icons[Oldest]->bPending)
+            return NULL;
         Remove(Oldest);
     }
     pIcon = new START_ICON();
@@ -295,54 +185,55 @@ CStartIcons::Name(PCWSTR pszPath, ULONGLONG Written)
 {
     START_ICON *pIcon = Find(pszPath, Written, 0);
 
-    return pIcon && !pIcon->bPending ? (PCWSTR)pIcon->Name : NULL;
+    return pIcon && !pIcon->bPending && !pIcon->bStandIn ? (PCWSTR)pIcon->Name : NULL;
+}
+
+VOID
+CStartIcons::Take(START_ICON_JOB *pJob)
+{
+    START_ICON *pIcon = Find(pJob->Path, pJob->Written, pJob->Size);
+
+    if (!pIcon || !pIcon->bPending)
+        return;
+    if (pJob->hIcon)
+    {
+        if (pIcon->hIcon)
+            DestroyIcon(pIcon->hIcon);
+        pIcon->hIcon = pJob->hIcon;
+        pJob->hIcon = NULL;
+    }
+    m_cPending -= pIcon->Lane == StartLaneLocal;
+    pIcon->Lane = StartLaneNetwork;
+    pIcon->bPending = !pJob->bFinal;
+    pIcon->bStandIn = pJob->bStandIn;
+    if (pJob->bFinal && !pJob->bStandIn)
+        pIcon->Name = pJob->Name;
 }
 
 BOOL
 CStartIcons::Collect()
 {
-    START_ICON_JOB *pJobs, *pJob;
+    START_JOB *pJobs = m_pQueue ? StartQueue_Take(m_pQueue) : NULL;
 
-    if (!m_pQueue)
-        return FALSE;
-    EnterCriticalSection(&m_pQueue->Lock);
-    pJobs = m_pQueue->Done;
-    m_pQueue->Done = NULL;
-    LeaveCriticalSection(&m_pQueue->Lock);
-    for (pJob = pJobs; pJob; pJob = pJob->Next)
-    {
-        START_ICON *pIcon = Find(pJob->Path, pJob->Written, pJob->Size);
-
-        if (!pIcon)
-            continue;
-        if (pJob->hIcon)
-        {
-            if (pIcon->hIcon)
-                DestroyIcon(pIcon->hIcon);
-            pIcon->hIcon = pJob->hIcon;
-            pJob->hIcon = NULL;
-        }
-        if (pJob->bFinal)
-        {
-            pIcon->Name = pJob->Name;
-            m_cPending -= pIcon->bPending;
-            pIcon->bPending = FALSE;
-        }
-    }
-    StartFreeJobs(pJobs);
+    for (START_JOB *pJob = pJobs; pJob; pJob = pJob->Next)
+        Take(static_cast<START_ICON_JOB *>(pJob));
+    StartQueue_FreeJobs(pJobs);
+    if (pJobs && m_cKeep)
+        Trim(m_cKeep);
     return pJobs != NULL;
 }
 
 VOID
 CStartIcons::Trim(SIZE_T cKeep)
 {
+    m_cKeep = cKeep;
     for (SIZE_T i = m_Icons.GetCount(); i-- > 0;)
     {
         SIZE_T cNewer = 0;
 
         for (SIZE_T j = 0; j < m_Icons.GetCount(); j++)
             cNewer += m_Icons[j]->Used > m_Icons[i]->Used;
-        if (!m_Icons[i]->bPending && (!m_Icons[i]->hIcon || cNewer >= cKeep))
+        if (!m_Icons[i]->bPending && (!m_Icons[i]->hIcon || m_Icons[i]->bStandIn || cNewer >= cKeep))
             Remove(i);
     }
 }

@@ -7,20 +7,9 @@
 
 #pragma once
 
-struct START_ICON_JOB
-{
-    START_ICON_JOB *Next;
-    WCHAR Path[MAX_PATH];
-    ULONGLONG Written;
-    INT Size;
-    HICON hIcon;
-    /* The description of a program, empty for other files */
-    WCHAR Name[128];
-    /* FALSE for the icon of the file type, which stands in for a file on the network until that answers */
-    BOOL bFinal;
-};
+#include "startqueue.h"
 
-struct START_ICON_QUEUE;
+struct START_ICON_JOB;
 
 struct START_ICON
 {
@@ -30,6 +19,9 @@ struct START_ICON
     HICON hIcon;
     CStringW Name;
     BOOL bPending;
+    /* The icon of the file type, because the file was not looked at */
+    BOOL bStandIn;
+    START_LANE Lane;
     UINT Used;
 };
 
@@ -37,7 +29,7 @@ struct START_ICON
 class CStartIcons
 {
 public:
-    CStartIcons() : m_pQueue(NULL), m_Clock(0), m_cPending(0) {}
+    CStartIcons() : m_pQueue(NULL), m_Clock(0), m_cPending(0), m_cKeep(0) {}
     ~CStartIcons();
 
     /* Message is posted to hwnd when Collect has something to take */
@@ -48,16 +40,20 @@ public:
     PCWSTR Name(PCWSTR pszPath, ULONGLONG Written);
     /* Takes over the icons that are loaded and tells whether there were any */
     BOOL Collect();
-    /* Frees all but the icons used last, and forgets the files without one so that they are tried again */
+    /* Frees all but the icons used last, and forgets the files without one so that they are tried again. The limit also holds
+       for the icons that arrive later, until the next call of Get */
     VOID Trim(SIZE_T cKeep);
 
 private:
     START_ICON *Find(PCWSTR pszPath, ULONGLONG Written, INT Size);
     VOID Remove(SIZE_T i);
     BOOL Queue(START_ICON *pIcon);
+    VOID Take(START_ICON_JOB *pJob);
 
-    START_ICON_QUEUE *m_pQueue;
+    START_QUEUE *m_pQueue;
     CAtlArray<START_ICON *> m_Icons;
     UINT m_Clock;
+    /* Local files that still load. The queue counts those on the network */
     UINT m_cPending;
+    SIZE_T m_cKeep;
 };
