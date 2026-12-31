@@ -10,21 +10,44 @@
 #define WIN32_NO_STATUS
 #include <windef.h>
 #include <winbase.h>
+#include <winnls.h>
 #include <wingdi.h>
 #include <winreg.h>
 #include <winspool.h>
 
-#define TEST_KEY    L"LiberNTPrinterData"
-#define TEST_SUBKEY L"LiberNTPrinterData\\Inner"
-#define TEST_VALUE  L"LiberNTPrinterDataValue"
-
+/* Names of this run only, made by MakeNames */
+static WCHAR TestKey[64], TestSubKey[80], MissingKey[80], TestValue[64];
+static CHAR TestKeyA[64];
 static const DWORD Number = 0x12345678;
+
+/* The printer belongs to the machine, so the test only touches names that nobody has used on it */
+static BOOL MakeNames(HANDLE Printer)
+{
+    LARGE_INTEGER Counter;
+    DWORD Size = 0, Type, Error;
+
+    QueryPerformanceCounter(&Counter);
+    _snwprintf(TestKey, _countof(TestKey) - 1, L"LiberNTTest-%08lx-%08lx%08lx",
+               GetCurrentProcessId(), (DWORD)Counter.HighPart, Counter.LowPart);
+    _snwprintf(TestSubKey, _countof(TestSubKey) - 1, L"%ls\\Inner", TestKey);
+    _snwprintf(MissingKey, _countof(MissingKey) - 1, L"%lsMissing", TestKey);
+    _snwprintf(TestValue, _countof(TestValue) - 1, L"%lsValue", TestKey);
+    WideCharToMultiByte(CP_ACP, 0, TestKey, -1, TestKeyA, sizeof(TestKeyA), NULL, NULL);
+
+    Error = EnumPrinterKeyW(Printer, TestKey, NULL, 0, &Size);
+    ok(Error == ERROR_FILE_NOT_FOUND, "The key %S is not free, error %lu\n", TestKey, Error);
+    if (Error != ERROR_FILE_NOT_FOUND)
+        return FALSE;
+    Error = GetPrinterDataW(Printer, TestValue, &Type, NULL, 0, &Size);
+    ok(Error == ERROR_FILE_NOT_FOUND, "The value %S is not free, error %lu\n", TestValue, Error);
+    return Error == ERROR_FILE_NOT_FOUND;
+}
 
 static void Test_Parameters(HANDLE Printer)
 {
     DWORD Size, Count, Error;
 
-    Error = EnumPrinterDataExW(NULL, TEST_KEY, NULL, 0, &Size, &Count);
+    Error = EnumPrinterDataExW(NULL, TestKey, NULL, 0, &Size, &Count);
     ok(Error == ERROR_INVALID_HANDLE, "Error %lu\n", Error);
     Error = EnumPrinterDataExW(Printer, NULL, NULL, 0, &Size, &Count);
     ok(Error == ERROR_INVALID_PARAMETER, "Error %lu\n", Error);
@@ -32,11 +55,11 @@ static void Test_Parameters(HANDLE Printer)
     ok(Error == ERROR_INVALID_PARAMETER, "Error %lu\n", Error);
     Error = EnumPrinterKeyW(Printer, NULL, NULL, 0, &Size);
     ok(Error == ERROR_INVALID_PARAMETER, "Error %lu\n", Error);
-    Error = EnumPrinterKeyW(Printer, TEST_KEY L"Missing", NULL, 0, &Size);
+    Error = EnumPrinterKeyW(Printer, MissingKey, NULL, 0, &Size);
     ok(Error == ERROR_FILE_NOT_FOUND, "Error %lu\n", Error);
-    Error = DeletePrinterDataExW(Printer, NULL, TEST_VALUE);
+    Error = DeletePrinterDataExW(Printer, NULL, TestValue);
     ok(Error == ERROR_INVALID_PARAMETER, "Error %lu\n", Error);
-    Error = DeletePrinterDataExW(Printer, L"", TEST_VALUE);
+    Error = DeletePrinterDataExW(Printer, L"", TestValue);
     ok(Error == ERROR_INVALID_PARAMETER, "Error %lu\n", Error);
     Error = DeletePrinterKeyW(Printer, NULL);
     ok(Error == ERROR_INVALID_PARAMETER, "Error %lu\n", Error);
@@ -48,7 +71,7 @@ static void Test_ValuesW(HANDLE Printer)
     DWORD Size = 0, Count = 0, Error, i;
     BOOL Text = FALSE, Dword = FALSE;
 
-    Error = EnumPrinterDataExW(Printer, TEST_KEY, NULL, 0, &Size, &Count);
+    Error = EnumPrinterDataExW(Printer, TestKey, NULL, 0, &Size, &Count);
     ok(Error == ERROR_MORE_DATA, "Error %lu\n", Error);
     ok(Size > 2 * sizeof(*Values), "Size %lu\n", Size);
 
@@ -56,7 +79,7 @@ static void Test_ValuesW(HANDLE Printer)
     if (!Values)
         return;
 
-    Error = EnumPrinterDataExW(Printer, TEST_KEY, (BYTE *)Values, Size, &Size, &Count);
+    Error = EnumPrinterDataExW(Printer, TestKey, (BYTE *)Values, Size, &Size, &Count);
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
     ok(Count == 2, "Count %lu\n", Count);
 
@@ -89,14 +112,14 @@ static void Test_ValuesA(HANDLE Printer)
     DWORD Size = 0, Count = 0, Error, i;
     BOOL Text = FALSE;
 
-    Error = EnumPrinterDataExA(Printer, "LiberNTPrinterData", NULL, 0, &Size, &Count);
+    Error = EnumPrinterDataExA(Printer, TestKeyA, NULL, 0, &Size, &Count);
     ok(Error == ERROR_MORE_DATA, "Error %lu\n", Error);
 
     Values = HeapAlloc(GetProcessHeap(), 0, Size);
     if (!Values)
         return;
 
-    Error = EnumPrinterDataExA(Printer, "LiberNTPrinterData", (BYTE *)Values, Size, &Size, &Count);
+    Error = EnumPrinterDataExA(Printer, TestKeyA, (BYTE *)Values, Size, &Size, &Count);
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
     ok(Count == 2, "Count %lu\n", Count);
     for (i = 0; Error == ERROR_SUCCESS && i < Count; i++)
@@ -117,17 +140,17 @@ static void Test_Keys(HANDLE Printer)
     CHAR BufferA[64];
     DWORD Size = 0, Error;
 
-    Error = EnumPrinterKeyW(Printer, TEST_KEY, NULL, 0, &Size);
+    Error = EnumPrinterKeyW(Printer, TestKey, NULL, 0, &Size);
     ok(Error == ERROR_MORE_DATA, "Error %lu\n", Error);
     ok(Size == sizeof(L"Inner\0"), "Size %lu\n", Size);
 
     memset(Buffer, 0xcc, sizeof(Buffer));
-    Error = EnumPrinterKeyW(Printer, TEST_KEY, Buffer, sizeof(Buffer), &Size);
+    Error = EnumPrinterKeyW(Printer, TestKey, Buffer, sizeof(Buffer), &Size);
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
     ok(!memcmp(Buffer, L"Inner\0", sizeof(L"Inner\0")), "Wrong list\n");
 
     memset(BufferA, 0xcc, sizeof(BufferA));
-    Error = EnumPrinterKeyA(Printer, "LiberNTPrinterData", BufferA, sizeof(BufferA), &Size);
+    Error = EnumPrinterKeyA(Printer, TestKeyA, BufferA, sizeof(BufferA), &Size);
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
     ok(Size == sizeof("Inner\0"), "Size %lu\n", Size);
     ok(!memcmp(BufferA, "Inner\0", sizeof("Inner\0")), "Wrong list\n");
@@ -140,21 +163,21 @@ static void Test_MultiString(HANDLE Printer)
     BYTE Buffer[64];
     DWORD Type, Size, Error;
 
-    Error = SetPrinterDataExA(Printer, "LiberNTPrinterData", "List", REG_MULTI_SZ, (BYTE *)ListA, sizeof(ListA));
+    Error = SetPrinterDataExA(Printer, TestKeyA, "List", REG_MULTI_SZ, (BYTE *)ListA, sizeof(ListA));
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
 
     memset(Buffer, 0xcc, sizeof(Buffer));
-    Error = GetPrinterDataExW(Printer, TEST_KEY, L"List", &Type, Buffer, sizeof(Buffer), &Size);
+    Error = GetPrinterDataExW(Printer, TestKey, L"List", &Type, Buffer, sizeof(Buffer), &Size);
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
     ok(Type == REG_MULTI_SZ, "Type %lu\n", Type);
     ok(Size == sizeof(ListW) && !memcmp(Buffer, ListW, sizeof(ListW)), "Wrong list, size %lu\n", Size);
 
     memset(Buffer, 0xcc, sizeof(Buffer));
-    Error = GetPrinterDataExA(Printer, "LiberNTPrinterData", "List", &Type, Buffer, sizeof(Buffer), &Size);
+    Error = GetPrinterDataExA(Printer, TestKeyA, "List", &Type, Buffer, sizeof(Buffer), &Size);
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
     ok(Size == sizeof(ListA) && !memcmp(Buffer, ListA, sizeof(ListA)), "Wrong list, size %lu\n", Size);
 
-    Error = DeletePrinterDataExA(Printer, "LiberNTPrinterData", "List");
+    Error = DeletePrinterDataExA(Printer, TestKeyA, "List");
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
 }
 
@@ -178,10 +201,10 @@ static BOOL FindDriverValue(HANDLE Printer)
             ok(Error == ERROR_NO_MORE_ITEMS, "Error %lu\n", Error);
             break;
         }
-        if (wcscmp(Name, TEST_VALUE))
+        if (wcscmp(Name, TestValue))
             continue;
         Found = TRUE;
-        ok(NameSize == sizeof(TEST_VALUE), "Size %lu\n", NameSize);
+        ok(NameSize == (wcslen(TestValue) + 1) * sizeof(WCHAR), "Size %lu\n", NameSize);
         ok(Type == REG_DWORD, "Type %lu\n", Type);
         ok(DataSize == sizeof(DWORD) && *(DWORD *)Data == Number, "Data %lx, size %lu\n", *(DWORD *)Data, DataSize);
 
@@ -207,13 +230,20 @@ START_TEST(PrinterData)
         return;
     }
 
+    if (!MakeNames(Printer))
+    {
+        skip("No free names on the printer\n");
+        ClosePrinter(Printer);
+        return;
+    }
+
     Test_Parameters(Printer);
 
-    Error = SetPrinterDataExW(Printer, TEST_KEY, L"Text", REG_SZ, (BYTE *)L"Hello", sizeof(L"Hello"));
+    Error = SetPrinterDataExW(Printer, TestKey, L"Text", REG_SZ, (BYTE *)L"Hello", sizeof(L"Hello"));
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
-    Error = SetPrinterDataExW(Printer, TEST_KEY, L"Number", REG_DWORD, (BYTE *)&Number, sizeof(Number));
+    Error = SetPrinterDataExW(Printer, TestKey, L"Number", REG_DWORD, (BYTE *)&Number, sizeof(Number));
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
-    Error = SetPrinterDataExW(Printer, TEST_SUBKEY, L"Number", REG_DWORD, (BYTE *)&Number, sizeof(Number));
+    Error = SetPrinterDataExW(Printer, TestSubKey, L"Number", REG_DWORD, (BYTE *)&Number, sizeof(Number));
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
 
     Test_ValuesW(Printer);
@@ -221,20 +251,20 @@ START_TEST(PrinterData)
     Test_Keys(Printer);
     Test_MultiString(Printer);
 
-    Error = DeletePrinterDataExW(Printer, TEST_KEY, L"Text");
+    Error = DeletePrinterDataExW(Printer, TestKey, L"Text");
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
-    Error = DeletePrinterDataExW(Printer, TEST_KEY, L"Text");
+    Error = DeletePrinterDataExW(Printer, TestKey, L"Text");
     ok(Error == ERROR_FILE_NOT_FOUND, "Error %lu\n", Error);
 
-    Error = DeletePrinterKeyW(Printer, TEST_KEY);
+    Error = DeletePrinterKeyW(Printer, TestKey);
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
-    Error = EnumPrinterDataExW(Printer, TEST_SUBKEY, NULL, 0, &Size, &Count);
+    Error = EnumPrinterDataExW(Printer, TestSubKey, NULL, 0, &Size, &Count);
     ok(Error == ERROR_FILE_NOT_FOUND, "Error %lu\n", Error);
 
-    Error = SetPrinterDataW(Printer, TEST_VALUE, REG_DWORD, (BYTE *)&Number, sizeof(Number));
+    Error = SetPrinterDataW(Printer, TestValue, REG_DWORD, (BYTE *)&Number, sizeof(Number));
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
     ok(FindDriverValue(Printer), "Value not enumerated\n");
-    Error = DeletePrinterDataW(Printer, TEST_VALUE);
+    Error = DeletePrinterDataW(Printer, TestValue);
     ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
     ok(!FindDriverValue(Printer), "Value still enumerated\n");
 
