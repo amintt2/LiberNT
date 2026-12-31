@@ -345,17 +345,6 @@ SHInvokePrinterCommandA(HWND hwnd,
 /*
  * Unimplemented
  */
-EXTERN_C BOOL
-WINAPI
-SHCreateProcessAsUserW(PSHCREATEPROCESSINFOW pscpi)
-{
-    FIXME("SHCreateProcessAsUserW() stub\n");
-    return FALSE;
-}
-
-/*
- * Unimplemented
- */
 EXTERN_C VOID
 WINAPI
 PrintersGetCommand_RunDLL(HWND hwnd, HINSTANCE hInstance, LPWSTR pszCmdLine, int nCmdShow)
@@ -452,39 +441,12 @@ PifMgr_SetProperties(HANDLE hHandle, LPCSTR lpName, LPCVOID lpUnknown, INT iUnkn
 /*
  * Unimplemented
  */
-EXTERN_C HRESULT
-WINAPI
-SHStartNetConnectionDialogW(
-    _In_ HWND hwnd,
-    _In_ LPCWSTR pszRemoteName,
-    _In_ DWORD dwType)
-{
-    FIXME("SHStartNetConnectionDialogW() stub\n");
-    return E_FAIL;
-}
-
-/*
- * Unimplemented
- */
 EXTERN_C HANDLE
 WINAPI
 PifMgr_CloseProperties(HANDLE hHandle, UINT uUnknown)
 {
     FIXME("PifMgr_CloseProperties() stub\n");
     return NULL;
-}
-
-/*
- * Unimplemented
- */
-EXTERN_C BOOL
-WINAPI
-DAD_DragEnterEx2(HWND hwndTarget,
-                 POINT ptStart,
-                 IDataObject *pdtObject)
-{
-    FIXME("DAD_DragEnterEx2() stub\n");
-    return FALSE;
 }
 
 /*

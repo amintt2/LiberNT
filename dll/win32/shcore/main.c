@@ -44,6 +44,9 @@
 WINE_DEFAULT_DEBUG_CHANNEL(shcore);
 
 static DWORD shcore_tls;
+#ifdef __LIBERNT__
+static DWORD thread_data_tls = TLS_OUT_OF_INDEXES;
+#endif
 static IUnknown *process_ref;
 static SRWLOCK explicit_appid_lock = SRWLOCK_INIT;
 static WCHAR *explicit_appid;
@@ -73,11 +76,18 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
         case DLL_PROCESS_ATTACH:
             DisableThreadLibraryCalls(instance);
             shcore_tls = TlsAlloc();
+#ifdef __LIBERNT__
+            thread_data_tls = TlsAlloc();
+#endif
             break;
         case DLL_PROCESS_DETACH:
             if (reserved) break;
             if (shcore_tls != TLS_OUT_OF_INDEXES)
                 TlsFree(shcore_tls);
+#ifdef __LIBERNT__
+            if (thread_data_tls != TLS_OUT_OF_INDEXES)
+                TlsFree(thread_data_tls);
+#endif
             break;
     }
 
@@ -1772,13 +1782,38 @@ HRESULT WINAPI SHSetThreadRef(IUnknown *obj)
     return S_OK;
 }
 
+struct thread_data
+{
+    LPTHREAD_START_ROUTINE thread_proc;
+    LPTHREAD_START_ROUTINE callback;
+    void *data;
+    DWORD flags;
+    HANDLE hEvent;
+    IUnknown *thread_ref;
+    IUnknown *process_ref;
+};
+
 /*************************************************************************
  * SHReleaseThreadRef        [SHCORE.@]
  */
 HRESULT WINAPI SHReleaseThreadRef(void)
 {
+#ifdef __LIBERNT__
+    struct thread_data *thread_data;
+    IUnknown *obj;
+
+    TRACE("()\n");
+
+    if (thread_data_tls == TLS_OUT_OF_INDEXES || !(thread_data = TlsGetValue(thread_data_tls)) || !thread_data->thread_ref)
+        return S_OK;
+    obj = thread_data->thread_ref;
+    thread_data->thread_ref = NULL;
+    IUnknown_Release(obj);
+    return S_OK;
+#else
     FIXME("() - stub!\n");
     return S_OK;
+#endif
 }
 
 /*************************************************************************
@@ -1809,17 +1844,6 @@ void WINAPI SetProcessReference(IUnknown *obj)
     process_ref = obj;
 }
 
-struct thread_data
-{
-    LPTHREAD_START_ROUTINE thread_proc;
-    LPTHREAD_START_ROUTINE callback;
-    void *data;
-    DWORD flags;
-    HANDLE hEvent;
-    IUnknown *thread_ref;
-    IUnknown *process_ref;
-};
-
 static DWORD WINAPI shcore_thread_wrapper(void *data)
 {
     struct thread_data thread_data;
@@ -1833,6 +1857,10 @@ static DWORD WINAPI shcore_thread_wrapper(void *data)
      * that called us, which is waiting for us to signal an event before
      * returning). */
     thread_data = *(struct thread_data *)data;
+#ifdef __LIBERNT__
+    if (thread_data_tls != TLS_OUT_OF_INDEXES)
+        TlsSetValue(thread_data_tls, &thread_data);
+#endif
 
     if (thread_data.flags & CTF_COINIT)
     {
@@ -1849,6 +1877,11 @@ static DWORD WINAPI shcore_thread_wrapper(void *data)
 
     /* Execute the callers start code. */
     retval = thread_data.thread_proc(thread_data.data);
+
+#ifdef __LIBERNT__
+    if (thread_data_tls != TLS_OUT_OF_INDEXES)
+        TlsSetValue(thread_data_tls, NULL);
+#endif
 
     /* Release thread and process references. */
     if (thread_data.thread_ref)
