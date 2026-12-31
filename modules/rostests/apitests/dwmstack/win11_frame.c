@@ -10,6 +10,7 @@
 #include <dwmapi.h>
 #include <uxtheme.h>
 #include <libernt/dwmframe.h>
+#include <libernt/dwmsettings.h>
 
 #define CAPTION_BAND 40
 #define OWN_COLOR 0x3060A0u
@@ -222,6 +223,50 @@ TestTransparentBorder(VOID)
     DestroyWindow(Below);
 }
 
+static UINT
+CountLightTitlePixels(HWND Frame)
+{
+    RECT Window, Buttons = { 0 };
+    HDC Screen;
+    UINT Count = 0;
+
+    DwmFlush();
+    DwmFlush();
+    GetWindowRect(Frame, &Window);
+    DwmGetWindowAttribute(Frame, DWMWA_CAPTION_BUTTON_BOUNDS, &Buttons, sizeof(Buttons));
+    Screen = GetDC(NULL);
+    for (LONG y = Buttons.top + 4; y < Buttons.bottom - 4; y++)
+    {
+        for (LONG x = 40; x < Buttons.left; x++)
+        {
+            COLORREF Pixel = GetPixel(Screen, Window.left + x, Window.top + y);
+
+            if (min(GetRValue(Pixel), min(GetGValue(Pixel), GetBValue(Pixel))) > 160)
+                Count++;
+        }
+    }
+    ReleaseDC(NULL, Screen);
+    return Count;
+}
+
+static VOID
+TestTitleOnBlack(VOID)
+{
+    HWND Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    UINT Count;
+
+    if (!Frame)
+        return;
+    ok(DwmSettingsSetContentBackdrop(Frame, RGB(0, 0, 0), 255), "The black backdrop was not set\n");
+    SetWindowTextW(Frame, L"");
+    Count = CountLightTitlePixels(Frame);
+    ok(Count == 0, "The caption without a title has %u light pixels\n", Count);
+    SetWindowTextW(Frame, L"HHHHHHHH");
+    Count = CountLightTitlePixels(Frame);
+    ok(Count > 20, "The new title has only %u light pixels on a black caption\n", Count);
+    DestroyWindow(Frame);
+}
+
 START_TEST(win11_frame)
 {
     WNDCLASSW Class = { 0, FrameProc, 0, 0, GetModuleHandleW(NULL), NULL, NULL, (HBRUSH)(COLOR_WINDOW + 1), NULL,
@@ -240,5 +285,6 @@ START_TEST(win11_frame)
     TestGeometry();
     TestOwnButtons();
     TestTransparentBorder();
+    TestTitleOnBlack();
     UnregisterClassW(L"Win11Frame", GetModuleHandleW(NULL));
 }

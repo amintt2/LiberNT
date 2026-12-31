@@ -240,7 +240,7 @@ ResolveCaptionTextColor(const DWM_WIN *Window)
         return GetSysColor(Active ? COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT);
     if (Window->TextColor != DWM_COLOR_DEFAULT)
         return (COLORREF)Window->TextColor;
-    if (!Dark && Window->BackdropColor != 0)
+    if (!Dark && Window->BackdropType != 0)
     {
         COLORREF Bg = (COLORREF)Window->BackdropColor;
         ULONG Luma = (77u * GetRValue(Bg) + 151u * GetGValue(Bg) + 28u * GetBValue(Bg)) >> 8;
@@ -587,7 +587,7 @@ ResolveCaptionFrameColor(const DWM_WIN *Window)
 {
     if (Window->CaptionColor != DWM_COLOR_DEFAULT)
         return (COLORREF)Window->CaptionColor;
-    if (Window->BackdropColor != 0)
+    if (Window->BackdropType != 0)
         return (COLORREF)Window->BackdropColor;
 
     COLORREF Fill;

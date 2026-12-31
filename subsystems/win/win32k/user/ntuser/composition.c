@@ -5142,6 +5142,17 @@ IntCompositionDamageWindowMetadata(_In_opt_ PWND Wnd)
     }
 }
 
+VOID
+IntCompositionDamageCaption(_In_ PWND Wnd)
+{
+    if ((Wnd->ExStyle & WS_EX_NOREDIRECTIONBITMAP) ||
+        ((Wnd->style & WS_VISIBLE) && (Wnd->style & WS_CAPTION) == WS_CAPTION &&
+         AtomDwmThemedFrame != 0 && UserGetProp(Wnd, AtomDwmThemedFrame, FALSE) != NULL))
+    {
+        IntCompositionDamageWindowMetadata(Wnd);
+    }
+}
+
 /*
  * Damage from the GDI blit path — no window context, only the DC's surface.
  * A backing surface maps to its window (pointer compare only: entries may be
