@@ -16,6 +16,7 @@
 #define ID_PASSWORD      2202
 #define USER_NAME        L"nobody-signinpage"
 #define PASSWORD         L"not the password"
+#define WINLOGON_KEY     L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"
 
 static DLGPROC ScreenProc;
 static HWND Screen;
@@ -39,15 +40,57 @@ CheckText(HWND Edit, PCWSTR Expected)
     ok(!wcscmp(Text, Expected), "Got %s, expected %s\n", wine_dbgstr_w(Text), wine_dbgstr_w(Expected));
 }
 
+static DWORD
+ReadNumber(PCWSTR KeyName, PCWSTR ValueName, DWORD Default)
+{
+    WCHAR Text[16];
+    DWORD Value, Size = sizeof(Value);
+
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, KeyName, ValueName, RRF_RT_REG_DWORD, NULL, &Value, &Size) == ERROR_SUCCESS)
+        return Value;
+    Size = sizeof(Text);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, KeyName, ValueName, RRF_RT_REG_SZ, NULL, Text, &Size) == ERROR_SUCCESS)
+        return wcstoul(Text, NULL, 10);
+    return Default;
+}
+
+static BOOL
+HasText(PCWSTR ValueName)
+{
+    WCHAR Text[1024];
+    DWORD Size = sizeof(Text);
+    LONG Error = RegGetValueW(HKEY_LOCAL_MACHINE, WINLOGON_KEY, ValueName, RRF_RT_REG_SZ, NULL, Text, &Size);
+
+    return Error == ERROR_MORE_DATA || (Error == ERROR_SUCCESS && Text[0]);
+}
+
+/* The setting that leaves the page out, or NULL on a system that has to show it */
+static PCSTR
+WhyNoPage(VOID)
+{
+    if (GetSystemMetrics(SM_REMOTESESSION))
+        return "a remote session";
+    if (ReadNumber(WINLOGON_KEY, L"AutoAdminLogon", 0))
+        return "automatic sign-in";
+    if (!ReadNumber(WINLOGON_KEY, L"DisableCAD", 1))
+        return "Ctrl+Alt+Del first";
+    if (ReadNumber(L"SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization", L"NoLockScreen", 0))
+        return "the policy NoLockScreen";
+    if (HasText(L"LegalNoticeCaption") && HasText(L"LegalNoticeText"))
+        return "a legal notice";
+    return NULL;
+}
+
 static VOID
 RunNotice(HWND Dialog)
 {
     HWND User = GetDlgItem(Dialog, ID_USER_NAME), Password = GetDlgItem(Dialog, ID_PASSWORD);
     ULONG i;
 
+    ok(User != NULL, "The page has no field for the user name\n");
+    ok(Password != NULL, "The page has no field for the password\n");
     if (!User || !Password)
     {
-        skip("Ctrl+Alt+Del or a legal notice comes first here\n");
         EndDialog(Dialog, 0);
         return;
     }
@@ -164,6 +207,7 @@ START_TEST(SignInPage)
     VOID (WINAPI *DisplayNotice)(PVOID);
     HMODULE Module = LoadLibraryW(L"msgina.dll");
     WCHAR Station[] = L"WinSta0";
+    PCSTR Reason = WhyNoPage();
 
     Initialize = Module ? (void *)GetProcAddress(Module, "WlxInitialize") : NULL;
     DisplayNotice = Module ? (void *)GetProcAddress(Module, "WlxDisplaySASNotice") : NULL;
@@ -171,6 +215,11 @@ START_TEST(SignInPage)
     if (!Initialize || !DisplayNotice || !LoggedOutSas)
     {
         skip("This system has no msgina.dll\n");
+        return;
+    }
+    if (Reason)
+    {
+        skip("No sign-in page here: %s\n", Reason);
         return;
     }
     Dispatch.WlxUseCtrlAltDel = ScreenUseCtrlAltDel;
@@ -181,12 +230,7 @@ START_TEST(SignInPage)
         return;
 
     DisplayNotice(Context);
-    if (!Dialogs)
-    {
-        skip("Automatic sign-in, a remote session or a policy leaves the page out\n");
-        return;
-    }
     ok(NoticeRuns == 1, "The page came up %lu times\n", NoticeRuns);
-    if (Notifications)
-        ok(SignIns == 1 && Dialogs == 2, "%lu sign-ins in %lu dialogs\n", SignIns, Dialogs);
+    ok(Notifications == 1, "Winlogon was called %lu times\n", Notifications);
+    ok(SignIns == 1 && Dialogs == 2, "%lu sign-ins in %lu dialogs\n", SignIns, Dialogs);
 }
