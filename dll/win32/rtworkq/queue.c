@@ -23,6 +23,9 @@
 #include "rtworkq.h"
 #include "wine/debug.h"
 #include "wine/list.h"
+#ifdef __LIBERNT__
+#include "avrt.h"
+#endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
 
@@ -136,6 +139,20 @@ enum work_item_type
     WORK_ITEM_WAIT,
 };
 
+#ifdef __LIBERNT__
+#define MMCSS_CLASS_LENGTH 64
+
+struct mmcss_config
+{
+    WCHAR class_name[MMCSS_CLASS_LENGTH];
+    DWORD taskid;
+    LONG priority;
+    LONG generation;
+};
+
+static struct mmcss_config platform_mmcss;
+#endif
+
 struct work_item
 {
     IUnknown IUnknown_iface;
@@ -148,6 +165,9 @@ struct work_item
     LONG priority;
     DWORD flags;
     PTP_SIMPLE_CALLBACK finalization_callback;
+#ifdef __LIBERNT__
+    struct queue *pool_queue;
+#endif
     enum work_item_type type;
     union
     {
@@ -201,12 +221,19 @@ struct queue
     struct list pending_items;
     DWORD id;
     BOOL single_threaded_apartment;
+#ifdef __LIBERNT__
+    struct mmcss_config mmcss;
+#endif
     /* Data used for serial queues only. */
     PTP_SIMPLE_CALLBACK finalization_callback;
     DWORD target_queue;
 };
 
 static void shutdown_queue(struct queue *queue);
+#ifdef __LIBERNT__
+static void mmcss_sync_thread(struct queue *queue);
+static LONG mmcss_set_config(struct queue *queue, const WCHAR *class_name, DWORD taskid, LONG priority);
+#endif
 
 static HRESULT lock_user_queue(DWORD queue)
 {
@@ -410,6 +437,9 @@ static void CALLBACK standard_queue_worker(TP_CALLBACK_INSTANCE *instance, void 
     TRACE("result object %p.\n", result);
 
     queue_thread_init_com(item->queue);
+#ifdef __LIBERNT__
+    mmcss_sync_thread(item->pool_queue);
+#endif
 
     /* Submitting from serial queue in reply mode, use different result object acting as receipt token.
        It's submitted to user callback still, but when invoked, special serial queue callback will be used
@@ -432,6 +462,9 @@ static void pool_queue_submit(struct queue *queue, struct work_item *item)
     else
         callback_priority = TP_CALLBACK_PRIORITY_HIGH;
 
+#ifdef __LIBERNT__
+    item->pool_queue = queue;
+#endif
     env = queue->envs[callback_priority];
     env.FinalizationCallback = item->finalization_callback;
     /* Worker pool callback will release one reference. Grab one more to keep object alive when
@@ -702,6 +735,10 @@ static HRESULT grab_queue(DWORD queue_id, struct queue **ret)
         desc.target_queue = 0;
         init_work_queue(&desc, queue);
         queue->single_threaded_apartment = queue_id == RTWQ_CALLBACK_QUEUE_LONG_FUNCTION;
+#ifdef __LIBERNT__
+        if (platform_mmcss.class_name[0])
+            mmcss_set_config(queue, platform_mmcss.class_name, platform_mmcss.taskid, platform_mmcss.priority);
+#endif
         LeaveCriticalSection(&queues_section);
         *ret = queue;
         return S_OK;
@@ -775,6 +812,10 @@ static HRESULT invoke_async_callback(IRtwqAsyncResult *result)
 
     return hr;
 }
+
+#ifdef __LIBERNT__
+#include "mmcss.h"
+#endif
 
 /* Return TRUE when the item is actually released by this function. The item could have been already
  * removed from pending items when it got canceled. */
@@ -1353,6 +1394,9 @@ HRESULT WINAPI RtwqShutdown(void)
 
     if (InterlockedExchangeAdd(&startup_count, -1) == 1)
     {
+#ifdef __LIBERNT__
+        mmcss_unregister_platform();
+#endif
         shutdown_system_queues();
         async_result_cache_clear();
         RtwqUnlockPlatform();
@@ -1695,66 +1739,184 @@ HRESULT WINAPI RtwqUnjoinWorkQueue(DWORD queue, HANDLE cookie)
 
 HRESULT WINAPI RtwqGetWorkQueueMMCSSClass(DWORD queue, WCHAR *class, DWORD *length)
 {
+#ifdef __LIBERNT__
+    struct mmcss_config config;
+    struct queue *queue_obj;
+    DWORD required;
+    HRESULT hr;
+
+    TRACE("%#lx, %p, %p.\n", queue, class, length);
+
+    if (!length)
+        return E_POINTER;
+    if (FAILED(hr = grab_pool_queue(queue, &queue_obj)))
+        return hr;
+
+    mmcss_get_config(queue_obj, &config);
+    required = lstrlenW(config.class_name) + 1;
+    if (class && *length < required)
+        hr = RTWQ_E_BUFFERTOOSMALL;
+    else if (class)
+        memcpy(class, config.class_name, required * sizeof(*class));
+    *length = required;
+
+    return hr;
+#else
     FIXME("%#lx, %p, %p.\n", queue, class, length);
 
     return E_NOTIMPL;
+#endif
 }
 
 HRESULT WINAPI RtwqGetWorkQueueMMCSSTaskId(DWORD queue, DWORD *taskid)
 {
+#ifdef __LIBERNT__
+    struct mmcss_config config;
+    struct queue *queue_obj;
+    HRESULT hr;
+
+    TRACE("%#lx, %p.\n", queue, taskid);
+
+    if (!taskid)
+        return E_POINTER;
+    if (FAILED(hr = grab_pool_queue(queue, &queue_obj)))
+        return hr;
+
+    mmcss_get_config(queue_obj, &config);
+    *taskid = config.taskid;
+
+    return S_OK;
+#else
     FIXME("%#lx, %p.\n", queue, taskid);
 
     return E_NOTIMPL;
+#endif
 }
 
 HRESULT WINAPI RtwqGetWorkQueueMMCSSPriority(DWORD queue, LONG *priority)
 {
+#ifdef __LIBERNT__
+    struct mmcss_config config;
+    struct queue *queue_obj;
+    HRESULT hr;
+
+    TRACE("%#lx, %p.\n", queue, priority);
+
+    if (!priority)
+        return E_POINTER;
+    if (FAILED(hr = grab_pool_queue(queue, &queue_obj)))
+        return hr;
+
+    mmcss_get_config(queue_obj, &config);
+    *priority = config.priority;
+
+    return S_OK;
+#else
     FIXME("%#lx, %p.\n", queue, priority);
 
     return E_NOTIMPL;
+#endif
 }
 
 HRESULT WINAPI RtwqRegisterPlatformWithMMCSS(const WCHAR *class, DWORD *taskid, LONG priority)
 {
+#ifdef __LIBERNT__
+    HRESULT hr;
+
+    TRACE("%s, %p, %ld.\n", debugstr_w(class), taskid, priority);
+
+    if (!taskid)
+        return E_POINTER;
+    if (FAILED(hr = mmcss_check_class(class)))
+        return hr;
+    if (startup_count <= 0)
+        return RTWQ_E_SHUTDOWN;
+
+    return mmcss_register_platform(class, taskid, priority);
+#else
     FIXME("%s, %p, %ld.\n", debugstr_w(class), taskid, priority);
 
     return E_NOTIMPL;
+#endif
 }
 
 HRESULT WINAPI RtwqUnregisterPlatformFromMMCSS(void)
 {
+#ifdef __LIBERNT__
+    TRACE("\n");
+
+    if (startup_count <= 0)
+        return RTWQ_E_SHUTDOWN;
+
+    mmcss_unregister_platform();
+
+    return S_OK;
+#else
     FIXME("\n");
 
     return E_NOTIMPL;
+#endif
 }
 
 HRESULT WINAPI RtwqBeginRegisterWorkQueueWithMMCSS(DWORD queue, const WCHAR *class, DWORD taskid, LONG priority,
         IRtwqAsyncCallback *callback, IUnknown *state)
 {
+#ifdef __LIBERNT__
+    HRESULT hr;
+
+    TRACE("%#lx, %s, %lu, %ld, %p, %p.\n", queue, debugstr_w(class), taskid, priority, callback, state);
+
+    if (FAILED(hr = mmcss_check_class(class)))
+        return hr;
+
+    return mmcss_submit_request(queue, class, taskid, priority, callback, state);
+#else
     FIXME("%#lx, %s, %lu, %ld, %p, %p.\n", queue, debugstr_w(class), taskid, priority, callback, state);
 
     return E_NOTIMPL;
+#endif
 }
 
 HRESULT WINAPI RtwqEndRegisterWorkQueueWithMMCSS(IRtwqAsyncResult *result, DWORD *taskid)
 {
+#ifdef __LIBERNT__
+    TRACE("%p, %p.\n", result, taskid);
+
+    if (!taskid)
+        return E_POINTER;
+
+    return mmcss_finish_request(result, TRUE, taskid);
+#else
     FIXME("%p, %p.\n", result, taskid);
 
     return E_NOTIMPL;
+#endif
 }
 
 HRESULT WINAPI RtwqBeginUnregisterWorkQueueWithMMCSS(DWORD queue, IRtwqAsyncCallback *callback, IUnknown *state)
 {
+#ifdef __LIBERNT__
+    TRACE("%#lx, %p, %p.\n", queue, callback, state);
+
+    return mmcss_submit_request(queue, NULL, 0, 0, callback, state);
+#else
     FIXME("%#lx, %p, %p.\n", queue, callback, state);
 
     return E_NOTIMPL;
+#endif
 }
 
 HRESULT WINAPI RtwqEndUnregisterWorkQueueWithMMCSS(IRtwqAsyncResult *result)
 {
+#ifdef __LIBERNT__
+    TRACE("%p.\n", result);
+
+    return mmcss_finish_request(result, FALSE, NULL);
+#else
     FIXME("%p.\n", result);
 
     return E_NOTIMPL;
+#endif
 }
 
 HRESULT WINAPI RtwqRegisterPlatformEvents(IRtwqPlatformEvents *events)

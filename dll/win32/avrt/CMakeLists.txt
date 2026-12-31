@@ -1,5 +1,5 @@
 
-spec2def(avrt.dll avrt.spec)
+spec2def(avrt.dll avrt.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     main.c
