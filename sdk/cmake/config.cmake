@@ -299,6 +299,9 @@ cmake_dependent_option(RDPSERVER_FROM_SOURCE
 cmake_dependent_option(ENABLE_CURL
                        "Build curl.exe from the curl feed" ON
                        "NOT MSVC" OFF)
+cmake_dependent_option(ENABLE_TAR
+                       "Build tar.exe from the libarchive, bzip2, xz and zstd feeds" ON
+                       "NOT MSVC" OFF)
 
 # TODO: build WinUI 3; its compositor, input and messaging libraries have no LiberNT version
 cmake_dependent_option(ENABLE_WINUI

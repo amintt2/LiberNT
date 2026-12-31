@@ -25,7 +25,10 @@ feeds.conf
 /submodules/freerdp/
 /submodules/fex-arm64ec/
 /submodules/ffmpeg/
+/submodules/libarchive/
 /submodules/mesa/
 /submodules/openh264/
 /submodules/openssl/
 /submodules/winui/
+/submodules/xz/
+/submodules/zstd/

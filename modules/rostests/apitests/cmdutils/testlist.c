@@ -38,6 +38,7 @@ extern void func_sort(void);
 extern void func_sort_file_output(void);
 extern void func_subst(void);
 extern void func_takeown(void);
+extern void func_tar(void);
 extern void func_where_environment(void);
 extern void func_where_detail_format(void);
 extern void func_timeout(void);
@@ -95,6 +96,7 @@ const struct test winetest_testlist[] =
     { "sort_file_output", func_sort_file_output },
     { "subst", func_subst },
     { "takeown", func_takeown },
+    { "tar", func_tar },
     { "where_environment", func_where_environment },
     { "where_detail_format", func_where_detail_format },
     { "timeout", func_timeout },

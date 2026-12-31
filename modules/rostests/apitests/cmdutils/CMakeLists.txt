@@ -25,6 +25,7 @@ list(APPEND SOURCE
     sort.c
     subst.c
     takeown.c
+    tar.c
     where_environment.c
     where_detail_format.c
     timeout.c

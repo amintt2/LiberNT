@@ -311,7 +311,7 @@ Path: sdk/lib/3rdparty/bzip2
 Used Version: 1.0.8 (git tag bzip2-1.0.8)
 License: bzip2-1.0.6 (https://spdx.org/licenses/bzip2-1.0.6.html)
 URL: https://sourceware.org/bzip2/
-Modifications: none; only the library sources are built, with BZ_NO_STDIO, for the RDP server to unpack the OpenH264 binary Cisco publishes as .bz2
+Modifications: none; only the library sources are built, with BZ_NO_STDIO, for the RDP server to unpack the OpenH264 binary Cisco publishes as .bz2, and for tar.exe
 
 Title: curl
 Path: submodules/curl (feed)
@@ -383,6 +383,30 @@ Used Version: 2.6.0 (git tag v2.6.0)
 License: BSD-2-Clause (https://spdx.org/licenses/BSD-2-Clause.html)
 URL: https://github.com/cisco/openh264
 Modifications: none. Only the codec/api/wels headers are used, by the FreeRDP OpenH264 backend that loads openh264.dll at run time; the codec itself is Cisco's binary, downloaded at run time when the user turns it on
+
+Title: libarchive
+Path: submodules/libarchive (feed)
+Path: base/applications/cmdutils/tar
+Used Version: 3.8.12 (git tag v3.8.12)
+License: BSD-2-Clause (https://spdx.org/licenses/BSD-2-Clause.html)
+URL: https://libarchive.org/
+Modifications: none; only bsdtar, installed as tar.exe, and the static library it links are built
+
+Title: XZ Utils (liblzma)
+Path: submodules/xz (feed)
+Path: base/applications/cmdutils/tar
+Used Version: 5.8.5 (git tag v5.8.5)
+License: 0BSD (https://spdx.org/licenses/0BSD.html)
+URL: https://tukaani.org/xz/
+Modifications: none; only liblzma is built, for tar.exe
+
+Title: Zstandard (compressor)
+Path: submodules/zstd (feed)
+Path: base/applications/cmdutils/tar
+Used Version: 1.5.7 (git tag v1.5.7)
+License: BSD-3-Clause (https://spdx.org/licenses/BSD-3-Clause.html)
+URL: https://github.com/facebook/zstd
+Modifications: none; only the library is built, for tar.exe
 
 Title: OpenSSL
 Path: submodules/openssl (feed)
