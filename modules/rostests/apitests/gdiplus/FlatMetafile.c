@@ -11,6 +11,7 @@
 #include <objbase.h>
 #include <ole2.h>
 #include <gdiplus.h>
+#include <tempfile.h>
 
 #define ok_status(Call, Expected) \
     do \
@@ -95,17 +96,6 @@ static void TestEnumerate(GpMetafile *Metafile)
     ok_status(GdipEnumerateMetafileSrcRectDestRect(Graphics, NULL, &Rect, &Rect, UnitPixel, CountRecord, &Seen, NULL), InvalidParameter);
 }
 
-/* A new file name in the temporary directory; the file exists and is empty */
-static BOOL MakeFileName(WCHAR *Path)
-{
-    WCHAR Folder[MAX_PATH];
-
-    if (GetTempPathW(MAX_PATH, Folder) && GetTempFileNameW(Folder, L"gdp", 0, Path))
-        return TRUE;
-    ok(FALSE, "no temporary file, error %lu\n", GetLastError());
-    return FALSE;
-}
-
 static void TestFile(void)
 {
     WCHAR FileName[MAX_PATH];
@@ -114,11 +104,11 @@ static void TestFile(void)
     GpMetafile *Metafile = NULL;
     MetafileHeader Header;
 
-    if (!MakeFileName(FileName)) return;
+    if (!CreateTestFile(L"gdp", FileName)) return;
     ok_status(GdipRecordMetafileFileName(FileName, Dc, EmfTypeEmfPlusOnly, &Rect, MetafileFrameUnitPixel, NULL, &Metafile), Ok);
     FinishRecording(__LINE__, Metafile);
     GdipDisposeImage((GpImage *)Metafile);
-    DeleteFileW(FileName);
+    /* The file stays, so that nobody else takes its name */
     Metafile = NULL;
     ok_status(GdipRecordMetafileFileNameI(FileName, Dc, EmfTypeEmfPlusOnly, &RectI, MetafileFrameUnitPixel, NULL, &Metafile), Ok);
     FinishRecording(__LINE__, Metafile);

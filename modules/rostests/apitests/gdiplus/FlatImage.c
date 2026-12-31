@@ -10,6 +10,7 @@
 #include <math.h>
 #include <objbase.h>
 #include <gdiplus.h>
+#include <tempfile.h>
 
 #define ok_status(Call, Expected) \
     do \
@@ -183,6 +184,15 @@ static void TestAttributes(void)
         ok_status(GdipSetImageAttributesThreshold(Attributes, ColorAdjustTypeBitmap, TRUE, 0.2), Ok);
         GdipDrawImageRectRectI(Graphics, (GpImage *)Bitmap, 20, 20, 20, 20, 0, 0, 20, 20, UnitPixel, Attributes, NULL, NULL);
         ok_pixel(30, 30, 0xffffff00);
+        /* and it keeps the matrix, the gamma and the color key of the default away */
+        GdipSetImageAttributesColorMatrix(Attributes, ColorAdjustTypeDefault, TRUE, &Swap, NULL, ColorMatrixFlagsDefault);
+        GdipSetImageAttributesGamma(Attributes, ColorAdjustTypeDefault, TRUE, 3);
+        GdipSetImageAttributesColorKeys(Attributes, ColorAdjustTypeDefault, TRUE, 0xffc04020, 0xffc04020);
+        GdipDrawImageRectRectI(Graphics, (GpImage *)Bitmap, 20, 20, 20, 20, 0, 0, 20, 20, UnitPixel, Attributes, NULL, NULL);
+        ok_pixel(30, 30, 0xffffff00);
+        GdipSetImageAttributesColorMatrix(Attributes, ColorAdjustTypeDefault, FALSE, NULL, NULL, ColorMatrixFlagsDefault);
+        GdipSetImageAttributesGamma(Attributes, ColorAdjustTypeDefault, FALSE, 0);
+        GdipSetImageAttributesColorKeys(Attributes, ColorAdjustTypeDefault, FALSE, 0, 0);
         ok_status(GdipResetImageAttributes(Attributes, ColorAdjustTypeBitmap), Ok);
         GdipDrawImageRectRectI(Graphics, (GpImage *)Bitmap, 20, 20, 20, 20, 0, 0, 20, 20, UnitPixel, Attributes, NULL, NULL);
         ok_pixel(30, 30, RED);
@@ -209,17 +219,6 @@ static void CheckLoaded(int Line, GpBitmap *Bitmap)
     ok_(__FILE__, Line)(Width == 20 && Left == RED && Right == BLUE, "width %u, colors %#lx %#lx\n", Width, Left, Right);
 }
 
-/* A new file name in the temporary directory; the file exists and is empty */
-static BOOL MakeFileName(WCHAR *Path)
-{
-    WCHAR Folder[MAX_PATH];
-
-    if (GetTempPathW(MAX_PATH, Folder) && GetTempFileNameW(Folder, L"gdp", 0, Path))
-        return TRUE;
-    ok(FALSE, "no temporary file, error %lu\n", GetLastError());
-    return FALSE;
-}
-
 static void TestLoad(void)
 {
     WCHAR File[MAX_PATH];
@@ -234,7 +233,7 @@ static void TestLoad(void)
     ICONINFO Info;
     BITMAP Shape;
 
-    if (!MakeFileName(File)) return;
+    if (!CreateTestFile(L"gdp", File)) return;
     ok_status(GdipCreateStreamOnFile(File, GENERIC_WRITE, &Stream), Ok);
     ok_status(GdipSaveImageToStream((GpImage *)Source, Stream, &PngEncoder, NULL), Ok);
     if (Stream) IStream_Release(Stream);
