@@ -385,6 +385,7 @@ extern void func_TransactedFileApis(void);
 extern void func_ProcessorEfficiency(void);
 extern void func_TunnelCache(void);
 extern void func_TimerPeriodRequests(void);
+extern void func_TimeGetTimeSource(void);
 extern void func_TimerResolutionSleep(void);
 extern void func_ThreadContextInCallback(void);
 extern void func_UEFIBootOption(void);
@@ -809,6 +810,7 @@ const struct test winetest_testlist[] =
     { "ProcessorEfficiency",         func_ProcessorEfficiency },
     { "TunnelCache",                 func_TunnelCache },
     { "TimerPeriodRequests",         func_TimerPeriodRequests },
+    { "TimeGetTimeSource",         func_TimeGetTimeSource },
     { "TimerResolutionSleep",        func_TimerResolutionSleep },
     { "ThreadContextInCallback",     func_ThreadContextInCallback },
     { "UEFIBootOption",              func_UEFIBootOption },
