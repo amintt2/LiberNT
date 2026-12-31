@@ -90,6 +90,31 @@ size_t SearchNamesFind(SEARCH_NAMES *Names, const SEARCH_QUERY *Query, const SEA
 size_t SearchNamesPath(const SEARCH_NAMES *Names, uint32_t Record, wchar_t *Path, size_t PathCount,
                        uint64_t *Folders, size_t FolderCount, unsigned *Flags);
 
+/* What one search on one volume found out. It never outlives the search, so that a right that is taken away counts at once */
+typedef struct _SEARCH_SEEN
+{
+    size_t Count;
+    size_t Next;
+    struct
+    {
+        uint64_t Parent;
+        uint64_t Folder;
+        int Listed;
+    } Folders[256];
+} SEARCH_SEEN;
+
+/* Whether the name can be seen in the folder. Every failure is a no */
+typedef int SEARCH_IS_LISTED(void *Context, uint64_t Folder, const wchar_t *Name, size_t Length);
+
+/* Path and Folders are those of SearchNamesPath. Every name is asked for in its folder, from the root down */
+int SearchMaySee(const wchar_t *Path, const uint64_t *Folders, size_t Count, SEARCH_SEEN *Seen, SEARCH_IS_LISTED *IsListed, void *Context);
+
+/* Takes over what USN_RECORD_V2 records say about names. The caller looks up the name of a file whose links changed.
+   Returns 0 if the records are damaged */
+typedef void SEARCH_LINKS_CHANGED(void *Context, SEARCH_NAMES *Names, uint64_t Reference);
+
+int SearchNamesApply(SEARCH_NAMES *Names, const void *Records, size_t Size, SEARCH_LINKS_CHANGED *LinksChanged, void *Context);
+
 #ifdef __cplusplus
 }
 #endif

@@ -355,6 +355,146 @@ Measure(unsigned Count)
     SearchNamesDelete(Names);
 }
 
+static size_t
+AddRecord(unsigned char *Buffer, size_t Used, uint64_t Reference, uint64_t Parent, uint32_t Reason, uint32_t Attributes, const wchar_t *Name)
+{
+    uint16_t Size = (uint16_t)(Length(Name) * sizeof(*Name)), Offset = 60, Version = 2;
+    uint32_t Total = (Offset + Size + 7) & ~7U;
+
+    memset(Buffer + Used, 0, Total);
+    memcpy(Buffer + Used, &Total, 4);
+    memcpy(Buffer + Used + 4, &Version, 2);
+    memcpy(Buffer + Used + 8, &Reference, 8);
+    memcpy(Buffer + Used + 16, &Parent, 8);
+    memcpy(Buffer + Used + 40, &Reason, 4);
+    memcpy(Buffer + Used + 52, &Attributes, 4);
+    memcpy(Buffer + Used + 56, &Size, 2);
+    memcpy(Buffer + Used + 58, &Offset, 2);
+    memcpy(Buffer + Used + Offset, Name, Size);
+    return Used + Total;
+}
+
+static void
+CountLinks(void *Context, SEARCH_NAMES *Names, uint64_t Reference)
+{
+    SearchNamesRemove(Names, Reference);
+    ++*(unsigned *)Context;
+}
+
+static void
+TestJournal(void)
+{
+    SEARCH_NAMES *Names = SearchNamesCreate(ROOT);
+    _Alignas(8) unsigned char Buffer[1024];
+    uint64_t Folders[8];
+    SEARCH_HIT Hits[8];
+    wchar_t Path[260];
+    unsigned Flags, Links = 0;
+    size_t Used, Cut, i;
+
+    Used = AddRecord(Buffer, 0, SEARCH_REFERENCE(5, 5), ROOT, 0, 0x16, L".");
+    Used = AddRecord(Buffer, Used, SEARCH_REFERENCE(30, 1), SEARCH_REFERENCE(11, 11), 0, 0x26, L"$Reparse");
+    Used = AddRecord(Buffer, Used, SEARCH_REFERENCE(40, 1), ROOT, 0, 0x10, L"Folder");
+    Used = AddRecord(Buffer, Used, SEARCH_REFERENCE(41, 1), SEARCH_REFERENCE(40, 1), 0x100, 0x20, L"first.txt");
+    Used = AddRecord(Buffer, Used, SEARCH_REFERENCE(42, 1), SEARCH_REFERENCE(40, 1), 0x100, 0x22, L"second.txt");
+    CHECK(SearchNamesApply(Names, Buffer, Used, CountLinks, &Links) && SearchNamesCount(Names) == 3, "%u names", (unsigned)SearchNamesCount(Names));
+    CHECK(SearchNamesPath(Names, 42, Path, 260, Folders, 8, &Flags) == 2 && Same(Path, L"\\Folder\\second.txt") && Flags == SEARCH_NAME_HIDDEN,
+          "path %s", Narrow(Path));
+
+    Used = AddRecord(Buffer, 0, SEARCH_REFERENCE(41, 1), SEARCH_REFERENCE(40, 1), 0x1000, 0x20, L"first.txt");
+    CHECK(SearchNamesApply(Names, Buffer, Used, CountLinks, &Links) && Find(Names, L"first", NULL, Hits, 8) == 1, "the old name alone changed something");
+    Used = AddRecord(Buffer, 0, SEARCH_REFERENCE(41, 1), ROOT, 0x2000, 0x20, L"third.txt");
+    Used = AddRecord(Buffer, Used, SEARCH_REFERENCE(41, 1), ROOT, 0x80003000, 0x20, L"third.txt");
+    CHECK(SearchNamesApply(Names, Buffer, Used, CountLinks, &Links) && !Find(Names, L"first", NULL, Hits, 8) &&
+          SearchNamesPath(Names, 41, Path, 260, Folders, 8, &Flags) == 1 && Same(Path, L"\\third.txt"), "a file was not moved");
+
+    Used = AddRecord(Buffer, 0, SEARCH_REFERENCE(42, 1), ROOT, 0x10000, 0x20, L"other.txt");
+    CHECK(SearchNamesApply(Names, Buffer, Used, CountLinks, &Links) && Links == 1 && !Find(Names, L"other", NULL, Hits, 8), "a link was not looked up");
+    Used = AddRecord(Buffer, 0, SEARCH_REFERENCE(41, 1), ROOT, 0x80000300, 0x20, L"third.txt");
+    CHECK(SearchNamesApply(Names, Buffer, Used, CountLinks, &Links) && SearchNamesCount(Names) == 1, "a deleted file stayed");
+    Used = AddRecord(Buffer, 0, SEARCH_REFERENCE(41, 2), ROOT, 0x100, 0x20, L"fourth.txt");
+    Used = AddRecord(Buffer, Used, SEARCH_REFERENCE(41, 1), ROOT, 0x200, 0x20, L"third.txt");
+    CHECK(SearchNamesApply(Names, Buffer, Used, CountLinks, &Links) && Find(Names, L"fourth", NULL, Hits, 8) == 1, "the end of an old file took a new one away");
+
+    Used = AddRecord(Buffer, 0, SEARCH_REFERENCE(50, 1), ROOT, 0, 0x20, L"damaged.txt");
+    for (Cut = 60; Cut < Used; Cut++)
+        CHECK(!SearchNamesApply(Names, Buffer, Cut, CountLinks, &Links), "%u of %u bytes were taken", (unsigned)Cut, (unsigned)Used);
+    CHECK(SearchNamesApply(Names, Buffer, 0, CountLinks, &Links), "no records are an error");
+    for (i = 0; i < 20000; i++)
+    {
+        Used = AddRecord(Buffer, 0, SEARCH_REFERENCE(50, 1), ROOT, 0, 0x20, L"damaged.txt");
+        Used = AddRecord(Buffer, Used, SEARCH_REFERENCE(51, 1), ROOT, 0, 0x20, L"damaged too.txt");
+        Buffer[rand() % Used] = (unsigned char)rand();
+        Buffer[rand() % 8] = (unsigned char)rand();
+        SearchNamesApply(Names, Buffer, Used, CountLinks, &Links);
+    }
+    SearchNamesDelete(Names);
+}
+
+/* Folder n holds the names n + 'a'. A bit of Refused closes a folder */
+typedef struct _FAKE_VOLUME
+{
+    unsigned Refused;
+    unsigned Asked;
+} FAKE_VOLUME;
+
+static int
+FakeIsListed(void *Context, uint64_t Folder, const wchar_t *Name, size_t Length)
+{
+    FAKE_VOLUME *Volume = Context;
+
+    Volume->Asked |= 1U << (Folder & 31);
+    return Length == 1 && Name[0] == 'a' + Folder && !(Volume->Refused & (1U << (Folder & 31)));
+}
+
+static void
+TestRights(void)
+{
+    static const uint64_t Folders[] = { 0, 1, 2, 3, 4, 5 };
+    static const wchar_t *const Paths[] = { L"\\a", L"\\a\\b", L"\\a\\b\\c", L"\\a\\b\\c\\d", L"\\a\\b\\c\\d\\e", L"\\a\\b\\c\\d\\e\\f" };
+    static const wchar_t *const Wrong[] = { L"", L"\\", L"a\\b\\c", L"\\a\\b", L"\\a\\b\\c\\d", L"\\a\\\\c", L"\\a\\b\\", L"\\a\\x\\c", L"\\a\\b\\x" };
+    static SEARCH_SEEN Seen;
+    FAKE_VOLUME Volume;
+    uint64_t Pair[2] = { 0 };
+    size_t Depth, i;
+    unsigned Refused;
+
+    for (Refused = 0; Refused < 64; Refused++)
+    {
+        Volume.Refused = Refused;
+        memset(&Seen, 0, sizeof(Seen));
+        /* The second round answers from what the first one found out */
+        for (i = 0; i < 12; i++)
+        {
+            Depth = i % 6 + 1;
+            CHECK(SearchMaySee(Paths[Depth - 1], Folders, Depth, &Seen, FakeIsListed, &Volume) == !(Refused & ((1U << Depth) - 1)),
+                  "depth %u with the closed folders %x", (unsigned)Depth, Refused);
+        }
+    }
+    Volume.Refused = Volume.Asked = 0;
+    memset(&Seen, 0, sizeof(Seen));
+    CHECK(SearchMaySee(Paths[5], Folders, 6, &Seen, FakeIsListed, &Volume) && Volume.Asked == 63, "only the folders %x were asked", Volume.Asked);
+    for (i = 0; i < sizeof(Wrong) / sizeof(Wrong[0]); i++)
+    {
+        memset(&Seen, 0, sizeof(Seen));
+        CHECK(!SearchMaySee(Wrong[i], Folders, 3, &Seen, FakeIsListed, &Volume), "the path %s does not belong to the folders", Narrow(Wrong[i]));
+    }
+    CHECK(!SearchMaySee(L"\\a", Folders, 0, &Seen, FakeIsListed, &Volume), "a path without folders");
+
+    /* More folders than are remembered, and a folder that is reached through another parent */
+    memset(&Seen, 0, sizeof(Seen));
+    for (i = 0; i < 2000; i++)
+    {
+        Pair[1] = i % 2 ? 1 : 1000 + i;
+        Volume.Refused = 0;
+        CHECK(SearchMaySee(L"\\a\\b", Pair, 2, &Seen, FakeIsListed, &Volume) == (Pair[1] == 1), "folder %u", (unsigned)Pair[1]);
+    }
+    Pair[0] = 2;
+    Pair[1] = 1;
+    Volume.Refused = 4;
+    CHECK(!SearchMaySee(L"\\c\\b", Pair, 2, &Seen, FakeIsListed, &Volume), "an answer for one parent was used for another");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -369,5 +509,7 @@ main(int argc, char **argv)
     TestEvaluate();
     TestNames();
     TestRandomNames();
+    TestJournal();
+    TestRights();
     return Failures != 0;
 }
