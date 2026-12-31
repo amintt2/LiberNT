@@ -8,6 +8,10 @@ endif()
 
 set(COPYRIGHT_YEAR "2026")
 
+# The product name people see: boot, Setup, desktop, dialogs, volume labels and text logos.
+# Identifiers, file names and the values programs read keep the name LiberNT.
+set(LIBERNT_BRAND_NAME "OpenEleven")
+
 # KERNEL_VERSION_BUILD_TYPE is "dev" for Git builds
 # or "RC1", "RC2", "" for releases.
 set(KERNEL_VERSION_BUILD_TYPE "dev")
