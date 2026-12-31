@@ -10,6 +10,7 @@
 #define AUTO_LOCK_DEFAULT_SECONDS 600
 #define AUTO_LOCK_MAXIMUM_SECONDS 599940
 #define AUTO_LOCK_CHECK_INTERVAL  60000
+#define AUTO_LOCK_WATCH_INTERVAL  1000
 
 static const GUID LidSwitchStateChange =
     {0xBA3E0F4D, 0xB817, 0x4094, {0xA2, 0xD1, 0xD5, 0x63, 0x79, 0xE6, 0xA0, 0xF3}};
@@ -89,6 +90,7 @@ GetAutoLockDelay(
 {
     LASTINPUTINFO Input = {sizeof(Input)};
     DWORD Now, Idle, Unattended, UserLeft, PolicyLeft;
+    BOOL KeptOn;
 
     if (!CanAutoLock(Session))
         return INFINITE;
@@ -100,8 +102,10 @@ GetAutoLockDelay(
     }
 
     Now = GetTickCount();
-    if (IsDisplayKeptOn())
+    KeptOn = IsDisplayKeptOn();
+    if (KeptOn || Session->DisplayHeld)
         Session->DisplayKeptOn = Now;
+    Session->DisplayHeld = KeptOn;
 
     Idle = min(Now - Input.dwTime, Now - Session->AutoLockStart);
     Unattended = min(Idle, Now - Session->DisplayKeptOn);
@@ -121,6 +125,7 @@ StartAutoLock(
         return;
 
     Session->AutoLockStart = Session->DisplayKeptOn = GetTickCount();
+    Session->DisplayHeld = FALSE;
     CheckAutoLock(Session);
 }
 
@@ -140,7 +145,12 @@ CheckAutoLock(
     if (Delay == 0)
         PostMessageW(Session->SASWindow, WM_LOGONNOTIFY, LN_LOCK_WORKSTATION, 0);
 
-    if (Delay == 0 || Delay > AUTO_LOCK_CHECK_INTERVAL)
+    /* No message tells that a program stops keeping the display on, and the user's delay starts there */
+    if (Delay == 0 || Delay == INFINITE)
+        Delay = AUTO_LOCK_CHECK_INTERVAL;
+    else if (Session->DisplayHeld || Delay <= AUTO_LOCK_CHECK_INTERVAL)
+        Delay = min(Delay, AUTO_LOCK_WATCH_INTERVAL);
+    else
         Delay = AUTO_LOCK_CHECK_INTERVAL;
     if (!SetTimer(Session->SASWindow, WL_TIMER_AUTO_LOCK, Delay, NULL))
         ERR("WL: Unable to start the automatic lock timer (error %lu)\n", GetLastError());

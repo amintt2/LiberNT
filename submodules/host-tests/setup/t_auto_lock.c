@@ -19,7 +19,7 @@
 #define USER   ((HKEY)0x100)
 
 static unsigned Checks, Failures;
-static DWORD Now, LastInput, UserSeconds, PolicySeconds, TimerDelay;
+static DWORD Now, LastInput, UserSeconds, PolicySeconds, TimerDelay, HeldFrom, HeldUntil;
 static BOOL HasUserValue, HasPolicy, KeptOn, TimerRuns;
 static int Monitors = 1;
 static ULONG Locks, Impersonations;
@@ -56,7 +56,7 @@ NTSTATUS NTAPI NtPowerInformation(POWER_INFORMATION_LEVEL Level, PVOID Input, UL
                                   ULONG OutputLength)
 {
     CHECK(Level == SystemExecutionState && OutputLength == sizeof(EXECUTION_STATE));
-    *(EXECUTION_STATE *)Output = KeptOn ? ES_DISPLAY_REQUIRED : ES_SYSTEM_REQUIRED;
+    *(EXECUTION_STATE *)Output = KeptOn || (Now >= HeldFrom && Now < HeldUntil) ? ES_DISPLAY_REQUIRED : ES_SYSTEM_REQUIRED;
     return STATUS_SUCCESS;
 }
 
@@ -101,6 +101,7 @@ static VOID SignIn(DWORD Tick)
     Session.UserToken = (HANDLE)0x42;
     Session.LogonState = STATE_LOGGED_ON;
     HasUserValue = HasPolicy = KeptOn = TimerRuns = FALSE;
+    HeldFrom = HeldUntil = 0;
     Monitors = 1;
     Now = LastInput = Tick;
     Locks = 0;
@@ -178,7 +179,43 @@ static VOID TestFilm(VOID)
     Pass(120 * MINUTE);
     CHECK(!Locks);
     KeptOn = FALSE;
-    CHECK(Pass(60 * MINUTE) == 10 * MINUTE && Locks == 1);
+    CHECK(Pass(60 * MINUTE) == 10 * MINUTE + SECOND && Locks == 1);
+}
+
+/* The release comes between two checks */
+static VOID TestRelease(VOID)
+{
+    DWORD Offset;
+
+    for (Offset = 0; Offset <= 2 * MINUTE; Offset += 700)
+    {
+        SignIn(5000000);
+        HasUserValue = TRUE;
+        UserSeconds = 60;
+        HeldFrom = Now;
+        HeldUntil = Now + 3 * MINUTE + Offset;
+        CheckAutoLock(&Session);
+        Pass(60 * MINUTE);
+        CHECK(Locks == 1 && Now >= HeldUntil + MINUTE && Now <= HeldUntil + MINUTE + SECOND);
+    }
+
+    /* A short film in the last minute of the delay */
+    for (Offset = 0; Offset < 50 * SECOND; Offset += 700)
+    {
+        SignIn(5000000);
+        HeldFrom = Now + 9 * MINUTE + Offset;
+        HeldUntil = HeldFrom + 5 * SECOND;
+        Pass(60 * MINUTE);
+        CHECK(Locks == 1 && Now >= HeldUntil + 10 * MINUTE && Now <= HeldUntil + 10 * MINUTE + SECOND);
+    }
+
+    SignIn(5000000);
+    HasPolicy = TRUE;
+    PolicySeconds = 120;
+    HeldFrom = Now;
+    HeldUntil = Now + 119 * SECOND;
+    CheckAutoLock(&Session);
+    CHECK(Pass(60 * MINUTE) == 2 * MINUTE && Locks == 1);
 }
 
 static VOID TestPolicy(VOID)
@@ -249,6 +286,7 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     TestDelay();
     TestFilm();
+    TestRelease();
     TestPolicy();
     TestLid();
     TestLiveSystem();

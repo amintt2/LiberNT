@@ -269,6 +269,7 @@ typedef struct _WLSESSION
     /* Automatic lock, times as GetTickCount() */
     DWORD AutoLockStart;
     DWORD DisplayKeptOn;
+    BOOL DisplayHeld;
     HPOWERNOTIFY LidNotification;
     BOOL LidOpen;
 
