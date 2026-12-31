@@ -69,6 +69,26 @@ static void TestModules(void)
     FAILS(K32GetProcessImageFileNameW(Wrong, Name, MAX_PATH), ERROR_INVALID_HANDLE);
 }
 
+/* Windows 11 24H2 gives driver addresses only to a caller with this privilege */
+static void EnableDebugPrivilege(void)
+{
+    TOKEN_PRIVILEGES Privileges = { 1, { { { 0 }, SE_PRIVILEGE_ENABLED } } };
+    HANDLE Token;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &Token)) return;
+    if (LookupPrivilegeValueW(NULL, L"SeDebugPrivilege", &Privileges.Privileges[0].Luid))
+        AdjustTokenPrivileges(Token, FALSE, &Privileges, 0, NULL, NULL);
+    CloseHandle(Token);
+}
+
+/* Whether the page is in the working set, -1 when that is unknown */
+static int IsResident(void *Page)
+{
+    PSAPI_WORKING_SET_EX_INFORMATION Info = { Page };
+
+    return K32QueryWorkingSetEx(GetCurrentProcess(), &Info, sizeof(Info)) ? (int)Info.VirtualAttributes.Valid : -1;
+}
+
 static void TestSystem(void)
 {
     DWORD Ids[1024], Needed = 0, i, Found = 0;
@@ -85,11 +105,18 @@ static void TestSystem(void)
     ok_int(Found, 1);
 
     /* The kernel is the first driver */
+    Drivers[0] = (void *)1;
     ok(K32EnumDeviceDrivers(Drivers, sizeof(Drivers), &Needed), "error %lu\n", GetLastError());
-    ok(K32GetDeviceDriverBaseNameW(Drivers[0], Name, MAX_PATH) == 12 && !_wcsicmp(Name, L"ntoskrnl.exe"), "%s\n", wine_dbgstr_w(Name));
-    ok(K32GetDeviceDriverBaseNameA(Drivers[0], NameA, MAX_PATH) == 12 && !_stricmp(NameA, "ntoskrnl.exe"), "%s\n", NameA);
-    ok(K32GetDeviceDriverFileNameW(Drivers[0], Name, MAX_PATH) > 12 && !_wcsicmp(wcsrchr(Name, L'\\'), L"\\ntoskrnl.exe"), "%s\n", wine_dbgstr_w(Name));
-    ok(K32GetDeviceDriverFileNameA(Drivers[0], NameA, MAX_PATH) > 12 && !_stricmp(strrchr(NameA, '\\'), "\\ntoskrnl.exe"), "%s\n", NameA);
+    ok(Drivers[0] != (void *)1 && Needed > sizeof(Drivers), "%p, %lu bytes\n", Drivers[0], Needed);
+    if (!Drivers[0])
+        skip("The addresses need the debug privilege\n");
+    else
+    {
+        ok(K32GetDeviceDriverBaseNameW(Drivers[0], Name, MAX_PATH) == 12 && !_wcsicmp(Name, L"ntoskrnl.exe"), "%s\n", wine_dbgstr_w(Name));
+        ok(K32GetDeviceDriverBaseNameA(Drivers[0], NameA, MAX_PATH) == 12 && !_stricmp(NameA, "ntoskrnl.exe"), "%s\n", NameA);
+        ok(K32GetDeviceDriverFileNameW(Drivers[0], Name, MAX_PATH) > 12 && !_wcsicmp(wcsrchr(Name, L'\\'), L"\\ntoskrnl.exe"), "%s\n", wine_dbgstr_w(Name));
+        ok(K32GetDeviceDriverFileNameA(Drivers[0], NameA, MAX_PATH) > 12 && !_stricmp(strrchr(NameA, '\\'), "\\ntoskrnl.exe"), "%s\n", NameA);
+    }
     FAILS(K32GetDeviceDriverBaseNameW((void *)0x10, Name, MAX_PATH), ERROR_INVALID_HANDLE);
     FAILS(K32GetDeviceDriverFileNameA((void *)0x10, NameA, MAX_PATH), ERROR_INVALID_HANDLE);
 
@@ -102,20 +129,24 @@ static void TestSystem(void)
     ok(K32QueryWorkingSet(GetCurrentProcess(), Set, Needed), "error %lu\n", GetLastError());
     for (i = Found = 0; i < Set->NumberOfEntries; i++) Found += Set->WorkingSetInfo[i].VirtualPage == (ULONG_PTR)Page >> 12;
     ok_int(Found, 1);
+    ok_int(IsResident(Page), 1);
     ok(K32EmptyWorkingSet(GetCurrentProcess()), "error %lu\n", GetLastError());
+    ok_int(IsResident(Page), 0);
     ok_int(*(volatile char *)Page, 1);
     FAILS(K32EmptyWorkingSet(Wrong), ERROR_INVALID_HANDLE);
     HeapFree(GetProcessHeap(), 0, Set);
     VirtualFree(Page, 0, MEM_RELEASE);
 
-    /* Both character sets have the same page files */
+    /* Both character sets have the same page files. Without one this proves nothing. */
     ok(K32EnumPageFilesW(OnFileW, &Files), "error %lu\n", GetLastError());
+    if (!Files) skip("No page file\n");
     ok(K32EnumPageFilesA(OnFileA, &Files), "error %lu\n", GetLastError());
     ok_int(Files, 0);
 }
 
 START_TEST(ProcessModules)
 {
+    EnableDebugPrivilege();
     TestModules();
     TestSystem();
 }
