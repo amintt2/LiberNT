@@ -102,6 +102,8 @@ list(APPEND SOURCE
     SaferRules.c
     SddlConditions.c
     SddlNullAcl.c
+    SecurityLookup.c
+    InheritanceSource.c
     SeclogonCaller.c
     SetSecurityClosedFolder.c
     SecurityInheritance.c

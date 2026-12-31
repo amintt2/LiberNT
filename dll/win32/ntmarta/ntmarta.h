@@ -25,8 +25,13 @@ extern HINSTANCE hDllInstance;
 
 /* ntmarta.c */
 ACCESS_MODE AccpGetAceAccessMode(PACE_HEADER AceHeader);
+UINT AccpGetAceStructureSize(PACE_HEADER AceHeader);
 NTSTATUS AccpQueryFileSecurity(HANDLE Handle, SECURITY_INFORMATION Information,
                                PSECURITY_DESCRIPTOR *Descriptor);
+
+DWORD WINAPI AccFreeIndexArray(PINHERITED_FROMW Array, USHORT Count, PFN_OBJECT_MGR_FUNCTS Functions);
+DWORD WINAPI AccRewriteGetNamedRights(LPWSTR Name, SE_OBJECT_TYPE Type, SECURITY_INFORMATION Information, PSID *Owner,
+                                      PSID *Group, PACL *Dacl, PACL *Sacl, PSECURITY_DESCRIPTOR *Descriptor);
 
 /* filedacl.c */
 DWORD AccpProjectFileSecurity(HANDLE Handle, PSECURITY_DESCRIPTOR *Descriptor);

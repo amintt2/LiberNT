@@ -9,6 +9,8 @@
 #include <wincred.h>
 #include <wincrypt.h>
 
+#include "credmatch.h"
+
 
 typedef BOOL (WINAPI *PFN_PROTECT)(DATA_BLOB *, LPCWSTR, DATA_BLOB *, PVOID, PVOID, DWORD, DATA_BLOB *);
 typedef BOOL (WINAPI *PFN_UNPROTECT)(DATA_BLOB *, LPWSTR *, DATA_BLOB *, PVOID, PVOID, DWORD, DATA_BLOB *);
@@ -521,6 +523,79 @@ IsDomainCredentialType(DWORD Type)
 {
     return Type == CRED_TYPE_DOMAIN_PASSWORD || Type == CRED_TYPE_DOMAIN_CERTIFICATE ||
            Type == CRED_TYPE_DOMAIN_VISIBLE_PASSWORD;
+}
+
+BOOL
+WINAPI
+CredReadDomainCredentialsW(PCREDENTIAL_TARGET_INFORMATIONW TargetInfo,
+                           DWORD Flags,
+                           DWORD *Count,
+                           PCREDENTIALW **Credentials)
+{
+    static DWORD DefaultTypes[] = { CRED_TYPE_DOMAIN_CERTIFICATE, CRED_TYPE_DOMAIN_PASSWORD };
+    const CREDENTIALW **Found, *Match;
+    PCREDENTIALW *All, *Result = NULL;
+    DWORD AllCount, FoundCount = 0, TypeCount, Index, Earlier;
+    const DWORD *Types;
+    SIZE_T Size;
+
+    *Count = 0;
+    *Credentials = NULL;
+    if (TargetInfo == NULL ||
+        (TargetInfo->NetbiosServerName == NULL && TargetInfo->DnsServerName == NULL &&
+         TargetInfo->NetbiosDomainName == NULL && TargetInfo->DnsDomainName == NULL &&
+         TargetInfo->DnsTreeName == NULL) ||
+        (TargetInfo->CredTypeCount != 0 && TargetInfo->CredTypes == NULL))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    /* TODO: Keep the target for CredGetTargetInfo when CRED_CACHE_TARGET_INFORMATION is set */
+    if (Flags & ~CRED_CACHE_TARGET_INFORMATION)
+    {
+        SetLastError(ERROR_INVALID_FLAGS);
+        return FALSE;
+    }
+
+    TypeCount = TargetInfo->CredTypeCount != 0 ? TargetInfo->CredTypeCount : _countof(DefaultTypes);
+    Types = TargetInfo->CredTypeCount != 0 ? TargetInfo->CredTypes : DefaultTypes;
+    if (!CredEnumerateW(NULL, 0, &AllCount, &All))
+        return FALSE;
+
+    Found = LocalAlloc(LMEM_FIXED, AllCount * sizeof(*Found));
+    if (Found == NULL)
+    {
+        CredFree(All);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    for (Index = 0; Index < TypeCount && FoundCount < AllCount; Index++)
+    {
+        if (!IsDomainCredentialType(Types[Index]))
+            continue;
+        Match = FindDomainCredential(TargetInfo, Types[Index], All, AllCount);
+        for (Earlier = 0; Earlier < FoundCount && Found[Earlier] != Match; Earlier++);
+        if (Match != NULL && Earlier == FoundCount)
+            Found[FoundCount++] = Match;
+    }
+
+    if (FoundCount != 0)
+    {
+        Size = PackCredentials(Found, FoundCount, NULL, 0);
+        Result = malloc(Size);
+        if (Result != NULL)
+            PackCredentials(Found, FoundCount, Result, Size);
+    }
+    LocalFree(Found);
+    CredFree(All);
+    if (Result == NULL)
+    {
+        SetLastError(FoundCount != 0 ? ERROR_NOT_ENOUGH_MEMORY : ERROR_NOT_FOUND);
+        return FALSE;
+    }
+    *Count = FoundCount;
+    *Credentials = Result;
+    return TRUE;
 }
 
 BOOL

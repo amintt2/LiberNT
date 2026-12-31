@@ -2182,7 +2182,7 @@ LsaSetSystemAccessAccount(IN LSA_HANDLE AccountHandle,
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 NTSTATUS
 WINAPI
@@ -2191,14 +2191,32 @@ LsaSetTrustedDomainInfoByName(IN LSA_HANDLE PolicyHandle,
                               IN TRUSTED_INFORMATION_CLASS InformationClass,
                               IN PVOID Buffer)
 {
-    FIXME("LsaSetTrustedDomainInfoByName(%p %p %d %p) stub\n",
-          PolicyHandle, TrustedDomainName, InformationClass, Buffer);
-    return STATUS_SUCCESS;
+    NTSTATUS Status;
+
+    if (TrustedDomainName == NULL || Buffer == NULL)
+        return STATUS_INVALID_PARAMETER;
+    /* TODO: Encrypt the secrets, the server expects them in another form */
+    if (InformationClass == TrustedPasswordInformation || InformationClass == TrustedDomainAuthInformation ||
+        InformationClass == TrustedDomainFullInformation)
+        return STATUS_NOT_IMPLEMENTED;
+
+    RpcTryExcept
+    {
+        Status = LsarSetTrustedDomainInfoByName((LSAPR_HANDLE)PolicyHandle, (PRPC_UNICODE_STRING)TrustedDomainName,
+                                                InformationClass, (PLSAPR_TRUSTED_DOMAIN_INFO)Buffer);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = I_RpcMapWin32Status(RpcExceptionCode());
+    }
+    RpcEndExcept;
+
+    return Status;
 }
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 NTSTATUS
 WINAPI
@@ -2207,9 +2225,27 @@ LsaSetTrustedDomainInformation(IN LSA_HANDLE PolicyHandle,
                                IN TRUSTED_INFORMATION_CLASS InformationClass,
                                IN PVOID Buffer)
 {
-    FIXME("LsaSetTrustedDomainInformation(%p %p %d %p) stub\n",
-          PolicyHandle, TrustedDomainSid, InformationClass, Buffer);
-    return STATUS_SUCCESS;
+    NTSTATUS Status;
+
+    if (TrustedDomainSid == NULL || Buffer == NULL)
+        return STATUS_INVALID_PARAMETER;
+    /* TODO: Encrypt the secrets, the server expects them in another form */
+    if (InformationClass == TrustedPasswordInformation || InformationClass == TrustedDomainAuthInformation ||
+        InformationClass == TrustedDomainFullInformation)
+        return STATUS_NOT_IMPLEMENTED;
+
+    RpcTryExcept
+    {
+        Status = LsarSetTrustedDomainInfo((LSAPR_HANDLE)PolicyHandle, (PRPC_SID)TrustedDomainSid, InformationClass,
+                                          (PLSAPR_TRUSTED_DOMAIN_INFO)Buffer);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = I_RpcMapWin32Status(RpcExceptionCode());
+    }
+    RpcEndExcept;
+
+    return Status;
 }
 
 

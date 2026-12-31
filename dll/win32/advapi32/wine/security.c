@@ -593,6 +593,7 @@ LookupPrivilegeValueA( LPCSTR lpSystemName, LPCSTR lpName, PLUID lpLuid )
 }
 #endif
 
+#ifndef __LIBERNT__
 BOOL WINAPI LookupPrivilegeDisplayNameA( LPCSTR lpSystemName, LPCSTR lpName, LPSTR lpDisplayName,
                                          LPDWORD cchDisplayName, LPDWORD lpLanguageId )
 {
@@ -602,7 +603,6 @@ BOOL WINAPI LookupPrivilegeDisplayNameA( LPCSTR lpSystemName, LPCSTR lpName, LPS
     return FALSE;
 }
 
-#ifndef __LIBERNT__
 BOOL WINAPI LookupPrivilegeDisplayNameW( LPCWSTR lpSystemName, LPCWSTR lpName, LPWSTR lpDisplayName,
                                          LPDWORD cchDisplayName, LPDWORD lpLanguageId )
 {
@@ -3297,18 +3297,13 @@ BOOL WINAPI SaferiIsExecutableFileType(const WCHAR *path, BOOLEAN shell_execute)
 }
 #endif
 
+#ifndef __LIBERNT__
 /******************************************************************************
  * LookupSecurityDescriptorPartsA   [ADVAPI32.@]
  */
-#ifdef __LIBERNT__
-DWORD WINAPI LookupSecurityDescriptorPartsA(PTRUSTEE_A *owner, PTRUSTEE_A *group, PULONG access_count,
-                                            PEXPLICIT_ACCESS_A *access_list, PULONG audit_count,
-                                            PEXPLICIT_ACCESS_A *audit_list, PSECURITY_DESCRIPTOR descriptor)
-#else
 DWORD WINAPI LookupSecurityDescriptorPartsA(TRUSTEEA *owner, TRUSTEEA *group, ULONG *access_count,
                                             EXPLICIT_ACCESSA *access_list, ULONG *audit_count,
                                             EXPLICIT_ACCESSA *audit_list, SECURITY_DESCRIPTOR *descriptor)
-#endif
 {
     FIXME("(%p %p %p %p %p %p %p) stub\n", owner, group, access_count,
           access_list, audit_count, audit_list, descriptor);
@@ -3318,20 +3313,15 @@ DWORD WINAPI LookupSecurityDescriptorPartsA(TRUSTEEA *owner, TRUSTEEA *group, UL
 /******************************************************************************
  * LookupSecurityDescriptorPartsW   [ADVAPI32.@]
  */
-#ifdef __LIBERNT__
-DWORD WINAPI LookupSecurityDescriptorPartsW(PTRUSTEE_W *owner, PTRUSTEE_W *group, PULONG access_count,
-                                            PEXPLICIT_ACCESS_W *access_list, PULONG audit_count,
-                                            PEXPLICIT_ACCESS_W *audit_list, PSECURITY_DESCRIPTOR descriptor)
-#else
 DWORD WINAPI LookupSecurityDescriptorPartsW(TRUSTEEW *owner, TRUSTEEW *group, ULONG *access_count,
                                             EXPLICIT_ACCESSW *access_list, ULONG *audit_count,
                                             EXPLICIT_ACCESSW *audit_list, SECURITY_DESCRIPTOR *descriptor)
-#endif
 {
     FIXME("(%p %p %p %p %p %p %p) stub\n", owner, group, access_count,
           access_list, audit_count, audit_list, descriptor);
     return ERROR_CALL_NOT_IMPLEMENTED;
 }
+#endif
 
 /******************************************************************************
  * AddConditionalAce [ADVAPI32.@]

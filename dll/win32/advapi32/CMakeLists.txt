@@ -25,6 +25,7 @@ list(APPEND SOURCE
     misc/hwprofiles.c
     misc/logon.c
     misc/msi.c
+    misc/operation.c
     misc/perflib.c
     misc/seclogon.c
     misc/shutdown.c
@@ -36,8 +37,10 @@ list(APPEND SOURCE
     sec/audit.c
     sec/auditpolicy.c
     sec/lsa.c
+    sec/credmatch.c
     sec/credprotect.c
     sec/misc.c
+    sec/parts.c
     sec/safer.c
     sec/sec.c
     sec/trustee.c
