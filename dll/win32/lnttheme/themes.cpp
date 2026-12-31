@@ -13,6 +13,7 @@
 #include <winreg.h>
 #include <libernt/colorscheme.h>
 #include <libernt/dwmframe.h>
+#include <libernt/motion.h>
 #include <libernt/lntspi.h>
 #include <libernt/undocuser.h>
 #include <uxtheme.h>
@@ -845,50 +846,61 @@ PublishMenuMetrics(VOID)
     PublishMenuGlass();
 }
 
+/* A theme with [LiberNT:Animation] enabled gets the shared motion, and may override each value with a key of its own */
+static bool
+ReadTransition(Config &Settings, const std::string &Base, MOTION_ACTION Action, double &Scale, double &Duration, ULONG &Curve)
+{
+    bool Enabled = Settings.Boolean("LiberNT:Animation", "enabled", false);
+    MOTION Motion = MotionGet(Action, 100, FALSE);
+    std::string Text = Settings.String("LiberNT:Animation", Base + "-curve", std::string());
+    double Point[4];
+
+    Scale = Settings.Number("LiberNT:Animation", Base + "-scale", Enabled ? Motion.Scale / 1000.0 : 0.0);
+    Duration = Settings.Number("LiberNT:Animation", Base + "-duration", Enabled ? Motion.Length : 0.0);
+    Curve = DWM_TRANSITION_CURVE(MotionCurveX1, MotionCurveY1, MotionCurveX2, MotionCurveY2);
+    if (!(Scale > 0.0 && Scale <= 1.0 && Duration >= DWM_TRANSITION_UNIT_MS && Duration <= 255.0 * DWM_TRANSITION_UNIT_MS))
+        return false;
+    if (Text.empty())
+        return Enabled;
+    if (sscanf(Text.c_str(), "%lf,%lf,%lf,%lf", &Point[0], &Point[1], &Point[2], &Point[3]) != 4)
+        return false;
+    for (double &Value : Point)
+        Value = (std::min)(1.0, (std::max)(0.0, Value));
+    Curve = DWM_TRANSITION_CURVE(lround(Point[0] * 255.0), lround(Point[1] * 255.0),
+                                 lround(Point[2] * 255.0), lround(Point[3] * 255.0));
+    return true;
+}
+
 void
 PublishMenuTransition(HWND Desktop, Config &Settings)
 {
-    double Scale = Settings.Number("LiberNT:Animation", "menu-open-scale", 0.0);
-    double Duration = Settings.Number("LiberNT:Animation", "menu-open-duration", 0.0);
-    double Offset = Settings.Number("LiberNT:Animation", "menu-open-offset", 0.0), Point[4] = {};
-    std::string Curve = Settings.String("LiberNT:Animation", "menu-open-curve", std::string());
+    double Scale, Duration, Offset = Settings.Number("LiberNT:Animation", "menu-open-offset", 0.0);
+    ULONG Curve;
 
-    if (!(Scale > 0.0 && Scale <= 1.0 && Duration >= DWM_TRANSITION_UNIT_MS && Duration <= 255.0 * DWM_TRANSITION_UNIT_MS &&
-          Offset >= -128.0 && Offset <= 127.0) ||
-        sscanf(Curve.c_str(), "%lf,%lf,%lf,%lf", &Point[0], &Point[1], &Point[2], &Point[3]) != 4)
+    if (!ReadTransition(Settings, "menu-open", MotionMenuOpen, Scale, Duration, Curve) || !(Offset >= -128.0 && Offset <= 127.0))
     {
         RemovePropW(Desktop, DWM_PROP_MENU_TRANSITION);
         RemovePropW(Desktop, DWM_PROP_MENU_TRANSITION_CURVE);
         return;
     }
-    for (double &Value : Point)
-        Value = (std::min)(1.0, (std::max)(0.0, Value));
-    SetPropW(Desktop, DWM_PROP_MENU_TRANSITION_CURVE,
-             (HANDLE)(ULONG_PTR)DWM_TRANSITION_CURVE(lround(Point[0] * 255.0), lround(Point[1] * 255.0),
-                                                     lround(Point[2] * 255.0), lround(Point[3] * 255.0)));
+    SetPropW(Desktop, DWM_PROP_MENU_TRANSITION_CURVE, (HANDLE)(ULONG_PTR)Curve);
     SetPropW(Desktop, DWM_PROP_MENU_TRANSITION,
              (HANDLE)(ULONG_PTR)DWM_MENU_TRANSITION_PACK(lround(Scale * 1000.0), lround(Duration), lround(Offset)));
 }
 
 static void
-PublishWindowTransition(HWND Desktop, Config &Settings, const char *Prefix, PCWSTR Prop, PCWSTR CurveProp)
+PublishWindowTransition(HWND Desktop, Config &Settings, const char *Prefix, MOTION_ACTION Action, PCWSTR Prop, PCWSTR CurveProp)
 {
-    std::string Base(Prefix), Curve = Settings.String("LiberNT:Animation", Base + "-curve", std::string());
-    double Scale = Settings.Number("LiberNT:Animation", Base + "-scale", 0.0);
-    double Duration = Settings.Number("LiberNT:Animation", Base + "-duration", 0.0), Point[4] = {};
+    double Scale, Duration;
+    ULONG Curve;
 
-    if (!(Scale > 0.0 && Scale <= 1.0 && Duration >= DWM_TRANSITION_UNIT_MS && Duration <= 255.0 * DWM_TRANSITION_UNIT_MS) ||
-        sscanf(Curve.c_str(), "%lf,%lf,%lf,%lf", &Point[0], &Point[1], &Point[2], &Point[3]) != 4)
+    if (!ReadTransition(Settings, Prefix, Action, Scale, Duration, Curve))
     {
         RemovePropW(Desktop, Prop);
         RemovePropW(Desktop, CurveProp);
         return;
     }
-    for (double &Value : Point)
-        Value = (std::min)(1.0, (std::max)(0.0, Value));
-    SetPropW(Desktop, CurveProp,
-             (HANDLE)(ULONG_PTR)DWM_TRANSITION_CURVE(lround(Point[0] * 255.0), lround(Point[1] * 255.0),
-                                                     lround(Point[2] * 255.0), lround(Point[3] * 255.0)));
+    SetPropW(Desktop, CurveProp, (HANDLE)(ULONG_PTR)Curve);
     SetPropW(Desktop, Prop, (HANDLE)(ULONG_PTR)DWM_OPEN_TRANSITION_PACK(lround(Scale * 1000.0), lround(Duration)));
 }
 
@@ -984,8 +996,8 @@ PublishDesktopEffects(VOID)
     else
         RemovePropW(Desktop, DWM_PROP_BLUR_SCALE);
     PublishMenuTransition(Desktop, Settings);
-    PublishWindowTransition(Desktop, Settings, "window-open", DWM_PROP_OPEN_TRANSITION, DWM_PROP_OPEN_TRANSITION_CURVE);
-    PublishWindowTransition(Desktop, Settings, "window-close", DWM_PROP_CLOSE_TRANSITION, DWM_PROP_CLOSE_TRANSITION_CURVE);
+    PublishWindowTransition(Desktop, Settings, "window-open", MotionWindowOpen, DWM_PROP_OPEN_TRANSITION, DWM_PROP_OPEN_TRANSITION_CURVE);
+    PublishWindowTransition(Desktop, Settings, "window-close", MotionWindowClose, DWM_PROP_CLOSE_TRANSITION, DWM_PROP_CLOSE_TRANSITION_CURVE);
     PublishWindowShadow(Settings);
 }
 
