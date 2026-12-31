@@ -224,7 +224,7 @@ TestTransparentBorder(VOID)
 }
 
 static UINT
-CountLightTitlePixels(HWND Frame)
+CountLightCaptionPixels(HWND Frame, BOOL InButtons)
 {
     RECT Window, Buttons = { 0 };
     HDC Screen;
@@ -237,7 +237,7 @@ CountLightTitlePixels(HWND Frame)
     Screen = GetDC(NULL);
     for (LONG y = Buttons.top + 4; y < Buttons.bottom - 4; y++)
     {
-        for (LONG x = 40; x < Buttons.left; x++)
+        for (LONG x = InButtons ? Buttons.left : 40; x < (InButtons ? Buttons.right - 12 : Buttons.left); x++)
         {
             COLORREF Pixel = GetPixel(Screen, Window.left + x, Window.top + y);
 
@@ -250,20 +250,29 @@ CountLightTitlePixels(HWND Frame)
 }
 
 static VOID
-TestTitleOnBlack(VOID)
+TestBlackCaption(VOID)
 {
+    DWORD Saved = DwmSettingsReadColorScheme();
     HWND Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, FALSE, 0);
     UINT Count;
 
     if (!Frame)
         return;
+    ok(DwmSettingsWriteColorScheme(DWM_COLOR_SCHEME_LIGHT) == ERROR_SUCCESS, "The light scheme was not written\n");
+    DwmSettingsNotifyThemeChange();
+    DwmSettingsBroadcastColorScheme();
     ok(DwmSettingsSetContentBackdrop(Frame, RGB(0, 0, 0), 255), "The black backdrop was not set\n");
     SetWindowTextW(Frame, L"");
-    Count = CountLightTitlePixels(Frame);
+    Count = CountLightCaptionPixels(Frame, FALSE);
     ok(Count == 0, "The caption without a title has %u light pixels\n", Count);
     SetWindowTextW(Frame, L"HHHHHHHH");
-    Count = CountLightTitlePixels(Frame);
+    Count = CountLightCaptionPixels(Frame, FALSE);
     ok(Count > 20, "The new title has only %u light pixels on a black caption\n", Count);
+    Count = CountLightCaptionPixels(Frame, TRUE);
+    ok(Count > 20, "The caption buttons have only %u light pixels on a black caption\n", Count);
+    DwmSettingsWriteColorScheme(Saved);
+    DwmSettingsNotifyThemeChange();
+    DwmSettingsBroadcastColorScheme();
     DestroyWindow(Frame);
 }
 
@@ -330,7 +339,7 @@ START_TEST(win11_frame)
     TestGeometry();
     TestOwnButtons();
     TestTransparentBorder();
-    TestTitleOnBlack();
+    TestBlackCaption();
     TestOpaquePaintButtons();
     TestColorSchemeChange();
     UnregisterClassW(L"Win11Frame", GetModuleHandleW(NULL));

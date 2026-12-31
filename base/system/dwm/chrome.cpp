@@ -234,20 +234,12 @@ static COLORREF
 ResolveCaptionTextColor(const DWM_WIN *Window)
 {
     BOOL Active = (Window->LayerFlags & DWM_WINDOW_ACTIVE) != 0;
-    BOOL Dark = (Window->LayerFlags & DWM_WINDOW_DARK) != 0;
 
     if (Window->ChromeFlags & DWM_CHROME_CLASSIC)
         return GetSysColor(Active ? COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT);
     if (Window->TextColor != DWM_COLOR_DEFAULT)
         return (COLORREF)Window->TextColor;
-    if (!Dark && Window->BackdropType != 0)
-    {
-        COLORREF Bg = (COLORREF)Window->BackdropColor;
-        ULONG Luma = (77u * GetRValue(Bg) + 151u * GetGValue(Bg) + 28u * GetBValue(Bg)) >> 8;
-        if (Luma < 128u)
-            Dark = TRUE;
-    }
-    if (Dark)
+    if (DwmFrameCaptionIsDark(Window))
         return Active ? RGB(255, 255, 255) : RGB(180, 180, 180);
     return Active ? RGB(20, 20, 20) : RGB(115, 115, 115);
 }

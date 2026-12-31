@@ -13,6 +13,9 @@
 extern "C" {
 #endif
 
+BOOL
+DwmFrameCaptionIsDark(const DWM_WIN *Window);
+
 const ULONG *
 DwmFrameButtonImage(const DWM_WIN *Window, ULONG Button);
 
