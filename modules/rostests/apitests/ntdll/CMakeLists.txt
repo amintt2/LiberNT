@@ -87,6 +87,7 @@ list(APPEND SOURCE
     ExFatOverwrite.c
     FileStatInformation.c
     arm64_chpe.c
+    UuidRanges.c
     wow64_startup.c
     wow64_native_process.c
     KnownDlls.c

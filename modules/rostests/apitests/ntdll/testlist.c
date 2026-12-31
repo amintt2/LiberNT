@@ -33,6 +33,7 @@ extern void func_sprintf(void);
 extern void func_strcpy(void);
 extern void func_strlen(void);
 extern void func_strtoul(void);
+extern void func_UuidRanges(void);
 extern void func_wcstoul(void);
 extern void func_wcstombs(void);
 extern void func_wcsstr(void);
@@ -492,6 +493,7 @@ const struct test winetest_testlist[] =
     { "strcpy", func_strcpy },
     { "strlen", func_strlen },
     { "strtoul", func_strtoul },
+    { "UuidRanges", func_UuidRanges },
     { "wcstoul", func_wcstoul },
     { "wcstombs", func_wcstombs },
     { "wcsstr", func_wcsstr },
