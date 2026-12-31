@@ -41,6 +41,7 @@ typedef struct _TASKEXEC_DEFINITION
     WCHAR *Arguments;
     WCHAR *WorkingDirectory;
     WCHAR *PrincipalUserId;
+    WCHAR *PrincipalGroupId;
     UINT LogonTriggerCount;
     TASKEXEC_LOGON_TRIGGER LogonTriggers[TASKEXEC_MAX_LOGON_TRIGGERS];
 } TASKEXEC_DEFINITION;
@@ -115,6 +116,8 @@ static HRESULT TaskExecStoreText(TASKEXEC_DEFINITION *Definition, const WCHAR **
         Definition->SystemPrincipal = TaskExecIsSystemAccount(Value);
         Target = &Definition->PrincipalUserId;
     }
+    else if (TaskExecIsPath(Stack, Depth, L"Principal", L"GroupId"))
+        Target = &Definition->PrincipalGroupId;
     else if (!Definition->HaveExec && TaskExecIsPath(Stack, Depth, L"Exec", L"Command"))
         Target = &Definition->Command;
     else if (!Definition->HaveExec && TaskExecIsPath(Stack, Depth, L"Exec", L"Arguments"))
@@ -221,6 +224,7 @@ static void TaskExecFree(TASKEXEC_DEFINITION *Definition)
     for (Index = 0; Index < Definition->LogonTriggerCount; Index++)
         HeapFree(GetProcessHeap(), 0, Definition->LogonTriggers[Index].UserId);
     HeapFree(GetProcessHeap(), 0, Definition->PrincipalUserId);
+    HeapFree(GetProcessHeap(), 0, Definition->PrincipalGroupId);
     HeapFree(GetProcessHeap(), 0, Definition->Command);
     HeapFree(GetProcessHeap(), 0, Definition->Arguments);
     HeapFree(GetProcessHeap(), 0, Definition->WorkingDirectory);
@@ -363,7 +367,45 @@ static WCHAR *TaskExecDirectory(const WCHAR *Directory)
     return Expanded;
 }
 
-static HRESULT TaskExecStart(BOOL SystemPrincipal, WCHAR *CommandLine, const WCHAR *Directory, DWORD Flags,
+static BOOL TaskExecAccountSid(const WCHAR *Account, BYTE Sid[SECURITY_MAX_SID_SIZE])
+{
+    WCHAR Domain[256];
+    DWORD SidSize = SECURITY_MAX_SID_SIZE, DomainLength = ARRAYSIZE(Domain);
+    SID_NAME_USE Use;
+    PSID Parsed;
+    BOOL Copied;
+
+    if (!ConvertStringSidToSidW(Account, &Parsed))
+        return LookupAccountNameW(NULL, Account, Sid, &SidSize, Domain, &DomainLength, &Use);
+    Copied = CopySid(SidSize, Sid, Parsed);
+    LocalFree(Parsed);
+    return Copied;
+}
+
+/* A task that names a user or a group never gets the token of somebody else */
+static BOOL TaskExecTokenAllowed(const TASKEXEC_DEFINITION *Definition, HANDLE Token)
+{
+    BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE], Sid[SECURITY_MAX_SID_SIZE];
+    HANDLE Impersonation;
+    BOOL Member = FALSE;
+    DWORD Bytes;
+
+    if (Definition->PrincipalUserId != NULL)
+        return TaskExecAccountSid(Definition->PrincipalUserId, Sid) &&
+               GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Bytes) &&
+               EqualSid(((TOKEN_USER *)Buffer)->User.Sid, Sid);
+    if (Definition->PrincipalGroupId == NULL)
+        return TRUE;
+    if (!TaskExecAccountSid(Definition->PrincipalGroupId, Sid) ||
+        !DuplicateToken(Token, SecurityIdentification, &Impersonation))
+        return FALSE;
+    if (!CheckTokenMembership(Impersonation, Sid, &Member))
+        Member = FALSE;
+    CloseHandle(Impersonation);
+    return Member;
+}
+
+static HRESULT TaskExecStart(const TASKEXEC_DEFINITION *Definition, WCHAR *CommandLine, const WCHAR *Directory, DWORD Flags,
                              DWORD SessionId)
 {
     STARTUPINFOW Startup;
@@ -375,7 +417,7 @@ static HRESULT TaskExecStart(BOOL SystemPrincipal, WCHAR *CommandLine, const WCH
 
     memset(&Startup, 0, sizeof(Startup));
     Startup.cb = sizeof(Startup);
-    if (SystemPrincipal)
+    if (Definition->SystemPrincipal)
     {
         Started = CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, Directory, &Startup, &Process);
         if (!Started)
@@ -390,6 +432,11 @@ static HRESULT TaskExecStart(BOOL SystemPrincipal, WCHAR *CommandLine, const WCH
         SessionId = WTSGetActiveConsoleSessionId();
     if (SessionId == 0xFFFFFFFF || !WTSQueryUserToken(SessionId, &Token))
         return HRESULT_FROM_WIN32(SessionId == 0xFFFFFFFF ? ERROR_NO_TOKEN : GetLastError());
+    if (!TaskExecTokenAllowed(Definition, Token))
+    {
+        CloseHandle(Token);
+        return SCHED_E_USER_NOT_LOGGED_ON;
+    }
     if (!CreateEnvironmentBlock(&Environment, Token, FALSE))
         Environment = NULL;
     Startup.lpDesktop = (WCHAR *)L"winsta0\\default";
@@ -438,7 +485,7 @@ HRESULT TaskExecRun(const WCHAR *Xml, DWORD ArgCount, const WCHAR **Args, DWORD 
     if (CommandLine == NULL || (Definition.WorkingDirectory != NULL && Directory == NULL))
         hr = E_OUTOFMEMORY;
     else
-        hr = TaskExecStart(Definition.SystemPrincipal, CommandLine, Directory, Flags, SessionId);
+        hr = TaskExecStart(&Definition, CommandLine, Directory, Flags, SessionId);
     TRACE("%s -> %#lx\n", debugstr_w(CommandLine), hr);
     if (SUCCEEDED(hr) && Guid != NULL && UuidCreate(Guid) != RPC_S_OK)
         memset(Guid, 0, sizeof(*Guid));
@@ -450,12 +497,20 @@ HRESULT TaskExecRun(const WCHAR *Xml, DWORD ArgCount, const WCHAR **Args, DWORD 
 
 typedef struct _TASKEXEC_DELAYED_START
 {
-    BOOL SystemPrincipal;
+    TASKEXEC_DEFINITION Definition;
     DWORD SessionId;
     DWORD DelayMs;
     WCHAR *CommandLine;
     WCHAR *Directory;
 } TASKEXEC_DELAYED_START;
+
+static void TaskExecFreeDelayedStart(TASKEXEC_DELAYED_START *Start)
+{
+    TaskExecFree(&Start->Definition);
+    HeapFree(GetProcessHeap(), 0, Start->CommandLine);
+    HeapFree(GetProcessHeap(), 0, Start->Directory);
+    HeapFree(GetProcessHeap(), 0, Start);
+}
 
 static DWORD WINAPI TaskExecDelayedStart(void *Context)
 {
@@ -463,12 +518,10 @@ static DWORD WINAPI TaskExecDelayedStart(void *Context)
     HRESULT hr;
 
     Sleep(Start->DelayMs);
-    hr = TaskExecStart(Start->SystemPrincipal, Start->CommandLine, Start->Directory, TASK_RUN_USE_SESSION_ID,
+    hr = TaskExecStart(&Start->Definition, Start->CommandLine, Start->Directory, TASK_RUN_USE_SESSION_ID,
                        Start->SessionId);
     TRACE("%s -> %#lx\n", debugstr_w(Start->CommandLine), hr);
-    HeapFree(GetProcessHeap(), 0, Start->CommandLine);
-    HeapFree(GetProcessHeap(), 0, Start->Directory);
-    HeapFree(GetProcessHeap(), 0, Start);
+    TaskExecFreeDelayedStart(Start);
     return 0;
 }
 
@@ -532,34 +585,26 @@ HRESULT TaskExecLogon(const WCHAR *Xml, DWORD SessionId)
     }
 
     Start = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Start));
-    if (Start != NULL)
+    if (Start == NULL)
     {
-        Start->SystemPrincipal = Definition.SystemPrincipal;
-        Start->SessionId = SessionId;
-        Start->DelayMs = Trigger->DelayMs;
-        Start->CommandLine = TaskExecCommandLine(&Definition, 0, NULL);
-        Start->Directory = TaskExecDirectory(Definition.WorkingDirectory);
+        TaskExecFree(&Definition);
+        return E_OUTOFMEMORY;
     }
-    if (Start == NULL || Start->CommandLine == NULL || (Definition.WorkingDirectory != NULL && Start->Directory == NULL))
-        hr = E_OUTOFMEMORY;
-    TaskExecFree(&Definition);
-    if (FAILED(hr))
+    Start->SessionId = SessionId;
+    Start->DelayMs = Trigger->DelayMs;
+    Start->CommandLine = TaskExecCommandLine(&Definition, 0, NULL);
+    Start->Directory = TaskExecDirectory(Definition.WorkingDirectory);
+    Start->Definition = Definition;
+    if (Start->CommandLine == NULL || (Definition.WorkingDirectory != NULL && Start->Directory == NULL))
     {
-        if (Start != NULL)
-        {
-            HeapFree(GetProcessHeap(), 0, Start->CommandLine);
-            HeapFree(GetProcessHeap(), 0, Start->Directory);
-            HeapFree(GetProcessHeap(), 0, Start);
-        }
-        return hr;
+        TaskExecFreeDelayedStart(Start);
+        return E_OUTOFMEMORY;
     }
     Thread = CreateThread(NULL, 0, TaskExecDelayedStart, Start, 0, NULL);
     if (Thread == NULL)
     {
         hr = HRESULT_FROM_WIN32(GetLastError());
-        HeapFree(GetProcessHeap(), 0, Start->CommandLine);
-        HeapFree(GetProcessHeap(), 0, Start->Directory);
-        HeapFree(GetProcessHeap(), 0, Start);
+        TaskExecFreeDelayedStart(Start);
         return hr;
     }
     CloseHandle(Thread);
