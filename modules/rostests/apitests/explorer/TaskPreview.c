@@ -26,7 +26,7 @@ typedef struct _TEST_WINDOW
 {
     HWND Window;
     BOOL IconAsked;
-    RECT Button;
+    INT Index;
 } TEST_WINDOW;
 
 typedef struct _BUTTONS
@@ -258,10 +258,8 @@ static BOOL AddWindow(TEST_WINDOW *Test, DWORD ExStyle, PCWSTR AppId, INT y)
     Index = NewButton(&Before, &After);
     ok(After.Count == Before.Count + 1 && Index >= 0, "%ls: the taskbar has %d buttons after %d, the new one is %d\n", AppId,
        After.Count, Before.Count, Index);
-    if (Index < 0 || !AskForData(TB_GETITEMRECT, Index, &Test->Button, sizeof(Test->Button)))
-        return FALSE;
-    MapWindowPoints(Toolbar, NULL, (POINT *)&Test->Button, 2);
-    return TRUE;
+    Test->Index = Index;
+    return Index >= 0;
 }
 
 static VOID CheckPreview(TEST_WINDOW *Test, ULONG Expected, ULONG Other, PCSTR Name)
@@ -271,12 +269,18 @@ static VOID CheckPreview(TEST_WINDOW *Test, ULONG Expected, ULONG Other, PCSTR N
     ULONG *Bits = NULL;
     HBITMAP Bitmap;
     HGDIOBJ Old;
-    RECT Client;
+    RECT Client, Button;
 
     ok(GetForegroundWindow() != Test->Window, "%s: the window is in the foreground\n", Name);
     Test->IconAsked = FALSE;
     Preview = NULL;
-    SetCursorPos((Test->Button.left + Test->Button.right) / 2, (Test->Button.top + Test->Button.bottom) / 2);
+    if (!AskForData(TB_GETITEMRECT, Test->Index, &Button, sizeof(Button)))
+    {
+        ok(FALSE, "%s: the button has no rectangle\n", Name);
+        return;
+    }
+    MapWindowPoints(Toolbar, NULL, (POINT *)&Button, 2);
+    SetCursorPos((Button.left + Button.right) / 2, (Button.top + Button.bottom) / 2);
     /* A preview asks each window it shows for its icon */
     if (!WaitFor(Test, TRUE))
     {

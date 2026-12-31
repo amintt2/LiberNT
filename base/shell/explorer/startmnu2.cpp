@@ -3443,7 +3443,7 @@ public:
         m_bClassic = !IsAppThemed();
         m_bEarzu = StartMenu2_DockDesign();
         LNT_PANEL_LAYOUT Dock;
-        LNT_PANEL_ALIGNMENT Align = !m_bClassic && GetAdvancedBool(L"TaskbarAl", FALSE) ? LntPanelAlignCenter
+        LNT_PANEL_ALIGNMENT Align = !m_bClassic && GetAdvancedBool(L"TaskbarAl", TRUE) ? LntPanelAlignCenter
                                                                                         : LntPanelAlignLeft;
         if (!m_bClassic && ShellActiveDock(&Dock))
             Align = Dock.Alignment;

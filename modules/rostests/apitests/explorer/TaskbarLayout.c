@@ -1,0 +1,220 @@
+/*
+ * PROJECT:     LiberNT API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Test where the taskbar puts the Start button and the task buttons
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
+#define COBJMACROS
+#include <apitest.h>
+#include <windows.h>
+#include <commctrl.h>
+#include <propsys.h>
+#include <shellapi.h>
+#include <uxtheme.h>
+
+#define TASK_WINDOWS 64
+#define ADVANCED_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"
+
+static const GUID AppIdFormat = { 0x9f4c2855, 0x9f79, 0x4b39, { 0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3 } };
+static const GUID StoreId = { 0x886d8eeb, 0x8cf2, 0x4446, { 0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99 } };
+
+typedef struct _TASKBAR
+{
+    HWND Tray;
+    HWND Start;
+    HWND Notify;
+    HWND Tasks;
+    HWND Toolbar;
+} TASKBAR;
+
+static BOOL CALLBACK
+FindTasks(HWND Window, LPARAM Param)
+{
+    TASKBAR *Bar = (TASKBAR *)Param;
+    WCHAR Class[32];
+
+    if (!GetClassNameW(Window, Class, ARRAYSIZE(Class)) || wcscmp(Class, L"MSTaskSwWClass"))
+        return TRUE;
+    Bar->Tasks = Window;
+    Bar->Toolbar = FindWindowExW(Window, NULL, TOOLBARCLASSNAMEW, NULL);
+    return FALSE;
+}
+
+static BOOL
+FindTaskbar(TASKBAR *Bar)
+{
+    ZeroMemory(Bar, sizeof(*Bar));
+    Bar->Tray = FindWindowW(L"Shell_TrayWnd", NULL);
+    if (!Bar->Tray)
+        return FALSE;
+    Bar->Start = FindWindowExW(Bar->Tray, NULL, L"Button", NULL);
+    Bar->Notify = FindWindowExW(Bar->Tray, NULL, L"TrayNotifyWnd", NULL);
+    EnumChildWindows(Bar->Tray, FindTasks, (LPARAM)Bar);
+    return Bar->Start && Bar->Notify && Bar->Toolbar;
+}
+
+static VOID
+SetAlignment(const TASKBAR *Bar, const DWORD *Value)
+{
+    LSTATUS Status;
+
+    if (Value)
+        Status = RegSetKeyValueW(HKEY_CURRENT_USER, ADVANCED_KEY, L"TaskbarAl", REG_DWORD, Value, sizeof(*Value));
+    else
+        Status = RegDeleteKeyValueW(HKEY_CURRENT_USER, ADVANCED_KEY, L"TaskbarAl");
+    ok(Status == ERROR_SUCCESS || (!Value && Status == ERROR_FILE_NOT_FOUND), "TaskbarAl was not changed: %ld\n", Status);
+    SendMessageW(Bar->Tray, WM_SETTINGCHANGE, 0, (LPARAM)L"TraySettings");
+}
+
+static VOID
+GetGroup(const TASKBAR *Bar, RECT *Tray, RECT *Group, RECT *Notify)
+{
+    RECT Tasks;
+
+    GetWindowRect(Bar->Tray, Tray);
+    GetWindowRect(Bar->Start, Group);
+    GetWindowRect(Bar->Tasks, &Tasks);
+    GetWindowRect(Bar->Notify, Notify);
+    if (Tasks.right > Tasks.left)
+        Group->right = Tasks.right;
+}
+
+static VOID
+CheckCentered(const TASKBAR *Bar, const char *Name)
+{
+    RECT Tray, Group, Notify;
+    LONG Off;
+
+    GetGroup(Bar, &Tray, &Group, &Notify);
+    Off = (Group.left - Tray.left) - (Tray.right - Group.right);
+    ok(abs(Off) <= 2, "%s: the group %s is not in the middle of the taskbar %s\n", Name, wine_dbgstr_rect(&Group),
+       wine_dbgstr_rect(&Tray));
+}
+
+static HWND
+CreateTask(const TASKBAR *Bar, UINT ShellHook, INT Index)
+{
+    PROPERTYKEY Key = { AppIdFormat, 5 };
+    IPropertyStore *Store;
+    PROPVARIANT Value;
+    WCHAR Name[40];
+    HWND Window;
+
+    wsprintfW(Name, L"LiberNT.Test.Layout.%d", Index);
+    Window = CreateWindowExW(WS_EX_APPWINDOW, L"TaskbarLayout", Name, WS_OVERLAPPEDWINDOW, 40, 40, 240, 120, NULL, NULL,
+                             GetModuleHandleW(NULL), NULL);
+    if (!Window)
+        return NULL;
+    if (SUCCEEDED(SHGetPropertyStoreForWindow(Window, &StoreId, (void **)&Store)))
+    {
+        Value.vt = VT_LPWSTR;
+        Value.pwszVal = Name;
+        IPropertyStore_SetValue(Store, &Key, &Value);
+        IPropertyStore_Release(Store);
+    }
+    SendMessageW(Bar->Tasks, ShellHook, HSHELL_WINDOWCREATED, (LPARAM)Window);
+    return Window;
+}
+
+static BOOL
+OpenLayoutTest(TASKBAR *Bar)
+{
+    if (!FindTaskbar(Bar))
+    {
+        skip("There is no taskbar\n");
+        return FALSE;
+    }
+    if (!IsThemeActive() || SendMessageW(Bar->Tray, WM_APP + 0x103, 0, 0))
+    {
+        skip("The taskbar has a layout of its own\n");
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL
+SaveAlignment(DWORD *Value)
+{
+    DWORD Size = sizeof(*Value);
+
+    return RegGetValueW(HKEY_CURRENT_USER, ADVANCED_KEY, L"TaskbarAl", RRF_RT_REG_DWORD, NULL, Value, &Size) == ERROR_SUCCESS;
+}
+
+START_TEST(TaskbarAlignment)
+{
+    static const DWORD Left = 0, Center = 1;
+    RECT Tray, Group, Notify;
+    DWORD Saved;
+    BOOL HadValue;
+    TASKBAR Bar;
+
+    if (!OpenLayoutTest(&Bar))
+        return;
+    HadValue = SaveAlignment(&Saved);
+
+    SetAlignment(&Bar, NULL);
+    CheckCentered(&Bar, "TaskbarAl absent");
+    SetAlignment(&Bar, &Left);
+    GetGroup(&Bar, &Tray, &Group, &Notify);
+    ok(Group.left == Tray.left, "TaskbarAl 0: the Start button is at %ld on a taskbar from %ld\n", Group.left, Tray.left);
+    SetAlignment(&Bar, &Center);
+    CheckCentered(&Bar, "TaskbarAl 1");
+
+    SetAlignment(&Bar, HadValue ? &Saved : NULL);
+}
+
+START_TEST(TaskbarOverflow)
+{
+    static const DWORD Center = 1;
+    UINT ShellHook = RegisterWindowMessageW(L"SHELLHOOK");
+    HWND Windows[TASK_WINDOWS] = { NULL };
+    RECT Tray, Group, Notify, Before, Start;
+    INT Index, Overlaps = 0, Centered = 0, Shifted = 0;
+    WNDCLASSW Class = { 0 };
+    DWORD Saved;
+    BOOL HadValue;
+    TASKBAR Bar;
+
+    if (!OpenLayoutTest(&Bar))
+        return;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    HadValue = SaveAlignment(&Saved);
+    SetAlignment(&Bar, &Center);
+    GetGroup(&Bar, &Tray, &Before, &Notify);
+    Class.lpfnWndProc = DefWindowProcW;
+    Class.hInstance = GetModuleHandleW(NULL);
+    Class.lpszClassName = L"TaskbarLayout";
+    RegisterClassW(&Class);
+
+    for (Index = 0; Index < TASK_WINDOWS; Index++)
+    {
+        Windows[Index] = CreateTask(&Bar, ShellHook, Index);
+        GetGroup(&Bar, &Tray, &Group, &Notify);
+        GetWindowRect(Bar.Start, &Start);
+        if (Group.right > Notify.left || Start.left < Tray.left)
+            Overlaps++;
+        if (abs((Group.left - Tray.left) - (Tray.right - Group.right)) <= 2)
+            Centered++;
+        else if (Group.right <= Notify.left)
+            Shifted++;
+    }
+    GetGroup(&Bar, &Tray, &Group, &Notify);
+    trace("%d positions in the middle, %d shifted, last %s before %s\n", Centered, Shifted, wine_dbgstr_rect(&Group),
+          wine_dbgstr_rect(&Notify));
+    ok(Overlaps == 0, "The group overlaps the notification area or leaves the taskbar %d times\n", Overlaps);
+    ok(Centered > 1, "The group did not stay in the middle while it grew\n");
+    ok(Shifted > 1, "The group did not move aside for the notification area\n");
+    ok(SendMessageW(Bar.Toolbar, TB_BUTTONCOUNT, 0, 0) >= TASK_WINDOWS, "The taskbar lost buttons\n");
+
+    for (Index = 0; Index < TASK_WINDOWS; Index++)
+    {
+        SendMessageW(Bar.Tasks, ShellHook, HSHELL_WINDOWDESTROYED, (LPARAM)Windows[Index]);
+        DestroyWindow(Windows[Index]);
+    }
+    GetGroup(&Bar, &Tray, &Group, &Notify);
+    ok(EqualRect(&Group, &Before), "The group is at %s and was at %s\n", wine_dbgstr_rect(&Group), wine_dbgstr_rect(&Before));
+    SetAlignment(&Bar, HadValue ? &Saved : NULL);
+    UnregisterClassW(L"TaskbarLayout", GetModuleHandleW(NULL));
+    CoUninitialize();
+}

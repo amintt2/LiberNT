@@ -46,6 +46,7 @@ TaskbarSettings::Load()
     bSmallIcons = ReadPreference(ADVANCED_KEY, L"TaskbarSmallIcons", TRUE);
     bShowSeconds = ReadPreference(ADVANCED_KEY, L"ShowSeconds", FALSE);
     bShowDesktopButton = ReadPreference(ADVANCED_KEY, L"TaskbarSd", TRUE);
+    bCentered = ReadPreference(ADVANCED_KEY, L"TaskbarAl", TRUE);
     bHideInactiveIcons = ReadPreference(EXPLORER_KEY, L"EnableAutotray", TRUE);
 
     if (RegGetValueW(HKEY_CURRENT_USER, PLACEMENT_KEY, L"Settings", RRF_RT_REG_BINARY, NULL, &Placement, &Size) !=

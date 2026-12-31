@@ -1026,9 +1026,8 @@ BuildTaskbar(PageBuilder &page)
                      L"TaskbarGlomming", 0, false);
     AddTaskbarToggle(page, IDS_SHOW_DESKTOP_CORNER, IDS_SHOW_DESKTOP_CORNER_DESC, L"desktop_20_regular", ADVANCED_KEY,
                      L"TaskbarSd", 1, false);
-    /* TODO: centre the taskbar buttons with the same TaskbarAl value */
     AddTaskbarToggle(page, IDS_START_CENTER, IDS_START_CENTER_DESC, L"panel_bottom_20_regular", ADVANCED_KEY,
-                     L"TaskbarAl", 0, false);
+                     L"TaskbarAl", 1, false);
 
     AddTaskbarToggle(page, IDS_TASKBAR_ALL_DISPLAYS, IDS_TASKBAR_ALL_DISPLAYS_DESC, L"desktop_20_regular", ADVANCED_KEY,
                      L"MMTaskbarEnabled", 1, false);

@@ -8,6 +8,7 @@
  */
 
 #include "precomp.h"
+#include "tasklayout.h"
 #include <math.h>
 #include <menuglyphs.h>
 #include <commoncontrols.h>
@@ -1038,6 +1039,15 @@ public:
 
 #define TRAY_MAX_SECONDARY 7
 
+static VOID
+StripGroup(INT TasksWidth, INT Height, TASKBAR_GROUP *Group)
+{
+    ZeroMemory(Group, sizeof(*Group));
+    Group->StartWidth = MulDiv(Height, 6, 5);
+    Group->TasksWidth = TasksWidth;
+    Group->CellWidth = ShellScaleForDpi(62);
+}
+
 /* The taskbar of a monitor that does not hold the main taskbar. It shows the main taskbar's task buttons and the
  * clock; its Start button opens the Start menu of the main taskbar. */
 class CSecondaryTrayWindow :
@@ -1065,6 +1075,8 @@ class CSecondaryTrayWindow :
     BOOL m_ClockSplit;
     BOOL m_ClockLeft;
     BOOL m_Placing;
+    BOOL m_StripAligning;
+    INT m_StripTasks;
     RECT m_rcPlace;
     DWORD m_Edge;
     UINT m_HideState;
@@ -1488,6 +1500,28 @@ class CSecondaryTrayWindow :
             ::SendMessageW(m_TaskSwitch, TSWM_UPDATETASKBARPOS, 0, 0);
     }
 
+    BOOL IsTaskStrip()
+    {
+        return m_StartButton.IsModernTaskbar() && IsEdgeHorizontal() && !m_PlasmaStyle;
+    }
+
+    VOID AlignStrip(const RECT *prcClient, INT Room)
+    {
+        TASKBAR_GROUP Group;
+        TASKBAR_PLACES Places;
+
+        m_StripTasks = TasksWidth();
+        StripGroup(m_StripTasks, prcClient->bottom, &Group);
+        TaskbarPlaceGroup(&Group, g_TaskbarSettings.bCentered, prcClient->right, Room, &Places);
+        m_StartButton.SetWindowPos(NULL, Places.StartLeft, 0, Group.StartWidth, prcClient->bottom,
+                                   SWP_NOZORDER | SWP_NOACTIVATE);
+        if (m_TaskSwitch != NULL)
+        {
+            ::SetWindowPos(m_TaskSwitch, NULL, Places.TasksLeft, 0, Places.TasksWidth, prcClient->bottom,
+                           SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
     VOID AlignControls()
     {
         RECT rcClient, rcClock;
@@ -1512,7 +1546,8 @@ class CSecondaryTrayWindow :
                 StartSize.cx = MulDiv(StartSize.cy, 6, 5);
         }
         StartSize.cx = min(StartSize.cx, rcClient.right);
-        m_StartButton.SetWindowPos(NULL, 0, 0, StartSize.cx, StartSize.cy, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!IsTaskStrip())
+            m_StartButton.SetWindowPos(NULL, 0, 0, StartSize.cx, StartSize.cy, SWP_NOZORDER | SWP_NOACTIVATE);
 
         SetRect(&rcClock, rcClient.right, rcClient.bottom, rcClient.right, rcClient.bottom);
         if (m_Clock != NULL)
@@ -1531,7 +1566,15 @@ class CSecondaryTrayWindow :
             ::SetWindowPos(m_Clock, NULL, rcClock.left, rcClock.top, rcClock.right - rcClock.left, rcClock.bottom - rcClock.top,
                            SWP_NOZORDER | SWP_NOACTIVATE | (GetHideClock() ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
         }
-        if (m_TaskSwitch != NULL)
+        if (IsTaskStrip())
+        {
+            m_StripAligning = TRUE;
+            AlignStrip(&rcClient, rcClock.left);
+            if (m_TaskSwitch != NULL)
+                ::SendMessageW(m_TaskSwitch, TSWM_UPDATETASKBARPOS, 0, 0);
+            m_StripAligning = FALSE;
+        }
+        else if (m_TaskSwitch != NULL)
         {
             INT Left = Horizontal ? StartSize.cx + GetSystemMetrics(SM_CXSIZEFRAME) : 0;
             INT Top = Horizontal ? 0 : StartSize.cy + GetSystemMetrics(SM_CYSIZEFRAME);
@@ -1577,6 +1620,8 @@ public:
           m_ClockSplit(FALSE),
           m_ClockLeft(FALSE),
           m_Placing(FALSE),
+          m_StripAligning(FALSE),
+          m_StripTasks(-1),
           m_Edge(ABE_BOTTOM),
           m_HideState(AUTOHIDE_SHOWN),
           m_HideOffset(0),
@@ -1874,7 +1919,14 @@ public:
     {
         if (m_Dock && m_TaskSwitch != NULL)
             Place();
+        else if (m_TaskSwitch != NULL && !m_StripAligning && IsTaskStrip() && TasksWidth() != m_StripTasks)
+            AlignControls();
         return 0;
+    }
+
+    LRESULT OnIsTaskStrip(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return IsTaskStrip();
     }
 
     LRESULT OnCtlColorBtn(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -1956,6 +2008,7 @@ public:
         MESSAGE_HANDLER(TWM_OPENSTARTMENU, OnOpenStartMenu)
         MESSAGE_HANDLER(TWM_GETDOCKCELL, OnGetDockCell)
         MESSAGE_HANDLER(TWM_DOCKCONTENTCHANGED, OnDockContentChanged)
+        MESSAGE_HANDLER(TWM_ISTASKSTRIP, OnIsTaskStrip)
         MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
         MESSAGE_HANDLER(WM_TIMER, OnTimer)
     END_MSG_MAP()
@@ -2188,6 +2241,8 @@ class CTrayWindow :
     HLNTSTYLE m_PlasmaStyle;
     BOOL m_Dock;
     BOOL m_DockRelayout;
+    BOOL m_StripAligning;
+    INT m_StripTasks;
     BOOL m_TrayPanelDeferred;
     INT m_DockHeight;
     LNT_PANEL_ALIGNMENT m_DockAlign;
@@ -2279,6 +2334,8 @@ public:
         m_PlasmaStyle(NULL),
         m_Dock(FALSE),
         m_DockRelayout(FALSE),
+        m_StripAligning(FALSE),
+        m_StripTasks(-1),
         m_TrayPanelDeferred(FALSE),
         m_DockHeight(0),
         m_DockAlign(LntPanelAlignCenter),
@@ -3746,6 +3803,12 @@ ChangePos:
     {
         RECT rcScreen, rcOld, rcNew;
 
+        if (IsTaskStrip() && !m_StripAligning && m_TaskSwitch &&
+            (INT)::SendMessageW(m_TaskSwitch, TSWM_GETIDEALWIDTH, 0, 0) != m_StripTasks)
+        {
+            AlignControls(NULL);
+            return 0;
+        }
         if (!m_Dock || m_Position != ABE_BOTTOM || m_DockRelayout)
             return 0;
         m_DockRelayout = TRUE;
@@ -3759,6 +3822,16 @@ ChangePos:
             AlignControls(NULL);
         m_DockRelayout = FALSE;
         return 0;
+    }
+
+    BOOL IsTaskStrip()
+    {
+        return m_StartButton.IsModernTaskbar() && IsPosHorizontal() && !m_PlasmaStyle;
+    }
+
+    LRESULT OnIsTaskStrip(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return IsTaskStrip();
     }
 
     LRESULT OnThemeRelayout(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -3919,7 +3992,7 @@ ChangePos:
             StartSize.cy = rcClient.bottom;
             StartSize.cx = MulDiv(StartSize.cy, 6, 5);
         }
-        BOOL Dock = m_Dock && Horizontal;
+        BOOL Dock = m_Dock && Horizontal, Strip = IsTaskStrip();
         INT DockPad = DockInset(), DockCell = DockCellSize(), DockSpacing = DockScale(2);
         INT BarLeft = 0, BarRight = rcClient.right;
         POINT ptStart = { 0, 0 };
@@ -3936,7 +4009,7 @@ ChangePos:
             ptStart.y = (rcClient.bottom - DockCell) / 2;
         }
 
-        if (m_StartButton.m_hWnd != NULL)
+        if (m_StartButton.m_hWnd != NULL && !Strip)
         {
             /* Resize and reposition the button */
             dwp = m_StartButton.DeferWindowPos(dwp,
@@ -3997,6 +4070,27 @@ ChangePos:
             }
         }
 
+        TASKBAR_PLACES Places = { 0 };
+
+        if (Strip)
+        {
+            TASKBAR_GROUP Group;
+
+            m_StripTasks = m_TaskSwitch ? (INT)::SendMessageW(m_TaskSwitch, TSWM_GETIDEALWIDTH, 0, 0) : 0;
+            StripGroup(m_StripTasks, rcClient.bottom, &Group);
+            TaskbarPlaceGroup(&Group, g_TaskbarSettings.bCentered, rcClient.right, ptTrayNotify.x, &Places);
+            if (m_StartButton.m_hWnd != NULL)
+            {
+                dwp = m_StartButton.DeferWindowPos(dwp, NULL, Places.StartLeft, 0, Group.StartWidth, rcClient.bottom,
+                                                   SWP_NOZORDER | SWP_NOACTIVATE);
+                if (dwp == NULL)
+                {
+                    ERR("DeferWindowPos for start button failed. lastErr=%d\n", GetLastError());
+                    return;
+                }
+            }
+        }
+
         /* Resize/Move the rebar control */
         if (m_Rebar != NULL)
         {
@@ -4013,6 +4107,12 @@ ChangePos:
                                            DockBandChrome()
                                          : ptTrayNotify.x - ptRebar.x;
                 szRebar.cy = DockCell;
+            }
+            else if (Strip)
+            {
+                ptRebar.x = Places.TasksLeft;
+                szRebar.cx = Places.TasksWidth + (Places.TasksWidth > 0 ? DockBandChrome() : 0);
+                szRebar.cy = rcClient.bottom;
             }
             else if (Horizontal)
             {
@@ -4040,13 +4140,29 @@ ChangePos:
         if (dwp != NULL)
             EndDeferWindowPos(dwp);
 
+        if (Strip && m_Rebar != NULL && m_TaskSwitch != NULL && Places.TasksWidth > 0)
+        {
+            RECT Tasks, Bar;
+
+            if (::GetClientRect(m_TaskSwitch, &Tasks) && ::GetClientRect(m_Rebar, &Bar) &&
+                Tasks.right != Places.TasksWidth)
+            {
+                ::SetWindowPos(m_Rebar, NULL, 0, 0, Bar.right + Places.TasksWidth - Tasks.right, Bar.bottom,
+                               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+
         if (m_TraySplit && !m_TrayPanelDeferred)
             AlignTrayPanel();
 
         if (m_TaskSwitch != NULL)
         {
+            BOOL Aligning = m_StripAligning;
+
             /* Update the task switch window configuration */
+            m_StripAligning = Strip;
             SendMessage(m_TaskSwitch, TSWM_UPDATETASKBARPOS, 0, 0);
+            m_StripAligning = Aligning;
         }
     }
 
@@ -6668,6 +6784,12 @@ HandleTrayContextMenu:
         /* Adjust taskbar size */
         CheckTrayWndPosition();
 
+        if (newSettings->bCentered != g_TaskbarSettings.bCentered)
+        {
+            g_TaskbarSettings.bCentered = newSettings->bCentered;
+            AlignControls(NULL);
+        }
+
         g_TaskbarSettings.Save();
         UpdateSecondaryTrays();
         return 0;
@@ -6714,6 +6836,7 @@ HandleTrayContextMenu:
         MESSAGE_HANDLER(WM_APP_THEME_RELAYOUT, OnThemeRelayout)
         MESSAGE_HANDLER(TWM_DOCKCONTENTCHANGED, OnDockContentChanged)
         MESSAGE_HANDLER(TWM_GETDOCKCELL, OnGetDockCell)
+        MESSAGE_HANDLER(TWM_ISTASKSTRIP, OnIsTaskStrip)
         MESSAGE_HANDLER(TWM_UPDATEDOCKSOLID, OnUpdateDockSolid)
         MESSAGE_HANDLER(TWM_SETDOCKPROGRESS, OnSetDockProgress)
         MESSAGE_HANDLER(TWM_HOLDDOCKBAND, OnHoldDockBand)

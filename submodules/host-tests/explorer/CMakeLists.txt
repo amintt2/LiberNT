@@ -149,6 +149,11 @@ target_include_directories(explorer_tray_icon_alpha PRIVATE ${LIBERNT_HOST_SOURC
 target_compile_options(explorer_tray_icon_alpha PRIVATE -Wall -Wextra -Werror)
 add_test(NAME explorer.tray_icon_alpha COMMAND explorer_tray_icon_alpha)
 
+add_executable(explorer_task_layout t_task_layout.c)
+target_include_directories(explorer_task_layout PRIVATE ${LIBERNT_HOST_SOURCE_ROOT})
+target_compile_options(explorer_task_layout PRIVATE -Wall -Wextra -Werror)
+add_test(NAME explorer.task_layout COMMAND explorer_task_layout)
+
 set(clock "${CMAKE_CURRENT_BINARY_DIR}/tray_update.h")
 set(calendar "${CMAKE_CURRENT_BINARY_DIR}/plasma_cells.h")
 set(refresh "${CMAKE_CURRENT_BINARY_DIR}/plasma_update.h")
