@@ -49,6 +49,12 @@ static void TestRandom(void)
     ok(Status == STATUS_INVALID_HANDLE, "A hash as a generator: 0x%08lx\n", Status);
     Status = BCryptGenRandom(NULL, First, sizeof(First), BCRYPT_USE_SYSTEM_PREFERRED_RNG | 0x8000);
     ok(Status == STATUS_INVALID_PARAMETER, "Unknown flag: 0x%08lx\n", Status);
+    /* Learn, BCryptGenRandom: hAlgorithm must be NULL with this flag. The status is not documented. */
+    Status = BCryptGenRandom(BCRYPT_RNG_ALG_HANDLE, First, sizeof(First), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    ok(Status != STATUS_SUCCESS && !memcmp(First, Second, sizeof(First)),
+       "A handle with the system generator: 0x%08lx\n", Status);
+    Status = BCryptGenRandom(NULL, First, sizeof(First), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    ok(Status == STATUS_SUCCESS && memcmp(First, Second, sizeof(First)), "The system generator: 0x%08lx\n", Status);
     Status = BCryptGenRandom(BCRYPT_RNG_ALG_HANDLE, First, sizeof(First), BCRYPT_RNG_USE_ENTROPY_IN_BUFFER);
     ok(Status == STATUS_SUCCESS, "Entropy flag: 0x%08lx\n", Status);
     Status = BCryptGenRandom(BCRYPT_RNG_ALG_HANDLE, Second, sizeof(Second), 0);

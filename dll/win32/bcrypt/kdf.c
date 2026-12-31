@@ -101,7 +101,7 @@ KdfHasGenericParameter(const BCryptBufferDesc *List)
     return FALSE;
 }
 
-static NTSTATUS
+NTSTATUS
 KdfJoin(const KDF_SECRET *Parts, ULONG Count, UCHAR **Data, ULONG *Size)
 {
     ULONG Index, Offset = 0;
@@ -189,15 +189,21 @@ KdfConcat(PCSYMCRYPT_HASH Hash, const KDF_SECRET *Secret, const KDF_PARAMETERS *
 }
 
 NTSTATUS
-KdfDeriveConcat(PCSYMCRYPT_HASH Hash, const KDF_SECRET *Secret, const BCryptBufferDesc *List, UCHAR *Output, ULONG Size)
+KdfDeriveConcat(PCSYMCRYPT_HASH Hash, const KDF_SECRET *Secret, const BCryptBufferDesc *List, UCHAR *Output, ULONG Size,
+                ULONG *Result)
 {
     KDF_PARAMETERS Parameters;
     NTSTATUS Status;
 
-    if (!Output || !Size)
+    if (Output && !Size)
         return STATUS_INVALID_PARAMETER;
     Status = KdfReadParameters(List, KDF_CONCAT_REQUIRED, KDF_CONCAT_OPTIONAL, &Parameters);
-    return Status ? Status : KdfConcat(Hash, Secret, &Parameters, Output, Size);
+    if (!Status && Output)
+        Status = KdfConcat(Hash, Secret, &Parameters, Output, Size);
+    /* TODO: INFO_NEEDED: the size that Windows 11 returns without a buffer; the caller may choose any other size */
+    if (!Status)
+        *Result = Output ? Size : (ULONG)SymCryptHashResultSize(Hash);
+    return Status;
 }
 
 NTSTATUS
@@ -276,7 +282,7 @@ KdfDerive(KDF_TYPE Type, const KDF_SECRET *Secret, const BCryptBufferDesc *List,
     if (!Output || !Size || (Flags && (Type != KdfCapi || Flags != BCRYPT_CAPI_AES_FLAG)))
         return STATUS_INVALID_PARAMETER;
     if (Type == KdfPbkdf2)
-        Optional = KDF_BIT(KDF_ITERATION_COUNT) | (Generic ? KDF_BIT(KDF_GENERIC_PARAMETER) : KDF_BIT(KDF_SALT));
+        Required |= Generic ? KDF_BIT(KDF_GENERIC_PARAMETER) : KDF_BIT(KDF_SALT);
     else if (Type == KdfSp800108)
         Required |= Generic ? KDF_BIT(KDF_GENERIC_PARAMETER) : KDF_BIT(KDF_LABEL) | KDF_BIT(KDF_CONTEXT);
     else if (Type == KdfSp80056a)
@@ -285,7 +291,9 @@ KdfDerive(KDF_TYPE Type, const KDF_SECRET *Secret, const BCryptBufferDesc *List,
         Required = KDF_BIT(KDF_TLS_PRF_LABEL) | KDF_BIT(KDF_TLS_PRF_SEED);
     else if (Type == KdfTls12)
         Required |= KDF_BIT(KDF_TLS_PRF_LABEL) | KDF_BIT(KDF_TLS_PRF_SEED);
-    if (Type == KdfSp80056a && !Generic)
+    if (Type == KdfPbkdf2)
+        Optional = KDF_BIT(KDF_ITERATION_COUNT);
+    else if (Type == KdfSp80056a && !Generic)
         Optional = KDF_CONCAT_OPTIONAL;
 
     Status = KdfReadParameters(List, Required, Optional, &Parameters);
@@ -361,7 +369,8 @@ HkdfSetProperty(HKDF_STATE *State, const KDF_SECRET *Secret, PCWSTR Property, co
 }
 
 NTSTATUS
-HkdfDerive(const HKDF_STATE *State, const KDF_SECRET *Secret, const BCryptBufferDesc *List, UCHAR *Output, ULONG Size)
+HkdfDerive(const HKDF_STATE *State, const KDF_SECRET *Secret, const BCryptBufferDesc *List, UCHAR *Output, ULONG Size,
+           ULONG *Result)
 {
     SYMCRYPT_HKDF_EXPANDED_KEY Key;
     KDF_PARAMETERS Parameters;
@@ -370,11 +379,14 @@ HkdfDerive(const HKDF_STATE *State, const KDF_SECRET *Secret, const BCryptBuffer
 
     if (!State->Finalized)
         return STATUS_INVALID_HANDLE;
-    if (!Output || !Size)
+    if (Output && !Size)
         return STATUS_INVALID_PARAMETER;
     Status = KdfReadParameters(List, 0, KDF_BIT(KDF_HKDF_INFO), &Parameters);
     if (Status)
         return Status;
+    *Result = Output ? Size : (ULONG)State->Mac->resultSize;
+    if (!Output)
+        return STATUS_SUCCESS;
     Error = SymCryptHkdfPrkExpandKey(&Key, State->Mac, State->SecretIsPrk ? Secret->Data : State->Prk,
                                      State->SecretIsPrk ? Secret->Size : State->Mac->resultSize);
     if (!Error)

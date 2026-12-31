@@ -260,6 +260,42 @@ static void DsaKeySize(void)
     ok(Status == STATUS_INVALID_PARAMETER && !Key, "A DSA size that wraps around: 0x%08lx\n", Status);
 }
 
+static void ProductOfKeySize(void)
+{
+    struct { BCRYPT_DSA_KEY_BLOB Header; UCHAR Data[4]; } Dsa = { { BCRYPT_DSA_PUBLIC_MAGIC, 0x80000000 } };
+    struct { BCRYPT_DH_KEY_BLOB Header; UCHAR Data[4]; } Dh = { { BCRYPT_DH_PUBLIC_MAGIC, 0x80000000 } };
+    BCRYPT_KEY_HANDLE Key = NULL;
+    NTSTATUS Status;
+
+    Status = BCryptImportKeyPair(BCRYPT_DSA_ALG_HANDLE, NULL, BCRYPT_DSA_PUBLIC_BLOB, &Key, (PUCHAR)&Dsa,
+                                 sizeof(Dsa.Header) + 0x80000000, 0);
+    ok(Status == STATUS_INVALID_PARAMETER && !Key, "DSA: three times the size wraps around: 0x%08lx\n", Status);
+    Status = BCryptImportKeyPair(BCRYPT_DH_ALG_HANDLE, NULL, BCRYPT_DH_PUBLIC_BLOB, &Key, (PUCHAR)&Dh,
+                                 sizeof(Dh.Header) + 0x80000000, 0);
+    ok(Status == STATUS_INVALID_PARAMETER && !Key, "DH: three times the size wraps around: 0x%08lx\n", Status);
+}
+
+static void LabelSizeWraps(void)
+{
+    BCryptBuffer Buffers[2] = { { 0xffffffff, KDF_TLS_PRF_LABEL, "x" }, { 64, KDF_TLS_PRF_SEED } };
+    BCryptBufferDesc List = { BCRYPTBUFFER_VERSION, 2, Buffers };
+    BCRYPT_SECRET_HANDLE Secret = NULL;
+    BCRYPT_KEY_HANDLE Key = NULL;
+    UCHAR Output[48], Seed[64] = { 0 };
+    NTSTATUS Status;
+    ULONG Size;
+
+    Buffers[1].pvBuffer = Seed;
+    BCryptGenerateKeyPair(BCRYPT_ECDH_P256_ALG_HANDLE, &Key, 256, 0);
+    BCryptFinalizeKeyPair(Key, 0);
+    Status = BCryptSecretAgreement(Key, Key, &Secret, 0);
+    ok(Status == STATUS_SUCCESS, "Agreement: 0x%08lx\n", Status);
+    Status = BCryptDeriveKey(Secret, BCRYPT_KDF_TLS_PRF, &List, Output, sizeof(Output), &Size, 0);
+    ok(Status == STATUS_INVALID_PARAMETER, "A label size that wraps around: 0x%08lx\n", Status);
+    BCryptDestroySecret(Secret);
+    BCryptDestroyKey(Key);
+}
+
 static void AlgorithmAsHash(void)
 {
     UCHAR Data[4] = { 0 };
@@ -294,7 +330,7 @@ static void CapiWithoutHash(void)
 static void (*const Cases[])(void) =
 {
     RsaPrimeSizes, RsaShortExponent, KeyDataSize, DhKeySize, DsaKeySize, AlgorithmAsHash, UnfinishedAgreement,
-    CapiWithoutHash
+    CapiWithoutHash, ProductOfKeySize, LabelSizeWraps
 };
 
 START_TEST(KeyChecks)

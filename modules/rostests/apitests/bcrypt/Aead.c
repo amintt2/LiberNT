@@ -258,6 +258,7 @@ static void TestGcmChain(void)
 
         StartChain(&Info, MacContext, ChainTag);
         ChainTag[3] ^= 4;
+        memset(Output, 0xcc, sizeof(Output));
         Status = BCryptDecrypt(Key, Split ? Cipher : NULL, Split, &Info, Iv, sizeof(Iv), Split ? Output : NULL, Split,
                                &First, 0);
         ok(Status == STATUS_SUCCESS, "Split %lu: decrypt: 0x%08lx\n", Split, Status);
@@ -267,6 +268,9 @@ static void TestGcmChain(void)
         Status = BCryptDecrypt(Key, Cipher + Split, PlainSize - Split, &Info, Iv, sizeof(Iv), Output + Split,
                                PlainSize - Split, &Size, 0);
         ok(Status == STATUS_AUTH_TAG_MISMATCH, "Split %lu: wrong tag at the end: 0x%08lx\n", Split, Status);
+        ok(IsFilled(Output + Split, PlainSize - Split, 0), "Split %lu: the last call left plain text\n", Split);
+        ok(!memcmp(Output, Plain, Split), "Split %lu: the last call changed the output of the first one\n", Split);
+        ok(IsFilled(Output + PlainSize, sizeof(Output) - PlainSize, 0xcc), "Split %lu: wrote after the data\n", Split);
 
         StartChain(&Info, MacContext, ChainTag);
         ChainTag[3] ^= 4;

@@ -856,6 +856,7 @@ NTSTATUS WINAPI BCryptGenRandom( BCRYPT_ALG_HANDLE handle, UCHAR *buffer, ULONG 
         return STATUS_INVALID_HANDLE;
     if (!buffer || (flags & ~(BCRYPT_USE_SYSTEM_PREFERRED_RNG | BCRYPT_RNG_USE_ENTROPY_IN_BUFFER)))
         return STATUS_INVALID_PARAMETER;
+    if (handle && (flags & BCRYPT_USE_SYSTEM_PREFERRED_RNG)) return STATUS_INVALID_PARAMETER;
     if (count && !RtlGenRandom( buffer, count )) return STATUS_INTERNAL_ERROR;
     return STATUS_SUCCESS;
 }
@@ -1914,6 +1915,7 @@ static NTSTATUS create_cmac( const struct algorithm *alg, const UCHAR *secret, U
     if ((alg->flags | flags) & BCRYPT_HASH_REUSABLE_FLAG) hash->flags = HASH_FLAG_REUSABLE;
     if (SymCryptAesCmacExpandKey( &hash->cmac->key, secret, secret_len ))
     {
+        secure_zero( hash->cmac, sizeof(*hash->cmac) );
         SymCryptCallbackFree( hash->cmac );
         free( hash );
         return STATUS_INTERNAL_ERROR;
@@ -2007,6 +2009,9 @@ NTSTATUS WINAPI BCryptDuplicateHash( BCRYPT_HASH_HANDLE handle, BCRYPT_HASH_HAND
     memcpy( hash_copy, hash_orig, sizeof(*hash_orig) );
     if (hash_orig->secret && !(hash_copy->secret = malloc( hash_orig->secret_len )))
     {
+#ifdef __LIBERNT__
+        secure_zero( hash_copy, sizeof(*hash_copy) );
+#endif
         free( hash_copy );
         return STATUS_NO_MEMORY;
     }
@@ -2182,6 +2187,13 @@ NTSTATUS WINAPI BCryptHash( BCRYPT_ALG_HANDLE handle, UCHAR *secret, ULONG secre
 }
 
 #ifdef __LIBERNT__
+static BOOL is_multi_hash_alg( BCRYPT_ALG_HANDLE handle, const struct algorithm *alg )
+{
+    if (!alg || builtin_algorithms[alg->id].class != BCRYPT_HASH_INTERFACE) return FALSE;
+    if ((alg->flags & BCRYPT_ALG_HANDLE_HMAC_FLAG) && (alg->id == ALG_ID_MD2 || alg->id == ALG_ID_MD4)) return FALSE;
+    return is_alg_pseudo_handle( handle ) || (alg->flags & BCRYPT_MULTI_FLAG);
+}
+
 NTSTATUS WINAPI BCryptCreateMultiHash( BCRYPT_ALG_HANDLE handle, BCRYPT_HASH_HANDLE *ret_handle, ULONG count,
                                        UCHAR *object, ULONG object_len, UCHAR *secret, ULONG secret_len, ULONG flags )
 {
@@ -2192,9 +2204,12 @@ NTSTATUS WINAPI BCryptCreateMultiHash( BCRYPT_ALG_HANDLE handle, BCRYPT_HASH_HAN
     TRACE( "%p, %p, %lu, %p, %lu, %p, %lu, %#lx\n", handle, ret_handle, count, object, object_len, secret, secret_len,
            flags );
 
-    if (!alg || !(alg->flags & BCRYPT_MULTI_FLAG)) return STATUS_INVALID_HANDLE;
+    if (!is_multi_hash_alg( handle, alg )) return STATUS_INVALID_HANDLE;
     if (!ret_handle || !count || count > MAXLONG / sizeof(multi->hashes[0]) || (flags & ~BCRYPT_HASH_REUSABLE_FLAG))
         return STATUS_INVALID_PARAMETER;
+    if (!object && object_len) return STATUS_INVALID_PARAMETER;
+    if (object && object_len < sizeof(*multi) + (UINT64)count * builtin_algorithms[alg->id].object_length)
+        return STATUS_BUFFER_TOO_SMALL;
 
     if (!(multi = calloc( 1, FIELD_OFFSET( struct multi_hash, hashes ) + (SIZE_T)count * sizeof(multi->hashes[0]) )))
         return STATUS_NO_MEMORY;
@@ -2412,6 +2427,7 @@ static NTSTATUS encrypt_legacy( struct key *key, const UCHAR *input, ULONG input
             memcpy( buf, input + offset, bytes_left );
             memset( buf + bytes_left, block_size - bytes_left, block_size - bytes_left );
             SymCryptEcbEncrypt( cipher, expanded, buf, output + offset, block_size );
+            secure_zero( buf, sizeof(buf) );
         }
         return STATUS_SUCCESS;
     }
@@ -2438,6 +2454,7 @@ static NTSTATUS encrypt_legacy( struct key *key, const UCHAR *input, ULONG input
             SymCryptCfbEncrypt( cipher, 1, expanded, key->s.vector, buf, out, block_size );
         else
             SymCryptCbcEncrypt( cipher, expanded, key->s.vector, buf, out, block_size );
+        secure_zero( buf, sizeof(buf) );
     }
     else if (bytes_left)
         SymCryptCfbEncrypt( cipher, 1, expanded, key->s.vector, in, out, bytes_left );
@@ -3143,6 +3160,9 @@ static NTSTATUS encrypt_aes_ecb( const struct key *key, const UCHAR *input, ULON
         memset( buf + bytes_left, block_size - bytes_left, block_size - bytes_left );
 
         SymCryptEcbEncrypt( SymCryptAesBlockCipher, &key->s.aes.handle, buf, output + offset, block_size );
+#ifdef __LIBERNT__
+        secure_zero( buf, sizeof(buf) );
+#endif
     }
 
     return STATUS_SUCCESS;
@@ -3212,6 +3232,9 @@ static NTSTATUS encrypt_aes_vector( struct key *key, const UCHAR *input, ULONG i
             SymCryptCfbEncrypt( SymCryptAesBlockCipher, 1, &key->s.aes.handle, key->s.vector, buf, out, block_size );
         else
             SymCryptCbcEncrypt( SymCryptAesBlockCipher, &key->s.aes.handle, key->s.vector, buf, out, block_size );
+#ifdef __LIBERNT__
+        secure_zero( buf, sizeof(buf) );
+#endif
     }
     else if (bytes_left)
         SymCryptCfbEncrypt( SymCryptAesBlockCipher, 1, &key->s.aes.handle, key->s.vector, in, out, bytes_left );
@@ -3482,8 +3505,17 @@ static NTSTATUS export_symmetric_key( const struct key *key, const struct key *e
         if (output)
         {
             if (output_len < size) return STATUS_BUFFER_TOO_SMALL;
+#ifdef __LIBERNT__
+            if ((status = wrap_aes( encrypt_key->s.secret, encrypt_key->s.secret_len, key->s.secret,
+                                    key->s.secret_len, output )))
+            {
+                secure_zero( output, size );
+                return status;
+            }
+#else
             if ((status = wrap_aes( encrypt_key->s.secret, encrypt_key->s.secret_len, key->s.secret,
                                     key->s.secret_len, output ))) return status;
+#endif
         }
         return STATUS_SUCCESS;
     }
@@ -3906,7 +3938,7 @@ static NTSTATUS import_rsa_key( enum alg_id alg, const UCHAR *input, ULONG input
     else if (blob->Magic != BCRYPT_RSAPUBLIC_MAGIC) return STATUS_NOT_SUPPORTED;
 
 #ifdef __LIBERNT__
-    if (blob->cbPublicExp > sizeof(exp64)) return NTE_BAD_DATA;
+    if (blob->cbPublicExp > sizeof(exp64) || blob->cbModulus > MAXLONG / 8) return NTE_BAD_DATA;
 
     size = sizeof(*blob) + (UINT64)blob->cbPublicExp + blob->cbModulus;
     if (key_flags & KEY_FLAG_PRIVATE) size += (UINT64)blob->cbPrime1 + blob->cbPrime2;
@@ -4368,7 +4400,7 @@ static NTSTATUS import_dsa_key( enum alg_id alg, const UCHAR *input, ULONG input
     else if (blob->dwMagic != BCRYPT_DSA_PUBLIC_MAGIC) return STATUS_NOT_SUPPORTED;
 
 #ifdef __LIBERNT__
-    if (blob->cbKey > input_len) return STATUS_INVALID_PARAMETER;
+    if (blob->cbKey > input_len || blob->cbKey > MAXLONG / 8) return STATUS_INVALID_PARAMETER;
 #endif
     size = sizeof(*blob) + blob->cbKey * 3;
     if (key_flags & KEY_FLAG_PRIVATE) size += 20;
@@ -4499,7 +4531,7 @@ static NTSTATUS import_dh_key( enum alg_id alg, const UCHAR *input, ULONG input_
     else if (blob->dwMagic != BCRYPT_DH_PUBLIC_MAGIC) return STATUS_NOT_SUPPORTED;
 
 #ifdef __LIBERNT__
-    if (blob->cbKey > input_len) return STATUS_INVALID_PARAMETER;
+    if (blob->cbKey > input_len || blob->cbKey > MAXLONG / 8) return STATUS_INVALID_PARAMETER;
 #endif
     size = sizeof(*blob) + blob->cbKey * 3;
     if (key_flags & KEY_FLAG_PRIVATE) size += blob->cbKey;
@@ -5163,11 +5195,35 @@ NTSTATUS WINAPI BCryptDestroyKey( BCRYPT_KEY_HANDLE handle )
 }
 
 #ifdef __LIBERNT__
+/* An ALG_ID can look like a pseudo-handle or a pointer, but it is larger than the one and smaller than the other */
+static const struct algorithm *get_capi_target( BCRYPT_ALG_HANDLE handle )
+{
+    const struct algorithm *alg;
+
+    switch ((ULONG_PTR)handle)
+    {
+    case CALG_AES:
+    case CALG_AES_128:
+    case CALG_AES_192:
+    case CALG_AES_256:  return get_alg_object( BCRYPT_AES_CBC_ALG_HANDLE );
+    case CALG_3DES:     return get_alg_object( BCRYPT_3DES_CBC_ALG_HANDLE );
+    case CALG_3DES_112: return get_alg_object( BCRYPT_3DES_112_CBC_ALG_HANDLE );
+    case CALG_DES:      return get_alg_object( BCRYPT_DES_CBC_ALG_HANDLE );
+    case CALG_DESX:     return get_alg_object( BCRYPT_DESX_CBC_ALG_HANDLE );
+    case CALG_RC2:      return get_alg_object( BCRYPT_RC2_CBC_ALG_HANDLE );
+    case CALG_RC4:      return get_alg_object( BCRYPT_RC4_ALG_HANDLE );
+    default:            break;
+    }
+    if ((ULONG_PTR)handle <= 0xffff && !is_alg_pseudo_handle( handle )) return NULL;
+    alg = get_alg_object( handle );
+    return alg && builtin_algorithms[alg->id].class == BCRYPT_CIPHER_INTERFACE ? alg : NULL;
+}
+
 NTSTATUS WINAPI BCryptDeriveKeyCapi( BCRYPT_HASH_HANDLE handle, BCRYPT_ALG_HANDLE halg, UCHAR *key, ULONG keylen,
                                      ULONG flags )
 {
     struct hash *hash = get_hash_object( handle );
-    const struct algorithm *target = get_alg_object( halg );
+    const struct algorithm *target = halg ? get_capi_target( halg ) : NULL;
     UCHAR buf[MAX_HASH_OUTPUT_BYTES];
     BOOL expand = FALSE;
     NTSTATUS status;
@@ -5175,9 +5231,8 @@ NTSTATUS WINAPI BCryptDeriveKeyCapi( BCRYPT_HASH_HANDLE handle, BCRYPT_ALG_HANDL
     TRACE( "%p, %p, %p, %lu, %#lx\n", handle, halg, key, keylen, flags );
 
     if (!hash || (hash->flags & HASH_FLAG_FINISHED)) return STATUS_INVALID_HANDLE;
-    if (halg && (!target || builtin_algorithms[target->id].class != BCRYPT_CIPHER_INTERFACE))
-        return STATUS_INVALID_HANDLE;
-    if (!key || !keylen || keylen > hash->len * 2) return STATUS_INVALID_PARAMETER;
+    if (halg && !target) return STATUS_INVALID_HANDLE;
+    if (!key || !keylen || keylen > hash->len * 2 || flags) return STATUS_INVALID_PARAMETER;
     if (target && (target->id == ALG_ID_AES || target->id == ALG_ID_3DES))
         expand = hash->alg_id != ALG_ID_SHA256 && hash->alg_id != ALG_ID_SHA384 && hash->alg_id != ALG_ID_SHA512;
     if (hash->cmac || ((hash->flags & HASH_FLAG_HMAC) && (expand || keylen > hash->len))) return STATUS_NOT_SUPPORTED;
@@ -5497,20 +5552,6 @@ static NTSTATUS get_kdf_params( const BCryptBufferDesc *desc, struct kdf_params 
     return STATUS_SUCCESS;
 }
 
-static UCHAR *kdf_concat( const BCryptBuffer *first, const UCHAR *middle, ULONG middle_len, const BCryptBuffer *last,
-                          ULONG *len )
-{
-    ULONG first_len = first ? first->cbBuffer : 0, last_len = last ? last->cbBuffer : 0;
-    UCHAR *data;
-
-    *len = first_len + middle_len + last_len;
-    if (!(data = malloc( *len + 1 ))) return NULL;
-    if (first_len) memcpy( data, first->pvBuffer, first_len );
-    if (middle_len) memcpy( data + first_len, middle, middle_len );
-    if (last_len) memcpy( data + first_len + middle_len, last->pvBuffer, last_len );
-    return data;
-}
-
 static NTSTATUS kdf_hash( BCRYPT_ALG_HANDLE handle, const UCHAR *key, ULONG key_len, UCHAR *data, ULONG data_len,
                           UCHAR *output )
 {
@@ -5551,11 +5592,10 @@ static NTSTATUS derive_key_hash_hmac( const struct secret *secret, const BCryptB
     status = kdf_hash( handle, key, key_len, data, data_len, hash );
     secure_zero( data, data_len );
     free( data );
-    if (status) return status;
-
     len = min( len, output_len );
-    memcpy( output, hash, len );
+    if (!status) memcpy( output, hash, len );
     secure_zero( hash, sizeof(hash) );
+    if (status) return status;
     *ret_len = len;
     return STATUS_SUCCESS;
 }
@@ -5567,7 +5607,7 @@ static NTSTATUS tls_p_hash( BCRYPT_ALG_HANDLE hmac, const UCHAR *secret, ULONG s
     ULONG hash_len = builtin_algorithms[get_alg_object( hmac )->id].hash_length, done, chunk;
     NTSTATUS status;
 
-    if (!(data = malloc( hash_len + label_seed_len ))) return STATUS_NO_MEMORY;
+    if (!(data = malloc( (SIZE_T)hash_len + label_seed_len ))) return STATUS_NO_MEMORY;
     memcpy( data, label_seed, label_seed_len );
     status = kdf_hash( hmac, secret, secret_len, data, label_seed_len, a );
     for (done = 0; !status && done < output_len; done += chunk)
@@ -5579,6 +5619,9 @@ static NTSTATUS tls_p_hash( BCRYPT_ALG_HANDLE hmac, const UCHAR *secret, ULONG s
         memcpy( output + done, block, chunk );
         status = kdf_hash( hmac, secret, secret_len, a, hash_len, a );
     }
+    secure_zero( data, hash_len );
+    secure_zero( a, sizeof(a) );
+    secure_zero( block, sizeof(block) );
     free( data );
     return status;
 }
@@ -5589,6 +5632,7 @@ static NTSTATUS derive_key_tls_prf( const struct secret *secret, const BCryptBuf
     struct kdf_params params;
     ULONG protocol = TLS_PRF_LEGACY_PROTOCOL, label_seed_len, i;
     UCHAR *label_seed, md5[TLS_PRF_OUTPUT_LENGTH], sha1[TLS_PRF_OUTPUT_LENGTH];
+    KDF_SECRET parts[2];
     NTSTATUS status;
 
     if ((status = get_kdf_params( desc, &params ))) return status;
@@ -5605,8 +5649,11 @@ static NTSTATUS derive_key_tls_prf( const struct secret *secret, const BCryptBuf
     }
     if (output_len != TLS_PRF_OUTPUT_LENGTH) return STATUS_INVALID_PARAMETER;
 
-    if (!(label_seed = kdf_concat( params.label, params.seed->pvBuffer, params.seed->cbBuffer, NULL, &label_seed_len )))
-        return STATUS_NO_MEMORY;
+    parts[0].Data = params.label->pvBuffer;
+    parts[0].Size = params.label->cbBuffer;
+    parts[1].Data = params.seed->pvBuffer;
+    parts[1].Size = params.seed->cbBuffer;
+    if ((status = KdfJoin( parts, ARRAY_SIZE(parts), &label_seed, &label_seed_len ))) return status;
     if (protocol == 0x0300 || protocol == 0x0301 || protocol == 0x0302 || protocol == 0xfeff)
     {
         ULONG half = (secret->derived_key_len + 1) / 2;
@@ -5618,6 +5665,8 @@ static NTSTATUS derive_key_tls_prf( const struct secret *secret, const BCryptBuf
                                  half, label_seed, label_seed_len, sha1, TLS_PRF_OUTPUT_LENGTH );
         if (!status)
             for (i = 0; i < TLS_PRF_OUTPUT_LENGTH; i++) output[i] = md5[i] ^ sha1[i];
+        secure_zero( md5, sizeof(md5) );
+        secure_zero( sha1, sizeof(sha1) );
     }
     else
     {
@@ -5633,27 +5682,29 @@ static NTSTATUS derive_key_tls_prf( const struct secret *secret, const BCryptBuf
 
 #ifdef __LIBERNT__
 static NTSTATUS derive_key_concat( const struct secret *secret, const BCryptBufferDesc *desc, UCHAR *output,
-                                   ULONG output_len )
+                                   ULONG output_len, ULONG *ret_len )
 {
     const KDF_SECRET shared = { secret->derived_key, secret->derived_key_len };
+    PCSYMCRYPT_HASH hash;
 
     switch (secret->curve_id)
     {
-    case ECC_CURVE_P256R1: return KdfDeriveConcat( SymCryptSha256Algorithm, &shared, desc, output, output_len );
-    case ECC_CURVE_P384R1: return KdfDeriveConcat( SymCryptSha384Algorithm, &shared, desc, output, output_len );
-    case ECC_CURVE_P521R1: return KdfDeriveConcat( SymCryptSha512Algorithm, &shared, desc, output, output_len );
+    case ECC_CURVE_P256R1: hash = SymCryptSha256Algorithm; break;
+    case ECC_CURVE_P384R1: hash = SymCryptSha384Algorithm; break;
+    case ECC_CURVE_P521R1: hash = SymCryptSha512Algorithm; break;
     default:
         /* TODO: INFO_NEEDED: the hash that Windows 11 takes for DH and for the other curves */
         return STATUS_NOT_SUPPORTED;
     }
+    return KdfDeriveConcat( hash, &shared, desc, output, output_len, ret_len );
 }
 
 static NTSTATUS derive_key_hkdf( const struct secret *secret, const BCryptBufferDesc *desc, UCHAR *output,
-                                 ULONG output_len )
+                                 ULONG output_len, ULONG *ret_len )
 {
     const KDF_SECRET shared = { secret->derived_key, secret->derived_key_len };
 
-    return HkdfDerive( &secret->hkdf, &shared, desc, output, output_len );
+    return HkdfDerive( &secret->hkdf, &shared, desc, output, output_len, ret_len );
 }
 
 #endif
@@ -5679,13 +5730,9 @@ NTSTATUS WINAPI BCryptDeriveKey( BCRYPT_SECRET_HANDLE handle, const WCHAR *kdf, 
         return derive_key_tls_prf( secret, desc, output, output_len, ret_len );
     if (!wcscmp( kdf, BCRYPT_KDF_SP80056A_CONCAT ) || !wcscmp( kdf, BCRYPT_KDF_HKDF ))
     {
-        NTSTATUS status;
-
         if (flags) return STATUS_INVALID_PARAMETER;
-        status = !wcscmp( kdf, BCRYPT_KDF_HKDF ) ? derive_key_hkdf( secret, desc, output, output_len ) :
-                                                   derive_key_concat( secret, desc, output, output_len );
-        if (!status) *ret_len = output_len;
-        return status;
+        if (!wcscmp( kdf, BCRYPT_KDF_HKDF )) return derive_key_hkdf( secret, desc, output, output_len, ret_len );
+        return derive_key_concat( secret, desc, output, output_len, ret_len );
     }
 #else
     if (!wcscmp( kdf, BCRYPT_KDF_HASH ))
@@ -5732,7 +5779,7 @@ NTSTATUS WINAPI BCryptKeyDerivation( BCRYPT_KEY_HANDLE handle, BCryptBufferDesc 
     secret.Size = key->s.secret_len;
     if (type != KdfHkdf) status = KdfDerive( type, &secret, desc, output, output_len, flags );
     else if (flags) status = STATUS_INVALID_PARAMETER;
-    else status = HkdfDerive( &key->s.hkdf, &secret, desc, output, output_len );
+    else status = HkdfDerive( &key->s.hkdf, &secret, desc, output, output_len, ret_len );
     if (!status) *ret_len = output_len;
     return status;
 }
