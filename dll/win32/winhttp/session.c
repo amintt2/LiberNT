@@ -2514,7 +2514,11 @@ static BOOL run_script( char *script, DWORD size, const WCHAR *url, WINHTTP_PROX
     if ((ret = InternetGetProxyInfo( urlA, strlen(urlA), hostnameA, len_hostname, &result, &len )))
     {
         ret = parse_script_result( result, info );
+#ifdef __LIBERNT__
+        GlobalFree( result );
+#else
         free( result );
+#endif
     }
 
     free( urlA );
