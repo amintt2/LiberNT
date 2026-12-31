@@ -3871,9 +3871,12 @@ static DWORD HTTPREQ_WriteFile(object_header_t *hdr, const void *buffer, DWORD s
     DWORD res;
     http_request_t *request = (http_request_t*)hdr;
 
+    *written = 0;
+    if (!is_valid_netconn(request->netconn))
+        return ERROR_INTERNET_INCORRECT_HANDLE_STATE;
+
     INTERNET_SendCallback(&request->hdr, request->hdr.dwContext, INTERNET_STATUS_SENDING_REQUEST, NULL, 0);
 
-    *written = 0;
     res = NETCON_send(request->netconn, buffer, size, 0, (LPINT)written);
     if (res == ERROR_SUCCESS)
         request->bytesWritten += *written;
