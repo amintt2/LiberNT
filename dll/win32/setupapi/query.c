@@ -426,6 +426,110 @@ BOOL WINAPI SetupGetSourceFileLocationW( HINF hinf, PINFCONTEXT context, PCWSTR 
     return TRUE;
 }
 
+#ifdef __LIBERNT__
+
+static BOOL add_source_file_size( HINF hinf, PCWSTR filename, UINT rounding, DWORD *total )
+{
+    INFCONTEXT ctx;
+    INT size;
+
+    if (!SetupFindFirstLineW( hinf, source_disks_files_platform, filename, &ctx ) &&
+        !SetupFindFirstLineW( hinf, source_disks_files, filename, &ctx ))
+        return FALSE;
+
+    if (SetupGetFieldCount( &ctx ) < 3 || !SetupGetIntField( &ctx, 3, &size )) size = 0;
+    if (rounding && (DWORD)size % rounding) size += rounding - (DWORD)size % rounding;
+    *total += size;
+    return TRUE;
+}
+
+static BOOL add_copy_line_size( HINF hinf, PINFCONTEXT context, UINT rounding, DWORD *total )
+{
+    WCHAR *filename;
+    DWORD field, len;
+    BOOL ret;
+
+    field = SetupGetStringFieldW( context, 2, NULL, 0, &len ) && len > 1 ? 2 : 1;
+    if (!SetupGetStringFieldW( context, field, NULL, 0, &len )) return FALSE;
+    if (!(filename = malloc( len * sizeof(WCHAR) )))
+    {
+        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+        return FALSE;
+    }
+    ret = SetupGetStringFieldW( context, field, filename, len, NULL ) &&
+          add_source_file_size( hinf, filename, rounding, total );
+    free( filename );
+    return ret;
+}
+
+/***********************************************************************
+ *            SetupGetSourceFileSizeW   (SETUPAPI.@)
+ */
+BOOL WINAPI SetupGetSourceFileSizeW( HINF hinf, PINFCONTEXT context, PCWSTR filename, PCWSTR section,
+                                     PDWORD file_size, UINT rounding )
+{
+    INFCONTEXT line;
+    DWORD total = 0;
+
+    TRACE( "%p, %p, %s, %s, %p, %u\n", hinf, context, debugstr_w(filename), debugstr_w(section), file_size, rounding );
+
+    if (!hinf || hinf == INVALID_HANDLE_VALUE)
+    {
+        SetLastError( ERROR_INVALID_HANDLE );
+        return FALSE;
+    }
+    if (!file_size || (!context && !filename && !section))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+
+    if (context)
+    {
+        if (!add_copy_line_size( hinf, context, rounding, &total )) return FALSE;
+    }
+    else if (filename)
+    {
+        if (!add_source_file_size( hinf, filename, rounding, &total )) return FALSE;
+    }
+    else if (SetupFindFirstLineW( hinf, section, NULL, &line ))
+    {
+        do
+        {
+            if (!add_copy_line_size( hinf, &line, rounding, &total )) return FALSE;
+        } while (SetupFindNextLine( &line, &line ));
+    }
+    else if (SetupGetLineCountW( hinf, section ))
+    {
+        SetLastError( ERROR_SECTION_NOT_FOUND );
+        return FALSE;
+    }
+
+    *file_size = total;
+    SetLastError( ERROR_SUCCESS );
+    return TRUE;
+}
+
+/***********************************************************************
+ *            SetupGetSourceFileSizeA   (SETUPAPI.@)
+ */
+BOOL WINAPI SetupGetSourceFileSizeA( HINF hinf, PINFCONTEXT context, PCSTR filename, PCSTR section,
+                                     PDWORD file_size, UINT rounding )
+{
+    WCHAR *filenameW = strdupAtoW( filename ), *sectionW = strdupAtoW( section );
+    BOOL ret = FALSE;
+
+    if ((filename && !filenameW) || (section && !sectionW))
+        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+    else
+        ret = SetupGetSourceFileSizeW( hinf, context, filenameW, sectionW, file_size, rounding );
+    HeapFree( GetProcessHeap(), 0, filenameW );
+    HeapFree( GetProcessHeap(), 0, sectionW );
+    return ret;
+}
+
+#endif /* __LIBERNT__ */
+
 /***********************************************************************
  *            SetupGetSourceInfoA  (SETUPAPI.@)
  */
