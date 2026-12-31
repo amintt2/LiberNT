@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     AddressName.c
     DnsQuery.c
+    DnsQueryEx.c
     DnsQueryTwoAdapters.c
     HostsFile.c
     Messages.c

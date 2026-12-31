@@ -17,13 +17,13 @@
 #include <debug.h>
 
 #include "resolver_core.h"
+#include "resolver_override.h"
 
 #define DNS_PORT 53
 #define LLMNR_PORT 5355
 #define LLMNR_RESEND 420
 #define LLMNR_ROUNDS 2
 #define DNS_MAX_ADAPTERS 16
-#define DNS_MAX_SERVERS 32
 #define DNS_MAX_CANDIDATES 8
 #define DNS_UDP_SIZE 1232
 #define DNS_TCP_SIZE 65535
@@ -48,6 +48,7 @@ typedef struct _RESOLVER_PRIORITY
 typedef struct _RESOLVER_ADAPTER
 {
     ULONG Metric;
+    ULONG Index;
     ULONG FirstServer;
     ULONG ServerCount;
     BOOL Negative;
@@ -65,6 +66,8 @@ typedef struct _RESOLVER_CONFIG
     WCHAR Domain[MAX_DNS_SUFFIX_STRING_LENGTH];
     WCHAR Candidates[DNS_MAX_CANDIDATES][DNS_MAX_NAME_BUFFER_LENGTH];
     ULONG CandidateCount;
+    volatile LONG *Cancelled;
+    PRESOLVER_RAW Raw;
 } RESOLVER_CONFIG, *PRESOLVER_CONFIG;
 
 #define RESOLVER_SERVERS_SIZE FIELD_OFFSET(RESOLVER_CONFIG, Candidates)
@@ -214,6 +217,7 @@ ResolverReadServers(PRESOLVER_CONFIG Config)
 
         Entry = &Config->Adapters[Config->AdapterCount];
         Entry->Metric = Adapter->Ipv4Metric;
+        Entry->Index = Adapter->IfIndex ? Adapter->IfIndex : Adapter->Ipv6IfIndex;
         if (Adapter->Ipv6Metric && (!Entry->Metric || Adapter->Ipv6Metric < Entry->Metric))
             Entry->Metric = Adapter->Ipv6Metric;
         if (Adapter->DnsSuffix)
@@ -370,18 +374,13 @@ ResolverInvalidateServers(VOID)
 
 static
 DNS_STATUS
-ResolverLoadConfig(PRESOLVER_CONFIG Config, PCWSTR Name)
+ResolverAddCandidates(PRESOLVER_CONFIG Config, PCWSTR Name)
 {
     WCHAR SearchList[ARRAYSIZE(Config->SearchList)];
     SIZE_T Length = wcslen(Name);
     BOOL Absolute = Length && Name[Length - 1] == L'.';
     BOOL SingleLabel = !wcschr(Name, L'.');
-    DNS_STATUS Status;
     ULONG i;
-
-    Status = ResolverGetServers(Config);
-    if (Status != ERROR_SUCCESS)
-        return Status;
 
     if (Absolute)
     {
@@ -429,6 +428,90 @@ ResolverLoadConfig(PRESOLVER_CONFIG Config, PCWSTR Name)
 
     if (!Config->CandidateCount && !SingleLabel)
         ResolverAddCandidate(Config, Name, NULL);
+    return ERROR_SUCCESS;
+}
+
+static
+DNS_STATUS
+ResolverLoadConfig(PRESOLVER_CONFIG Config, PCWSTR Name)
+{
+    DNS_STATUS Status = ResolverGetServers(Config);
+
+    if (Status != ERROR_SUCCESS)
+        return Status;
+    return ResolverAddCandidates(Config, Name);
+}
+
+static
+VOID
+ResolverKeepInterface(PRESOLVER_CONFIG Config, ULONG InterfaceIndex)
+{
+    ULONG i, j, Adapters = 0, Servers = 0;
+
+    for (i = 0; i < Config->AdapterCount; i++)
+    {
+        RESOLVER_ADAPTER *Adapter = &Config->Adapters[i];
+        ULONG First = Adapter->FirstServer;
+
+        if (Adapter->Index != InterfaceIndex)
+            continue;
+        Adapter->FirstServer = Servers;
+        for (j = 0; j < Adapter->ServerCount; j++)
+        {
+            Config->Servers[Servers] = Config->Servers[First + j];
+            Config->Servers[Servers++].Adapter = Adapters;
+        }
+        if (i != Adapters)
+            Config->Adapters[Adapters] = *Adapter;
+        Adapters++;
+    }
+    Config->AdapterCount = Adapters;
+    Config->ServerCount = Servers;
+}
+
+static
+DNS_STATUS
+ResolverLoadOverride(PRESOLVER_CONFIG Config, PCWSTR Name, const RESOLVER_OVERRIDE *Override)
+{
+    DNS_STATUS Status = ResolverGetServers(Config);
+    ULONG i;
+
+    if (Status == DNS_ERROR_NO_DNS_SERVERS && Override->ServerCount)
+        RtlZeroMemory(Config, sizeof(*Config));
+    else if (Status != ERROR_SUCCESS)
+        return Status;
+    if (Override->InterfaceIndex)
+        ResolverKeepInterface(Config, Override->InterfaceIndex);
+    if (!Override->ServerCount && !Config->ServerCount)
+        return DNS_ERROR_NO_DNS_SERVERS;
+
+    if (Override->Raw)
+    {
+        SIZE_T Length = wcslen(Name);
+
+        if (Length > 1 && Name[Length - 1] == L'.')
+            Length--;
+        if (FAILED(StringCchCopyNW(Config->Candidates[0], ARRAYSIZE(Config->Candidates[0]), Name, Length)))
+            return ERROR_INVALID_NAME;
+        Config->CandidateCount = 1;
+    }
+    else
+    {
+        Status = ResolverAddCandidates(Config, Name);
+        if (Status != ERROR_SUCCESS)
+            return Status;
+    }
+
+    if (Override->ServerCount)
+    {
+        Config->AdapterCount = 1;
+        Config->Adapters[0].FirstServer = 0;
+        Config->Adapters[0].ServerCount = Override->ServerCount;
+        Config->ServerCount = Override->ServerCount;
+        RtlZeroMemory(Config->Servers, sizeof(Config->Servers));
+        for (i = 0; i < Override->ServerCount; i++)
+            Config->Servers[i].Address = Override->Servers[i];
+    }
     return ERROR_SUCCESS;
 }
 
@@ -1085,9 +1168,28 @@ ResolverReduceSilentServers(PRESOLVER_CONFIG Config)
 }
 
 static
+VOID
+ResolverCapture(PRESOLVER_RAW Raw, const SOCKADDR_INET *Server, const UCHAR *Packet, INT Length, BOOL Tcp)
+{
+    PUCHAR Copy;
+
+    if (!Raw)
+        return;
+    Copy = RtlAllocateHeap(RtlGetProcessHeap(), 0, Length);
+    if (!Copy)
+        return;
+    RtlCopyMemory(Copy, Packet, Length);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Raw->Response);
+    Raw->Response = Copy;
+    Raw->ResponseLength = Length;
+    Raw->Server = *Server;
+    Raw->Tcp = Tcp;
+}
+
+static
 BOOL
 ResolverTcpQuery(const SOCKADDR_INET *Server, const UCHAR *Query, INT QueryLength, WORD Id, PCWSTR Name, WORD Type,
-                 PRESOLVER_REPLY Reply)
+                 PRESOLVER_RAW Raw, PRESOLVER_REPLY Reply)
 {
     SOCKET Socket = socket(Server->si_family, SOCK_STREAM, IPPROTO_TCP);
     DWORD Timeout = DNS_TCP_TIMEOUT;
@@ -1118,6 +1220,8 @@ ResolverTcpQuery(const SOCKADDR_INET *Server, const UCHAR *Query, INT QueryLengt
             {
                 ResolverParseReply(Buffer, Total, Id, Name, Type, Reply);
                 Done = Reply->Final || Reply->Status != ERROR_SUCCESS;
+                if (Done)
+                    ResolverCapture(Raw, Server, Buffer, Total, TRUE);
             }
         }
     }
@@ -1222,9 +1326,46 @@ ResolverHasPendingAdapter(PRESOLVER_CONFIG Config)
 
 static
 DNS_STATUS
+ResolverQueryNameTcp(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, const UCHAR *Query, INT QueryLength, WORD Id,
+                     PDNS_RECORDW *Result)
+{
+    DNS_STATUS Negative = ERROR_SUCCESS, Failure = ERROR_TIMEOUT;
+    ULONG i;
+
+    for (i = 0; i < Config->ServerCount; i++)
+    {
+        PRESOLVER_SERVER Server = &Config->Servers[i];
+        RESOLVER_REPLY Reply;
+
+        if (Config->Cancelled && *Config->Cancelled)
+            return ERROR_CANCELLED;
+        if (Config->Adapters[Server->Adapter].Negative ||
+            !ResolverTcpQuery(&Server->Address, Query, QueryLength, Id, Name, Type, Config->Raw, &Reply))
+            continue;
+        if (Reply.Final && Reply.Status == ERROR_SUCCESS)
+        {
+            *Result = Reply.Records;
+            return ERROR_SUCCESS;
+        }
+        if (Reply.Final)
+        {
+            Config->Adapters[Server->Adapter].Negative = TRUE;
+            if (Negative == ERROR_SUCCESS)
+                Negative = Reply.Status;
+        }
+        else
+        {
+            Failure = Reply.Status;
+        }
+    }
+    return Negative != ERROR_SUCCESS ? Negative : Failure;
+}
+
+static
+DNS_STATUS
 ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result)
 {
-    UCHAR Query[512], Packet[DNS_UDP_SIZE + 256];
+    UCHAR Built[512], *Query = Built, Packet[DNS_UDP_SIZE + 256];
     SOCKET Sockets[2];
     DNS_STATUS Negative = ERROR_SUCCESS, Failure = ERROR_TIMEOUT;
     WORD Id;
@@ -1242,9 +1383,21 @@ ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options
     ResolverRankServers(Config);
 
     Id = (WORD)(GetTickCount() ^ (GetCurrentThreadId() << 5) ^ (ULONG_PTR)Name);
-    QueryLength = ResolverBuildQuery(Name, Type, Id, !(Options & DNS_QUERY_NO_RECURSION), Query, sizeof(Query));
-    if (QueryLength < 0)
-        return ERROR_INVALID_NAME;
+    if (Config->Raw)
+    {
+        Query = Config->Raw->Query;
+        QueryLength = Config->Raw->QueryLength;
+        Id = ResolverWord(Query);
+    }
+    else
+    {
+        QueryLength = ResolverBuildQuery(Name, Type, Id, !(Options & DNS_QUERY_NO_RECURSION), Built, sizeof(Built));
+        if (QueryLength < 0)
+            return ERROR_INVALID_NAME;
+    }
+
+    if (Options & DNS_QUERY_USE_TCP_ONLY)
+        return ResolverQueryNameTcp(Config, Name, Type, Query, QueryLength, Id, Result);
 
     Sockets[0] = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     Sockets[1] = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
@@ -1253,6 +1406,11 @@ ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options
     {
         DWORD Deadline;
 
+        if (Config->Cancelled && *Config->Cancelled)
+        {
+            Failure = ERROR_CANCELLED;
+            break;
+        }
         ResolverSendRound(Config, Sockets, Query, QueryLength, Round);
         Deadline = GetTickCount() + DnsResolverCoreAttemptTimeout(Round);
 
@@ -1301,8 +1459,13 @@ ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options
                     DnsIntFreeRecordList((PDNS_RECORD)Reply.Records);
                     Reply.Records = NULL;
                     Reply.Final = FALSE;
-                    if (!ResolverTcpQuery(&Config->Servers[Server].Address, Query, QueryLength, Id, Name, Type, &Reply))
+                    if (!ResolverTcpQuery(&Config->Servers[Server].Address, Query, QueryLength, Id, Name, Type,
+                                          Config->Raw, &Reply))
                         continue;
+                }
+                else if (Reply.Final || Reply.Status != ERROR_SUCCESS)
+                {
+                    ResolverCapture(Config->Raw, &Config->Servers[Server].Address, Packet, Received, FALSE);
                 }
 
                 if (Reply.Final && Reply.Status == ERROR_SUCCESS)
@@ -1518,6 +1681,12 @@ ResolverLlmnrQuery(PCWSTR Name, WORD Type, PDNS_RECORDW *Result)
 DNS_STATUS
 DnsIntResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result)
 {
+    return DnsIntResolveWith(Name, Type, Options, NULL, Result);
+}
+
+DNS_STATUS
+DnsIntResolveWith(LPCWSTR Name, WORD Type, DWORD Options, const RESOLVER_OVERRIDE *Override, PDNS_RECORDW *Result)
+{
     PRESOLVER_CONFIG Config;
     DNS_STATUS Status, First = ERROR_SUCCESS;
     ULONG i;
@@ -1533,8 +1702,10 @@ DnsIntResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result)
     if (!Config)
         return ERROR_OUTOFMEMORY;
 
-    Status = ResolverLoadConfig(Config, Name);
-    if (Status != ERROR_SUCCESS && (Status != DNS_ERROR_NO_DNS_SERVERS || wcschr(Name, L'.')))
+    Status = Override ? ResolverLoadOverride(Config, Name, Override) : ResolverLoadConfig(Config, Name);
+    Config->Cancelled = Override ? Override->Cancelled : NULL;
+    Config->Raw = Override ? Override->Raw : NULL;
+    if (Status != ERROR_SUCCESS && (Status != DNS_ERROR_NO_DNS_SERVERS || Config->Raw || wcschr(Name, L'.')))
     {
         RtlFreeHeap(RtlGetProcessHeap(), 0, Config);
         return Status;
@@ -1552,12 +1723,13 @@ DnsIntResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result)
             First = Status;
         if (Status != DNS_ERROR_RCODE_NAME_ERROR && Status != DNS_INFO_NO_RECORDS)
         {
-            ResolverInvalidateServers();
+            if (!Override || !Override->ServerCount)
+                ResolverInvalidateServers();
             break;
         }
     }
 
-    if (!wcschr(Name, L'.') && (!Config->CandidateCount || Status != ERROR_SUCCESS))
+    if (!Config->Raw && Status != ERROR_CANCELLED && !wcschr(Name, L'.') && (!Config->CandidateCount || Status != ERROR_SUCCESS))
     {
         Status = (Options & DNS_QUERY_NO_MULTICAST) ? ERROR_INVALID_NAME : ResolverLlmnrQuery(Name, Type, Result);
         if (Status != ERROR_SUCCESS && First == ERROR_SUCCESS)
