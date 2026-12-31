@@ -91,6 +91,7 @@ MOREWAITA = (
 )
 FLUENTUI = (
     ("settings", ("base/applications/systemsettings/res/systemsettings.ico",)),
+    ("key", ("dll/win32/shell32/res/icons/16723.ico",)),
 )
 OXYGEN = (
     ("computer", ("dll/win32/devmgr/resources/computer.ico",)),

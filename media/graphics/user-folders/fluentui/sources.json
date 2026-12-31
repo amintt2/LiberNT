@@ -34,5 +34,29 @@
   "size": 48,
   "file": "assets/Settings/SVG/ic_fluent_settings_48_color.svg",
   "sha256": "6b57cd87eda688c801011999a435c596d0e2263316d87e8792dd1d124d520f9b"
+ },
+ {
+  "name": "key",
+  "size": 16,
+  "file": "assets/Key/SVG/ic_fluent_key_16_regular.svg",
+  "sha256": "9d6b929f2677742be39fb44e729c0fcf249323acaf52ca143ab47d544bc8d51d"
+ },
+ {
+  "name": "key",
+  "size": 20,
+  "file": "assets/Key/SVG/ic_fluent_key_20_regular.svg",
+  "sha256": "667b3bf0c2b407343d1d8f1075ccc995c7fb13dc4fe2e236c128e9d950231fee"
+ },
+ {
+  "name": "key",
+  "size": 24,
+  "file": "assets/Key/SVG/ic_fluent_key_24_regular.svg",
+  "sha256": "1424c553a38abe9b9f686c83eface19100b7474a205a7d47b0c669bd18a7d708"
+ },
+ {
+  "name": "key",
+  "size": 32,
+  "file": "assets/Key/SVG/ic_fluent_key_32_regular.svg",
+  "sha256": "cdeef2c6f7c66d3e1406f88b9926bf2c16a7dc6db8b78246c17a546a71749372"
  }
 ]

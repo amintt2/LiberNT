@@ -686,6 +686,25 @@ SIC_SyncTheme(VOID)
     SIC_ReplaceIcons(TRUE);
 }
 
+HICON SIC_LoadShortcutIcon(LPCWSTR sSourceFile, INT dwSourceIndex, HIMAGELIST hList)
+{
+    HICON hIcon = NULL, hShortcut = NULL;
+    INT cx, cy;
+
+    if (!SIC_Initialize() || !ImageList_GetIconSize(hList, &cx, &cy))
+        return NULL;
+    EnterCriticalSection(&SHELL32_SicCS);
+    SIC_SyncTheme();
+    SIC_ExtractIcon(sSourceFile, dwSourceIndex, cx, cy, &hIcon);
+    if (hIcon)
+    {
+        hShortcut = SIC_OverlayShortcutImage(hIcon, hList);
+        DestroyIcon(hIcon);
+    }
+    LeaveCriticalSection(&SHELL32_SicCS);
+    return hShortcut;
+}
+
 static BOOL
 SIC_AppendViewIcons(INT index, LPCWSTR file, INT source, DWORD flags, HICON fallback)
 {
