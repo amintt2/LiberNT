@@ -3704,6 +3704,7 @@ DWORD WINAPI PowerImportPowerScheme(HKEY RootPowerKey, LPCWSTR ImportFileNamePat
 /* The schemes of the default user are the ones that users restore */
 static const WCHAR szDefaultUserPowerConfig[] = L".DEFAULT\\Control Panel\\PowerCfg";
 static const WCHAR szPowerSchemesSubKey[] = L"PowerSchemes";
+static const WCHAR szNewPowerSchemesSubKey[] = L"PowerSchemes.new";
 
 static BOOL
 POWRPROF_IsAdministrator(VOID)
@@ -3733,6 +3734,7 @@ POWRPROF_IsDefaultUser(VOID)
     return Result;
 }
 
+/* The schemes of the destination stay until the copy is complete */
 static DWORD
 POWRPROF_CopySchemeStore(
     HKEY Source,
@@ -3741,21 +3743,34 @@ POWRPROF_CopySchemeStore(
     HKEY SourceKey, DestinationKey;
     DWORD Error;
 
-    Error = RegDeleteTreeW(Destination, szPowerSchemesSubKey);
-    if (Error != ERROR_SUCCESS && Error != ERROR_FILE_NOT_FOUND)
-        return Error;
     Error = RegOpenKeyExW(Source, szPowerSchemesSubKey, 0, KEY_READ, &SourceKey);
     if (Error == ERROR_FILE_NOT_FOUND)
-        return ERROR_SUCCESS;
+    {
+        Error = RegDeleteTreeW(Destination, szPowerSchemesSubKey);
+        return Error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : Error;
+    }
     if (Error != ERROR_SUCCESS)
         return Error;
-    Error = RegCreateKeyExW(Destination, szPowerSchemesSubKey, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &DestinationKey, NULL);
+    Error = RegDeleteTreeW(Destination, szNewPowerSchemesSubKey);
+    if (Error != ERROR_SUCCESS && Error != ERROR_FILE_NOT_FOUND)
+    {
+        RegCloseKey(SourceKey);
+        return Error;
+    }
+    Error = RegCreateKeyExW(Destination, szNewPowerSchemesSubKey, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &DestinationKey, NULL);
     if (Error == ERROR_SUCCESS)
     {
         Error = RegCopyTreeW(SourceKey, NULL, DestinationKey);
         RegCloseKey(DestinationKey);
     }
     RegCloseKey(SourceKey);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = RegDeleteTreeW(Destination, szPowerSchemesSubKey);
+        if (Error == ERROR_SUCCESS || Error == ERROR_FILE_NOT_FOUND)
+            return RegRenameKey(Destination, szNewPowerSchemesSubKey, szPowerSchemesSubKey);
+    }
+    RegDeleteTreeW(Destination, szNewPowerSchemesSubKey);
     return Error;
 }
 

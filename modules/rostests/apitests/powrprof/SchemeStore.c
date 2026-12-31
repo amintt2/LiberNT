@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <powrprof.h>
 #include <powersetting.h>
+#include <disposable.h>
 
 static const GUID Balanced = {0x381b4222, 0xf694, 0x41f0, {0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e}};
 static const GUID PowerSaver = {0xa1841308, 0x3541, 0x4fab, {0xbc, 0x81, 0xf7, 0x15, 0x56, 0xf2, 0x0b, 0x4a}};
@@ -174,6 +175,70 @@ static void TestImport(void)
     DeleteFileW(Log);
 }
 
+static const struct
+{
+    HKEY Root;
+    PCWSTR Path;
+    PCWSTR Copy;
+} Stores[] =
+{
+    { HKEY_CURRENT_USER, L"Control Panel\\PowerCfg", L"User" },
+    { HKEY_USERS, L".DEFAULT\\Control Panel\\PowerCfg", L"Default" },
+};
+
+static DWORD CopyStore(HKEY FromRoot, PCWSTR FromPath, HKEY ToRoot, PCWSTR ToPath)
+{
+    HKEY From, To;
+    DWORD Error;
+
+    Error = RegOpenKeyExW(FromRoot, FromPath, 0, KEY_READ, &From);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = RegCreateKeyExW(ToRoot, ToPath, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &To, NULL);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = RegCopyTreeW(From, NULL, To);
+        RegCloseKey(To);
+    }
+    RegCloseKey(From);
+    return Error;
+}
+
+static BOOL SaveStores(HKEY Backup)
+{
+    DWORD Error;
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(Stores); i++)
+    {
+        Error = CopyStore(Stores[i].Root, Stores[i].Path, Backup, Stores[i].Copy);
+        if (Error != ERROR_SUCCESS && Error != ERROR_FILE_NOT_FOUND)
+        {
+            skip("The schemes cannot be saved, error %lu\n", Error);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+/* A store that did not exist has no copy and is gone afterwards */
+static BOOL RestoreStores(HKEY Backup)
+{
+    BOOL Restored = TRUE;
+    DWORD Error;
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(Stores); i++)
+    {
+        Error = RegDeleteTreeW(Stores[i].Root, Stores[i].Path);
+        ok(Error == ERROR_SUCCESS || Error == ERROR_FILE_NOT_FOUND, "Error %lu\n", Error);
+        Error = CopyStore(Backup, Stores[i].Copy, Stores[i].Root, Stores[i].Path);
+        ok(Error == ERROR_SUCCESS || Error == ERROR_FILE_NOT_FOUND, "Error %lu\n", Error);
+        Restored &= Error == ERROR_SUCCESS || Error == ERROR_FILE_NOT_FOUND;
+    }
+    return Restored;
+}
+
 static void TestRestoreOne(void)
 {
     DWORD Default, Value;
@@ -234,6 +299,41 @@ static void TestRestoreAll(void)
     LocalFree(Kept);
 }
 
+/* These tests replace the schemes of the user and of the default user */
+static void TestStores(void)
+{
+    WCHAR Name[64];
+    GUID *Active = NULL;
+    BOOL Restored;
+    HKEY Backup;
+
+    if (!IsDisposableMachine())
+        return;
+    ok_long(PowerGetActiveScheme(NULL, &Active), ERROR_SUCCESS);
+    if (Active == NULL)
+        return;
+    swprintf(Name, ARRAYSIZE(Name), L"Software\\LiberNT_powrprof_%lx_%lx", GetCurrentProcessId(), GetTickCount());
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, Name, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Backup, NULL) != ERROR_SUCCESS)
+    {
+        skip("No key for the copy of the schemes\n");
+        LocalFree(Active);
+        return;
+    }
+
+    Restored = TRUE;
+    if (SaveStores(Backup))
+    {
+        TestRestoreOne();
+        TestRestoreAll();
+        Restored = RestoreStores(Backup);
+        ok_long(PowerSetActiveScheme(NULL, Active), ERROR_SUCCESS);
+    }
+    RegCloseKey(Backup);
+    if (Restored)
+        RegDeleteTreeW(HKEY_CURRENT_USER, Name);
+    LocalFree(Active);
+}
+
 START_TEST(SchemeStore)
 {
     ok(PowerIsSettingRangeDefined(&ProcessorSubgroup, &ProcessorMinimum), "The minimum processor state is no range\n");
@@ -242,6 +342,5 @@ START_TEST(SchemeStore)
     TestIcon();
     TestModes();
     TestImport();
-    TestRestoreOne();
-    TestRestoreAll();
+    TestStores();
 }
