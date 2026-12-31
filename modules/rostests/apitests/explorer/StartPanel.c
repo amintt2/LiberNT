@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <oleacc.h>
 #include <shlwapi.h>
+#include <libernt/dwmframe.h>
 #include <libernt/lnttheme.h>
 #include <libernt/startpins.h>
 #include "../../../../base/shell/explorer/resource.h"
@@ -454,6 +455,72 @@ TestSearch(void)
     Close();
 }
 
+/* Counts the rows in which the place of the scroll bar differs from the background beside it */
+static UINT
+ScrollBarRows(void)
+{
+    RECT Client;
+    HDC Screen = GetDC(NULL), Memory = CreateCompatibleDC(Screen);
+    INT Dpi = GetDeviceCaps(Screen, LOGPIXELSY), y;
+    HBITMAP Bitmap;
+    HGDIOBJ Old;
+    UINT Rows = 0;
+
+    GetClientRect(Panel, &Client);
+    Bitmap = CreateCompatibleBitmap(Screen, Client.right, Client.bottom);
+    Old = SelectObject(Memory, Bitmap);
+    ok(PrintWindow(Panel, Memory, PW_CLIENTONLY | PW_RENDERFULLCONTENT), "The Start menu could not be printed\n");
+    for (y = MulDiv(70, Dpi, 96); y < Client.bottom - MulDiv(70, Dpi, 96); y++)
+        Rows += GetPixel(Memory, Client.right - MulDiv(5, Dpi, 96), y) != GetPixel(Memory, Client.right - MulDiv(16, Dpi, 96), y);
+    SelectObject(Memory, Old);
+    DeleteObject(Bitmap);
+    DeleteDC(Memory);
+    ReleaseDC(NULL, Screen);
+    return Rows;
+}
+
+static void
+TestGlass(void)
+{
+    ULONG_PTR Color, Opacity;
+
+    if (!Open())
+        return;
+    Color = (ULONG_PTR)GetPropW(Panel, DWM_PROP_BACKDROP_COLOR);
+    Opacity = (ULONG_PTR)GetPropW(Panel, DWM_PROP_BACKDROP_OPACITY);
+    ok(!Color || Opacity > 230, "Opacity %ld of the glass lets the windows behind it take the contrast of the text\n", (LONG)Opacity - 1);
+    Close();
+}
+
+static void
+TestScrollBar(void)
+{
+    UINT Rows;
+
+    if (!Open())
+        return;
+    Rows = ScrollBarRows();
+    ok(!Rows, "The scroll bar shows in %u rows before anything scrolls\n", Rows);
+    SendMessageW(Panel, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+    Rows = ScrollBarRows();
+    ok(Rows, "The scroll bar does not show while the panel scrolls\n");
+    SendMessageW(Panel, WM_TIMER, 2, 0);
+    Rows = ScrollBarRows();
+    ok(!Rows, "The scroll bar still shows in %u rows after scrolling\n", Rows);
+    Close();
+}
+
+/* A window of another thread becomes active when that thread reads its queue */
+static HWND
+ActiveWindow(void)
+{
+    MSG Msg;
+
+    while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+        DispatchMessageW(&Msg);
+    return GetForegroundWindow();
+}
+
 static void
 TestFocusReturns(void)
 {
@@ -464,12 +531,12 @@ TestFocusReturns(void)
     {
         ok(GetForegroundWindow() == Panel, "The Start menu is not the active window\n");
         Press(VK_ESCAPE);
-        ok(GetForegroundWindow() == Window, "Escape left %p active instead of %p\n", GetForegroundWindow(), Window);
+        ok(ActiveWindow() == Window, "Escape left %p active instead of %p\n", GetForegroundWindow(), Window);
     }
     if (Open())
     {
         SendMessageW(Tray, TWM_OPENSTARTMENU, 0, 0);
-        ok(!IsWindowVisible(Panel) && GetForegroundWindow() == Window, "Closing Start with its key left %p active instead of %p\n",
+        ok(!IsWindowVisible(Panel) && ActiveWindow() == Window, "Closing Start with its key left %p active instead of %p\n",
            GetForegroundWindow(), Window);
     }
     DestroyWindow(Window);
@@ -489,6 +556,7 @@ START_TEST(StartPanel)
     PWSTR Pins;
     UINT i;
 
+    SetProcessDPIAware();
     Tray = FindWindowW(L"Shell_TrayWnd", NULL);
     GetWindowsDirectoryW(Path, _countof(Path));
     PathAppendW(Path, L"explorer.exe");
@@ -510,6 +578,7 @@ START_TEST(StartPanel)
     Pins = StartPinsRead();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &Animation, 0);
     SystemParametersInfoW(SPI_SETCLIENTAREAANIMATION, 0, (PVOID)FALSE, 0);
+    SetCursorPos(0, 0);
     ok(pClear() == S_OK, "The default theme could not be applied\n");
 
     TestPlace();
@@ -519,6 +588,8 @@ START_TEST(StartPanel)
     TestKeyboard();
     TestLetters();
     TestSearch();
+    TestGlass();
+    TestScrollBar();
     TestFocusReturns();
 
     if (Root)

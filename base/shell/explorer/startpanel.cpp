@@ -19,10 +19,13 @@
 enum
 {
     SP_TIMER_CLOSE = 1,
+    SP_TIMER_SCROLL = 2,
     SP_IDC_SEARCH = 1000,
     SP_RECENT_ITEMS = 6,
     SP_OPEN_MS = 200,
     SP_CLOSE_MS = 100,
+    SP_SCROLL_MS = 1200,
+    SP_GLASS_OPACITY = 230,
     SPM_INVOKE = WM_APP + 60
 };
 
@@ -199,7 +202,9 @@ public:
     UINT m_Result;
     BOOL m_bKeyboard;
     BOOL m_bTracking;
+    BOOL m_bScrollShown;
     BOOL m_bScrollHot;
+    POINT m_ptMouse;
     BOOL m_bScrollDrag;
     LONG m_ScrollGrab;
     POINT m_ptPress;
@@ -218,7 +223,7 @@ public:
         m_hbrField(NULL), m_hEditFont(NULL), m_uFontDpi(0), m_bFrameStarted(FALSE), m_pPicture(NULL), m_Data(), m_cPinned(0),
         m_hBestIcon(NULL), m_pBestIconItem(NULL), m_Metrics(), m_ContentHeight(0), m_View(StartViewHome), m_bExpanded(FALSE),
         m_Scroll(0), m_HomeScroll(0), m_iFocus(START_NO_ITEM), m_iHot(START_NO_ITEM), m_iPressed(START_NO_ITEM),
-        m_Result(0), m_bKeyboard(FALSE), m_bTracking(FALSE), m_bScrollHot(FALSE), m_bScrollDrag(FALSE), m_ScrollGrab(0),
+        m_Result(0), m_bKeyboard(FALSE), m_bTracking(FALSE), m_bScrollShown(FALSE), m_bScrollHot(FALSE), m_ptMouse(), m_bScrollDrag(FALSE), m_ScrollGrab(0),
         m_ptPress(), m_bPinDrag(FALSE), m_DropIndex(START_NO_ITEM), m_bMenu(FALSE), m_bClosing(FALSE), m_CloseTime(0),
         m_LastDismiss(0), m_ptPlace()
     {
@@ -571,6 +576,33 @@ public:
         return TRUE;
     }
 
+    VOID InvalidateScroll()
+    {
+        RECT rc = Viewport();
+
+        rc.left = rc.right - Sc(14);
+        InvalidateRect(&rc, FALSE);
+    }
+
+    /* The bar goes away again a moment after the last scroll or move of the mouse */
+    VOID ShowScroll()
+    {
+        if (!m_bScrollShown)
+            InvalidateScroll();
+        m_bScrollShown = TRUE;
+        SetTimer(SP_TIMER_SCROLL, SP_SCROLL_MS, NULL);
+    }
+
+    VOID HideScroll()
+    {
+        if (m_bScrollHot || m_bScrollDrag)
+            return;
+        KillTimer(SP_TIMER_SCROLL);
+        if (m_bScrollShown)
+            InvalidateScroll();
+        m_bScrollShown = FALSE;
+    }
+
     VOID ScrollTo(LONG Position)
     {
         RECT rc = Viewport();
@@ -580,6 +612,7 @@ public:
             return;
         m_Scroll = Position;
         InvalidateRect(&rc, FALSE);
+        ShowScroll();
     }
 
     /* Colors */
@@ -604,6 +637,9 @@ public:
         {
             m_hMaterial = OpenThemeData(m_hWnd, L"StartMenu");
             Material = (ULONG_PTR)GetPropW(m_hWnd, DWM_PROP_BACKDROP_COLOR);
+            /* The glass of the taskbar is too thin to read small text over a window of the opposite color */
+            if (Material && (ULONG_PTR)GetPropW(m_hWnd, DWM_PROP_BACKDROP_OPACITY) <= SP_GLASS_OPACITY)
+                SetPropW(m_hWnd, DWM_PROP_BACKDROP_OPACITY, (HANDLE)(ULONG_PTR)(SP_GLASS_OPACITY + 1));
         }
 
         if (m_Theme.IsHighContrast())
@@ -1062,7 +1098,7 @@ public:
             if (!Pass && m_bPinDrag && m_DropIndex != START_NO_ITEM)
                 DrawDrop(Paint);
         }
-        if (ScrollRect(&rc) && IntersectRect(&rcShown, &rc, &rcPaint))
+        if (m_bScrollShown && ScrollRect(&rc) && IntersectRect(&rcShown, &rc, &rcPaint))
             Canvas.FillRound(Paint.Local(rc), (rc.right - rc.left) / 2.0f, m_Colors.Scroll);
         if (!m_PlasmaStyle)
             Canvas.FrameRound(Paint.Local(rcClient), (float)CornerRadius(), m_Colors.Border, (float)max(1L, Sc(1)));
@@ -1620,8 +1656,6 @@ public:
 
     VOID SetHot(INT i, BOOL bScroll)
     {
-        RECT rc = Viewport();
-
         if (i != m_iHot)
         {
             InvalidateItem(m_iHot);
@@ -1631,8 +1665,7 @@ public:
         if (bScroll != m_bScrollHot)
         {
             m_bScrollHot = bScroll;
-            rc.left = rc.right - Sc(14);
-            InvalidateRect(&rc, FALSE);
+            InvalidateScroll();
         }
     }
 
@@ -1673,6 +1706,9 @@ public:
             }
             return 0;
         }
+        if ((pt.x != m_ptMouse.x || pt.y != m_ptMouse.y) && PtInRect(&View, pt))
+            ShowScroll();
+        m_ptMouse = pt;
         SetHot(HitTest(pt), OnScrollBar(pt));
         return 0;
     }
@@ -2073,6 +2109,9 @@ public:
 
         m_View = StartViewHome;
         m_bExpanded = m_bKeyboard = FALSE;
+        GetCursorPos(&m_ptMouse);
+        m_ptMouse.x -= m_ptPlace.x;
+        m_ptMouse.y -= m_ptPlace.y;
         m_Scroll = m_HomeScroll = 0;
         m_Query.Empty();
         PlaceSearch();
@@ -2095,11 +2134,9 @@ public:
     /* Closes without starting anything, so the keyboard goes back to the window that had it */
     VOID Dismiss()
     {
-        BOOL bActive = IsShown() && GetForegroundWindow() == m_hWnd;
-
-        Hide();
-        if (bActive && m_hwndBefore != m_hWnd && ::IsWindowVisible(m_hwndBefore))
+        if (IsShown() && GetForegroundWindow() == m_hWnd && m_hwndBefore != m_hWnd && ::IsWindowVisible(m_hwndBefore))
             ::SetForegroundWindow(m_hwndBefore);
+        Hide();
     }
 
     VOID Hide()
@@ -2124,6 +2161,8 @@ public:
             return;
         KillTimer(SP_TIMER_CLOSE);
         ShowWindow(SW_HIDE);
+        m_bScrollHot = FALSE;
+        HideScroll();
         m_bClosing = FALSE;
         ::SetWindowTextW(m_hwndEdit, L"");
         DropData();
@@ -2133,6 +2172,8 @@ public:
     {
         ULONGLONG Elapsed = GetTickCount64() - m_CloseTime;
 
+        if (wParam == SP_TIMER_SCROLL)
+            HideScroll();
         if (wParam != SP_TIMER_CLOSE)
             return 0;
         if (!m_bClosing || Elapsed >= SP_CLOSE_MS)
