@@ -755,8 +755,9 @@ DwmChromeRenderExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY
                               ((Window->LayerFlags & DWM_WINDOW_FRAME_ALPHA) != 0 ||
                                (NoRedirection && (Window->CaptionState & DWM_CAPTION_STATE_VALID) != 0));
     COLORREF Fill;
-    BOOL Filled = (Window->ChromeFlags & DWM_CHROME_CLASSIC) != 0 || DwmFrameFillColor(Window, &Fill);
-    if (!HasExtendedButtons || BelowContent == Filled)
+    BOOL AboveContent = (Window->ChromeFlags & (DWM_CHROME_CLASSIC | DWM_CHROME_OPAQUE_PAINT)) != 0 ||
+                        DwmFrameFillColor(Window, &Fill);
+    if (!HasExtendedButtons || BelowContent == AboveContent)
         return TRUE;
 
     DWM_GPU_WINDOW_GEOMETRY Geometry;

@@ -267,6 +267,23 @@ TestTitleOnBlack(VOID)
     DestroyWindow(Frame);
 }
 
+static VOID
+TestOpaquePaintButtons(VOID)
+{
+    HWND Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, TRUE, 0xFF000000u | OWN_COLOR);
+    COLORREF Own = RGB((OWN_COLOR >> 16) & 0xFF, (OWN_COLOR >> 8) & 0xFF, OWN_COLOR & 0xFF);
+    UINT Count;
+
+    if (!Frame)
+        return;
+    ok(SetPropW(Frame, DWM_PROP_OPAQUE_FRAME_PAINT, (HANDLE)1), "SetProp failed with %lu\n", GetLastError());
+    DwmFlush();
+    DwmFlush();
+    Count = CountOther(Frame, Own);
+    ok(Count > 20, "Only %u pixels of DWM's caption buttons show over an opaque GDI frame\n", Count);
+    DestroyWindow(Frame);
+}
+
 START_TEST(win11_frame)
 {
     WNDCLASSW Class = { 0, FrameProc, 0, 0, GetModuleHandleW(NULL), NULL, NULL, (HBRUSH)(COLOR_WINDOW + 1), NULL,
@@ -286,5 +303,6 @@ START_TEST(win11_frame)
     TestOwnButtons();
     TestTransparentBorder();
     TestTitleOnBlack();
+    TestOpaquePaintButtons();
     UnregisterClassW(L"Win11Frame", GetModuleHandleW(NULL));
 }
