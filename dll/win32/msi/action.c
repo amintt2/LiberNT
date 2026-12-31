@@ -1557,6 +1557,10 @@ static UINT execute_script( MSIPACKAGE *package, UINT script )
 
     package->script = SCRIPT_NONE;
 
+#ifdef __LIBERNT__
+    if (script == SCRIPT_INSTALL && rc != ERROR_SUCCESS && !msi_get_property_int( package->db, L"RollbackDisabled", 0 ))
+        package->restore_files = 1;
+#endif
     msi_free_action_script(package, script);
     return rc;
 }
@@ -8604,6 +8608,10 @@ UINT MSI_InstallPackage( MSIPACKAGE *package, LPCWSTR szPackagePath,
     }
     free( reinstall );
     free( action );
+#ifdef __LIBERNT__
+    /* a repair or a cancelled installation runs no rollback script, and that script can stop early */
+    if (package->restore_files) msi_restore_files( package, TRUE );
+#endif
 
 #ifdef __LIBERNT__
     {

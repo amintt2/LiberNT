@@ -537,37 +537,103 @@ static WCHAR *create_backup_name( MSIPACKAGE *package, const WCHAR *path )
     return ret;
 }
 
-static void backup_file( MSIPACKAGE *package, MSIFILE *file )
+static void report_file( MSIPACKAGE *package, const WCHAR *text, const WCHAR *path, const WCHAR *backup, DWORD error )
 {
+    MSIRECORD *row;
+
+    WARN("%s: %s, copy %s (%lu)\n", debugstr_w(text), debugstr_w(path), debugstr_w(backup), error);
+    if (!(row = MSI_CreateRecord( 3 ))) return;
+    MSI_RecordSetStringW( row, 0, text );
+    MSI_RecordSetStringW( row, 1, path );
+    MSI_RecordSetStringW( row, 2, backup );
+    MSI_RecordSetInteger( row, 3, error );
+    MSI_ProcessMessage( package, INSTALLMESSAGE_INFO, row );
+    msiobj_release( &row->hdr );
+}
+
+void msi_discard_backup( MSIPACKAGE *package, MSIFILE *file )
+{
+    if (file->backup && !file->keep_backup)
+    {
+        msi_set_file_attributes( package, file->backup, FILE_ATTRIBUTE_NORMAL );
+        if (!msi_delete_file( package, file->backup ))
+            WARN("failed to delete %s (%lu)\n", debugstr_w(file->backup), GetLastError());
+    }
+    free( file->backup );
+    file->backup = NULL;
+    file->keep_backup = FALSE;
+}
+
+/* A file is only replaced when its old contents are safe, unless rollback is disabled */
+static UINT backup_file( MSIPACKAGE *package, MSIFILE *file )
+{
+    DWORD error;
+
     file->state_before = file->state;
     if (file->state != msifs_overwrite || file->backup || msi_is_global_assembly( file->Component ) ||
         msi_get_property_int( package->db, L"RollbackDisabled", 0 ))
-        return;
+        return ERROR_SUCCESS;
 
-    if (!(file->backup = create_backup_name( package, file->TargetPath ))) return;
-    if (!msi_copy_file( package, file->TargetPath, file->backup, FALSE ))
-    {
-        WARN("failed to save %s (%lu)\n", debugstr_w(file->TargetPath), GetLastError());
-        msi_delete_file( package, file->backup );
-        free( file->backup );
-        file->backup = NULL;
-    }
+    if ((file->backup = create_backup_name( package, file->TargetPath )) &&
+        msi_copy_file( package, file->TargetPath, file->backup, FALSE ))
+        return ERROR_SUCCESS;
+
+    error = GetLastError();
+    msi_discard_backup( package, file );
+    report_file( package, L"Rollback: [1] could not be saved and is not replaced. Error [3].", file->TargetPath, NULL, error );
+    return ERROR_INSTALL_FAILURE;
 }
 
-static void restore_file( MSIPACKAGE *package, MSIFILE *file )
+static void restore_file( MSIPACKAGE *package, MSIFILE *file, BOOL report )
 {
+    DWORD error;
+
+    if (!file->backup || file->keep_backup) return;
     TRACE("restoring %s\n", debugstr_w(file->TargetPath));
 
     msi_set_file_attributes( package, file->TargetPath, FILE_ATTRIBUTE_NORMAL );
-    if (!msi_copy_file( package, file->backup, file->TargetPath, FALSE ))
-        WARN("failed to restore %s (%lu)\n", debugstr_w(file->TargetPath), GetLastError());
+    if (msi_copy_file( package, file->backup, file->TargetPath, FALSE ))
+    {
+        msi_discard_backup( package, file );
+        return;
+    }
+    error = GetLastError();
+
+    /* The copy is all that is left of the old contents */
+    file->keep_backup = TRUE;
+    if ((error == ERROR_SHARING_VIOLATION || error == ERROR_USER_MAPPED_FILE) &&
+        msi_move_file( package, file->backup, file->TargetPath, MOVEFILE_DELAY_UNTIL_REBOOT | MOVEFILE_REPLACE_EXISTING ))
+    {
+        TRACE("%s is in use, restored at the next start\n", debugstr_w(file->TargetPath));
+        return;
+    }
+    if (report)
+        report_file( package, L"Rollback: [1] could not be restored. Its old contents are in [2]. Error [3].",
+                     file->TargetPath, file->backup, error );
+    else
+        ERR("failed to restore %s, its old contents are in %s (%lu)\n", debugstr_w(file->TargetPath),
+            debugstr_w(file->backup), error);
+}
+
+/* For the files that no rollback action gave back */
+void msi_restore_files( MSIPACKAGE *package, BOOL report )
+{
+    MSIFILE *file;
+
+    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+        restore_file( package, file, report );
 }
 #endif
 
+#ifdef __LIBERNT__
+static UINT schedule_install_files(MSIPACKAGE *package)
+#else
 static void schedule_install_files(MSIPACKAGE *package)
+#endif
 {
     MSIFILE *file;
 #ifdef __LIBERNT__
+    UINT rc = ERROR_SUCCESS;
     WCHAR *mode = msi_dup_property( package->db, L"REINSTALLMODE" );
     const WCHAR *rules = mode && mode[0] ? mode : L"omus";
     WCHAR windows[MAX_PATH];
@@ -606,11 +672,12 @@ static void schedule_install_files(MSIPACKAGE *package)
         /* Windows Installer skips a file Windows Resource Protection owns, logs it and goes on */
         if (file->state == msifs_overwrite && skip_protected_install( package, file ))
             file->state = msifs_skipped;
-        if (!package->need_rollback) backup_file( package, file );
+        if (!package->need_rollback && (rc = backup_file( package, file ))) break;
 #endif
     }
 #ifdef __LIBERNT__
     free( mode );
+    return rc;
 #endif
 }
 
@@ -786,7 +853,11 @@ UINT ACTION_InstallFiles(MSIPACKAGE *package)
     if (package->script == SCRIPT_NONE)
         return msi_schedule_action(package, SCRIPT_INSTALL, L"InstallFiles");
 
+#ifdef __LIBERNT__
+    if ((rc = schedule_install_files(package))) return rc;
+#else
     schedule_install_files(package);
+#endif
     mi = calloc(1, sizeof(MSIMEDIAINFO));
 #ifdef __LIBERNT__
     if (!mi)
@@ -1825,7 +1896,7 @@ UINT ACTION_RemoveFiles( MSIPACKAGE *package )
 #ifdef __LIBERNT__
         if (package->need_rollback)
         {
-            if (file->backup) restore_file( package, file );
+            restore_file( package, file, TRUE );
             /* only a file that was not there before goes away */
             if (file->state_before != msifs_missing) continue;
         }

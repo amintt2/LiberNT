@@ -494,6 +494,9 @@ typedef struct tagMSIPACKAGE
     unsigned char need_reboot_at_end : 1;
     unsigned char need_reboot_now : 1;
     unsigned char need_rollback : 1;
+#ifdef __LIBERNT__
+    unsigned char restore_files : 1;
+#endif
     unsigned char rpc_server_started : 1;
 #ifdef __LIBERNT__
     unsigned char property_table_held : 1;
@@ -659,6 +662,7 @@ typedef struct tagMSIFILE
 #ifdef __LIBERNT__
     msi_file_state state_before;
     WCHAR *backup;
+    BOOL keep_backup;
 #endif
 } MSIFILE;
 
@@ -1158,6 +1162,10 @@ static inline void msi_revert_fs_redirection( MSIPACKAGE *package )
 extern BOOL msi_get_temp_file_name( MSIPACKAGE *, const WCHAR *, const WCHAR *, WCHAR * );
 extern HANDLE msi_create_file( MSIPACKAGE *, const WCHAR *, DWORD, DWORD, DWORD, DWORD );
 extern BOOL msi_copy_file( MSIPACKAGE *, const WCHAR *, const WCHAR *, BOOL );
+#ifdef __LIBERNT__
+extern void msi_restore_files( MSIPACKAGE *, BOOL );
+extern void msi_discard_backup( MSIPACKAGE *, MSIFILE * );
+#endif
 extern BOOL msi_delete_file( MSIPACKAGE *, const WCHAR * );
 extern BOOL msi_remove_directory( MSIPACKAGE *, const WCHAR * );
 #ifdef __LIBERNT__

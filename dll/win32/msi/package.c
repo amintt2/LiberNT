@@ -175,6 +175,10 @@ static void free_package_structures( MSIPACKAGE *package )
         free_folder( folder );
     }
 
+#ifdef __LIBERNT__
+    /* a caller that runs the actions itself has no rollback */
+    if (package->restore_files) msi_restore_files( package, FALSE );
+#endif
     LIST_FOR_EACH_SAFE( item, cursor, &package->files )
     {
         MSIFILE *file = LIST_ENTRY( item, MSIFILE, entry );
@@ -189,12 +193,7 @@ static void free_package_structures( MSIPACKAGE *package )
         if (msi_is_global_assembly( file->Component )) DeleteFileW( file->TargetPath );
         free( file->TargetPath );
 #ifdef __LIBERNT__
-        if (file->backup)
-        {
-            msi_set_file_attributes( package, file->backup, FILE_ATTRIBUTE_NORMAL );
-            msi_delete_file( package, file->backup );
-            free( file->backup );
-        }
+        msi_discard_backup( package, file );
 #endif
         free( file );
     }
