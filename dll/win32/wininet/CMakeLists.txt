@@ -14,6 +14,7 @@ list(APPEND SOURCE
     dialogs.c
     ftp.c
     gopher.c
+    hsts.c
     http.c
     internet.c
     lntmisc.c

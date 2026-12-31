@@ -3747,6 +3747,19 @@ static DWORD query_global_option(DWORD option, void *buffer, DWORD *size, BOOL u
 DWORD INET_QueryOption(object_header_t *hdr, DWORD option, void *buffer, DWORD *size, BOOL unicode)
 {
     switch(option) {
+#ifdef __LIBERNT__
+    case INTERNET_OPTION_HSTS:
+        if (!size)
+            return ERROR_INVALID_PARAMETER;
+        if (!buffer || *size < sizeof(BOOL)) {
+            *size = sizeof(BOOL);
+            return ERROR_INSUFFICIENT_BUFFER;
+        }
+        *(BOOL *)buffer = hdr->hsts;
+        *size = sizeof(BOOL);
+        return ERROR_SUCCESS;
+
+#endif
     case INTERNET_OPTION_CONTEXT_VALUE:
         if (!size)
             return ERROR_INVALID_PARAMETER;
@@ -3897,6 +3910,13 @@ BOOL WINAPI InternetQueryOptionA(HINTERNET hInternet, DWORD dwOption,
 DWORD INET_SetOption(object_header_t *hdr, DWORD option, void *buf, DWORD size)
 {
     switch(option) {
+#ifdef __LIBERNT__
+    case INTERNET_OPTION_HSTS:
+        if (!buf || size != sizeof(BOOL))
+            return ERROR_INVALID_PARAMETER;
+        hdr->hsts = !!*(BOOL *)buf;
+        return ERROR_SUCCESS;
+#endif
     case INTERNET_OPTION_SETTINGS_CHANGED:
         FIXME("INTERNETOPTION_SETTINGS_CHANGED semi-stub\n");
         collect_connections(COLLECT_CONNECTIONS);
