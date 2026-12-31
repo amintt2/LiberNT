@@ -117,7 +117,7 @@ static BOOLEAN gTouchIdUsed[POINTER_TOUCH_ID_COUNT];
 static POINTER_ROUTE gTouchRoutes[POINTER_TOUCH_ID_COUNT];
 static ULONG gTouchNextId;
 static ULONG gTouchContacts;
-static BOOLEAN gTouchPrimaryClaimed;
+static UINT32 gTouchPrimaryId;
 static HWND gLastTapWindow;
 static POINT gLastTapPoint;
 static DWORD gLastTapTime;
@@ -268,7 +268,7 @@ PointerFillTouchInfo(
         Flags |= POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON;
     if (Source->Pen && (Detail->PenFlags & PEN_FLAG_BARREL))
         Flags |= POINTER_FLAG_SECONDBUTTON;
-    if (Slot->Primary)
+    if (Source->Pen || Slot->PointerId == gTouchPrimaryId)
         Flags |= POINTER_FLAG_PRIMARY;
     if (Slot->Confidence)
         Flags |= POINTER_FLAG_CONFIDENCE;
@@ -445,18 +445,19 @@ PointerCommitFrame(
     for (Index = 0; Index < Source->Capacity; Index++)
     {
         Slot = &Source->Slots[Index];
+        if (Slot->Event == PointerEventUp && !Source->Pen)
+        {
+            ASSERT(UserIsEnteredExclusive());
+            ASSERT(gTouchContacts != 0);
+            if (gTouchContacts)
+                gTouchContacts--;
+        }
         if (Slot->Event != PointerEventNone && !Slot->InRange)
         {
             gTouchIdUsed[Slot->PointerId - POINTER_FIRST_TOUCH_ID] = FALSE;
             Slot->Active = FALSE;
-            if (!Source->Pen)
-            {
-                ASSERT(UserIsEnteredExclusive());
-                if (gTouchContacts)
-                    gTouchContacts--;
-                if (!gTouchContacts)
-                    gTouchPrimaryClaimed = FALSE;
-            }
+            if (gTouchPrimaryId == Slot->PointerId)
+                gTouchPrimaryId = 0;
         }
         Slot->Event = PointerEventNone;
         Slot->Entering = FALSE;
@@ -527,6 +528,22 @@ PointerHoverWindow(
     return Window ? UserHMGetHandle(Window) : NULL;
 }
 
+/* The first finger that touches is the primary one until all fingers are lifted. One that only hovers gives way to it. */
+static
+VOID
+PointerCountContact(
+    _In_ const POINTER_TOUCH_SOURCE *Source,
+    _In_ const POINTER_TOUCH_SLOT *Slot)
+{
+    if (Source->Pen)
+        return;
+    ASSERT(UserIsEnteredExclusive());
+    if (!gTouchContacts && (Slot->Touching || !gTouchPrimaryId))
+        gTouchPrimaryId = Slot->PointerId;
+    if (Slot->Touching)
+        gTouchContacts++;
+}
+
 static
 VOID
 PointerStartSlot(
@@ -547,18 +564,8 @@ PointerStartSlot(
     Slot->Detail = Contact->Detail;
     Slot->Event = Contact->InContact ? PointerEventDown : PointerEventUpdate;
     PointerMapToScreen(Contact, &Slot->Pt);
-    if (Source->Pen)
-    {
-        Slot->Primary = TRUE;
-        Slot->hwndHover = PointerHoverWindow(Source, Slot->Pt);
-    }
-    else
-    {
-        ASSERT(UserIsEnteredExclusive());
-        Slot->Primary = !gTouchPrimaryClaimed;
-        gTouchPrimaryClaimed = TRUE;
-        gTouchContacts++;
-    }
+    Slot->hwndHover = PointerHoverWindow(Source, Slot->Pt);
+    PointerCountContact(Source, Slot);
 
     pwnd = Target ? NULL : IntTopLevelWindowFromPoint(Slot->Pt.x, Slot->Pt.y);
     Slot->hwndTopLevel = pwnd ? UserHMGetHandle(pwnd) : Target;
@@ -571,7 +578,7 @@ PointerStartSlot(
     Route->Touched = Slot->Touching;
 }
 
-/* Returns TRUE when a hovering pen has left its window, which ends the pointer. The contact then starts a new one. */
+/* Returns TRUE when a hovering pen or finger has left its window, which ends the pointer. The contact then starts a new one. */
 static
 BOOLEAN
 PointerUpdateSlots(
@@ -609,7 +616,7 @@ PointerUpdateSlots(
             continue;
 
         PointerMapToScreen(&Contacts[Contact], &Pt);
-        if (Source->Pen && !Slot->Touching && (Contacts[Contact].InContact || Contacts[Contact].InRange) &&
+        if (!Slot->Touching && (Contacts[Contact].InContact || Contacts[Contact].InRange) &&
             PointerHoverWindow(Source, Pt) != Slot->hwndHover)
         {
             PointerEndSlot(Slot);
@@ -622,7 +629,11 @@ PointerUpdateSlots(
         if (Contacts[Contact].InContact)
         {
             Slot->Event = Slot->Touching ? PointerEventUpdate : PointerEventDown;
-            Slot->Touching = TRUE;
+            if (!Slot->Touching)
+            {
+                Slot->Touching = TRUE;
+                PointerCountContact(Source, Slot);
+            }
             PointerTouchRoute(Slot->PointerId)->Touched = TRUE;
         }
         else if (Contacts[Contact].InRange)
@@ -1372,6 +1383,15 @@ PointerBelongsToWindow(
            IntInputWindowFromPoint(TopLevel, Info->pointerInfo.ptPixelLocation.x, Info->pointerInfo.ptPixelLocation.y) == Wnd;
 }
 
+/* A finger over the surface is neither a click, a gesture nor a contact of WM_TOUCH */
+static
+BOOLEAN
+PointerHovers(
+    _In_ const POINTER_TOUCH_INFO *Info)
+{
+    return !(Info->pointerInfo.pointerFlags & (POINTER_FLAG_INCONTACT | POINTER_FLAG_UP));
+}
+
 static
 VOID
 PointerFillTouchPoint(
@@ -1427,8 +1447,11 @@ PointerPostTouch(
         return;
     for (Index = 0; Index < Frame->Count; Index++)
     {
-        if (Frame->Delivered[Index] || (&Frame->Info[Index] != Info && !PointerBelongsToWindow(Wnd, &Frame->Info[Index])))
+        if (Frame->Delivered[Index] || PointerHovers(&Frame->Info[Index]) ||
+            (&Frame->Info[Index] != Info && !PointerBelongsToWindow(Wnd, &Frame->Info[Index])))
+        {
             continue;
+        }
         Frame->Delivered[Index] = TRUE;
         if ((RegisteredFlags & TWF_WANTPALM) || (Frame->Info[Index].pointerInfo.pointerFlags & POINTER_FLAG_CONFIDENCE))
             PointerFillTouchPoint(&Frame->Info[Index], &Points[Count++]);
@@ -1513,6 +1536,8 @@ PointerDefWindowProc(
         PointerPromotePen(Msg, Route, (const POINTER_PEN_INFO *)Info);
         return;
     }
+    if (PointerHovers(Info))
+        return;
     if (Msg == WM_POINTERDOWN || Msg == WM_POINTERUPDATE || Msg == WM_POINTERUP)
     {
         Touch = HandleToUlong(UserGetProp(Wnd, AtomTouchWindow, TRUE));
@@ -1941,7 +1966,7 @@ PointerInjectContacts(
         Frame[Index].X = (ULONG)Contact->X + (ULONG)Origin.x;
         Frame[Index].Y = (ULONG)Contact->Y + (ULONG)Origin.y;
         Frame[Index].InContact = (Flags & POINTER_FLAG_INCONTACT) && !(Flags & (POINTER_FLAG_UP | POINTER_FLAG_CANCELED));
-        Frame[Index].InRange = Source->Pen && (Flags & POINTER_FLAG_INRANGE) && !(Flags & POINTER_FLAG_CANCELED);
+        Frame[Index].InRange = (Flags & POINTER_FLAG_INRANGE) && !(Flags & POINTER_FLAG_CANCELED);
         Frame[Index].Confidence = TRUE;
         Frame[Index].Screen = TRUE;
 

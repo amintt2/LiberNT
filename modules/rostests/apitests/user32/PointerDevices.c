@@ -403,6 +403,106 @@ TestTouch(VOID)
     pDestroy(Device);
 }
 
+static BOOL
+Finger(HSYNTHETICPOINTERDEVICE Device, UINT32 Id, LONG X, POINTER_FLAGS Flags)
+{
+    POINTER_TYPE_INFO Info;
+
+    ZeroMemory(&Info, sizeof(Info));
+    Info.type = PT_TOUCH;
+    TouchContact(&Info.touchInfo, Id, X - GetSystemMetrics(SM_XVIRTUALSCREEN), PEN_Y - GetSystemMetrics(SM_YVIRTUALSCREEN), Flags);
+    return pInject(Device, &Info, 1);
+}
+
+/* A finger that hovers, touches, moves, is lifted, hovers on and leaves */
+static VOID
+HoverAndTap(HSYNTHETICPOINTERDEVICE Device)
+{
+    ok(Finger(Device, 0, PEN_X, POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE), "Hover failed with %lu\n", GetLastError());
+    ok(Finger(Device, 0, PEN_X + 40, POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE), "Hover failed with %lu\n", GetLastError());
+    ok(Finger(Device, 0, PEN_X + 40, POINTER_FLAG_DOWN | TOUCH_ON), "Down failed with %lu\n", GetLastError());
+    ok(Finger(Device, 0, PEN_X + 42, POINTER_FLAG_UPDATE | TOUCH_ON), "Move failed with %lu\n", GetLastError());
+    ok(Finger(Device, 0, PEN_X + 42, POINTER_FLAG_UP | POINTER_FLAG_INRANGE), "Up failed with %lu\n", GetLastError());
+    ok(Finger(Device, 0, PEN_X + 80, POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE), "Hover failed with %lu\n", GetLastError());
+    ok(Finger(Device, 0, PEN_X + 80, POINTER_FLAG_UPDATE), "Leave failed with %lu\n", GetLastError());
+}
+
+static VOID
+TestTouchHover(VOID)
+{
+    HSYNTHETICPOINTERDEVICE Device;
+    LONG i;
+
+    Device = pCreate(PT_TOUCH, 2, POINTER_FEEDBACK_NONE);
+    ok(Device != NULL, "No touch device, error %lu\n", GetLastError());
+    if (!Device)
+        return;
+
+    Reset();
+    PassOn = FALSE;
+    HoverAndTap(Device);
+    TouchPump(&RecordCount, 8);
+    ok(RecordCount == 8, "%ld pointer messages\n", RecordCount);
+    if (RecordCount == 8)
+    {
+        CHECK_RECORD(0, WM_POINTERENTER, POINTER_FLAG_NEW | POINTER_FLAG_INRANGE, POINTER_FLAG_INCONTACT);
+        CHECK_RECORD(1, WM_POINTERUPDATE, POINTER_FLAG_INRANGE, POINTER_FLAG_INCONTACT);
+        CHECK_RECORD(2, WM_POINTERUPDATE, POINTER_FLAG_INRANGE, POINTER_FLAG_INCONTACT | POINTER_FLAG_NEW);
+        CHECK_RECORD(3, WM_POINTERDOWN, TOUCH_ON | POINTER_FLAG_DOWN | POINTER_FLAG_PRIMARY, POINTER_FLAG_NEW);
+        CHECK_RECORD(4, WM_POINTERUPDATE, TOUCH_ON | POINTER_FLAG_UPDATE, POINTER_FLAG_NEW);
+        CHECK_RECORD(5, WM_POINTERUP, POINTER_FLAG_UP | POINTER_FLAG_INRANGE, POINTER_FLAG_INCONTACT);
+        CHECK_RECORD(6, WM_POINTERUPDATE, POINTER_FLAG_INRANGE, POINTER_FLAG_INCONTACT);
+        CHECK_RECORD(7, WM_POINTERLEAVE, 0, POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT);
+        for (i = 0; i < 8; i++)
+        {
+            ok(Records[i].Type == PT_TOUCH && Records[i].HaveTouch, "Message %ld has type %lu\n", i, Records[i].Type);
+            ok(Records[i].Id == Records[0].Id, "Message %ld has pointer %u, not %u\n", i, Records[i].Id, Records[0].Id);
+        }
+    }
+
+    /* A finger that never touches does not act as the mouse, however far it moves */
+    Reset();
+    PassOn = TRUE;
+    ok(Finger(Device, 0, PEN_X, POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE), "Hover failed with %lu\n", GetLastError());
+    ok(Finger(Device, 0, PEN_X + 60, POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE), "Hover failed with %lu\n", GetLastError());
+    ok(Finger(Device, 0, PEN_X + 60, POINTER_FLAG_UPDATE), "Leave failed with %lu\n", GetLastError());
+    TouchPump(&RecordCount, 4);
+    TouchDrain();
+    ok(RecordCount == 4, "%ld pointer messages\n", RecordCount);
+    ok(MouseDown == 0 && MouseUp == 0 && RightDown == 0, "Hovering made %ld,%ld,%ld clicks\n", MouseDown, MouseUp, RightDown);
+
+    /* The tap between two times of hovering is one click */
+    Reset();
+    HoverAndTap(Device);
+    TouchPump(&RecordCount, 8);
+    TouchPump(&MouseUp, 1);
+    ok(MouseDown == 1 && MouseUp == 1 && RightDown == 0, "The tap made %ld,%ld,%ld clicks\n", MouseDown, MouseUp, RightDown);
+
+    /* A hovering finger does not take the place of the first one that touches */
+    Reset();
+    PassOn = FALSE;
+    {
+        POINTER_TYPE_INFO Info[2];
+
+        ZeroMemory(Info, sizeof(Info));
+        for (i = 0; i < 2; i++)
+        {
+            Info[i].type = PT_TOUCH;
+            TouchContact(&Info[i].touchInfo, i, PEN_X + i * 50 - GetSystemMetrics(SM_XVIRTUALSCREEN),
+                         PEN_Y - GetSystemMetrics(SM_YVIRTUALSCREEN), POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE);
+        }
+        ok(pInject(Device, Info, 1), "Hover failed with %lu\n", GetLastError());
+        Info[1].touchInfo.pointerInfo.pointerFlags = POINTER_FLAG_DOWN | TOUCH_ON;
+        ok(pInject(Device, Info, 2), "Down failed with %lu\n", GetLastError());
+        TouchPump(&RecordCount, 5);
+        ok(RecordCount == 5, "%ld pointer messages\n", RecordCount);
+        if (RecordCount == 5)
+            CHECK_RECORD(4, WM_POINTERDOWN, TOUCH_ON | POINTER_FLAG_PRIMARY, 0);
+    }
+    pDestroy(Device);
+    TouchDrain();
+}
+
 START_TEST(PointerDevices)
 {
     HMODULE User32 = GetModuleHandleW(L"user32.dll");
@@ -436,5 +536,6 @@ START_TEST(PointerDevices)
     TestAttached();
     TestPen(Window);
     TestTouch();
+    TestTouchHover();
     DestroyWindow(Window);
 }

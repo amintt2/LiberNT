@@ -15,7 +15,6 @@
 typedef struct _POINTER_TOUCH_SLOT
 {
     BOOLEAN Active;
-    BOOLEAN Primary;
     BOOLEAN Confidence;
     BOOLEAN Entering;
     BOOLEAN InRange;
