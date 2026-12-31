@@ -40,4 +40,26 @@ add_executable(explorer_task_layout t_task_layout.c)
 target_include_directories(explorer_task_layout PRIVATE ${LIBERNT_HOST_SOURCE_ROOT})
 target_compile_options(explorer_task_layout PRIVATE -Wall -Wextra -Werror)
 add_test(NAME explorer.task_layout COMMAND explorer_task_layout)
+add_executable(explorer_start_layout t_start_layout.c)
+target_include_directories(explorer_start_layout PRIVATE ${LIBERNT_HOST_SOURCE_ROOT})
+target_compile_options(explorer_start_layout PRIVATE -Wall -Wextra -Werror)
+add_test(NAME explorer.start_layout COMMAND explorer_start_layout)
 
+
+
+set(atlcoll "${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/atl/atlcoll.h")
+host_extract(atl_traits.inc SOURCE "${atlcoll}" BLOCKS "template<typename T>" "}")
+host_extract(atl_array.inc SOURCE "${atlcoll}" BLOCKS "class CAtlArray" "}")
+host_extract(atl_array_methods.inc SOURCE "${atlcoll}"
+    FUNCTIONS "CAtlArray< E, ETraits >::CAtlArray" "CAtlArray< E, ETraits >::~CAtlArray" "CAtlArray<E, ETraits>::Add"
+              "CAtlArray<E, ETraits>::SetCount" "CAtlArray<E, ETraits>::GetCount" "CAtlArray<E, ETraits>::GetData")
+add_executable(atl_array t_atl_array.cpp atl_traits.inc atl_array.inc atl_array_methods.inc)
+target_include_directories(atl_array PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_options(atl_array PRIVATE -Wall -Wextra -Werror)
+add_test(NAME atl.array COMMAND atl_array)
+
+host_extract(version_string.inc SOURCE "${LIBERNT_HOST_SOURCE_ROOT}/base/shell/explorer/util.cpp" FUNCTIONS GetVersionInfoString)
+add_executable(explorer_version_string t_version_string.cpp version_string.inc)
+target_include_directories(explorer_version_string PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_options(explorer_version_string PRIVATE -Wall -Wextra -Werror -fshort-wchar)
+add_test(NAME explorer.version_string COMMAND explorer_version_string)

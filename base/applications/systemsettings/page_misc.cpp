@@ -13,6 +13,7 @@
 #include <tlhelp32.h>
 #include <uxtheme.h>
 #include <uxundoc.h>
+#include <libernt/startusage.h>
 
 #define WINDOWS_NT_KEY L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
 #define ADVANCED_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"
@@ -816,6 +817,13 @@ BuildAccessibility(PageBuilder &page)
     AddAccessTimeout(page);
 }
 
+static void
+ClearRecentDocuments()
+{
+    SHAddToRecentDocs(SHARD_PIDL, NULL);
+    StartUsageForgetDocuments();
+}
+
 void
 BuildPrivacy(PageBuilder &page)
 {
@@ -826,7 +834,7 @@ BuildPrivacy(PageBuilder &page)
                 {
                     WriteDword(HKEY_CURRENT_USER, ADVANCED_KEY, L"Start_TrackDocs", on != 0);
                     if (!on)
-                        SHAddToRecentDocs(SHARD_PIDL, NULL);
+                        ClearRecentDocuments();
                     BroadcastSetting(L"TraySettings");
                 });
     page.Toggle(Str(IDS_TRACK_PROGS), Str(IDS_TRACK_PROGS_DESC), L"apps_list_20_regular",
@@ -835,11 +843,11 @@ BuildPrivacy(PageBuilder &page)
                 {
                     WriteDword(HKEY_CURRENT_USER, ADVANCED_KEY, L"Start_TrackProgs", on != 0);
                     if (!on)
-                        RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\ReactOS\\StartMenu2\\RecentApps");
+                        RegDeleteTreeW(HKEY_CURRENT_USER, START_USAGE_KEY);
                     BroadcastSetting(L"TraySettings");
                 });
     page.Button(Str(IDS_CLEAR_RECENT), Str(IDS_CLEAR_RECENT_DESC), L"delete_20_regular", Str(IDS_CLEAR),
-                [](int) { SHAddToRecentDocs(SHARD_PIDL, NULL); });
+                [](int) { ClearRecentDocuments(); });
 }
 
 static std::wstring

@@ -55,6 +55,8 @@ LONG WINAPI SHGlobalCounterIncrement(HANDLE hGlobalCounter);
 #endif
 #define SHELL_GCOUNTER_DECLAREPARAMETERS(handle, id) SHELL_GCOUNTER_PARAMETERS(HANDLE handle, SHGLOBALCOUNTER id)
 
+DWORD WINAPI SHGetRestriction(_In_opt_ LPCWSTR lpSubKey, _In_ LPCWSTR lpSubName, _In_ LPCWSTR lpValue);
+
 DWORD WINAPI
 SHRestrictionLookup(
     _In_ DWORD policy,

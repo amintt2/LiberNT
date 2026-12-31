@@ -329,7 +329,7 @@ START_TEST(StartUninstall)
     if (RegGetValueW(HKEY_CURRENT_USER, LNT_THEME_KEY, LNT_THEME_VALUE_GLOBAL, RRF_RT_REG_SZ, NULL, Previous, &Size) != ERROR_SUCCESS)
         Previous[0] = UNICODE_NULL;
     ok(pClear() == S_OK, "The default theme could not be applied\n");
-    TestMenu(Tray, Module, L"StartMenu2", START_UNINSTALL);
+    TestMenu(Tray, Module, L"StartMenuPanel", START_UNINSTALL);
     ok(pApply(L"org.kde.breeze.desktop") == S_OK, "The Breeze global theme could not be applied\n");
     TestMenu(Tray, Module, L"PlasmaKickoff", KICKOFF_MANAGE);
     if (Previous[0])

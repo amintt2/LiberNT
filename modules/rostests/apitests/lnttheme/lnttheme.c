@@ -1181,7 +1181,7 @@ TestKickoff(HWND Tray)
 
     AllowSetForegroundWindow(ASFW_ANY);
     SendMessageW(Tray, WM_USER + 260, 0, 0);
-    ok(FindWindowW(L"StartMenu2", NULL) == NULL || !IsWindowVisible(FindWindowW(L"StartMenu2", NULL)),
+    ok(!IsWindowVisible(FindWindowW(L"StartMenu2", NULL)) && !IsWindowVisible(FindWindowW(L"StartMenuPanel", NULL)),
        "A global theme whose layout has Kickoff opened the default Start menu\n");
     Menu = FindWindowW(L"PlasmaKickoff", NULL);
     ok(Menu && IsWindowVisible(Menu), "Under a Plasma style the Start button did not open the Kickoff launcher\n");
@@ -1282,7 +1282,7 @@ TestKickoff(HWND Tray)
     SetGlobalThemeValue(L"org.lnttest.plain");
     AllowSetForegroundWindow(ASFW_ANY);
     SendMessageW(Tray, WM_USER + 260, 0, 0);
-    Edit = FindWindowW(L"StartMenu2", NULL);
+    Edit = FindWindowW(L"StartMenuPanel", NULL);
     ok(Edit && IsWindowVisible(Edit), "A global theme without a layout did not open the default Start menu\n");
     ok(!IsWindowVisible(Menu), "A global theme without a layout opened the Kickoff launcher\n");
     if (Edit)
@@ -9322,7 +9322,7 @@ CheckReopenAfterDismiss(HWND Tray)
         return;
     AllowSetForegroundWindow(ASFW_ANY);
     SendMessageW(Tray, WM_USER + 260, 0, 0);
-    Menu = FindWindowW(L"StartMenu2", NULL);
+    Menu = FindWindowW(L"StartMenuPanel", NULL);
     ok(Menu && (SendMessageW(Button, BM_GETSTATE, 0, 0) & BST_PUSHED), "The Start menu did not open\n");
     if (!Menu)
         return;
@@ -9365,7 +9365,7 @@ TestLauncherSettings(VOID)
     SetSelectionValue(LNT_THEME_VALUE_LAYOUT, NULL);
     ApplyTrayTheme(Tray);
     CheckReopenAfterDismiss(Tray);
-    CheckLauncherSettings(Tray, L"StartMenu2", "default");
+    CheckLauncherSettings(Tray, L"StartMenuPanel", "default");
 
     SetSelectionValue(LNT_THEME_VALUE_GLOBAL, L"org.lnttest.kickoff");
     SetSelectionValue(LNT_THEME_VALUE_STYLE, L"default");
