@@ -33,6 +33,8 @@ static void NAME(TestPath)(void)
     SIZE Size;
     RECT Rect;
     HANDLE File;
+    DWORD Length;
+    int Try;
 
     FN(lstrcpy)(Path, T("C:\\a.txt"));
     ok(FN(PathCompactPath)(Dc, Path, 1000), "a path that fits: failed\n");
@@ -60,16 +62,30 @@ static void NAME(TestPath)(void)
     DeleteDC(Dc);
 
     /* A new folder with a new file */
-    FN(GetTempPath)(MAX_PATH, Text);
-    FN(wsprintf)(Folder, T("%sUrlAndPath_%lx_%lx"), Text, GetCurrentProcessId(), GetTickCount());
-    if (!FN(CreateDirectory)(Folder, NULL))
-    {
-        skip("No folder for the test, error %lu\n", GetLastError());
+    Length = FN(GetTempPath)(MAX_PATH, Text);
+    /* 64 characters are enough for the name of the folder and the names in it */
+    ok(Length && Length < MAX_PATH - 64, "a temporary directory of %lu characters\n", Length);
+    if (!Length || Length >= MAX_PATH - 64)
         return;
+    for (Try = 0; Try < 100; Try++)
+    {
+        FN(wsprintf)(Folder, T("%sUrlAndPath_%lx_%x"), Text, GetCurrentProcessId(), Try);
+        if (FN(CreateDirectory)(Folder, NULL))
+            break;
+        if (GetLastError() != ERROR_ALREADY_EXISTS)
+            Try = 100;
     }
+    ok(Try < 100, "no folder for the test, error %lu\n", GetLastError());
+    if (Try >= 100)
+        return;
     FN(PathCombine)(Path, Folder, T("only here.txt"));
     File = FN(CreateFile)(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
     ok(File != INVALID_HANDLE_VALUE, "no file, error %lu\n", GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+    {
+        FN(RemoveDirectory)(Folder);
+        return;
+    }
     CloseHandle(File);
 
     FN(lstrcpy)(Text, T("only here.txt"));
