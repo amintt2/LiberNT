@@ -6,6 +6,11 @@ extern void func_ClearTypeText(void);
 extern void func_EncoderParameters(void);
 extern void func_FontFamilyName(void);
 extern void func_SourceCopyLines(void);
+extern void func_FlatBrush(void);
+extern void func_FlatImage(void);
+extern void func_FlatMetafile(void);
+extern void func_FlatPath(void);
+extern void func_FlatPen(void);
 
 const struct test winetest_testlist[] =
 {
@@ -14,5 +19,10 @@ const struct test winetest_testlist[] =
     { "EncoderParameters", func_EncoderParameters },
     { "FontFamilyName", func_FontFamilyName },
     { "SourceCopyLines", func_SourceCopyLines },
+    { "FlatBrush", func_FlatBrush },
+    { "FlatImage", func_FlatImage },
+    { "FlatMetafile", func_FlatMetafile },
+    { "FlatPath", func_FlatPath },
+    { "FlatPen", func_FlatPen },
     { 0, 0 }
 };

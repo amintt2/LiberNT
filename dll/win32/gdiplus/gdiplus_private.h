@@ -115,6 +115,9 @@ extern GpStatus METAFILE_BeginContainerNoParams(GpMetafile* metafile, DWORD Stac
 extern GpStatus METAFILE_EndContainer(GpMetafile* metafile, DWORD StackIndex);
 extern GpStatus METAFILE_SaveGraphics(GpMetafile* metafile, DWORD StackIndex);
 extern GpStatus METAFILE_RestoreGraphics(GpMetafile* metafile, DWORD StackIndex);
+#ifdef __LIBERNT__
+extern GpStatus METAFILE_Comment(GpMetafile* metafile, UINT size, const BYTE *data);
+#endif
 extern GpStatus METAFILE_GraphicsDeleted(GpMetafile* metafile);
 extern GpStatus METAFILE_DrawImagePointsRect(GpMetafile* metafile, GpImage *image,
      GDIPCONST GpPointF *points, INT count, REAL srcx, REAL srcy, REAL srcwidth,
@@ -564,6 +567,10 @@ struct GpImageAttributes{
     struct color_remap_table colorremaptables[ColorAdjustTypeCount];
     BOOL gamma_enabled[ColorAdjustTypeCount];
     REAL gamma[ColorAdjustTypeCount];
+#ifdef __LIBERNT__
+    BOOL threshold_enabled[ColorAdjustTypeCount];
+    REAL threshold[ColorAdjustTypeCount];
+#endif
     enum imageattr_noop noop[ColorAdjustTypeCount];
 };
 
