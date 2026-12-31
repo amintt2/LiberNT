@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <shlwapi.h>
 #include <strsafe.h>
+#include <tempfile.h>
 
 /* The source of Explorer below finds these instead of its header */
 #define _EXPLORER_PRECOMP__H_
@@ -77,17 +78,20 @@ TestLinks(WCHAR Letter)
         { L"loop", L"loop", TRUE, TRUE },
     };
     WCHAR Path[MAX_PATH], Drive[MAX_PATH];
-    UINT i;
+    UINT Made, i;
 
     if (!CreateSymbolicLinkW(In(Links[0].Link), Links[0].Target, SYMBOLIC_LINK_FLAG_DIRECTORY))
     {
         skip("The file system makes no symbolic links, error %lu\n", GetLastError());
         return;
     }
-    for (i = 1; i < _countof(Links); i++)
+    for (Made = 1; Made < _countof(Links); Made++)
     {
-        ok(CreateSymbolicLinkW(In(Links[i].Link), Links[i].Target, Links[i].Folder ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0),
-           "%ls could not be made, error %lu\n", Links[i].Link, GetLastError());
+        if (!CreateSymbolicLinkW(In(Links[Made].Link), Links[Made].Target, Links[Made].Folder ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0))
+        {
+            ok(FALSE, "%ls could not be made, error %lu\n", Links[Made].Link, GetLastError());
+            goto Cleanup;
+        }
     }
     for (i = 0; i < _countof(Links); i++)
     {
@@ -101,23 +105,36 @@ TestLinks(WCHAR Letter)
     Check(In(L"share\\..\\real"), FALSE);
     StringCchPrintfW(Drive, _countof(Drive), L"%c:\\share\\app.lnk", Letter);
     Check(Drive, TRUE);
-    for (i = 0; i < _countof(Links); i++)
+
+Cleanup:
+    for (i = 0; i < Made; i++)
         ok(Links[i].Folder ? RemoveDirectoryW(In(Links[i].Link)) : DeleteFileW(In(Links[i].Link)), "%ls is left\n", Links[i].Link);
 }
 
 START_TEST(StartPath)
 {
     WCHAR Target[MAX_PATH + 8], Redirector[MAX_PATH + 8], Drive[] = L"?:", Path[MAX_PATH], Volume[MAX_PATH];
-    DWORD Drives = GetLogicalDrives(), Letter = 25;
+    DWORD Drives = GetLogicalDrives(), Letter = 25, Length;
 
     while (Letter > 3 && (Drives & (1 << Letter)))
         Letter--;
     Drive[0] = (WCHAR)(L'A' + Letter);
-    GetTempPathW(_countof(Path), Path);
-    GetLongPathNameW(Path, Path, _countof(Path));
-    PathCombineW(Folder, Path, L"LntStartPath");
-    CreateDirectoryW(Folder, NULL);
-    ok(CreateDirectoryW(In(L"real"), NULL), "The folder could not be made, error %lu\n", GetLastError());
+    /* The names below the folder and the prefixes before it take less than 64 characters */
+    if (!CreateTestFolder(L"LntStartPath", 64, Path))
+        return;
+    Length = GetLongPathNameW(Path, Folder, _countof(Folder));
+    if (!Length || Length >= _countof(Folder) - 64)
+    {
+        ok(FALSE, "The long path has %lu characters, error %lu\n", Length, GetLastError());
+        RemoveDirectoryW(Path);
+        return;
+    }
+    if (!CreateDirectoryW(In(L"real"), NULL))
+    {
+        ok(FALSE, "The folder could not be made, error %lu\n", GetLastError());
+        RemoveDirectoryW(Folder);
+        return;
+    }
 
     Check(L"", FALSE);
     Check(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", FALSE);

@@ -634,8 +634,8 @@ VOID StartMenu2_RenameUsage(IN PCWSTR pszOldPath, IN PCWSTR pszNewPath)
 
     if (!LastUsed || !lstrcmpiW(pszNewPath, pszOldPath))
         return;
-    SM2RecordUsage(SM2_RECENT_LINK_KEY, pszNewPath, SM2IsProgram(pszOldPath), LastUsed);
-    SHDeleteValueW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, pszOldPath);
+    if (SM2RecordUsage(SM2_RECENT_LINK_KEY, pszNewPath, SM2IsProgram(pszOldPath), LastUsed))
+        SHDeleteValueW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, pszOldPath);
 }
 
 struct SM2LAUNCH

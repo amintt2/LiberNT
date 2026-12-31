@@ -14,6 +14,7 @@
 #include <psapi.h>
 #include <tlhelp32.h>
 #include <winioctl.h>
+#include <tempfile.h>
 #include <libernt/dwmframe.h>
 #include <libernt/lnttheme.h>
 #include <libernt/startpins.h>
@@ -1146,18 +1147,23 @@ MakeServer(void)
     while (Letter > 3 && (Drives & (1 << Letter)))
         Letter--;
     ServerDrive[0] = (WCHAR)(L'A' + Letter);
-    GetTempPathW(_countof(ServerFolder), ServerFolder);
-    PathAppendW(ServerFolder, L"LntRedirector");
-    CreateDirectoryW(ServerFolder, NULL);
+    /* A folder of this run alone, so every file in it may be written and deleted */
+    if (!CreateTestFolder(L"LntRedirector", 32, ServerFolder))
+        return FALSE;
     wsprintfW(ServerTarget, L"\\??\\%s", ServerFolder);
-    return DefineDosDeviceW(DDD_RAW_TARGET_PATH, ServerDrive, ServerTarget);
+    if (DefineDosDeviceW(DDD_RAW_TARGET_PATH, ServerDrive, ServerTarget))
+        return TRUE;
+    ok(FALSE, "The drive could not be made, error %lu\n", GetLastError());
+    RemoveDirectoryW(ServerFolder);
+    return FALSE;
 }
 
 static void
 RemoveServer(void)
 {
     DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_RAW_TARGET_PATH | DDD_EXACT_MATCH_ON_REMOVE, ServerDrive, ServerTarget);
-    RemoveDirectoryW(ServerFolder);
+    if (!RemoveDirectoryW(ServerFolder))
+        MoveFileExW(ServerFolder, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
 }
 
 static void
@@ -1958,6 +1964,7 @@ START_TEST(StartPanelUsage)
 START_TEST(StartPanelNetwork)
 {
     WCHAR Recent[MAX_PATH], App[MAX_PATH], Arguments[MAX_PATH + 8];
+    BOOL Served;
 
     if (!Begin(1))
         return;
@@ -1968,8 +1975,8 @@ START_TEST(StartPanelNetwork)
     wsprintfW(Arguments, L"/s \"%s\"", StartedFile);
     ok(SaveShortcut(App, RegistryEditor, Arguments), "The app could not be made\n");
     WritePins(NULL, 0);
-    ok(MakeServer(), "The drive could not be made, error %lu\n", GetLastError());
-    if (Open())
+    Served = MakeServer();
+    if (Served && Open())
     {
         Close();
         TestSilentProgram(Recent, Arguments);
@@ -1982,7 +1989,8 @@ START_TEST(StartPanelNetwork)
         TestSilentSubfolder();
         TestSilentLauncher();
     }
-    RemoveServer();
+    if (Served)
+        RemoveServer();
     RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, App);
     DeleteFileW(App);
     RemoveStartedFile();
