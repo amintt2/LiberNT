@@ -220,6 +220,9 @@ TestKeyboard(void)
     CHECK(MOVE(Find(&Layout, StartKindPower, 0), StartMoveLeft) == Find(&Layout, StartKindUser, 0), "Left to the user");
     CHECK(MOVE(Find(&Layout, StartKindPower, 0), StartMoveDown) == Find(&Layout, StartKindPower, 0), "Down from the power button");
     Current = MOVE(Find(&Layout, StartKindPin, 0), StartMovePageDown);
+    CHECK(MOVE(Find(&Layout, StartKindPin, 0), StartMovePageUp) == Find(&Layout, StartKindPin, 0), "Page Up from the first pin");
+    CHECK(MOVE(Find(&Layout, StartKindPin, 9), StartMovePageUp) < Find(&Layout, StartKindPin, 8), "Page Up from the second row of pins");
+    CHECK(MOVE(Find(&Layout, StartKindApp, 5), StartMovePageDown) == Find(&Layout, StartKindApp, 5), "Page Down from the last app");
     CHECK(Current > Find(&Layout, StartKindRecent, 0), "Page Down went to %d", Current);
     CHECK(MOVE(Current, StartMovePageUp) <= Find(&Layout, StartKindRecent, 0), "Page Up went to %d", MOVE(Current, StartMovePageUp));
 
@@ -289,6 +292,38 @@ TestResults(void)
 }
 
 static void
+TestActions(void)
+{
+    static const struct { LONG Width, Height; INT Dpi; } Screens[] = {
+        { 1920, 1080, 96 }, { 1920, 1080, 144 }, { 1024, 768, 96 }, { 1024, 768, 144 }, { 800, 600, 96 }, { 800, 600, 120 }, { 800, 600, 144 },
+    };
+    unsigned i;
+    INT a;
+
+    for (i = 0; i < sizeof(Screens) / sizeof(Screens[0]); i++)
+    {
+        INT Dpi = Screens[i].Dpi;
+        RECT Work = { 0, 0, Screens[i].Width, Screens[i].Height - StartScale(Dpi, 48) };
+        START_LAYOUT Layout = { Items, 0, 512, 0 };
+        START_METRICS Metrics;
+        START_PANE Pane;
+
+        StartMeasure(&Work, Dpi, 8, &Metrics);
+        StartLayoutPane(&Metrics, &Pane);
+        StartLayoutResults(&Layout, &Metrics, 4, START_MAX_ACTIONS);
+        CHECK(Pane.Compact == (Metrics.Height < StartScale(Dpi, 462)), "%dx%d@%d: compact is %d", Screens[i].Width, Screens[i].Height, Dpi, Pane.Compact);
+        for (a = 0; a < START_MAX_ACTIONS; a++)
+        {
+            const RECT *Rect = &Items[Find(&Layout, StartKindAction, a)].Rect;
+
+            CHECK(Inside(Rect, &Pane.Card), "%dx%d@%d: action %d ends at %d in a panel of %d", Screens[i].Width, Screens[i].Height, Dpi, a, Rect->bottom, Metrics.Height);
+            CHECK(Rect->bottom - Rect->top >= StartScale(Dpi, 24), "%dx%d@%d: action %d is %d high", Screens[i].Width, Screens[i].Height, Dpi, a, Rect->bottom - Rect->top);
+            CHECK(!a || Rect->top == Items[Find(&Layout, StartKindAction, a - 1)].Rect.bottom, "%dx%d@%d: action %d overlaps", Screens[i].Width, Screens[i].Height, Dpi, a);
+        }
+    }
+}
+
+static void
 TestScrollAndDrop(void)
 {
     RECT Work = { 0, 0, 1920, 1032 };
@@ -335,6 +370,7 @@ int main(void)
     TestSections();
     TestKeyboard();
     TestResults();
+    TestActions();
     TestScrollAndDrop();
     printf("%d checks, %d failures\n", Checks, Failures);
     return Failures != 0;

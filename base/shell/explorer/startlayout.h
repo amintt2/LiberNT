@@ -26,6 +26,7 @@
 #define START_LETTER_SIZE 48
 #define START_LETTER_COLUMNS 7
 #define START_RESULT_WIDTH 344
+#define START_MAX_ACTIONS 5
 #define START_NO_ITEM (-1)
 
 typedef enum _START_ALIGNMENT
@@ -286,6 +287,36 @@ StartLayoutLetters(START_LAYOUT *Layout, const START_METRICS *Metrics, const STA
     Layout->ContentHeight = Top + Rows * Step + StartScale(Metrics->Dpi, 8);
 }
 
+/* The card beside the results. Where all actions do not fit below the large icon, a small one shares a line with the name */
+typedef struct _START_PANE
+{
+    RECT Card;
+    BOOL Compact;
+    LONG Actions;
+    LONG Row;
+} START_PANE;
+
+static inline VOID
+StartLayoutPane(const START_METRICS *Metrics, START_PANE *Pane)
+{
+    LONG Side = StartScale(Metrics->Dpi, START_PANEL_SIDE), Room;
+    LONG Width = StartClamp(StartScale(Metrics->Dpi, START_RESULT_WIDTH), 1, (Metrics->Width - 2 * Side) / 2);
+
+    Pane->Card.left = Side + Width + StartScale(Metrics->Dpi, 16);
+    Pane->Card.top = StartScale(Metrics->Dpi, START_HEADER_HEIGHT + 8);
+    Pane->Card.right = Metrics->Width - Side;
+    Pane->Card.bottom = Metrics->Height - StartScale(Metrics->Dpi, 24);
+    Pane->Row = StartScale(Metrics->Dpi, 36);
+    Pane->Actions = StartScale(Metrics->Dpi, START_HEADER_HEIGHT + 188);
+    Room = Pane->Card.bottom - StartScale(Metrics->Dpi, 4);
+    Pane->Compact = Pane->Actions + START_MAX_ACTIONS * Pane->Row > Room;
+    if (Pane->Compact)
+    {
+        Pane->Actions = Pane->Card.top + StartScale(Metrics->Dpi, 48);
+        Pane->Row = StartClamp((Room - Pane->Actions) / START_MAX_ACTIONS, 1, Pane->Row);
+    }
+}
+
 /* The best match is a taller row under its own heading, and the actions stay beside the scrolled results */
 static inline VOID
 StartLayoutResults(START_LAYOUT *Layout, const START_METRICS *Metrics, UINT Results, UINT Actions)
@@ -293,7 +324,8 @@ StartLayoutResults(START_LAYOUT *Layout, const START_METRICS *Metrics, UINT Resu
     LONG Side = StartScale(Metrics->Dpi, START_PANEL_SIDE), Heading = StartScale(Metrics->Dpi, START_HEADING_HEIGHT);
     LONG Row = StartScale(Metrics->Dpi, START_ROW_HEIGHT), Best = StartScale(Metrics->Dpi, 72);
     LONG Width = StartClamp(StartScale(Metrics->Dpi, START_RESULT_WIDTH), 1, (Metrics->Width - 2 * Side) / 2);
-    LONG Pane = Side + Width + StartScale(Metrics->Dpi, 16), Top = StartScale(Metrics->Dpi, 8), i;
+    LONG Top = StartScale(Metrics->Dpi, 8), i;
+    START_PANE Pane;
 
     if (Results)
     {
@@ -312,11 +344,10 @@ StartLayoutResults(START_LAYOUT *Layout, const START_METRICS *Metrics, UINT Resu
             StartPut(Layout, StartSectionResults, StartKindResult, (UINT)i, FALSE, Side, Top, Width, Row);
     }
     Layout->ContentHeight = Top + StartScale(Metrics->Dpi, 16);
-    Top = StartScale(Metrics->Dpi, START_HEADER_HEIGHT + 188);
+    StartLayoutPane(Metrics, &Pane);
     for (i = 0; i < (LONG)Actions; i++)
-        StartPut(Layout, StartSectionActions, StartKindAction, (UINT)i, TRUE, Pane + StartScale(Metrics->Dpi, 8),
-                 Top + i * StartScale(Metrics->Dpi, 36), Metrics->Width - Side - Pane - StartScale(Metrics->Dpi, 16),
-                 StartScale(Metrics->Dpi, 36));
+        StartPut(Layout, StartSectionActions, StartKindAction, (UINT)i, TRUE, Pane.Card.left + StartScale(Metrics->Dpi, 8),
+                 Pane.Actions + i * Pane.Row, Pane.Card.right - Pane.Card.left - StartScale(Metrics->Dpi, 16), Pane.Row);
 }
 
 static inline BOOL
@@ -428,9 +459,9 @@ StartMovePage(const START_ITEM *Items, UINT Count, INT Current, LONG Distance)
 
     for (i = 0; i < Count; i++)
     {
-        LONG Away = Items[i].Rect.top - Target;
+        LONG Away = Items[i].Rect.top - Target, Moved = Items[i].Rect.top - Items[Current].Rect.top;
 
-        if (Items[i].Fixed != Items[Current].Fixed || Items[i].Section == StartSectionActions || !StartCanFocus(&Items[i]))
+        if ((Distance < 0 ? Moved >= 0 : Moved <= 0) || Items[i].Fixed != Items[Current].Fixed || Items[i].Section == StartSectionActions || !StartCanFocus(&Items[i]))
             continue;
         Away = Away < 0 ? -Away : Away;
         if (Found == Current || Away < Best)
