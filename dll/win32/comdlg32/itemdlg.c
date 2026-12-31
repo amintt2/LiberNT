@@ -784,6 +784,32 @@ static HRESULT browse_typed_folder(FileDialogImpl *This, LPCITEMIDLIST pidl)
         WARN("Failed to browse to %s: %08lx\n", debugstr_w(path), hr);
     return hr;
 }
+
+#ifdef __LIBERNT__
+static void record_results(FileDialogImpl *This)
+{
+    DWORD count = 0, i;
+
+    if ((This->options & (FOS_DONTADDTORECENT | FOS_PICKFOLDERS)) ||
+        FAILED(IShellItemArray_GetCount(This->psia_results, &count)))
+        return;
+
+    for (i = 0; i < count; i++)
+    {
+        IShellItem *item;
+        LPWSTR path;
+
+        if (FAILED(IShellItemArray_GetItemAt(This->psia_results, i, &item)))
+            continue;
+        if (SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path)))
+        {
+            SHAddToRecentDocs(SHARD_PATHW, path);
+            CoTaskMemFree(path);
+        }
+        IShellItem_Release(item);
+    }
+}
+#endif
 #endif
 
 static HRESULT on_default_action(FileDialogImpl *This)
@@ -1038,7 +1064,12 @@ static HRESULT on_default_action(FileDialogImpl *This)
             }
 
             if(events_OnFileOk(This) == S_OK)
+            {
                 ret = S_OK;
+#ifdef __LIBERNT__
+                record_results(This);
+#endif
+            }
         }
         break;
 

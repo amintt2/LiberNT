@@ -49,6 +49,7 @@ list(APPEND SOURCE
     ImageAssociations.cpp
     LockServer.cpp
     Int64ToString.cpp
+    FolderMenuSwitches.cpp
     FolderViewClosing.cpp
     FolderViewDuplicateItems.cpp
     FolderViewEmptyMessage.cpp

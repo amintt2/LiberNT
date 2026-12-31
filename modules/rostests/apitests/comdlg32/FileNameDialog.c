@@ -179,6 +179,59 @@ static void test_results(void)
     ok(!_strnicmp(filea, dira, lstrlenA(dira)), "Got \"%s\"\n", filea);
 }
 
+static BOOL is_recent(PCWSTR name)
+{
+    WCHAR link[MAX_PATH];
+    BOOL found;
+
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, link)))
+        return FALSE;
+    StringCchCatW(link, ARRAYSIZE(link), L"\\");
+    StringCchCatW(link, ARRAYSIZE(link), name);
+    StringCchCatW(link, ARRAYSIZE(link), L".lnk");
+    found = GetFileAttributesW(link) != INVALID_FILE_ATTRIBUTES;
+    DeleteFileW(link);
+    return found;
+}
+
+static void test_recent(void)
+{
+    static const struct { BOOL save; DWORD flags; PCWSTR name; WPARAM command; BOOL recent; } tests[] =
+    {
+        { FALSE, 0, L"y.txt", IDOK, TRUE },
+        { FALSE, OFN_DONTADDTORECENT, L"y.txt", IDOK, FALSE },
+        { FALSE, 0, L"y.txt", IDCANCEL, FALSE },
+        { TRUE, 0, L"lnt-new.txt", IDOK, TRUE },
+        { TRUE, OFN_DONTADDTORECENT, L"lnt-new.txt", IDOK, FALSE },
+        { FALSE, OFN_ENABLEHOOK, L"y.txt", IDOK, TRUE },
+        { FALSE, OFN_ENABLEHOOK | OFN_DONTADDTORECENT, L"y.txt", IDOK, FALSE },
+    };
+    static const WCHAR advanced[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
+    DWORD track = 1, saved = 0, size = sizeof(saved);
+    LONG had = RegGetValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs", RRF_RT_REG_DWORD, NULL, &saved, &size);
+    UINT i;
+
+    RegSetKeyValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs", REG_DWORD, &track, sizeof(track));
+    for (i = 0; i < ARRAYSIZE(tests); i++)
+    {
+        WCHAR file[MAX_PATH], title[MAX_PATH];
+        OPENFILENAMEW ofn;
+
+        is_recent(tests[i].name);
+        init_ofn(&ofn, file, ARRAYSIZE(file), title, tests[i].name, OFN_EXPLORER | tests[i].flags);
+        if (tests[i].flags & OFN_ENABLEHOOK)
+            ofn.lpfnHook = hook_proc;
+        ok(run(tests[i].save, &ofn, tests[i].command) == (tests[i].command == IDOK), "Dialog %u failed, error 0x%lx\n", i,
+           CommDlgExtendedError());
+        ok(is_recent(tests[i].name) == tests[i].recent, "Dialog %u %s the file\n", i,
+           tests[i].recent ? "did not record" : "recorded");
+    }
+    if (had == ERROR_SUCCESS)
+        RegSetKeyValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs", REG_DWORD, &saved, sizeof(saved));
+    else
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs");
+}
+
 START_TEST(FileNameDialog)
 {
     WCHAR temp[MAX_PATH], path[MAX_PATH];
@@ -198,6 +251,7 @@ START_TEST(FileNameDialog)
 
     test_kind();
     test_results();
+    test_recent();
 
     UnhookWindowsHookEx(g_hook);
     DeleteFileW(path);
