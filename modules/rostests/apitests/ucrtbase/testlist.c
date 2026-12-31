@@ -582,6 +582,7 @@ extern void func_math_dint(void);
 extern void func_unexpected_handler(void);
 extern void func_o_math(void);
 extern void func_complex_forms(void);
+extern void func_o_string(void);
 
 const struct test winetest_testlist[] =
 {
@@ -1163,5 +1164,6 @@ const struct test winetest_testlist[] =
     { "stdlib_simple_numeric", func_stdlib_simple_numeric },
     { "o_math", func_o_math },
     { "complex_forms", func_complex_forms },
+    { "o_string", func_o_string },
     { 0, 0 }
 };
