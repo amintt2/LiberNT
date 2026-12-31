@@ -580,6 +580,7 @@ extern void func_math_poly_log(void);
 extern void func_math_trig_internal(void);
 extern void func_math_dint(void);
 extern void func_unexpected_handler(void);
+extern void func_UncaughtExceptions(void);
 
 const struct test winetest_testlist[] =
 {
@@ -1159,5 +1160,6 @@ const struct test winetest_testlist[] =
     { "stdlib_integer_locale", func_stdlib_integer_locale },
     { "stdlib_numeric_locale", func_stdlib_numeric_locale },
     { "stdlib_simple_numeric", func_stdlib_simple_numeric },
+    { "UncaughtExceptions", func_UncaughtExceptions },
     { 0, 0 }
 };
