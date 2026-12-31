@@ -117,7 +117,7 @@ static HRESULT TaskExecStoreText(TASKEXEC_DEFINITION *Definition, const WCHAR **
         Definition->Enabled = !wcscmp(Value, L"true");
     else if (TaskExecIsPath(Stack, Depth, L"Settings", L"AllowStartOnDemand"))
         Definition->AllowStartOnDemand = !wcscmp(Value, L"true");
-    else if (TaskExecIsIdentity(Stack, Depth) && *Value == 0)
+    else if (TaskExecIsIdentity(Stack, Depth) && Value[wcsspn(Value, L" \t\r\n")] == 0)
         /* A task that names an empty account must not run as whoever is there */
         return SCHED_E_MALFORMEDXML;
     else if (TaskExecIsPath(Stack, Depth, L"Principal", L"UserId"))
@@ -211,7 +211,9 @@ static HRESULT TaskExecWalk(IXmlReader *Reader, TASKEXEC_DEFINITION *Definition)
             HeapFree(GetProcessHeap(), 0, Stack[--Depth]);
             Stack[Depth] = NULL;
         }
-        else if ((Type == XmlNodeType_Text || Type == XmlNodeType_CDATA) && Depth != 0)
+        /* The blanks between two pieces belong to the name of an account */
+        else if (Depth != 0 && (Type == XmlNodeType_Text || Type == XmlNodeType_CDATA ||
+                 (Type == XmlNodeType_Whitespace && TaskExecIsIdentity((const WCHAR **)Stack, Depth))))
         {
             hr = IXmlReader_GetValue(Reader, &Value, NULL);
             if (SUCCEEDED(hr))

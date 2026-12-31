@@ -289,7 +289,9 @@ CheckAccounts(VOID)
     {
         { TASK_XML(PRINCIPAL("UserId", "<![CDATA[Guest]]>"), LOGON_TRIGGER), SCHED_E_USER_NOT_LOGGED_ON },
         { TASK_XML(PRINCIPAL("UserId", "S-1-5-<![CDATA[18]]>"), LOGON_TRIGGER), S_OK },
+        { TASK_XML(PRINCIPAL("UserId", "<![CDATA[NT]]> <![CDATA[AUTHORITY\\SYSTEM]]>"), LOGON_TRIGGER), S_OK },
         { TASK_XML(PRINCIPAL("UserId", ""), LOGON_TRIGGER), SCHED_E_MALFORMEDXML },
+        { TASK_XML(PRINCIPAL("UserId", " \n"), LOGON_TRIGGER), SCHED_E_MALFORMEDXML },
         { TASK_XML(PRINCIPAL("GroupId", ""), LOGON_TRIGGER), SCHED_E_MALFORMEDXML },
         { TASK_XML("<Principals><Principal><UserId/></Principal></Principals>", LOGON_TRIGGER), SCHED_E_MALFORMEDXML },
         { "<Task><Actions><Exec><Command>cmd.exe</Command></Exec></Actions><Principals><Principal><UserId>Guest",
