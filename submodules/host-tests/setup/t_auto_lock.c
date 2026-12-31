@@ -56,7 +56,10 @@ NTSTATUS NTAPI NtPowerInformation(POWER_INFORMATION_LEVEL Level, PVOID Input, UL
                                   ULONG OutputLength)
 {
     CHECK(Level == SystemExecutionState && OutputLength == sizeof(EXECUTION_STATE));
-    *(EXECUTION_STATE *)Output = KeptOn || (Now >= HeldFrom && Now < HeldUntil) ? ES_DISPLAY_REQUIRED : ES_SYSTEM_REQUIRED;
+    if (Now >= HeldFrom && Now < HeldUntil)
+        *(EXECUTION_STATE *)Output = ES_DISPLAY_REQUIRED;
+    else
+        *(EXECUTION_STATE *)Output = KeptOn ? ES_DISPLAY_REQUIRED : ES_SYSTEM_REQUIRED;
     return STATUS_SUCCESS;
 }
 
