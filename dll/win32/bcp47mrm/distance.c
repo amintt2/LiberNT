@@ -25,7 +25,7 @@ BOOL WINAPI IsWellFormedTag(LPCWSTR Tag);
 typedef struct _LANGUAGE_TAG
 {
     WCHAR Name[LOCALE_NAME_MAX_LENGTH];
-    WCHAR Language[9];
+    WCHAR Language[12];
     WCHAR Script[5];
     WCHAR Region[4];
     WCHAR Variants[LOCALE_NAME_MAX_LENGTH];
@@ -70,6 +70,41 @@ static const MACRO_REGION MacroRegions[] =
     { L"054", L"009", L"FJ NC PG SB VU" },
     { L"057", L"009", L"GU KI MH FM NR MP PW UM" },
     { L"061", L"009", L"AS CK PF NU PN WS TK TO TV WF" }
+};
+
+/* Grandfathered tags of the IANA language subtag registry and their preferred values. Those without one stand for themselves. */
+static const struct
+{
+    LPCWSTR Tag;
+    LPCWSTR Preferred;
+} Grandfathered[] =
+{
+    { L"art-lojban", L"jbo" },
+    { L"cel-gaulish", NULL },
+    { L"en-GB-oed", L"en-GB-oxendict" },
+    { L"i-ami", L"ami" },
+    { L"i-bnn", L"bnn" },
+    { L"i-default", NULL },
+    { L"i-enochian", NULL },
+    { L"i-hak", L"hak" },
+    { L"i-klingon", L"tlh" },
+    { L"i-lux", L"lb" },
+    { L"i-mingo", NULL },
+    { L"i-navajo", L"nv" },
+    { L"i-pwn", L"pwn" },
+    { L"i-tao", L"tao" },
+    { L"i-tay", L"tay" },
+    { L"i-tsu", L"tsu" },
+    { L"no-bok", L"nb" },
+    { L"no-nyn", L"nn" },
+    { L"sgn-BE-FR", L"sfb" },
+    { L"sgn-BE-NL", L"vgt" },
+    { L"sgn-CH-DE", L"sgg" },
+    { L"zh-guoyu", L"cmn" },
+    { L"zh-hakka", L"hak" },
+    { L"zh-min", NULL },
+    { L"zh-min-nan", L"nan" },
+    { L"zh-xiang", L"hsn" }
 };
 
 static void CopySubtag(LPWSTR Target, LPCWSTR Source, SIZE_T Length)
@@ -117,12 +152,26 @@ static BOOL ParseTag(LPCWSTR Name, LANGUAGE_TAG *Tag)
 {
     LPCWSTR Text = Name, Variants;
     SIZE_T Length;
+    DWORD Index;
 
     if (!IsWellFormedTag(Name))
         return FALSE;
 
     ZeroMemory(Tag, sizeof(*Tag));
-    wcscpy(Tag->Name, Name);
+    for (Index = 0; Index < ARRAYSIZE(Grandfathered); Index++)
+    {
+        if (_wcsicmp(Name, Grandfathered[Index].Tag) != 0)
+            continue;
+        if (!Grandfathered[Index].Preferred)
+        {
+            wcscpy(Tag->Name, Name);
+            wcscpy(Tag->Language, Name);
+            return TRUE;
+        }
+        Text = Grandfathered[Index].Preferred;
+        break;
+    }
+    wcscpy(Tag->Name, Text);
 
     Length = SubtagLength(Text);
     CopySubtag(Tag->Language, Text, Length);

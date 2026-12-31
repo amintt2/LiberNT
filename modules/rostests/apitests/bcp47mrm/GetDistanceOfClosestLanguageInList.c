@@ -32,7 +32,25 @@ static const struct
     { L"zh-Hant", L"zh-Hans" },
     { L"zh-TW", L"zh-Hans-CN" },
     { L"en-US", L"und-Cyrl" },
-    { L"en-US", L"" }
+    { L"en-US", L"" },
+    { L"i-klingon", L"i-navajo" },
+    { L"i-default", L"i-mingo" },
+    { L"i-enochian", L"i-default" },
+    { L"i-default", L"en-US" },
+    { L"zh-min", L"zh-Hans" }
+};
+
+static const struct
+{
+    LPCWSTR Language;
+    LPCWSTR List;
+} Equal[] =
+{
+    { L"i-klingon", L"I-KLINGON" },
+    { L"I-Default", L"i-default" },
+    { L"i-navajo", L"nv" },
+    { L"i-lux", L"lb" },
+    { L"zh-min-nan", L"nan" }
 };
 
 static const struct
@@ -48,7 +66,9 @@ static const struct
     { L"es-MX", L"es-419", L"es-ES" },
     { L"zh-CN", L"zh-Hans", L"zh-SG" },
     { L"en-Latn-US", L"en-US", L"en-GB" },
-    { L"ru", L"und-Cyrl", L"und-Latn" }
+    { L"ru", L"und-Cyrl", L"und-Latn" },
+    { L"es-001", L"es", L"es-ES" },
+    { L"i-lux", L"lb-LU", L"de-LU" }
 };
 
 static double Distance(LPCWSTR Language, LPCWSTR List)
@@ -87,6 +107,14 @@ START_TEST(GetDistanceOfClosestLanguageInList)
         hr = pGetDistance(Different[i].Language, Different[i].List, ';', &Value);
         ok(hr == HRESULT_FROM_WIN32(ERROR_NO_MATCH), "%lu: hr is 0x%lx\n", i, hr);
         ok(Value == 0.0, "%lu: distance is %f\n", i, Value);
+    }
+
+    for (i = 0; i < ARRAYSIZE(Equal); i++)
+    {
+        Value = -1.0;
+        hr = pGetDistance(Equal[i].Language, Equal[i].List, ';', &Value);
+        ok(hr == S_OK, "%ls: hr is 0x%lx\n", Equal[i].Language, hr);
+        ok(Value == 1.0, "%ls: distance to %ls is %f\n", Equal[i].Language, Equal[i].List, Value);
     }
 
     Previous = 2.0;
