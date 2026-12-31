@@ -132,6 +132,15 @@ TasksWidth(const TASKBAR *Bar)
     return Tasks.right - Tasks.left;
 }
 
+static LONG
+StartHeight(const TASKBAR *Bar)
+{
+    RECT Start;
+
+    GetWindowRect(Bar->Start, &Start);
+    return Start.bottom - Start.top;
+}
+
 static HWND
 CreateTask(const TASKBAR *Bar, INT Index)
 {
@@ -200,6 +209,41 @@ START_TEST(TaskbarAlignment)
     CheckCentered(&Bar, "TaskbarAl 1");
 
     SetAlignment(&Bar, HadValue ? &Saved : NULL);
+}
+
+START_TEST(TaskbarClassic)
+{
+    typedef HRESULT(WINAPI *PFN_SETSTYLE)(PCWSTR, PCWSTR, PCWSTR, UINT);
+    PFN_SETSTYLE SetStyle = (PFN_SETSTYLE)GetProcAddress(GetModuleHandleW(L"uxtheme.dll"), MAKEINTRESOURCEA(65));
+    WCHAR Style[MAX_PATH], Color[64], Size[64];
+    LONG Modern, Small;
+    ULONGLONG End;
+    TASKBAR Bar;
+    HRESULT Result;
+
+    if (!OpenLayoutTest(&Bar))
+        return;
+    if (!SetStyle || FAILED(GetCurrentThemeName(Style, ARRAYSIZE(Style), Color, ARRAYSIZE(Color), Size, ARRAYSIZE(Size))))
+    {
+        skip("The visual style cannot be changed\n");
+        return;
+    }
+    Modern = StartHeight(&Bar);
+    Small = GetSystemMetrics(SM_CYSMICON);
+
+    Result = SetStyle(NULL, NULL, NULL, 0);
+    ok(Result == S_OK, "The visual style was not turned off: 0x%lx\n", Result);
+    End = GetTickCount64() + TASKBAR_TIMEOUT;
+    while ((StartHeight(&Bar) < Small || StartHeight(&Bar) >= Modern) && WaitForTaskbar(End));
+    ok(StartHeight(&Bar) >= Small && StartHeight(&Bar) < Modern, "The classic Start button is %ld pixels high\n",
+       StartHeight(&Bar));
+
+    Result = SetStyle(Style, Color, Size, 0);
+    ok(Result == S_OK, "The visual style was not turned on: 0x%lx\n", Result);
+    End = GetTickCount64() + TASKBAR_TIMEOUT;
+    while (StartHeight(&Bar) != Modern && WaitForTaskbar(End));
+    ok(StartHeight(&Bar) == Modern, "The Start button is %ld pixels high after the change back, not %ld\n",
+       StartHeight(&Bar), Modern);
 }
 
 START_TEST(TaskbarOverflow)
