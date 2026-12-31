@@ -671,6 +671,9 @@ static inline void init_memory_buffer(struct memory_buffer *mbuf, const BYTE *bu
 
 static inline const void *buffer_read(struct memory_buffer *mbuf, INT size)
 {
+#ifdef __LIBERNT__
+    if (size < 0) return NULL;
+#endif
     if (mbuf->size - mbuf->pos >= size)
     {
         const void *data = mbuf->buffer + mbuf->pos;
@@ -679,6 +682,16 @@ static inline const void *buffer_read(struct memory_buffer *mbuf, INT size)
     }
     return NULL;
 }
+
+#ifdef __LIBERNT__
+#define MAX_REGION_DEPTH 2048
+
+/* TRUE when count elements of a width fit into size bytes behind the offset */
+static inline BOOL elements_fit(SIZE_T size, SIZE_T offset, SIZE_T count, SIZE_T width)
+{
+    return offset <= size && count <= (size - offset) / width;
+}
+#endif
 
 /* Represents a string section and the font it should use. */
 struct gdip_font_link_section {

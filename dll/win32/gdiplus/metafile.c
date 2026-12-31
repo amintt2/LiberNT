@@ -2122,6 +2122,10 @@ static GpStatus metafile_deserialize_image(const BYTE *record_data, UINT data_si
 
                 if (data_size <= palette_size)
                     return InvalidParameter;
+#ifdef __LIBERNT__
+                if (!elements_fit(data_size, palette_size, palette_obj->PaletteCount, sizeof(EmfPlusARGB)))
+                    return InvalidParameter;
+#endif
                 palette_size += palette_obj->PaletteCount * sizeof(EmfPlusARGB);
 
                 if (data_size < palette_size)
@@ -2137,8 +2141,15 @@ static GpStatus metafile_deserialize_image(const BYTE *record_data, UINT data_si
                 scan0 = bitmapdata->BitmapData;
             }
 
+#ifdef __LIBERNT__
+            if (bitmapdata->Width > INT_MAX || !bitmapdata->Stride || bitmapdata->Stride > INT_MAX ||
+                    ((ULONGLONG)bitmapdata->Width * PIXELFORMATBPP(bitmapdata->PixelFormat) + 7) / 8 > bitmapdata->Stride ||
+                    !elements_fit(data_size, 0, bitmapdata->Height, bitmapdata->Stride))
+                return InvalidParameter;
+#else
             if (data_size < bitmapdata->Height * bitmapdata->Stride)
                 return InvalidParameter;
+#endif
 
             status = GdipCreateBitmapFromScan0(bitmapdata->Width, bitmapdata->Height, bitmapdata->Stride,
                 bitmapdata->PixelFormat, scan0, (GpBitmap **)image);
@@ -2247,6 +2258,10 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
         else
             size = sizeof(EmfPlusPointF);
         size += sizeof(BYTE); /* EmfPlusPathPointType */
+#ifdef __LIBERNT__
+        if (!elements_fit(data_size, 0, data->PathPointCount, size))
+            return InvalidParameter;
+#endif
         size *= data->PathPointCount;
     }
 
@@ -2271,8 +2286,14 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
             }
 
             types = (BYTE *)(points + i);
+#ifdef __LIBERNT__
+            GpStatus status = GdipCreatePath2(temp, types, data->PathPointCount, FillModeAlternate, path);
+            free(temp);
+            return status;
+#else
             GdipCreatePath2(temp, types, data->PathPointCount, FillModeAlternate, path);
             free(temp);
+#endif
         }
         else
         {
@@ -2289,13 +2310,23 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
     return Ok;
 }
 
+#ifdef __LIBERNT__
+static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *region, region_element *node, UINT *count, UINT depth)
+#else
 static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *region, region_element *node, UINT *count)
+#endif
 {
     const DWORD *type;
     GpStatus status;
 
     type = buffer_read(mbuf, sizeof(*type));
+#ifdef __LIBERNT__
+    /* A node that fails has no children to delete */
+    node->type = RegionDataEmptyRect;
+    if (!type || depth > MAX_REGION_DEPTH) return InvalidParameter;
+#else
     if (!type) return Ok;
+#endif
 
     node->type = *type;
 
@@ -2321,6 +2352,24 @@ static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *
             return OutOfMemory;
         }
 
+#ifdef __LIBERNT__
+        node->type = RegionDataEmptyRect;
+        status = metafile_read_region_node(mbuf, region, left, count, depth + 1);
+        if (status == Ok)
+        {
+            status = metafile_read_region_node(mbuf, region, right, count, depth + 1);
+            if (status == Ok)
+            {
+                node->type = *type;
+                node->elementdata.combine.left = left;
+                node->elementdata.combine.right = right;
+                region->num_children += 2;
+                return Ok;
+            }
+            delete_element(right);
+        }
+        delete_element(left);
+#else
         status = metafile_read_region_node(mbuf, region, left, count);
         if (status == Ok)
         {
@@ -2333,6 +2382,7 @@ static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *
                 return Ok;
             }
         }
+#endif
 
         free(left);
         free(right);
@@ -2370,7 +2420,13 @@ static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *
             node->elementdata.path = path;
             *count += 1;
         }
+#ifdef __LIBERNT__
+        else
+            node->type = RegionDataEmptyRect;
+        return status;
+#else
         return Ok;
+#endif
     }
     case RegionDataEmptyRect:
     case RegionDataInfiniteRect:
@@ -2402,7 +2458,11 @@ static GpStatus metafile_deserialize_region(const BYTE *record_data, UINT data_s
         return status;
 
     count = 0;
+#ifdef __LIBERNT__
+    status = metafile_read_region_node(&mbuf, *region, &(*region)->node, &count, 0);
+#else
     status = metafile_read_region_node(&mbuf, *region, &(*region)->node, &count);
+#endif
     if (status == Ok && !count)
         status = InvalidParameter;
 
@@ -2502,6 +2562,11 @@ static GpStatus metafile_deserialize_brush(const BYTE *record_data, UINT data_si
             offset += sizeof(DWORD);
         }
 
+#ifdef __LIBERNT__
+        if (position_count && !elements_fit(data_size, offset, position_count, 2 * sizeof(float)))
+            return InvalidParameter;
+
+#endif
         if (brushflags & BrushDataPresetColors)
         {
             if (data_size != offset + position_count * (sizeof(float) + sizeof(EmfPlusARGB)))
@@ -2566,8 +2631,14 @@ static GpStatus metafile_deserialize_custom_line_cap(const BYTE *record_data, UI
 
     if (data_size < FIELD_OFFSET(EmfPlusCustomStartCapData, data))
         return InvalidParameter;
+#ifdef __LIBERNT__
+    if (!elements_fit(data_size, FIELD_OFFSET(EmfPlusCustomStartCapData, data), custom_cap_data->CustomStartCapSize, 1))
+        return InvalidParameter;
+    data_size = FIELD_OFFSET(EmfPlusCustomStartCapData, data) + custom_cap_data->CustomStartCapSize;
+#else
     if (data_size < FIELD_OFFSET(EmfPlusCustomStartCapData, data) + custom_cap_data->CustomStartCapSize)
         return InvalidParameter;
+#endif
     offset = FIELD_OFFSET(EmfPlusCustomStartCapData, data);
     line_cap = (EmfPlusCustomLineCap *)(record_data + offset);
 
@@ -2624,10 +2695,17 @@ static GpStatus metafile_deserialize_custom_line_cap(const BYTE *record_data, UI
 
             if (data_size < offset + FIELD_OFFSET(EmfPlusCustomLineCapDataFillPath, FillPath))
                 return InvalidParameter;
+#ifdef __LIBERNT__
+            offset += FIELD_OFFSET(EmfPlusCustomLineCapDataFillPath, FillPath);
+            if (!elements_fit(data_size, offset, (UINT)fill_path->FillPathLength, 1))
+                return InvalidParameter;
+            data_size = offset + fill_path->FillPathLength;
+#else
             if (data_size < offset + fill_path->FillPathLength)
                 return InvalidParameter;
 
             offset += FIELD_OFFSET(EmfPlusCustomLineCapDataFillPath, FillPath);
+#endif
         }
         else
         {
@@ -2635,10 +2713,17 @@ static GpStatus metafile_deserialize_custom_line_cap(const BYTE *record_data, UI
 
             if (data_size < offset + FIELD_OFFSET(EmfPlusCustomLineCapDataLinePath, LinePath))
                 return InvalidParameter;
+#ifdef __LIBERNT__
+            offset += FIELD_OFFSET(EmfPlusCustomLineCapDataLinePath, LinePath);
+            if (!elements_fit(data_size, offset, (UINT)line_path->LinePathLength, 1))
+                return InvalidParameter;
+            data_size = offset + line_path->LinePathLength;
+#else
             if (data_size < offset + line_path->LinePathLength)
                 return InvalidParameter;
 
             offset += FIELD_OFFSET(EmfPlusCustomLineCapDataLinePath, LinePath);
+#endif
         }
 
         if ((status = metafile_deserialize_path(record_data + offset, data_size - offset, &path)))
@@ -2715,6 +2800,10 @@ static GpStatus metafile_get_pen_brush_data_offset(EmfPlusPen *data, UINT data_s
         if (data_size <= offset)
             return InvalidParameter;
 
+#ifdef __LIBERNT__
+        if (!elements_fit(data_size, offset, dashedline->DashedLineDataSize, sizeof(float)))
+            return InvalidParameter;
+#endif
         offset += dashedline->DashedLineDataSize * sizeof(float);
     }
 
@@ -2729,6 +2818,10 @@ static GpStatus metafile_get_pen_brush_data_offset(EmfPlusPen *data, UINT data_s
         if (data_size <= offset)
             return InvalidParameter;
 
+#ifdef __LIBERNT__
+        if (!elements_fit(data_size, offset, compoundline->CompoundLineDataSize, sizeof(float)))
+            return InvalidParameter;
+#endif
         offset += compoundline->CompoundLineDataSize * sizeof(float);
     }
 
@@ -2740,6 +2833,10 @@ static GpStatus metafile_get_pen_brush_data_offset(EmfPlusPen *data, UINT data_s
         if (data_size <= offset)
             return InvalidParameter;
 
+#ifdef __LIBERNT__
+        if (!elements_fit(data_size, offset, startcap->CustomStartCapSize, 1))
+            return InvalidParameter;
+#endif
         offset += startcap->CustomStartCapSize;
     }
 
@@ -2751,9 +2848,18 @@ static GpStatus metafile_get_pen_brush_data_offset(EmfPlusPen *data, UINT data_s
         if (data_size <= offset)
             return InvalidParameter;
 
+#ifdef __LIBERNT__
+        if (!elements_fit(data_size, offset, endcap->CustomEndCapSize, 1))
+            return InvalidParameter;
+#endif
         offset += endcap->CustomEndCapSize;
     }
 
+#ifdef __LIBERNT__
+    if (offset > data_size)
+        return InvalidParameter;
+
+#endif
     *ret = offset;
     return Ok;
 }
@@ -2874,7 +2980,12 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
         if (pendata->PenDataFlags & PenDataCustomStartCap)
         {
             EmfPlusCustomStartCapData *startcap = (EmfPlusCustomStartCapData *)((BYTE *)pendata + offset);
+#ifdef __LIBERNT__
+            if ((status = metafile_deserialize_custom_line_cap((BYTE *)startcap,
+                    data_size - FIELD_OFFSET(EmfPlusPen, data) - offset, &custom_line_cap)) != Ok)
+#else
             if ((status = metafile_deserialize_custom_line_cap((BYTE *)startcap, data_size, &custom_line_cap)) != Ok)
+#endif
                 goto penfailed;
             status = GdipSetPenCustomStartCap(pen, custom_line_cap);
             GdipDeleteCustomLineCap(custom_line_cap);
@@ -2886,7 +2997,12 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
         if (pendata->PenDataFlags & PenDataCustomEndCap)
         {
             EmfPlusCustomEndCapData *endcap = (EmfPlusCustomEndCapData *)((BYTE *)pendata + offset);
+#ifdef __LIBERNT__
+            if ((status = metafile_deserialize_custom_line_cap((BYTE *)endcap,
+                    data_size - FIELD_OFFSET(EmfPlusPen, data) - offset, &custom_line_cap)) != Ok)
+#else
             if ((status = metafile_deserialize_custom_line_cap((BYTE *)endcap, data_size, &custom_line_cap)) != Ok)
+#endif
                 goto penfailed;
             status = GdipSetPenCustomEndCap(pen, custom_line_cap);
             GdipDeleteCustomLineCap(custom_line_cap);
@@ -2921,6 +3037,10 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
             return InvalidParameter;
         data_size -= FIELD_OFFSET(EmfPlusFont, FamilyName);
 
+#ifdef __LIBERNT__
+        if (!elements_fit(data_size, 0, data->Length, sizeof(WCHAR)))
+            return InvalidParameter;
+#endif
         if (data_size < data->Length * sizeof(WCHAR))
             return InvalidParameter;
 
@@ -3002,7 +3122,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
         /* regular EMF record */
         if (metafile->playback_dc)
         {
+#ifdef __LIBERNT__
+            ENHMETARECORD *record = dataSize <= ~0u - 8 ? calloc(1, dataSize + 8) : NULL;
+#else
             ENHMETARECORD *record = calloc(1, dataSize + 8);
+#endif
 
             if (record)
             {
@@ -3054,6 +3178,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             if (dataSize + sizeof(EmfPlusRecordHeader) < sizeof(EmfPlusFillRects))
                 return InvalidParameter;
+#ifdef __LIBERNT__
+            if (!elements_fit(dataSize, sizeof(EmfPlusFillRects) - sizeof(EmfPlusRecordHeader), record->Count,
+                    flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(GpRectF)))
+                return InvalidParameter;
+#endif
 
             if (flags & 0x4000)
             {
@@ -3267,6 +3396,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             GpRectF scaled_srcrect;
             GpMatrix transform;
 
+#ifdef __LIBERNT__
+            if (dataSize < sizeof(*record) - sizeof(EmfPlusRecordHeader))
+                return InvalidParameter;
+
+#endif
             cont = calloc(1, sizeof(*cont));
             if (!cont)
                 return OutOfMemory;
@@ -3321,6 +3455,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             EmfPlusContainerRecord *record = (EmfPlusContainerRecord*)header;
             container* cont;
 
+#ifdef __LIBERNT__
+            if (dataSize < sizeof(*record) - sizeof(EmfPlusRecordHeader))
+                return InvalidParameter;
+
+#endif
             cont = calloc(1, sizeof(*cont));
             if (!cont)
                 return OutOfMemory;
@@ -3364,6 +3503,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             enum container_type type;
             BOOL found=FALSE;
 
+#ifdef __LIBERNT__
+            if (dataSize < sizeof(*record) - sizeof(EmfPlusRecordHeader))
+                return InvalidParameter;
+
+#endif
             if (recordType == EmfPlusRecordTypeEndContainer)
                 type = BEGIN_CONTAINER;
             else
@@ -3586,6 +3730,12 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             if (fill->Count == 0)
                 return InvalidParameter;
 
+#ifdef __LIBERNT__
+            if (!elements_fit(dataSize, fixed_part_size, fill->Count, flags & 0x800 ? sizeof(EmfPlusPointR7) :
+                    flags & 0x4000 ? sizeof(EmfPlusPoint) : sizeof(EmfPlusPointF)))
+                return InvalidParameter;
+
+#endif
             if (flags & 0x800) /* P */
                 size = (fixed_part_size + sizeof(EmfPlusPointR7) * fill->Count + 3) & ~3;
             else if (flags & 0x4000) /* C */
@@ -3825,6 +3975,10 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 return InvalidParameter;
             dataSize -= FIELD_OFFSET(EmfPlusDrawRects, RectData) - sizeof(EmfPlusRecordHeader);
 
+#ifdef __LIBERNT__
+            if (!elements_fit(dataSize, 0, draw->Count, flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))
+                return InvalidParameter;
+#endif
             if (dataSize != draw->Count * (flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))
                 return InvalidParameter;
 
@@ -3871,6 +4025,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             if (dataSize < expected_size || draw->GlyphCount <= 0)
                 return InvalidParameter;
 
+#ifdef __LIBERNT__
+            if (!elements_fit(dataSize, expected_size, draw->GlyphCount, sizeof(*text) + sizeof(*positions)))
+                return InvalidParameter;
+
+#endif
             expected_size += draw->GlyphCount * (sizeof(*text) + sizeof(*positions));
             if (draw->MatrixPresent)
                 expected_size += sizeof(*matrix);
@@ -4016,8 +4175,18 @@ static int CALLBACK enum_metafile_proc(HDC hDC, HANDLETABLE *lpHTable, const ENH
     data->metafile->handle_table = lpHTable;
     data->metafile->handle_count = nObj;
 
+#ifdef __LIBERNT__
+    if (lpEMFR->nSize < FIELD_OFFSET(ENHMETARECORD, dParm))
+        return 0;
+
+#endif
     /* First check for an EMF+ record. */
+#ifdef __LIBERNT__
+    if (lpEMFR->iType == EMR_GDICOMMENT && lpEMFR->nSize >= FIELD_OFFSET(EMRGDICOMMENT, Data) &&
+        ((const EMRGDICOMMENT *)lpEMFR)->cbData <= lpEMFR->nSize - FIELD_OFFSET(EMRGDICOMMENT, Data))
+#else
     if (lpEMFR->iType == EMR_GDICOMMENT)
+#endif
     {
         const EMRGDICOMMENT *comment = (const EMRGDICOMMENT*)lpEMFR;
 
@@ -4030,6 +4199,13 @@ static int CALLBACK enum_metafile_proc(HDC hDC, HANDLETABLE *lpHTable, const ENH
                 const EmfPlusRecordHeader *record = (const EmfPlusRecordHeader*)&comment->Data[offset];
 
 #ifdef __LIBERNT__
+                if (record->Size < sizeof(*record) || record->Size > comment->cbData - offset ||
+                    record->DataSize > record->Size - sizeof(*record))
+                {
+                    WARN("record of %lu bytes with %lu bytes of data in %lu\n", record->Size, record->DataSize,
+                        comment->cbData - offset);
+                    break;
+                }
                 data->gdi_records = record->Type == EmfPlusRecordTypeGetDC;
 #endif
                 if (record->DataSize)
@@ -4452,7 +4628,12 @@ static int CALLBACK get_emfplus_header_proc(HDC hDC, HANDLETABLE *lpHTable, cons
 {
     EmfPlusHeader *dst_header = (EmfPlusHeader*)lpData;
 
+#ifdef __LIBERNT__
+    if (lpEMFR->iType == EMR_GDICOMMENT && lpEMFR->nSize >= FIELD_OFFSET(EMRGDICOMMENT, Data) &&
+        ((const EMRGDICOMMENT *)lpEMFR)->cbData <= lpEMFR->nSize - FIELD_OFFSET(EMRGDICOMMENT, Data))
+#else
     if (lpEMFR->iType == EMR_GDICOMMENT)
+#endif
     {
         const EMRGDICOMMENT *comment = (const EMRGDICOMMENT*)lpEMFR;
 
@@ -4653,6 +4834,10 @@ GpStatus WINGDIPAPI GdipCreateMetafileFromWmf(HMETAFILE hwmf, BOOL delete,
     if(!read)
         return GenericError;
     copy = malloc(read);
+#ifdef __LIBERNT__
+    if (!copy)
+        return OutOfMemory;
+#endif
     GetMetaFileBitsEx(hwmf, read, copy);
 
     hemf = SetWinMetaFileBits(read, copy, NULL, NULL);
