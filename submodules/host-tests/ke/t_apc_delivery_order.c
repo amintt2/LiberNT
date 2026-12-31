@@ -31,11 +31,18 @@ enum { OriginalApcEnvironment, AttachedApcEnvironment, CurrentApcEnvironment, In
 enum { PASSIVE_LEVEL, APC_LEVEL, DISPATCH_LEVEL };
 enum { Running = 2, Waiting = 5 };
 enum { STATUS_USER_APC = 0xC0, STATUS_KERNEL_APC = 0x100 };
+#define KAPC_STATE_NORMAL_USER_APC_PENDING_MASK 0x02
+#define KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK 0x01
+#define KI_APC_SPECIAL_USER 0x01
+#define KI_USER_APC_FULL_STATE 0x01
+#define KI_USER_APC_NOT_ALERTABLE 0x02
+#define KiArchUserApcStateLength() 0
 typedef struct _LIST_ENTRY { struct _LIST_ENTRY *Flink, *Blink; } LIST_ENTRY, *PLIST_ENTRY;
 typedef struct _KTRAP_FRAME *PKTRAP_FRAME;
 typedef struct _KEXCEPTION_FRAME *PKEXCEPTION_FRAME;
 typedef struct _KAPC KAPC, *PKAPC;
 typedef VOID (*PKNORMAL_ROUTINE)(PVOID, PVOID, PVOID);
+typedef VOID (*PKRUNDOWN_ROUTINE)(PKAPC);
 typedef VOID (*PKKERNEL_ROUTINE)(PKAPC, PKNORMAL_ROUTINE *, PVOID *, PVOID *, PVOID *);
 
 /* PendingAt[0] is what every processor sees, [1] is the store buffer of the delivering one */
@@ -59,9 +66,11 @@ struct _KAPC
     PKTHREAD Thread;
     LIST_ENTRY ApcListEntry;
     PKKERNEL_ROUTINE KernelRoutine;
+    PKRUNDOWN_ROUTINE RundownRoutine;
     PKNORMAL_ROUTINE NormalRoutine;
     PVOID NormalContext, SystemArgument1, SystemArgument2;
     CCHAR ApcStateIndex, ApcMode;
+    UCHAR SpareByte0;
     BOOLEAN Inserted;
 };
 
@@ -122,9 +131,9 @@ static VOID KiReleaseApcLock(KLOCK_QUEUE_HANDLE *Handle) { (void)Handle; ASSERT(
 static VOID KiUnwaitThread(PKTHREAD Thread, int Status, KPRIORITY Boost) { (void)Thread; (void)Status; (void)Boost; abort(); }
 static VOID KiRequestApcInterrupt(BOOLEAN Needed, UCHAR Processor) { (void)Processor; Interrupts += Needed && !LoseInterrupts; }
 static VOID KiCheckForKernelApcDelivery(VOID) { abort(); }
-static VOID KiInitializeUserApc(PKEXCEPTION_FRAME E, PKTRAP_FRAME T, PKNORMAL_ROUTINE N, PVOID C, PVOID A, PVOID B)
+static VOID KiInitializeUserApc(PKEXCEPTION_FRAME E, PKTRAP_FRAME T, PKNORMAL_ROUTINE N, PVOID C, PVOID A, PVOID B, ULONG Flags, PKAPC S)
 {
-    (void)E; (void)T; (void)N; (void)C; (void)A; (void)B;
+    (void)E; (void)T; (void)N; (void)C; (void)A; (void)B; (void)Flags; (void)S;
     abort();
 }
 static VOID KiSchedulerApcTerminate(PKAPC Apc, PKNORMAL_ROUTINE *N, PVOID *C, PVOID *A, PVOID *B)

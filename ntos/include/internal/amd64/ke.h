@@ -636,11 +636,16 @@ KiSaveUserXState(
     _In_ ULONG Length,
     _Out_ PVOID Scratch);
 
-_Must_inspect_result_
-PUCHAR
+ULONG
+NTAPI
+KiGetUserXStateStorageLength(VOID);
+
+#define KiArchUserApcStateLength() KiGetUserXStateStorageLength()
+
+ULONG
 NTAPI
 KiCaptureUserXState(
-    _Out_ PULONG Length);
+    _Out_ PUCHAR XState);
 
 VOID
 NTAPI
