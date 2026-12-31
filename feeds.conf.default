@@ -44,6 +44,9 @@ src-git openh264 https://github.com/cisco/openh264.git;v2.6.0
 # to unpack the OpenH264 binary Cisco publishes as .bz2.
 src-git bzip2 https://github.com/libarchive/bzip2.git;bzip2-1.0.8
 
+# Pinned to a release tag. Only curl.exe and the libcurl sources it links are built.
+src-git curl https://github.com/curl/curl.git;curl-8_24_0
+
 # Pinned to a commit of main: the release tags leave out dxaml, the XAML core.
 # Source of WinUI 3 for Windows App SDK 2.7.2; nothing in the build uses it yet.
 src-git-explicit winui https://github.com/microsoft/microsoft-ui-xaml.git;19b8658763c7cdb755003b7c495cbca980135f1c

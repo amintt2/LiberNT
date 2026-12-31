@@ -313,6 +313,14 @@ License: bzip2-1.0.6 (https://spdx.org/licenses/bzip2-1.0.6.html)
 URL: https://sourceware.org/bzip2/
 Modifications: none; only the library sources are built, with BZ_NO_STDIO, for the RDP server to unpack the OpenH264 binary Cisco publishes as .bz2
 
+Title: curl
+Path: submodules/curl (feed)
+Path: base/applications/cmdutils/curl
+Used Version: 8.24.0 (git tag curl-8_24_0)
+License: curl (https://spdx.org/licenses/curl.html)
+URL: https://curl.se/
+Modifications: none; only curl.exe and the static libcurl it links are built, with Schannel, SSPI, WinIDN and zlib
+
 Title: FreeRDP
 Path: submodules/freerdp (feed)
 Path: sdk/lib/3rdparty/freerdp
