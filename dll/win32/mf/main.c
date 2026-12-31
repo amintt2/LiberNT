@@ -248,6 +248,19 @@ static HRESULT WINAPI activate_object_QueryInterface(IMFActivate *iface, REFIID 
         return S_OK;
     }
 
+#ifdef __LIBERNT__
+    if (impl_from_IMFActivate(iface)->funcs->get_interface)
+    {
+        struct activate_object *activate = impl_from_IMFActivate(iface);
+
+        if ((*obj = activate->funcs->get_interface(activate->context, riid)))
+        {
+            IMFActivate_AddRef(iface);
+            return S_OK;
+        }
+    }
+#endif
+
     WARN("Unsupported %s.\n", debugstr_guid(riid));
     *obj = NULL;
     return E_NOINTERFACE;
@@ -1227,7 +1240,10 @@ HRESULT WINAPI MFRequireProtectedEnvironment(IMFPresentationDescriptor *pd)
     return protected ? S_OK : S_FALSE;
 }
 
-static HRESULT create_media_sink(const CLSID *clsid, IMFByteStream *stream, IMFMediaType *video_type,
+#ifndef __LIBERNT__
+static
+#endif
+HRESULT create_media_sink(const CLSID *clsid, IMFByteStream *stream, IMFMediaType *video_type,
         IMFMediaType *audio_type, IMFMediaSink **sink)
 {
     IMFSinkClassFactory *factory;

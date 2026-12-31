@@ -55,6 +55,9 @@ struct activate_funcs
     void (*shutdown_object)(void *context, IUnknown *object);
     void (*free_private)(void *context);
     BOOL keep_shut_down_object;
+#ifdef __LIBERNT__
+    IUnknown *(*get_interface)(void *context, REFIID riid);
+#endif
 };
 
 HRESULT create_activation_object(void *context, const struct activate_funcs *funcs, IMFActivate **ret);
@@ -62,6 +65,8 @@ HRESULT create_activation_object(void *context, const struct activate_funcs *fun
 #ifdef __LIBERNT__
 HRESULT enum_ks_video_sources(IMFActivate ***ret_sources, UINT32 *ret_count);
 HRESULT create_ks_video_source(IMFAttributes *attributes, IMFMediaSource **source);
+HRESULT create_media_sink(const CLSID *clsid, IMFByteStream *stream, IMFMediaType *video_type,
+        IMFMediaType *audio_type, IMFMediaSink **sink);
 #endif
 
 static inline const char *debugstr_time(LONGLONG time)
