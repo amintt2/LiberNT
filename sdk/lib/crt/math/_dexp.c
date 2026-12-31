@@ -11,13 +11,14 @@ short __cdecl _dscale(double *Px, long Lexp);
 short __cdecl _dtest(double *Px);
 short __cdecl _fdtest(float *Px);
 
-#define LN2_HIGH 6.93147180369123816490e-01 /* the low 32 bits are zero, so that a product with an exponent is exact */
+#define LN2_HIGH 6.93147180369123816490e-01 /* the low 21 bits are zero, so that a product with 21 bits is exact */
 #define LN2_LOW  1.90821492927058770002e-10
 
 /* *Px = Y * e^*Px * 2^Eoff. The parts are combined last: e^*Px alone may be out of range where the result is not. */
 short __cdecl _dexp(double *Px, double Y, long Eoff)
 {
-    double X = *Px, Power;
+    double X = *Px;
+    long long Power, Part, Scale;
     int Exponent;
 
     if (isnan(X) || isnan(Y))
@@ -36,20 +37,24 @@ short __cdecl _dexp(double *Px, double Y, long Eoff)
         return 0;
     }
 
-    /* Further out no Y and no reasonable Eoff bring the result back into range; the conversions below stay exact */
-    if (X > 1000000.0)
-        X = 1000000.0;
-    else if (X < -1000000.0)
-        X = -1000000.0;
-    if (Eoff > 1000000)
-        Eoff = 1000000;
-    else if (Eoff < -1000000)
-        Eoff = -1000000;
+    /* Beyond this no Eoff brings the result back into range */
+    if (X > 1500000000.0)
+        X = 1500000000.0;
+    else if (X < -1500000000.0)
+        X = -1500000000.0;
 
-    Power = floor(X / (LN2_HIGH + LN2_LOW) + 0.5);
-    X = (X - Power * LN2_HIGH) - Power * LN2_LOW;
+    Power = (long long)floor(X / (LN2_HIGH + LN2_LOW) + 0.5);
+    Part = Power / 65536 * 65536;
+    X = ((X - (double)Part * LN2_HIGH) - (double)(Power - Part) * LN2_HIGH) - (double)Power * LN2_LOW;
     *Px = frexp(Y, &Exponent) * exp(X);
-    return _dscale(Px, (long)Power + Exponent + Eoff);
+
+    /* Only the sum decides; its parts may each be far out of range and cancel */
+    Scale = Power + Exponent + Eoff;
+    if (Scale > 100000)
+        Scale = 100000;
+    else if (Scale < -100000)
+        Scale = -100000;
+    return _dscale(Px, (long)Scale);
 }
 
 short __cdecl _fdexp(float *Px, float Y, long Eoff)

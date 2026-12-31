@@ -8,6 +8,7 @@
 #include "o_exports.h"
 #include <fenv.h>
 #include <float.h>
+#include <limits.h>
 #include <fpieee.h>
 #include <math.h>
 
@@ -35,6 +36,17 @@ static const struct { double X, Y; long Exponent; double Expected; short Class; 
     { 710.0, 0.5, 0, 1.1169973830808557e+308, _FINITE },
     { 750.0, 1.0, -1082, 1.0148599616314599, _FINITE },
     { -750.0, 1.0, 1082, 0.9853576235212083, _FINITE },
+    /* Large parts that cancel */
+    { 800000.0, 1.0, -1154156, 1.0229326568908537, _FINITE },
+    { -800000.0, 1.0, 1154156, 0.97758145979955691, _FINITE },
+    { 800000.0, -3.0, -1154156, -3.068797970672561, _FINITE },
+    { 2000000.0, 1.0, -2885391, 0.52916073777214645, _FINITE },
+    { 1400000000.0, 1.0, -2019773012, 41683705619642.578, _FINITE },
+    { -1400000000.0, 1.0, 2019773012, 2.3990189574910797e-14, _FINITE },
+    { 1e300, 1.0, LONG_MIN, INFINITY, _INFCODE },
+    { -1e300, -1.0, LONG_MAX, 0.0, 0 },
+    { 1.0, 1.0, LONG_MAX, INFINITY, _INFCODE },
+    { 1.0, 1.0, LONG_MIN, 0.0, 0 },
     { 800.0, 1.0, 0, INFINITY, _INFCODE },
     { 800.0, -1.0, 0, -INFINITY, _INFCODE },
     { -800.0, 1.0, 0, 0.0, 0 },
@@ -76,6 +88,10 @@ static void TestExp(void)
         ok(pfn(&Value, 1.0f, 0) == _INFCODE && Value == INFINITY, "%s: %.9g\n", Name, Value);
         Value = 89.0f;
         ok(pfn(&Value, 1.0f, -1) == _FINITE && IsClose(Value, 2.2448063e+38, FLT_EPSILON), "%s: %.9g\n", Name, Value);
+        Value = 800000.0f;
+        ok(pfn(&Value, 1.0f, -1154156) == _FINITE && IsClose(Value, 1.0229326568908537, FLT_EPSILON), "%s: %.9g\n", Name, Value);
+        Value = -800000.0f;
+        ok(pfn(&Value, -1.0f, 1154156) == _FINITE && IsClose(Value, -0.97758145979955691, FLT_EPSILON), "%s: %.9g\n", Name, Value);
         Value = -200.0f;
         ok(pfn(&Value, 1.0f, 0) == 0 && Value == 0.0f, "%s: %.9g\n", Name, Value));
 }
