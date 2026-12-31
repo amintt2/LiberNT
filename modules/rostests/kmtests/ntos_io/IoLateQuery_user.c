@@ -1,61 +1,144 @@
 /*
  * PROJECT:     LiberNT kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     A query about a file has its answer when NtQueryInformationFile returns, however the file was opened
+ * PURPOSE:     A file query returns only with the final result of a request that was pending
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
 #include <kmt_test.h>
 
-static
-VOID
-TestQueries(
-    _In_ ULONG Options)
+#include "IoLateQuery.h"
+
+typedef enum
 {
-    static const WCHAR Expected[] = L"\\late";
-    struct
-    {
-        FILE_NAME_INFORMATION Name;
-        WCHAR Rest[16];
-    } Buffer;
-    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\Device\\Kmtest-IoLateQuery");
-    OBJECT_ATTRIBUTES Attributes;
-    FILE_STANDARD_INFORMATION Standard;
-    IO_STATUS_BLOCK IoStatus;
-    NTSTATUS Status;
+    QueryFile,
+    ServiceCount
+} SERVICE;
+
+typedef struct
+{
+    SERVICE Service;
     HANDLE File;
+    NTSTATUS Status;
+    IO_STATUS_BLOCK IoStatus;
+    /* What the service had delivered at the moment it returned */
+    IO_STATUS_BLOCK SeenIoStatus;
+    union
+    {
+        FILE_STANDARD_INFORMATION Standard;
+        UCHAR Bytes[64];
+    } Buffer, SeenBuffer;
+} REQUEST;
 
-    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    Status = NtOpenFile(&File, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &Attributes, &IoStatus, FILE_SHARE_READ | FILE_SHARE_WRITE, Options);
-    ok_eq_hex(Status, STATUS_SUCCESS);
-    if (skip(NT_SUCCESS(Status), "The device could not be opened\n"))
-        return;
+/* Every request has its own memory, which stays valid even if a service returns too early */
+static REQUEST Requests[2][ServiceCount][2];
 
-    RtlFillMemory(&Buffer, sizeof(Buffer), 0x5A);
-    RtlFillMemory(&IoStatus, sizeof(IoStatus), 0x5A);
-    Status = NtQueryInformationFile(File, &IoStatus, &Buffer, sizeof(Buffer), FileNameInformation);
-    ok_eq_hex(Status, STATUS_SUCCESS);
-    ok_eq_hex(IoStatus.Status, STATUS_SUCCESS);
-    ok_eq_ulongptr(IoStatus.Information, FIELD_OFFSET(FILE_NAME_INFORMATION, FileName) + sizeof(Expected) - sizeof(WCHAR));
-    ok_eq_ulong(Buffer.Name.FileNameLength, (ULONG)(sizeof(Expected) - sizeof(WCHAR)));
-    ok(RtlEqualMemory(Buffer.Name.FileName, Expected, sizeof(Expected) - sizeof(WCHAR)), "The name is not in the buffer\n");
+static
+DWORD
+WINAPI
+RequestThread(
+    _In_ PVOID Parameter)
+{
+    REQUEST *Request = Parameter;
 
-    Status = NtQueryInformationFile(File, &IoStatus, &Standard, sizeof(Standard), FileStandardInformation);
-    ok_eq_hex(Status, STATUS_OBJECT_NAME_NOT_FOUND);
+    switch (Request->Service)
+    {
+        default:
+            Request->Status = NtQueryInformationFile(Request->File, &Request->IoStatus, &Request->Buffer,
+                                                     sizeof(Request->Buffer.Standard), FileStandardInformation);
+            break;
+    }
+    Request->SeenIoStatus = Request->IoStatus;
+    Request->SeenBuffer = Request->Buffer;
+    return 0;
+}
 
-    /* A request that is still under way must not outlive the buffers of this function */
-    WaitForSingleObject(File, 10000);
-    NtClose(File);
+static
+BOOL
+TestRequest(
+    _In_ HANDLE File,
+    _In_ BOOL Asynchronous,
+    _In_ SERVICE Service,
+    _In_ BOOL Fail)
+{
+    static const PCSTR Names[] = { "query file" };
+    static const ULONG Lengths[] = { sizeof(FILE_STANDARD_INFORMATION) };
+    REQUEST *Request = &Requests[Asynchronous][Service][Fail];
+    NTSTATUS Expected = Fail ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_SUCCESS;
+    ULONG Length = Fail ? 0 : Lengths[Service];
+    ULONG Index, Wrong = 0;
+    HANDLE Thread;
+    DWORD Error, Wait;
+
+    Request->Service = Service;
+    Request->File = File;
+    RtlFillMemory(&Request->IoStatus, sizeof(Request->IoStatus), 0x5A);
+    RtlFillMemory(&Request->Buffer, sizeof(Request->Buffer), 0x5A);
+
+    Thread = CreateThread(NULL, 0, RequestThread, Request, 0, NULL);
+    ok(Thread != NULL, "No thread: %lu\n", GetLastError());
+    if (!Thread)
+        return FALSE;
+
+    /* The driver keeps the request until it is told to complete it, so an early return can only report "pending" */
+    Error = KmtSendToDriver(IOCTL_LATE_QUERY_WAIT);
+    ok(Error == ERROR_SUCCESS, "%s, asynchronous %d: the request did not arrive: %lu\n", Names[Service], Asynchronous, Error);
+    Error = KmtSendToDriver(Fail ? IOCTL_LATE_QUERY_FAIL : IOCTL_LATE_QUERY_SUCCEED);
+    ok_eq_int(Error, ERROR_SUCCESS);
+
+    Wait = WaitForSingleObject(Thread, 10000);
+    ok(Wait == WAIT_OBJECT_0, "%s, asynchronous %d: the service did not return\n", Names[Service], Asynchronous);
+    CloseHandle(Thread);
+    if (Wait != WAIT_OBJECT_0)
+        return FALSE;
+
+    ok(Request->Status == Expected, "%s, asynchronous %d: returned 0x%08lx, expected 0x%08lx\n",
+       Names[Service], Asynchronous, Request->Status, Expected);
+    ok(Request->SeenIoStatus.Status == Expected, "%s, asynchronous %d: status block 0x%08lx, expected 0x%08lx\n",
+       Names[Service], Asynchronous, Request->SeenIoStatus.Status, Expected);
+    ok(Request->SeenIoStatus.Information == Length, "%s, asynchronous %d: %Iu bytes, expected %lu\n",
+       Names[Service], Asynchronous, Request->SeenIoStatus.Information, Length);
+    for (Index = 0; Index < Length; Index++)
+        Wrong += Request->SeenBuffer.Bytes[Index] != LATE_QUERY_FILL;
+    ok(Wrong == 0, "%s, asynchronous %d: %lu bytes are not the answer\n", Names[Service], Asynchronous, Wrong);
+    return TRUE;
 }
 
 START_TEST(IoLateQuery)
 {
-    DWORD Error = KmtLoadDriver(L"IoLateQuery", FALSE);
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\Device\\Kmtest-IoLateQuery");
+    OBJECT_ATTRIBUTES Attributes;
+    IO_STATUS_BLOCK IoStatus;
+    NTSTATUS Status;
+    HANDLE File;
+    ULONG Asynchronous, Service;
+    BOOL Finished = TRUE;
+    DWORD Error = KmtLoadAndOpenDriver(L"IoLateQuery", FALSE);
 
     ok_eq_int(Error, ERROR_SUCCESS);
     if (Error)
         return;
-    TestQueries(FILE_SYNCHRONOUS_IO_NONALERT);
-    TestQueries(0);
+
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    for (Asynchronous = 0; Finished && Asynchronous < 2; Asynchronous++)
+    {
+        Status = NtOpenFile(&File, FILE_GENERIC_READ | FILE_GENERIC_WRITE, &Attributes, &IoStatus,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, Asynchronous ? 0 : FILE_SYNCHRONOUS_IO_NONALERT);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (skip(NT_SUCCESS(Status), "The device could not be opened\n"))
+            continue;
+        for (Service = 0; Finished && Service < ServiceCount; Service++)
+        {
+            Finished = TestRequest(File, Asynchronous, Service, FALSE) &&
+                       TestRequest(File, Asynchronous, Service, TRUE);
+        }
+        if (Finished)
+            NtClose(File);
+    }
+
+    /* A request that never ended still uses the driver */
+    if (!Finished)
+        return;
+    KmtCloseDriver();
     KmtUnloadDriver();
 }

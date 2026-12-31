@@ -1,61 +1,98 @@
 /*
  * PROJECT:     LiberNT kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Driver that answers a query about a file only after its dispatch routine has returned
+ * PURPOSE:     Driver that holds a query until its test lets it go
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
 #include <kmt_test.h>
 
-static KMT_IRP_HANDLER QueryInformation;
+#include "IoLateQuery.h"
+
+static KMT_IRP_HANDLER HoldRequest;
+static KMT_MESSAGE_HANDLER ControlRequest;
+
+static KEVENT Arrived;
+static PIRP Held;
+
+static
+NTSTATUS
+HoldRequest(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp,
+    IN PIO_STACK_LOCATION IoStackLocation)
+{
+    UNREFERENCED_PARAMETER(DeviceObject);
+    UNREFERENCED_PARAMETER(IoStackLocation);
+
+    IoMarkIrpPending(Irp);
+    if (InterlockedCompareExchangePointer((PVOID *)&Held, Irp, NULL) != NULL)
+    {
+        Irp->IoStatus.Status = STATUS_DEVICE_BUSY;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_PENDING;
+    }
+    KeSetEvent(&Arrived, IO_NO_INCREMENT, FALSE);
+    return STATUS_PENDING;
+}
 
 static
 VOID
-NTAPI
-AnswerQuery(
-    _In_ PVOID IoObject,
-    _In_opt_ PVOID Context,
-    _In_ PIO_WORKITEM WorkItem)
+Release(
+    _In_ NTSTATUS Status)
 {
-    static const WCHAR Name[] = L"\\late";
-    PIRP Irp = Context;
-    PFILE_NAME_INFORMATION Information = Irp->AssociatedIrp.SystemBuffer;
+    PIRP Irp = InterlockedExchangePointer((PVOID *)&Held, NULL);
+    PIO_STACK_LOCATION Stack;
+    ULONG Length = 0;
 
-    UNREFERENCED_PARAMETER(IoObject);
+    if (Irp == NULL)
+        return;
 
-    IoFreeWorkItem(WorkItem);
-    Irp->IoStatus.Status = STATUS_OBJECT_NAME_NOT_FOUND;
-    Irp->IoStatus.Information = 0;
-    if (IoGetCurrentIrpStackLocation(Irp)->Parameters.QueryFile.FileInformationClass == FileNameInformation)
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    if (NT_SUCCESS(Status))
     {
-        Information->FileNameLength = sizeof(Name) - sizeof(WCHAR);
-        RtlCopyMemory(Information->FileName, Name, Information->FileNameLength);
-        Irp->IoStatus.Status = STATUS_SUCCESS;
-        Irp->IoStatus.Information = FIELD_OFFSET(FILE_NAME_INFORMATION, FileName) + Information->FileNameLength;
+        if (Stack->MajorFunction == IRP_MJ_QUERY_INFORMATION)
+            Length = Stack->Parameters.QueryFile.Length;
+        RtlFillMemory(Irp->AssociatedIrp.SystemBuffer, Length, LATE_QUERY_FILL);
     }
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = Length;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 }
 
 static
 NTSTATUS
-QueryInformation(
+ControlRequest(
     IN PDEVICE_OBJECT DeviceObject,
-    IN PIRP Irp,
-    IN PIO_STACK_LOCATION IoStackLocation)
+    IN ULONG ControlCode,
+    IN PVOID Buffer OPTIONAL,
+    IN SIZE_T InLength,
+    IN OUT PSIZE_T OutLength)
 {
-    PIO_WORKITEM WorkItem = IoAllocateWorkItem(DeviceObject);
+    LARGE_INTEGER Timeout;
 
-    UNREFERENCED_PARAMETER(IoStackLocation);
+    UNREFERENCED_PARAMETER(DeviceObject);
+    UNREFERENCED_PARAMETER(Buffer);
+    UNREFERENCED_PARAMETER(InLength);
+    UNREFERENCED_PARAMETER(OutLength);
 
-    if (!WorkItem)
+    switch (ControlCode)
     {
-        Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return STATUS_INSUFFICIENT_RESOURCES;
+        case IOCTL_LATE_QUERY_WAIT:
+            Timeout.QuadPart = -10 * 1000 * 1000 * 10LL;
+            return KeWaitForSingleObject(&Arrived, Executive, KernelMode, FALSE, &Timeout) == STATUS_SUCCESS ?
+                   STATUS_SUCCESS : STATUS_IO_TIMEOUT;
+
+        case IOCTL_LATE_QUERY_SUCCEED:
+            Release(STATUS_SUCCESS);
+            return STATUS_SUCCESS;
+
+        case IOCTL_LATE_QUERY_FAIL:
+            Release(STATUS_OBJECT_NAME_NOT_FOUND);
+            return STATUS_SUCCESS;
     }
-    IoMarkIrpPending(Irp);
-    IoQueueWorkItemEx(WorkItem, AnswerQuery, DelayedWorkQueue, Irp);
-    return STATUS_PENDING;
+    return STATUS_NOT_SUPPORTED;
 }
 
 NTSTATUS
@@ -69,10 +106,14 @@ TestEntry(
 
     UNREFERENCED_PARAMETER(DriverObject);
     UNREFERENCED_PARAMETER(RegistryPath);
-    UNREFERENCED_PARAMETER(Flags);
 
+    KeInitializeEvent(&Arrived, SynchronizationEvent, FALSE);
     *DeviceName = L"IoLateQuery";
-    return KmtRegisterIrpHandler(IRP_MJ_QUERY_INFORMATION, NULL, QueryInformation);
+    *Flags = TESTENTRY_NO_EXCLUSIVE_DEVICE | TESTENTRY_NO_READONLY_DEVICE;
+
+    KmtRegisterIrpHandler(IRP_MJ_QUERY_INFORMATION, NULL, HoldRequest);
+    KmtRegisterMessageHandler(0, NULL, ControlRequest);
+    return STATUS_SUCCESS;
 }
 
 VOID

@@ -191,7 +191,7 @@ extern GENERAL_LOOKASIDE IoCompletionPacketLookaside;
 VOID IopDisassociateThreadIrp(VOID);
 VOID NTAPI IopFreeIrpKernelApc(_In_ PKAPC Apc);
 VOID NTAPI IopAbortIrpKernelApc(_In_ PKAPC Apc);
-VOID IopCompleteDeferredIrp(_In_ PIRP Irp, _In_opt_ PFILE_OBJECT FileObject);
+NTSTATUS IopCompleteDeferredIrp(_In_ PIRP Irp, _In_opt_ PFILE_OBJECT FileObject);
 NTSTATUS IopSetDeviceResources(_Inout_ PDEVICE_NODE DeviceNode, _In_ PCM_RESOURCE_LIST Raw);
 BOOLEAN NTAPI WmiInitialize(VOID);
 VOID IopFreeReserveIrp(_In_ CCHAR PriorityBoost);

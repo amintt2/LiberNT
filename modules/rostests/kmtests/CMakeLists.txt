@@ -826,6 +826,7 @@ list(APPEND KMTEST_SOURCE
     fltmgr/fltmgr_scan/fltmgr_scan_user.c
     fltmgr/fltmgr_tx/fltmgr_tx_user.c
     fltmgr/fltmgr_volinfo/fltmgr_volinfo_user.c
+    fltmgr/fltmgr_status/fltmgr_status_user.c
     fltmgr/fltmgr_extras/fltmgr_extras_user.c
     fltmgr/fltmgr_names/fltmgr_names_user.c
     fltmgr/fltmgr_load/fltmgr_user.c
@@ -994,6 +995,7 @@ add_dependencies(kmtest_drivers
     FltMgrLoad_drv
     fltmgrio_drv
     fltmgrvolinfo_drv
+    fltmgrstatus_drv
     fltmgr_create
     fltmgrreg_drv
     ntfscase_drv
