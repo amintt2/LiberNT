@@ -9,6 +9,7 @@
 
 #include "precomp.h"
 #include <psapi.h>
+#include <libernt/version.h>
 
 typedef BOOL (WINAPI *ISWOW64PROC) (HANDLE, PBOOL);
 
@@ -175,14 +176,15 @@ InitializeSystemPage(HWND hwndDlg)
             if (GetVersionEx(&VersionInfo))
             {
                 szTime[_countof(szTime)-1] = L'\0';
-                wsprintfW(szTime, szFormat, szOSName, szCpuName, VersionInfo.dwMajorVersion, VersionInfo.dwMinorVersion, VersionInfo.dwBuildNumber);
+                wsprintfW(szTime, szFormat, LIBERNT_DISPLAY_NAME_W(szOSName), szCpuName,
+                          VersionInfo.dwMajorVersion, VersionInfo.dwMinorVersion, VersionInfo.dwBuildNumber);
                 SendDlgItemMessageW(hwndDlg, IDC_STATIC_OS, WM_SETTEXT, 0, (LPARAM)szTime);
             }
             else
             {
                 /* If the version of the OS cannot be retrieved for some reason, then just give the OS Name and Architecture */
                 szTime[_countof(szTime)-1] = L'\0';
-                wsprintfW(szTime, L"%s %s", szOSName, szCpuName);
+                wsprintfW(szTime, L"%s %s", LIBERNT_DISPLAY_NAME_W(szOSName), szCpuName);
                 SendDlgItemMessageW(hwndDlg, IDC_STATIC_OS, WM_SETTEXT, 0, (LPARAM)szTime);
             }
         }

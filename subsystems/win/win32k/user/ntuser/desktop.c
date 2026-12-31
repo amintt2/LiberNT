@@ -10,6 +10,7 @@
 
 #include <win32k.h>
 #include <libernt/buildstamp.h>
+#include <libernt/version.h>
 #include <ndk/inbvfuncs.h>
 DBG_DEFAULT_CHANNEL(UserDesktop);
 
@@ -575,7 +576,7 @@ IntQueryNetworkAssistanceKey(OUT PWSTR pwszText,
 #define LIBERNT_BUILD_FLAVOUR L"release"
 #endif
 
-#define LIBERNT_BUILD_HEADING L"LiberNT " LIBERNT_BUILD_FLAVOUR L" build"
+#define LIBERNT_BUILD_HEADING LIBERNT_BRAND_NAME_W L" " LIBERNT_BUILD_FLAVOUR L" build"
 
 static NTSTATUS
 GetSystemVersionString(OUT PWSTR pwszzVersion,

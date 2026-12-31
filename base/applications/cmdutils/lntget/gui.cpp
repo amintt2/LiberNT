@@ -28,6 +28,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
+#include <libernt/version.h>
 
 namespace lntget
 {
@@ -3866,7 +3867,7 @@ LRESULT CALLBACK CatsProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
 void ShowAbout(HWND owner)
 {
     const std::wstring text = L"lntget " + WideFromUtf8(Version) +
-                              L"\nLiberNT package manager for the WinGet community repository\n\n"
+                              L"\n" LIBERNT_BRAND_NAME_W L" package manager for the WinGet community repository\n\n"
                               L"Copyright (C) 2026 Ahmed Arif\n"
                               L"Licensed under the GNU General Public License, version 3 or later.\n\n"
                               L"WinGet community repository and source index:\n"
@@ -4536,7 +4537,8 @@ Status RunCatalogGui(SourceManager &source, const std::string &initialQuery)
     UpdateActionButtons(state);
 
     MessageBoxW(window,
-                L"The winget catalog contains applications published for Windows. Some packages may not install or run correctly on LiberNT yet.",
+                L"The winget catalog contains applications published for Windows. "
+                L"Some packages may not install or run correctly on " LIBERNT_BRAND_NAME_W L" yet.",
                 L"lntget compatibility notice", MB_OK | MB_ICONWARNING);
 
     MSG message{};
