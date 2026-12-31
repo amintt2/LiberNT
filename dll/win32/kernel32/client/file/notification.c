@@ -195,12 +195,9 @@ CompleteInContext(
     _SEH2_END;
 }
 
-/*
- * @implemented
- */
 BOOL
 WINAPI
-ReadDirectoryChangesW(
+ReadDirectoryChangesExW(
     _In_ HANDLE hDirectory,
     _Out_ LPVOID lpBuffer,
     _In_ DWORD nBufferLength,
@@ -208,8 +205,11 @@ ReadDirectoryChangesW(
     _In_ DWORD dwNotifyFilter,
     _Out_opt_ LPDWORD lpBytesReturned,
     _Inout_opt_ LPOVERLAPPED lpOverlapped,
-    _In_opt_ LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
+    _In_opt_ LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
+    _In_ READ_DIRECTORY_NOTIFY_INFORMATION_CLASS ReadDirectoryNotifyInformationClass)
 {
+    /* The values are those of the native information class */
+    DIRECTORY_NOTIFY_INFORMATION_CLASS Class = (DIRECTORY_NOTIFY_INFORMATION_CLASS)ReadDirectoryNotifyInformationClass;
     PNOTIFICATION_CONTEXT Captured = NULL;
     PIO_APC_ROUTINE Routine = NULL;
     IO_STATUS_BLOCK Io;
@@ -219,8 +219,8 @@ ReadDirectoryChangesW(
 
     if (!lpOverlapped)
     {
-        Status = NtNotifyChangeDirectoryFile(hDirectory, NULL, NULL, NULL, &Io, lpBuffer, nBufferLength,
-                                             dwNotifyFilter, bWatchSubtree != FALSE);
+        Status = NtNotifyChangeDirectoryFileEx(hDirectory, NULL, NULL, NULL, &Io, lpBuffer, nBufferLength,
+                                               dwNotifyFilter, bWatchSubtree != FALSE, Class);
         if (Status == STATUS_PENDING)
         {
             Status = NtWaitForSingleObject(hDirectory, FALSE, NULL);
@@ -256,12 +256,31 @@ ReadDirectoryChangesW(
     }
 
     lpOverlapped->Internal = STATUS_PENDING;
-    Status = NtNotifyChangeDirectoryFile(hDirectory, Event, Routine, Context, (PIO_STATUS_BLOCK)lpOverlapped, lpBuffer,
-                                         nBufferLength, dwNotifyFilter, bWatchSubtree != FALSE);
+    Status = NtNotifyChangeDirectoryFileEx(hDirectory, Event, Routine, Context, (PIO_STATUS_BLOCK)lpOverlapped,
+                                           lpBuffer, nBufferLength, dwNotifyFilter, bWatchSubtree != FALSE, Class);
     if (!NT_ERROR(Status))
         return TRUE;
 
     FreeContext(Captured);
     BaseSetLastNTError(Status);
     return FALSE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+ReadDirectoryChangesW(
+    _In_ HANDLE hDirectory,
+    _Out_ LPVOID lpBuffer,
+    _In_ DWORD nBufferLength,
+    _In_ BOOL bWatchSubtree,
+    _In_ DWORD dwNotifyFilter,
+    _Out_opt_ LPDWORD lpBytesReturned,
+    _Inout_opt_ LPOVERLAPPED lpOverlapped,
+    _In_opt_ LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
+{
+    return ReadDirectoryChangesExW(hDirectory, lpBuffer, nBufferLength, bWatchSubtree, dwNotifyFilter, lpBytesReturned,
+                                   lpOverlapped, lpCompletionRoutine, ReadDirectoryNotifyInformation);
 }

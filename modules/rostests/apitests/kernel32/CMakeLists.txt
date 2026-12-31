@@ -429,6 +429,7 @@ list(APPEND PCH_SKIP_SOURCE
     LocalTimeConversions.c
     ThreadSlots.c
     QueueUserAPC2.c
+    FileApis2.c
     testlist.c)
 
 add_executable(kernel32_apitest

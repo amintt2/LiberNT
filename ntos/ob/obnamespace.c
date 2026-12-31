@@ -715,6 +715,15 @@ ObpLookupObjectName(
         Header = OBJECT_TO_OBJECT_HEADER(Object);
         FoundType = ObpGetObjectTypeFromHeader(Header);
 
+        /* A file system answers for its own reparse points, a symbolic link is followed right here */
+        if (FoundType == ObpSymbolicLinkObjectType && (Attributes & OBJ_DONT_REPARSE) &&
+            !(Walk.Remaining.Length == 0 &&
+              (ObjectType == ObpSymbolicLinkObjectType || (Attributes & OBJ_OPENLINK))))
+        {
+            Status = STATUS_REPARSE_POINT_ENCOUNTERED;
+            break;
+        }
+
         /* A link asked for as itself is found like any other object, so the open is access checked */
         if ((FoundType->TypeInfo.ParseProcedure != NULL ||
              FoundType->TypeInfo.ParseProcedureEx != NULL) &&

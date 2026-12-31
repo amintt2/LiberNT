@@ -214,6 +214,8 @@
 @ stdcall -version=0x600+ DeleteBoundaryDescriptor(ptr)
 @ stdcall DeleteCriticalSection(ptr) ntdll.RtlDeleteCriticalSection
 @ stdcall DeleteFiber(ptr)
+@ stdcall -version=0xA00+ DeleteFile2A(str long)
+@ stdcall -version=0xA00+ DeleteFile2W(wstr long)
 @ stdcall DeleteFileA(str)
 @ stdcall -version=0x600+ DeleteFileTransactedA(str ptr)
 @ stdcall -version=0x600+ DeleteFileTransactedW(wstr ptr)
@@ -1053,6 +1055,7 @@
 @ stdcall -thunk ReadConsoleOutputCharacterW(long ptr long long ptr) kernelbase.ReadConsoleOutputCharacterW
 @ stdcall -thunk ReadConsoleOutputW(long ptr long long ptr) kernelbase.ReadConsoleOutputW
 @ stdcall -thunk ReadConsoleW(long ptr long ptr ptr) kernelbase.ReadConsoleW
+@ stdcall -version=0xA00+ ReadDirectoryChangesExW(long ptr long long long ptr ptr ptr long)
 @ stdcall ReadDirectoryChangesW(long ptr long long long ptr ptr ptr)
 @ stdcall ReadFile(long ptr long ptr ptr)
 @ stdcall ReadFileEx(long ptr long ptr ptr)
@@ -1514,19 +1517,30 @@
 @ stdcall AppPolicyGetShowDeveloperDiagnostic(ptr ptr) kernelbase.AppPolicyGetShowDeveloperDiagnostic
 @ stdcall AppPolicyGetThreadInitializationType(ptr ptr) kernelbase.AppPolicyGetThreadInitializationType
 @ stdcall AppPolicyGetWindowingModel(ptr ptr) kernelbase.AppPolicyGetWindowingModel
+@ stdcall -version=0xA00+ AreShortNamesEnabled(long ptr)
 @ stdcall CheckTokenMembershipEx(ptr ptr long ptr) kernelbase.CheckTokenMembershipEx
 @ stdcall CreateFileMappingFromApp(long ptr long int64 wstr) kernelbase.CreateFileMappingFromApp
 @ stdcall DnsHostnameToComputerNameExW(wstr ptr ptr) kernelbase.DnsHostnameToComputerNameExW
 @ stdcall GetAppContainerAce(ptr long ptr ptr) kernelbase.GetAppContainerAce
+@ stdcall -version=0xA00+ GetCommPorts(ptr long ptr)
+@ stdcall -version=0xA00+ GetDiskSpaceInformationA(str ptr)
+@ stdcall -version=0xA00+ GetDiskSpaceInformationW(wstr ptr)
+@ stdcall -version=0xA00+ GetFileInformationByName(wstr long ptr long)
 @ stdcall MapViewOfFileFromApp(long long int64 long) kernelbase.MapViewOfFileFromApp
 @ stdcall SetCachedSigningLevel(ptr long long long) kernelbase.SetCachedSigningLevel
 @ stdcall -version=0x602+ ClosePackageInfo(ptr) kernelbase.ClosePackageInfo
+@ stdcall -version=0xA00+ CreateDirectory2A(str long long long ptr)
+@ stdcall -version=0xA00+ CreateDirectory2W(wstr long long long ptr)
+@ stdcall -version=0xA00+ CreateFile3(wstr long long long ptr)
 @ stdcall -version=0x602+ GetPackageInfo(ptr long ptr ptr ptr) kernelbase.GetPackageInfo
 @ stdcall -version=0x602+ OpenPackageInfoByFullName(wstr long ptr) kernelbase.OpenPackageInfoByFullName
 @ stdcall -version=0xA00+ FormatApplicationUserModelId(wstr wstr ptr ptr) kernelbase.FormatApplicationUserModelId
 @ stdcall -version=0xA00+ IsDeveloperModeEnabled(ptr) kernelbase.IsDeveloperModeEnabled
 @ stdcall -version=0xA00+ OfferVirtualMemory(ptr long long) kernelbase.OfferVirtualMemory
+@ stdcall -version=0xA00+ OpenCommPort(long long long)
 @ stdcall -version=0xA00+ ReclaimVirtualMemory(ptr long) kernelbase.ReclaimVirtualMemory
+@ stdcall -version=0xA00+ RemoveDirectory2A(str long)
+@ stdcall -version=0xA00+ RemoveDirectory2W(wstr long)
 @ stdcall -version=0xA00+ TerminateProcessOnMemoryExhaustion(long) kernelbase.TerminateProcessOnMemoryExhaustion
 @ stdcall -version=0xA00+ VerifyApplicationUserModelId(wstr) kernelbase.VerifyApplicationUserModelId
 @ stdcall -version=0xA00+ VerifyPackageFamilyName(wstr) kernelbase.VerifyPackageFamilyName

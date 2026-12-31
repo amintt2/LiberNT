@@ -38,7 +38,7 @@ struct error_table
     const DWORD *table;
 };
 
-static const struct error_table error_table[34];
+static const struct error_table error_table[35];
 
 /**************************************************************************
  *           RtlNtStatusToDosErrorNoTeb (NTDLL.@)
@@ -1588,6 +1588,11 @@ static const DWORD table_c000049d[] =
     ERROR_CHILD_PROCESS_BLOCKED
 };
 
+static const DWORD table_c000050b[] =
+{
+    ERROR_REPARSE_POINT_ENCOUNTERED       /* c000050b (STATUS_REPARSE_POINT_ENCOUNTERED) */
+};
+
 static const DWORD table_c0000604[] =
 {
     ERROR_DYNAMIC_CODE_BLOCKED            /* c0000604 (STATUS_DYNAMIC_CODE_BLOCKED) */
@@ -1864,6 +1869,7 @@ static const struct error_table error_table[] =
     { 0xc000046d, 0xc000046e, table_c000046d },
     { 0xc0000472, 0xc0000473, table_c0000472 },
     { 0xc000049d, 0xc000049e, table_c000049d },
+    { 0xc000050b, 0xc000050c, table_c000050b },
     { 0xc0000604, 0xc0000605, table_c0000604 },
     { 0xc0000716, 0xc0000718, table_c0000716 },
     { 0xc000a200, 0xc000a205, table_c000a200 },

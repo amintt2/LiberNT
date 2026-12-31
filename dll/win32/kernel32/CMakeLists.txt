@@ -106,6 +106,7 @@ list(APPEND SOURCE
     wine/res.c
     wine/sync.c
     client/file/backup.c
+    client/file/commport.c
     client/file/completion.c
     client/file/control.c
     client/file/copying.c
@@ -119,6 +120,7 @@ list(APPEND SOURCE
     client/file/fileid.c
     client/file/filenames.c
     client/file/hfile.c
+    client/file/infobyname.c
     client/file/links.c
     client/file/messageslot.c
     client/file/metadata.c
