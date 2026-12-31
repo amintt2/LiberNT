@@ -1823,6 +1823,11 @@ static NTSTATUS get_key_property( const struct key *key, const WCHAR *prop, UCHA
     }
 }
 
+#ifdef __LIBERNT__
+static NTSTATUS get_object_property( const struct object *object, const WCHAR *prop, UCHAR *buffer, ULONG count,
+                                     ULONG *res )
+{
+#else
 NTSTATUS WINAPI BCryptGetProperty( BCRYPT_HANDLE handle, const WCHAR *prop, UCHAR *buffer, ULONG count, ULONG *res,
                                    ULONG flags )
 {
@@ -1833,6 +1838,7 @@ NTSTATUS WINAPI BCryptGetProperty( BCRYPT_HANDLE handle, const WCHAR *prop, UCHA
     if (!object) return STATUS_INVALID_HANDLE;
     if (!prop || !res) return STATUS_INVALID_PARAMETER;
 
+#endif
     switch (object->magic)
     {
     case MAGIC_ALG:
@@ -1855,6 +1861,23 @@ NTSTATUS WINAPI BCryptGetProperty( BCRYPT_HANDLE handle, const WCHAR *prop, UCHA
         return STATUS_INVALID_HANDLE;
     }
 }
+
+#ifdef __LIBERNT__
+NTSTATUS WINAPI BCryptGetProperty( BCRYPT_HANDLE handle, const WCHAR *prop, UCHAR *buffer, ULONG count, ULONG *res,
+                                   ULONG flags )
+{
+    const struct object *object = get_object( handle, 0 );
+    NTSTATUS status;
+
+    TRACE( "%p, %s, %p, %lu, %p, %#lx\n", handle, wine_dbgstr_w(prop), buffer, count, res, flags );
+
+    if (!object) return STATUS_INVALID_HANDLE;
+    if (!prop || !res) return STATUS_INVALID_PARAMETER;
+
+    status = get_object_property( object, prop, buffer, buffer ? count : 0, res );
+    return !buffer && status == STATUS_BUFFER_TOO_SMALL ? STATUS_SUCCESS : status;
+}
+#endif
 
 static void prepare_hash( struct hash *hash )
 {

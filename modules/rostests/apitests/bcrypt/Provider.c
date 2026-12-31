@@ -61,6 +61,68 @@ static void TestRandom(void)
     ok(Status == STATUS_SUCCESS && memcmp(First, Second, sizeof(First)), "Two numbers are equal: 0x%08lx\n", Status);
 }
 
+static void CheckSizeQuery(BCRYPT_HANDLE Object, PCSTR Name, PCWSTR Property)
+{
+    UCHAR Value[1024];
+    ULONG Size = 0, Queried, Length;
+    NTSTATUS Status = BCryptGetProperty(Object, Property, Value, sizeof(Value), &Size, 0), Query;
+
+    for (Length = 0; Length <= sizeof(Value); Length += sizeof(Value))
+    {
+        Queried = 0xdeadbeef;
+        Query = BCryptGetProperty(Object, Property, NULL, Length, &Queried, 0);
+        ok(Query == Status, "%s, %S, size %lu: query 0x%08lx, value 0x%08lx\n", Name, Property, Length, Query, Status);
+        ok(Status || Queried == Size, "%s, %S, size %lu: query %lu, value %lu bytes\n", Name, Property, Length, Queried,
+           Size);
+    }
+    if (Status)
+        return;
+    Query = BCryptGetProperty(Object, Property, Value, Size - 1, &Queried, 0);
+    ok(Query == STATUS_BUFFER_TOO_SMALL && Queried == Size, "%s, %S: short buffer: 0x%08lx, %lu bytes\n", Name, Property,
+       Query, Queried);
+}
+
+static void TestSizeQueries(void)
+{
+    static const PCWSTR Properties[] =
+    {
+        BCRYPT_ALGORITHM_NAME, BCRYPT_AUTH_TAG_LENGTH, BCRYPT_BLOCK_LENGTH, BCRYPT_CHAINING_MODE, BCRYPT_DH_PARAMETERS,
+        BCRYPT_HASH_BLOCK_LENGTH, BCRYPT_HASH_LENGTH, BCRYPT_KEY_LENGTHS, BCRYPT_KEY_STRENGTH,
+        BCRYPT_MESSAGE_BLOCK_LENGTH, BCRYPT_MULTI_OBJECT_LENGTH, BCRYPT_OBJECT_LENGTH, BCRYPT_PADDING_SCHEMES,
+        BCRYPT_SIGNATURE_LENGTH
+    };
+    BCRYPT_HANDLE Objects[16] =
+    {
+        BCRYPT_AES_CBC_ALG_HANDLE, BCRYPT_AES_GCM_ALG_HANDLE, BCRYPT_3DES_CBC_ALG_HANDLE, BCRYPT_RC4_ALG_HANDLE,
+        BCRYPT_CHACHA20_POLY1305_ALG_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_RSA_ALG_HANDLE, BCRYPT_DSA_ALG_HANDLE,
+        BCRYPT_PBKDF2_ALG_HANDLE, BCRYPT_HKDF_ALG_HANDLE
+    };
+    static const PCSTR Names[] =
+    {
+        "AES-CBC", "AES-GCM", "3DES", "RC4", "ChaCha20", "SHA-256", "RSA", "DSA", "PBKDF2", "HKDF", "AES key",
+        "3DES key", "RSA key", "DH key", "hash"
+    };
+    UCHAR Secret[24] = { 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    ULONG Index, Property;
+
+    BCryptGenerateSymmetricKey(BCRYPT_AES_CBC_ALG_HANDLE, &Objects[10], NULL, 0, Secret, 16, 0);
+    BCryptGenerateSymmetricKey(BCRYPT_3DES_CBC_ALG_HANDLE, &Objects[11], NULL, 0, Secret, 24, 0);
+    BCryptGenerateKeyPair(BCRYPT_RSA_ALG_HANDLE, &Objects[12], 1024, 0);
+    BCryptFinalizeKeyPair(Objects[12], 0);
+    BCryptGenerateKeyPair(BCRYPT_DH_ALG_HANDLE, &Objects[13], 1024, 0);
+    BCryptFinalizeKeyPair(Objects[13], 0);
+    BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &Objects[14], NULL, 0, NULL, 0, 0);
+    for (Index = 0; Index < _countof(Names); Index++)
+    {
+        ok(Objects[Index] != NULL, "%s: no object\n", Names[Index]);
+        for (Property = 0; Objects[Index] && Property < _countof(Properties); Property++)
+            CheckSizeQuery(Objects[Index], Names[Index], Properties[Property]);
+    }
+    for (Index = 10; Index < 14; Index++)
+        BCryptDestroyKey(Objects[Index]);
+    BCryptDestroyHash(Objects[14]);
+}
+
 static void TestFips(void)
 {
     BOOLEAN Enabled = FALSE;
@@ -94,4 +156,5 @@ START_TEST(Provider)
     TestOpen();
     TestRandom();
     TestFips();
+    TestSizeQueries();
 }
