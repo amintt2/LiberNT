@@ -193,6 +193,66 @@ LONG WINAPI AppPolicyGetWindowingModel(HANDLE token, AppPolicyWindowingModel *po
     return error;
 }
 
+#ifdef __LIBERNT__
+/***********************************************************************
+ *          AppPolicyGetClrCompat (KERNELBASE.@)
+ */
+LONG WINAPI AppPolicyGetClrCompat(HANDLE token, AppPolicyClrCompat *policy)
+{
+    UINT32 length = 0;
+    BOOL universal;
+    LONG error = app_policy_check(token, policy, &universal);
+
+    if (error == ERROR_INVALID_PARAMETER)
+        return error;
+
+    if (error != ERROR_SUCCESS)
+        *policy = 0;
+    else if (!universal && GetPackageFullNameFromToken(token, &length, NULL) == ERROR_INSUFFICIENT_BUFFER)
+        *policy = AppPolicyClrCompat_PackagedDesktop;
+    else
+        *policy = universal ? AppPolicyClrCompat_Universal : AppPolicyClrCompat_ClassicDesktop;
+    return error;
+}
+
+/***********************************************************************
+ *          AppPolicyGetCreateFileAccess (KERNELBASE.@)
+ */
+LONG WINAPI AppPolicyGetCreateFileAccess(HANDLE token, AppPolicyCreateFileAccess *policy)
+{
+    BOOL universal;
+    LONG error = app_policy_check(token, policy, &universal);
+
+    if (error == ERROR_INVALID_PARAMETER)
+        return error;
+
+    if (error != ERROR_SUCCESS)
+        *policy = 0;
+    else
+        *policy = universal ? AppPolicyCreateFileAccess_Limited : AppPolicyCreateFileAccess_Full;
+    return error;
+}
+
+/***********************************************************************
+ *          AppPolicyGetLifecycleManagement (KERNELBASE.@)
+ */
+LONG WINAPI AppPolicyGetLifecycleManagement(HANDLE token, AppPolicyLifecycleManagement *policy)
+{
+    BOOL universal;
+    LONG error = app_policy_check(token, policy, &universal);
+
+    if (error == ERROR_INVALID_PARAMETER)
+        return error;
+
+    if (error != ERROR_SUCCESS)
+        *policy = 0;
+    else
+        *policy = universal ? AppPolicyLifecycleManagement_Managed : AppPolicyLifecycleManagement_Unmanaged;
+    return error;
+}
+
+#endif /* __LIBERNT__ */
+
 struct counterset_template
 {
     PERF_COUNTERSET_INFO counterset;

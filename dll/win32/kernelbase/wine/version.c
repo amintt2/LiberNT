@@ -1802,6 +1802,9 @@ arch_names[] =
     {PROCESSOR_ARCHITECTURE_AMD64,         L"x64"},
     {PROCESSOR_ARCHITECTURE_NEUTRAL,       L"neutral"},
     {PROCESSOR_ARCHITECTURE_ARM64,         L"arm64"},
+#ifdef __LIBERNT__
+    {PROCESSOR_ARCHITECTURE_IA32_ON_ARM64, L"x86a64"},
+#endif
     {PROCESSOR_ARCHITECTURE_UNKNOWN,       L"unknown"},
 };
 

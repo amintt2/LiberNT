@@ -553,7 +553,7 @@
 @ stdcall -thunk GetLocaleInfoW(long long ptr long) kernelbase.GetLocaleInfoW
 @ stdcall -arch=win64 GetNextUmsListItem(ptr)
 @ stdcall -version=0x602+ GetOsSafeBootMode(ptr)
-@ stdcall -version=0x603+ GetPackageApplicationIds(ptr ptr ptr ptr)
+@ stdcall -version=0x603+ GetPackageApplicationIds(ptr ptr ptr ptr) kernelbase.GetPackageApplicationIds
 @ stdcall -version=0x602+ GetPackageFullName(long ptr ptr) kernelbase.GetPackageFullName
 @ stdcall -version=0x602+ GetStateSettingsFolder(ptr ptr ptr)
 @ stdcall -version=0xA00+ GetSystemMetadataPathForPackage(ptr ptr ptr)
@@ -1528,3 +1528,20 @@
 @ stdcall -version=0xA00+ VerifyPackageFamilyName(wstr) kernelbase.VerifyPackageFamilyName
 @ stdcall -version=0xA00+ VerifyPackageFullName(wstr) kernelbase.VerifyPackageFullName
 @ stdcall -version=0xA00+ VerifyPackageRelativeApplicationId(wstr) kernelbase.VerifyPackageRelativeApplicationId
+@ stdcall -version=0xA00+ AppPolicyGetClrCompat(ptr ptr) kernelbase.AppPolicyGetClrCompat
+@ stdcall -version=0xA00+ AppPolicyGetCreateFileAccess(ptr ptr) kernelbase.AppPolicyGetCreateFileAccess
+@ stdcall -version=0xA00+ AppPolicyGetLifecycleManagement(ptr ptr) kernelbase.AppPolicyGetLifecycleManagement
+@ stdcall -version=0xA00+ CheckIsMSIXPackage(wstr ptr) kernelbase.CheckIsMSIXPackage
+@ stdcall -version=0xA00+ GetCurrentPackageInfo2(long long ptr ptr ptr) kernelbase.GetCurrentPackageInfo2
+@ stdcall -version=0xA00+ GetCurrentPackagePath2(long ptr ptr) kernelbase.GetCurrentPackagePath2
+@ stdcall -version=0xA00+ GetPackageInfo2(ptr long long ptr ptr ptr) kernelbase.GetPackageInfo2
+@ stdcall -version=0x602+ GetPackagePath(ptr long ptr ptr) kernelbase.GetPackagePath
+@ stdcall -version=0xA00+ GetPackagePathByFullName2(wstr long ptr ptr) kernelbase.GetPackagePathByFullName2
+@ stdcall -version=0xA00+ GetStagedPackageOrigin(wstr ptr) kernelbase.GetStagedPackageOrigin
+@ stdcall -version=0xA00+ GetStagedPackageOrigin2(wstr ptr) kernelbase.GetStagedPackageOrigin2
+@ stdcall -version=0xA00+ GetStagedPackagePathByFullName2(wstr long ptr ptr) kernelbase.GetStagedPackagePathByFullName2
+@ stdcall -version=0xA00+ IsPackageFeatureSupported(long) kernelbase.IsPackageFeatureSupported
+@ stdcall -version=0x602+ OpenPackageInfoByFullNameForUser(ptr wstr long ptr) kernelbase.OpenPackageInfoByFullNameForUser
+@ stdcall -version=0x602+ PackageFullNameFromId(ptr ptr ptr) kernelbase.PackageFullNameFromId
+@ stdcall -version=0x602+ PackageNameAndPublisherIdFromFamilyName(wstr ptr ptr ptr ptr) kernelbase.PackageNameAndPublisherIdFromFamilyName
+@ stdcall -version=0x602+ VerifyPackageId(ptr) kernelbase.VerifyPackageId

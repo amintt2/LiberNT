@@ -34,6 +34,8 @@ add_library(kernelbase MODULE
     PackageIndex.c
     PackageInfo.c
     PackageNames.c
+    PackagePaths.c
+    PackageReference.c
     PssSnapshot.c
     Security.c
     StringReference.c
