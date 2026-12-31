@@ -53,16 +53,19 @@ static VOID CALLBACK CountQueue(PVOID Context, BOOLEAN Fired) { ok(Fired == (Con
 static void TestCallbacks(void)
 {
     PTP_WORK Work = CreateThreadpoolWork(ReleaseAll, NULL, NULL);
+    BOOL Acquired;
 
     SubmitThreadpoolWork(Work);
     ok(WaitForSingleObject(Event, 5000) == WAIT_OBJECT_0, "the event is not set\n");
     WaitForThreadpoolWorkCallbacks(Work, FALSE);
-    ok(WaitForSingleObject(Mutex, 1000) == WAIT_OBJECT_0, "the mutex is not free\n");
-    ReleaseMutex(Mutex);
+    Acquired = WaitForSingleObject(Mutex, 1000) == WAIT_OBJECT_0;
+    ok(Acquired, "the mutex is not free\n");
+    if (Acquired) ReleaseMutex(Mutex);
     ok(WaitForSingleObject(Semaphore, 1000) == WAIT_OBJECT_0 && WaitForSingleObject(Semaphore, 1000) == WAIT_OBJECT_0, "the semaphore has not two counts\n");
     ok(WaitForSingleObject(Semaphore, 0) == WAIT_TIMEOUT, "the semaphore has a third count\n");
-    ok(TryEnterCriticalSection(&Section), "the critical section is not free\n");
-    LeaveCriticalSection(&Section);
+    Acquired = TryEnterCriticalSection(&Section);
+    ok(Acquired, "the critical section is not free\n");
+    if (Acquired) LeaveCriticalSection(&Section);
     CloseThreadpoolWork(Work);
 
     /* The wait does not include a callback that is no longer associated with its thread */
@@ -147,8 +150,16 @@ static void TestQueues(void)
     ok(CreateTimerQueueTimer(&Timer, Queue, CountQueue, NULL, 600000, 0, 0), "error %lu\n", GetLastError());
     ok(SetTimerQueueTimer(Queue, CountQueue, NULL, 10, 0, FALSE) != NULL, "error %lu\n", GetLastError());
     WaitForRuns(__LINE__, 1);
+
+    /* A timer that is cancelled and a timer whose queue is deleted do not run */
+    ok(CreateTimerQueueTimer(&Timer, Queue, CountQueue, NULL, 300, 0, 0), "error %lu\n", GetLastError());
     ok(CancelTimerQueueTimer(Queue, Timer), "error %lu\n", GetLastError());
+    Sleep(600);
+    ok_int(Runs, 1);
+    ok(CreateTimerQueueTimer(&Timer, Queue, CountQueue, NULL, 300, 0, 0), "error %lu\n", GetLastError());
     ok(DeleteTimerQueue(Queue), "error %lu\n", GetLastError());
+    Sleep(600);
+    ok_int(Runs, 1);
 
     ResetEvent(Event);
     Runs = 0;
@@ -170,4 +181,9 @@ START_TEST(ThreadpoolHelpers)
     TestTimersAndWaits();
     TestGroups();
     TestQueues();
+    DeleteCriticalSection(&Section);
+    CloseHandle(Semaphore);
+    CloseHandle(Mutex);
+    CloseHandle(Go);
+    CloseHandle(Event);
 }
