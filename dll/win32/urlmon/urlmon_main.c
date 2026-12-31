@@ -504,6 +504,7 @@ HRESULT WINAPI DllRegisterServerEx(void)
     return E_FAIL;
 }
 
+#ifndef __LIBERNT__
 /**************************************************************************
  *                 IsValidURL (URLMON.@)
  * 
@@ -531,6 +532,7 @@ HRESULT WINAPI IsValidURL(LPBC pBC, LPCWSTR szURL, DWORD dwReserved)
 
     return S_OK;
 }
+#endif
 
 /**************************************************************************
  *                 FaultInIEFeature (URLMON.@)
@@ -712,6 +714,7 @@ HRESULT WINAPI CopyBindInfo(const BINDINFO *pcbiSrc, BINDINFO *pcbiDest)
     return S_OK;
 }
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *           GetClassFileOrMime (URLMON.@)
  *
@@ -725,6 +728,7 @@ HRESULT WINAPI GetClassFileOrMime(LPBC pBC, LPCWSTR pszFilename,
             cbBuffer, debugstr_w(pszMimeType), dwReserved, pclsid);
     return E_NOTIMPL;
 }
+#endif
 
 /***********************************************************************
  * Extract (URLMON.@)
@@ -829,6 +833,7 @@ void WINAPI FlushUrlmonZonesCache(void)
     FIXME("stub\n");
 }
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *            RegisterMediaTypes
  *    Added in IE3, registers known MIME-type strings.
@@ -838,6 +843,7 @@ HRESULT WINAPI RegisterMediaTypes(UINT types, const LPCSTR *szTypes, CLIPFORMAT 
    FIXME("stub: %u %p %p\n", types, szTypes, cfTypes);
    return E_INVALIDARG;
 }
+#endif
 
 /***********************************************************************
  *            ShouldShowIntranetWarningSecband

@@ -29,6 +29,7 @@ list(APPEND SOURCE
     gopher.c
     http.c
     internet.c
+    mediatype.c
     mimefilter.c
     mk.c
     protocol.c
