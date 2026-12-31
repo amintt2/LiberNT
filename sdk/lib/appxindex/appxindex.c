@@ -136,19 +136,30 @@ OpenIndexKey(
     return RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, Key);
 }
 
+static
+DWORD
+QueryState(
+    _In_ HKEY Key)
+{
+    DWORD State = 0, Type = REG_NONE, Size = sizeof(State);
+
+    if (RegQueryValueExW(Key, APPX_VALUE_STATE, NULL, &Type, (PBYTE)&State, &Size) != ERROR_SUCCESS || Type != REG_DWORD)
+        State = 0;
+    return State;
+}
+
 DWORD
 AppxIndexReadState(
     _In_ PCWSTR Root,
     _In_opt_ PCWSTR Sid,
     _In_ PCWSTR FullName)
 {
-    DWORD State = 0, Type = REG_NONE, Size = sizeof(State);
+    DWORD State;
     HKEY Key;
 
     if (OpenIndexKey(Root, Sid, FullName, &Key) != ERROR_SUCCESS)
         return 0;
-    if (RegQueryValueExW(Key, APPX_VALUE_STATE, NULL, &Type, (PBYTE)&State, &Size) != ERROR_SUCCESS || Type != REG_DWORD)
-        State = 0;
+    State = QueryState(Key);
     RegCloseKey(Key);
     return State;
 }
@@ -317,21 +328,18 @@ AppxIndexCurrentUser(
     return Error;
 }
 
+static
 LONG
-AppxIndexReadString(
-    _In_ PCWSTR FullName,
+QueryString(
+    _In_ HKEY Key,
     _In_ PCWSTR Value,
     _Outptr_ PWSTR *Data)
 {
     DWORD Type, Size = 0, Allocated;
     PWSTR Text = NULL;
     LONG Error;
-    HKEY Key;
 
     *Data = NULL;
-    Error = OpenIndexKey(APPX_INDEX_PACKAGES, NULL, FullName, &Key);
-    if (Error != ERROR_SUCCESS)
-        return Error;
     Error = RegQueryValueExW(Key, Value, NULL, &Type, NULL, &Size);
     while (Error == ERROR_SUCCESS || Error == ERROR_MORE_DATA)
     {
@@ -351,7 +359,6 @@ AppxIndexReadString(
             break;
         }
     }
-    RegCloseKey(Key);
     if (Error != ERROR_SUCCESS)
     {
         AppxIndexFree(Text);
@@ -359,6 +366,49 @@ AppxIndexReadString(
     }
     *Data = Text;
     return ERROR_SUCCESS;
+}
+
+LONG
+AppxIndexReadString(
+    _In_ PCWSTR FullName,
+    _In_ PCWSTR Value,
+    _Outptr_ PWSTR *Data)
+{
+    LONG Error;
+    HKEY Key;
+
+    *Data = NULL;
+    Error = OpenIndexKey(APPX_INDEX_PACKAGES, NULL, FullName, &Key);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = QueryString(Key, Value, Data);
+    RegCloseKey(Key);
+    return Error;
+}
+
+/* The service marks an entry pending before it changes the path, so a path between two ready states belongs to a staged package */
+LONG
+AppxIndexReadStagedPath(
+    _In_ PCWSTR FullName,
+    _Outptr_ PWSTR *Folder)
+{
+    LONG Error;
+    HKEY Key;
+
+    *Folder = NULL;
+    Error = OpenIndexKey(APPX_INDEX_PACKAGES, NULL, FullName, &Key);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = QueryState(Key) == APPX_STATE_READY ? QueryString(Key, APPX_VALUE_PATH, Folder) : ERROR_NOT_FOUND;
+        if (Error == ERROR_SUCCESS && QueryState(Key) != APPX_STATE_READY)
+        {
+            AppxIndexFree(*Folder);
+            *Folder = NULL;
+            Error = ERROR_NOT_FOUND;
+        }
+        RegCloseKey(Key);
+    }
+    return Error == ERROR_FILE_NOT_FOUND || Error == ERROR_KEY_DELETED ? ERROR_NOT_FOUND : Error;
 }
 
 LONG

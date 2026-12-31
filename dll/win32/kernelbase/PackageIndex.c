@@ -120,9 +120,9 @@ GetStagedPackagePathByFullName(
     if (!PackageFullName || !PathLength || (!Path && *PathLength) || !IsValidPackageFullName(PackageFullName))
         return ERROR_INVALID_PARAMETER;
 
-    Error = AppxIndexReadString(PackageFullName, APPX_VALUE_PATH, &Folder);
+    Error = AppxIndexReadStagedPath(PackageFullName, &Folder);
     if (Error != ERROR_SUCCESS)
-        return Error == ERROR_FILE_NOT_FOUND || Error == ERROR_KEY_DELETED ? ERROR_NOT_FOUND : Error;
+        return Error;
 
     Required = lstrlenW(Folder) + 1;
     if (*PathLength < Required)
