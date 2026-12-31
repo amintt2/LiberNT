@@ -591,7 +591,7 @@
 @ cdecl _j1(double)
 @ cdecl _jn(long double)
 @ cdecl _kbhit()
-@ cdecl -stub _ld_int(ptr long)
+@ cdecl _ld_int(ptr long) _d_int
 @ cdecl _ldclass(double) _dclass
 @ cdecl _ldexp(ptr double long) _dexp
 @ cdecl _ldlog(double long) _dlog
@@ -1172,7 +1172,7 @@
 @ cdecl _o__j1(double) _j1
 @ cdecl _o__jn(long double) _jn
 @ cdecl _o__kbhit() _kbhit
-@ cdecl _o__ld_int(ptr long) _ld_int
+@ cdecl _o__ld_int(ptr long) _d_int
 @ cdecl _o__ldclass(double) _dclass
 @ cdecl _o__ldexp(ptr double long) _dexp
 @ cdecl _o__ldlog(double long) _dlog
