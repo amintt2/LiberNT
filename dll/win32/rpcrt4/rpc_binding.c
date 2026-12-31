@@ -460,6 +460,10 @@ RPC_STATUS WINAPI RpcStringBindingComposeA(RPC_CSTR ObjUuid, RPC_CSTR Protseq,
         debugstr_a( (char*)NetworkAddr ), debugstr_a( (char*)Endpoint ),
         debugstr_a( (char*)Options ), StringBinding );
 
+#ifdef __LIBERNT__
+  if (!StringBinding) return RPC_S_OK;
+#endif
+
   /* overestimate for each component for escaping of delimiters */
   if (ObjUuid && *ObjUuid) len += strlen((char*)ObjUuid) * 2 + 1;
   if (Protseq && *Protseq) len += strlen((char*)Protseq) * 2 + 1;
@@ -512,6 +516,10 @@ RPC_STATUS WINAPI RpcStringBindingComposeW( RPC_WSTR ObjUuid, RPC_WSTR Protseq,
        debugstr_w( ObjUuid ), debugstr_w( Protseq ),
        debugstr_w( NetworkAddr ), debugstr_w( Endpoint ),
        debugstr_w( Options ), StringBinding);
+
+#ifdef __LIBERNT__
+  if (!StringBinding) return RPC_S_OK;
+#endif
 
   /* overestimate for each component for escaping of delimiters */
   if (ObjUuid && *ObjUuid) len += lstrlenW(ObjUuid) * 2 + 1;
@@ -976,8 +984,13 @@ RPC_STATUS WINAPI RpcBindingToStringBindingW( RPC_BINDING_HANDLE Binding, RPC_WS
   RPC_STATUS ret;
   unsigned char *str = NULL;
   TRACE("(%p,%p)\n", Binding, StringBinding);
+#ifdef __LIBERNT__
+  ret = RpcBindingToStringBindingA(Binding, StringBinding ? &str : NULL);
+  if (StringBinding) *StringBinding = RPCRT4_strdupAtoW((char*)str);
+#else
   ret = RpcBindingToStringBindingA(Binding, &str);
   *StringBinding = RPCRT4_strdupAtoW((char*)str);
+#endif
   RpcStringFreeA(&str);
   return ret;
 }
