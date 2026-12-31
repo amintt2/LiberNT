@@ -567,6 +567,8 @@ search_lfind.c
     o_convert.c
     o_mbchar.c
     o_mbwide.c
+    o_mbsedit.c
+    o_mbstring.c
     testlist.c
     _mbctohira_l.c
 )
