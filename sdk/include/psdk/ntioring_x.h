@@ -25,6 +25,7 @@ enum IORING_VERSION
     IORING_VERSION_1       = 1,
     IORING_VERSION_2       = 2,
     IORING_VERSION_3       = 300,
+    IORING_VERSION_4       = 400,
 };
 typedef enum IORING_VERSION IORING_VERSION;
 

@@ -76,6 +76,7 @@ list(APPEND SOURCE
     LoadAppInitDlls.c
     ComPlusPackageInstallStatus.c
     IntegratedDisplaySize.c
+    IoRing.c
     Mailslot.c
     ThreadStacks.c
     ThreadFunctions.c

@@ -56,6 +56,14 @@
 @ stdcall BuildCommDCBAndTimeoutsA(str ptr ptr)
 @ stdcall BuildCommDCBAndTimeoutsW(wstr ptr ptr)
 @ stdcall BuildCommDCBW(wstr ptr)
+@ stdcall -thunk BuildIoRingCancelRequest(ptr int64 ptr ptr) kernelbase.BuildIoRingCancelRequest
+@ stdcall -thunk BuildIoRingFlushFile(ptr int64 long ptr long) kernelbase.BuildIoRingFlushFile
+@ stdcall -thunk BuildIoRingReadFile(ptr int64 int64 long long int64 ptr long) kernelbase.BuildIoRingReadFile
+@ stdcall -thunk BuildIoRingReadFileScatter(ptr int64 long ptr long int64 ptr long) kernelbase.BuildIoRingReadFileScatter
+@ stdcall -thunk BuildIoRingRegisterBuffers(ptr long ptr ptr) kernelbase.BuildIoRingRegisterBuffers
+@ stdcall -thunk BuildIoRingRegisterFileHandles(ptr long ptr ptr) kernelbase.BuildIoRingRegisterFileHandles
+@ stdcall -thunk BuildIoRingWriteFile(ptr int64 int64 long long int64 long ptr long) kernelbase.BuildIoRingWriteFile
+@ stdcall -thunk BuildIoRingWriteFileGather(ptr int64 long ptr long int64 long ptr long) kernelbase.BuildIoRingWriteFileGather
 @ stdcall CallNamedPipeA(str ptr long ptr long ptr long)
 @ stdcall -thunk CallNamedPipeW(wstr ptr long ptr long ptr long) kernelbase.CallNamedPipeW
 @ stdcall -thunk -version=0x600+ CallbackMayRunLong(ptr) kernelbase.CallbackMayRunLong
@@ -78,6 +86,7 @@
 @ stdcall ClearCommError(long ptr ptr)
 @ stdcall -thunk CloseConsoleHandle(long) kernelbase.CloseConsoleHandle
 @ stdcall CloseHandle(long)
+@ stdcall -thunk CloseIoRing(ptr) kernelbase.CloseIoRing
 @ stdcall -thunk -version=0xA00+ ClosePseudoConsole(ptr) kernelbase.ClosePseudoConsole
 @ stdcall -version=0x600+ ClosePrivateNamespace(ptr long)
 @ stdcall CloseProfileUserMapping()
@@ -150,6 +159,7 @@
 @ stdcall -version=0x600+ CreateHardLinkTransactedW(wstr wstr ptr ptr)
 @ stdcall CreateHardLinkW(wstr wstr ptr)
 @ stdcall CreateIoCompletionPort(long long long long)
+@ stdcall -thunk CreateIoRing(long int64 long long ptr) kernelbase.CreateIoRing
 @ stdcall CreateJobObjectA(ptr str)
 @ stdcall CreateJobObjectW(ptr wstr)
 @ stdcall CreateJobSet(long ptr long)
@@ -646,6 +656,7 @@
 @ stdcall -thunk -version=0x601+ GetProcessPreferredUILanguages(long ptr ptr ptr) kernelbase.GetProcessPreferredUILanguages
 @ stdcall -version=0x602+ GetProcessInformation(long long ptr long)
 @ stdcall -thunk -version=0x602+ GetAppContainerNamedObjectPath(ptr ptr long ptr ptr) kernelbase.GetAppContainerNamedObjectPath
+@ stdcall -thunk GetIoRingInfo(ptr ptr) kernelbase.GetIoRingInfo
 @ stdcall -version=0x602+ GetProcessMitigationPolicy(long long ptr long)
 @ stdcall GetProcessPriorityBoost(long ptr)
 @ stdcall GetProcessShutdownParameters(ptr ptr)
@@ -837,6 +848,7 @@
 @ stdcall -thunk IsDBCSLeadByte(long) kernelbase.IsDBCSLeadByte
 @ stdcall -thunk IsDBCSLeadByteEx(long long) kernelbase.IsDBCSLeadByteEx
 @ stdcall IsDebuggerPresent()
+@ stdcall -thunk IsIoRingOpSupported(ptr long) kernelbase.IsIoRingOpSupported
 @ stdcall -thunk IsNLSDefinedString(long long ptr long long) kernelbase.IsNLSDefinedString
 @ stdcall -thunk -version=0x600+ IsNormalizedString(long wstr long) kernelbase.IsNormalizedString
 @ stdcall -version=0x603+ IsProcessCritical(ptr ptr)
@@ -986,6 +998,7 @@
 @ stdcall -thunk PeekConsoleInputA(ptr ptr long ptr) kernelbase.PeekConsoleInputA
 @ stdcall -thunk PeekConsoleInputW(ptr ptr long ptr) kernelbase.PeekConsoleInputW
 @ stdcall -thunk PeekNamedPipe(long ptr long ptr ptr ptr) kernelbase.PeekNamedPipe
+@ stdcall -thunk PopIoRingCompletion(ptr ptr) kernelbase.PopIoRingCompletion
 @ stdcall PostQueuedCompletionStatus(long long ptr ptr)
 @ stdcall -version=0x602+ PrefetchVirtualMemory(ptr ptr ptr long)
 @ stdcall PrepareTape(ptr long long)
@@ -1022,6 +1035,7 @@
 @ stdcall -version=0x601+ QueryIdleProcessorCycleTimeEx(long ptr ptr)
 @ stdcall -version=0x601+ GetProcessorSystemCycleTime(long ptr ptr)
 @ stdcall QueryInformationJobObject(long long ptr long ptr)
+@ stdcall -thunk QueryIoRingCapabilities(ptr) kernelbase.QueryIoRingCapabilities
 @ stdcall QueryMemoryResourceNotification(ptr ptr)
 @ stdcall QueryPerformanceCounter(ptr)
 @ stdcall QueryPerformanceFrequency(ptr)
@@ -1246,6 +1260,7 @@
 @ stdcall SetHandleCount(long)
 @ stdcall SetHandleInformation(long long long)
 @ stdcall SetInformationJobObject(long long ptr long)
+@ stdcall -thunk SetIoRingCompletionEvent(ptr long) kernelbase.SetIoRingCompletionEvent
 @ stdcall SetLastConsoleEventActive() kernelbase.SetLastConsoleEventActive
 @ stdcall -thunk SetLastError(long) ntdll.RtlSetLastWin32Error
 @ stdcall SetLocalPrimaryComputerNameA(str long)
@@ -1283,6 +1298,7 @@
 @ stdcall -version=0x601+ SetThreadGroupAffinity(long ptr ptr)
 @ stdcall -thunk SetThreadContext(long ptr) kernelbase.SetThreadContext
 @ stdcall -thunk -version=0x600+ SetThreadErrorMode(long ptr) kernelbase.SetThreadErrorMode
+@ stdcall -thunk SubmitIoRing(ptr long long ptr) kernelbase.SubmitIoRing
 @ stdcall SetThreadExecutionState(long)
 @ stdcall -thunk SetThreadIdealProcessor(long long) kernelbase.SetThreadIdealProcessor
 @ stdcall -thunk GetThreadIdealProcessorEx(ptr ptr) kernelbase.GetThreadIdealProcessorEx
