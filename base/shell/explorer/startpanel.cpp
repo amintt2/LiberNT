@@ -210,6 +210,8 @@ public:
     POINT m_ptPress;
     BOOL m_bPinDrag;
     INT m_DropIndex;
+    /* Numbers the layouts, so that a posted item number is not taken for one of a later layout */
+    UINT m_Generation;
 
     CStartItemMenu m_ItemMenu;
     BOOL m_bMenu;
@@ -224,7 +226,7 @@ public:
         m_hBestIcon(NULL), m_pBestIconItem(NULL), m_Metrics(), m_ContentHeight(0), m_View(StartViewHome), m_bExpanded(FALSE),
         m_Scroll(0), m_HomeScroll(0), m_iFocus(START_NO_ITEM), m_iHot(START_NO_ITEM), m_iPressed(START_NO_ITEM),
         m_Result(0), m_bKeyboard(FALSE), m_bTracking(FALSE), m_bScrollShown(FALSE), m_bScrollHot(FALSE), m_ptMouse(), m_bScrollDrag(FALSE), m_ScrollGrab(0),
-        m_ptPress(), m_bPinDrag(FALSE), m_DropIndex(START_NO_ITEM), m_bMenu(FALSE), m_bClosing(FALSE), m_CloseTime(0),
+        m_ptPress(), m_bPinDrag(FALSE), m_DropIndex(START_NO_ITEM), m_Generation(0), m_bMenu(FALSE), m_bClosing(FALSE), m_CloseTime(0),
         m_LastDismiss(0), m_ptPlace()
     {
         m_Theme.SetFontQuality(ANTIALIASED_QUALITY);
@@ -376,6 +378,8 @@ public:
 
     VOID DropData()
     {
+        EndMouse();
+        m_Generation++;
         DropBestIcon();
         m_Items.SetCount(0);
         m_Recent.SetCount(0);
@@ -385,7 +389,7 @@ public:
         m_Results.SetCount(0);
         m_Actions.SetCount(0);
         m_cPinned = 0;
-        m_iFocus = m_iHot = m_iPressed = START_NO_ITEM;
+        m_iFocus = m_iHot = START_NO_ITEM;
     }
 
     VOID Search()
@@ -495,6 +499,8 @@ public:
     {
         START_LAYOUT Layout = { NULL, 0, 0, 0 };
 
+        EndMouse();
+        m_Generation++;
         for (INT Pass = 0; Pass < 2; Pass++)
         {
             Layout.Count = 0;
@@ -518,7 +524,7 @@ public:
         }
         m_ContentHeight = Layout.ContentHeight;
         m_Scroll = StartClamp(m_Scroll, 0, m_ContentHeight - PageHeight());
-        m_iHot = m_iPressed = START_NO_ITEM;
+        m_iHot = START_NO_ITEM;
         if (m_iFocus >= (INT)m_Items.GetCount())
             m_iFocus = START_NO_ITEM;
         InvalidateRect(NULL, FALSE);
@@ -1619,7 +1625,7 @@ public:
     CStringW ViewDetail(UINT Index) override { return Detail(m_Items[Index]); }
     INT ViewFocus() override { return ::GetFocus() == m_hWnd ? m_iFocus : START_NO_ITEM; }
     INT ViewSelection() override { return ResultItem(); }
-    VOID ViewInvoke(UINT Index) override { PostMessageW(SPM_INVOKE, Index); }
+    VOID ViewInvoke(UINT Index) override { PostMessageW(SPM_INVOKE, Index, m_Generation); }
 
     BOOL ViewRect(UINT Index, RECT *Screen) override
     {
@@ -1650,7 +1656,7 @@ public:
 
     LRESULT OnInvoke(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
-        if (IsShown())
+        if (IsShown() && (UINT)lParam == m_Generation)
             Invoke((INT)wParam);
         return 0;
     }
@@ -1782,16 +1788,21 @@ public:
         m_iPressed = START_NO_ITEM;
         m_bPinDrag = m_bScrollDrag = FALSE;
         m_DropIndex = START_NO_ITEM;
-        if (GetCapture() == m_hWnd)
+        if (m_hWnd && GetCapture() == m_hWnd)
             ReleaseCapture();
     }
 
     VOID DropPin(INT From, INT To)
     {
-        SM2ITEM *pItem = ItemOf(From), *pBefore = To < (INT)m_cPinned ? (*m_Data.Recent)[To] : NULL;
-        PWSTR pszPins = MenuPins();
-        CStringW Path = pItem->szPath;
+        SM2ITEM *pItem = ItemOf(From), *pBefore;
+        PWSTR pszPins;
+        CStringW Path;
 
+        if (!pItem || m_Items[From].Kind != StartKindPin || To < 0 || (SIZE_T)To > m_cPinned)
+            return;
+        pBefore = (SIZE_T)To < m_cPinned ? (*m_Data.Recent)[To] : NULL;
+        Path = pItem->szPath;
+        pszPins = MenuPins();
         if (pszPins && StartPinsPlace(pszPins, Path, pBefore ? (PCWSTR)pBefore->szPath : NULL))
             StartPinsWrite(pszPins);
         LocalFree(pszPins);
@@ -2169,7 +2180,8 @@ public:
             return;
         }
         m_CloseTime = GetTickCount64();
-        SetTimer(SP_TIMER_CLOSE, USER_TIMER_MINIMUM, NULL);
+        if (!SetTimer(SP_TIMER_CLOSE, USER_TIMER_MINIMUM, NULL))
+            FinishHide();
     }
 
     VOID FinishHide()
@@ -2191,9 +2203,10 @@ public:
 
         if (wParam == SP_TIMER_SCROLL)
             HideScroll();
-        if (wParam != SP_TIMER_CLOSE)
+        /* A message of the timer can wait behind the opening that ended its closing */
+        if (wParam != SP_TIMER_CLOSE || !m_bClosing)
             return 0;
-        if (!m_bClosing || Elapsed >= SP_CLOSE_MS)
+        if (Elapsed >= SP_CLOSE_MS)
         {
             FinishHide();
             return 0;

@@ -315,6 +315,71 @@ TestPins(void)
     Close();
 }
 
+/* Typing while a pin is dragged replaces the items under the pointer */
+static void
+TestDragAndType(void)
+{
+    static const PCWSTR Pins[] = { L"notepad.exe", L"cmd.exe", L"taskmgr.exe" };
+    GUITHREADINFO Info = { sizeof(Info) };
+    LONG Pin, Target;
+    POINT From, To;
+    PWSTR List;
+    UINT Pass;
+
+    WritePins(Pins, _countof(Pins));
+    for (Pass = 0; Pass < 2; Pass++)
+    {
+        if (!Open())
+            return;
+        Pin = FindItem(IDS_SP_PINNED, ROLE_SYSTEM_LISTITEM, NULL, 2);
+        Target = FindItem(IDS_SP_PINNED, ROLE_SYSTEM_LISTITEM, NULL, 0);
+        ok(Pin >= 0 && Target >= 0, "The pins are missing\n");
+        if (Pin < 0 || Target < 0)
+            break;
+        From.x = (Items[Pin].Rect.left + Items[Pin].Rect.right) / 2;
+        From.y = To.y = (Items[Pin].Rect.top + Items[Pin].Rect.bottom) / 2;
+        To.x = Items[Target].Rect.left + 4;
+        ScreenToClient(Panel, &From);
+        ScreenToClient(Panel, &To);
+        SendMessageW(Panel, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(From.x, From.y));
+        SendMessageW(Panel, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(To.x, To.y));
+        ok(GetGUIThreadInfo(GetWindowThreadProcessId(Panel, NULL), &Info) && Info.hwndCapture == Panel, "The drag did not start\n");
+        SendMessageW(Edit, WM_CHAR, L'n', 1);
+        if (Pass)
+            SendMessageW(Edit, WM_SETTEXT, 0, (LPARAM)L"");
+        ok(GetGUIThreadInfo(GetWindowThreadProcessId(Panel, NULL), &Info) && !Info.hwndCapture, "Pass %u: typing left the drag on\n", Pass);
+        SendMessageW(Panel, WM_LBUTTONUP, 0, MAKELPARAM(To.x, To.y));
+        ok(IsWindow(Panel) && IsWindowVisible(Panel), "Pass %u: the Start menu is gone after the drop\n", Pass);
+        if (!IsWindow(Panel))
+            return;
+        List = StartPinsRead();
+        ok(List && StartPinsCount(List) == 3 && StrStrIW(StartPinsGet(List, 0), Pins[0]) && StrStrIW(StartPinsGet(List, 2), Pins[2]),
+           "Pass %u: a drag that typing ended moved a pin\n", Pass);
+        LocalFree(List);
+        Close();
+    }
+}
+
+/* Both messages were posted for a panel that has changed since */
+static void
+TestLateMessages(void)
+{
+    LONG Letter;
+
+    if (!Open())
+        return;
+    SendMessageW(Panel, WM_TIMER, 1, 0);
+    ok(IsWindowVisible(Panel), "The end of an earlier closing hid the open Start menu\n");
+    if (!IsWindowVisible(Panel) && !Open())
+        return;
+    Letter = FindItem(IDS_SP_ALL, ROLE_SYSTEM_PUSHBUTTON, NULL, 0);
+    ok(Letter >= 0, "All has no letter\n");
+    SendMessageW(Panel, WM_APP + 60, Letter, 0);
+    ReadItems();
+    ok(FindItem(IDS_SP_ALL, ROLE_SYSTEM_STATICTEXT, NULL, 0) >= 0, "An action for an earlier layout was carried out\n");
+    Close();
+}
+
 static void
 TestShowAll(void)
 {
@@ -584,6 +649,7 @@ START_TEST(StartPanel)
     TestPlace();
     TestSections();
     TestPins();
+    TestLateMessages();
     TestShowAll();
     TestKeyboard();
     TestLetters();
@@ -591,6 +657,7 @@ START_TEST(StartPanel)
     TestGlass();
     TestScrollBar();
     TestFocusReturns();
+    TestDragAndType();
 
     if (Root)
         IAccessible_Release(Root);
