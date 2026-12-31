@@ -379,7 +379,7 @@ IopIssueRequest(
     KEVENT LocalEvent;
     BOOLEAN LocalWait;
     BOOLEAN Deferred;
-    NTSTATUS Status;
+    NTSTATUS Status, FinalStatus;
 
     ASSERT(Request->Irp != NULL);
 
@@ -417,7 +417,8 @@ IopIssueRequest(
 
     if (Deferred && Status != STATUS_PENDING)
     {
-        IopCompleteDeferredIrp(Request->Irp, Request->FileObject);
+        FinalStatus = IopCompleteDeferredIrp(Request->Irp, Request->FileObject);
+        if (LocalWait) Status = FinalStatus;
     }
 
     if (LocalWait)

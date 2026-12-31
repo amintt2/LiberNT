@@ -828,6 +828,7 @@ list(APPEND KMTEST_SOURCE
     fltmgr/fltmgr_scan/fltmgr_scan_user.c
     fltmgr/fltmgr_tx/fltmgr_tx_user.c
     fltmgr/fltmgr_volinfo/fltmgr_volinfo_user.c
+    fltmgr/fltmgr_status/fltmgr_status_user.c
     fltmgr/fltmgr_extras/fltmgr_extras_user.c
     fltmgr/fltmgr_names/fltmgr_names_user.c
     fltmgr/fltmgr_load/fltmgr_user.c
@@ -894,6 +895,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/IoInterfaceOrder_user.c
     ntos_etw/EtwWriteIrql_user.c
     ntos_io/IoCancelOpen_user.c
+    ntos_io/IoLateQuery_user.c
     ntos_io/IoMessageRestart_user.c
     ntos_io/IoPciOrphanPdo_user.c
     ntos_io/IoRemovalPolicy_user.c
@@ -995,6 +997,7 @@ add_dependencies(kmtest_drivers
     FltMgrLoad_drv
     fltmgrio_drv
     fltmgrvolinfo_drv
+    fltmgrstatus_drv
     fltmgr_create
     fltmgrreg_drv
     ntfscase_drv
@@ -1011,6 +1014,7 @@ add_dependencies(kmtest_drivers
     iofilterrequirements_drv
     iocreatefile_drv
     iocancelopen_drv
+    iolatequery_drv
     iodeviceobject_drv
     iohelper_drv
     ioi8042startinformation_drv

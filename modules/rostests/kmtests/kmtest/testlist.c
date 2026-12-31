@@ -27,6 +27,7 @@ KMT_TESTFUNC Test_SeAuditAlarm;
 KMT_TESTFUNC Test_SeSecurityDirectory;
 KMT_TESTFUNC Test_SeSaclParts;
 KMT_TESTFUNC Test_FltMgrIo;
+KMT_TESTFUNC Test_FltMgrStatus;
 KMT_TESTFUNC Test_FltMgrVolInfo;
 KMT_TESTFUNC Test_FltMgrExtras;
 KMT_TESTFUNC Test_FltMgrNames;
@@ -80,6 +81,7 @@ KMT_TESTFUNC Test_IoRemoveChildren;
 KMT_TESTFUNC Test_IoReadWrite;
 KMT_TESTFUNC Test_IoPowerData;
 KMT_TESTFUNC Test_IoCancelOpen;
+KMT_TESTFUNC Test_IoLateQuery;
 KMT_TESTFUNC Test_IoSecureOpen;
 KMT_TESTFUNC Test_ExCpuSetInformation;
 KMT_TESTFUNC Test_ExHandleInformation;
@@ -187,6 +189,7 @@ const KMT_TEST TestList[] =
     { "SeSecurityDirectory",          Test_SeSecurityDirectory },
     { "SeSaclParts",                  Test_SeSaclParts },
     { "FltMgrIo",                     Test_FltMgrIo },
+    { "FltMgrStatus",                 Test_FltMgrStatus },
     { "FltMgrVolInfo",                Test_FltMgrVolInfo },
     { "FltMgrExtras",                 Test_FltMgrExtras },
     { "FltMgrNames",                  Test_FltMgrNames },
@@ -240,6 +243,7 @@ const KMT_TEST TestList[] =
     { "IoReadWrite",                  Test_IoReadWrite },
     { "IoPowerData",                  Test_IoPowerData },
     { "IoCancelOpen",                 Test_IoCancelOpen },
+    { "IoLateQuery",                  Test_IoLateQuery },
     { "IoSecureOpen",                 Test_IoSecureOpen },
     { "ExCpuSetInformation",          Test_ExCpuSetInformation },
     { "ExHandleInformation",          Test_ExHandleInformation },
