@@ -42,11 +42,36 @@ typedef struct _WS_STORE
     CHAR LockName[16];
     BOOLEAN Locked;
     BOOLEAN NameSpace;
+    BOOLEAN Catalog32;
+    PCSTR EntriesName;
+    PCSTR CountName;
     DWORD Serial;
     DWORD StoredCount;
     DWORD Count;
     PWS_STORE_ITEM Items;
 } WS_STORE, *PWS_STORE;
+
+/*
+ * Both catalogs of a 64-bit system have the same protocols and name spaces after the installation, and are
+ * stored once. The first change gives 64-bit programs their own entries, so that it reaches only one of them.
+ */
+VOID
+WSAAPI
+WsGetCatalogNames(IN HKEY CatalogKey,
+                  IN BOOLEAN Catalog32,
+                  OUT PCSTR *EntriesName,
+                  OUT PCSTR *CountName)
+{
+    if (sizeof(PVOID) == sizeof(ULONGLONG) && !Catalog32 &&
+        RegQueryValueExA(CatalogKey, "Num_Catalog_Entries64", NULL, NULL, NULL, NULL) == ERROR_SUCCESS)
+    {
+        *EntriesName = "Catalog_Entries64";
+        *CountName = "Num_Catalog_Entries64";
+        return;
+    }
+    *EntriesName = "Catalog_Entries";
+    *CountName = "Num_Catalog_Entries";
+}
 
 static
 VOID
@@ -82,12 +107,12 @@ WsStoreClose(IN PWS_STORE Store)
 static
 INT
 WsStoreQueryDword(IN HKEY Key,
-                  IN PCWSTR Name,
+                  IN PCSTR Name,
                   OUT PDWORD Value)
 {
     DWORD Type, Size = sizeof(*Value);
 
-    if (RegQueryValueExW(Key, Name, NULL, &Type, (LPBYTE)Value, &Size) != ERROR_SUCCESS ||
+    if (RegQueryValueExA(Key, Name, NULL, &Type, (LPBYTE)Value, &Size) != ERROR_SUCCESS ||
         Type != REG_DWORD || Size != sizeof(*Value))
     {
         return WSANO_RECOVERY;
@@ -98,10 +123,10 @@ WsStoreQueryDword(IN HKEY Key,
 static
 INT
 WsStoreSetDword(IN HKEY Key,
-                IN PCWSTR Name,
+                IN PCSTR Name,
                 IN DWORD Value)
 {
-    if (RegSetValueExW(Key, Name, 0, REG_DWORD, (LPBYTE)&Value, sizeof(Value)) != ERROR_SUCCESS)
+    if (RegSetValueExA(Key, Name, 0, REG_DWORD, (LPBYTE)&Value, sizeof(Value)) != ERROR_SUCCESS)
         return WSANO_RECOVERY;
     return ERROR_SUCCESS;
 }
@@ -211,13 +236,54 @@ WsStoreLoadItem(IN HKEY EntriesKey,
 
 static
 INT
+WsStoreWriteItem(IN HKEY EntriesKey,
+                 IN DWORD Index,
+                 IN PWS_STORE_ITEM Item)
+{
+    PWS_STORE_VALUE Value;
+    CHAR KeyName[13];
+    LONG Status;
+    HKEY Key;
+
+    sprintf(KeyName, "%0""12""lu", Index);
+    Status = RegDeleteKeyA(EntriesKey, KeyName);
+    if (Status != ERROR_SUCCESS && Status != ERROR_FILE_NOT_FOUND)
+        return WSANO_RECOVERY;
+
+    if (!Item)
+        return ERROR_SUCCESS;
+
+    if (RegCreateKeyExA(EntriesKey,
+                        KeyName,
+                        0,
+                        NULL,
+                        REG_OPTION_NON_VOLATILE,
+                        KEY_ALL_ACCESS,
+                        NULL,
+                        &Key,
+                        NULL) != ERROR_SUCCESS)
+    {
+        return WSANO_RECOVERY;
+    }
+
+    for (Value = Item->Values; Value && Status != ERROR_WRITE_FAULT; Value = Value->Next)
+    {
+        if (RegSetValueExW(Key, Value->Name, 0, Value->Type, Value->Data, Value->Size) != ERROR_SUCCESS)
+            Status = ERROR_WRITE_FAULT;
+    }
+    RegCloseKey(Key);
+    return Status == ERROR_WRITE_FAULT ? WSANO_RECOVERY : ERROR_SUCCESS;
+}
+
+static
+INT
 WsStoreLock(IN OUT PWS_STORE Store)
 {
     DWORD Serial, Disposition;
     HKEY LockKey;
     INT ErrorCode;
 
-    ErrorCode = WsStoreQueryDword(Store->CatalogKey, L"Serial_Access_Num", &Store->Serial);
+    ErrorCode = WsStoreQueryDword(Store->CatalogKey, "Serial_Access_Num", &Store->Serial);
     if (ErrorCode != ERROR_SUCCESS)
         return ErrorCode;
 
@@ -239,7 +305,7 @@ WsStoreLock(IN OUT PWS_STORE Store)
         return WSATRY_AGAIN;
     Store->Locked = TRUE;
 
-    ErrorCode = WsStoreQueryDword(Store->CatalogKey, L"Serial_Access_Num", &Serial);
+    ErrorCode = WsStoreQueryDword(Store->CatalogKey, "Serial_Access_Num", &Serial);
     if (ErrorCode == ERROR_SUCCESS && Serial != Store->Serial)
         ErrorCode = WSATRY_AGAIN;
     return ErrorCode;
@@ -247,8 +313,58 @@ WsStoreLock(IN OUT PWS_STORE Store)
 
 static
 INT
+WsStoreSplit(IN PWS_STORE Store)
+{
+    PCSTR EntriesName, CountName;
+    HKEY SourceKey, TargetKey;
+    WS_STORE_ITEM Item;
+    BOOL Wow64 = FALSE;
+    INT ErrorCode;
+    DWORD Count, i;
+
+    ASSERT(Store->Locked);
+
+    if (sizeof(PVOID) != sizeof(ULONGLONG) && (!IsWow64Process(GetCurrentProcess(), &Wow64) || !Wow64))
+        return ERROR_SUCCESS;
+    if (RegQueryValueExA(Store->CatalogKey, "Num_Catalog_Entries64", NULL, NULL, NULL, NULL) == ERROR_SUCCESS)
+        return ERROR_SUCCESS;
+
+    WsGetCatalogNames(Store->CatalogKey, TRUE, &EntriesName, &CountName);
+    ErrorCode = WsStoreQueryDword(Store->CatalogKey, CountName, &Count);
+    if (ErrorCode != ERROR_SUCCESS)
+        return ErrorCode;
+    if (RegOpenKeyExA(Store->CatalogKey, EntriesName, 0, KEY_READ, &SourceKey) != ERROR_SUCCESS)
+        return WSANO_RECOVERY;
+    if (RegCreateKeyExA(Store->CatalogKey, "Catalog_Entries64", 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS,
+                        NULL, &TargetKey, NULL) != ERROR_SUCCESS)
+    {
+        RegCloseKey(SourceKey);
+        return WSANO_RECOVERY;
+    }
+
+    for (i = 1; i <= Count && ErrorCode == ERROR_SUCCESS; i++)
+    {
+        ErrorCode = WsStoreLoadItem(SourceKey, i, &Item);
+        if (ErrorCode == ERROR_SUCCESS)
+        {
+            ErrorCode = WsStoreWriteItem(TargetKey, i, &Item);
+            WsStoreFreeValues(&Item);
+        }
+    }
+    RegCloseKey(TargetKey);
+    RegCloseKey(SourceKey);
+
+    /* Nobody uses the new entries before this value exists */
+    if (ErrorCode == ERROR_SUCCESS)
+        ErrorCode = WsStoreSetDword(Store->CatalogKey, "Num_Catalog_Entries64", Count);
+    return ErrorCode;
+}
+
+static
+INT
 WsStoreOpen(OUT PWS_STORE Store,
             IN BOOLEAN NameSpace,
+            IN BOOLEAN Catalog32,
             IN BOOLEAN Write)
 {
     PCWSTR CurrentName = NameSpace ? L"Current_NameSpace_Catalog" : L"Current_Protocol_Catalog";
@@ -261,6 +377,7 @@ WsStoreOpen(OUT PWS_STORE Store,
 
     RtlZeroMemory(Store, sizeof(*Store));
     Store->NameSpace = NameSpace;
+    Store->Catalog32 = Catalog32;
 
     RootKey = WsOpenRegistryRoot();
     if (!RootKey)
@@ -279,16 +396,18 @@ WsStoreOpen(OUT PWS_STORE Store,
     if (!Store->CatalogKey)
         return WSANO_RECOVERY;
 
-    if (RegOpenKeyExW(Store->CatalogKey, L"Catalog_Entries", 0, Access, &Store->EntriesKey) != ERROR_SUCCESS)
+    if (Write && ((ErrorCode = WsStoreLock(Store)) != ERROR_SUCCESS || (ErrorCode = WsStoreSplit(Store)) != ERROR_SUCCESS))
+        goto Failure;
+
+    WsGetCatalogNames(Store->CatalogKey, Catalog32, &Store->EntriesName, &Store->CountName);
+    if (RegOpenKeyExA(Store->CatalogKey, Store->EntriesName, 0, Access, &Store->EntriesKey) != ERROR_SUCCESS)
     {
         Store->EntriesKey = NULL;
+        ErrorCode = WSANO_RECOVERY;
         goto Failure;
     }
 
-    if (Write && (ErrorCode = WsStoreLock(Store)) != ERROR_SUCCESS)
-        goto Failure;
-
-    ErrorCode = WsStoreQueryDword(Store->CatalogKey, L"Num_Catalog_Entries", &Store->StoredCount);
+    ErrorCode = WsStoreQueryDword(Store->CatalogKey, Store->CountName, &Store->StoredCount);
     if (ErrorCode != ERROR_SUCCESS)
         goto Failure;
 
@@ -315,47 +434,6 @@ Failure:
 
 static
 INT
-WsStoreWriteItem(IN PWS_STORE Store,
-                 IN DWORD Index,
-                 IN PWS_STORE_ITEM Item)
-{
-    PWS_STORE_VALUE Value;
-    CHAR KeyName[13];
-    LONG Status;
-    HKEY Key;
-
-    sprintf(KeyName, "%0""12""lu", Index);
-    Status = RegDeleteKeyA(Store->EntriesKey, KeyName);
-    if (Status != ERROR_SUCCESS && Status != ERROR_FILE_NOT_FOUND)
-        return WSANO_RECOVERY;
-
-    if (!Item)
-        return ERROR_SUCCESS;
-
-    if (RegCreateKeyExA(Store->EntriesKey,
-                        KeyName,
-                        0,
-                        NULL,
-                        REG_OPTION_NON_VOLATILE,
-                        KEY_ALL_ACCESS,
-                        NULL,
-                        &Key,
-                        NULL) != ERROR_SUCCESS)
-    {
-        return WSANO_RECOVERY;
-    }
-
-    for (Value = Item->Values; Value && Status != ERROR_WRITE_FAULT; Value = Value->Next)
-    {
-        if (RegSetValueExW(Key, Value->Name, 0, Value->Type, Value->Data, Value->Size) != ERROR_SUCCESS)
-            Status = ERROR_WRITE_FAULT;
-    }
-    RegCloseKey(Key);
-    return Status == ERROR_WRITE_FAULT ? WSANO_RECOVERY : ERROR_SUCCESS;
-}
-
-static
-INT
 WsStoreCommit(IN PWS_STORE Store)
 {
     INT ErrorCode = ERROR_SUCCESS;
@@ -366,14 +444,14 @@ WsStoreCommit(IN PWS_STORE Store)
     for (i = 0; i < Store->Count && ErrorCode == ERROR_SUCCESS; i++)
     {
         if (Store->Items[i].Dirty || Store->Items[i].StoredIndex != i + 1)
-            ErrorCode = WsStoreWriteItem(Store, i + 1, &Store->Items[i]);
+            ErrorCode = WsStoreWriteItem(Store->EntriesKey, i + 1, &Store->Items[i]);
     }
     if (ErrorCode == ERROR_SUCCESS && Store->Count != Store->StoredCount)
-        ErrorCode = WsStoreSetDword(Store->CatalogKey, L"Num_Catalog_Entries", Store->Count);
+        ErrorCode = WsStoreSetDword(Store->CatalogKey, Store->CountName, Store->Count);
     for (i = Store->Count; i < Store->StoredCount && ErrorCode == ERROR_SUCCESS; i++)
-        ErrorCode = WsStoreWriteItem(Store, i + 1, NULL);
+        ErrorCode = WsStoreWriteItem(Store->EntriesKey, i + 1, NULL);
     if (ErrorCode == ERROR_SUCCESS)
-        ErrorCode = WsStoreSetDword(Store->CatalogKey, L"Serial_Access_Num", Store->Serial + 1);
+        ErrorCode = WsStoreSetDword(Store->CatalogKey, "Serial_Access_Num", Store->Serial + 1);
     return ErrorCode;
 }
 
@@ -429,6 +507,7 @@ WsStoreRemoveProvider(IN OUT PWS_STORE Store,
 static
 INT
 WsStoreRemoveAndCommit(IN BOOLEAN NameSpace,
+                       IN BOOLEAN Catalog32,
                        IN LPGUID ProviderId)
 {
     WS_STORE Store;
@@ -437,7 +516,7 @@ WsStoreRemoveAndCommit(IN BOOLEAN NameSpace,
     if (!ProviderId)
         return WSAEFAULT;
 
-    ErrorCode = WsStoreOpen(&Store, NameSpace, TRUE);
+    ErrorCode = WsStoreOpen(&Store, NameSpace, Catalog32, TRUE);
     if (ErrorCode != ERROR_SUCCESS)
         return ErrorCode;
 
@@ -465,6 +544,7 @@ WsStoreMatchKey(IN PWS_STORE Store,
 static
 INT
 WsStoreReorder(IN BOOLEAN NameSpace,
+               IN BOOLEAN Catalog32,
                IN const VOID *Keys,
                IN DWORD KeyCount)
 {
@@ -476,7 +556,7 @@ WsStoreReorder(IN BOOLEAN NameSpace,
     if (!Keys)
         return NameSpace ? WSAEFAULT : WSAEINVAL;
 
-    ErrorCode = WsStoreOpen(&Store, NameSpace, TRUE);
+    ErrorCode = WsStoreOpen(&Store, NameSpace, Catalog32, TRUE);
     if (ErrorCode != ERROR_SUCCESS)
         return ErrorCode;
 
@@ -522,10 +602,11 @@ WsReturnErrno(IN INT ErrorCode,
     return SOCKET_ERROR;
 }
 
+static
 INT
-WSPAPI
-WSCEnableNSProvider(IN LPGUID lpProviderId,
-                    IN BOOL fEnable)
+WsEnableNSProvider(IN BOOLEAN Catalog32,
+                   IN LPGUID lpProviderId,
+                   IN BOOL fEnable)
 {
     DWORD Enabled = !!fEnable, i;
     WS_STORE Store;
@@ -534,7 +615,7 @@ WSCEnableNSProvider(IN LPGUID lpProviderId,
     if (!lpProviderId)
         return WsReturnLastError(WSAEFAULT);
 
-    ErrorCode = WsStoreOpen(&Store, TRUE, TRUE);
+    ErrorCode = WsStoreOpen(&Store, TRUE, Catalog32, TRUE);
     if (ErrorCode != ERROR_SUCCESS)
         return WsReturnLastError(ErrorCode);
 
@@ -550,14 +631,15 @@ WSCEnableNSProvider(IN LPGUID lpProviderId,
     return WsReturnLastError(ErrorCode);
 }
 
+static
 INT
-WSPAPI
-WSCInstallNameSpaceEx(IN LPWSTR lpszIdentifier,
-                      IN LPWSTR lpszPathName,
-                      IN DWORD dwNameSpace,
-                      IN DWORD dwVersion,
-                      IN LPGUID lpProviderId,
-                      IN LPBLOB lpProviderSpecific)
+WsInstallNameSpaceEx(IN BOOLEAN Catalog32,
+                     IN LPWSTR lpszIdentifier,
+                     IN LPWSTR lpszPathName,
+                     IN DWORD dwNameSpace,
+                     IN DWORD dwVersion,
+                     IN LPGUID lpProviderId,
+                     IN LPBLOB lpProviderSpecific)
 {
     DWORD Enabled = TRUE, StoresClasses = FALSE, i;
     PWS_STORE_ITEM Item;
@@ -570,7 +652,7 @@ WSCInstallNameSpaceEx(IN LPWSTR lpszIdentifier,
         return WsReturnLastError(WSAEINVAL);
     }
 
-    ErrorCode = WsStoreOpen(&Store, TRUE, TRUE);
+    ErrorCode = WsStoreOpen(&Store, TRUE, Catalog32, TRUE);
     if (ErrorCode != ERROR_SUCCESS)
         return WsReturnLastError(ErrorCode);
 
@@ -609,20 +691,9 @@ WSCInstallNameSpaceEx(IN LPWSTR lpszIdentifier,
 
 INT
 WSPAPI
-WSCInstallNameSpace(IN LPWSTR lpszIdentifier,
-                    IN LPWSTR lpszPathName,
-                    IN DWORD dwNameSpace,
-                    IN DWORD dwVersion,
-                    IN LPGUID lpProviderId)
-{
-    return WSCInstallNameSpaceEx(lpszIdentifier, lpszPathName, dwNameSpace, dwVersion, lpProviderId, NULL);
-}
-
-INT
-WSPAPI
 WSCUnInstallNameSpace(IN LPGUID lpProviderId)
 {
-    return WsReturnLastError(WsStoreRemoveAndCommit(TRUE, lpProviderId));
+    return WsReturnLastError(WsStoreRemoveAndCommit(TRUE, FALSE, lpProviderId));
 }
 
 INT
@@ -630,7 +701,7 @@ WSPAPI
 WSCWriteNameSpaceOrder(IN LPGUID lpProviderId,
                        IN DWORD dwNumberOfEntries)
 {
-    return WsStoreReorder(TRUE, lpProviderId, dwNumberOfEntries);
+    return WsStoreReorder(TRUE, FALSE, lpProviderId, dwNumberOfEntries);
 }
 
 INT
@@ -638,7 +709,7 @@ WSPAPI
 WSCWriteProviderOrder(IN LPDWORD lpwdCatalogEntryId,
                       IN DWORD dwNumberOfEntries)
 {
-    return WsStoreReorder(FALSE, lpwdCatalogEntryId, dwNumberOfEntries);
+    return WsStoreReorder(FALSE, FALSE, lpwdCatalogEntryId, dwNumberOfEntries);
 }
 
 INT
@@ -646,16 +717,17 @@ WSPAPI
 WSCDeinstallProvider(IN LPGUID lpProviderId,
                      OUT LPINT lpErrno)
 {
-    return WsReturnErrno(WsStoreRemoveAndCommit(FALSE, lpProviderId), lpErrno);
+    return WsReturnErrno(WsStoreRemoveAndCommit(FALSE, FALSE, lpProviderId), lpErrno);
 }
 
+static
 INT
-WSPAPI
-WSCUpdateProvider(IN LPGUID lpProviderId,
-                  IN const WCHAR FAR *lpszProviderDllPath,
-                  IN const LPWSAPROTOCOL_INFOW lpProtocolInfoList,
-                  IN DWORD dwNumberOfEntries,
-                  OUT LPINT lpErrno)
+WsUpdateProvider(IN BOOLEAN Catalog32,
+                 IN LPGUID lpProviderId,
+                 IN const WCHAR FAR *lpszProviderDllPath,
+                 IN const LPWSAPROTOCOL_INFOW lpProtocolInfoList,
+                 IN DWORD dwNumberOfEntries,
+                 OUT LPINT lpErrno)
 {
     PWS_PACKED_CATALOG_ITEM Protocol;
     CHAR DllPath[MAX_PATH];
@@ -673,7 +745,7 @@ WSCUpdateProvider(IN LPGUID lpProviderId,
         return WsReturnErrno(WSAEINVAL, lpErrno);
     }
 
-    ErrorCode = WsStoreOpen(&Store, FALSE, TRUE);
+    ErrorCode = WsStoreOpen(&Store, FALSE, Catalog32, TRUE);
     if (ErrorCode != ERROR_SUCCESS)
         return WsReturnErrno(ErrorCode, lpErrno);
 
@@ -706,14 +778,15 @@ WSCUpdateProvider(IN LPGUID lpProviderId,
     return WsReturnErrno(ErrorCode, lpErrno);
 }
 
+static
 INT
-WSPAPI
-WSCSetProviderInfo(IN LPGUID lpProviderId,
-                   IN WSC_PROVIDER_INFO_TYPE InfoType,
-                   IN PBYTE Info,
-                   IN size_t InfoSize,
-                   IN DWORD Flags,
-                   OUT LPINT lpErrno)
+WsSetProviderInfo(IN BOOLEAN Catalog32,
+                  IN LPGUID lpProviderId,
+                  IN WSC_PROVIDER_INFO_TYPE InfoType,
+                  IN PBYTE Info,
+                  IN size_t InfoSize,
+                  IN DWORD Flags,
+                  OUT LPINT lpErrno)
 {
     WS_STORE Store;
     INT ErrorCode;
@@ -726,7 +799,7 @@ WSCSetProviderInfo(IN LPGUID lpProviderId,
     if (InfoType != ProviderInfoLspCategories || InfoSize != sizeof(DWORD))
         return WsReturnErrno(WSAEINVAL, lpErrno);
 
-    ErrorCode = WsStoreOpen(&Store, FALSE, TRUE);
+    ErrorCode = WsStoreOpen(&Store, FALSE, Catalog32, TRUE);
     if (ErrorCode != ERROR_SUCCESS)
         return WsReturnErrno(ErrorCode, lpErrno);
 
@@ -744,14 +817,15 @@ WSCSetProviderInfo(IN LPGUID lpProviderId,
     return WsReturnErrno(ErrorCode, lpErrno);
 }
 
+static
 INT
-WSPAPI
-WSCGetProviderInfo(IN LPGUID lpProviderId,
-                   IN WSC_PROVIDER_INFO_TYPE InfoType,
-                   OUT PBYTE Info,
-                   IN OUT size_t *InfoSize,
-                   IN DWORD Flags,
-                   OUT LPINT lpErrno)
+WsGetProviderInfo(IN BOOLEAN Catalog32,
+                  IN LPGUID lpProviderId,
+                  IN WSC_PROVIDER_INFO_TYPE InfoType,
+                  OUT PBYTE Info,
+                  IN OUT size_t *InfoSize,
+                  IN DWORD Flags,
+                  OUT LPINT lpErrno)
 {
     PWS_STORE_VALUE Value;
     DWORD Categories = 0, i;
@@ -765,7 +839,7 @@ WSCGetProviderInfo(IN LPGUID lpProviderId,
     if (InfoType != ProviderInfoLspCategories)
         return WsReturnErrno(WSAEINVAL, lpErrno);
 
-    ErrorCode = WsStoreOpen(&Store, FALSE, FALSE);
+    ErrorCode = WsStoreOpen(&Store, FALSE, Catalog32, FALSE);
     if (ErrorCode != ERROR_SUCCESS)
         return WsReturnErrno(ErrorCode, lpErrno);
 
@@ -954,7 +1028,7 @@ WsApplicationCategory(IN LPCWSTR Path,
     Key = WsFindApplication(CatalogKey, FullPath, Arguments, Write ? KEY_ALL_ACCESS : KEY_READ);
     if (Key)
     {
-        ErrorCode = WsStoreQueryDword(Key, L"PermittedLspCategories", OldCategories);
+        ErrorCode = WsStoreQueryDword(Key, "PermittedLspCategories", OldCategories);
         if (Write && ErrorCode != ERROR_SUCCESS)
             ErrorCode = ERROR_SUCCESS;
     }
@@ -969,7 +1043,7 @@ WsApplicationCategory(IN LPCWSTR Path,
     }
 
     if (Write && ErrorCode == ERROR_SUCCESS)
-        ErrorCode = WsStoreSetDword(Key, L"PermittedLspCategories", *OldCategories | NewCategories);
+        ErrorCode = WsStoreSetDword(Key, "PermittedLspCategories", *OldCategories | NewCategories);
 
 Quit:
     if (Key) RegCloseKey(Key);
@@ -1022,7 +1096,8 @@ WSCSetApplicationCategory(IN LPCWSTR Path,
 
 static
 INT
-WsEnumNameSpaceProvidersEx(IN OUT LPDWORD BufferLength,
+WsEnumNameSpaceProvidersEx(IN BOOLEAN Catalog32,
+                           IN OUT LPDWORD BufferLength,
                            OUT LPWSANAMESPACE_INFOEXW Buffer,
                            IN BOOLEAN Unicode)
 {
@@ -1041,7 +1116,7 @@ WsEnumNameSpaceProvidersEx(IN OUT LPDWORD BufferLength,
     if (!BufferLength)
         return WsReturnLastError(WSAEFAULT);
 
-    ErrorCode = WsStoreOpen(&Store, TRUE, FALSE);
+    ErrorCode = WsStoreOpen(&Store, TRUE, Catalog32, FALSE);
     if (ErrorCode != ERROR_SUCCESS)
         return WsReturnLastError(ErrorCode);
 
@@ -1109,7 +1184,7 @@ WSAAPI
 WSAEnumNameSpaceProvidersExW(IN OUT LPDWORD lpdwBufferLength,
                              OUT LPWSANAMESPACE_INFOEXW lpnspBuffer)
 {
-    return WsEnumNameSpaceProvidersEx(lpdwBufferLength, lpnspBuffer, TRUE);
+    return WsEnumNameSpaceProvidersEx(FALSE, lpdwBufferLength, lpnspBuffer, TRUE);
 }
 
 INT
@@ -1117,5 +1192,422 @@ WSAAPI
 WSAEnumNameSpaceProvidersExA(IN OUT LPDWORD lpdwBufferLength,
                              OUT LPWSANAMESPACE_INFOEXA lpnspBuffer)
 {
-    return WsEnumNameSpaceProvidersEx(lpdwBufferLength, (LPWSANAMESPACE_INFOEXW)lpnspBuffer, FALSE);
+    return WsEnumNameSpaceProvidersEx(FALSE, lpdwBufferLength, (LPWSANAMESPACE_INFOEXW)lpnspBuffer, FALSE);
+}
+
+INT
+WSPAPI
+WSCEnableNSProvider(IN LPGUID lpProviderId,
+                    IN BOOL fEnable)
+{
+    return WsEnableNSProvider(FALSE, lpProviderId, fEnable);
+}
+
+INT
+WSPAPI
+WSCEnableNSProvider32(IN LPGUID lpProviderId,
+                      IN BOOL fEnable)
+{
+    return WsEnableNSProvider(TRUE, lpProviderId, fEnable);
+}
+
+INT
+WSPAPI
+WSCInstallNameSpaceEx(IN LPWSTR lpszIdentifier,
+                      IN LPWSTR lpszPathName,
+                      IN DWORD dwNameSpace,
+                      IN DWORD dwVersion,
+                      IN LPGUID lpProviderId,
+                      IN LPBLOB lpProviderSpecific)
+{
+    return WsInstallNameSpaceEx(FALSE, lpszIdentifier, lpszPathName, dwNameSpace, dwVersion, lpProviderId, lpProviderSpecific);
+}
+
+INT
+WSPAPI
+WSCInstallNameSpaceEx32(IN LPWSTR lpszIdentifier,
+                        IN LPWSTR lpszPathName,
+                        IN DWORD dwNameSpace,
+                        IN DWORD dwVersion,
+                        IN LPGUID lpProviderId,
+                        IN LPBLOB lpProviderSpecific)
+{
+    return WsInstallNameSpaceEx(TRUE, lpszIdentifier, lpszPathName, dwNameSpace, dwVersion, lpProviderId, lpProviderSpecific);
+}
+
+INT
+WSPAPI
+WSCUpdateProvider(IN LPGUID lpProviderId,
+                  IN const WCHAR FAR *lpszProviderDllPath,
+                  IN const LPWSAPROTOCOL_INFOW lpProtocolInfoList,
+                  IN DWORD dwNumberOfEntries,
+                  OUT LPINT lpErrno)
+{
+    return WsUpdateProvider(FALSE, lpProviderId, lpszProviderDllPath, lpProtocolInfoList, dwNumberOfEntries, lpErrno);
+}
+
+INT
+WSPAPI
+WSCUpdateProvider32(IN LPGUID lpProviderId,
+                    IN const WCHAR FAR *lpszProviderDllPath,
+                    IN const LPWSAPROTOCOL_INFOW lpProtocolInfoList,
+                    IN DWORD dwNumberOfEntries,
+                    OUT LPINT lpErrno)
+{
+    return WsUpdateProvider(TRUE, lpProviderId, lpszProviderDllPath, lpProtocolInfoList, dwNumberOfEntries, lpErrno);
+}
+
+INT
+WSPAPI
+WSCSetProviderInfo(IN LPGUID lpProviderId,
+                   IN WSC_PROVIDER_INFO_TYPE InfoType,
+                   IN PBYTE Info,
+                   IN size_t InfoSize,
+                   IN DWORD Flags,
+                   OUT LPINT lpErrno)
+{
+    return WsSetProviderInfo(FALSE, lpProviderId, InfoType, Info, InfoSize, Flags, lpErrno);
+}
+
+INT
+WSPAPI
+WSCSetProviderInfo32(IN LPGUID lpProviderId,
+                     IN WSC_PROVIDER_INFO_TYPE InfoType,
+                     IN PBYTE Info,
+                     IN size_t InfoSize,
+                     IN DWORD Flags,
+                     OUT LPINT lpErrno)
+{
+    return WsSetProviderInfo(TRUE, lpProviderId, InfoType, Info, InfoSize, Flags, lpErrno);
+}
+
+INT
+WSPAPI
+WSCGetProviderInfo(IN LPGUID lpProviderId,
+                   IN WSC_PROVIDER_INFO_TYPE InfoType,
+                   OUT PBYTE Info,
+                   IN OUT size_t *InfoSize,
+                   IN DWORD Flags,
+                   OUT LPINT lpErrno)
+{
+    return WsGetProviderInfo(FALSE, lpProviderId, InfoType, Info, InfoSize, Flags, lpErrno);
+}
+
+INT
+WSPAPI
+WSCGetProviderInfo32(IN LPGUID lpProviderId,
+                     IN WSC_PROVIDER_INFO_TYPE InfoType,
+                     OUT PBYTE Info,
+                     IN OUT size_t *InfoSize,
+                     IN DWORD Flags,
+                     OUT LPINT lpErrno)
+{
+    return WsGetProviderInfo(TRUE, lpProviderId, InfoType, Info, InfoSize, Flags, lpErrno);
+}
+
+INT
+WSPAPI
+WSCUnInstallNameSpace32(IN LPGUID lpProviderId)
+{
+    return WsReturnLastError(WsStoreRemoveAndCommit(TRUE, TRUE, lpProviderId));
+}
+
+INT
+WSPAPI
+WSCWriteNameSpaceOrder32(IN LPGUID lpProviderId,
+                         IN DWORD dwNumberOfEntries)
+{
+    return WsStoreReorder(TRUE, TRUE, lpProviderId, dwNumberOfEntries);
+}
+
+INT
+WSPAPI
+WSCWriteProviderOrder32(IN LPDWORD lpwdCatalogEntryId,
+                        IN DWORD dwNumberOfEntries)
+{
+    return WsStoreReorder(FALSE, TRUE, lpwdCatalogEntryId, dwNumberOfEntries);
+}
+
+INT
+WSPAPI
+WSCDeinstallProvider32(IN LPGUID lpProviderId,
+                       OUT LPINT lpErrno)
+{
+    return WsReturnErrno(WsStoreRemoveAndCommit(FALSE, TRUE, lpProviderId), lpErrno);
+}
+
+INT
+WSPAPI
+WSCInstallNameSpace(IN LPWSTR lpszIdentifier,
+                    IN LPWSTR lpszPathName,
+                    IN DWORD dwNameSpace,
+                    IN DWORD dwVersion,
+                    IN LPGUID lpProviderId)
+{
+    return WsInstallNameSpaceEx(FALSE, lpszIdentifier, lpszPathName, dwNameSpace, dwVersion, lpProviderId, NULL);
+}
+
+INT
+WSPAPI
+WSCInstallNameSpace32(IN LPWSTR lpszIdentifier,
+                      IN LPWSTR lpszPathName,
+                      IN DWORD dwNameSpace,
+                      IN DWORD dwVersion,
+                      IN LPGUID lpProviderId)
+{
+    return WsInstallNameSpaceEx(TRUE, lpszIdentifier, lpszPathName, dwNameSpace, dwVersion, lpProviderId, NULL);
+}
+
+INT
+WSPAPI
+WSCEnumNameSpaceProvidersEx32(IN OUT LPDWORD lpdwBufferLength,
+                              OUT LPWSANAMESPACE_INFOEXW lpnspBuffer)
+{
+    return WsEnumNameSpaceProvidersEx(TRUE, lpdwBufferLength, lpnspBuffer, TRUE);
+}
+
+INT
+WSPAPI
+WSCEnumNameSpaceProviders32(IN OUT LPDWORD lpdwBufferLength,
+                            OUT LPWSANAMESPACE_INFOW lpnspBuffer)
+{
+    LPWSANAMESPACE_INFOEXW Info = NULL;
+    DWORD Length = 0, Needed = 0;
+    LPWSTR Name;
+    INT Count, i;
+
+    if (!lpdwBufferLength)
+        return WsReturnLastError(WSAEFAULT);
+
+    /* The catalog can grow between the two calls */
+    while ((Count = WsEnumNameSpaceProvidersEx(TRUE, &Length, Info, TRUE)) == SOCKET_ERROR)
+    {
+        if (Info)
+            HeapFree(WsSockHeap, 0, Info);
+        if (GetLastError() != WSAEFAULT)
+            return SOCKET_ERROR;
+        Info = HeapAlloc(WsSockHeap, 0, max(Length, sizeof(*Info)));
+        if (!Info)
+            return WsReturnLastError(WSA_NOT_ENOUGH_MEMORY);
+    }
+
+    for (i = 0; i < Count; i++)
+        Needed += sizeof(*lpnspBuffer) + (DWORD)(wcslen(Info[i].lpszIdentifier) + 1) * sizeof(WCHAR);
+    if (!lpnspBuffer || *lpdwBufferLength < Needed)
+    {
+        *lpdwBufferLength = Needed;
+        if (Info)
+            HeapFree(WsSockHeap, 0, Info);
+        return WsReturnLastError(WSAEFAULT);
+    }
+
+    Name = (LPWSTR)(lpnspBuffer + Count);
+    for (i = 0; i < Count; i++)
+    {
+        lpnspBuffer[i].NSProviderId = Info[i].NSProviderId;
+        lpnspBuffer[i].dwNameSpace = Info[i].dwNameSpace;
+        lpnspBuffer[i].fActive = Info[i].fActive;
+        lpnspBuffer[i].dwVersion = Info[i].dwVersion;
+        lpnspBuffer[i].lpszIdentifier = Name;
+        wcscpy(Name, Info[i].lpszIdentifier);
+        Name += wcslen(Name) + 1;
+    }
+    if (Info)
+        HeapFree(WsSockHeap, 0, Info);
+    return Count;
+}
+
+INT
+WSPAPI
+WSCEnumProtocols32(IN LPINT lpiProtocols,
+                   OUT LPWSAPROTOCOL_INFOW lpProtocolBuffer,
+                   IN OUT LPDWORD lpdwBufferLength,
+                   OUT LPINT lpErrno)
+{
+    PWS_PACKED_CATALOG_ITEM Protocol;
+    DWORD Count = 0, Capacity, i;
+    WS_STORE Store;
+    INT ErrorCode;
+
+    if (!lpdwBufferLength)
+        return WsReturnErrno(WSAEFAULT, lpErrno);
+
+    ErrorCode = WsStoreOpen(&Store, FALSE, TRUE, FALSE);
+    if (ErrorCode != ERROR_SUCCESS)
+        return WsReturnErrno(ErrorCode, lpErrno);
+
+    Capacity = lpProtocolBuffer ? *lpdwBufferLength / sizeof(*lpProtocolBuffer) : 0;
+    for (i = 0; i < Store.Count; i++)
+    {
+        Protocol = WsStoreGetProtocol(&Store.Items[i]);
+        if (!Protocol || !CheckProtocolMatch(lpiProtocols, &Protocol->ProtocolInfo))
+            continue;
+        if (Count < Capacity)
+            lpProtocolBuffer[Count] = Protocol->ProtocolInfo;
+        Count++;
+    }
+    WsStoreClose(&Store);
+
+    if (Count > Capacity)
+    {
+        *lpdwBufferLength = Count * sizeof(*lpProtocolBuffer);
+        return WsReturnErrno(WSAENOBUFS, lpErrno);
+    }
+    return Count;
+}
+
+INT
+WSPAPI
+WSCGetProviderPath32(IN LPGUID lpProviderId,
+                     OUT LPWSTR lpszProviderDllPath,
+                     IN OUT LPINT lpProviderDllPathLen,
+                     OUT LPINT lpErrno)
+{
+    PWS_PACKED_CATALOG_ITEM Protocol;
+    WCHAR Path[MAX_PATH];
+    WS_STORE Store;
+    INT ErrorCode, Length;
+    DWORD i;
+
+    if (!lpProviderId || !lpszProviderDllPath || !lpProviderDllPathLen)
+        return WsReturnErrno(WSAEFAULT, lpErrno);
+
+    ErrorCode = WsStoreOpen(&Store, FALSE, TRUE, FALSE);
+    if (ErrorCode != ERROR_SUCCESS)
+        return WsReturnErrno(ErrorCode, lpErrno);
+
+    for (i = 0; i < Store.Count && !WsStoreMatchProvider(&Store, i, lpProviderId); i++);
+    if (i == Store.Count)
+    {
+        ErrorCode = WSAEINVAL;
+    }
+    else
+    {
+        Protocol = WsStoreGetProtocol(&Store.Items[i]);
+        Protocol->DllPath[ARRAYSIZE(Protocol->DllPath) - 1] = ANSI_NULL;
+        Length = MultiByteToWideChar(CP_ACP, 0, Protocol->DllPath, -1, Path, ARRAYSIZE(Path));
+        if (!Length)
+        {
+            ErrorCode = WSANO_RECOVERY;
+        }
+        else if (Length > *lpProviderDllPathLen)
+        {
+            *lpProviderDllPathLen = Length;
+            ErrorCode = WSAEFAULT;
+        }
+        else
+        {
+            /* Like WSCGetProviderPath, without the terminator */
+            RtlCopyMemory(lpszProviderDllPath, Path, Length * sizeof(WCHAR));
+            *lpProviderDllPathLen = Length - 1;
+        }
+    }
+    WsStoreClose(&Store);
+    return WsReturnErrno(ErrorCode, lpErrno);
+}
+
+/* FirstId is 0 to take new catalog identifiers, or the one that the other catalog has already used */
+static
+INT
+WsInstallProtocols(IN BOOLEAN Catalog32,
+                   IN LPGUID ProviderId,
+                   IN LPCWSTR Path,
+                   IN CONST WSAPROTOCOL_INFOW *Protocols,
+                   IN DWORD ProtocolCount,
+                   IN OUT PDWORD FirstId)
+{
+    WS_PACKED_CATALOG_ITEM Protocol;
+    PWS_STORE_ITEM Items;
+    DWORD NextId, i;
+    WS_STORE Store;
+    INT ErrorCode;
+
+    if (!ProviderId || !Path || !Protocols || !ProtocolCount || ProtocolCount > MAXUSHORT)
+        return WSAEINVAL;
+
+    RtlZeroMemory(&Protocol, sizeof(Protocol));
+    if (!WideCharToMultiByte(CP_ACP, 0, Path, -1, Protocol.DllPath, sizeof(Protocol.DllPath), NULL, NULL))
+        return WSAEINVAL;
+
+    ErrorCode = WsStoreOpen(&Store, FALSE, Catalog32, TRUE);
+    if (ErrorCode != ERROR_SUCCESS)
+        return ErrorCode;
+
+    for (i = 0; i < Store.Count; i++)
+    {
+        if (WsStoreMatchProvider(&Store, i, ProviderId))
+        {
+            ErrorCode = WSANO_RECOVERY;
+            goto Quit;
+        }
+    }
+
+    ErrorCode = WsStoreQueryDword(Store.CatalogKey, "Next_Catalog_Entry_ID", &NextId);
+    if (ErrorCode != ERROR_SUCCESS)
+        goto Quit;
+
+    Items = HeapReAlloc(WsSockHeap, HEAP_ZERO_MEMORY, Store.Items,
+                        ((SIZE_T)Store.Count + ProtocolCount) * sizeof(*Items));
+    if (!Items)
+    {
+        ErrorCode = WSA_NOT_ENOUGH_MEMORY;
+        goto Quit;
+    }
+    Store.Items = Items;
+
+    if (!*FirstId)
+    {
+        *FirstId = NextId;
+        ErrorCode = WsStoreSetDword(Store.CatalogKey, "Next_Catalog_Entry_ID", NextId + ProtocolCount);
+    }
+    for (i = 0; i < ProtocolCount && ErrorCode == ERROR_SUCCESS; i++)
+    {
+        Protocol.ProtocolInfo = Protocols[i];
+        Protocol.ProtocolInfo.ProviderId = *ProviderId;
+        Protocol.ProtocolInfo.dwCatalogEntryId = *FirstId + i;
+        ErrorCode = WsStoreSetValue(&Store.Items[Store.Count++], L"PackedCatalogItem", REG_BINARY, &Protocol, sizeof(Protocol));
+    }
+    if (ErrorCode == ERROR_SUCCESS)
+        ErrorCode = WsStoreCommit(&Store);
+
+Quit:
+    WsStoreClose(&Store);
+    return ErrorCode;
+}
+
+INT
+WSPAPI
+WSCInstallProvider(IN LPGUID lpProviderId,
+                   IN CONST WCHAR *lpszProviderDllPath,
+                   IN CONST LPWSAPROTOCOL_INFOW lpProtocolInfoList,
+                   IN DWORD dwNumberOfEntries,
+                   OUT LPINT lpErrno)
+{
+    DWORD FirstId = 0;
+
+    return WsReturnErrno(WsInstallProtocols(FALSE, lpProviderId, lpszProviderDllPath, lpProtocolInfoList,
+                                            dwNumberOfEntries, &FirstId), lpErrno);
+}
+
+INT
+WSPAPI
+WSCInstallProvider64_32(IN LPGUID lpProviderId,
+                        IN CONST WCHAR *lpszProviderDllPath,
+                        IN CONST LPWSAPROTOCOL_INFOW lpProtocolInfoList,
+                        IN DWORD dwNumberOfEntries,
+                        OUT LPINT lpErrno)
+{
+    DWORD FirstId = 0;
+    INT ErrorCode;
+
+    ErrorCode = WsInstallProtocols(FALSE, lpProviderId, lpszProviderDllPath, lpProtocolInfoList,
+                                   dwNumberOfEntries, &FirstId);
+    if (ErrorCode == ERROR_SUCCESS)
+    {
+        ErrorCode = WsInstallProtocols(TRUE, lpProviderId, lpszProviderDllPath, lpProtocolInfoList,
+                                       dwNumberOfEntries, &FirstId);
+        if (ErrorCode != ERROR_SUCCESS)
+            WsStoreRemoveAndCommit(FALSE, FALSE, lpProviderId);
+    }
+    return WsReturnErrno(ErrorCode, lpErrno);
 }

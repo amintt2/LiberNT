@@ -235,6 +235,7 @@ WsNcRefreshFromRegistry(IN PNSCATALOG Catalog,
     LIST_ENTRY LocalList;
     DWORD UniqueId;
     HKEY EntriesKey;
+    PCSTR EntriesName, CountName;
     DWORD CatalogEntries;
     PNSCATALOG_ENTRY CatalogEntry;
     BOOL NewChangesMade;
@@ -275,8 +276,9 @@ WsNcRefreshFromRegistry(IN PNSCATALOG Catalog,
         }
 
         /* Now Open the Entries */
+        WsGetCatalogNames(Catalog->CatalogKey, FALSE, &EntriesName, &CountName);
         ErrorCode = RegOpenKeyEx(Catalog->CatalogKey,
-                                 "Catalog_Entries",
+                                 EntriesName,
                                  0,
                                  MAXIMUM_ALLOWED,
                                  &EntriesKey);
@@ -289,7 +291,7 @@ WsNcRefreshFromRegistry(IN PNSCATALOG Catalog,
 
         /* Find out how many there are */
         ErrorCode = RegQueryValueEx(Catalog->CatalogKey,
-                                    "Num_Catalog_Entries",
+                                    CountName,
                                     0,
                                     &RegType,
                                     (LPBYTE)&CatalogEntries,

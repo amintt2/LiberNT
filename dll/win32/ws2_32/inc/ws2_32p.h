@@ -375,6 +375,19 @@ BOOL
 WSAAPI
 WsCheckCatalogState(IN HANDLE Event);
 
+BOOL
+WSAAPI
+CheckProtocolMatch(IN LPINT ProtocolSet,
+                   IN LPWSAPROTOCOL_INFOW ProtocolInfo);
+
+/* 64-bit programs have a catalog of their own as soon as one of the two was changed */
+VOID
+WSAAPI
+WsGetCatalogNames(IN HKEY CatalogKey,
+                  IN BOOLEAN Catalog32,
+                  OUT PCSTR *EntriesName,
+                  OUT PCSTR *CountName);
+
 PNSCATALOG
 WSAAPI
 WsNcAllocate(VOID);
