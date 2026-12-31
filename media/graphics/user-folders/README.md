@@ -178,6 +178,10 @@ Fluent UI System Icons by Microsoft
 copied unmodified into `fluentui/`. Each frame is rasterized from the design
 size nearest above it.
 
+The key (shell32.dll, -16723, the stock icon `SIID_KEY`) is the regular `Key`
+icon from the same commit. It keeps the dark grey `#212121` of the original.
+It is shown in the classic theme as well: ClassicOS 2000 has no key.
+
 The Computer and My Computer icons come from the Adwaita icon theme of the
 GNOME Project
 (https://gitlab.gnome.org/GNOME/adwaita-icon-theme), commit

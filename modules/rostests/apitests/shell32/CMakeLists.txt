@@ -17,6 +17,7 @@ list(APPEND SOURCE
     SHAssocEnumHandlers.cpp
     SHGetDriveMedia.cpp
     DriveBackupAvailability.cpp
+    StockIconInfo.c
     StockIconResources.c
     CFSFolder.cpp
     CheckEscapes.cpp

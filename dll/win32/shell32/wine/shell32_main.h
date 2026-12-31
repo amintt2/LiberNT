@@ -90,6 +90,7 @@ void SIC_Destroy(void) DECLSPEC_HIDDEN;
 BOOL PidlToSicIndex (IShellFolder * sh, LPCITEMIDLIST pidl, BOOL bBigIcon, UINT uFlags, int * pIndex) DECLSPEC_HIDDEN;
 INT SIC_GetIconIndex (LPCWSTR sSourceFile, INT dwSourceIndex, DWORD dwFlags ) DECLSPEC_HIDDEN;
 #ifdef __LIBERNT__
+HICON SIC_LoadShortcutIcon(LPCWSTR sSourceFile, INT dwSourceIndex, HIMAGELIST hList);
 VOID SIC_ThemeChanged(VOID);
 BOOL SHELL32_UsesClassicIcons(VOID);
 INT SHELL32_ClassicIconIndex(LPCWSTR file, INT index);
