@@ -104,7 +104,7 @@ public:
 
         if (m_hWnd != NULL)
         {
-            HWND hwndToolbar = ::GetWindow(m_hWnd, GW_CHILD);
+            HWND hwndToolbar = ::FindWindowExW(m_hWnd, NULL, TOOLBARCLASSNAMEW, NULL);
 
             /* The task band never has a title */
             pdbi->dwMask &= ~DBIM_TITLE;

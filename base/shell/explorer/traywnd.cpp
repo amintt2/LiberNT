@@ -4049,7 +4049,7 @@ ChangePos:
         if (StartSize.cx > rcClient.right)
             StartSize.cx = rcClient.right;
 
-        HWND hwndTaskToolbar = ::GetWindow(m_TaskSwitch, GW_CHILD);
+        HWND hwndTaskToolbar = ::FindWindowExW(m_TaskSwitch, NULL, TOOLBARCLASSNAMEW, NULL);
         if (hwndTaskToolbar)
         {
             DWORD size = SendMessageW(hwndTaskToolbar, TB_GETBUTTONSIZE, 0, 0);
