@@ -2733,3 +2733,59 @@ cleanup:
 }
 
 /* EOF */
+
+HRESULT
+WINAPI
+CreateProfile(
+    _In_ LPCWSTR pszUserSid,
+    _In_ LPCWSTR pszUserName,
+    _Out_writes_(cchProfilePath) LPWSTR pszProfilePath,
+    _In_ DWORD cchProfilePath)
+{
+    static const WCHAR ProfileList[] = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\";
+    WCHAR Path[MAX_PATH];
+    WCHAR Profile[MAX_PATH];
+    LONG Error;
+    HKEY Key;
+    HRESULT hr;
+    PSID Sid;
+
+    if (!pszUserSid || !pszUserName || !*pszUserName || !pszProfilePath || cchProfilePath == 0)
+        return E_INVALIDARG;
+    pszProfilePath[0] = UNICODE_NULL;
+    if (wcspbrk(pszUserName, L"\\/:*?\"<>|"))
+        return E_INVALIDARG;
+    if (!ConvertStringSidToSidW(pszUserSid, &Sid))
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    hr = StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s%s", ProfileList, pszUserSid);
+    if (SUCCEEDED(hr))
+    {
+        Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_QUERY_VALUE, &Key);
+        if (Error == ERROR_SUCCESS)
+        {
+            RegCloseKey(Key);
+            hr = HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+        }
+        else if (Error != ERROR_FILE_NOT_FOUND)
+        {
+            hr = HRESULT_FROM_WIN32(Error);
+        }
+    }
+    /* The test for write access keeps a refused caller from leaving a folder without a profile */
+    if (SUCCEEDED(hr))
+    {
+        Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0,
+                              KEY_CREATE_SUB_KEY, &Key);
+        if (Error == ERROR_SUCCESS)
+            RegCloseKey(Key);
+        else
+            hr = HRESULT_FROM_WIN32(Error);
+    }
+    if (SUCCEEDED(hr) && !CreateUserProfileExW(Sid, pszUserName, NULL, Profile, ARRAYSIZE(Profile), FALSE))
+        hr = HRESULT_FROM_WIN32(GetLastError());
+    if (SUCCEEDED(hr))
+        hr = StringCchCopyW(pszProfilePath, cchProfilePath, Profile);
+    LocalFree(Sid);
+    return hr;
+}
