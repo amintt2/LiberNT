@@ -1460,8 +1460,6 @@ DwmComposeLoop(HANDLE hStopEvent)
         }
         DwmDxHoldFrames(wins, hdr->Count);
         DwmDxSweepSurfaces(wins, hdr->Count);
-        for (i = 0; i < hdr->Count; ++i)
-            DwmApplyResizeBorders(&wins[i], (PRECTL)(g_buf + hdr->BlurRectArrayBase), hdr->BlurRectCount);
         if (hdr->ChromeRequest)
         {
             for (i = 0; i < hdr->Count; ++i)
@@ -1471,6 +1469,8 @@ DwmComposeLoop(HANDLE hStopEvent)
                                          g_originX, g_originY))
                 forceFull = TRUE;
         }
+        for (i = 0; i < hdr->Count; ++i)
+            DwmApplyResizeBorders(&wins[i], (PRECTL)(g_buf + hdr->BlurRectArrayBase), hdr->BlurRectCount);
         DwmGhostIntake(hdr);
         fading = DwmGhostFrame(wins, &hdr->Count, hdr->CloseProgress);
         if (fading)
