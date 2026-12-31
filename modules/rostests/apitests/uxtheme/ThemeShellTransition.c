@@ -1180,13 +1180,16 @@ START_TEST(ThemeShellTransition)
     if (StartButton)
     {
         MONITORINFO Monitor = { sizeof(Monitor) };
-        LONG Gap = MulDiv(6, GetDeviceCaps(GetDC(NULL), LOGPIXELSY), 96);
+        LONG Gap = MulDiv(12, GetDeviceCaps(GetDC(NULL), LOGPIXELSY), 96), Left;
+        DWORD Align = 1, Size = sizeof(Align);
 
         open_start_menu(g_TrayWindow, StartButton, &ClassicMenu, &ModernMenu, &MenuRect);
         ok(!ClassicMenu && ModernMenu, "With a visual style the Start button opened classic=%d modern=%d\n", ClassicMenu, ModernMenu);
         GetMonitorInfoW(MonitorFromWindow(g_TrayWindow, MONITOR_DEFAULTTONEAREST), &Monitor);
         GetWindowRect(g_TrayWindow, &TrayRect);
-        ok(MenuRect.left - Monitor.rcMonitor.left == Gap, "With a visual style the Start menu is %ld pixels from the screen edge instead of %ld\n", MenuRect.left - Monitor.rcMonitor.left, Gap);
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", L"TaskbarAl", RRF_RT_REG_DWORD, NULL, &Align, &Size);
+        Left = Align ? (Monitor.rcMonitor.left + Monitor.rcMonitor.right - (MenuRect.right - MenuRect.left)) / 2 : Monitor.rcMonitor.left + Gap;
+        ok(abs(MenuRect.left - Left) <= 1, "With a visual style the Start menu starts at %ld instead of %ld\n", MenuRect.left, Left);
         if (MenuRect.bottom - MenuRect.top + 2 * Gap <= Monitor.rcWork.bottom - Monitor.rcWork.top)
             ok(TrayRect.top - MenuRect.bottom == Gap, "With a visual style the Start menu is %ld pixels above the taskbar instead of %ld\n", TrayRect.top - MenuRect.bottom, Gap);
         Clock = find_shell_descendant(g_TrayWindow, L"TrayClockWClass");

@@ -454,6 +454,7 @@ START_TEST(StartSearchField)
     HGDIOBJ Old;
     LONG Darkest = 255, X, Y;
 
+    SetProcessDPIAware();
     if (!pApply || !pClear || !pFlush)
     {
         skip("The theme engine or DWM is not available\n");
