@@ -11,17 +11,15 @@
 #include <commctrl.h>
 #include <shlobj.h>
 #include <strsafe.h>
+#include "../include/shellfixture.h"
 
 #define QUICK_CLASS L"CabinetQuickLook"
-#define TEST_CLASSES L"Software\\Classes\\.lntquick"
-#define TEST_HANDLER L"{5B0C7C4E-6C0B-4B52-9E0B-6A5C0C9E3D17}"
-#define PREVIEW_KEY TEST_CLASSES L"\\ShellEx\\{8895b1c6-b41f-4c1c-a562-0d564250836f}"
 
-static const CLSID HandlerClass = { 0x5B0C7C4E, 0x6C0B, 0x4B52, { 0x9E, 0x0B, 0x6A, 0x5C, 0x0C, 0x9E, 0x3D, 0x17 } };
-
-static HWND Browser, Quick;
+static CLSID HandlerClass;
+static WCHAR Directory[MAX_PATH];
+static HWND Browser, List, Quick;
+static BOOL ListFound, FolderGone, QuickShown, QuickGone, Asked;
 static ULONG Shown, Requests;
-static BOOL FolderGone;
 
 static HRESULT STDMETHODCALLTYPE
 Factory_QueryInterface(IClassFactory *This, REFIID Iid, void **Object)
@@ -51,6 +49,7 @@ static HRESULT STDMETHODCALLTYPE
 Factory_CreateInstance(IClassFactory *This, IUnknown *Outer, REFIID Iid, void **Object)
 {
     Requests++;
+    Asked = TRUE;
     *Object = NULL;
     PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0);
     return CLASS_E_CLASSNOTAVAILABLE;
@@ -66,42 +65,6 @@ static IClassFactoryVtbl FactoryVtbl = { Factory_QueryInterface, Factory_AddRef,
                                          Factory_LockServer };
 static IClassFactory Factory = { &FactoryVtbl };
 
-static VOID CALLBACK
-WindowEvent(HWINEVENTHOOK Hook, DWORD Event, HWND Window, LONG Object, LONG Child, DWORD Thread, DWORD Time)
-{
-    WCHAR Class[32];
-
-    if (Object != OBJID_WINDOW || Child != CHILDID_SELF)
-        return;
-    if (Event == EVENT_OBJECT_DESTROY)
-    {
-        if (Window == Quick)
-            Quick = NULL;
-        else if (Window == Browser)
-            FolderGone = TRUE;
-    }
-    else if (Event == EVENT_OBJECT_SHOW && GetClassNameW(Window, Class, _countof(Class)))
-    {
-        if (!lstrcmpW(Class, QUICK_CLASS))
-        {
-            Quick = Window;
-            Shown++;
-        }
-        else if (!Browser && !lstrcmpW(Class, L"CabinetWClass"))
-            Browser = Window;
-    }
-    PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0);
-}
-
-static VOID
-HandleMessage(VOID)
-{
-    MSG Message;
-
-    if (GetMessageW(&Message, NULL, 0, 0) > 0)
-        DispatchMessageW(&Message);
-}
-
 static BOOL CALLBACK
 FindList(HWND Window, LPARAM Param)
 {
@@ -110,8 +73,60 @@ FindList(HWND Window, LPARAM Param)
     if (!GetClassNameW(Window, Class, _countof(Class)) || lstrcmpiW(Class, WC_LISTVIEWW) ||
         !GetClassNameW(GetParent(Window), Class, _countof(Class)) || lstrcmpiW(Class, L"SHELLDLL_DefView"))
         return TRUE;
-    *(HWND *)Param = Window;
+    List = Window;
     return FALSE;
+}
+
+/* Only the window that shows the folder of this test, and only the quick look window that belongs to it */
+static VOID CALLBACK
+WindowEvent(HWINEVENTHOOK Hook, DWORD Event, HWND Window, LONG Object, LONG Child, DWORD Thread, DWORD Time)
+{
+    WCHAR Class[32], Title[2 * MAX_PATH];
+
+    if (Object != OBJID_WINDOW || Child != CHILDID_SELF)
+        return;
+    if (Event == EVENT_OBJECT_DESTROY)
+    {
+        if (Window == Quick)
+        {
+            Quick = NULL;
+            QuickGone = TRUE;
+        }
+        else if (Window == Browser)
+        {
+            Browser = NULL;
+            FolderGone = TRUE;
+        }
+    }
+    else if (GetClassNameW(Window, Class, _countof(Class)))
+    {
+        if (Event == EVENT_OBJECT_SHOW && Browser && !lstrcmpW(Class, QUICK_CLASS) && GetWindow(Window, GW_OWNER) == Browser)
+        {
+            Quick = Window;
+            Shown++;
+            QuickShown = TRUE;
+        }
+        else if (!Browser && !FolderGone && !lstrcmpW(Class, L"CabinetWClass") &&
+                 GetWindowTextW(Window, Title, _countof(Title)) && wcsstr(Title, wcsrchr(Directory, L'\\') + 1))
+            Browser = Window;
+        if (Browser && !List && IsWindowVisible(Browser))
+        {
+            EnumChildWindows(Browser, FindList, 0);
+            ListFound = List != NULL;
+        }
+    }
+    PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0);
+}
+
+static BOOL
+Press(HWND Window, WPARAM Key, BOOL *Event, PCSTR What)
+{
+    BOOL Good;
+
+    *Event = FALSE;
+    Good = PostMessageW(Window, WM_KEYDOWN, Key, 1) && FixtureWait(Event, NULL);
+    ok(Good, "%s\n", What);
+    return Good;
 }
 
 static HWND
@@ -131,125 +146,118 @@ QuickTitle(VOID)
 }
 
 static BOOL
-WriteText(PCWSTR Path, PCSTR Text)
-{
-    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    DWORD Written;
-    BOOL Result;
-
-    if (File == INVALID_HANDLE_VALUE)
-        return FALSE;
-    Result = WriteFile(File, Text, strlen(Text), &Written, NULL);
-    CloseHandle(File);
-    return Result;
-}
-
-static VOID
-CheckQuickLook(HWND List)
+CheckQuickLook(VOID)
 {
     HWND Focus = FocusOf(List);
     ULONG Before = Requests, Opened;
 
-    PostMessageW(List, WM_KEYDOWN, VK_SPACE, 1);
-    while (!Quick)
-        HandleMessage();
+    if (!Press(List, VK_SPACE, &QuickShown, "The space key opened nothing"))
+        return FALSE;
     ok(QuickTitle() == L'a', "The space key opened '%lc'\n", QuickTitle());
     ok(FocusOf(List) == Focus, "The focus moved from %p to %p\n", Focus, FocusOf(List));
-    ok(GetWindow(Quick, GW_OWNER) == Browser, "The window belongs to %p\n", GetWindow(Quick, GW_OWNER));
     ok(Requests == Before, "A file from the Internet reached a preview handler\n");
 
-    PostMessageW(List, WM_KEYDOWN, VK_END, 1);
-    while (Requests == Before)
-        HandleMessage();
+    if (!Press(List, VK_END, &Asked, "The next file did not reach its preview handler"))
+        return FALSE;
     ok(QuickTitle() == L'b', "The next file is shown as '%lc'\n", QuickTitle());
     ok(Shown == 1, "The window was shown %lu times\n", Shown);
 
-    PostMessageW(List, WM_KEYDOWN, VK_ESCAPE, 1);
-    while (Quick)
-        HandleMessage();
+    if (!Press(List, VK_ESCAPE, &QuickGone, "Escape did not close the window"))
+        return FALSE;
     ok(IsWindow(Browser), "Escape closed the folder\n");
 
-    PostMessageW(List, WM_KEYDOWN, VK_SPACE, 1);
-    while (!Quick)
-        HandleMessage();
-    PostMessageW(List, WM_KEYDOWN, VK_SPACE, 1);
-    while (Quick)
-        HandleMessage();
-
-    PostMessageW(List, WM_KEYDOWN, VK_SPACE, 1);
-    while (!Quick)
-        HandleMessage();
-    PostMessageW(Quick, WM_KEYDOWN, VK_ESCAPE, 1);
-    while (Quick)
-        HandleMessage();
+    if (!Press(List, VK_SPACE, &QuickShown, "The window did not open again") ||
+        !Press(List, VK_SPACE, &QuickGone, "The space key did not close the window") ||
+        !Press(List, VK_SPACE, &QuickShown, "The window did not open a third time") ||
+        !Press(Quick, VK_ESCAPE, &QuickGone, "Escape in the window did not close it"))
+        return FALSE;
 
     Opened = Shown;
     PostMessageW(List, WM_KEYDOWN, 'B', 1);
     PostMessageW(List, WM_KEYDOWN, VK_SPACE, 1);
     PostMessageW(Browser, WM_CLOSE, 0, 0);
-    while (!FolderGone)
-        HandleMessage();
+    if (!FixtureWait(&FolderGone, NULL))
+        return FALSE;
     ok(Shown == Opened, "A space typed in a name opened the window\n");
+    return TRUE;
 }
 
-START_TEST(FilesQuickLook)
+static VOID
+TestFolder(PCWSTR First)
 {
-    WCHAR Directory[MAX_PATH], Marked[MAX_PATH], Plain[MAX_PATH], Stream[MAX_PATH];
-    PIDLIST_ABSOLUTE Parent = NULL, Item = NULL;
+    PIDLIST_ABSOLUTE Parent = ILCreateFromPathW(Directory), Item = ILCreateFromPathW(First);
     PCUITEMID_CHILD Child;
-    HWINEVENTHOOK Hook;
-    HWND List = NULL;
-    DWORD Cookie = 0;
     HRESULT Result;
 
-    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    GetTempPathW(_countof(Directory), Directory);
-    StringCchCatW(Directory, _countof(Directory), L"lntquicklook");
-    CreateDirectoryW(Directory, NULL);
-    StringCchPrintfW(Marked, _countof(Marked), L"%s\\a.lntquick", Directory);
-    StringCchPrintfW(Plain, _countof(Plain), L"%s\\b.lntquick", Directory);
-    StringCchPrintfW(Stream, _countof(Stream), L"%s:Zone.Identifier", Marked);
-    ok(WriteText(Marked, "a") && WriteText(Plain, "b"), "The files could not be written: %lu\n", GetLastError());
-    if (!WriteText(Stream, "[ZoneTransfer]\r\nZoneId=3\r\n"))
-    {
-        skip("The volume keeps no mark on files: %lu\n", GetLastError());
-        goto Files;
-    }
-    ok(RegSetKeyValueW(HKEY_CURRENT_USER, PREVIEW_KEY, NULL, REG_SZ, TEST_HANDLER, sizeof(TEST_HANDLER)) == ERROR_SUCCESS,
-       "The preview handler could not be registered\n");
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, NULL, NULL);
-    Result = CoRegisterClassObject(&HandlerClass, (IUnknown *)&Factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE, &Cookie);
-    ok(Result == S_OK, "CoRegisterClassObject returned %#lx\n", Result);
-    Hook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW, NULL, WindowEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
-    ok(Hook != NULL, "No event hook: %lu\n", GetLastError());
-    Parent = ILCreateFromPathW(Directory);
-    Item = ILCreateFromPathW(Marked);
-    if (Result == S_OK && Hook && Parent && Item)
+    ok(Parent && Item, "The folder of the test has no item list\n");
+    if (Parent && Item)
     {
         Child = ILFindLastID(Item);
         Result = SHOpenFolderAndSelectItems(Parent, 1, &Child, 0);
         ok(Result == S_OK, "SHOpenFolderAndSelectItems returned %#lx\n", Result);
-        while (Result == S_OK && !Browser)
-            HandleMessage();
-        if (Browser)
-            EnumChildWindows(Browser, FindList, (LPARAM)&List);
-        ok(List != NULL, "The folder window has no list\n");
+        if (Result == S_OK)
+            ok(FixtureWait(&ListFound, NULL), "No window lists %ls\n", Directory);
         if (List)
-            CheckQuickLook(List);
-        else if (Browser)
+            CheckQuickLook();
+        if (Browser)
+        {
             PostMessageW(Browser, WM_CLOSE, 0, 0);
+            ok(FixtureWait(&FolderGone, NULL), "The folder window does not close\n");
+        }
     }
     ILFree(Item);
     ILFree(Parent);
-    if (Hook)
-        UnhookWinEvent(Hook);
-    if (Cookie)
-        CoRevokeClassObject(Cookie);
-    RegDeleteTreeW(HKEY_CURRENT_USER, TEST_CLASSES);
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, NULL, NULL);
-Files:
-    DeleteFileW(Marked);
-    DeleteFileW(Plain);
-    RemoveDirectoryW(Directory);
+}
+
+START_TEST(FilesQuickLook)
+{
+    static const CHAR Mark[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    WCHAR First[MAX_PATH], Second[MAX_PATH], Stream[MAX_PATH], Token[FIXTURE_TOKEN], Class[64], Preview[MAX_PATH], Handler[40];
+    BOOL Registered;
+    HWINEVENTHOOK Hook;
+    DWORD Cookie = 0;
+    HRESULT Result;
+
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (!FixtureToken(&Token) || !FixtureFolder(NULL, L"FilesQuickLook", &Directory))
+    {
+        ok(FALSE, "No folder for the test: %lu\n", GetLastError());
+        CoUninitialize();
+        return;
+    }
+    StringCchPrintfW(First, _countof(First), L"%s\\a.q%s", Directory, Token);
+    StringCchPrintfW(Second, _countof(Second), L"%s\\b.q%s", Directory, Token);
+    StringCchPrintfW(Stream, _countof(Stream), L"%s:Zone.Identifier", First);
+    StringCchPrintfW(Class, _countof(Class), L"Software\\Classes\\.q%s", Token);
+    StringCchPrintfW(Preview, _countof(Preview), L"%s\\ShellEx\\{8895b1c6-b41f-4c1c-a562-0d564250836f}", Class);
+    if (!FixtureFile(First, "a", 1, 0) || !FixtureFile(Second, "b", 1, 0))
+        ok(FALSE, "The files could not be written: %lu\n", GetLastError());
+    else if (!FixtureFile(Stream, Mark, sizeof(Mark) - 1, 0))
+        skip("The volume keeps no mark on files: %lu\n", GetLastError());
+    else
+    {
+        Registered = SUCCEEDED(CoCreateGuid(&HandlerClass)) && StringFromGUID2(&HandlerClass, Handler, _countof(Handler)) &&
+                     FixtureKey(HKEY_CURRENT_USER, 0, Class, NULL);
+        ok(Registered, "The type of the test could not be registered\n");
+        if (Registered)
+        {
+            ok(RegSetKeyValueW(HKEY_CURRENT_USER, Preview, NULL, REG_SZ, Handler, (lstrlenW(Handler) + 1) * sizeof(WCHAR)) ==
+               ERROR_SUCCESS, "The preview handler could not be registered\n");
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, NULL, NULL);
+            Result = CoRegisterClassObject(&HandlerClass, (IUnknown *)&Factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE, &Cookie);
+            ok(Result == S_OK, "CoRegisterClassObject returned %#lx\n", Result);
+            Hook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_NAMECHANGE, NULL, WindowEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
+            ok(Hook != NULL, "No event hook: %lu\n", GetLastError());
+            if (Result == S_OK && Hook)
+                TestFolder(First);
+            if (Hook)
+                UnhookWinEvent(Hook);
+            if (Cookie)
+                CoRevokeClassObject(Cookie);
+            RegDeleteTreeW(HKEY_CURRENT_USER, Class);
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, NULL, NULL);
+        }
+    }
+    FixtureRemoveFolder(Directory);
     CoUninitialize();
 }
