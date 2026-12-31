@@ -249,11 +249,13 @@ ULONG __RPC_USER WdtpInterfacePointer_UserSize64(ULONG *flags, ULONG real_flags,
 {
     WIRE64 wire = { size, FALSE };
     ULONG data_size = 0;
+    HRESULT hr;
 
     TRACE("%#lx, %#lx, %lu, %p, %s.\n", *flags, real_flags, size, unk, debugstr_guid(iid));
 
-    if (FAILED(CoGetMarshalSizeMax(&data_size, iid, unk, LOWORD(real_flags), NULL, MSHLFLAGS_NORMAL)))
-        return size;
+    hr = CoGetMarshalSizeMax(&data_size, iid, unk, LOWORD(real_flags), NULL, MSHLFLAGS_NORMAL);
+    if (FAILED(hr))
+        RaiseException(hr, 0, 0, NULL);
     wire64_uint64(&wire, data_size);
     wire64_ulong(&wire, data_size);
     wire64_bytes(&wire, NULL, data_size);
@@ -266,24 +268,41 @@ unsigned char * __RPC_USER WdtpInterfacePointer_UserMarshal64(ULONG *flags, ULON
     WIRE64 wire = { (ULONG_PTR)buffer, TRUE };
     IStream *stream;
     HGLOBAL global = NULL;
-    ULONG size;
+    LARGE_INTEGER start = {{0}};
+    ULONG size, size_max = 0;
+    STATSTG stat;
     HRESULT hr;
 
     TRACE("%#lx, %#lx, %p, %p, %s.\n", *flags, real_flags, buffer, unk, debugstr_guid(iid));
 
+    hr = CoGetMarshalSizeMax(&size_max, iid, unk, LOWORD(real_flags), NULL, MSHLFLAGS_NORMAL);
+    if (FAILED(hr))
+        RaiseException(hr, 0, 0, NULL);
     hr = CreateStreamOnHGlobal(NULL, TRUE, &stream);
     if (FAILED(hr))
         RaiseException(hr, 0, 0, NULL);
     hr = CoMarshalInterface(stream, iid, unk, LOWORD(real_flags), NULL, MSHLFLAGS_NORMAL);
-    if (SUCCEEDED(hr))
-        hr = GetHGlobalFromStream(stream, &global);
     if (FAILED(hr))
     {
         IStream_Release(stream);
         RaiseException(hr, 0, 0, NULL);
     }
 
-    size = GlobalSize(global);
+    /* The global block may be larger than the data. The buffer has room for size_max bytes. */
+    hr = IStream_Stat(stream, &stat, STATFLAG_NONAME);
+    if (SUCCEEDED(hr) && (stat.cbSize.QuadPart > MAXLONG || stat.cbSize.QuadPart > size_max))
+        hr = HRESULT_FROM_WIN32(RPC_X_BAD_STUB_DATA);
+    if (SUCCEEDED(hr))
+        hr = GetHGlobalFromStream(stream, &global);
+    if (FAILED(hr))
+    {
+        if (SUCCEEDED(IStream_Seek(stream, start, STREAM_SEEK_SET, NULL)))
+            CoReleaseMarshalData(stream);
+        IStream_Release(stream);
+        RaiseException(hr, 0, 0, NULL);
+    }
+
+    size = stat.cbSize.LowPart;
     wire64_uint64(&wire, size);
     wire64_ulong(&wire, size);
     wire64_bytes(&wire, GlobalLock(global), size);

@@ -368,6 +368,196 @@ static VOID TestMedium(const char *Suffix)
     IStream_Release(Stream);
 }
 
+/* An object that marshals itself with an odd number of bytes, fewer than the maximum it announces */
+static const CLSID CLSID_OddMarshal = { 0x5b0f7c52, 0x3d1e, 0x4c6a, { 0x9b, 0x27, 0x61, 0x0c, 0x8e, 0x4d, 0x13, 0xf5 } };
+static const char OddData[] = { 'm', 'a', 'r', 'k', 's' };
+static HRESULT OddSizeResult = S_OK;
+static ULONG OddUnmarshaled;
+
+/* The bytes of an OBJREF_CUSTOM before its data */
+#define OBJREF_CUSTOM_HEADER 48
+
+static HRESULT STDMETHODCALLTYPE OddQueryInterface(IMarshal *This, REFIID Iid, void **Object)
+{
+    if (IsEqualIID(Iid, &IID_IUnknown) || IsEqualIID(Iid, &IID_IMarshal))
+    {
+        *Object = This;
+        return S_OK;
+    }
+    *Object = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE OddAddRef(IMarshal *This)
+{
+    return 2;
+}
+
+static ULONG STDMETHODCALLTYPE OddRelease(IMarshal *This)
+{
+    return 1;
+}
+
+static HRESULT STDMETHODCALLTYPE OddGetUnmarshalClass(IMarshal *This, REFIID Iid, void *Object, DWORD Context,
+                                                      void *Reserved, DWORD Flags, CLSID *Class)
+{
+    *Class = CLSID_OddMarshal;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE OddGetMarshalSizeMax(IMarshal *This, REFIID Iid, void *Object, DWORD Context,
+                                                      void *Reserved, DWORD Flags, DWORD *Size)
+{
+    *Size = 64;
+    return OddSizeResult;
+}
+
+static HRESULT STDMETHODCALLTYPE OddMarshalInterface(IMarshal *This, IStream *Stream, REFIID Iid, void *Object,
+                                                     DWORD Context, void *Reserved, DWORD Flags)
+{
+    return IStream_Write(Stream, OddData, sizeof(OddData), NULL);
+}
+
+static HRESULT STDMETHODCALLTYPE OddUnmarshalInterface(IMarshal *This, IStream *Stream, REFIID Iid, void **Object)
+{
+    char Data[sizeof(OddData) + 1];
+    ULONG Read = 0;
+
+    ok(SUCCEEDED(IStream_Read(Stream, Data, sizeof(Data), &Read)), "Read failed\n");
+    ok(Read == sizeof(OddData) && !memcmp(Data, OddData, sizeof(OddData)), "%lu bytes\n", Read);
+    OddUnmarshaled++;
+    return OddQueryInterface(This, Iid, Object);
+}
+
+static HRESULT STDMETHODCALLTYPE OddReleaseMarshalData(IMarshal *This, IStream *Stream)
+{
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE OddDisconnectObject(IMarshal *This, DWORD Reserved)
+{
+    return S_OK;
+}
+
+static IMarshalVtbl OddVtbl =
+{
+    OddQueryInterface, OddAddRef, OddRelease, OddGetUnmarshalClass, OddGetMarshalSizeMax, OddMarshalInterface,
+    OddUnmarshalInterface, OddReleaseMarshalData, OddDisconnectObject
+};
+static IMarshal OddObject = { &OddVtbl };
+
+static HRESULT STDMETHODCALLTYPE FactoryQueryInterface(IClassFactory *This, REFIID Iid, void **Object)
+{
+    if (IsEqualIID(Iid, &IID_IUnknown) || IsEqualIID(Iid, &IID_IClassFactory))
+    {
+        *Object = This;
+        return S_OK;
+    }
+    *Object = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE FactoryAddRef(IClassFactory *This)
+{
+    return 2;
+}
+
+static ULONG STDMETHODCALLTYPE FactoryRelease(IClassFactory *This)
+{
+    return 1;
+}
+
+static HRESULT STDMETHODCALLTYPE FactoryCreateInstance(IClassFactory *This, IUnknown *Outer, REFIID Iid, void **Object)
+{
+    return OddQueryInterface(&OddObject, Iid, Object);
+}
+
+static HRESULT STDMETHODCALLTYPE FactoryLockServer(IClassFactory *This, BOOL Lock)
+{
+    return S_OK;
+}
+
+static IClassFactoryVtbl FactoryVtbl =
+{
+    FactoryQueryInterface, FactoryAddRef, FactoryRelease, FactoryCreateInstance, FactoryLockServer
+};
+static IClassFactory Factory = { &FactoryVtbl };
+
+static VOID TestInterfacePointer(VOID)
+{
+    typedef ULONG (__RPC_USER *POINTER_SIZE)(ULONG *, ULONG, ULONG, IUnknown *, REFIID);
+    typedef unsigned char *(__RPC_USER *POINTER_MARSHAL)(ULONG *, ULONG, unsigned char *, IUnknown *, REFIID);
+    typedef unsigned char *(__RPC_USER *POINTER_UNMARSHAL)(ULONG *, unsigned char *, IUnknown **, REFIID);
+    const ULONG DataSize = OBJREF_CUSTOM_HEADER + sizeof(OddData), First = 12 + DataSize, Second = (First + 7) & ~7;
+    HMODULE Ole32 = GetModuleHandleW(L"ole32.dll");
+    POINTER_SIZE PointerSize = (POINTER_SIZE)GetProcAddress(Ole32, "WdtpInterfacePointer_UserSize64");
+    POINTER_MARSHAL PointerMarshal = (POINTER_MARSHAL)GetProcAddress(Ole32, "WdtpInterfacePointer_UserMarshal64");
+    POINTER_UNMARSHAL PointerUnmarshal =
+        (POINTER_UNMARSHAL)GetProcAddress(Ole32, "WdtpInterfacePointer_UserUnmarshal64");
+    IUnknown *Object = (IUnknown *)&OddObject, *Out[2] = { NULL, NULL };
+    unsigned char *End;
+    ULONG Size, Code = 0;
+    DWORD Cookie;
+    HRESULT Result;
+
+    ok(PointerSize && PointerMarshal && PointerUnmarshal, "functions are missing\n");
+    if (!PointerSize || !PointerMarshal || !PointerUnmarshal) return;
+    Result = CoRegisterClassObject(&CLSID_OddMarshal, (IUnknown *)&Factory, CLSCTX_INPROC_SERVER,
+                                   REGCLS_MULTIPLEUSE, &Cookie);
+    ok(Result == S_OK, "CoRegisterClassObject returned %#lx\n", Result);
+    if (FAILED(Result)) return;
+
+    memset(Wire, 0xcc, sizeof(Wire));
+    Callback.Flags = MAKELONG(MSHCTX_LOCAL, NDR_LOCAL_DATA_REPRESENTATION);
+    Callback.pStubMsg = &Stub;
+    Callback.Signature = USER_MARSHAL_CB_SIGNATURE;
+    _SEH2_TRY
+    {
+        Size = PointerSize(&Callback.Flags, MSHCTX_LOCAL, 0, Object, &IID_IUnknown);
+        Size = PointerSize(&Callback.Flags, MSHCTX_LOCAL, Size, Object, &IID_IUnknown);
+        End = PointerMarshal(&Callback.Flags, MSHCTX_LOCAL, Wire, Object, &IID_IUnknown);
+        ok(End == Wire + First, "%Id bytes, expected %lu\n", End - Wire, First);
+        End = PointerMarshal(&Callback.Flags, MSHCTX_LOCAL, End, Object, &IID_IUnknown);
+        ok(End == Wire + Second + First, "%Id bytes, expected %lu\n", End - Wire, Second + First);
+        ok(Size >= (ULONG)(End - Wire) && *End == 0xcc, "size %lu, %Id bytes written\n", Size, End - Wire);
+        CheckUlong64(0, DataSize);
+        CheckUlong(8, DataSize);
+        CheckUlong64(Second, DataSize);
+        CheckUlong(Second + 8, DataSize);
+        ok(!memcmp(Wire + 12 + OBJREF_CUSTOM_HEADER, OddData, sizeof(OddData)), "wrong data\n");
+
+        End = PointerUnmarshal(&Callback.Flags, Wire, &Out[0], &IID_IUnknown);
+        ok(End == Wire + First, "%Id bytes read\n", End - Wire);
+        End = PointerUnmarshal(&Callback.Flags, End, &Out[1], &IID_IUnknown);
+        ok(End == Wire + Second + First, "%Id bytes read\n", End - Wire);
+        ok(Out[0] == Object && Out[1] == Object && OddUnmarshaled == 2, "%p, %p, %lu\n", Out[0], Out[1],
+           OddUnmarshaled);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Code = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    ok(!Code, "exception %#lx\n", Code);
+
+    /* A marshaler that cannot tell its size must not make the pointer disappear */
+    OddSizeResult = E_ACCESSDENIED;
+    Code = 0;
+    _SEH2_TRY
+    {
+        PointerSize(&Callback.Flags, MSHCTX_LOCAL, 0, Object, &IID_IUnknown);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Code = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    ok(Code == (ULONG)E_ACCESSDENIED, "exception %#lx\n", Code);
+    OddSizeResult = S_OK;
+
+    CoRevokeClassObject(Cookie);
+}
+
 START_TEST(UserMarshal64)
 {
     HRESULT Result = CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -388,6 +578,7 @@ START_TEST(UserMarshal64)
         TestMetafiles();
         TestSnb();
         TestMedium("64");
+        TestInterfacePointer();
     }
     CoUninitialize();
 }
