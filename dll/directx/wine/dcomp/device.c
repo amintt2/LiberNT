@@ -1475,6 +1475,7 @@ static void dcomp_surface_destroy_token(struct dcomp_surface *surface)
     surface->surface_token = 0;
 }
 
+static void dcomp_virtual_surface_detach_tiles(struct dcomp_virtual_surface *surface);
 static void dcomp_virtual_surface_clear(struct dcomp_virtual_surface *surface);
 
 static void dcomp_surface_free(struct dcomp_surface *surface)
@@ -1486,6 +1487,9 @@ static void dcomp_surface_free(struct dcomp_surface *surface)
     list_remove(&surface->entry);
     if (surface->device->drawing == surface)
         surface->device->drawing = NULL;
+    /* A commit goes through the list that the tiles are on */
+    if (virtual_surface)
+        dcomp_virtual_surface_detach_tiles(virtual_surface);
     LeaveCriticalSection(&surface->device->lock);
 
     if (virtual_surface)
@@ -1709,6 +1713,8 @@ static HRESULT STDMETHODCALLTYPE dcomp_surface_BeginDraw(IDCompositionSurface *i
     EnterCriticalSection(&surface->device->lock);
     if (surface->drawing || surface->device->drawing)
         hr = DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED;
+    else if (IsEqualGUID(iid, &IID_ID2D1DeviceContext) && !surface->d2d_device)
+        hr = E_INVALIDARG;
     else if (SUCCEEDED(hr = dcomp_surface_get_rect(surface, update_rect, &rect)))
         surface->device->drawing = surface;
     LeaveCriticalSection(&surface->device->lock);
@@ -1744,11 +1750,12 @@ static HRESULT STDMETHODCALLTYPE dcomp_surface_EndDraw(IDCompositionSurface *ifa
     struct dcomp_virtual_surface *virtual_surface = dcomp_surface_get_virtual(surface);
     HRESULT hr;
 
-    if (!surface->drawing)
-        return DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
-    hr = virtual_surface ? dcomp_virtual_surface_close(virtual_surface) : dcomp_surface_close(surface);
-
+    /* Only one of two threads may close the drawing */
     EnterCriticalSection(&surface->device->lock);
+    if (!surface->drawing)
+        hr = DCOMPOSITION_ERROR_SURFACE_NOT_BEING_RENDERED;
+    else
+        hr = virtual_surface ? dcomp_virtual_surface_close(virtual_surface) : dcomp_surface_close(surface);
     if (surface->device->drawing == surface)
         surface->device->drawing = NULL;
     LeaveCriticalSection(&surface->device->lock);
@@ -2251,26 +2258,29 @@ static HRESULT dcomp_tile_create(struct dcomp_virtual_surface *surface, const RE
     return S_OK;
 }
 
-/* The next commit takes the tile off the screen. Its buffers stay until then. */
-static void dcomp_tile_discard(struct dcomp_virtual_surface *surface, struct dcomp_tile *tile)
+static struct dcomp_surface *dcomp_tile_retire(struct dcomp_virtual_surface *surface, struct dcomp_tile *tile)
 {
+    struct dcomp_surface *part = tile->surface;
     UINT i;
 
     for (i = 0; i < tile->view_count; ++i)
         dcomp_channel_release_raw(surface->surface.device, tile->views[i]);
     list_remove(&tile->entry);
-    if (tile->surface->has_published)
-    {
-        list_remove(&tile->surface->entry);
-        list_add_tail(&surface->discarded, &tile->surface->entry);
-    }
-    else
-    {
-        dcomp_surface_free(tile->surface);
-    }
+    list_remove(&part->entry);
+    list_add_tail(&surface->discarded, &part->entry);
     DeleteObject(tile->content);
     free(tile->views);
     free(tile);
+    return part;
+}
+
+/* The next commit takes the tile off the screen. Its buffers stay until then. */
+static void dcomp_tile_discard(struct dcomp_virtual_surface *surface, struct dcomp_tile *tile)
+{
+    struct dcomp_surface *part = dcomp_tile_retire(surface, tile);
+
+    if (!part->has_published)
+        dcomp_surface_free(part);
 }
 
 static void dcomp_tile_add_content(struct dcomp_tile *tile, const RECT *rect)
@@ -2364,19 +2374,21 @@ static void dcomp_virtual_surface_free_discarded(struct dcomp_virtual_surface *s
     }
 }
 
+/* No commit can reach the tiles after this */
+static void dcomp_virtual_surface_detach_tiles(struct dcomp_virtual_surface *surface)
+{
+    struct dcomp_tile *tile, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE(tile, next, &surface->tiles, struct dcomp_tile, entry)
+        dcomp_tile_retire(surface, tile);
+}
+
 static void dcomp_virtual_surface_clear(struct dcomp_virtual_surface *surface)
 {
     struct dcomp_surface *part, *next_part;
-    struct dcomp_tile *tile, *next_tile;
 
     if (surface->update && !surface->update_tile)
         dcomp_surface_free(surface->update);
-    LIST_FOR_EACH_ENTRY_SAFE(tile, next_tile, &surface->tiles, struct dcomp_tile, entry)
-    {
-        /* No commit can reach these any more */
-        dcomp_surface_destroy_token(tile->surface);
-        dcomp_tile_discard(surface, tile);
-    }
     LIST_FOR_EACH_ENTRY_SAFE(part, next_part, &surface->discarded, struct dcomp_surface, entry)
         dcomp_surface_free(part);
 }
@@ -2824,6 +2836,10 @@ static HRESULT dcomp_virtual_surface_create(struct dcomp_device *device, IUnknow
         return E_INVALIDARG;
     if (format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM &&
         format != DXGI_FORMAT_R16G16B16A16_FLOAT)
+        return E_INVALIDARG;
+    if (alpha_mode == DXGI_ALPHA_MODE_UNSPECIFIED)
+        alpha_mode = DXGI_ALPHA_MODE_IGNORE;
+    if (alpha_mode != DXGI_ALPHA_MODE_IGNORE && alpha_mode != DXGI_ALPHA_MODE_PREMULTIPLIED)
         return E_INVALIDARG;
 
     EnterCriticalSection(&device->lock);
