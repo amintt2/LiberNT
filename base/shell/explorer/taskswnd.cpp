@@ -614,6 +614,22 @@ public:
         return 0;
     }
 
+    LRESULT OnKeyDownToolbar(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        if (wParam == VK_ESCAPE)
+            GetParent().SendMessageW(TSWM_LEAVETASKS, 0, 0);
+        else
+            bHandled = FALSE;
+        return 0;
+    }
+
+    LRESULT OnKillFocusToolbar(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        SendMessageW(TB_SETHOTITEM, -1, 0);
+        bHandled = FALSE;
+        return 0;
+    }
+
     VOID CancelDrag()
     {
         m_bDragArmed = FALSE;
@@ -625,6 +641,8 @@ public:
     }
 
     BEGIN_MSG_MAP(CNotifyToolbar)
+        MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDownToolbar)
+        MESSAGE_HANDLER(WM_KILLFOCUS, OnKillFocusToolbar)
         MESSAGE_HANDLER(WM_NCHITTEST, OnNcHitTestToolbar)
         MESSAGE_HANDLER(WM_MBUTTONUP, OnMButtonUpToolbar)
         MESSAGE_HANDLER(WM_MOUSEMOVE, OnMouseMoveToolbar)
@@ -700,6 +718,7 @@ class CTaskSwitchWnd :
     BOOL m_ShowLabels;
     INT m_LabelWidth;
     INT m_Fitting;
+    HWND m_FocusReturn;
     CTaskbarButton m_More;
 
     INT m_nRudeAppValidationCounter;
@@ -750,6 +769,7 @@ public:
         m_ShowLabels(FALSE),
         m_LabelWidth(0),
         m_Fitting(0),
+        m_FocusReturn(NULL),
         m_More(L"more_horizontal_20_regular", 20),
         m_nRudeAppValidationCounter(0),
         m_bTrayLoweredForRude(FALSE),
@@ -5282,6 +5302,8 @@ public:
         LRESULT Ret = TRUE;
         if (lParam != 0 && (HWND) lParam == m_TaskBar.m_hWnd)
         {
+            if (::GetFocus() == m_TaskBar.m_hWnd)
+                ActivateTaskItem(NULL);
             HandleButtonClick(LOWORD(wParam));
         }
         else if (lParam != 0 && (HWND)lParam == m_More.m_hWnd && HIWORD(wParam) == BN_CLICKED)
@@ -5423,6 +5445,39 @@ public:
             return TRUE;
         }
         return FALSE;
+    }
+
+    LRESULT OnFocusTasks(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        INT Count = InStrip() ? min(m_Fitting, (INT)m_ButtonCount) : m_ButtonCount, Index = -1;
+
+        if (Count <= 0)
+            return FALSE;
+        if (::GetFocus() == m_TaskBar.m_hWnd)
+        {
+            Index = m_TaskBar.GetHotItem();
+        }
+        else
+        {
+            m_FocusReturn = GetForegroundWindow();
+            ::SetForegroundWindow(m_Tray->GetHWND());
+            m_TaskBar.SetFocus();
+        }
+        if (wParam)
+            Index = Index > 0 ? Index - 1 : Count - 1;
+        else
+            Index = (Index + 1) % Count;
+        m_TaskBar.SendMessageW(TB_SETHOTITEM, Index, 0);
+        return TRUE;
+    }
+
+    LRESULT OnLeaveTasks(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        m_TaskBar.SendMessageW(TB_SETHOTITEM, -1, 0);
+        if (::IsWindow(m_FocusReturn))
+            ::SetForegroundWindow(m_FocusReturn);
+        m_FocusReturn = NULL;
+        return 0;
     }
 
     LRESULT OnMouseActivate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -5786,6 +5841,8 @@ public:
         MESSAGE_HANDLER(TSWM_ICONANSWERED, OnIconAnswered)
         MESSAGE_HANDLER(TSWM_REFRESHPLACES, OnRefreshPlaces)
         MESSAGE_HANDLER(TSWM_UPDATELABELS, OnUpdateLabels)
+        MESSAGE_HANDLER(TSWM_FOCUSTASKS, OnFocusTasks)
+        MESSAGE_HANDLER(TSWM_LEAVETASKS, OnLeaveTasks)
         MESSAGE_HANDLER(WM_COPYDATA, OnCopyData)
         MESSAGE_HANDLER(WM_WINDOWPOSCHANGED, OnWindowPosChanged)
     END_MSG_MAP()

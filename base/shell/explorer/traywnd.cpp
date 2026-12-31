@@ -76,6 +76,8 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define IDHK_QUICK_LINKS 0x20e
 #define IDHK_CAPTURE_REGION 0x20f
 #define IDHK_CAPTURE_RECORD 0x210
+#define IDHK_FOCUS_TASKS 0x211
+#define IDHK_FOCUS_TASKS_BACK 0x212
 
 enum { NONE, TILED, CASCADED } g_Arrangement = NONE;
 
@@ -2845,6 +2847,11 @@ public:
             ToggleDesktop();
             break;
         case IDHK_PAGER:
+            ::SendMessageW(m_TrayNotify, TNWM_FOCUSTRAY, 0, 0);
+            break;
+        case IDHK_FOCUS_TASKS:
+        case IDHK_FOCUS_TASKS_BACK:
+            ::SendMessageW(m_TaskSwitch, TSWM_FOCUSTASKS, id == IDHK_FOCUS_TASKS_BACK, 0);
             break;
         case IDHK_SCREENSHOT:
             TrayScreenshot_Capture();
@@ -5516,6 +5523,8 @@ ChangePos:
             MAKELONG(IDHK_CAPTURE_REGION, MAKEWORD('S', MOD_WIN|MOD_SHIFT)),
             MAKELONG(IDHK_CAPTURE_RECORD, MAKEWORD('R', MOD_WIN|MOD_SHIFT)),
             MAKELONG(IDHK_QUICK_LINKS,    MAKEWORD('X', MOD_WIN)),
+            MAKELONG(IDHK_FOCUS_TASKS,    MAKEWORD('T', MOD_WIN)),
+            MAKELONG(IDHK_FOCUS_TASKS_BACK, MAKEWORD('T', MOD_WIN|MOD_SHIFT)),
         };
         static const UINT taskmods[] =
         {

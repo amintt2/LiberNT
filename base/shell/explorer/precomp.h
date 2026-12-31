@@ -553,6 +553,7 @@ static inline BOOL GetHideClock()
 #define TNWM_GETSYSTEMICONS (WM_USER + 0x7609)
 
 #define TNWM_GETSYSTEMICONRECT (WM_USER + 0x760A)
+#define TNWM_FOCUSTRAY      (WM_USER + 0x760B)
 
 #define TRAY_INPUT_LANGUAGE L"LiberNT.InputLanguage"
 
@@ -619,6 +620,8 @@ HRESULT CSysPagerWnd_CreateInstance(HWND hwndParent, REFIID riid, void **ppv);
 #define TSWM_ICONANSWERED       (WM_USER + 10)
 #define TSWM_REFRESHPLACES      (WM_USER + 11)
 #define TSWM_UPDATELABELS       (WM_USER + 12)
+#define TSWM_FOCUSTASKS         (WM_USER + 13)
+#define TSWM_LEAVETASKS         (WM_USER + 14)
 
 HRESULT CTaskSwitchWnd_CreateInstance(IN HWND hWndParent, IN OUT ITrayWindow *Tray, REFIID riid, void **ppv);
 

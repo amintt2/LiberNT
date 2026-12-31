@@ -197,7 +197,33 @@ public:
         return 0;
     }
 
+    LRESULT OnFocus(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        m_bHot = uMsg == WM_SETFOCUS;
+        Invalidate(FALSE);
+        return 0;
+    }
+
+    LRESULT OnKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        RECT rc;
+
+        if (wParam == VK_SPACE || wParam == VK_RETURN)
+        {
+            GetWindowRect(&rc);
+            TrayOverflow_Toggle(m_hWnd, &rc, m_hwndPager);
+        }
+        else
+        {
+            GetParent().SendMessageW(TNWM_FOCUSTRAY, wParam, (LPARAM)m_hWnd);
+        }
+        return 0;
+    }
+
     BEGIN_MSG_MAP(CTrayChevronButton)
+        MESSAGE_HANDLER(WM_SETFOCUS, OnFocus)
+        MESSAGE_HANDLER(WM_KILLFOCUS, OnFocus)
+        MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBackground)
         MESSAGE_HANDLER(WM_PAINT, OnPaint)
         MESSAGE_HANDLER(WM_PRINTCLIENT, OnPaint)
@@ -490,7 +516,33 @@ public:
         return 0;
     }
 
+    LRESULT OnFocus(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        m_bHot = uMsg == WM_SETFOCUS;
+        Invalidate(FALSE);
+        return 0;
+    }
+
+    LRESULT OnKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        RECT rc;
+
+        if (wParam == VK_SPACE || wParam == VK_RETURN)
+        {
+            GetWindowRect(&rc);
+            TrayQuickSettings_Toggle(m_hWnd, &rc);
+        }
+        else
+        {
+            GetParent().SendMessageW(TNWM_FOCUSTRAY, wParam, (LPARAM)m_hWnd);
+        }
+        return 0;
+    }
+
     BEGIN_MSG_MAP(CTrayQuickSettingsButton)
+        MESSAGE_HANDLER(WM_SETFOCUS, OnFocus)
+        MESSAGE_HANDLER(WM_KILLFOCUS, OnFocus)
+        MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBackground)
         MESSAGE_HANDLER(WM_PAINT, OnPaint)
         MESSAGE_HANDLER(WM_PRINTCLIENT, OnPaint)
@@ -532,6 +584,7 @@ class CTrayNotifyWnd :
     BOOL m_bModern;
     BOOL m_bChevron;
     INT m_cxQuickSettings;
+    HWND m_FocusReturn;
 
 public:
     CTrayNotifyWnd() :
@@ -541,7 +594,8 @@ public:
         IsHorizontal(FALSE),
         m_bModern(FALSE),
         m_bChevron(FALSE),
-        m_cxQuickSettings(0)
+        m_cxQuickSettings(0),
+        m_FocusReturn(NULL)
     {
         ZeroMemory(&trayClockMinSize, sizeof(trayClockMinSize));
         ZeroMemory(&trayShowDesktopSize, sizeof(trayShowDesktopSize));
@@ -1008,6 +1062,28 @@ public:
         return 0;
     }
 
+    LRESULT OnFocusTray(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        if (!m_bModern)
+            return FALSE;
+        if (!lParam)
+        {
+            m_FocusReturn = GetForegroundWindow();
+            ::SetForegroundWindow(GetAncestor(m_hWnd, GA_ROOT));
+            ::SetFocus(m_bChevron ? m_Chevron.m_hWnd : m_QuickSettings.m_hWnd);
+        }
+        else if (wParam == VK_ESCAPE)
+        {
+            if (::IsWindow(m_FocusReturn))
+                ::SetForegroundWindow(m_FocusReturn);
+        }
+        else if (m_bChevron && (wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_TAB))
+        {
+            ::SetFocus((HWND)lParam == m_Chevron.m_hWnd ? m_QuickSettings.m_hWnd : m_Chevron.m_hWnd);
+        }
+        return TRUE;
+    }
+
     LRESULT OnGetSystemIconRect(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         return m_bModern && m_QuickSettings.GetIconRect((INT)wParam, (RECT *)lParam);
@@ -1178,6 +1254,7 @@ public:
         NOTIFY_CODE_HANDLER(NTNWM_ICONSCHANGED, OnIconsChanged)
         MESSAGE_HANDLER(TNWM_GETMINIMUMSIZE, OnGetMinimumSize)
         MESSAGE_HANDLER(TNWM_GETSYSTEMICONRECT, OnGetSystemIconRect)
+        MESSAGE_HANDLER(TNWM_FOCUSTRAY, OnFocusTray)
         MESSAGE_HANDLER(TNWM_GETICONANCHOR, OnGetIconAnchor)
         MESSAGE_HANDLER(TNWM_GETSHOWDESKTOPBUTTON, OnGetShowDesktopButton)
     END_MSG_MAP()
