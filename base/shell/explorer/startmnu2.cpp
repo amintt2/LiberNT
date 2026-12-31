@@ -4556,6 +4556,12 @@ VOID StartMenu2_Hide(VOID)
         g_pStartMenu2->Hide();
 }
 
+VOID StartMenu2_Dismiss(VOID)
+{
+    StartPanel_Dismiss();
+    StartMenu2_Hide();
+}
+
 BOOL StartMenu2_IsVisible(VOID)
 {
     return Kickoff_IsVisible() || StartPanel_IsVisible() || (g_pStartMenu2 && g_pStartMenu2->IsMenuVisible());

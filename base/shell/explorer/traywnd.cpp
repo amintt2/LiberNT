@@ -6159,7 +6159,7 @@ HandleTrayContextMenu:
     LRESULT OnOpenStartMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         if (StartMenu2_IsVisible())
-            HideStartMenu();
+            StartMenu2_Dismiss();
         else
             PopupStartMenu(StartAnchorFor(wParam), wParam != 0);
         return TRUE;

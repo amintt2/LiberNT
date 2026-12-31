@@ -454,6 +454,27 @@ TestSearch(void)
     Close();
 }
 
+static void
+TestFocusReturns(void)
+{
+    HWND Window = CreateWindowExW(0, L"STATIC", L"StartPanel test", WS_POPUP | WS_VISIBLE, 0, 0, 50, 50, NULL, NULL, NULL, NULL);
+
+    ok(Window && SetForegroundWindow(Window), "The test window could not be activated\n");
+    if (Open())
+    {
+        ok(GetForegroundWindow() == Panel, "The Start menu is not the active window\n");
+        Press(VK_ESCAPE);
+        ok(GetForegroundWindow() == Window, "Escape left %p active instead of %p\n", GetForegroundWindow(), Window);
+    }
+    if (Open())
+    {
+        SendMessageW(Tray, TWM_OPENSTARTMENU, 0, 0);
+        ok(!IsWindowVisible(Panel) && GetForegroundWindow() == Window, "Closing Start with its key left %p active instead of %p\n",
+           GetForegroundWindow(), Window);
+    }
+    DestroyWindow(Window);
+}
+
 START_TEST(StartPanel)
 {
     typedef HRESULT(WINAPI * PFN_APPLY)(PCWSTR);
@@ -498,6 +519,7 @@ START_TEST(StartPanel)
     TestKeyboard();
     TestLetters();
     TestSearch();
+    TestFocusReturns();
 
     if (Root)
         IAccessible_Release(Root);

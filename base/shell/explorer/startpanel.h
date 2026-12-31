@@ -16,6 +16,7 @@ HRESULT StartPanel_Popup(ITrayWindow *Tray, HWND hwndTray, HWND hwndTaskbar, con
 BOOL StartPanel_IsVisible(VOID);
 VOID StartPanel_Warm(VOID);
 VOID StartPanel_Hide(VOID);
+VOID StartPanel_Dismiss(VOID);
 VOID StartPanel_Destroy(VOID);
 
 /* What the accessible object of the panel reads from it. Items are numbered from 0 */

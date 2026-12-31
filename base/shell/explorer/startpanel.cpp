@@ -161,6 +161,7 @@ public:
     HWND m_hwndTray;
     HWND m_hwndEdit;
     HWND m_hwndLabel;
+    HWND m_hwndBefore;
     ShellFrame::Theme m_Theme;
     START_COLORS m_Colors;
     HTHEME m_hMaterial;
@@ -191,7 +192,6 @@ public:
     BOOL m_bExpanded;
     LONG m_Scroll;
     LONG m_HomeScroll;
-    INT m_WheelRest;
 
     INT m_iFocus;
     INT m_iHot;
@@ -214,10 +214,10 @@ public:
     POINT m_ptPlace;
 
     CStartPanelWnd() :
-        m_Tray(NULL), m_hwndTray(NULL), m_hwndEdit(NULL), m_hwndLabel(NULL), m_Colors(), m_hMaterial(NULL), m_PlasmaStyle(NULL),
+        m_Tray(NULL), m_hwndTray(NULL), m_hwndEdit(NULL), m_hwndLabel(NULL), m_hwndBefore(NULL), m_Colors(), m_hMaterial(NULL), m_PlasmaStyle(NULL),
         m_hbrField(NULL), m_hEditFont(NULL), m_uFontDpi(0), m_bFrameStarted(FALSE), m_pPicture(NULL), m_Data(), m_cPinned(0),
         m_hBestIcon(NULL), m_pBestIconItem(NULL), m_Metrics(), m_ContentHeight(0), m_View(StartViewHome), m_bExpanded(FALSE),
-        m_Scroll(0), m_HomeScroll(0), m_WheelRest(0), m_iFocus(START_NO_ITEM), m_iHot(START_NO_ITEM), m_iPressed(START_NO_ITEM),
+        m_Scroll(0), m_HomeScroll(0), m_iFocus(START_NO_ITEM), m_iHot(START_NO_ITEM), m_iPressed(START_NO_ITEM),
         m_Result(0), m_bKeyboard(FALSE), m_bTracking(FALSE), m_bScrollHot(FALSE), m_bScrollDrag(FALSE), m_ScrollGrab(0),
         m_ptPress(), m_bPinDrag(FALSE), m_DropIndex(START_NO_ITEM), m_bMenu(FALSE), m_bClosing(FALSE), m_CloseTime(0),
         m_LastDismiss(0), m_ptPlace()
@@ -1205,7 +1205,7 @@ public:
                 if (::GetWindowTextLengthW(m_hwndEdit))
                     ::SetWindowTextW(m_hwndEdit, L"");
                 else
-                    Hide();
+                    Dismiss();
                 return TRUE;
             case VK_RETURN:
                 if (Current != START_NO_ITEM)
@@ -1262,7 +1262,7 @@ public:
                 }
                 else
                 {
-                    Hide();
+                    Dismiss();
                 }
                 return TRUE;
             case VK_RETURN:
@@ -1777,12 +1777,11 @@ public:
     LRESULT OnMouseWheel(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
         UINT Lines = 3;
-        INT Delta = GET_WHEEL_DELTA_WPARAM(wParam) + m_WheelRest, Step;
+        INT Delta = GET_WHEEL_DELTA_WPARAM(wParam), Step;
 
         SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &Lines, 0);
         Step = Lines == WHEEL_PAGESCROLL ? PageHeight() : (INT)Lines * Sc(START_ROW_HEIGHT) / 2;
         ScrollTo(m_Scroll - MulDiv(Delta, Step, WHEEL_DELTA));
-        m_WheelRest = 0;
         return 0;
     }
 
@@ -2002,7 +2001,7 @@ public:
 
     LRESULT OnClose(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
-        Hide();
+        Dismiss();
         return 0;
     }
 
@@ -2053,6 +2052,7 @@ public:
         if (IsShown() || (bFromClick && GetTickCount64() - m_LastDismiss < 300))
             return S_FALSE;
         FinishHide();
+        m_hwndBefore = GetForegroundWindow();
         m_Tray = Tray;
         m_hwndTray = hwndTray;
         if (!Reload())
@@ -2090,6 +2090,16 @@ public:
         RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
         SetLayeredWindowAttributes(m_hWnd, 0, 255, LWA_ALPHA);
         return S_OK;
+    }
+
+    /* Closes without starting anything, so the keyboard goes back to the window that had it */
+    VOID Dismiss()
+    {
+        BOOL bActive = IsShown() && GetForegroundWindow() == m_hWnd;
+
+        Hide();
+        if (bActive && m_hwndBefore != m_hWnd && ::IsWindowVisible(m_hwndBefore))
+            ::SetForegroundWindow(m_hwndBefore);
     }
 
     VOID Hide()
@@ -2210,6 +2220,13 @@ StartPanel_Hide(VOID)
 {
     if (g_pStartPanel)
         g_pStartPanel->Hide();
+}
+
+VOID
+StartPanel_Dismiss(VOID)
+{
+    if (g_pStartPanel)
+        g_pStartPanel->Dismiss();
 }
 
 VOID
