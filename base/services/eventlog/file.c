@@ -907,6 +907,9 @@ LogfWriteRecord(PLOGFILE LogFile,
     /* Unlock the log file */
     RtlReleaseResource(&LogFile->Lock);
 
+    if (NT_SUCCESS(Status))
+        SignalLogChange(LogFile);
+
     return Status;
 }
 

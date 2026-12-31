@@ -58,11 +58,14 @@ OpenSavedLog(
 static DWORD
 CopyEvents(PEVENT_QUERY Query, PLOG_WRITER Writer, PCWSTR Channel)
 {
+    const LONG Cancels = GetSessionCancels();
     EVENTLOGRECORD *Event;
     DWORD Error;
 
     for (;;)
     {
+        if (GetSessionCancels() != Cancels)
+            return ERROR_CANCELLED;
         Error = ReadQueryEvent(Query, &Event, NULL);
         if (Error == ERROR_NO_MORE_ITEMS)
             return ERROR_SUCCESS;
@@ -107,12 +110,11 @@ EvtExportLog(
     const DWORD Source = Flags & EXPORT_SOURCES;
     DWORD Error;
 
-    if (Session != NULL)
-        Error = ERROR_INVALID_HANDLE;
-    else if (TargetFilePath == NULL || *TargetFilePath == UNICODE_NULL || Source == 0 || Source == EXPORT_SOURCES ||
-             (Flags & ~(EXPORT_SOURCES | EXPORT_OPTIONS)) != 0)
+    Error = CheckSession(Session);
+    if (Error == ERROR_SUCCESS && (TargetFilePath == NULL || *TargetFilePath == UNICODE_NULL || Source == 0 ||
+         Source == EXPORT_SOURCES || (Flags & ~(EXPORT_SOURCES | EXPORT_OPTIONS)) != 0))
         Error = ERROR_INVALID_PARAMETER;
-    else
+    else if (Error == ERROR_SUCCESS)
         Error = ExportEvents(Path, Query, TargetFilePath, Flags, NULL);
     SetLastError(Error);
     return Error == ERROR_SUCCESS;
@@ -175,11 +177,11 @@ EvtClearLog(
     const struct channel_path *Channel;
     DWORD Error;
 
-    if (Session != NULL)
-        Error = ERROR_INVALID_HANDLE;
-    else if (ChannelPath == NULL || Flags != 0 || (TargetFilePath != NULL && *TargetFilePath == UNICODE_NULL))
+    Error = CheckSession(Session);
+    if (Error == ERROR_SUCCESS &&
+        (ChannelPath == NULL || Flags != 0 || (TargetFilePath != NULL && *TargetFilePath == UNICODE_NULL)))
         Error = ERROR_INVALID_PARAMETER;
-    else
+    else if (Error == ERROR_SUCCESS)
         Error = validate_channel_path(ChannelPath);
     if (Error == ERROR_SUCCESS)
         Error = collect_channels(&Channels);

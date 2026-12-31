@@ -115,14 +115,16 @@ EvtOpenPublisherEnum(
     struct channel_handle *Enumerator;
     DWORD Error;
 
-    if (Flags != 0 || Session != NULL)
+    Error = Flags != 0 ? ERROR_INVALID_PARAMETER : CheckSession(Session);
+    if (Error != ERROR_SUCCESS)
     {
-        SetLastError(Flags != 0 ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
+        SetLastError(Error);
         return NULL;
     }
     Enumerator = alloc_channel(CHANNEL_PUBLISHER_ENUM);
     if (Enumerator == NULL)
         return NULL;
+    Enumerator->session = Session;
     Error = CollectPublishers(&Enumerator->paths);
     if (Error != ERROR_SUCCESS)
     {
@@ -429,4 +431,33 @@ EvtOpenEventMetadataEnum(
     release_channel(Publisher);
     SetLastError(ERROR_FILE_NOT_FOUND);
     return NULL;
+}
+
+/* TODO: only publishers with a manifest have event definitions, and those are not read yet; no handle is valid here */
+EVT_HANDLE
+WINAPI
+EvtNextEventMetadata(
+    _In_ EVT_HANDLE EventMetadataEnum,
+    _In_ DWORD Flags)
+{
+    SetLastError(Flags != 0 ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
+    return NULL;
+}
+
+BOOL
+WINAPI
+EvtGetEventMetadataProperty(
+    _In_ EVT_HANDLE EventMetadata,
+    _In_ EVT_EVENT_METADATA_PROPERTY_ID PropertyId,
+    _In_ DWORD Flags,
+    _In_ DWORD BufferSize,
+    _Out_writes_bytes_to_opt_(BufferSize, *BufferUsed) PEVT_VARIANT Buffer,
+    _Out_ PDWORD BufferUsed)
+{
+    if (Flags != 0 || PropertyId >= EvtEventMetadataPropertyIdEND || BufferUsed == NULL ||
+        (BufferSize != 0 && Buffer == NULL))
+    {
+        return Finish(ERROR_INVALID_PARAMETER);
+    }
+    return Finish(ERROR_INVALID_HANDLE);
 }

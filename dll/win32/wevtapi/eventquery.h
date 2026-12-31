@@ -39,6 +39,36 @@ ReadQueryEvent(
     _Outptr_opt_ PBOOKMARK *Bookmark);
 
 DWORD
+StartEventQuery(
+    _Inout_ PEVENT_QUERY Query,
+    _In_ DWORD Origin,
+    _In_opt_ const BOOKMARK *Bookmark,
+    _In_ BOOL Strict);
+
+BOOL
+WatchEventQuery(
+    _Inout_ PEVENT_QUERY Query,
+    _In_ HANDLE Change);
+
+VOID
+UpdateEventQuery(
+    _Inout_ PEVENT_QUERY Query,
+    _Out_ PBOOL Changed,
+    _Out_ PBOOL Stale);
+
+BOOL
+HasQueryEvent(
+    _Inout_ PEVENT_QUERY Query);
+
+VOID
+CancelEventQuery(
+    _Inout_ PEVENT_QUERY Query);
+
+LONG
+GetQueryCancels(
+    _In_ const EVENT_QUERY *Query);
+
+DWORD
 SeekEventQuery(
     _Inout_ PEVENT_QUERY Query,
     _In_ INT64 Offset,

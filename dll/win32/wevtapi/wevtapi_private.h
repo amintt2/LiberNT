@@ -9,6 +9,7 @@
 
 #include "eventquery.h"
 #include "eventrender.h"
+#include "subscribe.h"
 
 #define EVENT_LOG_KEY L"SYSTEM\\CurrentControlSet\\Services\\EventLog"
 
@@ -30,7 +31,9 @@ enum channel_kind
     CHANNEL_PUBLISHER,
     CHANNEL_PUBLISHER_ENUM,
     CHANNEL_OBJECT_ARRAY,
-    CHANNEL_BOOKMARK
+    CHANNEL_BOOKMARK,
+    CHANNEL_SUBSCRIPTION,
+    CHANNEL_SESSION
 };
 
 struct channel_handle
@@ -39,6 +42,9 @@ struct channel_handle
     enum channel_kind kind;
     struct channel_handle *next;
     EVT_HANDLE handle;
+    EVT_HANDLE session;
+    PSUBSCRIPTION subscription;
+    BOOL remote;
     struct channel_path *paths;
     struct channel_config *config;
     PCHANNEL_SETTINGS settings;
@@ -57,7 +63,9 @@ struct channel_handle
 
 struct channel_handle *alloc_channel( enum channel_kind kind );
 struct channel_handle *acquire_channel( EVT_HANDLE handle, enum channel_kind kind );
+struct channel_handle *acquire_any_channel( EVT_HANDLE handle );
 void release_channel( struct channel_handle *channel );
+DWORD next_event( struct channel_handle *channel, EVT_HANDLE *result );
 PBOOKMARK AcquireHandleBookmark( struct channel_handle *channel );
 EVT_HANDLE register_channel( struct channel_handle *channel );
 DWORD validate_channel_path( const WCHAR *path );
