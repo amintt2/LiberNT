@@ -372,6 +372,26 @@ TestShortExtension(VOID)
     DestroyWindow(Frame);
 }
 
+static VOID
+TestNoHiddenHelp(VOID)
+{
+    HWND Frame = ShowFrame(WS_EX_CONTEXTHELP, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0);
+    TITLEBARINFOEX Bar = { sizeof(Bar) };
+    UINT Hits = 0;
+    RECT Window;
+
+    if (!Frame)
+        return;
+    GetWindowRect(Frame, &Window);
+    for (LONG x = Window.left; x < Window.right; x++)
+        Hits += SendMessageW(Frame, WM_NCHITTEST, 0, MAKELPARAM(x, Window.top + 15)) == HTHELP;
+    ok(Hits == 0, "%u columns are a help button that nothing draws\n", Hits);
+    SendMessageW(Frame, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Bar);
+    ok(IsRectEmpty(&Bar.rgrect[4]) && (Bar.rgstate[4] & STATE_SYSTEM_INVISIBLE),
+       "The help button is reported at %s in state 0x%lx\n", wine_dbgstr_rect(&Bar.rgrect[4]), Bar.rgstate[4]);
+    DestroyWindow(Frame);
+}
+
 static LONG
 CloseWidth(HWND Frame)
 {
@@ -490,6 +510,7 @@ START_TEST(win11_frame)
     TestOpaquePaintButtons();
     TestColorSchemeChange();
     TestShortExtension();
+    TestNoHiddenHelp();
     TestMonitorDpi();
     UnregisterClassW(L"Win11Frame", GetModuleHandleW(NULL));
 }

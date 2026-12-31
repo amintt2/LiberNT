@@ -615,7 +615,8 @@ static void ThemeCalculateCaptionButtonsPosEx(WINDOWINFO* wi, HWND hWnd, HTHEME 
         }
     }
     hasMinMax = (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) && !(wi->dwExStyle & WS_EX_TOOLWINDOW);
-    hasHelp = (wi->dwExStyle & WS_EX_CONTEXTHELP) && !hasMinMax && !(wi->dwExStyle & WS_EX_TOOLWINDOW);
+    /* TODO: DWM draws no help button */
+    hasHelp = (wi->dwExStyle & WS_EX_CONTEXTHELP) && !hasMinMax && !(wi->dwExStyle & WS_EX_TOOLWINDOW) && !composited;
 
     for (i = CLOSEBUTTON; i <= HELPBUTTON; i++)
     {
@@ -2173,6 +2174,11 @@ ThemeWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, WNDPROC DefWndPr
         {
             RECT *Rect = &Info->rgrect[Child[i - CLOSEBUTTON]];
 
+            if (i == HELPBUTTON && IsRectEmpty(&pwndData->rcCaptionButtons[i]))
+            {
+                SetRectEmpty(Rect);
+                Info->rgstate[Child[i - CLOSEBUTTON]] = STATE_SYSTEM_INVISIBLE;
+            }
             if (IsRectEmpty(Rect) || IsRectEmpty(&pwndData->rcCaptionButtons[i]))
                 continue;
             *Rect = pwndData->rcCaptionButtons[i];
