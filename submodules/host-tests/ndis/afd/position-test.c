@@ -13,11 +13,12 @@ typedef int NTSTATUS, OBJECT_ATTRIBUTES;
 typedef unsigned int ULONG, *PULONG;
 typedef uintptr_t ULONG_PTR, *PULONG_PTR;
 typedef void *PVOID, *HANDLE;
-typedef unsigned char *PUCHAR;
+typedef unsigned char *PUCHAR, BOOLEAN;
 typedef struct { int64_t QuadPart; } LARGE_INTEGER;
 typedef struct { ULONG Flags; LARGE_INTEGER CurrentByteOffset; } FILE_OBJECT;
 typedef struct { NTSTATUS Status; ULONG Information; } IO_STATUS_BLOCK;
-typedef struct { FILE_OBJECT *FileObject; LARGE_INTEGER Offset; ULONG WriteLength, PacketLength; }
+typedef struct { FILE_OBJECT *FileObject; LARGE_INTEGER Offset; ULONG WriteLength, PacketLength;
+                 PVOID Head, Tail; ULONG HeadLength, TailLength, FileBytes; }
     CONTEXT, *PAFD_TRANSMIT_CONTEXT;
 typedef struct { FILE_OBJECT *FileObject; LARGE_INTEGER FileOffset; ULONG Length; }
     ELEMENT, *PAFD_TRANSMIT_PKT_ELEMENT;
@@ -40,7 +41,12 @@ typedef struct { FILE_OBJECT *FileObject; LARGE_INTEGER FileOffset; ULONG Length
 #define ZwClearEvent(h) ((void)(h))
 #define ZwClose(h) ((void)(h))
 #define ZwWaitForSingleObject(...) abort()
+#define MAXLONGLONG INT64_MAX
+#define AFD_TRANSMIT_BUFFERS 3
+#define FsRtlGetFileSize(f,s) ((s)->QuadPart = 12, STATUS_SUCCESS)
 #define AfdTransmitSend(c,b,n,t) (*(t) += (n), STATUS_SUCCESS)
+#define AfdTransmitSetBuffer(c,i,b,n) ((void)(b), (void)(n), (c)->FileBytes = ((i) == 0 ? 0 : (c)->FileBytes) + (n))
+#define AfdTransmitSendBuffers(c,n,t) (*(t) += (c)->FileBytes, STATUS_SUCCESS)
 
 static ULONG Reads;
 
@@ -66,7 +72,7 @@ Read(FILE_OBJECT *File, IO_STATUS_BLOCK *Io, void *Buffer, ULONG Length,
 int main(void)
 {
     FILE_OBJECT File = { FO_SYNCHRONOUS_IO, { 7 } };
-    CONTEXT Context = { &File, { 10 }, 2, 1 };
+    CONTEXT Context = { .FileObject = &File, .Offset = { 10 }, .WriteLength = 2, .PacketLength = 1 };
     ELEMENT Element = { &File, { 10 }, 2 };
     unsigned char Buffer[2];
     unsigned Failed = 0;

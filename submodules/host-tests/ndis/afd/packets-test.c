@@ -16,6 +16,7 @@ typedef uintptr_t ULONG_PTR, *PULONG_PTR;
 typedef void VOID, *PVOID;
 typedef unsigned char BOOLEAN, *PUCHAR;
 typedef struct { ULONG Flags; } AFD_FCB, *PAFD_FCB;
+typedef struct { ULONG len; char *buf; } AFD_WSABUF, *PAFD_WSABUF;
 typedef struct { PAFD_FCB FsContext; } FILE_OBJECT, *PFILE_OBJECT;
 typedef struct { struct { NTSTATUS Status; ULONG_PTR Information; } IoStatus; } IRP, *PIRP;
 typedef struct { ULONG Flags, Length; PVOID CapturedBuffer; } ELEMENT, *PAFD_TRANSMIT_PKT_ELEMENT;
@@ -25,11 +26,12 @@ typedef struct
     PFILE_OBJECT SocketObject;
     ULONG References, ElementCount, Flags;
     ELEMENT *Elements;
-    struct { PVOID buf; ULONG len; } SendBuffer;
-    struct { PVOID BufferArray; ULONG BufferCount, AfdFlags, TdiFlags; } SendInfo;
+    AFD_WSABUF SendBuffers[3];
+    struct { PAFD_WSABUF BufferArray; ULONG BufferCount, AfdFlags, TdiFlags; } SendInfo;
     struct { ULONG DisconnectType; struct { int64_t QuadPart; } Timeout; } DisconnectInfo;
 } CONTEXT, *PAFD_TRANSMIT_CONTEXT;
 
+#define AFD_TRANSMIT_BUFFERS 3
 #define NTAPI
 #define ASSERT assert
 #define NT_SUCCESS(Status) ((Status) >= 0)
@@ -70,7 +72,8 @@ AfdTransmitCall(CONTEXT *Context, ULONG Code, PVOID Info, ULONG Size, PULONG_PTR
     *Sent = 0;
     if (++Attempts == FailAt)
         return STATUS_UNSUCCESSFUL;
-    *Sent = Context->SendBuffer.len;
+    assert(Context->SendInfo.BufferCount == 1);
+    *Sent = Context->SendInfo.BufferArray[0].len;
     return STATUS_SUCCESS;
 }
 
