@@ -389,6 +389,9 @@ static HRESULT append_component(WCHAR *dst, int dst_size, int *dst_len, const ch
 
     if(!len)
         return S_OK;
+    /* With no room left MultiByteToWideChar would only return the length */
+    if(*dst_len >= dst_size)
+        return E_INVALIDARG;
 
     ret = MultiByteToWideChar(cp, 0, src, len, dst + *dst_len, dst_size - *dst_len);
     if(!ret)

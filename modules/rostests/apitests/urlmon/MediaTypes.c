@@ -10,6 +10,7 @@
 #include <winreg.h>
 #include <winuser.h>
 #include <urlmon.h>
+#include "override.h"
 
 static HRESULT (WINAPI *pFindMediaType)(LPCSTR, CLIPFORMAT *);
 static HRESULT (WINAPI *pRegisterMediaTypeClass)(LPBC, UINT, const LPCSTR *, CLSID *, DWORD);
@@ -58,6 +59,7 @@ static void TestClasses(void)
     LPCSTR Names[] = { "application/x-lnt-one", "application/x-lnt-media" };
     CLSID Classes[] = { ClassA, ClassB }, Class;
     IBindCtx *First, *Second;
+    WCHAR KeyName[64];
     HRESULT hr;
 
     hr = CreateBindCtx(0, &First);
@@ -86,6 +88,8 @@ static void TestClasses(void)
     hr = pFindMediaTypeClass(First, Names[0], &Class, 0);
     ok(hr == S_OK && IsEqualGUID(&Class, &ClassC), "not replaced, hr %08lx\n", hr);
 
+    if (!ReplaceRoot(HKEY_CLASSES_ROOT, KeyName))
+        goto Cleanup;
     SetClassValue(MIME_KEY, L"CLSID", L"{1C0D5A10-5F2E-4B7A-9101-223344556671}");
     SetClassValue(L".lntmt", NULL, L"LiberNT.MediaTypeTest");
     SetClassValue(L"LiberNT.MediaTypeTest\\CLSID", NULL, L"{1C0D5A12-5F2E-4B7A-9101-223344556673}");
@@ -101,14 +105,12 @@ static void TestClasses(void)
     hr = GetClassFileOrMime(NULL, NULL, NULL, 0, NULL, 0, &Class);
     ok(hr == E_INVALIDARG, "hr %08lx\n", hr);
 
-    RegDeleteKeyW(HKEY_CLASSES_ROOT, MIME_KEY);
-    RegDeleteKeyW(HKEY_CLASSES_ROOT, L".lntmt");
-    RegDeleteKeyW(HKEY_CLASSES_ROOT, L"LiberNT.MediaTypeTest\\CLSID");
-    RegDeleteKeyW(HKEY_CLASSES_ROOT, L"LiberNT.MediaTypeTest");
+    RestoreRoot(HKEY_CLASSES_ROOT, KeyName);
 
     hr = pGetClassURL(L"http://www.example.com/", &Class);
     ok(hr == E_NOTIMPL, "hr %08lx\n", hr);
 
+Cleanup:
     IBindCtx_Release(First);
     IBindCtx_Release(Second);
 }
