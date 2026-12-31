@@ -427,6 +427,10 @@ extern void func_NamedPipeAttribute(void);
 extern void func_ObjectCreation(void);
 extern void func_ReplacePartitionUnit(void);
 extern void func_LoadStringByReference(void);
+extern void func_ProfileSections(void);
+extern void func_ThreadpoolHelpers(void);
+extern void func_ProcessModules(void);
+extern void func_SmallHelpers(void);
 const struct test winetest_testlist[] =
 {
     { "ActCtxInformation", func_ActCtxInformation },
@@ -852,5 +856,9 @@ const struct test winetest_testlist[] =
     { "LocaleDisplayName", func_LocaleDisplayName },
     { "FileOperations", func_FileOperations },
     { "FileMappingAccess", func_FileMappingAccess },
+    { "ProfileSections", func_ProfileSections },
+    { "ThreadpoolHelpers", func_ThreadpoolHelpers },
+    { "ProcessModules", func_ProcessModules },
+    { "SmallHelpers", func_SmallHelpers },
     { 0, 0 }
 };
