@@ -10,6 +10,7 @@
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
+#include <disposable.h>
 
 static const UCHAR FirstMac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
 static const UCHAR SecondMac[6] = { 0x02, 0x66, 0x77, 0x88, 0x99, 0xaa };
@@ -41,6 +42,28 @@ FindEntry(DWORD Interface, DWORD Address, PMIB_IPNETROW Row)
     if (Table)
         HeapFree(GetProcessHeap(), 0, Table);
     return Found;
+}
+
+/* Only the flush drops entries that the test did not make */
+static VOID
+TestFlush(PMIB_IPNETROW Row)
+{
+    MIB_IPNETROW Found;
+    DWORD Error;
+
+    if (!IsDisposableMachine())
+        return;
+    Error = CreateIpNetEntry(Row);
+    ok(Error == NO_ERROR, "Error %lu\n", Error);
+    if (Error)
+        return;
+    Error = FlushIpNetTable(Row->dwIndex);
+    ok(Error == NO_ERROR, "Error %lu\n", Error);
+    if (FindEntry(Row->dwIndex, Row->dwAddr, &Found))
+    {
+        ok(FALSE, "The entry survived FlushIpNetTable\n");
+        DeleteIpNetEntry(Row);
+    }
 }
 
 static DWORD
@@ -89,6 +112,11 @@ START_TEST(ArpEntries)
     Row.dwIndex = Interface;
     Row.dwAddr = htonl(0xc0000237);
     Row.dwType = MIB_IPNET_TYPE_STATIC;
+    if (FindEntry(Interface, Row.dwAddr, &Found))
+    {
+        skip("The test address is in use\n");
+        return;
+    }
     ok(CreateIpNetEntry(&Row) == ERROR_INVALID_PARAMETER, "An entry without a physical address was accepted\n");
     Row.dwPhysAddrLen = sizeof(FirstMac);
     memcpy(Row.bPhysAddr, FirstMac, sizeof(FirstMac));
@@ -100,6 +128,8 @@ START_TEST(ArpEntries)
         return;
     }
     ok(Error == NO_ERROR, "Error %lu\n", Error);
+    if (Error)
+        return;
     ok(FindEntry(Interface, Row.dwAddr, &Found), "The new entry is not in the table\n");
     ok(Found.dwType == MIB_IPNET_TYPE_STATIC, "Type %lu\n", Found.dwType);
     ok(Found.dwPhysAddrLen == sizeof(FirstMac) && !memcmp(Found.bPhysAddr, FirstMac, sizeof(FirstMac)),
@@ -113,14 +143,12 @@ START_TEST(ArpEntries)
 
     Error = DeleteIpNetEntry(&Row);
     ok(Error == NO_ERROR, "Error %lu\n", Error);
+    if (Error)
+        return;
     ok(!FindEntry(Interface, Row.dwAddr, &Found), "The deleted entry is still in the table\n");
     ok(DeleteIpNetEntry(&Row) != NO_ERROR, "A missing entry was deleted\n");
 
-    Error = CreateIpNetEntry(&Row);
-    ok(Error == NO_ERROR, "Error %lu\n", Error);
-    Error = FlushIpNetTable(Interface);
-    ok(Error == NO_ERROR, "Error %lu\n", Error);
-    ok(!FindEntry(Interface, Row.dwAddr, &Found), "The entry survived FlushIpNetTable\n");
+    TestFlush(&Row);
 
     Row.dwIndex = 0x7ffffffe;
     ok(CreateIpNetEntry(&Row) == ERROR_INVALID_PARAMETER, "An unknown interface was accepted\n");
