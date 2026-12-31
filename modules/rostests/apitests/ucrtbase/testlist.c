@@ -596,6 +596,7 @@ extern void func_o_time(void);
 extern void func_o_memory(void);
 extern void func_o_console(void);
 extern void func_SpawnEnvironment(void);
+extern void func_o_process(void);
 
 const struct test winetest_testlist[] =
 {
@@ -1191,5 +1192,6 @@ const struct test winetest_testlist[] =
     { "o_memory", func_o_memory },
     { "o_console", func_o_console },
     { "SpawnEnvironment", func_SpawnEnvironment },
+    { "o_process", func_o_process },
     { 0, 0 }
 };
