@@ -12,6 +12,7 @@ extern void func_FlatImage(void);
 extern void func_FlatMetafile(void);
 extern void func_FlatPath(void);
 extern void func_FlatPen(void);
+extern void func_FlatRest(void);
 
 const struct test winetest_testlist[] =
 {
@@ -26,5 +27,6 @@ const struct test winetest_testlist[] =
     { "FlatMetafile", func_FlatMetafile },
     { "FlatPath", func_FlatPath },
     { "FlatPen", func_FlatPen },
+    { "FlatRest", func_FlatRest },
     { 0, 0 }
 };

@@ -578,6 +578,8 @@ struct GpImageAttributes{
 #ifdef __LIBERNT__
     BOOL threshold_enabled[ColorAdjustTypeCount];
     REAL threshold[ColorAdjustTypeCount];
+    BOOL channel_enabled[ColorAdjustTypeCount];
+    ColorChannelFlags channel[ColorAdjustTypeCount];
 #endif
     enum imageattr_noop noop[ColorAdjustTypeCount];
 };

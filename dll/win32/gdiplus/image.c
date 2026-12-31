@@ -4739,8 +4739,106 @@ GpStatus WINGDIPAPI GdipLoadImageFromStreamICM(IStream* stream, GpImage **image)
     return GdipLoadImageFromStream(stream, image);
 }
 
+#ifdef __LIBERNT__
+/* Takes the properties out of the file, so that they can be changed. */
+static GpStatus cache_properties(GpBitmap *bitmap)
+{
+    UINT size = 0, count = 0;
+    PropertyItem *items;
+    GpStatus status;
+
+    if (bitmap->prop_item)
+        return Ok;
+
+    status = GdipGetPropertySize(&bitmap->image, &size, &count);
+    if (status != Ok)
+        return status;
+
+    items = malloc(max(size, sizeof(*items)));
+    if (!items)
+        return OutOfMemory;
+
+    if (count)
+    {
+        status = GdipGetAllPropertyItems(&bitmap->image, size, count, items);
+        if (status != Ok)
+        {
+            free(items);
+            return status;
+        }
+    }
+
+    bitmap->prop_item = items;
+    bitmap->prop_count = count;
+    return Ok;
+}
+
+/* Puts item at the index, which may be one past the last, or removes the index when there is no item. */
+static GpStatus replace_property(GpBitmap *bitmap, UINT index, const PropertyItem *item)
+{
+    UINT count = bitmap->prop_count, i, out = 0;
+    PropertyItem *items;
+    SIZE_T size;
+    BYTE *value;
+
+    if (index == count) count++;
+    size = (SIZE_T)count * sizeof(*items) + (item ? item->length : 0);
+    for (i = 0; i < bitmap->prop_count; i++)
+        if (i != index) size += bitmap->prop_item[i].length;
+
+    items = malloc(size);
+    if (!items)
+        return OutOfMemory;
+
+    if (!item) count--;
+    value = (BYTE *)(items + count);
+    for (i = 0; i < count + !item; i++)
+    {
+        const PropertyItem *from = i == index ? item : &bitmap->prop_item[i];
+
+        if (!from) continue;
+        items[out] = *from;
+        items[out].value = value;
+        if (from->length) memcpy(value, from->value, from->length);
+        value += from->length;
+        out++;
+    }
+
+    free(bitmap->prop_item);
+    bitmap->prop_item = items;
+    bitmap->prop_count = count;
+    return Ok;
+}
+#endif
+
 GpStatus WINGDIPAPI GdipRemovePropertyItem(GpImage *image, PROPID propId)
 {
+#ifdef __LIBERNT__
+    GpBitmap *bitmap = (GpBitmap *)image;
+    GpStatus status;
+    UINT i;
+
+    TRACE("(%p,%lu)\n", image, propId);
+
+    if (!image)
+        return InvalidParameter;
+
+    if (image->type != ImageTypeBitmap)
+    {
+        FIXME("Not implemented for type %d\n", image->type);
+        return NotImplemented;
+    }
+
+    status = cache_properties(bitmap);
+    if (status != Ok)
+        return status;
+
+    for (i = 0; i < bitmap->prop_count; i++)
+        if (bitmap->prop_item[i].id == propId)
+            return replace_property(bitmap, i, NULL);
+
+    return PropertyNotFound;
+#else
     static int calls;
 
     TRACE("(%p,%lu)\n", image, propId);
@@ -4752,10 +4850,39 @@ GpStatus WINGDIPAPI GdipRemovePropertyItem(GpImage *image, PROPID propId)
         FIXME("not implemented\n");
 
     return NotImplemented;
+#endif
 }
 
 GpStatus WINGDIPAPI GdipSetPropertyItem(GpImage *image, GDIPCONST PropertyItem* item)
 {
+#ifdef __LIBERNT__
+    GpBitmap *bitmap = (GpBitmap *)image;
+    GpStatus status;
+    UINT i;
+
+    if (!image || !item) return InvalidParameter;
+
+    TRACE("(%p,%p:%#lx,%u,%lu,%p)\n", image, item, item->id, item->type, item->length, item->value);
+
+    if (image->type != ImageTypeBitmap)
+    {
+        FIXME("Not implemented for type %d\n", image->type);
+        return NotImplemented;
+    }
+    if (item->length && !item->value)
+        return InvalidParameter;
+
+    status = cache_properties(bitmap);
+    if (status != Ok)
+        return status;
+
+    for (i = 0; i < bitmap->prop_count; i++)
+        if (bitmap->prop_item[i].id == item->id)
+            break;
+
+    /* TODO: write changed properties when the image is saved */
+    return replace_property(bitmap, i, item);
+#else
     static int calls;
 
     if (!image || !item) return InvalidParameter;
@@ -4766,6 +4893,7 @@ GpStatus WINGDIPAPI GdipSetPropertyItem(GpImage *image, GDIPCONST PropertyItem* 
         FIXME("not implemented\n");
 
     return Ok;
+#endif
 }
 
 GpStatus WINGDIPAPI GdipSaveImageToFile(GpImage *image, GDIPCONST WCHAR* filename,

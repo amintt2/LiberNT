@@ -4208,6 +4208,26 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
     return stat;
 }
 
+#ifdef __LIBERNT__
+static GpStatus enumerate_points_i(GpGraphics *graphics, GDIPCONST GpMetafile *metafile, GDIPCONST GpPoint *dest,
+    INT count, GDIPCONST GpRectF *src, Unit src_unit, EnumerateMetafileProc callback, VOID *cb_data,
+    GDIPCONST GpImageAttributes *attrs)
+{
+    GpPointF points[3];
+    INT i;
+
+    if (!graphics || !metafile || !dest || count != 3) return InvalidParameter;
+
+    for (i = 0; i < count; i++)
+    {
+        points[i].X = dest[i].X;
+        points[i].Y = dest[i].Y;
+    }
+    return GdipEnumerateMetafileSrcRectDestPoints(graphics, metafile, points, count, src, src_unit,
+        callback, cb_data, attrs);
+}
+#endif
+
 GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestRect( GpGraphics *graphics,
         GDIPCONST GpMetafile *metafile, GDIPCONST GpRectF *dest,
         GDIPCONST GpRectF *src, Unit srcUnit, EnumerateMetafileProc callback,
@@ -4309,6 +4329,72 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileDestPointI(GpGraphics *graphics,
 
     return GdipEnumerateMetafileDestPoint(graphics, metafile, &ptf, callback, cb_data, attrs);
 }
+
+#ifdef __LIBERNT__
+GpStatus WINGDIPAPI GdipEnumerateMetafileDestPoints(GpGraphics *graphics,
+    GDIPCONST GpMetafile *metafile, GDIPCONST GpPointF *dest, INT count,
+    EnumerateMetafileProc callback, VOID *cb_data, GDIPCONST GpImageAttributes *attrs)
+{
+    if (!graphics || !metafile || !dest || count != 3) return InvalidParameter;
+
+    return GdipEnumerateMetafileSrcRectDestPoints(graphics, metafile, dest, count,
+        &metafile->bounds, metafile->unit, callback, cb_data, attrs);
+}
+
+GpStatus WINGDIPAPI GdipEnumerateMetafileDestPointsI(GpGraphics *graphics,
+    GDIPCONST GpMetafile *metafile, GDIPCONST GpPoint *dest, INT count,
+    EnumerateMetafileProc callback, VOID *cb_data, GDIPCONST GpImageAttributes *attrs)
+{
+    if (!metafile) return InvalidParameter;
+
+    return enumerate_points_i(graphics, metafile, dest, count, &metafile->bounds, metafile->unit,
+        callback, cb_data, attrs);
+}
+
+GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoint(GpGraphics *graphics,
+    GDIPCONST GpMetafile *metafile, GDIPCONST GpPointF *dest, GDIPCONST GpRectF *src, Unit src_unit,
+    EnumerateMetafileProc callback, VOID *cb_data, GDIPCONST GpImageAttributes *attrs)
+{
+    GpRectF destf;
+
+    if (!graphics || !metafile || !dest || !src) return InvalidParameter;
+
+    destf.X = dest->X;
+    destf.Y = dest->Y;
+    destf.Width = units_to_pixels(src->Width, src_unit, metafile->image.xres, metafile->printer_display);
+    destf.Height = units_to_pixels(src->Height, src_unit, metafile->image.yres, metafile->printer_display);
+
+    return GdipEnumerateMetafileSrcRectDestRect(graphics, metafile, &destf, src, src_unit, callback, cb_data, attrs);
+}
+
+GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPointI(GpGraphics *graphics,
+    GDIPCONST GpMetafile *metafile, GDIPCONST GpPoint *dest, GDIPCONST GpRect *src, Unit src_unit,
+    EnumerateMetafileProc callback, VOID *cb_data, GDIPCONST GpImageAttributes *attrs)
+{
+    GpPointF destf;
+    GpRectF srcf;
+
+    if (!graphics || !metafile || !dest || !src) return InvalidParameter;
+
+    destf.X = dest->X;
+    destf.Y = dest->Y;
+    set_rect(&srcf, src->X, src->Y, src->Width, src->Height);
+
+    return GdipEnumerateMetafileSrcRectDestPoint(graphics, metafile, &destf, &srcf, src_unit, callback, cb_data, attrs);
+}
+
+GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPointsI(GpGraphics *graphics,
+    GDIPCONST GpMetafile *metafile, GDIPCONST GpPoint *dest, INT count, GDIPCONST GpRect *src, Unit src_unit,
+    EnumerateMetafileProc callback, VOID *cb_data, GDIPCONST GpImageAttributes *attrs)
+{
+    GpRectF srcf;
+
+    if (!src) return InvalidParameter;
+
+    set_rect(&srcf, src->X, src->Y, src->Width, src->Height);
+    return enumerate_points_i(graphics, metafile, dest, count, &srcf, src_unit, callback, cb_data, attrs);
+}
+#endif
 
 GpStatus WINGDIPAPI GdipGetMetafileHeaderFromMetafile(GpMetafile * metafile,
     MetafileHeader * header)
@@ -5057,9 +5143,75 @@ GpStatus WINGDIPAPI GdipConvertToEmfPlusToFile(const GpGraphics* refGraphics,
                                                const WCHAR* filename, EmfType emfType,
                                                const WCHAR* description, GpMetafile** out_metafile)
 {
+#ifdef __LIBERNT__
+    HENHMETAFILE copy;
+    GpStatus stat;
+
+    TRACE("(%p, %p, %p, %s, %u, %s, %p)\n", refGraphics, metafile, conversionSuccess, debugstr_w(filename), emfType,
+        debugstr_w(description), out_metafile);
+
+    if (!filename) return InvalidParameter;
+
+    stat = GdipConvertToEmfPlus(refGraphics, metafile, conversionSuccess, emfType, description, out_metafile);
+    if (stat != Ok) return stat;
+
+    copy = CopyEnhMetaFileW((*out_metafile)->hemf, filename);
+    if (copy)
+    {
+        DeleteEnhMetaFile(copy);
+        return Ok;
+    }
+    GdipDisposeImage(&(*out_metafile)->image);
+    *out_metafile = NULL;
+    return GenericError;
+#else
     FIXME("stub: %p, %p, %p, %p, %u, %p, %p\n", refGraphics, metafile, conversionSuccess, filename, emfType, description, out_metafile);
     return NotImplemented;
+#endif
 }
+
+#ifdef __LIBERNT__
+GpStatus WINGDIPAPI GdipConvertToEmfPlusToStream(const GpGraphics *refGraphics,
+    GpMetafile *metafile, BOOL *conversionSuccess, IStream *stream, EmfType emfType,
+    const WCHAR *description, GpMetafile **out_metafile)
+{
+    BYTE *bits = NULL;
+    GpStatus stat;
+    ULONG written;
+    HRESULT hr;
+    UINT size;
+
+    TRACE("(%p, %p, %p, %p, %u, %s, %p)\n", refGraphics, metafile, conversionSuccess, stream, emfType,
+        debugstr_w(description), out_metafile);
+
+    if (!stream) return InvalidParameter;
+
+    stat = GdipConvertToEmfPlus(refGraphics, metafile, conversionSuccess, emfType, description, out_metafile);
+    if (stat != Ok) return stat;
+
+    size = GetEnhMetaFileBits((*out_metafile)->hemf, 0, NULL);
+    if (!size)
+        stat = GenericError;
+    else if (!(bits = malloc(size)))
+        stat = OutOfMemory;
+    else if (GetEnhMetaFileBits((*out_metafile)->hemf, size, bits) != size)
+        stat = GenericError;
+    else
+    {
+        hr = IStream_Write(stream, bits, size, &written);
+        if (FAILED(hr)) stat = hresult_to_status(hr);
+        else if (written != size) stat = GenericError;
+    }
+    free(bits);
+
+    if (stat != Ok)
+    {
+        GdipDisposeImage(&(*out_metafile)->image);
+        *out_metafile = NULL;
+    }
+    return stat;
+}
+#endif
 
 static GpStatus METAFILE_CreateCompressedImageStream(GpImage *image, IStream **stream, DWORD *size)
 {
