@@ -734,6 +734,8 @@ BEGIN
     IDS_PAGE_LOCKSCREEN "ロック画面"
     IDS_LOCKSCREEN_DESC "アイドル時のスクリーン セーバーとサインイン"
     IDS_LOCKSCREEN_KEYWORDS "スクリーン セーバー アイドル ロック サインイン 再開 screen saver screensaver idle lock sign-in resume"
+    IDS_AUTO_LOCK "自動的にロックする"
+    IDS_AUTO_LOCK_DESC "キーボードやマウスの操作がないままこの時間が過ぎるとロックします。動画の再生中は延期されます。スリープ時とカバーを閉じたときは常にロックします。"
     IDS_SCREEN_SAVER "スクリーン セーバー"
     IDS_SCREEN_SAVER_DESC "PC がアイドル状態のときに表示されます"
     IDS_SCREEN_SAVER_WAIT "開始までの時間"

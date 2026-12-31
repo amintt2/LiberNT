@@ -734,6 +734,8 @@ BEGIN
     IDS_PAGE_LOCKSCREEN "Écran de verrouillage"
     IDS_LOCKSCREEN_DESC "Écran de veille et connexion après une période d'inactivité"
     IDS_LOCKSCREEN_KEYWORDS "écran de veille économiseur inactivité verrouillage connexion reprise screen saver screensaver lock idle sign-in resume"
+    IDS_AUTO_LOCK "Verrouiller automatiquement"
+    IDS_AUTO_LOCK_DESC "Après cette durée sans clavier ni souris. Une vidéo en cours la retarde. La veille et la fermeture du capot verrouillent toujours."
     IDS_SCREEN_SAVER "Écran de veille"
     IDS_SCREEN_SAVER_DESC "Affiché lorsque le PC est inactif"
     IDS_SCREEN_SAVER_WAIT "Démarrer après"

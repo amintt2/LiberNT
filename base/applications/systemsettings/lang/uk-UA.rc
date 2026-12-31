@@ -728,6 +728,8 @@ BEGIN
     IDS_PAGE_LOCKSCREEN "Екран блокування"
     IDS_LOCKSCREEN_DESC "Заставка та вхід після простою"
     IDS_LOCKSCREEN_KEYWORDS "заставка очікування блокування вхід відновлення"
+    IDS_AUTO_LOCK "Блокувати автоматично"
+    IDS_AUTO_LOCK_DESC "Після цього часу без клавіатури та миші. Відтворення відео відкладає блокування. Сон і закриття кришки завжди блокують ПК."
     IDS_SCREEN_SAVER "Заставка"
     IDS_SCREEN_SAVER_DESC "Показується, коли ПК простоює"
     IDS_SCREEN_SAVER_WAIT "Запускати через"
