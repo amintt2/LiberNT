@@ -106,6 +106,7 @@ list(APPEND SOURCE
     ShellExecuteLink.cpp
     ShellApplicationScript.cpp
     ShellExtensionNames.cpp
+    ShellExecuteLongName.cpp
     ShellExecuteUrlExe.cpp
     #ShellExecuteW.cpp # Broke on Windows
     ShellHook.cpp

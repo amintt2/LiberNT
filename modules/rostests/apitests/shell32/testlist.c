@@ -132,6 +132,7 @@ extern void func_ShellExecuteEx(void);
 extern void func_ShellExecuteSlash(void);
 extern void func_TimeDateApplet(void);
 extern void func_ShellExecuteLink(void);
+extern void func_ShellExecuteLongName(void);
 extern void func_ShellExecuteUrlExe(void);
 extern void func_ShellExecuteW(void);
 extern void func_ShellHook(void);
@@ -331,6 +332,7 @@ const struct test winetest_testlist[] =
     { "ShellExecuteSlash", func_ShellExecuteSlash },
     { "TimeDateApplet", func_TimeDateApplet },
     { "ShellExecuteLink", func_ShellExecuteLink },
+    { "ShellExecuteLongName", func_ShellExecuteLongName },
     { "ShellExecuteUrlExe", func_ShellExecuteUrlExe },
     //{ "ShellExecuteW", func_ShellExecuteW }, Broke on Windows
     { "ShellHook", func_ShellHook },
