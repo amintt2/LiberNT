@@ -19,17 +19,25 @@ The file system makes the decision, not the service: `IsListed` opens the folder
 
 The service reads all names of a fixed NTFS volume once, and then only the change journal. It does so when somebody searches, not all the time. If the journal has lost changes, the names are read again in the background and the answers carry `SEARCH_FILES_INCOMPLETE` until then.
 
+## When an answer ends
+
+Refused names do not count. The service goes on to the next names until it has as many as the client asked for, no names are left, 1.5 seconds have passed or the client has gone.
+
+`SEARCH_FILES_MORE` says that more results may exist. It is set when the answer is full or the time is over. A full answer always carries it, whether the names after it are allowed, refused or missing, so it does not tell which. The search bar shows it as a line of text.
+
+## Volumes stay free
+
 It keeps no volume open between two searches, so a volume can be locked or ejected.
 
 ## Who may ask
 
-Only users who are logged on at this computer, through the pipe `\\.\pipe\LiberNT.Search`. Connections from the network are refused. A client checks that the pipe belongs to the system before it sends what was typed.
+Only users who are logged on at this computer, through the pipe `\\.\pipe\LiberNT.Search`. Connections from the network are refused. A user has two of the eight connections at most (`USER_LIMIT`), counted before the first request, and a connection that asks nothing for 10 seconds ends. A client checks that the pipe belongs to the system before it sends what was typed.
 
 ## Known gaps
 
 - The service is disabled (`Start` is 4) until `lntindex_apitest` has passed on a running system. Without it the search bar finds recent files only.
-- A search looks at the 512 best names of a volume. If all of them are refused, allowed names after them are not found.
-- The time of an answer grows with the number of refused names. It can hint that such names exist, but not what they are.
+- The time of an answer grows with the number of refused names, and an empty answer can end because of the time. Both can hint that such names exist, but not what they are.
+- Four users at once can take all connections. Others then find recent files only until one of them ends.
 - Volumes with another file system are not searched.
 
 ## Source

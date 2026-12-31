@@ -10,6 +10,9 @@
 #include <aclapi.h>
 #include <libernt/searchfiles.h>
 
+#define CONNECT_TRIES 5
+#define CONNECT_PAUSE_MS 50
+
 /* Another program could serve the name before the service does, and would read what is typed */
 static BOOL
 IsServedBySystem(HANDLE Pipe)
@@ -73,10 +76,11 @@ IsReplyValid(const SEARCH_FILES_REQUEST *Request, const SEARCH_FILES_REPLY *Repl
 }
 
 DWORD
-SearchFilesAsk(HANDLE Pipe, const SEARCH_FILES_REQUEST *Request, SEARCH_FILES_REPLY *Buffer, DWORD Size, DWORD Timeout)
+SearchFilesAsk(HANDLE Pipe, const SEARCH_FILES_REQUEST *Request, SEARCH_FILES_REPLY *Buffer, DWORD Size, HANDLE Cancel, DWORD Timeout)
 {
     OVERLAPPED Overlapped = { 0 };
-    DWORD Read = 0, Error = ERROR_SUCCESS;
+    DWORD Read = 0, Error = ERROR_SUCCESS, Wait;
+    HANDLE Events[2];
 
     Overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!Overlapped.hEvent)
@@ -87,10 +91,13 @@ SearchFilesAsk(HANDLE Pipe, const SEARCH_FILES_REQUEST *Request, SEARCH_FILES_RE
     }
     else
     {
-        if (WaitForSingleObject(Overlapped.hEvent, Timeout) != WAIT_OBJECT_0)
+        Events[0] = Overlapped.hEvent;
+        Events[1] = Cancel;
+        Wait = WaitForMultipleObjects(Cancel ? 2 : 1, Events, FALSE, Timeout);
+        if (Wait != WAIT_OBJECT_0)
         {
             CancelIoEx(Pipe, &Overlapped);
-            Error = ERROR_TIMEOUT;
+            Error = Wait == WAIT_OBJECT_0 + 1 ? ERROR_CANCELLED : ERROR_TIMEOUT;
         }
         if (!GetOverlappedResult(Pipe, &Overlapped, &Read, TRUE) && Error == ERROR_SUCCESS)
             Error = GetLastError();
@@ -99,6 +106,29 @@ SearchFilesAsk(HANDLE Pipe, const SEARCH_FILES_REQUEST *Request, SEARCH_FILES_RE
     if (Error == ERROR_SUCCESS && !IsReplyValid(Request, Buffer, Read))
         Error = ERROR_INVALID_DATA;
     return Error;
+}
+
+DWORD
+SearchFilesQuery(const SEARCH_FILES_REQUEST *Request, SEARCH_FILES_REPLY *Buffer, DWORD Size, HANDLE Cancel, DWORD Timeout)
+{
+    DWORD Error, i;
+    HANDLE Pipe;
+
+    for (i = 1;; i++)
+    {
+        Error = SearchFilesConnect(&Pipe);
+        if (Error == ERROR_SUCCESS)
+        {
+            Error = SearchFilesAsk(Pipe, Request, Buffer, Size, Cancel, Timeout);
+            CloseHandle(Pipe);
+        }
+        if (Error == ERROR_SUCCESS || Error == ERROR_TIMEOUT || Error == ERROR_CANCELLED || Error == ERROR_FILE_NOT_FOUND || i == CONNECT_TRIES)
+            return Error;
+        if (!Cancel)
+            Sleep(CONNECT_PAUSE_MS);
+        else if (WaitForSingleObject(Cancel, CONNECT_PAUSE_MS) == WAIT_OBJECT_0)
+            return ERROR_CANCELLED;
+    }
 }
 
 const SEARCH_FILES_ENTRY *

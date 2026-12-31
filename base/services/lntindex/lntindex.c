@@ -14,11 +14,20 @@
 #include <debug.h>
 
 #define CONNECTION_LIMIT 8
-#define IDLE_TIMEOUT 30000
+#define USER_LIMIT 2
+#define IDLE_TIMEOUT 10000
 #define STOP_WAIT_HINT 5000
 /* Only the system serves the pipe. Users of this PC may ask, and nobody from the network */
 #define PIPE_SECURITY L"D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019B;;;IU)"
 
+typedef struct _CONNECTION
+{
+    HANDLE Pipe;
+    BYTE User[SECURITY_MAX_SID_SIZE];
+} CONNECTION;
+
+static CONNECTION Connections[CONNECTION_LIMIT];
+static CRITICAL_SECTION ConnectionLock;
 static HANDLE StopEvent, Slots;
 static SERVICE_STATUS_HANDLE StatusHandle;
 
@@ -61,6 +70,14 @@ FinishPipe(HANDLE Pipe, OVERLAPPED *Overlapped, BOOL Started, DWORD Timeout, DWO
     return GetOverlappedResult(Pipe, Overlapped, Size, TRUE);
 }
 
+static void
+StopImpersonating(void)
+{
+    /* The thread must never go on as the user */
+    if (!RevertToSelf())
+        TerminateProcess(GetCurrentProcess(), ERROR_CANNOT_IMPERSONATE);
+}
+
 static BOOL
 IsImpersonating(void)
 {
@@ -89,7 +106,10 @@ BuildReply(const FOUND_FILE *Files, ULONG Count, SEARCH_FILES_REPLY *Reply)
         SIZE_T Size = (FIELD_OFFSET(SEARCH_FILES_ENTRY, Path) + Characters * sizeof(WCHAR) + sizeof(ULONG) - 1) & ~(sizeof(ULONG) - 1);
 
         if (Size > USHRT_MAX || Used + Size > SEARCH_FILES_REPLY_BYTES)
+        {
+            Reply->State |= SEARCH_FILES_MORE;
             continue;
+        }
         ZeroMemory(Entry, Size);
         Entry->Size = (USHORT)Size;
         Entry->Score = (SHORT)Files[i].Score;
@@ -108,6 +128,7 @@ Answer(HANDLE Pipe, SEARCH_FILES_REQUEST *Request, SEARCH_FILES_REPLY *Reply)
     HANDLE Handles[VOLUME_COUNT];
     ULONG Limit = min(Request->Limit, SEARCH_FILES_MAX), Count = 0, i;
     SEARCH_QUERY Query;
+    BOOL Ended = FALSE;
     DWORD Size;
 
     Request->Text[ARRAYSIZE(Request->Text) - 1] = UNICODE_NULL;
@@ -120,10 +141,11 @@ Answer(HANDLE Pipe, SEARCH_FILES_REQUEST *Request, SEARCH_FILES_REPLY *Reply)
     if (Query.Count && Limit && ImpersonateNamedPipeClient(Pipe))
     {
         if (IsImpersonating())
-            Count = VolumesFind(Handles, &Query, Files, Limit);
-        /* The thread must never go on as the user */
-        if (!RevertToSelf())
-            TerminateProcess(GetCurrentProcess(), ERROR_CANNOT_IMPERSONATE);
+            Count = VolumesFind(Handles, &Query, Files, Limit, Pipe, &Ended);
+        /* A full answer always says so, for whether the names after it were refused is nobody's business */
+        if (Ended || Count == Limit)
+            Reply->State |= SEARCH_FILES_MORE;
+        StopImpersonating();
     }
     for (i = 0; i < VOLUME_COUNT; i++)
     {
@@ -136,10 +158,71 @@ Answer(HANDLE Pipe, SEARCH_FILES_REQUEST *Request, SEARCH_FILES_REPLY *Reply)
     return Size;
 }
 
+static BOOL
+ReadUser(HANDLE Pipe, PSID User)
+{
+    BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    HANDLE Token = NULL;
+    BOOL Read = FALSE;
+    DWORD Size;
+
+    if (!ImpersonateNamedPipeClient(Pipe))
+        return FALSE;
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token))
+        Token = NULL;
+    StopImpersonating();
+    if (Token)
+    {
+        Read = GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Size) &&
+               CopySid(SECURITY_MAX_SID_SIZE, User, ((TOKEN_USER *)Buffer)->User.Sid);
+        CloseHandle(Token);
+    }
+    return Read;
+}
+
+/* The user is known before the first request, so that connections that never ask count too */
+static CONNECTION *
+AddConnection(HANDLE Pipe)
+{
+    BYTE User[SECURITY_MAX_SID_SIZE];
+    CONNECTION *Free = NULL;
+    ULONG Count = 0, i;
+
+    if (!ReadUser(Pipe, User))
+        return NULL;
+    EnterCriticalSection(&ConnectionLock);
+    for (i = 0; i < CONNECTION_LIMIT; i++)
+    {
+        if (!Connections[i].Pipe)
+            Free = &Connections[i];
+        else if (EqualSid(Connections[i].User, User))
+            Count++;
+    }
+    if (Count >= USER_LIMIT)
+        Free = NULL;
+    if (Free)
+    {
+        Free->Pipe = Pipe;
+        CopySid(sizeof(Free->User), Free->User, User);
+    }
+    LeaveCriticalSection(&ConnectionLock);
+    return Free;
+}
+
+static void
+RemoveConnection(CONNECTION *Connection)
+{
+    EnterCriticalSection(&ConnectionLock);
+    Connection->Pipe = NULL;
+    LeaveCriticalSection(&ConnectionLock);
+    ReleaseSemaphore(Slots, 1, NULL);
+}
+
 static DWORD WINAPI
 ConnectionThread(PVOID Parameter)
 {
-    HANDLE Pipe = (HANDLE)Parameter;
+    CONNECTION *Connection = Parameter;
+    HANDLE Pipe = Connection->Pipe;
     SEARCH_FILES_REPLY *Reply = HeapAlloc(GetProcessHeap(), 0, SEARCH_FILES_REPLY_BYTES);
     OVERLAPPED Overlapped = { 0 };
     SEARCH_FILES_REQUEST Request;
@@ -159,7 +242,7 @@ ConnectionThread(PVOID Parameter)
     HeapFree(GetProcessHeap(), 0, Reply);
     DisconnectNamedPipe(Pipe);
     CloseHandle(Pipe);
-    ReleaseSemaphore(Slots, 1, NULL);
+    RemoveConnection(Connection);
     return 0;
 }
 
@@ -188,6 +271,7 @@ Serve(void)
     SECURITY_ATTRIBUTES Security = { sizeof(Security) };
     HANDLE Waits[] = { StopEvent, Slots }, Pipe, Next, Thread;
     OVERLAPPED Overlapped = { 0 };
+    CONNECTION *Connection;
     DWORD Error = NO_ERROR;
 
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(PIPE_SECURITY, SDDL_REVISION_1, &Security.lpSecurityDescriptor, NULL))
@@ -198,7 +282,8 @@ Serve(void)
         Error = GetLastError();
     while (Pipe != INVALID_HANDLE_VALUE && WaitForMultipleObjects(ARRAYSIZE(Waits), Waits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1)
     {
-        if (!WaitForClient(Pipe, &Overlapped))
+        Connection = WaitForClient(Pipe, &Overlapped) ? AddConnection(Pipe) : NULL;
+        if (!Connection)
         {
             DisconnectNamedPipe(Pipe);
             ReleaseSemaphore(Slots, 1, NULL);
@@ -208,7 +293,7 @@ Serve(void)
         Next = CreateInstance(&Security, 0);
         if (Next == INVALID_HANDLE_VALUE)
             Error = GetLastError();
-        Thread = CreateThread(NULL, 0, ConnectionThread, Pipe, 0, NULL);
+        Thread = CreateThread(NULL, 0, ConnectionThread, Connection, 0, NULL);
         if (Thread)
         {
             CloseHandle(Thread);
@@ -216,7 +301,7 @@ Serve(void)
         else
         {
             CloseHandle(Pipe);
-            ReleaseSemaphore(Slots, 1, NULL);
+            RemoveConnection(Connection);
         }
         Pipe = Next;
     }
@@ -240,6 +325,7 @@ ServiceMain(DWORD Count, PWSTR *Arguments)
     if (!StatusHandle)
         return;
     ReportState(SERVICE_START_PENDING, NO_ERROR);
+    InitializeCriticalSection(&ConnectionLock);
     StopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     Slots = CreateSemaphoreW(NULL, CONNECTION_LIMIT, CONNECTION_LIMIT, NULL);
     if (!StopEvent || !Slots || !VolumesStart(StopEvent))

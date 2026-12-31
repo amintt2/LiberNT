@@ -24,6 +24,8 @@ extern "C" {
 
 /* A volume is still being read, so that names can be missing */
 #define SEARCH_FILES_INCOMPLETE 0x01
+/* The answer is full or the search took too long. It never says that names were refused */
+#define SEARCH_FILES_MORE 0x02
 
 typedef struct _SEARCH_FILES_REQUEST
 {
@@ -51,10 +53,13 @@ typedef struct _SEARCH_FILES_ENTRY
     WCHAR Path[ANYSIZE_ARRAY];
 } SEARCH_FILES_ENTRY;
 
-/* Fails if the other end is not the service */
+/* Fails if the other end is not the service. A user has two connections at most, and one that asks nothing for 10 seconds ends */
 DWORD SearchFilesConnect(HANDLE *Pipe);
-/* Buffer holds a reply of Size bytes. Every entry in it was checked and ends with a zero */
-DWORD SearchFilesAsk(HANDLE Pipe, const SEARCH_FILES_REQUEST *Request, SEARCH_FILES_REPLY *Buffer, DWORD Size, DWORD Timeout);
+/* Buffer holds a reply of Size bytes. Every entry in it was checked and ends with a zero.
+   Cancel is an event or NULL. The connection cannot be used after a failure */
+DWORD SearchFilesAsk(HANDLE Pipe, const SEARCH_FILES_REQUEST *Request, SEARCH_FILES_REPLY *Buffer, DWORD Size, HANDLE Cancel, DWORD Timeout);
+/* Connects for one question, and again if an earlier connection of this user was still ending */
+DWORD SearchFilesQuery(const SEARCH_FILES_REQUEST *Request, SEARCH_FILES_REPLY *Buffer, DWORD Size, HANDLE Cancel, DWORD Timeout);
 const SEARCH_FILES_ENTRY *SearchFilesEntry(const SEARCH_FILES_REPLY *Reply, const SEARCH_FILES_ENTRY *Previous);
 
 #ifdef __cplusplus

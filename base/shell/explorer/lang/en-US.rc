@@ -293,4 +293,5 @@ BEGIN
     IDS_SB_COPY_PATH "Copy path"
     IDS_SB_COPY "Copy"
     IDS_SB_HINT "Enter to open  ·  Tab to filter  ·  Ctrl+K for actions"
+    IDS_SB_MORE "More results may exist"
 END

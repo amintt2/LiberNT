@@ -34,15 +34,27 @@ OpenAsUser(HANDLE Parent, PVOID Name, SIZE_T Size, ACCESS_MASK Access, ULONG Opt
 /* The file system decides about both, with the token of the user. The names of the index can be older than the folder, so the
    name must still be there. Every failure is a refusal */
 static int
-IsListed(void *Volume, uint64_t Folder, const wchar_t *Name, size_t Length)
+IsListed(void *Context, uint64_t Folder, const wchar_t *Name, size_t Length)
 {
+    VOLUME_ACCESS *Access = Context;
     HANDLE Parent, Child;
+    ULONG i;
 
     if (Length > UNICODE_STRING_MAX_CHARS || wmemchr(Name, L':', Length))
         return FALSE;
-    Parent = OpenAsUser(Volume, &Folder, sizeof(Folder), FILE_LIST_DIRECTORY, FILE_DIRECTORY_FILE | FILE_OPEN_BY_FILE_ID);
+    for (i = 0; i < Access->ClosedCount; i++)
+    {
+        if (Access->Closed[i] == Folder)
+            return FALSE;
+    }
+    Parent = OpenAsUser(Access->Volume, &Folder, sizeof(Folder), FILE_LIST_DIRECTORY, FILE_DIRECTORY_FILE | FILE_OPEN_BY_FILE_ID);
     if (!Parent)
+    {
+        Access->Closed[Access->ClosedNext] = Folder;
+        Access->ClosedNext = (Access->ClosedNext + 1) % ARRAYSIZE(Access->Closed);
+        Access->ClosedCount = min(Access->ClosedCount + 1, (ULONG)ARRAYSIZE(Access->Closed));
         return FALSE;
+    }
     Child = OpenAsUser(Parent, (PVOID)Name, Length * sizeof(WCHAR), FILE_READ_ATTRIBUTES, 0);
     NtClose(Parent);
     if (!Child)
@@ -52,7 +64,7 @@ IsListed(void *Volume, uint64_t Folder, const wchar_t *Name, size_t Length)
 }
 
 BOOL
-AccessMaySee(HANDLE Volume, PCWSTR Path, const uint64_t *Folders, SIZE_T Count, SEARCH_SEEN *Seen)
+AccessMaySee(VOLUME_ACCESS *Access, PCWSTR Path, const uint64_t *Folders, SIZE_T Count)
 {
-    return SearchMaySee(Path, Folders, Count, Seen, IsListed, Volume);
+    return SearchMaySee(Path, Folders, Count, &Access->Seen, IsListed, Access);
 }

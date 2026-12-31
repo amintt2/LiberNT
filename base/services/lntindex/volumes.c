@@ -20,8 +20,9 @@
 /* The file system holds its metadata lock while it fills one buffer */
 #define ENUM_BYTES (16 * 1024)
 #define CHANGE_BYTES (64 * 1024)
-#define HIT_COUNT 64
-#define HIT_LIMIT 512
+#define HIT_COUNT 1024
+/* Below the time that the client waits */
+#define SEARCH_MS 1500
 #define RETRY_MS (5 * 60 * 1000)
 #define NAME_REASONS (USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME | \
                       USN_REASON_BASIC_INFO_CHANGE | USN_REASON_HARD_LINK_CHANGE)
@@ -281,53 +282,94 @@ AddFile(FOUND_FILE *Files, ULONG *Count, ULONG Limit, ULONG Index, PCWSTR Path, 
     return TRUE;
 }
 
-static void
-FindInVolume(ULONG Index, HANDLE Handle, const SEARCH_QUERY *Query, FOUND_FILE *Files, ULONG *Count, ULONG Limit, PWSTR Path,
-             uint64_t *Folders, SEARCH_SEEN *Seen)
+typedef struct _VOLUME_SEARCH
 {
-    SEARCH_HIT Hits[HIT_COUNT], After;
-    SIZE_T Found = HIT_COUNT, Read, Taken = 0, i;
+    const SEARCH_QUERY *Query;
+    FOUND_FILE *Files;
+    ULONG Count;
+    ULONG Limit;
+    HANDLE Pipe;
+    ULONGLONG EndTime;
+    BOOL Ended;
+    VOLUME_ACCESS Access;
+    SEARCH_HIT Hits[HIT_COUNT];
+    uint64_t Folders[FOLDER_LIMIT];
+    WCHAR Path[PATH_CHARS];
+} VOLUME_SEARCH;
 
-    Seen->Count = Seen->Next = 0;
-    for (Read = 0; Found == HIT_COUNT && Read < HIT_LIMIT; Read += Found)
+static BOOL
+HasEnded(VOLUME_SEARCH *Search)
+{
+    if (!Search->Ended)
     {
-        EnterCriticalSection(&Volumes[Index].Lock);
-        Found = Volumes[Index].Names ? SearchNamesFind(Volumes[Index].Names, Query, Read ? &After : NULL, Hits, HIT_COUNT) : 0;
-        LeaveCriticalSection(&Volumes[Index].Lock);
+        Search->Ended = GetTickCount64() >= Search->EndTime || WaitForSingleObject(Stopping, 0) == WAIT_OBJECT_0 ||
+                        !PeekNamedPipe(Search->Pipe, NULL, 0, NULL, NULL, NULL);
+    }
+    return Search->Ended;
+}
+
+/* Refused names do not count, so the search goes on until there are enough files or no more names */
+static void
+FindInVolume(VOLUME_SEARCH *Search, ULONG Index, HANDLE Handle)
+{
+    VOLUME *Volume = &Volumes[Index];
+    SIZE_T Found = HIT_COUNT, i;
+    SEARCH_HIT After;
+    BOOL First = TRUE;
+    ULONG Taken = 0;
+
+    ZeroMemory(&Search->Access, sizeof(Search->Access));
+    Search->Access.Volume = Handle;
+    while (Found == HIT_COUNT && !HasEnded(Search))
+    {
+        EnterCriticalSection(&Volume->Lock);
+        Found = Volume->Names ? SearchNamesFind(Volume->Names, Search->Query, First ? NULL : &After, Search->Hits, HIT_COUNT) : 0;
+        LeaveCriticalSection(&Volume->Lock);
         for (i = 0; i < Found; i++)
         {
-            SIZE_T Depth;
+            const SEARCH_HIT *Hit = &Search->Hits[i];
             unsigned Flags = 0;
+            SIZE_T Depth;
 
-            EnterCriticalSection(&Volumes[Index].Lock);
-            Depth = Volumes[Index].Names ? SearchNamesPath(Volumes[Index].Names, Hits[i].Record, Path, PATH_CHARS, Folders, FOLDER_LIMIT, &Flags) : 0;
-            LeaveCriticalSection(&Volumes[Index].Lock);
-            if (!Depth || !AccessMaySee(Handle, Path, Folders, Depth, Seen))
+            if (i % 16 == 15 && HasEnded(Search))
+                return;
+            EnterCriticalSection(&Volume->Lock);
+            Depth = Volume->Names ? SearchNamesPath(Volume->Names, Hit->Record, Search->Path, PATH_CHARS, Search->Folders, FOLDER_LIMIT, &Flags) : 0;
+            LeaveCriticalSection(&Volume->Lock);
+            if (!Depth || !AccessMaySee(&Search->Access, Search->Path, Search->Folders, Depth))
                 continue;
-            if (!AddFile(Files, Count, Limit, Index, Path, Hits[i].Score, Flags) || ++Taken == Limit)
+            /* The names come in the order of their score, so none of the others can be better */
+            if (!AddFile(Search->Files, &Search->Count, Search->Limit, Index, Search->Path, Hit->Score, Flags) || ++Taken == Search->Limit)
                 return;
         }
         if (Found)
-            After = Hits[Found - 1];
+            After = Search->Hits[Found - 1];
+        First = FALSE;
     }
 }
 
 ULONG
-VolumesFind(const HANDLE Handles[VOLUME_COUNT], const SEARCH_QUERY *Query, FOUND_FILE *Files, ULONG Limit)
+VolumesFind(const HANDLE Handles[VOLUME_COUNT], const SEARCH_QUERY *Query, FOUND_FILE *Files, ULONG Limit, HANDLE Pipe, BOOL *Ended)
 {
-    PWSTR Path = HeapAlloc(GetProcessHeap(), 0, PATH_CHARS * sizeof(WCHAR));
-    uint64_t *Folders = HeapAlloc(GetProcessHeap(), 0, FOLDER_LIMIT * sizeof(uint64_t));
-    SEARCH_SEEN *Seen = HeapAlloc(GetProcessHeap(), 0, sizeof(*Seen));
-    ULONG Count = 0, i;
+    VOLUME_SEARCH *Search = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Search));
+    ULONG Count, i;
 
-    for (i = 0; Path && Folders && Seen && i < VOLUME_COUNT; i++)
+    *Ended = TRUE;
+    if (!Search)
+        return 0;
+    Search->Query = Query;
+    Search->Files = Files;
+    Search->Limit = Limit;
+    Search->Pipe = Pipe;
+    Search->EndTime = GetTickCount64() + SEARCH_MS;
+    for (i = 0; i < VOLUME_COUNT; i++)
     {
         if (Handles[i] != INVALID_HANDLE_VALUE)
-            FindInVolume(i, Handles[i], Query, Files, &Count, Limit, Path, Folders, Seen);
+            FindInVolume(Search, i, Handles[i]);
     }
-    HeapFree(GetProcessHeap(), 0, Seen);
-    HeapFree(GetProcessHeap(), 0, Folders);
-    HeapFree(GetProcessHeap(), 0, Path);
+    Count = Search->Count;
+    *Ended = Search->Ended;
+    HeapFree(GetProcessHeap(), 0, Search);
     return Count;
 }
 

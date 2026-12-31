@@ -9,9 +9,9 @@
 #include <libernt/searchfiles.h>
 #include "searchbar.h"
 
-#define ANSWER_TIMEOUT 2000
+#define ANSWER_TIMEOUT 3000
 
-CSearchFiles::CSearchFiles() : m_hWnd(NULL), m_uMsg(0), m_hEvent(NULL), m_hThread(NULL), m_Asked(0), m_Answered(0), m_bStop(FALSE)
+CSearchFiles::CSearchFiles() : m_hWnd(NULL), m_uMsg(0), m_hEvent(NULL), m_hThread(NULL), m_Asked(0), m_Answered(0), m_bMore(FALSE), m_bStop(FALSE)
 {
     InitializeCriticalSection(&m_Lock);
 }
@@ -51,7 +51,7 @@ VOID
 CSearchFiles::Ask(PCWSTR pszText)
 {
     if (!m_hEvent)
-        m_hEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+        m_hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (m_hEvent && !m_hThread)
         m_hThread = CreateThread(NULL, 0, ThreadProc, this, 0, NULL);
     if (!m_hThread)
@@ -60,12 +60,13 @@ CSearchFiles::Ask(PCWSTR pszText)
     m_Text = pszText;
     m_Asked++;
     m_Found.SetCount(0);
-    LeaveCriticalSection(&m_Lock);
+    /* This also ends a search that is under way */
     SetEvent(m_hEvent);
+    LeaveCriticalSection(&m_Lock);
 }
 
 BOOL
-CSearchFiles::Take(CAtlArray<SEARCH_ENTRY> &Found)
+CSearchFiles::Take(CAtlArray<SEARCH_ENTRY> &Found, BOOL *pbMore)
 {
     BOOL bCurrent;
 
@@ -73,6 +74,7 @@ CSearchFiles::Take(CAtlArray<SEARCH_ENTRY> &Found)
     bCurrent = m_Answered == m_Asked;
     if (bCurrent)
     {
+        *pbMore = m_bMore;
         Found.SetCount(0);
         for (SIZE_T i = 0; i < m_Found.GetCount(); i++)
             Found.Add(m_Found[i]);
@@ -103,10 +105,10 @@ CSearchFiles::Run()
         SEARCH_FILES_REQUEST Request = { SEARCH_FILES_VERSION, 0, SEARCH_FILES_MAX };
         CAtlArray<SEARCH_ENTRY> Found;
         DWORD Error;
-        HANDLE hPipe;
         BOOL bStop;
 
         EnterCriticalSection(&m_Lock);
+        ResetEvent(m_hEvent);
         bStop = m_bStop;
         Request.Id = m_Asked;
         StringCchCopyW(Request.Text, _countof(Request.Text), m_Text);
@@ -115,12 +117,7 @@ CSearchFiles::Run()
             break;
 
         /* Without the service the bar finds recent files only */
-        Error = SearchFilesConnect(&hPipe);
-        if (Error == ERROR_SUCCESS)
-        {
-            Error = SearchFilesAsk(hPipe, &Request, pReply, SEARCH_FILES_REPLY_BYTES, ANSWER_TIMEOUT);
-            CloseHandle(hPipe);
-        }
+        Error = SearchFilesQuery(&Request, pReply, SEARCH_FILES_REPLY_BYTES, m_hEvent, ANSWER_TIMEOUT);
         for (ULONG i = 0; Error == ERROR_SUCCESS && i < pReply->Count; i++)
         {
             SEARCH_ENTRY Entry;
@@ -148,6 +145,7 @@ CSearchFiles::Run()
         if (Request.Id == m_Asked)
         {
             m_Answered = Request.Id;
+            m_bMore = Error == ERROR_TIMEOUT || (Error == ERROR_SUCCESS && pReply->State);
             m_Found.SetCount(0);
             for (SIZE_T i = 0; i < Found.GetCount(); i++)
                 m_Found.Add(Found[i]);

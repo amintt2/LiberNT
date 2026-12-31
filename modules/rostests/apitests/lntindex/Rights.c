@@ -14,16 +14,21 @@
 #include <libernt/searchfiles.h>
 
 #define PASSWORD L"Index-Rights!2026"
-#define ROOT_NAME L"LntIndexTest"
+/* A letter and a colon. This volume loses its change journal, so it must hold nothing that matters */
+#define VOLUME_VARIABLE L"LIBERNT_TEST_INDEX_VOLUME"
 #define SERVICE_TIMEOUT_MS 60000
 /* The first reading of a volume can take long in a debug build */
 #define READ_TIMEOUT_MS 300000
-#define CROWD 100
+/* More than fit in one page of the service or two */
+#define CROWD 2100
+#define USER_LIMIT 2
+#define IDLE_TIMEOUT_MS 10000
 
 #define FULL_SYSTEM L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 #define FULL_EVERYONE FULL_SYSTEM L"(A;OICI;FA;;;WD)"
 
-static const PCWSTR Users[] = { L"LntIndexOne", L"LntIndexTwo" };
+static WCHAR Users[2][UNLEN + 1];
+static BOOL UserMade[2];
 static HANDLE Tokens[2];
 static PWSTR Sids[2];
 static WCHAR Root[MAX_PATH];
@@ -119,6 +124,7 @@ ConnectAs(HANDLE Token)
     return Pipe;
 }
 
+/* Without a pipe the question has a connection of its own */
 static BOOL
 AskPipe(HANDLE Pipe, PCWSTR Text)
 {
@@ -131,7 +137,8 @@ AskPipe(HANDLE Pipe, PCWSTR Text)
     ZeroMemory(Reply, sizeof(*Reply));
     do
     {
-        Error = SearchFilesAsk(Pipe, &Request, Reply, sizeof(Buffer), READ_TIMEOUT_MS);
+        Error = Pipe ? SearchFilesAsk(Pipe, &Request, Reply, sizeof(Buffer), NULL, READ_TIMEOUT_MS)
+                     : SearchFilesQuery(&Request, Reply, sizeof(Buffer), NULL, READ_TIMEOUT_MS);
         if (Error != ERROR_SUCCESS || !(Reply->State & SEARCH_FILES_INCOMPLETE))
             break;
         Sleep(200);
@@ -146,12 +153,34 @@ AskPipe(HANDLE Pipe, PCWSTR Text)
 static BOOL
 Ask(HANDLE Token, PCWSTR Text)
 {
-    HANDLE Pipe = ConnectAs(Token);
-    BOOL Answered = Pipe != INVALID_HANDLE_VALUE && AskPipe(Pipe, Text);
+    BOOL Answered;
 
-    if (Pipe != INVALID_HANDLE_VALUE)
-        CloseHandle(Pipe);
+    if (Token && !ImpersonateLoggedOnUser(Token))
+    {
+        ok(FALSE, "The user was not impersonated, error %lu\n", GetLastError());
+        return FALSE;
+    }
+    Answered = AskPipe(NULL, Text);
+    if (Token)
+        RevertToSelf();
     return Answered;
+}
+
+/* The answers of this run. An earlier run can have left files behind */
+static ULONG
+Own(void)
+{
+    const SEARCH_FILES_ENTRY *Entry = NULL;
+    SIZE_T Length = lstrlenW(Root);
+    ULONG Count = 0, i;
+
+    for (i = 0; i < Reply->Count; i++)
+    {
+        Entry = SearchFilesEntry(Reply, Entry);
+        if (!_wcsnicmp(Entry->Path, Root, Length) && Entry->Path[Length] == L'\\')
+            Count++;
+    }
+    return Count;
 }
 
 static BOOL
@@ -191,7 +220,7 @@ TestTwoUsers(void)
     EXPECT(Tokens[1], L"zqshared", L"Open\\zqshared.txt", TRUE);
     EXPECT(Tokens[0], L"zqlast", L"Private\\zqlast.txt", TRUE);
     EXPECT(Tokens[1], L"zqlast", L"Private\\zqlast.txt", FALSE);
-    ok(!Reply->Count && !Reply->State, "The answer says that something was left out: %lu names, state %lu\n", Reply->Count, Reply->State);
+    ok(!Own() && !Reply->State, "The answer says that something was left out: %lu names, state %lu\n", Own(), Reply->State);
 
     /* The folder of the file is open to everybody, and only the one above it is not */
     EXPECT(Tokens[0], L"zqdeep", L"Private\\zqinner\\zqdeep.txt", TRUE);
@@ -235,16 +264,16 @@ TestChanges(void)
     StringCchPrintfW(Rights, ARRAYSIZE(Rights), L"D:P(D;OICI;FA;;;%s)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;WD)", Sids[1]);
     SetRights(L"Changing", Rights);
     AskPipe(Pipe, L"zqchange");
-    ok(!Reply->Count, "A right that was taken away still counts on an open connection\n");
+    ok(!Own(), "A right that was taken away still counts on an open connection\n");
     MakeFile(L"Changing\\zqlater.txt");
     AskPipe(Pipe, L"zqlater");
-    ok(!Reply->Count, "A new file in a closed folder is given away\n");
+    ok(!Own(), "A new file in a closed folder is given away\n");
 
     ok(MoveFileW(Full(L"Changing\\zqlater.txt"), Full(L"Open\\zqmoved.txt")), "The file was not moved, error %lu\n", GetLastError());
     AskPipe(Pipe, L"zqmoved");
     ok(Has(L"Open\\zqmoved.txt"), "A file that was moved to an open folder is missing\n");
     AskPipe(Pipe, L"zqlater");
-    ok(!Reply->Count, "The old name of a moved file is given away\n");
+    ok(!Own(), "The old name of a moved file is given away\n");
 
     /* A folder that moves takes its files along */
     MakeFolder(L"Open\\Walker", FULL_EVERYONE);
@@ -253,11 +282,11 @@ TestChanges(void)
     ok(Has(L"Open\\Walker\\zqwalker.txt"), "A file in a new folder is missing\n");
     ok(MoveFileW(Full(L"Open\\Walker"), Full(L"Private\\Walker")), "The folder was not moved, error %lu\n", GetLastError());
     AskPipe(Pipe, L"zqwalker");
-    ok(!Reply->Count, "A file is given away after its folder went into a closed one\n");
+    ok(!Own(), "A file is given away after its folder went into a closed one\n");
 
     ok(DeleteFileW(Full(L"Open\\zqmoved.txt")), "The file was not deleted, error %lu\n", GetLastError());
     AskPipe(Pipe, L"zqmoved");
-    ok(!Reply->Count, "A deleted file is still there\n");
+    ok(!Own(), "A deleted file is still there\n");
     CloseHandle(Pipe);
 }
 
@@ -281,14 +310,14 @@ TestCrowd(void)
 
     for (i = 0; i < CROWD; i++)
     {
-        StringCchPrintfW(Name, ARRAYSIZE(Name), L"Private\\zqcrowd%03lu", i);
+        StringCchPrintfW(Name, ARRAYSIZE(Name), L"Private\\zqcrowd%04lu", i);
         MakeFile(Name);
     }
     MakeFile(L"Open\\zqcrowd with a much longer name.txt");
     EXPECT(Tokens[1], L"zqcrowd", L"Open\\zqcrowd with a much longer name.txt", TRUE);
-    ok(Reply->Count == 1, "%lu names instead of 1\n", Reply->Count);
+    ok(Own() == 1 && !Reply->State, "%lu names instead of 1, state %lu\n", Own(), Reply->State);
     if (Ask(Tokens[0], L"zqcrowd"))
-        ok(Reply->Count == SEARCH_FILES_MAX, "%lu names instead of the most\n", Reply->Count);
+        ok(Reply->Count == SEARCH_FILES_MAX && Reply->State == SEARCH_FILES_MORE, "%lu names instead of the most, state %lu\n", Reply->Count, Reply->State);
 }
 
 /* A program that is not elevated has the name of an administrator, and not the rights */
@@ -351,20 +380,112 @@ TestConnections(void)
 }
 
 static void
+TestUserLimit(void)
+{
+    SEARCH_FILES_REQUEST Request = { SEARCH_FILES_VERSION, 78, SEARCH_FILES_MAX, L"zqshared" };
+    HANDLE Pipes[USER_LIMIT], Extra = INVALID_HANDLE_VALUE;
+    DWORD Error;
+    UINT i;
+
+    /* Connections of the tests before this one may still be ending */
+    Sleep(500);
+    /* The first ones never ask anything and count all the same */
+    for (i = 0; i < USER_LIMIT; i++)
+        Pipes[i] = ConnectAs(Tokens[1]);
+    if (ImpersonateLoggedOnUser(Tokens[1]))
+    {
+        Error = SearchFilesConnect(&Extra);
+        RevertToSelf();
+        if (Error == ERROR_SUCCESS)
+        {
+            Error = SearchFilesAsk(Extra, &Request, Reply, sizeof(Buffer), NULL, READ_TIMEOUT_MS);
+            CloseHandle(Extra);
+        }
+        ok(Error != ERROR_SUCCESS && Error != ERROR_TIMEOUT, "One connection more than allowed was not refused, error %lu\n", Error);
+    }
+    EXPECT(Tokens[0], L"zqshared", L"Open\\zqshared.txt", TRUE);
+
+    Sleep(IDLE_TIMEOUT_MS + 2000);
+    for (i = 0; i < USER_LIMIT; i++)
+    {
+        if (Pipes[i] == INVALID_HANDLE_VALUE)
+            continue;
+        Error = SearchFilesAsk(Pipes[i], &Request, Reply, sizeof(Buffer), NULL, READ_TIMEOUT_MS);
+        ok(Error != ERROR_SUCCESS && Error != ERROR_TIMEOUT, "An idle connection was kept, error %lu\n", Error);
+    }
+    EXPECT(Tokens[1], L"zqshared", L"Open\\zqshared.txt", TRUE);
+    for (i = 0; i < USER_LIMIT; i++)
+    {
+        if (Pipes[i] != INVALID_HANDLE_VALUE)
+            CloseHandle(Pipes[i]);
+    }
+}
+
+/* A new name, and never a folder that was there before */
+static BOOL
+MakeRoot(WCHAR Letter)
+{
+    static ULONG Runs;
+
+    StringCchPrintfW(Root, ARRAYSIZE(Root), L"%c:\\LntIndexTest-%08lx-%lu", Letter, GetCurrentProcessId() ^ (ULONG)GetTickCount64(), ++Runs);
+    if (!CreateDirectoryW(Root, NULL))
+    {
+        ok(FALSE, "%ls was not made, error %lu\n", Root, GetLastError());
+        return FALSE;
+    }
+    SetRights(L"", FULL_EVERYONE);
+    return TRUE;
+}
+
+static BOOL
+IsIndexed(PCWSTR Drive)
+{
+    WCHAR FileSystem[16];
+
+    return GetDriveTypeW(Drive) == DRIVE_FIXED && GetVolumeInformationW(Drive, NULL, 0, NULL, NULL, NULL, FileSystem, ARRAYSIZE(FileSystem)) &&
+           !lstrcmpiW(FileSystem, L"NTFS");
+}
+
+static void
 TestLostJournal(void)
 {
-    WCHAR Volume[] = L"\\\\.\\C:";
+    WCHAR Volume[] = L"\\\\.\\C:", Letter[4], Windows[MAX_PATH], SystemName[64], Name[64], Rights[256], Drive[] = L"C:\\";
     USN_JOURNAL_DATA_V0 Journal;
     DELETE_USN_JOURNAL_DATA Delete;
     HANDLE Handle;
     DWORD Size;
     BOOL Done;
 
-    Volume[4] = Root[0];
+    if (GetEnvironmentVariableW(VOLUME_VARIABLE, Letter, ARRAYSIZE(Letter)) != 2 || Letter[1] != L':')
+    {
+        skip("Set LIBERNT_TEST_INDEX_VOLUME to the letter of a disposable NTFS volume, such as E:\n");
+        return;
+    }
+    Drive[0] = Volume[4] = Letter[0];
+    /* The names of the volumes are compared, for two letters can lead to the same one */
+    GetWindowsDirectoryW(Windows, ARRAYSIZE(Windows));
+    Windows[3] = UNICODE_NULL;
+    if (!GetVolumeNameForVolumeMountPointW(Windows, SystemName, ARRAYSIZE(SystemName)) ||
+        !GetVolumeNameForVolumeMountPointW(Drive, Name, ARRAYSIZE(Name)) || !lstrcmpiW(SystemName, Name) || !IsIndexed(Drive))
+    {
+        ok(FALSE, "%ls is the volume of the system or no fixed NTFS volume\n", Letter);
+        return;
+    }
+    if (!MakeRoot(Letter[0]))
+        return;
+    StringCchPrintfW(Rights, ARRAYSIZE(Rights), FULL_SYSTEM L"(A;OICI;FA;;;%s)", Sids[0]);
+    MakeFolder(L"Open", FULL_EVERYONE);
+    MakeFolder(L"Private", Rights);
+    MakeFile(L"Open\\zqbefore.txt");
+    EXPECT(Tokens[1], L"zqbefore", L"Open\\zqbefore.txt", TRUE);
+
     Handle = CreateFileW(Volume, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     ok(Handle != INVALID_HANDLE_VALUE, "The volume was not opened, error %lu\n", GetLastError());
     if (Handle == INVALID_HANDLE_VALUE)
+    {
+        DeleteTree(Root);
         return;
+    }
     Done = DeviceIoControl(Handle, FSCTL_QUERY_USN_JOURNAL, NULL, 0, &Journal, sizeof(Journal), &Size, NULL);
     ok(Done, "The service left no journal, error %lu\n", GetLastError());
     Delete.UsnJournalID = Journal.UsnJournalID;
@@ -378,22 +499,25 @@ TestLostJournal(void)
     MakeFile(L"Open\\zqunseen.txt");
     MakeFile(L"Private\\zqunseen.txt");
     EXPECT(Tokens[1], L"zqunseen", L"Open\\zqunseen.txt", TRUE);
-    ok(Reply->Count == 1, "%lu names instead of 1\n", Reply->Count);
+    ok(Own() == 1, "%lu names instead of 1\n", Own());
+    DeleteTree(Root);
 }
 
 static BOOL
 MakeUser(UINT Index)
 {
-    USER_INFO_1 User = { (PWSTR)Users[Index], PASSWORD, 0, USER_PRIV_USER, NULL, NULL, UF_SCRIPT | UF_DONT_EXPIRE_PASSWD };
+    USER_INFO_1 User = { NULL, PASSWORD, 0, USER_PRIV_USER, NULL, NULL, UF_SCRIPT | UF_DONT_EXPIRE_PASSWD };
     BYTE Owner[256];
     DWORD Size;
     NET_API_STATUS Error;
     BOOL Done;
 
-    NetUserDel(NULL, Users[Index]);
+    StringCchPrintfW(Users[Index], ARRAYSIZE(Users[Index]), L"LntIx%08lx%u", GetCurrentProcessId() ^ (ULONG)GetTickCount64(), Index);
+    User.usri1_name = Users[Index];
     Error = NetUserAdd(NULL, 1, (PBYTE)&User, NULL);
     ok(Error == NERR_Success, "%ls was not added, error %lu\n", Users[Index], Error);
-    if (Error != NERR_Success)
+    UserMade[Index] = Error == NERR_Success;
+    if (!UserMade[Index])
         return FALSE;
     Done = LogonUserW(Users[Index], L".", PASSWORD, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &Tokens[Index]);
     ok(Done, "%ls was not logged on, error %lu\n", Users[Index], GetLastError());
@@ -417,7 +541,7 @@ START_TEST(Rights)
     static DECLSPEC_ALIGN(8) BYTE ConfigBuffer[8192];
     QUERY_SERVICE_CONFIGW *Config = (QUERY_SERVICE_CONFIGW *)ConfigBuffer;
     SC_HANDLE Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), Service;
-    WCHAR Windows[MAX_PATH], FileSystem[16], Drive[] = L"C:\\";
+    WCHAR Windows[MAX_PATH], Drive[] = L"C:\\";
     SERVICE_STATUS Status;
     BOOL Running, Ready;
     DWORD Size;
@@ -429,13 +553,11 @@ START_TEST(Rights)
         return;
     GetWindowsDirectoryW(Windows, ARRAYSIZE(Windows));
     Drive[0] = Windows[0];
-    if (!GetVolumeInformationW(Drive, NULL, 0, NULL, NULL, NULL, FileSystem, ARRAYSIZE(FileSystem)) || lstrcmpiW(FileSystem, L"NTFS"))
+    if (!IsIndexed(Drive))
     {
         skip("The index only reads NTFS volumes\n");
         return;
     }
-    StringCchPrintfW(Root, ARRAYSIZE(Root), L"%s" ROOT_NAME, Drive);
-    DeleteTree(Root);
 
     ok(QueryServiceConfigW(Service, Config, sizeof(ConfigBuffer), &Size), "The settings were not read, error %lu\n", GetLastError());
     Running = QueryServiceStatus(Service, &Status) && Status.dwCurrentState == SERVICE_RUNNING;
@@ -449,9 +571,8 @@ START_TEST(Rights)
     ok(Ready, "The service does not run\n");
     for (i = 0; i < ARRAYSIZE(Users); i++)
         Ready = MakeUser(i) && Ready;
-    if (Ready)
+    if (Ready && MakeRoot(Drive[0]))
     {
-        MakeFolder(L"", FULL_EVERYONE);
         TestTwoUsers();
         TestListRight();
         TestChanges();
@@ -459,15 +580,17 @@ START_TEST(Rights)
         TestCrowd();
         TestRestrictedToken();
         TestConnections();
-        TestLostJournal();
+        TestUserLimit();
         DeleteTree(Root);
+        TestLostJournal();
     }
     for (i = 0; i < ARRAYSIZE(Users); i++)
     {
         if (Tokens[i])
             CloseHandle(Tokens[i]);
         LocalFree(Sids[i]);
-        NetUserDel(NULL, Users[i]);
+        if (UserMade[i])
+            NetUserDel(NULL, Users[i]);
     }
     if (!Running)
     {

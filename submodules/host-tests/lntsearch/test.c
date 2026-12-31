@@ -306,6 +306,18 @@ TestRandomNames(void)
             CHECK(Hits[j - 1].Score > Hits[j].Score || (Hits[j - 1].Score == Hits[j].Score && Hits[j - 1].Length <= Hits[j].Length),
                   "random %u is not in order", (unsigned)i);
         }
+        /* Page after page gives the same names, also when nothing of the first pages may be used */
+        for (j = 0; j < Count;)
+        {
+            SEARCH_HIT Page[37];
+            size_t Size = SearchNamesFind(Names, &Query, j ? &Hits[j - 1] : NULL, Page, 37);
+
+            CHECK(Size == (Count - j < 37 ? Count - j : 37) && !memcmp(Page, Hits + j, Size * sizeof(*Page)), "random %u: the page at %u differs",
+                  (unsigned)i, (unsigned)j);
+            if (!Size)
+                break;
+            j += Size;
+        }
     }
     SearchNamesDelete(Names);
 }

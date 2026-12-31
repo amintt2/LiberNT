@@ -67,7 +67,7 @@ public:
     /* The message says that Take has an answer */
     VOID Attach(HWND hWnd, UINT uMsg);
     VOID Ask(PCWSTR pszText);
-    BOOL Take(CAtlArray<SEARCH_ENTRY> &Found);
+    BOOL Take(CAtlArray<SEARCH_ENTRY> &Found, BOOL *pbMore);
     VOID Stop();
 
 private:
@@ -82,6 +82,7 @@ private:
     CStringW m_Text;
     ULONG m_Asked;
     ULONG m_Answered;
+    BOOL m_bMore;
     BOOL m_bStop;
     CAtlArray<SEARCH_ENTRY> m_Found;
 };

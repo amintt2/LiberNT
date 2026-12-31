@@ -30,6 +30,7 @@ enum
     SB_INDEX_FILES = 8,
     /* FIXME: take the time from the motion values that all of the shell will share */
     SB_OPEN_MS = 100,
+    SB_MORE_ITEM = 0x7FFFFFFF,
     SBM_INVOKE = WM_APP + 60,
     SBM_ICONS,
     SBM_REFRESH,
@@ -105,6 +106,9 @@ public:
     CSearchData m_Data;
     CSearchFiles m_Files;
     CAtlArray<SEARCH_ENTRY> m_IndexFiles;
+    /* The service may know more files than it gave, or the bar more than it shows */
+    BOOL m_bIndexMore;
+    BOOL m_bMore;
     CStartIcons m_Icons;
     CStringW m_Query;
     CAtlArray<SEARCH_ENTRY> m_Found;
@@ -124,7 +128,7 @@ public:
 
     CSearchBarWnd() :
         m_hwndTray(NULL), m_hwndEdit(NULL), m_hwndLabel(NULL), m_hwndBefore(NULL), m_Colors(), m_hMaterial(NULL), m_PlasmaStyle(NULL),
-        m_hbrBack(NULL), m_hEditFont(NULL), m_uFontDpi(0), m_bFrameStarted(FALSE), m_rcMonitor(), m_Height(0), m_Scope(0),
+        m_hbrBack(NULL), m_hEditFont(NULL), m_uFontDpi(0), m_bFrameStarted(FALSE), m_bIndexMore(FALSE), m_bMore(FALSE), m_rcMonitor(), m_Height(0), m_Scope(0),
         m_Selected(START_NO_ITEM), m_iHot(START_NO_ITEM), m_iPressed(START_NO_ITEM), m_ptMouse(), m_bBest(FALSE), m_bMoved(FALSE),
         m_bTracking(FALSE), m_bMenu(FALSE), m_Generation(0)
     {
@@ -174,9 +178,11 @@ public:
     {
         UINT Added = 0;
 
+        m_bMore = FALSE;
         if (m_Query.IsEmpty() || (m_Scope && g_Scopes[m_Scope] != SearchKindFile))
             return;
-        for (SIZE_T i = 0; i < m_IndexFiles.GetCount() && Added < SB_INDEX_FILES; i++)
+        m_bMore = m_bIndexMore;
+        for (SIZE_T i = 0; i < m_IndexFiles.GetCount(); i++)
         {
             BOOL bShown = FALSE;
 
@@ -189,6 +195,11 @@ public:
             }
             if (bShown)
                 continue;
+            if (Added == SB_INDEX_FILES)
+            {
+                m_bMore = TRUE;
+                break;
+            }
             m_bBest |= !m_Found.GetCount();
             m_Found.Add(m_IndexFiles[i]);
             Added++;
@@ -257,6 +268,8 @@ public:
         m_Generation++;
         m_iHot = m_iPressed = START_NO_ITEM;
         m_Items.SetCount(0);
+        if (m_bMore)
+            Limit -= Sc(SB_HEADING_HEIGHT);
         if (m_Found.GetCount())
             Next += Side;
         for (SIZE_T i = 0; i < m_Found.GetCount(); i++)
@@ -282,6 +295,11 @@ public:
         {
             AddItem(StartKindHeading, 0, Side + Sc(12), Next + Side, Right, Next + Side + Sc(SB_ROW_HEIGHT));
             Next += Side + Sc(SB_ROW_HEIGHT);
+        }
+        if (m_bMore)
+        {
+            AddItem(StartKindHeading, SB_MORE_ITEM, Side + Sc(12), Next, Right, Next + Sc(SB_HEADING_HEIGHT));
+            Next += Sc(SB_HEADING_HEIGHT);
         }
         if (m_Found.GetCount())
             Next += Side + Sc(SB_FOOTER_HEIGHT);
@@ -483,6 +501,8 @@ public:
             return (LPCWSTR)SM2Str(g_ScopeLabels[m_Scope]);
         if (Item.Kind == StartKindResult)
             return m_Found[Item.Index].Name;
+        if (Item.Index == SB_MORE_ITEM)
+            return (LPCWSTR)SM2Str(IDS_SB_MORE);
         if (Item.Index < m_Found.GetCount())
             return (LPCWSTR)SM2Str(m_Query.IsEmpty() && m_Found[Item.Index].Kind == SearchKindFile ? IDS_SP_RECENT : Heading(m_Found[Item.Index].Kind));
         Text.Format(SM2Str(IDS_SP_NORESULTS), (PCWSTR)m_Query);
@@ -776,7 +796,7 @@ public:
         INT Selected = m_Selected;
 
         /* An open menu belongs to a row, and the answer waits until it is closed */
-        if (!IsShown() || m_bMenu || m_Query.IsEmpty() || !m_Files.Take(m_IndexFiles))
+        if (!IsShown() || m_bMenu || m_Query.IsEmpty() || !m_Files.Take(m_IndexFiles, &m_bIndexMore))
             return 0;
         Search();
         if (m_bMoved)
@@ -1129,6 +1149,7 @@ public:
         m_Items.SetCount(0);
         m_Found.SetCount(0);
         m_IndexFiles.SetCount(0);
+        m_bIndexMore = FALSE;
         m_Icons.Trim(SB_KEPT_ICONS);
     }
 
