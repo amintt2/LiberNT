@@ -110,7 +110,8 @@ static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out)
     }
 
     *out = buf;
-    return S_OK;
+    buf = NULL;
+    hr = S_OK;
 
 done:
     free(buf);
