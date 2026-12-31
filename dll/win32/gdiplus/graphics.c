@@ -977,6 +977,15 @@ static BOOL color_is_gray(ARGB color)
     return (r == g) && (g == b);
 }
 
+#ifdef __LIBERNT__
+static BOOL has_own_adjustments(const GpImageAttributes *attributes, ColorAdjustType type)
+{
+    return attributes->colorkeys[type].enabled || attributes->colorremaptables[type].enabled ||
+           attributes->colormatrices[type].enabled || attributes->gamma_enabled[type] ||
+           attributes->threshold_enabled[type];
+}
+#endif
+
 /* returns preferred pixel format for the applied attributes */
 PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE data,
     UINT width, UINT height, INT stride, ColorAdjustType type, PixelFormat fmt)
@@ -1134,8 +1143,9 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
     }
 
 #ifdef __LIBERNT__
+    /* the default does not apply to a category with adjustments of its own */
     if (attributes->threshold_enabled[type] ||
-        attributes->threshold_enabled[ColorAdjustTypeDefault])
+        (attributes->threshold_enabled[ColorAdjustTypeDefault] && !has_own_adjustments(attributes, type)))
     {
         REAL limit;
 
