@@ -474,6 +474,7 @@ DwmScaleBlur(ULONG Radius, ULONG_PTR Scale)
 #define DWM_CAPTION_STATE_RESTORE          0x00000200u
 #define DWM_CAPTION_STATE_TOOLWINDOW       0x00000400u
 #define DWM_CAPTION_STATE_RIGHT(Button)    (1u << ((Button) + 11))
+#define DWM_CAPTION_STATE_HELP             0x00004000u /* the minimize button is a help button */
 #define DWM_CAPTION_STATE_VALID            0x80000000u
 
 #define DWM_BACKDROP_REGION_NONCLIENT 1u

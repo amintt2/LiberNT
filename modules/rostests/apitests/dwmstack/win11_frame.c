@@ -12,6 +12,7 @@
 #include <libernt/dwmframe.h>
 #include <libernt/dwmsettings.h>
 #include "frame_work.h"
+#include "colorpreferences.h"
 
 #define CAPTION_BAND 40
 #define OWN_COLOR 0x3060A0u
@@ -257,10 +258,13 @@ CountLightCaptionPixels(HWND Frame, BOOL InButtons)
 static VOID
 TestBlackCaption(VOID)
 {
-    DWORD Saved = DwmSettingsReadColorScheme();
-    HWND Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    COLOR_PREFERENCES Saved;
+    HWND Frame;
     UINT Count;
 
+    if (!SaveColorPreferences(&Saved))
+        return;
+    Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, FALSE, 0);
     if (!Frame)
         return;
     ok(DwmSettingsWriteColorScheme(DWM_COLOR_SCHEME_LIGHT) == ERROR_SUCCESS, "The light scheme was not written\n");
@@ -275,9 +279,7 @@ TestBlackCaption(VOID)
     ok(Count > 20, "The new title has only %u light pixels on a black caption\n", Count);
     Count = CountLightCaptionPixels(Frame, TRUE);
     ok(Count > 20, "The caption buttons have only %u light pixels on a black caption\n", Count);
-    DwmSettingsWriteColorScheme(Saved);
-    DwmSettingsNotifyThemeChange();
-    DwmSettingsBroadcastColorScheme();
+    RestoreColorPreferences(&Saved);
     DestroyWindow(Frame);
 }
 
@@ -314,15 +316,17 @@ CheckFrameScheme(HWND Frame, DWORD Scheme)
 static VOID
 TestColorSchemeChange(VOID)
 {
-    DWORD Saved = DwmSettingsReadColorScheme();
-    HWND Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    COLOR_PREFERENCES Saved;
+    HWND Frame;
 
+    if (!SaveColorPreferences(&Saved))
+        return;
+    Frame = ShowFrame(0, WS_OVERLAPPEDWINDOW, FALSE, 0);
     if (!Frame)
         return;
     CheckFrameScheme(Frame, DWM_COLOR_SCHEME_LIGHT);
     CheckFrameScheme(Frame, DWM_COLOR_SCHEME_DARK);
-    DwmSettingsWriteColorScheme(Saved);
-    SendMessageW(Frame, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet");
+    RestoreColorPreferences(&Saved);
     DestroyWindow(Frame);
 }
 
@@ -373,24 +377,104 @@ TestShortExtension(VOID)
     DestroyWindow(Frame);
 }
 
-static VOID
-TestNoHiddenHelp(VOID)
+static UINT
+CountGlyphPixels(const RECT *Button)
 {
-    HWND Frame = ShowFrame(WS_EX_CONTEXTHELP, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0);
-    TITLEBARINFOEX Bar = { sizeof(Bar) };
-    UINT Hits = 0;
-    RECT Window;
+    HDC Screen = GetDC(NULL);
+    COLORREF Back = GetPixel(Screen, Button->left + 3, (Button->top + Button->bottom) / 2);
+    UINT Count = 0;
 
-    if (!Frame)
+    for (LONG y = Button->top + 4; y < Button->bottom - 4; y++)
+    {
+        for (LONG x = Button->left + 4; x < Button->right - 4; x++)
+        {
+            COLORREF Pixel = GetPixel(Screen, x, y);
+
+            if (abs(GetRValue(Pixel) - GetRValue(Back)) + abs(GetGValue(Pixel) - GetGValue(Back)) +
+                    abs(GetBValue(Pixel) - GetBValue(Back)) > 90)
+                Count++;
+        }
+    }
+    ReleaseDC(NULL, Screen);
+    return Count;
+}
+
+static VOID
+TestHelpButton(VOID)
+{
+    static const DWORD Styles[] = { WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, WS_OVERLAPPEDWINDOW };
+    COLORREF Normal, Hot;
+    POINT Saved;
+
+    GetCursorPos(&Saved);
+    SetCursorPos(10, 10);
+    for (UINT i = 0; i < ARRAYSIZE(Styles); i++)
+    {
+        const BOOL Expected = i == 0;
+        HWND Frame = ShowFrame(WS_EX_CONTEXTHELP, Styles[i], FALSE, 0);
+        TITLEBARINFOEX Bar = { sizeof(Bar) };
+        const RECT *Help = &Bar.rgrect[4];
+        RECT Window, Bounds;
+        UINT Hits = 0, Glyph;
+        HDC Screen;
+
+        if (!Frame)
+            break;
+        GetWindowRect(Frame, &Window);
+        SendMessageW(Frame, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Bar);
+        for (LONG x = Window.left; x < Window.right; x++)
+            Hits += SendMessageW(Frame, WM_NCHITTEST, 0, MAKELPARAM(x, Window.top + 15)) == HTHELP;
+        ok((Bar.rgstate[4] & STATE_SYSTEM_INVISIBLE) == (Expected ? 0u : STATE_SYSTEM_INVISIBLE) && IsRectEmpty(Help) != Expected,
+           "Style 0x%lx: the help button is reported at %s in state 0x%lx\n", Styles[i], wine_dbgstr_rect(Help),
+           Bar.rgstate[4]);
+        ok(Hits == (UINT)(Help->right - Help->left), "Style 0x%lx: %u columns are the help button, it is %ld wide\n",
+           Styles[i], Hits, Help->right - Help->left);
+        if (Expected && !IsRectEmpty(Help))
+        {
+            ok(Help->right == Bar.rgrect[5].left, "The help button ends at %ld, the close button starts at %ld\n",
+               Help->right, Bar.rgrect[5].left);
+            ok(DwmGetWindowAttribute(Frame, DWMWA_CAPTION_BUTTON_BOUNDS, &Bounds, sizeof(Bounds)) == S_OK &&
+                   Bounds.left == Help->left - Window.left,
+               "DWMWA_CAPTION_BUTTON_BOUNDS starts at %ld without the help button at %ld\n", Bounds.left,
+               Help->left - Window.left);
+            Glyph = CountGlyphPixels(Help);
+            ok(Glyph > 8, "The help button shows %u pixels of its question mark\n", Glyph);
+            Screen = GetDC(NULL);
+            Normal = GetPixel(Screen, Help->left + 3, (Help->top + Help->bottom) / 2);
+            SendMessageW(Frame, WM_NCMOUSEMOVE, HTHELP,
+                         MAKELPARAM((Help->left + Help->right) / 2, (Help->top + Help->bottom) / 2));
+            DwmFlush();
+            DwmFlush();
+            Hot = GetPixel(Screen, Help->left + 3, (Help->top + Help->bottom) / 2);
+            ReleaseDC(NULL, Screen);
+            ok(Hot != Normal, "The help button stays 0x%06lx under the mouse\n", Normal);
+        }
+        DestroyWindow(Frame);
+    }
+    SetCursorPos(Saved.x, Saved.y);
+}
+
+/* A light system with dark programs and no DWM value comes back as it was */
+static VOID
+TestPreferencesKept(VOID)
+{
+    COLOR_PREFERENCES Saved, Mixed, After;
+
+    if (!SaveColorPreferences(&Saved))
         return;
-    GetWindowRect(Frame, &Window);
-    for (LONG x = Window.left; x < Window.right; x++)
-        Hits += SendMessageW(Frame, WM_NCHITTEST, 0, MAKELPARAM(x, Window.top + 15)) == HTHELP;
-    ok(Hits == 0, "%u columns are a help button that nothing draws\n", Hits);
-    SendMessageW(Frame, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Bar);
-    ok(IsRectEmpty(&Bar.rgrect[4]) && (Bar.rgstate[4] & STATE_SYSTEM_INVISIBLE),
-       "The help button is reported at %s in state 0x%lx\n", wine_dbgstr_rect(&Bar.rgrect[4]), Bar.rgstate[4]);
-    DestroyWindow(Frame);
+    ok(DwmSettingsSetDword(REACTOS_PERSONALIZE_KEY, L"AppsUseLightTheme", 0) == ERROR_SUCCESS &&
+           DwmSettingsSetDword(REACTOS_PERSONALIZE_KEY, L"SystemUsesLightTheme", 1) == ERROR_SUCCESS,
+       "The mixed preferences were not written\n");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, REACTOS_DWM_SETTINGS_KEY, REACTOS_DWM_COLOR_SCHEME);
+    if (SaveColorPreferences(&Mixed))
+    {
+        ok(DwmSettingsWriteColorScheme(DWM_COLOR_SCHEME_DARK) == ERROR_SUCCESS, "The dark scheme was not written\n");
+        RestoreColorPreferences(&Mixed);
+        ok(SaveColorPreferences(&After) && !memcmp(&Mixed, &After, sizeof(After)),
+           "The three preferences did not come back independently\n");
+        ok(!After.Value[2].Present, "A missing value was made permanent\n");
+    }
+    RestoreColorPreferences(&Saved);
 }
 
 static LONG
@@ -561,7 +645,8 @@ START_TEST(win11_frame)
     TestOpaquePaintButtons();
     TestColorSchemeChange();
     TestShortExtension();
-    TestNoHiddenHelp();
+    TestHelpButton();
+    TestPreferencesKept();
     TestMonitorDpi();
     TestCaptionDamage();
     UnregisterClassW(L"Win11Frame", GetModuleHandleW(NULL));

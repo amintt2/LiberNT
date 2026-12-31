@@ -81,7 +81,7 @@ DwmFrameButtonState(const DWM_WIN *Window, ULONG Button)
     return Window->CaptionState &
            (DWM_CAPTION_STATE_HOT(Button) | DWM_CAPTION_STATE_PRESSED(Button) |
             DWM_CAPTION_STATE_DISABLED(Button) | DWM_CAPTION_STATE_RESTORE |
-            DWM_CAPTION_STATE_TOOLWINDOW);
+            DWM_CAPTION_STATE_TOOLWINDOW | DWM_CAPTION_STATE_HELP);
 }
 
 static void
@@ -165,6 +165,14 @@ DwmFrameDrawFallbackButton(HDC Dc, const RECT *Rect, ULONG Button, ULONG State,
             Rectangle(Dc, CenterX - Radius, CenterY - Radius,
                       CenterX + Radius + 1, CenterY + Radius + 1);
         }
+    }
+    else if (State & DWM_CAPTION_STATE_HELP)
+    {
+        RECT Text = *Rect;
+
+        SetBkMode(Dc, TRANSPARENT);
+        SetTextColor(Dc, Foreground);
+        DrawTextW(Dc, L"?", 1, &Text, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
     else if (Button == DWM_CAPTION_BUTTON_MINIMIZE)
     {
