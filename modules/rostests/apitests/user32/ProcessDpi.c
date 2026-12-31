@@ -6,8 +6,39 @@
  */
 
 #include "precomp.h"
+#include <ndk/rtlfuncs.h>
+#include <apitest_iathook.h>
 
 typedef UINT (WINAPI *GET_PROCESS_DPI)(HANDLE);
+
+static ULONG Context;
+
+static ULONG NTAPI FixedContext(HANDLE Process)
+{
+    return Context;
+}
+
+/* The context of a system aware process has the DPI that it started with in the bits 8 to 16; the system may have
+   another one by now */
+static void TestEarlierDpi(GET_PROCESS_DPI pGetSystemDpiForProcess)
+{
+    HMODULE User32 = GetModuleHandleW(L"user32.dll");
+    UINT System = GetDpiForSystem(), Earlier = System == 144 ? 192 : 144, Kept, Unaware, PerMonitor;
+    ULONG_PTR Original;
+
+    if (!RedirectIat(User32, "win32u.dll", "NtUserGetProcessDpiAwarenessContext", (ULONG_PTR)FixedContext, &Original))
+        return;
+    Context = 0x11 | Earlier << 8;
+    Kept = pGetSystemDpiForProcess(GetCurrentProcess());
+    Context = 0x6010;
+    Unaware = pGetSystemDpiForProcess(GetCurrentProcess());
+    Context = 0x22;
+    PerMonitor = pGetSystemDpiForProcess(GetCurrentProcess());
+    RestoreIat(User32, "win32u.dll", "NtUserGetProcessDpiAwarenessContext", Original);
+    ok_int(Kept, Earlier);
+    ok_int(Unaware, USER_DEFAULT_SCREEN_DPI);
+    ok_int(PerMonitor, System);
+}
 
 START_TEST(ProcessDpi)
 {
@@ -27,6 +58,7 @@ START_TEST(ProcessDpi)
     ok_int(pGetSystemDpiForProcess(GetCurrentProcess()), System);
     ok_int(pGetSystemDpiForProcess(NULL), System);
     ok_int(pGetSystemDpiForProcess((HANDLE)0xdead), 0);
+    TestEarlierDpi(pGetSystemDpiForProcess);
 
     if (System == USER_DEFAULT_SCREEN_DPI)
     {

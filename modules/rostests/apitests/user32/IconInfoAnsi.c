@@ -7,6 +7,7 @@
 
 #include "precomp.h"
 #include <winnls.h>
+#include <tempfile.h>
 
 typedef BOOL (WINAPI *GET_ICON_INFO_A)(HICON, ICONINFOEXA *);
 
@@ -82,13 +83,14 @@ static void TestLongName(GET_ICON_INFO_A pGetIconInfoExA)
 {
     static ICON_IMAGE Image = { { sizeof(BITMAPINFOHEADER), 32, 64, 1, 1 } };
     ICON_GROUP Group = { 0, 1, 1, 32, 32, 2, 0, 1, 1, sizeof(Image), 1 };
-    WCHAR Name[201], Folder[MAX_PATH], File[MAX_PATH];
+    WCHAR Name[201], Source[MAX_PATH], Folder[MAX_PATH], File[MAX_PATH];
     DWORD Before, After;
     ICONINFOEXW Wide;
     ICONINFOEXA Info;
     HMODULE Module;
     HANDLE Update;
     HICON Icon;
+    BOOL Ret;
     int i;
 
     if (WideCharToMultiByte(CP_ACP, 0, L"\x3042", 1, NULL, 0, NULL, NULL) < 2)
@@ -98,19 +100,26 @@ static void TestLongName(GET_ICON_INFO_A pGetIconInfoExA)
     }
     for (i = 0; i < 200; i++) Name[i] = 0x3042;
     Name[200] = 0;
-    GetSystemDirectoryW(Folder, MAX_PATH);
-    lstrcatW(Folder, L"\\version.dll");
-    GetTempPathW(MAX_PATH, File);
-    lstrcatW(File, L"IconInfoAnsi.dll");
-    ok(CopyFileW(Folder, File, FALSE), "Error %lu\n", GetLastError());
-    Update = BeginUpdateResourceW(File, FALSE);
+    GetSystemDirectoryW(Source, MAX_PATH - 16);
+    lstrcatW(Source, L"\\version.dll");
+    if (!CreateTestFolder(L"IconInfo", 16, Folder))
+        return;
+    lstrcpyW(File, Folder);
+    lstrcatW(File, L"\\module.dll");
+    Ret = CopyFileW(Source, File, TRUE);
+    ok(Ret, "Error %lu\n", GetLastError());
+    Update = Ret ? BeginUpdateResourceW(File, FALSE) : NULL;
     ok(Update != NULL, "Error %lu\n", GetLastError());
+    if (!Update)
+        goto Cleanup;
     ok(UpdateResourceW(Update, (LPCWSTR)RT_GROUP_ICON, Name, 0, &Group, sizeof(Group)), "Error %lu\n", GetLastError());
     ok(UpdateResourceW(Update, (LPCWSTR)RT_ICON, MAKEINTRESOURCEW(1), 0, &Image, sizeof(Image)), "Error %lu\n", GetLastError());
     ok(EndUpdateResourceW(Update, FALSE), "Error %lu\n", GetLastError());
 
     Module = LoadLibraryExW(File, NULL, DONT_RESOLVE_DLL_REFERENCES);
     ok(Module != NULL, "Error %lu\n", GetLastError());
+    if (!Module)
+        goto Cleanup;
     Icon = LoadIconW(Module, Name);
     ok(Icon != NULL, "Error %lu\n", GetLastError());
     Wide.cbSize = sizeof(Wide);
@@ -128,7 +137,11 @@ static void TestLongName(GET_ICON_INFO_A pGetIconInfoExA)
     After = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     ok(Before != 0 && After == Before, "%lu, then %lu GDI objects\n", Before, After);
     FreeLibrary(Module);
-    DeleteFileW(File);
+
+Cleanup:
+    if (Ret)
+        ok(DeleteFileW(File), "Error %lu\n", GetLastError());
+    ok(RemoveDirectoryW(Folder), "Error %lu\n", GetLastError());
 }
 
 START_TEST(IconInfoAnsi)
