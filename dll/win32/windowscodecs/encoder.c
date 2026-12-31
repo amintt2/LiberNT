@@ -825,9 +825,15 @@ static ULONG WINAPI CommonEncoder_Release(IWICBitmapEncoder *iface)
     {
         This->lock.DebugInfo->Spare[0] = 0;
         DeleteCriticalSection(&This->lock);
+#ifdef __LIBERNT__
+        /* libtiff still writes to the stream when it closes a file that was not committed */
+        encoder_destroy(This->encoder);
+#endif
         if (This->stream)
             IStream_Release(This->stream);
+#ifndef __LIBERNT__
         encoder_destroy(This->encoder);
+#endif
         free(This);
     }
 
