@@ -364,6 +364,24 @@ void hash_table_add(struct hash_table* ht, struct hash_table_elt* elt)
     ht->num_elts++;
 }
 
+#ifdef __LIBERNT__
+void hash_table_remove(struct hash_table* ht, struct hash_table_elt* elt)
+{
+    struct hash_table_bucket*   bucket;
+    struct hash_table_elt*      prev = NULL;
+    struct hash_table_elt*      cur;
+
+    if (!ht->buckets) return;
+    bucket = &ht->buckets[hash_table_hash(elt->name, ht->num_buckets)];
+    for (cur = bucket->first; cur && cur != elt; cur = cur->next) prev = cur;
+    if (!cur) return;
+    if (prev) prev->next = elt->next;
+    else bucket->first = elt->next;
+    if (bucket->last == elt) bucket->last = prev;
+    ht->num_elts--;
+}
+#endif
+
 void hash_table_iter_init(const struct hash_table* ht, 
                           struct hash_table_iter* hti, const char* name)
 {

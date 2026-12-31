@@ -80,6 +80,9 @@ SYSTEM_INFO sysinfo;
 #endif
 
 static struct process* process_first /* = NULL */;
+#ifdef __LIBERNT__
+static HWND parent_window;
+#endif
 
 #if !defined(__LIBERNT__) || !defined(DBGHELP_STATIC_LIB)
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
@@ -711,10 +714,55 @@ BOOL WINAPI SymGetExtendedOption(IMAGEHLP_EXTENDED_OPTIONS option)
  */
 BOOL WINAPI SymSetParentWindow(HWND hwnd)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p)\n", hwnd);
+    parent_window = hwnd;
+#else
     /* Save hwnd so it can be used as parent window */
     FIXME("(%p): stub\n", hwnd);
+#endif
     return TRUE;
 }
+
+#ifdef __LIBERNT__
+/******************************************************************
+ *		SymGetParentWindow (DBGHELP.@)
+ *
+ */
+BOOL WINAPI SymGetParentWindow(HWND *hwnd)
+{
+    if (!hwnd)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    *hwnd = parent_window;
+    return TRUE;
+}
+
+/******************************************************************
+ *		SymEnumProcesses (DBGHELP.@)
+ *
+ */
+BOOL WINAPI SymEnumProcesses(PSYM_ENUMPROCESSES_CALLBACK callback, PVOID user)
+{
+    struct process *pcs, *next;
+
+    TRACE("(%p %p)\n", callback, user);
+
+    if (!callback)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    for (pcs = process_first; pcs; pcs = next)
+    {
+        next = pcs->next;
+        if (!callback(pcs->handle, user)) break;
+    }
+    return TRUE;
+}
+#endif
 
 /******************************************************************
  *		SymSetContext (DBGHELP.@)

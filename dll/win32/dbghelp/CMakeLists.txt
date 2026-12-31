@@ -34,6 +34,8 @@ if(CMAKE_CROSSCOMPILING)
         stack.c
         storage.c
         symbol.c
+        symfind.c
+        symnav.c
         type.c)
 
     if(ARCH STREQUAL "riscv64")

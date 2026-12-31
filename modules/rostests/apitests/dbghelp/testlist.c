@@ -2,6 +2,9 @@
 #define STANDALONE
 #include <wine/test.h>
 
+extern void func_SymbolSequence(void);
+extern void func_SourceLines(void);
+extern void func_FindImage(void);
 extern void func_LegacyHelpers(void);
 extern void func_MiniDumpModules(void);
 extern void func_MiniDumpSelf(void);
@@ -13,6 +16,9 @@ extern void func_TypeFromName(void);
 
 const struct test winetest_testlist[] =
 {
+    { "SymbolSequence", func_SymbolSequence },
+    { "SourceLines", func_SourceLines },
+    { "FindImage", func_FindImage },
     { "LegacyHelpers", func_LegacyHelpers },
     { "MiniDumpModules", func_MiniDumpModules },
     { "MiniDumpSelf", func_MiniDumpSelf },
