@@ -175,3 +175,14 @@ host_c_test(NAME explorer.full_screen_taskbars SOURCE t_full_screen_taskbars.cpp
                      ${CMAKE_CURRENT_BINARY_DIR}
             DEFINES _ATL_NO_EXCEPTIONS
             OPTIONS -fno-access-control)
+
+set(atlcoll "${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/atl/atlcoll.h")
+host_extract(atl_traits.inc SOURCE "${atlcoll}" BLOCKS "template<typename T>" "}")
+host_extract(atl_array.inc SOURCE "${atlcoll}" BLOCKS "class CAtlArray" "}")
+host_extract(atl_array_methods.inc SOURCE "${atlcoll}"
+    FUNCTIONS "CAtlArray< E, ETraits >::CAtlArray" "CAtlArray< E, ETraits >::~CAtlArray" "CAtlArray<E, ETraits>::Add"
+              "CAtlArray<E, ETraits>::SetCount" "CAtlArray<E, ETraits>::GetCount" "CAtlArray<E, ETraits>::GetData")
+add_executable(atl_array t_atl_array.cpp atl_traits.inc atl_array.inc atl_array_methods.inc)
+target_include_directories(atl_array PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_options(atl_array PRIVATE -Wall -Wextra -Werror)
+add_test(NAME atl.array COMMAND atl_array)

@@ -205,38 +205,25 @@ private:
 
     bool GrowAllocatedData(size_t nNewSize)
     {
+        size_t addSize = m_GrowBy > 0 ? m_GrowBy : m_AllocatedSize / 2;
+        size_t allocSize = m_AllocatedSize + addSize;
+        if (allocSize < nNewSize)
+            allocSize = nNewSize;
+        if (allocSize > (size_t)-1 / sizeof(E))
+            return false;
+
+        E* pData = (E*)malloc(allocSize * sizeof(E));
+        if (pData == NULL)
+            return false;
+
         if (m_pData)
         {
-            size_t addSize = m_GrowBy > 0 ? m_GrowBy : m_AllocatedSize / 2;
-            size_t allocSize = m_AllocatedSize + addSize;
-            if (allocSize < nNewSize)
-                allocSize = nNewSize;
-
-            E* pData = (E*)malloc(nNewSize * sizeof(E));
-
-            if (pData == NULL)
-            {
-                return false;
-            }
-
             // Copy the objects over (default implementation will just move them without calling anything
             ETraits::RelocateElements(pData, m_pData, m_Size);
-
             free(m_pData);
-            m_pData = pData;
-            m_AllocatedSize = nNewSize;
         }
-        else
-        {
-            // We need to allocate a new buffer
-            size_t allocSize = m_GrowBy > nNewSize ? m_GrowBy : nNewSize;
-            m_pData = (E*)malloc(allocSize * sizeof(E));
-            if (m_pData == NULL)
-            {
-                return false;
-            }
-            m_AllocatedSize = allocSize;
-        }
+        m_pData = pData;
+        m_AllocatedSize = allocSize;
         return true;
     }
 
@@ -339,11 +326,12 @@ bool CAtlArray<E, ETraits>::SetCount(size_t nNewSize, int nGrowBy /*= -1*/)
         if (m_pData)
         {
             DestructItems(m_pData, m_Size);
+            free(m_pData);
             m_pData = NULL;
         }
-        m_Size = m_AllocatedSize = NULL;
+        m_Size = m_AllocatedSize = 0;
     }
-    else if (nNewSize < m_AllocatedSize)
+    else if (nNewSize <= m_AllocatedSize)
     {
         if (nNewSize > m_Size)
         {
