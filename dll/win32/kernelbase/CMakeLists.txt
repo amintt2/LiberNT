@@ -30,12 +30,14 @@ add_library(kernelbase MODULE
     MemoryApi.c
     NlsScripts.c
     OfferMemory.c
+    PackageDependency.c
     PackageFamily.c
     PackageIndex.c
     PackageInfo.c
     PackageNames.c
     PackagePaths.c
     PackageReference.c
+    PackageVirtualization.c
     PssSnapshot.c
     Security.c
     StringReference.c

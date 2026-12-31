@@ -7,12 +7,11 @@
 
 #include "precomp.h"
 #include <appmodel.h>
-#include <sddl.h>
+#include "TemporaryPackage.h"
 
 #define FULL_NAME L"LiberNT.PackageQueries_1.2.3.4_x64__3m4fkjhr2ab88"
 #define FAMILY_NAME L"LiberNT.PackageQueries_3m4fkjhr2ab88"
 #define PUBLISHER L"CN=LiberNT Test"
-#define INDEX_KEY L"SOFTWARE\\LiberNT\\AppModel"
 
 typedef LONG (WINAPI *PFN_NAME_FROM_ID)(const PACKAGE_ID *, UINT32 *, PWSTR);
 typedef LONG (WINAPI *PFN_SPLIT_FAMILY)(PCWSTR, UINT32 *, PWSTR, UINT32 *, PWSTR);
@@ -203,38 +202,6 @@ WriteManifest(
     return Success;
 }
 
-/* Only a key that did not exist counts, so that the test never deletes the entry of a real package */
-static
-BOOL
-CreateIndexEntry(
-    _In_ PCWSTR Key,
-    _In_opt_ PCWSTR Folder)
-{
-    DWORD Ready = 2, Disposition;
-    HKEY Handle;
-    LONG Error;
-
-    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, Key, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &Handle,
-                            &Disposition);
-    if (Error)
-        return FALSE;
-    if (Disposition != REG_CREATED_NEW_KEY)
-    {
-        ok(FALSE, "%ls exists already\n", Key);
-        RegCloseKey(Handle);
-        return FALSE;
-    }
-    if (Folder)
-        Error = RegSetValueExW(Handle, L"Path", 0, REG_SZ, (PBYTE)Folder, (lstrlenW(Folder) + 1) * sizeof(WCHAR));
-    if (Folder && !Error)
-        Error = RegSetValueExW(Handle, L"Publisher", 0, REG_SZ, (PBYTE)PUBLISHER, sizeof(PUBLISHER));
-    if (!Error)
-        Error = RegSetValueExW(Handle, L"State", 0, REG_DWORD, (PBYTE)&Ready, sizeof(Ready));
-    RegCloseKey(Handle);
-    ok_long(Error, ERROR_SUCCESS);
-    return TRUE;
-}
-
 static
 VOID
 CheckApplications(
@@ -342,7 +309,8 @@ CheckInstalled(
     ok_int(Info->packageId.processorArchitecture, PROCESSOR_ARCHITECTURE_AMD64);
 
     Size = sizeof(Buffer);
-    ok_long(GetInfo2(Reference, PACKAGE_INFORMATION_FULL, PackagePathType_Effective, &Size, Buffer, NULL), ERROR_SUCCESS);
+    ok_long(GetInfo2(Reference, PACKAGE_INFORMATION_FULL, PackagePathType_Effective, &Size, Buffer, NULL),
+            ERROR_SUCCESS);
     ok_wstr(Info->packageId.publisher, PUBLISHER);
     ok_int(Size, Required + sizeof(PUBLISHER));
 
@@ -355,68 +323,19 @@ CheckInstalled(
     ok_long(Close(Reference), ERROR_SUCCESS);
 }
 
-/* A temporary entry in the package index of LiberNT stands for an installed package */
 static
 VOID
 TestInstalled(VOID)
 {
-    WCHAR Folder[MAX_PATH], Path[MAX_PATH + 32], PackageKey[256], UserKey[256];
-    BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     PFN_PATH GetPath = Load("GetPackagePathByFullName");
-    PWSTR Sid = NULL;
+    TEMPORARY_PACKAGE Package;
     UINT32 Length = 0;
-    HANDLE Token;
-    DWORD Size;
-    HKEY Key;
 
-    if (!GetPath)
+    if (!GetPath || !AddTemporaryPackage(FULL_NAME, PUBLISHER, &Package))
         return;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\LiberNT", 0, KEY_READ | KEY_WOW64_64KEY, &Key))
-    {
-        skip("no LiberNT package index\n");
-        return;
-    }
-    RegCloseKey(Key);
-
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
-    {
-        if (GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Size))
-            ConvertSidToStringSidW(((PTOKEN_USER)Buffer)->User.Sid, &Sid);
-        CloseHandle(Token);
-    }
-    ok(Sid != NULL, "no user SID: %lu\n", GetLastError());
-    if (!Sid)
-        return;
-
-    GetTempPathW(ARRAYSIZE(Folder), Folder);
-    StringCchPrintfW(Path, ARRAYSIZE(Path), L"PackageQueries%lu", GetCurrentProcessId());
-    StringCchCatW(Folder, ARRAYSIZE(Folder), Path);
-    StringCchPrintfW(PackageKey, ARRAYSIZE(PackageKey), INDEX_KEY L"\\Packages\\" FULL_NAME);
-    StringCchPrintfW(UserKey, ARRAYSIZE(UserKey), INDEX_KEY L"\\Users\\%s\\" FULL_NAME, Sid);
-    LocalFree(Sid);
-
-    if (!CreateDirectoryW(Folder, NULL))
-    {
-        ok(FALSE, "no folder: %lu\n", GetLastError());
-        return;
-    }
-    if (CreateIndexEntry(PackageKey, Folder))
-    {
-        if (CreateIndexEntry(UserKey, NULL))
-        {
-            ok_long(GetPath(FULL_NAME, &Length, NULL), ERROR_INSUFFICIENT_BUFFER);
-            CheckInstalled(Folder);
-            ok_long(RegDeleteKeyExW(HKEY_LOCAL_MACHINE, UserKey, KEY_WOW64_64KEY, 0), ERROR_SUCCESS);
-        }
-        ok_long(RegDeleteKeyExW(HKEY_LOCAL_MACHINE, PackageKey, KEY_WOW64_64KEY, 0), ERROR_SUCCESS);
-    }
-    else
-    {
-        skip("the package index cannot be written\n");
-    }
-    StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\AppxManifest.xml", Folder);
-    DeleteFileW(Path);
-    RemoveDirectoryW(Folder);
+    ok_long(GetPath(FULL_NAME, &Length, NULL), ERROR_INSUFFICIENT_BUFFER);
+    CheckInstalled(Package.Folder);
+    RemoveTemporaryPackage(&Package);
 }
 
 START_TEST(PackageQueries)

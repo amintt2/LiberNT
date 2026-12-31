@@ -60,6 +60,7 @@ list(APPEND SOURCE
     NamedPipeAttribute.c
     ObjectCreation.c
     OfferVirtualMemory.c
+    PackageDependency.c
     PackageInfo.c
     BackupSemanticsAccess.c
     FileSecurityCache.c
@@ -308,6 +309,7 @@ list(APPEND SOURCE
     PackageInfoReference.c
     PackageNames.c
     PackageQueries.c
+    TemporaryPackage.c
     ParentHandleList.c
     PixeloramaCompat.c
     ProcessAffinityUpdateMode.c

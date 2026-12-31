@@ -46,6 +46,7 @@ extern void func_TimeZones(void);
 extern void func_TokenExports(void);
 extern void func_HeapGrowInPlace(void);
 extern void func_ExportForwarders(void);
+extern void func_PackageDependency(void);
 extern void func_PackageInfo(void);
 extern void func_ApiSetHosts(void);
 extern void func_GlobalMemoryStatusVirtual(void);
@@ -456,6 +457,7 @@ const struct test winetest_testlist[] =
     { "NameErrors", func_NameErrors },
     { "NlsEnumerations", func_NlsEnumerations },
     { "OfferVirtualMemory", func_OfferVirtualMemory },
+    { "PackageDependency", func_PackageDependency },
     { "PackageInfo", func_PackageInfo },
     { "MemoryAndTopology", func_MemoryAndTopology },
     { "NamedPipeParameters", func_NamedPipeParameters },
