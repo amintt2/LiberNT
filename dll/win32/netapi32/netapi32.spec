@@ -7,13 +7,13 @@
 @ stdcall DsDeregisterDnsHostRecordsW(wstr wstr ptr ptr wstr)
 8 stdcall DsEnumerateDomainTrustsA(str long ptr ptr)
 9 stdcall DsEnumerateDomainTrustsW(wstr long ptr ptr)
-@ stub DsGetDcCloseW
+@ stdcall DsGetDcCloseW(ptr)
 @ stdcall DsGetDcNameA(str str ptr str long ptr)
 @ stdcall DsGetDcNameW(wstr wstr ptr wstr long ptr)
 @ stdcall DsGetDcNameWithAccountA(str str long str ptr str long ptr)
 @ stdcall DsGetDcNameWithAccountW(wstr wstr long wstr ptr wstr long ptr)
-@ stub DsGetDcNextA
-@ stub DsGetDcNextW
+@ stdcall DsGetDcNextA(ptr ptr ptr ptr)
+@ stdcall DsGetDcNextW(ptr ptr ptr ptr)
 @ stdcall DsGetDcOpenA(str long str ptr str long ptr)
 @ stdcall DsGetDcOpenW(wstr long wstr ptr wstr long ptr)
 @ stdcall DsGetDcSiteCoverageA(str ptr str)

@@ -1457,28 +1457,6 @@ DsMergeForestTrustInformationW(
 }
 
 
-DWORD
-WINAPI
-DsValidateSubnetNameA(
-    _In_ LPCSTR SubnetName)
-{
-    FIXME("DsValidateSubnetNameA(%s)\n",
-          debugstr_a(SubnetName));
-    return ERROR_CALL_NOT_IMPLEMENTED;
-}
-
-
-DWORD
-WINAPI
-DsValidateSubnetNameW(
-    _In_ LPCWSTR SubnetName)
-{
-    FIXME("DsValidateSubnetNameW(%s)\n",
-          debugstr_w(SubnetName));
-    return ERROR_CALL_NOT_IMPLEMENTED;
-}
-
-
 NTSTATUS
 WINAPI
 NetEnumerateTrustedDomains(
