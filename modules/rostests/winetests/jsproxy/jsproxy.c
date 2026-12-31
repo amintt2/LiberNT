@@ -16,6 +16,9 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
+#ifdef __LIBERNT__
+#include <winsock2.h>
+#endif
 #include <stdarg.h>
 #include <stdlib.h>
 #include <windef.h>
@@ -173,6 +176,59 @@ static void test_InternetGetProxyInfo(void)
     ok( ret, "got %lu\n", GetLastError() );
 }
 
+#ifdef __LIBERNT__
+static void test_dnsResolve(void)
+{
+    static const struct { const char *script, *result; } tests[] =
+    {
+        { "function FindProxyForURL(url, host) { return 'PROXY ' + dnsResolve('localhost'); }", "PROXY 127.0.0.1" },
+        { "function FindProxyForURL(url, host) { return 'PROXY ' + dnsResolve('127.0.0.1'); }", "PROXY 127.0.0.1" },
+        { "function FindProxyForURL(url, host) { dnsResolve(''); return 'DIRECT'; }", "DIRECT" },
+    };
+    const char url[] = "http://localhost";
+    char *proxy, host[] = "localhost";
+    AUTO_PROXY_SCRIPT_BUFFER buf;
+    WSADATA data;
+    DWORD len, i;
+    BOOL ret;
+    int err;
+
+    buf.dwStructSize = sizeof(buf);
+    buf.lpszScriptBuffer = (char *)tests[0].script;
+    buf.dwScriptBufferSize = 0;
+    SetLastError( 0xdeadbeef );
+    ret = pInternetInitializeAutoProxyDll( 0, NULL, NULL, NULL, &buf );
+    if (!ret && GetLastError() == 0xdeadbeef)
+    {
+        win_skip( "InternetInitializeAutoProxyDll() is not supported on Windows 11\n" );
+        return;
+    }
+
+    err = WSAStartup( MAKEWORD(2, 2), &data );
+    ok( !err, "got %d\n", err );
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        buf.dwStructSize = sizeof(buf);
+        buf.lpszScriptBuffer = (char *)tests[i].script;
+        buf.dwScriptBufferSize = strlen(tests[i].script) + 1;
+        ret = pInternetInitializeAutoProxyDll( 0, NULL, NULL, NULL, &buf );
+        ok( ret, "%lu: got %lu\n", i, GetLastError() );
+
+        len = 0;
+        proxy = NULL;
+        ret = pInternetGetProxyInfo( url, strlen(url), host, strlen(host), &proxy, &len );
+        ok( ret, "%lu: got %lu\n", i, GetLastError() );
+        ok( proxy && !strcmp( proxy, tests[i].result ), "%lu: got \"%s\"\n", i, proxy ? proxy : "(null)" );
+        GlobalFree( proxy );
+
+        ret = pInternetDeInitializeAutoProxyDll( NULL, 0 );
+        ok( ret, "%lu: got %lu\n", i, GetLastError() );
+    }
+    WSACleanup();
+}
+#endif
+
 START_TEST(jsproxy)
 {
     HMODULE module = LoadLibraryA( "jsproxy.dll" );
@@ -192,4 +248,7 @@ START_TEST(jsproxy)
 
     test_InternetInitializeAutoProxyDll();
     test_InternetGetProxyInfo();
+#ifdef __LIBERNT__
+    test_dnsResolve();
+#endif
 }
