@@ -11,7 +11,8 @@ list(APPEND SOURCE
     cabinet_main.c
     compressapi.c
     fci.c
-    fdi.c)
+    fdi.c
+    xpress.c)
 
 add_library(cabinet MODULE
     ${SOURCE}
