@@ -560,6 +560,8 @@ search_lfind.c
     secure_mbscat.c
     secure_mbccpy.c
     secure_controlfp.c
+    o_math.c
+    complex_forms.c
     testlist.c
     _mbctohira_l.c
 )
