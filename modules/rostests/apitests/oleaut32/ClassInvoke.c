@@ -104,14 +104,11 @@ START_TEST(ClassInvoke)
     static const INT Events[] = { IMPLTYPEFLAG_FDEFAULT | IMPLTYPEFLAG_FSOURCE };
     ICreateTypeLib2 *Library = NULL;
     ITypeInfo *Interfaces[3];
-    WCHAR Path[MAX_PATH];
     HRESULT hr;
     UINT Index;
 
-    /* The library is never saved */
-    GetTempPathW(MAX_PATH, Path);
-    lstrcatW(Path, L"ClassInvoke.tlb");
-    hr = CreateTypeLib2(TEST_SYSKIND, Path, &Library);
+    /* The library is never saved, so its name needs no folder */
+    hr = CreateTypeLib2(TEST_SYSKIND, L"ClassInvoke.tlb", &Library);
     ok(hr == S_OK, "CreateTypeLib2 returned 0x%lx\n", hr);
     if (hr != S_OK)
         return;
