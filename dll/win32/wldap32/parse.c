@@ -42,6 +42,20 @@ ULONG CDECL ldap_parse_extended_resultA( LDAP *ld, WLDAP32_LDAPMessage *result, 
     if (!ld) return WLDAP32_LDAP_PARAM_ERROR;
     if (!result) return WLDAP32_LDAP_NO_RESULTS_RETURNED;
 
+#ifdef __LIBERNT__
+    if (oid) *oid = NULL;
+    ret = ldap_parse_extended_resultW( ld, result, oid ? &oidW : NULL, data, free );
+    if (oidW && !(*oid = strWtoA( oidW )))
+    {
+        if (data)
+        {
+            WLDAP32_ber_bvfree( *data );
+            *data = NULL;
+        }
+        ret = WLDAP32_LDAP_NO_MEMORY;
+    }
+    ldap_memfreeW( oidW );
+#else
     ret = ldap_parse_extended_resultW( ld, result, &oidW, data, free );
     if (oid && oidW)
     {
@@ -50,6 +64,7 @@ ULONG CDECL ldap_parse_extended_resultA( LDAP *ld, WLDAP32_LDAPMessage *result, 
         else ret = WLDAP32_LDAP_NO_MEMORY;
         ldap_memfreeW( oidW );
     }
+#endif
     return ret;
 }
 
@@ -72,9 +87,27 @@ ULONG CDECL ldap_parse_extended_resultW( LDAP *ld, WLDAP32_LDAPMessage *result, 
 #ifdef __LIBERNT__
         ret = map_error( ldap_parse_extended_result( CTX(ld), MSG(result), &oidU, &dataU, 0 ) );
         if (free) WLDAP32_ldap_msgfree( result );
+    }
+    if (oid) *oid = strUtoW( oidU );
+    if (data) *data = dataU ? bervalUtoW( dataU ) : NULL;
+    if ((oid && oidU && !*oid) || (data && dataU && !*data))
+    {
+        if (oid)
+        {
+            ldap_memfreeW( *oid );
+            *oid = NULL;
+        }
+        if (data)
+        {
+            WLDAP32_ber_bvfree( *data );
+            *data = NULL;
+        }
+        ret = WLDAP32_LDAP_NO_MEMORY;
+    }
+    ldap_memfree( oidU );
+    ber_bvfree( dataU );
 #else
         ret = map_error( ldap_parse_extended_result( CTX(ld), result, &oidU, &dataU, free ) );
-#endif
     }
     if (oid && oidU)
     {
@@ -90,6 +123,7 @@ ULONG CDECL ldap_parse_extended_resultW( LDAP *ld, WLDAP32_LDAPMessage *result, 
         else ret = WLDAP32_LDAP_NO_MEMORY;
         ber_bvfree( dataU );
     }
+#endif
 
     return ret;
 }
@@ -107,6 +141,10 @@ ULONG CDECL ldap_parse_referenceA( LDAP *ld, WLDAP32_LDAPMessage *message, char 
     if (!ld) return ~0u;
 
     ret = ldap_parse_referenceW( ld, message, &referralsW );
+#ifdef __LIBERNT__
+    if (referrals && !(*referrals = strarrayWtoA( referralsW )) && referralsW) ret = WLDAP32_LDAP_NO_MEMORY;
+    ldap_value_freeW( referralsW );
+#else
     if (referralsW)
     {
         char **ref;
@@ -114,6 +152,7 @@ ULONG CDECL ldap_parse_referenceA( LDAP *ld, WLDAP32_LDAPMessage *message, char 
         else ret = WLDAP32_LDAP_NO_MEMORY;
         ldap_value_freeW( referralsW );
     }
+#endif
     return ret;
 }
 
@@ -129,21 +168,20 @@ ULONG CDECL ldap_parse_referenceW( LDAP *ld, WLDAP32_LDAPMessage *message, WCHAR
 
 #ifdef __LIBERNT__
     if (ld && message) ret = map_error( ldap_parse_reference( CTX(ld), MSG(message), &referralsU, NULL, 0 ) );
+
+    if (referrals && !(*referrals = strarrayUtoW( referralsU )) && referralsU) ret = WLDAP32_LDAP_NO_MEMORY;
+    if (referralsU) ldap_memvfree( (void **)referralsU );
 #else
     if (ld) ret = map_error( ldap_parse_reference( CTX(ld), message, &referralsU, NULL, 0 ) );
-#endif
 
     if (referralsU)
     {
         WCHAR **ref;
         if ((ref = strarrayUtoW( referralsU ))) *referrals = ref;
         else ret = WLDAP32_LDAP_NO_MEMORY;
-#ifdef __LIBERNT__
-        ldap_memvfree( (void **)referralsU );
-#else
         ldap_memfree( referralsU );
-#endif
     }
+#endif
     return ret;
 }
 
