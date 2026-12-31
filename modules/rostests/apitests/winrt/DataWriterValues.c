@@ -12,6 +12,8 @@
 #include <windows.foundation.h>
 #include <windows.storage.streams.h>
 #include <robuffer.h>
+#include <ndk/rtlfuncs.h>
+#include <apitest_iathook.h>
 
 static void CheckBuffer(int Line, IDataWriter *Writer, const void *Expected, UINT32 Size)
 {
@@ -244,6 +246,34 @@ static void TestGrowth(IDataWriter *Writer)
     IBuffer_Release(Buffer);
 }
 
+static void *__cdecl NoMemory(size_t Size)
+{
+    return NULL;
+}
+
+/* The writer hands out its buffer and gets no new one */
+static void TestNoBuffer(IDataWriter *Writer)
+{
+    HMODULE Module = GetModuleHandleW(L"wintypes.dll");
+    ULONG_PTR Malloc;
+    IBuffer *Buffer = NULL;
+    UINT32 Length = 0xdead;
+    HRESULT hr;
+
+    if (!RedirectIat(Module, "msvcrt.dll", "malloc", (ULONG_PTR)NoMemory, &Malloc))
+        return;
+    hr = IDataWriter_DetachBuffer(Writer, &Buffer);
+    RestoreIat(Module, "msvcrt.dll", "malloc", Malloc);
+    ok_hex(hr, E_OUTOFMEMORY);
+    ok(Buffer != NULL, "no buffer\n");
+    ok_hex(IDataWriter_get_UnstoredBufferLength(Writer, &Length), S_OK);
+    ok(Length == 0, "%u bytes\n", Length);
+    if (Buffer)
+        IBuffer_Release(Buffer);
+    ok_hex(IDataWriter_WriteByte(Writer, 0xab), S_OK);
+    ok_buffer(Writer, 0xab);
+}
+
 START_TEST(DataWriterValues)
 {
     static const WCHAR ClassName[] = L"Windows.Storage.Streams.DataWriter";
@@ -268,6 +298,7 @@ START_TEST(DataWriterValues)
         TestStrings(Writer);
         TestBuffers(Writer);
         TestGrowth(Writer);
+        TestNoBuffer(Writer);
         IDataWriter_Release(Writer);
     }
     RoUninitialize();

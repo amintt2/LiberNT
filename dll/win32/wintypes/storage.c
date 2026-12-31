@@ -407,6 +407,12 @@ static HRESULT WINAPI data_writer_get_UnstoredBufferLength(IDataWriter *iface, U
     TRACE("iface %p, value %p.\n", iface, value);
 
     if (!value) return E_POINTER;
+    /* a new buffer could not be created after the last one was stored or detached */
+    if (!impl->buffer)
+    {
+        *value = 0;
+        return S_OK;
+    }
     return IBuffer_get_Length(impl->buffer, value);
 }
 
@@ -708,6 +714,8 @@ static HRESULT WINAPI data_writer_StoreAsync(IDataWriter *iface, IAsyncOperation
     if (!impl->stream)
         return HRESULT_FROM_WIN32(ERROR_INVALID_OPERATION);
 
+    if (FAILED(hr = data_writer_init_buffer(impl, 0)))
+        return hr;
     if (FAILED(hr = IOutputStream_WriteAsync(impl->stream, impl->buffer, &inner_operation)))
         return hr;
     IBuffer_Release(impl->buffer);
