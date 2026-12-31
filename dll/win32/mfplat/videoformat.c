@@ -48,6 +48,24 @@ static BOOL subtype_from_fourcc(DWORD fourcc, GUID *subtype)
     return mf_format_get_stride(subtype, 16, &yuv) != 0;
 }
 
+/* MFCalculateImageSize() works with 32 bits. In every format 32 pixels fill whole blocks and whole DWORDs, and two rows
+   hold whole chroma samples, so that the sizes of such parts add up to the size of the picture. */
+static HRESULT image_size_from_subtype(const GUID *subtype, UINT32 width, UINT32 height, UINT64 *image_size)
+{
+    UINT32 block, rest;
+    UINT64 rows;
+    HRESULT hr;
+
+    if (FAILED(hr = MFCalculateImageSize(subtype, 32, 2, &block))
+            || FAILED(hr = MFCalculateImageSize(subtype, width % 32, 2, &rest)))
+        return hr;
+    rows = (UINT64)(width / 32) * block + rest;
+    if (rows / 2 > MAXDWORD)
+        return E_INVALIDARG;
+    *image_size = rows * height / 2;
+    return S_OK;
+}
+
 static BOOL bitmap_masks_valid(const BITMAPINFOHEADER *header, UINT32 size)
 {
     return size >= sizeof(*header) + 3 * sizeof(DWORD)
@@ -142,10 +160,9 @@ HRESULT WINAPI MFCalculateBitmapImageSize(const BITMAPINFOHEADER *header, UINT32
         default:
             if (subtype_from_fourcc(header->biCompression, &subtype))
             {
-                /* No format uses more than 8 bytes per pixel. */
-                if ((UINT64)(width + 3) * height * 8 > MAXDWORD
-                        || FAILED(MFCalculateImageSize(&subtype, width, height, image_size)))
+                if (FAILED(image_size_from_subtype(&subtype, width, height, &total)) || total > MAXDWORD)
                     return E_INVALIDARG;
+                *image_size = total;
                 if (known) *known = TRUE;
                 return S_OK;
             }

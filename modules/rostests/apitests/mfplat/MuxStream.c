@@ -117,6 +117,62 @@ TestCombine(void)
     ok(IMFSample_Release(Samples[2]) == 0, "an added sample is still referenced\n");
 }
 
+static HRESULT WINAPI
+FailSetSampleDuration(IMFSample *This, LONGLONG Duration)
+{
+    return E_ABORT;
+}
+
+/* A sample that refuses its new duration keeps the parts it had before. */
+static void
+TestCombineFailure(void)
+{
+    IMFSample *Samples[3], *Output[4] = { NULL };
+    const IMFSampleVtbl *Original;
+    IMFSampleVtbl Failing;
+    DWORD Count, Index, Round;
+    BOOL Merged;
+    HRESULT hr;
+
+    for (Index = 0; Index < 3; Index++)
+        Samples[Index] = CreateTestSample(Index * 400000, 400000, Index + 1, 8 * (Index + 1));
+    Original = Samples[0]->lpVtbl;
+    Failing = *Original;
+    Failing.SetSampleDuration = FailSetSampleDuration;
+
+    /* First a sample that was never combined, then one of two parts */
+    for (Round = 1; Round <= 2; Round++)
+    {
+        Samples[0]->lpVtbl = &Failing;
+        Merged = TRUE;
+        hr = pMFCombineSamples(Samples[0], Samples[Round], 1000, &Merged);
+        Samples[0]->lpVtbl = (IMFSampleVtbl *)Original;
+        ok(hr == E_ABORT && Merged == FALSE, "round %lu: 0x%lx, %d\n", Round, hr, Merged);
+        Count = 0;
+        IMFSample_GetBufferCount(Samples[0], &Count);
+        ok(Count == Round, "round %lu: %lu buffers\n", Round, Count);
+
+        Count = 0;
+        hr = pMFSplitSample(Samples[0], Output, ARRAYSIZE(Output), &Count);
+        ok(hr == S_OK && Count == Round, "round %lu: split: 0x%lx, %lu\n", Round, hr, Count);
+        for (Index = 0; SUCCEEDED(hr) && Index < Count; Index++)
+        {
+            CheckSample(Output[Index], Index * 400000, 400000, Index + 1, 8 * (Index + 1));
+            IMFSample_Release(Output[Index]);
+        }
+
+        if (Round == 1)
+        {
+            hr = pMFCombineSamples(Samples[0], Samples[1], 1000, &Merged);
+            ok(hr == S_OK && Merged == TRUE, "combine: 0x%lx, %d\n", hr, Merged);
+        }
+    }
+
+    ok(IMFSample_Release(Samples[0]) == 0, "the combined sample is still referenced\n");
+    ok(IMFSample_Release(Samples[1]) == 0, "an added sample is still referenced\n");
+    ok(IMFSample_Release(Samples[2]) == 0, "a refused sample is still referenced\n");
+}
+
 static void
 TestAttributes(void)
 {
@@ -299,7 +355,10 @@ START_TEST(MuxStream)
 
     ok(pMFCombineSamples && pMFSplitSample, "no functions for combined samples\n");
     if (pMFCombineSamples && pMFSplitSample)
+    {
         TestCombine();
+        TestCombineFailure();
+    }
     ok(pMFCreateMuxStreamAttributes && pMFCreateMuxStreamMediaType && pMFCreateMuxStreamSample,
        "no functions for multiplexed streams\n");
     if (pMFCreateMuxStreamAttributes && pMFCreateMuxStreamMediaType && pMFCreateMuxStreamSample)
