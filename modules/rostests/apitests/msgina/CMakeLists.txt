@@ -3,6 +3,7 @@ add_executable(msgina_apitest
     PowerDialogKeys.c
     SecurityScreenKeys.c
     ShellDimScreen.cpp
+    SignInPage.c
     testlist.c)
 
 target_link_libraries(msgina_apitest wine uuid cpprt atl_classes)
