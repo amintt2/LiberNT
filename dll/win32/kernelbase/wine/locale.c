@@ -6871,6 +6871,13 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetStringTypeA( LCID locale, DWORD type, const cha
     LPWSTR srcW;
     BOOL ret = FALSE;
 
+#ifdef __LIBERNT__
+    if (!src)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+#endif
     if (count == -1) count = strlen(src) + 1;
 
     cp = get_lcid_codepage( locale, 0 );
@@ -8148,7 +8155,17 @@ BOOL WINAPI DECLSPEC_HOTPATCH TzSpecificLocalTimeToSystemTime( const TIME_ZONE_I
  */
 DWORD WINAPI DECLSPEC_HOTPATCH VerLanguageNameA( DWORD lang, LPSTR buffer, DWORD size )
 {
+#ifdef __LIBERNT__
+    char name[128];
+
+    if (!GetLocaleInfoA( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, name, ARRAY_SIZE(name) ))
+        lstrcpyA( name, "Language Neutral" );
+    if (!buffer || !size) return lstrlenA( name );
+    lstrcpynA( buffer, name, size );
+    return lstrlenA( buffer );
+#else
     return GetLocaleInfoA( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, buffer, size );
+#endif
 }
 
 
@@ -8157,7 +8174,17 @@ DWORD WINAPI DECLSPEC_HOTPATCH VerLanguageNameA( DWORD lang, LPSTR buffer, DWORD
  */
 DWORD WINAPI DECLSPEC_HOTPATCH VerLanguageNameW( DWORD lang, LPWSTR buffer, DWORD size )
 {
+#ifdef __LIBERNT__
+    WCHAR name[128];
+
+    if (!GetLocaleInfoW( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, name, ARRAY_SIZE(name) ))
+        lstrcpyW( name, L"Language Neutral" );
+    if (!buffer || !size) return lstrlenW( name );
+    lstrcpynW( buffer, name, size );
+    return lstrlenW( buffer );
+#else
     return GetLocaleInfoW( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, buffer, size );
+#endif
 }
 
 
