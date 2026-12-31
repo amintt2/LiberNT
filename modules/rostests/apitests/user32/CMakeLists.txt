@@ -159,6 +159,9 @@ list(APPEND SOURCE
     InitializeLpkHooks.c
     KeyboardAttachedThread.c
     InjectTouchInput.c
+    TouchInput.c
+    Gesture.c
+    GestureTrack.c
     InputMessageSource.c
     InvalidHandles.c
     IsThreadDesktopComposited.c

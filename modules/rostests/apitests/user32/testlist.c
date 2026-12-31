@@ -327,6 +327,9 @@ extern void func_CallWindowProc(void);
 extern void func_WindowOrderEvents(void);
 extern void func_WndProc(void);
 extern void func_wsprintfApi(void);
+extern void func_TouchInput(void);
+extern void func_Gesture(void);
+extern void func_GestureTrack(void);
 
 const struct test winetest_testlist[] =
 {
@@ -655,5 +658,8 @@ const struct test winetest_testlist[] =
     { "WindowOrderEvents", func_WindowOrderEvents },
     { "WndProc", func_WndProc },
     { "wsprintfApi", func_wsprintfApi },
+    { "TouchInput", func_TouchInput },
+    { "Gesture", func_Gesture },
+    { "GestureTrack", func_GestureTrack },
     { 0, 0 }
 };

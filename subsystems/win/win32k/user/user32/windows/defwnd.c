@@ -7,6 +7,7 @@
 
 #include <user32.h>
 #include <immdev.h>
+#include <libernt/usertouch.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(user32);
 
@@ -1185,6 +1186,52 @@ IntIsClientDefWndMessage(UINT Msg)
 }
 #endif
 
+/* Handles the touch messages that need no window data. Returns FALSE if the message goes on. */
+static BOOL
+DefWndTouchMessage(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, BOOL bUnicode)
+{
+    GESTURENOTIFYSTRUCT Notify;
+    DWORD ProcessId = 0;
+    HWND Parent;
+
+    switch (Msg)
+    {
+        case WM_POINTERDOWN:
+            if (IS_POINTER_PRIMARY_WPARAM(wParam) && GET_POINTERID_WPARAM(wParam) != 1 && !IsTouchWindow(hWnd, NULL))
+            {
+                ZeroMemory(&Notify, sizeof(Notify));
+                Notify.cbSize = sizeof(Notify);
+                Notify.hwndTarget = hWnd;
+                Notify.ptsLocation = MAKEPOINTS(lParam);
+                Notify.dwInstanceID = GET_POINTERID_WPARAM(wParam);
+                if (bUnicode)
+                    SendMessageW(hWnd, WM_GESTURENOTIFY, 0, (LPARAM)&Notify);
+                else
+                    SendMessageA(hWnd, WM_GESTURENOTIFY, 0, (LPARAM)&Notify);
+            }
+            return FALSE;
+
+        case WM_GESTURENOTIFY:
+            /* The structure is only valid in this process */
+            Parent = GetAncestor(hWnd, GA_PARENT);
+            if (Parent && Parent != GetDesktopWindow() && GetWindowThreadProcessId(Parent, &ProcessId) &&
+                ProcessId == GetCurrentProcessId())
+            {
+                SendMessageW(Parent, Msg, wParam, lParam);
+            }
+            return TRUE;
+
+        case WM_TOUCH:
+            CloseTouchInputHandle((HTOUCHINPUT)lParam);
+            return TRUE;
+
+        case WM_GESTURE:
+            NtUserCallTwoParam((DWORD_PTR)hWnd, lParam, ROS_GESTURE_DEFAULT);
+            return TRUE;
+    }
+    return FALSE;
+}
+
 LRESULT WINAPI
 RealDefWindowProcA(HWND hWnd,
                    UINT Msg,
@@ -1199,6 +1246,9 @@ RealDefWindowProcA(HWND hWnd,
         SetLastError(ERROR_INVALID_WINDOW_HANDLE);
         return 0;
     }
+
+    if (DefWndTouchMessage(hWnd, Msg, wParam, lParam, FALSE))
+        return 0;
 
 #ifdef WOW64_I386_RUNTIME
     /* The 32-bit side cannot read the shared handle table, so the lookup is
@@ -1461,6 +1511,9 @@ RealDefWindowProcW(HWND hWnd,
         SetLastError(ERROR_INVALID_WINDOW_HANDLE);
         return 0;
     }
+
+    if (DefWndTouchMessage(hWnd, Msg, wParam, lParam, TRUE))
+        return 0;
 
 #ifdef WOW64_I386_RUNTIME
     /* The 32-bit side cannot read the shared handle table, so the lookup is
