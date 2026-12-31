@@ -87,9 +87,7 @@ static void TestWindows(void)
 static void TestMenus(void)
 {
     HMENU Menu = CreateMenu(), Sub = CreatePopupMenu();
-    UINT Formats[] = { CF_BITMAP, CF_UNICODETEXT };
     LASTINPUTINFO Input = { sizeof(Input) };
-    HGLOBAL Memory;
     MENUITEMINFOW Info = { sizeof(Info), MIIM_CHECKMARKS };
     HBITMAP Bitmap = CreateBitmap(8, 8, 1, 1, NULL);
     LONG Size = GetMenuCheckMarkDimensions();
@@ -113,22 +111,48 @@ static void TestMenus(void)
     DestroyMenu(Menu);
     DeleteObject(Bitmap);
 
-    /* 0: the clipboard is empty, -1: it has none of the formats */
-    OpenClipboard(Window);
-    EmptyClipboard();
-    ok_int(GetPriorityClipboardFormat(Formats, 2), 0);
-    Memory = GlobalAlloc(GMEM_MOVEABLE, 4);
-    *(WCHAR *)GlobalLock(Memory) = 0;
-    GlobalUnlock(Memory);
-    SetClipboardData(CF_UNICODETEXT, Memory);
-    CloseClipboard();
-    ok_int(GetPriorityClipboardFormat(Formats, 2), CF_UNICODETEXT);
-    ok_int(GetPriorityClipboardFormat(Formats, 1), -1);
-
     ok(GetLastInputInfo(&Input), "error %lu\n", GetLastError());
     ok((LONG)(GetTickCount() - Input.dwTime) >= 0, "the last input is in the future\n");
     Input.cbSize = 4;
     ok(!GetLastInputInfo(&Input), "a wrong size was accepted\n");
+}
+
+/* Uses the clipboard only when it is empty and leaves it empty */
+static void TestClipboard(void)
+{
+    UINT Formats[] = { CF_BITMAP, CF_UNICODETEXT };
+    HGLOBAL Memory;
+
+    if (!OpenClipboard(Window))
+    {
+        skip("The clipboard is in use\n");
+        return;
+    }
+    if (CountClipboardFormats())
+    {
+        skip("The clipboard has data of the user\n");
+        CloseClipboard();
+        return;
+    }
+    /* 0: the clipboard is empty, -1: it has none of the formats */
+    ok_int(GetPriorityClipboardFormat(Formats, 2), 0);
+    EmptyClipboard();
+    Memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4);
+    ok(SetClipboardData(CF_UNICODETEXT, Memory) != NULL, "error %lu\n", GetLastError());
+    ok_int(GetPriorityClipboardFormat(Formats, 2), CF_UNICODETEXT);
+    ok_int(GetPriorityClipboardFormat(Formats, 1), -1);
+    EmptyClipboard();
+    CloseClipboard();
+}
+
+/* Pixels that are not white between two columns */
+static int CountDots(HDC Dc, int Left, int Right)
+{
+    int x, y, Count = 0;
+
+    for (y = 0; y < 20; y++)
+        for (x = Left; x < Right; x++) Count += GetPixel(Dc, x, y) != RGB(255, 255, 255);
+    return Count;
 }
 
 static void TestDrawing(void)
@@ -163,8 +187,12 @@ static void TestDrawing(void)
     Size = GetTabbedTextExtentW(Dc, L"a\tb", 3, 1, &Stop);
     ok_int(LOWORD(Size), 50 + Letter.cx);
     ok_int(HIWORD(Size), Letter.cy);
+    /* The second letter starts at the tab stop */
     ok_int(TabbedTextOutW(Dc, 0, 0, L"a\tb", 3, 1, &Stop, 0), Size);
+    ok(CountDots(Dc, 0, 20) && !CountDots(Dc, 25, 45) && CountDots(Dc, 50, 50 + Letter.cx), "the text is not there\n");
+    PatBlt(Dc, 0, 0, 100, 20, WHITENESS);
     ok_int(TabbedTextOutA(Dc, 0, 0, "a\tb", 3, 1, &Stop, 0), Size);
+    ok(CountDots(Dc, 0, 20) && !CountDots(Dc, 25, 45) && CountDots(Dc, 50, 50 + Letter.cx), "the text is not there\n");
 
     SelectObject(Dc, Old);
     DeleteObject(Bitmap);
@@ -182,6 +210,7 @@ START_TEST(WindowHelpers)
     Window = CreateWindowW(Class.lpszClassName, NULL, WS_POPUP, 0, 0, 300, 100, NULL, NULL, NULL, NULL);
     TestWindows();
     TestMenus();
+    TestClipboard();
     TestDrawing();
     DestroyWindow(Window);
 }

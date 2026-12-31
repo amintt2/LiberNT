@@ -46,7 +46,9 @@ START_TEST(CharacterHelpers)
     };
     WCHAR Wide[64];
     char Text[64];
+    HKL Layouts[64], Layout;
     unsigned int i;
+    int Count;
 
     for (i = 0; i < ARRAYSIZE(Chars); i++)
     {
@@ -79,7 +81,13 @@ START_TEST(CharacterHelpers)
     ok_hex(VkKeyScanA('a') & 0xffff, 'A');
     ok_hex(VkKeyScanA('A') & 0xffff, 0x100 | 'A');
     ok_hex(VkKeyScanExA('b', GetKeyboardLayout(0)) & 0xffff, 'B');
-    ok_int(VkKeyScanExA('\xa4', LoadKeyboardLayoutW(L"00000409", 0)), -1);
+
+    Count = GetKeyboardLayoutList(ARRAYSIZE(Layouts), Layouts);
+    Layout = LoadKeyboardLayoutW(L"00000409", KLF_NOTELLSHELL);
+    ok(Layout != NULL, "error %lu\n", GetLastError());
+    ok_int(VkKeyScanExA('\xa4', Layout), -1);
+    while (Count > 0 && Layouts[Count - 1] != Layout) Count--;
+    if (!Count) UnloadKeyboardLayout(Layout);
 
     SetLastErrorEx(0x1234, 0);
     ok_int(GetLastError(), 0x1234);
