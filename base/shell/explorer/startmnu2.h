@@ -32,10 +32,11 @@ struct SM2ITEM
     INT cxTile;
     BOOL bSmallTried;
     BOOL bTargetTried;
+    BOOL bNamed;
     CAtlArray<SM2ITEM*> Children;
 
     SM2ITEM() : Created(0), Written(0), bFolder(FALSE), bExpanded(FALSE), hSmallIcon(NULL), hLargeIcon(NULL),
-                hTileIcon(NULL), cxTile(0), bSmallTried(FALSE), bTargetTried(FALSE) {}
+                hTileIcon(NULL), cxTile(0), bSmallTried(FALSE), bTargetTried(FALSE), bNamed(TRUE) {}
 
     ~SM2ITEM()
     {
@@ -146,6 +147,7 @@ typedef struct _SM2_DATA
 
 BOOL StartMenu2_RefreshData(OUT SM2_DATA *pData);
 BOOL StartMenu2_RefreshItems(OUT SM2_DATA *pData);
+/* bNamed is FALSE for a pinned program on the network, which has the name of its file until someone reads its description */
 SIZE_T StartMenu2_SetPins(IN PCWSTR pszPins, IN SIZE_T cUsed);
 VOID StartMenu2_ForgetUsage(IN SM2ITEM *pItem);
 PCWSTR StartMenu2_ItemTarget(IN SM2ITEM *pItem);
@@ -158,6 +160,11 @@ BOOL StartMenu2_Execute(IN PCWSTR pszVerb, IN PCWSTR pszFile);
 BOOL StartMenu2_UninstallLink(IN const SM2ITEM *pItem, OUT CStringW &Link);
 HICON StartMenu2_TileIcon(IN SM2ITEM *pItem, IN INT cxIcon);
 HICON StartMenu2_LoadItemIcon(IN SM2ITEM *pItem, IN INT cxIcon);
+/* These touch no window and no item, so another thread can call them */
+HICON StartMenu2_LoadPathIcon(IN PCWSTR pszPath, IN INT cxIcon, IN BOOL bShared);
+HICON StartMenu2_LoadTypeIcon(IN PCWSTR pszPath);
+BOOL StartMenu2_LinkIconFile(IN PCWSTR pszLink, OUT PWSTR pszFile, IN DWORD cchFile);
+BOOL StartMenu2_IsNetworkPath(IN PCWSTR pszPath);
 VOID StartMenu2_OpenPlace(IN INT nCmd);
 
 HRESULT Kickoff_Popup(IN ITrayWindow *Tray, IN HWND hwndTray, IN HWND hwndPanel, IN const RECT *prcStartBtn,

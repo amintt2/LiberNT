@@ -14,6 +14,7 @@
 #include <libernt/dwmframe.h>
 #include <libernt/startpins.h>
 #include <libernt/startusage.h>
+#include "starticons.h"
 #include "startitemmenu.h"
 #include "startpanel.h"
 
@@ -27,7 +28,9 @@ enum
     SP_CLOSE_MS = 100,
     SP_SCROLL_MS = 1200,
     SP_GLASS_OPACITY = 230,
-    SPM_INVOKE = WM_APP + 60
+    SP_KEPT_ICONS = 48,
+    SPM_INVOKE = WM_APP + 60,
+    SPM_ICONS
 };
 
 enum START_VIEW
@@ -185,8 +188,7 @@ public:
     CAtlArray<START_GROUP> m_Letters;
     CAtlArray<SM2ITEM *> m_Results;
     CAtlArray<START_ACTION> m_Actions;
-    HICON m_hBestIcon;
-    SM2ITEM *m_pBestIconItem;
+    CStartIcons m_Icons;
 
     START_METRICS m_Metrics;
     CAtlArray<START_ITEM> m_Items;
@@ -224,7 +226,7 @@ public:
     CStartPanelWnd() :
         m_Tray(NULL), m_hwndTray(NULL), m_hwndEdit(NULL), m_hwndLabel(NULL), m_hwndBefore(NULL), m_Colors(), m_hMaterial(NULL), m_PlasmaStyle(NULL),
         m_hbrField(NULL), m_hEditFont(NULL), m_uFontDpi(0), m_bFrameStarted(FALSE), m_pPicture(NULL), m_Data(), m_cPinned(0),
-        m_hBestIcon(NULL), m_pBestIconItem(NULL), m_Metrics(), m_ContentHeight(0), m_View(StartViewHome), m_bExpanded(FALSE),
+        m_Metrics(), m_ContentHeight(0), m_View(StartViewHome), m_bExpanded(FALSE),
         m_Scroll(0), m_HomeScroll(0), m_iFocus(START_NO_ITEM), m_iHot(START_NO_ITEM), m_iPressed(START_NO_ITEM),
         m_Result(0), m_bKeyboard(FALSE), m_bTracking(FALSE), m_bScrollShown(FALSE), m_bScrollHot(FALSE), m_ptMouse(), m_bScrollDrag(FALSE), m_ScrollGrab(0),
         m_ptPress(), m_bPinDrag(FALSE), m_DropIndex(START_NO_ITEM), m_Generation(0), m_bMenu(FALSE), m_bClosing(FALSE), m_CloseTime(0),
@@ -339,6 +341,8 @@ public:
         pszPins = MenuPins();
         m_cPinned = StartMenu2_SetPins(pszPins, SP_RECENT_ITEMS);
         LocalFree(pszPins);
+        m_Icons.Collect();
+        NamePins();
 
         for (SIZE_T i = 0; i < m_Data.RecentFiles->GetCount() && m_Recent.GetCount() < SP_RECENT_ITEMS; i++)
         {
@@ -369,19 +373,31 @@ public:
         return TRUE;
     }
 
-    VOID DropBestIcon()
+    HICON ItemIcon(const SM2ITEM *pItem, INT Size)
     {
-        if (m_hBestIcon)
-            DestroyIcon(m_hBestIcon);
-        m_hBestIcon = NULL;
-        m_pBestIconItem = NULL;
+        return m_Icons.Get(pItem->szPath, pItem->Written, Size);
+    }
+
+    /* Pinned programs on the network get their name with their icon */
+    VOID NamePins()
+    {
+        for (SIZE_T i = 0; i < m_cPinned; i++)
+        {
+            SM2ITEM *pItem = (*m_Data.Recent)[i];
+            PCWSTR pszName = pItem->bNamed ? NULL : m_Icons.Name(pItem->szPath, pItem->Written);
+
+            if (!pszName)
+                continue;
+            pItem->bNamed = TRUE;
+            if (*pszName)
+                pItem->szName = pszName;
+        }
     }
 
     VOID DropData()
     {
         EndMouse();
         m_Generation++;
-        DropBestIcon();
         m_Items.SetCount(0);
         m_Recent.SetCount(0);
         m_Apps.SetCount(0);
@@ -397,7 +413,6 @@ public:
     {
         const CAtlArray<SM2ITEM *> *pFound = StartMenu2_Search(m_Query);
 
-        DropBestIcon();
         m_Results.SetCount(0);
         for (UINT Rank = 0; pFound && Rank <= 3; Rank++)
         {
@@ -468,13 +483,15 @@ public:
     VOID Warm()
     {
         INT Size = MulDiv(32, GetDpiForSystem(), 96);
+        SIZE_T cShown = ShellThemeOption(LntOptionStartRows, START_PIN_ROWS) * ShellThemeOption(LntOptionStartColumns, START_PIN_COLUMNS);
 
+        m_Icons.Attach(m_hWnd, SPM_ICONS);
         if (!Reload())
             return;
-        for (SIZE_T i = 0; i < m_cPinned; i++)
-            StartMenu2_TileIcon((*m_Data.Recent)[i], Size);
+        for (SIZE_T i = 0; i < m_cPinned && i < cShown; i++)
+            ItemIcon((*m_Data.Recent)[i], Size);
         for (SIZE_T i = 0; i < m_Recent.GetCount(); i++)
-            StartMenu2_TileIcon(m_Recent[i].pItem, Size);
+            ItemIcon(m_Recent[i].pItem, Size);
         DropData();
     }
 
@@ -925,14 +942,14 @@ public:
                       Ink);
                 break;
             case StartKindPin:
-                Icon(Paint, StartMenu2_TileIcon(pApp, IconSize), (rc.left + rc.right - IconSize) / 2, rc.top + Sc(10), IconSize);
+                Icon(Paint, ItemIcon(pApp, IconSize), (rc.left + rc.right - IconSize) / 2, rc.top + Sc(10), IconSize);
                 rcText.top += Sc(47);
                 rcText.bottom = rcText.top + Sc(33);
                 InflateRect(&rcText, -Sc(5), 0);
                 Text(Paint, Name, rcText, ShellFrame::TextStyle::Caption, Ink, DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL);
                 break;
             case StartKindRecent:
-                Icon(Paint, StartMenu2_TileIcon(pApp, IconSize), rc.left + Sc(START_PANEL_INDENT - START_PANEL_SIDE), Middle - IconSize / 2,
+                Icon(Paint, ItemIcon(pApp, IconSize), rc.left + Sc(START_PANEL_INDENT - START_PANEL_SIDE), Middle - IconSize / 2,
                      IconSize);
                 rcText.left += Sc(START_PANEL_INDENT - START_PANEL_SIDE) + IconSize + Sc(12);
                 rcText.right -= Sc(12);
@@ -951,7 +968,7 @@ public:
             {
                 BOOL bBest = Item.Kind == StartKindResult && !Item.Index;
 
-                Icon(Paint, StartMenu2_TileIcon(pApp, IconSize),
+                Icon(Paint, ItemIcon(pApp, IconSize),
                      rc.left + (Item.Kind == StartKindApp ? Sc(START_PANEL_INDENT - START_PANEL_SIDE) : Sc(16)), Middle - IconSize / 2,
                      IconSize);
                 rcText.left += (Item.Kind == StartKindApp ? Sc(START_PANEL_INDENT - START_PANEL_SIDE) : Sc(16)) + IconSize + Sc(12);
@@ -1019,6 +1036,7 @@ public:
         LONG Side = Sc(START_PANEL_SIDE), Size, Step;
         START_PANE Pane;
         RECT rc, rcText;
+        HICON hIcon;
         UINT Format;
 
         if (!pItem)
@@ -1035,25 +1053,22 @@ public:
         Paint.Canvas.FillRound(Paint.Local(rc), (float)Sc(8), m_Colors.Card);
         Paint.Canvas.FrameRound(Paint.Local(rc), (float)Sc(8), m_Colors.Divider);
         Size = Sc(Pane.Compact ? 32 : 64);
-        if (m_pBestIconItem != pItem)
-        {
-            DropBestIcon();
-            m_hBestIcon = StartMenu2_LoadItemIcon(pItem, Size);
-            m_pBestIconItem = pItem;
-        }
+        hIcon = ItemIcon(pItem, Size);
+        if (!hIcon)
+            hIcon = ItemIcon(pItem, Sc(32));
         SetRect(&rcText, rc.left + Sc(16), rc.top + Sc(104), rc.right - Sc(16), rc.top + Sc(134));
         Step = Sc(28);
         Format = DT_CENTER;
         if (Pane.Compact)
         {
-            Icon(Paint, m_hBestIcon, rc.left + Sc(16), rc.top + Sc(8), Size);
+            Icon(Paint, hIcon, rc.left + Sc(16), rc.top + Sc(8), Size);
             SetRect(&rcText, rc.left + Sc(16) + Size + Sc(12), rc.top + Sc(6), rc.right - Sc(16), rc.top + Sc(24));
             Step = Sc(18);
             Format = DT_LEFT;
         }
         else
         {
-            Icon(Paint, m_hBestIcon, (rc.left + rc.right - Size) / 2, rc.top + Sc(28), Size);
+            Icon(Paint, hIcon, (rc.left + rc.right - Size) / 2, rc.top + Sc(28), Size);
         }
         Line(Paint, pItem->szName, rcText, Pane.Compact ? ShellFrame::TextStyle::BodyStrong : ShellFrame::TextStyle::Subtitle, m_Colors.Text, Format);
         OffsetRect(&rcText, 0, Step);
@@ -1665,6 +1680,16 @@ public:
         return 0;
     }
 
+    LRESULT OnIcons(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+    {
+        if (m_Icons.Collect() && IsShown())
+        {
+            NamePins();
+            InvalidateRect(NULL, FALSE);
+        }
+        return 0;
+    }
+
     /* Mouse */
 
     INT HitTest(POINT pt)
@@ -2006,12 +2031,14 @@ public:
         if (!m_hwndEdit)
             return -1;
         SetWindowSubclass(m_hwndEdit, SearchProc, 1, (DWORD_PTR)this);
+        m_Icons.Attach(m_hWnd, SPM_ICONS);
         return 0;
     }
 
     LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
         KillTimer(SP_TIMER_CLOSE);
+        m_Icons.Attach(NULL, 0);
         if (m_hwndEdit)
             RemoveWindowSubclass(m_hwndEdit, SearchProc, 1);
         m_hwndEdit = NULL;
@@ -2199,6 +2226,7 @@ public:
         m_bClosing = FALSE;
         ::SetWindowTextW(m_hwndEdit, L"");
         DropData();
+        m_Icons.Trim(SP_KEPT_ICONS);
     }
 
     LRESULT OnTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
@@ -2233,6 +2261,7 @@ public:
         MESSAGE_HANDLER(WM_DISPLAYCHANGE, OnDisplayChange)
         MESSAGE_HANDLER(WM_GETOBJECT, OnGetObject)
         MESSAGE_HANDLER(SPM_INVOKE, OnInvoke)
+        MESSAGE_HANDLER(SPM_ICONS, OnIcons)
         MESSAGE_HANDLER(WM_PAINT, OnPaint)
         MESSAGE_HANDLER(WM_PRINTCLIENT, OnPrintClient)
         MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)

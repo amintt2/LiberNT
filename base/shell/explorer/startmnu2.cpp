@@ -609,7 +609,7 @@ SM2LoadLinkIcon(LPCWSTR pszPath)
 }
 
 static HICON
-SM2LoadSizedIcon(LPCWSTR pszPath, INT cxIcon)
+SM2LoadSizedIcon(LPCWSTR pszPath, INT cxIcon, BOOL bShared)
 {
     SHFILEINFOW sfi;
     HICON hIcon = NULL;
@@ -622,7 +622,62 @@ SM2LoadSizedIcon(LPCWSTR pszPath, INT cxIcon)
     {
         return hIcon;
     }
-    return SM2LoadLinkIcon(pszPath);
+    /* The shared icon cache is locked while it reads a file, and the taskbar needs it too */
+    return bShared ? SM2LoadLinkIcon(pszPath) : NULL;
+}
+
+HICON StartMenu2_LoadPathIcon(IN PCWSTR pszPath, IN INT cxIcon, IN BOOL bShared)
+{
+    return SM2LoadSizedIcon(pszPath, cxIcon, bShared);
+}
+
+/* Without a look at the file: a name without an extension passes for a folder */
+HICON StartMenu2_LoadTypeIcon(IN PCWSTR pszPath)
+{
+    PCWSTR pszName = PathFindFileNameW(pszPath);
+    SHFILEINFOW sfi;
+
+    ZeroMemory(&sfi, sizeof(sfi));
+    SHGetFileInfoW(pszName, *PathFindExtensionW(pszName) ? FILE_ATTRIBUTE_NORMAL : FILE_ATTRIBUTE_DIRECTORY, &sfi, sizeof(sfi),
+                   SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_LARGEICON);
+    return sfi.hIcon;
+}
+
+/* The file a shortcut takes its icon from, read from the shortcut alone */
+BOOL StartMenu2_LinkIconFile(IN PCWSTR pszLink, OUT PWSTR pszFile, IN DWORD cchFile)
+{
+    WCHAR szPath[MAX_PATH] = L"";
+    CComPtr<IShellLinkW> pLink;
+    CComPtr<IPersistFile> pPersist;
+    int iIcon;
+
+    if (FAILED(pLink.CoCreateInstance(CLSID_ShellLink, IID_IShellLinkW)) ||
+        FAILED(pLink->QueryInterface(IID_PPV_ARG(IPersistFile, &pPersist))) || FAILED(pPersist->Load(pszLink, STGM_READ)))
+    {
+        return FALSE;
+    }
+    if ((FAILED(pLink->GetIconLocation(szPath, _countof(szPath), &iIcon)) || !szPath[0]) &&
+        (FAILED(pLink->GetPath(szPath, _countof(szPath), NULL, 0)) || !szPath[0]))
+    {
+        return FALSE;
+    }
+    iIcon = ExpandEnvironmentStringsW(szPath, pszFile, cchFile);
+    return iIcon && (DWORD)iIcon <= cchFile;
+}
+
+/* Asks the object manager, because GetDriveType opens the root of the drive */
+BOOL StartMenu2_IsNetworkPath(IN PCWSTR pszPath)
+{
+    WCHAR szDrive[3] = L"", szDevice[MAX_PATH];
+
+    if (PathIsUNCW(pszPath))
+        return TRUE;
+    if (PathGetDriveNumberW(pszPath) < 0)
+        return FALSE;
+    szDrive[0] = pszPath[0];
+    szDrive[1] = L':';
+    return QueryDosDeviceW(szDrive, szDevice, _countof(szDevice)) &&
+           (StrStrIW(szDevice, L"Redirector") || StrStrIW(szDevice, L"\\Device\\Mup") || StrStrIW(szDevice, L"\\UNC\\"));
 }
 
 HICON StartMenu2_TileIcon(IN SM2ITEM *pItem, IN INT cxIcon)
@@ -633,7 +688,7 @@ HICON StartMenu2_TileIcon(IN SM2ITEM *pItem, IN INT cxIcon)
         pItem->hTileIcon = NULL;
     }
     if (!pItem->hTileIcon)
-        pItem->hTileIcon = SM2LoadSizedIcon(pItem->szPath, cxIcon);
+        pItem->hTileIcon = SM2LoadSizedIcon(pItem->szPath, cxIcon, TRUE);
     pItem->cxTile = cxIcon;
     return pItem->hTileIcon;
 }
@@ -713,16 +768,38 @@ VOID StartMenu2_RenameUsage(IN PCWSTR pszOldPath, IN PCWSTR pszNewPath)
     }
 }
 
+static DWORD WINAPI
+SM2LaunchThread(PVOID pParameter)
+{
+    PWSTR pszPath = (PWSTR)pParameter;
+
+    StartMenu2_Execute(NULL, pszPath);
+    LocalFree(pszPath);
+    return 0;
+}
+
 static VOID
 SM2LaunchItem(SM2ITEM *pItem)
 {
     CStringW Path;
+    PWSTR pszPath;
 
     if (!pItem || pItem->bFolder)
         return;
 
     /* The item can go away while the shell waits for the program */
     Path = pItem->szPath;
+    if (StartMenu2_IsNetworkPath(SM2GetTargetPath(pItem) ? pItem->szTargetPath : Path))
+    {
+        /* A server that is gone holds up its caller for a long time, which must not be the taskbar */
+        pszPath = StrDupW(Path);
+        if (pszPath && SHCreateThread(SM2LaunchThread, pszPath, CTF_COINIT | CTF_PROCESS_REF, NULL))
+        {
+            StartMenu2_TrackLaunch(Path);
+            return;
+        }
+        LocalFree(pszPath);
+    }
     if (StartMenu2_Execute(NULL, Path))
         StartMenu2_TrackLaunch(Path);
 }
@@ -1637,10 +1714,14 @@ public:
         m_nPinned = 0;
     }
 
-    SM2ITEM *PinItem(PCWSTR pszPath)
+    /* A pinned file that did not change keeps the item in Old, with its name and icons. One on the network is not looked at */
+    SM2ITEM *PinItem(PCWSTR pszPath, CAtlArray<SM2ITEM *> &Old)
     {
-        SM2ITEM *pSettings = EzSettingsItem(), *pItem;
+        SM2ITEM *pSettings = EzSettingsItem(), *pItem = NULL;
+        WIN32_FILE_ATTRIBUTE_DATA Data = { 0 };
         WCHAR szDescription[128];
+        ULONGLONG Written;
+        BOOL bNetwork;
 
         if (pSettings && !pSettings->szPath.CompareNoCase(pszPath))
             return pSettings;
@@ -1649,14 +1730,30 @@ public:
             if (!m_Flat[i]->szPath.CompareNoCase(pszPath))
                 return m_Flat[i];
         }
-        if (GetFileAttributesW(pszPath) == INVALID_FILE_ATTRIBUTES)
+        bNetwork = StartMenu2_IsNetworkPath(pszPath);
+        if (!bNetwork && !GetFileAttributesExW(pszPath, GetFileExInfoStandard, &Data))
             return NULL;
+        Written = ((ULONGLONG)Data.ftLastWriteTime.dwHighDateTime << 32) | Data.ftLastWriteTime.dwLowDateTime;
+        for (SIZE_T i = 0; i < Old.GetCount() && !pItem; i++)
+        {
+            if (!Old[i] || Old[i]->Written != Written || Old[i]->szPath.CompareNoCase(pszPath))
+                continue;
+            pItem = Old[i];
+            Old[i] = NULL;
+        }
+        if (pItem)
+        {
+            m_PinItems.Add(pItem);
+            return pItem;
+        }
         pItem = new SM2ITEM;
         if (!pItem)
             return NULL;
+        pItem->bNamed = !bNetwork;
+        pItem->Written = Written;
         pItem->szName = PathFindFileNameW(pszPath);
         pItem->szName = pItem->szName.Left((int)(PathFindExtensionW(pItem->szName) - (LPCWSTR)pItem->szName));
-        if (GetVersionInfoString(pszPath, L"FileDescription", szDescription, sizeof(szDescription)) && szDescription[0])
+        if (!bNetwork && GetVersionInfoString(pszPath, L"FileDescription", szDescription, sizeof(szDescription)) && szDescription[0])
             pItem->szName = szDescription;
         pItem->szPath = pszPath;
         m_PinItems.Add(pItem);
@@ -1665,14 +1762,20 @@ public:
 
     VOID BuildPinned(PCWSTR pszPins, SIZE_T cMax)
     {
-        ClearPinItems();
+        CAtlArray<SM2ITEM *> Old;
+
+        for (SIZE_T i = 0; i < m_PinItems.GetCount(); i++)
+            Old.Add(m_PinItems[i]);
+        m_PinItems.SetCount(0);
         for (PCWSTR p = pszPins; p && *p && m_Recent.GetCount() < cMax; p += lstrlenW(p) + 1)
         {
-            SM2ITEM *pItem = PinItem(p);
+            SM2ITEM *pItem = PinItem(p, Old);
 
             if (pItem)
                 m_Recent.Add(pItem);
         }
+        for (SIZE_T i = 0; i < Old.GetCount(); i++)
+            delete Old[i];
         m_nPinned = m_Recent.GetCount();
         ATLASSERT(m_nPinned <= cMax);
     }
@@ -1938,9 +2041,12 @@ public:
                 continue;
             if (szWindows[0] && PathIsPrefixW(szWindows, szPath))
                 continue;
-            DWORD attributes = GetFileAttributesW(szPath);
-            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
+            WIN32_FILE_ATTRIBUTE_DATA Data = { 0 };
+            if (!StartMenu2_IsNetworkPath(szPath) &&
+                (!GetFileAttributesExW(szPath, GetFileExInfoStandard, &Data) || (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)))
+            {
                 continue;
+            }
             StringCchPrintfW(szKey, _countof(szKey), L"Applications\\%s", PathFindFileNameW(szPath));
             if (SHGetValueW(HKEY_CLASSES_ROOT, szKey, L"NoStartPage", NULL, NULL, NULL) == ERROR_SUCCESS)
                 continue;
@@ -1960,6 +2066,7 @@ public:
             if (!pItem)
                 break;
             pItem->szPath = szPath;
+            pItem->Written = ((ULONGLONG)Data.ftLastWriteTime.dwHighDateTime << 32) | Data.ftLastWriteTime.dwLowDateTime;
             pItem->szTargetPath = szPath;
             pItem->bTargetTried = TRUE;
             pItem->szName = PathFindFileNameW(szPath);
@@ -4701,7 +4808,7 @@ VOID StartMenu2_LaunchItem(IN SM2ITEM *pItem)
 
 HICON StartMenu2_LoadItemIcon(IN SM2ITEM *pItem, IN INT cxIcon)
 {
-    return SM2LoadSizedIcon(pItem->szPath, cxIcon);
+    return SM2LoadSizedIcon(pItem->szPath, cxIcon, TRUE);
 }
 
 VOID StartMenu2_OpenPlace(IN INT nCmd)
