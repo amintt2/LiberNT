@@ -26,8 +26,6 @@ enum
     SP_TIMER_SCROLL = 2,
     SP_IDC_SEARCH = 1000,
     SP_RECENT_ITEMS = 6,
-    SP_OPEN_MS = 200,
-    SP_CLOSE_MS = 100,
     SP_SCROLL_MS = 1200,
     SP_GLASS_OPACITY = 230,
     SP_KEPT_ICONS = 48,
@@ -2190,8 +2188,8 @@ public:
         ShellPlasmaShadow(m_hWnd, m_PlasmaStyle, m_Metrics.Width, m_Metrics.Height, m_Metrics.Dpi, LNT_FRAME_BORDER_ALL);
         SetWindowPos(HWND_TOPMOST, m_ptPlace.x, m_ptPlace.y, m_Metrics.Width, m_Metrics.Height, SWP_NOACTIVATE);
         if (ShellPlasmaAnimations())
-            StartMenu2_OpenTransition(m_hWnd, m_ptPlace.x, m_ptPlace.y + (uPosition == ABE_TOP ? -Sc(24) : Sc(24)), m_Metrics.Width,
-                                      m_Metrics.Height, SP_OPEN_MS);
+            StartMenu2_OpenTransition(m_hWnd, m_ptPlace.x, m_ptPlace.y + (uPosition == ABE_TOP ? -1 : 1) * Sc(MotionPanelOpenDistance), m_Metrics.Width,
+                                      m_Metrics.Height, MotionPanelOpenLength);
         SetLayeredWindowAttributes(m_hWnd, 0, 0, LWA_ALPHA);
         SetWindowPos(HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         ::SetForegroundWindow(m_hWnd);
@@ -2243,19 +2241,20 @@ public:
     LRESULT OnTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
         ULONGLONG Elapsed = GetTickCount64() - m_CloseTime;
+        UINT Length = ShellMotion(MotionPanelClose).Length;
 
         if (wParam == SP_TIMER_SCROLL)
             HideScroll();
         /* A message of the timer can wait behind the opening that ended its closing */
         if (wParam != SP_TIMER_CLOSE || !m_bClosing)
             return 0;
-        if (Elapsed >= SP_CLOSE_MS)
+        if (Elapsed >= Length)
         {
             FinishHide();
             return 0;
         }
-        SetLayeredWindowAttributes(m_hWnd, 0, (BYTE)(255 - Elapsed * 255 / SP_CLOSE_MS), LWA_ALPHA);
-        SetWindowPos(NULL, m_ptPlace.x, m_ptPlace.y + (LONG)(Sc(16) * Elapsed / SP_CLOSE_MS), 0, 0,
+        SetLayeredWindowAttributes(m_hWnd, 0, (BYTE)MotionBetween(255, 0, Elapsed, Length), LWA_ALPHA);
+        SetWindowPos(NULL, m_ptPlace.x, m_ptPlace.y + MotionBetween(0, Sc(MotionPanelCloseDistance), Elapsed, Length), 0, 0,
                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }

@@ -35,26 +35,44 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define TIMER_ID_MOUSETRACK 2
 #define TIMER_ID_DOCKBAND 3
 #define TIMER_ID_DOCKLUMA 4
-#define DOCK_BAND_MS 320
-#define DOCK_LUMA_MS 420
+#define DOCK_BAND_MS max(1u, ShellMotion(MotionWindowMove).Length)
+#define DOCK_LUMA_MS DOCK_BAND_MS
 #define MOUSETRACK_INTERVAL 100
-#define AUTOHIDE_DELAY_HIDE 2000
-#define AUTOHIDE_DELAY_SHOW 50
+#define AUTOHIDE_DELAY_HIDE MotionTaskbarHideWait
+#define AUTOHIDE_DELAY_SHOW MotionTaskbarShowWait
 #define AUTOHIDE_INTERVAL_ANIMATING 10
-
-#define AUTOHIDE_SPEED_SHOW 10
-#define AUTOHIDE_SPEED_HIDE 1
 
 #define TIMER_ID_STARTLOGO 1
 #define STARTLOGO_INTERVAL 15
-#define STARTLOGO_PRESS_MS 50
-#define STARTLOGO_RELEASE_MS 250
 #define STARTLOGO_PRESSED_SCALE (5.0 / 6.0)
 
 #define AUTOHIDE_HIDDEN 0
 #define AUTOHIDE_SHOWING 1
 #define AUTOHIDE_SHOWN 2
 #define AUTOHIDE_HIDING 3
+
+/* Where the bar was when it began to come or to go, and when that was */
+struct AUTOHIDE_SLIDE
+{
+    SIZE From;
+    ULONGLONG Start;
+
+    void Begin(SIZE Offset, UINT Wait)
+    {
+        From = Offset;
+        Start = GetTickCount64() + Wait;
+    }
+
+    BOOL Step(SIZE To, MOTION_ACTION Action, SIZE *Offset) const
+    {
+        ULONGLONG Now = GetTickCount64(), Elapsed = Now > Start ? Now - Start : 0;
+        UINT Length = ShellMotion(Action).Length;
+
+        Offset->cx = MotionBetween(From.cx, To.cx, Elapsed, Length);
+        Offset->cy = MotionBetween(From.cy, To.cy, Elapsed, Length);
+        return Elapsed >= Length;
+    }
+};
 
 #define IDHK_RUN 0x1f4
 #define IDHK_MINIMIZE_ALL 0x1f5
@@ -578,7 +596,7 @@ public:
         SetCapture();
         m_bPressed = TRUE;
         m_PressTime = GetMessageTime();
-        AnimateLogo(STARTLOGO_PRESSED_SCALE, STARTLOGO_PRESS_MS);
+        AnimateLogo(STARTLOGO_PRESSED_SCALE, ShellMotion(MotionPress).Length);
         return 0;
     }
 
@@ -633,7 +651,7 @@ public:
         if (!m_bPressed)
             return;
         m_bPressed = FALSE;
-        AnimateLogo(1.0, STARTLOGO_RELEASE_MS);
+        AnimateLogo(1.0, ShellMotion(MotionRelease).Length);
     }
 
     VOID AnimateLogo(double Target, UINT Duration)
@@ -642,6 +660,8 @@ public:
         m_AnimTo = Target;
         m_AnimStart = GetTickCount64();
         m_AnimDuration = Duration;
+        if (Duration == 0)
+            m_LogoScale = Target;
         SetTimer(TIMER_ID_STARTLOGO, STARTLOGO_INTERVAL, NULL);
         InvalidateRect(NULL, FALSE);
     }
@@ -662,8 +682,7 @@ public:
         }
         else
         {
-            double s = pow((double)Elapsed / m_AnimDuration, 1.0 / 3.0);
-            m_LogoScale = m_AnimFrom + (m_AnimTo - m_AnimFrom) * s * s * (3.0 - 2.0 * s);
+            m_LogoScale = m_AnimFrom + (m_AnimTo - m_AnimFrom) * MotionPosition(Elapsed, m_AnimDuration) / MotionOne;
         }
         InvalidateRect(NULL, FALSE);
         return 0;
@@ -1114,6 +1133,7 @@ class CSecondaryTrayWindow :
     DWORD m_Edge;
     UINT m_HideState;
     LONG m_HideOffset;
+    AUTOHIDE_SLIDE m_HideSlide;
     BOOL m_bAutoHide;
     BOOL m_bLowered;
 
@@ -1208,31 +1228,35 @@ class CSecondaryTrayWindow :
             bOver = TRUE;
         if (bOver && (m_HideState == AUTOHIDE_HIDING || m_HideState == AUTOHIDE_HIDDEN))
         {
-            SetTimer(TIMER_ID_AUTOHIDE, m_HideState == AUTOHIDE_HIDDEN ? AUTOHIDE_DELAY_SHOW : AUTOHIDE_INTERVAL_ANIMATING, NULL);
-            m_HideState = AUTOHIDE_SHOWING;
+            BeginHideSlide(AUTOHIDE_SHOWING, m_HideState == AUTOHIDE_HIDDEN ? AUTOHIDE_DELAY_SHOW : 0);
         }
         else if (!bOver && (m_HideState == AUTOHIDE_SHOWING || m_HideState == AUTOHIDE_SHOWN))
         {
-            SetTimer(TIMER_ID_AUTOHIDE, m_HideState == AUTOHIDE_SHOWN ? AUTOHIDE_DELAY_HIDE : AUTOHIDE_INTERVAL_ANIMATING, NULL);
-            m_HideState = AUTOHIDE_HIDING;
+            BeginHideSlide(AUTOHIDE_HIDING, m_HideState == AUTOHIDE_SHOWN ? AUTOHIDE_DELAY_HIDE : 0);
         }
         if (!bOver)
             KillTimer(TIMER_ID_MOUSETRACK);
     }
 
+    VOID BeginHideSlide(UINT State, UINT Wait)
+    {
+        SIZE Offset = { 0, m_HideOffset };
+
+        m_HideState = State;
+        m_HideSlide.Begin(Offset, Wait);
+        SetTimer(TIMER_ID_AUTOHIDE, max(Wait, (UINT)AUTOHIDE_INTERVAL_ANIMATING), NULL);
+    }
+
     VOID StepAutoHide()
     {
-        LONG Limit = GetHideLimit();
+        SIZE Offset = { 0, m_HideOffset }, Hidden = { 0, GetHideLimit() }, Shown = { 0, 0 };
 
         ATLASSERT(m_bAutoHide);
-        if (m_HideState == AUTOHIDE_HIDING)
-            m_HideOffset = min(Limit, m_HideOffset + AUTOHIDE_SPEED_HIDE);
-        else if (m_HideState == AUTOHIDE_SHOWING)
-            m_HideOffset = max(0, m_HideOffset - AUTOHIDE_SPEED_SHOW);
-        if (m_HideState == AUTOHIDE_HIDING && m_HideOffset == Limit)
+        if (m_HideState == AUTOHIDE_HIDING && m_HideSlide.Step(Hidden, MotionTaskbarHide, &Offset))
             m_HideState = AUTOHIDE_HIDDEN;
-        else if (m_HideState == AUTOHIDE_SHOWING && m_HideOffset == 0)
+        else if (m_HideState == AUTOHIDE_SHOWING && m_HideSlide.Step(Shown, MotionTaskbarShow, &Offset))
             m_HideState = AUTOHIDE_SHOWN;
+        m_HideOffset = Offset.cy;
         if (m_HideState == AUTOHIDE_HIDDEN || m_HideState == AUTOHIDE_SHOWN)
             KillTimer(TIMER_ID_AUTOHIDE);
         else
@@ -2360,6 +2384,7 @@ class CTrayWindow :
 
     UINT m_AutoHideState;
     SIZE m_AutoHideOffset;
+    AUTOHIDE_SLIDE m_AutoHideSlide;
     TRACKMOUSEEVENT m_MouseTrackingInfo;
 
     HDPA m_ShellServices;
@@ -4500,14 +4525,12 @@ ChangePos:
             if (state == AUTOHIDE_HIDING)
             {
                 TRACE("AutoHide cancelling hide.\n");
-                m_AutoHideState = AUTOHIDE_SHOWING;
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
+                BeginAutoHideSlide(AUTOHIDE_SHOWING, 0);
             }
             else if (state == AUTOHIDE_HIDDEN)
             {
                 TRACE("AutoHide starting show.\n");
-                m_AutoHideState = AUTOHIDE_SHOWING;
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_DELAY_SHOW, NULL);
+                BeginAutoHideSlide(AUTOHIDE_SHOWING, AUTOHIDE_DELAY_SHOW);
             }
         }
         else
@@ -4515,127 +4538,44 @@ ChangePos:
             if (state == AUTOHIDE_SHOWING)
             {
                 TRACE("AutoHide cancelling show.\n");
-                m_AutoHideState = AUTOHIDE_HIDING;
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
+                BeginAutoHideSlide(AUTOHIDE_HIDING, 0);
             }
             else if (state == AUTOHIDE_SHOWN)
             {
                 TRACE("AutoHide starting hide.\n");
-                m_AutoHideState = AUTOHIDE_HIDING;
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_DELAY_HIDE, NULL);
+                BeginAutoHideSlide(AUTOHIDE_HIDING, AUTOHIDE_DELAY_HIDE);
             }
 
             KillTimer(TIMER_ID_MOUSETRACK);
         }
     }
 
+    void BeginAutoHideSlide(UINT State, UINT Wait)
+    {
+        m_AutoHideState = State;
+        m_AutoHideSlide.Begin(m_AutoHideOffset, Wait);
+        SetTimer(TIMER_ID_AUTOHIDE, max(Wait, (UINT)AUTOHIDE_INTERVAL_ANIMATING), NULL);
+    }
+
     void ProcessAutoHide()
     {
-        INT w = m_TraySize.cx - GetSystemMetrics(SM_CXSIZEFRAME);
-        INT h = m_TraySize.cy - GetSystemMetrics(SM_CYSIZEFRAME);
+        LONG w = m_TraySize.cx - GetSystemMetrics(SM_CXSIZEFRAME);
+        LONG h = m_TraySize.cy - GetSystemMetrics(SM_CYSIZEFRAME);
+        SIZE Shown = { 0, 0 };
+        SIZE Hidden = { m_Position == ABE_LEFT ? -w : m_Position == ABE_RIGHT ? w : 0,
+                        m_Position == ABE_TOP ? -h : m_Position == ABE_BOTTOM ? h : 0 };
 
-        switch (m_AutoHideState)
-        {
-        case AUTOHIDE_HIDING:
-            switch (m_Position)
-            {
-            case ABE_LEFT:
-                m_AutoHideOffset.cy = 0;
-                m_AutoHideOffset.cx -= AUTOHIDE_SPEED_HIDE;
-                if (m_AutoHideOffset.cx < -w)
-                    m_AutoHideOffset.cx = w;
-                break;
-            case ABE_TOP:
-                m_AutoHideOffset.cx = 0;
-                m_AutoHideOffset.cy -= AUTOHIDE_SPEED_HIDE;
-                if (m_AutoHideOffset.cy < -h)
-                    m_AutoHideOffset.cy = h;
-                break;
-            case ABE_RIGHT:
-                m_AutoHideOffset.cy = 0;
-                m_AutoHideOffset.cx += AUTOHIDE_SPEED_HIDE;
-                if (m_AutoHideOffset.cx > w)
-                    m_AutoHideOffset.cx = w;
-                break;
-            case ABE_BOTTOM:
-                m_AutoHideOffset.cx = 0;
-                m_AutoHideOffset.cy += AUTOHIDE_SPEED_HIDE;
-                if (m_AutoHideOffset.cy > h)
-                    m_AutoHideOffset.cy = h;
-                break;
-            }
-
-            if (m_AutoHideOffset.cx != w && m_AutoHideOffset.cy != h)
-            {
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
-                break;
-            }
-
-            /* fallthrough */
-        case AUTOHIDE_HIDDEN:
-            switch (m_Position)
-            {
-            case ABE_LEFT:
-                m_AutoHideOffset.cx = -w;
-                m_AutoHideOffset.cy = 0;
-                break;
-            case ABE_TOP:
-                m_AutoHideOffset.cx = 0;
-                m_AutoHideOffset.cy = -h;
-                break;
-            case ABE_RIGHT:
-                m_AutoHideOffset.cx = w;
-                m_AutoHideOffset.cy = 0;
-                break;
-            case ABE_BOTTOM:
-                m_AutoHideOffset.cx = 0;
-                m_AutoHideOffset.cy = h;
-                break;
-            }
-
-            KillTimer(TIMER_ID_AUTOHIDE);
+        if (m_AutoHideState == AUTOHIDE_HIDING && m_AutoHideSlide.Step(Hidden, MotionTaskbarHide, &m_AutoHideOffset))
             m_AutoHideState = AUTOHIDE_HIDDEN;
-            break;
-
-        case AUTOHIDE_SHOWING:
-            if (m_AutoHideOffset.cx >= AUTOHIDE_SPEED_SHOW)
-            {
-                m_AutoHideOffset.cx -= AUTOHIDE_SPEED_SHOW;
-            }
-            else if (m_AutoHideOffset.cx <= -AUTOHIDE_SPEED_SHOW)
-            {
-                m_AutoHideOffset.cx += AUTOHIDE_SPEED_SHOW;
-            }
-            else
-            {
-                m_AutoHideOffset.cx = 0;
-            }
-
-            if (m_AutoHideOffset.cy >= AUTOHIDE_SPEED_SHOW)
-            {
-                m_AutoHideOffset.cy -= AUTOHIDE_SPEED_SHOW;
-            }
-            else if (m_AutoHideOffset.cy <= -AUTOHIDE_SPEED_SHOW)
-            {
-                m_AutoHideOffset.cy += AUTOHIDE_SPEED_SHOW;
-            }
-            else
-            {
-                m_AutoHideOffset.cy = 0;
-            }
-
-            if (m_AutoHideOffset.cx != 0 || m_AutoHideOffset.cy != 0)
-            {
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
-                break;
-            }
-
-            /* fallthrough */
-        case AUTOHIDE_SHOWN:
-            KillTimer(TIMER_ID_AUTOHIDE);
+        else if (m_AutoHideState == AUTOHIDE_SHOWING && m_AutoHideSlide.Step(Shown, MotionTaskbarShow, &m_AutoHideOffset))
             m_AutoHideState = AUTOHIDE_SHOWN;
-            break;
-        }
+        else if (m_AutoHideState == AUTOHIDE_HIDDEN)
+            m_AutoHideOffset = Hidden;
+
+        if (m_AutoHideState == AUTOHIDE_HIDDEN || m_AutoHideState == AUTOHIDE_SHOWN)
+            KillTimer(TIMER_ID_AUTOHIDE);
+        else
+            SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
 
         SetWindowPos(NULL, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER);
     }
@@ -4849,24 +4789,6 @@ ChangePos:
         return m_DockBand > 0 ? m_DockBand : DockBandTarget();
     }
 
-    static double DockBandEase(double x)
-    {
-        double Low = 0.0, High = 1.0, t = x;
-
-        for (INT i = 0; i < 32; i++)
-        {
-            double Mid = (Low + High) / 2.0, Value = 3.0 * (1.0 - Mid) * (1.0 - Mid) * Mid * 0.1 +
-                                                     3.0 * (1.0 - Mid) * Mid * Mid * 0.2 + Mid * Mid * Mid;
-
-            if (Value < x)
-                Low = Mid;
-            else
-                High = Mid;
-            t = (Low + High) / 2.0;
-        }
-        return 3.0 * (1.0 - t) * (1.0 - t) * t * 0.9 + 3.0 * (1.0 - t) * t * t * 1.0 + t * t * t;
-    }
-
     INT DockRadius(INT Height)
     {
         const SHELL_THEME_ENGINE *Engine = ShellThemeEngine();
@@ -5041,7 +4963,7 @@ ChangePos:
             SettleDockBand();
             return;
         }
-        m_DockBand = m_DockBandFrom + (INT)floor((DockBandTarget() - m_DockBandFrom) * DockBandEase(m_DockProgress) + 0.5);
+        m_DockBand = m_DockBandFrom + MotionBetween(0, DockBandTarget() - m_DockBandFrom, (UINT)(m_DockProgress * MotionOne), MotionOne);
         ApplyDockBand();
     }
 
@@ -5552,8 +5474,7 @@ ChangePos:
 
         if (IsAutoHideState())
         {
-            m_AutoHideState = AUTOHIDE_HIDING;
-            SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_DELAY_HIDE, NULL);
+            BeginAutoHideSlide(AUTOHIDE_HIDING, AUTOHIDE_DELAY_HIDE);
         }
 
         /* Set the initial lock state in the band site */

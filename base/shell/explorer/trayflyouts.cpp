@@ -28,17 +28,10 @@ enum TFYANIM { TFY_NONE, TFY_OPEN, TFY_CLOSE };
 enum
 {
     TFY_ANIM_INTERVAL = 15,
-    TFY_ANIM_OPEN_MS = 120,
-    TFY_ANIM_CLOSE_MS = 90,
-    TFY_ANIM_INITIAL_ALPHA = 48,
-    TFY_ANIM_OFFSET = 8,
-    TFY_REOPEN_GUARD_MS = TFY_ANIM_CLOSE_MS + 20,
-    TFY_ANIM_MORPH_MS = 175,
+    TFY_REOPEN_GUARD_MS = MotionPanelCloseLength + 20,
     TFY_MORPH_HANDOFF_MS = 400,
     TFY_FLYOUT_RADIUS = 8,
-    TFY_FLYOUT_GAP = 6,
-    TFY_EZ_OPEN_MS = 300,
-    TFY_EZ_OFFSET = 32
+    TFY_FLYOUT_GAP = 6
 };
 
 static RECT g_rcTfyMorphFrom;
@@ -159,7 +152,7 @@ public:
     VOID BeginFlyoutOpen(HWND hWnd, int x, int y, int cx, int cy,
                          COLORREF crBackground, BOOL bActivate = TRUE)
     {
-        int nOffset = ShellScaleForDpi(TFY_ANIM_OFFSET);
+        int nOffset = ShellScaleForDpi(MotionPanelOpenDistance);
         RECT rcFrom;
 
         RefreshFlyoutMaterial(hWnd, crBackground);
@@ -175,22 +168,21 @@ public:
         if (g_TfyMorphTick && m_AnimT0 - g_TfyMorphTick < TFY_MORPH_HANDOFF_MS)
         {
             rcFrom = g_rcTfyMorphFrom;
-            TfyRequestTransition(hWnd, &rcFrom, 255, 255, TFY_ANIM_MORPH_MS);
+            TfyRequestTransition(hWnd, &rcFrom, 255, 255, MotionPanelOpenLength);
         }
         else if (m_bEarzuMotion)
         {
             SetWindowPos(hWnd, HWND_TOPMOST, x, y, cx, cy, SWP_NOACTIVATE);
-            nOffset = ShellScaleForDpi(TFY_EZ_OFFSET);
             SetRect(&rcFrom, x, y + nOffset, x + cx, y + nOffset + cy);
-            TfyRequestTransition(hWnd, &rcFrom, 0, 255, TFY_EZ_OPEN_MS, SM2_EARZU_FLYOUT_CURVE);
+            TfyRequestTransition(hWnd, &rcFrom, 0, 255, MotionPanelOpenLength);
         }
         else
         {
             if (m_bSlideFromRight)
-                SetRect(&rcFrom, x + nOffset * 4, y, x + nOffset * 4 + cx, y + cy);
+                SetRect(&rcFrom, x + nOffset, y, x + nOffset + cx, y + cy);
             else
                 SetRect(&rcFrom, x, y + nOffset, x + cx, y + nOffset + cy);
-            TfyRequestTransition(hWnd, &rcFrom, TFY_ANIM_INITIAL_ALPHA, 255, TFY_ANIM_OPEN_MS);
+            TfyRequestTransition(hWnd, &rcFrom, 0, 255, MotionPanelOpenLength);
         }
         g_TfyMorphTick = 0;
         SetWindowPos(hWnd, HWND_TOPMOST, x, y, cx, cy,
@@ -220,9 +212,9 @@ public:
         m_AnimT0 = GetTickCount64();
         m_AnimStartAlpha = m_AnimAlpha;
         m_AnimAlpha = 0;
-        TfyRequestTransition(hWnd, NULL, 255, 0, TFY_ANIM_CLOSE_MS);
+        TfyRequestTransition(hWnd, NULL, 255, 0, MotionPanelCloseLength);
         RedrawWindow(hWnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
-        SetTimer(hWnd, TFY_TIMER_ANIM, TFY_ANIM_CLOSE_MS + TFY_ANIM_INTERVAL, NULL);
+        SetTimer(hWnd, TFY_TIMER_ANIM, ShellMotion(MotionPanelClose).Length + TFY_ANIM_INTERVAL, NULL);
         return TRUE;
     }
 
@@ -4455,8 +4447,6 @@ BOOL TrayAudio_SetDefaultDevice(IN LPCWSTR pszDeviceId, IN BOOL bCapture)
 #define TFY_TIMER_OSDSLIDE 0x58
 #define TFY_OSD_VISIBLE_MS 2000
 #define TFY_OSD_GAP        14
-#define TFY_OSD_SHOW_MS    500
-#define TFY_OSD_HIDE_MS    170
 
 HWND TrayMedia_FindSession(BOOL *pbPlaying)
 {
@@ -4589,14 +4579,13 @@ public:
 
     VOID StepSlide()
     {
-        UINT Ms = (m_AnimPhase == TFY_CLOSE) ? TFY_OSD_HIDE_MS : TFY_OSD_SHOW_MS;
-        double x = m_bAnimate ? min(1.0, (double)(GetTickCount64() - m_AnimT0) / Ms) : 1.0;
-        double s = (m_AnimPhase == TFY_CLOSE) ? x * x * x : 1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x);
+        UINT Ms = m_bAnimate ? ShellMotion(m_AnimPhase == TFY_CLOSE ? MotionNoticeHide : MotionNoticeShow).Length : 0;
+        ULONGLONG Elapsed = GetTickCount64() - m_AnimT0;
         int yTo = (m_AnimPhase == TFY_CLOSE) ? m_yHidden : m_ptFinal.y;
 
-        m_yNow = m_ySlideFrom + (int)floor((yTo - m_ySlideFrom) * s + 0.5);
+        m_yNow = MotionBetween(m_ySlideFrom, yTo, Elapsed, Ms);
         SetWindowPos(NULL, m_ptFinal.x, m_yNow, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        if (x < 1.0)
+        if (Elapsed < Ms)
             return;
         KillTimer(TFY_TIMER_OSDSLIDE);
         if (m_AnimPhase == TFY_CLOSE)
@@ -6087,7 +6076,7 @@ public:
         m_bOpenBelow = (yPos >= prcAnchor->bottom);
 
         BeginFlyoutOpen(m_hWnd, xPos, yPos, m_size.cx, m_size.cy, m_Pal.PanelBg);
-        SetTimer(TFY_TIMER_AUDIOLOAD, TFY_ANIM_OPEN_MS + TFY_ANIM_INTERVAL, NULL);
+        SetTimer(TFY_TIMER_AUDIOLOAD, ShellMotion(MotionPanelOpen).Length + TFY_ANIM_INTERVAL, NULL);
     }
 
     VOID FadeOut();
@@ -7542,7 +7531,7 @@ public:
         yPos = ptRef.y;
 
         BeginFlyoutOpen(m_hWnd, xPos, yPos, m_size.cx, m_size.cy, m_Pal.PanelBg);
-        SetTimer(TFY_TIMER_AUDIOLOAD, TFY_ANIM_OPEN_MS + TFY_ANIM_INTERVAL, NULL);
+        SetTimer(TFY_TIMER_AUDIOLOAD, ShellMotion(MotionPanelOpen).Length + TFY_ANIM_INTERVAL, NULL);
     }
 
     LRESULT OnVolumeChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
@@ -12893,7 +12882,7 @@ public:
             EzApplyGlass();
             RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
         }
-        SetTimer(TFY_TIMER_AUDIOLOAD, (m_bEarzu ? TFY_EZ_OPEN_MS : TFY_ANIM_OPEN_MS) + TFY_ANIM_INTERVAL, NULL);
+        SetTimer(TFY_TIMER_AUDIOLOAD, ShellMotion(MotionPanelOpen).Length + TFY_ANIM_INTERVAL, NULL);
         if (m_bEarzu)
             SetTimer(TFY_TIMER_EZMEDIA, 1000, NULL);
         ::InvalidateRect(m_hwndOwner, NULL, FALSE);
