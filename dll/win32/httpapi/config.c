@@ -23,6 +23,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(http);
 #define MAX_HASH_LENGTH 64
 #define MAX_URL_LENGTH 2048
 
+BOOLEAN NTAPI RtlValidRelativeSecurityDescriptor(PSECURITY_DESCRIPTOR, ULONG, SECURITY_INFORMATION);
+
 struct packer
 {
     BYTE *buffer;
@@ -149,6 +151,7 @@ static BOOL is_reservation_url(const WCHAR *url)
     return stop == end && number && number <= USHRT_MAX;
 }
 
+/* TODO: http.sys does not read the reservations, so they do not keep other users from an URL */
 static ULONG set_url_acl(const HTTP_SERVICE_CONFIG_URLACL_SET *set)
 {
     PSECURITY_DESCRIPTOR sd;
@@ -226,7 +229,7 @@ static ULONG query_url_acl(const HTTP_SERVICE_CONFIG_URLACL_QUERY *query, void *
         ret = ERROR_OUTOFMEMORY;
     if (!ret)
         ret = RegQueryValueExW(key, url, NULL, &type, sd, &sd_size);
-    if (!ret && (type != REG_BINARY || sd_size < sizeof(SECURITY_DESCRIPTOR_RELATIVE) || !IsValidSecurityDescriptor(sd)))
+    if (!ret && (type != REG_BINARY || !RtlValidRelativeSecurityDescriptor(sd, sd_size, 0)))
         ret = ERROR_INVALID_DATA;
     if (!ret && !ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1,
             DACL_SECURITY_INFORMATION, &text, NULL))
@@ -273,10 +276,10 @@ static ULONG read_listen_list(HKEY key, WCHAR **list, DWORD *size)
     return ret;
 }
 
-static ULONG change_listen_list(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *param, BOOL add)
+static ULONG delete_listen_address(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *param)
 {
     WCHAR address[INET6_ADDRSTRLEN + 8], *list, *new_list, *entry, *next;
-    DWORD size, length;
+    DWORD size;
     BOOL found = FALSE;
     ULONG ret;
     HKEY key;
@@ -291,8 +294,7 @@ static ULONG change_listen_list(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *param
     if ((ret = read_listen_list(key, &list, &size)))
         goto close;
 
-    length = (wcslen(address) + 1) * sizeof(WCHAR);
-    if (!(new_list = calloc(1, size + length + sizeof(WCHAR))))
+    if (!(new_list = calloc(1, size + sizeof(WCHAR))))
     {
         free(list);
         ret = ERROR_OUTOFMEMORY;
@@ -309,14 +311,9 @@ static ULONG change_listen_list(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *param
         wcscpy(next, entry);
         next += wcslen(next) + 1;
     }
-    if (add)
-    {
-        wcscpy(next, address);
-        next += wcslen(next) + 1;
-    }
 
-    if (found == add)
-        ret = add ? ERROR_ALREADY_EXISTS : ERROR_FILE_NOT_FOUND;
+    if (!found)
+        ret = ERROR_FILE_NOT_FOUND;
     else if (next == new_list)
         ret = RegDeleteValueW(key, LISTEN_VALUE);
     else
@@ -713,7 +710,15 @@ ULONG change_config_record(HTTP_SERVICE_CONFIG_ID type, const void *config, ULON
         return ERROR_INSUFFICIENT_BUFFER;
 
     if (type == HttpServiceConfigIPListenList)
-        return change_listen_list(config, change == CONFIG_SET);
+    {
+        /* TODO: http.sys listens on every address, so a list would promise a limit that does not exist */
+        if (change == CONFIG_SET)
+        {
+            FIXME("The IP listen list is not supported.\n");
+            return ERROR_CALL_NOT_IMPLEMENTED;
+        }
+        return delete_listen_address(config);
+    }
     if (type == HttpServiceConfigUrlAclInfo)
         return change == CONFIG_SET ? set_url_acl(config) : delete_url_acl(config);
     if (change == CONFIG_DELETE)

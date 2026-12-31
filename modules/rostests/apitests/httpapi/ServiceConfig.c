@@ -17,7 +17,7 @@
 
 #include <wine/test.h>
 
-#define TEST_URL L"http://+:59873/libernt-config-test/"
+static WCHAR test_url[64], test_host[64];
 
 static ULONG change_url(BOOL set, const WCHAR *url, const WCHAR *sddl)
 {
@@ -38,28 +38,34 @@ static void test_url_acl(void)
     ULONG ret, length, needed;
     BOOL found = FALSE;
 
-    change_url(FALSE, TEST_URL, NULL);
+    memset(&query, 0, sizeof(query));
+    query.QueryDesc = HttpServiceConfigQueryExact;
+    query.KeyDesc.pUrlPrefix = test_url;
+    ret = HttpQueryServiceConfiguration(NULL, HttpServiceConfigUrlAclInfo, &query, sizeof(query),
+                                        buffer, sizeof(buffer), &length, NULL);
+    ok(ret == ERROR_FILE_NOT_FOUND, "got %lu\n", ret);
+    if (ret != ERROR_FILE_NOT_FOUND)
+        return;
 
     ret = change_url(TRUE, L"http://+:59873/no-slash", L"D:(A;;GX;;;WD)");
     ok(ret == ERROR_INVALID_PARAMETER, "got %lu\n", ret);
     ret = change_url(TRUE, L"ftp://+:59873/", L"D:(A;;GX;;;WD)");
     ok(ret == ERROR_INVALID_PARAMETER, "got %lu\n", ret);
-    ret = change_url(TRUE, TEST_URL, L"not a descriptor");
+    ret = change_url(TRUE, test_url, L"not a descriptor");
     ok(ret != NO_ERROR, "an invalid descriptor was stored\n");
 
-    ret = change_url(TRUE, TEST_URL, L"D:(A;;GX;;;WD)");
+    ret = change_url(TRUE, test_url, L"D:(A;;GX;;;WD)");
     if (ret == ERROR_ACCESS_DENIED)
     {
         skip("no administrator rights\n");
         return;
     }
     ok(ret == NO_ERROR, "got %lu\n", ret);
-    ret = change_url(TRUE, TEST_URL, L"D:(A;;GA;;;WD)");
+    if (ret)
+        return;
+    ret = change_url(TRUE, test_url, L"D:(A;;GA;;;WD)");
     ok(ret == ERROR_ALREADY_EXISTS, "got %lu\n", ret);
 
-    memset(&query, 0, sizeof(query));
-    query.QueryDesc = HttpServiceConfigQueryExact;
-    query.KeyDesc.pUrlPrefix = (WCHAR *)TEST_URL;
     needed = 0;
     ret = HttpQueryServiceConfiguration(NULL, HttpServiceConfigUrlAclInfo, &query, sizeof(query),
                                         NULL, 0, &needed, NULL);
@@ -70,7 +76,7 @@ static void test_url_acl(void)
     ok(ret == NO_ERROR, "got %lu\n", ret);
     if (!ret)
     {
-        ok(!wcscmp(record->KeyDesc.pUrlPrefix, TEST_URL), "got %ls\n", record->KeyDesc.pUrlPrefix);
+        ok(!wcscmp(record->KeyDesc.pUrlPrefix, test_url), "got %ls\n", record->KeyDesc.pUrlPrefix);
         ok(!wcscmp(record->ParamDesc.pStringSecurityDescriptor, L"D:(A;;GX;;;WD)"), "got %ls\n",
            record->ParamDesc.pStringSecurityDescriptor);
     }
@@ -82,14 +88,14 @@ static void test_url_acl(void)
                                             buffer, sizeof(buffer), &length, NULL);
         if (ret)
             break;
-        found |= !wcscmp(record->KeyDesc.pUrlPrefix, TEST_URL);
+        found |= !wcscmp(record->KeyDesc.pUrlPrefix, test_url);
     }
     ok(ret == ERROR_NO_MORE_ITEMS, "got %lu\n", ret);
     ok(found, "the reservation was not listed\n");
 
-    ret = change_url(FALSE, TEST_URL, NULL);
+    ret = change_url(FALSE, test_url, NULL);
     ok(ret == NO_ERROR, "got %lu\n", ret);
-    ret = change_url(FALSE, TEST_URL, NULL);
+    ret = change_url(FALSE, test_url, NULL);
     ok(ret != NO_ERROR, "the reservation was deleted twice\n");
     query.QueryDesc = HttpServiceConfigQueryExact;
     ret = HttpQueryServiceConfiguration(NULL, HttpServiceConfigUrlAclInfo, &query, sizeof(query),
@@ -110,8 +116,16 @@ static void test_sni(void)
     memset(&set, 0, sizeof(set));
     address->sin_family = AF_INET;
     address->sin_port = htons(59873);
-    set.KeyDesc.Host = (WCHAR *)L"libernt.test";
-    HttpDeleteServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &set, sizeof(set), NULL);
+    set.KeyDesc.Host = test_host;
+
+    memset(&query, 0, sizeof(query));
+    query.QueryDesc = HttpServiceConfigQueryExact;
+    query.KeyDesc = set.KeyDesc;
+    ret = HttpQueryServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &query, sizeof(query),
+                                        buffer, sizeof(buffer), &length, NULL);
+    ok(ret == ERROR_FILE_NOT_FOUND, "got %lu\n", ret);
+    if (ret != ERROR_FILE_NOT_FOUND)
+        return;
 
     set.ParamDesc.SslHashLength = sizeof(hash);
     set.ParamDesc.pSslHash = hash;
@@ -120,15 +134,23 @@ static void test_sni(void)
     set.ParamDesc.DefaultFlags = HTTP_SERVICE_CONFIG_SSL_FLAG_NEGOTIATE_CLIENT_CERT;
 
     ret = HttpUpdateServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &set, sizeof(set), NULL);
+    if (ret == ERROR_ACCESS_DENIED)
+    {
+        skip("no administrator rights\n");
+        return;
+    }
     ok(ret == ERROR_FILE_NOT_FOUND, "got %lu\n", ret);
     ret = HttpSetServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &set, sizeof(set) - 1, NULL);
     ok(ret == ERROR_INSUFFICIENT_BUFFER, "got %lu\n", ret);
     ret = HttpSetServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &set, sizeof(set), NULL);
-    if (ret)
+    if (ret == ERROR_ACCESS_DENIED)
     {
-        skip("the record was refused with %lu\n", ret);
+        skip("no administrator rights\n");
         return;
     }
+    ok(ret == NO_ERROR, "got %lu\n", ret);
+    if (ret)
+        return;
     ret = HttpSetServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &set, sizeof(set), NULL);
     ok(ret == ERROR_ALREADY_EXISTS, "got %lu\n", ret);
 
@@ -137,9 +159,6 @@ static void test_sni(void)
     ret = HttpUpdateServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &set, sizeof(set), NULL);
     ok(ret == NO_ERROR, "got %lu\n", ret);
 
-    memset(&query, 0, sizeof(query));
-    query.QueryDesc = HttpServiceConfigQueryExact;
-    query.KeyDesc = set.KeyDesc;
     ret = HttpQueryServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &query, sizeof(query),
                                         buffer, sizeof(buffer), &length, NULL);
     ok(ret == NO_ERROR, "got %lu\n", ret);
@@ -147,7 +166,7 @@ static void test_sni(void)
     {
         address = (SOCKADDR_IN *)&record->KeyDesc.IpPort;
         ok(address->sin_family == AF_INET && address->sin_port == htons(59873), "got a wrong address\n");
-        ok(!wcscmp(record->KeyDesc.Host, L"libernt.test"), "got %ls\n", record->KeyDesc.Host);
+        ok(!wcscmp(record->KeyDesc.Host, test_host), "got %ls\n", record->KeyDesc.Host);
         ok(record->ParamDesc.SslHashLength == sizeof(hash) && !memcmp(record->ParamDesc.pSslHash, hash, sizeof(hash)),
            "got a wrong hash of %lu bytes\n", record->ParamDesc.SslHashLength);
         ok(IsEqualGUID(&record->ParamDesc.AppId, &app), "got a wrong application\n");
@@ -208,14 +227,25 @@ static void test_listen_list(void)
     param.AddrLength = sizeof(address);
     param.pAddress = (SOCKADDR *)&address;
 
-    ok(!is_listed(address.sin_addr.s_addr), "the address is already listed\n");
+    if (is_listed(address.sin_addr.s_addr))
+    {
+        skip("the address is already listed\n");
+        return;
+    }
     ret = HttpSetServiceConfiguration(NULL, HttpServiceConfigIPListenList, &param, sizeof(param), NULL);
     if (ret == ERROR_ACCESS_DENIED)
     {
         skip("no administrator rights\n");
         return;
     }
+    /* An address that is accepted must limit the server, which http.sys of LiberNT cannot do yet */
+    todo_if(ret == ERROR_CALL_NOT_IMPLEMENTED)
     ok(ret == NO_ERROR, "got %lu\n", ret);
+    if (ret)
+    {
+        ok(!is_listed(address.sin_addr.s_addr), "a refused address is listed\n");
+        return;
+    }
     ok(is_listed(address.sin_addr.s_addr), "the address is not listed\n");
     ret = HttpSetServiceConfiguration(NULL, HttpServiceConfigIPListenList, &param, sizeof(param), NULL);
     ok(ret == ERROR_ALREADY_EXISTS, "got %lu\n", ret);
@@ -233,6 +263,8 @@ START_TEST(ServiceConfig)
     ok(ret == NO_ERROR, "HttpInitialize returned %lu\n", ret);
     if (ret)
         return;
+    swprintf(test_url, ARRAYSIZE(test_url), L"http://+:59873/libernt-%lx-%lx/", GetCurrentProcessId(), GetTickCount());
+    swprintf(test_host, ARRAYSIZE(test_host), L"libernt-%lx-%lx.test", GetCurrentProcessId(), GetTickCount());
     test_url_acl();
     test_sni();
     test_missing_certificate();
