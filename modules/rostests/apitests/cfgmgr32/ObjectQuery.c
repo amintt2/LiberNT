@@ -19,7 +19,9 @@
 typedef struct
 {
     HANDLE Completed;
-    LONG Added;
+    LONG Finished;
+    LONG Failed;
+    LONG Found[2];
     LONG Wrong;
     const WCHAR *Ids[2];
 } QUERY_RESULT;
@@ -31,25 +33,35 @@ static void WINAPI QueryCallback(HDEVQUERY Query, void *Context, const DEV_QUERY
 
     if (Data->Action == DevQueryResultStateChange)
     {
-        if (Data->Data.State != DevQueryStateInitialized)
-            SetEvent(Result->Completed);
+        if (Data->Data.State == DevQueryStateEnumCompleted)
+            InterlockedIncrement(&Result->Finished);
+        else if (Data->Data.State == DevQueryStateAborted)
+            InterlockedIncrement(&Result->Failed);
+        else
+            return;
+        SetEvent(Result->Completed);
         return;
     }
     if (Data->Action != DevQueryResultAdd)
         return;
 
     Id = Data->Data.DeviceObject.pszObjectId;
-    InterlockedIncrement(&Result->Added);
-    if (_wcsicmp(Id, Result->Ids[0]) && (!Result->Ids[1] || _wcsicmp(Id, Result->Ids[1])))
+    if (Result->Ids[0] && !_wcsicmp(Id, Result->Ids[0]))
+        InterlockedIncrement(&Result->Found[0]);
+    else if (Result->Ids[1] && !_wcsicmp(Id, Result->Ids[1]))
+        InterlockedIncrement(&Result->Found[1]);
+    else
         InterlockedIncrement(&Result->Wrong);
 }
 
-static void Check(const WCHAR *Ids, BOOL Single, QUERY_RESULT *Result, LONG Expected)
+/* The query has to report every object of Result->Ids exactly once and nothing else */
+static void Check(const WCHAR *Ids, BOOL Single, QUERY_RESULT *Result)
 {
+    ULONG i;
     HDEVQUERY Query = NULL;
     HRESULT hr;
 
-    Result->Added = Result->Wrong = 0;
+    Result->Finished = Result->Failed = Result->Found[0] = Result->Found[1] = Result->Wrong = 0;
     ResetEvent(Result->Completed);
     if (Single)
         hr = DevCreateObjectQueryFromId(DevObjectTypeDeviceInterface, Ids, 0, 0, NULL, 0, NULL, QueryCallback, Result, &Query);
@@ -61,8 +73,40 @@ static void Check(const WCHAR *Ids, BOOL Single, QUERY_RESULT *Result, LONG Expe
 
     ok(WaitForSingleObject(Result->Completed, 10000) == WAIT_OBJECT_0, "The query did not finish\n");
     DevCloseObjectQuery(Query);
-    ok(Result->Added == Expected, "%ld objects instead of %ld\n", Result->Added, Expected);
+    ok(Result->Finished == 1, "The enumeration was completed %ld times\n", Result->Finished);
+    ok(Result->Failed == 0, "The query was aborted\n");
+    for (i = 0; i < _countof(Result->Ids); i++)
+    {
+        if (Result->Ids[i])
+            ok(Result->Found[i] == 1, "%S was reported %ld times\n", Result->Ids[i], Result->Found[i]);
+    }
     ok(Result->Wrong == 0, "%ld unexpected objects\n", Result->Wrong);
+}
+
+/* The root device always exists: it is either found or the query is refused, never an empty success */
+static void TestDeviceType(QUERY_RESULT *Result)
+{
+    static const WCHAR Root[] = L"HTREE\\ROOT\\0";
+    HDEVQUERY Query = (HDEVQUERY)(ULONG_PTR)0xdeadbeef;
+    HRESULT hr;
+
+    Result->Ids[0] = Root;
+    Result->Finished = Result->Failed = Result->Found[0] = Result->Found[1] = Result->Wrong = 0;
+    ResetEvent(Result->Completed);
+    hr = DevCreateObjectQueryFromId(DevObjectTypeDevice, Root, 0, 0, NULL, 0, NULL, QueryCallback, Result, &Query);
+    if (hr == S_OK)
+    {
+        ok(WaitForSingleObject(Result->Completed, 10000) == WAIT_OBJECT_0, "The query did not finish\n");
+        DevCloseObjectQuery(Query);
+        ok(Result->Finished == 1 && Result->Found[0] == 1 && Result->Wrong == 0, "Completed %ld times, found %ld, wrong %ld\n",
+           Result->Finished, Result->Found[0], Result->Wrong);
+    }
+    else
+    {
+        ok(hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), "Error %lx\n", hr);
+        ok(Query == NULL, "Query %p\n", Query);
+    }
+    Result->Ids[0] = NULL;
 }
 
 START_TEST(ObjectQuery)
@@ -83,8 +127,11 @@ START_TEST(ObjectQuery)
     ok(hr == E_INVALIDARG, "Error %lx\n", hr);
 
     Result.Completed = CreateEventW(NULL, TRUE, FALSE, NULL);
-    Result.Ids[0] = Missing;
-    Check(Missing, TRUE, &Result, 0);
+    ok(Result.Completed != NULL, "CreateEventW failed with error %lu\n", GetLastError());
+    if (!Result.Completed)
+        return;
+    Check(Missing, TRUE, &Result);
+    TestDeviceType(&Result);
 
     hr = DevGetObjects(DevObjectTypeDeviceInterface, 0, 0, NULL, 0, NULL, &Count, &Objects);
     ok(hr == S_OK, "Error %lx\n", hr);
@@ -96,7 +143,7 @@ START_TEST(ObjectQuery)
     }
 
     Result.Ids[0] = Objects[1].pszObjectId;
-    Check(Objects[1].pszObjectId, TRUE, &Result, 1);
+    Check(Objects[1].pszObjectId, TRUE, &Result);
 
     /* Two objects, one of them twice, and one that does not exist */
     Ids = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
@@ -110,7 +157,7 @@ START_TEST(ObjectQuery)
         wcscpy(Next, Objects[0].pszObjectId);
         Result.Ids[0] = Objects[0].pszObjectId;
         Result.Ids[1] = Objects[2].pszObjectId;
-        Check(Ids, FALSE, &Result, 2);
+        Check(Ids, FALSE, &Result);
         HeapFree(GetProcessHeap(), 0, Ids);
     }
 

@@ -970,6 +970,13 @@ static HRESULT device_query_context_copy_ids( struct device_query_context *ctx, 
     return S_OK;
 }
 
+/* Object types that exist but cannot be looked up here. Windows finds no objects of a type that does not exist. */
+static BOOL is_object_type_unsupported( DEV_OBJECT_TYPE type )
+{
+    return type > DevObjectTypeUnknown && type <= DevObjectTypeAEPProtocol && type != DevObjectTypeDeviceInterface
+           && type != DevObjectTypeDeviceInterfaceDisplay;
+}
+
 static LSTATUS enum_dev_objects_from_ids( struct device_query_context *ctx )
 {
     struct enum_dev_object_params params =
@@ -987,10 +994,7 @@ static LSTATUS enum_dev_objects_from_ids( struct device_query_context *ctx )
     const WCHAR *id;
 
     if (ctx->type != DevObjectTypeDeviceInterface && ctx->type != DevObjectTypeDeviceInterfaceDisplay)
-    {
-        FIXME( "Unsupported DEV_OBJECT_TYPE: %d\n", ctx->type );
         return ERROR_SUCCESS;
-    }
 
     for (id = ctx->ids; !err && *id; id += wcslen( id ) + 1)
     {
@@ -1361,6 +1365,14 @@ HRESULT WINAPI DevCreateObjectQueryEx( DEV_OBJECT_TYPE type, ULONG flags, ULONG 
 #endif
     if (params)
         FIXME( "Query parameters are not supported!\n" );
+#ifdef __LIBERNT__
+    if (ids && is_object_type_unsupported( type ))
+    {
+        FIXME( "Unsupported DEV_OBJECT_TYPE: %d\n", type );
+        *devquery = NULL;
+        return HRESULT_FROM_WIN32( ERROR_NOT_SUPPORTED );
+    }
+#endif
 
     hr = device_query_context_create( &ctx, type, flags, props_len, props, callback, user_data );
     if (FAILED( hr ))
