@@ -905,8 +905,10 @@ end:
  *              command "WordPad.Document.1\\shell\\open\\command"
  *              Can be NULL
  */
-static UINT SHELL_FindExecutableByVerb(LPCWSTR lpVerb, LPWSTR key, LPWSTR classname, LPWSTR command, LONG commandlen)
+static UINT SHELL_FindExecutableByVerb(LPCWSTR lpVerb, LPWSTR key, SIZE_T keylen, LPWSTR classname, SIZE_T classnamelen,
+                                       LPWSTR command, LONG commandlen)
 {
+    const LONG commandsize = commandlen / sizeof(WCHAR);
     HKEY hkeyClass;
     WCHAR verb[MAX_PATH];
 
@@ -915,8 +917,11 @@ static UINT SHELL_FindExecutableByVerb(LPCWSTR lpVerb, LPWSTR key, LPWSTR classn
         WCHAR ProgId[MAX_PATH];
         LONG Length = sizeof(ProgId);
 
-        if (!RegQueryValueW(HKEY_CLASSES_ROOT, classname, ProgId, &Length) && *ProgId)
-            wcscpy(classname, ProgId);
+        if (!RegQueryValueW(HKEY_CLASSES_ROOT, classname, ProgId, &Length) && *ProgId &&
+            FAILED(StringCchCopyW(classname, classnamelen, ProgId)))
+        {
+            return SE_ERR_NOASSOC;
+        }
     }
 
     if (RegOpenKeyExW(HKEY_CLASSES_ROOT, classname, 0, KEY_READ, &hkeyClass))
@@ -926,15 +931,23 @@ static UINT SHELL_FindExecutableByVerb(LPCWSTR lpVerb, LPWSTR key, LPWSTR classn
     RegCloseKey(hkeyClass);
 
     /* Looking for ...buffer\shell\<verb>\command */
-    wcscat(classname, L"\\shell\\"); // FIXME: Use HCR_GetExecuteCommandW or AssocAPI
-    wcscat(classname, verb);
-    wcscat(classname, L"\\command");
+    // FIXME: Use HCR_GetExecuteCommandW or AssocAPI
+    if (FAILED(StringCchCatW(classname, classnamelen, L"\\shell\\")) ||
+        FAILED(StringCchCatW(classname, classnamelen, verb)) ||
+        FAILED(StringCchCatW(classname, classnamelen, L"\\command")))
+    {
+        return SE_ERR_NOASSOC;
+    }
 
     if (SHGetValueW(HKEY_CLASSES_ROOT, classname, NULL, NULL, command,
                     (DWORD *)&commandlen) == ERROR_SUCCESS)
     {
         commandlen /= sizeof(WCHAR);
-        if (key) wcscpy(key, classname);
+        if (key && FAILED(StringCchCopyW(key, keylen, classname)))
+        {
+            *key = UNICODE_NULL;
+            return SE_ERR_NOASSOC;
+        }
 #if 0
         LPWSTR tmp;
         WCHAR param[256];
@@ -960,7 +973,7 @@ static UINT SHELL_FindExecutableByVerb(LPCWSTR lpVerb, LPWSTR key, LPWSTR classn
         }
 #endif
 
-        command[commandlen] = '\0';
+        command[min(commandlen, commandsize - 1)] = '\0';
 
         return 33; /* FIXME see SHELL_FindExecutable() */
     }
@@ -983,7 +996,8 @@ static UINT SHELL_FindExecutableByVerb(LPCWSTR lpVerb, LPWSTR key, LPWSTR classn
  *              on the operation)
  */
 static UINT SHELL_FindExecutable(LPCWSTR lpPath, LPCWSTR lpFile, LPCWSTR lpVerb,
-                                 LPWSTR lpResult, DWORD resultLen, LPWSTR key, WCHAR **env, LPITEMIDLIST pidl, LPCWSTR args)
+                                 LPWSTR lpResult, DWORD resultLen, LPWSTR key, SIZE_T keylen, WCHAR **env,
+                                 LPITEMIDLIST pidl, LPCWSTR args)
 {
     WCHAR *extension = NULL; /* pointer to file extension */
     WCHAR classname[256];     /* registry name for this file type */
@@ -1142,7 +1156,7 @@ static UINT SHELL_FindExecutable(LPCWSTR lpPath, LPCWSTR lpFile, LPCWSTR lpVerb,
     if (*classname)
     {
         /* pass the verb string to SHELL_FindExecutableByVerb() */
-        retval = SHELL_FindExecutableByVerb(lpVerb, key, classname, command, sizeof(command));
+        retval = SHELL_FindExecutableByVerb(lpVerb, key, keylen, classname, _countof(classname), command, sizeof(command));
 
         if (retval > 32)
         {
@@ -1193,16 +1207,21 @@ static UINT SHELL_FindExecutable(LPCWSTR lpPath, LPCWSTR lpFile, LPCWSTR lpVerb,
         {
             if (wcslen(command) != 0)
             {
-                wcscpy(lpResult, command);
+                if (FAILED(StringCchCopyW(lpResult, resultLen, command)))
+                {
+                    *lpResult = UNICODE_NULL;
+                    return SE_ERR_NOASSOC;
+                }
                 tok = wcschr(lpResult, '^'); /* should be ^.extension? */
                 if (tok != NULL)
                 {
                     tok[0] = '\0';
-                    wcscat(lpResult, xlpFile); /* what if no dir in xlpFile? */
                     tok = wcschr(command, '^'); /* see above */
-                    if ((tok != NULL) && (wcslen(tok) > 5))
+                    if (FAILED(StringCchCatW(lpResult, resultLen, xlpFile)) || /* what if no dir in xlpFile? */
+                        ((tok != NULL) && (wcslen(tok) > 5) && FAILED(StringCchCatW(lpResult, resultLen, &tok[5]))))
                     {
-                        wcscat(lpResult, &tok[5]);
+                        *lpResult = UNICODE_NULL;
+                        return SE_ERR_NOASSOC;
                     }
                 }
                 retval = 33; /* FIXME - see above */
@@ -1299,6 +1318,8 @@ static unsigned dde_connect(const WCHAR* key, const WCHAR* start, WCHAR* ddeexec
             for (p = start; (space = const_cast<LPWSTR>(strchrW(p, ' '))); p = space + 1)
             {
                 int idx = space - start;
+                if (idx >= (int)_countof(command))
+                    break;
                 memcpy(command, start, idx * sizeof(WCHAR));
                 command[idx] = '\0';
                 if ((ret = SearchPathW(NULL, command, L".exe", ARRAY_SIZE(fullpath), fullpath, &ptr)))
@@ -1501,8 +1522,7 @@ static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env,
     if (RegQueryValueW(HKEY_CLASSES_ROOT, key, ddeexec, (LONG *)&ddeexeclen) == ERROR_SUCCESS)
     {
         TRACE("Got ddeexec %s => %s\n", debugstr_w(key), debugstr_w(ddeexec));
-        if (!param[0]) strcpyW(param, executable_name);
-        retval = dde_connect(key, param, ddeexec, lpFile, env, szCommandline, (LPITEMIDLIST)psei->lpIDList, execfunc, psei, psei_out);
+        retval = dde_connect(key, param[0] ? param : executable_name, ddeexec, lpFile, env, szCommandline, (LPITEMIDLIST)psei->lpIDList, execfunc, psei, psei_out);
     }
     else if (param[0])
     {
@@ -1787,7 +1807,7 @@ static HRESULT shellex_get_contextmenu(LPSHELLEXECUTEINFOW sei, CComPtr<IContext
         {
             WCHAR Buffer[MAX_PATH] = {};
             // FIXME: MAX_PATH.....
-            UINT retval = SHELL_FindExecutable(sei->lpDirectory, sei->lpFile, sei->lpVerb, Buffer, _countof(Buffer), NULL, NULL, NULL, sei->lpParameters);
+            UINT retval = SHELL_FindExecutable(sei->lpDirectory, sei->lpFile, sei->lpVerb, Buffer, _countof(Buffer), NULL, 0, NULL, NULL, sei->lpParameters);
             if (retval <= 32)
                 return HRESULT_FROM_WIN32(retval);
 
@@ -2072,8 +2092,9 @@ static UINT_PTR SHELL_execute_class(LPCWSTR wszApplicationName, LPSHELLEXECUTEIN
         return execfunc(wcmd, NULL, FALSE, psei, psei_out);
     }
 
-    strcpyW(classname, psei->lpClass);
-    rslt = SHELL_FindExecutableByVerb(psei->lpVerb, NULL, classname, execCmd, sizeof(execCmd));
+    if (FAILED(StringCchCopyW(classname, _countof(classname), psei->lpClass)))
+        return SE_ERR_NOASSOC;
+    rslt = SHELL_FindExecutableByVerb(psei->lpVerb, NULL, 0, classname, _countof(classname), execCmd, sizeof(execCmd));
 
     TRACE("SHELL_FindExecutableByVerb returned %u (%s, %s)\n", (unsigned int)rslt, debugstr_w(classname), debugstr_w(execCmd));
     if (33 > rslt)
@@ -2798,6 +2819,20 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
                     while(isspaceW(*p))
                         ++p;
 
+                    len = lstrlenW(p) + 1;
+                    if (len > parametersLen)
+                    {
+                        CHeapPtr<WCHAR, CLocalAllocator> LongParameters;
+                        if (!LongParameters.Allocate(len))
+                        {
+                            SetLastError(ERROR_OUTOFMEMORY);
+                            return FALSE;
+                        }
+                        wszParamAlloc.Free();
+                        wszParamAlloc.Attach(LongParameters.Detach());
+                        wszParameters = wszParamAlloc;
+                        sei_tmp.lpParameters = wszParameters;
+                    }
                     strcpyW(wszParameters, p);
                     *space = L'\0';
 
@@ -2881,7 +2916,8 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
     WCHAR wszKeyname[256];
     CHeapPtr<WCHAR, CLocalAllocator> env;
     wcmd[0] = UNICODE_NULL;
-    retval = SHELL_FindExecutable(sei_tmp.lpDirectory, lpFile, sei_tmp.lpVerb, wcmd, wcmdLen, wszKeyname, &env, (LPITEMIDLIST)sei_tmp.lpIDList, sei_tmp.lpParameters);
+    retval = SHELL_FindExecutable(sei_tmp.lpDirectory, lpFile, sei_tmp.lpVerb, wcmd, wcmdLen, wszKeyname, _countof(wszKeyname), &env,
+                                  (LPITEMIDLIST)sei_tmp.lpIDList, sei_tmp.lpParameters);
     if (retval > 32)
     {
         hr = SHELL_InvokeDelegateExecute(wszKeyname, &sei_tmp,
@@ -2935,7 +2971,7 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
         {
             retval = SHELL_FindExecutable(sei_tmp.lpDirectory, L"explorer",
                                           L"open", wExec, MAX_PATH,
-                                          NULL, &env, NULL, NULL);
+                                          NULL, 0, &env, NULL, NULL);
             if (retval > 32)
             {
                 _swprintf(lpQuotedFile, L"\"%s\"", lpFile);
