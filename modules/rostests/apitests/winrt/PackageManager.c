@@ -1415,12 +1415,12 @@ TestTwoAccounts(
     IPackageManager_Release(Manager);
 }
 
-#define PENDING_PACKAGE L"LiberNT.PendingPackageTest_1.0.0.0_neutral__3m4fkjhr2ab88"
-#define PENDING_KEY APPX_INDEX_PACKAGES L"\\" PENDING_PACKAGE
 #define GOOD_PATH L"C:\\LiberNT.Staged"
 #define BAD_PATH L"C:\\LiberNT.NotStaged"
 #define ENTRY_ROUNDS 1000
 
+/* The name and the key of the entry that this run creates */
+static WCHAR PendingPackage[80], PendingKey[ARRAYSIZE(APPX_INDEX_PACKAGES) + ARRAYSIZE(PendingPackage)];
 static LONG volatile EntryStop;
 static LONG WrongPaths, StagedPaths, MissingPaths;
 
@@ -1444,21 +1444,37 @@ EnableBackupRestore(VOID)
     return Ret;
 }
 
-/* Only the service may write to the index, so the entry gets its own security descriptor */
+/* Only the service may write to the index, so the entry gets its own security descriptor. An entry that exists is left alone. */
 static HKEY
 CreateEntry(VOID)
 {
     SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes) };
+    DWORD Disposition = 0;
     HKEY Key = NULL;
     LONG Error;
 
     ok(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;KA;;;SY)(A;;KA;;;BA)", SDDL_REVISION_1,
                                                             &Attributes.lpSecurityDescriptor, NULL), "error %lu\n", GetLastError());
-    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, PENDING_KEY, 0, NULL, REG_OPTION_VOLATILE | REG_OPTION_BACKUP_RESTORE,
-                            KEY_ALL_ACCESS | KEY_WOW64_64KEY, &Attributes, &Key, NULL);
-    ok(Error == ERROR_SUCCESS, "Creating the entry returned %ld\n", Error);
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, PendingKey, 0, NULL, REG_OPTION_VOLATILE | REG_OPTION_BACKUP_RESTORE,
+                            KEY_ALL_ACCESS | KEY_WOW64_64KEY, &Attributes, &Key, &Disposition);
+    ok(Error == ERROR_SUCCESS && Disposition == REG_CREATED_NEW_KEY, "Creating the entry returned %ld, %lu\n", Error, Disposition);
     LocalFree(Attributes.lpSecurityDescriptor);
-    return Error == ERROR_SUCCESS ? Key : NULL;
+    if (Error != ERROR_SUCCESS)
+        return NULL;
+    if (Disposition != REG_CREATED_NEW_KEY)
+    {
+        RegCloseKey(Key);
+        return NULL;
+    }
+    return Key;
+}
+
+static BOOL
+DeleteEntry(
+    _In_ HKEY Key)
+{
+    RegCloseKey(Key);
+    return RegDeleteKeyExW(HKEY_LOCAL_MACHINE, PendingKey, KEY_WOW64_64KEY, 0) == ERROR_SUCCESS;
 }
 
 static BOOL
@@ -1481,11 +1497,11 @@ CheckEntry(
     UINT32 Length = 0;
     LONG Error;
 
-    Error = GetPath(PENDING_PACKAGE, &Length, NULL);
+    Error = GetPath(PendingPackage, &Length, NULL);
     ok(Error == (Staged ? ERROR_INSUFFICIENT_BUFFER : ERROR_NOT_FOUND) && Length == (Staged ? ARRAYSIZE(GOOD_PATH) : 0),
        "%s: size query returned %ld, %u\n", Moment, Error, Length);
     Length = ARRAYSIZE(Buffer);
-    Error = GetPath(PENDING_PACKAGE, &Length, Buffer);
+    Error = GetPath(PendingPackage, &Length, Buffer);
     ok(Error == (Staged ? ERROR_SUCCESS : ERROR_NOT_FOUND), "%s: returned %ld\n", Moment, Error);
     ok(!wcscmp(Buffer, Staged ? GOOD_PATH : L""), "%s: found %ls\n", Moment, Buffer);
 }
@@ -1502,7 +1518,7 @@ ReadEntryThread(
     while (!EntryStop)
     {
         Length = ARRAYSIZE(Buffer);
-        Error = GetPath(PENDING_PACKAGE, &Length, Buffer);
+        Error = GetPath(PendingPackage, &Length, Buffer);
         if (Error == ERROR_NOT_FOUND)
             InterlockedIncrement(&MissingPaths);
         else
@@ -1518,7 +1534,7 @@ TestPendingEntry(VOID)
     PFN_GETPATH GetPath = (PFN_GETPATH)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetStagedPackagePathByFullName");
     HANDLE Threads[2];
     ULONG Started, Round;
-    BOOL Written = TRUE;
+    BOOL Written;
     HKEY Key;
 
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPX_INDEX_PACKAGES, 0, KEY_READ | KEY_WOW64_64KEY, &Key) != ERROR_SUCCESS)
@@ -1528,6 +1544,9 @@ TestPendingEntry(VOID)
     }
     RegCloseKey(Key);
     ok(EnableBackupRestore(), "No backup and restore privileges, error %lu\n", GetLastError());
+    swprintf(PendingPackage, ARRAYSIZE(PendingPackage), L"LiberNT.PendingTest.%lx.%lx_1.0.0.0_neutral__3m4fkjhr2ab88",
+             GetCurrentProcessId(), GetTickCount());
+    swprintf(PendingKey, ARRAYSIZE(PendingKey), L"%ls\\%ls", APPX_INDEX_PACKAGES, PendingPackage);
     if (!GetPath || !(Key = CreateEntry()))
         return;
 
@@ -1539,6 +1558,9 @@ TestPendingEntry(VOID)
     CheckEntry(GetPath, "ready", TRUE);
     ok(WriteEntry(Key, NULL, APPX_STATE_PENDING), "Writing failed\n");
     CheckEntry(GetPath, "pending removal", FALSE);
+    Written = DeleteEntry(Key);
+    ok(Written, "The entry was not deleted\n");
+    CheckEntry(GetPath, "removed", FALSE);
 
     for (Started = 0; Started < ARRAYSIZE(Threads); Started++)
     {
@@ -1547,29 +1569,25 @@ TestPendingEntry(VOID)
         if (!Threads[Started])
             break;
     }
+    /* As in the service, an entry is ready once and never again after its removal has begun. The wrong path is only there while it is pending. */
     for (Round = 0; Round < ENTRY_ROUNDS && Written; Round++)
     {
-        Written = WriteEntry(Key, BAD_PATH, 0) && WriteEntry(Key, GOOD_PATH, APPX_STATE_READY) && WriteEntry(Key, NULL, APPX_STATE_PENDING);
-        if (Written && Round % 2)
-        {
-            RegCloseKey(Key);
-            Written = !RegDeleteKeyExW(HKEY_LOCAL_MACHINE, PENDING_KEY, KEY_WOW64_64KEY, 0) && (Key = CreateEntry()) != NULL &&
-                      WriteEntry(Key, NULL, APPX_STATE_PENDING);
-        }
+        Key = CreateEntry();
+        if (!Key)
+            break;
+        Written = WriteEntry(Key, NULL, APPX_STATE_PENDING) && WriteEntry(Key, BAD_PATH, 0) &&
+                  WriteEntry(Key, GOOD_PATH, 0) && WriteEntry(Key, NULL, APPX_STATE_READY) && WriteEntry(Key, NULL, APPX_STATE_PENDING);
+        Written = DeleteEntry(Key) && Written;
     }
     InterlockedExchange(&EntryStop, TRUE);
     if (Started)
         WaitForMultipleObjects(Started, Threads, TRUE, INFINITE);
     while (Started)
         CloseHandle(Threads[--Started]);
-    ok(Written, "Writing failed in round %lu\n", Round);
+    ok(Written && Round == ENTRY_ROUNDS, "Writing failed in round %lu\n", Round);
     ok(!WrongPaths, "%ld queries saw an entry that was not ready\n", WrongPaths);
     trace("%lu rounds, %ld queries found the path and %ld did not\n", Round, StagedPaths, MissingPaths);
-
-    if (Key)
-        RegCloseKey(Key);
-    RegDeleteKeyExW(HKEY_LOCAL_MACHINE, PENDING_KEY, KEY_WOW64_64KEY, 0);
-    CheckEntry(GetPath, "removed", FALSE);
+    CheckEntry(GetPath, "removed again", FALSE);
 }
 
 static void
