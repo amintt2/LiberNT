@@ -33,7 +33,8 @@ KiInitializeUserApc(
     _In_ PVOID NormalContext,
     _In_ PVOID SystemArgument1,
     _In_ PVOID SystemArgument2,
-    _In_ ULONG Flags)
+    _In_ ULONG Flags,
+    _In_opt_ PKAPC StateApc)
 {
     PUAPC_FRAME Frame;
     PCONTEXT Context;
@@ -43,10 +44,14 @@ KiInitializeUserApc(
     EXCEPTION_RECORD Record;
 
     ASSERT((TrapFrame->SegCs & MODE_MASK) != KernelMode);
+    ASSERT((StateApc != NULL) == ((Flags & KI_USER_APC_FULL_STATE) && KiGetUserXStateFeatures()));
 
     /* An ordinary APC returns to a system service, whose caller expects no vector state above XMM15 back */
-    if (Flags & KI_USER_APC_FULL_STATE)
-        XState = KiCaptureUserXState(&XStateLength);
+    if (StateApc != NULL)
+    {
+        XState = (PUCHAR)StateApc + KI_USER_APC_STATE_OFFSET;
+        XStateLength = KiCaptureUserXState(XState);
+    }
 
     Frame = (PUAPC_FRAME)ALIGN_DOWN_POINTER_BY(TrapFrame->Rsp - sizeof(UAPC_FRAME) - XStateLength, 16);
     Context = &Frame->Context;
@@ -80,17 +85,22 @@ KiInitializeUserApc(
     _SEH2_EXCEPT(Record = *_SEH2_GetExceptionInformation()->ExceptionRecord, EXCEPTION_EXECUTE_HANDLER)
     {
         /* The user stack cannot take the frame: raise the fault in the thread instead */
-        Record.ExceptionAddress = (PVOID)TrapFrame->Rip;
-        KiDispatchException(&Record, ExceptionFrame, TrapFrame, UserMode, TRUE);
         Delivered = FALSE;
     }
     _SEH2_END;
 
-    if (XState != NULL)
-        ExFreePoolWithTag(XState, TAG_KE_XSTATE);
+    /* Before the exception is raised, which does not return when it ends the process */
+    if (StateApc != NULL)
+        StateApc->RundownRoutine(StateApc);
 
-    if (Delivered)
-        KiResumeInUserMode(TrapFrame, (ULONG64)KeUserApcDispatcher, (ULONG64)Context);
+    if (!Delivered)
+    {
+        Record.ExceptionAddress = (PVOID)TrapFrame->Rip;
+        KiDispatchException(&Record, ExceptionFrame, TrapFrame, UserMode, TRUE);
+        return;
+    }
+
+    KiResumeInUserMode(TrapFrame, (ULONG64)KeUserApcDispatcher, (ULONG64)Context);
 }
 
 NTSTATUS

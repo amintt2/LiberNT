@@ -139,8 +139,8 @@ KiDispatchExceptionToUser(
     ULONG64 UserRsp;
     PKUSER_EXCEPTION_STACK UserStack;
     PCONTEXT_EX ContextEx;
-    PUCHAR XState;
-    ULONG XStateLength;
+    PUCHAR XState = NULL;
+    ULONG StorageLength, XStateLength = 0;
     BOOLEAN Success = TRUE;
 
     if (TrapFrame->SegSs != (KGDT64_R3_DATA | RPL_MASK))
@@ -153,7 +153,11 @@ KiDispatchExceptionToUser(
 
     _enable();
 
-    XState = KiCaptureUserXState(&XStateLength);
+    StorageLength = KiGetUserXStateStorageLength();
+    if (StorageLength)
+        XState = ExAllocatePoolWithTag(NonPagedPool, StorageLength, TAG_KE_XSTATE);
+    if (XState)
+        XStateLength = KiCaptureUserXState(XState);
 
     UserRsp = (Context->Rsp - sizeof(KUSER_EXCEPTION_STACK) - XStateLength) & ~63;
 

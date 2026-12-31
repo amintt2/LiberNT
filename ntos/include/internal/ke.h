@@ -78,6 +78,11 @@
 #define KiArchReportUnhandledKernelFault(TrapFrame) ((VOID)(TrapFrame))
 #endif
 
+/* Bytes a user APC that keeps every register needs behind its KAPC; 0 when the trap and exception frames hold them all */
+#ifndef KiArchUserApcStateLength
+#define KiArchUserApcStateLength() 0
+#endif
+
 #ifndef KiArchContinueExtendedState
 /* TODO: restore the extended processor state (CONTEXT_XSTATE) of the context */
 #define KiArchContinueExtendedState(SourceContext, ContextFlags, PreviousMode) \
@@ -868,6 +873,9 @@ KiCallOnKernelStack(
 /* Continuing after the routine must not run the ordinary user APCs still queued */
 #define KI_USER_APC_NOT_ALERTABLE       0x02
 
+/* Where the KiArchUserApcStateLength bytes start in the block of a special user APC */
+#define KI_USER_APC_STATE_OFFSET        ALIGN_UP_BY(sizeof(KAPC), 16)
+
 VOID
 NTAPI
 KiRearmSpecialUserApc(VOID);
@@ -885,7 +893,8 @@ KiInitializeUserApc(
     _In_ PVOID NormalContext,
     _In_ PVOID SystemArgument1,
     _In_ PVOID SystemArgument2,
-    _In_ ULONG Flags);
+    _In_ ULONG Flags,
+    _In_opt_ PKAPC StateApc);
 
 NTSTATUS
 NTAPI

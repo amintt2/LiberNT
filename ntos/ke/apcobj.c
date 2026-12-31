@@ -469,7 +469,7 @@ KiDeliverApcList(
     PKTHREAD Thread = KeGetCurrentThread();
     PKAPC_STATE State = &Thread->ApcState;
     KLOCK_QUEUE_HANDLE ApcLock;
-    PKAPC Apc;
+    PKAPC Apc, StateApc = NULL;
     PLIST_ENTRY Entry;
     PKKERNEL_ROUTINE KernelRoutine;
     PKNORMAL_ROUTINE NormalRoutine;
@@ -570,6 +570,8 @@ KiDeliverApcList(
 
     if (KiIsSpecialUserApc(Apc))
     {
+        ASSERT(Apc->RundownRoutine != NULL);
+        StateApc = Apc;
         UserApcFlags = KI_USER_APC_FULL_STATE;
         if (!NormalPending)
             UserApcFlags |= KI_USER_APC_NOT_ALERTABLE;
@@ -597,6 +599,13 @@ KiDeliverApcList(
                   &SystemArgument1,
                   &SystemArgument2);
 
+    /* The kernel routine leaves a special user APC alone: its block has the room for the registers */
+    if ((StateApc != NULL) && ((NormalRoutine == NULL) || (KiArchUserApcStateLength() == 0)))
+    {
+        StateApc->RundownRoutine(StateApc);
+        StateApc = NULL;
+    }
+
     if (NormalRoutine == NULL)
     {
         /* The kernel routine took it back; look for anything else waiting */
@@ -610,7 +619,8 @@ KiDeliverApcList(
                         NormalContext,
                         SystemArgument1,
                         SystemArgument2,
-                        UserApcFlags);
+                        UserApcFlags,
+                        StateApc);
 }
 
 /*

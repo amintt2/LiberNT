@@ -149,13 +149,23 @@ host_c_test(NAME ke.ready_queue_starvation SOURCE t_ready_queue_starvation.c COM
 host_c_test(NAME ke.bugcheck_freeze_failure SOURCE t_bugcheck_freeze_failure.c COMPONENT ntoskrnl)
 
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/apc_delivery_order_code.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/ntos/ke/apcobj.c
-    FUNCTIONS KiApcTargetState KiIsApcDeliverableToThread KiInsertQueueApc KiDeliverApcList)
+    FUNCTIONS KiApcTargetState KiIsApcDeliverableToThread KiIsSpecialUserApc KiInsertQueueApc KiDeliverApcList)
 add_executable(ke_apc_delivery_order t_apc_delivery_order.c ${CMAKE_CURRENT_BINARY_DIR}/apc_delivery_order_code.h)
 target_compile_options(ke_apc_delivery_order PRIVATE -std=gnu11 -Wall)
 target_include_directories(ke_apc_delivery_order PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME ke.apc_delivery_order COMMAND ke_apc_delivery_order)
 add_test(NAME ke.apc_delivery_order_control COMMAND ke_apc_delivery_order lose-interrupts)
 set_tests_properties(ke.apc_delivery_order_control PROPERTIES WILL_FAIL TRUE)
+
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/special_user_apc_ke.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/ntos/ke/apcobj.c
+    FUNCTIONS KiIsSpecialUserApc KiDeliverApcList)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/special_user_apc_ps.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/ntos/ps/psstate.c
+    FUNCTIONS PspQueueApcSpecialApc PspKeepSpecialUserApc PspFreeSpecialUserApc NtQueueApcThreadEx2)
+add_executable(ke_special_user_apc t_special_user_apc.c ${CMAKE_CURRENT_BINARY_DIR}/special_user_apc_ke.h
+    ${CMAKE_CURRENT_BINARY_DIR}/special_user_apc_ps.h)
+target_compile_options(ke_special_user_apc PRIVATE -std=gnu11 -Wall)
+target_include_directories(ke_special_user_apc PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME ke.special_user_apc COMMAND ke_special_user_apc)
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     find_program(KE_ARM64_CLANG NAMES clang)
