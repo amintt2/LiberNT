@@ -3340,14 +3340,16 @@ HMODULE WINAPI MLLoadLibraryW(LPCWSTR new_mod, HMODULE inst_hwnd, DWORD dwCrossC
  *
  * PARAMS
  *  cRGB         [I] RGB value to convert
- *  dwLuma       [I] Luma in units of 0.1 percent of the total range
- *  fScale       [I] TRUE to add dwLuma to the current luma, FALSE to replace it
+ *  dwLuma       [I] Luma adjustment
+ *  bUnknown     [I] Unknown
  *
  * RETURNS
  *  The adjusted RGB color.
  */
+#ifdef __LIBERNT__
 COLORREF WINAPI ColorAdjustLuma(COLORREF cRGB, int dwLuma, BOOL fScale)
 {
+  /* dwLuma is in units of 0.1 percent of the range; fScale adds it to the luma of the color */
   const int nMaxLuma = 240;
   WORD wH, wL, wS;
   int nLuma;
@@ -3363,6 +3365,25 @@ COLORREF WINAPI ColorAdjustLuma(COLORREF cRGB, int dwLuma, BOOL fScale)
     nLuma += wL;
 
   return ColorHLSToRGB(wH, max(0, min(nLuma, nMaxLuma)), wS);
+#else
+COLORREF WINAPI ColorAdjustLuma(COLORREF cRGB, int dwLuma, BOOL bUnknown)
+{
+  TRACE("(0x%8lx,%d,%d)\n", cRGB, dwLuma, bUnknown);
+
+  if (dwLuma)
+  {
+    WORD wH, wL, wS;
+
+    ColorRGBToHLS(cRGB, &wH, &wL, &wS);
+
+    FIXME("Ignoring luma adjustment\n");
+
+    /* FIXME: The adjustment is not linear */
+
+    cRGB = ColorHLSToRGB(wH, wL, wS);
+  }
+  return cRGB;
+#endif
 }
 
 /*************************************************************************
