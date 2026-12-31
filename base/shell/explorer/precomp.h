@@ -308,6 +308,12 @@ ShellTrayOnPanel(HWND hwnd)
 }
 
 static inline BOOL
+ShellTrayInStrip(HWND hwnd)
+{
+    return (BOOL)SendMessageW(GetAncestor(hwnd, GA_ROOT), TWM_ISTASKSTRIP, 0, 0);
+}
+
+static inline BOOL
 ShellTrayOnWallpaper(HWND hwnd)
 {
     return ShellTrayOnPanel(hwnd) && !GetPropW(GetAncestor(hwnd, GA_ROOT), SHELL_TRAY_PANEL_SOLID);
@@ -545,6 +551,10 @@ static inline BOOL GetHideClock()
 #define TCWM_NOTIFICATIONSCHANGED (WM_USER + 0x7606)
 #define TNWM_GETPANELROW    (WM_USER + 0x7607)
 #define TNWM_GETSYSTEMICONS (WM_USER + 0x7609)
+
+#define TNWM_GETSYSTEMICONRECT (WM_USER + 0x760A)
+
+#define TRAY_INPUT_LANGUAGE L"LiberNT.InputLanguage"
 
 #define SHELL_PANEL_TRAY_GAP       2
 #define SHELL_PANEL_TRAY_PAD       10

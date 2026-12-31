@@ -95,6 +95,16 @@ TrayClassifyIcon(_In_ HWND hWnd, _In_ UINT uID)
     return TRAYICON_APP;
 }
 
+#define TRAY_INPUT_ICON 223
+
+static BOOL
+TrayIsInputIcon(_In_ HWND hWnd, _In_ UINT uID)
+{
+    WCHAR szClass[32];
+
+    return uID == TRAY_INPUT_ICON && GetClassNameW(hWnd, szClass, _countof(szClass)) && !wcscmp(szClass, INDICATOR_CLASSW);
+}
+
 static INT
 TraySystemIconRank(_In_ INT Kind)
 {
@@ -339,6 +349,7 @@ class CNotifyToolbar :
     int m_VisibleButtonCount;
     BOOL m_bModern;
     BOOL m_bPanel;
+    BOOL m_bJoined;
     INT m_cyModern;
     UINT m_NextCommand;
     INT m_iPressed;
@@ -372,7 +383,9 @@ public:
     LONG GetPanelRow(INT Kind);
     BOOL ForwardIconEvent(CONST TRAYICONEVENT *pEvent);
     VOID GetSystemIcons(PTRAYICONLIST pList);
-    VOID SetPanel(BOOL bPanel);
+    VOID SetPanel(BOOL bPanel, BOOL bJoined);
+    BOOL InStrip() { return m_bJoined && !m_bPanel; }
+    VOID DrawInputLanguage(HDC hdc, const RECT *prc, LANGID Language);
     BOOL SetPromoted(HWND hWnd, UINT uID, BOOL bPromoted);
     POINT GetIconAnchor(INT iBtn);
     LRESULT DrawModernItem(NMCUSTOMDRAW *pcd);
@@ -1128,6 +1141,7 @@ CNotifyToolbar::CNotifyToolbar() :
     m_VisibleButtonCount(0),
     m_bModern(FALSE),
     m_bPanel(FALSE),
+    m_bJoined(FALSE),
     m_cyModern(0),
     m_NextCommand(0),
     m_iPressed(-1),
@@ -1231,6 +1245,8 @@ BOOL CNotifyToolbar::GetItemPlace(int Index, PRECT prc)
     }
     if (IsItemVisible(pItem))
         return GetItemRect(Index, prc) && ClientToScreen(prc);
+    if (m_bJoined && pItem->Kind != TRAYICON_APP)
+        return (BOOL)::SendMessageW(::GetParent(::GetParent(m_hWnd)), TNWM_GETSYSTEMICONRECT, pItem->Kind, (LPARAM)prc);
 
     GetIcons(&List);
     return TrayOverflow_GetIconRect(&List, pItem->hWnd, pItem->uID, prc);
@@ -1525,9 +1541,9 @@ BOOL CNotifyToolbar::IsItemVisible(InternalIconData *pItem)
 {
     if (pItem->dwState & NIS_HIDDEN)
         return FALSE;
-    if (m_bModern && m_bPanel && pItem->Kind != TRAYICON_APP)
+    if (m_bModern && m_bJoined && pItem->Kind != TRAYICON_APP)
         return FALSE;
-    if (!m_bModern || pItem->Kind != TRAYICON_APP)
+    if (!m_bModern || pItem->Kind != TRAYICON_APP || (InStrip() && TrayIsInputIcon(pItem->hWnd, pItem->uID)))
         return TRUE;
     return pItem->bPromoted || !g_TaskbarSettings.bHideInactiveIcons;
 }
@@ -1542,6 +1558,8 @@ int CNotifyToolbar::InsertIndex(INT Kind)
         INT Other = GetItemData(i)->Kind;
 
         if (Other != TRAYICON_APP && (Kind == TRAYICON_APP || TraySystemIconRank(Other) > Rank))
+            return i;
+        if (Kind == TRAYICON_APP && InStrip() && TrayIsInputIcon(GetItemData(i)->hWnd, GetItemData(i)->uID))
             return i;
     }
     return count;
@@ -1616,7 +1634,7 @@ VOID CNotifyToolbar::GetIcons(PTRAYICONLIST pList)
         TBBUTTON btn;
         PTRAYICONITEM pOut;
 
-        if ((pItem->dwState & NIS_HIDDEN) || IsItemVisible(pItem) || (m_bPanel && pItem->Kind != TRAYICON_APP))
+        if ((pItem->dwState & NIS_HIDDEN) || IsItemVisible(pItem) || (m_bJoined && pItem->Kind != TRAYICON_APP))
             continue;
 
         GetButton(i, &btn);
@@ -1653,13 +1671,14 @@ VOID CNotifyToolbar::GetSystemIcons(PTRAYICONLIST pList)
     }
 }
 
-VOID CNotifyToolbar::SetPanel(BOOL bPanel)
+VOID CNotifyToolbar::SetPanel(BOOL bPanel, BOOL bJoined)
 {
     TBMETRICS tbm = { sizeof(tbm), TBMF_BUTTONSPACING };
 
-    if (bPanel == m_bPanel)
+    if (bPanel == m_bPanel && bJoined == m_bJoined)
         return;
     m_bPanel = bPanel;
+    m_bJoined = bJoined;
     tbm.cxButtonSpacing = bPanel ? ShellScaleForDpi(SHELL_PANEL_TRAY_GAP) : 0;
     SetMetrics(&tbm);
     ApplyButtonSize();
@@ -1746,6 +1765,30 @@ VOID CNotifyToolbar::NotifyParentRealign()
     GetParent().SendMessage(WM_NOTIFY, 0, (LPARAM) &nmh);
 }
 
+VOID CNotifyToolbar::DrawInputLanguage(HDC hdc, const RECT *prc, LANGID Language)
+{
+    NONCLIENTMETRICSW Metrics = { sizeof(Metrics) };
+    WCHAR Text[9] = L"";
+    RECT rcText = *prc;
+    HGDIOBJ OldFont;
+    HFONT Font;
+
+    if (!GetLocaleInfoW(MAKELCID(Language, SORT_DEFAULT), LOCALE_SISO639LANGNAME2, Text, _countof(Text)) ||
+        !SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0))
+    {
+        return;
+    }
+    CharUpperW(Text);
+    Metrics.lfMessageFont.lfHeight = -ShellScaleForDpi(12);
+    Font = CreateFontIndirectW(&Metrics.lfMessageFont);
+    OldFont = SelectObject(hdc, Font);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, ShellTrayIsLight(m_hWnd) ? RGB(25, 25, 25) : RGB(255, 255, 255));
+    DrawTextW(hdc, Text, -1, &rcText, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+    SelectObject(hdc, OldFont);
+    DeleteObject(Font);
+}
+
 LRESULT CNotifyToolbar::DrawModernItem(NMCUSTOMDRAW *pcd)
 {
     INT index = IndexFromCommand((INT)pcd->dwItemSpec);
@@ -1762,6 +1805,16 @@ LRESULT CNotifyToolbar::DrawModernItem(NMCUSTOMDRAW *pcd)
         iState = TRAY_PILL_HOT;
     ShellGetTrayPillRect(&pcd->rc, &rcPill);
     ShellDrawTrayPill(pcd->hdc, &rcPill, iState);
+
+    InternalIconData *pInput = InStrip() ? GetItemData(index) : NULL;
+    LANGID Language = pInput && TrayIsInputIcon(pInput->hWnd, pInput->uID) ?
+                      (LANGID)(ULONG_PTR)GetPropW(pInput->hWnd, TRAY_INPUT_LANGUAGE) : 0;
+
+    if (Language)
+    {
+        DrawInputLanguage(pcd->hdc, &pcd->rc, Language);
+        return CDRF_SKIPDEFAULT;
+    }
 
     if (btn.iBitmap >= 0 && ImageList_GetIconSize(m_ImageList, &cx, &cy))
     {
@@ -2338,11 +2391,11 @@ void CSysPagerWnd::GetSize(IN BOOL IsHorizontal, IN PSIZE size)
 #else
     if (IsHorizontal == TNWM_MINSIZE_MODERN)
     {
-        BOOL bPanel = ShellTrayOnPanel(m_hWnd);
+        BOOL bPanel = ShellTrayOnPanel(m_hWnd), bStrip = !bPanel && ShellTrayInStrip(m_hWnd);
         INT Count;
 
         Toolbar.SetModern(TRUE, size->cy);
-        Toolbar.SetPanel(bPanel);
+        Toolbar.SetPanel(bPanel, bPanel || bStrip);
         Count = Toolbar.GetVisibleButtonCount();
         size->cx = Count * ShellScaleForDpi(32);
         if (bPanel && Count > 1)
