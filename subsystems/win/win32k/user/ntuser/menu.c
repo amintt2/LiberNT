@@ -3841,6 +3841,7 @@ static BOOL FASTCALL MENU_ShowPopup(PWND pwndOwner, PMENU menu, UINT id, UINT fl
         AtomDwmBackdropColorization != 0 && AtomDwmBackdropOpacity != 0 && AtomDwmBackdropGlass != 0)
         MENU_ApplyGlass(pWnd, x, y, width, height);
     if (!(flags & TPM_NOANIMATION) && (gspv.dwUserPrefMask & UPM_MENUANIMATION) &&
+        (gspv.dwUserPrefMask & UPM_CLIENTAREAANIMATION) &&
         AtomDwmTransition != 0 && AtomDwmTransitionFromLT != 0 && AtomDwmTransitionFromRB != 0)
     {
         static UCHAR MenuTransitionSeq;

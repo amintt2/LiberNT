@@ -4596,12 +4596,10 @@ public:
 
     VOID BeginSlide(int Phase)
     {
-        ANIMATIONINFO ai = { sizeof(ai) };
-
         m_AnimPhase = Phase;
         m_AnimT0 = GetTickCount64();
         m_ySlideFrom = m_yNow;
-        m_bAnimate = SystemParametersInfoW(SPI_GETANIMATION, sizeof(ai), &ai, 0) && ai.iMinAnimate;
+        m_bAnimate = ShellPlasmaAnimations();
         SetTimer(TFY_TIMER_OSDSLIDE, TFY_ANIM_INTERVAL, NULL);
         StepSlide();
     }

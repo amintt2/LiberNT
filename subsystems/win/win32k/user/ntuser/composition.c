@@ -3913,7 +3913,7 @@ IntCompositionOnWindowHide(_In_ PWND Wnd)
     ASSERT(UserIsEnteredExclusive());
     IntFlipWindowChanged(Wnd);
     if (!gbCompositionEnabled || !g_DwmAttached || Desktop == NULL || AtomDwmCloseTransition == 0 ||
-        !gspv.animationinfo.iMinAnimate || Wnd->spwndParent != Desktop || !(Wnd->style & WS_VISIBLE) ||
+        !gspv.animationinfo.iMinAnimate || !(gspv.dwUserPrefMask & UPM_CLIENTAREAANIMATION) || Wnd->spwndParent != Desktop || !(Wnd->style & WS_VISIBLE) ||
         (Wnd->style & (WS_CHILD | WS_MINIMIZE)) || (Wnd->style & WS_CAPTION) != WS_CAPTION ||
         (Wnd->ExStyle & WS_EX_TOOLWINDOW) || IntCompositionHasNoRedirectionBitmap(Wnd))
         return;
@@ -4235,6 +4235,13 @@ IntCompositionAnimationTime(VOID)
            Counter.QuadPart % Frequency.QuadPart * 10000000LL / Frequency.QuadPart;
 }
 
+/* The person turned animation effects off: nothing moves or grows, and only a short fade is left */
+static BOOL
+IntCompositionReducedMotion(VOID)
+{
+    return !(gspv.dwUserPrefMask & UPM_CLIENTAREAANIMATION);
+}
+
 static ULONG
 IntCompositionBezierAxis(_In_ ULONG t, _In_ ULONG P1, _In_ ULONG P2)
 {
@@ -4339,7 +4346,7 @@ IntCompositionStartAnimation(_Inout_ REDIRECT_ENTRY *Entry,
     /* A replaced animation leaves its last frame behind just like a cancelled one */
     IntCompositionCancelAnimation(Entry);
 
-    if (!gspv.animationinfo.iMinAnimate)
+    if (!gspv.animationinfo.iMinAnimate || IntCompositionReducedMotion())
         return;
     if (Window->right <= Window->left || Window->bottom <= Window->top ||
         Target->right <= Target->left || Target->bottom <= Target->top)
@@ -4419,7 +4426,7 @@ IntCompositionEvaluateAnimation(_Inout_ REDIRECT_ENTRY *Entry,
     LONGLONG Elapsed = IntCompositionDrivenElapsed(Entry->Wnd, Now - Entry->AnimStart, Entry->AnimDuration);
     RECTL rc;
 
-    if (!gspv.animationinfo.iMinAnimate || Entry->AnimDuration <= 0 || Elapsed >= Entry->AnimDuration)
+    if (!gspv.animationinfo.iMinAnimate || IntCompositionReducedMotion() || Entry->AnimDuration <= 0 || Elapsed >= Entry->AnimDuration)
     {
         RECTL_bUnionRect(prcDamage, &Entry->AnimDamage, &Entry->AnimRect);
         /* A move ends at its target, not where it started: the window is drawn
@@ -4509,6 +4516,13 @@ IntCompositionApplyTransition(_Inout_ REDIRECT_ENTRY *Entry, _In_ PWND Wnd, _In_
 {
     RECTL From = *FromRect;
 
+    if (IntCompositionReducedMotion())
+    {
+        MOTION Motion = MotionGet(Entry->TransToAlpha != 0 ? MotionWindowOpen : MotionWindowClose, 100, TRUE);
+
+        From = *(PRECTL)&Wnd->rcWindow;
+        Entry->TransDuration = min(Entry->TransDuration, (LONGLONG)Motion.Length * 10000LL);
+    }
     Entry->TransDx = From.left - Wnd->rcWindow.left;
     Entry->TransDy = From.top - Wnd->rcWindow.top;
     Entry->TransActive = gspv.animationinfo.iMinAnimate && Entry->TransDuration > 0 &&

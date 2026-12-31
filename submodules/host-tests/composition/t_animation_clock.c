@@ -103,6 +103,7 @@ static VOID Begin(ULONG Rate)
     g_CompositionDamaged = TRUE;
     Desktop.spwndChild = &Window;
     gspv.animationinfo.iMinAnimate = TRUE;
+    gspv.dwUserPrefMask = UPM_CLIENTAREAANIMATION;
     Display.gdiinfo.ulVRefresh = Rate;
     PreciseTime = START;
     Request = DWM_TRANSITION_PACK(1, 0, 255, LENGTH);
@@ -191,6 +192,40 @@ static VOID MovesOnFromWhereItIs(VOID)
     HOST_CHECK(!IntCompositionEvaluateAnimation(Entry, PreciseTime, &After, &Before));
 }
 
+static VOID StaysInPlaceWhenReduced(VOID)
+{
+    static const RECTL Button = {900, 1040, 940, 1080}, Left = {0, 0, 960, 1040};
+    REDIRECT_ENTRY *Entry;
+    ULONG Alpha, Index, LastAlpha = 0;
+
+    Begin(60);
+    gspv.dwUserPrefMask = 0;
+    for (Index = 0; Index < 5; Index++)
+    {
+        HOST_CHECK(Pull(&Alpha) == 0);
+        HOST_CHECK(Alpha >= LastAlpha);
+        HOST_CHECK(Index != 0 || Alpha < 255);
+        LastAlpha = Alpha;
+        PreciseTime += SECOND / 60;
+    }
+    PreciseTime = START + 80 * SECOND / 1000;
+    Pull(&Alpha);
+    HOST_CHECK_MSG(Alpha == 255, "the short fade is at %u after 80 ms", Alpha);
+
+    Request = DWM_TRANSITION_PACK(2, 255, 0, LENGTH);
+    Pull(&Alpha);
+    HOST_CHECK_MSG(Alpha == 0, "a closing window still shows %u", Alpha);
+
+    Entry = IntCompositionFind(&Window);
+    IntCompositionStartAnimation(Entry, &Left, &Button, DWM_ANIM_MINIMIZE);
+    HOST_CHECK(Entry->AnimFlags == 0);
+    gspv.dwUserPrefMask = UPM_CLIENTAREAANIMATION;
+    IntCompositionStartAnimation(Entry, &Left, &Button, DWM_ANIM_MINIMIZE);
+    HOST_CHECK(Entry->AnimFlags == DWM_ANIM_MINIMIZE);
+    gspv.dwUserPrefMask = 0;
+    HOST_CHECK(!IntCompositionEvaluateAnimation(Entry, PreciseTime, &Window.rcClient, &Window.rcClient));
+}
+
 int main(void)
 {
     static const ULONG Rates[] = {60, 75, 120, 144, 165, 180, 240};
@@ -202,6 +237,7 @@ int main(void)
         TurnsBack(Rates[Index]);
     }
     MovesOnFromWhereItIs();
+    StaysInPlaceWhenReduced();
     OnEveryRefresh(0, 60);
     OnEveryRefresh(1, 60);
     OnEveryRefresh(1000, 500);

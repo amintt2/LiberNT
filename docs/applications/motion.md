@@ -26,7 +26,7 @@ Every wait, length, distance and scale is a row of `MOTION_ACTIONS` in `sdk/incl
 
 `Percent` is the animation speed setting (`DWM_PROP_ANIMATION_SCALE`), from 25 to 200. Any other value counts as 100.
 
-`Reduced` is true when the person turned animation effects off (`SPI_GETCLIENTAREAANIMATION`). Nothing moves or grows then; windows and panels keep a short fade.
+`Reduced` is true when the person turned animation effects off (`SPI_GETCLIENTAREAANIMATION`). Nothing moves or grows then; windows, panels and notices keep a short fade when they open, and are gone at once when they close. The compositor applies this to every `DWM_PROP_TRANSITION` request, so a program that sends one does not have to ask. `SPI_GETANIMATION` turns the movement of windows off as well, as programs expect.
 
 `SPI_GETMENUSHOWDELAY` still answers programs with the stored delay.
 
