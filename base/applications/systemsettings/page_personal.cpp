@@ -33,10 +33,38 @@ NotifyCompositor()
         SendMessageTimeoutW(compositor, WM_SETTINGCHANGE, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &reply);
 }
 
+static std::wstring CurrentWallpaper();
+static void SetWallpaper(HWND owner, const std::wstring &path);
+static bool SlideshowActive();
+
+/* Built-in pictures come in pairs named "NAME Light" and "NAME Dark". Follow the mode with those only: a picture
+   that the person chose elsewhere, a solid color and a slideshow stay as they are. */
+static void
+MatchWallpaperToMode(bool dark)
+{
+    const std::wstring from = dark ? L" Light.jpg" : L" Dark.jpg", to = dark ? L" Dark.jpg" : L" Light.jpg";
+    std::wstring path = CurrentWallpaper(), folder;
+    WCHAR windows[MAX_PATH];
+
+    if (!GetWindowsDirectoryW(windows, _countof(windows)))
+        return;
+    folder = std::wstring(windows) + L"\\Web\\Wallpaper\\";
+    if (path.size() <= folder.size() + from.size() ||
+        CompareStringOrdinal(path.c_str(), (int)folder.size(), folder.c_str(), (int)folder.size(), TRUE) != CSTR_EQUAL ||
+        CompareStringOrdinal(path.c_str() + path.size() - from.size(), (int)from.size(), from.c_str(), (int)from.size(),
+                             TRUE) != CSTR_EQUAL ||
+        SlideshowActive())
+        return;
+    path.replace(path.size() - from.size(), from.size(), to);
+    if (PathFileExistsW(path.c_str()))
+        SetWallpaper(NULL, path);
+}
+
 static void
 SetDarkMode(bool dark)
 {
     DwmSettingsWriteColorScheme(dark ? DWM_COLOR_SCHEME_DARK : DWM_COLOR_SCHEME_LIGHT);
+    MatchWallpaperToMode(dark);
     BroadcastSetting(L"ImmersiveColorSet");
     BroadcastSetting(REACTOS_DWM_SETTINGS_KEY);
 }
@@ -72,8 +100,6 @@ struct PartOption
     std::wstring Id;
     std::wstring Name;
 };
-
-static std::wstring CurrentWallpaper();
 
 static HMODULE
 ThemeEngine()
@@ -361,8 +387,8 @@ AddThemeMode(PageBuilder &page, const std::vector<std::wstring> &Names)
                     PFN_LNT_APPLY_GLOBAL pApply =
                         (PFN_LNT_APPLY_GLOBAL)GetProcAddress(ThemeEngine(), "LntThemeApplyGlobalTheme");
 
-                    if (pApply && index >= 0 && index < (int)Ids.size())
-                        pApply(Ids[index].c_str());
+                    if (pApply && index >= 0 && index < (int)Ids.size() && SUCCEEDED(pApply(Ids[index].c_str())))
+                        MatchWallpaperToMode(index == 1);
                 }).Keywords = Str(IDS_MODE_KEYWORDS);
 }
 
@@ -686,8 +712,14 @@ BuildBackground(PageBuilder &page)
 
         folder = std::wstring(windows) + L"\\Web\\Wallpaper";
         CollectImages(folder, 2, found);
-        std::sort(found.begin(), found.end(), [](const std::wstring &a, const std::wstring &b)
-                  { return lstrcmpiW(PathFindFileNameW(a.c_str()), PathFindFileNameW(b.c_str())) < 0; });
+        /* The 4K pictures have a twin of the same name in the 1080p folder: offer the one that suits the screen */
+        const bool compact = GetSystemMetrics(SM_CXSCREEN) <= 1920;
+        std::sort(found.begin(), found.end(), [compact](const std::wstring &a, const std::wstring &b)
+                  {
+                      const int order = lstrcmpiW(PathFindFileNameW(a.c_str()), PathFindFileNameW(b.c_str()));
+
+                      return order ? order < 0 : compact ? a.size() > b.size() : a.size() < b.size();
+                  });
         for (const std::wstring &path : found)
         {
             std::wstring name = PathFindFileNameW(path.c_str());
