@@ -321,7 +321,10 @@ static HRESULT d2d_check_output_buffer(D2D1_BUFFER_PRECISION precision, D2D1_CHA
     if (depth != D2D1_CHANNEL_DEPTH_DEFAULT && depth != D2D1_CHANNEL_DEPTH_1 && depth != D2D1_CHANNEL_DEPTH_4)
         return E_INVALIDARG;
     if (precision != D2D1_BUFFER_PRECISION_UNKNOWN || depth != D2D1_CHANNEL_DEPTH_DEFAULT)
-        FIXME("Ignoring precision %u, depth %u.\n", precision, depth);
+    {
+        FIXME("Precision %u, depth %u are not supported.\n", precision, depth);
+        return E_NOTIMPL;
+    }
 
     return S_OK;
 }
