@@ -10,6 +10,8 @@
 @ stdcall AllocateAndGetUdpTableFromStack( ptr long long long )
 @ stdcall CancelIPChangeNotify( ptr )
 @ stdcall CancelMibChangeNotify2( ptr )
+@ stdcall ConvertCompartmentGuidToId( ptr ptr )
+@ stdcall ConvertCompartmentIdToGuid( long ptr )
 @ stdcall ConvertGuidToStringA( ptr ptr long )
 @ stdcall ConvertGuidToStringW( ptr ptr long )
 @ stdcall ConvertInterfaceAliasToLuid( wstr ptr )
@@ -81,6 +83,8 @@
 @ stdcall GetBestRoute2( ptr long ptr ptr long ptr ptr )
 @ stub GetBestRouteFromStack
 @ stdcall GetCurrentThreadCompartmentId()
+@ stdcall GetCurrentThreadCompartmentScope( ptr ptr )
+@ stdcall GetDefaultCompartmentId()
 @ stdcall GetExtendedTcpTable( ptr ptr long long long long )
 @ stdcall GetExtendedUdpTable( ptr ptr long long long long )
 @ stdcall GetFriendlyIfIndex( long )
@@ -117,6 +121,7 @@
 @ stdcall GetIpStatisticsEx( ptr long )
 @ stdcall GetIpStatistics( ptr )
 @ stub GetIpStatsFromStack
+@ stdcall GetJobCompartmentId( ptr )
 #@ stub GetMulticastIpAddressEntry
 #@ stub GetMulticastIpAddressTable
 #@ stub GetNetworkInformation
@@ -133,7 +138,7 @@
 @ stdcall GetPerTcpConnectionEStats( ptr long ptr long long ptr long long ptr long long )
 #@ stub GetPerTcpConnectionStats
 @ stdcall GetRTTAndHopCount( long ptr long ptr )
-#@ stub GetSessionCompartmentId
+@ stdcall GetSessionCompartmentId( long )
 @ stdcall GetTcp6Table( ptr ptr long )
 @ stdcall GetTcp6Table2( ptr ptr long )
 @ stdcall GetTcpStatisticsEx( ptr long )
@@ -269,6 +274,7 @@
 @ stub SetAdapterIpAddress
 @ stub SetBlockRoutes
 @ stdcall SetCurrentThreadCompartmentId( long )
+@ stdcall SetCurrentThreadCompartmentScope( long )
 @ stdcall SetIfEntry( ptr )
 @ stub SetIfEntryToStack
 @ stdcall SetIpForwardEntry2( ptr )
@@ -284,6 +290,7 @@
 @ stdcall SetIpStatistics( ptr )
 @ stub SetIpStatsToStack
 @ stdcall SetIpTTL( long )
+@ stdcall SetJobCompartmentId( ptr long )
 #@ stub SetNetworkInformation
 @ stdcall SetPerTcp6ConnectionEStats( ptr long ptr long long long )
 #@ stub SetPerTcp6ConnectionStats
@@ -291,7 +298,7 @@
 #@ stub SetPerTcpConnectionStats
 @ stub SetProxyArpEntryToStack
 @ stub SetRouteWithRef
-#@ stub SetSessionCompartmentId
+@ stdcall SetSessionCompartmentId( long long )
 @ stdcall SetTcpEntry( ptr )
 @ stub SetTcpEntryToStack
 @ stdcall SetUnicastIpAddressEntry( ptr )
