@@ -344,6 +344,87 @@ Done:
         FreeLibrary(Module);
 }
 
+#define YUV_WIDTH 4
+#define YUV_HEIGHT 4
+#define PADDING 0xee
+
+/* The planes of a picture have a stride, but a file has no space between the rows. */
+static void
+Test_AviYuv(CREATE_SINK Create, const GUID *Subtype, DWORD Stride, DWORD Row, DWORD ChromaStride, DWORD ChromaRow, DWORD ChromaRows)
+{
+    BYTE Picture[256], Expected[64];
+    DWORD Size, Used = 0, Length = 0, Header, List, Format, Movie, Data, i;
+    IMFMediaType *Type = CreatePictureType();
+    IMFByteStream *Stream = CreateStream();
+    IMFSinkWriter *Writer;
+    IMFMediaSink *Sink;
+    HRESULT hr;
+
+    memset(Picture, PADDING, sizeof(Picture));
+    for (i = 0; i < YUV_HEIGHT + ChromaRows; i++)
+    {
+        DWORD Bytes = i < YUV_HEIGHT ? Row : ChromaRow, Column;
+
+        for (Column = 0; Column < Bytes; Column++)
+            Picture[Length + Column] = Expected[Used++] = (i + 1) * 16 + Column;
+        Length += i < YUV_HEIGHT ? Stride : ChromaStride;
+    }
+
+    IMFMediaType_SetGUID(Type, &MF_MT_SUBTYPE, Subtype);
+    IMFMediaType_SetUINT64(Type, &MF_MT_FRAME_SIZE, (UINT64)YUV_WIDTH << 32 | YUV_HEIGHT);
+    IMFMediaType_SetUINT32(Type, &MF_MT_DEFAULT_STRIDE, Stride);
+    if (!Stream)
+        goto Done;
+    hr = Create(Stream, Type, NULL, &Sink);
+    ok(hr == S_OK, "MFCreateAVIMediaSink returned %#lx\n", hr);
+    if (FAILED(hr))
+        goto Done;
+    Writer = StartWriter(Sink, Type, NULL);
+    if (Writer)
+    {
+        WritePacket(Writer, 0, Picture, Length, 0, FRAME_TIME);
+        hr = IMFSinkWriter_Finalize(Writer);
+        ok(hr == S_OK, "Finalize returned %#lx\n", hr);
+        IMFSinkWriter_Release(Writer);
+        Size = ReadStream(Stream);
+        Header = FindChunk(12, Size, "LIST", "hdrl");
+        List = Header ? FindChunk(Header + 4, Header + Little(Header - 4), "LIST", "strl") : 0;
+        Format = List ? FindChunk(List + 4, List + Little(List - 4), "strf", NULL) : 0;
+        ok(Format && Little(Format + 20) == Used, "the format says %lu bytes, expected %lu\n", Little(Format + 20), Used);
+        Movie = FindChunk(12, Size, "LIST", "movi");
+        Data = Movie ? FindChunk(Movie + 4, Movie + Little(Movie - 4), "00db", NULL) : 0;
+        if (Data)
+        {
+            ok(Little(Data - 4) == Used, "the picture has %lu bytes, expected %lu\n", Little(Data - 4), Used);
+            for (i = 0; i < Used && Contents[Data + i] == Expected[i]; i++);
+            ok(i == Used, "byte %lu is %#x, expected %#x\n", i, Contents[Data + i], i < Used ? Expected[i] : 0);
+        }
+    }
+    IMFMediaSink_Shutdown(Sink);
+    IMFMediaSink_Release(Sink);
+Done:
+    if (Stream)
+        IMFByteStream_Release(Stream);
+    IMFMediaType_Release(Type);
+}
+
+static void
+Test_AviStrides(void)
+{
+    HMODULE Module = LoadLibraryW(L"mfsrcsnk.dll");
+    CREATE_SINK Create = (CREATE_SINK)GetProcAddress(Module, "MFCreateAVIMediaSink");
+
+    if (Create)
+    {
+        Test_AviYuv(Create, &MFVideoFormat_YUY2, 16, 8, 0, 0, 0);
+        Test_AviYuv(Create, &MFVideoFormat_YUY2, 8, 8, 0, 0, 0);
+        Test_AviYuv(Create, &MFVideoFormat_NV12, 16, 4, 16, 4, 2);
+        Test_AviYuv(Create, &MFVideoFormat_YV12, 16, 4, 8, 2, 4);
+    }
+    if (Module)
+        FreeLibrary(Module);
+}
+
 static HRESULT
 CreateSoundSink(const GUID *Class, IMFByteStream *Stream, IMFMediaType *Type, IMFMediaSink **Sink)
 {
@@ -513,6 +594,7 @@ START_TEST(FileSinks)
         for (i = 0; i < sizeof(Sound); i++)
             Sound[i] = i * 7;
         Test_Avi();
+        Test_AviStrides();
         Test_Adts();
         CheckPackets(WriteSound(&CLSID_MFAC3SinkClassFactory, &MFAudioFormat_Dolby_AC3, 48000));
         Test_3gp();

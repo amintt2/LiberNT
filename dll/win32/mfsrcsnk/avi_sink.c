@@ -90,6 +90,11 @@ static BOOL is_rgb(const struct avi_format *format)
     return format->compression == BI_RGB || format->compression == BI_BITFIELDS;
 }
 
+static BOOL is_planar(const struct avi_format *format)
+{
+    return format->bits == 12;
+}
+
 static HRESULT avi_get_codec(IMFMediaType *media_type, enum mp4_codec *codec)
 {
     UINT64 frame_size, frame_rate;
@@ -108,6 +113,7 @@ static HRESULT avi_get_codec(IMFMediaType *media_type, enum mp4_codec *codec)
                 || FAILED(IMFMediaType_GetUINT64(media_type, &MF_MT_FRAME_SIZE, &frame_size))
                 || !(frame_size >> 32) || !(UINT32)frame_size
                 || frame_size >> 32 > 0x7fff || (UINT32)frame_size > 0x7fff
+                || (is_planar(&format) && frame_size & 1)
                 || FAILED(IMFMediaType_GetUINT64(media_type, &MF_MT_FRAME_RATE, &frame_rate))
                 || !(frame_rate >> 32) || !(UINT32)frame_rate)
             return MF_E_INVALIDMEDIATYPE;
@@ -165,7 +171,7 @@ static UINT32 get_image_size(const struct avi_format *format, BOOL raw, UINT32 w
         return width * height * 3;
     if (is_rgb(format))
         return (width * format->bits / 8 + 3 & ~3) * height;
-    return width * height * format->bits / 8;
+    return (width + 1 & ~1) * height * format->bits / 8;
 }
 
 static void put_video_stream(struct stream_sink *stream, struct mp4_buffer *buffer)
@@ -463,6 +469,70 @@ static HRESULT copy_picture(struct stream_sink *stream, const struct avi_format 
     return S_OK;
 }
 
+static void copy_rows(BYTE *dst, const BYTE *src, UINT32 stride, UINT32 row, UINT32 rows)
+{
+    UINT32 y;
+
+    for (y = 0; y < rows; ++y)
+        memcpy(dst + (SIZE_T)row * y, src + (SIZE_T)stride * y, row);
+}
+
+/* A file describes YUV pictures without space between the rows. The rows start at the top. */
+static HRESULT copy_yuv_picture(struct stream_sink *stream, const struct avi_format *format, const BYTE *data, DWORD length,
+        BYTE **out, DWORD *out_size)
+{
+    UINT32 height, row, stride, value, chroma_row = 0, chroma_stride = 0, chroma_rows = 0;
+    UINT64 frame_size, needed;
+
+    if (FAILED(IMFMediaType_GetUINT64(stream->type, &MF_MT_FRAME_SIZE, &frame_size)))
+        return MF_E_INVALIDMEDIATYPE;
+    height = (UINT32)frame_size;
+    row = (UINT32)(frame_size >> 32) + 1 & ~1;
+    if (!is_planar(format))
+        row *= 2;
+    stride = row;
+    if (SUCCEEDED(IMFMediaType_GetUINT32(stream->type, &MF_MT_DEFAULT_STRIDE, &value)) && value)
+        stride = value;
+    if ((LONG)stride < (LONG)row)
+        return MF_E_INVALIDMEDIATYPE;
+
+    if (format->compression == MAKEFOURCC('N','V','1','2'))
+    {
+        chroma_row = row;
+        chroma_stride = stride;
+        chroma_rows = height / 2;
+    }
+    else if (is_planar(format))
+    {
+        /* Two planes, one after the other */
+        if (stride & 1)
+            return MF_E_INVALIDMEDIATYPE;
+        chroma_row = row / 2;
+        chroma_stride = stride / 2;
+        chroma_rows = height;
+    }
+
+    *out_size = row * height + chroma_row * chroma_rows;
+    if (chroma_rows)
+        needed = (UINT64)stride * height + (UINT64)chroma_stride * (chroma_rows - 1) + chroma_row;
+    else
+        needed = (UINT64)stride * (height - 1) + row;
+    if (needed > length)
+    {
+        /* The buffer of a surface is locked without the space between its rows. */
+        if (length != *out_size)
+            return MF_E_BUFFERTOOSMALL;
+        stride = row;
+        chroma_stride = chroma_row;
+    }
+
+    if (!(*out = malloc(*out_size)))
+        return E_OUTOFMEMORY;
+    copy_rows(*out, data, stride, row, height);
+    copy_rows(*out + (SIZE_T)row * height, data + (SIZE_T)stride * height, chroma_stride, chroma_row, chroma_rows);
+    return S_OK;
+}
+
 static HRESULT avi_process(struct media_sink *media_sink, struct stream_sink *stream, IMFSample *sample)
 {
     struct avi_format format;
@@ -479,8 +549,13 @@ static HRESULT avi_process(struct media_sink *media_sink, struct stream_sink *st
     if (SUCCEEDED(hr = IMFMediaBuffer_Lock(buffer, &data, NULL, &length)))
     {
         size = length;
-        if (stream->codec == SINK_CODEC_AVI_VIDEO && get_video_format(stream->type, &format, &raw) && raw && is_rgb(&format))
-            hr = copy_picture(stream, &format, data, length, &copy, &size);
+        if (stream->codec == SINK_CODEC_AVI_VIDEO && get_video_format(stream->type, &format, &raw) && raw)
+        {
+            if (is_rgb(&format))
+                hr = copy_picture(stream, &format, data, length, &copy, &size);
+            else
+                hr = copy_yuv_picture(stream, &format, data, length, &copy, &size);
+        }
         if (SUCCEEDED(hr))
             hr = write_chunk(media_sink, stream, sample, copy ? copy : data, size, raw
                     || stream->codec == SINK_CODEC_AVI_AUDIO || format.format == MAKEFOURCC('M','J','P','G'));
