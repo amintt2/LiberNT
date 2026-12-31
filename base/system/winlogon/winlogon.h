@@ -262,6 +262,8 @@ typedef struct _WLSESSION
     HANDLE hScreenSaverParametersChanged;
     HANDLE hUserActivity;
     HANDLE hEndOfScreenSaver;
+    BOOL ScreenSaverRuns;
+    BOOL LockAfterScreenSaver;
 #ifndef USE_GETLASTINPUTINFO
     DWORD LastActivity;
 #endif
@@ -426,6 +428,11 @@ InitializeScreenSaver(IN OUT PWLSESSION Session);
 
 VOID
 StartScreenSaver(IN PWLSESSION Session);
+
+VOID
+EndScreenSaver(
+    _Inout_ PWLSESSION Session,
+    _In_ BOOL Lock);
 
 /* security.c */
 PSECURITY_DESCRIPTOR

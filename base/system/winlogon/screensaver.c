@@ -321,6 +321,48 @@ StoreScreenSaver(
 }
 
 
+/* Lets the messages in that other threads wait for: a suspend asks for the lock and does not wait for the screen saver */
+static
+DWORD
+WaitForScreenSaver(
+    _Inout_ PWLSESSION Session,
+    _In_ HANDLE Process)
+{
+    HANDLE Handles[] = {Process, Session->hUserActivity};
+    DWORD Status;
+    MSG Message;
+
+    Session->ScreenSaverRuns = TRUE;
+    for (;;)
+    {
+        Status = MsgWaitForMultipleObjectsEx(ARRAYSIZE(Handles), Handles, INFINITE, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE);
+        if (Status != WAIT_OBJECT_0 + ARRAYSIZE(Handles))
+            break;
+        PeekMessageW(&Message, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+    Session->ScreenSaverRuns = FALSE;
+    return Status;
+}
+
+
+VOID
+EndScreenSaver(
+    _Inout_ PWLSESSION Session,
+    _In_ BOOL Lock)
+{
+    if (!Session->ScreenSaverRuns)
+        return;
+
+    if (Lock && !Session->LockAfterScreenSaver && Session->Gina.Functions.WlxIsLockOk(Session->Gina.Context))
+    {
+        /* The caller can suspend the PC before the lock screen is there */
+        SwitchDesktop(Session->WinlogonDesktop);
+        Session->LockAfterScreenSaver = TRUE;
+    }
+    SetEvent(Session->hUserActivity);
+}
+
+
 VOID
 StartScreenSaver(
     IN PWLSESSION Session)
@@ -332,11 +374,11 @@ StartScreenSaver(
     DWORD dwType;
     STARTUPINFOW StartupInfo;
     PROCESS_INFORMATION ProcessInformation;
-    HANDLE HandleArray[2];
     LONG rc;
     DWORD Status;
     BOOL ret = FALSE, Replaced;
 
+    Session->LockAfterScreenSaver = FALSE;
     if (!ImpersonateLoggedOnUser(Session->UserToken))
     {
         ERR("WL: ImpersonateLoggedOnUser() failed with error %lu\n", GetLastError());
@@ -428,9 +470,10 @@ StartScreenSaver(
 
     /* Wait the end of the process or some other activity */
     ResetEvent(Session->hUserActivity);
-    HandleArray[0] = ProcessInformation.hProcess;
-    HandleArray[1] = Session->hUserActivity;
-    Status = WaitForMultipleObjects(2, HandleArray, FALSE, INFINITE);
+    RevertToSelf();
+    Status = WaitForScreenSaver(Session, ProcessInformation.hProcess);
+    if (!ImpersonateLoggedOnUser(Session->UserToken))
+        ERR("WL: ImpersonateLoggedOnUser() failed with error %lu\n", GetLastError());
     if (Status == WAIT_OBJECT_0 + 1)
     {
         /* Kill the screen saver */

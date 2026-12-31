@@ -693,6 +693,22 @@ ReadRemoteMessage(
 }
 
 static
+ULONG
+AskSession(
+    _In_ PWLSESSION Session,
+    _Inout_ PREMOTE_CONSOLE_MESSAGE Message)
+{
+    ULONG Status;
+
+    /* The answer while a screen saver ends. The next message waits until Winlogon is done with it. */
+    do
+    {
+        Status = (ULONG)SendMessageW(Session->SASWindow, WLX_WM_REMOTE_CONSOLE, 0, (LPARAM)Message);
+    } while (Status == ERROR_RETRY);
+    return Status;
+}
+
+static
 DWORD
 WINAPI
 RemoteConsoleThread(
@@ -743,12 +759,12 @@ RemoteConsoleThread(
                         break;
                     continue;
                 }
-                Message.Status = (ULONG)SendMessageW(Session->SASWindow, WLX_WM_REMOTE_CONSOLE, 0, (LPARAM)&Message);
+                Message.Status = AskSession(Session, &Message);
                 if (Message.Status == ERROR_IO_PENDING)
                 {
                     WaitForSingleObject(RemoteLogonDone, INFINITE);
                     SecureZeroMemory(Message.Password, sizeof(Message.Password));
-                    Message.Status = (ULONG)SendMessageW(Session->SASWindow, WLX_WM_REMOTE_CONSOLE, 0, (LPARAM)&Message);
+                    Message.Status = AskSession(Session, &Message);
                     if (Message.Status == ERROR_NOT_SUPPORTED)
                         Message.Status = ERROR_LOGON_FAILURE;
                 }
@@ -764,7 +780,7 @@ RemoteConsoleThread(
             {
                 RtlZeroMemory(&Message, sizeof(Message));
                 Message.Code = REMOTE_CONSOLE_DISCONNECT;
-                SendMessageW(Session->SASWindow, WLX_WM_REMOTE_CONSOLE, 0, (LPARAM)&Message);
+                AskSession(Session, &Message);
             }
             if (RemoteBusyQuestion)
                 PostMessageW(Session->SASWindow, WLX_WM_REMOTE_END, 0, 0);
