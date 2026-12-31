@@ -520,6 +520,50 @@ static BOOL is_redist_component( const MSICOMPONENT *comp, const WCHAR *windows,
 }
 #endif
 
+#ifdef __LIBERNT__
+/* The copy stays in the folder of the file, where only those who can write the file can change it. */
+static WCHAR *create_backup_name( MSIPACKAGE *package, const WCHAR *path )
+{
+    WCHAR *dir, *p, *ret;
+
+    if (!(dir = wcsdup( path ))) return NULL;
+    if ((p = wcsrchr( dir, '\\' ))) p[1] = 0;
+    if ((ret = malloc( MAX_PATH * sizeof(WCHAR) )) && !msi_get_temp_file_name( package, dir, L"msi", ret ))
+    {
+        free( ret );
+        ret = NULL;
+    }
+    free( dir );
+    return ret;
+}
+
+static void backup_file( MSIPACKAGE *package, MSIFILE *file )
+{
+    file->state_before = file->state;
+    if (file->state != msifs_overwrite || file->backup || msi_is_global_assembly( file->Component ) ||
+        msi_get_property_int( package->db, L"RollbackDisabled", 0 ))
+        return;
+
+    if (!(file->backup = create_backup_name( package, file->TargetPath ))) return;
+    if (!msi_copy_file( package, file->TargetPath, file->backup, FALSE ))
+    {
+        WARN("failed to save %s (%lu)\n", debugstr_w(file->TargetPath), GetLastError());
+        msi_delete_file( package, file->backup );
+        free( file->backup );
+        file->backup = NULL;
+    }
+}
+
+static void restore_file( MSIPACKAGE *package, MSIFILE *file )
+{
+    TRACE("restoring %s\n", debugstr_w(file->TargetPath));
+
+    msi_set_file_attributes( package, file->TargetPath, FILE_ATTRIBUTE_NORMAL );
+    if (!msi_copy_file( package, file->backup, file->TargetPath, FALSE ))
+        WARN("failed to restore %s (%lu)\n", debugstr_w(file->TargetPath), GetLastError());
+}
+#endif
+
 static void schedule_install_files(MSIPACKAGE *package)
 {
     MSIFILE *file;
@@ -562,6 +606,7 @@ static void schedule_install_files(MSIPACKAGE *package)
         /* Windows Installer skips a file Windows Resource Protection owns, logs it and goes on */
         if (file->state == msifs_overwrite && skip_protected_install( package, file ))
             file->state = msifs_skipped;
+        if (!package->need_rollback) backup_file( package, file );
 #endif
     }
 #ifdef __LIBERNT__
@@ -1756,6 +1801,10 @@ UINT ACTION_RemoveFiles( MSIPACKAGE *package )
     if (package->script == SCRIPT_NONE)
         return msi_schedule_action(package, SCRIPT_INSTALL, L"RemoveFiles");
 
+#ifdef __LIBERNT__
+    if (package->need_rollback) r = ERROR_FUNCTION_FAILED;
+    else
+#endif
     r = MSI_DatabaseOpenViewW(package->db, L"SELECT * FROM `RemoveFile`", &view);
     if (r == ERROR_SUCCESS)
     {
@@ -1773,6 +1822,14 @@ UINT ACTION_RemoveFiles( MSIPACKAGE *package )
         comp = file->Component;
         file_update_ui( package, file, L"RemoveFiles" );
 
+#ifdef __LIBERNT__
+        if (package->need_rollback)
+        {
+            if (file->backup) restore_file( package, file );
+            /* only a file that was not there before goes away */
+            if (file->state_before != msifs_missing) continue;
+        }
+#endif
         comp->Action = msi_get_component_action( package, comp );
         if (comp->Action != INSTALLSTATE_ABSENT || comp->Installed == INSTALLSTATE_SOURCE)
             continue;
