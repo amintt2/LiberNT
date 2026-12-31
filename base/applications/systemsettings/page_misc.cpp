@@ -13,6 +13,7 @@
 #include <tlhelp32.h>
 #include <uxtheme.h>
 #include <uxundoc.h>
+#include <libernt/updatefeed.h>
 
 #define WINDOWS_NT_KEY L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
 #define ADVANCED_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"
@@ -920,7 +921,10 @@ std::wstring
 UpdateStatus()
 {
     std::wstring staged = StagedUpdate();
+    WCHAR feed[UPDATE_FEED_CHARS];
 
+    if (staged.empty() && !QueryUpdateFeed(feed))
+        return Str(IDS_UPDATE_NO_FEED);
     return staged.empty() ? Format(IDS_UPDATE_LAST_CHECK, UpdateCheckTime().c_str()) : Str(IDS_UPDATE_RESTART);
 }
 
@@ -930,19 +934,22 @@ BuildUpdate(PageBuilder &page)
     SettingsHost *host = page.Host;
     std::wstring staged = page.Indexing ? std::wstring() : StagedUpdate();
     std::wstring version;
+    WCHAR feed[UPDATE_FEED_CHARS];
     ULONG build = 0;
+    bool hasFeed = page.Indexing || QueryUpdateFeed(feed);
     bool admin = IsAdmin();
 
     if (!page.Indexing)
         ReadInstalledRelease(version, build);
 
     page.Hero(Str(staged.empty() ? IDS_UPDATE_TITLE : IDS_UPDATE_RESTART),
-              staged.empty() ? Format(IDS_UPDATE_LAST_CHECK, page.Indexing ? L"" : UpdateCheckTime().c_str())
-                             : Format(IDS_UPDATE_STAGED, staged.c_str()),
+              !staged.empty() ? Format(IDS_UPDATE_STAGED, staged.c_str())
+              : hasFeed       ? Format(IDS_UPDATE_LAST_CHECK, page.Indexing ? L"" : UpdateCheckTime().c_str())
+                              : Str(IDS_UPDATE_NO_FEED),
               L"arrow_sync_circle_20_regular");
     page.Button(Str(IDS_UPDATE_CHECK), Str(IDS_UPDATE_CHECK_DESC), L"arrow_download_20_regular",
                 Str(staged.empty() ? IDS_UPDATE_CHECK_BUTTON : IDS_UPDATE_OPEN_BUTTON),
-                [](int) { Launch(L"lntupdate.exe"); }).Enabled = admin;
+                [](int) { Launch(L"lntupdate.exe"); }).Enabled = admin && hasFeed;
 
     page.Group(Str(IDS_UPDATE_INSTALLED));
     page.Info(Str(IDS_UPDATE_VERSION), version.empty() ? Str(IDS_UPDATE_EARLIER) : version, L"info_20_regular");
@@ -955,5 +962,5 @@ BuildUpdate(PageBuilder &page)
                 {
                     if (!WriteDword(HKEY_LOCAL_MACHINE, UPDATE_KEY, L"Enabled", on != 0))
                         ShowError(host->Window(), ERROR_ACCESS_DENIED);
-                }).Enabled = admin;
+                }).Enabled = admin && hasFeed;
 }
