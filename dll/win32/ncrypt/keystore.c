@@ -23,6 +23,7 @@
 #define KEYSTORE_MAGIC 0x4B544E4C
 #define KEYSTORE_VERSION 1
 #define KEYSTORE_UNIQUE_LENGTH 65
+#define KEYSTORE_PROPERTY_CUSTOM 1
 
 struct keystore_enum_state
 {
@@ -40,6 +41,14 @@ struct keystore_header
     DWORD export_policy;
     DWORD key_usage;
     DWORD protected_size;
+};
+
+/* one stored property: this header, the name with its terminator, then the value */
+struct keystore_property
+{
+    DWORD flags;
+    DWORD name_size;
+    DWORD value_size;
 };
 
 static BOOL keystore_directory(BOOL machine, WCHAR *path, DWORD count, BOOL create)
@@ -138,11 +147,11 @@ static const struct keystore_header *parse_header(const BYTE *data, DWORD size, 
                                                   const WCHAR **algorithm, const BYTE **protected)
 {
     const struct keystore_header *header = (const struct keystore_header *)data;
-    DWORD needed;
+    ULONGLONG needed;
 
     if (!data || size < sizeof(*header) || header->magic != KEYSTORE_MAGIC || header->version != KEYSTORE_VERSION)
         return NULL;
-    needed = sizeof(*header) + header->name_size + header->algorithm_size + header->protected_size;
+    needed = sizeof(*header) + (ULONGLONG)header->name_size + header->algorithm_size + header->protected_size;
     if (needed > size || header->name_size < sizeof(WCHAR) || header->algorithm_size < sizeof(WCHAR) ||
         header->name_size % sizeof(WCHAR) || header->algorithm_size % sizeof(WCHAR))
         return NULL;
@@ -163,14 +172,120 @@ SECURITY_STATUS keystore_exists(const WCHAR *name, BOOL machine)
     return GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES ? NTE_BAD_KEYSET : ERROR_SUCCESS;
 }
 
+/* the standard properties that outlive the handle; the UI policy and the PIN do not */
+BOOL keystore_can_persist(const WCHAR *name)
+{
+    return !wcscmp(name, NCRYPT_USE_CONTEXT_PROPERTY) || !wcscmp(name, NCRYPT_CERTIFICATE_PROPERTY);
+}
+
+SECURITY_STATUS keystore_pack_properties(const struct object *object, struct keystore_record *record)
+{
+    struct keystore_property entry;
+    ULONGLONG size = 0;
+    BYTE *output;
+    DWORD i;
+
+    for (i = 0; i < object->num_properties; i++)
+        if (object->properties[i].custom || object->properties[i].persist)
+            size += sizeof(entry) + (wcslen(object->properties[i].key) + 1) * sizeof(WCHAR) +
+                    object->properties[i].value_size;
+    if (!size)
+        return ERROR_SUCCESS;
+    if (size > MAXLONG)
+        return NTE_INVALID_PARAMETER;
+    if (!(output = record->properties = malloc((size_t)size)))
+        return NTE_NO_MEMORY;
+    record->properties_size = (DWORD)size;
+    for (i = 0; i < object->num_properties; i++)
+    {
+        const struct object_property *property = &object->properties[i];
+
+        if (!property->custom && !property->persist)
+            continue;
+        entry.flags = property->custom ? KEYSTORE_PROPERTY_CUSTOM : 0;
+        entry.name_size = (DWORD)((wcslen(property->key) + 1) * sizeof(WCHAR));
+        entry.value_size = property->value_size;
+        memcpy(output, &entry, sizeof(entry));
+        memcpy(output + sizeof(entry), property->key, entry.name_size);
+        memcpy(output + sizeof(entry) + entry.name_size, property->value, entry.value_size);
+        output += sizeof(entry) + entry.name_size + entry.value_size;
+    }
+    return ERROR_SUCCESS;
+}
+
+SECURITY_STATUS keystore_unpack_properties(const struct keystore_record *record, struct object *object)
+{
+    const BYTE *input = record->properties;
+    DWORD left = record->properties_size;
+    struct keystore_property entry;
+    SECURITY_STATUS status;
+    BOOL custom;
+    WCHAR *name;
+
+    while (left)
+    {
+        if (left < sizeof(entry))
+            return NTE_BAD_DATA;
+        memcpy(&entry, input, sizeof(entry));
+        input += sizeof(entry);
+        left -= sizeof(entry);
+        if (entry.name_size < sizeof(WCHAR) || entry.name_size % sizeof(WCHAR) || entry.name_size > left ||
+            entry.value_size > left - entry.name_size)
+            return NTE_BAD_DATA;
+        if (!(name = malloc(entry.name_size)))
+            return NTE_NO_MEMORY;
+        memcpy(name, input, entry.name_size);
+        custom = !!(entry.flags & KEYSTORE_PROPERTY_CUSTOM);
+        /* a damaged file must not replace the properties that describe the key itself */
+        if (name[entry.name_size / sizeof(WCHAR) - 1] || (!custom && !keystore_can_persist(name)))
+            status = NTE_BAD_DATA;
+        else
+            status = store_object_property(object, name, input + entry.name_size, entry.value_size, custom);
+        free(name);
+        if (status)
+            return status;
+        if (!custom)
+            object->properties[object->num_properties - 1].persist = TRUE;
+        input += entry.name_size + entry.value_size;
+        left -= entry.name_size + entry.value_size;
+    }
+    return ERROR_SUCCESS;
+}
+
+/* writes a new file and renames it, so that a failure never leaves a key half written */
+static SECURITY_STATUS replace_file(const WCHAR *path, BOOL overwrite, const BYTE *data, DWORD size)
+{
+    WCHAR temporary[MAX_PATH];
+    SECURITY_STATUS status = ERROR_SUCCESS;
+    DWORD written, error;
+    HANDLE file;
+
+    if (swprintf(temporary, ARRAYSIZE(temporary), L"%ls.%lx.%lx", path, GetCurrentProcessId(), GetCurrentThreadId()) < 0)
+        return NTE_INTERNAL_ERROR;
+    file = CreateFileW(temporary, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_SYSTEM, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return NTE_INTERNAL_ERROR;
+    if (!WriteFile(file, data, size, &written, NULL) || written != size || !FlushFileBuffers(file))
+        status = NTE_INTERNAL_ERROR;
+    CloseHandle(file);
+    if (!status && !MoveFileExW(temporary, path, overwrite ? MOVEFILE_REPLACE_EXISTING : 0))
+    {
+        error = GetLastError();
+        status = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS ? NTE_EXISTS : NTE_INTERNAL_ERROR;
+    }
+    if (status)
+        DeleteFileW(temporary);
+    return status;
+}
+
 SECURITY_STATUS keystore_write(const WCHAR *name, BOOL machine, BOOL overwrite, const struct keystore_record *record)
 {
     struct keystore_header header;
     DATA_BLOB plain, protected = {0};
     WCHAR path[MAX_PATH];
-    SECURITY_STATUS status = ERROR_SUCCESS;
-    DWORD written, size;
-    HANDLE file;
+    SECURITY_STATUS status;
+    ULONGLONG total;
+    DWORD size;
     BYTE *data;
 
     if (!keystore_path(name, machine, TRUE, path, ARRAYSIZE(path)))
@@ -189,7 +304,8 @@ SECURITY_STATUS keystore_write(const WCHAR *name, BOOL machine, BOOL overwrite, 
     header.key_usage = record->key_usage;
     header.protected_size = protected.cbData;
     size = sizeof(header) + header.name_size + header.algorithm_size + header.protected_size;
-    if (!(data = malloc(size)))
+    total = (ULONGLONG)size + record->properties_size;
+    if (total > MAXLONG || !(data = malloc((size_t)total)))
     {
         LocalFree(protected.pbData);
         return NTE_NO_MEMORY;
@@ -198,22 +314,11 @@ SECURITY_STATUS keystore_write(const WCHAR *name, BOOL machine, BOOL overwrite, 
     memcpy(data + sizeof(header), name, header.name_size);
     memcpy(data + sizeof(header) + header.name_size, record->algorithm, header.algorithm_size);
     memcpy(data + sizeof(header) + header.name_size + header.algorithm_size, protected.pbData, protected.cbData);
+    if (record->properties_size)
+        memcpy(data + size, record->properties, record->properties_size);
     SecureZeroMemory(protected.pbData, protected.cbData);
     LocalFree(protected.pbData);
-
-    file = CreateFileW(path, GENERIC_WRITE, 0, NULL, overwrite ? CREATE_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_SYSTEM, NULL);
-    if (file == INVALID_HANDLE_VALUE)
-    {
-        status = GetLastError() == ERROR_FILE_EXISTS ? NTE_EXISTS : NTE_INTERNAL_ERROR;
-    }
-    else
-    {
-        if (!WriteFile(file, data, size, &written, NULL) || written != size)
-            status = NTE_INTERNAL_ERROR;
-        CloseHandle(file);
-        if (status)
-            DeleteFileW(path);
-    }
+    status = replace_file(path, overwrite, data, (DWORD)total);
     free(data);
     return status;
 }
@@ -227,7 +332,7 @@ SECURITY_STATUS keystore_read(const WCHAR *name, BOOL machine, struct keystore_r
     WCHAR path[MAX_PATH];
     SECURITY_STATUS status = NTE_BAD_KEYSET;
     BYTE *data;
-    DWORD size;
+    DWORD size, used;
 
     memset(record, 0, sizeof(*record));
     if (!keystore_path(name, machine, FALSE, path, ARRAYSIZE(path)) || !(data = read_file(path, &size)))
@@ -236,6 +341,16 @@ SECURITY_STATUS keystore_read(const WCHAR *name, BOOL machine, struct keystore_r
     {
         protected.pbData = (BYTE *)protected_data;
         protected.cbData = header->protected_size;
+        used = (DWORD)(protected_data - data) + header->protected_size;
+        record->properties_size = size - used;
+        if (size > used && !(record->properties = malloc(size - used)))
+        {
+            free(data);
+            keystore_free_record(record);
+            return NTE_NO_MEMORY;
+        }
+        if (size > used)
+            memcpy(record->properties, data + used, size - used);
         status = NTE_BAD_DATA;
         if (CryptUnprotectData(&protected, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &plain))
         {
@@ -267,6 +382,7 @@ void keystore_free_record(struct keystore_record *record)
     if (record->blob)
         SecureZeroMemory(record->blob, record->blob_size);
     free(record->blob);
+    free(record->properties);
     free(record->algorithm);
     memset(record, 0, sizeof(*record));
 }
@@ -314,7 +430,7 @@ SECURITY_STATUS keystore_enum(BOOL machine, void **state, NCryptKeyName **key_na
     skip = enum_state->index;
     do
     {
-        if (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ||
+        if (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY || wcslen(find.cFileName) != KEYSTORE_UNIQUE_LENGTH - 1 ||
             wcslen(directory) + 1 + wcslen(find.cFileName) >= ARRAYSIZE(path))
             continue;
         swprintf(path, ARRAYSIZE(path), L"%ls\\%ls", directory, find.cFileName);

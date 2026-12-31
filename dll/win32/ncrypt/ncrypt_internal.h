@@ -35,6 +35,9 @@ enum algid
     ECDSA,
     ECDSA_P256,
 #ifdef __LIBERNT__
+    ECDSA_P384,
+    ECDSA_P521,
+    DH,
     ECDH_P256,
     ECDH_P384,
     ECDH_P521,
@@ -49,6 +52,7 @@ struct key
     BOOL finalized;
     BOOL imported;
     BOOL public_only;
+    BCRYPT_KEY_HANDLE signing_key;
     WCHAR *name;
     DWORD flags;
     UCHAR iv[16];
@@ -78,6 +82,7 @@ struct object_property
     void *value;
 #ifdef __LIBERNT__
     BOOL custom;
+    BOOL persist;
 #endif
 };
 
@@ -103,3 +108,8 @@ struct object
 #endif
     };
 };
+
+#ifdef __LIBERNT__
+SECURITY_STATUS store_object_property(struct object *object, const WCHAR *name, const BYTE *value, DWORD value_size,
+                                      BOOL custom);
+#endif
