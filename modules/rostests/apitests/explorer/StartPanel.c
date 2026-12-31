@@ -12,6 +12,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <winioctl.h>
 #include <libernt/dwmframe.h>
 #include <libernt/lnttheme.h>
@@ -24,6 +25,8 @@
 #define PANEL_CLASS L"StartMenuPanel"
 #define POLICY_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer"
 #define CLASSES_KEY L"Software\\Classes\\"
+#define FOLDERS_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders"
+#define START_KEY L"Software\\ReactOS\\StartMenu2"
 #define TEST_KEY L"Software\\LiberNT Start test"
 #define TEST_NAME L"LiberNT start test"
 #define TEST_EXTENSION L".lntstart"
@@ -679,7 +682,8 @@ RunFromMenu(LONG Item, UINT Key)
         Done = WaitForMenu(TRUE);
     }
     UnhookWinEvent(Hook);
-    SendMessageW(Panel, WM_NULL, 0, 0);
+    if (Done)
+        SendMessageW(Panel, WM_NULL, 0, 0);
     return Done;
 }
 
@@ -720,6 +724,30 @@ Record(PCWSTR Path)
     GetSystemTimeAsFileTime(&Now);
     ok(RegSetKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, Path, REG_QWORD, &Now, sizeof(Now)) == ERROR_SUCCESS,
        "%ls was not recorded\n", Path);
+}
+
+typedef struct _SAVED_VALUE
+{
+    LONG Error;
+    DWORD Type, Size;
+    BYTE Data[1024];
+} SAVED_VALUE;
+
+static void
+SaveValue(PCWSTR Key, PCWSTR Name, SAVED_VALUE *Value)
+{
+    Value->Size = sizeof(Value->Data);
+    Value->Error = RegGetValueW(HKEY_CURRENT_USER, Key, Name, RRF_RT_ANY | RRF_NOEXPAND, &Value->Type, Value->Data, &Value->Size);
+    ok(Value->Error == ERROR_SUCCESS || Value->Error == ERROR_FILE_NOT_FOUND, "%ls cannot be saved, error %ld\n", Name, Value->Error);
+}
+
+static void
+RestoreValue(PCWSTR Key, PCWSTR Name, const SAVED_VALUE *Value)
+{
+    if (Value->Error == ERROR_SUCCESS)
+        RegSetKeyValueW(HKEY_CURRENT_USER, Key, Name, Value->Type, Value->Data, Value->Size);
+    else if (Value->Error == ERROR_FILE_NOT_FOUND)
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, Key, Name);
 }
 
 static void
@@ -775,19 +803,33 @@ WaitForStart(void)
 }
 
 static void
+AddDocumentType(void)
+{
+    WCHAR Command[MAX_PATH + 16];
+
+    wsprintfW(Command, L"\"%s\" /s \"%%1\"", RegistryEditor);
+    SetText(CLASSES_KEY TEST_EXTENSION, TEST_NAME);
+    SetText(CLASSES_KEY TEST_NAME L"\\shell\\open\\command", Command);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, NULL, NULL);
+}
+
+static void
+RemoveDocumentType(void)
+{
+    SHDeleteKeyW(HKEY_CURRENT_USER, CLASSES_KEY TEST_EXTENSION);
+    SHDeleteKeyW(HKEY_CURRENT_USER, CLASSES_KEY TEST_NAME);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+}
+
+static void
 TestDocuments(PCWSTR Recent)
 {
-    WCHAR Link[MAX_PATH], Command[MAX_PATH + 16];
+    WCHAR Link[MAX_PATH];
     UINT Pass;
     LONG Item;
 
     PathCombineW(Link, Recent, TEST_NAME L".lnk");
     ok(SaveShortcut(Link, StartedFile, NULL), "The recent document could not be made\n");
-    wsprintfW(Command, L"\"%s\" /s \"%%1\"", RegistryEditor);
-    SetText(CLASSES_KEY TEST_EXTENSION, TEST_NAME);
-    SetText(CLASSES_KEY TEST_NAME L"\\shell\\open\\command", Command);
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, NULL, NULL);
-
     for (Pass = 0; Pass < 2; Pass++)
     {
         if (!Open())
@@ -823,26 +865,111 @@ TestDocuments(PCWSTR Recent)
     }
 
     DeleteFileW(Link);
-    SHDeleteKeyW(HKEY_CURRENT_USER, CLASSES_KEY TEST_EXTENSION);
-    SHDeleteKeyW(HKEY_CURRENT_USER, CLASSES_KEY TEST_NAME);
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+}
+
+/* What is in Programs is not always a program. Looks at a new item, one that is started and one with a record of before */
+static void
+TestDocumentsInPrograms(PCWSTR App)
+{
+    static const PCWSTR Names[] = { TEST_NAME L" letter.lnk", TEST_NAME L" page.url", TEST_NAME L" folder.lnk" };
+    WCHAR Path[MAX_PATH], Folder[MAX_PATH], Name[MAX_PATH];
+    CHAR Text[MAX_PATH + 64];
+    FILETIME Later;
+    ULARGE_INTEGER Time;
+    SAVED_VALUE Since, Added;
+    HANDLE File;
+    DWORD Size;
+    LONG Item;
+    UINT i;
+
+    GetTempPathW(_countof(Folder), Folder);
+    SaveValue(START_KEY, L"RecentlyAddedSince", &Since);
+    SaveValue(START_KEY, L"RecentlyAdded", &Added);
+    GetSystemTimeAsFileTime(&Later);
+    Time.LowPart = Later.dwLowDateTime;
+    Time.HighPart = Later.dwHighDateTime;
+    Time.QuadPart -= 600000000;
+    ok(RegSetKeyValueW(HKEY_CURRENT_USER, START_KEY, L"RecentlyAddedSince", REG_QWORD, &Time, sizeof(Time)) == ERROR_SUCCESS,
+       "The time was not stored\n");
+    for (i = 0; i < _countof(Names); i++)
+    {
+        lstrcpyW(Path, App);
+        PathRemoveFileSpecW(Path);
+        PathAppendW(Path, Names[i]);
+        if (i == 1)
+        {
+            wsprintfA(Text, "[InternetShortcut]\r\nURL=file:///%ls\r\n", StartedFile);
+            File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            ok(File != INVALID_HANDLE_VALUE && WriteFile(File, Text, lstrlenA(Text), &Size, NULL), "%ls could not be made\n", Names[i]);
+            CloseHandle(File);
+        }
+        else
+        {
+            ok(SaveShortcut(Path, i ? Folder : StartedFile, NULL), "%ls could not be made\n", Names[i]);
+        }
+        lstrcpyW(Name, Names[i]);
+        Name[lstrlenW(Name) + 1] = UNICODE_NULL;
+        RegSetKeyValueW(HKEY_CURRENT_USER, START_KEY, L"RecentlyAdded", REG_MULTI_SZ, Name, (lstrlenW(Name) + 2) * sizeof(WCHAR));
+        PathRemoveExtensionW(Name);
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, App);
+        if (Open())
+        {
+            ok(!IsRecorded(Path), "%ls was recorded because it is new\n", Names[i]);
+            Item = FindItem(IDS_SP_ALL, ROLE_SYSTEM_LISTITEM, Name, 0);
+            ok(Item >= 0, "%ls is not in All\n", Names[i]);
+            if (!i && Item >= 0)
+            {
+                ExpectStart();
+                Activate(Item);
+                ok(WaitForStart(), "The document was not opened\n");
+                ok(!IsRecorded(Path), "The document was recorded when it was opened\n");
+            }
+            if (IsWindowVisible(Panel))
+                Close();
+        }
+        if (!i)
+            ok(IsRecorded(App), "The new program was not recorded\n");
+        Record(Path);
+        if (Open())
+        {
+            ok(FindItem(IDS_SP_RECENT, ROLE_SYSTEM_LISTITEM, Name, 0) < 0, "%ls is shown as a used program\n", Names[i]);
+            Close();
+        }
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, Path);
+        DeleteFileW(Path);
+    }
+    RestoreValue(START_KEY, L"RecentlyAdded", &Added);
+    RestoreValue(START_KEY, L"RecentlyAddedSince", &Since);
 }
 
 /* What Settings calls to clear the recent documents, besides emptying their folder */
 static void
 TestForget(PCWSTR Recent, PCWSTR App)
 {
+    static const WCHAR Missing[] = L"C:\\LiberNT start test\\missing";
     WCHAR Link[MAX_PATH], Document[MAX_PATH];
+    SAVED_VALUE Folder;
+    UINT Pass;
 
-    PathCombineW(Link, Recent, L"report.docx.lnk");
-    PathCombineW(Document, Recent, L"..\\report.docx");
-    Record(Link);
-    Record(Document);
-    Record(App);
-    StartUsageForgetDocuments();
-    ok(!IsRecorded(Link), "A record of a recent document is left\n");
-    ok(!IsRecorded(Document), "A record of a pinned document is left\n");
-    ok(IsRecorded(App), "The record of a program is gone\n");
+    SaveValue(FOLDERS_KEY, L"Recent", &Folder);
+    for (Pass = 0; Pass < 2; Pass++)
+    {
+        PathCombineW(Link, Pass ? Missing : Recent, L"report.docx.lnk");
+        PathCombineW(Document, Recent, L"..\\report.docx");
+        Record(Link);
+        Record(Document);
+        Record(App);
+        if (Pass)
+            ok(RegSetKeyValueW(HKEY_CURRENT_USER, FOLDERS_KEY, L"Recent", REG_EXPAND_SZ, Missing, sizeof(Missing)) == ERROR_SUCCESS,
+               "The folder was not stored\n");
+        StartUsageForgetDocuments();
+        ok(!IsRecorded(Link), "Pass %u: a record of a recent document is left\n", Pass);
+        ok(!IsRecorded(Document), "Pass %u: a record of a pinned document is left\n", Pass);
+        ok(IsRecorded(App), "Pass %u: the record of a program is gone\n", Pass);
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, Link);
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, Document);
+    }
+    RestoreValue(FOLDERS_KEY, L"Recent", &Folder);
 }
 
 static void
@@ -860,11 +987,17 @@ TestPolicies(PCWSTR Recent, PCWSTR App)
         { L"NoStartMenuMFUprogramsList", TRUE, FALSE },
         { L"NoInstrumentation", FALSE, FALSE },
     };
+    SAVED_VALUE Before[_countof(Policies)];
     WCHAR Link[MAX_PATH];
     DWORD Value = 1;
     LONG Item;
     UINT i;
 
+    for (i = 1; i < _countof(Policies); i++)
+    {
+        SaveValue(POLICY_KEY, Policies[i].Name, &Before[i]);
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, POLICY_KEY, Policies[i].Name);
+    }
     PathCombineW(Link, Recent, TEST_NAME L" document.lnk");
     ok(SaveShortcut(Link, App, NULL), "The recent document could not be made\n");
     for (i = 0; i < _countof(Policies); i++)
@@ -898,91 +1031,575 @@ TestPolicies(PCWSTR Recent, PCWSTR App)
         if (Policies[i].Name)
             RegDeleteKeyValueW(HKEY_CURRENT_USER, POLICY_KEY, Policies[i].Name);
     }
+    for (i = 1; i < _countof(Policies); i++)
+        RestoreValue(POLICY_KEY, Policies[i].Name, &Before[i]);
     DeleteFileW(Link);
+}
+
+/* The policies of the user are as before, those that were not set included */
+static void
+TestPoliciesKept(PCWSTR Recent, PCWSTR App)
+{
+    static const PCWSTR Names[] = { L"NoRecentDocsMenu", L"NoInstrumentation" };
+    SAVED_VALUE Before[_countof(Names)], After;
+    DWORD Zero = 0;
+    UINT i;
+
+    for (i = 0; i < _countof(Names); i++)
+        SaveValue(POLICY_KEY, Names[i], &Before[i]);
+    RegSetKeyValueW(HKEY_CURRENT_USER, POLICY_KEY, Names[0], REG_BINARY, &Zero, sizeof(Zero));
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, POLICY_KEY, Names[1]);
+    TestPolicies(Recent, App);
+    SaveValue(POLICY_KEY, Names[0], &After);
+    ok(After.Error == ERROR_SUCCESS && After.Type == REG_BINARY && After.Size == sizeof(Zero) && !memcmp(After.Data, &Zero, sizeof(Zero)),
+       "The test changed a policy of the user\n");
+    SaveValue(POLICY_KEY, Names[1], &After);
+    ok(After.Error == ERROR_FILE_NOT_FOUND, "The test left a policy behind\n");
+    for (i = 0; i < _countof(Names); i++)
+        RestoreValue(POLICY_KEY, Names[i], &Before[i]);
+}
+
+static void CALLBACK
+OnShow(HWINEVENTHOOK Hook, DWORD Event, HWND Window, LONG Object, LONG Child, DWORD Thread, DWORD Time)
+{
+    if (Object == (Event == EVENT_OBJECT_REORDER ? OBJID_CLIENT : OBJID_WINDOW) && Window && Window == Panel)
+        Popup = Window;
+}
+
+/* The taskbar takes messages that were posted in their order, so when Start opens it has seen the window made before */
+static void
+ShowWindowToTaskbar(void)
+{
+    HWINEVENTHOOK Hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, NULL, OnShow, 0, 0, WINEVENT_OUTOFCONTEXT);
+    HWND Window = CreateWindowExW(WS_EX_APPWINDOW, L"STATIC", TEST_NAME, WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 100, NULL, NULL, NULL, NULL);
+
+    ok(Window != NULL, "The window could not be made\n");
+    SetForegroundWindow(Window);
+    AllowSetForegroundWindow(ASFW_ANY);
+    Popup = NULL;
+    PostMessageW(Tray, TWM_OPENSTARTMENU, 0, 0);
+    ok(WaitForMenu(FALSE), "Start did not open\n");
+    UnhookWinEvent(Hook);
+    Close();
+    DestroyWindow(Window);
+}
+
+static BOOL
+IsProgramRecorded(PCWSTR Path)
+{
+    return RegGetValueW(HKEY_CURRENT_USER, START_USAGE_PROGRAMS_KEY, Path, RRF_RT_ANY, NULL, NULL, NULL) == ERROR_SUCCESS;
+}
+
+/* Start_TrackProgs decides whether anything is written, for what Start starts and for the windows of other programs */
+static void
+TestTracking(PCWSTR App)
+{
+    WCHAR Program[MAX_PATH];
+    SAVED_VALUE Before;
+    DWORD Tracks;
+    LONG Item;
+
+    GetModuleFileNameW(NULL, Program, _countof(Program));
+    SaveValue(START_USAGE_PROGRAMS_KEY, Program, &Before);
+    for (Tracks = 2; Tracks-- > 0;)
+    {
+        SetAdvanced(L"Start_TrackProgs", Tracks);
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, App);
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_PROGRAMS_KEY, Program);
+        if (!Open())
+            break;
+        Item = FindItem(IDS_SP_ALL, ROLE_SYSTEM_LISTITEM, TEST_NAME, 0);
+        ok(Item >= 0, "The program is not in All\n");
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, App);
+        if (Item >= 0)
+        {
+            ExpectStart();
+            Activate(Item);
+            ok(WaitForStart(), "The program was not started\n");
+        }
+        ok(IsRecorded(App) == (BOOL)Tracks, "Start_TrackProgs %lu: the started program was%s recorded\n", Tracks, IsRecorded(App) ? "" : " not");
+        ShowWindowToTaskbar();
+        ok(IsProgramRecorded(Program) == (BOOL)Tracks, "Start_TrackProgs %lu: the program of a new window was%s recorded\n", Tracks,
+           IsProgramRecorded(Program) ? "" : " not");
+    }
+    SetAdvanced(L"Start_TrackProgs", 1);
+    RestoreValue(START_USAGE_PROGRAMS_KEY, Program, &Before);
 }
 
 /* A drive whose target names a redirector passes for the network. An oplock on its file holds up whoever opens it, as a server
    that does not answer does */
-static void
-TestSilentServer(PCWSTR Recent)
+static WCHAR ServerFolder[MAX_PATH], ServerDrive[] = L"?:", ServerTarget[MAX_PATH + 8];
+
+typedef struct _SILENCE
 {
-    WCHAR Folder[MAX_PATH], Program[MAX_PATH], Remote[] = L"?:\\LntNetwork.exe", Drive[] = L"?:", Link[MAX_PATH], Target[MAX_PATH + 8];
-    DWORD Drives = GetLogicalDrives(), Letter = 25;
-    BOOL Locked;
-    PWSTR Empty, Pins;
-    OVERLAPPED Lock = { 0 };
-    DWORD_PTR Result;
     HANDLE File;
-    UINT Pass;
-    LONG Item;
+    OVERLAPPED Lock;
+} SILENCE;
+
+static BOOL
+MakeServer(void)
+{
+    DWORD Drives = GetLogicalDrives(), Letter = 25;
 
     while (Letter > 3 && (Drives & (1 << Letter)))
         Letter--;
-    Remote[0] = Drive[0] = (WCHAR)(L'A' + Letter);
-    GetTempPathW(_countof(Folder), Folder);
-    PathAppendW(Folder, L"LntRedirector");
-    CreateDirectoryW(Folder, NULL);
-    PathCombineW(Program, Folder, L"LntNetwork.exe");
-    GetSystemDirectoryW(Target, MAX_PATH);
-    PathAppendW(Target, L"hostname.exe");
-    ok(CopyFileW(Target, Program, FALSE), "The program could not be copied, error %lu\n", GetLastError());
-    PathCombineW(Link, Recent, TEST_NAME L".lnk");
-    wsprintfW(Target, L"\\??\\%s", Folder);
-    ok(DefineDosDeviceW(DDD_RAW_TARGET_PATH, Drive, Target), "The drive could not be made, error %lu\n", GetLastError());
-    ok(SaveShortcut(Link, Remote, NULL), "The recent document could not be made\n");
-    Empty = StartPinsAdd(L"", L"");
-    Pins = Empty ? StartPinsAdd(Empty, Remote) : NULL;
-    ok(Pins && StartPinsWrite(Pins), "The pin was not stored\n");
-    LocalFree(Empty);
-    LocalFree(Pins);
+    ServerDrive[0] = (WCHAR)(L'A' + Letter);
+    GetTempPathW(_countof(ServerFolder), ServerFolder);
+    PathAppendW(ServerFolder, L"LntRedirector");
+    CreateDirectoryW(ServerFolder, NULL);
+    wsprintfW(ServerTarget, L"\\??\\%s", ServerFolder);
+    return DefineDosDeviceW(DDD_RAW_TARGET_PATH, ServerDrive, ServerTarget);
+}
 
-    Lock.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
-    File = CreateFileW(Program, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    Locked = File != INVALID_HANDLE_VALUE && !DeviceIoControl(File, FSCTL_REQUEST_BATCH_OPLOCK, NULL, 0, NULL, 0, NULL, &Lock) &&
+static void
+RemoveServer(void)
+{
+    DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_RAW_TARGET_PATH | DDD_EXACT_MATCH_ON_REMOVE, ServerDrive, ServerTarget);
+    RemoveDirectoryW(ServerFolder);
+}
+
+static void
+ServerPaths(PCWSTR Name, PWSTR Local, PWSTR Remote)
+{
+    PathCombineW(Local, ServerFolder, Name);
+    wsprintfW(Remote, L"%s\\%s", ServerDrive, Name);
+}
+
+static void
+RemoveServerFile(PCWSTR Path)
+{
+    if (!DeleteFileW(Path))
+        MoveFileExW(Path, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
+}
+
+static BOOL
+Silence(PCWSTR Path, SILENCE *Silent)
+{
+    BOOL Locked;
+
+    ZeroMemory(Silent, sizeof(*Silent));
+    Silent->Lock.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Silent->File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                               FILE_FLAG_OVERLAPPED, NULL);
+    Locked = Silent->File != INVALID_HANDLE_VALUE &&
+             !DeviceIoControl(Silent->File, FSCTL_REQUEST_BATCH_OPLOCK, NULL, 0, NULL, 0, NULL, &Silent->Lock) &&
              GetLastError() == ERROR_IO_PENDING;
     if (!Locked)
     {
         skip("The file system grants no oplock, error %lu\n", GetLastError());
+        CloseHandle(Silent->File);
+        CloseHandle(Silent->Lock.hEvent);
     }
-    else
+    return Locked;
+}
+
+static BOOL
+IsAskedFor(SILENCE *Silent)
+{
+    return WaitForSingleObject(Silent->Lock.hEvent, STAGE_TIMEOUT) == WAIT_OBJECT_0;
+}
+
+static void
+EndSilence(SILENCE *Silent)
+{
+    CancelIo(Silent->File);
+    WaitForSingleObject(Silent->Lock.hEvent, INFINITE);
+    CloseHandle(Silent->File);
+    CloseHandle(Silent->Lock.hEvent);
+    SendMessageW(Tray, WM_NULL, 0, 0);
+}
+
+static BOOL
+SendInTime(HWND Window, UINT Message, LPARAM Data, PCSTR What)
+{
+    DWORD_PTR Result;
+    BOOL InTime = SendMessageTimeoutW(Window, Message, 0, Data, SMTO_NORMAL, STAGE_TIMEOUT, &Result) != 0;
+
+    ok(InTime, "%s waits for a server that does not answer\n", What);
+    return InTime;
+}
+
+static BOOL
+OpenInTime(PCSTR What)
+{
+    AllowSetForegroundWindow(ASFW_ANY);
+    if (!SendInTime(Tray, TWM_OPENSTARTMENU, 0, What))
+        return FALSE;
+    Panel = FindWindowW(PANEL_CLASS, NULL);
+    Edit = FindWindowExW(Panel, NULL, L"EDIT", NULL);
+    ReadItems();
+    return TRUE;
+}
+
+static void
+PinPaths(const PCWSTR *Paths, UINT Count)
+{
+    PWSTR Pins = StartPinsAdd(L"", L""), Next;
+    UINT i;
+
+    for (i = 0; i < Count && Pins; i++)
     {
-        AllowSetForegroundWindow(ASFW_ANY);
+        Next = StartPinsAdd(Pins, Paths[i]);
+        LocalFree(Pins);
+        Pins = Next;
+    }
+    ok(Pins && StartPinsWrite(Pins), "The pins were not stored\n");
+    LocalFree(Pins);
+}
+
+static void
+PinOnly(PCWSTR Path)
+{
+    PinPaths(&Path, 1);
+}
+
+/* An oplock holds up only the first who opens the file. This file keeps the thread of the remote icons busy when it is pinned
+   first, so that it is not that thread which opens the others */
+static BOOL
+SilenceIcons(PWSTR Program, PWSTR Remote, SILENCE *Silent)
+{
+    static UINT Count;
+    WCHAR Name[MAX_PATH];
+
+    wsprintfW(Name, L"LntAbove%u.exe", Count++);
+    ServerPaths(Name, Program, Remote);
+    ok(CopyFileW(RegistryEditor, Program, FALSE), "The program could not be copied, error %lu\n", GetLastError());
+    return Silence(Program, Silent);
+}
+
+static void
+TestSilentProgram(PCWSTR Recent, PCWSTR Arguments)
+{
+    WCHAR Program[MAX_PATH], Remote[MAX_PATH], Link[MAX_PATH];
+    SILENCE Silent;
+    UINT Pass;
+    LONG Item;
+
+    ServerPaths(L"LntNetwork.exe", Program, Remote);
+    ok(CopyFileW(RegistryEditor, Program, FALSE), "The program could not be copied, error %lu\n", GetLastError());
+    PathCombineW(Link, Recent, TEST_NAME L".lnk");
+    ok(SaveShortcut(Link, Remote, Arguments), "The recent document could not be made\n");
+    PinOnly(Remote);
+    if (Silence(Program, &Silent))
+    {
         for (Pass = 0; Pass < 2; Pass++)
         {
-            ok(SendMessageTimeoutW(Tray, TWM_OPENSTARTMENU, 0, 0, SMTO_NORMAL, STAGE_TIMEOUT, &Result) != 0,
-               "Pass %u: opening Start waits for a server that does not answer\n", Pass);
-            ok(WaitForSingleObject(Lock.hEvent, STAGE_TIMEOUT) == WAIT_OBJECT_0, "Pass %u: nothing looked for the icon\n", Pass);
-            if (!SendMessageTimeoutW(Tray, WM_NULL, 0, 0, SMTO_NORMAL, STAGE_TIMEOUT, &Result))
-            {
-                ok(FALSE, "Pass %u: the taskbar waits for a server that does not answer\n", Pass);
+            if (!OpenInTime("Opening Start"))
                 break;
-            }
-            Panel = FindWindowW(PANEL_CLASS, NULL);
-            ReadItems();
+            ok(IsAskedFor(&Silent), "Pass %u: nothing looked for the icon\n", Pass);
+            if (!SendInTime(Tray, WM_NULL, 0, "The taskbar"))
+                break;
             Item = FindItem(IDS_SP_PINNED, ROLE_SYSTEM_LISTITEM, NULL, 0);
             ok(Item >= 0 && !lstrcmpW(Items[Item].Name, L"LntNetwork"), "Pass %u: the pinned program is not shown under the name of its file\n", Pass);
+            if (!Pass && Item >= 0)
+            {
+                ok(RunFromMenu(Item, VK_ESCAPE), "The menu of the pinned program did not open and close\n");
+                if (!SendInTime(Tray, WM_NULL, 0, "The menu of a pin"))
+                    break;
+            }
             Item = FindItem(IDS_SP_RECENT, ROLE_SYSTEM_LISTITEM, TEST_NAME, 0);
             ok(Item >= 0, "Pass %u: the recent file is not shown\n", Pass);
             if (Pass && Item >= 0)
                 Activate(Item);
             else
                 SendMessageW(Panel, WM_CLOSE, 0, 0);
-            ok(SendMessageTimeoutW(Tray, WM_NULL, 0, 0, SMTO_NORMAL, STAGE_TIMEOUT, &Result) != 0,
-               "Pass %u: the taskbar waits after Start closed\n", Pass);
+            SendInTime(Tray, WM_NULL, 0, "The closed Start");
             ok(!IsWindowVisible(Panel), "Pass %u: Start did not close\n", Pass);
         }
+        ExpectStart();
+        EndSilence(&Silent);
+        ok(WaitForStart(), "The recent file was not started when the server answered\n");
     }
-    CancelIo(File);
-    if (Locked)
-        WaitForSingleObject(Lock.hEvent, INFINITE);
-    CloseHandle(File);
-    CloseHandle(Lock.hEvent);
-    SendMessageW(Tray, WM_NULL, 0, 0);
-    DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_RAW_TARGET_PATH | DDD_EXACT_MATCH_ON_REMOVE, Drive, Target);
+    WritePins(NULL, 0);
     DeleteFileW(Link);
-    if (!DeleteFileW(Program))
-        MoveFileExW(Program, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
-    RemoveDirectoryW(Folder);
+    RemoveServerFile(Program);
+}
+
+/* The target of a pinned shortcut is compared with those of the used programs */
+static void
+TestSilentShortcut(PCWSTR App)
+{
+    WCHAR Link[MAX_PATH], Remote[MAX_PATH];
+    SILENCE Silent;
+
+    ServerPaths(L"LntLink.lnk", Link, Remote);
+    ok(SaveShortcut(Link, RegistryEditor, NULL), "The shortcut could not be made\n");
+    PinOnly(Remote);
+    Record(App);
+    if (Silence(Link, &Silent))
+    {
+        if (OpenInTime("Opening Start with a pinned shortcut"))
+        {
+            ok(FindItem(IDS_SP_PINNED, ROLE_SYSTEM_LISTITEM, L"LntLink", 0) >= 0, "The pinned shortcut is not shown\n");
+            ok(FindItem(IDS_SP_RECENT, ROLE_SYSTEM_LISTITEM, TEST_NAME, 0) >= 0, "The used program is not shown\n");
+            ok(IsAskedFor(&Silent), "Nothing read the shortcut\n");
+            SendInTime(Tray, WM_NULL, 0, "The taskbar with a pinned shortcut");
+            SendMessageW(Panel, WM_CLOSE, 0, 0);
+        }
+        EndSilence(&Silent);
+        if (IsWindowVisible(Panel))
+            Close();
+    }
+    WritePins(NULL, 0);
+    RemoveServerFile(Link);
+}
+
+/* A result is looked up among the installed apps, so that it can offer to uninstall it */
+static void
+TestSilentSearch(void)
+{
+    WCHAR Above[MAX_PATH], RemoteAbove[MAX_PATH], Program[MAX_PATH], Remote[MAX_PATH];
+    SILENCE Icons, Silent;
+    FILETIME Now;
+
+    ServerPaths(L"LntSearched.exe", Program, Remote);
+    ok(CopyFileW(RegistryEditor, Program, FALSE), "The program could not be copied, error %lu\n", GetLastError());
+    GetSystemTimeAsFileTime(&Now);
+    ok(RegSetKeyValueW(HKEY_CURRENT_USER, START_USAGE_PROGRAMS_KEY, Remote, REG_QWORD, &Now, sizeof(Now)) == ERROR_SUCCESS,
+       "The program was not recorded\n");
+    if (SilenceIcons(Above, RemoteAbove, &Icons))
+    {
+        PinOnly(RemoteAbove);
+        if (Silence(Program, &Silent))
+        {
+            if (OpenInTime("Opening Start with a used program"))
+            {
+                ok(IsAskedFor(&Icons), "Nothing looked for the icons\n");
+                if (SendInTime(Edit, WM_SETTEXT, (LPARAM)L"LntSearched", "Searching a used program"))
+                {
+                    ReadItems();
+                    ok(FindItem(IDS_SP_BEST, ROLE_SYSTEM_LISTITEM, L"LntSearched", 0) >= 0, "The used program was not found\n");
+                }
+                if (SendInTime(Tray, WM_NULL, 0, "The taskbar after a search"))
+                    SendMessageW(Panel, WM_CLOSE, 0, 0);
+            }
+            EndSilence(&Silent);
+        }
+        EndSilence(&Icons);
+        if (IsWindowVisible(Panel))
+            Close();
+    }
+    WritePins(NULL, 0);
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_PROGRAMS_KEY, Remote);
+    RemoveServerFile(Above);
+    RemoveServerFile(Program);
+}
+
+/* The menu of a program on the server, and that of a local shortcut to it */
+static void
+TestSilentMenu(PCWSTR Recent)
+{
+    static const PCWSTR Names[] = { L"LntMenu.exe", L"LntMenuTarget.exe" };
+    WCHAR Above[MAX_PATH], RemoteAbove[MAX_PATH], Program[MAX_PATH], Remote[MAX_PATH], Link[MAX_PATH], Name[MAX_PATH];
+    PCWSTR Pins[] = { RemoteAbove, Remote };
+    SILENCE Icons, Silent;
+    LONG Item;
+    UINT i;
+
+    PathCombineW(Link, Recent, L"..\\LntMenuLink.lnk");
+    for (i = 0; i < _countof(Names); i++)
+    {
+        ServerPaths(Names[i], Program, Remote);
+        ok(CopyFileW(RegistryEditor, Program, FALSE), "The program could not be copied, error %lu\n", GetLastError());
+        if (i)
+        {
+            ok(SaveShortcut(Link, Remote, NULL), "The shortcut could not be made\n");
+            Pins[1] = Link;
+        }
+        lstrcpyW(Name, PathFindFileNameW(Pins[1]));
+        PathRemoveExtensionW(Name);
+        if (SilenceIcons(Above, RemoteAbove, &Icons))
+        {
+            PinPaths(Pins, _countof(Pins));
+            if (Silence(Program, &Silent))
+            {
+                if (OpenInTime("Opening Start with a pin"))
+                {
+                    ok(IsAskedFor(&Icons), "Nothing looked for the icons\n");
+                    Item = FindItem(IDS_SP_PINNED, ROLE_SYSTEM_LISTITEM, Name, 0);
+                    ok(Item >= 0, "%ls is not shown\n", Name);
+                    if (Item >= 0 && SendInTime(Tray, WM_NULL, 0, "The taskbar with a pin"))
+                        ok(RunFromMenu(Item, VK_ESCAPE), "The menu of %ls waits for a server that does not answer\n", Name);
+                }
+                EndSilence(&Silent);
+            }
+            EndSilence(&Icons);
+            /* A late menu is still open */
+            PostMessageW(Panel, WM_CANCELMODE, 0, 0);
+            if (IsWindowVisible(Panel))
+                Close();
+        }
+        WritePins(NULL, 0);
+        RemoveServerFile(Above);
+        RemoveServerFile(Program);
+    }
+    DeleteFileW(Link);
+}
+
+/* The program is recorded when it has started, not when it was asked for */
+static void
+TestSilentLaunch(PCWSTR Arguments)
+{
+    WCHAR Program[MAX_PATH], Remote[MAX_PATH], App[MAX_PATH];
+    HANDLE Changed = CreateEventW(NULL, FALSE, FALSE, NULL);
+    SILENCE Silent;
+    HKEY Key;
+    LONG Item;
+
+    ServerPaths(L"LntStarted.exe", Program, Remote);
+    ok(CopyFileW(RegistryEditor, Program, FALSE), "The program could not be copied, error %lu\n", GetLastError());
+    SHGetFolderPathW(NULL, CSIDL_PROGRAMS, NULL, SHGFP_TYPE_CURRENT, App);
+    PathAppendW(App, TEST_NAME L" remote.lnk");
+    ok(SaveShortcut(App, Remote, Arguments), "The app could not be made\n");
+    ok(RegCreateKeyExW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, 0, NULL, 0, KEY_NOTIFY, NULL, &Key, NULL) == ERROR_SUCCESS,
+       "The records cannot be watched\n");
+    if (Silence(Program, &Silent))
+    {
+        if (OpenInTime("Opening Start with a remote program"))
+        {
+            Item = FindItem(IDS_SP_ALL, ROLE_SYSTEM_LISTITEM, TEST_NAME L" remote", 0);
+            ok(Item >= 0, "The remote program is not in All\n");
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, App);
+            if (Item >= 0)
+                Activate(Item);
+            else
+                Close();
+            SendInTime(Tray, WM_NULL, 0, "The taskbar after a launch");
+            ok(!IsRecorded(App), "The program was recorded before it started\n");
+        }
+        ExpectStart();
+        RegNotifyChangeKeyValue(Key, FALSE, REG_NOTIFY_CHANGE_LAST_SET, Changed, TRUE);
+        EndSilence(&Silent);
+        ok(WaitForStart(), "The program was not started when the server answered\n");
+        ok(IsRecorded(App) || WaitForSingleObject(Changed, STAGE_TIMEOUT) == WAIT_OBJECT_0, "Nothing was recorded\n");
+        ok(IsRecorded(App), "The started program was not recorded\n");
+    }
+    RegCloseKey(Key);
+    CloseHandle(Changed);
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, App);
+    DeleteFileW(App);
+    RemoveServerFile(Program);
+}
+
+static UINT
+CountThreads(DWORD ProcessId)
+{
+    HANDLE Snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 Thread = { sizeof(Thread) };
+    UINT Count = 0;
+    BOOL More;
+
+    for (More = Thread32First(Snapshot, &Thread); More; More = Thread32Next(Snapshot, &Thread))
+        Count += Thread.th32OwnerProcessID == ProcessId;
+    CloseHandle(Snapshot);
+    return Count;
+}
+
+/* Each program has a file of its own, since only the first who opens a file is held up. Nothing is left to start when the
+   server answers */
+static void
+TestSilentLaunches(void)
+{
+    enum { PINS = 32, LIMIT = 16 };
+    static WCHAR Programs[PINS][MAX_PATH], Remotes[PINS + 1][MAX_PATH];
+    static SILENCE Silent[PINS];
+    WCHAR Above[MAX_PATH], Name[MAX_PATH];
+    PCWSTR Pins[PINS + 1];
+    DWORD ProcessId, Size;
+    SILENCE Icons;
+    HANDLE File;
+    UINT Before = 0, After, Silenced = 0, i;
+    LONG Item;
+
+    if (!SilenceIcons(Above, Remotes[PINS], &Icons))
+        return;
+    Pins[0] = Remotes[PINS];
+    for (i = 0; i < PINS; i++)
+    {
+        wsprintfW(Name, L"LntPinned%u.exe", i);
+        ServerPaths(Name, Programs[i], Remotes[i]);
+        Pins[i + 1] = Remotes[i];
+        File = CreateFileW(Programs[i], GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        ok(File != INVALID_HANDLE_VALUE && WriteFile(File, "none", 4, &Size, NULL), "Program %u could not be made\n", i);
+        CloseHandle(File);
+        if (Silenced == i && Silence(Programs[i], &Silent[i]))
+            Silenced++;
+    }
+    PinPaths(Pins, _countof(Pins));
+    GetWindowThreadProcessId(Tray, &ProcessId);
+    for (i = 0; i < Silenced; i++)
+    {
+        if (!OpenInTime("Opening Start after launches"))
+            break;
+        Item = FindItem(IDS_SP_PINNED, ROLE_SYSTEM_PUSHBUTTON, Text(IDS_SP_SHOWALL), 0);
+        if (Item >= 0)
+            Activate(Item);
+        if (!i)
+        {
+            ok(IsAskedFor(&Icons), "Nothing looked for the icons\n");
+            Before = CountThreads(ProcessId);
+        }
+        wsprintfW(Name, L"LntPinned%u", i);
+        Item = FindItem(IDS_SP_PINNED, ROLE_SYSTEM_LISTITEM, Name, 0);
+        ok(Item >= 0, "Pin %u is missing\n", i);
+        if (Item >= 0)
+            Activate(Item);
+        else
+            Close();
+    }
+    After = CountThreads(ProcessId);
+    ok(i == PINS && After < Before + LIMIT, "%u launches took Explorer from %u to %u threads\n", i, Before, After);
+    for (i = 0; i < Silenced; i++)
+        EndSilence(&Silent[i]);
+    EndSilence(&Icons);
+    WritePins(NULL, 0);
+    RemoveServerFile(Above);
+    for (i = 0; i < PINS; i++)
+        RemoveServerFile(Programs[i]);
+}
+
+/* A roaming profile has the folder of the programs on a server */
+static void
+TestSilentPrograms(void)
+{
+    WCHAR Link[MAX_PATH], Remote[MAX_PATH], Folder[MAX_PATH];
+    HWINEVENTHOOK Hook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, NULL, OnShow, 0, 0, WINEVENT_OUTOFCONTEXT);
+    SAVED_VALUE Programs;
+    SILENCE Silent;
+
+    ServerPaths(L"LntRemote.lnk", Link, Remote);
+    ok(SaveShortcut(Link, RegistryEditor, NULL), "The shortcut could not be made\n");
+    SaveValue(FOLDERS_KEY, L"Programs", &Programs);
+    wsprintfW(Folder, L"%s\\.", ServerDrive);
+    if (Silence(Link, &Silent))
+    {
+        ok(RegSetKeyValueW(HKEY_CURRENT_USER, FOLDERS_KEY, L"Programs", REG_EXPAND_SZ, Folder, (lstrlenW(Folder) + 1) * sizeof(WCHAR)) ==
+               ERROR_SUCCESS, "The folder was not stored\n");
+        Popup = NULL;
+        if (OpenInTime("Opening Start with remote programs"))
+        {
+            ok(IsAskedFor(&Silent), "Nothing read the folder\n");
+            ok(FindItem(IDS_SP_ALL, ROLE_SYSTEM_STATICTEXT, NULL, 0) >= 0, "The programs of the computer are not shown\n");
+            SendInTime(Tray, WM_NULL, 0, "The taskbar with remote programs");
+        }
+        EndSilence(&Silent);
+        if (IsWindowVisible(Panel))
+        {
+            ReadItems();
+            ok(FindItem(IDS_SP_ALL, ROLE_SYSTEM_LISTITEM, L"LntRemote", 0) >= 0 || WaitForMenu(FALSE), "Start did not show the answer\n");
+            ReadItems();
+            ok(FindItem(IDS_SP_ALL, ROLE_SYSTEM_LISTITEM, L"LntRemote", 0) >= 0, "The remote program is not in All\n");
+            Close();
+        }
+        RestoreValue(FOLDERS_KEY, L"Programs", &Programs);
+    }
+    UnhookWinEvent(Hook);
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, Remote);
+    PathCombineW(Remote, Folder, L"LntRemote.lnk");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, Remote);
+    wsprintfW(Remote, L"%s\\LntRemote.lnk", Folder);
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, Remote);
+    RemoveServerFile(Link);
 }
 
 typedef struct _USAGE
@@ -1171,26 +1788,47 @@ START_TEST(StartPanelUsage)
     wsprintfW(Arguments, L"/s \"%s\"", StartedFile);
     ok(SaveShortcut(App, RegistryEditor, Arguments), "The app could not be made\n");
     TestForget(Recent, App);
-    TestPolicies(Recent, App);
+    TestPoliciesKept(Recent, App);
+    TestTracking(App);
+    AddDocumentType();
+    TestDocumentsInPrograms(App);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, App);
     ok(DeleteFileW(App), "The app could not be removed, error %lu\n", GetLastError());
     TestDocuments(Recent);
+    RemoveDocumentType();
     RemoveStartedFile();
     End();
 }
 
 START_TEST(StartPanelNetwork)
 {
-    WCHAR Recent[MAX_PATH];
+    WCHAR Recent[MAX_PATH], App[MAX_PATH], Arguments[MAX_PATH + 8];
 
     if (!Begin(1))
         return;
     SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, Recent);
+    SHGetFolderPathW(NULL, CSIDL_PROGRAMS, NULL, SHGFP_TYPE_CURRENT, App);
+    PathAppendW(App, TEST_NAME L".lnk");
+    MakeStartedFile();
+    wsprintfW(Arguments, L"/s \"%s\"", StartedFile);
+    ok(SaveShortcut(App, RegistryEditor, Arguments), "The app could not be made\n");
+    WritePins(NULL, 0);
+    ok(MakeServer(), "The drive could not be made, error %lu\n", GetLastError());
     if (Open())
     {
         Close();
-        TestSilentServer(Recent);
+        TestSilentProgram(Recent, Arguments);
+        TestSilentShortcut(App);
+        TestSilentSearch();
+        TestSilentLaunch(Arguments);
+        TestSilentLaunches();
+        TestSilentPrograms();
+        TestSilentMenu(Recent);
     }
+    RemoveServer();
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, START_USAGE_LINKS_KEY, App);
+    DeleteFileW(App);
+    RemoveStartedFile();
     End();
 }
 
