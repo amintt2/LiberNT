@@ -29,6 +29,13 @@
 #include "sspi.h"
 #include "commctrl.h"
 
+#ifdef __LIBERNT__
+#include <psdk/ntsecapi.h>
+#include "objbase.h"
+
+#include "authbuf.h"
+#endif
+
 #include "credui_resources.h"
 
 #include "wine/debug.h"
@@ -139,6 +146,11 @@ struct cred_dialog_params
     DWORD dwFlags;
     HWND hwndBalloonTip;
     BOOL fBalloonTipActive;
+#ifdef __LIBERNT__
+    const WCHAR *error_text;
+    BOOL keep_name;
+    BOOL fixed_name;
+#endif
 };
 
 static void CredDialogFillUsernameCombo(HWND hwndUsername, const struct cred_dialog_params *params)
@@ -395,6 +407,22 @@ static BOOL CredDialogInit(HWND hwndDlg, struct cred_dialog_params *params)
 
     CredDialogFillUsernameCombo(hwndUsername, params);
 
+#ifdef __LIBERNT__
+    if (params->fixed_name)
+        EnableWindow(hwndUsername, FALSE);
+    if (params->error_text)
+    {
+        RECT rect = { 8, 38, 207, 61 };
+        WCHAR text[CREDUI_MAX_MESSAGE_LENGTH + 512];
+
+        swprintf(text, ARRAY_SIZE(text), L"%s\n%s", params->error_text, params->pszMessageText);
+        MapDialogRect(hwndDlg, &rect);
+        SetWindowPos(GetDlgItem(hwndDlg, IDC_MESSAGE), NULL, rect.left, rect.top, rect.right - rect.left,
+                     rect.bottom - rect.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetDlgItemTextW(hwndDlg, IDC_MESSAGE, text);
+    }
+#endif
+
     if (params->pszUsername[0])
     {
         /* prevent showing a balloon tip here */
@@ -451,7 +479,11 @@ static void CredDialogCommandOk(HWND hwndDlg, struct cred_dialog_params *params)
         return;
     }
 
+#ifdef __LIBERNT__
+    if (!params->keep_name && !wcschr(user, '\\') && !wcschr(user, '@'))
+#else
     if (!wcschr(user, '\\') && !wcschr(user, '@'))
+#endif
     {
         ULONG len_target = lstrlenW(params->pszTargetName);
         memcpy(params->pszUsername, params->pszTargetName,
@@ -717,6 +749,11 @@ DWORD WINAPI CredUIPromptForCredentialsW(PCREDUI_INFOW pUIInfo,
     params.dwFlags = dwFlags;
     params.hwndBalloonTip = NULL;
     params.fBalloonTipActive = FALSE;
+#ifdef __LIBERNT__
+    params.error_text = NULL;
+    params.keep_name = FALSE;
+    params.fixed_name = FALSE;
+#endif
 
     ret = DialogBoxParamW(hinstCredUI, MAKEINTRESOURCEW(IDD_CREDDIALOG),
                           pUIInfo ? pUIInfo->hwndParent : NULL,
@@ -905,50 +942,6 @@ DWORD WINAPI CredUIParseUserNameW(PCWSTR pszUserName, PWSTR pszUser,
 }
 
 /******************************************************************************
- *           CredUIStoreSSOCredA [CREDUI.@]
- */
-DWORD WINAPI CredUIStoreSSOCredA(PCSTR pszRealm, PCSTR pszUsername,
-                                 PCSTR pszPassword, BOOL bPersist)
-{
-    FIXME("(%s, %s, %p, %d)\n", debugstr_a(pszRealm), debugstr_a(pszUsername),
-          pszPassword, bPersist);
-    return ERROR_SUCCESS;
-}
-
-/******************************************************************************
- *           CredUIStoreSSOCredW [CREDUI.@]
- */
-DWORD WINAPI CredUIStoreSSOCredW(PCWSTR pszRealm, PCWSTR pszUsername,
-                                 PCWSTR pszPassword, BOOL bPersist)
-{
-    FIXME("(%s, %s, %p, %d)\n", debugstr_w(pszRealm), debugstr_w(pszUsername),
-          pszPassword, bPersist);
-    return ERROR_SUCCESS;
-}
-
-/******************************************************************************
- *           CredUIReadSSOCredA [CREDUI.@]
- */
-DWORD WINAPI CredUIReadSSOCredA(PCSTR pszRealm, PSTR *ppszUsername)
-{
-    FIXME("(%s, %p)\n", debugstr_a(pszRealm), ppszUsername);
-    if (ppszUsername)
-        *ppszUsername = NULL;
-    return ERROR_NOT_FOUND;
-}
-
-/******************************************************************************
- *           CredUIReadSSOCredW [CREDUI.@]
- */
-DWORD WINAPI CredUIReadSSOCredW(PCWSTR pszRealm, PWSTR *ppszUsername)
-{
-    FIXME("(%s, %p)\n", debugstr_w(pszRealm), ppszUsername);
-    if (ppszUsername)
-        *ppszUsername = NULL;
-    return ERROR_NOT_FOUND;
-}
-
-/******************************************************************************
  * CredUIInitControls [CREDUI.@]
  */
 BOOL WINAPI CredUIInitControls(void)
@@ -1061,6 +1054,58 @@ ULONG SEC_ENTRY SspiPromptForCredentialsW( PCWSTR target, void *info,
     return ret;
 }
 
+#ifdef __LIBERNT__
+static ULONG lookup_package( HANDLE lsa, const char *name, ULONG *package )
+{
+    LSA_STRING str = { strlen( name ), strlen( name ) + 1, (char *)name };
+    return LsaLookupAuthenticationPackage( lsa, &str, package );
+}
+
+static DWORD choose_package( ULONG *package, BOOL package_only )
+{
+    static const char *names[] = { "Negotiate", MSV1_0_PACKAGE_NAME, "Kerberos" };
+    ULONG found, first = 0;
+    BOOL any = FALSE, asked = FALSE;
+    HANDLE lsa;
+    NTSTATUS status;
+    unsigned int i;
+
+    if ((status = LsaConnectUntrusted( &lsa ))) return LsaNtStatusToWinError( status );
+    for (i = 0; i < ARRAY_SIZE(names); i++)
+    {
+        if (lookup_package( lsa, names[i], &found )) continue;
+        if (!any) first = found;
+        any = TRUE;
+        if (found == *package) asked = TRUE;
+    }
+    LsaDeregisterLogonProcess( lsa );
+    if (!any || (package_only && !asked)) return ERROR_NO_SUCH_PACKAGE;
+    if (!package_only) *package = first;
+    return ERROR_SUCCESS;
+}
+
+static DWORD pack_result( DWORD flags, WCHAR *username, WCHAR *password, void **out_buf, ULONG *out_buf_size )
+{
+    DWORD pack = 0, size = 0, error;
+    BYTE *buf;
+
+    if (flags & CREDUIWIN_GENERIC) pack = CRED_PACK_GENERIC_CREDENTIALS;
+    if (flags & CREDUIWIN_PACK_32_WOW) pack |= CRED_PACK_WOW_BUFFER;
+
+    CredPackAuthenticationBufferW( pack, username, password, NULL, &size );
+    if ((error = GetLastError()) != ERROR_INSUFFICIENT_BUFFER) return error;
+    if (!(buf = CoTaskMemAlloc( size ))) return ERROR_OUTOFMEMORY;
+    if (!CredPackAuthenticationBufferW( pack, username, password, buf, &size ))
+    {
+        error = GetLastError();
+        CoTaskMemFree( buf );
+        return error;
+    }
+    *out_buf = buf;
+    *out_buf_size = size;
+    return ERROR_SUCCESS;
+}
+
 /******************************************************************************
  * CredUIPromptForWindowsCredentialsW [CREDUI.@]
  */
@@ -1068,29 +1113,60 @@ DWORD WINAPI CredUIPromptForWindowsCredentialsW( CREDUI_INFOW *info, DWORD error
                                                  const void *in_buf, ULONG in_buf_size, void **out_buf,
                                                  ULONG *out_buf_size, BOOL *save, DWORD flags )
 {
-    FIXME( "(%p, %lu, %p, %p, %lu, %p, %p, %p, %08lx) stub\n", info, error, package, in_buf, in_buf_size,
+    WCHAR username[CREDUI_MAX_USERNAME_LENGTH + 1] = {0};
+    WCHAR password[CREDUI_MAX_PASSWORD_LENGTH + 1] = {0};
+    WCHAR title[256], *error_text = NULL;
+    struct cred_dialog_params params = {0};
+    DWORD ret;
+    INT_PTR res;
+
+    TRACE( "(%p, %lu, %p, %p, %lu, %p, %p, %p, %08lx)\n", info, error, package, in_buf, in_buf_size,
            out_buf, out_buf_size, save, flags );
-    return ERROR_CALL_NOT_IMPLEMENTED;
-}
 
-/******************************************************************************
- * CredPackAuthenticationBufferW [CREDUI.@]
- */
-BOOL  WINAPI CredPackAuthenticationBufferW( DWORD flags, WCHAR *username, WCHAR *password, BYTE *buf,
-                                            DWORD *size )
-{
-    FIXME( "(%08lx, %s, %p, %p, %p) stub\n", flags, debugstr_w(username), password, buf, size );
-    return ERROR_CALL_NOT_IMPLEMENTED;
-}
+    if (!package || !out_buf || !out_buf_size || (info && info->cbSize != sizeof(*info)))
+        return ERROR_INVALID_PARAMETER;
+    *out_buf = NULL;
+    *out_buf_size = 0;
+    if ((flags & CREDUIWIN_GENERIC) && (flags & CREDUIWIN_SECURE_PROMPT)) return ERROR_INVALID_FLAGS;
+    if ((flags & CREDUIWIN_AUTHPACKAGE_ONLY) && (flags & CREDUIWIN_IN_CRED_ONLY)) return ERROR_INVALID_FLAGS;
+    if ((flags & CREDUIWIN_IN_CRED_ONLY) && !in_buf) return ERROR_INVALID_PARAMETER;
+    if (flags & CREDUIWIN_SECURE_PROMPT) FIXME( "the secure desktop is not used\n" );
 
-/******************************************************************************
- * CredUnPackAuthenticationBufferW [CREDUI.@]
- */
-BOOL  WINAPI CredUnPackAuthenticationBufferW( DWORD flags, void *buf, DWORD size, WCHAR *username,
-                                              DWORD *len_username, WCHAR *domain, DWORD *len_domain,
-                                              WCHAR *password, DWORD *len_password )
-{
-    FIXME( "(%08lx, %p, %lu, %p, %p, %p, %p, %p, %p) stub\n", flags, buf, size, username, len_username,
-           domain, len_domain, password, len_password );
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    if (in_buf && !ReadAuthUserName( in_buf, in_buf_size, username, ARRAY_SIZE(username) ) &&
+        (flags & CREDUIWIN_IN_CRED_ONLY))
+        return GetLastError();
+    if ((ret = choose_package( package, (flags & CREDUIWIN_AUTHPACKAGE_ONLY) != 0 ))) return ret;
+
+    LoadStringW( hinstCredUI, IDS_WINDOWS_SECURITY, title, ARRAY_SIZE(title) );
+    if (error) FormatMessageW( FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                               FORMAT_MESSAGE_IGNORE_INSERTS, NULL, error, 0, (WCHAR *)&error_text, 0, NULL );
+
+    params.pszTargetName = L"";
+    params.pszCaptionText = info && info->pszCaptionText ? info->pszCaptionText : title;
+    params.pszMessageText = info && info->pszMessageText ? info->pszMessageText : L"";
+    params.error_text = error_text;
+    params.pszUsername = username;
+    params.ulUsernameMaxChars = ARRAY_SIZE(username);
+    params.pszPassword = password;
+    params.ulPasswordMaxChars = ARRAY_SIZE(password);
+    params.dwFlags = CREDUI_FLAGS_DO_NOT_PERSIST;
+    params.keep_name = TRUE;
+    params.fixed_name = (flags & CREDUIWIN_IN_CRED_ONLY) != 0;
+    if ((flags & CREDUIWIN_CHECKBOX) && save)
+    {
+        params.dwFlags |= CREDUI_FLAGS_SHOW_SAVE_CHECK_BOX;
+        params.fSave = *save;
+    }
+
+    res = DialogBoxParamW( hinstCredUI, MAKEINTRESOURCEW(IDD_CREDDIALOG), info ? info->hwndParent : NULL,
+                           CredDialogProc, (LPARAM)&params );
+    if (res <= 0) ret = GetLastError();
+    else if (res == IDCANCEL) ret = ERROR_CANCELLED;
+    else ret = pack_result( flags, username, password, out_buf, out_buf_size );
+
+    SecureZeroMemory( password, sizeof(password) );
+    LocalFree( error_text );
+    if (!ret && (params.dwFlags & CREDUI_FLAGS_SHOW_SAVE_CHECK_BOX)) *save = params.fSave;
+    return ret;
 }
+#endif
