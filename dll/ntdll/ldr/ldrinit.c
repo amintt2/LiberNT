@@ -1678,13 +1678,7 @@ LdrShutdownThread(VOID)
     RtlpFreeThreadPreferredUILanguages();
 
     /* Check for Fiber data */
-#if (NTDDI_VERSION >= NTDDI_WIN7)
-    if (Teb->ReservedPad2)
-#elif (NTDDI_VERSION >= NTDDI_LONGHORN)
-    if (Teb->SpareBool2)
-#else
     if (Teb->HasFiberData)
-#endif
     {
         /* Free Fiber data*/
         RtlFreeHeap(RtlGetProcessHeap(), 0, Teb->NtTib.FiberData);
