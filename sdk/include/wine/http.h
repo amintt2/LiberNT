@@ -41,7 +41,15 @@
 #define IOCTL_HTTP_READ_FRAGMENT    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x80c, METHOD_OUT_DIRECT, 0)
 #define IOCTL_HTTP_FLUSH_FRAGMENTS  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x80d, METHOD_BUFFERED, 0)
 
+#define IOCTL_HTTP_WAIT_DEMAND_START CTL_CODE(FILE_DEVICE_UNKNOWN, 0x80e, METHOD_BUFFERED, 0)
+
 #define HTTP_VERSION_EA_NAME "HttpApiVersion"
+
+struct http_version_ea_value
+{
+    HTTPAPI_VERSION version;
+    ULONG flags;
+};
 
 struct http_version_ea
 {
@@ -50,7 +58,7 @@ struct http_version_ea
     UCHAR name_length;
     USHORT value_length;
     char name[sizeof(HTTP_VERSION_EA_NAME)];
-    char value[sizeof(HTTPAPI_VERSION)];
+    char value[sizeof(struct http_version_ea_value)];
 };
 
 struct http_url_config

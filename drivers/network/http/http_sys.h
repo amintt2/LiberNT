@@ -20,7 +20,10 @@
 
 #define TAG_HTTP 'PTHH'
 #define HTTP_QUEUE_STATE_CLOSING 0x00000001
-#define HTTP_QUEUE_STATE_SHUTDOWN 0x00000002
+#define HTTP_HANDLE_CLOSING 0x00000001
+#define HTTP_HANDLE_SHUTDOWN 0x00000002
+#define HTTP_HANDLE_CONTROLLER 0x00000004
+#define HTTP_HANDLE_CREATOR 0x00000008
 #define HTTP_MAX_HEADER_SIZE (16 * 1024 - 1)
 #define HTTP_MIN_MAX_CONNECTIONS 1024
 #define HTTP_MAX_MAX_CONNECTIONS 2031616
@@ -100,6 +103,10 @@ typedef struct _HTTP_REQUEST_QUEUE
     ULONG EnabledState;
     ULONG Verbosity;
     BOOLEAN Version2;
+    ULONG HandleCount;
+    ULONG RefCount;
+    UNICODE_STRING Name;
+    PSECURITY_DESCRIPTOR SecurityDescriptor;
 } HTTP_REQUEST_QUEUE, *PHTTP_REQUEST_QUEUE;
 
 typedef enum _HTTP_UNAVAILABLE_REASON
@@ -137,6 +144,7 @@ typedef struct _HTTP_CONNECTION
     HTTP_REQUEST_ID RequestId;
     HTTP_URL_CONTEXT Context;
     PHTTP_REQUEST_QUEUE Queue;
+    PFILE_OBJECT Receiver;
     struct sockaddr_in LocalAddress;
     struct sockaddr_in RemoteAddress;
     PWSK_SOCKET Socket;

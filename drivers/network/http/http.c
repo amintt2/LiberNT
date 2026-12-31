@@ -52,7 +52,7 @@ static KSPIN_LOCK g_DisconnectIrpLock;
 typedef struct _HTTP_DISCONNECT_PEEK
 {
     PHTTP_CONNECTION Connection;
-    PHTTP_REQUEST_QUEUE Queue;
+    PFILE_OBJECT FileObject;
 } HTTP_DISCONNECT_PEEK, *PHTTP_DISCONNECT_PEEK;
 
 static VOID NTAPI HttpConnectionWorker(PDEVICE_OBJECT DeviceObject, PVOID Context);
@@ -65,6 +65,16 @@ static VOID HttpRemoveListenerConnection(PHTTP_CONNECTION Connection);
 static BOOLEAN HttpWantsBody(PHTTP_CONNECTION Connection);
 static NTSTATUS HttpStartBodyReceive(PHTTP_CONNECTION Connection);
 static VOID HttpRejectBody(PHTTP_CONNECTION Connection);
+
+static VOID HttpSetHandleFlag(PFILE_OBJECT FileObject, ULONG Flag)
+{
+    FileObject->FsContext2 = (PVOID)((ULONG_PTR)FileObject->FsContext2 | Flag);
+}
+
+static BOOLEAN HttpTestHandleFlag(PFILE_OBJECT FileObject, ULONG Flag)
+{
+    return ((ULONG_PTR)FileObject->FsContext2 & Flag) != 0;
+}
 
 static VOID HttpReleaseWsk(VOID)
 {
@@ -840,6 +850,7 @@ static NTSTATUS complete_irp(PHTTP_CONNECTION conn, PIRP irp)
     if (!conn->RequestId)
         conn->RequestId = InterlockedIncrement64((LONG64 *)&g_RequestIdCounter);
 
+    conn->Receiver = IoGetCurrentIrpStackLocation(irp)->FileObject;
     if (params.bits == 32)
         return complete_irp_32(conn, irp);
     else
@@ -1121,7 +1132,7 @@ static BOOLEAN HttpQueueConnection(PHTTP_CONNECTION Connection)
     PHTTP_URL_ENTRY BestUrl = NULL;
     PHTTP_REQUEST_QUEUE BestQueue = NULL;
     PHTTP_REQUEST_QUEUE Queue;
-    PIRP PendingIrp = NULL;
+    PIRP PendingIrp = NULL, DemandIrp;
     UCHAR Reason = HttpUnavailableNone;
     NTSTATUS Status;
 
@@ -1223,6 +1234,7 @@ static BOOLEAN HttpQueueConnection(PHTTP_CONNECTION Connection)
             HttpConnectionDereference(Connection);
     }
 
+    DemandIrp = IoCsqRemoveNextIrp(&BestQueue->BodyCsq, BestQueue);
     PendingIrp = IoCsqRemoveNextIrp(&BestQueue->Csq, NULL);
     if (PendingIrp)
     {
@@ -1235,6 +1247,12 @@ static BOOLEAN HttpQueueConnection(PHTTP_CONNECTION Connection)
     ExReleaseFastMutex(&BestQueue->Mutex);
     ExReleaseFastMutex(&g_HttpGlobalLock);
 
+    if (DemandIrp)
+    {
+        DemandIrp->IoStatus.Status = STATUS_SUCCESS;
+        DemandIrp->IoStatus.Information = 0;
+        IoCompleteRequest(DemandIrp, IO_NO_INCREMENT);
+    }
     if (PendingIrp)
         IoCompleteRequest(PendingIrp, IO_NO_INCREMENT);
     return TRUE;
@@ -1401,6 +1419,7 @@ static VOID HttpResetRequest(PHTTP_CONNECTION Connection)
     Connection->RequestId = InterlockedIncrement64((LONG64 *)&g_RequestIdCounter);
     Connection->Context = 0;
     Connection->Queue = NULL;
+    Connection->Receiver = NULL;
     Connection->ResponseStarted = FALSE;
     Connection->KeepAlive = FALSE;
     Connection->CloseAfterResponse = FALSE;
@@ -2443,11 +2462,16 @@ static PIRP NTAPI HttpCsqPeekNextIrp(
     PHTTP_REQUEST_QUEUE Queue = CONTAINING_RECORD(Csq, HTTP_REQUEST_QUEUE, Csq);
     PLIST_ENTRY Entry;
 
-    UNREFERENCED_PARAMETER(PeekContext);
-    Entry = Irp ? Irp->Tail.Overlay.ListEntry.Flink : Queue->PendingIrpQueue.Flink;
-    if (Entry == &Queue->PendingIrpQueue)
-        return NULL;
-    return CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+    for (Entry = Irp ? Irp->Tail.Overlay.ListEntry.Flink : Queue->PendingIrpQueue.Flink;
+         Entry != &Queue->PendingIrpQueue;
+         Entry = Entry->Flink)
+    {
+        PIRP Next = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        if (!PeekContext || IoGetCurrentIrpStackLocation(Next)->FileObject == PeekContext)
+            return Next;
+    }
+
+    return NULL;
 }
 
 static VOID NTAPI HttpCsqAcquireLock(
@@ -2505,7 +2529,8 @@ static PIRP NTAPI HttpBodyCsqPeekNextIrp(
          Entry = Entry->Flink)
     {
         PIRP Next = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
-        if (!PeekContext || Next->Tail.Overlay.DriverContext[0] == PeekContext)
+        if (!PeekContext || Next->Tail.Overlay.DriverContext[0] == PeekContext ||
+            IoGetCurrentIrpStackLocation(Next)->FileObject == PeekContext)
             return Next;
     }
 
@@ -2554,7 +2579,7 @@ static PIRP NTAPI HttpDisconnectCsqPeekNextIrp(
         PIRP Next = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
         if (!Peek ||
             Next->Tail.Overlay.DriverContext[0] == Peek->Connection ||
-            Next->Tail.Overlay.DriverContext[1] == Peek->Queue)
+            IoGetCurrentIrpStackLocation(Next)->FileObject == Peek->FileObject)
             return Next;
     }
 
@@ -2614,7 +2639,7 @@ static NTSTATUS HttpReceiveRequest(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
         return STATUS_INVALID_PARAMETER;
 
     ExAcquireFastMutex(&Queue->Mutex);
-    Status = (Queue->State & HTTP_QUEUE_STATE_SHUTDOWN) ? STATUS_INVALID_HANDLE : STATUS_SUCCESS;
+    Status = HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_SHUTDOWN) ? STATUS_INVALID_HANDLE : STATUS_SUCCESS;
     ExReleaseFastMutex(&Queue->Mutex);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -2649,9 +2674,10 @@ static NTSTATUS HttpReceiveRequest(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     }
 
     ExAcquireFastMutex(&Queue->Mutex);
-    if (Queue->State & (HTTP_QUEUE_STATE_CLOSING | HTTP_QUEUE_STATE_SHUTDOWN))
+    if (HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CLOSING | HTTP_HANDLE_SHUTDOWN))
     {
-        Status = (Queue->State & HTTP_QUEUE_STATE_CLOSING) ? STATUS_FILE_CLOSED : STATUS_INVALID_HANDLE;
+        Status = HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CLOSING) ? STATUS_FILE_CLOSED
+                                                                            : STATUS_INVALID_HANDLE;
         ExReleaseFastMutex(&Queue->Mutex);
         ExReleaseFastMutex(&g_HttpGlobalLock);
         return Status;
@@ -2894,7 +2920,7 @@ static NTSTATUS HttpReceiveBody(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     }
 
     ExAcquireFastMutex(&Queue->Mutex);
-    if (Queue->State & HTTP_QUEUE_STATE_CLOSING)
+    if (HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CLOSING))
     {
         ExReleaseFastMutex(&Queue->Mutex);
         ExReleaseFastMutex(&g_HttpGlobalLock);
@@ -2932,6 +2958,8 @@ static NTSTATUS HttpSetQueueProperty(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
         return STATUS_INVALID_PARAMETER;
     if (!Queue->Version2)
         return STATUS_NOT_SUPPORTED;
+    if (!HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CREATOR))
+        return STATUS_ACCESS_DENIED;
 
     ExAcquireFastMutex(&Queue->Mutex);
     switch (Params->property)
@@ -3001,15 +3029,15 @@ static NTSTATUS HttpQueryQueueProperty(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
 
 C_ASSERT(FIELD_OFFSET(struct http_version_ea, name) == FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName));
 
-static NTSTATUS HttpShutdownQueue(PHTTP_REQUEST_QUEUE Queue)
+static NTSTATUS HttpShutdownQueue(PHTTP_REQUEST_QUEUE Queue, PFILE_OBJECT FileObject)
 {
     LIST_ENTRY CancelList;
     PIRP Irp;
 
     InitializeListHead(&CancelList);
     ExAcquireFastMutex(&Queue->Mutex);
-    Queue->State |= HTTP_QUEUE_STATE_SHUTDOWN;
-    while ((Irp = IoCsqRemoveNextIrp(&Queue->Csq, NULL)) != NULL)
+    HttpSetHandleFlag(FileObject, HTTP_HANDLE_SHUTDOWN);
+    while ((Irp = IoCsqRemoveNextIrp(&Queue->Csq, FileObject)) != NULL)
     {
         Irp->IoStatus.Status = STATUS_CANCELLED;
         Irp->IoStatus.Information = 0;
@@ -3019,6 +3047,45 @@ static NTSTATUS HttpShutdownQueue(PHTTP_REQUEST_QUEUE Queue)
 
     HttpCompleteIrpList(&CancelList);
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS HttpWaitDemandStart(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
+{
+    PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation(Irp)->FileObject;
+    NTSTATUS Status = STATUS_PENDING;
+    BOOLEAN Registered;
+    KIRQL Irql;
+
+    Irp->IoStatus.Information = 0;
+    if (!HttpTestHandleFlag(FileObject, HTTP_HANDLE_CONTROLLER))
+        return STATUS_INVALID_ID_AUTHORITY;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    ExAcquireFastMutex(&Queue->Mutex);
+    KeAcquireSpinLock(&Queue->PendingBodyIrpLock, &Irql);
+    Registered = HttpBodyCsqPeekNextIrp(&Queue->BodyCsq, NULL, Queue) != NULL;
+    KeReleaseSpinLock(&Queue->PendingBodyIrpLock, Irql);
+
+    if (HttpTestHandleFlag(FileObject, HTTP_HANDLE_CLOSING | HTTP_HANDLE_SHUTDOWN))
+    {
+        Status = STATUS_INVALID_HANDLE;
+    }
+    else if (Registered)
+    {
+        Status = STATUS_OBJECT_NAME_COLLISION;
+    }
+    else if (HttpQueuedRequestCount(Queue))
+    {
+        Status = STATUS_SUCCESS;
+    }
+    else
+    {
+        Irp->Tail.Overlay.DriverContext[0] = Queue;
+        IoCsqInsertIrp(&Queue->BodyCsq, Irp, NULL);
+    }
+    ExReleaseFastMutex(&Queue->Mutex);
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    return Status;
 }
 
 static NTSTATUS HttpCancelRequest(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
@@ -3079,10 +3146,9 @@ static NTSTATUS HttpWaitDisconnect(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
 
         ExAcquireFastMutex(&Queue->Mutex);
         ExAcquireFastMutex(&Conn->SocketMutex);
-        if (Conn->Socket && !(Queue->State & HTTP_QUEUE_STATE_CLOSING))
+        if (Conn->Socket && !HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CLOSING))
         {
             Irp->Tail.Overlay.DriverContext[0] = Conn;
-            Irp->Tail.Overlay.DriverContext[1] = Queue;
             IoCsqInsertIrp(&g_DisconnectCsq, Irp, NULL);
             Status = STATUS_PENDING;
         }
@@ -3094,41 +3160,118 @@ static NTSTATUS HttpWaitDisconnect(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     return Status;
 }
 
-static BOOLEAN HttpCreateIsVersion2(PIRP Irp)
+static VOID HttpGetCreateValue(PIRP Irp, struct http_version_ea_value *Value)
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
     PFILE_FULL_EA_INFORMATION Ea = Irp->AssociatedIrp.SystemBuffer;
     ULONG Length = Stack->Parameters.Create.EaLength;
-    HTTPAPI_VERSION Version;
 
+    RtlZeroMemory(Value, sizeof(*Value));
     if (!Ea || Length < FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) ||
         Ea->EaNameLength != sizeof(HTTP_VERSION_EA_NAME) - 1 ||
-        Ea->EaValueLength != sizeof(Version) ||
+        Ea->EaValueLength != sizeof(*Value) ||
         Length < FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + Ea->EaNameLength + 1 + Ea->EaValueLength ||
         memcmp(Ea->EaName, HTTP_VERSION_EA_NAME, Ea->EaNameLength))
-        return FALSE;
+        return;
 
-    memcpy(&Version, Ea->EaName + Ea->EaNameLength + 1, sizeof(Version));
-    return Version.HttpApiMajorVersion >= 2;
+    memcpy(Value, Ea->EaName + Ea->EaNameLength + 1, sizeof(*Value));
 }
 
-static NTSTATUS NTAPI HttpDispatchCreate(
-    _In_ PDEVICE_OBJECT DeviceObject,
-    _Inout_ PIRP Irp)
+static VOID HttpDereferenceQueue(PHTTP_REQUEST_QUEUE Queue)
+{
+    ULONG RefCount;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    RefCount = --Queue->RefCount;
+    if (!RefCount)
+        RemoveEntryList(&Queue->Entry);
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    if (RefCount)
+        return;
+
+    HttpPurgeFragments(Queue, MAXULONGLONG);
+    if (Queue->SecurityDescriptor)
+        SeDeassignSecurity(&Queue->SecurityDescriptor);
+    ExFreePoolWithTag(Queue, TAG_HTTP);
+}
+
+static PHTTP_REQUEST_QUEUE HttpFindNamedQueue(PCUNICODE_STRING Name)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = g_RequestQueuesList.Flink; Entry != &g_RequestQueuesList; Entry = Entry->Flink)
+    {
+        PHTTP_REQUEST_QUEUE Queue = CONTAINING_RECORD(Entry, HTTP_REQUEST_QUEUE, Entry);
+
+        if (Queue->Name.Length && !(Queue->State & HTTP_QUEUE_STATE_CLOSING) &&
+            RtlEqualUnicodeString(&Queue->Name, Name, TRUE))
+            return Queue;
+    }
+    return NULL;
+}
+
+static BOOLEAN HttpCheckQueueAccess(PHTTP_REQUEST_QUEUE Queue, PIRP Irp, PNTSTATUS Status)
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    PACCESS_STATE AccessState = Stack->Parameters.Create.SecurityContext->AccessState;
+    ACCESS_MASK Granted;
+
+    return SeAccessCheck(Queue->SecurityDescriptor,
+                         &AccessState->SubjectSecurityContext,
+                         FALSE,
+                         FILE_GENERIC_READ,
+                         0,
+                         NULL,
+                         IoGetFileObjectGenericMapping(),
+                         Irp->RequestorMode,
+                         &Granted,
+                         Status);
+}
+
+static NTSTATUS HttpOpenRequestQueue(PFILE_OBJECT FileObject, PCUNICODE_STRING Name, PIRP Irp)
+{
     PHTTP_REQUEST_QUEUE Queue;
+    NTSTATUS Status = STATUS_SUCCESS;
 
-    UNREFERENCED_PARAMETER(DeviceObject);
-
-    Queue = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Queue), TAG_HTTP);
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    Queue = HttpFindNamedQueue(Name);
+    if (Queue)
+        ++Queue->RefCount;
+    ExReleaseFastMutex(&g_HttpGlobalLock);
     if (!Queue)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    HttpCheckQueueAccess(Queue, Irp, &Status);
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    ExAcquireFastMutex(&Queue->Mutex);
+    if (NT_SUCCESS(Status) && (Queue->State & HTTP_QUEUE_STATE_CLOSING))
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    if (NT_SUCCESS(Status))
     {
-        Irp->IoStatus.Status = STATUS_NO_MEMORY;
-        Irp->IoStatus.Information = 0;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return STATUS_NO_MEMORY;
+        ++Queue->RefCount;
+        ++Queue->HandleCount;
+        FileObject->FsContext = Queue;
+        FileObject->FsContext2 = NULL;
     }
+    ExReleaseFastMutex(&Queue->Mutex);
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+
+    HttpDereferenceQueue(Queue);
+    return Status;
+}
+
+static NTSTATUS HttpCreateRequestQueue(PFILE_OBJECT FileObject, PCUNICODE_STRING Name, BOOLEAN Version2,
+                                       ULONG Flags, PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    PACCESS_STATE AccessState = Stack->Parameters.Create.SecurityContext->AccessState;
+    PHTTP_REQUEST_QUEUE Queue;
+    NTSTATUS Status;
+
+    Queue = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Queue) + Name->Length, TAG_HTTP);
+    if (!Queue)
+        return STATUS_NO_MEMORY;
 
     InitializeListHead(&Queue->UrlList);
     InitializeListHead(&Queue->PendingIrpQueue);
@@ -3136,32 +3279,84 @@ static NTSTATUS NTAPI HttpDispatchCreate(
     InitializeListHead(&Queue->FragmentList);
     ExInitializeFastMutex(&Queue->Mutex);
     ExInitializeFastMutex(&Queue->FragmentMutex);
+    Status = HttpInitializeRequestQueue(Queue);
+    if (!NT_SUCCESS(Status))
     {
-        NTSTATUS Status = HttpInitializeRequestQueue(Queue);
-        if (!NT_SUCCESS(Status))
-        {
-            ExFreePoolWithTag(Queue, TAG_HTTP);
-            Irp->IoStatus.Status = Status;
-            Irp->IoStatus.Information = 0;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return Status;
-        }
+        ExFreePoolWithTag(Queue, TAG_HTTP);
+        return Status;
     }
     Queue->MaxQueueLength = 1000;
     Queue->EnabledState = HttpEnabledStateActive;
     Queue->Verbosity = Http503ResponseVerbosityBasic;
-    Queue->Version2 = HttpCreateIsVersion2(Irp);
+    Queue->Version2 = Version2;
+    Queue->HandleCount = 1;
+    Queue->RefCount = 1;
+
+    if (Name->Length)
+    {
+        Queue->Name.Buffer = (PWCH)(Queue + 1);
+        Queue->Name.Length = Queue->Name.MaximumLength = Name->Length;
+        memcpy(Queue->Name.Buffer, Name->Buffer, Name->Length);
+        Status = SeAssignSecurity(NULL,
+                                  AccessState->SecurityDescriptor,
+                                  &Queue->SecurityDescriptor,
+                                  FALSE,
+                                  &AccessState->SubjectSecurityContext,
+                                  IoGetFileObjectGenericMapping(),
+                                  PagedPool);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(Queue, TAG_HTTP);
+            return Status;
+        }
+    }
 
     ExAcquireFastMutex(&g_HttpGlobalLock);
+    if (Name->Length && HttpFindNamedQueue(Name))
+    {
+        ExReleaseFastMutex(&g_HttpGlobalLock);
+        SeDeassignSecurity(&Queue->SecurityDescriptor);
+        ExFreePoolWithTag(Queue, TAG_HTTP);
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
     InsertTailList(&g_RequestQueuesList, &Queue->Entry);
+    FileObject->FsContext = Queue;
+    FileObject->FsContext2 = (PVOID)(ULONG_PTR)Flags;
     ExReleaseFastMutex(&g_HttpGlobalLock);
+    return STATUS_SUCCESS;
+}
 
-    Stack->FileObject->FsContext = Queue;
+static NTSTATUS NTAPI HttpDispatchCreate(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    ULONG Disposition = Stack->Parameters.Create.Options >> 24;
+    struct http_version_ea_value Value;
+    UNICODE_STRING Name = Stack->FileObject->FileName;
+    ULONG Flags = HTTP_HANDLE_CREATOR;
+    NTSTATUS Status;
 
-    Irp->IoStatus.Status = STATUS_SUCCESS;
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    HttpGetCreateValue(Irp, &Value);
+    if (Value.flags & HTTP_CREATE_REQUEST_QUEUE_FLAG_CONTROLLER)
+        Flags |= HTTP_HANDLE_CONTROLLER;
+    if (Name.Length && Name.Buffer[0] == L'\\')
+    {
+        ++Name.Buffer;
+        Name.Length -= sizeof(WCHAR);
+    }
+
+    if (Name.Length && Disposition == FILE_OPEN)
+        Status = HttpOpenRequestQueue(Stack->FileObject, &Name, Irp);
+    else
+        Status = HttpCreateRequestQueue(Stack->FileObject, &Name, Value.version.HttpApiMajorVersion >= 2, Flags, Irp);
+
+    Irp->IoStatus.Status = Status;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 static NTSTATUS NTAPI HttpDispatchCleanup(
@@ -3169,7 +3364,8 @@ static NTSTATUS NTAPI HttpDispatchCleanup(
     _Inout_ PIRP Irp)
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
-    PHTTP_REQUEST_QUEUE Queue = Stack->FileObject ? Stack->FileObject->FsContext : NULL;
+    PFILE_OBJECT FileObject = Stack->FileObject;
+    PHTTP_REQUEST_QUEUE Queue = FileObject ? FileObject->FsContext : NULL;
     LIST_ENTRY CancelList;
     PLIST_ENTRY Entry;
 
@@ -3178,13 +3374,16 @@ static NTSTATUS NTAPI HttpDispatchCleanup(
 
     if (Queue)
     {
-        HTTP_DISCONNECT_PEEK Peek = { NULL, Queue };
+        HTTP_DISCONNECT_PEEK Peek = { NULL, FileObject };
         PIRP PendingIrp;
+
         ExAcquireFastMutex(&Queue->Mutex);
-        Queue->State |= HTTP_QUEUE_STATE_CLOSING;
-        while ((PendingIrp = IoCsqRemoveNextIrp(&Queue->Csq, NULL)) != NULL)
+        HttpSetHandleFlag(FileObject, HTTP_HANDLE_CLOSING);
+        if (!--Queue->HandleCount)
+            Queue->State |= HTTP_QUEUE_STATE_CLOSING;
+        while ((PendingIrp = IoCsqRemoveNextIrp(&Queue->Csq, FileObject)) != NULL)
             InsertTailList(&CancelList, &PendingIrp->Tail.Overlay.ListEntry);
-        while ((PendingIrp = IoCsqRemoveNextIrp(&Queue->BodyCsq, NULL)) != NULL)
+        while ((PendingIrp = IoCsqRemoveNextIrp(&Queue->BodyCsq, FileObject)) != NULL)
             InsertTailList(&CancelList, &PendingIrp->Tail.Overlay.ListEntry);
         while ((PendingIrp = IoCsqRemoveNextIrp(&g_DisconnectCsq, &Peek)) != NULL)
             InsertTailList(&CancelList, &PendingIrp->Tail.Overlay.ListEntry);
@@ -3212,19 +3411,21 @@ static NTSTATUS NTAPI HttpDispatchClose(
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
     PHTTP_REQUEST_QUEUE Queue = Stack->FileObject ? Stack->FileObject->FsContext : NULL;
-    LIST_ENTRY ListenerCloseList, ConnectionCloseList;
+    LIST_ENTRY ListenerCloseList, ConnectionCloseList, CompleteList;
     PLIST_ENTRY Entry;
+    BOOLEAN Last;
 
     UNREFERENCED_PARAMETER(DeviceObject);
+    InitializeListHead(&CompleteList);
     InitializeListHead(&ListenerCloseList);
     InitializeListHead(&ConnectionCloseList);
 
     if (Queue)
     {
         ExAcquireFastMutex(&g_HttpGlobalLock);
-        RemoveEntryList(&Queue->Entry);
+        Last = (Queue->State & HTTP_QUEUE_STATE_CLOSING) != 0;
 
-        while (!IsListEmpty(&Queue->UrlList))
+        while (Last && !IsListEmpty(&Queue->UrlList))
         {
             Entry = RemoveHeadList(&Queue->UrlList);
             PHTTP_URL_ENTRY UrlEntry = CONTAINING_RECORD(Entry, HTTP_URL_ENTRY, Entry);
@@ -3241,16 +3442,19 @@ static NTSTATUS NTAPI HttpDispatchClose(
         {
             PHTTP_CONNECTION Connection = CONTAINING_RECORD(Entry, HTTP_CONNECTION, Entry);
             Entry = Entry->Flink;
-            if (Connection->Queue == Queue)
+            if (Connection->Queue == Queue &&
+                (Last || (!Connection->Available && Connection->Receiver == Stack->FileObject)))
             {
                 RemoveEntryList(&Connection->Entry);
                 Connection->InConnectionList = FALSE;
                 InterlockedExchange(&Connection->Shutdown, TRUE);
+                HttpFlushBodyIrps(Connection, &CompleteList);
                 InsertTailList(&ConnectionCloseList, &Connection->Entry);
             }
         }
 
         ExReleaseFastMutex(&g_HttpGlobalLock);
+        HttpCompleteIrpList(&CompleteList);
 
         while (!IsListEmpty(&ListenerCloseList))
         {
@@ -3270,15 +3474,20 @@ static NTSTATUS NTAPI HttpDispatchClose(
             HttpConnectionDereference(Connection);
         }
 
-        HttpPurgeFragments(Queue, MAXULONGLONG);
-        ExFreePoolWithTag(Queue, TAG_HTTP);
         Stack->FileObject->FsContext = NULL;
+        HttpDereferenceQueue(Queue);
     }
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
     return STATUS_SUCCESS;
+}
+
+static BOOLEAN HttpIsRequestIoctl(ULONG Code)
+{
+    return Code == IOCTL_HTTP_RECEIVE_REQUEST || Code == IOCTL_HTTP_RECEIVE_BODY ||
+           Code == IOCTL_HTTP_SEND_RESPONSE;
 }
 
 static NTSTATUS NTAPI HttpDispatchDeviceControl(
@@ -3297,6 +3506,15 @@ static NTSTATUS NTAPI HttpDispatchDeviceControl(
         Irp->IoStatus.Information = 0;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_INVALID_HANDLE;
+    }
+
+    if (HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CONTROLLER) &&
+        HttpIsRequestIoctl(Stack->Parameters.DeviceIoControl.IoControlCode))
+    {
+        Irp->IoStatus.Status = STATUS_ACCESS_DENIED;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_ACCESS_DENIED;
     }
 
     switch (Stack->Parameters.DeviceIoControl.IoControlCode)
@@ -3326,13 +3544,16 @@ static NTSTATUS NTAPI HttpDispatchDeviceControl(
             Status = HttpIoctlSetUrlConfig(Queue, Irp);
             break;
         case IOCTL_HTTP_SHUTDOWN_QUEUE:
-            Status = HttpShutdownQueue(Queue);
+            Status = HttpShutdownQueue(Queue, Stack->FileObject);
             break;
         case IOCTL_HTTP_CANCEL_REQUEST:
             Status = HttpCancelRequest(Queue, Irp);
             break;
         case IOCTL_HTTP_WAIT_DISCONNECT:
             Status = HttpWaitDisconnect(Queue, Irp);
+            break;
+        case IOCTL_HTTP_WAIT_DEMAND_START:
+            Status = HttpWaitDemandStart(Queue, Irp);
             break;
         case IOCTL_HTTP_ADD_FRAGMENT:
             Status = HttpAddFragment(Queue, Irp);
