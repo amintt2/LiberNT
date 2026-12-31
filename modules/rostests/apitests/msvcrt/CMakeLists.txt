@@ -246,6 +246,7 @@ list(APPEND SOURCE
     onexit_export.c
     popen.c
     ProcessHeap.c
+    QuotedWildcard.c
     splitpath.c
     StartupHostCheck.c
     testlist.c)
