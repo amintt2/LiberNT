@@ -34,7 +34,6 @@
 
 #include "gdiplus.h"
 
-#define WMF_PLACEABLE_KEY 0x9ac6cdd7
 #define GP_DEFAULT_PENSTYLE (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT | PS_JOIN_MITER)
 #define MAX_ARC_PTS (13)
 #define MAX_DASHLEN (16) /* this is a limitation of gdi */
@@ -116,7 +115,9 @@ extern GpStatus METAFILE_BeginContainerNoParams(GpMetafile* metafile, DWORD Stac
 extern GpStatus METAFILE_EndContainer(GpMetafile* metafile, DWORD StackIndex);
 extern GpStatus METAFILE_SaveGraphics(GpMetafile* metafile, DWORD StackIndex);
 extern GpStatus METAFILE_RestoreGraphics(GpMetafile* metafile, DWORD StackIndex);
+#ifdef __LIBERNT__
 extern GpStatus METAFILE_Comment(GpMetafile* metafile, UINT size, const BYTE *data);
+#endif
 extern GpStatus METAFILE_GraphicsDeleted(GpMetafile* metafile);
 extern GpStatus METAFILE_DrawImagePointsRect(GpMetafile* metafile, GpImage *image,
      GDIPCONST GpPointF *points, INT count, REAL srcx, REAL srcy, REAL srcwidth,
@@ -566,8 +567,10 @@ struct GpImageAttributes{
     struct color_remap_table colorremaptables[ColorAdjustTypeCount];
     BOOL gamma_enabled[ColorAdjustTypeCount];
     REAL gamma[ColorAdjustTypeCount];
+#ifdef __LIBERNT__
     BOOL threshold_enabled[ColorAdjustTypeCount];
     REAL threshold[ColorAdjustTypeCount];
+#endif
     enum imageattr_noop noop[ColorAdjustTypeCount];
 };
 

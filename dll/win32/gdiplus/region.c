@@ -514,8 +514,10 @@ GpStatus WINGDIPAPI GdipCreateRegionRectI(GDIPCONST GpRect *rect,
 
     TRACE("%p, %p\n", rect, region);
 
+#ifdef __LIBERNT__
     if (!rect)
         return InvalidParameter;
+#endif
 
     set_rect(&rectf, rect->X, rect->Y, rect->Width, rect->Height);
     return GdipCreateRegionRect(&rectf, region);

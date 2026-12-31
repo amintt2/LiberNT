@@ -1133,6 +1133,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
             }
     }
 
+#ifdef __LIBERNT__
     if (attributes->threshold_enabled[type] ||
         attributes->threshold_enabled[ColorAdjustTypeDefault])
     {
@@ -1158,6 +1159,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
                 *color = result;
             }
     }
+#endif
 
     return fmt;
 }
@@ -7727,12 +7729,17 @@ GpStatus WINGDIPAPI GdipBeginContainerI(GpGraphics *graphics, GDIPCONST GpRect *
 
 GpStatus WINGDIPAPI GdipComment(GpGraphics *graphics, UINT sizeData, GDIPCONST BYTE *data)
 {
+#ifdef __LIBERNT__
     TRACE("(%p, %d, %p)\n", graphics, sizeData, data);
 
     if (!graphics || (sizeData && !data) || !is_metafile_graphics(graphics))
         return InvalidParameter;
 
     return METAFILE_Comment((GpMetafile*)graphics->image, sizeData, data);
+#else
+    FIXME("(%p, %d, %p): stub\n", graphics, sizeData, data);
+    return NotImplemented;
+#endif
 }
 
 static GpStatus end_container(GpGraphics *graphics, GraphicsContainerType type,
@@ -8357,7 +8364,11 @@ GpStatus WINGDIPAPI GdipDrawPolygonI(GpGraphics *graphics,GpPen *pen,GDIPCONST G
 
     TRACE("(%p, %p, %p, %d)\n", graphics, pen, points, count);
 
+#ifdef __LIBERNT__
     if(!points || count <= 0) return InvalidParameter;
+#else
+    if(count <= 0) return InvalidParameter;
+#endif
     ptf = malloc(sizeof(GpPointF) * count);
     if (!ptf) return OutOfMemory;
 

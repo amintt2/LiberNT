@@ -43,6 +43,10 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(gdiplus);
 
+#ifdef __LIBERNT__
+#define WMF_PLACEABLE_KEY 0x9ac6cdd7
+#endif
+
 HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT, IWICImagingFactory**);
 
 typedef ARGB EmfPlusARGB;
@@ -1824,6 +1828,7 @@ GpStatus METAFILE_RestoreGraphics(GpMetafile* metafile, DWORD StackIndex)
     return Ok;
 }
 
+#ifdef __LIBERNT__
 GpStatus METAFILE_Comment(GpMetafile* metafile, UINT size, const BYTE *data)
 {
     EmfPlusRecordHeader *record;
@@ -1850,6 +1855,7 @@ GpStatus METAFILE_Comment(GpMetafile* metafile, UINT size, const BYTE *data)
 
     return Ok;
 }
+#endif
 
 GpStatus METAFILE_ReleaseDC(GpMetafile* metafile, HDC hdc)
 {
@@ -3961,8 +3967,10 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             return GdipSetRenderingOrigin(real_metafile->playback_graphics, origin->x, origin->y);
         }
+#ifdef __LIBERNT__
         case EmfPlusRecordTypeComment:
             return Ok;
+#endif
         default:
             if (recordType >= GDIP_EMFPLUS_RECORD_BASE)
                 FIXME("Not implemented for EMF+ record type %u\n", recordType - GDIP_EMFPLUS_RECORD_BASE);
@@ -4779,6 +4787,7 @@ GpStatus WINGDIPAPI GdipConvertToEmfPlus(const GpGraphics* ref,
     return NotImplemented;
 }
 
+#ifdef __LIBERNT__
 /* GetWinMetaFileBits stores the enhanced metafile in MFCOMMENT escape records: remove them */
 static UINT remove_embedded_emf(BYTE *bits, UINT size)
 {
@@ -4876,6 +4885,13 @@ UINT WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
     ReleaseDC(NULL, hdc);
 
     return ret;
+#else
+GpStatus WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
+    LPBYTE pData16, INT iMapMode, INT eFlags)
+{
+    FIXME("(%p, %d, %p, %d, %d): stub\n", hemf, cbData16, pData16, iMapMode, eFlags);
+    return NotImplemented;
+#endif
 }
 
 GpStatus WINGDIPAPI GdipRecordMetafileFileName(GDIPCONST WCHAR* fileName,
@@ -4994,6 +5010,7 @@ GpStatus WINGDIPAPI GdipRecordMetafileFileNameI(GDIPCONST WCHAR* fileName, HDC h
                             GDIPCONST GpRect *pFrameRect, MetafileFrameUnit frameUnit,
                             GDIPCONST WCHAR *desc, GpMetafile **metafile)
 {
+#ifdef __LIBERNT__
     GpRectF frameRectF, *pFrameRectF = NULL;
 
     TRACE("%s %p %d %p %d %s %p\n", debugstr_w(fileName), hdc, type, pFrameRect,
@@ -5006,6 +5023,12 @@ GpStatus WINGDIPAPI GdipRecordMetafileFileNameI(GDIPCONST WCHAR* fileName, HDC h
     }
 
     return GdipRecordMetafileFileName(fileName, hdc, type, pFrameRectF, frameUnit, desc, metafile);
+#else
+    FIXME("%s %p %d %p %d %s %p stub!\n", debugstr_w(fileName), hdc, type, pFrameRect,
+                                 frameUnit, debugstr_w(desc), metafile);
+
+    return NotImplemented;
+#endif
 }
 
 /*****************************************************************************
