@@ -1,6 +1,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_ClassInvoke(void);
 extern void func_OaBuildVersion(void);
 extern void func_ReleaseOrder(void);
 extern void func_SafeArrayLimits(void);
@@ -12,6 +13,7 @@ extern void func_VarConversions(void);
 
 const struct test winetest_testlist[] =
 {
+    { "ClassInvoke", func_ClassInvoke },
     { "OaBuildVersion", func_OaBuildVersion },
     { "ReleaseOrder", func_ReleaseOrder },
     { "SafeArrayLimits", func_SafeArrayLimits },
