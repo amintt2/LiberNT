@@ -368,6 +368,8 @@ RtlReplaceSidInSd(
     NTSTATUS Status;
 
     *NumChanges = 0;
+    if (*RtlSubAuthorityCountSid(NewSid) < *RtlSubAuthorityCountSid(OldSid))
+        return STATUS_INVALID_PARAMETER;
     Status = RtlGetOwnerSecurityDescriptor(SecurityDescriptor, &Owner, &Defaulted);
     if (!NT_SUCCESS(Status))
         return Status;
