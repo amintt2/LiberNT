@@ -1303,14 +1303,13 @@ HRESULT WINAPI SetWindowThemeAttribute(HWND hwnd, enum WINDOWTHEMEATTRIBUTETYPE 
     if ((options->dwFlags | options->dwMask) & ~WTNCA_VALIDBITS)
         return E_INVALIDARG;
 
-    /* TODO: nonclient.c draws the caption text and icon without looking at these options */
-    current = HandleToUlong(GetPropW(hwnd, UXTHEME_NONCLIENT_OPTIONS_PROP));
+    current = HandleToUlong(GetPropW(hwnd, DWM_PROP_NONCLIENT_OPTIONS));
     changed = (current & ~options->dwMask) | (options->dwFlags & options->dwMask);
     if (changed == current)
         return S_OK;
     if (!changed)
-        RemovePropW(hwnd, UXTHEME_NONCLIENT_OPTIONS_PROP);
-    else if (!SetPropW(hwnd, UXTHEME_NONCLIENT_OPTIONS_PROP, UlongToHandle(changed)))
+        RemovePropW(hwnd, DWM_PROP_NONCLIENT_OPTIONS);
+    else if (!SetPropW(hwnd, DWM_PROP_NONCLIENT_OPTIONS, UlongToHandle(changed)))
         return HRESULT_FROM_WIN32(GetLastError());
     RedrawWindow(hwnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_NOCHILDREN);
     return S_OK;

@@ -22,6 +22,14 @@ static const WCHAR immersive_dark_mode_propW[] = L"LiberNT.Dwm.ImmersiveDarkMode
 #define CAPTION_BUTTON_HEIGHT_UNITS 32
 #define CAPTION_BUTTON_EDGE_UNITS   4
 
+C_ASSERT(DWM_NONCLIENT_NO_TITLE == WTNCA_NODRAWCAPTION && DWM_NONCLIENT_NO_ICON == WTNCA_NODRAWICON);
+
+static DWORD
+ThemeNonClientOptions(HWND hWnd)
+{
+    return HandleToUlong(GetPropW(hWnd, DWM_PROP_NONCLIENT_OPTIONS));
+}
+
 static BOOL
 ThemeHasCompositedFrame(void)
 {
@@ -1210,6 +1218,20 @@ ThemeHasGlassFrame(PDRAW_CONTEXT pcontext)
 
 /* Used only from mouse event handlers */
 static void
+ThemePaintCaption(PDRAW_CONTEXT pcontext, RECT *prcCurrent, DWORD htHot, DWORD htDown, BOOL Buffered)
+{
+    /* The copy of the buffer would mirror the help button */
+    if ((pcontext->wi.dwExStyle & WS_EX_LAYOUTRTL) &&
+        (ThemeNonClientOptions(pcontext->hWnd) & WTNCA_NOMIRRORHELP))
+        Buffered = FALSE;
+    if (Buffered)
+        ThemeStartBufferedPaint(pcontext, prcCurrent->right, pcontext->CaptionHeight);
+    ThemeDrawCaption(pcontext, prcCurrent, htHot, htDown);
+    if (Buffered)
+        ThemeEndBufferedPaint(pcontext, 0, 0, prcCurrent->right, pcontext->CaptionHeight);
+}
+
+static void
 ThemeDrawCaptionButtons(PDRAW_CONTEXT pcontext, DWORD htHot, DWORD htDown)
 {
     RECT rcCurrent = pcontext->wi.rcWindow;
@@ -1222,9 +1244,7 @@ ThemeDrawCaptionButtons(PDRAW_CONTEXT pcontext, DWORD htHot, DWORD htDown)
     }
 
     OffsetRect(&rcCurrent, -pcontext->wi.rcWindow.left, -pcontext->wi.rcWindow.top);
-    ThemeStartBufferedPaint(pcontext, rcCurrent.right, pcontext->CaptionHeight);
-    ThemeDrawCaption(pcontext, &rcCurrent, htHot, htDown);
-    ThemeEndBufferedPaint(pcontext, 0, 0, rcCurrent.right, pcontext->CaptionHeight);
+    ThemePaintCaption(pcontext, &rcCurrent, htHot, htDown, TRUE);
 }
 
 /* Used from WM_NCPAINT and WM_NCACTIVATE handlers */
@@ -1236,11 +1256,13 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent, DWORD htHot, DWORD ht
     int iPart, iState;
     HICON hIcon;
     BOOL frameActive = pcontext->Active || UXTHEME_HasStableDarkFrame(pcontext->hWnd);
+    DWORD Options = ThemeNonClientOptions(pcontext->hWnd), Layout = 0;
     COLORREF crKey;
 
     // See also win32ss/user/ntuser/nonclient.c!UserDrawCaptionBar
     // and win32ss/user/ntuser/nonclient.c!UserDrawCaption
-    if ((pcontext->wi.dwStyle & WS_SYSMENU) && !(pcontext->wi.dwExStyle & WS_EX_TOOLWINDOW))
+    if ((pcontext->wi.dwStyle & WS_SYSMENU) && !(pcontext->wi.dwExStyle & WS_EX_TOOLWINDOW) &&
+        !(Options & WTNCA_NODRAWICON))
         hIcon = UserGetWindowIcon(pcontext);
     else
         hIcon = NULL;
@@ -1296,8 +1318,14 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent, DWORD htHot, DWORD ht
                                ThemeGetButtonState(HTMAXBUTTON, htHot, htDown, pcontext->Active));
         ThemeDrawCaptionButton(pcontext, &rcPart, MINBUTTON,
                                ThemeGetButtonState(HTMINBUTTON, htHot, htDown, pcontext->Active));
+        if (Options & WTNCA_NOMIRRORHELP)
+            Layout = GetLayout(pcontext->hDC);
+        if (Layout & LAYOUT_RTL)
+            SetLayout(pcontext->hDC, Layout | LAYOUT_BITMAPORIENTATIONPRESERVED);
         ThemeDrawCaptionButton(pcontext, &rcPart, HELPBUTTON,
                                ThemeGetButtonState(HTHELP, htHot, htDown, pcontext->Active));
+        if (Layout & LAYOUT_RTL)
+            SetLayout(pcontext->hDC, Layout);
     }
 
     rcContent.left = rcPart.left;
@@ -1332,7 +1360,8 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent, DWORD htHot, DWORD ht
                        rcContent.top + (Metrics.ButtonSize - Size) / 2, hIcon, Size, Size, 0, NULL, DI_NORMAL);
             rcContent.left = VisibleLeft + Metrics.IconLeft + Metrics.IconWidth + Metrics.IconGap;
         }
-        ThemeDrawCaptionText(pcontext, &rcContent, iPart, iState);
+        if (!(Options & WTNCA_NODRAWCAPTION))
+            ThemeDrawCaptionText(pcontext, &rcContent, iPart, iState);
         return;
     }
 
@@ -1349,7 +1378,8 @@ ThemeDrawCaption(PDRAW_CONTEXT pcontext, RECT* prcCurrent, DWORD htHot, DWORD ht
     rcContent.right -= 4;
 
     /* Draw the caption */
-    ThemeDrawCaptionText(pcontext, &rcContent, iPart, iState);
+    if (!(Options & WTNCA_NODRAWCAPTION))
+        ThemeDrawCaptionText(pcontext, &rcContent, iPart, iState);
 }
 
 static void
@@ -1554,11 +1584,7 @@ ThemePaintWindow(PDRAW_CONTEXT pcontext, RECT* prcCurrent, BOOL bDoDoubleBufferi
         }
         else
         {
-            if (bDoDoubleBuffering)
-                ThemeStartBufferedPaint(pcontext, prcCurrent->right, pcontext->CaptionHeight);
-            ThemeDrawCaption(pcontext, prcCurrent, 0, 0);
-            if (bDoDoubleBuffering)
-                ThemeEndBufferedPaint(pcontext, 0, 0, prcCurrent->right, pcontext->CaptionHeight);
+            ThemePaintCaption(pcontext, prcCurrent, 0, 0, bDoDoubleBuffering);
             ThemeDrawBorders(pcontext, prcCurrent);
         }
     }
@@ -1933,7 +1959,8 @@ DefWndNCHitTest(HWND hWnd, POINT Point)
                         return HTHELP;
                 }
             }
-            if (ThemeWindowPoint(&wi, Point).x < WindowRect.left - wi.rcWindow.left)
+            if (ThemeWindowPoint(&wi, Point).x < WindowRect.left - wi.rcWindow.left &&
+                !(ThemeNonClientOptions(hWnd) & WTNCA_NOSYSMENU))
                 return HTSYSMENU;
             return HTCAPTION;
         }
