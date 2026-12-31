@@ -58,6 +58,7 @@ KMT_TESTFUNC Test_IoCreateFile;
 KMT_TESTFUNC Test_IoI8042StartInformation;
 KMT_TESTFUNC Test_IoDeviceObject;
 KMT_TESTFUNC Test_IoHandleAccess;
+KMT_TESTFUNC Test_IoBufferedControl;
 KMT_TESTFUNC Test_IoIs32bitProcess;
 KMT_TESTFUNC Test_IoQueryDirectory;
 KMT_TESTFUNC Test_IoQueryEa;
@@ -218,6 +219,7 @@ const KMT_TEST TestList[] =
     { "IoI8042StartInformation",      Test_IoI8042StartInformation },
     { "IoDeviceObject",               Test_IoDeviceObject },
     { "IoHandleAccess",               Test_IoHandleAccess },
+    { "IoBufferedControl",            Test_IoBufferedControl },
     { "IoIs32bitProcess",             Test_IoIs32bitProcess },
     { "IoQueryDirectory",             Test_IoQueryDirectory },
     { "IoQueryEa",                    Test_IoQueryEa },

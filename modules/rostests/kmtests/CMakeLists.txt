@@ -879,6 +879,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/IoDeviceObject_user.c
     ntos_io/IoHandleAccess_user.c
     ntos_io/IoI8042StartInformation_user.c
+    ntos_io/IoBufferedControl_user.c
     ntos_io/IoIs32bitProcess_user.c
     ntos_io/IoQueryDirectory_user.c
     ntos_io/IoQueryEa_user.c

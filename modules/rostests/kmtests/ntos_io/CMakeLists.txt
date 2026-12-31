@@ -76,6 +76,20 @@ target_compile_definitions(ioi8042startinformation_drv PRIVATE KMT_STANDALONE_DR
 add_rostests_file(TARGET ioi8042startinformation_drv)
 
 #
+# IoBufferedControl
+#
+list(APPEND IOBUFFEREDCONTROL_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    IoBufferedControl_drv.c)
+
+add_library(iobufferedcontrol_drv MODULE ${IOBUFFEREDCONTROL_DRV_SOURCE})
+set_module_type(iobufferedcontrol_drv kernelmodedriver)
+target_link_libraries(iobufferedcontrol_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(iobufferedcontrol_drv ntoskrnl hal)
+target_compile_definitions(iobufferedcontrol_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET iobufferedcontrol_drv)
+
+#
 # IoIs32bitProcess
 #
 list(APPEND IOIS32BITPROCESS_DRV_SOURCE
