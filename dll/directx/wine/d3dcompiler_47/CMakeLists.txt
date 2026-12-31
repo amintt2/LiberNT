@@ -13,9 +13,11 @@ list(APPEND SOURCE
     ${D3DCOMPILER_SOURCE_DIR}/compiler.c
     ${D3DCOMPILER_SOURCE_DIR}/reflection.c
     ${D3DCOMPILER_SOURCE_DIR}/utils.c
+    libraryreflection.c
     shaderlink_graph.c
     shaderlink_link.c
-    shaderlink_module.c)
+    shaderlink_module.c
+    tools.c)
 
 FLEX_TARGET(d3dcompiler_47_asmshader_scanner
     ${D3DCOMPILER_SOURCE_DIR}/asmshader.l

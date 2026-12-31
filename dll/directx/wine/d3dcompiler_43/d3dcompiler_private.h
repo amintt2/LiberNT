@@ -528,6 +528,9 @@ void SlDeleteShader(struct bwriter_shader *shader);
 #define TAG_OSGN MAKE_TAG('O', 'S', 'G', 'N')
 #define TAG_OSG5 MAKE_TAG('O', 'S', 'G', '5')
 #define TAG_PCSG MAKE_TAG('P', 'C', 'S', 'G')
+#ifdef __LIBERNT__
+#define TAG_PRIV MAKE_TAG('P', 'R', 'I', 'V')
+#endif
 #define TAG_RDEF MAKE_TAG('R', 'D', 'E', 'F')
 #define TAG_SDBG MAKE_TAG('S', 'D', 'B', 'G')
 #define TAG_SHDR MAKE_TAG('S', 'H', 'D', 'R')

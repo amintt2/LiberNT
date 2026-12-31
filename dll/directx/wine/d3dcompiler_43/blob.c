@@ -208,6 +208,12 @@ static BOOL check_blob_part(DWORD tag, D3D_BLOB_PART part)
             if (tag == TAG_RTS0) add = TRUE;
             break;
 
+#ifdef __LIBERNT__
+        case D3D_BLOB_PRIVATE_DATA:
+            if (tag == TAG_PRIV) add = TRUE;
+            break;
+#endif
+
         default:
             FIXME("Unhandled D3D_BLOB_PART %s.\n", debug_d3dcompiler_d3d_blob_part(part));
             break;
@@ -285,6 +291,9 @@ static HRESULT d3dcompiler_get_blob_part(const void *data, SIZE_T data_size, UIN
         case D3D_BLOB_XNA_PREPASS_SHADER:
         case D3D_BLOB_XNA_SHADER:
         case D3D_BLOB_ROOT_SIGNATURE:
+#ifdef __LIBERNT__
+        case D3D_BLOB_PRIVATE_DATA:
+#endif
             if (section_count != 1)
                 section_count = 0;
             break;
@@ -313,6 +322,9 @@ static HRESULT d3dcompiler_get_blob_part(const void *data, SIZE_T data_size, UIN
 
     /* some parts aren't full DXBCs, they contain only the data */
     if (section_count == 1 && (part == D3D_BLOB_DEBUG_INFO || part == D3D_BLOB_LEGACY_SHADER
+#ifdef __LIBERNT__
+            || part == D3D_BLOB_PRIVATE_DATA
+#endif
             || part == D3D_BLOB_XNA_PREPASS_SHADER || part == D3D_BLOB_XNA_SHADER))
     {
         dst_dxbc = sections[0].data;
@@ -354,6 +366,12 @@ static BOOL check_blob_strip(DWORD tag, UINT flags)
         case TAG_SDBG:
             if (flags & D3DCOMPILER_STRIP_DEBUG_INFO) add = FALSE;
             break;
+
+#ifdef __LIBERNT__
+        case TAG_PRIV:
+            if (flags & D3DCOMPILER_STRIP_PRIVATE_DATA) add = FALSE;
+            break;
+#endif
 
         case TAG_RTS0:
             if (flags & D3DCOMPILER_STRIP_ROOT_SIGNATURE) add = FALSE;
