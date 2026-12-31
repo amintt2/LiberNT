@@ -11,7 +11,7 @@
 #include FT_FREETYPE_H
 #include "bootui_font.h"
 #include "bootui_icons.h"
-#include "bootui_logo.h"
+#include <libernt/version.h>
 
 #define BOOTUI_TEXT 0xF3F6F8
 #define BOOTUI_MUTED 0x9EABC3
@@ -332,38 +332,10 @@ BootUiDrawErrors(ULONG Height)
 }
 
 static VOID
-BootUiLogo(ULONG Left, ULONG Top, ULONG Scale)
-{
-    ULONG Width = 48 / Scale, Height = 42 / Scale;
-    ULONG X, Y;
-    for (Y = 0; Y < Height; ++Y)
-    {
-        for (X = 0; X < Width; ++X)
-        {
-            const UCHAR* Pixel = bootui_logo + (Y * Scale * 48 + X * Scale) * 4;
-            ULONG Color, Alpha = Pixel[3];
-            if (!Alpha)
-                continue;
-            Color = (min(255, Pixel[0] * 255 / Alpha) << 16) |
-                    (min(255, Pixel[1] * 255 / Alpha) << 8) |
-                    min(255, Pixel[2] * 255 / Alpha);
-            BootUiPixel(Left + X, Top + Y, Color, Alpha);
-        }
-    }
-}
-
-static VOID
 BootUiBrand(VOID)
 {
-    ULONG Scale = BootUiHeight < 600 ? 2 : 1;
-    ULONG Width = 48 / Scale, Height = 42 / Scale;
     ULONG Size = BootUiHeight < 600 ? 20 : 26;
-    ULONG TextWidth = BootUiTextWidth("LiberNT", Size, MAXULONG);
-    ULONG Left = (BootUiWidth - Width - 14 - TextWidth) / 2;
-    ULONG Top = BootUiHeight < 600 ? 12 : 28;
-    BootUiLogo(Left, Top, Scale);
-    BootUiText(Left + Width + 14, Top + (Height - min(Height, Size)) / 2 - 1,
-               "LiberNT", Size, BOOTUI_TEXT, TextWidth, MAXULONG);
+    BootUiCentered(BootUiHeight < 600 ? 12 : 35, LIBERNT_BRAND_NAME, Size, BOOTUI_TEXT);
 }
 
 static VOID
@@ -972,13 +944,8 @@ BootUiRenderMenu(PUI_MENU_INFO Menu, LONG TimeOut, BOOLEAN CanEscape, BOOTUI_MEN
             Icon = 1;
         if (!strncmp(Item, "Back", 4))
             Icon = 2;
-        if (Menu->MenuItemIcons && Menu->MenuItemIcons[I] == UiMenuIconLiberNT)
-        {
-            BootUiLogo(Left + 20, Y + (RowHeight - 21) / 2, 2);
-            TextInset = 64;
-        }
-        else if (Menu->MenuItemIcons && Menu->MenuItemIcons[I] == UiMenuIconImage &&
-                 UiMenuImages && UiMenuImages[I])
+        if (Menu->MenuItemIcons && Menu->MenuItemIcons[I] == UiMenuIconImage &&
+            UiMenuImages && UiMenuImages[I])
         {
             BootUiImage(Left + 20, Y + (RowHeight - 24) / 2, 24, UiMenuImages[I]);
             TextInset = 64;
