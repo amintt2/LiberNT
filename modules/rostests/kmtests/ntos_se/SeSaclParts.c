@@ -15,6 +15,20 @@ static SID_IDENTIFIER_AUTHORITY WorldAuthority = {SECURITY_WORLD_SID_AUTHORITY};
 static SID_IDENTIFIER_AUTHORITY LabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
 static SID_IDENTIFIER_AUTHORITY ScopeAuthority = {{0, 0, 0, 0, 0, 17}};
 
+typedef struct _TEST_ATTRIBUTE
+{
+    CLAIM_SECURITY_ATTRIBUTE_RELATIVE_V1 Claim;
+    ULONG64 Value;
+    WCHAR Name[2];
+} TEST_ATTRIBUTE;
+
+static const TEST_ATTRIBUTE TestAttribute =
+{
+    { FIELD_OFFSET(TEST_ATTRIBUTE, Name), CLAIM_SECURITY_ATTRIBUTE_TYPE_UINT64, 0, 0, 1, { { FIELD_OFFSET(TEST_ATTRIBUTE, Value) } } },
+    1,
+    L"a"
+};
+
 /* Appends an entry made of a header, a mask, a SID and an opaque tail */
 static
 NTSTATUS
@@ -24,6 +38,7 @@ AddRawAce(
     _In_ UCHAR Flags,
     _In_ ACCESS_MASK Mask,
     _In_ PSID Sid,
+    _In_reads_bytes_opt_(TailLength) const VOID *Tail,
     _In_ ULONG TailLength)
 {
     UCHAR Buffer[128];
@@ -39,6 +54,8 @@ AddRawAce(
     Header->AceSize = (USHORT)Size;
     *(PACCESS_MASK)(Header + 1) = Mask;
     RtlCopyMemory(Buffer + sizeof(ACE_HEADER) + sizeof(ACCESS_MASK), Sid, SidLength);
+    if (TailLength != 0)
+        RtlCopyMemory(Buffer + Size - TailLength, Tail, TailLength);
 
     return RtlAddAce(Acl, ACL_REVISION, MAXULONG, Header, Size);
 }
@@ -63,9 +80,9 @@ BuildFullSacl(
     Status = RtlAddMandatoryAce(Acl, ACL_REVISION, 0, Low,
                                 SYSTEM_MANDATORY_LABEL_ACE_TYPE, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP);
     ok_eq_hex(Status, STATUS_SUCCESS);
-    Status = AddRawAce(Acl, SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE, 0, AttributeMask, World, 8);
+    Status = AddRawAce(Acl, SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE, 0, AttributeMask, World, &TestAttribute, sizeof(TestAttribute));
     ok_eq_hex(Status, STATUS_SUCCESS);
-    Status = AddRawAce(Acl, SYSTEM_SCOPED_POLICY_ID_ACE_TYPE, 0, 0, Scope, 0);
+    Status = AddRawAce(Acl, SYSTEM_SCOPED_POLICY_ID_ACE_TYPE, 0, 0, Scope, NULL, 0);
     ok_eq_hex(Status, STATUS_SUCCESS);
 }
 
@@ -157,7 +174,7 @@ CheckParts(
     /* Setting the resource attributes replaces them and keeps the rest */
     Status = RtlCreateAcl(Other, sizeof(OtherBuffer), ACL_REVISION);
     ok_eq_hex(Status, STATUS_SUCCESS);
-    Status = AddRawAce(Other, SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE, 0, 2, World, 8);
+    Status = AddRawAce(Other, SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE, 0, 2, World, &TestAttribute, sizeof(TestAttribute));
     ok_eq_hex(Status, STATUS_SUCCESS);
     Status = SetPart(Event, ATTRIBUTE_SECURITY_INFORMATION, Other);
     ok_eq_hex(Status, STATUS_SUCCESS);
