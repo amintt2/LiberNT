@@ -89,7 +89,7 @@ static void TestFromDispatch(void)
 {
     BSTR Word = SysAllocString(L"word"), Text = NULL;
 
-    CHECK_DISP(VarI1FromDisp, CHAR, Value == 42);
+    CHECK_DISP(VarI1FromDisp, signed char, Value == 42);
     CHECK_DISP(VarI2FromDisp, SHORT, Value == 42);
     CHECK_DISP(VarI4FromDisp, LONG, Value == 42);
     CHECK_DISP(VarI8FromDisp, LONG64, Value == 42);
