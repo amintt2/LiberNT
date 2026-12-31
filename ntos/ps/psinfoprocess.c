@@ -891,11 +891,11 @@ NtQueryInformationProcess(
     if (ProcessInformationClass == ProcessHandleTable)
         Access = PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE;
 
-    /* The cookie is a process's own secret, so only it may read it */
+    /* The cookie of another process is only for those who can already read and change its pointers */
     if (ProcessInformationClass == ProcessCookie &&
         ProcessHandle != NtCurrentProcess())
     {
-        return STATUS_INVALID_PARAMETER;
+        Access = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_VM_WRITE;
     }
 
     Status = ObReferenceObjectByHandle(ProcessHandle,

@@ -897,9 +897,39 @@ ResizePseudoConsole(
 #if (NTDDI_VERSION >= NTDDI_WIN11_GE)
 /* See https://github.com/microsoft/terminal/blob/main/doc/specs/%237335%20-%20Console%20Allocation%20Policy.md
  * and https://github.com/MicrosoftDocs/Console-Docs/pull/323 */
-// ALLOC_CONSOLE_MODE, ALLOC_CONSOLE_OPTIONS, ALLOC_CONSOLE_RESULT
-// AllocConsoleWithOptions()
-// ReleasePseudoConsole()
+typedef enum ALLOC_CONSOLE_MODE
+{
+    ALLOC_CONSOLE_MODE_DEFAULT = 0,
+    ALLOC_CONSOLE_MODE_NEW_WINDOW = 1,
+    ALLOC_CONSOLE_MODE_NO_WINDOW = 2
+} ALLOC_CONSOLE_MODE;
+
+typedef struct ALLOC_CONSOLE_OPTIONS
+{
+    ALLOC_CONSOLE_MODE mode;
+    BOOL useShowWindow;
+    WORD showWindow;
+} ALLOC_CONSOLE_OPTIONS, *PALLOC_CONSOLE_OPTIONS;
+
+typedef enum ALLOC_CONSOLE_RESULT
+{
+    ALLOC_CONSOLE_RESULT_NO_CONSOLE = 0,
+    ALLOC_CONSOLE_RESULT_NEW_CONSOLE = 1,
+    ALLOC_CONSOLE_RESULT_EXISTING_CONSOLE = 2
+} ALLOC_CONSOLE_RESULT, *PALLOC_CONSOLE_RESULT;
+
+WINBASEAPI
+HRESULT
+WINAPI
+AllocConsoleWithOptions(
+  _In_opt_ PALLOC_CONSOLE_OPTIONS options,
+  _Out_opt_ PALLOC_CONSOLE_RESULT result);
+
+WINBASEAPI
+HRESULT
+WINAPI
+ReleasePseudoConsole(
+  _In_ HPCON hPC);
 #endif // (NTDDI_VERSION >= NTDDI_WIN11_GE)
 
 
