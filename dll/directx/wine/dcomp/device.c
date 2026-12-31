@@ -3890,15 +3890,19 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_GetFrameStatistics(IDCompositionDe
         LARGE_INTEGER nextEstimatedFrameTime;
     } DCOMP_FRAME_STATS_LOCAL;
     DCOMP_FRAME_STATS_LOCAL *stats = statistics;
+    DEVMODEW mode = {.dmSize = sizeof(mode)};
+    UINT rate = 60;
 
     if (!stats)
         return E_POINTER;
+    if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
+        rate = mode.dmDisplayFrequency;
     QueryPerformanceFrequency(&stats->timeFrequency);
     QueryPerformanceCounter(&stats->currentTime);
     stats->lastFrameTime = stats->currentTime;
-    stats->currentCompositionRate.Numerator = 60;
+    stats->currentCompositionRate.Numerator = rate;
     stats->currentCompositionRate.Denominator = 1;
-    stats->nextEstimatedFrameTime.QuadPart = stats->currentTime.QuadPart + stats->timeFrequency.QuadPart / 60;
+    stats->nextEstimatedFrameTime.QuadPart = stats->currentTime.QuadPart + stats->timeFrequency.QuadPart / rate;
     return S_OK;
 }
 
