@@ -3423,6 +3423,8 @@ public:
         DWORD ButtonSize = (DWORD)m_TaskBar.SendMessageW(TB_GETBUTTONSIZE, 0, 0);
         m_ButtonSize.cy = HIWORD(ButtonSize);
 
+        if (WantsLabels() != m_ShowLabels)
+            PostMessageW(TSWM_UPDATELABELS, 0, 0);
         if (!InStrip() && m_More.m_hWnd)
             m_More.ShowWindow(SW_HIDE);
         if (InStrip())
