@@ -11,6 +11,7 @@
 #include <vssym32.h>
 #include <dwmapi.h>
 #include <libernt/dwmframe.h>
+#include "colorpreferences.h"
 
 typedef DPI_AWARENESS_CONTEXT (WINAPI *PSETTHREADDPIAWARENESSCONTEXT)(DPI_AWARENESS_CONTEXT);
 typedef UINT (WINAPI *PGETDPIFORSYSTEM)(void);
@@ -355,8 +356,10 @@ static void TestStandaloneClose(void)
     WCHAR Theme[MAX_PATH] = L"";
     TITLEBARINFOEX Info = {sizeof(Info)};
     WNDCLASSW Class = {0};
+    COLORREF Caption = RGB(0x40, 0x80, 0xC0);
     RECT Window, Close;
     BOOL Mirror = TRUE;
+    LONG Corner;
     HWND Wnd;
     HDC Dc;
     LONG x, y;
@@ -377,15 +380,20 @@ static void TestStandaloneClose(void)
     ok(Wnd != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
     if (Wnd)
     {
+        /* The material behind a caption without a color differs from pixel to pixel */
+        ok(DwmSetWindowAttribute(Wnd, DWMWA_CAPTION_COLOR, &Caption, sizeof(Caption)) == S_OK,
+           "The caption color was not set\n");
         ShowWindow(Wnd, SW_SHOWNORMAL);
         RedrawWindow(Wnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
         GetWindowRect(Wnd, &Window);
         SendMessageW(Wnd, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Info);
         Close = Info.rgrect[5];
+        Corner = MulDiv(DWM_CORNER_RADIUS_96, GetDpiForWindow(Wnd), 96);
         OffsetRect(&Close, -Window.left, -Window.top);
-        ok(Close.right - Close.left > 8, "The close button is %ld pixels wide\n", Close.right - Close.left);
+        ok(Close.right - Close.left > 8 && Close.bottom - Close.top > Corner + 4, "The close button is %ldx%ld\n",
+           Close.right - Close.left, Close.bottom - Close.top);
         Dc = GetWindowDC(Wnd);
-        for (y = Close.top; y < Close.bottom; y++)
+        for (y = max(Close.top, Corner); y < Close.bottom; y++)
         {
             for (x = 0; x < 4 && Close.right - Close.left > 8; x++)
                 Mirror &= GetPixel(Dc, Close.left + x, y) == GetPixel(Dc, Close.right - 1 - x, y);
@@ -401,17 +409,21 @@ static void TestDarkCaptionFill(void)
 {
     static const char Decoration[] =
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"30\">\n"
-        "<rect id=\"decoration-center\" x=\"10\" y=\"10\" width=\"10\" height=\"10\" fill=\"#ff00ff\"/>\n</svg>\n";
+        "<rect id=\"decoration-center\" x=\"10\" y=\"10\" width=\"10\" height=\"10\" fill=\"#202020\"/>\n</svg>\n";
+    static const char Close[] =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">\n"
+        "<rect id=\"active-center\" x=\"0\" y=\"0\" width=\"10\" height=\"10\" fill=\"#ff00ff\"/>\n"
+        "<rect id=\"inactive-center\" x=\"20\" y=\"0\" width=\"10\" height=\"10\" fill=\"#ff00ff\"/>\n"
+        "</svg>\n";
     static const char Config[] = "[General]\nActiveTextColor=255,255,255\nInactiveTextColor=160,160,160\n";
     static const PCWSTR Names[] = { L"dark-caption", L"dark-caption-inactive" };
     WCHAR Theme[MAX_PATH] = L"", Root[MAX_PATH], Path[MAX_PATH];
     TITLEBARINFOEX Info = {sizeof(Info)};
     WNDCLASSW Class = {0};
-    DWORD Light = 1, Saved = 0, Size = sizeof(Saved), Type = 0;
-    BOOL HadSaved, Dark = TRUE;
+    COLOR_PREFERENCES Saved;
+    BOOL Dark = TRUE;
     RECT Window;
-    COLORREF Pixel;
-    HKEY Key;
+    COLORREF Pixel, Fill;
     HWND Wnd;
     HDC Dc;
     UINT i;
@@ -422,14 +434,10 @@ static void TestDarkCaptionFill(void)
         skip("The default visual style is not active: %ls\n", Theme);
         return;
     }
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0,
-                        NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &Key, NULL) != ERROR_SUCCESS)
-    {
-        ok(0, "The Personalize key could not be opened\n");
+    if (!SaveColorPreferences(&Saved))
         return;
-    }
-    HadSaved = RegQueryValueExW(Key, L"SystemUsesLightTheme", NULL, &Type, (LPBYTE)&Saved, &Size) == ERROR_SUCCESS;
-    RegSetValueExW(Key, L"SystemUsesLightTheme", 0, REG_DWORD, (const BYTE *)&Light, sizeof(Light));
+    ok(DwmSettingsSetDword(REACTOS_PERSONALIZE_KEY, L"SystemUsesLightTheme", 1) == ERROR_SUCCESS,
+       "The light theme was not written\n");
     for (i = 0; i < ARRAYSIZE(Names); i++)
     {
         ProbeDirectory(Names[i], Root, ARRAYSIZE(Root));
@@ -437,7 +445,10 @@ static void TestDarkCaptionFill(void)
         ok(WriteProbe(Path, Decoration), "The probe decoration of %ls could not be written\n", Names[i]);
         wsprintfW(Path, L"%s\\%src", Root, Names[i]);
         ok(WriteProbe(Path, Config), "The probe decoration settings of %ls could not be written\n", Names[i]);
+        wsprintfW(Path, L"%s\\close.svg", Root);
+        ok(WriteProbe(Path, Close), "The probe close button of %ls could not be written\n", Names[i]);
     }
+    ok(ReapplyTheme(), "The visual style could not be applied again\n");
 
     Class.lpfnWndProc = DefWindowProcW;
     Class.hInstance = GetModuleHandleW(NULL);
@@ -456,10 +467,13 @@ static void TestDarkCaptionFill(void)
         GetWindowRect(Wnd, &Window);
         SendMessageW(Wnd, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Info);
         Dc = GetWindowDC(Wnd);
-        Pixel = GetPixel(Dc, Info.rgrect[2].left - Window.left - 40, Info.rgrect[5].top - Window.top + 3);
+        Pixel = GetPixel(Dc, Info.rgrect[5].left - Window.left + 2, (Info.rgrect[5].top + Info.rgrect[5].bottom) / 2 - Window.top);
+        Fill = GetPixel(Dc, Info.rgrect[2].left - Window.left - 40, (Info.rgrect[5].top + Info.rgrect[5].bottom) / 2 - Window.top);
         ReleaseDC(Wnd, Dc);
         ok(Pixel == RGB(255, 0, 255),
-           "The dark title bar of a light theme shows 0x%06lx instead of the dark caption decoration\n", Pixel);
+           "The close button in a dark title bar of a light theme shows 0x%06lx instead of the dark caption decoration\n",
+           Pixel);
+        ok(Luma(Fill) < 96, "The dark title bar of a light theme is 0x%06lx\n", Fill);
         DestroyWindow(Wnd);
     }
     UnregisterClassW(Class.lpszClassName, Class.hInstance);
@@ -471,13 +485,12 @@ static void TestDarkCaptionFill(void)
         DeleteFileW(Path);
         wsprintfW(Path, L"%s\\%src", Root, Names[i]);
         DeleteFileW(Path);
+        wsprintfW(Path, L"%s\\close.svg", Root);
+        DeleteFileW(Path);
         RemoveDirectoryW(Root);
     }
-    if (HadSaved)
-        RegSetValueExW(Key, L"SystemUsesLightTheme", 0, Type, (const BYTE *)&Saved, Size);
-    else
-        RegDeleteValueW(Key, L"SystemUsesLightTheme");
-    RegCloseKey(Key);
+    RestoreColorPreferences(&Saved);
+    ok(ReapplyTheme(), "The visual style was not applied again\n");
 }
 
 static void TestNoRedirectionGeometry(void)
