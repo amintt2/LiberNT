@@ -72,6 +72,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(winlogon);
 #define WLX_WM_REMOTE_END (WM_USER + 0x0105)
 #define WL_WM_DWM_STARTED (WM_USER + 0x0106)
 #define WL_TIMER_COMPOSITOR 2
+#define WL_TIMER_AUTO_LOCK 3
 
 typedef BOOL (WINAPI * PFWLXNEGOTIATE)  (DWORD, DWORD *);
 typedef BOOL (WINAPI * PFWLXINITIALIZE) (LPWSTR, HANDLE, PVOID, PVOID, PVOID *);
@@ -265,6 +266,12 @@ typedef struct _WLSESSION
     DWORD LastActivity;
 #endif
 
+    /* Automatic lock, times as GetTickCount() */
+    DWORD AutoLockStart;
+    DWORD DisplayKeptOn;
+    HPOWERNOTIFY LidNotification;
+    BOOL LidOpen;
+
     /* Logon informations */
     DWORD Options;
     WLX_MPR_NOTIFY_INFO MprNotifyInfo;
@@ -389,6 +396,28 @@ PlayLogonSound(
 
 VOID
 ReportBootOk(VOID);
+
+/* autolock.c */
+DWORD
+GetAutoLockDelay(
+    _Inout_ PWLSESSION Session);
+
+VOID
+StartAutoLock(
+    _Inout_ PWLSESSION Session);
+
+VOID
+CheckAutoLock(
+    _Inout_ PWLSESSION Session);
+
+VOID
+WatchLid(
+    _Inout_ PWLSESSION Session);
+
+VOID
+HandleLidChange(
+    _Inout_ PWLSESSION Session,
+    _In_ const POWERBROADCAST_SETTING *Setting);
 
 /* screensaver.c */
 BOOL

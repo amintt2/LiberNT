@@ -3,6 +3,7 @@ host_c_test(NAME setup.sound_scheme SOURCE t_sound_scheme.c COMPONENT syssetup D
 host_c_test(NAME setup.live_startup_sound SOURCE t_live_startup_sound.c COMPONENT winlogon)
 host_c_test(NAME setup.retired_screen_saver SOURCE t_retired_screen_saver.c COMPONENT winlogon)
 host_c_test(NAME setup.screen_saver_timing SOURCE t_screen_saver_timing.c COMPONENT winlogon)
+host_c_test(NAME setup.auto_lock SOURCE t_auto_lock.c COMPONENT winlogon)
 host_c_test(NAME setup.compositor_start SOURCE t_compositor_start.c COMPONENT winlogon)
 host_c_test(NAME setup.volatile_appdata SOURCE t_volatile_appdata.c COMPONENT winlogon)
 host_c_test(NAME setup.windows_license SOURCE t_windows_license.c COMPONENT oobe INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/include)
