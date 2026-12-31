@@ -234,11 +234,16 @@ static DWORD WINAPI ServeConnection(PVOID Context)
 static DWORD WINAPI AcceptConnections(PVOID Context)
 {
     SOCKET Socket;
+    HANDLE Thread;
 
     while ((Socket = accept((SOCKET)Context, NULL, NULL)) != INVALID_SOCKET)
     {
         InterlockedIncrement(&Connections);
-        CloseHandle(CreateThread(NULL, 0, ServeConnection, (PVOID)Socket, 0, NULL));
+        Thread = CreateThread(NULL, 0, ServeConnection, (PVOID)Socket, 0, NULL);
+        if (Thread)
+            CloseHandle(Thread);
+        else
+            closesocket(Socket); /* the client must not wait for an answer */
     }
     return 0;
 }
@@ -248,6 +253,7 @@ static __inline SOCKET StartServer(void)
     struct sockaddr_in Address = { AF_INET };
     int Size = sizeof(Address);
     SOCKET Listener;
+    HANDLE Thread;
     WSADATA Data;
 
     WSAStartup(MAKEWORD(2, 2), &Data);
@@ -261,7 +267,13 @@ static __inline SOCKET StartServer(void)
         return INVALID_SOCKET;
     }
     ServerPort = ntohs(Address.sin_port);
-    CloseHandle(CreateThread(NULL, 0, AcceptConnections, (PVOID)Listener, 0, NULL));
+    Thread = CreateThread(NULL, 0, AcceptConnections, (PVOID)Listener, 0, NULL);
+    if (!Thread)
+    {
+        closesocket(Listener);
+        return INVALID_SOCKET;
+    }
+    CloseHandle(Thread);
     return Listener;
 }
 

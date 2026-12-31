@@ -404,6 +404,7 @@ static void TestForm(ULONG Form)
 START_TEST(LdapRequests)
 {
     SOCKET Listener = StartServer();
+    ULONG Form;
     LDAP *Ldap;
 
     ok(Listener != INVALID_SOCKET, "There is no server\n");
@@ -418,4 +419,11 @@ START_TEST(LdapRequests)
     Ldap = ldap_initA((char *)"127.0.0.1", ServerPort);
     ok(ldap_connect(Ldap, NULL) == LDAP_SERVER_DOWN, "The connection has the wrong result\n");
     ldap_unbind(Ldap);
+    for (Form = 0; Form < 3; Form++)
+    {
+        SetLastError(0xdead);
+        Ldap = ((LDAP *(CDECL *)(void *, ULONG))GetLdap(Open[Form]))(Str(Form == 2, "127.0.0.1"), ServerPort);
+        ok(!Ldap, "%s connected\n", Open[Form]);
+        ok(LdapGetLastError() == LDAP_SERVER_DOWN, "%s: error 0x%lx\n", Open[Form], LdapGetLastError());
+    }
 }

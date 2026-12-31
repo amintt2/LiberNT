@@ -51,10 +51,11 @@ static ULONG InitPage(void)
     void *Attributes[] = { Str(Wide, "cn"), Str(Wide, "sn"), NULL };
     LDAPSearch *Search;
 
+    SetLastError(0xdead);
     Search = ((LDAPSearch *(CDECL *)(LDAP *, void *, ULONG, void *, void **, ULONG, LDAPControlW **, LDAPControlW **, ULONG, ULONG, LDAPSortKeyW **))
         Find("ldap_search_init_page"))(Ldap, Str(Wide, "dc=test"), LDAP_SCOPE_SUBTREE, Str(Wide, "(objectClass=*)"), Attributes, FALSE, Controls, Controls, 0, 0, Keys);
     if (!Search)
-        return LdapGetLastError();
+        return LdapGetLastError() == Ldap->ld_errno ? LdapGetLastError() : INCOMPLETE;
     return ldap_search_abandon_page(Ldap, Search);
 }
 

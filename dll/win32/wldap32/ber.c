@@ -334,7 +334,9 @@ ULONG WINAPIV WLDAP32_ber_scanf( WLDAP32_BerElement *ber, char *fmt, ... )
             char *str, **arrayU, **ptr, ***array = va_arg( list, char *** );
             if ((ret = ber_scanf( BER(ber), new_fmt, &arrayU )) == -1) break;
 #ifdef __LIBERNT__
-            if (!(*array = strarrayUtoU( arrayU ))) ret = -1;
+            /* an empty sequence has no array */
+            if (!(*array = strarrayUtoU( arrayU )) && arrayU) ret = -1;
+            if (!arrayU) break;
 #else
             *array = strarrayUtoU( arrayU );
 #endif
@@ -353,7 +355,8 @@ ULONG WINAPIV WLDAP32_ber_scanf( WLDAP32_BerElement *ber, char *fmt, ... )
             int *len = va_arg( list, int * );
             if ((ret = ber_scanf( BER(ber), new_fmt, &strU, len )) == -1) break;
 #ifdef __LIBERNT__
-            if ((*str = malloc( *len ))) memcpy( *str, strU, *len );
+            /* the length is in bits */
+            if ((*str = malloc( *len / 8 + 1 ))) memcpy( *str, strU, *len / 8 + (*len % 8 != 0) );
             else ret = -1;
 #else
             *str = malloc( *len );
@@ -381,7 +384,7 @@ ULONG WINAPIV WLDAP32_ber_scanf( WLDAP32_BerElement *ber, char *fmt, ... )
             struct berval **arrayU;
             if ((ret = ber_scanf( BER(ber), new_fmt, &arrayU )) == -1) break;
 #ifdef __LIBERNT__
-            if (!(*array = bvarrayUtoW( arrayU ))) ret = -1;
+            if (!(*array = bvarrayUtoW( arrayU )) && arrayU) ret = -1;
 #else
             *array = bvarrayUtoW( arrayU );
 #endif
