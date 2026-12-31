@@ -26,6 +26,7 @@ struct mp4_sample
     UINT64 offset;
     UINT32 size;
     LONGLONG time;
+    LONGLONG decode_time; /* the time without a decode timestamp */
     LONGLONG duration;
     BOOL has_time;
     BOOL has_duration;
@@ -65,6 +66,8 @@ struct stream_sink
     /* Fragmented files keep the samples until a fragment is complete. */
     struct mp4_buffer pending;
     UINT64 decode_time;
+    LONGLONG last_decode_time;
+    BOOL has_decode_time;
 
     BYTE *sps;
     UINT32 sps_size;

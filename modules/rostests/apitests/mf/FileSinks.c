@@ -665,6 +665,180 @@ Test_Fragments(void)
     IMFMediaType_Release(Type);
 }
 
+static const BYTE KeyPicture[] = { 0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21 };
+static const BYTE OtherPicture[] = { 0, 0, 0, 1, 0x41, 0x9a, 0x24 };
+
+static IMFMediaType *
+CreateH264Type(void)
+{
+    IMFMediaType *Type = CreatePictureType();
+
+    IMFMediaType_SetGUID(Type, &MF_MT_SUBTYPE, &MFVideoFormat_H264);
+    IMFMediaType_SetUINT64(Type, &MF_MT_FRAME_SIZE, (UINT64)64 << 32 | 64);
+    IMFMediaType_SetUINT64(Type, &MF_MT_FRAME_RATE, (UINT64)25 << 32 | 1);
+    IMFMediaType_DeleteItem(Type, &MF_MT_DEFAULT_STRIDE);
+    return Type;
+}
+
+/* Frame numbers of 40 ms; a negative decode number stands for none. */
+static IMFSample *
+CreateH264Sample(BOOL Key, LONG Shown, LONG Decoded)
+{
+    const BYTE *Data = Key ? KeyPicture : OtherPicture;
+    DWORD Size = Key ? sizeof(KeyPicture) : sizeof(OtherPicture);
+    IMFMediaBuffer *Buffer;
+    IMFSample *Sample;
+    BYTE *Memory;
+
+    MFCreateSample(&Sample);
+    MFCreateMemoryBuffer(Size, &Buffer);
+    IMFMediaBuffer_Lock(Buffer, &Memory, NULL, NULL);
+    memcpy(Memory, Data, Size);
+    IMFMediaBuffer_Unlock(Buffer);
+    IMFMediaBuffer_SetCurrentLength(Buffer, Size);
+    IMFSample_AddBuffer(Sample, Buffer);
+    IMFMediaBuffer_Release(Buffer);
+    IMFSample_SetSampleTime(Sample, (LONGLONG)Shown * 400000);
+    IMFSample_SetSampleDuration(Sample, 400000);
+    if (Decoded >= 0)
+        IMFSample_SetUINT64(Sample, &MFSampleExtension_DecodeTimestamp, (UINT64)Decoded * 400000);
+    return Sample;
+}
+
+/* Pictures that are stored in another order than they are shown */
+static void
+Test_ReorderedFragment(void)
+{
+    static const LONG Shown[] = { 0, 3, 1, 2 }, Offsets[] = { 0, 7200, -3600, -3600 };
+    IMFMediaType *Type = CreateH264Type();
+    IMFByteStream *Stream = CreateStream();
+    DWORD Size, Offset, Entry, Length, Data, i;
+    IMFSinkWriter *Writer;
+    BOOL Found = FALSE;
+    IMFMediaSink *Sink;
+    IMFSample *Sample;
+    HRESULT hr;
+
+    if (!Stream)
+        goto Done;
+    hr = MFCreateFMPEG4MediaSink(Stream, Type, NULL, &Sink);
+    ok(hr == S_OK, "MFCreateFMPEG4MediaSink returned %#lx\n", hr);
+    if (FAILED(hr))
+        goto Done;
+    Writer = StartWriter(Sink, Type, NULL);
+    if (Writer)
+    {
+        for (i = 0; i < ARRAYSIZE(Shown); i++)
+        {
+            Sample = CreateH264Sample(!i, Shown[i], i);
+            hr = IMFSinkWriter_WriteSample(Writer, 0, Sample);
+            ok(hr == S_OK, "picture %lu gave %#lx\n", i, hr);
+            IMFSample_Release(Sample);
+        }
+        hr = IMFSinkWriter_Finalize(Writer);
+        ok(hr == S_OK, "Finalize returned %#lx\n", hr);
+        IMFSinkWriter_Release(Writer);
+        Size = ReadStream(Stream);
+        for (Offset = 0; Offset + 8 <= Size; Offset += Length)
+        {
+            Length = Big(Offset);
+            if (Length < 8)
+                break;
+            if (memcmp(Contents + Offset + 4, "moof", 4))
+                continue;
+            ok(!Found, "a second fragment\n");
+            Found = TRUE;
+            ok(Length == 88 + 16 * ARRAYSIZE(Shown), "the fragment header has %lu bytes\n", Length);
+            ok(!Big(Offset + 60) && !Big(Offset + 64), "the fragment starts at %lu\n", Big(Offset + 64));
+            ok(Big(Offset + 76) == 0x01000f01, "version and flags are %#lx\n", Big(Offset + 76));
+            ok(Big(Offset + 80) == ARRAYSIZE(Shown), "%lu pictures\n", Big(Offset + 80));
+            if (Length != 88 + 16 * ARRAYSIZE(Shown))
+                continue;
+            Data = Offset + Big(Offset + 84);
+            ok(Data == Offset + Length + 8, "the data is at %lu\n", Data);
+            ok(Data + 5 <= Size && Contents[Data + 4] == 0x65, "the data does not start with the first picture\n");
+            for (i = 0; i < ARRAYSIZE(Shown); i++)
+            {
+                Entry = Offset + 88 + i * 16;
+                ok(Big(Entry) == 3600, "picture %lu takes %lu\n", i, Big(Entry));
+                ok(Big(Entry + 4) == (i ? sizeof(OtherPicture) : sizeof(KeyPicture)), "picture %lu has %lu bytes\n",
+                   i, Big(Entry + 4));
+                ok((LONG)Big(Entry + 12) == Offsets[i], "picture %lu has the offset %ld, expected %ld\n",
+                   i, (LONG)Big(Entry + 12), Offsets[i]);
+            }
+        }
+        ok(Found, "no fragment\n");
+    }
+    IMFMediaSink_Shutdown(Sink);
+    IMFMediaSink_Release(Sink);
+Done:
+    if (Stream)
+        IMFByteStream_Release(Stream);
+    IMFMediaType_Release(Type);
+}
+
+/* Without decode timestamps the sink cannot know the order, and must not write a wrong one. */
+static void
+Test_ReorderedWithoutDecodeTime(void)
+{
+    static const struct
+    {
+        LONG Shown, Decoded;
+        HRESULT Result;
+    } Pictures[] =
+    {
+        { 0, -1, S_OK },
+        { 3, -1, S_OK },
+        { 1, -1, MF_E_INVALID_TIMESTAMP },
+        { 4, -1, S_OK },
+        { 5, 2, MF_E_INVALID_TIMESTAMP },
+    };
+    IMFMediaType *Type = CreateH264Type();
+    IMFByteStream *Stream = CreateStream();
+    IMFClockStateSink *Clock;
+    IMFStreamSink *Track;
+    IMFMediaSink *Sink;
+    IMFSample *Sample;
+    HRESULT hr;
+    DWORD i;
+
+    if (Stream)
+    {
+        hr = MFCreateFMPEG4MediaSink(Stream, Type, NULL, &Sink);
+        ok(hr == S_OK, "MFCreateFMPEG4MediaSink returned %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            hr = IMFMediaSink_GetStreamSinkByIndex(Sink, 0, &Track);
+            ok(hr == S_OK, "the sink has no stream: %#lx\n", hr);
+            if (SUCCEEDED(hr))
+            {
+                hr = IMFMediaSink_QueryInterface(Sink, &IID_IMFClockStateSink, (void **)&Clock);
+                ok(hr == S_OK, "no IMFClockStateSink: %#lx\n", hr);
+                if (SUCCEEDED(hr))
+                {
+                    hr = IMFClockStateSink_OnClockStart(Clock, 0, 0);
+                    ok(hr == S_OK, "OnClockStart returned %#lx\n", hr);
+                    IMFClockStateSink_Release(Clock);
+                    for (i = 0; SUCCEEDED(hr) && i < ARRAYSIZE(Pictures); i++)
+                    {
+                        HRESULT Result;
+
+                        Sample = CreateH264Sample(!i, Pictures[i].Shown, Pictures[i].Decoded);
+                        Result = IMFStreamSink_ProcessSample(Track, Sample);
+                        ok(Result == Pictures[i].Result, "picture %lu gave %#lx\n", i, Result);
+                        IMFSample_Release(Sample);
+                    }
+                }
+                IMFStreamSink_Release(Track);
+            }
+            IMFMediaSink_Shutdown(Sink);
+            IMFMediaSink_Release(Sink);
+        }
+        IMFByteStream_Release(Stream);
+    }
+    IMFMediaType_Release(Type);
+}
+
 START_TEST(FileSinks)
 {
     HRESULT hr;
@@ -684,6 +858,8 @@ START_TEST(FileSinks)
         Test_3gp();
         Test_Mp3();
         Test_Fragments();
+        Test_ReorderedFragment();
+        Test_ReorderedWithoutDecodeTime();
         MFShutdown();
     }
     CoUninitialize();
