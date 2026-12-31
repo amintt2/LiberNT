@@ -19,7 +19,7 @@
  */
 
 #define HTTPAPI_LINKAGE
-#include "wine/http.h"
+#include "httpapi_private.h"
 #include "winsvc.h"
 #include "winternl.h"
 #include "wine/debug.h"
@@ -145,13 +145,10 @@ ULONG WINAPI HttpDeleteServiceConfiguration( HANDLE handle, HTTP_SERVICE_CONFIG_
     TRACE("handle %p, type %d, config %p, length %lu, overlapped %p.\n",
           handle, type, config, length, overlapped);
 
-    if (type != HttpServiceConfigTimeout)
-    {
-        FIXME("Unhandled configuration type %d.\n", type);
-        return ERROR_CALL_NOT_IMPLEMENTED;
-    }
     if (handle || overlapped)
         return ERROR_INVALID_PARAMETER;
+    if (type != HttpServiceConfigTimeout)
+        return change_config_record(type, config, length, CONFIG_DELETE);
     if (!config)
         return ERROR_NOACCESS;
     if (length < sizeof(*timeout))
@@ -197,13 +194,10 @@ ULONG WINAPI HttpQueryServiceConfiguration( HANDLE handle, HTTP_SERVICE_CONFIG_I
     TRACE("handle %p, type %d, query %p, query_len %lu, buffer %p, buffer_len %lu, data_len %p, overlapped %p.\n",
           handle, type, query, query_len, buffer, buffer_len, data_len, overlapped);
 
-    if (type != HttpServiceConfigTimeout)
-    {
-        FIXME("Unhandled configuration type %d.\n", type);
-        return ERROR_CALL_NOT_IMPLEMENTED;
-    }
     if (handle || overlapped)
         return ERROR_INVALID_PARAMETER;
+    if (type != HttpServiceConfigTimeout)
+        return query_config_record(type, query, query_len, buffer, buffer_len, data_len);
     if (!query || query_len < sizeof(HTTP_SERVICE_CONFIG_TIMEOUT_KEY) ||
         !(name = timeout_value_name(*(const HTTP_SERVICE_CONFIG_TIMEOUT_KEY *)query)))
     {
@@ -257,13 +251,10 @@ ULONG WINAPI HttpSetServiceConfiguration( HANDLE handle, HTTP_SERVICE_CONFIG_ID 
     TRACE("handle %p, type %d, config %p, length %lu, overlapped %p.\n",
           handle, type, config, length, overlapped);
 
-    if (type != HttpServiceConfigTimeout)
-    {
-        FIXME("Unhandled configuration type %d.\n", type);
-        return ERROR_CALL_NOT_IMPLEMENTED;
-    }
     if (handle || overlapped)
         return ERROR_INVALID_PARAMETER;
+    if (type != HttpServiceConfigTimeout)
+        return change_config_record(type, config, length, CONFIG_SET);
     if (!config)
         return ERROR_NOACCESS;
     if (length < sizeof(*timeout))
