@@ -3346,7 +3346,7 @@ NdisIAddDevice(
     FIELD_OFFSET(LOGICAL_ADAPTER, IndicatedPackets) +
       KeQueryMaximumProcessorCountEx(ALL_PROCESSOR_GROUPS) * sizeof(PNDIS_PACKET),
     &ExportName, FILE_DEVICE_PHYSICAL_NETCARD,
-    0, FALSE, &DeviceObject);
+    FILE_DEVICE_SECURE_OPEN, FALSE, &DeviceObject);
   if (!NT_SUCCESS(Status))
     {
       NDIS_DbgPrint(MIN_TRACE, ("Could not create device object.\n"));
@@ -4041,7 +4041,7 @@ NdisMRegisterDevice(
                             sizeof(NDIS_M_DEVICE_BLOCK),
                             DeviceName,
                             FILE_DEVICE_NETWORK,
-                            0,
+                            FILE_DEVICE_SECURE_OPEN,
                             FALSE,
                             &DeviceObject);
 
