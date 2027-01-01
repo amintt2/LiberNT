@@ -93,6 +93,13 @@ typedef struct _RC_INFO
     ULONG Attributes;
 } RC_INFO, *PRC_INFO;
 
+/* All zero when it is not known */
+typedef struct _RC_IDENTITY
+{
+    ULONG Volume;
+    ULONGLONG File;
+} RC_IDENTITY, *PRC_IDENTITY;
+
 typedef enum _RC_COUNTER
 {
     CountTotal,
@@ -161,6 +168,10 @@ PWSTR RcSystemPath(_In_ PCWSTR Path);
 ULONGLONG RcTicks(VOID);
 VOID RcEnablePrivilege(_In_ PCWSTR Name);
 DWORD RcReadInfo(_In_ PCWSTR Path, _In_ BOOL FollowLink, _Out_ PRC_INFO Info);
+VOID RcReadHandleIdentity(_In_ HANDLE Handle, _Out_ PRC_IDENTITY Identity);
+VOID RcReadIdentity(_In_ PCWSTR Path, _In_ BOOL FollowLink, _Out_ PRC_IDENTITY Identity);
+BOOL RcIsSame(_In_ const RC_IDENTITY *First, _In_ const RC_IDENTITY *Second);
+DWORD RcReadLinkStatus(_In_ PCWSTR Path, _Out_ PBOOL IsLink);
 DWORD RcCopyFile(_In_ const RC_JOB *Job, _Out_ PUINT Verb);
 DWORD RcFixFile(_In_ const RC_JOB *Job, _In_ ULONG Flags, _Out_ PUINT Verb);
 DWORD RcCopyLink(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ BOOL Directory);
