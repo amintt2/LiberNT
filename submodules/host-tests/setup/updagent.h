@@ -7,6 +7,9 @@
 
 #pragma once
 #include <hostcrt.h>
+#include <libernt/version.h>
+#undef LIBERNT_UPDATE_FEED_W
+#define LIBERNT_UPDATE_FEED_W L""
 #include "base/setup/libernt/updagent.c"
 #include <hostkernel32.h>
 
@@ -19,6 +22,7 @@ static WCHAR RequestedUrl[1024];
 static ULONG StagedTagId, Requests, Writes, Position;
 static BYTE PackageHash, ImageContent, Hashed;
 static BOOL StageExists;
+static PCWSTR Feed = L"https://updates.example.org/";
 
 static HRESULT WINAPI JobAddFile(IBackgroundCopyJob *Job, LPCWSTR Url, LPCWSTR Path) { wcscpy(RequestedUrl, Url); return S_OK; }
 static HRESULT WINAPI JobSetNoProgressTimeout(IBackgroundCopyJob *Job, ULONG Seconds) { return S_OK; }
@@ -102,7 +106,10 @@ GetPrivateProfileStringW(LPCWSTR Section, LPCWSTR Key, LPCWSTR Default, LPWSTR V
 LONG WINAPI
 RegGetValueW(HKEY Key, LPCWSTR Path, LPCWSTR Name, DWORD Flags, LPDWORD Type, PVOID Data, LPDWORD Size)
 {
-    return ERROR_FILE_NOT_FOUND;
+    if (!Feed || !Name || wcscmp(Name, L"Server"))
+        return ERROR_FILE_NOT_FOUND;
+    wcscpy(Data, Feed);
+    return ERROR_SUCCESS;
 }
 
 LONG WINAPI

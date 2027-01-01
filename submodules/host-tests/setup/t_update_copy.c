@@ -31,6 +31,7 @@ DWORD
 AddBcdUpgradeEntry(HKEY Store, PCWSTR Description, PCWSTR Loader, PCWSTR Image, PCWSTR Hash, PCWSTR Volume, PWSTR Entry, PWSTR Previous)
 {
     ++Handed;
+    HOST_CHECK(!wcscmp(Description, LIBERNT_BRAND_NAME_W L" Setup"));
     wcscpy(HandedHash, Hash);
     wcscpy(Entry, L"id");
     wcscpy(Previous, L"old");
