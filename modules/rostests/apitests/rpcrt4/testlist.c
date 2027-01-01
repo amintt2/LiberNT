@@ -17,6 +17,7 @@ extern void func_CustomMarshal(void);
 extern void func_EmbeddedPointers(void);
 extern void func_ErrorRecords(void);
 extern void func_HttpChallenge(void);
+extern void func_ImpersonationErrors(void);
 extern void func_InterfaceGroup(void);
 extern void func_InterfaceIid(void);
 extern void func_Ndr64Exports(void);
@@ -37,6 +38,7 @@ const struct test winetest_testlist[] =
     { "EmbeddedPointers", func_EmbeddedPointers },
     { "ErrorRecords", func_ErrorRecords },
     { "HttpChallenge", func_HttpChallenge },
+    { "ImpersonationErrors", func_ImpersonationErrors },
     { "InterfaceGroup", func_InterfaceGroup },
     { "InterfaceIid", func_InterfaceIid },
     { "Ndr64Exports", func_Ndr64Exports },

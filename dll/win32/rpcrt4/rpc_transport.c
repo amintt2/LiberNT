@@ -914,11 +914,16 @@ static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
     {
         DWORD error = GetLastError();
         WARN("ImpersonateNamedPipeClient failed with error %lu\n", error);
+#ifdef __LIBERNT__
+        /* Whatever the reason, the server must not go on as itself */
+        return RPC_S_NO_CONTEXT_AVAILABLE;
+#else
         switch (error)
         {
         case ERROR_CANNOT_IMPERSONATE:
             return RPC_S_NO_CONTEXT_AVAILABLE;
         }
+#endif
     }
     return RPC_S_OK;
 }
