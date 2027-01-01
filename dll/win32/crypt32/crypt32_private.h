@@ -107,6 +107,11 @@ void CryptReleaseSigningKey(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE Key);
 BOOL CryptExportStoredPublicKey(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE Key, CERT_PUBLIC_KEY_INFO *Info, DWORD *Size,
                                 BOOL *Success);
 
+BOOL WINAPI CryptDecodeTimestamp(DWORD Encoding, LPCSTR Type, const BYTE *Data, DWORD Size, DWORD Flags,
+                                 PCRYPT_DECODE_PARA Parameters, void *Output, DWORD *OutputSize);
+BOOL WINAPI CryptEncodeTimestampRequest(DWORD Encoding, LPCSTR Type, const void *Input, DWORD Flags,
+                                        PCRYPT_ENCODE_PARA Parameters, BYTE *Output, DWORD *OutputSize);
+
 BOOL CertGetKeySpec(PCCERT_CONTEXT Context, void *Data, DWORD *Size);
 BOOL CertSetKeySpec(PCCERT_CONTEXT Context, const DWORD *KeySpec);
 

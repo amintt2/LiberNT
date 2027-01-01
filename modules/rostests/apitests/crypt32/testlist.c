@@ -48,12 +48,14 @@ extern void func_SystemStoreCa(void);
 extern void func_SerializedStore(void);
 extern void func_SignatureAlgorithm(void);
 extern void func_SystemStoreService(void);
+extern void func_TimeStamp(void);
 extern void func_SystemStoreLowIntegrity(void);
 extern void func_SystemStoreLowIntegrityChild(void);
 extern void func_SystemStoreMissing(void);
 extern void func_SystemStoreReadOnly(void);
 
 extern void func_MalformedValues(void);
+extern void func_KeyIdentifier(void);
 extern void func_MessageKeys(void);
 const struct test winetest_testlist[] =
 {
@@ -90,6 +92,7 @@ const struct test winetest_testlist[] =
     { "FileStoreOpen", func_FileStoreOpen },
     { "FindOIDInfo", func_FindOIDInfo },
     { "GeneralizedTime", func_GeneralizedTime },
+    { "KeyIdentifier", func_KeyIdentifier },
     { "NameToStr", func_NameToStr },
     { "ObjectIdentifier", func_ObjectIdentifier },
     { "OtherName", func_OtherName },
@@ -109,6 +112,7 @@ const struct test winetest_testlist[] =
     { "SystemStoreReadOnly", func_SystemStoreReadOnly },
 
     { "MalformedValues", func_MalformedValues },
+    { "TimeStamp", func_TimeStamp },
     { "MessageKeys", func_MessageKeys },
     { 0, 0 }
 };

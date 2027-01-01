@@ -34,6 +34,7 @@ list(APPEND SOURCE
     FindOIDInfo.c
     GeneralizedTime.c
     MalformedValues.c
+    KeyIdentifier.c
     MessageKeys.c
     NameToStr.c
     ObjectIdentifier.c
@@ -51,6 +52,7 @@ list(APPEND SOURCE
     SystemStoreMissing.c
     SystemStoreReadOnly.c
     SystemStoreService.c
+    TimeStamp.c
     testlist.c)
 
 add_executable(crypt32_apitest ${SOURCE})

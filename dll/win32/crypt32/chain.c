@@ -311,6 +311,22 @@ void WINAPI CertFreeCertificateChainEngine(HCERTCHAINENGINE hChainEngine)
     free_chain_engine(get_chain_engine(hChainEngine, FALSE));
 }
 
+#ifdef __LIBERNT__
+BOOL WINAPI CertResyncCertificateChainEngine(HCERTCHAINENGINE hChainEngine)
+{
+    CertificateChainEngine *engine = get_chain_engine(hChainEngine, TRUE);
+
+    return engine && CertControlStore(engine->hRoot, 0, CERT_STORE_CTRL_RESYNC, NULL) &&
+     CertControlStore(engine->hWorld, 0, CERT_STORE_CTRL_RESYNC, NULL);
+}
+
+/* the chains in the list were freed one by one before */
+void WINAPI CertFreeCertificateChainList(PCCERT_CHAIN_CONTEXT *prgpSelection)
+{
+    CryptMemFree(prgpSelection);
+}
+#endif
+
 void default_chain_engine_free(void)
 {
     free_chain_engine(default_cu_engine);
