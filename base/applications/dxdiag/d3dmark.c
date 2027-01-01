@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT DirectX Diagnostic Tool
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Rotating LiberNT mark drawn by the Direct3D tests
+ * PURPOSE:     Rotating hexagonal plate drawn by the Direct3D tests
  * COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
  */
 
@@ -11,9 +11,9 @@
 
 #include "d3dmark.h"
 
-#define MARK_POLYGONS 2
+#define MARK_POLYGONS 1
 #define MARK_CORNERS 6
-#define MARK_INNER_CORNER 2
+#define MARK_INNER_CORNER 0
 #define MARK_WALLS (MARK_POLYGONS * MARK_CORNERS)
 #define MARK_CENTER_X 203.5f
 #define MARK_CENTER_Y 178.0f
@@ -56,15 +56,13 @@ typedef struct
     UINT Count;
 } MARK_FRAME;
 
-/* The two strokes of media/graphics/branding/libernt-mark.svg; the inner corner of each comes third */
 static const MARK_POINT MarkOutline[MARK_POLYGONS][MARK_CORNERS] =
 {
-    {{0.0f, 60.0f}, {88.0f, 60.0f}, {88.0f, 268.0f}, {299.0f, 268.0f}, {299.0f, 356.0f}, {0.0f, 356.0f}},
-    {{407.0f, 296.0f}, {319.0f, 296.0f}, {319.0f, 89.0f}, {108.0f, 89.0f}, {108.0f, 0.0f}, {407.0f, 0.0f}},
+    {{407.0f, 178.0f}, {305.25f, 354.24f}, {101.75f, 354.24f}, {0.0f, 178.0f}, {101.75f, 1.76f}, {305.25f, 1.76f}},
 };
 
 static const MARK_VECTOR MarkLight = {-0.2491f, 0.4983f, -0.8305f};
-static const BYTE MarkColor[3] = {0x01, 0x61, 0xB6};
+static const BYTE MarkColor[3] = {0x2F, 0x9E, 0x6E};
 
 static MARK_POINT MarkCorner(UINT Polygon, UINT Corner)
 {
