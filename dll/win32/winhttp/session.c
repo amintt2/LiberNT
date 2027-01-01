@@ -2683,9 +2683,6 @@ static BOOL run_script( char *script, DWORD size, const WCHAR *url, WINHTTP_PROX
         *text = result;
 #else
         ret = parse_script_result( result, info );
-#ifdef __LIBERNT__
-        GlobalFree( result );
-#else
         free( result );
 #endif
     }

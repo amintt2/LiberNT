@@ -14,6 +14,7 @@
 #include <ndk/umtypes.h>
 #include <ndk/iotypes.h>
 #include "../include/shellfixture.h"
+#include "junction.h"
 
 static WCHAR Root[MAX_PATH], Kept[MAX_PATH], Sentinel[MAX_PATH];
 
