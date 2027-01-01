@@ -1173,6 +1173,7 @@ static HRESULT mft_collect_machine_reg(struct list *mfts, const GUID *category, 
         index++;
     }
 
+    RegCloseKey(hlist);
     return S_OK;
 }
 
