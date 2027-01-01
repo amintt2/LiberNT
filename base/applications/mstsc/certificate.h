@@ -15,8 +15,21 @@
 
 #define FINGERPRINT_SIZE 32
 
+typedef enum _UNPROTECTED_ACCESS
+{
+    UnprotectedAsk,
+    UnprotectedAllowed,
+    /* The computer had a protected connection before, somebody may have taken it away */
+    UnprotectedDowngrade,
+    UnprotectedForbidden,
+} UNPROTECTED_ACCESS;
+
 DWORD GetCertificateProblems(PCCERT_CONTEXT Certificate, PCWSTR Server);
 BOOL GetCertificateFingerprint(PCCERT_CONTEXT Certificate, BYTE Fingerprint[FINGERPRINT_SIZE]);
 BOOL IsCertificateRemembered(PCWSTR Server, const BYTE Fingerprint[FINGERPRINT_SIZE]);
 BOOL RememberCertificate(PCWSTR Server, const BYTE Fingerprint[FINGERPRINT_SIZE]);
+BOOL RememberProtectedConnection(PCWSTR Server);
+BOOL AllowUnprotectedConnection(PCWSTR Server);
+UNPROTECTED_ACCESS GetUnprotectedAccess(PCWSTR Server);
 BOOL ConfirmServerCertificate(PCCERT_CONTEXT Certificate, PCWSTR Server);
+BOOL ConfirmUnprotectedConnection(PCWSTR Server, BOOL *Asked);

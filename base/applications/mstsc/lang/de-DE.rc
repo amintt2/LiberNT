@@ -68,6 +68,20 @@ BEGIN
     DEFPUSHBUTTON "Abbrechen", IDCANCEL, 240, 183, 53, 14
 END
 
+IDD_UNPROTECTED DIALOGEX 0, 0, 280, 132
+STYLE DS_SHELLFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Remotedesktop-Verbindung"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    ICON "", IDC_UNPROTECTED_ICON, 7, 7, 20, 20
+    LTEXT "", IDC_UNPROTECTED_TEXT, 36, 7, 237, 66, SS_NOPREFIX
+    LTEXT "Computer:", IDC_STATIC, 36, 78, 55, 8
+    EDITTEXT IDC_CERT_COMPUTER, 93, 78, 180, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    AUTOCHECKBOX "&Für diesen Computer nicht mehr fragen", IDC_CERT_REMEMBER, 36, 94, 237, 10
+    PUSHBUTTON "&Verbinden", IDYES, 163, 111, 53, 14
+    DEFPUSHBUTTON "Abbrechen", IDCANCEL, 220, 111, 53, 14
+END
+
 STRINGTABLE
 BEGIN
     IDS_TAB_GENERAL "Allgemein"
@@ -87,4 +101,7 @@ BEGIN
     IDS_CERT_OUT_OF_DATE "- Das Zertifikat ist abgelaufen oder noch nicht gültig."
     IDS_CERT_OTHER_USAGE "- Das Zertifikat ist nicht für Remoteverbindungen bestimmt."
     IDS_CERT_REFUSED "Das Zertifikat von %s ist gesperrt, widerrufen oder beschädigt. Zu Ihrem Schutz wurde keine Verbindung hergestellt."
+    IDS_UNPROTECTED "Dieser Computer bietet keine geschützte Verbindung an. Jemand im Netzwerk könnte Ihr Kennwort lesen und Ihren Bildschirm sehen.\n\nMöchten Sie trotzdem eine Verbindung herstellen?"
+    IDS_UNPROTECTED_DOWNGRADE "Achtung: Dieser Computer hatte bisher eine geschützte Verbindung und hat jetzt keine mehr. Vielleicht hat jemand im Netzwerk den Schutz entfernt, um Ihr Kennwort zu lesen und Ihren Bildschirm zu sehen.\n\nStellen Sie keine Verbindung her, außer die Person, die diesen Computer verwaltet, hat Ihnen gesagt, dass das so sein soll."
+    IDS_UNPROTECTED_FORBIDDEN "%s bietet keine geschützte Verbindung an. Die Regeln Ihrer Organisation erlauben keine Verbindungen ohne Schutz. Deshalb wurde keine Verbindung hergestellt."
 END

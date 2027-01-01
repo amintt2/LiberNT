@@ -70,6 +70,20 @@ BEGIN
     DEFPUSHBUTTON "Cancelar", IDCANCEL, 240, 183, 53, 14
 END
 
+IDD_UNPROTECTED DIALOGEX 0, 0, 280, 132
+STYLE DS_SHELLFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Conexión a Escritorio remoto"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    ICON "", IDC_UNPROTECTED_ICON, 7, 7, 20, 20
+    LTEXT "", IDC_UNPROTECTED_TEXT, 36, 7, 237, 66, SS_NOPREFIX
+    LTEXT "Equipo:", IDC_STATIC, 36, 78, 55, 8
+    EDITTEXT IDC_CERT_COMPUTER, 93, 78, 180, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    AUTOCHECKBOX "&No volver a preguntar para este equipo", IDC_CERT_REMEMBER, 36, 94, 237, 10
+    PUSHBUTTON "C&onectar", IDYES, 163, 111, 53, 14
+    DEFPUSHBUTTON "Cancelar", IDCANCEL, 220, 111, 53, 14
+END
+
 STRINGTABLE
 BEGIN
     IDS_TAB_GENERAL "General"
@@ -89,4 +103,7 @@ BEGIN
     IDS_CERT_OUT_OF_DATE "- El certificado ha caducado o todavía no es válido."
     IDS_CERT_OTHER_USAGE "- El certificado no se hizo para conexiones remotas."
     IDS_CERT_REFUSED "El certificado de %s está bloqueado, revocado o dañado. Para protegerle, no se estableció la conexión."
+    IDS_UNPROTECTED "Este equipo no ofrece una conexión protegida. Alguien en la red podría leer su contraseña y ver su pantalla.\n\n¿Desea conectarse de todos modos?"
+    IDS_UNPROTECTED_DOWNGRADE "Atención: este equipo tenía antes una conexión protegida y ahora no la tiene. Puede que alguien en la red haya quitado la protección para leer su contraseña y ver su pantalla.\n\nNo se conecte, a menos que la persona que administra este equipo le haya dicho que esto es normal."
+    IDS_UNPROTECTED_FORBIDDEN "%s no ofrece una conexión protegida. Las reglas de su organización no permiten conexiones sin protección, por lo que no se estableció la conexión."
 END

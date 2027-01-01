@@ -17,6 +17,9 @@
 
 #define REMOTE_DESKTOP_AUTHENTICATION "1.3.6.1.4.1.311.54.1.2"
 
+#define POLICY_KEY L"Software\\Policies\\Microsoft\\Windows NT\\Terminal Services"
+#define AUTHENTICATION_REQUIRED 1
+
 static BOOL
 GetServerKeyPath(
     _In_ PCWSTR Server,
@@ -121,4 +124,69 @@ RememberCertificate(
     return GetServerKeyPath(Server, Path, ARRAYSIZE(Path)) &&
            RegSetKeyValueW(HKEY_CURRENT_USER, Path, L"CertHash", REG_BINARY, Fingerprint,
                            FINGERPRINT_SIZE) == ERROR_SUCCESS;
+}
+
+static BOOL
+SetServerFlag(
+    _In_ PCWSTR Server,
+    _In_ PCWSTR Name)
+{
+    WCHAR Path[MAX_PATH + 64];
+    DWORD Value = 1;
+
+    return GetServerKeyPath(Server, Path, ARRAYSIZE(Path)) &&
+           RegSetKeyValueW(HKEY_CURRENT_USER, Path, Name, REG_DWORD, &Value, sizeof(Value)) == ERROR_SUCCESS;
+}
+
+BOOL
+RememberProtectedConnection(
+    _In_ PCWSTR Server)
+{
+    WCHAR Path[MAX_PATH + 64];
+    HKEY Key;
+
+    if (!SetServerFlag(Server, L"ProtectedBefore") || !GetServerKeyPath(Server, Path, ARRAYSIZE(Path)))
+        return FALSE;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, Path, 0, KEY_SET_VALUE, &Key) == ERROR_SUCCESS)
+    {
+        RegDeleteValueW(Key, L"AllowUnprotected");
+        RegCloseKey(Key);
+    }
+    return TRUE;
+}
+
+BOOL
+AllowUnprotectedConnection(
+    _In_ PCWSTR Server)
+{
+    return GetUnprotectedAccess(Server) == UnprotectedAsk && SetServerFlag(Server, L"AllowUnprotected");
+}
+
+UNPROTECTED_ACCESS
+GetUnprotectedAccess(
+    _In_ PCWSTR Server)
+{
+    WCHAR Path[MAX_PATH + 64];
+    DWORD Value, Size = sizeof(Value);
+
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, POLICY_KEY, L"AuthenticationLevel", RRF_RT_REG_DWORD, NULL, &Value,
+                     &Size) == ERROR_SUCCESS && Value == AUTHENTICATION_REQUIRED)
+    {
+        return UnprotectedForbidden;
+    }
+    if (!GetServerKeyPath(Server, Path, ARRAYSIZE(Path)))
+        return UnprotectedAsk;
+    /* A remembered certificate comes from a protected connection too. What cannot be read counts as a yes. */
+    if (RegGetValueW(HKEY_CURRENT_USER, Path, L"ProtectedBefore", RRF_RT_ANY, NULL, NULL, NULL) != ERROR_FILE_NOT_FOUND ||
+        RegGetValueW(HKEY_CURRENT_USER, Path, L"CertHash", RRF_RT_ANY, NULL, NULL, NULL) != ERROR_FILE_NOT_FOUND)
+    {
+        return UnprotectedDowngrade;
+    }
+    Size = sizeof(Value);
+    if (RegGetValueW(HKEY_CURRENT_USER, Path, L"AllowUnprotected", RRF_RT_REG_DWORD, NULL, &Value,
+                     &Size) == ERROR_SUCCESS && Value == 1)
+    {
+        return UnprotectedAllowed;
+    }
+    return UnprotectedAsk;
 }

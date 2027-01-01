@@ -666,6 +666,8 @@ tcp_tls_confirm_server(void)
 	confirmed = MultiByteToWideChar(CP_ACP, 0, g_ssl_server, -1, server, ARRAYSIZE(server)) &&
 		ConfirmServerCertificate(cert, server);
 	CertFreeCertificateContext(cert);
+	if (confirmed)
+		RememberProtectedConnection(server);
 	return confirmed;
 }
 
@@ -673,6 +675,19 @@ RD_BOOL
 tcp_tls_server_refused(void)
 {
 	return g_server_refused;
+}
+
+RD_BOOL
+tcp_confirm_unprotected(const char *server, RD_BOOL *asked)
+{
+	WCHAR name[256];
+	BOOL question = FALSE;
+	RD_BOOL confirmed;
+
+	confirmed = MultiByteToWideChar(CP_ACP, 0, server, -1, name, ARRAYSIZE(name)) &&
+		ConfirmUnprotectedConnection(name, &question);
+	*asked = question;
+	return confirmed;
 }
 
 /* Establish a SSL/TLS 1.0 connection */

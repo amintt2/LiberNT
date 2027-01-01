@@ -12,6 +12,7 @@
 #define IDD_GENERAL                  105
 #define IDD_DISPLAY                  107
 #define IDD_CERTIFICATE              108
+#define IDD_UNPROTECTED              109
 #define IDC_TAB                      1003
 #define IDC_SERVERCOMBO              1007
 #define IDC_SAVE                     1008
@@ -35,6 +36,9 @@
 #define IDC_CERT_FINGERPRINT 1034
 #define IDC_CERT_REMEMBER    1035
 
+#define IDC_UNPROTECTED_ICON 1040
+#define IDC_UNPROTECTED_TEXT 1041
+
 #define IDB_HEADER 1100
 #define IDB_SPECT  1101
 
@@ -57,3 +61,7 @@
 #define IDS_CERT_OUT_OF_DATE    3022
 #define IDS_CERT_OTHER_USAGE    3023
 #define IDS_CERT_REFUSED        3024
+
+#define IDS_UNPROTECTED           3030
+#define IDS_UNPROTECTED_DOWNGRADE 3031
+#define IDS_UNPROTECTED_FORBIDDEN 3032

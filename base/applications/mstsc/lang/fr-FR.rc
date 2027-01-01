@@ -68,6 +68,20 @@ BEGIN
     DEFPUSHBUTTON "Annuler", IDCANCEL, 240, 183, 53, 14
 END
 
+IDD_UNPROTECTED DIALOGEX 0, 0, 280, 132
+STYLE DS_SHELLFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Connexion au bureau distant"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    ICON "", IDC_UNPROTECTED_ICON, 7, 7, 20, 20
+    LTEXT "", IDC_UNPROTECTED_TEXT, 36, 7, 237, 66, SS_NOPREFIX
+    LTEXT "Ordinateur :", IDC_STATIC, 36, 78, 55, 8
+    EDITTEXT IDC_CERT_COMPUTER, 93, 78, 180, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    AUTOCHECKBOX "&Ne plus me demander pour cet ordinateur", IDC_CERT_REMEMBER, 36, 94, 237, 10
+    PUSHBUTTON "Se c&onnecter", IDYES, 163, 111, 53, 14
+    DEFPUSHBUTTON "Annuler", IDCANCEL, 220, 111, 53, 14
+END
+
 STRINGTABLE
 BEGIN
     IDS_TAB_GENERAL "Général"
@@ -87,4 +101,7 @@ BEGIN
     IDS_CERT_OUT_OF_DATE "- Le certificat a expiré ou n'est pas encore valable."
     IDS_CERT_OTHER_USAGE "- Le certificat n'a pas été fait pour les connexions à distance."
     IDS_CERT_REFUSED "Le certificat de %s est bloqué, révoqué ou endommagé. Pour vous protéger, la connexion n'a pas été établie."
+    IDS_UNPROTECTED "Cet ordinateur ne propose pas de connexion protégée. Quelqu'un sur le réseau pourrait lire votre mot de passe et voir votre écran.\n\nVoulez-vous vous connecter quand même ?"
+    IDS_UNPROTECTED_DOWNGRADE "Attention : cet ordinateur avait auparavant une connexion protégée et n'en a plus. Quelqu'un sur le réseau a peut-être retiré la protection pour lire votre mot de passe et voir votre écran.\n\nNe vous connectez pas, sauf si la personne qui gère cet ordinateur vous a dit que c'est normal."
+    IDS_UNPROTECTED_FORBIDDEN "%s ne propose pas de connexion protégée. Les règles de votre organisation interdisent les connexions sans protection ; la connexion n'a donc pas été établie."
 END

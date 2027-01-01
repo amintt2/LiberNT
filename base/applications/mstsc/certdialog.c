@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT Remote Desktop Client
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Question to the user about a remote computer whose certificate is not valid
+ * PURPOSE:     Questions to the user about a remote computer that is not verified or not protected
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -19,6 +19,13 @@ typedef struct _CERTIFICATE_QUESTION
     DWORD Problems;
     BOOL Remember;
 } CERTIFICATE_QUESTION;
+
+typedef struct _UNPROTECTED_QUESTION
+{
+    PCWSTR Server;
+    BOOL Downgrade;
+    BOOL Remember;
+} UNPROTECTED_QUESTION;
 
 static void
 SetCertificateName(
@@ -100,14 +107,53 @@ QuestionProc(
     return FALSE;
 }
 
+static INT_PTR CALLBACK
+UnprotectedProc(
+    _In_ HWND Dialog,
+    _In_ UINT Message,
+    _In_ WPARAM WParam,
+    _In_ LPARAM LParam)
+{
+    UNPROTECTED_QUESTION *Question;
+    WCHAR Text[1024] = L"";
+
+    switch (Message)
+    {
+        case WM_INITDIALOG:
+            SetWindowLongPtrW(Dialog, DWLP_USER, LParam);
+            Question = (UNPROTECTED_QUESTION *)LParam;
+            LoadStringW(GetModuleHandleW(NULL), Question->Downgrade ? IDS_UNPROTECTED_DOWNGRADE : IDS_UNPROTECTED, Text,
+                        ARRAYSIZE(Text));
+            SetDlgItemTextW(Dialog, IDC_UNPROTECTED_TEXT, Text);
+            SetDlgItemTextW(Dialog, IDC_CERT_COMPUTER, Question->Server);
+            SendDlgItemMessageW(Dialog, IDC_UNPROTECTED_ICON, STM_SETICON,
+                                (WPARAM)LoadIconW(NULL, Question->Downgrade ? (PCWSTR)IDI_ERROR : (PCWSTR)IDI_WARNING), 0);
+            if (Question->Downgrade)
+                ShowWindow(GetDlgItem(Dialog, IDC_CERT_REMEMBER), SW_HIDE);
+            SetForegroundWindow(Dialog);
+            SetFocus(GetDlgItem(Dialog, IDCANCEL));
+            return FALSE;
+
+        case WM_COMMAND:
+            if (LOWORD(WParam) != IDYES && LOWORD(WParam) != IDCANCEL)
+                break;
+            Question = (UNPROTECTED_QUESTION *)GetWindowLongPtrW(Dialog, DWLP_USER);
+            Question->Remember = !Question->Downgrade && IsDlgButtonChecked(Dialog, IDC_CERT_REMEMBER) == BST_CHECKED;
+            EndDialog(Dialog, LOWORD(WParam));
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static void
 ShowRefusal(
+    _In_ UINT Reason,
     _In_ PCWSTR Server)
 {
     WCHAR Title[128] = L"", Format[512] = L"", Text[1024];
 
     LoadStringW(GetModuleHandleW(NULL), IDS_HEADERTEXT1, Title, ARRAYSIZE(Title));
-    LoadStringW(GetModuleHandleW(NULL), IDS_CERT_REFUSED, Format, ARRAYSIZE(Format));
+    LoadStringW(GetModuleHandleW(NULL), Reason, Format, ARRAYSIZE(Format));
     StringCchPrintfW(Text, ARRAYSIZE(Text), Format, Server);
     MessageBoxW(GetActiveWindow(), Text, Title, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
 }
@@ -127,7 +173,7 @@ ConfirmServerCertificate(
         return TRUE;
     if ((Question.Problems & CERTIFICATE_REFUSED) || !GetCertificateFingerprint(Certificate, Fingerprint))
     {
-        ShowRefusal(Server);
+        ShowRefusal(IDS_CERT_REFUSED, Server);
         return FALSE;
     }
     if (IsCertificateRemembered(Server, Fingerprint))
@@ -145,5 +191,37 @@ ConfirmServerCertificate(
         RememberCertificate(Server, Fingerprint);
     if (SUCCEEDED(StringCchCopyW(AcceptedServer, ARRAYSIZE(AcceptedServer), Server)))
         memcpy(Accepted, Fingerprint, sizeof(Accepted));
+    return TRUE;
+}
+
+/* Nothing is asked when the answer is known. In a downgrade no answer is kept, not even for a reconnection. */
+BOOL
+ConfirmUnprotectedConnection(
+    _In_ PCWSTR Server,
+    _Out_ BOOL *Asked)
+{
+    static WCHAR AcceptedServer[256];
+    UNPROTECTED_ACCESS Access = GetUnprotectedAccess(Server);
+    UNPROTECTED_QUESTION Question = { Server, Access == UnprotectedDowngrade };
+
+    *Asked = FALSE;
+    if (Access == UnprotectedForbidden)
+    {
+        ShowRefusal(IDS_UNPROTECTED_FORBIDDEN, Server);
+        return FALSE;
+    }
+    if (Access == UnprotectedAllowed || (!Question.Downgrade && *Server && !_wcsicmp(AcceptedServer, Server)))
+        return TRUE;
+
+    *Asked = TRUE;
+    if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_UNPROTECTED), GetActiveWindow(), UnprotectedProc,
+                        (LPARAM)&Question) != IDYES)
+    {
+        return FALSE;
+    }
+    if (Question.Remember)
+        AllowUnprotectedConnection(Server);
+    if (!Question.Downgrade)
+        StringCchCopyW(AcceptedServer, ARRAYSIZE(AcceptedServer), Server);
     return TRUE;
 }

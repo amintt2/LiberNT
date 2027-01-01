@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test how the Remote Desktop client judges and remembers the certificate of a computer
+ * PURPOSE:     Test how the Remote Desktop client judges and remembers the protection of a computer
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -107,6 +107,73 @@ TestMemory(void)
     RegOverridePredefKey(HKEY_CURRENT_USER, NULL);
 }
 
+static void
+CheckAccess(
+    _In_ int Line,
+    _In_ PCWSTR Server,
+    _In_ UNPROTECTED_ACCESS Expected)
+{
+    UNPROTECTED_ACCESS Access = GetUnprotectedAccess(Server);
+
+    ok_(__FILE__, Line)(Access == Expected, "%ls: access %d, expected %d\n", Server, Access, Expected);
+}
+
+static void
+TestUnprotected(void)
+{
+    static const WCHAR Policy[] = L"Software\\Policies\\Microsoft\\Windows NT\\Terminal Services";
+    static const WCHAR Servers[] = L"Software\\Microsoft\\Terminal Server Client\\Servers\\";
+    BYTE Fingerprint[FINGERPRINT_SIZE] = { 1 };
+    WCHAR Path[128];
+    DWORD Level;
+    HKEY Machine;
+    LSTATUS Status = RegCreateKeyExW(UserRoot, L"Machine", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Machine, NULL);
+
+    ok(Status == ERROR_SUCCESS, "RegCreateKeyEx failed with %ld\n", Status);
+    if (Status != ERROR_SUCCESS)
+        return;
+    RegOverridePredefKey(HKEY_LOCAL_MACHINE, Machine);
+    RegOverridePredefKey(HKEY_CURRENT_USER, UserRoot);
+
+    CheckAccess(__LINE__, L"old", UnprotectedAsk);
+    ok(AllowUnprotectedConnection(L"old"), "not saved\n");
+    CheckAccess(__LINE__, L"OLD", UnprotectedAllowed);
+    CheckAccess(__LINE__, L"other", UnprotectedAsk);
+
+    /* One protected connection takes the remembered yes away for ever */
+    ok(RememberProtectedConnection(L"old"), "not saved\n");
+    CheckAccess(__LINE__, L"old", UnprotectedDowngrade);
+    ok(!AllowUnprotectedConnection(L"old"), "a yes was saved for a downgrade\n");
+    CheckAccess(__LINE__, L"old", UnprotectedDowngrade);
+    StringCchPrintfW(Path, ARRAYSIZE(Path), L"%lsold", Servers);
+    Status = RegGetValueW(HKEY_CURRENT_USER, Path, L"AllowUnprotected", RRF_RT_ANY, NULL, NULL, NULL);
+    ok(Status == ERROR_FILE_NOT_FOUND, "the yes is still there, status %ld\n", Status);
+
+    /* A yes that is there in spite of it does not count */
+    Level = 1;
+    RegSetKeyValueW(HKEY_CURRENT_USER, Path, L"AllowUnprotected", REG_DWORD, &Level, sizeof(Level));
+    CheckAccess(__LINE__, L"old", UnprotectedDowngrade);
+
+    ok(RememberCertificate(L"certificate", Fingerprint), "not saved\n");
+    CheckAccess(__LINE__, L"certificate", UnprotectedDowngrade);
+
+    ok(!AllowUnprotectedConnection(L""), "saved without a name\n");
+    CheckAccess(__LINE__, L"", UnprotectedAsk);
+
+    ok(AllowUnprotectedConnection(L"allowed"), "not saved\n");
+    for (Level = 0; Level < 4; Level++)
+    {
+        RegSetKeyValueW(HKEY_LOCAL_MACHINE, Policy, L"AuthenticationLevel", REG_DWORD, &Level, sizeof(Level));
+        CheckAccess(__LINE__, L"new", Level == 1 ? UnprotectedForbidden : UnprotectedAsk);
+        CheckAccess(__LINE__, L"allowed", Level == 1 ? UnprotectedForbidden : UnprotectedAllowed);
+        CheckAccess(__LINE__, L"old", Level == 1 ? UnprotectedForbidden : UnprotectedDowngrade);
+    }
+
+    RegOverridePredefKey(HKEY_CURRENT_USER, NULL);
+    RegOverridePredefKey(HKEY_LOCAL_MACHINE, NULL);
+    RegCloseKey(Machine);
+}
+
 START_TEST(CertificateCheck)
 {
     WCHAR Path[64];
@@ -120,6 +187,7 @@ START_TEST(CertificateCheck)
 
     TestProblems();
     TestMemory();
+    TestUnprotected();
 
     RegDeleteTreeW(UserRoot, NULL);
     RegCloseKey(UserRoot);
