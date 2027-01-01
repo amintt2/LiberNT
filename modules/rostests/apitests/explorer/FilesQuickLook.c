@@ -146,6 +146,16 @@ QuickTitle(VOID)
 }
 
 static BOOL
+Post(HWND Window, UINT Message, WPARAM Param, LPARAM Data)
+{
+    BOOL Good = PostMessageW(Window, Message, Param, Data);
+
+    ok(Good, "Message %#x %#Ix could not be posted: %lu\n", Message, Param, GetLastError());
+    return Good;
+}
+
+/* FALSE: the sequence did not reach its end, and the reason is reported */
+static BOOL
 CheckQuickLook(VOID)
 {
     HWND Focus = FocusOf(List);
@@ -173,11 +183,13 @@ CheckQuickLook(VOID)
         return FALSE;
 
     Opened = Shown;
-    PostMessageW(List, WM_KEYDOWN, 'B', 1);
-    PostMessageW(List, WM_KEYDOWN, VK_SPACE, 1);
-    PostMessageW(Browser, WM_CLOSE, 0, 0);
-    if (!FixtureWait(&FolderGone, NULL))
+    if (!Post(List, WM_KEYDOWN, 'B', 1) || !Post(List, WM_KEYDOWN, VK_SPACE, 1) || !Post(Browser, WM_CLOSE, 0, 0))
         return FALSE;
+    if (!FixtureWait(&FolderGone, NULL))
+    {
+        ok(FALSE, "The folder window did not close within %u ms\n", FIXTURE_DEADLINE_MS);
+        return FALSE;
+    }
     ok(Shown == Opened, "A space typed in a name opened the window\n");
     return TRUE;
 }
@@ -198,12 +210,9 @@ TestFolder(PCWSTR First)
         if (Result == S_OK)
             ok(FixtureWait(&ListFound, NULL), "No window lists %ls\n", Directory);
         if (List)
-            CheckQuickLook();
-        if (Browser)
-        {
-            PostMessageW(Browser, WM_CLOSE, 0, 0);
-            ok(FixtureWait(&FolderGone, NULL), "The folder window does not close\n");
-        }
+            ok(CheckQuickLook(), "The sequence of keys stopped before its end\n");
+        if (Browser && Post(Browser, WM_CLOSE, 0, 0))
+            ok(FixtureWait(&FolderGone, NULL), "Cleanup: the folder window is still open after %u ms\n", FIXTURE_DEADLINE_MS);
     }
     ILFree(Item);
     ILFree(Parent);

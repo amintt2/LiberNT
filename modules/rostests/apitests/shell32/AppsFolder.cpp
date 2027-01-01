@@ -16,6 +16,7 @@
 
 #define UNINSTALL_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
 #define COUNT_KEY L"Software\\LntAppsFolder"
+#define USER_VARIABLE L"LNT_APITEST_USER"
 #define LEFTOVER_LIST 502
 #define REPORT_TEXT 0xFFFF
 #define TEST_PUBLISHER L"LNT Tests"
@@ -37,6 +38,7 @@ static BOOL g_Tick, g_Stuck;
 static UINT g_Questions, g_Offers, g_Reports;
 static DWORD g_ChildEnded;
 static CSimpleArray<CStringW> g_Offered;
+static FIXTURE_USER g_User;
 
 class CEndRef : public IUnknown
 {
@@ -175,19 +177,19 @@ HasFile(PCWSTR Folder, PCWSTR File)
 }
 
 static void
-MakeLink(PCWSTR Target)
+MakeLink(PCWSTR Target, PCWSTR Path)
 {
     CComPtr<IShellLinkW> Link;
     CComPtr<IPersistFile> File;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARG(IShellLinkW, &Link));
 
-    if (SUCCEEDED(hr))
+    if (SUCCEEDED(hr) && Target)
         hr = Link->SetPath(Target);
     if (SUCCEEDED(hr))
         hr = Link->QueryInterface(IID_PPV_ARG(IPersistFile, &File));
     if (SUCCEEDED(hr))
-        hr = File->Save(g_Link, TRUE);
-    ok(hr == S_OK, "Cannot write %ls: 0x%lx\n", g_Link, hr);
+        hr = File->Save(Path, TRUE);
+    ok(hr == S_OK, "Cannot write %ls: 0x%lx\n", Path, hr);
 }
 
 static VOID CALLBACK
@@ -505,20 +507,6 @@ Test_NoOffer(IShellFolder *Folder)
     RemoveApp(APP_OTHER);
 }
 
-static BOOL
-OpenBinKey(HKEY *Key)
-{
-    WCHAR Drive[MAX_PATH], Path[128];
-    DWORD Serial;
-
-    StringCchCopyW(Drive, _countof(Drive), g_Folder);
-    if (!PathStripToRootW(Drive) || !GetVolumeInformationW(Drive, NULL, 0, &Serial, NULL, NULL, NULL, 0))
-        return FALSE;
-    StringCchPrintfW(Path, _countof(Path), L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\%04X-%04X",
-                     LOWORD(Serial), HIWORD(Serial));
-    return RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, Key, NULL) == ERROR_SUCCESS;
-}
-
 static void
 CheckReported(PCSTR Case)
 {
@@ -531,46 +519,30 @@ CheckReported(PCSTR Case)
 static void
 Test_Recycle(IShellFolder *Folder)
 {
-    static const WCHAR Value[] = L"NukeOnDelete";
-    DWORD Off = 1, Saved = 0, Size = sizeof(Saved);
     HANDLE Lock;
-    HKEY Key;
-    LONG Had;
 
-    if (OpenBinKey(&Key))
+    ok(FixtureNukeOnDelete(&g_User, g_Folder, 1), "The recycle bin could not be turned off\n");
+    if (Remove(Folder, APP_ALPHA, g_Folder, L"normal", IDOK, TRUE))
+        CheckReported("Recycle bin off");
+    ok(FixtureNukeOnDelete(&g_User, g_Folder, 0), "The recycle bin could not be turned on\n");
+
+    /* Whoever holds the folder open keeps it from moving */
+    Lock = CreateFileW(g_Folder, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                       FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    ok(Lock != INVALID_HANDLE_VALUE, "The folder cannot be held: %lu\n", GetLastError());
+    if (Lock != INVALID_HANDLE_VALUE)
     {
-        Had = RegQueryValueExW(Key, Value, NULL, NULL, (BYTE *)&Saved, &Size);
-        RegSetValueExW(Key, Value, 0, REG_DWORD, (const BYTE *)&Off, sizeof(Off));
         if (Remove(Folder, APP_ALPHA, g_Folder, L"normal", IDOK, TRUE))
-            CheckReported("Recycle bin off");
-        Off = 0;
-        RegSetValueExW(Key, Value, 0, REG_DWORD, (const BYTE *)&Off, sizeof(Off));
-
-        /* Whoever holds the folder open keeps it from moving */
-        Lock = CreateFileW(g_Folder, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                           FILE_FLAG_BACKUP_SEMANTICS, NULL);
-        ok(Lock != INVALID_HANDLE_VALUE, "The folder cannot be held: %lu\n", GetLastError());
-        if (Lock != INVALID_HANDLE_VALUE)
-        {
-            if (Remove(Folder, APP_ALPHA, g_Folder, L"normal", IDOK, TRUE))
-                CheckReported("Folder in use");
-            CloseHandle(Lock);
-        }
-
-        if (Remove(Folder, APP_ALPHA, g_Folder, L"normal", IDOK, TRUE))
-        {
-            ok(g_Reports == 0, "'%ls' is reported\n", g_Report);
-            ok(!PathIsDirectoryW(g_Folder) && !PathIsDirectoryW(g_Data), "A chosen folder is still there\n");
-            ok(HasFile(g_Shared, L"common.txt"), "The folder of another program is damaged\n");
-        }
-        if (Had == ERROR_SUCCESS)
-            RegSetValueExW(Key, Value, 0, REG_DWORD, (const BYTE *)&Saved, sizeof(Saved));
-        else
-            RegDeleteValueW(Key, Value);
-        RegCloseKey(Key);
+            CheckReported("Folder in use");
+        CloseHandle(Lock);
     }
-    else
-        ok(FALSE, "The recycle bin of the volume has no settings\n");
+
+    if (Remove(Folder, APP_ALPHA, g_Folder, L"normal", IDOK, TRUE))
+    {
+        ok(g_Reports == 0, "'%ls' is reported\n", g_Report);
+        ok(!PathIsDirectoryW(g_Folder) && !PathIsDirectoryW(g_Data), "A chosen folder is still there\n");
+        ok(HasFile(g_Shared, L"common.txt"), "The folder of another program is damaged\n");
+    }
 }
 
 static void
@@ -584,6 +556,20 @@ Test_Shared(IShellFolder *Folder)
         ok(g_Offers == 0, "A folder that another program uses is offered\n");
         ok(HasFile(g_Shared, L"common.txt"), "A folder that another program uses is damaged\n");
     }
+}
+
+/* The programs that a test starts find its settings through the environment */
+static void
+ShareUser(void)
+{
+    WCHAR Path[_countof(g_User.Path)];
+    HKEY Key;
+
+    if (!GetEnvironmentVariableW(USER_VARIABLE, Path, _countof(Path)))
+        return;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, Path, 0, KEY_ALL_ACCESS, &Key) != ERROR_SUCCESS ||
+        RegOverridePredefKey(HKEY_CURRENT_USER, Key) != ERROR_SUCCESS)
+        ExitProcess(1);
 }
 
 /* What the uninstaller of a test program does: AppsFolder uninstall KEY TOKEN MODE */
@@ -656,7 +642,7 @@ Prepare(void)
     if (!MakeFolder(g_Shared, L"common.txt"))
         return FALSE;
     PathCombineW(Target, g_Folder, L"alpha.exe");
-    MakeLink(Target);
+    MakeLink(Target, g_Link);
 
     if (!Install(APP_ALPHA, g_Folder, L"normal") || !(Key = AddApp(APP_BETA, L"LNT Others")))
         return FALSE;
@@ -898,6 +884,43 @@ Test_Link(IShellFolder *Folder)
     ok(DeleteFileW(g_Link), "The link could not be deleted: %lu\n", GetLastError());
 }
 
+/* Links that the Applications folder does not show still tell that somebody uses a folder */
+static void
+Test_UnseenLinks(IShellFolder *Folder)
+{
+    static const struct { PCSTR Case; PCWSTR File; DWORD Attributes; BOOL Data; } Links[] =
+    {
+        { "Hidden link to another program", L"other.exe", FILE_ATTRIBUTE_HIDDEN, TRUE },
+        { "Link to a document", L"manual.txt", FILE_ATTRIBUTE_NORMAL, TRUE },
+        { "Hidden link with an unknown target", NULL, FILE_ATTRIBUTE_HIDDEN, FALSE },
+    };
+
+    for (UINT i = 0; i < _countof(Links); i++)
+    {
+        WCHAR Target[MAX_PATH], Link[MAX_PATH];
+
+        StringCchPrintfW(Link, _countof(Link), L"%.*s unseen.lnk", lstrlenW(g_Link) - 4, g_Link);
+        if (GetFileAttributesW(Link) != INVALID_FILE_ATTRIBUTES ||
+            (Links[i].File && (!PathCombineW(Target, g_Folder, Links[i].File) || !FixtureFile(Target, "x", 1, 0))))
+        {
+            ok(FALSE, "%s: no files: %lu\n", Links[i].Case, GetLastError());
+            return;
+        }
+        MakeLink(Links[i].File ? Target : NULL, Link);
+        ok(SetFileAttributesW(Link, Links[i].Attributes), "%s: no attributes: %lu\n", Links[i].Case, GetLastError());
+        if (Remove(Folder, APP_ALPHA, g_Folder, L"normal", IDCANCEL, FALSE))
+        {
+            ok(OfferOf(g_Folder) < 0, "%s: the folder is offered\n", Links[i].Case);
+            ok((OfferOf(g_Data) >= 0) == Links[i].Data, "%s: the settings are %s\n", Links[i].Case,
+               Links[i].Data ? "not offered" : "offered");
+            CheckKept(Links[i].Case);
+        }
+        ok(DeleteFileW(Link), "%s: the link stays: %lu\n", Links[i].Case, GetLastError());
+        if (Links[i].File)
+            DeleteFileW(Target);
+    }
+}
+
 START_TEST(AppsFolder)
 {
     CComPtr<IShellItem> Known;
@@ -913,6 +936,7 @@ START_TEST(AppsFolder)
     {
         StringCchCopyW(g_Token, _countof(g_Token), CStringW(Arguments[4]));
         StringCchPrintfW(g_CountKey, _countof(g_CountKey), COUNT_KEY L"%s", g_Token);
+        ShareUser();
         if (!strcmp(Arguments[2], "child"))
             EndAfter(Arguments[3]);
         Uninstall(Arguments[3], Count >= 6 ? Arguments[5] : "normal");
@@ -921,9 +945,11 @@ START_TEST(AppsFolder)
     ok(pSetReference != NULL, "SetProcessReference is missing\n");
     CoInitialize(NULL);
     if (!FixtureToken(&g_Token) || FAILED(StringCchPrintfW(g_CountKey, _countof(g_CountKey), COUNT_KEY L"%s", g_Token)) ||
+        !FixtureUserBegin(&g_User, NULL) || !SetEnvironmentVariableW(USER_VARIABLE, g_User.Path) ||
         !FixtureKey(HKEY_CURRENT_USER, 0, g_CountKey, NULL))
     {
-        ok(FALSE, "The test has no names of its own\n");
+        ok(FALSE, "The test has no names and settings of its own\n");
+        ok(FixtureUserEnd(&g_User), "The settings of the test are left\n");
         CoUninitialize();
         return;
     }
@@ -943,6 +969,7 @@ START_TEST(AppsFolder)
             Test_List(Folder);
             Test_Question(Folder);
             Test_Link(Folder);
+            Test_UnseenLinks(Folder);
             Test_Leftovers(Folder);
             Test_NoOffer(Folder);
             Test_Recycle(Folder);
@@ -959,7 +986,8 @@ START_TEST(AppsFolder)
         ok(FALSE, "The programs of the test could not be made: %lu\n", GetLastError());
     for (UINT i = 0; i < APPS; i++)
         RemoveApp(i);
-    RegDeleteKeyW(HKEY_CURRENT_USER, g_CountKey);
+    SetEnvironmentVariableW(USER_VARIABLE, NULL);
+    ok(FixtureUserEnd(&g_User), "The settings of the test are left\n");
     if (g_Link[0])
         DeleteFileW(g_Link);
     if (g_Folder[0])

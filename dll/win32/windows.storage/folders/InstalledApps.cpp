@@ -259,6 +259,45 @@ ReadStartLink(PCWSTR Path, START_LINK &Link)
     return TRUE;
 }
 
+/* FALSE: nobody knows what the link opens. A link to something that is no file, such as Control Panel, has no target. */
+static BOOL
+ResolveStartLink(START_LINK &Link)
+{
+    WCHAR Target[MAX_PATH], Product[39], Feature[MAX_FEATURE_CHARS + 1], Component[39];
+    DWORD Length = _countof(Target);
+    CComPtr<IShellLinkW> Shell;
+    CComPtr<IPersistFile> File;
+    CComPtr<IShellFolder> Parent;
+    CComHeapPtr<ITEMIDLIST> Item;
+    PCUITEMID_CHILD Child;
+    SFGAOF Attributes = SFGAO_FILESYSTEM;
+
+    if (!Link.Product.IsEmpty())
+    {
+        INSTALLSTATE State = INSTALLSTATE_UNKNOWN;
+
+        if (MsiGetShortcutTargetW(Link.Path, Product, Feature, Component) == ERROR_SUCCESS)
+            State = MsiGetComponentPathW(Product, Component, Target, &Length);
+        if (State != INSTALLSTATE_LOCAL && State != INSTALLSTATE_SOURCE)
+            return FALSE;
+        Link.Target = Target;
+        return TRUE;
+    }
+    if (!Link.Target.IsEmpty())
+        return TRUE;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARG(IShellLinkW, &Shell))) ||
+        FAILED(Shell->QueryInterface(IID_PPV_ARG(IPersistFile, &File))) || FAILED(File->Load(Link.Path, STGM_READ)) ||
+        Shell->GetIDList(&Item) != S_OK || !Item || FAILED(SHBindToParent(Item, IID_PPV_ARG(IShellFolder, &Parent), &Child)) ||
+        FAILED(Parent->GetAttributesOf(1, &Child, &Attributes)))
+        return FALSE;
+    if (!(Attributes & SFGAO_FILESYSTEM))
+        return TRUE;
+    if (!SHGetPathFromIDListW(Item, Target) || !Target[0])
+        return FALSE;
+    Link.Target = Target;
+    return TRUE;
+}
+
 static BOOL
 StartLinkIsProgram(const START_LINK &Link)
 {
@@ -284,7 +323,7 @@ IsMissing(DWORD Error)
 }
 
 static BOOL
-CollectStartLinks(PCWSTR Folder, PCWSTR Startup, UINT Depth, CSimpleArray<START_LINK> &Links)
+CollectStartLinks(PCWSTR Folder, PCWSTR Startup, UINT Depth, BOOL Owners, CSimpleArray<START_LINK> &Links)
 {
     WCHAR Path[MAX_PATH];
     WIN32_FIND_DATAW Data;
@@ -313,15 +352,21 @@ CollectStartLinks(PCWSTR Folder, PCWSTR Startup, UINT Depth, CSimpleArray<START_
         if (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
             if (!Depth || (Data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-                !CollectStartLinks(Path, Startup, Depth - 1, Links))
+                !CollectStartLinks(Path, Startup, Depth - 1, Owners, Links))
                 Complete = FALSE;
             continue;
         }
-        if ((Data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) || lstrcmpiW(PathFindExtensionW(Path), L".lnk"))
+        if ((!Owners && (Data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN)) || lstrcmpiW(PathFindExtensionW(Path), L".lnk"))
             continue;
         if (!ReadStartLink(Path, Link))
         {
             Complete = FALSE;
+            continue;
+        }
+        if (Owners)
+        {
+            if (!ResolveStartLink(Link) || !Links.Add(Link))
+                Complete = FALSE;
             continue;
         }
         if (!StartLinkIsProgram(Link))
@@ -342,7 +387,7 @@ CollectStartLinks(PCWSTR Folder, PCWSTR Startup, UINT Depth, CSimpleArray<START_
 }
 
 BOOL
-StartLinksLoad(CSimpleArray<START_LINK> &Links, BOOL Startup)
+StartLinksLoad(CSimpleArray<START_LINK> &Links, BOOL Owners)
 {
     static const struct { int Programs, Startup; } Menus[] =
     {
@@ -359,9 +404,9 @@ StartLinksLoad(CSimpleArray<START_LINK> &Links, BOOL Startup)
             Complete = FALSE;
             continue;
         }
-        if (!Startup && FAILED(SHGetFolderPathW(NULL, Menus[i].Startup, NULL, SHGFP_TYPE_CURRENT, Excluded)))
+        if (!Owners && FAILED(SHGetFolderPathW(NULL, Menus[i].Startup, NULL, SHGFP_TYPE_CURRENT, Excluded)))
             Excluded[0] = UNICODE_NULL;
-        if (!CollectStartLinks(Programs, Excluded, START_MENU_DEPTH, Links))
+        if (!CollectStartLinks(Programs, Excluded, START_MENU_DEPTH, Owners, Links))
             Complete = FALSE;
     }
     return Complete;
@@ -478,6 +523,7 @@ private:
     CSimpleArray<CStringW> m_Shared;
     CSimpleArray<CStringW> m_Closed;
     CSimpleArray<CStringW> m_Used;
+    CSimpleArray<CStringW> m_Arguments;
     CStringW m_Windows, m_Cache, m_Profile;
     BOOL m_NameUsed = FALSE;
     BOOL m_OnlyAccount = FALSE;
@@ -633,15 +679,28 @@ public:
         {
             const CStringW &Target = Links[i].Target;
 
-            if (PathIsUNCW(Target) || (GetFileAttributesW(Target) == INVALID_FILE_ATTRIBUTES && IsMissing(GetLastError())))
+            if (Target.IsEmpty())
                 continue;
-            AddUsed(Target);
+            /* A share may be a folder of this machine, and a name without a folder can be anywhere */
+            if (PathIsUNCW(Target) || PathIsRelativeW(Target))
+                m_Complete = FALSE;
+            else if (GetFileAttributesW(Target) != INVALID_FILE_ATTRIBUTES || !IsMissing(GetLastError()))
+            {
+                AddUsed(Target);
+                if (!Links[i].Arguments.IsEmpty() && !m_Arguments.Add(Links[i].Arguments))
+                    m_Complete = FALSE;
+            }
         }
     }
 
     BOOL IsAllowed(PCWSTR Path)
     {
         C_ASSERT(sizeof(CStringW) == sizeof(PCWSTR));
+        for (int i = 0; i < m_Arguments.GetSize(); i++)
+        {
+            if (StrStrIW(m_Arguments[i], Path))
+                return FALSE;
+        }
         return m_Complete && (m_OnlyAccount || LeftoverInside(Path, m_Profile)) &&
                LeftoverAllowed(Path, (const PCWSTR *)m_Shared.GetData(), m_Shared.GetSize(),
                                (const PCWSTR *)m_Closed.GetData(), m_Closed.GetSize(), (const PCWSTR *)m_Used.GetData(),

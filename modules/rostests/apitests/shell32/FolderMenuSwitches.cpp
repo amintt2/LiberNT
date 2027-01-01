@@ -18,7 +18,6 @@ enum { FILE_SHOWN, FILE_HIDDEN, FILE_PRINTED, FILES };
 static WCHAR g_Names[FILES][64], g_Paths[FILES][MAX_PATH], g_Keys[4][128];
 static WCHAR g_Dir[MAX_PATH], g_Recent[MAX_PATH];
 static UINT g_OwnedKeys;
-static const WCHAR g_Advanced[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
 
 static LRESULT CALLBACK
 HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -241,12 +240,6 @@ TestSwitches(IShellView *ShellView, IFolderView *View, IShellFolder *Folder, HWN
         WaitForList(Sink);
 }
 
-static void
-SetTrack(DWORD Track)
-{
-    SHSetValueW(HKEY_CURRENT_USER, g_Advanced, L"Start_TrackDocs", REG_DWORD, &Track, sizeof(Track));
-}
-
 static BOOL
 SelectFile(IFolderView *View, IShellFolder *Folder, UINT Index)
 {
@@ -263,11 +256,11 @@ TestOpenedFile(IFolderView *View, IShellFolder *Folder)
 
     if (FAILED(View->QueryInterface(IID_PPV_ARG(IFolderView2, &View2))) || !SelectFile(View, Folder, FILE_SHOWN))
         return;
-    SetTrack(0);
+    ok(FixtureTrackDocs(0), "Recent files cannot be turned off\n");
     ok_hex(View2->InvokeVerbOnSelection(NULL), S_OK);
     ok(!FixtureIsRecent(g_Recent, g_Paths[FILE_SHOWN]), "An opened file was recorded although recent files are off\n");
 
-    SetTrack(1);
+    ok(FixtureTrackDocs(1), "Recent files cannot be turned on\n");
     ok(FAILED(View2->InvokeVerbOnSelection("lnt-no-such-verb")), "An unknown command succeeded\n");
     ok(!FixtureIsRecent(g_Recent, g_Paths[FILE_SHOWN]), "A command that opens nothing recorded the file\n");
     ok_hex(View2->InvokeVerbOnSelection(NULL), S_OK);
@@ -312,9 +305,9 @@ TestRecordAgain(void)
     ok(!FixtureIsRecent(g_Recent, Path), "A file in a missing folder was recorded\n");
 }
 
-/* One type opens by default, the other one prints */
+/* One type opens by default, the other one prints. Owned counts the keys that this call made. */
 static BOOL
-RegisterTypes(PCWSTR Token)
+RegisterTypes(PCWSTR Token, UINT &Owned)
 {
     static const WCHAR Command[] = L"cmd.exe /c exit";
     static const PCWSTR Verbs[] = { L"open", L"print" };
@@ -324,20 +317,20 @@ RegisterTypes(PCWSTR Token)
         WCHAR Class[64], Path[MAX_PATH];
 
         StringCchPrintfW(Class, _countof(Class), L"LiberNT.ApiTest.%s.%s", Token, Verbs[i]);
-        StringCchPrintfW(g_Keys[g_OwnedKeys], _countof(g_Keys[0]), L"Software\\Classes\\%s", Class);
-        if (!FixtureKey(HKEY_CURRENT_USER, 0, g_Keys[g_OwnedKeys], NULL))
+        StringCchPrintfW(g_Keys[Owned], _countof(g_Keys[0]), L"Software\\Classes\\%s", Class);
+        if (!FixtureKey(HKEY_CURRENT_USER, 0, g_Keys[Owned], NULL))
             return FALSE;
-        StringCchPrintfW(Path, _countof(Path), L"%s\\shell", g_Keys[g_OwnedKeys++]);
+        StringCchPrintfW(Path, _countof(Path), L"%s\\shell", g_Keys[Owned++]);
         SHSetValueW(HKEY_CURRENT_USER, Path, NULL, REG_SZ, Verbs[i], (lstrlenW(Verbs[i]) + 1) * sizeof(WCHAR));
         StringCchCatW(Path, _countof(Path), L"\\");
         StringCchCatW(Path, _countof(Path), Verbs[i]);
         StringCchCatW(Path, _countof(Path), L"\\command");
         SHSetValueW(HKEY_CURRENT_USER, Path, NULL, REG_SZ, Command, sizeof(Command));
 
-        StringCchPrintfW(g_Keys[g_OwnedKeys], _countof(g_Keys[0]), L"Software\\Classes\\.%s%s", i ? L"p" : L"o", Token);
-        if (!FixtureKey(HKEY_CURRENT_USER, 0, g_Keys[g_OwnedKeys], NULL))
+        StringCchPrintfW(g_Keys[Owned], _countof(g_Keys[0]), L"Software\\Classes\\.%s%s", i ? L"p" : L"o", Token);
+        if (!FixtureKey(HKEY_CURRENT_USER, 0, g_Keys[Owned], NULL))
             return FALSE;
-        SHSetValueW(HKEY_CURRENT_USER, g_Keys[g_OwnedKeys++], NULL, REG_SZ, Class, (lstrlenW(Class) + 1) * sizeof(WCHAR));
+        SHSetValueW(HKEY_CURRENT_USER, g_Keys[Owned++], NULL, REG_SZ, Class, (lstrlenW(Class) + 1) * sizeof(WCHAR));
     }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, NULL, NULL);
     return TRUE;
@@ -413,9 +406,8 @@ START_TEST(FolderMenuSwitches)
 {
     WCHAR Token[FIXTURE_TOKEN];
     SHELLSTATE Saved = {}, State = {};
-    DWORD Track = 0, Size = sizeof(Track);
-    FIXTURE_RECENT Recent = {};
-    BOOL HadTrack;
+    FIXTURE_USER User = {};
+    UINT PrivateKeys = 0;
 
     ok_hex(OleInitialize(NULL), S_OK);
     if (SHRestricted(REST_NORECENTDOCSHISTORY))
@@ -430,24 +422,19 @@ START_TEST(FolderMenuSwitches)
         OleUninitialize();
         return;
     }
-    HadTrack = SHGetValueW(HKEY_CURRENT_USER, g_Advanced, L"Start_TrackDocs", NULL, &Track, &Size) == ERROR_SUCCESS;
-    SHGetSetSettings(&Saved, SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS, FALSE);
-    if (FixtureToken(&Token) && RegisterTypes(Token) && MakeFiles(Token) && FixtureFolder(g_Dir, L"recent", &g_Recent) &&
-        FixtureRecentBegin(&Recent, g_Recent))
+    /* Here the classes of a user are found through HKEY_CURRENT_USER, on Windows they are not: register them for both */
+    if (FixtureToken(&Token) && RegisterTypes(Token, g_OwnedKeys) && MakeFiles(Token) && FixtureFolder(g_Dir, L"recent", &g_Recent) &&
+        FixtureUserBegin(&User, g_Recent) && RegisterTypes(Token, PrivateKeys))
     {
+        SHGetSetSettings(&Saved, SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS, FALSE);
         SHGetSetSettings(&State, SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS, TRUE);
-        SetTrack(1);
         TestView(g_Dir);
         TestRecordAgain();
         SHGetSetSettings(&Saved, SSF_SHOWALLOBJECTS | SSF_SHOWEXTENSIONS, TRUE);
-        if (HadTrack)
-            SetTrack(Track);
-        else
-            SHDeleteValueW(HKEY_CURRENT_USER, g_Advanced, L"Start_TrackDocs");
     }
     else
         ok(FALSE, "The files of the test could not be made: %lu\n", GetLastError());
-    FixtureRecentEnd(&Recent);
+    ok(FixtureUserEnd(&User), "The settings of the test are left\n");
     while (g_OwnedKeys)
         SHDeleteKeyW(HKEY_CURRENT_USER, g_Keys[--g_OwnedKeys]);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, NULL, NULL);
