@@ -141,13 +141,25 @@ static void TestInheritingFolder(PCWSTR Top, PCWSTR Middle, PCWSTR File)
 
 static void TestFiles(void)
 {
-    WCHAR Temp[MAX_PATH], Top[MAX_PATH], Middle[MAX_PATH], File[MAX_PATH];
+    WCHAR Short[MAX_PATH], Temp[MAX_PATH], Top[MAX_PATH], Middle[MAX_PATH], File[MAX_PATH];
+    DWORD Length;
 
-    GetTempPathW(_countof(Temp), Temp);
-    GetLongPathNameW(Temp, Temp, _countof(Temp));
-    _snwprintf(Top, _countof(Top), L"%sInherit%08lx%08lx", Temp, GetCurrentProcessId(), GetTickCount());
-    _snwprintf(Middle, _countof(Middle), L"%s\\middle", Top);
-    _snwprintf(File, _countof(File), L"%s\\file.txt", Middle);
+    Length = GetTempPathW(_countof(Short), Short);
+    if (Length != 0 && Length < _countof(Short))
+        Length = GetLongPathNameW(Short, Temp, _countof(Temp));
+    if (Length == 0 || Length >= _countof(Temp))
+    {
+        skip("No usable temporary folder: length %lu, error %lu\n", Length, GetLastError());
+        return;
+    }
+    if (FAILED(StringCchPrintfW(Top, _countof(Top), L"%sInherit%08lx%08lx", Temp, GetCurrentProcessId(),
+                                GetTickCount())) ||
+        FAILED(StringCchPrintfW(Middle, _countof(Middle), L"%s\\middle", Top)) ||
+        FAILED(StringCchPrintfW(File, _countof(File), L"%s\\file.txt", Middle)))
+    {
+        skip("The temporary folder %ls is too long\n", Temp);
+        return;
+    }
 
     if (!MakeDirectory(Top, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;WD)"))
         return;
