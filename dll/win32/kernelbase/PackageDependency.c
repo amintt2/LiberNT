@@ -480,7 +480,103 @@ ReadDependencyUser(
     return Error == ERROR_SUCCESS ? SidToText(User->Sid, User->Text) : Error;
 }
 
-/* Finds the newest package of the family that meets the criteria; without one *FullName is NULL */
+/* An elevated process or a service has rights that the other processes of its user lack */
+static
+BOOL
+IsPrivilegedProcess(VOID)
+{
+    union
+    {
+        TOKEN_MANDATORY_LABEL Label;
+        BYTE Space[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    } Buffer;
+    TOKEN_ELEVATION Elevation;
+    BOOL Privileged = TRUE;
+    HANDLE Token;
+    DWORD Size;
+    PSID Level;
+
+    /* The graph belongs to the process, whatever user the thread impersonates */
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return TRUE;
+    if (GetTokenInformation(Token, TokenElevation, &Elevation, sizeof(Elevation), &Size) &&
+        GetTokenInformation(Token, TokenIntegrityLevel, &Buffer, sizeof(Buffer), &Size))
+    {
+        Level = Buffer.Label.Label.Sid;
+        Privileged = Elevation.TokenIsElevated ||
+                     *GetSidSubAuthority(Level, *GetSidSubAuthorityCount(Level) - 1) >= SECURITY_MANDATORY_HIGH_RID;
+    }
+    CloseHandle(Token);
+    return Privileged;
+}
+
+/*
+ * Every process of a user can register an unpacked package of any family in developer mode and change its files later.
+ * The libraries of the graph are found before all others, so a privileged process must not take such a package.
+ * TODO: compare with Windows, which may accept it there.
+ */
+static
+LONG
+CheckOrigin(
+    _In_ PCWSTR FullName)
+{
+    BOOL Unpacked;
+    LONG Error;
+
+    if (!IsPrivilegedProcess())
+        return ERROR_SUCCESS;
+    Error = AppxIndexReadUnpacked(FullName, &Unpacked);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    return Unpacked ? ERROR_ACCESS_DISABLED_BY_POLICY : ERROR_SUCCESS;
+}
+
+/* Tells whether the name alone allows the package for the criteria, and gives its version */
+static
+BOOL
+MatchesCriteria(
+    _In_ PCWSTR FullName,
+    _In_ const DEPENDENCY_CRITERIA *Criteria,
+    _Out_ PULONGLONG Version)
+{
+    ULONG Architectures = Criteria->Architectures;
+    WCHAR Family[APPX_FAMILY_NAME_SIZE];
+    PACKAGE_ID_BUFFER Buffer;
+    SYSTEM_INFO Info;
+
+    *Version = 0;
+    if (!Architectures)
+    {
+        GetSystemInfo(&Info);
+        Architectures = PackageDependencyProcessorArchitectures_Neutral | ArchitectureFlag(Info.wProcessorArchitecture);
+    }
+    if (!IsValidPackageFullName(FullName) || !AppxNameFamily(FullName, Family) ||
+        CompareStringOrdinal(Family, -1, Criteria->Family, -1, TRUE) != CSTR_EQUAL ||
+        ParsePackageId(FullName, &Buffer) != ERROR_SUCCESS ||
+        !(ArchitectureFlag(Buffer.Id.processorArchitecture) & Architectures) ||
+        Buffer.Id.version.Version < Criteria->MinVersion)
+    {
+        return FALSE;
+    }
+    *Version = Buffer.Id.version.Version;
+    return TRUE;
+}
+
+static
+BOOL
+IsPossibleResolution(
+    _In_ PCWSTR FullName,
+    _In_ const VOID *Context)
+{
+    ULONGLONG Version;
+
+    return MatchesCriteria(FullName, Context, &Version);
+}
+
+/*
+ * Finds the newest framework package of the family that meets the criteria and that this process may use. Without one
+ * *FullName is NULL.
+ */
 static
 LONG
 ResolveCriteria(
@@ -488,40 +584,33 @@ ResolveCriteria(
     _In_ const DEPENDENCY_USER *User,
     _Outptr_result_maybenull_ PWSTR *FullName)
 {
-    PACKAGE_ID_BUFFER Buffer;
-    WCHAR Family[APPX_FAMILY_NAME_SIZE];
-    ULONG Architectures = Criteria->Architectures, Index;
+    ULONGLONG Version, BestVersion = 0;
     PCWSTR Best = NULL;
-    ULONGLONG BestVersion = 0;
     PAPPX_NAME_LIST Names;
-    SYSTEM_INFO Info;
+    BOOL Suitable;
+    ULONG Index;
     LONG Error;
 
     *FullName = NULL;
-    if (!Architectures)
-    {
-        GetSystemInfo(&Info);
-        Architectures = PackageDependencyProcessorArchitectures_Neutral | ArchitectureFlag(Info.wProcessorArchitecture);
-    }
-
     Error = AppxIndexListUser(User->Text, &Names);
     if (Error != ERROR_SUCCESS)
         return Error;
     for (Index = 0; Index < Names->Count; Index++)
     {
-        if (!AppxNameFamily(Names->Names[Index], Family) ||
-            CompareStringOrdinal(Family, -1, Criteria->Family, -1, TRUE) != CSTR_EQUAL ||
-            ParsePackageId(Names->Names[Index], &Buffer) != ERROR_SUCCESS ||
-            !(ArchitectureFlag(Buffer.Id.processorArchitecture) & Architectures) ||
-            Buffer.Id.version.Version < Criteria->MinVersion ||
-            (Best && Buffer.Id.version.Version <= BestVersion))
+        if (!MatchesCriteria(Names->Names[Index], Criteria, &Version) || (Best && Version <= BestVersion) ||
+            CheckOrigin(Names->Names[Index]) != ERROR_SUCCESS)
         {
             continue;
         }
+        Error = CheckDependencyTarget(Names->Names[Index], FALSE, &Suitable);
+        if (Error != ERROR_SUCCESS)
+            break;
+        if (!Suitable)
+            continue;
         Best = Names->Names[Index];
-        BestVersion = Buffer.Id.version.Version;
+        BestVersion = Version;
     }
-    if (Best)
+    if (Best && Error == ERROR_SUCCESS)
     {
         *FullName = CopyToHeap(Best);
         if (!*FullName)
@@ -529,26 +618,6 @@ ResolveCriteria(
     }
     AppxIndexFree(Names);
     return Error;
-}
-
-/* A package that was removed or replaced in its folder cannot stay the resolution */
-static
-BOOL
-IsStillStaged(
-    _In_ PCWSTR FullName,
-    _In_ const DEPENDENCY_CRITERIA *Criteria)
-{
-    WCHAR Family[APPX_FAMILY_NAME_SIZE];
-    PWSTR Path;
-
-    if (!IsValidPackageFullName(FullName) || !AppxNameFamily(FullName, Family) ||
-        CompareStringOrdinal(Family, -1, Criteria->Family, -1, TRUE) != CSTR_EQUAL ||
-        AppxIndexReadStagedPath(FullName, &Path) != ERROR_SUCCESS)
-    {
-        return FALSE;
-    }
-    AppxIndexFree(Path);
-    return TRUE;
 }
 
 /* Gives the graph entry of this process for the dependency, or NULL. The caller holds DependencyLock */
@@ -569,8 +638,10 @@ FindUse(
 }
 
 /*
- * Resolves the dependency to the package that is in use for it, and only without one to the newest package.
- * The caller holds ResolutionLock and for a shared dependency the lock of the user.
+ * Resolves the dependency to the package that is in use for it, and only without one to the newest package. A package
+ * in use stays the result when it was removed meanwhile: two versions must not meet in one dependency, so it cannot
+ * be added again until its last user gives it up. The caller holds ResolutionLock and for a shared dependency the
+ * lock of the user.
  */
 static
 LONG
@@ -588,16 +659,24 @@ ResolveDependency(
     if (Entry && !(*FullName = CopyToHeap(Entry->Node->FullName)))
         Error = ERROR_NOT_ENOUGH_MEMORY;
     ReleaseSRWLockShared(&DependencyLock);
-    if (Error == ERROR_SUCCESS && !*FullName &&
-        Dependency->Criteria.LifetimeKind != PackageDependencyLifetimeKind_Process)
-        Error = ReadResolution(User->Text, Dependency->Id, FullName);
-    if (Error != ERROR_SUCCESS)
+    if (Error != ERROR_SUCCESS || *FullName)
         return Error;
-    if (*FullName)
+
+    if (Dependency->Criteria.LifetimeKind != PackageDependencyLifetimeKind_Process)
     {
-        if (IsStillStaged(*FullName, &Dependency->Criteria))
+        Error = ReadResolution(User->Text, Dependency->Id, IsPossibleResolution, &Dependency->Criteria, FullName);
+        if (Error != ERROR_SUCCESS)
+            return Error;
+        if (*FullName)
+        {
+            /* What other processes use but this one may not leaves the dependency unresolved here */
+            if (CheckOrigin(*FullName) == ERROR_ACCESS_DISABLED_BY_POLICY)
+            {
+                AppxIndexFree(*FullName);
+                *FullName = NULL;
+            }
             return ERROR_SUCCESS;
-        AppxIndexFree(*FullName);
+        }
     }
     return ResolveCriteria(&Dependency->Criteria, User, FullName);
 }
@@ -992,9 +1071,18 @@ CreateGraphEntry(
     Entry->Shared = Dependency->Criteria.LifetimeKind != PackageDependencyLifetimeKind_Process;
     Entry->User = *User;
     StringCchCopyW(Entry->Id, ARRAYSIZE(Entry->Id), Dependency->Id);
-    Error = CreatePackageNode(FullName, &Entry->Node);
+    /* The name can come from a record. An older version whose successor is registered too still belongs to the user */
+    if (AppxIndexReadState(APPX_INDEX_USERS, User->Text, FullName) != APPX_STATE_READY)
+        Error = ERROR_NOT_FOUND;
+    else
+        Error = CreatePackageNode(FullName, &Entry->Node);
+    /* After the path was read, so that it cannot be the path of a package that replaced the checked one */
+    if (Error == ERROR_SUCCESS)
+        Error = CheckOrigin(FullName);
     if (Error == ERROR_SUCCESS)
         Error = ReadPackageManifest(Entry->Node->Path, &Entry->Manifest);
+    if (Error == ERROR_SUCCESS && !IsFrameworkManifest(Entry->Manifest))
+        Error = ERROR_NOT_FOUND;
     /* TODO: add the packages that a package with dependencies of its own needs; a framework package has none */
     if (Error == ERROR_SUCCESS && Entry->Manifest->DependencyCount &&
         !(Options & AddPackageDependencyOptions2_SpecifiedPackageFamilyOnly))

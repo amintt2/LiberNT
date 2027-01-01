@@ -183,11 +183,17 @@ OpenResolutions(
     return RegOpenKeyExW(HKEY_USERS, Path, 0, Access | KEY_WOW64_64KEY, Key);
 }
 
-/* Gives the package that a running process of the user has for the dependency, or NULL. The caller holds the lock */
+/*
+ * Gives the package that a running process of the user has for the dependency, or NULL. Names that the filter rejects
+ * do not count: processes of another architecture can have another package, and the user can write anything here.
+ * The caller holds the lock.
+ */
 LONG
 ReadResolution(
     _In_ PCWSTR Sid,
     _In_ PCWSTR Id,
+    _In_ PRESOLUTION_FILTER Filter,
+    _In_ const VOID *Context,
     _Outptr_result_maybenull_ PWSTR *FullName)
 {
     WCHAR Name[VALUE_NAME_SIZE], Data[APPX_FULL_NAME_SIZE];
@@ -221,7 +227,7 @@ ReadResolution(
         {
             RegDeleteValueW(Key, Name);
         }
-        else if (Type == REG_SZ && Data[0])
+        else if (Type == REG_SZ && Filter(Data, Context))
         {
             *FullName = HeapAlloc(GetProcessHeap(), 0, sizeof(Data));
             if (*FullName)

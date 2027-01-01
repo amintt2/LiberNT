@@ -15,7 +15,10 @@
 #define OTHER_FAMILY_NAME L"LiberNT.DependencyOther_3m4fkjhr2ab88"
 #define OTHER_FULL_NAME L"LiberNT.DependencyOther_1.0.0.0_neutral__3m4fkjhr2ab88"
 #define PUBLISHER L"CN=LiberNT Test"
+#define RESOURCE_FULL_NAME L"LiberNT.DependencyTest_9.0.0.0_neutral_split.fr_3m4fkjhr2ab88"
+#define MISSING_FULL_NAME L"LiberNT.DependencyTest_2.5.0.0_neutral__3m4fkjhr2ab88"
 #define ARTIFACT_KEY L"Software\\LiberNTDependencyTest"
+#define RESOLUTION_KEY L"Software\\LiberNT\\AppModel\\Resolved"
 #define LIBRARY_NAME L"LntDependency.dll"
 #define CLASS_LIBRARY_NAME L"LntDependencyClass.dll"
 #define CLASS_NAME L"LiberNT.DependencyTest.Class"
@@ -64,6 +67,77 @@ FreeText(
 {
     if (Memory)
         HeapFree(GetProcessHeap(), 0, Memory);
+}
+
+/* A key of this run, and below it the one that keeps a dependency alive, which the test creates itself */
+typedef struct _ARTIFACT
+{
+    WCHAR Parent[64];
+    WCHAR Key[80];
+    WCHAR Text[112];
+} ARTIFACT, *PARTIFACT;
+
+/* Fails if the key exists, so that only keys of this run are deleted later */
+static
+LONG
+CreateNewKey(
+    _In_ PCWSTR Path)
+{
+    DWORD Disposition;
+    LONG Error;
+    HKEY Key;
+
+    Error = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_READ, NULL, &Key, &Disposition);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    RegCloseKey(Key);
+    return Disposition == REG_CREATED_NEW_KEY ? ERROR_SUCCESS : ERROR_ALREADY_EXISTS;
+}
+
+static
+BOOL
+CreateArtifact(
+    _Out_ PARTIFACT Artifact)
+{
+    LONG Error = ERROR_ALREADY_EXISTS;
+    ULONG Number;
+
+    for (Number = 0; Number < 100 && Error == ERROR_ALREADY_EXISTS; Number++)
+    {
+        StringCchPrintfW(Artifact->Parent, ARRAYSIZE(Artifact->Parent), ARTIFACT_KEY L".%lu.%lu",
+                         GetCurrentProcessId(), Number);
+        Error = CreateNewKey(Artifact->Parent);
+    }
+    ok(Error == ERROR_SUCCESS, "no test key: %ld\n", Error);
+    StringCchPrintfW(Artifact->Key, ARRAYSIZE(Artifact->Key), L"%s\\Artifact", Artifact->Parent);
+    StringCchPrintfW(Artifact->Text, ARRAYSIZE(Artifact->Text), L"HKEY_CURRENT_USER\\%s", Artifact->Key);
+    return Error == ERROR_SUCCESS;
+}
+
+/* The fixture itself: a key that exists is neither used nor deleted */
+static
+VOID
+TestArtifact(VOID)
+{
+    DWORD Sentinel = 0x4c4e5400, Value = 0, Size = sizeof(Value);
+    ARTIFACT Existing, Artifact;
+
+    if (!CreateArtifact(&Existing))
+        return;
+    ok_long(RegSetKeyValueW(HKEY_CURRENT_USER, Existing.Parent, L"Sentinel", REG_DWORD, &Sentinel, sizeof(Sentinel)),
+            ERROR_SUCCESS);
+    ok_long(CreateNewKey(Existing.Parent), ERROR_ALREADY_EXISTS);
+    if (CreateArtifact(&Artifact))
+    {
+        ok(_wcsicmp(Artifact.Parent, Existing.Parent), "%ls was used again\n", Existing.Parent);
+        ok_long(CreateNewKey(Artifact.Key), ERROR_SUCCESS);
+        ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Key), ERROR_SUCCESS);
+        ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Parent), ERROR_SUCCESS);
+    }
+    ok_long(RegGetValueW(HKEY_CURRENT_USER, Existing.Parent, L"Sentinel", RRF_RT_REG_DWORD, NULL, &Value, &Size),
+            ERROR_SUCCESS);
+    ok_hex(Value, Sentinel);
+    ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Existing.Parent), ERROR_SUCCESS);
 }
 
 static
@@ -379,6 +453,133 @@ AddAs(
     return Context;
 }
 
+/* The resource packages of a family have its name, but a dependency needs a framework */
+static
+VOID
+TestFramework(
+    _In_ const TEMPORARY_PACKAGE *Package)
+{
+    PACKAGEDEPENDENCY_CONTEXT Context;
+    PACKAGE_VERSION Version = { { 0 } };
+    TEMPORARY_PACKAGE Resource;
+    PWSTR Id = NULL, Other = NULL;
+
+    if (!AddTemporaryPackage(RESOURCE_FULL_NAME, PUBLISHER, &Resource))
+        return;
+    WriteTemporaryManifest(&Resource,
+                           "<Package xmlns=\"" FOUNDATION_NAMESPACE "\"><Properties><ResourcePackage>true"
+                           "</ResourcePackage></Properties></Package>");
+    ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_Process, NULL, 0, &Id), S_OK);
+    Version.Major = 3;
+    ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_Process, NULL, 0, &Other),
+           STATEREPOSITORY_E_DEPENDENCY_NOT_RESOLVED);
+    if (Id)
+    {
+        CheckResolved(Id, FULL_NAME);
+        Context = AddAs(Id, FULL_NAME);
+        if (Context)
+            ok_hex(Remove(Context), S_OK);
+
+        WriteTemporaryManifest(Package, "<Package xmlns=\"" FOUNDATION_NAMESPACE "\"/>");
+        ok_hex(Add(Id, 0, 0, &Context, NULL), STATEREPOSITORY_E_DEPENDENCY_NOT_RESOLVED);
+        WriteTemporaryManifest(Package, CLASS_MANIFEST);
+        ok_hex(Delete(Id), S_OK);
+        FreeText(Id);
+    }
+    RemovePackage(&Resource);
+}
+
+static
+BOOL
+IsElevated(VOID)
+{
+    TOKEN_ELEVATION Elevation = { 0 };
+    HANDLE Token;
+    DWORD Size;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return FALSE;
+    GetTokenInformation(Token, TokenElevation, &Elevation, sizeof(Elevation), &Size);
+    CloseHandle(Token);
+    return Elevation.TokenIsElevated != 0;
+}
+
+/* Without a mark the value goes away, as in the index of an older LiberNT */
+static
+VOID
+MarkPackage(
+    _In_ const TEMPORARY_PACKAGE *Package,
+    _In_opt_ const DWORD *Unpacked)
+{
+    HKEY Key;
+    LONG Error;
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, Package->PackageKey, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &Key);
+    ok_long(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        return;
+    if (Unpacked)
+        Error = RegSetValueExW(Key, L"Unpacked", 0, REG_DWORD, (const BYTE *)Unpacked, sizeof(*Unpacked));
+    else
+        Error = RegDeleteValueW(Key, L"Unpacked");
+    ok_long(Error, ERROR_SUCCESS);
+    RegCloseKey(Key);
+}
+
+/* A normal process could have registered an unpacked package, so LiberNT keeps it out of elevated processes */
+static
+VOID
+TestUnpacked(
+    _In_ const TEMPORARY_PACKAGE *Package)
+{
+    static const DWORD Packed = 0, Unpacked = 1;
+    const DWORD *Marks[] = { &Unpacked, NULL };
+    BOOL Elevated = IsElevated();
+    PACKAGEDEPENDENCY_CONTEXT Context, Other;
+    PACKAGE_VERSION Version = { { 0 } };
+    PWSTR Id = NULL, OtherId, Name;
+    HRESULT Result;
+    ULONG Index;
+
+    ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_Process, NULL, 0, &Id), S_OK);
+    if (!Id)
+        return;
+    for (Index = 0; Index < ARRAYSIZE(Marks); Index++)
+    {
+        MarkPackage(Package, Marks[Index]);
+        OtherId = NULL;
+        Result = Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_Process, NULL, 0, &OtherId);
+        ok(Result == (Elevated ? STATEREPOSITORY_E_DEPENDENCY_NOT_RESOLVED : S_OK), "mark %lu: %lx\n", Index, Result);
+        if (OtherId)
+            ok_hex(Delete(OtherId), S_OK);
+        FreeText(OtherId);
+        Name = NULL;
+        ok_hex(Resolve(Id, &Name), S_OK);
+        ok((Name == NULL) == Elevated, "mark %lu: resolved to %ls\n", Index, Name ? Name : L"nothing");
+        FreeText(Name);
+        Context = NULL;
+        Result = Add(Id, 0, 0, &Context, NULL);
+        ok(Result == (Elevated ? STATEREPOSITORY_E_DEPENDENCY_NOT_RESOLVED : S_OK), "mark %lu: %lx\n", Index, Result);
+        if (Context)
+            ok_hex(Remove(Context), S_OK);
+        MarkPackage(Package, &Packed);
+    }
+
+    /* Nor is it added a second time when the package in use was replaced by such a one */
+    Context = AddAs(Id, FULL_NAME);
+    MarkPackage(Package, &Unpacked);
+    Other = NULL;
+    Result = Add(Id, 0, 0, &Other, NULL);
+    ok(Result == (Elevated ? HRESULT_FROM_WIN32(ERROR_ACCESS_DISABLED_BY_POLICY) : S_OK), "got %lx\n", Result);
+    if (Other)
+        ok_hex(Remove(Other), S_OK);
+    MarkPackage(Package, &Packed);
+    if (Context)
+        ok_hex(Remove(Context), S_OK);
+    ok_hex(Delete(Id), S_OK);
+    FreeText(Id);
+}
+
 static
 HANDLE
 OpenChildEvent(
@@ -391,7 +592,10 @@ OpenChildEvent(
     return CreateEventW(NULL, TRUE, FALSE, FullName);
 }
 
-/* A child uses the older package. With "hold" it ends without giving it up, once the parent has looked */
+/*
+ * A child uses the older package. With "hold" it ends without giving it up, once the parent has looked. With "gone"
+ * the parent uses the newer package, which is not installed any more.
+ */
 static
 VOID
 RunChild(
@@ -409,13 +613,21 @@ RunChild(
     CheckLibrary(NULL);
 
     StringCchPrintfW(Id, ARRAYSIZE(Id), L"%S", IdText);
-    CheckResolved(Id, FULL_NAME);
-    Context = AddAs(Id, FULL_NAME);
-    SetEvent(Ready);
-    if (!strcmp(Mode, "hold"))
-        ok_long(WaitForSingleObject(Leave, CHILD_TIMEOUT), WAIT_OBJECT_0);
-    else if (Context)
-        ok_hex(Remove(Context), S_OK);
+    if (!strcmp(Mode, "gone"))
+    {
+        CheckResolved(Id, NEWER_FULL_NAME);
+        ok_hex(Add(Id, 0, 0, &Context, NULL), HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+    }
+    else
+    {
+        CheckResolved(Id, FULL_NAME);
+        Context = AddAs(Id, FULL_NAME);
+        SetEvent(Ready);
+        if (!strcmp(Mode, "hold"))
+            ok_long(WaitForSingleObject(Leave, CHILD_TIMEOUT), WAIT_OBJECT_0);
+        else if (Context)
+            ok_hex(Remove(Context), S_OK);
+    }
     CloseHandle(Ready);
     CloseHandle(Leave);
 }
@@ -467,21 +679,18 @@ TestUpgrade(VOID)
     PACKAGE_VERSION Version = { { 0 } };
     HANDLE Ready, Leave, Child;
     TEMPORARY_PACKAGE Newer;
+    ARTIFACT Artifact;
     CHAR Parent[16];
     PWSTR Id = NULL;
-    HKEY Key;
 
+    if (!CreateArtifact(&Artifact))
+        return;
+    ok_long(CreateNewKey(Artifact.Key), ERROR_SUCCESS);
     StringCchPrintfA(Parent, ARRAYSIZE(Parent), "%lu", GetCurrentProcessId());
     Ready = OpenChildEvent(L"Ready", Parent);
     Leave = OpenChildEvent(L"Leave", Parent);
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, ARTIFACT_KEY, 0, NULL, 0, KEY_READ, NULL, &Key, NULL))
-    {
-        ok(FALSE, "no test key\n");
-        return;
-    }
-    RegCloseKey(Key);
-    ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_RegistryKey,
-                  L"HKEY_CURRENT_USER\\" ARTIFACT_KEY, 0, &Id), S_OK);
+    ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_RegistryKey, Artifact.Text, 0, &Id),
+           S_OK);
     if (Id)
     {
         First = AddAs(Id, FULL_NAME);
@@ -506,9 +715,15 @@ TestUpgrade(VOID)
             SetEvent(Leave);
             EndChild(Child);
             CheckResolved(Id, NEWER_FULL_NAME);
+
+            /* A package that goes away while it is in use is not exchanged for another one */
             First = AddAs(Id, NEWER_FULL_NAME);
-            ok_hex(Remove(First), S_OK);
             RemovePackage(&Newer);
+            CheckResolved(Id, NEWER_FULL_NAME);
+            ok_hex(Add(Id, 0, 0, &Second, NULL), HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+            EndChild(StartChild("gone", Id));
+            ok_hex(Remove(First), S_OK);
+            CheckResolved(Id, FULL_NAME);
         }
         else
         {
@@ -517,9 +732,60 @@ TestUpgrade(VOID)
         ok_hex(Delete(Id), S_OK);
         FreeText(Id);
     }
-    RegDeleteKeyW(HKEY_CURRENT_USER, ARTIFACT_KEY);
+    ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Key), ERROR_SUCCESS);
+    ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Parent), ERROR_SUCCESS);
     CloseHandle(Ready);
     CloseHandle(Leave);
+}
+
+/* The user can write to the key with the packages in use; a name that does not fit the dependency has no effect */
+static
+VOID
+CheckRecords(
+    _In_ PCWSTR Id)
+{
+    static const PCWSTR Foreign[] =
+    {
+        L"LiberNT.DependencyTest_1.0.0.0_neutral__3m4fkjhr2ab88",
+        L"LiberNT.DependencyTest_2.5.0.0_arm__3m4fkjhr2ab88",
+        L"LiberNT.DependencyOther_2.5.0.0_neutral__3m4fkjhr2ab88",
+        L"..\\LiberNT",
+        L"",
+    };
+    PACKAGEDEPENDENCY_CONTEXT Context;
+    FILETIME Start, Exit, Kernel, User;
+    WCHAR Path[160], Value[32];
+    DWORD Disposition;
+    PWSTR Name = NULL;
+    ULONG Index;
+    LONG Error;
+    HKEY Key;
+
+    StringCchPrintfW(Path, ARRAYSIZE(Path), RESOLUTION_KEY L"\\%s", Id);
+    Error = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, REG_OPTION_VOLATILE, KEY_SET_VALUE | KEY_WOW64_64KEY,
+                            NULL, &Key, &Disposition);
+    ok_long(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        return;
+    ok_long(Disposition, REG_CREATED_NEW_KEY);
+    GetProcessTimes(GetCurrentProcess(), &Start, &Exit, &Kernel, &User);
+    StringCchPrintfW(Value, ARRAYSIZE(Value), L"%08lx.%08lx%08lx", GetCurrentProcessId(), Start.dwHighDateTime,
+                     Start.dwLowDateTime);
+    for (Index = 0; Index < ARRAYSIZE(Foreign); Index++)
+    {
+        ok_long(RegSetValueExW(Key, Value, 0, REG_SZ, (const BYTE *)Foreign[Index],
+                               (lstrlenW(Foreign[Index]) + 1) * sizeof(WCHAR)), ERROR_SUCCESS);
+        CheckResolved(Id, FULL_NAME);
+    }
+
+    /* One that fits looks like a package in use, but what the user does not have cannot be added */
+    ok_long(RegSetValueExW(Key, Value, 0, REG_SZ, (const BYTE *)MISSING_FULL_NAME, sizeof(MISSING_FULL_NAME)),
+            ERROR_SUCCESS);
+    ok_hex(Resolve(Id, &Name), S_OK);
+    FreeText(Name);
+    ok_hex(Add(Id, 0, 0, &Context, NULL), HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+    RegCloseKey(Key);
+    ok_long(RegDeleteKeyExW(HKEY_CURRENT_USER, Path, KEY_WOW64_64KEY, 0), ERROR_SUCCESS);
 }
 
 static
@@ -530,19 +796,16 @@ TestLifetime(VOID)
     PACKAGE_VERSION Version = { { 0 } };
     PWSTR Id = NULL, Name = NULL, *Ids = NULL;
     UINT32 Count = 0;
-    HKEY Key;
+    ARTIFACT Artifact;
 
-    ok(FAILED(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_RegistryKey,
-                     L"HKEY_CURRENT_USER\\" ARTIFACT_KEY, 0, &Id)), "a missing key keeps a dependency alive\n");
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, ARTIFACT_KEY, 0, NULL, 0, KEY_READ, NULL, &Key, NULL))
-    {
-        ok(FALSE, "no test key\n");
+    if (!CreateArtifact(&Artifact))
         return;
-    }
-    RegCloseKey(Key);
-
-    ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_RegistryKey,
-                  L"HKEY_CURRENT_USER\\" ARTIFACT_KEY, 0, &Id), S_OK);
+    Version.Major = 2;
+    ok(FAILED(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_RegistryKey, Artifact.Text, 0, &Id)),
+       "a missing key keeps a dependency alive\n");
+    ok_long(CreateNewKey(Artifact.Key), ERROR_SUCCESS);
+    ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_RegistryKey, Artifact.Text, 0, &Id),
+           S_OK);
     if (Id)
     {
         ok_hex(Find(&Criteria, &Count, &Ids), S_OK);
@@ -551,8 +814,9 @@ TestLifetime(VOID)
         ok_hex(Resolve(Id, &Name), S_OK);
         ok(Name && !wcscmp(Name, FULL_NAME), "resolved to %ls\n", Name ? Name : L"nothing");
         FreeText(Name);
+        CheckRecords(Id);
     }
-    RegDeleteKeyW(HKEY_CURRENT_USER, ARTIFACT_KEY);
+    ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Key), ERROR_SUCCESS);
     if (Id)
     {
         ok(FAILED(Resolve(Id, &Name)), "the dependency outlives its key\n");
@@ -560,6 +824,7 @@ TestLifetime(VOID)
         ok_int(Count, 0);
         FreeText(Id);
     }
+    ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Parent), ERROR_SUCCESS);
 }
 
 START_TEST(PackageDependency)
@@ -595,6 +860,7 @@ START_TEST(PackageDependency)
         return;
     }
 
+    TestArtifact();
     TestParameters();
     if (!AddTemporaryPackage(FULL_NAME, PUBLISHER, &Package))
         return;
@@ -602,6 +868,8 @@ START_TEST(PackageDependency)
     TestGraph();
     TestSearch(&Package);
     TestActivation(&Package);
+    TestFramework(&Package);
+    TestUnpacked(&Package);
     TestLifetime();
     TestUpgrade();
     RemovePackage(&Package);

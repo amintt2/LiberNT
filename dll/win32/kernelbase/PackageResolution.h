@@ -9,7 +9,11 @@
 
 LONG LockResolutions(_In_ PSID User, _In_ PCWSTR Sid, _Out_ PHANDLE Lock);
 VOID UnlockResolutions(_In_ HANDLE Lock);
-LONG ReadResolution(_In_ PCWSTR Sid, _In_ PCWSTR Id, _Outptr_result_maybenull_ PWSTR *FullName);
+
+/* The records are in a key of the user, so the reader decides which full names can belong to the dependency */
+typedef BOOL (*PRESOLUTION_FILTER)(_In_ PCWSTR FullName, _In_ const VOID *Context);
+LONG ReadResolution(_In_ PCWSTR Sid, _In_ PCWSTR Id, _In_ PRESOLUTION_FILTER Filter, _In_ const VOID *Context,
+                    _Outptr_result_maybenull_ PWSTR *FullName);
 LONG WriteResolution(_In_ PCWSTR Sid, _In_ PCWSTR Id, _In_ PCWSTR FullName);
 VOID RemoveResolution(_In_ PCWSTR Sid, _In_ PCWSTR Id);
 LONG QueryProcesses(_Outptr_ PSYSTEM_PROCESS_INFORMATION *Processes);
