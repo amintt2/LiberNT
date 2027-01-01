@@ -389,7 +389,7 @@ static VOID RunOnNtfsVolume(VOID (*Test)(WCHAR Letter), VOID (*Removed)(VOID))
 static HANDLE RemovedFile, RemovedDirectory, OpenerThread;
 static WCHAR RemovedDevice[MAX_PATH];
 static volatile LONG StopOpening;
-static LONG VolumeOpens, RemovedMounts;
+static LONG VolumeOpens, RemovedMounts, DismountedOpens;
 
 /* The file system that answers for the open device: a volume no other file system takes is mounted as RAW */
 static BOOL IsNtfs(HANDLE Handle)
@@ -416,16 +416,15 @@ static BOOL IsNtfs(HANDLE Handle)
  * formatted with NTFS, so an open that ends on another file system comes from a
  * mount after the removal, and only a mount gives STATUS_UNRECOGNIZED_VOLUME.
  *
- * The first STATUS_VOLUME_DISMOUNTED of a disk proves nothing: the open may have
- * found the volume just before the removal. That answer comes only once the
- * device has no mounted volume, so a second one is from a new mount.
+ * STATUS_VOLUME_DISMOUNTED proves no mount: an open that still finds the old
+ * volume during its removal or dismount gets it too. It is counted apart, for
+ * information only.
  */
 static DWORD WINAPI OpenRemovedDevice(PVOID Context)
 {
     OBJECT_ATTRIBUTES Attributes;
     IO_STATUS_BLOCK IoStatus;
     UNICODE_STRING Name;
-    BOOL Dismounted = FALSE;
     NTSTATUS Status;
     HANDLE Handle;
 
@@ -443,10 +442,10 @@ static DWORD WINAPI OpenRemovedDevice(PVOID Context)
                 InterlockedIncrement(&RemovedMounts);
             NtClose(Handle);
         }
-        else if (Status == STATUS_UNRECOGNIZED_VOLUME || (Status == STATUS_VOLUME_DISMOUNTED && Dismounted))
+        else if (Status == STATUS_UNRECOGNIZED_VOLUME)
             InterlockedIncrement(&RemovedMounts);
         else if (Status == STATUS_VOLUME_DISMOUNTED)
-            Dismounted = TRUE;
+            InterlockedIncrement(&DismountedOpens);
         SwitchToThread();
     }
     return 0;
@@ -516,13 +515,18 @@ START_TEST(NtfsRemovedVolume)
     ULONG Round;
 
     RemovedMounts = 0;
+    DismountedOpens = 0;
 
     for (Round = 0; Round < 5; Round++)
     {
         RunOnNtfsVolume(HoldFiles, CloseHeldFiles);
-        trace("round %lu: %ld mounts of a removed disk so far\n", Round, RemovedMounts);
+        trace("round %lu: %ld certain mounts of a removed disk, %ld opens answered dismounted so far\n",
+              Round, RemovedMounts, DismountedOpens);
     }
     /* The time in which a removed device can still be opened is short, so all rounds may miss it */
     if (!RemovedMounts)
-        skip("no open was seen to mount a removed disk, so the mount during a removal is not tested\n");
+    {
+        skip("no open was certain to mount a removed disk (%ld were answered dismounted), "
+             "so the mount during a removal is not tested\n", DismountedOpens);
+    }
 }
