@@ -65,9 +65,10 @@
 @ stdcall MFCreateTopoLoader(ptr)
 @ stdcall MFCreateTopology(ptr)
 @ stdcall MFCreateTopologyNode(long ptr)
-@ stub MFCreateTranscodeProfile
-@ stub MFCreateTranscodeSinkActivate
-@ stub MFCreateTranscodeTopology
+@ stdcall MFCreateTranscodeProfile(ptr)
+@ stdcall MFCreateTranscodeSinkActivate(ptr)
+@ stdcall MFCreateTranscodeTopology(ptr wstr ptr ptr)
+@ stdcall MFCreateTranscodeTopologyFromByteStream(ptr ptr ptr ptr)
 @ stub MFCreateUrlmonSchemePlugin
 @ stdcall MFCreateVideoRenderer(ptr ptr)
 @ stdcall MFCreateVideoRendererActivate(long ptr)

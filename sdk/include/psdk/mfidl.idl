@@ -125,6 +125,43 @@ typedef enum _MF_TRANSCODE_ADJUST_PROFILE_FLAGS
     MF_TRANSCODE_ADJUST_PROFILE_USE_SOURCE_ATTRIBUTES = 1,
 } MF_TRANSCODE_ADJUST_PROFILE_FLAGS;
 
+typedef struct _MF_TRANSCODE_SINK_INFO
+{
+    DWORD dwVideoStreamID;
+    IMFMediaType *pVideoMediaType;
+    DWORD dwAudioStreamID;
+    IMFMediaType *pAudioMediaType;
+} MF_TRANSCODE_SINK_INFO;
+
+[
+    object,
+    uuid(4adfdba3-7ab0-4953-a62b-461e7ff3da1e),
+    local
+]
+interface IMFTranscodeProfile : IUnknown
+{
+    HRESULT SetAudioAttributes(IMFAttributes *attributes);
+    HRESULT GetAudioAttributes(IMFAttributes **attributes);
+    HRESULT SetVideoAttributes(IMFAttributes *attributes);
+    HRESULT GetVideoAttributes(IMFAttributes **attributes);
+    HRESULT SetContainerAttributes(IMFAttributes *attributes);
+    HRESULT GetContainerAttributes(IMFAttributes **attributes);
+}
+
+[
+    object,
+    uuid(8cffcd2e-5a03-4a3a-aff7-edcd107c620e),
+    local
+]
+interface IMFTranscodeSinkInfoProvider : IUnknown
+{
+    HRESULT SetOutputFile(LPCWSTR file);
+    HRESULT SetOutputByteStream(IMFActivate *activate);
+    HRESULT SetProfile(IMFTranscodeProfile *profile);
+    HRESULT GetSinkInfo(MF_TRANSCODE_SINK_INFO *info);
+}
+
+
 typedef enum _MF_VIDEO_PROCESSOR_ALGORITHM_TYPE
 {
     MF_VIDEO_PROCESSOR_ALGORITHM_DEFAULT = 0,
@@ -737,6 +774,10 @@ cpp_quote("HRESULT WINAPI MFGetTopoNodeCurrentType(IMFTopologyNode *node, DWORD 
 cpp_quote("HRESULT WINAPI MFShutdownObject(IUnknown *object);")
 cpp_quote("HRESULT WINAPI MFCreateTrackedSample(IMFTrackedSample **sample);")
 cpp_quote("HRESULT WINAPI MFRequireProtectedEnvironment(IMFPresentationDescriptor *pd);")
+cpp_quote("HRESULT WINAPI MFCreateTranscodeProfile(IMFTranscodeProfile **ppTranscodeProfile);")
+cpp_quote("HRESULT WINAPI MFCreateTranscodeSinkActivate(IMFActivate **ppActivate);")
+cpp_quote("HRESULT WINAPI MFCreateTranscodeTopology(IMFMediaSource *pSrc, LPCWSTR pwszOutputFilePath, IMFTranscodeProfile *pProfile, IMFTopology **ppTranscodeTopo);")
+cpp_quote("HRESULT WINAPI MFCreateTranscodeTopologyFromByteStream(IMFMediaSource *pSrc, IMFByteStream *pOutputStream, IMFTranscodeProfile *pProfile, IMFTopology **ppTranscodeTopo);")
 cpp_quote("HRESULT WINAPI MFTranscodeGetAudioOutputAvailableTypes(REFGUID subtype, DWORD flags,")
 cpp_quote("        IMFAttributes *config, IMFCollection **types);")
 cpp_quote("HRESULT WINAPI MFCreateDeviceSource(IMFAttributes *, IMFMediaSource **);")
@@ -2119,13 +2160,6 @@ cpp_quote("    DWORD dwLyricsLen;")
 cpp_quote("};")
 cpp_quote("#pragma pack(pop)")
 cpp_quote("")
-cpp_quote("struct _MF_TRANSCODE_SINK_INFO")
-cpp_quote("{")
-cpp_quote("    DWORD dwVideoStreamID;")
-cpp_quote("    IMFMediaType *pVideoMediaType;")
-cpp_quote("    DWORD dwAudioStreamID;")
-cpp_quote("    IMFMediaType *pAudioMediaType;")
-cpp_quote("};")
 cpp_quote("")
 cpp_quote("struct _MF_VIDEO_SPHERICAL_VIEWDIRECTION")
 cpp_quote("{")
@@ -3096,23 +3130,6 @@ cpp_quote("")
 cpp_quote("")
 cpp_quote("")
 cpp_quote("")
-cpp_quote("typedef struct IMFTranscodeProfile IMFTranscodeProfile;")
-cpp_quote("")
-cpp_quote("struct IMFTranscodeProfileVtbl")
-cpp_quote("{")
-cpp_quote("    HRESULT (WINAPI *QueryInterface)(IMFTranscodeProfile *, const IID *const , void **);")
-cpp_quote("    ULONG (WINAPI *AddRef)(IMFTranscodeProfile *);")
-cpp_quote("    ULONG (WINAPI *Release)(IMFTranscodeProfile *);")
-cpp_quote("    HRESULT (WINAPI *SetAudioAttributes)(IMFTranscodeProfile *, IMFAttributes *);")
-cpp_quote("    HRESULT (WINAPI *GetAudioAttributes)(IMFTranscodeProfile *, IMFAttributes **);")
-cpp_quote("    HRESULT (WINAPI *SetVideoAttributes)(IMFTranscodeProfile *, IMFAttributes *);")
-cpp_quote("    HRESULT (WINAPI *GetVideoAttributes)(IMFTranscodeProfile *, IMFAttributes **);")
-cpp_quote("    HRESULT (WINAPI *SetContainerAttributes)(IMFTranscodeProfile *, IMFAttributes *);")
-cpp_quote("    HRESULT (WINAPI *GetContainerAttributes)(IMFTranscodeProfile *, IMFAttributes **);")
-cpp_quote("};")
-cpp_quote("")
-cpp_quote("typedef struct IMFTranscodeSinkInfoProvider IMFTranscodeSinkInfoProvider;")
-cpp_quote("")
 cpp_quote("typedef struct IMFTrustedInput IMFTrustedInput;")
 cpp_quote("")
 cpp_quote("struct IMFTrustedInputVtbl")
@@ -3191,18 +3208,6 @@ cpp_quote("typedef enum _MF_TOPONODE_DRAIN_MODE MF_TOPONODE_DRAIN_MODE;")
 cpp_quote("")
 cpp_quote("typedef enum _MF_TOPONODE_FLUSH_MODE MF_TOPONODE_FLUSH_MODE;")
 cpp_quote("")
-cpp_quote("typedef struct _MF_TRANSCODE_SINK_INFO MF_TRANSCODE_SINK_INFO;")
-cpp_quote("")
-cpp_quote("struct IMFTranscodeSinkInfoProviderVtbl")
-cpp_quote("{")
-cpp_quote("    HRESULT (WINAPI *QueryInterface)(IMFTranscodeSinkInfoProvider *, const IID *const , void **);")
-cpp_quote("    ULONG (WINAPI *AddRef)(IMFTranscodeSinkInfoProvider *);")
-cpp_quote("    ULONG (WINAPI *Release)(IMFTranscodeSinkInfoProvider *);")
-cpp_quote("    HRESULT (WINAPI *SetOutputFile)(IMFTranscodeSinkInfoProvider *, LPCWSTR);")
-cpp_quote("    HRESULT (WINAPI *SetOutputByteStream)(IMFTranscodeSinkInfoProvider *, IMFActivate *);")
-cpp_quote("    HRESULT (WINAPI *SetProfile)(IMFTranscodeSinkInfoProvider *, IMFTranscodeProfile *);")
-cpp_quote("    HRESULT (WINAPI *GetSinkInfo)(IMFTranscodeSinkInfoProvider *, MF_TRANSCODE_SINK_INFO *);")
-cpp_quote("};")
 cpp_quote("")
 cpp_quote("typedef struct _MF_VIDEO_SPHERICAL_VIEWDIRECTION MF_VIDEO_SPHERICAL_VIEWDIRECTION;")
 cpp_quote("")
@@ -3418,10 +3423,6 @@ cpp_quote("HRESULT MFCreateSensorProfileCollection(IMFSensorProfileCollection **
 cpp_quote("HRESULT MFCreateSensorStream(DWORD StreamId, IMFAttributes *pAttributes, IMFCollection *pMediaTypeCollection, IMFSensorStream **ppStream);")
 cpp_quote("HRESULT MFCreateStreamOnMFByteStream(IMFByteStream *pByteStream, IStream **ppStream);")
 cpp_quote("HRESULT MFCreateStreamOnMFByteStreamEx(IMFByteStream *pByteStream, const IID *const riid, void **ppv);")
-cpp_quote("HRESULT MFCreateTranscodeProfile(IMFTranscodeProfile **ppTranscodeProfile);")
-cpp_quote("HRESULT MFCreateTranscodeSinkActivate(IMFActivate **ppActivate);")
-cpp_quote("HRESULT MFCreateTranscodeTopology(IMFMediaSource *pSrc, LPCWSTR pwszOutputFilePath, IMFTranscodeProfile *pProfile, IMFTopology **ppTranscodeTopo);")
-cpp_quote("HRESULT MFCreateTranscodeTopologyFromByteStream(IMFMediaSource *pSrc, IMFByteStream *pOutputStream, IMFTranscodeProfile *pProfile, IMFTopology **ppTranscodeTopo);")
 cpp_quote("HRESULT MFDeserializePresentationDescriptor(DWORD cbData, BYTE *pbData, IMFPresentationDescriptor **ppPD);")
 cpp_quote("HRESULT MFGetLocalId(const BYTE *verifier, UINT32 size, LPWSTR *id);")
 cpp_quote("HRESULT MFGetSystemId(IMFSystemId **ppId);")
