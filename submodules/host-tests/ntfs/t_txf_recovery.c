@@ -18,6 +18,7 @@ typedef struct
 {
     BOOLEAN Used, Directory, ReadOnly, Opened;
     WCHAR Path[48];
+    PCWSTR Long; /* The long name, if this is only the short one of the same link */
     ULONGLONG Id;
     ULONG Size;
     UCHAR Data[2048];
@@ -86,6 +87,25 @@ static NODE *Add(PCUNICODE_STRING Path, ULONGLONG Id, BOOLEAN Directory)
     Node->Directory = Directory;
     Node->Id = Id;
     return Node;
+}
+
+static PCWSTR LinkName(const NODE *Node)
+{
+    return Node->Long ? Node->Long : Node->Path;
+}
+
+/* Both names of a link go together */
+static VOID RemoveLink(NODE *Node)
+{
+    WCHAR Name[ARRAYSIZE(Node->Path)];
+    ULONG Index;
+
+    wcscpy(Name, LinkName(Node));
+    for (Index = 0; Index < ARRAYSIZE(Nodes); Index++)
+    {
+        if (Nodes[Index].Used && !wcscmp(LinkName(&Nodes[Index]), Name))
+            Nodes[Index].Used = FALSE;
+    }
 }
 
 static NODE *AddFile(PCWSTR Path, ULONGLONG Id, UCHAR Data)
@@ -224,7 +244,7 @@ NTSTATUS NTAPI ZwClose(HANDLE Handle)
 
     HOST_CHECK(Open->Node && Open->Node->Used);
     if (Open->Delete)
-        Open->Node->Used = FALSE;
+        RemoveLink(Open->Node);
     Open->Node = NULL;
     return STATUS_SUCCESS;
 }
@@ -252,6 +272,10 @@ NTSTATUS NTAPI ZwQueryInformationFile(HANDLE Handle, PIO_STATUS_BLOCK Io, PVOID 
             break;
         case FileStreamInformation:
             Io->Information = 0;
+            break;
+        case FileNormalizedNameInformation:
+            ((PFILE_NAME_INFORMATION)Data)->FileNameLength = wcslen(LinkName(Node)) * sizeof(WCHAR);
+            RtlCopyMemory(((PFILE_NAME_INFORMATION)Data)->FileName, LinkName(Node), wcslen(LinkName(Node)) * sizeof(WCHAR));
             break;
         case FileNameInformation:
             ((PFILE_NAME_INFORMATION)Data)->FileNameLength = wcslen(Node->Path) * sizeof(WCHAR);
@@ -285,12 +309,17 @@ static NTSTATUS SetName(NODE *Node, PFILE_RENAME_INFORMATION Rename, BOOLEAN Lin
             return STATUS_SUCCESS;
         if (Existing->Directory || Existing->Opened || (Existing->ReadOnly && !IgnoreReadOnly))
             return STATUS_ACCESS_DENIED;
-        Existing->Used = FALSE;
+        RemoveLink(Existing);
     }
     if (Link)
         Add(&Path, Node->Id, FALSE);
     else
+    {
+        RemoveLink(Node);
+        Node->Used = TRUE;
+        Node->Long = NULL;
         RtlCopyMemory(Node->Path, Buffer, sizeof(Buffer));
+    }
     return STATUS_SUCCESS;
 }
 
@@ -595,6 +624,7 @@ typedef struct
     PCWSTR Name;
     ULONGLONG Old; /* The file the name has before; 51 is the source itself */
     BOOLEAN ReadOnly, Unpaired;
+    BOOLEAN Short; /* The name is the short one of the source. The file keeps both, as after a rename outside. */
 } PAIR;
 
 static VOID SetPair(const PAIR *Pair, PNTFS_TXF_TRANSACTION Txf, PNTFS_TXF_CHANGE Changes)
@@ -603,6 +633,8 @@ static VOID SetPair(const PAIR *Pair, PNTFS_TXF_TRANSACTION Txf, PNTFS_TXF_CHANG
     AddFile(L"\\", 5, 0);
     AddFile(STAGING, 6, 0);
     AddFile(Pair->Name, Pair->Old, 'o')->ReadOnly = Pair->ReadOnly;
+    if (Pair->Short)
+        Lookup(Pair->Name)->Long = L"\\source";
     AddFile(L"\\source", 51, 'n');
     NtfsTxfFreeString(&Volume.TxfDeviceName);
     NtfsTxfInitializeVolume(&Volume);
@@ -629,7 +661,7 @@ static BOOLEAN PairBefore(const PAIR *Pair)
 
 static BOOLEAN PairAfter(const PAIR *Pair)
 {
-    return Is(Pair->Name, 51) && Is(L"\\source", Pair->Kind == NtfsTxfLinked ? 51 : 0);
+    return Is(Pair->Name, 51) && Is(L"\\source", Pair->Kind == NtfsTxfLinked || Pair->Short ? 51 : 0);
 }
 
 /* The system stops at each call, or has no memory at each allocation. Commit: in the commit itself, not in a replay */
@@ -702,6 +734,8 @@ static VOID CheckPairs(VOID)
         {"link of one character", NtfsTxfLinked, L"\\t", 50},
         {"rename to another name of the file", NtfsTxfRenamed, L"\\target", 51},
         {"link to another name of the file", NtfsTxfLinked, L"\\target", 51},
+        {"rename to the short name of the file", NtfsTxfRenamed, L"\\target", 51, .Short = TRUE},
+        {"link to the short name of the file", NtfsTxfLinked, L"\\target", 51, .Short = TRUE},
     };
     static const PAIR Old = {"a log of an older driver", NtfsTxfRenamed, L"\\target", 50, .Unpaired = TRUE};
     PNTFS_TXF_LOG_HEADER Log;

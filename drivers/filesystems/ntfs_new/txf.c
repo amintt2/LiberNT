@@ -1188,6 +1188,7 @@ NtfsTxfCopyStreams(_In_ PVolumeContextBlock VolCB,
 static
 NTSTATUS
 NtfsTxfQueryPath(_In_ HANDLE File,
+                 _In_ FILE_INFORMATION_CLASS Class,
                  _Out_ PUNICODE_STRING Path)
 {
     PFILE_NAME_INFORMATION Info;
@@ -1200,7 +1201,7 @@ NtfsTxfQueryPath(_In_ HANDLE File,
     Info = ExAllocatePoolWithTag(PagedPool, Size, TAG_NTFS_TXF);
     if (!Info)
         return STATUS_INSUFFICIENT_RESOURCES;
-    Status = ZwQueryInformationFile(File, &IoStatus, Info, Size, FileNameInformation);
+    Status = ZwQueryInformationFile(File, &IoStatus, Info, Size, Class);
     if (NT_SUCCESS(Status) && (Info->FileNameLength == 0 || Info->FileNameLength > MAXUSHORT - sizeof(WCHAR)))
         Status = STATUS_OBJECT_NAME_INVALID;
     if (NT_SUCCESS(Status))
@@ -1212,6 +1213,37 @@ NtfsTxfQueryPath(_In_ HANDLE File,
         Status = NtfsTxfCopy(Path, &Name);
     }
     ExFreePoolWithTag(Info, TAG_NTFS_TXF);
+    return Status;
+}
+
+/* Whether the two are the long and the short name of one link, which go together when either is deleted */
+static
+NTSTATUS
+NtfsTxfSameLink(_In_ PVolumeContextBlock VolCB,
+                _In_ PCUNICODE_STRING First,
+                _In_ PCUNICODE_STRING Second,
+                _Out_ PBOOLEAN Same)
+{
+    PCUNICODE_STRING Given[] = { First, Second };
+    UNICODE_STRING Paths[2] = { { 0 } };
+    HANDLE Handle;
+    ULONG Index;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    *Same = FALSE;
+    for (Index = 0; NT_SUCCESS(Status) && Index < ARRAYSIZE(Given); Index++)
+    {
+        Status = NtfsTxfOpen(VolCB, Given[Index], FILE_READ_ATTRIBUTES, 0, FILE_OPEN, FILE_OPEN_REPARSE_POINT, &Handle);
+        if (NT_SUCCESS(Status))
+        {
+            Status = NtfsTxfQueryPath(Handle, FileNormalizedNameInformation, &Paths[Index]);
+            ZwClose(Handle);
+        }
+    }
+    if (NT_SUCCESS(Status))
+        *Same = NtfsTxfEqual(&Paths[0], &Paths[1]);
+    NtfsTxfFreeString(&Paths[0]);
+    NtfsTxfFreeString(&Paths[1]);
     return Status;
 }
 
@@ -1279,7 +1311,7 @@ NtfsTxfCopyData(_In_ PVolumeContextBlock VolCB,
     if (NT_SUCCESS(Status))
         Status = NtfsTxfCopyBytes(SourceHandle, TargetHandle, Buffer);
     if (NT_SUCCESS(Status))
-        Status = Target ? NtfsTxfCopy(&TargetPath, Target) : NtfsTxfQueryPath(TargetHandle, &TargetPath);
+        Status = Target ? NtfsTxfCopy(&TargetPath, Target) : NtfsTxfQueryPath(TargetHandle, FileNameInformation, &TargetPath);
     if (NT_SUCCESS(Status))
         Status = NtfsTxfCopyStreams(VolCB, SourceHandle, Source, TargetHandle, &TargetPath, IntoExisting, Buffer);
     if (NT_SUCCESS(Status))
@@ -1739,6 +1771,7 @@ NtfsTxfApplyReplace(_In_ PVolumeContextBlock VolCB,
     NTFS_TXF_INFO Info;
     NTSTATUS Status;
     BOOLEAN Link = Kind == NtfsTxfLinked;
+    BOOLEAN Same;
 
     ASSERT(Kind == NtfsTxfRenamed || Kind == NtfsTxfLinked);
     Status = NtfsTxfQuery(VolCB, Name, &Info);
@@ -1758,6 +1791,10 @@ NtfsTxfApplyReplace(_In_ PVolumeContextBlock VolCB,
 
     if (Replaced == Identity)
     {
+        /* A file whose only link has both names keeps them, as after a rename outside of a transaction */
+        Status = NtfsTxfSameLink(VolCB, Name, Source, &Same);
+        if (!NT_SUCCESS(Status) || Same)
+            return Status;
         /* A rename to another name of the same file, which the file system does not replace. Source keeps the file. */
         Status = NtfsTxfDeleteOne(VolCB, Name);
         if (NT_SUCCESS(Status))
@@ -3351,6 +3388,69 @@ NtfsTxfRenameParent(_In_ PFileContextBlock FileCB,
     return Status;
 }
 
+/* The name on the volume of what the transaction sees under Name, empty if the transaction itself gave it that name */
+static
+NTSTATUS
+NtfsTxfNameBefore(_In_ PNTFS_TXF_TRANSACTION Txf,
+                  _In_ PCUNICODE_STRING Name,
+                  _Out_ PUNICODE_STRING Before)
+{
+    PLIST_ENTRY Entry;
+    UNICODE_STRING Path;
+    NTSTATUS Status = NtfsTxfCopy(Before, Name);
+
+    ExAcquireFastMutex(&Txf->VolCB->TxfMutex);
+    for (Entry = Txf->Changes.Blink; NT_SUCCESS(Status) && Entry != &Txf->Changes; Entry = Entry->Blink)
+    {
+        PNTFS_TXF_CHANGE Change = CONTAINING_RECORD(Entry, NTFS_TXF_CHANGE, Link);
+
+        if (Change->Kind != NtfsTxfCreated && Change->Kind != NtfsTxfRenamed && Change->Kind != NtfsTxfLinked)
+            continue;
+        if (NtfsTxfEqual(&Change->Name, Before))
+        {
+            Before->Length = 0;
+            break;
+        }
+        if (Change->Kind == NtfsTxfRenamed && NtfsTxfUnder(&Change->Name, Before))
+        {
+            Status = NtfsTxfJoin(&Path, &Change->Source, NULL, Before->Buffer + Change->Name.Length / sizeof(WCHAR),
+                                 Before->Length - Change->Name.Length);
+            NtfsTxfFreeString(Before);
+            *Before = Path;
+        }
+    }
+    ExReleaseFastMutex(&Txf->VolCB->TxfMutex);
+    return Status;
+}
+
+/*
+ * A file whose long and short name are one link cannot be renamed from one to the other outside of a transaction. In one
+ * it cannot either: the name that has to go first would take the other with it.
+ */
+static
+NTSTATUS
+NtfsTxfCheckOwnName(_In_ PNTFS_TXF_TRANSACTION Txf,
+                    _In_ PCUNICODE_STRING OldName,
+                    _In_ PCUNICODE_STRING NewName)
+{
+    UNICODE_STRING Old, New = { 0 };
+    BOOLEAN Same = FALSE;
+    NTSTATUS Status;
+
+    Status = NtfsTxfNameBefore(Txf, OldName, &Old);
+    if (NT_SUCCESS(Status))
+        Status = NtfsTxfNameBefore(Txf, NewName, &New);
+    if (NT_SUCCESS(Status) && Old.Length && New.Length)
+    {
+        Status = NtfsTxfSameLink(Txf->VolCB, &Old, &New, &Same);
+        if (NtfsTxfNotFound(Status))
+            Status = STATUS_SUCCESS;
+    }
+    NtfsTxfFreeString(&Old);
+    NtfsTxfFreeString(&New);
+    return Same ? STATUS_OBJECT_NAME_COLLISION : Status;
+}
+
 NTSTATUS
 NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
               _Inout_ PFileContextBlock FileCB,
@@ -3429,7 +3529,9 @@ NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
             ExReleaseFastMutex(&VolCB->TxfMutex);
             /* Another name of the same file is not replaced */
             Replaces = !TargetIdentity || TargetIdentity != NtfsTxfIdentity(FileCB);
-            if (Replaces)
+            if (!Replaces && !Link)
+                Status = NtfsTxfCheckOwnName(Txf, &OldName, &NewName);
+            else if (Replaces)
                 Status = NtfsTxfCheckReplaced(VolCB, FileCB, &Parent, &TargetPhysical, Link, RenameFlags, AccessMode);
             if (!NT_SUCCESS(Status))
                 NOTHING;

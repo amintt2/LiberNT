@@ -22,6 +22,7 @@ typedef struct
     ULONG Attributes;
     ACCESS_MASK Denied;
     FileRecordHeader Header;
+    PCWSTR Long; /* The long name, if this is only the short one of the same link */
 } NODE;
 
 enum { Top, Folder, Source, Target, Copy, OtherName, Staging, NewFile };
@@ -42,7 +43,7 @@ typedef struct
 {
     PCSTR What;
     NTSTATUS Status;
-    BOOLEAN Keep, Kernel, Restore, Backup, Directory, Open, Staged, Moved, Taken, Again, New, SourceDirectory;
+    BOOLEAN Keep, Kernel, Restore, Backup, Directory, Open, Staged, Moved, Taken, Again, New, SourceDirectory, Short, Renamed;
     ULONG Flags, Attributes, CopyAttributes;
     ACCESS_MASK Denied, ParentDenied, CopyDenied;
 } REQUEST;
@@ -143,6 +144,13 @@ NTSTATUS NTAPI ZwQueryInformationFile(HANDLE Handle, PIO_STATUS_BLOCK Io, PVOID 
     RtlZeroMemory(Data, Length);
     if (Class == FileStandardInformation)
         ((PFILE_STANDARD_INFORMATION)Data)->Directory = ((NODE *)Handle)->Directory;
+    else if (Class == FileNormalizedNameInformation)
+    {
+        PCWSTR Path = ((NODE *)Handle)->Long ? ((NODE *)Handle)->Long : ((NODE *)Handle)->Path;
+
+        ((PFILE_NAME_INFORMATION)Data)->FileNameLength = wcslen(Path) * sizeof(WCHAR);
+        RtlCopyMemory(((PFILE_NAME_INFORMATION)Data)->FileName, Path, wcslen(Path) * sizeof(WCHAR));
+    }
     else
         ((PFILE_INTERNAL_INFORMATION)Data)->IndexNumber.QuadPart = REFERENCE(((NODE *)Handle)->Number);
     return STATUS_SUCCESS;
@@ -183,7 +191,8 @@ static VOID Run(const REQUEST *Request, BOOLEAN Link)
     union { FILE_RENAME_INFORMATION Rename; FILE_LINK_INFORMATION Link; UCHAR Bytes[128]; } Buffer = {{{{ 0 }}}};
     const ULONG Outstanding = HostPoolAllocations - HostPoolFrees;
     PCWSTR OldPath = Request->Moved ? L"\\moved\\source" : L"\\dir\\source";
-    PCWSTR NewPath = Request->Moved ? L"\\moved\\target" : Request->Again ? L"\\dir\\again" : L"\\dir\\target";
+    PCWSTR NewPath = Request->Again ? (Request->Moved ? L"\\moved\\again" : L"\\dir\\again") :
+                     Request->Moved ? L"\\moved\\target" : L"\\dir\\target";
     UNICODE_STRING OldName, NewName, Parent, Leaf;
     KPROCESSOR_MODE Mode = Request->Kernel ? KernelMode : UserMode;
     NTFS_TXF_TRANSACTION Txf = { .VolCB = &Volume }, Other = { .VolCB = &Volume, .ActiveThread = (PVOID)1 };
@@ -206,6 +215,7 @@ static VOID Run(const REQUEST *Request, BOOLEAN Link)
     Nodes[Target].Denied = Request->Denied;
     Nodes[Folder].Denied = Request->ParentDenied;
     Nodes[Source].Directory = Request->SourceDirectory;
+    Nodes[OtherName].Long = Request->Short ? L"\\dir\\source" : NULL;
     /* What callers may do in the staging directory says nothing about the directory the name goes to */
     Nodes[Staging].Denied = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
     Nodes[Copy].Attributes = Request->CopyAttributes;
@@ -248,6 +258,8 @@ static VOID Run(const REQUEST *Request, BOOLEAN Link)
     if (Request->Moved)
         Record(&Txf, NtfsTxfRenamed, L"\\moved", L"\\dir", L"\\dir", Nodes[Folder].Number, TRUE);
 
+    if (Request->Renamed)
+        Record(&Txf, NtfsTxfRenamed, L"\\dir\\source", L"\\dir\\first", L"\\dir\\first", Nodes[Source].Number, FALSE);
     if (Request->New)
         Record(&Txf, NtfsTxfCreated, L"\\dir\\source", NULL, STAGED_SOURCE, Nodes[NewFile].Number, FALSE);
 
@@ -378,6 +390,13 @@ int main(void)
         {"both directories", STATUS_ACCESS_DENIED, .SourceDirectory = TRUE, .Directory = TRUE},
         {"a directory, no right to add one", STATUS_ACCESS_DENIED, .SourceDirectory = TRUE, .ParentDenied = FILE_ADD_SUBDIRECTORY},
         {"POSIX, its own other name", STATUS_SUCCESS, .Flags = Posix, .Again = TRUE},
+        {"its own other name in a moved directory", STATUS_SUCCESS, .Again = TRUE, .Moved = TRUE},
+        /* As outside of a transaction. To give the file the name, the commit would have to delete both first. */
+        {"its own short name", STATUS_OBJECT_NAME_COLLISION, .Again = TRUE, .Short = TRUE},
+        {"POSIX, its own short name", STATUS_OBJECT_NAME_COLLISION, .Flags = Posix, .Again = TRUE, .Short = TRUE},
+        {"its own short name in a moved directory", STATUS_OBJECT_NAME_COLLISION, .Again = TRUE, .Short = TRUE, .Moved = TRUE},
+        /* The short name went with the long one when the transaction renamed the file */
+        {"the short name it had", STATUS_SUCCESS, .Again = TRUE, .Short = TRUE, .Renamed = TRUE},
     };
     static const REQUEST Link[] =
     {
@@ -396,7 +415,11 @@ int main(void)
         }
     }
     for (Index = 0; Index < ARRAYSIZE(Rename); Index++)
+    {
         Run(&Rename[Index], FALSE);
+        if (Rename[Index].Again)
+            RunWithoutMemory(&Rename[Index], FALSE);
+    }
     for (Index = 0; Index < ARRAYSIZE(Link); Index++)
         Run(&Link[Index], TRUE);
     return HOST_CHECK_DONE();

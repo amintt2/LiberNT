@@ -619,6 +619,9 @@ int main(void)
         {{"a directory over an open file with POSIX semantics", L"\\dir\\source", L"\\dir\\target", .Directory = TRUE,
           .OverFile = TRUE, .Posix = TRUE, .Open = TRUE}, STATUS_NOT_A_DIRECTORY},
         {{"a directory over a directory", L"\\dir\\source", L"\\dir\\target", .Directory = TRUE}, STATUS_ACCESS_DENIED},
+        /* t_txf_rename.c expects the same of a transaction */
+        {{"a file over its own short name", L"\\dir\\source of a long name", L"\\dir\\target", .Alias = L"\\dir\\SOURCE~1",
+          .ShortNames = TRUE}, STATUS_OBJECT_NAME_COLLISION},
     };
     static const REPLACE ReadOnly[] =
     {
