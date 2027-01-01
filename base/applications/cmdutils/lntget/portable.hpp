@@ -18,7 +18,6 @@ Status InstallPortable(const PackageRecord &package, const InstallerEntry &insta
                        bool machineScope);
 Status UninstallPortable(const ArpEntry &entry);
 Status RemoveRegistration(const ArpEntry &entry);
-Status ReadFileRecord(HANDLE file, std::wstring &record);
 Status CreateStartLink(const std::wstring &link, const std::wstring &target);
 std::wstring KnownFolder(int folder);
 std::wstring InstallDate();

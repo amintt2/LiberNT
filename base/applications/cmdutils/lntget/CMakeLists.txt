@@ -16,6 +16,7 @@ list(APPEND SOURCE
     main.cpp
     manifest.cpp
     opqueue.cpp
+    places.cpp
     portable.cpp
     scrollclip.cpp
     source.cpp

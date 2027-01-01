@@ -12,14 +12,7 @@
 #include "../include/shellfixture.h"
 
 static const WCHAR g_Home[] = L"shell:::{679F85CB-0220-4080-B29B-5540CC05AAB6}";
-static const WCHAR g_Advanced[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
 static WCHAR g_Dir[MAX_PATH], g_Recent[MAX_PATH], g_Token[FIXTURE_TOKEN];
-
-static void
-SetTrack(DWORD Track)
-{
-    SHSetValueW(HKEY_CURRENT_USER, g_Advanced, L"Start_TrackDocs", REG_DWORD, &Track, sizeof(Track));
-}
 
 static BOOL
 MakeFile(PCWSTR Dir, PCWSTR Prefix, DWORD Attributes, WCHAR (*Path)[MAX_PATH])
@@ -192,9 +185,9 @@ TestShown(IShellFolder2 *Home)
         ok(FindInHome(Home, SHCONTF_NONFOLDERS, Path[0], NULL, NULL) >= 0, "The other file left Home\n");
     }
 
-    SetTrack(0);
+    ok(FixtureTrackDocs(0), "Recent files cannot be turned off\n");
     ok(FindInHome(Home, SHCONTF_NONFOLDERS, Path[0], NULL, NULL) < 0, "Home shows recent files although they are off\n");
-    SetTrack(1);
+    ok(FixtureTrackDocs(1), "Recent files cannot be turned on\n");
     DeleteFileW(Path[0]);
     ok(FindInHome(Home, SHCONTF_NONFOLDERS, Path[0], NULL, NULL) < 0, "Home shows a file that is gone\n");
     DeleteFileW(Path[1]);
@@ -276,10 +269,8 @@ START_TEST(HomeRecentFiles)
 {
     CComHeapPtr<ITEMIDLIST> Pidl;
     CComPtr<IShellFolder2> Home;
-    FIXTURE_RECENT Recent = {};
+    FIXTURE_USER User = {};
     PWSTR Documents = NULL;
-    DWORD Track = 0, Size = sizeof(Track);
-    BOOL HadTrack;
     HRESULT hr;
 
     ok_hex(OleInitialize(NULL), S_OK);
@@ -295,21 +286,15 @@ START_TEST(HomeRecentFiles)
         ok(FALSE, "No folder for the test: %lu\n", GetLastError());
     else
     {
-        HadTrack = SHGetValueW(HKEY_CURRENT_USER, g_Advanced, L"Start_TrackDocs", NULL, &Track, &Size) == ERROR_SUCCESS;
-        if (FixtureFolder(g_Dir, L"recent", &g_Recent) && FixtureRecentBegin(&Recent, g_Recent))
+        if (FixtureFolder(g_Dir, L"recent", &g_Recent) && FixtureUserBegin(&User, g_Recent))
         {
-            SetTrack(1);
             TestShown(Home);
             TestLocked(Home);
             TestHidden(Home);
-            if (HadTrack)
-                SetTrack(Track);
-            else
-                SHDeleteValueW(HKEY_CURRENT_USER, g_Advanced, L"Start_TrackDocs");
         }
         else
             ok(FALSE, "The recent links have no folder of their own: %lu\n", GetLastError());
-        FixtureRecentEnd(&Recent);
+        ok(FixtureUserEnd(&User), "The settings of the test are left\n");
         FixtureRemoveFolder(g_Dir);
     }
     CoTaskMemFree(Documents);

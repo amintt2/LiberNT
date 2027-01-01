@@ -15,13 +15,13 @@
 #define FIXTURE_DEADLINE_MS 60000
 
 static const WCHAR FixtureShellFolders[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders";
+static const WCHAR FixtureAdvanced[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
 
-typedef struct _FIXTURE_RECENT
+typedef struct _FIXTURE_USER
 {
-    BYTE Data[2 * MAX_PATH * sizeof(WCHAR)];
-    DWORD Size, Type;
-    BOOL HadValue, Active;
-} FIXTURE_RECENT;
+    WCHAR Path[64];
+    HKEY Key;
+} FIXTURE_USER;
 
 /* Twelve random digits: a name that nobody else has */
 static inline BOOL
@@ -83,41 +83,65 @@ FixtureKey(HKEY Root, REGSAM View, PCWSTR Path, HKEY *Key)
     return Disposition == REG_CREATED_NEW_KEY;
 }
 
-/* Recent links go to this folder of the test until FixtureRecentEnd */
 static inline BOOL
-FixtureRecentBegin(FIXTURE_RECENT *Recent, PCWSTR Folder)
+FixtureTrackDocs(DWORD Track)
 {
-    WCHAR Path[MAX_PATH];
-    HKEY Key;
-    LONG Error;
-
-    ZeroMemory(Recent, sizeof(*Recent));
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, FixtureShellFolders, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &Key) != ERROR_SUCCESS)
-        return FALSE;
-    Recent->Size = sizeof(Recent->Data);
-    Error = RegQueryValueExW(Key, L"Recent", NULL, &Recent->Type, Recent->Data, &Recent->Size);
-    Recent->HadValue = Error == ERROR_SUCCESS;
-    if (Error == ERROR_SUCCESS || Error == ERROR_FILE_NOT_FOUND)
-        Recent->Active = RegSetValueExW(Key, L"Recent", 0, REG_SZ, (const BYTE *)Folder,
-                                        (lstrlenW(Folder) + 1) * sizeof(WCHAR)) == ERROR_SUCCESS;
-    RegCloseKey(Key);
-    return Recent->Active && SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, Path)) &&
-           !lstrcmpiW(Path, Folder);
+    return RegSetKeyValueW(HKEY_CURRENT_USER, FixtureAdvanced, L"Start_TrackDocs", REG_DWORD, &Track, sizeof(Track)) == ERROR_SUCCESS;
 }
 
-static inline void
-FixtureRecentEnd(FIXTURE_RECENT *Recent)
+/* FALSE: this process still has the other settings, or the key of the test is left */
+static inline BOOL
+FixtureUserEnd(FIXTURE_USER *User)
 {
-    HKEY Key;
+    if (!User->Key)
+        return TRUE;
+    RegCloseKey(User->Key);
+    User->Key = NULL;
+    return RegOverridePredefKey(HKEY_CURRENT_USER, NULL) == ERROR_SUCCESS &&
+           RegDeleteTreeW(HKEY_CURRENT_USER, User->Path) == ERROR_SUCCESS;
+}
 
-    if (!Recent->Active || RegOpenKeyExW(HKEY_CURRENT_USER, FixtureShellFolders, 0, KEY_SET_VALUE, &Key) != ERROR_SUCCESS)
-        return;
-    if (Recent->HadValue)
-        RegSetValueExW(Key, L"Recent", 0, Recent->Type, Recent->Data, Recent->Size);
-    else
-        RegDeleteValueW(Key, L"Recent");
-    RegCloseKey(Key);
-    Recent->Active = FALSE;
+/*
+ * From here to FixtureUserEnd this process has settings of its own, with its recent links in Recent if there is one. The settings and
+ * the links of the user are neither read nor written, so a test that is stopped has nothing to restore.
+ */
+static inline BOOL
+FixtureUserBegin(FIXTURE_USER *User, PCWSTR Recent)
+{
+    WCHAR Token[FIXTURE_TOKEN], Path[MAX_PATH];
+
+    ZeroMemory(User, sizeof(*User));
+    if (!FixtureToken(&Token) ||
+        FAILED(StringCchPrintfW(User->Path, _countof(User->Path), L"Software\\LiberNT.ApiTest.%s", Token)) ||
+        !FixtureKey(HKEY_CURRENT_USER, 0, User->Path, &User->Key))
+        return FALSE;
+    if (RegOverridePredefKey(HKEY_CURRENT_USER, User->Key) != ERROR_SUCCESS)
+    {
+        RegCloseKey(User->Key);
+        User->Key = NULL;
+        RegDeleteKeyW(HKEY_CURRENT_USER, User->Path);
+        return FALSE;
+    }
+    if (!Recent)
+        return TRUE;
+    return RegSetKeyValueW(HKEY_CURRENT_USER, FixtureShellFolders, L"Recent", REG_SZ, Recent,
+                           (lstrlenW(Recent) + 1) * sizeof(WCHAR)) == ERROR_SUCCESS && FixtureTrackDocs(1) &&
+           SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, Path)) && !lstrcmpiW(Path, Recent);
+}
+
+/* Whether files of the volume of Path skip the recycle bin. Only after FixtureUserBegin, or it is the setting of the user. */
+static inline BOOL
+FixtureNukeOnDelete(const FIXTURE_USER *User, PCWSTR Path, DWORD Nuke)
+{
+    WCHAR Drive[] = { Path[0], L':', L'\\', UNICODE_NULL }, Key[128];
+    DWORD Serial;
+
+    return User->Key && Path[0] && Path[1] == L':' &&
+           GetVolumeInformationW(Drive, NULL, 0, &Serial, NULL, NULL, NULL, 0) &&
+           SUCCEEDED(StringCchPrintfW(Key, _countof(Key),
+                                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\%04X-%04X",
+                                      LOWORD(Serial), HIWORD(Serial))) &&
+           RegSetKeyValueW(HKEY_CURRENT_USER, Key, L"NukeOnDelete", REG_DWORD, &Nuke, sizeof(Nuke)) == ERROR_SUCCESS;
 }
 
 static inline BOOL
