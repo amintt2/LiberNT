@@ -2236,7 +2236,7 @@ public:
             if (!m_More.Create(m_hWnd, Text))
                 return;
         }
-        m_More.SetWindowPos(HWND_TOP, Left, 0, StripCell(), Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        m_More.SetWindowPos(m_TaskBar.m_hWnd, Left, 0, StripCell(), Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
     VOID UpdateStripButtons()

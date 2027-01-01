@@ -763,7 +763,7 @@ CheckFilesNavSelection(PFN_APPLY pApply, PCWSTR Theme, BOOL Highlight)
     if (Tree)
     {
         COLORREF Fill, Ink = CLR_INVALID;
-        LONG X, Y, Far = -1;
+        LONG X, Y, LabelLeft, LabelRight, Far = -1;
         HDC Dc;
 
         RECT Row = { 0 };
@@ -796,9 +796,11 @@ CheckFilesNavSelection(PFN_APPLY pApply, PCWSTR Theme, BOOL Highlight)
                 }
             }
         }
+        LabelLeft = MulDiv(53, GetDeviceCaps(Dc, LOGPIXELSX), 96);
+        LabelRight = MulDiv(180, GetDeviceCaps(Dc, LOGPIXELSX), 96);
         for (Y = max(Top, 0L); Y < Bottom && Top >= 0; Y++)
         {
-            for (X = 40; X < 180; X++)
+            for (X = LabelLeft; X < LabelRight; X++)
             {
                 COLORREF Pixel = GetPixel(Dc, X, Y);
 
@@ -810,6 +812,8 @@ CheckFilesNavSelection(PFN_APPLY pApply, PCWSTR Theme, BOOL Highlight)
             }
         }
         ReleaseDC(Tree, Dc);
+        ok(Fill != CLR_INVALID && Ink != CLR_INVALID && Far > 0,
+           "Under %ls no label ink was found in the selected row, fill 0x%06lx, ink 0x%06lx\n", Theme, Fill, Ink);
         if (Highlight)
         {
             ok(Fill == Colors.Accent,

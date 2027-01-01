@@ -4918,8 +4918,17 @@ CompareWithReference(char *Text, const char *const *Reference, PCSTR What, PCSTR
             Differences++;
             break;
         }
-        if (strcmp(Line, Reference[Index]) && Differences++ < 10)
-            ok(0, "%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
+        if (strcmp(Line, Reference[Index]))
+        {
+            if (Differences++ < 10)
+                ok(0, "%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
+            else if (winetest_debug > 0)
+            {
+                winetest_print_lock();
+                winetest_print_location("%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
+                winetest_print_unlock();
+            }
+        }
         Index++;
     }
     ok(Reference[Index] == NULL, "%s %s: the results stop before the recorded result '%s'\n", What, Mode,
@@ -5562,6 +5571,105 @@ TestAuroraeGlyphSizes(VOID)
     }
 }
 
+static BOOL
+IsNearColor(COLORREF Pixel, COLORREF Expected)
+{
+    return Pixel != CLR_INVALID && abs(GetRValue(Pixel) - GetRValue(Expected)) <= 2 &&
+           abs(GetGValue(Pixel) - GetGValue(Expected)) <= 2 && abs(GetBValue(Pixel) - GetBValue(Expected)) <= 2;
+}
+
+static VOID
+TestFrameGlassBlend(HWND Window)
+{
+    /* The Earzu tint 238,245,254 at 209/255 over each backdrop */
+    static const struct
+    {
+        PCSTR Name;
+        INT Brush;
+        COLORREF Backdrop, Expected;
+    } Cases[] = {
+        { "black", BLACK_BRUSH, RGB(0, 0, 0), RGB(195, 201, 208) },
+        { "white", WHITE_BRUSH, RGB(255, 255, 255), RGB(241, 247, 254) },
+    };
+    WNDCLASSW Class = { 0 };
+    TITLEBARINFOEX Bar = { sizeof(Bar) };
+    WINDOWINFO Info = { sizeof(Info) };
+    POINT Points[2];
+    HWND Back;
+
+    Class.lpfnWndProc = DefWindowProcW;
+    Class.hInstance = GetModuleHandleW(NULL);
+    Class.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    Class.lpszClassName = L"LntGlassBackdrop";
+    RegisterClassW(&Class);
+    /* The blur reaches 64 pixels at most, the backdrop 150 pixels past the window */
+    Back = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, Class.lpszClassName, L"", WS_POPUP, 10, 10,
+                           600, 500, NULL, NULL, Class.hInstance, NULL);
+    ok(Back != NULL, "The backdrop window could not be created\n");
+    if (!Back)
+    {
+        UnregisterClassW(Class.lpszClassName, Class.hInstance);
+        return;
+    }
+    ShowWindow(Back, SW_SHOWNOACTIVATE);
+    ok(SetWindowPos(Window, HWND_TOPMOST, 160, 160, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE),
+       "The window could not be placed over the backdrop\n");
+    GetWindowInfo(Window, &Info);
+    SendMessageW(Window, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Bar);
+    Points[0].x = Info.cxWindowBorders + 2;
+    Points[0].y = ((LONG)Info.cyWindowBorders + Info.rcClient.top - Info.rcWindow.top) / 2;
+    Points[1].x = Bar.rgrect[5].left - Info.rcWindow.left + 2;
+    Points[1].y = Bar.rgrect[5].top - Info.rcWindow.top + 2;
+    for (UINT i = 0; i < _countof(Cases); i++)
+    {
+        COLORREF Own[2] = { CLR_INVALID, CLR_INVALID }, Shown[2] = { CLR_INVALID, CLR_INVALID }, Behind = CLR_INVALID;
+        BOOL Composited = TRUE, Blended = FALSE;
+        LONG Opacity;
+
+        SetClassLongPtrW(Back, GCLP_HBRBACKGROUND, (LONG_PTR)GetStockObject(Cases[i].Brush));
+        RedrawWindow(Back, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+        RedrawWindow(Window, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+        /* A window DC gives the unblended key while DWM does not answer in time, so the read is repeated */
+        for (UINT Try = 0; Try < 40 && !Blended; Try++)
+        {
+            HDC Dc, Screen;
+
+            if (FAILED(DwmIsCompositionEnabled(&Composited)) || !Composited)
+                break;
+            if (Try)
+                Sleep(25);
+            DwmFlush();
+            Dc = GetWindowDC(Window);
+            Screen = GetDC(NULL);
+            Behind = GetPixel(Screen, 30, 30);
+            Blended = Behind == Cases[i].Backdrop;
+            for (UINT j = 0; j < _countof(Points); j++)
+            {
+                Own[j] = GetPixel(Dc, Points[j].x, Points[j].y);
+                Shown[j] = GetPixel(Screen, Info.rcWindow.left + Points[j].x, Info.rcWindow.top + Points[j].y);
+                Blended = Blended && IsNearColor(Own[j], Cases[i].Expected) && IsNearColor(Shown[j], Cases[i].Expected);
+            }
+            ReleaseDC(NULL, Screen);
+            ReleaseDC(Window, Dc);
+        }
+        if (!Blended && (FAILED(DwmIsCompositionEnabled(&Composited)) || !Composited))
+        {
+            skip("Desktop composition went off, so the frame has no glass\n");
+            break;
+        }
+        Opacity = (LONG)(ULONG_PTR)GetPropW(Window, DWM_PROP_BACKDROP_OPACITY) - 1;
+        ok(abs(Opacity - 209) <= 1, "Over %s the frame glass has the opacity %ld instead of 209\n", Cases[i].Name, Opacity);
+        ok(Behind == Cases[i].Backdrop, "The %s backdrop is %06lx on the screen\n", Cases[i].Name, Behind);
+        ok(Blended,
+           "Over %s the title bar is %06lx before the icon and %06lx behind the close button, on the screen %06lx and "
+           "%06lx, instead of the glass %06lx\n",
+           Cases[i].Name, Own[0], Own[1], Shown[0], Shown[1], Cases[i].Expected);
+    }
+    SetWindowPos(Window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    DestroyWindow(Back);
+    UnregisterClassW(Class.lpszClassName, Class.hInstance);
+}
+
 static VOID
 TestAuroraeDecoration(VOID)
 {
@@ -5820,26 +5928,7 @@ TestAuroraeDecoration(VOID)
                (size_t)GetPropW(Window, DWM_PROP_SYSTEM_BACKDROP_TYPE),
                (size_t)GetPropW(Window, DWM_PROP_BACKDROP_REGION), (size_t)GetPropW(Window, DWM_PROP_BACKDROP_GLASS),
                (size_t)GetPropW(Window, DWM_PROP_BACKDROP_COLOR));
-            {
-                TITLEBARINFOEX Bar = { sizeof(Bar) };
-                WINDOWINFO Info = { sizeof(Info) };
-                COLORREF Key = (COLORREF)((ULONG_PTR)GetPropW(Window, DWM_PROP_BACKDROP_COLOR) - 1), Left, Corner;
-                LONG Middle;
-                HDC Dc;
-
-                RedrawWindow(Window, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
-                GetWindowInfo(Window, &Info);
-                SendMessageW(Window, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Bar);
-                Middle = (LONG)Info.cyWindowBorders + (Info.rcClient.top - Info.rcWindow.top - (LONG)Info.cyWindowBorders) / 2;
-                Dc = GetWindowDC(Window);
-                Left = GetPixel(Dc, (INT)Info.cxWindowBorders + 2, Middle);
-                Corner = GetPixel(Dc, Bar.rgrect[5].left - Info.rcWindow.left + 2, Bar.rgrect[5].top - Info.rcWindow.top + 2);
-                ReleaseDC(Window, Dc);
-                ok(Left == Key && Corner == Key,
-                   "The title bar of a window that extends its frame is %06lx before the icon and %06lx behind the close "
-                   "button instead of the glass key %06lx\n",
-                   Left, Corner, Key);
-            }
+            TestFrameGlassBlend(Window);
             {
                 static const PCWSTR Props[] = { DWM_PROP_SYSTEM_BACKDROP_TYPE, DWM_PROP_BACKDROP_REGION,
                                                 DWM_PROP_BACKDROP_GLASS, DWM_PROP_BACKDROP_COLOR,
