@@ -2383,10 +2383,11 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
 #ifdef __LIBERNT__
     if (binding_desc)
     {
+        async_call_data->server_binding = pRpcMsg->Handle;
         if (binding_desc->flag)
-            **(handle_t **)ARG_FROM_OFFSET(args, binding_desc->offset) = pRpcMsg->Handle;
+            *(handle_t **)ARG_FROM_OFFSET(args, binding_desc->offset) = &async_call_data->server_binding;
         else
-            *(handle_t *)ARG_FROM_OFFSET(args, binding_desc->offset) = pRpcMsg->Handle;
+            *(handle_t *)ARG_FROM_OFFSET(args, binding_desc->offset) = async_call_data->server_binding;
     }
 #endif
 

@@ -243,6 +243,8 @@ struct async_call_data
     BOOL cancelled;
     /* server: the request that is answered later */
     struct _RpcDeferredCall *deferred_call;
+    /* server: what a routine with a pointer to its binding handle gets the address of */
+    handle_t server_binding;
     /* correlation cache */
     ULONG_PTR NdrCorrCache[256];
 };

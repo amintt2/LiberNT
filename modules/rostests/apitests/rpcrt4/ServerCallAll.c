@@ -19,7 +19,7 @@
 #define PACKET_BIND 11
 #define PACKET_BIND_ACK 12
 
-/* What MIDL generates for: long Add([in] handle_t Binding, [in] long A, [in] long B); and for its [async] form */
+/* What MIDL generates for: long Add([in] handle_t Binding, [in] long A, [in] long B); and for its [async] forms */
 #define STACK(n) (UCHAR)((n) * sizeof(void *)), 0
 #define ASYNC_OFFSET 38
 static const UCHAR ProcFormat[] =
@@ -39,10 +39,18 @@ static const UCHAR ProcFormat[] =
     0x48, 0x00, STACK(2), 0x08, 0,
     0x48, 0x00, STACK(3), 0x08, 0,
     0x70, 0x00, STACK(4), 0x08, 0,
+
+    0x00, 0x48, 0, 0, 0, 0,
+    2, 0, STACK(5),
+    0x32, 0x01, STACK(1),           /* the routine gets a pointer to the handle */
+    16, 0, 8, 0, 0x84, 3,
+    0x48, 0x00, STACK(2), 0x08, 0,
+    0x48, 0x00, STACK(3), 0x08, 0,
+    0x70, 0x00, STACK(4), 0x08, 0,
     0
 };
-C_ASSERT(sizeof(ProcFormat) == 2 * ASYNC_OFFSET + 1);
-static const unsigned short ProcOffsets[] = { 0, ASYNC_OFFSET };
+C_ASSERT(sizeof(ProcFormat) == 3 * ASYNC_OFFSET + 1);
+static const unsigned short ProcOffsets[] = { 0, ASYNC_OFFSET, 2 * ASYNC_OFFSET };
 static const UCHAR TypeFormat[] = { 0, 0, 0 };
 
 #define NDR_SYNTAX \
@@ -154,7 +162,37 @@ DispatchAsync(PRPC_MESSAGE Message)
         SetEvent(Returned);
 }
 
-static const SERVER_ROUTINE Routines[] = { (SERVER_ROUTINE)Add, (SERVER_ROUTINE)AddAsync };
+static struct
+{
+    PRPC_ASYNC_STATE Async;
+    handle_t Expected;
+    handle_t *Binding;
+    HANDLE Returned;
+} PointerCall;
+
+static void
+AddAsyncPointer(PRPC_ASYNC_STATE Async, handle_t *Binding, long A, long B)
+{
+    ok(A == 1200 && B == 34, "got %ld and %ld\n", A, B);
+    ok(Binding != NULL, "no pointer to the binding\n");
+    if (Binding)
+        ok(*Binding == PointerCall.Expected, "the binding is %p, expected %p\n", *Binding, PointerCall.Expected);
+    PointerCall.Binding = Binding;
+    PointerCall.Async = Async;
+}
+
+static void __RPC_STUB
+DispatchAsyncPointer(PRPC_MESSAGE Message)
+{
+    PointerCall.Expected = Message->Handle;
+    AsyncStub(Message);
+    SetEvent(PointerCall.Returned);
+}
+
+static const SERVER_ROUTINE Routines[] =
+{
+    (SERVER_ROUTINE)Add, (SERVER_ROUTINE)AddAsync, (SERVER_ROUTINE)AddAsyncPointer
+};
 
 static BOOL
 SendAll(SOCKET Socket, const void *Data, int Size)
@@ -325,6 +363,53 @@ TestOverlappingCalls(void)
     }
 }
 
+/* The handle stays where the routine found it until the call is answered. */
+static void
+TestBindingPointer(void)
+{
+    BYTE Packet[512] = { 0 };
+    long Reply = 1234;
+    RPC_STATUS Status;
+    SOCKET Socket;
+    DWORD Wait;
+    int Type;
+
+    PointerCall.Returned = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ok(PointerCall.Returned != NULL, "CreateEventW failed: %lu\n", GetLastError());
+    if (!PointerCall.Returned)
+        return;
+    Socket = Connect();
+    if (Socket == INVALID_SOCKET)
+    {
+        CloseHandle(PointerCall.Returned);
+        return;
+    }
+
+    ok(SendCall(Socket, 2, 2, 1200, 34), "send failed: %d\n", WSAGetLastError());
+    Wait = WaitForSingleObject(PointerCall.Returned, TEST_TIMEOUT);
+    ok(Wait == WAIT_OBJECT_0, "the stub did not return: %lu\n", Wait);
+    if (Wait == WAIT_OBJECT_0)
+    {
+        ok(PointerCall.Async != NULL, "the routine was not called\n");
+        if (PointerCall.Async)
+        {
+            if (PointerCall.Binding)
+            {
+                ok(*PointerCall.Binding == PointerCall.Expected, "the binding is %p, expected %p\n",
+                   *PointerCall.Binding, PointerCall.Expected);
+            }
+            Status = RpcAsyncCompleteCall(PointerCall.Async, &Reply);
+            ok(Status == RPC_S_OK, "RpcAsyncCompleteCall returned %ld\n", Status);
+            Type = ReceivePacket(Socket, Packet, sizeof(Packet));
+            ok(Type == PACKET_RESPONSE, "the server answered with %d\n", Type);
+            ok(*(LONG *)(Packet + 24) == 1234, "got %ld\n", *(LONG *)(Packet + 24));
+        }
+        /* A call that is still on its way uses the event. */
+        CloseHandle(PointerCall.Returned);
+    }
+    closesocket(Socket);
+}
+
 typedef struct _UNSUBSCRIPTION
 {
     handle_t Binding;
@@ -429,8 +514,8 @@ TestDeferredCalls(void)
 
 START_TEST(ServerCallAll)
 {
-    static RPC_DISPATCH_FUNCTION Functions[3];
-    static RPC_DISPATCH_TABLE DispatchTable = { 2, Functions };
+    static RPC_DISPATCH_FUNCTION Functions[4];
+    static RPC_DISPATCH_TABLE DispatchTable = { 3, Functions };
     static RPC_SERVER_INTERFACE Interface;
     static MIDL_STUB_DESC StubDesc;
     static MIDL_SERVER_INFO Server;
@@ -475,6 +560,7 @@ START_TEST(ServerCallAll)
 
     AsyncStub = Functions[1];
     Functions[1] = DispatchAsync;
+    Functions[2] = DispatchAsyncPointer;
 
     Interface.Length = sizeof(Interface);
     Interface.InterfaceId = InterfaceId;
@@ -496,6 +582,7 @@ START_TEST(ServerCallAll)
     TestAnswer(0, 1200, 34, 1234);
     ok(AddCount == 1, "the routine ran %ld times\n", AddCount);
     TestAnswer(1, 77, 0, 77);
+    TestBindingPointer();
     TestOverlappingCalls();
     TestDeferredCalls();
 
