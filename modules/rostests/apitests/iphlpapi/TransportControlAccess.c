@@ -9,10 +9,13 @@
 #include <winsock2.h>
 #include <tdiinfo.h>
 #include <tcpioctl.h>
+#include <libernt/drivers/qosmark.h>
+#include <libernt/drivers/udprecv.h>
 #define NTOS_MODE_USER
 #include <ndk/iofuncs.h>
 #include <ndk/obfuncs.h>
 #include <ndk/rtlfuncs.h>
+#include <tdi.h>
 
 /* No link, transport or address has this number, so a request that is let through finds nothing to change */
 #define NO_SUCH_INSTANCE 0x7FFFFFF0
@@ -58,6 +61,102 @@ static NTSTATUS delete_address(HANDLE File)
                                  &Context, sizeof(Context), NULL, 0);
 }
 
+static NTSTATUS set_option(HANDLE File, ULONG Type, ULONG Option, ULONG Value)
+{
+    struct
+    {
+        TCP_REQUEST_SET_INFORMATION_EX Request;
+        ULONG Space;
+    } Input;
+    IO_STATUS_BLOCK Iosb;
+
+    ZeroMemory(&Input, sizeof(Input));
+    Input.Request.ID.toi_entity.tei_entity = CL_TL_ENTITY;
+    Input.Request.ID.toi_class = INFO_CLASS_PROTOCOL;
+    Input.Request.ID.toi_type = Type;
+    Input.Request.ID.toi_id = Option;
+    Input.Request.BufferSize = sizeof(Value);
+    CopyMemory(Input.Request.Buffer, &Value, sizeof(Value));
+    return NtDeviceIoControlFile(File, NULL, NULL, NULL, &Iosb, IOCTL_TCP_SET_INFORMATION_EX,
+                                 &Input, sizeof(Input), NULL, 0);
+}
+
+/* Opens an address object for a free UDP port on 127.0.0.1 */
+static NTSTATUS open_udp_address(PHANDLE File)
+{
+    union
+    {
+        FILE_FULL_EA_INFORMATION Ea;
+        UCHAR Bytes[FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + TDI_TRANSPORT_ADDRESS_LENGTH + 1 + sizeof(TA_IP_ADDRESS)];
+    } Buffer;
+    OBJECT_ATTRIBUTES Attributes;
+    IO_STATUS_BLOCK Iosb;
+    UNICODE_STRING Name;
+    TA_IP_ADDRESS Address;
+
+    ZeroMemory(&Address, sizeof(Address));
+    Address.TAAddressCount = 1;
+    Address.Address[0].AddressLength = TDI_ADDRESS_LENGTH_IP;
+    Address.Address[0].AddressType = TDI_ADDRESS_TYPE_IP;
+    Address.Address[0].Address[0].in_addr = htonl(INADDR_LOOPBACK);
+    ZeroMemory(&Buffer, sizeof(Buffer));
+    Buffer.Ea.EaNameLength = TDI_TRANSPORT_ADDRESS_LENGTH;
+    Buffer.Ea.EaValueLength = sizeof(Address);
+    CopyMemory(Buffer.Ea.EaName, TdiTransportAddress, TDI_TRANSPORT_ADDRESS_LENGTH + 1);
+    CopyMemory(Buffer.Ea.EaName + TDI_TRANSPORT_ADDRESS_LENGTH + 1, &Address, sizeof(Address));
+
+    RtlInitUnicodeString(&Name, L"\\Device\\Udp");
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    return NtCreateFile(File, FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE, &Attributes, &Iosb, NULL, 0,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT,
+                        &Buffer, sizeof(Buffer));
+}
+
+/* The receive window and the DSCP mark are set by AFD only. Other options of an own address stay available. */
+static void test_kernel_options(void)
+{
+    int Size = 32 * 1024;
+    NTSTATUS Status;
+    WSADATA Data;
+    HANDLE File;
+    SOCKET Socket;
+
+    Status = open_udp_address(&File);
+    ok(Status == STATUS_SUCCESS, "The address object returned %#lx\n", Status);
+    if (NT_SUCCESS(Status))
+    {
+        Status = set_option(File, INFO_TYPE_ADDRESS_OBJECT, AO_OPTION_TTL, 64);
+        ok(Status == STATUS_SUCCESS, "The TTL returned %#lx\n", Status);
+        Status = set_option(File, INFO_TYPE_ADDRESS_OBJECT, AO_OPTION_UDP_RECEIVE_WINDOW, 0);
+        ok(Status == STATUS_ACCESS_DENIED, "The receive window returned %#lx\n", Status);
+        Status = set_option(File, INFO_TYPE_ADDRESS_OBJECT, AO_OPTION_QOS_DSCP, 46);
+        ok(Status == STATUS_ACCESS_DENIED, "The DSCP mark returned %#lx\n", Status);
+        Status = set_option(File, INFO_TYPE_CONNECTION, TCP_SOCKET_QOS_DSCP, 46);
+        ok(Status == STATUS_ACCESS_DENIED, "The DSCP mark of a connection returned %#lx\n", Status);
+        NtClose(File);
+    }
+
+    if (WSAStartup(MAKEWORD(2, 2), &Data))
+    {
+        skip("No Winsock\n");
+        return;
+    }
+    Socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    ok(Socket != INVALID_SOCKET, "socket failed, error %d\n", WSAGetLastError());
+    if (Socket != INVALID_SOCKET)
+    {
+        struct sockaddr_in Address = {0};
+
+        Address.sin_family = AF_INET;
+        Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ok(!bind(Socket, (struct sockaddr *)&Address, sizeof(Address)), "bind failed, error %d\n", WSAGetLastError());
+        ok(!setsockopt(Socket, SOL_SOCKET, SO_RCVBUF, (const char *)&Size, sizeof(Size)),
+           "SO_RCVBUF failed, error %d\n", WSAGetLastError());
+        closesocket(Socket);
+    }
+    WSACleanup();
+}
+
 START_TEST(TransportControlAccess)
 {
     static const PCWSTR Open[] = {L"\\Device\\Udp", L"\\Device\\RawIp", L"\\Device\\Ip", L"\\Device\\Ip6"};
@@ -72,6 +171,8 @@ START_TEST(TransportControlAccess)
         skip("The transport devices of this system are not under test\n");
         return;
     }
+
+    test_kernel_options();
 
     for (i = 0; i < ARRAYSIZE(Open); i++)
     {
