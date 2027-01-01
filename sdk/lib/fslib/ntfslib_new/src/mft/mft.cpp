@@ -571,34 +571,15 @@ ExtendMftDataToAllocation(
     {
         return STATUS_FILE_CORRUPT_ERROR;
     }
-    Position =
-        DataAttribute->NonResident.DataSize;
     RecordBytes =
         DataAttribute->NonResident.AllocatedSize -
         DataAttribute->NonResident.AllocatedSize %
             FileRecordSize;
 
-    while (Position < RecordBytes)
-    {
-        LARGE_INTEGER Offset;
-        ULONG Length = (ULONG)min(
-            RecordBytes - Position,
-            (ULONGLONG)sizeof(Zeroes));
-
-        if (Position > NTFS_MAX_SIGNED_OFFSET)
-            return STATUS_FILE_TOO_LARGE;
-        Offset.QuadPart = (LONGLONG)Position;
-        Status = MFTFile->WriteFileData(
-            TypeData,
-            NULL,
-            const_cast<PUCHAR>(Zeroes),
-            &Length,
-            &Offset);
-        if (!NT_SUCCESS(Status))
-            return Status;
-        Position += Length;
-    }
-
+    /*
+     * The bitmap first: one that is longer than $DATA is valid, but one that
+     * is too short for it stops every later allocation.
+     */
     BitmapAttribute =
         MFTFile->GetAttribute(TypeBitmap, NULL);
     if (!BitmapAttribute)
@@ -618,6 +599,29 @@ ExtendMftDataToAllocation(
         Offset.QuadPart = (LONGLONG)Position;
         Status = MFTFile->WriteFileData(
             TypeBitmap,
+            NULL,
+            const_cast<PUCHAR>(Zeroes),
+            &Length,
+            &Offset);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Position += Length;
+    }
+
+    Position =
+        DataAttribute->NonResident.DataSize;
+    while (Position < RecordBytes)
+    {
+        LARGE_INTEGER Offset;
+        ULONG Length = (ULONG)min(
+            RecordBytes - Position,
+            (ULONGLONG)sizeof(Zeroes));
+
+        if (Position > NTFS_MAX_SIGNED_OFFSET)
+            return STATUS_FILE_TOO_LARGE;
+        Offset.QuadPart = (LONGLONG)Position;
+        Status = MFTFile->WriteFileData(
+            TypeData,
             NULL,
             const_cast<PUCHAR>(Zeroes),
             &Length,
@@ -818,6 +822,16 @@ MasterFileTable::AllocateFileRecord(
     BitmapAttribute = MFTFile->GetAttribute(TypeBitmap, NULL);
     ASSERT(BitmapAttribute != NULL);
     BitmapDataLength = GetAttributeDataSize(BitmapAttribute);
+    if (StagedWrites* Writes = DiskVolume->CurrentStagedWrites())
+    {
+        /* Growth changes the cached $MFT record and its runs, which cannot be taken back. */
+        if (Candidate >= RecordCount ||
+            ALIGN_UP_BY((Candidate + 8) / 8, sizeof(ULONGLONG)) > BitmapDataLength)
+        {
+            Writes->NeedsFileRecord = TRUE;
+            return STATUS_DISK_FULL;
+        }
+    }
     if (Candidate < RecordCount)
         FreeRecordHint = Candidate + 1;
 

@@ -652,6 +652,62 @@ NtfsMasterFileTableRenameFileEx(
 }
 
 NTSTATUS
+NtfsMasterFileTableReplaceFile(
+    _In_ PNtfsMasterFileTable Mft,
+    _In_reads_(OldQueryLength) PWCHAR OldQuery,
+    _In_ ULONG OldQueryLength,
+    _In_reads_(NewQueryLength) PWCHAR NewQuery,
+    _In_ ULONG NewQueryLength,
+    _In_ BOOLEAN Link,
+    _In_ BOOLEAN ReplaceDirectory,
+    _In_opt_ PCWSTR ShortName,
+    _In_ ULONG ShortNameLength,
+    _In_opt_ PNtfsFileRecord CanonicalRecord,
+    _In_ BOOLEAN KeepUnlinkedRecord,
+    _Out_opt_ PBOOLEAN RecordDeleted)
+{
+    PWCHAR TerminatedOld = NULL;
+    PWCHAR TerminatedNew = NULL;
+    NTSTATUS Status;
+
+    if (RecordDeleted)
+        *RecordDeleted = FALSE;
+    if (!Mft)
+        return STATUS_INVALID_PARAMETER;
+    if (CanonicalRecord)
+        NTFS_FILE_RECORD_OPERATION(CanonicalRecord);
+    Status = NtfsCopyTerminatedQuery(
+        OldQuery,
+        OldQueryLength,
+        &TerminatedOld);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtfsCopyTerminatedQuery(
+            NewQuery,
+            NewQueryLength,
+            &TerminatedNew);
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Status =
+            reinterpret_cast<PMasterFileTable>(Mft)->
+                ReplaceFile(
+                    TerminatedOld,
+                    TerminatedNew,
+                    Link,
+                    ReplaceDirectory,
+                    ShortName,
+                    ShortNameLength,
+                    reinterpret_cast<PFileRecord>(CanonicalRecord),
+                    KeepUnlinkedRecord,
+                    RecordDeleted);
+    }
+    delete[] TerminatedNew;
+    delete[] TerminatedOld;
+    return Status;
+}
+
+NTSTATUS
 NtfsMasterFileTableCreateHardLink(
     _In_ PNtfsMasterFileTable Mft,
     _In_reads_(ExistingQueryLength)

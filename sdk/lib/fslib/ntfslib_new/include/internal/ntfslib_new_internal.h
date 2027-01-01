@@ -132,6 +132,10 @@ NtfsAcquireMutex(_Inout_ PFAST_MUTEX Mutex);
 void
 NtfsReleaseMutex(_Inout_ PFAST_MUTEX Mutex);
 
+/* Tells the calling thread from every other one; never NULL. */
+void*
+NtfsCurrentThread(void);
+
 void*
 NtfsReadPointerAcquire(_In_ void* const volatile* Source);
 
@@ -560,6 +564,7 @@ NtfsFlushVolumeContext(_In_opt_ void* Context);
 #define TAG_LOG_FILE_SERVICE 'LgFS'
 #define TAG_BTREE 'BTRE'
 #define TAG_SECURITY 'NTSD'
+#define TAG_STAGED_WRITES 'NTSW'
 
 #define NTFS_SECURITY_CACHE_ENTRIES 16
 
@@ -610,6 +615,77 @@ typedef struct _NtfsLookupSlot
     BOOLEAN Private;
     NtfsIndexEntryTable Table;
 } NtfsLookupSlot, *PNtfsLookupSlot;
+
+/* A piece of the volume some staged writes changed. */
+typedef struct _NtfsStagedBlock
+{
+    struct _NtfsStagedBlock* Next;
+    ULONGLONG Offset;
+    ULONG Length;
+    /* The last write that changed a sector, counted from one; zero if none did. See StagedWrites::RemovesNames. */
+    ULONG LastWrite[8];
+    /* One bit a sector. */
+    UCHAR WrittenSectors;
+    /* Length bytes as they were before the stage, then Length bytes as it leaves them. */
+    UCHAR Images[1];
+} NtfsStagedBlock, *PNtfsStagedBlock;
+
+/*
+ * Holds back every write one thread makes to a volume, so that an operation
+ * runs to its end, with every check and every allocation, before the volume
+ * changes. Reads of that thread see the held writes; no other thread does.
+ * The caller's metadata serialization keeps other writers away.
+ *
+ * Publishing needs no memory and puts the old contents back when a write
+ * fails. That is no transaction: a crash halfway, or a volume that refuses
+ * the old contents too, leaves a part of the writes.
+ */
+class StagedWrites
+{
+public:
+    enum { NameStage, ReleaseStage, StageCount };
+
+    explicit StagedWrites(_In_ class Volume* DiskVolume);
+    ~StagedWrites();
+
+    void Begin();
+    void End();
+
+    NTSTATUS Read(_In_ ULONGLONG Offset, _In_ ULONG Length, _Inout_ PUCHAR Buffer) const;
+    NTSTATUS Write(_In_ ULONGLONG Offset, _In_ ULONG Length, _In_ const UCHAR* Buffer);
+
+    /* Writes one stage, and on failure what was there before it. */
+    NTSTATUS Publish(_In_ ULONG Stage);
+
+    /* Later writes belong to this stage. */
+    void StartRelease();
+
+    /* Writes that only take names away are published after the rest of their stage. */
+    BOOLEAN RemovesNames = FALSE;
+
+    /* The first write that could not be held, kept because some callers only log it. */
+    NTSTATUS Failure = STATUS_SUCCESS;
+
+    /* $MFT had no free record and growing it cannot be staged. */
+    BOOLEAN NeedsFileRecord = FALSE;
+
+    /* Clusters of the deleted file; free once its record is gone from the volume. */
+    struct DataRun* ReleaseRuns = NULL;
+
+private:
+    NTSTATUS GetBlock(_In_ ULONGLONG Offset, _Out_ PNtfsStagedBlock* Block);
+    static const ULONG RemovalFlag = 0x80000000;
+
+    ULONG WriteAt(_In_ ULONG Index) const;
+    NTSTATUS WriteSectors(_Inout_ PNtfsStagedBlock Block, _In_ ULONG Write, _In_ BOOLEAN Restore);
+    void RestoreStage(_In_ ULONG Stage);
+
+    class Volume* DiskVolume;
+    ULONG BlockSize;
+    ULONG Stage = NameStage;
+    ULONG WriteCount = 0;
+    PNtfsStagedBlock Blocks[StageCount] = {};
+};
 
 typedef class Volume
 {
@@ -740,6 +816,10 @@ public:
 
     NTSTATUS
     LoadWimDataSources();
+
+    /* Set by the thread that stages, for itself alone. */
+    StagedWrites* Staged = NULL;
+    void* StagingThread = NULL;
 
     PNtfsWimDataSource
     FindWimDataSource(_In_ ULONGLONG DataSourceId);
@@ -939,6 +1019,9 @@ public:
                          _In_ NTFS_WRITE_VOLUME_ROUTINE *Write = NtfsWriteVolumeContext);
 
     NTSTATUS FlushVolume();
+
+    /* The held writes of the calling thread, if it has any. */
+    StagedWrites* CurrentStagedWrites() const;
 
     NTSTATUS
     Initialize(_In_ PUCHAR BootSectorData,
@@ -2342,6 +2425,18 @@ public:
         _Inout_ PWCHAR NewQuery);
 
     NTSTATUS
+    ReplaceFile(
+        _Inout_ PWCHAR OldQuery,
+        _Inout_ PWCHAR NewQuery,
+        _In_ BOOLEAN Link,
+        _In_ BOOLEAN ReplaceDirectory,
+        _In_opt_ PCWSTR PreferredShortName,
+        _In_ ULONG PreferredShortNameLength,
+        _In_opt_ PFileRecord CanonicalRecord,
+        _In_ BOOLEAN KeepUnlinkedRecord,
+        _Out_opt_ PBOOLEAN RecordDeleted);
+
+    NTSTATUS
     ReconnectFile(
         _In_ PFileRecord File,
         _In_ ULONGLONG OldParentReference,
@@ -2530,6 +2625,57 @@ private:
         _In_reads_opt_(ExtentCount) PULONGLONG ExtentReferences,
         _Out_opt_ PFileRecord* Extents,
         _In_ ULONG ExtentCount);
+
+    /* What the cached objects hold that staged writes change. */
+    struct StagedState
+    {
+        ULONGLONG FreeRecordHint;
+        ULONGLONG FreeClusterHint;
+        ULONGLONG FreeClusterCount;
+        ULONGLONG MftZoneStart;
+        ULONGLONG MftZoneEnd;
+        BOOLEAN FreeClusterCountKnown;
+        BOOLEAN MftStateUnknown;
+        BOOLEAN BitmapStateUnknown;
+        PUCHAR MftRecord = NULL;
+        PUCHAR BitmapRecord = NULL;
+
+        ~StagedState()
+        {
+            delete[] MftRecord;
+            delete[] BitmapRecord;
+        }
+    };
+
+    NTSTATUS
+    SaveStagedState(
+        _Out_ StagedState* State);
+
+    void
+    RestoreStagedState(
+        _In_ const StagedState* State);
+
+    static BOOLEAN
+    IsCanonicalRecord(
+        _In_ PFileRecord CanonicalRecord,
+        _In_ PFileRecord File);
+
+    NTSTATUS
+    TryReplaceFile(
+        _Inout_ PWCHAR OldQuery,
+        _Inout_ PWCHAR NewQuery,
+        _In_ BOOLEAN Link,
+        _In_ BOOLEAN ReplaceDirectory,
+        _In_opt_ PCWSTR PreferredShortName,
+        _In_ ULONG PreferredShortNameLength,
+        _In_opt_ PFileRecord CanonicalRecord,
+        _In_ BOOLEAN KeepUnlinkedRecord,
+        _Out_ PBOOLEAN RecordDeleted,
+        _Out_ PBOOLEAN NeedsFileRecord);
+
+    NTSTATUS
+    ReserveFileRecords(
+        _In_ ULONG Count);
 
     PVolume DiskVolume;
     UINT64 MFTLCN;

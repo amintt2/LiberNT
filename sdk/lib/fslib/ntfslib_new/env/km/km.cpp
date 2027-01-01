@@ -47,6 +47,12 @@ NtfsReleaseMutex(PFAST_MUTEX Mutex)
 }
 
 void*
+NtfsCurrentThread(void)
+{
+    return KeGetCurrentThread();
+}
+
+void*
 NtfsReadPointerAcquire(void* const volatile* Source)
 {
     return ReadPointerAcquire(Source);

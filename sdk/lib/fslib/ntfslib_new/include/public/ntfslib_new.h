@@ -1109,6 +1109,29 @@ NtfsMasterFileTableRenameFileEx(
     _In_ ULONG ShortNameLength);
 
 /*
+ * Renames or links one file to a name another file holds, as one step: an
+ * error leaves both files and their names alone. CanonicalRecord, if given,
+ * is an open record of the file that loses the name and is refreshed. With
+ * KeepUnlinkedRecord its record outlives its last name, for its open handles.
+ * Without a journal, a crash or a volume that also refuses the undo can still
+ * leave a part of the change.
+ */
+NTSTATUS
+NtfsMasterFileTableReplaceFile(
+    _In_ PNtfsMasterFileTable Mft,
+    _In_reads_(OldQueryLength) PWCHAR OldQuery,
+    _In_ ULONG OldQueryLength,
+    _In_reads_(NewQueryLength) PWCHAR NewQuery,
+    _In_ ULONG NewQueryLength,
+    _In_ BOOLEAN Link,
+    _In_ BOOLEAN ReplaceDirectory,
+    _In_opt_ PCWSTR ShortName,
+    _In_ ULONG ShortNameLength,
+    _In_opt_ PNtfsFileRecord CanonicalRecord,
+    _In_ BOOLEAN KeepUnlinkedRecord,
+    _Out_opt_ PBOOLEAN RecordDeleted);
+
+/*
  * Publishes an additional hard link to an existing ordinary file at a
  * new counted UTF-16 path and raises its link count.
  */

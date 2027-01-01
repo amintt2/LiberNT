@@ -101,7 +101,8 @@ static VOID Link(NTSTATUS Reread, NTSTATUS Refresh)
     RecordKnowsLink = FALSE;
     LinksCreated = NamesWritten = StaleNamesWritten = 0;
 
-    HOST_CHECK(NtfsSetLinkInformation(&Volume, &File, &Stack, &Buffer.Link, sizeof(Buffer), 0) == Refresh);
+    /* The link is on the volume, whatever happens to the open record afterwards */
+    HOST_CHECK(NtfsSetLinkInformation(&Volume, &File, &Stack, &Buffer.Link, sizeof(Buffer), 0) == STATUS_SUCCESS);
     HOST_CHECK(LinksCreated == 1);
     HOST_CHECK(StaleNamesWritten == 0);
     HOST_CHECK(NamesWritten == Written);

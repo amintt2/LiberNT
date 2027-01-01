@@ -22,8 +22,8 @@ struct NtfsFileRecord
 static VolumeContextBlock Volume;
 static StreamContextBlock Parent, Stream, Unrelated;
 static NtfsFileRecord Lookup, Records[RECORD_COUNT], Bystander;
-static ULONG Unlinks, Destroys;
-static NTSTATUS UnlinkStatus;
+static ULONG Replacements, Destroys;
+static NTSTATUS ReplaceStatus;
 static BOOLEAN AllowFlush;
 
 PNtfsMasterFileTable NtfsVolumeGetMft(PNtfsVolume Disk) { return (PNtfsMasterFileTable)Disk; }
@@ -65,27 +65,23 @@ VOID NtfsDereferenceStreamContext(PVolumeContextBlock VolCB, PStreamContextBlock
     StreamCB->ReferenceCount--;
 }
 
-NTSTATUS NtfsMasterFileTableUnlinkFile(PNtfsMasterFileTable Mft, PWCHAR Name, ULONG Length,
-                                       BOOLEAN Directory, PNtfsFileRecord Record)
+NTSTATUS NtfsMasterFileTableReplaceFile(PNtfsMasterFileTable Mft, PWCHAR OldName, ULONG OldLength, PWCHAR Name,
+                                        ULONG Length, BOOLEAN Link, BOOLEAN ReplaceDirectory, PCWSTR ShortName,
+                                        ULONG ShortLength, PNtfsFileRecord Record, BOOLEAN Keep, PBOOLEAN Deleted)
 {
     HOST_CHECK(ExIsResourceAcquiredExclusiveLite(&Volume.MetadataResource));
     HOST_CHECK(!NtfsStreamBucketLock(&Volume, TARGET_REFERENCE)->Owner);
-    HOST_CHECK(Record == &Records[0]);
-    Unlinks++;
-    if (NT_SUCCESS(UnlinkStatus) && Record)
+    HOST_CHECK(OldLength == wcslen(L"\\directory\\source") && !wcsncmp(OldName, L"\\directory\\source", OldLength));
+    HOST_CHECK(Length == wcslen(L"\\directory\\target") && !wcsncmp(Name, L"\\directory\\target", Length));
+    HOST_CHECK(!Link && ReplaceDirectory == !!(Lookup.Header.Flags & FR_IS_DIRECTORY) && !ShortName && !ShortLength);
+    HOST_CHECK(Record == &Records[0] && Keep && !Deleted);
+    Replacements++;
+    if (NT_SUCCESS(ReplaceStatus))
     {
         Record->Links--;
         Record->Changes++;
     }
-    return UnlinkStatus;
-}
-
-NTSTATUS NtfsMasterFileTableDeleteFileEx(PNtfsMasterFileTable Mft, PWCHAR Name, ULONG Length,
-                                         BOOLEAN Directory, PNtfsFileRecord Record, BOOLEAN Delete, PBOOLEAN Deleted)
-{
-    HOST_CHECK(!Directory && !Delete);
-    *Deleted = FALSE;
-    return NtfsMasterFileTableUnlinkFile(Mft, Name, Length, Directory, Record);
+    return ReplaceStatus;
 }
 
 NTSTATUS NtfsFileRecordRefresh(PNtfsFileRecord Record, PNtfsFileRecord Fresh)
@@ -119,6 +115,7 @@ static VOID Replace(ULONG Count, BOOLEAN Directory, USHORT Links, LONG FailPool,
 {
     static FileContextBlock Files[RECORD_COUNT + 3];
     static NTFS_LCB_ENTRY Link;
+    UNICODE_STRING OldName = RTL_CONSTANT_STRING(L"\\directory\\source");
     UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\directory\\target");
     UNICODE_STRING Leaf = RTL_CONSTANT_STRING(L"target");
     PLIST_ENTRY Hash = NtfsStreamHashBucket(&Volume, TARGET_REFERENCE);
@@ -128,7 +125,7 @@ static VOID Replace(ULONG Count, BOOLEAN Directory, USHORT Links, LONG FailPool,
     ULONG Index;
     NTSTATUS Status;
 
-    Unlinks = Destroys = 0;
+    Replacements = Destroys = 0;
     Lookup.Header.Flags = Directory ? FR_IS_DIRECTORY : 0;
     Lookup.Links = Links;
     InitializeListHead(Hash);
@@ -153,7 +150,8 @@ static VOID Replace(ULONG Count, BOOLEAN Directory, USHORT Links, LONG FailPool,
 
     ExAcquireResourceExclusiveLite(&Volume.MetadataResource, TRUE);
     HostPoolFailAfter = FailPool;
-    Status = NtfsUnlinkReplacedTarget(&Volume, &Name, (ULONG)TARGET_REFERENCE, Directory, &Parent, &Leaf);
+    Status = NtfsReplaceOpenTarget(&Volume, &OldName, &Name, TARGET_REFERENCE & 0x0000FFFFFFFFFFFFULL, Directory, NULL, &Parent,
+                                   &Leaf);
     HostPoolFailAfter = -1;
     for (Index = 0; Index < Count; Index++)
     {
@@ -167,7 +165,7 @@ static VOID Replace(ULONG Count, BOOLEAN Directory, USHORT Links, LONG FailPool,
     ExReleaseResourceLite(&Volume.MetadataResource);
 
     HOST_CHECK(Status == Expected);
-    HOST_CHECK(Unlinks == (Expected != STATUS_INSUFFICIENT_RESOURCES && Expected != STATUS_ACCESS_DENIED));
+    HOST_CHECK(Replacements == (Expected != STATUS_INSUFFICIENT_RESOURCES && Expected != STATUS_ACCESS_DENIED));
     HOST_CHECK(Destroys == 1 && Stream.ReferenceCount == 1);
     HOST_CHECK(Stream.Unlinked == (Success && Links == 1) && Stream.DeletePending == Stream.Unlinked);
     HOST_CHECK(!Unrelated.Unlinked && !Unrelated.DeletePending && !Bystander.Changes);
@@ -193,7 +191,7 @@ int main(void)
     Replace(12, TRUE, 1, 0, STATUS_INSUFFICIENT_RESOURCES);
     Replace(RECORD_COUNT, FALSE, 1, 1, STATUS_INSUFFICIENT_RESOURCES);
     Replace(12, FALSE, 2, -1, STATUS_SUCCESS);
-    UnlinkStatus = STATUS_IO_DEVICE_ERROR;
+    ReplaceStatus = STATUS_IO_DEVICE_ERROR;
     Replace(12, FALSE, 1, -1, STATUS_IO_DEVICE_ERROR);
     AllowFlush = FALSE;
     Replace(12, FALSE, 1, -1, STATUS_ACCESS_DENIED);
