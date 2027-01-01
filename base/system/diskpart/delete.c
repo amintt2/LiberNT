@@ -257,6 +257,7 @@ DeleteGptPartition(
 #endif
 
     UpdateGptDiskLayout(CurrentDisk, TRUE);
+    CurrentDisk->Dirty = TRUE;
 #ifdef DUMP_PARTITION_TABLE
     DumpPartitionTable(CurrentDisk);
 #endif
