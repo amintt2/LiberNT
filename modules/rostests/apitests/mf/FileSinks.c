@@ -886,6 +886,167 @@ Test_ReorderedWithoutDecodeTime(void)
     IMFMediaType_Release(Type);
 }
 
+static IMFSample *
+CreateAacSample(LONGLONG Time)
+{
+    IMFMediaBuffer *Buffer;
+    IMFSample *Sample;
+    BYTE *Memory;
+
+    MFCreateSample(&Sample);
+    MFCreateMemoryBuffer(sizeof(Packet), &Buffer);
+    IMFMediaBuffer_Lock(Buffer, &Memory, NULL, NULL);
+    memcpy(Memory, Packet, sizeof(Packet));
+    IMFMediaBuffer_Unlock(Buffer);
+    IMFMediaBuffer_SetCurrentLength(Buffer, sizeof(Packet));
+    IMFSample_AddBuffer(Sample, Buffer);
+    IMFMediaBuffer_Release(Buffer);
+    IMFSample_SetSampleTime(Sample, Time);
+    IMFSample_SetSampleDuration(Sample, 1024 * 10000000LL / 48000);
+    return Sample;
+}
+
+typedef struct _PICTURE
+{
+    LONG Shown, Decoded;
+    LONG Delta, Offset; /* expected, 90 kHz */
+} PICTURE;
+
+/* Checks the first fragment of a file with pictures as track 1 and one packet of sound as track 2. */
+static void
+CheckTwoTracks(DWORD Size, const PICTURE *Pictures, DWORD Count, DWORD PictureStart, DWORD SoundStart)
+{
+    DWORD Offset, Length, Track, Entry, i;
+
+    for (Offset = 0; Offset + 8 <= Size && Big(Offset) >= 8 && memcmp(Contents + Offset + 4, "moof", 4); Offset += Big(Offset));
+    /* moof 8, mfhd 16, and for each track traf 8, tfhd 16, tfdt 20, trun 20 and the entries */
+    Length = 24 + 64 + 16 * Count + 64 + 12;
+    ok(Offset + Length <= Size && !memcmp(Contents + Offset + 4, "moof", 4), "no fragment\n");
+    if (Offset + Length > Size || memcmp(Contents + Offset + 4, "moof", 4))
+        return;
+    ok(Big(Offset) == Length, "the fragment header has %lu bytes, expected %lu\n", Big(Offset), Length);
+    if (Big(Offset) != Length)
+        return;
+
+    Track = Offset + 24;
+    ok(Big(Track + 20) == 1, "the first track is %lu\n", Big(Track + 20));
+    ok(!Big(Track + 36) && Big(Track + 40) == PictureStart, "the pictures start at %lu, expected %lu\n",
+       Big(Track + 40), PictureStart);
+    ok(Big(Track + 56) == Count, "%lu pictures\n", Big(Track + 56));
+    for (i = 0; i < Count; i++)
+    {
+        Entry = Track + 64 + 16 * i;
+        ok((LONG)Big(Entry) == Pictures[i].Delta, "picture %lu takes %lu, expected %ld\n", i, Big(Entry), Pictures[i].Delta);
+        ok((LONG)Big(Entry + 12) == Pictures[i].Offset, "picture %lu has the offset %ld, expected %ld\n",
+           i, (LONG)Big(Entry + 12), Pictures[i].Offset);
+    }
+    Track += 64 + 16 * Count;
+    ok(Big(Track + 20) == 2, "the second track is %lu\n", Big(Track + 20));
+    ok(!Big(Track + 36) && Big(Track + 40) == SoundStart, "the sound starts at %lu, expected %lu\n",
+       Big(Track + 40), SoundStart);
+    ok(Big(Track + 56) == 1, "%lu packets\n", Big(Track + 56));
+}
+
+/* The file starts with the earliest decode time, not with the sample that comes first. */
+static void
+Test_TwoTracks(const PICTURE *Pictures, DWORD Count, LONG SoundTime, BOOL SoundFirst, DWORD PictureStart, DWORD SoundStart)
+{
+    IMFMediaType *Picture = CreateH264Type(), *Wave = CreateSoundType(&MFAudioFormat_AAC, 48000);
+    IMFStreamSink *Tracks[2] = { NULL, NULL };
+    IMFByteStream *Stream = CreateStream();
+    IMFFinalizableMediaSink *Finalizable;
+    IMFClockStateSink *Clock;
+    IMFMediaSink *Sink;
+    IMFSample *Sample;
+    HRESULT hr;
+    DWORD i;
+
+    if (!Stream)
+        goto Done;
+    hr = MFCreateFMPEG4MediaSink(Stream, Picture, Wave, &Sink);
+    ok(hr == S_OK, "MFCreateFMPEG4MediaSink returned %#lx\n", hr);
+    if (FAILED(hr))
+        goto Done;
+    for (i = 0; i < 2 && SUCCEEDED(hr); i++)
+        hr = IMFMediaSink_GetStreamSinkByIndex(Sink, i, &Tracks[i]);
+    ok(hr == S_OK, "a stream is missing: %#lx\n", hr);
+    if (SUCCEEDED(hr))
+    {
+        hr = IMFMediaSink_QueryInterface(Sink, &IID_IMFClockStateSink, (void **)&Clock);
+        ok(hr == S_OK, "no IMFClockStateSink: %#lx\n", hr);
+    }
+    if (SUCCEEDED(hr))
+    {
+        hr = IMFClockStateSink_OnClockStart(Clock, 0, 0);
+        ok(hr == S_OK, "OnClockStart returned %#lx\n", hr);
+        IMFClockStateSink_Release(Clock);
+    }
+    if (SUCCEEDED(hr))
+    {
+        for (i = 0; i <= Count; i++)
+        {
+            BOOL IsSound = i == (SoundFirst ? 0 : Count);
+            DWORD Index = i - SoundFirst;
+
+            if (IsSound)
+                Sample = CreateAacSample((LONGLONG)SoundTime * 400000);
+            else
+                Sample = CreateH264Sample(!(Index % 25), Pictures[Index].Shown, Pictures[Index].Decoded);
+            hr = IMFStreamSink_ProcessSample(Tracks[IsSound], Sample);
+            ok(hr == S_OK, "sample %lu gave %#lx\n", i, hr);
+            IMFSample_Release(Sample);
+        }
+        hr = IMFMediaSink_QueryInterface(Sink, &IID_IMFFinalizableMediaSink, (void **)&Finalizable);
+        ok(hr == S_OK, "no IMFFinalizableMediaSink: %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            /* The file is complete when this returns. */
+            hr = IMFFinalizableMediaSink_BeginFinalize(Finalizable, NULL, NULL);
+            ok(hr == S_OK, "BeginFinalize returned %#lx\n", hr);
+            IMFFinalizableMediaSink_Release(Finalizable);
+            CheckTwoTracks(ReadStream(Stream), Pictures, Count, PictureStart, SoundStart);
+        }
+    }
+    for (i = 0; i < 2; i++)
+    {
+        if (Tracks[i])
+            IMFStreamSink_Release(Tracks[i]);
+    }
+    IMFMediaSink_Shutdown(Sink);
+    IMFMediaSink_Release(Sink);
+Done:
+    if (Stream)
+        IMFByteStream_Release(Stream);
+    IMFMediaType_Release(Picture);
+    IMFMediaType_Release(Wave);
+}
+
+static void
+Test_FragmentStart(void)
+{
+    /* Times in frames of 40 ms: 3600 units of the pictures, 1920 of the sound */
+    static const PICTURE Ordered[] = { { 0, 0, 3600, 0 }, { 1, 1, 3600, 0 }, { 2, 2, 3600, 0 } };
+    static const PICTURE Reordered[] = { { 0, 0, 3600, 0 }, { 3, 1, 3600, 7200 }, { 1, 2, 3600, -3600 }, { 2, 3, 3600, -3600 } };
+    static const PICTURE ShownFirst[] = { { 0, 2, 3600, -7200 }, { 1, 3, 3600, -7200 } };
+    static const PICTURE Negative[] = { { -3, -1, 3600, 0 }, { -2, -1, 3600, 0 }, { -1, -1, 3600, 0 } };
+    PICTURE Long[30];
+    DWORD i;
+
+    Test_TwoTracks(Ordered, ARRAYSIZE(Ordered), 2, TRUE, 0, 2 * 1920);
+    Test_TwoTracks(Reordered, ARRAYSIZE(Reordered), 2, TRUE, 0, 2 * 1920);
+    Test_TwoTracks(ShownFirst, ARRAYSIZE(ShownFirst), 5, TRUE, 0, 3 * 1920);
+    Test_TwoTracks(Negative, ARRAYSIZE(Negative), 0, TRUE, 0, 3 * 1920);
+
+    /* More than one second of pictures before the sound, which is earlier */
+    for (i = 0; i < ARRAYSIZE(Long); i++)
+    {
+        Long[i].Shown = Long[i].Decoded = i + 2;
+        Long[i].Delta = 3600;
+        Long[i].Offset = 0;
+    }
+    Test_TwoTracks(Long, ARRAYSIZE(Long), 0, FALSE, 2 * 3600, 0);
+}
+
 START_TEST(FileSinks)
 {
     HRESULT hr;
@@ -907,6 +1068,7 @@ START_TEST(FileSinks)
         Test_Fragments();
         Test_ReorderedFragment();
         Test_ReorderedWithoutDecodeTime();
+        Test_FragmentStart();
         MFShutdown();
     }
     CoUninitialize();

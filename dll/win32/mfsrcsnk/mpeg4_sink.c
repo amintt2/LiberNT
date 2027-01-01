@@ -175,11 +175,12 @@ static void mp4_put_descriptor_header(struct mp4_buffer *buffer, BYTE tag, UINT3
     mp4_put_u8(buffer, size & 0x7f);
 }
 
-static UINT64 mp4_time_to_timescale(LONGLONG time, UINT32 timescale)
+static LONGLONG mp4_time_to_timescale(LONGLONG time, UINT32 timescale)
 {
-    UINT64 value = time > 0 ? time : 0;
+    UINT64 value = time < 0 ? -(UINT64)time : time;
 
-    return (value / MF_TIMESCALE) * timescale + ((value % MF_TIMESCALE) * timescale + MF_TIMESCALE / 2) / MF_TIMESCALE;
+    value = (value / MF_TIMESCALE) * timescale + ((value % MF_TIMESCALE) * timescale + MF_TIMESCALE / 2) / MF_TIMESCALE;
+    return time < 0 ? -(LONGLONG)value : value;
 }
 
 static BOOL h264_is_annexb(const BYTE *data, UINT32 size)
@@ -578,7 +579,7 @@ static UINT32 stream_sink_sample_delta(struct stream_sink *stream, SIZE_T index,
             return mp4_time_to_timescale(next->time, timescale) - mp4_time_to_timescale(sample->time, timescale);
     }
 
-    duration = sample->has_duration ? sample->duration : stream_sink_default_duration(stream);
+    duration = sample->has_duration ? max(sample->duration, 0) : stream_sink_default_duration(stream);
     if (sample->has_time)
         return mp4_time_to_timescale(sample->time + duration, timescale) - mp4_time_to_timescale(sample->time, timescale);
     return mp4_time_to_timescale(duration, timescale);
@@ -998,7 +999,8 @@ static UINT32 fragment_entry_size(struct stream_sink *stream)
     return stream->codec == MP4_CODEC_H264 ? 16 : 12;
 }
 
-static UINT64 fragment_ticks(struct media_sink *media_sink, LONGLONG time, UINT32 timescale)
+/* Negative for pictures that are shown before the first one is decoded */
+static LONGLONG fragment_ticks(struct media_sink *media_sink, LONGLONG time, UINT32 timescale)
 {
     return mp4_time_to_timescale(time - media_sink->start_time, timescale);
 }
@@ -1010,12 +1012,12 @@ static void mp4_put_traf(struct media_sink *media_sink, struct stream_sink *stre
     const struct mp4_sample *sample = stream->samples;
     BOOL offsets = stream->codec == MP4_CODEC_H264;
     SIZE_T traf, box, i;
-    UINT64 time;
+    LONGLONG time;
 
     if (sample->has_time && media_sink->has_start_time)
     {
         time = fragment_ticks(media_sink, sample->decode_time, timescale);
-        stream->decode_time = max(stream->decode_time, time);
+        stream->decode_time = max((LONGLONG)stream->decode_time, time);
     }
 
     traf = mp4_box_begin(buffer, "traf");
@@ -1035,7 +1037,7 @@ static void mp4_put_traf(struct media_sink *media_sink, struct stream_sink *stre
         if (i + 1 < stream->sample_count && sample[1].has_time && sample[1].decode_time >= sample->decode_time)
         {
             time = fragment_ticks(media_sink, sample[1].decode_time, timescale);
-            delta = time > stream->decode_time ? time - stream->decode_time : 0;
+            delta = time > (LONGLONG)stream->decode_time ? time - stream->decode_time : 0;
         }
         else
             delta = stream_sink_sample_delta(stream, i, timescale);
@@ -1104,17 +1106,23 @@ static BOOL fragment_is_complete(struct media_sink *media_sink, struct stream_si
         BOOL sync, SIZE_T size)
 {
     struct stream_sink *leader = NULL, *other;
-    LONGLONG time;
+    BOOL track_missing = FALSE;
     SIZE_T total = size;
+    LONGLONG time;
 
     LIST_FOR_EACH_ENTRY(other, &media_sink->stream_sinks, struct stream_sink, entry)
     {
         if (!leader || (leader->codec != MP4_CODEC_H264 && other->codec == MP4_CODEC_H264))
             leader = other;
+        if (!other->sample_count)
+            track_missing = TRUE;
         total += other->pending.size;
     }
     if (total > FRAGMENT_MAX_SIZE)
         return TRUE;
+    /* The first fragment fixes the start of all tracks, wait until each of them is in it. */
+    if (!media_sink->fragment_count && track_missing)
+        return FALSE;
     if (stream != leader || !sync || !stream->sample_count)
         return FALSE;
     if (stream->samples[0].has_time && SUCCEEDED(sample_get_decode_time(sample, &time)))
@@ -1126,6 +1134,7 @@ static HRESULT fragment_process(struct media_sink *media_sink, struct stream_sin
 {
     struct mp4_buffer output = {0};
     BOOL sync, has_time;
+    SIZE_T pending_size;
     LONGLONG time;
     UINT32 value;
     HRESULT hr;
@@ -1137,12 +1146,19 @@ static HRESULT fragment_process(struct media_sink *media_sink, struct stream_sin
         WARN("The decode time goes back, the picture needs MFSampleExtension_DecodeTimestamp.\n");
         return MF_E_INVALID_TIMESTAMP;
     }
+    /* A fragment cannot start before the time zero of the file. */
+    if (has_time && media_sink->has_start_time && media_sink->fragment_count && time < media_sink->start_time)
+    {
+        WARN("The sample is earlier than the start of the file, which is already written.\n");
+        return MF_E_INVALID_TIMESTAMP;
+    }
 
     if (SUCCEEDED(hr = mp4_convert_sample(stream, sample, &output, &sync)) && output.size)
     {
         if (!sync && SUCCEEDED(IMFSample_GetUINT32(sample, &MFSampleExtension_CleanPoint, &value)) && value)
             sync = TRUE;
-        if (!media_sink->has_start_time && has_time)
+        /* The earliest decode time of all tracks in the first fragment, in whatever order they come */
+        if (has_time && (!media_sink->has_start_time || (!media_sink->fragment_count && time < media_sink->start_time)))
         {
             media_sink->start_time = time;
             media_sink->has_start_time = TRUE;
@@ -1151,8 +1167,11 @@ static HRESULT fragment_process(struct media_sink *media_sink, struct stream_sin
             hr = fragment_flush(media_sink);
         if (SUCCEEDED(hr))
         {
+            pending_size = stream->pending.size;
             mp4_put_bytes(&stream->pending, output.data, output.size);
             hr = stream->pending.failed ? E_OUTOFMEMORY : stream_sink_add_sample(stream, sample, 0, output.size, sync);
+            if (FAILED(hr))
+                stream->pending.size = pending_size;
         }
         if (SUCCEEDED(hr) && has_time)
         {
