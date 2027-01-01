@@ -29,10 +29,10 @@ typedef struct _USER_SENT_MESSAGE
   PKEVENT pkCompletionEvent;
   LRESULT lResult;
   DWORD flags;
+  /* The sender may have ended: compare this and, without a CompletionCallback, ptiCallBackSender, but never follow them */
   PTHREADINFO ptiSender;
   PTHREADINFO ptiReceiver;
   SENDASYNCPROC CompletionCallback;
-  /* Without a CompletionCallback the sender may have ended: only compare this pointer, never follow it */
   PTHREADINFO ptiCallBackSender;
   ULONG_PTR CompletionCallbackContext;
   INT HookMessage;
