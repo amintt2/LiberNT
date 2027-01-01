@@ -2757,7 +2757,7 @@ BOOL WINAPI WinHttpGetProxyForUrl( HINTERNET hsession, LPCWSTR url, WINHTTP_AUTO
         if ((ret = run_script( script, size, url, &text, options->dwFlags )))
         {
             ret = parse_script_result( text, info );
-            free( text );
+            GlobalFree( text );
         }
 #else
         ret = run_script( script, size, url, info, options->dwFlags );

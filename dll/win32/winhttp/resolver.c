@@ -217,7 +217,7 @@ static DWORD resolve_with_script( const WCHAR *script_url, const WCHAR *url, DWO
 
     if ((ret = run_proxy_script( script_url, url, flags, &text ))) return ret;
     ret = parse_script_text( text, entries, count );
-    free( text );
+    GlobalFree( text );
     return ret;
 }
 
