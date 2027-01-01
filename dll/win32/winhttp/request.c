@@ -1122,6 +1122,22 @@ BOOL WINAPI WinHttpAddRequestHeaders( HINTERNET hrequest, const WCHAR *headers, 
     return !ret;
 }
 
+#ifdef __LIBERNT__
+#define TARGET( request ) (&(request)->target)
+
+static BOOL uses_absolute_path( const struct request *request )
+{
+    return request->target.use_proxy && !(request->hdr.flags & WINHTTP_FLAG_SECURE);
+}
+#else
+#define TARGET( request ) ((request)->connect)
+
+static BOOL uses_absolute_path( const struct request *request )
+{
+    return !!wcsicmp( request->connect->hostname, request->connect->servername );
+}
+#endif
+
 static WCHAR *build_absolute_request_path( struct request *request, const WCHAR **path )
 {
     const WCHAR *scheme;
@@ -1153,7 +1169,7 @@ static WCHAR *build_request_string( struct request *request )
     WCHAR *path, *ret;
     unsigned int i, len;
 
-    if (!wcsicmp( request->connect->hostname, request->connect->servername )) path = request->path;
+    if (!uses_absolute_path( request )) path = request->path;
     else if (!(path = build_absolute_request_path( request, NULL ))) return NULL;
 
     len = lstrlenW( request->verb ) + 1 /* ' ' */;
@@ -2222,7 +2238,8 @@ static BOOL do_authorization( struct request *request, DWORD target, DWORD schem
         out_desc.pBuffers  = &out;
 
         status = InitializeSecurityContextW( first ? &authinfo->cred : NULL, first ? NULL : &authinfo->ctx,
-                                             first ? request->connect->servername : NULL, flags, 0,
+                                             first ? (target == WINHTTP_AUTH_TARGET_PROXY ?
+                                             TARGET( request )->servername : request->connect->hostname) : NULL, flags, 0,
                                              SECURITY_NETWORK_DREP, in.pvBuffer ? &in_desc : NULL, 0,
                                              &authinfo->ctx, &out_desc, &authinfo->attr, &authinfo->exp );
         free( in.pvBuffer );
@@ -2271,6 +2288,29 @@ static BOOL do_authorization( struct request *request, DWORD target, DWORD schem
     return ret;
 }
 
+static INTERNET_PORT get_target_port( const struct connect *connect )
+{
+    return connect->hostport ? connect->hostport : INTERNET_DEFAULT_HTTPS_PORT;
+}
+
+#ifdef __LIBERNT__
+static BOOL is_proxy_header( const struct header *header )
+{
+    return !wcsnicmp( header->field, L"Proxy-", 6 );
+}
+
+static BOOL is_connect_header( const struct header *header )
+{
+    return header->is_request && (is_proxy_header( header ) || !wcsicmp( header->field, L"Host" ) ||
+                                  !wcsicmp( header->field, L"User-Agent" ));
+}
+#else
+static BOOL is_connect_header( const struct header *header )
+{
+    return header->is_request;
+}
+#endif
+
 static WCHAR *build_proxy_connect_string( struct request *request )
 {
     WCHAR *ret, *host;
@@ -2278,14 +2318,14 @@ static WCHAR *build_proxy_connect_string( struct request *request )
     int len = lstrlenW( request->connect->hostname ) + 7;
 
     if (!(host = malloc( len * sizeof(WCHAR) ))) return NULL;
-    len = swprintf( host, len, L"%s:%u", request->connect->hostname, request->connect->hostport );
+    len = swprintf( host, len, L"%s:%u", request->connect->hostname, get_target_port( request->connect ) );
 
     len += ARRAY_SIZE(L"CONNECT");
     len += ARRAY_SIZE(L"HTTP/1.1");
 
     for (i = 0; i < request->num_headers; i++)
     {
-        if (request->headers[i].is_request)
+        if (is_connect_header( &request->headers[i] ))
             len += lstrlenW( request->headers[i].field ) + lstrlenW( request->headers[i].value ) + 4; /* '\r\n: ' */
     }
     len += 4; /* '\r\n\r\n' */
@@ -2300,7 +2340,7 @@ static WCHAR *build_proxy_connect_string( struct request *request )
 
         for (i = 0; i < request->num_headers; i++)
         {
-            if (request->headers[i].is_request)
+            if (is_connect_header( &request->headers[i] ))
             {
                 lstrcatW( ret, L"\r\n" );
                 lstrcatW( ret, request->headers[i].field );
@@ -2316,6 +2356,9 @@ static WCHAR *build_proxy_connect_string( struct request *request )
 }
 
 static DWORD read_reply( struct request *request );
+#ifdef __LIBERNT__
+static void clear_response_headers( struct request *request );
+#endif
 
 static DWORD secure_proxy_connect( struct request *request )
 {
@@ -2333,6 +2376,17 @@ static DWORD secure_proxy_connect( struct request *request )
     ret = netconn_send( request->netconn, strA, len, &bytes_sent, NULL );
     free( strA );
     if (!ret) ret = read_reply( request );
+#ifdef __LIBERNT__
+    if (!ret)
+    {
+        DWORD status, size = sizeof(status);
+
+        if (query_headers( request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &size, NULL ))
+            return ERROR_WINHTTP_INVALID_SERVER_RESPONSE;
+        if (status < 200 || status > 299) request->tunnel_refused = request->connect_response = TRUE;
+        else clear_response_headers( request );
+    }
+#endif
 
     return ret;
 }
@@ -2511,11 +2565,6 @@ static DWORD secure_failure_flag( DWORD error )
 #endif
 
 #ifdef __LIBERNT__
-static INTERNET_PORT get_target_port( const struct connect *connect )
-{
-    return connect->hostport ? connect->hostport : INTERNET_DEFAULT_HTTPS_PORT;
-}
-
 static BOOL set_connection_policy( struct netconn *netconn, const struct request *request )
 {
     if (!(netconn->target_host = wcsdup( request->connect->hostname ))) return FALSE;
@@ -2561,13 +2610,13 @@ static DWORD open_connection( struct request *request )
     if (request->netconn) goto done;
 
     connect = request->connect;
-    port = connect->serverport ? connect->serverport : (request->hdr.flags & WINHTTP_FLAG_SECURE ? 443 : 80);
+    port = TARGET( request )->serverport ? TARGET( request )->serverport : (request->hdr.flags & WINHTTP_FLAG_SECURE ? 443 : 80);
 
     EnterCriticalSection( &connection_pool_cs );
 
     LIST_FOR_EACH_ENTRY( iter, &connection_pool, struct hostdata, entry )
     {
-        if (iter->port == port && !wcscmp( connect->servername, iter->hostname ) && !is_secure == !iter->secure)
+        if (iter->port == port && !wcscmp( TARGET( request )->servername, iter->hostname ) && !is_secure == !iter->secure)
         {
             host = iter;
             host->ref++;
@@ -2583,7 +2632,7 @@ static DWORD open_connection( struct request *request )
             host->secure = is_secure;
             host->port = port;
             list_init( &host->connections );
-            if ((host->hostname = wcsdup( connect->servername )))
+            if ((host->hostname = wcsdup( TARGET( request )->servername )))
             {
                 list_add_head( &connection_pool, &host->entry );
             }
@@ -2626,25 +2675,33 @@ static DWORD open_connection( struct request *request )
         netconn = NULL;
     }
 
-    if (!connect->resolved && netconn)
+    if (!TARGET( request )->resolved && netconn)
     {
-        connect->sockaddr = netconn->sockaddr;
-        connect->resolved = TRUE;
+        TARGET( request )->sockaddr = netconn->sockaddr;
+        TARGET( request )->resolved = TRUE;
     }
 
-    if (!connect->resolved)
+    if (!TARGET( request )->resolved)
     {
         len = lstrlenW( host->hostname ) + 1;
         send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_RESOLVING_NAME, host->hostname, len );
 
-        if ((ret = netconn_resolve( host->hostname, port, 0, &connect->sockaddr, request->resolve_timeout )))
+        if ((ret = netconn_resolve( host->hostname, port, 0, &TARGET( request )->sockaddr, request->resolve_timeout )))
         {
             release_host( host );
             return ret;
         }
-        connect->resolved = TRUE;
+        TARGET( request )->resolved = TRUE;
+#ifdef __LIBERNT__
+        if (!request->target.use_proxy)
+        {
+            connect->sockaddr = request->target.sockaddr;
+            connect->serverport = port;
+            connect->resolved = TRUE;
+        }
+#endif
 
-        if (!(addressW = addr_to_str( &connect->sockaddr )))
+        if (!(addressW = addr_to_str( &TARGET( request )->sockaddr )))
         {
             release_host( host );
             return ERROR_OUTOFMEMORY;
@@ -2655,7 +2712,7 @@ static DWORD open_connection( struct request *request )
 
     if (!netconn)
     {
-        if (!addressW && !(addressW = addr_to_str( &connect->sockaddr )))
+        if (!addressW && !(addressW = addr_to_str( &TARGET( request )->sockaddr )))
         {
             release_host( host );
             return ERROR_OUTOFMEMORY;
@@ -2666,7 +2723,7 @@ static DWORD open_connection( struct request *request )
         len = lstrlenW( addressW ) + 1;
         send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER, addressW, len );
 
-        if ((ret = netconn_create( host, &connect->sockaddr, request->connect_timeout, &netconn )))
+        if ((ret = netconn_create( host, &TARGET( request )->sockaddr, request->connect_timeout, &netconn )))
         {
             free( addressW );
             release_host( host );
@@ -2679,8 +2736,15 @@ static DWORD open_connection( struct request *request )
 
         if (is_secure)
         {
+#ifdef __LIBERNT__
+            if (request->target.use_proxy)
+#else
             if (connect->session->proxy_server && wcsicmp( connect->hostname, connect->servername ))
+#endif
             {
+#ifdef __LIBERNT__
+                reset_data_stream( request );
+#endif
                 if ((ret = secure_proxy_connect( request )))
                 {
                     request->netconn = NULL;
@@ -2688,6 +2752,15 @@ static DWORD open_connection( struct request *request )
                     netconn_release( netconn );
                     return ret;
                 }
+#ifdef __LIBERNT__
+                if (request->tunnel_refused)
+                {
+                    send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER, addressW,
+                                   lstrlenW(addressW) + 1 );
+                    free( addressW );
+                    return ERROR_SUCCESS;
+                }
+#endif
             }
 
             CertFreeCertificateContext( request->server_cert );
@@ -2818,6 +2891,9 @@ static void finished_reading( struct request *request )
     if (!request->netconn) return;
 
     if (request->netconn->socket == -1) close = TRUE;
+#ifdef __LIBERNT__
+    else if (request->netconn->host->secure && !request->netconn->secure) close = TRUE;
+#endif
     else if (request->hdr.disable_flags & WINHTTP_DISABLE_KEEP_ALIVE) close = TRUE;
     else if (!query_headers( request, WINHTTP_QUERY_CONNECTION, NULL, connection, &size, NULL ) ||
              !query_headers( request, WINHTTP_QUERY_PROXY_CONNECTION, NULL, connection, &size2, NULL ))
@@ -2928,7 +3004,7 @@ static char *build_wire_path( struct request *request, DWORD *ret_len )
     enum escape_flags path_flags, query_flags;
     char *ret;
 
-    if (!wcsicmp( request->connect->hostname, request->connect->servername )) start = full_path = request->path;
+    if (!uses_absolute_path( request )) start = full_path = request->path;
     else if (!(full_path = build_absolute_request_path( request, &start ))) return NULL;
 
     len = lstrlenW( full_path );
@@ -2968,6 +3044,15 @@ static char *build_wire_path( struct request *request, DWORD *ret_len )
     return ret;
 }
 
+static BOOL is_wire_header( const struct request *request, const struct header *header )
+{
+#ifdef __LIBERNT__
+    if (request->target.use_proxy && request->hdr.flags & WINHTTP_FLAG_SECURE && is_proxy_header( header )) return FALSE;
+    if (!request->target.use_proxy && !wcsicmp( header->field, L"Proxy-Authorization" )) return FALSE;
+#endif
+    return header->is_request;
+}
+
 static char *build_wire_request( struct request *request, DWORD *len )
 {
     char *path, *ptr, *ret;
@@ -2981,7 +3066,7 @@ static char *build_wire_request( struct request *request, DWORD *len )
 
     for (i = 0; i < request->num_headers; i++)
     {
-        if (request->headers[i].is_request)
+        if (is_wire_header( request, &request->headers[i] ))
         {
             *len += str_to_wire( request->headers[i].field, -1, NULL, 0 ) + 2; /* ': ' */
             *len += str_to_wire( request->headers[i].value, -1, NULL, 0 ) + 2; /* '\r\n' */
@@ -3000,7 +3085,7 @@ static char *build_wire_request( struct request *request, DWORD *len )
 
         for (i = 0; i < request->num_headers; i++)
         {
-            if (request->headers[i].is_request)
+            if (is_wire_header( request, &request->headers[i] ))
             {
                 *ptr++ = '\r';
                 *ptr++ = '\n';
@@ -3134,7 +3219,23 @@ static DWORD send_request( struct request *request, const WCHAR *headers, DWORD 
 
     if (context) request->hdr.context = context;
 
+#ifdef __LIBERNT__
+    request->tunnel_refused = request->connect_response = FALSE;
+    if (!request->netconn && (ret = set_request_target( request ))) goto end;
+    while ((ret = open_connection( request )) && next_request_target( request, ret )) ;
+    if (ret) goto end;
+    if (request->tunnel_refused)
+    {
+        request->optional = optional;
+        request->optional_len = optional_len;
+        len = 0;
+        request->state = REQUEST_STATE_REQUEST_SENT;
+        send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_REQUEST_SENT, &len, sizeof(len) );
+        goto end;
+    }
+#else
     if ((ret = open_connection( request ))) goto end;
+#endif
     if (!(wire_req = build_wire_request( request, &len )))
     {
         ret = ERROR_OUTOFMEMORY;
@@ -3806,11 +3907,16 @@ static DWORD handle_redirect( struct request *request, DWORD status )
             free( connect->hostname );
             connect->hostname = hostname;
             connect->hostport = port;
+#ifdef __LIBERNT__
+            connect->serverport = port;
+            connect->resolved = FALSE;
+#else
             if (!set_server_for_hostname( connect, hostname, port ))
             {
                 ret = ERROR_OUTOFMEMORY;
                 goto end;
             }
+#endif
 
             netconn_release( request->netconn );
             request->netconn = NULL;
@@ -3934,7 +4040,11 @@ static DWORD receive_response( struct request *request )
     send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_RECEIVING_RESPONSE, NULL, 0 );
 
     netconn_set_timeout( request->netconn, FALSE, get_receive_response_timeout( request ));
+#ifdef __LIBERNT__
+    ret = request->tunnel_refused ? ERROR_SUCCESS : read_reply( request );
+#else
     ret = read_reply( request );
+#endif
 #ifdef __LIBERNT__
     if (ret && request->netconn)
     {
@@ -3953,6 +4063,27 @@ static DWORD receive_response( struct request *request )
 
     if ((ret = set_content_length( request, status ))) goto done;
 
+#ifdef __LIBERNT__
+    if (request->tunnel_refused)
+    {
+        BOOL retry = status == HTTP_STATUS_PROXY_AUTH_REQ &&
+                     !(request->hdr.disable_flags & WINHTTP_DISABLE_AUTHENTICATION) &&
+                     !handle_authorization( request, status );
+
+        request->tunnel_refused = FALSE;
+        if (retry || !request->receive_connect_response)
+        {
+            reset_data_stream( request );
+            request->content_length = request->content_read = 0;
+            netconn_release( request->netconn );
+            request->netconn = NULL;
+        }
+        /* TODO: keep the connection to the proxy for NTLM and Negotiate */
+        if (!retry) goto done;
+        request->state = REQUEST_STATE_RECURSIVE_REQUEST;
+        return async ? queue_receive_response( request ) : receive_response( request );
+    }
+#endif
     if (!(request->hdr.disable_flags & WINHTTP_DISABLE_COOKIES)) record_cookies( request );
 
     if (status == HTTP_STATUS_REDIRECT && is_passport_request( request ))

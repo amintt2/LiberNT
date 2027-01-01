@@ -354,7 +354,11 @@ BOOL set_cookies( struct request *request, const WCHAR *cookies )
         len -= used;
         p += used;
     }
+#ifdef __LIBERNT__
+    if (!cookie_domain && !(cookie_domain = wcsdup( request->connect->hostname ))) goto end;
+#else
     if (!cookie_domain && !(cookie_domain = wcsdup( request->connect->servername ))) goto end;
+#endif
     if (!cookie_path && !(cookie_path = wcsdup( request->path ))) goto end;
 
     if ((p = wcsrchr( cookie_path, '/' )) && p != cookie_path) *p = 0;
@@ -389,7 +393,11 @@ DWORD add_cookie_headers( struct request *request )
     LIST_FOR_EACH( domain_cursor, &session->cookie_cache )
     {
         struct domain *domain = LIST_ENTRY( domain_cursor, struct domain, entry );
+#ifdef __LIBERNT__
+        if (domain_match( request->connect->hostname, domain, TRUE ))
+#else
         if (domain_match( request->connect->servername, domain, TRUE ))
+#endif
         {
             struct list *cookie_cursor;
             TRACE("found domain %s\n", debugstr_w(domain->name));
