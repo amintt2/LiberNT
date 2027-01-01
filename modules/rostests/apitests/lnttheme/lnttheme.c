@@ -1738,6 +1738,13 @@ ClickClient(HWND Window, INT X, INT Y)
     SendMessageW(Window, WM_LBUTTONUP, 0, MAKELPARAM(X, Y));
 }
 
+static VOID
+SendClick(HWND Window, INT X, INT Y)
+{
+    SendMessageW(Window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(X, Y));
+    SendMessageW(Window, WM_LBUTTONUP, 0, MAKELPARAM(X, Y));
+}
+
 static UINT g_MediaCommands[8];
 static UINT g_cMediaCommands;
 static UINT g_MediaRequestMessage;
@@ -1950,13 +1957,13 @@ TestPlasmaPower(HWND Popup, INT DL, INT DT, INT RowH, INT DB, INT GridTop, INT C
     SliderLeft = MulDiv(6 + 32 + 18, Dpi, 96);
     SliderRight = Rect.right - MulDiv(6, Dpi, 96);
     SliderY = Band + MulDiv(6, Dpi, 96) + FontH + MulDiv(4, Dpi, 96) + MulDiv(10, Dpi, 96);
-    ClickClient(Popup, SliderRight - 2, SliderY);
+    SendClick(Popup, SliderRight - 2, SliderY);
     ok(CurrentPowerMode(PowrProf) == 2, "The right end of the power profile slider set mode %d, not best performance\n",
        CurrentPowerMode(PowrProf));
-    ClickClient(Popup, SliderLeft + 2, SliderY);
+    SendClick(Popup, SliderLeft + 2, SliderY);
     ok(CurrentPowerMode(PowrProf) == 0, "The left end of the power profile slider set mode %d, not best power efficiency\n",
        CurrentPowerMode(PowrProf));
-    ClickClient(Popup, SliderLeft + (SliderRight - SliderLeft) * Mode / 2 - (Mode - 1) * MulDiv(8, Dpi, 96), SliderY);
+    SendClick(Popup, SliderLeft + (SliderRight - SliderLeft) * Mode / 2 - (Mode - 1) * MulDiv(8, Dpi, 96), SliderY);
     ok(CurrentPowerMode(PowrProf) == Mode, "The power profile slider set mode %d, not the initial mode %d\n",
        CurrentPowerMode(PowrProf), Mode);
 
