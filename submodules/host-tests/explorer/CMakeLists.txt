@@ -39,6 +39,11 @@ host_c_test(NAME explorer.display_work_area SOURCE t_display_work_area.cpp COMPO
             DEFINES _ATL_NO_EXCEPTIONS
             OPTIONS -fno-access-control)
 
+host_c_test(NAME explorer.hidden_taskbar_monitor SOURCE t_hidden_taskbar_monitor.cpp COMPONENT explorer
+            INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/include ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/atl
+            DEFINES _ATL_NO_EXCEPTIONS
+            OPTIONS -fno-access-control)
+
 host_c_test(NAME explorer.plasma_shadow_teardown SOURCE t_plasma_shadow_teardown.cpp COMPONENT explorer
             INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/include ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/atl
             DEFINES _ATL_NO_EXCEPTIONS

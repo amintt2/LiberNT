@@ -5399,6 +5399,12 @@ ChangePos:
         return FALSE;
     }
 
+    /* A hidden taskbar lies mostly on the next display, so its shown place counts */
+    HMONITOR GetMainMonitor() const
+    {
+        return MonitorFromRect(&m_TrayRects[m_Position], MONITOR_DEFAULTTONEAREST);
+    }
+
     /* A taskbar stays while its display does, so the display's work area never drops it */
     VOID CloseMovedSecondaryTrays(BOOL bShown)
     {
@@ -5411,7 +5417,7 @@ ChangePos:
         for (i = 0; i < m_SecondaryTrayCount; ++i)
         {
             ATLASSERT(m_SecondaryTrays[i] != NULL);
-            if (bShown && GetMonitorInfoW(MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST), &miMain) &&
+            if (bShown && GetMonitorInfoW(GetMainMonitor(), &miMain) &&
                 m_SecondaryTrays[i]->StaysOnItsDisplay(&miMain.rcMonitor, m_Position, Thickness))
                 m_SecondaryTrays[Kept++] = m_SecondaryTrays[i];
             else
@@ -5433,7 +5439,7 @@ ChangePos:
     BOOL AddSecondaryTray(HMONITOR hMonitor)
     {
         MONITORINFO mi = { sizeof(mi) }, miMain = { sizeof(miMain) };
-        HMONITOR hMainMonitor = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
+        HMONITOR hMainMonitor = GetMainMonitor();
         CComObject<CSecondaryTrayWindow> *Tray = NULL;
 
         if (m_SecondaryTrayCount == TRAY_MAX_SECONDARY)
