@@ -8,6 +8,7 @@ list(APPEND SOURCE
     gracefulclose.c
     udpdelivery.c
     poll.c
+    rawaccess.c
     send.c
     windowsize.c)
 
@@ -20,6 +21,6 @@ add_executable(afd_apitest
 
 target_link_libraries(afd_apitest wine)
 set_module_type(afd_apitest win32cui)
-add_importlibs(afd_apitest ws2_32 msvcrt kernel32 ntdll)
+add_importlibs(afd_apitest ws2_32 iphlpapi advapi32 msvcrt kernel32 ntdll)
 add_pch(afd_apitest precomp.h "${PCH_SKIP_SOURCE}")
 add_rostests_file(TARGET afd_apitest)

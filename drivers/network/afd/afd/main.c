@@ -39,6 +39,9 @@ static HANDLE AfdTdiBindingHandle;
 
 static KDEFERRED_ROUTINE AfdDisconnectTimeoutDpc;
 
+static SECURITY_DESCRIPTOR AfdRawSecurity;
+static ULONG AfdRawAcl[32];
+
 void OskitDumpBuffer( PCHAR Data, UINT Len ) {
     unsigned int i;
 
@@ -372,6 +375,60 @@ AfdGetTdiHandles(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     return UnlockAndMaybeComplete(FCB, Status, Irp, 0);
 }
 
+static NTSTATUS
+AfdCreateRawSecurity(VOID)
+{
+    PACL Acl = (PACL)AfdRawAcl;
+    NTSTATUS Status;
+
+    Status = RtlCreateAcl(Acl, sizeof(AfdRawAcl), ACL_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Acl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeLocalSystemSid);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Acl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeAliasAdminsSid);
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateSecurityDescriptor(&AfdRawSecurity, SECURITY_DESCRIPTOR_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetDaclSecurityDescriptor(&AfdRawSecurity, TRUE, Acl, FALSE);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetOwnerSecurityDescriptor(&AfdRawSecurity, SeExports->SeAliasAdminsSid, FALSE);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetGroupSecurityDescriptor(&AfdRawSecurity, SeExports->SeLocalSystemSid, FALSE);
+    return Status;
+}
+
+static BOOLEAN
+AfdCallerMayUseRaw(PIRP Irp, PIO_STACK_LOCATION IrpSp)
+{
+    ACCESS_MASK Granted;
+    NTSTATUS Status;
+
+    if (Irp->RequestorMode == KernelMode)
+        return TRUE;
+
+    return SeAccessCheck(&AfdRawSecurity,
+                         &IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext,
+                         FALSE,
+                         FILE_WRITE_DATA,
+                         0,
+                         NULL,
+                         IoGetFileObjectGenericMapping(),
+                         UserMode,
+                         &Granted,
+                         &Status);
+}
+
+static BOOLEAN
+AfdAsksForRaw(PAFD_CREATE_PACKET ConnectInfo)
+{
+    static const UNICODE_STRING RawIp = RTL_CONSTANT_STRING(L"\\Device\\RawIp");
+    UNICODE_STRING Name;
+
+    Name.Buffer = ConnectInfo->TransportName;
+    Name.Length = Name.MaximumLength = (USHORT)ConnectInfo->SizeOfTransportName;
+    return (ConnectInfo->EndpointFlags & AFD_ENDPOINT_RAW) || RtlPrefixUnicodeString(&RawIp, &Name, TRUE);
+}
+
 static NTSTATUS NTAPI
 AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 PIO_STACK_LOCATION IrpSp) {
@@ -384,6 +441,7 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     //UINT Disposition;
     UINT i;
     NTSTATUS Status = STATUS_SUCCESS;
+    BOOLEAN RawAllowed = AfdCallerMayUseRaw(Irp, IrpSp);
 
     AFD_DbgPrint(MID_TRACE,("AfdCreate(DeviceObject %p Irp %p)\n",
                             DeviceObject, Irp));
@@ -411,6 +469,8 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 Status = STATUS_ACCESS_VIOLATION;
             else if (ConnectInfo->SizeOfTransportName & (sizeof(WCHAR) - 1))
                 Status = STATUS_INVALID_PARAMETER;
+            else if (!RawAllowed && AfdAsksForRaw(ConnectInfo))
+                Status = STATUS_ACCESS_DENIED;
         }
 
         if (!NT_SUCCESS(Status))
@@ -436,6 +496,7 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     RtlZeroMemory( FCB, sizeof( *FCB ) );
 
     FCB->Flags = ConnectInfo ? ConnectInfo->EndpointFlags : 0;
+    FCB->RawAllowed = RawAllowed;
     FCB->QosDscp = QOS_MARK_UNMARKED;
     FCB->GroupID = ConnectInfo ? ConnectInfo->GroupID : 0;
     FCB->GroupType = 0; /* FIXME */
@@ -1918,6 +1979,10 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     AfdFastIoDispatch.SizeOfFastIoDispatch = sizeof(AfdFastIoDispatch);
     AfdFastIoDispatch.FastIoDeviceControl = AfdFastIoDeviceControl;
     DriverObject->FastIoDispatch = &AfdFastIoDispatch;
+
+    Status = AfdCreateRawSecurity();
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     Status = IoCreateDevice(DriverObject,
                             sizeof(AFD_DEVICE_EXTENSION),

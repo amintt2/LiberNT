@@ -10,6 +10,25 @@
 
 #include "afd.h"
 
+static BOOLEAN
+AfdIsRawTransport(PFILE_OBJECT FileObject)
+{
+    static const UNICODE_STRING RawIp = RTL_CONSTANT_STRING(L"\\Device\\RawIp");
+    union
+    {
+        OBJECT_NAME_INFORMATION Info;
+        UCHAR Buffer[sizeof(OBJECT_NAME_INFORMATION) + 64 * sizeof(WCHAR)];
+    } Name;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = ObQueryNameString(FileObject->DeviceObject, &Name.Info, sizeof(Name), &Length);
+    if (Status == STATUS_INFO_LENGTH_MISMATCH || Status == STATUS_BUFFER_OVERFLOW)
+        return FALSE;
+
+    return !NT_SUCCESS(Status) || RtlEqualUnicodeString(&Name.Info.Name, &RawIp, TRUE);
+}
+
 NTSTATUS WarmSocketForBind( PAFD_FCB FCB, ULONG ShareType ) {
     NTSTATUS Status;
     ULONG ReceiveWindowAllocationSize;
@@ -33,6 +52,16 @@ NTSTATUS WarmSocketForBind( PAFD_FCB FCB, ULONG ShareType ) {
                                 &FCB->AddressFile.Object );
     if (!NT_SUCCESS(Status))
         return Status;
+
+    /* A link can lead to the raw device under any name */
+    if (!FCB->RawAllowed && AfdIsRawTransport(FCB->AddressFile.Object))
+    {
+        ObDereferenceObject(FCB->AddressFile.Object);
+        ZwClose(FCB->AddressFile.Handle);
+        FCB->AddressFile.Object = NULL;
+        FCB->AddressFile.Handle = INVALID_HANDLE_VALUE;
+        return STATUS_ACCESS_DENIED;
+    }
 
     if (FCB->QosDscp != QOS_MARK_UNMARKED && !NT_SUCCESS(AfdApplyQosMarking(FCB)))
         AFD_DbgPrint(MIN_TRACE,("QoS marking of the new address file failed\n"));
