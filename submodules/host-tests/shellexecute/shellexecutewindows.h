@@ -473,7 +473,7 @@ WINADVAPI BOOL WINAPI CreateProcessWithLogonW(LPCWSTR User, LPCWSTR Domain, LPCW
 }
 WINBASEAPI BOOL WINAPI CloseHandle(HANDLE Handle)
 {
-    if (Handle != (HANDLE)0x300)
+    if (!HostCloseFile(Handle) && Handle != (HANDLE)0x300)
         HostOpenHandles--;
     return TRUE;
 }
