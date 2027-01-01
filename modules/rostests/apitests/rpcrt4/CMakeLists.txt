@@ -20,6 +20,7 @@ list(APPEND SOURCE
     EmbeddedPointers.c
     ErrorRecords.c
     HttpChallenge.c
+    ImpersonationErrors.c
     InterfaceGroup.c
     InterfaceIid.c
     Ndr64Exports.c

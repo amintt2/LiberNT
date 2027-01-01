@@ -926,6 +926,11 @@ static DWORD CALLBACK RPCRT4_worker_thread(LPVOID the_arg)
   RpcPacket *pkt = the_arg;
   RPCRT4_process_packet(pkt->conn, pkt->hdr, pkt->msg, pkt->auth_data,
                         pkt->auth_length);
+#ifdef __LIBERNT__
+  /* Most servers ignore a failed RpcRevertToSelf. The next call on this thread must not run as this client. */
+  if (!RevertToSelf())
+    RaiseException(ERROR_CANNOT_IMPERSONATE, EXCEPTION_NONCONTINUABLE, 0, NULL);
+#endif
   RPCRT4_ReleaseConnection(pkt->conn);
   free(pkt);
   return 0;
