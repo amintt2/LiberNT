@@ -5,7 +5,7 @@ include_directories(
     ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/libs/zlib
     ${LIBERNT_SOURCE_DIR}/sdk/lib/3rdparty/zlib/contrib)
 
-foreach(FILE arp category dependencies details hash http installed installer manifest opqueue portable source
+foreach(FILE arp category dependencies details hash http installed installer manifest opqueue places portable source
              scrollclip source_trust sqlite_index util yaml)
     list(APPEND LNTGET_SOURCE ${LIBERNT_SOURCE_DIR}/base/applications/cmdutils/lntget/${FILE}.cpp)
 endforeach()
@@ -26,6 +26,6 @@ set_module_type(lntget_unittest win32cui)
 if(MSVC)
     set_target_cpp_properties(lntget_unittest WITH_EXCEPTIONS)
 endif()
-target_link_libraries(lntget_unittest cppstl cpprt minizip zlib)
-add_importlibs(lntget_unittest advapi32 bcrypt comctl32 crypt32 gdi32 shell32 user32 wininet msvcrt kernel32 ntdll)
+target_link_libraries(lntget_unittest cppstl cpprt minizip zlib uuid)
+add_importlibs(lntget_unittest advapi32 bcrypt comctl32 crypt32 gdi32 ole32 shell32 user32 wininet msvcrt kernel32 ntdll)
 add_rostests_file(TARGET lntget_unittest)
