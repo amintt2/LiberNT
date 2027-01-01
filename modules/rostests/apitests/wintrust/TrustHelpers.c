@@ -288,6 +288,32 @@ TestKnownUsages(VOID)
     KnownUsages(2, &Usages);
 }
 
+static
+VOID
+TestAddSigners(VOID)
+{
+    GUID Action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    CRYPT_PROVIDER_FUNCTIONS Functions = { sizeof(Functions) };
+    CRYPT_PROVIDER_DATA Data = { sizeof(Data) };
+    CRYPT_PROVIDER_SGNR Signer = { sizeof(Signer) };
+    DWORD i, Seen = 0;
+
+    ok(WintrustLoadFunctionPointers(&Action, &Functions), "no provider functions\n");
+    if (!Functions.pfnAddSgnr2Chain)
+        return;
+    Data.psPfns = &Functions;
+
+    for (i = 0; i < 3; i++)
+    {
+        Signer.dwError = 1 << i;
+        ok_int(Functions.pfnAddSgnr2Chain(&Data, FALSE, 0, &Signer), TRUE);
+    }
+    ok_long(Data.csSigners, 3);
+    for (i = 0; i < Data.csSigners; i++)
+        Seen |= Data.pasSigners[i].dwError;
+    ok(Seen == 7, "a signer was lost or doubled: 0x%lx\n", Seen);
+}
+
 START_TEST(TrustHelpers)
 {
     HMODULE Wintrust = GetModuleHandleW(L"wintrust.dll");
@@ -298,4 +324,5 @@ START_TEST(TrustHelpers)
     TestSelfSigned(Wintrust);
     TestFileHashUnsigned(Wintrust);
     TestKnownUsages();
+    TestAddSigners();
 }
