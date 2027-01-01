@@ -204,19 +204,6 @@ NtfsCreateFileContext(
     return Status;
 }
 
-NTSTATUS
-NtfsAttachStream(
-    _Inout_ PNTFS_CREATE Create)
-{
-    PFileContextBlock FileCB = Create->FileCB;
-
-    FileCB->StreamCB = NtfsReferenceStreamContext(Create->VolCB, Create->File, FileCB->RequestedType,
-                                                  FileCB->RequestedStream);
-    if (!FileCB->StreamCB)
-        return STATUS_INSUFFICIENT_RESOURCES;
-    return NtfsRegisterOpenLink(Create->VolCB, FileCB, Create->FileObject);
-}
-
 static
 NTSTATUS
 NtfsCheckSharing(
@@ -243,6 +230,25 @@ NtfsCheckSharing(
     return Status;
 }
 
+NTSTATUS
+NtfsAttachStream(
+    _Inout_ PNTFS_CREATE Create)
+{
+    PFileContextBlock FileCB = Create->FileCB;
+    NTSTATUS Status;
+
+    FileCB->StreamCB = NtfsReferenceStreamContext(Create->VolCB, Create->File, FileCB->RequestedType,
+                                                  FileCB->RequestedStream);
+    if (!FileCB->StreamCB)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Status = NtfsRegisterOpenLink(Create->VolCB, FileCB, Create->FileObject);
+
+    /* A new file can be found as soon as the volume is released. Another open must not get its sharing in first. */
+    if (NT_SUCCESS(Status) && !Create->Found && !Create->TargetDirectory)
+        Status = NtfsCheckSharing(Create, TRUE);
+    return Status;
+}
+
 /* The main resource of the stream keeps a new image section out until the write access counts */
 static
 NTSTATUS
@@ -266,7 +272,7 @@ NtfsTakeShareAccess(
         NtfsAcquireCreateMetadata(Create->VolCB, Create->SharedMetadata);
         if (FileCB->DeletePending || StreamCB->DeletePending || StreamCB->Deleted)
             Status = STATUS_DELETE_PENDING;
-        else
+        else if (!FileCB->ShareAccessSet)
             Status = NtfsCheckSharing(Create, TRUE);
         NtfsReleaseMetadata(Create->VolCB);
     }

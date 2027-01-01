@@ -373,6 +373,52 @@ static VOID TestSharing(VOID)
     HOST_CHECK(Volume->OpenHandleCount == Handles);
 }
 
+static HOST_OPEN Rival;
+static HOST_FILE RivalFile;
+
+static VOID OpenRival(VOID)
+{
+    Create(&Rival, &RivalFile);
+}
+
+/* Nobody gets at a new file before the sharing of the open that makes it counts */
+static VOID TestNewFileSharing(VOID)
+{
+    static const struct { PCWSTR Name; ULONG RivalShare; NTSTATUS RivalStatus; } Rows[] =
+    {
+        {L"\\dir\\fresh1", FILE_SHARE_READ | FILE_SHARE_DELETE, STATUS_SHARING_VIOLATION},
+        {L"\\dir\\fresh2", FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, STATUS_SUCCESS},
+        /* The stream is made after the file */
+        {L"\\dir\\fresh3:stream", FILE_SHARE_READ | FILE_SHARE_DELETE, STATUS_OBJECT_NAME_NOT_FOUND},
+    };
+    HOST_OPEN Maker = {.Disposition = FILE_OVERWRITE_IF, .Access = FILE_READ_DATA | FILE_WRITE_DATA,
+                       .Share = FILE_SHARE_READ, .User = TRUE};
+    HOST_FILE File;
+    LONG Handles = Volume->OpenHandleCount;
+    ULONG Row;
+
+    for (Row = 0; Row < ARRAYSIZE(Rows); Row++)
+    {
+        Maker.Name = Rows[Row].Name;
+        Rival = (HOST_OPEN){.Name = Rows[Row].Name, .Disposition = FILE_OPEN, .Access = FILE_READ_DATA,
+                            .Share = Rows[Row].RivalShare, .User = TRUE};
+        RivalFile.Status = STATUS_PENDING;
+        AfterLookup = OpenRival;
+        HOST_CHECK_MSG(Create(&Maker, &File) == STATUS_SUCCESS && File.Information == FILE_CREATED,
+                       "new file %u: %x/%lx", Row, File.Status, (unsigned long)File.Information);
+        HOST_CHECK_MSG(RivalFile.Status == Rows[Row].RivalStatus, "rival of new file %u: %x", Row, RivalFile.Status);
+        if (RivalFile.Status == STATUS_SUCCESS)
+            Close(&RivalFile);
+        if (File.Status == STATUS_SUCCESS)
+        {
+            HOST_CHECK(Stream(&File)->ShareAccess.OpenCount == 1 && Stream(&File)->UncleanCount == 1);
+            Close(&File);
+        }
+        HOST_CHECK(Probe(Rows[Row].Name, FILE_OPEN, 0, FILE_READ_DATA | FILE_WRITE_DATA) == STATUS_SUCCESS);
+        HOST_CHECK(Volume->OpenHandleCount == Handles);
+    }
+}
+
 static VOID TestFileIds(VOID)
 {
     HOST_OPEN ById = {.Disposition = FILE_OPEN, .Options = FILE_OPEN_BY_FILE_ID, .Access = FILE_READ_DATA, .Share = 7,
@@ -459,6 +505,7 @@ int main(void)
     TestReadErrors();
     TestOverwrite();
     TestSharing();
+    TestNewFileSharing();
     TestFileIds();
     TestVolumeOpens();
     TestNoMemory();
