@@ -3519,11 +3519,14 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
     }
 
     /* Generate mouse move message for the next window */
-    msg.message = WM_MOUSEMOVE;
-    msg.wParam = UserGetMouseButtonsState();
-    msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
-    msg.pt = gpsi->ptCursor;
-    co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
+    if (RECTL_bPointInRect(&Window->rcWindow, gpsi->ptCursor.x, gpsi->ptCursor.y))
+    {
+        msg.message = WM_MOUSEMOVE;
+        msg.wParam = UserGetMouseButtonsState();
+        msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
+        msg.pt = gpsi->ptCursor;
+        co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
+    }
 
    IntNotifyWinEvent(EVENT_OBJECT_DESTROY, Window, OBJID_WINDOW, CHILDID_SELF, 0);
 
