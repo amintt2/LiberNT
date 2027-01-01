@@ -4,7 +4,7 @@
 # COPYRIGHT:   Copyright 2026 LiberNT
 
 set(NSLOOKUP_STUB_DIR ${CMAKE_CURRENT_BINARY_DIR}/include)
-foreach(Header windef.h winbase.h winsock2.h ws2tcpip.h tchar.h iphlpapi.h)
+foreach(Header windef.h winbase.h winsock2.h ws2tcpip.h tchar.h iphlpapi.h ntsecapi.h)
     file(WRITE ${NSLOOKUP_STUB_DIR}/${Header} "#include \"hostwin.h\"\n")
 endforeach()
 add_executable(nslookup_reply t_reply.c)

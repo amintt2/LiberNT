@@ -13,7 +13,6 @@
 
 STATE   State;
 HANDLE  ProcessHeap;
-ULONG   RequestID;
 
 void PrintState()
 {
@@ -153,8 +152,7 @@ BOOL PerformInternalLookup( PCHAR pAddr, PCHAR pResult, int ResultSize )
         goto cleanup;
     }
 
-    /* Insert the ID field. */
-    ((PSHORT)&Buffer[i])[0] = htons( RequestID );
+    /* SendRequest inserts the ID field. */
     i += 2;
 
     /* Bits 0-7 of the second 16 are all 0, except for when recursion is
@@ -225,8 +223,6 @@ cleanup:
     if( Buffer ) HeapFree( ProcessHeap, 0, Buffer );
     if( RecBuffer ) HeapFree( ProcessHeap, 0, RecBuffer );
 
-    RequestID += 1;
-
     return bOk;
 }
 
@@ -247,7 +243,7 @@ static int BuildQuery( PCHAR pResolve, USHORT Type, PUCHAR Buffer, int Size )
     size_t k;
 
     if( (int)strlen( pResolve ) + 18 > Size ) return -1;
-    ((PUSHORT)Buffer)[0] = htons( RequestID );
+    ((PUSHORT)Buffer)[0] = 0;
     Buffer[2] = State.recurse ? 0x01 : 0x00;
     Buffer[3] = 0x00;
     ((PUSHORT)Buffer)[2] = htons( 1 );
@@ -288,7 +284,6 @@ static BOOL QueryAddresses( PCHAR pAddr, USHORT Type, PNS_ANSWER Answer )
     USHORT Questions, Answers;
 
     QueryLength = BuildQuery( pAddr, Type, Query, sizeof(Query) );
-    RequestID += 1;
     if( QueryLength < 0 ||
         !SendRequest( (PCHAR)Query, QueryLength, (PCHAR)Reply, &ReplyLength ) ||
         ReplyLength < 12 )
@@ -449,8 +444,7 @@ void PerformLookup( PCHAR pAddr )
         goto cleanup;
     }
 
-    /* Insert the ID field. */
-    ((PSHORT)&Buffer[i])[0] = htons( RequestID );
+    /* SendRequest inserts the ID field. */
     i += 2;
 
     /* Bits 0-7 of the second 16 are all 0, except for when recursion is
@@ -576,8 +570,6 @@ cleanup:
     /* Free memory. */
     if( Buffer ) HeapFree( ProcessHeap, 0, Buffer );
     if( RecBuffer ) HeapFree( ProcessHeap, 0, RecBuffer );
-
-    RequestID += 1;
 }
 
 BOOL ParseCommandLine( int argc, char* argv[] )
@@ -1283,7 +1275,6 @@ int main( int argc, char* argv[] )
     int ret;
 
     ProcessHeap = GetProcessHeap();
-    RequestID = 1;
 
     /* Set up the initial state. */
     State.debug = FALSE;

@@ -23,6 +23,7 @@ typedef unsigned short USHORT, *PUSHORT;
 typedef uint32_t ULONG, *PULONG, DWORD;
 typedef void *HANDLE, *PVOID;
 typedef int SOCKET;
+typedef unsigned short ADDRESS_FAMILY;
 typedef struct sockaddr SOCKADDR;
 typedef struct sockaddr_in SOCKADDR_IN;
 typedef struct sockaddr_in6 SOCKADDR_IN6;
@@ -66,10 +67,10 @@ typedef struct _IP_ADAPTER_ADDRESSES
 #define HeapFree(heap, flags, data) free(data)
 #define WSAStartup(version, data) 0
 #define WSACleanup()
-#define WSAGetLastError() WSAETIMEDOUT
+#define WSAGetLastError() host_error
 #define closesocket(s)
 #define socket(family, type, protocol) 3
-#define bind(s, address, length) 0
+#define bind host_bind
 #define setsockopt(s, level, option, value, length) 0
 #define sendto host_sendto
 #define recvfrom host_recvfrom
@@ -101,6 +102,11 @@ enum
     WSANOTINITIALISED,
 };
 
+extern int host_error;
+
+BOOL RtlGenRandom(PVOID data, ULONG length);
+DWORD GetTickCount(void);
+int host_bind(SOCKET s, const SOCKADDR *address, int length);
 int host_sendto(SOCKET s, const char *data, int length, int flags, const SOCKADDR *to, int to_length);
 int host_recvfrom(SOCKET s, char *data, int length, int flags, SOCKADDR *from, int *from_length);
 ULONG GetNetworkParams(PFIXED_INFO info, PULONG length);
