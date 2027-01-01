@@ -651,3 +651,10 @@ Used Version: branch ros-dev
 License: MIT (https://spdx.org/licenses/MIT.html), and the licences in its folder licenses
 URL: https://github.com/LiberNT/libernt-mesa
 Modifications: a fork
+
+Title: Code page tables of ICU
+Path: media/nls/src
+Used Version: 6eac2f4d349d9f4a0825103bb41845d8e5ab7add, charset/data/ucm
+License: Unicode-3.0 (https://spdx.org/licenses/Unicode-3.0.html), media/nls/LICENSE.icu-data
+URL: https://github.com/unicode-org/icu-data
+Modifications: converted by sdk/tools/mkcodepages.py, with the values in media/nls/additions.txt

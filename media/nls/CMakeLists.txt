@@ -1,7 +1,6 @@
 
-# These files are taken from here
-# https://download.microsoft.com/download/C/F/7/CF713A5E-9FBC-4FD6-9246-275F65C0E498/Windows Supported Code Page Data Files.zip
-# Except for c_1006.txt c_28600.txt c_28604.txt c_28606.txt c_424.txt which were manually created
+# sdk/tools/mkcodepages.py writes these files from the tables of unicode-org/icu-data and additions.txt
+# Except for c_1006.txt c_20932.txt c_28600.txt c_28604.txt c_28606.txt c_424.txt which were manually created
 list(APPEND GEN_NLS
     c_037
     c_10000
