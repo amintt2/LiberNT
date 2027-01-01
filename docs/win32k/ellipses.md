@@ -14,11 +14,12 @@ The code before held routines of GraphApp, whose license forbids selling the sof
 
 - The box is in device pixels, without its right and bottom edge. An empty box, a null pen and a null brush draw nothing and succeed.
 - The outline is as wide as the pen and lies inside the box. A pen with no room for a hole paints the whole shape.
-- One call paints a pixel once at most, because of `R2_XORPEN`.
+- The fill and the outline are two passes, and the fill also covers the pixels below the outline. Each pass paints a pixel once at most, because of `R2_XORPEN`.
 - A shape without limits is the same when it is mirrored.
 - An arc starts on the ray from the center to the first point and runs counterclockwise to the ray to the second point. `DCPATH_CLOCKWISE` swaps the points, and so does `IntArc` for a transform that mirrors. Two points in one direction give the whole ellipse.
-- A pie is the part between the rays. A chord is the part between the curve and the straight line between its ends.
+- A pie is the part between the rays. A chord is the part between the curve and the straight line between its ends. Below half a turn it lies within the pie, above half a turn it contains the pie.
 - The corners of a round rectangle are the quarters of one ellipse. A corner larger than the box is cut to the box, and a corner without width or height is square.
+- A box whose edges do not fit into 32 bits, or that is wider or higher than `MAXLONG`, fails with `ERROR_ARITHMETIC_OVERFLOW` and draws nothing. `IntArc` computes the edges in 64 bits.
 - Only rows inside the clip bounds are computed, so a huge or distant shape stays cheap.
 - Ellipses and round rectangles use integers only: `NtGdiEllipse` and `NtGdiRoundRect` do not save the floating point state. Chords use `sqrt` and `floor`, and their callers save it.
 
@@ -29,8 +30,9 @@ The radius is half the size in whole pixels. An even size has no middle pixel, s
 1. A pixel X, Y from the center belongs to the shape if (X - 1, Y) or (X, Y - 1) is inside `X² b² + Y² a² <= a² b²`: one of its two neighbors half a pixel nearer to the center. Axes up to 65535 fit into 64 bits. Larger ones are compared with 128 bits. Nothing is rounded.
 2. The rows next to the middle span the full width.
 3. The outline leaves out the same row of the shape that is smaller by the pen width on each side. This hole never goes beyond the end of the next row outwards, and the last pixel of a row always stays, so that an outline has no gap.
-4. Each limit of an arc is a line, which gives one first or last column per row. The center is the pixel `Width / 2`, `Height / 2`, where the lines of a pie meet.
-5. Equal rows below each other are painted as one rectangle.
+4. Each limit of an arc is a line, which gives one first or last column per row. Up to half a turn a pixel must be allowed by all lines, above it by one of them. The center is the pixel `Width / 2`, `Height / 2`, where the lines of a pie meet. The direction of the turn is compared with 128 bits, so rays that differ by one step stay different and multiples of one ray stay equal.
+5. A chord has a third line through both ends of the curve. The ends are rounded to a fraction of a pixel, 1 / (2^30 / size), and are not moved into the box. This is the only rounding. It reaches a pixel for boxes near 2^30, far beyond the 2^27 that GDI documents for device space.
+6. Equal rows below each other are painted as one rectangle.
 
 ## Differences from the code before
 
@@ -45,9 +47,9 @@ Counted by `gcc` builds of both on the host, for every box up to the size given.
 | Round rectangle, pen 1, to 40 x 40 | 52 of 1600 | As above, and it painted pixels twice. |
 | Arc, pen 1, to 70 x 70 | 968 of 4900 | The ends. The old code put 11171 pixels beyond the rays, the new one none. |
 | Pie, to 70 x 70 | 138 of 4900 | The ends, as above. |
-| Chord, to 70 x 70 | 303 of 4900 | The ends, as above, which move the whole line. |
+| Chord, to 70 x 70 | 519 of 4900 | The ends, as above, which move the whole line. |
 
-`win32k.ellipse_drawing` in `submodules/host-tests/win32k` checks every pixel against these rules.
+`win32k.ellipse_drawing` in `submodules/host-tests/win32k` checks every pixel against these rules. It decides rays and chords with exact integers, and also runs `IntArc`.
 
 ## Known gaps
 

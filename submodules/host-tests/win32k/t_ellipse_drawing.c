@@ -6,6 +6,9 @@
  */
 
 #include "subsystems/win/win32k/gdi/ntgdi/drawing.c"
+/* Logical coordinates are device coordinates here */
+#define IntLPtoDP(dc, Points, Count) TRUE
+#include "subsystems/win/win32k/gdi/ntgdi/arc.c"
 #include <hostrt.h>
 
 #define SIZE 160
@@ -24,13 +27,14 @@ typedef struct
 static DC_ATTR Attributes;
 static DC Dc;
 static SURFACE Surface;
-static BRUSH Brush;
+static BRUSH Brush, Pen;
+static LONG PenLocks;
 static UCHAR Canvas[SIZE][SIZE];
 static ULONG Calls, Twice, Outside, Painted;
 static BOOL Record = TRUE;
 
 PGDIOBJ NTAPI GDIOBJ_ShareLockObj(HGDIOBJ Object, DWORD Type) { return (PGDIOBJ)&Brush; }
-VOID NTAPI GDIOBJ_vDereferenceObject(POBJ Object) { }
+VOID NTAPI GDIOBJ_vDereferenceObject(POBJ Object) { PenLocks -= (PBRUSH)Object == &Pen; }
 VOID APIENTRY EngSetLastError(ULONG Error) { }
 
 BOOL APIENTRY
@@ -55,6 +59,113 @@ IntEngBitBlt(SURFOBJ *Target, SURFOBJ *Source, SURFOBJ *Mask, CLIPOBJ *Clip, XLA
         Painted += Rect->right - Rect->left;
     }
     return TRUE;
+}
+
+/* EXACT NUMBERS *************************************************************/
+
+typedef unsigned __int128 UINT128;
+typedef __int128 INT128;
+typedef struct { ULONG Digits[40]; } BIG;
+
+static BIG MakeBig(UINT128 Value)
+{
+    BIG r = { { (ULONG)Value, (ULONG)(Value >> 32), (ULONG)(Value >> 64), (ULONG)(Value >> 96) } };
+
+    return r;
+}
+
+static BIG MultiplyBig(const BIG *a, const BIG *b)
+{
+    BIG r = { { 0 } };
+    ULONG i, j;
+
+    for (i = 0; i < 40; i++)
+    {
+        ULONG64 Carry = 0;
+
+        for (j = 0; a->Digits[i] && i + j < 40; j++)
+        {
+            Carry += (ULONG64)a->Digits[i] * b->Digits[j] + r.Digits[i + j];
+            r.Digits[i + j] = (ULONG)Carry;
+            Carry >>= 32;
+        }
+    }
+    return r;
+}
+
+static int CompareBig(const BIG *a, const BIG *b)
+{
+    int i;
+
+    for (i = 39; i >= 0; i--)
+    {
+        if (a->Digits[i] != b->Digits[i])
+            return a->Digits[i] > b->Digits[i] ? 1 : -1;
+    }
+    return 0;
+}
+
+/* a + b, or a - b for a >= b */
+static BIG AddBig(const BIG *a, const BIG *b, BOOL Subtract)
+{
+    BIG r;
+    LONG64 Carry = 0;
+    ULONG i;
+
+    for (i = 0; i < 40; i++)
+    {
+        Carry += Subtract ? (LONG64)a->Digits[i] - b->Digits[i] : (LONG64)a->Digits[i] + b->Digits[i];
+        r.Digits[i] = (ULONG)Carry;
+        Carry >>= 32;
+    }
+    return r;
+}
+
+static BIG SquareTimes(INT128 Value, UINT128 Factor)
+{
+    BIG v = MakeBig(Value < 0 ? -(UINT128)Value : (UINT128)Value), f = MakeBig(Factor), r = MultiplyBig(&v, &v);
+
+    return MultiplyBig(&r, &f);
+}
+
+static int SignOf(INT128 Value)
+{
+    return (Value > 0) - (Value < 0);
+}
+
+/* The sign of a * sqrt(m) + b * sqrt(n) + c, by squaring until no root is left */
+static int SignOfRoots(INT128 a, UINT128 m, INT128 b, UINT128 n, INT128 c)
+{
+    long double First = a * sqrtl(m), Second = b * sqrtl(n), Sum = First + Second + c;
+    BIG a2, b2, c2, Left, Right, Rest;
+    int Roots, Mixed = SignOf(a) * SignOf(b), Whole, Result;
+
+    /* Far from zero the rounding of the roots cannot change the sign */
+    if (fabsl(Sum) > 0x1p-50L * (fabsl(First) + fabsl(Second) + fabsl((long double)c)))
+        return Sum > 0 ? 1 : -1;
+
+    a2 = SquareTimes(a, m);
+    b2 = SquareTimes(b, n);
+    c2 = SquareTimes(c, 1);
+    Roots = Mixed >= 0 ? (SignOf(a) ? SignOf(a) : SignOf(b)) : CompareBig(&a2, &b2) * SignOf(a);
+    if (Roots * SignOf(c) >= 0)
+        return Roots ? Roots : SignOf(c);
+
+    /* (a * sqrt(m) + b * sqrt(n))^2 - c^2 */
+    Left = AddBig(&a2, &b2, FALSE);
+    Whole = CompareBig(&Left, &c2);
+    Rest = Whole >= 0 ? AddBig(&Left, &c2, TRUE) : AddBig(&c2, &Left, TRUE);
+    Result = Whole ? Whole : Mixed;
+    if (Whole * Mixed < 0)
+    {
+        BIG Four = MakeBig(4);
+
+        Left = MultiplyBig(&Rest, &Rest);
+        Right = MultiplyBig(&a2, &b2);
+        Right = MultiplyBig(&Right, &Four);
+        Result = CompareBig(&Left, &Right) * Whole;
+    }
+    return Result > 0 ? Roots : Result < 0 ? SignOf(c) : 0;
 }
 
 /* THE RULES, FOR ONE PIXEL **************************************************/
@@ -100,41 +211,59 @@ static BOOL InOutline(const CASE *c, LONG x, LONG y)
            !InShape(x, Outwards, c->Width, c->Height, c->CornerWidth, c->CornerHeight);
 }
 
-/* 1 inside the limits, 0 outside, -1 too close to the line of a chord to say */
+/* 1 inside the limits, 0 outside, -1 if the rounding of the ends of a chord may decide. All from the center. */
+static int InRays(KIND Kind, LONG Width, LONG Height, LONG64 sx, LONG64 sy, LONG64 ex, LONG64 ey, LONG64 x, LONG64 y)
+{
+    INT128 Turn, AfterStart, BeforeEnd;
+    LONG64 a = max(Width / 2, 1), b = max(Height / 2, 1);
+    BOOL Sector;
+    int Side;
+
+    if (!sx && !sy) sx = 1;
+    if (!ex && !ey) ex = 1;
+    Turn = (INT128)sy * ex - (INT128)sx * ey;
+    if (!Turn && (INT128)sx * ex + (INT128)sy * ey > 0)
+        return 1;
+    AfterStart = (INT128)sy * x - (INT128)sx * y;
+    BeforeEnd = (INT128)ey * x - (INT128)ex * y;
+    Sector = Turn >= 0 ? AfterStart >= 0 && BeforeEnd <= 0 : AfterStart >= 0 || BeforeEnd <= 0;
+    if (Kind != ShapeChord || !Turn || Sector != (Turn > 0))
+        return Sector;
+
+    /* The ends are the rays divided by their length on the ellipse. The center is on the positive side for a small part. */
+    {
+        UINT128 m, n;
+        INT128 First, Second;
+        long double Length, Distance, px, py, qx, qy, Root;
+
+        m = (UINT128)((INT128)sx * sx) * (UINT128)(b * b) + (UINT128)((INT128)sy * sy) * (UINT128)(a * a);
+        n = (UINT128)((INT128)ex * ex) * (UINT128)(b * b) + (UINT128)((INT128)ey * ey) * (UINT128)(a * a);
+        First = (INT128)x * ey - (INT128)y * ex;
+        Second = (INT128)y * sx - (INT128)x * sy;
+        Side = SignOfRoots(First, m, Second, n, Turn * ((INT128)a * b));
+
+        Root = a * (long double)b / sqrtl(m);
+        px = sx * Root;
+        py = sy * Root;
+        Root = a * (long double)b / sqrtl(n);
+        qx = ex * Root;
+        qy = ey * Root;
+        Length = hypotl(qx - px, qy - py);
+        Distance = fabsl((qx - px) * (y - py) - (qy - py) * (x - px));
+        if (Distance <= 2 * (Length + hypotl(x - px, y - py) + 1) * max(max(Width, Height), 2) / 0x40000000)
+            return -1;
+    }
+    return Side <= 0;
+}
+
 static int InLimits(const CASE *c, LONG x, LONG y)
 {
     const POINTL *First = c->Clockwise ? &c->End : &c->Start, *Second = c->Clockwise ? &c->Start : &c->End;
     LONG64 cx = c->Width / 2, cy = c->Height / 2;
-    LONG64 sx = First->x - cx, sy = First->y - cy, ex = Second->x - cx, ey = Second->y - cy, Turn, AfterStart, BeforeEnd;
 
     if (c->Kind == ShapeEllipse || c->Kind == ShapeRoundRect)
         return 1;
-    if (!sx && !sy) sx = 1;
-    if (!ex && !ey) ex = 1;
-    Turn = sy * ex - sx * ey;
-    if (!Turn && sx * ex + sy * ey > 0)
-        return 1;
-    if (c->Kind == ShapeChord)
-    {
-        double a = max(c->Width / 2, 1), b = max(c->Height / 2, 1), Ratio = 1 / hypot(sx / a, sy / b), px = sx * Ratio, py = sy * Ratio;
-        double qx, qy, Side;
-
-        Ratio = 1 / hypot(ex / a, ey / b);
-        qx = ex * Ratio;
-        qy = ey * Ratio;
-        px = min(px, c->Width - 1 - c->Width / 2);
-        qx = min(qx, c->Width - 1 - c->Width / 2);
-        py = min(py, c->Height - 1 - c->Height / 2);
-        qy = min(qy, c->Height - 1 - c->Height / 2);
-        if (hypot(qx - px, qy - py) < 0.05)
-            return -1;
-        /* Counterclockwise from the start is the right side of the line from start to end, with y down */
-        Side = ((px - qx) * (y - cy - py) - (py - qy) * (x - cx - px)) / hypot(qx - px, qy - py);
-        return fabs(Side) < 0.02 * (1 + hypot(c->Width, c->Height) / hypot(qx - px, qy - py)) ? -1 : Side < 0;
-    }
-    AfterStart = sy * (x - cx) - sx * (y - cy);
-    BeforeEnd = ey * (x - cx) - ex * (y - cy);
-    return Turn >= 0 ? AfterStart >= 0 && BeforeEnd <= 0 : AfterStart >= 0 || BeforeEnd <= 0;
+    return InRays(c->Kind, c->Width, c->Height, First->x - cx, First->y - cy, Second->x - cx, Second->y - cy, x - cx, y - cy);
 }
 
 /* RUNNING A CASE ************************************************************/
@@ -319,6 +448,253 @@ static void TestLarge(void)
     HOST_CHECK_MSG(Both > 2000, "only %u windows show the curve", Both);
 }
 
+/* ABSOLUTE COORDINATES ******************************************************/
+
+static LONG RandomLong(ULONG Kind)
+{
+    switch (Kind % 4)
+    {
+        case 0: return (LONG)(Random() % 400) - 100;
+        case 1: return (LONG)(Random() % 2000000) - 1000000;
+        case 2: return (LONG)(Random() << 8 ^ Random());
+        default: return Random() & 1 ? MAXLONG - (LONG)(Random() % 5) : (LONG)MINLONG + (LONG)(Random() % 5);
+    }
+}
+
+static BOOL Fits(LONG64 Value)
+{
+    return Value >= (LONG)MINLONG && Value <= MAXLONG;
+}
+
+/* Moves the shape so that the canvas shows its curve near the direction, and draws it. Returns the number of wrong pixels. */
+static ULONG CheckWindow(KIND Kind, LONG Width, LONG Height, LONG64 sx, LONG64 sy, LONG64 ex, LONG64 ey, BOOL AtEnd, PULONG Unsure)
+{
+    LONG64 vx = AtEnd ? ex : sx, vy = AtEnd ? ey : sy;
+    long double a = max(Width / 2, 1), b = max(Height / 2, 1), Length = hypotl(vx / a, vy / b);
+    LONG64 cx = SIZE / 2 - (Length ? llroundl(vx / Length) : 0), cy = SIZE / 2 - (Length ? llroundl(vy / Length) : 0);
+    LONG64 Left = cx - Width / 2, Top = cy - Height / 2;
+    POINTL Start = { (LONG)(cx + sx), (LONG)(cy + sy) }, End = { (LONG)(cx + ex), (LONG)(cy + ey) };
+    ULONG Wrong = 0;
+    LONG x, y;
+
+    if (!Fits(Left) || !Fits(Top) || !Fits(cx + sx) || !Fits(cy + sy) || !Fits(cx + ex) || !Fits(cy + ey))
+        return 0;
+    Clear();
+    Dc.dclevel.flPath = 0;
+    Brush.lWidth = 1;
+    if (Kind == ShapeArc)
+        IntDrawArc(&Dc, (LONG)Left, (LONG)Top, Width, Height, &Start, &End, &Brush);
+    else
+        IntFillArc(&Dc, (LONG)Left, (LONG)Top, Width, Height, &Start, &End, Kind == ShapeChord ? GdiTypeChord : GdiTypePie);
+    for (y = 0; y < SIZE; y++)
+    {
+        for (x = 0; x < SIZE; x++)
+        {
+            CASE c = { ShapeEllipse, Width, Height, Width, Height, 1 };
+            LONG64 px = x - Left, py = y - Top;
+            int Want = px >= 0 && py >= 0 && px < Width && py < Height &&
+                       (Kind == ShapeArc ? InOutline(&c, (LONG)px, (LONG)py) : InShape((LONG)px, (LONG)py, Width, Height, Width, Height));
+
+            if (Want)
+                Want = InRays(Kind, Width, Height, sx, sy, ex, ey, x - cx, y - cy);
+            if (Want < 0)
+                ++*Unsure;
+            else
+                Wrong += Want != (Canvas[y][x] != 0);
+        }
+    }
+    return Wrong + Twice + Outside;
+}
+
+static void TestExact(void)
+{
+    ULONG i, Wrong, Unsure = 0, Small = 0, Shown = 0;
+
+    for (i = 0; i < 4000; i++)
+    {
+        static const LONG Limits[] = { 150, 5000, 1000000, 1 << 27, MAXLONG };
+        LONG Limit = Limits[i % 5], Width = 1 + (LONG)((Random() << 8 ^ Random()) & MAXLONG) % Limit;
+        LONG Height = 1 + (LONG)((Random() << 8 ^ Random()) & MAXLONG) % Limit;
+        LONG64 sx = RandomLong(i / 5), sy = RandomLong(i / 5), ex = RandomLong(i / 20), ey = RandomLong(i / 20);
+        KIND Kind = ShapeArc + i / 7 % 3;
+        ULONG Before = Unsure;
+
+        /* The same ray, the opposite ray, and rays one step away from them */
+        if (i % 4 == 0)
+        {
+            LONG Factor = (LONG)(Random() % 200) - 100;
+
+            sx = (LONG)(Random() % 20000000) - 10000000;
+            sy = (LONG)(Random() % 20000000) - 10000000;
+            ex = sx * Factor + (LONG)(Random() % 3) - 1;
+            ey = sy * Factor + (LONG)(Random() % 3) - 1;
+        }
+        Wrong = CheckWindow(Kind, Width, Height, sx, sy, ex, ey, i / 3 % 2, &Unsure);
+        Shown += Painted != 0;
+        if (Limit <= 5000)
+            Small += Unsure - Before;
+        HOST_CHECK_MSG(!Wrong, "kind %d, %dx%d, rays %lld,%lld to %lld,%lld: %u wrong pixels", Kind, Width, Height,
+                       (long long)sx, (long long)sy, (long long)ex, (long long)ey, Wrong);
+    }
+    printf("%u windows with pixels, %u pixels on a chord, %u of them in shapes up to 5000\n", Shown, Unsure, Small);
+    HOST_CHECK(Shown > 1500);
+    HOST_CHECK(Small < 50);
+}
+
+static BOOL IsPainted(KIND Kind, LONG Left, LONG Top, LONG Right, LONG Bottom, POINTL Start, POINTL End, LONG x, LONG y)
+{
+    Clear();
+    Dc.dclevel.flPath = 0;
+    Brush.lWidth = 1;
+    if (Kind == ShapeArc)
+        IntDrawArc(&Dc, Left, Top, Right - Left, Bottom - Top, &Start, &End, &Brush);
+    else
+        IntFillArc(&Dc, Left, Top, Right - Left, Bottom - Top, &Start, &End, Kind == ShapeChord ? GdiTypeChord : GdiTypePie);
+    return Canvas[y][x] != 0;
+}
+
+static void TestNearRays(void)
+{
+    static const LONG64 Steps[] = { 1, 3, 1000, 44739268, 67108864, 134217728, 400000000 };
+    ULONG i, Unsure = 0;
+    int k;
+
+    /* Both ends are close together below the center: only a sliver at the right edge belongs to the small part */
+    HOST_CHECK(!IsPainted(ShapeChord, 0, 0, 10, 100, (POINTL){ 10, 65 }, (POINTL){ 10, 60 }, 9, 30));
+    HOST_CHECK(IsPainted(ShapeChord, 0, 0, 10, 100, (POINTL){ 10, 60 }, (POINTL){ 10, 65 }, 9, 30));
+    HOST_CHECK(!IsPainted(ShapeChord, 0, 0, 100, 10, (POINTL){ 60, 10 }, (POINTL){ 65, 10 }, 30, 9));
+    HOST_CHECK(IsPainted(ShapeChord, 0, 0, 100, 10, (POINTL){ 65, 10 }, (POINTL){ 60, 10 }, 30, 9));
+
+    /* One vector is three times the other */
+    HOST_CHECK(IsPainted(ShapeArc, 50, 50, 150, 150, (POINTL){ -134217704, 103 }, (POINTL){ -44739168, 101 }, 149, 100));
+    HOST_CHECK(IsPainted(ShapeArc, 50, 50, 150, 150, (POINTL){ -44739168, 101 }, (POINTL){ -134217704, 103 }, 149, 100));
+    HOST_CHECK(IsPainted(ShapeArc, 50, 50, 150, 150, (POINTL){ -134217704, 104 }, (POINTL){ -44739168, 101 }, 149, 100) !=
+               IsPainted(ShapeArc, 50, 50, 150, 150, (POINTL){ -44739168, 101 }, (POINTL){ -134217704, 104 }, 149, 100));
+
+    for (i = 0; i < ARRAYSIZE(Steps) * 9 * 4; i++)
+    {
+        LONG64 Step = Steps[i % ARRAYSIZE(Steps)], dx = (LONG)(i / 7 % 3) - 1, dy = (LONG)(i / 21 % 3) - 1;
+        LONG64 sx = i / 63 & 1 ? Step : -Step, sy = i / 63 & 2 ? 1 : -1, ex = 3 * sx + dx, ey = 3 * sy + dy;
+
+        for (k = ShapeArc; k <= ShapeChord; k++)
+        {
+            HOST_CHECK(!CheckWindow(k, 100, 90, sx, sy, ex, ey, FALSE, &Unsure));
+            HOST_CHECK(!CheckWindow(k, 100, 90, ex, ey, sx, sy, TRUE, &Unsure));
+            HOST_CHECK(!CheckWindow(k, 100, 90, sy, sx, ey, ex, FALSE, &Unsure));
+        }
+    }
+}
+
+/* THE CALLER ****************************************************************/
+
+static BOOL Flipped;
+static ULONG Lines;
+
+PBRUSH NTAPI PEN_ShareLockPen(HPEN hPen) { PenLocks++; return &Pen; }
+
+ULONG APIENTRY XFORMOBJ_iGetXform(XFORMOBJ *pxo, XFORML *pxform)
+{
+    XFORM Transform = { Flipped ? -1.0f : 1.0f, 0, 0, 1.0f, 0, 0 };
+
+    memcpy(pxform, &Transform, sizeof(Transform));
+    return GX_SCALE;
+}
+
+BOOL APIENTRY IntEngLineTo(SURFOBJ *Surface, CLIPOBJ *Clip, BRUSHOBJ *BrushObject, LONG x1, LONG y1, LONG x2, LONG y2, RECTL *Bounds, MIX Mix)
+{
+    Lines++;
+    return TRUE;
+}
+
+static BOOL CallArc(LONG Left, LONG Top, LONG Right, LONG Bottom, LONG sx, LONG sy, LONG ex, LONG ey, ARCTYPE Type)
+{
+    BOOL Ret;
+
+    Clear();
+    Lines = 0;
+    Dc.dclevel.flPath = 0;
+    PenLocks = 0;
+    Ret = IntArc(&Dc, Left, Top, Right, Bottom, sx, sy, ex, ey, Type);
+    HOST_CHECK(Pen.lWidth == 1 && !PenLocks);
+    return Ret;
+}
+
+static void TestCaller(void)
+{
+    static const LONG Edges[] = { MINLONG, MINLONG + 1, -1500000000, -1000000000, -5, 0, 90, 1000000000, 1500000000, MAXLONG - 1, MAXLONG };
+    ULONG i, j, Type, Advanced, Wrong, Failed = 0, Good = 0;
+    LONG x, y;
+
+    Pen.lWidth = 1;
+    for (i = 0; i < ARRAYSIZE(Edges); i++)
+    for (j = 0; j < ARRAYSIZE(Edges); j++)
+    for (Type = GdiTypeArc; Type <= GdiTypePie; Type++)
+    for (Advanced = 0; Advanced < 2; Advanced++)
+    for (Flipped = 0; Flipped < 2; Flipped++)
+    {
+        LONG64 Left = min(Edges[i], Edges[j]), Right = (LONG64)max(Edges[i], Edges[j]) + Advanced, Width = Right - Left;
+        KIND Kind = Type == GdiTypeChord ? ShapeChord : Type == GdiTypePie ? ShapePie : ShapeArc;
+        LONG64 cx = Left + Width / 2, cy = 20 + (60 + (LONG)Advanced) / 2, sx = 300 - cx, sy = 10 - cy, ex = -20 - cx, ey = 75 - cy;
+        BOOL Ret;
+
+        if (i == j)
+            continue;
+        Pen.ulPenStyle = (i + j) % 2 ? PS_INSIDEFRAME : PS_SOLID;
+        Attributes.iGraphicsMode = Advanced ? GM_ADVANCED : GM_COMPATIBLE;
+        Ret = CallArc(Edges[i], 80, Edges[j], 20, 300, 10, -20, 75, Type);
+        if (Right - Advanced - Left == 1 && Type >= GdiTypeChord)
+        {
+            HOST_CHECK(Ret && !Calls && !Lines);
+            continue;
+        }
+        HOST_CHECK_MSG(Ret == (Width <= MAXLONG && Right <= MAXLONG), "%d to %d, advanced %u: %d", Edges[i], Edges[j], Advanced, Ret);
+        if (!Ret)
+        {
+            HOST_CHECK(!Calls && !Lines);
+            Failed++;
+            continue;
+        }
+        Good++;
+        for (Wrong = 0, y = 0; y < SIZE; y++)
+        {
+            for (x = 0; x < SIZE; x++)
+            {
+                LONG w = (LONG)Width, h = 60 + Advanced;
+                CASE c = { ShapeEllipse, w, h, w, h, 1 };
+                LONG64 px = x - Left;
+                BOOL Inside = px >= 0 && px < w && y >= 20 && y < 20 + h;
+                int Area = Inside && Kind != ShapeArc && InShape((LONG)px, y - 20, w, h, w, h);
+                int Edge = Inside && InOutline(&c, (LONG)px, y - 20);
+
+                if (Area)
+                    Area = Flipped ? InRays(Kind, w, h, ex, ey, sx, sy, x - cx, y - cy) : InRays(Kind, w, h, sx, sy, ex, ey, x - cx, y - cy);
+                if (Edge)
+                    Edge = Flipped ? InRays(ShapeArc, w, h, ex, ey, sx, sy, x - cx, y - cy) : InRays(ShapeArc, w, h, sx, sy, ex, ey, x - cx, y - cy);
+                if (Area >= 0 || Edge > 0)
+                    Wrong += (Area > 0 || Edge > 0) != (Canvas[y][x] != 0);
+            }
+        }
+        HOST_CHECK_MSG(!Wrong && !Outside, "%d to %d, type %u, advanced %u, flipped %d: %u wrong pixels", Edges[i], Edges[j], Type,
+                       Advanced, Flipped, Wrong);
+    }
+    HOST_CHECK(Failed > 50 && Good > 50);
+    Flipped = FALSE;
+    Attributes.iGraphicsMode = GM_COMPATIBLE;
+
+    /* A point or an edge that the origin of the DC moves out of range */
+    Dc.ptlDCOrig.x = 100;
+    HOST_CHECK(!CallArc(0, 0, 50, 50, MAXLONG, 0, 0, 90, GdiTypePie) && !Calls);
+    HOST_CHECK(!CallArc(MAXLONG - 60, 0, MAXLONG - 10, 50, 0, 0, 0, 90, GdiTypePie) && !Calls);
+    HOST_CHECK(CallArc(-90, 0, -40, 50, 0, 0, 0, 90, GdiTypePie) && Calls && Lines == 2);
+    Dc.ptlDCOrig.x = 0;
+
+    Brush.lWidth = 1;
+    Clear();
+    HOST_CHECK(!IntFillRoundRect(&Dc, MINLONG, 10, 100, 50, 20, 20, &Brush) && !Calls);
+    HOST_CHECK(!IntDrawRoundRect(&Dc, 10, -1500000000, 50, 1500000000, 20, 20, &Brush) && !Calls);
+    HOST_CHECK(IntFillRoundRect(&Dc, (LONG)MINLONG + 101, 10, 100, 50, 20, 20, &Brush) && Canvas[30][99] && !Canvas[30][100] && !Canvas[10][99]);
+}
+
 /* A pie and the pie of the other direction share only the two lines, and the same holds for chords */
 static void TestBothDirections(void)
 {
@@ -347,7 +723,7 @@ static void TestBothDirections(void)
             for (x = 0; x < SIZE; x++)
                 Missing += !First[y][x] && !Canvas[y][x] && InShape(x - ORIGIN, y - ORIGIN, c.Width, c.Height, c.Width, c.Height);
         }
-        HOST_CHECK_MSG(Missing <= (c.Kind == ShapeChord), "kind %d, %dx%d, from %d,%d to %d,%d: %u pixels in neither direction",
+        HOST_CHECK_MSG(!Missing, "kind %d, %dx%d, from %d,%d to %d,%d: %u pixels in neither direction",
            c.Kind, c.Width, c.Height, c.Start.x, c.Start.y, c.End.x, c.End.y, Missing);
     }
 }
@@ -478,7 +854,8 @@ static void TestNothingToDraw(void)
 int main(int argc, char **argv)
 {
     static void (*const Tests[])(void) =
-        { TestSizes, TestRandom, TestBothDirections, TestWinetest, TestHuge, TestNothingToDraw, TestLarge };
+        { TestSizes, TestRandom, TestBothDirections, TestWinetest, TestHuge, TestNothingToDraw, TestLarge, TestExact, TestNearRays,
+          TestCaller };
     ULONG i;
 
     Dc.pdcattr = &Attributes;

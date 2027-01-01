@@ -11,7 +11,6 @@
 #include <debug.h>
 
 #define MAX_ROW_SPANS 4
-#define MAX_LINE_VECTOR (1 << 27)
 
 typedef struct _COLUMNS
 {
@@ -46,18 +45,12 @@ typedef struct _HALFPLANE
     LONG64 C;
 } HALFPLANE, *PHALFPLANE;
 
-typedef enum _LIMIT
-{
-    LimitNone,
-    LimitFirst,
-    LimitBoth,
-    LimitEither
-} LIMIT;
-
+/* A pixel is allowed by all lines, or with AnyLine by one of them */
 typedef struct _LIMITS
 {
-    LIMIT Type;
-    HALFPLANE Lines[2];
+    BOOL AnyLine;
+    ULONG Count;
+    HALFPLANE Lines[3];
 } LIMITS, *PLIMITS;
 
 typedef struct _PAINTER
@@ -213,6 +206,29 @@ GetRowInset(
 
 /* LIMITS OF ARCS ************************************************************/
 
+/* -1, 0 or 1, as A * B is less than, equal to or greater than C * D */
+static
+LONG
+CompareProducts(
+    _In_ LONG64 A,
+    _In_ LONG64 B,
+    _In_ LONG64 C,
+    _In_ LONG64 D)
+{
+    LONG First = (A && B) ? (((A < 0) == (B < 0)) ? 1 : -1) : 0;
+    LONG Second = (C && D) ? (((C < 0) == (D < 0)) ? 1 : -1) : 0;
+    ULONG64 FirstHigh, FirstLow, SecondHigh, SecondLow;
+
+    if (First != Second)
+        return (First > Second) ? 1 : -1;
+
+    Multiply128(A < 0 ? 0 - (ULONG64)A : A, B < 0 ? 0 - (ULONG64)B : B, &FirstHigh, &FirstLow);
+    Multiply128(C < 0 ? 0 - (ULONG64)C : C, D < 0 ? 0 - (ULONG64)D : D, &SecondHigh, &SecondLow);
+    if (FirstHigh == SecondHigh && FirstLow == SecondLow)
+        return 0;
+    return (FirstHigh > SecondHigh || (FirstHigh == SecondHigh && FirstLow > SecondLow)) ? First : -First;
+}
+
 static
 LONG64
 FloorDivide(
@@ -222,19 +238,6 @@ FloorDivide(
     LONG64 Quotient = Dividend / Divisor;
 
     return (Dividend % Divisor < 0) ? Quotient - 1 : Quotient;
-}
-
-static
-VOID
-ReduceVector(
-    _Inout_ LONG64 *X,
-    _Inout_ LONG64 *Y)
-{
-    while (*X > MAX_LINE_VECTOR || *X < -MAX_LINE_VECTOR || *Y > MAX_LINE_VECTOR || *Y < -MAX_LINE_VECTOR)
-    {
-        *X /= 2;
-        *Y /= 2;
-    }
 }
 
 /* Columns of a row, counted from the left edge of the shape, that the line allows */
@@ -258,6 +261,7 @@ GetAllowedColumns(
     return Span;
 }
 
+/* A line allows the left end of a row, the right end, all of it or nothing */
 static
 ULONG
 GetLimitSpans(
@@ -266,43 +270,38 @@ GetLimitSpans(
     _In_ LONG Row,
     _Out_writes_(2) PCOLUMNS Spans)
 {
-    COLUMNS First, Second;
+    COLUMNS Common = { 0, Shape->Width };
+    LONG64 LeftEnd = 0, RightEnd = Shape->Width;
+    ULONG i;
 
-    First.Left = 0;
-    First.Right = Shape->Width;
-    if (Limits->Type != LimitNone)
-        First = GetAllowedColumns(&Limits->Lines[0], Shape, Row);
-    Spans[0] = First;
-    if (Limits->Type == LimitNone || Limits->Type == LimitFirst)
-        return 1;
-
-    Second = GetAllowedColumns(&Limits->Lines[1], Shape, Row);
-    if (Limits->Type == LimitBoth)
+    for (i = 0; i < Limits->Count; i++)
     {
-        Spans[0].Left = max(First.Left, Second.Left);
-        Spans[0].Right = min(First.Right, Second.Right);
-        return 1;
+        COLUMNS Span = GetAllowedColumns(&Limits->Lines[i], Shape, Row);
+
+        Common.Left = max(Common.Left, Span.Left);
+        Common.Right = min(Common.Right, Span.Right);
+        if (Span.Left >= Span.Right)
+            continue;
+        if (Span.Left == 0)
+            LeftEnd = max(LeftEnd, Span.Right);
+        else
+            RightEnd = min(RightEnd, Span.Left);
     }
 
-    if (First.Left >= First.Right)
+    if (!Limits->AnyLine || LeftEnd >= RightEnd)
     {
-        Spans[0] = Second;
+        Spans[0].Left = Limits->AnyLine ? 0 : Common.Left;
+        Spans[0].Right = Limits->AnyLine ? Shape->Width : Common.Right;
         return 1;
     }
-    if (Second.Left >= Second.Right)
-        return 1;
-    if (First.Left <= Second.Right && Second.Left <= First.Right)
-    {
-        Spans[0].Left = min(First.Left, Second.Left);
-        Spans[0].Right = max(First.Right, Second.Right);
-        return 1;
-    }
-    Spans[0] = (First.Left < Second.Left) ? First : Second;
-    Spans[1] = (First.Left < Second.Left) ? Second : First;
+    Spans[0].Left = 0;
+    Spans[0].Right = LeftEnd;
+    Spans[1].Left = RightEnd;
+    Spans[1].Right = Shape->Width;
     return 2;
 }
 
-/* Point of the ellipse in the direction of the vector, in units of 1 / Scale pixel */
+/* Point of the curve in the direction of the vector, in units of 1 / Scale pixel */
 static
 VOID
 MoveToEllipse(
@@ -311,14 +310,40 @@ MoveToEllipse(
     _Inout_ LONG64 *X,
     _Inout_ LONG64 *Y)
 {
-    LONG RadiusX = Shape->Width / 2;
-    LONG RadiusY = Shape->Height / 2;
-    double RatioX = (double)*X / max(RadiusX, 1);
-    double RatioY = (double)*Y / max(RadiusY, 1);
+    double RatioX = (double)*X / max(Shape->Width / 2, 1);
+    double RatioY = (double)*Y / max(Shape->Height / 2, 1);
     double Length = sqrt(RatioX * RatioX + RatioY * RatioY);
 
-    *X = min((LONG64)floor(*X * Scale / Length + 0.5), (LONG64)Scale * (Shape->Width - 1 - RadiusX));
-    *Y = min((LONG64)floor(*Y * Scale / Length + 0.5), (LONG64)Scale * (Shape->Height - 1 - RadiusY));
+    *X = (LONG64)floor((double)*X / Length * Scale + 0.5);
+    *Y = (LONG64)floor((double)*Y / Length * Scale + 0.5);
+}
+
+/* The line between both ends of the curve, as the third limit */
+static
+VOID
+AddChord(
+    _Inout_ PLIMITS Limits,
+    _In_ const SHAPE *Shape,
+    _In_ LONG64 StartX,
+    _In_ LONG64 StartY,
+    _In_ LONG64 EndX,
+    _In_ LONG64 EndY)
+{
+    LONG Scale = 0x40000000 / max(max(Shape->Width, Shape->Height), 2);
+    PHALFPLANE Line = &Limits->Lines[Limits->Count++];
+    LONG64 LineX, LineY;
+
+    Scale = max(Scale, 1);
+    MoveToEllipse(Shape, Scale, &StartX, &StartY);
+    MoveToEllipse(Shape, Scale, &EndX, &EndY);
+    LineX = EndX - StartX;
+    LineY = EndY - StartY;
+    Line->A = -LineY;
+    Line->B = -LineX;
+    if (LineX || LineY)
+        Line->C = -FloorDivide(LineY * StartX - LineX * StartY, Scale);
+    else
+        Line->C = Limits->AnyLine ? 0 : 1;
 }
 
 /* The y axis points down. Counterclockwise from a vector (X, Y) are the points with Y * Px >= X * Py. */
@@ -337,53 +362,27 @@ InitLimits(
     LONG64 StartY = (LONG64)Start->y - Top - Shape->Height / 2;
     LONG64 EndX = (LONG64)End->x - Left - Shape->Width / 2;
     LONG64 EndY = (LONG64)End->y - Top - Shape->Height / 2;
-    LONG64 Cross;
+    LONG Turn;
 
     RtlZeroMemory(Limits, sizeof(*Limits));
 
-    ReduceVector(&StartX, &StartY);
-    ReduceVector(&EndX, &EndY);
     if (!StartX && !StartY)
         StartX = 1;
     if (!EndX && !EndY)
         EndX = 1;
 
-    Cross = StartY * EndX - StartX * EndY;
-    if (Cross == 0 && StartX * EndX + StartY * EndY > 0)
-    {
-        Limits->Type = LimitNone;
+    Turn = CompareProducts(StartY, EndX, StartX, EndY);
+    if (Turn == 0 && (StartX > 0) == (EndX > 0) && (StartY > 0) == (EndY > 0))
         return;
-    }
 
-    if (Chord)
-    {
-        LONG Scale = (Shape->Width | Shape->Height) < 0x100000 ? 1024 : 1;
-        LONG64 LineX, LineY;
-
-        MoveToEllipse(Shape, Scale, &StartX, &StartY);
-        MoveToEllipse(Shape, Scale, &EndX, &EndY);
-        LineX = EndX - StartX;
-        LineY = EndY - StartY;
-        if (!LineX && !LineY)
-        {
-            /* Both ends are one point: nearly nothing or nearly everything */
-            Limits->Type = (Cross > 0) ? LimitFirst : LimitNone;
-            Limits->Lines[0].C = 1;
-            return;
-        }
-        ReduceVector(&LineX, &LineY);
-        Limits->Type = LimitFirst;
-        Limits->Lines[0].A = -LineY;
-        Limits->Lines[0].B = -LineX;
-        Limits->Lines[0].C = -FloorDivide(LineY * StartX - LineX * StartY, Scale);
-        return;
-    }
-
-    Limits->Type = (Cross >= 0) ? LimitBoth : LimitEither;
+    Limits->AnyLine = (Turn < 0);
+    Limits->Count = 2;
     Limits->Lines[0].A = StartY;
     Limits->Lines[0].B = StartX;
     Limits->Lines[1].A = -EndY;
     Limits->Lines[1].B = -EndX;
+    if (Chord && Turn)
+        AddChord(Limits, Shape, StartX, StartY, EndX, EndY);
 }
 
 /* PAINTING ******************************************************************/
@@ -692,7 +691,13 @@ DrawBox(
     if (Width <= 0 || Height <= 0)
         return TRUE;
 
-    InitShape(&Shape, (LONG)min(Width, MAXLONG), (LONG)min(Height, MAXLONG), CornerWidth, CornerHeight);
+    if (Width > MAXLONG || Height > MAXLONG)
+    {
+        EngSetLastError(ERROR_ARITHMETIC_OVERFLOW);
+        return FALSE;
+    }
+
+    InitShape(&Shape, (LONG)Width, (LONG)Height, CornerWidth, CornerHeight);
     return DrawShape(pdc, Left, Top, &Shape, pbrush, Pen, NULL);
 }
 
