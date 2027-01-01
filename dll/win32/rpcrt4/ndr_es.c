@@ -540,6 +540,22 @@ static void __RPC_USER mes_type_free(void *ptr)
     HeapFree(GetProcessHeap(), 0, ptr);
 }
 
+/* The program frees what it gets with the functions that it gave to its stubs, so they have to allocate it. */
+static BOOL mes_has_allocator(const MIDL_STUB_DESC *pStubDesc)
+{
+    return pStubDesc && pStubDesc->pfnAllocate && pStubDesc->pfnFree;
+}
+
+static void * (__RPC_API *mes_allocator(const MIDL_STUB_DESC *pStubDesc))(SIZE_T)
+{
+    return mes_has_allocator(pStubDesc) ? pStubDesc->pfnAllocate : mes_type_alloc;
+}
+
+static void (__RPC_API *mes_deallocator(const MIDL_STUB_DESC *pStubDesc))(void *)
+{
+    return mes_has_allocator(pStubDesc) ? pStubDesc->pfnFree : mes_type_free;
+}
+
 static void mes_type_init(MIDL_ES_MESSAGE *pEsMsg, RPC_MESSAGE *rpcMsg, const MIDL_STUB_DESC *pStubDesc)
 {
     memset(&pEsMsg->StubMsg, 0, sizeof(pEsMsg->StubMsg));
@@ -548,8 +564,8 @@ static void mes_type_init(MIDL_ES_MESSAGE *pEsMsg, RPC_MESSAGE *rpcMsg, const MI
     pEsMsg->StubMsg.RpcMsg = rpcMsg;
     pEsMsg->StubMsg.StubDesc = pStubDesc;
     pEsMsg->StubMsg.IsClient = TRUE;
-    pEsMsg->StubMsg.pfnAllocate = mes_type_alloc;
-    pEsMsg->StubMsg.pfnFree = mes_type_free;
+    pEsMsg->StubMsg.pfnAllocate = mes_allocator(pStubDesc);
+    pEsMsg->StubMsg.pfnFree = mes_deallocator(pStubDesc);
 }
 
 static ULONG mes_type_data_size(MIDL_ES_MESSAGE *pEsMsg, PFORMAT_STRING pFormat, const void *pObject)
@@ -569,7 +585,7 @@ static ULONG mes_type_header_size(MIDL_ES_MESSAGE *pEsMsg)
 }
 
 /* Returns room for the next piece of the encoded data. */
-static unsigned char *mes_get_buffer(MIDL_ES_MESSAGE *pEsMsg, ULONG size)
+static unsigned char *mes_get_buffer(MIDL_ES_MESSAGE *pEsMsg, const MIDL_STUB_DESC *pStubDesc, ULONG size)
 {
     ULONG offset = pEsMsg->IncrDataSize;
     unsigned char *buffer = NULL;
@@ -585,13 +601,13 @@ static unsigned char *mes_get_buffer(MIDL_ES_MESSAGE *pEsMsg, ULONG size)
             RpcRaiseException(RPC_S_BUFFER_TOO_SMALL);
         return pEsMsg->Buffer + offset;
     case MES_DYNAMIC_BUFFER_HANDLE:
-        buffer = HeapAlloc(GetProcessHeap(), 0, offset + size);
+        buffer = mes_allocator(pStubDesc)(offset + size);
         if (!buffer)
             RpcRaiseException(RPC_S_OUT_OF_MEMORY);
         if (offset)
         {
             memcpy(buffer, *pEsMsg->pDynBuffer, offset);
-            HeapFree(GetProcessHeap(), 0, *pEsMsg->pDynBuffer);
+            mes_deallocator(pStubDesc)(*pEsMsg->pDynBuffer);
         }
         *pEsMsg->pDynBuffer = buffer;
         return buffer + offset;
@@ -657,7 +673,7 @@ void RPC_ENTRY NdrMesTypeEncode2(handle_t Handle, const MIDL_TYPE_PICKLING_INFO 
     data = mes_type_data_size(pEsMsg, pFormatString, pObject);
     total = header + MES_TYPE_PRIVATE_HEADER_SIZE + data;
 
-    buffer = mes_get_buffer(pEsMsg, total);
+    buffer = mes_get_buffer(pEsMsg, pStubDesc, total);
 
     memset(buffer, 0, total);
     if (header) mes_write_type_header(buffer);
@@ -810,7 +826,7 @@ void RPC_ENTRY NdrMesSimpleTypeEncode(handle_t Handle, const MIDL_STUB_DESC *pSt
         RpcRaiseException(RPC_S_INVALID_ARG);
 
     header = mes_type_header_size(pEsMsg);
-    buffer = mes_get_buffer(pEsMsg, header + MES_SIMPLE_TYPE_SIZE);
+    buffer = mes_get_buffer(pEsMsg, pStubDesc, header + MES_SIMPLE_TYPE_SIZE);
     memset(buffer, 0, header + MES_SIMPLE_TYPE_SIZE);
     if (header) mes_write_type_header(buffer);
     memcpy(buffer + header, pObject, Size);
@@ -1021,7 +1037,7 @@ static void mes_proc_encode(MIDL_ES_MESSAGE *pEsMsg, PFORMAT_STRING params, unsi
     header.unknown = 1;
     header.byte_count = pEsMsg->ByteCount;
 
-    buffer = mes_get_buffer(pEsMsg, size);
+    buffer = mes_get_buffer(pEsMsg, pEsMsg->StubMsg.StubDesc, size);
     memset(buffer, 0, size);
     memcpy(buffer, &header, sizeof(header));
 
