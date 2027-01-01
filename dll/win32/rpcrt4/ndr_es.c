@@ -39,9 +39,45 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 
+#ifdef __LIBERNT__
+/* Programs know MIDL_ES_MESSAGE, so what only this file needs comes after it. */
+struct mes_handle
+{
+    MIDL_ES_MESSAGE message;
+    /* The output in *pDynBuffer, if there is any, came from the allocator that belongs to this function. */
+    void (__RPC_API *free_output)(void *);
+    /* The buffer that replaces the output once it has all the data, and its function */
+    unsigned char *next_output;
+    void (__RPC_API *free_next_output)(void *);
+};
+
+static MIDL_ES_MESSAGE *alloc_MIDL_ES_MESSAGE(void)
+{
+    struct mes_handle *handle = calloc(1, sizeof(*handle));
+
+    return handle ? &handle->message : NULL;
+}
+
+/* An encoding that raised an exception leaves its buffer behind. */
+static void discard_next_output(MIDL_ES_MESSAGE *pEsMsg)
+{
+    struct mes_handle *handle = CONTAINING_RECORD(pEsMsg, struct mes_handle, message);
+    unsigned char *buffer = handle->next_output;
+
+    handle->next_output = NULL;
+    if (buffer) handle->free_next_output(buffer);
+}
+#endif
+
 static inline void init_MIDL_ES_MESSAGE(MIDL_ES_MESSAGE *pEsMsg)
 {
+#ifdef __LIBERNT__
+    /* The output so far belongs to the program. */
+    discard_next_output(pEsMsg);
+    memset(CONTAINING_RECORD(pEsMsg, struct mes_handle, message), 0, sizeof(struct mes_handle));
+#else
     memset(pEsMsg, 0, sizeof(*pEsMsg));
+#endif
     /* even if we are unmarshalling, as we don't want pointers to be pointed
      * to buffer memory */
     pEsMsg->StubMsg.IsClient = TRUE;
@@ -59,7 +95,11 @@ RPC_STATUS WINAPI MesEncodeIncrementalHandleCreate(
 
     TRACE("(%p, %p, %p, %p)\n", UserState, AllocFn, WriteFn, pHandle);
 
+#ifdef __LIBERNT__
+    pEsMsg = alloc_MIDL_ES_MESSAGE();
+#else
     pEsMsg = malloc(sizeof(*pEsMsg));
+#endif
     if (!pEsMsg)
         return RPC_S_OUT_OF_MEMORY;
 
@@ -86,7 +126,11 @@ RPC_STATUS WINAPI MesDecodeIncrementalHandleCreate(
 
     TRACE("(%p, %p, %p)\n", UserState, ReadFn, pHandle);
 
+#ifdef __LIBERNT__
+    pEsMsg = alloc_MIDL_ES_MESSAGE();
+#else
     pEsMsg = malloc(sizeof(*pEsMsg));
+#endif
     if (!pEsMsg)
         return RPC_S_OUT_OF_MEMORY;
 
@@ -166,6 +210,9 @@ RPC_STATUS WINAPI MesBufferHandleReset(handle_t Handle, ULONG HandleStyle,
 RPC_STATUS WINAPI MesHandleFree(handle_t Handle)
 {
     TRACE("(%p)\n", Handle);
+#ifdef __LIBERNT__
+    if (Handle) discard_next_output(Handle);
+#endif
     free(Handle);
     return RPC_S_OK;
 }
@@ -205,7 +252,11 @@ RPC_STATUS RPC_ENTRY MesEncodeFixedBufferHandleCreate(
     /* FIXME: check BufferSize too */
 #endif
 
+#ifdef __LIBERNT__
+    pEsMsg = alloc_MIDL_ES_MESSAGE();
+#else
     pEsMsg = malloc(sizeof(*pEsMsg));
+#endif
     if (!pEsMsg)
         return RPC_S_OUT_OF_MEMORY;
 
@@ -235,7 +286,11 @@ RPC_STATUS RPC_ENTRY MesEncodeDynBufferHandleCreate(char **Buffer,
     if (!pEncodedSize)
         return RPC_S_INVALID_ARG;
 
+#ifdef __LIBERNT__
+    pEsMsg = alloc_MIDL_ES_MESSAGE();
+#else
     pEsMsg = malloc(sizeof(*pEsMsg));
+#endif
     if (!pEsMsg)
         return RPC_S_OUT_OF_MEMORY;
 
@@ -265,7 +320,11 @@ RPC_STATUS RPC_ENTRY MesDecodeBufferHandleCreate(
     if ((status = validate_mes_buffer_pointer(Buffer)))
         return status;
 
+#ifdef __LIBERNT__
+    pEsMsg = alloc_MIDL_ES_MESSAGE();
+#else
     pEsMsg = malloc(sizeof(*pEsMsg));
+#endif
     if (!pEsMsg)
         return RPC_S_OUT_OF_MEMORY;
 
@@ -584,9 +643,10 @@ static ULONG mes_type_header_size(MIDL_ES_MESSAGE *pEsMsg)
     return (pEsMsg->HandleFlags & MES_TYPE_HEADER_DONE) ? 0 : MES_TYPE_COMMON_HEADER_SIZE;
 }
 
-/* Returns room for the next piece of the encoded data. */
+/* Returns room for the next piece of the encoded data. mes_buffer_done() makes it a part of the output. */
 static unsigned char *mes_get_buffer(MIDL_ES_MESSAGE *pEsMsg, const MIDL_STUB_DESC *pStubDesc, ULONG size)
 {
+    struct mes_handle *handle = CONTAINING_RECORD(pEsMsg, struct mes_handle, message);
     ULONG offset = pEsMsg->IncrDataSize;
     unsigned char *buffer = NULL;
     unsigned int allocated;
@@ -601,15 +661,14 @@ static unsigned char *mes_get_buffer(MIDL_ES_MESSAGE *pEsMsg, const MIDL_STUB_DE
             RpcRaiseException(RPC_S_BUFFER_TOO_SMALL);
         return pEsMsg->Buffer + offset;
     case MES_DYNAMIC_BUFFER_HANDLE:
+        discard_next_output(pEsMsg);
         buffer = mes_allocator(pStubDesc)(offset + size);
         if (!buffer)
             RpcRaiseException(RPC_S_OUT_OF_MEMORY);
+        handle->next_output = buffer;
+        handle->free_next_output = mes_deallocator(pStubDesc);
         if (offset)
-        {
             memcpy(buffer, *pEsMsg->pDynBuffer, offset);
-            mes_deallocator(pStubDesc)(*pEsMsg->pDynBuffer);
-        }
-        *pEsMsg->pDynBuffer = buffer;
         return buffer + offset;
     case MES_INCREMENTAL_HANDLE:
         allocated = size;
@@ -625,8 +684,21 @@ static unsigned char *mes_get_buffer(MIDL_ES_MESSAGE *pEsMsg, const MIDL_STUB_DE
 
 static void mes_buffer_done(MIDL_ES_MESSAGE *pEsMsg, unsigned char *buffer, ULONG size)
 {
+    struct mes_handle *handle = CONTAINING_RECORD(pEsMsg, struct mes_handle, message);
+    void (__RPC_API *free_output)(void *) = handle->free_output;
+    unsigned char *output;
+
     if (pEsMsg->HandleStyle == MES_INCREMENTAL_HANDLE)
         pEsMsg->Write(pEsMsg->UserState, (char *)buffer, size);
+    else if (pEsMsg->HandleStyle == MES_DYNAMIC_BUFFER_HANDLE)
+    {
+        /* Every call can come with another stub, and only the allocator of the old output can free it. */
+        output = *pEsMsg->pDynBuffer;
+        *pEsMsg->pDynBuffer = handle->next_output;
+        handle->free_output = handle->free_next_output;
+        handle->next_output = NULL;
+        if (free_output) free_output(output);
+    }
     pEsMsg->IncrDataSize += size;
     if (pEsMsg->pEncodedSize)
         *pEsMsg->pEncodedSize = pEsMsg->IncrDataSize;
