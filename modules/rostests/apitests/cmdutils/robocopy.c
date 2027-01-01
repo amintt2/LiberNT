@@ -1487,6 +1487,28 @@ TestRemovalDenied(VOID)
 
 static VOID SetDacl(PCSTR Name, PCWSTR Text);
 
+/* With these a folder can be changed in spite of its permissions. They do not come back, so this is for the end */
+static BOOL
+DropBackupRights(VOID)
+{
+    static const PCWSTR Names[] = { SE_BACKUP_NAME, SE_RESTORE_NAME };
+    TOKEN_PRIVILEGES Privileges = { 1 };
+    HANDLE Token;
+    ULONG Index;
+    BOOL Result = TRUE;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &Token))
+        return FALSE;
+    Privileges.Privileges[0].Attributes = SE_PRIVILEGE_REMOVED;
+    for (Index = 0; Index < ARRAYSIZE(Names); ++Index)
+    {
+        Result = Result && LookupPrivilegeValueW(NULL, Names[Index], &Privileges.Privileges[0].Luid) &&
+                 AdjustTokenPrivileges(Token, FALSE, &Privileges, 0, NULL, NULL);
+    }
+    CloseHandle(Token);
+    return Result;
+}
+
 /* The shared helper only removes links to folders */
 static VOID
 DeleteLinks(PCWSTR Folder)
@@ -1509,80 +1531,73 @@ DeleteLinks(PCWSTR Folder)
 
 /* The destination has another link of that name. Denied 1: it cannot be renamed. Denied 2: the new one cannot be renamed */
 static VOID
-TestReplaceLink(VOID)
+TestReplaceLink(ULONG Denied)
 {
     static const PCWSTR Arguments[] = { L"s d /E /MOVE /SJ /R:0" LIST, L"s d /E /MOVE /SJ /MT:2 /R:0" LIST };
     HANDLE Link = INVALID_HANDLE_VALUE;
-    ULONG Index, Denied;
+    ULONG Index;
     DWORD Result;
 
     for (Index = 0; Index < ARRAYSIZE(Arguments); ++Index)
     {
-        for (Denied = 0; Denied < 3; ++Denied)
-        {
-            ClearRoot();
-            CreateTree("kept", "a=2020:a");
-            CreateTree("far", "b=2020:b");
-            CreateTree("s", "");
-            CreateTree("d", "");
-            if (!MakeLink(L"/c mklink /j s\\link kept", "s\\link") || !MakeLink(L"/c mklink /j d\\link far", "d\\link"))
-                return;
-            if (Denied == 1)
-                Link = KeepFile("d\\link");
-            if (Denied == 2)
-                SetDacl("d", L"D:P(D;;0x40;;;WD)(D;OICIIO;SD;;;WD)(A;OICI;FA;;;WD)");
-            Result = RunCopy(Arguments[Index]);
-            if (Denied == 1)
-                CloseHandle(Link);
-            if (Denied == 2)
-                SetDacl("d", L"D:(A;OICI;FA;;;WD)");
-            ok(Result == (Denied ? 8 : 0), "%ls, denied %lu: returned %ld\n", Arguments[Index], Denied, Result);
-            ok(IsThere("d\\link", TRUE) && Holds(Denied ? "d\\link\\b" : "d\\link\\a", Denied ? "b" : "a"),
-               "%ls, denied %lu: the destination is wrong\n", Arguments[Index], Denied);
-            ok(IsThere("s\\link", TRUE) == (Denied != 0), "%ls, denied %lu: the source is wrong\n", Arguments[Index], Denied);
-            ok(Holds("kept\\a", "a") && Holds("far\\b", "b"), "%ls, denied %lu: a file behind a link is gone\n", Arguments[Index], Denied);
-            ok(IsClean("d\\*.old"), "%ls, denied %lu: the old link has another name\n", Arguments[Index], Denied);
-            ok(IsClean("d\\*.new") == (Denied != 2), "%ls, denied %lu: the new link is wrong\n", Arguments[Index], Denied);
-        }
+        ClearRoot();
+        CreateTree("kept", "a=2020:a");
+        CreateTree("far", "b=2020:b");
+        CreateTree("s", "");
+        CreateTree("d", "");
+        if (!MakeLink(L"/c mklink /j s\\link kept", "s\\link") || !MakeLink(L"/c mklink /j d\\link far", "d\\link"))
+            return;
+        if (Denied == 1)
+            Link = KeepFile("d\\link");
+        if (Denied == 2)
+            SetDacl("d", L"D:P(D;;0x40;;;WD)(D;OICIIO;SD;;;WD)(A;OICI;FA;;;WD)");
+        Result = RunCopy(Arguments[Index]);
+        if (Denied == 1)
+            CloseHandle(Link);
+        if (Denied == 2)
+            SetDacl("d", L"D:(A;OICI;FA;;;WD)");
+        ok(Result == (Denied ? 8 : 0), "%ls, denied %lu: returned %ld\n", Arguments[Index], Denied, Result);
+        ok(IsThere("d\\link", TRUE) && Holds(Denied ? "d\\link\\b" : "d\\link\\a", Denied ? "b" : "a"),
+           "%ls, denied %lu: the destination is wrong\n", Arguments[Index], Denied);
+        ok(IsThere("s\\link", TRUE) == (Denied != 0), "%ls, denied %lu: the source is wrong\n", Arguments[Index], Denied);
+        ok(Holds("kept\\a", "a") && Holds("far\\b", "b"), "%ls, denied %lu: a file behind a link is gone\n", Arguments[Index], Denied);
+        ok(IsClean("d\\*.old"), "%ls, denied %lu: the old link has another name\n", Arguments[Index], Denied);
+        ok(IsClean("d\\*.new") == (Denied != 2), "%ls, denied %lu: the new link is wrong\n", Arguments[Index], Denied);
     }
 }
 
 /* A link to a file replaces an ordinary file */
 static VOID
-TestReplaceFile(VOID)
+TestReplaceFile(ULONG Denied)
 {
     HANDLE Lock = INVALID_HANDLE_VALUE;
     WCHAR Path[MAX_PATH];
     DWORD Result;
-    ULONG Denied;
 
-    for (Denied = 0; Denied < 3; ++Denied)
-    {
-        ClearRoot();
-        CreateTree("kept", "a=2020:a");
-        CreateTree("s", "");
-        CreateTree("d", "f=2019:old");
-        if (!MakeLink(L"/c mklink s\\f ..\\kept\\a", "s\\f"))
-            return;
-        if (Denied == 1)
-            Lock = KeepFile("d\\f");
-        if (Denied == 2)
-            SetDacl("d", L"D:P(D;;0x40;;;WD)(D;OICIIO;SD;;;WD)(A;OICI;FA;;;WD)");
-        Result = RunCopy(L"s d /MOV /SL /IS /R:0" LIST);
-        if (Denied == 1)
-            CloseHandle(Lock);
-        if (Denied == 2)
-            SetDacl("d", L"D:(A;OICI;FA;;;WD)");
-        ok(Result == (Denied ? 8 : 1), "denied %lu: got %ld\n", Denied, Result);
-        ok(IsThere("d\\f", TRUE) == !Denied && Holds("d\\f", Denied ? "old" : "a"), "denied %lu: the destination is wrong\n", Denied);
-        ok(IsThere("s\\f", TRUE) == (Denied != 0), "denied %lu: the source is wrong\n", Denied);
-        ok(Holds("kept\\a", "a"), "denied %lu: the file behind the link is changed\n", Denied);
-        ok(IsClean("d\\*.old"), "denied %lu: the old file has another name\n", Denied);
-        RootPath(Path, "s\\f");
-        DeleteFileW(Path);
-        RootPath(Path, "d");
-        DeleteLinks(Path);
-    }
+    ClearRoot();
+    CreateTree("kept", "a=2020:a");
+    CreateTree("s", "");
+    CreateTree("d", "f=2019:old");
+    if (!MakeLink(L"/c mklink s\\f ..\\kept\\a", "s\\f"))
+        return;
+    if (Denied == 1)
+        Lock = KeepFile("d\\f");
+    if (Denied == 2)
+        SetDacl("d", L"D:P(D;;0x40;;;WD)(D;OICIIO;SD;;;WD)(A;OICI;FA;;;WD)");
+    Result = RunCopy(L"s d /MOV /SL /IS /R:0" LIST);
+    if (Denied == 1)
+        CloseHandle(Lock);
+    if (Denied == 2)
+        SetDacl("d", L"D:(A;OICI;FA;;;WD)");
+    ok(Result == (Denied ? 8 : 1), "denied %lu: got %ld\n", Denied, Result);
+    ok(IsThere("d\\f", TRUE) == !Denied && Holds("d\\f", Denied ? "old" : "a"), "denied %lu: the destination is wrong\n", Denied);
+    ok(IsThere("s\\f", TRUE) == (Denied != 0), "denied %lu: the source is wrong\n", Denied);
+    ok(Holds("kept\\a", "a"), "denied %lu: the file behind the link is changed\n", Denied);
+    ok(IsClean("d\\*.old"), "denied %lu: the old file has another name\n", Denied);
+    RootPath(Path, "s\\f");
+    DeleteFileW(Path);
+    RootPath(Path, "d");
+    DeleteLinks(Path);
 }
 
 static VOID
@@ -1794,6 +1809,8 @@ TestLongPath(VOID)
 
 START_TEST(robocopy)
 {
+    ULONG Denied;
+
     if (!CreateTestFolder(Root))
     {
         skip("no test folder\n");
@@ -1811,8 +1828,6 @@ START_TEST(robocopy)
     TestSamePlace();
     TestBack();
     TestRemovalDenied();
-    TestReplaceLink();
-    TestReplaceFile();
     TestMoveCreate();
     TestLockedFile();
     TestJobFile();
@@ -1820,6 +1835,16 @@ START_TEST(robocopy)
     TestSecurity();
     TestThreads();
     TestLongPath();
+    for (Denied = 0; Denied < 3; ++Denied)
+    {
+        if (Denied == 2 && !DropBackupRights())
+        {
+            skip("the backup rights cannot be dropped: %lu\n", GetLastError());
+            break;
+        }
+        TestReplaceLink(Denied);
+        TestReplaceFile(Denied);
+    }
     LeaveTestFolder();
     DeleteTestFolder(Root);
 }
