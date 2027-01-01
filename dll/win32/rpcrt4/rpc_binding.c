@@ -329,6 +329,9 @@ RPC_STATUS RPCRT4_ReleaseBinding(RpcBinding* Binding)
   free(Binding->CookieAuth);
   if (Binding->AuthInfo) RpcAuthInfo_Release(Binding->AuthInfo);
   if (Binding->QOS) RpcQualityOfService_Release(Binding->QOS);
+#ifdef __LIBERNT__
+  I_RpcFree(Binding->call_async);
+#endif
   free(Binding);
   return RPC_S_OK;
 }
@@ -378,10 +381,11 @@ RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
   if (!Binding->server) {
      RpcIdentity identity;
 
-     RPCRT4_GetBindingIdentity(Binding, &identity);
 #ifdef __LIBERNT__
+     /* First: without its server the handle has no association, which the identity needs */
      if (Binding->fast && !Binding->bound) return RPC_S_INVALID_BINDING;
 #endif
+     RPCRT4_GetBindingIdentity(Binding, &identity);
      return RpcAssoc_GetClientConnection(Binding->Assoc, InterfaceId,
 #ifdef __LIBERNT__
          TransferSyntax, &identity, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Binding->ServerPid, Connection, from_cache);
@@ -2275,6 +2279,10 @@ RPC_STATUS WINAPI I_RpcBindingInqLocalClientPID(RPC_BINDING_HANDLE ClientBinding
         return RPC_S_NO_CALL_ACTIVE;
 
     connection = binding->FromConn;
+#ifdef __LIBERNT__
+    if (!connection) /* the call is over */
+        return RPC_S_INVALID_BINDING;
+#endif
     if (!connection->ops->inquire_client_pid)
         return RPC_S_INVALID_BINDING;
 

@@ -479,18 +479,24 @@ struct notification
     RPC_NOTIFICATION_TYPES type;
     RPC_ASYNC_NOTIFICATION_INFO info;
     HANDLE handle; /* our own handle to the event, the thread or the port */
-    ULONG queued;
+    BOOL tried;
+    ULONG queued; /* what the server will really get, so that it can wait for that */
 };
 
+/* An APC on its way. It is independent of the subscription and can outlive the call. */
 struct notification_apc
 {
+    struct list entry;
     PFN_RPCNOTIFICATION_ROUTINE routine;
     RPC_ASYNC_STATE *async;
-    RpcBinding *binding;
+    RpcBinding *binding; /* keeps the argument of the routine valid; NULL when the routine must not run */
+    HANDLE thread;
+    BOOL counted; /* the server knows from its unsubscription that the APC comes, and may wait for it */
 };
 
 static struct list notifications = LIST_INIT(notifications);
-static SRWLOCK notifications_lock = SRWLOCK_INIT;
+static struct list queued_apcs = LIST_INIT(queued_apcs);
+static SRWLOCK notifications_lock = SRWLOCK_INIT; /* for both lists */
 
 static void free_notification(struct notification *notification)
 {
@@ -498,55 +504,91 @@ static void free_notification(struct notification *notification)
     free(notification);
 }
 
+static void free_apc(struct notification_apc *apc)
+{
+    if (apc->binding) RPCRT4_ReleaseBinding(apc->binding);
+    CloseHandle(apc->thread);
+    free(apc);
+}
+
+/* Takes the APCs out of the list that will never run because their thread has ended. Needs the lock. */
+static void take_lost_apcs(struct list *lost)
+{
+    struct notification_apc *apc, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE(apc, next, &queued_apcs, struct notification_apc, entry)
+    {
+        if (WaitForSingleObject(apc->thread, 0) != WAIT_OBJECT_0) continue;
+        list_remove(&apc->entry);
+        list_add_tail(lost, &apc->entry);
+    }
+}
+
+/* Without the lock */
+static void free_lost_apcs(struct list *lost)
+{
+    struct notification_apc *apc, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE(apc, next, lost, struct notification_apc, entry)
+        free_apc(apc);
+}
+
 static void CALLBACK notification_apc_proc(ULONG_PTR param)
 {
-    struct notification_apc apc = *(struct notification_apc *)param;
+    struct notification_apc *apc = (struct notification_apc *)param;
     RpcConnection *connection = NULL;
 
-    free((void *)param);
-    /* The thread may wait long after the call. Then the server must not see it again. */
+    /* The thread runs, so nobody else takes the APC out of the list */
     AcquireSRWLockExclusive(&notifications_lock);
-    if (!apc.binding->call_ended) connection = RPCRT4_GrabConnection(apc.binding->FromConn);
+    list_remove(&apc->entry);
+    if (apc->binding && !apc->binding->call_ended) connection = RPCRT4_GrabConnection(apc->binding->FromConn);
     ReleaseSRWLockExclusive(&notifications_lock);
-    if (connection) apc.routine(apc.async, NULL, RpcClientDisconnect);
-    RPCRT4_ReleaseBinding(apc.binding);
+
+    if (apc->binding) apc->routine(apc->async, NULL, RpcClientDisconnect);
+    free_apc(apc);
     if (connection) RPCRT4_ReleaseConnection(connection);
 }
 
+static BOOL queue_notification_apc(struct notification *notification)
+{
+    struct notification_apc *apc = calloc(1, sizeof(*apc));
+
+    if (!apc) return FALSE;
+    apc->routine = notification->info.APC.NotificationRoutine;
+    apc->async = notification->async;
+    apc->binding = notification->binding;
+    apc->thread = notification->handle;
+    list_add_tail(&queued_apcs, &apc->entry);
+    if (!QueueUserAPC(notification_apc_proc, apc->thread, (ULONG_PTR)apc))
+    {
+        list_remove(&apc->entry);
+        free(apc);
+        return FALSE;
+    }
+    /* The APC cannot pass the lock before this. A subscription notifies once, so the APC takes its handle. */
+    RPCRT4_AddRefBinding(apc->binding);
+    notification->handle = NULL;
+    return TRUE;
+}
+
 /* Nothing here waits or runs code of the server, so it is done with the lock held. */
-static void send_notification(const struct notification *notification)
+static BOOL send_notification(struct notification *notification)
 {
     const RPC_ASYNC_NOTIFICATION_INFO *info = &notification->info;
-    struct notification_apc *apc;
 
     switch (notification->type)
     {
     case RpcNotificationTypeEvent:
-        SetEvent(notification->handle);
-        break;
+        return SetEvent(notification->handle);
     case RpcNotificationTypeApc:
-        if (!(apc = malloc(sizeof(*apc))))
-            break;
-        apc->routine = info->APC.NotificationRoutine;
-        apc->async = notification->async;
-        apc->binding = notification->binding;
-        RPCRT4_AddRefBinding(apc->binding);
-        /* The call still has its own reference, so this is never the last one */
-        if (!QueueUserAPC(notification_apc_proc, notification->handle, (ULONG_PTR)apc))
-        {
-            RPCRT4_ReleaseBinding(apc->binding);
-            free(apc);
-        }
-        break;
+        return queue_notification_apc(notification);
     case RpcNotificationTypeIoc:
-        PostQueuedCompletionStatus(notification->handle, info->IOC.dwNumberOfBytesTransferred,
-                                   info->IOC.dwCompletionKey, info->IOC.lpOverlapped);
-        break;
+        return PostQueuedCompletionStatus(notification->handle, info->IOC.dwNumberOfBytesTransferred,
+                                          info->IOC.dwCompletionKey, info->IOC.lpOverlapped);
     case RpcNotificationTypeHwnd:
-        PostMessageW(info->HWND.hWnd, info->HWND.Msg, 0, 0);
-        break;
+        return PostMessageW(info->HWND.hWnd, info->HWND.Msg, 0, 0);
     default:
-        break;
+        return FALSE;
     }
 }
 
@@ -561,11 +603,12 @@ static BOOL deliver_notifications(RpcConnection *connection, PFN_RPCNOTIFICATION
     connection->client_gone = TRUE;
     LIST_FOR_EACH_ENTRY(notification, &notifications, struct notification, entry)
     {
-        if (notification->binding->FromConn != connection || notification->queued)
+        if (notification->binding->FromConn != connection || notification->tried)
             continue;
-        notification->queued++;
+        notification->tried = TRUE;
         if (notification->type == RpcNotificationTypeCallback)
         {
+            notification->queued = 1;
             *routine = notification->info.NotificationRoutine;
             *async = notification->async;
             *binding = notification->binding;
@@ -573,7 +616,7 @@ static BOOL deliver_notifications(RpcConnection *connection, PFN_RPCNOTIFICATION
             found = TRUE;
             break;
         }
-        send_notification(notification);
+        notification->queued = send_notification(notification);
     }
     ReleaseSRWLockExclusive(&notifications_lock);
     return found;
@@ -598,6 +641,10 @@ void RPCRT4_NotifyClientDisconnect(RpcConnection *connection)
 void RPCRT4_EndCallNotifications(RpcBinding *binding)
 {
     struct notification *notification, *next;
+    struct list lost = LIST_INIT(lost);
+    struct notification_apc *apc;
+    RpcAssoc *assoc = NULL;
+    BOOL keep = FALSE;
 
     AcquireSRWLockExclusive(&notifications_lock);
     binding->call_ended = TRUE;
@@ -609,7 +656,32 @@ void RPCRT4_EndCallNotifications(RpcBinding *binding)
             free_notification(notification);
         }
     }
+
+    take_lost_apcs(&lost);
+    LIST_FOR_EACH_ENTRY(apc, &queued_apcs, struct notification_apc, entry)
+    {
+        if (apc->binding != binding) continue;
+        if (apc->counted)
+        {
+            keep = TRUE;
+            continue;
+        }
+        /* The server did not unsubscribe and expects nothing. The call has its own reference, so this is not the last. */
+        apc->binding = NULL;
+        RPCRT4_ReleaseBinding(binding);
+    }
+    if (keep)
+    {
+        /* The thread may never run its APC. Until then the binding is only a name: the contexts of the client must go. */
+        assoc = binding->Assoc;
+        binding->Assoc = NULL;
+        binding->FromConn = NULL;
+        binding->Interface = NULL;
+    }
     ReleaseSRWLockExclusive(&notifications_lock);
+
+    free_lost_apcs(&lost);
+    if (assoc) RpcAssoc_Release(assoc);
 }
 
 /* Every thread of the server may ask about a call until the call is answered, but only a call has a client. */
@@ -633,6 +705,9 @@ static RPC_STATUS set_notification_target(struct notification *notification)
         break;
     case RpcNotificationTypeApc:
         source = notification->info.APC.hThread ? notification->info.APC.hThread : GetCurrentThread();
+        /* The wait tells when the thread has ended. The handle of the server may not allow it. */
+        if (DuplicateHandle(process, source, process, &notification->handle, THREAD_SET_CONTEXT | SYNCHRONIZE, FALSE, 0))
+            return RPC_S_OK;
         break;
     case RpcNotificationTypeIoc:
         source = notification->info.IOC.hIOPort;
@@ -657,6 +732,7 @@ RPC_STATUS WINAPI RpcServerSubscribeForNotification(RPC_BINDING_HANDLE handle, R
                                                     RPC_NOTIFICATION_TYPES type, RPC_ASYNC_NOTIFICATION_INFO *info)
 {
     struct notification *notification, *other;
+    struct list lost = LIST_INIT(lost);
     RpcConnection *connection;
     RpcBinding *binding;
     RPC_STATUS status;
@@ -693,10 +769,12 @@ RPC_STATUS WINAPI RpcServerSubscribeForNotification(RPC_BINDING_HANDLE handle, R
         }
     }
     if (!status) list_add_tail(&notifications, &notification->entry);
+    take_lost_apcs(&lost);
     /* The routine may answer the call, which takes its connection along. */
     gone = !status && connection->client_gone;
     if (gone) RPCRT4_GrabConnection(connection);
     ReleaseSRWLockExclusive(&notifications_lock);
+    free_lost_apcs(&lost);
 
     if (status)
     {
@@ -719,6 +797,7 @@ RPC_STATUS WINAPI RpcServerUnsubscribeForNotification(RPC_BINDING_HANDLE handle,
                                                       ULONG *queued)
 {
     struct notification *notification;
+    struct notification_apc *apc;
     RpcBinding *binding;
     RPC_STATUS status;
 
@@ -743,6 +822,10 @@ RPC_STATUS WINAPI RpcServerUnsubscribeForNotification(RPC_BINDING_HANDLE handle,
             status = RPC_S_OK;
             break;
         }
+    }
+    LIST_FOR_EACH_ENTRY(apc, &queued_apcs, struct notification_apc, entry)
+    {
+        if (apc->binding == binding) apc->counted = TRUE;
     }
     ReleaseSRWLockExclusive(&notifications_lock);
     return status;

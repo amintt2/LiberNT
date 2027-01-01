@@ -11,6 +11,10 @@
 ]
 interface CallInfo
 {
+    typedef [context_handle] void *CLIENT_CONTEXT;
+
     long Inspect([in] handle_t Binding, [in] long Transport, [in] long Tcp);
     long WaitForDisconnect([in] handle_t Binding);
+    long OpenContext([in] handle_t Binding, [out] CLIENT_CONTEXT *Context);
+    long WaitForApc([in] handle_t Binding, [in] long Mode);
 }
