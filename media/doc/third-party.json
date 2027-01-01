@@ -2649,6 +2649,52 @@
       "note": "The licence forbids passing photos on through a wallpaper platform. Nobody has confirmed that an operating system with wallpapers is allowed, and the photo page could not be checked."
     },
     {
+      "name": "Wallpaper: Blades",
+      "paths": [
+        "modules/wallpapers/Blades.jpg",
+        "modules/wallpapers/1080p/Blades.jpg"
+      ],
+      "origin": "LiberNT, own work: rendered with Blender 5.0.1 from the scene lames in modules/wallpapers/source/scenes.py",
+      "version": "2027-01-01",
+      "license": "CC0-1.0",
+      "image": "yes",
+      "no_notice": "own work under CC0; the origin is in Web/Wallpaper/LICENSE.txt",
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "Wallpaper: Dunes",
+      "paths": [
+        "modules/wallpapers/Dunes Dark.jpg",
+        "modules/wallpapers/Dunes Light.jpg",
+        "modules/wallpapers/1080p/Dunes Dark.jpg",
+        "modules/wallpapers/1080p/Dunes Light.jpg"
+      ],
+      "origin": "LiberNT, own work: rendered with Blender 5.0.1 from the scene dunes in modules/wallpapers/source/scenes.py",
+      "version": "2027-01-01",
+      "license": "CC0-1.0",
+      "image": "yes",
+      "no_notice": "own work under CC0; the origin is in Web/Wallpaper/LICENSE.txt",
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "Wallpaper: Veil",
+      "paths": [
+        "modules/wallpapers/Veil Dark.jpg",
+        "modules/wallpapers/Veil Light.jpg",
+        "modules/wallpapers/1080p/Veil Dark.jpg",
+        "modules/wallpapers/1080p/Veil Light.jpg"
+      ],
+      "origin": "LiberNT, own work: rendered with Blender 5.0.1 from the scene voiles in modules/wallpapers/source/scenes.py",
+      "version": "2027-01-01",
+      "license": "CC0-1.0",
+      "image": "yes",
+      "no_notice": "own work under CC0; the origin is in Web/Wallpaper/LICENSE.txt",
+      "source": "here",
+      "status": "ok"
+    },
+    {
       "name": "Wallpaper: Misty Forest",
       "paths": [
         "modules/wallpapers/Misty Forest.jpg",
