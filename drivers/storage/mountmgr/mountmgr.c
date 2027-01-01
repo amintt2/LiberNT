@@ -25,6 +25,7 @@
  */
 
 #include "mntmgr.h"
+#include <wdmsec.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -2037,19 +2038,23 @@ NTAPI
 DriverEntry(IN PDRIVER_OBJECT DriverObject,
             IN PUNICODE_STRING RegistryPath)
 {
+    /* Everybody may ask for names and letters. The requests that change them need write access */
+    static const UNICODE_STRING Sddl = RTL_CONSTANT_STRING(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;WD)(A;;GRGX;;;RC)");
     NTSTATUS Status;
     PDEVICE_OBJECT DeviceObject;
     PDEVICE_EXTENSION DeviceExtension;
 
     RtlCreateRegistryKey(RTL_REGISTRY_ABSOLUTE, DatabasePath);
 
-    Status = IoCreateDevice(DriverObject,
-                            sizeof(DEVICE_EXTENSION),
-                            &DeviceMount,
-                            FILE_DEVICE_NETWORK,
-                            FILE_DEVICE_SECURE_OPEN,
-                            FALSE,
-                            &DeviceObject);
+    Status = IoCreateDeviceSecure(DriverObject,
+                                  sizeof(DEVICE_EXTENSION),
+                                  &DeviceMount,
+                                  FILE_DEVICE_NETWORK,
+                                  FILE_DEVICE_SECURE_OPEN,
+                                  FALSE,
+                                  &Sddl,
+                                  NULL,
+                                  &DeviceObject);
     if (!NT_SUCCESS(Status))
     {
         return Status;
