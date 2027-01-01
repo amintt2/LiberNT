@@ -18,6 +18,7 @@ list(APPEND SOURCE
     apibuf.c
     browser.c
     dfs.c
+    dfsinfo.c
     display.c
     dssetup.c
     group_new.c
