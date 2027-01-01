@@ -270,14 +270,22 @@ TestVisitEveryProcessor(_In_ WORD GroupCount, _In_reads_(GroupCount) const DWORD
     ok(!Success && GetLastError() == ERROR_INVALID_PARAMETER,
        "A group that does not exist: %d, error %lu\n", Success, GetLastError());
 
-    ZeroMemory(&Affinity, sizeof(Affinity));
-    SetLastError(0xdeadbeef);
-    Success = SetThreadGroupAffinity(GetCurrentThread(), &Affinity, NULL);
-    ok(!Success && GetLastError() == ERROR_INVALID_PARAMETER,
-       "An empty mask: %d, error %lu\n", Success, GetLastError());
-
     Success = SetThreadGroupAffinity(GetCurrentThread(), &Original, NULL);
     ok(Success, "Restoring the affinity failed: %lu\n", GetLastError());
+
+    /* Windows 11 takes an empty mask and leaves the thread on all its processors */
+    ZeroMemory(&Affinity, sizeof(Affinity));
+    Affinity.Group = Original.Group;
+    ZeroMemory(&Previous, sizeof(Previous));
+    Success = SetThreadGroupAffinity(GetCurrentThread(), &Affinity, &Previous);
+    ok(Success, "An empty mask failed: %lu\n", GetLastError());
+    ok(Previous.Group == Original.Group && Previous.Mask == Original.Mask,
+       "An empty mask: previous (%u, 0x%Ix)\n", Previous.Group, (size_t)Previous.Mask);
+    ZeroMemory(&Readback, sizeof(Readback));
+    Success = GetThreadGroupAffinity(GetCurrentThread(), &Readback);
+    ok(Success && Readback.Group == Original.Group && Readback.Mask == Original.Mask,
+       "After an empty mask: (%u, 0x%Ix), expected (%u, 0x%Ix)\n",
+       Readback.Group, (size_t)Readback.Mask, Original.Group, (size_t)Original.Mask);
     trace("PROCESSOR_GROUPS visited=%lu\n", Visited);
 }
 

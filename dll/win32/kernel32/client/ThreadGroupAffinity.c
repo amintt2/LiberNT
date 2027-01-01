@@ -52,12 +52,6 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetThreadGroupAffinity( HANDLE thread, const GROUP
 
     if (old && !GetThreadGroupAffinity( thread, old )) return FALSE;
 #ifdef __LIBERNT__
-    /* The system call takes an empty mask, this function does not */
-    if (new && !new->Mask)
-    {
-        SetLastError( ERROR_INVALID_PARAMETER );
-        return FALSE;
-    }
     status = NtSetInformationThread( thread, ThreadGroupInformation, (void *)new, sizeof(*new) );
     if (!NT_SUCCESS(status))
     {
