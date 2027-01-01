@@ -251,6 +251,79 @@ TestSmallBuffer(VOID)
     pFindClose(Find);
 }
 
+/* Reads the reparse point of the test folder, 0 bytes when it has none */
+static
+DWORD
+ReadMountDir(
+    _Out_writes_bytes_(MAXIMUM_REPARSE_DATA_BUFFER_SIZE) PBYTE Data)
+{
+    HANDLE Handle;
+    DWORD Size = 0;
+
+    Handle = CreateFileW(MountDir, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    ok(Handle != INVALID_HANDLE_VALUE, "Opening %S failed with %lu\n", MountDir, GetLastError());
+    if (Handle == INVALID_HANDLE_VALUE)
+        return 0;
+    if (!DeviceIoControl(Handle, FSCTL_GET_REPARSE_POINT, NULL, 0, Data, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, &Size, NULL))
+        Size = 0;
+    CloseHandle(Handle);
+    return Size;
+}
+
+/* A token without the Administrators group may write the folder, but not change what is mounted there */
+static
+VOID
+TestOrdinaryUser(
+    _In_ BOOL Mounted)
+{
+    static BYTE Before[MAXIMUM_REPARSE_DATA_BUFFER_SIZE], After[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+    SID_IDENTIFIER_AUTHORITY Authority = SECURITY_NT_AUTHORITY;
+    SID_AND_ATTRIBUTES Administrators = { 0 };
+    DWORD BeforeSize, AfterSize, Error;
+    HANDLE Token, Restricted = NULL;
+    SCAN_RESULT Scan;
+    BOOL Ok;
+
+    BeforeSize = ReadMountDir(Before);
+    Ok = OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &Token);
+    ok(Ok, "OpenProcessToken failed with %lu\n", GetLastError());
+    if (!Ok)
+        return;
+    Ok = AllocateAndInitializeSid(&Authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+                                  0, 0, 0, 0, 0, 0, &Administrators.Sid) &&
+         CreateRestrictedToken(Token, DISABLE_MAX_PRIVILEGE, 1, &Administrators, 0, NULL, 0, NULL, &Restricted) &&
+         ImpersonateLoggedOnUser(Restricted);
+    ok(Ok, "Impersonating an ordinary user failed with %lu\n", GetLastError());
+    if (Ok)
+    {
+        SetLastError(0xdeadbeef);
+        Ok = SetVolumeMountPointW(MountDirSlash, VolumeName);
+        Error = GetLastError();
+        ok(!Ok && Error == ERROR_ACCESS_DENIED, "SetVolumeMountPointW returned %d, error %lu\n", Ok, Error);
+        if (Mounted)
+        {
+            SetLastError(0xdeadbeef);
+            Ok = DeleteVolumeMountPointW(MountDirSlash);
+            Error = GetLastError();
+            ok(!Ok && Error == ERROR_ACCESS_DENIED, "DeleteVolumeMountPointW returned %d, error %lu\n", Ok, Error);
+        }
+        RevertToSelf();
+    }
+
+    AfterSize = ReadMountDir(After);
+    ok(AfterSize == BeforeSize && !memcmp(Before, After, BeforeSize),
+       "The reparse point changed from %lu to %lu bytes\n", BeforeSize, AfterSize);
+    Scan = ScanW(VolumeName);
+    ok(Scan.MountHits == (Mounted ? 1 : 0), "Mounted folder found %lu times\n", Scan.MountHits);
+
+    if (Restricted)
+        CloseHandle(Restricted);
+    if (Administrators.Sid)
+        FreeSid(Administrators.Sid);
+    CloseHandle(Token);
+}
+
 START_TEST(VolumeMountPoints)
 {
     HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll");
@@ -258,6 +331,8 @@ START_TEST(VolumeMountPoints)
     CHAR VolumeNameA[MAX_PATH];
     WCHAR JunctionTarget[MAX_PATH];
     SCAN_RESULT Scan;
+    SECURITY_DESCRIPTOR Descriptor;
+    SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes), &Descriptor, FALSE };
     BOOL Ok;
 
     pFindFirstW = (FN_FindFirstVolumeMountPointW)GetProcAddress(Kernel32, "FindFirstVolumeMountPointW");
@@ -293,8 +368,13 @@ START_TEST(VolumeMountPoints)
 
     TestParameters();
 
-    Ok = CreateDirectoryW(MountDir, NULL);
+    /* Everyone may write the folder, so only the mount manager can refuse the ordinary user */
+    InitializeSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION);
+    SetSecurityDescriptorDacl(&Descriptor, TRUE, NULL, FALSE);
+    Ok = CreateDirectoryW(MountDir, &Attributes);
     ok(Ok == TRUE, "CreateDirectoryW(%S) failed with %lu\n", MountDir, GetLastError());
+    TestOrdinaryUser(FALSE);
+
     Ok = SetVolumeMountPointW(MountDirSlash, VolumeName);
     ok(Ok == TRUE, "SetVolumeMountPointW(%S, %S) failed with %lu\n", MountDirSlash, VolumeName, GetLastError());
     if (!Ok)
@@ -302,6 +382,8 @@ START_TEST(VolumeMountPoints)
         RemoveDirectoryW(MountDir);
         return;
     }
+
+    TestOrdinaryUser(TRUE);
 
     Ok = CreateJunction(JunctionDir, JunctionTarget);
     ok(Ok == TRUE, "Creating the junction %S failed with %lu\n", JunctionDir, GetLastError());

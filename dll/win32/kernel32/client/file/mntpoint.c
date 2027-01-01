@@ -406,6 +406,7 @@ BasepOpenMountDirectory(
 
 static BOOL
 BasepTellMountManager(
+    _In_ HANDLE Manager,
     _In_ DWORD Code,
     _In_ PCWSTR MountPoint,
     _In_ PCUNICODE_STRING Target)
@@ -413,6 +414,7 @@ BasepTellMountManager(
     PMOUNTMGR_VOLUME_MOUNT_POINT Input;
     UNICODE_STRING Source;
     ULONG Size;
+    DWORD Returned;
     BOOL Result;
 
     if (!RtlDosPathNameToNtPathName_U(MountPoint, &Source, NULL, NULL))
@@ -430,7 +432,7 @@ BasepTellMountManager(
         Input->TargetVolumeNameLength = Target->Length;
         RtlCopyMemory(Input + 1, Source.Buffer, Source.Length);
         RtlCopyMemory((PUCHAR)Input + Input->TargetVolumeNameOffset, Target->Buffer, Target->Length);
-        Result = BasepControlMountManager(Code, Input, Size, NULL, 0);
+        Result = DeviceIoControl(Manager, Code, Input, Size, NULL, 0, &Returned, NULL);
     }
     else
     {
@@ -503,20 +505,90 @@ BasepDeleteDriveLetter(
 }
 
 static BOOL
-BasepDeleteMountDirectory(
-    _In_ PCWSTR Directory)
+BasepRemoveReparsePoint(
+    _In_ HANDLE Directory)
 {
     REPARSE_DATA_BUFFER Data = { IO_REPARSE_TAG_MOUNT_POINT };
     DWORD Returned;
-    HANDLE Handle;
-    BOOL Result;
 
+    return DeviceIoControl(Directory, FSCTL_DELETE_REPARSE_POINT, &Data, REPARSE_DATA_BUFFER_HEADER_SIZE,
+                           NULL, 0, &Returned, NULL);
+}
+
+/*
+ * Writes the mount point Data into the directory, or removes the one there for a NULL Data, then tells the
+ * mount manager. The manager is opened first, so a caller who may not change it changes nothing. If the
+ * notification fails, the directory gets its previous reparse point back.
+ */
+static BOOL
+BasepChangeMountDirectory(
+    _In_ PCWSTR Directory,
+    _In_opt_ PREPARSE_DATA_BUFFER Data,
+    _In_ PCUNICODE_STRING Target)
+{
+    PREPARSE_DATA_BUFFER Previous = NULL;
+    HANDLE Manager, Handle;
+    NTSTATUS Status;
+    DWORD Error = ERROR_SUCCESS, Flags;
+
+    Manager = BasepOpenMountManager(GENERIC_READ | GENERIC_WRITE);
+    if (Manager == INVALID_HANDLE_VALUE)
+        return FALSE;
     Handle = BasepOpenMountDirectory(Directory);
     if (Handle == INVALID_HANDLE_VALUE)
-        return FALSE;
-    Result = DeviceIoControl(Handle, FSCTL_DELETE_REPARSE_POINT, &Data, REPARSE_DATA_BUFFER_HEADER_SIZE, NULL, 0, &Returned, NULL);
+    {
+        Error = GetLastError();
+        goto CloseManager;
+    }
+    /* FIXME: the file system has to refuse a directory with entries, and the NTFS driver does not */
+    if (Data && GetVolumeInformationByHandleW(Handle, NULL, 0, NULL, NULL, &Flags, NULL, 0) &&
+        (Flags & FILE_SUPPORTS_REPARSE_POINTS) && !BasepIsDirectoryEmpty(Handle))
+    {
+        Error = ERROR_DIR_NOT_EMPTY;
+        goto CloseDirectory;
+    }
+
+    Status = BasepReadReparsePoint(Handle, &Previous);
+    if (!NT_SUCCESS(Status) && Status != STATUS_NOT_A_REPARSE_POINT)
+    {
+        Error = RtlNtStatusToDosError(Status);
+        goto CloseDirectory;
+    }
+
+    if (Data)
+    {
+        Status = BasepWriteReparsePoint(Handle, Data);
+        if (!NT_SUCCESS(Status))
+            Error = RtlNtStatusToDosError(Status);
+    }
+    else if (!BasepRemoveReparsePoint(Handle))
+    {
+        Error = GetLastError();
+    }
+
+    if (Error == ERROR_SUCCESS &&
+        !BasepTellMountManager(Manager,
+                               Data ? IOCTL_MOUNTMGR_VOLUME_MOUNT_POINT_CREATED
+                                    : IOCTL_MOUNTMGR_VOLUME_MOUNT_POINT_DELETED,
+                               Directory, Target))
+    {
+        Error = GetLastError();
+        if (Previous)
+            BasepWriteReparsePoint(Handle, Previous);
+        else
+            BasepRemoveReparsePoint(Handle);
+    }
+
+    if (Previous)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Previous);
+CloseDirectory:
     CloseHandle(Handle);
-    return Result;
+CloseManager:
+    CloseHandle(Manager);
+    if (Error == ERROR_SUCCESS)
+        return TRUE;
+    SetLastError(Error);
+    return FALSE;
 }
 
 /* Target is \??\Volume{...}, the reparse point keeps it with a backslash at its end */
@@ -532,9 +604,6 @@ BasepCreateMountDirectory(
                     (BASEP_VOLUME_NAME_SIZE + 1) * sizeof(WCHAR)];
     } Reparse = { 0 };
     USHORT Length = Target->Length + sizeof(WCHAR);
-    NTSTATUS Status;
-    HANDLE Handle;
-    DWORD Error, Flags;
 
     ASSERT(Length == (BASEP_VOLUME_NAME_SIZE - 1) * sizeof(WCHAR));
     Reparse.Data.ReparseTag = IO_REPARSE_TAG_MOUNT_POINT;
@@ -544,31 +613,7 @@ BasepCreateMountDirectory(
     RtlCopyMemory(Reparse.Data.MountPointReparseBuffer.PathBuffer, Target->Buffer, Target->Length);
     Reparse.Data.MountPointReparseBuffer.PathBuffer[Target->Length / sizeof(WCHAR)] = L'\\';
 
-    Handle = BasepOpenMountDirectory(Directory);
-    if (Handle == INVALID_HANDLE_VALUE)
-        return FALSE;
-    /* FIXME: the file system has to refuse a directory with entries, and the NTFS driver does not */
-    if (GetVolumeInformationByHandleW(Handle, NULL, 0, NULL, NULL, &Flags, NULL, 0) &&
-        (Flags & FILE_SUPPORTS_REPARSE_POINTS) && !BasepIsDirectoryEmpty(Handle))
-    {
-        CloseHandle(Handle);
-        SetLastError(ERROR_DIR_NOT_EMPTY);
-        return FALSE;
-    }
-    Status = BasepWriteReparsePoint(Handle, &Reparse.Data);
-    CloseHandle(Handle);
-    if (!NT_SUCCESS(Status))
-    {
-        BaseSetLastNTError(Status);
-        return FALSE;
-    }
-    if (BasepTellMountManager(IOCTL_MOUNTMGR_VOLUME_MOUNT_POINT_CREATED, Directory, Target))
-        return TRUE;
-
-    Error = GetLastError();
-    BasepDeleteMountDirectory(Directory);
-    SetLastError(Error);
-    return FALSE;
+    return BasepChangeMountDirectory(Directory, &Reparse.Data, Target);
 }
 
 BOOL
@@ -659,16 +704,12 @@ DeleteVolumeMountPointW(
     if (BasepIsDriveRoot(lpszVolumeMountPoint))
         return BasepDeleteDriveLetter(lpszVolumeMountPoint[0]);
 
-    if (!BasepVolumeNameOfDirectory(lpszVolumeMountPoint, VolumeName, RTL_NUMBER_OF(VolumeName)) ||
-        !BasepDeleteMountDirectory(lpszVolumeMountPoint))
-    {
+    if (!BasepVolumeNameOfDirectory(lpszVolumeMountPoint, VolumeName, RTL_NUMBER_OF(VolumeName)))
         return FALSE;
-    }
     VolumeName[1] = L'?';
     RtlInitUnicodeString(&Target, VolumeName);
     Target.Length -= sizeof(WCHAR);
-    BasepTellMountManager(IOCTL_MOUNTMGR_VOLUME_MOUNT_POINT_DELETED, lpszVolumeMountPoint, &Target);
-    return TRUE;
+    return BasepChangeMountDirectory(lpszVolumeMountPoint, NULL, &Target);
 }
 
 BOOL
