@@ -137,6 +137,9 @@ static void TestExcept(void)
             feclearexcept(FE_ALL_EXCEPT);
             Value = pfn(Masked[i].Exceptions, _FpCodeExp, 1.0, Masked[i].Result, ALL_MASKED, NULL);
             Flags = fetestexcept(FE_ALL_EXCEPT);
+            /* The documentation of feraiseexcept: FE_INEXACT can come with FE_OVERFLOW and FE_UNDERFLOW unasked */
+            if (Masked[i].Flags & (FE_OVERFLOW | FE_UNDERFLOW))
+                Flags &= ~FE_INEXACT | Masked[i].Flags;
             ok(IsClose(Value, Masked[i].Expected, 0), "%s %u: %g, expected %g\n", Name, i, Value, Masked[i].Expected);
             ok(Flags == Masked[i].Flags, "%s %u: flags %#x, expected %#x\n", Name, i, Flags, Masked[i].Flags));
     }
