@@ -4917,8 +4917,13 @@ CompareWithReference(char *Text, const char *const *Reference, PCSTR What, PCSTR
             Differences++;
             break;
         }
-        if (strcmp(Line, Reference[Index]) && Differences++ < 10)
-            ok(0, "%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
+        if (strcmp(Line, Reference[Index]))
+        {
+            if (Differences++ < 10)
+                ok(0, "%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
+            else
+                trace("%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
+        }
         Index++;
     }
     ok(Reference[Index] == NULL, "%s %s: the results stop before the recorded result '%s'\n", What, Mode,
