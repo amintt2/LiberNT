@@ -928,6 +928,8 @@ Test_UnseenLinks(IShellFolder *Folder)
         { "Command with a variable", L"other.exe", FILE_ATTRIBUTE_NORMAL, TRUE, L"/c \"%%LOCALAPPDATA%%\\Programs\\%s\\other.exe\"" },
         { "Command without quotes", L"other.exe", FILE_ATTRIBUTE_NORMAL, TRUE, L"/c %%LOCALAPPDATA%%\\Programs\\%s\\other.exe /quiet" },
         { "Command with a relative path", L"other.exe", FILE_ATTRIBUTE_NORMAL, TRUE, L"/c \"%s\\other.exe\"", L"%%LOCALAPPDATA%%\\Programs" },
+        { "Command with a relative file name with spaces", L"data file.ini", FILE_ATTRIBUTE_NORMAL, TRUE, L"/c \"%s\\data file.ini\" /q",
+          L"%%LOCALAPPDATA%%\\Programs" },
         { "Command that works in the folder", L"other.exe", FILE_ATTRIBUTE_NORMAL, TRUE, L"/c", L"%%LOCALAPPDATA%%\\Programs\\%s" },
         { "Command with an unknown variable", L"other.exe", FILE_ATTRIBUTE_NORMAL, FALSE, L"/c %%LNT_NO_SUCH_VARIABLE%%\\other.exe" },
     };

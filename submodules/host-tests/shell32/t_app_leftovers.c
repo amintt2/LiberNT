@@ -108,6 +108,23 @@ static const struct { PCWSTR Text; PCSTR Parts; } Commands[] =
     { L"\\\\server\\share\\x.exe", "?" },
     { L"C:x.exe", "?" },
     { L"--zoom 50%", "R 50%;" },
+    { L"\\Users\\ann\\x.exe", "?" },
+    { L"\"My App\\data file.ini\"", "R My App\\data file.ini;R My;R App\\data;R file.ini;" },
+    { L"/c \"My Tools\\other.exe\" /q", "R My Tools\\other.exe;R My;R Tools\\other.exe;" },
+    { L"/c \"\"My Tools\\other.exe\" -q\"", "R My Tools\\other.exe;R My;R Tools\\other.exe;" },
+    { L"-File 'My Tools\\x.ps1'", "R My Tools\\x.ps1;R My;R Tools\\x.ps1;" },
+    { L"--file=\"My Tools\\x\"", "R My Tools\\x;R My;R Tools\\x;" },
+    { L"/file:\"My Tools\\x\"", "R My Tools\\x;R My;R Tools\\x;" },
+    { L"\"Tools\\a,b(1).txt\"", "R Tools\\a,b(1).txt;R Tools\\a;R b;R 1;R .txt;" },
+    { L"\"Tools\\x.exe\" y", "R Tools\\x.exe;R y;" },
+    { L"\"My A\\x;C:\\B c\"", "R My A\\x;C:\\B c;R My;R A\\x;F C:\\B c;R c;" },
+    { L"\"/log:C:\\A b\\l.txt\"", "F C:\\A b\\l.txt;R b\\l.txt;" },
+    { L"\"/log:My Tools\\l.txt\"", "?" },
+    { L"\"--file My Tools\\x\"", "?" },
+    { L"\"\\\\server\\My Tools\\x\"", "?" },
+    { L"\"C:My Tools\\x\"", "?" },
+    { L"\"My %NOT_SET%\\x\"", "?" },
+    { L"\"My App\\open", "R My App\\open;R My;R App\\open;" },
 };
 
 static void
