@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test POSIX deletion of a file with a data view or an image section
+ * PURPOSE:     Test deletion by name while other handles, a data view or an image section are open
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -273,6 +273,172 @@ TestMappedImage(
     ok(Result, "DeleteFileW(%S) failed with %lu after the image was closed\n", Name, GetLastError());
 }
 
+static
+HANDLE
+OpenToRead(
+    _In_ PCWSTR Path,
+    _In_ DWORD ShareMode)
+{
+    return CreateFileW(Path, GENERIC_READ, ShareMode, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+}
+
+/* The name is free at once although another handle that shares deletion is still open */
+static
+VOID
+TestRecreateWhileOpen(
+    _In_ PCWSTR Name,
+    _In_ BOOL IsDirectory)
+{
+    static const CHAR Text[] = "old";
+    WCHAR Path[MAX_PATH];
+    CHAR Buffer[8];
+    HANDLE Reader;
+    DWORD Read = 0;
+    BOOL Result;
+
+    MakePath(Path, Name);
+    Result = IsDirectory ? CreateDirectoryW(Path, NULL) : WriteTestFile(Path, Text);
+    ok(Result, "%S was not made: %lu\n", Name, GetLastError());
+    if (!Result)
+        return;
+    Reader = OpenToRead(Path, FILE_SHARE_READ | FILE_SHARE_DELETE);
+    ok(Reader != INVALID_HANDLE_VALUE, "Opening %S failed with %lu\n", Name, GetLastError());
+
+    SetLastError(0xdeadbeef);
+    Result = IsDirectory ? RemoveDirectoryW(Path) : DeleteFileW(Path);
+    ok(Result, "Deleting %S failed with %lu\n", Name, GetLastError());
+    SetLastError(0xdeadbeef);
+    ok(GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND,
+       "%S is still there (error %lu)\n", Name, GetLastError());
+    SetLastError(0xdeadbeef);
+    Result = IsDirectory ? CreateDirectoryW(Path, NULL) : WriteTestFile(Path, "new file");
+    ok(Result, "%S was not made again: %lu\n", Name, GetLastError());
+
+    if (Reader != INVALID_HANDLE_VALUE)
+    {
+        if (!IsDirectory)
+        {
+            Result = ReadFile(Reader, Buffer, sizeof(Buffer), &Read, NULL);
+            ok(Result && Read == strlen(Text) && !memcmp(Buffer, Text, Read),
+               "The old handle reads %lu bytes (error %lu)\n", Read, GetLastError());
+        }
+        CloseHandle(Reader);
+    }
+    ok(GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES, "Closing the old handle removed the new %S\n", Name);
+    Result = IsDirectory ? RemoveDirectoryW(Path) : DeleteFileW(Path);
+    ok(Result, "Deleting the new %S failed with %lu\n", Name, GetLastError());
+}
+
+static
+VOID
+TestDeleteNotShared(VOID)
+{
+    WCHAR Path[MAX_PATH];
+    HANDLE Reader;
+
+    MakePath(Path, L"not-shared.bin");
+    if (!WriteTestFile(Path, "text"))
+        return;
+    Reader = OpenToRead(Path, FILE_SHARE_READ | FILE_SHARE_WRITE);
+    ok(Reader != INVALID_HANDLE_VALUE, "Opening %S failed with %lu\n", Path, GetLastError());
+    SetLastError(0xdeadbeef);
+    ok(!DeleteFileW(Path) && GetLastError() == ERROR_SHARING_VIOLATION, "DeleteFileW set error %lu\n", GetLastError());
+    if (Reader != INVALID_HANDLE_VALUE)
+        CloseHandle(Reader);
+    ok(DeleteFileW(Path), "DeleteFileW failed with %lu\n", GetLastError());
+}
+
+static
+VOID
+TestHardLink(VOID)
+{
+    WCHAR First[MAX_PATH], Second[MAX_PATH];
+    HANDLE Reader;
+
+    MakePath(First, L"link1.bin");
+    MakePath(Second, L"link2.bin");
+    if (!WriteTestFile(First, "text"))
+        return;
+    ok(CreateHardLinkW(Second, First, NULL), "CreateHardLink failed with %lu\n", GetLastError());
+    Reader = OpenToRead(First, FILE_SHARE_READ | FILE_SHARE_DELETE);
+    ok(Reader != INVALID_HANDLE_VALUE, "Opening %S failed with %lu\n", First, GetLastError());
+    ok(DeleteFileW(First), "DeleteFileW failed with %lu\n", GetLastError());
+    ok(GetFileAttributesW(First) == INVALID_FILE_ATTRIBUTES, "The deleted link is still there\n");
+    ok(GetFileAttributesW(Second) != INVALID_FILE_ATTRIBUTES, "The other link is gone\n");
+    if (Reader != INVALID_HANDLE_VALUE)
+        CloseHandle(Reader);
+    ok(GetFileAttributesW(Second) != INVALID_FILE_ATTRIBUTES, "The other link went with the last handle\n");
+    ok(DeleteFileW(Second), "DeleteFileW failed with %lu\n", GetLastError());
+}
+
+typedef struct
+{
+    WCHAR Path[MAX_PATH];
+    volatile LONG Stop;
+    ULONG Opened;
+} RACE, *PRACE;
+
+static
+DWORD
+WINAPI
+RaceReader(
+    _In_ PVOID Parameter)
+{
+    PRACE Race = Parameter;
+    HANDLE File;
+
+    while (!Race->Stop)
+    {
+        File = CreateFileW(Race->Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        if (File == INVALID_HANDLE_VALUE)
+            continue;
+        Race->Opened++;
+        CloseHandle(File);
+    }
+    return 0;
+}
+
+/* A reader that does not share writing never gets between the making of a file and the sharing of its maker */
+static
+VOID
+TestCreateRace(VOID)
+{
+    RACE Race = {{0}};
+    HANDLE Thread, File;
+    ULONG Rounds, Refused = 0, LastError = 0;
+    DWORD Start;
+
+    MakePath(Race.Path, L"race.bin");
+    Thread = CreateThread(NULL, 0, RaceReader, &Race, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed with %lu\n", GetLastError());
+    if (!Thread)
+        return;
+    Start = GetTickCount();
+    for (Rounds = 0; GetTickCount() - Start < 3000; Rounds++)
+    {
+        File = CreateFileW(Race.Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+        if (File == INVALID_HANDLE_VALUE)
+        {
+            LastError = GetLastError();
+            Refused++;
+        }
+        else
+        {
+            CloseHandle(File);
+        }
+        if (!DeleteFileW(Race.Path))
+        {
+            ok(FALSE, "Round %lu: DeleteFileW failed with %lu\n", Rounds, GetLastError());
+            break;
+        }
+    }
+    Race.Stop = TRUE;
+    WaitForSingleObject(Thread, INFINITE);
+    CloseHandle(Thread);
+    trace("%lu new files, opened %lu times by the reader\n", Rounds, Race.Opened);
+    ok(Refused == 0, "%lu of %lu new files were refused to their maker (error %lu)\n", Refused, Rounds, LastError);
+}
+
 START_TEST(PosixDelete)
 {
     WCHAR TempPath[MAX_PATH];
@@ -293,6 +459,12 @@ START_TEST(PosixDelete)
                           FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
                           TRUE, STATUS_CANNOT_DELETE, FALSE);
     TestNativeDisposition(L"legacy.bin", 0, FALSE, STATUS_CANNOT_DELETE, FALSE);
+
+    TestRecreateWhileOpen(L"open-file.bin", FALSE);
+    TestRecreateWhileOpen(L"open-directory", TRUE);
+    TestDeleteNotShared();
+    TestHardLink();
+    TestCreateRace();
 
     Length = GetModuleFileNameW(NULL, Source, RTL_NUMBER_OF(Source));
     ok(Length != 0 && Length < RTL_NUMBER_OF(Source), "GetModuleFileName failed with %lu\n", GetLastError());
