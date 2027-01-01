@@ -34,7 +34,9 @@ add_library(kernelbase MODULE
     PackageFamily.c
     PackageIndex.c
     PackageInfo.c
+    PackageManifest.c
     PackageNames.c
+    PackageNode.c
     PackagePaths.c
     PackageReference.c
     PackageVirtualization.c

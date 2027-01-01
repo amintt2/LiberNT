@@ -100,6 +100,29 @@ AddTemporaryPackage(
     return FALSE;
 }
 
+BOOL
+WriteTemporaryManifest(
+    _In_ const TEMPORARY_PACKAGE *Package,
+    _In_ PCSTR Text)
+{
+    DWORD Length = (DWORD)strlen(Text), Written = 0;
+    WCHAR Path[MAX_PATH + 32];
+    HANDLE File;
+    BOOL Success;
+
+    StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\AppxManifest.xml", Package->Folder);
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (File != INVALID_HANDLE_VALUE)
+    {
+        Success = WriteFile(File, Text, Length, &Written, NULL) && Written == Length;
+        CloseHandle(File);
+        if (Success)
+            return TRUE;
+    }
+    ok(FALSE, "no manifest: %lu\n", GetLastError());
+    return FALSE;
+}
+
 VOID
 RemoveTemporaryPackage(
     _In_ const TEMPORARY_PACKAGE *Package)
