@@ -46,9 +46,9 @@
 @ stdcall PdhGetCounterInfoA(ptr long ptr ptr)
 @ stdcall PdhGetCounterInfoW(ptr long ptr ptr)
 @ stdcall PdhGetCounterTimeBase(ptr ptr)
-@ stub PdhGetDataSourceTimeRangeA
-@ stub PdhGetDataSourceTimeRangeH
-@ stub PdhGetDataSourceTimeRangeW
+@ stdcall PdhGetDataSourceTimeRangeA(str ptr ptr ptr)
+@ stdcall PdhGetDataSourceTimeRangeH(ptr ptr ptr ptr)
+@ stdcall PdhGetDataSourceTimeRangeW(wstr ptr ptr ptr)
 @ stdcall PdhGetDefaultPerfCounterA(str str str ptr ptr)
 @ stdcall PdhGetDefaultPerfCounterHA(ptr str str ptr ptr)
 @ stdcall PdhGetDefaultPerfCounterHW(ptr wstr wstr ptr ptr)
@@ -61,7 +61,7 @@
 @ stdcall PdhGetFormattedCounterArrayA(ptr long ptr ptr ptr)
 @ stdcall PdhGetFormattedCounterArrayW(ptr long ptr ptr ptr)
 @ stdcall PdhGetFormattedCounterValue(ptr long ptr ptr)
-@ stub PdhGetLogFileSize
+@ stdcall PdhGetLogFileSize(ptr ptr)
 @ stdcall PdhGetLogFileTypeA(str ptr)
 @ stdcall PdhGetLogFileTypeW(wstr ptr)
 @ stub PdhGetLogSetGUID
@@ -81,8 +81,8 @@
 @ stdcall PdhLookupPerfNameByIndexW(wstr long ptr ptr)
 @ stdcall PdhMakeCounterPathA(ptr ptr ptr long)
 @ stdcall PdhMakeCounterPathW(ptr ptr ptr long)
-@ stub PdhOpenLogA
-@ stub PdhOpenLogW
+@ stdcall PdhOpenLogA(str long ptr ptr long str ptr)
+@ stdcall PdhOpenLogW(wstr long ptr ptr long wstr ptr)
 @ stdcall PdhOpenQuery(wstr long ptr) PdhOpenQueryW
 @ stdcall PdhOpenQueryA(str long ptr)
 @ stdcall PdhOpenQueryH(ptr long ptr)
@@ -120,7 +120,7 @@
 @ stub PdhPlaStopW
 @ stub PdhPlaValidateInfoA
 @ stub PdhPlaValidateInfoW
-@ stub PdhReadRawLogRecord
+@ stdcall PdhReadRawLogRecord(ptr int64 ptr ptr)
 @ stub PdhRelogA
 @ stub PdhRelogW
 @ stdcall PdhRemoveCounter(ptr)
@@ -129,14 +129,14 @@
 @ stdcall PdhSetCounterScaleFactor(ptr long)
 @ stdcall PdhSetDefaultRealTimeDataSource(long)
 @ stub PdhSetLogSetRunID
-@ stub PdhSetQueryTimeRange
+@ stdcall PdhSetQueryTimeRange(ptr ptr)
 @ stub PdhTranslate009CounterA
 @ stdcall PdhTranslate009CounterW(wstr ptr ptr)
 @ stub PdhTranslateLocaleCounterA
 @ stub PdhTranslateLocaleCounterW
-@ stub PdhUpdateLogA
-@ stub PdhUpdateLogFileCatalog
-@ stub PdhUpdateLogW
+@ stdcall PdhUpdateLogA(ptr str)
+@ stdcall PdhUpdateLogFileCatalog(ptr)
+@ stdcall PdhUpdateLogW(ptr wstr)
 @ stdcall PdhValidatePathA(str)
 @ stdcall PdhValidatePathExA(ptr str)
 @ stdcall PdhValidatePathExW(ptr wstr)
