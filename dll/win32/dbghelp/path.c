@@ -89,9 +89,17 @@ HANDLE WINAPI FindDebugInfoFile(PCSTR FileName, PCSTR SymbolPath, PSTR DebugFile
         h = CreateFileA(DebugFilePath, GENERIC_READ, FILE_SHARE_READ, NULL,
                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     }
+#ifdef __LIBERNT__
+    else if (!GetFullPathNameA(FileName, MAX_PATH, DebugFilePath, NULL))
+    {
+        CloseHandle(h);
+        return NULL;
+    }
+#endif
     return (h == INVALID_HANDLE_VALUE) ? NULL : h;
 }
  
+#ifndef __LIBERNT__
 /******************************************************************
  *		FindDebugInfoFileEx (DBGHELP.@)
  *
@@ -139,6 +147,7 @@ HANDLE WINAPI FindExecutableImageEx(PCSTR FileName, PCSTR SymbolPath, PSTR Image
                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     return (h == INVALID_HANDLE_VALUE) ? NULL : h;
 }
+#endif
 
 /******************************************************************
  *		FindExecutableImage (DBGHELP.@)

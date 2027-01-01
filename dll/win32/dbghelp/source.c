@@ -320,6 +320,7 @@ BOOL WINAPI SymEnumSourceFiles(HANDLE hProcess, ULONG64 ModBase, PCSTR Mask,
     return ret;
 }
 
+#ifndef __LIBERNT__
 /******************************************************************
  *              SymEnumSourceLines (DBGHELP.@)
  *
@@ -351,6 +352,7 @@ BOOL WINAPI SymEnumSourceLinesW(HANDLE hProcess, ULONG64 base, PCWSTR obj,
     SetLastError(ERROR_NOT_SUPPORTED);
     return FALSE;
 }
+#endif
 
 /******************************************************************
  *		SymGetSourceFileToken (DBGHELP.@)
