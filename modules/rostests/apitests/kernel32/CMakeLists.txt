@@ -137,6 +137,7 @@ list(APPEND SOURCE
     UnstartedThreadExit.c
     VerifyPackageNames.c
     VerifyVersion.c
+    VirtualAllocTargets.c
     VolumeNames.c
     ZeroFillExtend.c
     OplockCreate.c

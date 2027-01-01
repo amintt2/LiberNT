@@ -90,6 +90,7 @@ extern void func_CreateSymbolicLinkDevMode(void);
 extern void func_UnstartedThreadExit(void);
 extern void func_VerifyPackageNames(void);
 extern void func_VerifyVersion(void);
+extern void func_VirtualAllocTargets(void);
 extern void func_VirtualUnlock(void);
 extern void func_SataDiskAddress(void);
 extern void func_SmartIoctl(void);
@@ -517,6 +518,7 @@ const struct test winetest_testlist[] =
     { "UnstartedThreadExit",         func_UnstartedThreadExit },
     { "VerifyPackageNames", func_VerifyPackageNames },
     { "VerifyVersion", func_VerifyVersion },
+    { "VirtualAllocTargets", func_VirtualAllocTargets },
     { "VirtualUnlock", func_VirtualUnlock },
     { "SataDiskAddress", func_SataDiskAddress },
     { "SmartIoctl", func_SmartIoctl },
