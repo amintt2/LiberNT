@@ -23,3 +23,6 @@ host_c_test(NAME shell32.change_ticket SOURCE t_change_ticket.cpp COMPONENT shel
 host_c_test(NAME shell32.desktop_icon_places SOURCE t_desktop_icon_places.cpp COMPONENT shell32
     INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/submodules/host-tests/explorer/include ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/atl
     DEFINES _ATL_NO_EXCEPTIONS UNICODE _UNICODE OPTIONS -fno-access-control)
+
+host_c_test(NAME shell32.recent_filter SOURCE t_recent_filter.c
+    DEFINES __u_char_defined _SYS_SELECT_H __timeval_defined)

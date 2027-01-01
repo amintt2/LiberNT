@@ -56,6 +56,7 @@ list(APPEND SOURCE
     LockServer.cpp
     Int64ToString.cpp
     FolderMenuSwitches.cpp
+    HomeRecentFiles.cpp
     FolderViewClosing.cpp
     FolderViewDuplicateItems.cpp
     FolderViewEmptyMessage.cpp

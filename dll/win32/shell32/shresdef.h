@@ -468,6 +468,11 @@
 #define IDS_DESKMENU_PERSONALIZE 4616
 #define IDS_FOLDERMENU_HIDDEN     4617
 #define IDS_FOLDERMENU_EXTENSIONS 4618
+#define IDS_HOME_ACTIVITY        4619
+#define IDS_HOME_LOCATION        4620
+#define IDS_HOME_OPENED          4621
+#define IDS_HOME_MODIFIED        4622
+#define IDS_HOME_FORGET          4623
 
 /* Properties dialog */
 #define IDD_FILE_PROPERTIES        8
