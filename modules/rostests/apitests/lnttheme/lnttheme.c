@@ -9710,6 +9710,7 @@ TestTaskbarDock(VOID)
                "%ld dock cells ask for %ld pixels instead of cells of %ld with gaps of 2 and the 4 pixel stack\n", Count,
                Ideal, Cell);
             SetRect(&Button, 0, 0, Cell, Cell);
+            OffsetRect(&Button, (Count - 1) * (Cell + MulDiv(2, Dpi, 96)), 0);
             if (Toolbar && Count > 0)
             {
                 HDC Dc;
@@ -9722,7 +9723,7 @@ TestTaskbarDock(VOID)
                 Dc = GetDC(Toolbar);
                 Dot = GetPixel(Dc, (Button.left + Button.right) / 2, Button.bottom - MulDiv(2, Dpi, 96) - MulDiv(3, Dpi, 96));
                 ReleaseDC(Toolbar, Dc);
-                ok(Dot == RGB(255, 0, 255), "The running mark under the first cell is 0x%06lx instead of the style's dot\n",
+                ok(Dot == RGB(255, 0, 255), "The running mark under Notepad's cell is 0x%06lx instead of the style's dot\n",
                    Dot);
             }
             if (Toolbar && Count > 0)
@@ -9735,6 +9736,8 @@ TestTaskbarDock(VOID)
                 HDC Dc;
                 COLORREF Stack;
 
+                ShowWindow(Own, SW_SHOWNOACTIVATE);
+                ShowWindow(Own2, SW_SHOWNOACTIVATE);
                 SendMessageW(TaskSwitch, ShellHook, HSHELL_WINDOWCREATED, (LPARAM)Own);
                 SendMessageW(TaskSwitch, ShellHook, HSHELL_WINDOWCREATED, (LPARAM)Own2);
                 SendMessageW(TaskSwitch, ShellHook, HSHELL_WINDOWACTIVATED, (LPARAM)Own);
