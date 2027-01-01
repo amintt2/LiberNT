@@ -2231,6 +2231,7 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
     const MIDL_SERVER_INFO *pServerInfo;
 #ifdef __LIBERNT__
     MIDL_STUB_DESC *desc;
+    const NDR_EHD_PRIMITIVE *binding_desc = NULL;
 #endif
     const MIDL_STUB_DESC *pStubDesc;
     PFORMAT_STRING pFormat;
@@ -2313,6 +2314,9 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
         switch (*pFormat) /* handle_type */
         {
         case FC_BIND_PRIMITIVE: /* explicit primitive */
+#ifdef __LIBERNT__
+            binding_desc = (const NDR_EHD_PRIMITIVE *)pFormat;
+#endif
             pFormat += sizeof(NDR_EHD_PRIMITIVE);
             break;
         case FC_BIND_GENERIC: /* explicit generic */
@@ -2375,6 +2379,17 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
 
     /* add the implicit pAsync pointer as the first arg to the function */
     *(void **)args = pAsync;
+
+#ifdef __LIBERNT__
+    if (binding_desc)
+    {
+        async_call_data->server_binding = pRpcMsg->Handle;
+        if (binding_desc->flag)
+            *(handle_t **)ARG_FROM_OFFSET(args, binding_desc->offset) = &async_call_data->server_binding;
+        else
+            *(handle_t *)ARG_FROM_OFFSET(args, binding_desc->offset) = async_call_data->server_binding;
+    }
+#endif
 
     if (is_oicf_stubdesc(pStubDesc))
     {
