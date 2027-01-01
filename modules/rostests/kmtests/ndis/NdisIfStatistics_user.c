@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Count miniport statistics queries made by one interface API call
+ * PURPOSE:     Count miniport statistics queries made by one interface API call, and check the rights of the devices
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -14,6 +14,7 @@
 #include <netioapi.h>
 #include <newdev.h>
 #include <winioctl.h>
+#include <ndk/iofuncs.h>
 #include <wine/test.h>
 #include "NdisSgDma.h"
 #include "NdisIfStatistics.h"
@@ -45,6 +46,75 @@ Install(VOID)
         RegDeleteValueW(Key, IF_STATS_MODE);
     RegCloseKey(Key);
     return Installed && !Reboot;
+}
+
+static VOID
+CheckSecureOpen(const char *Name, HANDLE File)
+{
+    FILE_FS_DEVICE_INFORMATION Info = {0};
+    IO_STATUS_BLOCK IoStatus;
+    NTSTATUS Status;
+
+    Status = NtQueryVolumeInformationFile(File, &IoStatus, &Info, sizeof(Info), FileFsDeviceInformation);
+    ok(NT_SUCCESS(Status), "%s: NtQueryVolumeInformationFile returned 0x%lx\n", Name, Status);
+    ok(Info.Characteristics & FILE_DEVICE_SECURE_OPEN, "%s: names below the device skip its rights, 0x%lx\n",
+       Name, Info.Characteristics);
+}
+
+static VOID
+CheckAdapterDevice(const MIB_IF_ROW2 *Adapter)
+{
+    const GUID *Guid = &Adapter->InterfaceGuid;
+    WCHAR Path[80];
+    HANDLE File;
+
+    _snwprintf(Path, ARRAYSIZE(Path), L"\\\\.\\GLOBALROOT\\Device\\{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+             Guid->Data1, Guid->Data2, Guid->Data3, Guid->Data4[0], Guid->Data4[1], Guid->Data4[2], Guid->Data4[3],
+             Guid->Data4[4], Guid->Data4[5], Guid->Data4[6], Guid->Data4[7]);
+    Path[ARRAYSIZE(Path) - 1] = 0;
+    File = CreateFileW(Path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "Opening %S failed %lu\n", Path, GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    CheckSecureOpen("adapter", File);
+    CloseHandle(File);
+}
+
+/* The driver registers its device for administrators and the system only */
+static VOID
+CheckOrdinaryUser(VOID)
+{
+    static const WCHAR *Names[] = {L"\\\\.\\KmNdisStats", L"\\\\.\\KmNdisStats\\name"};
+    BYTE Admins[SECURITY_MAX_SID_SIZE];
+    SID_AND_ATTRIBUTES DenyOnly = {Admins, 0};
+    DWORD Size = sizeof(Admins), Error, i;
+    HANDLE Token, Restricted = NULL, File;
+
+    ok(CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, Admins, &Size), "CreateWellKnownSid failed %lu\n", GetLastError());
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Token))
+    {
+        CreateRestrictedToken(Token, DISABLE_MAX_PRIVILEGE, 1, &DenyOnly, 0, NULL, 0, NULL, &Restricted);
+        CloseHandle(Token);
+    }
+    ok(Restricted != NULL, "No token of an ordinary user, error %lu\n", GetLastError());
+    if (!Restricted)
+        return;
+    for (i = 0; i < ARRAYSIZE(Names); ++i)
+    {
+        if (!ImpersonateLoggedOnUser(Restricted))
+        {
+            ok(FALSE, "ImpersonateLoggedOnUser failed %lu\n", GetLastError());
+            break;
+        }
+        File = CreateFileW(Names[i], GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        Error = GetLastError();
+        RevertToSelf();
+        ok(File == INVALID_HANDLE_VALUE && Error == ERROR_ACCESS_DENIED, "An ordinary user opened %S: %p, error %lu\n",
+           Names[i], File, Error);
+        if (File != INVALID_HANDLE_VALUE)
+            CloseHandle(File);
+    }
+    CloseHandle(Restricted);
 }
 
 static BOOL
@@ -243,6 +313,8 @@ START_TEST(NdisIfStatistics)
     ok(Device != INVALID_HANDLE_VALUE, "Opening miniport control failed %lu\n", GetLastError());
     if (Device == INVALID_HANDLE_VALUE)
         return;
+    CheckSecureOpen("control device", Device);
+    CheckOrdinaryUser();
     Error = WSAStartup(MAKEWORD(2, 2), &Data);
     ok(!Error, "WSAStartup returned %lu\n", Error);
     if (!Error)
@@ -258,6 +330,7 @@ START_TEST(NdisIfStatistics)
             if (Adapter)
             {
                 trace("%lu interfaces, test index %lu\n", Table->NumEntries, Adapter->InterfaceIndex);
+                CheckAdapterDevice(Adapter);
                 Measure(Adapter, Socket);
             }
             FreeMibTable(Table);

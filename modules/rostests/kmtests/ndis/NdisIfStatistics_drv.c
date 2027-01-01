@@ -59,6 +59,7 @@ IfStatsStart(NDIS_HANDLE Driver, NDIS_HANDLE Adapter, PNDIS_MINIPORT_ADAPTER_GEN
     static PDRIVER_DISPATCH Functions[IRP_MJ_MAXIMUM_FUNCTION + 1];
     UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\Device\\KmNdisStats");
     UNICODE_STRING Link = RTL_CONSTANT_STRING(L"\\DosDevices\\KmNdisStats");
+    UNICODE_STRING Security = RTL_CONSTANT_STRING(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)");
     NDIS_DEVICE_OBJECT_ATTRIBUTES Attributes = {0};
     PDEVICE_OBJECT Device;
     NDIS_STATUS Status;
@@ -86,6 +87,7 @@ IfStatsStart(NDIS_HANDLE Driver, NDIS_HANDLE Adapter, PNDIS_MINIPORT_ADAPTER_GEN
     Attributes.DeviceName = &Name;
     Attributes.SymbolicName = &Link;
     Attributes.MajorFunctions = Functions;
+    Attributes.DefaultSDDLString = &Security;
     Status = NdisRegisterDeviceEx(Driver, &Attributes, &Device, &Control);
     if (Status != NDIS_STATUS_SUCCESS)
         InterlockedExchange(&Active, 0);
