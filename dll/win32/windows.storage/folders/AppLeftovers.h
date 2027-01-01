@@ -308,3 +308,24 @@ LeftoverShorten(PWSTR Path)
     }
     return FALSE;
 }
+
+#define LEFTOVER_NAMES 256
+
+/* Starts with the text alone */
+typedef struct
+{
+    PCWSTR Text;
+    LEFTOVER_PART Kind;
+    UINT Names;
+} LEFTOVER_COMMAND;
+
+/* Every name that a command line may have, each also shorter. One with more names than anybody needs is not understood. */
+static inline LEFTOVER_PART
+LeftoverNextName(LEFTOVER_COMMAND *Command, PWSTR Part, UINT Size)
+{
+    if (!Command->Names || !LeftoverShorten(Part))
+        Command->Kind = LeftoverNextPart(&Command->Text, Part, Size);
+    if (Command->Kind != LeftoverFull && Command->Kind != LeftoverRelative)
+        return Command->Kind;
+    return ++Command->Names > LEFTOVER_NAMES ? LeftoverUnknown : Command->Kind;
+}

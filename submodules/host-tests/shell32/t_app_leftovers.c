@@ -169,6 +169,61 @@ TestCommands(void)
     }
 }
 
+/* Words, paths that get shorter and shorter, and quoted names, each just as many as allowed and one more */
+static void
+TestLimit(void)
+{
+    static const struct { PCWSTR Before, Word, After; BOOL Exact; } Cases[] =
+    {
+        { L"", L"a ", L"", TRUE },
+        { L"C:\\x", L" a", L"", FALSE },
+        { L"", L"C:\\ ", L"", FALSE },
+        { L"\"x", L" a", L"\"", FALSE },
+    };
+    UINT Index, Words, i;
+
+    for (Index = 0; Index < sizeof(Cases) / sizeof(Cases[0]); Index++)
+    {
+        for (Words = LEFTOVER_NAMES - 1; Words <= LEFTOVER_NAMES; Words++)
+        {
+            static WCHAR Text[4096], Part[4096];
+            LEFTOVER_COMMAND Command = { Text, LeftoverEnd, 0 };
+            LEFTOVER_PART Kind;
+            UINT Length = 0, Names = 0;
+            PCWSTR From;
+
+            for (From = Cases[Index].Before; *From; From++)
+                Text[Length++] = *From;
+            for (i = 0; i < Words; i++)
+            {
+                for (From = Cases[Index].Word; *From; From++)
+                    Text[Length++] = *From;
+            }
+            for (From = Cases[Index].After; *From; From++)
+                Text[Length++] = *From;
+            Text[Length] = 0;
+            while ((Kind = LeftoverNextName(&Command, Part, 4096)) == LeftoverFull || Kind == LeftoverRelative)
+            {
+                Names++;
+                CHECK(Names <= LEFTOVER_NAMES);
+            }
+            if (Cases[Index].Exact)
+                CHECK(Names == Words && Kind == LeftoverEnd);
+            else
+                CHECK(Names == LEFTOVER_NAMES && Kind == LeftoverUnknown);
+        }
+    }
+    {
+        LEFTOVER_COMMAND Command = { L"\"My Tools\\x y\" z", LeftoverEnd, 0 };
+        static const PCWSTR Names[] = { L"My Tools\\x y", L"My Tools\\x", L"My", L"Tools\\x", L"y", L"z" };
+        WCHAR Part[64];
+
+        for (i = 0; i < sizeof(Names) / sizeof(Names[0]); i++)
+            CHECK(LeftoverNextName(&Command, Part, 64) == LeftoverRelative && LeftoverSame(Part, Names[i]));
+        CHECK(LeftoverNextName(&Command, Part, 64) == LeftoverEnd);
+    }
+}
+
 int
 main(void)
 {
@@ -198,6 +253,7 @@ main(void)
     CHECK(LeftoverSame(L"C:\\Alpha", L"c:\\alpha\\"));
     CHECK(!LeftoverSame(L"C:\\Alpha", L"C:\\Alpha\\Beta"));
     TestCommands();
+    TestLimit();
     printf("%d failures\n", Failures);
     return Failures != 0;
 }

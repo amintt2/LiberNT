@@ -916,6 +916,9 @@ Test_Link(IShellFolder *Folder)
     ok(DeleteFileW(g_Link), "The link could not be deleted: %lu\n", GetLastError());
 }
 
+#define WORDS_8 L" x x x x x x x x"
+#define WORDS_64 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8
+
 /* Links that the Applications folder does not show still tell that somebody uses a folder */
 static void
 Test_UnseenLinks(IShellFolder *Folder)
@@ -931,12 +934,14 @@ Test_UnseenLinks(IShellFolder *Folder)
         { "Command with a relative file name with spaces", L"data file.ini", FILE_ATTRIBUTE_NORMAL, TRUE, L"/c \"%s\\data file.ini\" /q",
           L"%%LOCALAPPDATA%%\\Programs" },
         { "Command that works in the folder", L"other.exe", FILE_ATTRIBUTE_NORMAL, TRUE, L"/c", L"%%LOCALAPPDATA%%\\Programs\\%s" },
+        { "Command with more names than anybody needs", L"other.exe", FILE_ATTRIBUTE_NORMAL, FALSE,
+          L"/c" WORDS_64 WORDS_64 WORDS_64 WORDS_64 L" x", L"%%LOCALAPPDATA%%" },
         { "Command with an unknown variable", L"other.exe", FILE_ATTRIBUTE_NORMAL, FALSE, L"/c %%LNT_NO_SUCH_VARIABLE%%\\other.exe" },
     };
 
     for (UINT i = 0; i < _countof(Links); i++)
     {
-        WCHAR Target[MAX_PATH], Link[MAX_PATH], Command[MAX_PATH], Arguments[MAX_PATH] = L"", Working[MAX_PATH] = L"";
+        WCHAR Target[MAX_PATH], Link[MAX_PATH], Command[MAX_PATH], Arguments[3 * MAX_PATH] = L"", Working[MAX_PATH] = L"";
 
         GetSystemDirectoryW(Command, _countof(Command));
         PathAppendW(Command, L"cmd.exe");

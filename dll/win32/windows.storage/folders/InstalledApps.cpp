@@ -649,7 +649,7 @@ private:
 
     void AddCommand(const START_LINK &Link)
     {
-        PCWSTR Text = Link.Arguments;
+        LEFTOVER_COMMAND Command = { Link.Arguments };
         WCHAR Part[LINK_TEXT], Path[LINK_TEXT + MAX_PATH];
 
         if (!Link.Folder.IsEmpty())
@@ -661,23 +661,18 @@ private:
         }
         while (m_Complete)
         {
-            switch (LeftoverNextPart(&Text, Part, _countof(Part)))
+            switch (LeftoverNextName(&Command, Part, _countof(Part)))
             {
                 case LeftoverEnd:
                     return;
                 case LeftoverFull:
-                    do
-                        AddNamed(Part);
-                    while (LeftoverShorten(Part));
+                    AddNamed(Part);
                     break;
                 case LeftoverRelative:
-                    do
-                    {
-                        if (!Link.Folder.IsEmpty() && SUCCEEDED(StringCchPrintfW(Path, _countof(Path), L"%s\\%s", (PCWSTR)Link.Folder, Part)))
-                            AddNamed(Path);
-                        else if (!Link.Folder.IsEmpty() || StrPBrkW(Part, L"\\/"))
-                            m_Complete = FALSE;
-                    } while (m_Complete && LeftoverShorten(Part));
+                    if (!Link.Folder.IsEmpty() && SUCCEEDED(StringCchPrintfW(Path, _countof(Path), L"%s\\%s", (PCWSTR)Link.Folder, Part)))
+                        AddNamed(Path);
+                    else if (!Link.Folder.IsEmpty() || StrPBrkW(Part, L"\\/"))
+                        m_Complete = FALSE;
                     break;
                 default:
                     m_Complete = FALSE;
