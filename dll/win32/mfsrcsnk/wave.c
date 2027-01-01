@@ -28,6 +28,7 @@ enum wave_sink_flags
     SINK_HEADER_WRITTEN = 0x2,
     SINK_DATA_CHUNK_STARTED = 0x4,
     SINK_DATA_FINALIZED = 0x8,
+    SINK_STARTED = 0x10,
 };
 
 struct wave_sink
@@ -716,6 +717,10 @@ static HRESULT WINAPI wave_stream_sink_ProcessSample(IMFStreamSink *iface, IMFSa
 
         if (buffer)
             IMFMediaBuffer_Release(buffer);
+
+        if (SUCCEEDED(hr) && sink->flags & SINK_STARTED)
+            hr = IMFMediaEventQueue_QueueEventParamVar(sink->stream_event_queue, MEStreamSinkRequestSample,
+                    &GUID_NULL, S_OK, NULL);
     }
 
     LeaveCriticalSection(&sink->cs);
@@ -726,16 +731,30 @@ static HRESULT WINAPI wave_stream_sink_ProcessSample(IMFStreamSink *iface, IMFSa
 static HRESULT WINAPI wave_stream_sink_PlaceMarker(IMFStreamSink *iface, MFSTREAMSINK_MARKER_TYPE marker_type,
         const PROPVARIANT *marker_value, const PROPVARIANT *context_value)
 {
-    FIXME("%p, %d, %p, %p.\n", iface, marker_type, marker_value, context_value);
+    struct wave_sink *sink = impl_from_IMFStreamSink(iface);
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("%p, %d, %p, %p.\n", iface, marker_type, marker_value, context_value);
+
+    /* Samples are written at once, so everything before the marker is done. */
+    EnterCriticalSection(&sink->cs);
+    if (sink->flags & SINK_SHUT_DOWN)
+        hr = MF_E_STREAMSINK_REMOVED;
+    else
+        hr = IMFMediaEventQueue_QueueEventParamVar(sink->stream_event_queue, MEStreamSinkMarker,
+                &GUID_NULL, S_OK, context_value);
+    LeaveCriticalSection(&sink->cs);
+
+    return hr;
 }
 
 static HRESULT WINAPI wave_stream_sink_Flush(IMFStreamSink *iface)
 {
-    FIXME("%p.\n", iface);
+    struct wave_sink *sink = impl_from_IMFStreamSink(iface);
 
-    return E_NOTIMPL;
+    TRACE("%p.\n", iface);
+
+    return sink->flags & SINK_SHUT_DOWN ? MF_E_STREAMSINK_REMOVED : S_OK;
 }
 
 static const IMFStreamSinkVtbl wave_stream_sink_vtbl =
@@ -773,13 +792,32 @@ static ULONG WINAPI wave_sink_clock_sink_Release(IMFClockStateSink *iface)
     return IMFFinalizableMediaSink_Release(&sink->IMFFinalizableMediaSink_iface);
 }
 
+static HRESULT wave_sink_change_state(struct wave_sink *sink, MediaEventType event)
+{
+    HRESULT hr;
+
+    EnterCriticalSection(&sink->cs);
+    if (event == MEStreamSinkStarted)
+        sink->flags |= SINK_STARTED;
+    else
+        sink->flags &= ~SINK_STARTED;
+    hr = IMFMediaEventQueue_QueueEventParamVar(sink->stream_event_queue, event, &GUID_NULL, S_OK, NULL);
+    /* Every written sample asks for the next one. */
+    if (SUCCEEDED(hr) && sink->flags & SINK_STARTED)
+        hr = IMFMediaEventQueue_QueueEventParamVar(sink->stream_event_queue, MEStreamSinkRequestSample,
+                &GUID_NULL, S_OK, NULL);
+    LeaveCriticalSection(&sink->cs);
+
+    return hr;
+}
+
 static HRESULT WINAPI wave_sink_clock_sink_OnClockStart(IMFClockStateSink *iface, MFTIME systime, LONGLONG offset)
 {
     struct wave_sink *sink = impl_from_IMFClockStateSink(iface);
 
     TRACE("%p, %s, %s.\n", iface, debugstr_time(systime), debugstr_time(offset));
 
-    return IMFMediaEventQueue_QueueEventParamVar(sink->stream_event_queue, MEStreamSinkStarted, &GUID_NULL, S_OK, NULL);
+    return wave_sink_change_state(sink, MEStreamSinkStarted);
 }
 
 static HRESULT WINAPI wave_sink_clock_sink_OnClockStop(IMFClockStateSink *iface, MFTIME systime)
@@ -788,7 +826,7 @@ static HRESULT WINAPI wave_sink_clock_sink_OnClockStop(IMFClockStateSink *iface,
 
     TRACE("%p, %s.\n", iface, debugstr_time(systime));
 
-    return IMFMediaEventQueue_QueueEventParamVar(sink->stream_event_queue, MEStreamSinkStopped, &GUID_NULL, S_OK, NULL);
+    return wave_sink_change_state(sink, MEStreamSinkStopped);
 }
 
 static HRESULT WINAPI wave_sink_clock_sink_OnClockPause(IMFClockStateSink *iface, MFTIME systime)
@@ -797,7 +835,7 @@ static HRESULT WINAPI wave_sink_clock_sink_OnClockPause(IMFClockStateSink *iface
 
     TRACE("%p, %s.\n", iface, debugstr_time(systime));
 
-    return IMFMediaEventQueue_QueueEventParamVar(sink->stream_event_queue, MEStreamSinkPaused, &GUID_NULL, S_OK, NULL);
+    return wave_sink_change_state(sink, MEStreamSinkPaused);
 }
 
 static HRESULT WINAPI wave_sink_clock_sink_OnClockRestart(IMFClockStateSink *iface, MFTIME systime)
@@ -806,7 +844,7 @@ static HRESULT WINAPI wave_sink_clock_sink_OnClockRestart(IMFClockStateSink *ifa
 
     TRACE("%p, %s.\n", iface, debugstr_time(systime));
 
-    return IMFMediaEventQueue_QueueEventParamVar(sink->stream_event_queue, MEStreamSinkStarted, &GUID_NULL, S_OK, NULL);
+    return wave_sink_change_state(sink, MEStreamSinkStarted);
 }
 
 static HRESULT WINAPI wave_sink_clock_sink_OnClockSetRate(IMFClockStateSink *iface, MFTIME systime, float rate)
