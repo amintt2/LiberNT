@@ -1763,6 +1763,11 @@ static DWORD WINTRUST_TrustStatusToError(DWORD errorStatus)
 {
     DWORD error;
 
+#ifdef __LIBERNT__
+    if (errorStatus & CERT_TRUST_IS_EXPLICIT_DISTRUST)
+        error = TRUST_E_EXPLICIT_DISTRUST;
+    else
+#endif
     if (errorStatus & CERT_TRUST_IS_NOT_SIGNATURE_VALID)
         error = TRUST_E_CERT_SIGNATURE;
     else if (errorStatus & CERT_TRUST_IS_UNTRUSTED_ROOT)
@@ -2191,7 +2196,11 @@ HRESULT WINAPI SoftpubAuthenticode(CRYPT_PROVIDER_DATA *data)
                     if (found)
                     {
                         /* Disallowed!  Can't verify it. */
+#ifdef __LIBERNT__
+                        policyStatus.dwError = TRUST_E_EXPLICIT_DISTRUST;
+#else
                         policyStatus.dwError = TRUST_E_SUBJECT_NOT_TRUSTED;
+#endif
                         ret = FALSE;
                         CertFreeCertificateContext(found);
                     }

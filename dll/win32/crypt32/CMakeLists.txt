@@ -26,6 +26,7 @@ list(APPEND SOURCE
     ctl.c
     ctlusage.c
     decode.c
+    disallowed.c
     encode.c
     filestore.c
     issuancepolicy.c

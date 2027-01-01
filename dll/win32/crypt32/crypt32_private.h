@@ -566,6 +566,7 @@ BOOL CertIsPrivateKeyOf(PCCERT_CONTEXT Context, HCRYPTPROV_OR_NCRYPT_KEY_HANDLE 
 BOOL CtlIsSearchValid(DWORD Type, const void *Parameter);
 BOOL CtlMatchesUsage(PCCTL_CONTEXT Ctl, DWORD Type, DWORD Flags, const void *Parameter);
 BOOL CtlMatchesSubject(PCCTL_CONTEXT Ctl, DWORD Type, DWORD Flags, const void *Parameter);
+BOOL CRYPT_CheckDisallowed(CERT_CHAIN_CONTEXT *Chain, DWORD Location);
 LPCWSTR CRYPT_StrongSignKeyName(const CERT_PUBLIC_KEY_INFO *key);
 const WCHAR *CRYPT_FindStrongSignPair(const WCHAR *list, LPCWSTR first, LPCWSTR second);
 BOOL CRYPT_IsSingleElement(const CRYPT_DATA_BLOB *blob);
