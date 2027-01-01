@@ -4192,7 +4192,9 @@ HRESULT CDefView::OpenSelectedItems(PCSTR pszVerb)
 
     POINT pt;
     BOOL bPointer = IsDesktop() && GetCursorPos(&pt);
-    if (SUCCEEDED(InvokeContextMenuCommand(pCM, pszVerb, bPointer ? &pt : NULL)))
+    /* The menu answered with the number of its commands, the caller wants to know whether the item was opened */
+    hResult = InvokeContextMenuCommand(pCM, pszVerb, bPointer ? &pt : NULL);
+    if (SUCCEEDED(hResult))
         RecordOpenedItems(Opened);
 
     return hResult;

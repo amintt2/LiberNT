@@ -1114,6 +1114,13 @@ QueryConfigName(DNS_CONFIG_TYPE Config, PCWSTR AdapterName, PVOID Output, PDWORD
     return ERROR_SUCCESS;
 }
 
+static BOOL
+IsConfigList(DNS_CONFIG_TYPE Config)
+{
+    return Config == DnsConfigDnsServerList || Config == DnsConfigSearchList || Config == DnsConfigDnsServersUnspec ||
+           Config == DnsConfigDnsServersIpv4 || Config == DnsConfigDnsServersIpv6;
+}
+
 static DNS_STATUS
 QueryConfigValue(DNS_CONFIG_TYPE Config, PCWSTR AdapterName, PVOID Buffer, PDWORD Length)
 {
@@ -1173,7 +1180,8 @@ DnsQueryConfig(DNS_CONFIG_TYPE Config,
             *pBufferLength = 0;
         return Status;
     }
-    if (*pBufferLength < sizeof(PVOID))
+    /* The input length is ignored when allocating; the list types still ask for the size of the pointer, see QueryConfig.c */
+    if (IsConfigList(Config) && *pBufferLength < sizeof(PVOID))
     {
         *pBufferLength = sizeof(PVOID);
         return ERROR_MORE_DATA;

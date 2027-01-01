@@ -36,7 +36,10 @@ class COpenWithMenu :
         WCHAR m_wszPath[MAX_PATH];
         HMENU m_hSubMenu;
         COpenWithList *m_pAppList;
+        CComHeapPtr<ITEMIDLIST> m_Item;
+        UINT m_ItemCount = 0;
 
+        BOOL HasDefaultVerb(UINT Flags);
         HBITMAP IconToBitmap(HICON hIcon);
         VOID AddChooseProgramItem();
         VOID AddApp(PVOID pApp);
