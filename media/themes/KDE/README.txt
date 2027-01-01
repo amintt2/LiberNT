@@ -1,6 +1,6 @@
 KDE Breeze and Oxygen theme packages
 
-Unmodified files from KDE, installed to %SystemRoot%\Resources\Themes\KDE where the LiberNT theme engine
+Files from KDE, unmodified unless the entry says otherwise, installed to %SystemRoot%\Resources\Themes\KDE where the LiberNT theme engine
 finds KDE themes. The theme engine itself is LiberNT code; these are the theme files it reads.
 
 plasma/desktoptheme/default
@@ -34,10 +34,18 @@ plasma/look-and-feel/org.kde.oxygen, plasma/look-and-feel/org.kde.oxygenlight
     Source: https://invent.kde.org/plasma/oxygen, lookandfeel (2074e0f6afd4)
     License: GPL-2.0-or-later, as stated in metadata.json (LICENSES/GPL-2.0-or-later.txt)
 
-color-schemes/Oxygen.colors, color-schemes/OxygenDark.colors
-    The Oxygen colour schemes.
+color-schemes/Oxygen.colors
+    The Oxygen colour scheme.
     Source: https://invent.kde.org/plasma/oxygen, color-schemes (2074e0f6afd4)
-    License: not stated in the files or in the repository's REUSE data
+    License: GPL-2.0-only. The file and that repository state none, but KDE published the same colours in
+    kde-workspace 4.11, kcontrol/colors/schemes/Oxygen.colors, under the COPYING of that release, the GPL version 2.
+    The group Colors:Complementary came later and repeats the values of Colors:Tooltip.
+
+color-schemes/OxygenDark.colors
+    A dark colour scheme for the Oxygen Dark global theme. It is not KDE's file of that name, which has no licence.
+    Source: LiberNT, from the colours of plasma/desktoptheme/oxygen/colors and, for the selection and the colour
+    effects, of color-schemes/Oxygen.colors.
+    License: GPL-2.0-only (LICENSES/GPL-2.0-or-later.txt)
 
 plasma/desktoptheme/earzu, plasma/desktoptheme/earzu-dark, plasma/look-and-feel/org.libernt.earzu,
 plasma/look-and-feel/org.libernt.earzudark, color-schemes/Earzu.colors, color-schemes/EarzuDark.colors,
