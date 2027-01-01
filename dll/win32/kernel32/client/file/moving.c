@@ -7,6 +7,7 @@
 
 #include <k32.h>
 #include "../../include/fileops.h"
+#include <libernt/pendingrename.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -50,132 +51,6 @@ OpenEntry(
     NtClose(*File);
     if (NT_SUCCESS(Status))
         *File = Target;
-    return Status;
-}
-
-/*
- * Keeps other processes of all sessions from changing the list for the next boot between the read and the write. Only the
- * system and administrators can create a name in this directory, and they are also the ones who can write to the list. So
- * nobody else can take the name first or hold the lock. The session manager reads and deletes the list before the first
- * process with this library runs. It does not take the lock, and must not have to.
- */
-static NTSTATUS
-LockPendingRenames(
-    _Out_ PHANDLE Lock)
-{
-    static UNICODE_STRING LockName = RTL_CONSTANT_STRING(L"\\KernelObjects\\LiberNTPendingFileRenames");
-    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
-    UCHAR Administrators[SECURITY_MAX_SID_SIZE], System[SECURITY_MAX_SID_SIZE];
-    UCHAR Buffer[sizeof(ACL) + 2 * (sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE)];
-    SECURITY_DESCRIPTOR Descriptor;
-    OBJECT_ATTRIBUTES Attributes;
-    PACL Dacl = (PACL)Buffer;
-    LARGE_INTEGER Timeout;
-    NTSTATUS Status;
-
-    RtlInitializeSid(Administrators, &NtAuthority, 2);
-    *RtlSubAuthoritySid(Administrators, 0) = SECURITY_BUILTIN_DOMAIN_RID;
-    *RtlSubAuthoritySid(Administrators, 1) = DOMAIN_ALIAS_RID_ADMINS;
-    RtlInitializeSid(System, &NtAuthority, 1);
-    *RtlSubAuthoritySid(System, 0) = SECURITY_LOCAL_SYSTEM_RID;
-    RtlCreateSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION);
-    RtlCreateAcl(Dacl, sizeof(Buffer), ACL_REVISION);
-    RtlAddAccessAllowedAce(Dacl, ACL_REVISION, MUTANT_ALL_ACCESS, Administrators);
-    RtlAddAccessAllowedAce(Dacl, ACL_REVISION, MUTANT_ALL_ACCESS, System);
-    RtlSetDaclSecurityDescriptor(&Descriptor, TRUE, Dacl, FALSE);
-
-    InitializeObjectAttributes(&Attributes, &LockName, OBJ_CASE_INSENSITIVE | OBJ_OPENIF, NULL, &Descriptor);
-    Status = NtCreateMutant(Lock, MUTANT_ALL_ACCESS, &Attributes, FALSE);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    /* The list is written by a single call, so an owner that ended has left no half change */
-    Timeout.QuadPart = -30 * 10000000LL;
-    Status = NtWaitForSingleObject(*Lock, FALSE, &Timeout);
-    if (Status == STATUS_WAIT_0 || Status == STATUS_ABANDONED_WAIT_0)
-        return STATUS_SUCCESS;
-    NtClose(*Lock);
-    return NT_SUCCESS(Status) ? STATUS_IO_TIMEOUT : Status;
-}
-
-/* Adds a pair of names to the list that the session manager works through at the next boot */
-static NTSTATUS
-AddPendingRename(
-    _In_ PCUNICODE_STRING Existing,
-    _In_opt_ PCUNICODE_STRING New,
-    _In_ BOOLEAN Replace)
-{
-    static UNICODE_STRING KeyName =
-        RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Session Manager");
-    static UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"PendingFileRenameOperations");
-    PKEY_VALUE_PARTIAL_INFORMATION Value = NULL;
-    ULONG Added, Size = 0, Needed = 0x400;
-    OBJECT_ATTRIBUTES Attributes;
-    HANDLE Key, Lock;
-    NTSTATUS Status;
-    PWSTR Next;
-
-    InitializeObjectAttributes(&Attributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    /* TODO: write the pending rename inside the thread's current transaction (NtCreateKeyTransacted) */
-    Status = NtOpenKey(&Key, KEY_QUERY_VALUE | KEY_SET_VALUE, &Attributes);
-    if (!NT_SUCCESS(Status))
-        return Status;
-    Status = LockPendingRenames(&Lock);
-    if (!NT_SUCCESS(Status))
-    {
-        NtClose(Key);
-        return Status;
-    }
-
-    /* both names, their terminators, the mark for a replacement and the end of the list */
-    Added = Existing->Length + (New ? New->Length : 0) + 4 * sizeof(WCHAR);
-    do
-    {
-        if (Value)
-            RtlFreeHeap(RtlGetProcessHeap(), 0, Value);
-        Size = Needed;
-        Value = RtlAllocateHeap(RtlGetProcessHeap(), 0, Size + Added);
-        if (!Value)
-        {
-            Status = STATUS_NO_MEMORY;
-            break;
-        }
-        Status = NtQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Value, Size, &Needed);
-    } while ((Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_BUFFER_TOO_SMALL) && Needed > Size);
-
-    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
-    {
-        Value->DataLength = 0;
-        Status = STATUS_SUCCESS;
-    }
-    if (NT_SUCCESS(Status))
-    {
-        /* the new pair takes the place of the terminator of the list */
-        if (Value->DataLength < sizeof(WCHAR))
-            Next = (PWSTR)Value->Data;
-        else
-            Next = (PWSTR)(Value->Data + (Value->DataLength & ~1) - sizeof(WCHAR));
-
-        RtlCopyMemory(Next, Existing->Buffer, Existing->Length);
-        Next += Existing->Length / sizeof(WCHAR);
-        *Next++ = UNICODE_NULL;
-        if (New)
-        {
-            if (Replace)
-                *Next++ = L'!';
-            RtlCopyMemory(Next, New->Buffer, New->Length);
-            Next += New->Length / sizeof(WCHAR);
-        }
-        *Next++ = UNICODE_NULL;
-        *Next++ = UNICODE_NULL;
-        Status = NtSetValueKey(Key, &ValueName, 0, REG_MULTI_SZ, Value->Data, (ULONG)((PUCHAR)Next - Value->Data));
-    }
-
-    if (Value)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, Value);
-    NtReleaseMutant(Lock, NULL);
-    NtClose(Lock);
-    NtClose(Key);
     return Status;
 }
 
@@ -251,6 +126,7 @@ MoveFileWithProgressW(
     BOOLEAN Replace = (dwFlags & MOVEFILE_REPLACE_EXISTING) != 0;
     BOOLEAN Link = (dwFlags & MOVEFILE_CREATE_HARDLINK) != 0;
     UNICODE_STRING Existing, New;
+    PENDING_RENAME Pending;
     NTSTATUS Status;
     HANDLE File;
 
@@ -269,7 +145,10 @@ MoveFileWithProgressW(
             RtlFreeUnicodeString(&Existing);
             return FALSE;
         }
-        Status = AddPendingRename(&Existing, lpNewFileName ? &New : NULL, Replace);
+        Pending.Existing = &Existing;
+        Pending.New = lpNewFileName ? &New : NULL;
+        Pending.Replace = Replace;
+        Status = AddPendingRenames(&Pending, 1);
         RtlFreeUnicodeString(&Existing);
         if (lpNewFileName)
             RtlFreeUnicodeString(&New);

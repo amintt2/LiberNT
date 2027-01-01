@@ -5614,6 +5614,15 @@ static UINT ACTION_InstallFinalize(MSIPACKAGE *package)
             ERR("Failed to apply patch to file: %s\n", debugstr_w(patch->File->File));
             return rc;
         }
+#ifdef __LIBERNT__
+        if (rc)
+        {
+            /* The assembly stays as it is */
+            WARN("failed to apply patch to file %s, which is not vital\n", debugstr_w(patch->File->File));
+            rc = ERROR_SUCCESS;
+            continue;
+        }
+#endif
 
         if ((rc = msi_install_assembly( package, comp )))
         {
@@ -5627,6 +5636,9 @@ static UINT ACTION_InstallFinalize(MSIPACKAGE *package)
     if (rc != ERROR_SUCCESS)
         return rc;
 #ifdef __LIBERNT__
+    /* Nothing that can fail comes between this and the mark */
+    if ((rc = msi_publish_patches( package )))
+        return rc;
     package->committed = 1;
 #endif
 
@@ -8583,6 +8595,9 @@ UINT MSI_InstallPackage( MSIPACKAGE *package, LPCWSTR szPackagePath,
 #ifdef __LIBERNT__
     if (rc == ERROR_FUNCTION_NOT_CALLED)
         rc = ERROR_INSTALL_FAILURE;
+    /* A sequence without InstallFinalize is complete here */
+    if (rc == ERROR_SUCCESS)
+        rc = msi_publish_patches( package );
 #endif
 
     /* process the ending type action */
@@ -8612,6 +8627,7 @@ UINT MSI_InstallPackage( MSIPACKAGE *package, LPCWSTR szPackagePath,
     free( reinstall );
     free( action );
 #ifdef __LIBERNT__
+    if (rc != ERROR_SUCCESS) msi_discard_patches( package, TRUE );
     /* An action can fail after the script that replaced the files has ended well */
     if (rc != ERROR_SUCCESS && rc != ERROR_INSTALL_SUSPEND && !package->committed &&
         !msi_get_property_int( package->db, L"RollbackDisabled", 0 ))
