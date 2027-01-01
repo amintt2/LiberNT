@@ -492,6 +492,15 @@ TestThemeModes(VOID)
     }
 }
 
+static INT
+SetPreferredAppMode(INT Mode)
+{
+    INT(WINAPI *pSetMode)(INT) = (PVOID)GetProcAddress(GetModuleHandleW(L"uxtheme.dll"), MAKEINTRESOURCEA(135));
+
+    ok(pSetMode != NULL, "uxtheme.dll misses SetPreferredAppMode\n");
+    return pSetMode ? pSetMode(Mode) : 0;
+}
+
 static VOID
 TestStatusBars(VOID)
 {
@@ -534,6 +543,7 @@ TestStatusBars(VOID)
                    Names[Index], Parts[Part], Result, GetPixel(Memory, 20, 10), Window);
             }
             pReload();
+            INT Mode = SetPreferredAppMode(Index % 2 ? 2 : 0);
             HTHEME Theme = OpenThemeData(NULL, L"STATUS");
             ok(Theme != NULL, "%ls has no status bar theme data\n", Names[Index]);
             for (UINT Part = 0; Theme && Part < _countof(Parts); Part++)
@@ -548,6 +558,7 @@ TestStatusBars(VOID)
             }
             if (Theme)
                 CloseThemeData(Theme);
+            SetPreferredAppMode(Mode);
         }
         if (Style)
             pClose(Style);

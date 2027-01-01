@@ -4241,6 +4241,15 @@ RenderThemeParts(PCWSTR Output)
     CloseHandle(File);
 }
 
+static INT
+SetPreferredAppMode(INT Mode)
+{
+    INT(WINAPI *pSetMode)(INT) = (PVOID)GetProcAddress(GetModuleHandleW(L"uxtheme.dll"), MAKEINTRESOURCEA(135));
+
+    ok(pSetMode != NULL, "uxtheme.dll misses SetPreferredAppMode\n");
+    return pSetMode ? pSetMode(Mode) : 0;
+}
+
 static VOID
 RenderBreezeParts(PCWSTR Output)
 {
@@ -11231,6 +11240,7 @@ START_TEST(lnttheme)
     }
     if (GetEnvironmentVariableW(L"LNTTHEME_BREEZE", RenderOutput, _countof(RenderOutput)))
     {
+        SetPreferredAppMode(2);
         RenderBreezeParts(RenderOutput);
         return;
     }
@@ -11451,6 +11461,7 @@ TestEarzuButtons(VOID)
     HMODULE Engine = LoadLibraryW(L"lnttheme.dll");
     PFN_APPLY pApply = Engine ? (PFN_APPLY)GetProcAddress(Engine, "LntThemeApplyGlobalTheme") : NULL;
     PFN_CLEAR pClear = Engine ? (PFN_CLEAR)GetProcAddress(Engine, "LntThemeClearSelection") : NULL;
+    INT Mode;
 
     ok(pApply && pClear, "The theme engine exports are missing\n");
     if (!pApply || !pClear)
@@ -11460,7 +11471,9 @@ TestEarzuButtons(VOID)
     CheckEarzuButtons("Earzu", RGB(0, 113, 224), RGB(255, 255, 255), 240, 255, 0xB8, 0, 0x4D, 0, 0x2B);
     ok(pApply(L"org.libernt.earzudark") == S_OK, "The Earzu Dark global theme was not applied\n");
     ThemeSelectionChanged();
+    Mode = SetPreferredAppMode(2);
     CheckEarzuButtons("Earzu Dark", RGB(121, 186, 255), RGB(6, 16, 28), 32, 255, 0x11, 0, 0x29, 255, 0x13);
+    SetPreferredAppMode(Mode);
     pClear();
     ThemeSelectionChanged();
 }
