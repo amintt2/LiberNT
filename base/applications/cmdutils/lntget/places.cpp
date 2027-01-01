@@ -532,7 +532,7 @@ Object StagedObject(HANDLE file, const std::wstring &path)
 
 Status CopyIntoWork(const std::wstring &source, const std::wstring &target, WorkFolder &work)
 {
-    const OpenFile original(source, GENERIC_READ, OPEN_EXISTING);
+    const OpenFile original(source, GENERIC_READ, OPEN_EXISTING, ShareAll);
     DWORD error = original.Error();
     if (!error)
     {
