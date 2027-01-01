@@ -245,6 +245,7 @@ VOID FASTCALL MsqMoveMouseMessages(_Inout_ PUSER_MESSAGE_QUEUE OldQueue, _Inout_
 LRESULT FASTCALL IntDispatchMessage(MSG* Msg);
 BOOL FASTCALL IntTranslateKbdMessage(LPMSG lpMsg, UINT flags);
 BOOL FASTCALL co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook);
+VOID FASTCALL co_MsqInsertMouseMoveFor(PPROCESSINFO ppi, MSG *Msg);
 BOOL FASTCALL MsqIsClkLck(LPMSG Msg, BOOL Remove);
 BOOL FASTCALL MsqIsDblClk(LPMSG Msg, BOOL Remove);
 HWND FASTCALL MsqSetStateWindow(PTHREADINFO pti, ULONG Type, HWND hWnd);
@@ -304,6 +305,7 @@ BOOL CoreMsgDrainsCompletions(PTHREADINFO pti);
 VOID co_CoreMsgDispatchNotifications(PTHREADINFO pti);
 BOOL CoreMsgHasRecord(VOID);
 VOID DelegateWindowDestroyed(PWND Window);
+BOOLEAN DelegateStaysIn(PWND Window, PPROCESSINFO ppi);
 BOOLEAN DelegateWantsPointer(PWND Window);
 VOID MsqRemovePassedMessage(PTHREADINFO pti, const MSG *Msg, LONG_PTR ExtraInfo);
 BOOLEAN DelegatePointer(PWND Window, const MSG *Msg, LONG_PTR ExtraInfo, const INPUT_MESSAGE_SOURCE *Source);

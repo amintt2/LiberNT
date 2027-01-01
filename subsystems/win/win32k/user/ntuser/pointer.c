@@ -1068,6 +1068,61 @@ PointerTransformToScreen(
     }
 }
 
+/* The sink that gets the mouse at Pt, or NULL. Changes nothing; hwnd also names a sink that is going away. */
+static
+PWND
+PointerSinkAtMouse(
+    _In_opt_ PWND TopLevel,
+    _In_opt_ PWND Window,
+    _In_ POINT Pt,
+    _Out_ HWND *hwnd,
+    _Out_ PWND *Source,
+    _Out_writes_(16) FLOATL *Transform)
+{
+    PWND Sink;
+
+    *hwnd = NULL;
+    *Source = NULL;
+    if (IntGetCaptureWindow())
+        return NULL;
+
+    if (Window && TopLevel && !(TopLevel->style & WS_DISABLED))
+        *hwnd = PointerFindSink(TopLevel, Window, Pt, Source, Transform);
+    if (gMouseSink.Held && *hwnd != gMouseSink.Window && ValidateHwndNoErr(gMouseSink.Window))
+    {
+        *hwnd = gMouseSink.Window;
+        *Source = ValidateHwndNoErr(gMouseSink.Source);
+    }
+    else if (*hwnd)
+    {
+        PointerTransformToScreen(Transform, *Source);
+    }
+    Sink = *hwnd ? ValidateHwndNoErr(*hwnd) : NULL;
+    if (Sink && ((Sink->head.pti->TIF_flags & TIF_INCLEANUP) || (Sink->head.pti->MessageQueue->QF_flags & QF_INDESTROY)))
+        Sink = NULL;
+    return Sink;
+}
+
+/* Whether a mouse move at Pt would reach the program ppi, and no other one */
+BOOL
+FASTCALL
+PointerMouseGoesTo(
+    _In_ PPROCESSINFO ppi,
+    _In_opt_ PWND TopLevel,
+    _In_opt_ PWND Window,
+    _In_ POINT Pt)
+{
+    PWND Sink, Source;
+    FLOATL Transform[16];
+    HWND hwnd;
+
+    ASSERT(UserIsEnteredExclusive());
+    Sink = PointerSinkAtMouse(TopLevel, Window, Pt, &hwnd, &Source, Transform);
+    if (Sink)
+        Window = Sink;
+    return Window && Window->head.pti->ppi == ppi && DelegateStaysIn(Window, ppi);
+}
+
 /* Hands mouse input to the input sink of the composition visual at the mouse. Returns FALSE if it is for a window. */
 BOOLEAN
 FASTCALL
@@ -1079,34 +1134,18 @@ co_PointerMouseToSink(
 {
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread(), ptiSink;
     WORD Buttons = LOWORD(IntGetSysCursorInfo()->ButtonsDown), Button;
-    PWND Sink = NULL, Source = NULL;
+    PWND Sink, Source;
     FLOATL Transform[16];
     USER_REFERENCE_ENTRY Ref;
     BOOLEAN Down;
-    HWND hwnd = NULL;
+    HWND hwnd;
 
     ASSERT(UserIsEnteredExclusive());
     if (!gMouseSink.Window && !IntDCompositionHasInputRegions())
         return FALSE;
 
     PointerMouseButton(Msg, &Button, &Down);
-    if (!IntGetCaptureWindow())
-    {
-        if (Window && TopLevel && !(TopLevel->style & WS_DISABLED))
-            hwnd = PointerFindSink(TopLevel, Window, Msg->pt, &Source, Transform);
-        if (gMouseSink.Held && hwnd != gMouseSink.Window && ValidateHwndNoErr(gMouseSink.Window))
-        {
-            hwnd = gMouseSink.Window;
-            Source = ValidateHwndNoErr(gMouseSink.Source);
-        }
-        else if (hwnd)
-        {
-            PointerTransformToScreen(Transform, Source);
-        }
-        Sink = hwnd ? ValidateHwndNoErr(hwnd) : NULL;
-    }
-    if (Sink && ((Sink->head.pti->TIF_flags & TIF_INCLEANUP) || (Sink->head.pti->MessageQueue->QF_flags & QF_INDESTROY)))
-        Sink = NULL;
+    Sink = PointerSinkAtMouse(TopLevel, Window, Msg->pt, &hwnd, &Source, Transform);
     if (gMouseSink.Window && (!Sink || gMouseSink.Window != hwnd))
         PointerLeaveSink();
     if (!Sink)

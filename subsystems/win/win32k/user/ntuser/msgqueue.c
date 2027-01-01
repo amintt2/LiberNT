@@ -856,8 +856,8 @@ MsqCancelMouseTrackingForMove(PDESKTOP pDesk, PUSER_MESSAGE_QUEUE MessageQueue)
    pDesk->spwndTrack = NULL;
 }
 
-BOOL FASTCALL
-co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook)
+static BOOL FASTCALL
+co_MsqInsertMouse(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook, PPROCESSINFO ppiOnly)
 {
    MSLLHOOKSTRUCT MouseHookData;
 //   PDESKTOP pDesk;
@@ -920,6 +920,10 @@ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook
            pwnd = IntInputWindowFromPoint(pwnd, Msg->pt.x, Msg->pt.y);
        if (pwnd) Msg->hwnd = UserHMGetHandle(pwnd);
    }
+
+   /* Before anything is left, posted or tracked */
+   if (ppiOnly && !PointerMouseGoesTo(ppiOnly, pwndTop, pwnd, Msg->pt))
+       return TRUE;
 
    ToSink = co_PointerMouseToSink(pwndTop, pwnd, Msg, dwExtraInfo);
    if (ToSink && Msg->hwnd)
@@ -1031,6 +1035,19 @@ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook
    }
 
    return TRUE;
+}
+
+BOOL FASTCALL
+co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook)
+{
+   return co_MsqInsertMouse(Msg, flags, dwExtraInfo, Hook, NULL);
+}
+
+/* A mouse move that is made only if the program ppi is the one to get it */
+VOID FASTCALL
+co_MsqInsertMouseMoveFor(PPROCESSINFO ppi, MSG *Msg)
+{
+   co_MsqInsertMouse(Msg, 0, 0, FALSE, ppi);
 }
 
 static LONG64 MsqNextMessageId;

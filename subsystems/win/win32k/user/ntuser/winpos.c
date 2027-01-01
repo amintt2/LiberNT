@@ -2558,8 +2558,6 @@ co_WinPosActivateChild(PWINDOWPOS WinPos)
       co_IntSendMessageNoWait(WinPos->hwnd, WM_CHILDACTIVATE, 0, 0);
 }
 
-PWND FASTCALL IntTopLevelWindowFromPoint(INT x, INT y);
-
 /* Only a window under the cursor or with the capture changes what the mouse points at */
 static BOOL FASTCALL
 WinPosMovesMouse(PWND Window, const RECTL *OldRect, const RECTL *NewRect)
@@ -2570,24 +2568,6 @@ WinPosMovesMouse(PWND Window, const RECTL *OldRect, const RECTL *NewRect)
       return TRUE;
    return RECTL_bPointInRect(OldRect, gpsi->ptCursor.x, gpsi->ptCursor.y) ||
           RECTL_bPointInRect(NewRect, gpsi->ptCursor.x, gpsi->ptCursor.y);
-}
-
-/*
- * Windows sends a mouse move after a window change even beside the cursor. Here it does so only for
- * the program that gets the move, which co_MsqInsertMouseMessage picks by capture and then by child.
- */
-static BOOL FASTCALL
-WinPosMouseGoesTo(PPROCESSINFO ppi)
-{
-   PWND Target = ValidateHwndNoErr(IntGetCaptureWindow());
-
-   if (!Target)
-   {
-      Target = IntTopLevelWindowFromPoint(gpsi->ptCursor.x, gpsi->ptCursor.y);
-      if (Target && Target != UserGetInputDesktopWindow())
-         Target = IntInputWindowFromPoint(Target, gpsi->ptCursor.x, gpsi->ptCursor.y);
-   }
-   return Target && Target->head.pti->ppi == ppi;
 }
 
 static BOOL FASTCALL
@@ -3454,9 +3434,7 @@ co_WinPosBatchChanged(PWINPOS_ENTRY Entry)
           IntImeWindowPosChanged();
    }
 
-   /* The recipient is looked up now, after the change and the messages about it */
-   if ((WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE &&
-       (Entry->bMovesMouse || WinPosMouseGoesTo(Entry->ppiWindow)))
+   if ((WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)
    {
       /* Generate mouse move message */
       MSG msg;
@@ -3464,7 +3442,11 @@ co_WinPosBatchChanged(PWINPOS_ENTRY Entry)
       msg.wParam = UserGetMouseButtonsState();
       msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
       msg.pt = gpsi->ptCursor;
-      co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
+      /* Windows also sends one beside the cursor. Here only the program whose window changed gets that one. */
+      if (Entry->bMovesMouse)
+          co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
+      else
+          co_MsqInsertMouseMoveFor(Entry->ppiWindow, &msg);
    }
 
    if (Window && IntIsWindow(WinPos.hwnd) &&
