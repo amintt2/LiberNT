@@ -80,11 +80,13 @@ function(mm_test_variant NAME ARCH MACHINE)
     target_link_libraries(${NAME} PRIVATE Threads::Threads)
     if(APPLE)
         # ld64 has no --wrap: rename the callers and alias __real_ to the definition in vadtree.c
-        target_compile_definitions(${NAME} PRIVATE MiVadInsert=__wrap_MiVadInsert MiVadNext=__wrap_MiVadNext)
+        target_compile_definitions(${NAME} PRIVATE MiVadInsert=__wrap_MiVadInsert MiVadNext=__wrap_MiVadNext
+                                   MiPfnListCount=__wrap_MiPfnListCount)
         target_link_options(${NAME} PRIVATE
             -Wl,-alias,_MiVadInsert,___real_MiVadInsert -Wl,-alias,_MiVadNext,___real_MiVadNext)
     else()
-        target_link_options(${NAME} PRIVATE -Wl,--wrap=MiVadInsert -Wl,--wrap=MiVadNext)
+        target_link_options(${NAME} PRIVATE -Wl,--wrap=MiVadInsert -Wl,--wrap=MiVadNext
+                            -Wl,--wrap=MiPfnListCount)
     endif()
     foreach(AREA ${MM_AREAS})
         add_test(NAME ${NAME}.${AREA} COMMAND ${NAME} ${AREA})

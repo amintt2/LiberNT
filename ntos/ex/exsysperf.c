@@ -494,13 +494,13 @@ ExpQueryFileCacheInformation(
     }
 
     PFN_NUMBER ResidentPages;
-    PFN_NUMBER StandbyPages;
+    PFN_NUMBER TotalPages;
     ULONG MaximumPages;
     SIZE_T Minimum = 0;
     SIZE_T Maximum;
     ULONG Flags;
 
-    MmQuerySystemCachePages(&ResidentPages, &StandbyPages);
+    MmQuerySystemCachePages(&ResidentPages, &TotalPages);
     CcNtQueryCachePages(&MaximumPages);
     Maximum = (SIZE_T)MaximumPages << PAGE_SHIFT;
 
@@ -521,8 +521,8 @@ ExpQueryFileCacheInformation(
     Info->PeakSize = Info->CurrentSize;
     Info->MinimumWorkingSet = Minimum;
     Info->MaximumWorkingSet = Maximum;
-    Info->CurrentSizeIncludingTransitionInPages = ResidentPages + StandbyPages;
-    Info->PeakSizeIncludingTransitionInPages = ResidentPages + StandbyPages;
+    Info->CurrentSizeIncludingTransitionInPages = TotalPages;
+    Info->PeakSizeIncludingTransitionInPages = TotalPages;
     Info->Flags = Flags;
 
     /* TODO: the cache manager does not keep a fault count of its own. */

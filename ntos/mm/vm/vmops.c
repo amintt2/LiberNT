@@ -2218,15 +2218,6 @@ MiWorkingSetListAppend(
     return TRUE;
 }
 
-static
-BOOLEAN
-MiVadOutsideWorkingSet(
-    _In_ PMI_VAD Vad)
-{
-    return (BOOLEAN)(Vad->Type == MiVadLarge || Vad->Type == MiVadAwe || Vad->Type == MiVadRotate ||
-                     Vad->Type == MiVadPhysical);
-}
-
 NTSTATUS
 MiQueryWorkingSetList(
     _Inout_ PMI_ADDRESS_SPACE Space,
@@ -2252,7 +2243,7 @@ MiQueryWorkingSetList(
         ULONG64 Va = MI_VAD_START(Vad);
 
         ASSERT(End > *Address);
-        if (MiVadOutsideWorkingSet(Vad))
+        if (MI_VAD_IS_DIRECT(Vad))
             continue;
         if (Va < *Address)
             Va = MI_PAGE_ALIGN_DOWN(*Address);

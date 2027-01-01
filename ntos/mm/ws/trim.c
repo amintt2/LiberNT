@@ -87,11 +87,28 @@ MiTrimPage(
         MiWriteWatchNoteWriteLocked(Space, VirtualAddress);
     }
 
-    MiPfnShareDecrement(&System->Pfn, Frame, FALSE);
     MI_ATOMIC_ADD64(&Space->ResidentPages, -1);
     MI_ATOMIC_ADD64(&Space->ResidentPrivatePages, -1);
+    MiPfnShareDecrement(&System->Pfn, Frame, FALSE);
     MI_ASSERT(MI_ATOMIC_READ64(&Space->ResidentPrivatePages) >= 0);
     return TRUE;
+}
+
+VOID
+MiQuerySystemWorkingSet(
+    _In_ PMI_SYSTEM System,
+    _Out_ PULONG64 CachePages,
+    _Out_ PULONG64 TotalPages)
+{
+    LONG64 Before = MI_ATOMIC_READ64(&System->SystemSpace.ResidentPages);
+    LONG64 Cache = MI_ATOMIC_READ64(&System->ResidentCachePages);
+    ULONG64 Standby = MiPfnListCount(&System->Pfn, MiPageStandby);
+    LONG64 After = MI_ATOMIC_READ64(&System->SystemSpace.ResidentPages);
+
+    MI_ASSERT(Before >= 0 && Cache >= 0 && After >= 0);
+    /* A page is in neither count while it changes state, so the lower sample never counts a moved page twice */
+    *TotalPages = (ULONG64)(Before < After ? Before : After) + Standby;
+    *CachePages = (ULONG64)Cache;
 }
 
 ULONG

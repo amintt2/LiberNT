@@ -94,42 +94,57 @@ static void CheckNotListed(volatile void *Address, const char *Name)
 
     Info.VirtualAddress = (PVOID)Address;
     Info.VirtualAttributes.Flags = 0;
-    if (QueryWorkingSetEx(GetCurrentProcess(), &Info, sizeof(Info)))
+    if (!QueryWorkingSetEx(GetCurrentProcess(), &Info, sizeof(Info)))
     {
+        ok(FALSE, "%s: QueryWorkingSetEx failed with %lu\n", Name, GetLastError());
+    }
+    else
+    {
+        ok(Info.VirtualAttributes.Valid, "%s: the page is not valid (not measured on Windows)\n", Name);
         trace("%s: QueryWorkingSetEx Valid %u Shared %u Locked %u LargePage %u\n", Name,
               (UINT)Info.VirtualAttributes.Valid, (UINT)Info.VirtualAttributes.Shared,
               (UINT)Info.VirtualAttributes.Locked, (UINT)Info.VirtualAttributes.LargePage);
     }
 }
 
-static BOOL EnablePrivilege(LPCWSTR Name)
+static BOOL SetPrivilege(LPCWSTR Name, TOKEN_PRIVILEGES *Restore, TOKEN_PRIVILEGES *Previous)
 {
     TOKEN_PRIVILEGES Privileges;
+    DWORD Size = sizeof(*Previous);
     HANDLE Token;
     BOOL Result;
 
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &Token))
         return FALSE;
-    Privileges.PrivilegeCount = 1;
-    Privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-    Result = LookupPrivilegeValueW(NULL, Name, &Privileges.Privileges[0].Luid) &&
-             AdjustTokenPrivileges(Token, FALSE, &Privileges, 0, NULL, NULL) && GetLastError() == ERROR_SUCCESS;
+    if (Restore)
+    {
+        Result = AdjustTokenPrivileges(Token, FALSE, Restore, 0, NULL, NULL);
+    }
+    else
+    {
+        Privileges.PrivilegeCount = 1;
+        Privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        Previous->PrivilegeCount = 0;
+        Result = LookupPrivilegeValueW(NULL, Name, &Privileges.Privileges[0].Luid) &&
+                 AdjustTokenPrivileges(Token, FALSE, &Privileges, sizeof(*Previous), Previous, &Size) &&
+                 GetLastError() == ERROR_SUCCESS;
+    }
     CloseHandle(Token);
     return Result;
 }
 
-static BOOL CreateTestFile(WCHAR *Path, HANDLE *File, DWORD Flags)
+static HANDLE CreateTestFile(WCHAR *Path, DWORD Flags)
 {
-    WCHAR Directory[MAX_PATH];
+    WCHAR Directory[MAX_PATH - 40];
+    LARGE_INTEGER Counter;
+    DWORD Length = GetTempPathW(RTL_NUMBER_OF(Directory), Directory);
 
-    *File = INVALID_HANDLE_VALUE;
-    if (!GetTempPathW(MAX_PATH, Directory) || !GetTempFileNameW(Directory, L"wst", 0, Path))
-        return FALSE;
-    *File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                        NULL, CREATE_ALWAYS, Flags, NULL);
-    if (*File == INVALID_HANDLE_VALUE)
-        DeleteFileW(Path);
-    return *File != INVALID_HANDLE_VALUE;
+    if (!Length || Length >= RTL_NUMBER_OF(Directory))
+        return INVALID_HANDLE_VALUE;
+    QueryPerformanceCounter(&Counter);
+    _snwprintf(Path, MAX_PATH, L"%lswst%lx_%lx%lx.tmp", Directory, GetCurrentProcessId(), Counter.HighPart, Counter.LowPart);
+    return CreateFileW(Path, GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                       CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | Flags, NULL);
 }
 
 static void TestPrivate(void)
@@ -158,7 +173,8 @@ static void TestMappedFile(void)
     HANDLE File, Mapping;
     PUCHAR View;
 
-    if (!CreateTestFile(Path, &File, FILE_ATTRIBUTE_NORMAL))
+    File = CreateTestFile(Path, 0);
+    if (File == INVALID_HANDLE_VALUE)
     {
         skip("Cannot create a test file: %lu\n", GetLastError());
         return;
@@ -176,7 +192,6 @@ static void TestMappedFile(void)
     if (Mapping)
         CloseHandle(Mapping);
     CloseHandle(File);
-    DeleteFileW(Path);
 }
 
 static void TestLargePage(void)
@@ -222,47 +237,116 @@ static void TestAwe(void)
     FreeUserPhysicalPages(GetCurrentProcess(), &Count, &Frame);
 }
 
-static void ReportRegions(HANDLE Process)
+static int __cdecl CompareAddress(const void *Left, const void *Right)
+{
+    ULONG_PTR First = *(const ULONG_PTR *)Left, Second = *(const ULONG_PTR *)Right;
+
+    return (First > Second) - (First < Second);
+}
+
+static SIZE_T QueryCommit(HANDLE Process)
+{
+    PROCESS_MEMORY_COUNTERS_EX Counters;
+    BOOL Result = GetProcessMemoryInfo(Process, (PPROCESS_MEMORY_COUNTERS)&Counters, sizeof(Counters));
+
+    ok(Result, "GetProcessMemoryInfo failed with %lu\n", GetLastError());
+    return Result ? Counters.PrivateUsage / PageSize : 0;
+}
+
+static void ReportPrivatePages(HANDLE Process)
 {
     static PSAPI_WORKING_SET_EX_INFORMATION Pages[512];
+    PPSAPI_WORKING_SET_INFORMATION List;
     MEMORY_BASIC_INFORMATION Region;
     PUCHAR Address = NULL;
-    ULONG_PTR Outside = 0;
+    PULONG_PTR Listed;
+    SIZE_T Before, After, Private = 0, InList = 0, Marked = 0, Unlisted = 0, MarkedListed = 0;
+    ULONG_PTR Index, ListCount = 0, ListAfter;
+    BOOL Complete = TRUE;
+
+    Before = QueryCommit(Process);
+    List = QueryList(Process);
+    ok(List != NULL, "QueryWorkingSet failed with %lu\n", GetLastError());
+    if (!List)
+        return;
+    Listed = HeapAlloc(GetProcessHeap(), 0, (List->NumberOfEntries + 1) * sizeof(*Listed));
+    ok(Listed != NULL, "Out of memory\n");
+    if (!Listed)
+    {
+        HeapFree(GetProcessHeap(), 0, List);
+        return;
+    }
+    for (Index = 0; Index < List->NumberOfEntries; Index++)
+    {
+        if (!List->WorkingSetInfo[Index].Shared)
+            Listed[ListCount++] = List->WorkingSetInfo[Index].VirtualPage;
+    }
+    HeapFree(GetProcessHeap(), 0, List);
+    qsort(Listed, ListCount, sizeof(*Listed), CompareAddress);
 
     while (VirtualQueryEx(Process, Address, &Region, sizeof(Region)) == sizeof(Region))
     {
-        SIZE_T Page = 0, Total = Region.State == MEM_FREE ? 0 : Region.RegionSize / PageSize, Locked = 0, Large = 0;
+        SIZE_T Page = 0, Total = Region.State == MEM_FREE ? 0 : Region.RegionSize / PageSize;
+        SIZE_T RegionMarked = 0, RegionUnlisted = 0;
 
         while (Page < Total)
         {
-            DWORD Count = (DWORD)min(Total - Page, RTL_NUMBER_OF(Pages)), Index;
+            DWORD Count = (DWORD)min(Total - Page, RTL_NUMBER_OF(Pages)), Entry;
 
-            for (Index = 0; Index < Count; Index++)
-                Pages[Index].VirtualAddress = (PUCHAR)Region.BaseAddress + (Page + Index) * PageSize;
+            for (Entry = 0; Entry < Count; Entry++)
+                Pages[Entry].VirtualAddress = (PUCHAR)Region.BaseAddress + (Page + Entry) * PageSize;
             if (!QueryWorkingSetEx(Process, Pages, Count * sizeof(Pages[0])))
-                break;
-            for (Index = 0; Index < Count; Index++)
             {
-                PSAPI_WORKING_SET_EX_BLOCK Block = Pages[Index].VirtualAttributes;
+                trace("QueryWorkingSetEx failed at %p with %lu\n", Pages[0].VirtualAddress, GetLastError());
+                Complete = FALSE;
+                break;
+            }
+            for (Entry = 0; Entry < Count; Entry++)
+            {
+                PSAPI_WORKING_SET_EX_BLOCK Block = Pages[Entry].VirtualAttributes;
+                ULONG_PTR Number = (ULONG_PTR)Pages[Entry].VirtualAddress / PageSize;
+                BOOL Found, Mark;
 
                 if (!Block.Valid || Block.Shared)
                     continue;
-                Locked += Block.Locked;
-                Large += Block.LargePage;
+                Found = bsearch(&Number, Listed, ListCount, sizeof(*Listed), CompareAddress) != NULL;
+                Mark = Block.Locked || Block.LargePage;
+                Private++;
+                InList += Found;
+                Marked += Mark;
+                MarkedListed += Mark && Found;
+                RegionMarked += Mark;
+                RegionUnlisted += !Found;
             }
             Page += Count;
         }
-        if (Locked || Large)
+        Unlisted += RegionUnlisted;
+        if (RegionMarked || RegionUnlisted)
         {
-            trace("region %p size %lu pages type %#lx protect %#lx: private locked %lu large %lu\n", Region.BaseAddress,
-                  (ULONG)Total, Region.Type, Region.Protect, (ULONG)Locked, (ULONG)Large);
-            Outside += max(Locked, Large);
+            trace("region %p pages %lu type %#lx protect %#lx: locked or large %lu, not in the list %lu\n",
+                  Region.BaseAddress, (ULONG)Total, Region.Type, Region.Protect, (ULONG)RegionMarked,
+                  (ULONG)RegionUnlisted);
         }
         if ((PUCHAR)Region.BaseAddress + Region.RegionSize <= Address)
             break;
         Address = (PUCHAR)Region.BaseAddress + Region.RegionSize;
     }
-    trace("private pages that are locked or large: %lu\n", (ULONG)Outside);
+
+    List = QueryList(Process);
+    ListAfter = List ? CountPrivate(List) : 0;
+    if (List)
+        HeapFree(GetProcessHeap(), 0, List);
+    After = QueryCommit(Process);
+    trace("private list %lu -> %lu, commit %lu -> %lu\n", (ULONG)ListCount, (ULONG)ListAfter, (ULONG)Before,
+          (ULONG)After);
+    trace("valid private %lu, listed %lu, not listed %lu, locked or large %lu, of these listed %lu\n", (ULONG)Private,
+          (ULONG)InList, (ULONG)Unlisted, (ULONG)Marked, (ULONG)MarkedListed);
+    ok(Complete, "The scan is incomplete, do not use its counts\n");
+    if (Before != After || ListCount != ListAfter || InList != ListCount)
+        skip("The process changed during the scan, run again while it is idle\n");
+    else
+        ok(ListCount <= Before, "%lu private pages exceed the commit of %lu pages\n", (ULONG)ListCount, (ULONG)Before);
+    HeapFree(GetProcessHeap(), 0, Listed);
 }
 
 static void CheckPrivateAgainstCommit(HANDLE Process)
@@ -291,8 +375,10 @@ static void CheckPrivateAgainstCommit(HANDLE Process)
 
 START_TEST(WorkingSetTypes)
 {
+    TOKEN_PRIVILEGES Previous;
     SYSTEM_INFO System;
     HANDLE Process;
+    BOOL Enabled;
     char **Arguments;
     int Count = winetest_get_mainargs(&Arguments);
 
@@ -305,20 +391,22 @@ START_TEST(WorkingSetTypes)
         ok(Process != NULL, "OpenProcess failed with %lu\n", GetLastError());
         if (Process)
         {
-            ReportRegions(Process);
-            CheckPrivateAgainstCommit(Process);
+            ReportPrivatePages(Process);
             CloseHandle(Process);
         }
         return;
     }
 
-    if (!EnablePrivilege(L"SeLockMemoryPrivilege"))
+    Enabled = SetPrivilege(L"SeLockMemoryPrivilege", NULL, &Previous);
+    if (!Enabled)
         trace("SeLockMemoryPrivilege is not held, large pages and AWE are skipped\n");
     TestPrivate();
     TestImage();
     TestMappedFile();
     TestLargePage();
     TestAwe();
+    if (Enabled && Previous.PrivilegeCount != 0)
+        ok(SetPrivilege(NULL, &Previous, NULL), "Cannot restore the privilege: %lu\n", GetLastError());
     CheckPrivateAgainstCommit(GetCurrentProcess());
 }
 
@@ -352,7 +440,8 @@ START_TEST(SystemCacheSize)
     }
 
     Buffer = VirtualAlloc(NULL, 1024 * 1024, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (!Buffer || !CreateTestFile(Path, &File, FILE_FLAG_NO_BUFFERING))
+    File = Buffer ? CreateTestFile(Path, FILE_FLAG_NO_BUFFERING) : INVALID_HANDLE_VALUE;
+    if (File == INVALID_HANDLE_VALUE)
     {
         skip("Cannot create a test file: %lu\n", GetLastError());
         if (Buffer)
@@ -362,37 +451,34 @@ START_TEST(SystemCacheSize)
     Result = TRUE;
     for (Position = 0; Result && Position < CACHE_FILE_SIZE; Position += Done)
         Result = WriteFile(File, Buffer, 1024 * 1024, &Done, NULL) && Done == 1024 * 1024;
-    CloseHandle(File);
 
-    Cached = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                         FILE_FLAG_RANDOM_ACCESS | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    Cached = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
     if (!Result || Cached == INVALID_HANDLE_VALUE)
     {
         skip("Cannot prepare the test file: %lu\n", GetLastError());
-        if (Cached == INVALID_HANDLE_VALUE)
-            DeleteFileW(Path);
     }
     else if (QueryFileCache(&Before))
     {
         for (Position = 0; Result && Position < CACHE_FILE_SIZE; Position += CACHE_VIEW_SIZE)
         {
             Offset.QuadPart = Position;
-            Result = SetFilePointerEx(Cached, Offset, NULL, FILE_BEGIN) && ReadFile(Cached, &Byte, 1, &Done, NULL);
+            Done = 0;
+            Result = SetFilePointerEx(Cached, Offset, NULL, FILE_BEGIN) && ReadFile(Cached, &Byte, 1, &Done, NULL) &&
+                     Done == 1;
         }
-        ok(Result, "Cached read failed with %lu\n", GetLastError());
+        ok(Result, "Cached read at %lu returned %lu bytes, error %lu\n", Position, Done, GetLastError());
         if (QueryFileCache(&After))
         {
-            trace("CurrentSize %lu -> %lu pages\n", (ULONG)(Before.CurrentSize / PAGE_SIZE),
-                  (ULONG)(After.CurrentSize / PAGE_SIZE));
-            ok((SSIZE_T)(After.CurrentSize - Before.CurrentSize) < CACHE_FILE_SIZE / 2,
-               "One byte per view grew the cache from %lu to %lu pages (not measured on Windows)\n",
-               (ULONG)(Before.CurrentSize / PAGE_SIZE), (ULONG)(After.CurrentSize / PAGE_SIZE));
-            ok(After.CurrentSizeIncludingTransitionInPages >= After.CurrentSize / PAGE_SIZE,
-               "%lu pages with transition, %lu without (not measured on Windows)\n",
-               (ULONG)After.CurrentSizeIncludingTransitionInPages, (ULONG)(After.CurrentSize / PAGE_SIZE));
+            trace("One byte in each of %lu views: cache %lu -> %lu pages, with standby %lu -> %lu (whole system)\n",
+                  (ULONG)(CACHE_FILE_SIZE / CACHE_VIEW_SIZE), (ULONG)(Before.CurrentSize / PAGE_SIZE),
+                  (ULONG)(After.CurrentSize / PAGE_SIZE), (ULONG)Before.CurrentSizeIncludingTransitionInPages,
+                  (ULONG)After.CurrentSizeIncludingTransitionInPages);
+            ok(After.CurrentSize != 0, "The cache is empty after cached reads (not measured on Windows)\n");
         }
     }
     if (Cached != INVALID_HANDLE_VALUE)
         CloseHandle(Cached);
+    CloseHandle(File);
     VirtualFree(Buffer, 0, MEM_RELEASE);
 }

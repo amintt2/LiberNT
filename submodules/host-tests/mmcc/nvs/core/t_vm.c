@@ -1231,9 +1231,11 @@ VmWorkingSetListPageableOnly(void)
     MI_WORKING_SET_EX_INFORMATION Ws;
     PMI_SEGMENT Segment, Image;
     PMI_MDL Mdl;
+    ULONG64 Bitmap, Resume = 0;
     ULONG64 Private = 0, View = 0, ImageView = 0, Awe = 0, Large = 0, Locked = 0, Size, Address;
     MI_FRAME_NUMBER Frames[3];
-    ULONG AweCount = 3, Count, Index, PrivateCount = 0;
+    ULONG AweCount = 3, Count, Index, PrivateCount = 0, Resumed = 0;
+    ULONG Frame;
     BOOLEAN More;
     NTSTATUS Status;
 
@@ -1282,9 +1284,32 @@ VmWorkingSetListPageableOnly(void)
         CHECK(NT_SUCCESS(MiQueryWorkingSetEx(&Space, Large, &Ws)) && Ws.Valid && !Ws.Shared);
     }
 
+    CHECK(NT_SUCCESS(MiCfgCreateBitmapLocked(&Space, 0, 64 * PAGE_SIZE)));
+    Bitmap = Space.CfgBitmap->Node.StartingVpn << PAGE_SHIFT;
+    CHECK(NT_SUCCESS(MiCfgGetBitmapPageLocked(&Space, 0, TRUE, &Frame)));
+    CHECK(NT_SUCCESS(MiQueryWorkingSetEx(&Space, Bitmap, &Ws)) && Ws.Valid && !Ws.Shared);
+
     Address = 0;
     CHECK(NT_SUCCESS(MiQueryWorkingSetList(&Space, &Address, Entries, RTL_NUMBER_OF(Entries), &Count, &More)));
     CHECK(!More);
+    do
+    {
+        MI_WORKING_SET_ENTRY Single;
+        ULONG Returned;
+
+        CHECK(NT_SUCCESS(MiQueryWorkingSetList(&Space, &Resume, &Single, 1, &Returned, &More)) && Returned == 1);
+        CHECK(Resumed < Count && Single.VirtualAddress == Entries[Resumed].VirtualAddress);
+        Resumed++;
+    } while (More && Resumed < Count);
+    CHECK(!More && Resumed == Count);
+    Address = 0;
+    CHECK(NT_SUCCESS(MiQueryWorkingSetList(&Space, &Address, Entries, Count, &Resumed, &More)));
+    CHECK(Resumed == Count && !More);
+    Address = 0;
+    CHECK(NT_SUCCESS(MiQueryWorkingSetList(&Space, &Address, Entries, Count - 1, &Resumed, &More)));
+    CHECK(Resumed == Count - 1 && More);
+    Address = 0;
+    CHECK(NT_SUCCESS(MiQueryWorkingSetList(&Space, &Address, Entries, RTL_NUMBER_OF(Entries), &Count, &More)));
     for (Index = 0; Index < Count; Index++)
         PrivateCount += !Entries[Index].Shared;
     CHECK(VmWorkingSetFind(Entries, Count, Private, 3, FALSE) == 3);
@@ -1292,6 +1317,7 @@ VmWorkingSetListPageableOnly(void)
     CHECK(VmWorkingSetFind(Entries, Count, View, 1, TRUE) == 1);
     CHECK(VmWorkingSetFind(Entries, Count, Locked, 3, FALSE) == 0);
     CHECK(VmWorkingSetFind(Entries, Count, Awe, 3, FALSE) == 0);
+    CHECK(VmWorkingSetFind(Entries, Count, Bitmap, 1, FALSE) == 0);
     if (Large != 0)
         CHECK(VmWorkingSetFind(Entries, Count, Large, 1, FALSE) == 0);
     CHECK(Count == (ULONG64)MI_ATOMIC_READ64(&Space.ResidentPages));

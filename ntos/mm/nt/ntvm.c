@@ -126,13 +126,14 @@ VOID
 NTAPI
 MmQuerySystemCachePages(
     _Out_ PPFN_NUMBER ResidentPages,
-    _Out_ PPFN_NUMBER StandbyPages)
+    _Out_ PPFN_NUMBER TotalPages)
 {
-    LONG64 Resident = MI_ATOMIC_READ64(&MiSystem.ResidentCachePages);
+    ULONG64 Cache;
+    ULONG64 Total;
 
-    ASSERT(Resident >= 0);
-    *ResidentPages = (PFN_NUMBER)Resident;
-    *StandbyPages = (PFN_NUMBER)MiPfnListCount(&MiSystem.Pfn, MiPageStandby);
+    MiQuerySystemWorkingSet(&MiSystem, &Cache, &Total);
+    *ResidentPages = (PFN_NUMBER)Cache;
+    *TotalPages = (PFN_NUMBER)Total;
 }
 
 NTSTATUS

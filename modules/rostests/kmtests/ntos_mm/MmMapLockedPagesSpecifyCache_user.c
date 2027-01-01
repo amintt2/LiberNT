@@ -76,6 +76,11 @@ TestWorkingSetExcludesMapping(PVOID Address)
 {
     PMEMORY_WORKING_SET_LIST List;
     SIZE_T Size = 4 * 1024 * 1024;
+    struct
+    {
+        PVOID VirtualAddress;
+        ULONG_PTR Attributes;
+    } Extended;
     ULONG_PTR Index, Listed = 0;
     NTSTATUS Status;
 
@@ -93,6 +98,13 @@ TestWorkingSetExcludesMapping(PVOID Address)
         ok(Listed == 0, "The locked MDL mapping is in the working set (not measured on Windows)\n");
     }
     VirtualFree(List, 0, MEM_RELEASE);
+
+    RtlZeroMemory(&Extended, sizeof(Extended));
+    Extended.VirtualAddress = Address;
+    Status = NtQueryVirtualMemory(NtCurrentProcess(), NULL, MemoryWorkingSetExList, &Extended,
+                                  sizeof(Extended), NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(Extended.Attributes & 1, "The locked MDL mapping is not valid (not measured on Windows)\n");
 }
 
 static NTSTATUS

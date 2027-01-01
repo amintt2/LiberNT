@@ -825,7 +825,7 @@ VOID
 NTAPI
 MmQuerySystemCachePages(
     _Out_ PPFN_NUMBER ResidentPages,
-    _Out_ PPFN_NUMBER StandbyPages);
+    _Out_ PPFN_NUMBER TotalPages);
 
 SIZE_T
 NTAPI
