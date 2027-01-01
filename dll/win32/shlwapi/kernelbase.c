@@ -577,6 +577,63 @@ LONG WINAPI SHRegCreateUSKeyW(LPCWSTR path, REGSAM samDesired, HUSKEY relative_k
     return ret;
 }
 
+#ifdef __LIBERNT__
+static WCHAR *uskey_name_to_unicode(const char *name)
+{
+    int len = MultiByteToWideChar(CP_ACP, 0, name, -1, NULL, 0);
+    WCHAR *nameW = LocalAlloc(LMEM_FIXED, len * sizeof(WCHAR));
+
+    if (nameW)
+        MultiByteToWideChar(CP_ACP, 0, name, -1, nameW, len);
+    return nameW;
+}
+
+/* Runs Delete in the hives that the flags name and stops after the first success for SHREGDEL_DEFAULT */
+static LONG delete_from_uskey(HUSKEY key, SHREGDEL_FLAGS flags, LSTATUS (*Delete)(HKEY, const WCHAR *), const WCHAR *name)
+{
+    LONG user = ERROR_FILE_NOT_FOUND, machine = ERROR_FILE_NOT_FOUND;
+    HKEY hkey;
+
+    if (!key)
+        return ERROR_INVALID_PARAMETER;
+    if (flags != SHREGDEL_DEFAULT && (flags & ~SHREGDEL_BOTH))
+        return ERROR_INVALID_PARAMETER;
+    if (flags != SHREGDEL_HKLM && (hkey = REG_GetHKEYFromHUSKEY(key, REG_HKCU)))
+        user = Delete(hkey, name);
+    if (flags == SHREGDEL_HKCU || (flags == SHREGDEL_DEFAULT && user != ERROR_FILE_NOT_FOUND))
+        return user;
+    if ((hkey = REG_GetHKEYFromHUSKEY(key, REG_HKLM)))
+        machine = Delete(hkey, name);
+    if (flags != SHREGDEL_BOTH)
+        return machine;
+    if (user != ERROR_SUCCESS && user != ERROR_FILE_NOT_FOUND)
+        return user;
+    return machine == ERROR_FILE_NOT_FOUND ? user : machine;
+}
+
+static LSTATUS delete_value(HKEY hkey, const WCHAR *name)
+{
+    return RegDeleteValueW(hkey, name);
+}
+
+static LSTATUS delete_empty_key(HKEY hkey, const WCHAR *name)
+{
+    return SHDeleteEmptyKeyW(hkey, name);
+}
+
+static LONG delete_from_uskeyA(HUSKEY key, SHREGDEL_FLAGS flags, LSTATUS (*Delete)(HKEY, const WCHAR *), const char *name)
+{
+    WCHAR *nameW = NULL;
+    LONG ret;
+
+    if (name && !(nameW = uskey_name_to_unicode(name)))
+        return ERROR_NOT_ENOUGH_MEMORY;
+    ret = delete_from_uskey(key, flags, Delete, nameW);
+    LocalFree(nameW);
+    return ret;
+}
+#endif
+
 /*************************************************************************
  * SHRegDeleteEmptyUSKeyA  [SHLWAPI.@]
  *
@@ -594,8 +651,13 @@ LONG WINAPI SHRegCreateUSKeyW(LPCWSTR path, REGSAM samDesired, HUSKEY relative_k
  */
 LONG WINAPI SHRegDeleteEmptyUSKeyA(HUSKEY hUSKey, LPCSTR pszValue, SHREGDEL_FLAGS delRegFlags)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p, %s, 0x%08x)\n", hUSKey, debugstr_a(pszValue), delRegFlags);
+    return delete_from_uskeyA(hUSKey, delRegFlags, delete_empty_key, pszValue);
+#else
     FIXME("(%p, %s, 0x%08x) stub\n", hUSKey, debugstr_a(pszValue), delRegFlags);
     return ERROR_SUCCESS;
+#endif
 }
 
 /*************************************************************************
@@ -605,8 +667,13 @@ LONG WINAPI SHRegDeleteEmptyUSKeyA(HUSKEY hUSKey, LPCSTR pszValue, SHREGDEL_FLAG
  */
 LONG WINAPI SHRegDeleteEmptyUSKeyW(HUSKEY hUSKey, LPCWSTR pszValue, SHREGDEL_FLAGS delRegFlags)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p, %s, 0x%08x)\n", hUSKey, debugstr_w(pszValue), delRegFlags);
+    return delete_from_uskey(hUSKey, delRegFlags, delete_empty_key, pszValue);
+#else
     FIXME("(%p, %s, 0x%08x) stub\n", hUSKey, debugstr_w(pszValue), delRegFlags);
     return ERROR_SUCCESS;
+#endif
 }
 
 /*************************************************************************
@@ -626,8 +693,13 @@ LONG WINAPI SHRegDeleteEmptyUSKeyW(HUSKEY hUSKey, LPCWSTR pszValue, SHREGDEL_FLA
  */
 LONG WINAPI SHRegDeleteUSValueA(HUSKEY hUSKey, LPCSTR pszValue, SHREGDEL_FLAGS delRegFlags)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p, %s, 0x%08x)\n", hUSKey, debugstr_a(pszValue), delRegFlags);
+    return delete_from_uskeyA(hUSKey, delRegFlags, delete_value, pszValue);
+#else
     FIXME("(%p, %s, 0x%08x) stub\n", hUSKey, debugstr_a(pszValue), delRegFlags);
     return ERROR_SUCCESS;
+#endif
 }
 
 /*************************************************************************
@@ -637,8 +709,13 @@ LONG WINAPI SHRegDeleteUSValueA(HUSKEY hUSKey, LPCSTR pszValue, SHREGDEL_FLAGS d
  */
 LONG WINAPI SHRegDeleteUSValueW(HUSKEY hUSKey, LPCWSTR pszValue, SHREGDEL_FLAGS delRegFlags)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p, %s, 0x%08x)\n", hUSKey, debugstr_w(pszValue), delRegFlags);
+    return delete_from_uskey(hUSKey, delRegFlags, delete_value, pszValue);
+#else
     FIXME("(%p, %s, 0x%08x) stub\n", hUSKey, debugstr_w(pszValue), delRegFlags);
     return ERROR_SUCCESS;
+#endif
 }
 
 /*************************************************************************

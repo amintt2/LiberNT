@@ -3834,15 +3834,6 @@ void WINAPI SHFreeUnusedLibraries (void)
 	CoFreeUnusedLibraries();
 }
 /*************************************************************************
- * DAD_AutoScroll				[SHELL32.129]
- *
- */
-BOOL WINAPI DAD_AutoScroll(HWND hwnd, AUTO_SCROLL_DATA *samples, const POINT * pt)
-{
-    FIXME("hwnd = %p %p %p\n",hwnd,samples,pt);
-    return FALSE;
-}
-/*************************************************************************
  * DAD_DragEnter				[SHELL32.130]
  *
  * @param[in] hwnd
@@ -4180,16 +4171,6 @@ DWORD WINAPI RLBuildListOfPaths (void)
 {	FIXME("stub\n");
 	return 0;
 }
-/************************************************************************
- *	SHValidateUNC				[SHELL32.173]
- *
- */
-BOOL WINAPI SHValidateUNC (HWND hwndOwner, PWSTR pszFile, UINT fConnect)
-{
-	FIXME("(%p, %s, 0x%08x): stub\n", hwndOwner, debugstr_w(pszFile), fConnect);
-	return FALSE;
-}
-
 /************************************************************************
  * DoEnvironmentSubstA [SHELL32.@]
  *

@@ -63,6 +63,7 @@ list(APPEND SOURCE
     CDefViewUtil.cpp
     CDefViewDual.cpp
     CDefViewBckgrndMenu.cpp
+    shellmisc.cpp
     stubs.cpp
     systray.cpp
     CUserNotification.cpp

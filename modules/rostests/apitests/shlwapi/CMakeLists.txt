@@ -54,6 +54,7 @@ list(APPEND SOURCE
     SHLoadRegUIString.c
     StrCSpnIW.c
     SHPropertyBag.cpp
+    SHRegDeleteUS.c
     StrChrNIW.c
     StrDup.c
     StrCmpLogicalW.c

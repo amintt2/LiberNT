@@ -183,6 +183,9 @@ extern void func_PreviewHandler(void);
 extern void func_QuickAccessPin(void);
 extern void func_QuickAccessPins(void);
 extern void func_RunFileDlgHistorySpaces(void);
+extern void func_FolderCustomSettings(void);
+extern void func_StgMakeUniqueName(void);
+extern void func_ShellMiscFunctions(void);
 
 const struct test winetest_testlist[] =
 {
@@ -366,5 +369,8 @@ const struct test winetest_testlist[] =
     { "DesktopRenameAvailability", func_DesktopRenameAvailability },
 
     { "Win81Ordinals", func_Win81Ordinals },
+    { "FolderCustomSettings", func_FolderCustomSettings },
+    { "StgMakeUniqueName", func_StgMakeUniqueName },
+    { "ShellMiscFunctions", func_ShellMiscFunctions },
     { 0, 0 }
 };

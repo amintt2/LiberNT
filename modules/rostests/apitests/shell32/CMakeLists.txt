@@ -43,6 +43,9 @@ list(APPEND SOURCE
     FindExecutable.cpp
     FolderItemsEnum.c
     FolderReuseObserver.c
+    FolderCustomSettings.cpp
+    StgMakeUniqueName.cpp
+    ShellMiscFunctions.cpp
     GetDisplayNameOf.cpp
     GUIDFromString.cpp
     DesktopIconPlaces.cpp
