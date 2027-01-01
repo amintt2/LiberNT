@@ -3754,52 +3754,87 @@ POWRPROF_FormatUniqueKey(
     return ERROR_SUCCESS;
 }
 
-/* Puts the previous key back. When that fails, the key stays under its other name. */
+typedef struct _POWRPROF_REPLACED_KEY
+{
+    WCHAR PreviousName[REPLACED_KEY_NAME_LENGTH]; /* empty when there was no key */
+    BOOL Installed;
+} POWRPROF_REPLACED_KEY;
+
+/* Puts the previous key back. When another key has the name by now, both stay, the previous one under its other name. */
+static VOID
+POWRPROF_RestorePreviousKey(
+    HKEY Parent,
+    LPCWSTR Name,
+    const POWRPROF_REPLACED_KEY *Replaced)
+{
+    DWORD Error;
+
+    if (!Replaced->PreviousName[0])
+        return;
+    Error = RegRenameKey(Parent, Replaced->PreviousName, Name);
+    if (Error != ERROR_SUCCESS)
+        ERR("cannot restore %s, its contents are in %s, error %lu\n", debugstr_w(Name), debugstr_w(Replaced->PreviousName), Error);
+}
+
+/* Takes back a replacement that was complete. Only the key that it installed is removed. */
 static VOID
 POWRPROF_UndoReplaceKey(
     HKEY Parent,
     LPCWSTR Name,
-    LPCWSTR PreviousName)
+    const POWRPROF_REPLACED_KEY *Replaced)
 {
+    WCHAR InstalledName[REPLACED_KEY_NAME_LENGTH];
     DWORD Error;
 
-    Error = RegDeleteTreeW(Parent, Name);
-    if (Error != ERROR_SUCCESS && Error != ERROR_FILE_NOT_FOUND)
-        WARN("cannot delete %s, error %lu\n", debugstr_w(Name), Error);
-    if (!PreviousName[0])
+    if (!Replaced->Installed)
+    {
+        POWRPROF_RestorePreviousKey(Parent, Name, Replaced);
         return;
-    Error = RegRenameKey(Parent, PreviousName, Name);
-    if (Error != ERROR_SUCCESS)
-        ERR("cannot restore %s, its contents are in %s, error %lu\n", debugstr_w(Name), debugstr_w(PreviousName), Error);
+    }
+
+    /* The key keeps its name until it can leave it as a whole */
+    Error = POWRPROF_FormatUniqueKey(InstalledName, Name, L"undo");
+    if (Error == ERROR_SUCCESS)
+        Error = RegRenameKey(Parent, Name, InstalledName);
+    if (Error != ERROR_SUCCESS && Error != ERROR_FILE_NOT_FOUND)
+    {
+        ERR("cannot take back %s, its previous contents are in %s, error %lu\n", debugstr_w(Name), debugstr_w(Replaced->PreviousName), Error);
+        return;
+    }
+    POWRPROF_RestorePreviousKey(Parent, Name, Replaced);
+    if (Error == ERROR_SUCCESS && (Error = RegDeleteTreeW(Parent, InstalledName)) != ERROR_SUCCESS)
+        WARN("cannot delete %s, error %lu\n", debugstr_w(InstalledName), Error);
 }
 
 static VOID
 POWRPROF_FinishReplaceKey(
     HKEY Parent,
-    LPCWSTR PreviousName)
+    const POWRPROF_REPLACED_KEY *Replaced)
 {
     DWORD Error;
 
-    if (PreviousName[0] && (Error = RegDeleteTreeW(Parent, PreviousName)) != ERROR_SUCCESS)
-        WARN("cannot delete %s, error %lu\n", debugstr_w(PreviousName), Error);
+    if (Replaced->PreviousName[0] && (Error = RegDeleteTreeW(Parent, Replaced->PreviousName)) != ERROR_SUCCESS)
+        WARN("cannot delete %s, error %lu\n", debugstr_w(Replaced->PreviousName), Error);
 }
 
 /*
  * Replaces a key by a copy of the source, or removes it when there is no source. After success the previous key has the
- * name PreviousName until POWRPROF_FinishReplaceKey or POWRPROF_UndoReplaceKey is called. After an error it is unchanged.
+ * name PreviousName until POWRPROF_FinishReplaceKey or POWRPROF_UndoReplaceKey is called. After an error it has its own
+ * name again, unless another writer took that name in the meantime.
  */
 static DWORD
 POWRPROF_ReplaceKey(
     HKEY Source,
     HKEY Parent,
     LPCWSTR Name,
-    WCHAR *PreviousName)
+    POWRPROF_REPLACED_KEY *Replaced)
 {
     WCHAR NewName[REPLACED_KEY_NAME_LENGTH];
     DWORD Disposition, Error;
     HKEY Key;
 
-    Error = POWRPROF_FormatUniqueKey(PreviousName, Name, L"old");
+    Replaced->Installed = FALSE;
+    Error = POWRPROF_FormatUniqueKey(Replaced->PreviousName, Name, L"old");
     if (Error == ERROR_SUCCESS)
         Error = POWRPROF_FormatUniqueKey(NewName, Name, L"new");
     if (Error != ERROR_SUCCESS)
@@ -3820,17 +3855,19 @@ POWRPROF_ReplaceKey(
     }
     if (Error == ERROR_SUCCESS)
     {
-        Error = RegRenameKey(Parent, Name, PreviousName);
+        Error = RegRenameKey(Parent, Name, Replaced->PreviousName);
         if (Error == ERROR_FILE_NOT_FOUND)
         {
-            PreviousName[0] = UNICODE_NULL;
+            Replaced->PreviousName[0] = UNICODE_NULL;
             Error = ERROR_SUCCESS;
         }
         if (Error == ERROR_SUCCESS && Source)
         {
             Error = RegRenameKey(Parent, NewName, Name);
-            if (Error != ERROR_SUCCESS)
-                POWRPROF_UndoReplaceKey(Parent, Name, PreviousName);
+            if (Error == ERROR_SUCCESS)
+                Replaced->Installed = TRUE;
+            else
+                POWRPROF_RestorePreviousKey(Parent, Name, Replaced);
         }
     }
     if (Error != ERROR_SUCCESS && Source)
@@ -3843,7 +3880,7 @@ static DWORD
 POWRPROF_ReplaceSchemeStore(
     HKEY Source,
     HKEY Destination,
-    WCHAR *PreviousName)
+    POWRPROF_REPLACED_KEY *Replaced)
 {
     HKEY Schemes = NULL;
     DWORD Error = ERROR_SUCCESS;
@@ -3854,7 +3891,7 @@ POWRPROF_ReplaceSchemeStore(
         Schemes = NULL;
     else if (Error != ERROR_SUCCESS)
         return Error;
-    Error = POWRPROF_ReplaceKey(Schemes, Destination, szPowerSchemesSubKey, PreviousName);
+    Error = POWRPROF_ReplaceKey(Schemes, Destination, szPowerSchemesSubKey, Replaced);
     if (Schemes)
         RegCloseKey(Schemes);
     return Error;
@@ -3881,7 +3918,7 @@ POWRPROF_OpenDefaultScheme(
 
 DWORD WINAPI PowerReplaceDefaultPowerSchemes(void)
 {
-    WCHAR PreviousName[REPLACED_KEY_NAME_LENGTH];
+    POWRPROF_REPLACED_KEY Replaced;
     HKEY UserKey, DefaultKey;
     GUID Active;
     DWORD Error;
@@ -3903,14 +3940,14 @@ DWORD WINAPI PowerReplaceDefaultPowerSchemes(void)
         Error = RegCreateKeyExW(HKEY_USERS, szDefaultUserPowerConfig, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &DefaultKey, NULL);
         if (Error == ERROR_SUCCESS)
         {
-            Error = POWRPROF_ReplaceSchemeStore(UserKey, DefaultKey, PreviousName);
+            Error = POWRPROF_ReplaceSchemeStore(UserKey, DefaultKey, &Replaced);
             if (Error == ERROR_SUCCESS)
             {
                 Error = RegSetValueExW(DefaultKey, szActivePowerScheme, 0, REG_BINARY, (const BYTE *)&Active, sizeof(Active));
                 if (Error == ERROR_SUCCESS)
-                    POWRPROF_FinishReplaceKey(DefaultKey, PreviousName);
+                    POWRPROF_FinishReplaceKey(DefaultKey, &Replaced);
                 else
-                    POWRPROF_UndoReplaceKey(DefaultKey, szPowerSchemesSubKey, PreviousName);
+                    POWRPROF_UndoReplaceKey(DefaultKey, szPowerSchemesSubKey, &Replaced);
             }
             RegCloseKey(DefaultKey);
         }
@@ -3922,7 +3959,7 @@ DWORD WINAPI PowerReplaceDefaultPowerSchemes(void)
 
 DWORD WINAPI PowerRestoreDefaultPowerSchemes(void)
 {
-    WCHAR PreviousName[REPLACED_KEY_NAME_LENGTH];
+    POWRPROF_REPLACED_KEY Replaced;
     HKEY UserKey, DefaultKey = NULL;
     GUID Active = GUID_TYPICAL_POWER_SAVINGS, Stored, PreviousActive;
     UINT PreviousLegacyId = 0;
@@ -3947,7 +3984,7 @@ DWORD WINAPI PowerRestoreDefaultPowerSchemes(void)
             goto Close;
     }
 
-    Error = POWRPROF_ReplaceSchemeStore(DefaultKey, UserKey, PreviousName);
+    Error = POWRPROF_ReplaceSchemeStore(DefaultKey, UserKey, &Replaced);
     if (Error == ERROR_SUCCESS)
     {
         if (DefaultKey &&
@@ -3962,11 +3999,11 @@ DWORD WINAPI PowerRestoreDefaultPowerSchemes(void)
             Error = POWRPROF_ApplyScheme(&Active, TRUE);
         if (Error == ERROR_SUCCESS)
         {
-            POWRPROF_FinishReplaceKey(UserKey, PreviousName);
+            POWRPROF_FinishReplaceKey(UserKey, &Replaced);
         }
         else
         {
-            POWRPROF_UndoReplaceKey(UserKey, szPowerSchemesSubKey, PreviousName);
+            POWRPROF_UndoReplaceKey(UserKey, szPowerSchemesSubKey, &Replaced);
             if (HasPrevious)
                 POWRPROF_PersistActiveScheme(&PreviousActive, PreviousLegacyId, TRUE);
         }
@@ -3999,7 +4036,8 @@ DWORD WINAPI PowerCanRestoreIndividualDefaultPowerScheme(const GUID *SchemeGuid)
 
 DWORD WINAPI PowerRestoreIndividualDefaultPowerScheme(const GUID *SchemeGuid)
 {
-    WCHAR SchemeString[39], PreviousName[REPLACED_KEY_NAME_LENGTH];
+    WCHAR SchemeString[39];
+    POWRPROF_REPLACED_KEY Replaced;
     HKEY DefaultKey, Schemes;
     GUID Active;
     BOOL WasActive;
@@ -4024,15 +4062,15 @@ DWORD WINAPI PowerRestoreIndividualDefaultPowerScheme(const GUID *SchemeGuid)
         if (Error == ERROR_SUCCESS)
         {
             POWRPROF_FormatGuid(SchemeString, SchemeGuid);
-            Error = POWRPROF_ReplaceKey(DefaultKey, Schemes, SchemeString, PreviousName);
+            Error = POWRPROF_ReplaceKey(DefaultKey, Schemes, SchemeString, &Replaced);
             if (Error == ERROR_SUCCESS)
             {
                 if (WasActive)
                     Error = POWRPROF_ApplyScheme(SchemeGuid, FALSE);
                 if (Error == ERROR_SUCCESS)
-                    POWRPROF_FinishReplaceKey(Schemes, PreviousName);
+                    POWRPROF_FinishReplaceKey(Schemes, &Replaced);
                 else
-                    POWRPROF_UndoReplaceKey(Schemes, SchemeString, PreviousName);
+                    POWRPROF_UndoReplaceKey(Schemes, SchemeString, &Replaced);
             }
             RegCloseKey(Schemes);
         }

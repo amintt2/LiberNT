@@ -303,13 +303,51 @@ static void TestRestoreAll(void)
 
 /* Fails the calls of RegRenameKey whose bits are set, counted from 0 */
 static LSTATUS (WINAPI *RealRenameKey)(HKEY Key, LPCWSTR Name, LPCWSTR NewName);
-static ULONG RenameCalls, FailedRenames;
+static ULONG RenameCalls, FailedRenames, CollidingRename = ~0u;
 
 static LSTATUS WINAPI FailingRenameKey(HKEY Key, LPCWSTR Name, LPCWSTR NewName)
 {
+    HKEY Other;
+
+    /* Another writer creates the key just before the call */
+    if (RenameCalls == CollidingRename)
+    {
+        ok_long(RegCreateKeyExW(Key, NewName, 0, NULL, 0, KEY_SET_VALUE, NULL, &Other, NULL), ERROR_SUCCESS);
+        ok_long(RegSetValueExW(Other, L"Marker", 0, REG_SZ, (const BYTE *)L"x", 2 * sizeof(WCHAR)), ERROR_SUCCESS);
+        RegCloseKey(Other);
+    }
     if (FailedRenames & (1 << RenameCalls++))
         return ERROR_NO_SYSTEM_RESOURCES;
     return RealRenameKey(Key, Name, NewName);
+}
+
+/* Fails to store the active scheme, which comes after the replacement of the store */
+static LSTATUS (WINAPI *RealSetValue)(HKEY Key, LPCWSTR Name, DWORD Reserved, DWORD Type, const BYTE *Data, DWORD Size);
+static BOOL FailActive;
+
+static LSTATUS WINAPI FailingSetValue(HKEY Key, LPCWSTR Name, DWORD Reserved, DWORD Type, const BYTE *Data, DWORD Size)
+{
+    if (FailActive && Name && !_wcsicmp(Name, L"ActivePowerScheme"))
+        return ERROR_NO_SYSTEM_RESOURCES;
+    return RealSetValue(Key, Name, Reserved, Type, Data, Size);
+}
+
+/* The key of another writer keeps its name and contents. It is removed for the next case. */
+static void TakeMarker(HKEY Root, PCWSTR Path, PCWSTR Name)
+{
+    WCHAR Text[4] = L"";
+    DWORD Size = sizeof(Text);
+    HKEY Key;
+
+    if (RegOpenKeyExW(Root, Path, 0, KEY_ALL_ACCESS, &Key) != ERROR_SUCCESS)
+    {
+        ok(FALSE, "Cannot open %ls\n", Path);
+        return;
+    }
+    ok_long(RegGetValueW(Key, Name, L"Marker", RRF_RT_REG_SZ, NULL, Text, &Size), ERROR_SUCCESS);
+    ok(!wcscmp(Text, L"x"), "The marker is \"%ls\"\n", Text);
+    ok_long(RegDeleteTreeW(Key, Name), ERROR_SUCCESS);
+    RegCloseKey(Key);
 }
 
 /* Counts the stores under other names and looks for a scheme in the last one */
@@ -408,6 +446,58 @@ static void TestFailedReplace(void)
     ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_SUCCESS);
     ok_long(CountOtherStores(Stores[1].Root, Stores[1].Path, Kept, &Found), 1);
     ok(Found, "The next attempt deleted the previous schemes\n");
+
+    /* A later step fails: 2 moves the new store away, 3 puts the previous one back */
+    if (RedirectIat(GetModuleHandleW(L"powrprof.dll"), "advapi32.dll", "RegSetValueExW", (ULONG_PTR)FailingSetValue,
+                    (ULONG_PTR *)&RealSetValue))
+    {
+        GUID *Late = NULL;
+
+        ok_long(PowerDuplicateScheme(NULL, &Balanced, &Late), ERROR_SUCCESS);
+        if (Late != NULL)
+        {
+            FailActive = TRUE;
+            RenameCalls = 0;
+            ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_NO_SYSTEM_RESOURCES);
+            ok_long(RenameCalls, 4);
+            ok_long(PowerCanRestoreIndividualDefaultPowerScheme(Added), ERROR_SUCCESS);
+            ok(PowerCanRestoreIndividualDefaultPowerScheme(Late) != ERROR_SUCCESS, "The new store is in use\n");
+            ok_long(CountOtherStores(Stores[1].Root, Stores[1].Path, Kept, &Found), 1);
+
+            /* The new store cannot be moved away, so it stays whole and the previous one is kept beside it */
+            RenameCalls = 0;
+            FailedRenames = 1 << 2;
+            ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_NO_SYSTEM_RESOURCES);
+            ok_long(RenameCalls, 3);
+            ok_long(PowerCanRestoreIndividualDefaultPowerScheme(Late), ERROR_SUCCESS);
+            ok_long(CountOtherStores(Stores[1].Root, Stores[1].Path, Added, &Found), 2);
+            FailedRenames = 0;
+
+            /* Another writer takes the name while the previous store comes back */
+            CollidingRename = 3;
+            RenameCalls = 0;
+            ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_NO_SYSTEM_RESOURCES);
+            ok_long(RenameCalls, 4);
+            TakeMarker(Stores[1].Root, Stores[1].Path, L"PowerSchemes");
+            ok_long(CountOtherStores(Stores[1].Root, Stores[1].Path, Late, &Found), 3);
+            CollidingRename = ~0u;
+            FailActive = FALSE;
+            ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_SUCCESS);
+            LocalFree(Late);
+        }
+        FailActive = FALSE;
+        RestoreIat(GetModuleHandleW(L"powrprof.dll"), "advapi32.dll", "RegSetValueExW", (ULONG_PTR)RealSetValue);
+    }
+
+    /* Another writer takes the name before the new store gets it: that key and the previous store both stay */
+    CollidingRename = 1;
+    RenameCalls = 0;
+    i = CountOtherStores(Stores[1].Root, Stores[1].Path, Kept, &Found);
+    ok(PowerReplaceDefaultPowerSchemes() != ERROR_SUCCESS, "The key of another writer was replaced\n");
+    ok_long(RenameCalls, 3);
+    TakeMarker(Stores[1].Root, Stores[1].Path, L"PowerSchemes");
+    ok_long(CountOtherStores(Stores[1].Root, Stores[1].Path, Kept, &Found), i + 1);
+    CollidingRename = ~0u;
 
     RestoreIat(GetModuleHandleW(L"powrprof.dll"), "advapi32.dll", "RegRenameKey", (ULONG_PTR)RealRenameKey);
     LocalFree(Added);
