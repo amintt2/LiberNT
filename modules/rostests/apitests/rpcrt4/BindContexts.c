@@ -347,6 +347,41 @@ TestNoContext(USHORT Context)
     CloseHandle(Pipe);
 }
 
+/* The bind is answered, but it leaves nothing to call: one interface is unknown and the other has no syntax */
+static VOID
+TestAllRefused(VOID)
+{
+    BYTE Packet[HEADER_SIZE + 2 * (ELEMENT_SIZE + SYNTAX_SIZE)] = { 0 }, Reply[1024] = { 0 };
+    PBYTE Element = Packet + HEADER_SIZE;
+    RPC_SYNTAX_IDENTIFIER Unknown = Interface.InterfaceId;
+    DWORD Done = 0;
+    HANDLE Pipe;
+
+    Unknown.SyntaxGUID.Data1 += 0x100;
+    FillHeader(Packet, PACKET_BIND, FLAG_FIRST | FLAG_LAST, sizeof(Packet));
+    Packet[24] = 2;
+    Element[0] = 4;
+    Element[2] = 1;
+    memcpy(Element + 4, &Unknown, SYNTAX_SIZE);
+    memcpy(Element + ELEMENT_SIZE, &Interface.TransferSyntax, SYNTAX_SIZE);
+    Element += ELEMENT_SIZE + SYNTAX_SIZE;
+    Element[0] = 6;
+    Element[2] = 1;
+    memcpy(Element + 4, &Interface.InterfaceId, SYNTAX_SIZE);
+    Pipe = Connect();
+    if (Pipe == INVALID_HANDLE_VALUE)
+        return;
+    ok(TransactNamedPipe(Pipe, Packet, sizeof(Packet), Reply, sizeof(Reply), &Done, NULL), "bind: %lu\n", GetLastError());
+    ok(Done > 2 && Reply[2] == PACKET_BIND_ACK, "bind: type %u\n", Reply[2]);
+    if (Done > 2 && Reply[2] == PACKET_BIND_ACK)
+    {
+        ok_hex(Call(Pipe, 4, 0), NO_CONTEXT);
+        ok_hex(Call(Pipe, 6, 0), NO_CONTEXT);
+        ok_hex(Call(Pipe, 8, 0), NO_CONTEXT);
+    }
+    CloseHandle(Pipe);
+}
+
 START_TEST(BindContexts)
 {
     const ULONG Full = ELEMENT_SIZE + SYNTAX_SIZE;
@@ -390,6 +425,7 @@ START_TEST(BindContexts)
     TestContexts(TRUE);
     TestNoContext(1);
     TestNoContext(3);
+    TestAllRefused();
 
     TestFragments(0, PACKET_REQUEST, 0, 40, TRUE);
     TestFragments(0, PACKET_REQUEST, 0, 24, TRUE);
