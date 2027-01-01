@@ -13,6 +13,8 @@
 #include <dsgetdc.h>
 
 #define DC_NAME_LENGTH (DNS_MAX_NAME_LENGTH + 1)
+#define DC_ONLY_FLAGS (DS_PDC_REQUIRED | DS_KDC_REQUIRED | DS_TIMESERV_REQUIRED | DS_GOOD_TIMESERV_PREFERRED | \
+                       DS_DIRECTORY_SERVICE_REQUIRED | DS_DIRECTORY_SERVICE_PREFERRED)
 #define DC_LIST_FLAGS (DS_FORCE_REDISCOVERY | DS_GC_SERVER_REQUIRED | DS_KDC_REQUIRED | DS_ONLY_LDAP_NEEDED | \
                        DS_PDC_REQUIRED)
 
@@ -104,9 +106,12 @@ DsGetDcOpenW(
         SiteName = NULL;
     if (DnsName == NULL || *DnsName == UNICODE_NULL || (SiteName == NULL && (OptionFlags & DS_ONLY_DO_SITE_NAME)))
         return ERROR_INVALID_PARAMETER;
+    /* A search for LDAP servers that need not be controllers ignores what only controllers have */
+    if (DcFlags & DS_ONLY_LDAP_NEEDED)
+        DcFlags &= ~DC_ONLY_FLAGS;
     if ((OptionFlags & ~(DS_ONLY_DO_SITE_NAME | DS_NOTIFY_AFTER_SITE_RECORDS)) || (DcFlags & ~DC_LIST_FLAGS) ||
-        ((DcFlags & DS_PDC_REQUIRED) && (DcFlags & (DS_GC_SERVER_REQUIRED | DS_KDC_REQUIRED | DS_ONLY_LDAP_NEEDED))) ||
-        ((DcFlags & DS_KDC_REQUIRED) && (DcFlags & (DS_GC_SERVER_REQUIRED | DS_ONLY_LDAP_NEEDED))))
+        ((DcFlags & DS_PDC_REQUIRED) && (DcFlags & (DS_GC_SERVER_REQUIRED | DS_KDC_REQUIRED))) ||
+        ((DcFlags & DS_KDC_REQUIRED) && (DcFlags & DS_GC_SERVER_REQUIRED)))
         return ERROR_INVALID_FLAGS;
 
     List = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*List));

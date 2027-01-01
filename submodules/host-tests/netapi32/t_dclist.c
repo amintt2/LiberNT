@@ -201,6 +201,10 @@ static void TestOrder(void)
     HOST_CHECK(LiveBlocks == 0 && LiveRecords == 0);
 }
 
+/* Flags about controllers are ignored in a search for any LDAP server */
+#define LDAP_ONLY(Ignored) \
+    {DS_ONLY_LDAP_NEEDED | (Ignored), L"_ldap._tcp.d.example", L"_ldap._tcp.S._sites.d.example"}
+
 static void TestNames(void)
 {
     static const struct
@@ -216,6 +220,15 @@ static void TestNames(void)
         {DS_ONLY_LDAP_NEEDED, L"_ldap._tcp.d.example", L"_ldap._tcp.S._sites.d.example"},
         {DS_ONLY_LDAP_NEEDED | DS_GC_SERVER_REQUIRED, L"_gc._tcp.d.example", L"_gc._tcp.S._sites.d.example"},
         {DS_PDC_REQUIRED, L"_ldap._tcp.pdc._msdcs.d.example", NULL},
+        LDAP_ONLY(DS_PDC_REQUIRED),
+        LDAP_ONLY(DS_KDC_REQUIRED),
+        LDAP_ONLY(DS_TIMESERV_REQUIRED),
+        LDAP_ONLY(DS_GOOD_TIMESERV_PREFERRED),
+        LDAP_ONLY(DS_DIRECTORY_SERVICE_REQUIRED),
+        LDAP_ONLY(DS_DIRECTORY_SERVICE_PREFERRED),
+        LDAP_ONLY(DS_PDC_REQUIRED | DS_KDC_REQUIRED),
+        {DS_ONLY_LDAP_NEEDED | DS_GC_SERVER_REQUIRED | DS_PDC_REQUIRED | DS_KDC_REQUIRED, L"_gc._tcp.d.example",
+         L"_gc._tcp.S._sites.d.example"},
     };
     static const ANSWER Renamed[] =
     {
@@ -226,7 +239,7 @@ static void TestNames(void)
     static const ULONG BadFlags[] =
     {
         DS_PDC_REQUIRED | DS_GC_SERVER_REQUIRED, DS_PDC_REQUIRED | DS_KDC_REQUIRED,
-        DS_PDC_REQUIRED | DS_ONLY_LDAP_NEEDED, DS_KDC_REQUIRED | DS_GC_SERVER_REQUIRED, DS_RETURN_FLAT_NAME
+        DS_KDC_REQUIRED | DS_GC_SERVER_REQUIRED, DS_RETURN_FLAT_NAME, DS_ONLY_LDAP_NEEDED | DS_RETURN_FLAT_NAME
     };
     GUID Guid = {0x01234567, 0x89ab, 0xcdef, {1, 2, 3, 4, 5, 6, 7, 8}};
     WCHAR Long[300], Name[64];
