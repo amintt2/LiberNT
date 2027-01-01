@@ -255,7 +255,14 @@ GetFileAttributesExW(LPCWSTR Path, GET_FILEEX_INFO_LEVELS Level, LPVOID Data)
 static void
 Run(enum STEP Failure)
 {
-    const OVERWRITE_BREAK_TEST Test = { FILE_ATTRIBUTE_HIDDEN, STATUS_ACCESS_DENIED, FILE_ATTRIBUTE_HIDDEN | OW_A };
+    const OVERWRITE_BREAK_TEST Test =
+    {
+        .Access = GENERIC_WRITE,
+        .Disposition = FILE_OVERWRITE_IF,
+        .Set = FILE_ATTRIBUTE_HIDDEN,
+        .Status = STATUS_ACCESS_DENIED,
+        .After = FILE_ATTRIBUTE_HIDDEN | OW_A,
+    };
 
     Step = Failure;
     Queries = Sets = Inspections = Handles = Names = Size = Attributes = winetest_failures = 0;
