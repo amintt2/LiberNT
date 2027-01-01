@@ -27,7 +27,7 @@ static unsigned Checks, Failures;
 static WLSESSION Session;
 static const STEP *Next;
 static STEP Pending;
-static BOOL Impersonating, Activity, Killed, LockOk, Stopped;
+static BOOL Impersonating, Activity, Killed, LockOk, Stopped, RunningFlag;
 static ULONG Switches, Ends, Waits;
 
 int ros_dbg_log(enum __wine_debug_class cls, struct __wine_debug_channel *ch, const char *file, const char *func,
@@ -41,7 +41,12 @@ DWORD WINAPI GetLastError(VOID) { return 0; }
 DWORD WINAPI GetTickCount(VOID) { return 0; }
 BOOL WINAPI CloseHandle(HANDLE Handle) { return TRUE; }
 BOOL WINAPI PostMessageW(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam) { return TRUE; }
-BOOL WINAPI SystemParametersInfoW(UINT Action, UINT Parameter, PVOID Value, UINT Flags) { return TRUE; }
+BOOL WINAPI SystemParametersInfoW(UINT Action, UINT Parameter, PVOID Value, UINT Flags)
+{
+    CHECK(Action == SPI_SETSCREENSAVERRUNNING && !Session.ScreenSaverRuns && !Ends && RunningFlag != (BOOL)Parameter);
+    RunningFlag = Parameter;
+    return TRUE;
+}
 LONG WINAPI RegOpenCurrentUser(REGSAM Access, PHKEY Key) { *Key = (HKEY)0x100; return ERROR_SUCCESS; }
 LONG WINAPI RegOpenKeyExW(HKEY Key, LPCWSTR Name, DWORD Options, REGSAM Access, PHKEY Result)
 {
@@ -91,7 +96,10 @@ BOOL WINAPI SetEvent(HANDLE Event)
     if (Event == ACTIVITY)
         Activity = TRUE;
     else if (Event == ENDED)
+    {
+        CHECK(!RunningFlag);
         Ends++;
+    }
     return TRUE;
 }
 
@@ -126,7 +134,7 @@ DWORD WINAPI MsgWaitForMultipleObjectsEx(DWORD Count, const HANDLE *Handles, DWO
 {
     CHECK(Count == 2 && Handles[0] == PROCESS && Handles[1] == ACTIVITY && Timeout == INFINITE);
     CHECK(WakeMask == QS_SENDMESSAGE && (Flags & MWMO_INPUTAVAILABLE) && !(Flags & MWMO_WAITALL));
-    CHECK(!Impersonating && Session.ScreenSaverRuns && !Pending);
+    CHECK(!Impersonating && Session.ScreenSaverRuns && RunningFlag && !Pending);
     if (++Waits > MAX_WAITS)
         exit(1);
     if (Activity)
@@ -155,7 +163,7 @@ static VOID Run(const STEP *Steps)
     Activity = Killed = Stopped = FALSE;
     Switches = Ends = Waits = 0;
     StartScreenSaver(&Session);
-    CHECK(Stopped && Ends == 1 && !Impersonating && !Session.ScreenSaverRuns);
+    CHECK(Stopped && Ends == 1 && !RunningFlag && !Impersonating && !Session.ScreenSaverRuns);
 }
 
 int main(void)

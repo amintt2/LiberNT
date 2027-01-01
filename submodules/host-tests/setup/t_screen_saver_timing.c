@@ -24,11 +24,12 @@ typedef struct _STEP
     DWORD Result;
     DWORD Elapsed;
     BOOL Input;
+    UINT NewSeconds;
 } STEP;
 
 static unsigned Checks, Failures;
 static DWORD Now, LastInput, Waits[STEPS];
-static BOOL Enabled;
+static BOOL Enabled, SaverRuns, PostFails;
 static UINT Seconds;
 static const STEP *Script;
 static ULONG Step, StepCount, Starts, Events, EndEvents;
@@ -68,7 +69,11 @@ BOOL WINAPI GetLastInputInfo(PLASTINPUTINFO Input)
 BOOL WINAPI PostMessageW(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam)
 {
     if (Message == WLX_WM_SAS && WParam == WLX_SAS_TYPE_SCRNSVR_TIMEOUT)
+    {
+        if (PostFails)
+            return FALSE;
         Starts++;
+    }
     return TRUE;
 }
 
@@ -85,13 +90,15 @@ DWORD WINAPI WaitForMultipleObjects(DWORD Count, const HANDLE *Handles, BOOL All
 {
     const STEP *Current = &Script[Step];
 
-    CHECK(Handles[0] == END_THREAD && Handles[1] == PARAMETERS);
+    CHECK(Handles[0] == END_THREAD && Handles[1] == PARAMETERS && Count == 3);
     if (Step == StepCount)
         return WAIT_OBJECT_0;
     Waits[Step++] = Timeout;
     Now += Current->Elapsed;
     if (Current->Input)
         LastInput = Now;
+    if (Current->NewSeconds)
+        Seconds = Current->NewSeconds;
     return Current->Result;
 }
 
@@ -101,6 +108,7 @@ static VOID Run(const STEP *Steps, ULONG Count, DWORD Tick, DWORD Input)
 
     Session.hEndOfScreenSaverThread = END_THREAD;
     Session.hScreenSaverParametersChanged = PARAMETERS;
+    Session.ScreenSaverRuns = SaverRuns;
     memset(Waits, 0, sizeof(Waits));
     Script = Steps;
     StepCount = Count;
@@ -131,6 +139,13 @@ int main(void)
                                 {WAIT_OBJECT_0 + 2, 0, TRUE}};
     static const STEP Fails[] = {{WAIT_TIMEOUT, 10 * MINUTE, FALSE}, {WAIT_OBJECT_0 + 2, 5, FALSE},
                                  {WAIT_TIMEOUT, 10 * MINUTE, FALSE}, {WAIT_OBJECT_0 + 2, 5, FALSE}};
+    /* The new time of one minute is over before the saver ends */
+    static const STEP Change[] = {{WAIT_TIMEOUT, 10 * MINUTE, FALSE}, {WAIT_OBJECT_0 + 1, 2 * MINUTE, FALSE, 60},
+                                  {WAIT_OBJECT_0 + 1, 2 * MINUTE, FALSE}, {WAIT_OBJECT_0 + 2, 2 * MINUTE, FALSE},
+                                  {WAIT_TIMEOUT, MINUTE, FALSE}, {WAIT_OBJECT_0 + 2, 0, TRUE}};
+    static const STEP Other[] = {{WAIT_OBJECT_0 + 2, 15 * MINUTE, FALSE}, {WAIT_TIMEOUT, 10 * MINUTE, FALSE},
+                                 {WAIT_OBJECT_0 + 2, 0, TRUE}};
+    static const STEP Refused[] = {{WAIT_TIMEOUT, 10 * MINUTE, FALSE}, {WAIT_TIMEOUT, 1000, TRUE}};
     static WLSESSION Session;
 
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -155,6 +170,30 @@ int main(void)
     /* A saver that ends at once does not start again before another full wait */
     Run(Fails, ARRAYSIZE(Fails), 5000000, 5000000);
     CHECK(Starts == 2 && Waits[2] == 10 * MINUTE);
+
+    /* A change of the settings does not end the wait for the saver */
+    Run(Change, ARRAYSIZE(Change), 5000000, 5000000);
+    CHECK(Starts == 2 && Waits[1] == INFINITE && Waits[2] == INFINITE && Waits[3] == INFINITE && Waits[4] == MINUTE);
+    Seconds = 600;
+
+    /* Nor does a saver that is turned off while it runs */
+    Enabled = FALSE;
+    Run(Idle + 1, 1, 5000000, 5000000);
+    CHECK(Starts == 0 && Waits[0] == INFINITE);
+    Enabled = TRUE;
+
+    /* A saver that the worker did not ask for starts the delay again when it ends, and no second one is asked for */
+    Run(Other, ARRAYSIZE(Other), 5000000, 5000000);
+    CHECK(Starts == 1 && Waits[1] == 10 * MINUTE && Waits[2] == INFINITE);
+    SaverRuns = TRUE;
+    Run(Idle, ARRAYSIZE(Idle), 5000000, 5000000);
+    CHECK(Starts == 0 && Waits[1] == INFINITE);
+    SaverRuns = FALSE;
+
+    PostFails = TRUE;
+    Run(Refused, ARRAYSIZE(Refused), 5000000, 5000000);
+    CHECK(Starts == 0 && Waits[1] == 10 * MINUTE);
+    PostFails = FALSE;
 
     Session.hEndOfScreenSaver = (HANDLE)0x300;
     StartScreenSaver(&Session);
