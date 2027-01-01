@@ -164,38 +164,106 @@ static void Test_PostScript(BYTE *Data)
     CloseColorProfile(Profile);
 }
 
-static BOOL HasKey(HKEY Root, LPCWSTR Path)
-{
-    HKEY Key;
+/* HKEY_CURRENT_USER and HKEY_LOCAL_MACHINE lead into a new key of this run, the settings of the user stay untouched. */
+static WCHAR g_TestKey[80];
+static HKEY g_RealUser;
+static FILETIME g_RealTimes[3];
 
-    if (RegOpenKeyExW(Root, Path, 0, KEY_QUERY_VALUE, &Key))
-        return FALSE;
-    RegCloseKey(Key);
-    return TRUE;
+static void GetRealTimes(FILETIME Times[3])
+{
+    static const PCWSTR Paths[3] = { ICM_KEY, ICM_KEY L"\\DefaultProfiles", ICM_KEY L"\\DefaultProfiles\\*" };
+    HKEY Key;
+    UINT i;
+
+    ZeroMemory(Times, 3 * sizeof(*Times));
+    for (i = 0; i < ARRAYSIZE(Paths); i++)
+    {
+        if (RegOpenKeyExW(g_RealUser, Paths[i], 0, KEY_QUERY_VALUE, &Key))
+            continue;
+        RegQueryInfoKeyW(Key, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &Times[i]);
+        RegCloseKey(Key);
+    }
 }
 
-/* Only for keys that were missing before the test */
-static void RemoveKey(HKEY Root, LPCWSTR Path)
+static LONG RedirectKey(HKEY Root, PCWSTR Name)
 {
-    LONG Error = RegDeleteKeyW(Root, Path);
+    DWORD Value = 0, Size = sizeof(Value), Marker = GetCurrentProcessId();
+    WCHAR Path[100];
+    LONG Error;
+    HKEY Key;
 
-    ok(Error == ERROR_SUCCESS || Error == ERROR_FILE_NOT_FOUND, "%ls stays: error %ld\n", Path, Error);
+    swprintf(Path, ARRAYSIZE(Path), L"%ls\\%ls", g_TestKey, Name);
+    Error = RegCreateKeyExW(g_RealUser, Path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, NULL);
+    if (Error)
+        return Error;
+    Error = RegSetValueExW(Key, L"Marker", 0, REG_DWORD, (BYTE *)&Marker, sizeof(Marker));
+    if (!Error)
+        Error = RegOverridePredefKey(Root, Key);
+    RegCloseKey(Key);
+    if (Error)
+        return Error;
+
+    Error = RegQueryValueExW(Root, L"Marker", NULL, NULL, (BYTE *)&Value, &Size);
+    return !Error && Value != Marker ? ERROR_INVALID_DATA : Error;
+}
+
+static void StopRedirection(void)
+{
+    FILETIME Times[3];
+    LONG Error;
+
+    RegOverridePredefKey(HKEY_LOCAL_MACHINE, NULL);
+    RegOverridePredefKey(HKEY_CURRENT_USER, NULL);
+    Error = RegDeleteTreeW(g_RealUser, g_TestKey);
+    ok(!Error, "%ls stays: error %ld\n", g_TestKey, Error);
+    GetRealTimes(Times);
+    ok(!memcmp(Times, g_RealTimes, sizeof(Times)), "The settings of the user changed\n");
+    RegCloseKey(g_RealUser);
+}
+
+static BOOL StartRedirection(void)
+{
+    DWORD Disposition = 0;
+    LONG Error;
+    HKEY Key;
+
+    Error = RegOpenCurrentUser(KEY_ALL_ACCESS, &g_RealUser);
+    if (Error)
+    {
+        skip("No user key: error %ld\n", Error);
+        return FALSE;
+    }
+    GetRealTimes(g_RealTimes);
+
+    swprintf(g_TestKey, ARRAYSIZE(g_TestKey), L"Software\\mscms_apitest-%lx-%lx", GetCurrentProcessId(), GetTickCount());
+    Error = RegCreateKeyExW(g_RealUser, g_TestKey, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, &Disposition);
+    if (!Error)
+        RegCloseKey(Key);
+    if (Error || Disposition != REG_CREATED_NEW_KEY)
+    {
+        skip("No new key: error %ld\n", Error);
+        RegCloseKey(g_RealUser);
+        return FALSE;
+    }
+
+    Error = RedirectKey(HKEY_CURRENT_USER, L"User");
+    if (!Error)
+        Error = RedirectKey(HKEY_LOCAL_MACHINE, L"Machine");
+    if (Error)
+    {
+        skip("The registry cannot be redirected: error %ld\n", Error);
+        StopRedirection();
+        return FALSE;
+    }
+    return TRUE;
 }
 
 static void Test_Device(void)
 {
-    WCHAR Device[64], Path[160];
+    static const WCHAR Device[] = L"LiberNT test printer";
     BOOL PerUser = 2;
 
     ok(!WcsGetUsePerUserProfiles(NULL, CLASS_PRINTER, &PerUser), "No device was accepted\n");
-
-    swprintf(Device, ARRAYSIZE(Device), L"LiberNT test printer %lx-%lx", GetCurrentProcessId(), GetTickCount());
-    swprintf(Path, ARRAYSIZE(Path), ICM_KEY L"\\DefaultProfiles\\%ls", Device);
-    if (HasKey(HKEY_CURRENT_USER, Path))
-    {
-        skip("%ls exists\n", Path);
-        return;
-    }
     if (WcsSetUsePerUserProfiles(Device, CLASS_PRINTER, TRUE))
     {
         ok(WcsGetUsePerUserProfiles(Device, CLASS_PRINTER, &PerUser) && PerUser == TRUE, "%d\n", PerUser);
@@ -204,23 +272,14 @@ static void Test_Device(void)
     }
     else
         skip("The device has to exist here: error %lu\n", GetLastError());
-    RemoveKey(HKEY_CURRENT_USER, Path);
 }
 
 static void Test_StandardSpace(void)
 {
-    static const WCHAR Key[] = ICM_KEY L"\\DefaultProfiles\\*";
-    BOOL HadKey = HasKey(HKEY_CURRENT_USER, Key);
     WCHAR Path[MAX_PATH];
     DWORD Size = sizeof(Path);
 
-    if (GetStandardColorSpaceProfileW(NULL, TEST_SPACE, Path, &Size) ||
-        WcsGetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, NULL, CPT_ICC, CPST_NONE, TEST_SPACE,
-                                  sizeof(Path), Path))
-    {
-        skip("The test space is registered already\n");
-        return;
-    }
+    ok(!GetStandardColorSpaceProfileW(NULL, TEST_SPACE, Path, &Size), "The test space is registered already\n");
     ok(!SetStandardColorSpaceProfileW(NULL, TEST_SPACE, (PWSTR)L"no such profile.icm"), "A missing profile was registered\n");
     ok(SetStandardColorSpaceProfileW(NULL, TEST_SPACE, (PWSTR)L"sRGB Color Space Profile.icm"), "error %lu\n", GetLastError());
     Size = sizeof(Path);
@@ -231,39 +290,29 @@ static void Test_StandardSpace(void)
        "error %lu\n", GetLastError());
     Size = sizeof(Path);
     ok(!GetStandardColorSpaceProfileW(NULL, TEST_SPACE, Path, &Size), "The test space stays registered\n");
-    if (!HadKey)
-        RemoveKey(HKEY_CURRENT_USER, Key);
 }
 
 /* A module that is registered but not used for the transforms must not be selected with success */
 static void Test_Matcher(void)
 {
     static const WCHAR Key[] = ICM_KEY L"\\ICMatchers", Name[] = L"LNT9";
-    BOOL HadKey = HasKey(HKEY_LOCAL_MACHINE, Key), Selected;
     BYTE *Data = CreateProfileData(FALSE);
     DWORD Intents[2] = { INTENT_PERCEPTUAL, INTENT_PERCEPTUAL };
     HPROFILE Profiles[2];
     HTRANSFORM Transform;
 
     ok(SelectCMM(0), "error %lu\n", GetLastError());
-    if (!RegGetValueW(HKEY_LOCAL_MACHINE, Key, Name, RRF_RT_ANY, NULL, NULL, NULL))
-    {
-        skip("The test module is registered already\n");
-        GlobalFree(Data);
-        return;
-    }
     SetLastError(0xdeadbeef);
     ok(!SelectCMM(TEST_MATCHER), "An unknown module was selected\n");
     ok(GetLastError() == ERROR_INVALID_CMM, "error %lu\n", GetLastError());
 
     if (!RegisterCMMW(NULL, TEST_MATCHER, L"lnt no such module.dll"))
     {
-        skip("RegisterCMM needs an administrator: error %lu\n", GetLastError());
+        skip("RegisterCMM: error %lu\n", GetLastError());
         GlobalFree(Data);
         return;
     }
-    Selected = SelectCMM(TEST_MATCHER);
-    if (Selected && Data)
+    if (SelectCMM(TEST_MATCHER) && Data)
     {
         Profiles[0] = OpenMemory(Data, PROFILE_READ);
         Profiles[1] = OpenMemory(Data, PROFILE_READ);
@@ -278,23 +327,14 @@ static void Test_Matcher(void)
     ok(UnregisterCMMW(NULL, TEST_MATCHER), "error %lu\n", GetLastError());
     ok(RegGetValueW(HKEY_LOCAL_MACHINE, Key, Name, RRF_RT_ANY, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND,
        "The module stays registered\n");
-    if (!HadKey)
-        RemoveKey(HKEY_LOCAL_MACHINE, Key);
     GlobalFree(Data);
 }
 
 static void Test_Settings(void)
 {
-    DWORD Intent, OldIntent = MAXDWORD;
-    BOOL HadIntent, HadKey = HasKey(HKEY_CURRENT_USER, ICM_KEY);
+    DWORD Intent = 99;
 
-    SetLastError(0xdeadbeef);
-    HadIntent = WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &OldIntent);
-    if (!HadIntent && GetLastError() != ERROR_FILE_NOT_FOUND)
-    {
-        skip("The present intent cannot be saved: error %lu\n", GetLastError());
-        return;
-    }
+    ok(!WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &Intent), "There is a setting already\n");
     ok(WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, INTENT_SATURATION), "error %lu\n", GetLastError());
     Intent = 99;
     ok(WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &Intent), "error %lu\n", GetLastError());
@@ -302,14 +342,6 @@ static void Test_Settings(void)
     ok(!WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, 77), "Intent 77 was accepted\n");
     ok(WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, MAXDWORD), "error %lu\n", GetLastError());
     ok(!WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &Intent), "The setting is still there\n");
-    if (HadIntent)
-    {
-        ok(WcsSetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, OldIntent), "error %lu\n", GetLastError());
-        ok(WcsGetDefaultRenderingIntent(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, &Intent) && Intent == OldIntent,
-           "intent %lu, before %lu\n", Intent, OldIntent);
-    }
-    if (!HadKey)
-        RemoveKey(HKEY_CURRENT_USER, ICM_KEY);
 }
 
 static void Test_Icm32(BYTE *WideData, BYTE *SmallData)
@@ -370,10 +402,14 @@ START_TEST(ColorTransforms)
         Test_PostScript(Small);
         Test_Icm32(Wide, Small);
     }
-    Test_Settings();
-    Test_Device();
-    Test_StandardSpace();
-    Test_Matcher();
+    if (StartRedirection())
+    {
+        Test_Settings();
+        Test_Device();
+        Test_StandardSpace();
+        Test_Matcher();
+        StopRedirection();
+    }
     GlobalFree(Wide);
     GlobalFree(Small);
 }
