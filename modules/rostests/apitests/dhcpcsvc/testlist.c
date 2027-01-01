@@ -9,11 +9,13 @@
 #include <apitest.h>
 
 extern void func_ClientIdentifier(void);
+extern void func_CallerAccess(void);
 extern void func_DhcpAcquireParameters(void);
 
 const struct test winetest_testlist[] =
 {
     { "ClientIdentifier", func_ClientIdentifier },
+    { "CallerAccess", func_CallerAccess },
     { "DhcpAcquireParameters", func_DhcpAcquireParameters },
     { 0, 0 }
 };
