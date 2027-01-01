@@ -2308,8 +2308,26 @@ static DWORD handle_ocsp_response(const CERT_INFO *cert, const CERT_INFO *issuer
     return error;
 }
 
+#ifdef __LIBERNT__
+#define OCSP_MAX_RESPONSE 0x100000
+
+/* An accepted answer goes to the caller that keeps it for its clients */
+static DWORD keep_ocsp_response(DWORD error, CRYPT_DATA_BLOB *raw, const BYTE *data, DWORD size)
+{
+    if (!raw || (error != ERROR_SUCCESS && error != CRYPT_E_REVOKED)) return error;
+    if (!(raw->pbData = LocalAlloc(LMEM_FIXED, size))) return ERROR_OUTOFMEMORY;
+    memcpy(raw->pbData, data, size);
+    raw->cbData = size;
+    return error;
+}
+
+static DWORD verify_cert_revocation_with_ocsp(const CERT_CONTEXT *cert, const WCHAR *base_url,
+                                              const CERT_REVOCATION_PARA *revpara, FILETIME *next_update,
+                                              CRYPT_DATA_BLOB *raw)
+#else
 static DWORD verify_cert_revocation_with_ocsp(const CERT_CONTEXT *cert, const WCHAR *base_url,
                                               const CERT_REVOCATION_PARA *revpara, FILETIME *next_update)
+#endif
 {
     HINTERNET ses = NULL, con = NULL, req = NULL;
     BYTE *request_data = NULL, *response_data = NULL;
@@ -2386,11 +2404,17 @@ static DWORD verify_cert_revocation_with_ocsp(const CERT_CONTEXT *cert, const WC
     {
         size = sizeof(response_len);
         if (!HttpQueryInfoW(req, HTTP_QUERY_FLAG_NUMBER | HTTP_QUERY_CONTENT_LENGTH, &response_len, &size, 0) ||
+#ifdef __LIBERNT__
+            response_len > OCSP_MAX_RESPONSE ||
+#endif
             !response_len || !(response_data = malloc(response_len)) ||
             !InternetReadFile(req, response_data, response_len, &count) || count != response_len) goto done;
 
         ret = handle_ocsp_response(cert->pCertInfo, revpara->pIssuerCert->pCertInfo, response_data, response_len,
                                    next_update);
+#ifdef __LIBERNT__
+        ret = keep_ocsp_response(ret, raw, response_data, response_len);
+#endif
     }
     if (ret == ERROR_SUCCESS || ret == CRYPT_E_REVOKED) goto done;
 
@@ -2411,17 +2435,29 @@ static DWORD verify_cert_revocation_with_ocsp(const CERT_CONTEXT *cert, const WC
     flags &= ~INTERNET_FLAG_KEEP_CONNECTION;
     if (!(req = HttpOpenRequestW(con, L"POST", comp.lpszUrlPath, NULL, NULL, NULL, flags, 0)) ||
         !HttpSendRequestW(req, L"Content-Type: application/ocsp-request\0", -1, request_data, request_len)) goto done;
+#ifdef __LIBERNT__
+    ret = CRYPT_E_REVOCATION_OFFLINE;
+    size = sizeof(status);
+    if (!HttpQueryInfoW(req, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &size, NULL)) goto done;
+    size = sizeof(response_len);
+#endif
     if (status != HTTP_STATUS_OK)
      {
         WARN("request status %lu.\n", status);
         goto done;
     }
     if (!HttpQueryInfoW(req, HTTP_QUERY_FLAG_NUMBER | HTTP_QUERY_CONTENT_LENGTH, &response_len, &size, 0) ||
+#ifdef __LIBERNT__
+        response_len > OCSP_MAX_RESPONSE ||
+#endif
         !response_len || !(response_data = malloc(response_len)) ||
         !InternetReadFile(req, response_data, response_len, &count) || count != response_len) goto done;
 
     ret = handle_ocsp_response(cert->pCertInfo, revpara->pIssuerCert->pCertInfo, response_data, response_len,
                                next_update);
+#ifdef __LIBERNT__
+    ret = keep_ocsp_response(ret, raw, response_data, response_len);
+#endif
 
 done:
     LocalFree(request_data);
@@ -2464,7 +2500,11 @@ static DWORD verify_cert_revocation_from_aia_ext(const CRYPT_DATA_BLOB *value, c
                 }
                 else
                 {
+#ifdef __LIBERNT__
+                    error = verify_cert_revocation_with_ocsp(cert, url, pRevPara, next_update, NULL);
+#else
                     error = verify_cert_revocation_with_ocsp(cert, url, pRevPara, next_update);
+#endif
                 }
             }
             else
@@ -2479,6 +2519,37 @@ static DWORD verify_cert_revocation_from_aia_ext(const CRYPT_DATA_BLOB *value, c
     LocalFree(aia);
     return error;
 }
+
+#ifdef __LIBERNT__
+/* For crypt32: the signed answer itself; without response only the presence of an address is checked */
+DWORD WINAPI I_CryptNetRetrieveOcspResponse(const CERT_CONTEXT *cert, const CERT_CONTEXT *issuer, DWORD timeout,
+                                            CRYPT_DATA_BLOB *response, FILETIME *next_update)
+{
+    CERT_REVOCATION_PARA para = { sizeof(para) };
+    CERT_AUTHORITY_INFO_ACCESS *aia;
+    CERT_EXTENSION *ext;
+    DWORD size, i, error = CRYPT_E_REVOCATION_OFFLINE;
+
+    if (!OcspHasAddress(cert)) return CRYPT_E_NOT_IN_REVOCATION_DATABASE;
+    if (!response) return ERROR_SUCCESS;
+    ext = CertFindExtension(szOID_AUTHORITY_INFO_ACCESS, cert->pCertInfo->cExtension, cert->pCertInfo->rgExtension);
+    if (!CryptDecodeObjectEx(X509_ASN_ENCODING, X509_AUTHORITY_INFO_ACCESS, ext->Value.pbData, ext->Value.cbData,
+                             CRYPT_DECODE_ALLOC_FLAG, NULL, &aia, &size)) return revocation_decode_error();
+    para.pIssuerCert = issuer;
+    para.dwUrlRetrievalTimeout = timeout;
+    for (i = 0; error != ERROR_SUCCESS && error != CRYPT_E_REVOKED && i < aia->cAccDescr; i++)
+    {
+        const CERT_ACCESS_DESCRIPTION *access = &aia->rgAccDescr[i];
+
+        if (strcmp(access->pszAccessMethod, szOID_PKIX_OCSP) ||
+            access->AccessLocation.dwAltNameChoice != CERT_ALT_NAME_URL) continue;
+        error = verify_cert_revocation_with_ocsp(cert, access->AccessLocation.pwszURL, &para, next_update, response);
+    }
+    LocalFree(aia);
+    /* A server also hands on that its certificate is revoked */
+    return error == CRYPT_E_REVOKED ? ERROR_SUCCESS : error;
+}
+#endif
 
 static DWORD verify_cert_revocation_with_crl_offline(PCCERT_CONTEXT cert,
         const CRL_CONTEXT *crl, FILETIME *pTime, CERT_REVOCATION_STATUS *pRevStatus)

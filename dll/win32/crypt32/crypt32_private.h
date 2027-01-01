@@ -573,6 +573,8 @@ DWORD StrongSignReadBits(const WCHAR *Text);
 BOOL StrongSignIsValid(const CERT_STRONG_SIGN_PARA *Para, DWORD Flags);
 void StrongSignCheckChain(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Para, DWORD Flags);
 void StrongSignCheckRevocation(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Para, DWORD Flags);
+DWORD WINAPI I_CryptNetRetrieveOcspResponse(PCCERT_CONTEXT Certificate, PCCERT_CONTEXT Issuer, DWORD Timeout,
+                                           CRYPT_DATA_BLOB *Response, FILETIME *NextUpdate);
 void ChainCheckIssuancePolicy(CERT_CHAIN_CONTEXT *Chain, const CERT_USAGE_MATCH *Request);
 
 #endif

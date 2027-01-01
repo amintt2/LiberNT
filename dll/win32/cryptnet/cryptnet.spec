@@ -16,3 +16,4 @@
 @ stub I_CryptNetGetHostNameFromUrl
 @ stub I_CryptNetGetUserDsStoreUrl
 @ stub I_CryptNetIsConnected
+@ stdcall I_CryptNetRetrieveOcspResponse(ptr ptr long ptr ptr)
