@@ -2748,6 +2748,34 @@ MountMgrVolumeMountPointDeleted(IN PDEVICE_EXTENSION DeviceExtension,
     return STATUS_SUCCESS;
 }
 
+/* Two requests make the driver take in volumes, but their codes only ask for a handle that reads */
+static
+BOOLEAN
+MountMgrMayAnnounceVolumes(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PSECURITY_DESCRIPTOR SecurityDescriptor;
+    SECURITY_SUBJECT_CONTEXT Subject;
+    BOOLEAN Allocated, Allowed;
+    ACCESS_MASK Granted;
+    NTSTATUS Status;
+
+    if (Irp->RequestorMode == KernelMode)
+        return TRUE;
+
+    Status = ObGetObjectSecurity(DeviceObject, &SecurityDescriptor, &Allocated);
+    if (!NT_SUCCESS(Status) || !SecurityDescriptor)
+        return FALSE;
+
+    SeCaptureSubjectContext(&Subject);
+    Allowed = SeAccessCheck(SecurityDescriptor, &Subject, FALSE, FILE_READ_DATA | FILE_WRITE_DATA, 0, NULL,
+                            IoGetFileObjectGenericMapping(), UserMode, &Granted, &Status);
+    SeReleaseSubjectContext(&Subject);
+    ObReleaseObjectSecurity(SecurityDescriptor, Allocated);
+    return Allowed;
+}
+
 /*
  * @implemented
  */
@@ -2762,6 +2790,18 @@ MountMgrDeviceControl(IN PDEVICE_OBJECT DeviceObject,
 
     Stack = IoGetCurrentIrpStackLocation(Irp);
     DeviceExtension = DeviceObject->DeviceExtension;
+
+    switch (Stack->Parameters.DeviceIoControl.IoControlCode)
+    {
+        case IOCTL_MOUNTMGR_CHECK_UNPROCESSED_VOLUMES:
+        case IOCTL_MOUNTMGR_VOLUME_ARRIVAL_NOTIFICATION:
+            if (!MountMgrMayAnnounceVolumes(DeviceObject, Irp))
+            {
+                Status = STATUS_ACCESS_DENIED;
+                goto Complete;
+            }
+            break;
+    }
 
     MmpAcquireDeviceLock(DeviceExtension);
 

@@ -12,11 +12,13 @@
 #include <mountmgr.h>
 #include <wctype.h>
 
+/* Only an administrator gets write access, and asking for names needs no access at all */
 static HANDLE
-StorageUtilOpenMountManager(VOID)
+StorageUtilOpenMountManager(
+    _In_ DWORD Access)
 {
     return CreateFileW(MOUNTMGR_DOS_DEVICE_NAME,
-                       GENERIC_READ | GENERIC_WRITE,
+                       Access,
                        FILE_SHARE_READ | FILE_SHARE_WRITE,
                        NULL,
                        OPEN_EXISTING,
@@ -67,7 +69,7 @@ StorageUtilAssignDriveLetter(
                DeviceName,
                DeviceNameLength);
 
-    MountMgrHandle = StorageUtilOpenMountManager();
+    MountMgrHandle = StorageUtilOpenMountManager(GENERIC_READ | GENERIC_WRITE);
     if (MountMgrHandle == INVALID_HANDLE_VALUE)
     {
         HeapFree(GetProcessHeap(), 0, InputBuffer);
@@ -120,7 +122,7 @@ StorageUtilAssignNextDriveLetter(
     InputBuffer->DeviceNameLength = DeviceNameLength;
     CopyMemory(InputBuffer->DeviceName, DeviceName, DeviceNameLength);
 
-    MountMgrHandle = StorageUtilOpenMountManager();
+    MountMgrHandle = StorageUtilOpenMountManager(GENERIC_READ | GENERIC_WRITE);
     if (MountMgrHandle == INVALID_HANDLE_VALUE)
     {
         HeapFree(GetProcessHeap(), 0, InputBuffer);
@@ -191,7 +193,7 @@ StorageUtilGetDriveLetter(
     InputBuffer->DeviceNameLength = (USHORT)DeviceNameLength;
     CopyMemory((PBYTE)InputBuffer + InputBuffer->DeviceNameOffset, DeviceName, DeviceNameLength);
 
-    MountMgrHandle = StorageUtilOpenMountManager();
+    MountMgrHandle = StorageUtilOpenMountManager(0);
     if (MountMgrHandle == INVALID_HANDLE_VALUE)
     {
         HeapFree(GetProcessHeap(), 0, InputBuffer);
@@ -274,7 +276,7 @@ StorageUtilDeleteDriveLetter(
                DosDeviceNameLength);
     OutputBuffer->Size = OutputBufferLength;
 
-    MountMgrHandle = StorageUtilOpenMountManager();
+    MountMgrHandle = StorageUtilOpenMountManager(GENERIC_READ | GENERIC_WRITE);
     if (MountMgrHandle == INVALID_HANDLE_VALUE)
     {
         HeapFree(GetProcessHeap(), 0, InputBuffer);
