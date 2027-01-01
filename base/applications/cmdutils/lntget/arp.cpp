@@ -93,6 +93,11 @@ bool HasValue(HKEY key, const wchar_t *name)
     return RegQueryValueExW(key, name, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
 }
 
+std::wstring EntrySubKey(const ArpEntry &entry)
+{
+    return std::wstring(UninstallKey) + L"\\" + entry.keyName;
+}
+
 void EnumerateView(bool machine, bool wow64View, std::vector<ArpEntry> &entries)
 {
     HKEY uninstall = nullptr;
@@ -138,11 +143,15 @@ void EnumerateView(bool machine, bool wow64View, std::vector<ArpEntry> &entries)
             entry.installDirectoryAddedToPath = ReadDword(key, L"InstallDirectoryAddedToPath") != 0;
             entry.symlinks = ReadArpMultiString(key, L"LntGetSymlinks");
             entry.pathEntries = ReadArpMultiString(key, L"LntGetPathEntries");
+            entry.filesTracked = HasValue(key, L"LntGetFiles");
             entry.files = ReadArpMultiString(key, L"LntGetFiles");
-            entry.fileRecords = ReadArpMultiString(key, L"LntGetFileRecords");
-            entry.folders = ReadArpMultiString(key, L"LntGetFolders");
-            ReadString(key, L"LntGetStartLink", entry.startLink);
-            ReadString(key, L"LntGetStartLinkRecord", entry.startLinkRecord);
+            entry.registration = {Kind::Registration, EntrySubKey(entry), ReadRegistration(key)};
+            for (const std::wstring &line : ReadArpMultiString(key, L"LntGetObjects"))
+            {
+                Object object;
+                if (DecodeObject(line, object))
+                    entry.objects.push_back(object);
+            }
             std::wstring symlink;
             if (entry.symlinks.empty() && ReadString(key, L"SymlinkFullPath", symlink))
                 entry.symlinks.push_back(symlink);
@@ -210,11 +219,6 @@ std::wstring AppendNsisSwitch(const std::wstring &command, const wchar_t *option
     if (directory == std::wstring::npos)
         return command + L" " + option;
     return command.substr(0, directory) + L" " + option + command.substr(directory);
-}
-
-std::wstring EntrySubKey(const ArpEntry &entry)
-{
-    return std::wstring(UninstallKey) + L"\\" + entry.keyName;
 }
 
 bool EntryRegistered(const ArpEntry &entry)
@@ -310,31 +314,7 @@ std::vector<std::string> SplitVersion(const std::string &version)
     return parts;
 }
 
-std::vector<std::wstring> SplitPathVariable(const std::wstring &value)
-{
-    std::vector<std::wstring> parts;
-    std::size_t start = 0;
-    for (;;)
-    {
-        const std::size_t end = value.find(L';', start);
-        const std::wstring part = value.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
-        if (!part.empty())
-            parts.push_back(part);
-        if (end == std::wstring::npos)
-            break;
-        start = end + 1;
-    }
-    return parts;
-}
-
-bool SamePathEntry(std::wstring left, std::wstring right)
-{
-    while (left.size() > 3 && (left[left.size() - 1] == L'\\' || left[left.size() - 1] == L'/')) left.pop_back();
-    while (right.size() > 3 && (right[right.size() - 1] == L'\\' || right[right.size() - 1] == L'/')) right.pop_back();
-    return _wcsicmp(left.c_str(), right.c_str()) == 0;
-}
-
-Status UpdatePathVariable(bool machine, const std::wstring &directory, bool append)
+Status UpdatePathVariable(bool machine, const std::wstring &directory, bool append, bool *updated)
 {
     HKEY key = nullptr;
     LONG result = RegCreateKeyExW(machine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER, machine ? MachineEnvironmentKey : L"Environment",
@@ -344,44 +324,33 @@ Status UpdatePathVariable(bool machine, const std::wstring &directory, bool appe
     std::wstring current;
     DWORD type = REG_EXPAND_SZ;
     DWORD bytes = 0;
-    if (RegQueryValueExW(key, L"Path", nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS && bytes >= sizeof(wchar_t))
+    bool changed = false;
+    result = RegQueryValueExW(key, L"Path", nullptr, &type, nullptr, &bytes);
+    if (result == ERROR_SUCCESS && bytes >= sizeof(wchar_t))
     {
         std::vector<wchar_t> buffer(bytes / sizeof(wchar_t) + 1, L'\0');
-        if (RegQueryValueExW(key, L"Path", nullptr, &type, reinterpret_cast<BYTE *>(buffer.data()), &bytes) == ERROR_SUCCESS)
-            current.assign(buffer.data());
+        result = RegQueryValueExW(key, L"Path", nullptr, &type, reinterpret_cast<BYTE *>(buffer.data()), &bytes);
+        current.assign(buffer.data());
     }
-    if (type != REG_SZ && type != REG_EXPAND_SZ)
+    /* What cannot be read is not written over */
+    if (result == ERROR_FILE_NOT_FOUND)
+    {
         type = REG_EXPAND_SZ;
-    std::vector<std::wstring> parts = SplitPathVariable(current);
-    const auto existing = std::find_if(parts.begin(), parts.end(),
-                                       [&directory](const std::wstring &part) { return SamePathEntry(part, directory); });
-    bool changed = false;
-    if (append && existing == parts.end())
-    {
-        parts.push_back(directory);
-        changed = true;
+        result = ERROR_SUCCESS;
     }
-    else if (!append && existing != parts.end())
+    else if (result == ERROR_SUCCESS && type != REG_SZ && type != REG_EXPAND_SZ)
+        result = ERROR_INVALID_DATATYPE;
+    if (result == ERROR_SUCCESS && (append ? AddToPathText(current, directory) : CutFromPathText(current, directory)))
     {
-        parts.erase(std::remove_if(parts.begin(), parts.end(),
-                                   [&directory](const std::wstring &part) { return SamePathEntry(part, directory); }),
-                    parts.end());
-        changed = true;
-    }
-    if (changed)
-    {
-        std::wstring updated;
-        for (const std::wstring &part : parts)
-        {
-            if (!updated.empty()) updated.push_back(L';');
-            updated += part;
-        }
-        result = RegSetValueExW(key, L"Path", 0, type, reinterpret_cast<const BYTE *>(updated.c_str()),
-                                static_cast<DWORD>((updated.size() + 1) * sizeof(wchar_t)));
+        result = RegSetValueExW(key, L"Path", 0, type, reinterpret_cast<const BYTE *>(current.c_str()),
+                                static_cast<DWORD>((current.size() + 1) * sizeof(wchar_t)));
+        changed = result == ERROR_SUCCESS;
     }
     RegCloseKey(key);
     if (result != ERROR_SUCCESS)
         return Status::Fail(static_cast<DWORD>(result), "cannot update the PATH variable: " + WindowsErrorMessage(static_cast<DWORD>(result)));
+    if (updated)
+        *updated = changed;
     if (changed)
     {
         TraceArp(std::string(append ? "added " : "removed ") + Utf8FromWide(directory) + (append ? " to the " : " from the ") +
@@ -395,6 +364,7 @@ Status UpdatePathVariable(bool machine, const std::wstring &directory, bool appe
 
 } // namespace
 
+const wchar_t RegistrationValue[] = L"LntGetRegistration";
 const wchar_t ArpUninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
 
 bool ReadArpString(HKEY key, const wchar_t *name, std::wstring &value)
@@ -418,14 +388,25 @@ std::vector<std::wstring> ReadArpMultiString(HKEY key, const wchar_t *name)
     return values;
 }
 
-Status AppendPathVariable(bool machine, const std::wstring &directory)
+/* A package of an older version has no token, so what it says about itself has to do */
+std::wstring ReadRegistration(HKEY key)
 {
-    return UpdatePathVariable(machine, directory, true);
+    std::wstring token, location, uninstall;
+    if (ReadString(key, RegistrationValue, token))
+        return token;
+    ReadString(key, L"InstallLocation", location);
+    ReadString(key, L"UninstallString", uninstall);
+    return L"old:" + location + L"|" + uninstall;
 }
 
-Status RemovePathVariable(bool machine, const std::wstring &directory)
+Status AppendPathVariable(bool machine, const std::wstring &directory, bool *added)
 {
-    return UpdatePathVariable(machine, directory, false);
+    return UpdatePathVariable(machine, directory, true, added);
+}
+
+Status RemovePathVariable(bool machine, const std::wstring &directory, bool *removed)
+{
+    return UpdatePathVariable(machine, directory, false, removed);
 }
 
 std::string ArpEntry::Identity() const

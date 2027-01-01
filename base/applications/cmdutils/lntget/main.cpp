@@ -14,6 +14,7 @@
 #include "hash.hpp"
 #include "installer.hpp"
 #include "manifest.hpp"
+#include "places.hpp"
 #include "details.hpp"
 #include "dropped.hpp"
 #include "gui.hpp"
@@ -697,6 +698,9 @@ Status SelfTestCommand()
     if (!status)
         return status;
     status = RunPortableSelfTests();
+    if (!status)
+        return status;
+    status = RunPlacesSelfTests();
     if (!status)
         return status;
     status = RunDroppedSelfTests();

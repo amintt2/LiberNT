@@ -7,38 +7,67 @@
 
 #pragma once
 
+#include "arp.hpp"
 #include "ownership.hpp"
 #include "util.hpp"
+
+#include <functional>
 
 namespace lntget
 {
 
-/* The file system alone. What registers a program adds the three steps of the registry. */
-class FilePlaces : public Places
+class SystemPlaces : public Places
 {
 public:
+    using Writer = std::function<Status(HKEY, const Owned &)>;
+
+    explicit SystemPlaces(bool machine = false, bool wow64View = false, Writer describe = nullptr, Writer finish = nullptr) :
+        machine_(machine), wow64View_(wow64View), describe_(describe), finish_(finish)
+    {
+    }
+
     unsigned long Look(const std::wstring &path, Found &found) override;
-    unsigned long RemoveFile(const std::wstring &path, const std::wstring &record) override;
-    unsigned long RemoveFolder(const std::wstring &path) override;
-    unsigned long RemoveTree(const std::wstring &path) override;
-    unsigned long MakeFolder(const std::wstring &path) override;
-    unsigned long Move(const std::wstring &source, const std::wstring &target) override;
-    unsigned long MoveFile(const std::wstring &source, const std::wstring &target, std::wstring &record) override;
-    unsigned long MakeStartLink(const std::wstring &link, const std::wstring &target, std::wstring &record) override;
-    unsigned long MakeCommandLink(const std::wstring &link, const std::wstring &target) override;
-    unsigned long RemoveCommandLink(const std::wstring &link, const std::wstring &folder) override;
-    unsigned long Register(const OwnedFiles &owned) override;
-    unsigned long SaveRecords(const OwnedFiles &owned) override;
-    unsigned long Unregister() override;
+    unsigned long Remove(const Object &object, Removal &removal) override;
+    unsigned long MakeFolder(const std::wstring &path, Object &made) override;
+    unsigned long MakeShortcut(const std::wstring &path, const std::wstring &target, Object &made) override;
+    unsigned long MakeLink(const std::wstring &path, const std::wstring &target, Object &made) override;
+    unsigned long MakePathEntry(const std::wstring &directory, Object &made, bool &added) override;
+    unsigned long LookKey(KeyState &state, Object &registration) override;
+    unsigned long MakeKey(Object &registration) override;
+    unsigned long Move(const Object &source, const std::wstring &target, std::wstring &record) override;
+    unsigned long Rename(const std::wstring &path, const std::wstring &target) override;
+    unsigned long Save(const Owned &owned) override;
+    unsigned long Describe(const Owned &owned) override;
+    unsigned long Finish(const Owned &owned) override;
     void Kept(const std::wstring &path) override;
     void Renamed(const std::wstring &path, const std::wstring &kept) override;
+
+private:
+    HKEY Root() const;
+    REGSAM View() const;
+    unsigned long Write(const Owned &owned, const Writer &writer);
+
+    bool machine_;
+    bool wow64View_;
+    Writer describe_;
+    Writer finish_;
 };
 
-/* Size, hash and identity: volume, file number and time of creation. Two files with the same contents differ in the identity. */
-Status ReadFileRecord(HANDLE file, std::wstring &record);
-Status WriteRecords(HKEY key, const OwnedFiles &owned);
+/* What the handle of a new file of the work folder is */
+Object StagedObject(HANDLE file, const std::wstring &path);
+/* A copy for the work folder, which never replaces */
+Status CopyIntoWork(const std::wstring &source, const std::wstring &target, WorkFolder &work);
+/* The files that this run put into the tree, as paths in it. What others put there is not part of the program. */
+std::vector<std::wstring> StagedFiles(const WorkFolder &work);
+/* The folders and files of the tree as parts of the program in the location */
+Status PlanTree(Places &places, WorkFolder &work, const std::wstring &location, std::vector<Part> &plan, unsigned long long &bytes);
 
-/* A name in the folder that this run alone uses */
-std::wstring WorkPath(const std::wstring &folder);
+/* A new folder that this run alone uses, beside the place of the program */
+Outcome OpenWorkIn(Places &places, const std::wstring &folder, WorkFolder &work);
+/* Tells the user what stays */
+void CloseWorkFolder(Places &places, WorkFolder &work);
+Status FailedOutcome(const std::string &what, const Outcome &outcome);
+
+Status RunPlacesSelfTests();
 
 } // namespace lntget

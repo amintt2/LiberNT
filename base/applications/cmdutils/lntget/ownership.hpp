@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT package manager
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Rules that tell the files of a program from those of the user: what is not proven to be the program's stays
+ * PURPOSE:     One rule for all that a program has: only what lntget made, recorded and finds unchanged is ever removed
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -15,18 +15,36 @@
 namespace lntget
 {
 
-/* The record of a file without an identity: it never proves anything. The registry cannot hold an empty one in a list. */
+/* The record of something without an identity: it never proves anything */
 inline constexpr wchar_t NoProof[] = L"-";
+inline constexpr wchar_t AddedRecord[] = L"added";
+inline constexpr unsigned long NameTaken = 183; /* ERROR_ALREADY_EXISTS */
 
-struct OwnedFiles
+enum class Kind
+{
+    File,
+    Folder,
+    Link,
+    PathEntry,
+    Registration,
+    Staged, /* A file of the work folder, whose contents do not count */
+};
+
+/* What lntget made, and how to recognize it */
+struct Object
+{
+    Kind kind = Kind::File;
+    std::wstring path;
+    std::wstring record;
+};
+
+struct Owned
 {
     std::wstring location;
-    std::vector<std::wstring> files;
-    std::vector<std::wstring> fileRecords;
-    std::vector<std::wstring> folders;
-    std::wstring startLink;
-    std::wstring startLinkRecord;
-    bool installDirectoryCreated = false;
+    /* Folders of many programs. Only what lies directly in them counts. */
+    std::vector<std::wstring> shared;
+    std::vector<Object> objects;
+    Object registration{Kind::Registration, std::wstring(), std::wstring()};
 };
 
 enum class Found
@@ -37,12 +55,28 @@ enum class Found
     Link,
 };
 
+enum class Removal
+{
+    Removed,
+    Absent,
+    NotOurs,
+    NotEmpty,
+};
+
+enum class KeyState
+{
+    Absent,
+    Unfinished, /* Made by lntget, which was stopped before the program got any file */
+    Other,
+};
+
 /* A Win32 error, or zero, and the place where it happened */
 struct Outcome
 {
     unsigned long error = 0;
     std::wstring path;
     unsigned long cleanupError = 0;
+    std::wstring cleanupPath;
 
     explicit operator bool() const { return error == 0; }
 };
@@ -53,35 +87,34 @@ class Places
 public:
     virtual ~Places() = default;
     virtual unsigned long Look(const std::wstring &path, Found &found) = 0;
-    /* One handle for the check and the removal. A file that the record does not prove stays, which is no error. */
-    virtual unsigned long RemoveFile(const std::wstring &path, const std::wstring &record) = 0;
-    /* Only an empty one */
-    virtual unsigned long RemoveFolder(const std::wstring &path) = 0;
-    virtual unsigned long RemoveTree(const std::wstring &path) = 0;
-    /* These never replace anything; the record gets the identity that the moved file has in its new place */
-    virtual unsigned long MakeFolder(const std::wstring &path) = 0;
-    virtual unsigned long Move(const std::wstring &source, const std::wstring &target) = 0;
-    virtual unsigned long MoveFile(const std::wstring &source, const std::wstring &target, std::wstring &record) = 0;
-    virtual unsigned long MakeStartLink(const std::wstring &link, const std::wstring &target, std::wstring &record) = 0;
-    virtual unsigned long MakeCommandLink(const std::wstring &link, const std::wstring &target) = 0;
-    /* One handle for the check and the removal. A link that does not lead into the folder stays, which is no error. */
-    virtual unsigned long RemoveCommandLink(const std::wstring &link, const std::wstring &folder) = 0;
-    /* Fails if the registration exists */
-    virtual unsigned long Register(const OwnedFiles &owned) = 0;
-    virtual unsigned long SaveRecords(const OwnedFiles &owned) = 0;
-    virtual unsigned long Unregister() = 0;
+
+    /* The only step that deletes. It compares the record and deletes through one handle. */
+    virtual unsigned long Remove(const Object &object, Removal &removal) = 0;
+
+    /* Each of these makes something new, never replaces, and returns the record of what it made */
+    virtual unsigned long MakeFolder(const std::wstring &path, Object &made) = 0;
+    virtual unsigned long MakeShortcut(const std::wstring &path, const std::wstring &target, Object &made) = 0;
+    virtual unsigned long MakeLink(const std::wstring &path, const std::wstring &target, Object &made) = 0;
+    /* A directory that is in the variable already is not ours */
+    virtual unsigned long MakePathEntry(const std::wstring &directory, Object &made, bool &added) = 0;
+    virtual unsigned long LookKey(KeyState &state, Object &registration) = 0;
+    virtual unsigned long MakeKey(Object &registration) = 0;
+
+    /* Moves the recorded object and no other, without replacing. The record gets the identity of the new place. */
+    virtual unsigned long Move(const Object &source, const std::wstring &target, std::wstring &record) = 0;
+    /* For what is not ours: it only gets another name */
+    virtual unsigned long Rename(const std::wstring &path, const std::wstring &target) = 0;
+
+    /* All records at once */
+    virtual unsigned long Save(const Owned &owned) = 0;
+    /* The rest of the registration. The name comes last, and only with it the program is in the list. */
+    virtual unsigned long Describe(const Owned &owned) = 0;
+    /* What tells that this version is complete */
+    virtual unsigned long Finish(const Owned &owned) = 0;
+
     virtual void Kept(const std::wstring &path) = 0;
     virtual void Renamed(const std::wstring &path, const std::wstring &kept) = 0;
 };
-
-inline bool IsInside(const std::wstring &path, const std::wstring &folder)
-{
-    if (folder.empty() || path.size() <= folder.size() + 1 || path[folder.size()] != L'\\' || path.find(L'/') != std::wstring::npos ||
-        (path + L"\\").find(L"\\..\\", folder.size()) != std::wstring::npos)
-        return false;
-    return std::equal(folder.begin(), folder.end(), path.begin(),
-                      [](wchar_t left, wchar_t right) { return std::towlower(left) == std::towlower(right); });
-}
 
 inline bool IsSamePath(const std::wstring &left, const std::wstring &right)
 {
@@ -90,228 +123,15 @@ inline bool IsSamePath(const std::wstring &left, const std::wstring &right)
     });
 }
 
-inline bool Proves(const std::wstring &record, const std::wstring &current)
+inline bool IsInside(const std::wstring &path, const std::wstring &folder)
 {
-    return !record.empty() && record != NoProof && record == current;
+    return !folder.empty() && path.size() > folder.size() + 1 && path[folder.size()] == L'\\' && path.find(L'/') == std::wstring::npos &&
+           (path + L"\\").find(L"\\..\\", folder.size()) == std::wstring::npos && IsSamePath(path.substr(0, folder.size()), folder);
 }
 
-/* The contents are "size:hash"; the identity tells two files with the same contents apart */
-inline std::wstring MakeRecord(const std::wstring &contents, const std::wstring &identity)
+inline bool IsDirectlyIn(const std::wstring &path, const std::wstring &folder)
 {
-    return identity.empty() ? std::wstring(NoProof) : contents + L":" + identity;
-}
-
-inline std::wstring WithIdentity(const std::wstring &record, const std::wstring &identity)
-{
-    const std::size_t size = record.find(L':');
-    const std::size_t end = size == std::wstring::npos ? size : record.find(L':', size + 1);
-    return end == std::wstring::npos ? std::wstring(NoProof) : MakeRecord(record.substr(0, end), identity);
-}
-
-/* A parent that is a link or cannot be read: what is behind it is not the program's */
-inline bool IsBehindLink(Places &places, const std::wstring &path, const std::wstring &folder)
-{
-    for (std::size_t slash = path.find(L'\\', folder.size() + 1); slash != std::wstring::npos; slash = path.find(L'\\', slash + 1))
-    {
-        Found found = Found::Nothing;
-        if (places.Look(path.substr(0, slash), found) || found == Found::Link)
-            return true;
-    }
-    return false;
-}
-
-/* After an error the rest stays recorded, so that the removal can be tried again */
-inline Outcome RemoveOwnedFiles(Places &places, const OwnedFiles &owned)
-{
-    Found found = Found::Nothing;
-    Outcome outcome;
-    if (owned.location.empty())
-        return outcome;
-    outcome = {places.Look(owned.location, found), owned.location};
-    if (!outcome || found == Found::Nothing)
-        return outcome;
-    if (found != Found::Folder || owned.files.size() != owned.fileRecords.size())
-    {
-        places.Kept(owned.location);
-        return outcome;
-    }
-    for (std::size_t index = 0; index < owned.files.size(); ++index)
-    {
-        const std::wstring &file = owned.files[index];
-        if (!IsInside(file, owned.location) || IsBehindLink(places, file, owned.location))
-        {
-            places.Kept(file);
-            continue;
-        }
-        outcome = {places.Look(file, found), file};
-        if (outcome && found == Found::File)
-            outcome.error = places.RemoveFile(file, owned.fileRecords[index]);
-        else if (outcome && found != Found::Nothing)
-            places.Kept(file);
-        if (!outcome)
-            return outcome;
-    }
-    std::vector<std::wstring> folders = owned.folders;
-    std::sort(folders.begin(), folders.end(),
-              [](const std::wstring &left, const std::wstring &right) { return left.size() > right.size(); });
-    for (const std::wstring &folder : folders)
-    {
-        if (IsInside(folder, owned.location) && !IsBehindLink(places, folder, owned.location) && !places.Look(folder, found) &&
-            found == Found::Folder)
-            places.RemoveFolder(folder);
-    }
-    return Outcome();
-}
-
-/* The files, the Start menu link and the folder itself, but not the registration */
-inline Outcome RemoveOwned(Places &places, const OwnedFiles &owned)
-{
-    Found found = Found::Nothing;
-    Outcome outcome = RemoveOwnedFiles(places, owned);
-    if (outcome && !owned.startLink.empty())
-    {
-        outcome = {places.Look(owned.startLink, found), owned.startLink};
-        if (outcome && found == Found::File)
-            outcome.error = places.RemoveFile(owned.startLink, owned.startLinkRecord);
-        else if (outcome && found != Found::Nothing)
-            places.Kept(owned.startLink);
-    }
-    if (outcome && owned.installDirectoryCreated && !owned.location.empty() && !places.Look(owned.location, found) &&
-        found == Found::Folder)
-        places.RemoveFolder(owned.location);
-    return outcome;
-}
-
-/* A folder of this run alone. What is made in it is ours until it is moved away. */
-struct WorkFolder
-{
-    std::wstring path;
-    std::wstring tree;
-    std::wstring link;
-    std::wstring linkRecord;
-    bool ownsFolder = false;
-    bool ownsTree = false;
-};
-
-inline Outcome OpenWork(Places &places, const std::wstring &path, WorkFolder &work)
-{
-    work.path = path;
-    work.tree = path + L"\\p";
-    work.link = path + L"\\program.lnk";
-    Outcome outcome{places.MakeFolder(path), path};
-    work.ownsFolder = static_cast<bool>(outcome);
-    if (outcome)
-        outcome = {places.MakeFolder(work.tree), work.tree};
-    work.ownsTree = static_cast<bool>(outcome);
-    return outcome;
-}
-
-inline void CloseWork(Places &places, WorkFolder &work)
-{
-    if (work.ownsTree)
-        places.RemoveTree(work.tree);
-    if (!work.linkRecord.empty())
-        places.RemoveFile(work.link, work.linkRecord);
-    if (work.ownsFolder)
-        places.RemoveFolder(work.path);
-    work.ownsTree = work.ownsFolder = false;
-    work.linkRecord.clear();
-}
-
-/* The records are in the registry before each step, so that a removal after a crash knows what is ours */
-inline Outcome PublishNew(Places &places, OwnedFiles &owned, WorkFolder &work)
-{
-    Outcome outcome{places.Register(owned), owned.location};
-    if (!outcome)
-        return outcome;
-    outcome = {places.Move(work.tree, owned.location), owned.location};
-    if (!outcome)
-    {
-        outcome.cleanupError = places.Unregister();
-        return outcome;
-    }
-    work.ownsTree = false;
-
-    outcome = {places.MakeStartLink(work.link, owned.files[0], work.linkRecord), work.link};
-    if (outcome)
-    {
-        owned.startLinkRecord = work.linkRecord;
-        outcome = {places.SaveRecords(owned), owned.startLink};
-    }
-    if (outcome)
-        outcome = {places.MoveFile(work.link, owned.startLink, owned.startLinkRecord), owned.startLink};
-    if (outcome)
-    {
-        const bool changed = owned.startLinkRecord != work.linkRecord;
-        work.linkRecord.clear();
-        if (changed)
-            outcome = {places.SaveRecords(owned), owned.startLink};
-    }
-    if (!outcome)
-    {
-        outcome.cleanupError = RemoveOwned(places, owned).error;
-        if (!outcome.cleanupError)
-            outcome.cleanupError = places.Unregister();
-    }
-    return outcome;
-}
-
-/* What the user changed or added gets a free name beside the new file */
-inline Outcome SetAside(Places &places, const std::wstring &path)
-{
-    constexpr unsigned MaximumKeptVersions = 1000;
-    constexpr unsigned long NameTaken = 183; /* ERROR_ALREADY_EXISTS */
-    for (unsigned number = 1; number <= MaximumKeptVersions; ++number)
-    {
-        const std::wstring kept = path + L".old" + (number == 1 ? std::wstring() : std::to_wstring(number));
-        Found there = Found::Nothing;
-        Outcome outcome{places.Look(kept, there), kept};
-        if (!outcome)
-            return outcome;
-        if (there != Found::Nothing)
-            continue;
-        outcome = {places.Move(path, kept), path};
-        if (outcome)
-            places.Renamed(path, kept);
-        return outcome;
-    }
-    return {NameTaken, path};
-}
-
-inline Outcome MakeFree(Places &places, const std::wstring &path)
-{
-    Found found = Found::Nothing;
-    const Outcome outcome{places.Look(path, found), path};
-    return outcome && found != Found::Nothing ? SetAside(places, path) : outcome;
-}
-
-/* The files of the new version come first in the list, and each keeps the record of the place it got */
-inline Outcome PlaceFiles(Places &places, const std::vector<std::wstring> &folders, std::size_t count, const std::wstring &tree,
-                          OwnedFiles &owned)
-{
-    for (const std::wstring &folder : folders)
-    {
-        Found found = Found::Nothing;
-        Outcome outcome{places.Look(folder, found), folder};
-        if (outcome && found == Found::Folder)
-            continue;
-        if (outcome && found != Found::Nothing)
-            outcome = SetAside(places, folder);
-        if (outcome)
-            outcome = {places.MakeFolder(folder), folder};
-        if (!outcome)
-            return outcome;
-    }
-    for (std::size_t index = 0; index < count; ++index)
-    {
-        const std::wstring &file = owned.files[index];
-        Outcome outcome = MakeFree(places, file);
-        if (outcome)
-            outcome = {places.MoveFile(tree + file.substr(owned.location.size()), file, owned.fileRecords[index]), file};
-        if (!outcome)
-            return outcome;
-    }
-    return Outcome();
+    return IsInside(path, folder) && path.find(L'\\', folder.size() + 1) == std::wstring::npos;
 }
 
 inline bool Holds(const std::vector<std::wstring> &paths, const std::wstring &path)
@@ -319,83 +139,475 @@ inline bool Holds(const std::vector<std::wstring> &paths, const std::wstring &pa
     return std::any_of(paths.begin(), paths.end(), [&path](const std::wstring &other) { return IsSamePath(other, path); });
 }
 
-/*
- * Puts the files of a version in place of those of the previous one, if there is one. Until the end the registry has the records of
- * both, so that a removal after a crash or an error knows all that is ours.
- */
-inline Outcome ReplaceFiles(Places &places, const OwnedFiles *previous, OwnedFiles &owned, WorkFolder &work)
+inline bool Proves(const std::wstring &record, const std::wstring &current)
 {
-    const std::vector<std::wstring> folders = owned.folders;
-    const std::size_t count = owned.files.size();
-    owned.folders.clear();
-    for (const std::wstring &folder : folders)
-    {
-        Found found = Found::Nothing;
-        const Outcome outcome{places.Look(folder, found), folder};
-        if (!outcome)
-            return outcome;
-        if (found != Found::Folder || (previous && Holds(previous->folders, folder)))
-            owned.folders.push_back(folder);
-    }
-
-    OwnedFiles both = owned;
-    if (previous && previous->files.size() == previous->fileRecords.size() && IsSamePath(previous->location, owned.location))
-    {
-        both.files.insert(both.files.end(), previous->files.begin(), previous->files.end());
-        both.fileRecords.insert(both.fileRecords.end(), previous->fileRecords.begin(), previous->fileRecords.end());
-        for (const std::wstring &folder : previous->folders)
-        {
-            if (!Holds(both.folders, folder))
-                both.folders.push_back(folder);
-        }
-    }
-    Outcome outcome{previous ? places.SaveRecords(both) : places.Register(both), owned.location};
-    if (!outcome)
-        return outcome;
-    if (previous)
-        outcome = RemoveOwnedFiles(places, *previous);
-    if (outcome)
-        outcome = PlaceFiles(places, folders, count, work.tree, both);
-    if (outcome)
-    {
-        std::copy(both.fileRecords.begin(), both.fileRecords.begin() + static_cast<std::ptrdiff_t>(count), owned.fileRecords.begin());
-        outcome = {places.SaveRecords(owned), owned.location};
-    }
-    if (outcome)
-        return outcome;
-    if (previous)
-        outcome.cleanupError = places.SaveRecords(both);
-    else
-    {
-        outcome.cleanupError = RemoveOwned(places, both).error;
-        if (!outcome.cleanupError)
-            outcome.cleanupError = places.Unregister();
-    }
-    return outcome;
+    return !record.empty() && record != NoProof && record == current;
 }
 
-/* The recorded links from a common folder into that of the program */
-inline Outcome RemoveCommandLinks(Places &places, const std::vector<std::wstring> &links, const std::wstring &folder)
+/* The identity is "volume:number:created". What comes before it differs by kind, for a file it is "size:hash". */
+inline std::wstring MakeRecord(const std::wstring &contents, const std::wstring &identity)
 {
-    for (const std::wstring &link : links)
+    return identity.empty() ? std::wstring(NoProof) : contents + L":" + identity;
+}
+
+inline std::size_t IdentityStart(const std::wstring &record)
+{
+    std::size_t colon = record.size();
+    for (int part = 0; part < 3; ++part)
+    {
+        colon = colon ? record.rfind(L':', colon - 1) : std::wstring::npos;
+        if (colon == std::wstring::npos)
+            return colon;
+    }
+    return colon;
+}
+
+inline bool HasIdentity(const std::wstring &record, const std::wstring &identity)
+{
+    const std::size_t start = IdentityStart(record);
+    return identity.empty() ? record == NoProof : start != std::wstring::npos && record.compare(start + 1, std::wstring::npos, identity) == 0;
+}
+
+inline std::wstring WithIdentity(const std::wstring &record, const std::wstring &identity)
+{
+    const std::size_t start = IdentityStart(record);
+    return start == std::wstring::npos ? std::wstring(NoProof) : MakeRecord(record.substr(0, start), identity);
+}
+
+/* One line for each object, so that the registry gets all of them in one write */
+inline std::wstring EncodeObject(const Object &object)
+{
+    const wchar_t *const letter = object.kind == Kind::File ? L"F|" : object.kind == Kind::Folder ? L"D|" : object.kind == Kind::Link ? L"L|" : L"P|";
+    return letter + object.record + L"|" + object.path;
+}
+
+inline bool DecodeObject(const std::wstring &line, Object &object)
+{
+    const std::size_t end = line.rfind(L'|');
+    if (line.size() < 2 || line[1] != L'|' || end < 2 || end == std::wstring::npos || end + 1 == line.size())
+        return false;
+    switch (line[0])
+    {
+        case L'F': object.kind = Kind::File; break;
+        case L'D': object.kind = Kind::Folder; break;
+        case L'L': object.kind = Kind::Link; break;
+        case L'P': object.kind = Kind::PathEntry; break;
+        default: return false;
+    }
+    object.record = line.substr(2, end - 2);
+    object.path = line.substr(end + 1);
+    return true;
+}
+
+/* Everything else in the variable stays as it is, character by character */
+inline bool AddToPathText(std::wstring &text, const std::wstring &directory)
+{
+    const auto trimmed = [](std::wstring entry) {
+        while (entry.size() > 3 && (entry.back() == L'\\' || entry.back() == L'/'))
+            entry.pop_back();
+        return entry;
+    };
+    for (std::size_t start = 0, end = 0; end != std::wstring::npos; start = end + 1)
+    {
+        end = text.find(L';', start);
+        if (IsSamePath(trimmed(text.substr(start, end == std::wstring::npos ? end : end - start)), trimmed(directory)))
+            return false;
+    }
+    if (!text.empty() && text.back() != L';')
+        text.push_back(L';');
+    text += directory;
+    return true;
+}
+
+/* Only the very text that was added, and only once: a second one is not ours */
+inline bool CutFromPathText(std::wstring &text, const std::wstring &directory)
+{
+    const std::size_t start = (L";" + text + L";").rfind(L";" + directory + L";");
+    if (directory.empty() || start == std::wstring::npos)
+        return false;
+    if (start)
+        text.erase(start - 1, directory.size() + 1);
+    else
+        text.erase(0, directory.size() + 1);
+    return true;
+}
+
+/* Removed means that the way to the object is free. What lies behind a link or outside the places of the program is not ours. */
+inline Outcome CheckWay(Places &places, const Owned &owned, const Object &object, Removal &state)
+{
+    state = Removal::Removed;
+    if (object.kind == Kind::PathEntry || object.kind == Kind::Registration)
+        return Outcome();
+    if (object.kind != Kind::Folder && std::any_of(owned.shared.begin(), owned.shared.end(), [&object](const std::wstring &folder) {
+            return IsDirectlyIn(object.path, folder);
+        }))
+        return Outcome();
+    if (object.kind == Kind::Folder && IsSamePath(object.path, owned.location))
+        return Outcome();
+    if (!IsInside(object.path, owned.location))
+    {
+        state = Removal::NotOurs;
+        return Outcome();
+    }
+    for (std::size_t slash = owned.location.size(); slash != std::wstring::npos; slash = object.path.find(L'\\', slash + 1))
     {
         Found found = Found::Nothing;
-        Outcome outcome{places.Look(link, found), link};
-        if (outcome && found == Found::Link)
-            outcome.error = places.RemoveCommandLink(link, folder);
-        else if (outcome && found != Found::Nothing)
-            places.Kept(link);
+        const std::wstring parent = object.path.substr(0, slash);
+        const Outcome outcome{places.Look(parent, found), parent, 0, std::wstring()};
         if (!outcome)
             return outcome;
+        if (found != Found::Folder)
+        {
+            state = found == Found::Nothing ? Removal::Absent : Removal::NotOurs;
+            return outcome;
+        }
     }
     return Outcome();
 }
 
-/* Only a link that is recorded and leads into the folder is replaced, anything else gets another name */
-inline Outcome FreeCommandName(Places &places, const std::wstring &link, const std::vector<std::wstring> &recorded, const std::wstring &folder)
+/* The one rule: what lntget made and recorded, and what is still the same, may go. All else stays. */
+inline Outcome RemoveObject(Places &places, const Owned &owned, const Object &object, Removal &removal)
 {
-    const Outcome outcome = Holds(recorded, link) ? RemoveCommandLinks(places, {link}, folder) : Outcome();
-    return outcome ? MakeFree(places, link) : outcome;
+    Outcome outcome = CheckWay(places, owned, object, removal);
+    if (outcome && removal == Removal::Removed)
+        outcome = {places.Remove(object, removal), object.path, 0, std::wstring()};
+    return outcome;
+}
+
+/* After an error the rest stays recorded, so that the removal can be tried again. Left are folders of ours that are not empty. */
+inline Outcome RemoveObjects(Places &places, const Owned &owned, std::vector<Object> *left = nullptr)
+{
+    const auto rank = [](const Object &object) { return object.kind == Kind::Folder ? 1 : object.kind == Kind::PathEntry ? 2 : 0; };
+    std::vector<Object> objects = owned.objects;
+    std::vector<std::wstring> kept;
+    std::stable_sort(objects.begin(), objects.end(), [&rank](const Object &one, const Object &other) {
+        return rank(one) != rank(other) ? rank(one) < rank(other) : rank(one) == 1 && one.path.size() > other.path.size();
+    });
+    Outcome outcome;
+    for (const Object &object : objects)
+    {
+        Removal removal = Removal::Removed;
+        outcome = RemoveObject(places, owned, object, removal);
+        if (!outcome)
+            break;
+        if (removal == Removal::NotEmpty && left)
+            left->push_back(object);
+        if (removal == Removal::NotEmpty || removal == Removal::NotOurs)
+            kept.push_back(object.path);
+    }
+    for (const std::wstring &path : kept)
+    {
+        Found found = Found::Nothing;
+        if (places.Look(path, found) || found != Found::Nothing)
+            places.Kept(path);
+    }
+    return outcome;
+}
+
+/* The registration goes last, and only if nothing failed before */
+inline Outcome Uninstall(Places &places, const Owned &owned)
+{
+    Removal removal = Removal::Removed;
+    Outcome outcome = RemoveObjects(places, owned);
+    if (outcome)
+        outcome = RemoveObject(places, owned, owned.registration, removal);
+    if (outcome && removal == Removal::NotOurs)
+        outcome = {NameTaken, owned.registration.path, 0, std::wstring()};
+    return outcome;
+}
+
+inline void Undo(Places &places, const Owned &owned, Outcome &outcome)
+{
+    const Outcome undone = Uninstall(places, owned);
+    outcome.cleanupError = undone.error;
+    outcome.cleanupPath = undone.path;
+}
+
+/* A folder of this run alone. All that is made in it is recorded at once and goes the same way as all else. */
+struct WorkFolder
+{
+    Owned owned;
+    std::wstring tree;
+    std::wstring parts;
+    unsigned count = 0;
+};
+
+inline Outcome OpenWork(Places &places, const std::wstring &path, WorkFolder &work)
+{
+    work.owned.location = path;
+    work.tree = path + L"\\p";
+    work.parts = path + L"\\n";
+    for (const std::wstring &folder : {path, work.tree, work.parts})
+    {
+        Object made;
+        const Outcome outcome{places.MakeFolder(folder, made), folder, 0, std::wstring()};
+        if (!outcome)
+            return outcome;
+        work.owned.objects.push_back(made);
+    }
+    return Outcome();
+}
+
+inline Outcome CloseWork(Places &places, WorkFolder &work)
+{
+    const Outcome outcome = RemoveObjects(places, work.owned);
+    work.owned.objects.clear();
+    return outcome;
+}
+
+/* Something that is ready in the work folder, and the object that it becomes */
+struct Part
+{
+    Object source;
+    Object object;
+};
+
+inline std::wstring NextPart(WorkFolder &work)
+{
+    return work.parts + L"\\" + std::to_wstring(work.count++);
+}
+
+inline void AddPart(WorkFolder &work, const Object &made, const std::wstring &path, std::vector<Part> &plan)
+{
+    work.owned.objects.push_back(made);
+    plan.push_back({made, {made.kind, path, made.record}});
+}
+
+/* Folders come before what lies in them */
+inline Outcome AddFolderPart(Places &places, WorkFolder &work, const std::wstring &path, std::vector<Part> &plan)
+{
+    Object made;
+    const Outcome outcome{places.MakeFolder(NextPart(work), made), path, 0, std::wstring()};
+    if (outcome)
+        AddPart(work, made, path, plan);
+    return outcome;
+}
+
+inline Outcome AddLinkPart(Places &places, WorkFolder &work, const std::wstring &path, const std::wstring &target, std::vector<Part> &plan)
+{
+    Object made;
+    const Outcome outcome{places.MakeLink(NextPart(work), target, made), path, 0, std::wstring()};
+    if (outcome)
+        AddPart(work, made, path, plan);
+    return outcome;
+}
+
+/* What is there and not ours gets a free name beside the new file */
+inline Outcome MakeFree(Places &places, const std::wstring &path)
+{
+    constexpr unsigned MaximumKeptVersions = 1000;
+    Found found = Found::Nothing;
+    Outcome outcome{places.Look(path, found), path, 0, std::wstring()};
+    if (!outcome || found == Found::Nothing)
+        return outcome;
+    for (unsigned number = 1; number <= MaximumKeptVersions; ++number)
+    {
+        const std::wstring kept = path + L".old" + (number == 1 ? std::wstring() : std::to_wstring(number));
+        outcome = {places.Look(kept, found), kept, 0, std::wstring()};
+        if (!outcome)
+            return outcome;
+        if (found != Found::Nothing)
+            continue;
+        outcome = {places.Rename(path, kept), path, 0, std::wstring()};
+        if (outcome)
+            places.Renamed(path, kept);
+        return outcome;
+    }
+    return {NameTaken, path, 0, std::wstring()};
+}
+
+/* A registration that lntget began and did not finish belongs to no program yet */
+inline Outcome Register(Places &places, Owned &owned)
+{
+    KeyState state = KeyState::Other;
+    const std::wstring &path = owned.registration.path;
+    Outcome outcome{places.LookKey(state, owned.registration), path, 0, std::wstring()};
+    if (outcome && state == KeyState::Other)
+        outcome.error = NameTaken;
+    if (outcome && state == KeyState::Absent)
+        outcome.error = places.MakeKey(owned.registration);
+    if (!outcome)
+        return outcome;
+    outcome.error = places.Save(owned);
+    if (outcome)
+        outcome.error = places.Describe(owned);
+    if (!outcome)
+    {
+        Removal removal = Removal::Removed;
+        const Outcome undone = RemoveObject(places, owned, owned.registration, removal);
+        outcome.cleanupError = undone.error;
+        outcome.cleanupPath = undone.path;
+    }
+    return outcome;
+}
+
+/* A user may have made the folder of a package, but a program that is added needs a new one */
+inline Outcome PlacePart(Places &places, const Owned &owned, const Part &part, bool newFolder, Object &object, bool &placed)
+{
+    Found found = Found::Nothing;
+    const bool root = IsSamePath(object.path, owned.location);
+    placed = false;
+    if (object.kind == Kind::Folder)
+    {
+        Outcome outcome{places.Look(object.path, found), object.path, 0, std::wstring()};
+        if (outcome && root && (found == Found::File || found == Found::Link || (newFolder && found == Found::Folder)))
+            outcome.error = NameTaken;
+        if (!outcome || found == Found::Folder)
+            return outcome;
+    }
+    if (!root)
+    {
+        const Outcome outcome = MakeFree(places, object.path);
+        if (!outcome)
+            return outcome;
+    }
+    const Outcome outcome{places.Move(part.source, object.path, object.record), object.path, 0, std::wstring()};
+    placed = static_cast<bool>(outcome);
+    return outcome;
+}
+
+/*
+ * Puts the parts in place of those of the previous version, if there is one. Before the first step the registry has the records of
+ * both, so that a removal after a crash or an error knows all that is ours. Everything that fails here is undone or stays recorded.
+ */
+inline Outcome Install(Places &places, const Owned *previous, Owned &owned, const std::vector<Part> &plan, bool newFolder)
+{
+    std::vector<Object> planned, kept;
+    Owned old;
+    for (const Part &part : plan)
+        planned.push_back(part.object);
+    owned.objects = planned;
+    if (previous)
+    {
+        owned.registration = previous->registration;
+        owned.objects.insert(owned.objects.end(), previous->objects.begin(), previous->objects.end());
+        old = *previous;
+        old.objects.clear();
+        for (const Object &object : previous->objects)
+            (object.kind == Kind::PathEntry || (object.kind == Kind::File && !IsInside(object.path, previous->location)) ? kept : old.objects)
+                .push_back(object);
+    }
+    Outcome outcome = previous ? Outcome{places.Save(owned), owned.registration.path, 0, std::wstring()} : Register(places, owned);
+    if (!outcome)
+        return outcome;
+
+    if (previous)
+        outcome = RemoveObjects(places, old, &kept);
+    if (outcome)
+    {
+        std::vector<Object> placed;
+        for (std::size_t index = 0; outcome && index < plan.size(); ++index)
+        {
+            bool done = false;
+            outcome = PlacePart(places, owned, plan[index], newFolder, planned[index], done);
+            if (done)
+                placed.push_back(planned[index]);
+        }
+        owned.objects = outcome ? placed : planned;
+        owned.objects.insert(owned.objects.end(), kept.begin(), kept.end());
+    }
+    if (outcome)
+        outcome = {places.Save(owned), owned.registration.path, 0, std::wstring()};
+    if (outcome)
+        return outcome;
+    if (previous)
+    {
+        outcome.cleanupError = places.Save(owned);
+        outcome.cleanupPath = owned.registration.path;
+    }
+    else
+        Undo(places, owned, outcome);
+    return outcome;
+}
+
+/* The link is recorded before it gets its name in the Start menu */
+inline Outcome AddShortcut(Places &places, Owned &owned, WorkFolder &work, const std::wstring &target, const std::wstring &path)
+{
+    Object made;
+    Outcome outcome{places.MakeShortcut(NextPart(work) + L".lnk", target, made), path, 0, std::wstring()};
+    if (outcome)
+    {
+        work.owned.objects.push_back(made);
+        owned.objects.push_back({made.kind, path, made.record});
+        outcome.error = places.Save(owned);
+    }
+    if (outcome)
+        outcome.error = places.Move(made, path, owned.objects.back().record);
+    if (outcome && owned.objects.back().record != made.record)
+        outcome.error = places.Save(owned);
+    return outcome;
+}
+
+/* Only a directory that was not in the variable before is recorded, and that after it was added */
+inline Outcome SetPathEntries(Places &places, Owned &owned, const std::vector<std::wstring> &directories)
+{
+    const auto recorded = [&owned](const std::wstring &directory) {
+        return std::any_of(owned.objects.begin(), owned.objects.end(), [&directory](const Object &object) {
+            return object.kind == Kind::PathEntry && IsSamePath(object.path, directory);
+        });
+    };
+    for (std::size_t index = owned.objects.size(); index--;)
+    {
+        const Object object = owned.objects[index];
+        Removal removal = Removal::Removed;
+        if (object.kind != Kind::PathEntry || Holds(directories, object.path))
+            continue;
+        const Outcome outcome = RemoveObject(places, owned, object, removal);
+        if (!outcome)
+            return outcome;
+        owned.objects.erase(owned.objects.begin() + static_cast<std::ptrdiff_t>(index));
+    }
+    for (const std::wstring &directory : directories)
+    {
+        Object made;
+        bool added = false;
+        Outcome outcome{places.MakePathEntry(directory, made, added), directory, 0, std::wstring()};
+        if (!outcome)
+            return outcome;
+        if (!added || recorded(directory))
+            continue;
+        owned.objects.push_back(made);
+        outcome.error = places.Save(owned);
+        if (!outcome)
+        {
+            Removal removal = Removal::Removed;
+            const Outcome undone = RemoveObject(places, owned, made, removal);
+            outcome.cleanupError = undone.error;
+            outcome.cleanupPath = undone.path;
+            if (undone)
+                owned.objects.pop_back();
+            return outcome;
+        }
+    }
+    return {places.Save(owned), owned.registration.path, 0, std::wstring()};
+}
+
+/* A program that the user adds: a new folder, and a link in the Start menu if there is something to start */
+inline Outcome PublishProgram(Places &places, Owned &owned, WorkFolder &work, const std::vector<Part> &plan, const std::wstring &target,
+                              const std::wstring &shortcut)
+{
+    Outcome outcome = Install(places, nullptr, owned, plan, true);
+    if (!outcome || shortcut.empty())
+        return outcome;
+    outcome = AddShortcut(places, owned, work, target, shortcut);
+    if (!outcome)
+        Undo(places, owned, outcome);
+    return outcome;
+}
+
+/* A package, whose previous version is known or not. A failed upgrade is not undone: it can be tried again, or removed. */
+inline Outcome InstallPackage(Places &places, const Owned *previous, Owned &owned, const std::vector<Part> &plan,
+                              const std::vector<std::wstring> &pathEntries)
+{
+    Outcome outcome = Install(places, previous, owned, plan, false);
+    if (!outcome)
+        return outcome;
+    outcome = SetPathEntries(places, owned, pathEntries);
+    if (outcome)
+        outcome = {places.Finish(owned), owned.registration.path, 0, std::wstring()};
+    if (!outcome && !previous)
+        Undo(places, owned, outcome);
+    return outcome;
 }
 
 } // namespace lntget

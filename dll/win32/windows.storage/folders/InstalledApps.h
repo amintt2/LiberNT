@@ -34,6 +34,7 @@ struct START_LINK
     CStringW Path;
     CStringW Target;
     CStringW Arguments;
+    CStringW Folder;
     CStringW Product;
 };
 
