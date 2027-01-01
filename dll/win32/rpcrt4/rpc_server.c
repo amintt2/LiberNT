@@ -246,6 +246,24 @@ static BOOL is_std_listening(void)
   return listening;
 }
 
+/* The client matches an answer with its context */
+static void set_answer_context(RpcPktHdr *response, USHORT context_id)
+{
+  C_ASSERT(FIELD_OFFSET(RpcPktResponseHdr, context_id) == FIELD_OFFSET(RpcPktFaultHdr, context_id));
+  if (response)
+    response->response.context_id = context_id;
+}
+
+static const RPC_SYNTAX_IDENTIFIER *find_context(const RpcConnection *conn, USHORT context_id)
+{
+  LONG i;
+
+  for (i = 0; i < conn->ContextCount; i++)
+    if (conn->Contexts[i].Id == context_id)
+      return &conn->Contexts[i].Interface;
+  return NULL;
+}
+
 static RPC_STATUS process_mgmt_request(RpcConnection *conn, RpcPktRequestHdr *hdr)
 {
   RpcPktHdr *response;
@@ -258,6 +276,7 @@ static RPC_STATUS process_mgmt_request(RpcConnection *conn, RpcPktRequestHdr *hd
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION, NCA_S_OP_RNG_ERROR);
     if (!response)
       return RPC_S_OUT_OF_RESOURCES;
+    set_answer_context(response, hdr->context_id);
     status = RPCRT4_Send(conn, response, NULL, 0);
     free(response);
     return status;
@@ -268,6 +287,7 @@ static RPC_STATUS process_mgmt_request(RpcConnection *conn, RpcPktRequestHdr *hd
   response = RPCRT4_BuildResponseHeader(NDR_LOCAL_DATA_REPRESENTATION, sizeof(reply));
   if (!response)
     return RPC_S_OUT_OF_RESOURCES;
+  set_answer_context(response, hdr->context_id);
   status = RPCRT4_Send(conn, response, reply, sizeof(reply));
   free(response);
   return status;
@@ -285,6 +305,8 @@ static RPC_STATUS process_bind_packet_no_send(
   RpcResult *results;
 #ifdef __LIBERNT__
   unsigned int left = msg->BufferLength;
+  RpcContext *contexts;
+  LONG accepted = 0;
 #endif
 
   /* validate data */
@@ -322,6 +344,14 @@ static RPC_STATUS process_bind_packet_no_send(
   results = malloc(hdr->num_elements * sizeof(*results));
   if (!results)
     return RPC_S_OUT_OF_RESOURCES;
+#ifdef __LIBERNT__
+  contexts = malloc(hdr->num_elements * sizeof(*contexts));
+  if (!contexts)
+  {
+    free(results);
+    return RPC_S_OUT_OF_RESOURCES;
+  }
+#endif
 
   for (i = 0, ctxt_elem = (RpcContextElement *)msg->Buffer;
        i < hdr->num_elements;
@@ -341,7 +371,8 @@ static RPC_STATUS process_bind_packet_no_send(
               results[i].result = RESULT_ACCEPT;
               results[i].reason = REASON_NONE;
               results[i].transfer_syntax = ctxt_elem->transfer_syntaxes[j];
-              conn->ActiveInterface = ctxt_elem->abstract_syntax;
+              contexts[accepted].Id = ctxt_elem->context_id;
+              contexts[accepted++].Interface = ctxt_elem->abstract_syntax;
           }
           else
           {
@@ -369,8 +400,13 @@ static RPC_STATUS process_bind_packet_no_send(
           results[i].transfer_syntax = ctxt_elem->transfer_syntaxes[j];
 
           /* save the interface for later use */
+#ifdef __LIBERNT__
+          contexts[accepted].Id = ctxt_elem->context_id;
+          contexts[accepted++].Interface = ctxt_elem->abstract_syntax;
+#else
           /* FIXME: save linked list */
           conn->ActiveInterface = ctxt_elem->abstract_syntax;
+#endif
       }
       else if ((sif = RPCRT4_find_interface(NULL, &ctxt_elem->abstract_syntax,
                                             NULL, FALSE)) != NULL)
@@ -396,6 +432,9 @@ static RPC_STATUS process_bind_packet_no_send(
   status = RPCRT4_MakeBinding(&conn->server_binding, conn);
   if (status != RPC_S_OK)
   {
+#ifdef __LIBERNT__
+      free(contexts);
+#endif
       free(results);
       return status;
   }
@@ -407,6 +446,9 @@ static RPC_STATUS process_bind_packet_no_send(
                                          &conn->server_binding->Assoc);
   if (status != RPC_S_OK)
   {
+#ifdef __LIBERNT__
+      free(contexts);
+#endif
       free(results);
       return status;
   }
@@ -419,6 +461,9 @@ static RPC_STATUS process_bind_packet_no_send(
                                            auth_length_out);
       if (status != RPC_S_OK)
       {
+#ifdef __LIBERNT__
+          free(contexts);
+#endif
           free(results);
           return status;
       }
@@ -436,6 +481,18 @@ static RPC_STATUS process_bind_packet_no_send(
       conn->MaxTransmissionSize = hdr->max_tsize;
   else
       status = RPC_S_OUT_OF_RESOURCES;
+
+#ifdef __LIBERNT__
+  /* A refused bind, also by its authentication, leaves no context to call */
+  if (status == RPC_S_OK && accepted)
+  {
+      conn->ActiveInterface = contexts[accepted - 1].Interface;
+      conn->Contexts = contexts;
+      InterlockedExchange(&conn->ContextCount, accepted);
+  }
+  else
+      free(contexts);
+#endif
 
   return status;
 }
@@ -470,6 +527,9 @@ typedef struct _RpcRequestDispatch
   RpcConnection *conn;
   RpcServerInterface *sif;
   RPC_ASYNC_STATE *deferred; /* the stub answers the request itself */
+#ifdef __LIBERNT__
+  USHORT context_id;
+#endif
 } RpcRequestDispatch;
 
 static void release_thread_context_handles(RpcConnection *conn)
@@ -493,6 +553,9 @@ RpcDeferredCall *RPCRT4_DeferCall(RPC_MESSAGE *msg, RPC_ASYNC_STATE *state)
   if (!call) return NULL;
   call->conn = RPCRT4_GrabConnection(dispatch->conn);
   call->sif = dispatch->sif;
+#ifdef __LIBERNT__
+  call->context_id = dispatch->context_id;
+#endif
   call->context_handles = RPCRT4_ExchangeThreadContextHandles(NULL);
   call->request = msg->Buffer;
   msg->Buffer = NULL;
@@ -529,6 +592,9 @@ RPC_STATUS RPCRT4_AnswerDeferredCall(RpcDeferredCall *call, RPC_MESSAGE *msg, RP
 
   if (response)
   {
+#ifdef __LIBERNT__
+    set_answer_context(response, call->context_id);
+#endif
     /* a client that has gone does not make the answer fail */
     if (RPCRT4_Send(call->conn, response, fault ? NULL : msg->Buffer, fault ? 0 : msg->BufferLength) != RPC_S_OK)
       WARN("the client of %p has gone\n", call);
@@ -554,12 +620,18 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
   UUID *object_uuid;
   RpcRequestDispatch dispatch = { conn };
   void *buf = msg->Buffer;
+#ifdef __LIBERNT__
+  const RPC_SYNTAX_IDENTIFIER *iface;
+#endif
 
   /* fail if the connection isn't bound with an interface */
   if (UuidIsNil(&conn->ActiveInterface.SyntaxGUID, &status)) {
     /* FIXME: should send BindNack instead */
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        status);
+#ifdef __LIBERNT__
+    set_answer_context(response, hdr->context_id);
+#endif
 
     RPCRT4_Send(conn, response, NULL, 0);
     free(response);
@@ -567,7 +639,20 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
   }
 
 #ifdef __LIBERNT__
-  if (is_mgmt_syntax(&conn->ActiveInterface))
+  iface = find_context(conn, hdr->context_id);
+  if (!iface) {
+    WARN("no context %u on connection %p\n", hdr->context_id, conn);
+    response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION, NCA_S_INVALID_PRES_CONTEXT_ID);
+    if (!response)
+      return RPC_S_OUT_OF_RESOURCES;
+    set_answer_context(response, hdr->context_id);
+    status = RPCRT4_Send(conn, response, NULL, 0);
+    free(response);
+    return status;
+  }
+  dispatch.context_id = hdr->context_id;
+
+  if (is_mgmt_syntax(iface))
     return process_mgmt_request(conn, hdr);
 #endif
 
@@ -577,11 +662,22 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     object_uuid = NULL;
   }
 
+#ifdef __LIBERNT__
+  sif = RPCRT4_find_interface(object_uuid, iface, NULL, TRUE);
+#else
   sif = RPCRT4_find_interface(object_uuid, &conn->ActiveInterface, NULL, TRUE);
+#endif
   if (!sif) {
+#ifdef __LIBERNT__
+    WARN("interface %s no longer registered, returning fault packet\n", debugstr_guid(&iface->SyntaxGUID));
+#else
     WARN("interface %s no longer registered, returning fault packet\n", debugstr_guid(&conn->ActiveInterface.SyntaxGUID));
+#endif
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        NCA_S_UNK_IF);
+#ifdef __LIBERNT__
+    set_answer_context(response, hdr->context_id);
+#endif
 
     RPCRT4_Send(conn, response, NULL, 0);
     free(response);
@@ -605,6 +701,9 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
       WARN("invalid procnum (%d/%d)\n", msg->ProcNum, sif->If->DispatchTable->DispatchTableCount);
       response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                          NCA_S_OP_RNG_ERROR);
+#ifdef __LIBERNT__
+      set_answer_context(response, hdr->context_id);
+#endif
 
       RPCRT4_Send(conn, response, NULL, 0);
       free(response);
@@ -629,6 +728,9 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
 
   /* dispatch */
   RPCRT4_SetThreadCurrentCallHandle(msg->Handle);
+#ifdef __LIBERNT__
+  RPCRT4_SetThreadCurrentInterface(iface);
+#endif
   __TRY {
     if (func) func(msg);
   } __EXCEPT_ALL {
@@ -642,6 +744,9 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
                                        RPC2NCA_STATUS(status));
   } __ENDTRY
     RPCRT4_SetThreadCurrentCallHandle(NULL);
+#ifdef __LIBERNT__
+  RPCRT4_SetThreadCurrentInterface(NULL);
+#endif
   msg->ReservedForRuntime = NULL;
 
   /* release any unmarshalled context handles */
@@ -663,6 +768,9 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
 
   /* send response packet */
   if (response) {
+#ifdef __LIBERNT__
+    set_answer_context(response, hdr->context_id);
+#endif
     status = RPCRT4_Send(conn, response, exception ? NULL : msg->Buffer,
                          exception ? 0 : msg->BufferLength);
     free(response);
@@ -1709,6 +1817,19 @@ static BOOL RPCRT4_group_if_matches(const RpcGroupInterface *gif, const RpcServe
          UuidEqual(gif->HasMgrTypeUuid ? (UUID *)&gif->MgrTypeUuid : NULL, (UUID *)&cif->MgrTypeUuid, &status);
 }
 
+#ifdef __LIBERNT__
+static BOOL connection_uses_interface(RpcConnection *conn, const RPC_SYNTAX_IDENTIFIER *iface)
+{
+  /* The bind sets the contexts on another thread, and the count last */
+  LONG i, count = InterlockedCompareExchange(&conn->ContextCount, 0, 0);
+
+  for (i = 0; i < count; i++)
+    if (!memcmp(&conn->Contexts[i].Interface, iface, sizeof(*iface)))
+      return TRUE;
+  return FALSE;
+}
+#endif
+
 static BOOL RPCRT4_group_has_connections(const RpcInterfaceGroup *group)
 {
   RpcServerProtseq *cps;
@@ -1726,7 +1847,11 @@ static BOOL RPCRT4_group_has_connections(const RpcInterfaceGroup *group)
         PRPC_SERVER_INTERFACE If = group->Ifs[i].IfSpec;
 
         found = group->Ifs[i].Registered &&
+#ifdef __LIBERNT__
+                connection_uses_interface(conn, &If->InterfaceId);
+#else
                 !memcmp(&conn->ActiveInterface, &If->InterfaceId, sizeof(RPC_SYNTAX_IDENTIFIER));
+#endif
       }
       if (found)
         break;
@@ -3072,7 +3197,17 @@ static RPC_STATUS inq_call_attributes( RPC_BINDING_HANDLE ClientBinding, void *a
     attr->CallType = rctNormal;
     attr->CallLocalAddress = NULL;
     attr->OpNum = 0;
+#ifdef __LIBERNT__
+    {
+      const RPC_SYNTAX_IDENTIFIER *iface = RPCRT4_GetThreadCurrentInterface();
+
+      if (!iface || bind != RPCRT4_GetThreadCurrentCallHandle())
+        iface = &bind->FromConn->ActiveInterface;
+      attr->InterfaceUuid = iface->SyntaxGUID;
+    }
+#else
     attr->InterfaceUuid = bind->FromConn->ActiveInterface.SyntaxGUID;
+#endif
     /* FIXME: CallLocalAddress, OpNum and the V3 client ID are not tracked by the server call */
   }
   return result;
