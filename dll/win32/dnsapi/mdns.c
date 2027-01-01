@@ -15,6 +15,7 @@
 #include <debug.h>
 
 #include "mdns.h"
+#include "resolver_net.h"
 
 #define MDNS_PORT 5353
 #define MDNS_GROUP4 0xe00000fb
@@ -27,6 +28,11 @@
 #define MDNS_ANNOUNCE_INTERVAL 1000
 #define MDNS_RESOLVE_TIMEOUT 10000
 #define MDNS_LEGACY_TTL 10
+#define MDNS_MAX_KNOWN 1024
+#define MDNS_MAX_TTL 86400
+#define MDNS_MAX_BURST 64
+#define MDNS_MAX_CONFLICTS 15
+#define MDNS_CONFLICT_DELAY 5000
 
 typedef enum _MDNS_KIND
 {
@@ -70,6 +76,7 @@ typedef struct _MDNS_OPERATION
     ULONGLONG Deadline;
     ULONG Interval;
     ULONG Step;
+    ULONG Conflicts;
     PDNS_RECORDW Known;
     PDNS_SERVICE_INSTANCE Instance;
     BOOL Registered;
@@ -88,6 +95,7 @@ static DWORD MdnsThreadId;
 
 static MDNS_LINK MdnsLinks[MDNS_MAX_LINKS];
 static ULONG MdnsLinkCount;
+static DNS_LINK_PREFIXES MdnsPrefixes;
 
 static
 VOID
@@ -186,6 +194,7 @@ MdnsOpenLinks(WSAEVENT Event)
     ULONG Size = 16384, Error;
 
     MdnsCloseLinks();
+    MdnsPrefixes.Count = 0;
     do
     {
         RtlFreeHeap(RtlGetProcessHeap(), 0, Adapters);
@@ -208,6 +217,8 @@ MdnsOpenLinks(WSAEVENT Event)
         {
             const SOCKADDR *Address = Unicast->Address.lpSockaddr;
 
+            DnsIntAddLinkPrefix(&MdnsPrefixes, Address->sa_family == AF_INET ? Adapter->IfIndex : Adapter->Ipv6IfIndex,
+                                Address, Unicast->OnLinkPrefixLength);
             if (Address->sa_family == AF_INET && !Has4)
             {
                 MdnsOpenLink(AF_INET, Adapter->IfIndex, Address, Unicast->Address.iSockaddrLength, Event);
@@ -263,11 +274,12 @@ MdnsNowSeconds(VOID)
 }
 
 static
-VOID
+ULONG
 MdnsForget(PMDNS_OPERATION Operation, const DNS_RECORDW *Match)
 {
     PDNS_RECORDW *Link = &Operation->Known, Record;
     DWORD Now = MdnsNowSeconds();
+    ULONG Kept = 0;
 
     while ((Record = *Link) != NULL)
     {
@@ -275,12 +287,14 @@ MdnsForget(PMDNS_OPERATION Operation, const DNS_RECORDW *Match)
             !(Match && MdnsSameName(Record->pName, Match->pName) && MdnsSameData(Record, Match)))
         {
             Link = &Record->pNext;
+            Kept++;
             continue;
         }
         *Link = Record->pNext;
         Record->pNext = NULL;
         DnsIntFreeRecordList((PDNS_RECORD)Record);
     }
+    return Kept;
 }
 
 static
@@ -294,12 +308,12 @@ MdnsRemember(PMDNS_OPERATION Operation, PDNS_RECORDW Records)
         if (Operation->Kind != MdnsResolve &&
             (Record->wType != DNS_TYPE_PTR || !MdnsMatches(Record, Operation->Name, Operation->Type)))
             continue;
-        MdnsForget(Operation, Record);
-        if (!Record->dwTtl)
+        if (MdnsForget(Operation, Record) >= MDNS_MAX_KNOWN || !Record->dwTtl)
             continue;
         Copy = (PDNS_RECORDW)DnsRecordCopyEx((PDNS_RECORD)Record, DnsCharSetUnicode, DnsCharSetUnicode);
         if (!Copy)
             continue;
+        Copy->dwTtl = min(Copy->dwTtl, MDNS_MAX_TTL);
         Copy->dwReserved = MdnsNowSeconds();
         Copy->pNext = Operation->Known;
         Operation->Known = Copy;
@@ -630,7 +644,8 @@ MdnsTakeResponse(PMDNS_OPERATION Operation, PMDNS_LINK Link, PMDNS_MESSAGE Messa
                 if (!Renamed)
                     return;
                 Operation->Step = 0;
-                Operation->NextSend = 0;
+                /* RFC 6762 8.1: after fifteen conflicts, wait five seconds before the next probe. */
+                Operation->NextSend = ++Operation->Conflicts > MDNS_MAX_CONFLICTS ? GetTickCount64() + MDNS_CONFLICT_DELAY : 0;
                 return;
             }
         }
@@ -746,14 +761,15 @@ MdnsTakeQuery(PMDNS_OPERATION Operation, PMDNS_LINK Link, PMDNS_MESSAGE Message,
 }
 
 static
-VOID
+BOOL
 MdnsReceive(PMDNS_LINK Link, PUCHAR Packet, PMDNS_MESSAGE Message)
 {
     PMDNS_OPERATION Operation, Next;
     SOCKADDR_INET From;
     INT Length, FromLength;
+    ULONG Count;
 
-    for (;;)
+    for (Count = 0; Count < MDNS_MAX_BURST; Count++)
     {
         FromLength = sizeof(From);
         Length = recvfrom(Link->Socket, (char *)Packet, MDNS_MAX_PACKET, 0, (SOCKADDR *)&From, &FromLength);
@@ -761,8 +777,11 @@ MdnsReceive(PMDNS_LINK Link, PUCHAR Packet, PMDNS_MESSAGE Message)
         {
             if (WSAGetLastError() == WSAECONNRESET || WSAGetLastError() == WSAEMSGSIZE)
                 continue;
-            return;
+            return FALSE;
         }
+        /* RFC 6762 11: neither questions nor answers from outside of the link. */
+        if (!DnsIntIsOnLink(&MdnsPrefixes, Link->Index, &From))
+            continue;
         if (!MdnsParse(Packet, Length, Message))
             continue;
         /* RFC 6762 6: a response from another port is not multicast DNS. */
@@ -782,6 +801,7 @@ MdnsReceive(PMDNS_LINK Link, PUCHAR Packet, PMDNS_MESSAGE Message)
         DnsIntFreeRecordList((PDNS_RECORD)Message->Records);
         Message->Records = NULL;
     }
+    return TRUE;
 }
 
 static
@@ -820,32 +840,35 @@ MdnsThread(PVOID Parameter)
 {
     PMDNS_MESSAGE Message = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*Message));
     PUCHAR Packet = RtlAllocateHeap(RtlGetProcessHeap(), 0, MDNS_MAX_PACKET);
-    HANDLE Events[3] = { Parameter, WSACreateEvent(), CreateEventW(NULL, FALSE, FALSE, NULL) }, Change;
+    HANDLE Events[3] = { Parameter, CreateEventW(NULL, FALSE, FALSE, NULL), WSACreateEvent() }, Change;
     BOOL Ready, Watching = FALSE;
-    DWORD Wait = WAIT_OBJECT_0 + 2;
+    DWORD Wait = WAIT_OBJECT_0 + 1;
     OVERLAPPED Overlapped;
     WSADATA Data;
     ULONG i;
 
-    Ready = Message && Packet && Events[1] != WSA_INVALID_EVENT && Events[2] && !WSAStartup(MAKEWORD(2, 2), &Data);
+    Ready = Message && Packet && Events[1] && Events[2] != WSA_INVALID_EVENT && !WSAStartup(MAKEWORD(2, 2), &Data);
     do
     {
         PMDNS_OPERATION Operation, Next;
         ULONGLONG Now, Due = MAXULONGLONG;
 
-        if (Ready && Wait == WAIT_OBJECT_0 + 2)
-        {
-            RtlZeroMemory(&Overlapped, sizeof(Overlapped));
-            Overlapped.hEvent = Events[2];
-            Watching = NotifyAddrChange(&Change, &Overlapped) == ERROR_IO_PENDING;
-            MdnsOpenLinks(Events[1]);
-            MdnsRestart();
-        }
         if (Ready && Wait == WAIT_OBJECT_0 + 1)
         {
-            WSAResetEvent(Events[1]);
+            RtlZeroMemory(&Overlapped, sizeof(Overlapped));
+            Overlapped.hEvent = Events[1];
+            Watching = NotifyAddrChange(&Change, &Overlapped) == ERROR_IO_PENDING;
+            MdnsOpenLinks(Events[2]);
+            MdnsRestart();
+        }
+        if (Ready && Wait == WAIT_OBJECT_0 + 2)
+        {
+            WSAResetEvent(Events[2]);
             for (i = 0; i < MdnsLinkCount; i++)
-                MdnsReceive(&MdnsLinks[i], Packet, Message);
+            {
+                if (MdnsReceive(&MdnsLinks[i], Packet, Message))
+                    WSASetEvent(Events[2]);
+            }
         }
         Now = GetTickCount64();
         for (Operation = MdnsNextOperation(NULL); Operation; Operation = Next)
@@ -867,10 +890,10 @@ MdnsThread(PVOID Parameter)
     if (Watching)
         CancelIPChangeNotify(&Overlapped);
     MdnsCloseLinks();
-    if (Events[1] != WSA_INVALID_EVENT)
-        WSACloseEvent(Events[1]);
-    if (Events[2])
-        CloseHandle(Events[2]);
+    if (Events[2] != WSA_INVALID_EVENT)
+        WSACloseEvent(Events[2]);
+    if (Events[1])
+        CloseHandle(Events[1]);
     CloseHandle(Events[0]);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Message);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Packet);

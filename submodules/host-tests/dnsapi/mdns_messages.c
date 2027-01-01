@@ -252,8 +252,32 @@ static void TestForeign(void)
     HOST_CHECK(!Outstanding);
 }
 
+static void TestManyRecords(void)
+{
+    static UCHAR packet[12 + 200 * 15 + 1] = { 0, 0, 0x84, 0, 0, 0, 0, 200 };
+    static MDNS_MESSAGE message;
+    PDNS_RECORDW record;
+    int i, count = 0, before = Outstanding;
+
+    for (i = 0; i < 200; i++)
+    {
+        static const UCHAR address[15] = { 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 10, 0, 0, 0 };
+
+        memcpy(packet + 12 + i * 15, address, sizeof(address));
+        packet[12 + i * 15 + 14] = (UCHAR)i;
+    }
+    HOST_CHECK(MdnsParse(packet, 12 + 200 * 15, &message));
+    for (record = message.Records; record; record = record->pNext)
+        HOST_CHECK(((PUCHAR)&record->Data.A.IpAddress)[3] == count++);
+    HOST_CHECK(count == MDNS_MAX_RECORDS);
+    DnsIntFreeRecordList((PDNS_RECORD)message.Records);
+    HOST_CHECK(!MdnsParse(packet, 12 + 200 * 15 - 1, &message) && !message.Records);
+    HOST_CHECK(Outstanding == before);
+}
+
 int main(void)
 {
+    TestManyRecords();
     TestNames();
     TestRoundTrip();
     TestForeign();
