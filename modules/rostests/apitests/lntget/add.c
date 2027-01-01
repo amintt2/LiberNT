@@ -210,6 +210,7 @@ Run(PWSTR CommandLine)
     Startup.dwFlags = STARTF_USESTDHANDLES;
     Startup.hStdOutput = CreateFileW(Join(Path, g_Source, L"output.txt"), GENERIC_READ | GENERIC_WRITE,
                                      FILE_SHARE_READ | FILE_SHARE_WRITE, &Inherit, CREATE_ALWAYS, 0, NULL);
+    Startup.hStdError = Startup.hStdOutput;
     if (CreateProcessW(NULL, CommandLine, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Process))
     {
         if (WaitForSingleObject(Process.hProcess, FIXTURE_DEADLINE_MS) != WAIT_OBJECT_0)
