@@ -746,7 +746,7 @@ DWORD setArpEntry(PMIB_IPNETROW Row)
 
     if (!Row || Row->dwType < MIB_IPNET_TYPE_INVALID || Row->dwType > MIB_IPNET_TYPE_STATIC)
         return ERROR_INVALID_PARAMETER;
-    Address = ntohl(Row->dwAddr);
+    Address = RtlUlongByteSwap(Row->dwAddr);
     if (!(Address >> 24) || Address >> 24 == 127 || Address == INADDR_BROADCAST)
         return ERROR_INVALID_PARAMETER;
     if (Row->dwType != MIB_IPNET_TYPE_INVALID && (!Row->dwPhysAddrLen || Row->dwPhysAddrLen > MAXLEN_PHYSADDR))
