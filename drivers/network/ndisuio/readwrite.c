@@ -53,6 +53,15 @@ NduDispatchRead(PDEVICE_OBJECT DeviceObject,
 
     ASSERT(DeviceObject == GlobalDeviceObject);
 
+    if (AdapterContext == NULL || OpenEntry == NULL)
+    {
+        Irp->IoStatus.Status = STATUS_INVALID_DEVICE_STATE;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+
     if (OpenEntry->WriteOnly)
     {
         Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
@@ -168,6 +177,15 @@ NduDispatchWrite(PDEVICE_OBJECT DeviceObject,
     ULONG BytesCopied = 0;
 
     ASSERT(DeviceObject == GlobalDeviceObject);
+
+    if (AdapterContext == NULL)
+    {
+        Irp->IoStatus.Status = STATUS_INVALID_DEVICE_STATE;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+
+        return STATUS_INVALID_DEVICE_STATE;
+    }
 
     KeAcquireSpinLock(&AdapterContext->Spinlock, &OldIrql);
     if (AdapterContext->Paused)
