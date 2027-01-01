@@ -27,6 +27,9 @@
 #include "errhandlingapi.h"
 
 #include "combase_private.h"
+#ifdef __LIBERNT__
+#include <packagegraph.h>
+#endif
 
 #include "wine/debug.h"
 
@@ -61,6 +64,22 @@ static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out)
         *out = wcsdup(ptr);
         return S_OK;
     }
+
+#ifdef __LIBERNT__
+    {
+        WCHAR *library;
+        LONG error = LntFindPackageGraphClass(classid, &library);
+
+        if (!error)
+        {
+            *out = wcsdup(library);
+            HeapFree(GetProcessHeap(), 0, library);
+            return *out ? S_OK : E_OUTOFMEMORY;
+        }
+        if (error != ERROR_NOT_FOUND)
+            return HRESULT_FROM_WIN32(error);
+    }
+#endif
 
     /* load class registry key */
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\WindowsRuntime\\ActivatableClassId",

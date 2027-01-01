@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT KernelBase
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Reads the properties, applications and dependencies from the manifest of a package
+ * PURPOSE:     Reads the properties, applications, dependencies and classes from the manifest of a package
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -25,7 +25,7 @@
 #define OPTIONAL_NAMESPACE L"http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
 #define HOST_NAMESPACE L"http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
 
-#define KNOWN_DEPTH 3
+#define KNOWN_DEPTH 5
 #define ELEMENT_NAME_SIZE 32
 
 #define INVALID_MANIFEST HRESULT_FROM_WIN32(ERROR_INVALID_DATA)
@@ -39,7 +39,9 @@ typedef struct _MANIFEST_READER
     ULONG Depth;
     /* The elements open at the first levels, empty when they are not from the foundation namespace */
     WCHAR Path[KNOWN_DEPTH][ELEMENT_NAME_SIZE];
-    WCHAR Text[16];
+    WCHAR Text[MAX_PATH];
+    /* The library of the classes in the InProcessServer element that is open */
+    WCHAR Library[MAX_PATH];
 } MANIFEST_READER, *PMANIFEST_READER;
 
 /* The bytes of the manifest for the XML reader. It lives on the stack of ReadPackageManifest, longer than the reader */
@@ -307,6 +309,63 @@ ReadApplication(
     return S_OK;
 }
 
+static
+PWSTR
+DuplicateText(
+    _In_ PCWSTR Text)
+{
+    SIZE_T Size = (wcslen(Text) + 1) * sizeof(WCHAR);
+    PWSTR Copy = HeapAlloc(GetProcessHeap(), 0, Size);
+
+    if (Copy)
+        CopyMemory(Copy, Text, Size);
+    return Copy;
+}
+
+static
+HRESULT
+ReadClass(
+    _Inout_ PMANIFEST_READER Reader)
+{
+    PPACKAGE_MANIFEST Manifest = Reader->Manifest;
+    PMANIFEST_CLASS Class;
+    PCWSTR Name;
+    HRESULT hr;
+
+    hr = GrowArray((PVOID *)&Manifest->Classes, Manifest->ClassCount, sizeof(*Class));
+    if (SUCCEEDED(hr))
+        hr = GetAttribute(Reader->Xml, L"ActivatableClassId", &Name);
+    if (FAILED(hr))
+        return hr;
+    /* The schema has the library before its classes */
+    if (hr != S_OK || !*Name || !Reader->Library[0])
+        return INVALID_MANIFEST;
+    Class = &Manifest->Classes[Manifest->ClassCount++];
+    Class->Name = DuplicateText(Name);
+    Class->Library = DuplicateText(Reader->Library);
+    return Class->Name && Class->Library ? S_OK : E_OUTOFMEMORY;
+}
+
+/* Takes the text of a Path element. A library is always inside the package */
+static
+HRESULT
+ReadLibrary(
+    _Inout_ PMANIFEST_READER Reader)
+{
+    PWSTR Text = Reader->Text + wcsspn(Reader->Text, L" \t\r\n");
+    SIZE_T Length = wcslen(Text);
+
+    /* A full buffer can be a path that was cut */
+    if (Text + Length == Reader->Text + ARRAYSIZE(Reader->Text) - 1)
+        return INVALID_MANIFEST;
+    while (Length && wcschr(L" \t\r\n", Text[Length - 1]))
+        Length--;
+    Text[Length] = UNICODE_NULL;
+    if (!Length || Text[0] == L'\\' || Text[0] == L'/' || wcschr(Text, L':') || wcsstr(Text, L".."))
+        return INVALID_MANIFEST;
+    return StringCchCopyW(Reader->Library, ARRAYSIZE(Reader->Library), Text);
+}
+
 /* Tells whether the reader is directly in the named child of Package */
 static
 BOOL
@@ -315,6 +374,15 @@ IsIn(
     _In_ PCWSTR Section)
 {
     return Reader->Depth == 2 && !wcscmp(Reader->Path[1], Section);
+}
+
+static
+BOOL
+IsInServer(
+    _In_ const MANIFEST_READER *Reader)
+{
+    return Reader->Depth == 4 && !wcscmp(Reader->Path[1], L"Extensions") && !wcscmp(Reader->Path[2], L"Extension") &&
+           !wcscmp(Reader->Path[3], L"InProcessServer");
 }
 
 static
@@ -346,6 +414,10 @@ ReadElement(
         if (!wcscmp(Namespace, OPTIONAL_NAMESPACE) && !wcscmp(Name, L"MainPackageDependency"))
             return ReadMainPackage(Reader);
     }
+    if (Reader->Depth == 3)
+        Reader->Library[0] = UNICODE_NULL;
+    if (IsInServer(Reader) && Foundation && !wcscmp(Name, L"ActivatableClass"))
+        return ReadClass(Reader);
     return S_OK;
 }
 
@@ -383,6 +455,8 @@ ReadEndElement(
     UINT32 Property;
     BOOL Value;
 
+    if (IsInServer(Reader) && !wcscmp(Reader->Path[4], L"Path"))
+        return ReadLibrary(Reader);
     if (!IsIn(Reader, L"Properties"))
         return S_OK;
     if (!wcscmp(Reader->Path[2], L"Framework"))
@@ -434,10 +508,10 @@ ReadNodes(
             Reader->Depth--;
             hr = ReadEndElement(Reader);
         }
-        else if ((Type == XmlNodeType_Text || Type == XmlNodeType_CDATA) && Reader->Depth == KNOWN_DEPTH)
+        else if ((Type == XmlNodeType_Text || Type == XmlNodeType_CDATA) && Reader->Depth <= KNOWN_DEPTH)
         {
             hr = IXmlReader_GetValue(Reader->Xml, &Text, NULL);
-            /* A text that is cut is no Boolean value either way */
+            /* A text that is cut fails where its value matters */
             if (SUCCEEDED(hr))
                 StringCchCatW(Reader->Text, ARRAYSIZE(Reader->Text), Text);
         }
@@ -531,8 +605,16 @@ VOID
 FreePackageManifest(
     _In_opt_ PPACKAGE_MANIFEST Manifest)
 {
+    ULONG Index;
+
     if (!Manifest)
         return;
+    for (Index = 0; Index < Manifest->ClassCount; Index++)
+    {
+        AppxIndexFree(Manifest->Classes[Index].Name);
+        AppxIndexFree(Manifest->Classes[Index].Library);
+    }
+    AppxIndexFree(Manifest->Classes);
     AppxIndexFree(Manifest->Applications);
     AppxIndexFree(Manifest->Dependencies);
     HeapFree(GetProcessHeap(), 0, Manifest);

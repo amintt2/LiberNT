@@ -17,13 +17,22 @@ typedef struct _MANIFEST_DEPENDENCY
     WCHAR Family[APPX_FAMILY_NAME_SIZE];
 } MANIFEST_DEPENDENCY, *PMANIFEST_DEPENDENCY;
 
+/* A Windows Runtime class and the library of the package that implements it, relative to the folder of the package */
+typedef struct _MANIFEST_CLASS
+{
+    PWSTR Name;
+    PWSTR Library;
+} MANIFEST_CLASS, *PMANIFEST_CLASS;
+
 typedef struct _PACKAGE_MANIFEST
 {
     UINT32 Properties;
     ULONG ApplicationCount;
     ULONG DependencyCount;
+    ULONG ClassCount;
     WCHAR (*Applications)[APPLICATION_ID_SIZE];
     PMANIFEST_DEPENDENCY Dependencies;
+    PMANIFEST_CLASS Classes;
     /* The package that an optional package extends; the family is empty when the manifest names no publisher */
     WCHAR MainName[APPX_FAMILY_NAME_SIZE];
     WCHAR MainFamily[APPX_FAMILY_NAME_SIZE];

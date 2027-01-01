@@ -11,12 +11,33 @@
 
 #define FAMILY_NAME L"LiberNT.DependencyTest_3m4fkjhr2ab88"
 #define FULL_NAME L"LiberNT.DependencyTest_2.0.0.0_neutral__3m4fkjhr2ab88"
+#define NEWER_FULL_NAME L"LiberNT.DependencyTest_2.1.0.0_neutral__3m4fkjhr2ab88"
+#define OTHER_FAMILY_NAME L"LiberNT.DependencyOther_3m4fkjhr2ab88"
+#define OTHER_FULL_NAME L"LiberNT.DependencyOther_1.0.0.0_neutral__3m4fkjhr2ab88"
+#define PUBLISHER L"CN=LiberNT Test"
 #define ARTIFACT_KEY L"Software\\LiberNTDependencyTest"
+#define LIBRARY_NAME L"LntDependency.dll"
+#define CLASS_LIBRARY_NAME L"LntDependencyClass.dll"
+#define CLASS_NAME L"LiberNT.DependencyTest.Class"
+#define CHILD_TIMEOUT 60000
+
+#define PACKAGE_START "<Package xmlns=\"" FOUNDATION_NAMESPACE "\"><Properties><Framework>true</Framework></Properties>"
+#define CLASS_MANIFEST \
+    PACKAGE_START "<Extensions><Extension Category=\"windows.activatableClass.inProcessServer\"><InProcessServer>" \
+    "<Path>LntDependencyClass.dll</Path><ActivatableClass ActivatableClassId=\"LiberNT.DependencyTest.Class\" " \
+    "ThreadingModel=\"both\"/></InProcessServer></Extension></Extensions></Package>"
 
 typedef HRESULT (WINAPI *PFN_CREATE)(PSID, PCWSTR, PACKAGE_VERSION, PackageDependencyProcessorArchitectures,
                                      PackageDependencyLifetimeKind, PCWSTR, CreatePackageDependencyOptions, PWSTR *);
 typedef HRESULT (WINAPI *PFN_DELETE)(PCWSTR);
 typedef HRESULT (WINAPI *PFN_ADD)(PCWSTR, INT32, AddPackageDependencyOptions, PACKAGEDEPENDENCY_CONTEXT *, PWSTR *);
+typedef HRESULT (WINAPI *PFN_ADD2)(PCWSTR, INT32, AddPackageDependencyOptions2, PACKAGEDEPENDENCY_CONTEXT *, PWSTR *);
+typedef LONG (WINAPI *PFN_CURRENT_INFO)(UINT32, UINT32 *, BYTE *, UINT32 *);
+typedef HRESULT (WINAPI *PFN_RO_INITIALIZE)(int);
+typedef VOID (WINAPI *PFN_RO_UNINITIALIZE)(VOID);
+typedef HRESULT (WINAPI *PFN_ACTIVATION_FACTORY)(HANDLE, REFIID, PVOID *);
+typedef HRESULT (WINAPI *PFN_CREATE_STRING)(PCWSTR, UINT32, HANDLE *);
+typedef HRESULT (WINAPI *PFN_DELETE_STRING)(HANDLE);
 typedef HRESULT (WINAPI *PFN_REMOVE)(PACKAGEDEPENDENCY_CONTEXT);
 typedef HRESULT (WINAPI *PFN_RESOLVE)(PCWSTR, PWSTR *);
 typedef HRESULT (WINAPI *PFN_CONTEXT_ID)(PACKAGEDEPENDENCY_CONTEXT, PWSTR *);
@@ -27,6 +48,8 @@ typedef HRESULT (WINAPI *PFN_USERS)(PCWSTR, PSID, BOOL, UINT32 *, DWORD **);
 static PFN_CREATE Create;
 static PFN_DELETE Delete;
 static PFN_ADD Add;
+static PFN_ADD2 Add2;
+static PFN_CURRENT_INFO CurrentInfo;
 static PFN_REMOVE Remove;
 static PFN_RESOLVE Resolve;
 static PFN_CONTEXT_ID ContextId;
@@ -84,8 +107,7 @@ TestParameters(VOID)
 
 static
 VOID
-TestGraph(
-    _In_ PCWSTR Folder)
+TestGraph(VOID)
 {
     PACKAGEDEPENDENCY_CONTEXT Context = NULL;
     PACKAGE_VERSION Version = { { 0 } };
@@ -125,18 +147,379 @@ TestGraph(
         ok(Other && !wcscmp(Other, Id), "context of %ls\n", Other ? Other : L"nothing");
         FreeText(Other);
         GetEnvironmentVariableW(L"PATH", Path, ARRAYSIZE(Path));
-        ok(!_wcsnicmp(Path, Folder, wcslen(Folder)), "the package is not searched first\n");
+        ok(!wcscmp(Path, OldPath), "PATH changed\n");
         ok_hex(Users(Id, NULL, FALSE, &Count, &Processes), S_OK);
         ok(Count == 1 && Processes && Processes[0] == GetCurrentProcessId(), "%u processes\n", Count);
         FreeText(Processes);
         OldRevision = Revision();
         ok_hex(Remove(Context), S_OK);
         ok(Revision() != OldRevision, "the revision stays %u\n", OldRevision);
-        GetEnvironmentVariableW(L"PATH", Path, ARRAYSIZE(Path));
-        ok(!wcscmp(Path, OldPath), "PATH was not restored\n");
     }
     ok_hex(Delete(Id), S_OK);
     FreeText(Id);
+}
+
+/* Checks that a search by name finds the library in this folder, or nowhere */
+static
+VOID
+CheckLibrary(
+    _In_opt_ const TEMPORARY_PACKAGE *Package)
+{
+    WCHAR Path[MAX_PATH] = L"", Expected[MAX_PATH + 32];
+    HMODULE Module = LoadLibraryW(LIBRARY_NAME);
+
+    if (!Package)
+    {
+        ok(Module == NULL, "the library is found without its package\n");
+    }
+    else
+    {
+        ok(Module != NULL, "no library: %lu\n", GetLastError());
+        StringCchPrintfW(Expected, ARRAYSIZE(Expected), L"%s\\" LIBRARY_NAME, Package->Folder);
+        GetLongPathNameW(Expected, Expected, ARRAYSIZE(Expected));
+        if (Module && GetModuleFileNameW(Module, Path, ARRAYSIZE(Path)))
+            GetLongPathNameW(Path, Path, ARRAYSIZE(Path));
+        ok(!_wcsicmp(Path, Expected), "%ls instead of %ls\n", Path, Expected);
+    }
+    if (Module)
+        FreeLibrary(Module);
+}
+
+/* Puts a copy of a system library into the package under a name that exists nowhere else */
+static
+VOID
+AddLibrary(
+    _In_ const TEMPORARY_PACKAGE *Package,
+    _In_ PCWSTR Source,
+    _In_ PCWSTR Name)
+{
+    WCHAR From[MAX_PATH], To[MAX_PATH + 32];
+
+    GetSystemDirectoryW(From, ARRAYSIZE(From));
+    StringCchCatW(From, ARRAYSIZE(From), L"\\");
+    StringCchCatW(From, ARRAYSIZE(From), Source);
+    StringCchPrintfW(To, ARRAYSIZE(To), L"%s\\%s", Package->Folder, Name);
+    ok(CopyFileW(From, To, TRUE), "no copy of %ls: %lu\n", Source, GetLastError());
+}
+
+static
+VOID
+RemovePackage(
+    _In_ const TEMPORARY_PACKAGE *Package)
+{
+    static const PCWSTR Names[] = { LIBRARY_NAME, CLASS_LIBRARY_NAME };
+    WCHAR Path[MAX_PATH + 32];
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Names); Index++)
+    {
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\%s", Package->Folder, Names[Index]);
+        DeleteFileW(Path);
+    }
+    RemoveTemporaryPackage(Package);
+}
+
+static
+VOID
+CheckAdded(
+    _In_ UINT32 Expected,
+    _In_opt_ PCWSTR First,
+    _In_opt_ PCWSTR Second)
+{
+    BYTE Buffer[4096];
+    PACKAGE_INFO *Info = (PACKAGE_INFO *)Buffer;
+    UINT32 Size = sizeof(Buffer), Count = 0;
+    LONG Error;
+
+    Error = CurrentInfo(PACKAGE_FILTER_HEAD, &Size, Buffer, &Count);
+    ok(Error == APPMODEL_ERROR_NO_PACKAGE, "the static graph gives %ld\n", Error);
+    Size = sizeof(Buffer);
+    Error = CurrentInfo(PACKAGE_FILTER_DYNAMIC, &Size, Buffer, &Count);
+    if (!Expected)
+    {
+        ok(Error == APPMODEL_ERROR_NO_PACKAGE, "an empty graph gives %ld\n", Error);
+        return;
+    }
+    ok(Error == ERROR_SUCCESS && Count == Expected, "error %ld, %u packages\n", Error, Count);
+    if (Error != ERROR_SUCCESS || Count != Expected)
+        return;
+    ok_wstr(Info[0].packageFullName, First);
+    ok_hex(Info[0].flags, PACKAGE_PROPERTY_FRAMEWORK | PACKAGE_PROPERTY_DYNAMIC);
+    if (Second)
+        ok_wstr(Info[1].packageFullName, Second);
+}
+
+static
+VOID
+TestSearch(
+    _In_ const TEMPORARY_PACKAGE *Package)
+{
+    PACKAGEDEPENDENCY_CONTEXT Context = NULL, OtherContext = NULL;
+    PACKAGE_VERSION Version = { { 0 } };
+    PWSTR Id = NULL, OtherId = NULL;
+    TEMPORARY_PACKAGE Other;
+
+    if (!AddTemporaryPackage(OTHER_FULL_NAME, PUBLISHER, &Other))
+        return;
+    WriteTemporaryManifest(&Other, PACKAGE_START "</Package>");
+    AddLibrary(Package, L"version.dll", LIBRARY_NAME);
+    AddLibrary(&Other, L"version.dll", LIBRARY_NAME);
+
+    CheckLibrary(NULL);
+    CheckAdded(0, NULL, NULL);
+    ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_Process, NULL, 0, &Id), S_OK);
+    ok_hex(Create(NULL, OTHER_FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_Process, NULL, 0, &OtherId), S_OK);
+    if (Id && OtherId)
+    {
+        ok_hex(Add(Id, 0, 0, &Context, NULL), S_OK);
+        CheckLibrary(Package);
+        CheckAdded(1, FULL_NAME, NULL);
+        ok_hex(Add(OtherId, -1, 0, &OtherContext, NULL), S_OK);
+        CheckLibrary(&Other);
+        CheckAdded(2, OTHER_FULL_NAME, FULL_NAME);
+        ok_hex(Remove(OtherContext), S_OK);
+        CheckLibrary(Package);
+        ok_hex(Add(OtherId, 0, 0, &OtherContext, NULL), S_OK);
+        CheckLibrary(Package);
+        ok_hex(Remove(OtherContext), S_OK);
+        ok_hex(Add(OtherId, 0, AddPackageDependencyOptions_PrependIfRankCollision, &OtherContext, NULL), S_OK);
+        CheckLibrary(&Other);
+        ok_hex(Remove(OtherContext), S_OK);
+        ok_hex(Remove(Context), S_OK);
+        CheckLibrary(NULL);
+        CheckAdded(0, NULL, NULL);
+
+        /* LiberNT does not add the packages that a package needs itself, and says so */
+        WriteTemporaryManifest(&Other,
+                               PACKAGE_START "<Dependencies><PackageDependency Name=\"LiberNT.DependencyTest\" "
+                               "MinVersion=\"1.0.0.0\" Publisher=\"CN=LiberNT Test\"/></Dependencies></Package>");
+        ok_hex(Add(OtherId, 0, 0, &OtherContext, NULL), HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+        CheckAdded(0, NULL, NULL);
+        ok_hex(Add2(OtherId, 0, AddPackageDependencyOptions2_SpecifiedPackageFamilyOnly, &OtherContext, NULL), S_OK);
+        CheckAdded(1, OTHER_FULL_NAME, NULL);
+        ok_hex(Remove(OtherContext), S_OK);
+    }
+    if (Id)
+        ok_hex(Delete(Id), S_OK);
+    if (OtherId)
+        ok_hex(Delete(OtherId), S_OK);
+    FreeText(Id);
+    FreeText(OtherId);
+    RemovePackage(&Other);
+}
+
+/* The library is a copy of wintypes.dll, which answers for a class that it does not know */
+static
+VOID
+TestActivation(
+    _In_ const TEMPORARY_PACKAGE *Package)
+{
+    static const GUID IActivationFactoryId = { 0x35, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    HMODULE ComBase = LoadLibraryW(L"combase.dll");
+    PFN_RO_INITIALIZE Initialize = (PFN_RO_INITIALIZE)GetProcAddress(ComBase, "RoInitialize");
+    PFN_RO_UNINITIALIZE Uninitialize = (PFN_RO_UNINITIALIZE)GetProcAddress(ComBase, "RoUninitialize");
+    PFN_ACTIVATION_FACTORY GetFactory = (PFN_ACTIVATION_FACTORY)GetProcAddress(ComBase, "RoGetActivationFactory");
+    PFN_CREATE_STRING CreateString = (PFN_CREATE_STRING)GetProcAddress(ComBase, "WindowsCreateString");
+    PFN_DELETE_STRING DeleteString = (PFN_DELETE_STRING)GetProcAddress(ComBase, "WindowsDeleteString");
+    PACKAGEDEPENDENCY_CONTEXT Context = NULL;
+    PACKAGE_VERSION Version = { { 0 } };
+    PWSTR Id = NULL;
+    PVOID Factory;
+    HANDLE Class;
+
+    ok(Initialize && Uninitialize && GetFactory && CreateString && DeleteString, "combase lacks a function\n");
+    if (!Initialize || !Uninitialize || !GetFactory || !CreateString || !DeleteString)
+        return;
+    AddLibrary(Package, L"wintypes.dll", CLASS_LIBRARY_NAME);
+    ok_hex(Initialize(1), S_OK);
+    ok_hex(CreateString(CLASS_NAME, ARRAYSIZE(CLASS_NAME) - 1, &Class), S_OK);
+
+    ok_hex(GetFactory(Class, &IActivationFactoryId, &Factory), REGDB_E_CLASSNOTREG);
+    ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_Process, NULL, 0, &Id), S_OK);
+    if (Id)
+    {
+        ok_hex(Add(Id, 0, 0, &Context, NULL), S_OK);
+        ok_hex(GetFactory(Class, &IActivationFactoryId, &Factory), CLASS_E_CLASSNOTAVAILABLE);
+        if (Context)
+            ok_hex(Remove(Context), S_OK);
+        ok_hex(GetFactory(Class, &IActivationFactoryId, &Factory), REGDB_E_CLASSNOTREG);
+        ok_hex(Delete(Id), S_OK);
+        FreeText(Id);
+    }
+    DeleteString(Class);
+    Uninitialize();
+    FreeLibrary(ComBase);
+}
+
+static
+VOID
+CheckResolved(
+    _In_ PCWSTR Id,
+    _In_ PCWSTR Expected)
+{
+    PWSTR Name = NULL;
+
+    ok_hex(Resolve(Id, &Name), S_OK);
+    ok(Name && !wcscmp(Name, Expected), "resolved to %ls instead of %ls\n", Name ? Name : L"nothing", Expected);
+    FreeText(Name);
+}
+
+static
+PACKAGEDEPENDENCY_CONTEXT
+AddAs(
+    _In_ PCWSTR Id,
+    _In_ PCWSTR Expected)
+{
+    PACKAGEDEPENDENCY_CONTEXT Context = NULL;
+    PWSTR Name = NULL;
+
+    ok_hex(Add(Id, 0, 0, &Context, &Name), S_OK);
+    ok(Name && !wcscmp(Name, Expected), "added %ls instead of %ls\n", Name ? Name : L"nothing", Expected);
+    FreeText(Name);
+    return Context;
+}
+
+static
+HANDLE
+OpenChildEvent(
+    _In_ PCWSTR Name,
+    _In_ PCSTR Parent)
+{
+    WCHAR FullName[64];
+
+    StringCchPrintfW(FullName, ARRAYSIZE(FullName), L"LntDependency%s.%S", Name, Parent);
+    return CreateEventW(NULL, TRUE, FALSE, FullName);
+}
+
+/* A child uses the older package. With "hold" it ends without giving it up, once the parent has looked */
+static
+VOID
+RunChild(
+    _In_ PCSTR Mode,
+    _In_ PCSTR IdText,
+    _In_ PCSTR Parent)
+{
+    HANDLE Ready = OpenChildEvent(L"Ready", Parent), Leave = OpenChildEvent(L"Leave", Parent);
+    PACKAGEDEPENDENCY_CONTEXT Context;
+    WCHAR Id[64], Path[4096] = L"";
+
+    GetEnvironmentVariableW(L"PATH", Path, ARRAYSIZE(Path));
+    ok(!wcsstr(Path, L"LiberNT.Dependency"), "the child inherits %ls\n", Path);
+    CheckAdded(0, NULL, NULL);
+    CheckLibrary(NULL);
+
+    StringCchPrintfW(Id, ARRAYSIZE(Id), L"%S", IdText);
+    CheckResolved(Id, FULL_NAME);
+    Context = AddAs(Id, FULL_NAME);
+    SetEvent(Ready);
+    if (!strcmp(Mode, "hold"))
+        ok_long(WaitForSingleObject(Leave, CHILD_TIMEOUT), WAIT_OBJECT_0);
+    else if (Context)
+        ok_hex(Remove(Context), S_OK);
+    CloseHandle(Ready);
+    CloseHandle(Leave);
+}
+
+static
+HANDLE
+StartChild(
+    _In_ PCSTR Mode,
+    _In_ PCWSTR Id)
+{
+    PROCESS_INFORMATION Information;
+    STARTUPINFOA Startup = { sizeof(Startup) };
+    CHAR Command[MAX_PATH + 160];
+    PSTR *Arguments;
+
+    winetest_get_mainargs(&Arguments);
+    StringCchPrintfA(Command, ARRAYSIZE(Command), "\"%s\" PackageDependency %s %S %lu", Arguments[0], Mode, Id,
+                     GetCurrentProcessId());
+    if (!CreateProcessA(NULL, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Information))
+    {
+        ok(FALSE, "no child: %lu\n", GetLastError());
+        return NULL;
+    }
+    CloseHandle(Information.hThread);
+    return Information.hProcess;
+}
+
+static
+VOID
+EndChild(
+    _In_opt_ HANDLE Child)
+{
+    DWORD Failures = MAXDWORD;
+
+    if (!Child)
+        return;
+    ok_long(WaitForSingleObject(Child, CHILD_TIMEOUT), WAIT_OBJECT_0);
+    GetExitCodeProcess(Child, &Failures);
+    ok(Failures == 0, "%lu failures in the child\n", Failures);
+    CloseHandle(Child);
+}
+
+/* A newer package arrives while processes use the older one; they keep it until the last of them gives it up */
+static
+VOID
+TestUpgrade(VOID)
+{
+    PACKAGEDEPENDENCY_CONTEXT First, Second;
+    PACKAGE_VERSION Version = { { 0 } };
+    HANDLE Ready, Leave, Child;
+    TEMPORARY_PACKAGE Newer;
+    CHAR Parent[16];
+    PWSTR Id = NULL;
+    HKEY Key;
+
+    StringCchPrintfA(Parent, ARRAYSIZE(Parent), "%lu", GetCurrentProcessId());
+    Ready = OpenChildEvent(L"Ready", Parent);
+    Leave = OpenChildEvent(L"Leave", Parent);
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, ARTIFACT_KEY, 0, NULL, 0, KEY_READ, NULL, &Key, NULL))
+    {
+        ok(FALSE, "no test key\n");
+        return;
+    }
+    RegCloseKey(Key);
+    ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_RegistryKey,
+                  L"HKEY_CURRENT_USER\\" ARTIFACT_KEY, 0, &Id), S_OK);
+    if (Id)
+    {
+        First = AddAs(Id, FULL_NAME);
+        if (AddTemporaryPackage(NEWER_FULL_NAME, PUBLISHER, &Newer))
+        {
+            WriteTemporaryManifest(&Newer, PACKAGE_START "</Package>");
+            CheckResolved(Id, FULL_NAME);
+            EndChild(StartChild("use", Id));
+            CheckResolved(Id, FULL_NAME);
+            Second = AddAs(Id, FULL_NAME);
+            ok_hex(Remove(First), S_OK);
+            CheckResolved(Id, FULL_NAME);
+
+            /* Now the child is the only one left, and it ends without a call */
+            ResetEvent(Ready);
+            Child = StartChild("hold", Id);
+            if (Child)
+                ok_long(WaitForSingleObject(Ready, CHILD_TIMEOUT), WAIT_OBJECT_0);
+            ok_hex(Remove(Second), S_OK);
+            if (Child)
+                CheckResolved(Id, FULL_NAME);
+            SetEvent(Leave);
+            EndChild(Child);
+            CheckResolved(Id, NEWER_FULL_NAME);
+            First = AddAs(Id, NEWER_FULL_NAME);
+            ok_hex(Remove(First), S_OK);
+            RemovePackage(&Newer);
+        }
+        else
+        {
+            ok_hex(Remove(First), S_OK);
+        }
+        ok_hex(Delete(Id), S_OK);
+        FreeText(Id);
+    }
+    RegDeleteKeyW(HKEY_CURRENT_USER, ARTIFACT_KEY);
+    CloseHandle(Ready);
+    CloseHandle(Leave);
 }
 
 static
@@ -183,25 +566,43 @@ START_TEST(PackageDependency)
 {
     HMODULE KernelBase = GetModuleHandleW(L"kernelbase.dll");
     TEMPORARY_PACKAGE Package;
+    PSTR *Arguments;
+    INT ArgumentCount;
 
     Create = (PFN_CREATE)GetProcAddress(KernelBase, "TryCreatePackageDependency");
     Delete = (PFN_DELETE)GetProcAddress(KernelBase, "DeletePackageDependency");
     Add = (PFN_ADD)GetProcAddress(KernelBase, "AddPackageDependency");
+    Add2 = (PFN_ADD2)GetProcAddress(KernelBase, "AddPackageDependency2");
+    CurrentInfo = (PFN_CURRENT_INFO)GetProcAddress(KernelBase, "GetCurrentPackageInfo");
     Remove = (PFN_REMOVE)GetProcAddress(KernelBase, "RemovePackageDependency");
     Resolve = (PFN_RESOLVE)GetProcAddress(KernelBase, "GetResolvedPackageFullNameForPackageDependency");
     ContextId = (PFN_CONTEXT_ID)GetProcAddress(KernelBase, "GetIdForPackageDependencyContext");
     Revision = (PFN_REVISION)GetProcAddress(KernelBase, "GetPackageGraphRevisionId");
     Find = (PFN_FIND)GetProcAddress(KernelBase, "FindPackageDependency");
     Users = (PFN_USERS)GetProcAddress(KernelBase, "GetProcessesUsingPackageDependency");
-    ok(Create && Delete && Add && Remove && Resolve && ContextId && Revision && Find && Users,
+    ok(Create && Delete && Add && Add2 && CurrentInfo && Remove && Resolve && ContextId && Revision && Find && Users,
        "kernelbase lacks a dependency function\n");
-    if (!Create || !Delete || !Add || !Remove || !Resolve || !ContextId || !Revision || !Find || !Users)
+    if (!Create || !Delete || !Add || !Add2 || !CurrentInfo || !Remove || !Resolve || !ContextId || !Revision ||
+        !Find || !Users)
+    {
         return;
+    }
+
+    ArgumentCount = winetest_get_mainargs(&Arguments);
+    if (ArgumentCount >= 5)
+    {
+        RunChild(Arguments[2], Arguments[3], Arguments[4]);
+        return;
+    }
 
     TestParameters();
-    if (!AddTemporaryPackage(FULL_NAME, L"CN=LiberNT Test", &Package))
+    if (!AddTemporaryPackage(FULL_NAME, PUBLISHER, &Package))
         return;
-    TestGraph(Package.Folder);
+    WriteTemporaryManifest(&Package, CLASS_MANIFEST);
+    TestGraph();
+    TestSearch(&Package);
+    TestActivation(&Package);
     TestLifetime();
-    RemoveTemporaryPackage(&Package);
+    TestUpgrade();
+    RemovePackage(&Package);
 }

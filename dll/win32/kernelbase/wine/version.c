@@ -37,6 +37,9 @@
 #include "winternl.h"
 #include "winerror.h"
 #include "appmodel.h"
+#ifdef __LIBERNT__
+#include "../PackageGraph.h"
+#endif
 
 #include "kernelbase.h"
 #include "wine/debug.h"
@@ -1684,6 +1687,8 @@ LONG WINAPI GetCurrentPackageInfo( const UINT32 flags, UINT32 *buffer_size, BYTE
     TRACE( "(%#x %p %p %p)\n", flags, buffer_size, buffer, count );
 
     if (!buffer_size) return ERROR_INVALID_PARAMETER;
+    /* a process without an identity can still have packages from AddPackageDependency */
+    if (flags & PACKAGE_FILTER_DYNAMIC) return GetDynamicPackageInfo( flags, buffer_size, buffer, count );
     return get_package_identity( GetCurrentProcess() );
 #else
     FIXME( "(%#x %p %p %p): stub\n", flags, buffer_size, buffer, count );

@@ -12,8 +12,13 @@
 #include <winternl.h>
 #include <appmodel.h>
 #include <appxindex.h>
+#include <packagegraph.h>
 #include <strsafe.h>
+#include "PackageGraph.h"
+#include "PackageManifest.h"
 #include "PackageNames.h"
+#include "PackageNode.h"
+#include "PackageResolution.h"
 
 #define DEPENDENCY_ID_SIZE 64
 #define DEPENDENCY_USER_KEY L"Software\\LiberNT\\AppModel\\Dependencies"
@@ -48,17 +53,30 @@ typedef struct _DEPENDENCY
     WCHAR Id[DEPENDENCY_ID_SIZE];
 } DEPENDENCY, *PDEPENDENCY;
 
+/* The user for whom a dependency is resolved */
+typedef struct _DEPENDENCY_USER
+{
+    BYTE Sid[SECURITY_MAX_SID_SIZE];
+    WCHAR Text[APPX_INDEX_NAME_SIZE];
+} DEPENDENCY_USER, *PDEPENDENCY_USER;
+
 /* A member of the package graph; its address is the context that the caller gets */
 typedef struct _GRAPH_ENTRY
 {
     struct _GRAPH_ENTRY *Next;
     INT32 Rank;
-    PVOID DirectoryCookie;
+    /* Other processes can use the dependency too */
+    BOOL Shared;
     HANDLE UseEvent;
-    PWSTR Path;
+    PPACKAGE_NODE Node;
+    PPACKAGE_MANIFEST Manifest;
+    DEPENDENCY_USER User;
     WCHAR Id[DEPENDENCY_ID_SIZE];
 } GRAPH_ENTRY, *PGRAPH_ENTRY;
 
+/* Held while a dependency is resolved and the result recorded; taken before the lock of the user and DependencyLock */
+static SRWLOCK ResolutionLock = SRWLOCK_INIT;
+/* Guards the lists below. The loader takes it for every search, so nothing is loaded while it is held */
 static SRWLOCK DependencyLock = SRWLOCK_INIT;
 static PDEPENDENCY ProcessDependencies;
 static PGRAPH_ENTRY PackageGraph;
@@ -446,25 +464,37 @@ ArchitectureFlag(
     }
 }
 
+/* A dependency of the system is resolved for the user who asks */
+static
+LONG
+ReadDependencyUser(
+    _In_ const DEPENDENCY_CRITERIA *Criteria,
+    _Out_ PDEPENDENCY_USER User)
+{
+    LONG Error = ERROR_SUCCESS;
+
+    if (!Criteria->User[0])
+        Error = ReadCurrentUser(User->Sid);
+    else if (!CopySid(sizeof(User->Sid), User->Sid, (PSID)Criteria->User))
+        Error = GetLastError();
+    return Error == ERROR_SUCCESS ? SidToText(User->Sid, User->Text) : Error;
+}
+
 /* Finds the newest package of the family that meets the criteria; without one *FullName is NULL */
 static
 LONG
 ResolveCriteria(
     _In_ const DEPENDENCY_CRITERIA *Criteria,
+    _In_ const DEPENDENCY_USER *User,
     _Outptr_result_maybenull_ PWSTR *FullName)
 {
-    union
-    {
-        PACKAGE_ID Id;
-        BYTE Space[1024];
-    } Buffer;
-    WCHAR Sid[APPX_INDEX_NAME_SIZE], Family[APPX_FAMILY_NAME_SIZE];
+    PACKAGE_ID_BUFFER Buffer;
+    WCHAR Family[APPX_FAMILY_NAME_SIZE];
     ULONG Architectures = Criteria->Architectures, Index;
     PCWSTR Best = NULL;
     ULONGLONG BestVersion = 0;
     PAPPX_NAME_LIST Names;
     SYSTEM_INFO Info;
-    UINT32 Size;
     LONG Error;
 
     *FullName = NULL;
@@ -474,17 +504,14 @@ ResolveCriteria(
         Architectures = PackageDependencyProcessorArchitectures_Neutral | ArchitectureFlag(Info.wProcessorArchitecture);
     }
 
-    Error = Criteria->User[0] ? SidToText((PSID)Criteria->User, Sid) : AppxIndexCurrentUser(Sid);
-    if (Error == ERROR_SUCCESS)
-        Error = AppxIndexListUser(Sid, &Names);
+    Error = AppxIndexListUser(User->Text, &Names);
     if (Error != ERROR_SUCCESS)
         return Error;
     for (Index = 0; Index < Names->Count; Index++)
     {
-        Size = sizeof(Buffer);
         if (!AppxNameFamily(Names->Names[Index], Family) ||
             CompareStringOrdinal(Family, -1, Criteria->Family, -1, TRUE) != CSTR_EQUAL ||
-            PackageIdFromFullName(Names->Names[Index], 0, &Size, Buffer.Space) != ERROR_SUCCESS ||
+            ParsePackageId(Names->Names[Index], &Buffer) != ERROR_SUCCESS ||
             !(ArchitectureFlag(Buffer.Id.processorArchitecture) & Architectures) ||
             Buffer.Id.version.Version < Criteria->MinVersion ||
             (Best && Buffer.Id.version.Version <= BestVersion))
@@ -504,6 +531,105 @@ ResolveCriteria(
     return Error;
 }
 
+/* A package that was removed or replaced in its folder cannot stay the resolution */
+static
+BOOL
+IsStillStaged(
+    _In_ PCWSTR FullName,
+    _In_ const DEPENDENCY_CRITERIA *Criteria)
+{
+    WCHAR Family[APPX_FAMILY_NAME_SIZE];
+    PWSTR Path;
+
+    if (!IsValidPackageFullName(FullName) || !AppxNameFamily(FullName, Family) ||
+        CompareStringOrdinal(Family, -1, Criteria->Family, -1, TRUE) != CSTR_EQUAL ||
+        AppxIndexReadStagedPath(FullName, &Path) != ERROR_SUCCESS)
+    {
+        return FALSE;
+    }
+    AppxIndexFree(Path);
+    return TRUE;
+}
+
+/* Gives the graph entry of this process for the dependency, or NULL. The caller holds DependencyLock */
+static
+PGRAPH_ENTRY
+FindUse(
+    _In_ PCWSTR Id,
+    _In_ const DEPENDENCY_USER *User)
+{
+    PGRAPH_ENTRY Entry;
+
+    for (Entry = PackageGraph; Entry; Entry = Entry->Next)
+    {
+        if (!wcscmp(Entry->Id, Id) && EqualSid(Entry->User.Sid, (PSID)User->Sid))
+            break;
+    }
+    return Entry;
+}
+
+/*
+ * Resolves the dependency to the package that is in use for it, and only without one to the newest package.
+ * The caller holds ResolutionLock and for a shared dependency the lock of the user.
+ */
+static
+LONG
+ResolveDependency(
+    _In_ const DEPENDENCY *Dependency,
+    _In_ const DEPENDENCY_USER *User,
+    _Outptr_result_maybenull_ PWSTR *FullName)
+{
+    PGRAPH_ENTRY Entry;
+    LONG Error = ERROR_SUCCESS;
+
+    *FullName = NULL;
+    AcquireSRWLockShared(&DependencyLock);
+    Entry = FindUse(Dependency->Id, User);
+    if (Entry && !(*FullName = CopyToHeap(Entry->Node->FullName)))
+        Error = ERROR_NOT_ENOUGH_MEMORY;
+    ReleaseSRWLockShared(&DependencyLock);
+    if (Error == ERROR_SUCCESS && !*FullName &&
+        Dependency->Criteria.LifetimeKind != PackageDependencyLifetimeKind_Process)
+        Error = ReadResolution(User->Text, Dependency->Id, FullName);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    if (*FullName)
+    {
+        if (IsStillStaged(*FullName, &Dependency->Criteria))
+            return ERROR_SUCCESS;
+        AppxIndexFree(*FullName);
+    }
+    return ResolveCriteria(&Dependency->Criteria, User, FullName);
+}
+
+static
+LONG
+LockDependency(
+    _In_ const DEPENDENCY *Dependency,
+    _In_ PDEPENDENCY_USER User,
+    _Out_ PHANDLE Lock)
+{
+    LONG Error = ERROR_SUCCESS;
+
+    *Lock = NULL;
+    AcquireSRWLockExclusive(&ResolutionLock);
+    if (Dependency->Criteria.LifetimeKind != PackageDependencyLifetimeKind_Process)
+        Error = LockResolutions(User->Sid, User->Text, Lock);
+    if (Error != ERROR_SUCCESS)
+        ReleaseSRWLockExclusive(&ResolutionLock);
+    return Error;
+}
+
+static
+VOID
+UnlockDependency(
+    _In_opt_ HANDLE Lock)
+{
+    if (Lock)
+        UnlockResolutions(Lock);
+    ReleaseSRWLockExclusive(&ResolutionLock);
+}
+
 HRESULT
 WINAPI
 TryCreatePackageDependency2(
@@ -519,6 +645,7 @@ TryCreatePackageDependency2(
 {
     WCHAR Sid[APPX_INDEX_NAME_SIZE];
     BOOL SystemScope = (Options & CreatePackageDependencyOptions_ScopeIsSystem) != 0;
+    DEPENDENCY_USER Resolver;
     PDEPENDENCY Dependency;
     PWSTR FullName, Id;
     FILETIME Now;
@@ -567,7 +694,10 @@ TryCreatePackageDependency2(
         Error = LifetimeArtifact ? ERROR_FILE_NOT_FOUND : ERROR_INVALID_PARAMETER;
     if (Error == ERROR_SUCCESS && !(Options & CreatePackageDependencyOptions_DoNotVerifyDependencyResolution))
     {
-        Error = ResolveCriteria(&Dependency->Criteria, &FullName);
+        FullName = NULL;
+        Error = ReadDependencyUser(&Dependency->Criteria, &Resolver);
+        if (Error == ERROR_SUCCESS)
+            Error = ResolveCriteria(&Dependency->Criteria, &Resolver, &FullName);
         if (Error == ERROR_SUCCESS && !FullName)
         {
             FreeDependency(Dependency);
@@ -668,6 +798,8 @@ GetResolvedPackageFullNameForPackageDependency(
     _Outptr_result_maybenull_ PWSTR *PackageFullName)
 {
     PDEPENDENCY Dependency;
+    DEPENDENCY_USER User;
+    HANDLE Lock;
     LONG Error;
 
     if (!PackageFullName)
@@ -678,7 +810,14 @@ GetResolvedPackageFullNameForPackageDependency(
     Error = LookupDependency(PackageDependencyId, &Dependency);
     if (Error != ERROR_SUCCESS)
         return HRESULT_FROM_WIN32(Error);
-    Error = ResolveCriteria(&Dependency->Criteria, PackageFullName);
+    Error = ReadDependencyUser(&Dependency->Criteria, &User);
+    if (Error == ERROR_SUCCESS)
+        Error = LockDependency(Dependency, &User, &Lock);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = ResolveDependency(Dependency, &User, PackageFullName);
+        UnlockDependency(Lock);
+    }
     FreeDependency(Dependency);
     return HRESULT_FROM_WIN32(Error);
 }
@@ -693,85 +832,130 @@ GetResolvedPackageFullNameForPackageDependency2(
 }
 
 static
-PWSTR
-ReadPathVariable(
-    _In_ DWORD Extra)
+BOOL
+PrefersSystem32(VOID)
 {
-    DWORD Size = GetEnvironmentVariableW(L"PATH", NULL, 0), Read;
-    PWSTR Text;
-
-    for (;;)
+    struct
     {
-        Text = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, ((SIZE_T)Size + Extra + 1) * sizeof(WCHAR));
-        if (!Text)
-            return NULL;
-        Read = GetEnvironmentVariableW(L"PATH", Text + Extra, Size);
-        if (Read <= Size)
-            return Text;
-        HeapFree(GetProcessHeap(), 0, Text);
-        Size = Read;
-    }
+        ULONG Policy;
+        ULONG Flags;
+    } ImageLoadPolicy = { ProcessImageLoadPolicy, 0 };
+
+    return NT_SUCCESS(NtQueryInformationProcess(NtCurrentProcess(), ProcessMitigationPolicy, &ImageLoadPolicy,
+                                                sizeof(ImageLoadPolicy), NULL)) &&
+           (ImageLoadPolicy.Flags & 4);
 }
 
-/* The loader searches PATH for every program, so the folders of the graph stand at its start, in graph order */
-static
-VOID
-PrependToPath(
-    _In_ PCWSTR Folder)
+/* Puts the folders of the graph, in its order, before the other folders that the loader searches for a library */
+BOOL
+PrependPackageGraph(
+    _Inout_ PWSTR *SearchPath)
 {
-    DWORD Length = lstrlenW(Folder);
-    PWSTR Text = ReadPathVariable(Length + 1);
+    WCHAR System32[MAX_PATH] = L"";
+    PGRAPH_ENTRY Entry;
+    SIZE_T Length;
+    PWSTR Result;
 
-    if (!Text)
-        return;
-    CopyMemory(Text, Folder, Length * sizeof(WCHAR));
-    Text[Length] = L';';
-    SetEnvironmentVariableW(L"PATH", Text);
-    HeapFree(GetProcessHeap(), 0, Text);
-}
+    /* Most processes never add a package; the lists under the lock decide, this only saves taking it */
+    if (!ReadPointerNoFence((PVOID *)&PackageGraph))
+        return TRUE;
+    if (PrefersSystem32())
+        GetSystemDirectoryW(System32, ARRAYSIZE(System32));
 
-static
-VOID
-RemoveFromPath(
-    _In_ PCWSTR Folder)
-{
-    INT Length = lstrlenW(Folder), Part;
-    PWSTR Text = ReadPathVariable(0), Position, End;
-
-    if (!Text)
-        return;
-    for (Position = Text; *Position; Position = End)
+    AcquireSRWLockShared(&DependencyLock);
+    Length = wcslen(System32) + 1 + wcslen(*SearchPath) + 1;
+    for (Entry = PackageGraph; Entry; Entry = Entry->Next)
+        Length += wcslen(Entry->Node->Path) + 1;
+    Result = HeapAlloc(GetProcessHeap(), 0, Length * sizeof(WCHAR));
+    if (Result)
     {
-        End = wcschr(Position, L';');
-        Part = End ? (INT)(End - Position) : lstrlenW(Position);
-        End = Position + Part + (End ? 1 : 0);
-        if (Part == Length && CompareStringOrdinal(Position, Part, Folder, Length, TRUE) == CSTR_EQUAL)
+        StringCchCopyW(Result, Length, System32);
+        if (System32[0])
+            StringCchCatW(Result, Length, L";");
+        for (Entry = PackageGraph; Entry; Entry = Entry->Next)
         {
-            MoveMemory(Position, End, (lstrlenW(End) + 1) * sizeof(WCHAR));
-            SetEnvironmentVariableW(L"PATH", Text);
+            StringCchCatW(Result, Length, Entry->Node->Path);
+            StringCchCatW(Result, Length, L";");
+        }
+        StringCchCatW(Result, Length, *SearchPath);
+    }
+    ReleaseSRWLockShared(&DependencyLock);
+    if (!Result)
+        return FALSE;
+    RtlReleasePath(*SearchPath);
+    *SearchPath = Result;
+    return TRUE;
+}
+
+LONG
+WINAPI
+LntFindPackageGraphClass(
+    _In_ PCWSTR ClassId,
+    _Outptr_ PWSTR *Library)
+{
+    LONG Error = ERROR_NOT_FOUND;
+    PGRAPH_ENTRY Entry;
+    PMANIFEST_CLASS Class;
+    SIZE_T Length;
+    ULONG Index;
+
+    *Library = NULL;
+    AcquireSRWLockShared(&DependencyLock);
+    for (Entry = PackageGraph; Entry && Error == ERROR_NOT_FOUND; Entry = Entry->Next)
+    {
+        for (Index = 0; Index < Entry->Manifest->ClassCount; Index++)
+        {
+            Class = &Entry->Manifest->Classes[Index];
+            if (wcscmp(Class->Name, ClassId))
+                continue;
+            Length = wcslen(Entry->Node->Path) + 1 + wcslen(Class->Library) + 1;
+            *Library = HeapAlloc(GetProcessHeap(), 0, Length * sizeof(WCHAR));
+            if (*Library)
+                StringCchPrintfW(*Library, Length, L"%s\\%s", Entry->Node->Path, Class->Library);
+            Error = *Library ? ERROR_SUCCESS : ERROR_NOT_ENOUGH_MEMORY;
             break;
         }
     }
-    HeapFree(GetProcessHeap(), 0, Text);
+    ReleaseSRWLockShared(&DependencyLock);
+    return Error;
 }
 
-/* Puts the entries from First up to End, which is not included, before the rest of PATH */
-static
-VOID
-PrependGraphRange(
-    _In_opt_ PGRAPH_ENTRY First,
-    _In_opt_ PGRAPH_ENTRY End)
+/* Gives the packages that AddPackageDependency added, in the order of the graph */
+LONG
+GetDynamicPackageInfo(
+    _In_ UINT32 Flags,
+    _Inout_ UINT32 *BufferLength,
+    _Out_writes_bytes_opt_(*BufferLength) BYTE *Buffer,
+    _Out_opt_ UINT32 *Count)
 {
-    PGRAPH_ENTRY Current;
+    PPACKAGE_NODE *Nodes;
+    PGRAPH_ENTRY Entry;
+    UINT32 Total = 0;
+    LONG Error;
 
-    /* From the last entry to the first one; a graph has a handful of entries */
-    while (End != First)
+    if (!Buffer && *BufferLength)
+        return ERROR_INVALID_PARAMETER;
+    AcquireSRWLockShared(&DependencyLock);
+    for (Entry = PackageGraph; Entry; Entry = Entry->Next)
+        Total++;
+    Nodes = HeapAlloc(GetProcessHeap(), 0, max(Total, 1) * sizeof(*Nodes));
+    if (!Total)
     {
-        for (Current = First; Current->Next != End; Current = Current->Next)
-            ;
-        PrependToPath(Current->Path);
-        End = Current;
+        Error = APPMODEL_ERROR_NO_PACKAGE;
     }
+    else if (!Nodes)
+    {
+        Error = ERROR_NOT_ENOUGH_MEMORY;
+    }
+    else
+    {
+        for (Entry = PackageGraph, Total = 0; Entry; Entry = Entry->Next)
+            Nodes[Total++] = Entry->Node;
+        Error = WritePackageNodes(Nodes, Total, Flags, BufferLength, Buffer, Count);
+    }
+    ReleaseSRWLockShared(&DependencyLock);
+    AppxIndexFree(Nodes);
+    return Error;
 }
 
 static
@@ -779,26 +963,25 @@ VOID
 FreeGraphEntry(
     _In_ PGRAPH_ENTRY Entry)
 {
-    if (Entry->DirectoryCookie)
-        LdrRemoveDllDirectory(Entry->DirectoryCookie);
     if (Entry->UseEvent)
         CloseHandle(Entry->UseEvent);
-    AppxIndexFree(Entry->Path);
+    FreePackageNode(Entry->Node);
+    FreePackageManifest(Entry->Manifest);
     HeapFree(GetProcessHeap(), 0, Entry);
 }
 
 static
 LONG
 CreateGraphEntry(
-    _In_ PCWSTR Id,
+    _In_ const DEPENDENCY *Dependency,
+    _In_ const DEPENDENCY_USER *User,
     _In_ PCWSTR FullName,
     _In_ INT32 Rank,
+    _In_ AddPackageDependencyOptions2 Options,
     _Outptr_ PGRAPH_ENTRY *Result)
 {
     WCHAR EventName[ARRAYSIZE(DEPENDENCY_EVENT_FORMAT) + DEPENDENCY_ID_SIZE + 10];
-    UNICODE_STRING Folder;
     PGRAPH_ENTRY Entry;
-    NTSTATUS Status;
     LONG Error;
 
     *Result = NULL;
@@ -806,26 +989,27 @@ CreateGraphEntry(
     if (!Entry)
         return ERROR_NOT_ENOUGH_MEMORY;
     Entry->Rank = Rank;
-    StringCchCopyW(Entry->Id, ARRAYSIZE(Entry->Id), Id);
-    Error = AppxIndexReadStagedPath(FullName, &Entry->Path);
+    Entry->Shared = Dependency->Criteria.LifetimeKind != PackageDependencyLifetimeKind_Process;
+    Entry->User = *User;
+    StringCchCopyW(Entry->Id, ARRAYSIZE(Entry->Id), Dependency->Id);
+    Error = CreatePackageNode(FullName, &Entry->Node);
     if (Error == ERROR_SUCCESS)
+        Error = ReadPackageManifest(Entry->Node->Path, &Entry->Manifest);
+    /* TODO: add the packages that a package with dependencies of its own needs; a framework package has none */
+    if (Error == ERROR_SUCCESS && Entry->Manifest->DependencyCount &&
+        !(Options & AddPackageDependencyOptions2_SpecifiedPackageFamilyOnly))
     {
-        RtlInitUnicodeString(&Folder, Entry->Path);
-        Status = LdrAddDllDirectory(&Folder, &Entry->DirectoryCookie);
-        if (!NT_SUCCESS(Status))
-        {
-            Entry->DirectoryCookie = NULL;
-            Error = RtlNtStatusToDosError(Status);
-        }
+        Error = ERROR_NOT_SUPPORTED;
     }
     if (Error != ERROR_SUCCESS)
     {
         FreeGraphEntry(Entry);
         return Error;
     }
+    Entry->Node->Properties = Entry->Manifest->Properties | PACKAGE_PROPERTY_DYNAMIC;
 
     /* Other processes see by this event that the dependency is in use; the system removes it with the process */
-    StringCchPrintfW(EventName, ARRAYSIZE(EventName), DEPENDENCY_EVENT_FORMAT, Id, GetCurrentProcessId());
+    StringCchPrintfW(EventName, ARRAYSIZE(EventName), DEPENDENCY_EVENT_FORMAT, Dependency->Id, GetCurrentProcessId());
     Entry->UseEvent = CreateEventW(NULL, TRUE, FALSE, EventName);
     *Result = Entry;
     return ERROR_SUCCESS;
@@ -840,9 +1024,11 @@ AddPackageDependency2(
     _Out_ PACKAGEDEPENDENCY_CONTEXT *PackageDependencyContext,
     _Outptr_opt_result_maybenull_ PWSTR *PackageFullName)
 {
-    PGRAPH_ENTRY Entry, Current, *Link;
+    PGRAPH_ENTRY Entry = NULL, *Link;
+    PWSTR FullName = NULL;
     PDEPENDENCY Dependency;
-    PWSTR FullName;
+    DEPENDENCY_USER User;
+    HANDLE Lock;
     LONG Error;
 
     if (PackageDependencyContext)
@@ -859,35 +1045,50 @@ AddPackageDependency2(
     Error = LookupDependency(PackageDependencyId, &Dependency);
     if (Error != ERROR_SUCCESS)
         return HRESULT_FROM_WIN32(Error);
-    Error = ResolveCriteria(&Dependency->Criteria, &FullName);
-    FreeDependency(Dependency);
-    if (Error != ERROR_SUCCESS)
-        return HRESULT_FROM_WIN32(Error);
-    if (!FullName)
-        return STATEREPOSITORY_E_DEPENDENCY_NOT_RESOLVED;
-    Error = CreateGraphEntry(PackageDependencyId, FullName, Rank, &Entry);
+    Error = ReadDependencyUser(&Dependency->Criteria, &User);
+    if (Error == ERROR_SUCCESS)
+        Error = LockDependency(Dependency, &User, &Lock);
     if (Error != ERROR_SUCCESS)
     {
-        AppxIndexFree(FullName);
+        FreeDependency(Dependency);
         return HRESULT_FROM_WIN32(Error);
     }
 
-    AcquireSRWLockExclusive(&DependencyLock);
-    for (Link = &PackageGraph; *Link; Link = &(*Link)->Next)
+    Error = ResolveDependency(Dependency, &User, &FullName);
+    if (Error == ERROR_SUCCESS && FullName)
+        Error = CreateGraphEntry(Dependency, &User, FullName, Rank, Options, &Entry);
+    if (Error == ERROR_SUCCESS && Entry && Entry->Shared)
     {
-        if ((*Link)->Rank > Rank ||
-            ((*Link)->Rank == Rank && (Options & AddPackageDependencyOptions2_PrependIfRankCollision)))
+        Error = WriteResolution(User.Text, Entry->Id, FullName);
+        if (Error != ERROR_SUCCESS)
         {
-            break;
+            FreeGraphEntry(Entry);
+            Entry = NULL;
         }
     }
-    for (Current = PackageGraph; Current != *Link; Current = Current->Next)
-        RemoveFromPath(Current->Path);
-    Entry->Next = *Link;
-    *Link = Entry;
-    PrependGraphRange(PackageGraph, Entry->Next);
-    GraphRevision++;
-    ReleaseSRWLockExclusive(&DependencyLock);
+    if (Entry)
+    {
+        AcquireSRWLockExclusive(&DependencyLock);
+        for (Link = &PackageGraph; *Link; Link = &(*Link)->Next)
+        {
+            if ((*Link)->Rank > Rank ||
+                ((*Link)->Rank == Rank && (Options & AddPackageDependencyOptions2_PrependIfRankCollision)))
+            {
+                break;
+            }
+        }
+        Entry->Next = *Link;
+        *Link = Entry;
+        GraphRevision++;
+        ReleaseSRWLockExclusive(&DependencyLock);
+    }
+    UnlockDependency(Lock);
+    FreeDependency(Dependency);
+    if (!Entry)
+    {
+        AppxIndexFree(FullName);
+        return Error == ERROR_SUCCESS ? STATEREPOSITORY_E_DEPENDENCY_NOT_RESOLVED : HRESULT_FROM_WIN32(Error);
+    }
 
     *PackageDependencyContext = (PACKAGEDEPENDENCY_CONTEXT)Entry;
     if (PackageFullName)
@@ -918,9 +1119,12 @@ RemovePackageDependency(
     _In_ PACKAGEDEPENDENCY_CONTEXT PackageDependencyContext)
 {
     PGRAPH_ENTRY *Link, Entry;
+    BOOL LastUse = FALSE;
+    HANDLE Lock;
 
     if (!PackageDependencyContext)
         return E_INVALIDARG;
+    AcquireSRWLockExclusive(&ResolutionLock);
     AcquireSRWLockExclusive(&DependencyLock);
     for (Link = &PackageGraph; *Link && *Link != (PGRAPH_ENTRY)PackageDependencyContext; Link = &(*Link)->Next)
         ;
@@ -928,10 +1132,17 @@ RemovePackageDependency(
     if (Entry)
     {
         *Link = Entry->Next;
-        RemoveFromPath(Entry->Path);
+        LastUse = !FindUse(Entry->Id, &Entry->User);
         GraphRevision++;
     }
     ReleaseSRWLockExclusive(&DependencyLock);
+    /* Without the lock the record stays until the process ends, which only keeps the version longer */
+    if (LastUse && Entry->Shared && LockResolutions(Entry->User.Sid, Entry->User.Text, &Lock) == ERROR_SUCCESS)
+    {
+        RemoveResolution(Entry->User.Text, Entry->Id);
+        UnlockResolutions(Lock);
+    }
+    ReleaseSRWLockExclusive(&ResolutionLock);
     if (!Entry)
         return E_INVALIDARG;
     FreeGraphEntry(Entry);
@@ -1185,33 +1396,6 @@ FindPackageDependency(
     }
     AppxIndexFree(List.Ids);
     return HRESULT_FROM_WIN32(Error);
-}
-
-static
-LONG
-QueryProcesses(
-    _Outptr_ PSYSTEM_PROCESS_INFORMATION *Processes)
-{
-    ULONG Size = 0x10000;
-    PVOID Buffer;
-    NTSTATUS Status;
-
-    for (;;)
-    {
-        Buffer = HeapAlloc(GetProcessHeap(), 0, Size);
-        if (!Buffer)
-            return ERROR_NOT_ENOUGH_MEMORY;
-        Status = NtQuerySystemInformation(SystemProcessInformation, Buffer, Size, NULL);
-        if (NT_SUCCESS(Status))
-        {
-            *Processes = Buffer;
-            return ERROR_SUCCESS;
-        }
-        HeapFree(GetProcessHeap(), 0, Buffer);
-        if (Status != STATUS_INFO_LENGTH_MISMATCH || Size > MAXLONG / 2)
-            return RtlNtStatusToDosError(Status);
-        Size *= 2;
-    }
 }
 
 HRESULT

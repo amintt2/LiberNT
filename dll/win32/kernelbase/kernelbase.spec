@@ -1579,6 +1579,7 @@
 @ stdcall GetIdForPackageDependencyContext(ptr ptr)
 @ stdcall GetPackageDependencyInformation(wstr ptr ptr ptr ptr ptr ptr ptr ptr)
 @ stdcall GetPackageGraphRevisionId()
+@ stdcall LntFindPackageGraphClass(wstr ptr)
 @ stdcall GetProcessesInVirtualizationContext(wstr ptr ptr)
 @ stdcall GetProcessesUsingPackageDependency(wstr ptr long ptr ptr)
 @ stdcall GetResolvedPackageFullNameForPackageDependency(wstr ptr)

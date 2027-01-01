@@ -39,6 +39,7 @@ add_library(kernelbase MODULE
     PackageNode.c
     PackagePaths.c
     PackageReference.c
+    PackageResolution.c
     PackageVirtualization.c
     PssSnapshot.c
     Security.c
