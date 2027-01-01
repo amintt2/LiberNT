@@ -132,6 +132,7 @@ static BOOL IsAlphabetic(LPCWSTR Text)
 static void InferScript(LANGUAGE_TAG *Tag)
 {
     WCHAR Name[LOCALE_NAME_MAX_LENGTH], Scripts[64];
+    LPCWSTR Script = Scripts;
 
     wcscpy(Name, Tag->Language);
     if (Tag->Region[0] && IsAlphabetic(Tag->Region))
@@ -140,12 +141,17 @@ static void InferScript(LANGUAGE_TAG *Tag)
         wcscat(Name, Tag->Region);
     }
 
-    if ((GetLocaleInfoEx(Name, LOCALE_SSCRIPTS, Scripts, ARRAYSIZE(Scripts)) ||
-         GetLocaleInfoEx(Tag->Language, LOCALE_SSCRIPTS, Scripts, ARRAYSIZE(Scripts))) &&
-        wcscspn(Scripts, L";") == 4)
+    if (!GetLocaleInfoEx(Name, LOCALE_SSCRIPTS, Scripts, ARRAYSIZE(Scripts)) &&
+        !GetLocaleInfoEx(Tag->Language, LOCALE_SSCRIPTS, Scripts, ARRAYSIZE(Scripts)))
     {
-        CopySubtag(Tag->Script, Scripts, 4);
+        return;
     }
+
+    /* The list is in alphabetical order: Hani stands before the script that Chinese is written in, Hans or Hant */
+    if (!wcsncmp(Scripts, L"Hani;Hans", 9) || !wcsncmp(Scripts, L"Hani;Hant", 9))
+        Script += 5;
+    if (wcscspn(Script, L";") == 4)
+        CopySubtag(Tag->Script, Script, 4);
 }
 
 static BOOL ParseTag(LPCWSTR Name, LANGUAGE_TAG *Tag)
