@@ -217,6 +217,15 @@ TestSettings(HANDLE Context)
     ok_hex(pSettings(0, Context, NULL, L"dpiAware", NULL, 0, &Size), STATUS_BUFFER_TOO_SMALL);
     ok(Size == 5, "size %Iu\n", Size);
     ok_hex(pSettings(0, Context, NULL, L"dpiAware", Value, RTL_NUMBER_OF(Value), NULL), STATUS_SUCCESS);
+
+    /* The terminator is written behind a buffer of exactly the length of the value */
+    for (Size = 3; Size < 6; Size++)
+    {
+        memset(Value, 0x55, sizeof(Value));
+        ok_hex(pSettings(0, Context, NULL, L"dpiAware", Value, Size, NULL), Size < 4 ? STATUS_BUFFER_TOO_SMALL : STATUS_SUCCESS);
+        ok(Size < 4 ? Value[0] == 0x5555 : !wcscmp(Value, L"true"), "size %Iu: another value\n", Size);
+        ok(Value[5] == 0x5555, "size %Iu: wrote %#x behind the terminator\n", Size, Value[5]);
+    }
 }
 
 /* The source of a context can be the identity of a shared assembly */
