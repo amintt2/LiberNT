@@ -1491,7 +1491,7 @@ static VOID SetDacl(PCSTR Name, PCWSTR Text);
 static BOOL
 DropBackupRights(VOID)
 {
-    static const PCWSTR Names[] = { SE_BACKUP_NAME, SE_RESTORE_NAME };
+    static const PCWSTR Names[] = { L"SeBackupPrivilege", L"SeRestorePrivilege" };
     TOKEN_PRIVILEGES Privileges = { 1 };
     HANDLE Token;
     ULONG Index;
