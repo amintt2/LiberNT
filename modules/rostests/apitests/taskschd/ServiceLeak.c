@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <initguid.h>
 #include <taskschd.h>
+#include <disposable.h>
 #include <leakcheck.h>
 
 static ITaskService *Connect(void)
@@ -93,46 +94,105 @@ static void TestThreads(void)
     }
 }
 
-static BOOL StopScheduler(void)
+static BOOL QueryScheduler(SC_HANDLE Scheduler, SERVICE_STATUS_PROCESS *Process)
 {
-    SERVICE_STATUS_PROCESS Process;
+    DWORD Size;
+
+    return QueryServiceStatusEx(Scheduler, SC_STATUS_PROCESS_INFO, (BYTE *)Process, sizeof(*Process), &Size);
+}
+
+/* The service ran before the test, so it must run again whatever the test found */
+static void RestoreScheduler(SC_HANDLE Scheduler)
+{
+    SERVICE_STATUS_PROCESS Process = { 0 };
+    DWORD Error = ERROR_SUCCESS, Start = GetTickCount();
+
+    do
+    {
+        if (!QueryScheduler(Scheduler, &Process))
+            Error = GetLastError();
+        else if (Process.dwCurrentState == SERVICE_RUNNING)
+            break;
+        else if (Process.dwCurrentState == SERVICE_STOPPED && !StartServiceW(Scheduler, 0, NULL))
+            Error = GetLastError();
+        Sleep(100);
+    } while (GetTickCount() - Start < 60000);
+    ok(Process.dwCurrentState == SERVICE_RUNNING, "the Task Scheduler was not restored: state %lu, error %lu\n",
+       Process.dwCurrentState, Error);
+}
+
+static void TestRestart(ITaskService *Service)
+{
+    SERVICE_STATUS_PROCESS Process = { 0 };
     SC_HANDLE Manager, Scheduler;
     SERVICE_STATUS Status;
     HANDLE Host = NULL;
-    BOOL Stopped = FALSE;
-    DWORD Size, Wait, Start = GetTickCount();
+    DWORD Wait, Start;
 
     Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
-    Scheduler = Manager ? OpenServiceW(Manager, L"Schedule", SERVICE_STOP | SERVICE_QUERY_STATUS) : NULL;
-    if (Scheduler && QueryServiceStatusEx(Scheduler, SC_STATUS_PROCESS_INFO, (BYTE *)&Process, sizeof(Process), &Size))
+    Scheduler = Manager ? OpenServiceW(Manager, L"Schedule", SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS) : NULL;
+    if (Scheduler && QueryScheduler(Scheduler, &Process) && Process.dwCurrentState == SERVICE_RUNNING)
         Host = OpenProcess(SYNCHRONIZE, FALSE, Process.dwProcessId);
     if (!Host)
     {
-        skip("the Task Scheduler process could not be opened: %lu\n", GetLastError());
-    }
-    else if (!ControlService(Scheduler, SERVICE_CONTROL_STOP, &Status))
-    {
-        skip("the Task Scheduler could not be stopped: %lu\n", GetLastError());
+        skip("the Task Scheduler does not run or cannot be opened: state %lu, error %lu\n", Process.dwCurrentState, GetLastError());
     }
     else
     {
-        Wait = WaitForSingleObject(Host, 10000);
-        ok(Wait == WAIT_OBJECT_0, "the Task Scheduler still ran %lu ms after the stop request\n", GetTickCount() - Start);
-        Stopped = Wait == WAIT_OBJECT_0;
-        trace("the Task Scheduler ended after %lu ms\n", GetTickCount() - Start);
-    }
-    if (Host)
+        Start = GetTickCount();
+        if (!ControlService(Scheduler, SERVICE_CONTROL_STOP, &Status))
+        {
+            skip("the Task Scheduler could not be stopped: %lu\n", GetLastError());
+        }
+        else
+        {
+            Wait = WaitForSingleObject(Host, 10000);
+            ok(Wait == WAIT_OBJECT_0, "the Task Scheduler still ran %lu ms after the stop request\n", GetTickCount() - Start);
+            trace("waited %lu ms for the end of the Task Scheduler\n", GetTickCount() - Start);
+            if (Wait == WAIT_OBJECT_0)
+            {
+                ConnectAgain(Service);
+                CheckRootFolder(Service);
+                ConnectAndRelease(NULL);
+            }
+        }
+        /* A stop request that reports an error can still have reached the service */
+        RestoreScheduler(Scheduler);
         CloseHandle(Host);
+    }
     if (Scheduler)
         CloseServiceHandle(Scheduler);
     if (Manager)
         CloseServiceHandle(Manager);
-    return Stopped;
+}
+
+/* Connect starts the service, so this has to be known before the first call */
+static BOOL IsSchedulerRunning(void)
+{
+    SERVICE_STATUS_PROCESS Process = { 0 };
+    SC_HANDLE Manager, Scheduler;
+    BOOL Known;
+
+    Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    Scheduler = Manager ? OpenServiceW(Manager, L"Schedule", SERVICE_QUERY_STATUS) : NULL;
+    Known = Scheduler && QueryScheduler(Scheduler, &Process);
+    if (!Known)
+        skip("the state of the Task Scheduler is unknown: %lu\n", GetLastError());
+    else if (Process.dwCurrentState != SERVICE_RUNNING)
+        skip("the Task Scheduler does not run, state %lu\n", Process.dwCurrentState);
+    if (Scheduler)
+        CloseServiceHandle(Scheduler);
+    if (Manager)
+        CloseServiceHandle(Manager);
+    return Known && Process.dwCurrentState == SERVICE_RUNNING;
 }
 
 START_TEST(ServiceLeak)
 {
     ITaskService *Service;
+
+    if (!IsDisposableMachine() || !IsSchedulerRunning())
+        return;
 
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     TestThreads();
@@ -141,12 +201,7 @@ START_TEST(ServiceLeak)
     if (Service)
     {
         ok_no_leak(ConnectAgain, Service);
-        if (StopScheduler())
-        {
-            ConnectAgain(Service);
-            CheckRootFolder(Service);
-            ConnectAndRelease(NULL);
-        }
+        TestRestart(Service);
         ITaskService_Release(Service);
     }
     CoUninitialize();

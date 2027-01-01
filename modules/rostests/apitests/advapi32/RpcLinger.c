@@ -142,11 +142,25 @@ static void TestExit(PCSTR Program)
     STARTUPINFOA Startup = { sizeof(Startup) };
     PROCESS_INFORMATION Process;
     CHAR CommandLine[MAX_PATH + 32];
-    DWORD Start = GetTickCount(), ExitCode = 0;
+    DWORD Start = GetTickCount(), ExitCode = 0, Wait;
+    HRESULT hr;
+    BOOL Created;
 
-    StringCchPrintfA(CommandLine, ARRAYSIZE(CommandLine), "\"%s\" RpcLinger child", Program);
-    ok(CreateProcessA(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process), "error %lu\n", GetLastError());
-    ok_long(WaitForSingleObject(Process.hProcess, 30000), WAIT_OBJECT_0);
+    hr = StringCchPrintfA(CommandLine, ARRAYSIZE(CommandLine), "\"%s\" RpcLinger child", Program);
+    ok(hr == S_OK, "the command line does not fit: 0x%08lx\n", hr);
+    if (FAILED(hr))
+        return;
+    Created = CreateProcessA(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process);
+    ok(Created, "error %lu\n", GetLastError());
+    if (!Created)
+        return;
+    Wait = WaitForSingleObject(Process.hProcess, 30000);
+    ok_long(Wait, WAIT_OBJECT_0);
+    if (Wait != WAIT_OBJECT_0)
+    {
+        TerminateProcess(Process.hProcess, 1);
+        WaitForSingleObject(Process.hProcess, 5000);
+    }
     ok(GetExitCodeProcess(Process.hProcess, &ExitCode), "error %lu\n", GetLastError());
     ok_long(ExitCode, CHILD_EXIT_CODE);
     ok(GetTickCount() - Start < 4000, "the process ran for %lu ms\n", GetTickCount() - Start);

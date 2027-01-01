@@ -8,6 +8,8 @@
 #include "precomp.h"
 #include <ntsecapi.h>
 #include <sddl.h>
+#include <strsafe.h>
+#include <disposable.h>
 #include <leakcheck.h>
 #include <apitest_iathook.h>
 
@@ -161,22 +163,58 @@ static void Enumerate(void *Context)
     LsaFreeMemory(Accounts);
 }
 
-static void PrivateData(void *Context)
+static void ReadPrivateData(void *Context)
 {
-    LSA_UNICODE_STRING Key, Data;
+    LSA_UNICODE_STRING Data;
     PLSA_UNICODE_STRING Read = NULL;
 
-    RtlInitUnicodeString(&Key, L"L$LsaResultLeak");
     RtlInitUnicodeString(&Data, L"value");
-    if (Context)
-    {
-        ok_ntstatus(LsaStorePrivateData(Policy, &Key, &Data), STATUS_SUCCESS);
-        return;
-    }
-    ok_ntstatus(LsaRetrievePrivateData(Policy, &Key, &Read), STATUS_SUCCESS);
+    ok_ntstatus(LsaRetrievePrivateData(Policy, Context, &Read), STATUS_SUCCESS);
+    ok(Read != NULL, "no value\n");
     if (Read)
         ok(RtlEqualUnicodeString((PUNICODE_STRING)Read, (PUNICODE_STRING)&Data, FALSE), "got %wZ\n", Read);
     LsaFreeMemory(Read);
+}
+
+static NTSTATUS QueryPrivateData(PLSA_UNICODE_STRING Key)
+{
+    PLSA_UNICODE_STRING Read = NULL;
+    NTSTATUS Status = LsaRetrievePrivateData(Policy, Key, &Read);
+
+    LsaFreeMemory(Read);
+    return Status;
+}
+
+static void TestPrivateData(void)
+{
+    LSA_UNICODE_STRING Key, Data;
+    LARGE_INTEGER Counter;
+    WCHAR Name[80];
+    NTSTATUS Status;
+
+    if (!IsDisposableMachine())
+        return;
+
+    QueryPerformanceCounter(&Counter);
+    StringCchPrintfW(Name, ARRAYSIZE(Name), L"L$LsaResultLeak-%lx-%lx-%I64x", GetCurrentProcessId(), GetTickCount(), Counter.QuadPart);
+    RtlInitUnicodeString(&Key, Name);
+    RtlInitUnicodeString(&Data, L"value");
+
+    /* Only a name that did not exist is ours to write and delete */
+    Status = QueryPrivateData(&Key);
+    ok_ntstatus(Status, STATUS_OBJECT_NAME_NOT_FOUND);
+    if (Status != STATUS_OBJECT_NAME_NOT_FOUND)
+        return;
+
+    Status = LsaStorePrivateData(Policy, &Key, &Data);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+        ok_no_leak(ReadPrivateData, &Key);
+
+    /* A failed store can leave a part behind */
+    Status = LsaStorePrivateData(Policy, &Key, NULL);
+    ok(Status == STATUS_SUCCESS || Status == STATUS_OBJECT_NAME_NOT_FOUND, "%ls was not deleted: 0x%08lx\n", Name, Status);
+    ok_ntstatus(QueryPrivateData(&Key), STATUS_OBJECT_NAME_NOT_FOUND);
 }
 
 static void AccountNames(void *Context)
@@ -390,7 +428,6 @@ START_TEST(LsaResultLeak)
 {
     LSA_OBJECT_ATTRIBUTES Attributes = { sizeof(Attributes) };
     PSID Unknown = NULL;
-    LSA_UNICODE_STRING Key;
 
     ok_ntstatus(LsaOpenPolicy(NULL, &Attributes, POLICY_ALL_ACCESS, &Policy), STATUS_SUCCESS);
     ok(ConvertStringSidToSidW(L"S-1-5-32-544", &Administrators), "error %lu\n", GetLastError());
@@ -404,13 +441,10 @@ START_TEST(LsaResultLeak)
     ok_no_leak(LookupNames, NULL);
     ok_no_leak(QueryPolicy, NULL);
     ok_no_leak(Enumerate, NULL);
-    PrivateData(Policy);
-    ok_no_leak(PrivateData, NULL);
     ok_no_leak(AccountNames, NULL);
     HookNoMemory();
+    TestPrivateData();
 
-    RtlInitUnicodeString(&Key, L"L$LsaResultLeak");
-    LsaStorePrivateData(Policy, &Key, NULL);
     LocalFree(Unknown);
     LocalFree(Administrators);
     LsaClose(Policy);
