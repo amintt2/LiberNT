@@ -600,6 +600,7 @@ extern void func_o_console(void);
 extern void func_SpawnEnvironment(void);
 extern void func_o_process(void);
 extern void func_o_gamma(void);
+extern void func_o_exponent(void);
 
 const struct test winetest_testlist[] =
 {
@@ -1199,5 +1200,6 @@ const struct test winetest_testlist[] =
     { "SpawnEnvironment", func_SpawnEnvironment },
     { "o_process", func_o_process },
     { "o_gamma", func_o_gamma },
+    { "o_exponent", func_o_exponent },
     { 0, 0 }
 };

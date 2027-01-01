@@ -580,6 +580,7 @@ search_lfind.c
     SpawnEnvironment.c
     o_process.c
     o_gamma.c
+    o_exponent.c
     testlist.c
     _mbctohira_l.c
 )
