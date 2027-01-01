@@ -8213,16 +8213,6 @@ void WINAPI MFHeapFree(void *p)
     HeapFree(GetProcessHeap(), 0, p);
 }
 
-/***********************************************************************
- *      MFCreateMFByteStreamOnStreamEx (mfplat.@)
- */
-HRESULT WINAPI MFCreateMFByteStreamOnStreamEx(IUnknown *stream, IMFByteStream **bytestream)
-{
-    FIXME("(%p, %p): stub\n", stream, bytestream);
-
-    return E_NOTIMPL;
-}
-
 static HRESULT WINAPI system_clock_QueryInterface(IMFClock *iface, REFIID riid, void **obj)
 {
     TRACE("%p, %s, %p.\n", iface, debugstr_guid(riid), obj);
@@ -10268,5 +10258,52 @@ HRESULT WINAPI MFDeserializeAttributesFromStream(IMFAttributes *attr, DWORD opti
 {
     FIXME("%p %lx %p: stub!\n", attr, options, stream);
     return E_NOTIMPL;
+}
+#endif
+
+#ifdef __LIBERNT__
+/***********************************************************************
+ *      MFGetDXGIDeviceManageMode (mfplat.@)
+ */
+HRESULT WINAPI MFGetDXGIDeviceManageMode(IUnknown *manager, MF_DXGI_DEVICE_MANAGER_MODE *mode)
+{
+    IMFDXGIDeviceManager *device_manager;
+    IUnknown *device;
+    HANDLE handle;
+    HRESULT hr;
+
+    TRACE("%p, %p.\n", manager, mode);
+
+    if (!manager || !mode)
+        return E_POINTER;
+    *mode = MF_DXGI_DEVICE_MANAGER_MODE_INVALID;
+    if (FAILED(hr = IUnknown_QueryInterface(manager, &IID_IMFDXGIDeviceManager, (void **)&device_manager)))
+        return hr;
+    if (SUCCEEDED(hr = IMFDXGIDeviceManager_OpenDeviceHandle(device_manager, &handle)))
+    {
+        if (SUCCEEDED(hr = IMFDXGIDeviceManager_GetVideoService(device_manager, handle, &IID_ID3D11Device, (void **)&device)))
+            *mode = MF_DXGI_DEVICE_MANAGER_MODE_D3D11;
+        else if (SUCCEEDED(hr = IMFDXGIDeviceManager_GetVideoService(device_manager, handle, &IID_ID3D12Device, (void **)&device)))
+            *mode = MF_DXGI_DEVICE_MANAGER_MODE_D3D12;
+        if (SUCCEEDED(hr))
+            IUnknown_Release(device);
+        IMFDXGIDeviceManager_CloseDeviceHandle(device_manager, handle);
+    }
+    IMFDXGIDeviceManager_Release(device_manager);
+    return hr;
+}
+
+/***********************************************************************
+ *      MFIsContentProtectionDeviceSupported (mfplat.@)
+ */
+HRESULT WINAPI MFIsContentProtectionDeviceSupported(REFGUID system, BOOL *supported)
+{
+    TRACE("%s, %p.\n", debugstr_guid(system), supported);
+
+    if (!system || !supported)
+        return E_POINTER;
+    /* No driver here offers a security processor. */
+    *supported = FALSE;
+    return S_OK;
 }
 #endif

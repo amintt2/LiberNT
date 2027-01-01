@@ -18,6 +18,7 @@ extern void func_StreamOwnership(void);
 extern void func_TransformEnumLeak(void);
 extern void func_WaveSource(void);
 extern void func_VideoFormats(void);
+extern void func_Wrappers(void);
 
 const struct test winetest_testlist[] =
 {
@@ -38,5 +39,6 @@ const struct test winetest_testlist[] =
     { "TransformEnumLeak", func_TransformEnumLeak },
     { "WaveSource", func_WaveSource },
     { "VideoFormats", func_VideoFormats },
+    { "Wrappers", func_Wrappers },
     { 0, 0 }
 };

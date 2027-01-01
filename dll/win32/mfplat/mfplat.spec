@@ -4,6 +4,8 @@
 @ stub MFGetPlatformVersion
 @ stub MFGetRandomNumber
 @ stdcall MFGetSupportedSchemes(ptr) mf.MFGetSupportedSchemes
+@ stdcall MFGetSupportedMimeTypes(ptr) mf.MFGetSupportedMimeTypes
+@ stdcall MFIsContentProtectionDeviceSupported(ptr ptr)
 @ stub MFIsFeatureEnabled
 @ stub MFIsQueueThread
 @ stub MFPlatformBigEndian
@@ -61,6 +63,7 @@
 @ stdcall MFCreateMediaBufferFromMediaType(ptr int64 long long ptr)
 @ stdcall MFCreateMediaBufferWrapper(ptr long long ptr)
 @ stdcall MFCreateMediaEvent(long ptr long ptr ptr)
+@ stdcall MFCreateMediaExtensionActivate(wstr ptr ptr ptr)
 @ stdcall MFCreateMediaType(ptr)
 @ stdcall MFCreateMediaTypeFromRepresentation(int128 ptr ptr)
 @ stdcall MFCreateMemoryBuffer(long ptr)
@@ -75,6 +78,8 @@
 @ stub MFCreateSocketListener
 @ stdcall MFCreateSourceResolver(ptr)
 @ stdcall MFCreateStreamDescriptor(long long ptr ptr)
+@ stdcall MFCreateStreamOnMFByteStream(ptr ptr)
+@ stdcall MFCreateStreamOnMFByteStreamEx(ptr ptr ptr)
 @ stdcall MFCreateSystemTimeSource(ptr)
 @ stub MFCreateSystemUnderlyingClock
 @ stdcall MFCreateTempFile(long long long ptr)
@@ -90,6 +95,7 @@
 @ stdcall MFCreateVideoMediaTypeFromVideoInfoHeader(ptr long long long long int64 ptr ptr)
 @ stdcall MFCreateVideoSampleAllocatorEx(ptr ptr)
 @ stdcall MFCreateWaveFormatExFromMFMediaType(ptr ptr ptr long)
+@ stdcall MFCreateWICBitmapBuffer(ptr ptr ptr)
 @ stdcall MFDeserializeAttributesFromStream(ptr long ptr)
 @ stub MFDeserializeEvent
 @ stub MFDeserializeMediaTypeFromStream
@@ -107,6 +113,7 @@
 @ stub MFGetConfigurationPolicy
 @ stub MFGetConfigurationStore
 @ stub MFGetConfigurationString
+@ stdcall MFGetDXGIDeviceManageMode(ptr ptr)
 @ stdcall MFGetMFTMerit(ptr long ptr ptr)
 @ stub MFGetNumericNameFromSockaddr
 @ stdcall MFGetPlaneSize(long long long ptr)
