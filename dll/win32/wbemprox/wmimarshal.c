@@ -127,6 +127,37 @@ WmiMarshal_MarshalInterface(IMarshal *Iface, IStream *Stream, REFIID Iid, void *
     return hr;
 }
 
+/* Reads Size bytes. Memory grows with what arrives, because the size comes from the sender. */
+static HRESULT
+WmiMarshalRead(IStream *Stream, ULONG Size, BYTE **Result)
+{
+    BYTE *Data = NULL, *Grown;
+    ULONG Capacity = 0, Offset = 0, Read;
+    HRESULT hr;
+
+    *Result = NULL;
+    do
+    {
+        Capacity = Capacity > Size / 2 ? Size : min(Size, max(Capacity * 2, 0x10000));
+        if (!(Grown = realloc(Data, max(Capacity, 1))))
+        {
+            free(Data);
+            return E_OUTOFMEMORY;
+        }
+        Data = Grown;
+        Read = 0;
+        hr = IStream_Read(Stream, Data + Offset, Capacity - Offset, &Read);
+        if (FAILED(hr) || Read != Capacity - Offset)
+        {
+            free(Data);
+            return FAILED(hr) ? hr : STG_E_READFAULT;
+        }
+        Offset = Capacity;
+    } while (Offset < Size);
+    *Result = Data;
+    return S_OK;
+}
+
 static HRESULT WINAPI
 WmiMarshal_UnmarshalInterface(IMarshal *Iface, IStream *Stream, REFIID Iid, void **Result)
 {
@@ -142,17 +173,12 @@ WmiMarshal_UnmarshalInterface(IMarshal *Iface, IStream *Stream, REFIID Iid, void
     hr = IStream_Read(Stream, &Size, sizeof(Size), &Read);
     if (FAILED(hr) || Read != sizeof(Size))
         return FAILED(hr) ? hr : STG_E_READFAULT;
-    if (!(Data = malloc(max(Size, 1))))
-        return E_OUTOFMEMORY;
-    hr = IStream_Read(Stream, Data, Size, &Read);
-    if (SUCCEEDED(hr) && Read != Size)
-        hr = STG_E_READFAULT;
-    if (SUCCEEDED(hr))
-    {
-        Reader.Data = Data;
-        Reader.Size = Size;
-        hr = WmiObjectDeserialize(&Reader, &Object);
-    }
+    hr = WmiMarshalRead(Stream, Size, &Data);
+    if (FAILED(hr))
+        return hr;
+    Reader.Data = Data;
+    Reader.Size = Size;
+    hr = WmiObjectDeserialize(&Reader, &Object);
     free(Data);
     if (FAILED(hr))
         return hr;
