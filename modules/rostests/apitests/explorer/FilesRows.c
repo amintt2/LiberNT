@@ -188,6 +188,39 @@ IsInk(COLORREF Color, COLORREF Back)
                                        abs(GetBValue(Color) - GetBValue(Back)) > 60;
 }
 
+/* The first column of an image with ink, when it is drawn on the colour of the list */
+static LONG
+ImageInk(HIMAGELIST Icons, INT Image, COLORREF Back)
+{
+    typedef BOOL(WINAPI * PFN_DRAW)(HIMAGELIST, INT, HDC, INT, INT, UINT);
+    PFN_DRAW pDraw = (PFN_DRAW)GetProcAddress(GetModuleHandleW(L"comctl32.dll"), "ImageList_Draw");
+    HDC Screen = GetDC(NULL), Memory = CreateCompatibleDC(Screen);
+    HBITMAP Bitmap = CreateCompatibleBitmap(Screen, 256, 256);
+    HGDIOBJ Old = SelectObject(Memory, Bitmap);
+    HBRUSH Fill = CreateSolidBrush(Back);
+    RECT Square = { 0, 0, 256, 256 };
+    LONG Ink = -1;
+
+    FillRect(Memory, &Square, Fill);
+    DeleteObject(Fill);
+    if (Icons && pDraw && pDraw(Icons, Image, Memory, 0, 0, ILD_TRANSPARENT))
+    {
+        for (LONG X = 0; X < Square.right && Ink < 0; X++)
+        {
+            for (LONG Y = 0; Y < Square.bottom && Ink < 0; Y++)
+            {
+                if (IsInk(GetPixel(Memory, X, Y), Back))
+                    Ink = X;
+            }
+        }
+    }
+    SelectObject(Memory, Old);
+    DeleteObject(Bitmap);
+    DeleteDC(Memory);
+    ReleaseDC(NULL, Screen);
+    return Ink;
+}
+
 static VOID
 CheckRows(IShellView *View, HWND List, COLORREF Back)
 {
@@ -195,7 +228,8 @@ CheckRows(IShellView *View, HWND List, COLORREF Back)
     PFN_FLUSH pFlush = (PFN_FLUSH)GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmFlush");
     const UINT Dpi = GetDpiForWindow(List) ? GetDpiForWindow(List) : 96;
     RECT First = { LVIR_BOUNDS }, Second = { LVIR_BOUNDS };
-    LONG Left = -1;
+    LVITEMW Icon = { LVIF_IMAGE };
+    LONG Left = -1, Ink;
     HDC Dc;
 
     ok(SendMessageW(List, LVM_GETITEMCOUNT, 0, 0) == 2, "The folder view lists %ld items instead of 2\n",
@@ -223,8 +257,12 @@ CheckRows(IShellView *View, HWND List, COLORREF Back)
         }
     }
     ReleaseDC(List, Dc);
-    ok(Left >= MulDiv(28, Dpi, 96) && Left < MulDiv(31, Dpi, 96),
-       "The first row draws from %ld instead of an icon after the 28 pixel padding\n", Left);
+    /* The images of the rows hold the 20 pixel icon at 26, and the icon has an edge of its own that is too faint for ink */
+    SendMessageW(List, LVM_GETITEMW, 0, (LPARAM)&Icon);
+    Ink = ImageInk((HIMAGELIST)SendMessageW(List, LVM_GETIMAGELIST, LVSIL_SMALL, 0), Icon.iImage, Back) - MulDiv(26, Dpi, 96);
+    ok(Ink >= 0 && Ink < MulDiv(10, Dpi, 96), "The icon of the first row starts %ld pixels into its square\n", Ink);
+    ok(Left == MulDiv(28, Dpi, 96) + Ink, "The first row draws from %ld instead of the 28 pixel padding and %ld of the icon\n",
+       Left, Ink);
 
     {
         const LONG Padding = MulDiv(28, Dpi, 96);
