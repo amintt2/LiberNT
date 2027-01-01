@@ -259,6 +259,7 @@ list(APPEND SOURCE
     ServiceAccountDesktop.c
     ServiceNotification.c
     SendMessageTimeoutHung.c
+    SentMessageEndedSender.c
     SetActiveWindow.c
     SetCursorDestroy.c
     SetCursorNoForeground.c

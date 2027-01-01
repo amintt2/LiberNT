@@ -29,6 +29,7 @@ typedef struct _USER_SENT_MESSAGE
   PKEVENT pkCompletionEvent;
   LRESULT lResult;
   DWORD flags;
+  /* The sender may have ended: compare this and, without a CompletionCallback, ptiCallBackSender, but never follow them */
   PTHREADINFO ptiSender;
   PTHREADINFO ptiReceiver;
   SENDASYNCPROC CompletionCallback;
@@ -36,6 +37,7 @@ typedef struct _USER_SENT_MESSAGE
   ULONG_PTR CompletionCallbackContext;
   INT HookMessage;
   BOOL HasPackedLParam;
+  BOOLEAN Wow64Sender;
   SIZE_T OwnedLParamSize;
   KEVENT CompletionEvent;
 } USER_SENT_MESSAGE, *PUSER_SENT_MESSAGE;

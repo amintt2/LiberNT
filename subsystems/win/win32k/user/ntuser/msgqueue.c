@@ -1296,9 +1296,8 @@ co_MsqDispatchOneSentMessage(
    else
    {  /* Call the window procedure. */
       BOOL WasWow64 = pti->pClientInfo && (pti->pClientInfo->CI_flags & CI_ROS_WOW64MESSAGE);
-      PTHREADINFO ptiSender = Message->ptiSender ? Message->ptiSender : Message->ptiCallBackSender;
 
-      UserSetWow64Message(pti, ptiSender && PsGetProcessWow64Process(ptiSender->ppi->peProcess) != NULL);
+      UserSetWow64Message(pti, Message->Wow64Sender);
       Result = co_IntSendMessage( Message->Msg.hwnd,
                                   Message->Msg.message,
                                   Message->Msg.wParam,
@@ -1399,6 +1398,7 @@ co_MsqSendMessageAsync(PTHREADINFO ptiReceiver,
     Message->CompletionCallbackContext = CompletionCallbackContext;
     Message->HookMessage = HookMessage;
     Message->HasPackedLParam = HasPackedLParam;
+    Message->Wow64Sender = PsGetCurrentProcessWow64Process() != NULL;
     Message->QS_Flags = QS_SENDMESSAGE;
     Message->flags = SMF_RECEIVERFREE;
 
@@ -1540,6 +1540,7 @@ co_MsqSendMessage(PTHREADINFO ptirec,
    }
    Message->ptiReceiver = ptirec;
    Message->ptiSender = pti;
+   Message->Wow64Sender = PsGetCurrentProcessWow64Process() != NULL;
    Message->HookMessage = HookMessage;
    Message->QS_Flags = QS_SENDMESSAGE;
 
