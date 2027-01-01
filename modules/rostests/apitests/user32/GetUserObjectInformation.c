@@ -155,7 +155,10 @@ TestGetUserObjectInfoW(void)
         return;
     }
 
-    TestUserObjectInfo(Desktop, 5,         NULL,             0,                       FALSE, ERROR_INVALID_PARAMETER,   0);
+    /* Desktops tell the size of their heap since Windows Vista; before, 5 was no index */
+    TestUserObjectInfo(Desktop, UOI_HEAPSIZE, NULL,          0,                       FALSE, ERROR_INSUFFICIENT_BUFFER, sizeof(ULONG));
+    TestUserObjectInfo(WinSta,  UOI_HEAPSIZE, NULL,          0,                       FALSE, ERROR_INVALID_PARAMETER,   0);
+    TestUserObjectInfo(Desktop, 7,         NULL,             0,                       FALSE, ERROR_INVALID_PARAMETER,   0);
     TestUserObjectInfo(Desktop, UOI_FLAGS, NULL,             0,                       FALSE, ERROR_INSUFFICIENT_BUFFER, sizeof(USEROBJECTFLAGS));
     TestUserObjectInfo(Desktop, UOI_FLAGS, UlongToPtr(1),    0,                       FALSE, ERROR_INSUFFICIENT_BUFFER, sizeof(USEROBJECTFLAGS));
     TestUserObjectInfo(Desktop, UOI_FLAGS, NULL,             1,                       FALSE, ERROR_NOACCESS,            NOTSET);
@@ -391,7 +394,10 @@ TestGetUserObjectInfoA(void)
         return;
     }
 
-    TestUserObjectInfo(Desktop, 5,         NULL,             0,                       FALSE, ERROR_INVALID_PARAMETER,   0);
+    /* Desktops tell the size of their heap since Windows Vista; before, 5 was no index */
+    TestUserObjectInfo(Desktop, UOI_HEAPSIZE, NULL,          0,                       FALSE, ERROR_INSUFFICIENT_BUFFER, sizeof(ULONG));
+    TestUserObjectInfo(WinSta,  UOI_HEAPSIZE, NULL,          0,                       FALSE, ERROR_INVALID_PARAMETER,   0);
+    TestUserObjectInfo(Desktop, 7,         NULL,             0,                       FALSE, ERROR_INVALID_PARAMETER,   0);
     TestUserObjectInfo(Desktop, UOI_FLAGS, NULL,             0,                       FALSE, ERROR_INSUFFICIENT_BUFFER, sizeof(USEROBJECTFLAGS));
     TestUserObjectInfo(Desktop, UOI_FLAGS, (PVOID)1,         0,                       FALSE, ERROR_INSUFFICIENT_BUFFER, sizeof(USEROBJECTFLAGS));
     TestUserObjectInfo(Desktop, UOI_FLAGS, NULL,             1,                       FALSE, ERROR_NOACCESS,            NOTSET);
