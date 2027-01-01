@@ -2557,16 +2557,27 @@ co_WinPosActivateChild(PWINDOWPOS WinPos)
       co_IntSendMessageNoWait(WinPos->hwnd, WM_CHILDACTIVATE, 0, 0);
 }
 
-/* Only a window under the cursor or with the capture changes what the mouse points at */
+PWND FASTCALL IntTopLevelWindowFromPoint(INT x, INT y);
+
+/*
+ * Windows sends a mouse move after a window change even beside the cursor. Only the program under
+ * the cursor gets it here for its own windows, changes of others count when they are at the cursor.
+ */
 static BOOL FASTCALL
 WinPosMovesMouse(PWND Window, const RECTL *OldRect, const RECTL *NewRect)
 {
    PWND Capture = ValidateHwndNoErr(IntGetCaptureWindow());
+   PWND Pointed;
 
    if (Capture && (Capture == Window || IntIsChildWindow(Window, Capture)))
       return TRUE;
-   return RECTL_bPointInRect(OldRect, gpsi->ptCursor.x, gpsi->ptCursor.y) ||
-          RECTL_bPointInRect(NewRect, gpsi->ptCursor.x, gpsi->ptCursor.y);
+   if (RECTL_bPointInRect(OldRect, gpsi->ptCursor.x, gpsi->ptCursor.y) ||
+       RECTL_bPointInRect(NewRect, gpsi->ptCursor.x, gpsi->ptCursor.y))
+   {
+      return TRUE;
+   }
+   Pointed = IntTopLevelWindowFromPoint(gpsi->ptCursor.x, gpsi->ptCursor.y);
+   return Pointed && Pointed->head.pti->ppi == Window->head.pti->ppi;
 }
 
 static BOOL FASTCALL
