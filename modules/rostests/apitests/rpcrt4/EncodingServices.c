@@ -39,6 +39,36 @@ static RPC_CLIENT_INTERFACE Interface =
 static void * __RPC_USER Allocate(SIZE_T Size) { return HeapAlloc(GetProcessHeap(), 0, Size); }
 static void __RPC_USER Release(void *Block) { HeapFree(GetProcessHeap(), 0, Block); }
 
+/* Blocks of this allocator have a header, so no other allocator can free them. */
+#define PRIVATE_MAGIC 0x4c425250
+static LONG PrivateBlocks, PrivateCalls;
+
+static void * __RPC_USER
+PrivateAllocate(SIZE_T Size)
+{
+    ULONGLONG *Block = HeapAlloc(GetProcessHeap(), 0, Size + 2 * sizeof(*Block));
+
+    if (!Block)
+        return NULL;
+    Block[0] = PRIVATE_MAGIC;
+    PrivateBlocks++;
+    PrivateCalls++;
+    return Block + 2;
+}
+
+static void __RPC_USER
+PrivateRelease(void *Memory)
+{
+    ULONGLONG *Block = (ULONGLONG *)Memory - 2;
+
+    ok(Block[0] == PRIVATE_MAGIC, "a foreign block was freed\n");
+    if (Block[0] != PRIVATE_MAGIC)
+        return;
+    Block[0] = 0;
+    PrivateBlocks--;
+    HeapFree(GetProcessHeap(), 0, Block);
+}
+
 static MIDL_STUB_DESC StubDesc;
 
 static void
@@ -126,6 +156,8 @@ TestProcedure(void)
     ok(DynamicSize == Encoded && Dynamic && !memcmp(Dynamic, Fixed, Encoded), "%lu bytes at %p\n",
        DynamicSize, Dynamic);
     MesHandleFree(Handle);
+    if (Dynamic)
+        Release(Dynamic);
 
     /* The identity can be asked for before the arguments are decoded. */
     Status = MesDecodeBufferHandleCreate(Fixed, Encoded, &Handle);
@@ -151,6 +183,45 @@ TestProcedure(void)
     EXCEPTION_OF(Code, Swap(Handle, &A, &B));
     ok(Code != 0, "the arguments were written behind the buffer\n");
     MesHandleFree(Handle);
+}
+
+/* The stub gives the buffer, from the memory functions of the program. */
+static void
+TestDynamicBuffer(void)
+{
+    /* A simple structure of two FC_LONG */
+    static const UCHAR StructFormat[] = { 0x15, 0x03, 8, 0, 0x08, 0x08, 0x5c, 0x5b };
+    MIDL_STUB_DESC Private = StubDesc;
+    LONG Long = 0x11223344, Pair[2] = { 0x01020304, 0x05060708 };
+    ULONG Encoded = 0, First;
+    char *Buffer = NULL;
+    handle_t Handle;
+    RPC_STATUS Status;
+    LONG Code;
+
+    Private.pfnAllocate = PrivateAllocate;
+    Private.pfnFree = PrivateRelease;
+    Private.pFormatTypes = StructFormat;
+
+    PrivateBlocks = PrivateCalls = 0;
+    Status = MesEncodeDynBufferHandleCreate(&Buffer, &Encoded, &Handle);
+    ok(Status == RPC_S_OK, "got %ld\n", Status);
+    EXCEPTION_OF(Code, NdrMesSimpleTypeEncode(Handle, &Private, &Long, sizeof(Long)));
+    ok(Code == 0, "exception %lx\n", Code);
+    ok(PrivateBlocks == 1 && Buffer != NULL, "%ld blocks, buffer %p\n", PrivateBlocks, Buffer);
+    First = Encoded;
+    EXCEPTION_OF(Code, NdrMesTypeEncode2(Handle, NULL, &Private, StructFormat, Pair));
+    ok(Code == 0, "exception %lx\n", Code);
+    ok(PrivateBlocks == 1 && PrivateCalls == 2, "%ld blocks after %ld calls\n", PrivateBlocks, PrivateCalls);
+    ok(First == 16 && Encoded == 32, "%lu, then %lu bytes\n", First, Encoded);
+    if (PrivateBlocks == 1 && Encoded == 32)
+    {
+        ok(*(LONG *)(Buffer + 8) == Long, "the first value is %lx\n", *(LONG *)(Buffer + 8));
+        ok(!memcmp(Buffer + 24, Pair, sizeof(Pair)), "the structure is wrong\n");
+        PrivateRelease(Buffer);
+    }
+    MesHandleFree(Handle);
+    ok(PrivateBlocks == 0, "%ld blocks are left\n", PrivateBlocks);
 }
 
 static void
@@ -201,5 +272,6 @@ START_TEST(EncodingServices)
 
     TestSimple();
     TestProcedure();
+    TestDynamicBuffer();
     TestAllSyntaxes();
 }
