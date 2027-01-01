@@ -43,6 +43,8 @@ typedef struct _FILE_OBJECT_EXTENSION
     IO_PRIORITY_HINT PriorityHint;
     PMDL IoStatusBlockRange;
     IO_FOEXT_SHADOW_FILE ShadowFile;
+    struct _IOP_OPLOCK_KEYS *OplockKeys;
+    struct _IOP_SFIO_STREAM *SfioStreams;
 
 } FILE_OBJECT_EXTENSION, *PFILE_OBJECT_EXTENSION;
 
@@ -731,6 +733,30 @@ NTSTATUS
 NTAPI
 IopAllocateFileObjectExtension(
     _In_ PFILE_OBJECT FileObject);
+
+typedef struct _IOP_EXTENDED_CREATE
+{
+    LONGLONG Flags;
+    PVOID EaBuffer;
+    ULONG EaLength;
+    OPLOCK_KEY_CONTEXT OplockKeys;
+} IOP_EXTENDED_CREATE, *PIOP_EXTENDED_CREATE;
+
+NTSTATUS
+IopCaptureExtendedCreate(
+    _In_opt_ PVOID Buffer,
+    _In_ ULONG Length,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _Out_ PIOP_EXTENDED_CREATE Captured);
+
+NTSTATUS
+IopRecordCreate(
+    _Inout_ PFILE_OBJECT FileObject,
+    _In_ POPEN_PACKET OpenPacket);
+
+VOID
+IopReleaseCreateRecord(
+    _Inout_ PFILE_OBJECT_EXTENSION Extension);
 
 VOID
 NTAPI

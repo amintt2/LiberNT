@@ -310,6 +310,40 @@ NTSTATUS WINAPI wow64_NtCancelSynchronousIoFile( UINT *args )
 }
 
 
+#ifdef __LIBERNT__
+#ifndef FILE_CONTAINS_EXTENDED_CREATE_INFORMATION
+#define FILE_CONTAINS_EXTENDED_CREATE_INFORMATION 0x10000000
+#endif
+
+typedef struct
+{
+    LONGLONG flags;
+    ULONG    ea_buffer;
+    ULONG    ea_length;
+    ULONG    oplock_keys;
+} EXTENDED_CREATE32;
+
+typedef struct
+{
+    LONGLONG flags;
+    void    *ea_buffer;
+    ULONG    ea_length;
+    void    *oplock_keys;
+} EXTENDED_CREATE64;
+
+static BOOL extended_create_32to64( EXTENDED_CREATE64 *out, const EXTENDED_CREATE32 *in, ULONG *length )
+{
+    if (!in || (*length != sizeof(*in) && *length != offsetof( EXTENDED_CREATE32, oplock_keys ))) return FALSE;
+    memset( out, 0, sizeof(*out) );
+    out->flags = in->flags;
+    out->ea_buffer = ULongToPtr( in->ea_buffer );
+    out->ea_length = in->ea_length;
+    if (*length == sizeof(*in)) out->oplock_keys = ULongToPtr( in->oplock_keys );
+    *length = sizeof(*out);
+    return TRUE;
+}
+#endif
+
 /**********************************************************************
  *           wow64_NtCreateFile
  */
@@ -331,6 +365,15 @@ NTSTATUS WINAPI wow64_NtCreateFile( UINT *args )
     IO_STATUS_BLOCK io;
     HANDLE handle = 0;
     NTSTATUS status;
+#ifdef __LIBERNT__
+    EXTENDED_CREATE64 extended;
+
+    if (options & FILE_CONTAINS_EXTENDED_CREATE_INFORMATION)
+    {
+        if (!extended_create_32to64( &extended, ea_buffer, &ea_length )) return STATUS_INVALID_PARAMETER;
+        ea_buffer = &extended;
+    }
+#endif
 
     *handle_ptr = 0;
     status = NtCreateFile( &handle, access, objattr_32to64_redirect( &attr, attr32 ), iosb_32to64( &io, io32 ), alloc_size, attributes, sharing, disposition, options, ea_buffer, ea_length );

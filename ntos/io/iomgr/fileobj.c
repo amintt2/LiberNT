@@ -173,7 +173,11 @@ IopDeleteFile(
             if (Process != NULL) ObDereferenceObject(Process);
         }
 
-        if (Extension != NULL) ExFreePoolWithTag(Extension, TAG_IO);
+        if (Extension != NULL)
+        {
+            IopReleaseCreateRecord(Extension);
+            ExFreePoolWithTag(Extension, TAG_IO);
+        }
     }
 
     if (FileObject->DeviceObject != NULL)
@@ -1336,25 +1340,6 @@ IoGetShadowFileInformation(
     return &Extension->ShadowFile;
 }
 
-POPLOCK_KEY_ECP_CONTEXT
-NTAPI
-IoGetOplockKeyContext(
-    _In_ PFILE_OBJECT FileObject)
-{
-    UNREFERENCED_PARAMETER(FileObject);
-    /* TODO: the oplock key extra create parameter is not kept with the file object */
-    return NULL;
-}
-
-POPLOCK_KEY_CONTEXT
-NTAPI
-IoGetOplockKeyContextEx(
-    _In_ PFILE_OBJECT FileObject)
-{
-    UNREFERENCED_PARAMETER(FileObject);
-    return NULL;
-}
-
 PEPROCESS
 NTAPI
 IoGetInitiatorProcess(
@@ -1363,25 +1348,6 @@ IoGetInitiatorProcess(
     UNREFERENCED_PARAMETER(FileObject);
     /* TODO: creates issued on behalf of another process do not record that process */
     return NULL;
-}
-
-BOOLEAN
-NTAPI
-IoCheckFileObjectOpenedAsCopySource(
-    _In_ PFILE_OBJECT FileObject)
-{
-    UNREFERENCED_PARAMETER(FileObject);
-    /* TODO: the copy-file extra create parameter is not recorded on the file object */
-    return FALSE;
-}
-
-BOOLEAN
-NTAPI
-IoCheckFileObjectOpenedAsCopyDestination(
-    _In_ PFILE_OBJECT FileObject)
-{
-    UNREFERENCED_PARAMETER(FileObject);
-    return FALSE;
 }
 
 NTSTATUS

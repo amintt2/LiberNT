@@ -203,6 +203,7 @@ list(APPEND SOURCE
     ${LIBERNT_SOURCE_DIR}/ntos/io/iomgr/waitcomp.c
     ${LIBERNT_SOURCE_DIR}/ntos/io/iomgr/iommu.c
     ${LIBERNT_SOURCE_DIR}/ntos/io/iomgr/ksr.c
+    ${LIBERNT_SOURCE_DIR}/ntos/io/iomgr/createinfo.c
     ${LIBERNT_SOURCE_DIR}/ntos/io/iomgr/devobj.c
     ${LIBERNT_SOURCE_DIR}/ntos/io/iomgr/devqueue.c
     ${LIBERNT_SOURCE_DIR}/ntos/io/iomgr/devtimer.c

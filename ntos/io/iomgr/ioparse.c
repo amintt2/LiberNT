@@ -1242,6 +1242,7 @@ IopDetachLocalFileObjectExtension(
     TxnParameters = IoGetTransactionParameterBlock(FileObject);
     if (TxnParameters != NULL) ObDereferenceObject(TxnParameters->TransactionObject);
 
+    IopReleaseCreateRecord(FileObject->FileObjectExtension);
     ExFreePoolWithTag(FileObject->FileObjectExtension, TAG_IO);
     FileObject->FileObjectExtension = NULL;
     InterlockedAnd((PLONG)&FileObject->Flags, ~FO_FILE_OBJECT_HAS_EXTENSION);
@@ -1403,9 +1404,12 @@ IopParseDeviceEx(
                                        Attributes,
                                        AccessMode,
                                        &Status);
-    if (FileObject != NULL && TxnParameters.TransactionObject != NULL)
+    if (FileObject != NULL)
     {
-        Status = IopAttachCreateTransaction(FileObject, &TxnParameters);
+        /* The transaction goes last: once attached, deleting the file object gives its reference back */
+        Status = IopRecordCreate(FileObject, OpenPacket);
+        if (NT_SUCCESS(Status) && TxnParameters.TransactionObject != NULL)
+            Status = IopAttachCreateTransaction(FileObject, &TxnParameters);
         if (!NT_SUCCESS(Status))
         {
             if (!OpenPacket->QueryOnly && !OpenPacket->DeleteOnly)

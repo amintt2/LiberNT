@@ -326,50 +326,6 @@ IoDriverProxyCreateHotSwappableWorkerThread(
     return STATUS_NOT_SUPPORTED;
 }
 
-/* FIXME: no file system asks for per-stream identifiers, so none is ever allocated */
-
-NTSTATUS
-NTAPI
-IoAllocateSfioStreamIdentifier(
-    _In_ PFILE_OBJECT FileObject,
-    _In_ ULONG Length,
-    _In_ PVOID Signature,
-    _Out_ PVOID *StreamIdentifier)
-{
-    if (FileObject == NULL)
-        return STATUS_INVALID_PARAMETER_1;
-    if (Length == 0 || Length > 0xFFFFFFDF)
-        return STATUS_INVALID_PARAMETER_2;
-    if (Signature == NULL)
-        return STATUS_INVALID_PARAMETER_3;
-    ASSERT(StreamIdentifier != NULL);
-    *StreamIdentifier = NULL;
-    /* FIXME: stream identifiers are not kept in the file object extension */
-    return STATUS_NOT_SUPPORTED;
-}
-
-NTSTATUS
-NTAPI
-IoFreeSfioStreamIdentifier(
-    _In_ PFILE_OBJECT FileObject,
-    _In_ PVOID Signature)
-{
-    if (FileObject == NULL || Signature == NULL)
-        return STATUS_INVALID_PARAMETER;
-    return STATUS_NOT_FOUND;
-}
-
-PVOID
-NTAPI
-IoGetSfioStreamIdentifier(
-    _In_ PFILE_OBJECT FileObject,
-    _In_ PVOID Signature)
-{
-    UNREFERENCED_PARAMETER(FileObject);
-    UNREFERENCED_PARAMETER(Signature);
-    return NULL;
-}
-
 NTSTATUS
 NTAPI
 IoRegisterContainerNotification(
