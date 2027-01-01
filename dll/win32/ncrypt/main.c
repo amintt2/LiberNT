@@ -219,6 +219,21 @@ symmetric_algorithms[] =
     { TDES_112, BCRYPT_3DES_112_ALGORITHM, BCRYPT_3DES_112_CBC_ALG_HANDLE, 128, 128, 0,  8 },
 };
 
+static const WCHAR *const kdf_algorithms[] =
+{
+    BCRYPT_SP800108_CTR_HMAC_ALGORITHM, BCRYPT_SP80056A_CONCAT_ALGORITHM, BCRYPT_PBKDF2_ALGORITHM,
+    BCRYPT_CAPI_KDF_ALGORITHM, BCRYPT_TLS1_1_KDF_ALGORITHM, BCRYPT_TLS1_2_KDF_ALGORITHM, BCRYPT_HKDF_ALGORITHM,
+};
+
+static const WCHAR *kdf_from_name(const WCHAR *name)
+{
+    unsigned int i;
+
+    for (i = 0; i < ARRAYSIZE(kdf_algorithms); i++)
+        if (!lstrcmpiW(kdf_algorithms[i], name)) return kdf_algorithms[i];
+    return NULL;
+}
+
 static const struct symmetric_algorithm *symmetric_from_algid(enum algid algid)
 {
     unsigned int i;
@@ -407,6 +422,10 @@ static struct object *create_key_object(enum algid algid, NCRYPT_PROV_HANDLE pro
         set_object_property(object, NCRYPT_BLOCK_LENGTH_PROPERTY, (BYTE *)&dw_value, sizeof(dw_value));
         break;
     }
+    case KDF:
+        if (!(object = allocate_object(KEY))) return NULL;
+        object->key.algid = KDF;
+        break;
 #endif
 
     default:
@@ -584,6 +603,16 @@ SECURITY_STATUS WINAPI NCryptCreatePersistedKey(NCRYPT_PROV_HANDLE provider, NCR
     else if (symmetric_from_name(algid))
     {
         if (!(object = create_key_object(symmetric_from_name(algid)->algid, provider))) return NTE_NO_MEMORY;
+    }
+    else if (kdf_from_name(algid))
+    {
+        const WCHAR *kdf = kdf_from_name(algid);
+
+        /* TODO: key derivation keys in the key store */
+        if (name) return NTE_NOT_SUPPORTED;
+        if (!(object = create_key_object(KDF, provider))) return NTE_NO_MEMORY;
+        set_object_property(object, NCRYPT_ALGORITHM_PROPERTY, (BYTE *)kdf, (lstrlenW(kdf) + 1) * sizeof(WCHAR));
+        set_object_property(object, NCRYPT_ALGORITHM_GROUP_PROPERTY, (BYTE *)kdf, (lstrlenW(kdf) + 1) * sizeof(WCHAR));
     }
 #else
     if (!lstrcmpiW(algid, BCRYPT_RSA_ALGORITHM))
@@ -857,6 +886,7 @@ SECURITY_STATUS WINAPI NCryptFinalizeKey(NCRYPT_KEY_HANDLE handle, DWORD flags)
         object->key.finalized = TRUE;
         return ERROR_SUCCESS;
     }
+    if (object->key.algid == KDF) return NTE_BAD_KEY_STATE; /* it has no secret yet */
     if (symmetric_from_algid(object->key.algid))
     {
         if ((ret = finalize_symmetric_key(object))) return ret;
@@ -1366,6 +1396,7 @@ SECURITY_STATUS WINAPI NCryptExportKey(NCRYPT_KEY_HANDLE key, NCRYPT_KEY_HANDLE 
     }
     if (!object || object->type != KEY) return NTE_INVALID_HANDLE;
     if (!type || !ret_len) return NTE_INVALID_PARAMETER;
+    if (object->key.algid == KDF) return NTE_NOT_SUPPORTED;
     pkcs8 = !lstrcmpW(type, NCRYPT_PKCS8_PRIVATE_KEY_BLOB);
     if ((ret = parse_key_parameters(params, pkcs8, TRUE, &parameters))) return ret;
     if (pkcs8 && parameters.secret) needed |= NCRYPT_ALLOW_EXPORT_FLAG;
@@ -1504,7 +1535,7 @@ SECURITY_STATUS WINAPI NCryptIsAlgSupported(NCRYPT_PROV_HANDLE provider, const W
         return NTE_BAD_FLAGS;
     }
 #ifdef __LIBERNT__
-    if (!asymmetric_from_name(algid) && !symmetric_from_name(algid)) return NTE_NOT_SUPPORTED;
+    if (!asymmetric_from_name(algid) && !symmetric_from_name(algid) && !kdf_from_name(algid)) return NTE_NOT_SUPPORTED;
     return ERROR_SUCCESS;
 #else
     if (!lstrcmpiW(BCRYPT_RSA_SIGN_ALGORITHM, algid)) return NTE_NOT_SUPPORTED;
@@ -1679,6 +1710,29 @@ static SECURITY_STATUS set_length(struct object *object, const BYTE *input, DWOR
     return ERROR_SUCCESS;
 }
 
+/* the secret goes straight into the bcrypt key and is never kept as a property */
+static SECURITY_STATUS set_kdf_secret(struct object *object, BYTE *input, DWORD insize)
+{
+    const struct object_property *name = get_object_property(object, NCRYPT_ALGORITHM_PROPERTY);
+    BCRYPT_KEY_HANDLE key;
+    BCRYPT_ALG_HANDLE alg;
+    NTSTATUS status;
+
+    if (object->key.algid != KDF || !name) return NTE_NOT_SUPPORTED;
+    if (object->key.finalized) return NTE_BAD_KEY_STATE;
+    if (!input) return NTE_INVALID_PARAMETER;
+    status = BCryptOpenAlgorithmProvider(&alg, name->value, NULL, 0);
+    if (status == STATUS_NOT_FOUND || status == STATUS_NOT_IMPLEMENTED) return NTE_NOT_SUPPORTED;
+    if (status) return map_ntstatus(status);
+    status = BCryptGenerateSymmetricKey(alg, &key, NULL, 0, input, insize, 0);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    if (status) return map_ntstatus(status);
+    if (object->key.bcrypt_key) BCryptDestroyKey(object->key.bcrypt_key);
+    object->key.bcrypt_key = key;
+    object->key.imported = TRUE;
+    return ERROR_SUCCESS;
+}
+
 static SECURITY_STATUS set_dh_parameters(struct object *object, BYTE *input, DWORD insize)
 {
     const BCRYPT_DH_PARAMETER_HEADER *header = (const BCRYPT_DH_PARAMETER_HEADER *)input;
@@ -1758,17 +1812,26 @@ SECURITY_STATUS WINAPI NCryptSetProperty(NCRYPT_HANDLE handle, const WCHAR *name
             NCRYPT_CERTIFICATE_PROPERTY,
             NCRYPT_PIN_PROPERTY,
             BCRYPT_DH_PARAMETERS,
+            NCRYPT_KDF_SECRET_VALUE,
         };
         unsigned int i;
 
         if (!name || (!input && insize)) return NTE_INVALID_PARAMETER;
+        if (object->key.algid == KDF && (!lstrcmpW(name, BCRYPT_HKDF_HASH_ALGORITHM) ||
+            !lstrcmpW(name, BCRYPT_HKDF_SALT_AND_FINALIZE) || !lstrcmpW(name, BCRYPT_HKDF_PRK_AND_FINALIZE)))
+        {
+            if (!object->key.bcrypt_key) return NTE_BAD_KEY_STATE;
+            return map_ntstatus(BCryptSetProperty(object->key.bcrypt_key, name, input, insize, 0));
+        }
         for (i = 0; i < sizeof(writable_properties) / sizeof(writable_properties[0]); i++)
         {
             if (!lstrcmpW(name, writable_properties[i])) break;
         }
         /* also NCRYPT_SECURITY_DESCR_PROPERTY: the rights of a key file are fixed, success would be a lie */
         if (i == sizeof(writable_properties) / sizeof(writable_properties[0])) return NTE_NOT_SUPPORTED;
-        if (!lstrcmpW(name, NCRYPT_LENGTH_PROPERTY)) return set_length(object, input, insize);
+        if (!lstrcmpW(name, NCRYPT_KDF_SECRET_VALUE)) return set_kdf_secret(object, input, insize);
+        if (!lstrcmpW(name, NCRYPT_LENGTH_PROPERTY))
+            return object->key.algid == KDF ? NTE_NOT_SUPPORTED : set_length(object, input, insize);
         if (!lstrcmpW(name, NCRYPT_UI_POLICY_PROPERTY)) return store_ui_policy(object, input, insize);
         if (!lstrcmpW(name, BCRYPT_DH_PARAMETERS)) return set_dh_parameters(object, input, insize);
         if ((!lstrcmpW(name, NCRYPT_EXPORT_POLICY_PROPERTY) || !lstrcmpW(name, NCRYPT_KEY_USAGE_PROPERTY)) &&
@@ -1949,5 +2012,112 @@ SECURITY_STATUS WINAPI NCryptDeriveKey(NCRYPT_SECRET_HANDLE secret, const WCHAR 
     if (!object || object->magic != NCRYPT_OBJECT_MAGIC || object->type != SECRET) return NTE_INVALID_HANDLE;
     if (!kdf || !ret_len) return HRESULT_FROM_WIN32(RPC_X_NULL_REF_POINTER);
     return map_ntstatus(BCryptDeriveKey(object->secret, kdf, params, output, output_len, ret_len, 0));
+}
+
+SECURITY_STATUS WINAPI NCryptKeyDerivation(NCRYPT_KEY_HANDLE handle, NCryptBufferDesc *params, UCHAR *output,
+                                           DWORD output_len, DWORD *ret_len, ULONG flags)
+{
+    struct object *object = key_from_handle(handle);
+    NTSTATUS status;
+
+    TRACE("(%#Ix, %p, %p, %lu, %p, %#lx)\n", handle, params, output, output_len, ret_len, flags);
+
+    if (!object) return NTE_INVALID_HANDLE;
+    if (!params || !output || !ret_len) return NTE_INVALID_PARAMETER;
+    if (flags & ~(BCRYPT_CAPI_AES_FLAG | NCRYPT_SILENT_FLAG)) return NTE_BAD_FLAGS;
+    if (object->key.algid != KDF) return NTE_NOT_SUPPORTED;
+    if (!object->key.finalized) return NTE_BAD_KEY_STATE;
+    status = BCryptKeyDerivation(object->key.bcrypt_key, params, output, output_len, ret_len,
+                                 flags & ~NCRYPT_SILENT_FLAG);
+    return status == STATUS_NOT_IMPLEMENTED ? NTE_NOT_SUPPORTED : map_ntstatus(status);
+}
+
+SECURITY_STATUS WINAPI NCryptNotifyChangeKey(NCRYPT_PROV_HANDLE provider, HANDLE *event, DWORD flags)
+{
+    struct object *object = (struct object *)provider;
+    DWORD action = flags & (NCRYPT_REGISTER_NOTIFY_FLAG | NCRYPT_UNREGISTER_NOTIFY_FLAG);
+
+    TRACE("(%#Ix, %p, %#lx)\n", provider, event, flags);
+
+    if (!object || object->magic != NCRYPT_OBJECT_MAGIC || object->type != STORAGE_PROVIDER) return NTE_INVALID_HANDLE;
+    if (!event) return NTE_INVALID_PARAMETER;
+    if (action == NCRYPT_UNREGISTER_NOTIFY_FLAG && flags == action)
+    {
+        if (!*event || *event == INVALID_HANDLE_VALUE || !FindCloseChangeNotification(*event))
+            return NTE_INVALID_PARAMETER;
+        *event = INVALID_HANDLE_VALUE;
+        return ERROR_SUCCESS;
+    }
+    if (action != NCRYPT_REGISTER_NOTIFY_FLAG || (flags & ~(action | NCRYPT_MACHINE_KEY_FLAG))) return NTE_BAD_FLAGS;
+    *event = keystore_watch(!!(flags & NCRYPT_MACHINE_KEY_FLAG));
+    return *event == INVALID_HANDLE_VALUE ? HRESULT_FROM_WIN32(GetLastError()) : ERROR_SUCCESS;
+}
+
+static SECURITY_STATUS legacy_key_spec(HCRYPTPROV prov, HCRYPTKEY key, DWORD *spec)
+{
+    HCRYPTKEY user_key;
+    ALG_ID alg;
+    DWORD size = sizeof(alg);
+
+    if (key)
+    {
+        if (!CryptGetKeyParam(key, KP_ALGID, (BYTE *)&alg, &size, 0)) return HRESULT_FROM_WIN32(GetLastError());
+        if (alg == CALG_RSA_KEYX) *spec = AT_KEYEXCHANGE;
+        else if (alg == CALG_RSA_SIGN) *spec = AT_SIGNATURE;
+        else return NTE_NOT_SUPPORTED;
+        return ERROR_SUCCESS;
+    }
+    for (*spec = AT_KEYEXCHANGE; *spec <= AT_SIGNATURE; (*spec)++)
+    {
+        if (!CryptGetUserKey(prov, *spec, &user_key)) continue;
+        CryptDestroyKey(user_key);
+        return ERROR_SUCCESS;
+    }
+    return NTE_NO_KEY;
+}
+
+/* The key stores of CryptoAPI and of this provider are separate, so the key is copied: only a key that its provider
+ * lets out can be translated */
+SECURITY_STATUS WINAPI NCryptTranslateHandle(NCRYPT_PROV_HANDLE *provider, NCRYPT_KEY_HANDLE *key, HCRYPTPROV legacy_prov,
+                                             HCRYPTKEY legacy_key, DWORD spec, DWORD flags)
+{
+    DWORD policy = NCRYPT_ALLOW_EXPORT_FLAG | NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG, size = 0;
+    NCRYPT_PROV_HANDLE new_provider = 0;
+    NCRYPT_KEY_HANDLE new_key = 0;
+    HCRYPTKEY user_key;
+    SECURITY_STATUS ret;
+    BYTE *blob = NULL;
+
+    TRACE("(%p, %p, %#Ix, %#Ix, %#lx, %#lx)\n", provider, key, legacy_prov, legacy_key, spec, flags);
+
+    if (flags) return NTE_BAD_FLAGS;
+    if (!key || !legacy_prov || spec > AT_SIGNATURE) return NTE_INVALID_PARAMETER;
+    *key = 0;
+    if (provider) *provider = 0;
+    if (!spec && (ret = legacy_key_spec(legacy_prov, legacy_key, &spec))) return ret;
+    if (!CryptGetUserKey(legacy_prov, spec, &user_key)) return HRESULT_FROM_WIN32(GetLastError());
+
+    if (!CryptExportKey(user_key, 0, PRIVATEKEYBLOB, 0, NULL, &size)) ret = HRESULT_FROM_WIN32(GetLastError());
+    else if (!(blob = malloc(size))) ret = NTE_NO_MEMORY;
+    else if (!CryptExportKey(user_key, 0, PRIVATEKEYBLOB, 0, blob, &size)) ret = HRESULT_FROM_WIN32(GetLastError());
+    else if (size < sizeof(PUBLICKEYSTRUC) || (((PUBLICKEYSTRUC *)blob)->aiKeyAlg != CALG_RSA_KEYX &&
+             ((PUBLICKEYSTRUC *)blob)->aiKeyAlg != CALG_RSA_SIGN)) ret = NTE_NOT_SUPPORTED;
+    else ret = NCryptOpenStorageProvider(&new_provider, MS_KEY_STORAGE_PROVIDER, 0);
+    CryptDestroyKey(user_key);
+    if (!ret) ret = NCryptImportKey(new_provider, 0, LEGACY_RSAPRIVATE_BLOB, NULL, &new_key, blob, size, 0);
+    if (!ret) ret = NCryptSetProperty(new_key, NCRYPT_EXPORT_POLICY_PROPERTY, (BYTE *)&policy, sizeof(policy), 0);
+    free_secret(blob, size);
+    if (!ret)
+    {
+        *key = new_key;
+        if (provider)
+        {
+            *provider = new_provider;
+            new_provider = 0;
+        }
+    }
+    else if (new_key) NCryptFreeObject(new_key);
+    if (new_provider) NCryptFreeObject(new_provider);
+    return ret;
 }
 #endif

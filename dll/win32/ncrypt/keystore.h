@@ -31,6 +31,7 @@ SECURITY_STATUS keystore_pack_properties(const struct object *object, struct key
 SECURITY_STATUS keystore_unpack_properties(const struct keystore_record *record, struct object *object);
 void keystore_free_record(struct keystore_record *record);
 SECURITY_STATUS keystore_delete(const WCHAR *name, BOOL machine);
+HANDLE keystore_watch(BOOL machine);
 SECURITY_STATUS keystore_enum(BOOL machine, void **state, NCryptKeyName **key_name);
 
 #endif
