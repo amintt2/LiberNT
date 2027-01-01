@@ -13,6 +13,7 @@ extern void func_receive(void);
 extern void func_send(void);
 extern void func_socketevents(void);
 extern void func_gracefulclose(void);
+extern void func_transportname(void);
 extern void func_udpdelivery(void);
 extern void func_windowsize(void);
 extern void func_tcpbuffers(void);
@@ -31,6 +32,7 @@ const struct test winetest_testlist[] =
     { "send", func_send },
     { "socketevents", func_socketevents },
     { "gracefulclose", func_gracefulclose },
+    { "transportname", func_transportname },
     { "udpdelivery", func_udpdelivery },
     { "windowsize", func_windowsize },
     { "tcpbuffers", func_tcpbuffers },

@@ -67,6 +67,8 @@ AfdOpenConnection(PAFD_FCB FCB)
 
     AfdCloseConnection(&FCB->Connection);
     Status = TdiOpenConnectionEndpointFile(&FCB->TdiDeviceName, &FCB->Connection.Handle, &FCB->Connection.Object);
+    if (NT_SUCCESS(Status) && !AfdIsTransportFile(FCB->Connection.Object))
+        Status = STATUS_NO_SUCH_DEVICE;
     if (NT_SUCCESS(Status))
         Status = TdiAssociateAddressFile(FCB->AddressFile.Handle, FCB->Connection.Object);
     if (!NT_SUCCESS(Status))

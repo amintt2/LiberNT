@@ -206,7 +206,7 @@ NTSTATUS NTAPI
 ObOpenObjectByPointer(PVOID Object, ULONG Attributes, PACCESS_STATE State, ACCESS_MASK Access, POBJECT_TYPE Type, KPROCESSOR_MODE Mode,
                       PHANDLE Handle)
 {
-    HOST_CHECK(Access == (GENERIC_READ | GENERIC_WRITE));
+    HOST_CHECK(Access == (FILE_WRITE_DATA | SYNCHRONIZE));
     HandleAttributes = Attributes;
     if (HandleStatus)
         return HandleStatus;
@@ -1442,6 +1442,15 @@ NTSTATUS AfdCreateRawSecurity(VOID) { return STATUS_SUCCESS; }
 BOOLEAN AfdCallerMayUseRaw(PIRP Irp, PIO_STACK_LOCATION IrpSp) { return TRUE; }
 BOOLEAN AfdAsksForRaw(PAFD_CREATE_PACKET Packet) { return FALSE; }
 BOOLEAN AfdIsRawTransport(PFILE_OBJECT FileObject) { return FALSE; }
+
+/* So does the check of the name, which needs the object manager and the registry */
+NTSTATUS AfdCheckTransportName(PCUNICODE_STRING Name) { return STATUS_SUCCESS; }
+
+BOOLEAN
+AfdIsTransportFile(PFILE_OBJECT FileObject)
+{
+    return FileObject->DeviceObject->DeviceType == FILE_DEVICE_NETWORK;
+}
 
 int
 StartDriver(VOID)

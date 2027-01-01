@@ -13,53 +13,6 @@
 static const int RawProtocols[] = { IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_RAW };
 
 static
-NTSTATUS
-OpenTransport(
-    _In_ PCWSTR Name,
-    _In_ ULONG Flags,
-    _Out_ PHANDLE Socket)
-{
-    UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\Afd\\Endpoint");
-    DECLSPEC_ALIGN(4) UCHAR Buffer[256];
-    PFILE_FULL_EA_INFORMATION Attributes = (PFILE_FULL_EA_INFORMATION)Buffer;
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    PAFD_CREATE_PACKET Packet;
-    IO_STATUS_BLOCK IoStatus;
-    ULONG NameLength = wcslen(Name) * sizeof(WCHAR);
-
-    *Socket = NULL;
-    RtlZeroMemory(Buffer, sizeof(Buffer));
-    Attributes->EaNameLength = AFD_PACKET_COMMAND_LENGTH;
-    RtlCopyMemory(Attributes->EaName, AfdCommand, AFD_PACKET_COMMAND_LENGTH + 1);
-    Attributes->EaValueLength = (USHORT)(FIELD_OFFSET(AFD_CREATE_PACKET, TransportName) + NameLength + sizeof(WCHAR));
-    Packet = (PAFD_CREATE_PACKET)(Attributes->EaName + Attributes->EaNameLength + 1);
-    Packet->EndpointFlags = Flags;
-    Packet->AddressFamily = AF_INET;
-    Packet->SocketType = SOCK_DGRAM;
-    Packet->Protocol = IPPROTO_UDP;
-    Packet->SizeOfTransportName = NameLength;
-    RtlCopyMemory(Packet->TransportName, Name, NameLength);
-
-    InitializeObjectAttributes(&ObjectAttributes, &DeviceName, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    return NtCreateFile(Socket, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &ObjectAttributes, &IoStatus, NULL, 0,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN_IF, 0, Buffer,
-                        FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + Attributes->EaNameLength + 1 +
-                        Attributes->EaValueLength);
-}
-
-static
-NTSTATUS
-BindLoopback(
-    _In_ HANDLE Socket)
-{
-    struct sockaddr_in Address = { 0 };
-
-    Address.sin_family = AF_INET;
-    Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    return AfdBind(Socket, (const struct sockaddr *)&Address, sizeof(Address));
-}
-
-static
 VOID
 TestSockets(
     _In_ PCSTR Caller,
@@ -83,7 +36,7 @@ TestSockets(
             continue;
         Result = setsockopt(Socket, IPPROTO_IP, IP_HDRINCL, (const char *)&Header, sizeof(Header));
         ok(Result == 0, "%s: IP_HDRINCL failed with %d\n", Caller, WSAGetLastError());
-        ok(BindLoopback((HANDLE)Socket) == STATUS_SUCCESS, "%s: the bind of protocol %d failed\n", Caller, RawProtocols[i]);
+        ok(AfdBindLoopback((HANDLE)Socket) == STATUS_SUCCESS, "%s: the bind of protocol %d failed\n", Caller, RawProtocols[i]);
         closesocket(Socket);
     }
 
@@ -133,34 +86,10 @@ TestTransports(
 
     for (i = 0; i < RTL_NUMBER_OF(Direct); i++)
     {
-        Status = OpenTransport(Direct[i].Name, Direct[i].Flags, &Socket);
+        Status = AfdOpenTransport(Direct[i].Name, Direct[i].Flags, &Socket);
         ok(Status == Expected, "%s: %S with flags %#lx returned %#lx\n", Caller, Direct[i].Name, Direct[i].Flags, Status);
         if (NT_SUCCESS(Status))
             NtClose(Socket);
-    }
-
-    /* The name does not show the device, the bind finds it */
-    Status = OpenTransport(L"\\??\\GLOBALROOT\\Device\\RawIp\\1", AFD_ENDPOINT_CONNECTIONLESS, &Socket);
-    ok(Status == STATUS_SUCCESS, "%s: the link returned %#lx\n", Caller, Status);
-    if (NT_SUCCESS(Status))
-    {
-        for (i = 0; i < 2; i++)
-        {
-            Status = BindLoopback(Socket);
-            ok(Status == Expected, "%s: bind %lu through the link returned %#lx\n", Caller, i, Status);
-            if (Allowed)
-                break;
-        }
-        NtClose(Socket);
-    }
-
-    Status = OpenTransport(L"\\??\\GLOBALROOT\\Device\\Udp", AFD_ENDPOINT_CONNECTIONLESS, &Socket);
-    ok(Status == STATUS_SUCCESS, "%s: the link to UDP returned %#lx\n", Caller, Status);
-    if (NT_SUCCESS(Status))
-    {
-        Status = BindLoopback(Socket);
-        ok(Status == STATUS_SUCCESS, "%s: the bind through the link to UDP returned %#lx\n", Caller, Status);
-        NtClose(Socket);
     }
 
     InitializeObjectAttributes(&ObjectAttributes, &DeviceName, OBJ_CASE_INSENSITIVE, NULL, NULL);
@@ -244,7 +173,7 @@ START_TEST(rawaccess)
     {
         TestCaller("Ordinary user", FALSE);
         if (Kept != INVALID_SOCKET)
-            ok(BindLoopback((HANDLE)Kept) == STATUS_SUCCESS, "The raw socket of an administrator did not bind\n");
+            ok(AfdBindLoopback((HANDLE)Kept) == STATUS_SUCCESS, "The raw socket of an administrator did not bind\n");
         ok(RevertToSelf(), "RevertToSelf failed with %lu\n", GetLastError());
     }
     else

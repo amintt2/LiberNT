@@ -41,6 +41,8 @@ AfdOpenAddressFile(PAFD_FCB FCB, PTRANSPORT_ADDRESS Address, ULONG ShareType)
     Status = TdiBuildConnectionInfo(&FCB->AddressFrom, Address);
     if (NT_SUCCESS(Status))
         Status = TdiOpenAddressFile(&FCB->TdiDeviceName, Address, ShareType, &FCB->AddressFile.Handle, &FCB->AddressFile.Object);
+    if (NT_SUCCESS(Status) && !AfdIsTransportFile(FCB->AddressFile.Object))
+        Status = STATUS_NO_SUCH_DEVICE;
     if (NT_SUCCESS(Status) && !FCB->RawAllowed && AfdIsRawTransport(FCB->AddressFile.Object))
         Status = STATUS_ACCESS_DENIED;
 
@@ -75,7 +77,7 @@ AfdBindTo(PAFD_FCB FCB, PTRANSPORT_ADDRESS Address, ULONG ShareType, PHANDLE Use
     if (NT_SUCCESS(Status))
         Status = AfdOpenAddressFile(FCB, Address, ShareType);
     if (NT_SUCCESS(Status) && UserHandle)
-        Status = ObOpenObjectByPointer(FCB->AddressFile.Object, 0, NULL, GENERIC_READ | GENERIC_WRITE, *IoFileObjectType, KernelMode,
+        Status = ObOpenObjectByPointer(FCB->AddressFile.Object, 0, NULL, AFD_TRANSPORT_USER_ACCESS, *IoFileObjectType, KernelMode,
                                        &Handle);
     if (NT_SUCCESS(Status) && Datagrams)
         Status = AfdApplyDatagramReceiveWindow(FCB);

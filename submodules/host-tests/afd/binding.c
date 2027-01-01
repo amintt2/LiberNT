@@ -216,6 +216,32 @@ NoHandle(VOID)
     }
 }
 
+/* A device of another kind is closed again before the program could get a handle to it */
+static VOID
+NoTransport(VOID)
+{
+    PTEST_SOCKET Socket;
+    BIND_REQUEST Request;
+    LONG References;
+    ULONG Kind, Length;
+
+    for (Kind = 0; Kind < 2; Kind++)
+    {
+        Socket = NewSocket(Kind ? DATAGRAMS : 0);
+        References = HostObjectReferences;
+        OpenAddresses = 0;
+        HandleAttributes = MAXULONG;
+        Length = Fill(&Request, TDI_ADDRESS_TYPE_IP, AFD_SHARE_UNIQUE);
+        TransportDevice->DeviceType = FILE_DEVICE_DISK;
+        HOST_CHECK(Bind(Socket, &Request, Length, NULL) == STATUS_NO_SUCH_DEVICE && State(Socket) == AFD_STATE_CREATED);
+        TransportDevice->DeviceType = FILE_DEVICE_NETWORK;
+        HOST_CHECK(HandleAttributes == MAXULONG && OpenAddresses == 0);
+        HOST_CHECK(HostObjectReferences == References && !Socket->Waiting);
+        HOST_CHECK(Bind(Socket, &Request, Length, NULL) == STATUS_SUCCESS && State(Socket) == AFD_STATE_BOUND);
+        CloseSocket(Socket);
+    }
+}
+
 static VOID
 NoMemory(VOID)
 {
@@ -323,6 +349,7 @@ TestBinding(VOID)
     ReceivesAfterSend();
     Twice();
     NoHandle();
+    NoTransport();
     NoMemory();
     BadAddresses();
 }

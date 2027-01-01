@@ -542,3 +542,50 @@ START_TEST(AfdCreatePacket)
     Status = AfdOpenPacketForTest(EaBuffer);
     ok_eq_hex(Status, STATUS_ACCESS_VIOLATION);
 }
+
+NTSTATUS
+AfdOpenTransport(
+    _In_ PCWSTR Name,
+    _In_ ULONG Flags,
+    _Out_ PHANDLE Socket)
+{
+    UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\Afd\\Endpoint");
+    DECLSPEC_ALIGN(4) UCHAR Buffer[1024];
+    PFILE_FULL_EA_INFORMATION Attributes = (PFILE_FULL_EA_INFORMATION)Buffer;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    PAFD_CREATE_PACKET Packet;
+    IO_STATUS_BLOCK IoStatus;
+    ULONG NameLength = wcslen(Name) * sizeof(WCHAR);
+
+    *Socket = NULL;
+    if (NameLength > 800)
+        return STATUS_NAME_TOO_LONG;
+    RtlZeroMemory(Buffer, sizeof(Buffer));
+    Attributes->EaNameLength = AFD_PACKET_COMMAND_LENGTH;
+    RtlCopyMemory(Attributes->EaName, AfdCommand, AFD_PACKET_COMMAND_LENGTH + 1);
+    Attributes->EaValueLength = (USHORT)(FIELD_OFFSET(AFD_CREATE_PACKET, TransportName) + NameLength + sizeof(WCHAR));
+    Packet = (PAFD_CREATE_PACKET)(Attributes->EaName + Attributes->EaNameLength + 1);
+    Packet->EndpointFlags = Flags;
+    Packet->AddressFamily = AF_INET;
+    Packet->SocketType = SOCK_DGRAM;
+    Packet->Protocol = IPPROTO_UDP;
+    Packet->SizeOfTransportName = NameLength;
+    RtlCopyMemory(Packet->TransportName, Name, NameLength);
+
+    InitializeObjectAttributes(&ObjectAttributes, &DeviceName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    return NtCreateFile(Socket, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &ObjectAttributes, &IoStatus, NULL, 0,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN_IF, 0, Buffer,
+                        FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + Attributes->EaNameLength + 1 +
+                        Attributes->EaValueLength);
+}
+
+NTSTATUS
+AfdBindLoopback(
+    _In_ HANDLE Socket)
+{
+    struct sockaddr_in Address = { 0 };
+
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    return AfdBind(Socket, (const struct sockaddr *)&Address, sizeof(Address));
+}

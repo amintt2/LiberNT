@@ -14,6 +14,7 @@ list(APPEND SOURCE
     receive.c
     send.c
     socketevents.c
+    transportname.c
     windowsize.c)
 
 list(APPEND PCH_SKIP_SOURCE
