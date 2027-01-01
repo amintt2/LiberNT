@@ -69,7 +69,7 @@ Outcome OpenWorkIn(Places &places, const std::wstring &folder, WorkFolder &work)
 /* Tells the user what stays */
 void CloseWorkFolder(Places &places, WorkFolder &work);
 Status FailedOutcome(const std::string &what, const Outcome &outcome);
-/* A verified copy under a name that is free. It gets the name when it is complete, and never replaces. */
+/* A copy under a name that is free, from the same handle as the check of the source. It gets the name when it is complete, and never replaces. */
 Status PublishFile(const std::wstring &source, const std::wstring &target, const std::string &sha256);
 
 /* Whether this process can do what ordinary programs of the same user cannot */

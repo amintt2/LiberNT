@@ -650,20 +650,24 @@ Object StagedObject(HANDLE file, const std::wstring &path)
     return ReadRecord(file, Kind::Staged, object.record) ? Object{Kind::Staged, path, NoProof} : object;
 }
 
+namespace
+{
+
+DWORD CopyOpenFile(HANDLE original, const std::wstring &target, WorkFolder &work)
+{
+    const OpenFile copy(target, GENERIC_WRITE, CREATE_NEW);
+    if (copy.Error())
+        return copy.Error();
+    work.owned.objects.push_back(StagedObject(copy.Handle(), target));
+    return CopyContents(original, copy.Handle());
+}
+
+} // namespace
+
 Status CopyIntoWork(const std::wstring &source, const std::wstring &target, WorkFolder &work)
 {
     const OpenFile original(source, GENERIC_READ, OPEN_EXISTING, ShareAll);
-    DWORD error = original.Error();
-    if (!error)
-    {
-        const OpenFile copy(target, GENERIC_WRITE, CREATE_NEW);
-        error = copy.Error();
-        if (!error)
-        {
-            work.owned.objects.push_back(StagedObject(copy.Handle(), target));
-            error = CopyContents(original.Handle(), copy.Handle());
-        }
-    }
+    const DWORD error = original.Error() ? original.Error() : CopyOpenFile(original.Handle(), target, work);
     return error ? Status::Fail(error, "cannot copy " + Utf8FromWide(source) + ": " + WindowsErrorMessage(error)) : Status::Ok();
 }
 
@@ -739,14 +743,21 @@ void CloseWorkFolder(Places &places, WorkFolder &work)
         std::fprintf(stderr, "lntget: the work folder %s is not empty and stays\n", Utf8FromWide(path).c_str());
 }
 
-Status PublishFile(const std::wstring &source, const std::wstring &target, const std::string &sha256)
+namespace
+{
+
+Status PublishOpenFile(HANDLE source, const std::wstring &target, const std::string &sha256)
 {
     SystemPlaces places;
     WorkFolder work;
     const Outcome opened = OpenWorkIn(places, ParentPath(target), work);
     const std::wstring staged = NextPart(work);
-    Status status = opened ? CopyIntoWork(source, staged, work) : FailedOutcome("cannot create", opened);
-    if (status) status = VerifyFileSha256(staged, sha256);
+    Status status = opened ? Status::Ok() : FailedOutcome("cannot create", opened);
+    if (status)
+    {
+        const DWORD error = CopyOpenFile(source, staged, work);
+        status = error ? Status::Fail(error, "cannot copy to " + Utf8FromWide(staged) + ": " + WindowsErrorMessage(error)) : VerifyFileSha256(staged, sha256);
+    }
     if (status)
     {
         const Object made = work.owned.objects.back();
@@ -757,6 +768,18 @@ Status PublishFile(const std::wstring &source, const std::wstring &target, const
     }
     CloseWorkFolder(places, work);
     return status;
+}
+
+} // namespace
+
+/* The path of the source is used once. It can lead to another file afterwards, which must not be copied to where others can read it. */
+Status PublishFile(const std::wstring &source, const std::wstring &target, const std::string &sha256)
+{
+    const OpenFile original(source, GENERIC_READ, OPEN_EXISTING);
+    if (original.Error())
+        return Status::Fail(original.Error(), "cannot open " + Utf8FromWide(source) + ": " + WindowsErrorMessage(original.Error()));
+    const Status status = VerifyFileSha256(original.Handle(), sha256);
+    return status ? PublishOpenFile(original.Handle(), target, sha256) : status;
 }
 
 Status FailedOutcome(const std::string &what, const Outcome &outcome)
@@ -863,6 +886,49 @@ const char *TestObjects(Places &places, WorkFolder &work)
     return nullptr;
 }
 
+/* The path leads to another file after the check */
+const char *TestExchange(const std::wstring &root)
+{
+    const std::wstring first = JoinPath(root, L"first"), second = JoinPath(root, L"second"), door = JoinPath(root, L"door");
+    const std::wstring target = JoinPath(root, L"published");
+    constexpr DWORD Flags = SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+    uint8_t digest[32]{};
+    const auto run = [&]() -> const char * {
+        if (!CreateDirectoryW(first.c_str(), nullptr) || !CreateDirectoryW(second.c_str(), nullptr) || !WriteText(JoinPath(first, L"file"), "one") ||
+            !WriteText(JoinPath(second, L"file"), "two") || !HashBytesSha256(reinterpret_cast<const uint8_t *>("one"), 3, digest))
+            return "no files to exchange";
+        const std::string sha256 = HexLower(digest, sizeof(digest));
+        const bool links = CreateSymbolicLinkW(door.c_str(), first.c_str(), Flags) != FALSE;
+        if (!links)
+            OutputDebugStringA("[LNTGET:PLACES] the exchange of a link is not tested, because this user cannot make any\n");
+        const std::wstring path = JoinPath(links ? door : first, L"file");
+        {
+            const OpenFile original(path, GENERIC_READ, OPEN_EXISTING);
+            if (original.Error() || !VerifyFileSha256(original.Handle(), sha256))
+                return "the file is not checked";
+            if (WriteText(path, "two", OPEN_EXISTING) || DeleteFileW(path.c_str()))
+                return "a checked file can be changed";
+            if (links && (!RemoveDirectoryW(door.c_str()) || !CreateSymbolicLinkW(door.c_str(), second.c_str(), Flags)))
+                return "the link is not exchanged";
+            if (!PublishOpenFile(original.Handle(), target, sha256) || !VerifyFileSha256(target, sha256))
+                return "the checked file is not the one that is copied";
+        }
+        if (!DeleteFileW(target.c_str()) || PublishFile(JoinPath(second, L"file"), target, sha256) ||
+            GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES)
+            return "another file is copied";
+        return nullptr;
+    };
+    const char *const failure = run();
+    RemoveDirectoryW(door.c_str());
+    for (const std::wstring &folder : {first, second})
+    {
+        DeleteFileW(JoinPath(folder, L"file").c_str());
+        RemoveDirectoryW(folder.c_str());
+    }
+    DeleteFileW(target.c_str());
+    return failure;
+}
+
 /* An ordinary folder of the user is refused, and so is a link. Only an administrator can make a protected one. */
 const char *TestProtected(Places &places, WorkFolder &work)
 {
@@ -918,6 +984,8 @@ Status RunPlacesSelfTests()
             failure = TestForeign(places, work.tree);
         if (!failure)
             failure = TestProtected(places, work);
+        if (!failure)
+            failure = TestExchange(work.tree);
         if (failure)
             status = Status::Fail(ERROR_ASSERTION_FAILURE, std::string("ownership self-test failed: ") + failure);
         for (const wchar_t *name : {L"file", L"link2", L"moved\\mine"})

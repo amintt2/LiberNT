@@ -194,18 +194,34 @@ Status HashFileSha256(HANDLE file, uint8_t (&digest)[32])
     return HashFileHandleSha256Streamed(file, digest);
 }
 
-Status VerifyFileSha256(const std::wstring &path, const std::string &expectedHex)
+namespace
+{
+
+template <typename File>
+Status VerifySha256(const File &file, const std::string &expectedHex)
 {
     uint8_t expected[32]{};
     if (!ParseHex256(expectedHex, expected))
         return Status::Fail(ERROR_BAD_FORMAT, "manifest InstallerSha256 is invalid");
     uint8_t actual[32]{};
-    Status status = HashFileSha256(path, actual);
+    Status status = HashFileSha256(file, actual);
     if (!status)
         return status;
     if (!std::equal(actual, actual + sizeof(actual), expected))
         return Status::Fail(ERROR_CRC, "installer SHA-256 mismatch: expected " + HexLower(expected, sizeof(expected)) + ", got " + HexLower(actual, sizeof(actual)));
     return Status::Ok();
+}
+
+} // namespace
+
+Status VerifyFileSha256(const std::wstring &path, const std::string &expectedHex)
+{
+    return VerifySha256(path, expectedHex);
+}
+
+Status VerifyFileSha256(HANDLE file, const std::string &expectedHex)
+{
+    return VerifySha256(file, expectedHex);
 }
 
 Status RunHashSelfTests()
