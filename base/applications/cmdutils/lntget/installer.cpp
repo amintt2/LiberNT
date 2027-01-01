@@ -357,9 +357,16 @@ Status InstallerService::Download(const PackageRecord &package, const InstallerE
     if (!status)
         return status;
     cached = CachedInstaller(package, installer);
-    if ((GetFileAttributesW(cached.c_str()) != INVALID_FILE_ATTRIBUTES && VerifyFileSha256(cached, installer.sha256)) ||
-        (same && CopyFileW(same->c_str(), cached.c_str(), FALSE) && SetFileAttributesW(cached.c_str(), FILE_ATTRIBUTE_NORMAL) &&
-         VerifyFileSha256(cached, installer.sha256)))
+    bool ready = GetFileAttributesW(cached.c_str()) != INVALID_FILE_ATTRIBUTES && VerifyFileSha256(cached, installer.sha256);
+    if (!ready && same)
+    {
+        DeleteFileW(cached.c_str());
+        const Status copied = PublishFile(*same, cached, installer.sha256);
+        ready = static_cast<bool>(copied);
+        if (!ready)
+            TraceInstaller("the installer in the download directory is not used: " + copied.message);
+    }
+    if (ready)
     {
         std::printf("Using the verified installer already downloaded for %s %s.\n", package.name.c_str(), package.version.c_str());
         if (stage) stage->Stage(InstallerDownloadStage::Verified);
@@ -446,7 +453,7 @@ Status InstallerService::Install(const PackageRecord &package, const InstallerEn
         const DWORD error = GetLastError();
         return Status::Fail(error, "cannot lock installer for execution: " + WindowsErrorMessage(error));
     }
-    Status status = VerifyFileSha256(ownedPath, installer.sha256);
+    Status status = VerifyFileSha256(lockedInstaller, installer.sha256);
     if (!status)
     {
         CloseHandle(lockedInstaller);
@@ -637,6 +644,11 @@ const char *TestDownloadTarget(const std::wstring &folder, const std::wstring &n
         }
         if (PublishFile(cache, file, installer.sha256) || !Holds(file, "mine"))
             return "a file that came in the meantime is replaced";
+        if (!DeleteFileW(cache.c_str()) || service.Download(package, installer, cached, nullptr, nullptr, &file) || !absent(cache) ||
+            HasUnpackFolder(ParentPath(cache)) || !Holds(file, "mine"))
+            return "a file that was exchanged after the check gets into the cache";
+        if (!put(cache, "bad") || service.Download(package, installer, cached, nullptr, nullptr, &file) || Holds(cache, "mine"))
+            return "a file that was exchanged after the check replaces the one in the cache";
         if (!DeleteFileW(file.c_str()) || PublishFile(partial, file, installer.sha256) || !absent(file))
             return "a damaged installer is stored";
         if (!CreateDirectoryW(file.c_str(), nullptr) || service.DownloadTo(package, installer, out, false, cached, target) ||
