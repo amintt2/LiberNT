@@ -22,6 +22,13 @@ extern "C" {
 #define DNS_QUERY_DONT_RESET_TTL_VALUES     0x100000
 #define DNS_QUERY_RESERVED                  0xf0000000
 
+#define DNS_QUERY_REQUEST_VERSION1 0x1
+#define DNS_QUERY_RESULTS_VERSION1 0x1
+#define DNS_CUSTOM_SERVER_TYPE_UDP 0x1
+#define DNS_CUSTOM_SERVER_TYPE_DOH 0x2
+#define DNS_CUSTOM_SERVER_TYPE_DOT 0x3
+#define DNS_CUSTOM_SERVER_UDP_FALLBACK 0x1
+
 #define DNS_UPDATE_SECURITY_USE_DEFAULT    0x0
 #define DNS_UPDATE_SECURITY_OFF            0x10
 #define DNS_UPDATE_SECURITY_ON             0x20
@@ -1222,7 +1229,7 @@ typedef struct _DNS_CONNECTION_POLICY_ENTRY_LIST {
   DWORD nEntries;
 } DNS_CONNECTION_POLICY_ENTRY_LIST;
 
-typedef struct _DNS_QUERY_RAW_CANCEL {
+typedef struct DECLSPEC_ALIGN(8) _DNS_QUERY_RAW_CANCEL {
   CHAR reserved[32];
 } DNS_QUERY_RAW_CANCEL;
 
@@ -1381,6 +1388,7 @@ typedef struct _MDNS_QUERY_REQUEST *PMDNS_QUERY_REQUEST;
 extern "C" {
 #endif
 
+DNS_STATUS WINAPI DnsCancelQueryRaw(DNS_QUERY_RAW_CANCEL *cancelHandle);
 DNS_STATUS WINAPI DnsIsFlatRecord(PDNS_RECORD pRecord, ULONG64 ullFlags, BOOL *pfFlat);
 void WINAPI DnsQueryRawResultFree(DNS_QUERY_RAW_RESULT *queryResults);
 #if (!defined(__midl))
@@ -1392,7 +1400,6 @@ void WINAPI DnsServiceFreeInstance(PDNS_SERVICE_INSTANCE pInstance);
 #endif
 
 /* TODO: LiberNT does not implement the functions below yet */
-DNS_STATUS WINAPI DnsCancelQueryRaw(DNS_QUERY_RAW_CANCEL *cancelHandle);
 DWORD DnsConnectionDeletePolicyEntries(DNS_CONNECTION_POLICY_TAG PolicyEntryTag);
 DWORD DnsConnectionDeleteProxyInfo(PCWSTR pwszConnectionName, DNS_CONNECTION_PROXY_TYPE Type);
 void DnsConnectionFreeNameList(DNS_CONNECTION_NAME_LIST *pNameList);
@@ -1568,6 +1575,23 @@ struct _DNS_QUERY_REQUEST3
 typedef struct _DNS_QUERY_RAW_REQUEST DNS_QUERY_RAW_REQUEST;
 
 #if (!defined ( USE_PRIVATE_DNS_ADDR ) || defined (MIDL_PASS))
+typedef struct _DNS_QUERY_REQUEST
+{
+    ULONG Version;
+    PCWSTR QueryName;
+    WORD QueryType;
+    ULONG64 QueryOptions;
+    PDNS_ADDR_ARRAY pDnsServerList;
+    ULONG InterfaceIndex;
+    PDNS_QUERY_COMPLETION_ROUTINE pQueryCompletionCallback;
+    PVOID pQueryContext;
+} DNS_QUERY_REQUEST, *PDNS_QUERY_REQUEST;
+
+typedef struct DECLSPEC_ALIGN(8) _DNS_QUERY_CANCEL
+{
+    CHAR Reserved[32];
+} DNS_QUERY_CANCEL, *PDNS_QUERY_CANCEL;
+
 typedef struct _DNS_QUERY_REQUEST3 DNS_QUERY_REQUEST3;
 
 typedef struct _DNS_QUERY_REQUEST3 *PDNS_QUERY_REQUEST3;
@@ -1577,11 +1601,14 @@ typedef struct _DNS_QUERY_REQUEST3 *PDNS_QUERY_REQUEST3;
 extern "C" {
 #endif
 
-/* TODO: LiberNT does not implement the functions below yet */
 void DnsFreeCustomServers(DWORD *pcServers, DNS_CUSTOM_SERVER **ppServers);
 DWORD DnsGetApplicationSettings(DWORD *pcServers, DNS_CUSTOM_SERVER **ppDefaultServers, DNS_APPLICATION_SETTINGS *pSettings);
 DNS_STATUS WINAPI DnsQueryRaw(DNS_QUERY_RAW_REQUEST *queryRequest, DNS_QUERY_RAW_CANCEL *cancelHandle);
 DWORD DnsSetApplicationSettings(DWORD cServers, const DNS_CUSTOM_SERVER *pServers, const DNS_APPLICATION_SETTINGS *pSettings);
+#if (!defined ( USE_PRIVATE_DNS_ADDR ) || defined (MIDL_PASS))
+DNS_STATUS WINAPI DnsQueryEx(PDNS_QUERY_REQUEST pQueryRequest, PDNS_QUERY_RESULT pQueryResults, PDNS_QUERY_CANCEL pCancelHandle);
+DNS_STATUS WINAPI DnsCancelQuery(PDNS_QUERY_CANCEL pCancelHandle);
+#endif
 
 #ifdef __cplusplus
 }

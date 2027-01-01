@@ -13,6 +13,7 @@ spec2def(dnsapi.dll dnsapi.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     adns.c
+    async.c
     context.c
     memory.c
     message.c
