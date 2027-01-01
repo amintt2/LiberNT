@@ -496,6 +496,30 @@ Server_RemoveDNSRegistrations(
     return ERROR_SUCCESS;
 }
 
+/* Every option number, once of the lease and once of the vendor */
+#define MAX_REQUEST_PARAMS 512
+
+static
+BOOL
+IsParamsArrayValid(
+    _In_opt_ const DHCPCAPI_PARAMS_ARRAY *Array)
+{
+    return Array == NULL || Array->nParams == 0 || (Array->Params != NULL && Array->nParams <= MAX_REQUEST_PARAMS);
+}
+
+static
+BOOL
+AddResultLength(
+    _Inout_ PDWORD Total,
+    _In_ DWORD Length)
+{
+    if (Length > MAXDWORD - *Total)
+        return FALSE;
+
+    *Total += Length;
+    return TRUE;
+}
+
 /* Function 7 */
 DWORD
 __stdcall
@@ -537,6 +561,9 @@ Server_RequestParams(
         }
     }
 #endif
+
+    if (!IsParamsArrayValid(SendParams) || !IsParamsArrayValid(RecdParams))
+        return ERROR_INVALID_PARAMETER;
 
     ApiLock();
 
@@ -580,7 +607,11 @@ Server_RequestParams(
                 DPRINT("Option %u: Length %d \n", OptionId, Options[OptionId].len);
                 if (Options[OptionId].len != 0)
                 {
-                    dwReturnLength += Options[OptionId].len;
+                    if (!AddResultLength(&dwReturnLength, Options[OptionId].len))
+                    {
+                        ret = ERROR_INVALID_PARAMETER;
+                        goto done;
+                    }
                     dwReturnCount++;
                 }
             }
@@ -595,7 +626,11 @@ Server_RequestParams(
                     if (OptionPtr)
                     {
                         DPRINT("Vendor option %lu: Length %lu\n", OptionId, (DWORD)*(OptionPtr + 1));
-                        dwReturnLength += (DWORD)*(OptionPtr + 1);
+                        if (!AddResultLength(&dwReturnLength, *(OptionPtr + 1)))
+                        {
+                            ret = ERROR_INVALID_PARAMETER;
+                            goto done;
+                        }
                         dwReturnCount++;
                     }
                 }

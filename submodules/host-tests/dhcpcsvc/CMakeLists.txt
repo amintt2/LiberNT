@@ -14,3 +14,12 @@ add_test(NAME dhcpcsvc.route_delete COMMAND tcpip_route delete)
 foreach(name IN ITEMS adapter_add adapter_link dispatch_loop gateway_renew lease_sleep)
     host_c_test(NAME dhcpcsvc.${name} SOURCE t_${name}.c COMPONENT dhcpcsvc)
 endforeach()
+
+set(implementation "")
+dhcp_read_part(implementation base/services/dhcpcsvc/dhcp/api.c
+               "static\nPBYTE\nGetVendorOption(" "/* This represents the service portion")
+dhcp_read_part(implementation base/services/dhcpcsvc/dhcp/api.c
+               "/* Every option number" "/* Function 8 */")
+configure_file(request_params.c.in request_params.c @ONLY)
+add_executable(dhcpcsvc_request_params "${CMAKE_CURRENT_BINARY_DIR}/request_params.c")
+add_test(NAME dhcpcsvc.request_params COMMAND dhcpcsvc_request_params)
