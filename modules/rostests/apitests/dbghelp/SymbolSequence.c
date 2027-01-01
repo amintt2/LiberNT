@@ -163,7 +163,12 @@ static VOID TestEnumOptions(HMODULE Module)
     ok(EnumExW(Process, BASE, L"*", CollectNamesW, &Names, SYMENUM_OPTIONS_DEFAULT) && Names.Count == 3, "Got %lu\n", Names.Count);
 
     /* LiberNT cannot enumerate inline symbols yet. It has to say so and not pass off the other symbols as all there are.
-       Windows 11 supports the option: change this test when LiberNT does too. */
+       Windows 11 supports the option, so this part is for LiberNT only: change it when LiberNT supports it too. */
+    if (!is_reactos())
+    {
+        skip("Inline symbols are supported\n");
+        return;
+    }
     memset(&Names, 0, sizeof(Names));
     SetLastError(0xdeadbeef);
     ok(!EnumEx(Process, BASE, "*", CollectNames, &Names, SYMENUM_OPTIONS_DEFAULT | SYMENUM_OPTIONS_INLINE),
