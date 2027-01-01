@@ -6,6 +6,49 @@
  */
 
 #include "precomp.h"
+#include <marshalling/printerdata.h>
+
+static PWSTR
+_DuplicateToUnicode(PCSTR pszString)
+{
+    DWORD cch = strlen(pszString) + 1;
+    PWSTR pwszString = HeapAlloc(hProcessHeap, 0, cch * sizeof(WCHAR));
+
+    if (pwszString)
+        MultiByteToWideChar(CP_ACP, 0, pszString, -1, pwszString, cch);
+
+    return pwszString;
+}
+
+static BOOL
+_IsStringData(DWORD dwType)
+{
+    return dwType == REG_SZ || dwType == REG_EXPAND_SZ || dwType == REG_MULTI_SZ;
+}
+
+static DWORD
+_PrinterDataSizeA(DWORD dwType, const BYTE* pData, DWORD cbData)
+{
+    if (!_IsStringData(dwType))
+        return cbData;
+
+    if (cbData < sizeof(WCHAR))
+        return 0;
+
+    return WideCharToMultiByte(CP_ACP, 0, (PCWSTR)pData, cbData / sizeof(WCHAR), NULL, 0, NULL, NULL);
+}
+
+static void
+_CopyPrinterDataA(DWORD dwType, const BYTE* pDataW, DWORD cbDataW, PBYTE pDataA, DWORD cbDataA)
+{
+    if (!cbDataA)
+        return;
+
+    if (_IsStringData(dwType))
+        WideCharToMultiByte(CP_ACP, 0, (PCWSTR)pDataW, cbDataW / sizeof(WCHAR), (PSTR)pDataA, cbDataA, NULL, NULL);
+    else
+        CopyMemory(pDataA, pDataW, cbDataA);
+}
 
 LONG WINAPI
 AdvancedSetupDialog(HWND hWnd, INT Unknown, PDEVMODEA pDevModeInput, PDEVMODEA pDevModeOutput)
@@ -98,17 +141,36 @@ DeletePrinterDataExA(HANDLE hPrinter, PCSTR pKeyName, PCSTR pValueName)
 DWORD WINAPI
 DeletePrinterDataExW(HANDLE hPrinter, PCWSTR pKeyName, PCWSTR pValueName)
 {
+    DWORD dwErrorCode;
+    PSPOOLER_HANDLE pHandle = (PSPOOLER_HANDLE)hPrinter;
+
     TRACE("DeletePrinterDataExW(%p, %S, %S)\n", hPrinter, pKeyName, pValueName);
-    UNIMPLEMENTED;
-    return ERROR_NOT_SUPPORTED;
+
+    if (!pHandle)
+        return ERROR_INVALID_HANDLE;
+
+    if (!pKeyName || !*pKeyName || !pValueName)
+        return ERROR_INVALID_PARAMETER;
+
+    // Do the RPC call
+    RpcTryExcept
+    {
+        dwErrorCode = _RpcDeletePrinterDataEx(pHandle->hPrinter, pKeyName, pValueName);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwErrorCode = RpcExceptionCode();
+    }
+    RpcEndExcept;
+
+    return dwErrorCode;
 }
 
 DWORD WINAPI
 DeletePrinterDataW(HANDLE hPrinter, PWSTR pValueName)
 {
     TRACE("DeletePrinterDataW(%p, %S)\n", hPrinter, pValueName);
-    UNIMPLEMENTED;
-    return ERROR_NOT_SUPPORTED;
+    return DeletePrinterDataExW(hPrinter, L"PrinterDriverData", pValueName);
 }
 
 DWORD WINAPI
@@ -137,189 +199,360 @@ DeletePrinterKeyA(HANDLE hPrinter, PCSTR pKeyName)
 DWORD WINAPI
 DeletePrinterKeyW(HANDLE hPrinter, PCWSTR pKeyName)
 {
+    DWORD dwErrorCode;
+    PSPOOLER_HANDLE pHandle = (PSPOOLER_HANDLE)hPrinter;
+
     TRACE("DeletePrinterKeyW(%p, %S)\n", hPrinter, pKeyName);
-    UNIMPLEMENTED;
-    return ERROR_NOT_SUPPORTED;
+
+    if (!pHandle)
+        return ERROR_INVALID_HANDLE;
+
+    if (!pKeyName)
+        return ERROR_INVALID_PARAMETER;
+
+    // Do the RPC call
+    RpcTryExcept
+    {
+        dwErrorCode = _RpcDeletePrinterKey(pHandle->hPrinter, pKeyName);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwErrorCode = RpcExceptionCode();
+    }
+    RpcEndExcept;
+
+    return dwErrorCode;
 }
 
 DWORD WINAPI
 EnumPrinterDataA(HANDLE hPrinter, DWORD dwIndex, PSTR pValueName, DWORD cbValueName, PDWORD pcbValueName, PDWORD pType, PBYTE pData, DWORD cbData, PDWORD pcbData)
 {
-    TRACE("EnumPrinterDataA(%p, %lu, %s, %lu, %p, %p, %p, %lu, %p)\n", hPrinter, dwIndex, pValueName, cbValueName, pcbValueName, pType, pData, cbData, pcbData);
-    UNIMPLEMENTED;
-    return ERROR_NOT_SUPPORTED;
+    CPINFO CpInfo;
+    DWORD cbDataA = 0;
+    DWORD cbDataW;
+    DWORD cbNameA;
+    DWORD cbNameW;
+    DWORD dwErrorCode;
+    DWORD dwType;
+    PBYTE pDataW = NULL;
+    PWSTR pwszName = NULL;
+
+    TRACE("EnumPrinterDataA(%p, %lu, %p, %lu, %p, %p, %p, %lu, %p)\n", hPrinter, dwIndex, pValueName, cbValueName, pcbValueName, pType, pData, cbData, pcbData);
+
+    if (!hPrinter)
+        return ERROR_INVALID_HANDLE;
+
+    if (!pcbValueName || (cbValueName && !pValueName) || (!pcbData && pData) || (cbData && !pData))
+        return ERROR_INVALID_PARAMETER;
+
+    // Get the size of the largest name and data.
+    dwErrorCode = EnumPrinterDataW(hPrinter, 0, NULL, 0, &cbNameW, NULL, NULL, 0, &cbDataW);
+    if (dwErrorCode != ERROR_SUCCESS)
+        return dwErrorCode;
+
+    if (!cbValueName && !cbData)
+    {
+        if (!GetCPInfo(CP_ACP, &CpInfo))
+            return GetLastError();
+
+        *pcbValueName = cbNameW / sizeof(WCHAR) * CpInfo.MaxCharSize;
+        if (pcbData)
+            *pcbData = max(cbDataW, cbDataW / sizeof(WCHAR) * CpInfo.MaxCharSize);
+        return ERROR_SUCCESS;
+    }
+
+    cbNameW = max(cbNameW, sizeof(WCHAR));
+    cbDataW = max(cbDataW, sizeof(WCHAR));
+    pwszName = HeapAlloc(hProcessHeap, 0, cbNameW);
+    pDataW = HeapAlloc(hProcessHeap, 0, cbDataW);
+    if (!pwszName || !pDataW)
+    {
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+        goto Cleanup;
+    }
+
+    dwErrorCode = EnumPrinterDataW(hPrinter, dwIndex, pwszName, cbNameW, &cbNameW, &dwType, pDataW, cbDataW, &cbDataW);
+    if (dwErrorCode != ERROR_SUCCESS)
+        goto Cleanup;
+
+    cbNameA = WideCharToMultiByte(CP_ACP, 0, pwszName, cbNameW / sizeof(WCHAR), NULL, 0, NULL, NULL);
+    cbDataA = _PrinterDataSizeA(dwType, pDataW, cbDataW);
+    *pcbValueName = cbNameA;
+    if (pcbData)
+        *pcbData = cbDataA;
+    if (pType)
+        *pType = dwType;
+
+    if (cbNameA > cbValueName || (pData && cbDataA > cbData))
+    {
+        dwErrorCode = ERROR_MORE_DATA;
+        goto Cleanup;
+    }
+
+    WideCharToMultiByte(CP_ACP, 0, pwszName, cbNameW / sizeof(WCHAR), pValueName, cbValueName, NULL, NULL);
+    if (pData)
+        _CopyPrinterDataA(dwType, pDataW, cbDataW, pData, cbDataA);
+
+Cleanup:
+    if (pwszName)
+        HeapFree(hProcessHeap, 0, pwszName);
+    if (pDataW)
+        HeapFree(hProcessHeap, 0, pDataW);
+
+    return dwErrorCode;
 }
 
 DWORD WINAPI
 EnumPrinterDataExA(HANDLE hPrinter, PCSTR pKeyName, PBYTE pEnumValues, DWORD cbEnumValues, PDWORD pcbEnumValues, PDWORD pnEnumValues)
 {
-    INT	    len;
-    LPWSTR  pKeyNameW;
-    DWORD   ret, dwIndex, dwBufSize;
-    HANDLE  hHeap;
-    LPSTR   pBuffer;
+    DWORD cbNeededW = 0;
+    DWORD cValues = 0;
+    DWORD dwErrorCode;
+    DWORD i;
+    PPRINTER_ENUM_VALUESA pInfoA = (PPRINTER_ENUM_VALUESA)pEnumValues;
+    PPRINTER_ENUM_VALUESW pInfoW = NULL;
+    PWSTR pwszKeyName;
+    ULONGLONG cbNeeded;
 
     TRACE("EnumPrinterDataExA(%p, %s, %p, %lu, %p, %p)\n", hPrinter, pKeyName, pEnumValues, cbEnumValues, pcbEnumValues, pnEnumValues);
 
-    if (pKeyName == NULL || *pKeyName == 0)
-	return ERROR_INVALID_PARAMETER;
+    if (!pKeyName || !*pKeyName || !pcbEnumValues || !pnEnumValues || (cbEnumValues && !pEnumValues))
+        return ERROR_INVALID_PARAMETER;
 
-    len = MultiByteToWideChar (CP_ACP, 0, pKeyName, -1, NULL, 0);
-    if (len == 0)
+    pwszKeyName = _DuplicateToUnicode(pKeyName);
+    if (!pwszKeyName)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    *pnEnumValues = 0;
+    dwErrorCode = EnumPrinterDataExW(hPrinter, pwszKeyName, NULL, 0, &cbNeededW, &cValues);
+    while (dwErrorCode == ERROR_MORE_DATA)
     {
-	ret = GetLastError ();
-	ERR ("MultiByteToWideChar failed with code %i\n", ret);
-	return ret;
+        if (pInfoW)
+            HeapFree(hProcessHeap, 0, pInfoW);
+
+        pInfoW = HeapAlloc(hProcessHeap, 0, cbNeededW);
+        if (!pInfoW)
+        {
+            dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+            break;
+        }
+
+        dwErrorCode = EnumPrinterDataExW(hPrinter, pwszKeyName, (PBYTE)pInfoW, cbNeededW, &cbNeededW, &cValues);
     }
 
-    hHeap = GetProcessHeap ();
-    if (hHeap == NULL)
+    if (dwErrorCode != ERROR_SUCCESS)
+        goto Cleanup;
+
+    cbNeeded = (ULONGLONG)cValues * sizeof(PRINTER_ENUM_VALUESA);
+    for (i = 0; i < cValues; i++)
     {
-	ERR ("GetProcessHeap failed\n");
-	return ERROR_OUTOFMEMORY;
+        DWORD cchName = pInfoW[i].cbValueName / sizeof(WCHAR);
+        DWORD cbNameA = WideCharToMultiByte(CP_ACP, 0, pInfoW[i].pValueName, cchName, NULL, 0, NULL, NULL);
+        DWORD cbDataA = _PrinterDataSizeA(pInfoW[i].dwType, pInfoW[i].pData, pInfoW[i].cbData);
+
+        if (cbNeeded + cbNameA <= cbEnumValues)
+        {
+            pInfoA[i].pValueName = (PSTR)(pEnumValues + cbNeeded);
+            pInfoA[i].cbValueName = cbNameA;
+            pInfoA[i].dwType = pInfoW[i].dwType;
+            WideCharToMultiByte(CP_ACP, 0, pInfoW[i].pValueName, cchName, pInfoA[i].pValueName, cbNameA, NULL, NULL);
+        }
+
+        cbNeeded = (cbNeeded + cbNameA + 7) & ~7ULL;
+        if (cbNeeded + cbDataA <= cbEnumValues)
+        {
+            pInfoA[i].pData = cbDataA ? pEnumValues + cbNeeded : NULL;
+            pInfoA[i].cbData = cbDataA;
+            _CopyPrinterDataA(pInfoW[i].dwType, pInfoW[i].pData, pInfoW[i].cbData, pInfoA[i].pData, cbDataA);
+        }
+
+        cbNeeded = (cbNeeded + cbDataA + 7) & ~7ULL;
     }
 
-    pKeyNameW = HeapAlloc (hHeap, 0, len * sizeof (WCHAR));
-    if (pKeyNameW == NULL)
+    if (cbNeeded > MAXDWORD)
     {
-	ERR ("Failed to allocate %i bytes from process heap\n",
-             (LONG)(len * sizeof (WCHAR)));
-	return ERROR_OUTOFMEMORY;
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+        goto Cleanup;
     }
 
-    if (MultiByteToWideChar (CP_ACP, 0, pKeyName, -1, pKeyNameW, len) == 0)
-    {
-	ret = GetLastError ();
-	ERR ("MultiByteToWideChar failed with code %i\n", ret);
-	if (HeapFree (hHeap, 0, pKeyNameW) == 0)
-	    WARN ("HeapFree failed with code %i\n", GetLastError ());
-	return ret;
-    }
+    *pcbEnumValues = (DWORD)cbNeeded;
+    if (cbNeeded > cbEnumValues)
+        dwErrorCode = ERROR_MORE_DATA;
+    else
+        *pnEnumValues = cValues;
 
-    ret = EnumPrinterDataExW (hPrinter, pKeyNameW, pEnumValues, cbEnumValues, pcbEnumValues, pnEnumValues);
+Cleanup:
+    if (pInfoW)
+        HeapFree(hProcessHeap, 0, pInfoW);
+    HeapFree(hProcessHeap, 0, pwszKeyName);
 
-    if (ret != ERROR_SUCCESS)
-    {
-	if (HeapFree (hHeap, 0, pKeyNameW) == 0)
-	    WARN ("HeapFree failed with code %i\n", GetLastError ());
-	TRACE ("EnumPrinterDataExW returned %i\n", ret);
-	return ret;
-    }
-
-    if (HeapFree (hHeap, 0, pKeyNameW) == 0)
-    {
-	ret = GetLastError ();
-	ERR ("HeapFree failed with code %i\n", ret);
-	return ret;
-    }
-
-    if (*pnEnumValues == 0)	/* empty key */
-	return ERROR_SUCCESS;
-
-    dwBufSize = 0;
-    for (dwIndex = 0; dwIndex < *pnEnumValues; ++dwIndex)
-    {
-	PPRINTER_ENUM_VALUESW ppev = &((PPRINTER_ENUM_VALUESW) pEnumValues)[dwIndex];
-
-	if (dwBufSize < ppev->cbValueName)
-	    dwBufSize = ppev->cbValueName;
-
-	if ( dwBufSize < ppev->cbData &&
-	    (ppev->dwType == REG_SZ || ppev->dwType == REG_EXPAND_SZ || ppev->dwType == REG_MULTI_SZ))
-	    dwBufSize = ppev->cbData;
-    }
-
-    FIXME ("Largest Unicode name or value is %i bytes\n", dwBufSize);
-
-    pBuffer = HeapAlloc (hHeap, 0, dwBufSize);
-    if (pBuffer == NULL)
-    {
-	ERR ("Failed to allocate %i bytes from process heap\n", dwBufSize);
-	return ERROR_OUTOFMEMORY;
-    }
-
-    for (dwIndex = 0; dwIndex < *pnEnumValues; ++dwIndex)
-    {
-	PPRINTER_ENUM_VALUESW ppev =
-		&((PPRINTER_ENUM_VALUESW) pEnumValues)[dwIndex];
-
-	len = WideCharToMultiByte (CP_ACP, 0, ppev->pValueName,
-		ppev->cbValueName / sizeof (WCHAR), pBuffer, dwBufSize, NULL,
-		NULL);
-	if (len == 0)
-	{
-	    ret = GetLastError ();
-	    ERR ("WideCharToMultiByte failed with code %i\n", ret);
-	    if (HeapFree (hHeap, 0, pBuffer) == 0)
-		WARN ("HeapFree failed with code %i\n", GetLastError ());
-	    return ret;
-	}
-
-	memcpy (ppev->pValueName, pBuffer, len);
-
-	TRACE ("Converted '%s' from Unicode to ASCII\n", pBuffer);
-
-	if (ppev->dwType != REG_SZ && ppev->dwType != REG_EXPAND_SZ &&
-		ppev->dwType != REG_MULTI_SZ)
-	    continue;
-
-	len = WideCharToMultiByte (CP_ACP, 0, (LPWSTR) ppev->pData,
-		ppev->cbData / sizeof (WCHAR), pBuffer, dwBufSize, NULL, NULL);
-	if (len == 0)
-	{
-	    ret = GetLastError ();
-	    ERR ("WideCharToMultiByte failed with code %i\n", ret);
-	    if (HeapFree (hHeap, 0, pBuffer) == 0)
-		WARN ("HeapFree failed with code %i\n", GetLastError ());
-	    return ret;
-	}
-
-	memcpy (ppev->pData, pBuffer, len);
-
-	TRACE ("Converted '%s' from Unicode to ASCII\n", pBuffer);
-	TRACE ("  (only first string of REG_MULTI_SZ printed)\n");
-    }
-
-    if (HeapFree (hHeap, 0, pBuffer) == 0)
-    {
-	ret = GetLastError ();
-	ERR ("HeapFree failed with code %i\n", ret);
-	return ret;
-    }
-
-    return ERROR_SUCCESS;
+    return dwErrorCode;
 }
 
 DWORD WINAPI
 EnumPrinterDataExW(HANDLE hPrinter, PCWSTR pKeyName, PBYTE pEnumValues, DWORD cbEnumValues, PDWORD pcbEnumValues, PDWORD pnEnumValues)
 {
+    BYTE DummyData[sizeof(ULONGLONG)];
+    DWORD dwErrorCode;
+    PSPOOLER_HANDLE pHandle = (PSPOOLER_HANDLE)hPrinter;
+
     TRACE("EnumPrinterDataExW(%p, %S, %p, %lu, %p, %p)\n", hPrinter, pKeyName, pEnumValues, cbEnumValues, pcbEnumValues, pnEnumValues);
-    UNIMPLEMENTED;
-    return ERROR_NOT_SUPPORTED;
+
+    if (!pHandle)
+        return ERROR_INVALID_HANDLE;
+
+    if (!pKeyName || !*pKeyName || !pcbEnumValues || !pnEnumValues || (cbEnumValues && !pEnumValues))
+        return ERROR_INVALID_PARAMETER;
+
+    // Do the RPC call
+    RpcTryExcept
+    {
+        dwErrorCode = _RpcEnumPrinterDataEx(pHandle->hPrinter, pKeyName, cbEnumValues ? pEnumValues : DummyData, cbEnumValues, pcbEnumValues, pnEnumValues);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwErrorCode = RpcExceptionCode();
+    }
+    RpcEndExcept;
+
+    if (dwErrorCode == ERROR_SUCCESS && *pnEnumValues)
+    {
+        // Replace relative offset addresses in the output by absolute pointers.
+        if (!MarshallUpStructuresArray(cbEnumValues, pEnumValues, *pnEnumValues, PrinterEnumValuesMarshalling.pInfo, PrinterEnumValuesMarshalling.cbStructureSize, TRUE))
+            dwErrorCode = GetLastError();
+    }
+
+    return dwErrorCode;
 }
 
 DWORD WINAPI
 EnumPrinterDataW(HANDLE hPrinter, DWORD dwIndex, PWSTR pValueName, DWORD cbValueName, PDWORD pcbValueName, PDWORD pType, PBYTE pData, DWORD cbData, PDWORD pcbData)
 {
-    TRACE("EnumPrinterDataW(%p, %lu, %S, %lu, %p, %p, %p, %lu, %p)\n", hPrinter, dwIndex, pValueName, cbValueName, pcbValueName, pType, pData, cbData, pcbData);
-    UNIMPLEMENTED;
-    return ERROR_NOT_SUPPORTED;
+    BYTE DummyData;
+    DWORD cbDummy;
+    DWORD dwErrorCode;
+    DWORD dwType;
+    PSPOOLER_HANDLE pHandle = (PSPOOLER_HANDLE)hPrinter;
+    WCHAR wszDummyName[1];
+
+    TRACE("EnumPrinterDataW(%p, %lu, %p, %lu, %p, %p, %p, %lu, %p)\n", hPrinter, dwIndex, pValueName, cbValueName, pcbValueName, pType, pData, cbData, pcbData);
+
+    if (!pHandle)
+        return ERROR_INVALID_HANDLE;
+
+    if (!pcbValueName || (cbValueName && !pValueName) || (!pcbData && pData) || (cbData && !pData))
+        return ERROR_INVALID_PARAMETER;
+
+    // The RPC interface expects valid pointers for everything the caller may leave out.
+    if (!pcbData)
+        pcbData = &cbDummy;
+
+    if (!pType)
+        pType = &dwType;
+
+    // Do the RPC call
+    RpcTryExcept
+    {
+        dwErrorCode = _RpcEnumPrinterData(pHandle->hPrinter,
+                                          dwIndex,
+                                          cbValueName ? pValueName : wszDummyName,
+                                          cbValueName,
+                                          pcbValueName,
+                                          pType,
+                                          cbData ? pData : &DummyData,
+                                          cbData,
+                                          pcbData);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwErrorCode = RpcExceptionCode();
+    }
+    RpcEndExcept;
+
+    if (dwErrorCode == ERROR_SUCCESS && cbValueName && pData && *pcbData > cbData)
+        dwErrorCode = ERROR_MORE_DATA;
+
+    return dwErrorCode;
 }
 
 DWORD WINAPI
 EnumPrinterKeyA(HANDLE hPrinter, PCSTR pKeyName, PSTR pSubkey, DWORD cbSubkey, PDWORD pcbSubkey)
 {
-    TRACE("EnumPrinterKeyA(%p, %s, %s, %lu, %p)\n", hPrinter, pKeyName, pSubkey, cbSubkey, pcbSubkey);
-    UNIMPLEMENTED;
-    return ERROR_NOT_SUPPORTED;
+    DWORD cbNeeded = 0;
+    DWORD cch;
+    DWORD dwErrorCode;
+    PWSTR pwszKeyName;
+    PWSTR pwszSubkeys = NULL;
+
+    TRACE("EnumPrinterKeyA(%p, %s, %p, %lu, %p)\n", hPrinter, pKeyName, pSubkey, cbSubkey, pcbSubkey);
+
+    if (!pKeyName || !pcbSubkey || (cbSubkey && !pSubkey))
+        return hPrinter ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE;
+
+    pwszKeyName = _DuplicateToUnicode(pKeyName);
+    if (!pwszKeyName)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    dwErrorCode = EnumPrinterKeyW(hPrinter, pwszKeyName, NULL, 0, &cbNeeded);
+    while (dwErrorCode == ERROR_MORE_DATA)
+    {
+        if (pwszSubkeys)
+            HeapFree(hProcessHeap, 0, pwszSubkeys);
+
+        pwszSubkeys = HeapAlloc(hProcessHeap, 0, cbNeeded);
+        if (!pwszSubkeys)
+        {
+            dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+            break;
+        }
+
+        dwErrorCode = EnumPrinterKeyW(hPrinter, pwszKeyName, pwszSubkeys, cbNeeded, &cbNeeded);
+    }
+
+    if (dwErrorCode == ERROR_SUCCESS)
+    {
+        cch = cbNeeded / sizeof(WCHAR);
+        *pcbSubkey = WideCharToMultiByte(CP_ACP, 0, pwszSubkeys, cch, NULL, 0, NULL, NULL);
+        if (*pcbSubkey > cbSubkey)
+            dwErrorCode = ERROR_MORE_DATA;
+        else
+            WideCharToMultiByte(CP_ACP, 0, pwszSubkeys, cch, pSubkey, cbSubkey, NULL, NULL);
+    }
+
+    if (pwszSubkeys)
+        HeapFree(hProcessHeap, 0, pwszSubkeys);
+    HeapFree(hProcessHeap, 0, pwszKeyName);
+
+    return dwErrorCode;
 }
 
 DWORD WINAPI
 EnumPrinterKeyW(HANDLE hPrinter, PCWSTR pKeyName, PWSTR pSubkey, DWORD cbSubkey, PDWORD pcbSubkey)
 {
-    TRACE("EnumPrinterKeyW(%p, %S, %S, %lu, %p)\n", hPrinter, pKeyName, pSubkey, cbSubkey, pcbSubkey);
-    UNIMPLEMENTED;
-    return ERROR_NOT_SUPPORTED;
+    DWORD dwErrorCode;
+    PSPOOLER_HANDLE pHandle = (PSPOOLER_HANDLE)hPrinter;
+    WCHAR wszDummy[1];
+
+    TRACE("EnumPrinterKeyW(%p, %S, %p, %lu, %p)\n", hPrinter, pKeyName, pSubkey, cbSubkey, pcbSubkey);
+
+    if (!pHandle)
+        return ERROR_INVALID_HANDLE;
+
+    if (!pKeyName || !pcbSubkey || (cbSubkey && !pSubkey))
+        return ERROR_INVALID_PARAMETER;
+
+    // Do the RPC call
+    RpcTryExcept
+    {
+        dwErrorCode = _RpcEnumPrinterKey(pHandle->hPrinter, pKeyName, cbSubkey ? pSubkey : wszDummy, cbSubkey, pcbSubkey);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwErrorCode = RpcExceptionCode();
+    }
+    RpcEndExcept;
+
+    return dwErrorCode;
 }
 
 DWORD WINAPI
@@ -450,7 +683,7 @@ GetPrinterDataExA(HANDLE hPrinter, LPCSTR pKeyName, LPCSTR pValueName, LPDWORD p
     if (*pType == REG_SZ || *pType == REG_MULTI_SZ || *pType == REG_EXPAND_SZ)
     {
         // Convert the Unicode string to ANSI.
-        WideCharToMultiByte(CP_ACP, 0, (PWSTR)pUnicodeData, -1, (PSTR)pData, *pcbNeeded, NULL, NULL);
+        WideCharToMultiByte(CP_ACP, 0, (PWSTR)pUnicodeData, cbUnicodeData / sizeof(WCHAR), (PSTR)pData, *pcbNeeded, NULL, NULL);
     }
     else
     {
@@ -601,10 +834,10 @@ SetPrinterDataExA(HANDLE hPrinter, LPCSTR pKeyName, LPCSTR pValueName, DWORD Typ
             goto Cleanup;
         }
 
-        MultiByteToWideChar(CP_ACP, 0, (PCSTR)pData, -1, pUnicodeData, cbData);
+        cch = cbData ? MultiByteToWideChar(CP_ACP, 0, (PCSTR)pData, cbData, pUnicodeData, cbData) : 0;
 
         pData = (PBYTE)pUnicodeData;
-        cbData *= sizeof(WCHAR);
+        cbData = cch * sizeof(WCHAR);
     }
 
     dwReturnValue = SetPrinterDataExW(hPrinter, pwszKeyName, pwszValueName, Type, pData, cbData);

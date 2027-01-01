@@ -384,6 +384,8 @@ _LocalSetPrinterHandleData(PLOCAL_PRINTER_HANDLE pPrinterHandle, PCWSTR pKeyName
 
     // Open the subkey.
     dwErrorCode = (DWORD)RegOpenKeyExW(hPrintersKey, pwszSubKey, 0, KEY_SET_VALUE, &hKey);
+    if (dwErrorCode == ERROR_FILE_NOT_FOUND)
+        dwErrorCode = (DWORD)RegCreateKeyExW(hPrintersKey, pwszSubKey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, NULL, &hKey, NULL);
     if (dwErrorCode != ERROR_SUCCESS)
     {
         ERR("RegOpenKeyExW failed for \"%S\" with error %lu!\n", pwszSubKey, dwErrorCode);
@@ -476,6 +478,365 @@ LocalSetPrinterDataEx(HANDLE hPrinter, PCWSTR pKeyName, PCWSTR pValueName, DWORD
         dwErrorCode = ERROR_INVALID_HANDLE;
     }
 
+    SetLastError(dwErrorCode);
+    return dwErrorCode;
+}
+
+static DWORD
+_OpenPrinterDataKey(HANDLE hPrinter, PCWSTR pKeyName, REGSAM samDesired, PHKEY phKey)
+{
+    DWORD dwErrorCode;
+    PLOCAL_HANDLE pHandle = (PLOCAL_HANDLE)hPrinter;
+    PLOCAL_PRINTER_HANDLE pPrinterHandle;
+    PWSTR pwszSubKey;
+
+    if (!pHandle || pHandle->HandleType != HandleType_Printer)
+        return ERROR_INVALID_HANDLE;
+
+    if (!pKeyName)
+        return ERROR_INVALID_PARAMETER;
+
+    pPrinterHandle = pHandle->pSpecificHandle;
+    if (!*pKeyName)
+        return (DWORD)RegOpenKeyExW(hPrintersKey, pPrinterHandle->pPrinter->pwszPrinterName, 0, samDesired, phKey);
+
+    dwErrorCode = _MakePrinterSubKey(pPrinterHandle, pKeyName, &pwszSubKey);
+    if (dwErrorCode != ERROR_SUCCESS)
+        return dwErrorCode;
+
+    dwErrorCode = (DWORD)RegOpenKeyExW(hPrintersKey, pwszSubKey, 0, samDesired, phKey);
+    DllFreeSplMem(pwszSubKey);
+    return dwErrorCode;
+}
+
+/* The values directly below the printer key are the settings of the printer itself */
+static BOOL
+_IsMainPrinterKey(PCWSTR pKeyName)
+{
+    return pKeyName[wcsspn(pKeyName, L"\\")] == UNICODE_NULL;
+}
+
+static void
+_NotifyPrinterDataChange(HANDLE hPrinter)
+{
+    PLOCAL_PRINTER_HANDLE pPrinterHandle = ((PLOCAL_HANDLE)hPrinter)->pSpecificHandle;
+
+    NotifyChange(PRINTER_CHANGE_SET_PRINTER_DRIVER, pPrinterHandle->pPrinter, 0, NULL, 0);
+}
+
+DWORD WINAPI
+LocalDeletePrinterData(HANDLE hPrinter, PWSTR pValueName)
+{
+    return LocalDeletePrinterDataEx(hPrinter, L"PrinterDriverData", pValueName);
+}
+
+DWORD WINAPI
+LocalDeletePrinterDataEx(HANDLE hPrinter, PCWSTR pKeyName, PCWSTR pValueName)
+{
+    DWORD dwErrorCode;
+    HKEY hKey;
+
+    TRACE("LocalDeletePrinterDataEx(%p, %S, %S)\n", hPrinter, pKeyName, pValueName);
+
+    if (!pKeyName || !*pKeyName || !pValueName)
+        dwErrorCode = ERROR_INVALID_PARAMETER;
+    else if (_IsMainPrinterKey(pKeyName))
+        dwErrorCode = ERROR_ACCESS_DENIED;
+    else
+        dwErrorCode = _OpenPrinterDataKey(hPrinter, pKeyName, KEY_SET_VALUE, &hKey);
+
+    if (dwErrorCode == ERROR_SUCCESS)
+    {
+        dwErrorCode = (DWORD)RegDeleteValueW(hKey, pValueName);
+        RegCloseKey(hKey);
+        if (dwErrorCode == ERROR_SUCCESS)
+            _NotifyPrinterDataChange(hPrinter);
+    }
+
+    SetLastError(dwErrorCode);
+    return dwErrorCode;
+}
+
+DWORD WINAPI
+LocalDeletePrinterKey(HANDLE hPrinter, PCWSTR pKeyName)
+{
+    DWORD cchName;
+    DWORD dwErrorCode;
+    HKEY hKey;
+    WCHAR wszName[256];
+
+    TRACE("LocalDeletePrinterKey(%p, %S)\n", hPrinter, pKeyName);
+
+    if (!pKeyName || (*pKeyName && _IsMainPrinterKey(pKeyName)))
+    {
+        dwErrorCode = ERROR_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
+    dwErrorCode = _OpenPrinterDataKey(hPrinter, L"", KEY_READ | KEY_WRITE | DELETE, &hKey);
+    if (dwErrorCode != ERROR_SUCCESS)
+        goto Cleanup;
+
+    if (*pKeyName)
+    {
+        dwErrorCode = (DWORD)RegDeleteTreeW(hKey, pKeyName + wcsspn(pKeyName, L"\\"));
+    }
+    else
+    {
+        for (;;)
+        {
+            cchName = _countof(wszName);
+            dwErrorCode = (DWORD)RegEnumKeyExW(hKey, 0, wszName, &cchName, NULL, NULL, NULL, NULL);
+            if (dwErrorCode == ERROR_SUCCESS)
+                dwErrorCode = (DWORD)RegDeleteTreeW(hKey, wszName);
+            if (dwErrorCode != ERROR_SUCCESS)
+                break;
+        }
+
+        if (dwErrorCode == ERROR_NO_MORE_ITEMS)
+            dwErrorCode = ERROR_SUCCESS;
+    }
+
+    RegCloseKey(hKey);
+    if (dwErrorCode == ERROR_SUCCESS)
+        _NotifyPrinterDataChange(hPrinter);
+
+Cleanup:
+    SetLastError(dwErrorCode);
+    return dwErrorCode;
+}
+
+DWORD WINAPI
+LocalEnumPrinterData(HANDLE hPrinter, DWORD dwIndex, PWSTR pValueName, DWORD cbValueName, PDWORD pcbValueName, PDWORD pType, PBYTE pData, DWORD cbData, PDWORD pcbData)
+{
+    DWORD cbMaxData;
+    DWORD cchMaxName;
+    DWORD cchName;
+    DWORD dwErrorCode;
+    HKEY hKey = NULL;
+    PWSTR pwszName;
+
+    TRACE("LocalEnumPrinterData(%p, %lu, %p, %lu, %p, %p, %p, %lu, %p)\n", hPrinter, dwIndex, pValueName, cbValueName, pcbValueName, pType, pData, cbData, pcbData);
+
+    if (!pcbValueName || !pcbData || (cbValueName && !pValueName) || (cbData && !pData))
+    {
+        dwErrorCode = ERROR_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
+    *pcbValueName = 0;
+    *pcbData = 0;
+    if (pType)
+        *pType = REG_NONE;
+
+    dwErrorCode = _OpenPrinterDataKey(hPrinter, L"PrinterDriverData", KEY_READ, &hKey);
+    if (dwErrorCode == ERROR_FILE_NOT_FOUND)
+        dwErrorCode = (cbValueName || cbData) ? ERROR_NO_MORE_ITEMS : ERROR_SUCCESS;
+    if (dwErrorCode != ERROR_SUCCESS || !hKey)
+        goto Cleanup;
+
+    dwErrorCode = (DWORD)RegQueryInfoKeyW(hKey, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &cchMaxName, &cbMaxData, NULL, NULL);
+    if (dwErrorCode != ERROR_SUCCESS)
+        goto CloseKey;
+
+    if (!cbValueName && !cbData)
+    {
+        *pcbValueName = (cchMaxName + 1) * sizeof(WCHAR);
+        *pcbData = cbMaxData;
+        goto CloseKey;
+    }
+
+    pwszName = DllAllocSplMem((cchMaxName + 1) * sizeof(WCHAR));
+    if (!pwszName)
+    {
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+        goto CloseKey;
+    }
+
+    cchName = cchMaxName + 1;
+    *pcbData = cbData;
+    dwErrorCode = (DWORD)RegEnumValueW(hKey, dwIndex, pwszName, &cchName, NULL, pType, cbData ? pData : NULL, pcbData);
+    if (dwErrorCode == ERROR_SUCCESS || (dwErrorCode == ERROR_MORE_DATA && cchName <= cchMaxName))
+    {
+        *pcbValueName = (cchName + 1) * sizeof(WCHAR);
+        if (*pcbValueName > cbValueName)
+            dwErrorCode = ERROR_MORE_DATA;
+        else
+            CopyMemory(pValueName, pwszName, *pcbValueName);
+    }
+    else
+    {
+        *pcbData = 0;
+    }
+
+    DllFreeSplMem(pwszName);
+
+CloseKey:
+    RegCloseKey(hKey);
+
+Cleanup:
+    SetLastError(dwErrorCode);
+    return dwErrorCode;
+}
+
+DWORD WINAPI
+LocalEnumPrinterDataEx(HANDLE hPrinter, PCWSTR pKeyName, PBYTE pEnumValues, DWORD cbEnumValues, PDWORD pcbEnumValues, PDWORD pnEnumValues)
+{
+    DWORD cbMaxData;
+    DWORD cbName;
+    DWORD cbValue;
+    DWORD cchMaxName;
+    DWORD cchName;
+    DWORD cValues;
+    DWORD dwErrorCode;
+    DWORD dwType;
+    DWORD i;
+    HKEY hKey = NULL;
+    PBYTE pValue = NULL;
+    PPRINTER_ENUM_VALUESW pInfo = (PPRINTER_ENUM_VALUESW)pEnumValues;
+    PWSTR pwszName = NULL;
+    ULONGLONG cbNeeded;
+
+    TRACE("LocalEnumPrinterDataEx(%p, %S, %p, %lu, %p, %p)\n", hPrinter, pKeyName, pEnumValues, cbEnumValues, pcbEnumValues, pnEnumValues);
+
+    if (!pKeyName || !*pKeyName || !pcbEnumValues || !pnEnumValues || (cbEnumValues && !pEnumValues))
+    {
+        dwErrorCode = ERROR_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
+    *pcbEnumValues = 0;
+    *pnEnumValues = 0;
+
+    dwErrorCode = _OpenPrinterDataKey(hPrinter, pKeyName, KEY_READ, &hKey);
+    if (dwErrorCode != ERROR_SUCCESS)
+        goto Cleanup;
+
+    dwErrorCode = (DWORD)RegQueryInfoKeyW(hKey, NULL, NULL, NULL, NULL, NULL, NULL, &cValues, &cchMaxName, &cbMaxData, NULL, NULL);
+    if (dwErrorCode != ERROR_SUCCESS)
+        goto Cleanup;
+
+    pwszName = DllAllocSplMem((cchMaxName + 1) * sizeof(WCHAR));
+    pValue = DllAllocSplMem(cbMaxData + 1);
+    if (!pwszName || !pValue)
+    {
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+        goto Cleanup;
+    }
+
+    // Lay out the structures first, followed by the name and data of each value.
+    cbNeeded = (ULONGLONG)cValues * sizeof(PRINTER_ENUM_VALUESW);
+    for (i = 0; i < cValues; i++)
+    {
+        cchName = cchMaxName + 1;
+        cbValue = cbMaxData;
+        dwErrorCode = (DWORD)RegEnumValueW(hKey, i, pwszName, &cchName, NULL, &dwType, pValue, &cbValue);
+        if (dwErrorCode == ERROR_NO_MORE_ITEMS)
+            break;
+        if (dwErrorCode != ERROR_SUCCESS)
+            goto Cleanup;
+
+        cbName = (cchName + 1) * sizeof(WCHAR);
+        if (cbNeeded + cbName <= cbEnumValues)
+        {
+            pInfo[i].pValueName = (PWSTR)(pEnumValues + cbNeeded);
+            pInfo[i].cbValueName = cbName;
+            pInfo[i].dwType = dwType;
+            CopyMemory(pInfo[i].pValueName, pwszName, cbName);
+        }
+
+        cbNeeded = (cbNeeded + cbName + 7) & ~7ULL;
+        if (cbNeeded + cbValue <= cbEnumValues)
+        {
+            pInfo[i].pData = cbValue ? pEnumValues + cbNeeded : NULL;
+            pInfo[i].cbData = cbValue;
+            CopyMemory(pEnumValues + cbNeeded, pValue, cbValue);
+        }
+
+        cbNeeded = (cbNeeded + cbValue + 7) & ~7ULL;
+    }
+
+    if (cbNeeded > MAXDWORD)
+    {
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+        goto Cleanup;
+    }
+
+    *pcbEnumValues = (DWORD)cbNeeded;
+    dwErrorCode = (cbNeeded <= cbEnumValues) ? ERROR_SUCCESS : ERROR_MORE_DATA;
+    if (dwErrorCode == ERROR_SUCCESS)
+        *pnEnumValues = i;
+
+Cleanup:
+    if (hKey)
+        RegCloseKey(hKey);
+    if (pwszName)
+        DllFreeSplMem(pwszName);
+    if (pValue)
+        DllFreeSplMem(pValue);
+
+    SetLastError(dwErrorCode);
+    return dwErrorCode;
+}
+
+DWORD WINAPI
+LocalEnumPrinterKey(HANDLE hPrinter, PCWSTR pKeyName, PWSTR pSubkey, DWORD cbSubkey, PDWORD pcbSubkey)
+{
+    DWORD cchBuffer = cbSubkey / sizeof(WCHAR);
+    DWORD cchName;
+    DWORD cchNeeded = 0;
+    DWORD dwErrorCode;
+    DWORD i;
+    HKEY hKey;
+    WCHAR wszName[256];
+
+    TRACE("LocalEnumPrinterKey(%p, %S, %p, %lu, %p)\n", hPrinter, pKeyName, pSubkey, cbSubkey, pcbSubkey);
+
+    if (!pKeyName || !pcbSubkey || (cbSubkey && !pSubkey))
+    {
+        dwErrorCode = ERROR_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
+    *pcbSubkey = 0;
+
+    dwErrorCode = _OpenPrinterDataKey(hPrinter, pKeyName, KEY_READ, &hKey);
+    if (dwErrorCode != ERROR_SUCCESS)
+        goto Cleanup;
+
+    for (i = 0;; i++)
+    {
+        cchName = _countof(wszName);
+        dwErrorCode = (DWORD)RegEnumKeyExW(hKey, i, wszName, &cchName, NULL, NULL, NULL, NULL);
+        if (dwErrorCode != ERROR_SUCCESS)
+            break;
+
+        cchName++;
+        if (cchNeeded + cchName <= cchBuffer)
+            CopyMemory(&pSubkey[cchNeeded], wszName, cchName * sizeof(WCHAR));
+        cchNeeded += cchName;
+    }
+
+    RegCloseKey(hKey);
+    if (dwErrorCode != ERROR_NO_MORE_ITEMS)
+        goto Cleanup;
+
+    // An empty list consists of the two terminating null characters only.
+    if (!cchNeeded)
+    {
+        if (cchBuffer)
+            pSubkey[0] = UNICODE_NULL;
+        cchNeeded++;
+    }
+
+    if (cchNeeded < cchBuffer)
+        pSubkey[cchNeeded] = UNICODE_NULL;
+    cchNeeded++;
+
+    *pcbSubkey = cchNeeded * sizeof(WCHAR);
+    dwErrorCode = (cchNeeded <= cchBuffer) ? ERROR_SUCCESS : ERROR_MORE_DATA;
+
+Cleanup:
     SetLastError(dwErrorCode);
     return dwErrorCode;
 }

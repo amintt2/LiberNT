@@ -92,17 +92,17 @@ static const PRINTPROVIDOR _PrintProviderFunctions = {
     NULL,                                       // fpOpenPrinterEx
     NULL,                                       // fpAddPrinterEx
     LocalSetPort,                               // fpSetPort
-    NULL,                                       // fpEnumPrinterData
-    NULL,                                       // fpDeletePrinterData
+    LocalEnumPrinterData,                       // fpEnumPrinterData
+    LocalDeletePrinterData,                     // fpDeletePrinterData
     NULL,                                       // fpClusterSplOpen
     NULL,                                       // fpClusterSplClose
     NULL,                                       // fpClusterSplIsAlive
     LocalSetPrinterDataEx,                      // fpSetPrinterDataEx
     LocalGetPrinterDataEx,                      // fpGetPrinterDataEx
-    NULL,                                       // fpEnumPrinterDataEx
-    NULL,                                       // fpEnumPrinterKey
-    NULL,                                       // fpDeletePrinterDataEx
-    NULL,                                       // fpDeletePrinterKey
+    LocalEnumPrinterDataEx,                     // fpEnumPrinterDataEx
+    LocalEnumPrinterKey,                        // fpEnumPrinterKey
+    LocalDeletePrinterDataEx,                   // fpDeletePrinterDataEx
+    LocalDeletePrinterKey,                      // fpDeletePrinterKey
     NULL,                                       // fpSeekPrinter
     NULL,                                       // fpDeletePrinterDriverEx
     NULL,                                       // fpAddPerMachineConnection
