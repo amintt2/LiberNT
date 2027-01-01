@@ -25,12 +25,15 @@
 #define IDS_CHANGE        41022
 #define IDS_MISMATCH      41028
 #define MAX_CONTROLS      32
+#define DEADLINE_TIMER    0x4C4E
+#define DEADLINE          20000
 
 static DLGPROC ScreenProc;
 static HMODULE Module;
 static ULONG Dialogs, Checked, Alerts;
 static HWND AlertWindow;
 static int Stage;
+static BOOL Posted;
 
 static BOOL
 HasClass(HWND Window, PCWSTR Expected)
@@ -134,8 +137,9 @@ CheckPower(HWND Dialog)
 static VOID
 CheckNotice(HWND Dialog)
 {
-    HWND Submit = GetDlgItem(Dialog, ID_SUBMIT), User;
+    HWND Submit = GetDlgItem(Dialog, ID_SUBMIT), User, Before = NULL;
     ULONG i, Chosen = 0;
+    int Next;
 
     ok(Submit && IsWindowVisible(Submit), "There is no sign-in button\n");
     ok(GetDlgItem(Dialog, ID_STATUS) != NULL, "There is no place for errors\n");
@@ -149,16 +153,21 @@ CheckNotice(HWND Dialog)
         if (SendMessageW(User, BM_GETCHECK, 0, 0) == BST_CHECKED)
         {
             Chosen++;
-            SetFocus(User);
+            Before = User;
         }
     }
     if (i < 2)
         return;
     ok(Chosen == 1, "%lu users are chosen\n", Chosen);
-    SendMessageW(GetFocus(), WM_KEYDOWN, VK_DOWN, 0);
-    User = GetFocus();
-    ok(GetDlgCtrlID(User) >= ID_USERS && GetDlgCtrlID(User) < (int)(ID_USERS + i), "Down left the list of users\n");
-    ok(SendMessageW(User, BM_GETCHECK, 0, 0) == BST_CHECKED, "Down did not choose the user\n");
+    if (!Before)
+        return;
+    SetFocus(Before);
+    Next = ID_USERS + (GetDlgCtrlID(Before) - ID_USERS + 1) % i;
+    SendMessageW(Before, WM_KEYDOWN, VK_DOWN, 0);
+    ok(GetFocus() == GetDlgItem(Dialog, Next), "Down went to control %d, expected %d\n",
+       GetDlgCtrlID(GetFocus()), Next);
+    ok(SendDlgItemMessageW(Dialog, Next, BM_GETCHECK, 0, 0) == BST_CHECKED, "Down did not choose the user\n");
+    ok(SendMessageW(Before, BM_GETCHECK, 0, 0) == BST_UNCHECKED, "The user before is still chosen\n");
     CheckControls(Dialog);
 }
 
@@ -213,18 +222,20 @@ FindOption(HWND Dialog, UINT Id)
 static VOID
 CheckSecurity(HWND Dialog)
 {
-    HWND Option;
+    HWND Option = GetDlgItem(Dialog, ID_OPTIONS);
 
     if (Stage == 0)
     {
         Stage = 1;
         CheckControls(Dialog);
-        ok(GetFocus() == GetDlgItem(Dialog, ID_OPTIONS), "The focus is on %p\n", GetFocus());
+        /* Policies can leave nothing but Cancel */
+        ok(GetFocus() == (Option ? Option : GetDlgItem(Dialog, ID_CANCEL)), "The focus is on %p\n", GetFocus());
         ok(TabReaches(Dialog, GetDlgItem(Dialog, ID_CANCEL)), "Tab does not reach Cancel\n");
         CheckPower(Dialog);
         Option = FindOption(Dialog, IDS_CHANGE);
         if (Option)
         {
+            Posted = FALSE;
             SendMessageW(Dialog, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(Option), BN_CLICKED), (LPARAM)Option);
             return;
         }
@@ -236,15 +247,17 @@ CheckSecurity(HWND Dialog)
         CheckMismatch(Dialog);
     }
     Checked++;
+    KillTimer(Dialog, DEADLINE_TIMER);
     EndDialog(Dialog, WLX_SAS_ACTION_NONE);
 }
 
 static BOOL
 IsReady(HWND Dialog)
 {
-    int Id = Stage == 0 ? ID_OPTIONS : ID_NEW_PASSWORD;
-    HWND Control = GetDlgItem(Dialog, Id);
+    HWND Control = GetDlgItem(Dialog, Stage == 0 ? ID_OPTIONS : ID_NEW_PASSWORD);
 
+    if (Stage == 0 && !Control)
+        Control = GetDlgItem(Dialog, ID_CANCEL);
     return Stage < 2 && Control && IsWindowVisible(Control);
 }
 
@@ -270,17 +283,29 @@ static INT_PTR CALLBACK
 SecurityProc(HWND Dialog, UINT Message, WPARAM wParam, LPARAM lParam)
 {
     INT_PTR Result;
-    BOOL WasReady = IsReady(Dialog);
 
     if (Message == WM_READY)
     {
         CheckSecurity(Dialog);
         return TRUE;
     }
+    if (Message == WM_TIMER && wParam == DEADLINE_TIMER)
+    {
+        ok(FALSE, "The controls of stage %d did not appear\n", Stage);
+        KillTimer(Dialog, DEADLINE_TIMER);
+        EndDialog(Dialog, WLX_SAS_ACTION_NONE);
+        return TRUE;
+    }
     Result = ScreenProc(Dialog, Message, wParam, lParam);
+    if (Message == WM_INITDIALOG && !SetTimer(Dialog, DEADLINE_TIMER, DEADLINE, NULL))
+    {
+        ok(FALSE, "SetTimer failed with %lu\n", GetLastError());
+        EndDialog(Dialog, WLX_SAS_ACTION_NONE);
+        return Result;
+    }
     /* The controls come when the page has slid in */
-    if (Message == WM_TIMER && !WasReady && IsReady(Dialog))
-        PostMessageW(Dialog, WM_READY, 0, 0);
+    if (!Posted && IsReady(Dialog))
+        Posted = PostMessageW(Dialog, WM_READY, 0, 0);
     return Result;
 }
 
