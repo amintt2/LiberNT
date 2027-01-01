@@ -62,3 +62,11 @@ set_module_type(curl win32cui UNICODE)
 target_link_libraries(curl libcurl_static zlib ucrtoldnames)
 add_importlibs(curl ws2_32 iphlpapi bcrypt crypt32 secur32 advapi32 normaliz ucrtbase msvcrt kernel32 ntdll)
 add_cd_file(TARGET curl DESTINATION libernt/system32 FOR all)
+
+include("${LIBERNT_SOURCE_DIR}/sdk/cmake/notices.cmake")
+write_notices("${CMAKE_CURRENT_BINARY_DIR}/curl.txt"
+    TITLE "curl.exe contains curl and zlib. These are their copyright and permission notices."
+    LICENSES "${CURL_SOURCE_DIR}/COPYING" "${LIBERNT_SOURCE_DIR}/sdk/lib/3rdparty/zlib/LICENSE"
+    COMMENTS "${CURL_SOURCE_DIR}/lib/curlx/inet_ntop.c" "${CURL_SOURCE_DIR}/lib/curlx/inet_pton.c"
+    HOLDERS ${_libcurl_sources} ${_tool_sources})
+add_cd_file(FILE "${CMAKE_CURRENT_BINARY_DIR}/curl.txt" DESTINATION libernt/system32/licenses FOR all)

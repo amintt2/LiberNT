@@ -18,46 +18,48 @@
 
 __declspec(dllimport) extern USHORT NlsAnsiCodePage;
 
-/* Command line: the code page, then a file name that the parent passes in Unicode */
+/* Command line: the ANSI and OEM code pages, then a file name in Unicode. The current directory is new and empty. */
 int main(int argc, char **argv)
 {
     CHAR Expected[64], Variable[64];
     WCHAR Wide[64];
-    UINT CodePage;
+    UINT CodePage, OemCodePage;
+    PCWSTR FileName;
     UNICODE_STRING Name, Back;
     STRING Bytes;
     DWORD Failures = 0;
     FILE *File;
 
-    if (argc != 3)
+    if (argc != 4)
         return 1;
     CodePage = strtoul(argv[1], NULL, 10);
-    if (!WideCharToMultiByte(CodePage, 0, CODE_PAGE_FILE_NAME, -1, Expected, sizeof(Expected), NULL, NULL))
+    OemCodePage = strtoul(argv[2], NULL, 10);
+    FileName = CODE_PAGE_NAME_FOR(CodePage);
+    if (!WideCharToMultiByte(CodePage, 0, FileName, -1, Expected, sizeof(Expected), NULL, NULL))
         return 1;
 
-    if (GetACP() != CodePage || GetOEMCP() != CodePage)
+    if (GetACP() != CodePage || GetOEMCP() != OemCodePage)
         Failures |= 0x002;
     if (NlsAnsiCodePage != CodePage)
         Failures |= 0x004;
-    if (strcmp(argv[2], Expected))
+    if (strcmp(argv[3], Expected))
         Failures |= 0x008;
     if (!strstr(GetCommandLineA(), Expected))
         Failures |= 0x010;
     if (!GetEnvironmentVariableA("CODE_PAGE_NAME", Variable, sizeof(Variable)) || strcmp(Variable, Expected))
         Failures |= 0x020;
-    if (!MultiByteToWideChar(CP_ACP, 0, Expected, -1, Wide, RTL_NUMBER_OF(Wide)) || wcscmp(Wide, CODE_PAGE_FILE_NAME))
+    if (!MultiByteToWideChar(CP_ACP, 0, Expected, -1, Wide, RTL_NUMBER_OF(Wide)) || wcscmp(Wide, FileName))
         Failures |= 0x040;
 
-    DeleteFileW(CODE_PAGE_FILE_NAME);
     File = fopen(Expected, "w");
     if (File)
         fclose(File);
-    if (!File || GetFileAttributesW(CODE_PAGE_FILE_NAME) == INVALID_FILE_ATTRIBUTES)
+    if (!File || GetFileAttributesW(FileName) == INVALID_FILE_ATTRIBUTES)
         Failures |= 0x080;
     if (!DeleteFileA(Expected))
         Failures |= 0x100;
 
-    RtlInitUnicodeString(&Name, CODE_PAGE_FILE_NAME);
+    RtlInitUnicodeString(&Name, FileName);
     if (RtlUnicodeStringToOemSize(&Name) != strlen(Expected) + 1)
         Failures |= 0x200;
     if (!NT_SUCCESS(RtlUnicodeStringToOemString(&Bytes, &Name, TRUE)))
