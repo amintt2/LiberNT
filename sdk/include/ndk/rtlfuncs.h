@@ -2266,11 +2266,8 @@ RtlxUnicodeStringToAnsiSize(IN PCUNICODE_STRING UnicodeString);
 
 #ifdef NTOS_MODE_USER
 
-#define RtlUnicodeStringToAnsiSize(STRING) (                  \
-    NLS_MB_CODE_PAGE_TAG ?                                    \
-    RtlxUnicodeStringToAnsiSize(STRING) :                     \
-    ((STRING)->Length + sizeof(UNICODE_NULL)) / sizeof(WCHAR) \
-)
+/* The tags are only for code pages with lead bytes, UTF-8 has none but needs to be measured too */
+#define RtlUnicodeStringToAnsiSize(STRING) RtlxUnicodeStringToAnsiSize(STRING)
 
 #endif
 
@@ -2349,11 +2346,7 @@ RtlxUnicodeStringToOemSize(IN PCUNICODE_STRING UnicodeString);
 
 #ifdef NTOS_MODE_USER
 
-#define RtlUnicodeStringToOemSize(STRING) (                             \
-    NLS_MB_OEM_CODE_PAGE_TAG ?                                          \
-    RtlxUnicodeStringToOemSize(STRING) :                                \
-    ((STRING)->Length + sizeof(UNICODE_NULL)) / sizeof(WCHAR)           \
-)
+#define RtlUnicodeStringToOemSize(STRING) RtlxUnicodeStringToOemSize(STRING)
 
 #define RtlUnicodeStringToCountedOemSize(STRING) (                      \
     (ULONG)(RtlUnicodeStringToOemSize(STRING) - sizeof(ANSI_NULL))      \
@@ -2437,11 +2430,7 @@ RtlOemToUnicodeN(
 
 #ifdef NTOS_MODE_USER
 
-#define RtlOemStringToUnicodeSize(STRING) (                             \
-    NLS_MB_OEM_CODE_PAGE_TAG ?                                          \
-    RtlxOemStringToUnicodeSize(STRING) :                                \
-    ((STRING)->Length + sizeof(ANSI_NULL)) * sizeof(WCHAR)              \
-)
+#define RtlOemStringToUnicodeSize(STRING) RtlxOemStringToUnicodeSize(STRING)
 
 #define RtlOemStringToCountedUnicodeSize(STRING) (                      \
     (ULONG)(RtlOemStringToUnicodeSize(STRING) - sizeof(UNICODE_NULL))   \
@@ -2477,11 +2466,7 @@ RtlxAnsiStringToUnicodeSize(
 
 #ifdef NTOS_MODE_USER
 
-#define RtlAnsiStringToUnicodeSize(STRING) (                        \
-    NLS_MB_CODE_PAGE_TAG ?                                          \
-    RtlxAnsiStringToUnicodeSize(STRING) :                           \
-    ((STRING)->Length + sizeof(ANSI_NULL)) * sizeof(WCHAR)          \
-)
+#define RtlAnsiStringToUnicodeSize(STRING) RtlxAnsiStringToUnicodeSize(STRING)
 
 #endif
 
