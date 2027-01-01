@@ -231,6 +231,7 @@ static VOID Run(const REQUEST *Request, BOOLEAN Link)
     ExInitializeResourceLite(&Volume.MetadataResource);
     ExAcquireResourceExclusiveLite(&Volume.MetadataResource, TRUE);
     InitializeListHead(&Volume.TxfTransactions);
+    InitializeListHead(&Volume.TxfUnfinished);
     for (Index = 0; Index < ARRAYSIZE(Nodes); Index++)
     {
         InitializeListHead(NtfsStreamHashBucket(&Volume, Nodes[Index].Number));

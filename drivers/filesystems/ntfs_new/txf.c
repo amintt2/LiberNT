@@ -281,7 +281,8 @@ NtfsTxfDereference(_In_ PNTFS_TXF_TRANSACTION Txf)
         ZwClose(Txf->LogHandle);
     if (Txf->Log)
         ExFreePoolWithTag(Txf->Log, TAG_NTFS_TXF);
-    ObDereferenceObject(Txf->Transaction);
+    if (Txf->Transaction)
+        ObDereferenceObject(Txf->Transaction);
     ExFreePoolWithTag(Txf, TAG_NTFS_TXF);
 }
 
@@ -418,6 +419,34 @@ NtfsTxfIsReservedLocked(_In_ PVolumeContextBlock VolCB,
     return FALSE;
 }
 
+/* Recovery still writes into the file, which would undo what somebody else writes before */
+static
+BOOLEAN
+NtfsTxfIsUnfinishedLocked(_In_ PVolumeContextBlock VolCB,
+                          _In_ ULONGLONG FileReference)
+{
+    PLIST_ENTRY TxEntry, Entry;
+
+    if (VolCB->TxfRecoveryThread == PsGetCurrentThread())
+        return FALSE;
+    /* Any file can be one of a log that could not be read. The system has to start all the same. */
+    if (VolCB->TxfUnfinishedUnknown && !VolCB->TxfBootVolume)
+        return TRUE;
+    for (TxEntry = VolCB->TxfUnfinished.Flink; TxEntry != &VolCB->TxfUnfinished; TxEntry = TxEntry->Flink)
+    {
+        PNTFS_TXF_TRANSACTION Txf = CONTAINING_RECORD(TxEntry, NTFS_TXF_TRANSACTION, Link);
+
+        for (Entry = Txf->Changes.Flink; Entry != &Txf->Changes; Entry = Entry->Flink)
+        {
+            PNTFS_TXF_CHANGE Change = CONTAINING_RECORD(Entry, NTFS_TXF_CHANGE, Link);
+
+            if (Change->Kind == NtfsTxfShadow && Change->Identity == FileReference)
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static
 BOOLEAN
 NtfsTxfIsLockedLocked(_In_ PVolumeContextBlock VolCB,
@@ -430,6 +459,8 @@ NtfsTxfIsLockedLocked(_In_ PVolumeContextBlock VolCB,
     PLIST_ENTRY TxEntry, Entry;
 
     ASSERT((FileReference >> 48) != 0);
+    if (NtfsTxfIsUnfinishedLocked(VolCB, FileReference))
+        return TRUE;
     for (TxEntry = VolCB->TxfTransactions.Flink; TxEntry != &VolCB->TxfTransactions; TxEntry = TxEntry->Flink)
     {
         PNTFS_TXF_TRANSACTION Txf = CONTAINING_RECORD(TxEntry, NTFS_TXF_TRANSACTION, Link);
@@ -2020,19 +2051,15 @@ NtfsTxfReadLog(_In_ PVolumeContextBlock VolCB,
 
 static
 NTSTATUS
-NtfsTxfRecoverOneLog(_In_ PVolumeContextBlock VolCB,
-                     _In_ HANDLE Staging,
-                     _Inout_ PUCHAR Buffer,
-                     _Out_ PBOOLEAN Found)
+NtfsTxfNextLog(_In_ HANDLE Staging,
+               _Inout_ PUCHAR Buffer,
+               _In_ BOOLEAN Restart,
+               _Out_ PUNICODE_STRING Path,
+               _Out_ PBOOLEAN Found)
 {
     PFILE_DIRECTORY_INFORMATION Entry = (PFILE_DIRECTORY_INFORMATION)Buffer;
-    PNTFS_TXF_LOG_HEADER Log;
     IO_STATUS_BLOCK IoStatus;
-    UNICODE_STRING Path;
-    HANDLE Handle;
-    ULONG LogSize;
     NTSTATUS Status;
-    BOOLEAN Restart = TRUE;
 
     *Found = FALSE;
     for (;;)
@@ -2052,8 +2079,24 @@ NtfsTxfRecoverOneLog(_In_ PVolumeContextBlock VolCB,
     }
 
     *Found = TRUE;
-    Status = NtfsTxfChild(&Path, &NtfsTxfStagingRoot, Entry->FileName, (USHORT)Entry->FileNameLength);
-    if (!NT_SUCCESS(Status))
+    return NtfsTxfChild(Path, &NtfsTxfStagingRoot, Entry->FileName, (USHORT)Entry->FileNameLength);
+}
+
+static
+NTSTATUS
+NtfsTxfRecoverOneLog(_In_ PVolumeContextBlock VolCB,
+                     _In_ HANDLE Staging,
+                     _Inout_ PUCHAR Buffer,
+                     _Out_ PBOOLEAN Found)
+{
+    PNTFS_TXF_LOG_HEADER Log;
+    UNICODE_STRING Path;
+    HANDLE Handle;
+    ULONG LogSize;
+    NTSTATUS Status;
+
+    Status = NtfsTxfNextLog(Staging, Buffer, TRUE, &Path, Found);
+    if (!NT_SUCCESS(Status) || !*Found)
         return Status;
     Status = NtfsTxfReadLog(VolCB, &Path, &Log, &LogSize);
     if (NT_SUCCESS(Status))
@@ -2117,6 +2160,119 @@ NtfsTxfRecoverStaging(_In_ PVolumeContextBlock VolCB)
     return Status;
 }
 
+/* Collects the files the replay of a log writes into. A log that is not valid is never replayed. */
+static
+NTSTATUS
+NtfsTxfCollectLogged(_In_ PVolumeContextBlock VolCB,
+                     _In_ PCUNICODE_STRING Path,
+                     _Inout_ PNTFS_TXF_TRANSACTION Unfinished)
+{
+    PNTFS_TXF_LOG_HEADER Log;
+    PNTFS_TXF_LOG_RECORD Record;
+    PNTFS_TXF_CHANGE Change;
+    UNICODE_STRING Name, Source, Physical;
+    ULONG Offset = NTFS_TXF_LOG_HEADER_SIZE;
+    ULONG LogSize, Index;
+    NTSTATUS Status;
+
+    Status = NtfsTxfReadLog(VolCB, Path, &Log, &LogSize);
+    if (!NT_SUCCESS(Status))
+        return Status == STATUS_FILE_CORRUPT_ERROR ? STATUS_SUCCESS : Status;
+    if (NtfsTxfValidLog(Log, LogSize) && Log->State == NTFS_TXF_LOG_COMMITTED)
+    {
+        for (Index = 0; Index < Log->Count; Index++)
+        {
+            /* The replay does not get past a wrong record either */
+            if (!NT_SUCCESS(NtfsTxfReadLogRecord(Log, &Offset, &Record, &Name, &Source, &Physical)))
+                break;
+            if (Index < Log->Applied || Record->Kind != NtfsTxfShadow)
+                continue;
+            Change = ExAllocatePoolZero(PagedPool, sizeof(*Change), TAG_NTFS_TXF);
+            if (!Change)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+            Change->Kind = NtfsTxfShadow;
+            Change->Identity = Record->Identity;
+            InsertTailList(&Unfinished->Changes, &Change->Link);
+        }
+    }
+    ExFreePoolWithTag(Log, TAG_NTFS_TXF);
+    return Status;
+}
+
+static
+VOID
+NtfsTxfSetUnfinished(_In_ PVolumeContextBlock VolCB,
+                     _In_opt_ PNTFS_TXF_TRANSACTION Unfinished,
+                     _In_ BOOLEAN Unknown)
+{
+    LIST_ENTRY Old;
+
+    InitializeListHead(&Old);
+    ExAcquireFastMutex(&VolCB->TxfMutex);
+    while (!IsListEmpty(&VolCB->TxfUnfinished))
+        InsertTailList(&Old, RemoveHeadList(&VolCB->TxfUnfinished));
+    if (Unfinished)
+        InsertTailList(&VolCB->TxfUnfinished, &Unfinished->Link);
+    else
+        WriteRelease(&VolCB->TxfRecoveryPending, FALSE);
+    VolCB->TxfUnfinishedUnknown = Unknown;
+    ExReleaseFastMutex(&VolCB->TxfMutex);
+    while (!IsListEmpty(&Old))
+        NtfsTxfDereference(CONTAINING_RECORD(RemoveHeadList(&Old), NTFS_TXF_TRANSACTION, Link));
+}
+
+/* Recovery failed after a mount. Only the logs know which files it writes into the next time. */
+static
+VOID
+NtfsTxfReadUnfinished(_In_ PVolumeContextBlock VolCB)
+{
+    PNTFS_TXF_TRANSACTION Unfinished;
+    UNICODE_STRING Path;
+    HANDLE Staging;
+    PUCHAR Buffer;
+    NTSTATUS Status, LogStatus;
+    BOOLEAN Found, Restart = TRUE, Unknown = FALSE;
+
+    Unfinished = ExAllocatePoolZero(NonPagedPool, sizeof(*Unfinished), TAG_NTFS_TXF);
+    if (!Unfinished)
+        return;
+    Unfinished->References = 1;
+    Unfinished->VolCB = VolCB;
+    InitializeListHead(&Unfinished->Changes);
+    InitializeListHead(&Unfinished->Readers);
+
+    Buffer = ExAllocatePoolWithTag(PagedPool, PAGE_SIZE, TAG_NTFS_TXF);
+    Status = Buffer ? NtfsTxfOpenStaging(VolCB, FALSE, &Staging) : STATUS_INSUFFICIENT_RESOURCES;
+    if (NT_SUCCESS(Status))
+    {
+        for (;;)
+        {
+            Status = NtfsTxfNextLog(Staging, Buffer, Restart, &Path, &Found);
+            if (!NT_SUCCESS(Status) || !Found)
+                break;
+            Restart = FALSE;
+            LogStatus = NtfsTxfCollectLogged(VolCB, &Path, Unfinished);
+            if (!NT_SUCCESS(LogStatus))
+            {
+                DPRINT1("TxF: cannot read the log %wZ: 0x%08lx\n", &Path, LogStatus);
+                Unknown = TRUE;
+            }
+            NtfsTxfFreeString(&Path);
+        }
+        ZwClose(Staging);
+    }
+    else if (NtfsTxfNotFound(Status))
+    {
+        Status = STATUS_SUCCESS;
+    }
+    if (Buffer)
+        ExFreePoolWithTag(Buffer, TAG_NTFS_TXF);
+    NtfsTxfSetUnfinished(VolCB, Unfinished, Unknown || !NT_SUCCESS(Status));
+}
+
 static
 NTSTATUS
 NtfsTxfRecoverIfPending(_In_ PVolumeContextBlock VolCB,
@@ -2136,11 +2292,15 @@ NtfsTxfRecoverIfPending(_In_ PVolumeContextBlock VolCB,
     if (ReadAcquire(&VolCB->TxfRecoveryPending) && !ReadAcquire(&VolCB->TxfActiveCount))
     {
         VolCB->TxfRecoveryThread = PsGetCurrentThread();
+        VolCB->TxfBootVolume = VolumeDeviceObject->Vpb && VolumeDeviceObject->Vpb->RealDevice &&
+                               BooleanFlagOn(VolumeDeviceObject->Vpb->RealDevice->Flags, DO_SYSTEM_BOOT_PARTITION);
         Status = NtfsTxfEnsureDeviceName(VolCB, VolumeDeviceObject);
         if (NT_SUCCESS(Status))
             Status = NtfsTxfRecoverStaging(VolCB);
         if (NT_SUCCESS(Status))
-            WriteRelease(&VolCB->TxfRecoveryPending, FALSE);
+            NtfsTxfSetUnfinished(VolCB, NULL, FALSE);
+        else if (VolCB->TxfUnfinishedUnknown && VolCB->TxfDeviceName.Buffer)
+            NtfsTxfReadUnfinished(VolCB);
         VolCB->TxfRecoveryThread = NULL;
     }
     ExfReleasePushLockExclusive(&VolCB->TxfStagingLock);
@@ -2295,19 +2455,29 @@ NtfsTxfEnd(_In_ PNTFS_TXF_TRANSACTION Txf,
         NtfsTxfDeleteLog(Txf);
         NtfsTxfDiscard(Txf);
     }
-    else if (Txf->LogHandle)
+    else
     {
-        ZwClose(Txf->LogHandle);
+        if (Txf->LogHandle)
+            ZwClose(Txf->LogHandle);
         Txf->LogHandle = NULL;
+        /* Recovery reads it from the disk */
+        if (Txf->Log)
+            ExFreePoolWithTag(Txf->Log, TAG_NTFS_TXF);
+        Txf->Log = NULL;
     }
 
     ExAcquireFastMutex(&VolCB->TxfMutex);
     RemoveEntryList(&Txf->Link);
     InitializeListHead(&Txf->Link);
+    if (!Complete)
+    {
+        /* Its files are never free in between, and an open that finds no transaction sees that recovery is pending */
+        NtfsTxfReference(Txf);
+        InsertTailList(&VolCB->TxfUnfinished, &Txf->Link);
+        WriteRelease(&VolCB->TxfRecoveryPending, TRUE);
+    }
     InterlockedDecrement(&VolCB->TxfActiveCount);
     Txf->ActiveThread = NULL;
-    if (!Complete)
-        WriteRelease(&VolCB->TxfRecoveryPending, TRUE);
     ExReleaseFastMutex(&VolCB->TxfMutex);
 }
 
@@ -2582,6 +2752,9 @@ NtfsTxfInitializeVolume(_Inout_ PVolumeContextBlock VolCB)
     RtlInitEmptyUnicodeString(&VolCB->TxfDeviceName, NULL, 0);
     VolCB->TxfRecoveryThread = NULL;
     VolCB->TxfRecoveryPending = FALSE;
+    InitializeListHead(&VolCB->TxfUnfinished);
+    VolCB->TxfUnfinishedUnknown = FALSE;
+    VolCB->TxfBootVolume = FALSE;
     if (!NtfsTxfVolumeSupported(VolCB))
         return;
 
@@ -2594,7 +2767,8 @@ NtfsTxfInitializeVolume(_Inout_ PVolumeContextBlock VolCB)
     KeLeaveCriticalRegion();
     if (Record)
         NtfsFileRecordDestroy(Record);
-    WriteRelease(&VolCB->TxfRecoveryPending, NT_SUCCESS(Status) && Remaining == 0 && Record);
+    VolCB->TxfUnfinishedUnknown = NT_SUCCESS(Status) && Remaining == 0 && Record;
+    WriteRelease(&VolCB->TxfRecoveryPending, VolCB->TxfUnfinishedUnknown);
 }
 
 BOOLEAN
@@ -2929,7 +3103,8 @@ NtfsTxfCheckOpen(_In_ PVolumeContextBlock VolCB,
 
     if (!Open->Txf)
     {
-        if (VolCB->TxfActiveCount == 0 ||
+        /* In this order: a transaction that fails is pending before it stops being active */
+        if ((ReadAcquire(&VolCB->TxfActiveCount) == 0 && !ReadAcquire(&VolCB->TxfRecoveryPending)) ||
             !((Access & NTFS_TXF_MODIFY_ACCESS) || NtfsTxfWriteIntent(0, Disposition)) ||
             NtfsTxfIsStaging(&FileCB->FileName))
         {

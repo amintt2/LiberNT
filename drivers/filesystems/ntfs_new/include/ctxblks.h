@@ -123,6 +123,10 @@ typedef struct _VolumeContextBlock
     UNICODE_STRING TxfDeviceName;
     LONG TxfRecoveryPending;
     PETHREAD TxfRecoveryThread;
+    /* Transactions recovery still has to finish. The files it writes into stay as they are until then. */
+    LIST_ENTRY TxfUnfinished;
+    BOOLEAN TxfUnfinishedUnknown; /* The logs found at the mount were not all read yet */
+    BOOLEAN TxfBootVolume;
 } VolumeContextBlock, *PVolumeContextBlock;
 
 #define NTFS_MAX_MISSING_NAMES 256
