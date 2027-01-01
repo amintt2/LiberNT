@@ -26,6 +26,7 @@ list(APPEND SOURCE
     stubmanager.c
     surrogate.c
     usrmarshal.c
+    usrmarshal64.c
     ${CMAKE_CURRENT_BINARY_DIR}/combase_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/irpcss_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/comlaunch_c.c

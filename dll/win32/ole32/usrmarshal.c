@@ -887,6 +887,9 @@ unsigned char * __RPC_USER STGMEDIUM_UserMarshal(ULONG *pFlags, unsigned char *p
 
             TRACE("file name is %s\n", debugstr_w(pStgMedium->lpszFileName));
             memcpy(pBuffer, pStgMedium->lpszFileName, (len + 1) * sizeof(WCHAR));
+#ifdef __LIBERNT__
+            pBuffer += (len + 1) * sizeof(WCHAR);
+#endif
         }
         break;
     case TYMED_ISTREAM:
