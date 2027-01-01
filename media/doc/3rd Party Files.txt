@@ -316,10 +316,11 @@ Modifications: none; only the library sources are built, with BZ_NO_STDIO, for t
 Title: curl
 Path: submodules/curl (feed)
 Path: base/applications/cmdutils/curl
-Used Version: 8.24.0 (git tag curl-8_24_0)
+Used Version: 8.24.0 (git tag curl-8_24_0, e84766b621302deca6061aa5687a24e73bfaabbe)
 License: curl (https://spdx.org/licenses/curl.html)
 URL: https://curl.se/
 Modifications: none; only curl.exe and the static libcurl it links are built, with Schannel, SSPI, WinIDN and zlib
+Notices: installed as system32/licenses/curl.txt
 
 Title: FreeRDP
 Path: submodules/freerdp (feed)
