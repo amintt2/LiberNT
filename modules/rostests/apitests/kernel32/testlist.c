@@ -64,6 +64,7 @@ extern void func_UniversalThunks(void);
 extern void func_LoadAppInitDlls(void);
 extern void func_ComPlusPackageInstallStatus(void);
 extern void func_IntegratedDisplaySize(void);
+extern void func_IoRing(void);
 extern void func_MessageWaitingIndicator(void);
 extern void func_TermsrvAppInstallMode(void);
 extern void func_ApiSetCoreSynch(void);
@@ -495,6 +496,7 @@ const struct test winetest_testlist[] =
     { "LoadAppInitDlls",              func_LoadAppInitDlls },
     { "ComPlusPackageInstallStatus",  func_ComPlusPackageInstallStatus },
     { "IntegratedDisplaySize",        func_IntegratedDisplaySize },
+    { "IoRing",                      func_IoRing },
     { "MessageWaitingIndicator",      func_MessageWaitingIndicator },
     { "TermsrvAppInstallMode",        func_TermsrvAppInstallMode },
     { "ApiSetCoreSynch",             func_ApiSetCoreSynch },

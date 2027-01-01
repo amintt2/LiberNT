@@ -67,6 +67,14 @@
 @ stdcall BaseUpdateAppcompatCache(long long long)
 @ stdcall -thunk BasepAdjustObjectAttributesForPrivateNamespace(ptr) kernel32.BasepAdjustObjectAttributesForPrivateNamespace
 @ stdcall -thunk Beep(long long) kernel32.Beep
+@ stdcall BuildIoRingCancelRequest(ptr int64 ptr ptr)
+@ stdcall BuildIoRingFlushFile(ptr int64 long ptr long)
+@ stdcall BuildIoRingReadFile(ptr int64 int64 long long int64 ptr long)
+@ stdcall BuildIoRingReadFileScatter(ptr int64 long ptr long int64 ptr long)
+@ stdcall BuildIoRingRegisterBuffers(ptr long ptr ptr)
+@ stdcall BuildIoRingRegisterFileHandles(ptr long ptr ptr)
+@ stdcall BuildIoRingWriteFile(ptr int64 int64 long long int64 long ptr long)
+@ stdcall BuildIoRingWriteFileGather(ptr int64 long ptr long int64 long ptr long)
 @ stdcall CallNamedPipeW(wstr ptr long ptr long ptr long)
 @ stdcall CallbackMayRunLong(ptr)
 @ stdcall -thunk CancelIo(long) kernel32.CancelIo
@@ -99,6 +107,7 @@
 @ stdcall -thunk ClearCommBreak(long) kernel32.ClearCommBreak
 @ stdcall -thunk ClearCommError(long ptr ptr) kernel32.ClearCommError
 @ stdcall -thunk CloseHandle(long) kernel32.CloseHandle
+@ stdcall CloseIoRing(ptr)
 @ stdcall -thunk ClosePrivateNamespace(ptr long) kernel32.ClosePrivateNamespace
 @ stdcall ClosePseudoConsole(ptr)
 @ stdcall CloseThreadpool(ptr) ntdll.TpReleasePool
@@ -150,6 +159,7 @@
 @ stdcall -thunk CreateHardLinkA(str str ptr) kernel32.CreateHardLinkA
 @ stdcall -thunk CreateHardLinkW(wstr wstr ptr) kernel32.CreateHardLinkW
 @ stdcall -thunk CreateIoCompletionPort(long long long long) kernel32.CreateIoCompletionPort
+@ stdcall CreateIoRing(long int64 long long ptr)
 @ stdcall -thunk CreateMemoryResourceNotification(long) kernel32.CreateMemoryResourceNotification
 @ stdcall CreateMutexA(ptr long str)
 @ stdcall CreateMutexExA(ptr str long long)
@@ -466,6 +476,7 @@
 @ stdcall GetGeoInfoEx(ptr long ptr long)
 @ stdcall -thunk GetHandleInformation(long ptr) kernel32.GetHandleInformation
 @ stdcall GetIntegratedDisplaySize(ptr)
+@ stdcall GetIoRingInfo(ptr ptr)
 @ stdcall GetKernelObjectSecurity(long long ptr long ptr)
 @ stdcall -thunk GetLargePageMinimum() kernel32.GetLargePageMinimum
 @ stdcall GetLargestConsoleWindowSize(long)
@@ -737,6 +748,7 @@
 @ stdcall IsDBCSLeadByteEx(long long)
 @ stdcall -thunk IsDebuggerPresent() kernel32.IsDebuggerPresent
 @ stdcall IsInternetESCEnabled()
+@ stdcall IsIoRingOpSupported(ptr long)
 @ stdcall IsNLSDefinedString(long long ptr wstr long)
 @ stdcall IsNormalizedString(long wstr long)
 @ stdcall -thunk -version=0x603+ IsProcessCritical(ptr ptr) kernel32.IsProcessCritical
@@ -991,6 +1003,7 @@
 @ stdcall PerfStartProvider(ptr ptr ptr)
 @ stdcall PerfStartProviderEx(ptr ptr ptr)
 @ stdcall PerfStopProvider(long)
+@ stdcall PopIoRingCompletion(ptr ptr)
 @ stdcall -thunk PostQueuedCompletionStatus(long long ptr ptr) kernel32.PostQueuedCompletionStatus
 @ stdcall -thunk PrivCopyFileExW(wstr wstr ptr ptr long long) kernel32.PrivCopyFileExW
 @ stdcall PrivilegeCheck(ptr ptr ptr)
@@ -1017,7 +1030,7 @@
 @ stdcall -thunk -version=0x600+ QueryFullProcessImageNameW(ptr long ptr ptr) kernel32.QueryFullProcessImageNameW
 @ stdcall -thunk -version=0x600+ QueryIdleProcessorCycleTime(ptr ptr) kernel32.QueryIdleProcessorCycleTime
 @ stdcall -thunk -version=0x601+ QueryIdleProcessorCycleTimeEx(long ptr ptr) kernel32.QueryIdleProcessorCycleTimeEx
-@ stub QueryIoRingCapabilities
+@ stdcall QueryIoRingCapabilities(ptr)
 @ stdcall -thunk QueryMemoryResourceNotification(ptr ptr) kernel32.QueryMemoryResourceNotification
 # TODO: Windows 11 kernelbase forwards this to NTDLL
 @ stdcall -thunk QueryPerformanceCounter(ptr) kernel32.QueryPerformanceCounter
@@ -1212,6 +1225,7 @@
 @ stdcall -thunk SetFileValidData(long double) kernel32.SetFileValidData
 @ stdcall -thunk SetHandleCount(long) kernel32.SetHandleCount
 @ stdcall -thunk SetHandleInformation(long long long) kernel32.SetHandleInformation
+@ stdcall SetIoRingCompletionEvent(ptr long)
 @ stdcall SetKernelObjectSecurity(long long ptr)
 @ stdcall SetLastError(long) ntdll.RtlSetLastWin32Error
 @ stdcall -thunk SetLocalTime(ptr) kernel32.SetLocalTime
@@ -1287,6 +1301,7 @@
 @ stdcall StrCSpnW(wstr wstr)
 @ stdcall StrCatBuffA(str str long)
 @ stdcall StrCatBuffW(wstr wstr long)
+@ stdcall SubmitIoRing(ptr long long ptr)
 @ stdcall StrCatChainW(ptr long long wstr)
 @ stdcall StrChrA(str long)
 @ stdcall StrChrIA(str long)

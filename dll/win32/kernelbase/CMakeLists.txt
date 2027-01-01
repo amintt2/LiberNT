@@ -27,6 +27,7 @@ add_library(kernelbase MODULE
     FileApis.c
     FileInformation.c
     IntegratedDisplay.c
+    IoRing.c
     MemoryApi.c
     NlsScripts.c
     OfferMemory.c
