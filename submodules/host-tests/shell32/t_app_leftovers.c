@@ -6,6 +6,7 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 #include <windef.h>
 #include <winnt.h>
 
@@ -85,6 +86,72 @@ static const struct { PCWSTR Path; BOOL Allowed; } Folders[] =
     { L"C:\\Program Files\\Alpha:stream", FALSE },
 };
 
+static const struct { PCWSTR Text; PCSTR Parts; } Commands[] =
+{
+    { L"", "" },
+    { L"/c /quiet --flag -x", "" },
+    { L"/c \"C:\\Users\\ann\\A b\\x.exe\" /q", "F C:\\Users\\ann\\A b\\x.exe;R b\\x.exe;" },
+    { L"/c C:\\A\\x.exe /q", "F C:\\A\\x.exe /q;" },
+    { L"/c \"\"C:\\A b\\x.exe\" -q\"", "F C:\\A b\\x.exe;R b\\x.exe;" },
+    { L"/log:C:\\A\\l.txt", "F C:\\A\\l.txt;" },
+    { L"--dir=C:/A/b", "F C:/A/b;" },
+    { L"/select,C:\\A", "F C:\\A;" },
+    { L"C:\\A;D:\\B", "F C:\\A;D:\\B;F D:\\B;" },
+    { L"A\\x.exe plain", "R A\\x.exe;R plain;" },
+    { L"https://host/b%20c%20d?x=1", "R 1;" },
+    { L"file:///C:/A", "?" },
+    { L"%NOT_SET%\\x.exe", "?" },
+    { L"\"%~dp0x.exe\"", "?" },
+    { L"/c C:\\%NOT_SET%\\x.exe", "?" },
+    { L"/v:on /c !HOME!\\x.exe", "R on;?" },
+    { L"$env:LOCALAPPDATA\\x.exe", "?" },
+    { L"\\\\server\\share\\x.exe", "?" },
+    { L"C:x.exe", "?" },
+    { L"--zoom 50%", "R 50%;" },
+};
+
+static void
+TestCommands(void)
+{
+    UINT Index, i;
+
+    for (Index = 0; Index < sizeof(Commands) / sizeof(Commands[0]); Index++)
+    {
+        PCWSTR Text = Commands[Index].Text;
+        WCHAR Part[64];
+        char Parts[256];
+        UINT Length = 0;
+        LEFTOVER_PART Kind;
+
+        while ((Kind = LeftoverNextPart(&Text, Part, 64)) == LeftoverFull || Kind == LeftoverRelative)
+        {
+            Parts[Length++] = Kind == LeftoverFull ? 'F' : 'R';
+            Parts[Length++] = ' ';
+            for (i = 0; Part[i]; i++)
+                Parts[Length++] = (char)Part[i];
+            Parts[Length++] = ';';
+        }
+        if (Kind == LeftoverUnknown)
+            Parts[Length++] = '?';
+        Parts[Length] = 0;
+        if (strcmp(Parts, Commands[Index].Parts))
+        {
+            Failures++;
+            printf("FAIL command %u: %s\n", Index, Parts);
+        }
+    }
+    {
+        WCHAR Path[] = L"C:\\A b\\x.exe /q", Short[] = L"C:\\A";
+        PCWSTR Long = L"abcdefgh";
+        WCHAR Part[4];
+
+        CHECK(LeftoverShorten(Path) && LeftoverSame(Path, L"C:\\A b\\x.exe"));
+        CHECK(LeftoverShorten(Path) && LeftoverSame(Path, L"C:\\A"));
+        CHECK(!LeftoverShorten(Short));
+        CHECK(LeftoverNextPart(&Long, Part, 4) == LeftoverUnknown);
+    }
+}
+
 int
 main(void)
 {
@@ -113,6 +180,7 @@ main(void)
     CHECK(!LeftoverNameValid(L"Alpha\n"));
     CHECK(LeftoverSame(L"C:\\Alpha", L"c:\\alpha\\"));
     CHECK(!LeftoverSame(L"C:\\Alpha", L"C:\\Alpha\\Beta"));
+    TestCommands();
     printf("%d failures\n", Failures);
     return Failures != 0;
 }

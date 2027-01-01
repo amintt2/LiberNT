@@ -13,6 +13,7 @@
 #include "../../../../base/shell/explorer/uninstlink.h"
 
 #define START_MENU_DEPTH 8
+#define LINK_TEXT 4096
 #define UNINSTALL_ENTRY_WAIT_MS (10 * 60 * 1000)
 #define UNINSTALL_END_WAIT_MS (5 * 60 * 1000)
 
@@ -259,6 +260,40 @@ ReadStartLink(PCWSTR Path, START_LINK &Link)
     return TRUE;
 }
 
+/* FALSE: a variable has no value, or the text is too long */
+static BOOL
+ExpandLinkText(CStringW &Text)
+{
+    WCHAR Expanded[LINK_TEXT];
+    DWORD Length = ExpandEnvironmentStringsW(Text, Expanded, _countof(Expanded));
+
+    if (!Length || Length > _countof(Expanded))
+        return FALSE;
+    Text = Expanded;
+    return TRUE;
+}
+
+/* All that the link tells about the files that it uses. The command decides itself about what is no path. */
+static BOOL
+ReadLinkUse(START_LINK &Link)
+{
+    WCHAR Text[LINK_TEXT] = L"";
+    CComPtr<IShellLinkW> Shell;
+    CComPtr<IPersistFile> File;
+
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARG(IShellLinkW, &Shell))) ||
+        FAILED(Shell->QueryInterface(IID_PPV_ARG(IPersistFile, &File))) || FAILED(File->Load(Link.Path, STGM_READ)) ||
+        FAILED(Shell->GetArguments(Text, _countof(Text))) || lstrlenW(Text) >= _countof(Text) - 1)
+        return FALSE;
+    Link.Arguments = Text;
+    Text[0] = UNICODE_NULL;
+    if (FAILED(Shell->GetWorkingDirectory(Text, _countof(Text))) || lstrlenW(Text) >= _countof(Text) - 1)
+        return FALSE;
+    Link.Folder = Text;
+    return ExpandLinkText(Link.Arguments) && ExpandLinkText(Link.Folder) && !LeftoverHasVariable(Link.Folder) &&
+           !LeftoverHasVariable(Link.Target);
+}
+
 /* FALSE: nobody knows what the link opens. A link to something that is no file, such as Control Panel, has no target. */
 static BOOL
 ResolveStartLink(START_LINK &Link)
@@ -365,7 +400,7 @@ CollectStartLinks(PCWSTR Folder, PCWSTR Startup, UINT Depth, BOOL Owners, CSimpl
         }
         if (Owners)
         {
-            if (!ResolveStartLink(Link) || !Links.Add(Link))
+            if (!ResolveStartLink(Link) || !ReadLinkUse(Link) || !Links.Add(Link))
                 Complete = FALSE;
             continue;
         }
@@ -523,7 +558,6 @@ private:
     CSimpleArray<CStringW> m_Shared;
     CSimpleArray<CStringW> m_Closed;
     CSimpleArray<CStringW> m_Used;
-    CSimpleArray<CStringW> m_Arguments;
     CStringW m_Windows, m_Cache, m_Profile;
     BOOL m_NameUsed = FALSE;
     BOOL m_OnlyAccount = FALSE;
@@ -591,6 +625,61 @@ private:
         else
             Add(m_Used, Path);
         return !LeftoverInside(Path, m_Windows) && !LeftoverInside(Path, m_Cache);
+    }
+
+    /* A place that a command names. The shared folders are named by many and owned by none. */
+    void AddNamed(PCWSTR Path)
+    {
+        WCHAR Full[MAX_PATH * 4];
+        DWORD Length = GetFullPathNameW(Path, _countof(Full), Full, NULL);
+
+        if (!Length || Length >= _countof(Full))
+        {
+            m_Complete = FALSE;
+            return;
+        }
+        for (int i = 0; i < m_Shared.GetSize(); i++)
+        {
+            if (LeftoverInside(m_Shared[i], Full))
+                return;
+        }
+        AddUsed(Full);
+    }
+
+    void AddCommand(const START_LINK &Link)
+    {
+        PCWSTR Text = Link.Arguments;
+        WCHAR Part[LINK_TEXT], Path[LINK_TEXT + MAX_PATH];
+
+        if (!Link.Folder.IsEmpty())
+        {
+            if (PathIsRelativeW(Link.Folder) || PathIsUNCW(Link.Folder))
+                m_Complete = FALSE;
+            else
+                AddNamed(Link.Folder);
+        }
+        while (m_Complete)
+        {
+            switch (LeftoverNextPart(&Text, Part, _countof(Part)))
+            {
+                case LeftoverEnd:
+                    return;
+                case LeftoverFull:
+                    do
+                        AddNamed(Part);
+                    while (LeftoverShorten(Part));
+                    break;
+                case LeftoverRelative:
+                    if (!Link.Folder.IsEmpty() && SUCCEEDED(StringCchPrintfW(Path, _countof(Path), L"%s\\%s", (PCWSTR)Link.Folder, Part)))
+                        AddNamed(Path);
+                    else if (!Link.Folder.IsEmpty() || StrPBrkW(Part, L"\\/"))
+                        m_Complete = FALSE;
+                    break;
+                default:
+                    m_Complete = FALSE;
+                    break;
+            }
+        }
     }
 
     void AddProgram(const INSTALLED_APP &App, const APP_REMOVAL &Removal)
@@ -687,8 +776,7 @@ public:
             else if (GetFileAttributesW(Target) != INVALID_FILE_ATTRIBUTES || !IsMissing(GetLastError()))
             {
                 AddUsed(Target);
-                if (!Links[i].Arguments.IsEmpty() && !m_Arguments.Add(Links[i].Arguments))
-                    m_Complete = FALSE;
+                AddCommand(Links[i]);
             }
         }
     }
@@ -696,11 +784,6 @@ public:
     BOOL IsAllowed(PCWSTR Path)
     {
         C_ASSERT(sizeof(CStringW) == sizeof(PCWSTR));
-        for (int i = 0; i < m_Arguments.GetSize(); i++)
-        {
-            if (StrStrIW(m_Arguments[i], Path))
-                return FALSE;
-        }
         return m_Complete && (m_OnlyAccount || LeftoverInside(Path, m_Profile)) &&
                LeftoverAllowed(Path, (const PCWSTR *)m_Shared.GetData(), m_Shared.GetSize(),
                                (const PCWSTR *)m_Closed.GetData(), m_Closed.GetSize(), (const PCWSTR *)m_Used.GetData(),
