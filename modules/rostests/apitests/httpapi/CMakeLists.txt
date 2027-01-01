@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    NamedQueue.c
     FragmentCache.c
     httpapi.c)
 

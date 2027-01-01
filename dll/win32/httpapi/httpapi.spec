@@ -32,6 +32,6 @@
 @ stdcall HttpSetUrlGroupProperty(int64 long ptr long)
 @ stdcall HttpShutdownRequestQueue(ptr)
 @ stdcall HttpTerminate(long ptr)
-@ stub HttpWaitForDemandStart
+@ stdcall HttpWaitForDemandStart(ptr ptr)
 @ stdcall HttpWaitForDisconnect(ptr int64 ptr)
 @ stdcall HttpWaitForDisconnectEx(ptr int64 long ptr)

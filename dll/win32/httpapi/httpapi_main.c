@@ -353,6 +353,16 @@ ULONG WINAPI HttpCancelHttpRequest(HANDLE queue, HTTP_REQUEST_ID id, OVERLAPPED 
     return queue_ioctl_overlapped(queue, IOCTL_HTTP_CANCEL_REQUEST, &id, sizeof(id), ovl);
 }
 
+/***********************************************************************
+ *        HttpWaitForDemandStart     (HTTPAPI.@)
+ */
+ULONG WINAPI HttpWaitForDemandStart(HANDLE queue, OVERLAPPED *ovl)
+{
+    TRACE("queue %p, ovl %p.\n", queue, ovl);
+
+    return queue_ioctl_overlapped(queue, IOCTL_HTTP_WAIT_DEMAND_START, NULL, 0, ovl);
+}
+
 ULONG WINAPI HttpWaitForDisconnectEx(HANDLE queue, HTTP_CONNECTION_ID id, ULONG reserved, OVERLAPPED *ovl)
 {
     TRACE("queue %p, id %s, reserved %#lx, ovl %p.\n", queue, wine_dbgstr_longlong(id), reserved, ovl);
@@ -1891,9 +1901,12 @@ ULONG WINAPI HttpCreateRequestQueue(HTTPAPI_VERSION version, const WCHAR *name,
         SECURITY_ATTRIBUTES *sa, ULONG flags, HANDLE *handle)
 {
     OBJECT_ATTRIBUTES attr = {sizeof(attr)};
+    WCHAR path[ARRAYSIZE(L"\\Device\\Http\\ReqQueue\\") + MAX_PATH / sizeof(WCHAR)] = L"\\Device\\Http\\ReqQueue";
+    struct http_version_ea_value value = {version, flags};
     UNICODE_STRING string;
     IO_STATUS_BLOCK iosb;
     struct http_version_ea ea = {0};
+    BOOL open = flags & HTTP_CREATE_REQUEST_QUEUE_FLAG_OPEN_EXISTING;
 
     TRACE("version %u.%u, name %s, sa %p, flags %#lx, handle %p.\n",
             version.HttpApiMajorVersion, version.HttpApiMinorVersion,
@@ -1907,22 +1920,25 @@ ULONG WINAPI HttpCreateRequestQueue(HTTPAPI_VERSION version, const WCHAR *name,
         return ERROR_INVALID_PARAMETER;
     if (name && wcslen(name) > MAX_PATH / sizeof(WCHAR))
         return ERROR_INVALID_PARAMETER;
-    if ((flags & HTTP_CREATE_REQUEST_QUEUE_FLAG_OPEN_EXISTING) && (!name || sa))
+    if (open && (!name || !*name || sa || (flags & HTTP_CREATE_REQUEST_QUEUE_FLAG_CONTROLLER)))
         return ERROR_INVALID_PARAMETER;
-    if (name || flags)
-        return ERROR_CALL_NOT_IMPLEMENTED;
 
-    RtlInitUnicodeString(&string, L"\\Device\\Http\\ReqQueue");
+    if (name && *name)
+    {
+        wcscat(path, L"\\");
+        wcscat(path, name);
+    }
+    RtlInitUnicodeString(&string, path);
     attr.ObjectName = &string;
     if (sa && sa->bInheritHandle)
         attr.Attributes |= OBJ_INHERIT;
     attr.SecurityDescriptor = sa ? sa->lpSecurityDescriptor : NULL;
     ea.name_length = sizeof(HTTP_VERSION_EA_NAME) - 1;
-    ea.value_length = sizeof(version);
+    ea.value_length = sizeof(value);
     memcpy(ea.name, HTTP_VERSION_EA_NAME, sizeof(HTTP_VERSION_EA_NAME));
-    memcpy(ea.value, &version, sizeof(version));
-    return RtlNtStatusToDosError(NtCreateFile(handle, SYNCHRONIZE, &attr, &iosb, NULL,
-            FILE_ATTRIBUTE_NORMAL, 0, FILE_OPEN, FILE_NON_DIRECTORY_FILE, &ea, sizeof(ea)));
+    memcpy(ea.value, &value, sizeof(value));
+    return RtlNtStatusToDosError(NtCreateFile(handle, SYNCHRONIZE, &attr, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, 0,
+            open ? FILE_OPEN : FILE_CREATE, FILE_NON_DIRECTORY_FILE, &ea, sizeof(ea)));
 }
 
 /***********************************************************************
