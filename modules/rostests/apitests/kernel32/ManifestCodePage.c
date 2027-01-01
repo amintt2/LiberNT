@@ -131,6 +131,7 @@ START_TEST(ManifestCodePage)
     CheckChild(L"kernel32_codepage_japanese.exe", 932, 932);
     CheckChild(L"kernel32_codepage_legacy.exe", LegacyAnsi, LegacyOem);
     CheckChild(L"kernel32_codepage_invalid.exe", Ansi, Oem);
+    CheckChild(L"kernel32_codepage_longest.exe", Ansi, Oem);
     CheckChild(L"kernel32_codepage_absent.exe", Ansi, Oem);
     ok(GetACP() == Ansi && GetOEMCP() == Oem, "the children changed the code pages to %u and %u\n", GetACP(), GetOEMCP());
 }
