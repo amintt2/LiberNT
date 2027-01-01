@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     A bind packet whose context elements are cut off is refused
+ * PURPOSE:     Raw packets to an RPC server: context elements of a bind and headers of fragments
  * COPYRIGHT:   Copyright 2027 LiberNT
  */
 
@@ -10,11 +10,15 @@
 #include <rpcdcep.h>
 
 #define ENDPOINT "\\pipe\\LiberNTBindContexts"
+#define PACKET_REQUEST 0
 #define PACKET_BIND 11
 #define PACKET_BIND_ACK 12
 #define HEADER_SIZE 28
 #define ELEMENT_SIZE 24
 #define SYNTAX_SIZE 20
+#define FLAG_FIRST 1
+#define FLAG_LAST 2
+#define FLAG_OBJECT 0x80
 
 C_ASSERT(sizeof(RPC_SYNTAX_IDENTIFIER) == SYNTAX_SIZE);
 
@@ -27,26 +31,49 @@ static RPC_SERVER_INTERFACE Interface =
     &DispatchTable, 0, NULL, NULL, NULL, 0
 };
 
+static HANDLE
+Connect(VOID)
+{
+    DWORD Mode = PIPE_READMODE_MESSAGE;
+    HANDLE Pipe;
+
+    WaitNamedPipeA("\\\\." ENDPOINT, 5000);
+    Pipe = CreateFileA("\\\\." ENDPOINT, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(Pipe != INVALID_HANDLE_VALUE, "CreateFile: %lu\n", GetLastError());
+    if (Pipe != INVALID_HANDLE_VALUE)
+        SetNamedPipeHandleState(Pipe, &Mode, NULL, NULL);
+    return Pipe;
+}
+
+static VOID
+FillHeader(PBYTE Packet, BYTE Type, BYTE Flags, ULONG Length)
+{
+    Packet[0] = 5;
+    Packet[2] = Type;
+    Packet[3] = Flags;
+    Packet[4] = 0x10; /* little endian */
+    *(PUSHORT)(Packet + 8) = (USHORT)Length;
+    *(PULONG)(Packet + 12) = 1;
+    if (Type == PACKET_BIND)
+    {
+        *(PUSHORT)(Packet + 16) = 0x16d0;
+        *(PUSHORT)(Packet + 18) = 0x16d0;
+    }
+}
+
 /* Sends a bind with this many elements, of which only the first bytes are there. Returns the type of the answer, 0 for none. */
 static BYTE
 SendBind(BYTE Elements, BYTE Syntaxes, ULONG Length)
 {
     static BYTE Packet[HEADER_SIZE + 1024];
     BYTE Answer[1024] = { 0 };
-    DWORD Mode = PIPE_READMODE_MESSAGE, Done = 0;
+    DWORD Done = 0;
     PBYTE Element = Packet + HEADER_SIZE;
     HANDLE Pipe;
     ULONG Index;
 
     memset(Packet, 0, sizeof(Packet));
-    Packet[0] = 5;
-    Packet[2] = PACKET_BIND;
-    Packet[3] = 3; /* first and last fragment */
-    Packet[4] = 0x10; /* little endian */
-    *(PUSHORT)(Packet + 8) = (USHORT)(HEADER_SIZE + Length);
-    *(PULONG)(Packet + 12) = 1;
-    *(PUSHORT)(Packet + 16) = 0x16d0;
-    *(PUSHORT)(Packet + 18) = 0x16d0;
+    FillHeader(Packet, PACKET_BIND, FLAG_FIRST | FLAG_LAST, HEADER_SIZE + Length);
     Packet[24] = Elements;
     for (Index = 0; Index < Elements; Index++)
     {
@@ -57,16 +84,80 @@ SendBind(BYTE Elements, BYTE Syntaxes, ULONG Length)
         Element += ELEMENT_SIZE + SYNTAX_SIZE;
     }
 
-    WaitNamedPipeA("\\\\." ENDPOINT, 5000);
-    Pipe = CreateFileA("\\\\." ENDPOINT, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-    ok(Pipe != INVALID_HANDLE_VALUE, "CreateFile: %lu\n", GetLastError());
+    Pipe = Connect();
     if (Pipe == INVALID_HANDLE_VALUE)
         return 0;
-    SetNamedPipeHandleState(Pipe, &Mode, NULL, NULL);
     if (!TransactNamedPipe(Pipe, Packet, HEADER_SIZE + Length, Answer, sizeof(Answer), &Done, NULL))
         Done = 0;
     CloseHandle(Pipe);
     return Done > 2 ? Answer[2] : 0;
+}
+
+/* One element: the server takes the syntax it knows, wherever it stands, and names it in the answer */
+static VOID
+TestSyntaxes(ULONG Count, ULONG Known)
+{
+    BYTE Packet[HEADER_SIZE + ELEMENT_SIZE + 4 * SYNTAX_SIZE] = { 0 }, Answer[1024] = { 0 };
+    ULONG Length = HEADER_SIZE + ELEMENT_SIZE + Count * SYNTAX_SIZE, Index, Position;
+    PBYTE Element = Packet + HEADER_SIZE;
+    RPC_SYNTAX_IDENTIFIER Syntax, None = { { 0 } };
+    HANDLE Pipe;
+    DWORD Done = 0;
+
+    FillHeader(Packet, PACKET_BIND, FLAG_FIRST | FLAG_LAST, Length);
+    Packet[24] = 1;
+    Element[2] = (BYTE)Count;
+    memcpy(Element + 4, &Interface.InterfaceId, SYNTAX_SIZE);
+    for (Index = 0; Index < Count; Index++)
+    {
+        Syntax = Interface.TransferSyntax;
+        if (Index != Known)
+            Syntax.SyntaxGUID.Data1 += Index + 1;
+        memcpy(Element + ELEMENT_SIZE + Index * SYNTAX_SIZE, &Syntax, SYNTAX_SIZE);
+    }
+    Pipe = Connect();
+    if (Pipe == INVALID_HANDLE_VALUE)
+        return;
+    ok(TransactNamedPipe(Pipe, Packet, Length, Answer, sizeof(Answer), &Done, NULL), "TransactNamedPipe: %lu\n", GetLastError());
+    CloseHandle(Pipe);
+
+    ok(Done > 26 && Answer[2] == PACKET_BIND_ACK, "%lu syntaxes, known %lu: %lu bytes, type %u\n", Count, Known, Done, Answer[2]);
+    if (Done <= 26 || Answer[2] != PACKET_BIND_ACK)
+        return;
+    /* The results follow the name of the endpoint */
+    Position = (26 + *(PUSHORT)(Answer + 24) + 3) & ~3;
+    ok(Done >= Position + 8 + SYNTAX_SIZE, "%lu bytes\n", Done);
+    if (Done < Position + 8 + SYNTAX_SIZE)
+        return;
+    ok(Answer[Position] == 1, "%u results\n", Answer[Position]);
+    ok(*(PUSHORT)(Answer + Position + 4) == (Known < Count ? 0 : 2), "%lu syntaxes, known %lu: result %u\n", Count, Known,
+       *(PUSHORT)(Answer + Position + 4));
+    ok(*(PUSHORT)(Answer + Position + 6) == (Known < Count ? 0 : 2), "%lu syntaxes, known %lu: reason %u\n", Count, Known,
+       *(PUSHORT)(Answer + Position + 6));
+    ok(!memcmp(Answer + Position + 8, Known < Count ? &Interface.TransferSyntax : &None, SYNTAX_SIZE),
+       "%lu syntaxes, known %lu: another syntax in the answer\n", Count, Known);
+}
+
+/* A second fragment whose header differs from the first. The connection ends, the server does not. */
+static VOID
+TestFragments(BYTE FirstFlags, BYTE Type, BYTE Flags, ULONG Length)
+{
+    BYTE First[64] = { 0 }, Second[64] = { 0 }, Answer[256] = { 0 };
+    HANDLE Pipe;
+    DWORD Done = 0;
+    BOOL Result;
+
+    FillHeader(First, PACKET_REQUEST, FLAG_FIRST | FirstFlags, 48);
+    FillHeader(Second, Type, FLAG_LAST | Flags, Length);
+    Pipe = Connect();
+    if (Pipe == INVALID_HANDLE_VALUE)
+        return;
+    WriteFile(Pipe, First, 48, &Done, NULL);
+    WriteFile(Pipe, Second, Length, &Done, NULL);
+    Done = 0;
+    Result = ReadFile(Pipe, Answer, sizeof(Answer), &Done, NULL);
+    ok(!Result || Answer[2] != 2, "type %u, flags %x: a response\n", Type, Flags);
+    CloseHandle(Pipe);
 }
 
 START_TEST(BindContexts)
@@ -99,6 +190,17 @@ START_TEST(BindContexts)
     }
     Type = SendBind(1, 255, Full);
     ok(Type != PACKET_BIND_ACK, "255 syntaxes: accepted\n");
+
+    TestSyntaxes(1, 0);
+    TestSyntaxes(3, 0);
+    TestSyntaxes(3, 1);
+    TestSyntaxes(3, 2);
+    TestSyntaxes(3, 3);
+
+    TestFragments(0, PACKET_REQUEST, FLAG_OBJECT, 40);
+    TestFragments(0, PACKET_REQUEST, FLAG_OBJECT, 48);
+    TestFragments(FLAG_OBJECT, PACKET_REQUEST, 0, 40);
+    TestFragments(0, PACKET_BIND, 0, 40);
 
     /* The server still answers */
     Type = SendBind(1, 1, Full);

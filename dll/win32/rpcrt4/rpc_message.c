@@ -1361,6 +1361,44 @@ fail:
   return status;
 }
 
+#ifdef __LIBERNT__
+/* An alloc_hint beyond this is believed only as the data arrives */
+#define MAX_FIRST_BUFFER 0x100000
+
+/* All fragments of a message have the header of the first one. Its length says where the data ends. */
+static RPC_STATUS check_fragment(const RpcPktHdr *first, const RpcPktHdr *fragment)
+{
+  DWORD hdr_length = RPCRT4_GetHeaderSize(first);
+  DWORD frag_len = fragment->common.frag_len;
+
+  if (fragment->common.ptype != first->common.ptype || RPCRT4_GetHeaderSize(fragment) != hdr_length)
+  {
+    WARN("packet type %u after %u, or another header\n", fragment->common.ptype, first->common.ptype);
+    return RPC_S_PROTOCOL_ERROR;
+  }
+  if (frag_len < hdr_length || frag_len - hdr_length < RPC_AUTH_VERIFIER_LEN(&fragment->common))
+  {
+    WARN("frag_len %lu too small for hdr_length %lu and auth_len %u\n", frag_len, hdr_length, fragment->common.auth_len);
+    return RPC_S_PROTOCOL_ERROR;
+  }
+  return RPC_S_OK;
+}
+
+/* Makes room for needed bytes. Grows by doubling, because every fragment can come here. */
+static RPC_STATUS grow_buffer(RPC_MESSAGE *msg, ULONG needed, ULONG hint)
+{
+  ULONG size = msg->BufferLength;
+
+  if (needed <= size)
+    return RPC_S_OK;
+  size = size > ~0u / 2 ? needed : max(size * 2, needed);
+  if (hint >= needed && size > hint)
+    size = hint;
+  msg->BufferLength = size;
+  return I_RpcReAllocateBuffer(msg);
+}
+#endif
+
 static RPC_STATUS RPCRT4_receive_fragment(RpcConnection *Connection, RpcPktHdr **Header, void **Payload)
 {
     if (Connection->ops->receive_fragment)
@@ -1386,6 +1424,9 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
   ULONG data_length;
   ULONG buffer_length;
   ULONG auth_length = 0;
+#ifdef __LIBERNT__
+  ULONG hint;
+#endif
   unsigned char *auth_data = NULL;
   RpcPktHdr *CurrentHeader = NULL;
   void *payload = NULL;
@@ -1404,6 +1445,12 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
 
   hdr_length = RPCRT4_GetHeaderSize(*Header);
 
+#ifdef __LIBERNT__
+  /* before any length of the packet is used */
+  status = check_fragment(*Header, *Header);
+  if (status != RPC_S_OK) goto fail;
+#endif
+
   /* read packet body */
   switch ((*Header)->common.ptype) {
   case PKT_RESPONSE:
@@ -1418,6 +1465,10 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
 
   TRACE("buffer length = %u\n", pMsg->BufferLength);
 
+#ifdef __LIBERNT__
+  hint = pMsg->BufferLength;
+  pMsg->BufferLength = min(hint, MAX_FIRST_BUFFER);
+#endif
   pMsg->Buffer = I_RpcAllocate(pMsg->BufferLength);
   if (!pMsg->Buffer)
   {
@@ -1442,6 +1493,10 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
 
     /* verify header fields */
 
+#ifdef __LIBERNT__
+    status = check_fragment(*Header, CurrentHeader);
+    if (status != RPC_S_OK) goto fail;
+#else
     if ((CurrentHeader->common.frag_len < hdr_length) ||
         (CurrentHeader->common.frag_len - hdr_length < header_auth_len)) {
       WARN("frag_len %d too small for hdr_length %ld and auth_len %d\n",
@@ -1449,6 +1504,7 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
       status = RPC_S_PROTOCOL_ERROR;
       goto fail;
     }
+#endif
 
     if (CurrentHeader->common.auth_len != auth_length) {
       WARN("auth_len header field changed from %ld to %d\n",
@@ -1464,6 +1520,14 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
     }
 
     data_length = CurrentHeader->common.frag_len - hdr_length - header_auth_len;
+#ifdef __LIBERNT__
+    if (data_length > ~0u - buffer_length) {
+      status = RPC_S_PROTOCOL_ERROR;
+      goto fail;
+    }
+    status = grow_buffer(pMsg, buffer_length + data_length, hint);
+    if (status != RPC_S_OK) goto fail;
+#else
     if (data_length + buffer_length > pMsg->BufferLength) {
       TRACE("allocation hint exceeded, new buffer length = %ld\n",
         data_length + buffer_length);
@@ -1471,7 +1535,11 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
       status = I_RpcReAllocateBuffer(pMsg);
       if (status != RPC_S_OK) goto fail;
     }
+#endif
 
+#ifdef __LIBERNT__
+    if (data_length)
+#endif
     memcpy((unsigned char *)pMsg->Buffer + buffer_length, payload, data_length);
 
     if (header_auth_len) {
@@ -1673,11 +1741,23 @@ RPC_STATUS WINAPI I_RpcGetBuffer(PRPC_MESSAGE pMsg)
  */
 static RPC_STATUS I_RpcReAllocateBuffer(PRPC_MESSAGE pMsg)
 {
+#ifdef __LIBERNT__
+  void *buffer;
+
+  TRACE("(%p): BufferLength=%d\n", pMsg, pMsg->BufferLength);
+  buffer = realloc(pMsg->Buffer, pMsg->BufferLength);
+  TRACE("Buffer=%p\n", buffer);
+  /* the caller frees the old one */
+  if (!buffer) return ERROR_OUTOFMEMORY;
+  pMsg->Buffer = buffer;
+  return RPC_S_OK;
+#else
   TRACE("(%p): BufferLength=%d\n", pMsg, pMsg->BufferLength);
   pMsg->Buffer = realloc(pMsg->Buffer, pMsg->BufferLength);
 
   TRACE("Buffer=%p\n", pMsg->Buffer);
   return pMsg->Buffer ? RPC_S_OK : ERROR_OUTOFMEMORY;
+#endif
 }
 
 /***********************************************************************
