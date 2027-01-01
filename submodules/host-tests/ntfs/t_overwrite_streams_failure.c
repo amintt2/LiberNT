@@ -170,6 +170,7 @@ static VOID Overwrite(OVERWRITE_CASE Case)
     IO_STACK_LOCATION Stack = { 0 };
     PIO_STACK_LOCATION IrpSp = &Stack;
     ULONG FileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+    UINT8 Disposition = FILE_OVERWRITE_IF;
     BOOLEAN StreamsDeleted = FALSE;
     PLIST_ENTRY Bucket = NtfsStreamHashBucket(VolCB, Main.FileReference);
     NTSTATUS Status = STATUS_SUCCESS;

@@ -141,7 +141,14 @@ static DWORD WaitOne(HANDLE Handle, BOOL Fallback)
 
 static void Run(enum STEP Failure)
 {
-    const OVERWRITE_BREAK_TEST Test = { FILE_ATTRIBUTE_HIDDEN, STATUS_ACCESS_DENIED, FILE_ATTRIBUTE_HIDDEN | OW_A };
+    const OVERWRITE_BREAK_TEST Test =
+    {
+        .Access = GENERIC_WRITE,
+        .Disposition = FILE_OVERWRITE_IF,
+        .Set = FILE_ATTRIBUTE_HIDDEN,
+        .Status = STATUS_ACCESS_DENIED,
+        .After = FILE_ATTRIBUTE_HIDDEN | OW_A,
+    };
 
     Step = Failure;
     Errors = Queries = Sets = Inspections = 0;
