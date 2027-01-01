@@ -27,6 +27,7 @@
 #define HTTP_MAX_HEADERS 128
 #define HTTP_DEFAULT_TIMEOUT_SECONDS 120
 #define HTTP_ENTITY_BODY_SECONDS 120
+#define HTTP_MAX_FRAGMENT_BYTES (64 * 1024 * 1024)
 
 typedef struct _HTTP_LISTENER
 {
@@ -70,6 +71,17 @@ typedef struct _HTTP_URL_ENTRY
     char *Path;
 } HTTP_URL_ENTRY, *PHTTP_URL_ENTRY;
 
+typedef struct _HTTP_FRAGMENT
+{
+    LIST_ENTRY Entry;
+    ULONGLONG ExpirationTime;
+    SIZE_T Size;
+    size_t NameLength;
+    ULONG DataLength;
+    PCHAR Data;
+    char Name[1];
+} HTTP_FRAGMENT, *PHTTP_FRAGMENT;
+
 typedef struct _HTTP_REQUEST_QUEUE
 {
     LIST_ENTRY Entry;
@@ -81,6 +93,8 @@ typedef struct _HTTP_REQUEST_QUEUE
     IO_CSQ BodyCsq;
     KSPIN_LOCK PendingBodyIrpLock;
     FAST_MUTEX Mutex;
+    FAST_MUTEX FragmentMutex;
+    LIST_ENTRY FragmentList;
     ULONG State;
     ULONG MaxQueueLength;
     ULONG EnabledState;

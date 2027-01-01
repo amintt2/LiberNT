@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    FragmentCache.c
     httpapi.c)
 
 list(APPEND PCH_SKIP_SOURCE
