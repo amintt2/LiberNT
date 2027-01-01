@@ -4,6 +4,7 @@ host_c_test(NAME setup.live_startup_sound SOURCE t_live_startup_sound.c COMPONEN
 host_c_test(NAME setup.retired_screen_saver SOURCE t_retired_screen_saver.c COMPONENT winlogon)
 host_c_test(NAME setup.screen_saver_lock SOURCE t_screen_saver_lock.c COMPONENT winlogon)
 host_c_test(NAME setup.lock_desktop SOURCE t_lock_desktop.c COMPONENT winlogon)
+host_c_test(NAME setup.setup_desktop SOURCE t_setup_desktop.c COMPONENT winlogon)
 host_c_test(NAME setup.remote_unlock SOURCE t_remote_unlock.c COMPONENT winlogon)
 host_c_test(NAME setup.screen_saver_timing SOURCE t_screen_saver_timing.c COMPONENT winlogon)
 host_c_test(NAME setup.auto_lock SOURCE t_auto_lock.c COMPONENT winlogon)

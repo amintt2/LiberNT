@@ -1706,7 +1706,7 @@ DoGenericAction(
                 {
                     RemoveStatusMessage(Session);
                     if (Session->LogonState == STATE_INIT)
-                        ShowUserDesktop(Session);
+                        ReturnToSetup(Session);
                     else
                     {
                         Session->LogonState = STATE_LOGGED_OFF;
@@ -1787,7 +1787,7 @@ DispatchSAS(
                         Session->LiveSas = FALSE;
                         if (!WLX_SHUTTINGDOWN(wlxAction))
                         {
-                            ShowUserDesktop(Session);
+                            ReturnToSetup(Session);
                             if (wlxAction != WLX_SAS_ACTION_TASKLIST)
                                 wlxAction = WLX_SAS_ACTION_NONE;
                         }
@@ -2289,6 +2289,12 @@ SASWindowProc(
         {
             DispatchSAS(Session, (DWORD)wParam);
             return TRUE;
+        }
+        case WL_WM_SETUP_DESKTOP:
+        {
+            if (Session->LogonState != STATE_INIT)
+                return FALSE;
+            return wParam ? ShowUserDesktop(Session) : ShowWinlogonDesktop(Session);
         }
         case WL_WM_SETUP_DONE:
         {

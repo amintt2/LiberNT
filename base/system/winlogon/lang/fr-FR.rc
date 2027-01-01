@@ -61,3 +61,9 @@ STRINGTABLE
 BEGIN
     IDS_FAILEDACTIVATEUSERSHELL "Winlogon a échoué lors de l'activation du shell!"
 END
+
+STRINGTABLE
+BEGIN
+    IDS_SETUP_NOT_SHOWN "Impossible de démarrer ou d'afficher l'installation.\n\nCliquez sur Réessayer pour faire une nouvelle tentative, ou sur Annuler pour redémarrer le PC."
+    IDS_SETUP_NOT_SHOWN_TITLE "Installation"
+END

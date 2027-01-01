@@ -130,6 +130,7 @@ VOID StartAutoLock(PWLSESSION Current) { Attack(); }
 VOID HandleConsoleSignIn(PWLSESSION Current) { Attack(); }
 VOID HandleRemoteLogonDone(PWLSESSION Current) { Attack(); }
 VOID CloseAllDialogWindows(VOID) { Attack(); }
+VOID ReturnToSetup(PWLSESSION Current) { CHECK(ShowUserDesktop(Current)); }
 BOOL RemoveStatusMessage(PWLSESSION Current) { Attack(); return TRUE; }
 
 NTSTATUS NTAPI NtPowerInformation(POWER_INFORMATION_LEVEL Level, PVOID In, ULONG InSize, PVOID Out, ULONG OutSize)

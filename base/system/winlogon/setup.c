@@ -10,6 +10,11 @@
 
 #include "winlogon.h"
 
+#define SETUP_TRIES 5
+#define SETUP_RETRY_DELAY 1000
+
+static LONG SetupWaits;
+
 /* FUNCTIONS ****************************************************************/
 
 DWORD
@@ -85,6 +90,112 @@ IsLiveSystem(VOID)
 }
 
 
+/* FALSE once the PC restarts. Without an answer, setup tries again */
+static
+BOOL
+AskSetupRetry(VOID)
+{
+    WCHAR Text[256], Caption[64];
+    INT Answer = 0;
+
+    if (SetThreadDesktop(WLSession->WinlogonDesktop) &&
+        LoadStringW(hAppInstance, IDS_SETUP_NOT_SHOWN, Text, ARRAYSIZE(Text)) &&
+        LoadStringW(hAppInstance, IDS_SETUP_NOT_SHOWN_TITLE, Caption, ARRAYSIZE(Caption)))
+    {
+        Answer = MessageBoxW(NULL, Text, Caption, MB_RETRYCANCEL | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+    }
+    if (!Answer)
+        ERR("WL: Cannot ask what to do about setup (error %lu)\n", GetLastError());
+    if (Answer != IDCANCEL)
+        return TRUE;
+
+    /* Comes back only when the restart failed */
+    SendMessageW(WLSession->SASWindow, WM_LOGONNOTIFY, LN_LOGOFF, EWX_SHUTDOWN | EWX_REBOOT);
+    return WLSession->LogonState == STATE_INIT;
+}
+
+/* The thread of the SAS window moves the input, so that its own tries to show the Winlogon desktop cannot interfere */
+static
+BOOL
+ShowSetupDesktop(VOID)
+{
+    UINT Try;
+
+    for (Try = 1; !SendMessageW(WLSession->SASWindow, WL_WM_SETUP_DESKTOP, TRUE, 0); Try++)
+    {
+        if (WLSession->LogonState != STATE_INIT)
+            return FALSE;
+        if (Try % SETUP_TRIES == 0)
+        {
+            RemoveStatusMessage(WLSession);
+            if (!AskSetupRetry())
+                return FALSE;
+        }
+        Sleep(SETUP_RETRY_DELAY);
+    }
+    return TRUE;
+}
+
+static
+DWORD
+WINAPI
+ReturnToSetupThreadProc(
+    IN LPVOID lpParameter)
+{
+    ShowSetupDesktop();
+    InterlockedExchange(&SetupWaits, FALSE);
+    return 0;
+}
+
+/* The screen of Ctrl+Alt+Del is the way out of the live system: Cancel tries again, and it can restart the PC */
+VOID
+ReturnToSetup(
+    _Inout_ PWLSESSION Session)
+{
+    HANDLE hThread;
+
+    if (ShowUserDesktop(Session))
+        return;
+    if (Session->LiveSystem)
+    {
+        PostMessageW(Session->SASWindow, WLX_WM_SAS, WLX_SAS_TYPE_CTRL_ALT_DEL, 0);
+        return;
+    }
+    if (InterlockedExchange(&SetupWaits, TRUE))
+        return;
+    hThread = CreateThread(NULL, 0, ReturnToSetupThreadProc, NULL, 0, NULL);
+    if (hThread)
+    {
+        CloseHandle(hThread);
+        return;
+    }
+    ERR("WL: Cannot wait for the desktop of setup (error %lu)\n", GetLastError());
+    InterlockedExchange(&SetupWaits, FALSE);
+}
+
+static
+BOOL
+StartSetup(
+    _Inout_ PWSTR CommandLine,
+    _In_ LPSTARTUPINFOW StartupInfo,
+    _Out_ LPPROCESS_INFORMATION Information)
+{
+    do
+    {
+        if (!ShowSetupDesktop())
+            return FALSE;
+        RemoveStatusMessage(WLSession);
+        if (CreateProcessW(NULL, CommandLine, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, StartupInfo,
+                           Information))
+        {
+            return TRUE;
+        }
+        ERR("WL: Failed to run the setup process (error %lu)\n", GetLastError());
+        SendMessageW(WLSession->SASWindow, WL_WM_SETUP_DESKTOP, FALSE, 0);
+    } while (AskSetupRetry());
+    return FALSE;
+}
+
 static
 DWORD
 WINAPI
@@ -138,9 +249,6 @@ RunSetupThreadProc(
 
     TRACE("Should run '%s' now\n", debugstr_w(CommandLine));
 
-    ShowUserDesktop(WLSession);
-    RemoveStatusMessage(WLSession);
-
     /* Start process */
     StartupInfo.cb = sizeof(StartupInfo);
     StartupInfo.lpReserved = NULL;
@@ -150,22 +258,11 @@ RunSetupThreadProc(
     StartupInfo.cbReserved2 = 0;
     StartupInfo.lpReserved2 = 0;
 
-    Result = CreateProcessW(NULL,
-                            CommandLine,
-                            NULL,
-                            NULL,
-                            FALSE,
-                            DETACHED_PROCESS,
-                            NULL,
-                            NULL,
-                            &StartupInfo,
-                            &ProcessInformation);
+    InterlockedExchange(&SetupWaits, TRUE);
+    Result = StartSetup(CommandLine, &StartupInfo, &ProcessInformation);
+    InterlockedExchange(&SetupWaits, FALSE);
     if (!Result)
-    {
-        TRACE("Failed to run setup process\n");
-        ShowWinlogonDesktop(WLSession);
         return FALSE;
-    }
 
     /* Wait for process termination */
     WaitForSingleObject(ProcessInformation.hProcess, INFINITE);
