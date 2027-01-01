@@ -4021,6 +4021,9 @@ static DWORD HTTP_HttpOpenRequestW(http_session_t *session,
     request->hdr.dwFlags = dwFlags;
     request->hdr.dwContext = dwContext;
     request->hdr.decoding = session->hdr.decoding;
+#ifdef __LIBERNT__
+    request->hdr.hsts = session->hdr.hsts;
+#endif
     request->contentLength = ~0;
 
     request->netconn_stream.data_stream.vtbl = &netconn_stream_vtbl;
@@ -4871,6 +4874,59 @@ static WCHAR *get_redirect_url(http_request_t *request)
 /***********************************************************************
  *           HTTP_HandleRedirect (internal)
  */
+#ifdef __LIBERNT__
+static void process_hsts_header(http_request_t *request)
+{
+    INT index;
+
+    if (!request->hdr.hsts || !request->server->is_https || !is_valid_netconn(request->netconn)
+            || !request->netconn->secure || (request->netconn->security_flags & _SECURITY_ERROR_FLAGS_MASK))
+        return;
+
+    EnterCriticalSection(&request->headers_section);
+    index = HTTP_GetCustomHeaderIndex(request, L"Strict-Transport-Security", 0, FALSE);
+    if (index != -1 && request->custHeaders[index].lpszValue)
+        hsts_process_header(substrz(request->server->name), request->custHeaders[index].lpszValue);
+    LeaveCriticalSection(&request->headers_section);
+}
+
+static DWORD upgrade_hsts_request(http_request_t *request)
+{
+    server_t *server = request->server, *secure;
+    const WCHAR *path = request->path ? request->path : L"/";
+    INTERNET_PORT port;
+    size_t len;
+    WCHAR *url;
+
+    if (!request->hdr.hsts || server->is_https || !hsts_is_enabled(substrz(server->name)))
+        return ERROR_SUCCESS;
+
+    port = server->port == INTERNET_DEFAULT_HTTP_PORT ? INTERNET_DEFAULT_HTTPS_PORT : server->port;
+    if (!(secure = get_server(substrz(server->name), port, TRUE, TRUE)))
+        return ERROR_OUTOFMEMORY;
+
+    len = wcslen(L"https://") + wcslen(secure->canon_host_port) + wcslen(path) + 1;
+    if (!(url = malloc(len * sizeof(WCHAR))))
+    {
+        server_release(secure);
+        return ERROR_OUTOFMEMORY;
+    }
+    wcscpy(url, L"https://");
+    wcscat(url, secure->canon_host_port);
+    wcscat(url, path);
+    INTERNET_SendCallback(&request->hdr, request->hdr.dwContext, INTERNET_STATUS_REDIRECT, url,
+                          len * sizeof(WCHAR));
+    free(url);
+
+    http_release_netconn(request, FALSE);
+    request->server = secure;
+    server_release(server);
+    request->session->hostPort = port;
+    request->hdr.dwFlags |= INTERNET_FLAG_SECURE;
+    return ERROR_SUCCESS;
+}
+
+#endif
 static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
 {
     URL_COMPONENTSW urlComponents = { sizeof(urlComponents) };
@@ -4993,7 +5049,11 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
     remove_header(request, L"Content-Type", TRUE);
     remove_header(request, L"Content-Length", TRUE);
 
+#ifdef __LIBERNT__
+    return upgrade_hsts_request(request);
+#else
     return ERROR_SUCCESS;
+#endif
 }
 
 /***********************************************************************
@@ -5929,6 +5989,9 @@ static DWORD create_request(http_request_t *request, void *optional, DWORD optle
 
             http_process_keep_alive(request);
             HTTP_ProcessCookies(request);
+#ifdef __LIBERNT__
+            process_hsts_header(request);
+#endif
             HTTP_ProcessExpires(request);
             HTTP_ProcessLastModified(request);
 
@@ -6319,6 +6382,11 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
     }
 #endif
 
+#ifdef __LIBERNT__
+    if ((res = upgrade_hsts_request(request)))
+        goto completed;
+
+#endif
     HTTP_ProcessHeader(request, L"Host", request->server->canon_host_port,
                        HTTP_ADDREQ_FLAG_ADD_IF_NEW | HTTP_ADDHDR_FLAG_REQ);
 
@@ -6525,6 +6593,9 @@ static DWORD HTTP_HttpEndRequestW(http_request_t *request, DWORD dwFlags, DWORD_
     /* process cookies here. Is this right? */
     http_process_keep_alive(request);
     HTTP_ProcessCookies(request);
+#ifdef __LIBERNT__
+    process_hsts_header(request);
+#endif
     HTTP_ProcessExpires(request);
     HTTP_ProcessLastModified(request);
 
@@ -7169,6 +7240,9 @@ DWORD HTTP_Connect(appinfo_t *hIC, LPCWSTR lpszServerName,
     session->hdr.dwContext = dwContext;
     session->hdr.dwInternalFlags |= dwInternalFlags;
     session->hdr.decoding = hIC->hdr.decoding;
+#ifdef __LIBERNT__
+    session->hdr.hsts = hIC->hdr.hsts;
+#endif
 
     WININET_AddRef( &hIC->hdr );
     session->appInfo = hIC;

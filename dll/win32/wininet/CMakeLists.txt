@@ -9,10 +9,12 @@ spec2def(wininet.dll wininet.spec ADD_IMPORTLIB)
 add_message_headers(UNICODE winineterror.mc)
 
 list(APPEND SOURCE
+    cachegroup.c
     cookie.c
     dialogs.c
     ftp.c
     gopher.c
+    hsts.c
     http.c
     internet.c
     lntmisc.c

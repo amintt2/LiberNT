@@ -64,6 +64,10 @@ typedef struct
     int nDataSocket;
     WCHAR *cache_file;
     HANDLE cache_file_handle;
+#ifdef __LIBERNT__
+    BOOL size_known;
+    ULONGLONG size;
+#endif
 } ftp_file_t;
 
 struct _ftp_session_t
@@ -166,7 +170,11 @@ static BOOL FTP_SendStore(ftp_session_t*, LPCWSTR lpszRemoteFile, DWORD dwType);
 static BOOL FTP_GetDataSocket(ftp_session_t*, LPINT nDataSocket);
 static BOOL FTP_SendData(ftp_session_t*, INT nDataSocket, HANDLE hFile);
 static INT FTP_ReceiveResponse(ftp_session_t*, DWORD_PTR dwContext);
+#ifdef __LIBERNT__
+static BOOL FTP_SendRetrieve(ftp_session_t*, LPCWSTR lpszRemoteFile, DWORD dwType, BOOL *size_known, ULONGLONG *size);
+#else
 static BOOL FTP_SendRetrieve(ftp_session_t*, LPCWSTR lpszRemoteFile, DWORD dwType);
+#endif
 static BOOL FTP_RetrieveFileData(ftp_session_t*, INT nDataSocket, HANDLE hFile);
 static BOOL FTP_InitListenSocket(ftp_session_t*);
 static BOOL FTP_ConnectToHost(ftp_session_t*);
@@ -1744,6 +1752,8 @@ static HINTERNET FTP_FtpOpenFileW(ftp_session_t *lpwfs,
     appinfo_t *hIC = NULL;
 #ifdef __LIBERNT__
     HINTERNET handle = NULL;
+    BOOL size_known = FALSE;
+    ULONGLONG size = 0;
     DWORD error;
 #endif
 
@@ -1755,7 +1765,11 @@ static HINTERNET FTP_FtpOpenFileW(ftp_session_t *lpwfs,
     if (GENERIC_READ == fdwAccess)
     {
         /* Set up socket to retrieve data */
+#ifdef __LIBERNT__
+        bSuccess = FTP_SendRetrieve(lpwfs, lpszFileName, dwFlags, &size_known, &size);
+#else
         bSuccess = FTP_SendRetrieve(lpwfs, lpszFileName, dwFlags);
+#endif
     }
     else if (GENERIC_WRITE == fdwAccess)
     {
@@ -1790,6 +1804,10 @@ static HINTERNET FTP_FtpOpenFileW(ftp_session_t *lpwfs,
         lpwh->cache_file = NULL;
         lpwh->cache_file_handle = INVALID_HANDLE_VALUE;
         lpwh->session_deleted = FALSE;
+#ifdef __LIBERNT__
+        lpwh->size_known = size_known;
+        lpwh->size = size;
+#endif
 
         WININET_AddRef( &lpwfs->hdr );
         lpwh->lpFtpSession = lpwfs;
@@ -2310,7 +2328,11 @@ static BOOL FTP_FtpGetFileW(ftp_session_t *lpwfs, LPCWSTR lpszRemoteFile, LPCWST
 #endif
 
     /* Set up socket to retrieve data */
+#ifdef __LIBERNT__
+    if (FTP_SendRetrieve(lpwfs, lpszRemoteFile, dwInternetFlags, NULL, NULL))
+#else
     if (FTP_SendRetrieve(lpwfs, lpszRemoteFile, dwInternetFlags))
+#endif
     {
         INT nDataSocket;
 
@@ -2397,6 +2419,37 @@ done:
 /***********************************************************************
  *           FtpGetFileSize  (WININET.@)
  */
+#ifdef __LIBERNT__
+DWORD WINAPI FtpGetFileSize( HINTERNET hFile, LPDWORD lpdwFileSizeHigh )
+{
+    DWORD error = ERROR_SUCCESS;
+    object_header_t *hdr;
+    ULONGLONG size = 0;
+
+    TRACE("(%p, %p)\n", hFile, lpdwFileSizeHigh);
+
+    if (lpdwFileSizeHigh)
+        *lpdwFileSizeHigh = 0;
+
+    if (!(hdr = get_handle_object( hFile )))
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return 0;
+    }
+    if (hdr->htype != WH_HFILE)
+        error = ERROR_INTERNET_INCORRECT_HANDLE_TYPE;
+    else if (!((ftp_file_t *)hdr)->size_known)
+        error = ERROR_NOT_SUPPORTED;
+    else
+        size = ((ftp_file_t *)hdr)->size;
+    WININET_Release( hdr );
+
+    if (lpdwFileSizeHigh)
+        *lpdwFileSizeHigh = size >> 32;
+    SetLastError(error);
+    return size;
+}
+#else
 DWORD WINAPI FtpGetFileSize( HINTERNET hFile, LPDWORD lpdwFileSizeHigh )
 {
     FIXME("(%p, %p)\n", hFile, lpdwFileSizeHigh);
@@ -2406,6 +2459,7 @@ DWORD WINAPI FtpGetFileSize( HINTERNET hFile, LPDWORD lpdwFileSizeHigh )
 
     return 0;
 }
+#endif
 
 /***********************************************************************
  *           FtpDeleteFileA  (WININET.@)
@@ -4389,6 +4443,50 @@ static BOOL FTP_SendData(ftp_session_t *lpwfs, INT nDataSocket, HANDLE hFile)
 }
 
 
+#ifdef __LIBERNT__
+static BOOL FTP_ParseSize(const char *str, const char **end, ULONGLONG *size)
+{
+    const char *start = str;
+    ULONGLONG value = 0;
+
+    for (; *str >= '0' && *str <= '9'; str++)
+    {
+        if (value > (~(ULONGLONG)0 - (*str - '0')) / 10)
+            return FALSE;
+        value = value * 10 + *str - '0';
+    }
+    *end = str;
+    *size = value;
+    return str != start;
+}
+
+static BOOL FTP_ParseTransferSize(const char *response, ULONGLONG *size)
+{
+    const char *ptr, *end;
+
+    for (ptr = response; ptr && (ptr = strchr(ptr, '(')); ptr++)
+        if (FTP_ParseSize(ptr + 1, &end, size) && !_strnicmp(end, " byte", 5))
+            return TRUE;
+    return FALSE;
+}
+
+static BOOL FTP_QueryFileSize(ftp_session_t *session, const WCHAR *file, BOOL *known, ULONGLONG *size)
+{
+    const char *response, *end;
+    INT code;
+
+    *known = FALSE;
+    if (!FTP_SendCommand(session->sndSocket, FTP_CMD_SIZE, file, 0, 0, 0))
+        return FALSE;
+    if (!(code = FTP_ReceiveResponse(session, session->hdr.dwContext)))
+        return FALSE;
+    response = INTERNET_GetResponseBuffer();
+    if (code == 213 && response && strlen(response) > 4)
+        *known = FTP_ParseSize(response + 4, &end, size);
+    return TRUE;
+}
+
+#endif
 /***********************************************************************
  *           FTP_SendRetrieve (internal)
  *
@@ -4399,7 +4497,12 @@ static BOOL FTP_SendData(ftp_session_t *lpwfs, INT nDataSocket, HANDLE hFile)
  *   0 on failure
  *
  */
+#ifdef __LIBERNT__
+static BOOL FTP_SendRetrieve(ftp_session_t *lpwfs, LPCWSTR lpszRemoteFile, DWORD dwType, BOOL *size_known,
+                             ULONGLONG *size)
+#else
 static BOOL FTP_SendRetrieve(ftp_session_t *lpwfs, LPCWSTR lpszRemoteFile, DWORD dwType)
+#endif
 {
     INT nResCode;
     BOOL ret;
@@ -4411,6 +4514,11 @@ static BOOL FTP_SendRetrieve(ftp_session_t *lpwfs, LPCWSTR lpszRemoteFile, DWORD
     if (!(ret = FTP_SendType(lpwfs, dwType)))
         goto lend;
 
+#ifdef __LIBERNT__
+    if (size_known && !(ret = FTP_QueryFileSize(lpwfs, lpszRemoteFile, size_known, size)))
+        goto lend;
+
+#endif
     if (!(ret = FTP_SendPortOrPasv(lpwfs)))
         goto lend;
 
@@ -4423,6 +4531,10 @@ static BOOL FTP_SendRetrieve(ftp_session_t *lpwfs, LPCWSTR lpszRemoteFile, DWORD
         FTP_SetResponseError(nResCode);
 	ret = FALSE;
     }
+#ifdef __LIBERNT__
+    else if (size_known && !*size_known)
+        *size_known = FTP_ParseTransferSize(INTERNET_GetResponseBuffer(), size);
+#endif
 
 lend:
     if (!ret && lpwfs->lstnSocket != -1)

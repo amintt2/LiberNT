@@ -53,6 +53,9 @@
 #include "dhcpcsdk.h"
 
 #include "internet.h"
+#ifdef __LIBERNT__
+#include "raserror.h"
+#endif
 #include "resource.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(wininet);
@@ -2918,11 +2921,22 @@ BOOL WINAPI InternetCrackUrlW(const WCHAR *lpszUrl, DWORD dwUrlLength, DWORD dwF
  *    Error value   on failure
  *
  */
+#ifdef __LIBERNT__
+DWORD WINAPI InternetAttemptConnect(DWORD dwReserved)
+{
+    TRACE("(%lu)\n", dwReserved);
+
+    if (dwReserved)
+        return ERROR_INVALID_PARAMETER;
+    return InternetGetConnectedState(NULL, 0) ? ERROR_SUCCESS : ERROR_INTERNET_DISCONNECTED;
+}
+#else
 DWORD WINAPI InternetAttemptConnect(DWORD dwReserved)
 {
     FIXME("Stub\n");
     return ERROR_SUCCESS;
 }
+#endif
 
 
 /***********************************************************************
@@ -3733,6 +3747,19 @@ static DWORD query_global_option(DWORD option, void *buffer, DWORD *size, BOOL u
 DWORD INET_QueryOption(object_header_t *hdr, DWORD option, void *buffer, DWORD *size, BOOL unicode)
 {
     switch(option) {
+#ifdef __LIBERNT__
+    case INTERNET_OPTION_HSTS:
+        if (!size)
+            return ERROR_INVALID_PARAMETER;
+        if (!buffer || *size < sizeof(BOOL)) {
+            *size = sizeof(BOOL);
+            return ERROR_INSUFFICIENT_BUFFER;
+        }
+        *(BOOL *)buffer = hdr->hsts;
+        *size = sizeof(BOOL);
+        return ERROR_SUCCESS;
+
+#endif
     case INTERNET_OPTION_CONTEXT_VALUE:
         if (!size)
             return ERROR_INVALID_PARAMETER;
@@ -3883,6 +3910,13 @@ BOOL WINAPI InternetQueryOptionA(HINTERNET hInternet, DWORD dwOption,
 DWORD INET_SetOption(object_header_t *hdr, DWORD option, void *buf, DWORD size)
 {
     switch(option) {
+#ifdef __LIBERNT__
+    case INTERNET_OPTION_HSTS:
+        if (!buf || size != sizeof(BOOL))
+            return ERROR_INVALID_PARAMETER;
+        hdr->hsts = !!*(BOOL *)buf;
+        return ERROR_SUCCESS;
+#endif
     case INTERNET_OPTION_SETTINGS_CHANGED:
         FIXME("INTERNETOPTION_SETTINGS_CHANGED semi-stub\n");
         collect_connections(COLLECT_CONNECTIONS);
@@ -5677,6 +5711,25 @@ BOOL WINAPI InternetUnlockRequestFile(HANDLE hLockHandle)
  *   FALSE on failure
  *
  */
+#ifdef __LIBERNT__
+BOOL WINAPI InternetAutodial(DWORD dwFlags, HWND hwndParent)
+{
+    TRACE("(%lx, %p)\n", dwFlags, hwndParent);
+
+    if (dwFlags & ~(INTERNET_AUTODIAL_FLAGS_MASK | INTERNET_AUTODIAL_OVERRIDE_NET_PRESENT))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!(dwFlags & (INTERNET_AUTODIAL_FORCE_ONLINE | INTERNET_AUTODIAL_OVERRIDE_NET_PRESENT))
+        && InternetGetConnectedState(NULL, 0))
+        return TRUE;
+
+    FIXME("dial-up connections are not supported\n");
+    SetLastError(ERROR_NO_CONNECTION);
+    return FALSE;
+}
+#else
 BOOL WINAPI InternetAutodial(DWORD dwFlags, HWND hwndParent)
 {
     FIXME("STUB\n");
@@ -5684,6 +5737,7 @@ BOOL WINAPI InternetAutodial(DWORD dwFlags, HWND hwndParent)
     /* Tell that we are connected to the internet. */
     return TRUE;
 }
+#endif
 
 /***********************************************************************
  *      InternetAutodialHangup (WININET.@)
@@ -6257,6 +6311,52 @@ BOOL WINAPI InternetGetSecurityInfoByURLW(LPCWSTR lpszURL, PCCERT_CHAIN_CONTEXT 
     return res;
 }
 
+#ifdef __LIBERNT__
+DWORD WINAPI InternetDialA( HWND hwndParent, LPSTR lpszConnectoid, DWORD dwFlags,
+                            DWORD_PTR* lpdwConnection, DWORD dwReserved )
+{
+    TRACE("(%p, %s, %lx, %p, %lx)\n", hwndParent, debugstr_a(lpszConnectoid), dwFlags, lpdwConnection, dwReserved);
+
+    if (!lpdwConnection || dwReserved)
+        return ERROR_INVALID_PARAMETER;
+    FIXME("dial-up connections are not supported\n");
+    *lpdwConnection = 0;
+    return ERROR_NO_CONNECTION;
+}
+
+DWORD WINAPI InternetDialW( HWND hwndParent, LPWSTR lpszConnectoid, DWORD dwFlags,
+                            DWORD_PTR* lpdwConnection, DWORD dwReserved )
+{
+    TRACE("(%p, %s, %lx, %p, %lx)\n", hwndParent, debugstr_w(lpszConnectoid), dwFlags, lpdwConnection, dwReserved);
+
+    return InternetDialA(hwndParent, NULL, dwFlags, lpdwConnection, dwReserved);
+}
+
+static BOOL go_online(BOOL has_url, DWORD flags)
+{
+    if (!has_url || (flags & ~INTERENT_GOONLINE_REFRESH))
+        SetLastError(ERROR_INVALID_PARAMETER);
+    else if (InternetGetConnectedState(NULL, 0))
+        return TRUE;
+    else
+        SetLastError(ERROR_INTERNET_DISCONNECTED);
+    return FALSE;
+}
+
+BOOL WINAPI InternetGoOnlineA( LPSTR lpszURL, HWND hwndParent, DWORD dwReserved )
+{
+    TRACE("(%s, %p, %lx)\n", debugstr_a(lpszURL), hwndParent, dwReserved);
+
+    return go_online(lpszURL != NULL, dwReserved);
+}
+
+BOOL WINAPI InternetGoOnlineW( LPWSTR lpszURL, HWND hwndParent, DWORD dwReserved )
+{
+    TRACE("(%s, %p, %lx)\n", debugstr_w(lpszURL), hwndParent, dwReserved);
+
+    return go_online(lpszURL != NULL, dwReserved);
+}
+#else
 DWORD WINAPI InternetDialA( HWND hwndParent, LPSTR lpszConnectoid, DWORD dwFlags,
                             DWORD_PTR* lpdwConnection, DWORD dwReserved )
 {
@@ -6284,6 +6384,7 @@ BOOL WINAPI InternetGoOnlineW( LPWSTR lpszURL, HWND hwndParent, DWORD dwReserved
     FIXME("(%s, %p, 0x%08lx) stub\n", debugstr_w(lpszURL), hwndParent, dwReserved);
     return TRUE;
 }
+#endif
 
 DWORD WINAPI InternetHangUp( DWORD_PTR dwConnection, DWORD dwReserved )
 {

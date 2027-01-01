@@ -360,6 +360,9 @@ struct _object_header_t
     DWORD  dwInternalFlags;
     LONG   refs;
     BOOL   decoding;
+#ifdef __LIBERNT__
+    BOOL   hsts;
+#endif
     INTERNET_STATUS_CALLBACK lpfnStatusCB;
     struct list entry;
     struct list children;
@@ -554,6 +557,8 @@ void req_file_release(req_file_t*);
 WCHAR *INTERNET_GetAutoConfigProxy(const WCHAR*,const WCHAR*);
 void INTERNET_AddSessionSyncedUrl(appinfo_t*,const WCHAR*);
 BOOL INTERNET_IsSessionSyncedUrl(appinfo_t*,const WCHAR*);
+BOOL hsts_is_enabled(substr_t);
+void hsts_process_header(substr_t,const WCHAR*);
 #endif
 
 static inline req_file_t *req_file_addref(req_file_t *req_file)

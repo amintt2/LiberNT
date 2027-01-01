@@ -102,6 +102,7 @@
 @ stub HttpCheckDavCompliance
 @ stdcall HttpEndRequestA(ptr ptr long long)
 @ stdcall HttpEndRequestW(ptr ptr long long)
+@ stdcall HttpIsHostHstsEnabled(wstr ptr)
 @ stdcall HttpOpenRequestA(ptr str str str str ptr long long)
 @ stdcall HttpOpenRequestW(ptr wstr wstr wstr wstr ptr long long)
 @ stdcall HttpQueryInfoA(ptr long ptr ptr ptr)

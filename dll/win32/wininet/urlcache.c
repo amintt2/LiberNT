@@ -43,6 +43,9 @@
 #include "shellapi.h"
 
 #include "internet.h"
+#ifdef __LIBERNT__
+#include "cachegroup.h"
+#endif
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(wininet);
@@ -191,7 +194,33 @@ typedef struct
     DWORD container_idx;
     DWORD hash_table_idx;
     DWORD hash_entry_idx;
+#ifdef __LIBERNT__
+    struct find_filter *filter;
+#endif
 } find_handle;
+
+#ifdef __LIBERNT__
+struct find_filter
+{
+    DWORD types;
+    BOOL ungrouped;
+    cache_url_list urls;
+};
+
+static void free_find_filter(struct find_filter *filter)
+{
+    if (!filter) return;
+    cache_group_free_urls(&filter->urls);
+    free(filter);
+}
+
+static BOOL match_find_filter(const struct find_filter *filter, const entry_url *entry)
+{
+    if (!filter) return TRUE;
+    if (filter->types && !(entry->cache_entry_type & filter->types)) return FALSE;
+    return cache_group_has_url(&filter->urls, (const char *)entry + entry->url_off) != filter->ungrouped;
+}
+#endif
 
 /* List of all containers available */
 static struct list UrlContainers = LIST_INIT(UrlContainers);
@@ -2448,6 +2477,9 @@ BOOL WINAPI FreeUrlCacheSpaceW(LPCWSTR cache_path, DWORD size, DWORD filter)
 {
     cache_container *container;
     DWORD path_len, err;
+#ifdef __LIBERNT__
+    cache_url_list kept;
+#endif
 
     TRACE("(%s, %lx, %lx)\n", debugstr_w(cache_path), size, filter);
 
@@ -2490,6 +2522,14 @@ BOOL WINAPI FreeUrlCacheSpaceW(LPCWSTR cache_path, DWORD size, DWORD filter)
         return TRUE;
     }
 
+#ifdef __LIBERNT__
+    err = cache_group_get_urls(0, CACHEGROUP_FLAG_NONPURGEABLE, &kept);
+    if(err) {
+        SetLastError(err);
+        return FALSE;
+    }
+
+#endif
     LIST_FOR_EACH_ENTRY(container, &UrlContainers, cache_container, entry)
     {
         urlcache_header *header;
@@ -2542,6 +2582,10 @@ BOOL WINAPI FreeUrlCacheSpaceW(LPCWSTR cache_path, DWORD size, DWORD filter)
             url_entry = (entry_url*)entry;
             if(url_entry->cache_entry_type & filter)
                 continue;
+#ifdef __LIBERNT__
+            if(cache_group_has_url(&kept, (char*)url_entry+url_entry->url_off))
+                continue;
+#endif
 
             rate[rate_no] = urlcache_rate_entry(url_entry, &cur_time);
             if(rate[rate_no] != -1)
@@ -2568,6 +2612,10 @@ BOOL WINAPI FreeUrlCacheSpaceW(LPCWSTR cache_path, DWORD size, DWORD filter)
             url_entry = (entry_url*)entry;
             if(url_entry->cache_entry_type & filter)
                 continue;
+#ifdef __LIBERNT__
+            if(cache_group_has_url(&kept, (char*)url_entry+url_entry->url_off))
+                continue;
+#endif
 
             if(urlcache_rate_entry(url_entry, &cur_time) <= delete_factor) {
                 TRACE("deleting file: %s\n", debugstr_a((char*)url_entry+url_entry->local_name_off));
@@ -2580,6 +2628,9 @@ BOOL WINAPI FreeUrlCacheSpaceW(LPCWSTR cache_path, DWORD size, DWORD filter)
                 cache_container_unlock_index(container, header);
                 if(WaitForSingleObject(dll_unload_event, 0) == WAIT_OBJECT_0) {
                     TRACE("got dll_unload_event - finishing\n");
+#ifdef __LIBERNT__
+                    cache_group_free_urls(&kept);
+#endif
                     return TRUE;
                 }
                 Sleep(0);
@@ -2593,6 +2644,9 @@ BOOL WINAPI FreeUrlCacheSpaceW(LPCWSTR cache_path, DWORD size, DWORD filter)
         cache_container_unlock_index(container, header);
     }
 
+#ifdef __LIBERNT__
+    cache_group_free_urls(&kept);
+#endif
     return TRUE;
 }
 
@@ -3520,6 +3574,9 @@ BOOL WINAPI DeleteUrlCacheEntryA(LPCSTR lpszUrlName)
     ret = urlcache_entry_delete(pContainer, pHeader, pHashEntry);
 
     cache_container_unlock_index(pContainer, pHeader);
+#ifdef __LIBERNT__
+    if (ret) cache_group_forget_url(lpszUrlName);
+#endif
 
     return ret;
 }
@@ -3611,6 +3668,84 @@ BOOL WINAPI FindNextUrlCacheContainerW( HANDLE handle, LPVOID p1, LPVOID p2 )
     return FALSE;
 }
 
+#ifdef __LIBERNT__
+static BOOL urlcache_find_next_entry(HANDLE, LPINTERNET_CACHE_ENTRY_INFOA, LPDWORD, BOOL);
+
+static HANDLE find_first_filtered(const char *pattern, DWORD flags, DWORD types, GROUPID group, void *info,
+                                  DWORD *size, BOOL reserved, BOOL unicode)
+{
+    find_handle *find;
+    DWORD error;
+
+    if (flags || !size || reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    find = calloc(1, sizeof(*find));
+    if (!find || !(find->filter = calloc(1, sizeof(*find->filter)))
+            || !(find->url_search_pattern = strdup(pattern ? pattern : "")))
+        error = ERROR_OUTOFMEMORY;
+    else
+    {
+        find->magic = URLCACHE_FIND_ENTRY_HANDLE_MAGIC;
+        find->filter->types = types;
+        find->filter->ungrouped = !group;
+        if (group)
+            error = cache_group_get_members(group, &find->filter->urls);
+        else
+            error = cache_group_get_urls(0, 0, &find->filter->urls);
+        if (!error && urlcache_find_next_entry(find, info, size, unicode))
+            return find;
+        if (!error)
+            error = GetLastError();
+        if (error == ERROR_NO_MORE_ITEMS || error == ERROR_FILE_NOT_FOUND)
+            error = ERROR_NO_MORE_FILES;
+    }
+
+    if (find)
+    {
+        free_find_filter(find->filter);
+        free(find->url_search_pattern);
+        free(find);
+    }
+    SetLastError(error);
+    return NULL;
+}
+
+HANDLE WINAPI FindFirstUrlCacheEntryExA(LPCSTR pattern, DWORD flags, DWORD filter, GROUPID group,
+        LPINTERNET_CACHE_ENTRY_INFOA info, LPDWORD size, LPVOID attributes, LPDWORD attributes_size,
+        LPVOID reserved)
+{
+    TRACE("(%s, %lx, %lx, %s, %p, %p)\n", debugstr_a(pattern), flags, filter, wine_dbgstr_longlong(group),
+          info, size);
+
+    return find_first_filtered(pattern, flags, filter, group, info, size,
+                               attributes || attributes_size || reserved, FALSE);
+}
+
+HANDLE WINAPI FindFirstUrlCacheEntryExW(LPCWSTR pattern, DWORD flags, DWORD filter, GROUPID group,
+        LPINTERNET_CACHE_ENTRY_INFOW info, LPDWORD size, LPVOID attributes, LPDWORD attributes_size,
+        LPVOID reserved)
+{
+    char *patternA = NULL;
+    DWORD error;
+    HANDLE ret;
+
+    TRACE("(%s, %lx, %lx, %s, %p, %p)\n", debugstr_w(pattern), flags, filter, wine_dbgstr_longlong(group),
+          info, size);
+
+    if (pattern && !(patternA = strdupWtoA(pattern)))
+        return NULL;
+    ret = find_first_filtered(patternA, flags, filter, group, info, size,
+                              attributes || attributes_size || reserved, TRUE);
+    error = GetLastError();
+    free(patternA);
+    SetLastError(error);
+    return ret;
+}
+#else
 HANDLE WINAPI FindFirstUrlCacheEntryExA(
   LPCSTR lpszUrlSearchPattern,
   DWORD dwFlags,
@@ -3648,6 +3783,7 @@ HANDLE WINAPI FindFirstUrlCacheEntryExW(
     SetLastError(ERROR_FILE_NOT_FOUND);
     return NULL;
 }
+#endif
 
 /***********************************************************************
  *           FindFirstUrlCacheEntryA (WININET.@)
@@ -3689,6 +3825,9 @@ INTERNETAPI HANDLE WINAPI FindFirstUrlCacheEntryA(LPCSTR lpszUrlSearchPattern,
     }
     else
         pEntryHandle->url_search_pattern = NULL;
+#ifdef __LIBERNT__
+    pEntryHandle->filter = NULL;
+#endif
     pEntryHandle->container_idx = 0;
     pEntryHandle->hash_table_idx = 0;
     pEntryHandle->hash_entry_idx = 0;
@@ -3751,6 +3890,9 @@ INTERNETAPI HANDLE WINAPI FindFirstUrlCacheEntryW(LPCWSTR lpszUrlSearchPattern,
     }
     else
         pEntryHandle->url_search_pattern = NULL;
+#ifdef __LIBERNT__
+    pEntryHandle->filter = NULL;
+#endif
     pEntryHandle->container_idx = 0;
     pEntryHandle->hash_table_idx = 0;
     pEntryHandle->hash_entry_idx = 0;
@@ -3816,6 +3958,10 @@ static BOOL urlcache_find_next_entry(
                     continue;
 
                 pUrlEntry = (const entry_url *)pEntry;
+#ifdef __LIBERNT__
+                if (!match_find_filter(pEntryHandle->filter, pUrlEntry))
+                    continue;
+#endif
                 TRACE("Found URL: %s\n",
                       debugstr_a((LPCSTR)pUrlEntry + pUrlEntry->url_off));
                 TRACE("Header info: %s\n",
@@ -3892,6 +4038,10 @@ BOOL WINAPI FindCloseUrlCache(HANDLE hEnumHandle)
 
     TRACE("(%p)\n", hEnumHandle);
 
+#ifdef __LIBERNT__
+    if (pEntryHandle && cache_group_find_close(hEnumHandle))
+        return TRUE;
+#endif
     if (!pEntryHandle || pEntryHandle->magic != URLCACHE_FIND_ENTRY_HANDLE_MAGIC)
     {
         SetLastError(ERROR_INVALID_HANDLE);
@@ -3900,11 +4050,15 @@ BOOL WINAPI FindCloseUrlCache(HANDLE hEnumHandle)
 
     /* Ensure compiler doesn't optimize out the assignment with 0. */
     SecureZeroMemory(&pEntryHandle->magic, sizeof(pEntryHandle->magic));
+#ifdef __LIBERNT__
+    free_find_filter(pEntryHandle->filter);
+#endif
     free(pEntryHandle->url_search_pattern);
     free(pEntryHandle);
     return TRUE;
 }
 
+#ifndef __LIBERNT__
 HANDLE WINAPI FindFirstUrlCacheGroup( DWORD dwFlags, DWORD dwFilter, LPVOID lpSearchCondition,
                                       DWORD dwSearchCondition, GROUPID* lpGroupId, LPVOID lpReserved )
 {
@@ -3912,7 +4066,40 @@ HANDLE WINAPI FindFirstUrlCacheGroup( DWORD dwFlags, DWORD dwFilter, LPVOID lpSe
           dwSearchCondition, lpGroupId, lpReserved);
     return NULL;
 }
+#endif
 
+#ifdef __LIBERNT__
+static BOOL find_next_filtered(HANDLE handle, void *info, DWORD *size, BOOL reserved, BOOL unicode)
+{
+    if (!handle)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!size || reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return urlcache_find_next_entry(handle, info, size, unicode);
+}
+
+BOOL WINAPI FindNextUrlCacheEntryExA(HANDLE handle, LPINTERNET_CACHE_ENTRY_INFOA info, LPDWORD size,
+        LPVOID attributes, LPDWORD attributes_size, LPVOID reserved)
+{
+    TRACE("(%p, %p, %p)\n", handle, info, size);
+
+    return find_next_filtered(handle, info, size, attributes || attributes_size || reserved, FALSE);
+}
+
+BOOL WINAPI FindNextUrlCacheEntryExW(HANDLE handle, LPINTERNET_CACHE_ENTRY_INFOW info, LPDWORD size,
+        LPVOID attributes, LPDWORD attributes_size, LPVOID reserved)
+{
+    TRACE("(%p, %p, %p)\n", handle, info, size);
+
+    return find_next_filtered(handle, info, size, attributes || attributes_size || reserved, TRUE);
+}
+#else
 BOOL WINAPI FindNextUrlCacheEntryExA(
   HANDLE hEnumHandle,
   LPINTERNET_CACHE_ENTRY_INFOA lpFirstCacheEntryInfo,
@@ -3940,13 +4127,17 @@ BOOL WINAPI FindNextUrlCacheEntryExW(
           lpReserved, pcbReserved2, lpReserved3);
     return FALSE;
 }
+#endif
 
+#ifndef __LIBERNT__
 BOOL WINAPI FindNextUrlCacheGroup( HANDLE hFind, GROUPID* lpGroupId, LPVOID lpReserved )
 {
     FIXME("(%p, %p, %p) stub\n", hFind, lpGroupId, lpReserved);
     return FALSE;
 }
+#endif
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *           CreateUrlCacheGroup (WININET.@)
  *
@@ -3956,7 +4147,9 @@ INTERNETAPI GROUPID WINAPI CreateUrlCacheGroup(DWORD dwFlags, LPVOID lpReserved)
   FIXME("(0x%08lx, %p): stub\n", dwFlags, lpReserved);
   return FALSE;
 }
+#endif
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *           DeleteUrlCacheGroup (WININET.@)
  *
@@ -3967,6 +4160,7 @@ BOOL WINAPI DeleteUrlCacheGroup(GROUPID GroupId, DWORD dwFlags, LPVOID lpReserve
           wine_dbgstr_longlong(GroupId), dwFlags, lpReserved);
     return FALSE;
 }
+#endif
 
 /***********************************************************************
  *           DeleteWpadCacheForNetworks (WININET.@)
@@ -3978,6 +4172,7 @@ BOOL WINAPI DeleteWpadCacheForNetworks(WPAD_CACHE_DELETE unk1)
     return FALSE;
 }
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *           SetUrlCacheEntryGroupA (WININET.@)
  *
@@ -3992,11 +4187,31 @@ BOOL WINAPI SetUrlCacheEntryGroupA(LPCSTR lpszUrlName, DWORD dwFlags,
     SetLastError(ERROR_FILE_NOT_FOUND);
     return FALSE;
 }
+#endif
 
 /***********************************************************************
  *           SetUrlCacheEntryGroupW (WININET.@)
  *
  */
+#ifdef __LIBERNT__
+BOOL WINAPI SetUrlCacheEntryGroupW(LPCWSTR url, DWORD flags, GROUPID group, LPBYTE attributes,
+  DWORD attributes_size, LPVOID reserved)
+{
+    char *encoded;
+    BOOL ret;
+
+    if (!url)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!urlcache_encode_url_alloc(url, &encoded))
+        return FALSE;
+    ret = SetUrlCacheEntryGroupA(encoded, flags, group, attributes, attributes_size, reserved);
+    free(encoded);
+    return ret;
+}
+#else
 BOOL WINAPI SetUrlCacheEntryGroupW(LPCWSTR lpszUrlName, DWORD dwFlags,
   GROUPID GroupId, LPBYTE pbGroupAttributes, DWORD cbGroupAttributes,
   LPVOID lpReserved)
@@ -4007,6 +4222,7 @@ BOOL WINAPI SetUrlCacheEntryGroupW(LPCWSTR lpszUrlName, DWORD dwFlags,
     SetLastError(ERROR_FILE_NOT_FOUND);
     return FALSE;
 }
+#endif
 
 static cache_container *find_container(DWORD flags)
 {
@@ -4115,6 +4331,7 @@ BOOL WINAPI GetUrlCacheConfigInfoA(LPINTERNET_CACHE_CONFIG_INFOA info, LPDWORD s
     return TRUE;
 }
 
+#ifndef __LIBERNT__
 BOOL WINAPI GetUrlCacheGroupAttributeA( GROUPID gid, DWORD dwFlags, DWORD dwAttributes,
                                         LPINTERNET_CACHE_GROUP_INFOA lpGroupInfo,
                                         LPDWORD lpdwGroupInfo, LPVOID lpReserved )
@@ -4150,6 +4367,7 @@ BOOL WINAPI SetUrlCacheGroupAttributeW( GROUPID gid, DWORD dwFlags, DWORD dwAttr
           wine_dbgstr_longlong(gid), dwFlags, dwAttributes, lpGroupInfo, lpReserved);
     return TRUE;
 }
+#endif
 
 BOOL WINAPI SetUrlCacheConfigInfoA( LPINTERNET_CACHE_CONFIG_INFOA lpCacheConfigInfo, DWORD dwFieldControl )
 {
