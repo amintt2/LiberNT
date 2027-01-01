@@ -308,6 +308,7 @@ list(APPEND SOURCE
     PackageInfoReference.c
     PackageNames.c
     PackageQueries.c
+    TemporaryPackage.c
     ParentHandleList.c
     PixeloramaCompat.c
     ProcessAffinityUpdateMode.c

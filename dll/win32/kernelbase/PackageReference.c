@@ -10,35 +10,33 @@
 #include <appmodel.h>
 #include <appxindex.h>
 #include <strsafe.h>
+#include "PackageManifest.h"
 #include "PackageNames.h"
+#include "PackageNode.h"
 
 #define REFERENCE_MAGIC 0x52676B50
-#define MANIFEST_NAME L"\\AppxManifest.xml"
-#define MANIFEST_MAX_SIZE (4 * 1024 * 1024)
-#define APPLICATION_ID_SIZE 65
 
 typedef struct _PACKAGE_REFERENCE
 {
     ULONG Magic;
-    PWSTR Path;
-    PWSTR Publisher;
-    WCHAR FullName[APPX_FULL_NAME_SIZE];
-    WCHAR FamilyName[APPX_FAMILY_NAME_SIZE];
+    PPACKAGE_NODE Node;
+    /* The user whose packages the graph of this one is made of */
+    WCHAR Sid[APPX_INDEX_NAME_SIZE];
 } PACKAGE_REFERENCE, *PPACKAGE_REFERENCE;
 
-typedef struct _APPLICATION_LIST
+typedef struct _NODE_LIST
 {
-    ULONG Count;
-    WCHAR Ids[ANYSIZE_ARRAY][APPLICATION_ID_SIZE];
-} APPLICATION_LIST, *PAPPLICATION_LIST;
+    UINT32 Count;
+    UINT32 Capacity;
+    PPACKAGE_NODE *Nodes;
+} NODE_LIST, *PNODE_LIST;
 
 static
 VOID
 FreeReference(
     _In_ PPACKAGE_REFERENCE Reference)
 {
-    AppxIndexFree(Reference->Path);
-    AppxIndexFree(Reference->Publisher);
+    FreePackageNode(Reference->Node);
     Reference->Magic = 0;
     HeapFree(GetProcessHeap(), 0, Reference);
 }
@@ -69,21 +67,8 @@ OpenReference(
     Reference = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Reference));
     if (!Reference)
         return ERROR_NOT_ENOUGH_MEMORY;
-    if (FAILED(StringCchCopyW(Reference->FullName, ARRAYSIZE(Reference->FullName), FullName)) ||
-        !AppxNameFamily(FullName, Reference->FamilyName))
-    {
-        FreeReference(Reference);
-        return ERROR_INVALID_PARAMETER;
-    }
-
-    Error = AppxIndexReadStagedPath(FullName, &Reference->Path);
-    if (Error == ERROR_SUCCESS)
-    {
-        Error = AppxIndexReadString(FullName, APPX_VALUE_PUBLISHER, &Reference->Publisher);
-        /* Only the caller that asks for full information needs the publisher */
-        if (Error == ERROR_FILE_NOT_FOUND)
-            Error = ERROR_SUCCESS;
-    }
+    StringCchCopyW(Reference->Sid, ARRAYSIZE(Reference->Sid), Sid);
+    Error = CreatePackageNode(FullName, &Reference->Node);
     if (Error != ERROR_SUCCESS)
     {
         FreeReference(Reference);
@@ -156,17 +141,211 @@ ClosePackageInfo(
 }
 
 static
-PWSTR
-AppendString(
-    _Inout_ PBYTE *Position,
-    _In_ PCWSTR Text)
+VOID
+FreeNodes(
+    _In_ PNODE_LIST List)
 {
-    SIZE_T Size = (lstrlenW(Text) + 1) * sizeof(WCHAR);
-    PWSTR Start = (PWSTR)*Position;
+    UINT32 Index;
 
-    CopyMemory(Start, Text, Size);
-    *Position += Size;
-    return Start;
+    for (Index = 0; Index < List->Count; Index++)
+        FreePackageNode(List->Nodes[Index]);
+    AppxIndexFree(List->Nodes);
+}
+
+/* Adds a package with the properties of its manifest and with those that its place in the graph gives it */
+static
+LONG
+AddPackage(
+    _Inout_ PNODE_LIST List,
+    _In_ PCWSTR FullName,
+    _In_ UINT32 Properties)
+{
+    PPACKAGE_MANIFEST Manifest;
+    PPACKAGE_NODE Node, *Nodes;
+    UINT32 Capacity;
+    LONG Error;
+
+    if (List->Count == List->Capacity)
+    {
+        Capacity = List->Capacity ? List->Capacity * 2 : 8;
+        Nodes = List->Nodes ? HeapReAlloc(GetProcessHeap(), 0, List->Nodes, Capacity * sizeof(*Nodes))
+                            : HeapAlloc(GetProcessHeap(), 0, Capacity * sizeof(*Nodes));
+        if (!Nodes)
+            return ERROR_NOT_ENOUGH_MEMORY;
+        List->Nodes = Nodes;
+        List->Capacity = Capacity;
+    }
+
+    Error = CreatePackageNode(FullName, &Node);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = ReadPackageManifest(Node->Path, &Manifest);
+    if (Error != ERROR_SUCCESS)
+    {
+        FreePackageNode(Node);
+        return Error;
+    }
+    Node->Properties = Manifest->Properties | Properties;
+    FreePackageManifest(Manifest);
+    List->Nodes[List->Count++] = Node;
+    return ERROR_SUCCESS;
+}
+
+static
+BOOL
+SameText(
+    _In_ PCWSTR First,
+    _In_ PCWSTR Second)
+{
+    return CompareStringOrdinal(First, -1, Second, -1, TRUE) == CSTR_EQUAL;
+}
+
+/* Gives the newest package that satisfies the dependency and runs in a process of this architecture, or NULL */
+static
+PCWSTR
+FindDependency(
+    _In_ const APPX_NAME_LIST *Names,
+    _In_ const MANIFEST_DEPENDENCY *Dependency,
+    _In_ UINT32 Architecture)
+{
+    WCHAR Family[APPX_FAMILY_NAME_SIZE];
+    ULONGLONG BestVersion = 0;
+    PACKAGE_ID_BUFFER Id;
+    PCWSTR Best = NULL;
+    ULONG Index;
+
+    for (Index = 0; Index < Names->Count; Index++)
+    {
+        if (!AppxNameFamily(Names->Names[Index], Family) || !SameText(Family, Dependency->Family) ||
+            ParsePackageId(Names->Names[Index], &Id) != ERROR_SUCCESS ||
+            (Id.Id.processorArchitecture != Architecture &&
+             Id.Id.processorArchitecture != PROCESSOR_ARCHITECTURE_NEUTRAL) ||
+            Id.Id.version.Version < Dependency->MinVersion || (Best && Id.Id.version.Version <= BestVersion))
+        {
+            continue;
+        }
+        Best = Names->Names[Index];
+        BestVersion = Id.Id.version.Version;
+    }
+    return Best;
+}
+
+static
+BOOL
+ExtendsPackage(
+    _In_ const PACKAGE_MANIFEST *Manifest,
+    _In_ PCWSTR Family,
+    _In_ PCWSTR MainFamily)
+{
+    WCHAR Expected[APPX_FAMILY_NAME_SIZE];
+    PCWSTR Publisher;
+
+    if (!(Manifest->Properties & PACKAGE_PROPERTY_OPTIONAL))
+        return FALSE;
+    if (Manifest->MainFamily[0])
+        return SameText(Manifest->MainFamily, MainFamily);
+    /* Without a publisher the main package has the one of the optional package */
+    Publisher = wcsrchr(Family, L'_');
+    return Publisher &&
+           SUCCEEDED(StringCchPrintfW(Expected, ARRAYSIZE(Expected), L"%s%s", Manifest->MainName, Publisher)) &&
+           SameText(Expected, MainFamily);
+}
+
+/* Adds the packages of the user that say themselves that they belong to this one */
+static
+LONG
+AddAttachedPackages(
+    _In_ const PACKAGE_REFERENCE *Reference,
+    _In_ const APPX_NAME_LIST *Names,
+    _In_ UINT32 Flags,
+    _Inout_ PNODE_LIST List)
+{
+    WCHAR Family[APPX_FAMILY_NAME_SIZE];
+    PPACKAGE_MANIFEST Manifest;
+    LONG Error = ERROR_SUCCESS;
+    BOOL Same, Member;
+    PWSTR Path;
+    ULONG Index;
+
+    for (Index = 0; Index < Names->Count && Error == ERROR_SUCCESS; Index++)
+    {
+        if (!AppxNameFamily(Names->Names[Index], Family) || SameText(Names->Names[Index], Reference->Node->FullName))
+            continue;
+        Same = SameText(Family, Reference->Node->FamilyName);
+        if (!(Flags & (Same ? PACKAGE_FILTER_RESOURCE : PACKAGE_FILTER_OPTIONAL)))
+            continue;
+        /* A damaged package elsewhere on the computer says nothing about this one */
+        if (AppxIndexReadStagedPath(Names->Names[Index], &Path) != ERROR_SUCCESS)
+            continue;
+        if (ReadPackageManifest(Path, &Manifest) == ERROR_SUCCESS)
+        {
+            Member = Same ? (Manifest->Properties & PACKAGE_PROPERTY_RESOURCE) != 0
+                          : ExtendsPackage(Manifest, Family, Reference->Node->FamilyName);
+            FreePackageManifest(Manifest);
+            if (Member)
+                Error = AddPackage(List, Names->Names[Index], 0);
+        }
+        AppxIndexFree(Path);
+    }
+    return Error;
+}
+
+static
+LONG
+CollectGraph(
+    _In_ const PACKAGE_REFERENCE *Reference,
+    _In_ UINT32 Flags,
+    _Inout_ PNODE_LIST List)
+{
+    PPACKAGE_MANIFEST Manifest;
+    PAPPX_NAME_LIST Names;
+    PACKAGE_ID_BUFFER Id;
+    SYSTEM_INFO System;
+    UINT32 Architecture, Property;
+    PCWSTR FullName;
+    ULONG Index;
+    LONG Error = ERROR_SUCCESS;
+
+    if (Flags & PACKAGE_FILTER_HEAD)
+        Error = AddPackage(List, Reference->Node->FullName, 0);
+    if (Error != ERROR_SUCCESS || !(Flags & (PACKAGE_FILTER_DIRECT | PACKAGE_FILTER_HOSTRUNTIME |
+                                             PACKAGE_FILTER_RESOURCE | PACKAGE_FILTER_OPTIONAL)))
+    {
+        return Error;
+    }
+
+    Error = ParsePackageId(Reference->Node->FullName, &Id);
+    if (Error == ERROR_SUCCESS)
+        Error = ReadPackageManifest(Reference->Node->Path, &Manifest);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = AppxIndexListUser(Reference->Sid, &Names);
+    if (Error != ERROR_SUCCESS)
+    {
+        FreePackageManifest(Manifest);
+        return Error;
+    }
+
+    Architecture = Id.Id.processorArchitecture;
+    if (Architecture == PROCESSOR_ARCHITECTURE_NEUTRAL)
+    {
+        GetNativeSystemInfo(&System);
+        Architecture = System.wProcessorArchitecture;
+    }
+    for (Index = 0; Index < Manifest->DependencyCount && Error == ERROR_SUCCESS; Index++)
+    {
+        Property = Manifest->Dependencies[Index].Property;
+        if (!(Flags & (Property ? PACKAGE_FILTER_HOSTRUNTIME : PACKAGE_FILTER_DIRECT)))
+            continue;
+        FullName = FindDependency(Names, &Manifest->Dependencies[Index], Architecture);
+        if (FullName)
+            Error = AddPackage(List, FullName, Property);
+    }
+    if (Error == ERROR_SUCCESS && (Flags & (PACKAGE_FILTER_RESOURCE | PACKAGE_FILTER_OPTIONAL)))
+        Error = AddAttachedPackages(Reference, Names, Flags, List);
+    AppxIndexFree(Names);
+    FreePackageManifest(Manifest);
+    return Error;
 }
 
 LONG
@@ -179,14 +358,12 @@ GetPackageInfo2(
     _Out_writes_bytes_opt_(*BufferLength) BYTE *Buffer,
     _Out_opt_ UINT32 *Count)
 {
-    static const UINT32 Filters = PACKAGE_FILTER_HEAD | PACKAGE_FILTER_DIRECT | PACKAGE_FILTER_RESOURCE |
+    static const UINT32 Members = PACKAGE_FILTER_HEAD | PACKAGE_FILTER_DIRECT | PACKAGE_FILTER_RESOURCE |
                                   PACKAGE_FILTER_BUNDLE | PACKAGE_FILTER_OPTIONAL | PACKAGE_FILTER_IS_IN_RELATED_SET |
-                                  PACKAGE_FILTER_STATIC | PACKAGE_FILTER_DYNAMIC | PACKAGE_FILTER_HOSTRUNTIME;
+                                  PACKAGE_FILTER_HOSTRUNTIME;
     PPACKAGE_REFERENCE Reference = ReferenceFromHandle(PackageInfoReference);
-    PACKAGE_INFO *Info = (PACKAGE_INFO *)Buffer;
-    PCWSTR Publisher = NULL;
-    UINT32 IdSize = 0, Required, Available;
-    PBYTE Position;
+    UINT32 Wanted = Flags & Members;
+    NODE_LIST List = { 0 };
     LONG Error;
 
     if (!Reference || !BufferLength || (!Buffer && *BufferLength))
@@ -195,44 +372,14 @@ GetPackageInfo2(
     if (Error != ERROR_SUCCESS)
         return Error;
 
-    /* The index has no dependencies, so the package itself is the only member of its graph */
-    if ((Flags & Filters) && !(Flags & PACKAGE_FILTER_HEAD))
-    {
-        *BufferLength = 0;
-        if (Count)
-            *Count = 0;
-        return ERROR_SUCCESS;
-    }
-
-    Error = PackageIdFromFullName(Reference->FullName, 0, &IdSize, NULL);
-    if (Error != ERROR_INSUFFICIENT_BUFFER)
-        return Error == ERROR_SUCCESS ? ERROR_INVALID_DATA : Error;
-    if (Flags & PACKAGE_INFORMATION_FULL)
-        Publisher = Reference->Publisher;
-
-    Required = FIELD_OFFSET(PACKAGE_INFO, packageId) + IdSize +
-               (lstrlenW(Reference->Path) + 1 + lstrlenW(Reference->FullName) + 1 +
-                lstrlenW(Reference->FamilyName) + 1 + (Publisher ? lstrlenW(Publisher) + 1 : 0)) * sizeof(WCHAR);
-    Available = *BufferLength;
-    *BufferLength = Required;
-    if (Count)
-        *Count = 1;
-    if (Available < Required)
-        return ERROR_INSUFFICIENT_BUFFER;
-
-    /* The strings of the identifier follow the structure, which it ends */
-    Error = PackageIdFromFullName(Reference->FullName, 0, &IdSize, (PBYTE)&Info->packageId);
-    if (Error != ERROR_SUCCESS)
-        return Error;
-    Position = (PBYTE)&Info->packageId + IdSize;
-    Info->reserved = 0;
-    Info->flags = 0;
-    Info->path = AppendString(&Position, Reference->Path);
-    Info->packageFullName = AppendString(&Position, Reference->FullName);
-    Info->packageFamilyName = AppendString(&Position, Reference->FamilyName);
-    if (Publisher)
-        Info->packageId.publisher = AppendString(&Position, Publisher);
-    return ERROR_SUCCESS;
+    /* Only a process has dynamic members. Bundles and related sets are not in the package index, so they stay empty */
+    if (!Wanted && ((Flags & PACKAGE_FILTER_STATIC) || !(Flags & PACKAGE_FILTER_DYNAMIC)))
+        Wanted = PACKAGE_FILTER_HEAD | PACKAGE_FILTER_DIRECT;
+    Error = CollectGraph(Reference, Wanted, &List);
+    if (Error == ERROR_SUCCESS)
+        Error = WritePackageNodes(List.Nodes, List.Count, Flags, BufferLength, Buffer, Count);
+    FreeNodes(&List);
+    return Error;
 }
 
 LONG
@@ -247,237 +394,6 @@ GetPackageInfo(
     return GetPackageInfo2(PackageInfoReference, Flags, PackagePathType_Install, BufferLength, Buffer, Count);
 }
 
-/* Reads the manifest as UTF-16 text; the package folder is not trusted, so its size has a limit */
-static
-LONG
-ReadManifest(
-    _In_ PCWSTR Folder,
-    _Outptr_ PWSTR *Text)
-{
-    SIZE_T PathLength = lstrlenW(Folder) + ARRAYSIZE(MANIFEST_NAME);
-    LARGE_INTEGER FileSize;
-    PBYTE Data = NULL;
-    PWSTR Path, Wide = NULL;
-    DWORD Read;
-    HANDLE File;
-    INT Length;
-    LONG Error = ERROR_SUCCESS;
-
-    *Text = NULL;
-    Path = HeapAlloc(GetProcessHeap(), 0, PathLength * sizeof(WCHAR));
-    if (!Path)
-        return ERROR_NOT_ENOUGH_MEMORY;
-    StringCchCopyW(Path, PathLength, Folder);
-    StringCchCatW(Path, PathLength, MANIFEST_NAME);
-    File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
-    HeapFree(GetProcessHeap(), 0, Path);
-    if (File == INVALID_HANDLE_VALUE)
-        return GetLastError();
-
-    if (!GetFileSizeEx(File, &FileSize))
-        Error = GetLastError();
-    else if (FileSize.QuadPart < 4 || FileSize.QuadPart > MANIFEST_MAX_SIZE)
-        Error = ERROR_INVALID_DATA;
-    else if (!(Data = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, FileSize.LowPart + 2 * sizeof(WCHAR))))
-        Error = ERROR_NOT_ENOUGH_MEMORY;
-    else if (!ReadFile(File, Data, FileSize.LowPart, &Read, NULL))
-        Error = GetLastError();
-    else if (Read != FileSize.LowPart)
-        Error = ERROR_INVALID_DATA;
-    CloseHandle(File);
-
-    if (Error == ERROR_SUCCESS && Data[0] == 0xFF && Data[1] == 0xFE)
-    {
-        *Text = (PWSTR)Data;
-        return ERROR_SUCCESS;
-    }
-    if (Error == ERROR_SUCCESS)
-    {
-        Length = MultiByteToWideChar(CP_UTF8, 0, (PCSTR)Data, Read, NULL, 0);
-        Wide = Length ? HeapAlloc(GetProcessHeap(), 0, (Length + 1) * sizeof(WCHAR)) : NULL;
-        if (!Length)
-        {
-            Error = ERROR_INVALID_DATA;
-        }
-        else if (!Wide)
-        {
-            Error = ERROR_NOT_ENOUGH_MEMORY;
-        }
-        else
-        {
-            MultiByteToWideChar(CP_UTF8, 0, (PCSTR)Data, Read, Wide, Length);
-            Wide[Length] = UNICODE_NULL;
-            *Text = Wide;
-        }
-    }
-    if (Data)
-        HeapFree(GetProcessHeap(), 0, Data);
-    return Error;
-}
-
-static
-BOOL
-IsXmlSpace(
-    _In_ WCHAR Character)
-{
-    return Character == L' ' || Character == L'\t' || Character == L'\r' || Character == L'\n';
-}
-
-static
-BOOL
-TokenEquals(
-    _In_reads_(Length) PCWSTR Token,
-    _In_ SIZE_T Length,
-    _In_ PCWSTR Expected)
-{
-    return Length == (SIZE_T)lstrlenW(Expected) && !wcsncmp(Token, Expected, Length);
-}
-
-/* Gives the end of a tag, which is a '>' outside quotes, or NULL */
-static
-PCWSTR
-FindTagEnd(
-    _In_ PCWSTR Position)
-{
-    WCHAR Quote = UNICODE_NULL;
-
-    for (; *Position; Position++)
-    {
-        if (Quote)
-        {
-            if (*Position == Quote)
-                Quote = UNICODE_NULL;
-        }
-        else if (*Position == L'"' || *Position == L'\'')
-        {
-            Quote = *Position;
-        }
-        else if (*Position == L'>')
-        {
-            return Position;
-        }
-    }
-    return NULL;
-}
-
-static
-BOOL
-ReadIdAttribute(
-    _In_ PCWSTR Position,
-    _In_ PCWSTR End,
-    _Out_writes_(APPLICATION_ID_SIZE) PWSTR Id)
-{
-    PCWSTR Name, Value;
-    SIZE_T NameLength, Length;
-    WCHAR Quote;
-
-    while (Position < End)
-    {
-        while (Position < End && (IsXmlSpace(*Position) || *Position == L'/'))
-            Position++;
-        Name = Position;
-        while (Position < End && *Position != L'=' && !IsXmlSpace(*Position))
-            Position++;
-        NameLength = Position - Name;
-        while (Position < End && *Position != L'"' && *Position != L'\'')
-            Position++;
-        if (Position == End)
-            return FALSE;
-        Quote = *Position++;
-        Value = Position;
-        while (Position < End && *Position != Quote)
-            Position++;
-        if (Position == End)
-            return FALSE;
-        Length = Position++ - Value;
-        if (TokenEquals(Name, NameLength, L"Id"))
-        {
-            if (Length >= APPLICATION_ID_SIZE)
-                return FALSE;
-            CopyMemory(Id, Value, Length * sizeof(WCHAR));
-            Id[Length] = UNICODE_NULL;
-            return IsValidPackageRelativeApplicationId(Id);
-        }
-    }
-    return FALSE;
-}
-
-/* Collects the Id of each Application element directly below Applications; without a list it only counts */
-static
-LONG
-ScanApplications(
-    _In_ PCWSTR Text,
-    _Inout_opt_ PAPPLICATION_LIST List,
-    _Out_ PULONG Count)
-{
-    WCHAR Id[APPLICATION_ID_SIZE];
-    ULONG Depth = 0, ListDepth = 0;
-    PCWSTR Position = Text, End, Name;
-    SIZE_T Length;
-    BOOL Closing;
-
-    *Count = 0;
-    while ((Position = wcschr(Position, L'<')) != NULL)
-    {
-        Position++;
-        if (!wcsncmp(Position, L"!--", 3))
-            End = wcsstr(Position + 3, L"-->");
-        else if (!wcsncmp(Position, L"![CDATA[", 8))
-            End = wcsstr(Position + 8, L"]]>");
-        else if (*Position == L'?')
-            End = wcsstr(Position, L"?>");
-        else if (*Position == L'!')
-            return ERROR_INVALID_DATA;
-        else
-            End = FindTagEnd(Position);
-        if (!End)
-            return ERROR_INVALID_DATA;
-        if (*Position == L'!' || *Position == L'?')
-        {
-            Position = End;
-            continue;
-        }
-
-        Closing = *Position == L'/';
-        if (Closing)
-            Position++;
-        for (Name = Position; Position < End && !IsXmlSpace(*Position) && *Position != L'/'; Position++)
-        {
-            if (*Position == L':')
-                Name = Position + 1;
-        }
-        Length = Position - Name;
-
-        if (Closing)
-        {
-            if (!Depth)
-                return ERROR_INVALID_DATA;
-            if (Depth == ListDepth)
-                ListDepth = 0;
-            Depth--;
-        }
-        else
-        {
-            if (ListDepth && Depth == ListDepth && TokenEquals(Name, Length, L"Application"))
-            {
-                if (!ReadIdAttribute(Position, End, Id))
-                    return ERROR_INVALID_DATA;
-                if (List)
-                    CopyMemory(List->Ids[*Count], Id, sizeof(Id));
-                (*Count)++;
-            }
-            if (End[-1] != L'/')
-            {
-                Depth++;
-                if (Depth == 2 && TokenEquals(Name, Length, L"Applications"))
-                    ListDepth = Depth;
-            }
-        }
-        Position = End;
-    }
-    return Depth ? ERROR_INVALID_DATA : ERROR_SUCCESS;
-}
-
 LONG
 WINAPI
 GetPackageApplicationIds(
@@ -487,43 +403,27 @@ GetPackageApplicationIds(
     _Out_opt_ UINT32 *Count)
 {
     PPACKAGE_REFERENCE Reference = ReferenceFromHandle(PackageInfoReference);
-    PAPPLICATION_LIST List;
-    PWSTR Text, Position, *Pointers;
+    PPACKAGE_MANIFEST Manifest;
+    PWSTR Position, *Pointers;
     UINT32 Required, Available, Length, FamilyLength;
-    ULONG Total, Index;
+    ULONG Index;
     LONG Error;
 
     if (!Reference || !BufferLength || (!Buffer && *BufferLength))
         return ERROR_INVALID_PARAMETER;
-
-    Error = ReadManifest(Reference->Path, &Text);
+    Error = ReadPackageManifest(Reference->Node->Path, &Manifest);
     if (Error != ERROR_SUCCESS)
         return Error;
-    Error = ScanApplications(Text, NULL, &Total);
-    if (Error != ERROR_SUCCESS)
-    {
-        HeapFree(GetProcessHeap(), 0, Text);
-        return Error;
-    }
-    List = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
-                     FIELD_OFFSET(APPLICATION_LIST, Ids) + (SIZE_T)max(Total, 1) * sizeof(List->Ids[0]));
-    if (!List)
-    {
-        HeapFree(GetProcessHeap(), 0, Text);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-    ScanApplications(Text, List, &List->Count);
-    HeapFree(GetProcessHeap(), 0, Text);
 
-    FamilyLength = lstrlenW(Reference->FamilyName);
-    Required = List->Count * sizeof(PWSTR);
-    for (Index = 0; Index < List->Count; Index++)
-        Required += (FamilyLength + 1 + lstrlenW(List->Ids[Index]) + 1) * sizeof(WCHAR);
+    FamilyLength = lstrlenW(Reference->Node->FamilyName);
+    Required = Manifest->ApplicationCount * sizeof(PWSTR);
+    for (Index = 0; Index < Manifest->ApplicationCount; Index++)
+        Required += (FamilyLength + 1 + lstrlenW(Manifest->Applications[Index]) + 1) * sizeof(WCHAR);
 
     Available = *BufferLength;
     *BufferLength = Required;
     if (Count)
-        *Count = List->Count;
+        *Count = Manifest->ApplicationCount;
     if (Available < Required)
     {
         Error = ERROR_INSUFFICIENT_BUFFER;
@@ -531,17 +431,17 @@ GetPackageApplicationIds(
     else
     {
         Pointers = (PWSTR *)Buffer;
-        Position = (PWSTR)(Buffer + List->Count * sizeof(PWSTR));
-        for (Index = 0; Index < List->Count; Index++)
+        Position = (PWSTR)(Buffer + Manifest->ApplicationCount * sizeof(PWSTR));
+        for (Index = 0; Index < Manifest->ApplicationCount; Index++)
         {
-            Length = lstrlenW(List->Ids[Index]) + 1;
+            Length = lstrlenW(Manifest->Applications[Index]) + 1;
             Pointers[Index] = Position;
-            CopyMemory(Position, Reference->FamilyName, FamilyLength * sizeof(WCHAR));
+            CopyMemory(Position, Reference->Node->FamilyName, FamilyLength * sizeof(WCHAR));
             Position[FamilyLength] = L'!';
-            CopyMemory(Position + FamilyLength + 1, List->Ids[Index], Length * sizeof(WCHAR));
+            CopyMemory(Position + FamilyLength + 1, Manifest->Applications[Index], Length * sizeof(WCHAR));
             Position += FamilyLength + 1 + Length;
         }
     }
-    HeapFree(GetProcessHeap(), 0, List);
+    FreePackageManifest(Manifest);
     return Error;
 }

@@ -7,12 +7,18 @@
 
 #include "precomp.h"
 #include <appmodel.h>
-#include <sddl.h>
+#include "TemporaryPackage.h"
 
 #define FULL_NAME L"LiberNT.PackageQueries_1.2.3.4_x64__3m4fkjhr2ab88"
 #define FAMILY_NAME L"LiberNT.PackageQueries_3m4fkjhr2ab88"
 #define PUBLISHER L"CN=LiberNT Test"
-#define INDEX_KEY L"SOFTWARE\\LiberNT\\AppModel"
+#define FRAMEWORK_FULL_NAME L"LiberNT.PackageFramework_2.0.0.0_neutral__3m4fkjhr2ab88"
+#define RESOURCE_FULL_NAME L"LiberNT.PackageQueries_1.2.3.4_neutral_split.fr_3m4fkjhr2ab88"
+
+#define PACKAGE_START "<?xml version=\"1.0\"?><Package xmlns=\"" FOUNDATION_NAMESPACE "\">"
+#define MANIFEST_NEEDING(Version) \
+    PACKAGE_START "<Dependencies><PackageDependency Name=\"LiberNT.PackageFramework\" MinVersion=\"" Version \
+    "\" Publisher=\"CN=LiberNT&#x20;Test\"/></Dependencies></Package>"
 
 typedef LONG (WINAPI *PFN_NAME_FROM_ID)(const PACKAGE_ID *, UINT32 *, PWSTR);
 typedef LONG (WINAPI *PFN_SPLIT_FAMILY)(PCWSTR, UINT32 *, PWSTR, UINT32 *, PWSTR);
@@ -184,87 +190,49 @@ TestPolicies(VOID)
 }
 
 static
-BOOL
-WriteManifest(
-    _In_ PCWSTR Folder,
-    _In_ PCSTR Text)
-{
-    WCHAR Path[MAX_PATH];
-    HANDLE File;
-    DWORD Written;
-    BOOL Success;
-
-    StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\AppxManifest.xml", Folder);
-    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    if (File == INVALID_HANDLE_VALUE)
-        return FALSE;
-    Success = WriteFile(File, Text, (DWORD)strlen(Text), &Written, NULL);
-    CloseHandle(File);
-    return Success;
-}
-
-/* Only a key that did not exist counts, so that the test never deletes the entry of a real package */
-static
-BOOL
-CreateIndexEntry(
-    _In_ PCWSTR Key,
-    _In_opt_ PCWSTR Folder)
-{
-    DWORD Ready = 2, Disposition;
-    HKEY Handle;
-    LONG Error;
-
-    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, Key, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &Handle,
-                            &Disposition);
-    if (Error)
-        return FALSE;
-    if (Disposition != REG_CREATED_NEW_KEY)
-    {
-        ok(FALSE, "%ls exists already\n", Key);
-        RegCloseKey(Handle);
-        return FALSE;
-    }
-    if (Folder)
-        Error = RegSetValueExW(Handle, L"Path", 0, REG_SZ, (PBYTE)Folder, (lstrlenW(Folder) + 1) * sizeof(WCHAR));
-    if (Folder && !Error)
-        Error = RegSetValueExW(Handle, L"Publisher", 0, REG_SZ, (PBYTE)PUBLISHER, sizeof(PUBLISHER));
-    if (!Error)
-        Error = RegSetValueExW(Handle, L"State", 0, REG_DWORD, (PBYTE)&Ready, sizeof(Ready));
-    RegCloseKey(Handle);
-    ok_long(Error, ERROR_SUCCESS);
-    return TRUE;
-}
-
-static
 VOID
 CheckApplications(
     _In_ PACKAGE_INFO_REFERENCE Reference,
-    _In_ PCWSTR Folder)
+    _In_ const TEMPORARY_PACKAGE *Package)
 {
+    static const PCSTR Damaged[] =
+    {
+        PACKAGE_START "<Applications><Application Id=\"Open",
+        PACKAGE_START "<Applications><Application Id=\"App\"/></Applications>",
+        PACKAGE_START "<Applications><Application/></Applications></Package>",
+        PACKAGE_START "<Applications><Application Id=\"App&#33;\"/></Applications></Package>",
+        "<!DOCTYPE Package [<!ENTITY a \"b\">]><Package xmlns=\"" FOUNDATION_NAMESPACE "\"/>",
+        "<Package/>",
+    };
     PFN_IDS GetIds = Load("GetPackageApplicationIds");
     UINT32 Size, Count, Required;
     PWSTR Buffer[64];
+    ULONG Index;
 
     if (!GetIds)
         return;
 
-    ok(WriteManifest(Folder,
-                     "<?xml version=\"1.0\"?><!-- <Applications><Application Id=\"No\"/></Applications> -->"
-                     "<Package><Identity Name=\"a>b\"/><Applications>"
-                     "<Application Id=\"First\" Executable=\"a.exe\"><VisualElements DisplayName='x'/>"
-                     "<Extensions><Application Id=\"Inner\"/></Extensions></Application>"
-                     "<Application\r\n Executable='b.exe' Id='Second.App'/>"
-                     "</Applications><Extensions><Application Id=\"Outside\"/></Extensions></Package>"),
-       "no manifest: %lu\n", GetLastError());
+    /* The prefix x means another vocabulary, f the one of the package, whatever the local names are */
+    WriteTemporaryManifest(Package,
+                           "<?xml version=\"1.0\"?><!-- <Applications><Application Id=\"No\"/></Applications> -->"
+                           "<f:Package xmlns:f=\"" FOUNDATION_NAMESPACE "\" xmlns:x=\"urn:libernt:test\">"
+                           "<f:Identity Name=\"a>b\"/>"
+                           "<x:Applications><x:Application Id=\"Foreign\"/><f:Application Id=\"Lost\"/>"
+                           "</x:Applications>"
+                           "<f:Applications><x:Application Id=\"Extension\"/>"
+                           "<f:Application x:Id=\"Other\" Id=\"App&#49;\" Executable=\"a.exe\">"
+                           "<f:Extensions><f:Application Id=\"Inner\"/></f:Extensions></f:Application>"
+                           "<f:Application\r\n Executable='b.exe' Id='Second&#x2E;App'/>"
+                           "</f:Applications><f:Extensions><f:Application Id=\"Outside\"/></f:Extensions></f:Package>");
     Size = Count = 0;
     ok_long(GetIds(Reference, &Size, NULL, &Count), ERROR_INSUFFICIENT_BUFFER);
     ok_int(Count, 2);
-    Required = 2 * sizeof(PWSTR) + sizeof(FAMILY_NAME L"!First") + sizeof(FAMILY_NAME L"!Second.App");
+    Required = 2 * sizeof(PWSTR) + sizeof(FAMILY_NAME L"!App1") + sizeof(FAMILY_NAME L"!Second.App");
     ok_int(Size, Required);
     Size = sizeof(Buffer);
     if (GetIds(Reference, &Size, (PBYTE)Buffer, &Count) == ERROR_SUCCESS && Count == 2)
     {
-        ok_wstr(Buffer[0], FAMILY_NAME L"!First");
+        ok_wstr(Buffer[0], FAMILY_NAME L"!App1");
         ok_wstr(Buffer[1], FAMILY_NAME L"!Second.App");
     }
     else
@@ -272,21 +240,103 @@ CheckApplications(
         ok(FALSE, "no application IDs, %u bytes, %u\n", Size, Count);
     }
 
-    ok(WriteManifest(Folder, "<Package><Properties/></Package>"), "no manifest: %lu\n", GetLastError());
+    WriteTemporaryManifest(Package, PACKAGE_START "<Properties/></Package>");
     Size = 0;
     Count = 7;
     ok_long(GetIds(Reference, &Size, NULL, &Count), ERROR_SUCCESS);
     ok_int(Size, 0);
     ok_int(Count, 0);
 
-    ok(WriteManifest(Folder, "<Package><Applications><Application Id=\"Open"), "no manifest: %lu\n", GetLastError());
-    ok(GetIds(Reference, &Size, NULL, &Count) != ERROR_SUCCESS, "damaged manifest accepted\n");
+    for (Index = 0; Index < ARRAYSIZE(Damaged); Index++)
+    {
+        WriteTemporaryManifest(Package, Damaged[Index]);
+        Size = 0;
+        Count = 7;
+        ok(GetIds(Reference, &Size, NULL, &Count) == ERROR_INVALID_DATA, "damaged manifest %lu accepted\n", Index);
+    }
+}
+
+/* Asks for members of the graph and compares them with the expected names and properties */
+static
+VOID
+CheckGraph(
+    _In_ PACKAGE_INFO_REFERENCE Reference,
+    _In_ UINT32 Flags,
+    _In_ UINT32 Expected,
+    _In_opt_ PCWSTR First,
+    _In_ UINT32 FirstProperties,
+    _In_opt_ PCWSTR Second,
+    _In_ UINT32 SecondProperties)
+{
+    PFN_INFO GetInfo = Load("GetPackageInfo");
+    BYTE Buffer[4096];
+    PACKAGE_INFO *Info = (PACKAGE_INFO *)Buffer;
+    UINT32 Size = sizeof(Buffer), Count = 7;
+    LONG Error;
+
+    if (!GetInfo)
+        return;
+    Error = GetInfo(Reference, Flags, &Size, Buffer, &Count);
+    ok(Error == ERROR_SUCCESS && Count == Expected, "flags %x: error %ld, %u packages\n", Flags, Error, Count);
+    if (Error != ERROR_SUCCESS || Count != Expected)
+        return;
+    if (First)
+    {
+        ok_wstr(Info[0].packageFullName, First);
+        ok_hex(Info[0].flags, FirstProperties);
+    }
+    if (Second)
+    {
+        ok_wstr(Info[1].packageFullName, Second);
+        ok_hex(Info[1].flags, SecondProperties);
+    }
+}
+
+static
+VOID
+TestGraph(
+    _In_ PACKAGE_INFO_REFERENCE Reference,
+    _In_ const TEMPORARY_PACKAGE *Package)
+{
+    PFN_OPEN Open = Load("OpenPackageInfoByFullName");
+    PFN_CLOSE Close = Load("ClosePackageInfo");
+    PACKAGE_INFO_REFERENCE Other = NULL;
+    TEMPORARY_PACKAGE Framework, Resource;
+
+    if (!Open || !Close || !AddTemporaryPackage(FRAMEWORK_FULL_NAME, PUBLISHER, &Framework))
+        return;
+    WriteTemporaryManifest(&Framework,
+                           PACKAGE_START "<Properties><Framework> true </Framework></Properties></Package>");
+    WriteTemporaryManifest(Package, MANIFEST_NEEDING("1.5.0.0"));
+    CheckGraph(Reference, PACKAGE_FILTER_HEAD, 1, FULL_NAME, 0, NULL, 0);
+    CheckGraph(Reference, PACKAGE_FILTER_DIRECT, 1, FRAMEWORK_FULL_NAME, PACKAGE_PROPERTY_FRAMEWORK, NULL, 0);
+    CheckGraph(Reference, PACKAGE_INFORMATION_BASIC, 2, FULL_NAME, 0, FRAMEWORK_FULL_NAME, PACKAGE_PROPERTY_FRAMEWORK);
+    CheckGraph(Reference, PACKAGE_FILTER_RESOURCE, 0, NULL, 0, NULL, 0);
+    CheckGraph(Reference, PACKAGE_FILTER_DYNAMIC, 0, NULL, 0, NULL, 0);
+    WriteTemporaryManifest(Package, MANIFEST_NEEDING("2.0.0.1"));
+    CheckGraph(Reference, PACKAGE_FILTER_DIRECT, 0, NULL, 0, NULL, 0);
+
+    ok_long(Open(FRAMEWORK_FULL_NAME, 0, &Other), ERROR_SUCCESS);
+    if (Other)
+    {
+        CheckGraph(Other, PACKAGE_FILTER_HEAD, 1, FRAMEWORK_FULL_NAME, PACKAGE_PROPERTY_FRAMEWORK, NULL, 0);
+        ok_long(Close(Other), ERROR_SUCCESS);
+    }
+    RemoveTemporaryPackage(&Framework);
+
+    if (!AddTemporaryPackage(RESOURCE_FULL_NAME, PUBLISHER, &Resource))
+        return;
+    WriteTemporaryManifest(&Resource,
+                           PACKAGE_START "<Properties><ResourcePackage>1</ResourcePackage></Properties></Package>");
+    CheckGraph(Reference, PACKAGE_FILTER_RESOURCE, 1, RESOURCE_FULL_NAME, PACKAGE_PROPERTY_RESOURCE, NULL, 0);
+    CheckGraph(Reference, PACKAGE_FILTER_HEAD, 1, FULL_NAME, 0, NULL, 0);
+    RemoveTemporaryPackage(&Resource);
 }
 
 static
 VOID
 CheckInstalled(
-    _In_ PCWSTR Folder)
+    _In_ const TEMPORARY_PACKAGE *Package)
 {
     PFN_OPEN Open = Load("OpenPackageInfoByFullName");
     PFN_OPEN_USER OpenUser = Load("OpenPackageInfoByFullNameForUser");
@@ -308,7 +358,7 @@ CheckInstalled(
 
     Size = ARRAYSIZE(Buffer) / sizeof(WCHAR);
     ok_long(Path2(FULL_NAME, PackagePathType_Effective, &Size, (PWSTR)Buffer), ERROR_SUCCESS);
-    ok_wstr((PWSTR)Buffer, Folder);
+    ok_wstr((PWSTR)Buffer, Package->Folder);
     ok_long(Path2(FULL_NAME, PackagePathType_Mutable, &Size, (PWSTR)Buffer), APPMODEL_ERROR_NO_MUTABLE_DIRECTORY);
     Result = FALSE;
     ok_hex(IsMsix(FULL_NAME, &Result), S_OK);
@@ -332,7 +382,8 @@ CheckInstalled(
     Size = Required;
     ok_long(GetInfo(Reference, PACKAGE_FILTER_HEAD, &Size, Buffer, &Count), ERROR_SUCCESS);
     ok(Buffer[Required] == 0xcc && Buffer[Required - 1] != 0xcc, "%u bytes do not end the data\n", Required);
-    ok_wstr(Info->path, Folder);
+    ok_hex(Info->flags, 0);
+    ok_wstr(Info->path, Package->Folder);
     ok_wstr(Info->packageFullName, FULL_NAME);
     ok_wstr(Info->packageFamilyName, FAMILY_NAME);
     ok_wstr(Info->packageId.name, L"LiberNT.PackageQueries");
@@ -342,7 +393,8 @@ CheckInstalled(
     ok_int(Info->packageId.processorArchitecture, PROCESSOR_ARCHITECTURE_AMD64);
 
     Size = sizeof(Buffer);
-    ok_long(GetInfo2(Reference, PACKAGE_INFORMATION_FULL, PackagePathType_Effective, &Size, Buffer, NULL), ERROR_SUCCESS);
+    ok_long(GetInfo2(Reference, PACKAGE_INFORMATION_FULL, PackagePathType_Effective, &Size, Buffer, NULL),
+            ERROR_SUCCESS);
     ok_wstr(Info->packageId.publisher, PUBLISHER);
     ok_int(Size, Required + sizeof(PUBLISHER));
 
@@ -351,72 +403,25 @@ CheckInstalled(
     ok_long(GetInfo(Reference, PACKAGE_FILTER_DIRECT, &Size, NULL, &Count), ERROR_SUCCESS);
     ok_int(Count, 0);
 
-    CheckApplications(Reference, Folder);
+    TestGraph(Reference, Package);
+    CheckApplications(Reference, Package);
     ok_long(Close(Reference), ERROR_SUCCESS);
 }
 
-/* A temporary entry in the package index of LiberNT stands for an installed package */
 static
 VOID
 TestInstalled(VOID)
 {
-    WCHAR Folder[MAX_PATH], Path[MAX_PATH + 32], PackageKey[256], UserKey[256];
-    BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     PFN_PATH GetPath = Load("GetPackagePathByFullName");
-    PWSTR Sid = NULL;
+    TEMPORARY_PACKAGE Package;
     UINT32 Length = 0;
-    HANDLE Token;
-    DWORD Size;
-    HKEY Key;
 
-    if (!GetPath)
+    if (!GetPath || !AddTemporaryPackage(FULL_NAME, PUBLISHER, &Package))
         return;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\LiberNT", 0, KEY_READ | KEY_WOW64_64KEY, &Key))
-    {
-        skip("no LiberNT package index\n");
-        return;
-    }
-    RegCloseKey(Key);
-
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
-    {
-        if (GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Size))
-            ConvertSidToStringSidW(((PTOKEN_USER)Buffer)->User.Sid, &Sid);
-        CloseHandle(Token);
-    }
-    ok(Sid != NULL, "no user SID: %lu\n", GetLastError());
-    if (!Sid)
-        return;
-
-    GetTempPathW(ARRAYSIZE(Folder), Folder);
-    StringCchPrintfW(Path, ARRAYSIZE(Path), L"PackageQueries%lu", GetCurrentProcessId());
-    StringCchCatW(Folder, ARRAYSIZE(Folder), Path);
-    StringCchPrintfW(PackageKey, ARRAYSIZE(PackageKey), INDEX_KEY L"\\Packages\\" FULL_NAME);
-    StringCchPrintfW(UserKey, ARRAYSIZE(UserKey), INDEX_KEY L"\\Users\\%s\\" FULL_NAME, Sid);
-    LocalFree(Sid);
-
-    if (!CreateDirectoryW(Folder, NULL))
-    {
-        ok(FALSE, "no folder: %lu\n", GetLastError());
-        return;
-    }
-    if (CreateIndexEntry(PackageKey, Folder))
-    {
-        if (CreateIndexEntry(UserKey, NULL))
-        {
-            ok_long(GetPath(FULL_NAME, &Length, NULL), ERROR_INSUFFICIENT_BUFFER);
-            CheckInstalled(Folder);
-            ok_long(RegDeleteKeyExW(HKEY_LOCAL_MACHINE, UserKey, KEY_WOW64_64KEY, 0), ERROR_SUCCESS);
-        }
-        ok_long(RegDeleteKeyExW(HKEY_LOCAL_MACHINE, PackageKey, KEY_WOW64_64KEY, 0), ERROR_SUCCESS);
-    }
-    else
-    {
-        skip("the package index cannot be written\n");
-    }
-    StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\AppxManifest.xml", Folder);
-    DeleteFileW(Path);
-    RemoveDirectoryW(Folder);
+    ok_long(GetPath(FULL_NAME, &Length, NULL), ERROR_INSUFFICIENT_BUFFER);
+    if (WriteTemporaryManifest(&Package, PACKAGE_START "</Package>"))
+        CheckInstalled(&Package);
+    RemoveTemporaryPackage(&Package);
 }
 
 START_TEST(PackageQueries)
