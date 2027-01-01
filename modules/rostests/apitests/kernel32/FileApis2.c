@@ -148,6 +148,19 @@ MakeFile(
     return Result;
 }
 
+/* FALSE when the name does not survive the conversion, so it may name another file */
+static BOOL
+ToAnsi(
+    _In_ PCWSTR Name,
+    _Out_writes_(MAX_PATH) PSTR NameA)
+{
+    WCHAR Back[MAX_PATH];
+
+    return WideCharToMultiByte(CP_ACP, 0, Name, -1, NameA, MAX_PATH, NULL, NULL) != 0 &&
+           MultiByteToWideChar(CP_ACP, 0, NameA, -1, Back, ARRAYSIZE(Back)) != 0 &&
+           !wcscmp(Back, Name);
+}
+
 static BOOL
 Exists(
     _In_ PCWSTR Name)
@@ -155,6 +168,7 @@ Exists(
     return GetFileAttributesW(Name) != INVALID_FILE_ATTRIBUTES;
 }
 
+/* TRUE only when this call made the junction; a failure leaves nothing behind */
 static BOOL
 MakeJunction(
     _In_ PCWSTR Directory,
@@ -176,7 +190,10 @@ MakeJunction(
     Handle = CreateFileW(Directory, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                          FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (Handle == INVALID_HANDLE_VALUE)
+    {
+        RemoveDirectoryW(Directory);
         return FALSE;
+    }
 
     Reparse->ReparseTag = IO_REPARSE_TAG_MOUNT_POINT;
     Reparse->MountPointReparseBuffer.SubstituteNameLength = Length;
@@ -189,6 +206,8 @@ MakeJunction(
                              FIELD_OFFSET(REPARSE_DATA_BUFFER, GenericReparseBuffer) + Reparse->ReparseDataLength,
                              NULL, 0, &Returned, NULL);
     CloseHandle(Handle);
+    if (!Result)
+        RemoveDirectoryW(Directory);
     return Result;
 }
 
@@ -315,12 +334,21 @@ TestDirectories(
     ok(Directory == INVALID_HANDLE_VALUE || Directory == NULL, "A directory without a parent was created\n");
     ok_err(ERROR_PATH_NOT_FOUND);
 
-    WideCharToMultiByte(CP_ACP, 0, Join(Name, Target, L"dirA"), -1, NameA, sizeof(NameA), NULL, NULL);
-    Directory = pCreateDirectory2A(NameA, GENERIC_READ, FILE_SHARE_READ, DISALLOW_DIRECTORY_REDIRECTS, NULL);
-    ok(Directory != INVALID_HANDLE_VALUE && Directory != NULL, "CreateDirectory2A failed: %lu\n", GetLastError());
-    CloseHandle(Directory);
-    ok(pRemoveDirectory2A(NameA, 0), "RemoveDirectory2A failed: %lu\n", GetLastError());
-    ok(!Exists(Name), "The directory is still there\n");
+    if (ToAnsi(Join(Name, Target, L"dirA"), NameA))
+    {
+        Directory = pCreateDirectory2A(NameA, GENERIC_READ, FILE_SHARE_READ, DISALLOW_DIRECTORY_REDIRECTS, NULL);
+        ok(Directory != INVALID_HANDLE_VALUE && Directory != NULL, "CreateDirectory2A failed: %lu\n", GetLastError());
+        if (Directory != INVALID_HANDLE_VALUE && Directory != NULL)
+        {
+            CloseHandle(Directory);
+            ok(pRemoveDirectory2A(NameA, 0), "RemoveDirectory2A failed: %lu\n", GetLastError());
+            ok(!Exists(Name), "The directory is still there\n");
+        }
+    }
+    else
+    {
+        skip("The temporary path has no ANSI name\n");
+    }
 
     if (!HaveJunction)
         return;
@@ -359,10 +387,16 @@ TestDeleteFile2(
     ok(!pDeleteFile2W(Name, 0), "A missing file was deleted\n");
     ok_err(ERROR_FILE_NOT_FOUND);
 
-    ok(MakeFile(Name), "No file: %lu\n", GetLastError());
-    WideCharToMultiByte(CP_ACP, 0, Name, -1, NameA, sizeof(NameA), NULL, NULL);
-    ok(pDeleteFile2A(NameA, 0), "DeleteFile2A failed: %lu\n", GetLastError());
-    ok(!Exists(Name), "The file is still there\n");
+    if (ToAnsi(Name, NameA))
+    {
+        ok(MakeFile(Name), "No file: %lu\n", GetLastError());
+        ok(pDeleteFile2A(NameA, 0), "DeleteFile2A failed: %lu\n", GetLastError());
+        ok(!Exists(Name), "The file is still there\n");
+    }
+    else
+    {
+        skip("The temporary path has no ANSI name\n");
+    }
 
     if (!HaveJunction)
         return;
@@ -626,7 +660,8 @@ START_TEST(FileApis2)
     TestCommPorts();
 
     DeleteFileW(Join(Name, Target, L"three"));
-    RemoveDirectoryW(Junction);
+    if (HaveJunction)
+        RemoveDirectoryW(Junction);
     RemoveDirectoryW(Target);
     ok(RemoveDirectoryW(Base), "Something was left behind: %lu\n", GetLastError());
 }
