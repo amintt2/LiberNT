@@ -1671,7 +1671,7 @@ ShowControl(HWND Window, HWND Control)
 static VOID
 TestWrappedDetail(VOID)
 {
-    static const WCHAR Detail[] = L"Open the Start menu in the middle of the screen instead of at the left edge";
+    static const WCHAR Detail[] = L"Keep Start, search and your apps in the middle of the taskbar instead of at the left edge";
     SETTINGS Settings;
     HWND Switch;
     RECT Box;
@@ -1686,15 +1686,15 @@ TestWrappedDetail(VOID)
     if (!ShrinkSettings(&Settings))
         goto Done;
     Dpi = Settings.Dpi;
-    Switch = FindWindowExW(Settings.Window, NULL, L"Button", L"Centre the Start menu");
-    ok(Switch != NULL, "The Taskbar page has no Start menu switch\n");
+    Switch = FindWindowExW(Settings.Window, NULL, L"Button", L"Centre the taskbar");
+    ok(Switch != NULL, "The Taskbar page has no switch for the centre\n");
     if (!Switch)
         goto Done;
     ShowControl(Settings.Window, Switch);
     GetWindowRect(Switch, &Box);
     MapWindowPoints(NULL, Settings.Window, (POINT *)&Box, 2);
     Lines = WrappedLines(Detail, Dpi, Box.left - DIP(16) - (Settings.Left + DIP(52)));
-    ok(Lines >= 2, "The Start menu description fits on %d line\n", Lines);
+    ok(Lines >= 2, "The switch description fits on %d line\n", Lines);
     Middle = (Box.top + Box.bottom) / 2;
     Dc = GetDC(Settings.Window);
     for (Top = Middle; Top > 0 && GetPixel(Dc, Settings.Left + DIP(10), Top - 1) != Settings.Page; Top--)
@@ -1703,7 +1703,7 @@ TestWrappedDetail(VOID)
          Bottom++)
         ;
     ok(Bottom - Top == max(DIP(64), DIP(12 + 20 + 1) + Lines * DIP(16) + DIP(12)),
-       "The Start menu row is %ld high instead of 12 + 20 + 1 + %d lines of 16 + 12\n", Bottom - Top, Lines);
+       "The switch row is %ld high instead of 12 + 20 + 1 + %d lines of 16 + 12\n", Bottom - Top, Lines);
     Card = GetPixel(Dc, Settings.Left + DIP(44), Top + DIP(4));
     TextTop = (Top + Bottom - DIP(21) - Lines * DIP(16)) / 2;
     for (Y = TextTop + DIP(21) + (Lines - 1) * DIP(16); Y < TextTop + DIP(21) + Lines * DIP(16); Y++)
@@ -1717,8 +1717,8 @@ TestWrappedDetail(VOID)
             Stray += GetPixel(Dc, X, Y) != Card;
     }
     ReleaseDC(Settings.Window, Dc);
-    ok(Ink > 0, "Nothing is drawn on line %d of the Start menu description\n", Lines);
-    ok(Stray == 0, "%ld pixels are drawn below the last line of the Start menu description\n", Stray);
+    ok(Ink > 0, "Nothing is drawn on line %d of the switch description\n", Lines);
+    ok(Stray == 0, "%ld pixels are drawn below the last line of the switch description\n", Stray);
 Done:
     CloseSettings(&Settings);
 }
