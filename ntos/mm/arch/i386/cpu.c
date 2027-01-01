@@ -164,3 +164,12 @@ MiArchBootClearUserHalf(ULONG64 RootFrame)
         MiArchPteWrite(&Root[Index], 0);
     MiArchTlbInvalidateAll(TRUE);
 }
+
+BOOLEAN
+MiArchMemoryIsHostBacked(VOID)
+{
+    int Registers[4];
+
+    __cpuid(Registers, 1);
+    return (Registers[2] & (1 << 31)) != 0;
+}
