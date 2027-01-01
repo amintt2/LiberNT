@@ -287,6 +287,7 @@ extern void func_StringApi(void);
 extern void func_MaximumProcessorCount(void);
 extern void func_MulDiv(void);
 extern void func_MuiResources(void);
+extern void func_MoveFileExPending(void);
 extern void func_MultiByteToWideChar(void);
 extern void func_NamedPipeClientComputerName(void);
 extern void func_NlsStringApis(void);
@@ -717,6 +718,7 @@ const struct test winetest_testlist[] =
     { "MaximumProcessorCount",       func_MaximumProcessorCount },
     { "MulDiv",                      func_MulDiv },
     { "MuiResources",                func_MuiResources },
+    { "MoveFileExPending",           func_MoveFileExPending },
     { "MultiByteToWideChar",         func_MultiByteToWideChar },
     { "NamedPipeClientComputerName", func_NamedPipeClientComputerName },
     { "NlsStringApis",               func_NlsStringApis },
