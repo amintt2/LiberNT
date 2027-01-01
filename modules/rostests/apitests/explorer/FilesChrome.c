@@ -798,7 +798,8 @@ CheckFilesNavSelection(PFN_APPLY pApply, PCWSTR Theme, BOOL Highlight)
         }
         LabelLeft = MulDiv(53, GetDeviceCaps(Dc, LOGPIXELSX), 96);
         LabelRight = MulDiv(180, GetDeviceCaps(Dc, LOGPIXELSX), 96);
-        for (Y = max(Top, 0L); Y < Bottom && Top >= 0; Y++)
+        /* The label is in the middle half of the row. Above and below the plate the row shows the list behind it */
+        for (Y = max(Top + (Bottom - Top) / 4, 0L); Y < Bottom - (Bottom - Top) / 4 && Top >= 0; Y++)
         {
             for (X = LabelLeft; X < LabelRight; X++)
             {
