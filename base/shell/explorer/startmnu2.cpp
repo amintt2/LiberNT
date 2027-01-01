@@ -638,7 +638,7 @@ SM2ExecuteOnPanel(SHELLEXECUTEINFOW *pInfo)
     if (IsWindow(g_hwndStartPanel))
     {
         pInfo->fMask |= SEE_MASK_HMONITOR;
-        pInfo->hMonitor = MonitorFromWindow(g_hwndStartPanel, MONITOR_DEFAULTTONEAREST);
+        pInfo->hMonitor = ShellTrayMonitor(g_hwndStartPanel);
     }
     return ShellExecuteExW(pInfo);
 }
@@ -3459,7 +3459,7 @@ public:
         mi.cbSize = sizeof(mi);
         POINT ptRef = { prcBtn->left, prcBtn->top };
         GetMonitorInfoW(MonitorFromPoint(ptRef, MONITOR_DEFAULTTONEAREST), &mi);
-        ::GetWindowRect(hwndPanel, &rcTray);
+        ShellTrayShownRect(hwndPanel, &rcTray);
 
         m_RightW = MeasureRightW();
         int w = MenuW(), h = MenuH();

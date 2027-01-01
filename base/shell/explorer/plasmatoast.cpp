@@ -632,8 +632,8 @@ PtsReposition(VOID)
     D = g_PtsToasts[0]->Sc(36);
     S = g_PtsToasts[0]->Sc(18);
     if (hwndPanel && IsWindowVisible(hwndPanel))
-        ::GetWindowRect(hwndPanel, &rcPanel);
-    GetMonitorInfoW(hwndPanel ? MonitorFromWindow(hwndPanel, MONITOR_DEFAULTTOPRIMARY)
+        ShellTrayShownRect(hwndPanel, &rcPanel);
+    GetMonitorInfoW(hwndPanel ? ShellTrayMonitor(hwndPanel)
                               : MonitorFromPoint(ptOrigin, MONITOR_DEFAULTTOPRIMARY),
                     &Monitor);
     Area = Monitor.rcWork;
@@ -643,7 +643,7 @@ PtsReposition(VOID)
         Area.right = min(Area.right, rcPanel.right);
     }
     hwndNotify = hwndPanel ? FindWindowExW(hwndPanel, NULL, L"TrayNotifyWnd", NULL) : NULL;
-    if (!hwndNotify || !::GetWindowRect(hwndNotify, &rcNotify))
+    if (!hwndNotify || !ShellTrayShownRect(hwndNotify, &rcNotify))
         rcNotify = IsRectEmpty(&rcPanel) ? Area : rcPanel;
     bRight = uEdge == ABE_RIGHT ||
              (uEdge != ABE_LEFT && (rcNotify.left + rcNotify.right) / 2 >= (rcPanel.left + rcPanel.right) / 2);

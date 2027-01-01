@@ -911,7 +911,7 @@ public:
 
         GetMonitorInfoW(MonitorFromRect(&m_rcAnchor, MONITOR_DEFAULTTONEAREST), &Monitor);
         if (m_hwndPanel)
-            ::GetWindowRect(m_hwndPanel, &rcPanel);
+            ShellTrayShownRect(m_hwndPanel, &rcPanel);
         switch (m_uEdge)
         {
             case ABE_TOP:

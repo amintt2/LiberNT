@@ -1628,6 +1628,12 @@ public:
         return m_Edge == Edge && m_Thickness == Thickness;
     }
 
+    LRESULT OnGetHideShift(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        *(POINT *)lParam = GetHideShift();
+        return TRUE;
+    }
+
     /* The taskbar moved with its display when the displays were laid out again */
     BOOL StaysOnItsDisplay(const RECT *prcMainMonitor, DWORD Edge, LONG Thickness)
     {
@@ -1953,6 +1959,7 @@ public:
         MESSAGE_HANDLER(WM_TIMECHANGE, OnForwardToChildren)
         MESSAGE_HANDLER(TWM_SETTINGSCHANGED, OnForwardToChildren)
         MESSAGE_HANDLER(TWM_SETZORDER, OnSetZOrder)
+        MESSAGE_HANDLER(TWM_GETHIDESHIFT, OnGetHideShift)
         MESSAGE_HANDLER(TWM_OPENSTARTMENU, OnOpenStartMenu)
         MESSAGE_HANDLER(TWM_GETDOCKCELL, OnGetDockCell)
         MESSAGE_HANDLER(TWM_DOCKCONTENTCHANGED, OnDockContentChanged)
@@ -2699,7 +2706,7 @@ public:
             HWND hwndButton = m_TrayNotify ? FindWindowExW(m_TrayNotify, NULL, L"TrayQuickSettingsButton", NULL) : NULL;
             RECT rc;
 
-            if (!IsThemeActive() && hwndButton && ::GetWindowRect(hwndButton, &rc))
+            if (!IsThemeActive() && ShellTrayShownRect(hwndButton, &rc))
                 TrayQuickSettings_Toggle(hwndButton, &rc);
             else
                 ShellExecuteW(m_hWnd, NULL, L"ms-settings:", NULL, NULL, SW_NORMAL);
@@ -2713,7 +2720,7 @@ public:
             HWND hwndButton = m_TrayNotify ? FindWindowExW(m_TrayNotify, NULL, L"TrayQuickSettingsButton", NULL) : NULL;
             RECT rc;
 
-            if (hwndButton && ::GetWindowRect(hwndButton, &rc))
+            if (ShellTrayShownRect(hwndButton, &rc))
                 TrayQuickSettings_Toggle(hwndButton, &rc);
             break;
         }
@@ -4227,7 +4234,7 @@ ChangePos:
         CWindow Anchor(hwndAnchor ? hwndAnchor : m_StartButton.m_hWnd);
         RECT rcBtn;
 
-        if (Anchor.GetWindowRect(&rcBtn) &&
+        if (ShellTrayShownRect(Anchor.m_hWnd, &rcBtn) &&
             StartMenu2_Popup(Anchor.GetParent(), &rcBtn, m_Position, bFromClick) == S_OK)
         {
             m_StartAnchor = Anchor.m_hWnd;
@@ -5399,7 +5406,7 @@ ChangePos:
         return FALSE;
     }
 
-    /* A hidden taskbar lies mostly on the next display, so its shown place counts */
+    /* By its place when shown, which is there before the window follows a display change */
     HMONITOR GetMainMonitor() const
     {
         return MonitorFromRect(&m_TrayRects[m_Position], MONITOR_DEFAULTTONEAREST);
@@ -6162,6 +6169,15 @@ HandleTrayContextMenu:
         return TRUE;
     }
 
+    LRESULT OnGetHideShift(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        POINT *Shift = (POINT *)lParam;
+
+        Shift->x = m_AutoHideOffset.cx;
+        Shift->y = m_AutoHideOffset.cy;
+        return TRUE;
+    }
+
     LRESULT OnOpenStartMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         if (StartMenu2_IsVisible())
@@ -6176,7 +6192,7 @@ HandleTrayContextMenu:
         RECT rcAnchor;
         if (!m_TrayNotify)
             return FALSE;
-        ::GetWindowRect(m_TrayNotify, &rcAnchor);
+        ShellTrayShownRect(m_TrayNotify, &rcAnchor);
         if (wParam == 1)
             TrayMixer_Open(&rcAnchor);
         else
@@ -6194,7 +6210,7 @@ HandleTrayContextMenu:
         RECT rcAnchor;
         if (!m_TrayNotify)
             return FALSE;
-        ::GetWindowRect(m_TrayNotify, &rcAnchor);
+        ShellTrayShownRect(m_TrayNotify, &rcAnchor);
         TrayNetwork_Toggle(m_hWnd, &rcAnchor);
         return TRUE;
     }
@@ -6204,7 +6220,7 @@ HandleTrayContextMenu:
         RECT rcAnchor;
         if (!m_TrayNotify)
             return FALSE;
-        ::GetWindowRect(m_TrayNotify, &rcAnchor);
+        ShellTrayShownRect(m_TrayNotify, &rcAnchor);
         TrayBluetooth_Toggle(m_hWnd, &rcAnchor);
         return TRUE;
     }
@@ -6214,7 +6230,7 @@ HandleTrayContextMenu:
         RECT rcAnchor;
         if (!m_TrayNotify)
             return FALSE;
-        ::GetWindowRect(m_TrayNotify, &rcAnchor);
+        ShellTrayShownRect(m_TrayNotify, &rcAnchor);
         TrayPower_Toggle(m_hWnd, &rcAnchor);
         return TRUE;
     }
@@ -6228,7 +6244,7 @@ HandleTrayContextMenu:
         hwndClock = FindWindowExW(m_TrayNotify, NULL, L"TrayClockWClass", NULL);
         if (!hwndClock)
             return FALSE;
-        ::GetWindowRect(hwndClock, &rcAnchor);
+        ShellTrayShownRect(hwndClock, &rcAnchor);
         TrayCalendar_Toggle(hwndClock, &rcAnchor);
         return TRUE;
     }
@@ -6744,6 +6760,7 @@ HandleTrayContextMenu:
         MESSAGE_HANDLER(TWM_WINDOWACTIVATED, OnWindowActivated)
         MESSAGE_HANDLER(TWM_GETTASKSWITCH, OnGetTaskSwitch)
         MESSAGE_HANDLER(TWM_SETZORDER, OnSetZOrder)
+        MESSAGE_HANDLER(TWM_GETHIDESHIFT, OnGetHideShift)
         MESSAGE_HANDLER(TWM_UPDATESECONDARYTRAYS, OnUpdateSecondaryTrays)
     ALT_MSG_MAP(1)
     END_MSG_MAP()

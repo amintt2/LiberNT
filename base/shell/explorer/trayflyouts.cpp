@@ -4638,7 +4638,7 @@ public:
         if (!m_hFont)
             m_hFont = TfyCreateFont(14, FW_NORMAL);
         Layout();
-        if (!hwndTray || !::GetWindowRect(hwndTray, &rcBar))
+        if (!ShellTrayShownRect(hwndTray, &rcBar))
             SetRectEmpty(&rcBar);
         GetMonitorInfoW(MonitorFromRect(&rcBar, MONITOR_DEFAULTTOPRIMARY), &mi);
         if (hwndTray && rcBar.top > (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2)
@@ -5194,7 +5194,7 @@ public:
         m_bListening = AddClipboardFormatListener(m_hWnd);
         Copy();
 
-        if (!hwndTray || !::GetWindowRect(hwndTray, &rcBar))
+        if (!ShellTrayShownRect(hwndTray, &rcBar))
             SetRectEmpty(&rcBar);
         GetMonitorInfoW(MonitorFromRect(&rcBar, MONITOR_DEFAULTTOPRIMARY), &mi);
         pt.x = mi.rcWork.right - Sc(TFY_FLYOUT_GAP) - m_size.cx;
@@ -10788,7 +10788,7 @@ TfyW11Position(HWND hwndOwner, const RECT *prcAnchor, SIZE size, BOOL bCenter, P
 
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(MonitorFromRect(prcAnchor, MONITOR_DEFAULTTONEAREST), &mi);
-    if (!hwndRoot || !::GetWindowRect(hwndRoot, &rcBar))
+    if (!ShellTrayShownRect(hwndRoot, &rcBar))
         rcBar = *prcAnchor;
 
     if (bCenter)

@@ -31,6 +31,7 @@ static const RECT Monitors[2] = {{0, 0, 1280, 800}, {1280, 0, 2304, 768}};
 static const RECT Screen = {0, 0, 2304, 800};
 static struct { HWND Window; UINT_PTR Id; } Timers[TIMER_COUNT];
 static BOOL AppBarsFullScreen[2];
+static HWND Roots[8];
 
 static HOST_WINDOW *Get(HWND Window)
 {
@@ -240,6 +241,19 @@ HMONITOR WINAPI MonitorFromWindow(HWND Window, DWORD)
     return Get(Window) ? (HMONITOR)(ULONG_PTR)(MonitorOf(Get(Window)->Rect) + 1) : (HMONITOR)1;
 }
 
+HMONITOR WINAPI MonitorFromRect(LPCRECT Rect, DWORD) { return (HMONITOR)(ULONG_PTR)(MonitorOf(*Rect) + 1); }
+HWND WINAPI GetAncestor(HWND Window, UINT) { HWND Root = Roots[(ULONG_PTR)Window / 0x10 - 1]; return Root ? Root : Window; }
+
+HWND WINAPI FindWindowExW(HWND, HWND After, LPCWSTR Class, LPCWSTR)
+{
+    for (ULONG_PTR Index = (ULONG_PTR)After / 0x10; Index < WindowCount; ++Index)
+    {
+        if (!wcscmp(Windows[Index].Class, Class))
+            return (HWND)((Index + 1) * 0x10);
+    }
+    return NULL;
+}
+
 BOOL WINAPI GetMonitorInfoW(HMONITOR Monitor, LPMONITORINFO Info)
 {
     Info->rcMonitor = Info->rcWork = Monitors[(ULONG_PTR)Monitor - 1];
@@ -426,6 +440,27 @@ static void TestSwitchAway(UINT Monitor)
     --WindowCount;
 }
 
+/* Each display has the button of its own window, and both taskbars know which display is theirs */
+static void TestButtons(HWND First, HWND Second)
+{
+    CHECK(MainSwitch.IsTaskbarOf(First));
+    CHECK(!MainSwitch.IsTaskbarOf(Second));
+    CHECK(SideSwitch.IsTaskbarOf(Second));
+    CHECK(!SideSwitch.IsTaskbarOf(First));
+}
+
+/* Both taskbars hide past the edge that the displays share, each mostly on the display of the other */
+static void HideTrays()
+{
+    MainTray.m_Position = ABE_RIGHT;
+    MainTray.m_AutoHideOffset.cx = 38;
+    SideTray.m_Edge = ABE_LEFT;
+    SideTray.m_HideOffset = 38;
+    Get(Trays[0])->Rect = Get(MainSwitch.m_hWnd)->Rect = {1278, 0, 1318, 800};
+    Get(Trays[1])->Rect = Get(SideSwitch.m_hWnd)->Rect = {1242, 0, 1282, 768};
+    CHECK(MonitorFromWindow(Trays[0], 0) == (HMONITOR)2 && MonitorFromWindow(Trays[1], 0) == (HMONITOR)1);
+}
+
 int main()
 {
     HWND First, Second;
@@ -442,6 +477,10 @@ int main()
     MainSwitch.m_Tray = &MainTray;
     SideSwitch.m_Tray = &SideTray;
     SideTray.m_Primary = &MainTray;
+    Roots[(ULONG_PTR)MainSwitch.m_hWnd / 0x10 - 1] = Trays[0];
+    Roots[(ULONG_PTR)SideSwitch.m_hWnd / 0x10 - 1] = Trays[1];
+    Get(MainSwitch.m_hWnd)->Rect = Get(Trays[0])->Rect;
+    Get(SideSwitch.m_hWnd)->Rect = Get(Trays[1])->Rect;
     Place(Trays[0], HWND_TOPMOST);
     Place(Trays[1], HWND_TOPMOST);
 
@@ -458,10 +497,27 @@ int main()
     Second = AddWindow(L"Static", Monitors[1], APP_THREAD, TRUE, NULL);
     Activate(Second);
     CheckTrays(First, Second);
+    TestButtons(First, Second);
     Get(First)->Visible = FALSE;
     Activate(Second);
     CheckTrays(NULL, Second);
     Get(Second)->Visible = FALSE;
+    Activate(Desktop);
+    CheckTrays(NULL, NULL);
+
+    HideTrays();
+    Get(First)->Visible = Get(Second)->Visible = TRUE;
+    Activate(Second);
+    CheckTrays(First, Second);
+    TestButtons(First, Second);
+    Get(First)->Visible = FALSE;
+    Activate(Second);
+    CheckTrays(NULL, Second);
+    Get(Second)->Visible = FALSE;
+    Get(First)->Visible = TRUE;
+    Activate(First);
+    CheckTrays(First, NULL);
+    Get(First)->Visible = FALSE;
     Activate(Desktop);
     CheckTrays(NULL, NULL);
 

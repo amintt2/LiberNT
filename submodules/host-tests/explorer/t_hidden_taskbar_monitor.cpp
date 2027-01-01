@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT host-native tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     A display change while the main taskbar is hidden against a neighbour keeps every taskbar on its display
+ * PURPOSE:     A taskbar hidden against a neighbour, its flyouts and the other taskbars stay on their displays
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -11,8 +11,13 @@
 #define NEIGHBOUR ((HMONITOR)0x20)
 #define MAIN_BAR ((HWND)0x30)
 #define SECOND_BAR ((HWND)0x40)
+#define NOTIFY_AREA ((HWND)0x50)
+#define START_BUTTON ((HWND)0x60)
 #define THICKNESS 48
 
+static CTrayWindow *g_Main;
+static CSecondaryTrayWindow *g_Second;
+static RECT g_Anchor;
 static RECT g_Own, g_Neighbour, g_MainWindow, g_SecondWindow;
 static BOOL g_OwnGone;
 static ULONG g_Created, g_Closed;
@@ -42,11 +47,23 @@ extern "C" {
 BOOL WINAPI EqualRect(const RECT *A, const RECT *B) { return memcmp(A, B, sizeof(*A)) == 0; }
 BOOL WINAPI OffsetRect(RECT *Rect, int X, int Y) { Rect->left += X; Rect->right += X; Rect->top += Y; Rect->bottom += Y; return TRUE; }
 int WINAPI GetSystemMetrics(int) { return 2; }
-BOOL WINAPI GetWindowRect(HWND Window, RECT *Rect) { *Rect = Window == MAIN_BAR ? g_MainWindow : g_SecondWindow; return TRUE; }
-HMONITOR WINAPI MonitorFromWindow(HWND Window, DWORD Flags) { return Pick(Window == MAIN_BAR ? g_MainWindow : g_SecondWindow, Flags); }
+BOOL WINAPI GetWindowRect(HWND Window, RECT *Rect) { *Rect = Window != SECOND_BAR ? g_MainWindow : g_SecondWindow; return TRUE; }
+HMONITOR WINAPI MonitorFromWindow(HWND Window, DWORD Flags) { return Pick(Window != SECOND_BAR ? g_MainWindow : g_SecondWindow, Flags); }
 HMONITOR WINAPI MonitorFromRect(const RECT *Rect, DWORD Flags) { return Pick(*Rect, Flags); }
 LONG WINAPI GetWindowLongW(HWND, int) { return 0; }
-LRESULT WINAPI SendMessageW(HWND, UINT, WPARAM, LPARAM) { return 0; }
+HWND WINAPI GetAncestor(HWND Window, UINT) { return Window == SECOND_BAR ? SECOND_BAR : MAIN_BAR; }
+HWND WINAPI GetParent(HWND) { return MAIN_BAR; }
+
+LRESULT WINAPI SendMessageW(HWND Window, UINT Message, WPARAM wParam, LPARAM lParam)
+{
+    CMessageMap *Map = Window == MAIN_BAR ? (CMessageMap *)g_Main : Window == SECOND_BAR ? (CMessageMap *)g_Second : NULL;
+    LRESULT Result = 0;
+
+    if (Map != NULL && Message == TWM_GETHIDESHIFT)
+        Map->ProcessWindowMessage(Window, Message, wParam, lParam, Result, 0);
+    return Result;
+}
+
 DWORD WINAPI SHGetValueW(HKEY, LPCWSTR, LPCWSTR, LPDWORD, LPVOID, LPDWORD) { return ERROR_FILE_NOT_FOUND; }
 BOOL WINAPI DestroyWindow(HWND Window) { CHECK(Window == SECOND_BAR); ++g_Closed; return TRUE; }
 
@@ -77,6 +94,9 @@ extern "C" DWORD WINAPI GetCurrentThreadId(void) { return 1; }
 extern "C" HANDLE WINAPI GetCurrentProcess(void) { return NULL; }
 extern "C" BOOL WINAPI DeleteObject(HGDIOBJ) { return TRUE; }
 extern "C" BOOL WINAPI FlushInstructionCache(HANDLE, LPCVOID, SIZE_T) { return TRUE; }
+
+VOID TrayNetwork_Toggle(HWND, const RECT *Anchor) { g_Anchor = *Anchor; }
+HRESULT StartMenu2_Popup(HWND, const RECT *Button, UINT, BOOL) { g_Anchor = *Button; return E_FAIL; }
 
 static RECT Beside(UINT Position, const RECT &Own)
 {
@@ -127,6 +147,44 @@ static void ChangeDisplays(CTrayWindow *Tray)
     Tray->UpdateSecondaryTrays();
 }
 
+static void TestPlaces(CTrayWindow *Tray, UINT Position)
+{
+    RECT Place, Shown = Bar(Position, g_Own);
+    BOOL Handled = TRUE;
+
+    CHECK(ShellTrayShownRect(MAIN_BAR, &Place) && EqualRect(&Place, &Shown));
+    CHECK(ShellTrayMonitor(MAIN_BAR) == OWN && ShellTrayMonitor(NOTIFY_AREA) == OWN);
+    CHECK(!ShellTrayShownRect(NULL, &Place));
+
+    ZeroMemory(&g_Anchor, sizeof(g_Anchor));
+    Tray->m_TrayNotify = NOTIFY_AREA;
+    Tray->OnShowNetworkFlyout(TWM_SHOWNETWORKFLYOUT, 0, 0, Handled);
+    Tray->m_TrayNotify = NULL;
+    CHECK(EqualRect(&g_Anchor, &Shown));
+    ZeroMemory(&g_Anchor, sizeof(g_Anchor));
+    Tray->PopupStartMenu(START_BUTTON, FALSE);
+    CHECK(EqualRect(&g_Anchor, &Shown));
+}
+
+/* The second taskbar hides past the same edge from its side */
+static void TestSecondPlaces(CSecondaryTrayWindow *Tray, UINT Position)
+{
+    UINT Edge = Position ^ 2;
+    RECT Place, Shown = Bar(Edge, g_Neighbour);
+    DWORD Was = Tray->m_Edge;
+
+    Tray->m_Edge = Edge;
+    Tray->m_HideOffset = THICKNESS - 2;
+    g_SecondWindow = Shown;
+    OffsetRect(&g_SecondWindow, Tray->GetHideShift().x, Tray->GetHideShift().y);
+    CHECK(MonitorFromWindow(SECOND_BAR, MONITOR_DEFAULTTONEAREST) == OWN);
+    CHECK(ShellTrayShownRect(SECOND_BAR, &Place) && EqualRect(&Place, &Shown));
+    CHECK(ShellTrayMonitor(SECOND_BAR) == NEIGHBOUR);
+    Tray->m_Edge = Was;
+    Tray->m_HideOffset = 0;
+    g_SecondWindow = Bar(Position, g_Neighbour);
+}
+
 static void Edge(UINT Position, BOOL Hidden)
 {
     CComObject<CTrayWindow> Main;
@@ -145,6 +203,8 @@ static void Edge(UINT Position, BOOL Hidden)
     g_TaskbarSettings.sr.Position = Position;
     g_TaskbarSettings.sr.Rect = Bar(Position, g_Own);
     g_TaskbarSettings.sr.Size.cx = g_TaskbarSettings.sr.Size.cy = THICKNESS;
+    g_Main = &Main;
+    g_Second = &Second;
     Main.m_hWnd = MAIN_BAR;
     Main.m_Theme = (HTHEME)1;
     Main.m_AutoHideState = Hidden ? AUTOHIDE_HIDDEN : AUTOHIDE_SHOWN;
@@ -168,6 +228,8 @@ static void Edge(UINT Position, BOOL Hidden)
     CHECK(g_Created == 0 && g_Closed == 0);
     CHECK(Main.m_SecondaryTrayCount == 1 && Main.m_SecondaryTrays[0] == &Second);
     CHECK(EqualRect(&Second.m_rcMonitor, &g_Neighbour));
+    TestPlaces(&Main, Position);
+    TestSecondPlaces(&Second, Position);
 
     /* The display of the main taskbar goes, and the one that stays needs no second taskbar */
     Main.m_SecondaryTrays[0] = &Second;

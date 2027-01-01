@@ -413,6 +413,7 @@ VOID ShellBlendShadow(IN HDC hdc, IN INT x, IN INT y, IN HBITMAP hbm, IN INT Pad
 #define TWM_SETZORDER (WM_USER + 338)
 #define TWM_UPDATESECONDARYTRAYS (WM_USER + 339)
 #define TWM_WINDOWACTIVATED (WM_USER + 340)
+#include "trayplace.h"
 
 extern const GUID IID_IShellDesktopTray;
 
