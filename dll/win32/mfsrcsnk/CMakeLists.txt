@@ -2,10 +2,12 @@ spec2def(mfsrcsnk.dll mfsrcsnk.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     asf_header.c
+    avi_sink.c
     factory.c
     media_sink.c
     media_source.c
     mpeg4_sink.c
+    packet_sink.c
     wave.c)
 
 set_source_files_properties(mfsrcsnk.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/mfsrcsnk.rgs)

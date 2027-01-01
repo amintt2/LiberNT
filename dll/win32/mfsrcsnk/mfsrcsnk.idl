@@ -45,3 +45,10 @@ coclass WAVByteStreamPlugin {}
     uuid(a82e50ba-8e92-41eb-9df2-433f50ec2993)
 ]
 coclass MP3ByteStreamPlugin {}
+
+[
+    helpstring("MF AVI Sink Class Factory"),
+    threading(both),
+    uuid(af4b1274-b78a-4979-aef5-20e78fee102e)
+]
+coclass MFAVISinkClassFactory {}
