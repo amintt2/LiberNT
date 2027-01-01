@@ -344,6 +344,10 @@ typedef struct _DXGK_REDIRECTION_SURFACES_SYNC
 #define DWM_PROP_CAPTION_MINIMIZE     L"LiberNT.Dwm.CaptionMinimize"
 #define DWM_PROP_CAPTION_ROW          L"LiberNT.Dwm.CaptionRow"
 #define DWM_PROP_CAPTION_STATE        L"LiberNT.Dwm.CaptionState"
+/* The WTNCA_* bits that SetWindowThemeAttribute stored */
+#define DWM_PROP_NONCLIENT_OPTIONS    L"LiberNT.UxTheme.NonClientOptions"
+#define DWM_NONCLIENT_NO_TITLE        0x00000001u
+#define DWM_NONCLIENT_NO_ICON         0x00000002u
 #define DWM_CAPTION_PACK(Low, High) \
     ((((ULONG)(Low)) & 0xFFFFu) | ((((ULONG)(High)) & 0xFFFFu) << 16))
 #define DWM_PROP_SHEET_OF_GLASS       L"LiberNT.Dwm.SheetOfGlass"
@@ -498,6 +502,8 @@ DwmScaleBlur(ULONG Radius, ULONG_PTR Scale)
 #define DWM_CHROME_CLASSIC        0x00000400u
 #define DWM_CHROME_DWM_FRAME      0x00000800u
 #define DWM_CHROME_OPAQUE_PAINT   0x00001000u /* see DWM_PROP_OPAQUE_FRAME_PAINT */
+#define DWM_CHROME_NO_TITLE       0x00002000u /* see DWM_PROP_NONCLIENT_OPTIONS */
+#define DWM_CHROME_NO_ICON        0x00004000u
 
 #define DWM_ANIM_MINIMIZE 1u
 #define DWM_ANIM_RESTORE  2u

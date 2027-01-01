@@ -62,6 +62,7 @@ extern ATOM AtomDwmBackdropNcExtendRight;
 extern ATOM AtomDwmBackdropNcExtendBottom;
 extern ATOM AtomDwmFrameAlpha;
 extern ATOM AtomDwmOpaqueFramePaint;
+extern ATOM AtomDwmNonClientOptions;
 extern ATOM AtomDwmResizeOnlyFrame;
 extern ATOM AtomDwmCaptionClose;
 extern ATOM AtomDwmCaptionMaximize;

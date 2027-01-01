@@ -157,7 +157,7 @@ PaintNoRedirectionCaptionPass(HDC Dc, const DWM_WIN *Window, LONG Width, LONG He
             LeftEdge = max(LeftEdge, Btn.right + ButtonGap);
     }
 
-    if (HasSysMenu && !ToolWindow)
+    if (HasSysMenu && !ToolWindow && !(Window->ChromeFlags & DWM_CHROME_NO_ICON))
     {
         INT IconW = GetSystemMetrics(SM_CXSMICON);
         INT IconH = GetSystemMetrics(SM_CYSMICON);
@@ -195,7 +195,7 @@ PaintNoRedirectionCaptionPass(HDC Dc, const DWM_WIN *Window, LONG Width, LONG He
         }
     }
 
-    if (TitleLen > 0 && RightEdge > LeftEdge)
+    if (TitleLen > 0 && RightEdge > LeftEdge && !(Window->ChromeFlags & DWM_CHROME_NO_TITLE))
     {
         RECT TextRect = {LeftEdge, Top, RightEdge, Bottom};
         HGDIOBJ OldFont = Font != NULL ? SelectObject(Dc, Font) : NULL;
@@ -372,7 +372,7 @@ AcquireNoRedirectionCaptionView(const DWM_WIN *Window)
     ULONG LayerKey = Window->LayerFlags & (DWM_WINDOW_ACTIVE | DWM_WINDOW_DARK);
     ULONG ChromeKey = Window->ChromeFlags & (DWM_CHROME_SYSMENU | DWM_CHROME_TOOLWINDOW |
                                              DWM_CHROME_RTL_LAYOUT | DWM_CHROME_MAXIMIZED |
-                                             DWM_CHROME_CLASSIC);
+                                             DWM_CHROME_CLASSIC | DWM_CHROME_NO_TITLE | DWM_CHROME_NO_ICON);
     COLORREF TitleColor = ResolveCaptionTextColor(Window);
     ULONG Oldest = 0;
 

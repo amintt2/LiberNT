@@ -524,6 +524,7 @@ static ATOM *const g_ComposedAtoms[] =
 {
     &AtomDwmFrameAlpha,
     &AtomDwmOpaqueFramePaint,
+    &AtomDwmNonClientOptions,
     &AtomDwmBackdropNcExtend,
     &AtomDwmBackdropNcExtendLeft,
     &AtomDwmBackdropNcExtendRight,
@@ -6941,6 +6942,15 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
                 IntCompositionFrameProperty(w, AtomDwmNcRtlLayout) != 0)
             {
                 Chrome |= DWM_CHROME_RTL_LAYOUT;
+            }
+            if (!ClassicFrame)
+            {
+                ULONG_PTR Options = IntCompositionFrameProperty(w, AtomDwmNonClientOptions);
+
+                if (Options & DWM_NONCLIENT_NO_TITLE)
+                    Chrome |= DWM_CHROME_NO_TITLE;
+                if (Options & DWM_NONCLIENT_NO_ICON)
+                    Chrome |= DWM_CHROME_NO_ICON;
             }
             if (HasCaption && CapHeight > 0)
             {

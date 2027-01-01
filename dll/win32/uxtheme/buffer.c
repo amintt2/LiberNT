@@ -98,7 +98,11 @@ static void clip_to_window(struct paintbuffer *buffer, DWORD flags)
  */
 HRESULT WINAPI BufferedPaintInit(VOID)
 {
+#ifdef __LIBERNT__
+    TRACE("()\n");
+#else
     FIXME("Stub ()\n");
+#endif
     return S_OK;
 }
 
@@ -107,7 +111,11 @@ HRESULT WINAPI BufferedPaintInit(VOID)
  */
 HRESULT WINAPI BufferedPaintUnInit(VOID)
 {
+#ifdef __LIBERNT__
+    TRACE("()\n");
+#else
     FIXME("Stub ()\n");
+#endif
     return S_OK;
 }
 
