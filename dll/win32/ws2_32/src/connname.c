@@ -372,7 +372,7 @@ WSAConnectByNameW(IN SOCKET s,
             break;
     }
 
-    FreeAddrInfoW(Result);
+    freeaddrinfo((LPADDRINFO)Result);
     return WsConnectClose(&Request, ErrorCode);
 }
 
