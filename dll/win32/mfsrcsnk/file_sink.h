@@ -122,6 +122,7 @@ struct media_sink
     BOOL has_start_time;
     BOOL movie_written;
     UINT32 fragment_count;
+    HRESULT write_error; /* a file that is written from start to end cannot repeat a write */
 };
 
 void mp4_put_bytes(struct mp4_buffer *buffer, const void *data, SIZE_T size);

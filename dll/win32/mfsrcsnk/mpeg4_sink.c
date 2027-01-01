@@ -402,20 +402,31 @@ static HRESULT sample_get_decode_time(IMFSample *sample, LONGLONG *time)
     return IMFSample_GetSampleTime(sample, time);
 }
 
+/* After this the next stream_sink_add_sample() cannot fail. */
+static HRESULT stream_sink_reserve_sample(struct stream_sink *stream)
+{
+    struct mp4_sample *samples;
+    SIZE_T capacity;
+
+    if (stream->sample_count < stream->sample_capacity)
+        return S_OK;
+
+    capacity = max(64, stream->sample_capacity * 2);
+    if (!(samples = realloc(stream->samples, capacity * sizeof(*samples))))
+        return E_OUTOFMEMORY;
+    stream->samples = samples;
+    stream->sample_capacity = capacity;
+    return S_OK;
+}
+
 HRESULT stream_sink_add_sample(struct stream_sink *stream, IMFSample *sample, UINT64 offset, UINT32 size, BOOL sync)
 {
-    struct mp4_sample *entry, *samples;
-    SIZE_T capacity;
+    struct mp4_sample *entry;
     UINT32 value;
+    HRESULT hr;
 
-    if (stream->sample_count == stream->sample_capacity)
-    {
-        capacity = max(64, stream->sample_capacity * 2);
-        if (!(samples = realloc(stream->samples, capacity * sizeof(*samples))))
-            return E_OUTOFMEMORY;
-        stream->samples = samples;
-        stream->sample_capacity = capacity;
-    }
+    if (FAILED(hr = stream_sink_reserve_sample(stream)))
+        return hr;
 
     entry = &stream->samples[stream->sample_count++];
     memset(entry, 0, sizeof(*entry));
@@ -939,11 +950,17 @@ static HRESULT media_sink_append(struct media_sink *media_sink, const struct mp4
 
     if (buffer->failed)
         return E_OUTOFMEMORY;
+    if (FAILED(media_sink->write_error))
+        return media_sink->write_error;
     if (!buffer->size)
         return S_OK;
-    if (FAILED(hr = IMFByteStream_Write(media_sink->bytestream, buffer->data, buffer->size, &written)))
-        return hr;
-    return written == buffer->size ? S_OK : E_FAIL;
+    hr = IMFByteStream_Write(media_sink->bytestream, buffer->data, buffer->size, &written);
+    if (SUCCEEDED(hr) && written != buffer->size)
+        hr = E_FAIL;
+    /* Nobody knows how much of it is in the file. */
+    if (FAILED(hr))
+        media_sink->write_error = hr;
+    return hr;
 }
 
 static HRESULT fragment_write_header(struct media_sink *media_sink)
@@ -1052,6 +1069,7 @@ static void mp4_put_traf(struct media_sink *media_sink, struct stream_sink *stre
     mp4_box_end(buffer, traf);
 }
 
+/* The samples stay when this fails before something of the fragment is written. */
 static HRESULT fragment_flush(struct media_sink *media_sink)
 {
     struct mp4_buffer buffer = {0};
@@ -1060,6 +1078,8 @@ static HRESULT fragment_flush(struct media_sink *media_sink)
     SIZE_T moof, box;
     HRESULT hr;
 
+    if (FAILED(media_sink->write_error))
+        return media_sink->write_error;
     if (FAILED(hr = fragment_write_movie(media_sink)))
         return hr;
 
@@ -1071,6 +1091,11 @@ static HRESULT fragment_flush(struct media_sink *media_sink)
     }
     if (!data_size)
         return S_OK;
+
+    /* Writing the boxes moves the decode times of the tracks on, it must not fail halfway. */
+    mp4_buffer_reserve(&buffer, moof_size + 8);
+    if (buffer.failed)
+        return E_OUTOFMEMORY;
 
     moof = mp4_box_begin(&buffer, "moof");
     box = mp4_full_box_begin(&buffer, "mfhd", 0, 0);
@@ -1132,12 +1157,15 @@ static BOOL fragment_is_complete(struct media_sink *media_sink, struct stream_si
 
 static HRESULT fragment_process(struct media_sink *media_sink, struct stream_sink *stream, IMFSample *sample)
 {
+    LONGLONG time, start_time = media_sink->start_time;
+    BOOL has_start_time = media_sink->has_start_time;
+    BOOL sync, has_time, complete;
     struct mp4_buffer output = {0};
-    BOOL sync, has_time;
-    SIZE_T pending_size;
-    LONGLONG time;
     UINT32 value;
     HRESULT hr;
+
+    if (FAILED(media_sink->write_error))
+        return media_sink->write_error;
 
     /* Without decode timestamps the order of storage must be the order of display. */
     has_time = SUCCEEDED(sample_get_decode_time(sample, &time));
@@ -1153,32 +1181,56 @@ static HRESULT fragment_process(struct media_sink *media_sink, struct stream_sin
         return MF_E_INVALID_TIMESTAMP;
     }
 
-    if (SUCCEEDED(hr = mp4_convert_sample(stream, sample, &output, &sync)) && output.size)
+    if (FAILED(hr = mp4_convert_sample(stream, sample, &output, &sync)) || !output.size)
+        goto done;
+    /* Everything that can fail comes before the sample changes the file: the caller may send another one instead. */
+    if (FAILED(hr = stream_sink_reserve_sample(stream)))
+        goto done;
+
+    if (!sync && SUCCEEDED(IMFSample_GetUINT32(sample, &MFSampleExtension_CleanPoint, &value)) && value)
+        sync = TRUE;
+    complete = fragment_is_complete(media_sink, stream, sample, sync, output.size);
+    if (!complete && stream->pending.size)
     {
-        if (!sync && SUCCEEDED(IMFSample_GetUINT32(sample, &MFSampleExtension_CleanPoint, &value)) && value)
-            sync = TRUE;
-        /* The earliest decode time of all tracks in the first fragment, in whatever order they come */
-        if (has_time && (!media_sink->has_start_time || (!media_sink->fragment_count && time < media_sink->start_time)))
+        mp4_buffer_reserve(&stream->pending, output.size);
+        if (stream->pending.failed)
         {
-            media_sink->start_time = time;
-            media_sink->has_start_time = TRUE;
-        }
-        if (fragment_is_complete(media_sink, stream, sample, sync, output.size))
-            hr = fragment_flush(media_sink);
-        if (SUCCEEDED(hr))
-        {
-            pending_size = stream->pending.size;
-            mp4_put_bytes(&stream->pending, output.data, output.size);
-            hr = stream->pending.failed ? E_OUTOFMEMORY : stream_sink_add_sample(stream, sample, 0, output.size, sync);
-            if (FAILED(hr))
-                stream->pending.size = pending_size;
-        }
-        if (SUCCEEDED(hr) && has_time)
-        {
-            stream->last_decode_time = time;
-            stream->has_decode_time = TRUE;
+            /* The samples before this one are still there. */
+            stream->pending.failed = FALSE;
+            hr = E_OUTOFMEMORY;
+            goto done;
         }
     }
+
+    /* The earliest decode time of all tracks in the first fragment, in whatever order they come */
+    if (has_time && (!has_start_time || (!media_sink->fragment_count && time < start_time)))
+    {
+        media_sink->start_time = time;
+        media_sink->has_start_time = TRUE;
+    }
+    if (complete && FAILED(hr = fragment_flush(media_sink)))
+    {
+        media_sink->start_time = start_time;
+        media_sink->has_start_time = has_start_time;
+        goto done;
+    }
+
+    if (stream->pending.size)
+        mp4_put_bytes(&stream->pending, output.data, output.size);
+    else
+    {
+        free(stream->pending.data);
+        stream->pending = output;
+        output.data = NULL;
+    }
+    hr = stream_sink_add_sample(stream, sample, 0, output.size, sync);
+    if (has_time)
+    {
+        stream->last_decode_time = time;
+        stream->has_decode_time = TRUE;
+    }
+
+done:
     free(output.data);
     return hr;
 }

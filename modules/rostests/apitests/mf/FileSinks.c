@@ -6,7 +6,10 @@
  */
 
 #define COBJMACROS
+#define WIN32_NO_STATUS
 #include <apitest.h>
+#include <ndk/rtlfuncs.h>
+#include <apitest_iathook.h>
 #include <initguid.h>
 #include <mfapi.h>
 #include <mferror.h>
@@ -53,6 +56,8 @@ ReadStream(IMFByteStream *Stream)
     memset(Contents, 0, sizeof(Contents));
     hr = IMFByteStream_GetLength(Stream, &Length);
     ok(hr == S_OK && Length <= sizeof(Contents), "the file has %I64u bytes, %#lx\n", Length, hr);
+    if (!Length)
+        return 0;
     IMFByteStream_SetCurrentPosition(Stream, 0);
     hr = IMFByteStream_Read(Stream, Contents, sizeof(Contents), &Read);
     ok(hr == S_OK && Read == Length, "%lu of %I64u bytes were read, %#lx\n", Read, Length, hr);
@@ -947,78 +952,269 @@ CheckTwoTracks(DWORD Size, const PICTURE *Pictures, DWORD Count, DWORD PictureSt
     ok(Big(Track + 56) == 1, "%lu packets\n", Big(Track + 56));
 }
 
+typedef struct _MOVIE
+{
+    IMFByteStream *Stream;
+    IMFMediaSink *Sink;
+    IMFStreamSink *Tracks[2]; /* pictures and sound */
+} MOVIE;
+
+static void
+CloseMovie(MOVIE *Movie)
+{
+    DWORD i;
+
+    for (i = 0; i < 2; i++)
+    {
+        if (Movie->Tracks[i])
+            IMFStreamSink_Release(Movie->Tracks[i]);
+    }
+    if (Movie->Sink)
+    {
+        IMFMediaSink_Shutdown(Movie->Sink);
+        IMFMediaSink_Release(Movie->Sink);
+    }
+    if (Movie->Stream)
+        IMFByteStream_Release(Movie->Stream);
+}
+
+static BOOL
+OpenMovie(MOVIE *Movie)
+{
+    IMFMediaType *Picture = CreateH264Type(), *Wave = CreateSoundType(&MFAudioFormat_AAC, 48000);
+    IMFClockStateSink *Clock;
+    HRESULT hr = E_FAIL;
+    DWORD i;
+
+    memset(Movie, 0, sizeof(*Movie));
+    Movie->Stream = CreateStream();
+    if (Movie->Stream)
+    {
+        hr = MFCreateFMPEG4MediaSink(Movie->Stream, Picture, Wave, &Movie->Sink);
+        ok(hr == S_OK, "MFCreateFMPEG4MediaSink returned %#lx\n", hr);
+        if (FAILED(hr))
+            Movie->Sink = NULL;
+    }
+    IMFMediaType_Release(Picture);
+    IMFMediaType_Release(Wave);
+    if (SUCCEEDED(hr))
+    {
+        for (i = 0; i < 2 && SUCCEEDED(hr); i++)
+            hr = IMFMediaSink_GetStreamSinkByIndex(Movie->Sink, i, &Movie->Tracks[i]);
+        ok(hr == S_OK, "a stream is missing: %#lx\n", hr);
+    }
+    if (SUCCEEDED(hr))
+    {
+        hr = IMFMediaSink_QueryInterface(Movie->Sink, &IID_IMFClockStateSink, (void **)&Clock);
+        ok(hr == S_OK, "no IMFClockStateSink: %#lx\n", hr);
+        if (SUCCEEDED(hr))
+        {
+            hr = IMFClockStateSink_OnClockStart(Clock, 0, 0);
+            ok(hr == S_OK, "OnClockStart returned %#lx\n", hr);
+            IMFClockStateSink_Release(Clock);
+        }
+    }
+    if (FAILED(hr))
+        CloseMovie(Movie);
+    return SUCCEEDED(hr);
+}
+
+/* Times in frames of 40 ms */
+static HRESULT
+SendPicture(MOVIE *Movie, BOOL Key, LONG Shown, LONG Decoded)
+{
+    IMFSample *Sample = CreateH264Sample(Key, Shown, Decoded);
+    HRESULT hr = IMFStreamSink_ProcessSample(Movie->Tracks[0], Sample);
+
+    IMFSample_Release(Sample);
+    return hr;
+}
+
+static HRESULT
+SendSound(MOVIE *Movie, LONG Time)
+{
+    IMFSample *Sample = CreateAacSample((LONGLONG)Time * 400000);
+    HRESULT hr = IMFStreamSink_ProcessSample(Movie->Tracks[1], Sample);
+
+    IMFSample_Release(Sample);
+    return hr;
+}
+
+/* Returns the size of the file, which is complete when BeginFinalize returns. */
+static DWORD
+FinishMovie(MOVIE *Movie)
+{
+    IMFFinalizableMediaSink *Finalizable;
+    HRESULT hr;
+
+    hr = IMFMediaSink_QueryInterface(Movie->Sink, &IID_IMFFinalizableMediaSink, (void **)&Finalizable);
+    ok(hr == S_OK, "no IMFFinalizableMediaSink: %#lx\n", hr);
+    if (FAILED(hr))
+        return 0;
+    hr = IMFFinalizableMediaSink_BeginFinalize(Finalizable, NULL, NULL);
+    ok(hr == S_OK, "BeginFinalize returned %#lx\n", hr);
+    IMFFinalizableMediaSink_Release(Finalizable);
+    return ReadStream(Movie->Stream);
+}
+
 /* The file starts with the earliest decode time, not with the sample that comes first. */
 static void
 Test_TwoTracks(const PICTURE *Pictures, DWORD Count, LONG SoundTime, BOOL SoundFirst, DWORD PictureStart, DWORD SoundStart)
 {
-    IMFMediaType *Picture = CreateH264Type(), *Wave = CreateSoundType(&MFAudioFormat_AAC, 48000);
-    IMFStreamSink *Tracks[2] = { NULL, NULL };
-    IMFByteStream *Stream = CreateStream();
-    IMFFinalizableMediaSink *Finalizable;
-    IMFClockStateSink *Clock;
-    IMFMediaSink *Sink;
-    IMFSample *Sample;
+    MOVIE Movie;
     HRESULT hr;
     DWORD i;
 
-    if (!Stream)
-        goto Done;
-    hr = MFCreateFMPEG4MediaSink(Stream, Picture, Wave, &Sink);
-    ok(hr == S_OK, "MFCreateFMPEG4MediaSink returned %#lx\n", hr);
-    if (FAILED(hr))
-        goto Done;
-    for (i = 0; i < 2 && SUCCEEDED(hr); i++)
-        hr = IMFMediaSink_GetStreamSinkByIndex(Sink, i, &Tracks[i]);
-    ok(hr == S_OK, "a stream is missing: %#lx\n", hr);
-    if (SUCCEEDED(hr))
+    if (!OpenMovie(&Movie))
+        return;
+    for (i = 0; i <= Count; i++)
     {
-        hr = IMFMediaSink_QueryInterface(Sink, &IID_IMFClockStateSink, (void **)&Clock);
-        ok(hr == S_OK, "no IMFClockStateSink: %#lx\n", hr);
-    }
-    if (SUCCEEDED(hr))
-    {
-        hr = IMFClockStateSink_OnClockStart(Clock, 0, 0);
-        ok(hr == S_OK, "OnClockStart returned %#lx\n", hr);
-        IMFClockStateSink_Release(Clock);
-    }
-    if (SUCCEEDED(hr))
-    {
-        for (i = 0; i <= Count; i++)
-        {
-            BOOL IsSound = i == (SoundFirst ? 0 : Count);
-            DWORD Index = i - SoundFirst;
+        DWORD Index = i - SoundFirst;
 
-            if (IsSound)
-                Sample = CreateAacSample((LONGLONG)SoundTime * 400000);
-            else
-                Sample = CreateH264Sample(!(Index % 25), Pictures[Index].Shown, Pictures[Index].Decoded);
-            hr = IMFStreamSink_ProcessSample(Tracks[IsSound], Sample);
-            ok(hr == S_OK, "sample %lu gave %#lx\n", i, hr);
-            IMFSample_Release(Sample);
-        }
-        hr = IMFMediaSink_QueryInterface(Sink, &IID_IMFFinalizableMediaSink, (void **)&Finalizable);
-        ok(hr == S_OK, "no IMFFinalizableMediaSink: %#lx\n", hr);
-        if (SUCCEEDED(hr))
-        {
-            /* The file is complete when this returns. */
-            hr = IMFFinalizableMediaSink_BeginFinalize(Finalizable, NULL, NULL);
-            ok(hr == S_OK, "BeginFinalize returned %#lx\n", hr);
-            IMFFinalizableMediaSink_Release(Finalizable);
-            CheckTwoTracks(ReadStream(Stream), Pictures, Count, PictureStart, SoundStart);
-        }
+        if (i == (SoundFirst ? 0 : Count))
+            hr = SendSound(&Movie, SoundTime);
+        else
+            hr = SendPicture(&Movie, !(Index % 25), Pictures[Index].Shown, Pictures[Index].Decoded);
+        ok(hr == S_OK, "sample %lu gave %#lx\n", i, hr);
     }
-    for (i = 0; i < 2; i++)
+    CheckTwoTracks(FinishMovie(&Movie), Pictures, Count, PictureStart, SoundStart);
+    CloseMovie(&Movie);
+}
+
+typedef void *(__cdecl *REALLOC)(void *, size_t);
+static REALLOC RealRealloc;
+static DWORD FailingCall; /* counts down to the call that fails, 0 for none */
+
+static void * __cdecl
+FailingRealloc(void *Memory, size_t Size)
+{
+    if (FailingCall && !--FailingCall)
+        return NULL;
+    return RealRealloc(Memory, Size);
+}
+
+/* The second fragment has the one picture that completed the first. */
+static void
+CheckSecondFragment(DWORD Size)
+{
+    DWORD Offset, Count = 0;
+
+    for (Offset = 0; Offset + 8 <= Size && Big(Offset) >= 8; Offset += Big(Offset))
     {
-        if (Tracks[i])
-            IMFStreamSink_Release(Tracks[i]);
+        if (memcmp(Contents + Offset + 4, "moof", 4) || ++Count != 2)
+            continue;
+        ok(Big(Offset) == 24 + 64 + 16, "the second fragment header has %lu bytes\n", Big(Offset));
+        if (Big(Offset) != 24 + 64 + 16 || Offset + Big(Offset) > Size)
+            return;
+        ok(Big(Offset + 24 + 40) == 25 * 3600, "the second fragment starts at %lu\n", Big(Offset + 24 + 40));
+        ok(Big(Offset + 24 + 56) == 1, "%lu pictures in the second fragment\n", Big(Offset + 24 + 56));
     }
-    IMFMediaSink_Shutdown(Sink);
-    IMFMediaSink_Release(Sink);
-Done:
-    if (Stream)
-        IMFByteStream_Release(Stream);
-    IMFMediaType_Release(Picture);
-    IMFMediaType_Release(Wave);
+    ok(Count == 2, "%lu fragments\n", Count);
+}
+
+/* A sample that finds no memory leaves no trace: each allocation of the sink fails once. */
+static void
+Test_RejectedSample(BOOL Flush)
+{
+    static const PICTURE Accepted = { 0, 0, 3600, 0 };
+    BOOL Hooked, Rejected = TRUE;
+    DWORD Call, Left, Size;
+    HMODULE Module;
+    MOVIE Movie;
+    HRESULT hr;
+
+    for (Call = 1; Rejected && Call < 32; Call++)
+    {
+        if (!OpenMovie(&Movie))
+            return;
+        if (Flush)
+        {
+            hr = SendPicture(&Movie, TRUE, 0, 0);
+            ok(hr == S_OK, "the first picture gave %#lx\n", hr);
+        }
+        hr = SendSound(&Movie, 2);
+        ok(hr == S_OK, "the sound gave %#lx\n", hr);
+
+        Hooked = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (PCWSTR)Movie.Sink->lpVtbl, &Module);
+        ok(Hooked, "the module of the sink is unknown: %lu\n", GetLastError());
+        if (!Hooked)
+        {
+            CloseMovie(&Movie);
+            return;
+        }
+        if (!RedirectIat(Module, "msvcrt.dll", "realloc", (ULONG_PTR)FailingRealloc, (ULONG_PTR *)&RealRealloc))
+        {
+            FreeLibrary(Module);
+            CloseMovie(&Movie);
+            return;
+        }
+        FailingCall = Call;
+        hr = SendPicture(&Movie, TRUE, Flush ? 25 : 0, Flush ? 25 : 0);
+        Left = FailingCall;
+        FailingCall = 0;
+        RestoreIat(Module, "msvcrt.dll", "realloc", (ULONG_PTR)RealRealloc);
+        FreeLibrary(Module);
+
+        Rejected = !Left;
+        ok(hr == (Rejected ? E_OUTOFMEMORY : S_OK), "allocation %lu: the picture gave %#lx\n", Call, hr);
+        if (Rejected)
+        {
+            /* 40 ms after the sound, which is now the earliest sample */
+            hr = SendPicture(&Movie, TRUE, Flush ? 25 : 3, Flush ? 25 : 3);
+            ok(hr == S_OK, "allocation %lu: the next picture gave %#lx\n", Call, hr);
+        }
+        Size = FinishMovie(&Movie);
+        if (Flush)
+        {
+            CheckTwoTracks(Size, &Accepted, 1, 0, 2 * 1920);
+            CheckSecondFragment(Size);
+        }
+        else
+            CheckTwoTracks(Size, &Accepted, 1, Rejected ? 3600 : 0, Rejected ? 0 : 2 * 1920);
+        CloseMovie(&Movie);
+    }
+    ok(Call > 2 && !Rejected, "%lu allocations, the last one %s\n", Call - 1, Rejected ? "failed" : "did not fail");
+}
+
+static DWORD Writes;
+
+static HRESULT WINAPI
+FailingWrite(IMFByteStream *Stream, const BYTE *Data, ULONG Size, ULONG *Written)
+{
+    Writes++;
+    *Written = 0;
+    return HRESULT_FROM_WIN32(ERROR_DISK_FULL);
+}
+
+/* After a failed write nobody knows the end of the file: nothing may follow. */
+static void
+Test_FailedWrite(void)
+{
+    const IMFByteStreamVtbl *Original;
+    IMFByteStreamVtbl Failing;
+    MOVIE Movie;
+    HRESULT hr;
+
+    if (!OpenMovie(&Movie))
+        return;
+    hr = SendPicture(&Movie, TRUE, 0, 0);
+    ok(hr == S_OK, "the first picture gave %#lx\n", hr);
+    hr = SendSound(&Movie, 2);
+    ok(hr == S_OK, "the sound gave %#lx\n", hr);
+
+    Original = Movie.Stream->lpVtbl;
+    Failing = *Original;
+    Failing.Write = FailingWrite;
+    Writes = 0;
+    Movie.Stream->lpVtbl = &Failing;
+    hr = SendPicture(&Movie, TRUE, 25, 25);
+    ok(hr == HRESULT_FROM_WIN32(ERROR_DISK_FULL), "the picture gave %#lx\n", hr);
+    hr = SendPicture(&Movie, TRUE, 50, 50);
+    ok(hr == HRESULT_FROM_WIN32(ERROR_DISK_FULL), "the next picture gave %#lx\n", hr);
+    FinishMovie(&Movie);
+    ok(Writes == 1, "%lu writes\n", Writes);
+    Movie.Stream->lpVtbl = (IMFByteStreamVtbl *)Original;
+    CloseMovie(&Movie);
 }
 
 static void
@@ -1069,6 +1265,9 @@ START_TEST(FileSinks)
         Test_ReorderedFragment();
         Test_ReorderedWithoutDecodeTime();
         Test_FragmentStart();
+        Test_RejectedSample(FALSE);
+        Test_RejectedSample(TRUE);
+        Test_FailedWrite();
         MFShutdown();
     }
     CoUninitialize();
