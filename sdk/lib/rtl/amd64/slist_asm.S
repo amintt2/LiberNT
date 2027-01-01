@@ -15,7 +15,6 @@
  */
 #define ENTRY_MASK -16
 #define SEQUENCE_MASK -65536
-#define HEADER_TYPE 1
 #define DEPTH_AND_SEQUENCE_ONE HEX(20001)
 
 .code64
@@ -33,7 +32,7 @@ GLOBAL_LABEL ExpInterlockedPushEntrySList
     mov r9, rdx
     mov rax, [r8]
     mov rdx, [r8 + 8]
-    lea rcx, [r9 + HEADER_TYPE]
+    mov rcx, r9
 PushRetry:
     mov r10, rdx
     and r10, ENTRY_MASK
@@ -75,7 +74,6 @@ PopRetry:
     lea rbx, [rax - 1]
 GLOBAL_LABEL ExpInterlockedPopEntrySListFault
     mov rcx, [r9]
-    or rcx, HEADER_TYPE
     lock cmpxchg16b [r8]
 GLOBAL_LABEL ExpInterlockedPopEntrySListEnd
     jnz PopRetry
@@ -97,7 +95,7 @@ GLOBAL_LABEL ExpInterlockedFlushSList
     mov r8, rcx
     mov rax, [r8]
     mov rdx, [r8 + 8]
-    mov ecx, HEADER_TYPE
+    xor ecx, ecx
 FlushRetry:
     mov r9, rdx
     and r9, ENTRY_MASK
