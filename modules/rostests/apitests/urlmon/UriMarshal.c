@@ -13,12 +13,25 @@
 
 static const WCHAR Url[] = L"http://example.com/path?query";
 
-static VOID
-Rewind(IStream *Stream)
+static HRESULT
+SeekTo(IStream *Stream, ULONG Position)
 {
-    LARGE_INTEGER Zero = { { 0 } };
+    LARGE_INTEGER Offset;
 
-    IStream_Seek(Stream, Zero, STREAM_SEEK_SET, NULL);
+    Offset.QuadPart = Position;
+    return IStream_Seek(Stream, Offset, STREAM_SEEK_SET, NULL);
+}
+
+static VOID
+WriteSecret(IStream *Stream, const BYTE *Secret)
+{
+    ULONG Done = 0;
+    HRESULT Result;
+
+    Result = SeekTo(Stream, SECRET_OFFSET);
+    ok(Result == S_OK, "Seek: 0x%lx\n", Result);
+    Result = IStream_Write(Stream, Secret, sizeof(GUID), &Done);
+    ok(Result == S_OK && Done == sizeof(GUID), "Write: 0x%lx, %lu\n", Result, Done);
 }
 
 static ULONG
@@ -56,15 +69,15 @@ CreateTarget(IMarshal *Source, IUri *Uri)
     return Target;
 }
 
+/* Secret replaces the one of this process, NULL leaves the stream as it is */
 static VOID
-TestStream(IUri *Uri, IMarshal *Source, BOOL Forged, BOOL Release)
+TestStream(IUri *Uri, IMarshal *Source, const BYTE *Secret, BOOL Release)
 {
-    static const BYTE Secrets[][sizeof(GUID)] = { { 0 }, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 } };
-    LARGE_INTEGER Offset = { { SECRET_OFFSET } };
-    ULONG References = GetReferences(Uri), Index;
+    BYTE Original[sizeof(GUID)];
+    ULONG References = GetReferences(Uri), Now, Done = 0;
     IMarshal *Target;
     IStream *Stream;
-    IUri *Copy;
+    IUri *Copy = NULL;
     HRESULT Result;
 
     Result = CreateStreamOnHGlobal(NULL, TRUE, &Stream);
@@ -73,43 +86,53 @@ TestStream(IUri *Uri, IMarshal *Source, BOOL Forged, BOOL Release)
         return;
     Result = IMarshal_MarshalInterface(Source, Stream, &IID_IUri, Uri, MSHCTX_INPROC, NULL, MSHLFLAGS_NORMAL);
     ok(Result == S_OK, "MarshalInterface: 0x%lx\n", Result);
+    if (FAILED(Result))
+    {
+        IStream_Release(Stream);
+        return;
+    }
     ok(GetReferences(Uri) == References + 1, "the stream has no reference\n");
 
-    for (Index = 0; Index < (Forged ? ARRAYSIZE(Secrets) : 1); Index++)
+    Result = SeekTo(Stream, SECRET_OFFSET);
+    ok(Result == S_OK, "Seek: 0x%lx\n", Result);
+    Result = IStream_Read(Stream, Original, sizeof(Original), &Done);
+    ok(Result == S_OK && Done == sizeof(Original), "Read: 0x%lx, %lu\n", Result, Done);
+    if (Secret)
+        WriteSecret(Stream, Secret);
+
+    Target = CreateTarget(Source, Uri);
+    if (Target)
     {
-        if (Forged)
-        {
-            IStream_Seek(Stream, Offset, STREAM_SEEK_SET, NULL);
-            IStream_Write(Stream, Secrets[Index], sizeof(Secrets[Index]), NULL);
-        }
-        Rewind(Stream);
-        Target = CreateTarget(Source, Uri);
-        if (!Target)
-            continue;
-        Copy = NULL;
+        Result = SeekTo(Stream, 0);
+        ok(Result == S_OK, "Seek: 0x%lx\n", Result);
         if (Release)
             Result = IMarshal_ReleaseMarshalData(Target, Stream);
         else
             Result = IMarshal_UnmarshalInterface(Target, Stream, &IID_IUri, (void **)&Copy);
-        if (Forged)
-        {
-            ok(Result == (Release ? S_OK : E_UNEXPECTED) && !Copy, "forged %lu, release %d: 0x%lx, %p\n", Index, Release, Result, Copy);
-            ok(GetReferences(Uri) == References + 1, "forged %lu, release %d: the pointer was used\n", Index, Release);
-        }
+        if (Secret)
+            ok(Result == (Release ? S_OK : E_UNEXPECTED) && !Copy, "forged %u, release %d: 0x%lx, %p\n", Secret[0], Release, Result, Copy);
         else
-        {
             ok(Result == S_OK && (Release || Copy), "release %d: 0x%lx, %p\n", Release, Result, Copy);
-            ok(GetReferences(Uri) == References, "release %d: wrong number of references\n", Release);
-            if (Copy)
-                CheckUrl(Copy);
-        }
         if (Copy)
+        {
+            CheckUrl(Copy);
             IUri_Release(Copy);
+        }
         IMarshal_Release(Target);
     }
-    /* Nobody has taken the reference of a forged stream */
-    while (GetReferences(Uri) > References)
-        IUri_Release(Uri);
+
+    Now = GetReferences(Uri);
+    ok(Now == References + (Secret ? 1 : 0), "forged %d, release %d: %lu references, %lu before\n", Secret != NULL, Release, Now, References);
+    if (Now == References + 1)
+    {
+        /* The stream still has its reference: give it back once, with the true secret */
+        WriteSecret(Stream, Original);
+        Result = SeekTo(Stream, 0);
+        ok(Result == S_OK, "Seek: 0x%lx\n", Result);
+        Result = IMarshal_ReleaseMarshalData(Source, Stream);
+        ok(Result == S_OK, "ReleaseMarshalData: 0x%lx\n", Result);
+        ok(GetReferences(Uri) == References, "the reference is not given back\n");
+    }
     IStream_Release(Stream);
 }
 
@@ -135,9 +158,12 @@ TestComStream(IUri *Uri)
 
 START_TEST(UriMarshal)
 {
+    static const BYTE Secrets[][sizeof(GUID)] = { { 0 }, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 } };
     IMarshal *Source = NULL;
     IUri *Uri = NULL;
     HRESULT Result;
+    ULONG Index;
+    BOOL Release;
 
     CoInitialize(NULL);
     Result = CreateUri(Url, 0, 0, &Uri);
@@ -148,10 +174,12 @@ START_TEST(UriMarshal)
         ok(Result == S_OK, "IMarshal: 0x%lx\n", Result);
         if (Source)
         {
-            TestStream(Uri, Source, FALSE, FALSE);
-            TestStream(Uri, Source, FALSE, TRUE);
-            TestStream(Uri, Source, TRUE, FALSE);
-            TestStream(Uri, Source, TRUE, TRUE);
+            for (Release = FALSE; Release <= TRUE; Release++)
+            {
+                TestStream(Uri, Source, NULL, Release);
+                for (Index = 0; Index < ARRAYSIZE(Secrets); Index++)
+                    TestStream(Uri, Source, Secrets[Index], Release);
+            }
             IMarshal_Release(Source);
         }
         TestComStream(Uri);
