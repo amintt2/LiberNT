@@ -113,6 +113,10 @@ AfdCancelRequest(PAFD_FCB FCB, PIRP Irp, AFD_LIST Kind)
         return;
 
     RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
+
+    /* The last one takes its deadline along. The timer of a closed socket stays */
+    if (Kind == AfdTimedDisconnects && FCB->DisconnectDeadline && IsListEmpty(&FCB->PendingIrpList[Kind]))
+        AfdDropDeadline(FCB);
     if (Kind == AfdSends)
         AfdCancelSend(FCB, Irp);
     else

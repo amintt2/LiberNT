@@ -107,10 +107,11 @@ Bytes(const KIND *Kind)
     {
         Connection->PeerBytes = "0123456789";
         Connection->HoldDisconnects = TRUE;
-        HOST_CHECK(Disconnect(Socket, AFD_DISCONNECT_SEND) == STATUS_SUCCESS);
+        StartDisconnect(&Call, Socket, AFD_DISCONNECT_SEND, 0);
         HOST_CHECK(Offered(Connection, Kind, "bye"));
         HOST_CHECK(Ask(Socket, Kind->Set, "late", 4, NULL, 0, &Information) == STATUS_INVALID_PARAMETER);
         FinishDisconnect(Connection, STATUS_SUCCESS);
+        HOST_CHECK(Done(&Call) == STATUS_SUCCESS);
     }
 
     HOST_CHECK(Ask(Socket, Kind->Get, NULL, 0, Data, 4, &Information) == STATUS_BUFFER_TOO_SMALL && Information == 0 && !Data[0]);

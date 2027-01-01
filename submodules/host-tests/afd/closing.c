@@ -366,11 +366,14 @@ static VOID
 LateTransport(VOID)
 {
     PTEST_SOCKET Socket = ConnectedSocket(0);
+    CALL Call;
 
     Socket->HoldDisconnects = Socket->KeepWhenCancelled = TRUE;
-    HOST_CHECK(Disconnect(Socket, AFD_DISCONNECT_SEND) == STATUS_SUCCESS && Socket->Disconnecting);
+    StartDisconnect(&Call, Socket, AFD_DISCONNECT_SEND, 0);
+    HOST_CHECK(IsWaiting(&Call) && Socket->Disconnecting);
     Arrive(Socket, "abc", 3);
     CleanUp(Socket);
+    HOST_CHECK(Done(&Call) == STATUS_CANCELLED);
     HOST_CHECK(Socket->Disconnecting && Held(Socket));
     Socket->HoldDisconnects = Socket->KeepWhenCancelled = FALSE;
     FinishDisconnect(Socket, STATUS_CANCELLED);

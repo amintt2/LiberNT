@@ -68,6 +68,7 @@ typedef enum _AFD_LIST
     AfdListens,     /* For a peer to be told of */
     AfdAcceptsData, /* On a socket that was accepted into, for its first data */
     AfdDisconnects,
+    AfdTimedDisconnects,
     AfdAddressChanges,
     AfdListCount
 } AFD_LIST;
@@ -215,6 +216,7 @@ struct _AFD_FCB
     USHORT DisconnectFlags; /* TDI_DISCONNECT_* */
     BOOLEAN BackgroundDisconnect;
     LARGE_INTEGER DisconnectTimeout;
+    BOOLEAN DisconnectDeadline; /* The timer runs for the timed disconnects, not for a closed socket */
     KTIMER DisconnectTimer;
     KDPC DisconnectDpc;
     PIO_WORKITEM DisconnectWorkItem;

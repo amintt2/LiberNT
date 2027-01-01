@@ -50,9 +50,10 @@ AfdReleaseSocket(PAFD_FCB FCB)
 }
 
 /* The timer has a reference of its own to the socket, which goes to the worker when the time is over */
-static VOID
+VOID
 AfdDropDeadline(PAFD_FCB FCB)
 {
+    FCB->DisconnectDeadline = FALSE;
     if (KeCancelTimer(&FCB->DisconnectTimer) || KeRemoveQueueDpc(&FCB->DisconnectDpc))
         ObDereferenceObjectDeferDelete(FCB->FileObject);
 }
@@ -66,11 +67,18 @@ AfdSetDeadline(PAFD_FCB FCB, LARGE_INTEGER DueTime)
 }
 
 static VOID
+AfdEndDisconnects(PAFD_FCB FCB, NTSTATUS Status)
+{
+    AfdEndWaiting(FCB, AfdDisconnects, Status);
+    AfdEndWaiting(FCB, AfdTimedDisconnects, Status);
+}
+
+static VOID
 AfdFinishEnd(PAFD_FCB FCB, NTSTATUS Status)
 {
     FCB->DisconnectPending = FALSE;
     AfdDropDeadline(FCB);
-    AfdEndWaiting(FCB, AfdDisconnects, Status);
+    AfdEndDisconnects(FCB, Status);
     AfdReleaseSocket(FCB);
 }
 
@@ -193,7 +201,7 @@ AfdAbortConnection(PAFD_FCB FCB, BOOLEAN TellPeer)
     AfdFailWaiting(FCB, AfdReceives, STATUS_CONNECTION_ABORTED);
     AfdFailWaiting(FCB, AfdUrgentReceives, STATUS_LOCAL_DISCONNECT);
     AfdEndWaiting(FCB, AfdSends, STATUS_LOCAL_DISCONNECT);
-    AfdEndWaiting(FCB, AfdDisconnects, STATUS_CANCELLED);
+    AfdEndDisconnects(FCB, STATUS_CANCELLED);
 
     /* The transport takes one request at a time, the abort follows when it has given the graceful end back */
     if (FCB->DisconnectRequest.Irp)
@@ -256,7 +264,11 @@ AfdDrainTimeoutWorker(PDEVICE_OBJECT DeviceObject, PVOID Context)
         if (FCB->CleanedUp)
             AfdAbortConnection(FCB, TRUE);
         else
-            AfdEndWaiting(FCB, AfdDisconnects, STATUS_SUCCESS);
+        {
+            /* One that is being cancelled can stay in the list, but whoever comes now needs a new deadline */
+            FCB->DisconnectDeadline = FALSE;
+            AfdEndWaiting(FCB, AfdTimedDisconnects, STATUS_SUCCESS);
+        }
     }
     AfdUnlock(FCB);
     ObDereferenceObjectDeferDelete(FileObject);
@@ -291,8 +303,8 @@ AfdStopReceiving(PAFD_FCB FCB)
         FCB->ReceiveShutdown = TRUE;
 }
 
-/* The request is given only if its caller wants to wait for the end. It is no longer the caller's own if that is what happens, which
-   is what the return value says */
+/* The request is given only if its caller wants to know how it ends. It is no longer the caller's own if it waits, which is what the
+   return value says. Without a timeout it does not wait for data in front of the end, only for the transport's answer to the end */
 static BOOLEAN
 AfdStopSending(PAFD_FCB FCB, PIRP Irp, LARGE_INTEGER Timeout, PNTSTATUS Status)
 {
@@ -310,11 +322,17 @@ AfdStopSending(PAFD_FCB FCB, PIRP Irp, LARGE_INTEGER Timeout, PNTSTATUS Status)
         FCB->DisconnectFlags = TDI_DISCONNECT_RELEASE;
         FCB->DisconnectTimeout = Timeout;
     }
+    if (!Timeout.QuadPart && (!First || AfdSendsLeft(FCB)))
+        Irp = NULL;
     if (Irp)
     {
-        if (IsListEmpty(&FCB->PendingIrpList[AfdDisconnects]))
+        /* The first deadline counts for all that have one. A request without one does not end with it */
+        if (Timeout.QuadPart && !FCB->DisconnectDeadline)
+        {
             AfdSetDeadline(FCB, Timeout);
-        *Status = AfdWaitInList(FCB, Irp, AfdDisconnects);
+            FCB->DisconnectDeadline = TRUE;
+        }
+        *Status = AfdWaitInList(FCB, Irp, Timeout.QuadPart ? AfdTimedDisconnects : AfdDisconnects);
     }
     if (First && !AfdSendsLeft(FCB))
         EndStatus = AfdSendEnd(FCB);
@@ -372,7 +390,7 @@ AfdDisconnect(PIRP Irp, PIO_STACK_LOCATION IrpSp)
         if (Request.DisconnectType & AFD_DISCONNECT_RECV)
             AfdStopReceiving(FCB);
         if ((Request.DisconnectType & AFD_DISCONNECT_SEND) &&
-            AfdStopSending(FCB, Request.Timeout.QuadPart ? Irp : NULL, Request.Timeout, &Status))
+            AfdStopSending(FCB, Irp, Request.Timeout, &Status))
         {
             AfdUnlock(FCB);
             return Status;
