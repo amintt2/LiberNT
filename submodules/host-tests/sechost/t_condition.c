@@ -263,8 +263,28 @@ static void TestNesting(void)
     HOST_CHECK(!Show(Data, 60000, Printed));
 }
 
+static void TestSections(void)
+{
+    static const struct
+    {
+        PCWSTR Text;
+        ULONG End;
+    } Texts[] =
+    {
+        {L"", 0}, {L"BA", 2}, {L"BAG:BA", 3}, {L":", 0}, {L"(A;;GA;;;WD)S:(AU;;GA;;;WD)", 13},
+        {L"(XA;;GA;;;WD;(Title=={\"A:B\"}))S:P", 31}, {L"(XA;;GA;;;WD;(Title==\"):S:(\"))S:", 31},
+        {L"(XA;;GA;;;WD;(a==\"(\"))S:", 23}, {L"(XA;;GA;;;WD;(a:b==1))S:", 23}, {L"PAI(A;;GA;;;WD)", 15},
+        {L"(A;;GA;;;WD))S:", 14}, {L"((A;;GA;;;WD)S:", 15}, {L"(a\"S:", 5}, {L"\"S:", 2},
+    };
+    ULONG Index;
+
+    for (Index = 0; Index < _countof(Texts); Index++)
+        HOST_CHECK(FindSectionEnd(Texts[Index].Text) == Texts[Index].Text + Texts[Index].End);
+}
+
 int main(void)
 {
+    TestSections();
     TestText();
     TestBytes();
     TestDamage();

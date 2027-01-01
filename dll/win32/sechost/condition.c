@@ -894,3 +894,26 @@ PrintCondition(
         SetLastError(ERROR_INVALID_ACL);
     return Result;
 }
+
+PCWSTR
+FindSectionEnd(
+    _In_ PCWSTR Text)
+{
+    BOOL Quoted = FALSE;
+    ULONG Depth = 0;
+
+    for (; *Text != UNICODE_NULL; Text++)
+    {
+        if (*Text == L'"')
+            Quoted = !Quoted && Depth != 0;
+        else if (Quoted)
+            continue;
+        else if (*Text == L'(')
+            Depth++;
+        else if (*Text == L')' && Depth != 0)
+            Depth--;
+        else if (*Text == L':' && Depth == 0)
+            break;
+    }
+    return Text;
+}

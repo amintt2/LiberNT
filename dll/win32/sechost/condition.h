@@ -38,6 +38,11 @@ ParseCondition(
     _Out_opt_ PBYTE Buffer,
     _Out_ PDWORD Size);
 
+/* The colon after the letter of the next section, or the end; colons in parentheses and quotes do not count */
+PCWSTR
+FindSectionEnd(
+    _In_ PCWSTR Text);
+
 BOOL
 PrintCondition(
     _In_reads_bytes_(Size) const BYTE *Data,
