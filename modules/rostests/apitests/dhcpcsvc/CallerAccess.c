@@ -13,6 +13,7 @@
 #include <iptypes.h>
 #include <iphlpapi.h>
 #include <dhcpcsvc_c.h>
+#include <disposable.h>
 
 /* No adapter has this name or index, so a call that is let through changes nothing */
 static WCHAR MissingAdapter[] = L"{5D3A1C52-0C0E-4B6B-9B0E-6E1F4C7A9D21}";
@@ -205,6 +206,9 @@ TestCaller(PCSTR Caller, DWORD ChangeError)
     ok(Error == ERROR_FILE_NOT_FOUND, "%s: the query returned %lu\n", Caller, Error);
 
     TestParams(Caller, MissingAdapter, ERROR_FILE_NOT_FOUND);
+    /* A service without the checks crashes with the lock held */
+    if (!IsDisposableMachine())
+        return;
     if (FindLeasedAdapter(Leased, RTL_NUMBER_OF(Leased)))
         TestParams(Caller, Leased, ERROR_SUCCESS);
     else
