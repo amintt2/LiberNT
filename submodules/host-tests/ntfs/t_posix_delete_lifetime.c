@@ -118,7 +118,10 @@ VOID NtfsAddTunnelName(PVolumeContextBlock VolCB, PNTFS_TUNNEL_NAME Tunnel) { }
 VOID NtfsEvictCachedRecord(PVolumeContextBlock VolCB, PCWSTR Name, USHORT Length, BOOLEAN Freed) { }
 VOID NtfsEvictCachedRecordsOfFile(PVolumeContextBlock VolCB, ULONGLONG FileReference) { }
 VOID NtfsRecordNameMissing(PVolumeContextBlock VolCB, PCWSTR Name, USHORT Length) { }
-VOID NtfsReportFileChange(PVolumeContextBlock VolCB, PFileContextBlock FileCB, ULONG Filter, ULONG Action) { }
+VOID NtfsReportFileChange(PVolumeContextBlock VolCB, PFileContextBlock FileCB, ULONG Filter, ULONG Action,
+                          PFILE_NOTIFY_EXTENDED_INFORMATION Removed) { }
+VOID NtfsQueryNotifyDetails(PVolumeContextBlock VolCB, PFileContextBlock FileCB,
+                            PFILE_NOTIFY_EXTENDED_INFORMATION Details) { }
 VOID NtfsUsnNoteDelete(PVolumeContextBlock VolCB, ULONGLONG FileReference, BOOLEAN Last) { HOST_CHECK(FileReference == REFERENCE); }
 VOID NtfsSetLinkDeletePending(PFileContextBlock FileCB, BOOLEAN DeletePending) { FileCB->DeletePending = DeletePending; }
 
