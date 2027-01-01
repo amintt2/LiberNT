@@ -32,6 +32,9 @@ int ros_dbg_log(enum __wine_debug_class cls, struct __wine_debug_channel *channe
     return 0;
 }
 
+const char *wine_dbgstr_an(const char *s, int n) { (void)s; (void)n; return ""; }
+const char *wine_dbgstr_wn(const WCHAR *s, int n) { (void)s; (void)n; return ""; }
+
 #include "dll/win32/rpcrt4/ndr_marshall.c"
 #undef timeval
 
@@ -221,6 +224,12 @@ static void TestVariance(void)
     Memory = NULL;
     Error = Run(NdrConformantVaryingArrayUnmarshall, &Memory, Varying, TRUE);
     Check(Error == RPC_S_INVALID_BOUND, "a length above the data", Error);
+    Data[2] = Stack[1] = 0;
+    Start(FALSE, TRUE, Stack, 12);
+    Memory = NULL;
+    Error = Run(NdrConformantVaryingArrayUnmarshall, &Memory, Varying, TRUE);
+    Check(!Error && Memory && Stub.Buffer == Stub.BufferEnd, "a varying array without elements", Error);
+    Data[2] = 4;
 
     /* Offset and length together are 3 in 32 bits */
     Stack[1] = 4;
@@ -324,6 +333,219 @@ static void TestConformantStruct(void)
     Check(Error == RPC_S_INVALID_BOUND, "a simple struct with a count above the array", Error);
 }
 
+/* Union with 8 bytes behind a switch of 4 bytes and padding: LONG, HYPER, unique pointer to LONG, empty default */
+static const UCHAR Sized[] =
+{
+    FC_ENCAPSULATED_UNION, 0x80 | FC_ULONG, S(8), S(3), L(1), S(0x8008), L(2), S(0x800b), L(3), S(4), S(0),
+    FC_UP, FC_SIMPLE_POINTER, FC_LONG, FC_PAD
+};
+
+static void CheckSize(NDR_MEMORYSIZE Routine, const UCHAR *Format, BOOL Robust, void *Stack, ULONG Fixed,
+                      ULONG Referent, ULONG Wire, const char *What)
+{
+    ULONG Size = 0;
+    int Error;
+
+    Start(FALSE, Robust, Stack, Wire);
+    if ((Error = setjmp(Raised)) == 0)
+        Size = Routine(&Stub, Format);
+    Check(!Error && Size == Fixed, What, Error);
+    Check(!Error && Stub.MemorySize == Fixed + Referent, What, Error);
+    Check(!Error && Stub.Buffer == Stub.BufferStart + Wire, What, Error);
+    NdrCorrelationFree(&Stub);
+}
+
+static void TestUnionSize(void)
+{
+    static const UCHAR Legacy[] =
+    {
+        FC_NON_ENCAPSULATED_UNION, FC_ULONG, TOP_ULONG, 0, S(0), S(2),
+        S(8), S(2), L(1), S(0x8008), L(2), S(0x800b), S(0)
+    };
+    static const UCHAR InStruct[] =
+    {
+        FC_BOGUS_STRUCT, 7, S(24), S(0), S(0), FC_EMBEDDED_COMPLEX, 0, S(6), FC_LONG, FC_STRUCTPAD4, FC_END, FC_PAD,
+        FC_ENCAPSULATED_UNION, 0x80 | FC_ULONG, S(8), S(1), L(1), S(0x8008), S(0)
+    };
+    ULONG Stack = 1, *Target;
+    UCHAR *Memory;
+    int Error;
+
+    memset(Data, 0, sizeof(Data));
+    Data[0] = 1; Data[1] = 77; Data[2] = 88;
+    CheckSize(NdrEncapsulatedUnionMemorySize, Sized, TRUE, NULL, 16, 0, 8, "the size of a LONG arm");
+    CheckSize(NdrNonEncapsulatedUnionMemorySize, Legacy, FALSE, &Stack, 8, 0, 8, "the size of a LONG arm, legacy");
+    Start(FALSE, FALSE, &Stack, 8);
+    Memory = NULL;
+    Error = Run(NdrNonEncapsulatedUnionUnmarshall, &Memory, Legacy, TRUE);
+    Check(!Error && Memory && *(ULONG *)Memory == 77, "a union with a legacy descriptor", Error);
+    Start(FALSE, TRUE, NULL, 12);
+    Memory = NULL;
+    Error = Run(NdrComplexStructUnmarshall, &Memory, InStruct, TRUE);
+    Check(!Error && Memory && *(ULONG *)(Memory + 8) == 77 && *(ULONG *)(Memory + 16) == 88,
+          "a field behind a union in a struct", Error);
+
+    Data[0] = 2;
+    CheckSize(NdrEncapsulatedUnionMemorySize, Sized, TRUE, NULL, 16, 0, 16, "the size of a HYPER arm");
+    CheckSize(NdrNonEncapsulatedUnionMemorySize, Legacy, FALSE, &Stack, 8, 0, 16, "the size of a HYPER arm, legacy");
+    Data[0] = 9;
+    CheckSize(NdrEncapsulatedUnionMemorySize, Sized, TRUE, NULL, 16, 0, 4, "the size of an empty default arm");
+    CheckSize(NdrNonEncapsulatedUnionMemorySize, Legacy, FALSE, &Stack, 8, 0, 4, "the size of an empty default arm, legacy");
+
+    Data[0] = 3; Data[1] = 0;
+    CheckSize(NdrEncapsulatedUnionMemorySize, Sized, TRUE, NULL, 16, 0, 8, "the size of a null pointer arm");
+    Start(FALSE, TRUE, NULL, 8);
+    Memory = NULL;
+    Error = Run(NdrEncapsulatedUnionUnmarshall, &Memory, Sized, TRUE);
+    Check(!Error && Memory && !*(void **)(Memory + 8), "a null pointer arm", Error);
+    Data[1] = 0x20000;
+    CheckSize(NdrEncapsulatedUnionMemorySize, Sized, TRUE, NULL, 16, 4, 12, "the size of a pointer arm");
+    Start(FALSE, TRUE, NULL, 12);
+    Memory = NULL;
+    Error = Run(NdrEncapsulatedUnionUnmarshall, &Memory, Sized, TRUE);
+    Target = !Error && Memory ? *(ULONG **)(Memory + 8) : NULL;
+    Check(Target && *Target == 88, "a pointer arm", Error);
+}
+
+/* Stubs without /robust have descriptors of four bytes and no flags */
+static void TestLegacy(void)
+{
+    static const UCHAR Array[] = { FC_CARRAY, 0, S(1), TOP_ULONG, 0, S(0), FC_BYTE, FC_END };
+    static const UCHAR Varying[] = { FC_CVARRAY, 0, S(1), TOP_ULONG, 0, S(0), TOP_ULONG, 0, S(4), FC_BYTE, FC_END };
+    static const UCHAR WithArray[] =
+    {
+        FC_BOGUS_STRUCT, 3, S(4), S(6), S(0), FC_LONG, FC_END,
+        FC_CARRAY, 0, S(1), FC_ULONG, 0, S(-4), FC_BYTE, FC_END
+    };
+    ULONG Stack[2] = { 8, 4 };
+    UCHAR *Memory;
+    int Error;
+
+    memset(Data, 0, sizeof(Data));
+    Data[0] = 8; Data[1] = 0x04030201;
+    Start(FALSE, FALSE, Stack, 12);
+    Memory = NULL;
+    Error = Run(NdrConformantArrayUnmarshall, &Memory, Array, TRUE);
+    Check(!Error && Memory && Memory[3] == 4 && Stub.Buffer == Stub.BufferEnd, "a legacy array", Error);
+    Data[1] = 0; Data[2] = 4; Data[3] = 0x04030201;
+    Start(FALSE, FALSE, Stack, 16);
+    Memory = NULL;
+    Error = Run(NdrConformantVaryingArrayUnmarshall, &Memory, Varying, TRUE);
+    Check(!Error && Memory && Memory[3] == 4 && Stub.Buffer == Stub.BufferEnd, "a legacy varying array", Error);
+    Data[2] = Stack[1] = 0;
+    Start(FALSE, FALSE, Stack, 12);
+    Memory = NULL;
+    Error = Run(NdrConformantVaryingArrayUnmarshall, &Memory, Varying, TRUE);
+    Check(!Error && Memory && Stub.Buffer == Stub.BufferEnd, "a legacy varying array without elements", Error);
+
+    Data[0] = Data[1] = 4; Data[2] = 0x04030201;
+    Start(FALSE, FALSE, NULL, 12);
+    Memory = NULL;
+    Error = Run(NdrComplexStructUnmarshall, &Memory, WithArray, TRUE);
+    Check(!Error && Memory && Memory[7] == 4 && Stub.Buffer == Stub.BufferEnd, "a legacy struct with an array", Error);
+    Data[1] = 400;
+    Start(FALSE, FALSE, NULL, 12);
+    Memory = NULL;
+    Error = Run(NdrComplexStructUnmarshall, &Memory, WithArray, TRUE);
+    Check(Error == RPC_S_INVALID_BOUND, "a legacy struct with a count above the array", Error);
+}
+
+/* [in, out] ULONG *Count, [out, size_is(*Count)] BYTE *Bytes: the reply has the array before the new count */
+static void TestReply(void)
+{
+    static const UCHAR Later[] = { FC_CARRAY, 0, S(1), TOP_ULONG, 0, S(0), S(0), FC_BYTE, FC_END };
+    ULONG Count, New;
+    UCHAR Given[8], *Memory;
+    int Error;
+
+    for (New = 4; New <= 5; New++)
+    {
+        memset(Data, 0, sizeof(Data));
+        Data[0] = 4; Data[1] = 0x04030201;
+        memset(Given, 0x55, sizeof(Given));
+        Count = 8;
+        Start(TRUE, TRUE, &Count, 8);
+        Memory = Given;
+        Error = Run(NdrConformantArrayUnmarshall, &Memory, Later, FALSE);
+        Check(!Error && Memory == Given && Given[3] == 4 && Given[4] == 0x55, "a shorter reply", Error);
+        Count = New;
+        if ((Error = setjmp(Raised)) == 0)
+            NdrCorrelationPass(&Stub);
+        Check(Error == (New == 4 ? 0 : RPC_S_INVALID_BOUND), "the count behind the reply", Error);
+    }
+}
+
+/* A server that needs more room announces the size and sends less */
+static void TestTooSmall(void)
+{
+    static const UCHAR String[] = { FC_C_CSTRING, FC_STRING_SIZED, TOP_ULONG, 0, S(0), S(0) };
+    static const UCHAR WideString[] = { FC_C_WSTRING, FC_STRING_SIZED, TOP_ULONG, 0, S(0), S(0) };
+    static const UCHAR Varying[] = { FC_CVARRAY, 0, S(1), TOP_ULONG, 0, S(0), S(0), TOP_ULONG, 0, S(4), S(0), FC_BYTE, FC_END };
+    static const UCHAR Complex[] = { FC_BOGUS_ARRAY, 0, S(0), TOP_ULONG, 0, S(0), S(0), TOP_ULONG, 0, S(4), S(0), FC_BYTE, FC_END };
+    static const UCHAR Pointers[] =
+    {
+        FC_CVARRAY, 3, S(4), TOP_ULONG, 0, S(0), S(0), TOP_ULONG, 0, S(4), S(0),
+        FC_PP, FC_PAD, FC_VARIABLE_REPEAT, FC_FIXED_OFFSET, S(4), S(0), S(0), FC_END, FC_PAD, FC_LONG, FC_END
+    };
+    static const struct { NDR_UNMARSHALL Routine; const UCHAR *Format; ULONG Width; const char *Name; } Cases[] =
+    {
+        { NdrConformantStringUnmarshall, String, 1, "a string" },
+        { NdrConformantStringUnmarshall, WideString, 2, "a wide string" },
+        { NdrConformantVaryingArrayUnmarshall, Varying, 1, "a varying array" },
+        { NdrComplexArrayUnmarshall, Complex, 1, "a complex array" },
+    };
+    ULONG Stack[2], i, k, Count;
+    UCHAR Given[96], *Memory, *Bytes;
+    int Error;
+
+    for (i = 0; i < ARRAYSIZE(Cases); i++)
+    {
+        for (Count = 1; Count <= 4; Count += 3)
+        {
+            memset(Data, 0, sizeof(Data));
+            Data[0] = 21; Data[2] = Count;
+            Bytes = (UCHAR *)&Data[3];
+            for (k = 0; k + 1 < Count; k++)
+                Bytes[k * Cases[i].Width] = 'a';
+            memset(Given, 0x55, sizeof(Given));
+            Stack[0] = 3; Stack[1] = 1;
+            Start(TRUE, TRUE, Stack, 12 + Count * Cases[i].Width);
+            Memory = Given;
+            Error = Run(Cases[i].Routine, &Memory, Cases[i].Format, FALSE);
+            if (Count == 1)
+            {
+                Check(!Error && Memory == Given && !Given[0] && Given[Cases[i].Width] == 0x55, Cases[i].Name, Error);
+                Stack[0] = 21;
+                if ((Error = setjmp(Raised)) == 0)
+                    NdrCorrelationPass(&Stub);
+                Check(!Error, Cases[i].Name, Error);
+            }
+            else
+            {
+                for (k = 0; k < sizeof(Given) && Given[k] == 0x55; k++);
+                Check(Error == RPC_S_INVALID_BOUND && k == sizeof(Given), Cases[i].Name, Error);
+            }
+        }
+    }
+
+    /* The offset counts too */
+    memset(Data, 0, sizeof(Data));
+    Data[0] = 21; Data[1] = 3; Data[2] = 1;
+    memset(Given, 0x55, sizeof(Given));
+    Stack[0] = 3; Stack[1] = 1;
+    Start(TRUE, TRUE, Stack, 13);
+    Memory = Given;
+    Error = Run(NdrConformantVaryingArrayUnmarshall, &Memory, Varying, FALSE);
+    Check(Error == RPC_S_INVALID_BOUND && Given[3] == 0x55, "an element behind the memory of the client", Error);
+
+    /* The pointers of all 21 elements would be written */
+    Data[1] = 0;
+    Start(TRUE, TRUE, Stack, 16);
+    Memory = Given;
+    Error = Run(NdrConformantVaryingArrayUnmarshall, &Memory, Pointers, FALSE);
+    Check(Error == RPC_S_INVALID_BOUND, "pointers in all announced elements", Error);
+}
+
 static void TestUnion(void)
 {
     UCHAR Format[] =
@@ -366,10 +588,6 @@ static void TestUnion(void)
     Memory = NULL;
     Error = Run(NdrEncapsulatedUnionUnmarshall, &Memory, Encapsulated, TRUE);
     Check(Error == RPC_X_BAD_STUB_DATA && !Memory, "a cut off discriminant", Error);
-    Start(FALSE, TRUE, NULL, 16);
-    if ((Error = setjmp(Raised)) == 0)
-        NdrEncapsulatedUnionMemorySize(&Stub, Encapsulated);
-    Check(!Error && Stub.Buffer == Stub.BufferStart + 8, "the size of an encapsulated union", Error);
 }
 
 int main(void)
@@ -380,6 +598,10 @@ int main(void)
     TestComplexStruct();
     TestConformantStruct();
     TestUnion();
+    TestUnionSize();
+    TestLegacy();
+    TestReply();
+    TestTooSmall();
     printf("%u checks, %u failures\n", Checks, Failures);
     return Failures != 0;
 }

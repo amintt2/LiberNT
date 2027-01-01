@@ -909,7 +909,7 @@ static void compare_correlation(PMIDL_STUB_MESSAGE pStubMsg, unsigned char *base
     if (!get_correlation_value(pStubMsg, base, desc, &expected))
     {
         /* No pointer to the count means a count of zero */
-        if (desc[1] != FC_DEREFERENCE || !(value & mask))
+        if (desc[1] != FC_DEREFERENCE || *(void **)(base + *(const SHORT *)&desc[2]) || !(value & mask))
             return;
         expected = 0;
     }
@@ -985,24 +985,58 @@ static PFORMAT_STRING get_conformance_desc(PFORMAT_STRING pFormat)
     return pFormat + 4;
 }
 
-static void check_conformance(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat, unsigned char *pMemory)
+/* The client gave the memory, and the count it gave with it was not overwritten yet. A server that needs more
+ * room can announce a larger array, as long as it does not send more elements than there is room for. */
+static void check_room(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat, const unsigned char *pMemory, ULONGLONG count)
 {
     PFORMAT_STRING desc = get_conformance_desc(pFormat);
-    ULONG count = (ULONG)pStubMsg->MaxCount, room;
+    ULONG room;
 
-    check_correlation(pStubMsg, desc, pMemory, count, ~0u, RPC_S_INVALID_BOUND);
-
-    /* The client gave the memory, and the count it gave with it was not overwritten yet */
     if (pStubMsg->IsClient && pMemory && desc && IsConformanceOrVariancePresent(desc) &&
         (desc[0] & 0xf0) == FC_TOP_LEVEL_CONFORMANCE && pStubMsg->StackTop && pStubMsg->CorrDespIncrement >= 2 &&
         !(*(const USHORT *)&desc[4] & ~CORRELATION_EARLY) &&
         (desc[1] == FC_CALLBACK || !(*(const USHORT *)&desc[4] & CORRELATION_EARLY)) &&
         get_correlation_value(pStubMsg, pStubMsg->StackTop, desc, &room) && count > room)
     {
-        ERR("%lu elements do not fit into the %lu of the caller\n", count, room);
+        ERR("%I64u elements do not fit into the %lu of the caller\n", count, room);
         free_late_correlations(pStubMsg);
         RpcRaiseException(RPC_S_INVALID_BOUND);
     }
+}
+
+/* EmbeddedPointerUnmarshall goes through all announced elements for such a layout, not only through the sent ones */
+static BOOL has_pointers_in_all_elements(PFORMAT_STRING pFormat)
+{
+    if (*pFormat != FC_PP)
+        return FALSE;
+    pFormat += 2;
+    while (pFormat[0] != FC_END)
+    {
+        switch (pFormat[0])
+        {
+        case FC_NO_REPEAT:
+            pFormat += 12;
+            break;
+        case FC_FIXED_REPEAT:
+            pFormat += 10 + 8 * *(const WORD *)&pFormat[8];
+            break;
+        case FC_VARIABLE_REPEAT:
+            if (pFormat[1] != FC_VARIABLE_OFFSET)
+                return TRUE;
+            pFormat += 8 + 8 * *(const WORD *)&pFormat[6];
+            break;
+        default:
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static void check_conformance(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat, unsigned char *pMemory)
+{
+    check_correlation(pStubMsg, get_conformance_desc(pFormat), pMemory, (ULONG)pStubMsg->MaxCount, ~0u, RPC_S_INVALID_BOUND);
+    if (*pFormat == FC_CARRAY)
+        check_room(pStubMsg, pFormat, pMemory, pStubMsg->MaxCount);
 }
 
 static void check_variance(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc, unsigned char *pMemory)
@@ -2484,6 +2518,9 @@ static inline ULONG array_read_variance_and_unmarshall(
   unsigned char alignment;
   unsigned char *saved_buffer, *pMemory;
   ULONG i, offset, count;
+#ifdef __LIBERNT__
+  PFORMAT_STRING array_format = pFormat;
+#endif
 
   switch (fc)
   {
@@ -2528,7 +2565,12 @@ static inline ULONG array_read_variance_and_unmarshall(
 #ifdef __LIBERNT__
     pFormat = ReadVariance(pStubMsg, pFormat, pStubMsg->MaxCount);
     if (fUnmarshall)
+    {
       check_variance(pStubMsg, pFormat - 4 - pStubMsg->CorrDespIncrement, fMustAlloc ? NULL : *ppMemory);
+      check_room(pStubMsg, array_format, fMustAlloc ? NULL : *ppMemory,
+                 has_pointers_in_all_elements(pFormat) ? pStubMsg->MaxCount :
+                                                         (ULONGLONG)pStubMsg->Offset + pStubMsg->ActualCount);
+    }
 #else
     pFormat = ReadVariance(pStubMsg, pFormat, pStubMsg->MaxCount);
 #endif
@@ -2584,6 +2626,9 @@ static inline ULONG array_read_variance_and_unmarshall(
 
     if (fUnmarshall)
     {
+#ifdef __LIBERNT__
+      check_room(pStubMsg, array_format, fMustAlloc ? NULL : *ppMemory, pStubMsg->ActualCount);
+#endif
       if (fMustAlloc)
         *ppMemory = NdrAllocate(pStubMsg, memsize);
       else
@@ -2615,6 +2660,7 @@ static inline ULONG array_read_variance_and_unmarshall(
     pFormat = ReadVariance(pStubMsg, pFormat, pStubMsg->MaxCount);
 #ifdef __LIBERNT__
     check_variance(pStubMsg, pFormat - 4 - pStubMsg->CorrDespIncrement, fMustAlloc ? NULL : *ppMemory);
+    check_room(pStubMsg, array_format, fMustAlloc ? NULL : *ppMemory, (ULONGLONG)pStubMsg->Offset + pStubMsg->ActualCount);
 #endif
 
     esize = ComplexStructSize(pStubMsg, pFormat);
@@ -3172,6 +3218,8 @@ static ULONG EmbeddedComplexSize(MIDL_STUB_MESSAGE *pStubMsg,
   case FC_IP:
     return sizeof(void *);
 #ifdef __LIBERNT__
+  case FC_ENCAPSULATED_UNION:
+    return (pFormat[1] >> 4) + *(const WORD*)&pFormat[2];
   case FC_SYSTEM_HANDLE:
     return sizeof(HANDLE);
 #endif
@@ -6442,6 +6490,64 @@ static void union_arm_buffer_size(PMIDL_STUB_MESSAGE pStubMsg,
     }
 }
 
+#ifdef __LIBERNT__
+/* Every arm, also an empty one, takes the declared size of the union. What an arm points to comes on top. */
+static ULONG union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
+                                   ULONG discriminant,
+                                   PFORMAT_STRING pFormat)
+{
+    unsigned short size = *(const unsigned short*)pFormat, type;
+    ULONG fixed_size = pStubMsg->MemorySize + size, arm_size;
+    unsigned char *saved_buffer;
+    PFORMAT_STRING desc;
+    NDR_MEMORYSIZE m;
+
+    pStubMsg->MemorySize = fixed_size;
+    pFormat = get_arm_offset_from_union_arm_selector(pStubMsg, discriminant, pFormat + 2);
+    if (!pFormat)
+        return size;
+
+    type = *(const unsigned short*)pFormat;
+    if ((type & 0xff00) == 0x8000)
+    {
+        unsigned char basetype = LOBYTE(type);
+
+        NdrBaseTypeMemorySize(pStubMsg, &basetype);
+        pStubMsg->MemorySize = fixed_size;
+        return size;
+    }
+
+    desc = pFormat + *(const SHORT*)pFormat;
+    switch (*desc)
+    {
+    case FC_RP:
+    case FC_UP:
+    case FC_OP:
+    case FC_FP:
+        align_pointer(&pStubMsg->Buffer, 4);
+        saved_buffer = pStubMsg->Buffer;
+        safe_buffer_increment(pStubMsg, 4); /* for pointer ID */
+        if (!pStubMsg->IgnoreEmbeddedPointers)
+            PointerMemorySize(pStubMsg, saved_buffer, desc);
+        break;
+    default:
+        m = NdrMemorySizer[*desc & NDR_TABLE_MASK];
+        if (m)
+        {
+            pStubMsg->MemorySize = 0;
+            m(pStubMsg, desc);
+            /* The sizer of a complex struct does not count the struct */
+            arm_size = *desc == FC_BOGUS_STRUCT ? 0 : EmbeddedComplexSize(pStubMsg, desc);
+            if (pStubMsg->MemorySize > arm_size)
+                fixed_size += pStubMsg->MemorySize - arm_size;
+            pStubMsg->MemorySize = fixed_size;
+        }
+        else if (*desc)
+            FIXME("no memorysizer for embedded type %02x\n", *desc);
+    }
+    return size;
+}
+#else
 static ULONG union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
                                    ULONG discriminant,
                                    PFORMAT_STRING pFormat)
@@ -6449,9 +6555,7 @@ static ULONG union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
     unsigned short type, size;
 
     size = *(const unsigned short*)pFormat;
-#ifndef __LIBERNT__
     pStubMsg->Memory += size;
-#endif
     pFormat += 2;
 
     pFormat = get_arm_offset_from_union_arm_selector(pStubMsg, discriminant, pFormat);
@@ -6495,6 +6599,7 @@ static ULONG union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
     TRACE("size %d\n", size);
     return size;
 }
+#endif
 
 static void union_arm_free(PMIDL_STUB_MESSAGE pStubMsg,
                            unsigned char *pMemory,
@@ -6667,6 +6772,8 @@ ULONG WINAPI NdrEncapsulatedUnionMemorySize(PMIDL_STUB_MESSAGE pStubMsg,
 
 #ifdef __LIBERNT__
     pStubMsg->Buffer += get_discriminant_size(switch_type);
+    align_length(&pStubMsg->MemorySize, increment);
+    pStubMsg->MemorySize += increment;
 
     return increment + union_arm_memory_size(pStubMsg, switch_value, pFormat);
 #else
