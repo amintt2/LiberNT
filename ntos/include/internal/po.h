@@ -156,6 +156,10 @@ BOOLEAN
 NTAPI
 PopIsDisplayRequired(VOID);
 
+ULONG
+NTAPI
+PopQueryDisplayUnusedTime(VOID);
+
 EXECUTION_STATE
 NTAPI
 PopQueryKeptOnState(VOID);

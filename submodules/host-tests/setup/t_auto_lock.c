@@ -19,7 +19,7 @@
 #define USER   ((HKEY)0x100)
 
 static unsigned Checks, Failures;
-static DWORD Now, LastInput, UserSeconds, PolicySeconds, TimerDelay, HeldFrom, HeldUntil;
+static DWORD Now, LastInput, UserSeconds, PolicySeconds, TimerDelay, HeldFrom, HeldUntil, Released, Wakes;
 static BOOL HasUserValue, HasPolicy, KeptOn, TimerRuns;
 static int Monitors = 1;
 static ULONG Locks, Impersonations;
@@ -55,11 +55,10 @@ LONG WINAPI RegGetValueW(HKEY Key, LPCWSTR SubKey, LPCWSTR Name, DWORD Flags, LP
 NTSTATUS NTAPI NtPowerInformation(POWER_INFORMATION_LEVEL Level, PVOID Input, ULONG InputLength, PVOID Output,
                                   ULONG OutputLength)
 {
-    CHECK(Level == SystemExecutionState && OutputLength == sizeof(EXECUTION_STATE));
-    if (Now >= HeldFrom && Now < HeldUntil)
-        *(EXECUTION_STATE *)Output = ES_DISPLAY_REQUIRED;
-    else
-        *(EXECUTION_STATE *)Output = KeptOn ? ES_DISPLAY_REQUIRED : ES_SYSTEM_REQUIRED;
+    CHECK(Level == LiberNTDisplayUnusedTime && OutputLength == sizeof(ULONG));
+    if (Now >= HeldUntil && HeldUntil != HeldFrom)
+        Released = HeldUntil;
+    *(ULONG *)Output = KeptOn || (Now >= HeldFrom && Now < HeldUntil) ? 0 : Now - Released;
     return STATUS_SUCCESS;
 }
 
@@ -104,7 +103,8 @@ static VOID SignIn(DWORD Tick)
     Session.UserToken = (HANDLE)0x42;
     Session.LogonState = STATE_LOGGED_ON;
     HasUserValue = HasPolicy = KeptOn = TimerRuns = FALSE;
-    HeldFrom = HeldUntil = 0;
+    HeldFrom = HeldUntil = Wakes = 0;
+    Released = Tick - 60 * MINUTE;
     Monitors = 1;
     Now = LastInput = Tick;
     Locks = 0;
@@ -119,6 +119,7 @@ static DWORD Pass(DWORD Time)
     while (TimerRuns && !Locks && Now - Start + TimerDelay <= Time)
     {
         Now += TimerDelay;
+        Wakes++;
         CheckAutoLock(&Session);
     }
     return Now - Start;
@@ -182,7 +183,9 @@ static VOID TestFilm(VOID)
     Pass(120 * MINUTE);
     CHECK(!Locks);
     KeptOn = FALSE;
-    CHECK(Pass(60 * MINUTE) == 10 * MINUTE + SECOND && Locks == 1);
+    Released = Now;
+    CHECK(Pass(60 * MINUTE) == 10 * MINUTE && Locks == 1);
+    CHECK(Wakes <= 131);
 }
 
 /* The release comes between two checks */
@@ -199,18 +202,23 @@ static VOID TestRelease(VOID)
         HeldUntil = Now + 3 * MINUTE + Offset;
         CheckAutoLock(&Session);
         Pass(60 * MINUTE);
-        CHECK(Locks == 1 && Now >= HeldUntil + MINUTE && Now <= HeldUntil + MINUTE + SECOND);
+        CHECK(Locks == 1 && Now == HeldUntil + MINUTE && Wakes <= 7);
     }
 
-    /* A short film in the last minute of the delay */
-    for (Offset = 0; Offset < 50 * SECOND; Offset += 700)
+    /* The whole film comes between two checks */
+    for (Offset = 0; Offset < 10 * MINUTE - 5 * SECOND; Offset += 700)
     {
         SignIn(5000000);
-        HeldFrom = Now + 9 * MINUTE + Offset;
-        HeldUntil = HeldFrom + 5 * SECOND;
+        HeldFrom = Now + Offset;
+        HeldUntil = HeldFrom + (Offset % 1400 ? 1 : 5 * SECOND);
         Pass(60 * MINUTE);
-        CHECK(Locks == 1 && Now >= HeldUntil + 10 * MINUTE && Now <= HeldUntil + 10 * MINUTE + SECOND);
+        CHECK(Locks == 1 && Now == HeldUntil + 10 * MINUTE && Wakes <= 21);
     }
+
+    SignIn(5000000);
+    HeldFrom = Now + 485 * SECOND;
+    HeldUntil = Now + 535 * SECOND;
+    CHECK(Pass(60 * MINUTE) == 1135 * SECOND && Locks == 1);
 
     SignIn(5000000);
     HasPolicy = TRUE;
