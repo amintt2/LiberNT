@@ -8,6 +8,8 @@
  */
 
 #include "precomp.h"
+#include "tasklayout.h"
+#include "taskbarbutton.h"
 #include <math.h>
 #include <menuglyphs.h>
 #include <commoncontrols.h>
@@ -66,7 +68,6 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define IDHK_SYS_PROPERTIES 0x1fd
 #define IDHK_DESKTOP 0x1fe
 #define IDHK_PAGER 0x1ff
-#define IDHK_ACTIVATE_TASK 0x209
 #define IDHK_QUICK_SETTINGS 0x20a
 #define IDHK_SETTINGS 0x20b
 #define IDHK_ACCESSIBILITY 0x20c
@@ -74,6 +75,10 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define IDHK_QUICK_LINKS 0x20e
 #define IDHK_CAPTURE_REGION 0x20f
 #define IDHK_CAPTURE_RECORD 0x210
+#define IDHK_FOCUS_TASKS 0x211
+#define IDHK_FOCUS_TASKS_BACK 0x212
+#define IDHK_ACTIVATE_TASK 0x300
+#define IDHK_ACTIVATE_TASK_LAST 0x331
 
 enum { NONE, TILED, CASCADED } g_Arrangement = NONE;
 
@@ -246,6 +251,7 @@ class CStartButton
     BOOL m_bModernTaskbar;
     BOOL m_bWhiteLogo;
     BOOL m_bInitialized;
+    INT m_OrbBox;
     COLORREF m_crMaterial;
 
     HBITMAP m_OrbSource[3];
@@ -269,6 +275,7 @@ public:
           m_bModernTaskbar(FALSE),
           m_bWhiteLogo(FALSE),
           m_bInitialized(FALSE),
+          m_OrbBox(0),
           m_crMaterial(0),
           m_OrbSize(0),
           m_bPressed(FALSE),
@@ -453,13 +460,15 @@ public:
         BOOL bModernTaskbar = ShellGetTaskbarMaterial(&crMaterial);
         BOOL bThemeStyle = Engine && Engine->OpenActiveStyle(0, &ActiveStyle) == S_OK && ActiveStyle;
         BOOL bWhiteLogo = bModernTaskbar && !bThemeStyle && !ShellColorIsLight(crMaterial);
-        BOOL bRebuildImages = (bModernTaskbar != m_bModernTaskbar || bWhiteLogo != m_bWhiteLogo || !m_ImageList);
+        INT OrbBox = ShellScaleForDpi(!bModernTaskbar ? 20 : bThemeStyle ? 42 : 37);
+        BOOL bRebuildImages = (bModernTaskbar != m_bModernTaskbar || bWhiteLogo != m_bWhiteLogo || OrbBox != m_OrbBox || !m_ImageList);
         WCHAR szStartCaption[32];
 
         if (ActiveStyle)
             Engine->CloseStyle(ActiveStyle);
         m_bModernTaskbar = bModernTaskbar;
         m_bWhiteLogo = bWhiteLogo;
+        m_OrbBox = OrbBox;
         m_crMaterial = crMaterial;
         ClosePlasmaStyle();
         if (ShellOpenTaskbarStyle(0, &m_PlasmaStyle) != S_OK)
@@ -468,7 +477,7 @@ public:
         if (bRebuildImages)
         {
             ClearImageList();
-            m_ImageList = CreateStartOrbImageList(ShellScaleForDpi(m_bModernTaskbar ? 42 : 20), m_bWhiteLogo);
+            m_ImageList = CreateStartOrbImageList(m_OrbBox, m_bWhiteLogo);
             if (m_ImageList)
             {
                 const INT Margin = ShellScaleForDpi(1);
@@ -478,7 +487,7 @@ public:
                 SendMessageW(BCM_SETIMAGELIST, 0, (LPARAM)&bil);
                 m_bOrbIcon = TRUE;
                 if (m_bModernTaskbar)
-                    CreateOrbSources(ShellScaleForDpi(42));
+                    CreateOrbSources(m_OrbBox);
             }
             else if (!m_bModernTaskbar)
             {
@@ -1038,6 +1047,38 @@ public:
 
 #define TRAY_MAX_SECONDARY 7
 
+static VOID
+StripGroup(CTaskbarButton &Search, TASKBAR_GROUP *Group)
+{
+    ZeroMemory(Group, sizeof(*Group));
+    Group->StartWidth = ShellScaleForDpi(g_TaskbarSettings.bCentered ? 44 : 48);
+    Group->CellWidth = ShellScaleForDpi(44);
+    if (Search.m_hWnd && g_TaskbarSettings.SearchMode)
+    {
+        Group->SearchIconWidth = Group->CellWidth;
+        Group->SearchWidth = g_TaskbarSettings.SearchMode == 1 ? Group->CellWidth : Search.PillWidth();
+    }
+}
+
+static VOID
+CreateSearchButton(CTaskbarButton &Search, HWND hwndTray)
+{
+    WCHAR Text[64];
+
+    ShellLoadString(IDS_TASKBAR_SEARCH, L"Search", Text, _countof(Text));
+    Search.Create(hwndTray, Text);
+}
+
+static VOID
+PlaceSearchButton(CTaskbarButton &Search, const TASKBAR_PLACES *Places, INT Height)
+{
+    if (!Search.m_hWnd)
+        return;
+    Search.SetWindowPos(NULL, Places->SearchLeft, 0, Places->SearchWidth, Height,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS |
+                            (Places->SearchWidth ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+}
+
 /* The taskbar of a monitor that does not hold the main taskbar. It shows the main taskbar's task buttons and the
  * clock; its Start button opens the Start menu of the main taskbar. */
 class CSecondaryTrayWindow :
@@ -1065,6 +1106,10 @@ class CSecondaryTrayWindow :
     BOOL m_ClockSplit;
     BOOL m_ClockLeft;
     BOOL m_Placing;
+    BOOL m_StripAligning;
+    INT m_StripTasks;
+    INT m_StripRoom;
+    CTaskbarButton m_Search;
     RECT m_rcPlace;
     DWORD m_Edge;
     UINT m_HideState;
@@ -1488,6 +1533,30 @@ class CSecondaryTrayWindow :
             ::SendMessageW(m_TaskSwitch, TSWM_UPDATETASKBARPOS, 0, 0);
     }
 
+    BOOL IsTaskStrip()
+    {
+        return m_StartButton.IsModernTaskbar() && IsEdgeHorizontal() && !m_PlasmaStyle;
+    }
+
+    VOID AlignStrip(const RECT *prcClient, INT Room)
+    {
+        TASKBAR_GROUP Group;
+        TASKBAR_PLACES Places;
+
+        StripGroup(m_Search, &Group);
+        m_StripRoom = Room - Group.StartWidth - Group.SearchWidth;
+        m_StripTasks = Group.TasksWidth = TasksWidth();
+        TaskbarPlaceGroup(&Group, g_TaskbarSettings.bCentered, prcClient->right, Room, &Places);
+        m_StartButton.SetWindowPos(NULL, Places.StartLeft, 0, Group.StartWidth, prcClient->bottom,
+                                   SWP_NOZORDER | SWP_NOACTIVATE);
+        PlaceSearchButton(m_Search, &Places, prcClient->bottom);
+        if (m_TaskSwitch != NULL)
+        {
+            ::SetWindowPos(m_TaskSwitch, NULL, Places.TasksLeft, 0, Places.TasksWidth, prcClient->bottom,
+                           SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
     VOID AlignControls()
     {
         RECT rcClient, rcClock;
@@ -1496,6 +1565,8 @@ class CSecondaryTrayWindow :
 
         if (!GetClientRect(&rcClient) || m_StartButton.m_hWnd == NULL)
             return;
+        if (!IsTaskStrip() && m_Search.m_hWnd)
+            m_Search.ShowWindow(SW_HIDE);
         if (m_Dock)
         {
             AlignDock(&rcClient);
@@ -1512,7 +1583,8 @@ class CSecondaryTrayWindow :
                 StartSize.cx = MulDiv(StartSize.cy, 6, 5);
         }
         StartSize.cx = min(StartSize.cx, rcClient.right);
-        m_StartButton.SetWindowPos(NULL, 0, 0, StartSize.cx, StartSize.cy, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!IsTaskStrip())
+            m_StartButton.SetWindowPos(NULL, 0, 0, StartSize.cx, StartSize.cy, SWP_NOZORDER | SWP_NOACTIVATE);
 
         SetRect(&rcClock, rcClient.right, rcClient.bottom, rcClient.right, rcClient.bottom);
         if (m_Clock != NULL)
@@ -1531,7 +1603,15 @@ class CSecondaryTrayWindow :
             ::SetWindowPos(m_Clock, NULL, rcClock.left, rcClock.top, rcClock.right - rcClock.left, rcClock.bottom - rcClock.top,
                            SWP_NOZORDER | SWP_NOACTIVATE | (GetHideClock() ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
         }
-        if (m_TaskSwitch != NULL)
+        if (IsTaskStrip())
+        {
+            m_StripAligning = TRUE;
+            AlignStrip(&rcClient, rcClock.left);
+            if (m_TaskSwitch != NULL)
+                ::SendMessageW(m_TaskSwitch, TSWM_UPDATETASKBARPOS, 0, 0);
+            m_StripAligning = FALSE;
+        }
+        else if (m_TaskSwitch != NULL)
         {
             INT Left = Horizontal ? StartSize.cx + GetSystemMetrics(SM_CXSIZEFRAME) : 0;
             INT Top = Horizontal ? 0 : StartSize.cy + GetSystemMetrics(SM_CYSIZEFRAME);
@@ -1577,6 +1657,10 @@ public:
           m_ClockSplit(FALSE),
           m_ClockLeft(FALSE),
           m_Placing(FALSE),
+          m_StripAligning(FALSE),
+          m_StripTasks(-1),
+          m_StripRoom(0),
+          m_Search(L"search_16_regular", 20),
           m_Edge(ABE_BOTTOM),
           m_HideState(AUTOHIDE_SHOWN),
           m_HideOffset(0),
@@ -1751,6 +1835,7 @@ public:
         m_Theme = OpenThemeData(m_hWnd, L"TaskBar");
         if (m_StartButton.Create(m_hWnd) == NULL)
             return -1;
+        CreateSearchButton(m_Search, m_hWnd);
         hr = CTaskSwitchWnd_CreateInstance(m_hWnd, this, IID_PPV_ARG(IUnknown, &m_TaskSwitchInstance));
         if (SUCCEEDED(hr))
             hr = IUnknown_GetWindow(m_TaskSwitchInstance, &m_TaskSwitch);
@@ -1874,7 +1959,19 @@ public:
     {
         if (m_Dock && m_TaskSwitch != NULL)
             Place();
+        else if (m_TaskSwitch != NULL && !m_StripAligning && IsTaskStrip() && TasksWidth() != m_StripTasks)
+            AlignControls();
         return 0;
+    }
+
+    LRESULT OnIsTaskStrip(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return IsTaskStrip();
+    }
+
+    LRESULT OnGetTaskRoom(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return m_StripRoom;
     }
 
     LRESULT OnCtlColorBtn(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -1886,6 +1983,15 @@ public:
     LRESULT OnOpenStartMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         ::SendMessageW(m_Primary->GetHWND(), TWM_OPENSTARTMENU, (WPARAM)m_StartButton.m_hWnd, 0);
+        return 0;
+    }
+
+    LRESULT OnCommand(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        if (lParam != 0 && (HWND)lParam == m_Search.m_hWnd && HIWORD(wParam) == BN_CLICKED)
+            PostMessageW(TWM_OPENSTARTMENU, 0, 0);
+        else
+            bHandled = FALSE;
         return 0;
     }
 
@@ -1953,9 +2059,12 @@ public:
         MESSAGE_HANDLER(WM_TIMECHANGE, OnForwardToChildren)
         MESSAGE_HANDLER(TWM_SETTINGSCHANGED, OnForwardToChildren)
         MESSAGE_HANDLER(TWM_SETZORDER, OnSetZOrder)
+        MESSAGE_HANDLER(WM_COMMAND, OnCommand)
         MESSAGE_HANDLER(TWM_OPENSTARTMENU, OnOpenStartMenu)
         MESSAGE_HANDLER(TWM_GETDOCKCELL, OnGetDockCell)
         MESSAGE_HANDLER(TWM_DOCKCONTENTCHANGED, OnDockContentChanged)
+        MESSAGE_HANDLER(TWM_ISTASKSTRIP, OnIsTaskStrip)
+        MESSAGE_HANDLER(TWM_GETTASKROOM, OnGetTaskRoom)
         MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
         MESSAGE_HANDLER(WM_TIMER, OnTimer)
     END_MSG_MAP()
@@ -2188,6 +2297,10 @@ class CTrayWindow :
     HLNTSTYLE m_PlasmaStyle;
     BOOL m_Dock;
     BOOL m_DockRelayout;
+    BOOL m_StripAligning;
+    INT m_StripTasks;
+    INT m_StripRoom;
+    CTaskbarButton m_Search;
     BOOL m_TrayPanelDeferred;
     INT m_DockHeight;
     LNT_PANEL_ALIGNMENT m_DockAlign;
@@ -2241,6 +2354,7 @@ class CTrayWindow :
 
     RECT m_TrayRects[4];
     SIZE m_TraySize;
+    BOOL m_WasStrip;
 
     HWND m_RunFileDlgOwner;
 
@@ -2279,6 +2393,10 @@ public:
         m_PlasmaStyle(NULL),
         m_Dock(FALSE),
         m_DockRelayout(FALSE),
+        m_StripAligning(FALSE),
+        m_StripTasks(-1),
+        m_StripRoom(0),
+        m_Search(L"search_16_regular", 20),
         m_TrayPanelDeferred(FALSE),
         m_DockHeight(0),
         m_DockAlign(LntPanelAlignCenter),
@@ -2328,6 +2446,7 @@ public:
         ZeroMemory(m_SolidHooks, sizeof(m_SolidHooks));
         ZeroMemory(&m_TrayRects, sizeof(m_TrayRects));
         ZeroMemory(&m_TraySize, sizeof(m_TraySize));
+        m_WasStrip = FALSE;
         ZeroMemory(&m_AutoHideOffset, sizeof(m_AutoHideOffset));
         ZeroMemory(&m_MouseTrackingInfo, sizeof(m_MouseTrackingInfo));
     }
@@ -2731,6 +2850,13 @@ public:
             ToggleDesktop();
             break;
         case IDHK_PAGER:
+            ::SendMessageW(m_TrayNotify, TNWM_FOCUSTRAY, 0, 0);
+            RevealForKeyboard();
+            break;
+        case IDHK_FOCUS_TASKS:
+        case IDHK_FOCUS_TASKS_BACK:
+            ::SendMessageW(m_TaskSwitch, TSWM_FOCUSTASKS, id == IDHK_FOCUS_TASKS_BACK, 0);
+            RevealForKeyboard();
             break;
         case IDHK_SCREENSHOT:
             TrayScreenshot_Capture();
@@ -3731,7 +3857,8 @@ ChangePos:
                                        GetSystemMetrics(SM_CYDLGFRAME));
         }
 
-        INT Height = StartSize.cy - GetSystemMetrics(SM_CYEDGE);
+        INT Height = m_StartButton.IsModernTaskbar() && !m_PlasmaStyle ? ShellScaleForDpi(48)
+                                                                       : StartSize.cy - GetSystemMetrics(SM_CYEDGE);
         if (!g_TaskbarSettings.bLock)
             Height += GetSystemMetrics(SM_CYSIZEFRAME);
         return Height;
@@ -3746,6 +3873,12 @@ ChangePos:
     {
         RECT rcScreen, rcOld, rcNew;
 
+        if (IsTaskStrip() && !m_StripAligning && m_TaskSwitch &&
+            (INT)::SendMessageW(m_TaskSwitch, TSWM_GETIDEALWIDTH, 0, 0) != m_StripTasks)
+        {
+            AlignControls(NULL);
+            return 0;
+        }
         if (!m_Dock || m_Position != ABE_BOTTOM || m_DockRelayout)
             return 0;
         m_DockRelayout = TRUE;
@@ -3759,6 +3892,47 @@ ChangePos:
             AlignControls(NULL);
         m_DockRelayout = FALSE;
         return 0;
+    }
+
+    BOOL IsTaskStrip()
+    {
+        return m_StartButton.IsModernTaskbar() && IsPosHorizontal() && !m_PlasmaStyle;
+    }
+
+    LRESULT OnIsTaskStrip(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return IsTaskStrip();
+    }
+
+    LRESULT OnGetTaskRoom(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return m_StripRoom;
+    }
+
+    static BOOL IsDefaultStripHeight(LONG Height)
+    {
+        static const UINT Scales[] = { 96, 120, 144, 168, 192 };
+
+        for (UINT i = 0; i < _countof(Scales); ++i)
+        {
+            INT Row = max(MulDiv(40, Scales[i], 96), 2 * GetSystemMetricsForDpi(SM_CYCAPTION, Scales[i]));
+
+            if (Height == MulDiv(48, Scales[i], 96) || Height == Row - GetSystemMetricsForDpi(SM_CYEDGE, Scales[i]))
+                return TRUE;
+        }
+        return FALSE;
+    }
+
+    INT GetStripHeight()
+    {
+        INT Default = GetDefaultTrayHeight(), Saved = g_TaskbarSettings.sr.Size.cy;
+
+        if (g_TaskbarSettings.PlacementDpi)
+            Saved = MulDiv(Saved, ShellScaleForDpi(96), g_TaskbarSettings.PlacementDpi);
+        /* Without its scale a default of another scale looks like a chosen height */
+        else if (IsDefaultStripHeight(Saved))
+            Saved = Default;
+        return max(Default, Saved);
     }
 
     LRESULT OnThemeRelayout(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -3775,7 +3949,8 @@ ChangePos:
         /* Reset to the same one-row height used by the original startup
            path. The task band can grow it only when the active theme has
            explicitly requested the modern row height. */
-        m_TraySize.cy = GetDefaultTrayHeight();
+        m_TraySize.cy = m_WasStrip && IsTaskStrip() ? GetStripHeight() : GetDefaultTrayHeight();
+        m_WasStrip = IsTaskStrip();
 
         rcScreen = m_TrayRects[m_Position];
         GetScreenRect(m_Monitor, &rcScreen);
@@ -3787,6 +3962,7 @@ ChangePos:
 
         CheckTrayWndPosition();
         g_TaskbarSettings.sr.Size.cy = m_TraySize.cy;
+        g_TaskbarSettings.PlacementDpi = ShellScaleForDpi(96);
         g_TaskbarSettings.Save();
         return 0;
     }
@@ -3809,6 +3985,7 @@ ChangePos:
 
         if (!g_TaskbarSettings.sr.Size.cx || !g_TaskbarSettings.sr.Size.cy)
         {
+            g_TaskbarSettings.PlacementDpi = 0;
             /* Use the minimum size of the taskbar, we'll use the start
                button as a minimum for now. Make sure we calculate the
                entire window size, not just the client size. However, we
@@ -3846,6 +4023,12 @@ ChangePos:
             WndSize.cx = g_TaskbarSettings.sr.Size.cx;
         if (WndSize.cy < g_TaskbarSettings.sr.Size.cy)
             WndSize.cy = g_TaskbarSettings.sr.Size.cy;
+        m_WasStrip = IsTaskStrip();
+        if (m_WasStrip)
+        {
+            WndSize.cy = g_TaskbarSettings.sr.Size.cy = GetStripHeight();
+            g_TaskbarSettings.PlacementDpi = ShellScaleForDpi(96);
+        }
 
         /* Save the calculated size */
         m_TraySize = WndSize;
@@ -3905,7 +4088,7 @@ ChangePos:
         if (StartSize.cx > rcClient.right)
             StartSize.cx = rcClient.right;
 
-        HWND hwndTaskToolbar = ::GetWindow(m_TaskSwitch, GW_CHILD);
+        HWND hwndTaskToolbar = ::FindWindowExW(m_TaskSwitch, NULL, TOOLBARCLASSNAMEW, NULL);
         if (hwndTaskToolbar)
         {
             DWORD size = SendMessageW(hwndTaskToolbar, TB_GETBUTTONSIZE, 0, 0);
@@ -3919,7 +4102,7 @@ ChangePos:
             StartSize.cy = rcClient.bottom;
             StartSize.cx = MulDiv(StartSize.cy, 6, 5);
         }
-        BOOL Dock = m_Dock && Horizontal;
+        BOOL Dock = m_Dock && Horizontal, Strip = IsTaskStrip();
         INT DockPad = DockInset(), DockCell = DockCellSize(), DockSpacing = DockScale(2);
         INT BarLeft = 0, BarRight = rcClient.right;
         POINT ptStart = { 0, 0 };
@@ -3936,7 +4119,9 @@ ChangePos:
             ptStart.y = (rcClient.bottom - DockCell) / 2;
         }
 
-        if (m_StartButton.m_hWnd != NULL)
+        if (!Strip && m_Search.m_hWnd)
+            m_Search.ShowWindow(SW_HIDE);
+        if (m_StartButton.m_hWnd != NULL && !Strip)
         {
             /* Resize and reposition the button */
             dwp = m_StartButton.DeferWindowPos(dwp,
@@ -3997,6 +4182,30 @@ ChangePos:
             }
         }
 
+        TASKBAR_PLACES Places = { 0 };
+
+        if (Strip)
+        {
+            TASKBAR_GROUP Group;
+
+            StripGroup(m_Search, &Group);
+            m_StripRoom = ptTrayNotify.x - Group.StartWidth - Group.SearchWidth;
+            m_StripTasks = m_TaskSwitch ? (INT)::SendMessageW(m_TaskSwitch, TSWM_GETIDEALWIDTH, 0, 0) : 0;
+            Group.TasksWidth = m_StripTasks;
+            TaskbarPlaceGroup(&Group, g_TaskbarSettings.bCentered, rcClient.right, ptTrayNotify.x, &Places);
+            PlaceSearchButton(m_Search, &Places, rcClient.bottom);
+            if (m_StartButton.m_hWnd != NULL)
+            {
+                dwp = m_StartButton.DeferWindowPos(dwp, NULL, Places.StartLeft, 0, Group.StartWidth, rcClient.bottom,
+                                                   SWP_NOZORDER | SWP_NOACTIVATE);
+                if (dwp == NULL)
+                {
+                    ERR("DeferWindowPos for start button failed. lastErr=%d\n", GetLastError());
+                    return;
+                }
+            }
+        }
+
         /* Resize/Move the rebar control */
         if (m_Rebar != NULL)
         {
@@ -4013,6 +4222,12 @@ ChangePos:
                                            DockBandChrome()
                                          : ptTrayNotify.x - ptRebar.x;
                 szRebar.cy = DockCell;
+            }
+            else if (Strip)
+            {
+                ptRebar.x = Places.TasksLeft;
+                szRebar.cx = Places.TasksWidth + (Places.TasksWidth > 0 ? DockBandChrome() : 0);
+                szRebar.cy = rcClient.bottom;
             }
             else if (Horizontal)
             {
@@ -4040,13 +4255,29 @@ ChangePos:
         if (dwp != NULL)
             EndDeferWindowPos(dwp);
 
+        if (Strip && m_Rebar != NULL && m_TaskSwitch != NULL && Places.TasksWidth > 0)
+        {
+            RECT Tasks, Bar;
+
+            if (::GetClientRect(m_TaskSwitch, &Tasks) && ::GetClientRect(m_Rebar, &Bar) &&
+                Tasks.right != Places.TasksWidth)
+            {
+                ::SetWindowPos(m_Rebar, NULL, 0, 0, Bar.right + Places.TasksWidth - Tasks.right, Bar.bottom,
+                               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+
         if (m_TraySplit && !m_TrayPanelDeferred)
             AlignTrayPanel();
 
         if (m_TaskSwitch != NULL)
         {
+            BOOL Aligning = m_StripAligning;
+
             /* Update the task switch window configuration */
+            m_StripAligning = Strip;
             SendMessage(m_TaskSwitch, TSWM_UPDATETASKBARPOS, 0, 0);
+            m_StripAligning = Aligning;
         }
     }
 
@@ -4235,6 +4466,22 @@ ChangePos:
         }
     }
 
+    BOOL HasKeyboardFocus()
+    {
+        HWND Focus = ::GetFocus();
+
+        return Focus && GetForegroundWindow() == GetAncestor(Focus, GA_ROOT) &&
+               (IsChild(Focus) || (m_TrayPanel.m_hWnd && m_TrayPanel.IsChild(Focus)));
+    }
+
+    VOID RevealForKeyboard()
+    {
+        if (!IsAutoHideState())
+            return;
+        SetTimer(TIMER_ID_MOUSETRACK, MOUSETRACK_INTERVAL, NULL);
+        ProcessMouseTracking();
+    }
+
     void ProcessMouseTracking()
     {
         POINT pt;
@@ -4244,7 +4491,7 @@ ChangePos:
         GetWindowRect(&rcCurrent);
 
         BOOL over = PtInRect(&rcCurrent, pt);
-        if (m_StartButton.SendMessage(BM_GETSTATE, 0, 0) != BST_UNCHECKED)
+        if (m_StartButton.SendMessage(BM_GETSTATE, 0, 0) != BST_UNCHECKED || HasKeyboardFocus())
             over = TRUE;
 
         UINT state = m_AutoHideState;
@@ -5252,6 +5499,7 @@ ChangePos:
 
         /* Create the Start button */
         m_StartButton.Create(m_hWnd);
+        CreateSearchButton(m_Search, m_hWnd);
 
         /* Load the saved tray window settings */
         RegLoadSettings();
@@ -5332,6 +5580,8 @@ ChangePos:
             MAKELONG(IDHK_CAPTURE_REGION, MAKEWORD('S', MOD_WIN|MOD_SHIFT)),
             MAKELONG(IDHK_CAPTURE_RECORD, MAKEWORD('R', MOD_WIN|MOD_SHIFT)),
             MAKELONG(IDHK_QUICK_LINKS,    MAKEWORD('X', MOD_WIN)),
+            MAKELONG(IDHK_FOCUS_TASKS,    MAKEWORD('T', MOD_WIN)),
+            MAKELONG(IDHK_FOCUS_TASKS_BACK, MAKEWORD('T', MOD_WIN|MOD_SHIFT)),
         };
         static const UINT taskmods[] =
         {
@@ -5348,7 +5598,7 @@ ChangePos:
             for (UINT i = 0; i < _countof(taskmods); ++i)
             {
                 for (UINT key = '0'; key <= '9'; ++key)
-                    RegisterHotKey(m_hWnd, IDHK_ACTIVATE_TASK, taskmods[i], key);
+                    RegisterHotKey(m_hWnd, IDHK_ACTIVATE_TASK + i * 10 + key - '0', taskmods[i], key);
             }
         }
 
@@ -6159,7 +6409,7 @@ HandleTrayContextMenu:
     LRESULT OnOpenStartMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         if (StartMenu2_IsVisible())
-            HideStartMenu();
+            StartMenu2_Dismiss();
         else
             PopupStartMenu(StartAnchorFor(wParam), wParam != 0);
         return TRUE;
@@ -6279,7 +6529,7 @@ HandleTrayContextMenu:
 
     LRESULT OnHotkey(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
-        if (wParam == IDHK_ACTIVATE_TASK)
+        if (wParam >= IDHK_ACTIVATE_TASK && wParam <= IDHK_ACTIVATE_TASK_LAST)
         {
             UINT key = HIWORD(lParam);
             UINT index = (key == '0') ? 9 : key - '1';
@@ -6450,6 +6700,12 @@ HandleTrayContextMenu:
         if ((HWND) lParam == m_StartButton.m_hWnd)
         {
             return FALSE;
+        }
+        if (lParam != 0 && (HWND)lParam == m_Search.m_hWnd)
+        {
+            if (HIWORD(wParam) == BN_CLICKED)
+                PostMessageW(TWM_OPENSTARTMENU, 0, 0);
+            return 0;
         }
 
         if (m_TrayBandSite == NULL || FAILED_UNEXPECTEDLY(m_TrayBandSite->ProcessMessage(m_hWnd, uMsg, wParam, lParam, &Ret)))
@@ -6668,6 +6924,14 @@ HandleTrayContextMenu:
         /* Adjust taskbar size */
         CheckTrayWndPosition();
 
+        if (newSettings->bCentered != g_TaskbarSettings.bCentered ||
+            newSettings->SearchMode != g_TaskbarSettings.SearchMode)
+        {
+            g_TaskbarSettings.bCentered = newSettings->bCentered;
+            g_TaskbarSettings.SearchMode = newSettings->SearchMode;
+            AlignControls(NULL);
+        }
+
         g_TaskbarSettings.Save();
         UpdateSecondaryTrays();
         return 0;
@@ -6714,6 +6978,8 @@ HandleTrayContextMenu:
         MESSAGE_HANDLER(WM_APP_THEME_RELAYOUT, OnThemeRelayout)
         MESSAGE_HANDLER(TWM_DOCKCONTENTCHANGED, OnDockContentChanged)
         MESSAGE_HANDLER(TWM_GETDOCKCELL, OnGetDockCell)
+        MESSAGE_HANDLER(TWM_ISTASKSTRIP, OnIsTaskStrip)
+        MESSAGE_HANDLER(TWM_GETTASKROOM, OnGetTaskRoom)
         MESSAGE_HANDLER(TWM_UPDATEDOCKSOLID, OnUpdateDockSolid)
         MESSAGE_HANDLER(TWM_SETDOCKPROGRESS, OnSetDockProgress)
         MESSAGE_HANDLER(TWM_HOLDDOCKBAND, OnHoldDockBand)

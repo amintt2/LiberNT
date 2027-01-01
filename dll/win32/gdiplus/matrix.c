@@ -87,7 +87,11 @@ GpStatus WINGDIPAPI GdipCreateMatrix3(GDIPCONST GpRectF *rect,
 
     TRACE("(%s, %p, %p)\n", debugstr_rectf(rect), pt, matrix);
 
+#ifdef __LIBERNT__
+    if(!matrix || !pt || !rect)
+#else
     if(!matrix || !pt)
+#endif
         return InvalidParameter;
 
     m11 = (pt[1].X - pt[0].X) / rect->Width;
@@ -108,6 +112,11 @@ GpStatus WINGDIPAPI GdipCreateMatrix3I(GDIPCONST GpRect *rect, GDIPCONST GpPoint
     int i;
 
     TRACE("(%p, %p, %p)\n", rect, pt, matrix);
+
+#ifdef __LIBERNT__
+    if (!rect || !pt)
+        return InvalidParameter;
+#endif
 
     set_rect(&rectF, rect->X, rect->Y, rect->Width, rect->Height);
 
@@ -393,7 +402,11 @@ GpStatus WINGDIPAPI GdipTransformMatrixPointsI(GpMatrix *matrix, GpPoint *pts, I
 
     TRACE("(%s, %p, %d)\n", debugstr_matrix(matrix), pts, count);
 
+#ifdef __LIBERNT__
+    if(!pts || count <= 0)
+#else
     if(count <= 0)
+#endif
         return InvalidParameter;
 
     ptsF = malloc(sizeof(GpPointF) * count);
@@ -473,7 +486,11 @@ GpStatus WINGDIPAPI GdipVectorTransformMatrixPointsI(GpMatrix *matrix, GpPoint *
 
     TRACE("(%s, %p, %d)\n", debugstr_matrix(matrix), pts, count);
 
+#ifdef __LIBERNT__
+    if(!pts || count <= 0)
+#else
     if(count <= 0)
+#endif
         return InvalidParameter;
 
     ptsF = malloc(sizeof(GpPointF) * count);

@@ -591,7 +591,7 @@
 @ cdecl _j1(double)
 @ cdecl _jn(long double)
 @ cdecl _kbhit()
-@ cdecl -stub _ld_int(ptr long)
+@ cdecl _ld_int(ptr long) _d_int
 @ cdecl _ldclass(double) _dclass
 @ cdecl _ldexp(ptr double long) _dexp
 @ cdecl _ldlog(double long) _dlog
@@ -1172,7 +1172,7 @@
 @ cdecl _o__j1(double) _j1
 @ cdecl _o__jn(long double) _jn
 @ cdecl _o__kbhit() _kbhit
-@ cdecl _o__ld_int(ptr long) _ld_int
+@ cdecl _o__ld_int(ptr long) _d_int
 @ cdecl _o__ldclass(double) _dclass
 @ cdecl _o__ldexp(ptr double long) _dexp
 @ cdecl _o__ldlog(double long) _dlog
@@ -1274,7 +1274,7 @@
 @ cdecl _o__mbsnbcat_s(str long ptr long) _mbsnbcat_s
 @ cdecl _o__mbsnbcat_s_l(str long ptr long ptr) _mbsnbcat_s_l
 @ cdecl _o__mbsnbcmp(str str long) _mbsnbcmp
-@ cdecl _o_mbsnbcmp_l(str str long ptr) _mbsnbcmp_l
+@ cdecl _o__mbsnbcmp_l(str str long ptr) _mbsnbcmp_l
 @ cdecl _o__mbsnbcnt(ptr long) _mbsnbcnt
 @ cdecl _o__mbsnbcnt_l(ptr long ptr) _mbsnbcnt_l
 @ cdecl _o__mbsnbcoll(str str long) _mbsnbcoll
@@ -2455,8 +2455,8 @@
 @ cdecl labs(long)
 @ cdecl ldexp(double long)
 @ cdecl -ret64 ldiv(long long)
-@ cdecl -stub lgamma(double)
-@ cdecl -stub lgammaf(float)
+@ cdecl lgamma(double)
+@ cdecl lgammaf(float)
 @ cdecl lgammal(double) lgamma
 @ cdecl -ret64 llabs(int64)
 @ cdecl -norelay lldiv(int64 int64)
@@ -2612,8 +2612,8 @@
 @ cdecl tanh(double)
 @ cdecl -arch=!i386 tanhf(float)
 @ cdecl terminate()
-@ cdecl -stub tgamma(double)
-@ cdecl -stub tgammaf(float)
+@ cdecl tgamma(double)
+@ cdecl tgammaf(float)
 @ cdecl tgammal(double) tgamma
 @ cdecl tmpfile()
 @ cdecl tmpfile_s(ptr)

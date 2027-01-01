@@ -11,6 +11,7 @@ extern void func_makepath(void);
 extern void func_makepath_invalid(void);
 extern void func_makepath_dbcs(void);
 extern void func_fullpath(void);
+extern void func_gamma_fp(void);
 extern void func_wfullpath(void);
 extern void func_searchenv(void);
 extern void func_filesearch_narrow(void);
@@ -581,6 +582,24 @@ extern void func_math_trig_internal(void);
 extern void func_math_dint(void);
 extern void func_unexpected_handler(void);
 extern void func_UncaughtExceptions(void);
+extern void func_o_math(void);
+extern void func_complex_forms(void);
+extern void func_o_string(void);
+extern void func_o_ctype(void);
+extern void func_o_convert(void);
+extern void func_o_mbchar(void);
+extern void func_o_mbwide(void);
+extern void func_o_mbsedit(void);
+extern void func_o_mbstring(void);
+extern void func_o_stdio(void);
+extern void func_o_format(void);
+extern void func_o_file(void);
+extern void func_o_time(void);
+extern void func_o_memory(void);
+extern void func_o_console(void);
+extern void func_SpawnEnvironment(void);
+extern void func_o_process(void);
+extern void func_o_gamma(void);
 
 const struct test winetest_testlist[] =
 {
@@ -1096,6 +1115,7 @@ const struct test winetest_testlist[] =
     { "makepath_invalid", func_makepath_invalid },
     { "makepath_dbcs", func_makepath_dbcs },
     { "fullpath", func_fullpath },
+    { "gamma_fp", func_gamma_fp },
     { "wfullpath", func_wfullpath },
     { "searchenv", func_searchenv },
     { "filesearch_narrow", func_filesearch_narrow },
@@ -1161,5 +1181,23 @@ const struct test winetest_testlist[] =
     { "stdlib_numeric_locale", func_stdlib_numeric_locale },
     { "stdlib_simple_numeric", func_stdlib_simple_numeric },
     { "UncaughtExceptions", func_UncaughtExceptions },
+    { "o_math", func_o_math },
+    { "complex_forms", func_complex_forms },
+    { "o_string", func_o_string },
+    { "o_ctype", func_o_ctype },
+    { "o_convert", func_o_convert },
+    { "o_mbchar", func_o_mbchar },
+    { "o_mbwide", func_o_mbwide },
+    { "o_mbsedit", func_o_mbsedit },
+    { "o_mbstring", func_o_mbstring },
+    { "o_stdio", func_o_stdio },
+    { "o_format", func_o_format },
+    { "o_file", func_o_file },
+    { "o_time", func_o_time },
+    { "o_memory", func_o_memory },
+    { "o_console", func_o_console },
+    { "SpawnEnvironment", func_SpawnEnvironment },
+    { "o_process", func_o_process },
+    { "o_gamma", func_o_gamma },
     { 0, 0 }
 };

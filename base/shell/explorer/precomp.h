@@ -77,6 +77,8 @@ typedef HRESULT(WINAPI *PFN_LNT_ACTIVE_LAYOUT)(LNT_LAYOUT *);
 typedef HRESULT(WINAPI *PFN_LNT_OPEN_LAYOUT_STYLE)(DWORD, HLNTSTYLE *);
 #define TWM_DOCKCONTENTCHANGED (WM_APP + 0x102)
 #define TWM_GETDOCKCELL (WM_APP + 0x103)
+#define TWM_ISTASKSTRIP (WM_APP + 0x108)
+#define TWM_GETTASKROOM (WM_APP + 0x109)
 
 typedef struct _SHELL_THEME_ENGINE
 {
@@ -306,6 +308,12 @@ ShellTrayOnPanel(HWND hwnd)
 }
 
 static inline BOOL
+ShellTrayInStrip(HWND hwnd)
+{
+    return (BOOL)SendMessageW(GetAncestor(hwnd, GA_ROOT), TWM_ISTASKSTRIP, 0, 0);
+}
+
+static inline BOOL
 ShellTrayOnWallpaper(HWND hwnd)
 {
     return ShellTrayOnPanel(hwnd) && !GetPropW(GetAncestor(hwnd, GA_ROOT), SHELL_TRAY_PANEL_SOLID);
@@ -387,6 +395,9 @@ BOOL GetVersionInfoString(IN LPCWSTR szFileName, IN LPCWSTR szVersionInfo, OUT L
 #define TRAY_PILL_CHECKED 3
 
 VOID ShellDrawTrayPill(IN HDC hdc, IN const RECT *prc, IN INT iState);
+VOID ShellBlendRoundRect(IN HDC hdc, IN const RECT *prc, IN FLOAT Radius, IN COLORREF Color, IN BYTE Opacity);
+VOID ShellLoadString(IN UINT Id, IN PCWSTR English, OUT PWSTR Text, IN INT Count);
+VOID TrayPaintBuffered(HWND hWnd, HDC hdc, VOID (*pfnPaint)(HWND, HDC, const RECT *, PVOID), PVOID pContext);
 VOID ShellGetTrayPillRect(IN const RECT *prcClient, OUT RECT *prcPill);
 VOID ShellDrawTrayGlyph(IN HDC hdc, IN const RECT *prc, IN UINT nIconId);
 VOID ShellDrawTrayGlyphEx(IN HDC hdc, IN const RECT *prc, IN UINT nIconId, IN BOOL bLight, IN BOOL bShadow);
@@ -542,6 +553,11 @@ static inline BOOL GetHideClock()
 #define TNWM_GETPANELROW    (WM_USER + 0x7607)
 #define TNWM_GETSYSTEMICONS (WM_USER + 0x7609)
 
+#define TNWM_GETSYSTEMICONRECT (WM_USER + 0x760A)
+#define TNWM_FOCUSTRAY      (WM_USER + 0x760B)
+
+#define TRAY_INPUT_LANGUAGE L"LiberNT.InputLanguage"
+
 #define SHELL_PANEL_TRAY_GAP       2
 #define SHELL_PANEL_TRAY_PAD       10
 #define SHELL_PANEL_TRAY_CELL      20
@@ -604,6 +620,9 @@ HRESULT CSysPagerWnd_CreateInstance(HWND hwndParent, REFIID riid, void **ppv);
 #define TSWM_GETIDEALWIDTH      (WM_USER + 9)
 #define TSWM_ICONANSWERED       (WM_USER + 10)
 #define TSWM_REFRESHPLACES      (WM_USER + 11)
+#define TSWM_UPDATELABELS       (WM_USER + 12)
+#define TSWM_FOCUSTASKS         (WM_USER + 13)
+#define TSWM_LEAVETASKS         (WM_USER + 14)
 
 HRESULT CTaskSwitchWnd_CreateInstance(IN HWND hWndParent, IN OUT ITrayWindow *Tray, REFIID riid, void **ppv);
 

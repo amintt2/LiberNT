@@ -75,7 +75,7 @@ BOOL DwmGpuComposeBlurWindow(const struct _DWM_WIN *Window,
                              const RECTL *Rectangles,
                              LONG OriginX, LONG OriginY, ULONG Radius);
 BOOL DwmGpuComposeWindowExtendedButtons(const struct _DWM_WIN *Window,
-                                        LONG OriginX, LONG OriginY);
+                                        LONG OriginX, LONG OriginY, BOOL BelowContent);
 BOOL DwmGpuComposeWindowChrome(const struct _DWM_WIN *Window,
                                LONG OriginX, LONG OriginY);
 

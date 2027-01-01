@@ -22,6 +22,8 @@ list(APPEND SOURCE
     SocketTimeouts.c
     BindSharing.c
     ReuseDelivery.c
+    SelectFailures.c
+    SelectManySockets.c
     addresslistsort.c
     afunix.c
     bind.c

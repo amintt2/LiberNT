@@ -17,6 +17,7 @@ list(APPEND SOURCE
     SHAssocEnumHandlers.cpp
     SHGetDriveMedia.cpp
     DriveBackupAvailability.cpp
+    StockIconInfo.c
     StockIconResources.c
     CFSFolder.cpp
     CheckEscapes.cpp
@@ -105,6 +106,7 @@ list(APPEND SOURCE
     ShellExecuteLink.cpp
     ShellApplicationScript.cpp
     ShellExtensionNames.cpp
+    ShellExecuteLongName.cpp
     ShellExecuteUrlExe.cpp
     #ShellExecuteW.cpp # Broke on Windows
     ShellHook.cpp

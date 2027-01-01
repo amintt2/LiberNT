@@ -66,6 +66,9 @@ list(APPEND SOURCE
     StrToInt.c
     StrCmpNICW.c
     testdata.rc
+    UrlAndPath.c
+    StringsAndColors.c
+    RegistryHelpers.c
     testlist.c)
 
 # Add a dependency from the resource to the dll

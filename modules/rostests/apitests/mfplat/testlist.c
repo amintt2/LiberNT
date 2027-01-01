@@ -14,6 +14,7 @@ extern void func_ResolverFailure(void);
 extern void func_SinkWriter(void);
 extern void func_StreamOwnership(void);
 extern void func_TransformEnumLeak(void);
+extern void func_WaveSource(void);
 
 const struct test winetest_testlist[] =
 {
@@ -30,5 +31,6 @@ const struct test winetest_testlist[] =
     { "SinkWriter", func_SinkWriter },
     { "StreamOwnership", func_StreamOwnership },
     { "TransformEnumLeak", func_TransformEnumLeak },
+    { "WaveSource", func_WaveSource },
     { 0, 0 }
 };

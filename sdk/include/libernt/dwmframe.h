@@ -360,6 +360,8 @@ typedef struct _DXGK_REDIRECTION_SURFACES_SYNC
 #define DWM_PROP_WINDOW_CORNER_PREFERENCE L"LiberNT.Dwm.WindowCornerPreference"
 #define DWM_PROP_THEMED_FRAME         L"LiberNT.Dwm.ThemedFrame"
 #define DWM_PROP_RESIZE_ONLY_FRAME    L"LiberNT.Dwm.ResizeOnlyFrame"
+#define DWM_RESIZE_ONLY_ALL           1u
+#define DWM_RESIZE_ONLY_BELOW_CAPTION 2u
 #define DWM_PROP_NC_RENDERING_POLICY  L"LiberNT.Dwm.NcRenderingPolicy"
 #define DWM_PROP_CLOAK                L"LiberNT.Dwm.Cloak"
 #define DWM_PROP_TRANSITION           L"LiberNT.Dwm.Transition"
@@ -450,7 +452,7 @@ DwmScaleBlur(ULONG Radius, ULONG_PTR Scale)
 
 #define DWM_NC_RENDERING_DISABLED   1u
 
-#define DWM_CORNER_RADIUS_96        7u
+#define DWM_CORNER_RADIUS_96        8u
 #define DWM_CORNER_RADIUS_SMALL_96  4u
 #define DWM_CORNER_RADIUS_MAX       64u
 

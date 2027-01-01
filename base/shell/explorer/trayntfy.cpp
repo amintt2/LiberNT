@@ -33,7 +33,7 @@ static const WCHAR szTrayNotifyWndClass[] = L"TrayNotifyWnd";
 static const WCHAR szTrayChevronClass[] = L"TrayChevronButton";
 static const WCHAR szTrayQuickSettingsClass[] = L"TrayQuickSettingsButton";
 
-static VOID
+VOID
 TrayPaintBuffered(HWND hWnd, HDC hdc, VOID (*pfnPaint)(HWND, HDC, const RECT *, PVOID), PVOID pContext)
 {
     RECT rc;
@@ -154,7 +154,7 @@ public:
     LRESULT OnMouseLeave(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         m_bTracking = FALSE;
-        m_bHot = FALSE;
+        m_bHot = ::GetFocus() == m_hWnd;
         Invalidate(FALSE);
         return 0;
     }
@@ -197,7 +197,33 @@ public:
         return 0;
     }
 
+    LRESULT OnFocus(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        m_bHot = uMsg == WM_SETFOCUS;
+        Invalidate(FALSE);
+        return 0;
+    }
+
+    LRESULT OnKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        RECT rc;
+
+        if (wParam == VK_SPACE || wParam == VK_RETURN)
+        {
+            GetWindowRect(&rc);
+            TrayOverflow_Toggle(m_hWnd, &rc, m_hwndPager);
+        }
+        else
+        {
+            GetParent().SendMessageW(TNWM_FOCUSTRAY, wParam, (LPARAM)m_hWnd);
+        }
+        return 0;
+    }
+
     BEGIN_MSG_MAP(CTrayChevronButton)
+        MESSAGE_HANDLER(WM_SETFOCUS, OnFocus)
+        MESSAGE_HANDLER(WM_KILLFOCUS, OnFocus)
+        MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBackground)
         MESSAGE_HANDLER(WM_PAINT, OnPaint)
         MESSAGE_HANDLER(WM_PRINTCLIENT, OnPaint)
@@ -219,18 +245,47 @@ class CTrayQuickSettingsButton :
     HWND m_hwndPager;
     CTooltips m_Tooltip;
     WCHAR m_szTip[64];
+    INT m_TipIcon;
+
+    static INT IconPad(HWND hWnd)
+    {
+        return ShellScaleForDpi(ShellTrayOnPanel(hWnd) ? SHELL_PANEL_TRAY_PAD : 6);
+    }
+
+    static INT IconGap(HWND hWnd)
+    {
+        return ShellScaleForDpi(ShellTrayOnPanel(hWnd) ? SHELL_PANEL_TRAY_ICON_GAP : 4);
+    }
+
+    INT IconFromPoint(const TRAYICONLIST *pList, INT x)
+    {
+        INT Gap = IconGap(m_hWnd), Step = ShellScaleForDpi(SHELL_PANEL_TRAY_CELL) + Gap;
+
+        return min(max((x - IconPad(m_hWnd) + Gap / 2) / Step, 0), (INT)pList->cItems - 1);
+    }
+
+    VOID SetTip(PCWSTR Text)
+    {
+        TTTOOLINFOW ti = { 0 };
+
+        ti.cbSize = TTTOOLINFOW_V1_SIZE;
+        ti.hwnd = m_hWnd;
+        ti.uId = reinterpret_cast<UINT_PTR>(m_hWnd);
+        ti.lpszText = const_cast<PWSTR>(Text);
+        m_Tooltip.SendMessageW(TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+    }
 
     BOOL GetPanelIcons(PTRAYICONLIST pList)
     {
         pList->cItems = 0;
-        return m_hwndPager && ShellTrayOnPanel(m_hWnd) &&
+        return m_hwndPager && (ShellTrayOnPanel(m_hWnd) || ShellTrayInStrip(m_hWnd)) &&
                ::SendMessageW(m_hwndPager, TNWM_GETSYSTEMICONS, 0, (LPARAM)pList) && pList->cItems > 0;
     }
 
     static VOID PaintPanelIcons(HWND hWnd, HDC hdc, const RECT *prc, const TRAYICONLIST *pList)
     {
-        INT Cell = ShellScaleForDpi(SHELL_PANEL_TRAY_CELL), Gap = ShellScaleForDpi(SHELL_PANEL_TRAY_ICON_GAP);
-        INT x = prc->left + ShellScaleForDpi(SHELL_PANEL_TRAY_PAD), cx, cy;
+        INT Cell = ShellScaleForDpi(SHELL_PANEL_TRAY_CELL), Gap = IconGap(hWnd);
+        INT x = prc->left + IconPad(hWnd), cx, cy;
 
         if (!pList->himl || !ImageList_GetIconSize(pList->himl, &cx, &cy))
             return;
@@ -289,7 +344,7 @@ class CTrayQuickSettingsButton :
 
 public:
     CTrayQuickSettingsButton() : m_bHot(FALSE), m_bPressed(FALSE), m_bTracking(FALSE), m_bFrameStarted(FALSE),
-                                 m_hwndPager(NULL)
+                                 m_hwndPager(NULL), m_TipIcon(-1)
     {
         m_szTip[0] = UNICODE_NULL;
     }
@@ -305,9 +360,27 @@ public:
 
         if (!GetPanelIcons(&List))
             return TRAY_QS_WIDTH;
-        return max(TRAY_QS_WIDTH, (INT)(2 * ShellScaleForDpi(SHELL_PANEL_TRAY_PAD) +
+        return max(TRAY_QS_WIDTH, (INT)(2 * IconPad(m_hWnd) +
                                         List.cItems * ShellScaleForDpi(SHELL_PANEL_TRAY_CELL) +
-                                        (List.cItems - 1) * ShellScaleForDpi(SHELL_PANEL_TRAY_ICON_GAP)));
+                                        (List.cItems - 1) * IconGap(m_hWnd)));
+    }
+
+    BOOL GetIconRect(INT Kind, RECT *prc)
+    {
+        TRAYICONLIST List;
+
+        if (!GetPanelIcons(&List))
+            return FALSE;
+        for (UINT i = 0; i < List.cItems; i++)
+        {
+            if (List.Items[i].Kind != Kind)
+                continue;
+            GetWindowRect(prc);
+            prc->left += IconPad(m_hWnd) + i * (ShellScaleForDpi(SHELL_PANEL_TRAY_CELL) + IconGap(m_hWnd));
+            prc->right = prc->left + ShellScaleForDpi(SHELL_PANEL_TRAY_CELL);
+            return TRUE;
+        }
+        return FALSE;
     }
 
     DECLARE_WND_CLASS_EX(szTrayQuickSettingsClass, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, COLOR_3DFACE)
@@ -319,8 +392,7 @@ public:
             return NULL;
 
         m_bFrameStarted = ShellFrame::Startup();
-        if (!LoadStringW(hExplorerInstance, IDS_TRAYQUICKSETTINGS_TOOLTIP, m_szTip, _countof(m_szTip)))
-            StringCchCopyW(m_szTip, _countof(m_szTip), L"Quick settings");
+        ShellLoadString(IDS_TRAYQUICKSETTINGS_TOOLTIP, L"Quick settings", m_szTip, _countof(m_szTip));
         m_Tooltip.Create(m_hWnd, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP);
         TTTOOLINFOW ti = { 0 };
         ti.cbSize = TTTOOLINFOW_V1_SIZE;
@@ -357,6 +429,14 @@ public:
             TrackMouseEvent(&tme);
             m_bTracking = TRUE;
         }
+        TRAYICONLIST List;
+        INT Icon = GetPanelIcons(&List) ? IconFromPoint(&List, GET_X_LPARAM(lParam)) : -1;
+
+        if (Icon != m_TipIcon)
+        {
+            m_TipIcon = Icon;
+            SetTip(Icon >= 0 && List.Items[Icon].szTip[0] ? List.Items[Icon].szTip : m_szTip);
+        }
         if (!m_bHot)
         {
             m_bHot = TRUE;
@@ -367,8 +447,9 @@ public:
 
     LRESULT OnMouseLeave(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
+        m_TipIcon = -1;
         m_bTracking = FALSE;
-        m_bHot = FALSE;
+        m_bHot = ::GetFocus() == m_hWnd;
         Invalidate(FALSE);
         return 0;
     }
@@ -414,9 +495,6 @@ public:
     LRESULT OnRButtonUp(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         static const UINT Messages[] = { WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU };
-        INT Step = ShellScaleForDpi(SHELL_PANEL_TRAY_CELL) + ShellScaleForDpi(SHELL_PANEL_TRAY_ICON_GAP);
-        INT x = GET_X_LPARAM(lParam) - ShellScaleForDpi(SHELL_PANEL_TRAY_PAD) +
-                ShellScaleForDpi(SHELL_PANEL_TRAY_ICON_GAP) / 2;
         TRAYICONLIST List;
         TRAYICONEVENT Event;
         UINT Index;
@@ -426,7 +504,7 @@ public:
             bHandled = FALSE;
             return 0;
         }
-        Index = (UINT)min(max(x / Step, 0), (INT)List.cItems - 1);
+        Index = (UINT)IconFromPoint(&List, GET_X_LPARAM(lParam));
         Event.hWnd = List.Items[Index].hWnd;
         Event.uID = List.Items[Index].uID;
         for (UINT i = 0; i < _countof(Messages); i++)
@@ -437,7 +515,33 @@ public:
         return 0;
     }
 
+    LRESULT OnFocus(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        m_bHot = uMsg == WM_SETFOCUS;
+        Invalidate(FALSE);
+        return 0;
+    }
+
+    LRESULT OnKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        RECT rc;
+
+        if (wParam == VK_SPACE || wParam == VK_RETURN)
+        {
+            GetWindowRect(&rc);
+            TrayQuickSettings_Toggle(m_hWnd, &rc);
+        }
+        else
+        {
+            GetParent().SendMessageW(TNWM_FOCUSTRAY, wParam, (LPARAM)m_hWnd);
+        }
+        return 0;
+    }
+
     BEGIN_MSG_MAP(CTrayQuickSettingsButton)
+        MESSAGE_HANDLER(WM_SETFOCUS, OnFocus)
+        MESSAGE_HANDLER(WM_KILLFOCUS, OnFocus)
+        MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBackground)
         MESSAGE_HANDLER(WM_PAINT, OnPaint)
         MESSAGE_HANDLER(WM_PRINTCLIENT, OnPaint)
@@ -479,6 +583,7 @@ class CTrayNotifyWnd :
     BOOL m_bModern;
     BOOL m_bChevron;
     INT m_cxQuickSettings;
+    HWND m_FocusReturn;
 
 public:
     CTrayNotifyWnd() :
@@ -488,7 +593,8 @@ public:
         IsHorizontal(FALSE),
         m_bModern(FALSE),
         m_bChevron(FALSE),
-        m_cxQuickSettings(0)
+        m_cxQuickSettings(0),
+        m_FocusReturn(NULL)
     {
         ZeroMemory(&trayClockMinSize, sizeof(trayClockMinSize));
         ZeroMemory(&trayShowDesktopSize, sizeof(trayShowDesktopSize));
@@ -943,15 +1049,46 @@ public:
     {
         if (!m_bModern)
             return 0;
-        if ((GetOverflowCount() != 0) != m_bChevron)
+        if ((GetOverflowCount() != 0) != m_bChevron || m_QuickSettings.Width() != m_cxQuickSettings)
         {
             NMHDR Realign = { m_hWnd, 0, NTNWM_REALIGN };
 
             GetParent().SendMessage(WM_NOTIFY, 0, (LPARAM)&Realign);
         }
         m_Chevron.Invalidate(FALSE);
+        m_QuickSettings.Invalidate(FALSE);
         TrayOverflow_Refresh();
         return 0;
+    }
+
+    LRESULT OnFocusTray(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        if (!m_bModern)
+            return FALSE;
+        if (!lParam)
+        {
+            HWND Taskbar = GetAncestor(m_hWnd, GA_ROOT), Foreground = GetForegroundWindow();
+
+            if (Foreground != Taskbar)
+                m_FocusReturn = Foreground;
+            ::SetForegroundWindow(Taskbar);
+            ::SetFocus(m_bChevron ? m_Chevron.m_hWnd : m_QuickSettings.m_hWnd);
+        }
+        else if (wParam == VK_ESCAPE)
+        {
+            if (::IsWindow(m_FocusReturn))
+                ::SetForegroundWindow(m_FocusReturn);
+        }
+        else if (m_bChevron && (wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_TAB))
+        {
+            ::SetFocus((HWND)lParam == m_Chevron.m_hWnd ? m_QuickSettings.m_hWnd : m_Chevron.m_hWnd);
+        }
+        return TRUE;
+    }
+
+    LRESULT OnGetSystemIconRect(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return m_bModern && m_QuickSettings.GetIconRect((INT)wParam, (RECT *)lParam);
     }
 
     LRESULT OnGetMinimumSize(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -1118,6 +1255,8 @@ public:
         NOTIFY_CODE_HANDLER(NTNWM_REALIGN, OnRealign)
         NOTIFY_CODE_HANDLER(NTNWM_ICONSCHANGED, OnIconsChanged)
         MESSAGE_HANDLER(TNWM_GETMINIMUMSIZE, OnGetMinimumSize)
+        MESSAGE_HANDLER(TNWM_GETSYSTEMICONRECT, OnGetSystemIconRect)
+        MESSAGE_HANDLER(TNWM_FOCUSTRAY, OnFocusTray)
         MESSAGE_HANDLER(TNWM_GETICONANCHOR, OnGetIconAnchor)
         MESSAGE_HANDLER(TNWM_GETSHOWDESKTOPBUTTON, OnGetShowDesktopButton)
     END_MSG_MAP()

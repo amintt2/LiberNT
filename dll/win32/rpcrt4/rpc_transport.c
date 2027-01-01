@@ -899,6 +899,13 @@ BOOL RPCRT4_IsClientLocal(RpcConnection *Connection)
 }
 #endif
 
+static BOOL rpcrt4_conn_np_is_connected(RpcConnection *conn)
+{
+    RpcConnection_np *connection = (RpcConnection_np *)conn;
+
+    return PeekNamedPipe(connection->pipe, NULL, 0, NULL, NULL, NULL);
+}
+
 static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
 {
     RpcConnection_np *npc = (RpcConnection_np *)conn;
@@ -3524,7 +3531,8 @@ static const struct connection_ops conn_protseq_list[] = {
     rpcrt4_conn_np_impersonate_client,
     rpcrt4_conn_np_revert_to_self,
     RPCRT4_default_inquire_auth_client,
-    NULL
+    NULL,
+    rpcrt4_conn_np_is_connected
   },
   { "ncalrpc",
     { EPM_PROTOCOL_NCALRPC, EPM_PROTOCOL_PIPE },
@@ -3547,7 +3555,8 @@ static const struct connection_ops conn_protseq_list[] = {
     rpcrt4_conn_np_impersonate_client,
     rpcrt4_conn_np_revert_to_self,
     rpcrt4_ncalrpc_inquire_auth_client,
-    rpcrt4_ncalrpc_inquire_client_pid
+    rpcrt4_ncalrpc_inquire_client_pid,
+    rpcrt4_conn_np_is_connected
   },
   { "ncacn_ip_tcp",
     { EPM_PROTOCOL_NCACN, EPM_PROTOCOL_TCP },

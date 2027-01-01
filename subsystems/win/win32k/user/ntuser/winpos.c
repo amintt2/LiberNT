@@ -3866,7 +3866,7 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
                      if (ShowFlag != SW_SHOWNORMAL && ShowFlag != SW_SHOWDEFAULT)
                      {
                         if (edge)
-                           co_IntCalculateSnapPosition(Wnd, edge, NewPos);
+                           co_IntCalculateSnapPosition(Wnd, edge, NewPos, NULL);
                      }
                      IntForgetSnapPlace(Wnd);
                      NewPos->right -= NewPos->left;

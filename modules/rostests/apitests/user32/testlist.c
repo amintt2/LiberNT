@@ -2,6 +2,8 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_WindowHelpers(void);
+extern void func_CharacterHelpers(void);
 extern void func_MirroredScrollLook(void);
 extern void func_MirroredScrollBar(void);
 extern void func_EditMirroring(void);
@@ -327,6 +329,8 @@ extern void func_CallWindowProc(void);
 extern void func_WindowOrderEvents(void);
 extern void func_WndProc(void);
 extern void func_wsprintfApi(void);
+extern void func_IconInfoAnsi(void);
+extern void func_ProcessDpi(void);
 
 const struct test winetest_testlist[] =
 {
@@ -655,5 +659,9 @@ const struct test winetest_testlist[] =
     { "WindowOrderEvents", func_WindowOrderEvents },
     { "WndProc", func_WndProc },
     { "wsprintfApi", func_wsprintfApi },
+    { "CharacterHelpers", func_CharacterHelpers },
+    { "WindowHelpers", func_WindowHelpers },
+    { "IconInfoAnsi", func_IconInfoAnsi },
+    { "ProcessDpi", func_ProcessDpi },
     { 0, 0 }
 };

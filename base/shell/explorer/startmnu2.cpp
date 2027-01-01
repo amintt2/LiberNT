@@ -2,8 +2,8 @@
 #include "starttools.h"
 #include "uninstlink.h"
 #include "taskbarpin.h"
-#include <msi.h>
 #include <libernt/startpins.h>
+#include <libernt/startusage.h>
 #include <commctrl.h>
 #include <menuglyphs.h>
 #include <windowsx.h>
@@ -11,10 +11,14 @@
 #include <libernt/dwmframe.h>
 #include <libernt/roundshape.h>
 #include <shellframe.h>
+#include "starticons.h"
+#include "startitemmenu.h"
+#include "startlinks.h"
+#include "startpanel.h"
 
 #define SM2_KEY             L"Software\\ReactOS\\StartMenu2"
-#define SM2_RECENT_LINK_KEY L"Software\\ReactOS\\StartMenu2\\RecentApps\\Links"
-#define SM2_RECENT_EXE_KEY  L"Software\\ReactOS\\StartMenu2\\RecentApps\\Executables"
+#define SM2_RECENT_LINK_KEY START_USAGE_LINKS_KEY
+#define SM2_RECENT_EXE_KEY  START_USAGE_PROGRAMS_KEY
 
 enum SM2VIEW { SM2V_MAIN, SM2V_PROGRAMS, SM2V_SEARCH };
 
@@ -42,20 +46,15 @@ enum
     SM2_HOT_ROWS = 6,
     SM2_GRID_ROWS = 2,
     SM2_RECENT_FILES = 3,
+    SM2_KEPT_ICONS = 48,
     SM2_PLACE_ROWS = 4,
     SM2_EARZU_COLUMNS = 6,
     SM2_EARZU_ROWS = 3,
     SM2_MAX_COLUMNS = LNT_START_COLUMNS_MAX,
-    SM2_CONTEXT_FIRST = 1,
-    SM2_CONTEXT_LAST = 0x6FFF,
-    SM2_CONTEXT_REMOVE_RECENT = 0x7000,
-    SM2_CONTEXT_PIN = 0x7001,
-    SM2_CONTEXT_UNPIN = 0x7002,
-    SM2_CONTEXT_MOVE_LEFT = 0x7003,
-    SM2_CONTEXT_MOVE_RIGHT = 0x7004,
-    SM2_CONTEXT_UNINSTALL = 0x7005,
     SM2M_FLYOUTCMD = WM_APP + 41,
-    SM2M_FLYOUTGONE = WM_APP + 42
+    SM2M_FLYOUTGONE = WM_APP + 42,
+    SM2M_LINKS = WM_APP + 43,
+    SM2M_ICONS = WM_APP + 44
 };
 
 enum SM2ANIMPHASE { SM2A_NONE, SM2A_CLOSE };
@@ -308,8 +307,7 @@ SM2Ease(double t)
 static const UINT g_uSM2SettingsPoint = RegisterWindowMessageW(L"LiberNT.Launcher.SettingsPoint");
 static ULONG g_SM2TransitionSeq;
 
-static VOID
-SM2RequestOpenTransition(HWND hwnd, int x, int y, int cx, int cy)
+VOID StartMenu2_OpenTransition(IN HWND hwnd, IN INT x, IN INT y, IN INT cx, IN INT cy, IN UINT uMs)
 {
     ULONG Seq = (++g_SM2TransitionSeq) & 0xFFu;
 
@@ -318,7 +316,7 @@ SM2RequestOpenTransition(HWND hwnd, int x, int y, int cx, int cy)
     SetPropW(hwnd, DWM_PROP_TRANSITION_FROM_LT, (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(x, y));
     SetPropW(hwnd, DWM_PROP_TRANSITION_FROM_RB, (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(x + cx, y + cy));
     SetPropW(hwnd, DWM_PROP_TRANSITION_CURVE, (HANDLE)(ULONG_PTR)SM2_EARZU_FLYOUT_CURVE);
-    SetPropW(hwnd, DWM_PROP_TRANSITION, (HANDLE)(ULONG_PTR)DWM_TRANSITION_PACK(Seq, 0, 255, 300));
+    SetPropW(hwnd, DWM_PROP_TRANSITION, (HANDLE)(ULONG_PTR)DWM_TRANSITION_PACK(Seq, 0, 255, uMs));
 }
 
 static int __cdecl
@@ -344,86 +342,8 @@ SM2SortTree(SM2ITEM *pParent)
     }
 }
 
-static SM2ITEM*
-SM2FindChild(SM2ITEM *pParent, LPCWSTR pszName, BOOL bFolder)
-{
-    for (SIZE_T i = 0; i < pParent->Children.GetCount(); i++)
-    {
-        SM2ITEM *p = pParent->Children[i];
-        if (p->bFolder == bFolder && p->szName.CompareNoCase(pszName) == 0)
-            return p;
-    }
-    return NULL;
-}
-
 static VOID
-SM2EnumFolder(LPCWSTR pszDir, SM2ITEM *pParent, BOOL bFilesOnly)
-{
-    WCHAR szSpec[MAX_PATH];
-    WIN32_FIND_DATAW wfd;
-    HANDLE hFind;
-
-    StringCchPrintfW(szSpec, _countof(szSpec), L"%s\\*", pszDir);
-    hFind = FindFirstFileW(szSpec, &wfd);
-    if (hFind == INVALID_HANDLE_VALUE)
-        return;
-
-    do
-    {
-        if (wfd.cFileName[0] == L'.' &&
-            (wfd.cFileName[1] == 0 || (wfd.cFileName[1] == L'.' && wfd.cFileName[2] == 0)))
-            continue;
-        if (wfd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN)
-            continue;
-
-        WCHAR szFull[MAX_PATH];
-        StringCchPrintfW(szFull, _countof(szFull), L"%s\\%s", pszDir, wfd.cFileName);
-
-        if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-        {
-            if (bFilesOnly)
-                continue;
-            SM2ITEM *pFolder = SM2FindChild(pParent, wfd.cFileName, TRUE);
-            if (!pFolder)
-            {
-                pFolder = new SM2ITEM();
-                pFolder->bFolder = TRUE;
-                pFolder->szName = wfd.cFileName;
-                pFolder->szPath = szFull;
-                pParent->Children.Add(pFolder);
-            }
-            SM2EnumFolder(szFull, pFolder, FALSE);
-        }
-        else
-        {
-            LPCWSTR pszExt = PathFindExtensionW(wfd.cFileName);
-            if (lstrcmpiW(pszExt, L".lnk") != 0 && lstrcmpiW(pszExt, L".url") != 0)
-                continue;
-
-            WCHAR szName[MAX_PATH];
-            StringCchCopyW(szName, _countof(szName), wfd.cFileName);
-            PathRemoveExtensionW(szName);
-
-            if (SM2FindChild(pParent, szName, FALSE))
-                continue;
-
-            SM2ITEM *pItem = new SM2ITEM();
-            pItem->bFolder = FALSE;
-            pItem->szName = szName;
-            pItem->szPath = szFull;
-            pItem->Created = ((ULONGLONG)wfd.ftCreationTime.dwHighDateTime << 32) |
-                             wfd.ftCreationTime.dwLowDateTime;
-            pItem->Written = ((ULONGLONG)wfd.ftLastWriteTime.dwHighDateTime << 32) |
-                             wfd.ftLastWriteTime.dwLowDateTime;
-            pParent->Children.Add(pItem);
-        }
-    } while (FindNextFileW(hFind, &wfd));
-
-    FindClose(hFind);
-}
-
-static VOID
-SM2BuildTree(SM2ITEM *pRoot)
+SM2BuildTree(SM2ITEM *pRoot, CStartLinks &Links)
 {
     static const int roots[] =
     {
@@ -437,8 +357,12 @@ SM2BuildTree(SM2ITEM *pRoot)
     {
         WCHAR szPath[MAX_PATH];
         BOOL bFilesOnly = (roots[i] == CSIDL_STARTMENU || roots[i] == CSIDL_COMMON_STARTMENU);
-        if (SUCCEEDED(SHGetFolderPathW(NULL, roots[i], NULL, SHGFP_TYPE_CURRENT, szPath)))
-            SM2EnumFolder(szPath, pRoot, bFilesOnly);
+        if (FAILED(SHGetFolderPathW(NULL, roots[i] | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, szPath)))
+            continue;
+        if (StartMenu2_IsNetworkPath(szPath))
+            Links.List(szPath, bFilesOnly, TRUE, pRoot);
+        else
+            StartEnumFolder(szPath, pRoot, bFilesOnly, &Links);
     }
 
     SM2SortTree(pRoot);
@@ -481,39 +405,15 @@ SM2AdoptCaches(const CAtlArray<SM2ITEM*> &Flat, const CAtlArray<SM2ITEM*> &Old)
             continue;
 
         ATLASSERT(!pItem->bFolder && !pOld->bFolder);
-        ATLASSERT(!pItem->hSmallIcon && !pItem->hLargeIcon && !pItem->hTileIcon && !pItem->bTargetTried);
-        pItem->szTargetPath = pOld->szTargetPath;
-        pItem->bTargetTried = pOld->bTargetTried;
-        pItem->bSmallTried = pOld->bSmallTried;
-        pItem->hSmallIcon = pOld->hSmallIcon;
-        pItem->hLargeIcon = pOld->hLargeIcon;
-        pItem->hTileIcon = pOld->hTileIcon;
-        pOld->hSmallIcon = NULL;
-        pOld->hLargeIcon = NULL;
-        pOld->hTileIcon = NULL;
+        if (!pItem->bTargetTried)
+        {
+            pItem->szTargetPath = pOld->szTargetPath;
+            pItem->szProduct = pOld->szProduct;
+            pItem->bProgram = pOld->bProgram;
+            pItem->bRemoteFolder = pOld->bRemoteFolder;
+            pItem->bTargetTried = pOld->bTargetTried;
+        }
     }
-}
-
-static BOOL
-SM2NormalizePath(LPCWSTR pszPath, CStringW &Path)
-{
-    WCHAR szExpanded[MAX_PATH], szFull[MAX_PATH];
-    LPCWSTR pszExpanded = pszPath;
-
-    if (!pszPath || !*pszPath)
-        return FALSE;
-
-    DWORD cch = ExpandEnvironmentStringsW(pszPath, szExpanded, _countof(szExpanded));
-    if (cch && cch <= _countof(szExpanded))
-        pszExpanded = szExpanded;
-
-    cch = GetFullPathNameW(pszExpanded, _countof(szFull), szFull, NULL);
-    if (cch && cch < _countof(szFull))
-        Path = szFull;
-    else
-        Path = pszExpanded;
-
-    return !Path.IsEmpty();
 }
 
 static ULONGLONG
@@ -544,44 +444,19 @@ SM2SetLastUsed(LPCWSTR pszKey, LPCWSTR pszPath)
                 REG_QWORD, &Time.QuadPart, sizeof(Time.QuadPart));
 }
 
+/* CStartLinks fills the target in */
 static BOOL
-SM2GetTargetPath(SM2ITEM *pItem)
+SM2GetTargetPath(const SM2ITEM *pItem)
 {
-    if (pItem->bTargetTried)
-        return !pItem->szTargetPath.IsEmpty();
-
-    pItem->bTargetTried = TRUE;
-    if (lstrcmpiW(PathFindExtensionW(pItem->szPath), L".lnk") != 0)
-        return FALSE;
-
-    CComPtr<IShellLinkW> pLink;
-    if (FAILED(pLink.CoCreateInstance(CLSID_ShellLink, IID_IShellLinkW)))
-        return FALSE;
-
-    CComPtr<IPersistFile> pPersist;
-    if (FAILED(pLink->QueryInterface(IID_PPV_ARG(IPersistFile, &pPersist))) ||
-        FAILED(pPersist->Load(pItem->szPath, STGM_READ)))
-    {
-        return FALSE;
-    }
-
-    WCHAR szTarget[MAX_PATH] = L"";
-    if (FAILED(pLink->GetPath(szTarget, _countof(szTarget), NULL, 0)) ||
-        !szTarget[0])
-    {
-        return FALSE;
-    }
-
-    return SM2NormalizePath(szTarget, pItem->szTargetPath);
+    return !pItem->szTargetPath.IsEmpty();
 }
 
 static HICON
-SM2LoadShellIcon(LPCWSTR pszPath, BOOL bLarge)
+SM2LoadShellIcon(LPCWSTR pszPath)
 {
     SHFILEINFOW sfi;
     ZeroMemory(&sfi, sizeof(sfi));
-    SHGetFileInfoW(pszPath, 0, &sfi, sizeof(sfi),
-                   SHGFI_ICON | (bLarge ? SHGFI_LARGEICON : SHGFI_SMALLICON));
+    SHGetFileInfoW(pszPath, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON);
     return sfi.hIcon;
 }
 
@@ -600,7 +475,7 @@ SM2LoadLinkIcon(LPCWSTR pszPath)
         FAILED(pLink->QueryInterface(IID_PPV_ARG(IPersistFile, &pPersist))) ||
         FAILED(pPersist->Load(pszPath, STGM_READ)))
     {
-        return SM2LoadShellIcon(pszPath, TRUE);
+        return SM2LoadShellIcon(pszPath);
     }
     if (SUCCEEDED(pLink->GetIconLocation(szIcon, _countof(szIcon), &iIcon)) && szIcon[0])
     {
@@ -609,12 +484,12 @@ SM2LoadLinkIcon(LPCWSTR pszPath)
             ExtractIconExW(szExpanded, iIcon, &hIcon, NULL, 1);
     }
     if (!hIcon && SUCCEEDED(pLink->GetPath(szIcon, _countof(szIcon), NULL, 0)) && szIcon[0])
-        hIcon = SM2LoadShellIcon(szIcon, TRUE);
-    return hIcon ? hIcon : SM2LoadShellIcon(pszPath, TRUE);
+        hIcon = SM2LoadShellIcon(szIcon);
+    return hIcon ? hIcon : SM2LoadShellIcon(pszPath);
 }
 
 static HICON
-SM2LoadSizedIcon(LPCWSTR pszPath, INT cxIcon)
+SM2LoadSizedIcon(LPCWSTR pszPath, INT cxIcon, BOOL bShared)
 {
     SHFILEINFOW sfi;
     HICON hIcon = NULL;
@@ -627,10 +502,65 @@ SM2LoadSizedIcon(LPCWSTR pszPath, INT cxIcon)
     {
         return hIcon;
     }
-    return SM2LoadLinkIcon(pszPath);
+    /* The shared icon cache is locked while it reads a file, and the taskbar needs it too */
+    return bShared ? SM2LoadLinkIcon(pszPath) : NULL;
+}
+
+HICON StartMenu2_LoadPathIcon(IN PCWSTR pszPath, IN INT cxIcon, IN BOOL bShared)
+{
+    return SM2LoadSizedIcon(pszPath, cxIcon, bShared);
+}
+
+/* Without a look at the file: a name without an extension passes for a folder */
+HICON StartMenu2_LoadTypeIcon(IN PCWSTR pszPath)
+{
+    PCWSTR pszName = PathFindFileNameW(pszPath);
+    SHFILEINFOW sfi;
+
+    ZeroMemory(&sfi, sizeof(sfi));
+    SHGetFileInfoW(pszName, *PathFindExtensionW(pszName) ? FILE_ATTRIBUTE_NORMAL : FILE_ATTRIBUTE_DIRECTORY, &sfi, sizeof(sfi),
+                   SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_LARGEICON);
+    return sfi.hIcon;
+}
+
+/* The file a shortcut takes its icon from, read from the shortcut alone */
+BOOL StartMenu2_LinkIconFile(IN PCWSTR pszLink, OUT PWSTR pszFile, IN DWORD cchFile)
+{
+    WCHAR szPath[MAX_PATH] = L"";
+    CComPtr<IShellLinkW> pLink;
+    CComPtr<IPersistFile> pPersist;
+    int iIcon;
+
+    if (FAILED(pLink.CoCreateInstance(CLSID_ShellLink, IID_IShellLinkW)) ||
+        FAILED(pLink->QueryInterface(IID_PPV_ARG(IPersistFile, &pPersist))) || FAILED(pPersist->Load(pszLink, STGM_READ)))
+    {
+        return FALSE;
+    }
+    if ((FAILED(pLink->GetIconLocation(szPath, _countof(szPath), &iIcon)) || !szPath[0]) &&
+        (FAILED(pLink->GetPath(szPath, _countof(szPath), NULL, 0)) || !szPath[0]))
+    {
+        return FALSE;
+    }
+    iIcon = ExpandEnvironmentStringsW(szPath, pszFile, cchFile);
+    return iIcon && (DWORD)iIcon <= cchFile;
 }
 
 static HWND g_hwndStartPanel = NULL;
+
+static LNT_LAUNCHER
+SM2Launcher()
+{
+    const SHELL_THEME_ENGINE *Engine = ShellThemeEngine();
+    LNT_LAUNCHER Launcher;
+
+    return Engine && Engine->ActiveLauncher(&Launcher) == S_OK ? Launcher : LntLauncherDefault;
+}
+
+static BOOL
+SM2UsesPanel()
+{
+    return IsAppThemed() && SM2Launcher() == LntLauncherDefault && !StartMenu2_DockDesign();
+}
 
 static BOOL
 SM2ExecuteOnPanel(SHELLEXECUTEINFOW *pInfo)
@@ -654,14 +584,132 @@ BOOL StartMenu2_Execute(IN PCWSTR pszVerb, IN PCWSTR pszFile)
     return SM2ExecuteOnPanel(&Info);
 }
 
-static VOID
-SM2LaunchItem(SM2ITEM *pItem)
-{
-    if (!pItem || pItem->bFolder)
-        return;
+static BOOL SM2IsProgram(PCWSTR pszPath);
 
-    if (StartMenu2_Execute(NULL, pItem->szPath) && GetAdvancedBool(L"Start_TrackProgs", TRUE))
-        SM2SetLastUsed(SM2_RECENT_LINK_KEY, pItem->szPath);
+static BOOL
+SM2Restricted(PCWSTR pszPolicy)
+{
+    return SHGetRestriction(NULL, L"Explorer", pszPolicy) != 0;
+}
+
+static BOOL
+SM2TracksPrograms()
+{
+    return GetAdvancedBool(L"Start_TrackProgs", TRUE) && !SM2Restricted(L"NoInstrumentation");
+}
+
+static BOOL
+SM2ShowsUsedPrograms()
+{
+    return SM2TracksPrograms() && !SM2Restricted(L"NoStartMenuMFUprogramsList");
+}
+
+static BOOL
+SM2ShowsDocuments()
+{
+    return GetAdvancedBool(L"Start_TrackDocs", TRUE) && !SM2Restricted(L"NoRecentDocsHistory") &&
+           !SM2Restricted(L"NoRecentDocsMenu") && !SM2Restricted(L"NoInstrumentation");
+}
+
+/* The only place that records what was used, so the only one that decides whether it may be. bProgram comes from what the
+   item starts and is FALSE as long as that is not known. A Time of 0 is now */
+static BOOL
+SM2RecordUsage(PCWSTR pszKey, PCWSTR pszPath, BOOL bProgram, ULONGLONG Time)
+{
+    FILETIME Now;
+
+    if (!bProgram || !SM2TracksPrograms())
+        return FALSE;
+    if (!Time)
+    {
+        GetSystemTimeAsFileTime(&Now);
+        Time = ((ULONGLONG)Now.dwHighDateTime << 32) | Now.dwLowDateTime;
+    }
+    return SHSetValueW(HKEY_CURRENT_USER, pszKey, pszPath, REG_QWORD, &Time, sizeof(Time)) == ERROR_SUCCESS;
+}
+
+VOID StartMenu2_RenameUsage(IN PCWSTR pszOldPath, IN PCWSTR pszNewPath)
+{
+    ULONGLONG LastUsed = SM2GetLastUsed(SM2_RECENT_LINK_KEY, pszOldPath);
+
+    if (!LastUsed || !lstrcmpiW(pszNewPath, pszOldPath))
+        return;
+    if (SM2RecordUsage(SM2_RECENT_LINK_KEY, pszNewPath, SM2IsProgram(pszOldPath), LastUsed))
+        SHDeleteValueW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, pszOldPath);
+}
+
+struct SM2LAUNCH
+{
+    LONG Busy;
+    WCHAR Path[MAX_PATH];
+    START_LAUNCH Kind;
+    /* FALSE when the launch is not to be recorded */
+    BOOL bProgram;
+};
+
+/* Launches that wait for a server. The thread of the taskbar fills a free one, and its thread frees it */
+static SM2LAUNCH g_SM2Launches[8];
+
+static BOOL
+SM2Open(PCWSTR pszPath, START_LAUNCH Kind)
+{
+    PIDLIST_ABSOLUTE pidl;
+    HRESULT hr;
+
+    if (Kind != StartLaunchLocation)
+        return StartMenu2_Execute(Kind == StartLaunchRunAs ? L"runas" : NULL, pszPath);
+    pidl = ILCreateFromPathW(pszPath);
+    hr = pidl ? SHOpenFolderAndSelectItems(pidl, 0, NULL, 0) : E_FAIL;
+    ILFree(pidl);
+    return SUCCEEDED(hr);
+}
+
+static DWORD WINAPI
+SM2LaunchThread(PVOID pParameter)
+{
+    SM2LAUNCH *pLaunch = (SM2LAUNCH *)pParameter;
+
+    if (SM2Open(pLaunch->Path, pLaunch->Kind))
+        SM2RecordUsage(SM2_RECENT_LINK_KEY, pLaunch->Path, pLaunch->bProgram, 0);
+    InterlockedExchange(&pLaunch->Busy, FALSE);
+    return 0;
+}
+
+/* A second click on what still waits changes nothing */
+static VOID
+SM2LaunchApart(PCWSTR pszPath, START_LAUNCH Kind, BOOL bProgram)
+{
+    SM2LAUNCH *pFree = NULL;
+
+    for (UINT i = 0; i < _countof(g_SM2Launches); i++)
+    {
+        SM2LAUNCH *pLaunch = &g_SM2Launches[i];
+
+        if (!InterlockedCompareExchange(&pLaunch->Busy, FALSE, FALSE))
+            pFree = pLaunch;
+        else if (pLaunch->Kind == Kind && !lstrcmpiW(pLaunch->Path, pszPath))
+            return;
+    }
+    if (!pFree || FAILED(StringCchCopyW(pFree->Path, _countof(pFree->Path), pszPath)))
+    {
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    pFree->Kind = Kind;
+    pFree->bProgram = bProgram;
+    InterlockedExchange(&pFree->Busy, TRUE);
+    if (!SHCreateThread(SM2LaunchThread, pFree, CTF_COINIT | CTF_PROCESS_REF, NULL))
+        InterlockedExchange(&pFree->Busy, FALSE);
+}
+
+BOOL StartMenu2_IsRemote(IN SM2ITEM *pItem)
+{
+    if (StartMenu2_IsNetworkPath(pItem->szPath))
+        return TRUE;
+    if (pItem->bFolder || lstrcmpiW(PathFindExtensionW(pItem->szPath), L".lnk"))
+        return FALSE;
+    return !pItem->bTargetTried || pItem->bRemoteFolder ||
+           (SM2GetTargetPath(pItem) && StartMenu2_IsNetworkPath(pItem->szTargetPath));
 }
 
 static DWORD
@@ -771,18 +819,26 @@ SM2Suspend(BOOL bHibernate)
     return ERROR_SUCCESS;
 }
 
-struct SM2Str
+/* A translation that leaves out a string of a block hides the English one behind it */
+VOID StartMenu2_LoadString(IN UINT nId, OUT PWSTR pszText, IN INT cchText)
 {
-    WCHAR sz[128];
+    static const WORD English = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
+    HRSRC hResource;
+    HGLOBAL hBlock;
+    const WCHAR *pBlock;
 
-    explicit SM2Str(UINT nId)
-    {
-        if (!LoadStringW(hExplorerInstance, nId, sz, _countof(sz)))
-            sz[0] = UNICODE_NULL;
-    }
-
-    operator LPCWSTR() const { return sz; }
-};
+    if (LoadStringW(hExplorerInstance, nId, pszText, cchText))
+        return;
+    pszText[0] = UNICODE_NULL;
+    hResource = FindResourceExW(hExplorerInstance, RT_STRING, MAKEINTRESOURCEW(nId / 16 + 1), English);
+    hBlock = hResource ? LoadResource(hExplorerInstance, hResource) : NULL;
+    pBlock = hBlock ? (const WCHAR *)LockResource(hBlock) : NULL;
+    if (!pBlock)
+        return;
+    for (UINT i = nId % 16; i; i--)
+        pBlock += *pBlock + 1;
+    StringCchCopyNW(pszText, cchText, pBlock + 1, *pBlock);
+}
 
 static VOID
 SM2DoShutdownCmd(HWND hwndOwner, int nCmd)
@@ -854,16 +910,21 @@ SM2DoShutdownCmd(HWND hwndOwner, int nCmd)
     bInProgress = FALSE;
 }
 
-/* The page of Settings that uninstalls the app the item starts */
+/* The page of Settings that uninstalls the app the item starts. Looks at no file on the network */
 BOOL
 StartMenu2_UninstallLink(const SM2ITEM *pItem, CStringW &Link)
 {
-    WCHAR szProduct[39], szFeature[MAX_FEATURE_CHARS + 1], szComponent[39], szKey[256], szLink[1024];
-    CStringW Target;
-    BOOL bTarget = TaskbarPin_ResolveTarget(pItem->szPath, Target);
-    BOOL bProduct = MsiGetShortcutTargetW(pItem->szPath, szProduct, szFeature, szComponent) == ERROR_SUCCESS;
+    WCHAR szKey[256], szLink[1024];
+    CStringW Target = pItem->szTargetPath;
 
-    if (!UninstallFindApp(bTarget ? (PCWSTR)Target : NULL, pItem->szName, bProduct ? szProduct : NULL, szKey, _countof(szKey)) ||
+    if (Target.IsEmpty() && lstrcmpiW(PathFindExtensionW(pItem->szPath), L".lnk"))
+    {
+        Target = pItem->szPath;
+        if (!StartMenu2_IsNetworkPath(Target) && !TaskbarPin_ResolveTarget(pItem->szPath, Target))
+            Target.Empty();
+    }
+    if (!UninstallFindApp(Target.IsEmpty() ? NULL : (PCWSTR)Target, pItem->szName,
+                          pItem->szProduct.IsEmpty() ? NULL : (PCWSTR)pItem->szProduct, szKey, _countof(szKey)) ||
         !UninstallPageLink(szKey, szLink, _countof(szLink)))
     {
         return FALSE;
@@ -872,18 +933,20 @@ StartMenu2_UninstallLink(const SM2ITEM *pItem, CStringW &Link)
     return TRUE;
 }
 
-static VOID
-SM2OpenPath(LPCWSTR pszPath)
+VOID StartMenu2_OpenPath(IN PCWSTR pszPath)
 {
-    StartMenu2_Execute(L"open", pszPath);
+    if (StartMenu2_IsNetworkPath(pszPath))
+        SM2LaunchApart(pszPath, StartLaunchOpen, FALSE);
+    else
+        StartMenu2_Execute(L"open", pszPath);
 }
 
 static VOID
 SM2OpenCsidlFolder(int csidl)
 {
     WCHAR szPath[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathW(NULL, csidl, NULL, SHGFP_TYPE_CURRENT, szPath)))
-        SM2OpenPath(szPath);
+    if (SUCCEEDED(SHGetFolderPathW(NULL, csidl | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, szPath)))
+        StartMenu2_OpenPath(szPath);
 }
 
 static VOID
@@ -909,12 +972,12 @@ SM2OpenGames(VOID)
     for (UINT i = 0; i < _countof(roots); i++)
     {
         WCHAR szPath[MAX_PATH];
-        if (SUCCEEDED(SHGetFolderPathW(NULL, roots[i], NULL, SHGFP_TYPE_CURRENT, szPath)))
+        if (SUCCEEDED(SHGetFolderPathW(NULL, roots[i] | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, szPath)))
         {
             PathAppendW(szPath, L"Games");
-            if (PathIsDirectoryW(szPath))
+            if (!StartMenu2_IsNetworkPath(szPath) && PathIsDirectoryW(szPath))
             {
-                SM2OpenPath(szPath);
+                StartMenu2_OpenPath(szPath);
                 return;
             }
         }
@@ -1322,7 +1385,8 @@ const CStartMenu2Flyout::FLYITEM CStartMenu2Flyout::c_Items[5] =
 };
 
 class CStartMenu2Wnd :
-    public CWindowImpl<CStartMenu2Wnd, CWindow, CStartMenu2Traits>
+    public CWindowImpl<CStartMenu2Wnd, CWindow, CStartMenu2Traits>,
+    public CStartMenuHost
 {
 public:
     DECLARE_WND_CLASS_EX(L"StartMenu2", CS_DROPSHADOW, COLOR_WINDOW)
@@ -1399,14 +1463,14 @@ public:
     CStartMenu2UserPic m_UserPic;
     HWND m_hwndFlyout;
     ULONGLONG m_LastDismiss;
-    SIZE_T m_WarmNext;
-    BOOL m_bWarmTree;
+    CStartLinks m_Links;
+    CStartIcons m_Icons;
+    BOOL m_bWarming;
+    BOOL m_bUsageChecked;
     UINT m_uPosition;
     WCHAR m_szUser[128];
     BOOL m_bTracking;
-    BOOL m_bInContextMenu;
-    CComPtr<IContextMenu2> m_ContextMenu2;
-    CComPtr<IContextMenu3> m_ContextMenu3;
+    CStartItemMenu m_ItemMenu;
     HBITMAP m_hbmStatic, m_hbmFrame;
     SIZE m_BufferSize;
     BOOL m_bStaticValid;
@@ -1431,8 +1495,8 @@ public:
         m_bScrollVis(FALSE), m_bDragScroll(FALSE), m_nDragOff(0),
         m_iHot(-1), m_iSel(-1), m_iPressed(-1),
         m_AnimPhase(SM2A_NONE), m_AnimT0(0), m_dxSlide(0), m_dySlide(0),
-        m_hwndFlyout(NULL), m_LastDismiss(0), m_WarmNext(0), m_bWarmTree(FALSE), m_uPosition(ABE_BOTTOM),
-        m_bTracking(FALSE), m_bInContextMenu(FALSE),
+        m_hwndFlyout(NULL), m_LastDismiss(0), m_bWarming(FALSE), m_bUsageChecked(FALSE), m_uPosition(ABE_BOTTOM),
+        m_bTracking(FALSE),
         m_hbmStatic(NULL), m_hbmFrame(NULL), m_bStaticValid(FALSE), m_nPass(SM2P_ALL), m_bClassic(FALSE),
         m_bEarzu(FALSE), m_bEzGlass(FALSE), m_bFrameStarted(FALSE), m_hFontBody(NULL), m_hFontStrong(NULL),
         m_hbrEzInput(NULL)
@@ -1522,6 +1586,7 @@ public:
 
         if (!SM2GetLastUsed(SM2_KEY, L"RecentlyAddedSince"))
             SM2SetLastUsed(SM2_KEY, L"RecentlyAddedSince");
+        StartUsageForgetDocuments();
 
         return Create(hwndTray, CWindow::rcDefault, NULL) != NULL;
     }
@@ -1545,9 +1610,9 @@ public:
             return m_pEzSettings;
         if (SHRestricted(REST_NOCONTROLPANEL) || !GetWindowsDirectoryW(szPath, _countof(szPath)) ||
             !PathAppendW(szPath, L"ImmersiveControlPanel\\SystemSettings.exe") ||
-            GetFileAttributesW(szPath) == INVALID_FILE_ATTRIBUTES ||
-            !LoadStringW(hExplorerInstance, IDS_SM2_SETTINGS, szName, _countof(szName)))
+            GetFileAttributesW(szPath) == INVALID_FILE_ATTRIBUTES)
             return NULL;
+        StartMenu2_LoadString(IDS_SM2_SETTINGS, szName, _countof(szName));
         m_pEzSettings = new SM2ITEM;
         if (!m_pEzSettings)
             return NULL;
@@ -1555,6 +1620,7 @@ public:
         m_pEzSettings->szPath = szPath;
         m_pEzSettings->szTargetPath = szPath;
         m_pEzSettings->bTargetTried = TRUE;
+        m_pEzSettings->bProgram = TRUE;
         return m_pEzSettings;
     }
 
@@ -1566,9 +1632,14 @@ public:
         m_nPinned = 0;
     }
 
-    SM2ITEM *PinItem(PCWSTR pszPath)
+    /* A pinned file that did not change keeps the item in Old, with its name. One on the network is not looked at */
+    SM2ITEM *PinItem(PCWSTR pszPath, CAtlArray<SM2ITEM *> &Old)
     {
-        SM2ITEM *pSettings = EzSettingsItem(), *pItem;
+        SM2ITEM *pSettings = EzSettingsItem(), *pItem = NULL;
+        WIN32_FILE_ATTRIBUTE_DATA Data = { 0 };
+        WCHAR szDescription[128];
+        ULONGLONG Written;
+        BOOL bNetwork;
 
         if (pSettings && !pSettings->szPath.CompareNoCase(pszPath))
             return pSettings;
@@ -1577,40 +1648,63 @@ public:
             if (!m_Flat[i]->szPath.CompareNoCase(pszPath))
                 return m_Flat[i];
         }
-        if (GetFileAttributesW(pszPath) == INVALID_FILE_ATTRIBUTES)
+        bNetwork = StartMenu2_IsNetworkPath(pszPath);
+        if (!bNetwork && !GetFileAttributesExW(pszPath, GetFileExInfoStandard, &Data))
             return NULL;
+        Written = ((ULONGLONG)Data.ftLastWriteTime.dwHighDateTime << 32) | Data.ftLastWriteTime.dwLowDateTime;
+        for (SIZE_T i = 0; i < Old.GetCount() && !pItem; i++)
+        {
+            if (!Old[i] || Old[i]->Written != Written || Old[i]->szPath.CompareNoCase(pszPath))
+                continue;
+            pItem = Old[i];
+            Old[i] = NULL;
+        }
+        if (pItem)
+        {
+            m_PinItems.Add(pItem);
+            return pItem;
+        }
         pItem = new SM2ITEM;
         if (!pItem)
             return NULL;
+        pItem->bNamed = !bNetwork;
+        pItem->Written = Written;
         pItem->szName = PathFindFileNameW(pszPath);
         pItem->szName = pItem->szName.Left((int)(PathFindExtensionW(pItem->szName) - (LPCWSTR)pItem->szName));
+        if (!bNetwork && GetVersionInfoString(pszPath, L"FileDescription", szDescription, sizeof(szDescription)) && szDescription[0])
+            pItem->szName = szDescription;
         pItem->szPath = pszPath;
         m_PinItems.Add(pItem);
         return pItem;
     }
 
-    VOID BuildPinned(SIZE_T cMax)
+    VOID BuildPinned(PCWSTR pszPins, SIZE_T cMax)
     {
-        PWSTR pszPins = StartPinsRead();
+        CAtlArray<SM2ITEM *> Old;
 
-        ClearPinItems();
-        if (pszPins)
+        for (SIZE_T i = 0; i < m_PinItems.GetCount(); i++)
+            Old.Add(m_PinItems[i]);
+        m_PinItems.SetCount(0);
+        for (PCWSTR p = pszPins; p && *p && m_Recent.GetCount() < cMax; p += lstrlenW(p) + 1)
         {
-            for (PCWSTR p = pszPins; *p && m_Recent.GetCount() < cMax; p += lstrlenW(p) + 1)
-            {
-                SM2ITEM *pItem = PinItem(p);
+            SM2ITEM *pItem = PinItem(p, Old);
 
-                if (pItem)
-                    m_Recent.Add(pItem);
-            }
-            LocalFree(pszPins);
+            if (pItem)
+                m_Recent.Add(pItem);
         }
-        else if (m_bEarzu && EzSettingsItem())
-        {
-            m_Recent.Add(EzSettingsItem());
-        }
+        for (SIZE_T i = 0; i < Old.GetCount(); i++)
+            delete Old[i];
         m_nPinned = m_Recent.GetCount();
         ATLASSERT(m_nPinned <= cMax);
+    }
+
+    VOID SetPins(PCWSTR pszPins, SIZE_T cUsed)
+    {
+        m_Recent.SetCount(0);
+        BuildPinned(pszPins, MAXDWORD);
+        m_Links.Resolve(m_Recent.GetData(), m_Recent.GetCount());
+        if (SM2ShowsUsedPrograms())
+            AddUsedApps(m_nPinned + cUsed);
     }
 
     BOOL IsPinned(const SM2ITEM *pItem) const
@@ -1623,65 +1717,62 @@ public:
         return FALSE;
     }
 
-    VOID ChangePin(PCWSTR pszPath, UINT uCommand)
+    PWSTR MenuPins() override
     {
-        static const WCHAR Empty[] = L"";
-        PWSTR pszPins = StartPinsRead(), pszNew;
+        PWSTR pszPins = StartPinsRead();
 
-        if (!pszPins)
-            pszPins = StartPinsAdd(Empty, m_bEarzu && EzSettingsItem() ? (PCWSTR)EzSettingsItem()->szPath : Empty);
-        if (!pszPins)
-            return;
-        switch (uCommand)
-        {
-            case SM2_CONTEXT_PIN:
-                pszNew = StartPinsAdd(pszPins, pszPath);
-                if (pszNew)
-                {
-                    LocalFree(pszPins);
-                    pszPins = pszNew;
-                }
-                break;
-            case SM2_CONTEXT_UNPIN:
-                StartPinsRemove(pszPins, pszPath);
-                break;
-            default:
-                StartPinsMove(pszPins, pszPath, uCommand == SM2_CONTEXT_MOVE_LEFT ? -1 : 1);
-                break;
-        }
-        StartPinsWrite(pszPins);
-        LocalFree(pszPins);
+        return pszPins ? pszPins : StartPinsAdd(L"", m_bEarzu && EzSettingsItem() ? (PCWSTR)EzSettingsItem()->szPath : L"");
     }
 
-    VOID LoadRecentIcons()
+    INT RecentIconSize() const
     {
-        for (SIZE_T i = 0; i < m_Recent.GetCount(); i++)
+        return Sc(m_bEarzu ? 40 : 32);
+    }
+
+    /* NULL while it loads. The window is painted again when it is there */
+    HICON ItemIcon(const SM2ITEM *pItem, INT Size)
+    {
+        return m_Icons.Get(pItem->szPath, pItem->Written, Size);
+    }
+
+    VOID DrawItemIcon(HDC hdc, const SM2ITEM *pItem, INT x, INT y, INT Size)
+    {
+        HICON hIcon = ItemIcon(pItem, Size);
+
+        if (hIcon)
+            DrawIconEx(hdc, x, y, hIcon, Size, Size, 0, NULL, DI_NORMAL);
+    }
+
+    LRESULT OnIcons(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+    {
+        if (m_Icons.Collect() && IsWindowVisible())
         {
-            if (!m_Recent[i]->hLargeIcon)
-                m_Recent[i]->hLargeIcon = SM2LoadLinkIcon(m_Recent[i]->szPath);
-            if (m_bEarzu && !m_Recent[i]->hTileIcon)
-                m_Recent[i]->hTileIcon = SM2LoadSizedIcon(m_Recent[i]->szPath, Sc(40));
+            m_bStaticValid = FALSE;
+            InvalidateRect(NULL, FALSE);
         }
+        return 0;
     }
 
     VOID BuildRecent()
     {
         SIZE_T cMax = GridColumns() * GridRows();
 
+        PWSTR pszPins = MenuPins();
+
         m_Recent.SetCount(0);
-        BuildPinned(cMax);
-        if (GetAdvancedBool(L"Start_TrackProgs", TRUE))
+        BuildPinned(pszPins, cMax);
+        LocalFree(pszPins);
+        m_Links.Resolve(m_Recent.GetData(), m_Recent.GetCount());
+        if (SM2ShowsUsedPrograms())
             AddUsedApps(cMax);
-        LoadRecentIcons();
     }
 
     VOID AddUsedApps(SIZE_T cMax)
     {
-
         CAtlArray<ULONGLONG> LastUsed;
         LastUsed.SetCount(m_Flat.GetCount());
         for (SIZE_T i = 0; i < m_Flat.GetCount(); i++)
-            LastUsed[i] = SM2GetLastUsed(SM2_RECENT_LINK_KEY, m_Flat[i]->szPath);
+            LastUsed[i] = m_Flat[i]->bProgram ? SM2GetLastUsed(SM2_RECENT_LINK_KEY, m_Flat[i]->szPath) : 0;
 
         /* A shell-window notification identifies an executable rather than the
            shortcut used to start it. Fold shortcuts with the same target into
@@ -1693,7 +1784,7 @@ public:
 
         for (SIZE_T i = 0; i < m_Flat.GetCount(); i++)
         {
-            if (Grouped[i] || !SM2GetTargetPath(m_Flat[i]))
+            if (Grouped[i] || !m_Flat[i]->bProgram || !SM2GetTargetPath(m_Flat[i]))
                 continue;
 
             SIZE_T representative = i;
@@ -1760,19 +1851,13 @@ public:
     {
         WCHAR szList[2048] = L"";
         DWORD cbList = sizeof(szList) - 2 * sizeof(WCHAR), dwType = 0;
-        FILETIME ft;
-        ULARGE_INTEGER Now;
 
-        if (!m_Flat.GetCount() ||
+        if (!m_Flat.GetCount() || m_Links.IsReading() ||
             SHGetValueW(HKEY_CURRENT_USER, SM2_KEY, L"RecentlyAdded",
                         &dwType, szList, &cbList) != ERROR_SUCCESS)
         {
             return;
         }
-
-        GetSystemTimeAsFileTime(&ft);
-        Now.LowPart = ft.dwLowDateTime;
-        Now.HighPart = ft.dwHighDateTime;
 
         if (dwType == REG_MULTI_SZ)
         {
@@ -1789,10 +1874,7 @@ public:
                         continue;
                     }
                     if (!SM2GetLastUsed(SM2_RECENT_LINK_KEY, Path))
-                    {
-                        SHSetValueW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, Path,
-                                    REG_QWORD, &Now.QuadPart, sizeof(Now.QuadPart));
-                    }
+                        SM2RecordUsage(SM2_RECENT_LINK_KEY, Path, m_Flat[i]->bProgram, 0);
                 }
             }
         }
@@ -1804,7 +1886,10 @@ public:
     {
         ULONGLONG Since = SM2GetLastUsed(SM2_KEY, L"RecentlyAddedSince");
         ULONGLONG Newest = Since;
+        BOOL bUnknown = FALSE;
 
+        if (!SM2TracksPrograms())
+            return;
         if (!Since)
         {
             SM2SetLastUsed(SM2_KEY, L"RecentlyAddedSince");
@@ -1816,16 +1901,14 @@ public:
             ULONGLONG Created = m_Flat[i]->Created;
             if (Created <= Since)
                 continue;
+            bUnknown |= !m_Flat[i]->bTargetTried;
             if (SM2GetLastUsed(SM2_RECENT_LINK_KEY, m_Flat[i]->szPath) < Created)
-            {
-                SHSetValueW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, m_Flat[i]->szPath,
-                            REG_QWORD, &Created, sizeof(Created));
-            }
+                SM2RecordUsage(SM2_RECENT_LINK_KEY, m_Flat[i]->szPath, m_Flat[i]->bProgram, Created);
             if (Created > Newest)
                 Newest = Created;
         }
 
-        if (Newest != Since)
+        if (Newest != Since && !bUnknown)
         {
             SHSetValueW(HKEY_CURRENT_USER, SM2_KEY, L"RecentlyAddedSince",
                         REG_QWORD, &Newest, sizeof(Newest));
@@ -1863,6 +1946,9 @@ public:
         HKEY hKey;
         WCHAR szWindows[MAX_PATH];
         UINT cchWindows = GetWindowsDirectoryW(szWindows, _countof(szWindows));
+
+        if (!SM2TracksPrograms())
+            return;
         if (!cchWindows || cchWindows >= _countof(szWindows))
             szWindows[0] = UNICODE_NULL;
         if (RegOpenKeyExW(HKEY_CURRENT_USER, SM2_RECENT_EXE_KEY, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
@@ -1881,9 +1967,12 @@ public:
                 continue;
             if (szWindows[0] && PathIsPrefixW(szWindows, szPath))
                 continue;
-            DWORD attributes = GetFileAttributesW(szPath);
-            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
+            WIN32_FILE_ATTRIBUTE_DATA Data = { 0 };
+            if (!StartMenu2_IsNetworkPath(szPath) &&
+                (!GetFileAttributesExW(szPath, GetFileExInfoStandard, &Data) || (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)))
+            {
                 continue;
+            }
             StringCchPrintfW(szKey, _countof(szKey), L"Applications\\%s", PathFindFileNameW(szPath));
             if (SHGetValueW(HKEY_CLASSES_ROOT, szKey, L"NoStartPage", NULL, NULL, NULL) == ERROR_SUCCESS)
                 continue;
@@ -1903,8 +1992,10 @@ public:
             if (!pItem)
                 break;
             pItem->szPath = szPath;
+            pItem->Written = ((ULONGLONG)Data.ftLastWriteTime.dwHighDateTime << 32) | Data.ftLastWriteTime.dwLowDateTime;
             pItem->szTargetPath = szPath;
             pItem->bTargetTried = TRUE;
+            pItem->bProgram = TRUE;
             pItem->szName = PathFindFileNameW(szPath);
             PathRemoveExtensionW(pItem->szName.GetBuffer());
             pItem->szName.ReleaseBuffer();
@@ -1929,53 +2020,110 @@ public:
         m_TreeDepth.SetCount(0);
         m_Rows.SetCount(0);
 
-        /* Shortcuts whose file did not change keep their resolved target and icons */
+        /* Shortcuts whose file did not change keep their resolved target */
         for (SIZE_T i = 0; i < m_Root.Children.GetCount(); i++)
             Old.Children.Add(m_Root.Children[i]);
         m_Root.Children.SetCount(0);
         SM2FlattenTree(&Old, OldFlat);
 
-        SM2BuildTree(&m_Root);
+        SM2BuildTree(&m_Root, m_Links);
         SM2FlattenTree(&m_Root, m_Flat);
         SM2AdoptCaches(m_Flat, OldFlat);
+        m_Links.Resolve(m_Flat.GetData(), m_Flat.GetCount());
+    }
+
+    /* Kickoff shows the same items */
+    BOOL IsAnyMenuVisible()
+    {
+        return IsWindowVisible() || Kickoff_IsVisible() || StartPanel_IsVisible();
     }
 
     VOID WarmStep()
     {
-        /* Kickoff shows the same items */
-        if (IsWindowVisible() || Kickoff_IsVisible())
+        KillTimer(SM2_TIMER_WARM);
+        if (IsAnyMenuVisible())
+            return;
+        m_bWarming = TRUE;
+        m_Links.SetPatience(FALSE);
+        RebuildTree();
+        FinishWarm();
+    }
+
+    /* Goes on when the shortcuts have been read, which the taskbar does not wait for */
+    VOID FinishWarm()
+    {
+        m_Links.Collect();
+        if (!m_bWarming || m_Links.IsReading())
+            return;
+        if (!IsAnyMenuVisible())
         {
-            KillTimer(SM2_TIMER_WARM);
+            m_Links.Resolve(m_Flat.GetData(), m_Flat.GetCount());
+            if (SM2UsesPanel())
+                StartPanel_Warm();
+            else
+                RebuildData();
+        }
+        m_bWarming = FALSE;
+    }
+
+    LRESULT OnLinks(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+    {
+        FinishWarm();
+        if (m_Links.TakeNews() && StartPanel_IsVisible())
+            StartPanel_Refresh();
+        return 0;
+    }
+
+    /* Earlier versions also recorded shortcuts to documents that are in Programs. Once every shortcut is read, what is left
+       are the records of these and of shortcuts that are gone */
+    VOID ForgetDocuments()
+    {
+        WCHAR szPath[1024];
+        DWORD i = 0, cch;
+        BOOL bKeep;
+        LONG Error;
+        HKEY hKey;
+
+        if (m_bUsageChecked || !m_Links.IsComplete() ||
+            RegOpenKeyExW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &hKey) != ERROR_SUCCESS)
+        {
             return;
         }
-
-        if (!m_bWarmTree)
+        for (;;)
         {
-            RebuildTree();
-            m_bWarmTree = TRUE;
-            m_WarmNext = 0;
-            SetTimer(SM2_TIMER_WARM, 15, NULL);
+            cch = _countof(szPath);
+            Error = RegEnumValueW(hKey, i, szPath, &cch, NULL, NULL, NULL, NULL);
+            if (Error != ERROR_SUCCESS && Error != ERROR_MORE_DATA)
+                break;
+            bKeep = Error == ERROR_MORE_DATA || StartUsageIsProgram(szPath);
+            for (SIZE_T j = 0; j < m_Flat.GetCount() && !bKeep; j++)
+                bKeep = m_Flat[j]->bProgram && !m_Flat[j]->szPath.CompareNoCase(szPath);
+            if (bKeep || RegDeleteValueW(hKey, szPath) != ERROR_SUCCESS)
+                i++;
         }
+        RegCloseKey(hKey);
+        m_bUsageChecked = TRUE;
+    }
 
-        for (UINT n = 0; n < 8 && m_WarmNext < m_Flat.GetCount(); n++, m_WarmNext++)
-            SM2GetTargetPath(m_Flat[m_WarmNext]);
-
-        if (m_WarmNext >= m_Flat.GetCount())
-        {
-            KillTimer(SM2_TIMER_WARM);
-            RebuildData();
-        }
+    VOID RebuildItems()
+    {
+        KillTimer(SM2_TIMER_WARM);
+        m_Links.SetPatience(!m_bWarming);
+        RebuildTree();
+        ForgetDocuments();
+        AddRecentlyAddedList();
+        AddRecentlyAdded();
+        AddRecentExecutables();
+        BuildRecentFiles();
     }
 
     VOID RebuildData()
     {
-        RebuildTree();
-        AddRecentlyAddedList();
-        AddRecentlyAdded();
-        AddRecentExecutables();
+        RebuildItems();
         BuildRecent();
-        BuildRecentFiles();
         BuildTreeVis();
+        for (SIZE_T i = 0; i < m_Recent.GetCount(); i++)
+            ItemIcon(m_Recent[i], RecentIconSize());
     }
 
     VOID ClearRecentFiles()
@@ -1985,6 +2133,32 @@ public:
         m_RecentFiles.SetCount(0);
     }
 
+    VOID AddRecentFile(PCWSTR pszName, PCWSTR pszPath, ULONGLONG Written)
+    {
+        SIZE_T Position = 0;
+        SM2ITEM *pItem;
+
+        while (Position < m_RecentFiles.GetCount() && m_RecentFiles[Position]->Written >= Written)
+            Position++;
+        if (Position >= SM2_RECENT_FILES)
+            return;
+        pItem = new SM2ITEM;
+        if (!pItem)
+            return;
+        pItem->szPath = pszPath;
+        pItem->szName = pszName;
+        pItem->Written = Written;
+        m_RecentFiles.Add(pItem);
+        for (SIZE_T i = m_RecentFiles.GetCount() - 1; i > Position; i--)
+            m_RecentFiles[i] = m_RecentFiles[i - 1];
+        m_RecentFiles[Position] = pItem;
+        if (m_RecentFiles.GetCount() > SM2_RECENT_FILES)
+        {
+            delete m_RecentFiles[SM2_RECENT_FILES];
+            m_RecentFiles.SetCount(SM2_RECENT_FILES);
+        }
+    }
+
     VOID BuildRecentFiles()
     {
         WCHAR szDir[MAX_PATH], szFind[MAX_PATH], szPath[MAX_PATH];
@@ -1992,10 +2166,22 @@ public:
         HANDLE hFind;
 
         ClearRecentFiles();
-        if (!GetAdvancedBool(L"Start_TrackDocs", TRUE) ||
-            FAILED(SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, szDir)) ||
+        if (!SM2ShowsDocuments() ||
+            FAILED(SHGetFolderPathW(NULL, CSIDL_RECENT | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, szDir)) ||
             !PathCombineW(szFind, szDir, L"*.lnk"))
         {
+            return;
+        }
+        if (StartMenu2_IsNetworkPath(szDir))
+        {
+            SM2ITEM Files;
+
+            m_Links.List(szDir, TRUE, FALSE, &Files);
+            for (SIZE_T i = 0; i < Files.Children.GetCount(); i++)
+            {
+                if (!lstrcmpiW(PathFindExtensionW(Files.Children[i]->szPath), L".lnk"))
+                    AddRecentFile(Files.Children[i]->szName, Files.Children[i]->szPath, Files.Children[i]->Written);
+            }
             return;
         }
         hFind = FindFirstFileW(szFind, &fd);
@@ -2003,34 +2189,42 @@ public:
             return;
         do
         {
-            ULONGLONG Written = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
-            SIZE_T Position = 0;
-            SM2ITEM *pItem;
-
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !PathCombineW(szPath, szDir, fd.cFileName))
                 continue;
-            while (Position < m_RecentFiles.GetCount() && m_RecentFiles[Position]->Written >= Written)
-                Position++;
-            if (Position >= SM2_RECENT_FILES)
-                continue;
-            pItem = new SM2ITEM;
-            if (!pItem)
-                break;
-            pItem->szPath = szPath;
             PathRemoveExtensionW(fd.cFileName);
-            pItem->szName = fd.cFileName;
-            pItem->Written = Written;
-            m_RecentFiles.Add(pItem);
-            for (SIZE_T i = m_RecentFiles.GetCount() - 1; i > Position; i--)
-                m_RecentFiles[i] = m_RecentFiles[i - 1];
-            m_RecentFiles[Position] = pItem;
-            if (m_RecentFiles.GetCount() > SM2_RECENT_FILES)
-            {
-                delete m_RecentFiles[SM2_RECENT_FILES];
-                m_RecentFiles.SetCount(SM2_RECENT_FILES);
-            }
+            AddRecentFile(fd.cFileName, szPath,
+                          ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime);
         } while (FindNextFileW(hFind, &fd));
         FindClose(hFind);
+    }
+
+    /* The folders SearchPath looks into, without those on the network */
+    static VOID CommandFolders(CStringW &Folders)
+    {
+        WCHAR szFolder[MAX_PATH];
+        DWORD cch = GetEnvironmentVariableW(L"PATH", NULL, 0);
+        CStringW Path;
+        INT Start = 0;
+
+        if (GetSystemDirectoryW(szFolder, _countof(szFolder)))
+            Folders = szFolder;
+        if (GetWindowsDirectoryW(szFolder, _countof(szFolder)))
+            Folders += CStringW(L";") + szFolder;
+        if (cch)
+        {
+            cch = GetEnvironmentVariableW(L"PATH", Path.GetBuffer(cch), cch);
+            Path.ReleaseBuffer(cch);
+        }
+        while (Start < Path.GetLength())
+        {
+            INT End = Path.Find(L';', Start);
+            CStringW Folder = Path.Mid(Start, (End < 0 ? Path.GetLength() : End) - Start);
+
+            Start = End < 0 ? Path.GetLength() : End + 1;
+            Folder.Replace(L"\"", L"");
+            if (!Folder.IsEmpty() && !StartMenu2_IsNetworkPath(Folder))
+                Folders += L";" + Folder;
+        }
     }
 
     BOOL ResolveCommand(LPCWSTR pszQuery, LPWSTR pszPath, DWORD cchPath)
@@ -2057,7 +2251,11 @@ public:
         }
         else
         {
-            DWORD cch = SearchPathW(NULL, szFile, NULL, cchPath, pszPath, NULL);
+            CStringW Folders;
+            DWORD cch;
+
+            CommandFolders(Folders);
+            cch = SearchPathW(Folders, szFile, NULL, cchPath, pszPath, NULL);
             if (!cch && !m_Results.GetCount() && !*PathFindExtensionW(pszQuery))
             {
                 if (!m_hSystemTools)
@@ -2069,6 +2267,8 @@ public:
                 return FALSE;
         }
 
+        if (StartMenu2_IsNetworkPath(pszPath))
+            return TRUE;
         attributes = GetFileAttributesW(pszPath);
         return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
     }
@@ -2101,6 +2301,7 @@ public:
         }
         m_pCommand->szTargetPath = szPath;
         m_pCommand->bTargetTried = TRUE;
+        m_pCommand->bProgram = TRUE;
         m_pCommand->szName = PathFindFileNameW(szPath);
         PathRemoveExtensionW(m_pCommand->szName.GetBuffer());
         m_pCommand->szName.ReleaseBuffer();
@@ -2814,13 +3015,10 @@ public:
             {
                 case SM2R_RECENT:
                 {
-                    HICON hIcon = row.pItem->hTileIcon ? row.pItem->hTileIcon : row.pItem->hLargeIcon;
                     RECT rcText = { rc.left + Sc(4), rc.top + Sc(60), rc.right - Sc(4), rc.top + Sc(76) };
 
                     EzHover(hdc, rc, Sc(8), m_Ez.Back, alpha, bPressed);
-                    if (hIcon)
-                        DrawIconEx(hdc, (rc.left + rc.right - Sc(40)) / 2, rc.top + Sc(12), hIcon, Sc(40), Sc(40), 0,
-                                   NULL, DI_NORMAL);
+                    DrawItemIcon(hdc, row.pItem, (rc.left + rc.right - Sc(40)) / 2, rc.top + Sc(12), RecentIconSize());
                     EzText(hdc, row.pItem->szName, rcText, m_hFont, m_Ez.Text1, DT_CENTER);
                     break;
                 }
@@ -2841,14 +3039,7 @@ public:
                     RECT rcTime = { rc.left + Sc(56), rc.top + Sc(30), rc.right - Sc(12), rc.top + Sc(46) };
 
                     EzHover(hdc, rc, Sc(6), m_Ez.Back, alpha, bPressed);
-                    if (!p->bSmallTried)
-                    {
-                        p->bSmallTried = TRUE;
-                        p->hLargeIcon = SM2LoadShellIcon(SM2GetTargetPath(p) ? p->szTargetPath : p->szPath, TRUE);
-                    }
-                    if (p->hLargeIcon)
-                        DrawIconEx(hdc, rc.left + Sc(12), rc.top + Sc(12), p->hLargeIcon, Sc(32), Sc(32), 0, NULL,
-                                   DI_NORMAL);
+                    DrawItemIcon(hdc, p, rc.left + Sc(12), rc.top + Sc(12), Sc(32));
                     EzText(hdc, p->szName, rcName, m_hFontBody, m_Ez.Text1, DT_LEFT);
                     EzFileTime(p->Written, szTime, _countof(szTime));
                     EzText(hdc, szTime, rcTime, m_hFont, m_Ez.Text2, DT_LEFT);
@@ -2866,10 +3057,7 @@ public:
                                     rc.bottom };
 
                     EzHover(hdc, rc, Sc(6), m_Ez.Back, alpha, bPressed);
-                    if (!p->hLargeIcon)
-                        p->hLargeIcon = SM2LoadShellIcon(p->szPath, TRUE);
-                    if (p->hLargeIcon)
-                        DrawIconEx(hdc, left, cy - Sc(14), p->hLargeIcon, Sc(28), Sc(28), 0, NULL, DI_NORMAL);
+                    DrawItemIcon(hdc, p, left, cy - Sc(14), Sc(28));
                     EzText(hdc, p->szName, rcText, m_hFontBody, m_Ez.Text1, DT_LEFT);
                     if (bFolder)
                         EzGlyph(hdc, p->bExpanded ? L"chevron_down_16_regular" : L"chevron_right_16_regular",
@@ -2998,11 +3186,7 @@ public:
                 case SM2R_RECENT:
                 {
                     DrawHighlight(hdc, rc, alpha, SM2_CLR_LEFT_BG, SM2_CLR_HOT_FILL, TRUE);
-                    if (row.pItem->hLargeIcon)
-                    {
-                        DrawIconEx(hdc, (rc.left + rc.right - Sc(32)) / 2, rc.top + Sc(10),
-                                   row.pItem->hLargeIcon, Sc(32), Sc(32), 0, NULL, DI_NORMAL);
-                    }
+                    DrawItemIcon(hdc, row.pItem, (rc.left + rc.right - Sc(32)) / 2, rc.top + Sc(10), RecentIconSize());
                     RECT rcText = { rc.left + Sc(4), rc.top + Sc(46), rc.right - Sc(4), rc.bottom - Sc(2) };
                     SetTextColor(hdc, SM2Mix(SM2_CLR_LEFT_TEXT, SM2_CLR_LEFT_HOT_TEXT, alpha));
                     DrawTextW(hdc, row.pItem->szName, -1, &rcText,
@@ -3016,13 +3200,7 @@ public:
                     WCHAR szFolder[MAX_PATH] = L"";
 
                     DrawHighlight(hdc, rc, alpha, SM2_CLR_LEFT_BG, SM2_CLR_HOT_FILL, TRUE);
-                    if (!p->bSmallTried)
-                    {
-                        p->bSmallTried = TRUE;
-                        p->hLargeIcon = SM2LoadShellIcon(SM2GetTargetPath(p) ? p->szTargetPath : p->szPath, TRUE);
-                    }
-                    if (p->hLargeIcon)
-                        DrawIconEx(hdc, rc.left + Sc(8), cy - Sc(12), p->hLargeIcon, Sc(24), Sc(24), 0, NULL, DI_NORMAL);
+                    DrawItemIcon(hdc, p, rc.left + Sc(8), cy - Sc(12), Sc(24));
                     if (SM2GetTargetPath(p) && SUCCEEDED(StringCchCopyW(szFolder, _countof(szFolder), p->szTargetPath)))
                         PathRemoveFileSpecW(szFolder);
                     RECT rcName = { rc.left + Sc(42), rc.top + Sc(3), rc.right - Sc(6), szFolder[0] ? cy + Sc(1) : rc.bottom - Sc(3) };
@@ -3061,16 +3239,7 @@ public:
                     if (row.nType == SM2R_TREE && p->bFolder)
                         DrawTri(hdc, rc.left + indent + Sc(9), cy, Sc(3),
                                 p->bExpanded ? 2 : 0, SM2_CLR_TRI);
-                    if (!p->bSmallTried)
-                    {
-                        p->bSmallTried = TRUE;
-                        p->hSmallIcon = SM2LoadShellIcon(p->szPath, FALSE);
-                    }
-                    if (p->hSmallIcon)
-                    {
-                        DrawIconEx(hdc, rc.left + indent + Sc(17), cy - Sc(8),
-                                   p->hSmallIcon, Sc(16), Sc(16), 0, NULL, DI_NORMAL);
-                    }
+                    DrawItemIcon(hdc, p, rc.left + indent + Sc(17), cy - Sc(8), Sc(16));
                     RECT rcText = { rc.left + indent + Sc(38), rc.top, rc.right - Sc(4), rc.bottom };
                     DrawItemText(hdc, p->szName, rcText, SM2Mix(SM2_CLR_LEFT_TEXT, SM2_CLR_LEFT_HOT_TEXT, alpha));
                     break;
@@ -3443,7 +3612,7 @@ public:
         m_bClassic = !IsAppThemed();
         m_bEarzu = StartMenu2_DockDesign();
         LNT_PANEL_LAYOUT Dock;
-        LNT_PANEL_ALIGNMENT Align = !m_bClassic && GetAdvancedBool(L"TaskbarAl", FALSE) ? LntPanelAlignCenter
+        LNT_PANEL_ALIGNMENT Align = !m_bClassic && GetAdvancedBool(L"TaskbarAl", TRUE) ? LntPanelAlignCenter
                                                                                         : LntPanelAlignLeft;
         if (!m_bClassic && ShellActiveDock(&Dock))
             Align = Dock.Alignment;
@@ -3562,7 +3731,7 @@ public:
         if (m_bEarzu)
         {
             SetWindowPos(HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
-            SM2RequestOpenTransition(m_hWnd, x, y + Sc(32), w, h);
+            StartMenu2_OpenTransition(m_hWnd, x, y + Sc(32), w, h, 300);
         }
         SetLayeredWindowAttributes(m_hWnd, 0, 0, LWA_ALPHA);
         SetWindowPos(HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -3604,6 +3773,7 @@ public:
         ::SetWindowTextW(m_hwndEdit, L"");
         ClearViewAnim();
         ClearHotAnims();
+        m_Icons.Trim(SM2_KEPT_ICONS);
     }
 
     VOID CloseFlyout()
@@ -3748,7 +3918,7 @@ public:
         {
             case SM2R_RECENT:
             case SM2R_RESULT:
-                SM2LaunchItem(row.pItem);
+                StartMenu2_LaunchItem(row.pItem);
                 Hide();
                 break;
             case SM2R_TREE:
@@ -3762,7 +3932,7 @@ public:
                 }
                 else
                 {
-                    SM2LaunchItem(row.pItem);
+                    StartMenu2_LaunchItem(row.pItem);
                     Hide();
                 }
                 break;
@@ -3797,7 +3967,7 @@ public:
                 SM2DoShutdownCmd(m_hwndTray, row.nData);
                 break;
             case SM2R_FILE:
-                SM2OpenPath(row.pItem->szPath);
+                StartMenu2_LaunchItem(row.pItem);
                 Hide();
                 break;
             case SM2R_MORE:
@@ -3819,305 +3989,57 @@ public:
                m_Rows[i].nType == SM2R_TREE;
     }
 
-    VOID RemoveContextVerb(IContextMenu *pContextMenu, HMENU hMenu,
-                           UINT cCommands, PCWSTR pszVerb)
+    HWND MenuWindow() override
     {
-        for (UINT i = 0; i < cCommands; ++i)
-        {
-            WCHAR szVerb[64] = L"";
-            if (SUCCEEDED(pContextMenu->GetCommandString(i, GCS_VERBW, NULL,
-                                                         (LPSTR)szVerb,
-                                                         _countof(szVerb))) &&
-                !lstrcmpiW(szVerb, pszVerb))
-            {
-                DeleteMenu(hMenu, SM2_CONTEXT_FIRST + i, MF_BYCOMMAND);
-            }
-        }
+        return m_hWnd;
     }
 
-    VOID CleanContextSeparators(HMENU hMenu)
+    VOID MenuHide() override
     {
-        BOOL bPreviousSeparator = TRUE;
-        for (INT i = 0; i < GetMenuItemCount(hMenu);)
-        {
-            MENUITEMINFOW mii = { sizeof(mii), MIIM_FTYPE };
-            if (!GetMenuItemInfoW(hMenu, i, TRUE, &mii))
-                break;
-            if (mii.fType & MFT_SEPARATOR)
-            {
-                if (bPreviousSeparator)
-                {
-                    DeleteMenu(hMenu, i, MF_BYPOSITION);
-                    continue;
-                }
-                bPreviousSeparator = TRUE;
-            }
-            else
-            {
-                bPreviousSeparator = FALSE;
-            }
-            ++i;
-        }
-
-        INT count = GetMenuItemCount(hMenu);
-        if (count > 0)
-        {
-            MENUITEMINFOW mii = { sizeof(mii), MIIM_FTYPE };
-            if (GetMenuItemInfoW(hMenu, count - 1, TRUE, &mii) &&
-                (mii.fType & MFT_SEPARATOR))
-            {
-                DeleteMenu(hMenu, count - 1, MF_BYPOSITION);
-            }
-        }
+        Hide();
     }
 
-    VOID RemoveRecentItem(SM2ITEM *pItem)
+    VOID MenuFocus() override
     {
-        if (!pItem)
-            return;
+        ::SetFocus(m_hwndEdit);
+    }
 
-        SHDeleteValueW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, pItem->szPath);
-        if (SM2GetTargetPath(pItem))
-        {
-            SHDeleteValueW(HKEY_CURRENT_USER, SM2_RECENT_EXE_KEY, pItem->szTargetPath);
-            for (SIZE_T i = 0; i < m_Flat.GetCount(); ++i)
-            {
-                if (SM2GetTargetPath(m_Flat[i]) && !m_Flat[i]->szTargetPath.CompareNoCase(pItem->szTargetPath))
-                    SHDeleteValueW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, m_Flat[i]->szPath);
-            }
-        }
-
-        BuildRecent();
+    VOID MenuRefresh() override
+    {
         ClearHotAnims();
         m_iHot = m_iSel = -1;
+        RebuildData();
+        UpdateSearch();
         LayoutRows();
         InvalidateRect(NULL, FALSE);
     }
 
-    static INT_PTR CALLBACK RenameDialogProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+    VOID ForgetUsage(SM2ITEM *pItem)
     {
-        PWSTR pszName = (PWSTR)::GetWindowLongPtrW(hwnd, DWLP_USER);
-        if (msg == WM_INITDIALOG)
+        SHDeleteValueW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, pItem->szPath);
+        if (!SM2GetTargetPath(pItem))
+            return;
+        SHDeleteValueW(HKEY_CURRENT_USER, SM2_RECENT_EXE_KEY, pItem->szTargetPath);
+        for (SIZE_T i = 0; i < m_Flat.GetCount(); ++i)
         {
-            pszName = (PWSTR)lParam;
-            ::SetWindowLongPtrW(hwnd, DWLP_USER, lParam);
-            ::SendDlgItemMessageW(hwnd, IDC_STARTMENU_NAME, EM_SETLIMITTEXT, MAX_PATH - 1, 0);
-            ::SetDlgItemTextW(hwnd, IDC_STARTMENU_NAME, pszName);
-            ::SendDlgItemMessageW(hwnd, IDC_STARTMENU_NAME, EM_SETSEL, 0, -1);
-            return TRUE;
+            if (SM2GetTargetPath(m_Flat[i]) && !m_Flat[i]->szTargetPath.CompareNoCase(pItem->szTargetPath))
+                SHDeleteValueW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, m_Flat[i]->szPath);
         }
-        if (msg == WM_COMMAND)
-        {
-            if (LOWORD(wParam) == IDOK && pszName && ::GetDlgItemTextW(hwnd, IDC_STARTMENU_NAME, pszName, MAX_PATH))
-                ::EndDialog(hwnd, IDOK);
-            else if (LOWORD(wParam) == IDCANCEL)
-                ::EndDialog(hwnd, IDCANCEL);
-            return TRUE;
-        }
-        return FALSE;
     }
 
-    HRESULT RenameContextItem(IShellFolder *pParent, PCUITEMID_CHILD pidlChild, PCWSTR pszOldPath)
+    VOID MenuRemove(SM2ITEM *pItem) override
     {
-        STRRET Name;
-        WCHAR szName[MAX_PATH];
-        HRESULT hr = pParent->GetDisplayNameOf(pidlChild, SHGDN_INFOLDER | SHGDN_FOREDITING, &Name);
-        if (FAILED(hr))
-            return hr;
-        hr = StrRetToBufW(&Name, pidlChild, szName, _countof(szName));
-        if (FAILED(hr))
-            return hr;
-        if (DialogBoxParamW(hExplorerInstance, MAKEINTRESOURCEW(IDD_STARTMENU_RENAME), m_hWnd, RenameDialogProc, (LPARAM)szName) != IDOK)
-            return S_FALSE;
-
-        PITEMID_CHILD pidlNew = NULL;
-        hr = pParent->SetNameOf(m_hWnd, pidlChild, szName, SHGDN_INFOLDER | SHGDN_FOREDITING, &pidlNew);
-        if (SUCCEEDED(hr) && pidlNew)
-        {
-            WCHAR szNewPath[MAX_PATH];
-            if (SUCCEEDED(pParent->GetDisplayNameOf(pidlNew, SHGDN_FORPARSING, &Name)) && SUCCEEDED(StrRetToBufW(&Name, pidlNew, szNewPath, _countof(szNewPath))))
-            {
-                ULONGLONG LastUsed = SM2GetLastUsed(SM2_RECENT_LINK_KEY, pszOldPath);
-                if (LastUsed && lstrcmpiW(szNewPath, pszOldPath) && SHSetValueW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, szNewPath, REG_QWORD, &LastUsed, sizeof(LastUsed)) == ERROR_SUCCESS)
-                    SHDeleteValueW(HKEY_CURRENT_USER, SM2_RECENT_LINK_KEY, pszOldPath);
-            }
-        }
-        ILFree(pidlNew);
-        if (FAILED(hr))
-        {
-            WCHAR szError[512];
-            if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, HRESULT_CODE(hr), 0, szError, _countof(szError), NULL))
-                StringCchCopyW(szError, _countof(szError), SM2Str(IDS_SM2_RENAME_FAILED));
-            MessageBoxW(szError, SM2Str(IDS_SM2_RENAME), MB_OK | MB_ICONERROR);
-        }
-        return hr;
+        ForgetUsage(pItem);
+        MenuRefresh();
     }
 
     VOID ShowItemContextMenu(int iRow, POINT ptScreen)
     {
         if (!IsContextRow(iRow))
             return;
-
-        SM2ROW Row = m_Rows[iRow];
-        CStringW ItemPath = Row.pItem->szPath, UninstallLink;
-        PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(Row.pItem->szPath);
-        if (!pidl)
-            return;
-
-        CComPtr<IShellFolder> Parent;
-        PCUITEMID_CHILD pidlChild = NULL;
-        HRESULT hr = SHBindToParent(pidl, IID_PPV_ARG(IShellFolder, &Parent),
-                                    &pidlChild);
-        if (FAILED(hr))
-        {
-            ILFree(pidl);
-            return;
-        }
-
-        CComPtr<IContextMenu> ContextMenu;
-        hr = Parent->GetUIObjectOf(m_hWnd, 1, &pidlChild,
-                                   IID_NULL_PPV_ARG(IContextMenu, &ContextMenu));
-        if (FAILED(hr))
-        {
-            ILFree(pidl);
-            return;
-        }
-
-        HMENU hMenu = CreatePopupMenu();
-        if (!hMenu)
-        {
-            ILFree(pidl);
-            return;
-        }
-
-        UINT uFlags = CMF_NORMAL | CMF_CANRENAME;
-        if (GetKeyState(VK_SHIFT) & 0x8000)
-            uFlags |= CMF_EXTENDEDVERBS;
-        hr = ContextMenu->QueryContextMenu(hMenu, 0, SM2_CONTEXT_FIRST,
-                                           SM2_CONTEXT_LAST, uFlags);
-        UINT cCommands = SUCCEEDED(hr) ? HRESULT_CODE(hr) : 0;
-        if (SUCCEEDED(hr) && !Row.pItem->bFolder)
-        {
-            PWSTR pszPins = StartPinsRead();
-            BOOL bPinned = pszPins ? StartPinsFind(pszPins, ItemPath) != START_PINS_NONE : IsPinned(Row.pItem);
-
-            if (GetMenuItemCount(hMenu) > 0)
-                InsertMenuW(hMenu, 0, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
-            if (pszPins && bPinned && StartPinsGet(pszPins, StartPinsFind(pszPins, ItemPath) + 1))
-                InsertMenuW(hMenu, 0, MF_BYPOSITION | MF_STRING, SM2_CONTEXT_MOVE_RIGHT, SM2Str(IDS_SM2_MOVERIGHT));
-            if (pszPins && bPinned && StartPinsFind(pszPins, ItemPath) > 0)
-                InsertMenuW(hMenu, 0, MF_BYPOSITION | MF_STRING, SM2_CONTEXT_MOVE_LEFT, SM2Str(IDS_SM2_MOVELEFT));
-            InsertMenuW(hMenu, 0, MF_BYPOSITION | MF_STRING, bPinned ? SM2_CONTEXT_UNPIN : SM2_CONTEXT_PIN,
-                        SM2Str(bPinned ? IDS_SM2_UNPIN : IDS_SM2_PIN));
-            ShellFrame::SetMenuGlyph(hMenu, bPinned ? SM2_CONTEXT_UNPIN : SM2_CONTEXT_PIN, FALSE,
-                                     bPinned ? L"pin_off_16_regular" : L"pin_16_regular");
-            if (pszPins)
-                LocalFree(pszPins);
-        }
-        if (SUCCEEDED(hr) && Row.nType == SM2R_RECENT && !IsPinned(Row.pItem))
-        {
-            RemoveContextVerb(ContextMenu, hMenu, cCommands, L"cut");
-            RemoveContextVerb(ContextMenu, hMenu, cCommands, L"delete");
-            RemoveContextVerb(ContextMenu, hMenu, cCommands, L"link");
-            RemoveContextVerb(ContextMenu, hMenu, cCommands, L"createlink");
-            if (lstrcmpiW(PathFindExtensionW(ItemPath), L".lnk"))
-                RemoveContextVerb(ContextMenu, hMenu, cCommands, L"rename");
-            CleanContextSeparators(hMenu);
-            if (GetMenuItemCount(hMenu) > 0)
-                AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(hMenu, MF_STRING, SM2_CONTEXT_REMOVE_RECENT,
-                        SM2Str(IDS_SM2_REMOVE));
-            ShellFrame::SetMenuGlyph(hMenu, SM2_CONTEXT_REMOVE_RECENT, FALSE, L"dismiss_16_regular");
-        }
-
-        if (SUCCEEDED(hr) && !Row.pItem->bFolder && StartMenu2_UninstallLink(Row.pItem, UninstallLink))
-        {
-            if (GetMenuItemCount(hMenu) > 0)
-                AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(hMenu, MF_STRING, SM2_CONTEXT_UNINSTALL, SM2Str(IDS_SM2_UNINSTALL));
-            ShellFrame::SetMenuGlyph(hMenu, SM2_CONTEXT_UNINSTALL, FALSE, L"delete_16_regular");
-        }
-
-        if (SUCCEEDED(hr) && GetMenuItemCount(hMenu) > 0)
-        {
-            m_ContextMenu2.Release();
-            m_ContextMenu3.Release();
-            ContextMenu->QueryInterface(IID_PPV_ARG(IContextMenu3, &m_ContextMenu3));
-            if (!m_ContextMenu3)
-                ContextMenu->QueryInterface(IID_PPV_ARG(IContextMenu2, &m_ContextMenu2));
-
-            m_bInContextMenu = TRUE;
-            SetForegroundWindow(m_hWnd);
-            UINT idCommand = TrackPopupMenuEx(hMenu,
-                                              TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                                              ptScreen.x, ptScreen.y,
-                                              m_hWnd, NULL);
-            m_ContextMenu3.Release();
-            m_ContextMenu2.Release();
-            PostMessageW(WM_NULL, 0, 0);
-
-            if (idCommand == SM2_CONTEXT_REMOVE_RECENT)
-            {
-                RemoveRecentItem(Row.pItem);
-            }
-            else if (idCommand == SM2_CONTEXT_UNINSTALL)
-            {
-                Hide();
-                StartMenu2_Execute(NULL, UninstallLink);
-            }
-            else if (idCommand >= SM2_CONTEXT_PIN && idCommand <= SM2_CONTEXT_MOVE_RIGHT)
-            {
-                ChangePin(ItemPath, idCommand);
-                BuildRecent();
-                ClearHotAnims();
-                m_iHot = m_iSel = -1;
-                LayoutRows();
-                InvalidateRect(NULL, FALSE);
-            }
-            else if (idCommand >= SM2_CONTEXT_FIRST &&
-                     idCommand < SM2_CONTEXT_FIRST + cCommands)
-            {
-                WCHAR szVerb[64] = L"";
-                ContextMenu->GetCommandString(idCommand - SM2_CONTEXT_FIRST, GCS_VERBW, NULL, (LPSTR)szVerb, _countof(szVerb));
-                BOOL bLaunch = !Row.pItem->bFolder && (!lstrcmpiW(szVerb, L"open") || !lstrcmpiW(szVerb, L"runas") || !lstrcmpiW(szVerb, L"runasuser"));
-                BOOL bRename = !lstrcmpiW(szVerb, L"rename");
-                BOOL bKeepOpen = bRename || !lstrcmpiW(szVerb, L"taskbarpin") || !lstrcmpiW(szVerb, L"taskbarunpin") || !lstrcmpiW(szVerb, L"copy");
-                if (!bKeepOpen)
-                    Hide();
-                CMINVOKECOMMANDINFOEX Info = { sizeof(Info) };
-                Info.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE;
-                if (GetKeyState(VK_SHIFT) & 0x8000)
-                    Info.fMask |= CMIC_MASK_SHIFT_DOWN;
-                if (GetKeyState(VK_CONTROL) & 0x8000)
-                    Info.fMask |= CMIC_MASK_CONTROL_DOWN;
-                Info.hwnd = m_hWnd;
-                Info.lpVerb = MAKEINTRESOURCEA(idCommand - SM2_CONTEXT_FIRST);
-                Info.lpVerbW = MAKEINTRESOURCEW(idCommand - SM2_CONTEXT_FIRST);
-                Info.nShow = SW_SHOWNORMAL;
-                Info.ptInvoke = ptScreen;
-                if (bRename)
-                    hr = RenameContextItem(Parent, pidlChild, ItemPath);
-                else if (!lstrcmpiW(szVerb, L"opencontaining"))
-                    hr = SHOpenFolderAndSelectItems(pidl, 0, NULL, 0);
-                else
-                    hr = ContextMenu->InvokeCommand((LPCMINVOKECOMMANDINFO)&Info);
-                if (bLaunch && SUCCEEDED(hr) && GetAdvancedBool(L"Start_TrackProgs", TRUE))
-                    SM2SetLastUsed(SM2_RECENT_LINK_KEY, ItemPath);
-
-                RebuildData();
-                UpdateSearch();
-                LayoutRows();
-                InvalidateRect(NULL, FALSE);
-            }
-            m_bInContextMenu = FALSE;
-            if (IsMenuVisible() && ::GetForegroundWindow() == m_hWnd)
-            {
-                ::SetFocus(m_hwndEdit);
-            }
-        }
-
-        DestroyMenu(hMenu);
-        ILFree(pidl);
+        m_ItemMenu.Show(this, m_Rows[iRow].pItem,
+                        m_Rows[iRow].nType == SM2R_RECENT && !IsPinned(m_Rows[iRow].pItem) ? StartMenuUsedApp : StartMenuApp,
+                        ptScreen);
     }
 
     VOID ShowKeyboardContextMenu()
@@ -4347,6 +4269,8 @@ public:
         m_UserPic.Create(m_hWnd, CWindow::rcDefault, NULL);
 #endif
 
+        m_Links.Attach(m_hWnd, SM2M_LINKS);
+        m_Icons.Attach(m_hWnd, SM2M_ICONS);
         SetTimer(SM2_TIMER_WARM, 2000, NULL);
         return 0;
     }
@@ -4355,6 +4279,8 @@ public:
     {
         KillTimer(SM2_TIMER_ANIM);
         KillTimer(SM2_TIMER_WARM);
+        m_Links.Attach(NULL, 0);
+        m_Icons.Attach(NULL, 0);
         CloseFlyout();
         if (m_hwndEdit)
         {
@@ -4557,7 +4483,7 @@ public:
     {
         if (LOWORD(wParam) == WA_INACTIVE)
         {
-            if (m_bInContextMenu)
+            if (m_ItemMenu.IsOpen())
                 return 0;
             HWND hwndOther = (HWND)lParam;
             if (m_hwndFlyout && hwndOther == m_hwndFlyout)
@@ -4602,22 +4528,10 @@ public:
     LRESULT OnContextMenuMessage(UINT uMsg, WPARAM wParam, LPARAM lParam,
                                  BOOL &bHandled)
     {
-        if (m_ContextMenu3)
-        {
-            LRESULT lResult = 0;
-            HRESULT hr = m_ContextMenu3->HandleMenuMsg2(uMsg, wParam, lParam,
-                                                        &lResult);
-            bHandled = SUCCEEDED(hr);
-            return lResult;
-        }
-        if (m_ContextMenu2)
-        {
-            HRESULT hr = m_ContextMenu2->HandleMenuMsg(uMsg, wParam, lParam);
-            bHandled = SUCCEEDED(hr);
-            return 0;
-        }
-        bHandled = FALSE;
-        return 0;
+        LRESULT lResult;
+
+        bHandled = m_ItemMenu.HandleMessage(uMsg, wParam, lParam, &lResult);
+        return lResult;
     }
 
     LRESULT OnSetFocus(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
@@ -4721,6 +4635,8 @@ public:
         MESSAGE_HANDLER(WM_CLOSE, OnClose)
         MESSAGE_HANDLER(SM2M_FLYOUTCMD, OnFlyoutCmd)
         MESSAGE_HANDLER(SM2M_FLYOUTGONE, OnFlyoutGone)
+        MESSAGE_HANDLER(SM2M_LINKS, OnLinks)
+        MESSAGE_HANDLER(SM2M_ICONS, OnIcons)
     END_MSG_MAP()
 };
 
@@ -4752,16 +4668,17 @@ HRESULT StartMenu2_Create(IN ITrayWindow *Tray, IN HWND hwndTray)
 
 HRESULT StartMenu2_Popup(IN HWND hwndPanel, IN const RECT *prcStartBtn, IN UINT uPosition, IN BOOL bFromClick)
 {
-    const SHELL_THEME_ENGINE *Engine = ShellThemeEngine();
-    LNT_LAUNCHER Launcher = LntLauncherDefault;
     HRESULT hr;
 
     g_hwndStartPanel = hwndPanel;
     if (!g_pStartMenu2)
         return E_FAIL;
-    if (Engine && Engine->ActiveLauncher(&Launcher) != S_OK)
-        Launcher = LntLauncherDefault;
-    if (Launcher != LntLauncherDefault)
+    if (SM2UsesPanel())
+    {
+        return StartPanel_Popup(g_pStartMenu2->m_Tray, g_pStartMenu2->m_hwndTray, hwndPanel, prcStartBtn, uPosition,
+                                bFromClick);
+    }
+    if (SM2Launcher() != LntLauncherDefault)
     {
         /* TODO: Kicker and the application dashboard open Kickoff until they exist */
         hr = Kickoff_Popup(g_pStartMenu2->m_Tray, g_pStartMenu2->m_hwndTray, hwndPanel, prcStartBtn, uPosition, bFromClick);
@@ -4774,19 +4691,26 @@ HRESULT StartMenu2_Popup(IN HWND hwndPanel, IN const RECT *prcStartBtn, IN UINT 
 VOID StartMenu2_Hide(VOID)
 {
     Kickoff_Hide();
+    StartPanel_Hide();
     if (g_pStartMenu2)
         g_pStartMenu2->Hide();
 }
 
+VOID StartMenu2_Dismiss(VOID)
+{
+    StartPanel_Dismiss();
+    StartMenu2_Hide();
+}
+
 BOOL StartMenu2_IsVisible(VOID)
 {
-    return Kickoff_IsVisible() || (g_pStartMenu2 && g_pStartMenu2->IsMenuVisible());
+    return Kickoff_IsVisible() || StartPanel_IsVisible() || (g_pStartMenu2 && g_pStartMenu2->IsMenuVisible());
 }
 
 VOID StartMenu2_ClearHistory(VOID)
 {
     SHAddToRecentDocs(SHARD_PIDL, NULL);
-    SHDeleteKeyW(HKEY_CURRENT_USER, L"Software\\ReactOS\\StartMenu2\\RecentApps");
+    SHDeleteKeyW(HKEY_CURRENT_USER, START_USAGE_KEY);
     /* TODO: clear the jump lists too, as the policy that calls this documents */
 }
 
@@ -4796,7 +4720,7 @@ VOID StartMenu2_RecordUsage(IN HWND hWnd)
     WCHAR szPath[MAX_PATH];
     DWORD cchPath = _countof(szPath);
 
-    if (!hWnd || !GetWindowThreadProcessId(hWnd, &dwProcessId))
+    if (!hWnd || !SM2TracksPrograms() || !GetWindowThreadProcessId(hWnd, &dwProcessId))
         return;
 
     HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, dwProcessId);
@@ -4809,23 +4733,100 @@ VOID StartMenu2_RecordUsage(IN HWND hWnd)
     if (QueryFullProcessImageNameW(hProcess, 0, szPath, &cchPath))
     {
         CStringW Path;
-        if (SM2NormalizePath(szPath, Path))
-            SM2SetLastUsed(SM2_RECENT_EXE_KEY, Path);
+        if (StartNormalizePath(szPath, Path))
+            SM2RecordUsage(SM2_RECENT_EXE_KEY, Path, TRUE, 0);
     }
     CloseHandle(hProcess);
 }
 
 BOOL StartMenu2_RefreshData(OUT SM2_DATA *pData)
 {
+    if (!StartMenu2_RefreshItems(pData))
+        return FALSE;
+    g_pStartMenu2->BuildRecent();
+    g_pStartMenu2->BuildTreeVis();
+    return TRUE;
+}
+
+BOOL StartMenu2_RefreshItems(OUT SM2_DATA *pData)
+{
     if (!g_pStartMenu2)
         return FALSE;
-    g_pStartMenu2->RebuildData();
+    g_pStartMenu2->RebuildItems();
     pData->Root = &g_pStartMenu2->m_Root;
     pData->Apps = &g_pStartMenu2->m_Flat;
     pData->Recent = &g_pStartMenu2->m_Recent;
     pData->RecentFiles = &g_pStartMenu2->m_RecentFiles;
     pData->UserName = g_pStartMenu2->m_szUser;
+    pData->Settings = g_pStartMenu2->EzSettingsItem();
     return TRUE;
+}
+
+SIZE_T StartMenu2_SetPins(IN PCWSTR pszPins, IN SIZE_T cUsed)
+{
+    if (!g_pStartMenu2)
+        return 0;
+    g_pStartMenu2->SetPins(pszPins, cUsed);
+    return g_pStartMenu2->m_nPinned;
+}
+
+/* Whether the path is an app that Start lists and that starts a program. A document is none, however it was opened */
+static BOOL
+SM2IsProgram(PCWSTR pszPath)
+{
+    for (SIZE_T i = 0; g_pStartMenu2 && i < g_pStartMenu2->m_Flat.GetCount(); i++)
+    {
+        if (!g_pStartMenu2->m_Flat[i]->szPath.CompareNoCase(pszPath))
+            return g_pStartMenu2->m_Flat[i]->bProgram;
+    }
+    return FALSE;
+}
+
+VOID StartMenu2_TrackLaunch(IN PCWSTR pszPath)
+{
+    SM2RecordUsage(SM2_RECENT_LINK_KEY, pszPath, SM2IsProgram(pszPath), 0);
+}
+
+VOID StartMenu2_Launch(IN SM2ITEM *pItem, IN START_LAUNCH Kind)
+{
+    /* The item can go away while the shell waits for the program */
+    CStringW Path = pItem->szPath;
+
+    if (pItem->bFolder)
+    {
+        if (Kind == StartLaunchOpen)
+            StartMenu2_OpenPath(Path);
+        return;
+    }
+    if (Kind == StartLaunchLocation ? StartMenu2_IsNetworkPath(Path) : StartMenu2_IsRemote(pItem))
+        SM2LaunchApart(Path, Kind, Kind != StartLaunchLocation && SM2IsProgram(Path));
+    else if (SM2Open(Path, Kind) && Kind != StartLaunchLocation)
+        StartMenu2_TrackLaunch(Path);
+}
+
+VOID StartMenu2_DeleteRecent(IN SM2ITEM *pItem)
+{
+    if (!StartMenu2_IsNetworkPath(pItem->szPath))
+        DeleteFileW(pItem->szPath);
+    else if (g_pStartMenu2)
+        g_pStartMenu2->m_Links.Delete(pItem->szPath);
+}
+
+VOID StartMenu2_ForgetUsage(IN SM2ITEM *pItem)
+{
+    if (g_pStartMenu2)
+        g_pStartMenu2->ForgetUsage(pItem);
+}
+
+VOID StartMenu2_Resolve(IN SM2ITEM *pItem)
+{
+    if (g_pStartMenu2)
+        g_pStartMenu2->m_Links.Resolve(&pItem, 1);
+}
+
+PCWSTR StartMenu2_ItemTarget(IN SM2ITEM *pItem)
+{
+    return SM2GetTargetPath(pItem) ? (PCWSTR)pItem->szTargetPath : NULL;
 }
 
 const CAtlArray<SM2ITEM*> *StartMenu2_Search(IN PCWSTR pszQuery)
@@ -4838,12 +4839,8 @@ const CAtlArray<SM2ITEM*> *StartMenu2_Search(IN PCWSTR pszQuery)
 
 VOID StartMenu2_LaunchItem(IN SM2ITEM *pItem)
 {
-    SM2LaunchItem(pItem);
-}
-
-HICON StartMenu2_LoadItemIcon(IN SM2ITEM *pItem, IN INT cxIcon)
-{
-    return SM2LoadSizedIcon(pItem->szPath, cxIcon);
+    if (pItem)
+        StartMenu2_Launch(pItem, StartLaunchOpen);
 }
 
 VOID StartMenu2_OpenPlace(IN INT nCmd)
@@ -4854,6 +4851,7 @@ VOID StartMenu2_OpenPlace(IN INT nCmd)
 VOID StartMenu2_Destroy(VOID)
 {
     Kickoff_Destroy();
+    StartPanel_Destroy();
     if (g_pStartMenu2)
     {
         g_pStartMenu2->Term();

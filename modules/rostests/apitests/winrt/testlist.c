@@ -6,6 +6,7 @@ extern void func_AppInstallManager(void);
 extern void func_Calendar(void);
 extern void func_CodecQuery(void);
 extern void func_CoreApplication(void);
+extern void func_DataWriterValues(void);
 extern void func_DateTimeFormatting(void);
 extern void func_DesignMode(void);
 extern void func_DispatcherQueue(void);
@@ -45,6 +46,7 @@ const struct test winetest_testlist[] =
     { "Calendar", func_Calendar },
     { "CodecQuery", func_CodecQuery },
     { "CoreApplication", func_CoreApplication },
+    { "DataWriterValues", func_DataWriterValues },
     { "DateTimeFormatting", func_DateTimeFormatting },
     { "DesignMode", func_DesignMode },
     { "DispatcherQueue", func_DispatcherQueue },

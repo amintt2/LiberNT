@@ -35,6 +35,7 @@ extern void func_sprintf(void);
 extern void func_strcpy(void);
 extern void func_strlen(void);
 extern void func_strtoul(void);
+extern void func_UuidRanges(void);
 extern void func_wcstoul(void);
 extern void func_wcstombs(void);
 extern void func_wcsstr(void);
@@ -62,6 +63,7 @@ extern void func_LdrBaseAddressIndex(void);
 extern void func_LdrBoundImports(void);
 extern void func_LdrEnumResources(void);
 extern void func_LdrFindResource_U(void);
+extern void func_LdrResources(void);
 extern void func_LdrForwarderPath(void);
 extern void func_LdrInitOrder(void);
 extern void func_LdrGetProcedureAddress(void);
@@ -430,10 +432,16 @@ extern void func_RtlIpv6StringToAddressEx(void);
 extern void func_RtlIpv4StringToAddressEx(void);
 extern void func_RtlEthernetAddress(void);
 extern void func_RtlRunOnce(void);
+extern void func_RtlRandom(void);
+extern void func_RtlResource(void);
+extern void func_RtlStatusErrors(void);
+extern void func_RtlChecksum(void);
+extern void func_RtlCompression(void);
 extern void func_TpActivationContext(void);
 extern void func_RtlSecurityObjects(void);
 extern void func_RtlSystemVolumeFolder(void);
 extern void func_RtlRXact(void);
+extern void func_RtlPathNames(void);
 extern void func_RtlPrivileges(void);
 extern void func_RtlSecurityDescriptor(void);
 extern void func_RtlAcl(void);
@@ -460,6 +468,8 @@ extern void func_RtlUnloadEvents(void);
 extern void func_RtlTraceDatabase(void);
 extern void func_RtlRegistryKeys(void);
 extern void func_RtlUserHeapBoundary(void);
+extern void func_RtlLibraryExports(void);
+extern void func_Utf8ShortBuffer(void);
 const struct test winetest_testlist[] =
 {
     { "CriticalSectionLeak", func_CriticalSectionLeak },
@@ -496,6 +506,7 @@ const struct test winetest_testlist[] =
     { "strcpy", func_strcpy },
     { "strlen", func_strlen },
     { "strtoul", func_strtoul },
+    { "UuidRanges", func_UuidRanges },
     { "wcstoul", func_wcstoul },
     { "wcstombs", func_wcstombs },
     { "wcsstr", func_wcsstr },
@@ -520,6 +531,7 @@ const struct test winetest_testlist[] =
     { "LdrBoundImports",                func_LdrBoundImports },
     { "LdrEnumResources",               func_LdrEnumResources },
     { "LdrFindResource_U",              func_LdrFindResource_U },
+    { "LdrResources",                   func_LdrResources },
     { "LdrForwarderPath",               func_LdrForwarderPath },
     { "LdrInitOrder",                   func_LdrInitOrder },
     { "LdrGetProcedureAddress",         func_LdrGetProcedureAddress },
@@ -893,10 +905,16 @@ const struct test winetest_testlist[] =
     { "RtlIpv4StringToAddressEx", func_RtlIpv4StringToAddressEx },
     { "RtlEthernetAddress", func_RtlEthernetAddress },
     { "RtlRunOnce", func_RtlRunOnce },
+    { "RtlRandom", func_RtlRandom },
+    { "RtlResource", func_RtlResource },
+    { "RtlStatusErrors", func_RtlStatusErrors },
+    { "RtlChecksum", func_RtlChecksum },
+    { "RtlCompression", func_RtlCompression },
     { "TpActivationContext", func_TpActivationContext },
     { "RtlSecurityObjects", func_RtlSecurityObjects },
     { "RtlSystemVolumeFolder", func_RtlSystemVolumeFolder },
     { "RtlRXact", func_RtlRXact },
+    { "RtlPathNames",                                  func_RtlPathNames },
     { "RtlPrivileges", func_RtlPrivileges },
     { "RtlSecurityDescriptor", func_RtlSecurityDescriptor },
     { "RtlAcl", func_RtlAcl },
@@ -923,5 +941,7 @@ const struct test winetest_testlist[] =
     { "RtlTraceDatabase", func_RtlTraceDatabase },
     { "RtlRegistryKeys", func_RtlRegistryKeys },
     { "RtlUserHeapBoundary",            func_RtlUserHeapBoundary },
+    { "RtlLibraryExports", func_RtlLibraryExports },
+    { "Utf8ShortBuffer", func_Utf8ShortBuffer },
     { 0, 0 }
 };

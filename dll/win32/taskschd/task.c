@@ -4556,13 +4556,39 @@ static inline HRESULT write_element_end(IStream *stream, const WCHAR *name)
     return write_stringW(stream, L">\n");
 }
 
+#ifdef __LIBERNT__
+static HRESULT write_escaped(IStream *stream, const WCHAR *value)
+{
+    HRESULT hr = S_OK;
+    size_t len;
+
+    while (hr == S_OK && *value)
+    {
+        len = wcscspn(value, L"&<>");
+        if (len)
+            hr = IStream_Write(stream, value, len * sizeof(WCHAR), NULL);
+        value += len;
+        if (hr == S_OK && *value)
+        {
+            hr = write_stringW(stream, *value == '&' ? L"&amp;" : *value == '<' ? L"&lt;" : L"&gt;");
+            value++;
+        }
+    }
+    return hr;
+}
+
+#endif
 static inline HRESULT write_text_value(IStream *stream, const WCHAR *name, const WCHAR *value)
 {
     write_indent(stream);
     write_stringW(stream, L"<");
     write_stringW(stream, name);
     write_stringW(stream, L">");
+#ifdef __LIBERNT__
+    write_escaped(stream, value);
+#else
     write_stringW(stream, value);
+#endif
     write_stringW(stream, L"</");
     write_stringW(stream, name);
     return write_stringW(stream, L">\n");
@@ -7110,17 +7136,41 @@ static HRESULT start_schedsvc(void)
     return hr;
 }
 
-static HRESULT WINAPI TaskService_Connect(ITaskService *iface, VARIANT server, VARIANT user, VARIANT domain, VARIANT password)
+static HRESULT bind_schedsvc(void)
 {
     static WCHAR ncalrpc[] = L"ncalrpc";
+    /* the threads that share the handle may impersonate different users */
+    RPC_SECURITY_QOS qos = { RPC_C_SECURITY_QOS_VERSION, RPC_C_QOS_CAPABILITIES_DEFAULT, RPC_C_QOS_IDENTITY_DYNAMIC,
+                             RPC_C_IMP_LEVEL_IMPERSONATE };
+    extern handle_t schrpc_handle;
+    RPC_WSTR binding_str;
+    handle_t handle;
+    RPC_STATUS status;
+
+    if (InterlockedCompareExchangePointer(&schrpc_handle, NULL, NULL)) return S_OK;
+
+    status = RpcStringBindingComposeW(NULL, ncalrpc, NULL, NULL, NULL, &binding_str);
+    if (status != RPC_S_OK) return HRESULT_FROM_WIN32(status);
+    status = RpcBindingFromStringBindingW(binding_str, &handle);
+    RpcStringFreeW(&binding_str);
+    if (status != RPC_S_OK) return HRESULT_FROM_WIN32(status);
+
+    /* Every service object of the process shares this handle, so it is complete when stored and never replaced */
+    status = RpcBindingSetAuthInfoExW(handle, NULL, RPC_C_AUTHN_LEVEL_NONE, RPC_C_AUTHN_NONE, NULL, RPC_C_AUTHZ_NONE, &qos);
+    if (status == RPC_S_OK) status = RpcEpResolveBinding(handle, ITaskSchedulerService_v1_0_c_ifspec);
+    if (status != RPC_S_OK || InterlockedCompareExchangePointer(&schrpc_handle, handle, NULL))
+        RpcBindingFree(&handle);
+    return status == RPC_S_OK ? S_OK : HRESULT_FROM_WIN32(status);
+}
+
+static HRESULT WINAPI TaskService_Connect(ITaskService *iface, VARIANT server, VARIANT user, VARIANT domain, VARIANT password)
+{
     TaskService *task_svc = impl_from_ITaskService(iface);
     WCHAR comp_name[MAX_COMPUTERNAME_LENGTH + 1];
     WCHAR user_name[256];
     WCHAR domain_name[256];
     DWORD len;
     HRESULT hr;
-    RPC_WSTR binding_str;
-    extern handle_t schrpc_handle;
 
     TRACE("%p,%s,%s,%s,%s\n", iface, debugstr_variant(&server), debugstr_variant(&user),
           debugstr_variant(&domain), debugstr_variant(&password));
@@ -7169,11 +7219,8 @@ static HRESULT WINAPI TaskService_Connect(ITaskService *iface, VARIANT server, V
     hr = start_schedsvc();
     if (hr != S_OK) return hr;
 
-    hr = RpcStringBindingComposeW(NULL, ncalrpc, NULL, NULL, NULL, &binding_str);
-    if (hr != RPC_S_OK) return hr;
-    hr = RpcBindingFromStringBindingW(binding_str, &schrpc_handle);
-    RpcStringFreeW(&binding_str);
-    if (hr != RPC_S_OK) return hr;
+    hr = bind_schedsvc();
+    if (hr != S_OK) return hr;
 
     /* Make sure that the connection works */
     hr = SchRpcHighestVersion(&task_svc->version);

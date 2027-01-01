@@ -77,6 +77,7 @@ static HWND CreateTask(PCWSTR AppId)
         ok(SUCCEEDED(Result), "The window %ls could not get its application id: 0x%08lx\n", AppId, Result);
         IPropertyStore_Release(Store);
     }
+    SetWindowLongPtrW(Window, GWL_STYLE, GetWindowLongPtrW(Window, GWL_STYLE) | WS_VISIBLE);
     return Window;
 }
 

@@ -42,7 +42,7 @@ BOOL DwmD3dCaptureBackdrop(const DWM_WIN *Window, const RECTL *Rectangles,
                            LONG OriginX, LONG OriginY, ULONG Radius);
 BOOL DwmD3dBlurWindow(const DWM_WIN *Window, const RECTL *Rectangles,
                       LONG OriginX, LONG OriginY, ULONG Radius);
-BOOL DwmD3dWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY);
+BOOL DwmD3dWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY, BOOL BelowContent);
 BOOL DwmD3dWindowChrome(const DWM_WIN *Window, LONG OriginX, LONG OriginY);
 BOOL DwmD3dShadow(const RECT *Bounds, LONGLONG X, LONGLONG Y, LONG Width,
                   LONG Height, FLOAT WideSigma, FLOAT TightSigma, LONG WideOffset, LONG TightOffset,

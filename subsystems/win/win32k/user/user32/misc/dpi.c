@@ -555,6 +555,28 @@ GetProcessDpiAwarenessInternal(_In_opt_ HANDLE Process, _Out_ DPI_AWARENESS *Awa
     return TRUE;
 }
 
+UINT
+WINAPI
+GetSystemDpiForProcess(_In_opt_ HANDLE Process)
+{
+    ULONG Context;
+
+    if (!Process)
+        return GetDpiForSystem();
+
+    Context = NtUserGetProcessDpiAwarenessContext(Process);
+    if (!Context)
+    {
+        if (GetLastError() == ERROR_INVALID_HANDLE)
+            SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+
+    /* The process keeps the system DPI that it started with. A per-monitor context has none. */
+    Context = NTUSER_DPI_CONTEXT_GET_DPI(Context);
+    return Context ? Context : GetRawSystemDpi();
+}
+
 BOOL
 WINAPI
 SetProcessDpiAwarenessInternal(_In_ DPI_AWARENESS Awareness)

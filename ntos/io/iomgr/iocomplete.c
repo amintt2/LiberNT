@@ -278,29 +278,19 @@ IopUserRundown(
     IopFreeCompletedIrp(CONTAINING_RECORD(Apc, IRP, Tail.Apc));
 }
 
-VOID
-NTAPI
-IopCompleteRequest(
-    IN PKAPC Apc,
-    IN PKNORMAL_ROUTINE *NormalRoutine,
-    IN PVOID *NormalContext,
-    IN PVOID *SystemArgument1,
-    IN PVOID *SystemArgument2)
+/* Returns the status the request ended with, which a filter may have changed after the dispatch routine returned its own */
+static
+NTSTATUS
+IopFinishRequest(
+    _In_ PIRP Irp,
+    _In_opt_ PFILE_OBJECT FileObject)
 {
-    PFILE_OBJECT FileObject;
-    PIRP Irp;
-    NTSTATUS Status;
+    NTSTATUS Status, FinalStatus;
     BOOLEAN Is32Bit;
     PVOID Port = NULL;
     PVOID Key = NULL;
     BOOLEAN Deliver;
     BOOLEAN DeliverApc;
-
-    UNREFERENCED_PARAMETER(NormalRoutine);
-    UNREFERENCED_PARAMETER(NormalContext);
-
-    Irp = CONTAINING_RECORD(Apc, IRP, Tail.Apc);
-    FileObject = (PFILE_OBJECT)*SystemArgument1;
 
     IopUnQueueIrpFromThread(Irp);
 
@@ -324,7 +314,7 @@ IopCompleteRequest(
 
     IopReturnRequestBuffers(Irp, TRUE);
 
-    Status = Irp->IoStatus.Status;
+    Status = FinalStatus = Irp->IoStatus.Status;
 
     if (!NT_ERROR(Status))
     {
@@ -408,9 +398,6 @@ IopCompleteRequest(
         }
     }
 
-    *SystemArgument1 = NULL;
-    *SystemArgument2 = NULL;
-
     if (FileObject != NULL) ObDereferenceObject(FileObject);
 
     /* The caller's routine runs in user mode; the packet lives until it is delivered */
@@ -425,31 +412,43 @@ IopCompleteRequest(
                         UserMode,
                         Irp->Overlay.AsynchronousParameters.UserApcContext);
 
-        if (KeInsertQueueApc(&Irp->Tail.Apc, Irp->UserIosb, NULL, IO_NO_INCREMENT)) return;
+        if (KeInsertQueueApc(&Irp->Tail.Apc, Irp->UserIosb, NULL, IO_NO_INCREMENT)) return FinalStatus;
     }
 
     IopFreeCompletedIrp(Irp);
+    return FinalStatus;
+}
+
+VOID
+NTAPI
+IopCompleteRequest(
+    IN PKAPC Apc,
+    IN PKNORMAL_ROUTINE *NormalRoutine,
+    IN PVOID *NormalContext,
+    IN PVOID *SystemArgument1,
+    IN PVOID *SystemArgument2)
+{
+    UNREFERENCED_PARAMETER(NormalRoutine);
+    UNREFERENCED_PARAMETER(NormalContext);
+
+    IopFinishRequest(CONTAINING_RECORD(Apc, IRP, Tail.Apc), (PFILE_OBJECT)*SystemArgument1);
+    *SystemArgument1 = NULL;
+    *SystemArgument2 = NULL;
 }
 
 /* Finishes in the requestor's context a packet whose driver did not pend it */
-VOID
+NTSTATUS
 IopCompleteDeferredIrp(
     _In_ PIRP Irp,
     _In_opt_ PFILE_OBJECT FileObject)
 {
-    PKNORMAL_ROUTINE NormalRoutine = NULL;
-    PVOID NormalContext = NULL;
-    PVOID SystemArgument1 = FileObject;
-    PVOID SystemArgument2 = NULL;
+    NTSTATUS Status;
     KIRQL OldIrql;
 
     KeRaiseIrql(APC_LEVEL, &OldIrql);
-    IopCompleteRequest(&Irp->Tail.Apc,
-                       &NormalRoutine,
-                       &NormalContext,
-                       &SystemArgument1,
-                       &SystemArgument2);
+    Status = IopFinishRequest(Irp, FileObject);
     KeLowerIrql(OldIrql);
+    return Status;
 }
 
 /* A request that reached its port by itself is finished by the thread taking it off; a port run down reports nothing */

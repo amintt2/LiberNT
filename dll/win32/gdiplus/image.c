@@ -6231,7 +6231,11 @@ GpStatus WINGDIPAPI GdipImageForceValidation(GpImage *image)
 {
     TRACE("%p\n", image);
 
+#ifdef __LIBERNT__
+    return image ? Ok : InvalidParameter;
+#else
     return Ok;
+#endif
 }
 
 /*****************************************************************************

@@ -834,6 +834,13 @@ TestPinList(VOID)
            !lstrcmpW(StartPinsGet(List, 1), L"bb.lnk") && !StartPinsGet(List, 3), "The pins are in the wrong places\n");
     ok(!StartPinsMove(List, L"a.lnk", -1) && !StartPinsMove(List, L"ccc.lnk", 1) && !StartPinsMove(List, L"d.lnk", 1) &&
            !StartPinsMove(List, L"a.lnk", 2) && SameList(List, Three), "A move past the end changed the pins\n");
+    ok(!StartPinsPlace(List, L"a.lnk", L"a.lnk") && !StartPinsPlace(List, L"a.lnk", L"bb.lnk") &&
+           !StartPinsPlace(List, L"ccc.lnk", NULL) && !StartPinsPlace(List, L"d.lnk", NULL) &&
+           !StartPinsPlace(List, L"a.lnk", L"d.lnk") && SameList(List, Three), "A pin dropped on its own place moved\n");
+    ok(StartPinsPlace(List, L"a.lnk", NULL) && SameList(List, L"bb.lnk\0ccc.lnk\0a.lnk\0"), "The pin was not dropped last\n");
+    ok(StartPinsPlace(List, L"a.lnk", L"BB.lnk") && SameList(List, Three), "The pin was not dropped first\n");
+    ok(StartPinsPlace(List, L"a.lnk", L"ccc.lnk") && SameList(List, L"bb.lnk\0a.lnk\0ccc.lnk\0") &&
+           StartPinsPlace(List, L"bb.lnk", L"ccc.lnk") && SameList(List, Three), "The pin was not dropped in the middle\n");
     ok(StartPinsMove(List, L"a.lnk", 1) && SameList(List, L"bb.lnk\0a.lnk\0ccc.lnk\0"), "The pin did not move right\n");
     ok(StartPinsMove(List, L"ccc.lnk", -1) && SameList(List, L"bb.lnk\0ccc.lnk\0a.lnk\0"), "The pin did not move left\n");
     ok(StartPinsRemove(List, L"ccc.lnk") && SameList(List, L"bb.lnk\0a.lnk\0") && !StartPinsRemove(List, L"ccc.lnk"),
@@ -856,7 +863,7 @@ TestPinList(VOID)
 static HWND
 OpenStart(HWND Taskbar)
 {
-    static const PCWSTR Classes[] = { L"StartMenu2", L"PlasmaKickoff" };
+    static const PCWSTR Classes[] = { L"StartMenuPanel", L"StartMenu2", L"PlasmaKickoff" };
     UINT Index;
 
     AllowSetForegroundWindow(ASFW_ANY);

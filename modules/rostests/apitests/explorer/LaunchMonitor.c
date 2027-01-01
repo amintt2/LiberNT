@@ -220,7 +220,9 @@ TestStartMenu(const TASKBAR_SCAN *Scan, const TASKBAR *Bar)
     HWND Menu, Edit;
 
     SendMessageW(Bar->Tray, TWM_OPENSTARTMENU, 0, 0);
-    Menu = FindWindowW(L"StartMenu2", NULL);
+    Menu = FindWindowW(L"StartMenuPanel", NULL);
+    if (Menu == NULL || !IsWindowVisible(Menu))
+        Menu = FindWindowW(L"StartMenu2", NULL);
     if (Menu == NULL || !IsWindowVisible(Menu))
     {
         skip("this Start menu has no search box\n");

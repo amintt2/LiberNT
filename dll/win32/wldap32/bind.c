@@ -337,7 +337,11 @@ ULONG CDECL ldap_sasl_bind_sW( LDAP *ld, const PWCHAR dn, const PWCHAR mechanism
     ULONG ret;
     char *dnU, *mechanismU = NULL;
     LDAPControl **serverctrlsU = NULL, **clientctrlsU = NULL;
+#ifdef __LIBERNT__
+    struct berval *dataU = NULL, credU;
+#else
     struct berval *dataU, credU;
+#endif
 
     TRACE( "(%p, %s, %s, %p, %p, %p, %p)\n", ld, debugstr_w(dn),
            debugstr_w(mechanism), cred, serverctrls, clientctrls, serverdata );
@@ -355,6 +359,13 @@ ULONG CDECL ldap_sasl_bind_sW( LDAP *ld, const PWCHAR dn, const PWCHAR mechanism
     credU.bv_val = cred->bv_val;
     ret = map_error( ldap_sasl_bind_s( CTX(ld), dnU, mechanismU, &credU, serverctrlsU, clientctrlsU, &dataU ) );
 
+#ifdef __LIBERNT__
+    /* the server credentials are optional; those of an unfinished bind are the challenge for the next step */
+    *serverdata = NULL;
+    if (dataU && (ret == WLDAP32_LDAP_SUCCESS || ret == WLDAP32_LDAP_SASL_BIND_IN_PROGRESS) &&
+        !(*serverdata = bervalUtoW( dataU ))) ret = WLDAP32_LDAP_NO_MEMORY;
+    ber_bvfree( dataU );
+#else
     if (ret == WLDAP32_LDAP_SUCCESS)
     {
         BERVAL *ptr;
@@ -362,6 +373,7 @@ ULONG CDECL ldap_sasl_bind_sW( LDAP *ld, const PWCHAR dn, const PWCHAR mechanism
         else *serverdata = ptr;
         ber_bvfree( dataU );
     }
+#endif
 
 exit:
     free( dnU );

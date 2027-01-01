@@ -197,7 +197,11 @@ struct WLDAP32_berval ** CDECL ldap_get_values_lenW( LDAP *ld, WLDAP32_LDAPMessa
         if ((retU = ldap_get_values_len( CTX(ld), MSG(message), attrU )))
         {
             ret = bvarrayUtoW( retU );
+#ifdef __LIBERNT__
+            ber_bvecfree( retU );
+#else
             bvarrayfreeU( retU );
+#endif
         }
         free( attrU );
     }

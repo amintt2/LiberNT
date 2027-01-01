@@ -10727,6 +10727,24 @@ static inline BOOL func_restricted( const FUNCDESC *desc )
 #define INVBUF_GET_ARG_TYPE_ARRAY(buffer, params) \
     ((VARTYPE *)((char *)(buffer) + (sizeof(VARIANTARG) + sizeof(VARIANTARG) + sizeof(VARIANTARG *)) * (params)))
 
+#ifdef __LIBERNT__
+/* the default interface of a class, or the first one, among those that the class implements itself */
+static BOOL get_default_interface(const ITypeInfoImpl *info, UINT *index)
+{
+    BOOL found = FALSE;
+    UINT i;
+
+    for (i = 0; i < info->typeattr.cImplTypes; i++)
+    {
+        if (info->impltypes[i].implflags & IMPLTYPEFLAG_FSOURCE) continue;
+        if (!found || (info->impltypes[i].implflags & IMPLTYPEFLAG_FDEFAULT)) *index = i;
+        found = TRUE;
+        if (info->impltypes[i].implflags & IMPLTYPEFLAG_FDEFAULT) break;
+    }
+    return found;
+}
+#endif
+
 static HRESULT WINAPI ITypeInfo_fnInvoke(
     ITypeInfo2 *iface,
     VOID  *pIUnk,
@@ -11320,11 +11338,22 @@ func_fail:
 
     /* not found, look for it in inherited interfaces */
     ITypeInfo2_GetTypeKind(iface, &type_kind);
+#ifdef __LIBERNT__
+    if(type_kind == TKIND_INTERFACE || type_kind == TKIND_DISPATCH || type_kind == TKIND_COCLASS) {
+#else
     if(type_kind == TKIND_INTERFACE || type_kind == TKIND_DISPATCH) {
+#endif
         if(This->impltypes) {
             /* recursive search */
             ITypeInfo *pTInfo;
+#ifdef __LIBERNT__
+            UINT impl = 0;
+
+            if (type_kind == TKIND_COCLASS && !get_default_interface(This, &impl)) return DISP_E_MEMBERNOTFOUND;
+            hres = ITypeInfo2_GetRefTypeInfo(iface, This->impltypes[impl].hRef, &pTInfo);
+#else
             hres = ITypeInfo2_GetRefTypeInfo(iface, This->impltypes[0].hRef, &pTInfo);
+#endif
             if(SUCCEEDED(hres)){
                 hres = ITypeInfo_Invoke(pTInfo,pIUnk,memid,wFlags,pDispParams,pVarResult,pExcepInfo,pArgErr);
                 ITypeInfo_Release(pTInfo);

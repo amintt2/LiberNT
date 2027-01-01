@@ -29,7 +29,7 @@ TestPixel(HDC WindowDc, HDC CopyDc, HDC Screen, const RECT *WindowRect, const ch
 }
 
 static void
-TestWindow(int Backdrop, COLORREF Caption, BOOL Active)
+TestWindow(DWORD Style, int Backdrop, COLORREF Caption, BOOL Active)
 {
     SCROLLBARINFO Info = { sizeof(Info) };
     HDC WindowDc, CopyDc, Screen;
@@ -40,11 +40,11 @@ TestWindow(int Backdrop, COLORREF Caption, BOOL Active)
     POINT Origin = {0, 0};
     HWND Window, Cover;
     COLORREF Uncovered;
-    char Name[64];
+    char Name[96];
     int Width, Height, Left, Bottom, Middle, x, y;
 
-    sprintf(Name, "caption, backdrop %d, color %08lx, %s", Backdrop, Caption, Active ? "active" : "inactive");
-    Window = CreateWindowExW(WS_EX_TOPMOST, L"WindowDcPixels", L"", WS_POPUP | WS_CAPTION | WS_VSCROLL,
+    sprintf(Name, "caption, style %08lx, backdrop %d, color %08lx, %s", Style, Backdrop, Caption, Active ? "active" : "inactive");
+    Window = CreateWindowExW(WS_EX_TOPMOST, L"WindowDcPixels", L"", Style | WS_POPUP | WS_CAPTION | WS_VSCROLL,
                              60, 60, 360, 240, NULL, NULL, GetModuleHandleW(NULL), NULL);
     ok(Window != NULL, "CreateWindowExW failed, error %lu\n", GetLastError());
     if (!Window)
@@ -135,11 +135,14 @@ START_TEST(WindowDcPixels)
     ok(RegisterClassW(&Class) != 0, "RegisterClassW failed, error %lu\n", GetLastError());
     for (Backdrop = DWMSBT_AUTO; Backdrop <= DWMSBT_TABBEDWINDOW; Backdrop++)
     {
-        TestWindow(Backdrop, DWMWA_COLOR_DEFAULT, FALSE);
-        TestWindow(Backdrop, DWMWA_COLOR_DEFAULT, TRUE);
+        TestWindow(0, Backdrop, DWMWA_COLOR_DEFAULT, FALSE);
+        TestWindow(0, Backdrop, DWMWA_COLOR_DEFAULT, TRUE);
     }
-    TestWindow(DWMSBT_NONE, RGB(0x40, 0x80, 0xC0), FALSE);
-    TestWindow(DWMSBT_NONE, RGB(0x40, 0x80, 0xC0), TRUE);
-    TestWindow(DWMSBT_MAINWINDOW, RGB(0x40, 0x80, 0xC0), TRUE);
+    TestWindow(0, DWMSBT_NONE, RGB(0x40, 0x80, 0xC0), FALSE);
+    TestWindow(0, DWMSBT_NONE, RGB(0x40, 0x80, 0xC0), TRUE);
+    TestWindow(0, DWMSBT_MAINWINDOW, RGB(0x40, 0x80, 0xC0), TRUE);
+    TestWindow(WS_SYSMENU, DWMSBT_AUTO, DWMWA_COLOR_DEFAULT, TRUE);
+    TestWindow(WS_SYSMENU | WS_THICKFRAME, DWMSBT_AUTO, DWMWA_COLOR_DEFAULT, TRUE);
+    TestWindow(WS_SYSMENU | WS_THICKFRAME, DWMSBT_NONE, RGB(0x40, 0x80, 0xC0), FALSE);
     UnregisterClassW(Class.lpszClassName, Class.hInstance);
 }

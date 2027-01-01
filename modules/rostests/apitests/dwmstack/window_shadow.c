@@ -7,6 +7,7 @@
 
 #include <apitest.h>
 #include <windows.h>
+#include <dwmapi.h>
 #include <math.h>
 #include <stdlib.h>
 #include <libernt/dwmframe.h>
@@ -113,7 +114,7 @@ START_TEST(window_shadow)
     HANDLE SavedOpen = GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION);
     BOOL HaveSaved, HaveWorkArea = FALSE, Set;
     LONG System, Level;
-    RECT WorkArea, Limited;
+    RECT WorkArea, Limited, Outer, Frame;
 
     HaveSaved = SystemParametersInfoW(SPI_GETLNTWINDOWSHADOW, 0, &Saved, 0);
     ok(HaveSaved, "SPI_GETLNTWINDOWSHADOW failed, error %lu\n", GetLastError());
@@ -133,6 +134,14 @@ START_TEST(window_shadow)
     ok(Back && Window && Other, "The test windows could not be created\n");
     if (!Back || !Window || !Other)
         goto Done;
+    Set = GetWindowRect(Window, &Outer) &&
+          DwmGetWindowAttribute(Window, DWMWA_EXTENDED_FRAME_BOUNDS, &Frame, sizeof(Frame)) == S_OK;
+    ok(Set, "The frame of the window was not read, error %lu\n", GetLastError());
+    if (!Set)
+        goto Done;
+    SetWindowPos(Window, NULL, Outer.left + SHADOW_LEFT - Frame.left, Outer.top + SHADOW_TOP - Frame.top,
+                 SHADOW_WIDTH + (Outer.right - Outer.left) - (Frame.right - Frame.left),
+                 SHADOW_HEIGHT + (Outer.bottom - Outer.top) - (Frame.bottom - Frame.top), SWP_NOZORDER);
     SetForegroundWindow(Window);
     UpdateWindow(Back);
     UpdateWindow(Window);

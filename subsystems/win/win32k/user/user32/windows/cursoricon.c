@@ -3273,6 +3273,41 @@ BOOL WINAPI GetIconInfoExW(
     return TRUE;
 }
 
+BOOL WINAPI GetIconInfoExA(
+  _In_     HICON hIcon,
+  _Inout_  PICONINFOEXA piconinfo
+)
+{
+    ICONINFOEXW Info;
+
+    if (piconinfo->cbSize != sizeof(*piconinfo))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    Info.cbSize = sizeof(Info);
+    if (!GetIconInfoExW(hIcon, &Info))
+        return FALSE;
+
+    if (!WideCharToMultiByte(CP_ACP, 0, Info.szModName, -1, piconinfo->szModName, sizeof(piconinfo->szModName), NULL, NULL) ||
+        !WideCharToMultiByte(CP_ACP, 0, Info.szResName, -1, piconinfo->szResName, sizeof(piconinfo->szResName), NULL, NULL))
+    {
+        DeleteObject(Info.hbmMask);
+        if (Info.hbmColor)
+            DeleteObject(Info.hbmColor);
+        return FALSE;
+    }
+
+    piconinfo->fIcon = Info.fIcon;
+    piconinfo->xHotspot = Info.xHotspot;
+    piconinfo->yHotspot = Info.yHotspot;
+    piconinfo->hbmMask = Info.hbmMask;
+    piconinfo->hbmColor = Info.hbmColor;
+    piconinfo->wResID = Info.wResID;
+    return TRUE;
+}
+
 BOOL WINAPI DestroyIcon(
   _In_  HICON hIcon
 )

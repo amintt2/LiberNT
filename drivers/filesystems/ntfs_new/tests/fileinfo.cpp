@@ -516,6 +516,12 @@ VOID NtfsDereferenceStreamContext(PVolumeContextBlock, PStreamContextBlock) {}
 NTSTATUS NtfsQueryLxMetadata(PFileContextBlock, PFILE_STAT_LX_INFORMATION) { return STATUS_SUCCESS; }
 PCUNICODE_STRING NtfsTxfDisplayName(PFileContextBlock FileCB) { return &FileCB->FileName; }
 
+/* Test-controlled stream set: the default stream plus named streams, mirroring
+ * the capacity contract of the real NtfsFileRecordQueryDataStreams. */
+struct TestStream { UINT16 NameLength; WCHAR Name[32]; UINT64 DataSize; UINT64 AllocationSize; };
+static TestStream TestStreams[8];
+static ULONG TestStreamCount;
+
 #ifndef NTFS_ROLLBACK_DRIVER
 extern "C" UINT64 NtfsAttributeGetPhysicalAllocationSize(PAttribute Attribute) { return Attribute && Attribute->IsNonResident ? Attribute->NonResident.AllocatedSize : 0; }
 
@@ -532,12 +538,6 @@ extern "C" NTSTATUS NtfsVolumeQueryInformation(PNtfsVolume, PNtfsVolumeInformati
 }
 extern "C" NTSTATUS NtfsFileRecordReadExtendedAttributes(PNtfsFileRecord, PUCHAR, PULONG, PEAInformationEx) { return STATUS_NO_EAS_ON_FILE; }
 extern "C" NTSTATUS NtfsMasterFileTableEnumerateLinks(PNtfsMasterFileTable, PNtfsFileRecord, PULONG, PULONGLONG, PUNICODE_STRING) { return STATUS_NO_MORE_ENTRIES; }
-/* Test-controlled stream set: the default stream plus named streams, mirroring
- * the capacity contract of the real NtfsFileRecordQueryDataStreams. */
-struct TestStream { UINT16 NameLength; WCHAR Name[32]; UINT64 DataSize; UINT64 AllocationSize; };
-static TestStream TestStreams[8];
-static ULONG TestStreamCount;
-
 extern "C" NTSTATUS NtfsFileRecordQueryDataStreams(PNtfsFileRecord, PNtfsDataStreamInformation Streams, PULONG StreamCount)
 {
     if (!StreamCount)

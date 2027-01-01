@@ -243,6 +243,7 @@ search_lfind.c
     _wcsnicoll_l.c
     gmtime32.c
     itoa_boundary.c
+    gamma_fp.c
     heap_alloc.c
     heap_resize.c
     heap_aligned_alloc.c
@@ -561,6 +562,24 @@ search_lfind.c
     secure_mbccpy.c
     secure_controlfp.c
     UncaughtExceptions.c
+    o_math.c
+    complex_forms.c
+    o_string.c
+    o_ctype.c
+    o_convert.c
+    o_mbchar.c
+    o_mbwide.c
+    o_mbsedit.c
+    o_mbstring.c
+    o_stdio.c
+    o_format.c
+    o_file.c
+    o_time.c
+    o_memory.c
+    o_console.c
+    SpawnEnvironment.c
+    o_process.c
+    o_gamma.c
     testlist.c
     _mbctohira_l.c
 )
@@ -593,5 +612,5 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     target_link_libraries(ucrtbase_apitest -lgcc)
 endif()
 
-add_importlibs(ucrtbase_apitest ucrtbase kernel32 ntdll)
+add_importlibs(ucrtbase_apitest ucrtbase user32 kernel32 ntdll)
 add_rostests_file(TARGET ucrtbase_apitest)

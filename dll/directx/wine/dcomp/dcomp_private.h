@@ -304,6 +304,25 @@ struct IDCompositionSurface
     const IDCompositionSurfaceVtbl *lpVtbl;
 };
 
+typedef struct IDCompositionVirtualSurfaceVtbl
+{
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(IDCompositionVirtualSurface *, REFIID, void **);
+    ULONG (STDMETHODCALLTYPE *AddRef)(IDCompositionVirtualSurface *);
+    ULONG (STDMETHODCALLTYPE *Release)(IDCompositionVirtualSurface *);
+    HRESULT (STDMETHODCALLTYPE *BeginDraw)(IDCompositionVirtualSurface *, const RECT *, REFIID, void **, POINT *);
+    HRESULT (STDMETHODCALLTYPE *EndDraw)(IDCompositionVirtualSurface *);
+    HRESULT (STDMETHODCALLTYPE *SuspendDraw)(IDCompositionVirtualSurface *);
+    HRESULT (STDMETHODCALLTYPE *ResumeDraw)(IDCompositionVirtualSurface *);
+    HRESULT (STDMETHODCALLTYPE *Scroll)(IDCompositionVirtualSurface *, const RECT *, const RECT *, int, int);
+    HRESULT (STDMETHODCALLTYPE *Resize)(IDCompositionVirtualSurface *, UINT, UINT);
+    HRESULT (STDMETHODCALLTYPE *Trim)(IDCompositionVirtualSurface *, const RECT *, UINT);
+} IDCompositionVirtualSurfaceVtbl;
+
+struct IDCompositionVirtualSurface
+{
+    const IDCompositionVirtualSurfaceVtbl *lpVtbl;
+};
+
 typedef struct IDCompositionDeviceVtbl
 {
     HRESULT (STDMETHODCALLTYPE *QueryInterface)(IDCompositionDevice *, REFIID, void **);

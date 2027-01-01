@@ -1460,8 +1460,6 @@ DwmComposeLoop(HANDLE hStopEvent)
         }
         DwmDxHoldFrames(wins, hdr->Count);
         DwmDxSweepSurfaces(wins, hdr->Count);
-        for (i = 0; i < hdr->Count; ++i)
-            DwmApplyResizeBorders(&wins[i], (PRECTL)(g_buf + hdr->BlurRectArrayBase), hdr->BlurRectCount);
         if (hdr->ChromeRequest)
         {
             for (i = 0; i < hdr->Count; ++i)
@@ -1471,6 +1469,8 @@ DwmComposeLoop(HANDLE hStopEvent)
                                          g_originX, g_originY))
                 forceFull = TRUE;
         }
+        for (i = 0; i < hdr->Count; ++i)
+            DwmApplyResizeBorders(&wins[i], (PRECTL)(g_buf + hdr->BlurRectArrayBase), hdr->BlurRectCount);
         DwmGhostIntake(hdr);
         fading = DwmGhostFrame(wins, &hdr->Count, hdr->CloseProgress);
         if (fading)
@@ -1900,8 +1900,9 @@ DwmComposeLoop(HANDLE hStopEvent)
                                  !DwmComposeWindowShadow(g_W, g_H, &wins[i]) ||
                                  !DwmGpuComposeBlurWindow(&wins[i], blurRects, g_originX, g_originY, blurRadius) ||
                                  !DwmGpuFrameOutline(&wins[i]) ||
+                                 !DwmGpuComposeWindowExtendedButtons(&wins[i], g_originX, g_originY, TRUE) ||
                                  !DwmGpuComposeWindow(&wins[i], gpix, g_originX, g_originY) ||
-                                 !DwmGpuComposeWindowExtendedButtons(&wins[i], g_originX, g_originY) ||
+                                 !DwmGpuComposeWindowExtendedButtons(&wins[i], g_originX, g_originY, FALSE) ||
                                  !DwmGpuComposeVisualTree(&wins[i], FALSE, g_originX, g_originY) ||
                                  !DwmGpuComposeVisualTree(&wins[i], TRUE, g_originX, g_originY) ||
                                  !DwmGpuComposeWindowChrome(&wins[i], g_originX, g_originY))

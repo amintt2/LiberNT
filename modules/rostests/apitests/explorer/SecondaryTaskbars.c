@@ -1220,7 +1220,9 @@ START_TEST(StartOnSecondaryTaskbar)
     }
 
     SendMessageW(Secondary, TWM_OPENSTARTMENU_TEST, 0, 0);
-    Menu = FindWindowW(L"StartMenu2", NULL);
+    Menu = FindWindowW(L"StartMenuPanel", NULL);
+    if (Menu == NULL || !IsWindowVisible(Menu))
+        Menu = FindWindowW(L"StartMenu2", NULL);
     ok(Menu != NULL && IsWindowVisible(Menu), "Start pressed on a secondary taskbar showed no menu\n");
     if (Menu != NULL && IsWindowVisible(Menu))
     {

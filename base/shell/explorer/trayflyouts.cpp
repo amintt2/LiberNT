@@ -721,7 +721,6 @@ public:
 
     VOID BuildCards(const HWND *pahWnd, UINT cWindows)
     {
-        FreeCards();
         for (UINT i = 0; i < cWindows && i < 16; i++)
         {
             TFYCARD card;
@@ -750,8 +749,7 @@ public:
         m_size.cy = CardH() + Sc(16);
     }
 
-    VOID Popup(HWND hwndOwner, const RECT *prcAnchor, const HWND *pahWnd, UINT cWindows,
-               INT_PTR nGroupId, BOOL bHover)
+    VOID Popup(const RECT *prcAnchor, INT_PTR nGroupId, BOOL bHover)
     {
         MONITORINFO mi;
         POINT ptRef;
@@ -770,7 +768,6 @@ public:
         if (!m_bFrameStarted)
             m_bFrameStarted = ShellFrame::Startup();
 
-        BuildCards(pahWnd, cWindows);
         LayoutCards();
 
         ptRef.x = (prcAnchor->left + prcAnchor->right) / 2;
@@ -1092,14 +1089,19 @@ VOID CTaskPreviewWnd::FadeOut()
     g_TpDismissGroup = m_nGroupId;
 }
 
+static ULONG g_TpRequests = 0;
+
 static VOID TaskPreview_ShowEx(IN HWND hwndOwner, IN const RECT *prcAnchor,
                                IN const HWND *pahWnd, IN UINT cWindows,
                                IN INT_PTR nGroupId, IN BOOL bHover)
 {
+    ULONG Request;
+
     if (nGroupId == g_TpDismissGroup &&
         GetTickCount64() - g_TpDismissTick < TFY_REOPEN_GUARD_MS)
         return;
 
+    Request = ++g_TpRequests;
     TaskPreview_Hide();
 
     if (cWindows == 0)
@@ -1109,14 +1111,20 @@ static VOID TaskPreview_ShowEx(IN HWND hwndOwner, IN const RECT *prcAnchor,
     if (!pPreview)
         return;
 
-    if (!pPreview->Create(hwndOwner, CWindow::rcDefault, NULL))
+    /* Asking the windows lets other messages in, which may hide the current preview or show another one */
+    pPreview->BuildCards(pahWnd, cWindows);
+    if (Request == g_TpRequests)
+        TaskPreview_Hide();
+
+    if (Request != g_TpRequests || !::IsWindow(hwndOwner) || !pPreview->Create(hwndOwner, CWindow::rcDefault, NULL))
     {
+        pPreview->FreeCards();
         delete pPreview;
         return;
     }
 
     g_pTaskPreview = pPreview;
-    pPreview->Popup(hwndOwner, prcAnchor, pahWnd, cWindows, nGroupId, bHover);
+    pPreview->Popup(prcAnchor, nGroupId, bHover);
 }
 
 VOID TaskPreview_Show(IN HWND hwndOwner, IN const RECT *prcAnchor,

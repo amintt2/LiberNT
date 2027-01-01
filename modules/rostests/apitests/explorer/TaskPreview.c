@@ -19,6 +19,7 @@
 #define PAINTED_PIXEL  0xFF0000FF
 #define PAINTED_COLOR  RGB(0, 0, 255)
 #define MAX_BUTTONS    64
+#define HOVER_TIMER    6
 /* Only a shell that does not answer reaches this limit */
 #define WATCHDOG       60000
 
@@ -26,7 +27,10 @@ typedef struct _TEST_WINDOW
 {
     HWND Window;
     BOOL IconAsked;
-    RECT Button;
+    BOOL ChangeTheme;
+    const struct _TEST_WINDOW *ShowOther;
+    INT Index;
+    POINT Middle;
 } TEST_WINDOW;
 
 typedef struct _BUTTONS
@@ -38,6 +42,7 @@ typedef struct _BUTTONS
 static const GUID AppIdFormat = { 0x9f4c2855, 0x9f79, 0x4b39, { 0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3 } };
 static const GUID PropertyStoreId = { 0x886d8eeb, 0x8cf2, 0x4446, { 0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99 } };
 static HWND TaskWindow, Toolbar, Preview;
+static BOOL PreviewLost;
 static DWORD ExplorerId;
 static HANDLE Explorer;
 
@@ -47,6 +52,23 @@ static LRESULT CALLBACK TestProc(HWND Window, UINT Message, WPARAM WParam, LPARA
 
     if (Message == WM_GETICON && Test)
     {
+        if (Test->ChangeTheme)
+        {
+            HWND Opening = FindWindowW(L"TrayTaskPreview", NULL);
+
+            Test->ChangeTheme = FALSE;
+            SendMessageTimeoutW(TaskWindow, WM_THEMECHANGED, 0, 0, SMTO_NORMAL, WATCHDOG, NULL);
+            PreviewLost = Opening && !IsWindow(Opening);
+        }
+        if (Test->ShowOther)
+        {
+            const TEST_WINDOW *Other = Test->ShowOther;
+
+            Test->ShowOther = NULL;
+            SetCursorPos(Other->Middle.x, Other->Middle.y);
+            SendMessageTimeoutW(Toolbar, TB_SETHOTITEM, Other->Index, 0, SMTO_NORMAL, WATCHDOG, NULL);
+            SendMessageTimeoutW(TaskWindow, WM_TIMER, HOVER_TIMER, 0, SMTO_NORMAL, WATCHDOG, NULL);
+        }
         Test->IconAsked = TRUE;
         return (LRESULT)LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
     }
@@ -221,6 +243,22 @@ static BOOL WaitFor(const TEST_WINDOW *Test, BOOL ForPreview)
     return TRUE;
 }
 
+static BOOL WaitForNoPreview(void)
+{
+    const ULONGLONG End = GetTickCount64() + WATCHDOG;
+    MSG Message;
+
+    while (IsWindow(Preview))
+    {
+        if (GetTickCount64() >= End)
+            return FALSE;
+        while (PeekMessageW(&Message, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Message);
+        Sleep(10);
+    }
+    return TRUE;
+}
+
 static BOOL AddWindow(TEST_WINDOW *Test, DWORD ExStyle, PCWSTR AppId, INT y)
 {
     BUTTONS Before, After;
@@ -258,10 +296,8 @@ static BOOL AddWindow(TEST_WINDOW *Test, DWORD ExStyle, PCWSTR AppId, INT y)
     Index = NewButton(&Before, &After);
     ok(After.Count == Before.Count + 1 && Index >= 0, "%ls: the taskbar has %d buttons after %d, the new one is %d\n", AppId,
        After.Count, Before.Count, Index);
-    if (Index < 0 || !AskForData(TB_GETITEMRECT, Index, &Test->Button, sizeof(Test->Button)))
-        return FALSE;
-    MapWindowPoints(Toolbar, NULL, (POINT *)&Test->Button, 2);
-    return TRUE;
+    Test->Index = Index;
+    return Index >= 0;
 }
 
 static VOID CheckPreview(TEST_WINDOW *Test, ULONG Expected, ULONG Other, PCSTR Name)
@@ -271,12 +307,20 @@ static VOID CheckPreview(TEST_WINDOW *Test, ULONG Expected, ULONG Other, PCSTR N
     ULONG *Bits = NULL;
     HBITMAP Bitmap;
     HGDIOBJ Old;
-    RECT Client;
+    RECT Client, Button;
 
     ok(GetForegroundWindow() != Test->Window, "%s: the window is in the foreground\n", Name);
     Test->IconAsked = FALSE;
     Preview = NULL;
-    SetCursorPos((Test->Button.left + Test->Button.right) / 2, (Test->Button.top + Test->Button.bottom) / 2);
+    if (!AskForData(TB_GETITEMRECT, Test->Index, &Button, sizeof(Button)))
+    {
+        ok(FALSE, "%s: the button has no rectangle\n", Name);
+        return;
+    }
+    MapWindowPoints(Toolbar, NULL, (POINT *)&Button, 2);
+    Test->Middle.x = (Button.left + Button.right) / 2;
+    Test->Middle.y = (Button.top + Button.bottom) / 2;
+    SetCursorPos(Test->Middle.x, Test->Middle.y);
     /* A preview asks each window it shows for its icon */
     if (!WaitFor(Test, TRUE))
     {
@@ -351,6 +395,14 @@ START_TEST(TaskPreview)
     {
         CheckPreview(&Plain, PAINTED_PIXEL, PICTURE_PIXEL, "Plain window");
         CheckPreview(&Layered, PICTURE_PIXEL, PAINTED_PIXEL, "Layered window");
+        Plain.ChangeTheme = TRUE;
+        CheckPreview(&Plain, PAINTED_PIXEL, PICTURE_PIXEL, "Theme change while a preview opens");
+        ok(!Plain.ChangeTheme, "The preview did not ask the window for its icon\n");
+        ok(!PreviewLost, "The preview was destroyed while it asked the window for its icon\n");
+        SetCursorPos(Cursor.x, Cursor.y);
+        ok(WaitForNoPreview(), "The preview stays without the pointer\n");
+        Plain.ShowOther = &Layered;
+        CheckPreview(&Plain, PICTURE_PIXEL, PAINTED_PIXEL, "Another preview while a preview opens");
     }
 
 Cleanup:

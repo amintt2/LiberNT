@@ -421,6 +421,17 @@ DwmFrameRenderButton(DWM_FRAME_BUTTON *Entry)
     return Entry->Pixels != NULL;
 }
 
+BOOL
+DwmFrameCaptionIsDark(const DWM_WIN *Window)
+{
+    COLORREF Color = (COLORREF)Window->BackdropColor;
+
+    if (Window->LayerFlags & DWM_WINDOW_DARK)
+        return TRUE;
+    return Window->BackdropType != 0 &&
+           ((77u * GetRValue(Color) + 151u * GetGValue(Color) + 28u * GetBValue(Color)) >> 8) < 128u;
+}
+
 const ULONG *
 DwmFrameButtonImage(const DWM_WIN *Window, ULONG Button)
 {
@@ -438,7 +449,7 @@ DwmFrameButtonImage(const DWM_WIN *Window, ULONG Button)
     if (Width > DWM_FRAME_BUTTON_MAX || Height > DWM_FRAME_BUTTON_MAX)
         return NULL;
     State = DwmFrameButtonState(Window, Button);
-    Flags = (Window->LayerFlags & (DWM_WINDOW_ACTIVE | DWM_WINDOW_DARK)) |
+    Flags = (Window->LayerFlags & DWM_WINDOW_ACTIVE) | (DwmFrameCaptionIsDark(Window) ? DWM_WINDOW_DARK : 0u) |
             ((Window->ChromeFlags & DWM_CHROME_CLASSIC) ? DWM_FRAME_BTN_CLASSIC : 0u);
     Generation = DwmFrameButtonGeneration();
 
@@ -518,7 +529,8 @@ DwmFrameButtonSignature(const DWM_WIN *Window)
         Hash = (Hash ^ (ULONG)Window->CaptionButtons[Button].bottom) * 16777619u;
     }
     Hash = (Hash ^ Window->CaptionState) * 16777619u;
-    Hash = (Hash ^ (Window->LayerFlags & (DWM_WINDOW_ACTIVE | DWM_WINDOW_DARK))) * 16777619u;
+    Hash = (Hash ^ (Window->LayerFlags & DWM_WINDOW_ACTIVE)) * 16777619u;
+    Hash = (Hash ^ (ULONG)DwmFrameCaptionIsDark(Window)) * 16777619u;
     Hash = (Hash ^ (Window->ChromeFlags & DWM_CHROME_CLASSIC)) * 16777619u;
     return (Hash ^ DwmFrameButtonGeneration()) * 16777619u;
 }

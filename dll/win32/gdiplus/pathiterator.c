@@ -272,9 +272,16 @@ GpStatus WINGDIPAPI GdipPathIterEnumerate(GpPathIterator* iterator, INT* resultC
 {
     TRACE("(%p, %p, %p, %p, %d)\n", iterator, resultCount, points, types, count);
 
+#ifdef __LIBERNT__
+    if(!iterator || (count < 0) || !resultCount)
+        return InvalidParameter;
+
+    count = min(count, iterator->pathdata.Count);
+#else
     if((count < 0) || !resultCount)
         return InvalidParameter;
 
+#endif
     if(count == 0){
         *resultCount = 0;
         return Ok;
