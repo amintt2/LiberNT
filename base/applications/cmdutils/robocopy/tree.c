@@ -64,17 +64,21 @@ typedef struct _RC_FINISH
     PWSTR Dest;
     RC_INFO Info;
     BOOL New;
-    BOOL Link;
+    BOOL BehindLink;
 } RC_FINISH, *PRC_FINISH;
 
 typedef struct _RC_VISIT
 {
+    const struct _RC_VISIT *Parent;
+    RC_IDENTITY SourceIdentity;
+    RC_IDENTITY DestIdentity;
     PCWSTR Source;
     PCWSTR Dest;
     RC_INFO Info;
     BOOL New;
     BOOL Created;
-    BOOL Link;
+    BOOL BehindLink;
+    BOOL DestBehindLink;
     ULONG Level;
 } RC_VISIT, *PRC_VISIT;
 
@@ -309,7 +313,7 @@ RcIsCopiedAsLink(_In_ const RC_ENTRY *Entry)
 }
 
 static DWORD
-RcReadFolder(_In_ PCWSTR Path, _In_ BOOL IsSource, _Out_ PRC_FOLDER Folder)
+RcReadFolder(_In_ PCWSTR Path, _In_ BOOL IsSource, _Out_ PRC_FOLDER Folder, _Out_opt_ PRC_IDENTITY Identity)
 {
     PWSTR System = RcSystemPath(Path), Full;
     DWORD Error = ERROR_SUCCESS;
@@ -327,6 +331,8 @@ RcReadFolder(_In_ PCWSTR Path, _In_ BOOL IsSource, _Out_ PRC_FOLDER Folder)
     }
     else
     {
+        if (Identity)
+            RcReadHandleIdentity(Handle, Identity);
         Error = RcListByHandle(Handle, Folder);
         CloseHandle(Handle);
         if (Error && !Folder->Count)
@@ -616,6 +622,14 @@ RcCountJob(_In_ const RC_JOB *Job, _In_ BOOL Copied, _In_ ULONGLONG Ticks)
     Stats.Ticks[Copied ? CountCopied : CountFailed] += Ticks;
 }
 
+/* What is in the way, or is the source itself, does not go away, and a file system does not learn */
+static BOOL
+RcCanRetry(_In_ DWORD Error)
+{
+    return Error != ERROR_ALREADY_EXISTS && Error != ERROR_FILE_EXISTS && Error != ERROR_NOT_SUPPORTED &&
+           Error != ERROR_INVALID_FUNCTION;
+}
+
 static VOID
 RcRunJob(_In_ PRC_JOB Job)
 {
@@ -631,7 +645,7 @@ RcRunJob(_In_ PRC_JOB Job)
         if (!Error)
             break;
         RcPrintError(Error, Verb, Job->Source);
-        if (!RcRetry(&Job->Attempt))
+        if (!RcCanRetry(Error) || !RcRetry(&Job->Attempt))
             break;
     }
     RcCountJob(Job, !Error, Ticks);
@@ -671,7 +685,7 @@ RcWorker(_In_ PVOID Parameter)
             RcPrintError(Error, Verb, Job->Source);
             RcWrite(L"\n");
         }
-        if (!Error || !Options.Retries)
+        if (!Error || !Options.Retries || !RcCanRetry(Error))
         {
             RcCountJob(Job, !Error, Ticks);
             RcFreeJob(Job);
@@ -792,7 +806,7 @@ RcPurgeFolder(_In_ PCWSTR Parent, _In_ const RC_ENTRY *Folder, _In_ BOOL Quiet)
         RcUnlock();
     }
     if (!Folder->LinkTag)
-        Error = RcReadFolder(Path, FALSE, &Contents);
+        Error = RcReadFolder(Path, FALSE, &Contents, NULL);
     if (Error)
     {
         RcReport(Error, IDS_VERB_DEST, Path);
@@ -840,7 +854,7 @@ RcPurgeFolder(_In_ PCWSTR Parent, _In_ const RC_ENTRY *Folder, _In_ BOOL Quiet)
 static VOID
 RcHandleExtras(_In_ const RC_VISIT *Visit, _In_ const RC_FOLDER *Dest, _In_ BOOL LastLevel)
 {
-    BOOL Purge = Options.On[OptPurge] && !Options.On[OptXx];
+    BOOL Purge = Options.On[OptPurge] && !Options.On[OptXx] && !Visit->DestBehindLink;
     BOOL Show = !Options.On[OptXx] || Options.On[OptVerbose];
     ULONGLONG Start = RcTicks();
     const RC_ENTRY *Entry;
@@ -909,6 +923,7 @@ RcMakeJob(_In_ const RC_VISIT *Visit, _In_ const RC_ENTRY *Entry)
     Job->Label = IDS_COPY_LONELY + (Entry->Class - ReasonLonely);
     Job->CopyLink = RcIsCopiedAsLink(Entry);
     Job->SkipData = !(Options.CopyFlags & COPY_DATA);
+    Job->KeepSource = Visit->BehindLink;
     if (Entry->Peer)
     {
         Job->DestExists = TRUE;
@@ -1016,7 +1031,7 @@ RcCopyFiles(_Inout_ PRC_VISIT Visit, _Inout_ PRC_FOLDER Source)
         }
         if (Options.On[OptPurge] || !Options.On[OptNfl])
             RcListFile(IDS_FILE_MISMATCH, &Entry->Info, Visit->Source, Entry->DestName);
-        if (Options.On[OptPurge])
+        if (Options.On[OptPurge] && !Visit->DestBehindLink)
         {
             if (Options.On[OptList] || RcPurgeFolder(Visit->Dest, Entry->Peer, TRUE))
             {
@@ -1043,7 +1058,7 @@ RcCopyFiles(_Inout_ PRC_VISIT Visit, _Inout_ PRC_FOLDER Source)
 }
 
 static VOID
-RcRunFinish(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ BOOL New, _In_ BOOL Link)
+RcRunFinish(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ BOOL New, _In_ BOOL BehindLink)
 {
     RC_INFO Found, Current = *Info;
     DWORD Error = ERROR_SUCCESS;
@@ -1064,11 +1079,19 @@ RcRunFinish(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_
         RcUnlock();
         return;
     }
-    if (!Options.On[OptMove] || RcReadFolder(Source, TRUE, &Left))
+    if (!Options.On[OptMove] || Options.On[OptCreate] || BehindLink || RcReadFolder(Source, TRUE, &Left, NULL))
         return;
     if (!Left.Count)
-        RcDeleteDirectory(Source, Link ? 0 : Info->Attributes);
+        Error = RcDeleteDirectory(Source, Info->Attributes);
     RcFreeFolder(&Left);
+    /* A drive has no folder that could go */
+    if (Error && wcslen(Source) > 3)
+    {
+        RcReport(Error, IDS_VERB_DELETE_SOURCE, Source);
+        RcLock();
+        ++Stats.Dirs[CountFailed];
+        RcUnlock();
+    }
 }
 
 static VOID
@@ -1080,7 +1103,7 @@ RcFinishFolder(_In_ const RC_VISIT *Visit)
         return;
     if (!Options.Threads)
     {
-        RcRunFinish(Visit->Source, Visit->Dest, &Visit->Info, Visit->New, Visit->Link);
+        RcRunFinish(Visit->Source, Visit->Dest, &Visit->Info, Visit->New, Visit->BehindLink);
         return;
     }
     Finish = RcAlloc(sizeof(*Finish));
@@ -1088,7 +1111,7 @@ RcFinishFolder(_In_ const RC_VISIT *Visit)
     Finish->Dest = RcFormat(L"%s", Visit->Dest);
     Finish->Info = Visit->Info;
     Finish->New = Visit->New;
-    Finish->Link = Visit->Link;
+    Finish->BehindLink = Visit->BehindLink;
     *FinishTail = Finish;
     FinishTail = &Finish->Next;
 }
@@ -1114,6 +1137,8 @@ RcCopyFolderLink(_In_ const RC_VISIT *Visit, _In_ const RC_ENTRY *Entry)
     PWSTR Dest = RcFormat(L"%s%s", Visit->Dest, Entry->DestName);
     PWSTR Shown = RcFormat(L"%s\\", Source);
     BOOL New = !Entry->Peer;
+    BOOL Move = Options.On[OptMove] && !Options.On[OptCreate] && !Options.On[OptList] && !Visit->BehindLink;
+    UINT Verb = IDS_VERB_CREATE_DIR;
     DWORD Error = ERROR_SUCCESS;
     RC_INFO Target;
 
@@ -1126,10 +1151,15 @@ RcCopyFolderLink(_In_ const RC_VISIT *Visit, _In_ const RC_ENTRY *Entry)
     RcUnlock();
     if (!Options.On[OptList] && (New || Entry->Peer->LinkTag))
         Error = RcCopyLink(Source, Dest, &Target, TRUE);
-    if (!Error && Options.On[OptMove] && !Options.On[OptList])
-        Error = RcDeleteDirectory(Source, 0);
+    else if (Move)
+        Error = ERROR_ALREADY_EXISTS;
+    if (!Error && Move)
+    {
+        Verb = IDS_VERB_DELETE_SOURCE;
+        Error = RcDeleteSource(Source, Dest, Entry->Info.Attributes, FALSE, TRUE);
+    }
     if (Error)
-        RcReport(Error, IDS_VERB_CREATE_DIR, Dest);
+        RcReport(Error, Verb, Verb == IDS_VERB_CREATE_DIR ? Dest : Source);
     RcLock();
     ++Stats.Dirs[Error ? CountFailed : New ? CountCopied : CountSkipped];
     RcUnlock();
@@ -1147,7 +1177,7 @@ RcVisitChild(_Inout_ PRC_VISIT Visit, _Inout_ PRC_ENTRY Entry)
 
     if (Entry->Peer && !Entry->Peer->Directory)
     {
-        if (!Options.On[OptPurge])
+        if (!Options.On[OptPurge] || Visit->DestBehindLink)
         {
             RcSkipFolder(Visit, Entry, IDS_DIR_MISMATCH, CountMismatch);
             return;
@@ -1178,11 +1208,13 @@ RcVisitChild(_Inout_ PRC_VISIT Visit, _Inout_ PRC_ENTRY Entry)
     }
     Source = RcFormat(L"%s%s\\", Visit->Source, Entry->Name);
     Dest = RcFormat(L"%s%s\\", Visit->Dest, Entry->DestName);
+    Child.Parent = Visit;
     Child.Source = Source;
     Child.Dest = Dest;
     Child.Info = Entry->Info;
     Child.New = !Entry->Peer;
-    Child.Link = Entry->LinkTag != 0;
+    Child.BehindLink = Visit->BehindLink || Entry->LinkTag;
+    Child.DestBehindLink = Visit->DestBehindLink || (Entry->Peer && Entry->Peer->LinkTag);
     Child.Level = Visit->Level + 1;
     RcVisitFolder(&Child);
     free(Source);
@@ -1239,13 +1271,14 @@ RcVisitChildren(_Inout_ PRC_VISIT Visit, _Inout_ PRC_FOLDER Source)
 }
 
 static DWORD
-RcReadFolderWithRetry(_In_ PCWSTR Path, _In_ UINT Verb, _In_ BOOL IsRoot, _Out_ PRC_FOLDER Folder)
+RcReadFolderWithRetry(_In_ PCWSTR Path, _In_ UINT Verb, _In_ BOOL IsRoot, _Out_ PRC_FOLDER Folder,
+                      _Out_ PRC_IDENTITY Identity)
 {
     ULONG Attempt = 0;
     BOOL Again;
     DWORD Error;
 
-    while ((Error = RcReadFolder(Path, Verb == IDS_VERB_SOURCE, Folder)) != ERROR_SUCCESS)
+    while ((Error = RcReadFolder(Path, Verb == IDS_VERB_SOURCE, Folder, Identity)) != ERROR_SUCCESS)
     {
         RcLock();
         RcPrintError(Error, Verb, Path);
@@ -1255,6 +1288,33 @@ RcReadFolderWithRetry(_In_ PCWSTR Path, _In_ UINT Verb, _In_ BOOL IsRoot, _Out_ 
             break;
     }
     return Error;
+}
+
+/* One folder under its own name on both sides is allowed: with /S /MOVE this removes the empty folders in it */
+static BOOL
+RcIsSamePlace(_In_ const RC_VISIT *Visit)
+{
+    return RcIsSame(&Visit->SourceIdentity, &Visit->DestIdentity) && _wcsicmp(Visit->Source, Visit->Dest);
+}
+
+static DWORD
+RcCheckPlace(_In_ const RC_VISIT *Visit)
+{
+    const RC_VISIT *Above;
+
+    if (RcIsSamePlace(Visit))
+        return ERROR_ALREADY_EXISTS;
+    for (Above = Visit->Parent; Above; Above = Above->Parent)
+    {
+        /* A link led back to a folder that is being copied or to the destination, or a move came to its destination */
+        if ((Visit->BehindLink && RcIsSame(&Visit->SourceIdentity, &Above->SourceIdentity)) ||
+            ((Visit->BehindLink || Options.On[OptMov] || Options.On[OptMove]) &&
+             RcIsSame(&Visit->SourceIdentity, &Above->DestIdentity)))
+        {
+            return ERROR_CANT_RESOLVE_FILENAME;
+        }
+    }
+    return ERROR_SUCCESS;
 }
 
 static BOOL
@@ -1267,12 +1327,18 @@ RcVisitFolder(_Inout_ PRC_VISIT Visit)
     LONG Selected = 0;
     DWORD Error;
 
-    Error = RcReadFolderWithRetry(Visit->Source, IDS_VERB_SOURCE, IsRoot, &Source);
+    Error = RcReadFolderWithRetry(Visit->Source, IDS_VERB_SOURCE, IsRoot, &Source, &Visit->SourceIdentity);
     if (!Error && !Visit->New)
     {
-        Error = RcReadFolderWithRetry(Visit->Dest, IDS_VERB_DEST, IsRoot, &Dest);
+        Error = RcReadFolderWithRetry(Visit->Dest, IDS_VERB_DEST, IsRoot, &Dest, &Visit->DestIdentity);
         if (Error)
             RcFreeFolder(&Source);
+    }
+    if (!Error && (Error = RcCheckPlace(Visit)) != ERROR_SUCCESS)
+    {
+        RcReport(Error, IDS_VERB_SOURCE, Visit->Source);
+        RcFreeFolder(&Source);
+        RcFreeFolder(&Dest);
     }
     RcLock();
     ++Stats.Dirs[CountTotal];
@@ -1351,7 +1417,9 @@ RcOpenRoots(VOID)
     Root.Level = 1;
     for (;;)
     {
-        Error = RcReadInfo(Options.Source, TRUE, &Root.Info);
+        Error = RcReadLinkStatus(Options.Source, &Root.BehindLink);
+        if (!Error)
+            Error = RcReadInfo(Options.Source, TRUE, &Root.Info);
         if (!Error && !(Root.Info.Attributes & FILE_ATTRIBUTE_DIRECTORY))
             Error = ERROR_DIRECTORY;
         if (!Error)
@@ -1367,7 +1435,17 @@ RcOpenRoots(VOID)
         return FALSE;
     }
     Root.New = Error != ERROR_SUCCESS;
-    return RcCreateFolder(&Root);
+    RcReadIdentity(Options.Source, TRUE, &Root.SourceIdentity);
+    RcReadIdentity(Options.Dest, TRUE, &Root.DestIdentity);
+    if (RcIsSamePlace(&Root))
+    {
+        RcPrintError(ERROR_ALREADY_EXISTS, IDS_VERB_DEST, Options.Dest);
+        return FALSE;
+    }
+    if (!RcCreateFolder(&Root))
+        return FALSE;
+    RcReadIdentity(Options.Dest, TRUE, &Root.DestIdentity);
+    return TRUE;
 }
 
 BOOL
@@ -1390,7 +1468,7 @@ RcCopyTree(VOID)
     {
         Finish = FinishHead;
         FinishHead = Finish->Next;
-        RcRunFinish(Finish->Source, Finish->Dest, &Finish->Info, Finish->New, Finish->Link);
+        RcRunFinish(Finish->Source, Finish->Dest, &Finish->Info, Finish->New, Finish->BehindLink);
         free(Finish->Source);
         free(Finish->Dest);
         free(Finish);

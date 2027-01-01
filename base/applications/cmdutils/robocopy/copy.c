@@ -40,6 +40,13 @@ typedef struct _RC_TRANSFER
 static SRWLOCK RateLock = SRWLOCK_INIT;
 static ULONGLONG RateTick;
 
+typedef enum _RC_MATCH
+{
+    RcMatchOther,
+    RcMatchSame,
+    RcMatchUnknown
+} RC_MATCH;
+
 PWSTR
 RcSystemPath(_In_ PCWSTR Path)
 {
@@ -105,20 +112,192 @@ RcReadHandleInfo(_In_ HANDLE Handle, _Out_ PRC_INFO Info)
     return ERROR_SUCCESS;
 }
 
+static HANDLE
+RcOpenForInfo(_In_ PCWSTR Path, _In_ BOOL FollowLink)
+{
+    PWSTR System = RcSystemPath(Path);
+    HANDLE Handle = CreateFileW(System, FILE_READ_ATTRIBUTES, RC_SHARE_ALL, NULL, OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS | (FollowLink ? 0 : FILE_FLAG_OPEN_REPARSE_POINT), NULL);
+    DWORD Error = GetLastError();
+
+    free(System);
+    SetLastError(Error);
+    return Handle;
+}
+
 DWORD
 RcReadInfo(_In_ PCWSTR Path, _In_ BOOL FollowLink, _Out_ PRC_INFO Info)
 {
-    PWSTR System = RcSystemPath(Path);
-    DWORD Error;
-    HANDLE Handle;
+    HANDLE Handle = RcOpenForInfo(Path, FollowLink);
+    DWORD Error = Handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
 
     ZeroMemory(Info, sizeof(*Info));
-    Handle = CreateFileW(System, FILE_READ_ATTRIBUTES, RC_SHARE_ALL, NULL, OPEN_EXISTING,
-                         FILE_FLAG_BACKUP_SEMANTICS | (FollowLink ? 0 : FILE_FLAG_OPEN_REPARSE_POINT), NULL);
-    Error = Handle == INVALID_HANDLE_VALUE ? GetLastError() : RcReadHandleInfo(Handle, Info);
-    if (Handle != INVALID_HANDLE_VALUE)
-        CloseHandle(Handle);
-    free(System);
+    if (Error)
+        return Error;
+    Error = RcReadHandleInfo(Handle, Info);
+    CloseHandle(Handle);
+    return Error;
+}
+
+/* The tests set this: 1 hides the file ids, 2 also the resolved names, 3 also leaves out the check before a replacement */
+static ULONG
+RcHiddenIdentity(VOID)
+{
+    WCHAR Text[8];
+    DWORD Length = GetEnvironmentVariableW(L"LIBERNT_ROBOCOPY_HIDE_IDS", Text, ARRAYSIZE(Text));
+
+    return Length && Length < ARRAYSIZE(Text) ? wcstoul(Text, NULL, 10) : 0;
+}
+
+static PWSTR
+RcFinalName(_In_ HANDLE Handle)
+{
+    DWORD Length = GetFinalPathNameByHandleW(Handle, NULL, 0, VOLUME_NAME_DOS), Written;
+    PWSTR Name;
+
+    if (!Length)
+        return NULL;
+    Name = RcAlloc(Length * sizeof(WCHAR));
+    Written = GetFinalPathNameByHandleW(Handle, Name, Length, VOLUME_NAME_DOS);
+    if (Written && Written < Length)
+        return Name;
+    free(Name);
+    return NULL;
+}
+
+static ULONGLONG
+RcHashFinalName(_In_ HANDLE Handle)
+{
+    PWSTR Name = RcFinalName(Handle), Next;
+    ULONGLONG Hash = 0xCBF29CE484222325ULL;
+
+    if (!Name)
+        return 0;
+    for (Next = Name; *Next; ++Next)
+        Hash = (Hash ^ towupper(*Next)) * 0x100000001B3ULL;
+    free(Name);
+    return Hash;
+}
+
+VOID
+RcReadHandleIdentity(_In_ HANDLE Handle, _Out_ PRC_IDENTITY Identity)
+{
+    ULONG Hidden = RcHiddenIdentity();
+    BY_HANDLE_FILE_INFORMATION Info;
+
+    ZeroMemory(Identity, sizeof(*Identity));
+    if (!Hidden && GetFileInformationByHandle(Handle, &Info))
+    {
+        Identity->Volume = Info.dwVolumeSerialNumber;
+        Identity->File = (ULONGLONG)Info.nFileIndexHigh << 32 | Info.nFileIndexLow;
+    }
+    if (!Identity->File)
+    {
+        Identity->Named = TRUE;
+        Identity->Volume = 0;
+        Identity->File = Hidden < 2 ? RcHashFinalName(Handle) : 0;
+    }
+}
+
+DWORD
+RcReadIdentity(_In_ PCWSTR Path, _In_ BOOL FollowLink, _Out_ PRC_IDENTITY Identity)
+{
+    HANDLE Handle = RcOpenForInfo(Path, FollowLink);
+    DWORD Error = Handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+
+    ZeroMemory(Identity, sizeof(*Identity));
+    if (Error)
+        return Error;
+    RcReadHandleIdentity(Handle, Identity);
+    CloseHandle(Handle);
+    return Identity->File ? ERROR_SUCCESS : ERROR_NOT_SUPPORTED;
+}
+
+BOOL
+RcIsSame(_In_ const RC_IDENTITY *First, _In_ const RC_IDENTITY *Second)
+{
+    return First->File && First->File == Second->File && First->Volume == Second->Volume && First->Named == Second->Named;
+}
+
+static BOOL
+RcIsSameFile(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ BOOL FollowLink)
+{
+    RC_IDENTITY First, Second;
+
+    RcReadIdentity(Source, FollowLink, &First);
+    RcReadIdentity(Dest, FollowLink, &Second);
+    return RcIsSame(&First, &Second);
+}
+
+/* Only file ids prove that two files are different. Two names, or two servers, can lead to the same one */
+static RC_MATCH
+RcMatchFiles(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ BOOL FollowLink)
+{
+    RC_IDENTITY First, Second;
+    DWORD Error;
+
+    if (!_wcsicmp(Source, Dest))
+        return RcMatchSame;
+    Error = RcReadIdentity(Dest, FollowLink, &Second);
+    if (Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND)
+        return RcMatchOther;
+    RcReadIdentity(Source, FollowLink, &First);
+    if (RcIsSame(&First, &Second))
+        return RcMatchSame;
+    if (!First.File || !Second.File || First.Named || Second.Named || First.File == Second.File)
+        return RcMatchUnknown;
+    return RcMatchOther;
+}
+
+/* The name is short enough for every file system, and no other thread uses it */
+static PWSTR
+RcTemporaryName(_In_ PCWSTR Path, _In_ PCWSTR Suffix)
+{
+    PCWSTR Name = wcsrchr(Path, L'\\');
+
+    Name = Name ? Name + 1 : Path;
+    return RcFormat(L"%.*s%.200s.%08lx%08lx.%s", (int)(Name - Path), Path, Name, GetCurrentProcessId(),
+                    GetCurrentThreadId(), Suffix);
+}
+
+/* A new file next to the destination that is also next to the source shows that both are in one folder */
+static BOOL
+RcIsNextToSource(_In_ PCWSTR Source, _In_ PCWSTR New)
+{
+    PCWSTR Name = wcsrchr(Source, L'\\'), NewName = wcsrchr(New, L'\\');
+    RC_INFO Info;
+    PWSTR Path;
+    BOOL Found;
+
+    if (!Name || !NewName || RcHiddenIdentity() > 2)
+        return FALSE;
+    Path = RcFormat(L"%.*s%s", (int)(Name - Source), Source, NewName);
+    Found = !RcReadInfo(Path, FALSE, &Info);
+    free(Path);
+    return Found;
+}
+
+DWORD
+RcReadLinkStatus(_In_ PCWSTR Path, _Out_ PBOOL IsLink)
+{
+    HANDLE Handle = RcOpenForInfo(Path, FALSE);
+    FILE_ATTRIBUTE_TAG_INFO Tag;
+    DWORD Error = ERROR_SUCCESS;
+    RC_INFO Info;
+
+    *IsLink = FALSE;
+    if (Handle == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    /* Only a file system with links has to know the tag */
+    Error = RcReadHandleInfo(Handle, &Info);
+    if (!Error && (Info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+    {
+        if (GetFileInformationByHandleEx(Handle, FileAttributeTagInfo, &Tag, sizeof(Tag)))
+            *IsLink = Tag.ReparseTag == IO_REPARSE_TAG_SYMLINK || Tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT;
+        else
+            Error = GetLastError();
+    }
+    CloseHandle(Handle);
     return Error;
 }
 
@@ -269,17 +448,22 @@ RcCopyData(_Inout_ PRC_TRANSFER Transfer, _In_ BOOL Sparse, _In_ ULONGLONG Offse
     return Error;
 }
 
+/* Not emptied first: written onto itself through another name, a stream stays as it is */
 static DWORD
 RcCopyStream(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ PCWSTR Name, _In_ DWORD Flags)
 {
     PWSTR SourcePath = RcFormat(L"%s%s", Source, Name), DestPath = RcFormat(L"%s%s", Dest, Name);
     RC_TRANSFER Transfer = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE, Dest };
+    FILE_END_OF_FILE_INFO EndOfFile;
     DWORD Error;
 
     Transfer.Source = CreateFileW(SourcePath, GENERIC_READ, RC_SHARE_ALL, NULL, OPEN_EXISTING, Flags, NULL);
     if (Transfer.Source != INVALID_HANDLE_VALUE)
-        Transfer.Dest = CreateFileW(DestPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, Flags, NULL);
+        Transfer.Dest = CreateFileW(DestPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, Flags, NULL);
     Error = Transfer.Dest == INVALID_HANDLE_VALUE ? GetLastError() : RcCopyData(&Transfer, FALSE, 0);
+    EndOfFile.EndOfFile.QuadPart = Transfer.Size;
+    if (!Error && !SetFileInformationByHandle(Transfer.Dest, FileEndOfFileInfo, &EndOfFile, sizeof(EndOfFile)))
+        Error = GetLastError();
     if (Error == ERROR_INVALID_NAME)
         Error = ERROR_SUCCESS;
     if (Transfer.Source != INVALID_HANDLE_VALUE)
@@ -405,80 +589,6 @@ RcFinishFile(_In_ HANDLE Handle, _In_ const RC_JOB *Job, _In_ PCWSTR Source, _In
                           RcFileAttributes(Job->Info.Attributes));
 }
 
-static DWORD
-RcCopyContents(_In_ const RC_JOB *Job, _In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ BOOL Backup, _In_ BOOL Restart,
-               _Out_ PUINT Verb)
-{
-    RC_TRANSFER Transfer = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE, Job->Dest };
-    DWORD Flags = Backup ? FILE_FLAG_BACKUP_SEMANTICS : 0, Error = ERROR_SUCCESS;
-    BOOL Sparse = (Job->Info.Attributes & FILE_ATTRIBUTE_SPARSE_FILE) && !Options.FillHoles && !Restart;
-    ULONGLONG Offset = 0;
-    RC_TIMES Partial = { { { 0 } } };
-
-    *Verb = IDS_VERB_COPY;
-    /* TODO: copy encrypted files without decrypting them, OpenEncryptedFileRawW is a stub */
-    if (Options.On[OptEfsraw] && (Job->Info.Attributes & FILE_ATTRIBUTE_ENCRYPTED))
-        return ERROR_NOT_SUPPORTED;
-    Transfer.Unbuffered = Options.On[OptUnbuffered] && !Restart;
-    Transfer.Report = TRUE;
-    Transfer.Source = CreateFileW(Source, GENERIC_READ, RC_SHARE_ALL, NULL, OPEN_EXISTING,
-                                  Flags | (Transfer.Unbuffered ? FILE_FLAG_NO_BUFFERING : FILE_FLAG_SEQUENTIAL_SCAN),
-                                  NULL);
-    if (Transfer.Source == INVALID_HANDLE_VALUE)
-        return GetLastError();
-
-    if (Restart && Job->DestExists && Job->DestInfo.Times.Written.QuadPart == RC_PARTIAL_TIME &&
-        Job->DestInfo.Times.Created.QuadPart == Job->Info.Times.Written.QuadPart &&
-        Job->DestInfo.Size <= Job->Info.Size)
-    {
-        Offset = Job->DestInfo.Size & ~(ULONGLONG)(RC_MEGABYTE - 1);
-    }
-    if (Job->DestExists && (Job->DestInfo.Attributes & RC_PROTECTING_ATTRIBUTES) &&
-        !SetFileAttributesW(Dest, FILE_ATTRIBUTE_NORMAL))
-    {
-        Error = GetLastError();
-        *Verb = IDS_VERB_ATTRIBUTES;
-        CloseHandle(Transfer.Source);
-        return Error;
-    }
-    Transfer.Dest = CreateFileW(Dest, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL,
-                                Offset ? OPEN_EXISTING : Options.On[OptCreate] ? OPEN_ALWAYS : CREATE_ALWAYS,
-                                Flags | (Transfer.Unbuffered ? FILE_FLAG_NO_BUFFERING : 0), NULL);
-    if (Transfer.Dest == INVALID_HANDLE_VALUE)
-    {
-        Error = GetLastError();
-        CloseHandle(Transfer.Source);
-        return Error;
-    }
-
-    if (Restart)
-    {
-        Partial.Created = Job->Info.Times.Written;
-        Partial.Written.QuadPart = RC_PARTIAL_TIME;
-        Error = RcSetBasicInfo(Transfer.Dest, &Partial, TRUE, 0);
-    }
-    if (!Error && !Options.On[OptCreate])
-    {
-        Error = RcCopyData(&Transfer, Sparse, Offset);
-        if (!Error && (Backup || !(Options.CopyFlags & COPY_NO_STREAMS)))
-            Error = RcCopyStreams(Transfer.Source, Source, Dest, Flags);
-    }
-    if (Error)
-    {
-        CloseHandle(Transfer.Dest);
-        if (!Restart && !(Options.On[OptCreate] && Job->DestExists))
-            DeleteFileW(Dest);
-    }
-    else
-    {
-        Error = RcFinishFile(Transfer.Dest, Job, Source, Dest, Verb);
-        if (!CloseHandle(Transfer.Dest) && !Error)
-            Error = GetLastError();
-    }
-    CloseHandle(Transfer.Source);
-    return Error;
-}
-
 DWORD
 RcDeleteFile(_In_ PCWSTR Path, _In_ ULONG Attributes)
 {
@@ -507,6 +617,342 @@ RcDeleteDirectory(_In_ PCWSTR Path, _In_ ULONG Attributes)
     return Error;
 }
 
+static DWORD
+RcDeleteLink(_In_ PCWSTR Link, _In_ ULONG Attributes, _In_ BOOL Directory)
+{
+    return Directory ? RcDeleteDirectory(Link, Attributes) : RcDeleteFile(Link, Attributes);
+}
+
+static DWORD
+RcRename(_In_ PCWSTR From, _In_ PCWSTR To)
+{
+    PWSTR FromPath = RcSystemPath(From), ToPath = RcSystemPath(To);
+    DWORD Error = MoveFileExW(FromPath, ToPath, 0) ? ERROR_SUCCESS : GetLastError();
+
+    free(FromPath);
+    free(ToPath);
+    return Error;
+}
+
+static VOID
+RcReportLeft(_In_ DWORD Error, _In_ PCWSTR Path)
+{
+    if (!Error)
+        return;
+    RcLock();
+    RcPrintError(Error, IDS_VERB_DEST, Path);
+    RcWrite(L"\n");
+    RcUnlock();
+}
+
+static DWORD
+RcReadDacl(_In_ PCWSTR Path, _Out_ PSECURITY_DESCRIPTOR *Descriptor, _Out_ PDWORD Size)
+{
+    DWORD Error = ERROR_SUCCESS;
+
+    *Descriptor = NULL;
+    *Size = 0;
+    if (GetFileSecurityW(Path, DACL_SECURITY_INFORMATION, NULL, 0, Size) || GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        return GetLastError();
+    *Descriptor = RcAlloc(*Size);
+    if (!GetFileSecurityW(Path, DACL_SECURITY_INFORMATION, *Descriptor, *Size, Size))
+        Error = GetLastError();
+    return Error;
+}
+
+/* Who may use the old file may use the new one, and nobody else */
+static DWORD
+RcKeepDacl(_In_ PCWSTR Old, _In_ PCWSTR New)
+{
+    PSECURITY_DESCRIPTOR OldDacl, NewDacl = NULL;
+    DWORD OldSize, NewSize, Error = RcReadDacl(Old, &OldDacl, &OldSize);
+
+    if (!Error)
+        Error = RcReadDacl(New, &NewDacl, &NewSize);
+    if (!Error && (OldSize != NewSize || memcmp(OldDacl, NewDacl, OldSize)))
+        Error = RcCopySecurity(Old, New, COPY_SECURITY);
+    free(OldDacl);
+    free(NewDacl);
+    return Error == ERROR_INVALID_FUNCTION || Error == ERROR_NOT_SUPPORTED ? ERROR_SUCCESS : Error;
+}
+
+/* Renaming replaces a link, but the copy belongs in the file behind it */
+static DWORD
+RcResolveDest(_In_ PCWSTR Dest, _Out_ PWSTR *Target)
+{
+    HANDLE Handle;
+    BOOL IsLink;
+    DWORD Error = RcReadLinkStatus(Dest, &IsLink);
+
+    *Target = NULL;
+    if (Error)
+        return Error;
+    if (!IsLink)
+    {
+        *Target = RcFormat(L"%s", Dest);
+        return ERROR_SUCCESS;
+    }
+    Handle = RcOpenForInfo(Dest, TRUE);
+    if (Handle == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    *Target = RcFinalName(Handle);
+    CloseHandle(Handle);
+    return *Target ? ERROR_SUCCESS : ERROR_NOT_SUPPORTED;
+}
+
+static DWORD
+RcReplaceFile(_In_ PCWSTR Source, _In_ PCWSTR New, _In_ PCWSTR Target)
+{
+    PWSTR SourcePath = RcSystemPath(Source), NewPath = RcSystemPath(New), TargetPath = RcSystemPath(Target);
+    ULONG SourceAttributes = GetFileAttributesW(SourcePath), Attributes = GetFileAttributesW(TargetPath);
+    BOOL Changed = Attributes != INVALID_FILE_ATTRIBUTES && (Attributes & RC_PROTECTING_ATTRIBUTES);
+    RC_INFO From, To;
+    DWORD Error = RcReadInfo(Source, TRUE, &From);
+
+    if (!Error)
+        Error = RcReadInfo(New, TRUE, &To);
+    if (!Error && From.Size != To.Size)
+        Error = ERROR_WRITE_FAULT;
+    if (!Error && Changed && !SetFileAttributesW(TargetPath, FILE_ATTRIBUTE_NORMAL))
+    {
+        Error = GetLastError();
+        Changed = FALSE;
+    }
+    if (!Error)
+    {
+        if (!MoveFileExW(NewPath, TargetPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            Error = GetLastError();
+        if (Error && Changed)
+            SetFileAttributesW(TargetPath, Attributes & RC_SETTABLE_ATTRIBUTES);
+        /* The source can be another name of the old file */
+        if (Changed && SourceAttributes != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(SourcePath) != SourceAttributes)
+            SetFileAttributesW(SourcePath, SourceAttributes & RC_SETTABLE_ATTRIBUTES);
+    }
+    free(SourcePath);
+    free(NewPath);
+    free(TargetPath);
+    return Error;
+}
+
+/* Renaming the source shows if it is another name of the destination, which then goes with it. That one is kept */
+DWORD
+RcDeleteSource(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ ULONG Attributes, _In_ BOOL FollowLink, _In_ BOOL Directory)
+{
+    DWORD Flags = FILE_FLAG_BACKUP_SEMANTICS | (FollowLink ? 0 : FILE_FLAG_OPEN_REPARSE_POINT), Error;
+    PWSTR Moved, System;
+    RC_MATCH Match;
+    HANDLE Handle;
+    RC_INFO Info;
+
+    Error = RcReadInfo(Dest, FollowLink, &Info);
+    if (Error)
+        return Error;
+    Match = RcMatchFiles(Source, Dest, FollowLink);
+    if (Match == RcMatchSame)
+        return ERROR_ALREADY_EXISTS;
+    if (Match == RcMatchOther)
+        return RcDeleteLink(Source, Attributes, Directory);
+
+    Moved = RcTemporaryName(Source, L"old");
+    Error = RcRename(Source, Moved);
+    if (!Error)
+    {
+        System = RcSystemPath(Dest);
+        /* Information alone could come from a cache of the network */
+        Handle = CreateFileW(System, GENERIC_READ, RC_SHARE_ALL, NULL, OPEN_EXISTING, Flags, NULL);
+        if (Handle == INVALID_HANDLE_VALUE)
+            Error = GetLastError();
+        else
+            CloseHandle(Handle);
+        free(System);
+        if (!Error)
+            Error = RcDeleteLink(Moved, Attributes, Directory);
+        if (Error)
+            RcReportLeft(RcRename(Moved, Source), Moved);
+    }
+    free(Moved);
+    return Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND ? ERROR_ALREADY_EXISTS : Error;
+}
+
+static HANDLE
+RcOpenDest(_In_ PCWSTR Path, _In_ DWORD Disposition, _In_ DWORD Flags)
+{
+    return CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, Disposition, Flags, NULL);
+}
+
+/* Opens a new file that is to replace the destination, without touching that one */
+static DWORD
+RcOpenReplacement(_In_ const RC_JOB *Job, _In_ DWORD Flags, _Out_ PWSTR *Target, _Out_ PWSTR *New, _Out_ PHANDLE Handle)
+{
+    PWSTR NewPath, TargetPath;
+    DWORD Error;
+
+    *New = NULL;
+    *Handle = INVALID_HANDLE_VALUE;
+    Error = RcResolveDest(Job->Dest, Target);
+    if (Error)
+        return Error;
+    *New = RcTemporaryName(*Target, L"new");
+    NewPath = RcSystemPath(*New);
+    TargetPath = RcSystemPath(*Target);
+    *Handle = RcOpenDest(NewPath, CREATE_NEW, Flags);
+    if (*Handle == INVALID_HANDLE_VALUE)
+        Error = GetLastError();
+    else if (RcIsNextToSource(Job->Source, *New))
+        Error = ERROR_ALREADY_EXISTS;
+    else if (!(Options.CopyFlags & COPY_SECURITY))
+        Error = RcKeepDacl(TargetPath, NewPath);
+    if (Error && *Handle != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(*Handle);
+        *Handle = INVALID_HANDLE_VALUE;
+        RcReportLeft(RcDeleteFile(*New, FILE_ATTRIBUTE_READONLY), *New);
+    }
+    free(NewPath);
+    free(TargetPath);
+    return Error;
+}
+
+/* An interrupted copy has a time that its source does not have, so they are two files */
+static ULONGLONG
+RcResumeOffset(_In_ const RC_JOB *Job)
+{
+    RC_INFO From, To;
+
+    if (RcReadInfo(Job->Source, TRUE, &From) || RcReadInfo(Job->Dest, TRUE, &To) ||
+        To.Times.Written.QuadPart != RC_PARTIAL_TIME || From.Times.Written.QuadPart == RC_PARTIAL_TIME ||
+        To.Times.Created.QuadPart != From.Times.Written.QuadPart || To.Size > From.Size)
+    {
+        return 0;
+    }
+    return To.Size & ~(ULONGLONG)(RC_MEGABYTE - 1);
+}
+
+static DWORD
+RcCopyContents(_In_ const RC_JOB *Job, _In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ BOOL Backup, _In_ BOOL Restart,
+               _Out_ PUINT Verb)
+{
+    RC_TRANSFER Transfer = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE, Job->Dest };
+    DWORD Flags = Backup ? FILE_FLAG_BACKUP_SEMANTICS : 0, DestFlags, Error = ERROR_SUCCESS;
+    BOOL Exists = Job->DestExists, Create = Options.On[OptCreate], Sparse;
+    PWSTR New = NULL, Target = NULL, Written = NULL;
+    RC_MATCH Match = RcMatchOther;
+    ULONGLONG Offset = 0;
+    RC_TIMES Partial = { { { 0 } } };
+
+    *Verb = IDS_VERB_COPY;
+    /* TODO: copy encrypted files without decrypting them, OpenEncryptedFileRawW is a stub */
+    if (Options.On[OptEfsraw] && (Job->Info.Attributes & FILE_ATTRIBUTE_ENCRYPTED))
+        return ERROR_NOT_SUPPORTED;
+    Transfer.Unbuffered = Options.On[OptUnbuffered] && !Restart;
+    Transfer.Report = TRUE;
+    DestFlags = Flags | (Transfer.Unbuffered ? FILE_FLAG_NO_BUFFERING : 0);
+    Transfer.Source = CreateFileW(Source, GENERIC_READ, RC_SHARE_ALL, NULL, OPEN_EXISTING,
+                                  Flags | (Transfer.Unbuffered ? FILE_FLAG_NO_BUFFERING : FILE_FLAG_SEQUENTIAL_SCAN),
+                                  NULL);
+    if (Transfer.Source == INVALID_HANDLE_VALUE)
+        return GetLastError();
+
+    if (!Exists && !Create)
+    {
+        Transfer.Dest = RcOpenDest(Dest, CREATE_NEW, DestFlags);
+        if (Transfer.Dest == INVALID_HANDLE_VALUE)
+            Error = GetLastError();
+        Exists = Error == ERROR_FILE_EXISTS;
+        if (Exists)
+            Error = ERROR_SUCCESS;
+    }
+    /* Opening the destination would empty the source */
+    if (Exists)
+        Match = RcMatchFiles(Job->Source, Job->Dest, TRUE);
+    if (Match == RcMatchSame)
+        Error = ERROR_ALREADY_EXISTS;
+    if (!Error && Exists && Restart)
+        Offset = RcResumeOffset(Job);
+    if (!Error && Match == RcMatchUnknown && !Offset && !Create)
+    {
+        Error = RcOpenReplacement(Job, DestFlags, &Target, &New, &Transfer.Dest);
+        Restart = FALSE;
+    }
+    else if (!Error && Transfer.Dest == INVALID_HANDLE_VALUE)
+    {
+        if (Job->DestExists && (Job->DestInfo.Attributes & RC_PROTECTING_ATTRIBUTES) &&
+            !SetFileAttributesW(Dest, FILE_ATTRIBUTE_NORMAL))
+        {
+            Error = GetLastError();
+            *Verb = IDS_VERB_ATTRIBUTES;
+        }
+        else
+        {
+            Transfer.Dest = RcOpenDest(Dest, Offset ? OPEN_EXISTING : Create ? OPEN_ALWAYS : CREATE_ALWAYS, DestFlags);
+            if (Transfer.Dest == INVALID_HANDLE_VALUE)
+                Error = GetLastError();
+        }
+    }
+    if (Error)
+        goto Done;
+
+    Written = RcSystemPath(New ? New : Job->Dest);
+    Sparse = (Job->Info.Attributes & FILE_ATTRIBUTE_SPARSE_FILE) && !Options.FillHoles && !Restart;
+    if (Restart)
+    {
+        Partial.Created = Job->Info.Times.Written;
+        Partial.Written.QuadPart = RC_PARTIAL_TIME;
+        Error = RcSetBasicInfo(Transfer.Dest, &Partial, TRUE, 0);
+    }
+    if (!Error && !Create)
+    {
+        Error = RcCopyData(&Transfer, Sparse, Offset);
+        if (!Error && (Backup || !(Options.CopyFlags & COPY_NO_STREAMS)))
+            Error = RcCopyStreams(Transfer.Source, Source, Written, Flags);
+    }
+    if (Error)
+    {
+        CloseHandle(Transfer.Dest);
+        if (!New && !Restart && !(Create && Exists))
+            DeleteFileW(Dest);
+    }
+    else
+    {
+        Error = RcFinishFile(Transfer.Dest, Job, Source, Written, Verb);
+        if (!Error && New)
+        {
+            *Verb = IDS_VERB_COPY;
+            if (!FlushFileBuffers(Transfer.Dest))
+                Error = GetLastError();
+        }
+        if (!CloseHandle(Transfer.Dest) && !Error)
+            Error = GetLastError();
+    }
+    if (New)
+    {
+        if (!Error)
+            Error = RcReplaceFile(Job->Source, New, Target);
+        if (Error)
+            RcReportLeft(RcDeleteFile(New, FILE_ATTRIBUTE_READONLY), New);
+    }
+
+Done:
+    CloseHandle(Transfer.Source);
+    free(Written);
+    free(New);
+    free(Target);
+    return Error;
+}
+
+static DWORD
+RcCheckCopy(_In_ PCWSTR Source, _In_ PCWSTR Dest)
+{
+    RC_INFO From, To;
+    DWORD Error = RcReadInfo(Source, TRUE, &From);
+
+    if (!Error)
+        Error = RcReadInfo(Dest, TRUE, &To);
+    if (!Error && (From.Size != To.Size || RcIsSameFile(Source, Dest, TRUE)))
+        Error = ERROR_WRITE_FAULT;
+    return Error;
+}
+
 DWORD
 RcCopyFile(_In_ const RC_JOB *Job, _Out_ PUINT Verb)
 {
@@ -531,10 +977,13 @@ RcCopyFile(_In_ const RC_JOB *Job, _Out_ PUINT Verb)
         *Verb = IDS_VERB_ATTRIBUTES;
         Error = GetLastError();
     }
-    if (!Error && (Options.On[OptMov] || Options.On[OptMove]))
+    if (!Error && !Job->KeepSource && !Options.On[OptCreate] && (Options.On[OptMov] || Options.On[OptMove]))
     {
         *Verb = IDS_VERB_DELETE_SOURCE;
-        Error = RcDeleteFile(Job->Source, Job->Info.Attributes);
+        if (!Job->CopyLink)
+            Error = RcCheckCopy(Job->Source, Job->Dest);
+        if (!Error)
+            Error = RcDeleteSource(Job->Source, Job->Dest, Job->Info.Attributes, !Job->CopyLink, FALSE);
     }
     else if (!Error && Options.On[OptArchiveReset])
     {
@@ -602,63 +1051,139 @@ RcCreatePath(_In_ PCWSTR Path)
     return Error == ERROR_ALREADY_EXISTS ? ERROR_SUCCESS : Error;
 }
 
+static DWORD
+RcReadLink(_In_ PCWSTR Path, _Out_ PREPARSE_DATA_BUFFER Data, _Out_ PDWORD Size)
+{
+    HANDLE Handle = RcOpenForInfo(Path, FALSE);
+    DWORD Error = ERROR_SUCCESS;
+
+    *Size = 0;
+    if (Handle == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    if (!DeviceIoControl(Handle, FSCTL_GET_REPARSE_POINT, NULL, 0, Data, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, Size, NULL))
+        Error = GetLastError();
+    CloseHandle(Handle);
+    return Error;
+}
+
+/* The tag and the target must be those of the source, in another file */
+static DWORD
+RcCheckLink(_In_ PCWSTR Source, _In_ PCWSTR Link, _In_ const REPARSE_DATA_BUFFER *Data, _In_ DWORD Size)
+{
+    PREPARSE_DATA_BUFFER Written = RcAlloc(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+    DWORD WrittenSize, Error = RcReadLink(Link, Written, &WrittenSize);
+
+    if (!Error && (WrittenSize != Size || memcmp(Data, Written, Size) || RcIsSameFile(Source, Link, FALSE)))
+        Error = ERROR_WRITE_FAULT;
+    free(Written);
+    return Error;
+}
+
+static DWORD
+RcWriteLink(_In_ PCWSTR Link, _In_ PREPARSE_DATA_BUFFER Data, _In_ DWORD Size, _In_ const RC_INFO *Info, _In_ BOOL Directory)
+{
+    PWSTR System = RcSystemPath(Link);
+    DWORD Returned, Error = ERROR_SUCCESS;
+    HANDLE Handle;
+
+    if (Directory && !CreateDirectoryW(System, NULL))
+    {
+        Error = GetLastError();
+        free(System);
+        return Error;
+    }
+    Handle = CreateFileW(System, GENERIC_WRITE, 0, NULL, Directory ? OPEN_EXISTING : CREATE_NEW,
+                         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (Handle == INVALID_HANDLE_VALUE)
+    {
+        Error = GetLastError();
+        if (Directory)
+            RemoveDirectoryW(System);
+        free(System);
+        return Error;
+    }
+    if (!DeviceIoControl(Handle, FSCTL_SET_REPARSE_POINT, Data, Size, NULL, 0, &Returned, NULL))
+        Error = GetLastError();
+    else
+        Error = RcSetBasicInfo(Handle, &Info->Times,
+                               !Directory || Options.On[OptMove] || (Options.DirFlags & COPY_TIMES),
+                               Info->Attributes & RC_SETTABLE_ATTRIBUTES);
+    /* A move removes the source next. Not every file system can flush a folder */
+    if (!Error && (Options.On[OptMov] || Options.On[OptMove]))
+        FlushFileBuffers(Handle);
+    CloseHandle(Handle);
+    if (Error && Directory)
+        RemoveDirectoryW(System);
+    else if (Error)
+        DeleteFileW(System);
+    free(System);
+    return Error;
+}
+
+/* A folder cannot be replaced in one step, so the old entry waits under another name until the new one is in place */
+static DWORD
+RcReplaceWithLink(_In_ PCWSTR Source, _In_ PCWSTR New, _In_ PCWSTR Dest, _In_ const REPARSE_DATA_BUFFER *Data,
+                  _In_ DWORD Size, _In_ ULONG OldAttributes, _In_ BOOL Directory)
+{
+    PWSTR Old = RcFormat(L"%s.%08lx.old", Dest, GetCurrentProcessId());
+    DWORD Error = RcRename(Dest, Old);
+
+    if (!Error)
+    {
+        Error = RcRename(New, Dest);
+        if (!Error)
+        {
+            Error = RcCheckLink(Source, Dest, Data, Size);
+            if (!Error)
+                Error = RcDeleteLink(Old, OldAttributes, Directory);
+            if (Error)
+                RcReportLeft(RcRename(Dest, New), Dest);
+        }
+        if (Error)
+            RcReportLeft(RcRename(Old, Dest), Old);
+    }
+    free(Old);
+    return Error;
+}
+
 DWORD
 RcCopyLink(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ BOOL Directory)
 {
-    PWSTR SourcePath = RcSystemPath(Source), DestPath = RcSystemPath(Dest);
     PREPARSE_DATA_BUFFER Data = RcAlloc(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
-    HANDLE Handle;
-    DWORD Size = 0, Error = ERROR_SUCCESS;
+    DWORD Size, Error = RcReadLink(Source, Data, &Size);
+    PWSTR New = NULL;
+    PCWSTR Written;
     RC_INFO Old;
 
-    Handle = CreateFileW(SourcePath, FILE_READ_ATTRIBUTES, RC_SHARE_ALL, NULL, OPEN_EXISTING,
-                         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (Handle == INVALID_HANDLE_VALUE || !DeviceIoControl(Handle, FSCTL_GET_REPARSE_POINT, NULL, 0, Data,
-                                                           MAXIMUM_REPARSE_DATA_BUFFER_SIZE, &Size, NULL))
-    {
-        Error = GetLastError();
-    }
-    if (Handle != INVALID_HANDLE_VALUE)
-        CloseHandle(Handle);
-
-    if (!Error && !RcReadInfo(Dest, FALSE, &Old))
-    {
-        if (Old.Attributes & FILE_ATTRIBUTE_DIRECTORY)
-            Error = RcDeleteDirectory(Dest, Old.Attributes);
-        else
-            Error = RcDeleteFile(Dest, Old.Attributes);
-    }
-    if (!Error && Directory && !CreateDirectoryW(DestPath, NULL))
-        Error = GetLastError();
     if (!Error)
     {
-        Handle = CreateFileW(DestPath, GENERIC_WRITE, 0, NULL, Directory ? OPEN_EXISTING : CREATE_NEW,
-                             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
-        if (Handle == INVALID_HANDLE_VALUE)
+        Error = RcReadInfo(Dest, FALSE, &Old);
+        if (!Error)
         {
-            Error = GetLastError();
-        }
-        else
-        {
-            if (!DeviceIoControl(Handle, FSCTL_SET_REPARSE_POINT, Data, Size, NULL, 0, &Size, NULL))
-                Error = GetLastError();
+            if (((Old.Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != Directory ||
+                (Directory && !(Old.Attributes & FILE_ATTRIBUTE_REPARSE_POINT)) || RcMatchFiles(Source, Dest, FALSE) == RcMatchSame)
+            {
+                Error = ERROR_ALREADY_EXISTS;
+            }
             else
-                Error = RcSetBasicInfo(Handle, &Info->Times,
-                                       !Directory || Options.On[OptMove] || (Options.DirFlags & COPY_TIMES),
-                                       Info->Attributes & RC_SETTABLE_ATTRIBUTES);
-            CloseHandle(Handle);
+                New = RcFormat(L"%s.%08lx.new", Dest, GetCurrentProcessId());
         }
-        if (Error)
-        {
-            if (Directory)
-                RemoveDirectoryW(DestPath);
-            else
-                DeleteFileW(DestPath);
-        }
+        else if (Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND)
+            Error = ERROR_SUCCESS;
     }
+    Written = New ? New : Dest;
+    if (!Error)
+        Error = RcWriteLink(Written, Data, Size, Info, Directory);
+    if (!Error)
+    {
+        Error = New && RcIsNextToSource(Source, New) ? ERROR_ALREADY_EXISTS : RcCheckLink(Source, Written, Data, Size);
+        if (!Error && New)
+            Error = RcReplaceWithLink(Source, New, Dest, Data, Size, Old.Attributes, Directory);
+        if (Error)
+            RcReportLeft(RcDeleteLink(Written, Info->Attributes, Directory), Written);
+    }
+    free(New);
     free(Data);
-    free(SourcePath);
-    free(DestPath);
     return Error;
 }
 
