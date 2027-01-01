@@ -44,7 +44,7 @@ static struct
 {
     {DD_TCP_DEVICE_NAME, &TCPDeviceObject, INET_CONFIGURE L"(A;;GX;;;WD)(A;;GX;;;RC)"},
     {DD_UDP_DEVICE_NAME, &UDPDeviceObject, NULL},
-    {DD_RAWIP_DEVICE_NAME, &RawIPDeviceObject, NULL},
+    {DD_RAWIP_DEVICE_NAME, &RawIPDeviceObject, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)"},
     {DD_IP_DEVICE_NAME, &IPDeviceObject, INET_CONFIGURE L"(A;;GRGX;;;WD)(A;;GRGX;;;RC)"},
     {DD_IPV6_DEVICE_NAME, &IP6DeviceObject, INET_CONFIGURE L"(A;;GRGX;;;WD)(A;;GRGX;;;RC)"}
 };

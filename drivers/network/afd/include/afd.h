@@ -263,6 +263,7 @@ typedef struct _AFD_FCB {
     UCHAR OobData[AFD_OOB_BUFFER_SIZE];
     UINT SendUrgentEnd;
     UINT Flags, GroupID, GroupType;
+    BOOLEAN RawAllowed;
     KIRQL OldIrql;
     PVOID CurrentThread;
     PFILE_OBJECT FileObject;
