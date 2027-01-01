@@ -12,6 +12,7 @@
 #include <ntddndis.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <disposable.h>
 
 /* Every protocol bound to an adapter sets its own packet filter and the
  * miniport receives what any of them asked for: a protocol that only wants
@@ -22,6 +23,7 @@ START_TEST(AdapterPacketFilter)
     IP_ADAPTER_ADDRESSES *Adapters, *Adapter;
     ULONG Size = 0, Tested = 0;
     DWORD Error;
+    BOOL Disposable = IsDisposableMachine();
 
     Error = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
                                  NULL, NULL, &Size);
@@ -74,14 +76,18 @@ START_TEST(AdapterPacketFilter)
             Tested++;
         }
 
-        for (Length = 0; Length < sizeof(Oid); Length++)
+        /* An NDIS 5 adapter without the checks stops the system */
+        for (Length = 0; Disposable && Length < sizeof(Oid); Length++)
         {
             Result = DeviceIoControl(Device, IOCTL_NDIS_QUERY_GLOBAL_STATS, Length ? &Oid : NULL, Length,
                                      &Filter, sizeof(Filter), &Returned, NULL);
             ok(!Result, "%s: a query with %lu bytes of an OID succeeded\n", Adapter->AdapterName, Length);
         }
-        Result = DeviceIoControl(Device, IOCTL_NDIS_QUERY_GLOBAL_STATS, &Oid, sizeof(Oid), NULL, 0, &Returned, NULL);
-        ok(!Result, "%s: a query without an output buffer succeeded\n", Adapter->AdapterName);
+        if (Disposable)
+        {
+            Result = DeviceIoControl(Device, IOCTL_NDIS_QUERY_GLOBAL_STATS, &Oid, sizeof(Oid), NULL, 0, &Returned, NULL);
+            ok(!Result, "%s: a query without an output buffer succeeded\n", Adapter->AdapterName);
+        }
         CloseHandle(Device);
     }
 
