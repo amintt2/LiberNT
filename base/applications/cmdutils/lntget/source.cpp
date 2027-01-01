@@ -11,7 +11,9 @@
 
 #include "source.hpp"
 #include "hash.hpp"
+#include "places.hpp"
 #include "source_trust.hpp"
+#include "source_version.hpp"
 #include "util.hpp"
 #include "yaml.hpp"
 
@@ -24,6 +26,8 @@
 #include <ctype.h>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <utility>
 
 namespace lntget
 {
@@ -217,6 +221,58 @@ Status AtomicWriteBytes(const std::wstring &destination, const std::vector<uint8
     return status ? AtomicReplaceFile(temporary, destination, "source cache file") : status;
 }
 
+/* The signature of an old package stays valid, so only the record of the last accepted one tells that it is old */
+Status CheckSourceVersion(const std::wstring &record, const SourceVersion &version)
+{
+    constexpr std::size_t MaximumRecord = 64;
+    std::vector<uint8_t> bytes;
+    SourceVersion accepted{};
+    const Status status = ReadFileBytes(record, bytes, MaximumRecord);
+    if (!status && (status.code == ERROR_FILE_NOT_FOUND || status.code == ERROR_PATH_NOT_FOUND))
+        return Status::Ok();
+    if (!status)
+        return Status::Fail(status.code, "cannot read the version of the last source in " + Utf8FromWide(record) + ": " + status.message);
+    if (!ParseSourceVersion(std::string(bytes.begin(), bytes.end()), accepted))
+        return Status::Fail(ERROR_BAD_FORMAT, "the version of the last source in " + Utf8FromWide(record) + " is damaged; delete this file to go on");
+    if (version < accepted)
+        return Status::Fail(ERROR_REVISION_MISMATCH, "the package source " + SourceVersionText(version) + " is older than " + SourceVersionText(accepted) +
+                            ", which was accepted before, and is not used. To go back on purpose, delete " + Utf8FromWide(record));
+    return Status::Ok();
+}
+
+Status AcceptSourceVersion(const std::wstring &record, const SourceVersion &version)
+{
+    const std::string text = SourceVersionText(version);
+    std::vector<uint8_t> bytes;
+    if (ReadFileBytes(record, bytes, text.size()) && std::string(bytes.begin(), bytes.end()) == text)
+        return Status::Ok();
+    return AtomicWriteBytes(record, std::vector<uint8_t>(text.begin(), text.end()));
+}
+
+/* In a new folder, which goes again */
+const char *TestSourceVersion()
+{
+    SystemPlaces places;
+    WorkFolder work;
+    if (!OpenWorkIn(places, TemporaryDirectory(), work))
+        return "no folder";
+    const std::wstring record = JoinPath(work.tree, L"version");
+    const SourceVersion old{2026, 1231, 2359, 9}, current{2027, 101, 5, 0}, next{2027, 101, 5, 1};
+    const char *failure = nullptr;
+    if (!CheckSourceVersion(record, old) || !AcceptSourceVersion(record, current) || !CheckSourceVersion(record, current) ||
+        !AcceptSourceVersion(record, current) || !CheckSourceVersion(record, next))
+        failure = "a new source is refused";
+    else if (CheckSourceVersion(record, old).code != ERROR_REVISION_MISMATCH)
+        failure = "an old source is accepted";
+    else if (!AcceptSourceVersion(record, next) || CheckSourceVersion(record, current).code != ERROR_REVISION_MISMATCH)
+        failure = "the last source is not recorded";
+    else if (!AtomicWriteBytes(record, {'2', '.', 'x'}) || CheckSourceVersion(record, next).code != ERROR_BAD_FORMAT)
+        failure = "a damaged record is used";
+    DeleteFileW(record.c_str());
+    CloseWorkFolder(places, work);
+    return failure;
+}
+
 uint32_t ReadLe32(const uint8_t *value)
 {
     return static_cast<uint32_t>(value[0]) | (static_cast<uint32_t>(value[1]) << 8) |
@@ -359,9 +415,9 @@ bool ValidPackageIdentifier(const std::string &id)
 SourceManager::SourceManager()
 {
     InitializeCriticalSection(&lock_);
-    cacheDirectory_ = LocalCacheDirectory();
+    cacheDirectory_ = IsAdministrator() ? JoinPath(ProtectedFolderPath(), L"source") : LocalCacheDirectory();
     packagePath_ = JoinPath(cacheDirectory_, L"source2.msix");
-    indexPath_ = JoinPath(cacheDirectory_, L"index.db");
+    versionPath_ = JoinPath(cacheDirectory_, L"source2.version");
 }
 
 SourceManager::~SourceManager()
@@ -369,42 +425,47 @@ SourceManager::~SourceManager()
     DeleteCriticalSection(&lock_);
 }
 
+/* Programs of the same user without the rights of an administrator must not choose what an administrator installs */
+Status SourceManager::PrepareCache() const
+{
+    const Status status = IsAdministrator() ? MakeProtectedFolder() : Status::Ok();
+    return status ? EnsureDirectory(cacheDirectory_) : status;
+}
+
 Status SourceManager::ActivateSource(const std::wstring &sourcePackage, bool copyPackage)
 {
+    /* Nobody can write to the package between the check and the copy */
+    const std::unique_ptr<void, decltype(&CloseHandle)> held(
+        CreateFileW(sourcePackage.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr), &CloseHandle);
+    if (held.get() == INVALID_HANDLE_VALUE)
+    {
+        const DWORD error = GetLastError();
+        return Status::Fail(error, "cannot open the WinGet source package: " + WindowsErrorMessage(error));
+    }
     SourcePackageContents contents;
     Status status = LoadSourcePackage(sourcePackage, contents);
     if (!status) return status;
     status = VerifySourcePackageTrust(contents, !copyPackage);
     if (!status) return status;
 
-    std::wstring indexTemporary;
-    status = WriteTemporaryBytes(indexPath_, contents.index, indexTemporary);
+    SourceVersion version{};
+    if (!ReadManifestVersion(std::string(contents.manifest.begin(), contents.manifest.end()), version))
+        return Status::Fail(ERROR_BAD_FORMAT, "the WinGet source package has no valid version");
+    status = CheckSourceVersion(versionPath_, version);
     if (!status) return status;
     SQLiteIndex validatedIndex;
-    status = validatedIndex.Open(indexTemporary);
-    if (!status)
-    {
-        DeleteFileW(indexTemporary.c_str());
-        return status;
-    }
+    status = validatedIndex.Open(std::move(contents.index));
+    if (!status) return status;
 
     if (copyPackage)
     {
         std::vector<uint8_t> packageBytes;
         status = ReadFileBytes(sourcePackage, packageBytes, static_cast<std::size_t>(MaximumSourcePackageSize));
-        if (!status)
-        {
-            DeleteFileW(indexTemporary.c_str());
-            return status;
-        }
-        status = AtomicWriteBytes(packagePath_, packageBytes);
-        if (!status)
-        {
-            DeleteFileW(indexTemporary.c_str());
-            return status;
-        }
+        if (status) status = AtomicWriteBytes(packagePath_, packageBytes);
+        if (!status) return status;
     }
-    status = AtomicReplaceFile(indexTemporary, indexPath_, "source index");
+    /* After the package: a stop in between must not leave a package that is older than its record */
+    status = AcceptSourceVersion(versionPath_, version);
     if (!status) return status;
     index_.Swap(validatedIndex);
     ready_ = true;
@@ -414,7 +475,7 @@ Status SourceManager::ActivateSource(const std::wstring &sourcePackage, bool cop
 Status SourceManager::UpdateUnlocked()
 {
     ready_ = false;
-    Status status = EnsureDirectory(cacheDirectory_);
+    Status status = PrepareCache();
     if (!status) return status;
     const std::wstring downloaded = packagePath_ + L".download";
     std::printf("Updating source: winget\n");
@@ -441,6 +502,7 @@ Status SourceManager::Import(const std::wstring &packagePath)
     Guard guard(lock_);
     CacheLock lock;
     Status status = lock.Acquire();
+    if (status) status = PrepareCache();
     if (!status) return status;
     ready_ = false;
     const bool copy = _wcsicmp(packagePath.c_str(), packagePath_.c_str()) != 0;
@@ -457,6 +519,7 @@ Status SourceManager::EnsureReady()
     if (ready_) return Status::Ok();
     CacheLock lock;
     Status status = lock.Acquire();
+    if (status) status = PrepareCache();
     if (!status) return status;
     if (GetFileAttributesW(packagePath_.c_str()) == INVALID_FILE_ATTRIBUTES)
         return UpdateUnlocked();
@@ -471,7 +534,7 @@ Status SourceManager::EnsureReady()
     if (!status)
     {
         if (updateDue) return status;
-        std::fprintf(stderr, "lntget: cached source failed trust validation; refreshing it\n");
+        std::fprintf(stderr, "lntget: the cached source is not used; refreshing it (%s)\n", status.message.c_str());
         return UpdateUnlocked();
     }
     return Status::Ok();
@@ -604,6 +667,11 @@ Status RunSourceSelfTests()
         if (SourceUpdateDue(test.lastUpdate, test.now) != test.due)
             return Status::Fail(ERROR_ASSERTION_FAILURE, "source auto-update interval self-test failed");
     }
+    if (const char *const failure = TestSourceVersion())
+        return Status::Fail(ERROR_ASSERTION_FAILURE, std::string("source version self-test failed: ") + failure);
+    SQLiteIndex index;
+    if (index.Open({}) || index.Open(std::vector<uint8_t>(4096, 'x')))
+        return Status::Fail(ERROR_ASSERTION_FAILURE, "bytes that are no index are accepted");
     return Status::Ok();
 }
 

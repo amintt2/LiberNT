@@ -102,3 +102,8 @@ add_executable(cmdutils_protected t_protected.cpp)
 target_include_directories(cmdutils_protected PRIVATE "${LIBERNT_HOST_SOURCE_ROOT}")
 set_target_properties(cmdutils_protected PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME cmdutils.protected COMMAND cmdutils_protected)
+
+add_executable(cmdutils_source_version t_source_version.cpp)
+target_include_directories(cmdutils_source_version PRIVATE "${LIBERNT_HOST_SOURCE_ROOT}")
+set_target_properties(cmdutils_source_version PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME cmdutils.source_version COMMAND cmdutils_source_version)

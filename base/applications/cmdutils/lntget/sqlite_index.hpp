@@ -34,7 +34,8 @@ struct PackageQuery
 class SQLiteIndex
 {
 public:
-    Status Open(const std::wstring &path);
+    /* The bytes whose signature was checked, never a file that could have changed since */
+    Status Open(std::vector<uint8_t> bytes);
     Status Search(const PackageQuery &query, std::vector<PackageRecord> &results) const;
     Status FindExactId(const std::string &id, PackageRecord &package) const;
     Status LoadCatalog(Catalog &catalog) const;

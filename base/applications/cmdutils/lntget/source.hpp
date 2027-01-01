@@ -33,6 +33,7 @@ public:
     Status LoadCatalog(Catalog &catalog);
 
 private:
+    Status PrepareCache() const;
     Status ActivateSource(const std::wstring &sourcePackage, bool copyPackage);
     Status UpdateUnlocked();
 
@@ -53,7 +54,7 @@ private:
     SQLiteIndex index_;
     std::wstring cacheDirectory_;
     std::wstring packagePath_;
-    std::wstring indexPath_;
+    std::wstring versionPath_;
     bool ready_ = false;
 };
 
