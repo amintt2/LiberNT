@@ -47,6 +47,8 @@ add_executable(dxgi_apitest
     keyedmutex_kill.cpp kmt_gamma.cpp
     d3d10_bindings.cpp
     d3d10_create.cpp
+    d3d10_preprocess.c
+    vblank_virtualization.c
     copy_regions.cpp
     adapter_outputs.cpp
     control_over_frame.cpp

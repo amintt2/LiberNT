@@ -103,6 +103,25 @@ IDirect3D9 * WINAPI DECLSPEC_HOTPATCH Direct3DCreate9On12(UINT sdk_version, D3D9
     return (IDirect3D9 *)&object->IDirect3D9Ex_iface;
 }
 
+#ifdef __LIBERNT__
+HRESULT WINAPI DECLSPEC_HOTPATCH Direct3DCreate9On12Ex(UINT sdk_version, D3D9ON12_ARGS *d3d9on12_args,
+        UINT d3d9on12_args_count, IDirect3D9Ex **d3d9ex)
+{
+    IDirect3D9 *d3d9;
+
+    TRACE("sdk_version %#x, d3d9on12_args %p, d3d9on12_args_count %#x, d3d9ex %p.\n",
+            sdk_version, d3d9on12_args, d3d9on12_args_count, d3d9ex);
+
+    if (!d3d9ex)
+        return D3DERR_INVALIDCALL;
+    *d3d9ex = NULL;
+    if (!(d3d9 = Direct3DCreate9On12(sdk_version, d3d9on12_args, d3d9on12_args_count)))
+        return D3DERR_NOTAVAILABLE;
+    *d3d9ex = (IDirect3D9Ex *)d3d9;
+    return D3D_OK;
+}
+#endif
+
 /* The callback is called on any error encountered during validation, including
  * improper IDirect3DShaderValidator9 method calls.
  * - "file" and "line" are passed through directly from Instruction(). "line"

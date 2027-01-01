@@ -323,6 +323,10 @@ HRESULT WINAPI RosD3D10CoreCreateDevice(IDXGIAdapter *adapter, unsigned int flag
 #endif
 
 /* d3dcompiler_39 function prototypes */
+#ifdef __LIBERNT__
+HRESULT WINAPI D3DPreprocessFromMemory(const void *data, SIZE_T data_size, const char *filename,
+        const D3D_SHADER_MACRO *defines, ID3DInclude *include, ID3DBlob **shader_text, ID3DBlob **error_messages);
+#endif
 HRESULT WINAPI D3DCompileFromMemory(const void *data, SIZE_T data_size, const char *filename,
         const D3D_SHADER_MACRO *defines, ID3DInclude *include, const char *entrypoint,
         const char *target, UINT sflags, UINT eflags, ID3DBlob **shader, ID3DBlob **error_messages);

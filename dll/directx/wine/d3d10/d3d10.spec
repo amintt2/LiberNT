@@ -17,7 +17,7 @@
 @ stdcall D3D10GetShaderDebugInfo(ptr long ptr) d3dcompiler_43.D3DGetDebugInfo
 @ stdcall -ret64 D3D10GetVersion() d3d10core.D3D10CoreGetVersion
 @ stdcall D3D10GetVertexShaderProfile(ptr)
-@ stub D3D10PreprocessShader
+@ stdcall D3D10PreprocessShader(ptr long str ptr ptr ptr ptr)
 @ stdcall D3D10ReflectShader(ptr long ptr)
 @ stdcall D3D10RegisterLayers() d3d10core.D3D10CoreRegisterLayers
 @ stdcall D3D10StateBlockMaskDifference(ptr ptr ptr)
