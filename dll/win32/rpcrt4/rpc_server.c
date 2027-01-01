@@ -699,7 +699,7 @@ RPC_STATUS RPCRT4_AnswerDeferredCall(RpcDeferredCall *call, RPC_MESSAGE *msg, RP
 
 static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *hdr, RPC_MESSAGE *msg)
 {
-  RPC_STATUS status;
+  RPC_STATUS status = RPC_S_OK;
   RpcPktHdr *response = NULL;
   RpcServerInterface* sif;
   RPC_DISPATCH_FUNCTION func;
@@ -712,13 +712,17 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
   RpcBinding *binding = msg->Handle; /* the stub can change the message */
 #endif
 
+#ifdef __LIBERNT__
+  /* A call before any bind. After a bind that accepted nothing, find_context refuses the call. */
+  if (!conn->server_binding) {
+    response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION, NCA_S_PROTO_ERROR);
+    set_answer_context(response, hdr->context_id);
+#else
   /* fail if the connection isn't bound with an interface */
   if (UuidIsNil(&conn->ActiveInterface.SyntaxGUID, &status)) {
     /* FIXME: should send BindNack instead */
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        status);
-#ifdef __LIBERNT__
-    set_answer_context(response, hdr->context_id);
 #endif
 
     RPCRT4_Send(conn, response, NULL, 0);
