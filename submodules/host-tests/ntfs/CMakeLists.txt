@@ -18,6 +18,7 @@ host_c_test(NAME ntfs.txf_owner SOURCE t_txf_owner.c COMPONENT ntfs LIBS $<TARGE
     SOURCES ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/rtl/sd.c ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/rtl/acl.c
     INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/rtl)
 host_c_test(NAME ntfs.txf_recovery SOURCE t_txf_recovery.c COMPONENT ntfs)
+host_c_test(NAME ntfs.txf_rename SOURCE t_txf_rename.c COMPONENT ntfs)
 host_c_test(NAME ntfs.pnp_remove SOURCE t_pnp_remove.c COMPONENT ntfs)
 host_c_test(NAME ntfs.usn_lifetime SOURCE t_usn_lifetime.c COMPONENT ntfs
     SOURCES "${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/drivers/csq/csq.c")

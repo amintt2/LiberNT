@@ -3128,13 +3128,58 @@ NtfsTxfCleanup(_In_ PVolumeContextBlock VolCB,
     }
 }
 
+/*
+ * Whether a rename or a link in a transaction may take the name of the file at Target, which the transaction sees as
+ * a child of Parent. What it would be refused outside the transaction must not become a change the commit makes.
+ */
+static
+NTSTATUS
+NtfsTxfCheckReplaced(_In_ PVolumeContextBlock VolCB,
+                     _In_ PFileContextBlock FileCB,
+                     _In_ PCUNICODE_STRING Parent,
+                     _In_ PCUNICODE_STRING Target,
+                     _In_ BOOLEAN Link,
+                     _In_ ULONG RenameFlags,
+                     _In_ KPROCESSOR_MODE AccessMode)
+{
+    UNICODE_STRING ParentPhysical;
+    PNtfsFileRecord Record = NULL;
+    NTFS_TXF_VIEW View;
+    ULONG Remaining = 0;
+    NTSTATUS Status;
+
+    Status = NtfsTxfResolve(FileCB->Txf, Parent, &View, &ParentPhysical);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (View != NtfsTxfViewMapped && View != NtfsTxfViewCommitted)
+        return STATUS_OBJECT_PATH_NOT_FOUND;
+    Status = NtfsMasterFileTableGetFileRecordFromQueryEx(NtfsVolumeGetMft(VolCB->DiskVolume), Target->Buffer,
+                                                         Target->Length / sizeof(WCHAR), TRUE, &Remaining, &Record);
+    if (NT_SUCCESS(Status) && (Remaining != 0 || !Record))
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    if (NT_SUCCESS(Status))
+        Status = NtfsCheckReplacedFile(VolCB, &ParentPhysical, Link ? NULL : FileCB, Record, RenameFlags, AccessMode);
+    /* TODO: a transaction cannot take the name of a file away from those who have it open */
+    if (NT_SUCCESS(Status) && (RenameFlags & FILE_RENAME_POSIX_SEMANTICS) &&
+        NtfsIsFileRecordOpen(VolCB, NtfsFileRecordGetNumber(Record)))
+    {
+        Status = STATUS_ACCESS_DENIED;
+    }
+    if (Record)
+        NtfsFileRecordDestroy(Record);
+    NtfsTxfFreeString(&ParentPhysical);
+    return Status;
+}
+
 NTSTATUS
 NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
               _Inout_ PFileContextBlock FileCB,
               _In_opt_ PFileContextBlock TargetFileCB,
               _In_ PCUNICODE_STRING LeafName,
               _In_ BOOLEAN ReplaceIfExists,
-              _In_ BOOLEAN Link)
+              _In_ BOOLEAN Link,
+              _In_ ULONG RenameFlags,
+              _In_ KPROCESSOR_MODE AccessMode)
 {
     UNICODE_STRING OldName, Stream, Parent, Leaf, NewName, Source, TargetPhysical, NewLogical;
     PNTFS_TXF_TRANSACTION Txf = FileCB->Txf;
@@ -3193,7 +3238,12 @@ NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
             Shadow = Staged ? NtfsTxfFindPhysicalLocked(Txf, NtfsTxfShadow, &TargetPhysical) : NULL;
             TargetIdentity = Shadow ? Shadow->FileReference : Target.FileReference;
             ExReleaseFastMutex(&VolCB->TxfMutex);
-            if (Locked)
+            /* Another name of the same file is not replaced */
+            if (!TargetIdentity || TargetIdentity != NtfsTxfIdentity(FileCB))
+                Status = NtfsTxfCheckReplaced(VolCB, FileCB, &Parent, &TargetPhysical, Link, RenameFlags, AccessMode);
+            if (!NT_SUCCESS(Status))
+                NOTHING;
+            else if (Locked)
                 Status = STATUS_SHARING_VIOLATION;
             else if (TargetIdentity && NtfsTxfSectionKeepsFile(VolCB, TargetIdentity))
                 Status = STATUS_ACCESS_DENIED;

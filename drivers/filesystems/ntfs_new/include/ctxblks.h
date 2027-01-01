@@ -1111,7 +1111,21 @@ NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
               _In_opt_ PFileContextBlock TargetFileCB,
               _In_ PCUNICODE_STRING LeafName,
               _In_ BOOLEAN ReplaceIfExists,
-              _In_ BOOLEAN Link);
+              _In_ BOOLEAN Link,
+              _In_ ULONG RenameFlags,
+              _In_ KPROCESSOR_MODE AccessMode);
+
+BOOLEAN
+NtfsIsFileRecordOpen(_In_ PVolumeContextBlock VolCB,
+                     _In_ ULONGLONG RecordNumber);
+
+NTSTATUS
+NtfsCheckReplacedFile(_In_ PVolumeContextBlock VolCB,
+                      _In_ PUNICODE_STRING ParentName,
+                      _In_opt_ PFileContextBlock RenamedFile,
+                      _In_ PNtfsFileRecord ReplacedFile,
+                      _In_ ULONG RenameFlags,
+                      _In_ KPROCESSOR_MODE AccessMode);
 
 NTSTATUS
 NtfsTxfCheckNewName(_In_ PVolumeContextBlock VolCB,
