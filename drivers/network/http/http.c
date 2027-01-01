@@ -1112,6 +1112,13 @@ static BOOLEAN HttpUrlMatchesConnection(
            !_strnicmp(Connection->Host, Url->Host, HostLength);
 }
 
+/* The kind of host decides first, then the longer path */
+static BOOLEAN HttpUrlIsBetter(PHTTP_URL_ENTRY Url, PHTTP_URL_ENTRY Best)
+{
+    return !Best || Url->Category < Best->Category ||
+           (Url->Category == Best->Category && Url->PathLength > Best->PathLength);
+}
+
 static ULONG HttpQueuedRequestCount(PHTTP_REQUEST_QUEUE Queue)
 {
     PLIST_ENTRY Entry;
@@ -1160,9 +1167,7 @@ static BOOLEAN HttpQueueConnection(PHTTP_CONNECTION Connection)
                 continue;
             if (!HttpUrlMatchesConnection(Url, Connection))
                 continue;
-            if (!BestUrl || Url->Category < BestUrl->Category ||
-                (Url->Category == BestUrl->Category &&
-                 Url->PathLength > BestUrl->PathLength))
+            if (HttpUrlIsBetter(Url, BestUrl))
             {
                 BestUrl = Url;
                 BestQueue = Queue;
@@ -3049,6 +3054,102 @@ static NTSTATUS HttpShutdownQueue(PHTTP_REQUEST_QUEUE Queue, PFILE_OBJECT FileOb
     return STATUS_SUCCESS;
 }
 
+/* A request for the URL would reach the entry. A wildcard in the URL names only an entry with the same wildcard. */
+static BOOLEAN HttpUrlEntryCovers(
+    PHTTP_URL_ENTRY Entry,
+    HTTP_URL_CATEGORY Category,
+    USHORT Port,
+    const char *Host,
+    size_t HostLength,
+    const char *Path,
+    size_t PathLength,
+    IN_ADDR Address)
+{
+    if (Entry->Port != Port || !HttpUrlIsBelow(Path, PathLength, Entry->Path, Entry->PathLength))
+        return FALSE;
+    if (Category == HttpUrlCategoryStrongWildcard || Category == HttpUrlCategoryWeakWildcard)
+        return Entry->Category == Category;
+    if (Entry->Category == HttpUrlCategoryStrongWildcard || Entry->Category == HttpUrlCategoryWeakWildcard)
+        return TRUE;
+    if (Entry->Category != Category)
+        return FALSE;
+    if (Category == HttpUrlCategoryIPBound)
+        return Entry->BoundAddress.s_addr == Address.s_addr;
+    return strlen(Entry->Host) == HostLength && !_strnicmp(Entry->Host, Host, HostLength);
+}
+
+static NTSTATUS HttpFindUrlGroup(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    PHTTP_URL_ENTRY Best = NULL;
+    HTTP_URL_GROUP_ID Group = HTTP_NULL_ID;
+    PLIST_ENTRY Entry;
+    const char *Url, *Host, *Path;
+    size_t UrlLength, HostLength, PathLength, Length;
+    HTTP_URL_CATEGORY Category;
+    IN_ADDR Address;
+    USHORT Port;
+    NTSTATUS Status;
+
+    Irp->IoStatus.Information = 0;
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(Group))
+        return STATUS_INVALID_PARAMETER;
+    Status = HttpGetFragmentName(Irp, 0, &Url, &UrlLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* The query does not decide where a request goes */
+    for (Length = 0; Length < UrlLength && Url[Length] != '?'; Length++) ;
+    if (!ParseUrlPrefix(Url, Length, &Category, &Port, &Host, &HostLength, &Path, &PathLength, &Address))
+        return STATUS_INVALID_PARAMETER;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    for (Entry = Queue->UrlList.Flink; Entry != &Queue->UrlList; Entry = Entry->Flink)
+    {
+        PHTTP_URL_ENTRY UrlEntry = CONTAINING_RECORD(Entry, HTTP_URL_ENTRY, Entry);
+
+        if (HttpUrlEntryCovers(UrlEntry, Category, Port, Host, HostLength, Path, PathLength, Address) &&
+            HttpUrlIsBetter(UrlEntry, Best))
+            Best = UrlEntry;
+    }
+    if (Best)
+        Group = Best->Group;
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    if (!Group)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    *(HTTP_URL_GROUP_ID *)Irp->AssociatedIrp.SystemBuffer = Group;
+    Irp->IoStatus.Information = sizeof(Group);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS HttpCheckId(PHTTP_REQUEST_QUEUE Queue, PIRP Irp, BOOLEAN Request)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS Status = STATUS_CONNECTION_INVALID;
+    HTTP_OPAQUE_ID Id;
+    PLIST_ENTRY Entry;
+
+    Irp->IoStatus.Information = 0;
+    if (Stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(Id))
+        return STATUS_INVALID_PARAMETER;
+    Id = *(HTTP_OPAQUE_ID *)Irp->AssociatedIrp.SystemBuffer;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    for (Entry = g_ConnectionsList.Flink; Entry != &g_ConnectionsList; Entry = Entry->Flink)
+    {
+        PHTTP_CONNECTION Conn = CONTAINING_RECORD(Entry, HTTP_CONNECTION, Entry);
+
+        if (Conn->Queue == Queue && Id == (Request ? Conn->RequestId : Conn->ConnectionId))
+        {
+            Status = STATUS_SUCCESS;
+            break;
+        }
+    }
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    return Status;
+}
+
 static NTSTATUS HttpWaitDemandStart(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
 {
     PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation(Irp)->FileObject;
@@ -3554,6 +3655,18 @@ static NTSTATUS NTAPI HttpDispatchDeviceControl(
             break;
         case IOCTL_HTTP_WAIT_DEMAND_START:
             Status = HttpWaitDemandStart(Queue, Irp);
+            break;
+        case IOCTL_HTTP_FIND_URL_GROUP:
+            Status = HttpFindUrlGroup(Queue, Irp);
+            break;
+        case IOCTL_HTTP_CHECK_REQUEST:
+            Status = HttpCheckId(Queue, Irp, TRUE);
+            break;
+        case IOCTL_HTTP_RECEIVE_CERTIFICATE:
+            /* TODO: TLS connections; a plain connection never has a client certificate */
+            Status = HttpCheckId(Queue, Irp, FALSE);
+            if (NT_SUCCESS(Status))
+                Status = STATUS_NOT_FOUND;
             break;
         case IOCTL_HTTP_ADD_FRAGMENT:
             Status = HttpAddFragment(Queue, Irp);

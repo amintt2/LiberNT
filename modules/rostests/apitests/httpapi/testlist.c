@@ -9,6 +9,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_RequestInfo(void);
 extern void func_ServiceConfig(void);
 extern void func_NamedQueue(void);
 extern void func_FragmentCache(void);
@@ -21,6 +22,7 @@ extern void func_properties(void);
 
 const struct test winetest_testlist[] =
 {
+    { "RequestInfo", func_RequestInfo },
     { "ServiceConfig", func_ServiceConfig },
     { "NamedQueue", func_NamedQueue },
     { "FragmentCache", func_FragmentCache },
