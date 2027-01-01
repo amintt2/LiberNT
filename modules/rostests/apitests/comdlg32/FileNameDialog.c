@@ -15,6 +15,7 @@
 #include <strsafe.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include "../include/shellfixture.h"
 
 static HHOOK g_hook;
 static UINT g_activations;
@@ -179,31 +180,109 @@ static void test_results(void)
     ok(!_strnicmp(filea, dira, lstrlenA(dira)), "Got \"%s\"\n", filea);
 }
 
+static void test_recent(void)
+{
+    static const struct { BOOL save; DWORD flags; WPARAM command; BOOL recent; } tests[] =
+    {
+        { FALSE, 0, IDOK, TRUE },
+        { FALSE, OFN_DONTADDTORECENT, IDOK, FALSE },
+        { FALSE, 0, IDCANCEL, FALSE },
+        { TRUE, 0, IDOK, TRUE },
+        { TRUE, OFN_DONTADDTORECENT, IDOK, FALSE },
+        { FALSE, OFN_ENABLEHOOK, IDOK, TRUE },
+        { FALSE, OFN_ENABLEHOOK | OFN_DONTADDTORECENT, IDOK, FALSE },
+    };
+    WCHAR recent[MAX_PATH], paths[2][MAX_PATH], token[FIXTURE_TOKEN];
+    FIXTURE_USER user = {0};
+    UINT i;
+
+    if (!FixtureFolder(NULL, L"FileNameDialog", &recent))
+    {
+        ok(FALSE, "No folder for the recent links: %lu\n", GetLastError());
+        return;
+    }
+    if (!FixtureToken(&token) || FAILED(StringCchPrintfW(paths[0], MAX_PATH, L"%s\\open%s.txt", g_dir, token)) ||
+        FAILED(StringCchPrintfW(paths[1], MAX_PATH, L"%s\\save%s.txt", g_dir, token)) || !FixtureFile(paths[0], NULL, 0, 0))
+    {
+        ok(FALSE, "The files of the test could not be made: %lu\n", GetLastError());
+        FixtureRemoveFolder(recent);
+        return;
+    }
+    if (!FixtureUserBegin(&user, recent))
+    {
+        ok(FALSE, "The test has no settings of its own: %lu\n", GetLastError());
+        ok(FixtureUserEnd(&user), "The settings of the test are left\n");
+        ok(DeleteFileW(paths[0]), "The file of the test is left: %lu\n", GetLastError());
+        FixtureRemoveFolder(recent);
+        return;
+    }
+    for (i = 0; i < ARRAYSIZE(tests); i++)
+    {
+        WCHAR file[MAX_PATH], title[MAX_PATH];
+        PCWSTR path = paths[tests[i].save ? 1 : 0];
+        OPENFILENAMEW ofn;
+
+        FixtureForget(recent, path);
+        init_ofn(&ofn, file, ARRAYSIZE(file), title, wcsrchr(path, L'\\') + 1, OFN_EXPLORER | tests[i].flags);
+        if (tests[i].flags & OFN_ENABLEHOOK)
+            ofn.lpfnHook = hook_proc;
+        ok(run(tests[i].save, &ofn, tests[i].command) == (tests[i].command == IDOK), "Dialog %u failed, error 0x%lx\n", i,
+           CommDlgExtendedError());
+        ok(FixtureIsRecent(recent, path) == tests[i].recent, "Dialog %u %s the file\n", i,
+           tests[i].recent ? "did not record" : "recorded");
+    }
+    ok(FixtureUserEnd(&user), "The settings of the test are left\n");
+    DeleteFileW(paths[0]);
+    FixtureRemoveFolder(recent);
+}
+
+/* What is there already is neither emptied nor taken for a file of the test */
+static BOOL test_collision(PCWSTR path)
+{
+    char data[8] = "";
+    DWORD read = 0;
+    HANDLE file;
+    BOOL kept;
+
+    ok(!FixtureFile(path, "new", 3, 0) && GetLastError() == ERROR_FILE_EXISTS, "An existing file is made again\n");
+    file = CreateFileW(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    kept = file != INVALID_HANDLE_VALUE && ReadFile(file, data, sizeof(data), &read, NULL) && read == 4 && !memcmp(data, "mine", 4);
+    if (file != INVALID_HANDLE_VALUE)
+        CloseHandle(file);
+    ok(kept, "An existing file is changed\n");
+    return kept;
+}
+
 START_TEST(FileNameDialog)
 {
-    WCHAR temp[MAX_PATH], path[MAX_PATH];
-    HANDLE file;
+    WCHAR path[MAX_PATH];
 
-    GetTempPathW(ARRAYSIZE(temp), temp);
-    StringCchCatW(temp, ARRAYSIZE(temp), L"comdlg32_FileNameDialog");
-    CreateDirectoryW(temp, NULL);
-    ok(GetLongPathNameW(temp, g_dir, ARRAYSIZE(g_dir)) != 0, "GetLongPathNameW failed: %lu\n", GetLastError());
-    StringCchPrintfW(path, ARRAYSIZE(path), L"%s\\y.txt", g_dir);
-    file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    ok(file != INVALID_HANDLE_VALUE, "CreateFileW failed: %lu\n", GetLastError());
-    CloseHandle(file);
+    if (!FixtureFolder(NULL, L"FileNameDialog", &g_dir))
+    {
+        ok(FALSE, "No folder for the test: %lu\n", GetLastError());
+        return;
+    }
+    if (FAILED(StringCchPrintfW(path, ARRAYSIZE(path), L"%s\\y.txt", g_dir)) || !FixtureFile(path, "mine", 4, 0))
+    {
+        ok(FALSE, "No file for the test: %lu\n", GetLastError());
+        ok(RemoveDirectoryW(g_dir), "The folder of the test is left: %lu\n", GetLastError());
+        return;
+    }
 
-    g_hook = SetWindowsHookExW(WH_CBT, cbt_proc, NULL, GetCurrentThreadId());
-    ok(g_hook != NULL, "SetWindowsHookExW failed: %lu\n", GetLastError());
+    g_hook = test_collision(path) ? SetWindowsHookExW(WH_CBT, cbt_proc, NULL, GetCurrentThreadId()) : NULL;
+    ok(g_hook != NULL, "No hook for the dialogs: %lu\n", GetLastError());
+    if (g_hook)
+    {
+        test_kind();
+        test_results();
+        test_recent();
+        UnhookWindowsHookEx(g_hook);
+    }
 
-    test_kind();
-    test_results();
-
-    UnhookWindowsHookEx(g_hook);
-    DeleteFileW(path);
-    RemoveDirectoryW(g_dir);
-    SetCurrentDirectoryW(temp);
+    /* The dialogs leave the current directory in the folder */
     SetCurrentDirectoryW(L"C:\\");
+    ok(DeleteFileW(path), "The file of the test is left: %lu\n", GetLastError());
+    ok(RemoveDirectoryW(g_dir), "The folder of the test is left: %lu\n", GetLastError());
 }
 
 #define WM_DRIVE_KEY (WM_APP + 1)

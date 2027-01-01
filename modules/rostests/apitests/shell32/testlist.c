@@ -88,6 +88,7 @@ extern void func_FolderViewDuplicateItems(void);
 extern void func_FolderViewEmptyMessage(void);
 extern void func_FolderViewIconLoading(void);
 extern void func_FolderViewResize(void);
+extern void func_FolderMenuSwitches(void);
 extern void func_FolderViewSelectItem(void);
 extern void func_IShellFolderViewCB(void);
 extern void func_LockServer(void);
@@ -295,6 +296,7 @@ const struct test winetest_testlist[] =
     { "FolderViewEmptyMessage", func_FolderViewEmptyMessage },
     { "FolderViewIconLoading", func_FolderViewIconLoading },
     { "FolderViewResize", func_FolderViewResize },
+    { "FolderMenuSwitches", func_FolderMenuSwitches },
     { "FolderViewSelectItem", func_FolderViewSelectItem },
     { "IShellFolderViewCB", func_IShellFolderViewCB },
     { "NamespaceTreeNotify", func_NamespaceTreeNotify },

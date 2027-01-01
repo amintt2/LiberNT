@@ -3184,12 +3184,21 @@ void WINAPI SHAddToRecentDocs (UINT uFlags,LPCVOID pv)
         return;
     }
 
-    if (szTargetPath[0] == 0 || !PathFileExistsW(szTargetPath) ||
-        PathIsDirectoryW(szTargetPath))
+    if (szTargetPath[0] == 0 || PathIsDirectoryW(szTargetPath))
     {
         /* path is not normal file */
         RegCloseKey(hExplorerKey);
         return;
+    }
+    if (!PathFileExistsW(szTargetPath))
+    {
+        /* a save dialog names its file before the program writes it */
+        lstrcpynW(szPath, szTargetPath, ARRAYSIZE(szPath));
+        if (!PathRemoveFileSpecW(szPath) || !PathIsDirectoryW(szPath))
+        {
+            RegCloseKey(hExplorerKey);
+            return;
+        }
     }
 
     hr = CoInitialize(NULL);
@@ -3225,9 +3234,9 @@ void WINAPI SHAddToRecentDocs (UINT uFlags,LPCVOID pv)
             goto Quit;
         }
     }
-    if (!lstrcmpiW(pchDotExt, L".exe"))
+    if (!lstrcmpiW(pchDotExt, L".exe") || PathIsDirectoryW(szTargetPath))
     {
-        /* executables are not added */
+        /* executables and folders are not added */
         goto Quit;
     }
 
@@ -3273,22 +3282,6 @@ void WINAPI SHAddToRecentDocs (UINT uFlags,LPCVOID pv)
     {
         ERR("CreateMRUListW failed\n");
         goto Quit;
-    }
-
-    /* already exists? */
-    ret = FindMRUData(hMRUList, Buffer, cbBuffer, NULL);
-    if (ret >= 0)
-    {
-        /* Just touch for speed */
-        HANDLE hFile;
-        hFile = CreateFileW(szLinkFile, GENERIC_READ | GENERIC_WRITE,
-                            FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-        if (hFile != INVALID_HANDLE_VALUE)
-        {
-            TRACE("Just touch file '%S'.\n", szLinkFile);
-            CloseHandle(hFile);
-            goto Quit;
-        }
     }
 
     /* add MRU data */
