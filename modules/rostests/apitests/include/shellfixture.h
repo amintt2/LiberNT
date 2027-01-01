@@ -102,8 +102,8 @@ FixtureUserEnd(FIXTURE_USER *User)
 }
 
 /*
- * From here to FixtureUserEnd this process has settings of its own, with its recent links in Recent. The settings and the links of
- * the user are neither read nor written, so a test that is stopped has nothing to restore.
+ * From here to FixtureUserEnd this process has settings of its own, with its recent links in Recent if there is one. The settings and
+ * the links of the user are neither read nor written, so a test that is stopped has nothing to restore.
  */
 static inline BOOL
 FixtureUserBegin(FIXTURE_USER *User, PCWSTR Recent)
@@ -122,9 +122,26 @@ FixtureUserBegin(FIXTURE_USER *User, PCWSTR Recent)
         RegDeleteKeyW(HKEY_CURRENT_USER, User->Path);
         return FALSE;
     }
+    if (!Recent)
+        return TRUE;
     return RegSetKeyValueW(HKEY_CURRENT_USER, FixtureShellFolders, L"Recent", REG_SZ, Recent,
                            (lstrlenW(Recent) + 1) * sizeof(WCHAR)) == ERROR_SUCCESS && FixtureTrackDocs(1) &&
            SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, Path)) && !lstrcmpiW(Path, Recent);
+}
+
+/* Whether files of the volume of Path skip the recycle bin. Only after FixtureUserBegin, or it is the setting of the user. */
+static inline BOOL
+FixtureNukeOnDelete(const FIXTURE_USER *User, PCWSTR Path, DWORD Nuke)
+{
+    WCHAR Volume[MAX_PATH], Key[128];
+    DWORD Serial;
+
+    return User->Key && GetVolumePathNameW(Path, Volume, MAX_PATH) &&
+           GetVolumeInformationW(Volume, NULL, 0, &Serial, NULL, NULL, NULL, 0) &&
+           SUCCEEDED(StringCchPrintfW(Key, _countof(Key),
+                                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\%04X-%04X",
+                                      LOWORD(Serial), HIWORD(Serial))) &&
+           RegSetKeyValueW(HKEY_CURRENT_USER, Key, L"NukeOnDelete", REG_DWORD, &Nuke, sizeof(Nuke)) == ERROR_SUCCESS;
 }
 
 static inline BOOL
