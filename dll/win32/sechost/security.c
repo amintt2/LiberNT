@@ -1655,12 +1655,21 @@ static BOOL parse_sd( const WCHAR *string, SECURITY_DESCRIPTOR_RELATIVE *sd, DWO
         string++;
 
         /* Extract token */
+#ifdef __LIBERNT__
+        lptoken = FindSectionEnd( string );
+        if (*lptoken && lptoken-- == string)
+        {
+            SetLastError( ERROR_INVALID_PARAMETER );
+            goto out;
+        }
+#else
         lptoken = string;
         while (*lptoken && *lptoken != ':')
             lptoken++;
 
         if (*lptoken)
             lptoken--;
+#endif
 
         len = lptoken - string;
         memcpy( tok, string, len * sizeof(WCHAR) );

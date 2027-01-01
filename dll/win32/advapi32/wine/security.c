@@ -3326,6 +3326,25 @@ DWORD WINAPI LookupSecurityDescriptorPartsW(TRUSTEEW *owner, TRUSTEEW *group, UL
 /******************************************************************************
  * AddConditionalAce [ADVAPI32.@]
  */
+static BOOL is_closed_condition(const WCHAR *condition)
+{
+    ULONG depth = 0;
+    BOOL quoted = FALSE;
+
+    for (; *condition; condition++)
+    {
+        if (*condition == '"')
+            quoted = !quoted;
+        else if (quoted)
+            continue;
+        else if (*condition == '(')
+            depth++;
+        else if (*condition == ')' && !depth--)
+            return FALSE;
+    }
+    return !depth && !quoted;
+}
+
 static BYTE *compile_condition(const WCHAR *condition, ULONG *size)
 {
     static const WCHAR prefix[] = L"D:(XA;;;;;WD;(", suffix[] = L"))";
@@ -3338,6 +3357,13 @@ static BYTE *compile_condition(const WCHAR *condition, ULONG *size)
     SIZE_T len;
     ULONG offset;
 
+    /* A condition that closes the ACE early could add more of them, or other parts of a descriptor */
+    if (!is_closed_condition(condition))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
     len = wcslen(condition);
     text = HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR) + sizeof(prefix) + sizeof(suffix));
     if (!text)
@@ -3349,7 +3375,6 @@ static BYTE *compile_condition(const WCHAR *condition, ULONG *size)
     wcscat(text, condition);
     wcscat(text, suffix);
 
-    /* A condition that closes the ACE early could add more of them */
     if (ConvertStringSecurityDescriptorToSecurityDescriptorW(text, SDDL_REVISION_1, &sd, NULL) &&
         GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl && dacl->AceCount == 1 &&
         GetAce(dacl, 0, (void **)&ace))

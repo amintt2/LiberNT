@@ -37,6 +37,15 @@ static PACL GetDacl(PSECURITY_DESCRIPTOR Descriptor)
     return Dacl;
 }
 
+static PVOID GetOnlyAce(PACL Acl)
+{
+    PVOID Ace = NULL;
+
+    ok(Acl->AceCount == 1, "%u entries\n", Acl->AceCount);
+    ok(GetAce(Acl, 0, &Ace) && Ace != NULL, "GetAce: %lu\n", GetLastError());
+    return Ace;
+}
+
 static void TestRoundTrip(void)
 {
     static const PCWSTR Texts[] =
@@ -45,6 +54,7 @@ static void TestRoundTrip(void)
         L"D:(XD;OICI;FX;;;BA;(Member_of {SID(BA), SID(WD)}))",
         L"D:(OA;;CC;" GUID_ONE L";;WD)",
         L"D:(OD;;CC;;" GUID_TWO L";WD)",
+        L"D:(XA;;GA;;;WD;(@User.Title==\"A:B\"))",
         L"D:(OA;;CC;" GUID_ONE L";" GUID_TWO L";WD)(A;;GR;;;BA)",
     };
     PSECURITY_DESCRIPTOR Descriptor;
@@ -77,7 +87,7 @@ static void TestLayout(void)
 
     Descriptor = Convert(L"D:(XA;;0x1;;;WD;(Title==\"VP\"))");
     ok(Descriptor != NULL, "Error %lu\n", GetLastError());
-    if (Descriptor != NULL && (Dacl = GetDacl(Descriptor)) != NULL && GetAce(Dacl, 0, (PVOID *)&Ace))
+    if (Descriptor != NULL && (Dacl = GetDacl(Descriptor)) != NULL && (Ace = GetOnlyAce(Dacl)) != NULL)
     {
         SidLength = GetLengthSid(&Ace->SidStart);
         ok(Dacl->AclRevision == ACL_REVISION, "Revision %u\n", Dacl->AclRevision);
@@ -90,7 +100,7 @@ static void TestLayout(void)
 
     Descriptor = Convert(L"D:(OA;;0x1;" GUID_ONE L";;WD)");
     ok(Descriptor != NULL, "Error %lu\n", GetLastError());
-    if (Descriptor != NULL && (Dacl = GetDacl(Descriptor)) != NULL && GetAce(Dacl, 0, (PVOID *)&ObjectAce))
+    if (Descriptor != NULL && (Dacl = GetDacl(Descriptor)) != NULL && (ObjectAce = GetOnlyAce(Dacl)) != NULL)
     {
         ok(Dacl->AclRevision == ACL_REVISION_DS, "Revision %u\n", Dacl->AclRevision);
         ok(ObjectAce->Header.AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE, "Type %u\n", ObjectAce->Header.AceType);
@@ -100,12 +110,42 @@ static void TestLayout(void)
     LocalFree(Descriptor);
 }
 
+static void TestQuotedColon(void)
+{
+    static const PCWSTR Texts[] =
+    {
+        L"D:(XA;;0x1;;;WD;(Title=={\"A:B\"}))S:(AU;SAFA;0x1;;;WD)",
+        L"D:(XA;;0x1;;;WD;(Title==\"):S:(\"))S:(AU;SAFA;0x1;;;WD)",
+    };
+    PSECURITY_DESCRIPTOR Descriptor;
+    PACL Dacl, Sacl;
+    PACE_HEADER Ace;
+    BOOL Present, Defaulted;
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(Texts); i++)
+    {
+        Descriptor = Convert(Texts[i]);
+        ok(Descriptor != NULL, "%ls: error %lu\n", Texts[i], GetLastError());
+        if (Descriptor == NULL)
+            continue;
+        if ((Dacl = GetDacl(Descriptor)) != NULL && (Ace = GetOnlyAce(Dacl)) != NULL)
+            ok(Ace->AceType == ACCESS_ALLOWED_CALLBACK_ACE_TYPE, "Type %u\n", Ace->AceType);
+        Sacl = NULL;
+        ok(GetSecurityDescriptorSacl(Descriptor, &Present, &Sacl, &Defaulted) && Present && Sacl != NULL,
+           "%ls: no SACL\n", Texts[i]);
+        if (Sacl != NULL && (Ace = GetOnlyAce(Sacl)) != NULL)
+            ok(Ace->AceType == SYSTEM_AUDIT_ACE_TYPE, "Type %u\n", Ace->AceType);
+        LocalFree(Descriptor);
+    }
+}
+
 static void TestInvalid(void)
 {
     static const PCWSTR Texts[] =
     {
         L"D:(XA;;GA;;;WD;(@User.Title==))", L"D:(XA;;GA;;;WD;(a==1)", L"D:(XA;;GA;;;WD;a==1)", L"D:(A;;GA;;;WD;(a==1))",
-        L"D:(OA;;CC;23456789;;WD)", L"D:(OA;;CC;" GUID_ONE L"0;;WD)",
+        L"D:(OA;;CC;23456789;;WD)", L"D:(OA;;CC;" GUID_ONE L"0;;WD)", L"D::", L"O::",
     };
     PSECURITY_DESCRIPTOR Descriptor;
     ULONG i;
@@ -122,7 +162,9 @@ static void TestInvalid(void)
 static void TestAddConditionalAce(void)
 {
     ULONG SidBuffer[SECURITY_MAX_SID_SIZE / sizeof(ULONG)], AclBuffer[128];
-    WCHAR Good[] = L"(Title==\"VP\")", Injected[] = L"a) )(A;;GA;;;WD", Bad[] = L"a==";
+    WCHAR Good[] = L"(Title==\"VP\")", Colon[] = L"(Title=={\"A:B\"})", Bad[] = L"a==";
+    WCHAR Injected[][32] = { L"a) )(A;;GA;;;WD", L"a))S:(XA;;GA;;;WD;(b", L"a))D:(XA;;GA;;;WD;(b" };
+    ULONG i;
     DWORD Size = sizeof(SidBuffer), Length = 0;
     PACCESS_ALLOWED_CALLBACK_ACE Ace;
     PACL Acl = (PACL)AclBuffer;
@@ -131,20 +173,26 @@ static void TestAddConditionalAce(void)
     ok(InitializeAcl(Acl, sizeof(AclBuffer), ACL_REVISION), "Error %lu\n", GetLastError());
     ok(!AddConditionalAce(Acl, ACL_REVISION, 0, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, 1, SidBuffer, Bad, &Length),
        "A bad condition was accepted\n");
-    ok(!AddConditionalAce(Acl, ACL_REVISION, 0, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, 1, SidBuffer, Injected, &Length),
-       "A condition brought another ACE\n");
+    for (i = 0; i < ARRAYSIZE(Injected); i++)
+        ok(!AddConditionalAce(Acl, ACL_REVISION, 0, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, 1, SidBuffer, Injected[i],
+                              &Length), "%ls was accepted\n", Injected[i]);
     ok(Acl->AceCount == 0, "%u entries\n", Acl->AceCount);
     ok(AddConditionalAce(Acl, ACL_REVISION, 0, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, 1, SidBuffer, Good, &Length),
        "Error %lu\n", GetLastError());
-    if (GetAce(Acl, 0, (PVOID *)&Ace))
+    Ace = GetOnlyAce(Acl);
+    if (Ace != NULL)
         ok(memcmp((PBYTE)&Ace->SidStart + GetLengthSid(SidBuffer), TitleCondition, sizeof(TitleCondition)) == 0,
            "Wrong bytes\n");
+    ok(AddConditionalAce(Acl, ACL_REVISION, 0, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, 1, SidBuffer, Colon, &Length),
+       "A quoted colon: error %lu\n", GetLastError());
+    ok(Acl->AceCount == 2, "%u entries\n", Acl->AceCount);
 }
 
 START_TEST(SddlConditions)
 {
     TestRoundTrip();
     TestLayout();
+    TestQuotedColon();
     TestInvalid();
     TestAddConditionalAce();
 }

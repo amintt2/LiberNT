@@ -185,7 +185,8 @@ StartThread(struct channel_handle *Channel)
 }
 
 static DWORD
-OpenSubscription(struct channel_handle *Channel, PCWSTR Path, PCWSTR Query, EVT_HANDLE Bookmark, DWORD Flags)
+OpenSubscription(struct channel_handle *Channel, PCWSTR Path, PCWSTR Query, EVT_HANDLE Bookmark, DWORD Flags,
+                 const CANCEL_POINT *Cancel)
 {
     const DWORD Origin = Flags & EvtSubscribeOriginMask;
     DWORD QueryFlags = EvtQueryChannelPath | EvtQueryForwardDirection;
@@ -205,9 +206,13 @@ OpenSubscription(struct channel_handle *Channel, PCWSTR Path, PCWSTR Query, EVT_
     }
     Error = collect_channels(&Channel->paths);
     if (Error == ERROR_SUCCESS)
-        Error = OpenEventQuery(Channel->paths, Path, Query, QueryFlags, &Channel->query);
+        Error = OpenEventQuery(Channel->paths, Path, Query, QueryFlags, Cancel, &Channel->query);
     if (Error == ERROR_SUCCESS)
+    {
+        SetQueryCancel(Channel->query, Cancel);
         Error = StartEventQuery(Channel->query, Origin, Snapshot, (Flags & EvtSubscribeStrict) != 0);
+        SetQueryCancel(Channel->query, NULL);
+    }
     ReleaseBookmark(Snapshot);
     return Error;
 }
@@ -226,6 +231,7 @@ EvtSubscribe(
 {
     const DWORD Origin = Flags & EvtSubscribeOriginMask;
     struct channel_handle *Channel;
+    OPERATION Operation;
     EVT_HANDLE Handle;
     HANDLE Thread;
     DWORD Error;
@@ -247,7 +253,12 @@ EvtSubscribe(
     if (Channel == NULL)
         return NULL;
     Channel->session = Session;
-    Error = OpenSubscription(Channel, ChannelPath, Query, Bookmark, Flags);
+    Error = BeginOperation(Session, &Operation);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = OpenSubscription(Channel, ChannelPath, Query, Bookmark, Flags, &Operation.Cancel);
+        EndOperation(&Operation);
+    }
     if (Error == ERROR_SUCCESS)
         Error = CreateSubscription(SignalEvent, Callback, Context, Flags, &Channel->subscription);
     if (Error == ERROR_SUCCESS)

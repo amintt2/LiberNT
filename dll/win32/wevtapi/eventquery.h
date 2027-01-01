@@ -19,6 +19,17 @@ struct channel_path
 
 typedef struct _EVENT_QUERY EVENT_QUERY, *PEVENT_QUERY;
 
+/* An operation ends when the count of its session is no longer the one it started with */
+typedef struct _CANCEL_POINT
+{
+    const volatile LONG *Count;
+    LONG Start;
+} CANCEL_POINT, *PCANCEL_POINT;
+
+BOOL
+IsCancelled(
+    _In_ const CANCEL_POINT *Point);
+
 const struct channel_path *
 FindChannel(
     _In_opt_ const struct channel_path *Channels,
@@ -30,7 +41,14 @@ OpenEventQuery(
     _In_opt_ PCWSTR Path,
     _In_opt_ PCWSTR Text,
     _In_ DWORD Flags,
+    _In_ const CANCEL_POINT *Cancel,
     _Outptr_ PEVENT_QUERY *Query);
+
+/* Lets the session of an operation cancel the reads of the query, until it is called with NULL */
+VOID
+SetQueryCancel(
+    _Inout_ PEVENT_QUERY Query,
+    _In_opt_ const CANCEL_POINT *Cancel);
 
 DWORD
 ReadQueryEvent(
