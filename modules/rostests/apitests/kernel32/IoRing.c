@@ -103,7 +103,7 @@ static void ExpectCompletion(HIORING Ring, UINT_PTR UserData, HRESULT Code, ULON
     ok_(__FILE__, Line)(Result == S_OK, "PopIoRingCompletion returned %lx\n", Result);
     ok_(__FILE__, Line)(Entry.UserData == UserData, "user data %Ix, expected %Ix\n", Entry.UserData, UserData);
     ok_(__FILE__, Line)(Entry.ResultCode == Code, "result %lx, expected %lx\n", Entry.ResultCode, Code);
-    ok_(__FILE__, Line)(Entry.Information == Information, "information %Iu, expected %Iu\n", Entry.Information, Information);
+    ok_(__FILE__, Line)(Entry.Information == Information, "information %Iu, expected %Iu\n", (UINT_PTR)Entry.Information, (UINT_PTR)Information);
 }
 #define EXPECT(Ring, UserData, Code, Information) ExpectCompletion(Ring, UserData, Code, Information, __LINE__)
 

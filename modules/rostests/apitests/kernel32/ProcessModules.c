@@ -15,7 +15,7 @@ static const HANDLE Wrong = (HANDLE)0x1235;
 
 static BOOL CALLBACK OnFileW(PVOID Context, PENUM_PAGE_FILE_INFORMATION Info, LPCWSTR Name)
 {
-    ok(Info->cb == sizeof(*Info) && Info->TotalSize >= Info->TotalInUse, "size %lu, total %Iu, used %Iu\n", Info->cb, Info->TotalSize, Info->TotalInUse);
+    ok(Info->cb == sizeof(*Info) && Info->TotalSize >= Info->TotalInUse, "size %lu, total %Iu, used %Iu\n", Info->cb, (UINT_PTR)Info->TotalSize, (UINT_PTR)Info->TotalInUse);
     ok(Name && wcschr(Name, L'\\'), "%s\n", wine_dbgstr_w(Name));
     ++*(int *)Context;
     return TRUE;
@@ -124,7 +124,7 @@ static void TestSystem(void)
 
     /* A page that was just written is in the working set */
     FAILS(K32QueryWorkingSet(GetCurrentProcess(), &Small, sizeof(Small)), ERROR_BAD_LENGTH);
-    ok(Small.NumberOfEntries > 1, "%Iu entries\n", Small.NumberOfEntries);
+    ok(Small.NumberOfEntries > 1, "%Iu entries\n", (UINT_PTR)Small.NumberOfEntries);
     ok(Page != NULL, "error %lu\n", GetLastError());
     if (!Page) return;
     *(volatile char *)Page = 1;
