@@ -916,13 +916,12 @@ Test_Link(IShellFolder *Folder)
     ok(DeleteFileW(g_Link), "The link could not be deleted: %lu\n", GetLastError());
 }
 
-#define WORDS_8 L" x x x x x x x x"
-#define WORDS_64 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8
-
 /* Links that the Applications folder does not show still tell that somebody uses a folder */
 static void
 Test_UnseenLinks(IShellFolder *Folder)
 {
+#define WORDS_8 L" x x x x x x x x"
+#define WORDS_64 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8 WORDS_8
     static const struct { PCSTR Case; PCWSTR File; DWORD Attributes; BOOL Data; PCWSTR Arguments, Folder; } Links[] =
     {
         { "Hidden link to another program", L"other.exe", FILE_ATTRIBUTE_HIDDEN, TRUE },

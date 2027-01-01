@@ -7,6 +7,7 @@
 
 #include <apitest.h>
 #include <windows.h>
+#include <shlobj.h>
 #include <strsafe.h>
 #include <string.h>
 #include <tlhelp32.h>
@@ -184,6 +185,11 @@ InstallerKept(PCWSTR Id)
     GetTempPathW(_countof(Temp), Temp);
     if (wcsstr(GetTool(), L"winget"))
         StringCchPrintfW(Pattern, _countof(Pattern), L"%sWinGet\\%s.*", Temp, Id);
+    else if (IsUserAnAdmin())
+    {
+        GetSystemWindowsDirectoryW(Temp, _countof(Temp));
+        StringCchPrintfW(Pattern, _countof(Pattern), L"%s\\LntGetCache\\%s", Temp, Id);
+    }
     else
         StringCchPrintfW(Pattern, _countof(Pattern), L"%slntget\\%s", Temp, Id);
     Find = FindFirstFileW(Pattern, &Data);
