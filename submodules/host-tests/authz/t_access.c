@@ -8,12 +8,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dll/win32/authz/access.c"
+#undef NDEBUG
+#include "dll/win32/authz/clictx.c"
 #include <hostcheck.h>
 
 static DWORD LastError;
 
 DWORD WINAPI GetLastError(VOID) { return LastError; }
 VOID WINAPI SetLastError(DWORD Error) { LastError = Error; }
+DWORD WINAPI GetLengthSid(PSID Sid) { return RtlLengthSid(Sid); }
+BOOL WINAPI IsValidSid(PSID Sid) { return RtlValidSid(Sid); }
+BOOL WINAPI EqualSid(PSID Left, PSID Right) { return RtlEqualSid(Left, Right); }
 HLOCAL WINAPI LocalAlloc(UINT Flags, SIZE_T Size) { return calloc(1, Size); }
 HLOCAL WINAPI LocalFree(HLOCAL Memory) { free(Memory); return NULL; }
 ULONG NTAPI RtlLengthRequiredSid(ULONG Count) { return FIELD_OFFSET(SID, SubAuthority) + Count * sizeof(ULONG); }
@@ -687,6 +692,156 @@ static void TestPolicy(void)
     GRANTED(MAXIMUM_ALLOWED, 3);
 }
 
+/* The token that GetTokenInformation reads */
+static AUTHZP_TOKEN_ATTRIBUTES TokenLocal = {1};
+static DWORD TokenSize, TokenError;
+static ULONG Conversions;
+
+BOOL WINAPI GetTokenInformation(HANDLE Token, TOKEN_INFORMATION_CLASS Class, LPVOID Buffer, DWORD Size, PDWORD Needed)
+{
+    static DWORD No;
+    static TOKEN_GROUPS NoGroups;
+    static CLAIM_SECURITY_ATTRIBUTES_INFORMATION NoClaims = {1};
+    TOKEN_USER Owner = {{&User, 0}};
+    const void *Answer = &NoGroups;
+
+    *Needed = FIELD_OFFSET(TOKEN_GROUPS, Groups);
+    if (Class == TokenUser)
+        Answer = &Owner, *Needed = sizeof(Owner);
+    else if (Class == TokenUserClaimAttributes || Class == TokenDeviceClaimAttributes)
+        Answer = &NoClaims, *Needed = sizeof(NoClaims);
+    else if (Class == TokenIsAppContainer)
+        Answer = &No, *Needed = sizeof(No);
+    else if (Class == TokenSecurityAttributes)
+        Answer = &TokenLocal, *Needed = TokenSize;
+    if (Class == TokenSecurityAttributes && TokenError != ERROR_SUCCESS)
+        return SetLastError(TokenError), FALSE;
+    if (Size < *Needed)
+        return SetLastError(ERROR_INSUFFICIENT_BUFFER), FALSE;
+    memcpy(Buffer, Answer, *Needed);
+    return TRUE;
+}
+
+static AUTHZ_CLIENT_CONTEXT_HANDLE FromToken(void)
+{
+    AUTHZ_CLIENT_CONTEXT_HANDLE Made = NULL, Copy = NULL;
+    LUID Id = {0};
+
+#if DBG
+    Manager.Tag = RESMAN_TAG;
+#endif
+    TokenSize = sizeof(TokenLocal);
+    HOST_CHECK(AuthzInitializeContextFromToken(0, (HANDLE)1, (AUTHZ_RESOURCE_MANAGER_HANDLE)&Manager, NULL, Id, NULL,
+                                               &Made));
+    if (Made == NULL)
+        return NULL;
+    /* what is known, and what is not, goes into a copy */
+    if (Conversions++ % 2 == 0)
+        return Made;
+    HOST_CHECK(AuthzInitializeContextFromAuthzContext(0, Made, NULL, Id, NULL, &Copy));
+    AuthzFreeContext(Made);
+    return Copy;
+}
+
+/* The mask tells how the condition in Code ends, see UseCondition */
+static void CheckLocal(AUTHZ_CLIENT_CONTEXT_HANDLE Made, AUTHZP_TRUTH Truth, int Line)
+{
+    if (Made == NULL)
+        return;
+    UseCondition();
+    memset(Masks, 0xCC, sizeof(Masks));
+    Request.DesiredAccess = MAXIMUM_ALLOWED;
+    HOST_CHECK(AuthzpCheckAccess((PAUTHZ_CLIENT_CONTEXT)Made, &Request, &Descriptor, NULL, 0, NULL, &Reply) ==
+               ERROR_SUCCESS);
+    HOST_CHECK_MSG(Masks[0] == (Truth == AuthzpTrue ? 1u : Truth == AuthzpFalse ? 2u : 0u), "line %d mask %x", Line,
+                   Masks[0]);
+}
+
+#define LOCAL(Made, Truth) CheckLocal(Made, Truth, __LINE__)
+
+static void TestTokenAttributes(void)
+{
+    static WCHAR NameText[] = L"Cleared?", TextValue[] = L"Sales?";
+    static ULONG64 One[] = {1, 1};
+    static BYTE Bytes3[] = {1, 2, 3};
+    static UNICODE_STRING Texts[] = {{10, 10, TextValue}, {0, 0, NULL}};
+    static AUTHZP_TOKEN_FQBN Product = {7, {10, 10, TextValue}};
+    static CLAIM_SECURITY_ATTRIBUTE_OCTET_STRING_VALUE Octets = {Bytes3, sizeof(Bytes3)};
+    AUTHZ_SECURITY_ATTRIBUTE_OPERATION Operation;
+    AUTHZP_TOKEN_ATTRIBUTE Attributes[] =
+    {
+        {{14, 14, NameText}, AUTHZ_SECURITY_ATTRIBUTE_TYPE_UINT64, 0, 0, 2, One},
+        {RTL_CONSTANT_STRING(L"Team"), AUTHZ_SECURITY_ATTRIBUTE_TYPE_STRING, 0, 0, 2, Texts},
+        {RTL_CONSTANT_STRING(L"Product"), AUTHZ_SECURITY_ATTRIBUTE_TYPE_FQBN, 0, 0, 1, &Product},
+        {RTL_CONSTANT_STRING(L"Bytes"), AUTHZ_SECURITY_ATTRIBUTE_TYPE_OCTET_STRING, 0, 0, 1, &Octets},
+    };
+    AUTHZ_CLIENT_CONTEXT_HANDLE Made;
+    PAUTHZP_ATTRIBUTES List;
+    DWORD Size;
+    ULONG Trial, Damage;
+
+    Reset();
+    for (Trial = 0; Trial < 2; Trial++)
+    {
+        TokenLocal.Version = 1;
+        TokenLocal.AttributeCount = RTL_NUMBER_OF(Attributes);
+        TokenLocal.Attributes = Attributes;
+        Made = FromToken();
+        if (Made == NULL)
+            return;
+        List = &((PAUTHZ_CLIENT_CONTEXT)Made)->LocalAttributes;
+        HOST_CHECK(List->Count == 4 && List->Items[0].ValueCount == 1 && List->Items[1].ValueCount == 2);
+        HOST_CHECK(List->Items[2].Values[0].Integer == 7 && List->Items[2].Values[0].Length == 10);
+        HOST_CHECK(List->Items[3].Values[0].Length == 3 && memcmp(List->Items[3].Values[0].Data, Bytes3, 3) == 0);
+        Begin(); Name(0xF8, L"cleared"); Token(0x87); LOCAL(Made, AuthzpTrue);
+        Begin(); Name(0xF8, L"cleared"); Token(0x8D); LOCAL(Made, AuthzpFalse);
+        Begin(); Name(0xF8, L"Other"); Token(0x8D); LOCAL(Made, AuthzpTrue);
+        Begin(); Name(0xF8, L"Cleared"); Number(1); Token(0x80); LOCAL(Made, AuthzpTrue);
+        Begin(); Name(0xF8, L"Team"); Name(0x10, L"sales"); Token(0x86); LOCAL(Made, AuthzpTrue);
+        HOST_CHECK(!AuthzGetInformationFromContext(Made, AuthzContextInfoSecurityAttributes, 0, &Size, NULL) &&
+                   LastError == ERROR_INSUFFICIENT_BUFFER);
+        AuthzFreeContext(Made);
+
+        TokenLocal.AttributeCount = 0;
+        TokenLocal.Attributes = NULL;
+        Made = FromToken();
+        Begin(); Name(0xF8, L"Cleared"); Token(0x8D); LOCAL(Made, AuthzpTrue);
+        if (Made != NULL)
+            AuthzFreeContext(Made);
+    }
+
+    /* a token that does not tell its attributes */
+    for (Trial = 0; Trial < 12; Trial++)
+    {
+        Damage = Trial / 2;
+        TokenError = Damage == 0 ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS;
+        TokenLocal.Version = Damage == 1 ? 2 : 1;
+        TokenLocal.AttributeCount = 2;
+        TokenLocal.Attributes = Damage == 2 ? NULL : Attributes;
+        Attributes[1].ValueType = Damage == 3 ? 0x77 : AUTHZ_SECURITY_ATTRIBUTE_TYPE_STRING;
+        Attributes[1].Values = Damage == 4 ? NULL : Texts;
+        Attributes[1].Name.Length = Damage == 5 ? 0 : 8;
+        Made = FromToken();
+        if (Made == NULL)
+            continue;
+        HOST_CHECK_MSG(((PAUTHZ_CLIENT_CONTEXT)Made)->LocalAttributes.Count == 0, "damage %u", Damage);
+        Begin(); Name(0xF8, L"Cleared"); Token(0x87); LOCAL(Made, AuthzpUnknown);
+        Begin(); Name(0xF8, L"Cleared"); Token(0x8D); LOCAL(Made, AuthzpUnknown);
+        Begin(); Name(0xF8, L"Cleared"); Token(0xA2); LOCAL(Made, AuthzpUnknown);
+        Begin(); Name(0xF8, L"Cleared"); Number(1); Token(0x81); LOCAL(Made, AuthzpUnknown);
+        Begin(); Name(0xF9, L"Cleared"); Token(0x8D); LOCAL(Made, AuthzpTrue);
+        HOST_CHECK(!AuthzGetInformationFromContext(Made, AuthzContextInfoSecurityAttributes, 0, &Size, NULL) &&
+                   LastError == ERROR_NOT_SUPPORTED);
+        Operation = AUTHZ_SECURITY_ATTRIBUTE_OPERATION_ADD;
+        HOST_CHECK(!AuthzModifySecurityAttributes(Made, &Operation, NULL) && LastError == ERROR_NOT_SUPPORTED);
+        Operation = AUTHZ_SECURITY_ATTRIBUTE_OPERATION_REPLACE_ALL;
+        HOST_CHECK(AuthzModifySecurityAttributes(Made, &Operation, NULL));
+        Begin(); Name(0xF8, L"Cleared"); Token(0x8D); LOCAL(Made, AuthzpTrue);
+        AuthzFreeContext(Made);
+    }
+    TokenError = ERROR_SUCCESS;
+}
+
 int main(void)
 {
 #if DBG
@@ -703,5 +858,6 @@ int main(void)
     TestDamagedList();
     TestAudit();
     TestPolicy();
+    TestTokenAttributes();
     return HOST_CHECK_DONE();
 }
