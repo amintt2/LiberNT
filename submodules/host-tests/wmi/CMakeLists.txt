@@ -5,3 +5,5 @@
 
 host_c_test(NAME wmi.periodic_capture_lifetime SOURCE t_periodic_capture.c COMPONENT ntoskrnl
     INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/ntos/wmi)
+
+host_c_test(NAME wbemprox.object_nesting SOURCE t_object_nesting.c COMPONENT wbemprox)
