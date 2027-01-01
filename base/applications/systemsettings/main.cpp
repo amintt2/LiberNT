@@ -3391,6 +3391,8 @@ private:
 
         UNREFERENCED_PARAMETER(index);
         GetWindowTextW(item->hwndItem, title, _countof(title));
+        /* The crumb lies on the page, whose colour can be that of the glass */
+        canvas.KeepGlassKey();
         canvas.Fill(rc, PaneColor());
         canvas.Graphics().Flush(Gdiplus::FlushIntentionSync);
         if (hot)

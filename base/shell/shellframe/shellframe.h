@@ -150,6 +150,7 @@ public:
     void Icon(LPCWSTR name, const RECT &rc, COLORREF color);
     void ReplaceColor(const RECT &rc, COLORREF from, COLORREF to);
     void ClearGlassKey();
+    void KeepGlassKey() { m_KeepGlassKey = true; }
 
 private:
     struct GlassTextOp
@@ -170,6 +171,7 @@ private:
     int m_Width;
     int m_Height;
     bool m_Transparent;
+    bool m_KeepGlassKey;
     Gdiplus::Graphics *m_Graphics;
     GlassTextOp m_GlassText[8];
     UINT m_GlassTextCount;

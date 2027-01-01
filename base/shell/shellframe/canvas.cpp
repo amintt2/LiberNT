@@ -113,6 +113,7 @@ Canvas::Canvas(HDC target, const RECT &bounds) :
     m_Width(max(1, (int)(bounds.right - bounds.left))),
     m_Height(max(1, (int)(bounds.bottom - bounds.top))),
     m_Transparent(false),
+    m_KeepGlassKey(false),
     m_Graphics(NULL),
     m_GlassText(),
     m_GlassTextCount(0),
@@ -176,7 +177,7 @@ Canvas::~Canvas()
     int complexity;
 
     m_Graphics->Flush(Gdiplus::FlushIntentionSync);
-    if (!m_Transparent)
+    if (!m_Transparent && !m_KeepGlassKey)
         ClearGlassKey();
     delete m_Graphics;
     GdiFlush();
