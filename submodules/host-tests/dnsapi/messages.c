@@ -102,17 +102,18 @@ static DNS_STATUS Extract(const UCHAR *bytes, WORD length, PDNS_RECORDW *records
 static void TestWriteQuestion(void)
 {
     static const UCHAR body[] = { 3, 'w', 'w', 'w', 2, 'a', 'b', 0, 0, 28, 0, 1 };
-    union { DNS_MESSAGE_BUFFER Buffer; UCHAR Bytes[300]; } message;
+    union { DNS_MESSAGE_BUFFER Buffer; UCHAR Bytes[1472]; } message;
     char label[70];
     DWORD size = 5;
 
     memset(&message, 0xCC, sizeof(message));
     HOST_CHECK(!DnsWriteQuestionToBuffer_W(&message.Buffer, &size, L"www.ab", DNS_TYPE_AAAA, 0x1234, TRUE));
-    HOST_CHECK(size == 12 + sizeof(body));
-    HOST_CHECK(message.Bytes[0] == 0xCC);
-    size--;
+    /* Windows asks for 1472 bytes, not for the length of this question, and refuses a buffer of 300 bytes */
+    HOST_CHECK(size == 1472);
+    size = 300;
     HOST_CHECK(!DnsWriteQuestionToBuffer_W(&message.Buffer, &size, L"www.ab", DNS_TYPE_AAAA, 0x1234, TRUE));
-    HOST_CHECK(size == 12 + sizeof(body));
+    HOST_CHECK(size == 1472);
+    HOST_CHECK(message.Bytes[0] == 0xCC && message.Bytes[12] == 0xCC);
     size = sizeof(message);
     HOST_CHECK(DnsWriteQuestionToBuffer_W(&message.Buffer, &size, L"www.ab.", DNS_TYPE_AAAA, 0x1234, TRUE));
     HOST_CHECK(size == 12 + sizeof(body));
@@ -130,7 +131,9 @@ static void TestWriteQuestion(void)
     size = sizeof(message);
     HOST_CHECK(!DnsWriteQuestionToBuffer_UTF8(&message.Buffer, &size, label, DNS_TYPE_A, 1, TRUE));
     label[63] = 0;
+    size = sizeof(message);
     HOST_CHECK(DnsWriteQuestionToBuffer_UTF8(&message.Buffer, &size, label, DNS_TYPE_A, 1, TRUE));
+    size = sizeof(message);
     HOST_CHECK(!DnsWriteQuestionToBuffer_UTF8(&message.Buffer, &size, "a..b", DNS_TYPE_A, 1, TRUE));
 }
 
