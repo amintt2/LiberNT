@@ -4859,20 +4859,22 @@ static void test_tempo_track_play(void)
 
     ret = test_tool_wait_message(tool, 2000, (DMUS_PMSG **)&tempo);
     ok(!ret, "got %#lx\n", ret);
-    todo_wine ok(tempo->dwType == DMUS_PMSGT_TEMPO, "got %#lx\n", tempo->dwType);
-    if (tempo->dwType != DMUS_PMSGT_TEMPO) goto skip_tests;
+    ok(tempo && tempo->dwType == DMUS_PMSGT_TEMPO, "got %#lx\n", tempo ? tempo->dwType : 0);
+    if (!tempo || tempo->dwType != DMUS_PMSGT_TEMPO) goto skip_tests;
     check_dmus_tempo_pmsg(tempo, 100, 80);
     hr = IDirectMusicPerformance_FreePMsg(performance, (DMUS_PMSG *)tempo);
     ok(hr == S_OK, "got %#lx\n", hr);
 
     ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&tempo);
-    todo_wine ok(!ret, "got %#lx\n", ret);
+    ok(!ret, "got %#lx\n", ret);
+    if (!tempo) goto skip_tests;
     check_dmus_tempo_pmsg(tempo, 300, 60);
     hr = IDirectMusicPerformance_FreePMsg(performance, (DMUS_PMSG *)tempo);
     ok(hr == S_OK, "got %#lx\n", hr);
 
     ret = test_tool_wait_message(tool, 500, &msg);
     todo_wine ok(!ret, "got %#lx\n", ret);
+    if (!msg) goto skip_tests;
     ok(msg->dwType == DMUS_PMSGT_DIRTY, "got %#lx\n", msg->dwType);
     hr = IDirectMusicPerformance_FreePMsg(performance, msg);
     ok(hr == S_OK, "got %#lx\n", hr);
