@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT IP Helper API
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Connectivity hints, Teredo port and multicast address tables
+ * PURPOSE:     Connectivity hints, Teredo port and multicast and anycast addresses
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -440,80 +440,6 @@ ConvertIpv4MaskToLength(ULONG Mask, PUINT8 MaskLength)
     return NO_ERROR;
 }
 
-static ULONG
-FillMulticastRows(ADDRESS_FAMILY Family, const IP_ADAPTER_ADDRESSES *Adapters, MIB_MULTICASTIPADDRESS_ROW *Rows)
-{
-    const IP_ADAPTER_MULTICAST_ADDRESS *Address;
-    ULONG Count = 0;
-
-    for (; Adapters; Adapters = Adapters->Next)
-    {
-        for (Address = Adapters->FirstMulticastAddress; Address; Address = Address->Next)
-        {
-            const SOCKADDR *Socket = Address->Address.lpSockaddr;
-
-            if ((Socket->sa_family != AF_INET && Socket->sa_family != AF_INET6) ||
-                (Family != AF_UNSPEC && Socket->sa_family != Family))
-            {
-                continue;
-            }
-            if (Rows)
-            {
-                MIB_MULTICASTIPADDRESS_ROW *Row = &Rows[Count];
-
-                if (Socket->sa_family == AF_INET)
-                {
-                    Row->Address.Ipv4 = *(const SOCKADDR_IN *)Socket;
-                    Row->InterfaceIndex = Adapters->IfIndex;
-                }
-                else
-                {
-                    Row->Address.Ipv6 = *(const SOCKADDR_IN6 *)Socket;
-                    Row->InterfaceIndex = Adapters->Ipv6IfIndex;
-                    Row->ScopeId = Row->Address.Ipv6.sin6_scope_struct;
-                }
-                Row->InterfaceLuid = Adapters->Luid;
-            }
-            Count++;
-        }
-    }
-    return Count;
-}
-
-NETIOAPI_API
-GetMulticastIpAddressTable(ADDRESS_FAMILY Family, PMIB_MULTICASTIPADDRESS_TABLE *Table)
-{
-    IP_ADAPTER_ADDRESSES *Adapters;
-    ULONG Count;
-    DWORD Error;
-
-    if (!Table || (Family != AF_UNSPEC && Family != AF_INET && Family != AF_INET6))
-        return ERROR_INVALID_PARAMETER;
-    *Table = NULL;
-    Error = GetAdapters(GAA_FLAG_SKIP_UNICAST | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_DNS_SERVER |
-                        GAA_FLAG_SKIP_FRIENDLY_NAME, &Adapters);
-    if (Error)
-        return Error;
-
-    Count = FillMulticastRows(Family, Adapters, NULL);
-    if (!Count)
-    {
-        Error = ERROR_NOT_FOUND;
-    }
-    else
-    {
-        *Table = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
-                           FIELD_OFFSET(MIB_MULTICASTIPADDRESS_TABLE, Table) + Count * sizeof(MIB_MULTICASTIPADDRESS_ROW));
-        if (*Table)
-            (*Table)->NumEntries = FillMulticastRows(Family, Adapters, (*Table)->Table);
-        else
-            Error = ERROR_NOT_ENOUGH_MEMORY;
-    }
-    if (Adapters)
-        HeapFree(GetProcessHeap(), 0, Adapters);
-    return Error;
-}
-
 static DWORD
 CheckAddressKey(const SOCKADDR_INET *Address, const NET_LUID *Luid, NET_IFINDEX Index, NET_LUID *Interface)
 {
@@ -539,33 +465,26 @@ SameAddress(const SOCKADDR_INET *Left, const SOCKADDR_INET *Right)
     return IN6_ADDR_EQUAL(&Left->Ipv6.sin6_addr, &Right->Ipv6.sin6_addr);
 }
 
+/* TODO: the groups are known only to the TCP/IP driver, which has no query for them yet */
+NETIOAPI_API
+GetMulticastIpAddressTable(ADDRESS_FAMILY Family, PMIB_MULTICASTIPADDRESS_TABLE *Table)
+{
+    if (!Table || (Family != AF_UNSPEC && Family != AF_INET && Family != AF_INET6))
+        return ERROR_INVALID_PARAMETER;
+    *Table = NULL;
+    return ERROR_NOT_SUPPORTED;
+}
+
 NETIOAPI_API
 GetMulticastIpAddressEntry(PMIB_MULTICASTIPADDRESS_ROW Row)
 {
-    PMIB_MULTICASTIPADDRESS_TABLE Table;
     NET_LUID Luid;
     DWORD Error;
-    ULONG Index;
 
     if (!Row)
         return ERROR_INVALID_PARAMETER;
     Error = CheckAddressKey(&Row->Address, &Row->InterfaceLuid, Row->InterfaceIndex, &Luid);
-    if (!Error)
-        Error = GetMulticastIpAddressTable(Row->Address.si_family, &Table);
-    if (Error)
-        return Error;
-    Error = ERROR_NOT_FOUND;
-    for (Index = 0; Index < Table->NumEntries; Index++)
-    {
-        if (Table->Table[Index].InterfaceLuid.Value == Luid.Value && SameAddress(&Table->Table[Index].Address, &Row->Address))
-        {
-            *Row = Table->Table[Index];
-            Error = NO_ERROR;
-            break;
-        }
-    }
-    FreeMibTable(Table);
-    return Error;
+    return Error ? Error : ERROR_NOT_SUPPORTED;
 }
 
 NETIOAPI_API

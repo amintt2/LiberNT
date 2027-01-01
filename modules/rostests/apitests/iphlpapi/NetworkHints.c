@@ -234,21 +234,42 @@ TestTeredo(VOID)
     ok(TeredoCalls >= 1, "No initial notification\n");
 }
 
+static NET_IFINDEX
+FirstInterface(VOID)
+{
+    PMIB_IF_TABLE2 Table;
+    NET_IFINDEX Index = 0;
+
+    if (GetIfTable2(&Table) == NO_ERROR)
+    {
+        if (Table->NumEntries)
+            Index = Table->Table[0].InterfaceIndex;
+        FreeMibTable(Table);
+    }
+    return Index;
+}
+
 static VOID
 TestMulticast(VOID)
 {
-    PMIB_MULTICASTIPADDRESS_TABLE Table = NULL;
+    PMIB_MULTICASTIPADDRESS_TABLE Table = (PVOID)1;
     MIB_MULTICASTIPADDRESS_ROW Row;
-    MIB_ANYCASTIPADDRESS_ROW Anycast;
-    NET_IFINDEX Index = 0;
-    DWORD Error;
+    NET_IFINDEX Index = FirstInterface();
+    DWORD Error, Unknown = ERROR_NOT_FOUND;
     ULONG i;
 
     ok(pGetMulticastIpAddressTable(AF_UNSPEC, NULL) == ERROR_INVALID_PARAMETER, "NULL table was accepted\n");
     ok(pGetMulticastIpAddressTable(1234, &Table) == ERROR_INVALID_PARAMETER, "Family 1234 was accepted\n");
+    Table = (PVOID)1;
     Error = pGetMulticastIpAddressTable(AF_INET, &Table);
-    ok(Error == NO_ERROR, "Error %lu\n", Error);
-    if (!Error)
+    ok(Error == NO_ERROR || Error == ERROR_NOT_SUPPORTED, "Error %lu\n", Error);
+    if (Error == ERROR_NOT_SUPPORTED)
+    {
+        ok(Table == NULL, "The table is %p\n", Table);
+        skip("This system cannot list multicast groups\n");
+        Unknown = ERROR_NOT_SUPPORTED;
+    }
+    else if (!Error)
     {
         ok(Table->NumEntries != 0, "The table is empty\n");
         for (i = 0; i < Table->NumEntries; i++)
@@ -274,11 +295,18 @@ TestMulticast(VOID)
     Row.Address.Ipv4.sin_addr.s_addr = htonl(0xefc80102);
     Error = pGetMulticastIpAddressEntry(&Row);
     if (Index)
-        ok(Error == ERROR_NOT_FOUND, "Error %lu\n", Error);
+        ok(Error == Unknown, "Error %lu, expected %lu\n", Error, Unknown);
     Row.InterfaceIndex = 0;
     ok(pGetMulticastIpAddressEntry(&Row) == ERROR_INVALID_PARAMETER, "A row without an interface was accepted\n");
     Row.InterfaceIndex = 0x7ffffffe;
     ok(pGetMulticastIpAddressEntry(&Row) == ERROR_FILE_NOT_FOUND, "An unknown interface was accepted\n");
+}
+
+static VOID
+TestAnycast(VOID)
+{
+    MIB_ANYCASTIPADDRESS_ROW Anycast;
+    NET_IFINDEX Index = FirstInterface();
 
     memset(&Anycast, 0, sizeof(Anycast));
     ok(pGetAnycastIpAddressEntry(NULL) == ERROR_INVALID_PARAMETER, "NULL row was accepted\n");
@@ -454,6 +482,7 @@ START_TEST(NetworkHints)
     TestHints();
     TestTeredo();
     TestMulticast();
+    TestAnycast();
     TestDnsSettings();
     TestStatistics();
     TestOwnerModule();
