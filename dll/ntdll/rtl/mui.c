@@ -728,9 +728,10 @@ RtlpApplyManifestCodePage(PPEB Peb)
     PUSHORT AnsiData, OemData;
     PCWSTR Strings;
 
+    /* The size does not count the terminator that the function writes */
     if (!NT_SUCCESS(RtlQueryActivationContextApplicationSettings(0, NULL,
                                                                  L"http://schemas.microsoft.com/SMI/2019/WindowsSettings",
-                                                                 L"activeCodePage", Value, RTL_NUMBER_OF(Value), NULL)))
+                                                                 L"activeCodePage", Value, RTL_NUMBER_OF(Value) - 1, NULL)))
     {
         return;
     }
