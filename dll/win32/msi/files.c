@@ -1076,6 +1076,64 @@ static BOOL patchfiles_cb(MSIPACKAGE *package, LPCWSTR file, DWORD action,
     return TRUE;
 }
 
+#ifdef __LIBERNT__
+/* Replacing a file that is open fails with an error that does not say so */
+static BOOL is_file_in_use( MSIPACKAGE *package, const WCHAR *path )
+{
+    HANDLE file = msi_create_file( package, path, GENERIC_WRITE | DELETE, 0, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT );
+
+    if (file == INVALID_HANDLE_VALUE)
+        return GetLastError() == ERROR_SHARING_VIOLATION || GetLastError() == ERROR_USER_MAPPED_FILE;
+    CloseHandle( file );
+    return FALSE;
+}
+
+/* The old file stays until the new one, which is complete and on the same volume, takes its name in one step */
+static UINT replace_patched_file( MSIPACKAGE *package, MSIFILE *file, const WCHAR *tmpfile )
+{
+    DWORD error, attrs = msi_get_file_attributes( package, file->TargetPath );
+
+    msi_set_file_attributes( package, file->TargetPath, FILE_ATTRIBUTE_NORMAL );
+    if (msi_move_file( package, tmpfile, file->TargetPath, MOVEFILE_REPLACE_EXISTING )) return ERROR_SUCCESS;
+    error = GetLastError();
+    if (attrs != INVALID_FILE_ATTRIBUTES) msi_set_file_attributes( package, file->TargetPath, attrs );
+
+    /* A global assembly is only a working copy here, which is used right after this */
+    if (!msi_is_global_assembly( file->Component ) && is_file_in_use( package, file->TargetPath ))
+    {
+        if (msi_replace_at_restart( package, tmpfile, file->TargetPath ))
+        {
+            TRACE("%s is in use, patched at the next start\n", debugstr_w(file->TargetPath));
+            return ERROR_SUCCESS;
+        }
+        error = GetLastError();
+    }
+    report_file( package, L"Patch: [1] could not be replaced and keeps its old contents. Error [3].",
+                 file->TargetPath, NULL, error );
+    return ERROR_INSTALL_FAILURE;
+}
+
+static UINT patch_file( MSIPACKAGE *package, MSIFILEPATCH *patch )
+{
+    const WCHAR *target = patch->File->TargetPath;
+    WCHAR *tmpfile = msi_create_name_beside( package, target );
+    SECURITY_DESCRIPTOR *sd = NULL;
+    UINT r = ERROR_INSTALL_FAILURE;
+
+    /* The new file has the rights of the old one from the start */
+    if (tmpfile && (sd = get_file_security( package, target )) && set_file_security( package, tmpfile, sd ) &&
+        apply_filepatch( package, patch->path, target, tmpfile ))
+        r = replace_patched_file( package, patch->File, tmpfile );
+    else
+        WARN( "failed to patch %s: %#lx\n", debugstr_w(target), GetLastError() );
+
+    if (r && tmpfile) msi_delete_file( package, tmpfile );
+    DeleteFileW( patch->path );
+    free( sd );
+    free( tmpfile );
+    return r;
+}
+#else
 static UINT patch_file( MSIPACKAGE *package, MSIFILEPATCH *patch )
 {
     UINT r = ERROR_SUCCESS;
@@ -1097,6 +1155,7 @@ static UINT patch_file( MSIPACKAGE *package, MSIFILEPATCH *patch )
     free( tmpfile );
     return r;
 }
+#endif
 
 UINT msi_patch_assembly( MSIPACKAGE *package, MSIASSEMBLY *assembly, MSIFILEPATCH *patch )
 {

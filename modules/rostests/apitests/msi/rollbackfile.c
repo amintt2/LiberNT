@@ -17,6 +17,7 @@ NTSYSAPI PVOID NTAPI RtlImageDirectoryEntryToData(PVOID Base, BOOLEAN MappedAsIm
 #define FAILING_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A10}"
 #define REPAIR_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A30}"
 #define CABINET_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A40}"
+#define PATCH_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A50}"
 #define COMPLETE_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A20}"
 
 #define FILE_TABLES(Product) \
@@ -65,6 +66,18 @@ static const PCWSTR CabinetQueries[] =
     LATE_FAILURE,
 };
 
+/* No InstallFiles: old.txt is there already and is only patched, with the file of the same name in the cabinet */
+static const PCWSTR PatchQueries[] =
+{
+    PACKAGE_BASE_TABLES(L"msi_apitest rollbackfile", PATCH_PRODUCT),
+    PACKAGE_COMPONENT(L"old", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A05}", L"old.txt"),
+    PACKAGE_FILE(L"old.txt", L"old", L"1"),
+    L"INSERT INTO `Media` (`DiskId`, `LastSequence`, `DiskPrompt`, `Cabinet`, `VolumeLabel`, `Source`) VALUES (2, 19, '', 'old.cab', 'DISK2', '')",
+    L"CREATE TABLE `Patch` (`File_` CHAR(72) NOT NULL, `Sequence` LONG NOT NULL, `PatchSize` LONG NOT NULL, `Attributes` SHORT NOT NULL, `Header` OBJECT, `StreamRef_` CHAR(72) PRIMARY KEY `File_`, `Sequence`)",
+    L"INSERT INTO `Patch` (`File_`, `Sequence`, `PatchSize`, `Attributes`) VALUES ('old.txt', 10, 4, 0)",
+    PACKAGE_ACTION(L"PatchFiles", L"580"),
+};
+
 /* A cabinet without compression that holds old.txt with the text "pack" */
 static const BYTE Cabinet[] =
 {
@@ -87,13 +100,21 @@ static struct
     WCHAR From[MAX_PATH], To[MAX_PATH];
     DWORD Flags;
 } Queue[8];
-static UINT QueueLength, DelayedCalls, FailedCall;
+static UINT QueueLength, DelayedCalls, FailedCall, Patched;
+static BOOL FailReplace;
 
 static BOOL WINAPI
 QueueMoveFileEx(LPCWSTR From, LPCWSTR To, DWORD Flags)
 {
     if (!(Flags & MOVEFILE_DELAY_UNTIL_REBOOT))
+    {
+        if (FailReplace && To && !_wcsicmp(To, OldFile))
+        {
+            SetLastError(ERROR_DISK_FULL);
+            return FALSE;
+        }
         return RealMoveFileEx(From, To, Flags);
+    }
     if (DelayedCalls++ == FailedCall || QueueLength == _countof(Queue))
     {
         SetLastError(ERROR_NO_SYSTEM_RESOURCES);
@@ -412,10 +433,83 @@ WriteCabinet(PCWSTR Path)
     return Result;
 }
 
+/* The format of a patch is not under test: this one turns "user" into "pack" */
+static BOOL (WINAPI *RealApplyPatch)(LPCWSTR Patch, LPCWSTR Old, LPCWSTR New, ULONG Flags);
+
+static BOOL WINAPI
+ApplyTestPatch(LPCWSTR Patch, LPCWSTR Old, LPCWSTR New, ULONG Flags)
+{
+    Patched++;
+    ok(HasText(Patch, "pack"), "The patch was not extracted\n");
+    ok(HasText(Old, "user"), "The patch is for other contents\n");
+    return WriteTestFile(New, "pack");
+}
+
+/* Whatever happens, old.txt has its old or its new contents at every moment */
+static void
+TestPatch(PCWSTR Package)
+{
+    static const struct
+    {
+        BOOL FailReplace, Open;
+        UINT FailedCall, Result, Queued;
+        PCSTR Text;
+    } Tests[] =
+    {
+        { FALSE, FALSE, ~0u, ERROR_SUCCESS, 0, "pack" },
+        { TRUE,  FALSE, ~0u, ERROR_INSTALL_FAILURE, 0, "user" },
+        { FALSE, TRUE,  ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 1, "user" },
+        { FALSE, TRUE,  0,   ERROR_INSTALL_FAILURE, 0, "user" },
+    };
+    WCHAR Path[MAX_PATH], Command[MAX_PATH + 64];
+    HANDLE File = INVALID_HANDLE_VALUE;
+    UINT Result, i;
+
+    StringCchPrintfW(Path, _countof(Path), L"%ls%ls", Root, Package);
+    StringCchPrintfW(Command, _countof(Command), L"TARGETDIR=\"%ls\" REBOOT=ReallySuppress", Root);
+    for (i = 0; i < _countof(Tests); i++)
+    {
+        winetest_push_context("patch %u", i);
+        DeleteFileW(OldFile);
+        ok(WriteTestFile(OldFile, "user"), "Cannot write old.txt, error %lu\n", GetLastError());
+        ok_int(SetRights(OldFile, FILE_RIGHTS), ERROR_SUCCESS);
+        if (Tests[i].Open)
+        {
+            File = CreateFileW(OldFile, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+            ok(File != INVALID_HANDLE_VALUE, "Cannot open old.txt, error %lu\n", GetLastError());
+        }
+        QueueLength = DelayedCalls = Patched = 0;
+        FailedCall = Tests[i].FailedCall;
+        FailReplace = Tests[i].FailReplace;
+        Result = MsiInstallProductW(Path, Command);
+        FailReplace = FALSE;
+        FailedCall = ~0u;
+        ok_int(Result, Tests[i].Result);
+        ok_int(Patched, 1);
+        ok(HasText(OldFile, Tests[i].Text), "The file does not have the contents \"%s\"\n", Tests[i].Text);
+        ok(HasRights(OldFile, FILE_RIGHTS), "The file has other rights\n");
+        if (Tests[i].Open)
+            CloseHandle(File);
+
+        ok_int(QueueLength, Tests[i].Queued);
+        if (QueueLength)
+        {
+            RunQueue();
+            ok(HasText(OldFile, "pack"), "The file was not patched at the restart\n");
+            ok(HasRights(OldFile, FILE_RIGHTS), "The file has other rights after the restart\n");
+        }
+        ok_int(CountCopies(NULL, TRUE), 0);
+        if (Result == ERROR_SUCCESS || Result == ERROR_SUCCESS_REBOOT_REQUIRED)
+            ok_int(MsiConfigureProductW(PATCH_PRODUCT, 0, INSTALLSTATE_ABSENT), ERROR_SUCCESS);
+        winetest_pop_context();
+    }
+    DeleteFileW(OldFile);
+}
+
 static void
 TestFilesInUse(void)
 {
-    WCHAR Package[MAX_PATH], CabinetFile[MAX_PATH];
+    WCHAR Package[MAX_PATH], PatchPackage[MAX_PATH], CabinetFile[MAX_PATH];
     HMODULE Msi = GetModuleHandleW(L"msi.dll");
 
     StringCchPrintfW(Package, _countof(Package), L"%lscabinet.msi", Root);
@@ -423,6 +517,9 @@ TestFilesInUse(void)
     ok(WriteCabinet(CabinetFile), "Cannot write the cabinet, error %lu\n", GetLastError());
     ok(CreateTestPackage(Package, CabinetQueries, _countof(CabinetQueries), L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A41}"),
        "Cannot create the package with the cabinet\n");
+    StringCchPrintfW(PatchPackage, _countof(PatchPackage), L"%lspatch.msi", Root);
+    ok(CreateTestPackage(PatchPackage, PatchQueries, _countof(PatchQueries), L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A51}"),
+       "Cannot create the package with the patch\n");
 
     /* Windows installs the files in its service, where the operations cannot be seen */
     if (!is_reactos())
@@ -431,9 +528,17 @@ TestFilesInUse(void)
     {
         TestInUse(L"repair.msi", REPAIR_PRODUCT);
         TestInUse(L"cabinet.msi", CABINET_PRODUCT);
+        if (RedirectIat(Msi, "mspatcha.dll", "ApplyPatchToFileW", (ULONG_PTR)ApplyTestPatch, (ULONG_PTR *)&RealApplyPatch))
+        {
+            TestPatch(L"patch.msi");
+            RestoreIat(Msi, "mspatcha.dll", "ApplyPatchToFileW", (ULONG_PTR)RealApplyPatch);
+        }
+        else
+            ok(FALSE, "The patch function of msi.dll was not found\n");
         RestoreIat(Msi, "kernel32.dll", "MoveFileExW", (ULONG_PTR)RealMoveFileEx);
     }
     DeleteFileW(CabinetFile);
+    DeleteFileW(PatchPackage);
     DeleteFileW(Package);
 }
 
