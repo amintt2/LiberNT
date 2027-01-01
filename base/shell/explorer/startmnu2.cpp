@@ -15,6 +15,7 @@
 #include "startitemmenu.h"
 #include "startlinks.h"
 #include "startpanel.h"
+#include "searchbar.h"
 
 #define SM2_KEY             L"Software\\ReactOS\\StartMenu2"
 #define SM2_RECENT_LINK_KEY START_USAGE_LINKS_KEY
@@ -4707,8 +4708,14 @@ BOOL StartMenu2_IsVisible(VOID)
     return Kickoff_IsVisible() || StartPanel_IsVisible() || (g_pStartMenu2 && g_pStartMenu2->IsMenuVisible());
 }
 
+BOOL StartMenu2_Tracks(IN BOOL bDocuments)
+{
+    return bDocuments ? SM2ShowsDocuments() : SM2TracksPrograms();
+}
+
 VOID StartMenu2_ClearHistory(VOID)
 {
+    SearchBar_ClearHistory();
     SHAddToRecentDocs(SHARD_PIDL, NULL);
     SHDeleteKeyW(HKEY_CURRENT_USER, START_USAGE_KEY);
     /* TODO: clear the jump lists too, as the policy that calls this documents */
@@ -4852,6 +4859,7 @@ VOID StartMenu2_Destroy(VOID)
 {
     Kickoff_Destroy();
     StartPanel_Destroy();
+    SearchBar_Destroy();
     if (g_pStartMenu2)
     {
         g_pStartMenu2->Term();

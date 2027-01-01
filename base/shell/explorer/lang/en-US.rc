@@ -284,4 +284,13 @@ BEGIN
     IDS_SP_HOURS "%u h ago"
     IDS_SP_YESTERDAY "Yesterday"
     IDS_SP_LETTERS "Choose a letter"
+    IDS_SB_PROMPT "Search this PC"
+    IDS_SB_ALL "All"
+    IDS_SB_SETTINGS "Settings"
+    IDS_SB_SETTING "Setting"
+    IDS_SB_FILES "Files"
+    IDS_SB_RECENT_FILE "Recent file"
+    IDS_SB_COPY_PATH "Copy path"
+    IDS_SB_COPY "Copy"
+    IDS_SB_HINT "Enter to open  ·  Tab to filter  ·  Ctrl+K for actions"
 END

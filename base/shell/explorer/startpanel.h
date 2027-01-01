@@ -24,6 +24,8 @@ VOID StartPanel_Destroy(VOID);
 class CStartPanelView
 {
 public:
+    virtual UINT ViewTitle() { return IDS_START; }
+    virtual UINT ViewPrompt() { return IDS_SP_SEARCH; }
     virtual HWND ViewWindow() = 0;
     virtual HWND ViewSearch() = 0;
     virtual UINT ViewCount() = 0;

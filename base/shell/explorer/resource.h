@@ -230,6 +230,15 @@
 #define IDS_SP_HOURS                       1651
 #define IDS_SP_YESTERDAY                   1652
 #define IDS_SP_LETTERS                     1653
+#define IDS_SB_PROMPT                      1664
+#define IDS_SB_ALL                         1665
+#define IDS_SB_SETTINGS                    1666
+#define IDS_SB_SETTING                     1667
+#define IDS_SB_FILES                       1668
+#define IDS_SB_RECENT_FILE                 1669
+#define IDS_SB_COPY_PATH                   1670
+#define IDS_SB_COPY                        1671
+#define IDS_SB_HINT                        1672
 #define IDS_SM2_RESTART                    833
 #define IDS_SM2_LOGOFF                     834
 #define IDS_SM2_LOCK                       835

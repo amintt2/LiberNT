@@ -17,6 +17,7 @@
 #include <regstr.h>
 #include "appbar.h"
 #include "quicklinks.h"
+#include "searchbar.h"
 #include <dwmapi.h>
 #include <libernt/dwmframe.h>
 #include <libernt/shelltoast.h>
@@ -77,6 +78,8 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define IDHK_CAPTURE_RECORD 0x210
 #define IDHK_FOCUS_TASKS 0x211
 #define IDHK_FOCUS_TASKS_BACK 0x212
+#define IDHK_SEARCH 0x213
+#define IDHK_SEARCH_Q 0x214
 #define IDHK_ACTIVATE_TASK 0x300
 #define IDHK_ACTIVATE_TASK_LAST 0x331
 
@@ -2784,7 +2787,7 @@ public:
             HandleHotKey(IDHK_EXPLORE);
             break;
         case QuickLinkSearch:
-            PopupStartMenu(NULL, FALSE);
+            HandleHotKey(IDHK_SEARCH);
             break;
         case QuickLinkRun:
             DisplayRunFileDlg();
@@ -2813,6 +2816,11 @@ public:
             break;
         case IDHK_FIND:
             SHFindFiles(NULL, NULL);
+            break;
+        case IDHK_SEARCH:
+        case IDHK_SEARCH_Q:
+            HideStartMenu();
+            SearchBar_Toggle(m_hWnd);
             break;
         case IDHK_FIND_COMPUTER:
             SHFindComputer(NULL, NULL);
@@ -5575,6 +5583,8 @@ ChangePos:
             MAKELONG(IDHK_EXPLORE,        MAKEWORD('E', MOD_WIN)),
             MAKELONG(IDHK_FIND,           MAKEWORD('F', MOD_WIN)),
             MAKELONG(IDHK_FIND_COMPUTER,  MAKEWORD('F', MOD_WIN|MOD_CONTROL)),
+            MAKELONG(IDHK_SEARCH,         MAKEWORD('S', MOD_WIN)),
+            MAKELONG(IDHK_SEARCH_Q,       MAKEWORD('Q', MOD_WIN)),
             MAKELONG(IDHK_NEXT_TASK,      MAKEWORD(VK_TAB, MOD_WIN)),
             MAKELONG(IDHK_PREV_TASK,      MAKEWORD(VK_TAB, MOD_WIN|MOD_SHIFT)),
             MAKELONG(IDHK_SYS_PROPERTIES, MAKEWORD(VK_PAUSE, MOD_WIN)),

@@ -19,6 +19,7 @@
 #include "startlinks.h"
 #include "uninstlink.h"
 #include "startpanel.h"
+#include "searchbar.h"
 
 enum
 {
@@ -2365,5 +2366,5 @@ StartPanel_Destroy(VOID)
 CStartPanelView *
 StartPanel_View(HWND hwnd)
 {
-    return g_pStartPanel && g_pStartPanel->m_hWnd == hwnd ? g_pStartPanel : NULL;
+    return g_pStartPanel && g_pStartPanel->m_hWnd == hwnd ? g_pStartPanel : SearchBar_View(hwnd);
 }
