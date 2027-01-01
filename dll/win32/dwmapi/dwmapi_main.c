@@ -52,6 +52,8 @@ DWORD_PTR NTAPI NtUserCallOneParam(DWORD_PTR Param, DWORD Routine);
 DWORD_PTR NTAPI NtUserCallTwoParam(DWORD_PTR Param1, DWORD_PTR Param2, DWORD Routine);
 #endif
 
+void DwmPrivateGetColorizationColor(DWORD *Color, BOOL *OpaqueBlend);
+
 /* Shared with the themed non-client renderer in uxtheme.dll. */
 static const WCHAR immersive_dark_mode_propW[] = L"LiberNT.Dwm.ImmersiveDarkMode";
 static const WCHAR nc_rendering_policy_propW[] = L"LiberNT.Dwm.NcRenderingPolicy";
@@ -527,9 +529,13 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
  */
 HRESULT WINAPI DwmGetColorizationColor(DWORD *colorization, BOOL *opaque_blend)
 {
-    FIXME("(%p, %p) stub\n", colorization, opaque_blend);
+    TRACE("(%p, %p)\n", colorization, opaque_blend);
 
-    return E_NOTIMPL;
+    if (!colorization || !opaque_blend)
+        return E_INVALIDARG;
+
+    DwmPrivateGetColorizationColor(colorization, opaque_blend);
+    return S_OK;
 }
 
 /**********************************************************************
@@ -770,6 +776,8 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
         BOOL *enabled = (BOOL *)pv_attribute;
 
         hr = DwmIsCompositionEnabled(enabled);
+        if (dwm_get_dword_attribute(hwnd, DWMWA_NCRENDERING_POLICY) == DWMNCRP_DISABLED)
+            *enabled = FALSE;
         break;
     }
     case DWMWA_NCRENDERING_POLICY:
