@@ -102,12 +102,13 @@ CurrentUser(void)
 
 static void
 CheckRights(
-    _In_ const WCHAR *Path)
+    _In_ const WCHAR *Path,
+    _In_ BOOL Created)
 {
     SECURITY_DESCRIPTOR_CONTROL Control = 0;
     PSECURITY_DESCRIPTOR Security = ReadSecurity(Path);
     BOOL Present = FALSE, Defaulted, System = FALSE, Administrators = FALSE, User = FALSE;
-    PSID Sid, Current = CurrentUser();
+    PSID Sid, Owner = NULL, Current = CurrentUser();
     ACCESS_ALLOWED_ACE *Ace;
     DWORD Revision, i;
     PACL Dacl = NULL;
@@ -147,7 +148,10 @@ CheckRights(
     }
     ok(System, "%ls: SYSTEM has no rights\n", Path);
     ok(Administrators, "%ls: the administrators have no rights\n", Path);
-    ok(User, "%ls: the creator has no rights\n", Path);
+    /* An administrator's file can belong to the group; once other rights were set it no longer names its creator */
+    ok(GetSecurityDescriptorOwner(Security, &Owner, &Defaulted) && Owner, "%ls: no owner\n", Path);
+    if (Created || !Owner || !IsWellKnownSid(Owner, WinBuiltinAdministratorsSid))
+        ok(User, "%ls: the creator has no rights\n", Path);
     free(Security);
 }
 
@@ -267,7 +271,7 @@ TestKeyFile(
     {
         if (HasOwners(Path))
         {
-            CheckRights(Path);
+            CheckRights(Path, TRUE);
             /* Windows applies the descriptor; success without an effect is the one wrong answer */
             if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)",
                                                                      SDDL_REVISION_1, &Security, NULL))
@@ -278,13 +282,13 @@ TestKeyFile(
                    "%ls: set security: %#lx, in the file %d\n", Name, Status, GrantsOwnerRights(Path));
                 LocalFree(Security);
                 if (Status == NTE_NOT_SUPPORTED)
-                    CheckRights(Path);
+                    CheckRights(Path, TRUE);
             }
             if (Flags & NCRYPT_MACHINE_KEY_FLAG)
             {
                 TestUntrustedOwner(Provider, Name, Path);
                 TestOldRights(Provider, Name, Path);
-                CheckRights(Path);
+                CheckRights(Path, FALSE);
             }
         }
         else
