@@ -278,7 +278,7 @@ TestHashes(void)
 }
 
 static void
-TestUnreadable(void)
+TestUnreadable(_In_ BOOL EntryOnly)
 {
     SECURITY_DESCRIPTOR Nobody, Everybody;
     PCCERT_CHAIN_CONTEXT Chain;
@@ -293,6 +293,17 @@ TestUnreadable(void)
     InitializeSecurityDescriptor(&Everybody, SECURITY_DESCRIPTOR_REVISION);
     SetSecurityDescriptorDacl(&Everybody, TRUE, NULL, FALSE);
     Status = RegOpenKeyExW(TestKey, USER_STORE L"\\Certificates", 0, KEY_ALL_ACCESS, &Key);
+    if (Status == ERROR_SUCCESS && EntryOnly)
+    {
+        HKEY Parent = Key;
+        WCHAR Name[64];
+        DWORD Size = ARRAYSIZE(Name);
+
+        Status = RegEnumKeyExW(Parent, 0, Name, &Size, NULL, NULL, NULL, NULL);
+        ok(Status == ERROR_SUCCESS, "RegEnumKeyEx failed with %ld\n", Status);
+        Status = RegOpenKeyExW(Parent, Name, 0, KEY_ALL_ACCESS, &Key);
+        RegCloseKey(Parent);
+    }
     ok(Status == ERROR_SUCCESS, "RegOpenKeyEx failed with %ld\n", Status);
     if (Status == ERROR_SUCCESS)
     {
@@ -434,7 +445,8 @@ START_TEST(Disallowed)
     CheckChains(NONE, NONE);
     TestCertificates();
     TestHashes();
-    TestUnreadable();
+    TestUnreadable(FALSE);
+    TestUnreadable(TRUE);
     TestOtherPath();
     TestCallers();
 

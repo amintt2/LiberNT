@@ -47,14 +47,15 @@ ReadContexts(HKEY StoreKey, PCWSTR Name, DWORD Type, HCERTSTORE Store)
             PCCERT_CONTEXT Certificate = NULL;
             PCCTL_CONTEXT Ctl = NULL;
 
-            CRYPT_RegReadSerializedFromReg(Key, Type, Part, CERT_STORE_ADD_ALWAYS);
+            /* One entry that cannot be opened or read may be the one that blocks this certificate */
+            Status = CRYPT_RegReadSerializedFromReg(Key, Type, Part, CERT_STORE_ADD_ALWAYS);
             while ((Certificate = CertEnumCertificatesInStore(Part, Certificate)))
                 Read += CertAddCertificateContextToStore(Store, Certificate, CERT_STORE_ADD_ALWAYS, NULL);
             while ((Ctl = CertEnumCTLsInStore(Part, Ctl)))
                 Read += CertAddCTLContextToStore(Store, Ctl, CERT_STORE_ADD_ALWAYS, NULL);
             /* TODO: INFO_NEEDED: the form of an entry without a certificate, which has a hash only */
             if (Read < Count)
-                ERR("%lu of %lu entries of the Disallowed store cannot be read\n", Count - Read, Count);
+                ERR("%lu of %lu entries of the Disallowed store are not understood\n", Count - Read, Count);
         }
         CertCloseStore(Part, 0);
         RegCloseKey(Key);

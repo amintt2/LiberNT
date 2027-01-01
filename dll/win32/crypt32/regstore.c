@@ -223,9 +223,10 @@ static void CRYPT_AddSerializedContext(const BYTE *buf, DWORD size, DWORD contex
     }
 }
 
-void CRYPT_RegReadSerializedFromReg(HKEY key, DWORD contextType, HCERTSTORE store, DWORD disposition)
+/* Reads what it can, and returns the first error. An entry that is gone or has no data is none. */
+LONG CRYPT_RegReadSerializedFromReg(HKEY key, DWORD contextType, HCERTSTORE store, DWORD disposition)
 {
-    LONG rc;
+    LONG rc, error = ERROR_SUCCESS;
     DWORD index = 0;
     WCHAR subKeyName[MAX_PATH];
 
@@ -245,8 +246,8 @@ void CRYPT_RegReadSerializedFromReg(HKEY key, DWORD contextType, HCERTSTORE stor
 
                 size = 0;
                 rc = RegQueryValueExW(subKey, L"Blob", NULL, NULL, NULL, &size);
-                if (!rc)
-                    buf = CryptMemAlloc(size);
+                if (!rc && size && !(buf = CryptMemAlloc(size)))
+                    rc = ERROR_OUTOFMEMORY;
                 if (buf)
                 {
                     rc = RegQueryValueExW(subKey, L"Blob", NULL, NULL, buf,
@@ -257,10 +258,15 @@ void CRYPT_RegReadSerializedFromReg(HKEY key, DWORD contextType, HCERTSTORE stor
                 }
                 RegCloseKey(subKey);
             }
-            /* Ignore intermediate errors, continue enumerating */
+            /* Continue enumerating after intermediate errors */
+            if (!error && rc != ERROR_FILE_NOT_FOUND)
+                error = rc;
             rc = ERROR_SUCCESS;
         }
+        else if (!error && rc != ERROR_NO_MORE_ITEMS)
+            error = rc;
     } while (!rc);
+    return error;
 }
 
 static void CRYPT_RegReadFromReg(HKEY key, HCERTSTORE store, DWORD disposition)
