@@ -10,6 +10,8 @@
 #include <initguid.h>
 #include <rtworkq.h>
 #include <avrt.h>
+#include <ndk/rtlfuncs.h>
+#include <apitest_iathook.h>
 
 #define SIGNAL_TIMEOUT 20000
 
@@ -177,6 +179,190 @@ CheckClass_(int Line, DWORD Queue, PCWSTR Expected)
 #define CheckClass(Queue, Expected) CheckClass_(__LINE__, Queue, Expected)
 
 static void
+CheckPriority_(int Line, DWORD Queue, LONG Expected)
+{
+    LONG Priority = 0xdead;
+    HRESULT hr;
+
+    hr = RtwqGetWorkQueueMMCSSPriority(Queue, &Priority);
+    ok_(__FILE__, Line)(hr == S_OK && Priority == Expected, "priority 0x%lx, %ld, expected %ld\n", hr, Priority, Expected);
+}
+#define CheckPriority(Queue, Expected) CheckPriority_(__LINE__, Queue, Expected)
+
+/* The task ends with its last thread, so a queue that leaves it and comes back gets another identifier. */
+static void
+CheckTaskId_(int Line, DWORD Queue, DWORD Expected)
+{
+    DWORD TaskId = 0xdeadbeef;
+    HRESULT hr;
+
+    hr = RtwqGetWorkQueueMMCSSTaskId(Queue, &TaskId);
+    ok_(__FILE__, Line)(hr == S_OK && TaskId == Expected, "task 0x%lx, %lu, expected %lu\n", hr, TaskId, Expected);
+}
+#define CheckTaskId(Queue, Expected) CheckTaskId_(__LINE__, Queue, Expected)
+
+/* The scheduler has priorities from -2 to 2. A refused request leaves the queue as it was. */
+static void
+TestRefusedRequests(void)
+{
+    static const struct
+    {
+        PCWSTR Class;
+        BOOL SameTask;
+        LONG Priority;
+    } Refused[] =
+    {
+        { L"Audio", TRUE, 100 },
+        { L"Audio", TRUE, -3 },
+        { L"Audio", FALSE, 100 },
+        { L"Playback", FALSE, -100 },
+        { L"Playback", TRUE, 0 },
+        { L"No such task", FALSE, 0 },
+    };
+    DWORD Queue, TaskId = 0, NewTaskId, i;
+    HRESULT hr;
+
+    hr = RtwqAllocateWorkQueue(RTWQ_STANDARD_WORKQUEUE, &Queue);
+    ok(hr == S_OK, "RtwqAllocateWorkQueue: 0x%lx\n", hr);
+
+    hr = RegisterQueue(Queue, L"Audio", 0, 100, &TaskId);
+    ok(FAILED(hr), "a new task with priority 100: 0x%lx\n", hr);
+    CheckClass(Queue, L"");
+    CheckTaskId(Queue, 0);
+    CheckPriority(Queue, 0);
+    ok(ProbeQueue(Queue) == ERROR_SUCCESS, "the thread stayed in the refused task\n");
+
+    TaskId = 0;
+    hr = RegisterQueue(Queue, L"Audio", 0, 1, &TaskId);
+    ok(hr == S_OK && TaskId != 0, "register: 0x%lx, %lu\n", hr, TaskId);
+    CheckTaskId(Queue, TaskId);
+    for (i = 0; i < ARRAYSIZE(Refused); i++)
+    {
+        hr = RegisterQueue(Queue, Refused[i].Class, Refused[i].SameTask ? TaskId : 0, Refused[i].Priority, &NewTaskId);
+        ok(FAILED(hr), "request %lu: 0x%lx\n", i, hr);
+        CheckClass(Queue, L"Audio");
+        CheckTaskId(Queue, TaskId);
+        CheckPriority(Queue, 1);
+        ok(ProbeQueue(Queue) == ERROR_THREAD_ALREADY_IN_TASK, "the thread has left its task after request %lu\n", i);
+        CheckTaskId(Queue, TaskId);
+    }
+
+    /* The identifier still belongs to a task. */
+    NewTaskId = 0;
+    hr = RegisterQueue(Queue, L"Audio", TaskId, 2, &NewTaskId);
+    ok(hr == S_OK && NewTaskId == TaskId, "another priority: 0x%lx, %lu, expected %lu\n", hr, NewTaskId, TaskId);
+    CheckTaskId(Queue, TaskId);
+    CheckPriority(Queue, 2);
+    NewTaskId = 0;
+    hr = RegisterQueue(Queue, L"Playback", 0, 0, &NewTaskId);
+    ok(hr == S_OK && NewTaskId != 0 && NewTaskId != TaskId, "another task: 0x%lx, %lu\n", hr, NewTaskId);
+    CheckClass(Queue, L"Playback");
+    CheckTaskId(Queue, NewTaskId);
+    ok(ProbeQueue(Queue) == ERROR_THREAD_ALREADY_IN_TASK, "the thread is not in the new task\n");
+    hr = UnregisterQueue(Queue);
+    ok(hr == S_OK, "unregister: 0x%lx\n", hr);
+    ok(RtwqUnlockWorkQueue(Queue) == S_OK, "RtwqUnlockWorkQueue failed\n");
+}
+
+/* Calls from rtworkq.dll fail when their bit is set, the first call has bit 0. */
+static HANDLE (WINAPI *OriginalJoin)(PCWSTR, DWORD *);
+static BOOL (WINAPI *OriginalPriority)(HANDLE, AVRT_PRIORITY);
+static LONG JoinCalls, JoinFailures, PriorityCalls, PriorityFailures;
+
+static BOOL
+CallFails(LONG *Calls, LONG Failures)
+{
+    LONG Call = InterlockedIncrement(Calls) - 1;
+
+    return Call < 31 && (Failures & (1 << Call));
+}
+
+static HANDLE WINAPI
+FailingJoin(PCWSTR Class, DWORD *TaskId)
+{
+    if (CallFails(&JoinCalls, JoinFailures))
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    return OriginalJoin(Class, TaskId);
+}
+
+static BOOL WINAPI
+FailingPriority(HANDLE Task, AVRT_PRIORITY Priority)
+{
+    if (CallFails(&PriorityCalls, PriorityFailures))
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    return OriginalPriority(Task, Priority);
+}
+
+/* The only thread of a queue fails to change its task, and in some cases also to come back. The calls are:
+   the thread that holds the old task, the change, the way back, and the next item when that failed. */
+static void
+TestFailedChange(void)
+{
+    static const struct
+    {
+        LONG Join, Priority;
+    } Failures[] =
+    {
+        { 1, 0 },   /* the task cannot be held */
+        { 2, 0 },   /* the thread cannot join */
+        { 0, 2 },   /* it joins, but the priority fails */
+        { 6, 0 },   /* it cannot join, and not come back at first */
+        { 2, 2 },   /* it cannot join, and the priority fails on the way back */
+    };
+    HMODULE Module = GetModuleHandleW(L"rtworkq.dll");
+    DWORD Queue, TaskId = 0, NewTaskId, Probe, i;
+    BOOL JoinHooked, PriorityHooked;
+    HRESULT hr;
+
+    hr = RtwqAllocateWorkQueue(RTWQ_STANDARD_WORKQUEUE, &Queue);
+    ok(hr == S_OK, "RtwqAllocateWorkQueue: 0x%lx\n", hr);
+    /* This also loads the functions, they can be imported with a delay. */
+    hr = RegisterQueue(Queue, L"Audio", 0, 1, &TaskId);
+    ok(hr == S_OK && TaskId != 0, "register: 0x%lx, %lu\n", hr, TaskId);
+
+    JoinHooked = RedirectIat(Module, "avrt.dll", "AvSetMmThreadCharacteristicsW", (ULONG_PTR)FailingJoin,
+                             (ULONG_PTR *)&OriginalJoin);
+    PriorityHooked = RedirectIat(Module, "avrt.dll", "AvSetMmThreadPriority", (ULONG_PTR)FailingPriority,
+                                 (ULONG_PTR *)&OriginalPriority);
+    for (i = 0; SUCCEEDED(hr) && JoinHooked && PriorityHooked && i < ARRAYSIZE(Failures); i++)
+    {
+        JoinCalls = PriorityCalls = 0;
+        JoinFailures = Failures[i].Join;
+        PriorityFailures = Failures[i].Priority;
+        NewTaskId = 0;
+        hr = RegisterQueue(Queue, L"Playback", 0, 2, &NewTaskId);
+        ok(hr == HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY), "case %lu: 0x%lx\n", i, hr);
+        CheckClass(Queue, L"Audio");
+        CheckTaskId(Queue, TaskId);
+        CheckPriority(Queue, 1);
+        Probe = ProbeQueue(Queue);
+        ok(Probe == ERROR_THREAD_ALREADY_IN_TASK, "case %lu: the thread is not in a task, %lu\n", i, Probe);
+        CheckTaskId(Queue, TaskId);
+
+        /* The identifier still belongs to the task: joining it does not make a new one. */
+        JoinFailures = PriorityFailures = 0;
+        NewTaskId = 0;
+        hr = RegisterQueue(Queue, L"Audio", TaskId, 1, &NewTaskId);
+        ok(hr == S_OK && NewTaskId == TaskId, "case %lu: 0x%lx, task %lu, expected %lu\n", i, hr, NewTaskId, TaskId);
+    }
+    if (JoinHooked)
+        RestoreIat(Module, "avrt.dll", "AvSetMmThreadCharacteristicsW", (ULONG_PTR)OriginalJoin);
+    if (PriorityHooked)
+        RestoreIat(Module, "avrt.dll", "AvSetMmThreadPriority", (ULONG_PTR)OriginalPriority);
+
+    hr = UnregisterQueue(Queue);
+    ok(hr == S_OK, "unregister: 0x%lx\n", hr);
+    ok(ProbeQueue(Queue) == ERROR_SUCCESS, "the thread is still in a task\n");
+    ok(RtwqUnlockWorkQueue(Queue) == S_OK, "RtwqUnlockWorkQueue failed\n");
+}
+
+static void
 TestPrivateQueue(void)
 {
     DWORD Queue, SecondQueue, TaskId, SecondTaskId, Length;
@@ -263,6 +449,11 @@ TestPlatform(void)
     hr = RtwqRegisterPlatformWithMMCSS(L"No such task", &TaskId, 0);
     ok(FAILED(hr), "unknown class: 0x%lx\n", hr);
     CheckClass(StandardQueue, L"");
+    TaskId = 0;
+    hr = RtwqRegisterPlatformWithMMCSS(L"Audio", &TaskId, 100);
+    ok(FAILED(hr), "priority 100: 0x%lx\n", hr);
+    CheckClass(StandardQueue, L"");
+    CheckPriority(StandardQueue, 0);
 }
 
 START_TEST(WorkQueueMMCSS)
@@ -273,6 +464,8 @@ START_TEST(WorkQueueMMCSS)
     ok(hr == S_OK, "RtwqStartup: 0x%lx\n", hr);
 
     TestPrivateQueue();
+    TestRefusedRequests();
+    TestFailedChange();
     TestPlatform();
 
     hr = RtwqShutdown();

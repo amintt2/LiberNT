@@ -8,7 +8,10 @@
 struct mmcss_thread
 {
     HANDLE handle;
+    DWORD taskid;
     LONG generation;
+    /* Holds the task of the queue while this thread is not in it. */
+    HANDLE keeper, keeper_stop;
 };
 
 struct mmcss_request
@@ -46,6 +49,86 @@ static CRITICAL_SECTION_DEBUG platform_mmcss_critsect_debug =
 static CRITICAL_SECTION platform_mmcss_section = { &platform_mmcss_critsect_debug, -1, 0, 0, 0, 0 };
 static HANDLE platform_keeper, platform_keeper_stop;
 
+static HRESULT mmcss_set_thread_priority(HANDLE handle, LONG priority)
+{
+    return AvSetMmThreadPriority(handle, priority) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+/* A task identifier is valid only while a thread of the task exists. This thread keeps one alive and gives it to the
+   caller at once, the threads of the queues join later. It closes the stop event itself, because a thread that ends
+   cannot wait for it, and holds a reference to this module for the same reason. */
+static DWORD CALLBACK mmcss_keeper_proc(void *param)
+{
+    struct mmcss_keeper *keeper = param;
+    HANDLE stop = keeper->stop, handle;
+    HMODULE module = NULL;
+
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)mmcss_keeper_proc, &module);
+    if ((handle = AvSetMmThreadCharacteristicsW(keeper->class_name, &keeper->taskid)))
+    {
+        /* The threads of the queues cannot report a priority that is refused. */
+        if (FAILED(keeper->hr = mmcss_set_thread_priority(handle, keeper->priority)))
+        {
+            AvRevertMmThreadCharacteristics(handle);
+            handle = NULL;
+        }
+    }
+    else
+        keeper->hr = HRESULT_FROM_WIN32(GetLastError());
+    SetEvent(keeper->ready);
+
+    if (handle)
+    {
+        WaitForSingleObject(stop, INFINITE);
+        AvRevertMmThreadCharacteristics(handle);
+    }
+    CloseHandle(stop);
+    if (module)
+        FreeLibraryAndExitThread(module, 0);
+    return 0;
+}
+
+static void mmcss_stop_keeper(HANDLE thread, HANDLE stop)
+{
+    if (!thread)
+        return;
+
+    SetEvent(stop);
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+}
+
+static HRESULT mmcss_start_keeper(const WCHAR *class_name, DWORD *taskid, LONG priority, HANDLE *thread, HANDLE *stop)
+{
+    struct mmcss_keeper keeper = { class_name, *taskid, priority, E_FAIL };
+
+    *thread = NULL;
+    keeper.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    *stop = keeper.stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (keeper.ready && keeper.stop && (*thread = CreateThread(NULL, 0, mmcss_keeper_proc, &keeper, 0, NULL)))
+        WaitForSingleObject(keeper.ready, INFINITE);
+    else
+        keeper.hr = E_OUTOFMEMORY;
+    if (keeper.ready)
+        CloseHandle(keeper.ready);
+
+    if (FAILED(keeper.hr))
+    {
+        if (*thread)
+        {
+            WaitForSingleObject(*thread, INFINITE);
+            CloseHandle(*thread);
+            *thread = NULL;
+        }
+        else if (keeper.stop)
+            CloseHandle(keeper.stop);
+        return keeper.hr;
+    }
+
+    *taskid = keeper.taskid;
+    return S_OK;
+}
+
 static void mmcss_leave(struct mmcss_thread *thread)
 {
     if (thread->handle)
@@ -53,10 +136,24 @@ static void mmcss_leave(struct mmcss_thread *thread)
     thread->handle = NULL;
 }
 
+static void mmcss_release_keeper(struct mmcss_thread *thread)
+{
+    mmcss_stop_keeper(thread->keeper, thread->keeper_stop);
+    thread->keeper = thread->keeper_stop = NULL;
+}
+
 static void CALLBACK mmcss_free_thread(void *data)
 {
-    mmcss_leave(data);
-    free(data);
+    struct mmcss_thread *thread = data;
+
+    mmcss_leave(thread);
+    /* The thread ends and can hold the loader lock, which the other one needs to end: do not wait. */
+    if (thread->keeper)
+    {
+        SetEvent(thread->keeper_stop);
+        CloseHandle(thread->keeper);
+    }
+    free(thread);
 }
 
 static BOOL CALLBACK mmcss_init_fls(INIT_ONCE *once, void *param, void **context)
@@ -82,18 +179,17 @@ static struct mmcss_thread *mmcss_get_thread(void)
     return thread;
 }
 
-static void mmcss_set_thread_priority(HANDLE handle, LONG priority)
-{
-    AvSetMmThreadPriority(handle, max(AVRT_PRIORITY_VERYLOW, min(priority, AVRT_PRIORITY_CRITICAL)));
-}
-
 static HRESULT mmcss_join(struct mmcss_thread *thread, const WCHAR *class_name, DWORD *taskid, LONG priority)
 {
+    HRESULT hr;
+
     mmcss_leave(thread);
     if (!(thread->handle = AvSetMmThreadCharacteristicsW(class_name, taskid)))
         return HRESULT_FROM_WIN32(GetLastError());
-    mmcss_set_thread_priority(thread->handle, priority);
-    return S_OK;
+    if (FAILED(hr = mmcss_set_thread_priority(thread->handle, priority)))
+        mmcss_leave(thread);
+    thread->taskid = *taskid;
+    return hr;
 }
 
 static LONG mmcss_set_config(struct queue *queue, const WCHAR *class_name, DWORD taskid, LONG priority)
@@ -125,7 +221,7 @@ static void mmcss_sync_thread(struct queue *queue)
     LONG generation = ReadAcquire(&queue->mmcss.generation);
     struct mmcss_config config;
     struct mmcss_thread *thread;
-    HRESULT hr;
+    HRESULT hr = S_OK;
 
     if (!generation || !(thread = mmcss_get_thread()) || thread->generation == generation)
         return;
@@ -133,6 +229,12 @@ static void mmcss_sync_thread(struct queue *queue)
     mmcss_get_config(queue, &config);
     if (!config.class_name[0])
         mmcss_leave(thread);
+    else if (thread->handle && thread->taskid == config.taskid)
+    {
+        /* The task ends with its last thread, do not leave it for a new priority. */
+        if (FAILED(hr = mmcss_set_thread_priority(thread->handle, config.priority)))
+            WARN("Failed to set priority %ld, hr %#lx.\n", config.priority, hr);
+    }
     else
     {
         hr = mmcss_join(thread, config.class_name, &config.taskid, config.priority);
@@ -151,7 +253,14 @@ static void mmcss_sync_thread(struct queue *queue)
         if (FAILED(hr))
             WARN("Failed to join %s, hr %#lx.\n", debugstr_w(config.class_name), hr);
     }
+    /* Try again before the next item. */
+    if (FAILED(hr))
+    {
+        thread->generation = 0;
+        return;
+    }
     thread->generation = config.generation;
+    mmcss_release_keeper(thread);
 }
 
 /* Serial queues have no threads, find the pool that runs their items. */
@@ -207,17 +316,31 @@ static HRESULT WINAPI mmcss_request_GetParameters(IRtwqAsyncCallback *iface, DWO
 static HRESULT mmcss_request_register(struct mmcss_request *request, struct queue *queue, struct mmcss_thread *thread)
 {
     struct mmcss_config config;
-    HRESULT hr = S_OK;
+    HRESULT hr;
 
     mmcss_get_config(queue, &config);
-    if (thread->handle && request->taskid && request->taskid == config.taskid
+    if (thread->handle && request->taskid && request->taskid == thread->taskid
             && !lstrcmpiW(request->class_name, config.class_name))
-        mmcss_set_thread_priority(thread->handle, request->priority);
+    {
+        if (FAILED(hr = mmcss_set_thread_priority(thread->handle, request->priority)))
+            return hr;
+    }
     else
+    {
+        /* This can be the last thread of its task, and the task would end when it leaves. Hold the task until this
+           thread is in the new one or back in the old one. */
+        if (thread->handle && thread->taskid == config.taskid && !thread->keeper
+                && FAILED(hr = mmcss_start_keeper(config.class_name, &config.taskid, config.priority,
+                &thread->keeper, &thread->keeper_stop)))
+            return hr;
         hr = mmcss_join(thread, request->class_name, &request->taskid, request->priority);
+    }
 
     if (SUCCEEDED(hr))
+    {
         thread->generation = mmcss_set_config(queue, request->class_name, request->taskid, request->priority);
+        mmcss_release_keeper(thread);
+    }
     else
     {
         thread->generation = 0;
@@ -245,6 +368,7 @@ static HRESULT WINAPI mmcss_request_Invoke(IRtwqAsyncCallback *iface, IRtwqAsync
         {
             mmcss_leave(thread);
             thread->generation = mmcss_set_config(queue, L"", 0, 0);
+            mmcss_release_keeper(thread);
         }
     }
 
@@ -331,38 +455,6 @@ static HRESULT mmcss_finish_request(IRtwqAsyncResult *result, BOOL enable, DWORD
     return hr;
 }
 
-/* A task identifier is valid only while a thread of the task exists. This thread keeps the one of the platform alive
-   and gives it to the caller at once, the threads of the queues join before their next item. */
-static DWORD CALLBACK mmcss_keeper_proc(void *param)
-{
-    struct mmcss_keeper *keeper = param;
-    HANDLE stop = keeper->stop, handle;
-
-    if ((handle = AvSetMmThreadCharacteristicsW(keeper->class_name, &keeper->taskid)))
-        keeper->hr = S_OK;
-    else
-        keeper->hr = HRESULT_FROM_WIN32(GetLastError());
-    SetEvent(keeper->ready);
-
-    if (handle)
-    {
-        WaitForSingleObject(stop, INFINITE);
-        AvRevertMmThreadCharacteristics(handle);
-    }
-    return 0;
-}
-
-static void mmcss_stop_keeper(HANDLE thread, HANDLE stop)
-{
-    if (!thread)
-        return;
-
-    SetEvent(stop);
-    WaitForSingleObject(thread, INFINITE);
-    CloseHandle(thread);
-    CloseHandle(stop);
-}
-
 static void mmcss_set_platform_config(const WCHAR *class_name, DWORD taskid, LONG priority)
 {
     unsigned int i;
@@ -381,35 +473,19 @@ static void mmcss_set_platform_config(const WCHAR *class_name, DWORD taskid, LON
 
 static HRESULT mmcss_register_platform(const WCHAR *class_name, DWORD *taskid, LONG priority)
 {
-    struct mmcss_keeper keeper = { class_name, *taskid, priority, E_FAIL };
-    HANDLE thread = NULL;
+    HANDLE thread, stop;
+    HRESULT hr;
 
-    keeper.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
-    keeper.stop = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (keeper.ready && keeper.stop && (thread = CreateThread(NULL, 0, mmcss_keeper_proc, &keeper, 0, NULL)))
-        WaitForSingleObject(keeper.ready, INFINITE);
-    else
-        keeper.hr = E_OUTOFMEMORY;
-    if (keeper.ready)
-        CloseHandle(keeper.ready);
-
-    if (FAILED(keeper.hr))
-    {
-        if (thread)
-            mmcss_stop_keeper(thread, keeper.stop);
-        else if (keeper.stop)
-            CloseHandle(keeper.stop);
-        return keeper.hr;
-    }
+    if (FAILED(hr = mmcss_start_keeper(class_name, taskid, priority, &thread, &stop)))
+        return hr;
 
     EnterCriticalSection(&platform_mmcss_section);
     mmcss_stop_keeper(platform_keeper, platform_keeper_stop);
     platform_keeper = thread;
-    platform_keeper_stop = keeper.stop;
-    mmcss_set_platform_config(class_name, keeper.taskid, priority);
+    platform_keeper_stop = stop;
+    mmcss_set_platform_config(class_name, *taskid, priority);
     LeaveCriticalSection(&platform_mmcss_section);
 
-    *taskid = keeper.taskid;
     return S_OK;
 }
 
