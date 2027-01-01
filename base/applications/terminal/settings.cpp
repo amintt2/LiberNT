@@ -678,26 +678,28 @@ LastWrite()
     return data.ftLastWriteTime;
 }
 
-static bool ReadFileText(const std::wstring &path, std::string &text)
+static DWORD ReadFileText(const std::wstring &path, std::string &text)
 {
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     LARGE_INTEGER size;
-    DWORD read = 0;
+    DWORD read = 0, error = ERROR_SUCCESS;
 
     if (file == INVALID_HANDLE_VALUE)
-        return false;
-    if (!GetFileSizeEx(file, &size) || size.QuadPart > 16 * 1024 * 1024)
+        return GetLastError();
+    if (!GetFileSizeEx(file, &size))
+        error = GetLastError();
+    else if (size.QuadPart > 16 * 1024 * 1024)
+        error = ERROR_FILE_TOO_LARGE;
+    else
     {
-        CloseHandle(file);
-        return false;
+        text.resize((size_t)size.QuadPart);
+        if (!text.empty() && !ReadFile(file, &text[0], (DWORD)text.size(), &read, NULL))
+            error = GetLastError();
+        text.resize(read);
     }
-    text.resize((size_t)size.QuadPart);
-    if (!text.empty() && !ReadFile(file, &text[0], (DWORD)text.size(), &read, NULL))
-        read = 0;
     CloseHandle(file);
-    text.resize(read);
-    return true;
+    return error;
 }
 
 static void CreateParentDirectories(const std::wstring &path)
@@ -722,14 +724,30 @@ LoadFrom(const std::wstring &path, const DetectedPrograms &found, std::wstring *
     std::string text;
     Json::Value root;
     int line = 0;
+    DWORD status;
 
     if (error)
         error->clear();
-    if (!ReadFileText(path, text))
+    status = ReadFileText(path, text);
+    if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND)
     {
-        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
-            ChooseDefaultProfile(defaults);
-        SaveTo(path, defaults, NULL);
+        settings = defaults;
+        ChooseDefaultProfile(settings);
+        status = WriteTo(path, settings, false);
+        if (status == ERROR_SUCCESS)
+            return settings;
+        if (status != ERROR_ALREADY_EXISTS && status != ERROR_FILE_EXISTS)
+        {
+            if (error)
+                *error = L"settings.json cannot be created; the defaults are in use.";
+            return defaults;
+        }
+        status = ReadFileText(path, text);
+    }
+    if (status != ERROR_SUCCESS)
+    {
+        if (error)
+            *error = L"settings.json cannot be read; the defaults are in use and the file is unchanged.";
         return defaults;
     }
     if (!Json::Parse(text, root, &line) || !root.IsObject())
@@ -847,11 +865,15 @@ LoadFrom(const std::wstring &path, const DetectedPrograms &found, std::wstring *
 bool
 Save(const Settings &settings, std::wstring *error)
 {
-    return SaveTo(FilePath(), settings, error);
+    if (WriteTo(FilePath(), settings, true) == ERROR_SUCCESS)
+        return true;
+    if (error)
+        *error = L"The settings file cannot be written.";
+    return false;
 }
 
-bool
-SaveTo(const std::wstring &path, const Settings &settings, std::wstring *error)
+DWORD
+WriteTo(const std::wstring &path, const Settings &settings, bool replace)
 {
     Json::Value root = Json::Value::MakeObject();
     Json::Value profiles = Json::Value::MakeArray();
@@ -860,8 +882,7 @@ SaveTo(const std::wstring &path, const Settings &settings, std::wstring *error)
     std::wstring temporary;
     std::string text;
     HANDLE file;
-    DWORD written = 0;
-    BOOL ok;
+    DWORD written = 0, status = ERROR_SUCCESS;
 
     root.Set(U"defaultProfile", Str(settings.DefaultProfile));
     root.Set(U"theme", Str(settings.Theme == ThemeMode::Light ? L"light" : settings.Theme == ThemeMode::Dark ? L"dark" : L"system"));
@@ -912,24 +933,23 @@ SaveTo(const std::wstring &path, const Settings &settings, std::wstring *error)
 
     text = Json::Write(root);
     CreateParentDirectories(path);
-    temporary = path + L".tmp";
-    file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    temporary = path + L"." + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
+    file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE)
     {
-        if (error)
-            *error = L"The settings file cannot be written.";
-        return false;
+        status = GetLastError();
+        return status == ERROR_FILE_EXISTS ? ERROR_SHARING_VIOLATION : status;
     }
-    ok = WriteFile(file, text.data(), (DWORD)text.size(), &written, NULL) && written == text.size();
+    if (!WriteFile(file, text.data(), (DWORD)text.size(), &written, NULL))
+        status = GetLastError();
+    else if (written != text.size())
+        status = ERROR_WRITE_FAULT;
     CloseHandle(file);
-    if (!ok || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
-    {
+    if (status == ERROR_SUCCESS && !MoveFileExW(temporary.c_str(), path.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0))
+        status = GetLastError();
+    if (status != ERROR_SUCCESS)
         DeleteFileW(temporary.c_str());
-        if (error)
-            *error = L"The settings file cannot be written.";
-        return false;
-    }
-    return true;
+    return status;
 }
 
 std::wstring
