@@ -1,5 +1,5 @@
 add_executable(d3d9_apitest adapter_identity.c create9on12ex.c createflags.c createwindow.c d3dx_imports.c exmodes.c hal_render.c hardening.c lockable.c presentparams.c swapchain_resize.c updatetexture.c testlist.c)
-target_link_libraries(d3d9_apitest wine)
+target_link_libraries(d3d9_apitest dxguid wine)
 set_module_type(d3d9_apitest win32cui)
 add_importlibs(d3d9_apitest d3d9 gdi32 user32 msvcrt kernel32)
 add_rostests_file(TARGET d3d9_apitest)
