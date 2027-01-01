@@ -2040,7 +2040,7 @@ typedef struct _NDIS_CALL_MANAGER_CHARACTERISTICS {
 
 /* Call Manager clients */
 
-typedef VOID (*CL_OPEN_AF_COMPLETE_HANDLER)(
+typedef VOID (NTAPI *CL_OPEN_AF_COMPLETE_HANDLER)(
   IN NDIS_STATUS Status,
   IN NDIS_HANDLE ProtocolAfContext,
   IN NDIS_HANDLE NdisAfHandle);
