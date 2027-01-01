@@ -123,7 +123,14 @@ interface IAntimalware2 : IAntimalware
         [out] AMSI_RESULT *pResult);
 }
 
-cpp_quote("DEFINE_GUID(CLSID_Antimalware, 0xfdb00e52, 0xa214, 0x4aa1, 0x8f, 0xba, 0x43, 0x57, 0xbb, 0x00, 0x72, 0xec);")
+[
+    uuid(fdb00e52-a214-4aa1-8fba-4357bb0072ec)
+]
+coclass Antimalware
+{
+    [default] interface IAntimalware;
+}
+
 cpp_quote("DECLARE_HANDLE(HAMSICONTEXT);")
 cpp_quote("DECLARE_HANDLE(HAMSISESSION);")
 cpp_quote("HRESULT WINAPI AmsiInitialize(LPCWSTR appName, HAMSICONTEXT *amsiContext);")
