@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     AntialiasPixelOffset.c
     ClearTypeText.c
+    Effects.c
     EncoderParameters.c
     FontFamilyName.c
     SourceCopyLines.c

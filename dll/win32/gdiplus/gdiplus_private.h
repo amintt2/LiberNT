@@ -434,8 +434,16 @@ typedef struct CGpEffect{
         struct ColorBalanceParams balance;
         struct LevelsParams levels;
         struct ColorCurveParams curve;
+#ifdef __LIBERNT__
+        struct SharpenParams sharpen;
+#endif
     } params;
 } CGpEffect;
+
+#ifdef __LIBERNT__
+extern GpStatus draw_image_effect(GpGraphics *graphics, GpBitmap *bitmap, const GpRectF *src_rect, GpUnit src_unit,
+    GDIPCONST GpMatrix *transform, const CGpEffect *effect, GpImageAttributes *attributes);
+#endif
 
 struct GpImage{
     IWICBitmapDecoder *decoder;
