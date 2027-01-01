@@ -33,6 +33,7 @@ list(APPEND SOURCE
     FileStoreOpen.c
     FindOIDInfo.c
     GeneralizedTime.c
+    MalformedValues.c
     MessageKeys.c
     NameToStr.c
     ObjectIdentifier.c

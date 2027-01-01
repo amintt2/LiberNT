@@ -1827,7 +1827,11 @@ static BOOL CRYPT_KeyUsageValid(CertificateChainEngine *engine,
              * bit, which is always in the least significant byte of the
              * key usage bits.
              */
+#ifdef __LIBERNT__
+            usageBits = usage.cbData ? usage.pbData[usage.cbData - 1] : 0;
+#else
             usageBits = usage.pbData[usage.cbData - 1];
+#endif
         }
     }
     if (isCA)

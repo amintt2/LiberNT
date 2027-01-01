@@ -53,6 +53,7 @@ extern void func_SystemStoreLowIntegrityChild(void);
 extern void func_SystemStoreMissing(void);
 extern void func_SystemStoreReadOnly(void);
 
+extern void func_MalformedValues(void);
 extern void func_MessageKeys(void);
 const struct test winetest_testlist[] =
 {
@@ -107,6 +108,7 @@ const struct test winetest_testlist[] =
     { "SystemStoreMissing", func_SystemStoreMissing },
     { "SystemStoreReadOnly", func_SystemStoreReadOnly },
 
+    { "MalformedValues", func_MalformedValues },
     { "MessageKeys", func_MessageKeys },
     { 0, 0 }
 };
