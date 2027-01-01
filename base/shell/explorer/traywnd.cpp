@@ -20,6 +20,7 @@
 #include "searchbar.h"
 #include <dwmapi.h>
 #include <libernt/dwmframe.h>
+#include "refreshtick.h"
 #include <libernt/shelltoast.h>
 #include <libernt/windowrefit.h>
 
@@ -31,6 +32,7 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define TWM_SETDOCKPROGRESS   (WM_APP + 0x105)
 #define TWM_HOLDDOCKBAND      (WM_APP + 0x106)
 #define TWM_SETDOCKLUMA       (WM_APP + 0x107)
+#define TWM_AUTOHIDETICK      (WM_APP + 0x10A)
 
 #define TIMER_ID_AUTOHIDE 1
 #define TIMER_ID_MOUSETRACK 2
@@ -52,26 +54,56 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define AUTOHIDE_SHOWN 2
 #define AUTOHIDE_HIDING 3
 
-/* Where the bar was when it began to come or to go, and when that was */
+/* Where the bar was when it began to come or to go, and when that was. It moves on every refresh of its monitor;
+ * the timer waits before that, and ends the movement if the refreshes do not come */
 struct AUTOHIDE_SLIDE
 {
     SIZE From;
-    ULONGLONG Start;
+    LONGLONG Start;
+    REFRESH_TICK *Tick;
 
-    void Begin(SIZE Offset, UINT Wait)
+    static LONGLONG Now()
     {
-        From = Offset;
-        Start = GetTickCount64() + Wait;
+        LARGE_INTEGER Counter, Frequency;
+
+        QueryPerformanceCounter(&Counter);
+        QueryPerformanceFrequency(&Frequency);
+        return Counter.QuadPart / Frequency.QuadPart * 1000000 + Counter.QuadPart % Frequency.QuadPart * 1000000 / Frequency.QuadPart;
     }
 
-    BOOL Step(SIZE To, MOTION_ACTION Action, SIZE *Offset) const
+    void Begin(HWND hWnd, SIZE Offset, UINT Wait)
     {
-        ULONGLONG Now = GetTickCount64(), Elapsed = Now > Start ? Now - Start : 0;
+        RefreshTickStop(&Tick);
+        From = Offset;
+        Start = Now() + Wait * 1000LL;
+        SetTimer(hWnd, TIMER_ID_AUTOHIDE, max(Wait, (UINT)AUTOHIDE_INTERVAL_ANIMATING), NULL);
+    }
+
+    /* A hidden bar lies mostly on the next monitor, so the caller names the one it belongs to */
+    BOOL Step(HWND hWnd, HMONITOR Monitor, SIZE To, MOTION_ACTION Action, SIZE *Offset)
+    {
+        LONGLONG Elapsed = max(0LL, Now() - Start);
         UINT Length = ShellMotion(Action).Length;
 
-        Offset->cx = MotionBetween(From.cx, To.cx, Elapsed, Length);
-        Offset->cy = MotionBetween(From.cy, To.cy, Elapsed, Length);
-        return Elapsed >= Length;
+        Offset->cx = MotionBetween(From.cx, To.cx, Elapsed, Length * 1000ULL);
+        Offset->cy = MotionBetween(From.cy, To.cy, Elapsed, Length * 1000ULL);
+        if (Elapsed >= Length * 1000LL)
+        {
+            Stop(hWnd);
+            return TRUE;
+        }
+        if (Tick != NULL && Tick->Monitor != Monitor)
+            RefreshTickStop(&Tick);
+        if (Tick == NULL)
+            Tick = RefreshTickStart(hWnd, Monitor, TWM_AUTOHIDETICK);
+        SetTimer(hWnd, TIMER_ID_AUTOHIDE, Tick != NULL ? Length + AUTOHIDE_INTERVAL_ANIMATING : AUTOHIDE_INTERVAL_ANIMATING, NULL);
+        return FALSE;
+    }
+
+    void Stop(HWND hWnd)
+    {
+        RefreshTickStop(&Tick);
+        KillTimer(hWnd, TIMER_ID_AUTOHIDE);
     }
 };
 
@@ -1174,6 +1206,15 @@ class CSecondaryTrayWindow :
         return max(0, Reach - GetSystemMetrics(IsEdgeHorizontal() ? SM_CYSIZEFRAME : SM_CXSIZEFRAME));
     }
 
+    /* NULL when the display has gone or changed: the update that follows closes this taskbar */
+    HMONITOR GetAssignedMonitor() const
+    {
+        HMONITOR hMonitor = MonitorFromRect(&m_rcMonitor, MONITOR_DEFAULTTONULL);
+        MONITORINFO mi = { sizeof(mi) };
+
+        return GetMonitorInfoW(hMonitor, &mi) && EqualRect(&mi.rcMonitor, &m_rcMonitor) ? hMonitor : NULL;
+    }
+
     /* A taskbar that hides slides past its edge of the display */
     POINT GetHideShift() const
     {
@@ -1252,8 +1293,14 @@ class CSecondaryTrayWindow :
         SIZE Offset = { 0, m_HideOffset };
 
         m_HideState = State;
-        m_HideSlide.Begin(Offset, Wait);
-        SetTimer(TIMER_ID_AUTOHIDE, max(Wait, (UINT)AUTOHIDE_INTERVAL_ANIMATING), NULL);
+        m_HideSlide.Begin(m_hWnd, Offset, Wait);
+    }
+
+    LRESULT OnAutoHideTick(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        if (RefreshTickTake(m_HideSlide.Tick, lParam))
+            StepAutoHide();
+        return 0;
     }
 
     VOID StepAutoHide()
@@ -1261,15 +1308,13 @@ class CSecondaryTrayWindow :
         SIZE Offset = { 0, m_HideOffset }, Hidden = { 0, GetHideLimit() }, Shown = { 0, 0 };
 
         ATLASSERT(m_bAutoHide);
-        if (m_HideState == AUTOHIDE_HIDING && m_HideSlide.Step(Hidden, MotionTaskbarHide, &Offset))
+        if (m_HideState == AUTOHIDE_HIDING && m_HideSlide.Step(m_hWnd, GetAssignedMonitor(), Hidden, MotionTaskbarHide, &Offset))
             m_HideState = AUTOHIDE_HIDDEN;
-        else if (m_HideState == AUTOHIDE_SHOWING && m_HideSlide.Step(Shown, MotionTaskbarShow, &Offset))
+        else if (m_HideState == AUTOHIDE_SHOWING && m_HideSlide.Step(m_hWnd, GetAssignedMonitor(), Shown, MotionTaskbarShow, &Offset))
             m_HideState = AUTOHIDE_SHOWN;
         m_HideOffset = Offset.cy;
         if (m_HideState == AUTOHIDE_HIDDEN || m_HideState == AUTOHIDE_SHOWN)
-            KillTimer(TIMER_ID_AUTOHIDE);
-        else
-            SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
+            m_HideSlide.Stop(m_hWnd);
         PlaceWindow();
         if (m_ClockPanel.m_hWnd != NULL)
             AlignClockPanel();
@@ -1697,6 +1742,7 @@ public:
           m_Edge(ABE_BOTTOM),
           m_HideState(AUTOHIDE_SHOWN),
           m_HideOffset(0),
+          m_HideSlide(),
           m_bAutoHide(FALSE),
           m_bLowered(FALSE)
     {
@@ -1784,7 +1830,7 @@ public:
             m_bAutoHide = bAutoHide;
             m_HideState = AUTOHIDE_SHOWN;
             m_HideOffset = 0;
-            KillTimer(TIMER_ID_AUTOHIDE);
+            m_HideSlide.Stop(m_hWnd);
             if (bAutoHide)
                 SetTimer(TIMER_ID_MOUSETRACK, MOUSETRACK_INTERVAL, NULL);
             else
@@ -1887,6 +1933,7 @@ public:
 
     LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
+        m_HideSlide.Stop(m_hWnd);
         if (m_Theme)
             CloseThemeData(m_Theme);
         m_Theme = NULL;
@@ -2089,6 +2136,7 @@ public:
     BEGIN_MSG_MAP(CSecondaryTrayWindow)
         MESSAGE_HANDLER(WM_CREATE, OnCreate)
         MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
+        MESSAGE_HANDLER(TWM_AUTOHIDETICK, OnAutoHideTick)
         MESSAGE_HANDLER(WM_SIZE, OnSize)
         MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBackground)
         MESSAGE_HANDLER(WM_THEMECHANGED, OnThemeChanged)
@@ -2489,6 +2537,7 @@ public:
         ZeroMemory(&m_TraySize, sizeof(m_TraySize));
         m_WasStrip = FALSE;
         ZeroMemory(&m_AutoHideOffset, sizeof(m_AutoHideOffset));
+        ZeroMemory(&m_AutoHideSlide, sizeof(m_AutoHideSlide));
         ZeroMemory(&m_MouseTrackingInfo, sizeof(m_MouseTrackingInfo));
     }
 
@@ -4572,8 +4621,14 @@ ChangePos:
     void BeginAutoHideSlide(UINT State, UINT Wait)
     {
         m_AutoHideState = State;
-        m_AutoHideSlide.Begin(m_AutoHideOffset, Wait);
-        SetTimer(TIMER_ID_AUTOHIDE, max(Wait, (UINT)AUTOHIDE_INTERVAL_ANIMATING), NULL);
+        m_AutoHideSlide.Begin(m_hWnd, m_AutoHideOffset, Wait);
+    }
+
+    LRESULT OnAutoHideTick(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        if (RefreshTickTake(m_AutoHideSlide.Tick, lParam))
+            ProcessAutoHide();
+        return 0;
     }
 
     void ProcessAutoHide()
@@ -4584,17 +4639,15 @@ ChangePos:
         SIZE Hidden = { m_Position == ABE_LEFT ? -w : m_Position == ABE_RIGHT ? w : 0,
                         m_Position == ABE_TOP ? -h : m_Position == ABE_BOTTOM ? h : 0 };
 
-        if (m_AutoHideState == AUTOHIDE_HIDING && m_AutoHideSlide.Step(Hidden, MotionTaskbarHide, &m_AutoHideOffset))
+        if (m_AutoHideState == AUTOHIDE_HIDING && m_AutoHideSlide.Step(m_hWnd, m_Monitor, Hidden, MotionTaskbarHide, &m_AutoHideOffset))
             m_AutoHideState = AUTOHIDE_HIDDEN;
-        else if (m_AutoHideState == AUTOHIDE_SHOWING && m_AutoHideSlide.Step(Shown, MotionTaskbarShow, &m_AutoHideOffset))
+        else if (m_AutoHideState == AUTOHIDE_SHOWING && m_AutoHideSlide.Step(m_hWnd, m_Monitor, Shown, MotionTaskbarShow, &m_AutoHideOffset))
             m_AutoHideState = AUTOHIDE_SHOWN;
         else if (m_AutoHideState == AUTOHIDE_HIDDEN)
             m_AutoHideOffset = Hidden;
 
         if (m_AutoHideState == AUTOHIDE_HIDDEN || m_AutoHideState == AUTOHIDE_SHOWN)
-            KillTimer(TIMER_ID_AUTOHIDE);
-        else
-            SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
+            m_AutoHideSlide.Stop(m_hWnd);
 
         SetWindowPos(NULL, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER);
     }
@@ -5693,6 +5746,7 @@ ChangePos:
 
     LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
+        m_AutoHideSlide.Stop(m_hWnd);
         HookDockSolid(FALSE);
         DestroySecondaryTrays();
         TrayFlyouts_Destroy();
@@ -6904,6 +6958,7 @@ HandleTrayContextMenu:
         MESSAGE_HANDLER(WM_SIZE, OnSize)
         MESSAGE_HANDLER(WM_CREATE, OnCreate)
         MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
+        MESSAGE_HANDLER(TWM_AUTOHIDETICK, OnAutoHideTick)
         MESSAGE_HANDLER(WM_ENDSESSION, OnEndSession)
         MESSAGE_HANDLER(WM_NCHITTEST, OnNcHitTest)
         MESSAGE_HANDLER(WM_COMMAND, OnCommand)
@@ -7114,6 +7169,7 @@ protected:
     {
         g_TaskbarSettings.sr.AutoHide = bAutoHide;
         ZeroMemory(&m_AutoHideOffset, sizeof(m_AutoHideOffset));
+        m_AutoHideSlide.Stop(m_hWnd);
 
         m_AutoHideState = AUTOHIDE_SHOWN;
         if (bAutoHide)

@@ -50,3 +50,5 @@ It can override one with `menu-open-`, `window-open-` or `window-close-` followe
 ## Refresh rate
 
 An animation steps once per refresh of the monitor it is on. `DWM_FRAME_HEADER.Rates` lists the monitors with their rates. dwm paces each frame by the fastest monitor that the frame before it changed, and does not present a monitor on which nothing changed. When two monitors with different rates change at the same time, the slower one can hold the faster one back.
+
+The taskbar that hides itself moves its own window. While it moves, a pool thread waits for the vertical blank of its monitor and posts one message per refresh (`base/shell/explorer/refreshtick.h`). At rest there is no thread and no timer.

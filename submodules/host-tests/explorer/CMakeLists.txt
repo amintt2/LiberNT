@@ -8,7 +8,7 @@ enable_language(CXX)
 set(atl INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/include ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/atl
     DEFINES _ATL_NO_EXCEPTIONS)
 
-foreach(Name traywnd_nccalcsize display_work_area plasma_shadow_teardown trayclock_minute plasma_date)
+foreach(Name traywnd_nccalcsize display_work_area plasma_shadow_teardown trayclock_minute plasma_date taskbar_shared_edge)
     host_c_test(NAME explorer.${Name} SOURCE t_${Name}.cpp COMPONENT explorer ${atl} OPTIONS -fno-access-control)
 host_c_test(NAME explorer.hidden_taskbar_monitor SOURCE t_hidden_taskbar_monitor.cpp COMPONENT explorer
             INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/include ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/atl
@@ -40,6 +40,7 @@ host_c_test(NAME explorer.volume_capture SOURCE t_volume_capture.cpp COMPONENT e
 add_executable(systemsettings_network_rows t_network_rows.cpp)
 add_test(NAME systemsettings.network_rows COMMAND systemsettings_network_rows)
 
+host_c_test(NAME explorer.refresh_tick SOURCE t_refresh_tick.cpp COMPONENT explorer)
 host_c_test(NAME explorer.tray_icon_alpha SOURCE t_tray_icon_alpha.c)
 add_executable(explorer_task_layout t_task_layout.c)
 target_include_directories(explorer_task_layout PRIVATE ${LIBERNT_HOST_SOURCE_ROOT})
