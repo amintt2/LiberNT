@@ -188,32 +188,38 @@ IsInk(COLORREF Color, COLORREF Back)
                                        abs(GetBValue(Color) - GetBValue(Back)) > 60;
 }
 
-/* The first column of an image with ink, when it is drawn on the colour of the list */
+/* The first column with ink of the text file icon, read from its file and drawn on the colour of the list */
 static LONG
-ImageInk(HIMAGELIST Icons, INT Image, COLORREF Back)
+TextIconInk(INT Size, COLORREF Back)
 {
-    typedef BOOL(WINAPI * PFN_DRAW)(HIMAGELIST, INT, HDC, INT, INT, UINT);
-    PFN_DRAW pDraw = (PFN_DRAW)GetProcAddress(GetModuleHandleW(L"comctl32.dll"), "ImageList_Draw");
     HDC Screen = GetDC(NULL), Memory = CreateCompatibleDC(Screen);
-    HBITMAP Bitmap = CreateCompatibleBitmap(Screen, 256, 256);
+    HBITMAP Bitmap = CreateCompatibleBitmap(Screen, Size, Size);
     HGDIOBJ Old = SelectObject(Memory, Bitmap);
     HBRUSH Fill = CreateSolidBrush(Back);
-    RECT Square = { 0, 0, 256, 256 };
+    RECT Square = { 0, 0, Size, Size };
+    WCHAR File[MAX_PATH] = L"";
+    SHFILEINFOW Info = { 0 };
+    HICON Icon = NULL;
     LONG Ink = -1;
 
+    ok(SHGetFileInfoW(L"a.txt", FILE_ATTRIBUTE_NORMAL, &Info, sizeof(Info), SHGFI_ICONLOCATION | SHGFI_USEFILEATTRIBUTES) != 0,
+       "Text files have no icon location\n");
+    ExpandEnvironmentStringsW(Info.szDisplayName, File, _countof(File));
+    PrivateExtractIconsW(File, Info.iIcon, Size, Size, &Icon, NULL, 1, LR_COPYFROMRESOURCE);
+    ok(Icon != NULL, "The icon %d of \"%ls\" was not read\n", Info.iIcon, File);
     FillRect(Memory, &Square, Fill);
     DeleteObject(Fill);
-    if (Icons && pDraw && pDraw(Icons, Image, Memory, 0, 0, ILD_TRANSPARENT))
+    ok(Icon && DrawIconEx(Memory, 0, 0, Icon, Size, Size, 0, NULL, DI_NORMAL), "The text file icon was not drawn\n");
+    for (LONG X = 0; X < Size && Ink < 0; X++)
     {
-        for (LONG X = 0; X < Square.right && Ink < 0; X++)
+        for (LONG Y = 0; Y < Size && Ink < 0; Y++)
         {
-            for (LONG Y = 0; Y < Square.bottom && Ink < 0; Y++)
-            {
-                if (IsInk(GetPixel(Memory, X, Y), Back))
-                    Ink = X;
-            }
+            if (IsInk(GetPixel(Memory, X, Y), Back))
+                Ink = X;
         }
     }
+    if (Icon)
+        DestroyIcon(Icon);
     SelectObject(Memory, Old);
     DeleteObject(Bitmap);
     DeleteDC(Memory);
@@ -228,7 +234,6 @@ CheckRows(IShellView *View, HWND List, COLORREF Back)
     PFN_FLUSH pFlush = (PFN_FLUSH)GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmFlush");
     const UINT Dpi = GetDpiForWindow(List) ? GetDpiForWindow(List) : 96;
     RECT First = { LVIR_BOUNDS }, Second = { LVIR_BOUNDS };
-    LVITEMW Icon = { LVIF_IMAGE };
     LONG Left = -1, Ink;
     HDC Dc;
 
@@ -257,10 +262,9 @@ CheckRows(IShellView *View, HWND List, COLORREF Back)
         }
     }
     ReleaseDC(List, Dc);
-    /* The images of the rows hold the 20 pixel icon at 26, and the icon has an edge of its own that is too faint for ink */
-    SendMessageW(List, LVM_GETITEMW, 0, (LPARAM)&Icon);
-    Ink = ImageInk((HIMAGELIST)SendMessageW(List, LVM_GETIMAGELIST, LVSIL_SMALL, 0), Icon.iImage, Back) - MulDiv(26, Dpi, 96);
-    ok(Ink >= 0 && Ink < MulDiv(10, Dpi, 96), "The icon of the first row starts %ld pixels into its square\n", Ink);
+    /* The icon has an edge of its own that is too faint for ink */
+    Ink = TextIconInk(MulDiv(20, Dpi, 96), Back);
+    ok(Ink >= 0, "The text file icon has no ink\n");
     ok(Left == MulDiv(28, Dpi, 96) + Ink, "The first row draws from %ld instead of the 28 pixel padding and %ld of the icon\n",
        Left, Ink);
 
