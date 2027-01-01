@@ -22,6 +22,7 @@
 #include "wine/list.h"
 
 #include "rpc_binding.h"
+#include "rpc_assoc.h"
 #include "rpc_server.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(rpc);
@@ -100,6 +101,7 @@ RPC_STATUS WINAPI RpcBindingCreateW(RPC_BINDING_HANDLE_TEMPLATE_V1_W *template,
     RpcStringFreeW(&string);
     if (status)
         return status;
+    ((RpcBinding *)*binding)->fast = TRUE;
 
     status = set_template_options(*binding, template->Flags, &template->ObjectUuid, options);
     if (!status && security && security->AuthnSvc != RPC_C_AUTHN_NONE)
@@ -137,6 +139,7 @@ RPC_STATUS WINAPI RpcBindingCreateA(RPC_BINDING_HANDLE_TEMPLATE_V1_A *template,
     RpcStringFreeA(&string);
     if (status)
         return status;
+    ((RpcBinding *)*binding)->fast = TRUE;
 
     status = set_template_options(*binding, template->Flags, &template->ObjectUuid, options);
     if (!status && security && security->AuthnSvc != RPC_C_AUTHN_NONE)
@@ -145,6 +148,28 @@ RPC_STATUS WINAPI RpcBindingCreateA(RPC_BINDING_HANDLE_TEMPLATE_V1_A *template,
                                           security->SecurityQos);
     if (status)
         RpcBindingFree(binding);
+    return status;
+}
+
+static RPC_STATUS complete_binding(RpcBinding *binding, RPC_IF_HANDLE if_spec)
+{
+    RPC_STATUS status;
+    char *endpoint;
+
+    if (binding->Assoc)
+        return RPC_S_OK;
+    if (!binding->Endpoint || !binding->Endpoint[0])
+    {
+        status = RpcEpResolveBinding(binding, if_spec);
+        binding->endpoint_resolved = !status;
+        return status;
+    }
+
+    /* RPCRT4_ResolveBinding frees the old endpoint first */
+    if (!(endpoint = strdup(binding->Endpoint)))
+        return RPC_S_OUT_OF_MEMORY;
+    status = RPCRT4_ResolveBinding(binding, endpoint);
+    free(endpoint);
     return status;
 }
 
@@ -163,6 +188,8 @@ RPC_STATUS WINAPI RpcBindingBind(PRPC_ASYNC_STATE async, RPC_BINDING_HANDLE hand
 
     if ((status = get_client_binding(handle, &binding)))
         return status;
+    if (!binding->fast)
+        return RPC_S_WRONG_KIND_OF_BINDING;
     if (!if_spec)
         return RPC_S_INVALID_ARG;
     if (async)
@@ -171,13 +198,16 @@ RPC_STATUS WINAPI RpcBindingBind(PRPC_ASYNC_STATE async, RPC_BINDING_HANDLE hand
         return RPC_S_CANNOT_SUPPORT;
     }
 
-    if (!binding->Assoc && (status = RpcEpResolveBinding(handle, if_spec)))
+    if ((status = complete_binding(binding, if_spec)))
         return status;
 
     /* The connection goes to the pool of the association, where the first call finds it. */
+    binding->bound = TRUE;
     status = RPCRT4_OpenBinding(binding, &connection, &client_interface->TransferSyntax,
                                 &client_interface->InterfaceId, &from_cache);
-    if (!status)
+    if (status)
+        binding->bound = FALSE;
+    else
         RPCRT4_CloseBinding(binding, connection);
     return status;
 }
@@ -188,10 +218,29 @@ RPC_STATUS WINAPI RpcBindingBind(PRPC_ASYNC_STATE async, RPC_BINDING_HANDLE hand
 RPC_STATUS WINAPI RpcBindingUnbind(RPC_BINDING_HANDLE handle)
 {
     RpcBinding *binding;
+    RPC_STATUS status;
 
     TRACE("(%p)\n", handle);
 
-    return get_client_binding(handle, &binding);
+    if ((status = get_client_binding(handle, &binding)))
+        return status;
+    if (!binding->fast)
+        return RPC_S_WRONG_KIND_OF_BINDING;
+    if (!binding->bound)
+        return RPC_S_INVALID_BINDING;
+
+    /* The idle connections are closed with the last binding that uses the association. */
+    binding->bound = FALSE;
+    if (binding->Assoc)
+        RpcAssoc_Release(binding->Assoc);
+    binding->Assoc = NULL;
+    if (binding->endpoint_resolved)
+    {
+        free(binding->Endpoint);
+        binding->Endpoint = NULL;
+        binding->endpoint_resolved = FALSE;
+    }
+    return RPC_S_OK;
 }
 
 /***********************************************************************
@@ -330,9 +379,12 @@ RPC_STATUS WINAPI RpcServerInqBindingsEx(void *security, RPC_BINDING_VECTOR **ve
 {
     TRACE("(%p, %p)\n", security, vector);
 
-    /* TODO: leave out the endpoints with another security descriptor */
+    /* The endpoints do not keep their security descriptor, so none of them can be chosen by it */
     if (security)
-        FIXME("The security descriptor is ignored\n");
+    {
+        FIXME("Endpoints cannot be chosen by security descriptor\n");
+        return RPC_S_CANNOT_SUPPORT;
+    }
     return RpcServerInqBindings(vector);
 }
 
@@ -386,7 +438,7 @@ void WINAPI I_RpcSessionStrictContextHandle(void)
 RPC_STATUS WINAPI I_RpcTurnOnEEInfoPropagation(void)
 {
     FIXME("Extended error information stays in this process\n");
-    return RPC_S_OK;
+    return RPC_S_CANNOT_SUPPORT;
 }
 
 /***********************************************************************
@@ -423,68 +475,71 @@ struct notification
 {
     struct list entry;
     RpcConnection *connection;
-    RPC_ASYNC_STATE *call; /* what the routine gets: the asynchronous call, or the binding of a synchronous one */
-    RPC_NOTIFICATIONS event;
+    ULONG64 call; /* connections and bindings can have several calls; 0 if a thread outside the call subscribed */
+    RPC_ASYNC_STATE *async; /* what the routine gets: the asynchronous call, or the binding of a synchronous one */
     RPC_NOTIFICATION_TYPES type;
     RPC_ASYNC_NOTIFICATION_INFO info;
+    HANDLE handle; /* our own handle to the event, the thread or the port */
     ULONG queued;
 };
 
 struct notification_apc
 {
     PFN_RPCNOTIFICATION_ROUTINE routine;
-    RPC_ASYNC_STATE *call;
-    RPC_ASYNC_EVENT event;
+    RPC_ASYNC_STATE *async;
 };
 
 static struct list notifications = LIST_INIT(notifications);
 static SRWLOCK notifications_lock = SRWLOCK_INIT;
+
+static void free_notification(struct notification *notification)
+{
+    if (notification->handle) CloseHandle(notification->handle);
+    free(notification);
+}
 
 static void CALLBACK notification_apc_proc(ULONG_PTR param)
 {
     struct notification_apc apc = *(struct notification_apc *)param;
 
     free((void *)param);
-    apc.routine(apc.call, NULL, apc.event);
+    apc.routine(apc.async, NULL, RpcClientDisconnect);
 }
 
+/* Nothing here waits or runs code of the server, so it is done with the lock held. */
 static void send_notification(const struct notification *notification)
 {
-    RPC_ASYNC_EVENT event = notification->event == RpcNotificationCallCancel ? RpcClientCancel : RpcClientDisconnect;
     const RPC_ASYNC_NOTIFICATION_INFO *info = &notification->info;
     struct notification_apc *apc;
 
     switch (notification->type)
     {
     case RpcNotificationTypeEvent:
-        SetEvent(info->hEvent);
+        SetEvent(notification->handle);
         break;
     case RpcNotificationTypeApc:
         if (!(apc = malloc(sizeof(*apc))))
             break;
         apc->routine = info->APC.NotificationRoutine;
-        apc->call = notification->call;
-        apc->event = event;
-        if (!QueueUserAPC(notification_apc_proc, info->APC.hThread, (ULONG_PTR)apc))
+        apc->async = notification->async;
+        if (!QueueUserAPC(notification_apc_proc, notification->handle, (ULONG_PTR)apc))
             free(apc);
         break;
     case RpcNotificationTypeIoc:
-        PostQueuedCompletionStatus(info->IOC.hIOPort, info->IOC.dwNumberOfBytesTransferred,
+        PostQueuedCompletionStatus(notification->handle, info->IOC.dwNumberOfBytesTransferred,
                                    info->IOC.dwCompletionKey, info->IOC.lpOverlapped);
         break;
     case RpcNotificationTypeHwnd:
         PostMessageW(info->HWND.hWnd, info->HWND.Msg, 0, 0);
-        break;
-    case RpcNotificationTypeCallback:
-        info->NotificationRoutine(notification->call, NULL, event);
         break;
     default:
         break;
     }
 }
 
-/* Takes the next notification to send, so that callbacks run without the lock. */
-static BOOL take_disconnect_notification(RpcConnection *connection, struct notification *copy)
+/* Delivers what it can, and returns TRUE with the next routine to call without the lock. */
+static BOOL deliver_notifications(RpcConnection *connection, PFN_RPCNOTIFICATION_ROUTINE *routine,
+                                  RPC_ASYNC_STATE **async)
 {
     struct notification *notification;
     BOOL found = FALSE;
@@ -493,14 +548,17 @@ static BOOL take_disconnect_notification(RpcConnection *connection, struct notif
     connection->client_gone = TRUE;
     LIST_FOR_EACH_ENTRY(notification, &notifications, struct notification, entry)
     {
-        if (notification->connection == connection && notification->event == RpcNotificationClientDisconnect &&
-            !notification->queued)
+        if (notification->connection != connection || notification->queued)
+            continue;
+        notification->queued++;
+        if (notification->type == RpcNotificationTypeCallback)
         {
-            notification->queued++;
-            *copy = *notification;
+            *routine = notification->info.NotificationRoutine;
+            *async = notification->async;
             found = TRUE;
             break;
         }
+        send_notification(notification);
     }
     ReleaseSRWLockExclusive(&notifications_lock);
     return found;
@@ -509,13 +567,14 @@ static BOOL take_disconnect_notification(RpcConnection *connection, struct notif
 /* Called when nothing more can be read from a client. */
 void RPCRT4_NotifyClientDisconnect(RpcConnection *connection)
 {
-    struct notification copy;
+    PFN_RPCNOTIFICATION_ROUTINE routine;
+    RPC_ASYNC_STATE *async;
 
-    while (take_disconnect_notification(connection, &copy))
-        send_notification(&copy);
+    while (deliver_notifications(connection, &routine, &async))
+        routine(async, NULL, RpcClientDisconnect);
 }
 
-/* Called before a connection is freed: servers may forget to unsubscribe. */
+/* Called before a connection is freed. */
 void RPCRT4_DropNotifications(RpcConnection *connection)
 {
     struct notification *notification, *next;
@@ -526,10 +585,69 @@ void RPCRT4_DropNotifications(RpcConnection *connection)
         if (notification->connection == connection)
         {
             list_remove(&notification->entry);
-            free(notification);
+            free_notification(notification);
         }
     }
     ReleaseSRWLockExclusive(&notifications_lock);
+}
+
+/* Called when a call ends: servers may forget to unsubscribe. */
+void RPCRT4_DropCallNotifications(ULONG64 call)
+{
+    struct notification *notification, *next;
+
+    if (!call)
+        return;
+
+    AcquireSRWLockExclusive(&notifications_lock);
+    LIST_FOR_EACH_ENTRY_SAFE(notification, next, &notifications, struct notification, entry)
+    {
+        if (notification->call == call)
+        {
+            list_remove(&notification->entry);
+            free_notification(notification);
+        }
+    }
+    ReleaseSRWLockExclusive(&notifications_lock);
+}
+
+/* The number of the call that this thread handles, if the binding belongs to it. */
+static ULONG64 get_binding_call(const RpcBinding *binding, RPC_ASYNC_STATE **async)
+{
+    ULONG64 call = RPCRT4_GetThreadCurrentCall(async);
+
+    if (call && I_RpcGetCurrentCallHandle() == (RPC_BINDING_HANDLE)binding)
+        return call;
+    *async = NULL;
+    return 0;
+}
+
+static RPC_STATUS set_notification_target(struct notification *notification)
+{
+    HANDLE process = GetCurrentProcess(), source;
+
+    switch (notification->type)
+    {
+    case RpcNotificationTypeEvent:
+        source = notification->info.hEvent;
+        break;
+    case RpcNotificationTypeApc:
+        source = notification->info.APC.hThread ? notification->info.APC.hThread : GetCurrentThread();
+        break;
+    case RpcNotificationTypeIoc:
+        source = notification->info.IOC.hIOPort;
+        break;
+    default:
+        return RPC_S_OK;
+    }
+
+    /* The server may close its handle while the notification is on its way. */
+    if (!source || !DuplicateHandle(process, source, process, &notification->handle, 0, FALSE, DUPLICATE_SAME_ACCESS))
+    {
+        notification->handle = NULL;
+        return RPC_S_INVALID_ARG;
+    }
+    return RPC_S_OK;
 }
 
 /***********************************************************************
@@ -538,62 +656,53 @@ void RPCRT4_DropNotifications(RpcConnection *connection)
 RPC_STATUS WINAPI RpcServerSubscribeForNotification(RPC_BINDING_HANDLE handle, RPC_NOTIFICATIONS events,
                                                     RPC_NOTIFICATION_TYPES type, RPC_ASYNC_NOTIFICATION_INFO *info)
 {
-    const ULONG known = RpcNotificationClientDisconnect | RpcNotificationCallCancel;
-    struct notification *notification, *added[2] = { NULL, NULL };
+    struct notification *notification, *other;
+    RPC_ASYNC_STATE *async;
     RpcBinding *binding;
     RPC_STATUS status;
-    RPC_ASYNC_STATE *call;
+    ULONG64 call;
     BOOL gone;
-    int i;
 
     TRACE("(%p, %d, %d, %p)\n", handle, events, type, info);
 
     if ((status = get_server_binding(handle, &binding)))
         return status;
-    if (!events || (events & ~known))
+    /* TODO: clients do not send their cancel requests, so RpcNotificationCallCancel would never arrive */
+    if (events != RpcNotificationClientDisconnect)
         return RPC_S_CANNOT_SUPPORT;
     if (!info || type <= RpcNotificationTypeNone || type > RpcNotificationTypeCallback)
         return RPC_S_INVALID_ARG;
-    if (type == RpcNotificationTypeEvent && events == known)
-        return RPC_S_INVALID_ARG;
 
-    if (!(call = binding->FromConn->server_async)) call = (RPC_ASYNC_STATE *)binding;
+    /* Another thread does not tell which call of the binding it means, and routines get the call. */
+    call = get_binding_call(binding, &async);
+    if (!call && (type == RpcNotificationTypeApc || type == RpcNotificationTypeCallback))
+        return RPC_S_CANNOT_SUPPORT;
 
-    /* TODO: a client does not send its cancel requests to the server yet */
-    for (i = 0; i < 2; i++)
-    {
-        if (!(events & (1 << i)))
-            continue;
-        if (!(added[i] = calloc(1, sizeof(*added[i]))))
-        {
-            free(added[0]);
-            return RPC_S_OUT_OF_MEMORY;
-        }
-        added[i]->connection = binding->FromConn;
-        added[i]->call = call;
-        added[i]->event = 1 << i;
-        added[i]->type = type;
-        added[i]->info = *info;
-    }
+    if (!(notification = calloc(1, sizeof(*notification))))
+        return RPC_S_OUT_OF_MEMORY;
+    notification->connection = binding->FromConn;
+    notification->call = call;
+    notification->async = async ? async : (RPC_ASYNC_STATE *)binding;
+    notification->type = type;
+    notification->info = *info;
+    status = set_notification_target(notification);
 
     AcquireSRWLockExclusive(&notifications_lock);
-    LIST_FOR_EACH_ENTRY(notification, &notifications, struct notification, entry)
+    LIST_FOR_EACH_ENTRY(other, &notifications, struct notification, entry)
     {
-        if (notification->connection == binding->FromConn && (notification->event & events))
+        if (other->connection == binding->FromConn && other->call == call)
         {
             status = RPC_S_INVALID_ARG;
             break;
         }
     }
-    for (i = 0; !status && i < 2; i++)
-        if (added[i]) list_add_tail(&notifications, &added[i]->entry);
+    if (!status) list_add_tail(&notifications, &notification->entry);
     gone = binding->FromConn->client_gone;
     ReleaseSRWLockExclusive(&notifications_lock);
 
     if (status)
     {
-        free(added[0]);
-        free(added[1]);
+        free_notification(notification);
         return status;
     }
 
@@ -607,9 +716,11 @@ RPC_STATUS WINAPI RpcServerSubscribeForNotification(RPC_BINDING_HANDLE handle, R
 RPC_STATUS WINAPI RpcServerUnsubscribeForNotification(RPC_BINDING_HANDLE handle, RPC_NOTIFICATIONS event,
                                                       ULONG *queued)
 {
-    struct notification *notification;
+    struct notification *notification, *found = NULL;
+    RPC_ASYNC_STATE *async;
     RpcBinding *binding;
     RPC_STATUS status;
+    ULONG64 call;
 
     TRACE("(%p, %d, %p)\n", handle, event, queued);
 
@@ -617,22 +728,33 @@ RPC_STATUS WINAPI RpcServerUnsubscribeForNotification(RPC_BINDING_HANDLE handle,
         return RPC_S_INVALID_ARG;
     if ((status = get_server_binding(handle, &binding)))
         return status;
-    if (event != RpcNotificationClientDisconnect && event != RpcNotificationCallCancel)
+    if (event != RpcNotificationClientDisconnect)
         return RPC_S_CANNOT_SUPPORT;
 
-    status = RPC_S_INVALID_ARG;
+    call = get_binding_call(binding, &async);
     AcquireSRWLockExclusive(&notifications_lock);
     LIST_FOR_EACH_ENTRY(notification, &notifications, struct notification, entry)
     {
-        if (notification->connection == binding->FromConn && notification->event == event)
+        if (notification->connection != binding->FromConn || (call && notification->call != call))
+            continue;
+        if (found)
         {
-            *queued = notification->queued;
-            list_remove(&notification->entry);
-            free(notification);
-            status = RPC_S_OK;
+            /* Another thread means one of several calls. All of them keep their subscription until they end. */
+            WARN("%p has several calls with subscriptions\n", binding);
+            found = NULL;
+            status = RPC_S_CANNOT_SUPPORT;
             break;
         }
+        found = notification;
     }
+    if (found)
+    {
+        *queued = found->queued;
+        list_remove(&found->entry);
+        free_notification(found);
+    }
+    else if (!status)
+        status = RPC_S_INVALID_ARG;
     ReleaseSRWLockExclusive(&notifications_lock);
     return status;
 }
@@ -656,8 +778,12 @@ RPC_STATUS WINAPI I_RpcServerSubscribeForDisconnectNotification(RPC_BINDING_HAND
 RPC_STATUS WINAPI I_RpcServerUseProtseq2W(RPC_WSTR address, RPC_WSTR protseq, unsigned int max_calls, void *security,
                                           void *policy)
 {
-    if (address)
-        FIXME("Listening on every address, not only on %s\n", debugstr_w(address));
+    if (address && *address)
+    {
+        /* An endpoint listens on every address, which is more than the server asked for */
+        FIXME("Cannot listen on %s only\n", debugstr_w(address));
+        return RPC_S_CANNOT_SUPPORT;
+    }
     return RpcServerUseProtseqExW(protseq, max_calls, security, policy);
 }
 
@@ -667,8 +793,12 @@ RPC_STATUS WINAPI I_RpcServerUseProtseq2W(RPC_WSTR address, RPC_WSTR protseq, un
 RPC_STATUS WINAPI I_RpcServerUseProtseq2A(RPC_CSTR address, RPC_CSTR protseq, unsigned int max_calls, void *security,
                                           void *policy)
 {
-    if (address)
-        FIXME("Listening on every address, not only on %s\n", debugstr_a((char *)address));
+    if (address && *address)
+    {
+        /* An endpoint listens on every address, which is more than the server asked for */
+        FIXME("Cannot listen on %s only\n", debugstr_a((char *)address));
+        return RPC_S_CANNOT_SUPPORT;
+    }
     return RpcServerUseProtseqExA(protseq, max_calls, security, policy);
 }
 
@@ -678,8 +808,12 @@ RPC_STATUS WINAPI I_RpcServerUseProtseq2A(RPC_CSTR address, RPC_CSTR protseq, un
 RPC_STATUS WINAPI I_RpcServerUseProtseqEp2W(RPC_WSTR address, RPC_WSTR protseq, unsigned int max_calls,
                                             RPC_WSTR endpoint, void *security, void *policy)
 {
-    if (address)
-        FIXME("Listening on every address, not only on %s\n", debugstr_w(address));
+    if (address && *address)
+    {
+        /* An endpoint listens on every address, which is more than the server asked for */
+        FIXME("Cannot listen on %s only\n", debugstr_w(address));
+        return RPC_S_CANNOT_SUPPORT;
+    }
     return RpcServerUseProtseqEpExW(protseq, max_calls, endpoint, security, policy);
 }
 
@@ -689,8 +823,12 @@ RPC_STATUS WINAPI I_RpcServerUseProtseqEp2W(RPC_WSTR address, RPC_WSTR protseq, 
 RPC_STATUS WINAPI I_RpcServerUseProtseqEp2A(RPC_CSTR address, RPC_CSTR protseq, unsigned int max_calls,
                                             RPC_CSTR endpoint, void *security, void *policy)
 {
-    if (address)
-        FIXME("Listening on every address, not only on %s\n", debugstr_a((char *)address));
+    if (address && *address)
+    {
+        /* An endpoint listens on every address, which is more than the server asked for */
+        FIXME("Cannot listen on %s only\n", debugstr_a((char *)address));
+        return RPC_S_CANNOT_SUPPORT;
+    }
     return RpcServerUseProtseqEpExA(protseq, max_calls, endpoint, security, policy);
 }
 
@@ -766,15 +904,3 @@ RPC_STATUS WINAPI NdrGetDcomProtocolVersion(PMIDL_STUB_MESSAGE msg, RPC_VERSION 
     version->MinorVersion = 7;
     return RPC_S_OK;
 }
-
-#ifdef _WIN64
-/***********************************************************************
- *             Ndr64AsyncServerCallAll (RPCRT4.@)
- *
- * Clients can only agree on NDR with this server, and the server information describes the calls in NDR.
- */
-void WINAPI Ndr64AsyncServerCallAll(PRPC_MESSAGE msg)
-{
-    NdrAsyncServerCall(msg);
-}
-#endif

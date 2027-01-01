@@ -1669,8 +1669,9 @@ void WINAPI NdrServerCall( PRPC_MESSAGE msg )
 void WINAPI NdrServerCallAll( PRPC_MESSAGE msg )
 {
 #ifdef __LIBERNT__
-    /* The server only agrees on NDR, and the server information describes the calls in NDR. */
-    NdrServerCall2(msg);
+    DWORD phase;
+
+    NdrStubCall3(NULL, NULL, msg, &phase);
 #else
     FIXME("%p stub\n", msg);
 #endif
@@ -2125,9 +2126,60 @@ RPCRTAPI LONG RPC_ENTRY NdrAsyncStubCall(struct IRpcStubBuffer* pThis,
     return 0;
 }
 
+static const RPC_SYNTAX_IDENTIFIER ndr_syntax_id =
+    {{0x8a885d04, 0x1ceb, 0x11c9, {0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60}}, {2, 0}};
+
+#if defined(__LIBERNT__) && defined(_WIN64)
+/* NDR is the only transfer syntax that the stubs can read and write. */
+static void check_ndr_message(const RPC_MESSAGE *msg)
+{
+    if (msg->TransferSyntax && memcmp(msg->TransferSyntax, &ndr_syntax_id, sizeof(ndr_syntax_id)))
+        RpcRaiseException(RPC_S_UNSUPPORTED_TRANS_SYN);
+}
+
+static const MIDL_SYNTAX_INFO *find_ndr_syntax_info(const MIDL_SERVER_INFO *info)
+{
+    ULONG_PTR i;
+
+    for (i = 0; i < info->nCount; i++)
+        if (!memcmp(&info->pSyntaxInfo[i].TransferSyntax, &ndr_syntax_id, sizeof(ndr_syntax_id)))
+            return &info->pSyntaxInfo[i];
+    RpcRaiseException(RPC_S_UNSUPPORTED_TRANS_SYN);
+    return NULL;
+}
+#endif
+
+#ifdef __LIBERNT__
+static void ndr_async_server_call(PRPC_MESSAGE pRpcMsg, const MIDL_SYNTAX_INFO *syntax);
+
 void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
 {
+    ndr_async_server_call(pRpcMsg, NULL);
+}
+
+#ifdef _WIN64
+/***********************************************************************
+ *            Ndr64AsyncServerCallAll [RPCRT4.@]
+ */
+void RPC_ENTRY Ndr64AsyncServerCallAll(PRPC_MESSAGE pRpcMsg)
+{
+    const MIDL_SERVER_INFO *info = get_server_info(NULL, pRpcMsg);
+
+    check_ndr_message(pRpcMsg);
+    ndr_async_server_call(pRpcMsg, info->nCount ? find_ndr_syntax_info(info) : NULL);
+}
+#endif
+
+/* Takes the descriptions of one transfer syntax, or those of a server that has only one. */
+static void ndr_async_server_call(PRPC_MESSAGE pRpcMsg, const MIDL_SYNTAX_INFO *syntax)
+#else
+void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
+#endif
+{
     const MIDL_SERVER_INFO *pServerInfo;
+#ifdef __LIBERNT__
+    MIDL_STUB_DESC *desc;
+#endif
     const MIDL_STUB_DESC *pStubDesc;
     PFORMAT_STRING pFormat;
     /* pointer to start of stack to pass into stub implementation */
@@ -2145,12 +2197,22 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
     pServerInfo = ((RPC_SERVER_INTERFACE *)pRpcMsg->RpcInterfaceInformation)->InterpreterInfo;
 
     pStubDesc = pServerInfo->pStubDesc;
+#ifdef __LIBERNT__
+    if (syntax)
+        pFormat = syntax->ProcString + syntax->FmtStringOffset[pRpcMsg->ProcNum];
+    else
+#endif
     pFormat = pServerInfo->ProcString + pServerInfo->FmtStringOffset[pRpcMsg->ProcNum];
     pProcHeader = (const NDR_PROC_HEADER *)&pFormat[0];
 
     TRACE("NDR Version: 0x%lx\n", pStubDesc->Version);
 
+#ifdef __LIBERNT__
+    async_call_data = I_RpcAllocate(sizeof(*async_call_data) + sizeof(MIDL_STUB_MESSAGE) + sizeof(RPC_MESSAGE) +
+                                    sizeof(*desc));
+#else
     async_call_data = I_RpcAllocate(sizeof(*async_call_data) + sizeof(MIDL_STUB_MESSAGE) + sizeof(RPC_MESSAGE));
+#endif
     if (!async_call_data) RpcRaiseException(RPC_X_NO_MEMORY);
     async_call_data->pProcHeader = pProcHeader;
 
@@ -2158,6 +2220,17 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
     pCallMsg = (PRPC_MESSAGE)(async_call_data->pStubMsg + 1);
     *pCallMsg = *pRpcMsg;
     pCallMsg->ReservedForRuntime = NULL;
+#ifdef __LIBERNT__
+    if (syntax)
+    {
+        /* The answer needs the description too, which lives as long as the call. */
+        desc = (MIDL_STUB_DESC *)(pCallMsg + 1);
+        *desc = *pStubDesc;
+        desc->pFormatTypes = syntax->TypeString;
+        desc->aUserMarshalQuadruple = syntax->aUserMarshalQuadruple;
+        pStubDesc = desc;
+    }
+#endif
 
     if (pProcHeader->Oi_flags & Oi_HAS_RPCFLAGS)
     {
@@ -2239,10 +2312,6 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
 
     pAsync->StubInfo = async_call_data;
     pAsync->RuntimeInfo = pRpcMsg->Handle;
-#ifdef __LIBERNT__
-    if (pRpcMsg->Handle && ((RpcBinding *)pRpcMsg->Handle)->FromConn)
-        ((RpcBinding *)pRpcMsg->Handle)->FromConn->server_async = pAsync;
-#endif
     TRACE("pAsync %p, pAsync->StubInfo %p, pFormat %p\n", pAsync, pAsync->StubInfo, async_call_data->pHandleFormat);
 
     /* add the implicit pAsync pointer as the first arg to the function */
@@ -2307,6 +2376,9 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
     async_call_data->deferred_call = RPCRT4_DeferCall(pRpcMsg, pAsync);
     if (!async_call_data->deferred_call) RpcRaiseException(RPC_X_NO_MEMORY);
 
+#ifdef __LIBERNT__
+    RPCRT4_SetThreadCallAsync(pAsync);
+#endif
     /* 3. CALLSERVER: the call can be answered, and freed, before this returns */
     TRACE("CALLSERVER\n");
     if (pServerInfo->ThunkTable && pServerInfo->ThunkTable[pRpcMsg->ProcNum])
@@ -2397,9 +2469,6 @@ RPC_STATUS NdrpAbortAsyncServerCall(RPC_ASYNC_STATE *pAsync, RPC_STATUS fault)
         return RPC_S_INVALID_ASYNC_HANDLE;
     return finish_async_server_call(pAsync, fault);
 }
-
-static const RPC_SYNTAX_IDENTIFIER ndr_syntax_id =
-    {{0x8a885d04, 0x1ceb, 0x11c9, {0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60}}, {2, 0}};
 
 LONG WINAPI NdrStubCall3( void *stub, void *channel, PRPC_MESSAGE msg, DWORD *phase )
 {

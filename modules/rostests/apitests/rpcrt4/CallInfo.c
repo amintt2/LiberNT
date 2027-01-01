@@ -18,9 +18,14 @@
 
 static HANDLE Subscribed, Finished;
 
+static void NeverCalled(PRPC_ASYNC_STATE Async, void *Context, RPC_ASYNC_EVENT Event)
+{
+    ok(0, "event %d for %p\n", Event, Async);
+}
+
 long s_Inspect(handle_t Binding, long Transport, long Tcp)
 {
-    RPC_ASYNC_NOTIFICATION_INFO Info = { { 0 } };
+    RPC_ASYNC_NOTIFICATION_INFO Info = { { 0 } }, Callback = { { 0 } };
     unsigned long Size, Format, Queued;
     RPC_BINDING_HANDLE Current = NULL;
     struct sockaddr_in Address;
@@ -58,6 +63,16 @@ long s_Inspect(handle_t Binding, long Transport, long Tcp)
     ok(Status == RPC_S_INVALID_ARG, "no type: %ld\n", Status);
     Status = RpcServerSubscribeForNotification(NULL, 0x10, RpcNotificationTypeEvent, &Info);
     ok(Status == RPC_S_CANNOT_SUPPORT, "unknown notification: %ld\n", Status);
+    /* Cancel requests never arrive, so nobody may wait for them; the whole request fails. */
+    Status = RpcServerSubscribeForNotification(NULL, RpcNotificationCallCancel, RpcNotificationTypeEvent, &Info);
+    ok(Status == RPC_S_CANNOT_SUPPORT, "call cancel: %ld\n", Status);
+    Callback.NotificationRoutine = NeverCalled;
+    Status = RpcServerSubscribeForNotification(NULL, RpcNotificationClientDisconnect | RpcNotificationCallCancel,
+                                               RpcNotificationTypeCallback, &Callback);
+    ok(Status == RPC_S_CANNOT_SUPPORT, "both notifications: %ld\n", Status);
+    Queued = 0x5555;
+    Status = RpcServerUnsubscribeForNotification(NULL, RpcNotificationClientDisconnect, &Queued);
+    ok(Status != RPC_S_OK, "the failed request left a subscription\n");
     Status = RpcServerSubscribeForNotification(NULL, RpcNotificationClientDisconnect, RpcNotificationTypeEvent, &Info);
     ok(Status == RPC_S_OK, "RpcServerSubscribeForNotification returned %ld\n", Status);
     Queued = 0x5555;
@@ -133,6 +148,8 @@ static void RunClient(PCSTR Endpoint)
     ok(Status == RPC_S_OK, "RpcBindingCreateW returned %ld\n", Status);
     if (Status != RPC_S_OK)
         return;
+    Status = RpcBindingBind(NULL, Binding, CallInfo_v1_0_c_ifspec);
+    ok(Status == RPC_S_OK, "RpcBindingBind returned %ld\n", Status);
     RpcTryExcept
     {
         WaitForDisconnect(Binding);
@@ -223,6 +240,7 @@ START_TEST(CallInfo)
     WCHAR Endpoint[64];
     RPC_STATUS Status;
     unsigned int Value;
+    ULONG Code;
     char **Arguments;
 
     if (winetest_get_mainargs(&Arguments) > 2)
@@ -246,6 +264,10 @@ START_TEST(CallInfo)
     Status = RpcServerUseProtseqEpW((RPC_WSTR)L"ncacn_ip_tcp", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_WSTR)L"53161",
                                     NULL);
     ok(Status == RPC_S_OK, "ncacn_ip_tcp: %ld\n", Status);
+    /* A server that wants one address must not listen on all of them. */
+    Status = I_RpcServerUseProtseqEp2W((RPC_WSTR)L"127.0.0.1", (RPC_WSTR)L"ncacn_ip_tcp",
+                                       RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_WSTR)L"53163", NULL, NULL);
+    ok(Status == RPC_S_CANNOT_SUPPORT, "one address: %ld\n", Status);
     Status = RpcServerRegisterIfEx(s_CallInfo_v1_0_s_ifspec, NULL, NULL, RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH,
                                    RPC_C_LISTEN_MAX_CALLS_DEFAULT, NULL);
     ok(Status == RPC_S_OK, "RpcServerRegisterIfEx returned %ld\n", Status);
@@ -264,6 +286,22 @@ START_TEST(CallInfo)
         CallInspect(Binding, TRANSPORT_TYPE_LPC, FALSE);
         Status = RpcBindingUnbind(Binding);
         ok(Status == RPC_S_OK, "RpcBindingUnbind returned %ld\n", Status);
+        Status = RpcBindingUnbind(Binding);
+        ok(Status != RPC_S_OK, "the handle was unbound twice\n");
+        Code = RPC_S_OK;
+        RpcTryExcept
+        {
+            Inspect(Binding, TRANSPORT_TYPE_LPC, FALSE);
+        }
+        RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Code = RpcExceptionCode();
+        }
+        RpcEndExcept;
+        ok(Code != RPC_S_OK, "an unbound handle made a call\n");
+        Status = RpcBindingBind(NULL, Binding, CallInfo_v1_0_c_ifspec);
+        ok(Status == RPC_S_OK, "the second RpcBindingBind returned %ld\n", Status);
+        CallInspect(Binding, TRANSPORT_TYPE_LPC, FALSE);
         RpcBindingFree(&Binding);
     }
 

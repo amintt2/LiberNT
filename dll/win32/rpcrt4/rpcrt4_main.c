@@ -98,6 +98,10 @@ struct threaddata
     RpcConnection *connection;
     RpcBinding *server_binding;
     struct context_handle_list *context_handle_list;
+#ifdef __LIBERNT__
+    ULONG64 call_id; /* several calls can share a connection and its binding */
+    RPC_ASYNC_STATE *call_async;
+#endif
 };
 
 struct interface_header
@@ -1047,6 +1051,44 @@ RpcBinding *RPCRT4_GetThreadCurrentCallHandle(void)
 
     return tdata->server_binding;
 }
+
+#ifdef __LIBERNT__
+/* Gives the call that this thread starts to dispatch a number that no other call ever has. */
+ULONG64 RPCRT4_StartThreadCall(void)
+{
+    static LONG64 last_call;
+    struct threaddata *tdata = get_or_create_threaddata();
+    if (!tdata) return 0;
+
+    tdata->call_id = InterlockedIncrement64(&last_call);
+    tdata->call_async = NULL;
+    return tdata->call_id;
+}
+
+void RPCRT4_EndThreadCall(void)
+{
+    struct threaddata *tdata = get_or_create_threaddata();
+    if (!tdata) return;
+
+    tdata->call_id = 0;
+    tdata->call_async = NULL;
+}
+
+void RPCRT4_SetThreadCallAsync(RPC_ASYNC_STATE *async)
+{
+    struct threaddata *tdata = get_or_create_threaddata();
+    if (tdata) tdata->call_async = async;
+}
+
+/* Returns 0 if this thread is not dispatching a call. */
+ULONG64 RPCRT4_GetThreadCurrentCall(RPC_ASYNC_STATE **async)
+{
+    struct threaddata *tdata = get_or_create_threaddata();
+
+    if (async) *async = tdata ? tdata->call_async : NULL;
+    return tdata ? tdata->call_id : 0;
+}
+#endif
 
 #ifdef __LIBERNT__
 void RPCRT4_PushThreadContextHandle(NDR_SCONTEXT SContext, BOOL locked)

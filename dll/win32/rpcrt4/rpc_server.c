@@ -484,6 +484,9 @@ RpcDeferredCall *RPCRT4_DeferCall(RPC_MESSAGE *msg, RPC_ASYNC_STATE *state)
   call->context_handles = RPCRT4_ExchangeThreadContextHandles(NULL);
   call->request = msg->Buffer;
   msg->Buffer = NULL;
+#ifdef __LIBERNT__
+  call->id = RPCRT4_GetThreadCurrentCall(NULL);
+#endif
   dispatch->deferred = state;
   return call;
 }
@@ -510,6 +513,9 @@ RPC_STATUS RPCRT4_AnswerDeferredCall(RpcDeferredCall *call, RPC_MESSAGE *msg, RP
 
   assert(!call->context_handles);
 
+#ifdef __LIBERNT__
+  RPCRT4_DropCallNotifications(call->id);
+#endif
   if (fault)
     response = RPCRT4_BuildFaultHeader(msg->DataRepresentation, RPC2NCA_STATUS(fault));
   else
@@ -542,6 +548,9 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
   UUID *object_uuid;
   RpcRequestDispatch dispatch = { conn };
   void *buf = msg->Buffer;
+#ifdef __LIBERNT__
+  ULONG64 call_id;
+#endif
 
   /* fail if the connection isn't bound with an interface */
   if (UuidIsNil(&conn->ActiveInterface.SyntaxGUID, &status)) {
@@ -612,6 +621,9 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
 
   /* dispatch */
   RPCRT4_SetThreadCurrentCallHandle(msg->Handle);
+#ifdef __LIBERNT__
+  call_id = RPCRT4_StartThreadCall();
+#endif
   __TRY {
     if (func) func(msg);
   } __EXCEPT_ALL {
@@ -625,6 +637,10 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
                                        RPC2NCA_STATUS(status));
   } __ENDTRY
     RPCRT4_SetThreadCurrentCallHandle(NULL);
+#ifdef __LIBERNT__
+  RPCRT4_EndThreadCall();
+  if (!dispatch.deferred) RPCRT4_DropCallNotifications(call_id);
+#endif
   msg->ReservedForRuntime = NULL;
 
   /* release any unmarshalled context handles */
@@ -692,9 +708,6 @@ static void RPCRT4_process_packet(RpcConnection* conn, RpcPktHdr* hdr,
                                   ULONG auth_length)
 {
   msg->Handle = (RPC_BINDING_HANDLE)conn->server_binding;
-#ifdef __LIBERNT__
-  conn->server_async = NULL;
-#endif
 
   switch (hdr->common.ptype) {
     case PKT_BIND:

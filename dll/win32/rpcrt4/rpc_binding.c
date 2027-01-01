@@ -302,6 +302,9 @@ RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
   TRACE("(Binding == ^%p)\n", Binding);
 
   if (!Binding->server) {
+#ifdef __LIBERNT__
+     if (Binding->fast && !Binding->bound) return RPC_S_INVALID_BINDING;
+#endif
      return RpcAssoc_GetClientConnection(Binding->Assoc, InterfaceId,
          TransferSyntax, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Connection, from_cache);
   } else {
@@ -1090,6 +1093,11 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
   DestBinding->AuthInfo = SrcBinding->AuthInfo;
   if (SrcBinding->QOS) RpcQualityOfService_AddRef(SrcBinding->QOS);
   DestBinding->QOS = SrcBinding->QOS;
+#ifdef __LIBERNT__
+  DestBinding->fast = SrcBinding->fast;
+  DestBinding->bound = SrcBinding->bound;
+  DestBinding->endpoint_resolved = SrcBinding->endpoint_resolved;
+#endif
 
   *DestinationBinding = DestBinding;
   return RPC_S_OK;

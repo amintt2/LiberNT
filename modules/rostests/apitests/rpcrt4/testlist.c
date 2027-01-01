@@ -25,6 +25,7 @@ extern void func_Ndr64Exports(void);
 extern void func_ProxyFactory(void);
 extern void func_RpcMisc(void);
 extern void func_RpcSsAllocate(void);
+extern void func_ServerCallAll(void);
 extern void func_ServerRestart(void);
 extern void func_TypePickling(void);
 
@@ -47,6 +48,7 @@ const struct test winetest_testlist[] =
     { "ProxyFactory", func_ProxyFactory },
     { "RpcMisc", func_RpcMisc },
     { "RpcSsAllocate", func_RpcSsAllocate },
+    { "ServerCallAll", func_ServerCallAll },
     { "ServerRestart", func_ServerRestart },
     { "TypePickling", func_TypePickling },
     { 0, 0 }

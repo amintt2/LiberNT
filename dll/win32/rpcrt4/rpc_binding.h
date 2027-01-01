@@ -104,7 +104,6 @@ typedef struct _RpcConnection
   struct _RpcServerProtseq *protseq;
   struct _RpcBinding *server_binding;
 #ifdef __LIBERNT__
-  RPC_ASYNC_STATE *server_async; /* the current call if its server routine is asynchronous */
   BOOL read_closed; /* this server stopped reading, the client may still be there */
   BOOL client_gone; /* guarded by the lock of the notifications */
 #endif
@@ -158,6 +157,10 @@ typedef struct _RpcBinding
 #ifdef __LIBERNT__
   unsigned int ComTimeout;
   ULONG_PTR Options[RPC_C_OPT_MAX_OPTIONS];
+  /* A fast handle comes from RpcBindingCreate and makes calls only between RpcBindingBind and RpcBindingUnbind. */
+  BOOL fast;
+  BOOL bound;
+  BOOL endpoint_resolved; /* the endpoint mapper gave the endpoint, so the next bind asks it again */
 #endif
 } RpcBinding;
 
@@ -182,6 +185,7 @@ void RPCRT4_ReleaseConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_InqConnectionAddress(RpcConnection *connection, BOOL remote, void *buffer, ULONG *size, ULONG *format);
 void RPCRT4_NotifyClientDisconnect(RpcConnection *connection);
 void RPCRT4_DropNotifications(RpcConnection *connection);
+void RPCRT4_DropCallNotifications(ULONG64 call);
 #endif
 RPC_STATUS RPCRT4_OpenClientConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_CloseConnection(RpcConnection* Connection);
@@ -283,6 +287,12 @@ RPC_STATUS RpcTransport_ParseTopOfTower(const unsigned char *tower_data, size_t 
 void RPCRT4_SetThreadCurrentConnection(RpcConnection *Connection);
 void RPCRT4_SetThreadCurrentCallHandle(RpcBinding *Binding);
 RpcBinding *RPCRT4_GetThreadCurrentCallHandle(void);
+#ifdef __LIBERNT__
+ULONG64 RPCRT4_StartThreadCall(void);
+void RPCRT4_EndThreadCall(void);
+void RPCRT4_SetThreadCallAsync(RPC_ASYNC_STATE *async);
+ULONG64 RPCRT4_GetThreadCurrentCall(RPC_ASYNC_STATE **async);
+#endif
 #ifdef __LIBERNT__
 BOOL RPCRT4_IsClientLocal(RpcConnection *Connection);
 void RPCRT4_PushThreadContextHandle(NDR_SCONTEXT SContext, BOOL locked);

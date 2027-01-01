@@ -25,6 +25,7 @@ list(APPEND SOURCE
     ProxyFactory.c
     RpcMisc.c
     RpcSsAllocate.c
+    ServerCallAll.c
     ServerRestart.c
     TypePickling.c
     testlist.c
