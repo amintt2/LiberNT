@@ -4926,6 +4926,45 @@ interface IApplicationActivationManager : IUnknown
                                 [out] DWORD *processid);
 }
 
+[
+    object,
+    uuid(226C537B-1E76-4D9E-A760-33DB29922F18),
+    pointer_default(unique)
+]
+interface IFrameworkInputPaneHandler : IUnknown
+{
+    HRESULT Showing(
+        [in] RECT *prcInputPaneScreenLocation,
+        [in] BOOL fEnsureFocusedElementInView);
+
+    HRESULT Hiding(
+        [in] BOOL fEnsureFocusedElementInView);
+}
+
+[
+    object,
+    uuid(5752238B-24F0-495A-82F1-2FD593056796),
+    pointer_default(unique)
+]
+interface IFrameworkInputPane : IUnknown
+{
+    HRESULT Advise(
+        [in] IUnknown *pWindow,
+        [in] IFrameworkInputPaneHandler *pHandler,
+        [out] DWORD *pdwCookie);
+
+    HRESULT AdviseWithHWND(
+        [in] HWND hwnd,
+        [in] IFrameworkInputPaneHandler *pHandler,
+        [out] DWORD *pdwCookie);
+
+    HRESULT Unadvise(
+        [in] DWORD dwCookie);
+
+    HRESULT Location(
+        [out] RECT *prcInputPaneScreenLocation);
+}
+
 /*****************************************************************************
  * ShellObjects typelibrary
  */
@@ -4982,6 +5021,14 @@ library ShellObjects
     coclass NamespaceTreeControl
     {
         interface INameSpaceTreeControl2;
+    }
+
+    [
+        uuid(D5120AA3-46BA-44C5-822D-CA8092C1FC72)
+    ]
+    coclass FrameworkInputPane
+    {
+        interface IFrameworkInputPane;
     }
 
     [
