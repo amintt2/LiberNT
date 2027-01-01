@@ -11,6 +11,8 @@
 #include <windows.h>
 #include <powrprof.h>
 #include <powersetting.h>
+#include <ndk/rtlfuncs.h>
+#include <apitest_iathook.h>
 #include <disposable.h>
 
 static const GUID Balanced = {0x381b4222, 0xf694, 0x41f0, {0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e}};
@@ -299,6 +301,119 @@ static void TestRestoreAll(void)
     LocalFree(Kept);
 }
 
+/* Fails the calls of RegRenameKey whose bits are set, counted from 0 */
+static LSTATUS (WINAPI *RealRenameKey)(HKEY Key, LPCWSTR Name, LPCWSTR NewName);
+static ULONG RenameCalls, FailedRenames;
+
+static LSTATUS WINAPI FailingRenameKey(HKEY Key, LPCWSTR Name, LPCWSTR NewName)
+{
+    if (FailedRenames & (1 << RenameCalls++))
+        return ERROR_NO_SYSTEM_RESOURCES;
+    return RealRenameKey(Key, Name, NewName);
+}
+
+/* Counts the stores under other names and looks for a scheme in the last one */
+static ULONG CountOtherStores(HKEY Root, PCWSTR Path, const GUID *Scheme, BOOL *Found)
+{
+    WCHAR Name[256], Guid[40];
+    DWORD Length, i;
+    ULONG Count = 0;
+    HKEY Key, Store;
+
+    *Found = FALSE;
+    if (RegOpenKeyExW(Root, Path, 0, KEY_READ, &Key) != ERROR_SUCCESS)
+        return 0;
+    swprintf(Guid, ARRAYSIZE(Guid), L"\\{%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}", Scheme->Data1, Scheme->Data2,
+             Scheme->Data3, Scheme->Data4[0], Scheme->Data4[1], Scheme->Data4[2], Scheme->Data4[3], Scheme->Data4[4],
+             Scheme->Data4[5], Scheme->Data4[6], Scheme->Data4[7]);
+    for (i = 0; Length = 128, RegEnumKeyExW(Key, i, Name, &Length, NULL, NULL, NULL, NULL) == ERROR_SUCCESS; i++)
+    {
+        if (_wcsnicmp(Name, L"PowerSchemes.", 13))
+            continue;
+        Count++;
+        wcscat(Name, Guid);
+        if (RegOpenKeyExW(Key, Name, 0, KEY_READ, &Store) == ERROR_SUCCESS)
+        {
+            *Found = TRUE;
+            RegCloseKey(Store);
+        }
+    }
+    RegCloseKey(Key);
+    return Count;
+}
+
+/* A store that cannot be replaced keeps its schemes. This looks at how LiberNT replaces it. */
+static void TestFailedReplace(void)
+{
+    GUID *Kept = NULL, *Added = NULL;
+    DWORD ret;
+    BOOL Found;
+    ULONG i;
+
+    if (!is_reactos())
+    {
+        skip("The replacement of this system is not known\n");
+        return;
+    }
+    ok_long(PowerDuplicateScheme(NULL, &Balanced, &Kept), ERROR_SUCCESS);
+    if (Kept == NULL)
+        return;
+    ret = PowerReplaceDefaultPowerSchemes();
+    if (ret == ERROR_ACCESS_DENIED)
+    {
+        skip("Not an administrator\n");
+        LocalFree(Kept);
+        return;
+    }
+    ok_long(ret, ERROR_SUCCESS);
+    ok_long(PowerDuplicateScheme(NULL, &Balanced, &Added), ERROR_SUCCESS);
+    if (Added == NULL ||
+        !RedirectIat(GetModuleHandleW(L"powrprof.dll"), "advapi32.dll", "RegRenameKey", (ULONG_PTR)FailingRenameKey,
+                     (ULONG_PTR *)&RealRenameKey))
+    {
+        LocalFree(Added);
+        LocalFree(Kept);
+        return;
+    }
+
+    /* 0 moves the previous store away, 1 puts the new one in its place */
+    for (i = 0; i < 2; i++)
+    {
+        RenameCalls = 0;
+        FailedRenames = 1 << i;
+        ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_NO_SYSTEM_RESOURCES);
+        ok(RenameCalls > i, "%lu: only %lu renames\n", i, RenameCalls);
+        ok_long(PowerCanRestoreIndividualDefaultPowerScheme(Kept), ERROR_SUCCESS);
+        ok(PowerCanRestoreIndividualDefaultPowerScheme(Added) != ERROR_SUCCESS, "%lu: the new store is in use\n", i);
+        ok_long(CountOtherStores(Stores[1].Root, Stores[1].Path, Kept, &Found), 0);
+
+        RenameCalls = 0;
+        ok_long(PowerRestoreDefaultPowerSchemes(), ERROR_NO_SYSTEM_RESOURCES);
+        ok(IsSchemeListed(Kept) && IsSchemeListed(Added), "%lu: the user lost a scheme\n", i);
+        ok_long(CountOtherStores(Stores[0].Root, Stores[0].Path, Added, &Found), 0);
+
+        RenameCalls = 0;
+        ok_long(PowerRestoreIndividualDefaultPowerScheme(Kept), ERROR_NO_SYSTEM_RESOURCES);
+        ok(IsSchemeListed(Kept), "%lu: the scheme is gone\n", i);
+    }
+
+    /* When the previous store cannot be put back either, it stays under its other name, also after the next attempt */
+    RenameCalls = 0;
+    FailedRenames = (1 << 1) | (1 << 2);
+    ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_NO_SYSTEM_RESOURCES);
+    ok_long(RenameCalls, 3);
+    ok_long(CountOtherStores(Stores[1].Root, Stores[1].Path, Kept, &Found), 1);
+    ok(Found, "The previous schemes are lost\n");
+    RenameCalls = FailedRenames = 0;
+    ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_SUCCESS);
+    ok_long(CountOtherStores(Stores[1].Root, Stores[1].Path, Kept, &Found), 1);
+    ok(Found, "The next attempt deleted the previous schemes\n");
+
+    RestoreIat(GetModuleHandleW(L"powrprof.dll"), "advapi32.dll", "RegRenameKey", (ULONG_PTR)RealRenameKey);
+    LocalFree(Added);
+    LocalFree(Kept);
+}
+
 /* These tests replace the schemes of the user and of the default user */
 static void TestStores(void)
 {
@@ -325,6 +440,7 @@ static void TestStores(void)
     {
         TestRestoreOne();
         TestRestoreAll();
+        TestFailedReplace();
         Restored = RestoreStores(Backup);
         ok_long(PowerSetActiveScheme(NULL, Active), ERROR_SUCCESS);
     }
