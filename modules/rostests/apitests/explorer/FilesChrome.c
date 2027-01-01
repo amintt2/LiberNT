@@ -797,7 +797,7 @@ CheckFilesNavSelection(PFN_APPLY pApply, PCWSTR Theme, BOOL Highlight)
         }
         for (Y = max(Top, 0L); Y < Bottom && Top >= 0; Y++)
         {
-            for (X = 40; X < 180; X++)
+            for (X = MulDiv(53, GetDeviceCaps(Dc, LOGPIXELSX), 96); X < 180; X++)
             {
                 COLORREF Pixel = GetPixel(Dc, X, Y);
 
