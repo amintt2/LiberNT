@@ -75,6 +75,7 @@ typedef struct _RC_VISIT
     BOOL New;
     BOOL Created;
     BOOL BehindLink;
+    BOOL DestBehindLink;
     ULONG Level;
 } RC_VISIT, *PRC_VISIT;
 
@@ -840,7 +841,7 @@ RcPurgeFolder(_In_ PCWSTR Parent, _In_ const RC_ENTRY *Folder, _In_ BOOL Quiet)
 static VOID
 RcHandleExtras(_In_ const RC_VISIT *Visit, _In_ const RC_FOLDER *Dest, _In_ BOOL LastLevel)
 {
-    BOOL Purge = Options.On[OptPurge] && !Options.On[OptXx];
+    BOOL Purge = Options.On[OptPurge] && !Options.On[OptXx] && !Visit->DestBehindLink;
     BOOL Show = !Options.On[OptXx] || Options.On[OptVerbose];
     ULONGLONG Start = RcTicks();
     const RC_ENTRY *Entry;
@@ -1017,7 +1018,7 @@ RcCopyFiles(_Inout_ PRC_VISIT Visit, _Inout_ PRC_FOLDER Source)
         }
         if (Options.On[OptPurge] || !Options.On[OptNfl])
             RcListFile(IDS_FILE_MISMATCH, &Entry->Info, Visit->Source, Entry->DestName);
-        if (Options.On[OptPurge])
+        if (Options.On[OptPurge] && !Visit->DestBehindLink)
         {
             if (Options.On[OptList] || RcPurgeFolder(Visit->Dest, Entry->Peer, TRUE))
             {
@@ -1114,7 +1115,7 @@ RcCopyFolderLink(_In_ const RC_VISIT *Visit, _In_ const RC_ENTRY *Entry)
     PWSTR Source = RcFormat(L"%s%s", Visit->Source, Entry->Name);
     PWSTR Dest = RcFormat(L"%s%s", Visit->Dest, Entry->DestName);
     PWSTR Shown = RcFormat(L"%s\\", Source);
-    BOOL New = !Entry->Peer;
+    BOOL New = !Entry->Peer, Move = Options.On[OptMove] && !Options.On[OptList] && !Visit->BehindLink;
     DWORD Error = ERROR_SUCCESS;
     RC_INFO Target;
 
@@ -1127,8 +1128,10 @@ RcCopyFolderLink(_In_ const RC_VISIT *Visit, _In_ const RC_ENTRY *Entry)
     RcUnlock();
     if (!Options.On[OptList] && (New || Entry->Peer->LinkTag))
         Error = RcCopyLink(Source, Dest, &Target, TRUE);
-    if (!Error && Options.On[OptMove] && !Options.On[OptList])
-        Error = RcDeleteDirectory(Source, 0);
+    else if (Move)
+        Error = ERROR_ALREADY_EXISTS;
+    if (!Error && Move)
+        Error = RcDeleteDirectory(Source, Entry->Info.Attributes);
     if (Error)
         RcReport(Error, IDS_VERB_CREATE_DIR, Dest);
     RcLock();
@@ -1148,7 +1151,7 @@ RcVisitChild(_Inout_ PRC_VISIT Visit, _Inout_ PRC_ENTRY Entry)
 
     if (Entry->Peer && !Entry->Peer->Directory)
     {
-        if (!Options.On[OptPurge])
+        if (!Options.On[OptPurge] || Visit->DestBehindLink)
         {
             RcSkipFolder(Visit, Entry, IDS_DIR_MISMATCH, CountMismatch);
             return;
@@ -1184,6 +1187,7 @@ RcVisitChild(_Inout_ PRC_VISIT Visit, _Inout_ PRC_ENTRY Entry)
     Child.Info = Entry->Info;
     Child.New = !Entry->Peer;
     Child.BehindLink = Visit->BehindLink || Entry->LinkTag;
+    Child.DestBehindLink = Visit->DestBehindLink || (Entry->Peer && Entry->Peer->LinkTag);
     Child.Level = Visit->Level + 1;
     RcVisitFolder(&Child);
     free(Source);
@@ -1339,6 +1343,27 @@ RcAgeLimit(_In_ RC_OPTION_ID Id)
     return (LONGLONG)Value.QuadPart - Age * RC_DAY;
 }
 
+static BOOL
+RcIsLink(_In_ PCWSTR Path)
+{
+    FILE_ATTRIBUTE_TAG_INFO Info;
+    PWSTR System = RcSystemPath(Path);
+    HANDLE Handle = CreateFileW(System, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    BOOL Result = FALSE;
+
+    free(System);
+    if (Handle == INVALID_HANDLE_VALUE)
+        return FALSE;
+    if (GetFileInformationByHandleEx(Handle, FileAttributeTagInfo, &Info, sizeof(Info)))
+    {
+        Result = (Info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                 (Info.ReparseTag == IO_REPARSE_TAG_SYMLINK || Info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT);
+    }
+    CloseHandle(Handle);
+    return Result;
+}
+
 BOOL
 RcOpenRoots(VOID)
 {
@@ -1350,6 +1375,7 @@ RcOpenRoots(VOID)
     Root.Source = Options.Source;
     Root.Dest = Options.Dest;
     Root.Level = 1;
+    Root.BehindLink = RcIsLink(Options.Source);
     for (;;)
     {
         Error = RcReadInfo(Options.Source, TRUE, &Root.Info);

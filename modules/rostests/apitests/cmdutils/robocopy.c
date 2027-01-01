@@ -1120,6 +1120,142 @@ TestMoveJunction(VOID)
     }
 }
 
+static BOOL
+IsThere(PCSTR Name, BOOL Link)
+{
+    WCHAR Path[MAX_PATH];
+    DWORD Attributes;
+
+    RootPath(Path, Name);
+    Attributes = GetFileAttributesW(Path);
+    return Attributes != INVALID_FILE_ATTRIBUTES && (!Link || (Attributes & FILE_ATTRIBUTE_REPARSE_POINT));
+}
+
+static BOOL
+MakeLink(PCWSTR Arguments, PCSTR Name)
+{
+    RunTool(L"cmd", Arguments, NULL);
+    if (IsThere(Name, TRUE))
+        return TRUE;
+    skip("no link %s\n", Name);
+    return FALSE;
+}
+
+/* The link itself is the source */
+static VOID
+TestMoveJunctionRoot(VOID)
+{
+    static const PCWSTR Arguments[] = { L"link d /MOV" LIST, L"link\\ d /E /MOVE" LIST, L"link d /E /MOVE /MT:2" LIST };
+    DWORD Result;
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Arguments); ++Index)
+    {
+        ClearRoot();
+        CreateTree("kept", "deep\\=2018; deep\\b=2020:b; a=2020:a");
+        if (!MakeLink(L"/c mklink /j link kept", "link"))
+            return;
+        Result = RunCopy(Arguments[Index]);
+        ok(Result == 1, "%ls returned %ld\n", Arguments[Index], Result);
+        ok(IsThere("d\\a", FALSE), "%ls: the file was not copied\n", Arguments[Index]);
+        ok(IsThere("link", TRUE), "%ls: the link is gone\n", Arguments[Index]);
+        ok(!strcmp(ReadTree("kept"), "a=2020:a; deep\\=2018; deep\\b=2020:b"), "%ls: '%s' is left\n", Arguments[Index], Tree);
+    }
+}
+
+/* A link that is copied as a link, behind one that is followed */
+static VOID
+TestMoveNestedLink(VOID)
+{
+    static const struct
+    {
+        PCWSTR Outer, Inner, Arguments;
+    } Tests[] =
+    {
+        { L"/c mklink /j s\\link kept", L"/c mklink /d kept\\inner ..\\far", L"s d /E /MOVE /SL" LIST },
+        { L"/c mklink /j s\\link kept", L"/c mklink /d kept\\inner ..\\far", L"s d /E /MOVE /SL /MT:2" LIST },
+        { L"/c mklink /d s\\link ..\\kept", L"/c mklink /j kept\\inner far", L"s d /E /MOVE /SJ" LIST },
+        { L"/c mklink /d s\\link ..\\kept", L"/c mklink /j kept\\inner far", L"s d /E /MOVE /SJ /MT:2" LIST },
+    };
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Tests); ++Index)
+    {
+        ClearRoot();
+        CreateTree("far", "b=2020:b");
+        CreateTree("kept", "a=2020:a");
+        CreateTree("s", "own=2020:own");
+        if (!MakeLink(Tests[Index].Outer, "s\\link") || !MakeLink(Tests[Index].Inner, "kept\\inner"))
+            continue;
+        RunCopy(Tests[Index].Arguments);
+        ok(!IsThere("s\\own", FALSE), "%ls: the file was not moved\n", Tests[Index].Arguments);
+        ok(IsThere("kept\\inner", TRUE), "%ls: the link behind the link is gone\n", Tests[Index].Arguments);
+        ok(IsThere("kept\\a", FALSE) && IsThere("far\\b", FALSE), "%ls: a file is gone\n", Tests[Index].Arguments);
+    }
+}
+
+/* A link goes only when it has been copied */
+static VOID
+TestMoveLink(VOID)
+{
+    static const PCWSTR Arguments[] = { L"s d /E /MOVE /SJ" LIST, L"s d /E /MOVE /SJ /MT:2" LIST };
+    DWORD Result;
+    ULONG Index, Collision;
+
+    for (Index = 0; Index < ARRAYSIZE(Arguments); ++Index)
+    {
+        for (Collision = 0; Collision < 2; ++Collision)
+        {
+            ClearRoot();
+            CreateTree("kept", "a=2020:a");
+            CreateTree("s", "own=2020:own");
+            if (Collision)
+                CreateTree("d", "link\\=2018; link\\c=2020:c");
+            if (!MakeLink(L"/c mklink /j s\\link kept", "s\\link"))
+                return;
+            Result = RunCopy(Arguments[Index]);
+            ok(!(Result & 8) == !Collision, "%ls, collision %lu: returned %ld\n", Arguments[Index], Collision, Result);
+            ok(IsThere(Collision ? "s\\link" : "d\\link", TRUE), "%ls, collision %lu: the link is gone\n", Arguments[Index], Collision);
+            ok(Collision || !IsThere("s\\link", FALSE), "%ls: the link was not moved\n", Arguments[Index]);
+            ok(!Collision || IsThere("d\\link\\c", FALSE), "%ls: the folder in the way is changed\n", Arguments[Index]);
+            ok(IsThere("kept\\a", FALSE), "%ls, collision %lu: the file behind it is gone\n", Arguments[Index], Collision);
+        }
+    }
+}
+
+/* The destination has a link where the source has a folder */
+static VOID
+TestPurgeBehindLink(VOID)
+{
+    static const PCWSTR Arguments[] = { L"s d /MIR" LIST, L"s d /MIR /MT:2" LIST };
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Arguments); ++Index)
+    {
+        ClearRoot();
+        CreateTree("kept", "deep\\=2018; deep\\b=2020:b; a=2020:a; mixed\\=2018; mixed\\c=2020:c; turned=2020:t");
+        CreateTree("s", "sub\\=2018; sub\\new=2020:new; sub\\mixed=2020:m; sub\\turned\\=2018");
+        CreateTree("d", "extra=2020:e");
+        if (!MakeLink(L"/c mklink /j d\\sub kept", "d\\sub"))
+            return;
+        RunCopy(Arguments[Index]);
+        ok(!IsThere("d\\extra", FALSE), "%ls: the extra file is still there\n", Arguments[Index]);
+        ok(IsThere("kept\\a", FALSE) && IsThere("kept\\deep\\b", FALSE), "%ls: purged behind the link\n", Arguments[Index]);
+        ok(IsThere("kept\\mixed\\c", FALSE), "%ls: a folder behind the link made room for a file\n", Arguments[Index]);
+        ok(!strncmp(ReadTree("kept"), "a=2020:a; ", 10) && strstr(Tree, "turned=2020:t"), "%ls: '%s' is left\n", Arguments[Index], Tree);
+    }
+}
+
+/* Files without their contents are no copies */
+static VOID
+TestMoveCreate(VOID)
+{
+    ClearRoot();
+    CreateTree("s", "a=2020:a");
+    RunCopy(L"s d /E /MOVE /CREATE" LIST);
+    ok(!strcmp(ReadTree("s"), "a=2020:a"), "the source is '%s'\n", Tree);
+}
+
 static VOID
 TestLockedFile(VOID)
 {
@@ -1338,6 +1474,11 @@ START_TEST(robocopy)
     EnterTestFolder(Root);
     TestCopies();
     TestMoveJunction();
+    TestMoveJunctionRoot();
+    TestMoveNestedLink();
+    TestMoveLink();
+    TestPurgeBehindLink();
+    TestMoveCreate();
     TestLockedFile();
     TestJobFile();
     TestLog();

@@ -531,7 +531,7 @@ RcCopyFile(_In_ const RC_JOB *Job, _Out_ PUINT Verb)
         *Verb = IDS_VERB_ATTRIBUTES;
         Error = GetLastError();
     }
-    if (!Error && !Job->KeepSource && (Options.On[OptMov] || Options.On[OptMove]))
+    if (!Error && !Job->KeepSource && !Options.On[OptCreate] && (Options.On[OptMov] || Options.On[OptMove]))
     {
         *Verb = IDS_VERB_DELETE_SOURCE;
         Error = RcDeleteFile(Job->Source, Job->Info.Attributes);
@@ -607,8 +607,9 @@ RcCopyLink(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ 
 {
     PWSTR SourcePath = RcSystemPath(Source), DestPath = RcSystemPath(Dest);
     PREPARSE_DATA_BUFFER Data = RcAlloc(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+    PREPARSE_DATA_BUFFER Written = RcAlloc(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
     HANDLE Handle;
-    DWORD Size = 0, Error = ERROR_SUCCESS;
+    DWORD Size = 0, WrittenSize, Returned, Error = ERROR_SUCCESS;
     RC_INFO Old;
 
     Handle = CreateFileW(SourcePath, FILE_READ_ATTRIBUTES, RC_SHARE_ALL, NULL, OPEN_EXISTING,
@@ -640,8 +641,16 @@ RcCopyLink(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ 
         }
         else
         {
-            if (!DeviceIoControl(Handle, FSCTL_SET_REPARSE_POINT, Data, Size, NULL, 0, &Size, NULL))
+            if (!DeviceIoControl(Handle, FSCTL_SET_REPARSE_POINT, Data, Size, NULL, 0, &Returned, NULL) ||
+                !DeviceIoControl(Handle, FSCTL_GET_REPARSE_POINT, NULL, 0, Written, MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
+                                 &WrittenSize, NULL))
+            {
                 Error = GetLastError();
+            }
+            else if (WrittenSize != Size || memcmp(Data, Written, Size))
+            {
+                Error = ERROR_WRITE_FAULT;
+            }
             else
                 Error = RcSetBasicInfo(Handle, &Info->Times,
                                        !Directory || Options.On[OptMove] || (Options.DirFlags & COPY_TIMES),
@@ -656,6 +665,7 @@ RcCopyLink(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ 
                 DeleteFileW(DestPath);
         }
     }
+    free(Written);
     free(Data);
     free(SourcePath);
     free(DestPath);
