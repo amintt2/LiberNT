@@ -188,7 +188,8 @@ void DoDeleteSpecW(LPCWSTR pszSpec)
         {
             lstrcpyW(szFile, szPath);
             PathAppendW(szFile, find.cFileName);
-            DeleteFileW(szFile);
+            if (!DeleteFileW(szFile))
+                trace("Cannot delete %S: error %lu\n", szFile, GetLastError());
         } while (FindNextFileW(hFind, &find));
 
         FindClose(hFind);
@@ -239,7 +240,7 @@ static void DoTestEntry(const TEST_ENTRY *pEntry)
     //
     ok(PathIsDirectoryW(s_szDestFolder), "s_szDestFolder is not directory\n");
     ok(PathFileExistsW(s_szSrcTestFile), "s_szSrcTestFile doesn't exist\n");
-    ok(!DoSpecExistsW(s_szDestLinkSpec), "s_szDestLinkSpec doesn't exist\n");
+    ok(!DoSpecExistsW(s_szDestLinkSpec), "Line %d: a link of an earlier entry is still there\n", line);
     ok(!PathFileExistsW(s_szDestTestFile), "s_szDestTestFile exists\n");
 
     // get an IDataObject
