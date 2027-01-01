@@ -211,18 +211,37 @@ static void TestLimits(void)
 
 static void TestReply(void)
 {
-    UCHAR reply[12] = { 0x12, 0x34, 0xA8, 5 };
+    static const UCHAR zone[] = { 1, 'Z', 2, 'e', 'x', 0, 0, 6, 0, 1 };
+    UCHAR reply[12 + sizeof(zone)] = { 0x12, 0x34, 0xA8, 5 };
+    UPDATE_WRITER request;
     DNS_STATUS status = 1;
 
-    HOST_CHECK(UpdateReadReply(reply, 12, 0x1234, &status) && status == DNS_ERROR_RCODE_REFUSED);
+    HOST_CHECK(UpdateBegin(&request, Buffer, 0x1234, L"z.ex"));
+    HOST_CHECK(UpdateReadReply(reply, 12, &request, &status) && status == DNS_ERROR_RCODE_REFUSED);
     reply[3] = 0;
-    HOST_CHECK(UpdateReadReply(reply, 12, 0x1234, &status) && status == ERROR_SUCCESS);
-    HOST_CHECK(!UpdateReadReply(reply, 11, 0x1234, &status) && !UpdateReadReply(reply, 12, 0x1235, &status));
-    HOST_CHECK(!UpdateReadReply(reply, -1, 0x1234, &status));
+    HOST_CHECK(UpdateReadReply(reply, 12, &request, &status) && status == ERROR_SUCCESS);
+    HOST_CHECK(!UpdateReadReply(reply, 11, &request, &status) && !UpdateReadReply(reply, -1, &request, &status));
+
+    memcpy(reply + 12, zone, sizeof(zone));
+    reply[5] = 1;
+    HOST_CHECK(UpdateReadReply(reply, sizeof(reply), &request, &status) && status == ERROR_SUCCESS);
+    HOST_CHECK(!UpdateReadReply(reply, sizeof(reply) - 1, &request, &status) && !UpdateReadReply(reply, 12, &request, &status));
+    reply[13] = 'y';
+    HOST_CHECK(!UpdateReadReply(reply, sizeof(reply), &request, &status));
+    reply[13] = 'z';
+    reply[sizeof(reply) - 1] = 3;
+    HOST_CHECK(!UpdateReadReply(reply, sizeof(reply), &request, &status));
+    reply[sizeof(reply) - 1] = 1;
+    reply[5] = 2;
+    HOST_CHECK(!UpdateReadReply(reply, sizeof(reply), &request, &status));
+    reply[5] = 1;
+    reply[1] = 0x35;
+    HOST_CHECK(!UpdateReadReply(reply, sizeof(reply), &request, &status));
+    reply[1] = 0x34;
     reply[2] = 0x28;
-    HOST_CHECK(!UpdateReadReply(reply, 12, 0x1234, &status));
+    HOST_CHECK(!UpdateReadReply(reply, sizeof(reply), &request, &status));
     reply[2] = 0x80;
-    HOST_CHECK(!UpdateReadReply(reply, 12, 0x1234, &status));
+    HOST_CHECK(!UpdateReadReply(reply, sizeof(reply), &request, &status));
 }
 
 int main(void)

@@ -21,4 +21,4 @@ BOOL UpdateDeleteSet(PUPDATE_WRITER Writer, PCWSTR Name, WORD Type);
 BOOL UpdateDeleteRecord(PUPDATE_WRITER Writer, const DNS_RECORDW *Record);
 BOOL UpdateAddRecord(PUPDATE_WRITER Writer, const DNS_RECORDW *Record);
 VOID UpdateFinish(PUPDATE_WRITER Writer);
-BOOL UpdateReadReply(const UCHAR *Packet, INT Length, WORD Id, DNS_STATUS *Status);
+BOOL UpdateReadReply(const UCHAR *Packet, INT Length, const UPDATE_WRITER *Request, DNS_STATUS *Status);

@@ -7,12 +7,14 @@
 
 #include "precomp.h"
 
+#include <winreg.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
 #define NDEBUG
 #include <debug.h>
 
+#include "resolver_net.h"
 #include "resolver_override.h"
 #include "update.h"
 
@@ -72,15 +74,32 @@ UpdateAddAddresses(PUPDATE_TARGET Target, PCWSTR Server, WORD Type)
 }
 
 static
+BOOL
+UpdateAllowsTopLevel(const UPDATE_TARGET *Target)
+{
+    DWORD Value = 0, Size = sizeof(Value);
+
+    if (Target->Override.ServerCount)
+        return TRUE;
+    return RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient",
+                        L"UpdateTopLevelDomainZones", RRF_RT_REG_DWORD, NULL, &Value, &Size) == ERROR_SUCCESS && Value;
+}
+
+static
 DNS_STATUS
 UpdateFindZone(PUPDATE_TARGET Target, PCWSTR Name)
 {
     DNS_STATUS Status = DNS_ERROR_RCODE_NAME_ERROR;
     PDNS_RECORDW Records, Record;
-    BOOL Found = FALSE;
+    BOOL Found = FALSE, TopLevel = UpdateAllowsTopLevel(Target);
 
     for (; Name && *Name && !Found; Name = wcschr(Name, L'.'), Name = Name ? Name + 1 : NULL)
     {
+        PCWSTR Dot = wcschr(Name, L'.');
+
+        /* The servers of top-level domains take no updates, unless a policy says that it is a local zone. */
+        if (!TopLevel && (!Dot || !Dot[1]))
+            break;
         Status = UpdateLookup(Target, Name, DNS_TYPE_SOA, &Records);
         for (Record = Status == ERROR_SUCCESS ? Records : NULL; Record && !Found; Record = Record->pNext)
         {
@@ -113,7 +132,7 @@ UpdateAddressLength(const SOCKADDR_INET *Address)
 
 static
 DNS_STATUS
-UpdateSendUdp(const SOCKADDR_INET *Address, const UPDATE_WRITER *Writer, WORD Id)
+UpdateSendUdp(const SOCKADDR_INET *Address, const UPDATE_WRITER *Writer)
 {
     SOCKET Socket = socket(Address->si_family, SOCK_DGRAM, IPPROTO_UDP);
     DNS_STATUS Status = ERROR_TIMEOUT;
@@ -123,6 +142,7 @@ UpdateSendUdp(const SOCKADDR_INET *Address, const UPDATE_WRITER *Writer, WORD Id
 
     if (Socket == INVALID_SOCKET)
         return WSAGetLastError();
+    DnsIntBindRandomPort(Socket, Address->si_family);
     if (connect(Socket, (const SOCKADDR *)Address, UpdateAddressLength(Address)))
     {
         Status = WSAGetLastError();
@@ -145,9 +165,13 @@ UpdateSendUdp(const SOCKADDR_INET *Address, const UPDATE_WRITER *Writer, WORD Id
             if (select(0, &Readable, NULL, NULL, &Time) <= 0)
                 break;
             Length = recv(Socket, (char *)Reply, sizeof(Reply), 0);
-            if (Length == SOCKET_ERROR && WSAGetLastError() == WSAECONNRESET)
-                goto Exit;
-            if (UpdateReadReply(Reply, Length, Id, &Status))
+            if (Length == SOCKET_ERROR)
+            {
+                if (WSAGetLastError() != WSAEMSGSIZE)
+                    goto Exit;
+                Length = sizeof(Reply);
+            }
+            if (UpdateReadReply(Reply, Length, Writer, &Status))
                 goto Exit;
         }
     }
@@ -176,32 +200,36 @@ UpdateReceiveExact(SOCKET Socket, PUCHAR Buffer, INT Length)
 
 static
 DNS_STATUS
-UpdateSendTcp(const SOCKADDR_INET *Address, const UPDATE_WRITER *Writer, WORD Id)
+UpdateSendTcp(const SOCKADDR_INET *Address, const UPDATE_WRITER *Writer)
 {
     SOCKET Socket = socket(Address->si_family, SOCK_STREAM, IPPROTO_TCP);
     UCHAR Prefix[2] = { (UCHAR)(Writer->Length >> 8), (UCHAR)Writer->Length };
     DWORD Timeout = UPDATE_TCP_TIMEOUT;
     DNS_STATUS Status = ERROR_TIMEOUT;
-    UCHAR Header[sizeof(DNS_HEADER)];
+    UCHAR Reply[UPDATE_UDP_SIZE];
+    INT Length;
 
     if (Socket == INVALID_SOCKET)
         return WSAGetLastError();
     setsockopt(Socket, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
     setsockopt(Socket, SOL_SOCKET, SO_SNDTIMEO, (const char *)&Timeout, sizeof(Timeout));
-    /* The status is in the header, so the rest of the reply is not needed. */
     if (!connect(Socket, (const SOCKADDR *)Address, UpdateAddressLength(Address)) &&
         send(Socket, (const char *)Prefix, sizeof(Prefix), 0) == sizeof(Prefix) &&
         send(Socket, (const char *)Writer->Data, Writer->Length, 0) == Writer->Length &&
-        UpdateReceiveExact(Socket, Prefix, sizeof(Prefix)) && UpdateReceiveExact(Socket, Header, sizeof(Header)) &&
-        !UpdateReadReply(Header, sizeof(Header), Id, &Status))
-        Status = DNS_ERROR_BAD_PACKET;
+        UpdateReceiveExact(Socket, Prefix, sizeof(Prefix)))
+    {
+        /* The status and the zone are at the start, so the rest of a long reply is not needed. */
+        Length = min((Prefix[0] << 8) | Prefix[1], (INT)sizeof(Reply));
+        if (UpdateReceiveExact(Socket, Reply, Length) && !UpdateReadReply(Reply, Length, Writer, &Status))
+            Status = DNS_ERROR_BAD_PACKET;
+    }
     closesocket(Socket);
     return Status;
 }
 
 static
 DNS_STATUS
-UpdateSend(PUPDATE_TARGET Target, const UPDATE_WRITER *Writer, WORD Id)
+UpdateSend(PUPDATE_TARGET Target, const UPDATE_WRITER *Writer)
 {
     DNS_STATUS Status = ERROR_TIMEOUT;
     ULONG i;
@@ -209,9 +237,9 @@ UpdateSend(PUPDATE_TARGET Target, const UPDATE_WRITER *Writer, WORD Id)
     for (i = 0; i < Target->AddressCount; i++)
     {
         if (Writer->Length > UPDATE_UDP_SIZE)
-            Status = UpdateSendTcp(&Target->Addresses[i], Writer, Id);
+            Status = UpdateSendTcp(&Target->Addresses[i], Writer);
         else
-            Status = UpdateSendUdp(&Target->Addresses[i], Writer, Id);
+            Status = UpdateSendUdp(&Target->Addresses[i], Writer);
         /* An answer decides; only a silent server is a reason to ask the next one. */
         if (Status == ERROR_SUCCESS ||
             (Status > DNS_ERROR_RESPONSE_CODES_BASE && Status < DNS_ERROR_RESPONSE_CODES_BASE + 16))
@@ -275,7 +303,11 @@ UpdateRecords(PDNS_RECORDW Add, PDNS_RECORDW Delete, PCWSTR DeleteName, WORD Del
     if (Status != ERROR_SUCCESS)
         goto Exit;
 
-    Id = (WORD)(GetTickCount() ^ (GetCurrentThreadId() << 5) ^ ((ULONG_PTR)Buffer >> 4));
+    if (!DnsIntRandomId(&Id))
+    {
+        Status = ERROR_INTERNAL_ERROR;
+        goto Exit;
+    }
     Fits = UpdateBegin(&Writer, Buffer, Id, Target->Zone);
     if (Fits && DeleteName)
         Fits = UpdateDeleteSet(&Writer, DeleteName, DeleteType);
@@ -289,7 +321,7 @@ UpdateRecords(PDNS_RECORDW Add, PDNS_RECORDW Delete, PCWSTR DeleteName, WORD Del
         goto Exit;
     }
     UpdateFinish(&Writer);
-    Status = UpdateSend(Target, &Writer, Id);
+    Status = UpdateSend(Target, &Writer);
 
 Exit:
     if (Buffer)

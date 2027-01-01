@@ -193,11 +193,26 @@ UpdateFinish(PUPDATE_WRITER Writer)
     Writer->Data[9] = (UCHAR)Writer->Count;
 }
 
+static
 BOOL
-UpdateReadReply(const UCHAR *Packet, INT Length, WORD Id, DNS_STATUS *Status)
+UpdateSameZone(const UCHAR *Packet, INT Length, const UPDATE_WRITER *Request)
 {
-    if (Length < (INT)sizeof(DNS_HEADER) || ((Packet[0] << 8) | Packet[1]) != Id || !(Packet[2] & 0x80) ||
+    WCHAR Zone[DNS_MAX_NAME_BUFFER_LENGTH], Asked[DNS_MAX_NAME_BUFFER_LENGTH];
+    INT End = ResolverReadName(Packet, Length, sizeof(DNS_HEADER), Zone, ARRAYSIZE(Zone));
+    INT AskedEnd = ResolverReadName(Request->Data, Request->Length, sizeof(DNS_HEADER), Asked, ARRAYSIZE(Asked));
+
+    return End > 0 && AskedEnd > 0 && End + 4 <= Length && !_wcsicmp(Zone, Asked) &&
+           !memcmp(Packet + End, Request->Data + AskedEnd, 4);
+}
+
+BOOL
+UpdateReadReply(const UCHAR *Packet, INT Length, const UPDATE_WRITER *Request, DNS_STATUS *Status)
+{
+    if (Length < (INT)sizeof(DNS_HEADER) || memcmp(Packet, Request->Data, sizeof(WORD)) || !(Packet[2] & 0x80) ||
         ((Packet[2] >> 3) & 0x0f) != UPDATE_OPCODE)
+        return FALSE;
+    /* RFC 2136 3.8: a server sends the zone back or leaves all sections out. */
+    if ((Packet[4] || Packet[5]) && (Packet[4] || Packet[5] != 1 || !UpdateSameZone(Packet, Length, Request)))
         return FALSE;
     *Status = Packet[3] & 0x0f ? DNS_ERROR_RESPONSE_CODES_BASE + (Packet[3] & 0x0f) : ERROR_SUCCESS;
     return TRUE;
