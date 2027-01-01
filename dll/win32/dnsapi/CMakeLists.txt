@@ -15,6 +15,8 @@ list(APPEND SOURCE
     adns.c
     async.c
     context.c
+    mdns.c
+    mdnsmsg.c
     memory.c
     message.c
     names.c
