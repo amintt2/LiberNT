@@ -4231,6 +4231,16 @@ RPC_STATUS RPCRT4_InqConnectionAddress(RpcConnection *connection, BOOL remote, v
     return RPC_S_CALL_FAILED;
   }
 
+  /* The dual-stack listener reports IPv4 clients as IPv4-mapped IPv6 addresses */
+  if (address.ss_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(&((struct sockaddr_in6 *)&address)->sin6_addr))
+  {
+    struct sockaddr_in ipv4 = { AF_INET, ((struct sockaddr_in6 *)&address)->sin6_port };
+
+    memcpy(&ipv4.sin_addr, &((struct sockaddr_in6 *)&address)->sin6_addr.s6_addr[12], sizeof(ipv4.sin_addr));
+    memcpy(&address, &ipv4, sizeof(ipv4));
+    length = sizeof(ipv4);
+  }
+
   if (*size < length)
   {
     *size = length;
