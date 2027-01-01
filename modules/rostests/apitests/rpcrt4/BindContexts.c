@@ -11,6 +11,7 @@
 
 #define ENDPOINT "\\pipe\\LiberNTBindContexts"
 #define PACKET_REQUEST 0
+#define PACKET_RESPONSE 2
 #define PACKET_BIND 11
 #define PACKET_BIND_ACK 12
 #define HEADER_SIZE 28
@@ -22,7 +23,30 @@
 
 C_ASSERT(sizeof(RPC_SYNTAX_IDENTIFIER) == SYNTAX_SIZE);
 
-static RPC_DISPATCH_TABLE DispatchTable = { 0, NULL, 0 };
+static const UUID Object = { 0x5b7d02e6, 0x91c8, 0x4f3a, { 0xa2, 0x6c, 0x08, 0xd3, 0x4e, 0x17, 0xf9, 0x6b } };
+
+/* Answers with what arrived: the length, a sum that depends on the order, and whether the call is for Object */
+static void __RPC_STUB
+Function(PRPC_MESSAGE Message)
+{
+    PBYTE Data = Message->Buffer;
+    ULONG Length = Message->BufferLength, Sum = 0, Index;
+    UUID Called;
+    PULONG Answer;
+
+    for (Index = 0; Index < Length; Index++)
+        Sum = Sum * 31 + Data[Index];
+    Message->BufferLength = 3 * sizeof(ULONG);
+    if (I_RpcGetBuffer(Message) != RPC_S_OK)
+        return;
+    Answer = Message->Buffer;
+    Answer[0] = Length;
+    Answer[1] = Sum;
+    Answer[2] = RpcBindingInqObject(Message->Handle, &Called) == RPC_S_OK && IsEqualGUID(&Called, &Object);
+}
+
+static RPC_DISPATCH_FUNCTION Functions[] = { Function };
+static RPC_DISPATCH_TABLE DispatchTable = { 1, Functions, 0 };
 static RPC_SERVER_INTERFACE Interface =
 {
     sizeof(RPC_SERVER_INTERFACE),
@@ -138,26 +162,62 @@ TestSyntaxes(ULONG Count, ULONG Known)
        "%lu syntaxes, known %lu: another syntax in the answer\n", Count, Known);
 }
 
-/* A second fragment whose header differs from the first. The connection ends, the server does not. */
+/* A call in two fragments on a bound connection. Each has a header of its own, the object of the first one counts. */
 static VOID
-TestFragments(BYTE FirstFlags, BYTE Type, BYTE Flags, ULONG Length)
+TestFragments(BYTE FirstFlags, BYTE Type, BYTE Flags, ULONG Length, BOOL Valid)
 {
-    BYTE First[64] = { 0 }, Second[64] = { 0 }, Answer[256] = { 0 };
+    BYTE Bind[HEADER_SIZE + ELEMENT_SIZE + SYNTAX_SIZE] = { 0 }, First[64] = { 0 }, Second[64] = { 0 }, Answer[1024] = { 0 };
+    ULONG FirstHeader = FirstFlags & FLAG_OBJECT ? 40 : 24, Header = Flags & FLAG_OBJECT ? 40 : 24;
+    ULONG Sum = 0, Count = 0, Index;
+    PBYTE Element = Bind + HEADER_SIZE;
     HANDLE Pipe;
     DWORD Done = 0;
     BOOL Result;
 
+    FillHeader(Bind, PACKET_BIND, FLAG_FIRST | FLAG_LAST, sizeof(Bind));
+    Bind[24] = 1;
+    Element[2] = 1;
+    memcpy(Element + 4, &Interface.InterfaceId, SYNTAX_SIZE);
+    memcpy(Element + ELEMENT_SIZE, &Interface.TransferSyntax, SYNTAX_SIZE);
+
+    for (Index = 24; Index < sizeof(First); Index++)
+    {
+        First[Index] = (BYTE)Index;
+        Second[Index] = (BYTE)(Index + 100);
+    }
     FillHeader(First, PACKET_REQUEST, FLAG_FIRST | FirstFlags, 48);
     FillHeader(Second, Type, FLAG_LAST | Flags, Length);
+    if (FirstFlags & FLAG_OBJECT)
+        memcpy(First + 24, &Object, sizeof(Object));
+    if (Flags & FLAG_OBJECT)
+        memcpy(Second + 24, &Object, sizeof(Object));
+    for (Index = FirstHeader; Index < 48; Index++, Count++)
+        Sum = Sum * 31 + First[Index];
+    for (Index = Header; Index < Length; Index++, Count++)
+        Sum = Sum * 31 + Second[Index];
+
     Pipe = Connect();
     if (Pipe == INVALID_HANDLE_VALUE)
         return;
-    WriteFile(Pipe, First, 48, &Done, NULL);
-    WriteFile(Pipe, Second, Length, &Done, NULL);
+    Result = TransactNamedPipe(Pipe, Bind, sizeof(Bind), Answer, sizeof(Answer), &Done, NULL);
+    ok(Result && Answer[2] == PACKET_BIND_ACK, "bind: error %lu, type %u\n", GetLastError(), Answer[2]);
+    ok(WriteFile(Pipe, First, 48, &Done, NULL) && Done == 48, "the first fragment: %lu\n", GetLastError());
+    ok(WriteFile(Pipe, Second, Length, &Done, NULL) && Done == Length, "the second fragment: %lu\n", GetLastError());
     Done = 0;
+    memset(Answer, 0xff, sizeof(Answer));
     Result = ReadFile(Pipe, Answer, sizeof(Answer), &Done, NULL);
-    ok(!Result || Answer[2] != 2, "type %u, flags %x: a response\n", Type, Flags);
     CloseHandle(Pipe);
+    if (!Valid)
+    {
+        ok(!Result || Answer[2] != PACKET_RESPONSE, "flags %x, type %u, flags %x: a response\n", FirstFlags, Type, Flags);
+        return;
+    }
+    ok(Result && Done >= 36 && Answer[2] == PACKET_RESPONSE, "flags %x, flags %x: %lu bytes, type %u\n", FirstFlags, Flags, Done, Answer[2]);
+    if (!Result || Done < 36 || Answer[2] != PACKET_RESPONSE)
+        return;
+    ok(*(PULONG)(Answer + 24) == Count, "flags %x, flags %x: %lu bytes of %lu\n", FirstFlags, Flags, *(PULONG)(Answer + 24), Count);
+    ok(*(PULONG)(Answer + 28) == Sum, "flags %x, flags %x: other data\n", FirstFlags, Flags);
+    ok(*(PULONG)(Answer + 32) == !!FirstFlags, "flags %x, flags %x: object %lu\n", FirstFlags, Flags, *(PULONG)(Answer + 32));
 }
 
 START_TEST(BindContexts)
@@ -197,10 +257,14 @@ START_TEST(BindContexts)
     TestSyntaxes(3, 2);
     TestSyntaxes(3, 3);
 
-    TestFragments(0, PACKET_REQUEST, FLAG_OBJECT, 40);
-    TestFragments(0, PACKET_REQUEST, FLAG_OBJECT, 48);
-    TestFragments(FLAG_OBJECT, PACKET_REQUEST, 0, 40);
-    TestFragments(0, PACKET_BIND, 0, 40);
+    TestFragments(0, PACKET_REQUEST, 0, 40, TRUE);
+    TestFragments(0, PACKET_REQUEST, 0, 24, TRUE);
+    TestFragments(FLAG_OBJECT, PACKET_REQUEST, FLAG_OBJECT, 56, TRUE);
+    TestFragments(FLAG_OBJECT, PACKET_REQUEST, 0, 40, TRUE);
+    TestFragments(FLAG_OBJECT, PACKET_REQUEST, 0, 24, TRUE);
+    TestFragments(0, PACKET_REQUEST, FLAG_OBJECT, 40, FALSE);
+    TestFragments(0, PACKET_REQUEST, FLAG_OBJECT, 48, FALSE);
+    TestFragments(0, PACKET_BIND, 0, 40, FALSE);
 
     /* The server still answers */
     Type = SendBind(1, 1, Full);

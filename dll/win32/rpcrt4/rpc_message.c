@@ -403,8 +403,43 @@ RpcPktHdr *RPCRT4_BuildHttpFlowControlHeader(BOOL server, ULONG bytes_transmitte
   return header;
 }
 
+#ifdef __LIBERNT__
+#define STATUS_INSTRUCTION_MISALIGNMENT 0xC00000AA
+#define STATUS_POSSIBLE_DEADLOCK        0xC0000194
+#define STATUS_HANDLE_NOT_CLOSABLE      0xC0000235
+
+/* MS-RPCE 3.3.3.5.1: no server may send these, a client takes them for a protocol error */
+static BOOL is_disallowed_fault(ULONG status)
+{
+    switch (status)
+    {
+    case ERROR_SUCCESS:
+    case STATUS_GUARD_PAGE_VIOLATION:
+    case STATUS_DATATYPE_MISALIGNMENT:
+    case STATUS_BREAKPOINT:
+    case STATUS_ACCESS_VIOLATION:
+    case STATUS_IN_PAGE_ERROR:
+    case STATUS_ILLEGAL_INSTRUCTION:
+    case STATUS_PRIVILEGED_INSTRUCTION:
+    case STATUS_INSTRUCTION_MISALIGNMENT:
+    case STATUS_STACK_OVERFLOW:
+    case STATUS_POSSIBLE_DEADLOCK:
+    case STATUS_HANDLE_NOT_CLOSABLE:
+    case STATUS_STACK_BUFFER_OVERRUN:
+    case STATUS_ASSERTION_FAILURE:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+#endif
+
 NCA_STATUS RPC2NCA_STATUS(RPC_STATUS status)
 {
+#ifdef __LIBERNT__
+    if (is_disallowed_fault(status))
+        return NCA_S_FAULT_UNSPEC;
+#endif
     switch (status)
     {
     case ERROR_INVALID_HANDLE:              return NCA_S_FAULT_CONTEXT_MISMATCH;
@@ -438,6 +473,10 @@ NCA_STATUS RPC2NCA_STATUS(RPC_STATUS status)
 
 static RPC_STATUS NCA2RPC_STATUS(NCA_STATUS status)
 {
+#ifdef __LIBERNT__
+    if (is_disallowed_fault(status))
+        return RPC_S_PROTOCOL_ERROR;
+#endif
     switch (status)
     {
     case NCA_S_COMM_FAILURE:            return RPC_S_COMM_FAILURE;
@@ -1365,15 +1404,16 @@ fail:
 /* An alloc_hint beyond this is believed only as the data arrives */
 #define MAX_FIRST_BUFFER 0x100000
 
-/* All fragments of a message have the header of the first one. Its length says where the data ends. */
+/* Each fragment has a header of its own length. Only the first must carry the object UUID, the call is dispatched by it. */
 static RPC_STATUS check_fragment(const RpcPktHdr *first, const RpcPktHdr *fragment)
 {
-  DWORD hdr_length = RPCRT4_GetHeaderSize(first);
+  DWORD hdr_length = RPCRT4_GetHeaderSize(fragment);
   DWORD frag_len = fragment->common.frag_len;
 
-  if (fragment->common.ptype != first->common.ptype || RPCRT4_GetHeaderSize(fragment) != hdr_length)
+  if (fragment->common.ptype != first->common.ptype ||
+      (fragment->common.flags & ~first->common.flags & RPC_FLG_OBJECT_UUID))
   {
-    WARN("packet type %u after %u, or another header\n", fragment->common.ptype, first->common.ptype);
+    WARN("packet type %u after %u, or a late object\n", fragment->common.ptype, first->common.ptype);
     return RPC_S_PROTOCOL_ERROR;
   }
   if (frag_len < hdr_length || frag_len - hdr_length < RPC_AUTH_VERIFIER_LEN(&fragment->common))
@@ -1382,6 +1422,13 @@ static RPC_STATUS check_fragment(const RpcPktHdr *first, const RpcPktHdr *fragme
     return RPC_S_PROTOCOL_ERROR;
   }
   return RPC_S_OK;
+}
+
+/* A server that fails while it sends the response ends it with a fault */
+static BOOL is_fault_of_response(const RpcPktHdr *first, const RpcPktHdr *fragment)
+{
+  return first->common.ptype == PKT_RESPONSE && fragment->common.ptype == PKT_FAULT &&
+         fragment->common.call_id == first->common.call_id;
 }
 
 /* Makes room for needed bytes. Grows by doubling, because every fragment can come here. */
@@ -1443,6 +1490,9 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
   status = RPCRT4_receive_fragment(Connection, Header, &payload);
   if (status != RPC_S_OK) goto fail;
 
+#ifdef __LIBERNT__
+first_fragment:
+#endif
   hdr_length = RPCRT4_GetHeaderSize(*Header);
 
 #ifdef __LIBERNT__
@@ -1496,6 +1546,7 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
 #ifdef __LIBERNT__
     status = check_fragment(*Header, CurrentHeader);
     if (status != RPC_S_OK) goto fail;
+    hdr_length = RPCRT4_GetHeaderSize(CurrentHeader);
 #else
     if ((CurrentHeader->common.frag_len < hdr_length) ||
         (CurrentHeader->common.frag_len - hdr_length < header_auth_len)) {
@@ -1586,6 +1637,18 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
       status = RPCRT4_receive_fragment(Connection, &CurrentHeader, &payload);
       if (status != RPC_S_OK) goto fail;
 
+#ifdef __LIBERNT__
+      /* The fault is a packet of its own and takes the place of what has arrived */
+      if (is_fault_of_response(*Header, CurrentHeader)) {
+        free(*Header);
+        *Header = CurrentHeader;
+        I_RpcFree(pMsg->Buffer);
+        pMsg->Buffer = NULL;
+        free(auth_data);
+        auth_data = NULL;
+        goto first_fragment;
+      }
+#endif
       first_flag = 0;
     } else {
       break;
