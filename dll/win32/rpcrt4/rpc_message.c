@@ -1018,6 +1018,9 @@ RPC_STATUS RPCRT4_default_authorize(RpcConnection *conn, BOOL first_time,
       }
       conn->signature_auth_len = secctx_sizes.cbMaxSignature;
       conn->encryption_auth_len = secctx_sizes.cbSecurityTrailer;
+#ifdef __LIBERNT__
+      conn->LoginComplete = TRUE;
+#endif
   }
 
   *out_size = out.cbBuffer;
@@ -1075,8 +1078,17 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
     unsigned int out_size;
     RPC_STATUS status;
 
+#ifdef __LIBERNT__
+    /* calls may be using the complete context */
+    if (!start && conn->LoginComplete)
+        return RPC_S_PROTOCOL_ERROR;
+#endif
+
     if (start)
     {
+#ifdef __LIBERNT__
+        conn->LoginComplete = FALSE;
+#endif
         /* remove any existing authentication information */
         if (conn->AuthInfo)
         {
@@ -1088,7 +1100,11 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
             DeleteSecurityContext(&conn->ctx);
             SecInvalidateHandle(&conn->ctx);
         }
+#ifdef __LIBERNT__
+        if (auth_length_in)
+#else
         if (auth_length_in >= sizeof(RpcAuthVerifier))
+#endif
         {
             CredHandle cred;
             TimeStamp exp;
@@ -1116,7 +1132,11 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
         }
     }
 
+#ifdef __LIBERNT__
+    if (!auth_length_in)
+#else
     if (auth_length_in < sizeof(RpcAuthVerifier))
+#endif
         return RPC_S_OK;
 
     if (!conn->AuthInfo)
@@ -1125,7 +1145,11 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
 
     status = rpcrt4_conn_authorize(
         conn, start, (unsigned char *)(auth_data_in + 1),
+#ifdef __LIBERNT__
+        auth_length_in, NULL, &out_size);
+#else
         auth_length_in - sizeof(RpcAuthVerifier), NULL, &out_size);
+#endif
     if (status) return status;
 
     out_buffer = malloc(out_size);
@@ -1133,7 +1157,11 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
 
     status = rpcrt4_conn_authorize(
         conn, start, (unsigned char *)(auth_data_in + 1),
+#ifdef __LIBERNT__
+        auth_length_in, out_buffer, &out_size);
+#else
         auth_length_in - sizeof(RpcAuthVerifier), out_buffer, &out_size);
+#endif
     if (status != RPC_S_OK)
     {
         free(out_buffer);
@@ -1147,6 +1175,10 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
         free(out_buffer);
         return RPC_S_SEC_PKG_ERROR;
     }
+#ifdef __LIBERNT__
+    else if (!auth_length_out)
+        free(out_buffer);
+#endif
     else
     {
         *auth_data_out = out_buffer;
@@ -1438,12 +1470,23 @@ static unsigned char packet_auth_level(ULONG level)
   return level == RPC_C_AUTHN_LEVEL_CALL ? RPC_C_AUTHN_LEVEL_PKT : (unsigned char)level;
 }
 
+/* The context of a client that has not finished its login has no keys yet */
+BOOL RPCRT4_IsLoginPending(RpcConnection *conn)
+{
+  return conn->server && rpcrt4_conn_is_authorized(conn) && !conn->LoginComplete;
+}
+
+static BOOL is_secured(RpcConnection *conn, const RpcPktHdr *hdr)
+{
+  return !packet_does_auth_negotiation(hdr) && rpcrt4_conn_is_authorized(conn) && !RPCRT4_IsLoginPending(conn);
+}
+
 /* On an authenticated connection the packet cannot choose how it is checked. verifier is NULL if it has none. */
 static RPC_STATUS check_verifier(RpcConnection *conn, const RpcPktHdr *hdr, const RpcAuthVerifier *verifier)
 {
   unsigned char level;
 
-  if (packet_does_auth_negotiation(hdr) || !packet_has_auth_verifier(hdr) || !rpcrt4_conn_is_authorized(conn))
+  if (!packet_has_auth_verifier(hdr) || !is_secured(conn, hdr))
     return RPC_S_OK;
   level = packet_auth_level(conn->AuthInfo->AuthnLevel);
   if (!verifier)
@@ -1506,7 +1549,7 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
   ULONG auth_length = 0;
 #ifdef __LIBERNT__
   ULONG hint, limit = 0, padding;
-  BOOL too_large = FALSE;
+  BOOL too_large = FALSE, login_pending;
 #endif
   unsigned char *auth_data = NULL;
   RpcPktHdr *CurrentHeader = NULL;
@@ -1533,6 +1576,7 @@ first_fragment:
   /* before any length of the packet is used */
   status = check_fragment(*Header, *Header);
   if (status != RPC_S_OK) goto fail;
+  login_pending = (*Header)->common.ptype == PKT_REQUEST && RPCRT4_IsLoginPending(Connection);
 #endif
 
   /* read packet body */
@@ -1608,13 +1652,13 @@ first_fragment:
 #ifdef __LIBERNT__
     /* The padding belongs to the signature. It is verified with the data, but it is no data of the call. */
     padding = 0;
-    if (header_auth_len >= sizeof(RpcAuthVerifier) && !packet_does_auth_negotiation(*Header) && rpcrt4_conn_is_authorized(Connection))
+    if (header_auth_len >= sizeof(RpcAuthVerifier) && is_secured(Connection, *Header))
       padding = ((RpcAuthVerifier *)((unsigned char *)payload + data_length))->auth_pad_length;
     if (data_length > ~0u - buffer_length || padding > data_length) {
       status = RPC_S_PROTOCOL_ERROR;
       goto fail;
     }
-    if (Connection->server && !too_large && buffer_length + data_length - padding > limit) {
+    if (Connection->server && !too_large && !login_pending && buffer_length + data_length - padding > limit) {
       status = RPCRT4_GetSizeLimit(Connection, *Header, buffer_length + data_length - padding, &limit);
       if (status != RPC_S_OK) goto fail;
       too_large = buffer_length + data_length - padding > limit;
@@ -1624,7 +1668,7 @@ first_fragment:
       }
     }
     /* The rest is still read and verified, so that the client gets its answer, but not kept */
-    if (too_large)
+    if (too_large || login_pending)
       buffer_length = 0;
     status = grow_buffer(pMsg, buffer_length + data_length, hint);
     if (status != RPC_S_OK) goto fail;
@@ -1665,7 +1709,11 @@ first_fragment:
 
       /* these packets are handled specially, not by the generic SecurePacket
        * function */
+#ifdef __LIBERNT__
+      if (is_secured(Connection, *Header))
+#else
       if (!packet_does_auth_negotiation(*Header) && rpcrt4_conn_is_authorized(Connection))
+#endif
       {
         status = rpcrt4_conn_secure_packet(Connection, SECURE_PACKET_RECEIVE,
             CurrentHeader, hdr_length,
