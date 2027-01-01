@@ -165,13 +165,14 @@ static void end_chunk(struct mp4_buffer *buffer, SIZE_T start)
         mp4_put_bytes(buffer, NULL, 1);
 }
 
+/* Width and height have at most 15 bits, so the size in bytes fits, but not the size in bits. */
 static UINT32 get_image_size(const struct avi_format *format, BOOL raw, UINT32 width, UINT32 height)
 {
     if (!raw)
         return width * height * 3;
     if (is_rgb(format))
         return (width * format->bits / 8 + 3 & ~3) * height;
-    return (width + 1 & ~1) * height * format->bits / 8;
+    return (UINT64)(width + 1 & ~1) * height * format->bits / 8;
 }
 
 static void put_video_stream(struct stream_sink *stream, struct mp4_buffer *buffer)
@@ -278,10 +279,10 @@ static void put_audio_stream(struct stream_sink *stream, struct mp4_buffer *buff
 /* Everything before the first frame. The size only depends on the media types. */
 static HRESULT build_header(struct media_sink *media_sink, UINT64 file_size, struct mp4_buffer *buffer)
 {
-    DWORD streams = 0, frames = 0, frame_time = 0, biggest = 0, rate = 0, size;
+    DWORD streams = 0, frames = 0, frame_time = 0, biggest = 0, size;
     SIZE_T header, list, chunk;
     struct stream_sink *stream;
-    UINT64 frame_rate, dimensions = 0;
+    UINT64 frame_rate, dimensions = 0, rate = 0;
     UINT32 value;
 
     LIST_FOR_EACH_ENTRY(stream, &media_sink->stream_sinks, struct stream_sink, entry)
@@ -296,9 +297,10 @@ static HRESULT build_header(struct media_sink *media_sink, UINT64 file_size, str
         }
         frames = stream->sample_count;
         IMFMediaType_GetUINT64(stream->type, &MF_MT_FRAME_SIZE, &dimensions);
-        if (SUCCEEDED(IMFMediaType_GetUINT64(stream->type, &MF_MT_FRAME_RATE, &frame_rate)))
+        if (SUCCEEDED(IMFMediaType_GetUINT64(stream->type, &MF_MT_FRAME_RATE, &frame_rate))
+                && frame_rate >> 32 && (UINT32)frame_rate)
         {
-            frame_time = (UINT64)1000000 * (UINT32)frame_rate / (frame_rate >> 32);
+            frame_time = min((UINT64)1000000 * (UINT32)frame_rate / (frame_rate >> 32), MAXDWORD);
             rate += min((UINT64)stream->max_sample_size * (frame_rate >> 32) / (UINT32)frame_rate, 0x7fffffff);
         }
     }
@@ -309,7 +311,7 @@ static HRESULT build_header(struct media_sink *media_sink, UINT64 file_size, str
     header = begin_chunk(buffer, "LIST", "hdrl");
     chunk = begin_chunk(buffer, "avih", NULL);
     put_u32(buffer, frame_time);
-    put_u32(buffer, rate);
+    put_u32(buffer, min(rate, MAXDWORD));
     put_u32(buffer, 0);
     put_u32(buffer, AVI_FLAG_HAS_INDEX | AVI_FLAG_INTERLEAVED);
     put_u32(buffer, frames);
