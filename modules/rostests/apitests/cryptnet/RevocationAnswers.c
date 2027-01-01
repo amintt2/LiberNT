@@ -90,6 +90,27 @@ static const struct
     { "OCSP, answer for another certificate", DATA(OtherCert), CRYPT_E_REVOCATION_OFFLINE },
 };
 
+static volatile LONG Drip;
+
+/* A byte every 200 ms: each step is fast, the whole answer never comes. Gives up so that old code ends, too late. */
+static void
+Send(SOCKET Socket, const char *Data, int Size)
+{
+    const ULONGLONG Start = GetTickCount64();
+
+    if (!Drip)
+    {
+        send(Socket, Data, Size, 0);
+        return;
+    }
+    for (; Size && Drip && GetTickCount64() - Start < 15000; Size--, Data++)
+    {
+        if (send(Socket, Data, 1, 0) != 1)
+            break;
+        Sleep(200);
+    }
+}
+
 static void
 Answer(SOCKET Socket)
 {
@@ -111,8 +132,11 @@ Answer(SOCKET Socket)
         return;
     }
     StringCbPrintfA(Buffer, sizeof(Buffer), "HTTP/1.1 200 OK\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", Answers[i].Size);
-    send(Socket, Buffer, (int)strlen(Buffer), 0);
-    send(Socket, (const char *)Answers[i].Data, Answers[i].Size, 0);
+    if (Drip == 2)
+        send(Socket, Buffer, (int)strlen(Buffer), 0);
+    else
+        Send(Socket, Buffer, (int)strlen(Buffer));
+    Send(Socket, (const char *)Answers[i].Data, Answers[i].Size);
 }
 
 static DWORD WINAPI
@@ -154,6 +178,35 @@ CheckCertificate(PCCERT_CONTEXT Issuer, DWORD Index)
         ok(Result == !Cases[Index].Error, "%s, pass %lu: result %d\n", Cases[Index].Name, Pass, Result);
         ok(Status.dwError == Cases[Index].Error, "%s, pass %lu: error %#lx, expected %#lx\n", Cases[Index].Name, Pass,
            Status.dwError, Cases[Index].Error);
+    }
+    CertFreeCertificateContext(Certificate);
+}
+
+/* Learn, CERT_REVOCATION_PARA: dwUrlRetrievalTimeout is for the retrieval, not for each of its steps */
+static void
+CheckSlowServer(PCCERT_CONTEXT Issuer)
+{
+    PCCERT_CONTEXT Certificate = CertCreateCertificateContext(X509_ASN_ENCODING, DirectCert, sizeof(DirectCert));
+    LONG Mode;
+
+    /* 1: slow from the first byte of the head, 2: only the answer is slow */
+    for (Mode = 1; Mode <= 2; Mode++)
+    {
+        CERT_REVOCATION_PARA Para = { sizeof(Para) };
+        CERT_REVOCATION_STATUS Status = { sizeof(Status) };
+        ULONGLONG Time;
+        BOOL Result;
+
+        Para.pIssuerCert = Issuer;
+        Para.dwUrlRetrievalTimeout = 1000;
+        InterlockedExchange(&Drip, Mode);
+        Time = GetTickCount64();
+        Result = CertVerifyRevocation(X509_ASN_ENCODING, CERT_CONTEXT_REVOCATION_TYPE, 1, (void **)&Certificate, 0, &Para, &Status);
+        Time = GetTickCount64() - Time;
+        InterlockedExchange(&Drip, 0);
+        ok(!Result && Status.dwError == CRYPT_E_REVOCATION_OFFLINE, "Mode %ld: result %d, error %#lx\n", Mode, Result,
+           Status.dwError);
+        ok(Time < 8000, "Mode %ld: 1000 ms were allowed, it took %lu\n", Mode, (DWORD)Time);
     }
     CertFreeCertificateContext(Certificate);
 }
@@ -483,6 +536,8 @@ START_TEST(RevocationAnswers)
                              NULL, NULL))
     {
         CertFreeCRLContext(Object);
+        /* before a good answer for the same certificate is stored */
+        CheckSlowServer(Issuer);
         for (i = 0; i < ARRAYSIZE(Cases); i++)
             CheckCertificate(Issuer, i);
         CheckOcspOnly(Issuer);

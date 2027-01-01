@@ -172,6 +172,70 @@ CheckAbandonedRequest(VOID)
         CloseHandle(AcceptedEvent);
 }
 
+/* Announces 40 bytes and sends one every 300 ms: no step takes long, the whole answer does */
+static
+DWORD
+WINAPI
+SendSlowly(
+    _In_ PVOID Parameter)
+{
+    static const char Head[] = "HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\n";
+    char Request[2048];
+    SOCKET Socket;
+    DWORD i;
+
+    UNREFERENCED_PARAMETER(Parameter);
+    Socket = accept(Listener, NULL, NULL);
+    if (Socket == INVALID_SOCKET)
+        return 0;
+    recv(Socket, Request, sizeof(Request), 0);
+    send(Socket, Head, sizeof(Head) - 1, 0);
+    for (i = 0; i < 40 && send(Socket, "0", 1, 0) == 1; i++)
+        Sleep(300);
+    closesocket(Socket);
+    return 0;
+}
+
+/* Learn, CryptRetrieveObjectByUrlW: dwTimeout is for the retrieval */
+static
+VOID
+CheckSlowAnswer(VOID)
+{
+    PFN_RETRIEVE_OBJECT_BY_URL Retrieve;
+    PVOID Object = NULL;
+    ULONGLONG Start;
+    HMODULE Module;
+    HANDLE Thread;
+    WCHAR Url[64];
+    DWORD Error, Time;
+    USHORT Port;
+    BOOL Ret;
+
+    Module = LoadLibraryW(L"cryptnet.dll");
+    Retrieve = Module ? (PFN_RETRIEVE_OBJECT_BY_URL)GetProcAddress(Module, "CryptRetrieveObjectByUrlW") : NULL;
+    Port = ListenWithoutAnswer();
+    if (!Retrieve || !Port)
+    {
+        skip("No function or no port\n");
+        return;
+    }
+    Thread = CreateThread(NULL, 0, SendSlowly, NULL, 0, NULL);
+    StringCchPrintfW(Url, ARRAYSIZE(Url), L"http://127.0.0.1:%u/slow.crl", Port);
+    Start = GetTickCount64();
+    Ret = Retrieve(Url, CONTEXT_OID_CRL, CRYPT_WIRE_ONLY_RETRIEVAL, 1000, &Object, NULL, NULL, NULL, NULL);
+    Error = GetLastError();
+    Time = (DWORD)(GetTickCount64() - Start);
+    ok(!Ret, "CryptRetrieveObjectByUrlW succeeded\n");
+    ok(Error == ERROR_TIMEOUT, "error %lu\n", Error);
+    ok(Time < 8000, "gave up after %lu ms instead of 1000\n", Time);
+    closesocket(Listener);
+    Listener = INVALID_SOCKET;
+    WaitForSingleObject(Thread, 15000);
+    CloseHandle(Thread);
+    ok(HeapValidate(GetProcessHeap(), 0, NULL), "the late answer damaged the heap\n");
+    FreeLibrary(Module);
+}
+
 static
 VOID
 CheckNameNotResolved(VOID)
@@ -207,6 +271,7 @@ START_TEST(UrlRetrieval)
     ok(WSAStartup(MAKEWORD(2, 2), &Wsa) == 0, "WSAStartup failed\n");
     CheckModuleStaysLoaded();
     CheckAbandonedRequest();
+    CheckSlowAnswer();
     CheckNameNotResolved();
     WSACleanup();
 }
