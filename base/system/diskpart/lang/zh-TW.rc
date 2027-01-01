@@ -391,6 +391,8 @@ BEGIN
     IDS_VDISK_DETACHED "\nDiskPart 已成功中斷連結虛擬磁碟檔案。\n"
     IDS_VDISK_DEVICE_TYPE "\n裝置類型 ID：%lu (%s)\n"
     IDS_VDISK_DISK "關聯的磁碟編號：%lu\n"
+    IDS_VDISK_DISK_UNKNOWN "無法確定所連結的磁碟。\n"
+    IDS_VDISK_DESELECTED "沒有選取任何磁碟。\n"
     IDS_VDISK_FILENAME "檔案名稱：%s\n"
     IDS_VDISK_INVALID_ARGS "為這個命令指定的引數無效。\n"
     IDS_VDISK_IS_CHILD "是否為子系：%s\n"

@@ -34,3 +34,5 @@
 #define IDS_VDISK_PARENT                5324
 #define IDS_VDISK_DISK                  5325
 #define IDS_VDISK_NO_DISK               5326
+#define IDS_VDISK_DISK_UNKNOWN          5327
+#define IDS_VDISK_DESELECTED            5328

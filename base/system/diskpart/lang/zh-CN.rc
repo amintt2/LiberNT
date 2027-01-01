@@ -391,6 +391,8 @@ BEGIN
     IDS_VDISK_DETACHED "\nDiskPart 成功分离了虚拟磁盘文件。\n"
     IDS_VDISK_DEVICE_TYPE "\n设备类型 ID：%lu (%s)\n"
     IDS_VDISK_DISK "关联的磁盘编号：%lu\n"
+    IDS_VDISK_DISK_UNKNOWN "无法确定所附加的磁盘。\n"
+    IDS_VDISK_DESELECTED "没有选择任何磁盘。\n"
     IDS_VDISK_FILENAME "文件名：%s\n"
     IDS_VDISK_INVALID_ARGS "为此命令指定的参数无效。\n"
     IDS_VDISK_IS_CHILD "是否为子级：%s\n"

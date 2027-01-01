@@ -36,4 +36,6 @@ BEGIN
     IDS_VDISK_PARENT            "Parent Filename: %s\n"
     IDS_VDISK_DISK              "Associated disk#: %lu\n"
     IDS_VDISK_NO_DISK           "Associated disk#: Not found.\n"
+    IDS_VDISK_DISK_UNKNOWN      "The attached disk could not be identified with certainty.\n"
+    IDS_VDISK_DESELECTED        "No disk is selected.\n"
 END
