@@ -108,3 +108,33 @@ set_module_type(tar win32cui)
 target_link_libraries(tar tar_archive tar_lzma tar_zstd bzip2 zlib ucrtoldnames)
 add_importlibs(tar advapi32 bcrypt ucrtbase msvcrt kernel32 ntdll)
 add_cd_file(TARGET tar DESTINATION libernt/system32 FOR all)
+
+include("${LIBERNT_SOURCE_DIR}/sdk/cmake/notices.cmake")
+get_target_property(_tar_sources tar SOURCES)
+list(FILTER _tar_sources INCLUDE REGEX "^${ARCHIVE_SOURCE_DIR}/")
+write_notices("${CMAKE_CURRENT_BINARY_DIR}/tar.txt"
+    TITLE "tar.exe contains libarchive, bzip2, liblzma, Zstandard and zlib. These are their copyright and permission notices."
+    LICENSES
+        "${ARCHIVE_SOURCE_DIR}/COPYING"
+        "${LIBERNT_SOURCE_DIR}/submodules/bzip2/LICENSE"
+        "${LIBERNT_SOURCE_DIR}/submodules/xz/COPYING.0BSD"
+        "${LIBERNT_SOURCE_DIR}/submodules/zstd/LICENSE"
+        "${LIBERNT_SOURCE_DIR}/sdk/lib/3rdparty/zlib/LICENSE"
+    COMMENTS
+        "${ARCHIVE_SOURCE_DIR}/libarchive/archive_blake2s_ref.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive/archive_entry.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive/archive_pack_dev.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive/archive_random.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive/archive_rb.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive/archive_read_support_filter_compress.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive/archive_read_support_format_7zip.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive/archive_string_composition.h"
+        "${ARCHIVE_SOURCE_DIR}/libarchive/archive_umask.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive/archive_windows.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive/archive_write_add_filter_compress.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive/xxhash.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive_fe/lafe_fnmatch.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive_fe/lafe_setmode.c"
+        "${ARCHIVE_SOURCE_DIR}/libarchive_fe/passphrase.c"
+    HOLDERS ${_archive_sources} ${_tar_sources} ${_zstd_sources})
+add_cd_file(FILE "${CMAKE_CURRENT_BINARY_DIR}/tar.txt" DESTINATION libernt/system32/licenses FOR all)

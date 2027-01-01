@@ -40,17 +40,17 @@ src-git freerdp https://github.com/FreeRDP/FreeRDP.git;3.32.0
 # OpenH264 backend; the codec itself is Cisco's binary, downloaded at run time.
 src-git openh264 https://github.com/cisco/openh264.git;v2.6.0
 
-# Pinned to a release tag. Only the library sources are built, for the RDP server
+# Pinned to the commit of release 1.0.8. Only the library sources are built, for the RDP server
 # to unpack the OpenH264 binary Cisco publishes as .bz2, and for tar.exe.
-src-git bzip2 https://github.com/libarchive/bzip2.git;bzip2-1.0.8
+src-git bzip2 https://github.com/libarchive/bzip2.git;6a8690fc8d26c815e798c588f796eabe9d684cf0
 
 # Pinned to the commit of release 8.24.0. Only curl.exe and the libcurl sources it links are built.
 src-git curl https://github.com/curl/curl.git;e84766b621302deca6061aa5687a24e73bfaabbe
 
-# Pinned to release tags. Only tar.exe (bsdtar) and the library sources it links are built.
-src-git libarchive https://github.com/libarchive/libarchive.git;v3.8.12
-src-git xz https://github.com/tukaani-project/xz.git;v5.8.5
-src-git zstd https://github.com/facebook/zstd.git;v1.5.7
+# Pinned to the commits of releases 3.8.12, 5.8.5 and 1.5.7. Only tar.exe (bsdtar) and the library sources it links are built.
+src-git libarchive https://github.com/libarchive/libarchive.git;68acf70c1fb6e490e45bbd0c29590945c29a069d
+src-git xz https://github.com/tukaani-project/xz.git;4ff438ec456af147cd881dc2e168c7d555ef5b51
+src-git zstd https://github.com/facebook/zstd.git;f8745da6ff1ad1e7bab384bd1f9d742439278e99
 
 # Pinned to a commit of main: the release tags leave out dxaml, the XAML core.
 # Source of WinUI 3 for Windows App SDK 2.7.2; nothing in the build uses it yet.
