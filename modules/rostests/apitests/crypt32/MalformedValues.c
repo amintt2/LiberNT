@@ -65,7 +65,8 @@ Decode(PCSTR Type, const BYTE *Data, DWORD Size, DWORD Flags, PVOID *Decoded)
                                Flags | CRYPT_DECODE_ALLOC_FLAG, NULL, Decoded, &Length);
 }
 
-/* ITU-T X.690, 8.6.2, wants a first byte with the number of unused bits; Windows takes a string without it as empty */
+/* ITU-T X.690, 8.6.2, wants a first byte with the number of unused bits; Windows takes a string without it as empty
+   when it stands alone */
 static void
 CheckBitStrings(void)
 {
@@ -82,6 +83,9 @@ CheckBitStrings(void)
         { { 3, 1, 0 }, 3, TRUE, 0 },
         { { 3, 2, 0, 0xff }, 4, TRUE, 1, 0xff },
         { { 3, 2, 7, 0xff }, 4, TRUE, 1, 0x80 },
+        { { 3, 1, 7 }, 3, FALSE },
+        { { 3, 2, 8, 0xff }, 4, FALSE },
+        { { 3, 2, 0x20, 0xff }, 4, FALSE },
     };
     static const DWORD Flags[] = { 0, CRYPT_DECODE_NOCOPY_FLAG };
     CRYPT_BIT_BLOB *Bits;
@@ -106,26 +110,79 @@ CheckBitStrings(void)
     }
 }
 
-/* The same bit string as the signature and the key of a certificate */
+/* As the signature and the key of a certificate a bit string needs its first byte */
 static void
 CheckEmptySignature(void)
 {
-    static const BYTE Signed[] = { 0x30, 0x0b, 0x30, 0x00, ALGORITHM, 0x03, 0x00 };
-    static const BYTE Key[] = { 0x30, 0x09, ALGORITHM, 0x03, 0x00 };
-    CERT_SIGNED_CONTENT_INFO *Content;
-    CERT_PUBLIC_KEY_INFO *Info;
+    static const struct
+    {
+        BYTE Bits[4];
+        BYTE Size;
+        BOOL Valid;
+    } Tests[] = {
+        { { 3, 0 }, 2, FALSE },
+        { { 3, 0x81, 0 }, 3, FALSE },
+        { { 3, 1, 0 }, 3, TRUE },
+        { { 3, 1, 7 }, 3, FALSE },
+        { { 3, 2, 8, 0xff }, 4, FALSE },
+        { { 3, 2, 0x20, 0xff }, 4, FALSE },
+        { { 3, 2, 0, 0xff }, 4, TRUE },
+    };
+    static const DWORD Flags[] = { 0, CRYPT_DECODE_NOCOPY_FLAG, CRYPT_DECODE_NO_SIGNATURE_BYTE_REVERSAL_FLAG };
+    BYTE Signed[] = { 0x30, 0, 0x30, 0x00, ALGORITHM, 0, 0, 0, 0 };
+    BYTE Key[] = { 0x30, 0, ALGORITHM, 0, 0, 0, 0 };
+    PVOID Decoded;
+    DWORD i, j;
     BOOL Ret;
 
-    Ret = Decode(X509_CERT, Signed, sizeof(Signed), 0, (PVOID *)&Content);
-    ok(Ret, "Empty signature: error %#lx\n", GetLastError());
-    if (Ret)
-        ok(Content->Signature.cbData == 0, "Empty signature: %lu bytes\n", Content->Signature.cbData);
-    LocalFree(Content);
-    Ret = Decode(X509_PUBLIC_KEY_INFO, Key, sizeof(Key), 0, (PVOID *)&Info);
-    ok(Ret, "Empty key: error %#lx\n", GetLastError());
-    if (Ret)
-        ok(Info->PublicKey.cbData == 0, "Empty key: %lu bytes\n", Info->PublicKey.cbData);
-    LocalFree(Info);
+    for (i = 0; i < ARRAYSIZE(Tests); i++)
+    {
+        Signed[1] = sizeof(Signed) - 6 + Tests[i].Size;
+        memcpy(Signed + sizeof(Signed) - 4, Tests[i].Bits, 4);
+        Key[1] = sizeof(Key) - 6 + Tests[i].Size;
+        memcpy(Key + sizeof(Key) - 4, Tests[i].Bits, 4);
+        for (j = 0; j < ARRAYSIZE(Flags); j++)
+        {
+            Ret = Decode(X509_CERT, Signed, sizeof(Signed) - 4 + Tests[i].Size, Flags[j], &Decoded);
+            ok(Ret == Tests[i].Valid && (Ret || GetLastError() == CRYPT_E_ASN1_CORRUPT),
+               "Signature %lu, flags %lx: returned %d, error %#lx\n", i, Flags[j], Ret, GetLastError());
+            LocalFree(Decoded);
+            Ret = Decode(X509_PUBLIC_KEY_INFO, Key, sizeof(Key) - 4 + Tests[i].Size, Flags[j], &Decoded);
+            ok(Ret == Tests[i].Valid && (Ret || GetLastError() == CRYPT_E_ASN1_CORRUPT),
+               "Key %lu, flags %lx: returned %d, error %#lx\n", i, Flags[j], Ret, GetLastError());
+            LocalFree(Decoded);
+        }
+    }
+}
+
+/* UsageCert with an empty signature (03 01 00) is a certificate, but nobody signed it */
+static void
+CheckUnsignedCertificate(void)
+{
+    enum { SignatureSize = 2 + 0x47, Size = sizeof(UsageCert) - SignatureSize + 3 };
+    PCCERT_CONTEXT Signed = CertCreateCertificateContext(X509_ASN_ENCODING, UsageCert, sizeof(UsageCert)), Unsigned;
+    BYTE Data[Size];
+    BOOL Ret;
+
+    memcpy(Data, UsageCert, Size);
+    Data[2] = (BYTE)((Size - 4) >> 8);
+    Data[3] = (BYTE)(Size - 4);
+    Data[Size - 3] = 3;
+    Data[Size - 2] = 1;
+    Data[Size - 1] = 0;
+    Unsigned = CertCreateCertificateContext(X509_ASN_ENCODING, Data, Size);
+    ok(Signed && Unsigned, "No certificate, error %#lx\n", GetLastError());
+    if (Signed && Unsigned)
+    {
+        Ret = CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT,
+                                                (PVOID)Signed, CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, (PVOID)Signed, 0, NULL);
+        ok(Ret, "The signature is wrong, error %#lx\n", GetLastError());
+        Ret = CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT,
+                                                (PVOID)Unsigned, CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, (PVOID)Signed, 0, NULL);
+        ok(!Ret, "An empty signature is right\n");
+    }
+    CertFreeCertificateContext(Signed);
+    CertFreeCertificateContext(Unsigned);
 }
 
 static void
@@ -329,5 +386,6 @@ START_TEST(MalformedValues)
     CheckEmptyKeyUsage();
     CheckBitStrings();
     CheckEmptySignature();
+    CheckUnsignedCertificate();
     VirtualFree(GuardedPages, 0, MEM_RELEASE);
 }

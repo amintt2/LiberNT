@@ -268,6 +268,8 @@ static const BER_ERROR Errors[] =
       { 0x30, 0x09, 0x3e, 0x04, 0x1e, 0x02, 0x00, 0x61, 0x02, 0x01, 0x00 } },
     { "bits with a part of octets", "WVTAsn1SpcPeImageDataDecode", CRYPT_E_ASN1_BADTAG, 8,
       { 0x30, 0x06, 0x23, 0x04, 0x04, 0x02, 0x00, 0x01 } },
+    { "unused bits without bits", "WVTAsn1SpcPeImageDataDecode", CRYPT_E_ASN1_CORRUPT, 5,
+      { 0x30, 0x03, 0x03, 0x01, 0x07 } },
     { "nine unused bits", "WVTAsn1SpcPeImageDataDecode", CRYPT_E_ASN1_CORRUPT, 6,
       { 0x30, 0x04, 0x03, 0x02, 0x09, 0x01 } },
     { "image link that is no sequence", "WVTAsn1SpcSpAgencyInfoDecode", CRYPT_E_ASN1_BADTAG, 7,

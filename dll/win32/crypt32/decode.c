@@ -4678,10 +4678,14 @@ static BOOL CRYPT_AsnDecodeBitsInternal(const BYTE *pbEncoded, DWORD cbEncoded,
     {
 #ifdef __LIBERNT__
         lenBytes = GET_LEN_BYTES(pbEncoded[1]);
-        if ((dwFlags & CRYPT_DECODE_NOCOPY_FLAG) || !dataLen)
-#else
-        if (dwFlags & CRYPT_DECODE_NOCOPY_FLAG)
+        /* X.690 8.6.2: the number of unused bits comes first, and is 0 without bits */
+        if (!dataLen || pbEncoded[1 + lenBytes] > 7 || (dataLen == 1 && pbEncoded[1 + lenBytes]))
+        {
+            SetLastError(CRYPT_E_ASN1_CORRUPT);
+            return FALSE;
+        }
 #endif
+        if (dwFlags & CRYPT_DECODE_NOCOPY_FLAG)
             bytesNeeded = sizeof(CRYPT_BIT_BLOB);
         else
             bytesNeeded = dataLen - 1 + sizeof(CRYPT_BIT_BLOB);
@@ -4701,14 +4705,6 @@ static BOOL CRYPT_AsnDecodeBitsInternal(const BYTE *pbEncoded, DWORD cbEncoded,
 
             *pcbStructInfo = bytesNeeded;
             blob = pvStructInfo;
-#ifdef __LIBERNT__
-            if (!dataLen)
-            {
-                blob->cbData = 0;
-                blob->cUnusedBits = 0;
-                return TRUE;
-            }
-#endif
             blob->cbData = dataLen - 1;
             blob->cUnusedBits = *(pbEncoded + 1 + lenBytes);
             if (dwFlags & CRYPT_DECODE_NOCOPY_FLAG)
@@ -4744,6 +4740,17 @@ static BOOL WINAPI CRYPT_AsnDecodeBits(DWORD dwCertEncodingType,
     __TRY
     {
         DWORD bytesNeeded = 0;
+#ifdef __LIBERNT__
+        static const BYTE noBits[] = { ASN_BITSTRING, 1, 0 };
+        DWORD dataLen;
+
+        /* Windows takes a bit string without any content as empty, but only when it stands alone */
+        if (cbEncoded && pbEncoded[0] == ASN_BITSTRING && CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen) && !dataLen)
+        {
+            pbEncoded = noBits;
+            cbEncoded = sizeof(noBits);
+        }
+#endif
 
         if (!cbEncoded)
         {

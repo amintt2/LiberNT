@@ -1305,7 +1305,7 @@ static BOOL CRYPT_JoinBits(const BYTE *content, DWORD length, DWORD level, BYTE 
                 return FALSE;
             continue;
         }
-        if (part.length && part.content[0] > 7)
+        if (part.length && (part.content[0] > 7 || (part.length == 1 && part.content[0])))
         {
             SetLastError(CRYPT_E_ASN1_CORRUPT);
             return FALSE;
