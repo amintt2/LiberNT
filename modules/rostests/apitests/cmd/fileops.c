@@ -670,22 +670,30 @@ START_TEST(movevolume)
     if (!ChildPending && DeleteFileA(File))
     {
         CMD_RESULT Result;
+        DWORD Attributes;
+        BOOL Ran;
 
         WriteText("old.txt", Contents);
         WriteText("kept.txt", "kept");
-        StringCbPrintfA(Command, sizeof(Command), "mklink %s %s\\kept.txt", File, WorkDir);
+        StringCbPrintfA(Command, sizeof(Command), "mklink \"%s\" \"%s\\kept.txt\"", File, WorkDir);
         if (!RunCmd(Command, NULL, &Result) || Result.Exit != 0)
         {
             skip("No link to a file: exit %lu\n", Result.Exit);
         }
         else
         {
-            StringCbPrintfA(Command, sizeof(Command), "move /y old.txt %s", File);
-            ok(RunCmd(Command, NULL, &Result), "move did not run\n");
+            StringCbPrintfA(Command, sizeof(Command), "move /y old.txt \"%s\"", File);
+            Ran = RunCmd(Command, NULL, &Result);
+            ok(Ran && Result.Exit != 0, "The move onto a link was not refused\n");
             StringCbPrintfA(Command, sizeof(Command), "%s\\kept.txt", WorkDir);
             ReadText(Command, Buffer, sizeof(Buffer));
             ok(!strcmp(Buffer, "kept"), "The file behind the link is now %s\n", wine_dbgstr_a(Buffer));
-            ok(Result.Exit == 0 || Exists("old.txt"), "The move failed and the source is gone\n");
+            ReadText("old.txt", Buffer, sizeof(Buffer));
+            ok(!strcmp(Buffer, Contents), "The source is now %s\n", wine_dbgstr_a(Buffer));
+            Attributes = GetFileAttributesA(File);
+            ok(Attributes != INVALID_FILE_ATTRIBUTES && (Attributes & FILE_ATTRIBUTE_REPARSE_POINT), "The link has attributes %#lx\n", Attributes);
+            ReadText(File, Buffer, sizeof(Buffer));
+            ok(!strcmp(Buffer, "kept"), "The link leads to %s\n", wine_dbgstr_a(Buffer));
         }
     }
     if (!ChildPending)
