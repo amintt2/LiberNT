@@ -7,6 +7,7 @@ extern void func_AdapterPacketFilter(void);
 extern void func_AdapterStart(void);
 extern void func_AdapterGateways(void);
 extern void func_AdapterGatewaysIpv6(void);
+extern void func_Compartments(void);
 extern void func_DeleteIpForwardEntry(void);
 extern void func_GetBestRoute(void);
 extern void func_GetExtendedTcpTable(void);
@@ -51,6 +52,7 @@ const struct test winetest_testlist[] =
     { "AdapterStart",               func_AdapterStart },
     { "AdapterGateways",            func_AdapterGateways },
     { "AdapterGatewaysIpv6",        func_AdapterGatewaysIpv6 },
+    { "Compartments",               func_Compartments },
     { "DeleteIpForwardEntry",       func_DeleteIpForwardEntry },
     { "GetBestRoute",               func_GetBestRoute },
     { "GetExtendedTcpTable",        func_GetExtendedTcpTable },

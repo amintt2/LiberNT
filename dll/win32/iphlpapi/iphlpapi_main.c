@@ -6187,6 +6187,7 @@ DWORD WINAPI Icmp6SendEcho2( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc_ro
 }
 #endif
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *    GetCurrentThreadCompartmentId (IPHLPAPI.@)
  */
@@ -6204,3 +6205,4 @@ DWORD WINAPI SetCurrentThreadCompartmentId( NET_IF_COMPARTMENT_ID id )
     FIXME( "(%x): stub\n", id );
     return ERROR_SUCCESS;
 }
+#endif
