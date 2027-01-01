@@ -26,12 +26,14 @@
 #include <winreg.h>
 #include <winuser.h>
 #define NTOS_MODE_USER
+#include <ndk/cmfuncs.h>
 #include <ndk/pofuncs.h>
 #include <ndk/rtlfuncs.h>
 #include <ndk/setypes.h>
 #include <powersetting.h>
 #include <powrprof.h>
 #include <rpc.h>
+#include <sddl.h>
 #include <wine/debug.h>
 #include <wine/unicode.h>
 
@@ -1291,6 +1293,188 @@ AcquirePwrProfSemaphoreError(VOID)
 }
 
 
+typedef struct _POWRPROF_STORE_LOCK
+{
+    HANDLE Namespace;
+    HANDLE Mutex;
+} POWRPROF_STORE_LOCK;
+
+/* The schemes of this user, and those of the default user */
+static POWRPROF_STORE_LOCK StoreLocks[2];
+static SRWLOCK StoreLocksLock = SRWLOCK_INIT;
+
+static BOOL
+POWRPROF_IsDefaultUser(VOID);
+
+/*
+ * The semaphore above belongs to one session, but the stores do not. Each of them has a mutex in a private namespace that
+ * only those can enter who may change the store: the user himself, or the administrators. Nobody else can hold it.
+ */
+static DWORD
+CreateStoreLock(
+    BOOL Default,
+    POWRPROF_STORE_LOCK *Lock)
+{
+    DECLSPEC_ALIGN(8) BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes) };
+    PCWSTR Prefix = Default ? L"LiberNTPowerDefault" : L"LiberNTPowerUser";
+    WCHAR Sddl[256], MutexName[40];
+    HANDLE Token, Boundary = NULL;
+    DWORD Size = sizeof(Buffer), Error = ERROR_SUCCESS, Attempt;
+    PWSTR SidString;
+    PSID Sid = Buffer;
+    BOOL Result;
+
+    if (Default)
+    {
+        Result = CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, Sid, &Size);
+    }
+    else
+    {
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+            return GetLastError();
+        Result = GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Size);
+        CloseHandle(Token);
+        Sid = ((TOKEN_USER *)Buffer)->User.Sid;
+    }
+    if (!Result || !ConvertSidToStringSidW(Sid, &SidString))
+        return GetLastError();
+    swprintf(Sddl, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)", SidString);
+    LocalFree(SidString);
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(Sddl, SDDL_REVISION_1, &Attributes.lpSecurityDescriptor, NULL))
+        return GetLastError();
+
+    Boundary = CreateBoundaryDescriptorW(L"LiberNT power schemes", 0);
+    if (!Boundary || !AddSIDToBoundaryDescriptor(&Boundary, Sid))
+    {
+        Error = GetLastError();
+        goto Quit;
+    }
+    /* The last owner can close the namespace between the two calls */
+    for (Attempt = 0; Attempt < 100; Attempt++)
+    {
+        Error = ERROR_SUCCESS;
+        Lock->Namespace = CreatePrivateNamespaceW(&Attributes, Boundary, Prefix);
+        if (Lock->Namespace)
+            break;
+        Error = GetLastError();
+        if (Error != ERROR_ALREADY_EXISTS)
+            goto Quit;
+        Error = ERROR_SUCCESS;
+        Lock->Namespace = OpenPrivateNamespaceW(Boundary, Prefix);
+        if (Lock->Namespace)
+            break;
+        Error = GetLastError();
+        if (Error != ERROR_PATH_NOT_FOUND)
+            goto Quit;
+        Sleep(1);
+    }
+    if (!Lock->Namespace)
+        goto Quit;
+    swprintf(MutexName, L"%s\\Lock", Prefix);
+    Lock->Mutex = CreateMutexW(&Attributes, FALSE, MutexName);
+    if (!Lock->Mutex)
+    {
+        Error = GetLastError();
+        ClosePrivateNamespace(Lock->Namespace, 0);
+        Lock->Namespace = NULL;
+    }
+
+Quit:
+    if (Boundary)
+        DeleteBoundaryDescriptor(Boundary);
+    LocalFree(Attributes.lpSecurityDescriptor);
+    return Error;
+}
+
+static DWORD
+AcquireStoreLock(
+    BOOL Default)
+{
+    POWRPROF_STORE_LOCK *Lock = &StoreLocks[Default ? 1 : 0];
+    HANDLE Thread = NULL;
+    DWORD Error = ERROR_SUCCESS;
+
+    AcquireSRWLockExclusive(&StoreLocksLock);
+    if (!Lock->Mutex)
+    {
+        /* The lock belongs to the process, also when this thread acts for somebody else */
+        if (!OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE, TRUE, &Thread))
+        {
+            Thread = NULL;
+            Error = GetLastError();
+            if (Error == ERROR_NO_TOKEN)
+                Error = ERROR_SUCCESS;
+        }
+        else if (!SetThreadToken(NULL, NULL))
+        {
+            Error = GetLastError();
+        }
+        if (Error == ERROR_SUCCESS)
+        {
+            Error = CreateStoreLock(Default, Lock);
+            if (Thread && !SetThreadToken(NULL, Thread) && Error == ERROR_SUCCESS)
+                Error = GetLastError();
+        }
+        if (Thread)
+            CloseHandle(Thread);
+    }
+    ReleaseSRWLockExclusive(&StoreLocksLock);
+    if (Error != ERROR_SUCCESS)
+    {
+        ERR("cannot create the lock of the schemes, error %lu\n", Error);
+        return Error;
+    }
+
+    switch (WaitForSingleObject(Lock->Mutex, 30000))
+    {
+        case WAIT_OBJECT_0:
+        case WAIT_ABANDONED:
+            return ERROR_SUCCESS;
+        case WAIT_TIMEOUT:
+            return ERROR_TIMEOUT;
+        default:
+            return GetLastError();
+    }
+}
+
+/* For the whole change of a store, from the first read to the active scheme. Always in this order. */
+static DWORD
+AcquireSchemeStores(
+    BOOL Default)
+{
+    BOOL IsDefaultUser = POWRPROF_IsDefaultUser();
+    DWORD Error;
+
+    Error = AcquirePwrProfSemaphoreError();
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    if (!IsDefaultUser)
+        Error = AcquireStoreLock(FALSE);
+    if (Error == ERROR_SUCCESS && (Default || IsDefaultUser))
+    {
+        Error = AcquireStoreLock(TRUE);
+        if (Error != ERROR_SUCCESS && !IsDefaultUser)
+            ReleaseMutex(StoreLocks[0].Mutex);
+    }
+    if (Error != ERROR_SUCCESS)
+        ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    return Error;
+}
+
+static VOID
+ReleaseSchemeStores(
+    BOOL Default)
+{
+    BOOL IsDefaultUser = POWRPROF_IsDefaultUser();
+
+    if (Default || IsDefaultUser)
+        ReleaseMutex(StoreLocks[1].Mutex);
+    if (!IsDefaultUser)
+        ReleaseMutex(StoreLocks[0].Mutex);
+    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+}
+
 BOOLEAN WINAPI WritePwrPolicy(PUINT puiID, PPOWER_POLICY pPowerPolicy);
 
 NTSTATUS WINAPI
@@ -1781,11 +1965,11 @@ DWORD WINAPI PowerSetActiveScheme(HKEY UserRootPowerKey, const GUID *polguid)
     DWORD Error;
 
     UNREFERENCED_PARAMETER(UserRootPowerKey);
-    Error = AcquirePwrProfSemaphoreError();
+    Error = AcquireSchemeStores(FALSE);
     if (Error != ERROR_SUCCESS)
         return Error;
     Error = POWRPROF_ApplyScheme(polguid, TRUE);
-    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    ReleaseSchemeStores(FALSE);
     return Error;
 #else
    FIXME("(%p,%s) stub!\n", UserRootPowerKey, wine_dbgstr_guid(polguid));
@@ -1923,11 +2107,11 @@ PowerDuplicateScheme(HKEY RootPowerKey, const GUID *SourceSchemeGuid, GUID **Des
         if (!Allocated)
             return ERROR_NOT_ENOUGH_MEMORY;
     }
-    Error = AcquirePwrProfSemaphoreError();
+    Error = AcquireSchemeStores(FALSE);
     if (Error == ERROR_SUCCESS)
     {
         Error = POWRPROF_CopyScheme(SourceSchemeGuid, &Destination);
-        ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+        ReleaseSchemeStores(FALSE);
     }
     if (Error != ERROR_SUCCESS)
     {
@@ -1952,7 +2136,7 @@ PowerDeleteScheme(HKEY RootPowerKey, const GUID *SchemeGuid)
     UNREFERENCED_PARAMETER(RootPowerKey);
     if (!SchemeGuid)
         return ERROR_INVALID_PARAMETER;
-    Error = AcquirePwrProfSemaphoreError();
+    Error = AcquireSchemeStores(FALSE);
     if (Error != ERROR_SUCCESS)
         return Error;
     if (!POWRPROF_FindScheme(SchemeGuid))
@@ -1966,7 +2150,7 @@ PowerDeleteScheme(HKEY RootPowerKey, const GUID *SchemeGuid)
     else if (Error == ERROR_SUCCESS)
         Error = POWRPROF_DeleteSchemeKey(SchemeGuid);
     ASSERT(Error != ERROR_SUCCESS || !POWRPROF_FindScheme(SchemeGuid));
-    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    ReleaseSchemeStores(FALSE);
     return Error;
 }
 
@@ -2899,11 +3083,11 @@ DWORD WINAPI PowerWriteACValueIndex(HKEY key, const GUID *scheme, const GUID *su
     DWORD Error;
 
     UNREFERENCED_PARAMETER(key);
-    Error = AcquirePwrProfSemaphoreError();
+    Error = AcquireSchemeStores(FALSE);
     if (Error != ERROR_SUCCESS)
         return Error;
     Error = POWRPROF_WriteValueIndex(scheme, subgroup, setting, TRUE, index);
-    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    ReleaseSchemeStores(FALSE);
     return Error;
 #else
    FIXME("(%p,%s,%s,%s,0x%08lx) stub!\n", key, debugstr_guid(scheme), debugstr_guid(subgroup), debugstr_guid(setting), index);
@@ -3003,11 +3187,11 @@ DWORD WINAPI PowerSetActiveOverlayScheme(GUID OverlaySchemeGuid)
 
     if (!POWRPROF_IsPowerMode(&OverlaySchemeGuid))
         return ERROR_INVALID_PARAMETER;
-    Error = AcquirePwrProfSemaphoreError();
+    Error = AcquireSchemeStores(FALSE);
     if (Error != ERROR_SUCCESS)
         return Error;
     Error = POWRPROF_WritePowerMode(POWRPROF_OnAcPower(), &OverlaySchemeGuid);
-    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    ReleaseSchemeStores(FALSE);
     return Error;
 }
 
@@ -3025,11 +3209,11 @@ POWRPROF_SetUserPowerMode(
     {
         return ERROR_INVALID_PARAMETER;
     }
-    Error = AcquirePwrProfSemaphoreError();
+    Error = AcquireSchemeStores(FALSE);
     if (Error != ERROR_SUCCESS)
         return Error;
     Error = POWRPROF_WritePowerMode(AcValue, PowerMode);
-    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    ReleaseSchemeStores(FALSE);
     return Error;
 }
 
@@ -3683,11 +3867,11 @@ DWORD WINAPI PowerImportPowerScheme(HKEY RootPowerKey, LPCWSTR ImportFileNamePat
     Error = RegLoadAppKeyW(ImportFileNamePath, &Source, KEY_READ, 0, 0);
     if (Error == ERROR_SUCCESS)
     {
-        Error = AcquirePwrProfSemaphoreError();
+        Error = AcquireSchemeStores(FALSE);
         if (Error == ERROR_SUCCESS)
         {
             Error = POWRPROF_ImportScheme(Source, &Scheme);
-            ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+            ReleaseSchemeStores(FALSE);
         }
         RegCloseKey(Source);
     }
@@ -3757,11 +3941,11 @@ POWRPROF_FormatUniqueKey(
 typedef struct _POWRPROF_REPLACED_KEY
 {
     WCHAR PreviousName[REPLACED_KEY_NAME_LENGTH]; /* empty when there was no key */
-    BOOL Installed;
+    HKEY Installed;                               /* NULL when the key was only removed */
 } POWRPROF_REPLACED_KEY;
 
 /* Puts the previous key back. When another key has the name by now, both stay, the previous one under its other name. */
-static VOID
+static BOOL
 POWRPROF_RestorePreviousKey(
     HKEY Parent,
     LPCWSTR Name,
@@ -3770,14 +3954,37 @@ POWRPROF_RestorePreviousKey(
     DWORD Error;
 
     if (!Replaced->PreviousName[0])
-        return;
+        return TRUE;
     Error = RegRenameKey(Parent, Replaced->PreviousName, Name);
-    if (Error != ERROR_SUCCESS)
-        ERR("cannot restore %s, its contents are in %s, error %lu\n", debugstr_w(Name), debugstr_w(Replaced->PreviousName), Error);
+    if (Error == ERROR_SUCCESS)
+        return TRUE;
+    ERR("cannot restore %s, its contents are in %s, error %lu\n", debugstr_w(Name), debugstr_w(Replaced->PreviousName), Error);
+    return FALSE;
 }
 
-/* Takes back a replacement that was complete. Only the key that it installed is removed. */
-static VOID
+/* A handle stays with its key. FALSE when the key was deleted or has another name by now. */
+static BOOL
+POWRPROF_KeyHasName(
+    HKEY Key,
+    LPCWSTR Name)
+{
+    union
+    {
+        KEY_NAME_INFORMATION Information;
+        WCHAR Space[512];
+    } Buffer;
+    ULONG Length = wcslen(Name), Size, Count;
+    const WCHAR *End;
+
+    if (!NT_SUCCESS(NtQueryKey(Key, KeyNameInformation, &Buffer, sizeof(Buffer), &Size)))
+        return FALSE;
+    Count = Buffer.Information.NameLength / sizeof(WCHAR);
+    End = Buffer.Information.Name + Count;
+    return Count > Length && End[-(LONG)Length - 1] == L'\\' && !_wcsnicmp(End - Length, Name, Length);
+}
+
+/* Takes back a replacement. FALSE when the previous key is not in its place afterwards. */
+static BOOL
 POWRPROF_UndoReplaceKey(
     HKEY Parent,
     LPCWSTR Name,
@@ -3785,25 +3992,34 @@ POWRPROF_UndoReplaceKey(
 {
     WCHAR InstalledName[REPLACED_KEY_NAME_LENGTH];
     DWORD Error;
+    BOOL Result;
 
     if (!Replaced->Installed)
+        return POWRPROF_RestorePreviousKey(Parent, Name, Replaced);
+
+    /* A program without the lock can have put its own key there. That one is newer than both of ours. */
+    if (!POWRPROF_KeyHasName(Replaced->Installed, Name))
     {
-        POWRPROF_RestorePreviousKey(Parent, Name, Replaced);
-        return;
+        ERR("%s was replaced, its earlier contents are in %s\n", debugstr_w(Name), debugstr_w(Replaced->PreviousName));
+        RegCloseKey(Replaced->Installed);
+        return FALSE;
     }
 
-    /* The key keeps its name until it can leave it as a whole */
+    /* The handle makes sure that no other key is moved */
     Error = POWRPROF_FormatUniqueKey(InstalledName, Name, L"undo");
     if (Error == ERROR_SUCCESS)
-        Error = RegRenameKey(Parent, Name, InstalledName);
-    if (Error != ERROR_SUCCESS && Error != ERROR_FILE_NOT_FOUND)
+        Error = RegRenameKey(Replaced->Installed, NULL, InstalledName);
+    RegCloseKey(Replaced->Installed);
+    if (Error != ERROR_SUCCESS)
     {
         ERR("cannot take back %s, its previous contents are in %s, error %lu\n", debugstr_w(Name), debugstr_w(Replaced->PreviousName), Error);
-        return;
+        return FALSE;
     }
-    POWRPROF_RestorePreviousKey(Parent, Name, Replaced);
-    if (Error == ERROR_SUCCESS && (Error = RegDeleteTreeW(Parent, InstalledName)) != ERROR_SUCCESS)
+    Result = POWRPROF_RestorePreviousKey(Parent, Name, Replaced);
+    Error = RegDeleteTreeW(Parent, InstalledName);
+    if (Error != ERROR_SUCCESS)
         WARN("cannot delete %s, error %lu\n", debugstr_w(InstalledName), Error);
+    return Result;
 }
 
 static VOID
@@ -3813,6 +4029,8 @@ POWRPROF_FinishReplaceKey(
 {
     DWORD Error;
 
+    if (Replaced->Installed)
+        RegCloseKey(Replaced->Installed);
     if (Replaced->PreviousName[0] && (Error = RegDeleteTreeW(Parent, Replaced->PreviousName)) != ERROR_SUCCESS)
         WARN("cannot delete %s, error %lu\n", debugstr_w(Replaced->PreviousName), Error);
 }
@@ -3831,9 +4049,9 @@ POWRPROF_ReplaceKey(
 {
     WCHAR NewName[REPLACED_KEY_NAME_LENGTH];
     DWORD Disposition, Error;
-    HKEY Key;
+    HKEY Key = NULL;
 
-    Replaced->Installed = FALSE;
+    Replaced->Installed = NULL;
     Error = POWRPROF_FormatUniqueKey(Replaced->PreviousName, Name, L"old");
     if (Error == ERROR_SUCCESS)
         Error = POWRPROF_FormatUniqueKey(NewName, Name, L"new");
@@ -3851,7 +4069,6 @@ POWRPROF_ReplaceKey(
             return ERROR_ALREADY_EXISTS;
         }
         Error = RegCopyTreeW(Source, NULL, Key);
-        RegCloseKey(Key);
     }
     if (Error == ERROR_SUCCESS)
     {
@@ -3865,13 +4082,16 @@ POWRPROF_ReplaceKey(
         {
             Error = RegRenameKey(Parent, NewName, Name);
             if (Error == ERROR_SUCCESS)
-                Replaced->Installed = TRUE;
+                Replaced->Installed = Key;
             else
                 POWRPROF_RestorePreviousKey(Parent, Name, Replaced);
         }
     }
     if (Error != ERROR_SUCCESS && Source)
+    {
+        RegCloseKey(Key);
         RegDeleteTreeW(Parent, NewName);
+    }
     return Error;
 }
 
@@ -3929,7 +4149,7 @@ DWORD WINAPI PowerReplaceDefaultPowerSchemes(void)
         return ERROR_ACCESS_DENIED;
     if (POWRPROF_IsDefaultUser())
         return ERROR_SUCCESS;
-    Error = AcquirePwrProfSemaphoreError();
+    Error = AcquireSchemeStores(TRUE);
     if (Error != ERROR_SUCCESS)
         return Error;
     Error = POWRPROF_ReadActiveScheme(&Active, NULL);
@@ -3953,7 +4173,7 @@ DWORD WINAPI PowerReplaceDefaultPowerSchemes(void)
         }
         RegCloseKey(UserKey);
     }
-    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    ReleaseSchemeStores(TRUE);
     return Error;
 }
 
@@ -3970,7 +4190,7 @@ DWORD WINAPI PowerRestoreDefaultPowerSchemes(void)
 
     if (!POWRPROF_IsAdministrator())
         return ERROR_ACCESS_DENIED;
-    Error = AcquirePwrProfSemaphoreError();
+    Error = AcquireSchemeStores(TRUE);
     if (Error != ERROR_SUCCESS)
         return Error;
     HasPrevious = POWRPROF_ReadActiveScheme(&PreviousActive, &PreviousLegacyId) == ERROR_SUCCESS;
@@ -4003,8 +4223,8 @@ DWORD WINAPI PowerRestoreDefaultPowerSchemes(void)
         }
         else
         {
-            POWRPROF_UndoReplaceKey(UserKey, szPowerSchemesSubKey, &Replaced);
-            if (HasPrevious)
+            /* The active scheme belongs to the store that stays */
+            if (POWRPROF_UndoReplaceKey(UserKey, szPowerSchemesSubKey, &Replaced) && HasPrevious)
                 POWRPROF_PersistActiveScheme(&PreviousActive, PreviousLegacyId, TRUE);
         }
     }
@@ -4013,7 +4233,7 @@ DWORD WINAPI PowerRestoreDefaultPowerSchemes(void)
 Close:
     RegCloseKey(UserKey);
 Release:
-    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    ReleaseSchemeStores(TRUE);
     return Error;
 }
 
@@ -4040,14 +4260,16 @@ DWORD WINAPI PowerRestoreIndividualDefaultPowerScheme(const GUID *SchemeGuid)
     POWRPROF_REPLACED_KEY Replaced;
     HKEY DefaultKey, Schemes;
     GUID Active;
-    BOOL WasActive;
+    BOOL WasActive, Administrator;
     DWORD Error;
 
     TRACE("(%s)\n", debugstr_guid(SchemeGuid));
 
     if (!SchemeGuid)
         return ERROR_INVALID_PARAMETER;
-    Error = AcquirePwrProfSemaphoreError();
+    /* Only administrators can change the default store, so only they can keep it from changing */
+    Administrator = POWRPROF_IsAdministrator();
+    Error = AcquireSchemeStores(Administrator);
     if (Error != ERROR_SUCCESS)
         return Error;
     WasActive = POWRPROF_ReadActiveScheme(&Active, NULL) == ERROR_SUCCESS && IsEqualGUID(&Active, SchemeGuid);
@@ -4077,7 +4299,7 @@ DWORD WINAPI PowerRestoreIndividualDefaultPowerScheme(const GUID *SchemeGuid)
     }
     if (DefaultKey)
         RegCloseKey(DefaultKey);
-    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    ReleaseSchemeStores(Administrator);
     return Error;
 }
 
@@ -4299,11 +4521,11 @@ DWORD WINAPI PowerWriteDCValueIndex(
     DWORD Error;
 
     UNREFERENCED_PARAMETER(key);
-    Error = AcquirePwrProfSemaphoreError();
+    Error = AcquireSchemeStores(FALSE);
     if (Error != ERROR_SUCCESS)
         return Error;
     Error = POWRPROF_WriteValueIndex(scheme, subgroup, setting, FALSE, index);
-    ReleaseSemaphore(PPRegSemaphore, 1, NULL);
+    ReleaseSchemeStores(FALSE);
     return Error;
 #else
    FIXME("(%p,%s,%s,%s,0x%08lx) stub!\n", key, debugstr_guid(scheme), debugstr_guid(subgroup), debugstr_guid(setting), index);
@@ -4500,6 +4722,7 @@ SetActivePwrScheme(UINT uiID,
 #ifdef __LIBERNT__
     GUID OldScheme;
     DWORD Error;
+    BOOLEAN Result = FALSE;
 #endif
 
     if (!ReadPwrScheme(uiID, &tmp))
@@ -4518,11 +4741,17 @@ SetActivePwrScheme(UINT uiID,
     }
 
 #ifdef __LIBERNT__
-    Error = POWRPROF_ReadActiveScheme(&OldScheme, NULL);
+    Error = AcquireSchemeStores(FALSE);
     if (Error != ERROR_SUCCESS)
     {
         SetLastError(Error);
         return FALSE;
+    }
+    Error = POWRPROF_ReadActiveScheme(&OldScheme, NULL);
+    if (Error != ERROR_SUCCESS)
+    {
+        SetLastError(Error);
+        goto Quit;
     }
     if (lpPowerPolicy != NULL)
     {
@@ -4530,14 +4759,14 @@ SetActivePwrScheme(UINT uiID,
         if (Error != ERROR_SUCCESS)
         {
             SetLastError(Error);
-            return FALSE;
+            goto Quit;
         }
     }
     Error = POWRPROF_ApplyScheme(POWRPROF_MapLegacyScheme(uiID), FALSE);
     if (Error != ERROR_SUCCESS)
     {
         SetLastError(Error);
-        return FALSE;
+        goto Quit;
     }
 #endif
 
@@ -4545,8 +4774,10 @@ SetActivePwrScheme(UINT uiID,
     {
 #ifdef __LIBERNT__
         (void)POWRPROF_ApplyScheme(&OldScheme, FALSE);
-#endif
+        goto Quit;
+#else
         return FALSE;
+#endif
     }
 
     swprintf(Buf, L"%u", uiID);
@@ -4555,12 +4786,23 @@ SetActivePwrScheme(UINT uiID,
         RegCloseKey(hKey);
 #ifdef __LIBERNT__
         (void)POWRPROF_ApplyScheme(&OldScheme, FALSE);
-#endif
+        goto Quit;
+#else
         return FALSE;
+#endif
     }
     RegCloseKey(hKey);
+#ifdef __LIBERNT__
+    Result = TRUE;
+Quit:
+    Error = GetLastError();
+    ReleaseSchemeStores(FALSE);
+    SetLastError(Error);
+    return Result;
+#else
 
     return TRUE;
+#endif
 }
 
 BOOLEAN WINAPI
@@ -5032,6 +5274,13 @@ DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
         case DLL_PROCESS_DETACH:
             if (lpvReserved) break;
             CloseHandle(PPRegSemaphore);
+            for (UINT i = 0; i < _countof(StoreLocks); i++)
+            {
+                if (!StoreLocks[i].Mutex)
+                    continue;
+                CloseHandle(StoreLocks[i].Mutex);
+                ClosePrivateNamespace(StoreLocks[i].Namespace, 0);
+            }
             break;
     }
     return TRUE;

@@ -324,11 +324,27 @@ static LSTATUS WINAPI FailingRenameKey(HKEY Key, LPCWSTR Name, LPCWSTR NewName)
 /* Fails to store the active scheme, which comes after the replacement of the store */
 static LSTATUS (WINAPI *RealSetValue)(HKEY Key, LPCWSTR Name, DWORD Reserved, DWORD Type, const BYTE *Data, DWORD Size);
 static BOOL FailActive;
+static enum { NoWriter, DeletesStore, MovesStore } OtherWriter;
 
 static LSTATUS WINAPI FailingSetValue(HKEY Key, LPCWSTR Name, DWORD Reserved, DWORD Type, const BYTE *Data, DWORD Size)
 {
     if (FailActive && Name && !_wcsicmp(Name, L"ActivePowerScheme"))
+    {
+        /* Another writer puts its own store in the place of the new one */
+        if (OtherWriter != NoWriter)
+        {
+            HKEY Other;
+
+            if (OtherWriter == DeletesStore)
+                ok_long(RegDeleteTreeW(Key, L"PowerSchemes"), ERROR_SUCCESS);
+            else
+                ok_long(RealRenameKey(Key, L"PowerSchemes", L"PowerSchemes.other"), ERROR_SUCCESS);
+            ok_long(RegCreateKeyExW(Key, L"PowerSchemes", 0, NULL, 0, KEY_SET_VALUE, NULL, &Other, NULL), ERROR_SUCCESS);
+            ok_long(RealSetValue(Other, L"Marker", 0, REG_SZ, (const BYTE *)L"x", 2 * sizeof(WCHAR)), ERROR_SUCCESS);
+            RegCloseKey(Other);
+        }
         return ERROR_NO_SYSTEM_RESOURCES;
+    }
     return RealSetValue(Key, Name, Reserved, Type, Data, Size);
 }
 
@@ -481,6 +497,23 @@ static void TestFailedReplace(void)
             TakeMarker(Stores[1].Root, Stores[1].Path, L"PowerSchemes");
             ok_long(CountOtherStores(Stores[1].Root, Stores[1].Path, Late, &Found), 3);
             CollidingRename = ~0u;
+
+            /* Another writer replaces the new store before it is taken back: its store and the previous one stay */
+            for (OtherWriter = DeletesStore; OtherWriter <= MovesStore; OtherWriter++)
+            {
+                FailActive = FALSE;
+                ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_SUCCESS);
+                i = CountOtherStores(Stores[1].Root, Stores[1].Path, Late, &Found);
+                FailActive = TRUE;
+                RenameCalls = 0;
+                ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_NO_SYSTEM_RESOURCES);
+                ok_long(RenameCalls, 2);
+                TakeMarker(Stores[1].Root, Stores[1].Path, L"PowerSchemes");
+                /* The store that was moved also keeps the name that the other writer gave it */
+                ok_long(CountOtherStores(Stores[1].Root, Stores[1].Path, Late, &Found), i + OtherWriter);
+                ok(Found, "The previous schemes are lost\n");
+            }
+            OtherWriter = NoWriter;
             FailActive = FALSE;
             ok_long(PowerReplaceDefaultPowerSchemes(), ERROR_SUCCESS);
             LocalFree(Late);
@@ -502,6 +535,69 @@ static void TestFailedReplace(void)
     RestoreIat(GetModuleHandleW(L"powrprof.dll"), "advapi32.dll", "RegRenameKey", (ULONG_PTR)RealRenameKey);
     LocalFree(Added);
     LocalFree(Kept);
+}
+
+static DWORD WINAPI WriteSetting(PVOID Value)
+{
+    return PowerWriteACValueIndex(NULL, &PowerSaver, &ProcessorSubgroup, &ProcessorMinimum, *(DWORD *)Value);
+}
+
+/* A change waits for another program of the same user, whatever its session is */
+static void TestStoreLock(void)
+{
+    DECLSPEC_ALIGN(8) BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    PSID Sid;
+    HANDLE Token, Boundary, Namespace, Mutex, Thread;
+    DWORD Size, Value, Result;
+
+    if (!is_reactos())
+    {
+        skip("The lock of this system is not known\n");
+        return;
+    }
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+    {
+        ok(FALSE, "Error %lu\n", GetLastError());
+        return;
+    }
+    ok(GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Size), "Error %lu\n", GetLastError());
+    CloseHandle(Token);
+    Sid = ((TOKEN_USER *)Buffer)->User.Sid;
+    if (IsWellKnownSid(Sid, WinLocalSystemSid))
+    {
+        skip("The system has no schemes of its own\n");
+        return;
+    }
+
+    /* The first change creates the lock */
+    ok_long(PowerReadACValueIndex(NULL, &PowerSaver, &ProcessorSubgroup, &ProcessorMinimum, &Value), ERROR_SUCCESS);
+    ok_long(WriteSetting(&Value), ERROR_SUCCESS);
+    Boundary = CreateBoundaryDescriptorW(L"LiberNT power schemes", 0);
+    ok(AddSIDToBoundaryDescriptor(&Boundary, Sid), "Error %lu\n", GetLastError());
+    Namespace = OpenPrivateNamespaceW(Boundary, L"SchemeStoreTest");
+    ok(Namespace != NULL, "Error %lu\n", GetLastError());
+    DeleteBoundaryDescriptor(Boundary);
+    if (!Namespace)
+        return;
+    Mutex = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, L"SchemeStoreTest\\Lock");
+    ok(Mutex != NULL, "Error %lu\n", GetLastError());
+    if (Mutex)
+    {
+        ok_long(WaitForSingleObject(Mutex, 5000), WAIT_OBJECT_0);
+        Thread = CreateThread(NULL, 0, WriteSetting, &Value, 0, NULL);
+        ok(Thread != NULL, "Error %lu\n", GetLastError());
+        if (Thread)
+            ok_long(WaitForSingleObject(Thread, 500), WAIT_TIMEOUT);
+        ok(ReleaseMutex(Mutex), "Error %lu\n", GetLastError());
+        if (Thread)
+        {
+            ok_long(WaitForSingleObject(Thread, 10000), WAIT_OBJECT_0);
+            ok(GetExitCodeThread(Thread, &Result) && Result == ERROR_SUCCESS, "The change returned %lu\n", Result);
+            CloseHandle(Thread);
+        }
+        CloseHandle(Mutex);
+    }
+    ClosePrivateNamespace(Namespace, 0);
 }
 
 /* These tests replace the schemes of the user and of the default user */
@@ -528,6 +624,7 @@ static void TestStores(void)
     Restored = TRUE;
     if (SaveStores(Backup))
     {
+        TestStoreLock();
         TestRestoreOne();
         TestRestoreAll();
         TestFailedReplace();
