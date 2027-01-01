@@ -15,11 +15,13 @@ list(APPEND SOURCE
     adns.c
     context.c
     memory.c
+    message.c
     names.c
     query.c
     record.c
     resolver.c
     rpc.c
+    service.c
     stubs.c
     precomp.h
     ${CMAKE_CURRENT_BINARY_DIR}/dnsrslvr_c.c)

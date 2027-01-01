@@ -81,6 +81,16 @@ typedef _Return_type_success_(return == 0) DWORD DNS_STATUS;
 #define DNS_TYPE_DNAME   0x0027
 #define DNS_TYPE_SINK    0x0028
 #define DNS_TYPE_OPT     0x0029
+#define DNS_TYPE_DS      0x002b
+#define DNS_TYPE_RRSIG   0x002e
+#define DNS_TYPE_NSEC    0x002f
+#define DNS_TYPE_DNSKEY  0x0030
+#define DNS_TYPE_DHCID   0x0031
+#define DNS_TYPE_NSEC3   0x0032
+#define DNS_TYPE_NSEC3PARAM 0x0033
+#define DNS_TYPE_TLSA    0x0034
+#define DNS_TYPE_SVCB    0x0040
+#define DNS_TYPE_HTTPS   0x0041
 #define DNS_TYPE_UINFO   0x0064
 #define DNS_TYPE_UID     0x0065
 #define DNS_TYPE_GID     0x0066
@@ -1371,6 +1381,16 @@ typedef struct _MDNS_QUERY_REQUEST *PMDNS_QUERY_REQUEST;
 extern "C" {
 #endif
 
+DNS_STATUS WINAPI DnsIsFlatRecord(PDNS_RECORD pRecord, ULONG64 ullFlags, BOOL *pfFlat);
+void WINAPI DnsQueryRawResultFree(DNS_QUERY_RAW_RESULT *queryResults);
+#if (!defined(__midl))
+typedef DWORD *PIP4_ADDRESS;
+
+PDNS_SERVICE_INSTANCE WINAPI DnsServiceConstructInstance(PCWSTR pServiceName, PCWSTR pHostName, PIP4_ADDRESS pIp4, PIP6_ADDRESS pIp6, WORD wPort, WORD wPriority, WORD wWeight, DWORD dwPropertiesCount, PCWSTR *keys, PCWSTR *values);
+PDNS_SERVICE_INSTANCE WINAPI DnsServiceCopyInstance(PDNS_SERVICE_INSTANCE pOrig);
+void WINAPI DnsServiceFreeInstance(PDNS_SERVICE_INSTANCE pInstance);
+#endif
+
 /* TODO: LiberNT does not implement the functions below yet */
 DNS_STATUS WINAPI DnsCancelQueryRaw(DNS_QUERY_RAW_CANCEL *cancelHandle);
 DWORD DnsConnectionDeletePolicyEntries(DNS_CONNECTION_POLICY_TAG PolicyEntryTag);
@@ -1381,21 +1401,14 @@ DWORD DnsConnectionSetPolicyEntries(DNS_CONNECTION_POLICY_TAG PolicyEntryTag, DN
 DWORD DnsConnectionUpdateIfIndexTable(DNS_CONNECTION_IFINDEX_LIST *pConnectionIfIndexEntries);
 void DnsFreeProxyName(PWSTR proxyName);
 DWORD WINAPI DnsGetProxyInformation(PCWSTR hostName, DNS_PROXY_INFORMATION *proxyInformation, DNS_PROXY_INFORMATION *defaultProxyInformation, DNS_PROXY_COMPLETION_ROUTINE completionRoutine, void *completionContext);
-DNS_STATUS WINAPI DnsIsFlatRecord(PDNS_RECORD pRecord, ULONG64 ullFlags, BOOL *pfFlat);
 BOOL WINAPI DnsIsZtEnabled(void);
-void DnsQueryRawResultFree(DNS_QUERY_RAW_RESULT *queryResults);
 #if (!defined(__midl))
 #if (!defined(__midl))
 typedef struct _DNS_SERVICE_CANCEL *PDNS_SERVICE_CANCEL;
 #endif
 
 DNS_STATUS WINAPI DnsServiceBrowseCancel(PDNS_SERVICE_CANCEL pCancelHandle);
-typedef DWORD *PIP4_ADDRESS;
-
-PDNS_SERVICE_INSTANCE WINAPI DnsServiceConstructInstance(PCWSTR pServiceName, PCWSTR pHostName, PIP4_ADDRESS pIp4, PIP6_ADDRESS pIp6, WORD wPort, WORD wPriority, WORD wWeight, DWORD dwPropertiesCount, PCWSTR *keys, PCWSTR *values);
-PDNS_SERVICE_INSTANCE WINAPI DnsServiceCopyInstance(PDNS_SERVICE_INSTANCE pOrig);
 DWORD WINAPI DnsServiceDeRegister(PDNS_SERVICE_REGISTER_REQUEST pRequest, PDNS_SERVICE_CANCEL pCancel);
-void DnsServiceFreeInstance(PDNS_SERVICE_INSTANCE pInstance);
 DWORD WINAPI DnsServiceRegister(PDNS_SERVICE_REGISTER_REQUEST pRequest, PDNS_SERVICE_CANCEL pCancel);
 DWORD WINAPI DnsServiceRegisterCancel(PDNS_SERVICE_CANCEL pCancelHandle);
 DNS_STATUS WINAPI DnsServiceResolve(PDNS_SERVICE_RESOLVE_REQUEST pRequest, PDNS_SERVICE_CANCEL pCancel);
@@ -1583,6 +1596,20 @@ DWORD DnsSetApplicationSettings(DWORD cServers, const DNS_CUSTOM_SERVER *pServer
 #define DnsRecordSetCopy(pRR) DnsRecordSetCopyEx((pRR), DnsCharSetUnicode, DnsCharSetUnicode)
 #endif
 #define INLINE_DWORD_FLIP(out, in) { DWORD _in = (in); (out) = ((_in << 8) & 0x00ff0000) | (_in << 24) | ((_in >> 8) & 0x0000ff00) | (_in >> 24); }
+#ifndef INLINE_WORD_FLIP
+#define INLINE_WORD_FLIP(out, in) { WORD _in = (in); (out) = (_in << 8) | (_in >> 8); }
+#endif
+#define INLINE_HTONS(out, in) INLINE_WORD_FLIP(out, in)
+#define INLINE_NTOHS(out, in) INLINE_WORD_FLIP(out, in)
+#define DNS_BYTE_FLIP_HEADER_COUNTS(pHeader) \
+{ \
+    PDNS_HEADER _head = (pHeader); \
+    INLINE_HTONS(_head->Xid, _head->Xid); \
+    INLINE_HTONS(_head->QuestionCount, _head->QuestionCount); \
+    INLINE_HTONS(_head->AnswerCount, _head->AnswerCount); \
+    INLINE_HTONS(_head->NameServerCount, _head->NameServerCount); \
+    INLINE_HTONS(_head->AdditionalCount, _head->AdditionalCount); \
+}
 #define INLINE_HTONL(out, in) INLINE_DWORD_FLIP(out, in)
 #define INLINE_NTOHL(out, in) INLINE_DWORD_FLIP(out, in)
 #define INLINE_WRITE_FLIPPED_DWORD(pout, in) INLINE_DWORD_FLIP(* ((UNALIGNED DWORD *) (pout)), in)

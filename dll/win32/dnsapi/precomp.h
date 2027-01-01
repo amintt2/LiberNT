@@ -141,6 +141,10 @@ static inline LPSTR dns_strdup_ua( const char *src )
 DNS_STATUS DnsIntTranslateAdnsToDNS_STATUS(int Status);
 void DnsIntFreeRecordList(PDNS_RECORD ToFree);
 DNS_STATUS DnsIntResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result);
+INT ResolverReadName(const UCHAR *Packet, INT Length, INT Offset, PWSTR Name, INT Count);
+BOOL ResolverCanParseType(WORD Type);
+BOOL ResolverIsFlatType(WORD Type);
+PDNS_RECORDW ResolverParseRecord(const UCHAR *Packet, INT Length, PCWSTR Owner, WORD Type, DWORD Ttl, INT Data, WORD DataLength);
 WCHAR *xstrsave(const WCHAR *str);
 
 #endif /* _DNSAPI_H */

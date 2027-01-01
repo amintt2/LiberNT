@@ -784,14 +784,18 @@ DnsIntFreeRecordList(PDNS_RECORD ToDelete)
             case DNS_TYPE_MF:
             case DNS_TYPE_MG:
             case DNS_TYPE_MR:
+            case DNS_TYPE_DNAME:
                 RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.PTR.pNameHost);
                 break;
 
             case DNS_TYPE_MX:
+            case DNS_TYPE_AFSDB:
+            case DNS_TYPE_RT:
                 RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.MX.pNameExchange);
                 break;
 
             case DNS_TYPE_MINFO:
+            case DNS_TYPE_RP:
                 RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.MINFO.pNameMailbox);
                 RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.MINFO.pNameErrorsMailbox);
                 break;
@@ -805,13 +809,14 @@ DnsIntFreeRecordList(PDNS_RECORD ToDelete)
                 RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.SRV.pNameTarget);
                 break;
 
-            case DNS_TYPE_HINFO:
-                for(i = 0; i < ToDelete->Data.TXT.dwStringCount; i++)
-                    RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.TXT.pStringArray[i]);
-
-                RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.TXT.pStringArray);
+            case DNS_TYPE_SIG:
+            case DNS_TYPE_RRSIG:
+                RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.SIG.pNameSigner);
                 break;
 
+            case DNS_TYPE_HINFO:
+            case DNS_TYPE_ISDN:
+            case DNS_TYPE_X25:
             case DNS_TYPE_TEXT:
                 for(i = 0; i < ToDelete->Data.TXT.dwStringCount; i++)
                     RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.TXT.pStringArray[i]);

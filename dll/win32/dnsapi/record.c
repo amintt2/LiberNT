@@ -466,6 +466,9 @@ PDNS_RECORD WINAPI DnsRecordCopyEx( PDNS_RECORD src, DNS_CHARSET in, DNS_CHARSET
         break;
     }
     case DNS_TYPE_CNAME:
+#ifdef __LIBERNT__
+    case DNS_TYPE_DNAME:
+#endif
     case DNS_TYPE_MB:
     case DNS_TYPE_MD:
     case DNS_TYPE_MF:
@@ -480,6 +483,9 @@ PDNS_RECORD WINAPI DnsRecordCopyEx( PDNS_RECORD src, DNS_CHARSET in, DNS_CHARSET
         break;
     }
     case DNS_TYPE_SIG:
+#ifdef __LIBERNT__
+    case DNS_TYPE_RRSIG:
+#endif
     {
         dst->Data.SIG.pNameSigner =
             dns_strcpyX( src->Data.SIG.pNameSigner, in, out );
@@ -572,6 +578,9 @@ VOID WINAPI DnsRecordListFree( PDNS_RECORD list, DNS_FREE_TYPE type )
                 break;
             }
             case DNS_TYPE_CNAME:
+#ifdef __LIBERNT__
+            case DNS_TYPE_DNAME:
+#endif
             case DNS_TYPE_MB:
             case DNS_TYPE_MD:
             case DNS_TYPE_MF:
@@ -584,6 +593,9 @@ VOID WINAPI DnsRecordListFree( PDNS_RECORD list, DNS_FREE_TYPE type )
                 break;
             }
             case DNS_TYPE_SIG:
+#ifdef __LIBERNT__
+            case DNS_TYPE_RRSIG:
+#endif
             {
                 HeapFree( GetProcessHeap(), 0, r->Data.SIG.pNameSigner );
                 break;
