@@ -2877,10 +2877,23 @@ HungAppSysTimerProc(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD dwTime)
    // Process list of windows that are hung and waiting.
 }
 
+/* Keys that are down when a queue begins are no news to its thread: they count as seen and as up */
+VOID FASTCALL
+MsqInitKeyStates(
+    _In_ PTHREADINFO pti,
+    _Inout_ PUSER_MESSAGE_QUEUE MessageQueue)
+{
+    UINT i;
+
+    UserCopyAsyncKeyState(pti, MessageQueue->afKeyState);
+    UserCopyAsyncKeyState(pti, MessageQueue->afKeyStateSync);
+    for (i = 0; i < 256; i++)
+        SET_KEY_DOWN(MessageQueue->afKeyState, i, FALSE);
+}
+
 BOOLEAN FASTCALL
 MsqInitializeMessageQueue(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
 {
-   UINT i;
 
    InitializeListHead(&MessageQueue->HardwareMessagesListHead); // Keep here!
    MessageQueue->spwndFocus = NULL;
@@ -2891,10 +2904,7 @@ MsqInitializeMessageQueue(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
       TRACE("Default cursor hcur %p\n",UserHMGetHandle(MessageQueue->CursorObject));
       UserReferenceObject(MessageQueue->CursorObject);
    }
-   UserCopyAsyncKeyState(pti, MessageQueue->afKeyState);
-   UserCopyAsyncKeyState(pti, MessageQueue->afKeyStateSync);
-   for (i = 0; i < 256; i++)
-      SET_KEY_DOWN(MessageQueue->afKeyState, i, FALSE);
+   MsqInitKeyStates(pti, MessageQueue);
    MessageQueue->ptiMouse = pti;
    MessageQueue->ptiKeyboard = pti;
    MessageQueue->cThreads++;

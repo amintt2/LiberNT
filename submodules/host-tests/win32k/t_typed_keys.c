@@ -12,7 +12,7 @@
 #define USER_THREAD  ((PETHREAD)0x20)
 
 static DESKTOP UserDesktop, SecureDesktop;
-static THREADINFO UserThread, LogonThread, *Current;
+static THREADINFO UserThread, LogonThread, NewThread, *Current;
 static USER_MESSAGE_QUEUE UserQueue, LogonQueue, NewQueue;
 static PROCESSINFO Process;
 static SERVERINFO Server;
@@ -146,5 +146,19 @@ int main(void)
     }
     Type('B');
     HOST_CHECK(Async(&UserThread, 'B') == 1 && State(&UserThread, 'B') == 1);
+
+    /* A key held while a thread starts is not down for it. Its queue is older than its desktop */
+    UpdateAsyncKeyState('X', TRUE);
+    RtlZeroMemory(&NewQueue, sizeof(NewQueue));
+    NewThread.MessageQueue = &NewQueue;
+    HOST_CHECK(MsqInitializeMessageQueue(&NewThread, &NewQueue));
+    NewThread.rpdesk = &UserDesktop;
+    MsqInitKeyStates(&NewThread, &NewQueue);
+    HOST_CHECK(State(&NewThread, 'X') >= 0);
+    UpdateAsyncKeyState('X', FALSE);
+    HOST_CHECK(State(&NewThread, 'X') >= 0);
+    UpdateAsyncKeyState('X', TRUE);
+    HOST_CHECK(State(&NewThread, 'X') < 0);
+    UpdateAsyncKeyState('X', FALSE);
     return HOST_CHECK_DONE();
 }
