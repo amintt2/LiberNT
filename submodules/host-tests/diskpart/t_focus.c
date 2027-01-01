@@ -79,6 +79,7 @@ static BOOL LateLoader;         /* The firmware's disk came after the I/O manage
 static BOOL OldRegistry;        /* No SystemPartition value */
 static PCWSTR BootFile;         /* Each partition has this file */
 static NTSTATUS NoFile;         /* The answer for a file that is not there */
+static ULONG NoPartitionLink;   /* Bit N: the partitions of disk N are in its table, but have no device name yet */
 static ULONG ListStops;         /* The volume list ends with an error after this many volumes */
 static BOOL NoDosDevice;
 static ULONG NoExtents;         /* Bit N: volume N does not say where it is */
@@ -384,6 +385,8 @@ NtOpenFile(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes, PI
     if (!ReadNumber(&Name, L"\\Device\\Harddisk", &Number) || !ReadNumber(&Name, L"\\Partition", &Part) || Number >= DiskCount ||
         (Part && !PartWithNumber(Number, Part)))
         return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (Part && NoPartitionLink & 1 << Number)
+        return *Name ? STATUS_OBJECT_PATH_NOT_FOUND : STATUS_OBJECT_NAME_NOT_FOUND;
     if (*Name && (!BootFile || wcscmp(Name + 1, BootFile)))
         return NoFile;
 
@@ -1173,7 +1176,7 @@ static void Reset(void)
     RootFails = RegistryFails = LateLoader = OldRegistry = NoDosDevice = FALSE;
     BootFile = NULL;
     NoFile = STATUS_OBJECT_NAME_NOT_FOUND;
-    ListStops = 0;
+    ListStops = NoPartitionLink = 0;
     NoExtents = NoLayout = HiddenLayout = NoDescriptor = 0;
     RepairedByWrite = FALSE;
     DescriptorError = STATUS_IO_DEVICE_ERROR;
@@ -2202,7 +2205,7 @@ static void TestUnknownLoader(void)
     {
         for (Case = 0; Case < 6; Case++)
         {
-            for (Content = 0; Content < 7; Content++)
+            for (Content = 0; Content < 8; Content++)
             {
                 BOOL Plausible = Content != 0;
                 BOOL Gpt = Destroying[Index].Disk == 2;
@@ -2242,6 +2245,12 @@ static void TestUnknownLoader(void)
                     BootFile = Content == 3 ? L"bootmgr" : L"EFI";
                 if (Content == 5)
                     NoFile = STATUS_IO_DEVICE_ERROR;
+                if (Content == 7)
+                {
+                    /* The loader is there, and nobody can see it */
+                    BootFile = L"EFI";
+                    NoPartitionLink = 1 << Target;
+                }
                 if (Content == 6)
                     NoLayout = 1 << Target;
 

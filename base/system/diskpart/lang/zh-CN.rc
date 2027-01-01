@@ -403,7 +403,7 @@ BEGIN
     IDS_CLEAN_DAMAGED           "\n无法读取此磁盘的分区表，或分区表自相矛盾。已改为通过设备名称、大小、\n扇区大小和硬件描述识别该磁盘，并已排除正在运行的系统所在的磁盘。\n"
     IDS_CONVERT_SYSTEM          "\n此磁盘包含启动或运行此系统的文件。磁盘未转换，现在未选择任何对象。\n\n"
     IDS_VDISK_CHANGED           "\n该虚拟磁盘文件不是之前选择的文件。未使用该文件，现在未选择虚拟磁盘文件。\n\n"
-    IDS_LOADER_UNKNOWN          "\nDiskPart 找不到启动此系统的磁盘，它可能就是此磁盘：此磁盘包含活动分区、EFI 系统分区\n或启动文件，或者无法读取。未进行任何更改，现在未选择任何对象。\n\n"
+    IDS_LOADER_UNKNOWN          "\nDiskPart 找不到启动此系统的磁盘，它可能就是此磁盘：此磁盘包含活动分区、EFI 系统分区\n或启动文件，或者无法读取。未进行任何更改，现在未选择任何对象。\n请运行 RESCAN 后重试。如果仍然无效，请重新启动计算机。\n\n"
     IDS_VOLUME_LIST_PARTIAL     "\n无法读取所有卷。卷列表不完整。\n请运行 RESCAN 重试。\n\n"
     IDS_VDISK_FILENAME "文件名：%s\n"
     IDS_VDISK_INVALID_ARGS "为此命令指定的参数无效。\n"

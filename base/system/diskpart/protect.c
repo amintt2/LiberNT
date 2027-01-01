@@ -231,7 +231,8 @@ CanHoldLoader(
             return TRUE;
         }
 
-        /* Firmware also starts from other FAT partitions. Any answer but "not there" is no proof. */
+        /* Firmware also starts from other FAT partitions. Any answer but "not there" is no proof,
+         * and a path that is not found means that the partition itself has no device yet. */
         for (File = 0; File < ARRAYSIZE(Files) && !Result; File++)
         {
             StringCchPrintfW(Path, ARRAYSIZE(Path), L"\\Device\\Harddisk%lu\\Partition%lu\\%s",
@@ -239,8 +240,7 @@ CanHoldLoader(
             Status = OpenDevice(Path, &Handle);
             if (NT_SUCCESS(Status))
                 NtClose(Handle);
-            Result = !Partition->PartitionNumber ||
-                     (Status != STATUS_OBJECT_NAME_NOT_FOUND && Status != STATUS_OBJECT_PATH_NOT_FOUND);
+            Result = !Partition->PartitionNumber || Status != STATUS_OBJECT_NAME_NOT_FOUND;
         }
     }
     return Result;
