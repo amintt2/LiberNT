@@ -2635,20 +2635,6 @@
       "status": "ok"
     },
     {
-      "name": "Wallpaper: Misty Forest",
-      "paths": [
-        "modules/wallpapers/Misty Forest.jpg",
-        "modules/wallpapers/LICENSE.txt"
-      ],
-      "origin": "https://unsplash.com/photos/JEgC_sk19To",
-      "version": "2026-10-11",
-      "license": "Unsplash License",
-      "image": "yes",
-      "no_notice": "the licence asks for none; the origin is in Web/Wallpaper/LICENSE.txt",
-      "source": "no",
-      "status": "ok"
-    },
-    {
       "name": "Wallpaper: Veil",
       "paths": [
         "modules/wallpapers/Veil Dark.jpg",
@@ -2662,6 +2648,20 @@
       "image": "yes",
       "no_notice": "own work under CC0; the origin is in Web/Wallpaper/LICENSE.txt",
       "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "Wallpaper: Misty Forest",
+      "paths": [
+        "modules/wallpapers/Misty Forest.jpg",
+        "modules/wallpapers/LICENSE.txt"
+      ],
+      "origin": "https://unsplash.com/photos/JEgC_sk19To",
+      "version": "2026-10-11",
+      "license": "Unsplash License",
+      "image": "yes",
+      "no_notice": "the licence asks for none; the origin is in Web/Wallpaper/LICENSE.txt",
+      "source": "no",
       "status": "ok"
     },
     {
