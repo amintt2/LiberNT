@@ -36,14 +36,28 @@ Little(DWORD Offset)
     return Contents[Offset] | Contents[Offset + 1] << 8 | Contents[Offset + 2] << 16 | (DWORD)Contents[Offset + 3] << 24;
 }
 
+static HRESULT WINAPI
+KeepOpen(IMFByteStream *Stream)
+{
+    return S_OK;
+}
+
+/* A sink may close the stream when the file is complete (mfplat_apitest StreamOwnership checks when it does).
+   That ends every use of the stream, and the temporary file is gone, so here Close does nothing. */
 static IMFByteStream *
 CreateStream(void)
 {
+    static IMFByteStreamVtbl Vtbl;
     IMFByteStream *Stream = NULL;
     HRESULT hr = MFCreateTempFile(MF_ACCESSMODE_READWRITE, MF_OPENMODE_DELETE_IF_EXIST, MF_FILEFLAGS_NONE, &Stream);
 
     ok(hr == S_OK, "MFCreateTempFile returned %#lx\n", hr);
-    return SUCCEEDED(hr) ? Stream : NULL;
+    if (FAILED(hr))
+        return NULL;
+    Vtbl = *Stream->lpVtbl;
+    Vtbl.Close = KeepOpen;
+    Stream->lpVtbl = &Vtbl;
+    return Stream;
 }
 
 static DWORD
@@ -250,6 +264,13 @@ ReadBackAvi(IMFByteStream *Stream)
     IMFSample *Sample;
     HRESULT hr;
 
+    /* LiberNT reads AVI files with an optional package */
+    LoadLibraryW(L"mfsrcsnk.dll");
+    if (GetModuleHandleW(L"winedmo.dll") && !LoadLibraryW(L"avformat-62.dll"))
+    {
+        skip("the demuxer is not installed\n");
+        return;
+    }
     hr = IMFByteStream_QueryInterface(Stream, &IID_IMFAttributes, (void **)&Attributes);
     ok(hr == S_OK, "the byte stream has no attributes: %#lx\n", hr);
     if (FAILED(hr))
