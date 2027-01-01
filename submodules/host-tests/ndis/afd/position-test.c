@@ -75,11 +75,11 @@ int main(void)
     Packets.ElementCount = 1;
 
     OpenSocket(FALSE);
-    CheckPosition(0, Transmit(AfdTransmitFile, &Info, sizeof(Info)));
+    CheckPosition(0, Transmit(AfdTransmitFile, &Info, sizeof(Info), STATUS_PENDING));
     for (Path = 1; Path <= 2; Path++)
     {
         OpenSocket(Path == 2);
-        CheckPosition(Path, Transmit(AfdTransmitPackets, &Packets, sizeof(Packets)));
+        CheckPosition(Path, Transmit(AfdTransmitPackets, &Packets, sizeof(Packets), STATUS_PENDING));
     }
     return HOST_CHECK_DONE();
 }
