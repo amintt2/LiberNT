@@ -494,7 +494,12 @@ int wmain(int argc, WCHAR *argv[])
 
         case DRIVE_REMOVABLE:
             ConResPrintf(StdOut, STRING_INSERT_DISK, RootDirectory[0]);
-            fgetws(input, ARRAYSIZE(input), stdin);
+            if (!ReadInputLine(input, ARRAYSIZE(input)))
+            {
+                ConPuts(StdOut, L"\n");
+                ConResPuts(StdErr, STRING_NOT_FORMATTED);
+                return 4;
+            }
             media = FMIFS_FLOPPY;
             break;
 
@@ -593,14 +598,16 @@ int wmain(int argc, WCHAR *argv[])
             if (!ReadInputLine(input, ARRAYSIZE(input)))
             {
                 ConPuts(StdOut, L"\n");
-                return 0;
+                ConResPuts(StdErr, STRING_NOT_FORMATTED);
+                return 4;
             }
             if (towupper(input[0]) == pszMsg[0])
                 break;
             if (towupper(input[0]) == pszMsg[1])
             {
                 ConPuts(StdOut, L"\n");
-                return 0;
+                ConResPuts(StdErr, STRING_NOT_FORMATTED);
+                return 5;
             }
         }
     }
