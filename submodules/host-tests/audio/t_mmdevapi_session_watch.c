@@ -291,7 +291,21 @@ static HRESULT WINAPI device_get_id(IMMDevice *device, LPWSTR *id)
     return S_OK;
 }
 
-static ULONG WINAPI device_reference(IMMDevice *device) { return 1; }
+static struct reactos_audio_session_id make_foreign(DWORD process, DWORD guid);
+static DWORD player_after_scan;
+
+static ULONG WINAPI device_add(IMMDevice *device) { return 1; }
+
+/* A round gives the device back between its scan for the clients that exist and the one for the client to come */
+static ULONG WINAPI device_release(IMMDevice *device)
+{
+    DWORD player = player_after_scan;
+
+    player_after_scan = 0;
+    if (player)
+        make_foreign(player, 1);
+    return 1;
+}
 
 static HRESULT WINAPI on_created(IAudioSessionNotification *iface, IAudioSessionControl *control)
 {
@@ -337,7 +351,7 @@ static IAudioSessionEventsVtbl event_methods =
       .OnDisplayNameChanged = on_name, .OnStateChanged = on_state };
 
 static IMMDeviceVtbl device_methods =
-    { .GetId = device_get_id, .AddRef = device_reference, .Release = device_reference };
+    { .GetId = device_get_id, .AddRef = device_add, .Release = device_release };
 static IMMDevice device = { &device_methods };
 
 static int all_sets(void)
@@ -617,6 +631,30 @@ static void test_failures(void)
     HOST_CHECK(!client.references && !run_round(&waits) && !sessions);
 }
 
+/* A player starts while a second client registers, after the scan for the first one */
+static void test_second_client(void)
+{
+    struct fake_client first = { { &notification_methods } }, second = { { &notification_methods } };
+    IAudioSessionManager2 *manager, *other;
+    DWORD waits;
+
+    make_foreign(20, 1);
+    HOST_CHECK(AudioSessionManager_Create(&device, &manager) == S_OK);
+    HOST_CHECK(AudioSessionManager_Create(&device, &other) == S_OK);
+    HOST_CHECK(IAudioSessionManager2_RegisterSessionNotification(manager, &first.iface) == S_OK && !first.made);
+    HOST_CHECK(!sessions);
+    player_after_scan = 21;
+    HOST_CHECK(IAudioSessionManager2_RegisterSessionNotification(other, &second.iface) == S_OK);
+    HOST_CHECK(!player_after_scan && first.made == 1 && second.made == 0);
+    HOST_CHECK(run_round(&waits) && first.made == 1 && second.made == 0);
+    HOST_CHECK(run_round(&waits) && first.made == 1 && second.made == 0);
+    make_foreign(22, 1);
+    HOST_CHECK(run_round(&waits) && first.made == 2 && second.made == 1);
+    IAudioSessionManager2_Release(manager);
+    IAudioSessionManager2_Release(other);
+    HOST_CHECK(!first.references && !second.references && !run_round(&waits) && !sessions);
+}
+
 int main(void)
 {
     registry = &storage;
@@ -625,5 +663,6 @@ int main(void)
     test_reports();
     module_references = 0;
     test_failures();
+    test_second_client();
     return HOST_CHECK_DONE();
 }

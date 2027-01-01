@@ -1197,7 +1197,7 @@ static UINT get_watched_devices(IMMDevice ***devices)
     return i;
 }
 
-static BOOL list_sessions(IMMDevice *device, BOOL tell, struct watch_report **reports)
+static BOOL list_sessions(IMMDevice *device, struct watch_report **reports)
 {
     struct reactos_audio_session_id *ids = NULL;
     struct watched_session *item;
@@ -1215,7 +1215,7 @@ static BOOL list_sessions(IMMDevice *device, BOOL tell, struct watch_report **re
             added = TRUE;
         }
         /* session_open reports the sessions of this process */
-        if (!item->told && tell && is_foreign(&item->snapshot))
+        if (!item->told && is_foreign(&item->snapshot))
             report_creation(device, item, reports);
         item->told = TRUE;
         item->listed = TRUE;
@@ -1263,12 +1263,13 @@ static BOOL look_at_sessions(IMMDevice *coming, struct watch_report **reports)
     count = get_watched_devices(&devices);
     for (i = 0; i < count; i++)
     {
-        added |= list_sessions(devices[i], TRUE, reports);
+        added |= list_sessions(devices[i], reports);
         IMMDevice_Release(devices[i]);
     }
     free(devices);
+    /* A session that came since then is new to the clients that are in the list, not to the one to come */
     if (coming)
-        added |= list_sessions(coming, FALSE, reports);
+        added |= list_sessions(coming, reports);
     for (link = &watched; (item = *link);)
     {
         hr = reactos_audio_session_read(&item->id, item->snapshot.generation, &now);
