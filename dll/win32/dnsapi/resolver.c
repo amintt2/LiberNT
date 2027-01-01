@@ -954,6 +954,7 @@ ResolverParseReply(const UCHAR *Packet, INT Length, WORD Id, PCWSTR Name, WORD T
 {
     WCHAR Owner[DNS_MAX_NAME_BUFFER_LENGTH], Target[DNS_MAX_NAME_BUFFER_LENGTH];
     PDNS_RECORDW *Tail = &Reply->Records;
+    PCWSTR Question = *Name ? Name : L".";
     WORD Questions, Answers, i;
     INT Offset;
     BOOL Matched = FALSE;
@@ -973,7 +974,7 @@ ResolverParseReply(const UCHAR *Packet, INT Length, WORD Id, PCWSTR Name, WORD T
     if (Questions == 1)
     {
         Offset = ResolverReadName(Packet, Length, Offset, Owner, ARRAYSIZE(Owner));
-        if (Offset < 0 || Offset + 4 > Length || _wcsicmp(Owner, Name) || ResolverWord(Packet + Offset) != Type)
+        if (Offset < 0 || Offset + 4 > Length || _wcsicmp(Owner, Question) || ResolverWord(Packet + Offset) != Type)
             return;
         Offset += 4;
     }
@@ -997,7 +998,7 @@ ResolverParseReply(const UCHAR *Packet, INT Length, WORD Id, PCWSTR Name, WORD T
         return;
     }
 
-    StringCchCopyW(Target, ARRAYSIZE(Target), Name);
+    StringCchCopyW(Target, ARRAYSIZE(Target), Question);
     for (i = 0; i < Answers; i++)
     {
         WORD RecordType, Class, DataLength;
