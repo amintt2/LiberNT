@@ -136,6 +136,7 @@ extern void func_TraceGuids(void);
 extern void func_UserHiveAccess(void);
 
 extern void func_AuditPolicy(void);
+extern void func_AuditedAccessCheck(void);
 extern void func_DefaultEnvironment(void);
 extern void func_EventAccess(void);
 extern void func_InstallTraceGuids(void);
@@ -282,6 +283,7 @@ const struct test winetest_testlist[] =
     { "TraceGuids", func_TraceGuids },
     { "UserHiveAccess", func_UserHiveAccess },
     { "AuditPolicy", func_AuditPolicy },
+    { "AuditedAccessCheck", func_AuditedAccessCheck },
     { "DefaultEnvironment", func_DefaultEnvironment },
     { "EventAccess", func_EventAccess },
     { "InstallTraceGuids", func_InstallTraceGuids },

@@ -295,7 +295,9 @@ BOOLEAN WINAPI AuditComputeEffectivePolicyBySid(const PSID pSid, const GUID *pSu
 
     if (!pSid || !ppAuditPolicy) return fail(ERROR_INVALID_PARAMETER);
     *ppAuditPolicy = NULL;
-    return fail(ERROR_NOT_SUPPORTED);
+    if (!IsValidSid(pSid)) return fail(ERROR_INVALID_PARAMETER);
+    /* No user can have a policy of its own yet, so the policy of the system is what counts */
+    return AuditQuerySystemPolicy(pSubCategoryGuids, dwPolicyCount, ppAuditPolicy);
 }
 
 BOOLEAN WINAPI AuditQueryPerUserPolicy(const PSID pSid, const GUID *pSubCategoryGuids, ULONG dwPolicyCount,

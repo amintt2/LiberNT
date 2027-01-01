@@ -9,6 +9,7 @@ list(APPEND SOURCE
     TokenRegLsaAppMgmt.c
     InstallTraceGuids.c
     AuditPolicy.c
+    AuditedAccessCheck.c
     DefaultEnvironment.c
     EventAccess.c
     CredProtect.c
