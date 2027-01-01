@@ -3829,7 +3829,7 @@ NtUserSwitchDesktop(HDESK hdesk)
         return FALSE;
     }
 
-    Status = IntValidateDesktopHandle(hdesk, UserMode, 0, &pdesk);
+    Status = IntValidateDesktopHandle(hdesk, UserMode, DESKTOP_SWITCHDESKTOP, &pdesk);
     if (!NT_SUCCESS(Status))
     {
         ERR("Validation of desktop handle 0x%p failed\n", hdesk);
@@ -3860,6 +3860,7 @@ NtUserSwitchDesktop(HDESK hdesk)
     {
         ObDereferenceObject(pdesk);
         ERR("Switching desktop 0x%p denied because the window station is locked!\n", hdesk);
+        EngSetLastError(ERROR_ACCESS_DENIED);
         goto Exit; // Return FALSE
     }
 

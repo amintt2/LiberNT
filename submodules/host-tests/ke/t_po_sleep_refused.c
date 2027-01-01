@@ -70,7 +70,8 @@ const KD_LINK *KdpDebugLink = &Link;
 VOID NTAPI ExNotifyCallback(PCALLBACK_OBJECT Callback, PVOID Argument1, PVOID Argument2) { (void)Callback; (void)Argument1; (void)Argument2; }
 BOOLEAN NTAPI ExAcquireTimeRefreshLock(BOOLEAN Wait) { (void)Wait; return FALSE; }
 VOID NTAPI PopFlushVolumes(BOOLEAN Wait) { (void)Wait; }
-BOOLEAN NTAPI PopLockConsoleOnWake(VOID) { return FALSE; }
+static BOOLEAN LockOnWake;
+BOOLEAN NTAPI PopLockConsoleOnWake(VOID) { return LockOnWake; }
 VOID NTAPI PopPpmResumeFromSystemState(SYSTEM_POWER_STATE SystemState) { (void)SystemState; }
 
 BOOLEAN NTAPI PopHiberIsReady(VOID) { return TRUE; }
@@ -491,6 +492,58 @@ static VOID SetWake(PETIMER Timer, ULONGLONG Due)
     Timer->KeTimer.DueTime.QuadPart = Due;
     ExpSetWakeTimer(Timer, Due != 0);
     KeReleaseSpinLock(&Timer->Lock, Irql);
+}
+
+static ULONG LockRequests;
+static NTSTATUS LockStatus;
+
+ULONG NTAPI RtlGetActiveConsoleId(VOID) { return 0; }
+ULONG NTAPI PsGetProcessSessionIdEx(PEPROCESS Process) { return 0; }
+
+static NTSTATUS NTAPI Win32State(PWIN32_POWERSTATE_PARAMETERS Parameters)
+{
+    if (Parameters->PowerStateTask != PowerState_NotifyWL || !(Parameters->Flags & POWER_ACTION_LOCK_CONSOLE))
+        return STATUS_SUCCESS;
+    HOST_CHECK(!Steps[0]);
+    LockRequests++;
+    return LockStatus;
+}
+
+static VOID TryLockedSleep(BOOLEAN Policy, ULONG Flags, NTSTATUS Locked, ULONG Requests, NTSTATUS Expect)
+{
+    static const POWER_ACTION Actions[] = {PowerActionSleep, PowerActionHibernate};
+    NTSTATUS Status;
+    ULONG i;
+
+    LockOnWake = Policy;
+    LockStatus = Locked;
+    for (i = 0; i < RTL_NUMBER_OF(Actions); i++)
+    {
+        RtlZeroMemory(Steps, sizeof(Steps));
+        LockRequests = 0;
+        Refusing = 0;
+        Expected = Actions[i];
+        Status = PopSleepSystem(Actions[i], PowerSystemSleeping3, Flags);
+        HOST_CHECK_MSG(Status == Expect && LockRequests == Requests, "action %u, flags 0x%x: 0x%08x after %u requests",
+                       (unsigned)Actions[i], (unsigned)Flags, (unsigned)Status, (unsigned)LockRequests);
+        HOST_CHECK_MSG(!Steps[0] == !NT_SUCCESS(Expect), "action %u, flags 0x%x: devices went through %s",
+                       (unsigned)Actions[i], (unsigned)Flags, Steps);
+        HOST_CHECK(KeReadStateEvent(&PopSleepFinished) && PopAction.Action == PowerActionNone);
+    }
+}
+
+static VOID TestLock(VOID)
+{
+    PopStateCallout = Win32State;
+    TryLockedSleep(TRUE, 0, STATUS_SUCCESS, 1, STATUS_SUCCESS);
+    TryLockedSleep(TRUE, 0, STATUS_UNSUCCESSFUL, 1, STATUS_UNSUCCESSFUL);
+    TryLockedSleep(TRUE, POWER_ACTION_QUERY_ALLOWED | POWER_ACTION_UI_ALLOWED, STATUS_UNSUCCESSFUL, 1, STATUS_UNSUCCESSFUL);
+    TryLockedSleep(FALSE, POWER_ACTION_LOCK_CONSOLE, STATUS_UNSUCCESSFUL, 1, STATUS_UNSUCCESSFUL);
+    TryLockedSleep(FALSE, 0, STATUS_UNSUCCESSFUL, 0, STATUS_SUCCESS);
+    /* A PC that is too hot or out of power does not stay on for a lock screen */
+    TryLockedSleep(TRUE, POWER_ACTION_CRITICAL, STATUS_UNSUCCESSFUL, 1, STATUS_SUCCESS);
+    PopStateCallout = NULL;
+    LockOnWake = FALSE;
 }
 
 static NTSTATUS TrySleep(VOID)
@@ -1134,6 +1187,7 @@ int main(void)
     TestReason(PowerActionShutdown);
     TestReason(PowerActionShutdownReset);
     TestReason(PowerActionShutdownOff);
+    TestLock();
     TestNotification();
     TestAlarms();
     TestPagingOrder();

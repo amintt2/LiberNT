@@ -468,7 +468,7 @@ NTSTATUS
 IntHandlePowerStateWorker(
     _In_ PWIN32_POWERSTATE_PARAMETERS pParameters)
 {
-    ULONG_PTR Result;
+    ULONG_PTR Result = FALSE;
 
     switch (pParameters->PowerStateTask)
     {
@@ -476,13 +476,17 @@ IntHandlePowerStateWorker(
         {
             if ((pParameters->Flags & POWER_ACTION_LOCK_CONSOLE) && hwndSAS != NULL)
             {
-                co_IntSendMessageTimeout(hwndSAS,
-                                         WM_LOGONNOTIFY,
-                                         LN_LOCK_WORKSTATION,
-                                         0,
-                                         SMTO_NOTIMEOUTIFNOTHUNG,
-                                         2000,
-                                         &Result);
+                if (!co_IntSendMessageTimeout(hwndSAS,
+                                              WM_LOGONNOTIFY,
+                                              LN_LOCK_WORKSTATION,
+                                              0,
+                                              SMTO_NOTIMEOUTIFNOTHUNG,
+                                              2000,
+                                              &Result) || !Result)
+                {
+                    ERR("The console is not locked\n");
+                    return STATUS_UNSUCCESSFUL;
+                }
             }
             break;
         }

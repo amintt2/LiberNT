@@ -138,7 +138,7 @@ RunSetupThreadProc(
 
     TRACE("Should run '%s' now\n", debugstr_w(CommandLine));
 
-    SwitchDesktop(WLSession->ApplicationDesktop);
+    ShowUserDesktop(WLSession);
     RemoveStatusMessage(WLSession);
 
     /* Start process */
@@ -163,7 +163,7 @@ RunSetupThreadProc(
     if (!Result)
     {
         TRACE("Failed to run setup process\n");
-        SwitchDesktop(WLSession->WinlogonDesktop);
+        ShowWinlogonDesktop(WLSession);
         return FALSE;
     }
 

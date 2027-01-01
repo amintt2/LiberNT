@@ -368,7 +368,7 @@ EndScreenSaver(
     if (Lock && !Session->LockAfterScreenSaver && Session->Gina.Functions.WlxIsLockOk(Session->Gina.Context))
     {
         /* The caller can suspend the PC before the lock screen is there */
-        SwitchDesktop(Session->WinlogonDesktop);
+        ShowWinlogonDesktop(Session);
         Session->LockAfterScreenSaver = TRUE;
     }
     SetEvent(Session->hUserActivity);
