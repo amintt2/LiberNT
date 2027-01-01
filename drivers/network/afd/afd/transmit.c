@@ -26,6 +26,12 @@ typedef struct _AFD_TRANSMIT_PKT_ELEMENT
     LARGE_INTEGER FileOffset;
 } AFD_TRANSMIT_PKT_ELEMENT, *PAFD_TRANSMIT_PKT_ELEMENT;
 
+/* Documented for TransmitFile: the most one call sends, the head and the tail included */
+#define AFD_TRANSMIT_MAXIMUM 2147483646
+
+/* The head, one piece of the file and the tail */
+#define AFD_TRANSMIT_BUFFERS 3
+
 typedef struct _AFD_TRANSMIT_CONTEXT
 {
     KSPIN_LOCK Lock;
@@ -45,7 +51,7 @@ typedef struct _AFD_TRANSMIT_CONTEXT
     ULONG HeadLength;
     PVOID Tail;
     ULONG TailLength;
-    AFD_WSABUF SendBuffer;
+    AFD_WSABUF SendBuffers[AFD_TRANSMIT_BUFFERS];
     AFD_SEND_INFO SendInfo;
     AFD_DISCONNECT_INFO DisconnectInfo;
     ULONG ElementCount;
@@ -183,37 +189,101 @@ AfdTransmitCall(PAFD_TRANSMIT_CONTEXT Context, ULONG Code, PVOID Input, ULONG In
     return Status;
 }
 
+/* Several buffers leave in one send, so that the peer does not get the head or the tail as a segment of its own */
 static
 NTSTATUS
-AfdTransmitSend(PAFD_TRANSMIT_CONTEXT Context, PVOID Buffer, ULONG Length, PULONG_PTR Total)
+AfdTransmitSendBuffers(PAFD_TRANSMIT_CONTEXT Context, ULONG Count, PULONG_PTR Total)
 {
+    PAFD_WSABUF Buffers = Context->SendBuffers;
     ULONG_PTR Sent;
     NTSTATUS Status;
 
-    ASSERT(Buffer != NULL);
+    ASSERT(Count <= AFD_TRANSMIT_BUFFERS);
+    while (Count && !Buffers[Count - 1].len)
+        Count--;
 
-    while (Length)
+    while (Count)
     {
-        Context->SendBuffer.buf = Buffer;
-        Context->SendBuffer.len = Length;
-        Context->SendInfo.BufferArray = &Context->SendBuffer;
-        Context->SendInfo.BufferCount = 1;
+        if (!Buffers->len)
+        {
+            Buffers++;
+            Count--;
+            continue;
+        }
+
+        ASSERT(Buffers->buf != NULL);
+        Context->SendInfo.BufferArray = Buffers;
+        Context->SendInfo.BufferCount = Count;
         Context->SendInfo.AfdFlags = AFD_OVERLAPPED;
         Context->SendInfo.TdiFlags = 0;
 
         Status = AfdTransmitCall(Context, IOCTL_AFD_SEND, &Context->SendInfo, sizeof(Context->SendInfo), &Sent);
         if (!NT_SUCCESS(Status))
             return Status;
-        ASSERT(Sent <= Length);
         if (!Sent)
             return STATUS_UNSUCCESSFUL;
 
         *Total += Sent;
-        Buffer = (PUCHAR)Buffer + Sent;
-        Length -= (ULONG)Sent;
+        while (Count && Sent >= Buffers->len)
+        {
+            Sent -= Buffers->len;
+            Buffers++;
+            Count--;
+        }
+        ASSERT(Count || !Sent);
+        if (Count)
+        {
+            Buffers->buf += Sent;
+            Buffers->len -= (ULONG)Sent;
+        }
     }
 
     return STATUS_SUCCESS;
+}
+
+static
+VOID
+AfdTransmitSetBuffer(PAFD_TRANSMIT_CONTEXT Context, ULONG Index, PVOID Buffer, ULONG Length)
+{
+    ASSERT(Index < AFD_TRANSMIT_BUFFERS);
+    Context->SendBuffers[Index].buf = Buffer;
+    Context->SendBuffers[Index].len = Length;
+}
+
+static
+NTSTATUS
+AfdTransmitSend(PAFD_TRANSMIT_CONTEXT Context, PVOID Buffer, ULONG Length, PULONG_PTR Total)
+{
+    AfdTransmitSetBuffer(Context, 0, Buffer, Length);
+    return AfdTransmitSendBuffers(Context, 1, Total);
+}
+
+static
+BOOLEAN
+AfdTransmitLengthFits(PAFD_TRANSMIT_CONTEXT Context, ULONGLONG FileLength)
+{
+    ULONGLONG Buffers = (ULONGLONG)Context->HeadLength + Context->TailLength;
+
+    return Buffers <= AFD_TRANSMIT_MAXIMUM && FileLength <= AFD_TRANSMIT_MAXIMUM - Buffers;
+}
+
+static
+NTSTATUS
+AfdCheckTransmitFile(PAFD_TRANSMIT_CONTEXT Context)
+{
+    LARGE_INTEGER FileSize;
+    ULONGLONG Length = Context->WriteLength;
+
+    if (NT_SUCCESS(FsRtlGetFileSize(Context->FileObject, &FileSize)))
+    {
+        if (Context->Offset.QuadPart < 0 || Context->Offset.QuadPart > FileSize.QuadPart)
+            return STATUS_INVALID_PARAMETER;
+        if (!Length)
+            Length = FileSize.QuadPart - Context->Offset.QuadPart;
+        else if (FileSize.QuadPart - Context->Offset.QuadPart < Context->WriteLength)
+            return AfdTransmitLengthFits(Context, Length) ? STATUS_END_OF_FILE : STATUS_INVALID_PARAMETER;
+    }
+    return AfdTransmitLengthFits(Context, Length) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 }
 
 static
@@ -221,10 +291,13 @@ NTSTATUS
 AfdTransmitFileData(PAFD_TRANSMIT_CONTEXT Context, PULONG_PTR Total)
 {
     OBJECT_ATTRIBUTES Attributes;
-    LARGE_INTEGER Offset = Context->Offset;
+    LARGE_INTEGER Offset = Context->Offset, FileSize;
     IO_STATUS_BLOCK Iosb;
     HANDLE FileHandle, EventHandle;
-    ULONG Done = 0, Length;
+    ULONG HeadLength = Context->HeadLength, TailLength = Context->TailLength;
+    ULONGLONG Done = 0;
+    ULONG Length;
+    BOOLEAN Last;
     NTSTATUS Status;
     PVOID Buffer;
 
@@ -253,11 +326,14 @@ AfdTransmitFileData(PAFD_TRANSMIT_CONTEXT Context, PULONG_PTR Total)
         return Status;
     }
 
+    if (!NT_SUCCESS(FsRtlGetFileSize(Context->FileObject, &FileSize)))
+        FileSize.QuadPart = MAXLONGLONG;
+
     while (!Context->WriteLength || Done < Context->WriteLength)
     {
         Length = Context->PacketLength;
         if (Context->WriteLength && Context->WriteLength - Done < Length)
-            Length = Context->WriteLength - Done;
+            Length = (ULONG)(Context->WriteLength - Done);
 
         ZwClearEvent(EventHandle);
         Status = LntReadFileAt(FileHandle, EventHandle, &Iosb, Buffer, Length, &Offset);
@@ -277,12 +353,36 @@ AfdTransmitFileData(PAFD_TRANSMIT_CONTEXT Context, PULONG_PTR Total)
         if (!Iosb.Information)
             break;
 
-        Status = AfdTransmitSend(Context, Buffer, (ULONG)Iosb.Information, Total);
+        Offset.QuadPart += Iosb.Information;
+        Done += Iosb.Information;
+        /* A file that has grown, or whose size is not known */
+        if (!AfdTransmitLengthFits(Context, Done))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        Last = Offset.QuadPart >= FileSize.QuadPart || (Context->WriteLength && Done == Context->WriteLength);
+
+        AfdTransmitSetBuffer(Context, 0, Context->Head, HeadLength);
+        AfdTransmitSetBuffer(Context, 1, Buffer, (ULONG)Iosb.Information);
+        AfdTransmitSetBuffer(Context, 2, Context->Tail, Last ? TailLength : 0);
+        HeadLength = 0;
+        Status = AfdTransmitSendBuffers(Context, AFD_TRANSMIT_BUFFERS, Total);
         if (!NT_SUCCESS(Status))
             break;
+        if (Last)
+        {
+            TailLength = 0;
+            break;
+        }
+    }
 
-        Offset.QuadPart += Iosb.Information;
-        Done += (ULONG)Iosb.Information;
+    /* The file ended where a piece did, or had nothing to send */
+    if (NT_SUCCESS(Status))
+    {
+        AfdTransmitSetBuffer(Context, 0, Context->Head, HeadLength);
+        AfdTransmitSetBuffer(Context, 1, Context->Tail, TailLength);
+        Status = AfdTransmitSendBuffers(Context, 2, Total);
     }
 
     ZwClose(EventHandle);
@@ -305,14 +405,16 @@ AfdTransmitThread(PVOID Parameter)
     ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
     ASSERT(Context->References > 0);
 
-    if (Context->HeadLength)
-        Status = AfdTransmitSend(Context, Context->Head, Context->HeadLength, &Total);
-
-    if (NT_SUCCESS(Status) && Context->FileObject)
+    if (Context->FileObject)
+    {
         Status = AfdTransmitFileData(Context, &Total);
-
-    if (NT_SUCCESS(Status) && Context->TailLength)
-        Status = AfdTransmitSend(Context, Context->Tail, Context->TailLength, &Total);
+    }
+    else
+    {
+        AfdTransmitSetBuffer(Context, 0, Context->Head, Context->HeadLength);
+        AfdTransmitSetBuffer(Context, 1, Context->Tail, Context->TailLength);
+        Status = AfdTransmitSendBuffers(Context, 2, &Total);
+    }
 
     if (NT_SUCCESS(Status) && (Context->Flags & AFD_TF_DISCONNECT))
     {
@@ -468,7 +570,9 @@ AfdTransmitFile(PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STACK_LOCATION IrpSp)
     Context->HeadLength = Info->HeadLength;
     Context->TailLength = Info->TailLength;
 
-    Status = AfdCaptureTransmitBuffer(Irp, Info->Head, Info->HeadLength, &Context->Head);
+    Status = AfdTransmitLengthFits(Context, Info->WriteLength) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+    if (NT_SUCCESS(Status))
+        Status = AfdCaptureTransmitBuffer(Irp, Info->Head, Info->HeadLength, &Context->Head);
     if (NT_SUCCESS(Status))
         Status = AfdCaptureTransmitBuffer(Irp, Info->Tail, Info->TailLength, &Context->Tail);
     if (NT_SUCCESS(Status) && Info->FileHandle)
@@ -477,17 +581,7 @@ AfdTransmitFile(PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STACK_LOCATION IrpSp)
                                            Irp->RequestorMode, (PVOID *)&Context->FileObject, NULL);
     }
     if (NT_SUCCESS(Status) && Context->FileObject)
-    {
-        LARGE_INTEGER FileSize;
-
-        if (NT_SUCCESS(FsRtlGetFileSize(Context->FileObject, &FileSize)))
-        {
-            if (Context->Offset.QuadPart < 0 || Context->Offset.QuadPart > FileSize.QuadPart)
-                Status = STATUS_INVALID_PARAMETER;
-            else if (Context->WriteLength && FileSize.QuadPart - Context->Offset.QuadPart < Context->WriteLength)
-                Status = STATUS_END_OF_FILE;
-        }
-    }
+        Status = AfdCheckTransmitFile(Context);
     if (!NT_SUCCESS(Status))
     {
         AfdReleaseTransmitCapture(Context);
