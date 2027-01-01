@@ -41,17 +41,21 @@ static DWORD WINAPI Serve(void *Context)
                                     "Content-Length: 4\r\nConnection: close\r\n\r\nauth";
     static const char Refused[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndenied";
     static const char Success[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
-    char Rest[64], *Request;
+    char Rest[64], Moved[160], *Request;
     const char *Response;
     SOCKET Client;
 
+    sprintf(Moved, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%u/final\r\nContent-Length: 0\r\n"
+            "Connection: close\r\n\r\n", Port);
     while ((Client = accept(Listener, NULL, NULL)) != INVALID_SOCKET)
     {
         Request = Requests[RequestCount % MAX_REQUESTS];
         if (ReceiveRequest(Client, Request, sizeof(Requests[0])))
         {
             RequestCount++;
-            if (strncmp(Request, "CONNECT ", 8))
+            if (!strncmp(Request, "GET http://redirect.test/", 25))
+                Response = strstr(Request, "\r\nProxy-Authorization:") ? Moved : Challenge;
+            else if (strncmp(Request, "CONNECT ", 8))
                 Response = Success;
             else if (!strncmp(Request, "CONNECT auth.test", 17) && !strstr(Request, "\r\nProxy-Authorization:"))
                 Response = Challenge;
@@ -207,6 +211,49 @@ static void TestTunnel(HINTERNET Session)
     WinHttpCloseHandle(Connect);
 }
 
+static void TestDirectCredentials(HINTERNET Session)
+{
+    HINTERNET Connect = WinHttpConnect(Session, L"redirect.test", 80, 0), Request;
+    LONG First = RequestCount;
+    DWORD Status, Error;
+    PCSTR Text;
+
+    Request = WinHttpOpenRequest(Connect, NULL, L"/start", NULL, NULL, NULL, 0);
+    ok(SetProxy(Request, L"127.0.0.1:%u", L"127.0.0.1", FALSE), "error %lu\n", GetLastError());
+    ok(WinHttpSetCredentials(Request, WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTH_SCHEME_BASIC, L"user", L"pass", NULL), "error %lu\n",
+       GetLastError());
+    Error = Send(Request, &Status);
+    ok(Error == ERROR_SUCCESS, "error %lu\n", Error);
+    ok(Status == 200, "status %lu\n", Status);
+    ok(RequestCount == First + 3, "%ld requests\n", RequestCount - First);
+    if (RequestCount == First + 3)
+    {
+        Text = Requests[(First + 1) % MAX_REQUESTS];
+        ok(strstr(Text, "\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\n") != NULL, "the proxy received %s\n", Text);
+        Text = Requests[(First + 2) % MAX_REQUESTS];
+        ok(!strncmp(Text, "GET /final HTTP/1.1\r\n", 21), "request %s\n", Text);
+        ok(!strstr(Text, "Proxy-Authorization"), "the server received %s\n", Text);
+    }
+    WinHttpCloseHandle(Request);
+    WinHttpCloseHandle(Connect);
+
+    First = RequestCount;
+    Connect = WinHttpConnect(Session, L"127.0.0.1", Port, 0);
+    Request = WinHttpOpenRequest(Connect, NULL, L"/direct", NULL, NULL, NULL, 0);
+    ok(WinHttpAddRequestHeaders(Request, L"Proxy-Authorization: Basic dXNlcjpwYXNz\r\nX-Other: kept", -1,
+                                WINHTTP_ADDREQ_FLAG_ADD), "error %lu\n", GetLastError());
+    Error = Send(Request, &Status);
+    ok(Error == ERROR_SUCCESS, "error %lu\n", Error);
+    ok(RequestCount == First + 1, "%ld requests\n", RequestCount - First);
+    if (RequestCount == First + 1)
+    {
+        Text = Requests[First % MAX_REQUESTS];
+        ok(!strstr(Text, "Proxy-Authorization") && strstr(Text, "\r\nX-Other: kept\r\n"), "the server received %s\n", Text);
+    }
+    WinHttpCloseHandle(Request);
+    WinHttpCloseHandle(Connect);
+}
+
 static USHORT Bind(SOCKET Socket)
 {
     struct sockaddr_in Address = { AF_INET };
@@ -250,6 +297,7 @@ START_TEST(ProxyOption)
     TestRoute(Session, L"origin.test", 80, NULL, NULL, FALSE, Absolute);
     TestRoute(Session, L"127.0.0.1", Port, NULL, NULL, FALSE, Direct);
     TestTunnel(Session);
+    TestDirectCredentials(Session);
 
     WinHttpCloseHandle(Session);
     closesocket(Listener);

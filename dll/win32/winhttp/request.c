@@ -3048,6 +3048,7 @@ static BOOL is_wire_header( const struct request *request, const struct header *
 {
 #ifdef __LIBERNT__
     if (request->target.use_proxy && request->hdr.flags & WINHTTP_FLAG_SECURE && is_proxy_header( header )) return FALSE;
+    if (!request->target.use_proxy && !wcsicmp( header->field, L"Proxy-Authorization" )) return FALSE;
 #endif
     return header->is_request;
 }
