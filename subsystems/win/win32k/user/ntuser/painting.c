@@ -1780,7 +1780,6 @@ IntBeginPaint(PWND Window, PPAINTSTRUCT Ps)
    }
 
    Ps->fErase = !!(Window->state & WNDS_ERASEBACKGROUND);
-   Window->state &= ~WNDS_ERASEBACKGROUND;
 
    IntSendChildNCPaint(Window);
 

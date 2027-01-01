@@ -222,6 +222,7 @@ list(APPEND SOURCE
     OwnedZOrder.c
     OwnerDestroy.c
     OwnerDrawButtonCues.c
+    PaintEraseFlag.c
     PersianLayout.c
     ArabicText.c
     AsyncWindowOrder.c

@@ -233,6 +233,7 @@ extern void func_OwnedWindowAttach(void);
 extern void func_OwnedZOrder(void);
 extern void func_OwnerDestroy(void);
 extern void func_OwnerDrawButtonCues(void);
+extern void func_PaintEraseFlag(void);
 extern void func_PersianLayout(void);
 extern void func_ArabicText(void);
 extern void func_AsyncWindowOrder(void);
@@ -562,6 +563,7 @@ const struct test winetest_testlist[] =
     { "OwnedZOrder", func_OwnedZOrder },
     { "OwnerDestroy", func_OwnerDestroy },
     { "OwnerDrawButtonCues", func_OwnerDrawButtonCues },
+    { "PaintEraseFlag", func_PaintEraseFlag },
     { "PersianLayout", func_PersianLayout },
     { "ArabicText", func_ArabicText },
     { "AsyncWindowOrder", func_AsyncWindowOrder },
