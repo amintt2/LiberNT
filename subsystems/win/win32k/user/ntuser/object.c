@@ -313,8 +313,8 @@ static const struct
     { AllocInputContextObject,  UserDestroyInputContext,    UserFreeInputContext }, /* TYPE_INPUTCONTEXT */
     { NULL,                     NULL,                       NULL },                 /* TYPE_HIDDATA */
     { AllocSysObject,           NULL,                       FreeSysObject },        /* TYPE_DEVICEINFO */
-    { NULL,                     NULL,                       NULL },                 /* TYPE_TOUCHINPUTINFO */
-    { NULL,                     NULL,                       NULL },                 /* TYPE_GESTUREINFOOBJ */
+    { AllocThreadObject,        UserDestroyTouchInput,      FreeThreadObject },     /* TYPE_TOUCHINPUTINFO */
+    { AllocThreadObject,        UserDestroyGestureInfo,     FreeThreadObject },     /* TYPE_GESTUREINFOOBJ */
 };
 
 #if DBG
@@ -456,6 +456,8 @@ __inline static void *free_user_entry(PUSER_HANDLE_TABLE ht, PUSER_HANDLE_ENTRY 
            case TYPE_WINEVENTHOOK:
            case TYPE_SETWINDOWPOS:
            case TYPE_TIMER:
+           case TYPE_TOUCHINPUTINFO:
+           case TYPE_GESTUREINFOOBJ:
                ppi = ((PTHREADINFO)entry->pi)->ppi;
                break;
            case TYPE_MENU:

@@ -835,6 +835,16 @@ NtUserCallTwoParam(
             }
             break;
         }
+        case ROS_TOUCH_GETINPUT:
+        case ROS_TOUCH_CLOSEINPUT:
+        case ROS_GESTURE_GETINFO:
+        case ROS_GESTURE_CLOSEINFO:
+        case ROS_GESTURE_DEFAULT:
+        case ROS_GESTURE_SETCONFIG:
+        case ROS_GESTURE_GETCONFIG:
+            Ret = UserTouchRoutine(Param1, Param2, Routine);
+            break;
+
         case TWOPARAM_ROUTINE_ROS_GETCALLPROCINFO:
         {
             WNDPROC_INFO ProcInfo;

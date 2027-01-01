@@ -704,9 +704,13 @@ LRESULT WINAPI DefRawInputProc( RAWINPUT **data, INT data_count, UINT header_siz
  */
 BOOL WINAPI CloseTouchInputHandle( HTOUCHINPUT handle )
 {
+#ifdef __LIBERNT__
+    return NtUserCallTwoParam((DWORD_PTR)handle, 0, ROS_TOUCH_CLOSEINPUT);
+#else
     FIXME( "handle %p stub!\n", handle );
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
+#endif
 }
 
 /*****************************************************************************
@@ -714,9 +718,47 @@ BOOL WINAPI CloseTouchInputHandle( HTOUCHINPUT handle )
  */
 BOOL WINAPI GetTouchInputInfo( HTOUCHINPUT handle, UINT count, TOUCHINPUT *ptr, int size )
 {
+#ifdef __LIBERNT__
+    ROS_TOUCH_INPUT *input;
+    UINT i;
+    BOOL ret;
+
+    if (size != sizeof(TOUCHINPUT) || !count || !ptr)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    count = min( count, MAX_TOUCH_COUNT );
+    input = HeapAlloc( GetProcessHeap(), 0, FIELD_OFFSET(ROS_TOUCH_INPUT, Points[count]) );
+    if (!input)
+    {
+        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+        return FALSE;
+    }
+    input->Count = count;
+    ret = NtUserCallTwoParam((DWORD_PTR)handle, (DWORD_PTR)input, ROS_TOUCH_GETINPUT);
+    for (i = 0; ret && i < input->Count; i++)
+    {
+        const ROS_TOUCH_POINT *point = &input->Points[i];
+
+        ptr[i].x = point->X;
+        ptr[i].y = point->Y;
+        ptr[i].hSource = UlongToHandle( point->Source );
+        ptr[i].dwID = point->Id;
+        ptr[i].dwFlags = point->Flags;
+        ptr[i].dwMask = point->Mask;
+        ptr[i].dwTime = point->Time;
+        ptr[i].dwExtraInfo = point->ExtraInfo;
+        ptr[i].cxContact = point->Width;
+        ptr[i].cyContact = point->Height;
+    }
+    HeapFree( GetProcessHeap(), 0, input );
+    return ret;
+#else
     FIXME( "handle %p, count %u, ptr %p, size %u stub!\n", handle, count, ptr, size );
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
+#endif
 }
 
 /**********************************************************************
@@ -769,9 +811,13 @@ BOOL WINAPI UnregisterTouchWindow( HWND hwnd )
  */
 BOOL WINAPI CloseGestureInfoHandle( HGESTUREINFO handle )
 {
+#ifdef __LIBERNT__
+    return NtUserCallTwoParam((DWORD_PTR)handle, 0, ROS_GESTURE_CLOSEINFO);
+#else
     FIXME( "handle %p stub!\n", handle );
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
+#endif
 }
 
 /*****************************************************************************
@@ -779,9 +825,23 @@ BOOL WINAPI CloseGestureInfoHandle( HGESTUREINFO handle )
  */
 BOOL WINAPI GetGestureExtraArgs( HGESTUREINFO handle, UINT count, BYTE *args )
 {
+#ifdef __LIBERNT__
+    ROS_GESTURE_INFO info;
+
+    if (!NtUserCallTwoParam((DWORD_PTR)handle, (DWORD_PTR)&info, ROS_GESTURE_GETINFO))
+        return FALSE;
+    /* No gesture has extra arguments */
+    if (count)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    return TRUE;
+#else
     FIXME( "handle %p, count %u, args %p stub!\n", handle, count, args );
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
+#endif
 }
 
 /*****************************************************************************
@@ -789,10 +849,55 @@ BOOL WINAPI GetGestureExtraArgs( HGESTUREINFO handle, UINT count, BYTE *args )
  */
 BOOL WINAPI GetGestureInfo( HGESTUREINFO handle, GESTUREINFO *ptr )
 {
+#ifdef __LIBERNT__
+    ROS_GESTURE_INFO info;
+
+    if (!ptr || ptr->cbSize != sizeof(*ptr))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (!NtUserCallTwoParam((DWORD_PTR)handle, (DWORD_PTR)&info, ROS_GESTURE_GETINFO))
+        return FALSE;
+    ptr->dwFlags = info.Flags;
+    ptr->dwID = info.Id;
+    ptr->hwndTarget = UlongToHandle( info.Target );
+    ptr->ptsLocation.x = info.X;
+    ptr->ptsLocation.y = info.Y;
+    ptr->dwInstanceID = info.Instance;
+    ptr->dwSequenceID = info.Sequence;
+    ptr->ullArguments = info.Arguments;
+    ptr->cbExtraArgs = 0;
+    return TRUE;
+#else
     FIXME( "handle %p, ptr %p stub!\n", handle, ptr );
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
+#endif
 }
+
+#ifdef __LIBERNT__
+static ULONG gesture_bits( DWORD id, ULONG *shift )
+{
+    static const struct { DWORD id; ULONG shift, bits; } gestures[] =
+    {
+        { GID_ZOOM, 0, ROS_GESTURE_ZOOM },
+        { GID_PAN, ROS_GESTURE_PAN_SHIFT, ROS_GESTURE_PAN_MASK },
+        { GID_ROTATE, 6, ROS_GESTURE_ROTATE },
+        { GID_TWOFINGERTAP, 7, ROS_GESTURE_TWOFINGERTAP },
+        { GID_PRESSANDTAP, 8, ROS_GESTURE_PRESSANDTAP },
+    };
+    UINT i;
+
+    for (i = 0; i < sizeof(gestures) / sizeof(gestures[0]); i++)
+    {
+        if (gestures[i].id != id) continue;
+        *shift = gestures[i].shift;
+        return gestures[i].bits;
+    }
+    return 0;
+}
+#endif
 
 /*****************************************************************************
  * GetGestureConfig (USER32.@)
@@ -800,10 +905,38 @@ BOOL WINAPI GetGestureInfo( HGESTUREINFO handle, GESTUREINFO *ptr )
 BOOL WINAPI GetGestureConfig( HWND hwnd, DWORD reserved, DWORD flags, UINT *count,
                               GESTURECONFIG *config, UINT size )
 {
+#ifdef __LIBERNT__
+    ULONG wanted, bits, shift;
+    UINT i;
+
+    if (reserved || (flags & ~GCF_INCLUDE_ANCESTORS) || !count || !*count || *count > GESTURECONFIGMAXCOUNT || !config ||
+        size != sizeof(*config))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    for (i = 0; i < *count; i++)
+    {
+        if (gesture_bits( config[i].dwID, &shift )) continue;
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    wanted = NtUserCallTwoParam((DWORD_PTR)hwnd, flags & GCF_INCLUDE_ANCESTORS, ROS_GESTURE_GETCONFIG);
+    if (!wanted)
+        return FALSE;
+    for (i = 0; i < *count; i++)
+    {
+        bits = gesture_bits( config[i].dwID, &shift );
+        config[i].dwWant = (wanted & bits) >> shift;
+        config[i].dwBlock = (~wanted & bits) >> shift;
+    }
+    return TRUE;
+#else
     FIXME( "handle %p, reserved %#lx, flags %#lx, count %p, config %p, size %u stub!\n",
            hwnd, reserved, flags, count, config, size );
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
+#endif
 }
 
 /**********************************************************************
@@ -812,10 +945,52 @@ BOOL WINAPI GetGestureConfig( HWND hwnd, DWORD reserved, DWORD flags, UINT *coun
 BOOL WINAPI SetGestureConfig( HWND hwnd, DWORD reserved, UINT count,
                               GESTURECONFIG *config, UINT size )
 {
+#ifdef __LIBERNT__
+    ULONG wanted, bits, shift;
+    UINT i;
+
+    if (reserved || !count || count > GESTURECONFIGMAXCOUNT || !config || size != sizeof(*config))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    wanted = NtUserCallTwoParam((DWORD_PTR)hwnd, 0, ROS_GESTURE_GETCONFIG);
+    if (!wanted)
+        return FALSE;
+    for (i = 0; i < count; i++)
+    {
+        if (!config[i].dwID)
+        {
+            if (count != 1 || ((config[i].dwWant | config[i].dwBlock) & ~GC_ALLGESTURES))
+                break;
+            if (config[i].dwWant & GC_ALLGESTURES)
+                wanted |= ROS_GESTURE_ALL | ROS_GESTURE_PAN_SET;
+            if (config[i].dwBlock & GC_ALLGESTURES)
+                wanted = (wanted & ~ROS_GESTURE_ALL) | ROS_GESTURE_PAN_SET;
+            continue;
+        }
+        bits = gesture_bits( config[i].dwID, &shift );
+        if (!bits || ((config[i].dwWant | config[i].dwBlock) & ~(bits >> shift)))
+            break;
+        wanted = (wanted | (config[i].dwWant << shift)) & ~(config[i].dwBlock << shift);
+        if (config[i].dwID == GID_PAN)
+            wanted |= ROS_GESTURE_PAN_SET;
+    }
+    if (i < count)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    /* One finger cannot pan where two fingers may not */
+    if (!(wanted & (GC_PAN << ROS_GESTURE_PAN_SHIFT)))
+        wanted &= ~ROS_GESTURE_PAN_MASK;
+    return NtUserCallTwoParam((DWORD_PTR)hwnd, wanted & ROS_GESTURE_VALID, ROS_GESTURE_SETCONFIG);
+#else
     FIXME( "handle %p, reserved %#lx, count %u, config %p, size %u stub!\n",
            hwnd, reserved, count, config, size );
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
+#endif
 }
 
 #ifndef __LIBERNT__

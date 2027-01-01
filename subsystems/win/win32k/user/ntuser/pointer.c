@@ -8,6 +8,7 @@
 #include <win32k.h>
 #include <windowsx.h>
 #include <hidusage.h>
+#include <libernt/usertouch.h>
 #include "dcomposition.h"
 
 #define POINTER_MOUSE_ID 1
@@ -30,7 +31,6 @@ enum
     PointerPromotionPending,
     PointerPromotionLeftDrag,
     PointerPromotionRightDrag,
-    PointerPromotionPan,
     PointerPromotionDone,
 };
 #define POINTER_COORDINATE_MAX 0xFFFF
@@ -67,6 +67,7 @@ typedef struct _POINTER_FRAME
     UINT32 FrameId;
     ULONG Count;
     PULONG ContactIds;
+    PBOOLEAN Delivered;
     struct _POINTER_MOUSE_INPUT *Mouse;
     POINTER_TOUCH_INFO Info[ANYSIZE_ARRAY];
 } POINTER_FRAME, *PPOINTER_FRAME;
@@ -373,13 +374,16 @@ PointerCommitFrame(
     Time = EngGetTickCount32();
     PerformanceCount = KeQueryPerformanceCounter(NULL).QuadPart;
 
-    Frame = ExAllocatePoolWithTag(PagedPool, FIELD_OFFSET(POINTER_FRAME, Info[Count]) + Count * sizeof(ULONG), USERTAG_HIDDATA);
+    Frame = ExAllocatePoolWithTag(PagedPool, FIELD_OFFSET(POINTER_FRAME, Info[Count]) + Count * (sizeof(ULONG) + sizeof(BOOLEAN)),
+                                  USERTAG_HIDDATA);
     if (Frame)
     {
         Frame->FrameId = FrameId;
         Frame->Count = Count;
         Frame->Mouse = NULL;
         Frame->ContactIds = (PULONG)&Frame->Info[Count];
+        Frame->Delivered = (PBOOLEAN)&Frame->ContactIds[Count];
+        RtlZeroMemory(Frame->Delivered, Count * sizeof(BOOLEAN));
         for (Index = 0; Index < Source->Capacity; Index++)
         {
             Slot = &Source->Slots[Index];
@@ -656,31 +660,36 @@ PointerCanScroll(
     return (LONGLONG)Data->posMax - Data->posMin + 1 > max(Data->page, 1);
 }
 
-static
 BOOLEAN
-PointerStartPan(
+FASTCALL
+PointerCanPan(
     _In_ PWND Wnd,
-    _Inout_ PPOINTER_ROUTE Route,
-    _In_ POINT Pt)
+    _In_ BOOLEAN Vertical)
 {
-    BOOLEAN Vertical = abs(Pt.y - Route->DownPoint.y) >= abs(Pt.x - Route->DownPoint.x);
-
-    ASSERT(Route->PromotionState == PointerPromotionPending);
-
     for (; Wnd; Wnd = Wnd->spwndParent)
     {
         if (PointerCanScroll(Wnd, Vertical))
-        {
-            Route->PromotionState = PointerPromotionPan;
-            Route->PanVertical = Vertical;
-            Route->PanLast = Route->DownPoint;
-            Route->PanRemainder = 0;
             return TRUE;
-        }
         if (!(Wnd->style & WS_CHILD))
             break;
     }
     return FALSE;
+}
+
+VOID
+FASTCALL
+PointerBeginPan(
+    _In_ UINT32 PointerId,
+    _In_ POINT Pt,
+    _In_ BOOLEAN Vertical)
+{
+    PPOINTER_ROUTE Route = PointerTouchRoute(PointerId);
+
+    if (!Route)
+        return;
+    Route->PanVertical = Vertical;
+    Route->PanLast = Pt;
+    Route->PanRemainder = 0;
 }
 
 static
@@ -693,7 +702,6 @@ PointerPan(
     LONG Lines = (gspv.iWheelScrollLines > 0 && gspv.iWheelScrollLines <= 100) ? gspv.iWheelScrollLines : 3;
     LONG Step = Lines * ((gpsi && gpsi->cySysFontChar > 0) ? gpsi->cySysFontChar : 16);
 
-    ASSERT(Route->PromotionState == PointerPromotionPan);
     ASSERT(Step > 0);
 
     /* A finger moving up or left brings what lies below or to the right into view, like the wheel turned toward the user */
@@ -709,6 +717,19 @@ PointerPan(
             PointerSendMouse(Pt, MOUSEEVENTF_HWHEEL, (DWORD)(Sign * WHEEL_DELTA), PointerId);
         Route->PanRemainder -= Sign * Step;
     }
+}
+
+VOID
+FASTCALL
+PointerContinuePan(
+    _In_ PWND Wnd,
+    _In_ UINT32 PointerId,
+    _In_ POINT Pt)
+{
+    PPOINTER_ROUTE Route = PointerTouchRoute(PointerId);
+
+    if (Route && PointerCanPan(Wnd, Route->PanVertical))
+        PointerPan(Route, Pt, PointerId);
 }
 
 static
@@ -1209,6 +1230,91 @@ PointerGetInputTransform(
     return TRUE;
 }
 
+/* A contact that has just come down has no window yet, only the place where it touches */
+static
+BOOLEAN
+PointerBelongsToWindow(
+    _In_ PWND Wnd,
+    _In_ const POINTER_TOUCH_INFO *Info)
+{
+    PPOINTER_ROUTE Route = PointerTouchRoute(Info->pointerInfo.pointerId);
+    PWND TopLevel;
+
+    if (!Route)
+        return FALSE;
+    if (Route->Resolved)
+        return Route->hwndTarget == UserHMGetHandle(Wnd) && Route->HitTest == HTCLIENT;
+    TopLevel = ValidateHwndNoErr(Route->hwndTarget);
+    return TopLevel && RECTL_bPointInRect(&Wnd->rcClient, Info->pointerInfo.ptPixelLocation.x, Info->pointerInfo.ptPixelLocation.y) &&
+           IntInputWindowFromPoint(TopLevel, Info->pointerInfo.ptPixelLocation.x, Info->pointerInfo.ptPixelLocation.y) == Wnd;
+}
+
+static
+VOID
+PointerFillTouchPoint(
+    _In_ const POINTER_TOUCH_INFO *Info,
+    _Out_ PROS_TOUCH_POINT Point)
+{
+    POINTER_FLAGS Flags = Info->pointerInfo.pointerFlags;
+
+    RtlZeroMemory(Point, sizeof(*Point));
+    Point->X = Info->pointerInfo.ptPixelLocation.x * 100;
+    Point->Y = Info->pointerInfo.ptPixelLocation.y * 100;
+    Point->Source = HandleToUlong(Info->pointerInfo.sourceDevice);
+    Point->Id = Info->pointerInfo.pointerId;
+    Point->Time = Info->pointerInfo.dwTime;
+    Point->Mask = TOUCHINPUTMASKF_TIMEFROMSYSTEM;
+    if (Flags & POINTER_FLAG_DOWN)
+        Point->Flags = TOUCHEVENTF_DOWN;
+    else if (Flags & POINTER_FLAG_UP)
+        Point->Flags = TOUCHEVENTF_UP;
+    else
+        Point->Flags = TOUCHEVENTF_MOVE;
+    if (Flags & POINTER_FLAG_INRANGE)
+        Point->Flags |= TOUCHEVENTF_INRANGE;
+    if (Flags & POINTER_FLAG_PRIMARY)
+        Point->Flags |= TOUCHEVENTF_PRIMARY;
+    if (!(Flags & POINTER_FLAG_CONFIDENCE))
+        Point->Flags |= TOUCHEVENTF_PALM;
+    if (Info->touchMask & TOUCH_MASK_CONTACTAREA)
+    {
+        Point->Mask |= TOUCHINPUTMASKF_CONTACTAREA;
+        Point->Width = (Info->rcContact.right - Info->rcContact.left) * 100;
+        Point->Height = (Info->rcContact.bottom - Info->rcContact.top) * 100;
+    }
+}
+
+/* One message tells about all contacts of the frame in the window */
+static
+VOID
+PointerPostTouch(
+    _In_ PWND Wnd,
+    _In_ PPOINTER_FRAME Frame,
+    _In_ const POINTER_TOUCH_INFO *Info,
+    _In_ ULONG RegisteredFlags)
+{
+    PROS_TOUCH_POINT Points;
+    ULONG Index, Count = 0;
+
+    ASSERT(Info >= Frame->Info && Info < Frame->Info + Frame->Count);
+    if (Frame->Delivered[Info - Frame->Info])
+        return;
+    Points = ExAllocatePoolWithTag(PagedPool, Frame->Count * sizeof(*Points), USERTAG_HIDDATA);
+    if (!Points)
+        return;
+    for (Index = 0; Index < Frame->Count; Index++)
+    {
+        if (Frame->Delivered[Index] || (&Frame->Info[Index] != Info && !PointerBelongsToWindow(Wnd, &Frame->Info[Index])))
+            continue;
+        Frame->Delivered[Index] = TRUE;
+        if ((RegisteredFlags & TWF_WANTPALM) || (Frame->Info[Index].pointerInfo.pointerFlags & POINTER_FLAG_CONFIDENCE))
+            PointerFillTouchPoint(&Frame->Info[Index], &Points[Count++]);
+    }
+    if (Count)
+        UserPostTouchMessage(Wnd, Points, Count, Info->pointerInfo.dwTime);
+    ExFreePoolWithTag(Points, USERTAG_HIDDATA);
+}
+
 VOID
 FASTCALL
 PointerDefWindowProc(
@@ -1222,6 +1328,7 @@ PointerDefWindowProc(
     PPOINTER_ROUTE Route;
     UINT32 PointerId = GET_POINTERID_WPARAM(wParam);
     BOOLEAN Held, Moved;
+    ULONG Touch;
     POINT Pt;
 
     if (PointerId == POINTER_MOUSE_ID)
@@ -1236,12 +1343,28 @@ PointerDefWindowProc(
     if (!Frame)
         return;
     Info = PointerFindInFrame(Frame, PointerId);
-    if (!Info || !(Info->pointerInfo.pointerFlags & POINTER_FLAG_PRIMARY))
+    if (!Info)
         return;
     if (Route->PromotedFrameId == Frame->FrameId && Route->PromotedMessage == Msg)
         return;
     Route->PromotedFrameId = Frame->FrameId;
     Route->PromotedMessage = Msg;
+
+    if (Msg == WM_POINTERDOWN || Msg == WM_POINTERUPDATE || Msg == WM_POINTERUP)
+    {
+        Touch = HandleToUlong(UserGetProp(Wnd, AtomTouchWindow, TRUE));
+        if (Touch & ROS_TOUCH_REGISTERED)
+        {
+            PointerPostTouch(Wnd, Frame, Info, Touch);
+        }
+        else if (UserTrackGesture(Wnd, Frame->Info, Frame->Count, Info))
+        {
+            Route->PromotionState = PointerPromotionDone;
+            return;
+        }
+    }
+    if (!(Info->pointerInfo.pointerFlags & POINTER_FLAG_PRIMARY))
+        return;
 
     Pt = Info->pointerInfo.ptPixelLocation;
     if (Msg == WM_POINTERDOWN || Msg == WM_NCPOINTERDOWN)
@@ -1258,15 +1381,12 @@ PointerDefWindowProc(
 
     if (Msg == WM_POINTERUPDATE || Msg == WM_NCPOINTERUPDATE)
     {
-        if (Route->PromotionState == PointerPromotionPending && Moved &&
-            (Held || Msg != WM_POINTERUPDATE || !PointerStartPan(Wnd, Route, Pt)))
+        if (Route->PromotionState == PointerPromotionPending && Moved)
         {
             Route->PromotionState = Held ? PointerPromotionRightDrag : PointerPromotionLeftDrag;
             PointerSendMouse(Route->DownPoint, Held ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN, 0, PointerId);
         }
-        if (Route->PromotionState == PointerPromotionPan)
-            PointerPan(Route, Pt, PointerId);
-        else if (Route->PromotionState == PointerPromotionLeftDrag || Route->PromotionState == PointerPromotionRightDrag)
+        if (Route->PromotionState == PointerPromotionLeftDrag || Route->PromotionState == PointerPromotionRightDrag)
             PointerSendMouse(Pt, 0, 0, PointerId);
         return;
     }
@@ -1294,9 +1414,6 @@ PointerDefWindowProc(
             break;
         case PointerPromotionRightDrag:
             PointerSendMouse(Pt, MOUSEEVENTF_RIGHTUP, 0, PointerId);
-            break;
-        case PointerPromotionPan:
-            PointerPan(Route, Pt, PointerId);
             break;
     }
     Route->PromotionState = PointerPromotionDone;

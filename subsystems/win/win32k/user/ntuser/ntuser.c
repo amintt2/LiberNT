@@ -31,6 +31,7 @@ BOOL ClientPfnInit = FALSE;
 ATOM gaGuiConsoleWndClass;
 ATOM AtomImeLevel;
 ATOM AtomTouchWindow;
+ATOM AtomGestureConfig;
 ATOM AtomSnapQuarter;
 ATOM AtomSnapPlace;
 ATOM AtomSnapBorders;
@@ -265,6 +266,7 @@ InitUserAtoms(VOID)
     AtomQOS      = IntAddGlobalAtom(L"SysQOS", TRUE);
     AtomImeLevel = IntAddGlobalAtom(L"SysIMEL", TRUE);
     AtomTouchWindow = IntAddGlobalAtom(L"LiberNT.TouchWindow", TRUE);
+    AtomGestureConfig = IntAddGlobalAtom(L"LiberNT.GestureConfig", TRUE);
     AtomSnapQuarter = IntAddGlobalAtom(L"LiberNT.SnapQuarter", TRUE);
     AtomSnapPlace = IntAddGlobalAtom(L"LiberNT.SnapPlace", TRUE);
     AtomSnapBorders = IntAddGlobalAtom(L"LiberNT.SnapBorders", TRUE);
