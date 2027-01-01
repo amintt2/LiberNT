@@ -122,8 +122,8 @@
 @ stdcall GetIpStatistics( ptr )
 @ stub GetIpStatsFromStack
 @ stdcall GetJobCompartmentId( ptr )
-#@ stub GetMulticastIpAddressEntry
-#@ stub GetMulticastIpAddressTable
+@ stdcall GetMulticastIpAddressEntry( ptr )
+@ stdcall GetMulticastIpAddressTable( long ptr )
 @ stdcall GetNetworkConnectivityHint( ptr )
 @ stdcall GetNetworkConnectivityHintForInterface( long ptr )
 #@ stub GetNetworkInformation

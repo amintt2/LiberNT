@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT IP Helper API
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Connectivity hints, Teredo port and anycast addresses
+ * PURPOSE:     Connectivity hints, Teredo port and multicast and anycast addresses
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -463,6 +463,28 @@ SameAddress(const SOCKADDR_INET *Left, const SOCKADDR_INET *Right)
     if (Left->si_family == AF_INET)
         return Left->Ipv4.sin_addr.s_addr == Right->Ipv4.sin_addr.s_addr;
     return IN6_ADDR_EQUAL(&Left->Ipv6.sin6_addr, &Right->Ipv6.sin6_addr);
+}
+
+/* TODO: the groups are known only to the TCP/IP driver, which has no query for them yet */
+NETIOAPI_API
+GetMulticastIpAddressTable(ADDRESS_FAMILY Family, PMIB_MULTICASTIPADDRESS_TABLE *Table)
+{
+    if (!Table || (Family != AF_UNSPEC && Family != AF_INET && Family != AF_INET6))
+        return ERROR_INVALID_PARAMETER;
+    *Table = NULL;
+    return ERROR_NOT_SUPPORTED;
+}
+
+NETIOAPI_API
+GetMulticastIpAddressEntry(PMIB_MULTICASTIPADDRESS_ROW Row)
+{
+    NET_LUID Luid;
+    DWORD Error;
+
+    if (!Row)
+        return ERROR_INVALID_PARAMETER;
+    Error = CheckAddressKey(&Row->Address, &Row->InterfaceLuid, Row->InterfaceIndex, &Luid);
+    return Error ? Error : ERROR_NOT_SUPPORTED;
 }
 
 NETIOAPI_API
