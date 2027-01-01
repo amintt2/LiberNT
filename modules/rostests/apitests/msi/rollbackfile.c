@@ -10,8 +10,13 @@
 #include <aclapi.h>
 #include <sddl.h>
 
+/* The names of the NDK collide with those of this file */
+NTSYSAPI PVOID NTAPI RtlImageDirectoryEntryToData(PVOID Base, BOOLEAN MappedAsImage, USHORT Directory, PULONG Size);
+#include <apitest_iathook.h>
+
 #define FAILING_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A10}"
 #define REPAIR_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A30}"
+#define CABINET_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A40}"
 #define COMPLETE_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A20}"
 
 #define FILE_TABLES(Product) \
@@ -36,18 +41,85 @@ static const PCWSTR CompleteQueries[] =
     FILE_TABLES(COMPLETE_PRODUCT),
 };
 
-/* The files are replaced without an error before the repair fails */
+/* The files are replaced without an error before the installation or repair fails */
+#define LATE_FAILURE \
+    PACKAGE_ACTION(L"InstallExecute", L"650"), \
+    L"CREATE TABLE `CustomAction` (`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255) PRIMARY KEY `Action`)", \
+    L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('Fail', 19, '', 'expected failure')", \
+    L"INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('Fail', 'FAILLATE', 660)"
+
 static const PCWSTR RepairQueries[] =
 {
     FILE_TABLES(REPAIR_PRODUCT),
-    PACKAGE_ACTION(L"InstallExecute", L"650"),
-    L"CREATE TABLE `CustomAction` (`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255) PRIMARY KEY `Action`)",
-    L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('Fail', 19, '', 'expected failure')",
-    L"INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('Fail', 'FAILLATE', 660)",
+    LATE_FAILURE,
 };
+
+static const PCWSTR CabinetQueries[] =
+{
+    PACKAGE_BASE_TABLES(L"msi_apitest rollbackfile", CABINET_PRODUCT),
+    PACKAGE_COMPONENT(L"old", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A04}", L"old.txt"),
+    L"INSERT INTO `File` (`File`, `Component_`, `FileName`, `FileSize`, `Version`, `Language`, `Attributes`, `Sequence`) VALUES ('old.txt', 'old', 'old.txt', 4, '', '', 16384, 10)",
+    L"INSERT INTO `Media` (`DiskId`, `LastSequence`, `DiskPrompt`, `Cabinet`, `VolumeLabel`, `Source`) VALUES (2, 19, '', 'old.cab', 'DISK2', '')",
+    PACKAGE_ACTION(L"RemoveFiles", L"540"),
+    PACKAGE_ACTION(L"InstallFiles", L"570"),
+    LATE_FAILURE,
+};
+
+/* A cabinet without compression that holds old.txt with the text "pack" */
+static const BYTE Cabinet[] =
+{
+    'M', 'S', 'C', 'F', 0, 0, 0, 0, 80, 0, 0, 0, 0, 0, 0, 0, 44, 0, 0, 0, 0, 0, 0, 0,
+    3, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0,             /* version 1.3, one folder, one file */
+    68, 0, 0, 0, 1, 0, 0, 0,                        /* the folder has one data block */
+    4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x21, 0x5c, 0, 0, 0x20, 0,
+    'o', 'l', 'd', '.', 't', 'x', 't', 0,
+    0, 0, 0, 0, 4, 0, 4, 0, 'p', 'a', 'c', 'k',     /* no checksum */
+};
+C_ASSERT(sizeof(Cabinet) == 80);
 
 static WCHAR Root[MAX_PATH], App[MAX_PATH], OldFile[MAX_PATH], NewFile[MAX_PATH];
 static BOOL Replaced, LockWhenReplaced, CheckRights;
+
+/* Takes the place of the operations for the next start, so that nothing is left for the real one */
+static BOOL (WINAPI *RealMoveFileEx)(LPCWSTR From, LPCWSTR To, DWORD Flags);
+static struct
+{
+    WCHAR From[MAX_PATH], To[MAX_PATH];
+    DWORD Flags;
+} Queue[8];
+static UINT QueueLength, DelayedCalls, FailedCall;
+
+static BOOL WINAPI
+QueueMoveFileEx(LPCWSTR From, LPCWSTR To, DWORD Flags)
+{
+    if (!(Flags & MOVEFILE_DELAY_UNTIL_REBOOT))
+        return RealMoveFileEx(From, To, Flags);
+    if (DelayedCalls++ == FailedCall || QueueLength == _countof(Queue))
+    {
+        SetLastError(ERROR_NO_SYSTEM_RESOURCES);
+        return FALSE;
+    }
+    StringCchCopyW(Queue[QueueLength].From, MAX_PATH, From);
+    StringCchCopyW(Queue[QueueLength].To, MAX_PATH, To ? To : L"");
+    Queue[QueueLength++].Flags = Flags & ~MOVEFILE_DELAY_UNTIL_REBOOT;
+    return TRUE;
+}
+
+/* Does what the next start would do */
+static void
+RunQueue(void)
+{
+    UINT i;
+
+    for (i = 0; i < QueueLength; i++)
+    {
+        if (Queue[i].To[0])
+            ok(RealMoveFileEx(Queue[i].From, Queue[i].To, Queue[i].Flags), "%u: error %lu\n", i, GetLastError());
+        else
+            ok(DeleteFileW(Queue[i].From), "%u: error %lu\n", i, GetLastError());
+    }
+    QueueLength = 0;
+}
 
 /* The folder gives a file other rights than these */
 #define FILE_RIGHTS L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;AU)"
@@ -269,6 +341,102 @@ TestRepair(PCWSTR Package)
     ok_int(MsiConfigureProductW(REPAIR_PRODUCT, 0, INSTALLSTATE_ABSENT), ERROR_SUCCESS);
 }
 
+/* old.txt is open, so its replacement waits for the next start */
+static void
+TestInUse(PCWSTR Package, PCWSTR Product)
+{
+    static const struct
+    {
+        BOOL FailLate;
+        UINT FailedCall, Queued;
+        PCSTR Text;
+        UINT Copies;
+    } Tests[] =
+    {
+        /* The new file waits, a later failure queues the old contents behind it */
+        { FALSE, ~0u, 1, "pack", 0 },
+        { TRUE,  ~0u, 2, "user", 0 },
+        /* The new file cannot be queued, so only the rollback queues something */
+        { FALSE, 0, 1, "user", 0 },
+        { TRUE,  0, 1, "user", 0 },
+        /* Nothing can be queued for the rollback, so the copy has to stay */
+        { TRUE,  1, 1, "pack", 1 },
+    };
+    WCHAR Path[MAX_PATH], Command[MAX_PATH + 128];
+    HANDLE File;
+    UINT Result, i;
+
+    StringCchPrintfW(Path, _countof(Path), L"%ls%ls", Root, Package);
+    for (i = 0; i < _countof(Tests); i++)
+    {
+        BOOL Success = !Tests[i].FailLate && Tests[i].FailedCall;
+
+        winetest_push_context("%ls %u", Package, i);
+        DeleteFileW(NewFile);
+        ok(WriteTestFile(OldFile, "user"), "Cannot write old.txt, error %lu\n", GetLastError());
+        File = CreateFileW(OldFile, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        ok(File != INVALID_HANDLE_VALUE, "Cannot open old.txt, error %lu\n", GetLastError());
+        QueueLength = DelayedCalls = 0;
+        FailedCall = Tests[i].FailedCall;
+        StringCchPrintfW(Command, _countof(Command), L"TARGETDIR=\"%ls\" REINSTALLMODE=amus REBOOT=ReallySuppress%ls",
+                         Root, Tests[i].FailLate ? L" FAILLATE=1" : L"");
+        Result = MsiInstallProductW(Path, Command);
+        ok_int(Result, Success ? ERROR_SUCCESS_REBOOT_REQUIRED : ERROR_INSTALL_FAILURE);
+        ok(HasText(OldFile, "user"), "The open file has changed\n");
+        CloseHandle(File);
+
+        ok_int(QueueLength, Tests[i].Queued);
+        RunQueue();
+        ok(HasText(OldFile, Tests[i].Text), "The file does not have the contents \"%s\"\n", Tests[i].Text);
+        ok_int(CountCopies("user", FALSE), Tests[i].Copies);
+        ok_int(CountCopies(NULL, TRUE), Tests[i].Copies);
+
+        FailedCall = ~0u;
+        if (Result == ERROR_SUCCESS || Result == ERROR_SUCCESS_REBOOT_REQUIRED)
+            ok_int(MsiConfigureProductW(Product, 0, INSTALLSTATE_ABSENT), ERROR_SUCCESS);
+        winetest_pop_context();
+    }
+}
+
+static BOOL
+WriteCabinet(PCWSTR Path)
+{
+    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    DWORD Written = 0;
+    BOOL Result;
+
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Result = WriteFile(File, Cabinet, sizeof(Cabinet), &Written, NULL) && Written == sizeof(Cabinet);
+    CloseHandle(File);
+    return Result;
+}
+
+static void
+TestFilesInUse(void)
+{
+    WCHAR Package[MAX_PATH], CabinetFile[MAX_PATH];
+    HMODULE Msi = GetModuleHandleW(L"msi.dll");
+
+    StringCchPrintfW(Package, _countof(Package), L"%lscabinet.msi", Root);
+    StringCchPrintfW(CabinetFile, _countof(CabinetFile), L"%lsold.cab", Root);
+    ok(WriteCabinet(CabinetFile), "Cannot write the cabinet, error %lu\n", GetLastError());
+    ok(CreateTestPackage(Package, CabinetQueries, _countof(CabinetQueries), L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A41}"),
+       "Cannot create the package with the cabinet\n");
+
+    /* Windows installs the files in its service, where the operations cannot be seen */
+    if (!is_reactos())
+        skip("The delayed operations of this system are not seen\n");
+    else if (RedirectIat(Msi, "kernel32.dll", "MoveFileExW", (ULONG_PTR)QueueMoveFileEx, (ULONG_PTR *)&RealMoveFileEx))
+    {
+        TestInUse(L"repair.msi", REPAIR_PRODUCT);
+        TestInUse(L"cabinet.msi", CABINET_PRODUCT);
+        RestoreIat(Msi, "kernel32.dll", "MoveFileExW", (ULONG_PTR)RealMoveFileEx);
+    }
+    DeleteFileW(CabinetFile);
+    DeleteFileW(Package);
+}
+
 START_TEST(rollbackfile)
 {
     WCHAR Failing[MAX_PATH], Repair[MAX_PATH], Complete[MAX_PATH], OldSource[MAX_PATH], NewSource[MAX_PATH];
@@ -342,6 +510,7 @@ START_TEST(rollbackfile)
     ok_int(MsiConfigureProductW(COMPLETE_PRODUCT, 0, INSTALLSTATE_ABSENT), ERROR_SUCCESS);
 
     TestRepair(L"repair.msi");
+    TestFilesInUse();
 
     MsiSetInternalUI(Level, NULL);
     DeleteFileW(OldFile);

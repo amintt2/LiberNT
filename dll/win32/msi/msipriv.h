@@ -1168,7 +1168,8 @@ extern BOOL msi_copy_file( MSIPACKAGE *, const WCHAR *, const WCHAR *, BOOL );
 #ifdef __LIBERNT__
 extern void msi_restore_files( MSIPACKAGE *, BOOL );
 extern void msi_discard_backup( MSIPACKAGE *, MSIFILE * );
-extern void msi_note_delayed_replace( MSIPACKAGE *, const WCHAR * );
+extern WCHAR *msi_create_name_beside( MSIPACKAGE *, const WCHAR * ) __WINE_DEALLOC(free) __WINE_MALLOC;
+extern BOOL msi_replace_at_restart( MSIPACKAGE *, const WCHAR *, const WCHAR * );
 #endif
 extern BOOL msi_delete_file( MSIPACKAGE *, const WCHAR * );
 extern BOOL msi_remove_directory( MSIPACKAGE *, const WCHAR * );

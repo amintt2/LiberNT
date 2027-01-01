@@ -561,8 +561,8 @@ static BOOL is_redist_component( const MSICOMPONENT *comp, const WCHAR *windows,
 #endif
 
 #ifdef __LIBERNT__
-/* The copy stays in the folder of the file, where only those who can write the file can change it. */
-static WCHAR *create_backup_name( MSIPACKAGE *package, const WCHAR *path )
+/* Creates a file in the folder of another one, where only those who can write that one can change it */
+WCHAR *msi_create_name_beside( MSIPACKAGE *package, const WCHAR *path )
 {
     WCHAR *dir, *p, *ret;
 
@@ -618,7 +618,7 @@ static UINT backup_file( MSIPACKAGE *package, MSIFILE *file )
 
     /* The copy has the rights of the file from the start, so that no one else can read it */
     if ((file->security = get_file_security( package, file->TargetPath )) &&
-        (file->backup = create_backup_name( package, file->TargetPath )) &&
+        (file->backup = msi_create_name_beside( package, file->TargetPath )) &&
         set_file_security( package, file->backup, file->security ) &&
         msi_copy_file( package, file->TargetPath, file->backup, FALSE ))
         return ERROR_SUCCESS;
@@ -668,12 +668,17 @@ static void restore_file( MSIPACKAGE *package, MSIFILE *file, BOOL report )
             debugstr_w(file->backup), error);
 }
 
-void msi_note_delayed_replace( MSIPACKAGE *package, const WCHAR *path )
+/* This is a single operation, so that a failure leaves nothing behind that would remove the old file */
+BOOL msi_replace_at_restart( MSIPACKAGE *package, const WCHAR *source, const WCHAR *path )
 {
     MSIFILE *file;
 
+    if (!msi_move_file( package, source, path, MOVEFILE_DELAY_UNTIL_REBOOT | MOVEFILE_REPLACE_EXISTING )) return FALSE;
+    package->need_reboot_at_end = 1;
+
     LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
         if (file->TargetPath && !wcsicmp( file->TargetPath, path )) file->replace_at_restart = TRUE;
+    return TRUE;
 }
 
 /* For the files that no rollback action gave back */
@@ -778,6 +783,25 @@ static UINT copy_install_file(MSIPACKAGE *package, MSIFILE *file, LPWSTR source)
     }
     if (gle == ERROR_SHARING_VIOLATION || gle == ERROR_USER_MAPPED_FILE)
     {
+#ifdef __LIBERNT__
+        WCHAR *tmpfile = msi_create_name_beside( package, file->TargetPath );
+
+        TRACE("file in use, replaced at the next start\n");
+        if (!tmpfile) return gle;
+        if (msi_copy_file( package, source, tmpfile, FALSE ) &&
+            msi_replace_at_restart( package, tmpfile, file->TargetPath ))
+        {
+            gle = ERROR_SUCCESS;
+        }
+        else
+        {
+            gle = GetLastError();
+            WARN("failed to schedule the replacement of %s (%u)\n", debugstr_w(file->TargetPath), gle);
+            msi_set_file_attributes( package, tmpfile, FILE_ATTRIBUTE_NORMAL );
+            msi_delete_file( package, tmpfile );
+        }
+        free( tmpfile );
+#else
         WCHAR *tmpfileW, *pathW, *p;
         DWORD len;
 
@@ -794,10 +818,6 @@ static UINT copy_install_file(MSIPACKAGE *package, MSIFILE *file, LPWSTR source)
         if (!GetTempFileNameW( pathW, L"msi", 0, tmpfileW )) tmpfileW[0] = 0;
         free( pathW );
 
-#ifdef __LIBERNT__
-        /* The first of the two operations stays scheduled when the second one fails */
-        msi_note_delayed_replace( package, file->TargetPath );
-#endif
         if (msi_copy_file( package, source, tmpfileW, FALSE ) &&
             msi_move_file( package, file->TargetPath, NULL, MOVEFILE_DELAY_UNTIL_REBOOT ) &&
             msi_move_file( package, tmpfileW, file->TargetPath, MOVEFILE_DELAY_UNTIL_REBOOT ))
@@ -812,6 +832,7 @@ static UINT copy_install_file(MSIPACKAGE *package, MSIFILE *file, LPWSTR source)
             DeleteFileW( tmpfileW );
         }
         free(tmpfileW);
+#endif
     }
 
     return gle;
