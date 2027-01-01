@@ -173,7 +173,14 @@ static void TestNames(void)
         EXPECT(L"", L"bob@example.com", L"x");
         HOST_CHECK_EQ(DomainChars, 0);
 
-        HOST_CHECK(Pack(Layouts[Index] | CRED_PACK_GENERIC_CREDENTIALS, L"DOM\\bob", L"x"));
+        PackedSize = 7;
+        HOST_CHECK(!CredPackAuthenticationBufferW(Layouts[Index] | CRED_PACK_GENERIC_CREDENTIALS, L"DOM\\bob", L"x",
+                                                  NULL, &PackedSize));
+        HOST_CHECK_EQ(LastError, ERROR_NOT_SUPPORTED);
+        HOST_CHECK_EQ(PackedSize, 7);
+
+        PackedSize = sizeof(Packed);
+        HOST_CHECK(PackAuthStrings(Layouts[Index], TRUE, L"DOM\\bob", L"x", Packed, &PackedSize));
         HOST_CHECK(UnpackAll(0, Packed, PackedSize));
         EXPECT(L"", L"DOM\\bob", L"x");
 
