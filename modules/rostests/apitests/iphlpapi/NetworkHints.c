@@ -16,8 +16,6 @@ DECLARE(DWORD, ConvertIpv4MaskToLength, (ULONG, PUINT8));
 DECLARE(void, FreeDnsSettings, (DNS_SETTINGS *));
 DECLARE(DWORD, GetAnycastIpAddressEntry, (PMIB_ANYCASTIPADDRESS_ROW));
 DECLARE(DWORD, GetDnsSettings, (DNS_SETTINGS *));
-DECLARE(DWORD, GetMulticastIpAddressEntry, (PMIB_MULTICASTIPADDRESS_ROW));
-DECLARE(DWORD, GetMulticastIpAddressTable, (ADDRESS_FAMILY, PMIB_MULTICASTIPADDRESS_TABLE *));
 DECLARE(DWORD, GetNetworkConnectivityHint, (NL_NETWORK_CONNECTIVITY_HINT *));
 DECLARE(DWORD, GetNetworkConnectivityHintForInterface, (NET_IFINDEX, NL_NETWORK_CONNECTIVITY_HINT *));
 DECLARE(ULONG, GetTcpStatisticsEx2, (PMIB_TCPSTATS2, ULONG));
@@ -46,8 +44,6 @@ LoadFunctions(VOID)
     LOAD(FreeDnsSettings);
     LOAD(GetAnycastIpAddressEntry);
     LOAD(GetDnsSettings);
-    LOAD(GetMulticastIpAddressEntry);
-    LOAD(GetMulticastIpAddressTable);
     LOAD(GetNetworkConnectivityHint);
     LOAD(GetNetworkConnectivityHintForInterface);
     LOAD(GetOwnerModuleFromPidAndInfo);
@@ -235,50 +231,18 @@ TestTeredo(VOID)
 }
 
 static VOID
-TestMulticast(VOID)
+TestAnycast(VOID)
 {
-    PMIB_MULTICASTIPADDRESS_TABLE Table = NULL;
-    MIB_MULTICASTIPADDRESS_ROW Row;
     MIB_ANYCASTIPADDRESS_ROW Anycast;
-    NET_IFINDEX Index = 0;
-    DWORD Error;
-    ULONG i;
+    PMIB_IF_TABLE2 Table;
+    ULONG Index = 0;
 
-    ok(pGetMulticastIpAddressTable(AF_UNSPEC, NULL) == ERROR_INVALID_PARAMETER, "NULL table was accepted\n");
-    ok(pGetMulticastIpAddressTable(1234, &Table) == ERROR_INVALID_PARAMETER, "Family 1234 was accepted\n");
-    Error = pGetMulticastIpAddressTable(AF_INET, &Table);
-    ok(Error == NO_ERROR, "Error %lu\n", Error);
-    if (!Error)
+    if (GetIfTable2(&Table) == NO_ERROR)
     {
-        ok(Table->NumEntries != 0, "The table is empty\n");
-        for (i = 0; i < Table->NumEntries; i++)
-        {
-            ok(Table->Table[i].Address.si_family == AF_INET, "Row %lu: family %u\n", i, Table->Table[i].Address.si_family);
-            ok(IN_MULTICAST(ntohl(Table->Table[i].Address.Ipv4.sin_addr.s_addr)), "Row %lu is not multicast\n", i);
-            memset(&Row, 0, sizeof(Row));
-            Row.Address = Table->Table[i].Address;
-            Row.InterfaceIndex = Table->Table[i].InterfaceIndex;
-            Error = pGetMulticastIpAddressEntry(&Row);
-            ok(Error == NO_ERROR, "Row %lu: error %lu\n", i, Error);
-            ok(Row.InterfaceLuid.Value == Table->Table[i].InterfaceLuid.Value, "Row %lu: wrong interface\n", i);
-            Index = Table->Table[i].InterfaceIndex;
-        }
+        if (Table->NumEntries)
+            Index = Table->Table[0].InterfaceIndex;
         FreeMibTable(Table);
     }
-
-    memset(&Row, 0, sizeof(Row));
-    ok(pGetMulticastIpAddressEntry(NULL) == ERROR_INVALID_PARAMETER, "NULL row was accepted\n");
-    Row.InterfaceIndex = Index;
-    ok(pGetMulticastIpAddressEntry(&Row) == ERROR_INVALID_PARAMETER, "A row without an address was accepted\n");
-    Row.Address.Ipv4.sin_family = AF_INET;
-    Row.Address.Ipv4.sin_addr.s_addr = htonl(0xefc80102);
-    Error = pGetMulticastIpAddressEntry(&Row);
-    if (Index)
-        ok(Error == ERROR_NOT_FOUND, "Error %lu\n", Error);
-    Row.InterfaceIndex = 0;
-    ok(pGetMulticastIpAddressEntry(&Row) == ERROR_INVALID_PARAMETER, "A row without an interface was accepted\n");
-    Row.InterfaceIndex = 0x7ffffffe;
-    ok(pGetMulticastIpAddressEntry(&Row) == ERROR_FILE_NOT_FOUND, "An unknown interface was accepted\n");
 
     memset(&Anycast, 0, sizeof(Anycast));
     ok(pGetAnycastIpAddressEntry(NULL) == ERROR_INVALID_PARAMETER, "NULL row was accepted\n");
@@ -453,7 +417,7 @@ START_TEST(NetworkHints)
     TestMask();
     TestHints();
     TestTeredo();
-    TestMulticast();
+    TestAnycast();
     TestDnsSettings();
     TestStatistics();
     TestOwnerModule();
