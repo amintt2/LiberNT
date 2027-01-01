@@ -44,8 +44,11 @@ BOOL InstalledAppRemovable(PCWSTR Id);
 CStringW InstalledAppFolder(PCWSTR Id);
 CStringW InstalledAppUninstaller(PCWSTR Id);
 
-/* Both load functions return FALSE if they could not read everything */
-BOOL StartLinksLoad(CSimpleArray<START_LINK> &Links, BOOL Startup = FALSE);
+/*
+ * Both load functions return FALSE if they could not read everything. With Owners, the links are those that may open a file of a
+ * folder: also hidden ones, those that start with Windows and those that open no program. One with an unknown target counts as unread.
+ */
+BOOL StartLinksLoad(CSimpleArray<START_LINK> &Links, BOOL Owners = FALSE);
 
 HRESULT InstalledAppUninstall(HWND Owner, PCWSTR Id);
 void AppsFolderNotify();
