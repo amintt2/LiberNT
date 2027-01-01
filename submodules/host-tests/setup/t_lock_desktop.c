@@ -161,11 +161,18 @@ static BOOL WINAPI IsLockOk(PVOID Context) { Attack(); return LockOk; }
 static VOID WINAPI LockedNotice(PVOID Context) { Attack(); Notices++; }
 static BOOL WINAPI SaverNotify(PVOID Context, BOOL *Secure) { *Secure = TRUE; return TRUE; }
 
+static BOOL LockedMeanwhile;
+
 static int WINAPI Ask(PVOID Context, DWORD Type)
 {
     Attack();
     Asked++;
     AskedOn = Input;
+    if (LockedMeanwhile)
+    {
+        LockedMeanwhile = FALSE;
+        Send(WM_LOGONNOTIFY, LN_LOCK_WORKSTATION);
+    }
     return Answer;
 }
 
@@ -326,6 +333,32 @@ static VOID TestKeys(VOID)
     CHECK(Input == SECURE && StationLocked);
 }
 
+/* The lock screen opens and closes inside the message loop of the Ctrl+Alt+Del screen */
+static VOID TestLockWhileAsking(VOID)
+{
+    static const DWORD Answers[] = {WLX_SAS_ACTION_NONE, WLX_SAS_ACTION_TASKLIST, WLX_SAS_ACTION_LOCK_WKSTA,
+                                    WLX_SAS_ACTION_SHUTDOWN_SLEEP, WLX_SAS_ACTION_UNLOCK_WKSTA};
+    unsigned i;
+
+    for (i = 0; i < ARRAYSIZE(Answers); i++)
+    {
+        Start(STATE_LOGGED_ON, USER);
+        LockedMeanwhile = TRUE;
+        Answer = Answers[i];
+        Press();
+        CHECK(Asked == 1 && IsShut() && Locks == 1 && Notices == 1 && !Unlocks && !Suspends);
+
+        Answer = WLX_SAS_ACTION_UNLOCK_WKSTA;
+        Press();
+        CHECK(Asked == 2 && IsOpen() && Unlocks == 1);
+    }
+
+    Start(STATE_LOCKED, SECURE);
+    LockedMeanwhile = TRUE;
+    Press();
+    CHECK(Asked == 1 && IsShut() && !Locks && !Unlocks);
+}
+
 static VOID TestScreenSaver(VOID)
 {
     Start(STATE_LOGGED_ON, USER);
@@ -358,6 +391,7 @@ int main(void)
     TestLockFails();
     TestReturnFails();
     TestKeys();
+    TestLockWhileAsking();
     TestScreenSaver();
 
     printf("%u checks, %u failures\n", Checks, Failures);

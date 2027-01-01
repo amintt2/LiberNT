@@ -37,6 +37,12 @@ co_IntRegisterLogonProcess(HANDLE ProcessId, BOOL Register)
     PEPROCESS Process;
     PUSER_SESSION Session;
 
+    if (!SeSinglePrivilegeCheck(RtlConvertUlongToLuid(SE_TCB_PRIVILEGE), UserMode))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+
     Status = PsLookupProcessByProcessId(ProcessId, &Process);
     if (!NT_SUCCESS(Status))
     {
@@ -63,8 +69,11 @@ co_IntRegisterLogonProcess(HANDLE ProcessId, BOOL Register)
     else
     {
         /* Deregister the logon process */
-        if (Session->LogonPid != ProcessId)
+        if (Session->LogonPid != ProcessId || ProcessId != PsGetCurrentProcessId())
+        {
+            EngSetLastError(ERROR_ACCESS_DENIED);
             return FALSE;
+        }
 
         Session->LogonPid = 0;
     }

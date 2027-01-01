@@ -1824,6 +1824,9 @@ DispatchSAS(
                     Session->LogonState = STATE_LOGGED_ON_SAS;
                     ShowWinlogonDesktop(Session);
                     wlxAction = (DWORD)Session->Gina.Functions.WlxLoggedOnSAS(Session->Gina.Context, dwSasType, NULL);
+                    /* A lock that came while the screen was open decides, not the answer of the closed screen */
+                    if (Session->LogonState != STATE_LOGGED_ON_SAS)
+                        return;
                     if ((wlxAction == WLX_SAS_ACTION_NONE) ||
                         (wlxAction == WLX_SAS_ACTION_TASKLIST))
                     {

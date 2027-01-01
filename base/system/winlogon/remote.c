@@ -457,6 +457,9 @@ UnlockForClient(
 {
     if (bLocked)
     {
+        /* The user may have signed out while the question to the active user was open */
+        if (Session->LogonState != STATE_LOCKED && Session->LogonState != STATE_LOCKED_SAS)
+            return;
         CloseAllDialogWindows();
         if (!ReturnToUser(Session))
             return;
