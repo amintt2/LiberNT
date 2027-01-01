@@ -104,7 +104,8 @@ static void TestExplicitFolder(PCWSTR Top, PCWSTR Middle, PCWSTR File)
     WCHAR Ancestor[MAX_PATH];
     LONG Gap;
 
-    if (!MakeDirectory(Middle, L"D:AI(A;OICI;FR;;;AU)(A;CI;FR;;;NU)"))
+    /* A given list is taken as it is, so it has to let the test itself create and delete */
+    if (!MakeDirectory(Middle, L"D:AI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;WD)(A;OICI;FR;;;AU)(A;CI;FR;;;NU)"))
         return;
     if (MakeFile(File))
     {
@@ -172,8 +173,10 @@ static void TestKeys(void)
 {
     WCHAR Path[64], Name[96], ChildName[96], Ancestor[MAX_PATH];
     SECURITY_ATTRIBUTES Attributes;
+    BOOL Present, Defaulted;
     DWORD Disposition = 0, Error;
     HKEY Key, Child;
+    PACL Dacl = NULL;
     LONG Gap;
 
     _snwprintf(Path, _countof(Path), L"Software\\LiberNTInherit%08lx%08lx", GetCurrentProcessId(), GetTickCount());
@@ -185,16 +188,25 @@ static void TestKeys(void)
         return;
     }
     Error = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_ALL_ACCESS, &Attributes, &Key, &Disposition);
-    LocalFree(Attributes.lpSecurityDescriptor);
     ok(Error == ERROR_SUCCESS, "No key: %lu\n", Error);
     if (Error != ERROR_SUCCESS)
+    {
+        LocalFree(Attributes.lpSecurityDescriptor);
         return;
+    }
     ok(Disposition == REG_CREATED_NEW_KEY, "%ls exists\n", Path);
     if (Disposition != REG_CREATED_NEW_KEY)
     {
+        LocalFree(Attributes.lpSecurityDescriptor);
         RegCloseKey(Key);
         return;
     }
+    /* Only SetSecurityInfo makes the list auto-inherited, and only then do new keys below mark what they inherit */
+    GetSecurityDescriptorDacl(Attributes.lpSecurityDescriptor, &Present, &Dacl, &Defaulted);
+    Error = SetSecurityInfo(Key, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL,
+                            NULL, Dacl, NULL);
+    ok(Error == ERROR_SUCCESS, "SetSecurityInfo: %lu\n", Error);
+    LocalFree(Attributes.lpSecurityDescriptor);
     Error = RegCreateKeyExW(Key, L"a\\b", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Child, NULL);
     ok(Error == ERROR_SUCCESS, "No child: %lu\n", Error);
     if (Error == ERROR_SUCCESS)
