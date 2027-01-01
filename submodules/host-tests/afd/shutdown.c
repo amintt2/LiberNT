@@ -400,6 +400,131 @@ WaitForEnd(VOID)
     }
 }
 
+static VOID
+RunDeadline(PTEST_SOCKET Socket)
+{
+    HostExpireTimer(&Socket->Fcb->DisconnectTimer);
+    HostRunDpc(&Socket->Fcb->DisconnectDpc);
+    HostRunWorkItems();
+}
+
+/* The transport keeps the end of a caller without a timeout, and others with one come behind it */
+static VOID
+DeadlineBehindUntimed(VOID)
+{
+    PTEST_SOCKET Socket;
+    CALL First, Timed, Third;
+    LONGLONG DueTime;
+    ULONG Step;
+
+    /* The transport answers before the time is over, after it, or never because the socket is closed */
+    for (Step = 0; Step < 4; Step++)
+    {
+        Socket = ConnectedSocket(0);
+        Socket->HoldDisconnects = TRUE;
+        StartDisconnect(&First, Socket, AFD_DISCONNECT_SEND, 0);
+        HOST_CHECK(IsWaiting(&First) && !HostTimerSet(&Socket->Fcb->DisconnectTimer));
+        StartDisconnect(&Timed, Socket, AFD_DISCONNECT_SEND, -1000000);
+        HOST_CHECK(IsWaiting(&Timed) && HostTimerSet(&Socket->Fcb->DisconnectTimer));
+        DueTime = Socket->Fcb->DisconnectTimer.DueTime.QuadPart;
+        StartDisconnect(&Third, Socket, AFD_DISCONNECT_SEND, -5000000);
+        HOST_CHECK(IsWaiting(&Third) && (LONGLONG)Socket->Fcb->DisconnectTimer.DueTime.QuadPart == DueTime);
+        HOST_CHECK(Disconnect(Socket, AFD_DISCONNECT_SEND) == STATUS_SUCCESS && Socket->Disconnects == 1);
+        if (Step == 1 || Step == 2)
+        {
+            RunDeadline(Socket);
+            HOST_CHECK(Done(&Timed) == STATUS_SUCCESS && Done(&Third) == STATUS_SUCCESS);
+            HOST_CHECK(IsWaiting(&First) && Socket->Disconnecting && !Held(Socket));
+        }
+        if (Step == 2)
+        {
+            /* The next one gets a time of its own */
+            StartDisconnect(&Third, Socket, AFD_DISCONNECT_SEND, -5000000);
+            HOST_CHECK(IsWaiting(&Third) && HostTimerSet(&Socket->Fcb->DisconnectTimer));
+        }
+        if (Step == 3)
+        {
+            CleanUp(Socket);
+            HOST_CHECK(Done(&First) == STATUS_CANCELLED && Done(&Timed) == STATUS_CANCELLED);
+            HOST_CHECK(Done(&Third) == STATUS_CANCELLED && Socket->Disconnecting);
+        }
+        FinishDisconnect(Socket, STATUS_ACCESS_DENIED);
+        if (Step != 3)
+            HOST_CHECK(Done(&First) == STATUS_ACCESS_DENIED);
+        if (Step == 0)
+            HOST_CHECK(Done(&Timed) == STATUS_ACCESS_DENIED);
+        if (Step == 0 || Step == 2)
+            HOST_CHECK(Done(&Third) == STATUS_ACCESS_DENIED);
+        HOST_CHECK(!HostTimerSet(&Socket->Fcb->DisconnectTimer));
+        HOST_CHECK_MSG(!Held(Socket), "step %u: %d references", Step, Held(Socket));
+        CloseSocket(Socket);
+    }
+
+    /* One that gives up takes neither the other nor its time along */
+    for (Step = 0; Step < 3; Step++)
+    {
+        Socket = ConnectedSocket(0);
+        Socket->HoldDisconnects = TRUE;
+        StartDisconnect(&First, Socket, AFD_DISCONNECT_SEND, 0);
+        StartDisconnect(&Timed, Socket, AFD_DISCONNECT_SEND, -1000000);
+        Cancel(Step ? &Timed : &First);
+        HOST_CHECK(Done(Step ? &Timed : &First) == STATUS_CANCELLED && IsWaiting(Step ? &First : &Timed));
+        if (Step == 2)
+        {
+            StartDisconnect(&Timed, Socket, AFD_DISCONNECT_SEND, -5000000);
+            HOST_CHECK(IsWaiting(&Timed) && HostTimerSet(&Socket->Fcb->DisconnectTimer));
+        }
+        RunDeadline(Socket);
+        if (Step != 1)
+            HOST_CHECK(Done(&Timed) == STATUS_SUCCESS);
+        if (Step)
+            HOST_CHECK(IsWaiting(&First));
+        FinishDisconnect(Socket, STATUS_SUCCESS);
+        if (Step)
+            HOST_CHECK(Done(&First) == STATUS_SUCCESS);
+        HOST_CHECK(!Held(Socket) && Socket->Disconnects == 1);
+        CloseSocket(Socket);
+    }
+}
+
+/* What is left of the connection when the transport has refused the end, with and without giving the connection up */
+static VOID
+AfterRefusal(VOID)
+{
+    PTEST_SOCKET Socket;
+    CHAR Data[4];
+    CALL Call;
+
+    /* The peer can still send. This side has ended, and asks the transport no second time */
+    Socket = ConnectedSocket(0);
+    Socket->HoldDisconnects = TRUE;
+    StartDisconnect(&Call, Socket, AFD_DISCONNECT_SEND, 0);
+    FinishDisconnect(Socket, STATUS_ACCESS_DENIED);
+    HOST_CHECK(Done(&Call) == STATUS_ACCESS_DENIED);
+    HOST_CHECK(SendByte(Socket) == STATUS_END_OF_FILE && !Socket->SentLength);
+    HOST_CHECK(Disconnect(Socket, AFD_DISCONNECT_SEND) == STATUS_SUCCESS && Socket->Disconnects == 1);
+    HOST_CHECK(!(Events(Socket) & AFD_EVENT_ABORT));
+    Arrive(Socket, "abc", 3);
+    HOST_CHECK(Get(Socket, Data, 3, TDI_RECEIVE_NORMAL) == 3 && !memcmp(Data, "abc", 3));
+    HOST_CHECK(!Held(Socket));
+    CloseSocket(Socket);
+
+    /* A filter has made the transport abort, which the receive learns first */
+    Socket = ConnectedSocket(0);
+    Socket->HoldDisconnects = TRUE;
+    StartDisconnect(&Call, Socket, AFD_DISCONNECT_SEND, 0);
+    End(Socket, STATUS_CONNECTION_ABORTED);
+    HOST_CHECK(IsWaiting(&Call));
+    FinishDisconnect(Socket, STATUS_ACCESS_DENIED);
+    HOST_CHECK(Done(&Call) == STATUS_ACCESS_DENIED);
+    HOST_CHECK(Events(Socket) & AFD_EVENT_ABORT);
+    HOST_CHECK(Get(Socket, Data, 3, TDI_RECEIVE_NORMAL) == STATUS_CONNECTION_ABORTED);
+    HOST_CHECK(!NT_SUCCESS(SendByte(Socket)));
+    HOST_CHECK(Disconnect(Socket, AFD_DISCONNECT_SEND) == STATUS_SUCCESS && Socket->Disconnects == 1);
+    HOST_CHECK(!Held(Socket));
+    CloseSocket(Socket);
+}
+
 /* The time is over just when something else happens */
 static VOID
 LateTimeout(VOID)
@@ -569,6 +694,8 @@ TestShutdown(VOID)
     StopWhileEnding(TRUE);
     StopSending();
     WaitForEnd();
+    DeadlineBehindUntimed();
+    AfterRefusal();
     LateTimeout();
     Refused();
 }

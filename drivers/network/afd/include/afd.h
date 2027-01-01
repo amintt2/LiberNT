@@ -68,6 +68,7 @@ typedef enum _AFD_LIST
     AfdListens,     /* For a peer to be told of */
     AfdAcceptsData, /* On a socket that was accepted into, for its first data */
     AfdDisconnects,
+    AfdTimedDisconnects,
     AfdAddressChanges,
     AfdListCount
 } AFD_LIST;

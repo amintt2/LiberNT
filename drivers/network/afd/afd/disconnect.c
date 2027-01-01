@@ -66,11 +66,18 @@ AfdSetDeadline(PAFD_FCB FCB, LARGE_INTEGER DueTime)
 }
 
 static VOID
+AfdEndDisconnects(PAFD_FCB FCB, NTSTATUS Status)
+{
+    AfdEndWaiting(FCB, AfdDisconnects, Status);
+    AfdEndWaiting(FCB, AfdTimedDisconnects, Status);
+}
+
+static VOID
 AfdFinishEnd(PAFD_FCB FCB, NTSTATUS Status)
 {
     FCB->DisconnectPending = FALSE;
     AfdDropDeadline(FCB);
-    AfdEndWaiting(FCB, AfdDisconnects, Status);
+    AfdEndDisconnects(FCB, Status);
     AfdReleaseSocket(FCB);
 }
 
@@ -193,7 +200,7 @@ AfdAbortConnection(PAFD_FCB FCB, BOOLEAN TellPeer)
     AfdFailWaiting(FCB, AfdReceives, STATUS_CONNECTION_ABORTED);
     AfdFailWaiting(FCB, AfdUrgentReceives, STATUS_LOCAL_DISCONNECT);
     AfdEndWaiting(FCB, AfdSends, STATUS_LOCAL_DISCONNECT);
-    AfdEndWaiting(FCB, AfdDisconnects, STATUS_CANCELLED);
+    AfdEndDisconnects(FCB, STATUS_CANCELLED);
 
     /* The transport takes one request at a time, the abort follows when it has given the graceful end back */
     if (FCB->DisconnectRequest.Irp)
@@ -256,7 +263,7 @@ AfdDrainTimeoutWorker(PDEVICE_OBJECT DeviceObject, PVOID Context)
         if (FCB->CleanedUp)
             AfdAbortConnection(FCB, TRUE);
         else
-            AfdEndWaiting(FCB, AfdDisconnects, STATUS_SUCCESS);
+            AfdEndWaiting(FCB, AfdTimedDisconnects, STATUS_SUCCESS);
     }
     AfdUnlock(FCB);
     ObDereferenceObjectDeferDelete(FileObject);
@@ -314,9 +321,10 @@ AfdStopSending(PAFD_FCB FCB, PIRP Irp, LARGE_INTEGER Timeout, PNTSTATUS Status)
         Irp = NULL;
     if (Irp)
     {
-        if (Timeout.QuadPart && IsListEmpty(&FCB->PendingIrpList[AfdDisconnects]))
+        /* The first deadline counts for all that have one. A request without one does not end with it */
+        if (Timeout.QuadPart && IsListEmpty(&FCB->PendingIrpList[AfdTimedDisconnects]))
             AfdSetDeadline(FCB, Timeout);
-        *Status = AfdWaitInList(FCB, Irp, AfdDisconnects);
+        *Status = AfdWaitInList(FCB, Irp, Timeout.QuadPart ? AfdTimedDisconnects : AfdDisconnects);
     }
     if (First && !AfdSendsLeft(FCB))
         EndStatus = AfdSendEnd(FCB);
