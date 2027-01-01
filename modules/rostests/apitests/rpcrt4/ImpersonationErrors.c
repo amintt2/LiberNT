@@ -28,6 +28,7 @@ typedef struct
     ULONG SameUser;
     LONG Revert;
     ULONG TokenAfter;
+    ULONG ThreadId;
 } REPORT;
 
 static ULONG
@@ -59,6 +60,7 @@ Answer(PRPC_MESSAGE Message, BOOL GoBack)
     REPORT Report = { 0 };
 
     Report.Level = NO_LEVEL;
+    Report.ThreadId = GetCurrentThreadId();
     Report.TokenBefore = QueryThreadToken(NULL, NULL);
     Report.Impersonate = RpcImpersonateClient(NULL);
     Report.TokenInside = QueryThreadToken(&Report.Level, &Report.SameUser);
@@ -195,7 +197,10 @@ START_TEST(ImpersonationErrors)
     RPC_CSTR String, Protocol, Port = NULL;
     REPORT Report;
     RPC_STATUS Status;
-    ULONG Index;
+    ULONG Index, Other, Reused = 0, Threads[20];
+
+    /* An error without a status of its own must not look like success */
+    ok_hex(I_RpcMapWin32Status(RPC_S_SEC_PKG_ERROR), (LONG)0xc0000001); /* STATUS_UNSUCCESSFUL */
 
     Status = RpcServerUseProtseqEpA((RPC_CSTR)"ncacn_np", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_CSTR)ENDPOINT, NULL);
     ok(Status == RPC_S_OK, "RpcServerUseProtseqEp: %ld\n", Status);
@@ -235,12 +240,20 @@ START_TEST(ImpersonationErrors)
     }
 
     /* A call that does not go back leaves nothing to the next one. The threads are shared, so try some. */
-    for (Index = 0; Index < 20; Index++)
+    for (Index = 0; Index < ARRAYSIZE(Threads); Index++)
     {
         if (!CallPipe(SECURITY_IMPERSONATION, 1, &Report))
             break;
         ok(Report.TokenBefore == ERROR_NO_TOKEN, "call %lu starts with the token of another: %lu\n", Index, Report.TokenBefore);
+        ok(Report.Impersonate == RPC_S_OK && Report.TokenInside == ERROR_SUCCESS, "call %lu does not impersonate: %ld, %lu\n", Index,
+           Report.Impersonate, Report.TokenInside);
+        for (Other = 0; Other < Index && Threads[Other] != Report.ThreadId; Other++);
+        Reused += Other < Index;
+        Threads[Index] = Report.ThreadId;
+        trace("call %lu on thread %lx\n", Index, Report.ThreadId);
     }
+    if (!Reused)
+        skip("no thread served two calls\n");
 
     Status = RpcServerInqBindings(&Bindings);
     ok(Status == RPC_S_OK, "RpcServerInqBindings: %ld\n", Status);

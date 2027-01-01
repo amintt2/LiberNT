@@ -12,6 +12,7 @@ extern void func_AlignRpcPtr(void);
 extern void func_MarshallDownStructuresArray(void);
 extern void func_MarshallUpStructuresArray(void);
 extern void func_PackStrings(void);
+extern void func_PrinterSelf(void);
 extern void func_ReallocSplStr(void);
 extern void func_SplInitializeWinSpoolDrv(void);
 
@@ -21,6 +22,7 @@ const struct test winetest_testlist[] =
     { "MarshallDownStructuresArray", func_MarshallDownStructuresArray },
     { "MarshallUpStructuresArray", func_MarshallUpStructuresArray },
     { "PackStrings", func_PackStrings },
+    { "PrinterSelf", func_PrinterSelf },
     { "ReallocSplStr", func_ReallocSplStr },
     { "SplInitializeWinSpoolDrv", func_SplInitializeWinSpoolDrv },
 
