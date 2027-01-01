@@ -417,9 +417,23 @@ NTSTATUS NtfsTxfPrepareCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp, PNTFS_TXF_O
     return Kernel.TxfPrepareStatus;
 }
 
+/* What another thread does once, after the open has found or made its file and released the volume */
+static VOID (*AfterLookup)(VOID);
+static ULONG OtherCompletedIrps;
+
 NTSTATUS NtfsTxfCheckOpen(PVolumeContextBlock VolCB, PFileContextBlock File, PIO_STACK_LOCATION IrpSp, PNTFS_TXF_OPEN Open)
 {
+    VOID (*Other)(VOID) = AfterLookup;
+
     Note("transaction check of %s", Narrow(&File->FileName));
+    AfterLookup = NULL;
+    if (Other)
+    {
+        ULONG Completed = HostCompletedIrps;
+
+        Other();
+        OtherCompletedIrps = HostCompletedIrps - Completed;
+    }
     return Kernel.TxfCheckStatus;
 }
 
@@ -745,7 +759,10 @@ static NTSTATUS Create(const HOST_OPEN *Open, HOST_FILE *File)
     Stack->Parameters.Create.Options = Open->Disposition << 24 | Open->Options;
     Stack->Parameters.Create.FileAttributes = (USHORT)Open->Attributes;
     Stack->Parameters.Create.ShareAccess = (USHORT)Open->Share;
+    OtherCompletedIrps = 0;
     Status = NtfsFsdCreate(Device, Irp);
+    Completed += OtherCompletedIrps;
+    OtherCompletedIrps = 0;
     if (HostCompletedIrps != Completed + 1 || Irp->IoStatus.Status != Status)
         HostFail("a create returned %x with %x and %u completions", Status, Irp->IoStatus.Status,
                  HostCompletedIrps - Completed);

@@ -23,6 +23,15 @@ static WCHAR s_szDestTestFile[MAX_PATH];
 static WCHAR s_szDestLinkSpec[MAX_PATH];
 static WCHAR s_szDroppedToItem[MAX_PATH];
 
+/* How the link that the file is dropped on was made, reported for the entries that fail */
+static struct
+{
+    DWORD DeleteError;
+    HRESULT CreateResult;
+    HRESULT SetPathResult;
+    HRESULT SaveResult;
+} s_DroppedToItem;
+
 enum OP
 {
     OP_NONE,
@@ -114,16 +123,19 @@ HRESULT DoCreateShortcut(
     CComPtr<IShellLinkW> psl;
     HRESULT hr;
 
+    s_DroppedToItem.SetPathResult = s_DroppedToItem.SaveResult = E_PENDING;
     hr = CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
                           IID_IShellLinkW, (LPVOID *)&psl);
+    s_DroppedToItem.CreateResult = hr;
     if (SUCCEEDED(hr))
     {
-        psl->SetPath(pszTargetPathName);
+        s_DroppedToItem.SetPathResult = psl->SetPath(pszTargetPathName);
 
         hr = psl->QueryInterface(IID_IPersistFile, (LPVOID *)&ppf);
         if (SUCCEEDED(hr))
         {
             hr = ppf->Save(pszLnkFileName, TRUE);
+            s_DroppedToItem.SaveResult = hr;
         }
     }
 
@@ -233,7 +245,7 @@ static void DoTestEntry(const TEST_ENTRY *pEntry)
     DoCreateTestFile(s_szSrcTestFile);
     DeleteFileW(s_szDestTestFile);
     DoDeleteSpecW(s_szDestLinkSpec);
-    DeleteFileW(s_szDroppedToItem);
+    s_DroppedToItem.DeleteError = DeleteFileW(s_szDroppedToItem) ? ERROR_SUCCESS : GetLastError();
     DoCreateShortcut(s_szDroppedToItem, s_szDestFolder);
 
     // check file existence
@@ -382,6 +394,20 @@ static void DoTestEntry(const TEST_ENTRY *pEntry)
     ILFree(pidlDesktop);
 }
 
+static void ReportDroppedToItem(const TEST_ENTRY *pEntry)
+{
+    WIN32_FILE_ATTRIBUTE_DATA Data;
+    DWORD Error = ERROR_SUCCESS;
+
+    ZeroMemory(&Data, sizeof(Data));
+    if (!GetFileAttributesExW(s_szDroppedToItem, GetFileExInfoStandard, &Data))
+        Error = GetLastError();
+    trace("Line %d: deleting the old link: error %lu; new link: create %08lX, SetPath %08lX, Save %08lX; "
+          "now: error %lu, %lu bytes\n",
+          pEntry->line, s_DroppedToItem.DeleteError, s_DroppedToItem.CreateResult, s_DroppedToItem.SetPathResult,
+          s_DroppedToItem.SaveResult, Error, Data.nFileSizeLow);
+}
+
 START_TEST(DragDrop)
 {
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -395,7 +421,11 @@ START_TEST(DragDrop)
 
     for (size_t i = 0; i < _countof(s_TestEntries); ++i)
     {
+        LONG Failures = winetest_get_failures();
+
         DoTestEntry(&s_TestEntries[i]);
+        if (winetest_get_failures() != Failures)
+            ReportDroppedToItem(&s_TestEntries[i]);
     }
 
     DeleteFileW(s_szSrcTestFile);
