@@ -12,6 +12,13 @@
 #define DIALOG_CANCELLED ((DWORD)-1)
 #define NO_DEVICE        ((DWORD)-1)
 
+/*
+ * Values for EndDialog outside the range of control IDs: DialogBoxParam itself returns 0 and -1 when it fails,
+ * and the ID of the default button when WM_QUIT ends the dialog
+ */
+#define RESULT_DONE      0x10001
+#define RESULT_CANCELLED 0x10002
+
 static DWORD Finish(DWORD Status)
 {
     if (Status != WN_SUCCESS && Status != DIALOG_CANCELLED)
@@ -95,7 +102,7 @@ static void Connect(HWND Dialog, CONNECTDLGSTRUCTW *Data)
     if (Status == WN_SUCCESS)
     {
         Data->dwDevNum = Drive ? (DWORD)(Drive - 'A' + 1) : NO_DEVICE;
-        EndDialog(Dialog, WN_SUCCESS);
+        EndDialog(Dialog, RESULT_DONE);
     }
     else if (Status != ERROR_CANCELLED)
     {
@@ -133,7 +140,7 @@ static INT_PTR CALLBACK ConnectProc(HWND Dialog, UINT Message, WPARAM wParam, LP
             if (LOWORD(wParam) == IDOK)
                 Connect(Dialog, Data);
             else if (LOWORD(wParam) == IDCANCEL)
-                EndDialog(Dialog, (INT_PTR)DIALOG_CANCELLED);
+                EndDialog(Dialog, RESULT_CANCELLED);
             else
                 return FALSE;
             return TRUE;
@@ -150,9 +157,11 @@ static DWORD RunDialog(HWND Owner, UINT Id, DLGPROC Procedure, LPARAM Parameter)
 
     SetLastError(ERROR_SUCCESS);
     Result = DialogBoxParamW(mpr_instance, MAKEINTRESOURCEW(Id), Owner, Procedure, Parameter);
-    if (Result == -1 && GetLastError() != ERROR_SUCCESS)
-        return GetLastError();
-    return (DWORD)Result;
+    if (Result == RESULT_DONE)
+        return WN_SUCCESS;
+    if (Result == RESULT_CANCELLED)
+        return DIALOG_CANCELLED;
+    return GetLastError() != ERROR_SUCCESS ? GetLastError() : ERROR_GEN_FAILURE;
 }
 
 DWORD WINAPI WNetConnectionDialog1W(LPCONNECTDLGSTRUCTW lpConnDlgStruct)
@@ -304,7 +313,7 @@ static void Disconnect(HWND Dialog)
     else
         Data.lpLocalName = Name;
     if (WNetDisconnectDialog1W(&Data) == WN_SUCCESS)
-        EndDialog(Dialog, WN_SUCCESS);
+        EndDialog(Dialog, RESULT_DONE);
     free(Name);
 }
 
@@ -320,7 +329,7 @@ static INT_PTR CALLBACK DisconnectProc(HWND Dialog, UINT Message, WPARAM wParam,
             if (LOWORD(wParam) == IDOK || (LOWORD(wParam) == IDC_CONNECTIONS && HIWORD(wParam) == LBN_DBLCLK))
                 Disconnect(Dialog);
             else if (LOWORD(wParam) == IDCANCEL)
-                EndDialog(Dialog, (INT_PTR)DIALOG_CANCELLED);
+                EndDialog(Dialog, RESULT_CANCELLED);
             else
                 return FALSE;
             return TRUE;

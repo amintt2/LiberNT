@@ -254,6 +254,38 @@ static LRESULT CALLBACK CancelDialog(int Code, WPARAM wParam, LPARAM lParam)
     return CallNextHookEx(NULL, Code, wParam, lParam);
 }
 
+static LRESULT CALLBACK QuitDialog(int Code, WPARAM wParam, LPARAM lParam)
+{
+    WCHAR Class[16];
+
+    if (Code == HCBT_ACTIVATE && GetClassNameW((HWND)wParam, Class, ARRAYSIZE(Class)) && !wcscmp(Class, L"#32770"))
+        PostQuitMessage(0x1234);
+    return CallNextHookEx(NULL, Code, wParam, lParam);
+}
+
+/* WM_QUIT ends a dialog with the ID of its default button, which must not count as success */
+static DWORD WINAPI QuitThread(LPVOID Parameter)
+{
+    HHOOK Hook;
+    MSG Message;
+    DWORD Status;
+    int i;
+
+    Hook = SetWindowsHookExW(WH_CBT, QuitDialog, NULL, GetCurrentThreadId());
+    ok(Hook != NULL, "No hook: %lu\n", GetLastError());
+    if (!Hook)
+        return 0;
+    for (i = 0; i < 2; i++)
+    {
+        Status = i ? pWNetDisconnectDialog(NULL, RESOURCETYPE_DISK) : pWNetConnectionDialog(NULL, RESOURCETYPE_DISK);
+        ok(Status != WN_SUCCESS && Status != 0xffffffff, "Dialog %d: status %lu\n", i, Status);
+        ok(PeekMessageW(&Message, NULL, WM_QUIT, WM_QUIT, PM_REMOVE) && Message.message == WM_QUIT &&
+           Message.wParam == 0x1234, "Dialog %d: the quit is gone\n", i);
+    }
+    UnhookWindowsHookEx(Hook);
+    return 0;
+}
+
 static void Check_Path(LPWSTR Path, DWORD Flags, int ReadOnly)
 {
     CONNECTDLGSTRUCTW Connect = { sizeof(Connect) };
@@ -274,6 +306,7 @@ static void Test_Dialogs(void)
     DISCDLGSTRUCTW Disconnect = { sizeof(Disconnect) };
     NETRESOURCEW Resource = { 0 };
     HHOOK Hook;
+    HANDLE Thread;
 
     Connect.lpConnRes = &Resource;
     ok_long(pWNetConnectionDialog1W(&Connect), ERROR_BAD_DEV_TYPE);
@@ -301,6 +334,13 @@ static void Test_Dialogs(void)
     ok(PathReadOnly == 0, "WNetConnectionDialog: read-only is %d\n", PathReadOnly);
     ok_long(pWNetDisconnectDialog(NULL, RESOURCETYPE_DISK), 0xffffffff);
     UnhookWindowsHookEx(Hook);
+
+    Thread = CreateThread(NULL, 0, QuitThread, NULL, 0, NULL);
+    ok(Thread != NULL, "No thread: %lu\n", GetLastError());
+    if (!Thread)
+        return;
+    ok_long(WaitForSingleObject(Thread, 30000), WAIT_OBJECT_0);
+    CloseHandle(Thread);
 }
 
 static BOOL SetString(HKEY Root, LPCWSTR Key, LPCWSTR Name, LPCWSTR Value)
