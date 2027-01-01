@@ -856,13 +856,14 @@ MsqCancelMouseTrackingForMove(PDESKTOP pDesk, PUSER_MESSAGE_QUEUE MessageQueue)
    pDesk->spwndTrack = NULL;
 }
 
-BOOL FASTCALL
-co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook)
+static BOOL FASTCALL
+co_MsqInsertMouse(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook, PPROCESSINFO ppiOnly)
 {
    MSLLHOOKSTRUCT MouseHookData;
 //   PDESKTOP pDesk;
    PWND pwnd, pwndDesktop, pwndTop = NULL;
    BOOLEAN ToSink;
+   POINTER_SINK_RESULT SinkResult;
    HDC hdcScreen;
    PTHREADINFO pti;
    PUSER_MESSAGE_QUEUE MessageQueue;
@@ -921,7 +922,10 @@ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook
        if (pwnd) Msg->hwnd = UserHMGetHandle(pwnd);
    }
 
-   ToSink = co_PointerMouseToSink(pwndTop, pwnd, Msg, dwExtraInfo);
+   SinkResult = co_PointerMouseToSink(pwndTop, pwnd, Msg, dwExtraInfo, ppiOnly);
+   if (SinkResult == PointerSinkSuppressed)
+       return TRUE;
+   ToSink = SinkResult == PointerSinkTaken;
    if (ToSink && Msg->hwnd)
    {
        pwnd = ValidateHwndNoErr(Msg->hwnd);
@@ -1031,6 +1035,19 @@ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook
    }
 
    return TRUE;
+}
+
+BOOL FASTCALL
+co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook)
+{
+   return co_MsqInsertMouse(Msg, flags, dwExtraInfo, Hook, NULL);
+}
+
+/* A mouse move that is made only if the program ppi is the one to get it */
+VOID FASTCALL
+co_MsqInsertMouseMoveFor(PPROCESSINFO ppi, MSG *Msg)
+{
+   co_MsqInsertMouse(Msg, 0, 0, FALSE, ppi);
 }
 
 static LONG64 MsqNextMessageId;
