@@ -1657,6 +1657,7 @@ IopDeviceFsIoControl(
     if (Method == METHOD_BUFFERED)
     {
         ULONG BufferLength = max(InputBufferLength, OutputBufferLength);
+        ULONG Filled;
 
         if (BufferLength != 0)
         {
@@ -1700,6 +1701,11 @@ IopDeviceFsIoControl(
                     return Status;
                 }
             }
+
+            /* The driver reads both lengths as filled, so what the caller did not give must not be old pool memory */
+            Filled = InputBuffer != NULL ? InputBufferLength : 0;
+            if (Filled < BufferLength)
+                RtlZeroMemory((PUCHAR)Irp->AssociatedIrp.SystemBuffer + Filled, BufferLength - Filled);
 
             if (OutputBuffer != NULL && OutputBufferLength != 0)
             {
