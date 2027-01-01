@@ -90,6 +90,7 @@ list(APPEND SOURCE
     SwDevice.c
     UsbInterfaceIds.c
     WineFakeDlls.c
+    DiskSpaceSections.c
     testlist.c)
 
 add_executable(setupapi_apitest ${SOURCE})

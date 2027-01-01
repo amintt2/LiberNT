@@ -248,16 +248,16 @@
 @ stub -version=0x600+ PnpIsFileContentIntact
 @ stub -version=0x600+ PnpIsFilePnpDriver
 @ stub -version=0x600+ PnpRepairWindowsProtectedDriver
-@ stdcall SetupAddInstallSectionToDiskSpaceListA(long long long str ptr long)
-@ stub SetupAddInstallSectionToDiskSpaceListW
-@ stdcall -stub SetupAddSectionToDiskSpaceListA(long long long str long ptr long)
-@ stub SetupAddSectionToDiskSpaceListW
+@ stdcall SetupAddInstallSectionToDiskSpaceListA(ptr ptr ptr str ptr long)
+@ stdcall SetupAddInstallSectionToDiskSpaceListW(ptr ptr ptr wstr ptr long)
+@ stdcall SetupAddSectionToDiskSpaceListA(ptr ptr ptr str long ptr long)
+@ stdcall SetupAddSectionToDiskSpaceListW(ptr ptr ptr wstr long ptr long)
 @ stdcall SetupAddToDiskSpaceListA(long str int64 long ptr long)
 @ stdcall SetupAddToDiskSpaceListW(long wstr int64 long ptr long)
 @ stdcall SetupAddToSourceListA(long str)
 @ stdcall SetupAddToSourceListW(long wstr)
-@ stub SetupAdjustDiskSpaceListA
-@ stub SetupAdjustDiskSpaceListW
+@ stdcall SetupAdjustDiskSpaceListA(ptr str int64 ptr long)
+@ stdcall SetupAdjustDiskSpaceListW(ptr wstr int64 ptr long)
 @ stub SetupBackupErrorA
 @ stub SetupBackupErrorW
 @ stdcall SetupCancelTemporarySourceList()
@@ -482,8 +482,8 @@
 @ stdcall SetupGetNonInteractiveMode()
 @ stdcall SetupGetSourceFileLocationA(ptr ptr str ptr ptr long ptr)
 @ stdcall SetupGetSourceFileLocationW(ptr ptr wstr ptr ptr long ptr)
-@ stub SetupGetSourceFileSizeA
-@ stub SetupGetSourceFileSizeW
+@ stdcall SetupGetSourceFileSizeA(ptr ptr str str ptr long)
+@ stdcall SetupGetSourceFileSizeW(ptr ptr wstr wstr ptr long)
 @ stdcall SetupGetSourceInfoA(ptr long long ptr long ptr)
 @ stdcall SetupGetSourceInfoW(ptr long long ptr long ptr)
 @ stdcall SetupGetStringFieldA(ptr long ptr long ptr)
@@ -559,14 +559,14 @@
 @ stdcall SetupQueueRenameW(long wstr wstr wstr wstr)
 @ stub SetupRemoveFileLogEntryA
 @ stub SetupRemoveFileLogEntryW
-@ stub SetupRemoveFromDiskSpaceListA
-@ stub SetupRemoveFromDiskSpaceListW
+@ stdcall SetupRemoveFromDiskSpaceListA(ptr str long ptr long)
+@ stdcall SetupRemoveFromDiskSpaceListW(ptr wstr long ptr long)
 @ stdcall SetupRemoveFromSourceListA(long str)
 @ stdcall SetupRemoveFromSourceListW(long wstr)
-@ stub SetupRemoveInstallSectionFromDiskSpaceListA
-@ stub SetupRemoveInstallSectionFromDiskSpaceListW
-@ stub SetupRemoveSectionFromDiskSpaceListA
-@ stub SetupRemoveSectionFromDiskSpaceListW
+@ stdcall SetupRemoveInstallSectionFromDiskSpaceListA(ptr ptr ptr str ptr long)
+@ stdcall SetupRemoveInstallSectionFromDiskSpaceListW(ptr ptr ptr wstr ptr long)
+@ stdcall SetupRemoveSectionFromDiskSpaceListA(ptr ptr ptr str long ptr long)
+@ stdcall SetupRemoveSectionFromDiskSpaceListW(ptr ptr ptr wstr long ptr long)
 @ stdcall SetupRenameErrorA(long str str str long long)
 @ stdcall SetupRenameErrorW(long wstr wstr wstr long long)
 @ stdcall SetupScanFileQueue(long long long ptr ptr ptr) SetupScanFileQueueA
