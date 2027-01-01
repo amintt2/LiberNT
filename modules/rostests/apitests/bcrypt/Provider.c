@@ -196,9 +196,38 @@ static void TestFips(void)
     ok(Error == ERROR_SUCCESS, "The private key was not deleted: %ld\n", Error);
 }
 
+/* Not declared in the public headers. Only calls that cannot register anything, so that a real PC stays as it is. */
+static void TestRegister(void)
+{
+    typedef NTSTATUS (WINAPI *REGISTER_PROVIDER)(PCWSTR, ULONG, PVOID);
+    REGISTER_PROVIDER Register = (REGISTER_PROVIDER)GetProcAddress(GetModuleHandleW(L"bcrypt.dll"),
+                                                                   "BCryptRegisterProvider");
+    WCHAR Name[64];
+    ULONG_PTR Registration[8] = { 0 };
+    PCRYPT_PROVIDER_REG Found = NULL;
+    NTSTATUS Status;
+    ULONG Size = 0;
+
+    if (!Register)
+    {
+        skip("BCryptRegisterProvider is not exported\n");
+        return;
+    }
+    swprintf(Name, _countof(Name), L"LiberNT Test Provider %lu", GetCurrentProcessId());
+    Status = Register(NULL, 0, Registration);
+    ok(Status == STATUS_INVALID_PARAMETER, "No name: 0x%08lx\n", Status);
+    Status = Register(Name, 0, NULL);
+    ok(Status == STATUS_INVALID_PARAMETER, "No registration: 0x%08lx\n", Status);
+    Status = BCryptQueryProviderRegistration(Name, CRYPT_UM, 0, &Size, &Found);
+    ok(Status != STATUS_SUCCESS, "A provider that nobody registered was found\n");
+    if (Status == STATUS_SUCCESS)
+        BCryptFreeBuffer(Found);
+}
+
 START_TEST(Provider)
 {
     TestOpen();
+    TestRegister();
     TestRandom();
     TestFips();
     TestSizeQueries();

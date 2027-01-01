@@ -526,7 +526,13 @@ void WINAPI BCryptFreeBuffer( void *buffer )
 NTSTATUS WINAPI BCryptRegisterProvider( const WCHAR *provider, ULONG flags, CRYPT_PROVIDER_REG *reg )
 {
     FIXME( "%s, %#lx, %p: stub\n", debugstr_w(provider), flags, reg );
+#ifdef __LIBERNT__
+    /* INFO_NEEDED: no public page names the errors; nothing is registered, so it must not say so */
+    if (!provider || !*provider || !reg) return STATUS_INVALID_PARAMETER;
+    return STATUS_NOT_IMPLEMENTED;
+#else
     return STATUS_SUCCESS;
+#endif
 }
 
 NTSTATUS WINAPI BCryptUnregisterProvider( const WCHAR *provider )
