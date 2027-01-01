@@ -299,6 +299,43 @@ static void TestClaims(AUTHZ_CLIENT_CONTEXT_HANDLE Context)
     free(Back);
 }
 
+/* A condition has to see the attributes that the token itself carries */
+static void TestLocalAttributes(HANDLE Token, AUTHZ_CLIENT_CONTEXT_HANDLE Context)
+{
+    AUTHZ_SECURITY_ATTRIBUTE_OPERATION Operation = AUTHZ_SECURITY_ATTRIBUTE_OPERATION_ADD;
+    ULONG64 Number = 1;
+    AUTHZ_SECURITY_ATTRIBUTE_V1 Attribute = {L"ApitestLevel", AUTHZ_SECURITY_ATTRIBUTE_TYPE_UINT64, 0, 0, 1};
+    AUTHZ_SECURITY_ATTRIBUTES_INFORMATION Information = {AUTHZ_SECURITY_ATTRIBUTES_INFORMATION_VERSION_V1, 0, 1};
+    PAUTHZ_SECURITY_ATTRIBUTES_INFORMATION Back;
+    PULONG Own;
+    DWORD Size = 0;
+
+    GetTokenInformation(Token, TokenSecurityAttributes, NULL, 0, &Size);
+    Own = calloc(1, Size + 2 * sizeof(ULONG));
+    if (!GetTokenInformation(Token, TokenSecurityAttributes, Own, Size, &Size))
+    {
+        skip("the token does not tell its attributes: %lu\n", GetLastError());
+        free(Own);
+        return;
+    }
+    Back = Query(Context, AuthzContextInfoSecurityAttributes);
+    if (Back)
+        ok(Back->AttributeCount == Own[1], "%lu attributes, the token has %lu\n", Back->AttributeCount, Own[1]);
+    free(Back);
+    free(Own);
+
+    CHECK(Context, L"O:SYG:SYD:(XA;;0x4;;;WD;(Exists ApitestLevel))", 4, ERROR_ACCESS_DENIED, 0);
+    CHECK(Context, L"O:SYG:SYD:(XA;;0x4;;;WD;(Not_Exists ApitestLevel))", 4, ERROR_SUCCESS, 4);
+    Attribute.Values.pUint64 = &Number;
+    Information.Attribute.pAttributeV1 = &Attribute;
+    ok(AuthzModifySecurityAttributes(Context, &Operation, &Information), "add: %lu\n", GetLastError());
+    CHECK(Context, L"O:SYG:SYD:(XA;;0x4;;;WD;(Exists ApitestLevel))", 4, ERROR_SUCCESS, 4);
+    CHECK(Context, L"O:SYG:SYD:(XD;;0x4;;;WD;(Exists ApitestLevel))(A;;0x4;;;WD)", 4, ERROR_ACCESS_DENIED, 0);
+    CHECK(Context, L"O:SYG:SYD:(XA;;0x4;;;WD;(Not_Exists ApitestLevel))", 4, ERROR_ACCESS_DENIED, 0);
+    Operation = AUTHZ_SECURITY_ATTRIBUTE_OPERATION_DELETE;
+    ok(AuthzModifySecurityAttributes(Context, &Operation, &Information), "delete: %lu\n", GetLastError());
+}
+
 static BOOL CALLBACK ComputeGroups(AUTHZ_CLIENT_CONTEXT_HANDLE Context, PVOID Arguments, PSID_AND_ATTRIBUTES *Sids,
                                    PDWORD Count, PSID_AND_ATTRIBUTES *RestrictedSids, PDWORD RestrictedCount)
 {
@@ -432,6 +469,7 @@ START_TEST(AccessCheck)
     free(User);
     TestCache(Context);
     TestClaims(Context);
+    TestLocalAttributes(Token, Context);
     TestDynamicGroups(Token);
     TestPolicyChange();
     TestEventSource();

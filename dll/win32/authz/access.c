@@ -74,7 +74,8 @@ typedef enum _AUTHZP_OPERAND_KIND
     AuthzpOperandLiteral,
     AuthzpOperandAttribute,
     AuthzpOperandResource,
-    AuthzpOperandMissing
+    AuthzpOperandMissing,
+    AuthzpOperandUnknown
 } AUTHZP_OPERAND_KIND;
 
 typedef struct _AUTHZP_OPERAND
@@ -741,8 +742,9 @@ AuthzpRelation(
     LONG Order;
 
     if (Left->Kind == AuthzpOperandTruth || Left->Kind == AuthzpOperandLiteral ||
-        Left->Kind == AuthzpOperandMissing || Right->Kind == AuthzpOperandTruth ||
-        Right->Kind == AuthzpOperandMissing)
+        Left->Kind == AuthzpOperandMissing || Left->Kind == AuthzpOperandUnknown ||
+        Right->Kind == AuthzpOperandTruth || Right->Kind == AuthzpOperandMissing ||
+        Right->Kind == AuthzpOperandUnknown)
     {
         return AuthzpUnknown;
     }
@@ -837,6 +839,8 @@ AuthzpEvaluateExpression(
                     switch (Token)
                     {
                         case 0xF8:
+                            if (Check->Context->LocalAttributesUnknown)
+                                Result.Kind = AuthzpOperandUnknown;
                             AuthzpFindAttribute(&Check->Context->LocalAttributes, Data + Offset, Size, Deny, &Result);
                             break;
                         case 0xF9:
