@@ -47,6 +47,27 @@ BEGIN
     CONTROL "", IDC_TAB, "SysTabControl32", 0x0, 7, 50, 246, 190
 END
 
+IDD_CERTIFICATE DIALOGEX 0, 0, 300, 204
+STYLE DS_SHELLFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Connessione desktop remoto"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "Impossibile verificare l'identità del computer remoto. Connettersi comunque?", IDC_STATIC, 7, 7, 286, 18
+    LTEXT "", IDC_CERT_PROBLEMS, 7, 28, 286, 40, SS_NOPREFIX
+    LTEXT "Computer:", IDC_STATIC, 7, 74, 85, 8
+    EDITTEXT IDC_CERT_COMPUTER, 94, 74, 199, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    LTEXT "Nome nel certificato:", IDC_STATIC, 7, 87, 85, 8
+    EDITTEXT IDC_CERT_NAME, 94, 87, 199, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    LTEXT "Rilasciato da:", IDC_STATIC, 7, 100, 85, 8
+    EDITTEXT IDC_CERT_ISSUER, 94, 100, 199, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    LTEXT "Impronta digitale (SHA-256):", IDC_STATIC, 7, 113, 85, 8
+    EDITTEXT IDC_CERT_FINGERPRINT, 94, 113, 199, 20, ES_READONLY | ES_MULTILINE | NOT WS_BORDER
+    LTEXT "In caso di dubbio, chiedere a chi gestisce il computer remoto se questa impronta digitale è corretta. Qualcun altro potrebbe fingersi questo computer.", IDC_STATIC, 7, 138, 286, 26
+    AUTOCHECKBOX "&Non chiedere più per questo computer", IDC_CERT_REMEMBER, 7, 168, 286, 10
+    PUSHBUTTON "C&onnetti", IDYES, 183, 183, 53, 14
+    DEFPUSHBUTTON "Annulla", IDCANCEL, 240, 183, 53, 14
+END
+
 STRINGTABLE
 BEGIN
     IDS_TAB_GENERAL "Generale"
@@ -61,4 +82,9 @@ BEGIN
     IDS_BROWSESERVER "<Cerca...>"
     IDS_HEADERTEXT1 "Desktop Remoto"
     IDS_HEADERTEXT2 "Connessione"
+    IDS_CERT_UNKNOWN_ISSUER "- Questo computer non sa chi ha rilasciato il certificato."
+    IDS_CERT_OTHER_NAME "- Il certificato è stato creato per un altro computer."
+    IDS_CERT_OUT_OF_DATE "- Il certificato è scaduto o non è ancora valido."
+    IDS_CERT_OTHER_USAGE "- Il certificato non è stato creato per le connessioni remote."
+    IDS_CERT_REFUSED "Il certificato di %s è bloccato, revocato o danneggiato. Per proteggere l'utente, la connessione non è stata stabilita."
 END

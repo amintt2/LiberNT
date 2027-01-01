@@ -11,6 +11,7 @@
 #define IDD_CONNECTDIALOG            101
 #define IDD_GENERAL                  105
 #define IDD_DISPLAY                  107
+#define IDD_CERTIFICATE              108
 #define IDC_TAB                      1003
 #define IDC_SERVERCOMBO              1007
 #define IDC_SAVE                     1008
@@ -26,6 +27,13 @@
 #define IDC_REMICON    1018
 #define IDC_COLORSICON 1019
 #define IDC_COLORIMAGE 1020
+
+#define IDC_CERT_PROBLEMS    1030
+#define IDC_CERT_COMPUTER    1031
+#define IDC_CERT_NAME        1032
+#define IDC_CERT_ISSUER      1033
+#define IDC_CERT_FINGERPRINT 1034
+#define IDC_CERT_REMEMBER    1035
 
 #define IDB_HEADER 1100
 #define IDB_SPECT  1101
@@ -43,3 +51,9 @@
 #define IDS_BROWSESERVER 3008
 #define IDS_HEADERTEXT1  3009
 #define IDS_HEADERTEXT2  3010
+
+#define IDS_CERT_UNKNOWN_ISSUER 3020
+#define IDS_CERT_OTHER_NAME     3021
+#define IDS_CERT_OUT_OF_DATE    3022
+#define IDS_CERT_OTHER_USAGE    3023
+#define IDS_CERT_REFUSED        3024

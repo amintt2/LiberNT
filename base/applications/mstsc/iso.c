@@ -311,8 +311,13 @@ iso_connect(char *server, char *username, char *domain, char *password,
 #ifdef WITH_SSL
 			if (!tcp_tls_connect())
 			{
+				RD_BOOL refused = tcp_tls_server_refused();
+
 				/* failed to connect using cssp, let retry with plain TLS */
 				tcp_disconnect();
+				/* without TLS nobody would check the server */
+				if (refused)
+					return False;
 				neg_proto = PROTOCOL_RDP;
 				goto retry;
 			}
