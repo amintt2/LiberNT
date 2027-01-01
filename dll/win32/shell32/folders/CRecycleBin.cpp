@@ -1297,6 +1297,25 @@ TRASH_TrashFile(LPCWSTR wszPath)
     return DeleteFileToRecycleBin(wszPath);
 }
 
+/* Moves the item to the recycle bin or leaves it as it is: this function never deletes */
+EXTERN_C DWORD
+SHELL32_RecycleItem(PCWSTR Path)
+{
+    DWORD Attributes = GetFileAttributesW(Path), Error;
+
+    if (Attributes == INVALID_FILE_ATTRIBUTES)
+        return GetLastError();
+    if (!TRASH_CanTrashFile(Path))
+        return ERROR_NOT_SUPPORTED;
+    if (!TRASH_TrashFile(Path))
+    {
+        Error = GetLastError();
+        return Error ? Error : ERROR_GEN_FAILURE;
+    }
+    SHChangeNotify(Attributes & FILE_ATTRIBUTE_DIRECTORY ? SHCNE_RMDIR : SHCNE_DELETE, SHCNF_PATHW, Path, NULL);
+    return ERROR_SUCCESS;
+}
+
 static void TRASH_PlayEmptyRecycleBinSound()
 {
     CRegKey regKey;

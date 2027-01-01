@@ -1,0 +1,19 @@
+HKCR
+{
+	NoRemove CLSID
+	{
+		ForceRemove {4234d49b-0245-4df3-b780-3893943456e1} = s 'Applications'
+		{
+			val LocalizedString = e '@%%SystemRoot%%\system32\windows.storage.dll,-403'
+			DefaultIcon = e '%%SystemRoot%%\system32\shell32.dll,-20'
+			InprocServer32 = s '%MODULE%'
+			{
+				val ThreadingModel = s 'Apartment'
+			}
+			'ShellFolder'
+			{
+				val 'Attributes' = d '&H20100000'
+			}
+		}
+	}
+}

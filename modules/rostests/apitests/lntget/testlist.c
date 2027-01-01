@@ -1,6 +1,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_add(void);
 extern void func_agreements(void);
 extern void func_dependency(void);
 extern void func_dependencyagreements(void);
@@ -24,6 +25,7 @@ extern void func_wix(void);
 
 const struct test winetest_testlist[] =
 {
+    { "add", func_add },
     { "agreements", func_agreements },
     { "dependency", func_dependency },
     { "dependencyagreements", func_dependencyagreements },

@@ -14,7 +14,9 @@
 #include "hash.hpp"
 #include "installer.hpp"
 #include "manifest.hpp"
+#include "places.hpp"
 #include "details.hpp"
+#include "dropped.hpp"
 #include "gui.hpp"
 #include "source.hpp"
 #include "util.hpp"
@@ -58,6 +60,7 @@ void PrintHelp()
         "  lntget list [[-q] <query>] [--id|--name <value>] [-e] [-n <count>]\n"
         "  lntget upgrade [[-q] <query>] [--id <id>] [-e] [-v <version>] [--all] [--silent|--interactive]\n"
         "  lntget uninstall <query> [--id <id>] [--name <name>] [--product-code <code>] [-e] [--silent|--interactive]\n"
+        "  lntget add <file.exe|file.zip> [--program <path in the archive>]\n"
         "  lntget source list|update|import <source2.msix>\n"
         "  lntget gui [[-q] <query>]\n"
         "  lntget selftest\n\n"
@@ -78,7 +81,7 @@ void PrintHelp()
         "  --scope <scope>           user or machine\n"
         "  --locale <locale>         Require an installer locale\n"
         "  -d, --download-directory <p>\n"
-        "                            Store the verified installer in p\n"
+        "                            Store the verified installer in p; never replaces a file\n"
         "  -h, --silent              Run with silent installer switches\n"
         "  -i, --interactive         Run interactively\n"
         "  --disable-interactivity   Never prompt for user input\n"
@@ -393,6 +396,14 @@ Status DownloadOrInstallCommand(SourceManager &source, const CommandOptions &opt
     if (!status)
         return status;
     PrintPackage(package, manifest, installer);
+    std::wstring path, target;
+    if (options.hasDownloadDirectory)
+    {
+        bool present = false;
+        status = FindDownloadTarget(installer, options.downloadDirectory, target, present);
+        if (!status)
+            return status;
+    }
     if (install)
     {
         status = InstallPackageDependencies(source, installer, selection);
@@ -401,14 +412,15 @@ Status DownloadOrInstallCommand(SourceManager &source, const CommandOptions &opt
     }
 
     InstallerService service;
-    std::wstring path;
-    status = service.Download(package, installer, options.hasDownloadDirectory ? &options.downloadDirectory : nullptr, path);
+    status = options.hasDownloadDirectory ? service.DownloadTo(package, installer, options.downloadDirectory, install, path, target) :
+                                            service.Download(package, installer, path);
     if (!status)
         return status;
-    std::printf("Installer downloaded to: %s\n", Utf8FromWide(path).c_str());
+    const std::string stored = Utf8FromWide(options.hasDownloadDirectory ? target : path);
+    std::printf("Installer downloaded to: %s\n", stored.c_str());
     if (!install)
     {
-        std::printf("LNTGET_DOWNLOAD_DONE id=%s path=%s\n", package.id.c_str(), Utf8FromWide(path).c_str());
+        std::printf("LNTGET_DOWNLOAD_DONE id=%s path=%s\n", package.id.c_str(), stored.c_str());
         return Status::Ok();
     }
 
@@ -576,7 +588,11 @@ Status UninstallCommand(SourceManager &source, const CommandOptions &options)
     if (!status)
         return status;
     std::vector<InstalledPackage> packages;
-    CollectInstalled(source, packages);
+    /* A product code names an entry of this PC, so the online index is not asked */
+    if (options.field == SearchField::ProductCode)
+        CollectInstalledPackages(nullptr, packages);
+    else
+        CollectInstalled(source, packages);
     InstalledGroup group;
     status = SelectInstalledGroup(GroupInstalled(packages, options), group);
     if (!status)
@@ -694,6 +710,12 @@ Status SelfTestCommand()
     status = RunPortableSelfTests();
     if (!status)
         return status;
+    status = RunPlacesSelfTests();
+    if (!status)
+        return status;
+    status = RunDroppedSelfTests();
+    if (!status)
+        return status;
     status = RunHttpSelfTests();
     if (!status)
         return status;
@@ -743,6 +765,14 @@ int Main(const std::vector<std::string> &arguments)
     }
     if (arguments[1] == "selftest")
         return Report(SelfTestCommand());
+    if (arguments[1] == "add")
+    {
+        if (arguments.size() == 3)
+            return Report(AddProgram(WideFromUtf8(arguments[2]), std::wstring()));
+        if (arguments.size() == 5 && arguments[3] == "--program")
+            return Report(AddProgram(WideFromUtf8(arguments[2]), WideFromUtf8(arguments[4])));
+        return Report(Status::Fail(ERROR_INVALID_PARAMETER, "usage: lntget add <file.exe|file.zip> [--program <path in the archive>]"));
+    }
 
     SourceManager source;
     if (arguments[1] == "source")

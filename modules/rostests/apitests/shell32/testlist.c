@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <wine/test.h>
 
+extern void func_AppsFolder(void);
 extern void func_WindowPropertyStore(void);
 extern void func_AddCommas(void);
 extern void func_AssocCreateElement(void);
@@ -193,6 +194,7 @@ extern void func_ShellMiscFunctions(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AppsFolder", func_AppsFolder },
     { "LargeFileSize", func_LargeFileSize },
     { "ProgressDialog", func_ProgressDialog },
     { "DeleteJunction", func_DeleteJunction },

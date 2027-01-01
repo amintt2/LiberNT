@@ -82,3 +82,6 @@ add_executable(explorer_version_string t_version_string.cpp version_string.inc)
 target_include_directories(explorer_version_string PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_options(explorer_version_string PRIVATE -Wall -Wextra -Werror -fshort-wchar)
 add_test(NAME explorer.version_string COMMAND explorer_version_string)
+
+host_c_test(NAME explorer.zone_mark SOURCE t_zone_mark.c
+    DEFINES __u_char_defined _SYS_SELECT_H __timeval_defined)

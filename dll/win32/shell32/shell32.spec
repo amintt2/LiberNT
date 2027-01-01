@@ -672,6 +672,7 @@
 @ cdecl IDataObject_Constructor(ptr ptr ptr long long ptr)
 @ cdecl IsDriveFloppyW(wstr)
 @ cdecl SHELL32_GetItemOverlay(ptr ptr ptr ptr long)
+@ cdecl SHELL32_RecycleItem(wstr)
 @ cdecl SHELL_SingleFileOperation(ptr long wstr wstr long ptr)
 @ cdecl CFSDropTarget_CreateInstance(ptr ptr ptr)
 @ cdecl SHELL_ShowItemIDListProperties(ptr)

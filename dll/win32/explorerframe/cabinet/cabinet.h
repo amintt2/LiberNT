@@ -25,6 +25,7 @@
 #endif
 
 #include "bands.h"
+#include "preview.h"
 
 #define CABINET_CLASS L"CabinetWClass"
 #define CABINET_MAX_TABS 32
@@ -205,19 +206,18 @@ private:
     void RunPendingSearch(CabinetTab *tab);
     void RefreshAllViews();
     void SetPane(BOOL details, BOOL preview);
-    void ClearPreview();
     void UpdatePreview();
+    BOOL ShowPreview(CCabinetPreview &preview, IShellItem *item, PCIDLIST_ABSOLUTE pidl, DWORD count);
+    IShellItem *SelectedItem(DWORD *count);
+    HWND ViewList();
+    void OpenQuickLook();
+    void CloseQuickLook();
+    BOOL TranslateQuickLook(const MSG *msg);
     void PlacePanes();
     void PlaceStatusParts();
     void PaintStatus(HDC dc);
     static LRESULT CALLBACK StatusProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR data);
     void PaintDropButton(NMTBCUSTOMDRAW *draw, const CabinetPalette &palette);
-    void ShowPreviewMessage(UINT id);
-    BOOL ShowPreviewHandler(IShellItem *item, PCWSTR path);
-    BOOL ShowPreviewThumbnail(IShellItem *item);
-    BOOL ShowPreviewImage(PCWSTR path);
-    BOOL ShowPreviewText(PCWSTR path);
-    void SetPreviewBitmap(HBITMAP bitmap);
     void SyncTabs();
     void MoveTab(int from, int to);
     void FocusView();
@@ -298,10 +298,8 @@ private:
     HWND m_DetailsIcon;
     HWND m_DetailsName;
     HWND m_DetailsList;
-    HWND m_PreviewHost;
-    HWND m_PreviewText;
-    HWND m_PreviewImage;
-    HWND m_PreviewLabel;
+    CCabinetPreview m_Preview;
+    CCabinetQuickLook m_QuickLook;
     HIMAGELIST m_Images[9];
     HFONT m_Font;
     HFONT m_TitleFont;
@@ -355,9 +353,8 @@ private:
     RECT m_PaneRect;
     BOOL m_DetailsPane;
     BOOL m_PreviewPane;
-    IPreviewHandler *m_PreviewHandler;
-    HBITMAP m_PreviewBitmap;
-    PIDLIST_ABSOLUTE m_PreviewPidl;
+    BOOL m_TypeAhead;
+    DWORD m_TypeAheadTime;
     HICON m_WindowIcons[2];
     HICON m_DetailsIconHandle;
     HBITMAP m_DetailsBitmap;

@@ -34,12 +34,14 @@
 #define WM_CABINET_FOCUSVIEW (WM_APP + 3)
 #define WM_CABINET_PINS (WM_APP + 5)
 #define WM_CABINET_DRIVES (WM_APP + 6)
+#define WM_CABINET_PREVIEW (WM_APP + 7)
 #define CABINET_QUICK_ACCESS L"shell:::{679F85CB-0220-4080-B29B-5540CC05AAB6}"
 #define IDT_CABINET_STATUS 1
 #define IDT_CABINET_SEARCH 2
 #define IDT_CABINET_SELECTION 3
 #define IDT_CABINET_SELECTION_SIZE 4
 #define CABINET_SELECTION_IDLE_MS 200
+#define CABINET_TYPE_AHEAD_MS 450
 
 HINSTANCE
 CabinetModule()
@@ -158,10 +160,6 @@ CCabinetWindow::CCabinetWindow() :
     m_DetailsIcon(NULL),
     m_DetailsName(NULL),
     m_DetailsList(NULL),
-    m_PreviewHost(NULL),
-    m_PreviewText(NULL),
-    m_PreviewImage(NULL),
-    m_PreviewLabel(NULL),
     m_Font(NULL),
     m_TitleFont(NULL),
     m_IconFont(NULL),
@@ -191,9 +189,8 @@ CCabinetWindow::CCabinetWindow() :
     m_ViewWheelDelta(0),
     m_DetailsPane(FALSE),
     m_PreviewPane(FALSE),
-    m_PreviewHandler(NULL),
-    m_PreviewBitmap(NULL),
-    m_PreviewPidl(NULL),
+    m_TypeAhead(FALSE),
+    m_TypeAheadTime(0),
     m_WindowIcons(),
     m_DetailsIconHandle(NULL),
     m_DetailsBitmap(NULL),
@@ -229,7 +226,6 @@ CCabinetWindow::~CCabinetWindow()
             DestroyIcon(m_WindowIcons[i]);
     }
     CancelSelectionSize();
-    ClearPreview();
     if (m_DetailsIconHandle)
         DestroyIcon(m_DetailsIconHandle);
     if (m_DetailsBitmap)
@@ -550,16 +546,7 @@ CCabinetWindow::CreateBands()
         column.cx = Scale(190);
         ListView_InsertColumn(m_DetailsList, 1, &column);
     }
-    m_PreviewHost = CreateWindowExW(0, WC_STATICW, NULL, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0,
-                                    m_hwnd, NULL, g_hInstance, NULL);
-    m_PreviewText = CreateWindowExW(0, WC_EDITW, L"", WS_CHILD | WS_VSCROLL | ES_MULTILINE | ES_READONLY |
-                                    ES_AUTOVSCROLL, 0, 0, 0, 0, m_hwnd, NULL, g_hInstance, NULL);
-    m_PreviewImage = CreateWindowExW(0, WC_STATICW, NULL, WS_CHILD | SS_BITMAP | SS_CENTERIMAGE, 0, 0, 0, 0, m_hwnd,
-                                     NULL, g_hInstance, NULL);
-    m_PreviewLabel = CreateWindowExW(0, WC_STATICW, NULL, WS_CHILD | SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, 0, 0,
-                                     0, 0, m_hwnd, NULL, g_hInstance, NULL);
-    SendMessageW(m_PreviewText, WM_SETFONT, (WPARAM)m_Font, FALSE);
-    SendMessageW(m_PreviewLabel, WM_SETFONT, (WPARAM)m_Font, FALSE);
+    m_Preview.Create(m_hwnd, g_hInstance);
     ApplyFonts();
 }
 
@@ -631,13 +618,15 @@ void
 CCabinetWindow::ApplyFonts()
 {
     HWND toolbars[] = { m_NavBar, m_CommandBar, m_DetailsBar, m_ViewBar };
-    HWND text[] = { m_Status, m_DetailsType, m_DetailsList, m_PreviewText, m_PreviewLabel };
+    HWND text[] = { m_Status, m_DetailsType, m_DetailsList };
     HWND tree = m_NavigationWindow ? FindWindowExW(m_NavigationWindow, NULL, WC_TREEVIEWW, NULL) : NULL;
 
     for (UINT i = 0; i < _countof(toolbars); i++)
         SendMessageW(toolbars[i], WM_SETFONT, (WPARAM)m_IconFont, FALSE);
     for (UINT i = 0; i < _countof(text); i++)
         SendMessageW(text[i], WM_SETFONT, (WPARAM)m_Font, FALSE);
+    m_Preview.SetFont(m_Font);
+    m_QuickLook.SetFont(m_Font);
     SendMessageW(m_Status, SB_SETMINHEIGHT, 0, 0);
     SendMessageW(m_DetailsName, WM_SETFONT, (WPARAM)(m_TitleFont ? m_TitleFont : m_Font), FALSE);
     if (tree)
@@ -749,6 +738,8 @@ CCabinetWindow::ExtendFrame()
     CabinetGetPalette(&palette);
     dark = GetRValue(palette.Body) * 299 + GetGValue(palette.Body) * 587 + GetBValue(palette.Body) * 114 < 128000;
     DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    if (m_QuickLook.IsOpen())
+        DwmSetWindowAttribute(m_QuickLook.Hwnd(), DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 }
 
 BOOL
@@ -1321,108 +1312,7 @@ CCabinetWindow::PlacePanes()
         y += Scale(20) + Scale(16);
         MoveWindow(m_DetailsList, inner.left, y, inner.right - inner.left, max(0, (int)inner.bottom - y), TRUE);
     }
-    if (!preview)
-    {
-        ShowWindow(m_PreviewHost, SW_HIDE);
-        ShowWindow(m_PreviewText, SW_HIDE);
-        ShowWindow(m_PreviewImage, SW_HIDE);
-        ShowWindow(m_PreviewLabel, SW_HIDE);
-        return;
-    }
-    MoveWindow(m_PreviewHost, m_PaneRect.left, m_PaneRect.top, m_PaneRect.right - m_PaneRect.left,
-               m_PaneRect.bottom - m_PaneRect.top, TRUE);
-    MoveWindow(m_PreviewText, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, TRUE);
-    MoveWindow(m_PreviewImage, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, TRUE);
-    MoveWindow(m_PreviewLabel, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, TRUE);
-    if (m_PreviewHandler)
-    {
-        RECT client;
-        GetClientRect(m_PreviewHost, &client);
-        m_PreviewHandler->SetRect(&client);
-    }
-}
-
-static BOOL
-IsImageFile(PCWSTR path)
-{
-    PERCEIVED type = PERCEIVED_TYPE_UNSPECIFIED;
-    PERCEIVEDFLAG flags = 0;
-    PCWSTR extension = path ? PathFindExtensionW(path) : NULL;
-
-    return extension && extension[0] && SUCCEEDED(AssocGetPerceivedType(extension, &type, &flags, NULL)) &&
-           type == PERCEIVED_TYPE_IMAGE;
-}
-
-static HBITMAP
-CreateImageBitmap(PCWSTR path, UINT maxWidth, UINT maxHeight, COLORREF back)
-{
-    IWICImagingFactory *factory = NULL;
-    IWICBitmapDecoder *decoder = NULL;
-    IWICBitmapFrameDecode *frame = NULL;
-    IWICBitmapScaler *scaler = NULL;
-    IWICFormatConverter *converter = NULL;
-    UINT width = 0, height = 0;
-    HBITMAP bitmap = NULL, result = NULL;
-
-    if (!path || !maxWidth || !maxHeight ||
-        FAILED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARG(IWICImagingFactory, &factory))))
-        return NULL;
-    if (SUCCEEDED(factory->CreateDecoderFromFilename(path, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
-                                                     &decoder)) &&
-        SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(frame->GetSize(&width, &height)) && width && height)
-    {
-        if (width > maxWidth)
-        {
-            height = max(1u, (UINT)((ULONGLONG)height * maxWidth / width));
-            width = maxWidth;
-        }
-        if (height > maxHeight)
-        {
-            width = max(1u, (UINT)((ULONGLONG)width * maxHeight / height));
-            height = maxHeight;
-        }
-        if (SUCCEEDED(factory->CreateBitmapScaler(&scaler)) &&
-            SUCCEEDED(scaler->Initialize(frame, width, height, WICBitmapInterpolationModeFant)) &&
-            SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
-            SUCCEEDED(converter->Initialize(scaler, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, NULL, 0,
-                                            WICBitmapPaletteTypeCustom)))
-        {
-            BITMAPINFO info = { { sizeof(BITMAPINFOHEADER) } };
-            BYTE *bits = NULL;
-            info.bmiHeader.biWidth = (LONG)width;
-            info.bmiHeader.biHeight = -(LONG)height;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            bitmap = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
-            if (bitmap && SUCCEEDED(converter->CopyPixels(NULL, width * 4, width * height * 4, bits)))
-            {
-                for (UINT i = 0; i < width * height; i++)
-                {
-                    BYTE *pixel = bits + i * 4;
-                    UINT inverse = 255 - pixel[3];
-                    pixel[0] = (BYTE)(pixel[0] + GetBValue(back) * inverse / 255);
-                    pixel[1] = (BYTE)(pixel[1] + GetGValue(back) * inverse / 255);
-                    pixel[2] = (BYTE)(pixel[2] + GetRValue(back) * inverse / 255);
-                    pixel[3] = 255;
-                }
-                result = bitmap;
-                bitmap = NULL;
-            }
-        }
-    }
-    if (bitmap)
-        DeleteObject(bitmap);
-    if (converter)
-        converter->Release();
-    if (scaler)
-        scaler->Release();
-    if (frame)
-        frame->Release();
-    if (decoder)
-        decoder->Release();
-    factory->Release();
-    return result;
+    m_Preview.Place(&m_PaneRect, margin, preview);
 }
 
 static void
@@ -1467,7 +1357,7 @@ AddImageDetails(HWND list, PCWSTR path)
     double dpiX = 0.0, dpiY = 0.0;
     WCHAR text[64];
 
-    if (!IsImageFile(path) ||
+    if (!Cabinet_IsImageFile(path) ||
         FAILED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARG(IWICImagingFactory, &factory))))
         return;
@@ -1778,251 +1668,21 @@ CCabinetWindow::SetPane(BOOL details, BOOL preview)
     UpdatePreview();
 }
 
-void
-CCabinetWindow::ClearPreview()
+IShellItem *
+CCabinetWindow::SelectedItem(DWORD *count)
 {
-    if (m_PreviewHandler)
-    {
-        m_PreviewHandler->Unload();
-        m_PreviewHandler->Release();
-        m_PreviewHandler = NULL;
-    }
-    if (m_PreviewHost)
-        ShowWindow(m_PreviewHost, SW_HIDE);
-    if (m_PreviewText)
-    {
-        ShowWindow(m_PreviewText, SW_HIDE);
-        SetWindowTextW(m_PreviewText, L"");
-    }
-    if (m_PreviewLabel)
-        ShowWindow(m_PreviewLabel, SW_HIDE);
-    SetPreviewBitmap(NULL);
-    FreeIdList(&m_PreviewPidl);
-}
-
-void
-CCabinetWindow::SetPreviewBitmap(HBITMAP bitmap)
-{
-    HBITMAP old;
-
-    if (!m_PreviewImage)
-        return;
-    old = (HBITMAP)SendMessageW(m_PreviewImage, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)bitmap);
-    if (old && old != bitmap)
-        DeleteObject(old);
-    if (m_PreviewBitmap && m_PreviewBitmap != bitmap && m_PreviewBitmap != old)
-        DeleteObject(m_PreviewBitmap);
-    m_PreviewBitmap = bitmap;
-    ShowWindow(m_PreviewImage, bitmap && m_PreviewPane ? SW_SHOW : SW_HIDE);
-}
-
-void
-CCabinetWindow::ShowPreviewMessage(UINT id)
-{
-    WCHAR text[96];
-
-    LoadText(id, text, _countof(text));
-    SetWindowTextW(m_PreviewLabel, text);
-    ShowWindow(m_PreviewLabel, m_PreviewPane ? SW_SHOW : SW_HIDE);
-}
-
-BOOL
-CCabinetWindow::ShowPreviewHandler(IShellItem *item, PCWSTR path)
-{
-    WCHAR text[64];
-    DWORD length = _countof(text);
-    CLSID clsid;
-    IPreviewHandler *handler = NULL;
-    IInitializeWithStream *withStream = NULL;
-    IInitializeWithItem *withItem = NULL;
-    IInitializeWithFile *withFile = NULL;
-    HRESULT hr = E_NOINTERFACE;
-    RECT client;
-    PCWSTR extension = path ? PathFindExtensionW(path) : NULL;
-
-    if (!extension || !extension[0] ||
-        FAILED(AssocQueryStringW(ASSOCF_INIT_DEFAULTTOSTAR, ASSOCSTR_SHELLEXTENSION, extension,
-                                 L"{8895b1c6-b41f-4c1c-a562-0d564250836f}", text, &length)) ||
-        FAILED(CLSIDFromString(text, &clsid)) ||
-        FAILED(CoCreateInstance(clsid, NULL, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
-                                IID_PPV_ARG(IPreviewHandler, &handler))))
-        return FALSE;
-    if (SUCCEEDED(handler->QueryInterface(IID_PPV_ARG(IInitializeWithStream, &withStream))))
-    {
-        IStream *stream = NULL;
-        hr = SHCreateStreamOnFileEx(path, STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, NULL, &stream);
-        if (SUCCEEDED(hr))
-        {
-            hr = withStream->Initialize(stream, STGM_READ);
-            stream->Release();
-        }
-        withStream->Release();
-    }
-    else if (SUCCEEDED(handler->QueryInterface(IID_PPV_ARG(IInitializeWithItem, &withItem))))
-    {
-        hr = withItem->Initialize(item, STGM_READ);
-        withItem->Release();
-    }
-    else if (SUCCEEDED(handler->QueryInterface(IID_PPV_ARG(IInitializeWithFile, &withFile))))
-    {
-        hr = withFile->Initialize(path, STGM_READ);
-        withFile->Release();
-    }
-    if (FAILED(hr))
-    {
-        handler->Release();
-        return FALSE;
-    }
-    ShowWindow(m_PreviewHost, SW_SHOW);
-    PlacePanes();
-    GetClientRect(m_PreviewHost, &client);
-    if (FAILED(handler->SetWindow(m_PreviewHost, &client)) || FAILED(handler->DoPreview()))
-    {
-        handler->Unload();
-        handler->Release();
-        ShowWindow(m_PreviewHost, SW_HIDE);
-        return FALSE;
-    }
-    m_PreviewHandler = handler;
-    return TRUE;
-}
-
-BOOL
-CCabinetWindow::ShowPreviewThumbnail(IShellItem *item)
-{
-    IShellItemImageFactory *factory = NULL;
-    SIZE size;
-    HBITMAP bitmap = NULL;
-    HRESULT hr;
-
-    size.cx = max(m_PaneRect.right - m_PaneRect.left - Scale(20), Scale(64));
-    size.cy = max(m_PaneRect.bottom - m_PaneRect.top - Scale(20), Scale(64));
-    if (FAILED(item->QueryInterface(IID_PPV_ARG(IShellItemImageFactory, &factory))))
-        return FALSE;
-    hr = factory->GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &bitmap);
-    factory->Release();
-    if (FAILED(hr) || !bitmap)
-        return FALSE;
-    SetPreviewBitmap(bitmap);
-    return TRUE;
-}
-
-BOOL
-CCabinetWindow::ShowPreviewImage(PCWSTR path)
-{
-    HBITMAP bitmap;
-
-    if (!IsImageFile(path))
-        return FALSE;
-    bitmap = CreateImageBitmap(path, (UINT)max(m_PaneRect.right - m_PaneRect.left - Scale(20), Scale(64)),
-                               (UINT)max(m_PaneRect.bottom - m_PaneRect.top - Scale(20), Scale(64)),
-                               GetSysColor(COLOR_WINDOW));
-    if (!bitmap)
-        return FALSE;
-    SetPreviewBitmap(bitmap);
-    return TRUE;
-}
-
-BOOL
-CCabinetWindow::ShowPreviewText(PCWSTR path)
-{
-    PERCEIVED type = PERCEIVED_TYPE_UNSPECIFIED;
-    PERCEIVEDFLAG flags = 0;
-    HANDLE file;
-    BYTE *data;
-    DWORD read = 0;
-    PWSTR text = NULL, lines;
-    int count = 0, offset = 0, out = 0;
-    UINT codePage = CP_UTF8;
-    PCWSTR extension = path ? PathFindExtensionW(path) : NULL;
-
-    if (!extension || !extension[0] || FAILED(AssocGetPerceivedType(extension, &type, &flags, NULL)) ||
-        type != PERCEIVED_TYPE_TEXT)
-        return FALSE;
-    file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                       OPEN_EXISTING, 0, NULL);
-    if (file == INVALID_HANDLE_VALUE)
-        return FALSE;
-    data = (BYTE *)HeapAlloc(GetProcessHeap(), 0, 65536);
-    if (!data || !ReadFile(file, data, 65536, &read, NULL))
-    {
-        CloseHandle(file);
-        if (data)
-            HeapFree(GetProcessHeap(), 0, data);
-        return FALSE;
-    }
-    CloseHandle(file);
-    if (read >= 2 && data[0] == 0xFF && data[1] == 0xFE)
-    {
-        count = (int)(read - 2) / (int)sizeof(WCHAR);
-        text = (PWSTR)HeapAlloc(GetProcessHeap(), 0, (count + 1) * sizeof(WCHAR));
-        if (text)
-        {
-            CopyMemory(text, data + 2, count * sizeof(WCHAR));
-            text[count] = UNICODE_NULL;
-        }
-    }
-    else
-    {
-        if (read >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF)
-            offset = 3;
-        else if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (LPCCH)data, (int)read, NULL, 0))
-            codePage = CP_ACP;
-        count = MultiByteToWideChar(codePage, 0, (LPCCH)data + offset, (int)read - offset, NULL, 0);
-        text = (PWSTR)HeapAlloc(GetProcessHeap(), 0, (count + 1) * sizeof(WCHAR));
-        if (text)
-        {
-            MultiByteToWideChar(codePage, 0, (LPCCH)data + offset, (int)read - offset, text, count);
-            text[count] = UNICODE_NULL;
-        }
-    }
-    HeapFree(GetProcessHeap(), 0, data);
-    if (!text)
-        return FALSE;
-    lines = (PWSTR)HeapAlloc(GetProcessHeap(), 0, (count * 2 + 1) * sizeof(WCHAR));
-    if (!lines)
-    {
-        HeapFree(GetProcessHeap(), 0, text);
-        return FALSE;
-    }
-    for (int i = 0; i < count && text[i]; i++)
-    {
-        if (text[i] == L'\n' && (i == 0 || text[i - 1] != L'\r'))
-            lines[out++] = L'\r';
-        lines[out++] = text[i];
-    }
-    lines[out] = UNICODE_NULL;
-    HeapFree(GetProcessHeap(), 0, text);
-    SetWindowTextW(m_PreviewText, lines);
-    HeapFree(GetProcessHeap(), 0, lines);
-    ShowWindow(m_PreviewText, SW_SHOW);
-    return TRUE;
-}
-
-void
-CCabinetWindow::UpdatePreview()
-{
-    IShellView *view = NULL;
+    IShellView *view = CurrentView();
     IFolderView *folderView = NULL;
     IShellItemArray *items = NULL;
     IShellItem *item = NULL;
-    PIDLIST_ABSOLUTE pidl = NULL;
-    DWORD count = 0;
-    SFGAOF attributes = 0;
-    PWSTR path = NULL;
 
-    if (!m_PreviewPane)
-    {
-        ClearPreview();
-        return;
-    }
-    view = CurrentView();
+    *count = 0;
     if (view && SUCCEEDED(view->QueryInterface(IID_PPV_ARG(IFolderView, &folderView))) &&
         SUCCEEDED(folderView->Items(SVGIO_SELECTION, IID_PPV_ARG(IShellItemArray, &items))))
     {
-        items->GetCount(&count);
-        if (count == 1)
-            items->GetItemAt(0, &item);
+        items->GetCount(count);
+        if (*count == 1 && FAILED(items->GetItemAt(0, &item)))
+            item = NULL;
     }
     if (items)
         items->Release();
@@ -2030,39 +1690,165 @@ CCabinetWindow::UpdatePreview()
         folderView->Release();
     if (view)
         view->Release();
+    return item;
+}
+
+HWND
+CCabinetWindow::ViewList()
+{
+    IShellView *view = CurrentView();
+    HWND window = NULL;
+
+    if (view)
+    {
+        if (FAILED(view->GetWindow(&window)))
+            window = NULL;
+        view->Release();
+    }
+    return window ? FindWindowExW(window, NULL, WC_LISTVIEWW, NULL) : NULL;
+}
+
+BOOL
+CCabinetWindow::ShowPreview(CCabinetPreview &preview, IShellItem *item, PCIDLIST_ABSOLUTE pidl, DWORD count)
+{
+    WCHAR text[96];
+
+    if (preview.Shows(pidl) || preview.Cancel())
+        return TRUE;
+    LoadText(count ? IDS_CAB_PREVIEW_NONE : IDS_CAB_PREVIEW_SELECT, text, _countof(text));
+    if (item && pidl)
+        return preview.Load(item, pidl, text);
+    preview.Clear();
+    preview.ShowMessage(text);
+    return TRUE;
+}
+
+void
+CCabinetWindow::UpdatePreview()
+{
+    PIDLIST_ABSOLUTE pidl = NULL;
+    IShellItem *item;
+    DWORD count;
+    BOOL complete = TRUE;
+
+    if (!m_PreviewPane)
+        m_Preview.Clear();
+    if (!m_PreviewPane && !m_QuickLook.IsOpen())
+        return;
+    item = SelectedItem(&count);
     if (item && FAILED(SHGetIDListFromObject(item, &pidl)))
         pidl = NULL;
-    if (pidl && m_PreviewPidl && ILIsEqual(pidl, m_PreviewPidl))
+    if (m_PreviewPane)
+        complete = ShowPreview(m_Preview, item, pidl, count);
+    if (m_QuickLook.IsOpen())
     {
-        ILFree(pidl);
+        PWSTR name = NULL;
+
+        if (!item || !pidl)
+            CloseQuickLook();
+        else
+        {
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &name)))
+                m_QuickLook.SetTitle(name);
+            CoTaskMemFree(name);
+            complete = ShowPreview(m_QuickLook.Preview(), item, pidl, count) && complete;
+            m_QuickLook.Reveal();
+        }
+    }
+    if (item)
         item->Release();
+    if (pidl)
+        ILFree(pidl);
+    if (!complete && m_hwnd)
+        PostMessageW(m_hwnd, WM_CABINET_PREVIEW, 0, 0);
+}
+
+void
+CCabinetWindow::OpenQuickLook()
+{
+    BOOL dark = FALSE;
+
+    if (!m_QuickLook.Create(m_hwnd, g_hInstance, m_Font, WM_CABINET_PREVIEW))
         return;
-    }
-    ClearPreview();
-    if (!item || !pidl)
+    if (SUCCEEDED(DwmGetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark))))
+        DwmSetWindowAttribute(m_QuickLook.Hwnd(), DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    UpdatePreview();
+}
+
+void
+CCabinetWindow::CloseQuickLook()
+{
+    BOOL active = m_QuickLook.Contains(GetFocus()) || GetActiveWindow() == m_QuickLook.Hwnd();
+
+    m_QuickLook.Close();
+    if (active)
+        PostMessageW(m_hwnd, WM_CABINET_FOCUSVIEW, 0, 0);
+}
+
+BOOL
+CCabinetWindow::TranslateQuickLook(const MSG *msg)
+{
+    BOOL inside = m_QuickLook.Contains(msg->hwnd), typing;
+    IShellItem *item;
+    DWORD count;
+    HWND list;
+    WCHAR letter;
+
+    if (msg->message != WM_KEYDOWN || GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0)
+        return FALSE;
+    list = ViewList();
+    if (!list || (!inside && msg->hwnd != list))
+        return FALSE;
+    switch (msg->wParam)
     {
-        ShowPreviewMessage(count ? IDS_CAB_PREVIEW_NONE : IDS_CAB_PREVIEW_SELECT);
-        if (pidl)
-            ILFree(pidl);
-        if (item)
-            item->Release();
-        return;
+        case VK_ESCAPE:
+            if (!m_QuickLook.IsOpen())
+                return FALSE;
+            CloseQuickLook();
+            return TRUE;
+        case VK_LEFT:
+        case VK_UP:
+        case VK_RIGHT:
+        case VK_DOWN:
+            if (!inside)
+                return FALSE;
+            SendMessageW(list, msg->message, msg->wParam, msg->lParam);
+            return TRUE;
+        case VK_SPACE:
+            break;
+        default:
+            letter = LOWORD(MapVirtualKeyW((UINT)msg->wParam, MAPVK_VK_TO_CHAR));
+            if (!inside && letter > L' ')
+            {
+                m_TypeAhead = TRUE;
+                m_TypeAheadTime = GetTickCount();
+            }
+            return FALSE;
     }
-    m_PreviewPidl = pidl;
-    item->GetAttributes(SFGAO_FOLDER | SFGAO_STREAM, &attributes);
-    if ((attributes & SFGAO_FOLDER) && !(attributes & SFGAO_STREAM))
-        ShowPreviewMessage(IDS_CAB_PREVIEW_NONE);
-    else
+    if (GetKeyState(VK_SHIFT) < 0)
+        return FALSE;
+    typing = !inside && m_TypeAhead && GetTickCount() - m_TypeAheadTime < CABINET_TYPE_AHEAD_MS;
+    m_TypeAhead = typing;
+    if (typing)
     {
-        if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
-            path = NULL;
-        if (!ShowPreviewHandler(item, path) && !ShowPreviewThumbnail(item) && !ShowPreviewImage(path) &&
-            !ShowPreviewText(path))
-            ShowPreviewMessage(IDS_CAB_PREVIEW_NONE);
-        if (path)
-            CoTaskMemFree(path);
+        m_TypeAheadTime = GetTickCount();
+        return FALSE;
     }
+    if (m_QuickLook.IsOpen())
+    {
+        if (!(HIWORD(msg->lParam) & KF_REPEAT))
+            CloseQuickLook();
+        return TRUE;
+    }
+    if (ListView_GetExtendedListViewStyle(list) & LVS_EX_CHECKBOXES)
+        return FALSE;
+    item = SelectedItem(&count);
+    if (!item)
+        return FALSE;
     item->Release();
+    if (!(HIWORD(msg->lParam) & KF_REPEAT))
+        OpenQuickLook();
+    return TRUE;
 }
 
 void
@@ -2547,14 +2333,16 @@ CCabinetWindow::LoadNavigationRoots()
     if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, NULL, IID_PPV_ARG(IShellItem, &item))))
         AppendNavigationRoot(item, expand);
     m_DriveOffset = m_NavigationRootCount - m_LocationStart;
-    count = m_NavigationRootCount + 2 < _countof(m_NavigationRoots)
-                ? QueryNavigationDrives(pins, _countof(m_NavigationRoots) - m_NavigationRootCount - 2)
+    count = m_NavigationRootCount + 3 < _countof(m_NavigationRoots)
+                ? QueryNavigationDrives(pins, _countof(m_NavigationRoots) - m_NavigationRootCount - 3)
                 : 0;
     for (UINT i = 0; i < count; i++)
         AppendNavigationRoot(pins[i], expand);
     m_DriveCount = m_NavigationRootCount - m_LocationStart - m_DriveOffset;
     if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_NetworkFolder, KF_FLAG_DEFAULT, NULL, IID_PPV_ARG(IShellItem, &item))))
         AppendNavigationRoot(item, expand);
+    if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, NULL, IID_PPV_ARG(IShellItem, &item))))
+        AppendNavigationRoot(item, 0);
     if (m_Spec &&
         SUCCEEDED(SHGetKnownFolderItem(FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, NULL, IID_PPV_ARG(IShellItem, &item))))
         AppendNavigationRoot(item, 0);
@@ -5292,6 +5080,8 @@ CCabinetWindow::TranslateAcceleratorMessage(MSG *msg)
     BOOL control = GetKeyState(VK_CONTROL) < 0, alt = GetKeyState(VK_MENU) < 0, shift = GetKeyState(VK_SHIFT) < 0;
     IShellView *view;
 
+    if (TranslateQuickLook(msg))
+        return TRUE;
     if (!m_hwnd || (msg->hwnd != m_hwnd && !IsChild(m_hwnd, msg->hwnd)))
         return FALSE;
     if (m_PinGesture.Tree && msg->message == WM_KEYDOWN && msg->wParam == VK_ESCAPE)
@@ -5820,8 +5610,7 @@ CCabinetWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                 SetBkMode((HDC)wParam, TRANSPARENT);
                 return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
             }
-            if ((HWND)lParam == m_PreviewText || (HWND)lParam == m_PreviewHost || (HWND)lParam == m_PreviewImage ||
-                (HWND)lParam == m_PreviewLabel || (HWND)lParam == m_DetailsIcon || (HWND)lParam == m_DetailsName)
+            if (m_Preview.Owns((HWND)lParam) || (HWND)lParam == m_DetailsIcon || (HWND)lParam == m_DetailsName)
             {
                 SetTextColor((HDC)wParam, GetSysColor(COLOR_WINDOWTEXT));
                 SetBkMode((HDC)wParam, TRANSPARENT);
@@ -5840,6 +5629,9 @@ CCabinetWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         case WM_CABINET_FOCUSVIEW:
             FocusView();
+            return 0;
+        case WM_CABINET_PREVIEW:
+            UpdatePreview();
             return 0;
         case WM_CABINET_PINS:
             ReloadNavigationPins();
@@ -5985,7 +5777,8 @@ CCabinetWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             for (int i = 0; i < m_TabCount; i++)
                 RevokeTab(&m_Tabs[i]);
             CancelSelectionSize();
-            ClearPreview();
+            m_QuickLook.Close();
+            m_Preview.Clear();
             if (m_ChangeNotify)
                 SHChangeNotifyDeregister(m_ChangeNotify);
             m_ChangeNotify = 0;

@@ -7,6 +7,7 @@
 
 #include <apitest.h>
 #include <windows.h>
+#include <shlobj.h>
 #include <strsafe.h>
 #include <string.h>
 #include <tlhelp32.h>
@@ -184,6 +185,11 @@ InstallerKept(PCWSTR Id)
     GetTempPathW(_countof(Temp), Temp);
     if (wcsstr(GetTool(), L"winget"))
         StringCchPrintfW(Pattern, _countof(Pattern), L"%sWinGet\\%s.*", Temp, Id);
+    else if (IsUserAnAdmin())
+    {
+        GetSystemWindowsDirectoryW(Temp, _countof(Temp));
+        StringCchPrintfW(Pattern, _countof(Pattern), L"%s\\LntGetCache\\%s", Temp, Id);
+    }
     else
         StringCchPrintfW(Pattern, _countof(Pattern), L"%slntget\\%s", Temp, Id);
     Find = FindFirstFileW(Pattern, &Data);
@@ -528,6 +534,25 @@ CountEntries(PCWSTR Directory, PWSTR Name, DWORD NameSize)
 }
 
 static BOOL
+FindFolder(PCWSTR Directory, PWSTR Path, DWORD PathSize)
+{
+    WCHAR Pattern[MAX_PATH];
+    WIN32_FIND_DATAW Data;
+    HANDLE Find;
+    BOOL Found = FALSE;
+
+    StringCchPrintfW(Pattern, _countof(Pattern), L"%s\\*", Directory);
+    Find = FindFirstFileW(Pattern, &Data);
+    if (Find == INVALID_HANDLE_VALUE)
+        return FALSE;
+    do
+        Found = (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && wcscmp(Data.cFileName, L".") && wcscmp(Data.cFileName, L"..");
+    while (!Found && FindNextFileW(Find, &Data));
+    FindClose(Find);
+    return Found && SUCCEEDED(StringCchPrintfW(Path, PathSize, L"%s\\%s", Directory, Data.cFileName));
+}
+
+static BOOL
 UserFileIntact(PCWSTR Path)
 {
     char Buffer[32] = "";
@@ -541,12 +566,119 @@ UserFileIntact(PCWSTR Path)
     return Read == 8 && !memcmp(Buffer, "settings", 8);
 }
 
+/* Only where nothing is, so that whatever this makes may be removed again */
+static BOOL
+MakeUserFile(PCWSTR Path)
+{
+    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    DWORD Written = 0;
+    BOOL Good;
+
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Good = WriteFile(File, "settings", 8, &Written, NULL) && Written == 8;
+    CloseHandle(File);
+    if (!Good)
+        DeleteFileW(Path);
+    return Good;
+}
+
+static BOOL
+IsFree(PCWSTR Path)
+{
+    return GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES &&
+           (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND);
+}
+
+static PWSTR
+UserPath(void)
+{
+    DWORD Size = 0;
+    PWSTR Value = NULL;
+
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Environment", L"Path", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, NULL, &Size) == ERROR_SUCCESS)
+        Value = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size);
+    if (Value && RegGetValueW(HKEY_CURRENT_USER, L"Environment", L"Path", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, Value, &Size) != ERROR_SUCCESS)
+    {
+        HeapFree(GetProcessHeap(), 0, Value);
+        Value = NULL;
+    }
+    return Value;
+}
+
+/* A file of the user is in the folder of the package, in one of its subfolders, and under the name of its command */
+static void
+TestUserFiles(const UPGRADE_PACKAGE *Package, PCWSTR Directory, PCWSTR Alias)
+{
+    WCHAR UserFile[MAX_PATH], Inner[MAX_PATH], Kept[MAX_PATH], Arguments[512], Version[64], Name[MAX_PATH] = L"";
+    BOOL UserMade, InnerMade = FALSE, AliasMade;
+    PWSTR Before = UserPath(), After;
+    DWORD ExitCode;
+
+    StringCchPrintfW(UserFile, _countof(UserFile), L"%s\\lntget-user.ini", Directory);
+    StringCchPrintfW(Kept, _countof(Kept), L"%s.old", Alias);
+    AliasMade = IsFree(Kept) && MakeUserFile(Alias);
+    if (!AliasMade)
+        skip("the name of the command cannot be taken: %lu\n", GetLastError());
+    if (InstallVersion(Package, Package->OldVersion))
+    {
+        ok(!AliasMade || UserFileIntact(Kept), "the install of %ls removed or changed the file named %ls\n", Package->Id, Alias);
+        UserMade = MakeUserFile(UserFile);
+        ok(UserMade, "cannot create %ls: %lu\n", UserFile, GetLastError());
+        /* fd comes in a folder of its own, which the removal once deleted with everything in it */
+        if (FindFolder(Directory, Inner, _countof(Inner)))
+        {
+            StringCchCatW(Inner, _countof(Inner), L"\\lntget-user.ini");
+            InnerMade = MakeUserFile(Inner);
+            ok(InnerMade, "cannot create %ls: %lu\n", Inner, GetLastError());
+        }
+
+        StringCchPrintfW(Arguments, _countof(Arguments),
+                         L"upgrade --id %s -e --source winget --silent --accept-package-agreements --disable-interactivity", Package->Id);
+        if (RunTool(Arguments, &ExitCode))
+            ok(ExitCode == 0, "upgrade %ls returned 0x%08lx:\n%s\n", Package->Id, ExitCode, Output);
+        ok(InstalledVersion(Package, Version, sizeof(Version)) && wcscmp(Version, Package->OldVersion) != 0,
+           "%ls is version '%ls' after the upgrade\n", Package->Id, Version);
+        ok(!UserMade || UserFileIntact(UserFile), "the upgrade of %ls removed or changed %ls\n", Package->Id, UserFile);
+        ok(!InnerMade || UserFileIntact(Inner), "the upgrade of %ls removed or changed %ls\n", Package->Id, Inner);
+        ok(GetFileAttributesW(Alias) != INVALID_FILE_ATTRIBUTES, "%ls is missing after the upgrade\n", Alias);
+
+        UninstallPackage(Package->Id);
+        ok(!InstalledVersion(Package, Version, sizeof(Version)), "%ls is still installed\n", Package->Id);
+        ok(IsFree(Alias), "%ls remains after the uninstall\n", Alias);
+        ok(!UserMade || UserFileIntact(UserFile), "the uninstall of %ls removed or changed %ls\n", Package->Id, UserFile);
+        ok(!InnerMade || UserFileIntact(Inner), "the uninstall of %ls removed or changed %ls\n", Package->Id, Inner);
+        ok(!AliasMade || UserFileIntact(Kept), "the uninstall of %ls removed or changed %ls\n", Package->Id, Kept);
+        After = UserPath();
+        ok(!Before || (After && !wcsncmp(After, Before, wcslen(Before))), "PATH was '%ls' and is '%ls'\n", Before, After);
+        if (After)
+            HeapFree(GetProcessHeap(), 0, After);
+
+        if (InnerMade)
+        {
+            DeleteFileW(Inner);
+            *wcsrchr(Inner, L'\\') = UNICODE_NULL;
+            ok(RemoveDirectoryW(Inner), "%ls holds more than the user file: %lu\n", Inner, GetLastError());
+        }
+        if (UserMade)
+        {
+            ok(CountEntries(Directory, Name, _countof(Name)) == 1 && !_wcsicmp(Name, L"lntget-user.ini"),
+               "%ls holds more than the user file after the uninstall (first entry '%ls')\n", Directory, Name);
+            DeleteFileW(UserFile);
+            RemoveDirectoryW(Directory);
+        }
+    }
+    if (AliasMade && UserFileIntact(Kept))
+        DeleteFileW(Kept);
+    else if (AliasMade && UserFileIntact(Alias))
+        DeleteFileW(Alias);
+    if (Before)
+        HeapFree(GetProcessHeap(), 0, Before);
+}
+
 START_TEST(portablefiles)
 {
-    WCHAR Directory[MAX_PATH], UserFile[MAX_PATH], Alias[MAX_PATH], Arguments[512], Version[64], Name[MAX_PATH];
-    const UPGRADE_PACKAGE *Package;
-    HANDLE File;
-    DWORD ExitCode, Written;
+    WCHAR Directory[MAX_PATH], Alias[MAX_PATH];
     ULONG i;
 
     if (PackagesInstalled())
@@ -559,37 +691,12 @@ START_TEST(portablefiles)
 
     for (i = 0; i < _countof(UpgradePackages); i++)
     {
-        Package = &UpgradePackages[i];
-        if (!InstallVersion(Package, Package->OldVersion))
-            return;
-        ExpandEnvironmentStringsW(Package->Directory, Directory, _countof(Directory));
-        ExpandEnvironmentStringsW(Package->Alias, Alias, _countof(Alias));
-        StringCchPrintfW(UserFile, _countof(UserFile), L"%s\\lntget-user.ini", Directory);
-        File = CreateFileW(UserFile, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-        ok(File != INVALID_HANDLE_VALUE, "cannot create %ls: %lu\n", UserFile, GetLastError());
-        if (File == INVALID_HANDLE_VALUE)
-            return;
-        WriteFile(File, "settings", 8, &Written, NULL);
-        CloseHandle(File);
-
-        StringCchPrintfW(Arguments, _countof(Arguments),
-                         L"upgrade --id %s -e --source winget --silent --accept-package-agreements --disable-interactivity", Package->Id);
-        if (RunTool(Arguments, &ExitCode))
-            ok(ExitCode == 0, "upgrade %ls returned 0x%08lx:\n%s\n", Package->Id, ExitCode, Output);
-        ok(InstalledVersion(Package, Version, sizeof(Version)) && wcscmp(Version, Package->OldVersion) != 0,
-           "%ls is version '%ls' after the upgrade\n", Package->Id, Version);
-        ok(UserFileIntact(UserFile), "the upgrade of %ls removed or changed %ls\n", Package->Id, UserFile);
-        ok(GetFileAttributesW(Alias) != INVALID_FILE_ATTRIBUTES, "%ls is missing after the upgrade\n", Alias);
-
-        UninstallPackage(Package->Id);
-        ok(!InstalledVersion(Package, Version, sizeof(Version)), "%ls is still installed\n", Package->Id);
-        ok(GetFileAttributesW(Alias) == INVALID_FILE_ATTRIBUTES, "%ls remains after the uninstall\n", Alias);
-        ok(UserFileIntact(UserFile), "the uninstall of %ls removed or changed %ls\n", Package->Id, UserFile);
-        Name[0] = L'\0';
-        ok(CountEntries(Directory, Name, _countof(Name)) == 1 && !_wcsicmp(Name, L"lntget-user.ini"),
-           "%ls holds more than the user file after the uninstall (first entry '%ls')\n", Directory, Name);
-        DeleteFileW(UserFile);
-        RemoveDirectoryW(Directory);
+        ExpandEnvironmentStringsW(UpgradePackages[i].Directory, Directory, _countof(Directory));
+        ExpandEnvironmentStringsW(UpgradePackages[i].Alias, Alias, _countof(Alias));
+        if (IsFree(Directory) && IsFree(Alias))
+            TestUserFiles(&UpgradePackages[i], Directory, Alias);
+        else
+            skip("%ls or %ls is already there\n", Directory, Alias);
     }
 }
 
@@ -696,6 +803,35 @@ START_TEST(agreements)
     }
 }
 
+static BOOL
+PutText(PCWSTR Path, PCSTR Text)
+{
+    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    DWORD Written = 0, Size = (DWORD)strlen(Text);
+    BOOL Done;
+
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Done = WriteFile(File, Text, Size, &Written, NULL) && Written == Size;
+    CloseHandle(File);
+    return Done;
+}
+
+static BOOL
+HoldsText(PCWSTR Path, PCSTR Text)
+{
+    HANDLE File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    char Data[64];
+    DWORD Read = 0;
+    BOOL Same;
+
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Same = ReadFile(File, Data, sizeof(Data), &Read, NULL) && Read == strlen(Text) && !memcmp(Data, Text, Read);
+    CloseHandle(File);
+    return Same;
+}
+
 static void
 RemoveDirectoryFiles(PCWSTR Directory)
 {
@@ -719,6 +855,78 @@ RemoveDirectoryFiles(PCWSTR Directory)
     RemoveDirectoryW(Directory);
 }
 
+/* A file of the user with the name of the installer, and files with the names of an unfinished download, stay.
+ * Both commands choose the architecture themselves, so that the install that must be refused is for this file. */
+static void
+TestOwnFiles(PCWSTR Temp)
+{
+    static const PCWSTR Commands[] =
+    {
+        L"download --id 7zip.7zip -e -s winget --installer-type wix -d \"%s\" --accept-package-agreements",
+        L"install --id 7zip.7zip -e -s winget --installer-type wix -h -d \"%s\" --accept-package-agreements --disable-interactivity",
+    };
+    WCHAR Directory[MAX_PATH], Installer[MAX_PATH], Partial[MAX_PATH], Length[MAX_PATH], Arguments[1024];
+    WIN32_FIND_DATAW Data;
+    HANDLE Find;
+    DWORD ExitCode;
+    UINT i;
+
+    if (wcsstr(GetTool(), L"winget"))
+        return;
+    StringCchPrintfW(Directory, _countof(Directory), L"%slntown%lu", Temp, GetCurrentProcessId());
+    if (!CreateDirectoryW(Directory, NULL))
+    {
+        ok(FALSE, "cannot create %ls: %lu\n", Directory, GetLastError());
+        return;
+    }
+    StringCchPrintfW(Arguments, _countof(Arguments), Commands[0], Directory);
+    if (RunTool(Arguments, &ExitCode))
+        ok(ExitCode == 0, "the first download returned 0x%08lx:\n%s\n", ExitCode, Output);
+    StringCchPrintfW(Installer, _countof(Installer), L"%s\\*.msi", Directory);
+    Find = FindFirstFileW(Installer, &Data);
+    if (Find == INVALID_HANDLE_VALUE)
+    {
+        ok(FALSE, "no installer was downloaded to %ls\n", Directory);
+        RemoveDirectoryFiles(Directory);
+        return;
+    }
+    FindClose(Find);
+    StringCchPrintfW(Installer, _countof(Installer), L"%s\\%s", Directory, Data.cFileName);
+    StringCchPrintfW(Partial, _countof(Partial), L"%s.partial", Installer);
+    StringCchPrintfW(Length, _countof(Length), L"%s.partial.length", Installer);
+    if (!PutText(Partial, "mine") || !PutText(Length, "4"))
+    {
+        ok(FALSE, "no files of the user: %lu\n", GetLastError());
+        RemoveDirectoryFiles(Directory);
+        return;
+    }
+    StringCchPrintfW(Arguments, _countof(Arguments), Commands[0], Directory);
+    if (RunTool(Arguments, &ExitCode))
+        ok(ExitCode == 0, "a second download returned 0x%08lx:\n%s\n", ExitCode, Output);
+    if (!DeleteFileW(Installer) || !PutText(Installer, "mine"))
+    {
+        ok(FALSE, "no file of the user: %lu\n", GetLastError());
+        RemoveDirectoryFiles(Directory);
+        return;
+    }
+    for (i = 0; i < _countof(Commands); i++)
+    {
+        StringCchPrintfW(Arguments, _countof(Arguments), Commands[i], Directory);
+        if (!RunTool(Arguments, &ExitCode))
+            continue;
+        ok(ExitCode != 0, "%u: a file of the user is no error:\n%s\n", i, Output);
+        ok(OutputContains(Installer), "%u: the file is not named:\n%s\n", i, Output);
+        ok(HoldsText(Installer, "mine"), "%u: the file of the user is replaced\n", i);
+    }
+    ok(!ArpHasDisplayName(WixPackage.DisplayName), "a refused installer was started\n");
+    ok(DeleteFileW(Installer), "the file of the user is gone: %lu\n", GetLastError());
+    StringCchPrintfW(Arguments, _countof(Arguments), Commands[0], Directory);
+    if (RunTool(Arguments, &ExitCode))
+        ok(ExitCode == 0 && GetFileAttributesW(Installer) != INVALID_FILE_ATTRIBUTES, "download returned 0x%08lx:\n%s\n", ExitCode, Output);
+    ok(HoldsText(Partial, "mine") && HoldsText(Length, "4"), "the other files of the user changed\n");
+    RemoveDirectoryFiles(Directory);
+}
+
 START_TEST(options)
 {
     WCHAR Temp[MAX_PATH], Directory[MAX_PATH], Pattern[MAX_PATH], Arguments[1024];
@@ -740,7 +948,11 @@ START_TEST(options)
 
     GetTempPathW(_countof(Temp), Temp);
     StringCchPrintfW(Directory, _countof(Directory), L"%slntopt%lu", Temp, GetCurrentProcessId());
-    ok(CreateDirectoryW(Directory, NULL), "cannot create %ls: %lu\n", Directory, GetLastError());
+    if (!CreateDirectoryW(Directory, NULL))
+    {
+        ok(FALSE, "cannot create %ls: %lu\n", Directory, GetLastError());
+        return;
+    }
     StringCchPrintfW(Arguments, _countof(Arguments),
                      L"download --id 7zip.7zip -e -s winget -a x64 --installer-type wix -d \"%s\" --accept-source-agreements --accept-package-agreements",
                      Directory);
@@ -753,6 +965,7 @@ START_TEST(options)
         if (Find != INVALID_HANDLE_VALUE)
             FindClose(Find);
     }
+    TestOwnFiles(Temp);
     StringCchPrintfW(Arguments, _countof(Arguments),
                      L"download --id 7zip.7zip -e -s winget -a arm64 --installer-type exe -d \"%s\" --accept-source-agreements --accept-package-agreements",
                      Directory);

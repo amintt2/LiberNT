@@ -10,6 +10,7 @@ list(APPEND SOURCE
     FilesNavCutRow.c
     FilesNavLane.c
     FilesQuickAccess.c
+    FilesQuickLook.c
     FilesRows.c
     FolderNavigation.c
     LaunchMonitor.c
