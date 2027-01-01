@@ -26,6 +26,7 @@ list(APPEND SOURCE
     RpcMisc.c
     RpcSsAllocate.c
     ServerRestart.c
+    SizeLimit.c
     TypePickling.c
     testlist.c
     ${CMAKE_CURRENT_BINARY_DIR}/embedded_c.c

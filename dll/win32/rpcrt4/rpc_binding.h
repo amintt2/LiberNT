@@ -109,6 +109,7 @@ typedef struct _RpcConnection
   /* The active interface bound to server. */
   RPC_SYNTAX_IDENTIFIER ActiveInterface;
 #ifdef __LIBERNT__
+  BOOL RequestTooLarge; /* the request just received, its data is gone */
   RpcContext *Contexts; /* set once by the bind, before the count */
   LONG ContextCount;
 #endif

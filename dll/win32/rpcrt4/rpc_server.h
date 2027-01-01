@@ -70,6 +70,9 @@ typedef struct _RpcServerInterface
   UINT Flags;
   UINT MaxCalls;
   UINT MaxRpcSize;
+#ifdef __LIBERNT__
+  BOOL NoMaxRpcSize; /* the server gave none */
+#endif
   RPC_IF_CALLBACK_FN* IfCallbackFn;
   LONG CurrentCalls; /* number of calls currently executing */
   /* set when unregistering interface to let the caller of
@@ -95,6 +98,9 @@ struct context_handle_list *RPCRT4_EnterDeferredCall(RpcDeferredCall *call);
 void RPCRT4_LeaveDeferredCall(RpcDeferredCall *call, struct context_handle_list *previous);
 RPC_STATUS RPCRT4_AnswerDeferredCall(RpcDeferredCall *call, RPC_MESSAGE *msg, RPC_STATUS fault);
 void RPCRT4_new_client(RpcConnection* conn);
+#ifdef __LIBERNT__
+ULONG RPCRT4_GetSizeLimit(RpcConnection *conn, const RpcPktHdr *hdr, ULONG size);
+#endif
 const struct protseq_ops *rpcrt4_get_protseq_ops(const char *protseq);
 
 void RPCRT4_destroy_all_protseqs(void);

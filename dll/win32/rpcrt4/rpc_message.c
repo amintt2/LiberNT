@@ -41,6 +41,7 @@
 #include "rpc_defs.h"
 #include "rpc_message.h"
 #include "rpc_assoc.h"
+#include "rpc_server.h"
 #include "ndr_stubless.h"
 #include "ncastatus.h"
 
@@ -1504,7 +1505,8 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
   ULONG buffer_length;
   ULONG auth_length = 0;
 #ifdef __LIBERNT__
-  ULONG hint;
+  ULONG hint, limit = 0;
+  BOOL too_large = FALSE;
 #endif
   unsigned char *auth_data = NULL;
   RpcPktHdr *CurrentHeader = NULL;
@@ -1608,6 +1610,17 @@ first_fragment:
       status = RPC_S_PROTOCOL_ERROR;
       goto fail;
     }
+    if (Connection->server && !too_large && buffer_length + data_length > limit) {
+      limit = RPCRT4_GetSizeLimit(Connection, *Header, buffer_length + data_length);
+      too_large = buffer_length + data_length > limit;
+      if (too_large && (*Header)->common.ptype != PKT_REQUEST) {
+        status = RPC_S_PROTOCOL_ERROR;
+        goto fail;
+      }
+    }
+    /* The rest is still read and verified, so that the client gets its answer, but not kept */
+    if (too_large)
+      buffer_length = 0;
     status = grow_buffer(pMsg, buffer_length + data_length, hint);
     if (status != RPC_S_OK) goto fail;
 #else
@@ -1698,6 +1711,9 @@ first_fragment:
     }
   }
   pMsg->BufferLength = buffer_length;
+#ifdef __LIBERNT__
+  Connection->RequestTooLarge = too_large;
+#endif
 
   /* success */
   status = RPC_S_OK;
