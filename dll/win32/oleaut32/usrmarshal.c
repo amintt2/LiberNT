@@ -780,6 +780,9 @@ static SF_TYPE union_type_of_vartype(VARTYPE vt)
     case VT_UINT:
     case VT_I4:
     case VT_UI4:
+#ifdef __LIBERNT__
+    case VT_ERROR:
+#endif
     case VT_R4:       return SF_I4;
     case VT_DATE:
     case VT_CY:
@@ -863,6 +866,9 @@ static void check_wire_array(const ULONG *pFlags, const unsigned char *Buffer, w
     if (count != cell_count || count * elem_mem_size(wiresa, sftype) > MAXDWORD)
         RpcRaiseException(RPC_S_INVALID_BOUND);
 
+    /* MS-OAUT 2.2.8: the writer had a type that cannot be sent, such as VT_DECIMAL */
+    if (sftype == SF_ERROR)
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
     if (vt && sftype != SF_HAVEIID && union_type_of_vartype(vt) != sftype)
         RpcRaiseException(RPC_X_BAD_STUB_DATA);
 
@@ -891,7 +897,22 @@ static void check_wire_array(const ULONG *pFlags, const unsigned char *Buffer, w
 /* An array of other elements must not get the data, or freeing it would free numbers as strings */
 static BOOL can_reuse_array(SAFEARRAY *psa, wireSAFEARRAY wiresa, SF_TYPE sftype)
 {
-    SF_TYPE type = SAFEARRAY_GetUnionType(psa);
+    SF_TYPE type;
+    VARTYPE vt;
+
+    if (SUCCEEDED(SafeArrayGetVartype(psa, &vt)))
+        type = psa->fFeatures & FADF_HAVEIID ? SF_HAVEIID : union_type_of_vartype(vt);
+    else if (psa->fFeatures & FADF_BSTR)
+        type = SF_BSTR;
+    else if (psa->fFeatures & FADF_UNKNOWN)
+        type = SF_UNKNOWN;
+    else if (psa->fFeatures & FADF_DISPATCH)
+        type = SF_DISPATCH;
+    else if (psa->fFeatures & FADF_VARIANT)
+        type = SF_VARIANT;
+    else
+        /* Elements without a type are bytes, only the size counts */
+        type = sftype == SF_I1 || sftype == SF_I2 || sftype == SF_I4 || sftype == SF_I8 ? sftype : SF_ERROR;
 
     return psa->cbElements == elem_mem_size(wiresa, sftype) &&
            (type == sftype || (is_interface_type(type) && is_interface_type(sftype)));

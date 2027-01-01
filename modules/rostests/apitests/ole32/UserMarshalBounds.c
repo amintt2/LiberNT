@@ -11,6 +11,7 @@
 #include <oleauto.h>
 #include <pseh/pseh2.h>
 #include <ntstatus.h>
+#include <strsafe.h>
 
 typedef unsigned char *(__RPC_USER *UNMARSHAL_ROUTINE)(ULONG *, unsigned char *, void *);
 
@@ -175,7 +176,7 @@ TestArray(VOID)
 {
     const WIRE_ARRAY Good =
     {
-        1, 1, 1, 0, 4, VT_I4 << 16, SF_I4, 4, 2, { 4, 0 }, 4, { 1, 2, 3, 4 }
+        1, 1, 1, FADF_HAVEVARTYPE, 4, VT_I4 << 16, SF_I4, 4, 2, { 4, 0 }, 4, { 1, 2, 3, 4 }
     };
     WIRE_ARRAY Wire = Good;
     SAFEARRAY *Array = NULL;
@@ -204,6 +205,112 @@ TestArray(VOID)
     Wire.Dims = Wire.Dims2 = 0xffff;
     Array = NULL;
     ok_refused(LPSAFEARRAY_UserUnmarshal, &Wire, sizeof(Wire), &Array, "SAFEARRAY with too many dimensions");
+}
+
+/* MS-OAUT 2.2.30.10: the element types and the union arm that each of them has on the wire */
+static VOID
+TestArrayTypes(VOID)
+{
+    static const struct { VARTYPE Type; ULONG Arm, Size; } Types[] =
+    {
+        { VT_I1, SF_I1, 1 }, { VT_UI1, SF_I1, 1 },
+        { VT_I2, SF_I2, 2 }, { VT_UI2, SF_I2, 2 }, { VT_BOOL, SF_I2, 2 },
+        { VT_I4, SF_I4, 4 }, { VT_UI4, SF_I4, 4 }, { VT_INT, SF_I4, 4 }, { VT_UINT, SF_I4, 4 },
+        { VT_R4, SF_I4, 4 }, { VT_ERROR, SF_I4, 4 },
+        { VT_I8, SF_I8, 8 }, { VT_UI8, SF_I8, 8 }, { VT_R8, SF_I8, 8 }, { VT_CY, SF_I8, 8 }, { VT_DATE, SF_I8, 8 },
+        /* No cells, only the type counts */
+        { VT_BSTR, SF_BSTR, 0 }, { VT_VARIANT, SF_VARIANT, 0 }, { VT_UNKNOWN, SF_UNKNOWN, 0 }, { VT_DISPATCH, SF_DISPATCH, 0 },
+    };
+    static const ULONG Values[8] = { 0x80004005, 0x8000ffff, 3, 0x80070057, 5, 6, 7, 8 };
+    ULONG Wire[32], Flags[2], Storage[8], Index, Cells, Header, Bytes, Length;
+    SAFEARRAYBOUND Bound;
+    SAFEARRAY *Array;
+    HRESULT Result;
+    VARTYPE Type;
+    CHAR What[64];
+
+    for (Index = 0; Index < ARRAYSIZE(Types); Index++)
+    {
+        Cells = Types[Index].Size ? 4 : 0;
+        Bytes = Cells * Types[Index].Size;
+        /* 8-byte elements start at a multiple of 8 */
+        Header = Types[Index].Size == 8 ? 12 : 11;
+        Length = Header * sizeof(ULONG) + Bytes;
+
+        RtlZeroMemory(Wire, sizeof(Wire));
+        Wire[0] = Wire[1] = 1;
+        Wire[2] = MAKELONG(1, FADF_HAVEVARTYPE);
+        Wire[3] = Types[Index].Size ? Types[Index].Size : Types[Index].Type == VT_VARIANT ? 16 : 4;
+        Wire[4] = (ULONG)Types[Index].Type << 16;
+        Wire[5] = Types[Index].Arm;
+        Wire[6] = Wire[8] = Wire[10] = Cells;
+        Wire[7] = 2;
+        RtlCopyMemory(&Wire[Header], Values, Bytes);
+
+        Array = NULL;
+        StringCchPrintfA(What, ARRAYSIZE(What), "SAFEARRAY of type %u", Types[Index].Type);
+        ok_taken(LPSAFEARRAY_UserUnmarshal, Wire, Length, &Array, What);
+        ok(Array != NULL, "%s: no array\n", What);
+        if (!Array)
+            continue;
+        Type = VT_EMPTY;
+        Result = SafeArrayGetVartype(Array, &Type);
+        ok(Result == S_OK && Type == Types[Index].Type, "%s: 0x%lx, type %u\n", What, Result, Type);
+        ok(Array->rgsabound[0].cElements == Cells, "%s: %lu cells\n", What, Array->rgsabound[0].cElements);
+        if (Cells)
+        {
+            ok(Array->cbElements == Types[Index].Size, "%s: %lu bytes\n", What, Array->cbElements);
+            ok(!memcmp(Array->pvData, Values, Bytes), "%s: wrong values\n", What);
+
+            /* The writer has to choose the same arm */
+            Flags[0] = MAKELONG(MSHCTX_DIFFERENTMACHINE, NDR_LOCAL_DATA_REPRESENTATION);
+            RtlZeroMemory(Wire, sizeof(Wire));
+            LPSAFEARRAY_UserMarshal(Flags, (PBYTE)Wire, &Array);
+            ok(Wire[5] == Types[Index].Arm, "%s: sent as %lu\n", What, Wire[5]);
+            ok(HIWORD(Wire[4]) == Types[Index].Type, "%s: sent with type %u\n", What, HIWORD(Wire[4]));
+        }
+        SafeArrayDestroy(Array);
+        if (!Cells)
+            continue;
+
+        /* The same data for an array whose memory belongs to the caller */
+        Array = NULL;
+        Result = SafeArrayAllocDescriptorEx(Types[Index].Type, 1, &Array);
+        ok(Result == S_OK, "%s: SafeArrayAllocDescriptorEx gave 0x%lx\n", What, Result);
+        if (FAILED(Result))
+            continue;
+        Bound.cElements = Cells;
+        Bound.lLbound = 0;
+        RtlZeroMemory(Storage, sizeof(Storage));
+        Array->rgsabound[0] = Bound;
+        Array->cbElements = Types[Index].Size;
+        Array->fFeatures |= FADF_STATIC;
+        Array->pvData = Storage;
+        Wire[2] = MAKELONG(1, FADF_HAVEVARTYPE | FADF_STATIC);
+        RtlCopyMemory(&Wire[Header], Values, Bytes);
+        ok_taken(LPSAFEARRAY_UserUnmarshal, Wire, Length, &Array, What);
+        ok(Array && Array->pvData == Storage && !memcmp(Storage, Values, Bytes), "%s: not in the memory of the caller\n", What);
+        if (Array && Array->pvData == Storage)
+        {
+            Type = VT_EMPTY;
+            Result = SafeArrayGetVartype(Array, &Type);
+            ok(Result == S_OK && Type == Types[Index].Type, "%s: 0x%lx, type %u\n", What, Result, Type);
+            Array->pvData = NULL;
+            SafeArrayDestroyDescriptor(Array);
+        }
+    }
+
+    /* VT_DECIMAL has no arm */
+    RtlZeroMemory(Wire, sizeof(Wire));
+    Wire[0] = Wire[1] = 1;
+    Wire[2] = MAKELONG(1, FADF_HAVEVARTYPE);
+    Wire[3] = 16;
+    Wire[4] = VT_DECIMAL << 16;
+    Wire[5] = SF_ERROR;
+    Wire[6] = Wire[8] = Wire[10] = 1;
+    Wire[7] = 2;
+    Array = NULL;
+    ok_refused(LPSAFEARRAY_UserUnmarshal, Wire, 15 * sizeof(ULONG), &Array, "SAFEARRAY of VT_DECIMAL");
 }
 
 static VOID
@@ -269,6 +376,7 @@ START_TEST(UserMarshalBounds)
     TestGlobal();
     TestOthers();
     TestArray();
+    TestArrayTypes();
     TestVariant();
     VirtualFree(Area, 0, MEM_RELEASE);
 }
