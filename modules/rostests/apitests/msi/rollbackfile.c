@@ -269,6 +269,9 @@ HasRights(PCWSTR Path, PCWSTR Rights)
         return FALSE;
     if (ConvertSecurityDescriptorToStringSecurityDescriptorW(Descriptor, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &Text, NULL))
     {
+        /* SetNamedSecurityInfo also marks the list with SE_DACL_AUTO_INHERITED, which says nothing about the rights */
+        if (!wcsncmp(Text, L"D:PAI(", 6))
+            MoveMemory(Text + 3, Text + 5, (wcslen(Text + 5) + 1) * sizeof(WCHAR));
         Result = !wcscmp(Text, Rights);
         if (!Result)
             trace("%ls has the rights %ls\n", Path, Text);
@@ -352,6 +355,8 @@ Install(PCWSTR Package, BOOL Lock)
     WCHAR Path[MAX_PATH], Command[MAX_PATH + 64];
     UINT Result;
 
+    /* Removing a product also removes its folder once that is empty */
+    CreateDirectoryW(App, NULL);
     DeleteFileW(NewFile);
     ok(WriteTestFile(OldFile, "user"), "Cannot write old.txt, error %lu\n", GetLastError());
     Replaced = FALSE;
@@ -427,6 +432,7 @@ TestInUse(PCWSTR Package, PCWSTR Product)
         BOOL Success = !Tests[i].FailLate && Tests[i].FailedCall;
 
         winetest_push_context("%ls %u", Package, i);
+        CreateDirectoryW(App, NULL);
         DeleteFileW(NewFile);
         ok(WriteTestFile(OldFile, "user"), "Cannot write old.txt, error %lu\n", GetLastError());
         File = CreateFileW(OldFile, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -645,6 +651,7 @@ TestPatch(void)
     for (i = 0; i < _countof(Tests); i++)
     {
         winetest_push_context("patch %u", i);
+        CreateDirectoryW(App, NULL);
         DeleteFileW(OldFile);
         DeleteFileW(NewFile);
         ok(WriteTestFile(OldFile, "user") && WriteTestFile(NewFile, "user"), "Cannot write the files, error %lu\n", GetLastError());
