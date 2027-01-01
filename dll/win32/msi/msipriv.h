@@ -665,6 +665,7 @@ typedef struct tagMSIFILE
     WCHAR *backup;
     BOOL keep_backup;
     BOOL replace_at_restart;
+    SECURITY_DESCRIPTOR *security;
 #endif
 } MSIFILE;
 

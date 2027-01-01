@@ -151,6 +151,46 @@ BOOL msi_move_file( MSIPACKAGE *package, const WCHAR *from, const WCHAR *to, DWO
     return ret;
 }
 
+#ifdef __LIBERNT__
+static SECURITY_DESCRIPTOR *get_file_security( MSIPACKAGE *package, const WCHAR *path )
+{
+    const SECURITY_INFORMATION info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    SECURITY_DESCRIPTOR_CONTROL control;
+    SECURITY_DESCRIPTOR *sd = NULL;
+    DWORD size = 0, revision;
+
+    msi_disable_fs_redirection( package );
+    GetFileSecurityW( path, info, NULL, 0, &size );
+    if (size && (sd = malloc( size )) && !GetFileSecurityW( path, info, sd, size, &size ))
+    {
+        free( sd );
+        sd = NULL;
+    }
+    msi_revert_fs_redirection( package );
+
+    /* Without the request the rights count as set on the file itself and no longer follow the folder */
+    if (sd && GetSecurityDescriptorControl( sd, &control, &revision ) && (control & SE_DACL_AUTO_INHERITED))
+        SetSecurityDescriptorControl( sd, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERIT_REQ );
+    return sd;
+}
+
+/* Only some callers may give a file to another owner, the access rights matter more */
+static BOOL set_file_security( MSIPACKAGE *package, const WCHAR *path, SECURITY_DESCRIPTOR *sd )
+{
+    BOOL ret;
+
+    msi_disable_fs_redirection( package );
+    ret = SetFileSecurityW( path, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, sd );
+    if (!ret)
+    {
+        WARN("cannot set the owner of %s (%lu)\n", debugstr_w(path), GetLastError());
+        ret = SetFileSecurityW( path, DACL_SECURITY_INFORMATION, sd );
+    }
+    msi_revert_fs_redirection( package );
+    return ret;
+}
+#endif
+
 static BOOL apply_filepatch( MSIPACKAGE *package, const WCHAR *patch, const WCHAR *old, const WCHAR *new )
 {
     BOOL ret;
@@ -560,7 +600,9 @@ void msi_discard_backup( MSIPACKAGE *package, MSIFILE *file )
             WARN("failed to delete %s (%lu)\n", debugstr_w(file->backup), GetLastError());
     }
     free( file->backup );
+    free( file->security );
     file->backup = NULL;
+    file->security = NULL;
     file->keep_backup = FALSE;
 }
 
@@ -574,7 +616,10 @@ static UINT backup_file( MSIPACKAGE *package, MSIFILE *file )
         msi_get_property_int( package->db, L"RollbackDisabled", 0 ))
         return ERROR_SUCCESS;
 
-    if ((file->backup = create_backup_name( package, file->TargetPath )) &&
+    /* The copy has the rights of the file from the start, so that no one else can read it */
+    if ((file->security = get_file_security( package, file->TargetPath )) &&
+        (file->backup = create_backup_name( package, file->TargetPath )) &&
+        set_file_security( package, file->backup, file->security ) &&
         msi_copy_file( package, file->TargetPath, file->backup, FALSE ))
         return ERROR_SUCCESS;
 
@@ -597,6 +642,9 @@ static void restore_file( MSIPACKAGE *package, MSIFILE *file, BOOL report )
         msi_set_file_attributes( package, file->TargetPath, FILE_ATTRIBUTE_NORMAL );
         if (msi_copy_file( package, file->backup, file->TargetPath, FALSE ))
         {
+            if (!set_file_security( package, file->TargetPath, file->security ))
+                report_file( package, L"Rollback: the access rights of [1] could not be restored. Error [3].",
+                             file->TargetPath, NULL, GetLastError() );
             msi_discard_backup( package, file );
             return;
         }

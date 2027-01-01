@@ -8,6 +8,7 @@
 #include "package.h"
 
 #include <aclapi.h>
+#include <sddl.h>
 
 #define FAILING_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A10}"
 #define REPAIR_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A30}"
@@ -46,7 +47,11 @@ static const PCWSTR RepairQueries[] =
 };
 
 static WCHAR Root[MAX_PATH], App[MAX_PATH], OldFile[MAX_PATH], NewFile[MAX_PATH];
-static BOOL Replaced, LockWhenReplaced;
+static BOOL Replaced, LockWhenReplaced, CheckRights;
+
+/* The folder gives a file other rights than these */
+#define FILE_RIGHTS L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;AU)"
+#define OTHER_RIGHTS L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;WD)"
 
 static BOOL
 HasText(PCWSTR Path, PCSTR Text)
@@ -107,12 +112,62 @@ RestoreAccess(PWSTR Path)
     SavedDescriptor = NULL;
 }
 
+static DWORD
+SetRights(PWSTR Path, PCWSTR Rights)
+{
+    PSECURITY_DESCRIPTOR Descriptor;
+    BOOL Present, Defaulted;
+    DWORD Error;
+    PACL Acl;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(Rights, SDDL_REVISION_1, &Descriptor, NULL))
+        return GetLastError();
+    if (GetSecurityDescriptorDacl(Descriptor, &Present, &Acl, &Defaulted))
+        Error = SetNamedSecurityInfoW(Path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                      NULL, NULL, Acl, NULL);
+    else
+        Error = GetLastError();
+    LocalFree(Descriptor);
+    return Error;
+}
+
+static BOOL
+HasRights(PCWSTR Path, PCWSTR Rights)
+{
+    PSECURITY_DESCRIPTOR Descriptor;
+    PWSTR Text = NULL;
+    BOOL Result = FALSE;
+
+    if (GetNamedSecurityInfoW((PWSTR)Path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &Descriptor))
+        return FALSE;
+    if (ConvertSecurityDescriptorToStringSecurityDescriptorW(Descriptor, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &Text, NULL))
+    {
+        Result = !wcscmp(Text, Rights);
+        if (!Result)
+            trace("%ls has the rights %ls\n", Path, Text);
+        LocalFree(Text);
+    }
+    LocalFree(Descriptor);
+    return Result;
+}
+
+static BOOL FindCopy(PWSTR Path, DWORD Size);
+
 static INT CALLBACK
 MessageHandler(PVOID Context, UINT Type, LPCWSTR Message)
 {
     if (!Replaced && HasText(OldFile, "pack"))
     {
         Replaced = TRUE;
+        if (CheckRights)
+        {
+            WCHAR Copy[MAX_PATH];
+
+            /* Nobody else can read the old contents in the meantime */
+            if (FindCopy(Copy, _countof(Copy)))
+                ok(HasRights(Copy, FILE_RIGHTS), "The copy has other rights than the file\n");
+            ok_int(SetRights(OldFile, OTHER_RIGHTS), ERROR_SUCCESS);
+        }
         if (LockWhenReplaced)
             ok_int(DenyAccess(OldFile, FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | DELETE), ERROR_SUCCESS);
     }
@@ -149,6 +204,21 @@ CountCopies(PCSTR Text, BOOL Delete)
     return Count;
 }
 
+static BOOL
+FindCopy(PWSTR Path, DWORD Size)
+{
+    WIN32_FIND_DATAW Data;
+    HANDLE Find;
+
+    StringCchPrintfW(Path, Size, L"%ls\\msi*.tmp", App);
+    Find = FindFirstFileW(Path, &Data);
+    if (Find == INVALID_HANDLE_VALUE)
+        return FALSE;
+    FindClose(Find);
+    StringCchPrintfW(Path, Size, L"%ls\\%ls", App, Data.cFileName);
+    return TRUE;
+}
+
 static UINT
 Install(PCWSTR Package, BOOL Lock)
 {
@@ -170,6 +240,7 @@ Install(PCWSTR Package, BOOL Lock)
 static void
 TestRepair(PCWSTR Package)
 {
+    WCHAR Command[MAX_PATH + 64];
     UINT Result;
 
     Result = Install(Package, FALSE);
@@ -181,8 +252,8 @@ TestRepair(PCWSTR Package)
     ok(WriteTestFile(OldFile, "user"), "Cannot write old.txt, error %lu\n", GetLastError());
     Replaced = LockWhenReplaced = FALSE;
     MsiSetExternalUIW(MessageHandler, INSTALLLOGMODE_ACTIONDATA | INSTALLLOGMODE_ACTIONSTART | INSTALLLOGMODE_INFO, NULL);
-    Result = MsiConfigureProductExW(REPAIR_PRODUCT, 0, INSTALLSTATE_DEFAULT,
-                                    L"REINSTALL=ALL REINSTALLMODE=amus FAILLATE=1");
+    StringCchPrintfW(Command, _countof(Command), L"TARGETDIR=\"%ls\" REINSTALL=ALL REINSTALLMODE=amus FAILLATE=1", Root);
+    Result = MsiConfigureProductExW(REPAIR_PRODUCT, 0, INSTALLSTATE_DEFAULT, Command);
     MsiSetExternalUIW(NULL, 0, NULL);
     ok_int(Result, ERROR_INSTALL_FAILURE);
     ok(Replaced, "The repair did not replace the file before it failed\n");
@@ -190,7 +261,8 @@ TestRepair(PCWSTR Package)
     ok_int(CountCopies(NULL, TRUE), 0);
 
     /* A repair that is complete keeps the new contents */
-    Result = MsiConfigureProductExW(REPAIR_PRODUCT, 0, INSTALLSTATE_DEFAULT, L"REINSTALL=ALL REINSTALLMODE=amus");
+    StringCchPrintfW(Command, _countof(Command), L"TARGETDIR=\"%ls\" REINSTALL=ALL REINSTALLMODE=amus", Root);
+    Result = MsiConfigureProductExW(REPAIR_PRODUCT, 0, INSTALLSTATE_DEFAULT, Command);
     ok_int(Result, ERROR_SUCCESS);
     ok(HasText(OldFile, "pack"), "The repaired file is not there\n");
     ok_int(CountCopies(NULL, TRUE), 0);
@@ -231,6 +303,20 @@ START_TEST(rollbackfile)
     ok(HasText(OldFile, "user"), "The old file was not given back\n");
     ok(GetFileAttributesW(NewFile) == INVALID_FILE_ATTRIBUTES, "The new file is still there\n");
     ok_int(CountCopies(NULL, TRUE), 0);
+
+    /* The old file gets its own rights back */
+    DeleteFileW(OldFile);
+    ok(WriteTestFile(OldFile, "user"), "Cannot write old.txt, error %lu\n", GetLastError());
+    ok_int(SetRights(OldFile, FILE_RIGHTS), ERROR_SUCCESS);
+    ok(HasRights(OldFile, FILE_RIGHTS), "The rights were not set\n");
+    CheckRights = TRUE;
+    ok_int(Install(L"failing.msi", FALSE), ERROR_INSTALL_FAILURE);
+    CheckRights = FALSE;
+    ok(Replaced, "The file was not replaced before the failure\n");
+    ok(HasText(OldFile, "user"), "The old file was not given back\n");
+    ok(HasRights(OldFile, FILE_RIGHTS), "The old file has other rights\n");
+    ok_int(CountCopies(NULL, TRUE), 0);
+    DeleteFileW(OldFile);
 
     /* When the rollback cannot write the file, its old contents stay available */
     ok_int(Install(L"failing.msi", TRUE), ERROR_INSTALL_FAILURE);
