@@ -101,6 +101,23 @@ FileTimeToSystemTime(const FILETIME *File, LPSYSTEMTIME Date)
     return TRUE;
 }
 
+/* The system has no leap second data, so the time zone does not change these conversions. */
+BOOL
+WINAPI
+LocalFileTimeToLocalSystemTime(const TIME_ZONE_INFORMATION *Zone, const FILETIME *File, SYSTEMTIME *Date)
+{
+    UNREFERENCED_PARAMETER(Zone);
+    return FileTimeToSystemTime(File, Date);
+}
+
+BOOL
+WINAPI
+LocalSystemTimeToLocalFileTime(const TIME_ZONE_INFORMATION *Zone, const SYSTEMTIME *Date, FILETIME *File)
+{
+    UNREFERENCED_PARAMETER(Zone);
+    return SystemTimeToFileTime(Date, File);
+}
+
 BOOL
 WINAPI
 DosDateTimeToFileTime(WORD Date, WORD Clock, LPFILETIME File)
