@@ -6,6 +6,8 @@
  */
 
 #include "precomp.h"
+#include <libernt/drivers/qosmark.h>
+#include <libernt/drivers/udprecv.h>
 #include <dispatch.h>
 #include <tcpip_undoc.h>
 
@@ -116,6 +118,12 @@ DispTdiSetInformationEx(PIRP Irp, PIO_STACK_LOCATION Stack)
     /* Provider requests change the whole machine; only the TCP device limits write access to administrators */
     if (Input->ID.toi_type == INFO_TYPE_PROVIDER && Irp->RequestorMode != KernelMode &&
         (Stack->DeviceObject != TCPDeviceObject || Kind != TDI_CONTROL_CHANNEL_FILE))
+        return STATUS_ACCESS_DENIED;
+    /* AFD sets these for a socket after its own checks, see qosmark.h and udprecv.h */
+    if (Irp->RequestorMode != KernelMode &&
+        ((Input->ID.toi_type == INFO_TYPE_ADDRESS_OBJECT &&
+          (Input->ID.toi_id == AO_OPTION_UDP_RECEIVE_WINDOW || Input->ID.toi_id == AO_OPTION_QOS_DSCP)) ||
+         (Input->ID.toi_type == INFO_TYPE_CONNECTION && Input->ID.toi_id == TCP_SOCKET_QOS_DSCP)))
         return STATUS_ACCESS_DENIED;
     if (Input->ID.toi_type == INFO_TYPE_CONNECTION && Kind == TDI_CONNECTION_FILE)
         return SetConnectionEndpointInfo(&Input->ID, Transport->Handle.ConnectionContext, Input->Buffer, Input->BufferSize);
