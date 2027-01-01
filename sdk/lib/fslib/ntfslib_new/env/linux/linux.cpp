@@ -248,6 +248,14 @@ NtfsReleaseMutex(_Inout_ PFAST_MUTEX Mutex)
 }
 
 extern "C" void*
+NtfsCurrentThread(void)
+{
+    static thread_local char Identity;
+
+    return &Identity;
+}
+
+extern "C" void*
 NtfsReadPointerAcquire(_In_ void* const volatile* Source)
 {
     return __atomic_load_n(Source, __ATOMIC_ACQUIRE);

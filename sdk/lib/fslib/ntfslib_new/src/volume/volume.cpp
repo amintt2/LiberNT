@@ -223,6 +223,7 @@ Done:
 
 Volume::~Volume()
 {
+    ASSERT(!Staged && !StagingThread);
     delete CachedBitmapFile;
     CachedBitmapFile = NULL;
     CachedBitmapData = NULL;

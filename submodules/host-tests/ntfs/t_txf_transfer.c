@@ -79,24 +79,24 @@ int main(void)
     Tx.LogSize = sizeof(Source);
 
     Reset(0);
-    Status = NtfsTxfWriteLog(&Tx, Tx.LogSize);
+    Status = NtfsTxfWriteLog(Tx.LogHandle, Tx.Log, Tx.LogSize);
     HOST_CHECK(Status == STATUS_IO_DEVICE_ERROR && !Flushes && Writes == 1);
     Reset(300);
-    Status = NtfsTxfWriteLog(&Tx, Tx.LogSize);
+    Status = NtfsTxfWriteLog(Tx.LogHandle, Tx.Log, Tx.LogSize);
     HOST_CHECK(Status == STATUS_SUCCESS && Flushes == 1 && Writes == 4);
     HOST_CHECK(RtlCompareMemory(Source, Target, Tx.LogSize) == Tx.LogSize);
     Reset(300);
-    Status = NtfsTxfWriteLog(&Tx, NTFS_TXF_LOG_HEADER_SIZE);
+    Status = NtfsTxfWriteLog(Tx.LogHandle, Tx.Log, NTFS_TXF_LOG_HEADER_SIZE);
     HOST_CHECK(Status == STATUS_SUCCESS && Flushes == 1 && Writes == 2);
     HOST_CHECK(RtlCompareMemory(Source, Target, NTFS_TXF_LOG_HEADER_SIZE) == NTFS_TXF_LOG_HEADER_SIZE);
     HOST_CHECK(!Target[NTFS_TXF_LOG_HEADER_SIZE]);
     Reset(512);
     WriteStatus = STATUS_DISK_FULL;
-    Status = NtfsTxfWriteLog(&Tx, Tx.LogSize);
+    Status = NtfsTxfWriteLog(Tx.LogHandle, Tx.Log, Tx.LogSize);
     HOST_CHECK(Status == STATUS_DISK_FULL && !Flushes && Writes == 1);
     Reset(1024);
     FlushStatus = STATUS_DEVICE_NOT_READY;
-    Status = NtfsTxfWriteLog(&Tx, Tx.LogSize);
+    Status = NtfsTxfWriteLog(Tx.LogHandle, Tx.Log, Tx.LogSize);
     HOST_CHECK(Status == STATUS_DEVICE_NOT_READY && Flushes == 1 && Writes == 1);
 
     Reset(0);

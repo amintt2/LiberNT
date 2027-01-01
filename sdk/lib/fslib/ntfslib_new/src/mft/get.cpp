@@ -111,6 +111,12 @@ MasterFileTable::GetFileRecord(_In_   ULONG FileRecordNumber,
     *File = new(PagedPool, TAG_MFT) FileRecord(DiskVolume, FileRecordSize);
     if (!*File)
         return STATUS_INSUFFICIENT_RESOURCES;
+    if (!(*File)->Data)
+    {
+        delete *File;
+        *File = NULL;
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     BytesToRead = FileRecordSize;
 
@@ -405,6 +411,12 @@ MasterFileTable::GetFileRecordFromMFTMirr(_In_   ULONG FileRecordNumber,
     *File = new(PagedPool, TAG_MFT) FileRecord(DiskVolume, FileRecordSize);
     if (!*File)
         return STATUS_INSUFFICIENT_RESOURCES;
+    if (!(*File)->Data)
+    {
+        delete *File;
+        *File = NULL;
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     BytesToRead = FileRecordSize;
 
