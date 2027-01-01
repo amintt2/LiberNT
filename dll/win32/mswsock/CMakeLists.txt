@@ -5,6 +5,7 @@ spec2def(mswsock.dll mswsock.spec ADD_IMPORTLIB)
 list(APPEND SOURCE
     extensions.c
     mswhelper.c
+    nspapi.c
     nsplookup.c
     stubs.c
     precomp.h)
