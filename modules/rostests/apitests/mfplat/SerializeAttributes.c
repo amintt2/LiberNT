@@ -54,7 +54,7 @@ TestAttributes(void)
     LARGE_INTEGER Offset;
     IUnknown *Object, *Loaded;
     IStream *Stream;
-    UINT32 Count, Value;
+    UINT32 Count, Value, References;
     BOOL Equal;
     HRESULT hr;
 
@@ -83,6 +83,22 @@ TestAttributes(void)
     IMFAttributes_SetUnknown(Source, &KEY_UNKNOWN, Object);
     hr = MFSerializeAttributesToStream(Source, MF_ATTRIBUTE_SERIALIZE_UNKNOWN_BYREF, Stream);
     ok(hr == S_OK, "with an object: 0x%lx\n", hr);
+
+    /* Without the flag the object is not touched, and neither are the attributes. */
+    Rewind(Stream);
+    IMFAttributes_SetUINT32(Copy, &KEY_OLD, 1);
+    IUnknown_AddRef(Object);
+    References = IUnknown_Release(Object);
+    hr = MFDeserializeAttributesFromStream(Copy, 0, Stream);
+    ok(hr == E_INVALIDARG, "an object without the flag: 0x%lx\n", hr);
+    Value = 0;
+    hr = IMFAttributes_GetUINT32(Copy, &KEY_OLD, &Value);
+    ok(hr == S_OK && Value == 1, "the attributes were changed: 0x%lx, %u\n", hr, Value);
+    ok(IMFAttributes_GetItem(Copy, &KEY_UNKNOWN, NULL) == MF_E_ATTRIBUTENOTFOUND, "the object was loaded\n");
+    IUnknown_AddRef(Object);
+    Count = IUnknown_Release(Object);
+    ok(Count == References, "%u references, expected %u\n", Count, References);
+
     Rewind(Stream);
     hr = MFDeserializeAttributesFromStream(Copy, MF_ATTRIBUTE_SERIALIZE_UNKNOWN_BYREF, Stream);
     ok(hr == S_OK, "with an object: 0x%lx\n", hr);
@@ -122,6 +138,15 @@ TestDamagedBlob(void)
     ok(MFGetAttributesAsBlob(Attributes, Blob, Size) == S_OK, "MFGetAttributesAsBlob failed\n");
     hr = MFInitAttributesFromBlob(Copy, Blob, Size);
     ok(hr == S_OK, "MFInitAttributesFromBlob: 0x%lx\n", hr);
+
+    /* The number of items comes after the signature. */
+    (*(UINT32 *)(Blob + sizeof(UINT32)))++;
+    hr = MFInitAttributesFromBlob(Copy, Blob, Size);
+    ok(FAILED(hr), "an item too many: 0x%lx\n", hr);
+    *(UINT32 *)(Blob + sizeof(UINT32)) = 0x10000000;
+    hr = MFInitAttributesFromBlob(Copy, Blob, Size);
+    ok(FAILED(hr) && hr != E_OUTOFMEMORY, "a huge number of items: 0x%lx\n", hr);
+    *(UINT32 *)(Blob + sizeof(UINT32)) = 1;
 
     /* The text is the last part, take its terminator away. */
     for (Index = Size - sizeof(WCHAR); Index < Size; Index++)
