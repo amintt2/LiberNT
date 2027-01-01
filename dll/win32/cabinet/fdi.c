@@ -108,6 +108,9 @@ typedef struct {
    BOOL hasnext;  /* bug free indicator */
    int folder_resv, header_resv;
    cab_UBYTE block_resv;
+#ifdef __LIBERNT__
+   LONG file_table;
+#endif
 } MORE_ISCAB_INFO, *PMORE_ISCAB_INFO;
 
 typedef struct
@@ -564,6 +567,10 @@ static BOOL FDI_read_entries(
 
   /* get the cabinet size */
   cabsize = EndGetI32(buf+cfhead_CabinetSize);
+
+#ifdef __LIBERNT__
+  if (pmii) pmii->file_table = EndGetI32(buf+cfhead_FileOffset);
+#endif
 
   /* get the number of folders */
   num_folders = EndGetI16(buf+cfhead_NumFolders);
@@ -2244,6 +2251,11 @@ static int fdi_decomp(const struct fdi_file *fi, int savemode, fdi_decomp_state 
             linkfol = fol;
           }
         
+#ifdef __LIBERNT__
+          if (CAB(fdi)->seek(cab->cabhf, cab->mii.file_table, SEEK_SET) == -1)
+            return DECR_INPUT;
+#endif
+
           /* read files */
           for (i = 0; i < fdici.cFiles; i++) {
             if (CAB(fdi)->read(cab->cabhf, buf2, cffile_SIZEOF) != cffile_SIZEOF)
@@ -2636,6 +2648,14 @@ BOOL __cdecl FDICopy(
       linkfol->next = fol; 
     linkfol = fol;
   }
+
+#ifdef __LIBERNT__
+  /* There can be a gap behind the folders, FDITruncateCabinet leaves one */
+  if (fdi->seek(cabhf, CAB(mii).file_table, SEEK_SET) == -1) {
+    set_error( fdi, FDIERROR_CORRUPT_CABINET, 0 );
+    goto bail_and_fail;
+  }
+#endif
 
   /* read files */
   for (i = 0; i < fdici.cFiles; i++) {
