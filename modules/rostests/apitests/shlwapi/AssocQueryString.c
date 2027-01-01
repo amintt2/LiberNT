@@ -186,6 +186,22 @@ static void TEST_TrickyPointers(void)
         ok_long(hr, S_OK);
 }
 
+static void TEST_UnknownExtension(void)
+{
+    WCHAR szCommand[MAX_PATH];
+    DWORD cch = _countof(szCommand);
+    HRESULT hr;
+
+    szCommand[0] = 0;
+    hr = AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_COMMAND, L".lntnosuchext", L"open", szCommand, &cch);
+    ok(hr == S_OK, "open: hr 0x%lx\n", hr);
+    ok(szCommand[0] != 0, "open: no command\n");
+
+    cch = _countof(szCommand);
+    hr = AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_COMMAND, L".lntnosuchext", L"open", szCommand, &cch);
+    ok(hr == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION), "open, unknown class ignored: hr 0x%lx\n", hr);
+}
+
 START_TEST(AssocQueryString)
 {
     HRESULT hrCoInit = CoInitialize(NULL);
@@ -194,6 +210,7 @@ START_TEST(AssocQueryString)
     TEST_AssocQueryStringA();
     TEST_AssocQueryStringW();
     TEST_TrickyPointers();
+    TEST_UnknownExtension();
     TEST_End();
 
     if (SUCCEEDED(hrCoInit))
