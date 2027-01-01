@@ -31,12 +31,12 @@ START_TEST(curl)
     ULONG Index;
 
     Result = RunTool(L"curl", L"--version", NULL);
-    ok(Result == 0 && !strncmp(Output, "curl ", 5), "curl --version returned %lu and wrote %s\n", Result, Output);
     if (Result == MAXDWORD)
     {
         skip("the image has no curl.exe\n");
         return;
     }
+    ok(Result == 0 && !strncmp(Output, "curl ", 5), "curl --version returned %lu and wrote %s\n", Result, Output);
     ok(strstr(Output, "Schannel") && strstr(Output, " https ") && strstr(Output, "Unicode") && strstr(Output, "libz"),
        "a feature is missing: %s\n", Output);
 
