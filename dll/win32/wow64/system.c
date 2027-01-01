@@ -52,6 +52,11 @@ static void put_group_affinity( GROUP_AFFINITY32 *info32, const GROUP_AFFINITY *
 {
     info32->Mask = info->Mask;
     info32->Group = info->Group;
+#ifdef __LIBERNT__
+    info32->Reserved[0] = info->Reserved[0];
+    info32->Reserved[1] = info->Reserved[1];
+    info32->Reserved[2] = info->Reserved[2];
+#endif
 }
 
 

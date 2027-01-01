@@ -1643,6 +1643,10 @@ NTSTATUS WINAPI wow64_NtQueryInformationThread( UINT *args )
         if (!(status = NtQueryInformationThread( handle, class, &info, sizeof(info), NULL )))
         {
             GROUP_AFFINITY32 info32 = { info.Mask, info.Group };
+
+            info32.Reserved[0] = info.Reserved[0];
+            info32.Reserved[1] = info.Reserved[1];
+            info32.Reserved[2] = info.Reserved[2];
             memcpy( ptr, &info32, sizeof(info32) );
         }
         return status;
@@ -1902,6 +1906,9 @@ NTSTATUS WINAPI wow64_NtSetInformationProcess( UINT *args )
                 memcpy( &info32, ptr, sizeof(info32) );
                 info.Mask = info32.Mask;
                 info.Group = info32.Group;
+                info.Reserved[0] = info32.Reserved[0];
+                info.Reserved[1] = info32.Reserved[1];
+                info.Reserved[2] = info32.Reserved[2];
                 return NtSetInformationProcess( handle, class, &info, sizeof(info) );
             }
             return STATUS_INFO_LENGTH_MISMATCH;
@@ -2065,6 +2072,11 @@ NTSTATUS WINAPI wow64_NtSetInformationThread( UINT *args )
             GROUP_AFFINITY32 *info32 = ptr;
             GROUP_AFFINITY info = { info32->Mask, info32->Group };
 
+#ifdef __LIBERNT__
+            info.Reserved[0] = info32->Reserved[0];
+            info.Reserved[1] = info32->Reserved[1];
+            info.Reserved[2] = info32->Reserved[2];
+#endif
             return NtSetInformationThread( handle, class, &info, sizeof(info) );
         }
         else return STATUS_INVALID_PARAMETER;
