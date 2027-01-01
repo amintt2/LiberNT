@@ -50,4 +50,5 @@ NA UNIDADE %C: SERÃO PERDIDOS!\nProsseguir com a formatação (S/N)?"
     STRING_FORCE_DISMOUNT "\nThe volume is in use by another process. It can be formatted once it is\n\
 dismounted, which makes every open handle to it invalid.\n\
 Force a dismount of this volume (Y/N)? "
+    STRING_NOT_FORMATTED "The drive was not formatted.\n"
 END

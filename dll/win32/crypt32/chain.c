@@ -133,6 +133,11 @@ HCERTCHAINENGINE CRYPT_CreateChainEngine(HCERTSTORE root, DWORD system_store, co
         if(config->cbSize >= sizeof(CERT_CHAIN_ENGINE_CONFIG) && config->hExclusiveRoot)
 #endif
             root = CertDuplicateStore(config->hExclusiveRoot);
+#ifdef __LIBERNT__
+        /* FIXME: peer trust is not granted; without exclusive roots nothing is trusted */
+        else if (config->cbSize >= FIELD_OFFSET(CERT_CHAIN_ENGINE_CONFIG, dwExclusiveFlags) && config->hExclusiveTrustedPeople)
+            root = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+#endif
         else if (config->hRestrictedRoot)
             root = CertDuplicateStore(config->hRestrictedRoot);
         else
@@ -2742,6 +2747,9 @@ static DWORD CRYPT_ChainQuality(const CertificateChain *chain)
     if (IS_TRUST_ERROR_SET(&chain->context.TrustStatus,
      CERT_TRUST_IS_NOT_SIGNATURE_VALID))
         quality &= ~CHAIN_QUALITY_SIGNATURE_VALID;
+#ifdef __LIBERNT__
+    quality = quality * 2 + !(chain->context.TrustStatus.dwErrorStatus & CERT_TRUST_IS_NOT_VALID_FOR_USAGE);
+#endif
     return quality;
 }
 
@@ -2806,6 +2814,7 @@ static BOOL CRYPT_AddAlternateChainToChain(CertificateChain *chain,
     return ret;
 }
 
+#ifndef __LIBERNT__
 static PCERT_CHAIN_ELEMENT CRYPT_FindIthElementInChain(
  const CERT_CHAIN_CONTEXT *chain, DWORD i)
 {
@@ -2821,6 +2830,7 @@ static PCERT_CHAIN_ELEMENT CRYPT_FindIthElementInChain(
     }
     return element;
 }
+#endif
 
 typedef struct _CERT_CHAIN_PARA_NO_EXTRA_FIELDS {
     DWORD            cbSize;
@@ -2828,6 +2838,7 @@ typedef struct _CERT_CHAIN_PARA_NO_EXTRA_FIELDS {
 } CERT_CHAIN_PARA_NO_EXTRA_FIELDS;
 
 #ifdef __LIBERNT__
+#define CHAIN_PARA_NO_STRONG_SIGN_SIZE FIELD_OFFSET(CERT_CHAIN_PARA, pStrongSignPara)
 #define CHAIN_DEFAULT_ACCUMULATIVE_URL_TIMEOUT 20000
 #endif
 
@@ -2875,7 +2886,11 @@ static void CRYPT_VerifyChainRevocation(const CertificateChainEngine *engine,
             revocationPara.rgCertStore = &hAdditionalStore;
             revocationPara.hCrlStore = hAdditionalStore;
         }
+#ifdef __LIBERNT__
+        if (pChainPara->cbSize >= CHAIN_PARA_NO_STRONG_SIGN_SIZE)
+#else
         if (pChainPara->cbSize == sizeof(CERT_CHAIN_PARA))
+#endif
         {
             revocationPara.dwUrlRetrievalTimeout =
              pChainPara->dwUrlRetrievalTimeout;
@@ -2904,18 +2919,28 @@ static void CRYPT_VerifyChainRevocation(const CertificateChainEngine *engine,
                      chain->rgpChain[i]->rgpElement[j + 1]->pCertContext;
                 else
                     revocationPara.pIssuerCert = NULL;
+#ifdef __LIBERNT__
+                memset(&revocationStatus.dwIndex, 0, sizeof(revocationStatus) - FIELD_OFFSET(CERT_REVOCATION_STATUS, dwIndex));
+#endif
                 ret = CertVerifyRevocation(X509_ASN_ENCODING,
                  CERT_CONTEXT_REVOCATION_TYPE, 1, (void **)&certToCheck,
                  revocationFlags, &revocationPara, &revocationStatus);
 
                 if (!ret && chainFlags & CERT_CHAIN_REVOCATION_CHECK_CHAIN
+#ifdef __LIBERNT__
+                    && chain->rgpChain[i]->rgpElement[j]->TrustStatus.dwInfoStatus & CERT_TRUST_IS_SELF_SIGNED
+#endif
                     && revocationStatus.dwError == CRYPT_E_NO_REVOCATION_CHECK && revocationPara.pIssuerCert == NULL)
                     ret = TRUE;
 
                 if (!ret)
                 {
+#ifdef __LIBERNT__
+                    PCERT_CHAIN_ELEMENT element = chain->rgpChain[i]->rgpElement[j];
+#else
                     PCERT_CHAIN_ELEMENT element = CRYPT_FindIthElementInChain(
                      chain, iContext);
+#endif
                     DWORD error;
 
                     switch (revocationStatus.dwError)
@@ -2937,18 +2962,28 @@ static void CRYPT_VerifyChainRevocation(const CertificateChainEngine *engine,
                         error = CERT_TRUST_REVOCATION_STATUS_UNKNOWN |
                          CERT_TRUST_IS_OFFLINE_REVOCATION;
                         break;
+#ifdef __LIBERNT__
+                    case CERT_E_REVOKED:
+#endif
                     case CRYPT_E_REVOKED:
                         error = CERT_TRUST_IS_REVOKED;
                         break;
                     default:
                         WARN("unmapped error %08lx\n", revocationStatus.dwError);
+#ifdef __LIBERNT__
+                        error = CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION;
+#else
                         error = 0;
+#endif
                     }
                     if (element)
                     {
                         /* FIXME: set element's pRevocationInfo member */
                         element->TrustStatus.dwErrorStatus |= error;
                     }
+#ifdef __LIBERNT__
+                    chain->rgpChain[i]->TrustStatus.dwErrorStatus |= error;
+#endif
                     chain->TrustStatus.dwErrorStatus |= error;
                 }
             }
@@ -3057,9 +3092,14 @@ static void CRYPT_CheckUsages(PCERT_CHAIN_CONTEXT chain,
              CERT_TRUST_IS_NOT_VALID_FOR_USAGE;
         }
     }
+#ifdef __LIBERNT__
+    if (pChainPara->cbSize >= CHAIN_PARA_NO_STRONG_SIGN_SIZE)
+        ChainCheckIssuancePolicy(chain, &pChainPara->RequestedIssuancePolicy);
+#else
     if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA) &&
      pChainPara->RequestedIssuancePolicy.Usage.cUsageIdentifier)
         FIXME("unimplemented for RequestedIssuancePolicy\n");
+#endif
 }
 
 static void dump_usage_match(LPCSTR name, const CERT_USAGE_MATCH *usageMatch)
@@ -3080,7 +3120,11 @@ static void dump_chain_para(const CERT_CHAIN_PARA *pChainPara)
     TRACE_(chain)("%ld\n", pChainPara->cbSize);
     if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA_NO_EXTRA_FIELDS))
         dump_usage_match("RequestedUsage", &pChainPara->RequestedUsage);
+#ifdef __LIBERNT__
+    if (pChainPara->cbSize >= CHAIN_PARA_NO_STRONG_SIGN_SIZE)
+#else
     if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA))
+#endif
     {
         dump_usage_match("RequestedIssuancePolicy",
          &pChainPara->RequestedIssuancePolicy);
@@ -3158,6 +3202,35 @@ static void CRYPT_CheckRootNotBefore(PCERT_CHAIN_CONTEXT chain,
 }
 #endif
 
+#ifdef __LIBERNT__
+static void ChainCheckRequest(CertificateChain *Chain, const CERT_CHAIN_PARA *Para)
+{
+    CERT_CHAIN_CONTEXT *Context = &Chain->context;
+    DWORD i;
+
+    CRYPT_CheckUsages(Context, Para);
+    if (Para->cbSize >= sizeof(*Para) && Para->pStrongSignPara)
+        StrongSignCheckChain(Context, Para->pStrongSignPara, Para->dwStrongSignFlags);
+    CRYPT_CheckRootNotBefore(Context, Para);
+    for (i = 0; i < Context->cLowerQualityChainContext; i++)
+        ChainCheckRequest((CertificateChain *)Context->rgpLowerQualityChainContext[i], Para);
+}
+#endif
+
+#ifdef __LIBERNT__
+static void ChainCheckRevocation(const CertificateChainEngine *Engine, CERT_CHAIN_CONTEXT *Chain, FILETIME *Time,
+                                 HCERTSTORE Store, const CERT_CHAIN_PARA *Para, DWORD Flags)
+{
+    DWORD i;
+
+    CRYPT_VerifyChainRevocation(Engine, Chain, Time, Store, Para, Flags);
+    if (Para->cbSize >= sizeof(CERT_CHAIN_PARA) && Para->pStrongSignPara)
+        StrongSignCheckRevocation(Chain, Para->pStrongSignPara, Flags);
+    for (i = 0; i < Chain->cLowerQualityChainContext; i++)
+        ChainCheckRevocation(Engine, (CERT_CHAIN_CONTEXT *)Chain->rgpLowerQualityChainContext[i], Time, Store, Para, Flags);
+}
+#endif
+
 BOOL WINAPI CertGetCertificateChain(HCERTCHAINENGINE hChainEngine,
  PCCERT_CONTEXT pCertContext, LPFILETIME pTime, HCERTSTORE hAdditionalStore,
  PCERT_CHAIN_PARA pChainPara, DWORD dwFlags, LPVOID pvReserved,
@@ -3192,6 +3265,12 @@ BOOL WINAPI CertGetCertificateChain(HCERTCHAINENGINE hChainEngine,
         return FALSE;
     }
 
+#ifdef __LIBERNT__
+    if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA) && pChainPara->pStrongSignPara &&
+     !StrongSignIsValid(pChainPara->pStrongSignPara, pChainPara->dwStrongSignFlags))
+        return FALSE;
+#endif
+
     if (TRACE_ON(chain))
         dump_chain_para(pChainPara);
     /* FIXME: what about HCCE_LOCAL_MACHINE? */
@@ -3213,15 +3292,19 @@ BOOL WINAPI CertGetCertificateChain(HCERTCHAINENGINE hChainEngine,
             if (alternate)
                 ret = CRYPT_AddAlternateChainToChain(chain, alternate);
         } while (ret && alternate);
+#ifdef __LIBERNT__
+        ChainCheckRequest(chain, pChainPara);
+#endif
         chain = CRYPT_ChooseHighestQualityChain(chain);
         if (!(dwFlags & CERT_CHAIN_RETURN_LOWER_QUALITY_CONTEXTS))
             CRYPT_FreeLowerQualityChains(chain);
         pChain = (PCERT_CHAIN_CONTEXT)chain;
+#ifdef __LIBERNT__
+        ChainCheckRevocation(engine, pChain, pTime, hAdditionalStore, pChainPara, dwFlags);
+#else
         CRYPT_VerifyChainRevocation(engine, pChain, pTime, hAdditionalStore,
          pChainPara, dwFlags);
         CRYPT_CheckUsages(pChain, pChainPara);
-#ifdef __LIBERNT__
-        CRYPT_CheckRootNotBefore(pChain, pChainPara);
 #endif
         TRACE_(chain)("error status: %08lx\n",
          pChain->TrustStatus.dwErrorStatus);
@@ -3259,6 +3342,7 @@ VOID WINAPI CertFreeCertificateChain(PCCERT_CHAIN_CONTEXT pChainContext)
     }
 }
 
+#ifndef __LIBERNT__
 PCCERT_CHAIN_CONTEXT WINAPI CertFindChainInStore(HCERTSTORE store,
  DWORD certEncodingType, DWORD findFlags, DWORD findType,
  const void *findPara, PCCERT_CHAIN_CONTEXT prevChainContext)
@@ -3267,6 +3351,7 @@ PCCERT_CHAIN_CONTEXT WINAPI CertFindChainInStore(HCERTSTORE store,
      findFlags, findType, findPara, prevChainContext);
     return NULL;
 }
+#endif
 
 static void find_element_with_error(PCCERT_CHAIN_CONTEXT chain, DWORD error,
  LONG *iChain, LONG *iElement)

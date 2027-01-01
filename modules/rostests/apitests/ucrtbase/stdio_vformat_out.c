@@ -448,8 +448,10 @@ static void TestVfwprintf(void)
 START_TEST(stdio_vformat_out)
 {
     _invalid_parameter_handler OldHandler;
+    unsigned __int64 OldOptions = _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS;
 
     OldHandler = _set_invalid_parameter_handler(InvalidHandler);
+    _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS &= ~_CRT_INTERNAL_PRINTF_LEGACY_WIDE_SPECIFIERS;
     TestVsprintf();
     TestVsnprintf();
     TestLegacyVsnprintf();
@@ -459,5 +461,6 @@ START_TEST(stdio_vformat_out)
     TestLegacyVsnwprintf();
     TestWideInvalidArguments();
     TestVfwprintf();
+    _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS = OldOptions;
     _set_invalid_parameter_handler(OldHandler);
 }

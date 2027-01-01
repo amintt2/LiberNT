@@ -45,4 +45,5 @@ BEGIN
     STRING_FREE_SPACE "\n%I64d 字节总磁盘空间。\n%I64d 字节可用。\n"
     STRING_SERIAL_NUMBER "\n卷的序列号是 %04X-%04X\n"
     STRING_FORCE_DISMOUNT "\n该卷正由另一进程使用。卸除该卷后即可将其格式化，\n这会使所有指向该卷的打开句柄无效。\n是否强制卸除该卷(Y/N)? "
+    STRING_NOT_FORMATTED "该驱动器未格式化。\n"
 END

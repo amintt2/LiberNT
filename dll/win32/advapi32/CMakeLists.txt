@@ -12,6 +12,7 @@ add_rpc_files(client
     ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/eventlogrpc.idl
     ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/lsa.idl
     ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/seclogon.idl
+    ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/sidnamemap.idl
     ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/svcctl.idl
     ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/winreg.idl)
 
@@ -58,6 +59,7 @@ list(APPEND PCH_SKIP_SOURCE
     ${CMAKE_CURRENT_BINARY_DIR}/eventlogrpc_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/lsa_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/seclogon_c.c
+    ${CMAKE_CURRENT_BINARY_DIR}/sidnamemap_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/svcctl_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/winreg_c.c)
 

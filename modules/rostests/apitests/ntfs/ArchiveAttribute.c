@@ -421,6 +421,20 @@ CheckChange(const CHANGE *Change, BOOL Directory)
     FindClose(Find);
     ok(Data.dwFileAttributes == Attributes, "%s, %s: the listed attributes are 0x%lx instead of 0x%lx\n", Kind,
        Change->Name, Data.dwFileAttributes, Attributes);
+    if (Change->Change == AddLink)
+    {
+        BY_HANDLE_FILE_INFORMATION LinkInformation;
+        WIN32_FIND_DATAW LinkData = { 0 };
+        HANDLE Link = Open(Other, FILE_READ_ATTRIBUTES, OPEN_EXISTING);
+
+        ok(GetFileInformationByHandle(Link, &LinkInformation), "got %lu\n", GetLastError());
+        CloseHandle(Link);
+        Find = FindFirstFileW(Other, &LinkData);
+        ok(Find != INVALID_HANDLE_VALUE, "got %lu\n", GetLastError());
+        FindClose(Find);
+        ok(LinkData.dwFileAttributes == Attributes, "%s, %s: the listed attributes of the opened link are 0x%lx instead of 0x%lx\n",
+           Kind, Change->Name, LinkData.dwFileAttributes, Attributes);
+    }
 
     ok(GetFileAttributesExW(Current, GetFileExInfoStandard, &Information), "got %lu\n", GetLastError());
     ok(!CompareFileTime(&Data.ftLastWriteTime, &Information.ftLastWriteTime), "%s, %s: the listed write time differs\n",

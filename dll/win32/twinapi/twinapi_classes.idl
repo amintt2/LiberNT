@@ -1,0 +1,14 @@
+/*
+ * PROJECT:     LiberNT Immersive Shell API
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     COM classes of twinapi.dll
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
+#pragma makedep register
+
+[
+    threading(apartment),
+    uuid(d5120aa3-46ba-44c5-822d-ca8092c1fc72)
+]
+coclass FrameworkInputPane { interface IFrameworkInputPane; }

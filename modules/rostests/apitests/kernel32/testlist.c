@@ -2,6 +2,10 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_ThreadpoolHelpers(void);
+extern void func_SmallHelpers(void);
+extern void func_ProfileSections(void);
+extern void func_ProcessModules(void);
 extern void func_ActCtxInformation(void);
 extern void func_AppCompatCache(void);
 extern void func_CodePageInfo(void);
@@ -9,6 +13,7 @@ extern void func_ComputerNames(void);
 extern void func_DateAltCalendar(void);
 extern void func_DosDevices(void);
 extern void func_ErrorModes(void);
+extern void func_InheritedErrorMode(void);
 extern void func_FileApisCodePage(void);
 extern void func_FileIdentity(void);
 extern void func_FileInformationClasses(void);
@@ -427,6 +432,8 @@ extern void func_NamedPipeAttribute(void);
 extern void func_ObjectCreation(void);
 extern void func_ReplacePartitionUnit(void);
 extern void func_LoadStringByReference(void);
+extern void func_LocalTimeConversions(void);
+extern void func_ThreadSlots(void);
 const struct test winetest_testlist[] =
 {
     { "ActCtxInformation", func_ActCtxInformation },
@@ -435,6 +442,7 @@ const struct test winetest_testlist[] =
     { "DateAltCalendar", func_DateAltCalendar },
     { "DosDevices", func_DosDevices },
     { "ErrorModes", func_ErrorModes },
+    { "InheritedErrorMode", func_InheritedErrorMode },
     { "FileApisCodePage", func_FileApisCodePage },
     { "FileIdentity", func_FileIdentity },
     { "FileInformationClasses", func_FileInformationClasses },
@@ -852,5 +860,11 @@ const struct test winetest_testlist[] =
     { "LocaleDisplayName", func_LocaleDisplayName },
     { "FileOperations", func_FileOperations },
     { "FileMappingAccess", func_FileMappingAccess },
+    { "ProcessModules", func_ProcessModules },
+    { "ProfileSections", func_ProfileSections },
+    { "SmallHelpers", func_SmallHelpers },
+    { "ThreadpoolHelpers", func_ThreadpoolHelpers },
+    { "LocalTimeConversions", func_LocalTimeConversions },
+    { "ThreadSlots", func_ThreadSlots },
     { 0, 0 }
 };

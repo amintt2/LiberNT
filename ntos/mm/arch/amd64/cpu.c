@@ -115,3 +115,12 @@ MiArchBootClearUserHalf(_In_ ULONG64 RootFrame)
     DbgPrint("TLB shootdown: per-processor mailboxes on %u processors, INVPCID %s\n", KeProcessorCount,
              (MiAmd64TlbCapabilities() & MI_AMD64_TLB_INVPCID) ? "available" : "not available");
 }
+
+BOOLEAN
+MiArchMemoryIsHostBacked(VOID)
+{
+    int Registers[4];
+
+    __cpuid(Registers, 1);
+    return (Registers[2] & (1 << 31)) != 0;
+}

@@ -10,6 +10,8 @@
 #include <mm/nt/mint.h>
 
 #define MI_ZERO_PAGE_BATCH 64
+#define MI_ZERO_RESERVE_SHARE 32
+#define MI_ZERO_RESERVE_MAXIMUM ((64 * _1MB) >> PAGE_SHIFT)
 #define MI_POOL_TRIM_PASSES 10
 
 static KEVENT MiBalanceEvent;
@@ -235,6 +237,15 @@ MmZeroPageThread(VOID)
     KeSetPriorityThread(KeGetCurrentThread(), 0);
     KeInitializeEvent(&MiZeroPageEvent, SynchronizationEvent, FALSE);
     MiSystem.Pfn.FreeNotify = MiZeroPageNotify;
+
+    if (MiArchMemoryIsHostBacked())
+    {
+        ULONG64 Reserve = (ULONG64)MmNumberOfPhysicalPages / MI_ZERO_RESERVE_SHARE;
+
+        MiPfnSetZeroReserve(&MiSystem.Pfn, (ULONG)max(1, min(Reserve, MI_ZERO_RESERVE_MAXIMUM)));
+        DbgPrint("Zeroed pages: at most %lu MB ahead of demand, the host backs untouched memory\n",
+                 MiSystem.Pfn.ZeroReserve >> (20 - PAGE_SHIFT));
+    }
 
     for (;;)
     {

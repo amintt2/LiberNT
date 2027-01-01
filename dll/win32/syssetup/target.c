@@ -709,7 +709,10 @@ EnableTargetAdministrator(
     if (ControlInfo)
         SamFreeMemory(ControlInfo);
     if (NameInfo)
+    {
+        SamFreeMemory(NameInfo->UserName.Buffer);
         SamFreeMemory(NameInfo);
+    }
     if (UserHandle)
         SamCloseHandle(UserHandle);
     if (DomainHandle)

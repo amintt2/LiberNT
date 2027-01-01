@@ -864,6 +864,14 @@ static void test_RpcBindingFree(void)
 static void test_RpcStringFree(void)
 {
     RPC_WSTR string = NULL;
+#ifdef __LIBERNT__
+    UUID uuid = { 0 };
+
+    ok(UuidToStringW(&uuid, &string) == RPC_S_OK, "UuidToStringW failed\n");
+    ok(string != NULL, "No string\n");
+
+    ok(RpcStringFreeW(&string) == RPC_S_OK, "RpcStringFreeW failed\n");
+#else
 
     string = HeapAlloc(GetProcessHeap(), 0, 10*sizeof(WCHAR));
     if (string == NULL)
@@ -873,6 +881,7 @@ static void test_RpcStringFree(void)
     }
 
     RpcStringFreeW(&string);
+#endif
 
     ok(string == NULL, "String is %p expected NULL!\n", string);
 }

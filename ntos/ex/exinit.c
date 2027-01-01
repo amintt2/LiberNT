@@ -1146,6 +1146,7 @@ Phase1InitializationDiscard(
     RTL_USER_PROCESS_INFORMATION ProcessInformation;
     LARGE_INTEGER BootTime;
     LONGLONG FirstBootTime;
+    ULONG64 Cycles;
 
     ExpInitializationPhase = 1;
 
@@ -1256,6 +1257,10 @@ Phase1InitializationDiscard(
         ExUpdateSystemTimeFromCmos(FALSE, 0);
     }
     PspMoveSystemCreateTime(KeBootTime.QuadPart - FirstBootTime);
+
+    /* The secret of RtlEncodeSystemPointer has to be there before the first process starts */
+    Cycles = KiQueryProcessorCycles() ^ (ULONG64)KeBootTime.QuadPart;
+    MmWriteableSharedUserData->Cookie = max((ULONG)(Cycles ^ (Cycles >> 32)), 1);
 
     if (!FsRtlInitSystem())
     {

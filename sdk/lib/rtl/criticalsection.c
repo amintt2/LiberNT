@@ -20,6 +20,8 @@
 #define CS_SPIN_MASK 0x00FFFFFF
 #define CS_DEFAULT_SPIN_COUNT 2000
 #define CS_DEBUG_POOL_SIZE 64
+#define CS_DEBUG_BUCKETS 64
+#define CS_DEBUG_GRANULARITY 64
 #define CS_DEBUG_IDENTIFIER 0x4353
 #define CS_VALID_FLAGS (0x00FFFFFF | \
                         RTL_CRITICAL_SECTION_FLAG_NO_DEBUG_INFO | \
@@ -37,9 +39,16 @@ extern HANDLE LdrpShutdownThreadId;
 LARGE_INTEGER RtlpTimeout;
 BOOLEAN RtlpTimeoutDisable;
 
+typedef struct _RTLP_HEAP_DEBUG_INFO
+{
+    RTL_CRITICAL_SECTION_DEBUG Debug;
+    struct _RTLP_HEAP_DEBUG_INFO *Next;
+} RTLP_HEAP_DEBUG_INFO, *PRTLP_HEAP_DEBUG_INFO;
+
 /* The heap needs critical sections itself, so the first ones take their debug information from here */
 static RTL_CRITICAL_SECTION_DEBUG RtlpDebugInfoPool[CS_DEBUG_POOL_SIZE];
 static BOOLEAN RtlpDebugInfoPoolUsed[CS_DEBUG_POOL_SIZE];
+static PRTLP_HEAP_DEBUG_INFO RtlpHeapDebugInfo[CS_DEBUG_BUCKETS];
 static RTL_SRWLOCK RtlpDebugInfoLock = RTL_SRWLOCK_INIT;
 static LIST_ENTRY RtlpCriticalSectionList = { &RtlpCriticalSectionList, &RtlpCriticalSectionList };
 
@@ -52,32 +61,50 @@ RtlpCriticalSectionOwner(
 }
 
 static
-LOGICAL
-RtlpIsPooledDebugInfo(
+PRTLP_HEAP_DEBUG_INFO *
+RtlpHeapDebugInfoBucket(
     _In_ PRTL_CRITICAL_SECTION_DEBUG DebugInfo)
 {
-    return DebugInfo >= RtlpDebugInfoPool && DebugInfo < RtlpDebugInfoPool + CS_DEBUG_POOL_SIZE;
+    return &RtlpHeapDebugInfo[((ULONG_PTR)DebugInfo / CS_DEBUG_GRANULARITY) % CS_DEBUG_BUCKETS];
 }
 
+/* A static section brings a record of its own. Only the address tells it from one of ours, so nothing in it is trusted. */
 static
 VOID
 RtlpFreeDebugInfo(
     _In_ PRTL_CRITICAL_SECTION_DEBUG DebugInfo)
 {
-    LOGICAL Pooled = RtlpIsPooledDebugInfo(DebugInfo);
+    ULONG_PTR Offset = (ULONG_PTR)DebugInfo - (ULONG_PTR)RtlpDebugInfoPool;
+    ULONG_PTR Index = Offset / sizeof(*DebugInfo);
+    PRTLP_HEAP_DEBUG_INFO Found = NULL, *Link;
 
     RtlAcquireSRWLockExclusive(&RtlpDebugInfoLock);
-    RemoveEntryList(&DebugInfo->ProcessLocksList);
-    if (Pooled)
+    if (Offset < sizeof(RtlpDebugInfoPool))
     {
-        ASSERT(RtlpDebugInfoPoolUsed[DebugInfo - RtlpDebugInfoPool]);
-        RtlZeroMemory(DebugInfo, sizeof(*DebugInfo));
-        RtlpDebugInfoPoolUsed[DebugInfo - RtlpDebugInfoPool] = FALSE;
+        if (Offset % sizeof(*DebugInfo) == 0 && RtlpDebugInfoPoolUsed[Index])
+        {
+            RemoveEntryList(&DebugInfo->ProcessLocksList);
+            RtlZeroMemory(DebugInfo, sizeof(*DebugInfo));
+            RtlpDebugInfoPoolUsed[Index] = FALSE;
+        }
+    }
+    else
+    {
+        for (Link = RtlpHeapDebugInfoBucket(DebugInfo); *Link != NULL; Link = &(*Link)->Next)
+        {
+            if (&(*Link)->Debug == DebugInfo)
+            {
+                Found = *Link;
+                *Link = Found->Next;
+                RemoveEntryList(&DebugInfo->ProcessLocksList);
+                break;
+            }
+        }
     }
     RtlReleaseSRWLockExclusive(&RtlpDebugInfoLock);
 
-    if (!Pooled)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, DebugInfo);
+    if (Found != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Found);
 }
 
 static
@@ -86,6 +113,7 @@ RtlpAllocateDebugInfo(
     _In_ PRTL_CRITICAL_SECTION CriticalSection)
 {
     PRTL_CRITICAL_SECTION_DEBUG DebugInfo = NULL;
+    PRTLP_HEAP_DEBUG_INFO HeapInfo = NULL, *Bucket;
     ULONG Index;
 
     RtlAcquireSRWLockExclusive(&RtlpDebugInfoLock);
@@ -102,13 +130,14 @@ RtlpAllocateDebugInfo(
 
     if (DebugInfo == NULL)
     {
-        DebugInfo = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*DebugInfo));
-        if (DebugInfo == NULL)
+        HeapInfo = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*HeapInfo));
+        if (HeapInfo == NULL)
             return NULL;
+        DebugInfo = &HeapInfo->Debug;
     }
 
     RtlZeroMemory(DebugInfo, sizeof(*DebugInfo));
-    if (CriticalSection->SpinCount & RTL_CRITICAL_SECTION_FLAG_RESOURCE_TYPE)
+    if (ReadULongPtrNoFence(&CriticalSection->SpinCount) & RTL_CRITICAL_SECTION_FLAG_RESOURCE_TYPE)
         DebugInfo->Type = RTL_RESOURCE_TYPE;
     else
         DebugInfo->Type = RTL_CRITSECT_TYPE;
@@ -117,6 +146,12 @@ RtlpAllocateDebugInfo(
 
     RtlAcquireSRWLockExclusive(&RtlpDebugInfoLock);
     InsertTailList(&RtlpCriticalSectionList, &DebugInfo->ProcessLocksList);
+    if (HeapInfo != NULL)
+    {
+        Bucket = RtlpHeapDebugInfoBucket(DebugInfo);
+        HeapInfo->Next = *Bucket;
+        *Bucket = HeapInfo;
+    }
     RtlReleaseSRWLockExclusive(&RtlpDebugInfoLock);
     return DebugInfo;
 }
@@ -522,11 +557,8 @@ RtlDeleteCriticalSection(
 {
     PRTL_CRITICAL_SECTION_DEBUG DebugInfo = CriticalSection->DebugInfo;
 
-    /* A copy of a section shares the debug information with the original, and a static one brings its own */
-    if (DebugInfo != NULL &&
-        DebugInfo != LongToPtr(-1) &&
-        DebugInfo->CriticalSection == CriticalSection &&
-        DebugInfo->SpareWORD == CS_DEBUG_IDENTIFIER)
+    /* A copy of a section shares the debug information with the original */
+    if (DebugInfo != NULL && DebugInfo != LongToPtr(-1) && DebugInfo->CriticalSection == CriticalSection)
     {
         RtlpFreeDebugInfo(DebugInfo);
     }

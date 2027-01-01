@@ -2066,6 +2066,11 @@ BOOL WINAPI WritePrivateProfileSectionW( LPCWSTR section,
          * delete any keys */
 
         const WCHAR *entry, *p;
+#ifdef __LIBERNT__
+        BOOL mapped = get_mapped_section_key( filename, section, NULL, FALSE, &section_key );
+
+        if (mapped && section_key) RegCloseKey( section_key );
+#endif
 
         for (entry = string; *entry; entry += lstrlenW( entry ) + 1)
         {
@@ -2084,6 +2089,9 @@ BOOL WINAPI WritePrivateProfileSectionW( LPCWSTR section,
                 {
                     LSTATUS res = RegSetValueExW( section_key, entry_copy, 0, REG_SZ, (const BYTE *)p,
                                                   (lstrlenW( p ) + 1) * sizeof(WCHAR) );
+#ifdef __LIBERNT__
+                    mapped = TRUE;
+#endif
                     RegCloseKey( section_key );
                     if (res)
                     {
@@ -2097,6 +2105,10 @@ BOOL WINAPI WritePrivateProfileSectionW( LPCWSTR section,
             }
         }
         RegCloseKey( key );
+#ifdef __LIBERNT__
+        /* A section that is not mapped is in the file */
+        if (mapped)
+#endif
         return TRUE;
     }
 

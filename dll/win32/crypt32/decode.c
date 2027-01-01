@@ -133,7 +133,11 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
     }
     else if (pbEncoded[1] <= 0x7f)
     {
+#ifdef __LIBERNT__
+        if (pbEncoded[1] > cbEncoded - 2)
+#else
         if (pbEncoded[1] + 1 > cbEncoded)
+#endif
         {
             SetLastError(CRYPT_E_ASN1_EOD);
             ret = FALSE;
@@ -170,6 +174,9 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
         else
         {
             DWORD out = 0;
+#ifdef __LIBERNT__
+            const DWORD available = cbEncoded - 1 - lenLen;
+#endif
 
             pbEncoded += 2;
             while (--lenLen)
@@ -177,7 +184,11 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
                 out <<= 8;
                 out |= *pbEncoded++;
             }
+#ifdef __LIBERNT__
+            if (out > available)
+#else
             if (out + lenLen + 1 > cbEncoded)
+#endif
             {
                 SetLastError(CRYPT_E_ASN1_EOD);
                 ret = FALSE;
@@ -205,6 +216,15 @@ static BOOL CRYPT_GetLen(const BYTE *pbEncoded, DWORD cbEncoded, DWORD *len)
     }
     return ret;
 }
+
+#ifdef __LIBERNT__
+BOOL CRYPT_IsSingleElement(const CRYPT_DATA_BLOB *blob)
+{
+    DWORD len;
+
+    return CRYPT_GetLen(blob->pbData, blob->cbData, &len) && blob->cbData == 1 + GET_LEN_BYTES(blob->pbData[1]) + len;
+}
+#endif
 
 /* Helper function to check *pcbStructInfo, set it to the required size, and
  * optionally to allocate memory.  Assumes pvStructInfo is not NULL.

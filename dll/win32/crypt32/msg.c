@@ -5142,6 +5142,10 @@ BOOL WINAPI CryptMsgGetAndVerifySigner(HCRYPTMSG hCryptMsg, DWORD cSignerStore,
     DWORD i, signerIndex = 0;
     PCCERT_CONTEXT signerCert = NULL;
     BOOL ret = FALSE;
+#ifdef __LIBERNT__
+    BOOL verified = FALSE;
+    DWORD error = CRYPT_E_NO_TRUSTED_SIGNER;
+#endif
 
     TRACE("(%p, %ld, %p, %08lx, %p, %p)\n", hCryptMsg, cSignerStore,
      rghSignerStore, dwFlags, ppSigner, pdwSignerIndex);
@@ -5200,15 +5204,32 @@ BOOL WINAPI CryptMsgGetAndVerifySigner(HCRYPTMSG hCryptMsg, DWORD cSignerStore,
                     if (signerCert)
                         signerIndex = i;
                     CryptMemFree(signer);
+#ifdef __LIBERNT__
+                    if (signerCert && !(dwFlags & CMSG_SIGNER_ONLY_FLAG) &&
+                     !(verified = CryptMsgControl(hCryptMsg, 0, CMSG_CTRL_VERIFY_SIGNATURE, signerCert->pCertInfo)))
+                    {
+                        error = GetLastError();
+                        CertFreeCertificateContext(signerCert);
+                        signerCert = NULL;
+                    }
+#endif
                 }
             }
         }
         if (!signerCert)
+#ifdef __LIBERNT__
+            SetLastError(error);
+#else
             SetLastError(CRYPT_E_NO_TRUSTED_SIGNER);
+#endif
     }
     if (signerCert)
     {
+#ifdef __LIBERNT__
+        if (!verified && !(dwFlags & CMSG_SIGNER_ONLY_FLAG))
+#else
         if (!(dwFlags & CMSG_SIGNER_ONLY_FLAG))
+#endif
             ret = CryptMsgControl(hCryptMsg, 0, CMSG_CTRL_VERIFY_SIGNATURE,
              signerCert->pCertInfo);
         else
@@ -5502,7 +5523,10 @@ static BOOL CRYPT_IsStrongSignPara(const CERT_STRONG_SIGN_PARA *para)
     return TRUE;
 }
 
-static LPCWSTR CRYPT_StrongSignKeyName(const CERT_PUBLIC_KEY_INFO *key)
+#ifndef __LIBERNT__
+static
+#endif
+LPCWSTR CRYPT_StrongSignKeyName(const CERT_PUBLIC_KEY_INFO *key)
 {
     if (!strcmp(key->Algorithm.pszObjId, szOID_RSA_RSA))
         return BCRYPT_RSA_ALGORITHM;
@@ -5512,7 +5536,10 @@ static LPCWSTR CRYPT_StrongSignKeyName(const CERT_PUBLIC_KEY_INFO *key)
 }
 
 /* Finds "<first>/<second>" in a list of pairs separated by semicolons */
-static const WCHAR *CRYPT_FindStrongSignPair(const WCHAR *list, LPCWSTR first, LPCWSTR second)
+#ifndef __LIBERNT__
+static
+#endif
+const WCHAR *CRYPT_FindStrongSignPair(const WCHAR *list, LPCWSTR first, LPCWSTR second)
 {
     size_t firstLen = lstrlenW(first), secondLen = second ? lstrlenW(second) : 0;
     const WCHAR *entry, *end;
@@ -5549,7 +5576,7 @@ static BOOL CRYPT_IsStrongCountersigner(const CERT_STRONG_SIGN_PARA *para, const
         if (ret && info->pwszCNGPubKeyMinBitLengths)
         {
             bits = CRYPT_FindStrongSignPair(info->pwszCNGPubKeyMinBitLengths, keyName, NULL);
-            ret = bits && CertGetPublicKeyLength(X509_ASN_ENCODING, key) >= wcstoul(bits, NULL, 10);
+            ret = bits && CertGetPublicKeyLength(X509_ASN_ENCODING, key) >= StrongSignReadBits(bits);
         }
     }
     if (!ret)

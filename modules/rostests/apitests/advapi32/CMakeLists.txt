@@ -30,6 +30,7 @@ list(APPEND SOURCE
     EnumerateTraceGuidsEx.c
     LsaAccountRights.c
     LsaLookupPolicy.c
+    LsaManageSidNameMapping.c
     LsaPipeSecurity.c
     LsaPolicyAccess.c
     SechostExports.c

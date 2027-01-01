@@ -38,6 +38,7 @@
 
 #include <srmp.h>
 
+#include <libernt/lsasidname.h>
 #include <lsass.h>
 #include <lsa_s.h>
 
@@ -227,6 +228,51 @@ LsapLookupSids(PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
                DWORD *MappedCount,
                DWORD LookupOptions,
                DWORD ClientRevision);
+
+struct _WELL_KNOWN_SID *
+LsapLookupWellKnownSid(
+    _In_ PSID Sid);
+
+BOOLEAN
+LsapIsReservedDomainName(
+    _In_ PUNICODE_STRING DomainName);
+
+BOOLEAN
+LsapIsPrefixSid(
+    _In_ PSID PrefixSid,
+    _In_ PSID Sid);
+
+/* sidnamemap.c */
+typedef struct _LSAP_SID_MAPPING
+{
+    LIST_ENTRY ListEntry;
+    LONG References;
+    /* NULL for a domain */
+    struct _LSAP_SID_MAPPING *Domain;
+    UNICODE_STRING Name;
+    PSID Sid;
+} LSAP_SID_MAPPING, *PLSAP_SID_MAPPING;
+
+VOID
+LsapSidNameMappingInit(VOID);
+
+VOID
+LsapReferenceMappedNames(
+    _In_ ULONG Count,
+    _In_reads_(Count) PRPC_UNICODE_STRING DomainNames,
+    _In_reads_(Count) PRPC_UNICODE_STRING AccountNames,
+    _In_reads_(Count) PLSAPR_TRANSLATED_SID_EX2 Sids,
+    _Out_writes_(Count) PLSAP_SID_MAPPING *Mappings);
+
+VOID
+LsapReferenceMappedSids(
+    _In_ PLSAPR_SID_ENUM_BUFFER Sids,
+    _In_ PLSAPR_TRANSLATED_NAME_EX Names,
+    _Out_writes_(Sids->Entries) PLSAP_SID_MAPPING *Mappings);
+
+VOID
+LsapDereferenceMapping(
+    _In_ PLSAP_SID_MAPPING Mapping);
 
 /* lsarpc.c */
 extern GENERIC_MAPPING LsapPolicyMapping;

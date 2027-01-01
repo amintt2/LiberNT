@@ -207,6 +207,83 @@ static void test_DwmFlush(void)
     ok(apc_count == 1, "got apc_count %d.\n", apc_count);
 }
 
+static void test_colorization_color(void)
+{
+    static const WCHAR path[] = L"Software\\Microsoft\\Windows\\DWM", name[] = L"ColorizationColor";
+    DWORD color, type, value = 0x40123456, size = 0;
+    LSTATUS status, saved_status;
+    BYTE *saved = NULL;
+    BOOL opaque;
+    HRESULT hr;
+    HKEY key;
+
+    hr = DwmGetColorizationColor(NULL, &opaque);
+    ok(hr == E_INVALIDARG, "got %#lx.\n", hr);
+    hr = DwmGetColorizationColor(&color, NULL);
+    ok(hr == E_INVALIDARG, "got %#lx.\n", hr);
+
+    color = 0;
+    opaque = 0xdead;
+    hr = DwmGetColorizationColor(&color, &opaque);
+    ok(hr == S_OK, "got %#lx.\n", hr);
+    ok(color, "got no color.\n");
+    ok(opaque == TRUE || opaque == FALSE, "got %d.\n", opaque);
+
+    status = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
+    ok(!status, "got %ld.\n", status);
+    if (status) return;
+
+    /* The user's color is only replaced when it can be put back as it was. */
+    saved_status = RegQueryValueExW(key, name, NULL, &type, NULL, &size);
+    if (!saved_status)
+    {
+        if ((saved = malloc(size + 1))) saved_status = RegQueryValueExW(key, name, NULL, &type, saved, &size);
+        else saved_status = ERROR_OUTOFMEMORY;
+    }
+    if (saved_status && saved_status != ERROR_FILE_NOT_FOUND)
+    {
+        skip("cannot save the color, error %ld.\n", saved_status);
+        free(saved);
+        RegCloseKey(key);
+        return;
+    }
+
+    status = RegSetValueExW(key, name, 0, REG_DWORD, (BYTE *)&value, sizeof(value));
+    ok(!status, "got %ld.\n", status);
+    hr = DwmGetColorizationColor(&color, &opaque);
+    ok(hr == S_OK, "got %#lx.\n", hr);
+    ok(color == value, "got %#lx.\n", color);
+    if (!saved_status) status = RegSetValueExW(key, name, 0, type, saved, size);
+    else status = RegDeleteValueW(key, name);
+    ok(!status, "got %ld.\n", status);
+    free(saved);
+    RegCloseKey(key);
+}
+
+static void test_nc_rendering(void)
+{
+    static const DWORD policies[] = {DWMNCRP_DISABLED, DWMNCRP_ENABLED, DWMNCRP_DISABLED, DWMNCRP_USEWINDOWSTYLE};
+    BOOL composed, enabled;
+    unsigned int i;
+    HRESULT hr;
+    HWND hwnd;
+
+    hr = DwmIsCompositionEnabled(&composed);
+    ok(hr == S_OK, "got %#lx.\n", hr);
+    hwnd = CreateWindowW(L"static", L"nc", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 200, 0, 0, 0, NULL);
+    ok(!!hwnd, "no window.\n");
+    for (i = 0; i < ARRAY_SIZE(policies); i++)
+    {
+        hr = DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &policies[i], sizeof(policies[i]));
+        ok(hr == S_OK, "%u: got %#lx.\n", i, hr);
+        enabled = 0xdead;
+        hr = DwmGetWindowAttribute(hwnd, DWMWA_NCRENDERING_ENABLED, &enabled, sizeof(enabled));
+        ok(hr == S_OK, "%u: got %#lx.\n", i, hr);
+        ok(enabled == (composed && policies[i] != DWMNCRP_DISABLED), "%u: got %d.\n", i, enabled);
+    }
+    DestroyWindow(hwnd);
+}
+
 START_TEST(dwmapi)
 {
     test_DwmIsCompositionEnabled();
@@ -214,4 +291,6 @@ START_TEST(dwmapi)
     test_DwmGetCompositionTimingInfo();
     test_DWMWA_EXTENDED_FRAME_BOUNDS();
     test_DwmFlush();
+    test_colorization_color();
+    test_nc_rendering();
 }

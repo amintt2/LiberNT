@@ -3857,10 +3857,18 @@ NetUserGetLocalGroups(LPCWSTR servername,
 
 done:
     if (AccountNames != NULL)
+    {
+        for (i = 0; i < AccountMemberCount; i++)
+            SamFreeMemory(AccountNames[i].Buffer);
         SamFreeMemory(AccountNames);
+    }
 
     if (BuiltinNames != NULL)
+    {
+        for (i = 0; i < BuiltinMemberCount; i++)
+            SamFreeMemory(BuiltinNames[i].Buffer);
         SamFreeMemory(BuiltinNames);
+    }
 
     if (AccountAliases != NULL)
         SamFreeMemory(AccountAliases);
@@ -4186,10 +4194,16 @@ done:
         SamFreeMemory(LockoutInfo);
 
     if (NameInfo != NULL)
+    {
+        SamFreeMemory(NameInfo->DomainName.Buffer);
         SamFreeMemory(NameInfo);
+    }
 
     if (ReplicationInfo != NULL)
+    {
+        SamFreeMemory(ReplicationInfo->ReplicaSourceNodeName.Buffer);
         SamFreeMemory(ReplicationInfo);
+    }
 
     if (ServerRoleInfo != NULL)
         SamFreeMemory(ServerRoleInfo);
