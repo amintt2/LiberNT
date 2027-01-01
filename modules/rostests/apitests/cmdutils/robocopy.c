@@ -1348,6 +1348,7 @@ TestSamePlace(VOID)
     {
         L"s d /E /MOVE /SJ /R:0" LIST, L"s d /E /MOVE /SJ /MT:2 /R:0" LIST, L"s d /S /MOV /IS /R:0" LIST, L"s d /E /IS /SJ /R:0" LIST,
     };
+    static const PCWSTR SameName[] = { L"s s /E /MOVE /IS /SJ" LIST, L"s S /E /MOVE /IS /SJ /MT:2" LIST };
     WCHAR Path[MAX_PATH];
     DWORD Result;
     ULONG Index;
@@ -1398,6 +1399,29 @@ TestSamePlace(VOID)
     Result = RunCopy(L"s s /S /MOVE" LIST);
     ok(Result == 0, "got %ld\n", Result);
     ok(!strcmp(ReadTree("s"), "a=2020:a"), "'%s' is left\n", Tree);
+    for (Index = 0; Index < ARRAYSIZE(SameName); ++Index)
+    {
+        ClearRoot();
+        CreateTree("kept", "b=2020:b");
+        CreateTree("s", "a=2020:a; empty\\=2018");
+        if (!MakeLink(L"/c mklink /j s\\link kept", "s\\link"))
+            return;
+        Result = RunCopy(SameName[Index]);
+        ok(Result == 8, "%ls returned %ld\n", SameName[Index], Result);
+        ok(Holds("s\\a", "a"), "%ls: the file was copied onto itself\n", SameName[Index]);
+        ok(IsThere("s\\link", TRUE) && Holds("s\\link\\b", "b") && Holds("kept\\b", "b"), "%ls: the link is gone\n", SameName[Index]);
+        ok(IsClean("s\\*.new") && IsClean("s\\*.old"), "%ls: a part is left\n", SameName[Index]);
+    }
+    ClearRoot();
+    CreateTree("s", "a=2020:a");
+    if (MakeLink(L"/c mklink s\\link a", "s\\link"))
+    {
+        Result = RunCopy(L"s s /MOV /SL /IS" LIST);
+        ok(Result == 8, "got %ld\n", Result);
+        ok(Holds("s\\a", "a") && IsThere("s\\link", TRUE) && Holds("s\\link", "a"), "the link was replaced with itself\n");
+        RootPath(Path, "s\\link");
+        ok(DeleteFileW(Path), "got %lu\n", GetLastError());
+    }
 }
 
 /* A link in the source leads back to the source, or to the folder with the source and the destination */
@@ -1461,7 +1485,29 @@ TestRemovalDenied(VOID)
     }
 }
 
-/* The destination has another link of that name */
+static VOID SetDacl(PCSTR Name, PCWSTR Text);
+
+/* The shared helper only removes links to folders */
+static VOID
+DeleteLinks(PCWSTR Folder)
+{
+    WCHAR Path[MAX_PATH];
+    WIN32_FIND_DATAW Found;
+    HANDLE Find;
+
+    _snwprintf(Path, ARRAYSIZE(Path), L"%ls\\f*", Folder);
+    Find = FindFirstFileW(Path, &Found);
+    if (Find == INVALID_HANDLE_VALUE)
+        return;
+    do
+    {
+        _snwprintf(Path, ARRAYSIZE(Path), L"%ls\\%ls", Folder, Found.cFileName);
+        DeleteFileW(Path);
+    } while (FindNextFileW(Find, &Found));
+    FindClose(Find);
+}
+
+/* The destination has another link of that name. Denied 1: it cannot be renamed. Denied 2: the new one cannot be renamed */
 static VOID
 TestReplaceLink(VOID)
 {
@@ -1472,7 +1518,7 @@ TestReplaceLink(VOID)
 
     for (Index = 0; Index < ARRAYSIZE(Arguments); ++Index)
     {
-        for (Denied = 0; Denied < 2; ++Denied)
+        for (Denied = 0; Denied < 3; ++Denied)
         {
             ClearRoot();
             CreateTree("kept", "a=2020:a");
@@ -1481,18 +1527,61 @@ TestReplaceLink(VOID)
             CreateTree("d", "");
             if (!MakeLink(L"/c mklink /j s\\link kept", "s\\link") || !MakeLink(L"/c mklink /j d\\link far", "d\\link"))
                 return;
-            if (Denied)
+            if (Denied == 1)
                 Link = KeepFile("d\\link");
+            if (Denied == 2)
+                SetDacl("d", L"D:P(D;;0x40;;;WD)(D;OICIIO;SD;;;WD)(A;OICI;FA;;;WD)");
             Result = RunCopy(Arguments[Index]);
-            if (Denied)
+            if (Denied == 1)
                 CloseHandle(Link);
+            if (Denied == 2)
+                SetDacl("d", L"D:(A;OICI;FA;;;WD)");
             ok(Result == (Denied ? 8 : 0), "%ls, denied %lu: returned %ld\n", Arguments[Index], Denied, Result);
             ok(IsThere("d\\link", TRUE) && Holds(Denied ? "d\\link\\b" : "d\\link\\a", Denied ? "b" : "a"),
                "%ls, denied %lu: the destination is wrong\n", Arguments[Index], Denied);
-            ok(IsThere("s\\link", TRUE) == (BOOL)Denied, "%ls, denied %lu: the source is wrong\n", Arguments[Index], Denied);
+            ok(IsThere("s\\link", TRUE) == (Denied != 0), "%ls, denied %lu: the source is wrong\n", Arguments[Index], Denied);
             ok(Holds("kept\\a", "a") && Holds("far\\b", "b"), "%ls, denied %lu: a file behind a link is gone\n", Arguments[Index], Denied);
-            ok(IsClean("d\\*.new"), "%ls, denied %lu: a part is left\n", Arguments[Index], Denied);
+            ok(IsClean("d\\*.old"), "%ls, denied %lu: the old link has another name\n", Arguments[Index], Denied);
+            ok(IsClean("d\\*.new") == (Denied != 2), "%ls, denied %lu: the new link is wrong\n", Arguments[Index], Denied);
         }
+    }
+}
+
+/* A link to a file replaces an ordinary file */
+static VOID
+TestReplaceFile(VOID)
+{
+    HANDLE Lock = INVALID_HANDLE_VALUE;
+    WCHAR Path[MAX_PATH];
+    DWORD Result;
+    ULONG Denied;
+
+    for (Denied = 0; Denied < 3; ++Denied)
+    {
+        ClearRoot();
+        CreateTree("kept", "a=2020:a");
+        CreateTree("s", "");
+        CreateTree("d", "f=2019:old");
+        if (!MakeLink(L"/c mklink s\\f ..\\kept\\a", "s\\f"))
+            return;
+        if (Denied == 1)
+            Lock = KeepFile("d\\f");
+        if (Denied == 2)
+            SetDacl("d", L"D:P(D;;0x40;;;WD)(D;OICIIO;SD;;;WD)(A;OICI;FA;;;WD)");
+        Result = RunCopy(L"s d /MOV /SL /IS /R:0" LIST);
+        if (Denied == 1)
+            CloseHandle(Lock);
+        if (Denied == 2)
+            SetDacl("d", L"D:(A;OICI;FA;;;WD)");
+        ok(Result == (Denied ? 8 : 1), "denied %lu: got %ld\n", Denied, Result);
+        ok(IsThere("d\\f", TRUE) == !Denied && Holds("d\\f", Denied ? "old" : "a"), "denied %lu: the destination is wrong\n", Denied);
+        ok(IsThere("s\\f", TRUE) == (Denied != 0), "denied %lu: the source is wrong\n", Denied);
+        ok(Holds("kept\\a", "a"), "denied %lu: the file behind the link is changed\n", Denied);
+        ok(IsClean("d\\*.old"), "denied %lu: the old file has another name\n", Denied);
+        RootPath(Path, "s\\f");
+        DeleteFileW(Path);
+        RootPath(Path, "d");
+        DeleteLinks(Path);
     }
 }
 
@@ -1723,6 +1812,7 @@ START_TEST(robocopy)
     TestBack();
     TestRemovalDenied();
     TestReplaceLink();
+    TestReplaceFile();
     TestMoveCreate();
     TestLockedFile();
     TestJobFile();

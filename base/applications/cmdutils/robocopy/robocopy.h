@@ -93,9 +93,10 @@ typedef struct _RC_INFO
     ULONG Attributes;
 } RC_INFO, *PRC_INFO;
 
-/* All zero when it is not known */
+/* File is zero when nothing is known. Without file ids it is a hash of the resolved name */
 typedef struct _RC_IDENTITY
 {
+    BOOL Named;
     ULONG Volume;
     ULONGLONG File;
 } RC_IDENTITY, *PRC_IDENTITY;
@@ -169,7 +170,7 @@ ULONGLONG RcTicks(VOID);
 VOID RcEnablePrivilege(_In_ PCWSTR Name);
 DWORD RcReadInfo(_In_ PCWSTR Path, _In_ BOOL FollowLink, _Out_ PRC_INFO Info);
 VOID RcReadHandleIdentity(_In_ HANDLE Handle, _Out_ PRC_IDENTITY Identity);
-VOID RcReadIdentity(_In_ PCWSTR Path, _In_ BOOL FollowLink, _Out_ PRC_IDENTITY Identity);
+DWORD RcReadIdentity(_In_ PCWSTR Path, _In_ BOOL FollowLink, _Out_ PRC_IDENTITY Identity);
 BOOL RcIsSame(_In_ const RC_IDENTITY *First, _In_ const RC_IDENTITY *Second);
 DWORD RcReadLinkStatus(_In_ PCWSTR Path, _Out_ PBOOL IsLink);
 DWORD RcCopyFile(_In_ const RC_JOB *Job, _Out_ PUINT Verb);

@@ -132,34 +132,65 @@ RcReadInfo(_In_ PCWSTR Path, _In_ BOOL FollowLink, _Out_ PRC_INFO Info)
     return Error;
 }
 
+static ULONGLONG
+RcHashFinalName(_In_ HANDLE Handle)
+{
+    DWORD Length = GetFinalPathNameByHandleW(Handle, NULL, 0, VOLUME_NAME_DOS), Written;
+    ULONGLONG Hash = 0xCBF29CE484222325ULL;
+    PWSTR Name, Next;
+
+    if (!Length)
+        return 0;
+    Name = RcAlloc(Length * sizeof(WCHAR));
+    Written = GetFinalPathNameByHandleW(Handle, Name, Length, VOLUME_NAME_DOS);
+    if (!Written || Written >= Length)
+    {
+        free(Name);
+        return 0;
+    }
+    for (Next = Name; *Next; ++Next)
+        Hash = (Hash ^ towupper(*Next)) * 0x100000001B3ULL;
+    free(Name);
+    return Hash;
+}
+
 VOID
 RcReadHandleIdentity(_In_ HANDLE Handle, _Out_ PRC_IDENTITY Identity)
 {
     BY_HANDLE_FILE_INFORMATION Info;
 
     ZeroMemory(Identity, sizeof(*Identity));
-    if (!GetFileInformationByHandle(Handle, &Info))
-        return;
-    Identity->Volume = Info.dwVolumeSerialNumber;
-    Identity->File = (ULONGLONG)Info.nFileIndexHigh << 32 | Info.nFileIndexLow;
+    if (GetFileInformationByHandle(Handle, &Info))
+    {
+        Identity->Volume = Info.dwVolumeSerialNumber;
+        Identity->File = (ULONGLONG)Info.nFileIndexHigh << 32 | Info.nFileIndexLow;
+    }
+    if (!Identity->File)
+    {
+        Identity->Named = TRUE;
+        Identity->Volume = 0;
+        Identity->File = RcHashFinalName(Handle);
+    }
 }
 
-VOID
+DWORD
 RcReadIdentity(_In_ PCWSTR Path, _In_ BOOL FollowLink, _Out_ PRC_IDENTITY Identity)
 {
     HANDLE Handle = RcOpenForInfo(Path, FollowLink);
+    DWORD Error = Handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
 
     ZeroMemory(Identity, sizeof(*Identity));
-    if (Handle == INVALID_HANDLE_VALUE)
-        return;
+    if (Error)
+        return Error;
     RcReadHandleIdentity(Handle, Identity);
     CloseHandle(Handle);
+    return Identity->File ? ERROR_SUCCESS : ERROR_NOT_SUPPORTED;
 }
 
 BOOL
 RcIsSame(_In_ const RC_IDENTITY *First, _In_ const RC_IDENTITY *Second)
 {
-    return First->File && First->File == Second->File && First->Volume == Second->Volume;
+    return First->File && First->File == Second->File && First->Volume == Second->Volume && First->Named == Second->Named;
 }
 
 static BOOL
@@ -170,6 +201,21 @@ RcIsSameFile(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ BOOL FollowLink)
     RcReadIdentity(Source, FollowLink, &First);
     RcReadIdentity(Dest, FollowLink, &Second);
     return RcIsSame(&First, &Second);
+}
+
+/* What cannot be told apart may not be overwritten */
+static BOOL
+RcMayBeSameFile(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ BOOL FollowLink)
+{
+    RC_IDENTITY First, Second;
+    DWORD Error;
+
+    if (!_wcsicmp(Source, Dest))
+        return TRUE;
+    Error = RcReadIdentity(Dest, FollowLink, &Second);
+    if (Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND)
+        return FALSE;
+    return Error || RcReadIdentity(Source, FollowLink, &First) || RcIsSame(&First, &Second);
 }
 
 DWORD
@@ -494,7 +540,7 @@ RcCopyContents(_In_ const RC_JOB *Job, _In_ PCWSTR Source, _In_ PCWSTR Dest, _In
     if (Options.On[OptEfsraw] && (Job->Info.Attributes & FILE_ATTRIBUTE_ENCRYPTED))
         return ERROR_NOT_SUPPORTED;
     /* Opening the destination would empty the source */
-    if (Job->DestExists && RcIsSameFile(Job->Source, Job->Dest, TRUE))
+    if (Job->DestExists && RcMayBeSameFile(Job->Source, Job->Dest, TRUE))
         return ERROR_ALREADY_EXISTS;
     Transfer.Unbuffered = Options.On[OptUnbuffered] && !Restart;
     Transfer.Report = TRUE;
@@ -770,13 +816,61 @@ RcDeleteLink(_In_ PCWSTR Link, _In_ ULONG Attributes, _In_ BOOL Directory)
     return Directory ? RcDeleteDirectory(Link, Attributes) : RcDeleteFile(Link, Attributes);
 }
 
-/* An old link stays until the new one next to it is complete */
+static DWORD
+RcRename(_In_ PCWSTR From, _In_ PCWSTR To)
+{
+    PWSTR FromPath = RcSystemPath(From), ToPath = RcSystemPath(To);
+    DWORD Error = MoveFileExW(FromPath, ToPath, 0) ? ERROR_SUCCESS : GetLastError();
+
+    free(FromPath);
+    free(ToPath);
+    return Error;
+}
+
+static VOID
+RcReportLeft(_In_ DWORD Error, _In_ PCWSTR Path)
+{
+    if (!Error)
+        return;
+    RcLock();
+    RcPrintError(Error, IDS_VERB_DEST, Path);
+    RcWrite(L"\n");
+    RcUnlock();
+}
+
+/* A folder cannot be replaced in one step, so the old entry waits under another name until the new one is in place */
+static DWORD
+RcReplaceWithLink(_In_ PCWSTR Source, _In_ PCWSTR New, _In_ PCWSTR Dest, _In_ const REPARSE_DATA_BUFFER *Data,
+                  _In_ DWORD Size, _In_ ULONG OldAttributes, _In_ BOOL Directory)
+{
+    PWSTR Old = RcFormat(L"%s.%08lx.old", Dest, GetCurrentProcessId());
+    DWORD Error = RcRename(Dest, Old);
+
+    if (!Error)
+    {
+        Error = RcRename(New, Dest);
+        if (!Error)
+        {
+            Error = RcCheckLink(Source, Dest, Data, Size);
+            if (!Error)
+                Error = RcDeleteLink(Old, OldAttributes, Directory);
+            if (Error)
+                RcReportLeft(RcRename(Dest, New), Dest);
+        }
+        if (Error)
+            RcReportLeft(RcRename(Old, Dest), Old);
+    }
+    free(Old);
+    return Error;
+}
+
 DWORD
 RcCopyLink(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ BOOL Directory)
 {
     PREPARSE_DATA_BUFFER Data = RcAlloc(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
-    PWSTR New = NULL, NewPath, DestPath;
     DWORD Size, Error = RcReadLink(Source, Data, &Size);
+    PWSTR New = NULL;
+    PCWSTR Written;
     RC_INFO Old;
 
     if (!Error)
@@ -785,7 +879,7 @@ RcCopyLink(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ 
         if (!Error)
         {
             if (((Old.Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != Directory ||
-                (Directory && !(Old.Attributes & FILE_ATTRIBUTE_REPARSE_POINT)) || RcIsSameFile(Source, Dest, FALSE))
+                (Directory && !(Old.Attributes & FILE_ATTRIBUTE_REPARSE_POINT)) || RcMayBeSameFile(Source, Dest, FALSE))
             {
                 Error = ERROR_ALREADY_EXISTS;
             }
@@ -795,30 +889,16 @@ RcCopyLink(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ 
         else if (Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND)
             Error = ERROR_SUCCESS;
     }
+    Written = New ? New : Dest;
     if (!Error)
-        Error = RcWriteLink(New ? New : Dest, Data, Size, Info, Directory);
+        Error = RcWriteLink(Written, Data, Size, Info, Directory);
     if (!Error)
     {
-        Error = RcCheckLink(Source, New ? New : Dest, Data, Size);
+        Error = RcCheckLink(Source, Written, Data, Size);
         if (!Error && New)
-            Error = RcDeleteLink(Dest, Old.Attributes, Directory);
-        if (!Error && New)
-        {
-            NewPath = RcSystemPath(New);
-            DestPath = RcSystemPath(Dest);
-            if (!MoveFileExW(NewPath, DestPath, 0))
-                Error = GetLastError();
-            free(NewPath);
-            free(DestPath);
-            if (!Error)
-            {
-                free(New);
-                New = NULL;
-                Error = RcCheckLink(Source, Dest, Data, Size);
-            }
-        }
+            Error = RcReplaceWithLink(Source, New, Dest, Data, Size, Old.Attributes, Directory);
         if (Error)
-            RcDeleteLink(New ? New : Dest, Info->Attributes, Directory);
+            RcReportLeft(RcDeleteLink(Written, Info->Attributes, Directory), Written);
     }
     free(New);
     free(Data);
