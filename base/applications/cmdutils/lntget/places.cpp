@@ -7,12 +7,15 @@
 
 #define NOMINMAX
 #include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
 #include <shlobj.h>
 #include <winternl.h>
 
 #include "places.hpp"
 #include "hash.hpp"
 #include "portable.hpp"
+#include "protected.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -258,7 +261,142 @@ std::wstring NewToken()
     return SUCCEEDED(CoCreateGuid(&guid)) && StringFromGUID2(guid, text, ARRAYSIZE(text)) ? text : std::wstring();
 }
 
+/* The handle comes from the creation, so the record is that of the new folder */
+DWORD CreateFolder(const std::wstring &path, PSECURITY_DESCRIPTOR security, Object &made)
+{
+    std::wstring name = path.compare(0, 2, L"\\\\") == 0 ? L"\\??\\UNC" + path.substr(1) : L"\\??\\" + path;
+    UNICODE_STRING text{};
+    OBJECT_ATTRIBUTES attributes{};
+    IO_STATUS_BLOCK block{};
+    HANDLE folder = nullptr;
+    if (name.size() * sizeof(wchar_t) > MAXWORD - sizeof(wchar_t))
+        return ERROR_FILENAME_EXCED_RANGE;
+    text.Buffer = &name[0];
+    text.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+    text.MaximumLength = text.Length;
+    InitializeObjectAttributes(&attributes, &text, OBJ_CASE_INSENSITIVE, nullptr, security);
+    const NTSTATUS status = NtCreateFile(&folder, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attributes, &block, nullptr, FILE_ATTRIBUTE_NORMAL,
+                                         ShareAll, FILE_CREATE, FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+                                         nullptr, 0);
+    if (!NT_SUCCESS(status))
+        return RtlNtStatusToDosError(status);
+    made = {Kind::Folder, path, std::wstring()};
+    const DWORD error = ReadRecord(folder, Kind::Folder, made.record);
+    CloseHandle(folder);
+    return error;
+}
+
+std::wstring SidText(PSID sid)
+{
+    wchar_t *text = nullptr;
+    if (!sid || !ConvertSidToStringSidW(sid, &text))
+        return std::wstring();
+    const std::wstring result(text);
+    LocalFree(text);
+    return result;
+}
+
+/* An entry of a kind that is not known here counts as one that lets everybody write */
+bool IsProtected(PSID owner, PACL entries)
+{
+    std::vector<Grant> grants;
+    if (!entries)
+        return false;
+    for (DWORD index = 0; index < entries->AceCount; ++index)
+    {
+        ACE_HEADER *header = nullptr;
+        if (!GetAce(entries, index, reinterpret_cast<void **>(&header)))
+            return false;
+        if (header->AceType == ACCESS_DENIED_ACE_TYPE)
+            continue;
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE)
+            return false;
+        auto *const allowed = reinterpret_cast<ACCESS_ALLOWED_ACE *>(header);
+        grants.push_back({SidText(&allowed->SidStart), allowed->Mask});
+    }
+    return OnlyAdministratorsWrite(SidText(owner), grants);
+}
+
+DWORD CheckProtected(const std::wstring &path, bool &isProtected)
+{
+    const OpenFile folder(path, READ_CONTROL | FILE_READ_ATTRIBUTES, OPEN_EXISTING, ShareAll);
+    BY_HANDLE_FILE_INFORMATION information{};
+    DWORD flags = 0;
+    isProtected = false;
+    if (folder.Error())
+        return folder.Error();
+    if (!GetFileInformationByHandle(folder.Handle(), &information) ||
+        !GetVolumeInformationByHandleW(folder.Handle(), nullptr, 0, nullptr, nullptr, &flags, nullptr, 0))
+        return GetLastError();
+    if (KindOf(information.dwFileAttributes) != Found::Folder)
+        return ERROR_SUCCESS;
+    if (!(flags & FILE_PERSISTENT_ACLS))
+    {
+        std::fprintf(stderr, "lntget: this volume has no permissions, so other users can change the installer and Windows itself\n");
+        isProtected = true;
+        return ERROR_SUCCESS;
+    }
+    PSID owner = nullptr;
+    PACL entries = nullptr;
+    PSECURITY_DESCRIPTOR security = nullptr;
+    const DWORD error = GetSecurityInfo(folder.Handle(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, nullptr,
+                                        &entries, nullptr, &security);
+    if (error)
+        return error;
+    isProtected = IsProtected(owner, entries);
+    LocalFree(security);
+    return ERROR_SUCCESS;
+}
+
+/* Others may read, because an installer can go on without the rights of an administrator. OWNER RIGHTS keeps a user who owns a file out. */
+DWORD MakeProtected(const std::wstring &path, Object &made)
+{
+    PSECURITY_DESCRIPTOR security = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;RC;;;S-1-3-4)", SDDL_REVISION_1, &security, nullptr))
+        return GetLastError();
+    const DWORD error = CreateFolder(path, security, made);
+    LocalFree(security);
+    return error;
+}
+
 } // namespace
+
+bool IsAdministrator()
+{
+    static const bool administrator = [] {
+        SID_IDENTIFIER_AUTHORITY authority = SECURITY_NT_AUTHORITY;
+        PSID administrators = nullptr;
+        BOOL member = FALSE;
+        if (!AllocateAndInitializeSid(&authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &administrators))
+            return true;
+        const BOOL known = CheckTokenMembership(nullptr, administrators, &member);
+        FreeSid(administrators);
+        return !known || member;
+    }();
+    return administrator;
+}
+
+std::wstring ProtectedFolderPath()
+{
+    std::wstring windows(GetSystemWindowsDirectoryW(nullptr, 0), L'\0');
+    windows.resize(windows.empty() ? 0 : GetSystemWindowsDirectoryW(&windows[0], static_cast<UINT>(windows.size())));
+    return windows.empty() ? std::wstring() : JoinPath(windows, L"LntGetCache");
+}
+
+Status MakeProtectedFolder()
+{
+    const std::wstring path = ProtectedFolderPath();
+    Object made;
+    bool isProtected = false;
+    DWORD error = path.empty() ? ERROR_PATH_NOT_FOUND : MakeProtected(path, made);
+    if (!error || error == ERROR_ALREADY_EXISTS)
+        error = CheckProtected(path, isProtected);
+    if (error)
+        return Status::Fail(error, "cannot prepare " + Utf8FromWide(path) + ": " + WindowsErrorMessage(error));
+    return isProtected ? Status::Ok() :
+           Status::Fail(ERROR_ACCESS_DENIED, Utf8FromWide(path) + " is a link or can be changed by users who are not administrators; remove it and retry");
+}
 
 HKEY SystemPlaces::Root() const
 {
@@ -335,29 +473,9 @@ unsigned long SystemPlaces::Remove(const Object &object, Removal &removal)
     return error == ERROR_DIR_NOT_EMPTY ? ERROR_SUCCESS : error;
 }
 
-/* The handle comes from the creation, so the record is that of the new folder */
 unsigned long SystemPlaces::MakeFolder(const std::wstring &path, Object &made)
 {
-    std::wstring name = path.compare(0, 2, L"\\\\") == 0 ? L"\\??\\UNC" + path.substr(1) : L"\\??\\" + path;
-    UNICODE_STRING text{};
-    OBJECT_ATTRIBUTES attributes{};
-    IO_STATUS_BLOCK block{};
-    HANDLE folder = nullptr;
-    if (name.size() * sizeof(wchar_t) > MAXWORD - sizeof(wchar_t))
-        return ERROR_FILENAME_EXCED_RANGE;
-    text.Buffer = &name[0];
-    text.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
-    text.MaximumLength = text.Length;
-    InitializeObjectAttributes(&attributes, &text, OBJ_CASE_INSENSITIVE, nullptr, nullptr);
-    const NTSTATUS status = NtCreateFile(&folder, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attributes, &block, nullptr, FILE_ATTRIBUTE_NORMAL,
-                                         ShareAll, FILE_CREATE, FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
-                                         nullptr, 0);
-    if (!NT_SUCCESS(status))
-        return RtlNtStatusToDosError(status);
-    made = {Kind::Folder, path, std::wstring()};
-    const DWORD error = ReadRecord(folder, Kind::Folder, made.record);
-    CloseHandle(folder);
-    return error;
+    return CreateFolder(path, nullptr, made);
 }
 
 unsigned long SystemPlaces::MakeShortcut(const std::wstring &path, const std::wstring &target, Object &made)
@@ -723,6 +841,43 @@ const char *TestObjects(Places &places, WorkFolder &work)
     return nullptr;
 }
 
+/* An ordinary folder of the user is refused, and so is a link. Only an administrator can make a protected one. */
+const char *TestProtected(Places &places, WorkFolder &work)
+{
+    const std::wstring plain = JoinPath(work.tree, L"plain"), safe = JoinPath(work.tree, L"safe"), link = JoinPath(work.tree, L"safe link");
+    Object made;
+    bool isProtected = true;
+    if (places.MakeFolder(plain, made))
+        return "no folder to check";
+    work.owned.objects.push_back(made);
+    PSID owner = nullptr;
+    PACL entries = nullptr;
+    PSECURITY_DESCRIPTOR security = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAD:P(A;;FA;;;BA)(A;;FA;;;WD)", SDDL_REVISION_1, &security, nullptr))
+        return "no permissions to check";
+    BOOL present = FALSE, defaulted = FALSE;
+    const bool open = GetSecurityDescriptorOwner(security, &owner, &defaulted) && GetSecurityDescriptorDacl(security, &present, &entries, &defaulted) &&
+                      present && !IsProtected(owner, entries) && !IsProtected(owner, nullptr) && !IsProtected(nullptr, entries);
+    LocalFree(security);
+    if (!open)
+        return "permissions for everybody count as protected";
+    if (!IsAdministrator())
+        return nullptr;
+    if (MakeProtected(safe, made))
+        return "no protected folder";
+    work.owned.objects.push_back(made);
+    if (CheckProtected(safe, isProtected) || !isProtected)
+        return "the protected folder is refused";
+    if (CreateSymbolicLinkW(link.c_str(), safe.c_str(), SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+    {
+        const bool refused = !CheckProtected(link, isProtected) && !isProtected;
+        RemoveDirectoryW(link.c_str());
+        if (!refused)
+            return "a link to a protected folder is used";
+    }
+    return nullptr;
+}
+
 } // namespace
 
 /* The names are random, and what the test made by other ways than the helper lies in its own folder */
@@ -739,6 +894,8 @@ Status RunPlacesSelfTests()
         const char *failure = TestObjects(places, work);
         if (!failure)
             failure = TestForeign(places, work.tree);
+        if (!failure)
+            failure = TestProtected(places, work);
         if (failure)
             status = Status::Fail(ERROR_ASSERTION_FAILURE, std::string("ownership self-test failed: ") + failure);
         for (const wchar_t *name : {L"file", L"link2", L"moved\\mine"})

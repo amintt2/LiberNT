@@ -97,3 +97,8 @@ add_executable(cmdutils_ownership t_ownership.cpp)
 target_include_directories(cmdutils_ownership PRIVATE "${LIBERNT_HOST_SOURCE_ROOT}")
 set_target_properties(cmdutils_ownership PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME cmdutils.ownership COMMAND cmdutils_ownership)
+
+add_executable(cmdutils_protected t_protected.cpp)
+target_include_directories(cmdutils_protected PRIVATE "${LIBERNT_HOST_SOURCE_ROOT}")
+set_target_properties(cmdutils_protected PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME cmdutils.protected COMMAND cmdutils_protected)

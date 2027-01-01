@@ -70,6 +70,13 @@ Outcome OpenWorkIn(Places &places, const std::wstring &folder, WorkFolder &work)
 void CloseWorkFolder(Places &places, WorkFolder &work);
 Status FailedOutcome(const std::string &what, const Outcome &outcome);
 
+/* Whether this process can do what ordinary programs of the same user cannot */
+bool IsAdministrator();
+/* In the Windows folder, where only administrators can make one */
+std::wstring ProtectedFolderPath();
+/* Makes it, or refuses one that others can change */
+Status MakeProtectedFolder();
+
 Status RunPlacesSelfTests();
 
 } // namespace lntget

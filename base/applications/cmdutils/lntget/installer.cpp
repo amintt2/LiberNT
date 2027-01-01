@@ -296,16 +296,25 @@ Status ExtractArchiveInto(const std::wstring &archivePath, const std::wstring &d
     return ExtractArchive(archivePath, destination, made, refuseLinks);
 }
 
+/* An installer of an administrator lies where no other program of the user can exchange it */
 std::wstring InstallerService::DefaultPackageDirectory(const PackageRecord &package) const
 {
-    return JoinPath(JoinPath(JoinPath(TemporaryDirectory(), L"lntget"), SafePathComponent(package.id)), SafePathComponent(package.version));
+    const std::wstring root = IsAdministrator() ? ProtectedFolderPath() : JoinPath(TemporaryDirectory(), L"lntget");
+    return JoinPath(JoinPath(root, SafePathComponent(package.id)), SafePathComponent(package.version));
+}
+
+Status InstallerService::PrepareDefaultDirectory(const PackageRecord &package, std::wstring &directory) const
+{
+    Status status = IsAdministrator() ? MakeProtectedFolder() : Status::Ok();
+    directory = DefaultPackageDirectory(package);
+    return status ? EnsureDirectory(directory) : status;
 }
 
 Status InstallerService::Download(const PackageRecord &package, const InstallerEntry &installer, const std::wstring *directory,
                                   std::wstring &path, DownloadProgressCallback *progress, InstallerStageCallback *stage)
 {
-    const std::wstring targetDirectory = directory ? *directory : DefaultPackageDirectory(package);
-    Status status = EnsureDirectory(targetDirectory);
+    std::wstring targetDirectory = directory ? *directory : std::wstring();
+    Status status = directory ? EnsureDirectory(targetDirectory) : PrepareDefaultDirectory(package, targetDirectory);
     if (!status)
         return status;
     path = JoinPath(targetDirectory, FileNameFromUrl(installer.url));
@@ -373,9 +382,24 @@ Status InstallerService::Execute(const std::wstring &commandLine, const std::wst
     return Status::Ok();
 }
 
-Status InstallerService::Install(const PackageRecord &package, const InstallerEntry &installer, const std::wstring &path,
+Status InstallerService::Install(const PackageRecord &package, const InstallerEntry &installer, const std::wstring &downloaded,
                                  InstallMode mode, DWORD &exitCode, TrackedPackage *tracked, InstallLockWait *wait)
 {
+    std::wstring path(downloaded);
+    if (IsAdministrator() && !IsInside(downloaded, ProtectedFolderPath()))
+    {
+        /* From a folder that was asked for. The copy is what is checked and started. */
+        std::wstring directory;
+        const Status prepared = PrepareDefaultDirectory(package, directory);
+        if (!prepared)
+            return prepared;
+        path = JoinPath(directory, CleanFileName(downloaded.substr(downloaded.find_last_of(L"\\/") + 1)));
+        if (!CopyFileW(downloaded.c_str(), path.c_str(), FALSE))
+        {
+            const DWORD error = GetLastError();
+            return Status::Fail(error, "cannot copy the installer to " + Utf8FromWide(path) + ": " + WindowsErrorMessage(error));
+        }
+    }
     const std::wstring ownedPath(path);
     HANDLE lockedInstaller = CreateFileW(ownedPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                          FILE_ATTRIBUTE_NORMAL, nullptr);
