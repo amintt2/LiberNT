@@ -1931,6 +1931,54 @@ HasCapture(HWND Window)
     return GetGUIThreadInfo(GetWindowThreadProcessId(Window, NULL), &Info) && Info.hwndCapture == Window;
 }
 
+static ULONG HashBytes(ULONG Hash, const void *Data, SIZE_T Size);
+
+static ULONG
+PowerSliderPicture(HWND Popup, INT Left, INT Right, INT Y, INT Half)
+{
+    HBITMAP Bitmap = NULL;
+    ULONG *Bits, Hash = 2166136261u;
+    RECT Rect;
+
+    SendMessageW(Popup, WM_MOUSELEAVE, 0, 0);
+    RedrawWindow(Popup, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+    GetClientRect(Popup, &Rect);
+    Bits = PrintLauncher(Popup, &Rect, &Bitmap);
+    ok(Bits != NULL, "The power profile slider could not be captured\n");
+    for (INT Row = Y - Half; Bits && Row < Y + Half; Row++)
+        Hash = HashBytes(Hash, &Bits[Row * Rect.right + Left], (Right - Left) * sizeof(ULONG));
+    if (Bitmap)
+        DeleteObject(Bitmap);
+    return Hash;
+}
+
+static VOID
+TestPowerSliderCancel(HWND Popup, HMODULE PowrProf, INT Left, INT Right, INT Y, INT Half)
+{
+    static const GUID Performance = { 0xDED574B5, 0x45A0, 0x4F42, { 0x87, 0x37, 0x46, 0x34, 0x5C, 0x09, 0xC2, 0x38 } };
+    DWORD(WINAPI *pSetOverlay)(GUID) = (PVOID)GetProcAddress(PowrProf, "PowerSetActiveOverlayScheme");
+    ULONG Low, High, Now;
+
+    SendClick(Popup, Right, Y);
+    High = PowerSliderPicture(Popup, Left, Right, Y, Half);
+    SendClick(Popup, Left, Y);
+    Low = PowerSliderPicture(Popup, Left, Right, Y, Half);
+    ok(Low != High, "The power profile slider looks the same at both ends\n");
+
+    SendMessageW(Popup, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(Left, Y));
+    SendMessageW(Popup, WM_CANCELMODE, 0, 0);
+    Now = PowerSliderPicture(Popup, Left, Right, Y, Half);
+    ok(Now == Low, "The power profile slider still looks pressed after the press was cancelled\n");
+    ok(pSetOverlay && pSetOverlay(Performance) == ERROR_SUCCESS, "The power mode could not be changed from outside\n");
+    SendMessageW(Popup, WM_POWERBROADCAST, PBT_APMPOWERSTATUSCHANGE, 0);
+    for (UINT i = 0; i < 100 && Now != High; i++)
+    {
+        Sleep(20);
+        Now = PowerSliderPicture(Popup, Left, Right, Y, Half);
+    }
+    ok(Now == High, "After a cancelled press the power profile slider does not follow a new power mode\n");
+}
+
 static VOID
 TestPowerSliderDrag(HWND Popup, HMODULE PowrProf, INT Left, INT Right, INT Y)
 {
@@ -2036,6 +2084,7 @@ TestPlasmaPower(HWND Popup, INT DL, INT DT, INT RowH, INT DB, INT GridTop, INT C
     SendClick(Popup, SliderLeft + 2, SliderY);
     ok(CurrentPowerMode(PowrProf) == 0, "The left end of the power profile slider set mode %d, not best power efficiency\n",
        CurrentPowerMode(PowrProf));
+    TestPowerSliderCancel(Popup, PowrProf, SliderLeft + 2, SliderRight - 2, SliderY, MulDiv(10, Dpi, 96));
     TestPowerSliderDrag(Popup, PowrProf, SliderLeft + 2, SliderRight - 2, SliderY);
     SendClick(Popup, SliderLeft + (SliderRight - SliderLeft) * Mode / 2 - (Mode - 1) * MulDiv(8, Dpi, 96), SliderY);
     ok(CurrentPowerMode(PowrProf) == Mode, "The power profile slider set mode %d, not the initial mode %d\n",
@@ -2043,6 +2092,10 @@ TestPlasmaPower(HWND Popup, INT DL, INT DT, INT RowH, INT DB, INT GridTop, INT C
 
     SwitchY = Band + MulDiv(6 + 4 + 20 + 4 + 22 + 4 + 6, Dpi, 96) + FontH + MulDiv(6 + 5, Dpi, 96) + MulDiv(11, Dpi, 96);
     Before = KeptOnState(PowrProf);
+    SendMessageW(Popup, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(SliderLeft + MulDiv(10, Dpi, 96), SwitchY));
+    SendMessageW(Popup, WM_CANCELMODE, 0, 0);
+    ok(KeptOnState(PowrProf) == Before, "A cancelled press on the switch changed the kept-on state to 0x%lx\n",
+       KeptOnState(PowrProf));
     ClickClient(Popup, SliderLeft + MulDiv(10, Dpi, 96), SwitchY);
     ok(KeptOnState(PowrProf) == (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED),
        "Blocking sleep left the kept-on state at 0x%lx\n", KeptOnState(PowrProf));

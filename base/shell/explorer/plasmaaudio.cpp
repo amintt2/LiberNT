@@ -793,15 +793,16 @@ public:
         }
     }
 
+    VOID Cancel() override
+    {
+        m_PressKind = PAH_NONE;
+        m_PressIndex = -1;
+    }
+
     VOID MouseLeave() override
     {
         m_HotKind = PAH_NONE;
         m_HotIndex = -1;
-        if (m_PressKind == PAH_SLIDER)
-        {
-            m_PressKind = PAH_NONE;
-            m_PressIndex = -1;
-        }
         m_Host->AppletChanged(FALSE);
     }
 

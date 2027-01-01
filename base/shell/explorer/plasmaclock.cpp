@@ -797,6 +797,17 @@ public:
         return 0;
     }
 
+    LRESULT OnCaptureChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+    {
+        if ((HWND)lParam != m_hWnd && m_PressKind != PCH_NONE)
+        {
+            m_PressKind = PCH_NONE;
+            m_PressIndex = -1;
+            Redraw();
+        }
+        return 0;
+    }
+
     LRESULT OnMouseWheel(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
         m_WheelRest += GET_WHEEL_DELTA_WPARAM(wParam);
@@ -952,6 +963,7 @@ public:
         MESSAGE_HANDLER(WM_MOUSELEAVE, OnMouseLeave)
         MESSAGE_HANDLER(WM_LBUTTONDOWN, OnLButtonDown)
         MESSAGE_HANDLER(WM_LBUTTONUP, OnLButtonUp)
+        MESSAGE_HANDLER(WM_CAPTURECHANGED, OnCaptureChanged)
         MESSAGE_HANDLER(WM_MOUSEWHEEL, OnMouseWheel)
         MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(WM_ACTIVATE, OnActivate)

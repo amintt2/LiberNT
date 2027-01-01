@@ -731,11 +731,15 @@ public:
         PTHIT Kind, Pressed = m_PressKind;
         INT Index, PressedIndex = m_PressIndex;
 
-        if (GetCapture() == m_hWnd)
-            ReleaseCapture();
-        HitTest(pt, &Kind, &Index);
         m_PressKind = PTH_NONE;
         m_PressIndex = -1;
+        if (GetCapture() == m_hWnd)
+        {
+            ReleaseCapture();
+            if (Pressed != PTH_NONE && Applet())
+                Applet()->MouseLeave();
+        }
+        HitTest(pt, &Kind, &Index);
         InvalidateRect(NULL, FALSE);
         if (Pressed == PTH_APPLET && Applet())
             Applet()->LButtonUp(pt);
@@ -773,7 +777,10 @@ public:
             m_PressKind = PTH_NONE;
             m_PressIndex = -1;
             if (Applet())
+            {
+                Applet()->Cancel();
                 Applet()->MouseLeave();
+            }
             InvalidateRect(NULL, FALSE);
         }
         return 0;
