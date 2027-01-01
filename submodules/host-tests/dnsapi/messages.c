@@ -237,8 +237,41 @@ static void TestInstance(void)
     DnsServiceFreeInstance(NULL);
 }
 
+static void TestReply(void)
+{
+    static const UCHAR root[] = { HEAD(1, 0), 0, 0, 2, 0, 1, 0, 0, 2, 0, 1, 0, 0, 0, 9, 0, 4, 2, 'n', 's', 0 };
+    static const UCHAR alias[] = { HEAD(2, 0), 0, 0, 1, 0, 1, 0, 0, 5, 0, 1, 0, 0, 0, 9, 0, 3, 1, 'a', 0,
+        1, 'a', 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 10, 0, 0, 7 };
+    static const UCHAR missing[] = { 0x34, 0x12, 0x81, 0x83, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1 };
+    UCHAR packet[64];
+    RESOLVER_REPLY reply;
+    int before = Outstanding;
+
+#define NETWORK(Bytes) (memcpy(packet, Bytes, sizeof(Bytes)), packet[4] = packet[6] = 0, packet[5] = 1, packet[7] = Bytes[6], (INT)sizeof(Bytes))
+    ResolverParseReply(packet, NETWORK(root), 0x3412, L"", DNS_TYPE_NS, &reply);
+    HOST_CHECK(reply.Final && reply.Status == ERROR_SUCCESS && reply.Records && !wcscmp(reply.Records->Data.NS.pNameHost, L"ns"));
+    DnsIntFreeRecordList((PDNS_RECORD)reply.Records);
+    ResolverParseReply(packet, NETWORK(root), 0x3412, L".", DNS_TYPE_NS, &reply);
+    HOST_CHECK(reply.Final && reply.Status == ERROR_SUCCESS && reply.Records && !wcscmp(reply.Records->pName, L"."));
+    DnsIntFreeRecordList((PDNS_RECORD)reply.Records);
+    ResolverParseReply(packet, NETWORK(alias), 0x3412, L"", DNS_TYPE_A, &reply);
+    HOST_CHECK(reply.Final && reply.Records && reply.Records->wType == DNS_TYPE_CNAME && reply.Records->pNext);
+    DnsIntFreeRecordList((PDNS_RECORD)reply.Records);
+    ResolverParseReply(packet, NETWORK(missing), 0x3412, L"", DNS_TYPE_NS, &reply);
+    HOST_CHECK(reply.Final && reply.Status == DNS_ERROR_RCODE_NAME_ERROR && !reply.Records);
+
+    ResolverParseReply(packet, NETWORK(root), 0x3413, L"", DNS_TYPE_NS, &reply);
+    HOST_CHECK(!reply.Final && reply.Status == ERROR_SUCCESS && !reply.Records);
+    ResolverParseReply(packet, NETWORK(root), 0x3412, L"", DNS_TYPE_A, &reply);
+    HOST_CHECK(!reply.Final && reply.Status == ERROR_SUCCESS && !reply.Records);
+    ResolverParseReply(packet, NETWORK(root), 0x3412, L"ns", DNS_TYPE_NS, &reply);
+    HOST_CHECK(!reply.Final && reply.Status == ERROR_SUCCESS && !reply.Records);
+    HOST_CHECK(Outstanding == before);
+}
+
 int main(void)
 {
+    TestReply();
     TestWriteQuestion();
     TestExtract();
     TestInstance();
