@@ -4,6 +4,7 @@ How the larger LiberNT applications are built inside.
 
 - [Capture](capture.md)
 - [Unix shell and tools](unixtools.md)
+- [Desktop animations](motion.md)
 
 ## Self-test
 
