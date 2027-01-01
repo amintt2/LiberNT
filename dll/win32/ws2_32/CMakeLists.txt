@@ -17,6 +17,7 @@ list(APPEND SOURCE
     src/async.c
     src/bhook.c
     src/catstore.c
+    src/confchange.c
     src/connname.c
     src/dcatalog.c
     src/dcatitem.c
@@ -46,6 +47,7 @@ list(APPEND SOURCE
     src/socklife.c
     src/sputil.c
     src/startup.c
+    src/svcclass.c
     src/wine.c
     src/wsautil.c
     inc/ws2_32.h)

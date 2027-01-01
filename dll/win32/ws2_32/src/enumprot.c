@@ -306,21 +306,6 @@ WPUGetProviderPath(IN LPGUID lpProviderId,
  * @implemented
  */
 INT
-WSAAPI
-WSAProviderConfigChange(IN OUT LPHANDLE lpNotificationHandle,
-                        IN LPWSAOVERLAPPED lpOverlapped,
-                        IN LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
-{
-    DPRINT("WSAProviderConfigChange: %p\n", lpNotificationHandle);
-    UNIMPLEMENTED;
-    SetLastError(WSAEINVAL);
-    return SOCKET_ERROR;
-}
-
-/*
- * @implemented
- */
-INT
 WSPAPI
 WSCGetProviderPath(IN LPGUID lpProviderId,
                    OUT LPWSTR lpszProviderDllPath,
