@@ -1062,3 +1062,21 @@ UploadPrinterDriverPackageW(PCWSTR pszServer, PCWSTR pszInfPath, PCWSTR pszEnvir
     /* TODO: printer driver packages are not supported yet */
     return E_NOTIMPL;
 }
+
+BOOL WINAPI
+GetPrinterDriver2A(HWND hWnd, HANDLE hPrinter, LPSTR pEnvironment, DWORD Level, LPBYTE pDriverInfo, DWORD cbBuf, LPDWORD pcbNeeded)
+{
+    TRACE("GetPrinterDriver2A(%p, %p, %s, %lu, %p, %lu, %p)\n", hWnd, hPrinter, pEnvironment, Level, pDriverInfo, cbBuf, pcbNeeded);
+
+    /* TODO: Install the driver of a remote printer, using hWnd for the user interface */
+    return GetPrinterDriverA(hPrinter, pEnvironment, Level, pDriverInfo, cbBuf, pcbNeeded);
+}
+
+BOOL WINAPI
+GetPrinterDriver2W(HWND hWnd, HANDLE hPrinter, LPWSTR pEnvironment, DWORD Level, LPBYTE pDriverInfo, DWORD cbBuf, LPDWORD pcbNeeded)
+{
+    TRACE("GetPrinterDriver2W(%p, %p, %S, %lu, %p, %lu, %p)\n", hWnd, hPrinter, pEnvironment, Level, pDriverInfo, cbBuf, pcbNeeded);
+
+    /* TODO: Install the driver of a remote printer, using hWnd for the user interface */
+    return GetPrinterDriverW(hPrinter, pEnvironment, Level, pDriverInfo, cbBuf, pcbNeeded);
+}

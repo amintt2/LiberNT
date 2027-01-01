@@ -8,6 +8,17 @@
 #include "precomp.h"
 #include <marshalling/printers.h>
 
+static BOOL
+_IsValidDevModeContainer(const WINSPOOL_DEVMODE_CONTAINER* pContainer)
+{
+    PDEVMODEW pDevMode = (PDEVMODEW)pContainer->pDevMode;
+
+    return !pDevMode ||
+           (pContainer->cbBuf >= FIELD_OFFSET(DEVMODEW, dmFields) &&
+            pDevMode->dmSize >= FIELD_OFFSET(DEVMODEW, dmFields) &&
+            (DWORD)pDevMode->dmSize + pDevMode->dmDriverExtra <= pContainer->cbBuf);
+}
+
 DWORD
 _RpcAbortPrinter(WINSPOOL_PRINTER_HANDLE hPrinter)
 {
@@ -213,8 +224,22 @@ _RpcEnumPrinters(DWORD Flags, WINSPOOL_HANDLE Name, DWORD Level, BYTE* pPrinterE
 DWORD
 _RpcFlushPrinter(WINSPOOL_PRINTER_HANDLE hPrinter, BYTE* pBuf, DWORD cbBuf, DWORD* pcWritten, DWORD cSleep)
 {
-    UNIMPLEMENTED;
-    return ERROR_INVALID_FUNCTION;
+    DWORD dwErrorCode;
+
+    *pcWritten = 0;
+
+    dwErrorCode = RpcImpersonateClient(NULL);
+    if (dwErrorCode != ERROR_SUCCESS)
+    {
+        ERR("RpcImpersonateClient failed with error %lu!\n", dwErrorCode);
+        return dwErrorCode;
+    }
+
+    if (!FlushPrinter(hPrinter, pBuf, cbBuf, pcWritten, cSleep))
+        dwErrorCode = GetLastError();
+
+    RpcRevertToSelf();
+    return dwErrorCode;
 }
 
 DWORD
@@ -254,6 +279,9 @@ _RpcOpenPrinter(WINSPOOL_HANDLE pPrinterName, WINSPOOL_PRINTER_HANDLE* phPrinter
 {
     DWORD dwErrorCode;
     PRINTER_DEFAULTSW Default;
+
+    if (!_IsValidDevModeContainer(pDevModeContainer))
+        return ERROR_INVALID_PARAMETER;
 
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)
@@ -312,6 +340,9 @@ _RpcResetPrinterEx(WINSPOOL_PRINTER_HANDLE hPrinter, WCHAR* pDatatype, WINSPOOL_
     DWORD dwErrorCode;
     PRINTER_DEFAULTSW pdw;
 
+    if (!_IsValidDevModeContainer(pDevModeContainer))
+        return ERROR_INVALID_PARAMETER;
+
     if (pDatatype)
     {
         pdw.pDatatype = pDatatype;
@@ -324,8 +355,6 @@ _RpcResetPrinterEx(WINSPOOL_PRINTER_HANDLE hPrinter, WCHAR* pDatatype, WINSPOOL_
     if (pDevModeContainer->pDevMode)
     {
         pdw.pDevMode = (PDEVMODEW)pDevModeContainer->pDevMode;
-        // Fixme : Need to check DevMode before forward call, by copy devmode.c from WinSpool.
-        //         Local SV!SplIsValidDevmode((PDW)pDevModeContainer->pDevMode, pDevModeContainer->cbBuf)
     }
     else
     {

@@ -2345,3 +2345,113 @@ LocalClosePrinter(HANDLE hPrinter)
     FIXME("LocalClosePrinter 3\n");
     return TRUE;
 }
+
+BOOL WINAPI
+LocalFlushPrinter(HANDLE hPrinter, PBYTE pBuf, DWORD cbBuf, PDWORD pcWritten, DWORD cSleep)
+{
+    PLOCAL_HANDLE pHandle = (PLOCAL_HANDLE)hPrinter;
+
+    TRACE("LocalFlushPrinter(%p, %p, %lu, %p, %lu)\n", hPrinter, pBuf, cbBuf, pcWritten, cSleep);
+
+    if (!pHandle)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    // Only a port can be left in a transient state, a printer handle writes into the spool file.
+    if (pHandle->HandleType != HandleType_Port)
+    {
+        SetLastError(pHandle->HandleType == HandleType_Printer ? ERROR_NOT_SUPPORTED : ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (!LocalWritePrinter(hPrinter, pBuf, cbBuf, pcWritten))
+        return FALSE;
+
+    // The caller still owns the port, so nothing else is sent to it in the meantime.
+    Sleep(cSleep);
+
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+
+BOOL WINAPI
+LocalResetPrinter(HANDLE hPrinter, PPRINTER_DEFAULTSW pDefault)
+{
+    DWORD dwErrorCode = ERROR_SUCCESS;
+    PDEVMODEW pDevMode = NULL;
+    PLOCAL_HANDLE pHandle = (PLOCAL_HANDLE)hPrinter;
+    PLOCAL_PRINTER_HANDLE pPrinterHandle;
+    PWSTR pwszDatatype = NULL;
+
+    TRACE("LocalResetPrinter(%p, %p)\n", hPrinter, pDefault);
+
+    if (!pHandle || pHandle->HandleType != HandleType_Printer)
+    {
+        dwErrorCode = ERROR_INVALID_HANDLE;
+        goto Cleanup;
+    }
+
+    if (!pDefault)
+    {
+        dwErrorCode = ERROR_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
+    pPrinterHandle = pHandle->pSpecificHandle;
+
+    // (PVOID)-1 goes back to the default of the printer and NULL keeps the current setting.
+    if (pDefault->pDatatype)
+    {
+        if (pDefault->pDatatype == (PWSTR)-1)
+        {
+            pwszDatatype = AllocSplStr(pPrinterHandle->pPrinter->pwszDefaultDatatype);
+        }
+        else if (FindDatatype(pPrinterHandle->pPrinter->pPrintProcessor, pDefault->pDatatype))
+        {
+            pwszDatatype = AllocSplStr(pDefault->pDatatype);
+        }
+        else
+        {
+            dwErrorCode = ERROR_INVALID_DATATYPE;
+            goto Cleanup;
+        }
+
+        if (!pwszDatatype)
+        {
+            dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+            goto Cleanup;
+        }
+    }
+
+    if (pDefault->pDevMode)
+    {
+        pDevMode = DuplicateDevMode(pDefault->pDevMode == (PDEVMODEW)-1 ? pPrinterHandle->pPrinter->pDefaultDevMode : pDefault->pDevMode);
+        if (!pDevMode)
+        {
+            dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+            goto Cleanup;
+        }
+    }
+
+    if (pwszDatatype)
+    {
+        DllFreeSplStr(pPrinterHandle->pwszDatatype);
+        pPrinterHandle->pwszDatatype = pwszDatatype;
+        pwszDatatype = NULL;
+    }
+
+    if (pDevMode)
+    {
+        DllFreeSplMem(pPrinterHandle->pDevMode);
+        pPrinterHandle->pDevMode = pDevMode;
+    }
+
+Cleanup:
+    if (pwszDatatype)
+        DllFreeSplStr(pwszDatatype);
+
+    SetLastError(dwErrorCode);
+    return (dwErrorCode == ERROR_SUCCESS);
+}

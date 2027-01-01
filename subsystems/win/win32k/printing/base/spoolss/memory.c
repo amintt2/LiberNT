@@ -257,3 +257,42 @@ UndoAlignRpcPtr(PVOID pDestinationBuffer, PVOID pSourceBuffer, DWORD cbBuffer, P
 
     return pcbNeeded;
 }
+
+PVOID WINAPI
+RouterAllocBidiMem(size_t NumBytes)
+{
+    PVOID pMemory = HeapAlloc(hProcessHeap, HEAP_ZERO_MEMORY, NumBytes);
+
+    if (!pMemory)
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+
+    return pMemory;
+}
+
+VOID WINAPI
+RouterFreeBidiMem(PVOID pMemPointer)
+{
+    if (pMemPointer)
+        HeapFree(hProcessHeap, 0, pMemPointer);
+}
+
+PBIDI_RESPONSE_CONTAINER WINAPI
+RouterAllocBidiResponseContainer(DWORD Count)
+{
+    PBIDI_RESPONSE_CONTAINER pContainer;
+
+    if (!Count || Count > (MAXLONG - sizeof(*pContainer)) / sizeof(BIDI_RESPONSE_DATA))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    pContainer = RouterAllocBidiMem(FIELD_OFFSET(BIDI_RESPONSE_CONTAINER, aData) + Count * sizeof(BIDI_RESPONSE_DATA));
+    if (pContainer)
+    {
+        pContainer->Version = 1;
+        pContainer->Count = Count;
+    }
+
+    return pContainer;
+}

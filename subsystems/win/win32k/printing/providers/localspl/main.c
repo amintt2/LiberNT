@@ -82,7 +82,7 @@ static const PRINTPROVIDOR _PrintProviderFunctions = {
     LocalPrinterMessageBox,                     // fpPrinterMessageBox
     LocalAddMonitor,                            // fpAddMonitor
     LocalDeleteMonitor,                         // fpDeleteMonitor
-    NULL,                                       // fpResetPrinter
+    LocalResetPrinter,                          // fpResetPrinter
     LocalGetPrinterDriverEx,                    // fpGetPrinterDriverEx
     LocalFindFirstPrinterChangeNotification,    // fpFindFirstPrinterChangeNotification
     LocalFindClosePrinterChangeNotification,    // fpFindClosePrinterChangeNotification
@@ -115,7 +115,7 @@ static const PRINTPROVIDOR _PrintProviderFunctions = {
     LocalGetSpoolFileInfo,                      // fpGetSpoolFileInfo
     LocalCommitSpoolData,                       // fpCommitSpoolData
     LocalCloseSpoolFileHandle,                  // fpCloseSpoolFileHandle
-    NULL,                                       // fpFlushPrinter
+    LocalFlushPrinter,                          // fpFlushPrinter
     NULL,                                       // fpSendRecvBidiData
 };
 
