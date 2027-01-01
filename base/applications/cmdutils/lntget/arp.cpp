@@ -664,16 +664,10 @@ Status UninstallArpEntry(const ArpEntry &entry, const std::string &installerType
 
     RegistrationWatch watch(entry);
     TraceArp("uninstalling " + entry.Identity() + " with: " + Utf8FromWide(command));
-    std::vector<wchar_t> mutableCommand(command.begin(), command.end());
-    mutableCommand.push_back(L'\0');
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
-    {
-        const DWORD error = GetLastError();
-        return Status::Fail(error, "cannot start the uninstaller: " + WindowsErrorMessage(error));
-    }
+    status = StartProgram(command, std::wstring(), process);
+    if (!status)
+        return Status::Fail(status.code, "cannot start the uninstaller: " + status.message);
     CloseHandle(process.hThread);
     const DWORD wait = WaitForSingleObject(process.hProcess, INFINITE);
     if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(process.hProcess, &exitCode))
@@ -741,6 +735,13 @@ Status RunArpSelfTests()
     if (CommandExecutable(L"C:\\Program Files\\App\\uninst.exe /x") != L"C:\\Program Files\\App\\uninst.exe" ||
         CommandExecutable(L"\"C:\\A B\\u.exe\" /S") != L"C:\\A B\\u.exe")
         return Status::Fail(ERROR_ASSERTION_FAILURE, "uninstall executable parser self-test failed");
+
+    wchar_t system[MAX_PATH]{};
+    std::wstring complete;
+    if (!GetSystemDirectoryW(system, ARRAYSIZE(system)) || !CompleteCommandLine(L"MsiExec.exe /X{1}", complete) ||
+        complete != L"\"" + std::wstring(system) + L"\\MsiExec.exe\" /X{1}" || CompleteCommandLine(L"lntget-no-such-program.exe /x", complete) ||
+        CompleteCommandLine(L".\\msiexec.exe /x", complete))
+        return Status::Fail(ERROR_ASSERTION_FAILURE, "uninstall program folder self-test failed");
 
     ArpSnapshot before;
     before["ARP\\Machine\\X64\\A"] = L"1.0";

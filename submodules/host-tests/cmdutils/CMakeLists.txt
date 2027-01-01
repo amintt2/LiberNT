@@ -40,3 +40,8 @@ add_executable(cmdutils_source_version t_source_version.cpp)
 target_include_directories(cmdutils_source_version PRIVATE "${LIBERNT_HOST_SOURCE_ROOT}")
 set_target_properties(cmdutils_source_version PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME cmdutils.source_version COMMAND cmdutils_source_version)
+
+add_executable(cmdutils_command_line t_command_line.cpp)
+target_include_directories(cmdutils_command_line PRIVATE "${LIBERNT_HOST_SOURCE_ROOT}")
+set_target_properties(cmdutils_command_line PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME cmdutils.command_line COMMAND cmdutils_command_line)
