@@ -183,6 +183,54 @@ static void Test_EmptyFile(void)
     DeleteFileW(Path);
 }
 
+/* Explorer reads each new link, and that must not keep the link from being deleted */
+static void Test_LoadSharesDelete(void)
+{
+    static const DWORD Modes[] = { STGM_READ, STGM_READ | STGM_SHARE_DENY_NONE };
+    static const DWORD Access[] = { GENERIC_WRITE, GENERIC_WRITE | DELETE };
+    WCHAR Path[MAX_PATH];
+    TEST_LINK Link;
+    HANDLE File;
+
+    if (!Link.Ready)
+        return;
+    MakePath(Path, L"shared.lnk");
+    ok_hr(Link.Link->SetDescription(L"text"), S_OK);
+    ok_hr(Link.File->Save(Path, FALSE), S_OK);
+
+    /* This handle has delete access, so only an open that shares it succeeds */
+    File = CreateFileW(Path, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
+    for (UINT i = 0; i < _countof(Modes); i++)
+    {
+        TEST_LINK Reader;
+
+        if (!Reader.Ready)
+            break;
+        ok_hr(Reader.File->Load(Path, Modes[i]), S_OK);
+        s_Text[0] = UNICODE_NULL;
+        ok_hr(Reader.Link->GetDescription(s_Text, _countof(s_Text)), S_OK);
+        ok_wstr(s_Text, L"text");
+    }
+    if (File != INVALID_HANDLE_VALUE)
+        CloseHandle(File);
+
+    /* A handle that may write does not keep others from loading the link, one that may also delete does */
+    for (UINT i = 0; i < _countof(Access); i++)
+    {
+        TEST_LINK Reader;
+
+        if (!Reader.Ready)
+            break;
+        File = CreateFileW(Path, Access[i], FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        ok(File != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
+        ok_hr(Reader.File->Load(Path, STGM_READ), i ? HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) : S_OK);
+        if (File != INVALID_HANDLE_VALUE)
+            CloseHandle(File);
+    }
+    ok(DeleteFileW(Path), "error %lu\n", GetLastError());
+}
+
 /* Strings longer than any path must not reach past the buffers they are put together in */
 static void Test_LongStrings(void)
 {
@@ -338,6 +386,7 @@ START_TEST(ShellLinkFile)
     Test_SavedStrings();
     Test_Load();
     Test_EmptyFile();
+    Test_LoadSharesDelete();
     Test_LongStrings();
     Test_SetPath();
     Test_Changes();

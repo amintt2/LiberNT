@@ -59,6 +59,57 @@ HRESULT STDMETHODCALLTYPE CShellLink::IsDirty()
     return m_Dirty ? S_OK : S_FALSE;
 }
 
+/* No link file is that long. A longer file is not read into memory, its stream keeps others from deleting it */
+#define MAX_COPIED_LINK (1024 * 1024)
+
+/* Whoever only reads a link must not keep others from deleting or renaming it, which a stream on the file does */
+static HRESULT OpenLinkForReading(PCWSTR Name, IStream **Stream)
+{
+    BYTE Buffer[4096];
+    CComPtr<IStream> Contents;
+    const LARGE_INTEGER Start = {};
+    LARGE_INTEGER Size;
+    DWORD Read;
+    HRESULT hr = S_OK;
+    /* Nobody may write while the file is copied, or the copy could mix two links */
+    HANDLE File = CreateFileW(Name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+
+    if (File == INVALID_HANDLE_VALUE)
+    {
+        const DWORD Error = GetLastError();
+
+        /* Somebody has the file open for writing, which only the stream on the file allows */
+        if (Error == ERROR_SHARING_VIOLATION)
+            return SHCreateStreamOnFileW(Name, STGM_READ, Stream);
+        return HRESULT_FROM_WIN32(Error);
+    }
+    if (!GetFileSizeEx(File, &Size) || Size.QuadPart > MAX_COPIED_LINK)
+    {
+        CloseHandle(File);
+        return SHCreateStreamOnFileW(Name, STGM_READ, Stream);
+    }
+
+    Contents.Attach(SHCreateMemStream(NULL, 0));
+    if (!Contents)
+        hr = E_OUTOFMEMORY;
+    for (LONGLONG Total = 0; SUCCEEDED(hr) && Total < Size.QuadPart; Total += Read)
+    {
+        if (!ReadFile(File, Buffer, sizeof(Buffer), &Read, NULL))
+            hr = HRESULT_FROM_WIN32(GetLastError());
+        else if (!Read)
+            hr = HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
+        else
+            hr = Contents->Write(Buffer, Read, NULL);
+    }
+    CloseHandle(File);
+    if (SUCCEEDED(hr))
+        hr = Contents->Seek(Start, STREAM_SEEK_SET, NULL);
+    if (SUCCEEDED(hr))
+        *Stream = Contents.Detach();
+    return hr;
+}
+
 HRESULT STDMETHODCALLTYPE CShellLink::Load(LPCOLESTR FileName, DWORD Mode)
 {
     CComHeapPtr<WCHAR> Name, Previous;
@@ -75,7 +126,9 @@ HRESULT STDMETHODCALLTYPE CShellLink::Load(LPCOLESTR FileName, DWORD Mode)
         return hr;
 
     Reset();
-    hr = SHCreateStreamOnFileW(FileName, Mode, &Stream);
+    /* A caller that names what others may do gets that */
+    hr = (Mode & ~STGM_SHARE_DENY_NONE) == STGM_READ ? OpenLinkForReading(FileName, &Stream)
+                                                     : SHCreateStreamOnFileW(FileName, Mode, &Stream);
     if (FAILED(hr))
         return hr;
     /* A relative path does not start at the file that was loaded before */
