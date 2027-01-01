@@ -96,7 +96,7 @@ static void TestWorker(RPC_BINDING_HANDLE Binding)
             Worker.Info.IOC.hIOPort = Port;
             break;
         case RpcNotificationTypeHwnd:
-            Worker.Info.HWND.hWnd = GetDesktopWindow();
+            Worker.Info.HWND.hWnd = HWND_MESSAGE;
             break;
         default:
             Worker.Info.NotificationRoutine = NeverCalled;
