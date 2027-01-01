@@ -898,6 +898,286 @@ static void TestReferents(void)
           Error ? Error : (int)Stub.MemorySize);
 }
 
+/* The reply is written over the counts of the client before the array comes: the old counts say how much room there is */
+static void TestCallerCounts(void)
+{
+    static const UCHAR Types[] =
+    {
+        FC_CARRAY, 0, S(1), TOP_ULONG, FC_DEREFERENCE, S(0), S(1), FC_BYTE, FC_END,
+    };
+    static const NDR_PARAM_OIF Both[] =
+    {
+        { { .IsIn = 1, .IsOut = 1, .IsBasetype = 1, .IsSimpleRef = 1 }, 0, { .type_format_char = FC_ULONG } },
+        { { .IsOut = 1, .IsSimpleRef = 1 }, sizeof(void *), { .type_offset = 0 } }
+    };
+    static const NDR_PARAM_OIF OnlyOut[] =
+    {
+        { { .IsOut = 1, .IsBasetype = 1, .IsSimpleRef = 1 }, 0, { .type_format_char = FC_ULONG } },
+        { { .IsOut = 1, .IsSimpleRef = 1 }, sizeof(void *), { .type_offset = 0 } }
+    };
+    UCHAR Given[16], *Memory;
+    ULONG Count, New;
+    struct { ULONG *Count; UCHAR *Bytes; } Stack = { &Count, Given };
+    int Error;
+
+    Desc.pFormatTypes = Types;
+    for (New = 3; New <= 5; New++)
+    {
+        Count = 4;
+        memset(Given, 0x55, sizeof(Given));
+        memset(Data, 0, sizeof(Data));
+        Data[0] = New;
+        Start(TRUE, TRUE, &Stack, 12);
+        ndr_save_param_counts(&Stub, Both, 2);
+        Count = New;
+        Memory = Given;
+        Error = Run(NdrConformantArrayUnmarshall, &Memory, Types, TRUE);
+        Check(New <= 4 ? !Error && Given[New - 1] == 0 : Error == RPC_S_INVALID_BOUND && Given[0] == 0x55,
+              "an array behind its [in, out] count", Error);
+        Check(!((struct late_list *)Stub.pCorrInfo)->params, "the saved counts are freed", 0);
+    }
+    Count = 0;
+    Start(TRUE, TRUE, &Stack, 12);
+    ndr_save_param_counts(&Stub, OnlyOut, 2);
+    Count = Data[0] = 4;
+    Memory = Given;
+    Error = Run(NdrConformantArrayUnmarshall, &Memory, Types, TRUE);
+    Check(!Error && !Given[3], "an array behind a count that is [out] only", Error);
+    Desc.pFormatTypes = NULL;
+}
+
+/* [in, out] struct { ULONG Count; [size_is(Count)] BYTE *Bytes; }, complex and simple, and with a pointer to the count */
+static void TestCallerStruct(void)
+{
+    enum { P = sizeof(void *) };
+    static const UCHAR Complex[] =
+    {
+        FC_BOGUS_STRUCT, 3, S(2 * P), S(0), S(6), FC_LONG, P == 8 ? FC_ALIGNM8 : FC_ALIGNM4, FC_POINTER, FC_END,
+        FC_UP, 0, S(2),
+        FC_CARRAY, 0, S(1), FIELD_ULONG, 0, S(0), S(1), FC_BYTE, FC_END
+    };
+    static const UCHAR Simple[] =
+    {
+        FC_PSTRUCT, 3, S(2 * P), FC_PP, FC_PAD, FC_NO_REPEAT, FC_PAD, S(P), S(P), FC_UP, 0, S(4), FC_END, FC_END,
+        FC_CARRAY, 0, S(1), FIELD_ULONG, 0, S(0), S(1), FC_BYTE, FC_END
+    };
+    static const UCHAR Behind[] =
+    {
+        FC_BOGUS_STRUCT, 3, S(2 * P), S(0), S(5), FC_POINTER, FC_POINTER, FC_END,
+        FC_UP, FC_SIMPLE_POINTER, FC_LONG, FC_PAD,
+        FC_UP, 0, S(2),
+        FC_CARRAY, 0, S(1), FIELD_ULONG, FC_DEREFERENCE, S(0), S(0), FC_BYTE, FC_END
+    };
+    struct { ULONG Count; UCHAR *Bytes; } Object;
+    struct { ULONG *Count; UCHAR *Bytes; } Pointers;
+    UCHAR Given[16], *Memory;
+    ULONG New, Kind, i, Count;
+    BOOL In;
+    int Error;
+
+    Check(sizeof(Object) == 2 * P, "the size of the struct", sizeof(Object));
+    for (Kind = 0; Kind < 3; Kind++)
+    {
+        for (New = 3; New <= 5; New++)
+        {
+            for (In = FALSE; In <= TRUE; In++)
+            {
+                memset(Given, 0x55, sizeof(Given));
+                memset(Data, 0, sizeof(Data));
+                Object.Count = Count = 4;
+                Object.Bytes = Pointers.Bytes = Given;
+                Pointers.Count = &Count;
+                i = 0;
+                if (Kind == 0)
+                {
+                    Data[i++] = New; Data[i++] = 1;
+                }
+                else if (Kind == 1)
+                {
+                    Data[0] = New; Data[P / 4] = 1; i = 2 * P / 4;
+                }
+                else
+                {
+                    Data[i++] = 1; Data[i++] = 2; Data[i++] = New;
+                }
+                Data[i++] = New;
+                Start(TRUE, TRUE, NULL, sizeof(Data));
+                ndr_set_in_param(&Stub, In);
+                Memory = Kind == 2 ? (UCHAR *)&Pointers : (UCHAR *)&Object;
+                Error = Run(Kind == 1 ? NdrSimpleStructUnmarshall : NdrComplexStructUnmarshall, &Memory,
+                            Kind == 0 ? Complex : Kind == 1 ? Simple : Behind, TRUE);
+                if (New > 4 && In)
+                    Check(Error == RPC_S_INVALID_BOUND && Given[0] == 0x55, "a struct with more than its memory", Error);
+                else
+                    Check(!Error && !Given[New - 1] && Given[New] == 0x55 &&
+                          (Kind == 2 ? Pointers.Bytes == Given && Count == New : Object.Bytes == Given && Object.Count == New),
+                          "a struct whose memory is used again", Error ? Error : (int)Kind);
+                Check(!((struct late_list *)Stub.pCorrInfo)->fields, "the saved fields are freed", 0);
+            }
+        }
+    }
+
+    /* No memory of the client: any count is right */
+    memset(Data, 0, sizeof(Data));
+    Data[0] = 9; Data[1] = 1; Data[2] = 9;
+    Object.Count = 0;
+    Object.Bytes = NULL;
+    Start(TRUE, TRUE, NULL, sizeof(Data));
+    ndr_set_in_param(&Stub, TRUE);
+    Memory = (UCHAR *)&Object;
+    Error = Run(NdrComplexStructUnmarshall, &Memory, Complex, TRUE);
+    Check(!Error && Object.Bytes && Object.Count == 9, "a new array in a struct", Error);
+}
+
+/* struct { ULONG Count; BYTE Bytes[Count]; } */
+static void TestCallerTail(void)
+{
+    static const UCHAR Simple[] =
+    {
+        FC_CSTRUCT, 3, S(4), S(4), FC_LONG, FC_END, FC_CARRAY, 0, S(1), FC_ULONG, 0, S(-4), S(1), FC_BYTE, FC_END
+    };
+    static const UCHAR Complex[] =
+    {
+        FC_BOGUS_STRUCT, 3, S(4), S(6), S(0), FC_LONG, FC_END, FC_CARRAY, 0, S(1), FC_ULONG, 0, S(-4), S(1), FC_BYTE, FC_END
+    };
+    static const UCHAR Varying[] =
+    {
+        FC_CVSTRUCT, 3, S(4), S(4), FC_LONG, FC_END,
+        FC_CVARRAY, 0, S(1), FC_ULONG, 0, S(-4), S(1), FC_ULONG, 0, S(-4), S(1), FC_BYTE, FC_END
+    };
+    static const struct { NDR_UNMARSHALL Routine; const UCHAR *Format; } Cases[] =
+    {
+        { NdrConformantStructUnmarshall, Simple }, { NdrComplexStructUnmarshall, Complex },
+        { NdrConformantVaryingStructUnmarshall, Varying }
+    };
+    struct { ULONG Count; UCHAR Bytes[12]; } Object;
+    UCHAR *Memory;
+    ULONG New, i;
+    int Error;
+
+    for (i = 0; i < ARRAYSIZE(Cases); i++)
+    {
+        for (New = 3; New <= 5; New++)
+        {
+            memset(Data, 0, sizeof(Data));
+            Data[0] = Data[1] = New;
+            if (i == 2)
+                Data[3] = New;
+            memset(&Object, 0x55, sizeof(Object));
+            Object.Count = 4;
+            Start(TRUE, TRUE, NULL, sizeof(Data));
+            ndr_set_in_param(&Stub, TRUE);
+            Memory = (UCHAR *)&Object;
+            Error = Run(Cases[i].Routine, &Memory, Cases[i].Format, TRUE);
+            Check(New <= 4 ? !Error && Object.Count == New && !Object.Bytes[New - 1] && Object.Bytes[New] == 0x55 :
+                             Error == RPC_S_INVALID_BOUND && Object.Bytes[0] == 0x55,
+                  "a struct that ends with an array of the client", Error ? Error : (int)i);
+        }
+    }
+}
+
+/* The server answers with another arm: a number of the client must not become a pointer */
+static void TestCallerUnion(void)
+{
+    enum { P = sizeof(void *) };
+    static const UCHAR Inside[] =
+    {
+        FC_ENCAPSULATED_UNION, P << 4 | FC_ULONG, S(P), S(2), L(1), S(0x8008), L(2), S(4), S(0xffff),
+        FC_UP, FC_SIMPLE_POINTER, FC_LONG, FC_PAD
+    };
+    static const UCHAR Outside[] =
+    {
+        FC_BOGUS_STRUCT, 3, S(2 * P), S(0), S(0), FC_LONG, FC_EMBEDDED_COMPLEX, P - 4, S(3), FC_END,
+        FC_NON_ENCAPSULATED_UNION, FC_ULONG, FC_ULONG, 0, S(-P), S(1), S(2),
+        S(P), S(2), L(1), S(0x8008), L(2), S(4), S(0xffff),
+        FC_UP, FC_SIMPLE_POINTER, FC_LONG, FC_PAD
+    };
+    struct { ULONG Tag; union { ULONG Number; ULONG *Pointer; } u; } Object;
+    ULONG Kind, Value;
+    UCHAR *Memory;
+    int Error;
+
+    for (Kind = 0; Kind < 2; Kind++)
+    {
+        memset(Data, 0, sizeof(Data));
+        Data[0] = 2; Data[1] = 1; Data[2] = 77;
+        if (Kind == 1)
+        {
+            Data[1] = 2; Data[2] = 1; Data[3] = 77;
+        }
+        memset(&Object, 0, sizeof(Object));
+        Object.Tag = 1;
+        Object.u.Number = 0x10;
+        Start(TRUE, TRUE, NULL, sizeof(Data));
+        ndr_set_in_param(&Stub, TRUE);
+        Memory = (UCHAR *)&Object;
+        Error = Run(Kind ? NdrComplexStructUnmarshall : NdrEncapsulatedUnionUnmarshall, &Memory, Kind ? Outside : Inside, TRUE);
+        Check(!Error && Object.Tag == 2 && (ULONG_PTR)Object.u.Pointer > 0x10 && *Object.u.Pointer == 77,
+              "another arm than the client has", Error);
+
+        Value = 5;
+        Object.u.Pointer = &Value;
+        Start(TRUE, TRUE, NULL, sizeof(Data));
+        ndr_set_in_param(&Stub, TRUE);
+        Memory = (UCHAR *)&Object;
+        Error = Run(Kind ? NdrComplexStructUnmarshall : NdrEncapsulatedUnionUnmarshall, &Memory, Kind ? Outside : Inside, TRUE);
+        Check(!Error && Object.u.Pointer == &Value && Value == 77, "the arm that the client has", Error);
+    }
+}
+
+/* struct { BYTE *First; BYTE *Second; } Array[2], the arrays behind First change the counts of the stub */
+static void TestRepeatedPointers(void)
+{
+    enum { P = sizeof(void *) };
+    static const UCHAR Format[] =
+    {
+        FC_CARRAY, 3, S(2 * P), TOP_ULONG, 0, S(0), S(1),
+        FC_PP, FC_PAD,
+        FC_VARIABLE_REPEAT, FC_FIXED_OFFSET, S(2 * P), S(0), S(1), S(0), S(0), FC_UP, 0, S(20),
+        FC_VARIABLE_REPEAT, FC_FIXED_OFFSET, S(2 * P), S(0), S(1), S(P), S(P), FC_UP, 0, S(4),
+        FC_END, FC_END,
+        FC_CARRAY, 3, S(4), FC_CONSTANT_CONFORMANCE, 0, S(1), S(1), FC_LONG, FC_END
+    };
+    ULONG Stack = 2, i, k, At, *Found[4];
+    UCHAR *Memory = NULL;
+    int Error;
+
+    memset(Data, 0, sizeof(Data));
+    Data[0] = 2;
+    At = 1;
+    for (i = 0; i < 4; i++, At += P / 4)
+        Data[At] = i + 1;
+    for (i = 0; i < 4; i++)
+    {
+        Data[At++] = 1;
+        Data[At++] = 100 + i;
+    }
+    Start(FALSE, TRUE, &Stack, At * 4);
+    Error = Run(NdrConformantArrayUnmarshall, &Memory, Format, TRUE);
+    Check(!Error && Memory && Stub.Buffer == Stub.BufferEnd, "the pointers in two elements", Error);
+    if (!Error && Memory && Stub.Buffer == Stub.BufferEnd)
+    {
+        memcpy(Found, Memory, 4 * P);
+        for (k = 0; k < 4; k++)
+            Check(*Found[k] == 100 + k / 2 + k % 2 * 2, "a pointer in an element", k);
+    }
+}
+
+static void TestUnknownSwitch(void)
+{
+    static const UCHAR Format[] =
+    {
+        FC_NON_ENCAPSULATED_UNION, FC_HYPER, TOP_ULONG, 0, S(0), S(1), S(2), S(8), S(1), L(1), S(0x8008), S(0)
+    };
+    ULONG Stack = 1;
+    UCHAR *Memory = NULL;
+    int Error;
+
+    Start(FALSE, TRUE, &Stack, 16);
+    Error = Run(NdrNonEncapsulatedUnionUnmarshall, &Memory, Format, TRUE);
+    Check(Error == RPC_X_BAD_STUB_DATA && !Memory, "a switch of a type that is not known", Error);
+}
+
 int main(void)
 {
     setbuf(stdout, NULL);
@@ -913,6 +1193,12 @@ int main(void)
     TestPointerLayout();
     TestLayout();
     TestReferents();
+    TestCallerCounts();
+    TestCallerStruct();
+    TestCallerTail();
+    TestCallerUnion();
+    TestRepeatedPointers();
+    TestUnknownSwitch();
     printf("%u checks, %u failures\n", Checks, Failures);
     return Failures != 0;
 }
