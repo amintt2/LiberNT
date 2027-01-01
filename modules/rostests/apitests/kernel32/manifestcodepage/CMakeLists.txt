@@ -3,7 +3,7 @@
 # PURPOSE:     Programs whose manifest names their code page, and one without a manifest
 # COPYRIGHT:   Copyright 2026 LiberNT
 
-foreach(_name utf8 japanese legacy invalid absent)
+foreach(_name utf8 japanese legacy invalid longest absent)
     add_executable(kernel32_codepage_${_name} child.c)
     if(NOT _name STREQUAL "absent")
         target_sources(kernel32_codepage_${_name} PRIVATE ${_name}.rc)
