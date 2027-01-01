@@ -38,6 +38,7 @@ typedef struct
     BOOLEAN ShortNames;
     ULONG LongNames;    /* that the source has besides, so that one more name does not fit in its record */
     BOOLEAN FullTable;  /* and $MFT has no free record to take it */
+    BOOLEAN OverFile;   /* the directory replaces a file, which has a second stream */
     BOOLEAN SmallData;  /* inside the record, which has no room for the new name until they leave it */
 } REPLACE;
 
@@ -64,6 +65,11 @@ static const REPLACE Cases[] =
      .Parent = L"\\other"},
     {"POSIX rename over an open directory", L"\\dir\\source", L"\\other\\target", .Posix = TRUE, .Directory = TRUE, .Open = TRUE,
      .Parent = L"\\other"},
+    {"rename of a directory over a file", L"\\dir\\source", L"\\dir\\target", .Directory = TRUE, .OverFile = TRUE},
+    {"rename of a directory over a file of another directory", L"\\dir\\source", L"\\other\\target", .Directory = TRUE,
+     .OverFile = TRUE, .Parent = L"\\other"},
+    {"rename of a directory over one of two names of a file", L"\\dir\\source", L"\\dir\\target", .Directory = TRUE,
+     .OverFile = TRUE, .Other = L"\\other\\second"},
     {"link", L"\\dir\\source", L"\\dir\\target", .Link = TRUE},
     {"link in another directory", L"\\dir\\source", L"\\other\\target", .Link = TRUE, .Parent = L"\\other"},
     {"link over one of two names", L"\\dir\\source", L"\\other\\target", .Link = TRUE, .Parent = L"\\other", .Other = L"\\dir\\second"},
@@ -110,6 +116,22 @@ static ULONGLONG Make(PCWSTR Name, BOOLEAN Directory, UCHAR Letter)
     UnlockVolume();
     Close(&File);
     return Reference;
+}
+
+static VOID MakeStream(PCWSTR Name)
+{
+    static WCHAR Stream[] = L"stream";
+    HOST_FILE File;
+    UCHAR Data[DATA_SIZE] = {0};
+    ULONG Length = sizeof(Data);
+    LARGE_INTEGER Zero = {{0}};
+
+    Open(Name, FILE_CREATE, 0, 0, &File);
+    LockVolume();
+    if (NtfsFileRecordWriteFileData(Context(&File)->FileRec, TypeData, Stream, Data, &Length, &Zero) != STATUS_SUCCESS)
+        HostFail("a second stream was not written");
+    UnlockVolume();
+    Close(&File);
 }
 
 static NTSTATUS Replace(HOST_FILE *File, const REPLACE *Case, HOST_FILE *Parent)
@@ -233,13 +255,50 @@ static ULONGLONG ByName(PNtfsVolume Disk, PCWSTR Name, PUCHAR Letter, PULONG Lin
     return Reference;
 }
 
+/* The name leads to the directory that replaced a file: its entry has nothing of the file, and its child is there */
+static VOID CheckMovedDirectory(PNtfsVolume Disk, const REPLACE *Case, PCWSTR Name)
+{
+    PCWSTR Leaf = wcsrchr(Name, L'\\') + 1;
+    PNtfsFileRecord Record = NULL;
+    PNtfsDirectory Listing = NtfsDirectoryCreate(Disk);
+    NtfsDirectoryEntry Entry;
+    WCHAR Path[100];
+    ULONG Rest = 0, Found = 0, Links;
+    BOOLEAN Restart = TRUE;
+    UCHAR Letter;
+
+    wcscpy(Path, Name);
+    wcscat(Path, L"\\child");
+    HOST_CHECK_MSG(ByName(Disk, Path, &Letter, &Links) && Letter == 'c', "%s: the directory lost its file", Case->What);
+    wcscpy(Path, Name);
+    Path[Leaf - 1 - Name] = 0;
+    if (!Listing ||
+        NtfsMasterFileTableGetFileRecordFromQueryEx(NtfsVolumeGetMft(Disk), Path, (ULONG)wcslen(Path), TRUE, &Rest, &Record) !=
+            STATUS_SUCCESS || Rest || NtfsDirectoryLoadDirectory(Listing, Record) != STATUS_SUCCESS)
+    {
+        HostFail("%s: the parent was not listed", Case->What);
+    }
+    for (; NtfsDirectoryReadNext(Listing, Restart, &Entry) == STATUS_SUCCESS; Restart = FALSE)
+    {
+        if (wcscmp(Entry.Name, Leaf))
+            continue;
+        Found++;
+        HOST_CHECK_MSG(Entry.FileReference == SourceReference && Entry.FileAttributes == FN_DIRECTORY &&
+                       !Entry.EndOfFile && !Entry.AllocationSize, "%s: the entry has attributes %x, size %llu and %llu", Case->What,
+                       Entry.FileAttributes, (ULONGLONG)Entry.EndOfFile, (ULONGLONG)Entry.AllocationSize);
+    }
+    HOST_CHECK_MSG(Found == 1, "%s: %u entries", Case->What, Found);
+    NtfsDirectoryDestroy(Listing);
+    NtfsFileRecordDestroy(Record);
+}
+
 /* If every read fails, the clusters reserved for a larger $MFT cannot be given back: that needs the cluster bitmap */
 static BOOLEAN ReserveMayLeak;
 
 /* Mounts the volume again, without the driver's memory of it, and looks at both files */
 static VOID Check(const REPLACE *Case, PCSTR Where, LONG After, BOOLEAN Done, BOOLEAN Damaged, BOOLEAN Leaked)
 {
-    UCHAR Source = Case->Directory ? '/' : 's', Target = Case->Directory ? '/' : 't', OldLetter, NewLetter, OtherLetter = '-';
+    UCHAR Source = Case->Directory ? '/' : 's', Target = Case->Directory && !Case->OverFile ? '/' : 't', OldLetter, NewLetter, OtherLetter = '-';
     ULONG OldLinks, NewLinks, OtherLinks = 0, Extra = Case->LongNames;
     ULONGLONG OldFile, NewFile, OtherFile = 0;
     PNtfsVolume Disk;
@@ -290,6 +349,8 @@ static VOID Check(const REPLACE *Case, PCSTR Where, LONG After, BOOLEAN Done, BO
         HOST_CHECK_MSG(NewFile == TargetReference && NewLetter == Target && NewLinks == 1 + !!Case->Other,
                        "%s without %s after %d: the target has '%c' and %u links", Case->What, Where, After, NewLetter, NewLinks);
     }
+    if (Case->OverFile && !Damaged)
+        CheckMovedDirectory(Disk, Case, Done ? Case->New : Case->Old);
     if (!Damaged && !Leaked)
     {
         Status = NtfsVolumeCheck(Disk, FALSE, NULL, NULL, &Result);
@@ -409,7 +470,7 @@ static BOOLEAN Run(const REPLACE *Case, ULONG Fault, LONG After)
     CheckOpenRecord(Case, FaultNames[Fault], After, &File);
     if (Case->Open)
     {
-        HOST_CHECK_MSG(Contents(Context(&Target)->FileRec) == (Case->Directory ? '/' : 't'), "%s: the open file lost its data", Case->What);
+        HOST_CHECK_MSG(Contents(Context(&Target)->FileRec) == (Case->Directory && !Case->OverFile ? '/' : 't'), "%s: the open file lost its data", Case->What);
         HOST_CHECK(Stream(&Target)->Unlinked == !Case->Other && Stream(&Target)->DeletePending == !Case->Other);
         Close(&Target);
     }
@@ -442,7 +503,16 @@ static VOID Prepare(const REPLACE *Case, ULONG Fillers)
     Make(L"\\dir", TRUE, 0);
     Make(L"\\other", TRUE, 0);
     SourceReference = Make(Case->Old, Case->Directory, 's');
-    TargetReference = Make(Case->New, Case->Directory, 't');
+    TargetReference = Make(Case->New, Case->Directory && !Case->OverFile, 't');
+    if (Case->OverFile)
+    {
+        WCHAR Stream[100];
+
+        wcscpy(Stream, Case->New);
+        wcscat(Stream, L":stream");
+        MakeStream(Stream);
+        Make(L"\\dir\\source\\child", FALSE, 'c');
+    }
     if (Case->Other || Case->LongNames)
     {
         static const PCWSTR Full[] = {L"\\dir\\1" FILLER FILLER, L"\\dir\\2" FILLER FILLER};
@@ -511,19 +581,59 @@ static VOID CheckReadOnly(const REPLACE *Case)
     Check(Case, "a writable target", 0, FALSE, FALSE, FALSE);
 }
 
+/* These stay as they were: the open file, POSIX semantics, and a file over a directory */
+static VOID CheckRefused(const REPLACE *Case, NTSTATUS Expected)
+{
+    HOST_FILE File, Target;
+    ULONGLONG Before;
+    NTSTATUS Status;
+
+    Prepare(Case, 999);
+    Mount(Case);
+    Open(Case->Old, FILE_OPEN, 0, 0, &File);
+    if (Case->Open)
+        Open(Case->New, FILE_OPEN, 0, 0, &Target);
+    Before = RamVolumeHash();
+    Status = Replace(&File, Case, NULL);
+    HOST_CHECK_MSG(Status == Expected, "%s: %x", Case->What, Status);
+    HOST_CHECK_MSG(RamVolumeHash() == Before, "%s changed the volume", Case->What);
+    if (Case->Open)
+        Close(&Target);
+    Close(&File);
+    Unmount();
+    Check(Case, "a right to do so", 0, FALSE, FALSE, FALSE);
+}
+
 int main(void)
 {
+    static const struct
+    {
+        REPLACE Case;
+        NTSTATUS Status;
+    } Refused[] =
+    {
+        {{"a directory over an open file", L"\\dir\\source", L"\\dir\\target", .Directory = TRUE, .OverFile = TRUE, .Open = TRUE},
+         STATUS_ACCESS_DENIED},
+        {{"a directory over a file with POSIX semantics", L"\\dir\\source", L"\\dir\\target", .Directory = TRUE,
+          .OverFile = TRUE, .Posix = TRUE}, STATUS_NOT_A_DIRECTORY},
+        {{"a directory over an open file with POSIX semantics", L"\\dir\\source", L"\\dir\\target", .Directory = TRUE,
+          .OverFile = TRUE, .Posix = TRUE, .Open = TRUE}, STATUS_NOT_A_DIRECTORY},
+        {{"a directory over a directory", L"\\dir\\source", L"\\dir\\target", .Directory = TRUE}, STATUS_ACCESS_DENIED},
+    };
     static const REPLACE ReadOnly[] =
     {
         {"rename", L"\\dir\\source", L"\\dir\\target"},
         {"POSIX rename", L"\\dir\\source", L"\\dir\\target", .Posix = TRUE},
         {"link", L"\\dir\\source", L"\\dir\\target", .Link = TRUE},
+        {"rename of a directory", L"\\dir\\source", L"\\dir\\target", .Directory = TRUE, .OverFile = TRUE},
     };
     ULONG Index, Fault;
     LONG After, Total = 0, Pairs = 0;
 
     for (Index = 0; Index < ARRAYSIZE(ReadOnly); Index++)
         CheckReadOnly(&ReadOnly[Index]);
+    for (Index = 0; Index < ARRAYSIZE(Refused); Index++)
+        CheckRefused(&Refused[Index].Case, Refused[Index].Status);
     for (Index = 0; Index < ARRAYSIZE(Cases); Index++)
     {
         Prepare(&Cases[Index], 999);

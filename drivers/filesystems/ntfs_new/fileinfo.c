@@ -1460,13 +1460,16 @@ NtfsSetRenameInformation(_In_ PVolumeContextBlock VolCB,
     NtfsFindTunnelName(VolCB, NewParent->FileReference, &NewLeaf, IsDirectory, &NewTunnel);
     if (IsDirectory)
         NtfsForgetOpenParent(VolCB, FileCB->StreamCB->FileReference);
-    ASSERT(!Replace || ExistingIsDirectory == IsDirectory);
+    /* A directory may take the name of a file, but not with POSIX semantics, nor while that file is open. */
+    ASSERT(!Replace || ExistingIsDirectory == IsDirectory ||
+           (!ExistingIsDirectory && !TargetOpen && !(RenameFlags & FILE_RENAME_POSIX_SEMANTICS)));
     if (TargetOpen)
         Status = NtfsReplaceOpenTarget(VolCB, FileCB->FileRec, &FileCB->FileName, &NewName, ExistingRecordNumber,
-                                       IsDirectory, NewTunnel.Valid ? &NewTunnel.ShortName : NULL, NewParent, &NewLeaf);
+                                       ExistingIsDirectory, NewTunnel.Valid ? &NewTunnel.ShortName : NULL,
+                                       NewParent, &NewLeaf);
     else if (Replace)
         Status = NtfsReplaceClosedTarget(VolCB, FileCB->FileRec, &FileCB->FileName, &NewName, ExistingRecordNumber,
-                                         FALSE, IsDirectory, NewTunnel.Valid ? &NewTunnel.ShortName : NULL);
+                                         FALSE, ExistingIsDirectory, NewTunnel.Valid ? &NewTunnel.ShortName : NULL);
     else
         Status = NtfsMasterFileTableRenameFileEx(NtfsVolumeGetMft(VolCB->DiskVolume),
                                                  FileCB->FileName.Buffer, FileCB->FileName.Length / sizeof(WCHAR),
