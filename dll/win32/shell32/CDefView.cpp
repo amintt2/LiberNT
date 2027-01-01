@@ -4142,7 +4142,7 @@ void CDefView::RecordOpenedItems(IShellItemArray *Items)
 /* Print, play or a command of another program does not count as opening the file */
 BOOL CDefView::IsOpeningCommand(IContextMenu *Menu, UINT Command)
 {
-    WCHAR Verb[32];
+    WCHAR Verb[32] = L"";
 
     return SUCCEEDED(Menu->GetCommandString(Command, GCS_VERBW, NULL, (LPSTR)Verb, _countof(Verb))) &&
            (!lstrcmpiW(Verb, L"open") || !lstrcmpiW(Verb, L"edit"));
