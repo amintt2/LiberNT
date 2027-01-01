@@ -622,4 +622,4 @@
 2132 stdcall -noname NdrProxyForwardingFunction32()
 
 # LiberNT: private, for combase
-@ stdcall __libernt_RpcBindingSetOwnProcess(ptr)
+@ stdcall __libernt_RpcBindingSetServerPid(ptr long)

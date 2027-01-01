@@ -55,7 +55,7 @@ RPC_STATUS RPCRT4_GetAssociation(LPCSTR Protseq, LPCSTR NetworkAddr, LPCSTR Endp
 RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc, const RPC_SYNTAX_IDENTIFIER *InterfaceId,
     const RPC_SYNTAX_IDENTIFIER *TransferSyntax, RpcAuthInfo *AuthInfo, RpcQualityOfService *QOS,
 #ifdef __LIBERNT__
-    LPCWSTR CookieAuth, BOOL OwnProcess, RpcConnection **Connection, BOOL *from_cache);
+    LPCWSTR CookieAuth, ULONG ServerPid, RpcConnection **Connection, BOOL *from_cache);
 #else
     LPCWSTR CookieAuth, RpcConnection **Connection, BOOL *from_cache);
 #endif

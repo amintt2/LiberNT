@@ -90,6 +90,43 @@ static void release_np_event(RpcConnection_np *connection, HANDLE event)
 }
 
 #ifdef __LIBERNT__
+/* What a client opens a pipe with, without FILE_CREATE_PIPE_INSTANCE */
+#define PIPE_CLIENT_ACCESS ((FILE_GENERIC_READ | FILE_GENERIC_WRITE) & ~FILE_CREATE_PIPE_INSTANCE)
+C_ASSERT(PIPE_CLIENT_ACCESS == 0x12019b);
+
+static DWORD
+rpcrt4_get_process_user(TOKEN_USER *User, DWORD Size)
+{
+    HANDLE Client = NULL, Token;
+    DWORD ErrCode = ERROR_SUCCESS;
+
+    /* An impersonated client may have no right to the token of this process */
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE, TRUE, &Client) && !SetThreadToken(NULL, NULL))
+    {
+        ErrCode = GetLastError();
+        CloseHandle(Client);
+        return ErrCode;
+    }
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        ErrCode = GetLastError();
+    else
+    {
+        if (!GetTokenInformation(Token, TokenUser, User, Size, &Size))
+            ErrCode = GetLastError();
+        CloseHandle(Token);
+    }
+
+    if (Client)
+    {
+        /* Never go on with more rights than the caller had */
+        if (!SetThreadToken(NULL, Client))
+            RaiseException(STATUS_BAD_IMPERSONATION_LEVEL, EXCEPTION_NONCONTINUABLE, 0, NULL);
+        CloseHandle(Client);
+    }
+    return ErrCode;
+}
+
 /**
  * @brief
  * Creates a security descriptor for RPC4 pipe
@@ -103,9 +140,10 @@ static void release_np_event(RpcConnection_np *connection, HANDLE event)
  * otherwise a Win32 error code is returned.
  *
  * @remarks
- * Everyone (aka World SID) and anonynous users
- * are given a subset of rights to access the pipe,
- * whereas admins are given full power.
+ * Everyone (aka World SID) and anonymous users can connect to the pipe
+ * and use it, but not add an instance of it: that would make them the
+ * server of some of the clients. The user of this process, SYSTEM and
+ * admins are given full power.
  */
 static DWORD
 rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
@@ -113,7 +151,12 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
     DWORD ErrCode;
     PACL Dacl = NULL;
     ULONG DaclSize, RelSDSize = 0;
-    PSID EveryoneSid = NULL, AnonymousSid = NULL, AdminsSid = NULL;
+    PSID EveryoneSid = NULL, AnonymousSid = NULL, AdminsSid = NULL, SystemSid = NULL, RestrictedSid = NULL;
+    union
+    {
+        TOKEN_USER User;
+        BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } Process;
     PSECURITY_DESCRIPTOR AbsSD = NULL, RelSD = NULL;
     static SID_IDENTIFIER_AUTHORITY WorldAuthority = {SECURITY_WORLD_SID_AUTHORITY};
     static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
@@ -152,6 +195,35 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
         goto Quit;
     }
 
+    if (!AllocateAndInitializeSid(&NtAuthority,
+                                  1,
+                                  SECURITY_LOCAL_SYSTEM_RID,
+                                  0, 0, 0, 0, 0, 0, 0,
+                                  &SystemSid))
+    {
+        ErrCode = GetLastError();
+        ERR("rpcrt4_create_pipe_security(): Failed to allocate SYSTEM SID (error %lu)\n", ErrCode);
+        goto Quit;
+    }
+
+    if (!AllocateAndInitializeSid(&NtAuthority,
+                                  1,
+                                  SECURITY_RESTRICTED_CODE_RID,
+                                  0, 0, 0, 0, 0, 0, 0,
+                                  &RestrictedSid))
+    {
+        ErrCode = GetLastError();
+        ERR("rpcrt4_create_pipe_security(): Failed to allocate RESTRICTED SID (error %lu)\n", ErrCode);
+        goto Quit;
+    }
+
+    ErrCode = rpcrt4_get_process_user(&Process.User, sizeof(Process));
+    if (ErrCode != ERROR_SUCCESS)
+    {
+        ERR("rpcrt4_create_pipe_security(): Failed to get the user of the process (error %lu)\n", ErrCode);
+        goto Quit;
+    }
+
     AbsSD = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(SECURITY_DESCRIPTOR));
     if (AbsSD == NULL)
     {
@@ -170,7 +242,10 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
     DaclSize = sizeof(ACL) +
                sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(EveryoneSid) +
                sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(AnonymousSid) +
-               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(AdminsSid);
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(AdminsSid) +
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SystemSid) +
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(RestrictedSid) +
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(Process.User.User.Sid);
 
     Dacl = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, DaclSize);
     if (Dacl == NULL)
@@ -189,7 +264,7 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
 
     if (!AddAccessAllowedAce(Dacl,
                              ACL_REVISION,
-                             GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE | READ_CONTROL,
+                             PIPE_CLIENT_ACCESS,
                              EveryoneSid))
     {
         ErrCode = GetLastError();
@@ -199,7 +274,7 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
 
     if (!AddAccessAllowedAce(Dacl,
                              ACL_REVISION,
-                             GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE | READ_CONTROL,
+                             PIPE_CLIENT_ACCESS,
                              AnonymousSid))
     {
         ErrCode = GetLastError();
@@ -214,6 +289,16 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
     {
         ErrCode = GetLastError();
         ERR("rpcrt4_create_pipe_security(): Failed to set up ACE for Admins SID (error %lu)\n", ErrCode);
+        goto Quit;
+    }
+
+    /* A restricted token is checked twice, RESTRICTED lets a sandboxed server pass the second time and gives nobody else a right */
+    if (!AddAccessAllowedAce(Dacl, ACL_REVISION, GENERIC_ALL, SystemSid) ||
+        !AddAccessAllowedAce(Dacl, ACL_REVISION, GENERIC_ALL, RestrictedSid) ||
+        !AddAccessAllowedAce(Dacl, ACL_REVISION, GENERIC_ALL, Process.User.User.Sid))
+    {
+        ErrCode = GetLastError();
+        ERR("rpcrt4_create_pipe_security(): Failed to set up ACEs for the server (error %lu)\n", ErrCode);
         goto Quit;
     }
 
@@ -260,6 +345,12 @@ Quit:
 
     if (AdminsSid != NULL)
         FreeSid(AdminsSid);
+
+    if (SystemSid != NULL)
+        FreeSid(SystemSid);
+
+    if (RestrictedSid != NULL)
+        FreeSid(RestrictedSid);
 
     if (Dacl != NULL)
         HeapFree(GetProcessHeap(), 0, Dacl);

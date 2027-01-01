@@ -156,7 +156,7 @@ typedef struct _RpcBinding
 #ifdef __LIBERNT__
   unsigned int ComTimeout;
   ULONG_PTR Options[RPC_C_OPT_MAX_OPTIONS];
-  BOOL OwnProcess; /* the server must be this process */
+  ULONG ServerPid; /* the process that must be the server, 0 for any */
 #endif
 } RpcBinding;
 

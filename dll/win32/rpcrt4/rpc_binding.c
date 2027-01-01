@@ -272,7 +272,7 @@ RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
   if (!Binding->server) {
      return RpcAssoc_GetClientConnection(Binding->Assoc, InterfaceId,
 #ifdef __LIBERNT__
-         TransferSyntax, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Binding->OwnProcess, Connection, from_cache);
+         TransferSyntax, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Binding->ServerPid, Connection, from_cache);
 #else
          TransferSyntax, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Connection, from_cache);
 #endif
@@ -1035,7 +1035,7 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
   if (SrcBinding->QOS) RpcQualityOfService_AddRef(SrcBinding->QOS);
   DestBinding->QOS = SrcBinding->QOS;
 #ifdef __LIBERNT__
-  DestBinding->OwnProcess = SrcBinding->OwnProcess;
+  DestBinding->ServerPid = SrcBinding->ServerPid;
 #endif
 
   *DestinationBinding = DestBinding;
@@ -2127,16 +2127,18 @@ RPC_STATUS WINAPI I_RpcBindingInqLocalClientPID(RPC_BINDING_HANDLE ClientBinding
 }
 
 #ifdef __LIBERNT__
-/* Private: calls through this client binding fail unless this process is the server */
-RPC_STATUS WINAPI __libernt_RpcBindingSetOwnProcess(RPC_BINDING_HANDLE BindingHandle)
+/* Private: calls through this client binding fail unless the process with this ID is the server */
+RPC_STATUS WINAPI __libernt_RpcBindingSetServerPid(RPC_BINDING_HANDLE BindingHandle, ULONG ServerPid)
 {
     RpcBinding *binding = BindingHandle;
 
-    TRACE("%p\n", BindingHandle);
+    TRACE("%p %lu\n", BindingHandle, ServerPid);
 
     if (!binding || binding->server)
         return RPC_S_INVALID_BINDING;
-    binding->OwnProcess = TRUE;
+    if (!ServerPid)
+        return RPC_S_INVALID_ARG;
+    binding->ServerPid = ServerPid;
     return RPC_S_OK;
 }
 

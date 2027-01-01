@@ -45,7 +45,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(ole);
 
 #ifdef __LIBERNT__
 /* Private to rpcrt4 and combase */
-RPC_STATUS WINAPI __libernt_RpcBindingSetOwnProcess(RPC_BINDING_HANDLE binding);
+RPC_STATUS WINAPI __libernt_RpcBindingSetServerPid(RPC_BINDING_HANDLE binding, ULONG pid);
 #endif
 
 static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg);
@@ -108,6 +108,9 @@ typedef struct
     RPC_BINDING_HANDLE     bind; /* handle to the remote server */
     OXID                   oxid; /* apartment in which the channel is valid */
     DWORD                  server_pid; /* id of server process */
+#ifdef __LIBERNT__
+    DWORD                  endpoint_pid; /* process that the OXID names, its endpoint has the same number */
+#endif
     HANDLE                 event; /* cached event handle */
     IID                    iid; /* IID of the proxy this belongs to */
 #ifdef __LIBERNT__
@@ -1368,9 +1371,9 @@ static RPC_STATUS client_binding(ClientRpcChannelBuffer *channel, RPC_BINDING_HA
 
     qos.ImpersonationType = level;
     status = RpcBindingSetAuthInfoExW(bind, NULL, RPC_C_AUTHN_LEVEL_NONE, RPC_C_AUTHN_NONE, NULL, RPC_C_AUTHZ_NONE, &qos);
-    /* Raw handles go through an in-process channel, never to whoever else owns the pipe */
-    if (!status && channel->super.dest_context == MSHCTX_INPROC)
-        status = __libernt_RpcBindingSetOwnProcess(bind);
+    /* Anybody can own a pipe of this name, only the process of the OXID may get the call */
+    if (!status)
+        status = __libernt_RpcBindingSetServerPid(bind, channel->endpoint_pid);
     if (status)
     {
         RpcBindingFree(&bind);
@@ -2030,6 +2033,7 @@ HRESULT rpc_create_clientchannel(const OXID *oxid, const IPID *ipid,
         This->super.dest_context_data = NULL;
     if (server_apt)
         apartment_release(server_apt);
+    This->endpoint_pid = (DWORD)(*oxid >> 32);
     This->imp_level = RPC_C_IMP_LEVEL_DEFAULT;
     memset(This->bindings, 0, sizeof(This->bindings));
 #endif
