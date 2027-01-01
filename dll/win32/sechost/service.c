@@ -2425,9 +2425,11 @@ BOOL WINAPI I_ScUnregisterDeviceNotification( HDEVNOTIFY handle )
 #ifdef __LIBERNT__
             notify->magic = 0;
             notify->removed = TRUE;
+            /* the wait leaves the critical section; without a reference the delivering thread would free notify */
+            notify->refs++;
             while (device_notify_delivering == notify && GetCurrentThreadId() != device_notify_thread_id)
                 SleepConditionVariableCS( &device_notify_delivered, &service_cs, INFINITE );
-            if (!notify->refs)
+            if (!--notify->refs)
             {
                 free( notify->path );
                 free( notify );
