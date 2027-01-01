@@ -7,6 +7,7 @@ list(APPEND IDL_SOURCES
     activdbg.idl
     activscp.idl
 #    alg.idl
+    amsi.idl
 #    autodiscovery.idl
 #    bidispl.idl
 #    bidisplp.idl
