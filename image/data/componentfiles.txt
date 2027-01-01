@@ -479,6 +479,7 @@ windows/system32/drivers/xinputhid.sys
 windows/system32/drvstore.dll
 windows/system32/dsdmo.dll
 windows/system32/dsound.dll
+windows/system32/dsparse.dll
 windows/system32/dsrole.dll
 windows/system32/dssenh.dll
 windows/system32/dswave.dll
@@ -1182,6 +1183,7 @@ windows/syswow64/dnsapi.dll
 windows/syswow64/doskey.exe
 windows/syswow64/drvstore.dll
 windows/syswow64/dsound.dll
+windows/syswow64/dsparse.dll
 windows/syswow64/dsrole.dll
 windows/syswow64/dssenh.dll
 windows/syswow64/dswave.dll
