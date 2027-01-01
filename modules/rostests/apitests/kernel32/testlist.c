@@ -301,6 +301,7 @@ extern void func_Pipes(void);
 extern void func_PackageIdentity(void);
 extern void func_PackageInfoReference(void);
 extern void func_PackageNames(void);
+extern void func_PackageQueries(void);
 extern void func_ParentHandleList(void);
 extern void func_PixeloramaCompat(void);
 extern void func_ProcessAffinityUpdateMode(void);
@@ -736,6 +737,7 @@ const struct test winetest_testlist[] =
     { "PackageIdentity",             func_PackageIdentity },
     { "PackageInfoReference",        func_PackageInfoReference },
     { "PackageNames",                func_PackageNames },
+    { "PackageQueries",              func_PackageQueries },
     { "ParentHandleList",            func_ParentHandleList },
     { "PixeloramaCompat",            func_PixeloramaCompat },
     { "ProcessAffinityUpdateMode",   func_ProcessAffinityUpdateMode },

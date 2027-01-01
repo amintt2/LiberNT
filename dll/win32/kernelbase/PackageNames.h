@@ -10,3 +10,4 @@
 BOOL IsValidPackageFamilyName(_In_reads_(Length) PCWSTR Family, _In_ SIZE_T Length);
 BOOL IsValidPackageFullName(_In_ PCWSTR FullName);
 BOOL IsValidPackageRelativeApplicationId(_In_ PCWSTR ApplicationId);
+LONG CheckPackagePathType(_In_ PackagePathType PathType);
