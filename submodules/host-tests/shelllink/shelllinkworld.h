@@ -41,6 +41,86 @@ static HOST_FILE *HostFind(PCWSTR Path)
     return NULL;
 }
 
+/*
+ * Who has a file open, and what others may do meanwhile. The access is kept as the FILE_SHARE_ value that allows it.
+ * A handle reads what the file held when it was opened, also after somebody deleted the file
+ */
+struct HOST_OPEN
+{
+    BOOL Used;
+    const HOST_FILE *File;
+    DWORD Access, Share;
+    BYTE *Data;
+    ULONG Size, Position;
+};
+
+static HOST_OPEN HostOpens[16];
+static UINT HostFileStreams;
+static void (*HostReadHook)();
+/* ReadFile gets that many bytes of a file. Then it fails with the error, or is at the end if there is none */
+static ULONG HostReadLimit = ~0U;
+static DWORD HostReadError, HostSizeError;
+
+static UINT HostOpenCount()
+{
+    UINT Count = 0;
+
+    for (UINT i = 0; i < _countof(HostOpens); i++)
+        Count += HostOpens[i].Used;
+    return Count;
+}
+
+/* Everybody who has the file open has to allow the new access, and the new one has to allow theirs */
+static BOOL HostMayOpen(const HOST_FILE *File, DWORD Access, DWORD Share)
+{
+    for (UINT i = 0; i < _countof(HostOpens); i++)
+    {
+        if (HostOpens[i].Used && HostOpens[i].File == File && ((Access & ~HostOpens[i].Share) || (HostOpens[i].Access & ~Share)))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static HOST_OPEN *HostOpen(const HOST_FILE *File, DWORD Access, DWORD Share)
+{
+    HOST_OPEN *Open = HostOpens;
+
+    while (Open < HostOpens + _countof(HostOpens) && Open->Used)
+        Open++;
+    assert(Open < HostOpens + _countof(HostOpens));
+    Open->Used = TRUE;
+    Open->File = File;
+    Open->Access = Access;
+    Open->Share = Share;
+    Open->Size = File->Size;
+    Open->Data = (BYTE *)malloc(File->Size + 1);
+    if (File->Size)
+        memcpy(Open->Data, File->Data, File->Size);
+    return Open;
+}
+
+static HOST_OPEN *HostFindOpen(HANDLE Handle)
+{
+    for (UINT i = 0; i < _countof(HostOpens); i++)
+    {
+        if (Handle == &HostOpens[i] && HostOpens[i].Used)
+            return &HostOpens[i];
+    }
+    return NULL;
+}
+
+/* FALSE: this is no handle of a file */
+static BOOL HostCloseFile(HANDLE Handle)
+{
+    HOST_OPEN *Open = HostFindOpen(Handle);
+
+    if (!Open)
+        return FALSE;
+    free(Open->Data);
+    memset(Open, 0, sizeof(*Open));
+    return TRUE;
+}
+
 static HOST_FILE *HostAdd(PCWSTR Path, DWORD Attributes = FILE_ATTRIBUTE_ARCHIVE, DWORD Error = 0)
 {
     HOST_FILE *File = HostFind(Path);
@@ -62,6 +142,11 @@ static void HostRemove(PCWSTR Path)
 
     if (!File)
         return;
+    for (UINT i = 0; i < _countof(HostOpens); i++)
+    {
+        if (HostOpens[i].File == File)
+            HostOpens[i].File = NULL;
+    }
     free(File->Data);
     memset(File, 0, sizeof(*File));
 }
@@ -95,12 +180,14 @@ public:
     ULONG ReadBudget = ~0U, WriteBudget = ~0U;
     BOOL NoStat = FALSE;
     HOST_FILE *File = NULL;
+    HOST_OPEN *Open = NULL;
 
     HostStream() { HostStreams++; }
     ~HostStream()
     {
         HostStreams--;
         Commit(0);
+        HostCloseFile(Open);
         free(Data);
     }
 
@@ -845,7 +932,67 @@ WINBASEAPI HANDLE WINAPI FindFirstFileW(LPCWSTR Path, LPWIN32_FIND_DATAW Data)
 WINBASEAPI BOOL WINAPI FindClose(HANDLE Handle) { return TRUE; }
 BOOL WINAPI PathFileExistsW(LPCWSTR Path) { return HostFind(Path) && !HostFind(Path)->Error; }
 BOOL WINAPI PathIsDirectoryW(LPCWSTR Path) { return PathFileExistsW(Path) && (HostFind(Path)->Attributes & FILE_ATTRIBUTE_DIRECTORY); }
-WINBASEAPI BOOL WINAPI DeleteFileW(LPCWSTR Path) { HostRemove(Path); return TRUE; }
+WINBASEAPI BOOL WINAPI DeleteFileW(LPCWSTR Path)
+{
+    const HOST_FILE *File = HostFind(Path);
+
+    HostLastError = !File ? HostMissingError : File->Error ? File->Error :
+                    !HostMayOpen(File, FILE_SHARE_DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) ?
+                    ERROR_SHARING_VIOLATION : 0;
+    if (HostLastError)
+        return FALSE;
+    HostRemove(Path);
+    return TRUE;
+}
+/* Opens what is there. A folder needs a flag that nobody here passes */
+WINBASEAPI HANDLE WINAPI CreateFileW(LPCWSTR Path, DWORD Access, DWORD Share, LPSECURITY_ATTRIBUTES Security, DWORD Disposition,
+                                     DWORD Flags, HANDLE Template)
+{
+    const HOST_FILE *File = HostFind(Path);
+    const DWORD Wanted = (Access & GENERIC_READ ? FILE_SHARE_READ : 0) | (Access & GENERIC_WRITE ? FILE_SHARE_WRITE : 0) |
+                         (Access & DELETE ? FILE_SHARE_DELETE : 0);
+
+    assert(Disposition == OPEN_EXISTING && !(Access & ~(GENERIC_READ | GENERIC_WRITE | DELETE)));
+    HostLastError = !File ? HostMissingError : File->Error ? File->Error :
+                    File->Attributes & FILE_ATTRIBUTE_DIRECTORY ? ERROR_ACCESS_DENIED :
+                    !HostMayOpen(File, Wanted, Share) ? ERROR_SHARING_VIOLATION : 0;
+    return HostLastError ? INVALID_HANDLE_VALUE : HostOpen(File, Wanted, Share);
+}
+WINBASEAPI BOOL WINAPI GetFileSizeEx(HANDLE Handle, PLARGE_INTEGER Size)
+{
+    const HOST_OPEN *Open = HostFindOpen(Handle);
+
+    HostLastError = Open ? HostSizeError : ERROR_INVALID_HANDLE;
+    if (HostLastError)
+        return FALSE;
+    Size->QuadPart = Open->Size;
+    return TRUE;
+}
+WINBASEAPI BOOL WINAPI ReadFile(HANDLE Handle, LPVOID Buffer, DWORD Count, LPDWORD Done, LPOVERLAPPED Overlapped)
+{
+    HOST_OPEN *Open = HostFindOpen(Handle);
+    ULONG End;
+
+    *Done = 0;
+    HostLastError = !Open ? ERROR_INVALID_HANDLE : !(Open->Access & FILE_SHARE_READ) ? ERROR_ACCESS_DENIED :
+                    Open->Position >= HostReadLimit ? HostReadError : 0;
+    if (HostLastError)
+        return FALSE;
+    if (HostReadHook)
+        HostReadHook();
+    End = min(Open->Size, HostReadLimit);
+    *Done = min(Count, End - min(End, Open->Position));
+    memcpy(Buffer, Open->Data + Open->Position, *Done);
+    Open->Position += *Done;
+    return TRUE;
+}
+#ifndef HOST_PROCESS_HANDLES
+WINBASEAPI BOOL WINAPI CloseHandle(HANDLE Handle)
+{
+    HOST_CHECK_MSG(HostCloseFile(Handle), "no open handle is closed");
+    return TRUE;
+}
+#endif
 /* A file is open for the copy, so it cannot be its own target */
 WINBASEAPI BOOL WINAPI CopyFileW(LPCWSTR From, LPCWSTR To, BOOL Keep)
 {
@@ -887,17 +1034,26 @@ LPSTREAM WINAPI SHCreateMemStream(const BYTE *Data, UINT Size)
 }
 HRESULT WINAPI SHCreateStreamOnFileW(LPCWSTR Path, DWORD Mode, IStream **Stream)
 {
+    /* As SHCreateStreamOnFileEx does it: a writer reads as well, and nobody may delete the file */
+    const DWORD Access = FILE_SHARE_READ | ((Mode & 0xf) == STGM_READ ? 0 : FILE_SHARE_WRITE);
+    const DWORD Deny = Mode & 0xf0;
+    const DWORD Share = (Deny == STGM_SHARE_EXCLUSIVE || Deny == STGM_SHARE_DENY_READ ? 0 : FILE_SHARE_READ) |
+                        (Deny == STGM_SHARE_EXCLUSIVE || Deny == STGM_SHARE_DENY_WRITE ? 0 : FILE_SHARE_WRITE);
     HOST_FILE *File = HostFind(Path);
     HostStream *New;
 
+    HostFileStreams++;
     *Stream = NULL;
     if (File && File->Error)
         return HRESULT_FROM_WIN32(File->Error);
     if (!File && !(Mode & STGM_CREATE))
         return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    if (File && !HostMayOpen(File, Access, Share))
+        return HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION);
     if (!File)
         File = HostAdd(Path);
     New = new HostStream;
+    New->Open = HostOpen(File, Access, Share);
     if (Mode & STGM_CREATE)
     {
         New->File = File;

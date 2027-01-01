@@ -14,6 +14,8 @@
 #define SHGetFolderPathW HostWorldFolder
 #define PathIsFileSpecW HostWorldFileSpec
 #define SHELL_GetUIObjectOfAbsoluteItem HostWorldObject
+/* The CloseHandle of this world also closes processes */
+#define HOST_PROCESS_HANDLES
 #include "submodules/host-tests/shelllink/shelllinkworld.h"
 #undef ShellExecuteExW
 #undef GetFullPathNameW
