@@ -1916,6 +1916,79 @@ TestPlasmaMedia(HWND Popup, INT DL, INT DT, INT RowH, INT DB, INT GridTop, INT C
     SendMessageW(Popup, WM_LBUTTONUP, 0, MAKELPARAM(DL + Tool / 2, DT + RowH / 2));
 }
 
+static INT
+WaitForPowerMode(HMODULE PowrProf, INT Mode)
+{
+    for (UINT i = 0; i < 100 && CurrentPowerMode(PowrProf) != Mode; i++)
+        Sleep(20);
+    return CurrentPowerMode(PowrProf);
+}
+
+static BOOL
+HasCapture(HWND Window)
+{
+    GUITHREADINFO Info = { sizeof(Info) };
+
+    return GetGUIThreadInfo(GetWindowThreadProcessId(Window, NULL), &Info) && Info.hwndCapture == Window;
+}
+
+static VOID
+TestPowerSliderDrag(HWND Popup, HMODULE PowrProf, INT Left, INT Right, INT Y)
+{
+    const INT Places[3] = { Left, (Left + Right) / 2, Right };
+    POINT Points[3];
+    INT Mode;
+
+    SendMessageW(Popup, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(Right, Y));
+    ok(HasCapture(Popup), "The pressed power profile slider does not capture the mouse\n");
+    for (INT i = 2; i >= 0; i--)
+    {
+        SendMessageW(Popup, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(Places[i], Y));
+        Mode = CurrentPowerMode(PowrProf);
+        ok(Mode == i, "Dragging the power profile slider to step %d set mode %d\n", i, Mode);
+    }
+    SendMessageW(Popup, WM_LBUTTONUP, 0, MAKELPARAM(Left, Y));
+    ok(!HasCapture(Popup), "The released power profile slider keeps the mouse\n");
+    SendMessageW(Popup, WM_MOUSEMOVE, 0, MAKELPARAM(Right, Y));
+    Mode = CurrentPowerMode(PowrProf);
+    ok(Mode == 0, "A move after the release set mode %d\n", Mode);
+
+    SendMessageW(Popup, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(Left, Y));
+    SendMessageW(Popup, WM_CANCELMODE, 0, 0);
+    SendMessageW(Popup, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(Right, Y));
+    Mode = CurrentPowerMode(PowrProf);
+    ok(Mode == 0 && !HasCapture(Popup), "A move after the drag was cancelled set mode %d\n", Mode);
+    SendMessageW(Popup, WM_LBUTTONUP, 0, MAKELPARAM(Right, Y));
+
+    for (UINT i = 0; i < 3; i++)
+    {
+        Points[i].x = Places[i];
+        Points[i].y = Y;
+        ClientToScreen(Popup, &Points[i]);
+        if (WindowFromPoint(Points[i]) != Popup)
+        {
+            skip("Another window covers the power profile slider, the drag with real input is not checked\n");
+            return;
+        }
+    }
+    SetCursorPos(Points[2].x, Points[2].y);
+    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+    for (INT i = 2; i >= 0; i--)
+    {
+        SetCursorPos(Points[i].x, Points[i].y);
+        Mode = WaitForPowerMode(PowrProf, i);
+        ok(Mode == i, "Dragging the power profile slider with the mouse to step %d set mode %d\n", i, Mode);
+    }
+    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    for (UINT i = 0; i < 100 && HasCapture(Popup); i++)
+        Sleep(20);
+    ok(!HasCapture(Popup), "The slider keeps the mouse after the button is up\n");
+    SetCursorPos(Points[2].x, Points[2].y);
+    Sleep(300);
+    Mode = CurrentPowerMode(PowrProf);
+    ok(Mode == 0, "Moving the mouse after the button is up set mode %d\n", Mode);
+}
+
 static VOID
 TestPlasmaPower(HWND Popup, INT DL, INT DT, INT RowH, INT DB, INT GridTop, INT CellW, INT CellH, INT FontH)
 {
@@ -1964,6 +2037,7 @@ TestPlasmaPower(HWND Popup, INT DL, INT DT, INT RowH, INT DB, INT GridTop, INT C
     SendClick(Popup, SliderLeft + 2, SliderY);
     ok(CurrentPowerMode(PowrProf) == 0, "The left end of the power profile slider set mode %d, not best power efficiency\n",
        CurrentPowerMode(PowrProf));
+    TestPowerSliderDrag(Popup, PowrProf, SliderLeft + 2, SliderRight - 2, SliderY);
     SendClick(Popup, SliderLeft + (SliderRight - SliderLeft) * Mode / 2 - (Mode - 1) * MulDiv(8, Dpi, 96), SliderY);
     ok(CurrentPowerMode(PowrProf) == Mode, "The power profile slider set mode %d, not the initial mode %d\n",
        CurrentPowerMode(PowrProf), Mode);
