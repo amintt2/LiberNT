@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     The file name index gives every user only the names that they can see in the folders themselves
+ * PURPOSE:     The file name index gives every user only the names that they can see and the files that they can read
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -227,14 +227,16 @@ TestTwoUsers(void)
     EXPECT(Tokens[1], L"zqdeep", L"Private\\zqinner\\zqdeep.txt", FALSE);
     EXPECT(Tokens[0], L"zqinner", L"Private\\zqinner", TRUE);
     EXPECT(Tokens[1], L"zqinner", L"Private\\zqinner", FALSE);
-    /* The name of the closed folder is in an open one */
-    EXPECT(Tokens[1], L"private", L"Private", TRUE);
+    /* The name of the closed folder is in an open one, but the user cannot read the folder */
+    EXPECT(Tokens[0], L"private", L"Private", TRUE);
+    EXPECT(Tokens[1], L"private", L"Private", FALSE);
 }
 
 static void
 TestListRight(void)
 {
     WCHAR Rights[256];
+    HANDLE File;
 
     /* Reading a known file and passing through are not listing: 0x1200A9 without FILE_LIST_DIRECTORY */
     StringCchPrintfW(Rights, ARRAYSIZE(Rights), FULL_SYSTEM L"(A;;0x001200A8;;;WD)(A;OIIO;FR;;;WD)");
@@ -242,10 +244,27 @@ TestListRight(void)
     MakeFile(L"Passage\\zqpassage.txt");
     EXPECT(Tokens[1], L"zqpassage", L"Passage\\zqpassage.txt", FALSE);
 
-    /* The rights of the file itself do not hide its name from who can list the folder */
+    /* A file that the user cannot read stays hidden, although the folder shows its name */
     MakeFile(L"Open\\zqclosed.txt");
     SetRights(L"Open\\zqclosed.txt", FULL_SYSTEM);
+    EXPECT(NULL, L"zqclosed", L"Open\\zqclosed.txt", TRUE);
+    EXPECT(Tokens[1], L"zqclosed", L"Open\\zqclosed.txt", FALSE);
+    /* FILE_READ_ATTRIBUTES and SYNCHRONIZE are not reading */
+    SetRights(L"Open\\zqclosed.txt", FULL_SYSTEM L"(A;;0x00100080;;;WD)");
+    EXPECT(Tokens[1], L"zqclosed", L"Open\\zqclosed.txt", FALSE);
+    SetRights(L"Open\\zqclosed.txt", FULL_SYSTEM L"(A;;FR;;;WD)");
     EXPECT(Tokens[1], L"zqclosed", L"Open\\zqclosed.txt", TRUE);
+
+    /* A program that keeps the file for itself does not hide it, and does not open it to others */
+    File = CreateFileW(Full(L"Open\\zqclosed.txt"), GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "The file was not opened, error %lu\n", GetLastError());
+    if (File != INVALID_HANDLE_VALUE)
+    {
+        EXPECT(Tokens[1], L"zqclosed", L"Open\\zqclosed.txt", TRUE);
+        SetRights(L"Open\\zqclosed.txt", FULL_SYSTEM);
+        EXPECT(Tokens[1], L"zqclosed", L"Open\\zqclosed.txt", FALSE);
+        CloseHandle(File);
+    }
 }
 
 static void
@@ -270,6 +289,9 @@ TestChanges(void)
     ok(!Own(), "A new file in a closed folder is given away\n");
 
     ok(MoveFileW(Full(L"Changing\\zqlater.txt"), Full(L"Open\\zqmoved.txt")), "The file was not moved, error %lu\n", GetLastError());
+    AskPipe(Pipe, L"zqmoved");
+    ok(!Own(), "A moved file that kept its closed rights is given away\n");
+    SetRights(L"Open\\zqmoved.txt", FULL_EVERYONE);
     AskPipe(Pipe, L"zqmoved");
     ok(Has(L"Open\\zqmoved.txt"), "A file that was moved to an open folder is missing\n");
     AskPipe(Pipe, L"zqlater");
@@ -298,6 +320,10 @@ TestHardLinks(void)
     EXPECT(Tokens[1], L"zqlinked", L"Private\\zqlinked.txt", FALSE);
     ok(DeleteFileW(Full(L"Private\\zqlinked.txt")), "The first name was not deleted, error %lu\n", GetLastError());
     EXPECT(Tokens[0], L"zqlinked", L"Private\\zqlinked.txt", FALSE);
+    /* All names of a file share its rights, and these are still those of the closed folder */
+    EXPECT(Tokens[0], L"zqlinkopen", L"Open\\zqlinkopen.txt", TRUE);
+    EXPECT(Tokens[1], L"zqlinkopen", L"Open\\zqlinkopen.txt", FALSE);
+    SetRights(L"Open\\zqlinkopen.txt", FULL_EVERYONE);
     EXPECT(Tokens[1], L"zqlinkopen", L"Open\\zqlinkopen.txt", TRUE);
 }
 
@@ -372,10 +398,16 @@ TestConnections(void)
         ok(!Done, "A request of another version was answered\n");
         CloseHandle(Pipe);
     }
-    Pipe = CreateFileW(SEARCH_FILES_PIPE, FILE_CREATE_PIPE_INSTANCE | SYNCHRONIZE, 0, NULL, OPEN_EXISTING, 0, NULL);
-    ok(Pipe == INVALID_HANDLE_VALUE, "A user may serve the pipe\n");
-    if (Pipe != INVALID_HANDLE_VALUE)
-        CloseHandle(Pipe);
+    /* Opening the pipe as a client does not ask for the right to serve it, so try to serve it */
+    if (ImpersonateLoggedOnUser(Tokens[1]))
+    {
+        Pipe = CreateNamedPipeW(SEARCH_FILES_PIPE, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, 0, 0, 0, NULL);
+        Size = GetLastError();
+        RevertToSelf();
+        ok(Pipe == INVALID_HANDLE_VALUE && Size == ERROR_ACCESS_DENIED, "A user may serve the pipe, error %lu\n", Size);
+        if (Pipe != INVALID_HANDLE_VALUE)
+            CloseHandle(Pipe);
+    }
     EXPECT(Tokens[1], L"zqshared", L"Open\\zqshared.txt", TRUE);
 }
 

@@ -1,19 +1,22 @@
 # File name index
 
-How the search bar finds files by name, and why it never shows a name that the user could not see.
+How the search bar finds files by name, and why it never shows a file that the user could not see and read.
 
 ## Who may see a name
 
 The service `LntIndex` knows the names of all files, those of other users too. A name leaves the service only if, at the time of the search and with the rights of the user who asks,
 
-1. every folder on its path, from the root of the volume to the folder of the file, can be opened for listing, and
-2. the next name of the path is still in that folder.
+1. every folder on its path, from the root of the volume to the folder of the file, can be opened for listing,
+2. the next name of the path is still in that folder, and
+3. what it names, a file or a folder, can be opened for reading. A file that another program keeps for itself counts as readable, because the file system checks the rights first.
 
 Any failure is a refusal, whatever the reason. The answer does not say that names were left out.
 
 This is stricter than the file system, where a user can open a file by its full path without a right to the folders above it. Someone who can list a folder only through a path they already know does not find its files. The reason is that the path itself tells the names of the folders above.
 
-The file system makes the decision, not the service: `IsListed` opens the folders while the thread impersonates the client of the pipe. The rights are not stored in the index, and what one search found out is not used for the next one. So a right that is taken away counts at once.
+The third rule is stricter than a folder window, which shows the names of files that the user cannot open. A file keeps its own rights when it is moved, and all hard links of a file share them, so such a file can stay hidden in an open folder.
+
+The file system makes the decision, not the service: `IsListed` opens the folders and the file while the thread impersonates the client of the pipe. The rights are not stored in the index, and what one search found out is not used for the next one. So a right that is taken away counts at once.
 
 ## How the names stay current
 
