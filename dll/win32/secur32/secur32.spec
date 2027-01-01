@@ -6,6 +6,8 @@
 @ stdcall AddSecurityPackageA(str ptr)
 @ stdcall AddSecurityPackageW(wstr ptr)
 @ stdcall ApplyControlToken(ptr ptr)
+@ stdcall ChangeAccountPasswordA(str str str str str long long ptr)
+@ stdcall ChangeAccountPasswordW(wstr wstr wstr wstr wstr long long ptr)
 @ stdcall CompleteAuthToken(ptr ptr)
 @ stdcall CredMarshalTargetInfo(ptr ptr ptr) sspicli.CredMarshalTargetInfo
 @ stdcall CredUnmarshalTargetInfo(ptr long ptr ptr) sspicli.CredUnmarshalTargetInfo
@@ -51,15 +53,17 @@
 @ stdcall QuerySecurityPackageInfoA(str ptr)
 @ stdcall QuerySecurityPackageInfoW(wstr ptr)
 @ stdcall RevertSecurityContext(ptr)
-@ stub SaslAcceptSecurityContext
-@ stub SaslEnumerateProfilesA
-@ stub SaslEnumerateProfilesW
-@ stub SaslGetProfilePackageA
-@ stub SaslGetProfilePackageW
-@ stub SaslIdentifyPackageA
-@ stub SaslIdentifyPackageW
-@ stub SaslInitializeSecurityContextA
-@ stub SaslInitializeSecurityContextW
+@ stdcall SaslAcceptSecurityContext(ptr ptr ptr long long ptr ptr ptr ptr)
+@ stdcall SaslEnumerateProfilesA(ptr ptr)
+@ stdcall SaslEnumerateProfilesW(ptr ptr)
+@ stdcall SaslGetContextOption(ptr long ptr long ptr)
+@ stdcall SaslGetProfilePackageA(str ptr)
+@ stdcall SaslGetProfilePackageW(wstr ptr)
+@ stdcall SaslIdentifyPackageA(ptr ptr)
+@ stdcall SaslIdentifyPackageW(ptr ptr)
+@ stdcall SaslInitializeSecurityContextA(ptr ptr str long long long ptr long ptr ptr ptr ptr)
+@ stdcall SaslInitializeSecurityContextW(ptr ptr wstr long long long ptr long ptr ptr ptr ptr)
+@ stdcall SaslSetContextOption(ptr long ptr long)
 @ stdcall SealMessage(ptr long ptr long) EncryptMessage
 @ stub SecCacheSspiPackages
 @ stub SecDeleteUserModeContext

@@ -1,6 +1,7 @@
 include_directories(${LIBERNT_SOURCE_DIR}/sdk/include/libernt/subsys)
 
 list(APPEND SOURCE
+    AccountNames.c
     BlankPassword.c
     AppDllNames.c
     LocalGroupsBounds.c
@@ -12,6 +13,7 @@ list(APPEND SOURCE
     LsaConnection.c
     Negotiate.c
     S4ULogon.c
+    Sasl.c
     SchannelAlgs.c
     SchannelThreads.c
     TargetInfo.c
