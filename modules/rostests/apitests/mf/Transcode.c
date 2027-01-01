@@ -476,7 +476,13 @@ Test_Transcode(const WCHAR *Input, const WCHAR *Output, const GUID *Container, c
             ok(Nodes == (NoEncoder ? 2 : 3), "the topology has %u nodes\n", Nodes);
             hr = RunTopology(Topology) ? S_OK : E_FAIL;
             IMFTopology_Release(Topology);
-            if (SUCCEEDED(hr))
+            /* LiberNT reads MP4 files with an optional package. Only its winedmo.dll needs that. */
+            if (FAILED(hr))
+                ;
+            else if (IsEqualGUID(Container, &MFTranscodeContainerType_MPEG4) && GetModuleHandleW(L"winedmo.dll") &&
+                     !LoadLibraryW(L"avformat-62.dll"))
+                skip("the demuxer is not installed\n");
+            else
                 CheckSound(Output);
         }
         IMFMediaSource_Shutdown(Source);
