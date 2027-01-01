@@ -213,7 +213,6 @@ static VOID Mount(VOID)
 
     RtlZeroMemory(&Volume, sizeof(Volume));
     Vpb.Flags = VPB_MOUNTED;
-    Vpb.RealDevice = &Device;
     Device.Vpb = &Vpb;
     Volume.StorageDevice = &Storage;
     ExInitializeFastMutex(&Volume.VolumeStateMutex);

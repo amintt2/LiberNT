@@ -690,8 +690,9 @@ NtfsMountVolume(IN PDEVICE_OBJECT TargetDeviceObject,
     // Set up storage device in VolCB.
     VolCB->StorageDevice = TargetDeviceObject;
     ASSERT(Vpb->RealDevice != NULL);
+    // The I/O manager sets VPB_MOUNTED when this mount is complete. Until then
+    // no other open and no removal request reaches the volume.
     Vpb->DeviceObject = FSDeviceObject;
-    Vpb->Flags |= VPB_MOUNTED;
     FSDeviceObject->StackSize = VolCB->StorageDevice->StackSize + 1;
 
     // Tell IO manager we are done initializing.

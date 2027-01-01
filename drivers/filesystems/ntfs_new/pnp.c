@@ -74,7 +74,7 @@ NtfsMarkVolumeRemoved(
     _In_ PVolumeContextBlock VolCB)
 {
     PVPB OldVpb = VolumeDeviceObject->Vpb;
-    PVPB NewVpb = VolCB->RemovalVpb;
+    PVPB NewVpb;
     KIRQL OldIrql;
 
     ExAcquireFastMutex(&VolCB->VolumeStateMutex);
@@ -85,18 +85,19 @@ NtfsMarkVolumeRemoved(
     /*
      * Files that are still open reach this volume through the old VPB. An open
      * of the removed device tries to mount it again, and a file system names
-     * its own volume in the VPB before it has recognized the disk. Without a
-     * reference the I/O manager is still mounting this volume and no file is
-     * open; it then marks the VPB of the device as mounted, so leave that one.
+     * its own volume in the VPB before it has recognized the disk, so the
+     * device gets a new VPB. From then on the old one belongs to this volume
+     * device, and a second removal finds no spare and leaves the device alone.
      */
-    if (OldVpb->RealDevice->Vpb == OldVpb && OldVpb->ReferenceCount != 0)
+    NewVpb = VolCB->RemovalVpb;
+    if (NewVpb != NULL && OldVpb->RealDevice->Vpb == OldVpb)
     {
-        ASSERT(NewVpb != NULL);
         NewVpb->Type = IO_TYPE_VPB;
         NewVpb->Size = sizeof(VPB);
         NewVpb->RealDevice = OldVpb->RealDevice;
         NewVpb->Flags = OldVpb->Flags & VPB_REMOVE_PENDING;
         OldVpb->RealDevice->Vpb = NewVpb;
+        OldVpb->Flags |= VPB_PERSISTENT;
         VolCB->RemovalVpb = NULL;
     }
     IoReleaseVpbSpinLock(OldIrql);

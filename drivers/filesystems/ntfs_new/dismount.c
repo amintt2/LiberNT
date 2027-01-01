@@ -32,25 +32,27 @@ NtfsCompleteDismount(_In_ PDEVICE_OBJECT VolumeDeviceObject,
     ASSERT(NewVpb != OldVpb);
     IoAcquireVpbSpinLock(&OldIrql);
     OldVpb->Flags &= ~(VPB_MOUNTED | VPB_DIRECT_WRITES_ALLOWED);
-    if (OldVpb->RealDevice->Vpb == OldVpb && !ReadBooleanAcquire(&VolCB->DeviceRemoved))
+    if (!ReadBooleanAcquire(&VolCB->DeviceRemoved) && OldVpb->RealDevice->Vpb == OldVpb)
     {
         NewVpb->Type = IO_TYPE_VPB;
         NewVpb->Size = sizeof(VPB);
         NewVpb->RealDevice = OldVpb->RealDevice;
         NewVpb->Flags = OldVpb->Flags & VPB_REMOVE_PENDING;
         OldVpb->RealDevice->Vpb = NewVpb;
+        /* The volume device still points to the old VPB, so the I/O manager must not free it */
+        OldVpb->Flags |= VPB_PERSISTENT;
         NewVpb = NULL;
         RemovalVpb = VolCB->RemovalVpb;
         VolCB->RemovalVpb = NULL;
     }
-    ASSERT(OldVpb->RealDevice->Vpb != OldVpb || ReadBooleanAcquire(&VolCB->DeviceRemoved));
+    ASSERT(ReadBooleanAcquire(&VolCB->DeviceRemoved) || OldVpb->RealDevice->Vpb != OldVpb);
     IoReleaseVpbSpinLock(OldIrql);
 
     if (NewVpb)
         ExFreePoolWithTag(NewVpb, TAG_NTFS);
     if (RemovalVpb)
         ExFreePoolWithTag(RemovalVpb, TAG_NTFS);
-    /* TODO: free the VPB swapped out here once the volume device is deleted at its last close */
+    /* TODO: free the old VPB, here and after a removal, once the volume device is deleted at its last close */
 }
 
 NTSTATUS
