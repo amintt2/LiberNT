@@ -129,9 +129,6 @@ static void TestRestart(ITaskService *Service)
     HANDLE Host = NULL;
     DWORD Wait, Start;
 
-    if (!IsDisposableMachine())
-        return;
-
     Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
     Scheduler = Manager ? OpenServiceW(Manager, L"Schedule", SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS) : NULL;
     if (Scheduler && QueryScheduler(Scheduler, &Process) && Process.dwCurrentState == SERVICE_RUNNING)
@@ -169,9 +166,33 @@ static void TestRestart(ITaskService *Service)
         CloseServiceHandle(Manager);
 }
 
+/* Connect starts the service, so this has to be known before the first call */
+static BOOL IsSchedulerRunning(void)
+{
+    SERVICE_STATUS_PROCESS Process = { 0 };
+    SC_HANDLE Manager, Scheduler;
+    BOOL Known;
+
+    Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    Scheduler = Manager ? OpenServiceW(Manager, L"Schedule", SERVICE_QUERY_STATUS) : NULL;
+    Known = Scheduler && QueryScheduler(Scheduler, &Process);
+    if (!Known)
+        skip("the state of the Task Scheduler is unknown: %lu\n", GetLastError());
+    else if (Process.dwCurrentState != SERVICE_RUNNING)
+        skip("the Task Scheduler does not run, state %lu\n", Process.dwCurrentState);
+    if (Scheduler)
+        CloseServiceHandle(Scheduler);
+    if (Manager)
+        CloseServiceHandle(Manager);
+    return Known && Process.dwCurrentState == SERVICE_RUNNING;
+}
+
 START_TEST(ServiceLeak)
 {
     ITaskService *Service;
+
+    if (!IsDisposableMachine() || !IsSchedulerRunning())
+        return;
 
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     TestThreads();

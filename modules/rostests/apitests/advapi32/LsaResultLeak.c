@@ -170,6 +170,7 @@ static void ReadPrivateData(void *Context)
 
     RtlInitUnicodeString(&Data, L"value");
     ok_ntstatus(LsaRetrievePrivateData(Policy, Context, &Read), STATUS_SUCCESS);
+    ok(Read != NULL, "no value\n");
     if (Read)
         ok(RtlEqualUnicodeString((PUNICODE_STRING)Read, (PUNICODE_STRING)&Data, FALSE), "got %wZ\n", Read);
     LsaFreeMemory(Read);
