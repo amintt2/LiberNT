@@ -30,14 +30,13 @@ BasepDeleteByHandle(
     return NtSetInformationFile(Handle, &Io, &Classic, sizeof(Classic), FileDispositionInformation);
 }
 
-/*
- * @implemented
- */
-BOOL
-WINAPI
-DeleteFileW(
-    _In_ LPCWSTR lpFileName)
+static BOOL
+DeleteFileCommon(
+    _In_ LPCWSTR lpFileName,
+    _In_ BOOL DisallowRedirects)
 {
+    UNICODE_STRING Relative;
+    HANDLE Root = NULL;
     static const ULONG Options = FILE_NON_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT;
     FILE_ATTRIBUTE_TAG_INFORMATION Tag;
     OBJECT_ATTRIBUTES Attributes;
@@ -50,6 +49,16 @@ DeleteFileW(
         return FALSE;
 
     InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (DisallowRedirects)
+    {
+        Status = BasepDisallowRedirects(&Attributes, &Relative, &Root);
+        if (!NT_SUCCESS(Status))
+        {
+            RtlFreeUnicodeString(&Name);
+            BaseSetLastNTError(Status);
+            return FALSE;
+        }
+    }
     Status = NtOpenFile(&File, DELETE | FILE_READ_ATTRIBUTES, &Attributes, &Io, FILE_SHARE_ALL,
                         Options | FILE_OPEN_REPARSE_POINT);
     if (NT_SUCCESS(Status))
@@ -85,6 +94,8 @@ DeleteFileW(
     {
         Status = NtOpenFile(&File, DELETE, &Attributes, &Io, FILE_SHARE_ALL, Options);
     }
+    if (Root)
+        NtClose(Root);
     RtlFreeUnicodeString(&Name);
 
     if (NT_SUCCESS(Status))
@@ -96,6 +107,47 @@ DeleteFileW(
         return TRUE;
     BaseSetLastNTError(Status);
     return FALSE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+DeleteFileW(
+    _In_ LPCWSTR lpFileName)
+{
+    return DeleteFileCommon(lpFileName, FALSE);
+}
+
+BOOL
+WINAPI
+DeleteFile2W(
+    _In_ LPCWSTR lpFileName,
+    _In_ DWORD Flags)
+{
+    if (Flags & ~FILE_FLAG_DISALLOW_PATH_REDIRECTS)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return DeleteFileCommon(lpFileName, Flags != 0);
+}
+
+BOOL
+WINAPI
+DeleteFile2A(
+    _In_ LPCSTR lpFileName,
+    _In_ DWORD Flags)
+{
+    UNICODE_STRING Name;
+    BOOL Result;
+
+    if (!Basep8BitStringToDynamicUnicodeString(&Name, lpFileName))
+        return FALSE;
+    Result = DeleteFile2W(Name.Buffer, Flags);
+    RtlFreeUnicodeString(&Name);
+    return Result;
 }
 
 /*

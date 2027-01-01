@@ -52,6 +52,7 @@
 @ stdcall AreAllAccessesGranted(long long)
 @ stdcall AreAnyAccessesGranted(long long)
 @ stdcall AreFileApisANSI()
+@ stdcall -thunk -version=0xA00+ AreShortNamesEnabled(long ptr) kernel32.AreShortNamesEnabled
 @ stdcall AttachConsole(long)
 @ stdcall BaseCheckAppcompatCache(wstr ptr wstr ptr)
 @ stdcall BaseCleanupAppcompatCacheSupport(ptr)
@@ -215,6 +216,8 @@
 @ stdcall DeriveCapabilitySidsFromName(ptr ptr ptr ptr ptr)
 @ stdcall DeleteAce(ptr long)
 @ stdcall -thunk DeleteBoundaryDescriptor(ptr) kernel32.DeleteBoundaryDescriptor
+@ stdcall -thunk -version=0xA00+ DeleteFile2A(str long) kernel32.DeleteFile2A
+@ stdcall -thunk -version=0xA00+ DeleteFile2W(wstr long) kernel32.DeleteFile2W
 @ stdcall -thunk -version=0x600+ DeleteProcThreadAttributeList(ptr) kernel32.DeleteProcThreadAttributeList
 @ stdcall DeleteSynchronizationBarrier(ptr)
 @ stdcall DestroyPrivateObjectSecurity(ptr)
@@ -369,6 +372,7 @@
 @ stdcall -thunk GetCommTimeouts(long ptr) kernel32.GetCommTimeouts
 @ stdcall -thunk GetCommandLineA() kernel32.GetCommandLineA
 @ stdcall -thunk GetCommandLineW() kernel32.GetCommandLineW
+@ stdcall -thunk -version=0xA00+ GetCommPorts(ptr long ptr) kernel32.GetCommPorts
 @ stdcall -thunk GetCompressedFileSizeA(long ptr) kernel32.GetCompressedFileSizeA
 @ stdcall -thunk GetCompressedFileSizeW(long ptr) kernel32.GetCompressedFileSizeW
 @ stdcall GetComputerNameExA(long ptr ptr)
@@ -1520,11 +1524,15 @@
 @ stdcall GetConsoleKeyboardLayoutNameW(ptr)
 @ stdcall GetConsoleNlsMode(long ptr)
 @ stdcall GetConsoleSelectionInfo(ptr)
+@ stdcall -thunk -version=0xA00+ GetDiskSpaceInformationA(str ptr) kernel32.GetDiskSpaceInformationA
+@ stdcall -thunk -version=0xA00+ GetDiskSpaceInformationW(wstr ptr) kernel32.GetDiskSpaceInformationW
+@ stdcall -thunk -version=0xA00+ GetFileInformationByName(wstr long ptr long) kernel32.GetFileInformationByName
 @ stdcall GetNumberOfConsoleFonts()
 @ stdcall InvalidateConsoleDIBits(long long)
 @ stdcall OpenConsoleW(wstr long long long)
 @ stdcall ReadConsoleInputExA(long ptr long ptr long)
 @ stdcall ReadConsoleInputExW(long ptr long ptr long)
+@ stdcall -thunk -version=0xA00+ ReadDirectoryChangesExW(long ptr long long long ptr ptr ptr long) kernel32.ReadDirectoryChangesExW
 @ stdcall RegisterConsoleIME(ptr ptr)
 @ stdcall RegisterConsoleOS2(long)
 @ stdcall -version=0x351-0x502 SetConsoleCommandHistoryMode(long)
@@ -1560,6 +1568,7 @@
 @ stdcall FormatApplicationUserModelId(wstr wstr ptr ptr)
 @ stdcall IsDeveloperModeEnabled(ptr)
 @ stdcall OfferVirtualMemory(ptr long long)
+@ stdcall -thunk -version=0xA00+ OpenCommPort(long long long) kernel32.OpenCommPort
 @ stdcall ReclaimVirtualMemory(ptr long)
 @ stdcall TerminateProcessOnMemoryExhaustion(long)
 @ stdcall VerifyApplicationUserModelId(wstr)
@@ -1585,4 +1594,9 @@
 @ stdcall PackageNameAndPublisherIdFromFamilyName(wstr ptr ptr ptr ptr)
 @ stdcall VerifyPackageId(ptr)
 @ stdcall RegDisablePredefinedCacheEx() advapi32.RegDisablePredefinedCacheEx
+@ stdcall -thunk -version=0xA00+ RemoveDirectory2A(str long) kernel32.RemoveDirectory2A
+@ stdcall -thunk -version=0xA00+ RemoveDirectory2W(wstr long) kernel32.RemoveDirectory2W
 @ stdcall -arch=arm64,riscv64 CopyMemoryNonTemporal(ptr ptr long) ntdll.RtlCopyMemoryNonTemporal
+@ stdcall -thunk -version=0xA00+ CreateDirectory2A(str long long long ptr) kernel32.CreateDirectory2A
+@ stdcall -thunk -version=0xA00+ CreateDirectory2W(wstr long long long ptr) kernel32.CreateDirectory2W
+@ stdcall -thunk -version=0xA00+ CreateFile3(wstr long long long ptr) kernel32.CreateFile3

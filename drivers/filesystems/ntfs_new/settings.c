@@ -8,6 +8,7 @@
 #include "ntfspch.h"
 
 BOOLEAN gShowVersionInfo;
+BOOLEAN gShortNamesDisabled;
 
 typedef struct
 {
@@ -74,7 +75,8 @@ GetGlobalSettingsFromRegistry(VOID)
         RtlZeroMemory(&Defaults, sizeof(Defaults));
 
     /* FIXME: Modes 2 and 3 need a decision for each mounted volume. */
-    NtfsSetGenerate8dot3Names(Defaults.DisableShortNames == 0);
+    gShortNamesDisabled = Defaults.DisableShortNames != 0;
+    NtfsSetGenerate8dot3Names(!gShortNamesDisabled);
     NtfsSetShowMetadataFiles(Defaults.ShowMetadata != 0);
     gShowVersionInfo = Defaults.ShowVersion != 0;
 }

@@ -38,6 +38,19 @@ BasepGetNtPath(
     _Out_ PUNICODE_STRING NtName,
     _Out_opt_ PWSTR *FilePart);
 
+/*
+ * Makes the open of an NT path fail with STATUS_REPARSE_POINT_ENCOUNTERED where
+ * a junction or a symbolic link would lead it elsewhere. The name becomes
+ * relative to the root of its volume or share, because the drive letter is a
+ * symbolic link too. The caller closes Root unless it is NULL; Relative has to
+ * live as long as the attributes.
+ */
+NTSTATUS
+BasepDisallowRedirects(
+    _Inout_ POBJECT_ATTRIBUTES Attributes,
+    _Out_ PUNICODE_STRING Relative,
+    _Out_ PHANDLE Root);
+
 NTSTATUS
 BasepDeleteByHandle(
     _In_ HANDLE Handle);

@@ -324,6 +324,74 @@ GetDiskFreeSpaceA(LPCSTR Root, PDWORD Sectors, PDWORD Bytes, PDWORD Free, PDWORD
     return Result;
 }
 
+HRESULT
+WINAPI
+GetDiskSpaceInformationW(LPCWSTR rootPath, DISK_SPACE_INFORMATION *diskSpaceInfo)
+{
+    FILE_FS_FULL_SIZE_INFORMATION Size;
+    UNICODE_STRING Path;
+    IO_STATUS_BLOCK Io;
+    NTSTATUS Status;
+    HANDLE Root;
+
+    C_ASSERT(sizeof(*diskSpaceInfo) == sizeof(FILE_FS_FULL_SIZE_INFORMATION_EX));
+    C_ASSERT(FIELD_OFFSET(DISK_SPACE_INFORMATION, BytesPerSector) ==
+             FIELD_OFFSET(FILE_FS_FULL_SIZE_INFORMATION_EX, BytesPerSector));
+
+    Status = RtlDosPathNameToNtPathName_U_WithStatus(rootPath ? rootPath : L"\\", &Path, NULL, NULL);
+    if (!NT_SUCCESS(Status))
+        return HRESULT_FROM_WIN32(RtlNtStatusToDosError(Status));
+
+    /* Only a root is allowed, a directory below it is not */
+    if (!IsThisARootDirectory(NULL, &Path))
+    {
+        RtlFreeUnicodeString(&Path);
+        return E_INVALIDARG;
+    }
+
+    Status = BasepOpenVolumePath(&Path, TRUE, &Root);
+    RtlFreeUnicodeString(&Path);
+    if (!NT_SUCCESS(Status))
+        return HRESULT_FROM_WIN32(RtlNtStatusToDosError(Status));
+
+    Status = NtQueryVolumeInformationFile(Root, &Io, diskSpaceInfo, sizeof(*diskSpaceInfo), FileFsFullSizeInformationEx);
+    if (!NT_SUCCESS(Status))
+    {
+        /* A file system without pools and reserves has nothing to report for them */
+        Status = BasepVolumeSize(Root, &Size, TRUE);
+        if (NT_SUCCESS(Status))
+        {
+            RtlZeroMemory(diskSpaceInfo, sizeof(*diskSpaceInfo));
+            diskSpaceInfo->ActualTotalAllocationUnits = Size.TotalAllocationUnits.QuadPart;
+            diskSpaceInfo->ActualAvailableAllocationUnits = Size.ActualAvailableAllocationUnits.QuadPart;
+            diskSpaceInfo->CallerTotalAllocationUnits = Size.TotalAllocationUnits.QuadPart;
+            diskSpaceInfo->CallerAvailableAllocationUnits = Size.CallerAvailableAllocationUnits.QuadPart;
+            diskSpaceInfo->UsedAllocationUnits = Size.TotalAllocationUnits.QuadPart -
+                                                 Size.ActualAvailableAllocationUnits.QuadPart;
+            diskSpaceInfo->SectorsPerAllocationUnit = Size.SectorsPerAllocationUnit;
+            diskSpaceInfo->BytesPerSector = Size.BytesPerSector;
+        }
+    }
+    NtClose(Root);
+    return NT_SUCCESS(Status) ? S_OK : HRESULT_FROM_WIN32(RtlNtStatusToDosError(Status));
+}
+
+HRESULT
+WINAPI
+GetDiskSpaceInformationA(LPCSTR rootPath, DISK_SPACE_INFORMATION *diskSpaceInfo)
+{
+    UNICODE_STRING Path;
+    HRESULT Result;
+
+    if (!rootPath)
+        return GetDiskSpaceInformationW(NULL, diskSpaceInfo);
+    if (!Basep8BitStringToDynamicUnicodeString(&Path, rootPath))
+        return HRESULT_FROM_WIN32(GetLastError());
+    Result = GetDiskSpaceInformationW(Path.Buffer, diskSpaceInfo);
+    RtlFreeUnicodeString(&Path);
+    return Result;
+}
+
 BOOL
 WINAPI
 GetDiskFreeSpaceExW(LPCWSTR Directory, PULARGE_INTEGER Available, PULARGE_INTEGER Total, PULARGE_INTEGER Free)

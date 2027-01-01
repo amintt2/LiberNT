@@ -53,6 +53,7 @@ extern PDRIVER_OBJECT NtfsDriverObject;
 extern FAST_IO_DISPATCH FastIoDispatch;
 
 extern BOOLEAN gShowVersionInfo;
+extern BOOLEAN gShortNamesDisabled;
 
 _IRQL_requires_(PASSIVE_LEVEL)
 VOID
