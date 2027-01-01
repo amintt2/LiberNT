@@ -12,9 +12,12 @@
 #define DIALOG_CANCELLED ((DWORD)-1)
 #define NO_DEVICE        ((DWORD)-1)
 
-/* Values for EndDialog: DialogBoxParam itself returns 0 and -1 when it fails */
-#define RESULT_DONE      1
-#define RESULT_CANCELLED 2
+/*
+ * Values for EndDialog outside the range of control IDs: DialogBoxParam itself returns 0 and -1 when it fails,
+ * and the ID of the default button when WM_QUIT ends the dialog
+ */
+#define RESULT_DONE      0x10001
+#define RESULT_CANCELLED 0x10002
 
 static DWORD Finish(DWORD Status)
 {
