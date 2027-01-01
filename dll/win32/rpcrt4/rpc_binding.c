@@ -272,6 +272,35 @@ RPC_STATUS RPCRT4_MakeBinding(RpcBinding** Binding, RpcConnection* Connection)
   return RPC_S_OK;
 }
 
+#ifdef __LIBERNT__
+/* Makes the binding of one call from the connection that it came from, which must live longer than the call. */
+RPC_STATUS RPCRT4_MakeCallBinding(RpcBinding **binding, RpcConnection *connection)
+{
+  const RpcBinding *source = connection->server_binding;
+  RpcBinding *call;
+
+  if (!(call = calloc(1, sizeof(*call)))) return RPC_S_OUT_OF_MEMORY;
+  call->refs = 1;
+  call->server = TRUE;
+  call->ComTimeout = RPC_C_BINDING_DEFAULT_TIMEOUT;
+  call->FromConn = connection;
+  call->call = TRUE;
+  if (source->Assoc) call->Assoc = RpcAssoc_AddRef(source->Assoc);
+  call->Protseq = strdup(source->Protseq);
+  call->NetworkAddr = strdup(source->NetworkAddr);
+  call->Endpoint = strdup(source->Endpoint);
+  if ((source->Protseq && !call->Protseq) || (source->NetworkAddr && !call->NetworkAddr) ||
+      (source->Endpoint && !call->Endpoint))
+  {
+    RPCRT4_ReleaseBinding(call);
+    return RPC_S_OUT_OF_MEMORY;
+  }
+
+  *binding = call;
+  return RPC_S_OK;
+}
+#endif
+
 void RPCRT4_AddRefBinding(RpcBinding* Binding)
 {
   InterlockedIncrement(&Binding->refs);

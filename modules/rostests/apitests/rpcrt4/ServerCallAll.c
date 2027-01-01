@@ -60,7 +60,14 @@ typedef struct _PENDING_CALL
     HANDLE Arrived;
     HANDLE Gone;
     LONG Notified;
+    handle_t Binding;
+    HANDLE Returned;
 } PENDING_CALL;
+
+/* What B tells the asynchronous routine to do */
+#define ANSWER_AT_ONCE 0
+#define NOTIFY_ROUTINE 1
+#define NOTIFY_EVENT 2
 
 static void * __RPC_USER Allocate(SIZE_T Size) { return HeapAlloc(GetProcessHeap(), 0, Size); }
 static void __RPC_USER Release(void *Block) { HeapFree(GetProcessHeap(), 0, Block); }
@@ -93,7 +100,7 @@ ClientIsGone(PRPC_ASYNC_STATE Async, void *Context, RPC_ASYNC_EVENT Event)
     InterlockedIncrement(&ForeignCount);
 }
 
-/* Answers at once if B is 0. Otherwise A tells which of the two pending calls this is. */
+/* Unless it answers at once, A tells which of the two pending calls this is. */
 static void
 AddAsync(PRPC_ASYNC_STATE Async, handle_t Binding, long A, long B)
 {
@@ -102,7 +109,7 @@ AddAsync(PRPC_ASYNC_STATE Async, handle_t Binding, long A, long B)
     long Reply = A;
     DWORD Wait;
 
-    if (!B || A < 0 || A >= (long)_countof(Pending))
+    if (B == ANSWER_AT_ONCE || A < 0 || A >= (long)_countof(Pending))
     {
         Status = RpcAsyncCompleteCall(Async, &Reply);
         ok(Status == RPC_S_OK, "RpcAsyncCompleteCall returned %ld\n", Status);
@@ -111,16 +118,40 @@ AddAsync(PRPC_ASYNC_STATE Async, handle_t Binding, long A, long B)
 
     /* Both calls are here before one of them subscribes. */
     Pending[A].Async = Async;
+    Pending[A].Binding = Binding;
     SetEvent(Pending[A].Arrived);
     Wait = WaitForSingleObject(Pending[!A].Arrived, TEST_TIMEOUT);
     ok(Wait == WAIT_OBJECT_0, "the other call did not arrive: %lu\n", Wait);
 
-    Info.NotificationRoutine = ClientIsGone;
-    Status = RpcServerSubscribeForNotification(Binding, RpcNotificationClientDisconnect, RpcNotificationTypeCallback,
-                                               &Info);
+    if (B == NOTIFY_EVENT)
+        Info.hEvent = Pending[A].Gone;
+    else
+        Info.NotificationRoutine = ClientIsGone;
+    Status = RpcServerSubscribeForNotification(Binding, RpcNotificationClientDisconnect,
+                                               B == NOTIFY_EVENT ? RpcNotificationTypeEvent :
+                                                                   RpcNotificationTypeCallback, &Info);
     ok(Status == RPC_S_OK, "call %ld: RpcServerSubscribeForNotification returned %ld\n", A, Status);
     if (Status != RPC_S_OK)
         SetEvent(Pending[A].Gone);
+}
+
+/* Tells when the stub of an asynchronous call is back, which its routine cannot know. */
+static RPC_DISPATCH_FUNCTION AsyncStub;
+
+static void __RPC_STUB
+DispatchAsync(PRPC_MESSAGE Message)
+{
+    HANDLE Returned = NULL;
+    LONG *Arguments = Message->Buffer;
+
+    if (Message->BufferLength >= 2 * sizeof(LONG) && Arguments[1] == NOTIFY_EVENT &&
+        Arguments[0] >= 0 && Arguments[0] < (LONG)_countof(Pending))
+    {
+        Returned = Pending[Arguments[0]].Returned;
+    }
+    AsyncStub(Message);
+    if (Returned)
+        SetEvent(Returned);
 }
 
 static const SERVER_ROUTINE Routines[] = { (SERVER_ROUTINE)Add, (SERVER_ROUTINE)AddAsync };
@@ -260,7 +291,8 @@ TestOverlappingCalls(void)
     Socket = Connect();
     if (Socket != INVALID_SOCKET)
     {
-        ok(SendCall(Socket, 2, 1, 0, 1) && SendCall(Socket, 3, 1, 1, 1), "send failed: %d\n", WSAGetLastError());
+        ok(SendCall(Socket, 2, 1, 0, NOTIFY_ROUTINE) && SendCall(Socket, 3, 1, 1, NOTIFY_ROUTINE),
+           "send failed: %d\n", WSAGetLastError());
         for (i = 0; i < _countof(Pending); i++)
         {
             Wait = WaitForSingleObject(Pending[i].Arrived, TEST_TIMEOUT);
@@ -290,6 +322,108 @@ TestOverlappingCalls(void)
     {
         CloseHandle(Pending[i].Arrived);
         CloseHandle(Pending[i].Gone);
+    }
+}
+
+typedef struct _UNSUBSCRIPTION
+{
+    handle_t Binding;
+    RPC_STATUS Status[2];
+    unsigned long Queued;
+} UNSUBSCRIPTION;
+
+static DWORD WINAPI
+UnsubscribeThread(void *Context)
+{
+    UNSUBSCRIPTION *Work = Context;
+    unsigned long Queued;
+
+    Work->Status[0] = RpcServerUnsubscribeForNotification(Work->Binding, RpcNotificationClientDisconnect,
+                                                          &Work->Queued);
+    Work->Status[1] = RpcServerUnsubscribeForNotification(Work->Binding, RpcNotificationClientDisconnect, &Queued);
+    return 0;
+}
+
+/* The count is to be read before the call is answered, which ends the subscription and the binding. */
+static void
+TestWorker(ULONG Call, ULONG Expected)
+{
+    UNSUBSCRIPTION Work = { Pending[Call].Binding, { RPC_S_INTERNAL_ERROR, RPC_S_INTERNAL_ERROR }, 0x5555 };
+    HANDLE Thread = CreateThread(NULL, 0, UnsubscribeThread, &Work, 0, NULL);
+
+    ok(Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    if (!Thread)
+        return;
+    WaitForSingleObject(Thread, INFINITE);
+    CloseHandle(Thread);
+    ok(Work.Status[0] == RPC_S_OK, "call %lu: the worker got %ld\n", Call, Work.Status[0]);
+    ok(Work.Queued == Expected, "call %lu: %lu notifications, expected %lu\n", Call, Work.Queued, Expected);
+    ok(Work.Status[1] != RPC_S_OK, "call %lu: the worker removed two subscriptions\n", Call);
+}
+
+/* The routines of two calls on one connection return, and then another thread unsubscribes and answers. */
+static void
+TestDeferredCalls(void)
+{
+    BYTE Packet[512] = { 0 };
+    BOOL Back = TRUE;
+    long Reply = 4321;
+    RPC_STATUS Status;
+    SOCKET Socket;
+    DWORD Wait;
+    ULONG i;
+    int Type;
+
+    memset(Pending, 0, sizeof(Pending));
+    for (i = 0; i < _countof(Pending); i++)
+    {
+        Pending[i].Arrived = CreateEventW(NULL, TRUE, FALSE, NULL);
+        Pending[i].Gone = CreateEventW(NULL, TRUE, FALSE, NULL);
+        Pending[i].Returned = CreateEventW(NULL, TRUE, FALSE, NULL);
+    }
+
+    Socket = Connect();
+    if (Socket != INVALID_SOCKET)
+    {
+        ok(SendCall(Socket, 2, 1, 0, NOTIFY_EVENT) && SendCall(Socket, 3, 1, 1, NOTIFY_EVENT),
+           "send failed: %d\n", WSAGetLastError());
+        for (i = 0; i < _countof(Pending); i++)
+        {
+            Wait = WaitForSingleObject(Pending[i].Returned, 2 * TEST_TIMEOUT);
+            ok(Wait == WAIT_OBJECT_0, "the stub of call %lu did not return: %lu\n", i, Wait);
+            Back = Back && Wait == WAIT_OBJECT_0 && Pending[i].Async;
+        }
+        if (Back)
+        {
+            ok(Pending[0].Binding != Pending[1].Binding, "both calls have the binding %p\n", Pending[0].Binding);
+
+            TestWorker(0, 0);
+            Status = RpcAsyncCompleteCall(Pending[0].Async, &Reply);
+            ok(Status == RPC_S_OK, "RpcAsyncCompleteCall returned %ld\n", Status);
+            Type = ReceivePacket(Socket, Packet, sizeof(Packet));
+            ok(Type == PACKET_RESPONSE, "the server answered with %d\n", Type);
+            ok(*(LONG *)(Packet + 24) == 4321, "got %ld\n", *(LONG *)(Packet + 24));
+        }
+        closesocket(Socket);
+        if (Back)
+        {
+            /* The other call still has its subscription. */
+            Wait = WaitForSingleObject(Pending[1].Gone, TEST_TIMEOUT);
+            ok(Wait == WAIT_OBJECT_0, "the client is gone, but the wait returned %lu\n", Wait);
+            Wait = WaitForSingleObject(Pending[0].Gone, 0);
+            ok(Wait == WAIT_TIMEOUT, "a removed subscription was used: %lu\n", Wait);
+            TestWorker(1, 1);
+            Status = RpcAsyncCompleteCall(Pending[1].Async, &Reply);
+            ok(Status == RPC_S_OK, "RpcAsyncCompleteCall returned %ld\n", Status);
+        }
+    }
+
+    /* A call that is still on its way uses the events. */
+    for (i = 0; Back && i < _countof(Pending); i++)
+    {
+        CloseHandle(Pending[i].Arrived);
+        CloseHandle(Pending[i].Gone);
+        CloseHandle(Pending[i].Returned);
     }
 }
 
@@ -339,6 +473,9 @@ START_TEST(ServerCallAll)
     if (!Functions[0] || !Functions[1])
         return;
 
+    AsyncStub = Functions[1];
+    Functions[1] = DispatchAsync;
+
     Interface.Length = sizeof(Interface);
     Interface.InterfaceId = InterfaceId;
     Interface.TransferSyntax = NdrSyntax;
@@ -360,6 +497,7 @@ START_TEST(ServerCallAll)
     ok(AddCount == 1, "the routine ran %ld times\n", AddCount);
     TestAnswer(1, 77, 0, 77);
     TestOverlappingCalls();
+    TestDeferredCalls();
 
     Status = RpcMgmtStopServerListening(NULL);
     ok(Status == RPC_S_OK, "RpcMgmtStopServerListening returned %ld\n", Status);

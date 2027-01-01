@@ -485,7 +485,9 @@ RpcDeferredCall *RPCRT4_DeferCall(RPC_MESSAGE *msg, RPC_ASYNC_STATE *state)
   call->request = msg->Buffer;
   msg->Buffer = NULL;
 #ifdef __LIBERNT__
-  call->id = RPCRT4_GetThreadCurrentCall(NULL);
+  call->binding = msg->Handle;
+  call->binding->call_async = state;
+  RPCRT4_AddRefBinding(call->binding);
 #endif
   dispatch->deferred = state;
   return call;
@@ -514,7 +516,7 @@ RPC_STATUS RPCRT4_AnswerDeferredCall(RpcDeferredCall *call, RPC_MESSAGE *msg, RP
   assert(!call->context_handles);
 
 #ifdef __LIBERNT__
-  RPCRT4_DropCallNotifications(call->id);
+  RPCRT4_EndCallNotifications(call->binding);
 #endif
   if (fault)
     response = RPCRT4_BuildFaultHeader(msg->DataRepresentation, RPC2NCA_STATUS(fault));
@@ -533,6 +535,9 @@ RPC_STATUS RPCRT4_AnswerDeferredCall(RpcDeferredCall *call, RPC_MESSAGE *msg, RP
 
   I_RpcFree(call->request);
   RPCRT4_release_server_interface(call->sif);
+#ifdef __LIBERNT__
+  RPCRT4_ReleaseBinding(call->binding);
+#endif
   RPCRT4_ReleaseConnection(call->conn);
   free(call);
   return status;
@@ -549,7 +554,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
   RpcRequestDispatch dispatch = { conn };
   void *buf = msg->Buffer;
 #ifdef __LIBERNT__
-  ULONG64 call_id;
+  RpcBinding *binding = msg->Handle; /* the stub can change the message */
 #endif
 
   /* fail if the connection isn't bound with an interface */
@@ -621,9 +626,6 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
 
   /* dispatch */
   RPCRT4_SetThreadCurrentCallHandle(msg->Handle);
-#ifdef __LIBERNT__
-  call_id = RPCRT4_StartThreadCall();
-#endif
   __TRY {
     if (func) func(msg);
   } __EXCEPT_ALL {
@@ -638,8 +640,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
   } __ENDTRY
     RPCRT4_SetThreadCurrentCallHandle(NULL);
 #ifdef __LIBERNT__
-  RPCRT4_EndThreadCall();
-  if (!dispatch.deferred) RPCRT4_DropCallNotifications(call_id);
+  if (!dispatch.deferred) RPCRT4_EndCallNotifications(binding);
 #endif
   msg->ReservedForRuntime = NULL;
 
@@ -703,6 +704,28 @@ static RPC_STATUS process_auth3_packet(RpcConnection *conn,
     return RPC_S_OK;
 }
 
+#ifdef __LIBERNT__
+/* Calls of one client can overlap, and their server may ask about each of them from any thread. */
+static RPC_STATUS process_call(RpcConnection *conn, RpcPktRequestHdr *hdr, RPC_MESSAGE *msg)
+{
+  RpcBinding *binding = NULL;
+  RpcPktHdr *response;
+  RPC_STATUS status;
+
+  if (conn->server_binding && RPCRT4_MakeCallBinding(&binding, conn))
+  {
+    response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION, RPC2NCA_STATUS(RPC_S_OUT_OF_MEMORY));
+    if (response) RPCRT4_Send(conn, response, NULL, 0);
+    free(response);
+    return RPC_S_OUT_OF_MEMORY;
+  }
+  msg->Handle = binding;
+  status = process_request_packet(conn, hdr, msg);
+  if (binding) RPCRT4_ReleaseBinding(binding);
+  return status;
+}
+#endif
+
 static void RPCRT4_process_packet(RpcConnection* conn, RpcPktHdr* hdr,
                                   RPC_MESSAGE* msg, unsigned char *auth_data,
                                   ULONG auth_length)
@@ -717,7 +740,11 @@ static void RPCRT4_process_packet(RpcConnection* conn, RpcPktHdr* hdr,
 
     case PKT_REQUEST:
       TRACE("got request packet\n");
+#ifdef __LIBERNT__
+      process_call(conn, &hdr->request, msg);
+#else
       process_request_packet(conn, &hdr->request, msg);
+#endif
       break;
 
     case PKT_AUTH3:

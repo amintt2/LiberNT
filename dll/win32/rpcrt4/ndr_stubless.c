@@ -2376,9 +2376,6 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
     async_call_data->deferred_call = RPCRT4_DeferCall(pRpcMsg, pAsync);
     if (!async_call_data->deferred_call) RpcRaiseException(RPC_X_NO_MEMORY);
 
-#ifdef __LIBERNT__
-    RPCRT4_SetThreadCallAsync(pAsync);
-#endif
     /* 3. CALLSERVER: the call can be answered, and freed, before this returns */
     TRACE("CALLSERVER\n");
     if (pServerInfo->ThunkTable && pServerInfo->ThunkTable[pRpcMsg->ProcNum])

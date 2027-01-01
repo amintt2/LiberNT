@@ -3784,9 +3784,6 @@ void RPCRT4_ReleaseConnection(RpcConnection *connection)
 
     if (!ref)
     {
-#ifdef __LIBERNT__
-        if (connection->server) RPCRT4_DropNotifications(connection);
-#endif
         RPCRT4_CloseConnection(connection);
         free(connection->Endpoint);
         free(connection->NetworkAddr);

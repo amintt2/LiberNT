@@ -474,8 +474,7 @@ RPC_STATUS WINAPI RpcMgmtInqServerPrincNameA(RPC_BINDING_HANDLE binding, ULONG a
 struct notification
 {
     struct list entry;
-    RpcConnection *connection;
-    ULONG64 call; /* connections and bindings can have several calls; never 0 */
+    const RpcBinding *binding; /* of the call, other calls can share the connection */
     RPC_ASYNC_STATE *async; /* what the routine gets: the asynchronous call, or the binding of a synchronous one */
     RPC_NOTIFICATION_TYPES type;
     RPC_ASYNC_NOTIFICATION_INFO info;
@@ -548,7 +547,7 @@ static BOOL deliver_notifications(RpcConnection *connection, PFN_RPCNOTIFICATION
     connection->client_gone = TRUE;
     LIST_FOR_EACH_ENTRY(notification, &notifications, struct notification, entry)
     {
-        if (notification->connection != connection || notification->queued)
+        if (notification->binding->FromConn != connection || notification->queued)
             continue;
         notification->queued++;
         if (notification->type == RpcNotificationTypeCallback)
@@ -574,15 +573,16 @@ void RPCRT4_NotifyClientDisconnect(RpcConnection *connection)
         routine(async, NULL, RpcClientDisconnect);
 }
 
-/* Called before a connection is freed. */
-void RPCRT4_DropNotifications(RpcConnection *connection)
+/* Called before a call ends, and its connection with it: servers may forget to unsubscribe. */
+void RPCRT4_EndCallNotifications(RpcBinding *binding)
 {
     struct notification *notification, *next;
 
     AcquireSRWLockExclusive(&notifications_lock);
+    binding->call_ended = TRUE;
     LIST_FOR_EACH_ENTRY_SAFE(notification, next, &notifications, struct notification, entry)
     {
-        if (notification->connection == connection)
+        if (notification->binding == binding)
         {
             list_remove(&notification->entry);
             free_notification(notification);
@@ -591,37 +591,14 @@ void RPCRT4_DropNotifications(RpcConnection *connection)
     ReleaseSRWLockExclusive(&notifications_lock);
 }
 
-/* Called when a call ends: servers may forget to unsubscribe. */
-void RPCRT4_DropCallNotifications(ULONG64 call)
+/* Every thread of the server may ask about a call until the call is answered, but only a call has a client. */
+static RPC_STATUS get_call_binding(RPC_BINDING_HANDLE handle, RpcBinding **binding)
 {
-    struct notification *notification, *next;
+    RPC_STATUS status = get_server_binding(handle, binding);
 
-    if (!call)
-        return;
-
-    AcquireSRWLockExclusive(&notifications_lock);
-    LIST_FOR_EACH_ENTRY_SAFE(notification, next, &notifications, struct notification, entry)
-    {
-        if (notification->call == call)
-        {
-            list_remove(&notification->entry);
-            free_notification(notification);
-        }
-    }
-    ReleaseSRWLockExclusive(&notifications_lock);
-}
-
-/*
- * Gives the number of the call that this thread dispatches, if the binding belongs to it. Calls of one client share
- * their binding, so for any other thread it does not tell which call is meant.
- */
-static RPC_STATUS get_binding_call(const RpcBinding *binding, ULONG64 *call, RPC_ASYNC_STATE **async)
-{
-    *call = RPCRT4_GetThreadCurrentCall(async);
-    if (*call && I_RpcGetCurrentCallHandle() == (RPC_BINDING_HANDLE)binding)
-        return RPC_S_OK;
-    FIXME("%p is not the call of this thread\n", binding);
-    return RPC_S_CANNOT_SUPPORT;
+    if (!status && !(*binding)->call)
+        status = RPC_S_INVALID_BINDING;
+    return status;
 }
 
 static RPC_STATUS set_notification_target(struct notification *notification)
@@ -659,15 +636,14 @@ RPC_STATUS WINAPI RpcServerSubscribeForNotification(RPC_BINDING_HANDLE handle, R
                                                     RPC_NOTIFICATION_TYPES type, RPC_ASYNC_NOTIFICATION_INFO *info)
 {
     struct notification *notification, *other;
-    RPC_ASYNC_STATE *async;
+    RpcConnection *connection;
     RpcBinding *binding;
     RPC_STATUS status;
-    ULONG64 call;
     BOOL gone;
 
     TRACE("(%p, %d, %d, %p)\n", handle, events, type, info);
 
-    if ((status = get_server_binding(handle, &binding)))
+    if ((status = get_call_binding(handle, &binding)))
         return status;
     /* TODO: clients do not send their cancel requests, so RpcNotificationCallCancel would never arrive */
     if (events != RpcNotificationClientDisconnect)
@@ -675,30 +651,30 @@ RPC_STATUS WINAPI RpcServerSubscribeForNotification(RPC_BINDING_HANDLE handle, R
     if (!info || type <= RpcNotificationTypeNone || type > RpcNotificationTypeCallback)
         return RPC_S_INVALID_ARG;
 
-    /* A subscription without its call could neither be found again nor end with the call. */
-    if ((status = get_binding_call(binding, &call, &async)))
-        return status;
-
     if (!(notification = calloc(1, sizeof(*notification))))
         return RPC_S_OUT_OF_MEMORY;
-    notification->connection = binding->FromConn;
-    notification->call = call;
-    notification->async = async ? async : (RPC_ASYNC_STATE *)binding;
+    connection = binding->FromConn;
+    notification->binding = binding;
+    notification->async = binding->call_async ? binding->call_async : (RPC_ASYNC_STATE *)binding;
     notification->type = type;
     notification->info = *info;
     status = set_notification_target(notification);
 
     AcquireSRWLockExclusive(&notifications_lock);
+    /* Nothing would remove a subscription of a call that is over. */
+    if (!status && binding->call_ended) status = RPC_S_NO_CALL_ACTIVE;
     LIST_FOR_EACH_ENTRY(other, &notifications, struct notification, entry)
     {
-        if (other->connection == binding->FromConn && other->call == call)
+        if (other->binding == binding)
         {
             status = RPC_S_INVALID_ARG;
             break;
         }
     }
     if (!status) list_add_tail(&notifications, &notification->entry);
-    gone = binding->FromConn->client_gone;
+    /* The routine may answer the call, which takes its connection along. */
+    gone = !status && connection->client_gone;
+    if (gone) RPCRT4_GrabConnection(connection);
     ReleaseSRWLockExclusive(&notifications_lock);
 
     if (status)
@@ -707,7 +683,11 @@ RPC_STATUS WINAPI RpcServerSubscribeForNotification(RPC_BINDING_HANDLE handle, R
         return status;
     }
 
-    if (gone) RPCRT4_NotifyClientDisconnect(binding->FromConn);
+    if (gone)
+    {
+        RPCRT4_NotifyClientDisconnect(connection);
+        RPCRT4_ReleaseConnection(connection);
+    }
     return RPC_S_OK;
 }
 
@@ -718,28 +698,23 @@ RPC_STATUS WINAPI RpcServerUnsubscribeForNotification(RPC_BINDING_HANDLE handle,
                                                       ULONG *queued)
 {
     struct notification *notification;
-    RPC_ASYNC_STATE *async;
     RpcBinding *binding;
     RPC_STATUS status;
-    ULONG64 call;
 
     TRACE("(%p, %d, %p)\n", handle, event, queued);
 
     if (!queued)
         return RPC_S_INVALID_ARG;
-    if ((status = get_server_binding(handle, &binding)))
+    if ((status = get_call_binding(handle, &binding)))
         return status;
     if (event != RpcNotificationClientDisconnect)
         return RPC_S_CANNOT_SUPPORT;
-
-    if ((status = get_binding_call(binding, &call, &async)))
-        return status;
 
     status = RPC_S_INVALID_ARG;
     AcquireSRWLockExclusive(&notifications_lock);
     LIST_FOR_EACH_ENTRY(notification, &notifications, struct notification, entry)
     {
-        if (notification->connection == binding->FromConn && notification->call == call)
+        if (notification->binding == binding)
         {
             *queued = notification->queued;
             list_remove(&notification->entry);

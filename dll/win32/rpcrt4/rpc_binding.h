@@ -161,6 +161,10 @@ typedef struct _RpcBinding
   BOOL fast;
   BOOL bound;
   BOOL endpoint_resolved; /* the endpoint mapper gave the endpoint, so the next bind asks it again */
+  /* Every call that a server dispatches has its own binding, which tells it from the other calls of the client. */
+  BOOL call;
+  BOOL call_ended; /* guarded by the lock of the notifications */
+  RPC_ASYNC_STATE *call_async; /* set before the manager routine of an asynchronous call runs */
 #endif
 } RpcBinding;
 
@@ -184,8 +188,7 @@ void RPCRT4_ReleaseConnection(RpcConnection* Connection);
 #ifdef __LIBERNT__
 RPC_STATUS RPCRT4_InqConnectionAddress(RpcConnection *connection, BOOL remote, void *buffer, ULONG *size, ULONG *format);
 void RPCRT4_NotifyClientDisconnect(RpcConnection *connection);
-void RPCRT4_DropNotifications(RpcConnection *connection);
-void RPCRT4_DropCallNotifications(ULONG64 call);
+void RPCRT4_EndCallNotifications(RpcBinding *binding);
 #endif
 RPC_STATUS RPCRT4_OpenClientConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_CloseConnection(RpcConnection* Connection);
@@ -194,6 +197,9 @@ RPC_STATUS RPCRT4_IsServerListening(const char *protseq, const char *endpoint);
 RPC_STATUS RPCRT4_ResolveBinding(RpcBinding* Binding, LPCSTR Endpoint);
 RPC_STATUS RPCRT4_SetBindingObject(RpcBinding* Binding, const UUID* ObjectUuid);
 RPC_STATUS RPCRT4_MakeBinding(RpcBinding** Binding, RpcConnection* Connection);
+#ifdef __LIBERNT__
+RPC_STATUS RPCRT4_MakeCallBinding(RpcBinding **binding, RpcConnection *connection);
+#endif
 void       RPCRT4_AddRefBinding(RpcBinding* Binding);
 RPC_STATUS RPCRT4_ReleaseBinding(RpcBinding* Binding);
 RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
@@ -287,12 +293,6 @@ RPC_STATUS RpcTransport_ParseTopOfTower(const unsigned char *tower_data, size_t 
 void RPCRT4_SetThreadCurrentConnection(RpcConnection *Connection);
 void RPCRT4_SetThreadCurrentCallHandle(RpcBinding *Binding);
 RpcBinding *RPCRT4_GetThreadCurrentCallHandle(void);
-#ifdef __LIBERNT__
-ULONG64 RPCRT4_StartThreadCall(void);
-void RPCRT4_EndThreadCall(void);
-void RPCRT4_SetThreadCallAsync(RPC_ASYNC_STATE *async);
-ULONG64 RPCRT4_GetThreadCurrentCall(RPC_ASYNC_STATE **async);
-#endif
 #ifdef __LIBERNT__
 BOOL RPCRT4_IsClientLocal(RpcConnection *Connection);
 void RPCRT4_PushThreadContextHandle(NDR_SCONTEXT SContext, BOOL locked);

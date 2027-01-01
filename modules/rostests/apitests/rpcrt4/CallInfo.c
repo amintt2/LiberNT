@@ -29,13 +29,13 @@ typedef struct _WORKER
     RPC_NOTIFICATION_TYPES Type;
     RPC_ASYNC_NOTIFICATION_INFO Info;
     BOOL Subscribe;
+    unsigned long Queued;
     RPC_STATUS Status;
 } WORKER;
 
 static DWORD WINAPI WorkerThread(void *Context)
 {
     WORKER *Worker = Context;
-    unsigned long Queued;
 
     if (Worker->Subscribe)
     {
@@ -45,7 +45,7 @@ static DWORD WINAPI WorkerThread(void *Context)
     else
     {
         Worker->Status = RpcServerUnsubscribeForNotification(Worker->Binding, RpcNotificationClientDisconnect,
-                                                             &Queued);
+                                                             &Worker->Queued);
     }
     return 0;
 }
@@ -55,6 +55,7 @@ static RPC_STATUS RunWorker(WORKER *Worker)
     HANDLE Thread;
 
     Worker->Status = RPC_S_INTERNAL_ERROR;
+    Worker->Queued = 0x5555;
     Thread = CreateThread(NULL, 0, WorkerThread, Worker, 0, NULL);
     ok(Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
     if (Thread)
@@ -65,10 +66,7 @@ static RPC_STATUS RunWorker(WORKER *Worker)
     return Worker->Status;
 }
 
-/*
- * The binding of a call does not tell another thread which of the calls of the client it means. LiberNT refuses such
- * a request as a whole, so nothing stays behind that the thread of the call cannot remove.
- */
+/* The binding of a call means this call in every thread, so they share its only subscription. */
 static void TestWorker(RPC_BINDING_HANDLE Binding)
 {
     WORKER Worker = { Binding };
@@ -103,12 +101,13 @@ static void TestWorker(RPC_BINDING_HANDLE Binding)
             break;
         }
         Status = RunWorker(&Worker);
-        ok(Status == RPC_S_CANNOT_SUPPORT, "type %u: the worker got %ld\n", Type, Status);
+        ok(Status == RPC_S_OK, "type %u: the worker got %ld\n", Type, Status);
+        Queued = 0x5555;
         Status = RpcServerUnsubscribeForNotification(Binding, RpcNotificationClientDisconnect, &Queued);
-        ok(Status == RPC_S_INVALID_ARG, "type %u: the worker left a subscription, %ld\n", Type, Status);
+        ok(Status == RPC_S_OK, "type %u: the subscription of the worker is not there, %ld\n", Type, Status);
+        ok(Queued == 0, "type %u: %lu notifications for a present client\n", Type, Queued);
     }
 
-    /* The subscription of the call itself stays out of reach for the worker. */
     memset(&Worker.Info, 0, sizeof(Worker.Info));
     Worker.Info.hEvent = Event;
     Worker.Subscribe = FALSE;
@@ -116,9 +115,15 @@ static void TestWorker(RPC_BINDING_HANDLE Binding)
                                                &Worker.Info);
     ok(Status == RPC_S_OK, "RpcServerSubscribeForNotification returned %ld\n", Status);
     Status = RunWorker(&Worker);
-    ok(Status == RPC_S_CANNOT_SUPPORT, "the worker got %ld\n", Status);
+    ok(Status == RPC_S_OK, "the worker got %ld\n", Status);
+    ok(Worker.Queued == 0, "%lu notifications for a present client\n", Worker.Queued);
     Status = RpcServerUnsubscribeForNotification(Binding, RpcNotificationClientDisconnect, &Queued);
-    ok(Status == RPC_S_OK, "RpcServerUnsubscribeForNotification returned %ld\n", Status);
+    ok(Status != RPC_S_OK, "the worker did not remove the subscription\n");
+
+    /* A worker dispatches no call, so it has to name the one that it means. */
+    Worker.Binding = NULL;
+    Status = RunWorker(&Worker);
+    ok(Status == RPC_S_NO_CALL_ACTIVE, "the worker without a binding got %ld\n", Status);
     CloseHandle(Event);
     CloseHandle(Port);
 }

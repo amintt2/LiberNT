@@ -86,7 +86,7 @@ typedef struct _RpcDeferredCall
   struct context_handle_list *context_handles;
   void *request;
 #ifdef __LIBERNT__
-  ULONG64 id;
+  RpcBinding *binding;
 #endif
 } RpcDeferredCall;
 
