@@ -141,14 +141,54 @@ static HRESULT WINAPI tempo_track_EndPlay(IDirectMusicTrack8 *iface, void *pStat
   return S_OK;
 }
 
-static HRESULT WINAPI tempo_track_Play(IDirectMusicTrack8 *iface, void *pStateData,
-        MUSIC_TIME mtStart, MUSIC_TIME mtEnd, MUSIC_TIME mtOffset, DWORD dwFlags,
-        IDirectMusicPerformance *pPerf, IDirectMusicSegmentState *pSegSt, DWORD dwVirtualID)
+static HRESULT WINAPI tempo_track_Play(IDirectMusicTrack8 *iface, void *state_data,
+        MUSIC_TIME start_time, MUSIC_TIME end_time, MUSIC_TIME time_offset, DWORD segment_flags,
+        IDirectMusicPerformance *performance, IDirectMusicSegmentState *segment_state, DWORD track_id)
 {
-  IDirectMusicTempoTrack *This = impl_from_IDirectMusicTrack8(iface);
-  FIXME("(%p, %p, %ld, %ld, %ld, %ld, %p, %p, %ld): stub\n", This, pStateData, mtStart, mtEnd, mtOffset, dwFlags, pPerf, pSegSt, dwVirtualID);
-  /** should use IDirectMusicPerformance_SendPMsg here */
-  return S_OK;
+    IDirectMusicTempoTrack *This = impl_from_IDirectMusicTrack8(iface);
+    struct tempo_entry *item, *last = NULL;
+    IDirectMusicGraph *graph;
+    HRESULT hr;
+
+    TRACE("(%p, %p, %ld, %ld, %ld, %#lx, %p, %p, %ld)\n", This, state_data, start_time, end_time,
+            time_offset, segment_flags, performance, segment_state, track_id);
+
+    if (FAILED(hr = IDirectMusicPerformance_QueryInterface(performance,
+            &IID_IDirectMusicGraph, (void **)&graph)))
+        return hr;
+
+    LIST_FOR_EACH_ENTRY(item, &This->items, struct tempo_entry, entry)
+    {
+        DMUS_TEMPO_PMSG *msg;
+
+        /* an item that is earlier than the one before it in the track is not played */
+        if (last && item->item.lTime < last->item.lTime) continue;
+        last = item;
+
+        if (item->item.lTime < start_time) continue;
+        if (item->item.lTime >= end_time) break;
+
+        if (FAILED(hr = IDirectMusicPerformance_AllocPMsg(performance, sizeof(*msg),
+                (DMUS_PMSG **)&msg)))
+            break;
+
+        msg->mtTime = item->item.lTime + time_offset;
+        msg->dwFlags = DMUS_PMSGF_MUSICTIME;
+        msg->dwVirtualTrackID = track_id;
+        msg->dwType = DMUS_PMSGT_TEMPO;
+        msg->dwGroupID = -1;
+        msg->dblTempo = item->item.dblTempo;
+
+        if (FAILED(hr = IDirectMusicGraph_StampPMsg(graph, (DMUS_PMSG *)msg))
+                || FAILED(hr = IDirectMusicPerformance_SendPMsg(performance, (DMUS_PMSG *)msg)))
+        {
+            IDirectMusicPerformance_FreePMsg(performance, (DMUS_PMSG *)msg);
+            break;
+        }
+    }
+
+    IDirectMusicGraph_Release(graph);
+    return hr;
 }
 
 static HRESULT WINAPI tempo_track_GetParam(IDirectMusicTrack8 *iface, REFGUID type, MUSIC_TIME music_time,

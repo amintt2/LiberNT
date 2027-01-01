@@ -619,6 +619,7 @@ static BOOL message_needs_flushing(struct message *message, IDirectMusicSegmentS
     case DMUS_PMSGT_NOTE:
     case DMUS_PMSGT_CURVE:
     case DMUS_PMSGT_PATCH:
+    case DMUS_PMSGT_TEMPO:
     case DMUS_PMSGT_WAVE:
         if (!segment_state_has_track(state, message->msg.dwVirtualTrackID)) return FALSE;
         break;
@@ -2250,6 +2251,11 @@ static HRESULT WINAPI performance_tool_ProcessPMsg(IDirectMusicTool *iface,
         SetEvent(This->notification_event);
         return S_OK;
     }
+
+    case DMUS_PMSGT_TEMPO:
+        /* the tempo of a track is read from the track when times are converted */
+        if (!msg->dwVirtualTrackID) FIXME("Tempo messages from applications are not supported\n");
+        break;
 
     case DMUS_PMSGT_WAVE:
         if (FAILED(hr = IDirectSoundBuffer_Play((IDirectSoundBuffer *)msg->punkUser, 0, 0, 0)))

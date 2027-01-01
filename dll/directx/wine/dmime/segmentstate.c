@@ -52,6 +52,7 @@ struct segment_state
     IDirectMusicSegment *segment;
     MUSIC_TIME start_time;
     MUSIC_TIME start_point;
+    MUSIC_TIME pass_start_point;
     MUSIC_TIME end_point;
     MUSIC_TIME played;
 
@@ -337,6 +338,7 @@ HRESULT segment_state_create(IDirectMusicSegment *segment, MUSIC_TIME start_time
 
     This->start_time = start_time;
     if (SUCCEEDED(hr)) hr = IDirectMusicSegment_GetStartPoint(segment, &This->start_point);
+    if (SUCCEEDED(hr)) This->pass_start_point = This->start_point;
     if (SUCCEEDED(hr)) hr = IDirectMusicSegment_GetLength(segment, &This->end_point);
     if (SUCCEEDED(hr)) hr = IDirectMusicSegment_GetRepeats(segment, &This->repeats);
     if (SUCCEEDED(hr)) This->actual_repeats = This->repeats;
@@ -390,18 +392,21 @@ static HRESULT segment_state_play_until(struct segment_state *This, IDirectMusic
     IDirectMusicSegmentState *iface = (IDirectMusicSegmentState *)&This->IDirectMusicSegmentState8_iface;
     struct track_entry *entry;
     HRESULT hr = S_OK;
-    MUSIC_TIME played;
+    MUSIC_TIME played, time_offset;
 
-    played = min(end_time - This->start_time, This->end_point - This->start_point);
+    played = min(end_time - This->start_time, This->end_point - This->pass_start_point);
 
     if (This->track_flags & DMUS_TRACKF_DIRTY)
         This->actual_duration = 0;
 
+    /* tracks add the offset to their own times, and the start point of the pass is played at the start time */
+    time_offset = This->start_time - This->pass_start_point;
+
     LIST_FOR_EACH_ENTRY(entry, &This->tracks, struct track_entry, entry)
     {
         if (FAILED(hr = IDirectMusicTrack_Play(entry->track, entry->state_data,
-                This->start_point + This->played, This->start_point + played,
-                This->start_time, track_flags, (IDirectMusicPerformance *)performance,
+                This->pass_start_point + This->played, This->pass_start_point + played,
+                time_offset, track_flags, (IDirectMusicPerformance *)performance,
                 iface, entry->track_id)))
         {
             WARN("Failed to play track %p, hr %#lx\n", entry->track, hr);
@@ -411,7 +416,7 @@ static HRESULT segment_state_play_until(struct segment_state *This, IDirectMusic
 
     This->played = played;
     This->track_flags &= ~(DMUS_TRACKF_START|DMUS_TRACKF_DIRTY);
-    if (This->start_point + This->played >= This->end_point) return S_FALSE;
+    if (This->pass_start_point + This->played >= This->end_point) return S_FALSE;
     return S_OK;
 }
 
@@ -419,7 +424,7 @@ static HRESULT segment_state_play_chunk(struct segment_state *This, IDirectMusic
         REFERENCE_TIME duration)
 {
     IDirectMusicSegmentState *iface = (IDirectMusicSegmentState *)&This->IDirectMusicSegmentState8_iface;
-    MUSIC_TIME next_time;
+    MUSIC_TIME next_time, loop_start, pass_duration;
     REFERENCE_TIME time;
     HRESULT hr;
 
@@ -445,25 +450,30 @@ static HRESULT segment_state_play_chunk(struct segment_state *This, IDirectMusic
             return S_FALSE;
         }
 
-        if (FAILED(hr = IDirectMusicSegment_GetLoopPoints(This->segment, &This->played,
+        if (FAILED(hr = IDirectMusicSegment_GetLoopPoints(This->segment, &loop_start,
                 &This->end_point)))
             break;
-        if (!This->played && !This->end_point)
+        pass_duration = This->played;
+        if (!loop_start && !This->end_point)
         {
             if (!This->actual_end_point && This->actual_duration)
             {
                 IDirectMusicPerformance_ReferenceToMusicTime(performance, time + This->actual_duration, &This->actual_end_point);
-                This->actual_end_point -= This->start_time + This->played;
+                This->actual_end_point -= This->start_time;
             }
             This->end_point = This->actual_end_point;
-            if (next_time < This->start_time + This->end_point)
-                next_time += This->end_point - This->start_point;
+            if (This->end_point > This->pass_start_point)
+                pass_duration = This->end_point - This->pass_start_point;
+            if (next_time < This->start_time + pass_duration)
+                next_time += pass_duration;
         }
-        This->start_time += This->end_point - This->start_point;
+        This->start_time += pass_duration;
+        This->pass_start_point = loop_start;
+        This->played = 0;
         This->actual_repeats--;
         This->track_flags |= DMUS_TRACKF_LOOP | DMUS_TRACKF_SEEK;
 
-        if (next_time <= This->start_time || This->end_point <= This->start_point) break;
+        if (next_time <= This->start_time || This->end_point <= This->pass_start_point) break;
     }
 
     return S_OK;
@@ -505,7 +515,7 @@ HRESULT segment_state_stop(IDirectMusicSegmentState *iface, IDirectMusicPerforma
 
     TRACE("%p %p\n", iface, performance);
 
-    This->played = This->end_point - This->start_point;
+    This->played = This->end_point - This->pass_start_point;
     return performance_send_segment_end(performance, This->start_time + This->played, iface, TRUE);
 }
 
