@@ -236,26 +236,23 @@ Status RemovePackageEntries(const std::vector<std::wstring> &entries, const std:
     return Status::Ok();
 }
 
-Status CannotRemove(const Outcome &outcome)
+/* What lntget recorded. The registration goes with it. */
+Status RemoveRecorded(const ArpEntry &entry)
 {
-    return Status::Fail(outcome.error, "cannot remove " + Utf8FromWide(outcome.path) + "; close the application and retry: " +
-                                       WindowsErrorMessage(outcome.error));
-}
-
-/* What "lntget add" wrote */
-Status RemoveAddedProgram(const ArpEntry &entry)
-{
-    OwnedFiles owned = entry;
-    FilePlaces places;
-    owned.installDirectoryCreated = true;
-    if (!IsInside(owned.startLink, KnownFolder(CSIDL_PROGRAMS)))
-        owned.startLink.clear();
-    const Outcome outcome = RemoveOwned(places, owned);
-    if (!outcome) return CannotRemove(outcome);
+    SystemPlaces places(entry.machine, entry.wow64View);
+    Owned owned = entry;
+    owned.shared = {KnownFolder(CSIDL_PROGRAMS), LinksDirectory(entry.machine)};
+    const Outcome outcome = Uninstall(places, owned);
+    if (!outcome)
+        return FailedOutcome("close the application and retry; cannot remove", outcome);
     if (!owned.location.empty() && PathExists(owned.location))
         std::printf("Kept the folder %s: it holds files that were added or changed later.\n", Utf8FromWide(owned.location).c_str());
-    if (!owned.startLink.empty() && PathExists(owned.startLink))
-        std::printf("Kept the link %s: it was changed.\n", Utf8FromWide(owned.startLink).c_str());
+    for (const Object &object : owned.objects)
+    {
+        if (object.kind != Kind::PathEntry && !IsInside(object.path, owned.location) && !IsSamePath(object.path, owned.location) &&
+            PathExists(object.path))
+            std::printf("Kept the link %s: it was changed.\n", Utf8FromWide(object.path).c_str());
+    }
     return Status::Ok();
 }
 
@@ -298,28 +295,6 @@ void AddTrackedEntry(std::vector<std::wstring> &entries, const std::wstring &pat
 
 } // namespace
 
-Status CreateStartLink(const std::wstring &link, const std::wstring &target)
-{
-    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    IShellLinkW *shellLink = nullptr;
-    IPersistFile *file = nullptr;
-    HRESULT result = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
-                                      reinterpret_cast<void **>(&shellLink));
-    if (SUCCEEDED(result))
-        result = shellLink->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&file));
-    if (SUCCEEDED(result))
-        result = shellLink->SetPath(target.c_str());
-    if (SUCCEEDED(result))
-        result = shellLink->SetWorkingDirectory(ParentPath(target).c_str());
-    if (SUCCEEDED(result))
-        result = file->Save(link.c_str(), TRUE);
-    if (file) file->Release();
-    if (shellLink) shellLink->Release();
-    if (SUCCEEDED(initialized)) CoUninitialize();
-    return SUCCEEDED(result) ? Status::Ok() :
-           Status::Fail(static_cast<DWORD>(result), "cannot create the Start menu link: " + WindowsErrorMessage(static_cast<DWORD>(result)));
-}
-
 std::string PortableProductCode(const std::string &packageId)
 {
     std::string code = packageId + "_" + WinGetSourceIdentifier;
@@ -353,7 +328,10 @@ Status InstallPortable(const PackageRecord &package, const InstallerEntry &insta
     {
         const std::wstring staging = installDirectory + L".lntget-new";
         std::printf("Extracting archive...\n");
-        status = ExtractArchiveInto(downloadPath, staging);
+        std::vector<Object> made;
+        DeleteDirectoryTree(staging);
+        status = EnsureDirectoryPath(staging);
+        if (status) status = ExtractArchiveInto(downloadPath, staging, made);
         if (!status)
         {
             DeleteDirectoryTree(staging);
@@ -488,10 +466,7 @@ Status UninstallPortable(const ArpEntry &entry)
 {
     assert(entry.portable);
     if (_wcsnicmp(entry.keyName.c_str(), AddedKeyPrefix, wcslen(AddedKeyPrefix)) == 0)
-    {
-        const Status status = RemoveAddedProgram(entry);
-        return status ? RemoveRegistration(entry) : status;
-    }
+        return RemoveRecorded(entry);
     for (const std::wstring &symlink : entry.symlinks)
     {
         if (!DeleteFileW(symlink.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)

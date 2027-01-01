@@ -8,13 +8,16 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shlobj.h>
+#include <winternl.h>
 
 #include "places.hpp"
 #include "hash.hpp"
-#include "installer.hpp"
 #include "portable.hpp"
 
+#include <cstdio>
 #include <cstring>
+
+extern "C" NTSTATUS NTAPI NtDeleteKey(HANDLE KeyHandle);
 
 namespace lntget
 {
@@ -23,12 +26,15 @@ namespace
 {
 
 constexpr std::size_t CopyBytes = 64 * 1024;
+constexpr DWORD ShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+constexpr wchar_t ObjectsValue[] = L"LntGetObjects";
 
 class OpenFile
 {
 public:
-    OpenFile(const std::wstring &path, DWORD access, DWORD creation) :
-        handle_(CreateFileW(path.c_str(), access, FILE_SHARE_READ, nullptr, creation, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)),
+    /* Nobody may write to a file between the comparison and the removal. Folders and links have nothing to write to. */
+    OpenFile(const std::wstring &path, DWORD access, DWORD creation, DWORD share = FILE_SHARE_READ) :
+        handle_(CreateFileW(path.c_str(), access, share, nullptr, creation, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr)),
         error_(handle_ == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS)
     {
     }
@@ -57,7 +63,17 @@ DWORD Result(BOOL done)
     return done ? ERROR_SUCCESS : GetLastError();
 }
 
-/* Empty if the file system does not tell two files apart */
+Found KindOf(DWORD attributes)
+{
+    return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) ? Found::Link : (attributes & FILE_ATTRIBUTE_DIRECTORY) ? Found::Folder : Found::File;
+}
+
+Found KindOf(Kind kind)
+{
+    return kind == Kind::Link ? Found::Link : kind == Kind::Folder ? Found::Folder : Found::File;
+}
+
+/* Volume, file number and time of creation. Empty if the file system does not tell two files apart. */
 std::wstring IdentityOf(HANDLE file)
 {
     BY_HANDLE_FILE_INFORMATION information{};
@@ -69,6 +85,51 @@ std::wstring IdentityOf(HANDLE file)
     return DecimalWideString(information.dwVolumeSerialNumber) + L":" + DecimalWideString(number) + L":" + DecimalWideString(created);
 }
 
+/* The record of an open file, or nothing if it is of another kind */
+DWORD ReadRecord(HANDLE file, Kind kind, std::wstring &record)
+{
+    BY_HANDLE_FILE_INFORMATION information{};
+    std::wstring contents;
+    record.clear();
+    if (!GetFileInformationByHandle(file, &information))
+        return GetLastError();
+    if (KindOf(information.dwFileAttributes) != KindOf(kind))
+        return ERROR_SUCCESS;
+    if (kind == Kind::File)
+    {
+        const unsigned long long size = (static_cast<unsigned long long>(information.nFileSizeHigh) << 32) | information.nFileSizeLow;
+        uint8_t digest[32]{};
+        const Status status = HashFileSha256(file, digest);
+        if (!status) return status.code;
+        contents = DecimalWideString(size) + L":" + WideFromUtf8(HexLower(digest, sizeof(digest)));
+    }
+    else if (kind == Kind::Link)
+    {
+        struct
+        {
+            DWORD tag;
+            WORD length, reserved, targetOffset, targetLength, printOffset, printLength;
+            DWORD flags;
+        } link{};
+        std::vector<uint8_t> buffer(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+        DWORD read = 0;
+        if (!DeviceIoControl(file, FSCTL_GET_REPARSE_POINT, nullptr, 0, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr))
+            return GetLastError();
+        if (read >= sizeof(link))
+            std::memcpy(&link, buffer.data(), sizeof(link));
+        if (link.tag != IO_REPARSE_TAG_SYMLINK || sizeof(link) + link.targetOffset + link.targetLength > read)
+            return ERROR_SUCCESS;
+        contents.resize(link.targetLength / sizeof(wchar_t));
+        std::memcpy(&contents[0], buffer.data() + sizeof(link) + link.targetOffset, contents.size() * sizeof(wchar_t));
+        contents.insert(0, L"link:");
+    }
+    else
+        contents = kind == Kind::Folder ? L"folder" : L"made";
+    record = MakeRecord(contents, IdentityOf(file));
+    return ERROR_SUCCESS;
+}
+
+/* The one deletion. The handle is that of the object whose record was compared, or of a file that was just made with it. */
 DWORD DeleteByHandle(HANDLE file)
 {
     FILE_BASIC_INFO basic{};
@@ -89,30 +150,44 @@ DWORD DeleteByHandle(HANDLE file)
     return error;
 }
 
-/* For a Start menu on another volume */
-DWORD CopyAcross(HANDLE source, const std::wstring &target, std::wstring &record)
+DWORD WriteAll(HANDLE file, const void *data, DWORD size)
 {
-    const OpenFile copy(target, GENERIC_READ | GENERIC_WRITE | DELETE, CREATE_NEW);
+    DWORD written = 0;
+    if (!WriteFile(file, data, size, &written, nullptr))
+        return GetLastError();
+    return written == size ? ERROR_SUCCESS : ERROR_DISK_FULL;
+}
+
+DWORD CopyContents(HANDLE source, HANDLE target)
+{
     std::vector<uint8_t> bytes(CopyBytes);
-    DWORD read = 0, written = 0, error = copy.Error();
-    if (error)
-        return error;
+    FILETIME written{};
+    DWORD read = 0, error = ERROR_SUCCESS;
     if (SetFilePointer(source, 0, nullptr, FILE_BEGIN) == INVALID_SET_FILE_POINTER)
-        error = GetLastError();
+        return GetLastError();
     do
     {
-        if (!error)
-            error = Result(ReadFile(source, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr));
-        if (!error && read && (!WriteFile(copy.Handle(), bytes.data(), read, &written, nullptr) || written != read))
-            error = written == read ? GetLastError() : ERROR_DISK_FULL;
+        error = Result(ReadFile(source, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr));
+        if (!error && read)
+            error = WriteAll(target, bytes.data(), read);
     } while (!error && read);
+    if (!error && GetFileTime(source, nullptr, nullptr, &written))
+        SetFileTime(target, nullptr, nullptr, &written);
+    return error ? error : Result(FlushFileBuffers(target));
+}
+
+/* For a Start menu on another volume */
+DWORD MoveAcross(HANDLE source, const std::wstring &target, std::wstring &record)
+{
+    const OpenFile copy(target, GENERIC_READ | GENERIC_WRITE | DELETE, CREATE_NEW);
     std::wstring copied;
-    if (!error)
-        error = Result(FlushFileBuffers(copy.Handle()));
+    if (copy.Error())
+        return copy.Error();
+    DWORD error = CopyContents(source, copy.Handle());
     if (!error && SetFilePointer(copy.Handle(), 0, nullptr, FILE_BEGIN) == INVALID_SET_FILE_POINTER)
         error = GetLastError();
     if (!error)
-        error = ReadFileRecord(copy.Handle(), copied).code;
+        error = ReadRecord(copy.Handle(), Kind::File, copied);
     if (!error && copied != WithIdentity(record, IdentityOf(copy.Handle())))
         error = ERROR_FILE_INVALID;
     if (!error)
@@ -124,9 +199,79 @@ DWORD CopyAcross(HANDLE source, const std::wstring &target, std::wstring &record
     return error;
 }
 
+/* A file system may give a new file the time of an old one of the same name, and the record would not fit after a crash */
+DWORD KeepCreationTime(HANDLE file, const FILE_BASIC_INFO &before)
+{
+    FILE_BASIC_INFO basic{};
+    if (!GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic)))
+        return GetLastError();
+    if (basic.CreationTime.QuadPart == before.CreationTime.QuadPart)
+        return ERROR_SUCCESS;
+    basic = FILE_BASIC_INFO{};
+    basic.CreationTime = before.CreationTime;
+    return Result(SetFileInformationByHandle(file, FileBasicInfo, &basic, sizeof(basic)));
+}
+
+/* As bytes, because IPersistFile would replace a file that is there */
+HRESULT ShortcutBytes(const std::wstring &target, std::vector<uint8_t> &bytes)
+{
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IShellLinkW *link = nullptr;
+    IPersistStream *persist = nullptr;
+    IStream *stream = nullptr;
+    HGLOBAL memory = nullptr;
+    STATSTG information{};
+    HRESULT result = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, reinterpret_cast<void **>(&link));
+    if (SUCCEEDED(result))
+        result = link->QueryInterface(IID_IPersistStream, reinterpret_cast<void **>(&persist));
+    if (SUCCEEDED(result))
+        result = link->SetPath(target.c_str());
+    if (SUCCEEDED(result))
+        result = link->SetWorkingDirectory(ParentPath(target).c_str());
+    if (SUCCEEDED(result))
+        result = CreateStreamOnHGlobal(nullptr, TRUE, &stream);
+    if (SUCCEEDED(result))
+        result = persist->Save(stream, TRUE);
+    if (SUCCEEDED(result))
+        result = stream->Stat(&information, STATFLAG_NONAME);
+    if (SUCCEEDED(result))
+        result = GetHGlobalFromStream(stream, &memory);
+    if (SUCCEEDED(result))
+    {
+        const auto *const data = static_cast<const uint8_t *>(GlobalLock(memory));
+        if (data)
+            bytes.assign(data, data + information.cbSize.LowPart);
+        else
+            result = E_OUTOFMEMORY;
+        GlobalUnlock(memory);
+    }
+    if (stream) stream->Release();
+    if (persist) persist->Release();
+    if (link) link->Release();
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    return result;
+}
+
+std::wstring NewToken()
+{
+    GUID guid{};
+    wchar_t text[40]{};
+    return SUCCEEDED(CoCreateGuid(&guid)) && StringFromGUID2(guid, text, ARRAYSIZE(text)) ? text : std::wstring();
+}
+
 } // namespace
 
-unsigned long FilePlaces::Look(const std::wstring &path, Found &found)
+HKEY SystemPlaces::Root() const
+{
+    return machine_ ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
+}
+
+REGSAM SystemPlaces::View() const
+{
+    return !machine_ ? 0 : wow64View_ ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
+}
+
+unsigned long SystemPlaces::Look(const std::wstring &path, Found &found)
 {
     const DWORD attributes = GetFileAttributesW(path.c_str());
     found = Found::Nothing;
@@ -135,128 +280,431 @@ unsigned long FilePlaces::Look(const std::wstring &path, Found &found)
         const DWORD error = GetLastError();
         return IsAbsent(error) ? ERROR_SUCCESS : error;
     }
-    found = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) ? Found::Link : (attributes & FILE_ATTRIBUTE_DIRECTORY) ? Found::Folder : Found::File;
+    found = KindOf(attributes);
     return ERROR_SUCCESS;
 }
 
-unsigned long FilePlaces::RemoveFile(const std::wstring &path, const std::wstring &record)
+unsigned long SystemPlaces::Remove(const Object &object, Removal &removal)
 {
-    const OpenFile file(path, GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES, OPEN_EXISTING);
-    BY_HANDLE_FILE_INFORMATION information{};
-    if (file.Error())
-        return IsAbsent(file.Error()) ? ERROR_SUCCESS : file.Error();
-    if (!GetFileInformationByHandle(file.Handle(), &information))
-        return GetLastError();
-    std::wstring current;
-    if (!(information.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+    removal = Removal::NotOurs;
+    if (object.kind == Kind::Registration)
     {
-        const Status status = ReadFileRecord(file.Handle(), current);
-        if (!status) return status.code;
+        HKEY key = nullptr;
+        LONG result = RegOpenKeyExW(Root(), object.path.c_str(), 0, KEY_QUERY_VALUE | DELETE | View(), &key);
+        if (result == ERROR_FILE_NOT_FOUND)
+            removal = Removal::Absent;
+        if (result != ERROR_SUCCESS)
+            return result == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : static_cast<DWORD>(result);
+        if (Proves(object.record, ReadRegistration(key)))
+        {
+            removal = Removal::Removed;
+            result = static_cast<LONG>(RtlNtStatusToDosError(NtDeleteKey(key)));
+        }
+        RegCloseKey(key);
+        return static_cast<DWORD>(result);
     }
-    if (Proves(record, current))
-        return DeleteByHandle(file.Handle());
-    Kept(path);
-    return ERROR_SUCCESS;
-}
+    if (object.kind == Kind::PathEntry)
+    {
+        bool changed = false;
+        if (object.record != AddedRecord)
+            return ERROR_SUCCESS;
+        const Status status = RemovePathVariable(machine_, object.path, &changed);
+        removal = changed ? Removal::Removed : Removal::Absent;
+        return status.code;
+    }
 
-unsigned long FilePlaces::RemoveFolder(const std::wstring &path)
-{
-    return Result(RemoveDirectoryW(path.c_str()));
-}
-
-unsigned long FilePlaces::RemoveTree(const std::wstring &path)
-{
-    DeleteDirectoryTree(path);
-    return ERROR_SUCCESS;
-}
-
-unsigned long FilePlaces::MakeFolder(const std::wstring &path)
-{
-    return Result(CreateDirectoryW(path.c_str(), nullptr));
-}
-
-unsigned long FilePlaces::Move(const std::wstring &source, const std::wstring &target)
-{
-    return Result(MoveFileExW(source.c_str(), target.c_str(), 0));
-}
-
-/* The handle stays on the file, so the identity is that of the moved file and of no other */
-unsigned long FilePlaces::MoveFile(const std::wstring &source, const std::wstring &target, std::wstring &record)
-{
-    const OpenFile file(source, GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES, OPEN_EXISTING);
+    Found found = Found::Nothing;
+    DWORD error = Look(object.path, found);
+    if (error || found != KindOf(object.kind))
+    {
+        removal = found == Found::Nothing ? Removal::Absent : Removal::NotOurs;
+        return error;
+    }
+    const OpenFile file(object.path, DELETE | FILE_WRITE_ATTRIBUTES | (object.kind == Kind::File ? GENERIC_READ : FILE_READ_ATTRIBUTES),
+                        OPEN_EXISTING, object.kind == Kind::File ? FILE_SHARE_READ : ShareAll);
+    std::wstring current;
     if (file.Error())
-        return file.Error();
-    const std::size_t length = target.size() * sizeof(wchar_t);
-    std::vector<uint8_t> buffer(sizeof(FILE_RENAME_INFO) + length);
-    auto *const rename = reinterpret_cast<FILE_RENAME_INFO *>(buffer.data());
-    rename->FileNameLength = static_cast<DWORD>(length);
-    std::memcpy(rename->FileName, target.data(), length);
-    const DWORD error =
-        Result(SetFileInformationByHandle(file.Handle(), FileRenameInfo, rename, static_cast<DWORD>(buffer.size())));
-    if (error == ERROR_NOT_SAME_DEVICE)
-        return CopyAcross(file.Handle(), target, record);
-    if (!error)
-        record = WithIdentity(record, IdentityOf(file.Handle()));
+    {
+        removal = Removal::Absent;
+        return IsAbsent(file.Error()) ? ERROR_SUCCESS : file.Error();
+    }
+    error = ReadRecord(file.Handle(), object.kind, current);
+    if (error || !Proves(object.record, current))
+        return error;
+    error = DeleteByHandle(file.Handle());
+    removal = error == ERROR_DIR_NOT_EMPTY ? Removal::NotEmpty : Removal::Removed;
+    return error == ERROR_DIR_NOT_EMPTY ? ERROR_SUCCESS : error;
+}
+
+/* The handle comes from the creation, so the record is that of the new folder */
+unsigned long SystemPlaces::MakeFolder(const std::wstring &path, Object &made)
+{
+    std::wstring name = path.compare(0, 2, L"\\\\") == 0 ? L"\\??\\UNC" + path.substr(1) : L"\\??\\" + path;
+    UNICODE_STRING text{};
+    OBJECT_ATTRIBUTES attributes{};
+    IO_STATUS_BLOCK block{};
+    HANDLE folder = nullptr;
+    if (name.size() * sizeof(wchar_t) > MAXWORD - sizeof(wchar_t))
+        return ERROR_FILENAME_EXCED_RANGE;
+    text.Buffer = &name[0];
+    text.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+    text.MaximumLength = text.Length;
+    InitializeObjectAttributes(&attributes, &text, OBJ_CASE_INSENSITIVE, nullptr, nullptr);
+    const NTSTATUS status = NtCreateFile(&folder, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attributes, &block, nullptr, FILE_ATTRIBUTE_NORMAL,
+                                         ShareAll, FILE_CREATE, FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+                                         nullptr, 0);
+    if (!NT_SUCCESS(status))
+        return RtlNtStatusToDosError(status);
+    made = {Kind::Folder, path, std::wstring()};
+    const DWORD error = ReadRecord(folder, Kind::Folder, made.record);
+    CloseHandle(folder);
     return error;
 }
 
-unsigned long FilePlaces::MakeStartLink(const std::wstring &link, const std::wstring &target, std::wstring &record)
+unsigned long SystemPlaces::MakeShortcut(const std::wstring &path, const std::wstring &target, Object &made)
 {
-    const Status status = CreateStartLink(link, target);
-    if (!status) return status.code;
-    const OpenFile file(link, GENERIC_READ, OPEN_EXISTING);
-    return file.Error() ? file.Error() : ReadFileRecord(file.Handle(), record).code;
+    std::vector<uint8_t> bytes;
+    const HRESULT result = ShortcutBytes(target, bytes);
+    if (FAILED(result))
+        return static_cast<DWORD>(result);
+    const OpenFile file(path, GENERIC_READ | GENERIC_WRITE | DELETE, CREATE_NEW);
+    if (file.Error())
+        return file.Error();
+    made = {Kind::File, path, std::wstring()};
+    DWORD error = WriteAll(file.Handle(), bytes.data(), static_cast<DWORD>(bytes.size()));
+    if (!error && SetFilePointer(file.Handle(), 0, nullptr, FILE_BEGIN) == INVALID_SET_FILE_POINTER)
+        error = GetLastError();
+    if (!error)
+        error = ReadRecord(file.Handle(), Kind::File, made.record);
+    if (error)
+        DeleteByHandle(file.Handle());
+    return error;
 }
 
-unsigned long FilePlaces::Register(const OwnedFiles &)
+/* No call makes a link and returns its handle, so the link must open what was asked for. Only the work folder gets one. */
+unsigned long SystemPlaces::MakeLink(const std::wstring &path, const std::wstring &target, Object &made)
 {
-    return ERROR_NOT_SUPPORTED;
+    if (!CreateSymbolicLinkW(path.c_str(), target.c_str(), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+        return GetLastError();
+    const OpenFile link(path, FILE_READ_ATTRIBUTES, OPEN_EXISTING, ShareAll);
+    made = {Kind::Link, path, std::wstring()};
+    const DWORD error = link.Error() ? link.Error() : ReadRecord(link.Handle(), Kind::Link, made.record);
+    if (error)
+        return error;
+    const std::wstring wanted = target + L":" + IdentityOf(link.Handle());
+    return made.record == NoProof || made.record == L"link:" + wanted || made.record == L"link:\\??\\" + wanted ? ERROR_SUCCESS : ERROR_FILE_INVALID;
 }
 
-unsigned long FilePlaces::SaveRecords(const OwnedFiles &)
+unsigned long SystemPlaces::MakePathEntry(const std::wstring &directory, Object &made, bool &added)
 {
-    return ERROR_NOT_SUPPORTED;
+    made = {Kind::PathEntry, directory, AddedRecord};
+    added = false;
+    return AppendPathVariable(machine_, directory, &added).code;
 }
 
-unsigned long FilePlaces::Unregister()
+unsigned long SystemPlaces::LookKey(KeyState &state, Object &registration)
 {
-    return ERROR_NOT_SUPPORTED;
-}
-
-void FilePlaces::Kept(const std::wstring &path)
-{
-    OutputDebugStringA(("[LNTGET:PORTABLE] keeping " + Utf8FromWide(path) + ", which is not proven to be the program's\n").c_str());
-}
-
-Status ReadFileRecord(HANDLE file, std::wstring &record)
-{
-    LARGE_INTEGER size{};
-    uint8_t digest[32]{};
-    if (!GetFileSizeEx(file, &size))
+    HKEY key = nullptr;
+    const LONG result = RegOpenKeyExW(Root(), registration.path.c_str(), 0, KEY_QUERY_VALUE | View(), &key);
+    state = KeyState::Absent;
+    if (result != ERROR_SUCCESS)
+        return result == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : static_cast<DWORD>(result);
+    std::wstring token;
+    state = KeyState::Other;
+    if (ReadArpString(key, RegistrationValue, token) && RegQueryValueExW(key, L"DisplayName", nullptr, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND)
     {
-        const DWORD error = GetLastError();
-        return Status::Fail(error, "cannot read the size of a file: " + WindowsErrorMessage(error));
+        state = KeyState::Unfinished;
+        registration.record = token;
     }
-    const Status status = HashFileSha256(file, digest);
-    if (status)
-        record = MakeRecord(DecimalWideString(static_cast<unsigned long long>(size.QuadPart)) + L":" +
-                            WideFromUtf8(HexLower(digest, sizeof(digest))), IdentityOf(file));
+    RegCloseKey(key);
+    return ERROR_SUCCESS;
+}
+
+unsigned long SystemPlaces::MakeKey(Object &registration)
+{
+    HKEY key = nullptr;
+    DWORD disposition = 0;
+    registration.record = NewToken();
+    if (registration.record.empty())
+        return ERROR_GEN_FAILURE;
+    const LONG result = RegCreateKeyExW(Root(), registration.path.c_str(), 0, nullptr, 0, KEY_SET_VALUE | DELETE | View(), nullptr, &key, &disposition);
+    if (result != ERROR_SUCCESS)
+        return static_cast<DWORD>(result);
+    Status status = Status::Ok();
+    if (disposition != REG_CREATED_NEW_KEY)
+        status.code = ERROR_ALREADY_EXISTS;
+    else
+    {
+        status = SetString(key, RegistrationValue, registration.record);
+        if (!status)
+            NtDeleteKey(key);
+    }
+    RegCloseKey(key);
+    return status.code;
+}
+
+/* The handle stays on the object, so the identity is that of the moved object and of no other */
+unsigned long SystemPlaces::Move(const Object &source, const std::wstring &target, std::wstring &record)
+{
+    const bool file = source.kind == Kind::File || source.kind == Kind::Staged;
+    const OpenFile object(source.path, DELETE | FILE_WRITE_ATTRIBUTES | (file ? GENERIC_READ : FILE_READ_ATTRIBUTES), OPEN_EXISTING,
+                          file ? FILE_SHARE_READ : ShareAll);
+    FILE_BASIC_INFO basic{};
+    if (object.Error())
+        return object.Error();
+    if (!HasIdentity(source.record, IdentityOf(object.Handle())))
+        return ERROR_FILE_INVALID;
+    if (!GetFileInformationByHandleEx(object.Handle(), FileBasicInfo, &basic, sizeof(basic)))
+        return GetLastError();
+    const std::size_t length = target.size() * sizeof(wchar_t);
+    std::vector<uint8_t> buffer(sizeof(FILE_RENAME_INFO) + length);
+    auto *const rename = reinterpret_cast<FILE_RENAME_INFO *>(buffer.data());
+    rename->ReplaceIfExists = FALSE;
+    rename->FileNameLength = static_cast<DWORD>(length);
+    std::memcpy(rename->FileName, target.data(), length);
+    DWORD error = Result(SetFileInformationByHandle(object.Handle(), FileRenameInfo, rename, static_cast<DWORD>(buffer.size())));
+    if (error == ERROR_NOT_SAME_DEVICE && file)
+        return MoveAcross(object.Handle(), target, record);
+    if (error)
+        return error;
+    KeepCreationTime(object.Handle(), basic);
+    record = WithIdentity(record, IdentityOf(object.Handle()));
+    return ERROR_SUCCESS;
+}
+
+unsigned long SystemPlaces::Rename(const std::wstring &path, const std::wstring &target)
+{
+    return Result(MoveFileExW(path.c_str(), target.c_str(), 0));
+}
+
+/* A key that another program made in the meantime is not written to */
+unsigned long SystemPlaces::Write(const Owned &owned, const Writer &writer)
+{
+    HKEY key = nullptr;
+    if (!writer)
+        return ERROR_SUCCESS;
+    const LONG result = RegOpenKeyExW(Root(), owned.registration.path.c_str(), 0, KEY_QUERY_VALUE | KEY_SET_VALUE | View(), &key);
+    if (result != ERROR_SUCCESS)
+        return static_cast<DWORD>(result);
+    Status status = Status::Ok();
+    if (Proves(owned.registration.record, ReadRegistration(key)))
+        status = writer(key, owned);
+    else
+        status.code = ERROR_ALREADY_EXISTS;
+    RegCloseKey(key);
+    return status.code;
+}
+
+unsigned long SystemPlaces::Save(const Owned &owned)
+{
+    return Write(owned, [](HKEY key, const Owned &saved) {
+        std::vector<std::wstring> lines;
+        for (const Object &object : saved.objects)
+            lines.push_back(EncodeObject(object));
+        return SetMultiString(key, ObjectsValue, lines);
+    });
+}
+
+unsigned long SystemPlaces::Describe(const Owned &owned)
+{
+    return Write(owned, describe_);
+}
+
+unsigned long SystemPlaces::Finish(const Owned &owned)
+{
+    return Write(owned, finish_);
+}
+
+void SystemPlaces::Kept(const std::wstring &path)
+{
+    OutputDebugStringA(("[LNTGET:PLACES] keeping " + Utf8FromWide(path) + ", which is not proven to be the program's\n").c_str());
+}
+
+void SystemPlaces::Renamed(const std::wstring &path, const std::wstring &kept)
+{
+    std::printf("Kept %s as %s: it is not part of the package.\n", Utf8FromWide(path).c_str(), Utf8FromWide(kept).c_str());
+}
+
+Object StagedObject(HANDLE file, const std::wstring &path)
+{
+    Object object{Kind::Staged, path, std::wstring()};
+    return ReadRecord(file, Kind::Staged, object.record) ? Object{Kind::Staged, path, NoProof} : object;
+}
+
+Status CopyIntoWork(const std::wstring &source, const std::wstring &target, WorkFolder &work)
+{
+    const OpenFile original(source, GENERIC_READ, OPEN_EXISTING);
+    DWORD error = original.Error();
+    if (!error)
+    {
+        const OpenFile copy(target, GENERIC_WRITE, CREATE_NEW);
+        error = copy.Error();
+        if (!error)
+        {
+            work.owned.objects.push_back(StagedObject(copy.Handle(), target));
+            error = CopyContents(original.Handle(), copy.Handle());
+        }
+    }
+    return error ? Status::Fail(error, "cannot copy " + Utf8FromWide(source) + ": " + WindowsErrorMessage(error)) : Status::Ok();
+}
+
+std::vector<std::wstring> StagedFiles(const WorkFolder &work)
+{
+    std::vector<std::wstring> files;
+    for (const Object &object : work.owned.objects)
+    {
+        if (object.kind == Kind::Staged && IsInside(object.path, work.tree))
+            files.push_back(object.path.substr(work.tree.size() + 1));
+    }
+    return files;
+}
+
+Status PlanTree(Places &places, WorkFolder &work, const std::wstring &location, std::vector<Part> &plan, unsigned long long &bytes)
+{
+    const std::vector<Object> staged = work.owned.objects;
+    Outcome outcome = AddFolderPart(places, work, location, plan);
+    for (const Object &object : staged)
+    {
+        if (!outcome)
+            break;
+        if (!IsInside(object.path, work.tree))
+            continue;
+        const std::wstring path = location + object.path.substr(work.tree.size());
+        if (object.kind == Kind::Folder)
+        {
+            outcome = AddFolderPart(places, work, path, plan);
+            continue;
+        }
+        const OpenFile file(object.path, GENERIC_READ, OPEN_EXISTING);
+        LARGE_INTEGER size{};
+        std::wstring record;
+        outcome = {file.Error(), object.path, 0, std::wstring()};
+        if (outcome && !GetFileSizeEx(file.Handle(), &size))
+            outcome.error = GetLastError();
+        if (outcome)
+            outcome.error = ReadRecord(file.Handle(), Kind::File, record);
+        if (outcome && !HasIdentity(object.record, IdentityOf(file.Handle())))
+            outcome.error = ERROR_FILE_INVALID;
+        bytes += static_cast<unsigned long long>(size.QuadPart);
+        plan.push_back({{Kind::File, object.path, record}, {Kind::File, path, record}});
+    }
+    return outcome ? Status::Ok() : FailedOutcome("cannot prepare", outcome);
+}
+
+Outcome OpenWorkIn(Places &places, const std::wstring &folder, WorkFolder &work)
+{
+    return OpenWork(places, JoinPath(folder, L".lntget-add-" + DecimalWideString(GetCurrentProcessId()) + L"-" + DecimalWideString(GetTickCount64())),
+                    work);
+}
+
+void CloseWorkFolder(Places &places, WorkFolder &work)
+{
+    const std::wstring path = work.owned.location;
+    const bool made = !work.owned.objects.empty();
+    const Outcome outcome = CloseWork(places, work);
+    Found found = Found::Nothing;
+    if (!outcome)
+        std::fprintf(stderr, "lntget: %s\n", FailedOutcome("cannot remove", outcome).message.c_str());
+    if (made && !places.Look(path, found) && found != Found::Nothing)
+        std::fprintf(stderr, "lntget: the work folder %s is not empty and stays\n", Utf8FromWide(path).c_str());
+}
+
+Status FailedOutcome(const std::string &what, const Outcome &outcome)
+{
+    Status status = Status::Fail(outcome.error, what + " " + Utf8FromWide(outcome.path) + ": " + WindowsErrorMessage(outcome.error));
+    if (outcome.cleanupError)
+        status.message += "; the cleanup of " + Utf8FromWide(outcome.cleanupPath) + " failed too: " + WindowsErrorMessage(outcome.cleanupError);
     return status;
 }
 
-Status WriteRecords(HKEY key, const OwnedFiles &owned)
+namespace
 {
-    Status status = SetMultiString(key, L"LntGetFiles", owned.files);
-    if (status) status = SetMultiString(key, L"LntGetFileRecords", owned.fileRecords);
-    if (status) status = SetMultiString(key, L"LntGetFolders", owned.folders);
-    if (status) status = SetString(key, L"LntGetStartLink", owned.startLink);
-    if (status) status = SetString(key, L"LntGetStartLinkRecord", owned.startLinkRecord);
-    return status;
+
+bool WriteText(const std::wstring &path, const char *text, DWORD creation = CREATE_NEW)
+{
+    const OpenFile file(path, GENERIC_WRITE, creation);
+    return !file.Error() && !WriteAll(file.Handle(), text, static_cast<DWORD>(std::strlen(text)));
 }
 
-std::wstring WorkPath(const std::wstring &folder)
+/* A test that had to be skipped is not a failure, one that could not be prepared is */
+bool CanMakeLinks(DWORD error)
 {
-    return JoinPath(folder, L".lntget-add-" + DecimalWideString(GetCurrentProcessId()) + L"-" + DecimalWideString(GetTickCount64()));
+    return error != ERROR_PRIVILEGE_NOT_HELD && error != ERROR_NOT_SUPPORTED && error != ERROR_INVALID_FUNCTION && error != ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+bool IsRemoved(Places &places, const Object &object, Removal expected)
+{
+    Removal removal = Removal::Absent;
+    return places.Remove(object, removal) == ERROR_SUCCESS && removal == expected;
+}
+
+/* Each kind of object: ours goes, and another one of the same name and contents stays */
+const char *TestObjects(Places &places, WorkFolder &work)
+{
+    const std::wstring &root = work.tree;
+    const std::wstring file = JoinPath(root, L"file"), other = JoinPath(root, L"other"), folder = JoinPath(root, L"folder");
+    const std::wstring moved = JoinPath(root, L"moved"), link = JoinPath(root, L"link"), shortcut = JoinPath(root, L"shortcut.lnk");
+    Found found = Found::Nothing;
+    Object made, second, mine;
+    std::wstring record;
+
+    if (!WriteText(file, "text") || !CopyIntoWork(file, other, work) || CopyIntoWork(file, other, work).code != ERROR_FILE_EXISTS)
+        return "a copy replaced a file";
+    mine = {Kind::File, file, std::wstring()};
+    {
+        const OpenFile open(file, GENERIC_READ, OPEN_EXISTING);
+        if (open.Error() || ReadRecord(open.Handle(), Kind::File, mine.record))
+            return "no record of a file";
+    }
+    record = mine.record;
+    if (!places.Move(mine, other, record) || places.Move(mine, moved, record) || record != mine.record)
+        return "a file was moved wrongly";
+    if (!WriteText(file, "text") || !IsRemoved(places, mine, Removal::NotOurs) || !IsRemoved(places, {Kind::File, moved, L"4:" + record}, Removal::NotOurs) ||
+        !IsRemoved(places, {Kind::File, moved, NoProof}, Removal::NotOurs) || !IsRemoved(places, {Kind::File, moved, record}, Removal::Removed) ||
+        !IsRemoved(places, {Kind::File, moved, record}, Removal::Absent))
+        return "a file is not told apart";
+
+    if (places.MakeFolder(folder, made) || places.MakeFolder(folder, second) != ERROR_ALREADY_EXISTS || !WriteText(JoinPath(folder, L"mine"), "x") ||
+        !IsRemoved(places, made, Removal::NotEmpty) || places.Rename(folder, moved) || places.MakeFolder(folder, second) ||
+        !IsRemoved(places, made, Removal::NotOurs) || !IsRemoved(places, second, Removal::Removed))
+        return "a folder is not told apart";
+
+    if (places.MakeShortcut(shortcut, file, made) || places.MakeShortcut(shortcut, file, second) != ERROR_FILE_EXISTS ||
+        !IsRemoved(places, made, Removal::Removed))
+        return "a shortcut is not told apart";
+
+    const DWORD error = places.MakeLink(link, file, made);
+    if (error && !CanMakeLinks(error))
+        OutputDebugStringA("[LNTGET:PLACES] links are not tested, because this user cannot make any\n");
+    else if (error || !places.MakeLink(link, file, second) || places.Rename(link, link + L"2") || places.MakeLink(link, file, second) ||
+             !IsRemoved(places, made, Removal::NotOurs) || !IsRemoved(places, second, Removal::Removed) ||
+             places.Look(file, found) || found != Found::File)
+        return "a link is not told apart";
+    return nullptr;
+}
+
+} // namespace
+
+/* The names are random, and what the test made by other ways than the helper lies in its own folder */
+Status RunPlacesSelfTests()
+{
+    SystemPlaces places;
+    WorkFolder work;
+    Status status = Status::Ok();
+    const Outcome outcome = OpenWorkIn(places, TemporaryDirectory(), work);
+    if (!outcome)
+        status = FailedOutcome("cannot prepare the self-test in", outcome);
+    else
+    {
+        const char *const failure = TestObjects(places, work);
+        if (failure)
+            status = Status::Fail(ERROR_ASSERTION_FAILURE, std::string("ownership self-test failed: ") + failure);
+        for (const wchar_t *name : {L"file", L"link2", L"moved\\mine"})
+            DeleteFileW(JoinPath(work.tree, name).c_str());
+        RemoveDirectoryW(JoinPath(work.tree, L"moved").c_str());
+    }
+    CloseWorkFolder(places, work);
+    return status;
 }
 
 } // namespace lntget

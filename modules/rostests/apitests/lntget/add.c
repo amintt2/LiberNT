@@ -564,12 +564,12 @@ static BOOL
 AppendText(HKEY Key, PCWSTR Name, PCWSTR Text)
 {
     WCHAR Data[8192];
-    DWORD Size = sizeof(Data) - (MAX_PATH + 1) * sizeof(WCHAR), Length;
+    DWORD Size = sizeof(Data) - (lstrlenW(Text) + 2) * sizeof(WCHAR), Length;
 
     if (RegQueryValueExW(Key, Name, NULL, NULL, (BYTE *)Data, &Size) != ERROR_SUCCESS)
         return FALSE;
     Length = Size / sizeof(WCHAR) - 1;
-    StringCchCopyW(Data + Length, MAX_PATH, Text);
+    StringCchCopyW(Data + Length, _countof(Data) - Length, Text);
     Length += lstrlenW(Data + Length) + 1;
     Data[Length++] = UNICODE_NULL;
     return RegSetValueExW(Key, Name, 0, REG_MULTI_SZ, (const BYTE *)Data, Length * sizeof(WCHAR)) == ERROR_SUCCESS;
@@ -616,7 +616,7 @@ Test_Replaced(void)
     }
 }
 
-/* What "lntget add" would record for a file with the contents "text" */
+/* The line that "lntget add" would write for a file with the contents "text" */
 static BOOL
 RecordOf(PCWSTR Path, PWSTR Record, DWORD Length)
 {
@@ -632,15 +632,15 @@ RecordOf(PCWSTR Path, PWSTR Record, DWORD Length)
     Created.LowPart = Data.ftCreationTime.dwLowDateTime;
     Created.HighPart = Data.ftCreationTime.dwHighDateTime;
     return Good && SUCCEEDED(StringCchPrintfW(Record, Length,
-                                              L"4:982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1:%lu:%I64u:%I64u",
-                                              Data.dwVolumeSerialNumber, Number.QuadPart, Created.QuadPart));
+                                              L"F|4:982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1:%lu:%I64u:%I64u|%s",
+                                              Data.dwVolumeSerialNumber, Number.QuadPart, Created.QuadPart, Path));
 }
 
 /* A folder of the program that became a link, and a recorded file outside it, belong to the user */
 static void
 Test_Outside(void)
 {
-    WCHAR Path[MAX_PATH], Outside[MAX_PATH], Listed[MAX_PATH], Record[256];
+    WCHAR Path[MAX_PATH], Outside[MAX_PATH], Listed[MAX_PATH], Record[MAX_PATH + 128];
     BOOL Linked;
     HKEY Key;
     APP App;
@@ -661,8 +661,8 @@ Test_Outside(void)
     if (!Linked)
         skip("No link to a folder: %lu\n", GetLastError());
     Key = OpenEntry(App.Name, KEY_READ | KEY_WRITE);
-    ok(Key && RecordOf(Listed, Record, _countof(Record)) && AppendText(Key, L"LntGetFiles", Listed) && AppendText(Key, L"LntGetFileRecords", Record),
-       "The files are not recorded\n");
+    ok(Key && RecordOf(Listed, Record, _countof(Record)) && AppendText(Key, L"LntGetObjects", Record),
+       "The file is not recorded\n");
     if (Key)
         RegCloseKey(Key);
 
@@ -672,6 +672,59 @@ Test_Outside(void)
     ok(!Exists(App.Folder, App.File), "The program is still there\n");
     CleanApp(&App);
     FixtureRemoveFolder(Outside);
+}
+
+/* A folder that the user made in place of one of the program is empty and has its name, but it is not the program's */
+static void
+Test_Folders(void)
+{
+    WCHAR Path[MAX_PATH], Moved[MAX_PATH];
+    UINT i;
+    APP App;
+
+    for (i = 0; i < 2; i++)
+    {
+        if (!AddArchive(&App))
+            return;
+        StringCchPrintfW(Moved, _countof(Moved), L"%s\\moved", g_Source);
+        StringCchCopyW(Path, _countof(Path), App.Folder);
+        if (!i)
+            StringCchCatW(Path, _countof(Path), L"\\data");
+        if (!MoveFileW(Path, Moved) || !CreateDirectoryW(Path, NULL))
+        {
+            ok(FALSE, "No other folder: %lu\n", GetLastError());
+            return;
+        }
+        Remove(App.Name);
+        ok(GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES, i ? "The program folder of the user is gone\n" : "The folder of the user is gone\n");
+        ok(strstr(g_Output, "Kept the folder ") != NULL, "Nobody is told about the kept folder: %s\n", g_Output);
+        ok(HasText(Moved, i ? L"data\\inner.txt" : L"inner.txt", "text"), "The removal followed the moved folder\n");
+        ok(!Exists(App.Folder, App.File) && !Exists(g_Menu, App.Link), "An unchanged file is still there\n");
+        CleanApp(&App);
+        FixtureRemoveFolder(Moved);
+    }
+}
+
+/* The registration names what was made, and a line that nobody understands removes nothing */
+static void
+Test_Unproven(void)
+{
+    WCHAR Path[MAX_PATH], Record[MAX_PATH + 128];
+    HKEY Key;
+    APP App;
+
+    if (!AddArchive(&App))
+        return;
+    Save(Join(Path, App.Folder, L"mine.txt"), "text", 4);
+    StringCchPrintfW(Record, _countof(Record), L"F|-|%s", Path);
+    Key = OpenEntry(App.Name, KEY_READ | KEY_WRITE);
+    ok(Key && AppendText(Key, L"LntGetObjects", Record) && AppendText(Key, L"LntGetObjects", Path), "No record: %lu\n", GetLastError());
+    if (Key)
+        RegCloseKey(Key);
+    Remove(App.Name);
+    ok(HasText(App.Folder, L"mine.txt", "text"), "A file without a proof is gone\n");
+    ok(!Exists(App.Folder, App.File) && !Exists(App.Folder, L"data"), "An unchanged file is still there\n");
+    CleanApp(&App);
 }
 
 static void
@@ -789,10 +842,12 @@ START_TEST(add)
         CreateDirectoryW(g_Programs, NULL);
         Test_Program();
         Test_Changed();
-    Test_Replaced();
+        Test_Replaced();
         Test_Interrupted();
         Test_Collision();
         Test_Outside();
+        Test_Folders();
+        Test_Unproven();
         Test_Choice();
         Test_Refused();
     }

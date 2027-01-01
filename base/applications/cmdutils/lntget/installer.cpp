@@ -12,6 +12,7 @@
 #include "archive.hpp"
 #include "hash.hpp"
 #include "manifest.hpp"
+#include "places.hpp"
 #include "portable.hpp"
 #include "util.hpp"
 
@@ -142,8 +143,10 @@ bool SafeRelativeArchivePath(const std::string &name, std::wstring &relative)
     return true;
 }
 
-Status EnsureDirectoryTree(const std::wstring &root, const std::wstring &relativeDirectory)
+/* Only what is new is recorded as made */
+Status EnsureDirectoryTree(const std::wstring &root, const std::wstring &relativeDirectory, std::vector<Object> &made)
 {
+    SystemPlaces places;
     std::wstring current = root;
     std::size_t start = 0;
     while (start < relativeDirectory.size())
@@ -153,8 +156,13 @@ Status EnsureDirectoryTree(const std::wstring &root, const std::wstring &relativ
         if (!component.empty())
         {
             current = JoinPath(current, component);
-            Status status = EnsureDirectory(current);
-            if (!status) return status;
+            Object folder;
+            const DWORD error = places.MakeFolder(current, folder);
+            const DWORD attributes = error == ERROR_ALREADY_EXISTS ? GetFileAttributesW(current.c_str()) : 0;
+            if (!error)
+                made.push_back(folder);
+            else if (error != ERROR_ALREADY_EXISTS || !(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                return Status::Fail(error, "cannot create a folder of the archive: " + WindowsErrorMessage(error));
         }
         if (end == std::wstring::npos) break;
         start = end + 1;
@@ -195,7 +203,7 @@ bool IsArchiveLink(const unz_file_info64 &information)
 }
 
 /* The size in the archive is only a claim, so no byte beyond it is written */
-Status ExtractEntry(unzFile archive, const std::string &name, unsigned long long size, const std::wstring &path)
+Status ExtractEntry(unzFile archive, const std::string &name, unsigned long long size, const std::wstring &path, std::vector<Object> &made)
 {
     if (unzOpenCurrentFile(archive) != UNZ_OK)
         return Status::Fail(ERROR_BAD_COMPRESSION_BUFFER, "cannot decompress " + name);
@@ -206,6 +214,7 @@ Status ExtractEntry(unzFile archive, const std::string &name, unsigned long long
         unzCloseCurrentFile(archive);
         return Status::Fail(error, "cannot create " + name + ": " + WindowsErrorMessage(error));
     }
+    made.push_back(StagedObject(file, path));
     std::vector<uint8_t> buffer(64 * 1024);
     unsigned long long total = 0;
     DWORD error = ERROR_SUCCESS;
@@ -230,11 +239,9 @@ Status ExtractEntry(unzFile archive, const std::string &name, unsigned long long
     return error == ERROR_SUCCESS ? Status::Ok() : Status::Fail(error, "cannot write " + name + ": " + WindowsErrorMessage(error));
 }
 
-Status ExtractArchive(const std::wstring &archivePath, const std::wstring &destination, bool refuseLinks)
+Status ExtractArchive(const std::wstring &archivePath, const std::wstring &destination, std::vector<Object> &made, bool refuseLinks)
 {
-    DeleteTree(destination);
-    Status status = EnsureDirectory(destination);
-    if (!status) return status;
+    Status status = Status::Ok();
     zlib_filefunc64_def functions{};
     fill_win32_filefunc64W(&functions);
     unzFile archive = unzOpen2_64(archivePath.c_str(), &functions);
@@ -272,14 +279,14 @@ Status ExtractArchive(const std::wstring &archivePath, const std::wstring &desti
         }
         if (relative[relative.size() - 1] == L'\\')
         {
-            status = EnsureDirectoryTree(destination, relative);
+            status = EnsureDirectoryTree(destination, relative, made);
         }
         else
         {
             const std::size_t slash = relative.rfind(L'\\');
-            status = slash == std::wstring::npos ? Status::Ok() : EnsureDirectoryTree(destination, relative.substr(0, slash));
+            status = slash == std::wstring::npos ? Status::Ok() : EnsureDirectoryTree(destination, relative.substr(0, slash), made);
             if (status)
-                status = ExtractEntry(archive, name, information.uncompressed_size, JoinPath(destination, relative));
+                status = ExtractEntry(archive, name, information.uncompressed_size, JoinPath(destination, relative), made);
         }
         if (!status)
         {
@@ -302,9 +309,9 @@ bool SamePath(const std::wstring &left, const std::wstring &right)
 
 } // namespace
 
-Status ExtractArchiveInto(const std::wstring &archivePath, const std::wstring &destination, bool refuseLinks)
+Status ExtractArchiveInto(const std::wstring &archivePath, const std::wstring &destination, std::vector<Object> &made, bool refuseLinks)
 {
-    return ExtractArchive(archivePath, destination, refuseLinks);
+    return ExtractArchive(archivePath, destination, made, refuseLinks);
 }
 
 void DeleteDirectoryTree(const std::wstring &directory)
@@ -441,7 +448,10 @@ Status InstallerService::Install(const PackageRecord &package, const InstallerEn
         }
         const std::wstring extracted = path + L".extracted";
         std::printf("Extracting archive...\n");
-        status = ExtractArchive(path, extracted, false);
+        std::vector<Object> made;
+        DeleteTree(extracted);
+        status = EnsureDirectory(extracted);
+        if (status) status = ExtractArchive(path, extracted, made, false);
         if (!status)
         {
             CloseHandle(lockedInstaller);

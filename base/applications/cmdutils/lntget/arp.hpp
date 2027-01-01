@@ -16,7 +16,7 @@
 namespace lntget
 {
 
-struct ArpEntry : OwnedFiles
+struct ArpEntry : Owned
 {
     bool machine = false;
     bool wow64View = false;
@@ -29,10 +29,12 @@ struct ArpEntry : OwnedFiles
     bool windowsInstaller = false;
     bool innoSetup = false;
     bool portable = false;
+    bool installDirectoryCreated = false;
     bool installDirectoryAddedToPath = false;
     std::vector<std::wstring> symlinks;
     std::vector<std::wstring> pathEntries;
     bool filesTracked = false;
+    std::vector<std::wstring> files;
     unsigned long long estimatedBytes = 0;
 
     std::string Identity() const;
@@ -76,11 +78,14 @@ std::wstring BuildUninstallCommand(const ArpEntry &entry, const std::string &ins
 Status UninstallArpEntry(const ArpEntry &entry, const std::string &installerType, InstallMode mode, DWORD &exitCode,
                          InstallLockWait *lockWait = nullptr);
 
-Status AppendPathVariable(bool machine, const std::wstring &directory);
-Status RemovePathVariable(bool machine, const std::wstring &directory);
+Status AppendPathVariable(bool machine, const std::wstring &directory, bool *added = nullptr);
+Status RemovePathVariable(bool machine, const std::wstring &directory, bool *removed = nullptr);
+/* What tells this registration from another one under the same name */
+std::wstring ReadRegistration(HKEY key);
 bool ReadArpString(HKEY key, const wchar_t *name, std::wstring &value);
 std::vector<std::wstring> ReadArpMultiString(HKEY key, const wchar_t *name);
 extern const wchar_t ArpUninstallKey[];
+extern const wchar_t RegistrationValue[];
 
 Status RunArpSelfTests();
 

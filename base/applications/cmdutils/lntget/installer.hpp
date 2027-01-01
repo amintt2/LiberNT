@@ -45,7 +45,8 @@ private:
     HttpClient http_;
 };
 
-Status ExtractArchiveInto(const std::wstring &archivePath, const std::wstring &destination, bool refuseLinks = false);
+/* Into a folder that is there. Made gets each folder and file as soon as it exists, also when the archive turns out to be bad. */
+Status ExtractArchiveInto(const std::wstring &archivePath, const std::wstring &destination, std::vector<Object> &made, bool refuseLinks = false);
 void DeleteDirectoryTree(const std::wstring &directory);
 Status RunInstallerSelfTests();
 
