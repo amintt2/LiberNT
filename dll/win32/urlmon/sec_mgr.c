@@ -2284,11 +2284,65 @@ HRESULT WINAPI CoInternetGetSecurityUrlEx(IUri *pUri, IUri **ppSecUri, PSUACTION
 /********************************************************************
  *      CompareSecurityIds (URLMON.@)
  */
+#ifdef __LIBERNT__
+static HRESULT get_secid_domain(const BYTE *secid, DWORD size, const char **domain, DWORD *len)
+{
+    const char *text = (const char*)secid, *colon;
+    BOOL has_letter = FALSE, has_dot = FALSE;
+    DWORD i;
+
+    if(!secid || size <= sizeof(DWORD))
+        return E_INVALIDARG;
+    size -= sizeof(DWORD);
+
+    colon = memchr(text, ':', size);
+    if(!colon || colon == text)
+        return E_INVALIDARG;
+
+    *domain = colon + 1;
+    *len = size - (*domain - text);
+
+    for(i = 0; i < *len; i++) {
+        char c = (*domain)[i];
+
+        if(c == ':' || c == '/' || c == '[')
+            return S_FALSE;
+        if(c == '.')
+            has_dot = TRUE;
+        else if(c < '0' || c > '9')
+            has_letter = TRUE;
+    }
+
+    return has_letter && has_dot ? S_OK : S_FALSE;
+}
+
+HRESULT WINAPI CompareSecurityIds(BYTE *secid1, DWORD size1, BYTE *secid2, DWORD size2, DWORD reserved)
+{
+    const char *domain1, *domain2;
+    DWORD len1, len2;
+    HRESULT hres1, hres2;
+
+    TRACE("(%p %ld %p %ld %lx)\n", secid1, size1, secid2, size2, reserved);
+
+    if(reserved)
+        return E_INVALIDARG;
+
+    hres1 = get_secid_domain(secid1, size1, &domain1, &len1);
+    hres2 = get_secid_domain(secid2, size2, &domain2, &len2);
+    if(FAILED(hres1) || FAILED(hres2))
+        return E_INVALIDARG;
+    if(hres1 != S_OK || hres2 != S_OK || len1 != len2)
+        return S_FALSE;
+
+    return _strnicmp(domain1, domain2, len1) ? S_FALSE : S_OK;
+}
+#else
 HRESULT WINAPI CompareSecurityIds(BYTE *secid1, DWORD size1, BYTE *secid2, DWORD size2, DWORD reserved)
 {
     FIXME("(%p %ld %p %ld %lx)\n", secid1, size1, secid2, size2, reserved);
     return E_NOTIMPL;
 }
+#endif
 
 /********************************************************************
  *      IsInternetESCEnabledLocal (URLMON.108)

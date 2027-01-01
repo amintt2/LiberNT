@@ -37,6 +37,7 @@ typedef struct ProxyBindStatusCallback
     IBindStatusCallback *pBSC;
 #ifdef __LIBERNT__
     IStream *data;
+    LONG ref;
 #endif
 } ProxyBindStatusCallback;
 
@@ -228,11 +229,37 @@ static HRESULT WINAPI AsyncBindStatusCallback_GetBindInfo(IBindStatusCallback *i
     return hr;
 }
 
+#ifdef __LIBERNT__
+static ULONG WINAPI AsyncBindStatusCallback_AddRef(IBindStatusCallback *iface)
+{
+    return InterlockedIncrement(&impl_from_IBindStatusCallback(iface)->ref);
+}
+
+static ULONG WINAPI AsyncBindStatusCallback_Release(IBindStatusCallback *iface)
+{
+    ProxyBindStatusCallback *This = impl_from_IBindStatusCallback(iface);
+    LONG ref = InterlockedDecrement(&This->ref);
+
+    if(!ref) {
+        if(This->pBSC)
+            IBindStatusCallback_Release(This->pBSC);
+        free(This);
+    }
+
+    return ref;
+}
+#endif
+
 static const IBindStatusCallbackVtbl AsyncBindStatusCallbackVtbl =
 {
     ProxyBindStatusCallback_QueryInterface,
+#ifdef __LIBERNT__
+    AsyncBindStatusCallback_AddRef,
+    AsyncBindStatusCallback_Release,
+#else
     ProxyBindStatusCallback_AddRef,
     ProxyBindStatusCallback_Release,
+#endif
     ProxyBindStatusCallback_OnStartBinding,
     ProxyBindStatusCallback_GetPriority,
     ProxyBindStatusCallback_OnLowResource,
@@ -391,7 +418,11 @@ HRESULT WINAPI URLOpenStreamW(LPUNKNOWN pCaller, LPCWSTR szURL, DWORD dwReserved
                               LPBINDSTATUSCALLBACK lpfnCB)
 {
     HRESULT hr;
+#ifdef __LIBERNT__
+    ProxyBindStatusCallback *async_bsc;
+#else
     ProxyBindStatusCallback async_bsc;
+#endif
     IStream *pStream;
 
     TRACE("(%p, %s, 0x%lx, %p)\n", pCaller, debugstr_w(szURL), dwReserved,
@@ -400,13 +431,25 @@ HRESULT WINAPI URLOpenStreamW(LPUNKNOWN pCaller, LPCWSTR szURL, DWORD dwReserved
     if (!szURL)
         return E_INVALIDARG;
 
+#ifdef __LIBERNT__
+    async_bsc = calloc(1, sizeof(*async_bsc));
+    if (!async_bsc)
+        return E_OUTOFMEMORY;
+
+    async_bsc->IBindStatusCallback_iface.lpVtbl = &AsyncBindStatusCallbackVtbl;
+    async_bsc->ref = 1;
+    async_bsc->pBSC = lpfnCB;
+    if (lpfnCB)
+        IBindStatusCallback_AddRef(lpfnCB);
+
+    hr = URLStartDownload(szURL, &pStream, &async_bsc->IBindStatusCallback_iface);
+    IBindStatusCallback_Release(&async_bsc->IBindStatusCallback_iface);
+#else
     async_bsc.IBindStatusCallback_iface.lpVtbl = &AsyncBindStatusCallbackVtbl;
     async_bsc.pBSC = lpfnCB;
-#ifdef __LIBERNT__
-    async_bsc.data = NULL;
-#endif
 
     hr = URLStartDownload(szURL, &pStream, &async_bsc.IBindStatusCallback_iface);
+#endif
     if (SUCCEEDED(hr) && pStream)
         IStream_Release(pStream);
 
@@ -419,6 +462,25 @@ HRESULT WINAPI URLOpenStreamW(LPUNKNOWN pCaller, LPCWSTR szURL, DWORD dwReserved
 HRESULT WINAPI URLOpenPullStreamW(IUnknown *caller, const WCHAR *url, DWORD reserved,
                                   IBindStatusCallback *callback)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p %s %lu %p)\n", caller, debugstr_w(url), reserved, callback);
+
+    return URLOpenStreamW(caller, url, reserved, callback);
+#else
     FIXME("%p %s %lu %p, stub!\n", caller, debugstr_w(url), reserved, callback);
     return E_NOTIMPL;
+#endif
 }
+
+#ifdef __LIBERNT__
+/***********************************************************************
+ *		URLOpenPullStreamA (URLMON.@)
+ */
+HRESULT WINAPI URLOpenPullStreamA(IUnknown *caller, const char *url, DWORD reserved,
+                                  IBindStatusCallback *callback)
+{
+    TRACE("(%p %s %lu %p)\n", caller, debugstr_a(url), reserved, callback);
+
+    return URLOpenStreamA(caller, url, reserved, callback);
+}
+#endif

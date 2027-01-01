@@ -23,6 +23,7 @@ list(APPEND SOURCE
     binding.c
     bindprot.c
     download.c
+    feature.c
     file.c
     format.c
     ftp.c
@@ -55,7 +56,7 @@ add_library(urlmon MODULE
 
 set_module_type(urlmon win32dll)
 target_link_libraries(urlmon uuid wine ${PSEH_LIB} oldnames)
-add_delay_importlibs(urlmon advpack)
-add_importlibs(urlmon rpcrt4 ole32 oleaut32 shlwapi shell32 wininet user32 advapi32 iertutil msvcrt kernel32 ntdll)
+add_delay_importlibs(urlmon advpack version)
+add_importlibs(urlmon rpcrt4 ole32 oleaut32 shlwapi shell32 wininet user32 gdi32 advapi32 iertutil msvcrt kernel32 ntdll)
 add_cd_file(TARGET urlmon DESTINATION libernt/system32 FOR all)
 set_wine_module_FIXME(urlmon) # CORE-5743: No ARRAY_SIZE macro

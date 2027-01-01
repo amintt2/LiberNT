@@ -673,6 +673,40 @@ HRESULT WINAPI CoInternetIsFeatureEnabledForUrl(INTERNETFEATURELIST FeatureEntry
     }
 }
 
+#ifdef __LIBERNT__
+/***********************************************************************
+ *             CoInternetIsFeatureEnabledForIUri (URLMON.@)
+ */
+HRESULT WINAPI CoInternetIsFeatureEnabledForIUri(INTERNETFEATURELIST feature, DWORD flags, IUri *uri,
+        IInternetSecurityManagerEx2 *secmgr)
+{
+    DWORD urlaction, policy = URLPOLICY_DISALLOW, out_flags = 0;
+    HRESULT hres;
+
+    TRACE("(%d %08lx %p %p)\n", feature, flags, uri, secmgr);
+
+    if(feature == FEATURE_MIME_SNIFFING)
+        urlaction = URLACTION_FEATURE_MIME_SNIFFING;
+    else if(feature == FEATURE_WINDOW_RESTRICTIONS)
+        urlaction = URLACTION_FEATURE_WINDOW_RESTRICTIONS;
+    else if(feature == FEATURE_ZONE_ELEVATION)
+        urlaction = URLACTION_FEATURE_ZONE_ELEVATION;
+    else
+        urlaction = 0;
+
+    if(!uri || !urlaction || !secmgr || flags != GET_FEATURE_FROM_PROCESS)
+        return CoInternetIsFeatureEnabled(feature, flags);
+
+    hres = CoInternetIsFeatureEnabled(feature, flags);
+    if(hres != S_OK)
+        return hres;
+
+    hres = IInternetSecurityManagerEx2_ProcessUrlActionEx2(secmgr, uri, urlaction, (BYTE*)&policy,
+            sizeof(policy), NULL, 0, PUAF_NOUI, 0, &out_flags);
+    return hres == S_OK && policy == URLPOLICY_ALLOW ? S_FALSE : S_OK;
+}
+#endif
+
 /***********************************************************************
  *             CoInternetIsFeatureZoneElevationEnabled (URLMON.@)
  */
