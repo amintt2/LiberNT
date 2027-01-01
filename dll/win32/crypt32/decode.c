@@ -162,7 +162,11 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
             SetLastError(CRYPT_E_ASN1_LARGE);
             ret = FALSE;
         }
+#ifdef __LIBERNT__
+        else if (lenLen + 1 > cbEncoded) /* the tag and the length bytes; the content can be empty */
+#else
         else if (lenLen + 2 > cbEncoded)
+#endif
         {
 #ifdef __LIBERNT__
             SetLastError(CRYPT_E_ASN1_EOD);
