@@ -623,8 +623,7 @@ static void ThemeCalculateCaptionButtonsPosEx(WINDOWINFO* wi, HWND hWnd, HTHEME 
         }
     }
     hasMinMax = (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) && !(wi->dwExStyle & WS_EX_TOOLWINDOW);
-    /* TODO: DWM draws no help button */
-    hasHelp = (wi->dwExStyle & WS_EX_CONTEXTHELP) && !hasMinMax && !(wi->dwExStyle & WS_EX_TOOLWINDOW) && !composited;
+    hasHelp = (wi->dwExStyle & WS_EX_CONTEXTHELP) && !hasMinMax && !(wi->dwExStyle & WS_EX_TOOLWINDOW);
 
     for (i = CLOSEBUTTON; i <= HELPBUTTON; i++)
     {
@@ -1008,12 +1007,17 @@ ThemeDwmPublishCaptionButtons(HWND hWnd, const WINDOWINFO *wi, DWORD htHot, DWOR
             State |= DWM_CAPTION_STATE_TOOLWINDOW;
         for (i = 0; i < DWM_CAPTION_BUTTONS; i++)
         {
-            BOOL Left = UseStyle && pwndData->CaptionButtonLeft[Buttons[i]];
+            BOOL Help = Buttons[i] == MINBUTTON && !IsRectEmpty(&Rects[HELPBUTTON]);
+            CAPTIONBUTTON Shown = Help ? HELPBUTTON : Buttons[i];
+            DWORD Hit = Help ? HTHELP : HitTest[i];
+            BOOL Left = UseStyle && pwndData->CaptionButtonLeft[Shown];
 
-            Rect = &Rects[Buttons[i]];
+            Rect = &Rects[Shown];
             if (IsRectEmpty(Rect))
                 continue;
-            if (Buttons[i] != CLOSEBUTTON &&
+            if (Help)
+                State |= DWM_CAPTION_STATE_HELP;
+            else if (Buttons[i] != CLOSEBUTTON &&
                 ((wi->dwExStyle & WS_EX_TOOLWINDOW) || !(wi->dwStyle & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))))
                 continue;
             if (Left)
@@ -1028,9 +1032,9 @@ ThemeDwmPublishCaptionButtons(HWND hWnd, const WINDOWINFO *wi, DWORD htHot, DWOR
             }
             if (!Left != !!(wi->dwExStyle & WS_EX_LAYOUTRTL))
                 State |= DWM_CAPTION_STATE_RIGHT(i);
-            if (htHot == HitTest[i])
+            if (htHot == Hit)
                 State |= DWM_CAPTION_STATE_HOT(i);
-            if (htDown == HitTest[i])
+            if (htDown == Hit)
                 State |= DWM_CAPTION_STATE_PRESSED(i);
         }
         SysMenu = GetSystemMenu(hWnd, FALSE);
@@ -1039,7 +1043,7 @@ ThemeDwmPublishCaptionButtons(HWND hWnd, const WINDOWINFO *wi, DWORD htHot, DWOR
             State |= DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_CLOSE);
         if (!(wi->dwStyle & WS_MAXIMIZEBOX))
             State |= DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_MAXIMIZE);
-        if (!(wi->dwStyle & WS_MINIMIZEBOX))
+        if (!(wi->dwStyle & WS_MINIMIZEBOX) && !(State & DWM_CAPTION_STATE_HELP))
             State |= DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_MINIMIZE);
     }
 
@@ -1125,7 +1129,7 @@ ThemeDwmDrawCaptionButton(HDC hDC, const RECT *prc, UINT Button, ULONG State, BO
         iPart = (State & DWM_CAPTION_STATE_RESTORE) ? WP_RESTOREBUTTON : WP_MAXBUTTON;
         break;
     default:
-        iPart = WP_MINBUTTON;
+        iPart = (State & DWM_CAPTION_STATE_HELP) ? WP_HELPBUTTON : WP_MINBUTTON;
         break;
     }
 
@@ -1153,7 +1157,7 @@ ThemeDwmDrawCaptionButton(HDC hDC, const RECT *prc, UINT Button, ULONG State, BO
     {
         if (iPart == WP_CLOSEBUTTON && !UXTHEME_WidgetStyleDrawsFrames() &&
             (State & DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_MAXIMIZE)) &&
-            (State & DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_MINIMIZE)))
+            (State & (DWM_CAPTION_STATE_DISABLED(DWM_CAPTION_BUTTON_MINIMIZE) | DWM_CAPTION_STATE_HELP)))
             ThemeDrawCaptionGroupStart(hTheme, hDC, iPart, iState, prc);
         else
             DrawThemeBackground(hTheme, hDC, iPart, iState, prc, NULL);
@@ -2206,8 +2210,10 @@ ThemeWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, WNDPROC DefWndPr
                 SetRectEmpty(Rect);
                 Info->rgstate[Child[i - CLOSEBUTTON]] = STATE_SYSTEM_INVISIBLE;
             }
-            if (IsRectEmpty(Rect) || IsRectEmpty(&pwndData->rcCaptionButtons[i]))
+            if ((IsRectEmpty(Rect) && i != HELPBUTTON) || IsRectEmpty(&pwndData->rcCaptionButtons[i]))
                 continue;
+            if (i == HELPBUTTON)
+                Info->rgstate[Child[i - CLOSEBUTTON]] &= ~STATE_SYSTEM_INVISIBLE;
             *Rect = pwndData->rcCaptionButtons[i];
             if (Mirrored)
                 SetRect(Rect, rcWindow.right - rcWindow.left - Rect->right, Rect->top,

@@ -76,6 +76,8 @@ START_TEST(ClientCaptionButtons)
     WCHAR Previous[MAX_PATH] = L"";
     DWORD Size = sizeof(Previous);
     RECT Shown, Relaid, Themed;
+    BOOL NoTransition = TRUE;
+    POINT Cursor;
     HWND Window;
     UINT Dpi;
 
@@ -96,8 +98,13 @@ START_TEST(ClientCaptionButtons)
     Window = CreateWindowExW(WS_EX_TOPMOST, Class.lpszClassName, L"Client caption", WS_OVERLAPPEDWINDOW, 100, 80, 600,
                              400, NULL, NULL, Class.hInstance, NULL);
     ok(Window != NULL, "The window could not be created: %lu\n", GetLastError());
+    GetCursorPos(&Cursor);
     if (!Window)
         goto Done;
+    /* The glyphs are measured on the screen: no opening animation and no button under the mouse */
+    ok(DwmSetWindowAttribute(Window, DWMWA_TRANSITIONS_FORCEDISABLED, &NoTransition, sizeof(NoTransition)) == S_OK,
+       "The opening animation was not turned off\n");
+    SetCursorPos(10, 10);
     SetWindowPos(Window, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     ShowWindow(Window, SW_SHOW);
     UpdateWindow(Window);
@@ -120,6 +127,8 @@ START_TEST(ClientCaptionButtons)
         HDC Screen;
         COLORREF Back;
 
+        RedrawWindow(Window, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+        ok(!GetPropW(GetDesktopWindow(), DWM_PROP_COMPOSITION_HOLD), "The theme change still holds the screen\n");
         if (pFlush)
         {
             pFlush();
@@ -201,6 +210,7 @@ START_TEST(ClientCaptionButtons)
            "at %ld\n",
            Zoomed.top, Zoomed.bottom, Zoomed.right - Zoomed.left, Overhang);
     }
+    SetCursorPos(Cursor.x, Cursor.y);
     DestroyWindow(Window);
 
 Done:
