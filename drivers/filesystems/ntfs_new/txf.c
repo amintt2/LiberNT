@@ -1651,6 +1651,14 @@ NtfsTxfValidLog(_In_reads_bytes_(Size) PNTFS_TXF_LOG_HEADER Header,
            Header->Checksum == RtlComputeCrc32(0, (PUCHAR)Header + NTFS_TXF_LOG_HEADER_SIZE, Header->RecordBytes);
 }
 
+/* A disk that does not know the request has no cache to empty */
+static
+NTSTATUS
+NtfsTxfFlushStatus(_In_ NTSTATUS Status)
+{
+    return Status == STATUS_INVALID_DEVICE_REQUEST ? STATUS_SUCCESS : Status;
+}
+
 static
 NTSTATUS
 NtfsTxfWriteLog(_In_ HANDLE Handle,
@@ -1664,7 +1672,7 @@ NtfsTxfWriteLog(_In_ HANDLE Handle,
     Offset.QuadPart = 0;
     Status = NtfsTxfWriteAll(Handle, Log, Length, &Offset);
     if (NT_SUCCESS(Status))
-        Status = ZwFlushBuffersFile(Handle, &IoStatus);
+        Status = NtfsTxfFlushStatus(ZwFlushBuffersFile(Handle, &IoStatus));
     return Status;
 }
 
@@ -1687,16 +1695,25 @@ NtfsTxfMustMark(_In_ NTFS_TXF_KIND Kind,
     return Mark;
 }
 
+/*
+ * The steps were only handed to the disk, which may store the header before them. Recovery would then leave out a step
+ * that is lost and delete its staged file. So they have to leave the cache of the disk first.
+ */
 static
 NTSTATUS
-NtfsTxfMarkApplied(_In_ HANDLE Handle,
+NtfsTxfMarkApplied(_In_ PVolumeContextBlock VolCB,
+                   _In_ HANDLE Handle,
                    _Inout_ PNTFS_TXF_LOG_HEADER Log,
                    _In_ ULONG Applied)
 {
     NTSTATUS Status;
 
-    Log->Applied = Applied;
-    Status = NtfsTxfWriteLog(Handle, Log, NTFS_TXF_LOG_HEADER_SIZE);
+    Status = NtfsTxfFlushStatus(NtfsDiskFlushMediaKm(VolCB->StorageDevice));
+    if (NT_SUCCESS(Status))
+    {
+        Log->Applied = Applied;
+        Status = NtfsTxfWriteLog(Handle, Log, NTFS_TXF_LOG_HEADER_SIZE);
+    }
     if (!NT_SUCCESS(Status))
         DPRINT1("TxF: marking %lu steps as done failed with 0x%08lx\n", Applied, Status);
     return Status;
@@ -1902,7 +1919,7 @@ NtfsTxfReplayLog(_In_ PVolumeContextBlock VolCB,
             /* Steps an earlier try did may not be on the disk yet */
             Status = NtfsFlushVolume(VolCB, FALSE);
             if (NT_SUCCESS(Status))
-                Status = NtfsTxfMarkApplied(Handle, Header, Replaced ? Index - 1 : Index);
+                Status = NtfsTxfMarkApplied(VolCB, Handle, Header, Replaced ? Index - 1 : Index);
             if (!NT_SUCCESS(Status))
                 return Status;
         }
@@ -1919,9 +1936,12 @@ NtfsTxfReplayLog(_In_ PVolumeContextBlock VolCB,
         }
     }
     Status = NtfsFlushVolume(VolCB, FALSE);
-    /* The log is deleted next. Should it come back, it must not undo what happened to the files since. */
+    /*
+     * The log and the staged files are deleted next, which must not reach the disk before the steps. Should the log
+     * come back, it must not undo what happened to the files since.
+     */
     if (NT_SUCCESS(Status) && First != Header->Count)
-        NtfsTxfMarkApplied(Handle, Header, Header->Count);
+        Status = NtfsTxfMarkApplied(VolCB, Handle, Header, Header->Count);
     return Status;
 }
 
@@ -2217,7 +2237,7 @@ NtfsTxfApply(_In_ PNTFS_TXF_TRANSACTION Txf)
         }
         /* If this fails, recovery goes on from here. Without a committed log it would not, so the steps go on. */
         if (NtfsTxfMustMark(Change->Kind, &Moved) && Committed &&
-            !NT_SUCCESS(NtfsTxfMarkApplied(Txf->LogHandle, Txf->Log, Replaced ? Index - 1 : Index)))
+            !NT_SUCCESS(NtfsTxfMarkApplied(VolCB, Txf->LogHandle, Txf->Log, Replaced ? Index - 1 : Index)))
         {
             return FALSE;
         }
@@ -2235,9 +2255,9 @@ NtfsTxfApply(_In_ PNTFS_TXF_TRANSACTION Txf)
             return FALSE;
         }
     }
-    /* The log is deleted next. Should it come back, it must not undo what happens to the files from now on. */
-    if (Txf->LogHandle)
-        NtfsTxfMarkApplied(Txf->LogHandle, Txf->Log, Index);
+    /* As at the end of a replay. If this fails, the log has to stay, and recovery does the last steps again. */
+    if (Txf->LogHandle && !NT_SUCCESS(NtfsTxfMarkApplied(VolCB, Txf->LogHandle, Txf->Log, Index)) && Committed)
+        return FALSE;
     return TRUE;
 }
 

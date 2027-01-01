@@ -48,6 +48,100 @@ static BOOLEAN Locked, Unwritten, StartTransaction, PoolFailed;
 static ULONG LoggedKinds = 0x3F;
 static PCWSTR WrongName, WrongSource;
 
+/*
+ * What a power cut leaves. A change is in memory, then in the cache of the disk, and on the disk only once that cache
+ * was emptied. The disk may store the changes in its cache, and the driver those in memory, in any order before that.
+ */
+typedef struct
+{
+    BOOLEAN InDisk, Stored, Changed[ARRAYSIZE(Nodes)];
+    NODE After[ARRAYSIZE(Nodes)];
+} WRITE;
+
+static WRITE Writes[24];
+static ULONG WriteCount;
+static BOOLEAN Tracking;
+static NODE LastNodes[ARRAYSIZE(Nodes)], Media[ARRAYSIZE(Nodes)];
+static ULONG MediaWrite[ARRAYSIZE(Nodes)]; /* The number of the write each one on the disk is from */
+static NTSTATUS MediaStatus = STATUS_SUCCESS;
+
+static VOID StartTracking(VOID)
+{
+    WriteCount = 0;
+    RtlCopyMemory(LastNodes, Nodes, sizeof(Nodes));
+    RtlCopyMemory(Media, Nodes, sizeof(Nodes));
+    RtlZeroMemory(MediaWrite, sizeof(MediaWrite));
+    Tracking = TRUE;
+}
+
+static VOID Track(VOID)
+{
+    WRITE *Write = &Writes[WriteCount];
+    BOOLEAN Changed = FALSE;
+    ULONG Index;
+
+    if (!Tracking)
+        return;
+    HOST_CHECK(WriteCount < ARRAYSIZE(Writes));
+    RtlZeroMemory(Write, sizeof(*Write));
+    for (Index = 0; Index < ARRAYSIZE(Nodes); Index++)
+    {
+        if (!memcmp(&Nodes[Index], &LastNodes[Index], sizeof(NODE)))
+            continue;
+        Changed = Write->Changed[Index] = TRUE;
+        Write->After[Index] = LastNodes[Index] = Nodes[Index];
+    }
+    WriteCount += Changed;
+}
+
+static VOID Store(const WRITE *Write, NODE *Target, PULONG From)
+{
+    ULONG Number = (ULONG)(Write - Writes) + 1, Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Nodes); Index++)
+    {
+        if (Write->Changed[Index] && Number > From[Index])
+        {
+            Target[Index] = Write->After[Index];
+            From[Index] = Number;
+        }
+    }
+}
+
+static VOID EmptyDiskCache(VOID)
+{
+    ULONG Index;
+
+    for (Index = 0; Tracking && Index < WriteCount; Index++)
+    {
+        if (Writes[Index].InDisk && !Writes[Index].Stored)
+        {
+            Store(&Writes[Index], Media, MediaWrite);
+            Writes[Index].Stored = TRUE;
+        }
+    }
+}
+
+/* Keeps the writes in Set of those that are not on the disk for certain. FALSE if there are no more sets. */
+static BOOLEAN CutPower(ULONG Set)
+{
+    ULONG From[ARRAYSIZE(Nodes)];
+    ULONG Index;
+
+    Tracking = FALSE;
+    RtlCopyMemory(Nodes, Media, sizeof(Nodes));
+    RtlCopyMemory(From, MediaWrite, sizeof(From));
+    for (Index = 0; Index < WriteCount; Index++)
+    {
+        if (Writes[Index].Stored)
+            continue;
+        if (Set & 1)
+            Store(&Writes[Index], Nodes, From);
+        Set >>= 1;
+    }
+    return Set == 0;
+}
+
 static BOOLEAN Fails(VOID)
 {
     HOST_CHECK(Locked && Volume.TxfRecoveryThread == PsGetCurrentThread());
@@ -186,7 +280,18 @@ NTSTATUS NtfsFlushVolume(PVolumeContextBlock VolCB, BOOLEAN Purge)
     if (Fails())
         return FAILURE;
     Unwritten = FALSE;
+    for (ULONG Index = 0; Index < WriteCount; Index++)
+        Writes[Index].InDisk = TRUE;
     return STATUS_SUCCESS;
+}
+
+NTSTATUS NtfsDiskFlushMediaKm(PDEVICE_OBJECT DeviceObject)
+{
+    HOST_CHECK(DeviceObject == Volume.StorageDevice);
+    if (Fails())
+        return FAILURE;
+    EmptyDiskCache();
+    return MediaStatus;
 }
 
 NTSTATUS NTAPI ObQueryNameString(PVOID Object, POBJECT_NAME_INFORMATION Name, ULONG Length, PULONG ReturnLength)
@@ -248,6 +353,7 @@ NTSTATUS NTAPI ZwClose(HANDLE Handle)
     HOST_CHECK(Open->Node && Open->Node->Used);
     if (Open->Delete)
         RemoveLink(Open->Node);
+    Track();
     Open->Node = NULL;
     return STATUS_SUCCESS;
 }
@@ -326,8 +432,7 @@ static NTSTATUS SetName(NODE *Node, PFILE_RENAME_INFORMATION Rename, BOOLEAN Lin
     return STATUS_SUCCESS;
 }
 
-NTSTATUS NTAPI ZwSetInformationFile(HANDLE Handle, PIO_STATUS_BLOCK Io, PVOID Data, ULONG Length,
-                                    FILE_INFORMATION_CLASS Class)
+static NTSTATUS SetInformation(HANDLE Handle, PVOID Data, ULONG Length, FILE_INFORMATION_CLASS Class)
 {
     OPEN *Open = Handle;
     PFILE_RENAME_INFORMATION Rename = Data;
@@ -375,6 +480,15 @@ NTSTATUS NTAPI ZwSetInformationFile(HANDLE Handle, PIO_STATUS_BLOCK Io, PVOID Da
     }
 }
 
+NTSTATUS NTAPI ZwSetInformationFile(HANDLE Handle, PIO_STATUS_BLOCK Io, PVOID Data, ULONG Length,
+                                    FILE_INFORMATION_CLASS Class)
+{
+    NTSTATUS Status = SetInformation(Handle, Data, Length, Class);
+
+    Track();
+    return Status;
+}
+
 NTSTATUS NTAPI ZwReadFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Callback, PVOID Context, PIO_STATUS_BLOCK Io,
                           PVOID Data, ULONG Length, PLARGE_INTEGER Offset, PULONG Key)
 {
@@ -407,13 +521,21 @@ NTSTATUS NTAPI ZwWriteFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Callback
     }
     else
         Unwritten = TRUE;
+    Track();
     return STATUS_SUCCESS;
 }
 
 NTSTATUS NTAPI ZwFlushBuffersFile(HANDLE Handle, PIO_STATUS_BLOCK Io)
 {
+    ULONG Index;
+
     LogUnwritten = FALSE;
-    return Fails() ? FAILURE : STATUS_SUCCESS;
+    if (Fails())
+        return FAILURE;
+    for (Index = 0; Index < WriteCount; Index++)
+        Writes[Index].InDisk |= Writes[Index].Changed[((OPEN *)Handle)->Node - Nodes];
+    EmptyDiskCache();
+    return MediaStatus;
 }
 
 NTSTATUS NTAPI ZwQueryDirectoryFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Callback, PVOID Context,
@@ -862,7 +984,7 @@ static VOID CheckNothingLost(const CHAIN *Chain, PCSTR How, ULONG Step)
             if (Nodes[Node].Used && Nodes[Node].Id == Chain->Before[Index].Id)
                 break;
         }
-        HOST_CHECK_MSG(Node < ARRAYSIZE(Nodes) || IsStaged(Chain->Before[Index].Name), "%s, %s %u: file %u is lost", Chain->What, How, Step,
+        HOST_CHECK_MSG(Node < ARRAYSIZE(Nodes) || !Chain->Before[Index].Id || IsStaged(Chain->Before[Index].Name), "%s, %s %u: file %u is lost", Chain->What, How, Step,
                        (ULONG)Chain->Before[Index].Id);
     }
 }
@@ -997,6 +1119,69 @@ static VOID CheckChain(const CHAIN *Chain, BOOLEAN Commit, BOOLEAN Pool, BOOLEAN
     }
 }
 
+/*
+ * The power fails at a call, or only that call fails and the power does after the last one. The disk has any of the writes
+ * it did not have to store yet.
+ */
+static VOID CheckPowerCuts(const CHAIN *Chain, BOOLEAN Commit, BOOLEAN Stop)
+{
+    PCSTR How = Commit ? (Stop ? "commit, power cut at call" : "commit, power cut after failed call")
+                       : (Stop ? "replay, power cut at call" : "replay, power cut after failed call");
+    ULONG Step, Set;
+    BOOLEAN Hit;
+
+    for (Step = 0, Hit = TRUE; Hit; Step++)
+    {
+        NTFS_TXF_TRANSACTION Txf = { .VolCB = &Volume, .Id = 1, .Prepared = TRUE };
+        NTFS_TXF_CHANGE Changes[ARRAYSIZE(Chain->Steps)];
+
+        HOST_CHECK(Step < 300);
+        SetChain(Chain, &Txf, Changes, Commit ? NTFS_TXF_LOG_PREPARED : NTFS_TXF_LOG_COMMITTED);
+        StartTracking();
+        FailCall = Step + 1;
+        FailOn = Stop;
+        if (Commit)
+            CommitChain(&Txf);
+        else
+            Recover();
+        FailOn = FALSE;
+        Hit = Calls > Step;
+
+        for (Set = 0; CutPower(Set); Set++)
+        {
+            NODE *Log = Lookup(LOG);
+            BOOLEAN Done = !Log || ((PNTFS_TXF_LOG_HEADER)Log->Data)->State == NTFS_TXF_LOG_COMMITTED;
+            NTSTATUS Status;
+
+            HOST_CHECK(Set < 1024);
+            Volume.TxfRecoveryPending = TRUE;
+            Unwritten = LogUnwritten = FALSE;
+            Status = Recover();
+            CheckNothingLost(Chain, How, Step);
+            HOST_CHECK_MSG(Status == STATUS_SUCCESS && Is(LOG, 0) && ChainIs(Chain, Done),
+                           "%s, %s %u, writes %x: the next start gives %x and not the files %s the transaction", Chain->What,
+                           How, Step, Set, Status, Done ? "after" : "before");
+        }
+    }
+}
+
+/* A disk that cannot be told to empty its cache has none */
+static VOID CheckNoDiskCache(const CHAIN *Chain, BOOLEAN Commit)
+{
+    NTFS_TXF_TRANSACTION Txf = { .VolCB = &Volume, .Id = 1, .Prepared = TRUE };
+    NTFS_TXF_CHANGE Changes[ARRAYSIZE(Chain->Steps)];
+    NTSTATUS Status;
+
+    SetChain(Chain, &Txf, Changes, Commit ? NTFS_TXF_LOG_PREPARED : NTFS_TXF_LOG_COMMITTED);
+    MediaStatus = STATUS_INVALID_DEVICE_REQUEST;
+    Status = Commit ? CommitChain(&Txf) : Recover();
+    MediaStatus = STATUS_SUCCESS;
+    HOST_CHECK_MSG(Status == STATUS_SUCCESS && ChainIs(Chain, TRUE) && Is(LOG, 0) &&
+                   ((PNTFS_TXF_LOG_HEADER)GoneLog.Data)->State == NTFS_TXF_LOG_COMMITTED &&
+                   APPLIED(GoneLog.Data) == ((PNTFS_TXF_LOG_HEADER)GoneLog.Data)->Count,
+                   "%s, %u: a disk without a cache fails with %x", Chain->What, Commit, Status);
+}
+
 static VOID CheckChains(VOID)
 {
     static const CHAIN Chains[] =
@@ -1011,7 +1196,10 @@ static VOID CheckChains(VOID)
          {{NtfsTxfLinked, 52, L"\\d", L"\\c"}, {NtfsTxfDeleted, 50, L"\\b", .Replaced = TRUE},
           {NtfsTxfRenamed, 52, L"\\b", L"\\c"}, {NtfsTxfDeleted, 52, L"\\b", .Replaced = TRUE},
           {NtfsTxfRenamed, 50, L"\\b", L"\\e"}}},
-        {"a new file for the name of a link", {{L"\\b", 50}, {STAGING L"\\1.tmp", 11}}, {{L"\\b", 50}, {L"\\l", 11}},
+        {"two new files", {{L"\\l", 0}, {L"\\m", 0}, {STAGING L"\\1.tmp", 11}, {STAGING L"\\2.tmp", 12}},
+         {{L"\\l", 11}, {L"\\m", 12}},
+         {{NtfsTxfCreated, 11, L"\\l", NULL, STAGING L"\\1.tmp"}, {NtfsTxfCreated, 12, L"\\m", NULL, STAGING L"\\2.tmp"}}},
+        {"a new file for the name of a link", {{L"\\b", 50}, {L"\\l", 0}, {STAGING L"\\1.tmp", 11}}, {{L"\\b", 50}, {L"\\l", 11}},
          {{NtfsTxfLinked, 50, L"\\l", L"\\b"}, {NtfsTxfDeleted, 50, L"\\l"},
           {NtfsTxfCreated, 11, L"\\l", NULL, STAGING L"\\1.tmp"}}},
     };
@@ -1019,6 +1207,13 @@ static VOID CheckChains(VOID)
 
     for (Index = 0; Index < ARRAYSIZE(Chains) * 6; Index++)
         CheckChain(&Chains[Index / 6], Index % 2, Index % 6 / 2 == 1, Index % 6 / 2 == 2);
+
+    for (Index = 0; Index < ARRAYSIZE(Chains) * 2; Index++)
+    {
+        CheckPowerCuts(&Chains[Index / 2], Index % 2, TRUE);
+        CheckPowerCuts(&Chains[Index / 2], Index % 2, FALSE);
+        CheckNoDiskCache(&Chains[Index / 2], Index % 2);
+    }
 
     /* More than there is, and a place between the two changes of one step */
     for (Index = 0; Index < 2; Index++)
