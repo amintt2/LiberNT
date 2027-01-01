@@ -71,8 +71,10 @@ WINE_DEFAULT_DEBUG_CHANNEL(winlogon);
 #define WLX_WM_REMOTE_CONTENTION (WM_USER + 0x0104)
 #define WLX_WM_REMOTE_END (WM_USER + 0x0105)
 #define WL_WM_DWM_STARTED (WM_USER + 0x0106)
+#define WL_WM_SETUP_DESKTOP (WM_USER + 0x0107)
 #define WL_TIMER_COMPOSITOR 2
 #define WL_TIMER_AUTO_LOCK 3
+#define WL_TIMER_DESKTOP 4
 
 typedef BOOL (WINAPI * PFWLXNEGOTIATE)  (DWORD, DWORD *);
 typedef BOOL (WINAPI * PFWLXINITIALIZE) (LPWSTR, HANDLE, PVOID, PVOID, PVOID *);
@@ -226,9 +228,6 @@ typedef enum _LOGON_STATE
     STATE_SCREENSAVER      // not used yet
 } LOGON_STATE, *PLOGON_STATE;
 
-#define LockWorkstation(Session)
-#define UnlockWorkstation(Session)
-
 typedef struct _WLSESSION
 {
     GINAINSTANCE Gina;
@@ -246,6 +245,7 @@ typedef struct _WLSESSION
     HDESK ApplicationDesktop;
     HDESK WinlogonDesktop;
     HDESK ScreenSaverDesktop;
+    BOOL DesktopPending; /* The Winlogon desktop could not be shown yet */
     LUID LogonId;
     HANDLE UserToken;
     HANDLE hProfileInfo;
@@ -352,6 +352,23 @@ DesktopCompositorEnded(
 
 VOID
 StopDesktopCompositorWatch(
+    _Inout_ PWLSESSION Session);
+
+/* desktop.c */
+BOOL
+ShowWinlogonDesktop(
+    _Inout_ PWLSESSION Session);
+
+BOOL
+ShowUserDesktop(
+    _Inout_ PWLSESSION Session);
+
+VOID
+ShowSignOutDesktop(
+    _Inout_ PWLSESSION Session);
+
+BOOL
+ReturnToUser(
     _Inout_ PWLSESSION Session);
 
 /* environment.c */
@@ -481,6 +498,10 @@ IsLiveSystem(VOID);
 
 BOOL
 RunSetup(VOID);
+
+VOID
+ReturnToSetup(
+    _Inout_ PWLSESSION Session);
 
 /* shutdown.h */
 DWORD

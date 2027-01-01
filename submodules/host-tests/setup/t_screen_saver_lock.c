@@ -123,9 +123,9 @@ static BOOL WINAPI IsLockOk(PVOID Context)
     return LockOk;
 }
 
-BOOL WINAPI SwitchDesktop(HDESK Desktop)
+BOOL ShowWinlogonDesktop(PWLSESSION Current)
 {
-    CHECK(!Impersonating && !Killed && Desktop == Session.WinlogonDesktop);
+    CHECK(!Impersonating && !Killed && Current == &Session);
     Switches++;
     return TRUE;
 }
@@ -175,7 +175,6 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     Session.hUserActivity = ACTIVITY;
     Session.hEndOfScreenSaver = ENDED;
-    Session.WinlogonDesktop = (HDESK)0x61;
     Session.Gina.Functions.WlxIsLockOk = IsLockOk;
     LockOk = TRUE;
 

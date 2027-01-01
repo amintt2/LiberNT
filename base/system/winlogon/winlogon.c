@@ -478,8 +478,6 @@ WinMain(
         ExitProcess(1);
     }
 
-    LockWorkstation(WLSession);
-
     /* Load default keyboard layouts */
     if (!InitKeyboardLayouts())
     {

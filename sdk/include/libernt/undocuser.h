@@ -202,6 +202,8 @@ BOOL WINAPI SetDeskWallPaper(LPCSTR);
 VOID WINAPI ScrollChildren(HWND,UINT,WPARAM,LPARAM);
 void WINAPI CalcChildScroll(HWND, INT);
 BOOL WINAPI RegisterLogonProcess(DWORD,BOOL);
+BOOL WINAPI LockWindowStation(HWINSTA hWinSta);
+BOOL WINAPI UnlockWindowStation(HWINSTA hWinSta);
 DWORD WINAPI GetAppCompatFlags(HTASK hTask);
 DWORD WINAPI GetAppCompatFlags2(HTASK hTask);
 LONG WINAPI CsrBroadcastSystemMessageExW(DWORD dwflags,

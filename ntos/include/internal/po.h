@@ -367,7 +367,7 @@ NTAPI
 PopShutdownSendDevices(
     _In_ POWER_ACTION SystemAction);
 
-VOID
+NTSTATUS
 PopSleepCallWin32(
     _In_ POWERSTATETASK Task,
     _In_ POWER_ACTION SystemAction,

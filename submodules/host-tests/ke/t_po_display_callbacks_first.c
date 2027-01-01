@@ -57,10 +57,11 @@ static NTSTATUS NTAPI DisplayEvent(PWIN32_POWEREVENT_PARAMETERS Parameters)
     return STATUS_SUCCESS;
 }
 
-VOID PopSleepCallWin32(POWERSTATETASK Task, POWER_ACTION SystemAction, SYSTEM_POWER_STATE SystemState, ULONG Flags)
+NTSTATUS PopSleepCallWin32(POWERSTATETASK Task, POWER_ACTION SystemAction, SYSTEM_POWER_STATE SystemState, ULONG Flags)
 {
     HOST_CHECK(Task == PowerState_MonitorOff);
     Win32kHears();
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS NTAPI KeWaitForSingleObject(PVOID Object, KWAIT_REASON Reason, KPROCESSOR_MODE Mode, BOOLEAN Alertable, PLARGE_INTEGER Timeout)

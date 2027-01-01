@@ -457,10 +457,13 @@ UnlockForClient(
 {
     if (bLocked)
     {
+        /* The user may have signed out while the question to the active user was open */
+        if (Session->LogonState != STATE_LOCKED && Session->LogonState != STATE_LOCKED_SAS)
+            return;
         CloseAllDialogWindows();
-        SwitchDesktop(Session->ApplicationDesktop);
+        if (!ReturnToUser(Session))
+            return;
         CallNotificationDlls(Session, UnlockHandler);
-        Session->LogonState = STATE_LOGGED_ON;
     }
     else
     {
@@ -487,7 +490,7 @@ DisconnectRemote(
     if (Session->LogonState == STATE_LOGGED_ON || Session->LogonState == STATE_LOGGED_ON_SAS)
     {
         Session->LogonState = STATE_LOCKED;
-        SwitchDesktop(Session->WinlogonDesktop);
+        ShowWinlogonDesktop(Session);
         CloseAllDialogWindows();
         CallNotificationDlls(Session, LockHandler);
         NotifyServices(WTS_SESSION_LOCK, RemoteSessionId);
@@ -521,7 +524,7 @@ LeaveConsole(
     if (Session->LogonState == STATE_LOGGED_ON || Session->LogonState == STATE_LOGGED_ON_SAS)
     {
         Session->LogonState = STATE_LOCKED;
-        SwitchDesktop(Session->WinlogonDesktop);
+        ShowWinlogonDesktop(Session);
         CloseAllDialogWindows();
         CallNotificationDlls(Session, LockHandler);
         NotifyServices(WTS_SESSION_LOCK, RemoteSessionId);
@@ -849,9 +852,9 @@ AttachUserSession(
     if (Session->LogonState == STATE_LOCKED || Session->LogonState == STATE_LOCKED_SAS)
     {
         CloseAllDialogWindows();
+        if (!ReturnToUser(Session))
+            return ERROR_SUCCESS;
         CallNotificationDlls(Session, UnlockHandler);
-        SwitchDesktop(Session->ApplicationDesktop);
-        Session->LogonState = STATE_LOGGED_ON;
         NotifyWindows(WTS_SESSION_UNLOCK);
         NotifyServices(WTS_SESSION_UNLOCK, RemoteSessionId);
     }

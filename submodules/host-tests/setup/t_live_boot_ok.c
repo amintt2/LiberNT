@@ -16,6 +16,7 @@
 
 static WLSESSION Session;
 PWLSESSION WLSession = &Session;
+HINSTANCE hAppInstance;
 
 static BOOL Started;
 static BOOL ExitCodeKnown;
@@ -61,6 +62,18 @@ DWORD WINAPI ExpandEnvironmentStringsW(LPCWSTR Source, LPWSTR Destination, DWORD
 }
 BOOL WINAPI SwitchDesktop(HDESK Desktop) { return TRUE; }
 BOOL RemoveStatusMessage(PWLSESSION Session) { return TRUE; }
+BOOL ShowUserDesktop(PWLSESSION Session) { return TRUE; }
+LRESULT WINAPI SendMessageW(HWND Window, UINT Message, WPARAM wParam, LPARAM lParam)
+{
+    if (Message == WM_LOGONNOTIFY)
+        Session.LogonState = STATE_SHUT_DOWN;
+    return TRUE;
+}
+BOOL WINAPI SetThreadDesktop(HDESK Desktop) { return TRUE; }
+INT WINAPI LoadStringW(HINSTANCE Instance, UINT Id, LPWSTR Buffer, INT Size) { return 1; }
+INT WINAPI MessageBoxW(HWND Owner, LPCWSTR Text, LPCWSTR Caption, UINT Type) { return IDCANCEL; }
+DWORD WINAPI GetLastError(VOID) { return 0; }
+VOID WINAPI Sleep(DWORD Milliseconds) { }
 BOOL WINAPI CreateProcessW(LPCWSTR Application, LPWSTR CommandLine, LPSECURITY_ATTRIBUTES ProcessAttributes,
                            LPSECURITY_ATTRIBUTES ThreadAttributes, BOOL Inherit, DWORD Flags, LPVOID Environment,
                            LPCWSTR Directory, LPSTARTUPINFOW StartupInfo, LPPROCESS_INFORMATION Information)
@@ -95,6 +108,7 @@ static unsigned Checks, Failures;
 static VOID Run(BOOL Live, BOOL ProcessStarted, BOOL CodeKnown, DWORD Code, DWORD TypeAfter)
 {
     Session.LiveSystem = Live;
+    Session.LogonState = STATE_INIT;
     Started = ProcessStarted;
     ExitCodeKnown = CodeKnown;
     ExitCode = Code;
