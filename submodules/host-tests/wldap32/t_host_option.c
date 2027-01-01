@@ -23,6 +23,7 @@ static int Session;
 static WCHAR *Controller;
 static WCHAR Domain[64];
 static ULONG BuffersFreed;
+static ULONG TransportCalls;
 
 wchar_t *wldap32_wcsdup(const wchar_t *Text)
 {
@@ -111,6 +112,7 @@ void ldap_free_urldesc(LDAPURLDesc *Description)
 int ldap_connect(LDAP *Context)
 {
     (void)Context;
+    TransportCalls++;
     snprintf(Connected, sizeof(Connected), "%s", Uri);
     return LDAP_SUCCESS;
 }
@@ -170,17 +172,31 @@ static void CheckOption(int Line, WCHAR *Host, ULONG Port, int Secure, WCHAR *Ne
     Close(Connection);
 }
 
+/* ldap_open has looked for the domain and connected when it returns, ldap_sslinit leaves both to ldap_connect */
 static void CheckDomain(int Line, WCHAR *Host, ULONG Port, int Secure, const char *Expected)
 {
     static WCHAR Name[] = L"\\\\dc.example";
-    LDAP *Connection = Open(Host, Port, Secure);
-    ULONG Result, Freed = BuffersFreed;
+    LDAP *Connection;
+    ULONG Result, Freed = BuffersFreed, Calls = TransportCalls;
 
     Controller = Name;
     Connected[0] = 0;
+    Connection = Open(Host, Port, Secure);
+    if (Secure < 0)
+    {
+        HOST_CHECK_MSG(!strcmp(Connected, Expected), "line %d: opened to '%s', expected '%s'", Line, Connected, Expected);
+        HOST_CHECK_MSG(TransportCalls == Calls + 1, "line %d: %u connections on open", Line, TransportCalls - Calls);
+        HOST_CHECK_MSG(BuffersFreed == Freed + 1, "line %d: %u buffers freed on open", Line, BuffersFreed - Freed);
+    }
+    else
+    {
+        HOST_CHECK_MSG(TransportCalls == Calls, "line %d: %u connections before ldap_connect", Line, TransportCalls - Calls);
+        HOST_CHECK_MSG(BuffersFreed == Freed, "line %d: %u buffers freed before ldap_connect", Line, BuffersFreed - Freed);
+    }
     Result = WLDAP32_ldap_connect(Connection, NULL);
     HOST_CHECK_MSG(Result == WLDAP32_LDAP_SUCCESS, "line %d: result 0x%x", Line, Result);
     HOST_CHECK_MSG(!strcmp(Connected, Expected), "line %d: connected to '%s', expected '%s'", Line, Connected, Expected);
+    HOST_CHECK_MSG(TransportCalls == Calls + 1, "line %d: %u connections", Line, TransportCalls - Calls);
     HOST_CHECK_MSG(BuffersFreed == Freed + 1, "line %d: %u buffers freed", Line, BuffersFreed - Freed);
     Controller = NULL;
     Close(Connection);
