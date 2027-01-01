@@ -11,6 +11,15 @@
 #define WM_STOP (WM_APP + 2)
 #define WM_RELEASE (WM_APP + 3)
 
+/* What goes wrong in a run that only checks the clean-up */
+typedef enum _FAULT
+{
+    FAULT_NONE,
+    FAULT_SWITCH,
+    FAULT_FIRST_RELEASE,
+    FAULT_RELEASE_TIMEOUT
+} FAULT;
+
 typedef struct _OTHER_DESKTOP
 {
     HDESK Desktop;
@@ -20,14 +29,50 @@ typedef struct _OTHER_DESKTOP
     BOOL SawKey, Released;
 } OTHER_DESKTOP, *POTHER_DESKTOP;
 
+static volatile BOOL IsDown[256], Stopping;
+static volatile LONG FailingReleases;
+
 static BOOL
 SendKey(BYTE Vk, DWORD Flags)
 {
     INPUT Input = { INPUT_KEYBOARD };
+    BOOL Release = (Flags & KEYEVENTF_KEYUP) != 0;
 
+    if (!Release && Stopping)
+        return FALSE;
+    if (Release && FailingReleases > 0)
+    {
+        FailingReleases--;
+        return FALSE;
+    }
     Input.ki.wVk = Vk;
     Input.ki.dwFlags = Flags;
-    return SendInput(1, &Input, sizeof(Input)) == 1;
+    /* Before the key goes down, so that a thread that ends here leaves no unknown key */
+    if (!Release)
+        IsDown[Vk] = TRUE;
+    if (SendInput(1, &Input, sizeof(Input)) != 1)
+    {
+        if (!Release)
+            IsDown[Vk] = FALSE;
+        return FALSE;
+    }
+    if (Release)
+        IsDown[Vk] = FALSE;
+    return TRUE;
+}
+
+static BOOL
+ReleaseKeys(VOID)
+{
+    BOOL Released = TRUE;
+    ULONG Vk;
+
+    for (Vk = 0; Vk < ARRAYSIZE(IsDown); Vk++)
+    {
+        if (IsDown[Vk] && !SendKey((BYTE)Vk, KEYEVENTF_KEYUP))
+            Released = FALSE;
+    }
+    return Released;
 }
 
 static BOOL
@@ -70,7 +115,7 @@ OtherDesktopThread(PVOID Parameter)
                                       NULL, NULL, NULL, NULL);
     PeekMessageW(&Message, NULL, 0, 0, PM_NOREMOVE);
     SetEvent(Other->Ready);
-    while (Other->Window && GetMessageW(&Message, NULL, 0, 0) > 0)
+    while (Other->Window && !Stopping && GetMessageW(&Message, NULL, 0, 0) > 0)
     {
         if (Message.message == WM_TYPE)
         {
@@ -82,7 +127,7 @@ OtherDesktopThread(PVOID Parameter)
         }
         else if (Message.message == WM_RELEASE)
         {
-            Other->Released = SendKey('L', KEYEVENTF_KEYUP) && SendKey(VK_LSHIFT, KEYEVENTF_KEYUP);
+            Other->Released = ReleaseKeys();
             SetEvent(Other->Ready);
         }
         else if (Message.message == WM_STOP)
@@ -91,6 +136,8 @@ OtherDesktopThread(PVOID Parameter)
         }
         DispatchMessageW(&Message);
     }
+    /* Only the desktop with the input can release its keys */
+    ReleaseKeys();
     if (Other->Window)
         DestroyWindow(Other->Window);
     return 0;
@@ -117,48 +164,45 @@ CheckHidden(BYTE Vk, SHORT Before)
     ok(State == Before, "GetKeyState(%c) is 0x%x, expected 0x%x\n", Vk, State, Before);
 }
 
-START_TEST(KeysOfOtherDesktop)
+static BOOL
+Ask(POTHER_DESKTOP Other, DWORD ThreadId, UINT Message)
 {
-    OTHER_DESKTOP Other = { 0 };
-    SHORT Before[3];
-    HANDLE Thread, Second;
-    DWORD ThreadId;
-    HWND Window;
-    HDESK Input;
-    ULONG i;
+    BOOL Posted = PostThreadMessageW(ThreadId, Message, 0, 0);
 
-    Input = OpenInputDesktop(0, FALSE, DESKTOP_SWITCHDESKTOP);
-    Other.Desktop = CreateDesktopW(L"KeysOfOtherDesktop", NULL, NULL, 0, GENERIC_ALL, NULL);
-    Other.Ready = CreateEventW(NULL, FALSE, FALSE, NULL);
-    ok(Input && Other.Desktop && Other.Ready, "No second desktop, error %lu\n", GetLastError());
-    if (!Input || !Other.Desktop || !Other.Ready)
-        return;
-    Thread = CreateThread(NULL, 0, OtherDesktopThread, &Other, 0, &ThreadId);
-    ok(Thread && WaitForSingleObject(Other.Ready, 10000) == WAIT_OBJECT_0 && Other.Window, "No window there\n");
-    if (!Thread || !Other.Window)
-        goto Cleanup;
+    ok(Posted, "PostThreadMessageW failed with %lu\n", GetLastError());
+    return Posted && WaitForSingleObject(Other->Ready, 10000) == WAIT_OBJECT_0;
+}
+
+/* Every return leaves the rest to the clean-up of RunTest */
+static VOID
+CheckKeys(POTHER_DESKTOP Other, DWORD ThreadId, HDESK Input)
+{
+    SHORT Before[3];
+    HANDLE Second;
+    BOOL Done;
+    ULONG i;
 
     for (i = 0; i < ARRAYSIZE(Before); i++)
     {
         GetAsyncKeyState('J' + i);
         Before[i] = GetKeyState('J' + i);
     }
-    ok(RegisterHotKey(NULL, 1, 0, 'J'), "RegisterHotKey failed with %lu\n", GetLastError());
 
     /* Shift goes down here, where its message is taken, and up on the other desktop */
-    Window = CreateWindowW(L"STATIC", L"Keys", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 10, 10, 200, 100, NULL, NULL, NULL, NULL);
-    SetForegroundWindow(Window);
-    SetFocus(Window);
-    CountMessages(WM_NULL, 0);
     ok(Press(VK_LSHIFT, FALSE), "SendInput failed with %lu\n", GetLastError());
     ok(CountMessages(WM_KEYDOWN, VK_SHIFT) == 1, "No message for Shift\n");
     ok(IsDownInState(VK_SHIFT), "Shift is not down\n");
 
-    ok(SwitchDesktop(Other.Desktop), "SwitchDesktop failed with %lu\n", GetLastError());
-    ok(PostThreadMessageW(ThreadId, WM_TYPE, 0, 0), "PostThreadMessageW failed with %lu\n", GetLastError());
-    ok(WaitForSingleObject(Other.Ready, 10000) == WAIT_OBJECT_0, "The keys were not typed\n");
-    ok(Other.SawKey, "The desktop with the input does not see its own key\n");
-    ok(Other.HotKeyPresses == 1, "The window there got %lu presses of J\n", Other.HotKeyPresses);
+    Done = SwitchDesktop(Other->Desktop);
+    ok(Done, "SwitchDesktop failed with %lu\n", GetLastError());
+    if (!Done)
+        return;
+    Done = Ask(Other, ThreadId, WM_TYPE);
+    ok(Done, "The keys were not typed\n");
+    if (!Done)
+        return;
+    ok(Other->SawKey, "The desktop with the input does not see its own key\n");
+    ok(Other->HotKeyPresses == 1, "The window there got %lu presses of J\n", Other->HotKeyPresses);
     for (i = 0; i < ARRAYSIZE(Before); i++)
         CheckHidden('J' + i, Before[i]);
     ok(CountMessages(WM_HOTKEY, 1) == 0, "A hot key tells what is typed there\n");
@@ -167,9 +211,14 @@ START_TEST(KeysOfOtherDesktop)
     if (Second)
         CloseHandle(Second);
 
-    ok(PostThreadMessageW(ThreadId, WM_RELEASE, 0, 0), "PostThreadMessageW failed with %lu\n", GetLastError());
-    ok(WaitForSingleObject(Other.Ready, 10000) == WAIT_OBJECT_0 && Other.Released, "The keys were not released\n");
-    ok(SwitchDesktop(Input), "SwitchDesktop back failed with %lu\n", GetLastError());
+    Done = Ask(Other, ThreadId, WM_RELEASE) && Other->Released;
+    ok(Done, "The keys were not released\n");
+    if (!Done)
+        return;
+    Done = SwitchDesktop(Input);
+    ok(Done, "SwitchDesktop back failed with %lu\n", GetLastError());
+    if (!Done)
+        return;
     for (i = 0; i < ARRAYSIZE(Before); i++)
     {
         ok(GetAsyncKeyState('J' + i) == 0, "%c is known after the switch back\n", (char)('J' + i));
@@ -180,24 +229,99 @@ START_TEST(KeysOfOtherDesktop)
     ok(Press('J', TRUE), "SendInput failed with %lu\n", GetLastError());
     ok(GetAsyncKeyState('J') == 1, "GetAsyncKeyState does not work after the switch back\n");
     ok(CountMessages(WM_HOTKEY, 1) == 1, "The hot key does not work after the switch back\n");
+}
 
-    UnregisterHotKey(NULL, 1);
-    DestroyWindow(Window);
+/* Leaves Shift and mostly L down, as a step that fails does */
+static VOID
+LeaveKeysDown(POTHER_DESKTOP Other, DWORD ThreadId, FAULT Fault)
+{
+    ok(Press(VK_LSHIFT, FALSE), "SendInput failed with %lu\n", GetLastError());
+    if (Fault == FAULT_SWITCH)
+        return;
+    ok(SwitchDesktop(Other->Desktop), "SwitchDesktop failed with %lu\n", GetLastError());
+    ok(Ask(Other, ThreadId, WM_TYPE), "The keys were not typed\n");
+    ok(IsDown['L'] && IsDown[VK_LSHIFT], "The keys are not down\n");
+    if (Fault == FAULT_RELEASE_TIMEOUT)
+        return;
+    FailingReleases = 1;
+    ok(Ask(Other, ThreadId, WM_RELEASE) && !Other->Released, "The failed release was not told\n");
+    ok(IsDown['L'] && !IsDown[VK_LSHIFT], "One failed release kept the other key down\n");
+}
+
+static VOID
+RunTest(FAULT Fault)
+{
+    OTHER_DESKTOP Other = { 0 };
+    HWND Window = NULL;
+    DWORD ThreadId;
+    HANDLE Thread;
+    HDESK Input;
+
+    Stopping = FALSE;
+    FailingReleases = 0;
+    Input = OpenInputDesktop(0, FALSE, DESKTOP_SWITCHDESKTOP);
+    Other.Desktop = CreateDesktopW(L"KeysOfOtherDesktop", NULL, NULL, 0, GENERIC_ALL, NULL);
+    Other.Ready = CreateEventW(NULL, FALSE, FALSE, NULL);
+    ok(Input && Other.Desktop && Other.Ready, "No second desktop, error %lu\n", GetLastError());
+    if (!Input || !Other.Desktop || !Other.Ready)
+        goto Cleanup;
+    Thread = CreateThread(NULL, 0, OtherDesktopThread, &Other, 0, &ThreadId);
+    ok(Thread != NULL, "CreateThread failed with %lu\n", GetLastError());
+    if (!Thread)
+        goto Cleanup;
+    if (WaitForSingleObject(Other.Ready, 10000) == WAIT_OBJECT_0 && Other.Window)
+    {
+        ok(RegisterHotKey(NULL, 1, 0, 'J'), "RegisterHotKey failed with %lu\n", GetLastError());
+        Window = CreateWindowW(L"STATIC", L"Keys", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 10, 10, 200, 100,
+                               NULL, NULL, NULL, NULL);
+        SetForegroundWindow(Window);
+        SetFocus(Window);
+        CountMessages(WM_NULL, 0);
+        if (Fault == FAULT_NONE)
+            CheckKeys(&Other, ThreadId, Input);
+        else
+            LeaveKeysDown(&Other, ThreadId, Fault);
+    }
+    else
+    {
+        ok(FALSE, "No window on the other desktop\n");
+    }
+
+    /* No key goes down from here on. The thread ends first, while its desktop may still have the input. */
+    Stopping = TRUE;
     PostThreadMessageW(ThreadId, WM_STOP, 0, 0);
-
-Cleanup:
-    if (Thread)
+    if (WaitForSingleObject(Thread, 10000) != WAIT_OBJECT_0)
     {
         /* The thread uses Other, which is on this stack */
-        if (WaitForSingleObject(Thread, 10000) != WAIT_OBJECT_0)
-        {
-            ok(FALSE, "The thread of the other desktop hangs\n");
-            TerminateThread(Thread, 1);
-            WaitForSingleObject(Thread, INFINITE);
-        }
-        CloseHandle(Thread);
+        ok(FALSE, "The thread of the other desktop hangs\n");
+        TerminateThread(Thread, 1);
+        WaitForSingleObject(Thread, INFINITE);
     }
-    CloseHandle(Other.Ready);
-    CloseDesktop(Other.Desktop);
-    CloseDesktop(Input);
+    CloseHandle(Thread);
+    FailingReleases = 0;
+    ok(SwitchDesktop(Input), "SwitchDesktop back failed with %lu\n", GetLastError());
+    ok(ReleaseKeys(), "Keys are still down, error %lu\n", GetLastError());
+    ok(GetAsyncKeyState('L') >= 0 && GetAsyncKeyState(VK_LSHIFT) >= 0, "Fault %u left a key down\n", Fault);
+    if (Window)
+    {
+        UnregisterHotKey(NULL, 1);
+        DestroyWindow(Window);
+    }
+    CountMessages(WM_NULL, 0);
+
+Cleanup:
+    if (Other.Ready)
+        CloseHandle(Other.Ready);
+    if (Other.Desktop)
+        CloseDesktop(Other.Desktop);
+    if (Input)
+        CloseDesktop(Input);
+}
+
+START_TEST(KeysOfOtherDesktop)
+{
+    RunTest(FAULT_NONE);
+    RunTest(FAULT_SWITCH);
+    RunTest(FAULT_FIRST_RELEASE);
+    RunTest(FAULT_RELEASE_TIMEOUT);
 }
