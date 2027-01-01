@@ -1,6 +1,6 @@
 # PROJECT:     LiberNT Build System
 # LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
-# PURPOSE:     Build the bzip2 library for the RDP server from the bzip2 feed
+# PURPOSE:     Build the bzip2 library for the RDP server and tar.exe from the bzip2 feed
 # COPYRIGHT:   Copyright 2026 mikuta0407 <mikuta0407@mikuta0407.net>
 
 set(BZIP2_SOURCE_DIR "${LIBERNT_SOURCE_DIR}/submodules/bzip2")

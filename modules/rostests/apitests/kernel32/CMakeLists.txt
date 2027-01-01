@@ -4,6 +4,7 @@ add_subdirectory(appinitdll)
 add_subdirectory(actctxdep)
 add_subdirectory(consoleversion)
 add_subdirectory(loaderwait)
+add_subdirectory(manifestcodepage)
 add_subdirectory(muitest)
 add_subdirectory(redirptest)
 add_subdirectory(werhandler)
@@ -24,6 +25,7 @@ list(APPEND SOURCE
     FileOperations.c
     FinalPathDevices.c
     FormatLimits.c
+    ManifestCodePage.c
     MemoryAndTopology.c
     FileMappingAccess.c
     ModuleFunctions.c
@@ -433,7 +435,9 @@ target_link_libraries(kernel32_apitest wine ${PSEH_LIB})
 set_module_type(kernel32_apitest win32cui)
 add_delay_importlibs(kernel32_apitest advapi32 shlwapi ws2_32)
 add_importlibs(kernel32_apitest advapi32 netapi32 user32 gdi32 wintrust msvcrt kernel32 ntdll)
-add_dependencies(kernel32_apitest FormatMessage kernel32_consoleversion kernel32_actctxchild kernel32_actctxdep)
+add_dependencies(kernel32_apitest FormatMessage kernel32_consoleversion kernel32_actctxchild kernel32_actctxdep
+    kernel32_codepage_utf8 kernel32_codepage_japanese kernel32_codepage_legacy kernel32_codepage_invalid
+    kernel32_codepage_longest kernel32_codepage_absent)
 add_pch(kernel32_apitest precomp.h "${PCH_SKIP_SOURCE}")
 add_rostests_file(TARGET kernel32_apitest)
 

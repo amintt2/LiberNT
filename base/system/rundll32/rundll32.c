@@ -545,7 +545,7 @@ ApplyDpiFromActCtx(HANDLE hActCtx)
     if (hActCtx == INVALID_HANDLE_VALUE)
         return FALSE;
 
-    if (QueryActCtxSettingsW(0, hActCtx, Namespace2016, L"dpiAwareness", Buffer, _countof(Buffer), NULL))
+    if (QueryActCtxSettingsW(0, hActCtx, Namespace2016, L"dpiAwareness", Buffer, _countof(Buffer) - 1, NULL))
     {
         for (Start = Buffer; *Start; Start = *End ? End + 1 : End)
         {
@@ -566,7 +566,7 @@ ApplyDpiFromActCtx(HANDLE hActCtx)
         return TRUE;
     }
 
-    if (!QueryActCtxSettingsW(0, hActCtx, Namespace2005, L"dpiAware", Buffer, _countof(Buffer), NULL))
+    if (!QueryActCtxSettingsW(0, hActCtx, Namespace2005, L"dpiAware", Buffer, _countof(Buffer) - 1, NULL))
         return FALSE;
 
     if (!_wcsicmp(Buffer, L"true"))

@@ -5,6 +5,7 @@ list(APPEND SOURCE
     choice.c
     clip.c
     comp.c
+    curl.c
     dbgprint.c
     doskey.c
     eventmanifest.c
@@ -24,6 +25,7 @@ list(APPEND SOURCE
     sort.c
     subst.c
     takeown.c
+    tar.c
     where_environment.c
     where_detail_format.c
     timeout.c
@@ -31,6 +33,7 @@ list(APPEND SOURCE
     testlist.c
     where_option_errors.c
     tzutil.c
+    unixtools.c
     wevtutil.c
     wmic.c
     where.c

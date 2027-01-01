@@ -10,6 +10,7 @@ extern void func_choice_pipe_input(void);
 extern void func_choice_timeout_values(void);
 extern void func_clip(void);
 extern void func_comp(void);
+extern void func_curl(void);
 extern void func_dbgprint(void);
 extern void func_doskey(void);
 extern void func_comp_oem_case(void);
@@ -37,6 +38,7 @@ extern void func_sort(void);
 extern void func_sort_file_output(void);
 extern void func_subst(void);
 extern void func_takeown(void);
+extern void func_tar(void);
 extern void func_where_environment(void);
 extern void func_where_detail_format(void);
 extern void func_timeout(void);
@@ -45,6 +47,7 @@ extern void func_timeout_empty_values(void);
 extern void func_timeout_value_whitespace(void);
 extern void func_tree(void);
 extern void func_tzutil(void);
+extern void func_unixtools(void);
 extern void func_wevtutil(void);
 extern void func_wmic(void);
 extern void func_where(void);
@@ -66,6 +69,7 @@ const struct test winetest_testlist[] =
     { "choice_timeout_values", func_choice_timeout_values },
     { "clip", func_clip },
     { "comp", func_comp },
+    { "curl", func_curl },
     { "dbgprint", func_dbgprint },
     { "doskey", func_doskey },
     { "comp_oem_case", func_comp_oem_case },
@@ -93,6 +97,7 @@ const struct test winetest_testlist[] =
     { "sort_file_output", func_sort_file_output },
     { "subst", func_subst },
     { "takeown", func_takeown },
+    { "tar", func_tar },
     { "where_environment", func_where_environment },
     { "where_detail_format", func_where_detail_format },
     { "timeout", func_timeout },
@@ -101,6 +106,7 @@ const struct test winetest_testlist[] =
     { "timeout_value_whitespace", func_timeout_value_whitespace },
     { "tree", func_tree },
     { "tzutil", func_tzutil },
+    { "unixtools", func_unixtools },
     { "wevtutil", func_wevtutil },
     { "wmic", func_wmic },
     { "where", func_where },

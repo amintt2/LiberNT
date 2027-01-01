@@ -23,6 +23,7 @@ PUSHORT NlsUnicodeToMbOemTable = NULL;
 PUSHORT NlsLeadByteInfo = NULL;
 PUSHORT NlsOemLeadByteInfo = NULL;
 
+USHORT NlsOemCodePage = 437;
 USHORT NlsOemDefaultChar = '\0';
 USHORT NlsUnicodeDefaultChar = 0;
 

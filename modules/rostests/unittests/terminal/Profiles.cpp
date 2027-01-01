@@ -232,6 +232,247 @@ static void TestMerge(void)
     ok(settings.Profiles[0].CommandLine == L"C:\\Gone\\pwsh.exe", "a profile changed with no pwsh installed\n");
 }
 
+static void TestUnixShell(void)
+{
+    DetectedPrograms none, all;
+    Profile cmd = Named(L"Command Prompt", L"%SystemRoot%\\System32\\cmd.exe");
+    Settings settings;
+
+    all.UnixShell = true;
+    all.WindowsPowerShell = true;
+
+    settings.Profiles.assign(1, cmd);
+    SettingsStore::MergeDetectedProfiles(settings, cmd, all);
+    SettingsStore::ChooseDefaultProfile(settings);
+    ok(settings.DefaultProfile == L"Unix Shell", "the default profile is %ls\n", settings.DefaultProfile.c_str());
+    ok(settings.Profiles.size() == 3, "%u profiles\n", (unsigned)settings.Profiles.size());
+    if (settings.Profiles.size() == 3)
+    {
+        ok(settings.Profiles[0].CommandLine == L"%SystemRoot%\\UnixTools\\sh.exe -l -d .", "the Unix shell runs %ls\n",
+           settings.Profiles[0].CommandLine.c_str());
+        ok(settings.Profiles[1].Name == L"Command Prompt" && settings.Profiles[1].CommandLine == cmd.CommandLine,
+           "profile 1 is %ls\n", settings.Profiles[1].Name.c_str());
+        ok(settings.Profiles[2].Name == L"Windows PowerShell", "profile 2 is %ls\n", settings.Profiles[2].Name.c_str());
+    }
+
+    settings = Settings();
+    settings.Profiles.assign(1, cmd);
+    SettingsStore::MergeDetectedProfiles(settings, cmd, none);
+    SettingsStore::ChooseDefaultProfile(settings);
+    ok(settings.DefaultProfile == L"Command Prompt", "without a Unix shell the default profile is %ls\n",
+       settings.DefaultProfile.c_str());
+    ok(settings.Profiles.size() == 1, "%u profiles without a Unix shell\n", (unsigned)settings.Profiles.size());
+
+    settings.DefaultProfile = L"Command Prompt";
+    SettingsStore::MergeDetectedProfiles(settings, cmd, all);
+    ok(settings.DefaultProfile == L"Command Prompt", "an existing choice became %ls\n", settings.DefaultProfile.c_str());
+    ok(settings.Profiles.front().Name == L"Command Prompt", "an existing list now starts with %ls\n",
+       settings.Profiles.front().Name.c_str());
+}
+
+static bool WriteText(const std::wstring &path, const std::string &text)
+{
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD written = 0;
+    BOOL done;
+
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    done = WriteFile(file, text.data(), (DWORD)text.size(), &written, NULL);
+    CloseHandle(file);
+    return done && written == text.size();
+}
+
+static bool ReadText(const std::wstring &path, std::string &text)
+{
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD read = 0;
+    BOOL done;
+
+    text.clear();
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    text.resize(GetFileSize(file, NULL));
+    done = text.empty() || ReadFile(file, &text[0], (DWORD)text.size(), &read, NULL);
+    CloseHandle(file);
+    return done && read == text.size();
+}
+
+static unsigned CountFiles(const std::wstring &pattern)
+{
+    WIN32_FIND_DATAW data;
+    HANDLE find = FindFirstFileW(pattern.c_str(), &data);
+    unsigned count = 0;
+
+    if (find == INVALID_HANDLE_VALUE)
+        return 0;
+    do
+        count++;
+    while (FindNextFileW(find, &data));
+    FindClose(find);
+    return count;
+}
+
+static void TestUnixShellFiles(void)
+{
+    std::wstring folder = Base + L"\\UnixTools";
+
+    ok(!SettingsStore::HasUnixShell(std::wstring()), "found a Unix shell with no folder\n");
+    ok(!SettingsStore::HasUnixShell(folder), "found a Unix shell in a missing folder\n");
+    ok(MakeDirectory(folder), "cannot create %ls\n", folder.c_str());
+    ok(MakeFile(folder + L"\\sh.exe"), "cannot create sh.exe\n");
+    ok(!SettingsStore::HasUnixShell(folder), "found a Unix shell without busybox.exe\n");
+    ok(MakeDirectory(folder + L"\\busybox.exe"), "cannot create a folder\n");
+    ok(!SettingsStore::HasUnixShell(folder), "took a folder for busybox.exe\n");
+    RemoveDirectoryW((folder + L"\\busybox.exe").c_str());
+    ok(MakeFile(folder + L"\\busybox.exe"), "cannot create busybox.exe\n");
+    ok(SettingsStore::HasUnixShell(folder), "did not find the Unix shell\n");
+    DeleteFileW((folder + L"\\sh.exe").c_str());
+    ok(!SettingsStore::HasUnixShell(folder), "found a Unix shell without sh.exe\n");
+}
+
+static void TestLoad(void)
+{
+    static const struct
+    {
+        const char *Text;
+        bool UnixShell;
+        const wchar_t *Default;
+        const wchar_t *First;
+        bool HasShell;
+    } Files[] =
+    {
+        { NULL, true, L"Unix Shell", L"Unix Shell", true },
+        { NULL, false, L"Command Prompt", L"Command Prompt", false },
+        { "{ \"theme\": \"dark\" }", true, L"Command Prompt", L"Command Prompt", true },
+        { "{ \"theme\": \"dark\" }", false, L"Command Prompt", L"Command Prompt", false },
+        { "{ \"profiles\": [ { \"name\": \"Mine\", \"commandline\": \"mine.exe\" } ] }", true, L"Command Prompt", L"Mine", true },
+        { "{ \"defaultProfile\": \"Mine\", \"profiles\": [ { \"name\": \"Mine\", \"commandline\": \"mine.exe\" } ] }", true,
+          L"Mine", L"Mine", true },
+        { "{ \"defaultProfile\": \"Unix Shell\" }", true, L"Unix Shell", L"Command Prompt", true },
+        { "not JSON", true, L"Command Prompt", L"Command Prompt", true },
+    };
+    std::wstring path = Base + L"\\settings.json";
+    std::string text;
+
+    for (size_t i = 0; i < sizeof(Files) / sizeof(Files[0]); i++)
+    {
+        DetectedPrograms found;
+        Settings settings;
+        bool hasShell = false;
+
+        found.UnixShell = Files[i].UnixShell;
+        DeleteFileW(path.c_str());
+        if (Files[i].Text)
+            ok(WriteText(path, Files[i].Text), "%u: cannot write the settings\n", (unsigned)i);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            settings = SettingsStore::LoadFrom(path, found, NULL);
+            ok(settings.DefaultProfile == Files[i].Default, "%u: the default is %ls\n", (unsigned)i, settings.DefaultProfile.c_str());
+            ok(settings.Profiles.front().Name == Files[i].First, "%u: the first profile is %ls\n", (unsigned)i,
+               settings.Profiles.front().Name.c_str());
+            if (Files[i].Text)
+                ok(ReadText(path, text) && text == Files[i].Text, "%u: loading changed the file\n", (unsigned)i);
+            else
+                ok(GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES, "%u: no settings file was created\n", (unsigned)i);
+        }
+        for (const Profile &profile : settings.Profiles)
+            hasShell = hasShell || profile.Name == L"Unix Shell";
+        ok(hasShell == Files[i].HasShell, "%u: Unix Shell is %s\n", (unsigned)i, hasShell ? "listed" : "missing");
+    }
+    DeleteFileW(path.c_str());
+}
+
+static void TestCreate(void)
+{
+    std::wstring folder = Base + L"\\New\\Terminal", path = folder + L"\\settings.json", error;
+    DetectedPrograms none, found;
+    std::string first, second;
+    Settings settings;
+
+    found.UnixShell = true;
+    settings = SettingsStore::LoadFrom(path, found, &error);
+    ok(error.empty(), "creating the file says %ls\n", error.c_str());
+    ok(settings.DefaultProfile == L"Unix Shell", "the default is %ls\n", settings.DefaultProfile.c_str());
+    ok(ReadText(path, first) && !first.empty(), "no settings file was written\n");
+
+    settings = SettingsStore::LoadFrom(path, none, &error);
+    ok(error.empty(), "loading the file says %ls\n", error.c_str());
+    ok(settings.DefaultProfile == L"Unix Shell", "the file holds the default %ls\n", settings.DefaultProfile.c_str());
+    ok(ReadText(path, second) && second == first, "loading changed the file\n");
+
+    settings.DefaultProfile = L"Command Prompt";
+    ok(SettingsStore::WriteTo(path, settings, false) == ERROR_ALREADY_EXISTS, "creating over a file did not fail\n");
+    ok(ReadText(path, second) && second == first, "creating replaced the file\n");
+    ok(CountFiles(folder + L"\\settings.json*") == 1, "a temporary file is left\n");
+
+    ok(SettingsStore::WriteTo(path, settings, true) == ERROR_SUCCESS, "saving failed\n");
+    settings = SettingsStore::LoadFrom(path, found, &error);
+    ok(settings.DefaultProfile == L"Command Prompt", "the saved default is %ls\n", settings.DefaultProfile.c_str());
+    ok(CountFiles(folder + L"\\settings.json*") == 1, "a temporary file is left\n");
+}
+
+static void CheckUnreadable(const std::wstring &path, const char *reason)
+{
+    DetectedPrograms found;
+    std::wstring error;
+    Settings settings;
+
+    found.UnixShell = true;
+    settings = SettingsStore::LoadFrom(path, found, &error);
+    ok(!error.empty(), "%s: no error is reported\n", reason);
+    ok(settings.DefaultProfile == L"Command Prompt", "%s: the default is %ls\n", reason, settings.DefaultProfile.c_str());
+    ok(settings.Profiles.front().Name == L"Command Prompt", "%s: the first profile is %ls\n", reason,
+       settings.Profiles.front().Name.c_str());
+}
+
+static void TestKeepUnreadable(void)
+{
+    std::wstring path = Base + L"\\kept.json", blocked = Base + L"\\blocked";
+    std::string large = "{ \"defaultProfile\": \"Mine\" }", text;
+    HANDLE file;
+    DWORD attributes;
+
+    large.resize(16 * 1024 * 1024 + 1, ' ');
+    ok(WriteText(path, large), "cannot write the large file\n");
+    CheckUnreadable(path, "large file");
+    ok(ReadText(path, text) && text == large, "the large file changed\n");
+
+    ok(WriteText(path, "{ \"defaultProfile\": \"Mine\" }"), "cannot write the locked file\n");
+    file = CreateFileW(path.c_str(), GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    ok(file != INVALID_HANDLE_VALUE, "cannot lock the file\n");
+    if (file != INVALID_HANDLE_VALUE)
+    {
+        CheckUnreadable(path, "locked file");
+        CloseHandle(file);
+    }
+    ok(ReadText(path, text) && text == "{ \"defaultProfile\": \"Mine\" }", "the locked file changed\n");
+    ok(CountFiles(path + L"*") == 1, "a temporary file is left\n");
+
+    ok(DeleteFileW(path.c_str()) && MakeDirectory(path), "cannot create a folder\n");
+    CheckUnreadable(path, "folder");
+    attributes = GetFileAttributesW(path.c_str());
+    ok(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY), "the folder is gone\n");
+
+    ok(WriteText(blocked, "a file"), "cannot write the file\n");
+    CheckUnreadable(blocked + L"\\settings.json", "no folder for a new file");
+    ok(ReadText(blocked, text) && text == "a file", "the file in the way changed\n");
+}
+
+static bool CreateBase(const wchar_t *temp)
+{
+    for (unsigned attempt = 0; attempt < 100; attempt++)
+    {
+        Base = std::wstring(temp) + L"terminal-profiles-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+               std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(attempt);
+        if (CreateDirectoryW(Base.c_str(), NULL))
+            return true;
+        if (GetLastError() != ERROR_ALREADY_EXISTS)
+            break;
+    }
+    return false;
+}
+
 static void TestSchemes(void)
 {
     Settings settings = SettingsStore::Defaults();
@@ -262,12 +503,19 @@ START_TEST(Profiles)
         skip("no temporary folder\n");
         return;
     }
-    Base = std::wstring(temp) + L"terminal-profiles-" + std::to_wstring(GetCurrentProcessId());
-    RemoveTree(Base);
-    ok(MakeDirectory(Base), "cannot create %ls\n", Base.c_str());
+    if (!CreateBase(temp))
+    {
+        ok(FALSE, "cannot create a folder in %ls: error %lu\n", temp, GetLastError());
+        return;
+    }
     TestFindPowerShell();
     TestRoots();
     TestMerge();
+    TestUnixShell();
+    TestUnixShellFiles();
+    TestLoad();
+    TestCreate();
+    TestKeepUnreadable();
     TestSchemes();
     RemoveTree(Base);
 }

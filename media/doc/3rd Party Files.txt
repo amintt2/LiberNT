@@ -207,12 +207,6 @@ Used Version: git commit 3428c5f
 License: MS-PL (https://spdx.org/licenses/MS-PL.html)
 URL: https://github.com/microsoft/Windows-driver-samples/tree/master/storage/class/disk
 
-Title: Universal ATA driver for Windows
-Path: drivers/storage/ide/uniata
-Used Version: 0.47b
-License: BSD-like
-URL: https://alter.org.ua/soft/win/uni_ata/
-
 Title: AC97 Sample Driver
 Path: drivers/wdm/audio/drivers/ac97
 Used Version: git commit 411c271
@@ -232,8 +226,8 @@ License: BSD-3-Clause (https://opensource.org/licenses/BSD-3-Clause)
 URL: https://github.com/coolstar/sklhdaudbus/tree/master
 
 Title: PCI hardware IDs database
-Path: hal/halx86/legacy/bus/pci_classes.ids
-Path: hal/halx86/legacy/bus/pci_vendors.ids
+Path: hal/arch/common/legacy/bus/pci_classes.ids
+Path: hal/arch/common/legacy/bus/pci_vendors.ids
 Used Version: 2026.01.31
 License: GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later.html)
 URL: https://pci-ids.ucw.cz/
@@ -305,13 +299,32 @@ Used Version: 2.4.2 (as bundled in Wine-11.14 libs/fluidsynth)
 License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html)
 URL: https://www.fluidsynth.org/
 
+Title: busybox-w32
+Path: submodules/busybox-w32 (feed)
+Path: base/applications/unixtools
+Used Version: FRP-6354 (5f09fb446adf81d005f0aad9dc47eca19ac3b74c)
+License: GPL-2.0 (https://spdx.org/licenses/GPL-2.0-only.html)
+URL: https://github.com/rmyorston/busybox-w32
+Modifications: none to its files. busybox.exe is a program of its own, built from the Unicode configuration with the changes of base/applications/unixtools/busybox.config. Built into it: busybox_libernt.h, which is included before every file, getopt.c with sdk/lib/crt/misc/getopt.c, sdk/lib/crt/startup/narrow_environment.c and the startup code of msvcrtex
+Source: installed beside the program as UnixTools/busybox-w32-source.tar.xz, with the configuration, these files and the build scripts; the licence as UnixTools/busybox-LICENSE.txt
+
 Title: bzip2
 Path: submodules/bzip2 (feed)
 Path: sdk/lib/3rdparty/bzip2
-Used Version: 1.0.8 (git tag bzip2-1.0.8)
+Used Version: 1.0.8 (git tag bzip2-1.0.8, 6a8690fc8d26c815e798c588f796eabe9d684cf0)
 License: bzip2-1.0.6 (https://spdx.org/licenses/bzip2-1.0.6.html)
 URL: https://sourceware.org/bzip2/
-Modifications: none; only the library sources are built, with BZ_NO_STDIO, for the RDP server to unpack the OpenH264 binary Cisco publishes as .bz2
+Modifications: none; only the library sources are built, with BZ_NO_STDIO, for the RDP server to unpack the OpenH264 binary Cisco publishes as .bz2, and for tar.exe
+Notices: installed as system32/licenses/tar.txt with tar.exe
+
+Title: curl
+Path: submodules/curl (feed)
+Path: base/applications/cmdutils/curl
+Used Version: 8.24.0 (git tag curl-8_24_0, e84766b621302deca6061aa5687a24e73bfaabbe)
+License: curl (https://spdx.org/licenses/curl.html)
+URL: https://curl.se/
+Modifications: none; only curl.exe and the static libcurl it links are built, with Schannel, SSPI, WinIDN and zlib
+Notices: installed as system32/licenses/curl.txt
 
 Title: FreeRDP
 Path: submodules/freerdp (feed)
@@ -375,6 +388,33 @@ Used Version: 2.6.0 (git tag v2.6.0)
 License: BSD-2-Clause (https://spdx.org/licenses/BSD-2-Clause.html)
 URL: https://github.com/cisco/openh264
 Modifications: none. Only the codec/api/wels headers are used, by the FreeRDP OpenH264 backend that loads openh264.dll at run time; the codec itself is Cisco's binary, downloaded at run time when the user turns it on
+
+Title: libarchive
+Path: submodules/libarchive (feed)
+Path: base/applications/cmdutils/tar
+Used Version: 3.8.12 (git tag v3.8.12, 68acf70c1fb6e490e45bbd0c29590945c29a069d)
+License: BSD-2-Clause (https://spdx.org/licenses/BSD-2-Clause.html)
+URL: https://libarchive.org/
+Modifications: none; only bsdtar, installed as tar.exe, and the static library it links are built
+Notices: installed as system32/licenses/tar.txt with tar.exe
+
+Title: XZ Utils (liblzma)
+Path: submodules/xz (feed)
+Path: base/applications/cmdutils/tar
+Used Version: 5.8.5 (git tag v5.8.5, 4ff438ec456af147cd881dc2e168c7d555ef5b51)
+License: 0BSD (https://spdx.org/licenses/0BSD.html)
+URL: https://tukaani.org/xz/
+Modifications: none; only liblzma is built, for tar.exe
+Notices: installed as system32/licenses/tar.txt with tar.exe
+
+Title: Zstandard (compressor)
+Path: submodules/zstd (feed)
+Path: base/applications/cmdutils/tar
+Used Version: 1.5.7 (git tag v1.5.7, f8745da6ff1ad1e7bab384bd1f9d742439278e99)
+License: BSD-3-Clause (https://spdx.org/licenses/BSD-3-Clause.html)
+URL: https://github.com/facebook/zstd
+Modifications: none; only the library is built, for tar.exe
+Notices: installed as system32/licenses/tar.txt with tar.exe
 
 Title: OpenSSL
 Path: submodules/openssl (feed)
@@ -528,3 +568,86 @@ Used Version: git commit b9d852d0c2
 License: MIT (https://spdx.org/licenses/MIT.html)
 URL: https://github.com/microsoft/fluentui-system-icons
 Modifications: media/fonts/segmdl2.py puts the icons listed in media/fonts/segmdl2.map at the codes of the Windows symbol font, without the padding around them
+
+Title: FatFs
+Path: sdk/lib/3rdparty/fatfs
+Used Version: R0.16 with patch 2
+License: BSD-1-Clause (https://spdx.org/licenses/BSD-1-Clause.html)
+URL: http://elm-chan.org/fsw/ff/
+
+Title: FAudio
+Path: sdk/lib/3rdparty/faudio
+Used Version: 24.10, from Wine 10.0
+License: Zlib (https://spdx.org/licenses/Zlib.html)
+URL: https://github.com/FNA-XNA/FAudio
+
+Title: OpenLDAP libraries
+Path: sdk/lib/3rdparty/ldap
+Used Version: from Wine 11.14
+License: OLDAP-2.8 (https://spdx.org/licenses/OLDAP-2.8.html)
+URL: https://www.openldap.org/
+
+Title: libgsm
+Path: sdk/lib/3rdparty/libgsm
+Used Version: from Wine 11.14
+License: TU-Berlin-2.0 (https://spdx.org/licenses/TU-Berlin-2.0.html)
+URL: http://www.quut.com/gsm/
+
+Title: Wine support libraries
+Path: sdk/lib/3rdparty/libwine
+Path: sdk/lib/3rdparty/strmbase
+Used Version: see /media/doc/WINESYNC.txt
+License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html)
+URL: https://www.winehq.org/
+
+Title: LZMA SDK
+Path: sdk/lib/3rdparty/lzma
+Used Version: 19.00
+License: public domain
+URL: https://www.7-zip.org/sdk.html
+
+Title: SymCrypt
+Path: sdk/lib/3rdparty/symcrypt
+Used Version: 103.11.0, from Wine 11.14
+License: MIT (https://spdx.org/licenses/MIT.html)
+URL: https://github.com/microsoft/SymCrypt
+
+Title: vkd3d
+Path: sdk/lib/3rdparty/vkd3d
+Used Version: 2.0, from Wine 11.14
+License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html)
+URL: https://gitlab.winehq.org/wine/vkd3d
+
+Title: wimlib
+Path: sdk/lib/3rdparty/wimlib
+Used Version: 1.14.5
+License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html) or GPL-3.0-or-later
+URL: https://wimlib.net/
+
+Title: DirectX Shader Compiler (dxilconv)
+Path: submodules/dxc (feed)
+Used Version: 1.10.2605.37
+License: NCSA (https://spdx.org/licenses/NCSA.html)
+URL: https://github.com/microsoft/DirectXShaderCompiler
+Modifications: submodules/dxc-reactos-sdk.patch is applied at build time; only dxilconv is built
+
+Title: FEX
+Path: submodules/fex-arm64ec (feed)
+Used Version: branch main-ros
+License: MIT (https://spdx.org/licenses/MIT.html), and the licences of the libraries in External
+URL: https://github.com/LiberNT/FEX
+Modifications: a fork
+
+Title: FFmpeg
+Path: submodules/ffmpeg (feed)
+Used Version: 8.1.3 (git tag n8.1.3)
+License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html)
+URL: https://github.com/FFmpeg/FFmpeg
+Modifications: none; configured for LGPL use only. The second stage of setup downloads the binaries
+
+Title: Mesa
+Path: submodules/mesa (feed)
+Used Version: branch ros-dev
+License: MIT (https://spdx.org/licenses/MIT.html), and the licences in its folder licenses
+URL: https://github.com/LiberNT/libernt-mesa
+Modifications: a fork
