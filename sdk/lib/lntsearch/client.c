@@ -31,13 +31,21 @@ IsServedBySystem(HANDLE Pipe)
 DWORD
 SearchFilesConnect(HANDLE *Pipe)
 {
-    DWORD Mode = PIPE_READMODE_MESSAGE, Error;
+    DWORD Mode = PIPE_READMODE_MESSAGE, Error, i;
 
-    /* The service opens the folders as this user, so it needs more than the name of the user */
-    *Pipe = CreateFileW(SEARCH_FILES_PIPE, SEARCH_FILES_ACCESS, 0, NULL, OPEN_EXISTING,
-                        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION | SECURITY_EFFECTIVE_ONLY, NULL);
-    if (*Pipe == INVALID_HANDLE_VALUE)
-        return GetLastError();
+    for (i = 1;; i++)
+    {
+        /* The service opens the folders as this user, so it needs more than the name of the user */
+        *Pipe = CreateFileW(SEARCH_FILES_PIPE, SEARCH_FILES_ACCESS, 0, NULL, OPEN_EXISTING,
+                            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION | SECURITY_EFFECTIVE_ONLY, NULL);
+        if (*Pipe != INVALID_HANDLE_VALUE)
+            break;
+        Error = GetLastError();
+        if (Error != ERROR_PIPE_BUSY || i == CONNECT_TRIES)
+            return Error;
+        /* After every connection the pipe is busy until the service waits for the next one */
+        WaitNamedPipeW(SEARCH_FILES_PIPE, CONNECT_PAUSE_MS);
+    }
     if (!IsServedBySystem(*Pipe))
         Error = ERROR_ACCESS_DENIED;
     else if (!SetNamedPipeHandleState(*Pipe, &Mode, NULL, NULL))

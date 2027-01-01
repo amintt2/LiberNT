@@ -16,6 +16,7 @@ extern "C" {
 
 #define SEARCH_FILES_SERVICE L"LntIndex"
 #define SEARCH_FILES_PIPE L"\\\\.\\pipe\\LiberNT.Search"
+#define SEARCH_FILES_INSTANCES 9
 #define SEARCH_FILES_VERSION 1
 #define SEARCH_FILES_MAX 32
 #define SEARCH_FILES_REPLY_BYTES 0x10000
