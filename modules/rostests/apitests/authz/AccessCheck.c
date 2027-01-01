@@ -307,6 +307,7 @@ static void TestLocalAttributes(HANDLE Token, AUTHZ_CLIENT_CONTEXT_HANDLE Contex
     AUTHZ_SECURITY_ATTRIBUTE_V1 Attribute = {L"ApitestLevel", AUTHZ_SECURITY_ATTRIBUTE_TYPE_UINT64, 0, 0, 1};
     AUTHZ_SECURITY_ATTRIBUTES_INFORMATION Information = {AUTHZ_SECURITY_ATTRIBUTES_INFORMATION_VERSION_V1, 0, 1};
     PAUTHZ_SECURITY_ATTRIBUTES_INFORMATION Back;
+    PSECURITY_DESCRIPTOR Sd;
     PULONG Own;
     DWORD Size = 0;
 
@@ -323,6 +324,14 @@ static void TestLocalAttributes(HANDLE Token, AUTHZ_CLIENT_CONTEXT_HANDLE Contex
         ok(Back->AttributeCount == Own[1], "%lu attributes, the token has %lu\n", Back->AttributeCount, Own[1]);
     free(Back);
     free(Own);
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(XA;;0x4;;;WD;(Exists ApitestLevel))",
+                                                              SDDL_REVISION_1, &Sd, NULL))
+    {
+        skip("conditions cannot be written as text: %lu\n", GetLastError());
+        return;
+    }
+    LocalFree(Sd);
 
     CHECK(Context, L"O:SYG:SYD:(XA;;0x4;;;WD;(Exists ApitestLevel))", 4, ERROR_ACCESS_DENIED, 0);
     CHECK(Context, L"O:SYG:SYD:(XA;;0x4;;;WD;(Not_Exists ApitestLevel))", 4, ERROR_SUCCESS, 4);
