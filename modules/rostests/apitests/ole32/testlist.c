@@ -25,6 +25,7 @@ extern void func_ProxyThunks(void);
 extern void func_ServerEndpoint(void);
 extern void func_ServerSecurity(void);
 extern void func_ServiceActivation(void);
+extern void func_UserMarshalBounds(void);
 extern void func_MtaCallTeardown(void);
 extern void func_ObjectCollectionMta(void);
 const struct test winetest_testlist[] =
@@ -54,5 +55,6 @@ const struct test winetest_testlist[] =
     { "ServerEndpoint", func_ServerEndpoint },
     { "ServerSecurity", func_ServerSecurity },
     { "ServiceActivation", func_ServiceActivation },
+    { "UserMarshalBounds", func_UserMarshalBounds },
     { 0, 0 }
 };
