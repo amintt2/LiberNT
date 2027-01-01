@@ -329,30 +329,37 @@ static BOOL remove_stale_records(void)
     return removed;
 }
 
-HANDLE reactos_audio_session_create_watch(void)
+/* Only an event with one of the names hears of the changes that other processes make */
+HRESULT reactos_audio_session_create_watch(HANDLE *event)
 {
     SECURITY_ATTRIBUTES attributes = { sizeof(attributes) };
+    DWORD error = ERROR_SUCCESS;
     WCHAR name[104];
-    HANDLE event = NULL;
+    HRESULT hr;
     UINT32 i;
 
-    if (FAILED(ensure_registry()) ||
-        !ConvertStringSecurityDescriptorToSecurityDescriptorW(registry_sddl, SDDL_REVISION_1,
+    *event = NULL;
+    if (FAILED(hr = ensure_registry()))
+        return hr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(registry_sddl, SDDL_REVISION_1,
                                                               &attributes.lpSecurityDescriptor, NULL))
-        return NULL;
-    for (i = 0; i < SESSION_WATCHER_CAPACITY && !event; ++i)
+        return HRESULT_FROM_WIN32(GetLastError());
+    for (i = 0; i < SESSION_WATCHER_CAPACITY && !*event; ++i)
     {
         get_watcher_name(i, name, ARRAYSIZE(name));
         SetLastError(ERROR_SUCCESS);
-        event = CreateEventW(&attributes, FALSE, FALSE, name);
-        if (event && GetLastError() == ERROR_ALREADY_EXISTS)
+        *event = CreateEventW(&attributes, FALSE, FALSE, name);
+        error = GetLastError();
+        if (*event && error == ERROR_ALREADY_EXISTS)
         {
-            CloseHandle(event);
-            event = NULL;
+            CloseHandle(*event);
+            *event = NULL;
         }
     }
     LocalFree(attributes.lpSecurityDescriptor);
-    return event;
+    if (*event)
+        return S_OK;
+    return HRESULT_FROM_WIN32(error == ERROR_ALREADY_EXISTS ? ERROR_NO_SYSTEM_RESOURCES : error);
 }
 
 HRESULT reactos_audio_session_remove_ended(void)

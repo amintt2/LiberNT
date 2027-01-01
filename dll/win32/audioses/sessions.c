@@ -94,7 +94,14 @@ struct watched_session
     struct watched_session *next;
     struct reactos_audio_session_id id;
     struct reactos_audio_session_snapshot snapshot;
-    BOOL listed;
+    BOOL listed, told;
+};
+
+/* The clients that wait for a new session at the moment when it is found */
+struct creation_targets
+{
+    UINT count;
+    IAudioSessionNotification *clients[ANYSIZE_ARRAY];
 };
 
 /* What a round found out, to tell the programs when no lock is held */
@@ -102,7 +109,8 @@ struct watch_report
 {
     struct watch_report *next;
     struct audio_session *session;
-    BOOL made, renamed, new_icon, new_state;
+    struct creation_targets *targets;
+    BOOL renamed, new_icon, new_state;
     struct reactos_audio_session_snapshot snapshot;
 };
 
@@ -129,7 +137,7 @@ static HANDLE watch_event;
 static BOOL watch_running;
 
 static void wake_watch(void);
-static void watch_session(struct audio_session *session);
+static HRESULT add_event_client(struct audio_session *session, struct event_client *client);
 
 static HRESULT copy_text(const WCHAR *text, WCHAR **copy)
 {
@@ -392,6 +400,7 @@ static HRESULT WINAPI control_RegisterAudioSessionNotification(IAudioSessionCont
 {
     struct audio_session *session = session_from_control(iface);
     struct event_client *client;
+    HRESULT hr;
 
     if (!events)
         return E_POINTER;
@@ -399,12 +408,12 @@ static HRESULT WINAPI control_RegisterAudioSessionNotification(IAudioSessionCont
         return E_OUTOFMEMORY;
     client->events = events;
     IAudioSessionEvents_AddRef(events);
-    AcquireSRWLockExclusive(&sessions_lock);
-    client->next = session->clients;
-    session->clients = client;
-    ReleaseSRWLockExclusive(&sessions_lock);
-    watch_session(session);
-    return S_OK;
+    if (FAILED(hr = add_event_client(session, client)))
+    {
+        IAudioSessionEvents_Release(events);
+        free(client);
+    }
+    return hr;
 }
 
 static HRESULT WINAPI control_UnregisterAudioSessionNotification(IAudioSessionControl2 *iface, IAudioSessionEvents *events)
@@ -932,13 +941,13 @@ HRESULT session_get_stream_control(struct audio_session *session, IUnknown *owne
     return hr;
 }
 
-static void report_new_session(struct audio_session *session)
+/* NULL if nobody waits. tell_created ends the references. */
+static struct creation_targets *find_creation_targets(IMMDevice *device)
 {
-    IAudioSessionNotification **targets = NULL;
-    IAudioSessionControl *control = NULL;
+    struct creation_targets *targets = NULL;
     struct session_manager *manager;
     struct creation_client *client;
-    UINT count = 0, i = 0;
+    UINT count = 0;
 
     AcquireSRWLockShared(&sessions_lock);
     for (manager = managers; manager; manager = manager->next)
@@ -946,28 +955,38 @@ static void report_new_session(struct audio_session *session)
         for (client = manager->clients; client; client = client->next)
             count++;
     }
-    if (count && (targets = malloc(count * sizeof(*targets))))
+    if (count && (targets = malloc(FIELD_OFFSET(struct creation_targets, clients[count]))))
     {
+        targets->count = 0;
         for (manager = managers; manager; manager = manager->next)
         {
-            if (!same_device(manager->device, session->device))
+            if (!same_device(manager->device, device))
                 continue;
             for (client = manager->clients; client; client = client->next)
             {
-                targets[i] = client->notification;
-                IAudioSessionNotification_AddRef(targets[i]);
-                i++;
+                IAudioSessionNotification_AddRef(client->notification);
+                targets->clients[targets->count++] = client->notification;
             }
         }
     }
     ReleaseSRWLockShared(&sessions_lock);
-    if (i)
+    return targets;
+}
+
+static void tell_created(struct audio_session *session, struct creation_targets *targets)
+{
+    IAudioSessionControl *control = NULL;
+    UINT i;
+
+    if (!targets)
+        return;
+    if (targets->count)
         session_get_control(session, &IID_IAudioSessionControl, (void **)&control);
-    while (i--)
+    for (i = 0; i < targets->count; i++)
     {
         if (control)
-            IAudioSessionNotification_OnSessionCreated(targets[i], control);
-        IAudioSessionNotification_Release(targets[i]);
+            IAudioSessionNotification_OnSessionCreated(targets->clients[i], control);
+        IAudioSessionNotification_Release(targets->clients[i]);
     }
     if (control)
         IAudioSessionControl_Release(control);
@@ -986,7 +1005,7 @@ HRESULT session_open(IMMDevice *device, const GUID *guid, UINT32 channels, DWORD
         FAILED(hr = get_session(device, &id, session, &created)))
         return hr;
     if (created)
-        report_new_session(*session);
+        tell_created(*session, find_creation_targets((*session)->device));
     return S_OK;
 }
 
@@ -1086,21 +1105,24 @@ static struct watched_session *find_watched(const struct reactos_audio_session_i
     return item;
 }
 
-static struct watched_session *add_watched(const struct reactos_audio_session_id *id)
+static HRESULT add_watched(const struct reactos_audio_session_id *id, struct watched_session **result)
 {
     struct watched_session *item = calloc(1, sizeof(*item));
+    HRESULT hr;
 
+    *result = NULL;
     if (!item)
-        return NULL;
+        return E_OUTOFMEMORY;
     item->id = *id;
-    if (FAILED(reactos_audio_session_read(id, 0, &item->snapshot)))
+    if (FAILED(hr = reactos_audio_session_read(id, 0, &item->snapshot)))
     {
         free(item);
-        return NULL;
+        return hr;
     }
     item->next = watched;
     watched = item;
-    return item;
+    *result = item;
+    return S_OK;
 }
 
 /* Finds the object of a session that somebody listens to */
@@ -1122,22 +1144,32 @@ static struct audio_session *find_listened(const struct reactos_audio_session_id
     return session;
 }
 
-static struct watch_report *add_report(struct watch_report **reports, struct audio_session *session,
-                                       const struct reactos_audio_session_snapshot *snapshot)
+/* The caller holds watch_lock, which the last release of a session takes: nothing may fail once it has a reference */
+static void add_report(struct watch_report **reports, struct watch_report *report, struct audio_session *session,
+                       const struct reactos_audio_session_snapshot *snapshot)
 {
-    struct watch_report *report = calloc(1, sizeof(*report));
-
-    if (!report)
-    {
-        session_release(session);
-        return NULL;
-    }
     report->session = session;
     report->snapshot = *snapshot;
     while (*reports)
         reports = &(*reports)->next;
     *reports = report;
-    return report;
+}
+
+static void report_creation(IMMDevice *device, const struct watched_session *item, struct watch_report **reports)
+{
+    struct watch_report *report = calloc(1, sizeof(*report));
+    struct audio_session *session;
+    BOOL created;
+
+    if (!report)
+        return;
+    if (FAILED(get_session(device, &item->id, &session, &created)))
+    {
+        free(report);
+        return;
+    }
+    report->targets = find_creation_targets(device);
+    add_report(reports, report, session, &item->snapshot);
 }
 
 /* The devices whose new sessions somebody waits for. The caller releases them. */
@@ -1168,10 +1200,8 @@ static UINT get_watched_devices(IMMDevice ***devices)
 static BOOL list_sessions(IMMDevice *device, BOOL tell, struct watch_report **reports)
 {
     struct reactos_audio_session_id *ids = NULL;
-    struct audio_session *session;
     struct watched_session *item;
-    struct watch_report *report;
-    BOOL added = FALSE, created;
+    BOOL added = FALSE;
     int count = 0, i;
 
     if (FAILED(reactos_audio_session_enumerate(device, &ids, &count)))
@@ -1180,15 +1210,14 @@ static BOOL list_sessions(IMMDevice *device, BOOL tell, struct watch_report **re
     {
         if (!(item = find_watched(&ids[i])))
         {
-            if (!(item = add_watched(&ids[i])))
+            if (FAILED(add_watched(&ids[i], &item)))
                 continue;
             added = TRUE;
-            /* session_open reports the sessions of this process */
-            if (tell && is_foreign(&item->snapshot) &&
-                SUCCEEDED(get_session(device, &ids[i], &session, &created)) &&
-                (report = add_report(reports, session, &item->snapshot)))
-                report->made = TRUE;
         }
+        /* session_open reports the sessions of this process */
+        if (!item->told && tell && is_foreign(&item->snapshot))
+            report_creation(device, item, reports);
+        item->told = TRUE;
         item->listed = TRUE;
     }
     free(ids);
@@ -1205,9 +1234,14 @@ static void compare_session(struct watched_session *item, const struct reactos_a
     struct watch_report *report;
 
     item->snapshot = *now;
-    if ((!renamed && !new_icon && !new_state) || !is_foreign(now) ||
-        !(session = find_listened(&item->id, TRUE)) || !(report = add_report(reports, session, now)))
+    if ((!renamed && !new_icon && !new_state) || !is_foreign(now) || !(report = calloc(1, sizeof(*report))))
         return;
+    if (!(session = find_listened(&item->id, TRUE)))
+    {
+        free(report);
+        return;
+    }
+    add_report(reports, report, session, now);
     report->renamed = renamed;
     report->new_icon = new_icon;
     report->new_state = new_state;
@@ -1269,8 +1303,7 @@ static void send_reports(struct watch_report *report)
         next = report->next;
         ZeroMemory(&event, sizeof(event));
         event.context = &GUID_NULL;
-        if (report->made)
-            report_new_session(report->session);
+        tell_created(report->session, report->targets);
         if (report->renamed)
         {
             event.kind = NAME_CHANGED;
@@ -1386,19 +1419,19 @@ static DWORD WINAPI watch_thread(void *module)
 }
 
 /* The caller holds watch_lock */
-static void start_watch(void)
+static HRESULT start_watch(void)
 {
     HMODULE module;
     HANDLE thread;
+    HRESULT hr;
 
     if (watch_running)
     {
         SetEvent(watch_event);
-        return;
+        return S_OK;
     }
-    if (!(watch_event = reactos_audio_session_create_watch()) &&
-        !(watch_event = CreateEventW(NULL, FALSE, FALSE, NULL)))
-        return;
+    if (FAILED(hr = reactos_audio_session_create_watch(&watch_event)))
+        return hr;
     /* The thread keeps the library in the process */
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)watch_thread, &module))
     {
@@ -1406,11 +1439,15 @@ static void start_watch(void)
         {
             CloseHandle(thread);
             watch_running = TRUE;
-            return;
+            return S_OK;
         }
+        hr = HRESULT_FROM_WIN32(GetLastError());
         FreeLibrary(module);
     }
+    else
+        hr = HRESULT_FROM_WIN32(GetLastError());
     stop_watch();
+    return hr;
 }
 
 static void wake_watch(void)
@@ -1421,16 +1458,43 @@ static void wake_watch(void)
     ReleaseSRWLockShared(&watch_lock);
 }
 
-static void watch_session(struct audio_session *session)
+static void link_event_client(struct audio_session *session, struct event_client *client)
+{
+    AcquireSRWLockExclusive(&sessions_lock);
+    client->next = session->clients;
+    session->clients = client;
+    ReleaseSRWLockExclusive(&sessions_lock);
+}
+
+/* A session of another process needs the watcher, one that is over does not */
+static HRESULT add_event_client(struct audio_session *session, struct event_client *client)
 {
     struct reactos_audio_session_snapshot snapshot;
+    struct watched_session *item, *added = NULL;
+    HRESULT hr = S_OK;
 
     if (FAILED(reactos_audio_session_read(&session->id, 0, &snapshot)) || !is_foreign(&snapshot))
-        return;
+    {
+        link_event_client(session, client);
+        return S_OK;
+    }
     AcquireSRWLockExclusive(&watch_lock);
-    if (find_watched(&session->id) || add_watched(&session->id))
-        start_watch();
+    if (!(item = find_watched(&session->id)))
+    {
+        hr = add_watched(&session->id, &added);
+        item = added;
+    }
+    if (item && FAILED(hr = start_watch()) && added)
+    {
+        watched = added->next;
+        free(added);
+    }
+    if (hr == AUDCLNT_E_DEVICE_INVALIDATED)
+        hr = S_OK;
+    if (SUCCEEDED(hr))
+        link_event_client(session, client);
     ReleaseSRWLockExclusive(&watch_lock);
+    return hr;
 }
 
 static struct session_list *list_from_interface(IAudioSessionEnumerator *iface)
@@ -1625,6 +1689,7 @@ static HRESULT WINAPI manager_RegisterSessionNotification(IAudioSessionManager2 
     struct session_manager *manager = manager_from_interface(iface);
     struct watch_report *reports = NULL;
     struct creation_client *client;
+    HRESULT hr;
 
     if (!notification)
         return E_POINTER;
@@ -1634,12 +1699,18 @@ static HRESULT WINAPI manager_RegisterSessionNotification(IAudioSessionManager2 
     IAudioSessionNotification_AddRef(notification);
     /* The sessions that exist now are not new to this client */
     AcquireSRWLockExclusive(&watch_lock);
+    if (FAILED(hr = start_watch()))
+    {
+        ReleaseSRWLockExclusive(&watch_lock);
+        IAudioSessionNotification_Release(notification);
+        free(client);
+        return hr;
+    }
     look_at_sessions(manager->device, &reports);
     AcquireSRWLockExclusive(&sessions_lock);
     client->next = manager->clients;
     manager->clients = client;
     ReleaseSRWLockExclusive(&sessions_lock);
-    start_watch();
     ReleaseSRWLockExclusive(&watch_lock);
     send_reports(reports);
     return S_OK;

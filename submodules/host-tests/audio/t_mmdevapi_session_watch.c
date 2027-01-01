@@ -6,8 +6,12 @@
  */
 
 #include <stdlib.h>
+
+static void *test_calloc(size_t count, size_t size);
+#define calloc test_calloc
 #include "dll/win32/audioses/reactos_session.c"
 #include "dll/win32/audioses/sessions.c"
+#undef calloc
 #include <hostcheck.h>
 
 #define THIS_PROCESS 1
@@ -29,9 +33,35 @@ static BOOL ended[PROCESSES];
 static int processes_open, threads, locks_held, module_references;
 static DWORD last_error, current_process = THIS_PROCESS;
 
-static int made, names, states;
+static int names, states;
+static BOOL no_thread, no_module, other_thread, entry_skipped;
+static IAudioSessionControl *released_meanwhile;
+static size_t failing_size;
+static int calls_before_failure;
 static AudioSessionState last_state;
 static WCHAR last_name[128];
+
+struct fake_client
+{
+    IAudioSessionNotification iface;
+    int made, references;
+};
+
+/* Memory runs out, and another thread gives its control back at this moment */
+static void *test_calloc(size_t count, size_t size)
+{
+    if (size != failing_size || calls_before_failure-- > 0)
+        return calloc(count, size);
+    failing_size = calls_before_failure = 0;
+    if (released_meanwhile)
+    {
+        other_thread = TRUE;
+        IAudioSessionControl_Release(released_meanwhile);
+        other_thread = FALSE;
+        released_meanwhile = NULL;
+    }
+    return NULL;
+}
 
 static size_t length(const WCHAR *text)
 {
@@ -93,6 +123,11 @@ HRESULT WINAPI CoCreateGuid(GUID *guid)
 
 BOOL WINAPI GetModuleHandleExW(DWORD flags, LPCWSTR name, HMODULE *module)
 {
+    if (no_module)
+    {
+        last_error = ERROR_MOD_NOT_FOUND;
+        return FALSE;
+    }
     *module = (HMODULE)1;
     module_references++;
     return TRUE;
@@ -101,6 +136,12 @@ BOOL WINAPI GetModuleHandleExW(DWORD flags, LPCWSTR name, HMODULE *module)
 /* The locks are not recursive: a second entry is a deadlock */
 void WINAPI AcquireSRWLockExclusive(PSRWLOCK lock)
 {
+    if (lock->Ptr && other_thread)
+    {
+        /* The other thread waits until the lock is free */
+        entry_skipped = TRUE;
+        return;
+    }
     if (lock->Ptr)
         abort();
     lock->Ptr = (PVOID)1;
@@ -109,6 +150,11 @@ void WINAPI AcquireSRWLockExclusive(PSRWLOCK lock)
 
 void WINAPI ReleaseSRWLockExclusive(PSRWLOCK lock)
 {
+    if (entry_skipped)
+    {
+        entry_skipped = FALSE;
+        return;
+    }
     lock->Ptr = NULL;
     locks_held--;
 }
@@ -188,6 +234,11 @@ BOOL WINAPI GetProcessTimes(HANDLE process, LPFILETIME created, LPFILETIME left,
 HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES attributes, SIZE_T size, LPTHREAD_START_ROUTINE start,
                            LPVOID parameter, DWORD flags, LPDWORD id)
 {
+    if (no_thread)
+    {
+        last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
     threads++;
     return (HANDLE)2;
 }
@@ -245,12 +296,23 @@ static ULONG WINAPI device_reference(IMMDevice *device) { return 1; }
 static HRESULT WINAPI on_created(IAudioSessionNotification *iface, IAudioSessionControl *control)
 {
     HOST_CHECK(!locks_held && control);
-    made++;
+    CONTAINING_RECORD(iface, struct fake_client, iface)->made++;
     return S_OK;
 }
 
-static ULONG WINAPI on_created_reference(IAudioSessionNotification *iface) { return 1; }
-static ULONG WINAPI on_event_reference(IAudioSessionEvents *iface) { return 1; }
+static ULONG WINAPI on_created_add(IAudioSessionNotification *iface)
+{
+    return ++CONTAINING_RECORD(iface, struct fake_client, iface)->references;
+}
+
+static ULONG WINAPI on_created_release(IAudioSessionNotification *iface)
+{
+    return --CONTAINING_RECORD(iface, struct fake_client, iface)->references;
+}
+
+static int event_references;
+static ULONG WINAPI on_event_add(IAudioSessionEvents *iface) { return ++event_references; }
+static ULONG WINAPI on_event_release(IAudioSessionEvents *iface) { return --event_references; }
 
 static HRESULT WINAPI on_name(IAudioSessionEvents *iface, LPCWSTR name, LPCGUID context)
 {
@@ -267,6 +329,12 @@ static HRESULT WINAPI on_state(IAudioSessionEvents *iface, AudioSessionState sta
     last_state = state;
     return S_OK;
 }
+
+static IAudioSessionNotificationVtbl notification_methods =
+    { .AddRef = on_created_add, .Release = on_created_release, .OnSessionCreated = on_created };
+static IAudioSessionEventsVtbl event_methods =
+    { .AddRef = on_event_add, .Release = on_event_release,
+      .OnDisplayNameChanged = on_name, .OnStateChanged = on_state };
 
 static IMMDeviceVtbl device_methods =
     { .GetId = device_get_id, .AddRef = device_reference, .Release = device_reference };
@@ -323,22 +391,39 @@ static DWORD count_waits(void)
 static void test_names(void)
 {
     HANDLE watchers[SESSION_WATCHER_CAPACITY], again;
+    struct fake_client client = { { &notification_methods } };
+    IAudioSessionEvents listener = { &event_methods };
+    IAudioSessionManager2 *manager;
+    IAudioSessionControl *control;
+    struct audio_session *session;
     struct reactos_audio_session_id id;
     int i;
 
     for (i = 0; i < SESSION_WATCHER_CAPACITY; i++)
     {
-        watchers[i] = reactos_audio_session_create_watch();
+        HOST_CHECK(reactos_audio_session_create_watch(&watchers[i]) == S_OK);
         HOST_CHECK(watchers[i] != NULL && ((struct fake_event *)watchers[i])->handles == 1);
     }
-    HOST_CHECK(reactos_audio_session_create_watch() == NULL);
+    HOST_CHECK(reactos_audio_session_create_watch(&again) == HRESULT_FROM_WIN32(ERROR_NO_SYSTEM_RESOURCES) && !again);
     id = make_foreign(5, 1);
     for (i = 0; i < SESSION_WATCHER_CAPACITY; i++)
         HOST_CHECK(((struct fake_event *)watchers[i])->sets == 1 && ((struct fake_event *)watchers[i])->handles == 1);
 
+    /* No name is left: a registration that would hear nothing fails and leaves nothing behind */
+    HOST_CHECK(AudioSessionManager_Create(&device, &manager) == S_OK);
+    HOST_CHECK(FAILED(IAudioSessionManager2_RegisterSessionNotification(manager, &client.iface)));
+    HOST_CHECK(!client.references && !threads && !watch_event && !watched);
+    HOST_CHECK(IAudioSessionManager2_UnregisterSessionNotification(manager, &client.iface) == E_NOTFOUND);
+    IAudioSessionManager2_Release(manager);
+    HOST_CHECK(get_session(&device, &id, &session, &(BOOL){ 0 }) == S_OK);
+    HOST_CHECK(session_get_control(session, &IID_IAudioSessionControl, (void **)&control) == S_OK);
+    session_release(session);
+    HOST_CHECK(FAILED(IAudioSessionControl_RegisterAudioSessionNotification(control, &listener)));
+    HOST_CHECK(!event_references && !threads && !watch_event && !watched && !session->clients);
+    IAudioSessionControl_Release(control);
+
     CloseHandle(watchers[4]);
-    again = reactos_audio_session_create_watch();
-    HOST_CHECK(again == watchers[4]);
+    HOST_CHECK(reactos_audio_session_create_watch(&again) == S_OK && again == watchers[4]);
 
     i = all_sets();
     make_foreign(5, 1);
@@ -359,13 +444,8 @@ static void test_names(void)
 
 static void test_reports(void)
 {
-    static IAudioSessionNotificationVtbl notification_methods =
-        { .AddRef = on_created_reference, .Release = on_created_reference, .OnSessionCreated = on_created };
-    static IAudioSessionEventsVtbl event_methods =
-        { .AddRef = on_event_reference, .Release = on_event_reference,
-          .OnDisplayNameChanged = on_name, .OnStateChanged = on_state };
     static const WCHAR name[] = { 'n', 'e', 'w', 0 };
-    IAudioSessionNotification notification = { &notification_methods }, second = { &notification_methods };
+    struct fake_client first = { { &notification_methods } }, second = { { &notification_methods } };
     IAudioSessionEvents listener = { &event_methods };
     IAudioSessionControl *control, *own;
     IAudioSessionManager2 *manager, *other;
@@ -378,33 +458,48 @@ static void test_reports(void)
     old = make_foreign(5, 1);
     HOST_CHECK(AudioSessionManager_Create(&device, &manager) == S_OK);
     HOST_CHECK(AudioSessionManager_Create(&device, &other) == S_OK);
-    HOST_CHECK(IAudioSessionManager2_RegisterSessionNotification(manager, &notification) == S_OK);
-    HOST_CHECK(threads == 1 && !made);
-    HOST_CHECK(run_round(&waits) && !made);
+    HOST_CHECK(IAudioSessionManager2_RegisterSessionNotification(manager, &first.iface) == S_OK);
+    HOST_CHECK(threads == 1 && !first.made);
+    HOST_CHECK(run_round(&waits) && !first.made);
     HOST_CHECK(count_waits() == 2);
 
     /* A program starts */
     id = make_foreign(6, 1);
     HOST_CHECK(watch_event && ((struct fake_event *)watch_event)->sets);
-    HOST_CHECK(run_round(&waits) && made == 1);
-    HOST_CHECK(run_round(&waits) && made == 1);
+    HOST_CHECK(run_round(&waits) && first.made == 1);
+    HOST_CHECK(run_round(&waits) && first.made == 1);
     HOST_CHECK(count_waits() == 3);
     make_foreign(6, 2);
-    HOST_CHECK(run_round(&waits) && made == 2);
+    HOST_CHECK(run_round(&waits) && first.made == 2);
     HOST_CHECK(count_waits() == 3);
 
     /* A second client hears nothing about what is there, and takes nothing from the first */
     make_foreign(7, 1);
-    HOST_CHECK(IAudioSessionManager2_RegisterSessionNotification(other, &second) == S_OK);
+    HOST_CHECK(IAudioSessionManager2_RegisterSessionNotification(other, &second.iface) == S_OK);
     HOST_CHECK(threads == 1);
-    HOST_CHECK(made >= 3);
-    count = made;
-    HOST_CHECK(run_round(&waits) && made == count);
+    HOST_CHECK(first.made == 3 && second.made == 0);
+    HOST_CHECK(run_round(&waits) && first.made == 3 && second.made == 0);
+    make_foreign(7, 2);
+    HOST_CHECK(run_round(&waits) && first.made == 4 && second.made == 1);
+    HOST_CHECK(run_round(&waits) && first.made == 4 && second.made == 1);
+
+    /* Somebody listens to a new session before the watcher has seen it: both clients still hear of it */
+    id = make_foreign(8, 1);
+    HOST_CHECK(get_session(&device, &id, &session, &(BOOL){ 0 }) == S_OK);
+    HOST_CHECK(session_get_control(session, &IID_IAudioSessionControl, (void **)&control) == S_OK);
+    session_release(session);
+    HOST_CHECK(IAudioSessionControl_RegisterAudioSessionNotification(control, &listener) == S_OK);
+    HOST_CHECK(run_round(&waits) && first.made == 5 && second.made == 2);
+    HOST_CHECK(run_round(&waits) && first.made == 5 && second.made == 2);
+    HOST_CHECK(IAudioSessionControl_UnregisterAudioSessionNotification(control, &listener) == S_OK);
+    IAudioSessionControl_Release(control);
+    ended[8] = TRUE;
+    HOST_CHECK(run_round(&waits) && !states);
+    id = make_foreign(6, 1);
 
     /* session_open tells about the sessions of this process, once */
-    count = made;
-    HOST_CHECK(session_open(&device, &(GUID){ 9 }, 2, 0, &session) == S_OK && made == count + 2);
-    HOST_CHECK(run_round(&waits) && made == count + 2);
+    HOST_CHECK(session_open(&device, &(GUID){ 9 }, 2, 0, &session) == S_OK && first.made == 6 && second.made == 3);
+    HOST_CHECK(run_round(&waits) && first.made == 6 && second.made == 3);
     HOST_CHECK(session_get_control(session, &IID_IAudioSessionControl, (void **)&own) == S_OK);
     HOST_CHECK(IAudioSessionControl_RegisterAudioSessionNotification(own, &listener) == S_OK);
     session_stream_started(session);
@@ -418,7 +513,7 @@ static void test_reports(void)
     /* Changes of a session of another process */
     states = names = 0;
     HOST_CHECK(IAudioSessionManager2_GetSessionEnumerator(manager, &list) == S_OK);
-    HOST_CHECK(IAudioSessionEnumerator_GetCount(list, &count) == S_OK && count == 5);
+    HOST_CHECK(IAudioSessionEnumerator_GetCount(list, &count) == S_OK && count == 6);
     IAudioSessionEnumerator_Release(list);
     HOST_CHECK(get_session(&device, &id, &session, &(BOOL){ 0 }) == S_OK);
     HOST_CHECK(session_get_control(session, &IID_IAudioSessionControl, (void **)&control) == S_OK);
@@ -433,9 +528,10 @@ static void test_reports(void)
     HOST_CHECK(run_round(&waits) && states == 1 && names == 1);
 
     /* The other clients go: the session that somebody listens to is enough */
-    HOST_CHECK(IAudioSessionManager2_UnregisterSessionNotification(manager, &notification) == S_OK);
+    HOST_CHECK(IAudioSessionManager2_UnregisterSessionNotification(manager, &first.iface) == S_OK);
     IAudioSessionManager2_Release(manager);
     IAudioSessionManager2_Release(other);
+    HOST_CHECK(!first.references && !second.references);
     HOST_CHECK(run_round(&waits) && count_waits() == 2);
 
     /* The program crashes, and nobody but its own process handle says so */
@@ -456,11 +552,78 @@ static void test_reports(void)
     HOST_CHECK(!run_round(&waits) && !watched && !sessions && !all_sets());
 }
 
+static IAudioSessionControl *listen(const struct reactos_audio_session_id *id, IAudioSessionEvents *listener)
+{
+    IAudioSessionControl *control;
+    struct audio_session *session;
+
+    HOST_CHECK(get_session(&device, id, &session, &(BOOL){ 0 }) == S_OK);
+    HOST_CHECK(session_get_control(session, &IID_IAudioSessionControl, (void **)&control) == S_OK);
+    session_release(session);
+    HOST_CHECK(IAudioSessionControl_RegisterAudioSessionNotification(control, listener) == S_OK);
+    return control;
+}
+
+static void test_failures(void)
+{
+    static const WCHAR name[] = { 'x', 0 };
+    struct fake_client client = { { &notification_methods } };
+    IAudioSessionEvents listener = { &event_methods };
+    struct reactos_audio_session_id id = make_foreign(9, 1);
+    IAudioSessionManager2 *manager;
+    IAudioSessionControl *control;
+    struct audio_session *session;
+    DWORD waits;
+    int i;
+
+    HOST_CHECK(AudioSessionManager_Create(&device, &manager) == S_OK);
+    for (i = 0; i < 2; i++)
+    {
+        no_thread = !i;
+        no_module = i;
+        HOST_CHECK(FAILED(IAudioSessionManager2_RegisterSessionNotification(manager, &client.iface)));
+        HOST_CHECK(!client.references && !watch_event && !watch_running && !watched && !module_references);
+        HOST_CHECK(get_session(&device, &id, &session, &(BOOL){ 0 }) == S_OK);
+        HOST_CHECK(session_get_control(session, &IID_IAudioSessionControl, (void **)&control) == S_OK);
+        session_release(session);
+        HOST_CHECK(FAILED(IAudioSessionControl_RegisterAudioSessionNotification(control, &listener)));
+        HOST_CHECK(!event_references && !watch_event && !watched && !session->clients);
+        IAudioSessionControl_Release(control);
+    }
+    no_thread = no_module = FALSE;
+
+    /* No memory to report a change, while the last control goes */
+    control = listen(&id, &listener);
+    HOST_CHECK(run_round(&waits));
+    reactos_audio_session_set_strings(&id, name, NULL);
+    failing_size = sizeof(struct watch_report);
+    released_meanwhile = control;
+    names = 0;
+    run_round(&waits);
+    HOST_CHECK(!failing_size && !names && !event_references && !sessions);
+    HOST_CHECK(!run_round(&waits) || !run_round(&waits));
+    HOST_CHECK(!watched && !watch_event);
+
+    /* No memory to report a creation */
+    HOST_CHECK(IAudioSessionManager2_RegisterSessionNotification(manager, &client.iface) == S_OK);
+    make_foreign(9, 2);
+    failing_size = sizeof(struct watch_report);
+    /* The watched session comes first */
+    calls_before_failure = sizeof(struct watched_session) == failing_size;
+    HOST_CHECK(run_round(&waits) && !failing_size && !client.made && !sessions && client.references == 1);
+    make_foreign(9, 3);
+    HOST_CHECK(run_round(&waits) && client.made == 1);
+    IAudioSessionManager2_Release(manager);
+    HOST_CHECK(!client.references && !run_round(&waits) && !sessions);
+}
+
 int main(void)
 {
     registry = &storage;
     registry_mutex = (HANDLE)1;
     test_names();
     test_reports();
+    module_references = 0;
+    test_failures();
     return HOST_CHECK_DONE();
 }

@@ -13,23 +13,75 @@
 
 #define LIMIT 20000
 
-static HANDLE Created, Expired;
-static IAudioSessionControl *NewControl;
-static DWORD ChildId;
-static LONG CreatedCount, ExpiredCount;
+/* A call can still be under way after the registration ended, so the last release frees what it uses */
+typedef struct _LISTENER
+{
+    IAudioSessionEvents Events;
+    IAudioSessionNotification Creation;
+    LONG References;
+    HANDLE Created, Expired;
+    IAudioSessionControl *NewControl;
+    DWORD ChildId;
+    LONG CreatedCount, ExpiredCount;
+} LISTENER, *PLISTENER;
 
-static HRESULT WINAPI Events_QueryInterface(IAudioSessionEvents *Iface, REFIID Iid, void **Object)
+static ULONG AddReference(PLISTENER Listener)
+{
+    return InterlockedIncrement(&Listener->References);
+}
+
+static ULONG ReleaseReference(PLISTENER Listener)
+{
+    ULONG References = InterlockedDecrement(&Listener->References);
+
+    if (References)
+        return References;
+    if (Listener->NewControl)
+        IAudioSessionControl_Release(Listener->NewControl);
+    if (Listener->Created)
+        CloseHandle(Listener->Created);
+    if (Listener->Expired)
+        CloseHandle(Listener->Expired);
+    HeapFree(GetProcessHeap(), 0, Listener);
+    return 0;
+}
+
+static PLISTENER FromEvents(IAudioSessionEvents *Iface)
+{
+    return CONTAINING_RECORD(Iface, LISTENER, Events);
+}
+
+static PLISTENER FromCreation(IAudioSessionNotification *Iface)
+{
+    return CONTAINING_RECORD(Iface, LISTENER, Creation);
+}
+
+static HRESULT QueryListener(PLISTENER Listener, REFIID Iid, void **Object)
 {
     *Object = NULL;
-    if (!IsEqualIID(Iid, &IID_IUnknown) && !IsEqualIID(Iid, &IID_IAudioSessionEvents))
+    if (IsEqualIID(Iid, &IID_IUnknown) || IsEqualIID(Iid, &IID_IAudioSessionEvents))
+        *Object = &Listener->Events;
+    else if (IsEqualIID(Iid, &IID_IAudioSessionNotification))
+        *Object = &Listener->Creation;
+    else
         return E_NOINTERFACE;
-    *Object = Iface;
+    AddReference(Listener);
     return S_OK;
 }
 
-static ULONG WINAPI Events_Reference(IAudioSessionEvents *Iface)
+static HRESULT WINAPI Events_QueryInterface(IAudioSessionEvents *Iface, REFIID Iid, void **Object)
 {
-    return 2;
+    return QueryListener(FromEvents(Iface), Iid, Object);
+}
+
+static ULONG WINAPI Events_AddRef(IAudioSessionEvents *Iface)
+{
+    return AddReference(FromEvents(Iface));
+}
+
+static ULONG WINAPI Events_Release(IAudioSessionEvents *Iface)
+{
+    return ReleaseReference(FromEvents(Iface));
 }
 
 static HRESULT WINAPI Events_Text(IAudioSessionEvents *Iface, LPCWSTR Text, LPCGUID Context)
@@ -55,10 +107,12 @@ static HRESULT WINAPI Events_Grouping(IAudioSessionEvents *Iface, LPCGUID Groupi
 
 static HRESULT WINAPI Events_State(IAudioSessionEvents *Iface, AudioSessionState State)
 {
+    PLISTENER Listener = FromEvents(Iface);
+
     if (State == AudioSessionStateExpired)
     {
-        InterlockedIncrement(&ExpiredCount);
-        SetEvent(Expired);
+        InterlockedIncrement(&Listener->ExpiredCount);
+        SetEvent(Listener->Expired);
     }
     return S_OK;
 }
@@ -71,8 +125,8 @@ static HRESULT WINAPI Events_Disconnected(IAudioSessionEvents *Iface, AudioSessi
 static const IAudioSessionEventsVtbl EventsVtbl =
 {
     Events_QueryInterface,
-    Events_Reference,
-    Events_Reference,
+    Events_AddRef,
+    Events_Release,
     Events_Text,
     Events_Text,
     Events_Volume,
@@ -84,21 +138,23 @@ static const IAudioSessionEventsVtbl EventsVtbl =
 
 static HRESULT WINAPI Creation_QueryInterface(IAudioSessionNotification *Iface, REFIID Iid, void **Object)
 {
-    *Object = NULL;
-    if (!IsEqualIID(Iid, &IID_IUnknown) && !IsEqualIID(Iid, &IID_IAudioSessionNotification))
-        return E_NOINTERFACE;
-    *Object = Iface;
-    return S_OK;
+    return QueryListener(FromCreation(Iface), Iid, Object);
 }
 
-static ULONG WINAPI Creation_Reference(IAudioSessionNotification *Iface)
+static ULONG WINAPI Creation_AddRef(IAudioSessionNotification *Iface)
 {
-    return 2;
+    return AddReference(FromCreation(Iface));
+}
+
+static ULONG WINAPI Creation_Release(IAudioSessionNotification *Iface)
+{
+    return ReleaseReference(FromCreation(Iface));
 }
 
 /* Another program can start to play during the test */
 static HRESULT WINAPI Creation_Created(IAudioSessionNotification *Iface, IAudioSessionControl *Control)
 {
+    PLISTENER Listener = FromCreation(Iface);
     IAudioSessionControl2 *Control2;
     DWORD Id = 0;
 
@@ -106,13 +162,13 @@ static HRESULT WINAPI Creation_Created(IAudioSessionNotification *Iface, IAudioS
         return S_OK;
     IAudioSessionControl2_GetProcessId(Control2, &Id);
     IAudioSessionControl2_Release(Control2);
-    if (Id != ChildId)
+    if (Id != Listener->ChildId)
         return S_OK;
-    if (InterlockedIncrement(&CreatedCount) == 1)
+    if (InterlockedIncrement(&Listener->CreatedCount) == 1)
     {
         IAudioSessionControl_AddRef(Control);
-        NewControl = Control;
-        SetEvent(Created);
+        InterlockedExchangePointer((PVOID *)&Listener->NewControl, Control);
+        SetEvent(Listener->Created);
     }
     return S_OK;
 }
@@ -120,10 +176,27 @@ static HRESULT WINAPI Creation_Created(IAudioSessionNotification *Iface, IAudioS
 static const IAudioSessionNotificationVtbl CreationVtbl =
 {
     Creation_QueryInterface,
-    Creation_Reference,
-    Creation_Reference,
+    Creation_AddRef,
+    Creation_Release,
     Creation_Created
 };
+
+static PLISTENER CreateListener(VOID)
+{
+    PLISTENER Listener = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Listener));
+
+    if (!Listener)
+        return NULL;
+    Listener->Events.lpVtbl = (IAudioSessionEventsVtbl *)&EventsVtbl;
+    Listener->Creation.lpVtbl = (IAudioSessionNotificationVtbl *)&CreationVtbl;
+    Listener->References = 1;
+    Listener->Created = CreateEventW(NULL, FALSE, FALSE, NULL);
+    Listener->Expired = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (Listener->Created && Listener->Expired)
+        return Listener;
+    ReleaseReference(Listener);
+    return NULL;
+}
 
 static BOOL StartChild(PCWSTR EndpointId, PROCESS_INFORMATION *Process)
 {
@@ -139,49 +212,61 @@ static BOOL StartChild(PCWSTR EndpointId, PROCESS_INFORMATION *Process)
 
 static void TestChild(IAudioSessionManager2 *Manager, PCWSTR EndpointId, HANDLE Stop, BOOL Kill)
 {
-    IAudioSessionNotification Creation = { (IAudioSessionNotificationVtbl *)&CreationVtbl };
-    IAudioSessionEvents Events = { (IAudioSessionEventsVtbl *)&EventsVtbl };
+    PLISTENER Listener = CreateListener();
+    IAudioSessionControl *Control = NULL;
     PROCESS_INFORMATION Process;
     AudioSessionState State;
-    HRESULT hr;
+    HRESULT hr, Registered;
 
-    CreatedCount = ExpiredCount = 0;
-    NewControl = NULL;
+    ok(Listener != NULL, "No memory for the listener\n");
+    if (!Listener)
+        return;
     ResetEvent(Stop);
     if (!StartChild(EndpointId, &Process))
     {
         ok(0, "The child did not start: %lu\n", GetLastError());
+        ReleaseReference(Listener);
         return;
     }
-    ChildId = Process.dwProcessId;
-    hr = IAudioSessionManager2_RegisterSessionNotification(Manager, &Creation);
-    ok_hr(hr, S_OK);
+    Listener->ChildId = Process.dwProcessId;
+    Registered = IAudioSessionManager2_RegisterSessionNotification(Manager, &Listener->Creation);
+    ok_hr(Registered, S_OK);
     ResumeThread(Process.hThread);
 
-    ok_eq_ulong(WaitForSingleObject(Created, LIMIT), WAIT_OBJECT_0);
-    if (NewControl)
+    if (SUCCEEDED(Registered))
     {
-        hr = IAudioSessionControl_RegisterAudioSessionNotification(NewControl, &Events);
+        ok_eq_ulong(WaitForSingleObject(Listener->Created, LIMIT), WAIT_OBJECT_0);
+        Control = InterlockedCompareExchangePointer((PVOID *)&Listener->NewControl, NULL, NULL);
+    }
+    if (Control)
+    {
+        hr = IAudioSessionControl_RegisterAudioSessionNotification(Control, &Listener->Events);
         ok_hr(hr, S_OK);
-        ok_eq_long(ExpiredCount, 0L);
+        ok_eq_long(Listener->ExpiredCount, 0L);
         if (Kill)
             TerminateProcess(Process.hProcess, 0);
         else
             SetEvent(Stop);
-        ok_eq_ulong(WaitForSingleObject(Expired, LIMIT), WAIT_OBJECT_0);
-        ok_hr(IAudioSessionControl_GetState(NewControl, &State), S_OK);
-        ok_eq_int(State, AudioSessionStateExpired);
-        hr = IAudioSessionControl_UnregisterAudioSessionNotification(NewControl, &Events);
-        ok_hr(hr, S_OK);
-        IAudioSessionControl_Release(NewControl);
+        if (SUCCEEDED(hr))
+        {
+            ok_eq_ulong(WaitForSingleObject(Listener->Expired, LIMIT), WAIT_OBJECT_0);
+            ok_hr(IAudioSessionControl_GetState(Control, &State), S_OK);
+            ok_eq_int(State, AudioSessionStateExpired);
+            hr = IAudioSessionControl_UnregisterAudioSessionNotification(Control, &Listener->Events);
+            ok_hr(hr, S_OK);
+        }
     }
     else
         TerminateProcess(Process.hProcess, 0);
     ok_eq_ulong(WaitForSingleObject(Process.hProcess, LIMIT), WAIT_OBJECT_0);
-    hr = IAudioSessionManager2_UnregisterSessionNotification(Manager, &Creation);
-    ok_hr(hr, S_OK);
-    ok_eq_long(CreatedCount, 1L);
-    ok_eq_long(ExpiredCount, NewControl ? 1L : 0L);
+    if (SUCCEEDED(Registered))
+    {
+        hr = IAudioSessionManager2_UnregisterSessionNotification(Manager, &Listener->Creation);
+        ok_hr(hr, S_OK);
+    }
+    ok_eq_long(Listener->CreatedCount, 1L);
+    ok_eq_long(Listener->ExpiredCount, Control ? 1L : 0L);
+    ReleaseReference(Listener);
     CloseHandle(Process.hThread);
     CloseHandle(Process.hProcess);
 }
@@ -199,8 +284,6 @@ START_TEST(sessionlive)
     TestEventNames(GetCurrentProcessId(), Ready, Stop, MAX_PATH);
     ReadyEvent = CreateEventW(NULL, TRUE, FALSE, Ready);
     StopEvent = CreateEventW(NULL, TRUE, FALSE, Stop);
-    Created = CreateEventW(NULL, FALSE, FALSE, NULL);
-    Expired = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (FAILED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_INPROC_SERVER, &IID_IMMDeviceEnumerator,
                                 (void **)&Enumerator)) ||
         FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(Enumerator, eRender, eMultimedia, &Device)))
@@ -228,8 +311,6 @@ START_TEST(sessionlive)
         IMMDevice_Release(Device);
     if (Enumerator)
         IMMDeviceEnumerator_Release(Enumerator);
-    CloseHandle(Created);
-    CloseHandle(Expired);
     CloseHandle(ReadyEvent);
     CloseHandle(StopEvent);
     CoUninitialize();
