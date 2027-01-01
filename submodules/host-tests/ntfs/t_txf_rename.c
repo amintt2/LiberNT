@@ -134,7 +134,33 @@ VOID NTAPI SeCaptureSubjectContext(PSECURITY_SUBJECT_CONTEXT Context) { }
 VOID NTAPI SeReleaseSubjectContext(PSECURITY_SUBJECT_CONTEXT Context) { }
 BOOLEAN NTAPI MmFlushImageSection(PSECTION_OBJECT_POINTERS Section, MMFLUSH_TYPE Type) { return TRUE; }
 BOOLEAN NTAPI MmCanFileBeTruncated(PSECTION_OBJECT_POINTERS Section, PLARGE_INTEGER Size) { return TRUE; }
-VOID NtfsDereferenceStreamContext(PVolumeContextBlock VolCB, PStreamContextBlock Stream) { Stream->ReferenceCount--; }
+
+/* The stream with a view that can write, and the bucket lock that must be free when Mm or a dereference is called */
+static PSECTION_OBJECT_POINTERS Mapped;
+static PFAST_MUTEX BucketLock;
+static ULONG Queries;
+
+static VOID CheckUnlocked(VOID)
+{
+    if (!BucketLock)
+        return;
+    HOST_CHECK(ExTryToAcquireFastMutex(BucketLock));
+    ExReleaseFastMutex(BucketLock);
+}
+
+ULONG NTAPI MmDoesFileHaveUserWritableReferences(PSECTION_OBJECT_POINTERS Section)
+{
+    Queries++;
+    CheckUnlocked();
+    return Section == Mapped;
+}
+
+VOID NtfsDereferenceStreamContext(PVolumeContextBlock VolCB, PStreamContextBlock Stream)
+{
+    CheckUnlocked();
+    HOST_CHECK(Stream->ReferenceCount > 1);
+    Stream->ReferenceCount--;
+}
 
 NTSTATUS NTAPI ZwClose(HANDLE Handle) { Handles--; return STATUS_SUCCESS; }
 
@@ -335,6 +361,45 @@ static VOID RunWithoutMemory(const REQUEST *Request, BOOLEAN Link)
     FailAfter = -1;
 }
 
+/* A transaction must not use a file that somebody can still write through a view, also when its handle is closed */
+static VOID CheckWriters(VOID)
+{
+    enum { File = 5, Streams = 3 };
+    static StreamContextBlock Stream[Streams + 1];
+    PLIST_ENTRY Bucket = NtfsStreamHashBucket(&Volume, File);
+    ULONG Index, Used;
+
+    RtlZeroMemory(&Volume, sizeof(Volume));
+    InitializeListHead(Bucket);
+    BucketLock = NtfsStreamBucketLock(&Volume, File);
+    ExInitializeFastMutex(BucketLock);
+    HOST_CHECK(!NtfsTxfStreamHasWriters(&Volume, File));
+
+    /* The last one belongs to another file with the same bucket */
+    for (Index = 0; Index <= Streams; Index++)
+    {
+        Stream[Index].FileReference = Index == Streams ? File + (1ULL << 48) : File;
+        Stream[Index].ReferenceCount = 1;
+        InsertTailList(Bucket, &Stream[Index].HashEntry);
+    }
+    HOST_CHECK(NtfsStreamHashBucket(&Volume, Stream[Streams].FileReference) == Bucket);
+    Queries = 0;
+    HOST_CHECK(!NtfsTxfStreamHasWriters(&Volume, File) && Queries == Streams);
+    for (Index = 0; Index <= Streams; Index++)
+    {
+        Mapped = &Stream[Index].SectionObjectPointers;
+        HOST_CHECK_MSG(NtfsTxfStreamHasWriters(&Volume, File) == (Index < Streams), "a view of stream %u", (unsigned)Index);
+        Mapped = NULL;
+        HOST_CHECK(!NtfsTxfStreamHasWriters(&Volume, File));
+        Stream[Index].ShareAccess.Writers = 1;
+        HOST_CHECK_MSG(NtfsTxfStreamHasWriters(&Volume, File) == (Index < Streams), "a handle of stream %u", (unsigned)Index);
+        Stream[Index].ShareAccess.Writers = 0;
+        for (Used = 0; Used <= Streams; Used++)
+            HOST_CHECK(Stream[Used].ReferenceCount == 1);
+    }
+    BucketLock = NULL;
+}
+
 int main(void)
 {
     enum { Ro = FILE_ATTRIBUTE_READONLY, Ignore = FILE_RENAME_IGNORE_READONLY_ATTRIBUTE, Posix = FILE_RENAME_POSIX_SEMANTICS };
@@ -405,6 +470,7 @@ int main(void)
     };
     ULONG Index;
 
+    CheckWriters();
     for (Index = 0; Index < ARRAYSIZE(Both); Index++)
     {
         Run(&Both[Index], FALSE);

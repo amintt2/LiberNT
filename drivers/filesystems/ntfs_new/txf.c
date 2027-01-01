@@ -2675,28 +2675,42 @@ NtfsTxfFindTransaction(_In_ PVolumeContextBlock VolCB,
 
 /* STREAMS ********************************************************************/
 
+/* A view that can write stays when its handles are closed. Mm is asked without the lock: it may close the file it mapped. */
 static
 BOOLEAN
 NtfsTxfStreamHasWriters(_In_ PVolumeContextBlock VolCB,
                         _In_ ULONGLONG FileReference)
 {
     PLIST_ENTRY Bucket = NtfsStreamHashBucket(VolCB, FileReference);
+    PStreamContextBlock Previous = NULL;
     PLIST_ENTRY Entry;
     BOOLEAN Writers = FALSE;
 
     NtfsLockStreamBucket(VolCB, FileReference);
-    for (Entry = Bucket->Flink; Entry != Bucket; Entry = Entry->Flink)
+    for (Entry = Bucket->Flink; Entry != Bucket && !Writers; Entry = Entry->Flink)
     {
         PStreamContextBlock StreamCB = CONTAINING_RECORD(Entry, StreamContextBlock, HashEntry);
 
-        if (StreamCB->FileReference == FileReference &&
-            StreamCB->ShareAccess.Writers != 0)
+        if (StreamCB->FileReference != FileReference)
+            continue;
+        if (StreamCB->ShareAccess.Writers != 0)
         {
             Writers = TRUE;
             break;
         }
+
+        /* The reference keeps the stream in the bucket, and with it the place to go on from */
+        StreamCB->ReferenceCount++;
+        NtfsUnlockStreamBucket(VolCB, FileReference);
+        if (Previous)
+            NtfsDereferenceStreamContext(VolCB, Previous);
+        Previous = StreamCB;
+        Writers = MmDoesFileHaveUserWritableReferences(&StreamCB->SectionObjectPointers) != 0;
+        NtfsLockStreamBucket(VolCB, FileReference);
     }
     NtfsUnlockStreamBucket(VolCB, FileReference);
+    if (Previous)
+        NtfsDereferenceStreamContext(VolCB, Previous);
     return Writers;
 }
 
