@@ -187,11 +187,37 @@ CheckPriority_(int Line, DWORD Queue, LONG Expected)
 }
 #define CheckPriority(Queue, Expected) CheckPriority_(__LINE__, Queue, Expected)
 
-/* The scheduler has priorities from -2 to 2. A refused one leaves the queue as it was. */
+/* The task ends with its last thread, so a queue that leaves it and comes back gets another identifier. */
 static void
-TestRefusedPriority(void)
+CheckTaskId_(int Line, DWORD Queue, DWORD Expected)
 {
-    DWORD Queue, TaskId = 0, NewTaskId;
+    DWORD TaskId = 0xdeadbeef;
+    HRESULT hr;
+
+    hr = RtwqGetWorkQueueMMCSSTaskId(Queue, &TaskId);
+    ok_(__FILE__, Line)(hr == S_OK && TaskId == Expected, "task 0x%lx, %lu, expected %lu\n", hr, TaskId, Expected);
+}
+#define CheckTaskId(Queue, Expected) CheckTaskId_(__LINE__, Queue, Expected)
+
+/* The scheduler has priorities from -2 to 2. A refused request leaves the queue as it was. */
+static void
+TestRefusedRequests(void)
+{
+    static const struct
+    {
+        PCWSTR Class;
+        BOOL SameTask;
+        LONG Priority;
+    } Refused[] =
+    {
+        { L"Audio", TRUE, 100 },
+        { L"Audio", TRUE, -3 },
+        { L"Audio", FALSE, 100 },
+        { L"Playback", FALSE, -100 },
+        { L"Playback", TRUE, 0 },
+        { L"No such task", FALSE, 0 },
+    };
+    DWORD Queue, TaskId = 0, NewTaskId, i;
     HRESULT hr;
 
     hr = RtwqAllocateWorkQueue(RTWQ_STANDARD_WORKQUEUE, &Queue);
@@ -200,25 +226,37 @@ TestRefusedPriority(void)
     hr = RegisterQueue(Queue, L"Audio", 0, 100, &TaskId);
     ok(FAILED(hr), "a new task with priority 100: 0x%lx\n", hr);
     CheckClass(Queue, L"");
+    CheckTaskId(Queue, 0);
     CheckPriority(Queue, 0);
     ok(ProbeQueue(Queue) == ERROR_SUCCESS, "the thread stayed in the refused task\n");
 
     TaskId = 0;
     hr = RegisterQueue(Queue, L"Audio", 0, 1, &TaskId);
     ok(hr == S_OK && TaskId != 0, "register: 0x%lx, %lu\n", hr, TaskId);
-    hr = RegisterQueue(Queue, L"Audio", TaskId, 100, &NewTaskId);
-    ok(FAILED(hr), "priority 100 in the same task: 0x%lx\n", hr);
-    CheckClass(Queue, L"Audio");
-    CheckPriority(Queue, 1);
-    hr = RegisterQueue(Queue, L"Playback", 0, -100, &NewTaskId);
-    ok(FAILED(hr), "priority -100 in another task: 0x%lx\n", hr);
-    CheckClass(Queue, L"Audio");
-    CheckPriority(Queue, 1);
-    ok(ProbeQueue(Queue) == ERROR_THREAD_ALREADY_IN_TASK, "the thread has left its task\n");
+    CheckTaskId(Queue, TaskId);
+    for (i = 0; i < ARRAYSIZE(Refused); i++)
+    {
+        hr = RegisterQueue(Queue, Refused[i].Class, Refused[i].SameTask ? TaskId : 0, Refused[i].Priority, &NewTaskId);
+        ok(FAILED(hr), "request %lu: 0x%lx\n", i, hr);
+        CheckClass(Queue, L"Audio");
+        CheckTaskId(Queue, TaskId);
+        CheckPriority(Queue, 1);
+        ok(ProbeQueue(Queue) == ERROR_THREAD_ALREADY_IN_TASK, "the thread has left its task after request %lu\n", i);
+        CheckTaskId(Queue, TaskId);
+    }
 
-    hr = RegisterQueue(Queue, L"Audio", 0, 2, &NewTaskId);
-    ok(hr == S_OK, "register again: 0x%lx\n", hr);
+    /* The identifier still belongs to a task. */
+    NewTaskId = 0;
+    hr = RegisterQueue(Queue, L"Audio", TaskId, 2, &NewTaskId);
+    ok(hr == S_OK && NewTaskId == TaskId, "another priority: 0x%lx, %lu, expected %lu\n", hr, NewTaskId, TaskId);
+    CheckTaskId(Queue, TaskId);
     CheckPriority(Queue, 2);
+    NewTaskId = 0;
+    hr = RegisterQueue(Queue, L"Playback", 0, 0, &NewTaskId);
+    ok(hr == S_OK && NewTaskId != 0 && NewTaskId != TaskId, "another task: 0x%lx, %lu\n", hr, NewTaskId);
+    CheckClass(Queue, L"Playback");
+    CheckTaskId(Queue, NewTaskId);
+    ok(ProbeQueue(Queue) == ERROR_THREAD_ALREADY_IN_TASK, "the thread is not in the new task\n");
     hr = UnregisterQueue(Queue);
     ok(hr == S_OK, "unregister: 0x%lx\n", hr);
     ok(RtwqUnlockWorkQueue(Queue) == S_OK, "RtwqUnlockWorkQueue failed\n");
@@ -326,7 +364,7 @@ START_TEST(WorkQueueMMCSS)
     ok(hr == S_OK, "RtwqStartup: 0x%lx\n", hr);
 
     TestPrivateQueue();
-    TestRefusedPriority();
+    TestRefusedRequests();
     TestPlatform();
 
     hr = RtwqShutdown();
