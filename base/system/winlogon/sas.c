@@ -1899,7 +1899,8 @@ DispatchSAS(
                 AutoLockDelay = GetAutoLockDelay(Session);
                 SaverStart = GetTickCount();
                 StartScreenSaver(Session);
-                if (bSecure || (AutoLockDelay != INFINITE && GetTickCount() - SaverStart >= AutoLockDelay))
+                if (bSecure || Session->LockAfterScreenSaver ||
+                    (AutoLockDelay != INFINITE && GetTickCount() - SaverStart >= AutoLockDelay))
                 {
                     wlxAction = WLX_SAS_ACTION_LOCK_WKSTA;
 //                    DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
@@ -2088,6 +2089,11 @@ SASWindowProc(
         }
         case WLX_WM_REMOTE_CONSOLE:
         {
+            if (Session->ScreenSaverRuns)
+            {
+                EndScreenSaver(Session, FALSE);
+                return ERROR_RETRY;
+            }
             return HandleRemoteConsoleMessage(Session, (struct _REMOTE_CONSOLE_MESSAGE *)lParam);
         }
         case WLX_WM_REMOTE_END:
@@ -2140,6 +2146,11 @@ SASWindowProc(
 #endif
                 case LN_LOCK_WORKSTATION:
                 {
+                    if (Session->ScreenSaverRuns)
+                    {
+                        EndScreenSaver(Session, TRUE);
+                        break;
+                    }
                     DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
                     break;
                 }

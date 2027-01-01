@@ -176,5 +176,8 @@ HandleLidChange(
     /* The first state arrives with the registration, and a second screen means that the user goes on working */
     if (Open || !WasOpen || GetSystemMetrics(SM_CMONITORS) > 1 || !CanAutoLock(Session))
         return;
-    PostMessageW(Session->SASWindow, WM_LOGONNOTIFY, LN_LOCK_WORKSTATION, 0);
+    if (Session->ScreenSaverRuns)
+        EndScreenSaver(Session, TRUE);
+    else
+        PostMessageW(Session->SASWindow, WM_LOGONNOTIFY, LN_LOCK_WORKSTATION, 0);
 }
