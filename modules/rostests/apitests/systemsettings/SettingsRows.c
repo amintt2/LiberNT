@@ -13,6 +13,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <libernt/version.h>
+#include <libernt/updatefeed.h>
 #include "backdrop.h"
 #include "builtintheme.h"
 
@@ -448,7 +449,7 @@ ShrinkItems(const LONG *Base, const LONG *Min, LONG *Size, UINT Count, LONG Spac
 static VOID
 ReadUpdateStatus(PWSTR Status, SIZE_T Count)
 {
-    WCHAR Path[MAX_PATH], Date[64], Time[64];
+    WCHAR Path[MAX_PATH], Date[64], Time[64], Feed[UPDATE_FEED_CHARS];
     ULONGLONG Value = 0;
     DWORD Size = sizeof(Value);
     FILETIME Utc, Local;
@@ -458,6 +459,11 @@ ReadUpdateStatus(PWSTR Status, SIZE_T Count)
         lstrcatW(Path, L"\\$LiberNT.~BT\\upgrade.ini") && GetPrivateProfileIntW(L"Upgrade", L"TagId", 0, Path))
     {
         lstrcpynW(Status, L"Restart required", (INT)Count);
+        return;
+    }
+    if (!QueryUpdateFeed(Feed))
+    {
+        lstrcpynW(Status, L"No update source is configured yet", (INT)Count);
         return;
     }
     lstrcpynW(Status, L"Last checked: never", (INT)Count);
@@ -559,7 +565,7 @@ static VOID
 TestSystemHero(VOID)
 {
     WCHAR Name[MAX_COMPUTERNAME_LENGTH + 64], Model[256], Status[128], Use[2][96], Text[256], Want[256];
-    PCWSTR TileTitle[2] = { L"LiberNT Update", L"Storage" }, TileDetail[2];
+    PCWSTR TileTitle[2] = { LIBERNT_BRAND_NAME_W L" Update", L"Storage" }, TileDetail[2];
     LONG Width, Top, Bottom, Inner, Item[2], ItemMin[2], Size[2], TileBase[2], TileMin[2], TileSize[2];
     LONG Max[2], Min[2], TitleMax, TitleMin, DetailMax, DetailMin, TilesLeft, TileHeight = 0, DeviceHeight, Content;
     HFONT Subtitle, Body, Strong, Caption;
@@ -938,7 +944,7 @@ TestBreadcrumb(VOID)
     ok(Hook != NULL, "The page changes could not be watched\n");
     if (!Hook)
         goto Done;
-    ExpectShown(L"LiberNT Update ", NULL, TRUE);
+    ExpectShown(LIBERNT_BRAND_NAME_W L" Update ", NULL, TRUE);
     SendMessageW(Crumbs.Tile[0], WM_KEYDOWN, VK_RETURN, 1);
     ok(WaitShown() != NULL, "Enter on the System crumb did not open the System page\n");
     {
@@ -961,7 +967,7 @@ TestBreadcrumb(VOID)
     {
         HWND Crumb = ShownWindow;
 
-        ExpectShown(L"LiberNT Update ", NULL, TRUE);
+        ExpectShown(LIBERNT_BRAND_NAME_W L" Update ", NULL, TRUE);
         SendMessageW(Crumb, BM_CLICK, 0, 0);
         ok(WaitShown() != NULL, "Clicking the System crumb did not open the System page\n");
     }
