@@ -10,6 +10,7 @@
 
 extern void func_EndpointSecurity(void);
 extern void func_AsyncCall(void);
+extern void func_AuthTrailer(void);
 extern void func_BindContexts(void);
 extern void func_CertPrincipal(void);
 extern void func_ClientLocal(void);
@@ -31,6 +32,7 @@ const struct test winetest_testlist[] =
 {
     { "EndpointSecurity", func_EndpointSecurity },
     { "AsyncCall", func_AsyncCall },
+    { "AuthTrailer", func_AuthTrailer },
     { "BindContexts", func_BindContexts },
     { "CertPrincipal", func_CertPrincipal },
     { "ClientLocal", func_ClientLocal },
