@@ -24,6 +24,7 @@
 #include <libernt/dwmframe.h>
 #include <libernt/lntspi.h>
 #include <libernt/colorscheme.h>
+#include <libernt/motion.h>
 #include <dwmapi.h>
 #include <libernt/shelltoast.h>
 #include <libernt/mediasession.h>
@@ -7116,20 +7117,22 @@ FindDockGlass(HWND Window, LPARAM Param)
 }
 
 static double
-SpecEaseOut(double x)
+SharedEase(double x)
 {
     double Low = 0.0, High = 1.0, t = 0.5;
 
+    if (x <= 0.0 || x >= 1.0)
+        return x <= 0.0 ? 0.0 : 1.0;
     for (INT i = 0; i < 48; i++)
     {
         t = (Low + High) / 2.0;
-        if (3.0 * (1.0 - t) * (1.0 - t) * t * 0.1 + 3.0 * (1.0 - t) * t * t * 0.2 + t * t * t < x)
+        if (3.0 * (1.0 - t) * (1.0 - t) * t * 0.2 + 3.0 * (1.0 - t) * t * t * 0.2 + t * t * t < x)
             Low = t;
         else
             High = t;
     }
     t = (Low + High) / 2.0;
-    return 3.0 * (1.0 - t) * (1.0 - t) * t * 0.9 + 3.0 * (1.0 - t) * t * t + t * t * t;
+    return 3.0 * (1.0 - t) * (1.0 - t) * t * 0.7 + 3.0 * (1.0 - t) * t * t + t * t * t;
 }
 
 static ULONG
@@ -7245,7 +7248,7 @@ CheckDockMotion(HWND Tray, HWND Panel, const MONITORINFO *Monitor, UINT Dpi, BOO
                "The settled floating dock is %ld,%ld-%ld,%ld\n", Rect.left, Rect.top, Rect.right, Rect.bottom);
         return;
     }
-    Band = From + (LONG)floor((Target - From) * SpecEaseOut(Progress / 1000.0) + 0.5);
+    Band = Target + (LONG)((From - Target) * (1.0 - SharedEase(Progress / 1000.0)));
     ok(Rect.right - Rect.left < Screen && Rect.bottom - Rect.top == Height && Bottom - Rect.bottom == (Band - Height) / 2,
        "Going %s at t=%u.%03u the dock is %ld,%ld-%ld,%ld instead of a capsule %ld above the bottom\n", Direction,
        Progress / 1000, Progress % 1000, Rect.left, Rect.top, Rect.right, Rect.bottom, (Band - Height) / 2);
@@ -7737,6 +7740,7 @@ TestTaskbarDockStepCost(HWND Tray, HWND Panel, HWND Window, const MONITORINFO *M
         BYTE Plate = 255;
         DWORD Flags;
         ULONGLONG Tick;
+        BOOL Animate = SetPopupAnimations(TRUE);
 
         SetPropW(Tray, L"LiberNT.Test.HoldTimers", (HANDLE)1);
         SendMessageW(Tray, WM_APP + 0x106, FALSE, 0);
@@ -7752,6 +7756,7 @@ TestTaskbarDockStepCost(HWND Tray, HWND Panel, HWND Window, const MONITORINFO *M
         SendMessageW(Tray, WM_APP + 0x105, 1000, 0);
         RemovePropW(Tray, L"LiberNT.Test.HoldTimers");
         UnhookWindowsHookEx(Hook);
+        SetPopupAnimations(Animate);
     }
 
 Done:
@@ -9125,15 +9130,15 @@ CheckEarzuOpenMotion(HWND Window, PCSTR Name, UINT Dpi)
     RECT Rect;
 
     GetWindowRect(Window, &Rect);
-    ok(((Request >> 16) & 0xFF) * DWM_TRANSITION_UNIT_MS == 300 && (Request & 0xFF) == 0 &&
+    ok(((Request >> 16) & 0xFF) * DWM_TRANSITION_UNIT_MS == MotionPanelOpenLength && (Request & 0xFF) == 0 &&
            ((Request >> 8) & 0xFF) == 255,
-       "The %s opens over %lu ms from alpha %lu instead of the spec's flyout-in, 300 ms from transparent\n", Name,
-       (ULONG)(((Request >> 16) & 0xFF) * DWM_TRANSITION_UNIT_MS), (ULONG)(Request & 0xFF));
-    ok(From && FromX == Rect.left && FromY == Rect.top + MulDiv(32, Dpi, 96),
-       "The %s slides in from %ld,%ld instead of 32 px below its place %ld,%ld\n", Name, FromX, FromY, Rect.left,
-       Rect.top);
-    ok((ULONG_PTR)GetPropW(Window, DWM_PROP_TRANSITION_CURVE) == DWM_TRANSITION_CURVE(26, 230, 51, 255),
-       "The %s eases with curve 0x%08Ix instead of the spec's --ease-out cubic-bezier(.1, .9, .2, 1)\n", Name,
+       "The %s opens over %lu ms from alpha %lu instead of %d ms from transparent\n", Name,
+       (ULONG)(((Request >> 16) & 0xFF) * DWM_TRANSITION_UNIT_MS), (ULONG)(Request & 0xFF), MotionPanelOpenLength);
+    ok(From && FromX == Rect.left && FromY == Rect.top + MulDiv(MotionPanelOpenDistance, Dpi, 96),
+       "The %s slides in from %ld,%ld instead of %d px below its place %ld,%ld\n", Name, FromX, FromY,
+       MotionPanelOpenDistance, Rect.left, Rect.top);
+    ok(!GetPropW(Window, DWM_PROP_TRANSITION_CURVE),
+       "The %s eases with its own curve 0x%08Ix instead of the one of all animations\n", Name,
        (size_t)GetPropW(Window, DWM_PROP_TRANSITION_CURVE));
 }
 
@@ -11153,21 +11158,24 @@ TestDesktopEffects(VOID)
     HWND Desktop = GetDesktopWindow();
     WCHAR Saved[MAX_PATH];
     BOOL Had = ReadSelectionValue(LNT_THEME_VALUE_STYLE, Saved, sizeof(Saved));
+    ULONG Curve = DWM_TRANSITION_CURVE(MotionCurveX1, MotionCurveY1, MotionCurveX2, MotionCurveY2);
 
     ok(pPublish != NULL, "lnttheme.dll misses LntThemePublishDesktopEffects\n");
     if (!pPublish)
         return;
     SetSelectionValue(LNT_THEME_VALUE_STYLE, L"earzu");
     ok(pPublish() == S_OK, "The Earzu window animations could not be published\n");
-    ok((ULONG_PTR)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION) == DWM_OPEN_TRANSITION_PACK(940, 280) &&
-           (ULONG_PTR)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION_CURVE) == DWM_TRANSITION_CURVE(26, 230, 51, 255),
-       "Earzu publishes the window-open transition 0x%Ix with curve 0x%Ix instead of the spec's win-in (scale 0.94, "
-       "280 ms, cubic-bezier(.1,.9,.2,1))\n", (size_t)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION),
+    ok((ULONG_PTR)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION) ==
+               DWM_OPEN_TRANSITION_PACK(MotionWindowOpenScale, MotionWindowOpenLength) &&
+           (ULONG_PTR)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION_CURVE) == Curve,
+       "Earzu publishes the window-open transition 0x%Ix with curve 0x%Ix instead of the one of docs/applications/"
+       "motion.md (scale 0.96, 150 ms, cubic-bezier(.2,.7,.2,1))\n", (size_t)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION),
        (size_t)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION_CURVE));
-    ok((ULONG_PTR)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION) == DWM_OPEN_TRANSITION_PACK(950, 160) &&
-           (ULONG_PTR)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION_CURVE) == DWM_TRANSITION_CURVE(179, 0, 255, 128),
-       "Earzu publishes the window-close transition 0x%Ix with curve 0x%Ix instead of the spec's win-out (scale 0.95, "
-       "160 ms, cubic-bezier(.7,0,1,.5))\n", (size_t)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION),
+    ok((ULONG_PTR)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION) ==
+               DWM_OPEN_TRANSITION_PACK(MotionWindowCloseScale, MotionWindowCloseLength) &&
+           (ULONG_PTR)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION_CURVE) == Curve,
+       "Earzu publishes the window-close transition 0x%Ix with curve 0x%Ix instead of the one of docs/applications/"
+       "motion.md (scale 0.96, 100 ms, cubic-bezier(.2,.7,.2,1))\n", (size_t)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION),
        (size_t)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION_CURVE));
     ok(!GetPropW(Desktop, DWM_PROP_WALLPAPER_DIM), "The light Earzu style asks the desktop to dim the wallpaper\n");
     SetSelectionValue(LNT_THEME_VALUE_STYLE, L"earzu-dark");
@@ -12030,11 +12038,12 @@ TestEarzuMenuMetrics(VOID)
        "12 px icon gap, 4 px menu padding, 9 px separators, 200 px menus, 8 px corners and 4 px item corners\n",
        Metrics.iItemHeight, Metrics.iItemPadding, Metrics.iIconGap, Metrics.iPadding, Metrics.iSeparatorHeight,
        Metrics.iMinWidth, Metrics.iRadius, Metrics.iItemRadius);
-    ok((ULONG_PTR)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION) == DWM_MENU_TRANSITION_PACK(940, 220, -4) &&
+    ok((ULONG_PTR)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION) ==
+               DWM_MENU_TRANSITION_PACK(MotionMenuOpenScale, MotionMenuOpenLength, 0) &&
            (ULONG_PTR)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION_CURVE) ==
-               DWM_TRANSITION_CURVE(26, 230, 51, 255),
-       "Earzu publishes menu transition 0x%08Ix on curve 0x%08Ix instead of the spec's menu-in: 94%% scale, 220 ms, "
-       "4 px up, on its ease-out\n", (size_t)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION),
+               DWM_TRANSITION_CURVE(MotionCurveX1, MotionCurveY1, MotionCurveX2, MotionCurveY2),
+       "Earzu publishes menu transition 0x%08Ix on curve 0x%08Ix instead of the one of docs/applications/motion.md: "
+       "96%% scale, 100 ms, cubic-bezier(.2,.7,.2,1)\n", (size_t)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION),
        (size_t)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION_CURVE));
     CheckEarzuMenuGlass(Engine);
     CheckPublishedLumaGrid(Engine);
