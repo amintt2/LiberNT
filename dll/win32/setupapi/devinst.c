@@ -4357,14 +4357,25 @@ static DWORD get_device_property(struct DeviceInfo *device, HDEVINFO devinfo,
                                     prop_type, buf, buf_size, req_size, flags);
         return error == ERROR_FILE_NOT_FOUND ? ERROR_NOT_FOUND : error;
     }
-    if (IsEqualDevPropKey(*prop_key, DEVPKEY_Device_Parent) ||
-        IsEqualDevPropKey(*prop_key, DEVPKEY_Device_Siblings) ||
+    if (IsEqualDevPropKey(*prop_key, DEVPKEY_Device_Parent))
+    {
+        /* Every machine handle names the local computer. cfgmgr32 also knows the last parent of a device that is not
+         * present, which CM_Get_Parent does not tell. */
+        ULONG size = buf_size;
+        CONFIGRET cr = CM_Get_DevNode_PropertyW(device->dnDevInst, prop_key, prop_type, buf, &size, 0);
+
+        if (cr != CR_SUCCESS && cr != CR_BUFFER_SMALL)
+            return cr == CR_NO_SUCH_VALUE ? ERROR_NOT_FOUND : CM_MapCrToWin32Err(cr, ERROR_GEN_FAILURE);
+        if (req_size)
+            *req_size = size;
+        return cr == CR_SUCCESS ? ERROR_SUCCESS : ERROR_INSUFFICIENT_BUFFER;
+    }
+    if (IsEqualDevPropKey(*prop_key, DEVPKEY_Device_Siblings) ||
         IsEqualDevPropKey(*prop_key, DEVPKEY_Device_Children))
     {
         WCHAR id[MAX_DEVICE_ID_LEN];
         DEVINST node = 0, parent = 0;
         DWORD size = 0, len;
-        BOOL list = !IsEqualDevPropKey(*prop_key, DEVPKEY_Device_Parent);
         CONFIGRET cr;
 
         if (IsEqualDevPropKey(*prop_key, DEVPKEY_Device_Children))
@@ -4372,15 +4383,13 @@ static DWORD get_device_property(struct DeviceInfo *device, HDEVINFO devinfo,
         else
         {
             cr = CM_Get_Parent_Ex(&parent, device->dnDevInst, 0, set->hMachine);
-            if (cr == CR_SUCCESS && list)
+            if (cr == CR_SUCCESS)
                 cr = CM_Get_Child_Ex(&node, parent, 0, set->hMachine);
-            else
-                node = parent;
         }
 
         while (cr == CR_SUCCESS && node)
         {
-            if (!list || node != device->dnDevInst)
+            if (node != device->dnDevInst)
             {
                 if (CM_Get_Device_ID_ExW(node, id, ARRAY_SIZE(id), 0, set->hMachine) != CR_SUCCESS)
                     break;
@@ -4389,21 +4398,16 @@ static DWORD get_device_property(struct DeviceInfo *device, HDEVINFO devinfo,
                     memcpy(buf + size, id, len);
                 size += len;
             }
-            if (!list)
-                break;
             if (CM_Get_Sibling_Ex(&node, node, 0, set->hMachine) != CR_SUCCESS)
                 break;
         }
 
         if (!size)
             return ERROR_NOT_FOUND;
-        if (list)
-        {
-            if (buf && size + sizeof(WCHAR) <= buf_size)
-                *(WCHAR *)(buf + size) = UNICODE_NULL;
-            size += sizeof(WCHAR);
-        }
-        *prop_type = list ? DEVPROP_TYPE_STRING_LIST : DEVPROP_TYPE_STRING;
+        if (buf && size + sizeof(WCHAR) <= buf_size)
+            *(WCHAR *)(buf + size) = UNICODE_NULL;
+        size += sizeof(WCHAR);
+        *prop_type = DEVPROP_TYPE_STRING_LIST;
         if (req_size)
             *req_size = size;
         return size <= buf_size ? ERROR_SUCCESS : ERROR_INSUFFICIENT_BUFFER;
