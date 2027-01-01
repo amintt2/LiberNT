@@ -220,11 +220,47 @@ static void remove_quotes( WCHAR *str )
     }
 }
 
+#ifdef __LIBERNT__
+/* Reads one value and gives its length in the command line, or -1 if the quotes do not match. Two quotes in a quoted value stand for one. */
+static int parse_prop_value( const WCHAR *str, WCHAR *value )
+{
+    const WCHAR *p = str;
+    int len, quotes;
+
+    if (*p != '"')
+    {
+        len = parse_prop( str, value, &quotes );
+        if (!(quotes % 2))
+        {
+            if (value) remove_quotes( value );
+            return len;
+        }
+        /* A single quote inside a value without quotes is a character like any other */
+        len = wcscspn( str, L" " );
+        if (value) lstrcpynW( value, str, len + 1 );
+        return len;
+    }
+
+    for (p++; *p; p++)
+    {
+        if (*p == '"' && *++p != '"')
+        {
+            if (value) *value = 0;
+            return !*p || *p == ' ' ? p - str : -1;
+        }
+        if (value) *value++ = *p;
+    }
+    return -1;
+}
+#endif
+
 UINT msi_parse_command_line( MSIPACKAGE *package, LPCWSTR szCommandLine,
                              BOOL preserve_case )
 {
     LPCWSTR ptr, ptr2;
+#ifndef __LIBERNT__
     int num_quotes;
+#endif
     DWORD len;
     WCHAR *prop, *val;
     UINT r;
@@ -258,21 +294,30 @@ UINT msi_parse_command_line( MSIPACKAGE *package, LPCWSTR szCommandLine,
         ptr2++;
         while (*ptr2 == ' ') ptr2++;
 
+#ifndef __LIBERNT__
         num_quotes = 0;
+#endif
         val = malloc( (wcslen( ptr2 ) + 1) * sizeof(WCHAR) );
 #ifdef __LIBERNT__
         if (!val)
             RaiseException(STATUS_NO_MEMORY, EXCEPTION_NONCONTINUABLE, 0, NULL);
 #endif
+#ifdef __LIBERNT__
+        len = parse_prop_value( ptr2, val );
+        if (len == (DWORD)-1)
+#else
         len = parse_prop( ptr2, val, &num_quotes );
         if (num_quotes % 2)
+#endif
         {
             WARN("unbalanced quotes\n");
             free( val );
             free( prop );
             return ERROR_INVALID_COMMAND_LINE;
         }
+#ifndef __LIBERNT__
         remove_quotes( val );
+#endif
         TRACE("Found commandline property %s = %s\n", debugstr_w(prop), debugstr_w(val));
 
         r = msi_set_property( package->db, prop, val, -1 );
@@ -311,7 +356,12 @@ const WCHAR *msi_get_command_line_option(const WCHAR *cmd, const WCHAR *option, 
         while (*cmd == ' ') cmd++;
         if (!*cmd) break;
 
+#ifdef __LIBERNT__
+        *len = parse_prop_value( cmd, NULL );
+        if (*len == (UINT)-1) *len = lstrlenW( cmd );
+#else
         *len = parse_prop( cmd, NULL, NULL);
+#endif
         if (found) return cmd;
         cmd += *len;
     }
@@ -709,7 +759,11 @@ static UINT ITERATE_CreateFolders(MSIRECORD *row, LPVOID param)
     TRACE("folder is %s\n", debugstr_w(full_path));
 
     folder = msi_get_loaded_folder( package, dir );
+#ifdef __LIBERNT__
+    if (folder->State == FOLDER_STATE_UNINITIALIZED || folder->State == FOLDER_STATE_REMOVED) msi_create_full_path( package, full_path );
+#else
     if (folder->State == FOLDER_STATE_UNINITIALIZED) msi_create_full_path( package, full_path );
+#endif
     folder->State = FOLDER_STATE_CREATED;
 
     return ERROR_SUCCESS;
@@ -791,6 +845,9 @@ static UINT ITERATE_RemoveFolders( MSIRECORD *row, LPVOID param )
 
     folder = msi_get_loaded_folder( package, dir );
     remove_persistent_folder( folder );
+#ifdef __LIBERNT__
+    if (folder->State == FOLDER_STATE_REMOVED) msi_remove_empty_folders( package, folder );
+#endif
     return ERROR_SUCCESS;
 }
 
@@ -4140,6 +4197,9 @@ static UINT ITERATE_RemoveShortcuts( MSIRECORD *row, LPVOID param )
     TRACE("Removing shortcut file %s\n", debugstr_w( link_file ));
     if (!msi_delete_file( package, link_file )) WARN( "failed to remove shortcut file %lu\n", GetLastError() );
     free( link_file );
+#ifdef __LIBERNT__
+    msi_remove_empty_folders( package, msi_get_loaded_folder( package, MSI_RecordGetString( row, 2 ) ) );
+#endif
 
     return ERROR_SUCCESS;
 }
@@ -4706,6 +4766,37 @@ static UINT ACTION_WriteIniValues(MSIPACKAGE *package)
     return rc;
 }
 
+#ifdef __LIBERNT__
+/* The uninstall leaves neither an empty section nor an empty file behind */
+static void remove_empty_ini( MSIPACKAGE *package, const WCHAR *section, const WCHAR *filename )
+{
+    HANDLE file;
+    WCHAR lines[256];
+    char data[256];
+    DWORD size = 0, i;
+    BOOL empty;
+
+    /* A result that does not fit counts as well, and an error says nothing about the section */
+    SetLastError( ERROR_SUCCESS );
+    if (GetPrivateProfileSectionW( section, lines, ARRAY_SIZE(lines), filename )) return;
+    if (GetLastError() != ERROR_SUCCESS)
+    {
+        TRACE( "section %s of %s not read (%lu)\n", debugstr_w(section), debugstr_w(filename), GetLastError() );
+        return;
+    }
+    WritePrivateProfileStringW( section, NULL, NULL, filename );
+
+    file = msi_create_file( package, filename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0 );
+    if (file == INVALID_HANDLE_VALUE) return;
+    empty = ReadFile( file, data, sizeof(data), &size, NULL ) && size < sizeof(data);
+    CloseHandle( file );
+    for (i = 0; i < size; i++)
+        if (!strchr( " \t\r\n", data[i] ) || !data[i]) empty = FALSE;
+    if (empty && !msi_delete_file( package, filename ))
+        WARN( "failed to delete %s (%lu)\n", debugstr_w(filename), GetLastError() );
+}
+#endif
+
 static UINT ITERATE_RemoveIniValuesOnUninstall( MSIRECORD *row, LPVOID param )
 {
     MSIPACKAGE *package = param;
@@ -4754,6 +4845,9 @@ static UINT ITERATE_RemoveIniValuesOnUninstall( MSIRECORD *row, LPVOID param )
         {
             WARN( "unable to remove key %lu\n", GetLastError() );
         }
+#ifdef __LIBERNT__
+        else remove_empty_ini( package, deformated_section, filename );
+#endif
         free( filename );
     }
     else
@@ -7425,7 +7519,10 @@ static UINT ITERATE_RemoveEnvironmentString( MSIRECORD *rec, LPVOID param )
     MSIPACKAGE *package = param;
     LPCWSTR name, value, component;
     WCHAR *p, *q, *deformatted = NULL, *new_value = NULL;
-    DWORD flags, type, size, len, len_value = 0, len_new_value;
+    DWORD flags, type, size, len_value = 0, len_new_value;
+#ifndef __LIBERNT__
+    DWORD len;
+#endif
     HKEY env = NULL;
     MSICOMPONENT *comp;
     MSIRECORD *uirow;
@@ -7512,6 +7609,26 @@ static UINT ITERATE_RemoveEnvironmentString( MSIRECORD *rec, LPVOID param )
         goto done;
 
     len_new_value = size / sizeof(WCHAR) - 1;
+#ifdef __LIBERNT__
+    /* A value without [~] is the whole variable. A part of a list can hold separators itself. */
+    if (value && !(flags & ENV_MOD_MASK))
+    {
+        if (!wcscmp( new_value, value )) new_value[0] = 0;
+        else goto done;
+    }
+    for (p = new_value; value && *p; p = q + 1)
+    {
+        if (!wcsncmp( p, value, len_value ) && (!p[len_value] || p[len_value] == ';'))
+        {
+            q = p + len_value;
+            if (*q) q++;
+            else if (p > new_value) p--;
+            memmove( p, q, (len_new_value - (q - new_value) + 1) * sizeof(WCHAR) );
+            break;
+        }
+        if (!(q = wcschr( p, ';' ))) break;
+    }
+#else
     p = q = new_value;
     for (;;)
     {
@@ -7526,6 +7643,7 @@ static UINT ITERATE_RemoveEnvironmentString( MSIRECORD *rec, LPVOID param )
         if (!*q) break;
         p = ++q;
     }
+#endif
 
     if (!new_value[0] || !value)
     {

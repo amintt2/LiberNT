@@ -5112,8 +5112,8 @@ static void test_envvar(void)
     CHECK_DEL_REG_STR(env, "MSITESTVAR14", ";1;");
     CHECK_DEL_REG_STR(env, "MSITESTVAR15", ";;1;;");
     CHECK_DEL_REG_STR(env, "MSITESTVAR16", " 1 ");
-    CHECK_DEL_REG_STR_TODO(env, "MSITESTVAR17", "1");
-    CHECK_DEL_REG_STR_TODO(env, "MSITESTVAR18", "1");
+    CHECK_DEL_REG_STR(env, "MSITESTVAR17", "1");
+    CHECK_DEL_REG_STR(env, "MSITESTVAR18", "1");
     CHECK_DEL_REG_STR(env, "MSITESTVAR23", "1");
     check_reg_str_type(env, "MSITESTVAR27", "0", REG_SZ);
     check_reg_str_type(env, "MSITESTVAR29", "%MSITESTVAR1%", REG_EXPAND_SZ);
@@ -5189,7 +5189,7 @@ static void test_create_remove_folder(void)
     ok(!pf_exists("msitest\\second\\two.txt"), "file not removed\n");
     ok(!pf_exists("msitest\\second"), "directory not removed\n");
     ok(!pf_exists("msitest\\third"), "directory not removed\n");
-    todo_wine ok(!pf_exists("msitest"), "directory not removed\n");
+    ok(!pf_exists("msitest"), "directory not removed\n");
 
 error:
     DeleteFileA("msitest\\first\\one.txt");
@@ -5822,7 +5822,7 @@ static void test_create_remove_shortcut(void)
 
     ok(!delete_pf("msitest\\shortcut.lnk", TRUE), "file not removed\n");
     ok(!delete_pf("msitest\\target.txt", TRUE), "file not removed\n");
-    todo_wine ok(!delete_pf("msitest", FALSE), "directory not removed\n");
+    ok(!delete_pf("msitest", FALSE), "directory not removed\n");
 
 error:
     DeleteFileA("msitest\\target.txt");
@@ -6063,7 +6063,7 @@ static void test_ini_values(void)
     len = GetPrivateProfileStringA("sectionA", "keyA", NULL, buf, sizeof(buf), inifile);
     ok(!len, "got %lu expected 0\n", len);
 
-    todo_wine ok(!delete_pf("msitest\\test.ini", TRUE), "file removed\n");
+    ok(!delete_pf("msitest\\test.ini", TRUE), "file removed\n");
     ok(!delete_pf("msitest\\inifile.txt", TRUE), "file not removed\n");
     ok(delete_pf("msitest", FALSE), "directory removed\n");
 

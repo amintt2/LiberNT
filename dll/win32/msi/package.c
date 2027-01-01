@@ -1193,11 +1193,19 @@ static UINT parse_suminfo( MSISUMMARYINFO *si, MSIPACKAGE *package )
 
     platform = template;
     if ((q = wcschr( platform, ',' ))) *q = 0;
+#ifdef __LIBERNT__
+    /* Only a list without any platform means Intel, not an empty place in a list */
+    package->platform = q && !platform[0] ? PLATFORM_UNRECOGNIZED : parse_platform( platform );
+#else
     package->platform = parse_platform( platform );
+#endif
     while (package->platform == PLATFORM_UNRECOGNIZED && q)
     {
         platform = q + 1;
         if ((q = wcschr( platform, ',' ))) *q = 0;
+#ifdef __LIBERNT__
+        if (!platform[0]) continue;
+#endif
         package->platform = parse_platform( platform );
     }
     if (package->platform == PLATFORM_UNRECOGNIZED)
