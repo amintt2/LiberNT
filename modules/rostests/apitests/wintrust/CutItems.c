@@ -69,6 +69,7 @@ static const ENCODED_ITEM Valid[] =
     { "sequence with four length bytes", "WVTAsn1SpcSpOpusInfoDecode", 14, 0,
       { 0x30, 0x84, 0x00, 0x00, 0x00, 0x08, 0xa0, 0x06, 0x80, 0x04, 0x00, 'a', 0x00, 'b' } },
     { "empty bit string", "WVTAsn1SpcPeImageDataDecode", 4, 0, { 0x30, 0x02, 0x03, 0x00 } },
+    { "unused bits without bits", "WVTAsn1SpcPeImageDataDecode", 5, 0, { 0x30, 0x03, 0x03, 0x01, 0x07 } },
 };
 
 static const ENCODED_ITEM Invalid[] =

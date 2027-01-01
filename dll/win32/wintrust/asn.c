@@ -1305,7 +1305,8 @@ static BOOL CRYPT_JoinBits(const BYTE *content, DWORD length, DWORD level, BYTE 
                 return FALSE;
             continue;
         }
-        if (part.length && (part.content[0] > 7 || (part.length == 1 && part.content[0])))
+        /* Windows takes a number of unused bits even when no bits follow */
+        if (part.length && part.content[0] > 7)
         {
             SetLastError(CRYPT_E_ASN1_CORRUPT);
             return FALSE;
@@ -2560,6 +2561,11 @@ BOOL WINAPI WVTAsn1SpcPeImageDataDecode(DWORD dwCertEncodingType,
 
         ret = CRYPT_AsnDecodeSequence(dwCertEncodingType, items, ARRAY_SIZE(items),
          pbEncoded, cbEncoded, dwFlags, pvStructInfo, pcbStructInfo, NULL);
+#ifdef __LIBERNT__
+        /* Damaged data needs no buffer, only a buffer that is too small gets the size */
+        if (!ret && GetLastError() != ERROR_MORE_DATA)
+            *pcbStructInfo = 0;
+#endif
     }
     __EXCEPT_PAGE_FAULT
     {

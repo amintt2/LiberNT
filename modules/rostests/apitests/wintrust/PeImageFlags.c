@@ -27,6 +27,7 @@ START_TEST(PeImageFlags)
     } Tests[] = {
         { { 0x30, 4, 3, 2, 0, 0xa0 }, 6, 1, 0, { 0xa0 } },
         { { 0x30, 3, 3, 1, 0 }, 5, 0, 0 },
+        { { 0x30, 3, 3, 1, 7 }, 5, 0, 0 },
         { { 0x30, 2, 3, 0 }, 4, 0, 0 },
         { { 0x30, 0 }, 2, 0, 0 },
         { { 0x30, 2, 0x23, 0 }, 4, 0, 0 },
@@ -36,6 +37,7 @@ START_TEST(PeImageFlags)
         { { 0x30, 11, 0x23, 9, 3, 1, 0, 3, 2, 2, 0xff, 3, 0 }, 13, 1, 2, { 0xfc } },
         { { 0x30, 12, 0x23, 10, 3, 1, 0, 3, 2, 2, 0xff, 3, 1, 0 }, 14, 1, 2, { 0xfc } },
     };
+    static const BYTE EightUnused[] = { 0x30, 4, 3, 2, 8, 0xff };
     const PFN_DECODE Decode = (PFN_DECODE)GetProcAddress(LoadLibraryW(L"wintrust.dll"), "WVTAsn1SpcPeImageDataDecode");
     union
     {
@@ -73,4 +75,16 @@ START_TEST(PeImageFlags)
         if (Tests[i].Count && Flags->cbData == Tests[i].Count)
             ok(!memcmp(Flags->pbData, Tests[i].Expected, Tests[i].Count), "Flags %lu: wrong bits, first byte %#x\n", i, Flags->pbData[0]);
     }
+
+    /* A failure sets the size to zero, with and without a buffer */
+    Size = 0;
+    SetLastError(0xdeadbeef);
+    Ret = Decode(X509_ASN_ENCODING, NULL, EightUnused, sizeof(EightUnused), 0, NULL, &Size);
+    ok(!Ret && GetLastError() == CRYPT_E_ASN1_CORRUPT, "Query: returned %d, error %#lx\n", Ret, GetLastError());
+    ok(Size == 0, "Query: size %lu\n", Size);
+    Size = sizeof(Decoded);
+    SetLastError(0xdeadbeef);
+    Ret = Decode(X509_ASN_ENCODING, NULL, EightUnused, sizeof(EightUnused), 0, &Decoded, &Size);
+    ok(!Ret && GetLastError() == CRYPT_E_ASN1_CORRUPT, "Buffer: returned %d, error %#lx\n", Ret, GetLastError());
+    ok(Size == 0, "Buffer: size %lu\n", Size);
 }
