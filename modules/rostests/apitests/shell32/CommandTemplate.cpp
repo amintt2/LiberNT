@@ -281,6 +281,36 @@ void TestLongNames()
     }
 }
 
+/* The quotes and the parameters take no room of the path */
+void TestLongQuotedNames()
+{
+    WCHAR Path[MAX_PATH], Text[2 * MAX_PATH];
+    PWSTR Program, Rest;
+    HANDLE File;
+    HRESULT hr;
+
+    for (UINT Length = 255; Length < MAX_PATH; Length++)
+    {
+        StringCchPrintfW(Path, _countof(Path), L"%s\\", TestFolder);
+        for (UINT i = (UINT)wcslen(Path); i < Length - 4; i++)
+            Path[i] = L'a';
+        StringCchCopyW(Path + Length - 4, _countof(Path) - Length + 4, L".exe");
+        File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+        ok(File != INVALID_HANDLE_VALUE, "%u characters: error %lu\n", Length, GetLastError());
+        if (File == INVALID_HANDLE_VALUE)
+            continue;
+        StringCchPrintfW(Text, _countof(Text), L"\"%s\" /q", Path);
+        Program = Rest = NULL;
+        hr = SHEvaluateSystemCommandTemplate(Text, &Program, NULL, &Rest);
+        ok(hr == S_OK, "%u characters: %#lx\n", Length, hr);
+        ok(Program && !_wcsicmp(Program, Path), "%u characters: the program is <%S>\n", Length, Program);
+        ok(Rest && !wcscmp(Rest, L"/q"), "%u characters: the rest is <%S>\n", Length, Rest);
+        CoTaskMemFree(Program);
+        CoTaskMemFree(Rest);
+        CloseHandle(File);
+    }
+}
+
 /* The name of the file that is registered goes into the line */
 void TestAppPaths()
 {
@@ -530,6 +560,7 @@ START_TEST(CommandTemplate)
     TestProgramFiles();
     TestNames();
     TestLongNames();
+    TestLongQuotedNames();
     TestOutputs();
     TestAppPaths();
     TestUserAppPaths();

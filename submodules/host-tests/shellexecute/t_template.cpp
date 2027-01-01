@@ -256,6 +256,32 @@ static void TestSearchPath()
     Check({ L"found", CO_E_APPNOTFOUND });
 }
 
+/* A path in quotes can be as long as one without them, with and without parameters */
+static void TestLongPaths()
+{
+    static const PCWSTR Ends[] = { L"", L" /q", L"/q", L"  /q" }, Rests[] = { L"", L"/q", L"/q", L" /q" };
+
+    for (UINT Length = 250; Length <= MAX_PATH; Length++)
+    {
+        CStringW Path = TOOLS;
+
+        while (Path.GetLength() < (int)Length - 4)
+            Path += Path.GetLength() == 100 ? L' ' : L'a';
+        Path += L".exe";
+        ResetTools();
+        HostAdd(Path);
+        for (UINT i = 0; i < _countof(Ends); i++)
+        {
+            const CStringW Template = L"\"" + Path + L"\"" + Ends[i], Line = L"\"" + Path + L"\" " + Rests[i];
+
+            if (Length < MAX_PATH)
+                Check({ Template, S_OK, Path, Line, Rests[i] });
+            else
+                Check({ Template, HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) });
+        }
+    }
+}
+
 /* The program has to be asked for, the other two texts do not */
 static void TestOutputs()
 {
@@ -298,7 +324,7 @@ int main(int Arguments, char **Values)
     {
         { "files", TestFiles }, { "blanks", TestBlanks }, { "programfiles", TestProgramFiles }, { "names", TestNames },
         { "apppaths", TestAppPaths }, { "user", TestUserAppPaths }, { "searchpath", TestSearchPath }, { "outputs", TestOutputs },
-        { "parts", TestParts },
+        { "longpaths", TestLongPaths }, { "parts", TestParts },
     };
 
     return HostRunTests(Tests, Arguments, Values);

@@ -120,15 +120,15 @@ static HRESULT FindProgram(PCWSTR Template, PWSTR Program, PCWSTR &Name, PCWSTR 
     Rest = End ? End + 1 : Template + wcslen(Template);
     if (Quoted && *Rest == L' ')
         Rest++;
-    hr = _PathCopyExeAndTrimWhiteSpaces(Program, MAX_PATH, Template, Rest - Template);
+    /* The quotes and the blank behind them take no room of the path */
+    if (Quoted && End)
+        hr = StringCchCopyNW(Program, MAX_PATH, Template + 1, End - Template - 1);
+    else
+        hr = _PathCopyExeAndTrimWhiteSpaces(Program, MAX_PATH, Template, Rest - Template);
     if (FAILED(hr))
         return hr;
-    if (*Program == L'"')
-    {
-        PathUnquoteSpacesW(Program);
-        if (PathIsAbsolute(Program))
-            return CompleteProgram(Program);
-    }
+    if (Quoted && PathIsAbsolute(Program))
+        return CompleteProgram(Program);
     if (!PathIsAbsolute(Program))
     {
         if (!PathIsFileSpecW(Program))
