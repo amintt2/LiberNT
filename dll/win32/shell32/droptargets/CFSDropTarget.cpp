@@ -503,7 +503,8 @@ CFSDropTarget::CFSDropTarget():
     m_sPathTarget(NULL),
     m_hwndSite(NULL),
     m_grfKeyState(0),
-    m_AllowedEffects(0)
+    m_AllowedEffects(0),
+    m_OfferedEffects(0)
 {
     AcquireSRWLockExclusive(&fileDropTargetsLock);
     m_nextTarget = fileDropTargets;
@@ -740,6 +741,13 @@ CFSDropTarget::_GetUniqueFileName(LPCWSTR pwszBasePath, LPCWSTR pwszExt, LPWSTR 
 /****************************************************************************
  * IDropTarget implementation
  */
+// Shift with the left button asks for a move. Windows does nothing when the source offers only links.
+bool CFSDropTarget::_IsMoveOfLinkOnly(DWORD keyState) const
+{
+    return (keyState & (MK_LBUTTON | MK_SHIFT | MK_CONTROL)) == (MK_LBUTTON | MK_SHIFT) &&
+           (m_OfferedEffects & (D_COPY | D_MOVE | D_LINK)) == D_LINK;
+}
+
 BOOL CFSDropTarget::_QueryDrop(DWORD dwKeyState, LPDWORD pdwEffect)
 {
     /* TODO Windows does different drop effects if dragging across drives.
@@ -755,6 +763,9 @@ BOOL CFSDropTarget::_QueryDrop(DWORD dwKeyState, LPDWORD pdwEffect)
     }
 
     *pdwEffect = DROPEFFECT_NONE;
+    if (_IsMoveOfLinkOnly(dwKeyState))
+        return FALSE;
+
     if (m_fAcceptFmt) { /* Does our interpretation of the keystate ... */
         *pdwEffect = KeyStateToDropEffect(dwKeyState);
 
@@ -915,6 +926,7 @@ HRESULT WINAPI CFSDropTarget::DragEnter(IDataObject *pDataObject,
 
     const BOOL bAnyKeyMod = dwKeyState & (MK_SHIFT | MK_CONTROL);
     m_AllowedEffects = *pdwEffect;
+    m_OfferedEffects = *pdwEffect;
 
     if (!m_sPathTarget)
     {
@@ -1000,6 +1012,8 @@ HRESULT WINAPI CFSDropTarget::DragEnter(IDataObject *pDataObject,
         m_AllowedEffects = DROPEFFECT_NONE;
     else if (IsAltShortcutDrag(dwKeyState))
         *pdwEffect = DROPEFFECT_LINK;
+    else if (_IsMoveOfLinkOnly(dwKeyState))
+        *pdwEffect = DROPEFFECT_NONE;
     else
         *pdwEffect = m_dwDefaultEffect;
     *pdwEffect &= m_AllowedEffects;
@@ -1093,7 +1107,7 @@ HRESULT CFSDropTarget::_Drop(IDataObject *pDataObject, DWORD dwKeyState, POINTL 
             return hr;
     }
 
-    if (IsAltShortcutDrag(dwKeyState) && !*pdwEffect)
+    if ((IsAltShortcutDrag(dwKeyState) || _IsMoveOfLinkOnly(dwKeyState)) && !*pdwEffect)
         return S_OK;
 
     if (*pdwEffect == DROPEFFECT_MOVE && m_site)

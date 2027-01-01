@@ -930,7 +930,33 @@ static BOOL CRYPT_AsnDecodeDerBlob(const BYTE *pbEncoded, DWORD cbEncoded,
     return ret;
 }
 
-/* Like CRYPT_AsnDecodeBitsInternal, but swaps the bytes */
+#ifdef __LIBERNT__
+/* Like CRYPT_AsnDecodeBitsInternal, but takes a bit string without any content
+ * as empty, as Windows does for a signature and for a public key */
+static BOOL CRYPT_AsnDecodeBitsOrNone(const BYTE *pbEncoded, DWORD cbEncoded,
+ DWORD dwFlags, void *pvStructInfo, DWORD *pcbStructInfo, DWORD *pcbDecoded)
+{
+    static const BYTE noBits[] = { ASN_BITSTRING, 1, 0 };
+    DWORD dataLen;
+    BOOL ret;
+
+    if (!CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen))
+        return FALSE;
+    if (dataLen)
+        return CRYPT_AsnDecodeBitsInternal(pbEncoded, cbEncoded, dwFlags,
+         pvStructInfo, pcbStructInfo, pcbDecoded);
+
+    ret = CRYPT_AsnDecodeBitsInternal(noBits, sizeof(noBits), dwFlags,
+     pvStructInfo, pcbStructInfo, NULL);
+    if (ret && pcbDecoded)
+        *pcbDecoded = 1 + GET_LEN_BYTES(pbEncoded[1]);
+    return ret;
+}
+#else
+#define CRYPT_AsnDecodeBitsOrNone CRYPT_AsnDecodeBitsInternal
+#endif
+
+/* Like CRYPT_AsnDecodeBitsOrNone, but swaps the bytes */
 static BOOL CRYPT_AsnDecodeBitsSwapBytes(const BYTE *pbEncoded,
  DWORD cbEncoded, DWORD dwFlags, void *pvStructInfo, DWORD *pcbStructInfo,
  DWORD *pcbDecoded)
@@ -943,7 +969,7 @@ static BOOL CRYPT_AsnDecodeBitsSwapBytes(const BYTE *pbEncoded,
     /* Can't use the CRYPT_DECODE_NOCOPY_FLAG, because we modify the bytes in-
      * place.
      */
-    ret = CRYPT_AsnDecodeBitsInternal(pbEncoded, cbEncoded,
+    ret = CRYPT_AsnDecodeBitsOrNone(pbEncoded, cbEncoded,
      dwFlags & ~CRYPT_DECODE_NOCOPY_FLAG, pvStructInfo, pcbStructInfo,
      pcbDecoded);
     if (ret && pvStructInfo)
@@ -992,7 +1018,7 @@ static BOOL WINAPI CRYPT_AsnDecodeCertSignedContent(DWORD dwCertEncodingType,
         };
 
         if (dwFlags & CRYPT_DECODE_NO_SIGNATURE_BYTE_REVERSAL_FLAG)
-            items[2].decodeFunc = CRYPT_AsnDecodeBitsInternal;
+            items[2].decodeFunc = CRYPT_AsnDecodeBitsOrNone;
         ret = CRYPT_AsnDecodeSequence(items, ARRAY_SIZE(items),
          pbEncoded, cbEncoded, dwFlags, pDecodePara, pvStructInfo,
          pcbStructInfo, NULL, NULL);
@@ -2993,7 +3019,7 @@ static BOOL CRYPT_AsnDecodePubKeyInfoInternal(const BYTE *pbEncoded,
        FALSE, TRUE, offsetof(CERT_PUBLIC_KEY_INFO,
        Algorithm.pszObjId) },
      { ASN_BITSTRING, offsetof(CERT_PUBLIC_KEY_INFO, PublicKey),
-       CRYPT_AsnDecodeBitsInternal, sizeof(CRYPT_BIT_BLOB), FALSE, TRUE,
+       CRYPT_AsnDecodeBitsOrNone, sizeof(CRYPT_BIT_BLOB), FALSE, TRUE,
        offsetof(CERT_PUBLIC_KEY_INFO, PublicKey.pbData) },
     };
     PCERT_PUBLIC_KEY_INFO info = pvStructInfo;
@@ -4745,7 +4771,7 @@ static BOOL WINAPI CRYPT_AsnDecodeBits(DWORD dwCertEncodingType,
         static const BYTE noBits[] = { ASN_BITSTRING, 1, 0 };
         DWORD dataLen;
 
-        /* Windows takes a bit string without any content as empty, but only when it stands alone */
+        /* Windows takes a bit string without any content as empty */
         if (cbEncoded && pbEncoded[0] == ASN_BITSTRING && CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen) && !dataLen)
         {
             pbEncoded = noBits;
@@ -7651,8 +7677,22 @@ BOOL WINAPI CryptDecodeObjectEx(DWORD dwCertEncodingType, LPCSTR lpszStructType,
          &hFunc);
     }
     if (decodeFunc)
+    {
         ret = decodeFunc(dwCertEncodingType, lpszStructType, pbEncoded,
          cbEncoded, dwFlags, pDecodePara, pvStructInfo, pcbStructInfo);
+#ifdef __LIBERNT__
+        /* Windows reports no size for data that it cannot decode, also with a
+         * buffer. A decoder of a registered DLL answers for itself. */
+        if (!ret && !hFunc && pcbStructInfo)
+        {
+            DWORD error = GetLastError();
+
+            if (error == CRYPT_E_ASN1_EOD || error == CRYPT_E_ASN1_CORRUPT ||
+             error == CRYPT_E_ASN1_BADTAG)
+                *pcbStructInfo = 0;
+        }
+#endif
+    }
     else
     {
         CryptDecodeObjectFunc pCryptDecodeObject =
