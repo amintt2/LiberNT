@@ -14,6 +14,7 @@
 #include <strsafe.h>
 #include <ndk/umtypes.h>
 #include <ndk/iotypes.h>
+#include "../include/shellfixture.h"
 
 static WCHAR Root[MAX_PATH], Kept[MAX_PATH], Sentinel[MAX_PATH];
 
@@ -115,31 +116,12 @@ TestDelete(FILEOP_FLAGS Flags)
     ok(!IsThere(Link), "Flags 0x%x: the broken junction is still there\n", Flags);
 }
 
-static BOOL
-OpenVolumeKey(HKEY *Key)
-{
-    WCHAR Drive[MAX_PATH], Path[128];
-    DWORD Serial;
-
-    StringCchCopyW(Drive, _countof(Drive), Root);
-    if (!PathStripToRootW(Drive) || !GetVolumeInformationW(Drive, NULL, 0, &Serial, NULL, NULL, NULL, 0))
-        return FALSE;
-    StringCchPrintfW(Path, _countof(Path), L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\%04X-%04X",
-                     LOWORD(Serial), HIWORD(Serial));
-    return RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, Key, NULL) == ERROR_SUCCESS;
-}
-
 START_TEST(DeleteJunction)
 {
-    static const WCHAR Value[] = L"NukeOnDelete";
-    WCHAR Temp[MAX_PATH], Link[MAX_PATH], File[MAX_PATH];
-    DWORD Off = 1, Saved = 0, Size = sizeof(Saved);
-    LONG Had;
-    HKEY Key;
+    WCHAR Link[MAX_PATH], File[MAX_PATH];
+    FIXTURE_USER User = {};
 
-    if (!GetTempPathW(_countof(Temp), Temp) || !GetLongPathNameW(Temp, Root, _countof(Root)) ||
-        FAILED(StringCchPrintfW(Temp, _countof(Temp), L"DeleteJunction%lx%lx", GetCurrentProcessId(), GetTickCount())) ||
-        !PathAppendW(Root, Temp) || !CreateDirectoryW(Root, NULL))
+    if (!FixtureFolder(NULL, L"DeleteJunction", &Root))
     {
         ok(FALSE, "No folder for the test: %lu\n", GetLastError());
         return;
@@ -151,20 +133,13 @@ START_TEST(DeleteJunction)
     else
     {
         TestDelete(0);
-        if (IsThere(Sentinel) && OpenVolumeKey(&Key))
-        {
-            Had = RegQueryValueExW(Key, Value, NULL, NULL, (BYTE *)&Saved, &Size);
-            ok(RegSetValueExW(Key, Value, 0, REG_DWORD, (const BYTE *)&Off, sizeof(Off)) == ERROR_SUCCESS,
-               "The recycle bin could not be turned off\n");
+        if (!IsThere(Sentinel))
+            ok(FALSE, "Without its file behind the junction, the other case says nothing\n");
+        else if (FixtureUserBegin(&User, NULL) && FixtureNukeOnDelete(&User, Root, 1))
             TestDelete(FOF_ALLOWUNDO);
-            if (Had == ERROR_SUCCESS)
-                RegSetValueExW(Key, Value, 0, REG_DWORD, (const BYTE *)&Saved, sizeof(Saved));
-            else
-                RegDeleteValueW(Key, Value);
-            RegCloseKey(Key);
-        }
         else
-            ok(FALSE, "The recycle bin of the volume was not tested\n");
+            ok(FALSE, "The recycle bin could not be turned off for this process: %lu\n", GetLastError());
+        ok(FixtureUserEnd(&User), "The settings of the test are left\n");
     }
     RemoveDirectoryW(PathCombineW(Link, Root, L"link"));
     RemoveDirectoryW(PathCombineW(Link, Root, L"folder\\inner\\link"));
