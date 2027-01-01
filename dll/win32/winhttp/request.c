@@ -1143,6 +1143,9 @@ static WCHAR *build_absolute_request_path( struct request *request, const WCHAR 
     const WCHAR *scheme;
     WCHAR *ret;
     int len, offset;
+#ifdef __LIBERNT__
+    INTERNET_PORT port;
+#endif
 
     scheme = (request->netconn ? request->netconn->secure : (request->hdr.flags & WINHTTP_FLAG_SECURE)) ? L"https" : L"http";
 
@@ -1153,7 +1156,13 @@ static WCHAR *build_absolute_request_path( struct request *request, const WCHAR 
     if ((ret = malloc( len * sizeof(WCHAR) )))
     {
         offset = swprintf( ret, len, L"%s://%s", scheme, request->connect->hostname );
+#ifdef __LIBERNT__
+        /* Proxies compare addresses as text, the Host header leaves out the default port too */
+        port = lstrlenW( scheme ) == 5 ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
+        if (request->connect->hostport && request->connect->hostport != port)
+#else
         if (request->connect->hostport)
+#endif
         {
             offset += swprintf( ret + offset, len - offset, L":%u", request->connect->hostport );
         }
