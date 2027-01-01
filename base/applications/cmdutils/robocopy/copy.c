@@ -927,13 +927,19 @@ RcCopyContents(_In_ const RC_JOB *Job, _In_ PCWSTR Source, _In_ PCWSTR Dest, _In
     if (New)
     {
         if (!Error)
+        {
+            /* The source can be another name of the target, and an open file is not replaced */
+            CloseHandle(Transfer.Source);
+            Transfer.Source = INVALID_HANDLE_VALUE;
             Error = RcReplaceFile(Job->Source, New, Target);
+        }
         if (Error)
             RcReportLeft(RcDeleteFile(New, FILE_ATTRIBUTE_READONLY), New);
     }
 
 Done:
-    CloseHandle(Transfer.Source);
+    if (Transfer.Source != INVALID_HANDLE_VALUE)
+        CloseHandle(Transfer.Source);
     free(Written);
     free(New);
     free(Target);
