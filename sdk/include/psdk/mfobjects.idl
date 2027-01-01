@@ -932,43 +932,47 @@ cpp_quote("")
 cpp_quote("")
 cpp_quote("")
 cpp_quote("")
-cpp_quote("typedef struct IMFMuxStreamAttributesManager IMFMuxStreamAttributesManager;")
-cpp_quote("")
-cpp_quote("struct IMFMuxStreamAttributesManagerVtbl")
-cpp_quote("{")
-cpp_quote("    HRESULT (WINAPI *QueryInterface)(IMFMuxStreamAttributesManager *, const IID *const , void **);")
-cpp_quote("    ULONG (WINAPI *AddRef)(IMFMuxStreamAttributesManager *);")
-cpp_quote("    ULONG (WINAPI *Release)(IMFMuxStreamAttributesManager *);")
-cpp_quote("    HRESULT (WINAPI *GetStreamCount)(IMFMuxStreamAttributesManager *, DWORD *);")
-cpp_quote("    HRESULT (WINAPI *GetAttributes)(IMFMuxStreamAttributesManager *, DWORD, IMFAttributes **);")
-cpp_quote("};")
-cpp_quote("")
-cpp_quote("typedef struct IMFMuxStreamMediaTypeManager IMFMuxStreamMediaTypeManager;")
-cpp_quote("")
-cpp_quote("struct IMFMuxStreamMediaTypeManagerVtbl")
-cpp_quote("{")
-cpp_quote("    HRESULT (WINAPI *QueryInterface)(IMFMuxStreamMediaTypeManager *, const IID *const , void **);")
-cpp_quote("    ULONG (WINAPI *AddRef)(IMFMuxStreamMediaTypeManager *);")
-cpp_quote("    ULONG (WINAPI *Release)(IMFMuxStreamMediaTypeManager *);")
-cpp_quote("    HRESULT (WINAPI *GetStreamCount)(IMFMuxStreamMediaTypeManager *, DWORD *);")
-cpp_quote("    HRESULT (WINAPI *GetMediaType)(IMFMuxStreamMediaTypeManager *, DWORD, IMFMediaType **);")
-cpp_quote("    HRESULT (WINAPI *GetStreamConfigurationCount)(IMFMuxStreamMediaTypeManager *, DWORD *);")
-cpp_quote("    HRESULT (WINAPI *AddStreamConfiguration)(IMFMuxStreamMediaTypeManager *, ULONGLONG);")
-cpp_quote("    HRESULT (WINAPI *RemoveStreamConfiguration)(IMFMuxStreamMediaTypeManager *, ULONGLONG);")
-cpp_quote("    HRESULT (WINAPI *GetStreamConfiguration)(IMFMuxStreamMediaTypeManager *, DWORD, ULONGLONG *);")
-cpp_quote("};")
-cpp_quote("")
-cpp_quote("typedef struct IMFMuxStreamSampleManager IMFMuxStreamSampleManager;")
-cpp_quote("")
-cpp_quote("struct IMFMuxStreamSampleManagerVtbl")
-cpp_quote("{")
-cpp_quote("    HRESULT (WINAPI *QueryInterface)(IMFMuxStreamSampleManager *, const IID *const , void **);")
-cpp_quote("    ULONG (WINAPI *AddRef)(IMFMuxStreamSampleManager *);")
-cpp_quote("    ULONG (WINAPI *Release)(IMFMuxStreamSampleManager *);")
-cpp_quote("    HRESULT (WINAPI *GetStreamCount)(IMFMuxStreamSampleManager *, DWORD *);")
-cpp_quote("    HRESULT (WINAPI *GetSample)(IMFMuxStreamSampleManager *, DWORD, IMFSample **);")
-cpp_quote("    ULONGLONG (WINAPI *GetStreamConfiguration)(IMFMuxStreamSampleManager *);")
-cpp_quote("};")
+[
+    object,
+    uuid(ce8bd576-e440-43b3-be34-1e53f565f7e8),
+    local
+]
+interface IMFMuxStreamAttributesManager : IUnknown
+{
+    HRESULT GetStreamCount([out] DWORD *pdwMuxStreamCount);
+    HRESULT GetAttributes([in] DWORD dwMuxStreamIndex, [out] IMFAttributes **ppStreamAttributes);
+}
+
+[
+    object,
+    uuid(505a2c72-42f7-4690-aeab-8f513d0ffdb8),
+    local
+]
+interface IMFMuxStreamMediaTypeManager : IUnknown
+{
+    HRESULT GetStreamCount([out] DWORD *pdwMuxStreamCount);
+    HRESULT GetMediaType([in] DWORD dwMuxStreamIndex, [out] IMFMediaType **ppMediaType);
+    HRESULT GetStreamConfigurationCount([out] DWORD *pdwCount);
+    HRESULT AddStreamConfiguration([in] ULONGLONG ullStreamMask);
+    HRESULT RemoveStreamConfiguration([in] ULONGLONG ullStreamMask);
+    HRESULT GetStreamConfiguration([in] DWORD ulIndex, [out] ULONGLONG *pullStreamMask);
+}
+
+[
+    object,
+    uuid(74abbc19-b1cc-4e41-bb8b-9d9b86a8f6ca),
+    local
+]
+interface IMFMuxStreamSampleManager : IUnknown
+{
+    HRESULT GetStreamCount([out] DWORD *pdwMuxStreamCount);
+    HRESULT GetSample([in] DWORD dwMuxStreamIndex, [out] IMFSample **ppSample);
+    ULONGLONG GetStreamConfiguration();
+}
+
+cpp_quote("DEFINE_GUID(MF_DEVICESTREAM_MULTIPLEXED_MANAGER, 0x6ea542b0, 0x281f, 0x4231, 0xa4, 0x64, 0xfe, 0x2f, 0x50, 0x22, 0x50, 0x1c);")
+cpp_quote("DEFINE_GUID(MF_MEDIATYPE_MULTIPLEXED_MANAGER, 0x13c78fb5, 0xf275, 0x4ea0, 0xbb, 0x5f, 0x02, 0x49, 0x83, 0x2b, 0x0d, 0x6e);")
+cpp_quote("DEFINE_GUID(MFSampleExtension_MULTIPLEXED_MANAGER, 0x8dcdee79, 0x6b5a, 0x4c45, 0x8d, 0xb9, 0x20, 0xb3, 0x95, 0xf0, 0x2f, 0xcf);")
 cpp_quote("")
 cpp_quote("typedef struct IMFPluginControl2 IMFPluginControl2;")
 cpp_quote("")

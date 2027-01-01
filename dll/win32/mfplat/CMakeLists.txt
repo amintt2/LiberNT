@@ -4,8 +4,10 @@ list(APPEND SOURCE
     buffer.c
     main.c
     mediatype.c
+    muxstream.c
     queue.c
     sample.c
+    serialize.c
     videoformat.c)
 
 add_library(mfplat MODULE ${SOURCE} ${CMAKE_CURRENT_BINARY_DIR}/mfplat.def ${CMAKE_CURRENT_BINARY_DIR}/mfplat_stubs.c)

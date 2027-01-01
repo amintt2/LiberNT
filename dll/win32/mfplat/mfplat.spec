@@ -32,6 +32,7 @@
 @ stdcall MFCalculateImageSize(ptr long long ptr)
 @ stdcall MFCancelCreateFile(ptr)
 @ stdcall MFCancelWorkItem(int64) rtworkq.RtwqCancelWorkItem
+@ stdcall MFCombineSamples(ptr ptr long ptr)
 @ stdcall MFCompareFullToPartialMediaType(ptr ptr)
 @ stub MFCompareSockaddrAddresses
 @ stdcall MFConvertColorInfoFromDXVA(ptr long)
@@ -64,6 +65,9 @@
 @ stdcall MFCreateMediaTypeFromRepresentation(int128 ptr ptr)
 @ stdcall MFCreateMemoryBuffer(long ptr)
 @ stub MFCreateMemoryStream
+@ stdcall MFCreateMuxStreamAttributes(ptr ptr)
+@ stdcall MFCreateMuxStreamMediaType(ptr ptr)
+@ stdcall MFCreateMuxStreamSample(ptr ptr)
 @ stdcall MFCreatePathFromURL(wstr ptr)
 @ stdcall MFCreatePresentationDescriptor(long ptr ptr)
 @ stdcall MFCreateSample(ptr)
@@ -89,7 +93,7 @@
 @ stdcall MFDeserializeAttributesFromStream(ptr long ptr)
 @ stub MFDeserializeEvent
 @ stub MFDeserializeMediaTypeFromStream
-@ stub MFDeserializePresentationDescriptor
+@ stdcall MFDeserializePresentationDescriptor(long ptr ptr)
 @ stdcall MFEndCreateFile(ptr ptr)
 @ stub MFEndGetHostByName
 @ stdcall MFEndRegisterWorkQueueWithMMCSS(ptr ptr) rtworkq.RtwqEndRegisterWorkQueueWithMMCSS
@@ -154,9 +158,10 @@
 @ stdcall MFSerializeAttributesToStream(ptr long ptr)
 @ stub MFSerializeEvent
 @ stub MFSerializeMediaTypeToStream
-@ stub MFSerializePresentationDescriptor
+@ stdcall MFSerializePresentationDescriptor(ptr ptr ptr)
 @ stub MFSetSockaddrAny
 @ stdcall MFShutdown()
+@ stdcall MFSplitSample(ptr ptr long ptr)
 @ stdcall MFStartup(long long)
 @ stub MFStreamDescriptorProtectMediaType
 @ stdcall MFTEnum(int128 long ptr ptr ptr ptr ptr)
