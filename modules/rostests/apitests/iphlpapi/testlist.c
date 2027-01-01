@@ -41,6 +41,7 @@ extern void func_NotifyIpInterfaceChange(void);
 extern void func_SendARP(void);
 extern void func_StableUnicastTable(void);
 extern void func_TcpTableAccepted(void);
+extern void func_TransportControlAccess(void);
 extern void func_UnicastIpAddressChange(void);
 extern void func_UnicastIpAddressTimeChange(void);
 
@@ -86,6 +87,7 @@ const struct test winetest_testlist[] =
     { "SendARP",                    func_SendARP },
     { "StableUnicastTable", func_StableUnicastTable },
     { "TcpTableAccepted",           func_TcpTableAccepted },
+    { "TransportControlAccess",     func_TransportControlAccess },
     { "UnicastIpAddressChange",     func_UnicastIpAddressChange },
     { "UnicastIpAddressTimeChange", func_UnicastIpAddressTimeChange },
 

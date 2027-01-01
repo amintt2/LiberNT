@@ -39,6 +39,7 @@ list(APPEND SOURCE
     SendARP.c
     StableUnicastTable.c
     TcpTableAccepted.c
+    TransportControlAccess.c
     UnicastIpAddressChange.c
     UnicastIpAddressTimeChange.c
     testlist.c)
