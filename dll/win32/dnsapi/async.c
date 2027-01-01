@@ -81,9 +81,10 @@ AsyncSubmit(PTP_SIMPLE_CALLBACK Routine, PASYNC_QUERY Query)
 {
     TP_CALLBACK_ENVIRON Environment;
 
-    InitializeThreadpoolEnvironment(&Environment);
-    SetThreadpoolCallbackLibrary(&Environment, &__ImageBase);
-    SetThreadpoolCallbackRunsLong(&Environment);
+    RtlZeroMemory(&Environment, sizeof(Environment));
+    Environment.Version = 1;
+    Environment.RaceDll = &__ImageBase;
+    Environment.u.s.LongFunction = TRUE;
     return TrySubmitThreadpoolCallback(Routine, Query, &Environment);
 }
 
