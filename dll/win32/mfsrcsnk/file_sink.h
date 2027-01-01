@@ -26,6 +26,7 @@ struct mp4_sample
     UINT64 offset;
     UINT32 size;
     LONGLONG time;
+    LONGLONG decode_time; /* the time without a decode timestamp */
     LONGLONG duration;
     BOOL has_time;
     BOOL has_duration;
@@ -61,6 +62,12 @@ struct stream_sink
     SIZE_T sample_capacity;
     UINT64 data_size;
     UINT32 max_sample_size;
+
+    /* Fragmented files keep the samples until a fragment is complete. */
+    struct mp4_buffer pending;
+    UINT64 decode_time;
+    LONGLONG last_decode_time;
+    BOOL has_decode_time;
 
     BYTE *sps;
     UINT32 sps_size;
@@ -113,6 +120,9 @@ struct media_sink
     const struct container_ops *ops;
     LONGLONG start_time;
     BOOL has_start_time;
+    BOOL movie_written;
+    UINT32 fragment_count;
+    HRESULT write_error; /* a file that is written from start to end cannot repeat a write */
 };
 
 void mp4_put_bytes(struct mp4_buffer *buffer, const void *data, SIZE_T size);

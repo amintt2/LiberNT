@@ -30,11 +30,14 @@ extern IClassFactory *wave_sink_class_factory;
 extern IClassFactory *mp3_sink_class_factory;
 extern IClassFactory *mpeg4_sink_class_factory;
 extern IClassFactory *threegp_sink_class_factory;
+extern IClassFactory *fragmented_sink_class_factory;
 extern IClassFactory *ac3_sink_class_factory;
 extern IClassFactory *adts_sink_class_factory;
 extern IClassFactory *avi_sink_class_factory;
 
 HRESULT mpeg4_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, IMFMediaType *audio_type,
+        IMFMediaSink **out);
+HRESULT fragmented_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, IMFMediaType *audio_type,
         IMFMediaSink **out);
 HRESULT threegp_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, IMFMediaType *audio_type,
         IMFMediaSink **out);
