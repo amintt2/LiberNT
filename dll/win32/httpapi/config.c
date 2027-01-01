@@ -199,7 +199,10 @@ static ULONG lock_config(struct config_lock *lock)
     AcquireSRWLockExclusive(&config_prefix_lock);
     if (!(ret = open_config_mutex(lock)))
     {
-        /* Every value is written by a single call, so an owner that ended has left no half change */
+        /*
+         * An address list and a reservation are written by a single call. An owner that ended while it wrote a
+         * certificate record leaves that record incomplete, which an update or a deletion repairs.
+         */
         switch (WaitForSingleObject(lock->mutex, 30000))
         {
             case WAIT_OBJECT_0:
@@ -632,6 +635,7 @@ static ULONG set_ssl_record(HTTP_SERVICE_CONFIG_ID type, const void *config, BOO
 {
     const HTTP_SERVICE_CONFIG_SSL_PARAM *param = ssl_set_param(type, config);
     WCHAR name[MAX_RECORD_NAME];
+    struct config_lock lock;
     DWORD disposition;
     HKEY store, key;
     ULONG ret;
@@ -640,6 +644,12 @@ static ULONG set_ssl_record(HTTP_SERVICE_CONFIG_ID type, const void *config, BOO
         return ret;
     if ((ret = open_config_key(ssl_store_name(type), KEY_CREATE_SUB_KEY, !update, &store)))
         return ret;
+    /* A record has many values: those of two writers must not mix, and a failed one may only delete its own record */
+    if ((ret = lock_config(&lock)))
+    {
+        RegCloseKey(store);
+        return ret;
+    }
 
     if (update)
     {
@@ -661,6 +671,7 @@ static ULONG set_ssl_record(HTTP_SERVICE_CONFIG_ID type, const void *config, BOO
         if (ret && !update)
             RegDeleteKeyW(store, name);
     }
+    unlock_config(&lock);
     RegCloseKey(store);
     return ret;
 }
@@ -668,14 +679,24 @@ static ULONG set_ssl_record(HTTP_SERVICE_CONFIG_ID type, const void *config, BOO
 static ULONG delete_ssl_record(HTTP_SERVICE_CONFIG_ID type, const void *config)
 {
     WCHAR name[MAX_RECORD_NAME];
-    HKEY store;
+    struct config_lock lock;
+    HKEY store, key;
     ULONG ret;
 
     if ((ret = ssl_record_name(type, config, name)))
         return ret;
     if ((ret = open_config_key(ssl_store_name(type), KEY_ENUMERATE_SUB_KEYS, FALSE, &store)))
         return ret;
-    ret = RegDeleteKeyW(store, name);
+    /* Without the right to delete the record there is no right to the lock either, so this gives the error */
+    if (!(ret = RegOpenKeyExW(store, name, 0, DELETE, &key)))
+    {
+        RegCloseKey(key);
+        if (!(ret = lock_config(&lock)))
+        {
+            ret = RegDeleteKeyW(store, name);
+            unlock_config(&lock);
+        }
+    }
     RegCloseKey(store);
     return ret;
 }

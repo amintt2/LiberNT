@@ -181,6 +181,151 @@ static void test_sni(void)
     ok(ret == NO_ERROR, "got %lu\n", ret);
 }
 
+#define RECORD_WRITERS 2
+#define RECORD_ROUNDS 300
+
+/* Every value of the record tells which writer it comes from */
+static void fill_record(HTTP_SERVICE_CONFIG_SSL_SNI_SET *set, WCHAR *host, BYTE *hash, ULONG writer)
+{
+    SOCKADDR_IN *address = (SOCKADDR_IN *)&set->KeyDesc.IpPort;
+
+    memset(set, 0, sizeof(*set));
+    memset(hash, writer + 1, 20);
+    address->sin_family = AF_INET;
+    address->sin_port = htons(59873);
+    set->KeyDesc.Host = host;
+    set->ParamDesc.SslHashLength = 20;
+    set->ParamDesc.pSslHash = hash;
+    set->ParamDesc.AppId.Data1 = writer + 1;
+    set->ParamDesc.pSslCertStoreName = (WCHAR *)(writer ? L"Root" : L"MY");
+    set->ParamDesc.DefaultRevocationFreshnessTime = writer + 1;
+    set->ParamDesc.DefaultRevocationUrlRetrievalTimeout = writer + 1;
+    set->ParamDesc.DefaultFlags = writer ? HTTP_SERVICE_CONFIG_SSL_FLAG_NEGOTIATE_CLIENT_CERT : 0;
+}
+
+static void run_record_writer(ULONG writer, const char *name)
+{
+    HTTP_SERVICE_CONFIG_SSL_SNI_SET set;
+    HANDLE start, ready;
+    WCHAR host[64];
+    BYTE hash[20];
+    char text[96];
+    ULONG i, ret;
+
+    sprintf(text, "%s-start", name);
+    start = OpenSemaphoreA(SYNCHRONIZE, FALSE, text);
+    sprintf(text, "%s-ready", name);
+    ready = OpenSemaphoreA(SEMAPHORE_MODIFY_STATE, FALSE, text);
+    ok(start && ready, "the semaphores cannot be opened, error %lu\n", GetLastError());
+    if (!start || !ready)
+        return;
+    MultiByteToWideChar(CP_ACP, 0, name, -1, host, ARRAYSIZE(host));
+    fill_record(&set, host, hash, writer);
+    for (i = 0; i < RECORD_ROUNDS; i++)
+    {
+        /* Both start every round together */
+        if (i % 10 == 0)
+        {
+            ReleaseSemaphore(ready, 1, NULL);
+            if (WaitForSingleObject(start, 60000) != WAIT_OBJECT_0)
+            {
+                ok(FALSE, "round %lu did not start\n", i);
+                return;
+            }
+        }
+        ret = HttpUpdateServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &set, sizeof(set), NULL);
+        ok(ret == NO_ERROR, "round %lu: got %lu\n", i, ret);
+    }
+    ReleaseSemaphore(ready, 1, NULL);
+}
+
+/* Two processes change one record again and again. Whoever is last, all values are from the same one. */
+static void test_record_writers(void)
+{
+    char DECLSPEC_ALIGN(8) buffer[4096];
+    HTTP_SERVICE_CONFIG_SSL_SNI_SET set, expected, *record = (HTTP_SERVICE_CONFIG_SSL_SNI_SET *)buffer;
+    HTTP_SERVICE_CONFIG_SSL_SNI_QUERY query;
+    PROCESS_INFORMATION process[RECORD_WRITERS];
+    STARTUPINFOA startup = { sizeof(startup) };
+    char name[48], text[96], command[MAX_PATH + 128], **argv;
+    ULONG i, writer, started, length, ret;
+    HANDLE start, ready;
+    BOOL running = TRUE;
+    WCHAR host[64];
+    BYTE hash[20];
+
+    sprintf(name, "libernt-record-%lx-%lx", GetCurrentProcessId(), GetTickCount());
+    MultiByteToWideChar(CP_ACP, 0, name, -1, host, ARRAYSIZE(host));
+    fill_record(&set, host, hash, 0);
+    ret = HttpSetServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &set, sizeof(set), NULL);
+    if (ret == ERROR_ACCESS_DENIED)
+    {
+        skip("no administrator rights\n");
+        return;
+    }
+    ok(ret == NO_ERROR, "got %lu\n", ret);
+    if (ret)
+        return;
+
+    sprintf(text, "%s-start", name);
+    start = CreateSemaphoreA(NULL, 0, RECORD_WRITERS, text);
+    sprintf(text, "%s-ready", name);
+    ready = CreateSemaphoreA(NULL, 0, RECORD_WRITERS, text);
+    ok(start && ready, "got error %lu\n", GetLastError());
+    winetest_get_mainargs(&argv);
+    for (started = 0; started < RECORD_WRITERS; started++)
+    {
+        sprintf(command, "\"%s\" ServiceConfig record %lu %s", argv[0], started, name);
+        if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process[started]))
+        {
+            ok(FALSE, "the writer was not started, error %lu\n", GetLastError());
+            running = FALSE;
+            break;
+        }
+    }
+
+    memset(&query, 0, sizeof(query));
+    query.QueryDesc = HttpServiceConfigQueryExact;
+    query.KeyDesc = set.KeyDesc;
+    for (i = 0; running && i <= RECORD_ROUNDS / 10; i++)
+    {
+        for (writer = 0; running && writer < RECORD_WRITERS; writer++)
+            running = WaitForSingleObject(ready, 60000) == WAIT_OBJECT_0;
+        ok(running, "round %lu: the writers are not ready\n", i);
+        if (!running)
+            break;
+        /* Nobody writes now */
+        ret = HttpQueryServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &query, sizeof(query),
+                                            buffer, sizeof(buffer), &length, NULL);
+        ok(ret == NO_ERROR, "round %lu: got %lu\n", i, ret);
+        if (!ret)
+        {
+            fill_record(&expected, host, hash, record->ParamDesc.AppId.Data1 - 1);
+            ok(record->ParamDesc.SslHashLength == 20 && !memcmp(record->ParamDesc.pSslHash, hash, 20) &&
+               record->ParamDesc.pSslCertStoreName &&
+               !wcscmp(record->ParamDesc.pSslCertStoreName, expected.ParamDesc.pSslCertStoreName) &&
+               record->ParamDesc.DefaultRevocationFreshnessTime == expected.ParamDesc.DefaultRevocationFreshnessTime &&
+               record->ParamDesc.DefaultRevocationUrlRetrievalTimeout == expected.ParamDesc.DefaultRevocationUrlRetrievalTimeout &&
+               record->ParamDesc.DefaultFlags == expected.ParamDesc.DefaultFlags,
+               "round %lu: the record has values of both writers\n", i);
+        }
+        ReleaseSemaphore(start, RECORD_WRITERS, NULL);
+    }
+
+    for (writer = 0; writer < started; writer++)
+    {
+        if (!running)
+            TerminateProcess(process[writer].hProcess, 1);
+        wait_child_process(process[writer].hProcess);
+        CloseHandle(process[writer].hProcess);
+        CloseHandle(process[writer].hThread);
+    }
+    CloseHandle(start);
+    CloseHandle(ready);
+    ret = HttpDeleteServiceConfiguration(NULL, HttpServiceConfigSslSniCertInfo, &set, sizeof(set), NULL);
+    ok(ret == NO_ERROR, "got %lu\n", ret);
+}
+
 static void test_missing_certificate(void)
 {
     BYTE hash[20] = { 0xde, 0xad };
@@ -570,10 +715,17 @@ START_TEST(ServiceConfig)
         HttpTerminate(HTTP_INITIALIZE_CONFIG, NULL);
         return;
     }
+    if (argc >= 5 && !strcmp(argv[2], "record"))
+    {
+        run_record_writer(strtoul(argv[3], NULL, 10), argv[4]);
+        HttpTerminate(HTTP_INITIALIZE_CONFIG, NULL);
+        return;
+    }
     swprintf(test_url, ARRAYSIZE(test_url), L"http://+:59873/libernt-%lx-%lx/", GetCurrentProcessId(), GetTickCount());
     swprintf(test_host, ARRAYSIZE(test_host), L"libernt-%lx-%lx.test", GetCurrentProcessId(), GetTickCount());
     test_url_acl();
     test_sni();
+    test_record_writers();
     test_missing_certificate();
     test_listen_list();
     HttpTerminate(HTTP_INITIALIZE_CONFIG, NULL);
