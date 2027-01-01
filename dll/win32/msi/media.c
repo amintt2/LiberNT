@@ -454,6 +454,23 @@ static INT_PTR cabinet_copy_file(FDINOTIFICATIONTYPE fdint,
         }
         if (err == ERROR_SHARING_VIOLATION || err == ERROR_USER_MAPPED_FILE)
         {
+#ifdef __LIBERNT__
+            WCHAR *tmpfile = msi_create_name_beside( data->package, path );
+
+            TRACE("file in use, replaced at the next start\n");
+            if (!tmpfile) goto done;
+            handle = msi_create_file( data->package, tmpfile, GENERIC_READ | GENERIC_WRITE, 0, CREATE_ALWAYS, attrs );
+            if (handle == INVALID_HANDLE_VALUE || !msi_replace_at_restart( data->package, tmpfile, path ))
+            {
+                WARN( "failed to schedule the replacement of %s (error %lu)\n", debugstr_w(path), GetLastError() );
+                /* With a valid handle the file would count as installed */
+                if (handle != INVALID_HANDLE_VALUE) CloseHandle( handle );
+                handle = INVALID_HANDLE_VALUE;
+                msi_set_file_attributes( data->package, tmpfile, FILE_ATTRIBUTE_NORMAL );
+                msi_delete_file( data->package, tmpfile );
+            }
+            free( tmpfile );
+#else
             WCHAR *tmpfileW, *tmppathW, *p;
             DWORD len;
 
@@ -484,6 +501,7 @@ static INT_PTR cabinet_copy_file(FDINOTIFICATIONTYPE fdint,
                 msi_delete_file( data->package, tmpfileW );
             }
             free(tmpfileW);
+#endif
         }
         else WARN( "failed to create %s (error %lu)\n", debugstr_w(path), err );
     }

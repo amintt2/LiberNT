@@ -151,6 +151,46 @@ BOOL msi_move_file( MSIPACKAGE *package, const WCHAR *from, const WCHAR *to, DWO
     return ret;
 }
 
+#ifdef __LIBERNT__
+static SECURITY_DESCRIPTOR *get_file_security( MSIPACKAGE *package, const WCHAR *path )
+{
+    const SECURITY_INFORMATION info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    SECURITY_DESCRIPTOR_CONTROL control;
+    SECURITY_DESCRIPTOR *sd = NULL;
+    DWORD size = 0, revision;
+
+    msi_disable_fs_redirection( package );
+    GetFileSecurityW( path, info, NULL, 0, &size );
+    if (size && (sd = malloc( size )) && !GetFileSecurityW( path, info, sd, size, &size ))
+    {
+        free( sd );
+        sd = NULL;
+    }
+    msi_revert_fs_redirection( package );
+
+    /* Without the request the rights count as set on the file itself and no longer follow the folder */
+    if (sd && GetSecurityDescriptorControl( sd, &control, &revision ) && (control & SE_DACL_AUTO_INHERITED))
+        SetSecurityDescriptorControl( sd, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERIT_REQ );
+    return sd;
+}
+
+/* Only some callers may give a file to another owner, the access rights matter more */
+static BOOL set_file_security( MSIPACKAGE *package, const WCHAR *path, SECURITY_DESCRIPTOR *sd )
+{
+    BOOL ret;
+
+    msi_disable_fs_redirection( package );
+    ret = SetFileSecurityW( path, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, sd );
+    if (!ret)
+    {
+        WARN("cannot set the owner of %s (%lu)\n", debugstr_w(path), GetLastError());
+        ret = SetFileSecurityW( path, DACL_SECURITY_INFORMATION, sd );
+    }
+    msi_revert_fs_redirection( package );
+    return ret;
+}
+#endif
+
 static BOOL apply_filepatch( MSIPACKAGE *package, const WCHAR *patch, const WCHAR *old, const WCHAR *new )
 {
     BOOL ret;
@@ -520,10 +560,146 @@ static BOOL is_redist_component( const MSICOMPONENT *comp, const WCHAR *windows,
 }
 #endif
 
+#ifdef __LIBERNT__
+/* Creates a file in the folder of another one, where only those who can write that one can change it */
+WCHAR *msi_create_name_beside( MSIPACKAGE *package, const WCHAR *path )
+{
+    WCHAR *dir, *p, *ret;
+
+    if (!(dir = wcsdup( path ))) return NULL;
+    if ((p = wcsrchr( dir, '\\' ))) p[1] = 0;
+    if ((ret = malloc( MAX_PATH * sizeof(WCHAR) )) && !msi_get_temp_file_name( package, dir, L"msi", ret ))
+    {
+        free( ret );
+        ret = NULL;
+    }
+    free( dir );
+    return ret;
+}
+
+static void report_file( MSIPACKAGE *package, const WCHAR *text, const WCHAR *path, const WCHAR *backup, DWORD error )
+{
+    MSIRECORD *row;
+
+    WARN("%s: %s, copy %s (%lu)\n", debugstr_w(text), debugstr_w(path), debugstr_w(backup), error);
+    if (!(row = MSI_CreateRecord( 3 ))) return;
+    MSI_RecordSetStringW( row, 0, text );
+    MSI_RecordSetStringW( row, 1, path );
+    MSI_RecordSetStringW( row, 2, backup );
+    MSI_RecordSetInteger( row, 3, error );
+    MSI_ProcessMessage( package, INSTALLMESSAGE_INFO, row );
+    msiobj_release( &row->hdr );
+}
+
+void msi_discard_backup( MSIPACKAGE *package, MSIFILE *file )
+{
+    if (file->backup && !file->keep_backup)
+    {
+        msi_set_file_attributes( package, file->backup, FILE_ATTRIBUTE_NORMAL );
+        if (!msi_delete_file( package, file->backup ))
+            WARN("failed to delete %s (%lu)\n", debugstr_w(file->backup), GetLastError());
+    }
+    free( file->backup );
+    free( file->security );
+    file->backup = NULL;
+    file->security = NULL;
+    file->keep_backup = FALSE;
+}
+
+/* A file is only replaced when its old contents are safe, unless rollback is disabled */
+static UINT backup_file( MSIPACKAGE *package, MSIFILE *file )
+{
+    DWORD error;
+
+    file->state_before = file->state;
+    if (file->state != msifs_overwrite || file->backup || msi_is_global_assembly( file->Component ) ||
+        msi_get_property_int( package->db, L"RollbackDisabled", 0 ))
+        return ERROR_SUCCESS;
+
+    /* The copy has the rights of the file from the start, so that no one else can read it */
+    if ((file->security = get_file_security( package, file->TargetPath )) &&
+        (file->backup = msi_create_name_beside( package, file->TargetPath )) &&
+        set_file_security( package, file->backup, file->security ) &&
+        msi_copy_file( package, file->TargetPath, file->backup, FALSE ))
+        return ERROR_SUCCESS;
+
+    error = GetLastError();
+    msi_discard_backup( package, file );
+    report_file( package, L"Rollback: [1] could not be saved and is not replaced. Error [3].", file->TargetPath, NULL, error );
+    return ERROR_INSTALL_FAILURE;
+}
+
+static void restore_file( MSIPACKAGE *package, MSIFILE *file, BOOL report )
+{
+    DWORD error = ERROR_SHARING_VIOLATION;
+
+    if (!file->backup || file->keep_backup) return;
+    TRACE("restoring %s\n", debugstr_w(file->TargetPath));
+
+    /* A new file that waits for the restart has to be replaced after it has arrived */
+    if (!file->replace_at_restart)
+    {
+        msi_set_file_attributes( package, file->TargetPath, FILE_ATTRIBUTE_NORMAL );
+        if (msi_copy_file( package, file->backup, file->TargetPath, FALSE ))
+        {
+            if (!set_file_security( package, file->TargetPath, file->security ))
+                report_file( package, L"Rollback: the access rights of [1] could not be restored. Error [3].",
+                             file->TargetPath, NULL, GetLastError() );
+            msi_discard_backup( package, file );
+            return;
+        }
+        error = GetLastError();
+    }
+
+    /* The copy is all that is left of the old contents */
+    file->keep_backup = TRUE;
+    if ((error == ERROR_SHARING_VIOLATION || error == ERROR_USER_MAPPED_FILE) &&
+        msi_move_file( package, file->backup, file->TargetPath, MOVEFILE_DELAY_UNTIL_REBOOT | MOVEFILE_REPLACE_EXISTING ))
+    {
+        package->need_reboot_at_end = 1;
+        TRACE("%s is in use, restored at the next start\n", debugstr_w(file->TargetPath));
+        return;
+    }
+    if (report)
+        report_file( package, L"Rollback: [1] could not be restored. Its old contents are in [2]. Error [3].",
+                     file->TargetPath, file->backup, error );
+    else
+        ERR("failed to restore %s, its old contents are in %s (%lu)\n", debugstr_w(file->TargetPath),
+            debugstr_w(file->backup), error);
+}
+
+/* This is a single operation, so that a failure leaves nothing behind that would remove the old file */
+BOOL msi_replace_at_restart( MSIPACKAGE *package, const WCHAR *source, const WCHAR *path )
+{
+    MSIFILE *file;
+
+    if (!msi_move_file( package, source, path, MOVEFILE_DELAY_UNTIL_REBOOT | MOVEFILE_REPLACE_EXISTING )) return FALSE;
+    package->need_reboot_at_end = 1;
+
+    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+        if (file->TargetPath && !wcsicmp( file->TargetPath, path )) file->replace_at_restart = TRUE;
+    return TRUE;
+}
+
+/* For the files that no rollback action gave back */
+void msi_restore_files( MSIPACKAGE *package, BOOL report )
+{
+    MSIFILE *file;
+
+    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+        restore_file( package, file, report );
+}
+#endif
+
+#ifdef __LIBERNT__
+static UINT schedule_install_files(MSIPACKAGE *package)
+#else
 static void schedule_install_files(MSIPACKAGE *package)
+#endif
 {
     MSIFILE *file;
 #ifdef __LIBERNT__
+    UINT rc = ERROR_SUCCESS;
     WCHAR *mode = msi_dup_property( package->db, L"REINSTALLMODE" );
     const WCHAR *rules = mode && mode[0] ? mode : L"omus";
     WCHAR windows[MAX_PATH];
@@ -562,10 +738,12 @@ static void schedule_install_files(MSIPACKAGE *package)
         /* Windows Installer skips a file Windows Resource Protection owns, logs it and goes on */
         if (file->state == msifs_overwrite && skip_protected_install( package, file ))
             file->state = msifs_skipped;
+        if (!package->need_rollback && (rc = backup_file( package, file ))) break;
 #endif
     }
 #ifdef __LIBERNT__
     free( mode );
+    return rc;
 #endif
 }
 
@@ -605,6 +783,25 @@ static UINT copy_install_file(MSIPACKAGE *package, MSIFILE *file, LPWSTR source)
     }
     if (gle == ERROR_SHARING_VIOLATION || gle == ERROR_USER_MAPPED_FILE)
     {
+#ifdef __LIBERNT__
+        WCHAR *tmpfile = msi_create_name_beside( package, file->TargetPath );
+
+        TRACE("file in use, replaced at the next start\n");
+        if (!tmpfile) return gle;
+        if (msi_copy_file( package, source, tmpfile, FALSE ) &&
+            msi_replace_at_restart( package, tmpfile, file->TargetPath ))
+        {
+            gle = ERROR_SUCCESS;
+        }
+        else
+        {
+            gle = GetLastError();
+            WARN("failed to schedule the replacement of %s (%u)\n", debugstr_w(file->TargetPath), gle);
+            msi_set_file_attributes( package, tmpfile, FILE_ATTRIBUTE_NORMAL );
+            msi_delete_file( package, tmpfile );
+        }
+        free( tmpfile );
+#else
         WCHAR *tmpfileW, *pathW, *p;
         DWORD len;
 
@@ -635,6 +832,7 @@ static UINT copy_install_file(MSIPACKAGE *package, MSIFILE *file, LPWSTR source)
             DeleteFileW( tmpfileW );
         }
         free(tmpfileW);
+#endif
     }
 
     return gle;
@@ -741,7 +939,11 @@ UINT ACTION_InstallFiles(MSIPACKAGE *package)
     if (package->script == SCRIPT_NONE)
         return msi_schedule_action(package, SCRIPT_INSTALL, L"InstallFiles");
 
+#ifdef __LIBERNT__
+    if ((rc = schedule_install_files(package))) return rc;
+#else
     schedule_install_files(package);
+#endif
     mi = calloc(1, sizeof(MSIMEDIAINFO));
 #ifdef __LIBERNT__
     if (!mi)
@@ -1756,6 +1958,10 @@ UINT ACTION_RemoveFiles( MSIPACKAGE *package )
     if (package->script == SCRIPT_NONE)
         return msi_schedule_action(package, SCRIPT_INSTALL, L"RemoveFiles");
 
+#ifdef __LIBERNT__
+    if (package->need_rollback) r = ERROR_FUNCTION_FAILED;
+    else
+#endif
     r = MSI_DatabaseOpenViewW(package->db, L"SELECT * FROM `RemoveFile`", &view);
     if (r == ERROR_SUCCESS)
     {
@@ -1773,6 +1979,14 @@ UINT ACTION_RemoveFiles( MSIPACKAGE *package )
         comp = file->Component;
         file_update_ui( package, file, L"RemoveFiles" );
 
+#ifdef __LIBERNT__
+        if (package->need_rollback)
+        {
+            restore_file( package, file, TRUE );
+            /* only a file that was not there before goes away */
+            if (file->state_before != msifs_missing) continue;
+        }
+#endif
         comp->Action = msi_get_component_action( package, comp );
         if (comp->Action != INSTALLSTATE_ABSENT || comp->Installed == INSTALLSTATE_SOURCE)
             continue;

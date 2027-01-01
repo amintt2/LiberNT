@@ -1557,6 +1557,10 @@ static UINT execute_script( MSIPACKAGE *package, UINT script )
 
     package->script = SCRIPT_NONE;
 
+#ifdef __LIBERNT__
+    if (script == SCRIPT_INSTALL && rc != ERROR_SUCCESS && !msi_get_property_int( package->db, L"RollbackDisabled", 0 ))
+        package->restore_files = 1;
+#endif
     msi_free_action_script(package, script);
     return rc;
 }
@@ -3644,7 +3648,18 @@ static UINT ACTION_ProcessComponents(MSIPACKAGE *package)
 
         refcount_component( package, comp );
 
+#ifdef __LIBERNT__
+        if (package->need_rollback)
+        {
+            action = msi_get_component_action( package, comp );
+            /* the installation counted this product as a client */
+            if (action == INSTALLSTATE_ABSENT && comp->num_clients > 0 &&
+                (comp->ActionRequest == INSTALLSTATE_LOCAL || comp->ActionRequest == INSTALLSTATE_SOURCE))
+                comp->num_clients--;
+        }
+#else
         if (package->need_rollback) action = comp->Installed;
+#endif
         else action = comp->ActionRequest;
 
         TRACE("Component %s (%s) Keypath=%s RefCount=%u Clients=%u Action=%u\n",
@@ -5611,6 +5626,9 @@ static UINT ACTION_InstallFinalize(MSIPACKAGE *package)
     rc = execute_script(package, SCRIPT_COMMIT);
     if (rc != ERROR_SUCCESS)
         return rc;
+#ifdef __LIBERNT__
+    package->committed = 1;
+#endif
 
     if (is_full_uninstall(package))
         rc = ACTION_UnpublishProduct(package);
@@ -8593,6 +8611,14 @@ UINT MSI_InstallPackage( MSIPACKAGE *package, LPCWSTR szPackagePath,
     }
     free( reinstall );
     free( action );
+#ifdef __LIBERNT__
+    /* An action can fail after the script that replaced the files has ended well */
+    if (rc != ERROR_SUCCESS && rc != ERROR_INSTALL_SUSPEND && !package->committed &&
+        !msi_get_property_int( package->db, L"RollbackDisabled", 0 ))
+        package->restore_files = 1;
+    /* a repair or a cancelled installation runs no rollback script, and that script can stop early */
+    if (package->restore_files) msi_restore_files( package, TRUE );
+#endif
 
 #ifdef __LIBERNT__
     {
