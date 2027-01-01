@@ -6,6 +6,7 @@ extern void func_AdapterMulticastList(void);
 extern void func_AdapterPacketFilter(void);
 extern void func_AdapterStart(void);
 extern void func_AdapterGateways(void);
+extern void func_ArpEntries(void);
 extern void func_AdapterGatewaysIpv6(void);
 extern void func_Compartments(void);
 extern void func_DeleteIpForwardEntry(void);
@@ -54,6 +55,7 @@ const struct test winetest_testlist[] =
     { "AdapterPacketFilter",        func_AdapterPacketFilter },
     { "AdapterStart",               func_AdapterStart },
     { "AdapterGateways",            func_AdapterGateways },
+    { "ArpEntries",                 func_ArpEntries },
     { "AdapterGatewaysIpv6",        func_AdapterGatewaysIpv6 },
     { "Compartments",               func_Compartments },
     { "DeleteIpForwardEntry",       func_DeleteIpForwardEntry },

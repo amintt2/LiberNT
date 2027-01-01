@@ -4,6 +4,7 @@ list(APPEND SOURCE
     AdapterPacketFilter.c
     AdapterStart.c
     AdapterGateways.c
+    ArpEntries.c
     Compartments.c
     DeleteIpForwardEntry.c
     GetBestRoute.c
