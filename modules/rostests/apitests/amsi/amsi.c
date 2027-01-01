@@ -7,6 +7,7 @@
 
 #include <apitest.h>
 #include <winreg.h>
+#include <disposable.h>
 #include "provider.h"
 
 #define PROVIDER_CLASS L"{5b7f7a3e-7c5d-4a0b-9d0f-3a1c9a5e6d21}"
@@ -93,14 +94,6 @@ static void Test_NoProvider(void)
     pAmsiUninitialize(Context);
 }
 
-/* The keys are for the whole machine, so they are only made on a system that may be changed */
-static BOOL IsDisposableSystem(void)
-{
-    WCHAR Value[2];
-
-    return GetEnvironmentVariableW(L"LIBERNT_TEST_DISPOSABLE_VM", Value, RTL_NUMBER_OF(Value)) == 1 && Value[0] == L'1';
-}
-
 /* Fails when the key is already there. Volatile keys do not survive a restart after a crash of the test. */
 static LONG CreateNewKey(HKEY Parent, PCWSTR Name, HKEY *Key)
 {
@@ -173,11 +166,9 @@ static void Test_Provider(void)
     HMODULE Module;
     BOOL OwnClass = FALSE, OwnProvider = FALSE;
 
-    if (!IsDisposableSystem())
-    {
-        skip("Set LIBERNT_TEST_DISPOSABLE_VM=1 on a disposable system to register a provider\n");
+    /* The keys of a provider are for the whole machine */
+    if (!IsDisposableMachine())
         return;
-    }
     if (HasOtherProviders())
     {
         skip("Another provider would answer too\n");
