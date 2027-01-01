@@ -10,7 +10,7 @@
 #define TOUCH_WAIT 5000
 #define TOUCH_ON (POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT)
 
-static VOID
+static inline VOID
 TouchContact(POINTER_TOUCH_INFO *Touch, UINT32 Id, LONG X, LONG Y, POINTER_FLAGS Flags)
 {
     ZeroMemory(Touch, sizeof(*Touch));
@@ -21,7 +21,7 @@ TouchContact(POINTER_TOUCH_INFO *Touch, UINT32 Id, LONG X, LONG Y, POINTER_FLAGS
     Touch->pointerInfo.pointerFlags = Flags;
 }
 
-static BOOL
+static inline BOOL
 TouchOne(UINT32 Id, LONG X, LONG Y, POINTER_FLAGS Flags)
 {
     POINTER_TOUCH_INFO Touch;
@@ -30,7 +30,7 @@ TouchOne(UINT32 Id, LONG X, LONG Y, POINTER_FLAGS Flags)
     return InjectTouchInput(1, &Touch);
 }
 
-static BOOL
+static inline BOOL
 TouchTwo(LONG X1, LONG Y1, POINTER_FLAGS Flags1, LONG X2, LONG Y2, POINTER_FLAGS Flags2)
 {
     POINTER_TOUCH_INFO Touch[2];
@@ -40,7 +40,7 @@ TouchTwo(LONG X1, LONG Y1, POINTER_FLAGS Flags1, LONG X2, LONG Y2, POINTER_FLAGS
     return InjectTouchInput(2, Touch);
 }
 
-static VOID
+static inline VOID
 TouchDrain(VOID)
 {
     MSG Msg;
@@ -50,7 +50,7 @@ TouchDrain(VOID)
 }
 
 /* Dispatches messages until the counter has the expected value. The limit only ends a failing test. */
-static VOID
+static inline VOID
 TouchPump(const volatile LONG *Counter, LONG Expected)
 {
     DWORD Start = GetTickCount();
@@ -63,7 +63,7 @@ TouchPump(const volatile LONG *Counter, LONG Expected)
     }
 }
 
-static HWND
+static inline HWND
 TouchCreateWindow(LPCWSTR Name, WNDPROC Proc, DWORD Style)
 {
     WNDCLASSW Class = { 0 };

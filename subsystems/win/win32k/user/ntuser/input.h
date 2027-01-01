@@ -120,6 +120,7 @@ typedef struct _RAWINPUT_HID_TARGET
 } RAWINPUT_HID_TARGET, *PRAWINPUT_HID_TARGET;
 
 VOID NTAPI RawInputProcessHidReport(HANDLE hDevice, const UCHAR *Report, ULONG Length);
+HANDLE NTAPI RawInputFindHidHandle(PCUNICODE_STRING Path);
 ULONG NTAPI RawInputGetHidTargets(PRAWINPUT_HID_TARGET Targets, ULONG MaxTargets);
 
 /* Device files of the raw input thread that close for their device's removal */
@@ -173,6 +174,16 @@ BOOLEAN NTAPI HidInputProcess(VOID);
 
 /* Touch screens */
 #define TOUCHINPUT_MAX_DEVICES 4
+typedef struct _TOUCH_CONTACT_DETAIL
+{
+    ULONG Mask;
+    RECT Contact;
+    ULONG Orientation;
+    ULONG Pressure;
+    ULONG PenFlags;
+    LONG TiltX;
+    LONG TiltY;
+} TOUCH_CONTACT_DETAIL, *PTOUCH_CONTACT_DETAIL;
 typedef struct _TOUCH_CONTACT
 {
     ULONG ContactId;
@@ -181,6 +192,8 @@ typedef struct _TOUCH_CONTACT
     BOOLEAN InContact;
     BOOLEAN Confidence;
     BOOLEAN Screen;
+    BOOLEAN InRange;
+    TOUCH_CONTACT_DETAIL Detail;
 } TOUCH_CONTACT, *PTOUCH_CONTACT;
 struct _POINTER_TOUCH_SOURCE;
 NTSTATUS NTAPI InitTouchInputImpl(PDRIVER_OBJECT DriverObject);
@@ -195,6 +208,8 @@ BOOLEAN NTAPI TouchInputSetRawTarget(PCUNICODE_STRING Path, HANDLE hDevice);
 VOID NTAPI TouchInputClearRawTarget(HANDLE hDevice);
 struct _POINTER_TOUCH_SOURCE * NTAPI PointerCreateTouchSource(ULONG Capacity);
 VOID NTAPI PointerDestroyTouchSource(struct _POINTER_TOUCH_SOURCE *Source);
+VOID NTAPI PointerAddHardware(struct _POINTER_TOUCH_SOURCE *Source, PCUNICODE_STRING Path, PCWSTR Product);
+DWORD_PTR FASTCALL UserPointerRoutine(DWORD_PTR Param1, DWORD_PTR Param2, DWORD Routine);
 VOID NTAPI PointerProcessTouchFrame(struct _POINTER_TOUCH_SOURCE *Source, const TOUCH_CONTACT *Contacts, ULONG Count);
 VOID FASTCALL co_PointerRouteMessage(PTHREADINFO pti, MSG *Msg, LONG_PTR ExtraInfo);
 VOID FASTCALL PointerDefWindowProc(PWND Wnd, UINT Msg, WPARAM wParam);
@@ -227,7 +242,7 @@ BOOL FASTCALL PointerGetRawData(UINT32 PointerId, UINT32 PropertiesCount, const 
 BOOL FASTCALL PointerInitializeTouchInjection(PPROCESSINFO ppi, UINT32 MaxCount, DWORD Mode);
 BOOL FASTCALL PointerInjectTouchInput(PPROCESSINFO ppi, UINT32 Count, const POINTER_TOUCH_INFO *Contacts);
 VOID FASTCALL PointerCleanupProcess(PPROCESSINFO ppi);
-BOOL NTAPI UserSendTouchMouseInput(MOUSEINPUT *pmi);
+BOOL NTAPI UserSendTouchMouseInput(MOUSEINPUT *pmi, INPUT_MESSAGE_DEVICE_TYPE Device);
 
 /* IMM */
 UINT FASTCALL IntImmProcessKey(

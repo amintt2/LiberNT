@@ -483,12 +483,12 @@ UserSendMouseInput(MOUSEINPUT *pmi, BOOL bInjected)
 }
 
 BOOL NTAPI
-UserSendTouchMouseInput(MOUSEINPUT *pmi)
+UserSendTouchMouseInput(MOUSEINPUT *pmi, INPUT_MESSAGE_DEVICE_TYPE Device)
 {
     INPUT_MESSAGE_SOURCE SavedSource = gMouseInputSource;
     BOOL Ret;
 
-    gMouseInputSource.deviceType = IMDT_TOUCH;
+    gMouseInputSource.deviceType = Device;
     gMouseInputSource.originId = IMO_HARDWARE;
     if (gpdeskInputDesktop && gpdeskInputDesktop->pDeskInfo)
         gpdeskInputDesktop->pDeskInfo->LastInputWasMouse = TRUE;

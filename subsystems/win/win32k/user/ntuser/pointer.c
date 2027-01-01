@@ -10,12 +10,14 @@
 #include <hidusage.h>
 #include <libernt/usertouch.h>
 #include "dcomposition.h"
+#include "pointersource.h"
 
 #define POINTER_MOUSE_ID 1
 #define POINTER_FIRST_TOUCH_ID 2
 #define POINTER_TOUCH_ID_COUNT MAX_TOUCH_COUNT
 #define POINTER_FRAME_HISTORY 128
 #define POINTER_TOUCH_EXTRA_INFO 0xFF515780
+#define POINTER_PEN_EXTRA_INFO 0xFF515700
 #define POINTER_TOUCH_EXTRA_ID_MASK 0x7F
 #define POINTER_HOLD_TIME 500
 #define POINTER_HOLD_TOLERANCE 10
@@ -41,31 +43,17 @@ typedef enum _POINTER_EVENT
     PointerEventNone,
     PointerEventDown,
     PointerEventUpdate,
-    PointerEventUp
+    PointerEventUp,
+    PointerEventLeave
 } POINTER_EVENT;
 
-typedef struct _POINTER_TOUCH_SLOT
-{
-    BOOLEAN Active;
-    BOOLEAN Primary;
-    BOOLEAN Confidence;
-    UCHAR Event;
-    ULONG ContactId;
-    UINT32 PointerId;
-    POINT Pt;
-    HWND hwndTopLevel;
-} POINTER_TOUCH_SLOT, *PPOINTER_TOUCH_SLOT;
-
-typedef struct _POINTER_TOUCH_SOURCE
-{
-    ULONG Capacity;
-    POINTER_TOUCH_SLOT Slots[ANYSIZE_ARRAY];
-} POINTER_TOUCH_SOURCE, *PPOINTER_TOUCH_SOURCE;
+C_ASSERT(sizeof(POINTER_PEN_INFO) <= sizeof(POINTER_TOUCH_INFO));
 
 typedef struct _POINTER_FRAME
 {
     UINT32 FrameId;
     ULONG Count;
+    ULONG StartingCursor;
     PULONG ContactIds;
     PBOOLEAN Delivered;
     struct _POINTER_MOUSE_INPUT *Mouse;
@@ -103,6 +91,8 @@ typedef struct _POINTER_ROUTE
     BOOLEAN Resolved;
     BOOLEAN Seen;
     BOOLEAN Clicked;
+    BOOLEAN Pen;
+    BOOLEAN Touched;
     UINT PromotedMessage;
     UINT32 PromotedFrameId;
     UCHAR PromotionState;
@@ -127,7 +117,7 @@ static BOOLEAN gTouchIdUsed[POINTER_TOUCH_ID_COUNT];
 static POINTER_ROUTE gTouchRoutes[POINTER_TOUCH_ID_COUNT];
 static ULONG gTouchNextId;
 static ULONG gTouchContacts;
-static BOOLEAN gTouchPrimaryClaimed;
+static UINT32 gTouchPrimaryId;
 static HWND gLastTapWindow;
 static POINT gLastTapPoint;
 static DWORD gLastTapTime;
@@ -240,6 +230,7 @@ PointerToHimetric(
 static
 VOID
 PointerFillTouchInfo(
+    _In_ PPOINTER_TOUCH_SOURCE Source,
     _In_ PPOINTER_TOUCH_SLOT Slot,
     _In_ UINT32 FrameId,
     _In_ BOOLEAN Canceled,
@@ -248,37 +239,47 @@ PointerFillTouchInfo(
     _Out_ POINTER_TOUCH_INFO *Info)
 {
     POINTER_INFO *Common = &Info->pointerInfo;
+    POINTER_PEN_INFO *PenInfo = (POINTER_PEN_INFO *)Info;
+    const TOUCH_CONTACT_DETAIL *Detail = &Slot->Detail;
     ULONG Dpi = (gpsi && gpsi->dmLogPixels) ? gpsi->dmLogPixels : 96;
     POINTER_FLAGS Flags;
 
     RtlZeroMemory(Info, sizeof(*Info));
+    Common->ButtonChangeType = POINTER_CHANGE_NONE;
     switch (Slot->Event)
     {
         case PointerEventDown:
-            Flags = POINTER_FLAG_NEW | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON | POINTER_FLAG_DOWN;
+            Flags = POINTER_FLAG_DOWN;
             Common->ButtonChangeType = POINTER_CHANGE_FIRSTBUTTON_DOWN;
             break;
-        case PointerEventUpdate:
-            Flags = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON | POINTER_FLAG_UPDATE;
-            Common->ButtonChangeType = POINTER_CHANGE_NONE;
-            break;
-        default:
+        case PointerEventUp:
             Flags = POINTER_FLAG_UP;
             Common->ButtonChangeType = POINTER_CHANGE_FIRSTBUTTON_UP;
             break;
+        default:
+            Flags = POINTER_FLAG_UPDATE;
+            break;
     }
-    if (Slot->Primary)
+    if (Slot->Entering)
+        Flags |= POINTER_FLAG_NEW;
+    if (Slot->InRange)
+        Flags |= POINTER_FLAG_INRANGE;
+    if (Slot->Touching)
+        Flags |= POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON;
+    if (Source->Pen && (Detail->PenFlags & PEN_FLAG_BARREL))
+        Flags |= POINTER_FLAG_SECONDBUTTON;
+    if (Source->Pen || Slot->PointerId == gTouchPrimaryId)
         Flags |= POINTER_FLAG_PRIMARY;
     if (Slot->Confidence)
         Flags |= POINTER_FLAG_CONFIDENCE;
     if (Canceled)
         Flags |= POINTER_FLAG_CANCELED;
 
-    Common->pointerType = PT_TOUCH;
+    Common->pointerType = Source->Pen ? PT_PEN : PT_TOUCH;
     Common->pointerId = Slot->PointerId;
     Common->frameId = FrameId;
     Common->pointerFlags = Flags;
-    Common->sourceDevice = TOUCH_INJECTION_DEVICE;
+    Common->sourceDevice = PointerSourceDevice(Source);
     Common->hwndTarget = Slot->hwndTopLevel;
     Common->ptPixelLocation = Slot->Pt;
     Common->ptPixelLocationRaw = Slot->Pt;
@@ -293,24 +294,45 @@ PointerFillTouchInfo(
     if (IS_KEY_DOWN(gafAsyncKeyState, VK_CONTROL))
         Common->dwKeyStates |= POINTER_MOD_CTRL;
 
+    if (Source->Pen)
+    {
+        PenInfo->penFlags = Detail->PenFlags;
+        PenInfo->penMask = Detail->Mask;
+        PenInfo->pressure = Detail->Pressure;
+        PenInfo->rotation = Detail->Orientation;
+        PenInfo->tiltX = Detail->TiltX;
+        PenInfo->tiltY = Detail->TiltY;
+        return;
+    }
+
     Info->touchFlags = TOUCH_FLAG_NONE;
-    Info->touchMask = TOUCH_MASK_NONE;
-    Info->rcContact.left = Slot->Pt.x;
-    Info->rcContact.top = Slot->Pt.y;
-    Info->rcContact.right = Slot->Pt.x + 1;
-    Info->rcContact.bottom = Slot->Pt.y + 1;
+    Info->touchMask = Detail->Mask;
+    Info->orientation = Detail->Orientation;
+    Info->pressure = Detail->Pressure;
+    if (Detail->Mask & TOUCH_MASK_CONTACTAREA)
+    {
+        Info->rcContact = Detail->Contact;
+    }
+    else
+    {
+        Info->rcContact.left = Slot->Pt.x;
+        Info->rcContact.top = Slot->Pt.y;
+        Info->rcContact.right = Slot->Pt.x + 1;
+        Info->rcContact.bottom = Slot->Pt.y + 1;
+    }
     Info->rcContactRaw = Info->rcContact;
 }
 
 static
 VOID
 PointerPost(
+    _In_ PPOINTER_TOUCH_SOURCE PointerSource,
     _In_ PPOINTER_TOUCH_SLOT Slot,
     _In_ UINT Message,
     _In_ const POINTER_TOUCH_INFO *Info,
     _In_ DWORD Time)
 {
-    static const INPUT_MESSAGE_SOURCE Source = { IMDT_TOUCH, IMO_HARDWARE };
+    INPUT_MESSAGE_SOURCE Source = { PointerSource->Pen ? IMDT_PEN : IMDT_TOUCH, IMO_HARDWARE };
     PPOINTER_ROUTE Route = PointerTouchRoute(Slot->PointerId);
     HWND hwnd = (Route && Route->Resolved) ? Route->hwndTarget : Slot->hwndTopLevel;
     PWND pwnd = ValidateHwndNoErr(hwnd);
@@ -380,6 +402,7 @@ PointerCommitFrame(
     {
         Frame->FrameId = FrameId;
         Frame->Count = Count;
+        Frame->StartingCursor = Source->StartingCursor;
         Frame->Mouse = NULL;
         Frame->ContactIds = (PULONG)&Frame->Info[Count];
         Frame->Delivered = (PBOOLEAN)&Frame->ContactIds[Count];
@@ -390,7 +413,7 @@ PointerCommitFrame(
             if (Slot->Event != PointerEventNone)
             {
                 Frame->ContactIds[Entry] = Slot->ContactId;
-                PointerFillTouchInfo(Slot, FrameId, Canceled, Time, PerformanceCount, &Frame->Info[Entry++]);
+                PointerFillTouchInfo(Source, Slot, FrameId, Canceled, Time, PerformanceCount, &Frame->Info[Entry++]);
             }
         }
 
@@ -403,22 +426,18 @@ PointerCommitFrame(
         for (Index = 0; Index < Source->Capacity; Index++)
         {
             Slot = &Source->Slots[Index];
-            switch (Slot->Event)
-            {
-                case PointerEventDown:
-                    PointerPost(Slot, WM_POINTERENTER, &Frame->Info[Entry], Time);
-                    PointerPost(Slot, WM_POINTERDOWN, &Frame->Info[Entry], Time);
-                    break;
-                case PointerEventUpdate:
-                    PointerPost(Slot, WM_POINTERUPDATE, &Frame->Info[Entry], Time);
-                    break;
-                case PointerEventUp:
-                    PointerPost(Slot, WM_POINTERUP, &Frame->Info[Entry], Time);
-                    PointerPost(Slot, WM_POINTERLEAVE, &Frame->Info[Entry], Time);
-                    break;
-                default:
-                    continue;
-            }
+            if (Slot->Event == PointerEventNone)
+                continue;
+            if (Slot->Entering)
+                PointerPost(Source, Slot, WM_POINTERENTER, &Frame->Info[Entry], Time);
+            if (Slot->Event == PointerEventDown)
+                PointerPost(Source, Slot, WM_POINTERDOWN, &Frame->Info[Entry], Time);
+            else if (Slot->Event == PointerEventUpdate)
+                PointerPost(Source, Slot, WM_POINTERUPDATE, &Frame->Info[Entry], Time);
+            else if (Slot->Event == PointerEventUp)
+                PointerPost(Source, Slot, WM_POINTERUP, &Frame->Info[Entry], Time);
+            if (!Slot->InRange)
+                PointerPost(Source, Slot, WM_POINTERLEAVE, &Frame->Info[Entry], Time);
             Entry++;
         }
     }
@@ -426,19 +445,22 @@ PointerCommitFrame(
     for (Index = 0; Index < Source->Capacity; Index++)
     {
         Slot = &Source->Slots[Index];
-        if (Slot->Event == PointerEventUp)
+        if (Slot->Event == PointerEventUp && !Source->Pen)
+        {
+            ASSERT(UserIsEnteredExclusive());
+            ASSERT(gTouchContacts != 0);
+            if (gTouchContacts)
+                gTouchContacts--;
+        }
+        if (Slot->Event != PointerEventNone && !Slot->InRange)
         {
             gTouchIdUsed[Slot->PointerId - POINTER_FIRST_TOUCH_ID] = FALSE;
             Slot->Active = FALSE;
-            if (gTouchContacts)
-            {
-                ASSERT(UserIsEnteredExclusive());
-                gTouchContacts--;
-            }
-            if (!gTouchContacts)
-                gTouchPrimaryClaimed = FALSE;
+            if (gTouchPrimaryId == Slot->PointerId)
+                gTouchPrimaryId = 0;
         }
         Slot->Event = PointerEventNone;
+        Slot->Entering = FALSE;
     }
 }
 
@@ -453,8 +475,22 @@ PointerCreateTouchSource(
         return NULL;
     Source = ExAllocatePoolZero(NonPagedPool, FIELD_OFFSET(POINTER_TOUCH_SOURCE, Slots[Capacity]), USERTAG_HIDDATA);
     if (Source)
+    {
         Source->Capacity = Capacity;
+        InitializeListHead(&Source->ListEntry);
+        Source->StartingCursor = POINTER_INJECTED_TOUCH_CURSOR;
+    }
     return Source;
+}
+
+static
+VOID
+PointerEndSlot(
+    _Inout_ PPOINTER_TOUCH_SLOT Slot)
+{
+    Slot->Event = Slot->Touching ? PointerEventUp : PointerEventLeave;
+    Slot->Touching = FALSE;
+    Slot->InRange = FALSE;
 }
 
 VOID
@@ -467,23 +503,141 @@ PointerDestroyTouchSource(
     for (Index = 0; Index < Source->Capacity; Index++)
     {
         if (Source->Slots[Index].Active)
-            Source->Slots[Index].Event = PointerEventUp;
+            PointerEndSlot(&Source->Slots[Index]);
     }
     PointerCommitFrame(Source, TRUE);
+    PointerUpdateRange(Source);
+    PointerRemoveSource(Source);
     ExFreePoolWithTag(Source, USERTAG_HIDDATA);
 }
 
+/* Input for another desktop than the one of the caller is refused, as for NtUserSendInput */
+static
+BOOLEAN
+PointerCallerHasInput(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    return pti && pti->rpdesk && ThreadHasInputAccess(pti) && IntIsActiveDesktop(pti->rpdesk) &&
+           pti->rpdesk == IntGetActiveDesktop();
+}
+
+static
+BOOLEAN
+PointerMayReach(
+    _In_ const POINTER_TOUCH_SOURCE *Source,
+    _In_opt_ PWND Window)
+{
+    return !Window || !Source->Owner || !Window->head.pti ||
+           IntUipiIsAllowed(Source->Owner, Window->head.pti->ppi, Window, WM_POINTERDOWN);
+}
+
+/* Injected input does not reach a window of a higher integrity level. The caller is not told, as for SendInput. */
+static
+PWND
+PointerFindWindow(
+    _In_ const POINTER_TOUCH_SOURCE *Source,
+    _In_ POINT Pt,
+    _Out_ PWND *Input)
+{
+    HWND Target = PointerGetTarget(Source);
+    PWND Window;
+
+    if (Target)
+    {
+        Window = ValidateHwndNoErr(Target);
+        *Input = Window;
+    }
+    else
+    {
+        Window = IntTopLevelWindowFromPoint(Pt.x, Pt.y);
+        *Input = Window ? IntInputWindowFromPoint(Window, Pt.x, Pt.y) : NULL;
+    }
+    if (!PointerMayReach(Source, Window) || !PointerMayReach(Source, *Input))
+    {
+        *Input = NULL;
+        return NULL;
+    }
+    return Window;
+}
+
+static
+HWND
+PointerHoverWindow(
+    _In_ const POINTER_TOUCH_SOURCE *Source,
+    _In_ POINT Pt)
+{
+    PWND Input;
+
+    PointerFindWindow(Source, Pt, &Input);
+    return Input ? UserHMGetHandle(Input) : NULL;
+}
+
+/* The first finger that touches is the primary one until all fingers are lifted. One that only hovers gives way to it. */
+static
 VOID
-NTAPI
-PointerProcessTouchFrame(
+PointerCountContact(
+    _In_ const POINTER_TOUCH_SOURCE *Source,
+    _In_ const POINTER_TOUCH_SLOT *Slot)
+{
+    if (Source->Pen)
+        return;
+    ASSERT(UserIsEnteredExclusive());
+    if (!gTouchContacts && (Slot->Touching || !gTouchPrimaryId))
+        gTouchPrimaryId = Slot->PointerId;
+    if (Slot->Touching)
+        gTouchContacts++;
+}
+
+static
+VOID
+PointerStartSlot(
+    _In_ PPOINTER_TOUCH_SOURCE Source,
+    _Inout_ PPOINTER_TOUCH_SLOT Slot,
+    _In_ const TOUCH_CONTACT *Contact)
+{
+    PPOINTER_ROUTE Route = PointerTouchRoute(Slot->PointerId);
+    HWND Target = PointerGetTarget(Source);
+    PWND pwnd, Input;
+
+    Slot->Active = TRUE;
+    Slot->Entering = TRUE;
+    Slot->InRange = TRUE;
+    Slot->Touching = Contact->InContact;
+    Slot->ContactId = Contact->ContactId;
+    Slot->Confidence = Contact->Confidence;
+    Slot->Detail = Contact->Detail;
+    Slot->Event = Contact->InContact ? PointerEventDown : PointerEventUpdate;
+    PointerMapToScreen(Contact, &Slot->Pt);
+    pwnd = PointerFindWindow(Source, Slot->Pt, &Input);
+    Slot->hwndHover = Input ? UserHMGetHandle(Input) : NULL;
+    Slot->hwndTopLevel = pwnd ? UserHMGetHandle(pwnd) : NULL;
+    PointerCountContact(Source, Slot);
+
+    RtlZeroMemory(Route, sizeof(*Route));
+    Route->hwndTarget = Slot->hwndTopLevel;
+    Route->HitTest = HTCLIENT;
+    Route->Resolved = pwnd && Target;
+    Route->Pen = Source->Pen;
+    Route->Touched = Slot->Touching;
+}
+
+/*
+ * Returns TRUE when a hovering pen or finger has left its window, which ends the pointer. The contact then starts a
+ * new one in a second call with StartOnly, which leaves the contacts alone that the first call has already handled.
+ */
+static
+BOOLEAN
+PointerUpdateSlots(
     _Inout_ PPOINTER_TOUCH_SOURCE Source,
     _In_reads_(Count) const TOUCH_CONTACT *Contacts,
-    _In_ ULONG Count)
+    _In_ ULONG Count,
+    _In_ BOOLEAN StartOnly)
 {
     PPOINTER_TOUCH_SLOT Slot, Free;
-    PPOINTER_ROUTE Route;
     ULONG Contact, Index;
-    PWND pwnd;
+    BOOLEAN Moved = FALSE;
+    POINT Pt;
 
     for (Contact = 0; Contact < Count; Contact++)
     {
@@ -500,37 +654,48 @@ PointerProcessTouchFrame(
                 Free = &Source->Slots[Index];
         }
 
-        if (Slot)
+        if (!Slot)
         {
-            if (Slot->Event != PointerEventNone)
-                continue;
-            PointerMapToScreen(&Contacts[Contact], &Slot->Pt);
-            Slot->Confidence = Contacts[Contact].Confidence;
-            Slot->Event = Contacts[Contact].InContact ? PointerEventUpdate : PointerEventUp;
+            if ((Contacts[Contact].InContact || Contacts[Contact].InRange) && Free && PointerAllocateTouchId(&Free->PointerId))
+                PointerStartSlot(Source, Free, &Contacts[Contact]);
             continue;
         }
-
-        if (!Contacts[Contact].InContact || !Free || !PointerAllocateTouchId(&Free->PointerId))
+        if (StartOnly || Slot->Event != PointerEventNone)
             continue;
 
-        Free->Active = TRUE;
-        Free->ContactId = Contacts[Contact].ContactId;
-        Free->Confidence = Contacts[Contact].Confidence;
-        Free->Primary = !gTouchPrimaryClaimed;
-        Free->Event = PointerEventDown;
-        PointerMapToScreen(&Contacts[Contact], &Free->Pt);
-        pwnd = IntTopLevelWindowFromPoint(Free->Pt.x, Free->Pt.y);
-        Free->hwndTopLevel = pwnd ? UserHMGetHandle(pwnd) : NULL;
-        gTouchPrimaryClaimed = TRUE;
-        ASSERT(UserIsEnteredExclusive());
-        gTouchContacts++;
-
-        Route = PointerTouchRoute(Free->PointerId);
-        RtlZeroMemory(Route, sizeof(*Route));
-        Route->hwndTarget = Free->hwndTopLevel;
+        PointerMapToScreen(&Contacts[Contact], &Pt);
+        if (!Slot->Touching && (Contacts[Contact].InContact || Contacts[Contact].InRange) &&
+            PointerHoverWindow(Source, Pt) != Slot->hwndHover)
+        {
+            PointerEndSlot(Slot);
+            Moved = TRUE;
+            continue;
+        }
+        Slot->Pt = Pt;
+        Slot->Confidence = Contacts[Contact].Confidence;
+        Slot->Detail = Contacts[Contact].Detail;
+        if (Contacts[Contact].InContact)
+        {
+            Slot->Event = Slot->Touching ? PointerEventUpdate : PointerEventDown;
+            if (!Slot->Touching)
+            {
+                Slot->Touching = TRUE;
+                PointerCountContact(Source, Slot);
+            }
+            PointerTouchRoute(Slot->PointerId)->Touched = TRUE;
+        }
+        else if (Contacts[Contact].InRange)
+        {
+            Slot->Event = Slot->Touching ? PointerEventUp : PointerEventUpdate;
+            Slot->Touching = FALSE;
+        }
+        else
+        {
+            PointerEndSlot(Slot);
+        }
     }
 
-    for (Index = 0; Index < Source->Capacity; Index++)
+    for (Index = 0; Index < Source->Capacity && !StartOnly; Index++)
     {
         Slot = &Source->Slots[Index];
         if (Slot->Active && Slot->Event == PointerEventNone)
@@ -538,11 +703,26 @@ PointerProcessTouchFrame(
             for (Contact = 0; Contact < Count && Contacts[Contact].ContactId != Slot->ContactId; Contact++)
                 ;
             if (Contact == Count)
-                Slot->Event = PointerEventUp;
+                PointerEndSlot(Slot);
         }
     }
+    return Moved;
+}
 
+VOID
+NTAPI
+PointerProcessTouchFrame(
+    _Inout_ PPOINTER_TOUCH_SOURCE Source,
+    _In_reads_(Count) const TOUCH_CONTACT *Contacts,
+    _In_ ULONG Count)
+{
+    if (PointerUpdateSlots(Source, Contacts, Count, FALSE))
+    {
+        PointerCommitFrame(Source, FALSE);
+        PointerUpdateSlots(Source, Contacts, Count, TRUE);
+    }
     PointerCommitFrame(Source, FALSE);
+    PointerUpdateRange(Source);
 }
 
 VOID
@@ -633,6 +813,8 @@ PointerSendMouse(
 {
     LONG Width = max(UserGetSystemMetrics(SM_CXSCREEN), 1);
     LONG Height = max(UserGetSystemMetrics(SM_CYSCREEN), 1);
+    PPOINTER_ROUTE Route = PointerTouchRoute(PointerId);
+    BOOLEAN Pen = Route && Route->Pen;
     MOUSEINPUT Input;
 
     Pt.x = min(max(Pt.x, 0), Width - 1);
@@ -642,8 +824,18 @@ PointerSendMouse(
     Input.dy = (LONG)((((LONGLONG)Pt.y << 16) + Height - 1) / Height);
     Input.mouseData = Data;
     Input.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | Flags;
-    Input.dwExtraInfo = POINTER_TOUCH_EXTRA_INFO | (PointerId & POINTER_TOUCH_EXTRA_ID_MASK);
-    UserSendTouchMouseInput(&Input);
+    if (!PointerCallerHasInput())
+    {
+        /* The window handles its message after a switch to another desktop. Only a button that it holds is let go. */
+        Input.dwFlags = Flags & (MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP);
+        if (!Input.dwFlags || !Route ||
+            (Route->PromotionState != PointerPromotionLeftDrag && Route->PromotionState != PointerPromotionRightDrag))
+        {
+            return;
+        }
+    }
+    Input.dwExtraInfo = (Pen ? POINTER_PEN_EXTRA_INFO : POINTER_TOUCH_EXTRA_INFO) | (PointerId & POINTER_TOUCH_EXTRA_ID_MASK);
+    UserSendTouchMouseInput(&Input, Pen ? IMDT_PEN : IMDT_TOUCH);
 }
 
 static
@@ -1219,7 +1411,7 @@ PointerSeenByWindow(
 
     if (!Remove)
         MsqRemovePassedMessage(pti, Msg, ExtraInfo);
-    if (!Route->Clicked)
+    if (!Route->Clicked && Route->Touched)
     {
         Route->Clicked = TRUE;
         Pt.x = GET_X_LPARAM(Msg->lParam);
@@ -1273,6 +1465,15 @@ PointerBelongsToWindow(
     TopLevel = ValidateHwndNoErr(Route->hwndTarget);
     return TopLevel && RECTL_bPointInRect(&Wnd->rcClient, Info->pointerInfo.ptPixelLocation.x, Info->pointerInfo.ptPixelLocation.y) &&
            IntInputWindowFromPoint(TopLevel, Info->pointerInfo.ptPixelLocation.x, Info->pointerInfo.ptPixelLocation.y) == Wnd;
+}
+
+/* A finger over the surface is neither a click, a gesture nor a contact of WM_TOUCH */
+static
+BOOLEAN
+PointerHovers(
+    _In_ const POINTER_TOUCH_INFO *Info)
+{
+    return !(Info->pointerInfo.pointerFlags & (POINTER_FLAG_INCONTACT | POINTER_FLAG_UP));
 }
 
 static
@@ -1330,8 +1531,11 @@ PointerPostTouch(
         return;
     for (Index = 0; Index < Frame->Count; Index++)
     {
-        if (Frame->Delivered[Index] || (&Frame->Info[Index] != Info && !PointerBelongsToWindow(Wnd, &Frame->Info[Index])))
+        if (Frame->Delivered[Index] || PointerHovers(&Frame->Info[Index]) ||
+            (&Frame->Info[Index] != Info && !PointerBelongsToWindow(Wnd, &Frame->Info[Index])))
+        {
             continue;
+        }
         Frame->Delivered[Index] = TRUE;
         if ((RegisteredFlags & TWF_WANTPALM) || (Frame->Info[Index].pointerInfo.pointerFlags & POINTER_FLAG_CONFIDENCE))
             PointerFillTouchPoint(&Frame->Info[Index], &Points[Count++]);
@@ -1339,6 +1543,41 @@ PointerPostTouch(
     if (Count)
         UserPostTouchMessage(Wnd, Points, Count, Info->pointerInfo.dwTime);
     ExFreePoolWithTag(Points, USERTAG_HIDDATA);
+}
+
+/* TODO: pressing and holding a pen is no right click yet */
+static
+VOID
+PointerPromotePen(
+    _In_ UINT Msg,
+    _Inout_ PPOINTER_ROUTE Route,
+    _In_ const POINTER_PEN_INFO *Info)
+{
+    POINT Pt = Info->pointerInfo.ptPixelLocation;
+    UINT32 PointerId = Info->pointerInfo.pointerId;
+    BOOLEAN Right;
+
+    switch (Msg)
+    {
+        case WM_POINTERDOWN:
+        case WM_NCPOINTERDOWN:
+            Right = (Info->penFlags & PEN_FLAG_BARREL) != 0;
+            Route->PromotionState = Right ? PointerPromotionRightDrag : PointerPromotionLeftDrag;
+            PointerSendMouse(Pt, Right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN, 0, PointerId);
+            break;
+        case WM_POINTERUPDATE:
+        case WM_NCPOINTERUPDATE:
+            PointerSendMouse(Pt, 0, 0, PointerId);
+            break;
+        case WM_POINTERUP:
+        case WM_NCPOINTERUP:
+            if (Route->PromotionState == PointerPromotionRightDrag)
+                PointerSendMouse(Pt, MOUSEEVENTF_RIGHTUP, 0, PointerId);
+            else if (Route->PromotionState == PointerPromotionLeftDrag)
+                PointerSendMouse(Pt, MOUSEEVENTF_LEFTUP, 0, PointerId);
+            Route->PromotionState = PointerPromotionDone;
+            break;
+    }
 }
 
 VOID
@@ -1376,6 +1615,13 @@ PointerDefWindowProc(
     Route->PromotedFrameId = Frame->FrameId;
     Route->PromotedMessage = Msg;
 
+    if (Route->Pen)
+    {
+        PointerPromotePen(Msg, Route, (const POINTER_PEN_INFO *)Info);
+        return;
+    }
+    if (PointerHovers(Info))
+        return;
     if (Msg == WM_POINTERDOWN || Msg == WM_POINTERUPDATE || Msg == WM_POINTERUP)
     {
         Touch = HandleToUlong(UserGetProp(Wnd, AtomTouchWindow, TRUE));
@@ -1462,7 +1708,8 @@ PointerGetTouchInfoList(
     ULONG Capacity, Entries, Count, Index, Copied = 0;
     SIZE_T CopySize;
 
-    CopySize = PointerType == PT_TOUCH ? sizeof(POINTER_TOUCH_INFO) : sizeof(POINTER_INFO);
+    CopySize = PointerType == PT_TOUCH ? sizeof(POINTER_TOUCH_INFO) :
+               PointerType == PT_PEN ? sizeof(POINTER_PEN_INFO) : sizeof(POINTER_INFO);
     CopySize = min(CopySize, EntrySize);
 
     Frame = (pti && pti->MessageQueue) ? PointerFindFrame(pti->MessageQueue->PointerExtraInfo) : NULL;
@@ -1471,7 +1718,7 @@ PointerGetTouchInfoList(
         EngSetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    if (!Frame->Mouse && PointerType != PT_POINTER && PointerType != PT_TOUCH)
+    if (!Frame->Mouse && PointerType != PT_POINTER && PointerType != PointerFindInFrame(Frame, PointerId)->pointerInfo.pointerType)
     {
         EngSetLastError(ERROR_DATATYPE_MISMATCH);
         return FALSE;
@@ -1546,6 +1793,33 @@ PointerRawValue(
     _In_ ULONG UsagePage,
     _In_ ULONG Usage)
 {
+    const POINTER_PEN_INFO *Pen = Info->pointerInfo.pointerType == PT_PEN ? (const POINTER_PEN_INFO *)Info : NULL;
+
+    if (Pen && UsagePage == HID_USAGE_PAGE_DIGITIZER)
+    {
+        switch (Usage)
+        {
+            case HID_USAGE_DIGITIZER_TIP_PRESSURE:
+                return Pen->pressure;
+            case HID_USAGE_DIGITIZER_IN_RANGE:
+                return (Pen->pointerInfo.pointerFlags & POINTER_FLAG_INRANGE) != 0;
+            case HID_USAGE_DIGITIZER_TIP_SWITCH:
+                return (Pen->pointerInfo.pointerFlags & POINTER_FLAG_INCONTACT) && !(Pen->penFlags & PEN_FLAG_ERASER);
+            case HID_USAGE_DIGITIZER_BARREL_SWITCH:
+                return (Pen->penFlags & PEN_FLAG_BARREL) != 0;
+            case HID_USAGE_DIGITIZER_INVERT:
+                return (Pen->penFlags & PEN_FLAG_INVERTED) != 0;
+            case HID_USAGE_DIGITIZER_ERASER:
+                return (Pen->penFlags & PEN_FLAG_ERASER) != 0;
+            case HID_USAGE_DIGITIZER_X_TILT:
+                return Pen->tiltX;
+            case HID_USAGE_DIGITIZER_Y_TILT:
+                return Pen->tiltY;
+            case HID_USAGE_DIGITIZER_TWIST:
+                return Pen->rotation;
+        }
+        return 0;
+    }
     if (UsagePage == HID_USAGE_PAGE_GENERIC)
     {
         switch (Usage)
@@ -1621,9 +1895,35 @@ PointerGetRawData(
     return Success;
 }
 
-VOID
+BOOL
 FASTCALL
-PointerCleanupProcess(
+PointerGetCursor(
+    _In_ UINT32 PointerId,
+    _Out_ PULONG Cursor)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    const POINTER_TOUCH_INFO *Info;
+    PPOINTER_FRAME Frame;
+
+    Frame = (pti && pti->MessageQueue) ? PointerFindFrame(pti->MessageQueue->PointerExtraInfo) : NULL;
+    Info = Frame && !Frame->Mouse ? PointerFindInFrame(Frame, PointerId) : NULL;
+    if (!Info)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    *Cursor = Frame->StartingCursor;
+    if (Info->pointerInfo.pointerType == PT_PEN &&
+        (((const POINTER_PEN_INFO *)Info)->penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER)))
+    {
+        ++*Cursor;
+    }
+    return TRUE;
+}
+
+static
+VOID
+PointerFreeInjection(
     _In_ PPROCESSINFO ppi)
 {
     PPOINTER_INJECTION Injection = ppi->TouchInjection;
@@ -1635,6 +1935,15 @@ PointerCleanupProcess(
     ASSERT(Injection->Source != NULL);
     PointerDestroyTouchSource(Injection->Source);
     ExFreePoolWithTag(Injection, USERTAG_HIDDATA);
+}
+
+VOID
+FASTCALL
+PointerCleanupProcess(
+    _In_ PPROCESSINFO ppi)
+{
+    PointerFreeInjection(ppi);
+    PointerDestroySynthetic(ppi);
 }
 
 BOOL
@@ -1667,9 +1976,10 @@ PointerInitializeTouchInjection(
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return FALSE;
     }
+    Injection->Source->Owner = ppi;
     Injection->MaxCount = MaxCount;
 
-    PointerCleanupProcess(ppi);
+    PointerFreeInjection(ppi);
     ppi->TouchInjection = Injection;
     return TRUE;
 }
@@ -1696,14 +2006,103 @@ PointerValidInjectedFlags(
 
 BOOL
 FASTCALL
+PointerInjectContacts(
+    _Inout_ PPOINTER_TOUCH_SOURCE Source,
+    _In_ ULONG Count,
+    _In_reads_(Count) const ROS_POINTER_CONTACT *Contacts,
+    _In_ POINT Origin)
+{
+    ULONG Type = Source->Pen ? PT_PEN : PT_TOUCH;
+    PTOUCH_CONTACT Frame;
+    ULONG Index, Other;
+
+    ASSERT(UserIsEnteredExclusive());
+    if (!PointerCallerHasInput())
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    if (Count == 0 || Count > Source->Capacity)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        for (Other = 0; Other < Index && Contacts[Other].Id != Contacts[Index].Id; Other++)
+            ;
+        if (Other != Index || Contacts[Index].Type != Type || !PointerValidInjectedFlags(Contacts[Index].Flags))
+        {
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+    }
+
+    Frame = ExAllocatePoolZero(PagedPool, Count * sizeof(*Frame), USERTAG_HIDDATA);
+    if (!Frame)
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    for (Index = 0; Index < Count; Index++)
+    {
+        const ROS_POINTER_CONTACT *Contact = &Contacts[Index];
+        TOUCH_CONTACT_DETAIL *Detail = &Frame[Index].Detail;
+        POINTER_FLAGS Flags = Contact->Flags;
+
+        Frame[Index].ContactId = Contact->Id;
+        Frame[Index].X = (ULONG)Contact->X + (ULONG)Origin.x;
+        Frame[Index].Y = (ULONG)Contact->Y + (ULONG)Origin.y;
+        Frame[Index].InContact = (Flags & POINTER_FLAG_INCONTACT) && !(Flags & (POINTER_FLAG_UP | POINTER_FLAG_CANCELED));
+        Frame[Index].InRange = (Flags & POINTER_FLAG_INRANGE) && !(Flags & POINTER_FLAG_CANCELED);
+        Frame[Index].Confidence = TRUE;
+        Frame[Index].Screen = TRUE;
+
+        if (Source->Pen)
+        {
+            Detail->Mask = Contact->Mask & (PEN_MASK_PRESSURE | PEN_MASK_ROTATION | PEN_MASK_TILT_X | PEN_MASK_TILT_Y);
+            Detail->PenFlags = Contact->PenFlags & (PEN_FLAG_BARREL | PEN_FLAG_INVERTED | PEN_FLAG_ERASER);
+            if (Detail->Mask & PEN_MASK_PRESSURE)
+                Detail->Pressure = min(Contact->Pressure, 1024);
+            if (Detail->Mask & PEN_MASK_ROTATION)
+                Detail->Orientation = min(Contact->Orientation, 359);
+            if (Detail->Mask & PEN_MASK_TILT_X)
+                Detail->TiltX = min(max(Contact->TiltX, -90), 90);
+            if (Detail->Mask & PEN_MASK_TILT_Y)
+                Detail->TiltY = min(max(Contact->TiltY, -90), 90);
+            continue;
+        }
+        Detail->Mask = Contact->Mask & (TOUCH_MASK_CONTACTAREA | TOUCH_MASK_ORIENTATION | TOUCH_MASK_PRESSURE);
+        if (Detail->Mask & TOUCH_MASK_CONTACTAREA)
+        {
+            Detail->Contact.left = (LONG)((ULONG)Contact->Left + (ULONG)Origin.x);
+            Detail->Contact.top = (LONG)((ULONG)Contact->Top + (ULONG)Origin.y);
+            Detail->Contact.right = (LONG)((ULONG)Contact->Right + (ULONG)Origin.x);
+            Detail->Contact.bottom = (LONG)((ULONG)Contact->Bottom + (ULONG)Origin.y);
+        }
+        if (Detail->Mask & TOUCH_MASK_ORIENTATION)
+            Detail->Orientation = min(Contact->Orientation, 359);
+        if (Detail->Mask & TOUCH_MASK_PRESSURE)
+            Detail->Pressure = min(Contact->Pressure, 1024);
+    }
+    PointerProcessTouchFrame(Source, Frame, Count);
+    ExFreePoolWithTag(Frame, USERTAG_HIDDATA);
+    return TRUE;
+}
+
+BOOL
+FASTCALL
 PointerInjectTouchInput(
     _In_ PPROCESSINFO ppi,
     _In_ UINT32 Count,
     _In_reads_(Count) const POINTER_TOUCH_INFO *Contacts)
 {
+    static const POINT Origin = { 0, 0 };
     PPOINTER_INJECTION Injection = ppi->TouchInjection;
-    PTOUCH_CONTACT Frame;
-    UINT32 Index, Other;
+    PROS_POINTER_CONTACT Converted;
+    UINT32 Index;
+    BOOL Ret;
 
     ASSERT(UserIsEnteredExclusive());
     if (!Injection)
@@ -1718,42 +2117,28 @@ PointerInjectTouchInput(
         return FALSE;
     }
 
-    for (Index = 0; Index < Count; Index++)
-    {
-        if (Contacts[Index].pointerInfo.pointerType != PT_TOUCH ||
-            !PointerValidInjectedFlags(Contacts[Index].pointerInfo.pointerFlags))
-        {
-            EngSetLastError(ERROR_INVALID_PARAMETER);
-            return FALSE;
-        }
-        for (Other = 0; Other < Index; Other++)
-        {
-            if (Contacts[Other].pointerInfo.pointerId == Contacts[Index].pointerInfo.pointerId)
-            {
-                EngSetLastError(ERROR_INVALID_PARAMETER);
-                return FALSE;
-            }
-        }
-    }
-
-    Frame = ExAllocatePoolZero(PagedPool, Count * sizeof(*Frame), USERTAG_HIDDATA);
-    if (!Frame)
+    Converted = ExAllocatePoolZero(PagedPool, Count * sizeof(*Converted), USERTAG_HIDDATA);
+    if (!Converted)
     {
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return FALSE;
     }
     for (Index = 0; Index < Count; Index++)
     {
-        POINTER_FLAGS Flags = Contacts[Index].pointerInfo.pointerFlags;
-
-        Frame[Index].ContactId = Contacts[Index].pointerInfo.pointerId;
-        Frame[Index].X = (ULONG)Contacts[Index].pointerInfo.ptPixelLocation.x;
-        Frame[Index].Y = (ULONG)Contacts[Index].pointerInfo.ptPixelLocation.y;
-        Frame[Index].InContact = (Flags & POINTER_FLAG_INCONTACT) && !(Flags & (POINTER_FLAG_UP | POINTER_FLAG_CANCELED));
-        Frame[Index].Confidence = TRUE;
-        Frame[Index].Screen = TRUE;
+        Converted[Index].Type = Contacts[Index].pointerInfo.pointerType;
+        Converted[Index].Id = Contacts[Index].pointerInfo.pointerId;
+        Converted[Index].Flags = Contacts[Index].pointerInfo.pointerFlags;
+        Converted[Index].X = Contacts[Index].pointerInfo.ptPixelLocation.x;
+        Converted[Index].Y = Contacts[Index].pointerInfo.ptPixelLocation.y;
+        Converted[Index].Mask = Contacts[Index].touchMask;
+        Converted[Index].Left = Contacts[Index].rcContact.left;
+        Converted[Index].Top = Contacts[Index].rcContact.top;
+        Converted[Index].Right = Contacts[Index].rcContact.right;
+        Converted[Index].Bottom = Contacts[Index].rcContact.bottom;
+        Converted[Index].Orientation = Contacts[Index].orientation;
+        Converted[Index].Pressure = Contacts[Index].pressure;
     }
-    PointerProcessTouchFrame(Injection->Source, Frame, Count);
-    ExFreePoolWithTag(Frame, USERTAG_HIDDATA);
-    return TRUE;
+    Ret = PointerInjectContacts(Injection->Source, Count, Converted, Origin);
+    ExFreePoolWithTag(Converted, USERTAG_HIDDATA);
+    return Ret;
 }

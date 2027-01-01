@@ -703,6 +703,31 @@ RawInputProcessHidReport(HANDLE hDevice, const UCHAR *Report, ULONG Length)
     ExFreePoolWithTag(Raw, USERTAG_HIDDATA);
 }
 
+/* \??\ and \\?\ name the same link, so the second character does not count */
+HANDLE NTAPI
+RawInputFindHidHandle(PCUNICODE_STRING Path)
+{
+    PRAWINPUT_DEVICE_OBJECT Device;
+    UNICODE_STRING Wanted, Name;
+    PLIST_ENTRY Entry;
+
+    if (Path->Length <= 2 * sizeof(WCHAR))
+        return NULL;
+    Wanted.Buffer = Path->Buffer + 2;
+    Wanted.Length = Wanted.MaximumLength = Path->Length - 2 * sizeof(WCHAR);
+    for (Entry = gRawInputDevices.Flink; Entry != &gRawInputDevices; Entry = Entry->Flink)
+    {
+        Device = CONTAINING_RECORD(Entry, RAWINPUT_DEVICE_OBJECT, ListEntry);
+        if (Device->Info.dwType != RIM_TYPEHID || Device->Hidden || Device->Path.Length <= 2 * sizeof(WCHAR))
+            continue;
+        Name.Buffer = Device->Path.Buffer + 2;
+        Name.Length = Name.MaximumLength = Device->Path.Length - 2 * sizeof(WCHAR);
+        if (RtlEqualUnicodeString(&Name, &Wanted, TRUE))
+            return UserHMGetHandle(Device);
+    }
+    return NULL;
+}
+
 ULONG NTAPI
 RawInputGetHidTargets(PRAWINPUT_HID_TARGET Targets, ULONG MaxTargets)
 {

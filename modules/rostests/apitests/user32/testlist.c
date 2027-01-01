@@ -341,6 +341,7 @@ extern void func_Gesture(void);
 extern void func_GestureTrack(void);
 extern void func_WindowOptions(void);
 extern void func_DdeConnectList(void);
+extern void func_PointerDevices(void);
 
 const struct test winetest_testlist[] =
 {
@@ -683,5 +684,6 @@ const struct test winetest_testlist[] =
     { "GestureTrack", func_GestureTrack },
     { "WindowOptions", func_WindowOptions },
     { "DdeConnectList", func_DdeConnectList },
+    { "PointerDevices", func_PointerDevices },
     { 0, 0 }
 };

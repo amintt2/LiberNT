@@ -140,6 +140,7 @@ list(APPEND SOURCE
     GetMessageTime.c
     GetPeekMessage.c
     GetPointerDevices.c
+    PointerDevices.c
     GetSetWindowInt.c
     GetPropRace.c
     GetSystemMetrics.c
