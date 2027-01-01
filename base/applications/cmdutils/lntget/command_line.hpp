@@ -14,8 +14,22 @@
 namespace lntget
 {
 
+/* PowerShell lies in a folder of its own in system32, which Windows finds through PATH only */
+inline bool IsPowerShell(const std::wstring &name)
+{
+    static constexpr wchar_t PowerShell[] = L"powershell.exe";
+    std::size_t index = 0;
+    for (; index < name.size() && PowerShell[index]; ++index)
+    {
+        const wchar_t character = name[index] >= L'A' && name[index] <= L'Z' ? static_cast<wchar_t>(name[index] - L'A' + L'a') : name[index];
+        if (character != PowerShell[index])
+            return false;
+    }
+    return index == name.size() && !PowerShell[index];
+}
+
 /* CreateProcess looks for a program without a folder beside lntget and in the current folder first, where anybody can have put one.
-   So such a program gets the first of these folders that has it. False if none has it, or if its path depends on the current folder. */
+   So such a program gets the first of these folders that has it, of which the first is system32. False if none has it, or if its path depends on the current folder. */
 inline bool CompleteCommand(const std::wstring &command, const std::vector<std::wstring> &folders,
                             const std::function<bool(const std::wstring &)> &isFile, std::wstring &complete)
 {
@@ -36,7 +50,9 @@ inline bool CompleteCommand(const std::wstring &command, const std::vector<std::
         return false;
     if (name.find(L'.') == std::wstring::npos)
         name += L".exe";
-    for (const std::wstring &folder : folders)
+    const std::vector<std::wstring> own = IsPowerShell(name) && !folders.empty() && !folders[0].empty() ?
+        std::vector<std::wstring>{folders[0] + L"\\WindowsPowerShell\\v1.0"} : folders;
+    for (const std::wstring &folder : own)
     {
         if (folder.empty() || !isFile(folder + L"\\" + name))
             continue;

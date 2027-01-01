@@ -23,7 +23,10 @@ Complete(const wchar_t *Command)
         if (Path.rfind(L"C:\\Windows\\", 0) != 0)
             g_Failures++;
         return Path == L"C:\\Windows\\system32\\msiexec.exe" || Path == L"C:\\Windows\\system32\\MsiExec.exe" ||
-               Path == L"C:\\Windows\\system32\\both.exe" || Path == L"C:\\Windows\\both.exe" || Path == L"C:\\Windows\\uninst.exe";
+               Path == L"C:\\Windows\\system32\\both.exe" || Path == L"C:\\Windows\\both.exe" || Path == L"C:\\Windows\\uninst.exe" ||
+               Path == L"C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\powershell.exe" ||
+               Path == L"C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\PowerShell.EXE" ||
+               Path == L"C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\other.exe";
     };
     return CompleteCommand(Command, Folders, IsFile, Result) ? Result : std::wstring();
 }
@@ -50,6 +53,12 @@ main(void)
         {L"C:\\Program Files\\App\\u.exe /S", L"C:\\Program Files\\App\\u.exe /S"},
         {L"c:/app/u.exe", L"c:/app/u.exe"},
         {L"\\\\server\\share\\u.exe", L"\\\\server\\share\\u.exe"},
+        {L"powershell.exe -File \"C:\\a b\\u.ps1\"", L"\"C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\powershell.exe\" -File \"C:\\a b\\u.ps1\""},
+        {L"powershell -c x", L"\"C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\powershell.exe\" -c x"},
+        {L"\"PowerShell.EXE\" -c x", L"\"C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\PowerShell.EXE\" -c x"},
+        {L".\\powershell.exe -c x", L""},
+        {L"powershell.exe.exe -c x", L""},
+        {L"powershell_ise.exe", L""},
         {L"other.exe /x", L""},
         {L"My App.exe /x", L""},
         {L"\"My App.exe\" /x", L""},
