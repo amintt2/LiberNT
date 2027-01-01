@@ -88,6 +88,22 @@ BEGIN
     IDS_TRAYQUICKSETTINGS_TOOLTIP "Schnelleinstellungen"
     IDS_TASKBAR_MORE "Ausgeblendete Taskleistenschaltflächen anzeigen"
     IDS_TASKBAR_SEARCH "Suche"
+    IDS_QS_SOUND "Ton"
+    IDS_QS_BRIGHTNESS "Helligkeit"
+    IDS_QS_POWERMODE "Energiemodus"
+    IDS_QS_ON "Ein"
+    IDS_QS_OFF "Aus"
+    IDS_QS_NOTAVAILABLE "Nicht verfügbar"
+    IDS_QS_CONNECTED "Verbunden"
+    IDS_QS_NOTCONNECTED "Nicht verbunden"
+    IDS_QS_OUTPUT "Tonausgabe"
+    IDS_QS_APPS "Lautstärke pro App"
+    IDS_QS_RESET "Alle auf 100 setzen"
+    IDS_QS_MUTED "Stumm"
+    IDS_QS_MOREOUTPUTS "Weitere Ausgaben"
+    IDS_QS_BATTERY "Akku"
+    IDS_QS_SETTINGS "Einstellungen"
+    IDS_QS_SYSTEMSOUNDS "Systemsounds"
 END
 
 STRINGTABLE

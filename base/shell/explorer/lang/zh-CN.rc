@@ -86,6 +86,22 @@ BEGIN
     IDS_TRAYQUICKSETTINGS_TOOLTIP "快速设置"
     IDS_TASKBAR_MORE "显示隐藏的任务栏按钮"
     IDS_TASKBAR_SEARCH "搜索"
+    IDS_QS_SOUND "声音"
+    IDS_QS_BRIGHTNESS "亮度"
+    IDS_QS_POWERMODE "电源模式"
+    IDS_QS_ON "开"
+    IDS_QS_OFF "关"
+    IDS_QS_NOTAVAILABLE "不可用"
+    IDS_QS_CONNECTED "已连接"
+    IDS_QS_NOTCONNECTED "未连接"
+    IDS_QS_OUTPUT "声音输出"
+    IDS_QS_APPS "各应用音量"
+    IDS_QS_RESET "全部重置为 100"
+    IDS_QS_MUTED "已静音"
+    IDS_QS_MOREOUTPUTS "更多输出"
+    IDS_QS_BATTERY "电池"
+    IDS_QS_SETTINGS "设置"
+    IDS_QS_SYSTEMSOUNDS "系统声音"
 END
 
 STRINGTABLE

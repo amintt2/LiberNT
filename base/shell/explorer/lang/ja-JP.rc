@@ -86,6 +86,22 @@ BEGIN
     IDS_TRAYQUICKSETTINGS_TOOLTIP "クイック設定"
     IDS_TASKBAR_MORE "非表示のタスク バー ボタンを表示します"
     IDS_TASKBAR_SEARCH "検索"
+    IDS_QS_SOUND "サウンド"
+    IDS_QS_BRIGHTNESS "明るさ"
+    IDS_QS_POWERMODE "電源モード"
+    IDS_QS_ON "オン"
+    IDS_QS_OFF "オフ"
+    IDS_QS_NOTAVAILABLE "利用できません"
+    IDS_QS_CONNECTED "接続済み"
+    IDS_QS_NOTCONNECTED "未接続"
+    IDS_QS_OUTPUT "サウンド出力"
+    IDS_QS_APPS "アプリごとの音量"
+    IDS_QS_RESET "すべて 100 に戻す"
+    IDS_QS_MUTED "ミュート"
+    IDS_QS_MOREOUTPUTS "その他の出力"
+    IDS_QS_BATTERY "バッテリー"
+    IDS_QS_SETTINGS "設定"
+    IDS_QS_SYSTEMSOUNDS "システム音"
 END
 
 STRINGTABLE

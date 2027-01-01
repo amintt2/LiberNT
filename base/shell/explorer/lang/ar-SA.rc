@@ -84,6 +84,22 @@ BEGIN
     IDS_TRAYQUICKSETTINGS_TOOLTIP "الإعدادات السريعة"
     IDS_TASKBAR_MORE "إظهار أزرار شريط المهام المخفية"
     IDS_TASKBAR_SEARCH "بحث"
+    IDS_QS_SOUND "الصوت"
+    IDS_QS_BRIGHTNESS "السطوع"
+    IDS_QS_POWERMODE "وضع الطاقة"
+    IDS_QS_ON "تشغيل"
+    IDS_QS_OFF "إيقاف"
+    IDS_QS_NOTAVAILABLE "غير متوفر"
+    IDS_QS_CONNECTED "متصل"
+    IDS_QS_NOTCONNECTED "غير متصل"
+    IDS_QS_OUTPUT "إخراج الصوت"
+    IDS_QS_APPS "مستوى الصوت لكل تطبيق"
+    IDS_QS_RESET "إعادة الكل إلى 100"
+    IDS_QS_MUTED "مكتوم"
+    IDS_QS_MOREOUTPUTS "مخارج أخرى"
+    IDS_QS_BATTERY "البطارية"
+    IDS_QS_SETTINGS "الإعدادات"
+    IDS_QS_SYSTEMSOUNDS "أصوات النظام"
 END
 
 STRINGTABLE

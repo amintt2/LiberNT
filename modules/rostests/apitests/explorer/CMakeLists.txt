@@ -18,6 +18,7 @@ list(APPEND SOURCE
     OpenFolderCalls.c
     OpenFolderHotkey.c
     QuickLinks.c
+    QuickSound.c
     RoundShapes.c
     RunOnce.c
     SearchBar.c

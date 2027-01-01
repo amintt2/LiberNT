@@ -246,6 +246,7 @@ class CTrayQuickSettingsButton :
     CTooltips m_Tooltip;
     WCHAR m_szTip[64];
     INT m_TipIcon;
+    INT m_WheelDelta;
 
     static INT IconPad(HWND hWnd)
     {
@@ -344,7 +345,7 @@ class CTrayQuickSettingsButton :
 
 public:
     CTrayQuickSettingsButton() : m_bHot(FALSE), m_bPressed(FALSE), m_bTracking(FALSE), m_bFrameStarted(FALSE),
-                                 m_hwndPager(NULL), m_TipIcon(-1)
+                                 m_hwndPager(NULL), m_TipIcon(-1), m_WheelDelta(0)
     {
         m_szTip[0] = UNICODE_NULL;
     }
@@ -538,7 +539,41 @@ public:
         return 0;
     }
 
+    BOOL IsOnVolume(INT x)
+    {
+        TRAYICONLIST List;
+
+        return !GetPanelIcons(&List) || List.Items[IconFromPoint(&List, x)].Kind == TRAYICON_VOLUME;
+    }
+
+    LRESULT OnMouseWheel(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+
+        ScreenToClient(&pt);
+        if (!IsOnVolume(pt.x))
+        {
+            m_WheelDelta = 0;
+            bHandled = FALSE;
+            return 0;
+        }
+        for (m_WheelDelta += GET_WHEEL_DELTA_WPARAM(wParam); m_WheelDelta >= WHEEL_DELTA; m_WheelDelta -= WHEEL_DELTA)
+            TrayVolume_HandleAppCommand(APPCOMMAND_VOLUME_UP);
+        for (; m_WheelDelta <= -WHEEL_DELTA; m_WheelDelta += WHEEL_DELTA)
+            TrayVolume_HandleAppCommand(APPCOMMAND_VOLUME_DOWN);
+        return 0;
+    }
+
+    LRESULT OnMButtonUp(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        if (IsOnVolume(GET_X_LPARAM(lParam)))
+            TrayVolume_HandleAppCommand(APPCOMMAND_VOLUME_MUTE);
+        return 0;
+    }
+
     BEGIN_MSG_MAP(CTrayQuickSettingsButton)
+        MESSAGE_HANDLER(WM_MOUSEWHEEL, OnMouseWheel)
+        MESSAGE_HANDLER(WM_MBUTTONUP, OnMButtonUp)
         MESSAGE_HANDLER(WM_SETFOCUS, OnFocus)
         MESSAGE_HANDLER(WM_KILLFOCUS, OnFocus)
         MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
