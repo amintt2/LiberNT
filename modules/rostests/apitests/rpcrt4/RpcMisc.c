@@ -236,8 +236,31 @@ TestServer(void)
     ok(RpcIfIdVectorFree(&Vector) == RPC_S_OK && Vector == NULL, "freeing a NULL vector\n");
 }
 
+static void
+TestUnknownProtocol(void)
+{
+    RPC_BINDING_HANDLE Binding = NULL;
+    RPC_STATUS Status;
+
+    Status = RpcBindingFromStringBindingW((RPC_WSTR)L"nosuchprotocol:[x]", &Binding);
+    ok(Status == RPC_S_INVALID_RPC_PROTSEQ, "an unknown protocol sequence, W: %ld\n", Status);
+    ok(Binding == NULL, "a binding for an unknown protocol sequence, W\n");
+    if (Binding)
+        RpcBindingFree(&Binding);
+    Status = RpcBindingFromStringBindingA((RPC_CSTR)"nosuchprotocol:[x]", &Binding);
+    ok(Status == RPC_S_INVALID_RPC_PROTSEQ, "an unknown protocol sequence, A: %ld\n", Status);
+    ok(Binding == NULL, "a binding for an unknown protocol sequence, A\n");
+    if (Binding)
+        RpcBindingFree(&Binding);
+    Status = RpcBindingFromStringBindingW((RPC_WSTR)L"ncacn_ip_tcp:127.0.0.1[135]", &Binding);
+    ok(Status == RPC_S_OK, "ncacn_ip_tcp: %ld\n", Status);
+    if (Status == RPC_S_OK)
+        RpcBindingFree(&Binding);
+}
+
 START_TEST(RpcMisc)
 {
+    TestUnknownProtocol();
     TestBindingOptions();
     TestObjectTypes();
     TestServer();

@@ -135,9 +135,10 @@ CLIENT_CALL_RETURN RPC_VAR_ENTRY
 extern "C" {
 #endif
 
-/* TODO: LiberNT does not implement the functions below yet */
-CLIENT_CALL_RETURN NdrMesProcEncodeDecode2(handle_t Handle, const MIDL_STUB_DESC *pStubDesc, PFORMAT_STRING pFormatString, ...);
-CLIENT_CALL_RETURN NdrMesProcEncodeDecode3(handle_t Handle, const MIDL_STUBLESS_PROXY_INFO *pProxyInfo, unsigned long nProcNum, void *pReturnValue, ...);
+CLIENT_CALL_RETURN RPC_VAR_ENTRY NdrMesProcEncodeDecode2(handle_t Handle, const MIDL_STUB_DESC *pStubDesc,
+    PFORMAT_STRING pFormatString, ...);
+CLIENT_CALL_RETURN RPC_VAR_ENTRY NdrMesProcEncodeDecode3(handle_t Handle, const MIDL_STUBLESS_PROXY_INFO *pProxyInfo,
+    unsigned long nProcNum, void *pReturnValue, ...);
 size_t WINAPI NdrMesSimpleTypeAlignSizeAll(handle_t Handle, const MIDL_STUBLESS_PROXY_INFO *pProxyInfo);
 void WINAPI NdrMesSimpleTypeDecodeAll(handle_t Handle, const MIDL_STUBLESS_PROXY_INFO *pProxyInfo, void *pObject, short Size);
 void WINAPI NdrMesSimpleTypeEncodeAll(handle_t Handle, const MIDL_STUBLESS_PROXY_INFO *pProxyInfo, const void *pObject, short Size);

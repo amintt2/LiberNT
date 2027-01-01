@@ -387,11 +387,12 @@ static RpcAssoc *RpcAssoc_Linger(RpcAssoc *assoc)
     return oldest;
 }
 
-void RpcAssoc_AddRef(RpcAssoc *assoc)
+RpcAssoc *RpcAssoc_AddRef(RpcAssoc *assoc)
 {
     EnterCriticalSection(&assoc_list_cs);
     assoc->refs++;
     LeaveCriticalSection(&assoc_list_cs);
+    return assoc;
 }
 
 ULONG RpcAssoc_Release(RpcAssoc *assoc)
@@ -600,10 +601,24 @@ static void close_foreign_connection(RpcAssoc *assoc, const RpcIdentity *identit
         RPCRT4_ReleaseConnection(oldest);
 }
 
+#ifdef __LIBERNT__
+static BOOL is_expected_server(RpcConnection *connection, ULONG expected)
+{
+    ULONG pid;
+
+    return connection->ops->inquire_server_pid &&
+           connection->ops->inquire_server_pid(connection, &pid) == RPC_S_OK &&
+           pid == expected;
+}
+#endif
+
 RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
                                         const RPC_SYNTAX_IDENTIFIER *InterfaceId,
                                         const RPC_SYNTAX_IDENTIFIER *TransferSyntax, const RpcIdentity *identity,
                                         RpcAuthInfo *AuthInfo, RpcQualityOfService *QOS, LPCWSTR CookieAuth,
+#ifdef __LIBERNT__
+                                        ULONG ServerPid,
+#endif
                                         RpcConnection **Connection, BOOL *from_cache)
 {
     RpcConnection *NewConnection;
@@ -611,6 +626,13 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
     BOOL first_connection;
 
     *Connection = RpcAssoc_GetIdleConnection(assoc, InterfaceId, TransferSyntax, identity, AuthInfo, QOS);
+#ifdef __LIBERNT__
+    /* The pool is shared with bindings that take any server */
+    if (*Connection && ServerPid && !is_expected_server(*Connection, ServerPid)) {
+        RPCRT4_ReleaseConnection(*Connection);
+        *Connection = NULL;
+    }
+#endif
     if (*Connection) {
         TRACE("return idle connection %p for association %p\n", *Connection, assoc);
         if (from_cache) *from_cache = TRUE;
@@ -640,6 +662,18 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
         RPCRT4_ReleaseConnection(NewConnection);
         goto done;
     }
+
+#ifdef __LIBERNT__
+    /* Anybody can create a pipe of this name, so look before the first byte is sent */
+    if (ServerPid && !is_expected_server(NewConnection, ServerPid))
+    {
+        ERR("endpoint %s is not served by process %lu\n", debugstr_a(assoc->Endpoint), ServerPid);
+        NewConnection->assoc = NULL; /* not counted yet */
+        RPCRT4_ReleaseConnection(NewConnection);
+        status = RPC_S_ACCESS_DENIED;
+        goto done;
+    }
+#endif
 
     status = RpcAssoc_BindConnection(assoc, NewConnection, InterfaceId, TransferSyntax);
     if (status != RPC_S_OK)

@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <wine/test.h>
 
+extern void func_UserMarshal64(void);
 extern void func_globaloptions(void);
 extern void func_initializespy(void);
 extern void func_localserver(void);
@@ -20,15 +21,19 @@ extern void func_GlobalInterfaceTable(void);
 extern void func_HandleMarshal(void);
 extern void func_HStringMarshal(void);
 extern void func_NdrStubCall3(void);
+extern void func_PipeOwner(void);
 extern void func_ProxyExports(void);
 extern void func_ProxyThunks(void);
 extern void func_ServerEndpoint(void);
 extern void func_ServerSecurity(void);
 extern void func_ServiceActivation(void);
+extern void func_UserMarshalBounds(void);
+extern void func_UserMarshalContext(void);
 extern void func_MtaCallTeardown(void);
 extern void func_ObjectCollectionMta(void);
 const struct test winetest_testlist[] =
 {
+    { "UserMarshal64", func_UserMarshal64 },
     { "globaloptions", func_globaloptions },
     { "initializespy", func_initializespy },
     { "localserver", func_localserver },
@@ -49,10 +54,13 @@ const struct test winetest_testlist[] =
     { "HandleMarshal", func_HandleMarshal },
     { "HStringMarshal", func_HStringMarshal },
     { "NdrStubCall3", func_NdrStubCall3 },
+    { "PipeOwner", func_PipeOwner },
     { "ProxyExports", func_ProxyExports },
     { "ProxyThunks", func_ProxyThunks },
     { "ServerEndpoint", func_ServerEndpoint },
     { "ServerSecurity", func_ServerSecurity },
     { "ServiceActivation", func_ServiceActivation },
+    { "UserMarshalBounds", func_UserMarshalBounds },
+    { "UserMarshalContext", func_UserMarshalContext },
     { 0, 0 }
 };

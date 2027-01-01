@@ -1,5 +1,5 @@
 
-add_executable(oleaut32_apitest OaBuildVersion.c ReleaseOrder.c SafeArrayLimits.c TypeInfoCustData.c TypeLibValues.c usrmarshal64.c VarBstrLocale.c TypeLibIndex.c ClassInvoke.c VarConversions.c testlist.c)
+add_executable(oleaut32_apitest OaBuildVersion.c ReleaseOrder.c SafeArrayLimits.c TypeInfoCustData.c TypeLibValues.c usrmarshal64.c AutomationMarshal64.c VarBstrLocale.c TypeLibIndex.c ClassInvoke.c VarConversions.c testlist.c)
 set_module_type(oleaut32_apitest win32cui)
 target_link_libraries(oleaut32_apitest uuid)
 add_importlibs(oleaut32_apitest ole32 oleaut32 user32 msvcrt kernel32)

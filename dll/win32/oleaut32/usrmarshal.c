@@ -47,6 +47,21 @@ ULONG __RPC_USER WdtpInterfacePointer_UserSize(ULONG*, ULONG, ULONG, IUnknown*, 
 unsigned char * __RPC_USER WdtpInterfacePointer_UserMarshal(ULONG*, ULONG, unsigned char*, IUnknown*, REFIID);
 unsigned char * __RPC_USER WdtpInterfacePointer_UserUnmarshal(ULONG*, unsigned char*, IUnknown**, REFIID);
 
+#ifdef __LIBERNT__
+#include "../combase/wirecheck.h"
+#else
+#define check_wire(flags, buffer, size) ((void)0)
+#endif
+
+#ifdef __LIBERNT__
+/* A VARIANT can hold a VARIANT or an array of them; the sender must not choose how deep the stack gets */
+#define MAX_WIRE_DEPTH 128
+
+static unsigned char *variant_unmarshal(ULONG *pFlags, unsigned char *Buffer, VARIANT *pvar, unsigned int depth);
+static unsigned char *safearray_unmarshal(ULONG *pFlags, unsigned char *Buffer, LPSAFEARRAY *ppsa, unsigned int depth);
+static SF_TYPE union_type_of_vartype(VARTYPE vt);
+#endif
+
 static void dump_user_flags(const ULONG *pFlags)
 {
     if (HIWORD(*pFlags) == NDR_LOCAL_DATA_REPRESENTATION)
@@ -113,6 +128,7 @@ unsigned char * WINAPI CLEANLOCALSTORAGE_UserMarshal(ULONG *pFlags, unsigned cha
 unsigned char * WINAPI CLEANLOCALSTORAGE_UserUnmarshal(ULONG *pFlags, unsigned char *Buffer, CLEANLOCALSTORAGE *pstr)
 {
     ALIGN_POINTER(Buffer, 3);
+    check_wire(pFlags, Buffer, sizeof(DWORD));
     pstr->flags = *(DWORD*)Buffer;
     return Buffer + sizeof(DWORD);
 }
@@ -170,6 +186,8 @@ unsigned char * WINAPI BSTR_UserUnmarshal(ULONG *pFlags, unsigned char *Buffer, 
 
     ALIGN_POINTER(Buffer, 3);
     header = (bstr_wire_t*)Buffer;
+    check_wire(pFlags, Buffer, sizeof(*header));
+    check_wire(pFlags, Buffer + sizeof(*header), (ULONGLONG)header->len * sizeof(OLECHAR));
     if(header->len != header->len2)
         FIXME("len %#lx != len2 %#lx\n", header->len, header->len2);
 
@@ -355,6 +373,7 @@ static unsigned char *interface_user_unmarshal(ULONG *pFlags, unsigned char *Buf
   TRACE("%#lx, %p, %p.\n", *pFlags, Buffer, ppunk);
 
   /* skip pointer part itself */
+  check_wire(pFlags, Buffer, sizeof(DWORD));
   ptr = *(DWORD*)Buffer;
   Buffer += sizeof(DWORD);
 
@@ -494,7 +513,16 @@ unsigned char * WINAPI VARIANT_UserMarshal(ULONG *pFlags, unsigned char *Buffer,
     return Pos;
 }
 
+#ifdef __LIBERNT__
 unsigned char * WINAPI VARIANT_UserUnmarshal(ULONG *pFlags, unsigned char *Buffer, VARIANT *pvar)
+{
+    return variant_unmarshal(pFlags, Buffer, pvar, 0);
+}
+
+static unsigned char *variant_unmarshal(ULONG *pFlags, unsigned char *Buffer, VARIANT *pvar, unsigned int depth)
+#else
+unsigned char * WINAPI VARIANT_UserUnmarshal(ULONG *pFlags, unsigned char *Buffer, VARIANT *pvar)
+#endif
 {
     variant_wire_t *header;
     ULONG type_size;
@@ -506,11 +534,21 @@ unsigned char * WINAPI VARIANT_UserUnmarshal(ULONG *pFlags, unsigned char *Buffe
     ALIGN_POINTER(Buffer, 7);
 
     header = (variant_wire_t *)Buffer; 
+    check_wire(pFlags, Buffer, sizeof(*header));
+#ifdef __LIBERNT__
+    /* A VARIANT inside a VARIANT is always by reference */
+    if (depth > MAX_WIRE_DEPTH || header->vt == VT_VARIANT)
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
+#endif
     
     Pos = (unsigned char*)(header + 1);
     type_size = get_type_size(pFlags, header->vt);
     align = get_type_alignment(pFlags, header->vt);
     ALIGN_POINTER(Pos, align);
+    if (header->vt == (VT_VARIANT | VT_BYREF))
+        check_wire(pFlags, Pos, 2 * sizeof(ULONG));
+    else
+        check_wire(pFlags, Pos, (ULONGLONG)type_size + (header->vt & VT_BYREF ? sizeof(ULONG) : 0));
 
     if(header->vt & VT_BYREF)
     {
@@ -586,9 +624,15 @@ unsigned char * WINAPI VARIANT_UserUnmarshal(ULONG *pFlags, unsigned char *Buffe
     if(header->vt & VT_ARRAY)
     {
         if(header->vt & VT_BYREF)
+#ifdef __LIBERNT__
+            Pos = safearray_unmarshal(pFlags, Pos, V_ARRAYREF(pvar), depth + 1);
+        else
+            Pos = safearray_unmarshal(pFlags, Pos, &V_ARRAY(pvar), depth + 1);
+#else
             Pos = LPSAFEARRAY_UserUnmarshal(pFlags, Pos, V_ARRAYREF(pvar));
         else
             Pos = LPSAFEARRAY_UserUnmarshal(pFlags, Pos, &V_ARRAY(pvar));
+#endif
     }
     else
     {
@@ -601,7 +645,11 @@ unsigned char * WINAPI VARIANT_UserUnmarshal(ULONG *pFlags, unsigned char *Buffe
             Pos = BSTR_UserUnmarshal(pFlags, Pos, V_BSTRREF(pvar));
             break;
         case VT_VARIANT | VT_BYREF:
+#ifdef __LIBERNT__
+            Pos = variant_unmarshal(pFlags, Pos, V_VARIANTREF(pvar), depth + 1);
+#else
             Pos = VARIANT_UserUnmarshal(pFlags, Pos, V_VARIANTREF(pvar));
+#endif
             break;
         case VT_UNKNOWN:
             Pos = interface_user_unmarshal(pFlags, Pos, &IID_IUnknown, &V_UNKNOWN(pvar));
@@ -673,7 +721,11 @@ void WINAPI VARIANT_UserFree(ULONG *pFlags, VARIANT *pvar)
 /* LPSAFEARRAY */
 
 /* Get the number of cells in a SafeArray */
+#ifdef __LIBERNT__
+ULONG SAFEARRAY_GetCellCount(const SAFEARRAY *psa)
+#else
 static ULONG SAFEARRAY_GetCellCount(const SAFEARRAY *psa)
+#endif
 {
     const SAFEARRAYBOUND* psab = psa->rgsabound;
     USHORT cCount = psa->cDims;
@@ -690,7 +742,11 @@ static ULONG SAFEARRAY_GetCellCount(const SAFEARRAY *psa)
     return ulNumCells;
 }
 
+#ifdef __LIBERNT__
+SF_TYPE SAFEARRAY_GetUnionType(SAFEARRAY *psa)
+#else
 static inline SF_TYPE SAFEARRAY_GetUnionType(SAFEARRAY *psa)
+#endif
 {
     VARTYPE vt;
     HRESULT hr;
@@ -714,6 +770,13 @@ static inline SF_TYPE SAFEARRAY_GetUnionType(SAFEARRAY *psa)
     if (psa->fFeatures & FADF_HAVEIID)
         return SF_HAVEIID;
 
+#ifdef __LIBERNT__
+    return union_type_of_vartype(vt);
+}
+
+static SF_TYPE union_type_of_vartype(VARTYPE vt)
+{
+#endif
     switch (vt)
     {
     case VT_I1:
@@ -725,6 +788,9 @@ static inline SF_TYPE SAFEARRAY_GetUnionType(SAFEARRAY *psa)
     case VT_UINT:
     case VT_I4:
     case VT_UI4:
+#ifdef __LIBERNT__
+    case VT_ERROR:
+#endif
     case VT_R4:       return SF_I4;
     case VT_DATE:
     case VT_CY:
@@ -782,6 +848,84 @@ static DWORD elem_mem_size(wireSAFEARRAY wiresa, SF_TYPE sftype)
         return wiresa->cbElements;
     }
 }
+
+#ifdef __LIBERNT__
+static inline BOOL is_interface_type(SF_TYPE sftype)
+{
+    return sftype == SF_UNKNOWN || sftype == SF_DISPATCH || sftype == SF_HAVEIID;
+}
+
+/* The bounds, the number of cells and the element type all come from the sender and have to agree */
+static void check_wire_array(const ULONG *pFlags, const unsigned char *Buffer, wireSAFEARRAY wiresa,
+                             const SAFEARRAYBOUND *bounds, SF_TYPE sftype, ULONG cell_count, BOOL has_data)
+{
+    VARTYPE vt = HIWORD(wiresa->cLocks);
+    ULONGLONG count = 1;
+    ULONG wire_size, i;
+
+    for (i = 0; i < wiresa->cDims && count; i++)
+        count = bounds[i].cElements ? count : 0;
+    for (i = 0; i < wiresa->cDims && count; i++)
+    {
+        count *= bounds[i].cElements;
+        if (count > MAXDWORD)
+            RpcRaiseException(RPC_S_INVALID_BOUND);
+    }
+    if (count != cell_count || count * elem_mem_size(wiresa, sftype) > MAXDWORD)
+        RpcRaiseException(RPC_S_INVALID_BOUND);
+
+    /* MS-OAUT 2.2.8: the writer had a type that cannot be sent, such as VT_DECIMAL */
+    if (sftype == SF_ERROR)
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
+    if (vt && sftype != SF_HAVEIID && union_type_of_vartype(vt) != sftype)
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
+
+    switch (sftype)
+    {
+    case SF_I1:
+    case SF_I2:
+    case SF_I4:
+    case SF_I8:
+        wire_size = wiresa->cbElements;
+        break;
+    case SF_BSTR:
+    case SF_VARIANT:
+    case SF_UNKNOWN:
+    case SF_DISPATCH:
+    case SF_HAVEIID:
+        wire_size = sizeof(ULONG);
+        break;
+    default:
+        wire_size = 0;
+        break;
+    }
+    check_wire(pFlags, Buffer, sizeof(ULONG) + (has_data ? count * wire_size : 0));
+}
+
+/* An array of other elements must not get the data, or freeing it would free numbers as strings */
+static BOOL can_reuse_array(SAFEARRAY *psa, wireSAFEARRAY wiresa, SF_TYPE sftype)
+{
+    SF_TYPE type;
+    VARTYPE vt;
+
+    if (SUCCEEDED(SafeArrayGetVartype(psa, &vt)))
+        type = psa->fFeatures & FADF_HAVEIID ? SF_HAVEIID : union_type_of_vartype(vt);
+    else if (psa->fFeatures & FADF_BSTR)
+        type = SF_BSTR;
+    else if (psa->fFeatures & FADF_UNKNOWN)
+        type = SF_UNKNOWN;
+    else if (psa->fFeatures & FADF_DISPATCH)
+        type = SF_DISPATCH;
+    else if (psa->fFeatures & FADF_VARIANT)
+        type = SF_VARIANT;
+    else
+        /* Elements without a type are bytes, only the size counts */
+        type = sftype == SF_I1 || sftype == SF_I2 || sftype == SF_I4 || sftype == SF_I8 ? sftype : SF_ERROR;
+
+    return psa->cbElements == elem_mem_size(wiresa, sftype) &&
+           (type == sftype || (is_interface_type(type) && is_interface_type(sftype)));
+}
+#endif
 
 ULONG WINAPI LPSAFEARRAY_UserSize(ULONG *pFlags, ULONG StartingSize, LPSAFEARRAY *ppsa)
 {
@@ -1047,7 +1191,16 @@ unsigned char * WINAPI LPSAFEARRAY_UserMarshal(ULONG *pFlags, unsigned char *Buf
                            FADF_BSTR | FADF_UNKNOWN | FADF_DISPATCH | \
                            FADF_VARIANT | FADF_CREATEVECTOR)
 
+#ifdef __LIBERNT__
 unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *Buffer, LPSAFEARRAY *ppsa)
+{
+    return safearray_unmarshal(pFlags, Buffer, ppsa, 0);
+}
+
+static unsigned char *safearray_unmarshal(ULONG *pFlags, unsigned char *Buffer, LPSAFEARRAY *ppsa, unsigned int depth)
+#else
+unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *Buffer, LPSAFEARRAY *ppsa)
+#endif
 {
     ULONG ptr;
     wireSAFEARRAY wiresa;
@@ -1062,6 +1215,11 @@ unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *B
     TRACE("("); dump_user_flags(pFlags); TRACE(", %p, %p\n", Buffer, ppsa);
 
     ALIGN_POINTER(Buffer, 3);
+#ifdef __LIBERNT__
+    if (depth > MAX_WIRE_DEPTH)
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
+#endif
+    check_wire(pFlags, Buffer, sizeof(ULONG));
     ptr = *(ULONG *)Buffer;
     Buffer += sizeof(ULONG);
 
@@ -1075,6 +1233,7 @@ unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *B
         return Buffer;
     }
 
+    check_wire(pFlags, Buffer, 2 * sizeof(USHORT) + 6 * sizeof(ULONG));
     cDims = *(ULONG *)Buffer;
     Buffer += sizeof(ULONG);
 
@@ -1084,7 +1243,9 @@ unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *B
     if (cDims != wiresa->cDims)
         RpcRaiseException(RPC_S_INVALID_BOUND);
 
+#ifndef __LIBERNT__
     /* FIXME: there should be a limit on how large cDims can be */
+#endif
 
     vt = HIWORD(wiresa->cLocks);
 
@@ -1097,12 +1258,27 @@ unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *B
     Buffer += sizeof(ULONG);
     if (sftype == SF_HAVEIID)
     {
+        check_wire(pFlags, Buffer, sizeof(guid));
         memcpy(&guid, Buffer, sizeof(guid));
         Buffer += sizeof(guid);
     }
 
     wiresab = (SAFEARRAYBOUND *)Buffer;
+    check_wire(pFlags, Buffer, sizeof(wiresab[0]) * wiresa->cDims);
     Buffer += sizeof(wiresab[0]) * wiresa->cDims;
+
+#ifdef __LIBERNT__
+    check_wire_array(pFlags, Buffer, wiresa, wiresab, sftype, cell_count, ptr != 0);
+    if (*ppsa && !can_reuse_array(*ppsa, wiresa, sftype))
+    {
+        if ((*ppsa)->fFeatures & (FADF_AUTO|FADF_STATIC|FADF_EMBEDDED|FADF_FIXEDSIZE))
+            RpcRaiseException(DISP_E_BADCALLEE);
+        hr = SafeArrayDestroy(*ppsa);
+        if (FAILED(hr))
+            RpcRaiseException(hr);
+        *ppsa = NULL;
+    }
+#endif
 
     if(*ppsa && (*ppsa)->cDims==wiresa->cDims)
     {
@@ -1164,7 +1340,13 @@ unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *B
      * risk */
     (*ppsa)->fFeatures &= FADF_AUTOSETFLAGS;
     (*ppsa)->fFeatures |= (wiresa->fFeatures & ~(FADF_AUTOSETFLAGS));
+#ifdef __LIBERNT__
+    /* SafeArrayCreateEx made the cells for the type, not for the size on the wire */
+    if ((*ppsa)->pvData && (*ppsa)->cbElements != elem_mem_size(wiresa, sftype))
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
+#else
     /* FIXME: there should be a limit on how large wiresa->cbElements can be */
+#endif
     (*ppsa)->cbElements = elem_mem_size(wiresa, sftype);
 
     /* SafeArrayCreateEx allocates the data for us, but
@@ -1230,7 +1412,7 @@ unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *B
                 Buffer += cell_count * sizeof(ULONG);
                 for (lpVariant = (*ppsa)->pvData; cell_count; cell_count--, lpVariant++, ids++)
                     if (*ids)
-                        Buffer = VARIANT_UserUnmarshal(pFlags, Buffer, lpVariant);
+                        Buffer = variant_unmarshal(pFlags, Buffer, lpVariant, depth + 1);
 #else
 
                 for (lpVariant = (*ppsa)->pvData; cell_count; cell_count--, lpVariant++)
@@ -1253,6 +1435,7 @@ unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *B
             case SF_I2:
             case SF_I4:
                 /* Just copy the data over */
+                check_wire(pFlags, Buffer, (ULONGLONG)cell_count * (*ppsa)->cbElements);
                 memcpy((*ppsa)->pvData, Buffer, cell_count * (*ppsa)->cbElements);
                 Buffer += cell_count * (*ppsa)->cbElements;
                 break;

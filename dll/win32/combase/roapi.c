@@ -472,8 +472,15 @@ HRESULT WINAPI RoGetAgileReference(enum AgileReferenceOptions option, REFIID rii
         ERR("Apartment not initialized\n");
         return CO_E_NOTINITIALIZED;
     }
+#ifdef __LIBERNT__
+    hr = rpc_start_remoting(apt);
+    apartment_release(apt);
+    if (FAILED(hr))
+        return hr;
+#else
     rpc_start_remoting(apt);
     apartment_release(apt);
+#endif
 
     if (!object_has_interface(obj, riid))
         return E_NOINTERFACE;

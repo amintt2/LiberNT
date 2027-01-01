@@ -1,12 +1,12 @@
 @ stdcall BindMoniker(ptr long ptr ptr)
 @ stdcall CLIPFORMAT_UserFree(ptr ptr) combase.CLIPFORMAT_UserFree
-@ stub -arch=win64 CLIPFORMAT_UserFree64
+@ stdcall -arch=win64 CLIPFORMAT_UserFree64(ptr ptr) combase.CLIPFORMAT_UserFree64
 @ stdcall CLIPFORMAT_UserMarshal(ptr ptr ptr) combase.CLIPFORMAT_UserMarshal
-@ stub -arch=win64 CLIPFORMAT_UserMarshal64
+@ stdcall -arch=win64 CLIPFORMAT_UserMarshal64(ptr ptr ptr) combase.CLIPFORMAT_UserMarshal64
 @ stdcall CLIPFORMAT_UserSize(ptr long ptr) combase.CLIPFORMAT_UserSize
-@ stub -arch=win64 CLIPFORMAT_UserSize64
+@ stdcall -arch=win64 CLIPFORMAT_UserSize64(ptr long ptr) combase.CLIPFORMAT_UserSize64
 @ stdcall CLIPFORMAT_UserUnmarshal(ptr ptr ptr) combase.CLIPFORMAT_UserUnmarshal
-@ stub -arch=win64 CLIPFORMAT_UserUnmarshal64
+@ stdcall -arch=win64 CLIPFORMAT_UserUnmarshal64(ptr ptr ptr) combase.CLIPFORMAT_UserUnmarshal64
 @ stub CLSIDFromOle1Class
 @ stdcall CLSIDFromProgID(wstr ptr) combase.CLSIDFromProgID
 @ stdcall CLSIDFromProgIDEx(wstr ptr) combase.CLSIDFromProgIDEx
@@ -196,21 +196,21 @@
 @ stdcall HDC_UserUnmarshal(ptr ptr ptr) combase.HDC_UserUnmarshal
 @ stdcall -arch=win64 HDC_UserUnmarshal64(ptr ptr ptr) combase.HDC_UserUnmarshal64
 @ stdcall HENHMETAFILE_UserFree(ptr ptr)
-@ stub -arch=win64 HENHMETAFILE_UserFree64
+@ stdcall -arch=win64 HENHMETAFILE_UserFree64(ptr ptr)
 @ stdcall HENHMETAFILE_UserMarshal(ptr ptr ptr)
-@ stub -arch=win64 HENHMETAFILE_UserMarshal64
+@ stdcall -arch=win64 HENHMETAFILE_UserMarshal64(ptr ptr ptr)
 @ stdcall HENHMETAFILE_UserSize(ptr long ptr)
-@ stub -arch=win64 HENHMETAFILE_UserSize64
+@ stdcall -arch=win64 HENHMETAFILE_UserSize64(ptr long ptr)
 @ stdcall HENHMETAFILE_UserUnmarshal(ptr ptr ptr)
-@ stub -arch=win64 HENHMETAFILE_UserUnmarshal64
+@ stdcall -arch=win64 HENHMETAFILE_UserUnmarshal64(ptr ptr ptr)
 @ stdcall HGLOBAL_UserFree(ptr ptr) combase.HGLOBAL_UserFree
-@ stub -arch=win64 HGLOBAL_UserFree64
+@ stdcall -arch=win64 HGLOBAL_UserFree64(ptr ptr) combase.HGLOBAL_UserFree64
 @ stdcall HGLOBAL_UserMarshal(ptr ptr ptr) combase.HGLOBAL_UserMarshal
-@ stub -arch=win64 HGLOBAL_UserMarshal64
+@ stdcall -arch=win64 HGLOBAL_UserMarshal64(ptr ptr ptr) combase.HGLOBAL_UserMarshal64
 @ stdcall HGLOBAL_UserSize(ptr long ptr) combase.HGLOBAL_UserSize
-@ stub -arch=win64 HGLOBAL_UserSize64
+@ stdcall -arch=win64 HGLOBAL_UserSize64(ptr long ptr) combase.HGLOBAL_UserSize64
 @ stdcall HGLOBAL_UserUnmarshal(ptr ptr ptr) combase.HGLOBAL_UserUnmarshal
-@ stub -arch=win64 HGLOBAL_UserUnmarshal64
+@ stdcall -arch=win64 HGLOBAL_UserUnmarshal64(ptr ptr ptr) combase.HGLOBAL_UserUnmarshal64
 @ stdcall HICON_UserFree(ptr ptr) combase.HICON_UserFree
 @ stdcall -arch=win64 HICON_UserFree64(ptr ptr) combase.HICON_UserFree64
 @ stdcall HICON_UserMarshal(ptr ptr ptr) combase.HICON_UserMarshal
@@ -228,33 +228,45 @@
 @ stdcall HMENU_UserUnmarshal(ptr ptr ptr) combase.HMENU_UserUnmarshal
 @ stdcall -arch=win64 HMENU_UserUnmarshal64(ptr ptr ptr) combase.HMENU_UserUnmarshal64
 @ stdcall HMETAFILE_UserFree(ptr ptr)
-@ stub -arch=win64 HMETAFILE_UserFree64
+@ stdcall -arch=win64 HMETAFILE_UserFree64(ptr ptr)
 @ stdcall HMETAFILE_UserMarshal(ptr ptr ptr)
-@ stub -arch=win64 HMETAFILE_UserMarshal64
+@ stdcall -arch=win64 HMETAFILE_UserMarshal64(ptr ptr ptr)
 @ stdcall HMETAFILE_UserSize(ptr long ptr)
-@ stub -arch=win64 HMETAFILE_UserSize64
+@ stdcall -arch=win64 HMETAFILE_UserSize64(ptr long ptr)
 @ stdcall HMETAFILE_UserUnmarshal(ptr ptr ptr)
-@ stub -arch=win64 HMETAFILE_UserUnmarshal64
+@ stdcall -arch=win64 HMETAFILE_UserUnmarshal64(ptr ptr ptr)
 @ stdcall HMETAFILEPICT_UserFree(ptr ptr)
-@ stub -arch=win64 HMETAFILEPICT_UserFree64
+@ stdcall -arch=win64 HMETAFILEPICT_UserFree64(ptr ptr)
 @ stdcall HMETAFILEPICT_UserMarshal(ptr ptr ptr)
-@ stub -arch=win64 HMETAFILEPICT_UserMarshal64
+@ stdcall -arch=win64 HMETAFILEPICT_UserMarshal64(ptr ptr ptr)
 @ stdcall HMETAFILEPICT_UserSize(ptr long ptr)
-@ stub -arch=win64 HMETAFILEPICT_UserSize64
+@ stdcall -arch=win64 HMETAFILEPICT_UserSize64(ptr long ptr)
 @ stdcall HMETAFILEPICT_UserUnmarshal(ptr ptr ptr)
-@ stub -arch=win64 HMETAFILEPICT_UserUnmarshal64
+@ stdcall -arch=win64 HMETAFILEPICT_UserUnmarshal64(ptr ptr ptr)
+@ stdcall HMONITOR_UserFree(ptr ptr) combase.HMONITOR_UserFree
+@ stdcall -arch=win64 HMONITOR_UserFree64(ptr ptr) combase.HMONITOR_UserFree64
+@ stdcall HMONITOR_UserMarshal(ptr ptr ptr) combase.HMONITOR_UserMarshal
+@ stdcall -arch=win64 HMONITOR_UserMarshal64(ptr ptr ptr) combase.HMONITOR_UserMarshal64
+@ stdcall HMONITOR_UserSize(ptr long ptr) combase.HMONITOR_UserSize
+@ stdcall -arch=win64 HMONITOR_UserSize64(ptr long ptr) combase.HMONITOR_UserSize64
+@ stdcall HMONITOR_UserUnmarshal(ptr ptr ptr) combase.HMONITOR_UserUnmarshal
+@ stdcall -arch=win64 HMONITOR_UserUnmarshal64(ptr ptr ptr) combase.HMONITOR_UserUnmarshal64
 @ stdcall HPALETTE_UserFree(ptr ptr) combase.HPALETTE_UserFree
-@ stub -arch=win64 HPALETTE_UserFree64
+@ stdcall -arch=win64 HPALETTE_UserFree64(ptr ptr) combase.HPALETTE_UserFree64
 @ stdcall HPALETTE_UserMarshal(ptr ptr ptr) combase.HPALETTE_UserMarshal
-@ stub -arch=win64 HPALETTE_UserMarshal64
+@ stdcall -arch=win64 HPALETTE_UserMarshal64(ptr ptr ptr) combase.HPALETTE_UserMarshal64
 @ stdcall HPALETTE_UserSize(ptr long ptr) combase.HPALETTE_UserSize
-@ stub -arch=win64 HPALETTE_UserSize64
+@ stdcall -arch=win64 HPALETTE_UserSize64(ptr long ptr) combase.HPALETTE_UserSize64
 @ stdcall HPALETTE_UserUnmarshal(ptr ptr ptr) combase.HPALETTE_UserUnmarshal
-@ stub -arch=win64 HPALETTE_UserUnmarshal64
-@ stub HRGN_UserFree
-@ stub HRGN_UserMarshal
-@ stub HRGN_UserSize
-@ stub HRGN_UserUnmarshal
+@ stdcall -arch=win64 HPALETTE_UserUnmarshal64(ptr ptr ptr) combase.HPALETTE_UserUnmarshal64
+@ stdcall HRGN_UserFree(ptr ptr) combase.HRGN_UserFree
+@ stdcall -arch=win64 HRGN_UserFree64(ptr ptr) combase.HRGN_UserFree64
+@ stdcall HRGN_UserMarshal(ptr ptr ptr) combase.HRGN_UserMarshal
+@ stdcall -arch=win64 HRGN_UserMarshal64(ptr ptr ptr) combase.HRGN_UserMarshal64
+@ stdcall HRGN_UserSize(ptr long ptr) combase.HRGN_UserSize
+@ stdcall -arch=win64 HRGN_UserSize64(ptr long ptr) combase.HRGN_UserSize64
+@ stdcall HRGN_UserUnmarshal(ptr ptr ptr) combase.HRGN_UserUnmarshal
+@ stdcall -arch=win64 HRGN_UserUnmarshal64(ptr ptr ptr) combase.HRGN_UserUnmarshal64
 @ stdcall HWND_UserFree(ptr ptr) combase.HWND_UserFree
 @ stdcall -arch=win64 HWND_UserFree64(ptr ptr) combase.HWND_UserFree64
 @ stdcall HWND_UserMarshal(ptr ptr ptr) combase.HWND_UserMarshal
@@ -409,21 +421,21 @@
 @ stdcall RevokeDragDrop(long)
 @ stdcall RoGetAgileReference(long ptr ptr ptr) combase.RoGetAgileReference
 @ stdcall SNB_UserFree(ptr ptr)
-@ stub -arch=win64 SNB_UserFree64
+@ stdcall -arch=win64 SNB_UserFree64(ptr ptr)
 @ stdcall SNB_UserMarshal(ptr ptr ptr)
-@ stub -arch=win64 SNB_UserMarshal64
+@ stdcall -arch=win64 SNB_UserMarshal64(ptr ptr ptr)
 @ stdcall SNB_UserSize(ptr long ptr)
-@ stub -arch=win64 SNB_UserSize64
+@ stdcall -arch=win64 SNB_UserSize64(ptr long ptr)
 @ stdcall SNB_UserUnmarshal(ptr ptr ptr)
-@ stub -arch=win64 SNB_UserUnmarshal64
+@ stdcall -arch=win64 SNB_UserUnmarshal64(ptr ptr ptr)
 @ stdcall STGMEDIUM_UserFree(ptr ptr)
-@ stub -arch=win64 STGMEDIUM_UserFree64
+@ stdcall -arch=win64 STGMEDIUM_UserFree64(ptr ptr)
 @ stdcall STGMEDIUM_UserMarshal(ptr ptr ptr)
-@ stub -arch=win64 STGMEDIUM_UserMarshal64
+@ stdcall -arch=win64 STGMEDIUM_UserMarshal64(ptr ptr ptr)
 @ stdcall STGMEDIUM_UserSize(ptr long ptr)
-@ stub -arch=win64 STGMEDIUM_UserSize64
+@ stdcall -arch=win64 STGMEDIUM_UserSize64(ptr long ptr)
 @ stdcall STGMEDIUM_UserUnmarshal(ptr ptr ptr)
-@ stub -arch=win64 STGMEDIUM_UserUnmarshal64
+@ stdcall -arch=win64 STGMEDIUM_UserUnmarshal64(ptr ptr ptr)
 @ stdcall SetConvertStg(ptr long)
 @ stub SetDocumentBitStg
 @ stdcall SetErrorInfo(long ptr) combase.SetErrorInfo
@@ -456,13 +468,13 @@
 @ stub UtGetDvtd16Info
 @ stub UtGetDvtd32Info
 @ stdcall WdtpInterfacePointer_UserFree(ptr) combase.WdtpInterfacePointer_UserFree
-@ stub -arch=win64 WdtpInterfacePointer_UserFree64
+@ stdcall -arch=win64 WdtpInterfacePointer_UserFree64(ptr) combase.WdtpInterfacePointer_UserFree64
 @ stdcall WdtpInterfacePointer_UserMarshal(ptr long ptr ptr ptr) combase.WdtpInterfacePointer_UserMarshal
-@ stub -arch=win64 WdtpInterfacePointer_UserMarshal64
+@ stdcall -arch=win64 WdtpInterfacePointer_UserMarshal64(ptr long ptr ptr ptr) combase.WdtpInterfacePointer_UserMarshal64
 @ stdcall WdtpInterfacePointer_UserSize(ptr long long ptr ptr) combase.WdtpInterfacePointer_UserSize
-@ stub -arch=win64 WdtpInterfacePointer_UserSize64
+@ stdcall -arch=win64 WdtpInterfacePointer_UserSize64(ptr long long ptr ptr) combase.WdtpInterfacePointer_UserSize64
 @ stdcall WdtpInterfacePointer_UserUnmarshal(ptr ptr ptr ptr) combase.WdtpInterfacePointer_UserUnmarshal
-@ stub -arch=win64 WdtpInterfacePointer_UserUnmarshal64
+@ stdcall -arch=win64 WdtpInterfacePointer_UserUnmarshal64(ptr ptr ptr ptr) combase.WdtpInterfacePointer_UserUnmarshal64
 @ stdcall WriteClassStg(ptr ptr)
 @ stdcall WriteClassStm(ptr ptr)
 @ stdcall WriteFmtUserTypeStg(ptr long ptr)

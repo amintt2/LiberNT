@@ -97,6 +97,9 @@ struct threaddata
     DWORD thread_id;
     RpcConnection *connection;
     RpcBinding *server_binding;
+#ifdef __LIBERNT__
+    const RPC_SYNTAX_IDENTIFIER *server_interface;
+#endif
     struct context_handle_list *context_handle_list;
 };
 
@@ -893,7 +896,12 @@ LONG WINAPI I_RpcMapWin32Status(RPC_STATUS status)
     case RPC_X_PIPE_EMPTY: return RPC_NT_PIPE_EMPTY;
     case ERROR_PASSWORD_MUST_CHANGE: return STATUS_PASSWORD_MUST_CHANGE;
     case ERROR_ACCOUNT_LOCKED_OUT: return STATUS_ACCOUNT_LOCKED_OUT;
+#ifdef __LIBERNT__
+    /* winetest rpc.c: Windows gives this for every other error. NT_SUCCESS would take the error itself for success. */
+    default: return status > 0 ? STATUS_UNSUCCESSFUL : status;
+#else
     default: return status;
+#endif
     }
 }
 
@@ -1047,6 +1055,25 @@ RpcBinding *RPCRT4_GetThreadCurrentCallHandle(void)
 
     return tdata->server_binding;
 }
+
+#ifdef __LIBERNT__
+/* The interface of the call on this thread: a connection can have several */
+void RPCRT4_SetThreadCurrentInterface(const RPC_SYNTAX_IDENTIFIER *Interface)
+{
+    struct threaddata *tdata = get_or_create_threaddata();
+    if (!tdata) return;
+
+    tdata->server_interface = Interface;
+}
+
+const RPC_SYNTAX_IDENTIFIER *RPCRT4_GetThreadCurrentInterface(void)
+{
+    struct threaddata *tdata = get_or_create_threaddata();
+    if (!tdata) return NULL;
+
+    return tdata->server_interface;
+}
+#endif
 
 #ifdef __LIBERNT__
 void RPCRT4_PushThreadContextHandle(NDR_SCONTEXT SContext, BOOL locked)

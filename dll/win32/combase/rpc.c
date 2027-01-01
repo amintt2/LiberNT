@@ -43,6 +43,11 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 
+#ifdef __LIBERNT__
+/* Private to rpcrt4 and combase */
+RPC_STATUS WINAPI __libernt_RpcBindingSetServerPid(RPC_BINDING_HANDLE binding, ULONG pid);
+#endif
+
 static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg);
 
 /* we only use one function to dispatch calls for all methods - we use the
@@ -103,6 +108,9 @@ typedef struct
     RPC_BINDING_HANDLE     bind; /* handle to the remote server */
     OXID                   oxid; /* apartment in which the channel is valid */
     DWORD                  server_pid; /* id of server process */
+#ifdef __LIBERNT__
+    DWORD                  endpoint_pid; /* process that the OXID names, its endpoint has the same number */
+#endif
     HANDLE                 event; /* cached event handle */
     IID                    iid; /* IID of the proxy this belongs to */
 #ifdef __LIBERNT__
@@ -1363,6 +1371,9 @@ static RPC_STATUS client_binding(ClientRpcChannelBuffer *channel, RPC_BINDING_HA
 
     qos.ImpersonationType = level;
     status = RpcBindingSetAuthInfoExW(bind, NULL, RPC_C_AUTHN_LEVEL_NONE, RPC_C_AUTHN_NONE, NULL, RPC_C_AUTHZ_NONE, &qos);
+    /* Anybody can own a pipe of this name, only the process of the OXID may get the call */
+    if (!status)
+        status = __libernt_RpcBindingSetServerPid(bind, channel->endpoint_pid);
     if (status)
     {
         RpcBindingFree(&bind);
@@ -1372,6 +1383,48 @@ static RPC_STATUS client_binding(ClientRpcChannelBuffer *channel, RPC_BINDING_HA
     if (existing) RpcBindingFree(&bind);
     *out = existing ? existing : bind;
     return RPC_S_OK;
+}
+#endif
+
+#ifdef __LIBERNT__
+/* An interface keeps the context of its first marshalling, but callers of other kinds can follow */
+static DWORD get_call_context(DWORD dest_context, BOOL same_process)
+{
+    if (same_process)
+        return MSHCTX_INPROC;
+    if (dest_context == MSHCTX_INPROC || dest_context == MSHCTX_CROSSCTX)
+        return MSHCTX_LOCAL;
+    return dest_context;
+}
+
+/* Replaces the channel of the interface with one that has the context of this call, if they differ */
+static HRESULT set_call_channel(IRpcChannelBuffer **chan, BOOL same_process)
+{
+    IRpcChannelBuffer *call_chan;
+    DWORD dest_context, call_context;
+    void *dest_context_data;
+    HRESULT hr;
+
+    hr = IRpcChannelBuffer_GetDestCtx(*chan, &dest_context, &dest_context_data);
+    if (FAILED(hr))
+        return hr;
+    call_context = get_call_context(dest_context, same_process);
+    if (call_context == dest_context)
+        return S_OK;
+    hr = rpc_create_serverchannel(call_context, NULL, &call_chan);
+    if (FAILED(hr))
+        return hr;
+    IRpcChannelBuffer_Release(*chan);
+    *chan = call_chan;
+    return S_OK;
+}
+
+/* The transport names the client, not the packet */
+static BOOL is_call_from_this_process(RPC_BINDING_HANDLE binding)
+{
+    ULONG pid;
+
+    return I_RpcBindingInqLocalClientPID(binding, &pid) == RPC_S_OK && pid == GetCurrentProcessId();
 }
 #endif
 
@@ -1474,6 +1527,18 @@ static HRESULT WINAPI ClientRpcChannelBuffer_GetBuffer(LPRPCCHANNELBUFFER iface,
             message_state->target_tid = apt->tid;
 #ifdef __LIBERNT__
             message_state->target_oxid = apartment_getoxid(apt);
+            hr = set_call_channel(&message_state->params.chan, TRUE);
+            if (FAILED(hr))
+            {
+                IRpcStubBuffer_Release(message_state->params.stub);
+                IRpcChannelBuffer_Release(message_state->params.chan);
+                apartment_release(apt);
+                free(channel_hook_data);
+                free(message_state);
+                free(cif);
+                msg->RpcInterfaceInformation = NULL;
+                return hr;
+            }
 #endif
             /* we assume later on that this being non-NULL is the indicator that
              * means call directly instead of going through RPC runtime */
@@ -1910,6 +1975,9 @@ HRESULT rpc_create_clientchannel(const OXID *oxid, const IPID *ipid,
     RPC_BINDING_HANDLE      bind;
     RPC_STATUS              status;
     LPWSTR                  string_binding;
+#ifdef __LIBERNT__
+    struct apartment       *server_apt;
+#endif
 
     /* FIXME: get the endpoint from oxid_info->psa instead */
     get_rpc_endpoint(endpoint, oxid);
@@ -1958,6 +2026,14 @@ HRESULT rpc_create_clientchannel(const OXID *oxid, const IPID *ipid,
     This->super.dest_context_data = dest_context_data;
     This->bind = bind;
 #ifdef __LIBERNT__
+    /* The server chooses the context for each call in the same way */
+    server_apt = apartment_findfromoxid(*oxid);
+    This->super.dest_context = get_call_context(dest_context, server_apt != NULL);
+    if (This->super.dest_context != dest_context)
+        This->super.dest_context_data = NULL;
+    if (server_apt)
+        apartment_release(server_apt);
+    This->endpoint_pid = (DWORD)(*oxid >> 32);
     This->imp_level = RPC_C_IMP_LEVEL_DEFAULT;
     memset(This->bindings, 0, sizeof(This->bindings));
 #endif
@@ -2489,6 +2565,20 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
         return;
     }
 
+#ifdef __LIBERNT__
+    hr = set_call_channel(&params->chan, is_call_from_this_process(msg->Handle));
+    if (FAILED(hr))
+    {
+        IRpcChannelBuffer_Release(params->chan);
+        IRpcStubBuffer_Release(params->stub);
+        free(params);
+        stub_manager_int_release(stub_manager);
+        apartment_leave_call(apt);
+        RpcRaiseException(hr);
+        return;
+    }
+
+#endif
     params->msg = (RPCOLEMESSAGE *)msg;
     params->status = RPC_S_OK;
     params->hr = S_OK;
@@ -2658,6 +2748,32 @@ HRESULT rpc_resolve_oxid(OXID oxid, OXID_INFO *oxid_info)
 
 /* make the apartment reachable by other threads and processes and create the
  * IRemUnknown object */
+#ifdef __LIBERNT__
+HRESULT rpc_start_remoting(struct apartment *apt)
+{
+    HRESULT hr = S_OK;
+
+    /* Threads that get here together register the same endpoint, the second time does nothing */
+    if (!InterlockedCompareExchange(&apt->remoting_started, 0, 0))
+    {
+        WCHAR endpoint[200];
+        RPC_STATUS status;
+
+        get_rpc_endpoint(endpoint, &apt->oxid);
+
+        status = RpcServerUseProtseqEpW(rpctransportW, RPC_C_PROTSEQ_MAX_REQS_DEFAULT, endpoint, NULL);
+        if (status == RPC_S_OK)
+            InterlockedExchange(&apt->remoting_started, TRUE);
+        else
+        {
+            ERR("Couldn't register endpoint %s, status %ld\n", debugstr_w(endpoint), status);
+            hr = HRESULT_FROM_WIN32(status);
+        }
+    }
+    start_apartment_remote_unknown(apt);
+    return hr;
+}
+#else
 void rpc_start_remoting(struct apartment *apt)
 {
     if (!InterlockedExchange(&apt->remoting_started, TRUE))
@@ -2679,6 +2795,7 @@ void rpc_start_remoting(struct apartment *apt)
     }
     start_apartment_remote_unknown(apt);
 }
+#endif
 
 /******************************************************************************
  *            DllDebugObjectRPCHook    (combase.@)

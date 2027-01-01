@@ -293,7 +293,14 @@ _CreateNonspooledPort(PLOCALMON_PORT pPort)
     }
 
     // This is all we needed to do in SYSTEM context.
-    ImpersonatePrinterClient(hToken);
+    // It also closes the token when it fails, and then the port must not be opened as SYSTEM.
+    if (!ImpersonatePrinterClient(hToken))
+    {
+        hToken = NULL;
+        dwErrorCode = GetLastError();
+        ERR("ImpersonatePrinterClient failed with error %lu!\n", dwErrorCode);
+        goto Cleanup;
+    }
     hToken = NULL;
 
     // Construct the file name to our created device for CreateFileW.

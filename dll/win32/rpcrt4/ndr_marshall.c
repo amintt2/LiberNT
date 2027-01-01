@@ -40,6 +40,9 @@
 #include "ndr_misc.h"
 #include "rpcndr.h"
 #include "ndrtypes.h"
+#ifdef __LIBERNT__
+#include "ndr_stubless.h"
+#endif
 
 #include "wine/debug.h"
 
@@ -552,8 +555,13 @@ static inline PFORMAT_STRING ReadVariance(MIDL_STUB_MESSAGE *pStubMsg, PFORMAT_S
   pStubMsg->Buffer += 4;
   TRACE("variance is %ld\n", pStubMsg->ActualCount);
 
+#ifdef __LIBERNT__
+  if ((pStubMsg->ActualCount > MaxValue) ||
+      (pStubMsg->Offset > MaxValue - pStubMsg->ActualCount))
+#else
   if ((pStubMsg->ActualCount > MaxValue) ||
       (pStubMsg->ActualCount + pStubMsg->Offset > MaxValue))
+#endif
   {
     ERR("invalid array bound(s): ActualCount = %ld, Offset = %ld, MaxValue = %ld\n",
         pStubMsg->ActualCount, pStubMsg->Offset, MaxValue);
@@ -648,7 +656,11 @@ PFORMAT_STRING ComputeConformanceOrVariance(
     }
     break;
   case FC_CONSTANT_CONFORMANCE:
+#ifdef __LIBERNT__
+    data = (USHORT)ofs | ((DWORD)pFormat[1] << 16);
+#else
     data = ofs | ((DWORD)pFormat[1] << 16);
+#endif
     TRACE("constant conformance, val=%Id\n", data);
     *pCount = data;
     goto finish_conf;
@@ -751,6 +763,677 @@ finish_conf:
 
   return SkipConformance(pStubMsg, pFormat);
 }
+
+#ifdef __LIBERNT__
+/* The sender gives the number of elements and the arm of a union twice: in front of the data, and in the
+ * parameter or field that size_is, length_is or switch_is names. The server reads the second one, so the two
+ * have to agree. A value that was not received yet waits in the correlation cache for NdrCorrelationPass. */
+
+/* /robust flags that follow a correlation descriptor */
+#define CORRELATION_EARLY       0x0001
+#define CORRELATION_SPLIT       0x0002
+#define CORRELATION_IID_IS      0x0004
+#define CORRELATION_DONT_CHECK  0x0008
+
+#define LATE_CHUNK_ENTRIES      128
+
+/* The complex struct at pStubMsg->Memory: fields below "filled" were received */
+struct correlation_scope
+{
+    const unsigned char *filled;
+    const unsigned char *end;
+};
+
+struct late_correlation
+{
+    unsigned char *base;
+    PFORMAT_STRING desc;
+    ULONG value;
+    ULONG mask;
+    RPC_STATUS error;
+};
+
+/* A count or union switch of the client, from before the reply was written over it */
+struct caller_count
+{
+    struct caller_count *next;
+    const unsigned char *base;
+    PFORMAT_STRING desc;
+    ULONG value;
+};
+
+/* The head is in the cache of the caller, more chunks come from the heap */
+struct late_list
+{
+    struct late_list *next;
+    struct caller_count *params;
+    struct caller_count *fields; /* those of the innermost struct first */
+    BOOL in_param; /* the memory of the current parameter has values of the client */
+    ULONG count;
+    ULONG size;
+    struct late_correlation entries[1];
+};
+
+static struct correlation_scope *get_correlation_scope(const MIDL_STUB_MESSAGE *pStubMsg)
+{
+    return (struct correlation_scope *)pStubMsg->pCorrMemory;
+}
+
+static void free_caller_counts(struct caller_count **list, const struct caller_count *end)
+{
+    struct caller_count *entry;
+
+    while ((entry = *list) != end)
+    {
+        *list = entry->next;
+        free(entry);
+    }
+}
+
+static void free_late_correlations(PMIDL_STUB_MESSAGE pStubMsg)
+{
+    struct late_list *head = (struct late_list *)pStubMsg->pCorrInfo, *chunk;
+
+    if (!head)
+        return;
+    free_caller_counts(&head->params, NULL);
+    free_caller_counts(&head->fields, NULL);
+    head->count = 0;
+    while ((chunk = head->next))
+    {
+        head->next = chunk->next;
+        free(chunk);
+    }
+}
+
+static void add_late_correlation(PMIDL_STUB_MESSAGE pStubMsg, unsigned char *base, PFORMAT_STRING desc,
+                                 ULONG value, ULONG mask, RPC_STATUS error)
+{
+    struct late_list *head = (struct late_list *)pStubMsg->pCorrInfo, *chunk;
+    struct late_correlation *entry;
+
+    /* Stubs without /robust have no cache and no later pass */
+    if (!head)
+        return;
+    chunk = head->next ? head->next : head;
+    if (chunk->count == chunk->size)
+    {
+        chunk = malloc(FIELD_OFFSET(struct late_list, entries[LATE_CHUNK_ENTRIES]));
+        if (!chunk)
+            RpcRaiseException(RPC_X_NO_MEMORY);
+        chunk->count = 0;
+        chunk->size = LATE_CHUNK_ENTRIES;
+        chunk->next = head->next;
+        head->next = chunk;
+    }
+    entry = &chunk->entries[chunk->count++];
+    entry->base = base;
+    entry->desc = desc;
+    entry->value = value;
+    entry->mask = mask;
+    entry->error = error;
+}
+
+/* Returns FALSE when the descriptor is of a kind that cannot be compared */
+static BOOL get_correlation_value(PMIDL_STUB_MESSAGE pStubMsg, unsigned char *base, PFORMAT_STRING desc, ULONG *value)
+{
+    unsigned char *old_memory = pStubMsg->Memory;
+    ULONG_PTR old_max_count = pStubMsg->MaxCount, count = 0;
+    ULONG old_offset = pStubMsg->Offset, old_actual_count = pStubMsg->ActualCount;
+
+    if (desc[1] != FC_CALLBACK)
+    {
+        switch (desc[0] & 0xf)
+        {
+        case FC_BYTE:
+        case FC_CHAR:
+        case FC_SMALL:
+        case FC_USMALL:
+        case FC_SHORT:
+        case FC_USHORT:
+        case FC_LONG:
+        case FC_ULONG:
+        case FC_HYPER:
+            break;
+        default:
+            return FALSE;
+        }
+    }
+    switch (desc[1])
+    {
+    case 0:
+    case FC_ADD_1:
+    case FC_SUB_1:
+    case FC_MULT_2:
+    case FC_DIV_2:
+        break;
+    case FC_DEREFERENCE:
+        if (!*(void **)(base + *(const SHORT *)&desc[2]))
+            return FALSE;
+        break;
+    case FC_CALLBACK:
+        if (!pStubMsg->StubDesc->apfnExprEval)
+            return FALSE;
+        break;
+    default:
+        return FALSE;
+    }
+
+    pStubMsg->Memory = base;
+    ComputeConformanceOrVariance(pStubMsg, base, desc, 0, &count);
+    pStubMsg->Memory = old_memory;
+    pStubMsg->MaxCount = old_max_count;
+    pStubMsg->Offset = old_offset;
+    pStubMsg->ActualCount = old_actual_count;
+    *value = (ULONG)count;
+    return TRUE;
+}
+
+static void compare_correlation(PMIDL_STUB_MESSAGE pStubMsg, unsigned char *base, PFORMAT_STRING desc,
+                                ULONG value, ULONG mask, RPC_STATUS error)
+{
+    ULONG expected;
+
+    if (!get_correlation_value(pStubMsg, base, desc, &expected))
+    {
+        /* No pointer to the count means a count of zero */
+        if (desc[1] != FC_DEREFERENCE || *(void **)(base + *(const SHORT *)&desc[2]) || !(value & mask))
+            return;
+        expected = 0;
+    }
+    if (!((value ^ expected) & mask))
+        return;
+    ERR("the buffer says %lu, but the parameter or field says %lu\n", value, expected);
+    free_late_correlations(pStubMsg);
+    RpcRaiseException(error);
+}
+
+/* pMemory is the address of the array or union inside its struct, NULL when it has a block of its own */
+static void check_correlation(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc, unsigned char *pMemory,
+                              ULONG value, ULONG mask, RPC_STATUS error)
+{
+    struct correlation_scope *scope = get_correlation_scope(pStubMsg);
+    const unsigned char *field;
+    unsigned char *base;
+    USHORT flags = 0;
+    BOOL ready;
+
+    if (!desc || !IsConformanceOrVariancePresent(desc))
+        return;
+    if (pStubMsg->CorrDespIncrement >= 2)
+        flags = *(const USHORT *)&desc[4];
+    if (flags & (CORRELATION_SPLIT | CORRELATION_IID_IS | CORRELATION_DONT_CHECK))
+        return;
+
+    switch (desc[0] & 0xf0)
+    {
+    case FC_CONSTANT_CONFORMANCE:
+        if ((value ^ (((ULONG)desc[1] << 16) | *(const USHORT *)&desc[2])) & mask)
+        {
+            ERR("the buffer says %lu for a constant\n", value);
+            free_late_correlations(pStubMsg);
+            RpcRaiseException(error);
+        }
+        return;
+    case FC_TOP_LEVEL_CONFORMANCE:
+        base = pStubMsg->StackTop;
+        /* Without the flags nothing tells whether the parameter was received */
+        if (!base || pStubMsg->CorrDespIncrement < 2)
+            return;
+        ready = (flags & CORRELATION_EARLY) && desc[1] != FC_CALLBACK;
+        break;
+    case FC_POINTER_CONFORMANCE:
+    case FC_NORMAL_CONFORMANCE:
+        base = (desc[0] & 0xf0) == FC_POINTER_CONFORMANCE ? pStubMsg->Memory : pMemory;
+        if (!base)
+            return;
+        field = base + *(const SHORT *)&desc[2];
+        if (desc[1] == FC_CALLBACK)
+            ready = FALSE;
+        else if (scope)
+            ready = field >= pStubMsg->Memory && field < scope->filled;
+        else
+            /* The fields of a simple struct are in the buffer, the targets of its pointers are not there yet */
+            ready = desc[1] != FC_DEREFERENCE;
+        break;
+    default:
+        return;
+    }
+
+    if (ready)
+        compare_correlation(pStubMsg, base, desc, value, mask, error);
+    else
+        add_late_correlation(pStubMsg, base, desc, value, mask, error);
+}
+
+static PFORMAT_STRING get_conformance_desc(PFORMAT_STRING pFormat)
+{
+    if (*pFormat == FC_C_CSTRING || *pFormat == FC_C_WSTRING)
+        return pFormat[1] == FC_STRING_SIZED ? pFormat + 2 : NULL;
+    return pFormat + 4;
+}
+
+static const struct caller_count *find_caller_count(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc)
+{
+    struct late_list *head = (struct late_list *)pStubMsg->pCorrInfo;
+    const struct caller_count *entry;
+
+    if (!head)
+        return NULL;
+    if ((desc[0] & 0xf0) == FC_TOP_LEVEL_CONFORMANCE)
+    {
+        for (entry = head->params; entry && entry->desc != desc; entry = entry->next);
+        return entry;
+    }
+    for (entry = head->fields; entry && entry->base == pStubMsg->Memory; entry = entry->next)
+    {
+        if (entry->desc == desc)
+            return entry;
+    }
+    return NULL;
+}
+
+static void check_count(PMIDL_STUB_MESSAGE pStubMsg, ULONGLONG count, ULONG room)
+{
+    if (count <= room)
+        return;
+    ERR("%I64u elements do not fit into the %lu of the caller\n", count, room);
+    free_late_correlations(pStubMsg);
+    RpcRaiseException(RPC_S_INVALID_BOUND);
+}
+
+/* The client gave the memory. A server that needs more room can announce a larger array, as long as it does not
+ * send more elements than there is room for. */
+static void check_room(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat, const unsigned char *pMemory, ULONGLONG count)
+{
+    PFORMAT_STRING desc = get_conformance_desc(pFormat);
+    const struct caller_count *entry;
+    ULONG room;
+
+    if (!pStubMsg->IsClient || !pMemory || !desc || !IsConformanceOrVariancePresent(desc))
+        return;
+    if ((entry = find_caller_count(pStubMsg, desc)))
+    {
+        check_count(pStubMsg, count, entry->value);
+        return;
+    }
+    /* Without the saved count: the parameter was not overwritten yet when it comes later */
+    if ((desc[0] & 0xf0) == FC_TOP_LEVEL_CONFORMANCE && pStubMsg->StackTop && pStubMsg->CorrDespIncrement >= 2 &&
+        !(*(const USHORT *)&desc[4] & ~CORRELATION_EARLY) &&
+        (desc[1] == FC_CALLBACK || !(*(const USHORT *)&desc[4] & CORRELATION_EARLY)) &&
+        get_correlation_value(pStubMsg, pStubMsg->StackTop, desc, &room))
+        check_count(pStubMsg, count, room);
+}
+
+static BOOL has_caller_values(const MIDL_STUB_MESSAGE *pStubMsg)
+{
+    return pStubMsg->IsClient && pStubMsg->pCorrInfo && ((struct late_list *)pStubMsg->pCorrInfo)->in_param;
+}
+
+/* The value is 0 when the client has no count, returns FALSE when it cannot be known */
+static BOOL get_caller_count(PMIDL_STUB_MESSAGE pStubMsg, unsigned char *base, PFORMAT_STRING desc, ULONG *value)
+{
+    if (!base || (pStubMsg->CorrDespIncrement >= 2 && (*(const USHORT *)&desc[4] & ~CORRELATION_EARLY)))
+        return FALSE;
+    if (get_correlation_value(pStubMsg, base, desc, value))
+        return TRUE;
+    *value = 0;
+    return desc[1] == FC_DEREFERENCE && !*(void **)(base + *(const SHORT *)&desc[2]);
+}
+
+/* A struct that ends with an array: the client has given room for the array it has sent */
+static void check_struct_room(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING array_format, unsigned char *memory,
+                              ULONG fixed_size, ULONGLONG count)
+{
+    PFORMAT_STRING desc = get_conformance_desc(array_format);
+    ULONG room;
+
+    if (!has_caller_values(pStubMsg) || !memory || !desc || !IsConformanceOrVariancePresent(desc))
+        return;
+    if ((desc[0] & 0xf0) == FC_NORMAL_CONFORMANCE)
+        memory += fixed_size;
+    else if ((desc[0] & 0xf0) != FC_POINTER_CONFORMANCE)
+        return;
+    if (get_caller_count(pStubMsg, memory, desc, &room))
+        check_count(pStubMsg, count, room);
+}
+
+/* Where to save counts. base is the struct with the client's values, key is where the reply for it is put together. */
+struct count_target
+{
+    struct caller_count **list;
+    unsigned char *base;
+    const unsigned char *key;
+    const NDR_PARAM_OIF *params; /* NULL for a struct */
+    unsigned int param_count;
+};
+
+#define MAX_COUNT_DEPTH 16
+
+static ULONG EmbeddedComplexSize(MIDL_STUB_MESSAGE *pStubMsg, PFORMAT_STRING pFormat);
+static void save_type_counts(PMIDL_STUB_MESSAGE pStubMsg, const struct count_target *target,
+                             unsigned char *address, PFORMAT_STRING pFormat, unsigned int depth);
+
+static void save_count(PMIDL_STUB_MESSAGE pStubMsg, const struct count_target *target,
+                       unsigned char *address, PFORMAT_STRING desc)
+{
+    struct caller_count *entry;
+    unsigned char *base = target->base;
+    unsigned int i;
+    ULONG value;
+
+    if (!desc || !IsConformanceOrVariancePresent(desc))
+        return;
+    switch (desc[0] & 0xf0)
+    {
+    case FC_TOP_LEVEL_CONFORMANCE:
+        if (!target->params)
+            return;
+        /* A count that is [out] only has no value before the call */
+        for (i = 0; desc[1] != FC_CALLBACK && i < target->param_count; i++)
+        {
+            if (target->params[i].stack_offset == *(const USHORT *)&desc[2] && !target->params[i].attr.IsIn)
+                return;
+        }
+        break;
+    case FC_POINTER_CONFORMANCE:
+        if (target->params)
+            return;
+        break;
+    case FC_NORMAL_CONFORMANCE:
+        if (target->params)
+            return;
+        base = address;
+        break;
+    default:
+        return;
+    }
+    if (!get_caller_count(pStubMsg, base, desc, &value))
+        return;
+    if (!(entry = malloc(sizeof(*entry))))
+        RpcRaiseException(RPC_X_NO_MEMORY);
+    entry->base = target->key;
+    entry->desc = desc;
+    entry->value = value;
+    entry->next = *target->list;
+    *target->list = entry;
+}
+
+static void save_field_counts(PMIDL_STUB_MESSAGE pStubMsg, const struct count_target *target, unsigned char *address,
+                              PFORMAT_STRING pFormat, PFORMAT_STRING pPointer, unsigned int depth)
+{
+    PFORMAT_STRING desc;
+    ULONG size = 0;
+
+    for (; *pFormat != FC_END; pFormat++)
+    {
+        switch (*pFormat)
+        {
+        case FC_RP:
+        case FC_UP:
+        case FC_OP:
+        case FC_FP:
+            save_type_counts(pStubMsg, target, NULL, pFormat, depth);
+            pFormat += 3;
+            size += sizeof(void *);
+            break;
+        case FC_POINTER:
+            save_type_counts(pStubMsg, target, NULL, pPointer, depth);
+            pPointer += 4;
+            size += sizeof(void *);
+            break;
+        case FC_EMBEDDED_COMPLEX:
+            size += pFormat[1];
+            pFormat += 2;
+            desc = pFormat + *(const SHORT *)pFormat;
+            save_type_counts(pStubMsg, target, address ? address + size : NULL, desc, depth);
+            size += EmbeddedComplexSize(pStubMsg, desc);
+            pFormat++;
+            break;
+        case FC_BYTE:
+        case FC_CHAR:
+        case FC_SMALL:
+        case FC_USMALL:
+            size += 1;
+            break;
+        case FC_WCHAR:
+        case FC_SHORT:
+        case FC_USHORT:
+            size += 2;
+            break;
+        case FC_LONG:
+        case FC_ULONG:
+        case FC_FLOAT:
+        case FC_ENUM16:
+        case FC_ENUM32:
+            size += 4;
+            break;
+        case FC_HYPER:
+        case FC_DOUBLE:
+            size += 8;
+            break;
+        case FC_INT3264:
+        case FC_UINT3264:
+            size += sizeof(INT_PTR);
+            break;
+        case FC_ALIGNM2:
+            align_length(&size, 2);
+            break;
+        case FC_ALIGNM4:
+            align_length(&size, 4);
+            break;
+        case FC_ALIGNM8:
+            align_length(&size, 8);
+            break;
+        case FC_STRUCTPAD1:
+        case FC_STRUCTPAD2:
+        case FC_STRUCTPAD3:
+        case FC_STRUCTPAD4:
+        case FC_STRUCTPAD5:
+        case FC_STRUCTPAD6:
+        case FC_STRUCTPAD7:
+            size += *pFormat - FC_STRUCTPAD1 + 1;
+            break;
+        }
+    }
+}
+
+/* The next part of a pointer layout: returns its pointers, or NULL at the end */
+static PFORMAT_STRING next_pointers(PFORMAT_STRING *pFormat, unsigned int *count, BOOL *repeated)
+{
+    PFORMAT_STRING pointers = *pFormat;
+
+    switch (pointers[0])
+    {
+    case FC_NO_REPEAT:
+        *count = 1;
+        pointers += 2;
+        break;
+    case FC_FIXED_REPEAT:
+        *count = *(const WORD *)&pointers[8];
+        pointers += 10;
+        break;
+    case FC_VARIABLE_REPEAT:
+        *count = *(const WORD *)&pointers[6];
+        pointers += 8;
+        break;
+    default:
+        return NULL;
+    }
+    *repeated = **pFormat != FC_NO_REPEAT;
+    *pFormat = pointers + 8 * *count;
+    return pointers;
+}
+
+/* A struct inside of the type saves its own counts when it is unmarshalled */
+static void save_type_counts(PMIDL_STUB_MESSAGE pStubMsg, const struct count_target *target,
+                             unsigned char *address, PFORMAT_STRING pFormat, unsigned int depth)
+{
+    PFORMAT_STRING pointers;
+    unsigned int count;
+    BOOL repeated;
+
+    for (; depth < MAX_COUNT_DEPTH; depth++)
+    {
+        switch (*pFormat)
+        {
+        case FC_RP:
+        case FC_UP:
+        case FC_OP:
+        case FC_FP:
+            if (pFormat[1] & FC_SIMPLE_POINTER)
+                return;
+            pFormat += 2;
+            pFormat += *(const SHORT *)pFormat;
+            address = NULL;
+            continue;
+        case FC_NON_ENCAPSULATED_UNION:
+            save_count(pStubMsg, target, address, pFormat + 2);
+            return;
+        case FC_C_CSTRING:
+        case FC_C_WSTRING:
+            save_count(pStubMsg, target, address, get_conformance_desc(pFormat));
+            return;
+        case FC_BOGUS_ARRAY:
+            save_count(pStubMsg, target, address, get_conformance_desc(pFormat));
+            pFormat = SkipConformance(pStubMsg, pFormat + 4);
+            save_field_counts(pStubMsg, target, NULL, SkipConformance(pStubMsg, pFormat), NULL, depth + 1);
+            return;
+        case FC_CARRAY:
+        case FC_CVARRAY:
+            save_count(pStubMsg, target, address, get_conformance_desc(pFormat));
+            /* The fields that the elements refer to are in the elements */
+            if (!target->params)
+                return;
+            pointers = SkipConformance(pStubMsg, pFormat + 4);
+            if (*pFormat == FC_CVARRAY)
+                pointers = SkipConformance(pStubMsg, pointers);
+            if (*pointers != FC_PP)
+                return;
+            pFormat = pointers + 2;
+            while ((pointers = next_pointers(&pFormat, &count, &repeated)))
+            {
+                for (; count; count--, pointers += 8)
+                    save_type_counts(pStubMsg, target, NULL, pointers + 4, depth + 1);
+            }
+            return;
+        default:
+            return;
+        }
+    }
+}
+
+static struct caller_count *get_field_counts(const MIDL_STUB_MESSAGE *pStubMsg)
+{
+    return pStubMsg->pCorrInfo ? ((struct late_list *)pStubMsg->pCorrInfo)->fields : NULL;
+}
+
+static void drop_field_counts(PMIDL_STUB_MESSAGE pStubMsg, const struct caller_count *end)
+{
+    if (pStubMsg->pCorrInfo)
+        free_caller_counts(&((struct late_list *)pStubMsg->pCorrInfo)->fields, end);
+}
+
+static void save_pointer_counts(PMIDL_STUB_MESSAGE pStubMsg, unsigned char *base, const unsigned char *key,
+                                PFORMAT_STRING pointers, unsigned int count)
+{
+    struct count_target target = { &((struct late_list *)pStubMsg->pCorrInfo)->fields, base, key };
+
+    for (; count; count--, pointers += 8)
+        save_type_counts(pStubMsg, &target, NULL, pointers + 4, 0);
+}
+
+static void save_struct_counts(PMIDL_STUB_MESSAGE pStubMsg, unsigned char *memory, PFORMAT_STRING pFormat,
+                               PFORMAT_STRING pPointer, PFORMAT_STRING conf_array)
+{
+    struct count_target target = { &((struct late_list *)pStubMsg->pCorrInfo)->fields, memory, memory };
+
+    save_field_counts(pStubMsg, &target, memory, pFormat, pPointer, 0);
+    if (conf_array)
+        save_type_counts(pStubMsg, &target, memory + ComplexStructSize(pStubMsg, pFormat), conf_array, 0);
+}
+
+/* Before the first parameter of a reply is unmarshalled */
+void ndr_save_param_counts(PMIDL_STUB_MESSAGE pStubMsg, const NDR_PARAM_OIF *params, unsigned int count)
+{
+    struct late_list *head = (struct late_list *)pStubMsg->pCorrInfo;
+    struct count_target target = { NULL, pStubMsg->StackTop, pStubMsg->StackTop, params, count };
+    unsigned int i;
+
+    if (!head || !pStubMsg->IsClient || !pStubMsg->StackTop)
+        return;
+    target.list = &head->params;
+    free_caller_counts(&head->params, NULL);
+    for (i = 0; i < count; i++)
+    {
+        if (params[i].attr.IsOut && !params[i].attr.IsReturn && !params[i].attr.IsBasetype &&
+            !params[i].attr.IsByValue && *(void **)(pStubMsg->StackTop + params[i].stack_offset))
+            save_type_counts(pStubMsg, &target, NULL, &pStubMsg->StubDesc->pFormatTypes[params[i].u.type_offset], 0);
+    }
+}
+
+void ndr_set_in_param(PMIDL_STUB_MESSAGE pStubMsg, BOOL in_param)
+{
+    if (pStubMsg->pCorrInfo)
+        ((struct late_list *)pStubMsg->pCorrInfo)->in_param = in_param;
+}
+
+/* EmbeddedPointerUnmarshall goes through all announced elements for such a layout, not only through the sent ones */
+static BOOL has_pointers_in_all_elements(PFORMAT_STRING pFormat)
+{
+    if (*pFormat != FC_PP)
+        return FALSE;
+    pFormat += 2;
+    while (pFormat[0] != FC_END)
+    {
+        switch (pFormat[0])
+        {
+        case FC_NO_REPEAT:
+            pFormat += 10;
+            break;
+        case FC_FIXED_REPEAT:
+            pFormat += 10 + 8 * *(const WORD *)&pFormat[8];
+            break;
+        case FC_VARIABLE_REPEAT:
+            if (pFormat[1] != FC_VARIABLE_OFFSET)
+                return TRUE;
+            pFormat += 8 + 8 * *(const WORD *)&pFormat[6];
+            break;
+        default:
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static void check_conformance(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat, unsigned char *pMemory)
+{
+    check_correlation(pStubMsg, get_conformance_desc(pFormat), pMemory, (ULONG)pStubMsg->MaxCount, ~0u, RPC_S_INVALID_BOUND);
+    if (*pFormat == FC_CARRAY)
+        check_room(pStubMsg, pFormat, pMemory, pStubMsg->MaxCount);
+}
+
+static void check_variance(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc, unsigned char *pMemory)
+{
+    check_correlation(pStubMsg, desc, pMemory, pStubMsg->ActualCount, ~0u, RPC_S_INVALID_BOUND);
+}
+
+/* The counts of a struct without complex fields, which is in the buffer as it will be in memory */
+static void check_struct_counts(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING array_format,
+                                unsigned char *data, ULONG fixed_size)
+{
+    unsigned char *old_memory = pStubMsg->Memory, *old_scope = pStubMsg->pCorrMemory;
+
+    pStubMsg->Memory = data;
+    pStubMsg->pCorrMemory = NULL;
+    check_correlation(pStubMsg, get_conformance_desc(array_format), data + fixed_size,
+                      (ULONG)pStubMsg->MaxCount, ~0u, RPC_S_INVALID_BOUND);
+    if (*array_format == FC_CVARRAY)
+        check_variance(pStubMsg, SkipConformance(pStubMsg, array_format + 4), data + fixed_size);
+    pStubMsg->Memory = old_memory;
+    pStubMsg->pCorrMemory = old_scope;
+}
+#endif
 
 static inline PFORMAT_STRING SkipVariance(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat)
 {
@@ -1318,6 +2001,14 @@ static unsigned char * EmbeddedPointerUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   unsigned rep, count, stride;
   unsigned i;
   unsigned char *saved_buffer = NULL;
+#ifdef __LIBERNT__
+  /* A pointee has its own counts */
+  ULONG max_count = (ULONG)pStubMsg->MaxCount, actual_count = pStubMsg->ActualCount;
+  BOOL save_counts = !fMustAlloc && pSrcMemoryPtrs && has_caller_values(pStubMsg);
+  struct caller_count *saved_counts = get_field_counts(pStubMsg), *element_counts;
+  PFORMAT_STRING layout, pointers;
+  BOOL repeated;
+#endif
 
   TRACE("(%p,%p,%p,%p,%d)\n", pStubMsg, pDstBuffer, pSrcMemoryPtrs, pFormat, fMustAlloc);
 
@@ -1331,7 +2022,22 @@ static unsigned char * EmbeddedPointerUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
     pStubMsg->PointerBufferMark = NULL;
   }
 
+#ifdef __LIBERNT__
+  if (save_counts)
+  {
+    layout = pFormat;
+    while ((pointers = next_pointers(&layout, &count, &repeated)))
+    {
+      if (!repeated)
+        save_pointer_counts(pStubMsg, pSrcMemoryPtrs, pDstBuffer, pointers, count);
+    }
+  }
+#endif
+
   while (pFormat[0] != FC_END) {
+#ifdef __LIBERNT__
+    repeated = pFormat[0] != FC_NO_REPEAT;
+#endif
     TRACE("pFormat[0] = 0x%x\n", pFormat[0]);
     switch (pFormat[0]) {
     default:
@@ -1350,7 +2056,11 @@ static unsigned char * EmbeddedPointerUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
       pFormat += 10;
       break;
     case FC_VARIABLE_REPEAT:
+#ifdef __LIBERNT__
+      rep = (pFormat[1] == FC_VARIABLE_OFFSET) ? actual_count : max_count;
+#else
       rep = (pFormat[1] == FC_VARIABLE_OFFSET) ? pStubMsg->ActualCount : pStubMsg->MaxCount;
+#endif
       stride = *(const WORD*)&pFormat[2];
       count = *(const WORD*)&pFormat[6];
       pFormat += 8;
@@ -1363,15 +2073,36 @@ static unsigned char * EmbeddedPointerUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
       unsigned char *bufbase = Mark + (i * stride);
       unsigned u;
 
+#ifdef __LIBERNT__
+      element_counts = get_field_counts(pStubMsg);
+      if (save_counts && repeated)
+        save_pointer_counts(pStubMsg, memsrcbase, bufdstbase, info, count);
+#endif
       for (u=0; u<count; u++,info+=8) {
         unsigned char **bufdstptr = (unsigned char **)(bufdstbase + *(const SHORT*)&info[2]);
         unsigned char **memsrcptr = (unsigned char **)(memsrcbase + *(const SHORT*)&info[0]);
         unsigned char *bufptr = bufbase + *(const SHORT*)&info[2];
+#ifdef __LIBERNT__
+        unsigned char *saved_memory = pStubMsg->Memory, *saved_scope = pStubMsg->pCorrMemory;
+
+        pStubMsg->Memory = bufdstbase;
+        pStubMsg->pCorrMemory = NULL;
         PointerUnmarshall(pStubMsg, bufptr, bufdstptr, *memsrcptr, info+4, fMustAlloc);
+        pStubMsg->Memory = saved_memory;
+        pStubMsg->pCorrMemory = saved_scope;
+#else
+        PointerUnmarshall(pStubMsg, bufptr, bufdstptr, *memsrcptr, info+4, fMustAlloc);
+#endif
       }
+#ifdef __LIBERNT__
+      drop_field_counts(pStubMsg, element_counts);
+#endif
     }
     pFormat += 8 * count;
   }
+#ifdef __LIBERNT__
+  drop_field_counts(pStubMsg, saved_counts);
+#endif
 
   if (saved_buffer)
   {
@@ -2199,6 +2930,9 @@ static inline ULONG array_read_variance_and_unmarshall(
   unsigned char alignment;
   unsigned char *saved_buffer, *pMemory;
   ULONG i, offset, count;
+#ifdef __LIBERNT__
+  PFORMAT_STRING array_format = pFormat;
+#endif
 
   switch (fc)
   {
@@ -2240,7 +2974,18 @@ static inline ULONG array_read_variance_and_unmarshall(
 
     pFormat = SkipConformance(pStubMsg, pFormat + 4);
 
+#ifdef __LIBERNT__
     pFormat = ReadVariance(pStubMsg, pFormat, pStubMsg->MaxCount);
+    if (fUnmarshall)
+    {
+      check_variance(pStubMsg, pFormat - 4 - pStubMsg->CorrDespIncrement, fMustAlloc ? NULL : *ppMemory);
+      check_room(pStubMsg, array_format, fMustAlloc ? NULL : *ppMemory,
+                 has_pointers_in_all_elements(pFormat) ? pStubMsg->MaxCount :
+                                                         (ULONGLONG)pStubMsg->Offset + pStubMsg->ActualCount);
+    }
+#else
+    pFormat = ReadVariance(pStubMsg, pFormat, pStubMsg->MaxCount);
+#endif
 
     align_pointer(&pStubMsg->Buffer, alignment);
 
@@ -2293,6 +3038,9 @@ static inline ULONG array_read_variance_and_unmarshall(
 
     if (fUnmarshall)
     {
+#ifdef __LIBERNT__
+      check_room(pStubMsg, array_format, fMustAlloc ? NULL : *ppMemory, pStubMsg->ActualCount);
+#endif
       if (fMustAlloc)
         *ppMemory = NdrAllocate(pStubMsg, memsize);
       else
@@ -2322,6 +3070,10 @@ static inline ULONG array_read_variance_and_unmarshall(
     alignment = pFormat[1] + 1;
     pFormat = SkipConformance(pStubMsg, pFormat + 4);
     pFormat = ReadVariance(pStubMsg, pFormat, pStubMsg->MaxCount);
+#ifdef __LIBERNT__
+    check_variance(pStubMsg, pFormat - 4 - pStubMsg->CorrDespIncrement, fMustAlloc ? NULL : *ppMemory);
+    check_room(pStubMsg, array_format, fMustAlloc ? NULL : *ppMemory, (ULONGLONG)pStubMsg->Offset + pStubMsg->ActualCount);
+#endif
 
     esize = ComplexStructSize(pStubMsg, pFormat);
     memsize = safe_multiply(esize, pStubMsg->MaxCount);
@@ -2352,7 +3104,10 @@ static inline void array_memory_size(
     unsigned char fc, PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat,
     unsigned char fHasPointers)
 {
-  ULONG i, count, SavedMemorySize;
+  ULONG i, count;
+#ifndef __LIBERNT__
+  ULONG SavedMemorySize;
+#endif
   ULONG bufsize, memsize;
   DWORD esize;
   unsigned char alignment;
@@ -2432,16 +3187,23 @@ static inline void array_memory_size(
 
     align_pointer(&pStubMsg->Buffer, alignment);
 
+#ifndef __LIBERNT__
     SavedMemorySize = pStubMsg->MemorySize;
+#endif
 
     esize = ComplexStructSize(pStubMsg, pFormat);
     memsize = safe_multiply(pStubMsg->MaxCount, esize);
+#ifdef __LIBERNT__
+    pStubMsg->MemorySize += memsize;
+#endif
 
     count = pStubMsg->ActualCount;
     for (i = 0; i < count; i++)
         ComplexStructMemorySize(pStubMsg, pFormat, NULL);
 
+#ifndef __LIBERNT__
     pStubMsg->MemorySize = SavedMemorySize + memsize;
+#endif
     break;
   default:
     ERR("unknown array format 0x%x\n", fc);
@@ -2608,12 +3370,18 @@ unsigned char *WINAPI NdrConformantStringUnmarshall( PMIDL_STUB_MESSAGE pStubMsg
    * these functions */
   if (pFormat[0] == FC_C_CSTRING) {
     array_read_conformance(FC_C_CSTRING, pStubMsg, pFormat);
+#ifdef __LIBERNT__
+    check_conformance(pStubMsg, pFormat, fMustAlloc ? NULL : *ppMemory);
+#endif
     array_read_variance_and_unmarshall(FC_C_CSTRING, pStubMsg, ppMemory,
                                        pFormat, fMustAlloc,
                                        TRUE /* fUseBufferMemoryServer */,
                                        TRUE /* fUnmarshall */);
   } else {
     array_read_conformance(FC_C_WSTRING, pStubMsg, pFormat);
+#ifdef __LIBERNT__
+    check_conformance(pStubMsg, pFormat, fMustAlloc ? NULL : *ppMemory);
+#endif
     array_read_variance_and_unmarshall(FC_C_WSTRING, pStubMsg, ppMemory,
                                        pFormat, fMustAlloc,
                                        TRUE /* fUseBufferMemoryServer */,
@@ -2819,6 +3587,17 @@ typedef struct
 } NDR_RANGE;
 #pragma pack(pop)
 
+#ifdef __LIBERNT__
+/* The switch, the declared storage of the arms and the padding behind them. The increment is also the alignment. */
+static ULONG encapsulated_union_size(PFORMAT_STRING pFormat)
+{
+  ULONG increment = pFormat[1] >> 4, size = increment + *(const WORD*)&pFormat[2];
+
+  align_length(&size, increment);
+  return size;
+}
+#endif
+
 static ULONG EmbeddedComplexSize(MIDL_STUB_MESSAGE *pStubMsg,
                                  PFORMAT_STRING pFormat)
 {
@@ -2872,6 +3651,15 @@ static ULONG EmbeddedComplexSize(MIDL_STUB_MESSAGE *pStubMsg,
   case FC_IP:
     return sizeof(void *);
 #ifdef __LIBERNT__
+  case FC_ENCAPSULATED_UNION:
+    return encapsulated_union_size(pFormat);
+  case FC_BOGUS_ARRAY: {
+    ULONG count = *(const WORD*)&pFormat[2];
+
+    pFormat = SkipConformance(pStubMsg, pFormat + 4);
+    pFormat = SkipVariance(pStubMsg, pFormat);
+    return safe_multiply(count, ComplexStructSize(pStubMsg, pFormat));
+  }
   case FC_SYSTEM_HANDLE:
     return sizeof(HANDLE);
 #endif
@@ -2888,14 +3676,31 @@ static ULONG EmbeddedComplexMemorySize(PMIDL_STUB_MESSAGE pStubMsg,
                                        PFORMAT_STRING pFormat)
 {
   NDR_MEMORYSIZE m = NdrMemorySizer[*pFormat & NDR_TABLE_MASK];
+#ifdef __LIBERNT__
+  ULONG size = EmbeddedComplexSize(pStubMsg, pFormat), saved_size = pStubMsg->MemorySize;
+#endif
 
   if (!m)
   {
     FIXME("no memorysizer for data type=%02x\n", *pFormat);
+#ifdef __LIBERNT__
+    return size;
+#else
     return 0;
+#endif
   }
 
+#ifdef __LIBERNT__
+  /* The memory of the type belongs to what surrounds it, only what it points to is added */
+  pStubMsg->MemorySize = 0;
+  m(pStubMsg, pFormat);
+  if (pStubMsg->MemorySize > size)
+    saved_size += pStubMsg->MemorySize - size;
+  pStubMsg->MemorySize = saved_size;
+  return size;
+#else
   return m(pStubMsg, pFormat);
+#endif
 }
 
 
@@ -3089,8 +3894,15 @@ static unsigned char * ComplexUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   PFORMAT_STRING desc;
   NDR_UNMARSHALL m;
   ULONG size;
+#ifdef __LIBERNT__
+  struct correlation_scope *scope = get_correlation_scope(pStubMsg);
+#endif
 
   while (*pFormat != FC_END) {
+#ifdef __LIBERNT__
+    if (scope && pMemory >= pStubMsg->Memory && pMemory < scope->end)
+      scope->filled = pMemory;
+#endif
     switch (*pFormat) {
     case FC_BYTE:
     case FC_CHAR:
@@ -3833,6 +4645,11 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   ULONG max_count = 0;
   ULONG offset = 0;
   ULONG array_size = 0;
+#ifdef __LIBERNT__
+  struct correlation_scope scope;
+  struct caller_count *saved_counts = get_field_counts(pStubMsg);
+  unsigned char *saved_memory = pStubMsg->Memory, *saved_scope = pStubMsg->pCorrMemory;
+#endif
 
   TRACE("(%p,%p,%p,%d)\n", pStubMsg, ppMemory, pFormat, fMustAlloc);
 
@@ -3868,6 +4685,10 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   if (conf_array)
   {
     array_size = array_read_conformance(conf_array[0], pStubMsg, conf_array);
+#ifdef __LIBERNT__
+    if (size + array_size < size)
+      RpcRaiseException(RPC_S_INVALID_BOUND);
+#endif
     size += array_size;
 
     /* these could be changed in ComplexMarshall so save them for later */
@@ -3881,6 +4702,19 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   if (fMustAlloc)
     *ppMemory = NdrAllocateZero(pStubMsg, size);
 
+#ifdef __LIBERNT__
+  pStubMsg->Memory = *ppMemory;
+  scope.filled = *ppMemory;
+  scope.end = *ppMemory + ComplexStructSize(pStubMsg, pFormat);
+  pStubMsg->pCorrMemory = (unsigned char *)&scope;
+  if (!fMustAlloc && has_caller_values(pStubMsg))
+  {
+    save_struct_counts(pStubMsg, *ppMemory, pFormat, pointer_desc, conf_array);
+    if (conf_array && *conf_array == FC_CARRAY)
+      check_room(pStubMsg, conf_array, *ppMemory, max_count);
+  }
+#endif
+
   pMemory = ComplexUnmarshall(pStubMsg, *ppMemory, pFormat, pointer_desc, fMustAlloc);
 
   if (conf_array)
@@ -3888,6 +4722,10 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
     pStubMsg->MaxCount = max_count;
     pStubMsg->ActualCount = count;
     pStubMsg->Offset = offset;
+#ifdef __LIBERNT__
+    scope.filled = pMemory;
+    check_correlation(pStubMsg, get_conformance_desc(conf_array), pMemory, max_count, ~0u, RPC_S_INVALID_BOUND);
+#endif
     if (fMustAlloc)
       memset(pMemory, 0, array_size);
     array_read_variance_and_unmarshall(conf_array[0], pStubMsg, &pMemory,
@@ -3895,6 +4733,12 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
                                        FALSE /* fUseBufferMemoryServer */,
                                        TRUE /* fUnmarshall */);
   }
+
+#ifdef __LIBERNT__
+  pStubMsg->Memory = saved_memory;
+  pStubMsg->pCorrMemory = saved_scope;
+  drop_field_counts(pStubMsg, saved_counts);
+#endif
 
   if (pointer_buffer_mark_set)
   {
@@ -4019,6 +4863,9 @@ ULONG WINAPI NdrComplexStructMemorySize(PMIDL_STUB_MESSAGE pStubMsg,
     offset = pStubMsg->Offset;
   }
 
+#ifdef __LIBERNT__
+  pStubMsg->MemorySize += size;
+#endif
   ComplexStructMemorySize(pStubMsg, pFormat, pointer_desc);
 
   if (conf_array)
@@ -4101,6 +4948,9 @@ unsigned char * WINAPI NdrConformantArrayUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   }
 
   array_read_conformance(FC_CARRAY, pStubMsg, pFormat);
+#ifdef __LIBERNT__
+  check_conformance(pStubMsg, pFormat, fMustAlloc ? NULL : *ppMemory);
+#endif
   array_read_variance_and_unmarshall(FC_CARRAY, pStubMsg, ppMemory, pFormat,
                                      fMustAlloc,
                                      TRUE /* fUseBufferMemoryServer */,
@@ -4209,6 +5059,9 @@ unsigned char* WINAPI NdrConformantVaryingArrayUnmarshall( PMIDL_STUB_MESSAGE pS
     }
 
     array_read_conformance(FC_CVARRAY, pStubMsg, pFormat);
+#ifdef __LIBERNT__
+    check_conformance(pStubMsg, pFormat, fMustAlloc ? NULL : *ppMemory);
+#endif
     array_read_variance_and_unmarshall(FC_CVARRAY, pStubMsg, ppMemory,
                                        pFormat, fMustAlloc,
                                        TRUE /* fUseBufferMemoryServer */,
@@ -4388,6 +5241,9 @@ unsigned char * WINAPI NdrComplexArrayUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   pStubMsg->Buffer = saved_buffer;
 
   array_read_conformance(FC_BOGUS_ARRAY, pStubMsg, pFormat);
+#ifdef __LIBERNT__
+  check_conformance(pStubMsg, pFormat, fMustAlloc ? NULL : *ppMemory);
+#endif
   array_read_variance_and_unmarshall(FC_BOGUS_ARRAY, pStubMsg, ppMemory, pFormat, fMustAlloc,
                                      TRUE /* fUseBufferMemoryServer */, TRUE /* fUnmarshall */);
 
@@ -4948,6 +5804,15 @@ unsigned char *  WINAPI NdrConformantStructUnmarshall(PMIDL_STUB_MESSAGE pStubMs
 
     saved_buffer = pStubMsg->BufferMark = pStubMsg->Buffer;
     safe_buffer_increment(pStubMsg, pCStructFormat->memory_size + bufsize);
+#ifdef __LIBERNT__
+    check_struct_counts(pStubMsg, (const unsigned char *)&pCStructFormat->offset_to_array_description +
+                                      pCStructFormat->offset_to_array_description,
+                        saved_buffer, pCStructFormat->memory_size);
+    if (!fMustAlloc)
+        check_struct_room(pStubMsg, (const unsigned char *)&pCStructFormat->offset_to_array_description +
+                                        pCStructFormat->offset_to_array_description,
+                          *ppMemory, pCStructFormat->memory_size, pStubMsg->MaxCount);
+#endif
     if (pCStructFormat->type == FC_CPSTRUCT)
         EmbeddedPointerUnmarshall(pStubMsg, saved_buffer, *ppMemory, pFormat, fMustAlloc);
 
@@ -5137,7 +6002,13 @@ unsigned char *  WINAPI NdrConformantVaryingStructUnmarshall(PMIDL_STUB_MESSAGE 
         fMustAlloc = TRUE;
     if (fMustAlloc)
     {
+#ifdef __LIBERNT__
+        SIZE_T size = (SIZE_T)pCVStructFormat->memory_size + memsize;
+        if (size < memsize || size > MAXDWORD)
+            RpcRaiseException(RPC_S_INVALID_BOUND);
+#else
         SIZE_T size = pCVStructFormat->memory_size + memsize;
+#endif
         *ppMemory = NdrAllocateZero(pStubMsg, size);
     }
 
@@ -5151,6 +6022,14 @@ unsigned char *  WINAPI NdrConformantVaryingStructUnmarshall(PMIDL_STUB_MESSAGE 
                                                  FALSE /* fMustAlloc */,
                                                  FALSE /* fUseServerBufferMemory */,
                                                  FALSE /* fUnmarshall */);
+
+#ifdef __LIBERNT__
+    check_struct_counts(pStubMsg, pCVArrayFormat, saved_buffer, pCVStructFormat->memory_size);
+    if (!fMustAlloc)
+        check_struct_room(pStubMsg, pCVArrayFormat, *ppMemory, pCVStructFormat->memory_size,
+                          has_pointers_in_all_elements(pFormat) ? pStubMsg->MaxCount :
+                                                                  (ULONGLONG)pStubMsg->Offset + pStubMsg->ActualCount);
+#endif
 
     /* save offset in case unmarshalling pointers changes it */
     offset = pStubMsg->Offset;
@@ -5616,6 +6495,9 @@ unsigned char *  WINAPI NdrVaryingArrayUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
     pFormat += sizeof(WORD);
 
     pFormat = ReadVariance(pStubMsg, pFormat, elements);
+#ifdef __LIBERNT__
+    check_variance(pStubMsg, pFormat - 4 - pStubMsg->CorrDespIncrement, fMustAlloc ? NULL : *ppMemory);
+#endif
 
     align_pointer(&pStubMsg->Buffer, alignment);
 
@@ -5811,11 +6693,64 @@ static ULONG get_discriminant(unsigned char fc, const unsigned char *pMemory)
     case FC_ULONG:
     case FC_ENUM32:
         return *(const ULONG *)pMemory;
+#ifdef __LIBERNT__
+    case FC_HYPER:
+        /* The arms have values of 32 bits */
+        if (((const ULONG *)pMemory)[1])
+            RpcRaiseException(RPC_S_INVALID_TAG);
+        return *(const ULONG *)pMemory;
+#endif
     default:
         FIXME("Unhandled base type: 0x%02x\n", fc);
         return 0;
     }
 }
+
+#ifdef __LIBERNT__
+static ULONG get_discriminant_size(unsigned char fc)
+{
+    switch (fc)
+    {
+    case FC_BYTE:
+    case FC_CHAR:
+    case FC_SMALL:
+    case FC_USMALL:
+        return 1;
+    case FC_WCHAR:
+    case FC_SHORT:
+    case FC_USHORT:
+    case FC_ENUM16:
+        return 2;
+    case FC_HYPER:
+        return 8;
+    default:
+        return 4;
+    }
+}
+#endif
+
+#ifdef __LIBERNT__
+/* Names the arm of a switch value: several values can select the same one. format is the number of arms. */
+static ULONG_PTR get_union_arm(PFORMAT_STRING format, ULONG value)
+{
+    unsigned int arms = *(const unsigned short *)format & 0x0fff;
+    unsigned short type;
+
+    for (format += 2; arms; arms--, format += 6)
+    {
+        if (*(const ULONG *)format == value)
+        {
+            format += 4;
+            break;
+        }
+    }
+    type = *(const unsigned short *)format;
+    /* Base types, the empty arm and a missing default have no description */
+    if ((type & 0xff00) == 0x8000 || !type || type == 0xffff)
+        return type;
+    return (ULONG_PTR)(format + *(const SHORT *)format);
+}
+#endif
 
 static PFORMAT_STRING get_arm_offset_from_union_arm_selector(PMIDL_STUB_MESSAGE pStubMsg,
                                                              ULONG discriminant,
@@ -6063,6 +6998,50 @@ static void union_arm_buffer_size(PMIDL_STUB_MESSAGE pStubMsg,
     }
 }
 
+#ifdef __LIBERNT__
+/* The union itself is counted by the caller, whatever arm it has. What the arm points to comes on top. */
+static void union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
+                                  ULONG discriminant,
+                                  PFORMAT_STRING pFormat)
+{
+    ULONG saved_size = pStubMsg->MemorySize;
+    unsigned short type;
+    unsigned char *saved_buffer;
+    PFORMAT_STRING desc;
+
+    pFormat = get_arm_offset_from_union_arm_selector(pStubMsg, discriminant, pFormat + 2);
+    if (!pFormat)
+        return;
+
+    type = *(const unsigned short*)pFormat;
+    if ((type & 0xff00) == 0x8000)
+    {
+        unsigned char basetype = LOBYTE(type);
+
+        NdrBaseTypeMemorySize(pStubMsg, &basetype);
+        pStubMsg->MemorySize = saved_size;
+        return;
+    }
+
+    desc = pFormat + *(const SHORT*)pFormat;
+    switch (*desc)
+    {
+    case FC_RP:
+    case FC_UP:
+    case FC_OP:
+    case FC_FP:
+        align_pointer(&pStubMsg->Buffer, 4);
+        saved_buffer = pStubMsg->Buffer;
+        safe_buffer_increment(pStubMsg, 4); /* for pointer ID */
+        if (!pStubMsg->IgnoreEmbeddedPointers)
+            PointerMemorySize(pStubMsg, saved_buffer, desc);
+        break;
+    default:
+        if (*desc)
+            EmbeddedComplexMemorySize(pStubMsg, desc);
+    }
+}
+#else
 static ULONG union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
                                    ULONG discriminant,
                                    PFORMAT_STRING pFormat)
@@ -6114,6 +7093,7 @@ static ULONG union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
     TRACE("size %d\n", size);
     return size;
 }
+#endif
 
 static void union_arm_free(PMIDL_STUB_MESSAGE pStubMsg,
                            unsigned char *pMemory,
@@ -6194,7 +7174,11 @@ unsigned char *  WINAPI NdrEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pStubM
     unsigned char switch_type;
     unsigned char increment;
     ULONG switch_value;
+#ifdef __LIBERNT__
+    ULONG size;
+#else
     unsigned short size;
+#endif
     unsigned char *pMemoryArm;
 
     TRACE("(%p, %p, %p, %d)\n", pStubMsg, ppMemory, pFormat, fMustAlloc);
@@ -6205,10 +7189,17 @@ unsigned char *  WINAPI NdrEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pStubM
     pFormat++;
 
     align_pointer(&pStubMsg->Buffer, increment);
+#ifdef __LIBERNT__
+    validate_size(pStubMsg, pStubMsg->BufferEnd, get_discriminant_size(switch_type));
+#endif
     switch_value = get_discriminant(switch_type, pStubMsg->Buffer);
     TRACE("got switch value 0x%lx\n", switch_value);
 
+#ifdef __LIBERNT__
+    size = encapsulated_union_size(pFormat - 2);
+#else
     size = *(const unsigned short*)pFormat + increment;
+#endif
     if (!fMustAlloc && !*ppMemory)
         fMustAlloc = TRUE;
     if (fMustAlloc)
@@ -6221,6 +7212,12 @@ unsigned char *  WINAPI NdrEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pStubM
      * clearing the memory we pass in to the unmarshaller */
     if (fMustAlloc)
         memset(*ppMemory, 0, size);
+#ifdef __LIBERNT__
+    /* What the client has in another arm is no pointer of the new arm */
+    else if (has_caller_values(pStubMsg) &&
+             get_union_arm(pFormat + 2, get_discriminant(switch_type, *ppMemory)) != get_union_arm(pFormat + 2, switch_value))
+        memset(*ppMemory + increment, 0, size - increment);
+#endif
 
     NdrBaseTypeUnmarshall(pStubMsg, ppMemory, &switch_type, FALSE);
     pMemoryArm = *ppMemory + increment;
@@ -6267,17 +7264,34 @@ ULONG WINAPI NdrEncapsulatedUnionMemorySize(PMIDL_STUB_MESSAGE pStubMsg,
     unsigned char increment;
     ULONG switch_value;
 
+#ifdef __LIBERNT__
+    ULONG size = encapsulated_union_size(pFormat);
+
+    pFormat++;
+#endif
     switch_type = *pFormat & 0xf;
     increment = (*pFormat & 0xf0) >> 4;
     pFormat++;
 
     align_pointer(&pStubMsg->Buffer, increment);
+#ifdef __LIBERNT__
+    validate_size(pStubMsg, pStubMsg->BufferEnd, get_discriminant_size(switch_type));
+#endif
     switch_value = get_discriminant(switch_type, pStubMsg->Buffer);
     TRACE("got switch value 0x%lx\n", switch_value);
 
+#ifdef __LIBERNT__
+    pStubMsg->Buffer += get_discriminant_size(switch_type);
+    align_length(&pStubMsg->MemorySize, increment);
+    pStubMsg->MemorySize += size;
+    union_arm_memory_size(pStubMsg, switch_value, pFormat);
+
+    return size;
+#else
     pStubMsg->Memory += increment;
 
     return increment + union_arm_memory_size(pStubMsg, switch_value, pFormat + *(const SHORT*)pFormat);
+#endif
 }
 
 /***********************************************************************
@@ -6359,6 +7373,9 @@ static LONG unmarshall_discriminant(PMIDL_STUB_MESSAGE pStubMsg,
     }
     case FC_LONG:
     case FC_ULONG:
+#ifdef __LIBERNT__
+    case FC_ENUM32:
+#endif
     {
         ULONG d;
         align_pointer(&pStubMsg->Buffer, sizeof(ULONG));
@@ -6368,6 +7385,9 @@ static LONG unmarshall_discriminant(PMIDL_STUB_MESSAGE pStubMsg,
     }
     default:
         FIXME("Unhandled base type: 0x%02x\n", **ppFormat);
+#ifdef __LIBERNT__
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
+#endif
     }
     (*ppFormat)++;
 
@@ -6385,13 +7405,24 @@ unsigned char *  WINAPI NdrNonEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pSt
 {
     LONG discriminant;
     unsigned short size;
+#ifdef __LIBERNT__
+    PFORMAT_STRING type_format;
+    const struct caller_count *caller_switch;
+#endif
 
     TRACE("(%p, %p, %p, %d)\n", pStubMsg, ppMemory, pFormat, fMustAlloc);
     pFormat++;
 
+#ifdef __LIBERNT__
+    type_format = pFormat;
+#endif
     /* Unmarshall discriminant */
     discriminant = unmarshall_discriminant(pStubMsg, &pFormat);
     TRACE("unmarshalled discriminant %lx\n", discriminant);
+#ifdef __LIBERNT__
+    check_correlation(pStubMsg, type_format + 1, fMustAlloc ? NULL : *ppMemory, discriminant,
+                      ~0u >> (32 - 8 * get_discriminant_size(*type_format)), RPC_X_BAD_STUB_DATA);
+#endif
 
     pFormat += *(const SHORT*)pFormat;
 
@@ -6409,6 +7440,13 @@ unsigned char *  WINAPI NdrNonEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pSt
      * clearing the memory we pass in to the unmarshaller */
     if (fMustAlloc)
         memset(*ppMemory, 0, size);
+#ifdef __LIBERNT__
+    /* What the client has in another arm is no pointer of the new arm */
+    else if (has_caller_values(pStubMsg) && (caller_switch = find_caller_count(pStubMsg, type_format + 1)) &&
+             get_union_arm(pFormat + 2, caller_switch->value & (~0u >> (32 - 8 * get_discriminant_size(*type_format)))) !=
+             get_union_arm(pFormat + 2, discriminant))
+        memset(*ppMemory, 0, size);
+#endif
 
     return union_arm_unmarshall(pStubMsg, ppMemory, discriminant, pFormat, FALSE);
 }
@@ -6449,7 +7487,15 @@ ULONG WINAPI NdrNonEncapsulatedUnionMemorySize(PMIDL_STUB_MESSAGE pStubMsg,
     discriminant = unmarshall_discriminant(pStubMsg, &pFormat);
     TRACE("unmarshalled discriminant 0x%lx\n", discriminant);
 
+#ifdef __LIBERNT__
+    pFormat += *(const SHORT*)pFormat;
+    pStubMsg->MemorySize += *(const WORD*)pFormat;
+    union_arm_memory_size(pStubMsg, discriminant, pFormat);
+
+    return *(const WORD*)pFormat;
+#else
     return union_arm_memory_size(pStubMsg, discriminant, pFormat + *(const SHORT*)pFormat);
+#endif
 }
 
 /***********************************************************************
@@ -7429,7 +8475,22 @@ void WINAPI NdrCorrelationInitialize(PMIDL_STUB_MESSAGE pStubMsg, void *pMemory,
         pStubMsg->CorrDespIncrement = 2; /* size of the normal (non-range) /robust payload */
 
     pStubMsg->fHasNewCorrDesc = TRUE;
+#ifdef __LIBERNT__
+    pStubMsg->pCorrInfo = NULL;
+    if (pMemory && CacheSize >= sizeof(struct late_list))
+    {
+        struct late_list *head = pMemory;
+
+        head->next = NULL;
+        head->params = head->fields = NULL;
+        head->in_param = FALSE;
+        head->count = 0;
+        head->size = (CacheSize - FIELD_OFFSET(struct late_list, entries)) / sizeof(head->entries[0]);
+        pStubMsg->pCorrInfo = pMemory;
+    }
+#else
     pStubMsg->pCorrInfo = pMemory;
+#endif
 }
 
 /***********************************************************************
@@ -7445,7 +8506,25 @@ void WINAPI NdrCorrelationInitialize(PMIDL_STUB_MESSAGE pStubMsg, void *pMemory,
  */
 void WINAPI NdrCorrelationPass(PMIDL_STUB_MESSAGE pStubMsg)
 {
+#ifdef __LIBERNT__
+    struct late_list *head = (struct late_list *)pStubMsg->pCorrInfo, *chunk;
+    ULONG i;
+
+    TRACE("(%p)\n", pStubMsg);
+
+    for (chunk = head; chunk; chunk = chunk->next)
+    {
+        for (i = 0; i < chunk->count; i++)
+        {
+            struct late_correlation *entry = &chunk->entries[i];
+
+            compare_correlation(pStubMsg, entry->base, entry->desc, entry->value, entry->mask, entry->error);
+        }
+    }
+    free_late_correlations(pStubMsg);
+#else
     FIXME("(%p): stub\n", pStubMsg);
+#endif
 }
 
 /***********************************************************************
@@ -7462,7 +8541,11 @@ void WINAPI NdrCorrelationPass(PMIDL_STUB_MESSAGE pStubMsg)
  */
 void WINAPI NdrCorrelationFree(PMIDL_STUB_MESSAGE pStubMsg)
 {
+#ifdef __LIBERNT__
+    free_late_correlations(pStubMsg);
+#else
     /* FIXME: free memory  */
+#endif
 }
 #ifdef __LIBERNT__
 

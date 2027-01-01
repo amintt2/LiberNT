@@ -524,6 +524,12 @@ void client_do_args( PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat, enum s
     const NDR_PARAM_OIF *params = (const NDR_PARAM_OIF *)pFormat;
     unsigned int i;
 
+#ifdef __LIBERNT__
+    /* The reply can overwrite a count before the array that it belongs to */
+    if (phase == STUBLESS_UNMARSHAL)
+        ndr_save_param_counts(pStubMsg, params, number_of_params);
+
+#endif
     for (i = 0; i < number_of_params; i++)
     {
         unsigned char *pArg = pStubMsg->StackTop + params[i].stack_offset;
@@ -566,6 +572,9 @@ void client_do_args( PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat, enum s
             if (params[i].attr.IsOut)
             {
                 if (params[i].attr.IsReturn && pRetVal) pArg = pRetVal;
+#ifdef __LIBERNT__
+                ndr_set_in_param(pStubMsg, params[i].attr.IsIn);
+#endif
                 call_unmarshaller(pStubMsg, &pArg, &params[i], 0);
 #if defined(__LIBERNT__) && defined(__riscv) && (__riscv_xlen == 64)
                 if (params[i].attr.IsReturn && pRetVal && params[i].attr.IsBasetype)
@@ -882,6 +891,9 @@ static LONG_PTR ndr_client_call( const MIDL_STUB_DESC *stub_desc, const PFORMAT_
         TRACE( "UNMARSHAL\n" );
         client_do_args(stub_msg, format, STUBLESS_UNMARSHAL, fpu_args,
                        number_of_params, (unsigned char *)&retval);
+#ifdef __LIBERNT__
+        NdrCorrelationPass(stub_msg);
+#endif
     }
     __FINALLY_CTX(ndr_client_call_finally, &finally_ctx)
 
@@ -1360,6 +1372,25 @@ static LONG_PTR *stub_do_args(MIDL_STUB_MESSAGE *pStubMsg,
     return retval_ptr;
 }
 
+#ifdef __LIBERNT__
+static void CALLBACK free_correlation_on_error(BOOL normal, void *arg)
+{
+    if (!normal)
+        NdrCorrelationFree(arg);
+}
+
+/* The server function runs only when the counts and union arms agree with the parameters */
+static void unmarshal_server_args(MIDL_STUB_MESSAGE *stub_msg, PFORMAT_STRING format, unsigned short param_count)
+{
+    __TRY
+    {
+        stub_do_args(stub_msg, format, STUBLESS_UNMARSHAL, param_count);
+        NdrCorrelationPass(stub_msg);
+    }
+    __FINALLY_CTX(free_correlation_on_error, stub_msg)
+}
+#endif
+
 /***********************************************************************
  *            NdrStubCall2 [RPCRT4.@]
  *
@@ -1399,6 +1430,11 @@ static LONG ndr_stub_call( IRpcStubBuffer *pThis, IRpcChannelBuffer *pChannel, P
     TRACE("pThis %p, pChannel %p, pRpcMsg %p, pdwStubPhase %p\n", pThis, pChannel, pRpcMsg, pdwStubPhase);
 
     pStubDesc = pServerInfo->pStubDesc;
+#ifdef __LIBERNT__
+    /* A [local] method has no format string */
+    if (pServerInfo->FmtStringOffset[pRpcMsg->ProcNum] == (unsigned short)-1)
+        RpcRaiseException(RPC_S_PROCNUM_OUT_OF_RANGE);
+#endif
     pFormat = pServerInfo->ProcString + pServerInfo->FmtStringOffset[pRpcMsg->ProcNum];
     pProcHeader = (const NDR_PROC_HEADER *)&pFormat[0];
 
@@ -1584,7 +1620,13 @@ static LONG ndr_stub_call( IRpcStubBuffer *pThis, IRpcChannelBuffer *pChannel, P
                 stubMsg.Buffer = pRpcMsg->Buffer;
             }
             break;
+#ifdef __LIBERNT__
         case STUBLESS_UNMARSHAL:
+            unmarshal_server_args(&stubMsg, pFormat, number_of_params);
+            break;
+#else
+        case STUBLESS_UNMARSHAL:
+#endif
         case STUBLESS_INITOUT:
         case STUBLESS_CALCSIZE:
         case STUBLESS_MARSHAL:
@@ -1668,7 +1710,13 @@ void WINAPI NdrServerCall( PRPC_MESSAGE msg )
  */
 void WINAPI NdrServerCallAll( PRPC_MESSAGE msg )
 {
+#ifdef __LIBERNT__
+    DWORD phase;
+
+    NdrStubCall3(NULL, NULL, msg, &phase);
+#else
     FIXME("%p stub\n", msg);
+#endif
 }
 
 /* Helper for ndr_async_client_call, to factor out the part that may or may not be
@@ -1963,8 +2011,18 @@ RPC_STATUS NdrpCompleteAsyncClientCall(RPC_ASYNC_STATE *pAsync, void *Reply)
 
     /* 2. UNMARSHAL */
     TRACE( "UNMARSHAL\n" );
+#ifdef __LIBERNT__
+    __TRY
+    {
+        client_do_args(pStubMsg, async_call_data->pParamFormat, STUBLESS_UNMARSHAL,
+                       FALSE, async_call_data->number_of_params, Reply);
+        NdrCorrelationPass(pStubMsg);
+    }
+    __FINALLY_CTX(free_correlation_on_error, pStubMsg)
+#else
     client_do_args(pStubMsg, async_call_data->pParamFormat, STUBLESS_UNMARSHAL,
                    FALSE, async_call_data->number_of_params, Reply);
+#endif
 
 cleanup:
     if (pStubMsg->fHasNewCorrDesc)
@@ -2120,9 +2178,60 @@ RPCRTAPI LONG RPC_ENTRY NdrAsyncStubCall(struct IRpcStubBuffer* pThis,
     return 0;
 }
 
+static const RPC_SYNTAX_IDENTIFIER ndr_syntax_id =
+    {{0x8a885d04, 0x1ceb, 0x11c9, {0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60}}, {2, 0}};
+
+#if defined(__LIBERNT__) && defined(_WIN64)
+/* NDR is the only transfer syntax that the stubs can read and write. */
+static void check_ndr_message(const RPC_MESSAGE *msg)
+{
+    if (msg->TransferSyntax && memcmp(msg->TransferSyntax, &ndr_syntax_id, sizeof(ndr_syntax_id)))
+        RpcRaiseException(RPC_S_UNSUPPORTED_TRANS_SYN);
+}
+
+static const MIDL_SYNTAX_INFO *find_ndr_syntax_info(const MIDL_SERVER_INFO *info)
+{
+    ULONG_PTR i;
+
+    for (i = 0; i < info->nCount; i++)
+        if (!memcmp(&info->pSyntaxInfo[i].TransferSyntax, &ndr_syntax_id, sizeof(ndr_syntax_id)))
+            return &info->pSyntaxInfo[i];
+    RpcRaiseException(RPC_S_UNSUPPORTED_TRANS_SYN);
+    return NULL;
+}
+#endif
+
+#ifdef __LIBERNT__
+static void ndr_async_server_call(PRPC_MESSAGE pRpcMsg, const MIDL_SYNTAX_INFO *syntax);
+
 void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
 {
+    ndr_async_server_call(pRpcMsg, NULL);
+}
+
+#ifdef _WIN64
+/***********************************************************************
+ *            Ndr64AsyncServerCallAll [RPCRT4.@]
+ */
+void RPC_ENTRY Ndr64AsyncServerCallAll(PRPC_MESSAGE pRpcMsg)
+{
+    const MIDL_SERVER_INFO *info = get_server_info(NULL, pRpcMsg);
+
+    check_ndr_message(pRpcMsg);
+    ndr_async_server_call(pRpcMsg, info->nCount ? find_ndr_syntax_info(info) : NULL);
+}
+#endif
+
+/* Takes the descriptions of one transfer syntax, or those of a server that has only one. */
+static void ndr_async_server_call(PRPC_MESSAGE pRpcMsg, const MIDL_SYNTAX_INFO *syntax)
+#else
+void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
+#endif
+{
     const MIDL_SERVER_INFO *pServerInfo;
+#ifdef __LIBERNT__
+    MIDL_STUB_DESC *desc;
+#endif
     const MIDL_STUB_DESC *pStubDesc;
     PFORMAT_STRING pFormat;
     /* pointer to start of stack to pass into stub implementation */
@@ -2140,12 +2249,29 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
     pServerInfo = ((RPC_SERVER_INTERFACE *)pRpcMsg->RpcInterfaceInformation)->InterpreterInfo;
 
     pStubDesc = pServerInfo->pStubDesc;
+#ifdef __LIBERNT__
+    {
+        const unsigned short *offsets = syntax ? syntax->FmtStringOffset : pServerInfo->FmtStringOffset;
+
+        /* A [local] method has no format string */
+        if (offsets[pRpcMsg->ProcNum] == (unsigned short)-1)
+            RpcRaiseException(RPC_S_PROCNUM_OUT_OF_RANGE);
+    }
+    if (syntax)
+        pFormat = syntax->ProcString + syntax->FmtStringOffset[pRpcMsg->ProcNum];
+    else
+#endif
     pFormat = pServerInfo->ProcString + pServerInfo->FmtStringOffset[pRpcMsg->ProcNum];
     pProcHeader = (const NDR_PROC_HEADER *)&pFormat[0];
 
     TRACE("NDR Version: 0x%lx\n", pStubDesc->Version);
 
+#ifdef __LIBERNT__
+    async_call_data = I_RpcAllocate(sizeof(*async_call_data) + sizeof(MIDL_STUB_MESSAGE) + sizeof(RPC_MESSAGE) +
+                                    sizeof(*desc));
+#else
     async_call_data = I_RpcAllocate(sizeof(*async_call_data) + sizeof(MIDL_STUB_MESSAGE) + sizeof(RPC_MESSAGE));
+#endif
     if (!async_call_data) RpcRaiseException(RPC_X_NO_MEMORY);
     async_call_data->pProcHeader = pProcHeader;
 
@@ -2153,6 +2279,17 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
     pCallMsg = (PRPC_MESSAGE)(async_call_data->pStubMsg + 1);
     *pCallMsg = *pRpcMsg;
     pCallMsg->ReservedForRuntime = NULL;
+#ifdef __LIBERNT__
+    if (syntax)
+    {
+        /* The answer needs the description too, which lives as long as the call. */
+        desc = (MIDL_STUB_DESC *)(pCallMsg + 1);
+        *desc = *pStubDesc;
+        desc->pFormatTypes = syntax->TypeString;
+        desc->aUserMarshalQuadruple = syntax->aUserMarshalQuadruple;
+        pStubDesc = desc;
+    }
+#endif
 
     if (pProcHeader->Oi_flags & Oi_HAS_RPCFLAGS)
     {
@@ -2289,7 +2426,11 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
 
     /* 1. UNMARSHAL */
     TRACE("UNMARSHAL\n");
+#ifdef __LIBERNT__
+    unmarshal_server_args(async_call_data->pStubMsg, pFormat, async_call_data->number_of_params);
+#else
     stub_do_args(async_call_data->pStubMsg, pFormat, STUBLESS_UNMARSHAL, async_call_data->number_of_params);
+#endif
 
     /* 2. INITOUT */
     TRACE("INITOUT\n");
@@ -2388,9 +2529,6 @@ RPC_STATUS NdrpAbortAsyncServerCall(RPC_ASYNC_STATE *pAsync, RPC_STATUS fault)
         return RPC_S_INVALID_ASYNC_HANDLE;
     return finish_async_server_call(pAsync, fault);
 }
-
-static const RPC_SYNTAX_IDENTIFIER ndr_syntax_id =
-    {{0x8a885d04, 0x1ceb, 0x11c9, {0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60}}, {2, 0}};
 
 LONG WINAPI NdrStubCall3( void *stub, void *channel, PRPC_MESSAGE msg, DWORD *phase )
 {
