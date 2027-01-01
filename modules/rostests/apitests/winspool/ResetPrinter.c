@@ -12,6 +12,9 @@
 #include <winbase.h>
 #include <wingdi.h>
 #include <winspool.h>
+#include <stdio.h>
+
+#include "../../../../subsystems/win/win32k/printing/base/winspool/waitchange.h"
 
 static BOOL GetDefaults(HANDLE Printer, DEVMODEW *Mode, SIZE_T Size)
 {
@@ -105,47 +108,217 @@ static void Test_Reset(HANDLE Printer)
     ok(JobCopies(Printer, NULL) == Original, "New jobs do not use the default device mode again\n");
 }
 
-static DWORD CALLBACK WaitThread(void *Printer)
+/* A clock of its own, and a handle that wakes the waiter up without telling a change */
+static struct
 {
-    return WaitForPrinterChange(Printer, PRINTER_CHANGE_ADD_JOB);
+    DWORD Now;
+    DWORD Start;
+    DWORD Step; /* how long each wait takes */
+    DWORD ChangeAfter; /* the wake-up that tells a change, 0 = none */
+    DWORD WaitResult;
+    BOOL GetFails;
+    DWORD Waits;
+    DWORD Late; /* waits that began after the deadline or could end after it */
+} Simulated;
+
+static DWORD WINAPI SimulatedTickCount(void)
+{
+    return Simulated.Now;
+}
+
+static DWORD WINAPI SimulatedWait(HANDLE Change, DWORD Timeout)
+{
+    DWORD Elapsed = Simulated.Now - Simulated.Start;
+
+    if (Elapsed >= WAIT_FOR_CHANGE_TIMEOUT || Timeout != WAIT_FOR_CHANGE_TIMEOUT - Elapsed)
+        Simulated.Late++;
+    /* Ends a loop that would not end by itself */
+    if (++Simulated.Waits > 10000)
+    {
+        SetLastError(ERROR_TOO_MANY_SEMAPHORES);
+        return WAIT_FAILED;
+    }
+    if (Simulated.WaitResult == WAIT_FAILED)
+        SetLastError(ERROR_INVALID_HANDLE);
+    if (Simulated.WaitResult == WAIT_TIMEOUT)
+        Simulated.Now += Timeout;
+    else
+        Simulated.Now += Simulated.Step;
+    return Simulated.WaitResult;
+}
+
+static BOOL WINAPI SimulatedGetChange(HANDLE Change, DWORD *Flags, void *Options, void **Info)
+{
+    *Flags = Simulated.Waits == Simulated.ChangeAfter ? PRINTER_CHANGE_ADD_JOB : 0;
+    SetLastError(ERROR_ACCESS_DENIED);
+    return !Simulated.GetFails;
+}
+
+static void Test_Deadline(void)
+{
+    static const CHANGE_WAIT_ROUTINES Routines = { SimulatedTickCount, SimulatedWait, SimulatedGetChange };
+    static const struct
+    {
+        DWORD Step, ChangeAfter, WaitResult;
+        BOOL GetFails;
+        DWORD Error, Change, Waits;
+    } Tests[] =
+    {
+        /* Empty wake-ups end at the deadline, also when they step over it */
+        { 1000, 0, WAIT_OBJECT_0, FALSE, ERROR_SUCCESS, PRINTER_CHANGE_TIMEOUT, 600 },
+        { 7000, 0, WAIT_OBJECT_0, FALSE, ERROR_SUCCESS, PRINTER_CHANGE_TIMEOUT, 86 },
+        { WAIT_FOR_CHANGE_TIMEOUT, 0, WAIT_OBJECT_0, FALSE, ERROR_SUCCESS, PRINTER_CHANGE_TIMEOUT, 1 },
+        { 1000, 0, WAIT_TIMEOUT, FALSE, ERROR_SUCCESS, PRINTER_CHANGE_TIMEOUT, 1 },
+        { 1000, 1, WAIT_OBJECT_0, FALSE, ERROR_SUCCESS, PRINTER_CHANGE_ADD_JOB, 1 },
+        { 1000, 600, WAIT_OBJECT_0, FALSE, ERROR_SUCCESS, PRINTER_CHANGE_ADD_JOB, 600 },
+        { 1000, 601, WAIT_OBJECT_0, FALSE, ERROR_SUCCESS, PRINTER_CHANGE_TIMEOUT, 600 },
+        { 1000, 0, WAIT_FAILED, FALSE, ERROR_INVALID_HANDLE, 0, 1 },
+        { 1000, 1, WAIT_OBJECT_0, TRUE, ERROR_ACCESS_DENIED, 0, 1 },
+    };
+    DWORD Start, Error, Change, i;
+
+    for (i = 0; i < 2 * _countof(Tests); i++)
+    {
+        /* The tick count starts again at zero after 49.7 days */
+        Start = i < _countof(Tests) ? 5000 : 0 - 2500;
+        ZeroMemory(&Simulated, sizeof(Simulated));
+        Simulated.Now = Simulated.Start = Start;
+        Simulated.Step = Tests[i % _countof(Tests)].Step;
+        Simulated.ChangeAfter = Tests[i % _countof(Tests)].ChangeAfter;
+        Simulated.WaitResult = Tests[i % _countof(Tests)].WaitResult;
+        Simulated.GetFails = Tests[i % _countof(Tests)].GetFails;
+
+        Change = 0xdeadbeef;
+        Error = WaitForChangeOrTimeout(&Routines, NULL, &Change);
+        ok(Error == Tests[i % _countof(Tests)].Error, "%lu: error %lu\n", i, Error);
+        ok(Change == Tests[i % _countof(Tests)].Change, "%lu: change %lx\n", i, Change);
+        ok(Simulated.Waits == Tests[i % _countof(Tests)].Waits, "%lu: %lu waits\n", i, Simulated.Waits);
+        ok(!Simulated.Late, "%lu: %lu waits went over the deadline\n", i, Simulated.Late);
+    }
+}
+
+#define WAITER_ARGUMENT "wait"
+#define WAITER_PRINTER L"LIBERNT_WAIT_PRINTER"
+#define WAITER_NO_PRINTER 1
+#define WAITER_NO_EVENT 2
+#define WAITER_KILLED 3
+
+/* The child process. The event tells that the wait is about to begin. */
+static void RunWaiter(HANDLE Ready)
+{
+    WCHAR Name[256];
+    HANDLE Printer;
+    DWORD Length;
+
+    Length = GetEnvironmentVariableW(WAITER_PRINTER, Name, _countof(Name));
+    if (!Length || Length >= _countof(Name) || !OpenPrinterW(Name, &Printer, NULL))
+        ExitProcess(WAITER_NO_PRINTER);
+    if (!SetEvent(Ready))
+        ExitProcess(WAITER_NO_EVENT);
+    Length = WaitForPrinterChange(Printer, PRINTER_CHANGE_ADD_JOB);
+    ClosePrinter(Printer);
+    ExitProcess(Length);
+}
+
+static BOOL StartWaiter(WCHAR *Name, HANDLE *Ready, HANDLE *Process)
+{
+    SECURITY_ATTRIBUTES Inherit = { sizeof(Inherit), NULL, TRUE };
+    PROCESS_INFORMATION Information;
+    STARTUPINFOA Startup = { sizeof(Startup) };
+    CHAR Path[MAX_PATH], Command[MAX_PATH + 64];
+    DWORD Length;
+    BOOL Ret;
+
+    Length = GetModuleFileNameA(NULL, Path, _countof(Path));
+    ok(Length && Length < _countof(Path), "GetModuleFileNameA returned %lu\n", Length);
+    if (!Length || Length >= _countof(Path))
+        return FALSE;
+    *Ready = CreateEventW(&Inherit, TRUE, FALSE, NULL);
+    ok(*Ready != NULL, "CreateEventW failed with error %lu\n", GetLastError());
+    if (!*Ready)
+        return FALSE;
+
+    sprintf(Command, "\"%s\" ResetPrinter " WAITER_ARGUMENT " %Iu", Path, (ULONG_PTR)*Ready);
+    Ret = SetEnvironmentVariableW(WAITER_PRINTER, Name) &&
+          CreateProcessA(NULL, Command, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, &Information);
+    ok(Ret, "The waiting process was not started, error %lu\n", GetLastError());
+    SetEnvironmentVariableW(WAITER_PRINTER, NULL);
+    if (!Ret)
+    {
+        CloseHandle(*Ready);
+        return FALSE;
+    }
+    CloseHandle(Information.hThread);
+    *Process = Information.hProcess;
+    return TRUE;
+}
+
+/* What the notifications since the start of the watcher say about who printed */
+typedef enum _JOB_EVIDENCE
+{
+    WatcherFailed,
+    NoJobSeen,
+    OwnJobSeen,
+    OtherJobSeen
+} JOB_EVIDENCE;
+
+/* Reads the added jobs until one of the test itself, one of another program or the end of the time */
+static JOB_EVIDENCE FindAddedJob(HANDLE Change, const DWORD *Own, DWORD Count, DWORD Timeout)
+{
+    PRINTER_NOTIFY_INFO *Info;
+    DWORD Start = GetTickCount(), Elapsed, Wait, Flags, i, j;
+    JOB_EVIDENCE Evidence = NoJobSeen;
+
+    while (Evidence == NoJobSeen && (Elapsed = GetTickCount() - Start) < Timeout)
+    {
+        Wait = WaitForSingleObject(Change, Timeout - Elapsed);
+        if (Wait == WAIT_TIMEOUT)
+            break;
+        ok(Wait == WAIT_OBJECT_0, "The watcher failed: wait %lu, error %lu\n", Wait, GetLastError());
+        if (Wait != WAIT_OBJECT_0)
+            return WatcherFailed;
+
+        Info = NULL;
+        if (!FindNextPrinterChangeNotification(Change, &Flags, NULL, (void **)&Info))
+        {
+            ok(FALSE, "The watcher failed: error %lu\n", GetLastError());
+            return WatcherFailed;
+        }
+        if (!Info)
+            continue;
+        if (Info->Flags & PRINTER_NOTIFY_INFO_DISCARDED)
+        {
+            ok(FALSE, "The watcher lost notifications\n");
+            FreePrinterNotifyInfo(Info);
+            return WatcherFailed;
+        }
+        for (i = 0; i < Info->Count; i++)
+        {
+            if (Info->aData[i].Type != JOB_NOTIFY_TYPE)
+                continue;
+            for (j = 0; j < Count && Own[j] != Info->aData[i].Id; j++)
+                ;
+            if (j == Count)
+                Evidence = OtherJobSeen;
+            else if (Evidence == NoJobSeen)
+                Evidence = OwnJobSeen;
+        }
+        FreePrinterNotifyInfo(Info);
+    }
+    return Evidence;
 }
 
 #define MAX_TRIES 10
 
-/* Whether the notification contains a job that this test did not add. Without the list of jobs nobody knows. */
-static BOOL SawOtherJob(HANDLE Change, const DWORD *Own, DWORD Count)
-{
-    PRINTER_NOTIFY_INFO *Info = NULL;
-    BOOL Other = FALSE;
-    DWORD Flags, i, j;
-
-    if (WaitForSingleObject(Change, 5000) != WAIT_OBJECT_0)
-        return FALSE;
-    if (!FindNextPrinterChangeNotification(Change, &Flags, NULL, (void **)&Info) || !Info)
-        return TRUE;
-
-    if (Info->Flags & PRINTER_NOTIFY_INFO_DISCARDED)
-        Other = TRUE;
-    for (i = 0; i < Info->Count; i++)
-    {
-        for (j = 0; j < Count && Own[j] != Info->aData[i].Id; j++)
-            ;
-        if (Info->aData[i].Type == JOB_NOTIFY_TYPE && j == Count)
-            Other = TRUE;
-    }
-    FreePrinterNotifyInfo(Info);
-    return Other;
-}
-
-/* Returns FALSE if a thread still uses the handle */
-static BOOL Test_Wait(HANDLE Printer, WCHAR *Name)
+static void Test_Wait(HANDLE Printer, WCHAR *Name)
 {
     WORD Fields[] = { JOB_NOTIFY_FIELD_DOCUMENT };
     PRINTER_NOTIFY_OPTIONS_TYPE Type = { JOB_NOTIFY_TYPE, 0, 0, 0, _countof(Fields), Fields };
     PRINTER_NOTIFY_OPTIONS Options = { 2, 0, 1, &Type };
-    HANDLE Thread, Watcher, Change;
-    DWORD Jobs[MAX_TRIES] = { 0 }, Result = 0, Tries = 0;
-    BOOL Early, Done;
+    HANDLE Watcher, Change, Handles[2];
+    DWORD Jobs[MAX_TRIES] = { 0 }, Result, Tries = 0, Wait;
+    JOB_EVIDENCE Evidence;
+    BOOL Done;
 
     SetLastError(0xdeadbeef);
     ok(WaitForPrinterChange(NULL, PRINTER_CHANGE_ADD_JOB) == 0, "Succeeded without a handle\n");
@@ -155,58 +328,59 @@ static BOOL Test_Wait(HANDLE Printer, WCHAR *Name)
     if (!OpenPrinterW(Name, &Watcher, NULL))
     {
         ok(FALSE, "OpenPrinterW failed with error %lu\n", GetLastError());
-        return TRUE;
+        return;
     }
     Change = FindFirstPrinterChangeNotification(Watcher, PRINTER_CHANGE_ADD_JOB, 0, &Options);
     ok(Change != INVALID_HANDLE_VALUE, "FindFirstPrinterChangeNotification failed with error %lu\n", GetLastError());
     if (Change == INVALID_HANDLE_VALUE)
     {
         ClosePrinter(Watcher);
-        return TRUE;
+        return;
     }
 
-    Thread = CreateThread(NULL, 0, WaitThread, Printer, 0, NULL);
-    ok(Thread != NULL, "CreateThread failed with error %lu\n", GetLastError());
-    if (!Thread)
-    {
-        FindClosePrinterChangeNotification(Change);
-        ClosePrinter(Watcher);
-        return TRUE;
-    }
+    /* The wait cannot be cancelled, a process can be ended */
+    if (!StartWaiter(Name, &Handles[0], &Handles[1]))
+        goto Cleanup;
+    Wait = WaitForMultipleObjects(2, Handles, FALSE, 30000);
+    ok(Wait == WAIT_OBJECT_0, "The waiting process is not ready: %lu\n", Wait);
+    if (Wait != WAIT_OBJECT_0)
+        goto EndWaiter;
 
-    Early = Done = WaitForSingleObject(Thread, 300) == WAIT_OBJECT_0;
+    Done = WaitForSingleObject(Handles[1], 300) == WAIT_OBJECT_0;
     while (!Done && Tries < MAX_TRIES)
     {
-        JobCopies(Printer, &Jobs[Tries++]);
-        Done = WaitForSingleObject(Thread, 500) == WAIT_OBJECT_0;
+        JobCopies(Printer, &Jobs[Tries]);
+        if (!Jobs[Tries])
+            goto EndWaiter;
+        Tries++;
+        Done = WaitForSingleObject(Handles[1], 500) == WAIT_OBJECT_0;
     }
 
-    if (Done && SawOtherJob(Change, Jobs, Tries))
+    Evidence = FindAddedJob(Change, Jobs, Tries, 5000);
+    if (Evidence == OtherJobSeen)
     {
         skip("Another program printed during the test\n");
     }
-    else
+    else if (Evidence != WatcherFailed)
     {
-        ok(!Early, "Returned without a change\n");
+        ok(Tries != 0, "Returned without a change\n");
+        ok(Evidence == OwnJobSeen, "The watcher did not see the job of this test\n");
         ok(Done, "The new job was not reported\n");
-        if (Done)
-        {
-            GetExitCodeThread(Thread, &Result);
-            ok(Result == PRINTER_CHANGE_ADD_JOB, "Change %lx\n", Result);
-        }
+        Result = 0;
+        ok(!Done || (GetExitCodeProcess(Handles[1], &Result) && Result == PRINTER_CHANGE_ADD_JOB), "Change %lx\n", Result);
     }
 
-    /* The function gives up after ten minutes */
-    if (!Done)
+EndWaiter:
+    if (WaitForSingleObject(Handles[1], 0) != WAIT_OBJECT_0)
     {
-        Done = WaitForSingleObject(Thread, 11 * 60 * 1000) == WAIT_OBJECT_0;
-        ok(Done, "The wait has no end\n");
+        TerminateProcess(Handles[1], WAITER_KILLED);
+        ok(WaitForSingleObject(Handles[1], 30000) == WAIT_OBJECT_0, "The waiting process did not end\n");
     }
-
-    CloseHandle(Thread);
+    CloseHandle(Handles[1]);
+    CloseHandle(Handles[0]);
+Cleanup:
     FindClosePrinterChangeNotification(Change);
     ClosePrinter(Watcher);
-    return Done;
 }
 
 static void Test_Datatypes(void)
@@ -237,6 +411,12 @@ START_TEST(ResetPrinter)
     WCHAR Name[256];
     DWORD Size = _countof(Name), Written = 0;
     HANDLE Printer;
+    char **Arguments;
+    int Count;
+
+    Count = winetest_get_mainargs(&Arguments);
+    if (Count >= 4 && !strcmp(Arguments[2], WAITER_ARGUMENT))
+        RunWaiter((HANDLE)(ULONG_PTR)_strtoui64(Arguments[3], NULL, 10));
 
     pGetPrintExecutionData = (void *)GetProcAddress(GetModuleHandleW(L"winspool.drv"), "GetPrintExecutionData");
     ok(pGetPrintExecutionData != NULL, "GetPrintExecutionData is missing\n");
@@ -249,6 +429,7 @@ START_TEST(ResetPrinter)
     }
 
     Test_Datatypes();
+    Test_Deadline();
 
     SetLastError(0xdeadbeef);
     ok(!FlushPrinter(NULL, NULL, 0, &Written, 0), "Succeeded without a handle\n");
@@ -261,6 +442,6 @@ START_TEST(ResetPrinter)
     }
 
     Test_Reset(Printer);
-    if (Test_Wait(Printer, Name))
-        ClosePrinter(Printer);
+    Test_Wait(Printer, Name);
+    ClosePrinter(Printer);
 }
