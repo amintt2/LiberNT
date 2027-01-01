@@ -33,6 +33,7 @@ list(APPEND SOURCE
     InitializeIpInterfaceEntry.c
     IpRenewAddress.c
     IpconfigOutput.c
+    IpDeviceAccess.c
     LoopbackInterface.c
     NotifyIpInterfaceChange.c
     PacketFilter.c

@@ -76,6 +76,9 @@ START_TEST(TransportControlAccess)
     for (i = 0; i < ARRAYSIZE(Open); i++)
     {
         Status = open_device(Open[i], FILE_READ_DATA | FILE_WRITE_DATA, &File);
+        /* Only an administrator gets write access to the two IP devices */
+        if (Status == STATUS_ACCESS_DENIED && i >= 2)
+            continue;
         ok(Status == STATUS_SUCCESS, "%S: open returned %#lx\n", Open[i], Status);
         if (!NT_SUCCESS(Status))
             continue;
