@@ -43,6 +43,11 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 
+#ifdef __LIBERNT__
+/* Private to rpcrt4 and combase */
+RPC_STATUS WINAPI __libernt_RpcBindingSetOwnProcess(RPC_BINDING_HANDLE binding);
+#endif
+
 static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg);
 
 /* we only use one function to dispatch calls for all methods - we use the
@@ -1363,6 +1368,9 @@ static RPC_STATUS client_binding(ClientRpcChannelBuffer *channel, RPC_BINDING_HA
 
     qos.ImpersonationType = level;
     status = RpcBindingSetAuthInfoExW(bind, NULL, RPC_C_AUTHN_LEVEL_NONE, RPC_C_AUTHN_NONE, NULL, RPC_C_AUTHZ_NONE, &qos);
+    /* Raw handles go through an in-process channel, never to whoever else owns the pipe */
+    if (!status && channel->super.dest_context == MSHCTX_INPROC)
+        status = __libernt_RpcBindingSetOwnProcess(bind);
     if (status)
     {
         RpcBindingFree(&bind);
@@ -2736,6 +2744,32 @@ HRESULT rpc_resolve_oxid(OXID oxid, OXID_INFO *oxid_info)
 
 /* make the apartment reachable by other threads and processes and create the
  * IRemUnknown object */
+#ifdef __LIBERNT__
+HRESULT rpc_start_remoting(struct apartment *apt)
+{
+    HRESULT hr = S_OK;
+
+    /* Threads that get here together register the same endpoint, the second time does nothing */
+    if (!InterlockedCompareExchange(&apt->remoting_started, 0, 0))
+    {
+        WCHAR endpoint[200];
+        RPC_STATUS status;
+
+        get_rpc_endpoint(endpoint, &apt->oxid);
+
+        status = RpcServerUseProtseqEpW(rpctransportW, RPC_C_PROTSEQ_MAX_REQS_DEFAULT, endpoint, NULL);
+        if (status == RPC_S_OK)
+            InterlockedExchange(&apt->remoting_started, TRUE);
+        else
+        {
+            ERR("Couldn't register endpoint %s, status %ld\n", debugstr_w(endpoint), status);
+            hr = HRESULT_FROM_WIN32(status);
+        }
+    }
+    start_apartment_remote_unknown(apt);
+    return hr;
+}
+#else
 void rpc_start_remoting(struct apartment *apt)
 {
     if (!InterlockedExchange(&apt->remoting_started, TRUE))
@@ -2757,6 +2791,7 @@ void rpc_start_remoting(struct apartment *apt)
     }
     start_apartment_remote_unknown(apt);
 }
+#endif
 
 /******************************************************************************
  *            DllDebugObjectRPCHook    (combase.@)

@@ -620,3 +620,6 @@
 2130 stdcall -noname NdrProxyForwardingFunction30()
 2131 stdcall -noname NdrProxyForwardingFunction31()
 2132 stdcall -noname NdrProxyForwardingFunction32()
+
+# LiberNT: private, for combase
+@ stdcall __libernt_RpcBindingSetOwnProcess(ptr)

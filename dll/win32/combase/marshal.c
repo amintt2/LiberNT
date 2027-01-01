@@ -2646,7 +2646,16 @@ static HRESULT WINAPI StdMarshalImpl_MarshalInterface(IMarshal *iface, IStream *
     }
 
     /* make sure this apartment can be reached from other threads / processes */
+#ifdef __LIBERNT__
+    hr = rpc_start_remoting(apt);
+    if (FAILED(hr))
+    {
+        apartment_release(apt);
+        return hr;
+    }
+#else
     rpc_start_remoting(apt);
+#endif
 
     fill_std_objref(&objref, riid, NULL);
     hr = marshal_object(apt, &objref.u_objref.u_standard.std, riid, pv, dest_context,

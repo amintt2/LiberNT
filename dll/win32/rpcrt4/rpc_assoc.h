@@ -56,7 +56,11 @@ typedef struct _RpcAssoc
 RPC_STATUS RPCRT4_GetAssociation(LPCSTR Protseq, LPCSTR NetworkAddr, LPCSTR Endpoint, LPCWSTR NetworkOptions, RpcAssoc **assoc);
 RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc, const RPC_SYNTAX_IDENTIFIER *InterfaceId,
     const RPC_SYNTAX_IDENTIFIER *TransferSyntax, const RpcIdentity *identity, RpcAuthInfo *AuthInfo,
+#ifdef __LIBERNT__
+    RpcQualityOfService *QOS, LPCWSTR CookieAuth, BOOL OwnProcess, RpcConnection **Connection, BOOL *from_cache);
+#else
     RpcQualityOfService *QOS, LPCWSTR CookieAuth, RpcConnection **Connection, BOOL *from_cache);
+#endif
 void RpcAssoc_ReleaseIdleConnection(RpcAssoc *assoc, RpcConnection *Connection);
 void RpcAssoc_AddRef(RpcAssoc *assoc);
 ULONG RpcAssoc_Release(RpcAssoc *assoc);

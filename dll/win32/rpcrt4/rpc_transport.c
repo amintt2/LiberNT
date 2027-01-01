@@ -295,7 +295,11 @@ static PSECURITY_DESCRIPTOR rpcrt4_copy_security(void *security)
     return copy;
 }
 
+#ifdef __LIBERNT__
+static RPC_STATUS rpcrt4_conn_create_pipe_instance(RpcConnection *conn, DWORD open_flags)
+#else
 static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn)
+#endif
 {
     RpcConnection_np *connection = (RpcConnection_np *) conn;
 #ifdef __LIBERNT__
@@ -321,11 +325,13 @@ static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn)
     SecurityAttributes.lpSecurityDescriptor = connection->security ? connection->security : PipeSecDesc;
     SecurityAttributes.bInheritHandle = FALSE;
 
-    connection->pipe = CreateNamedPipeA(connection->listen_pipe, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+    connection->pipe = CreateNamedPipeA(connection->listen_pipe, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | open_flags,
                                         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
                                         PIPE_UNLIMITED_INSTANCES,
                                         RPC_MAX_PACKET_SIZE, RPC_MAX_PACKET_SIZE, 5000, &SecurityAttributes);
+    ErrCode = GetLastError();
     HeapFree(GetProcessHeap(), 0, PipeSecDesc);
+    SetLastError(ErrCode);
 #else
     connection->pipe = CreateNamedPipeA(connection->listen_pipe, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                                         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
@@ -347,6 +353,29 @@ static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn)
 
     return RPC_S_OK;
 }
+
+#ifdef __LIBERNT__
+static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn)
+{
+    return rpcrt4_conn_create_pipe_instance(conn, 0);
+}
+
+/* Creates the pipe of a name that no other process may serve */
+static RPC_STATUS rpcrt4_conn_create_first_pipe(RpcConnection *conn)
+{
+    RpcConnection_np *connection = (RpcConnection_np *)conn;
+    RPC_STATUS status;
+
+    status = rpcrt4_conn_create_pipe_instance(conn, FILE_FLAG_FIRST_PIPE_INSTANCE);
+    if (status == RPC_S_OK || GetLastError() != ERROR_ACCESS_DENIED)
+        return status;
+
+    /* Clients of a dead process with the same ID keep the name alive, but then no server end is open */
+    if (WaitNamedPipeA(connection->listen_pipe, NMPWAIT_NOWAIT) || GetLastError() != ERROR_FILE_NOT_FOUND)
+        return RPC_S_DUPLICATE_ENDPOINT;
+    return rpcrt4_conn_create_pipe(conn);
+}
+#endif
 
 static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname, BOOL wait)
 {
@@ -475,6 +504,22 @@ static RPC_STATUS rpcrt4_protseq_ncalrpc_open_endpoint(RpcServerProtseq* protseq
 
   ((RpcConnection_np*)Connection)->listen_pipe = ncalrpc_pipe_name(Connection->Endpoint);
   ((RpcConnection_np*)Connection)->security = rpcrt4_copy_security(security);
+#ifdef __LIBERNT__
+  /* COM names its endpoint after the process ID, a service may still share its name with the one it replaces */
+  if (!strncmp(endpoint, "OLE", 3))
+  {
+    r = rpcrt4_conn_create_first_pipe(Connection);
+    if (r != RPC_S_OK)
+    {
+      /* A listener without a pipe would make the next attempt look successful */
+      ((RpcConnection_np*)Connection)->pipe = 0;
+      I_RpcFree(((RpcConnection_np*)Connection)->listen_pipe);
+      RPCRT4_ReleaseConnection(Connection);
+      return r;
+    }
+  }
+  else
+#endif
   r = rpcrt4_conn_create_pipe(Connection);
 
   EnterCriticalSection(&protseq->cs);
@@ -1240,6 +1285,15 @@ static RPC_STATUS rpcrt4_ncalrpc_inquire_client_pid(RpcConnection *conn, ULONG *
 
     return GetNamedPipeClientProcessId(connection->pipe, pid) ? RPC_S_OK : RPC_S_INVALID_BINDING;
 }
+
+#ifdef __LIBERNT__
+static RPC_STATUS rpcrt4_ncalrpc_inquire_server_pid(RpcConnection *conn, ULONG *pid)
+{
+    RpcConnection_np *connection = (RpcConnection_np *)conn;
+
+    return GetNamedPipeServerProcessId(connection->pipe, pid) ? RPC_S_OK : RPC_S_INVALID_BINDING;
+}
+#endif
 
 /**** ncacn_ip_tcp support ****/
 
@@ -3556,7 +3610,10 @@ static const struct connection_ops conn_protseq_list[] = {
     rpcrt4_conn_np_revert_to_self,
     rpcrt4_ncalrpc_inquire_auth_client,
     rpcrt4_ncalrpc_inquire_client_pid,
-    rpcrt4_conn_np_is_connected
+    rpcrt4_conn_np_is_connected,
+#ifdef __LIBERNT__
+    rpcrt4_ncalrpc_inquire_server_pid
+#endif
   },
   { "ncacn_ip_tcp",
     { EPM_PROTOCOL_NCACN, EPM_PROTOCOL_TCP },

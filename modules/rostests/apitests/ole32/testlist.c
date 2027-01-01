@@ -20,6 +20,7 @@ extern void func_GlobalInterfaceTable(void);
 extern void func_HandleMarshal(void);
 extern void func_HStringMarshal(void);
 extern void func_NdrStubCall3(void);
+extern void func_PipeOwner(void);
 extern void func_ProxyExports(void);
 extern void func_ProxyThunks(void);
 extern void func_ServerEndpoint(void);
@@ -51,6 +52,7 @@ const struct test winetest_testlist[] =
     { "HandleMarshal", func_HandleMarshal },
     { "HStringMarshal", func_HStringMarshal },
     { "NdrStubCall3", func_NdrStubCall3 },
+    { "PipeOwner", func_PipeOwner },
     { "ProxyExports", func_ProxyExports },
     { "ProxyThunks", func_ProxyThunks },
     { "ServerEndpoint", func_ServerEndpoint },

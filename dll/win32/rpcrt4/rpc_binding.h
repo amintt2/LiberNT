@@ -140,6 +140,9 @@ struct connection_ops {
   RPC_STATUS (*inquire_auth_client)(RpcConnection *, RPC_AUTHZ_HANDLE *, RPC_WSTR *, ULONG *, ULONG *, ULONG *, ULONG);
   RPC_STATUS (*inquire_client_pid)(RpcConnection *conn, ULONG *pid);
   BOOL (*is_connected)(RpcConnection *conn); /* only for transports whose idle connections can linger */
+#ifdef __LIBERNT__
+  RPC_STATUS (*inquire_server_pid)(RpcConnection *conn, ULONG *pid);
+#endif
 };
 
 /* don't know what MS's structure looks like */
@@ -166,6 +169,7 @@ typedef struct _RpcBinding
 #ifdef __LIBERNT__
   unsigned int ComTimeout;
   ULONG_PTR Options[RPC_C_OPT_MAX_OPTIONS];
+  BOOL OwnProcess; /* the server must be this process */
 #endif
 } RpcBinding;
 
