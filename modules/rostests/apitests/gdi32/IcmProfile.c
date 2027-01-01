@@ -11,17 +11,20 @@ static WCHAR g_Default[MAX_PATH];
 static WCHAR g_Copy[MAX_PATH];
 static WCHAR g_Broken[MAX_PATH];
 
+/* A file that is there already stays as it is. */
 static BOOL WriteBroken(void)
 {
     BYTE Zero[256] = { 0 };
     DWORD Written;
-    HANDLE File = CreateFileW(g_Broken, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    HANDLE File = CreateFileW(g_Broken, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
     BOOL Ret;
 
     if (File == INVALID_HANDLE_VALUE)
         return FALSE;
     Ret = WriteFile(File, Zero, sizeof(Zero), &Written, NULL);
     CloseHandle(File);
+    if (!Ret)
+        DeleteFileW(g_Broken);
     return Ret;
 }
 
@@ -356,32 +359,55 @@ static void Test_CharacterPlacement(void)
 
 START_TEST(IcmProfile)
 {
-    WCHAR Temp[MAX_PATH];
-    DWORD Size = _countof(g_Default);
+    WCHAR Temp[MAX_PATH], Directory[MAX_PATH];
+    DWORD Size = _countof(g_Default), Length;
+    WIN32_FILE_ATTRIBUTE_DATA Data;
+    BOOL Copied, Written;
     HDC hdc = CreateCompatibleDC(NULL);
 
     ok_int(GetICMProfileW(hdc, &Size, g_Default), TRUE);
     DeleteDC(hdc);
-    GetTempPathW(_countof(Temp), Temp);
-    _snwprintf(g_Copy, _countof(g_Copy), L"%slntprofile.icm", Temp);
-    _snwprintf(g_Broken, _countof(g_Broken), L"%slntbroken.icm", Temp);
 
     Test_ColorAdjustment();
     Test_AdjustedPixels();
     Test_MetafileAdjustment();
     Test_CharacterPlacement();
 
-    if (!CopyFileW(g_Default, g_Copy, FALSE) || !WriteBroken())
+    /* All files are in a new directory of this run. */
+    Length = GetTempPathW(_countof(Temp), Temp);
+    if (!Length || Length > _countof(Temp) - 60)
     {
-        skip("profile files are not available, error %lu\n", GetLastError());
-        DeleteFileW(g_Copy);
-        DeleteFileW(g_Broken);
+        skip("no usable temporary path\n");
         return;
     }
-    Test_Profile();
-    Test_Enum();
-    Test_Colors();
-    Test_RegKey();
-    DeleteFileW(g_Copy);
-    DeleteFileW(g_Broken);
+    _snwprintf(Directory, _countof(Directory), L"%slntprofile-%lx-%lx", Temp, GetCurrentProcessId(), GetTickCount());
+    if (!CreateDirectoryW(Directory, NULL))
+    {
+        skip("no new directory, error %lu\n", GetLastError());
+        return;
+    }
+    _snwprintf(g_Copy, _countof(g_Copy), L"%s\\profile.icm", Directory);
+    _snwprintf(g_Broken, _countof(g_Broken), L"%s\\broken.icm", Directory);
+
+    Written = WriteBroken();
+    Copied = CopyFileW(g_Default, g_Copy, TRUE);
+    if (Written && Copied)
+    {
+        ok(!CopyFileW(g_Default, g_Broken, TRUE) && !WriteBroken(), "a file was overwritten\n");
+        ok(GetFileAttributesExW(g_Broken, GetFileExInfoStandard, &Data) && Data.nFileSizeLow == 256, "the file changed\n");
+        Test_Profile();
+        Test_Enum();
+        Test_Colors();
+        Test_RegKey();
+    }
+    else
+    {
+        skip("profile files are not available, error %lu\n", GetLastError());
+    }
+
+    if (Copied)
+        ok(DeleteFileW(g_Copy), "error %lu\n", GetLastError());
+    if (Written)
+        ok(DeleteFileW(g_Broken), "error %lu\n", GetLastError());
+    ok(RemoveDirectoryW(Directory), "error %lu\n", GetLastError());
 }
