@@ -55,21 +55,13 @@ START_TEST(PeImageFlags)
     }
     for (i = 0; i < ARRAYSIZE(Tests); i++)
     {
-        /* Windows 11 rounds the bits up to eight bytes on amd64. It was not measured with 32 bits. */
-#ifdef _WIN64
+        /* Windows 11 rounds the bits up to eight bytes, with 32 bits too */
         Needed = sizeof(Decoded.Image) + (Tests[i].Count ? 8 : 0);
-#else
-        Needed = sizeof(Decoded.Image) + Tests[i].Count;
-#endif
         Size = 0;
         SetLastError(0xdeadbeef);
         Ret = Decode(X509_ASN_ENCODING, NULL, Tests[i].Data, Tests[i].Size, 0, NULL, &Size);
         ok(Ret, "Flags %lu: no size, error %#lx\n", i, GetLastError());
-#ifdef _WIN64
         ok(Size == Needed, "Flags %lu: size %lu, expected %lu\n", i, Size, Needed);
-#else
-        ok(Size >= Needed, "Flags %lu: size %lu, expected at least %lu\n", i, Size, Needed);
-#endif
         Queried = Size;
 
         memset(&Decoded, 0xcc, sizeof(Decoded));
