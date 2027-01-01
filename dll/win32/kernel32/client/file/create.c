@@ -186,10 +186,17 @@ CreateFileW(
     if (Options & FILE_DIRECTORY_FILE)
         FileAttributes |= FILE_ATTRIBUTE_DIRECTORY;
 
+    Status = RtlInitUnicodeStringEx(&Name, lpFileName);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return INVALID_HANDLE_VALUE;
+    }
     Status = RtlDosPathNameToNtPathName_U_WithStatus(lpFileName, &Name, NULL, NULL);
     if (!NT_SUCCESS(Status))
     {
-        SetLastError(Status == STATUS_OBJECT_NAME_INVALID ? ERROR_PATH_NOT_FOUND : RtlNtStatusToDosError(Status));
+        SetLastError(Status == STATUS_OBJECT_NAME_INVALID || Status == STATUS_NAME_TOO_LONG ?
+                     ERROR_PATH_NOT_FOUND : RtlNtStatusToDosError(Status));
         return INVALID_HANDLE_VALUE;
     }
     ASSERT(!(Name.Length & 1));
