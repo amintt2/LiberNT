@@ -2621,29 +2621,6 @@
       "status": "ok"
     },
     {
-      "name": "Old logo pictures of LiberNT and ReactOS",
-      "paths": [
-        "dll/cpl/sysdm/resources/reactos-banner.svg",
-        "dll/cpl/sysdm/resources/rosbitmap.bmp",
-        "dll/cpl/sysdm/resources/rosbitmap_mask.bmp",
-        "base/system/userinit/res/rosbitmap.bmp",
-        "base/system/userinit/res/rosbitmap_mask.bmp",
-        "base/system/logonui/res/123.bmp",
-        "base/setup/libernt/res/watermark.bmp",
-        "dll/win32/shell32/res/bitmaps/aboutbanner.bmp",
-        "dll/win32/syssetup/resources/reactos.bmp",
-        "ntos/inbv/resources/logo.bmp",
-        "ntos/inbv/resources/reactos_logo.bmp"
-      ],
-      "origin": "LiberNT, ReactOS",
-      "version": "not recorded",
-      "license": "all rights reserved, brand policy in TRADEMARK.md",
-      "image": "no",
-      "source": "no",
-      "status": "blocked",
-      "note": "The build draws the name in their place (sdk/tools/brandlogo.py), so no image has them. The source tree still does: delete them before the source is given to others."
-    },
-    {
       "name": "LntGet artwork",
       "paths": [
         "base/applications/cmdutils/lntget/res/lntget.png",
