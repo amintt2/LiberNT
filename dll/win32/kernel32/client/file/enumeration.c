@@ -150,12 +150,14 @@ ReadEntries(
     NTSTATUS Status;
 
     State->Next = NULL;
+    RtlZeroMemory(State->Buffer, sizeof(FILE_BOTH_DIR_INFORMATION));
     Status = NtQueryDirectoryFile(State->Directory, NULL, NULL, NULL, &Io, State->Buffer, State->BufferSize,
                                   State->Basic ? FileFullDirectoryInformation : FileBothDirectoryInformation,
                                   FALSE, Mask, Mask != NULL);
     if (!NT_SUCCESS(Status))
         return Status;
-    if (Io.Information == 0)
+    /* a driver can answer the first query with an entry of zeros and without a length */
+    if (Io.Information == 0 && !Mask)
         return STATUS_NO_MORE_FILES;
     State->Next = State->Buffer;
     return STATUS_SUCCESS;
@@ -170,10 +172,18 @@ TranslateMask(
     ULONG Index, Count = Mask->Length / sizeof(WCHAR);
     SIZE_T NameLength = wcslen(Name);
 
+    if (Count == 3 && Mask->Buffer[0] == L'*' && Mask->Buffer[1] == L'.' && Mask->Buffer[2] == L'*')
+    {
+        Mask->Length = sizeof(WCHAR);
+        return;
+    }
+
     for (Index = 0; Index < Count; Index++)
     {
         if (Mask->Buffer[Index] == L'?')
             Mask->Buffer[Index] = L'>';
+        else if (Mask->Buffer[Index] == L'*' && Index + 1 < Count && Mask->Buffer[Index + 1] == L'.')
+            Mask->Buffer[Index] = L'<';
         else if (Mask->Buffer[Index] == L'.' && Index + 1 < Count &&
                  (Mask->Buffer[Index + 1] == L'*' || Mask->Buffer[Index + 1] == L'?'))
             Mask->Buffer[Index] = L'"';
