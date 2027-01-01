@@ -40,6 +40,9 @@ static DEVICE_OBJECT Device = { .Vpb = &Vpb };
 static SE_EXPORTS Exports;
 PSE_EXPORTS SeExports = &Exports;
 static ULONG Calls, FailCall;
+static BOOLEAN FailOn; /* All calls after FailCall fail too, as if the system had stopped there */
+static NODE GoneLog; /* The log as it was deleted */
+static BOOLEAN LogUnwritten;
 static BOOLEAN Locked, Unwritten, StartTransaction, PoolFailed;
 /* The changes the log has, and what is wrong with the names of one of them */
 static ULONG LoggedKinds = 0x3F;
@@ -48,7 +51,7 @@ static PCWSTR WrongName, WrongSource;
 static BOOLEAN Fails(VOID)
 {
     HOST_CHECK(Locked && Volume.TxfRecoveryThread == PsGetCurrentThread());
-    return ++Calls == FailCall;
+    return ++Calls == FailCall || (FailOn && FailCall && Calls > FailCall);
 }
 
 static NODE *Find(PCUNICODE_STRING Path)
@@ -333,7 +336,12 @@ NTSTATUS NTAPI ZwSetInformationFile(HANDLE Handle, PIO_STATUS_BLOCK Io, PVOID Da
     if (Fails())
         return FAILURE;
     if (Class == FileDispositionInformation && Open->Node == Lookup(LOG))
+    {
         HOST_CHECK_MSG(!Unwritten, "the log goes before the disk has what it describes");
+        GoneLog = *Open->Node;
+    }
+    else
+        HOST_CHECK_MSG(!LogUnwritten, "a step is done before the disk has the log");
     Unwritten = TRUE;
     switch (Class)
     {
@@ -392,11 +400,21 @@ NTSTATUS NTAPI ZwWriteFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Callback
     RtlCopyMemory(Node->Data + Offset->LowPart, Data, Length);
     Node->Size = max(Node->Size, Offset->LowPart + Length);
     Io->Information = Length;
-    Unwritten = TRUE;
+    if (Node == Lookup(LOG))
+    {
+        HOST_CHECK_MSG(!Unwritten, "the log says that steps are done before the disk has them");
+        LogUnwritten = TRUE;
+    }
+    else
+        Unwritten = TRUE;
     return STATUS_SUCCESS;
 }
 
-NTSTATUS NTAPI ZwFlushBuffersFile(HANDLE Handle, PIO_STATUS_BLOCK Io) { return Fails() ? FAILURE : STATUS_SUCCESS; }
+NTSTATUS NTAPI ZwFlushBuffersFile(HANDLE Handle, PIO_STATUS_BLOCK Io)
+{
+    LogUnwritten = FALSE;
+    return Fails() ? FAILURE : STATUS_SUCCESS;
+}
 
 NTSTATUS NTAPI ZwQueryDirectoryFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Callback, PVOID Context,
                                     PIO_STATUS_BLOCK Io, PVOID Data, ULONG Size, FILE_INFORMATION_CLASS Class,
@@ -462,7 +480,7 @@ static PNTFS_TXF_LOG_HEADER SaveLog(PNTFS_TXF_TRANSACTION Txf, ULONG State)
     Txf->Log = NULL;
     ((PNTFS_TXF_LOG_HEADER)Log->Data)->State = State;
     FailCall = 0;
-    Unwritten = StartTransaction = FALSE;
+    Unwritten = LogUnwritten = StartTransaction = FALSE;
     return (PNTFS_TXF_LOG_HEADER)Log->Data;
 }
 
@@ -802,6 +820,218 @@ static VOID CheckPairs(VOID)
     }
 }
 
+/* The steps of a transaction in which a later one gives a file the name an earlier one looked for */
+typedef struct
+{
+    PCSTR What;
+    struct { PCWSTR Name; ULONGLONG Id; } Before[4], After[4];
+    struct { NTFS_TXF_KIND Kind; ULONGLONG Id; PCWSTR Name, Source, Physical; BOOLEAN Replaced; } Steps[5];
+} CHAIN;
+
+/* The number of records that are done, as the log has it on the disk. Older drivers leave it 0. */
+#define APPLIED(Log) (((PULONG)(Log))[6])
+
+/* The file of a transaction that is not done goes away with it */
+static BOOLEAN IsStaged(PCWSTR Name)
+{
+    return wcsncmp(Name, STAGING, ARRAYSIZE(STAGING) - 1) == 0;
+}
+
+static BOOLEAN ChainIs(const CHAIN *Chain, BOOLEAN After)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Chain->Before); Index++)
+    {
+        PCWSTR Name = After ? Chain->After[Index].Name : Chain->Before[Index].Name;
+
+        if (Name && !IsStaged(Name) && !Is(Name, After ? Chain->After[Index].Id : Chain->Before[Index].Id))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static VOID CheckNothingLost(const CHAIN *Chain, PCSTR How, ULONG Step)
+{
+    ULONG Index, Node;
+
+    for (Index = 0; Index < ARRAYSIZE(Chain->Before) && Chain->Before[Index].Name; Index++)
+    {
+        for (Node = 0; Node < ARRAYSIZE(Nodes); Node++)
+        {
+            if (Nodes[Node].Used && Nodes[Node].Id == Chain->Before[Index].Id)
+                break;
+        }
+        HOST_CHECK_MSG(Node < ARRAYSIZE(Nodes) || IsStaged(Chain->Before[Index].Name), "%s, %s %u: file %u is lost", Chain->What, How, Step,
+                       (ULONG)Chain->Before[Index].Id);
+    }
+}
+
+static PNTFS_TXF_LOG_HEADER SetChain(const CHAIN *Chain, PNTFS_TXF_TRANSACTION Txf, PNTFS_TXF_CHANGE Changes, ULONG State)
+{
+    PNTFS_TXF_LOG_HEADER Log;
+    ULONG Index;
+
+    RtlZeroMemory(Nodes, sizeof(Nodes));
+    AddFile(L"\\", 5, 0);
+    AddFile(STAGING, 6, 0);
+    for (Index = 0; Index < ARRAYSIZE(Chain->Before) && Chain->Before[Index].Name; Index++)
+    {
+        if (Chain->Before[Index].Id)
+            AddFile(Chain->Before[Index].Name, Chain->Before[Index].Id, 'f');
+    }
+    NtfsTxfFreeString(&Volume.TxfDeviceName);
+    NtfsTxfInitializeVolume(&Volume);
+    InitializeListHead(&Txf->Changes);
+    for (Index = 0; Index < ARRAYSIZE(Chain->Steps) && Chain->Steps[Index].Name; Index++)
+    {
+        Change(Txf, &Changes[Index], Chain->Steps[Index].Kind, Chain->Steps[Index].Id, Chain->Steps[Index].Name,
+               Chain->Steps[Index].Source, Chain->Steps[Index].Physical);
+        Changes[Index].Replaced = Chain->Steps[Index].Replaced;
+    }
+    HOST_CHECK(NtfsTxfBuildLog(Txf) == STATUS_SUCCESS);
+    Log = Txf->Log;
+    Index = Txf->LogSize;
+    SaveLog(Txf, State);
+    if (State == NTFS_TXF_LOG_COMMITTED)
+        return (PNTFS_TXF_LOG_HEADER)Lookup(LOG)->Data;
+    /* The transaction is prepared and keeps the log */
+    Log = ExAllocatePoolZero(PagedPool, Index, TAG_NTFS_TXF);
+    RtlCopyMemory(Log, Lookup(LOG)->Data, Index);
+    Txf->Log = Log;
+    return Log;
+}
+
+static NTSTATUS CommitChain(PNTFS_TXF_TRANSACTION Txf)
+{
+    UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(DEVICE);
+    LONG After = HostPoolFailAfter;
+
+    HostPoolFailAfter = -1;
+    HOST_CHECK(NtfsTxfCopy(&Volume.TxfDeviceName, &DeviceName) == STATUS_SUCCESS);
+    HOST_CHECK(OpenNode(Lookup(LOG), 0, &Txf->LogHandle) == STATUS_SUCCESS);
+    InsertTailList(&Volume.TxfTransactions, &Txf->Link);
+    Volume.TxfActiveCount = 1;
+    Volume.TxfRecoveryPending = FALSE;
+    HostPoolFailAfter = After;
+    Calls = 0;
+    Locked = TRUE;
+    Volume.TxfRecoveryThread = PsGetCurrentThread();
+    NtfsTxfEnd(Txf, TRUE);
+    Volume.TxfRecoveryThread = NULL;
+    Locked = FALSE;
+    FailCall = 0;
+    PoolFailed = HostPoolFailAfter == -1;
+    HostPoolFailAfter = -1;
+    HOST_CHECK(!Txf->LogHandle && !Volume.TxfActiveCount);
+    ExFreePoolWithTag(Txf->Log, TAG_NTFS_TXF);
+    return Volume.TxfRecoveryPending ? FAILURE : STATUS_SUCCESS;
+}
+
+/* One call or one allocation fails, or the system stops at a call: in the commit, or in the replay after it */
+static VOID CheckChain(const CHAIN *Chain, BOOLEAN Commit, BOOLEAN Pool, BOOLEAN Stop)
+{
+    PCSTR How = Commit ? (Pool ? "commit, allocation" : Stop ? "commit, stopped at call" : "commit, call")
+                       : (Pool ? "replay, allocation" : Stop ? "replay, stopped at call" : "replay, call");
+    ULONG Step;
+    BOOLEAN Hit;
+
+    for (Step = 0, Hit = TRUE; Hit; Step++)
+    {
+        NTFS_TXF_TRANSACTION Txf = { .VolCB = &Volume, .Id = 1, .Prepared = TRUE };
+        NTFS_TXF_CHANGE Changes[ARRAYSIZE(Chain->Steps)];
+        NTSTATUS Status;
+        ULONG Index;
+
+        HOST_CHECK(Step < 300);
+        SetChain(Chain, &Txf, Changes, Commit ? NTFS_TXF_LOG_PREPARED : NTFS_TXF_LOG_COMMITTED);
+        if (Pool)
+            HostPoolFailAfter = Step;
+        else
+            FailCall = Step + 1;
+        FailOn = Stop;
+        Status = Commit ? CommitChain(&Txf) : Recover();
+        FailOn = FALSE;
+        Hit = Pool ? PoolFailed : Calls > Step;
+        CheckNothingLost(Chain, How, Step);
+        if (NT_SUCCESS(Status) && !Stop)
+            HOST_CHECK_MSG(ChainIs(Chain, TRUE), "%s, %s %u: success, but not done", Chain->What, How, Step);
+
+        /* The next start finds the log, if it is still there */
+        Volume.TxfRecoveryPending = TRUE;
+        Unwritten = LogUnwritten = FALSE;
+        Status = Recover();
+        CheckNothingLost(Chain, How, Step);
+        HOST_CHECK_MSG(Status == STATUS_SUCCESS && Is(LOG, 0), "%s, %s %u: the next start fails with %x", Chain->What, How,
+                       Step, Status);
+        HOST_CHECK_MSG(ChainIs(Chain, TRUE) || (Commit && Stop && ChainIs(Chain, FALSE)),
+                       "%s, %s %u: the next start does not finish it", Chain->What, How, Step);
+        if (Hit)
+            continue;
+
+        /* The deletion of the log did not reach the disk. The log is done, whatever became of the files since. */
+        for (Index = 0; Index < 2; Index++)
+        {
+            NODE Saved[ARRAYSIZE(Nodes)];
+
+            if (Index)
+            {
+                RtlZeroMemory(Nodes, sizeof(Nodes));
+                AddFile(L"\\", 5, 0);
+                AddFile(STAGING, 6, 0);
+                for (Step = 0; Step < ARRAYSIZE(Chain->Before) && Chain->Before[Step].Name; Step++)
+                {
+                    if (Chain->Before[Step].Id)
+                        AddFile(Chain->Before[Step].Name, Chain->Before[Step].Id, 'f');
+                }
+            }
+            HOST_CHECK(GoneLog.Used);
+            if (!Lookup(STAGING))
+                AddFile(STAGING, 6, 0);
+            *AddFile(L"\\x", 1, 'x') = GoneLog;
+            RtlCopyMemory(Saved, Nodes, sizeof(Nodes));
+            Volume.TxfRecoveryPending = TRUE;
+            HOST_CHECK(Recover() == STATUS_SUCCESS && Is(LOG, 0));
+            HOST_CHECK_MSG(ChainIs(Chain, !Index), "%s, %s: a log that was done is applied again, %u", Chain->What, How, Index);
+        }
+    }
+}
+
+static VOID CheckChains(VOID)
+{
+    static const CHAIN Chains[] =
+    {
+        {"a deleted name for another link of the file", {{L"\\b", 50}, {L"\\e", 50}}, {{L"\\b", 50}, {L"\\e", 0}},
+         {{NtfsTxfDeleted, 50, L"\\b"}, {NtfsTxfRenamed, 50, L"\\b", L"\\e"}}},
+        {"a replaced name for another link of the file", {{L"\\b", 50}, {L"\\c", 52}, {L"\\e", 50}},
+         {{L"\\b", 50}, {L"\\c", 52}, {L"\\e", 0}},
+         {{NtfsTxfDeleted, 50, L"\\b", .Replaced = TRUE}, {NtfsTxfRenamed, 52, L"\\b", L"\\c"},
+          {NtfsTxfRenamed, 52, L"\\c", L"\\b"}, {NtfsTxfRenamed, 50, L"\\b", L"\\e"}}},
+        {"two replaced names", {{L"\\b", 50}, {L"\\c", 52}, {L"\\e", 50}}, {{L"\\b", 50}, {L"\\c", 0}, {L"\\e", 0}, {L"\\d", 52}},
+         {{NtfsTxfLinked, 52, L"\\d", L"\\c"}, {NtfsTxfDeleted, 50, L"\\b", .Replaced = TRUE},
+          {NtfsTxfRenamed, 52, L"\\b", L"\\c"}, {NtfsTxfDeleted, 52, L"\\b", .Replaced = TRUE},
+          {NtfsTxfRenamed, 50, L"\\b", L"\\e"}}},
+        {"a new file for the name of a link", {{L"\\b", 50}, {STAGING L"\\1.tmp", 11}}, {{L"\\b", 50}, {L"\\l", 11}},
+         {{NtfsTxfLinked, 50, L"\\l", L"\\b"}, {NtfsTxfDeleted, 50, L"\\l"},
+          {NtfsTxfCreated, 11, L"\\l", NULL, STAGING L"\\1.tmp"}}},
+    };
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Chains) * 6; Index++)
+        CheckChain(&Chains[Index / 6], Index % 2, Index % 6 / 2 == 1, Index % 6 / 2 == 2);
+
+    /* More than there is, and a place between the two changes of one step */
+    for (Index = 0; Index < 2; Index++)
+    {
+        NTFS_TXF_TRANSACTION Txf = { .VolCB = &Volume };
+        NTFS_TXF_CHANGE Changes[ARRAYSIZE(Chains[1].Steps)];
+
+        APPLIED(SetChain(&Chains[1], &Txf, Changes, NTFS_TXF_LOG_COMMITTED)) = Index ? 5 : 1;
+        HOST_CHECK_MSG(Recover() == STATUS_FILE_CORRUPT_ERROR && ChainIs(&Chains[1], FALSE) && Is(LOG, 41),
+                       "a wrong number of steps done, %u", Index);
+    }
+}
+
 int main(void)
 {
     PNTFS_TXF_LOG_HEADER Log;
@@ -900,6 +1130,7 @@ int main(void)
     LoggedKinds = 0x3F;
 
     CheckPairs();
+    CheckChains();
 
     /* Recovery waits for running transactions, also for one that starts before it has the lock */
     Crash(NTFS_TXF_LOG_COMMITTED);

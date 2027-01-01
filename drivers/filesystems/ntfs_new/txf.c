@@ -62,6 +62,7 @@ typedef struct _NTFS_TXF_LOG_HEADER
     ULONG Count;
     ULONG RecordBytes;
     ULONG Checksum;
+    ULONG Applied; /* The records from the start that must not be applied again. 0 in the log of an older driver. */
 } NTFS_TXF_LOG_HEADER, *PNTFS_TXF_LOG_HEADER;
 
 typedef struct _NTFS_TXF_LOG_RECORD
@@ -1652,7 +1653,8 @@ NtfsTxfValidLog(_In_reads_bytes_(Size) PNTFS_TXF_LOG_HEADER Header,
 
 static
 NTSTATUS
-NtfsTxfWriteLog(_In_ PNTFS_TXF_TRANSACTION Txf,
+NtfsTxfWriteLog(_In_ HANDLE Handle,
+                _In_reads_bytes_(Length) PNTFS_TXF_LOG_HEADER Log,
                 _In_ ULONG Length)
 {
     IO_STATUS_BLOCK IoStatus;
@@ -1660,9 +1662,43 @@ NtfsTxfWriteLog(_In_ PNTFS_TXF_TRANSACTION Txf,
     NTSTATUS Status;
 
     Offset.QuadPart = 0;
-    Status = NtfsTxfWriteAll(Txf->LogHandle, Txf->Log, Length, &Offset);
+    Status = NtfsTxfWriteAll(Handle, Log, Length, &Offset);
     if (NT_SUCCESS(Status))
-        Status = ZwFlushBuffersFile(Txf->LogHandle, &IoStatus);
+        Status = ZwFlushBuffersFile(Handle, &IoStatus);
+    return Status;
+}
+
+/*
+ * Each step can be done again, unless a later one gave a file the name it looks for: a name that was deleted and then
+ * given to another link of the same file would be deleted again. So the log has to say what is done before the
+ * next step that gives a name. Moved is whether a step took or gave one since the log last said so.
+ */
+static
+BOOLEAN
+NtfsTxfMustMark(_In_ NTFS_TXF_KIND Kind,
+                _Inout_ PBOOLEAN Moved)
+{
+    BOOLEAN Mark = *Moved && (Kind == NtfsTxfCreated || Kind == NtfsTxfRenamed || Kind == NtfsTxfLinked);
+
+    if (Mark)
+        *Moved = FALSE;
+    if (Kind == NtfsTxfDeleted || Kind == NtfsTxfRenamed || Kind == NtfsTxfLinked)
+        *Moved = TRUE;
+    return Mark;
+}
+
+static
+NTSTATUS
+NtfsTxfMarkApplied(_In_ HANDLE Handle,
+                   _Inout_ PNTFS_TXF_LOG_HEADER Log,
+                   _In_ ULONG Applied)
+{
+    NTSTATUS Status;
+
+    Log->Applied = Applied;
+    Status = NtfsTxfWriteLog(Handle, Log, NTFS_TXF_LOG_HEADER_SIZE);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("TxF: marking %lu steps as done failed with 0x%08lx\n", Applied, Status);
     return Status;
 }
 
@@ -1819,15 +1855,20 @@ NtfsTxfApplyReplace(_In_ PVolumeContextBlock VolCB,
 static
 NTSTATUS
 NtfsTxfReplayLog(_In_ PVolumeContextBlock VolCB,
-                 _In_ PNTFS_TXF_LOG_HEADER Header)
+                 _In_ HANDLE Handle,
+                 _Inout_ PNTFS_TXF_LOG_HEADER Header)
 {
     PNTFS_TXF_LOG_RECORD Record;
     PNTFS_TXF_LOG_RECORD Replaced = NULL;
     UNICODE_STRING Name, Source, Physical, ReplacedName;
     ULONG Offset = NTFS_TXF_LOG_HEADER_SIZE;
+    ULONG First = Header->Applied;
     ULONG Index;
+    BOOLEAN Moved = FALSE;
     NTSTATUS Status;
 
+    if (First > Header->Count)
+        return STATUS_FILE_CORRUPT_ERROR;
     for (Index = 0; Index < Header->Count; Index++)
     {
         Status = NtfsTxfReadLogRecord(Header, &Offset, &Record, &Name, &Source, &Physical);
@@ -1840,7 +1881,7 @@ NtfsTxfReplayLog(_In_ PVolumeContextBlock VolCB,
              !NtfsTxfUnder(&NtfsTxfStagingRoot, &Physical)) ||
             ((Record->Flags & NTFS_TXF_LOG_REPLACED) &&
              (Record->Kind != NtfsTxfDeleted || Index + 1 == Header->Count)) ||
-            (Replaced && ((Record->Kind != NtfsTxfRenamed && Record->Kind != NtfsTxfLinked) ||
+            (Replaced && (Index == First || (Record->Kind != NtfsTxfRenamed && Record->Kind != NtfsTxfLinked) ||
                           !NtfsTxfEqual(&Name, &ReplacedName))))
         {
             return STATUS_FILE_CORRUPT_ERROR;
@@ -1850,6 +1891,20 @@ NtfsTxfReplayLog(_In_ PVolumeContextBlock VolCB,
             Replaced = Record;
             ReplacedName = Name;
             continue;
+        }
+        if (Index < First)
+        {
+            Replaced = NULL;
+            continue;
+        }
+        if (NtfsTxfMustMark(Record->Kind, &Moved))
+        {
+            /* Steps an earlier try did may not be on the disk yet */
+            Status = NtfsFlushVolume(VolCB, FALSE);
+            if (NT_SUCCESS(Status))
+                Status = NtfsTxfMarkApplied(Handle, Header, Replaced ? Index - 1 : Index);
+            if (!NT_SUCCESS(Status))
+                return Status;
         }
         if (Replaced)
             Status = NtfsTxfApplyReplace(VolCB, Record->Kind, Replaced->Identity, Record->Identity, &Name, &Source,
@@ -1863,7 +1918,11 @@ NtfsTxfReplayLog(_In_ PVolumeContextBlock VolCB,
             return Status;
         }
     }
-    return NtfsFlushVolume(VolCB, FALSE);
+    Status = NtfsFlushVolume(VolCB, FALSE);
+    /* The log is deleted next. Should it come back, it must not undo what happened to the files since. */
+    if (NT_SUCCESS(Status) && First != Header->Count)
+        NtfsTxfMarkApplied(Handle, Header, Header->Count);
+    return Status;
 }
 
 static
@@ -1950,6 +2009,7 @@ NtfsTxfRecoverOneLog(_In_ PVolumeContextBlock VolCB,
     PNTFS_TXF_LOG_HEADER Log;
     IO_STATUS_BLOCK IoStatus;
     UNICODE_STRING Path;
+    HANDLE Handle;
     ULONG LogSize;
     NTSTATUS Status;
     BOOLEAN Restart = TRUE;
@@ -1985,7 +2045,12 @@ NtfsTxfRecoverOneLog(_In_ PVolumeContextBlock VolCB,
         }
         else if (Log->State == NTFS_TXF_LOG_COMMITTED)
         {
-            Status = NtfsTxfReplayLog(VolCB, Log);
+            Status = NtfsTxfOpen(VolCB, &Path, FILE_WRITE_DATA, 0, FILE_OPEN, FILE_NON_DIRECTORY_FILE, &Handle);
+            if (NT_SUCCESS(Status))
+            {
+                Status = NtfsTxfReplayLog(VolCB, Handle, Log);
+                ZwClose(Handle);
+            }
             DPRINT1("TxF: replayed the committed log %wZ (%lu steps): 0x%08lx\n", &Path, Log->Count, Status);
         }
         if (NT_SUCCESS(Status))
@@ -2107,7 +2172,7 @@ NtfsTxfPrepare(_In_ PNTFS_TXF_TRANSACTION Txf)
                              FILE_NON_DIRECTORY_FILE, &Txf->LogHandle);
         NtfsTxfFreeString(&Path);
         if (NT_SUCCESS(Status))
-            Status = NtfsTxfWriteLog(Txf, Txf->LogSize);
+            Status = NtfsTxfWriteLog(Txf->LogHandle, Txf->Log, Txf->LogSize);
         if (!NT_SUCCESS(Status))
             DPRINT1("TxF: writing the commit log of transaction %lu failed with 0x%08lx\n", Txf->Id, Status);
     }
@@ -2122,6 +2187,8 @@ NtfsTxfApply(_In_ PNTFS_TXF_TRANSACTION Txf)
     PVolumeContextBlock VolCB = Txf->VolCB;
     PNTFS_TXF_CHANGE Replaced = NULL;
     PLIST_ENTRY Entry;
+    ULONG Index = 0; /* Of the record in the log */
+    BOOLEAN Committed = FALSE, Moved = FALSE;
     NTSTATUS Status;
 
     if (!Txf->Prepared && !NT_SUCCESS(NtfsTxfPrepare(Txf)))
@@ -2130,20 +2197,31 @@ NtfsTxfApply(_In_ PNTFS_TXF_TRANSACTION Txf)
     if (Txf->LogHandle)
     {
         Txf->Log->State = NTFS_TXF_LOG_COMMITTED;
-        Status = NtfsTxfWriteLog(Txf, NTFS_TXF_LOG_HEADER_SIZE);
+        Status = NtfsTxfWriteLog(Txf->LogHandle, Txf->Log, NTFS_TXF_LOG_HEADER_SIZE);
         if (!NT_SUCCESS(Status))
             DPRINT1("TxF: marking transaction %lu committed failed with 0x%08lx\n", Txf->Id, Status);
+        Committed = NT_SUCCESS(Status);
     }
 
     for (Entry = Txf->Changes.Flink; Entry != &Txf->Changes; Entry = Entry->Flink)
     {
         PNTFS_TXF_CHANGE Change = CONTAINING_RECORD(Entry, NTFS_TXF_CHANGE, Link);
 
+        if (Change->Kind == NtfsTxfLocked)
+            continue;
         if (Change->Replaced)
         {
             Replaced = Change;
+            Index++;
             continue;
         }
+        /* If this fails, recovery goes on from here. Without a committed log it would not, so the steps go on. */
+        if (NtfsTxfMustMark(Change->Kind, &Moved) && Committed &&
+            !NT_SUCCESS(NtfsTxfMarkApplied(Txf->LogHandle, Txf->Log, Replaced ? Index - 1 : Index)))
+        {
+            return FALSE;
+        }
+        Index++;
         if (Replaced)
             Status = NtfsTxfApplyReplace(VolCB, Change->Kind, Replaced->Identity, Change->Identity, &Change->Name,
                                          &Change->Source, &Change->Physical);
@@ -2157,6 +2235,9 @@ NtfsTxfApply(_In_ PNTFS_TXF_TRANSACTION Txf)
             return FALSE;
         }
     }
+    /* The log is deleted next. Should it come back, it must not undo what happens to the files from now on. */
+    if (Txf->LogHandle)
+        NtfsTxfMarkApplied(Txf->LogHandle, Txf->Log, Index);
     return TRUE;
 }
 
