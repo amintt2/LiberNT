@@ -28,20 +28,60 @@ Restore(void)
     return Machine == ERROR_SUCCESS && User == ERROR_SUCCESS;
 }
 
-/* Without this nothing may be written, it would end up in the settings of the user or of the machine */
-static BOOL
-Redirect(
+static LSTATUS
+TryRedirect(
     _In_opt_ HKEY Machine)
 {
     LSTATUS Status = RegOverridePredefKey(HKEY_CURRENT_USER, UserRoot);
 
     if (Status == ERROR_SUCCESS && Machine)
+    {
         Status = RegOverridePredefKey(HKEY_LOCAL_MACHINE, Machine);
+        if (Status != ERROR_SUCCESS)
+            Restore();
+    }
+    return Status;
+}
+
+/* Without this nothing may be written, it would end up in the settings of the user or of the machine */
+static BOOL
+Redirect(
+    _In_opt_ HKEY Machine)
+{
+    LSTATUS Status = TryRedirect(Machine);
+
     ok(Status == ERROR_SUCCESS, "RegOverridePredefKey failed with %ld\n", Status);
+    return Status == ERROR_SUCCESS;
+}
+
+/* Reads only: the mark is visible through HKEY_CURRENT_USER exactly as long as the redirection is there */
+static BOOL
+TestRedirect(void)
+{
+    static const WCHAR Mark[] = L"LiberNTCertificateCheckMark";
+    DWORD Value = 1;
+    LSTATUS Status = RegSetValueExW(UserRoot, Mark, 0, REG_DWORD, (const BYTE *)&Value, sizeof(Value));
+    BOOL Safe;
+
+    ok(Status == ERROR_SUCCESS, "RegSetValueEx failed with %ld\n", Status);
+    if (Status != ERROR_SUCCESS || !Redirect(NULL))
+        return FALSE;
+    Status = RegGetValueW(HKEY_CURRENT_USER, NULL, Mark, RRF_RT_REG_DWORD, NULL, NULL, NULL);
+    Safe = Restore() && Status == ERROR_SUCCESS;
+    ok(Safe, "the redirection has no effect, status %ld\n", Status);
+    if (!Safe)
+        return FALSE;
+
+    Status = TryRedirect((HKEY)(ULONG_PTR)0xdead0);
+    ok(Status != ERROR_SUCCESS, "a wrong key was accepted\n");
     if (Status == ERROR_SUCCESS)
-        return TRUE;
-    Restore();
-    return FALSE;
+    {
+        Restore();
+        return FALSE;
+    }
+    Status = RegGetValueW(HKEY_CURRENT_USER, NULL, Mark, RRF_RT_REG_DWORD, NULL, NULL, NULL);
+    ok(Status == ERROR_FILE_NOT_FOUND, "still redirected after a failure, status %ld\n", Status);
+    return Status == ERROR_FILE_NOT_FOUND;
 }
 
 static void
@@ -210,7 +250,7 @@ TestPolicy(void)
     ok(AllowUnprotectedConnection(L"allowed"), "not saved\n");
     for (Level = 0; Level < 4; Level++)
     {
-        Status = RegSetKeyValueW(HKEY_LOCAL_MACHINE, Policy, L"AuthenticationLevel", REG_DWORD, &Level, sizeof(Level));
+        Status = RegSetKeyValueW(Machine, Policy, L"AuthenticationLevel", REG_DWORD, &Level, sizeof(Level));
         ok(Status == ERROR_SUCCESS, "RegSetKeyValue failed with %ld\n", Status);
         CheckCertificate(__LINE__, L"certificate", CERTIFICATE_OTHER_NAME, Fingerprint,
                          Level == 1 ? CertificateForbidden : CertificateAllowed);
@@ -250,9 +290,12 @@ START_TEST(CertificateCheck)
         return;
     }
 
-    TestProblems();
-    TestMemory();
-    TestPolicy();
+    if (TestRedirect())
+    {
+        TestProblems();
+        TestMemory();
+        TestPolicy();
+    }
 
     RegDeleteTreeW(UserRoot, NULL);
     /* The path means the real key only when nothing is redirected any more */
