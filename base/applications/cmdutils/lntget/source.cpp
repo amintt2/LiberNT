@@ -11,22 +11,21 @@
 
 #include "source.hpp"
 #include "hash.hpp"
+#include "memory_file.hpp"
 #include "places.hpp"
 #include "source_trust.hpp"
 #include "source_version.hpp"
 #include "util.hpp"
 #include "yaml.hpp"
 
-#include "minizip/ioapi.h"
-#include "minizip/iowin32.h"
-#include "minizip/unzip.h"
 #include "zlib.h"
 
 #include <algorithm>
 #include <ctype.h>
 #include <cstdio>
 #include <cstring>
-#include <memory>
+#include <functional>
+#include <initializer_list>
 #include <utility>
 
 namespace lntget
@@ -152,21 +151,10 @@ Status ReadArchiveEntry(unzFile archive, const char *name, std::size_t maximumSi
     return Status::Ok();
 }
 
-Status LoadSourcePackage(const std::wstring &packagePath, SourcePackageContents &contents)
+Status LoadSourcePackage(const std::vector<uint8_t> &package, SourcePackageContents &contents)
 {
-    WIN32_FILE_ATTRIBUTE_DATA attributes{};
-    if (!GetFileAttributesExW(packagePath.c_str(), GetFileExInfoStandard, &attributes))
-    {
-        const DWORD error = GetLastError();
-        return Status::Fail(error, "cannot inspect the WinGet source package: " + WindowsErrorMessage(error));
-    }
-    const unsigned long long packageSize = (static_cast<unsigned long long>(attributes.nFileSizeHigh) << 32) |
-                                           attributes.nFileSizeLow;
-    if (attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY || packageSize > MaximumSourcePackageSize)
-        return Status::Fail(ERROR_FILE_TOO_LARGE, "the WinGet source package exceeds the 512 MiB limit");
-    zlib_filefunc64_def functions{};
-    fill_win32_filefunc64W(&functions);
-    ZipArchive archive(unzOpen2_64(packagePath.c_str(), &functions));
+    MemoryFile file(package);
+    ZipArchive archive(OpenArchive(file));
     if (!archive.Get())
         return Status::Fail(ERROR_BAD_FORMAT, "the WinGet source is not a readable MSIX package");
     Status status = ReadArchiveEntry(archive.Get(), "AppxSignature.p7x", 1024 * 1024, contents.signature);
@@ -221,6 +209,19 @@ Status AtomicWriteBytes(const std::wstring &destination, const std::vector<uint8
     return status ? AtomicReplaceFile(temporary, destination, "source cache file") : status;
 }
 
+/* The path of the package is used once. It can lead to another file afterwards, so what is checked and what is stored are the same bytes. */
+Status CheckPackage(const std::wstring &package, const std::wstring *copy, const std::function<Status(SourcePackageContents &)> &check)
+{
+    std::vector<uint8_t> bytes;
+    SourcePackageContents contents;
+    Status status = ReadFileBytes(package, bytes, static_cast<std::size_t>(MaximumSourcePackageSize));
+    if (!status)
+        return Status::Fail(status.code, "cannot read the WinGet source package: " + status.message);
+    status = LoadSourcePackage(bytes, contents);
+    if (status) status = check(contents);
+    return status && copy ? AtomicWriteBytes(*copy, bytes) : status;
+}
+
 /* The signature of an old package stays valid, so only the record of the last accepted one tells that it is old */
 Status CheckSourceVersion(const std::wstring &record, const SourceVersion &version)
 {
@@ -269,6 +270,64 @@ const char *TestSourceVersion()
     else if (!AtomicWriteBytes(record, {'2', '.', 'x'}) || CheckSourceVersion(record, next).code != ERROR_BAD_FORMAT)
         failure = "a damaged record is used";
     DeleteFileW(record.c_str());
+    CloseWorkFolder(places, work);
+    return failure;
+}
+
+/* A package without a signature, whose files are stored and not compressed */
+std::vector<uint8_t> TestPackage(const std::string &index)
+{
+    std::vector<uint8_t> bytes, directory;
+    const auto add = [](std::vector<uint8_t> &to, std::initializer_list<unsigned long> words, const std::string &text) {
+        for (const unsigned long word : words)
+            to.insert(to.end(), {static_cast<uint8_t>(word), static_cast<uint8_t>(word >> 8)});
+        to.insert(to.end(), text.begin(), text.end());
+    };
+    unsigned long count = 0;
+    for (const char *name : {"AppxSignature.p7x", "AppxBlockMap.xml", "AppxManifest.xml", "Public/index.db"})
+    {
+        const unsigned long start = static_cast<unsigned long>(bytes.size()), size = static_cast<unsigned long>(index.size());
+        const unsigned long length = static_cast<unsigned long>(std::strlen(name));
+        const unsigned long crc = crc32(0, reinterpret_cast<const Bytef *>(index.data()), static_cast<uInt>(size));
+        add(bytes, {0x4b50, 0x0403, 20, 0, 0, 0, 0x21, crc, crc >> 16, size, 0, size, 0, length, 0}, name + index);
+        add(directory, {0x4b50, 0x0201, 20, 20, 0, 0, 0, 0x21, crc, crc >> 16, size, 0, size, 0, length, 0, 0, 0, 0, 0, 0, start, 0}, name);
+        ++count;
+    }
+    const unsigned long start = static_cast<unsigned long>(bytes.size()), size = static_cast<unsigned long>(directory.size());
+    bytes.insert(bytes.end(), directory.begin(), directory.end());
+    add(bytes, {0x4b50, 0x0605, 0, 0, count, count, size, 0, start, 0, 0}, std::string());
+    return bytes;
+}
+
+/* Another program exchanges the package while it is checked */
+const char *TestExchange()
+{
+    SystemPlaces places;
+    WorkFolder work;
+    if (!OpenWorkIn(places, TemporaryDirectory(), work))
+        return "no folder";
+    const std::wstring package = JoinPath(work.tree, L"package"), copy = JoinPath(work.tree, L"copy");
+    const std::vector<uint8_t> first = TestPackage("first"), second = TestPackage("second");
+    std::vector<uint8_t> stored;
+    const char *failure = nullptr;
+    for (const bool good : {false, true})
+    {
+        bool exchanged = false;
+        const auto check = [&](SourcePackageContents &contents) {
+            exchanged = std::string(contents.index.begin(), contents.index.end()) == "first" && DeleteFileW(package.c_str()) &&
+                        WriteFileBytes(package, second);
+            return good ? Status::Ok() : Status::Fail(ERROR_CRC, "refused");
+        };
+        const bool done = WriteFileBytes(package, first) && static_cast<bool>(CheckPackage(package, &copy, check)) == good;
+        if (!done || !exchanged)
+            failure = "the package is not checked";
+        else if (static_cast<bool>(ReadFileBytes(copy, stored)) != good || (good && stored != first))
+            failure = "a package that was not checked is stored";
+        if (failure)
+            break;
+    }
+    DeleteFileW(package.c_str());
+    DeleteFileW(copy.c_str());
     CloseWorkFolder(places, work);
     return failure;
 }
@@ -434,36 +493,17 @@ Status SourceManager::PrepareCache() const
 
 Status SourceManager::ActivateSource(const std::wstring &sourcePackage, bool copyPackage)
 {
-    /* Nobody can write to the package between the check and the copy */
-    const std::unique_ptr<void, decltype(&CloseHandle)> held(
-        CreateFileW(sourcePackage.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr), &CloseHandle);
-    if (held.get() == INVALID_HANDLE_VALUE)
-    {
-        const DWORD error = GetLastError();
-        return Status::Fail(error, "cannot open the WinGet source package: " + WindowsErrorMessage(error));
-    }
-    SourcePackageContents contents;
-    Status status = LoadSourcePackage(sourcePackage, contents);
-    if (!status) return status;
-    status = VerifySourcePackageTrust(contents, !copyPackage);
-    if (!status) return status;
-
     SourceVersion version{};
-    if (!ReadManifestVersion(std::string(contents.manifest.begin(), contents.manifest.end()), version))
-        return Status::Fail(ERROR_BAD_FORMAT, "the WinGet source package has no valid version");
-    status = CheckSourceVersion(versionPath_, version);
-    if (!status) return status;
     SQLiteIndex validatedIndex;
-    status = validatedIndex.Open(std::move(contents.index));
+    Status status = CheckPackage(sourcePackage, copyPackage ? &packagePath_ : nullptr, [&](SourcePackageContents &contents) {
+        Status checked = VerifySourcePackageTrust(contents, !copyPackage);
+        if (!checked) return checked;
+        if (!ReadManifestVersion(std::string(contents.manifest.begin(), contents.manifest.end()), version))
+            return Status::Fail(ERROR_BAD_FORMAT, "the WinGet source package has no valid version");
+        checked = CheckSourceVersion(versionPath_, version);
+        return checked ? validatedIndex.Open(std::move(contents.index)) : checked;
+    });
     if (!status) return status;
-
-    if (copyPackage)
-    {
-        std::vector<uint8_t> packageBytes;
-        status = ReadFileBytes(sourcePackage, packageBytes, static_cast<std::size_t>(MaximumSourcePackageSize));
-        if (status) status = AtomicWriteBytes(packagePath_, packageBytes);
-        if (!status) return status;
-    }
     /* After the package: a stop in between must not leave a package that is older than its record */
     status = AcceptSourceVersion(versionPath_, version);
     if (!status) return status;
@@ -669,6 +709,8 @@ Status RunSourceSelfTests()
     }
     if (const char *const failure = TestSourceVersion())
         return Status::Fail(ERROR_ASSERTION_FAILURE, std::string("source version self-test failed: ") + failure);
+    if (const char *const failure = TestExchange())
+        return Status::Fail(ERROR_ASSERTION_FAILURE, std::string("source package self-test failed: ") + failure);
     SQLiteIndex index;
     if (index.Open({}) || index.Open(std::vector<uint8_t>(4096, 'x')))
         return Status::Fail(ERROR_ASSERTION_FAILURE, "bytes that are no index are accepted");
