@@ -301,6 +301,11 @@ WNetAddConnection3W(
   _In_opt_ LPCWSTR,
   _In_ DWORD);
 
+_Check_return_ DWORD APIENTRY WNetAddConnection4A(_In_opt_ HWND, _In_ LPNETRESOURCEA, _In_reads_bytes_opt_(cbAuthBuffer) PVOID, _In_ DWORD cbAuthBuffer, _In_ DWORD, _In_reads_bytes_opt_(cbUseOptions) PBYTE, _In_ DWORD cbUseOptions);
+_Check_return_ DWORD APIENTRY WNetAddConnection4W(_In_opt_ HWND, _In_ LPNETRESOURCEW, _In_reads_bytes_opt_(cbAuthBuffer) PVOID, _In_ DWORD cbAuthBuffer, _In_ DWORD, _In_reads_bytes_opt_(cbUseOptions) PBYTE, _In_ DWORD cbUseOptions);
+_Check_return_ DWORD APIENTRY WNetUseConnection4A(_In_opt_ HWND, _In_ LPNETRESOURCEA, _In_reads_bytes_opt_(cbAuthBuffer) PVOID, _In_ DWORD cbAuthBuffer, _In_ DWORD, _In_reads_bytes_opt_(cbUseOptions) PBYTE, _In_ DWORD cbUseOptions, _Out_writes_opt_(*lpBufferSize) LPSTR, _Inout_opt_ LPDWORD lpBufferSize, _Out_opt_ LPDWORD);
+_Check_return_ DWORD APIENTRY WNetUseConnection4W(_In_opt_ HWND, _In_ LPNETRESOURCEW, _In_reads_bytes_opt_(cbAuthBuffer) PVOID, _In_ DWORD cbAuthBuffer, _In_ DWORD, _In_reads_bytes_opt_(cbUseOptions) PBYTE, _In_ DWORD cbUseOptions, _Out_writes_opt_(*lpBufferSize) LPWSTR, _Inout_opt_ LPDWORD lpBufferSize, _Out_opt_ LPDWORD);
+
 _Check_return_ DWORD APIENTRY WNetCancelConnectionA(_In_ LPCSTR, _In_ BOOL);
 _Check_return_ DWORD APIENTRY WNetCancelConnectionW(_In_ LPCWSTR, _In_ BOOL);
 

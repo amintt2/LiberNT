@@ -30,6 +30,10 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(mpr);
 
+#ifdef __LIBERNT__
+HINSTANCE mpr_instance;
+#endif
+
  /*
   * FIXME: The following routines should use a private heap ...
   */
@@ -76,13 +80,27 @@ BOOL WINAPI DllMain (HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
 {
     switch (fdwReason) {
         case DLL_PROCESS_ATTACH:
+#ifdef __LIBERNT__
+            mpr_instance = hinstDLL;
+            if (!errorInit()) return FALSE;
+#else
             DisableThreadLibraryCalls( hinstDLL );
+#endif
             wnetInit(hinstDLL);
             break;
+
+#ifdef __LIBERNT__
+        case DLL_THREAD_DETACH:
+            errorThreadDetach();
+            break;
+#endif
 
         case DLL_PROCESS_DETACH:
             if (lpvReserved) break;
             wnetFree();
+#ifdef __LIBERNT__
+            errorFree();
+#endif
             break;
     }
     return TRUE;

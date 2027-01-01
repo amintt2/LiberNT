@@ -28,6 +28,7 @@
 WINE_DEFAULT_DEBUG_CHANNEL(mpr);
 
 
+#ifndef __LIBERNT__
 /*****************************************************************
  *     MultinetGetConnectionPerformanceA [MPR.@]
  *
@@ -60,6 +61,7 @@ DWORD WINAPI MultinetGetConnectionPerformanceW(
     SetLastError(WN_NO_NETWORK);
     return WN_NO_NETWORK;
 }
+#endif
 
 /*****************************************************************
  *  MultinetGetErrorTextA [MPR.@]

@@ -8,10 +8,12 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_WNetConnection(void);
 extern void func_WNetEnumError(void);
 
 const struct test winetest_testlist[] =
 {
+    { "WNetConnection", func_WNetConnection },
     { "WNetEnumError", func_WNetEnumError },
     { 0, 0 }
 };
