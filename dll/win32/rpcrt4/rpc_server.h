@@ -99,7 +99,7 @@ void RPCRT4_LeaveDeferredCall(RpcDeferredCall *call, struct context_handle_list 
 RPC_STATUS RPCRT4_AnswerDeferredCall(RpcDeferredCall *call, RPC_MESSAGE *msg, RPC_STATUS fault);
 void RPCRT4_new_client(RpcConnection* conn);
 #ifdef __LIBERNT__
-ULONG RPCRT4_GetSizeLimit(RpcConnection *conn, const RpcPktHdr *hdr, ULONG size);
+RPC_STATUS RPCRT4_GetSizeLimit(RpcConnection *conn, const RpcPktHdr *hdr, ULONG size, ULONG *limit);
 #endif
 const struct protseq_ops *rpcrt4_get_protseq_ops(const char *protseq);
 

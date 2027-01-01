@@ -267,44 +267,47 @@ static const RPC_SYNTAX_IDENTIFIER *find_context(const RpcConnection *conn, USHO
 /* Windows documents no limit for interfaces that give none. This one is ours, for clients that have not logged in. */
 #define DEFAULT_MAX_SIZE 0x400000
 
-/* Whether the client has an identity, an anonymous login is none. Costs an impersonation. */
-static BOOL is_known_user(RpcConnection *conn)
+/* Whether the client has an identity, an anonymous login is none. Costs an impersonation.
+ * An error means that the thread could not go back and must not do anything else. */
+static RPC_STATUS is_known_user(RpcConnection *conn, BOOL *known)
 {
   BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
   TOKEN_USER *user = (TOKEN_USER *)buffer;
   DWORD size = sizeof(buffer);
-  BOOL known = FALSE;
   HANDLE token;
 
+  *known = FALSE;
   if (rpcrt4_conn_impersonate_client(conn) != RPC_S_OK)
-    return FALSE;
+    return RPC_S_OK;
   if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
   {
-    known = GetTokenInformation(token, TokenUser, user, size, &size) && !IsWellKnownSid(user->User.Sid, WinAnonymousSid);
+    *known = GetTokenInformation(token, TokenUser, user, size, &size) && !IsWellKnownSid(user->User.Sid, WinAnonymousSid);
     CloseHandle(token);
   }
-  rpcrt4_conn_revert_to_self(conn);
-  return known;
+  return rpcrt4_conn_revert_to_self(conn);
 }
 
 /* The context can be valid before the login is complete, the length of its signatures is known only then */
-static BOOL is_logged_in(RpcConnection *conn)
+static RPC_STATUS is_logged_in(RpcConnection *conn, BOOL *logged_in)
 {
+  *logged_in = FALSE;
   if (rpcrt4_conn_is_authorized(conn) ? !conn->signature_auth_len : strcmp(conn->ops->name, "ncacn_np") != 0)
-    return FALSE;
-  return is_known_user(conn);
+    return RPC_S_OK;
+  return is_known_user(conn, logged_in);
 }
 
 /* The most bytes of data this message may have. size is what it has already. */
-ULONG RPCRT4_GetSizeLimit(RpcConnection *conn, const RpcPktHdr *hdr, ULONG size)
+RPC_STATUS RPCRT4_GetSizeLimit(RpcConnection *conn, const RpcPktHdr *hdr, ULONG size, ULONG *limit)
 {
   const RPC_SYNTAX_IDENTIFIER *iface;
   RpcServerInterface *sif;
   UUID *object = NULL;
-  ULONG limit = ~0u;
+  RPC_STATUS status;
+  BOOL logged_in;
 
+  *limit = ~0u;
   if (!strcmp(conn->ops->name, "ncalrpc"))
-    return ~0u;
+    return RPC_S_OK;
 
   if (hdr->common.ptype == PKT_REQUEST && (iface = find_context(conn, hdr->request.context_id)))
   {
@@ -315,15 +318,19 @@ ULONG RPCRT4_GetSizeLimit(RpcConnection *conn, const RpcPktHdr *hdr, ULONG size)
     {
       BOOL given = !sif->NoMaxRpcSize && sif->MaxRpcSize;
 
-      limit = sif->MaxRpcSize;
+      *limit = sif->MaxRpcSize;
       RPCRT4_release_server_interface(sif);
       if (given)
-        return limit;
+        return RPC_S_OK;
     }
   }
+  *limit = DEFAULT_MAX_SIZE;
   if (size <= DEFAULT_MAX_SIZE)
-    return DEFAULT_MAX_SIZE;
-  return is_logged_in(conn) ? ~0u : DEFAULT_MAX_SIZE;
+    return RPC_S_OK;
+  status = is_logged_in(conn, &logged_in);
+  if (status == RPC_S_OK && logged_in)
+    *limit = ~0u;
+  return status;
 }
 
 static RPC_STATUS send_too_large(RpcConnection *conn, const RpcPktRequestHdr *hdr)
@@ -1041,6 +1048,11 @@ static DWORD CALLBACK RPCRT4_io_thread(LPVOID the_arg)
     }
   }
 exit:
+#ifdef __LIBERNT__
+  /* After a failed way back in is_known_user nothing may run as the client, also no rundown of a context handle */
+  if (!RevertToSelf())
+    RaiseException(ERROR_CANNOT_IMPERSONATE, EXCEPTION_NONCONTINUABLE, 0, NULL);
+#endif
   RPCRT4_ReleaseConnection(conn);
   return 0;
 }
