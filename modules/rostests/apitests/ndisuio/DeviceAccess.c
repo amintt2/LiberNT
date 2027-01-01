@@ -9,6 +9,7 @@
 
 #define WIN32_NO_STATUS
 #include <windows.h>
+#include <disposable.h>
 #include <winioctl.h>
 #include <ndk/iofuncs.h>
 #include <ndk/obfuncs.h>
@@ -82,7 +83,6 @@ TestUnbound(VOID)
                                    &Oid, sizeof(Oid), NULL, 0);
     ok(Status == STATUS_INVALID_PARAMETER, "Setting an OID without an adapter returned 0x%lx\n", Status);
 
-    /* A driver without the check stops the system here */
     Status = NtReadFile(Device, NULL, NULL, NULL, &IoStatus, Frame, sizeof(Frame), &Offset, NULL);
     ok(Status == STATUS_INVALID_DEVICE_STATE, "Reading without an adapter returned 0x%lx\n", Status);
     Status = NtWriteFile(Device, NULL, NULL, NULL, &IoStatus, Frame, sizeof(Frame), &Offset, NULL);
@@ -138,5 +138,7 @@ START_TEST(DeviceAccess)
     }
     CloseHandle(Restricted);
 
-    TestUnbound();
+    /* A driver without the checks stops the system */
+    if (IsDisposableMachine())
+        TestUnbound();
 }
