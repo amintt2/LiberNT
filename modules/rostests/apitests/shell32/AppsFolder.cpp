@@ -177,7 +177,7 @@ HasFile(PCWSTR Folder, PCWSTR File)
 }
 
 static void
-MakeLink(PCWSTR Target, PCWSTR Path)
+MakeLink(PCWSTR Target, PCWSTR Path, PCWSTR Arguments = NULL, PCWSTR Folder = NULL)
 {
     CComPtr<IShellLinkW> Link;
     CComPtr<IPersistFile> File;
@@ -185,6 +185,10 @@ MakeLink(PCWSTR Target, PCWSTR Path)
 
     if (SUCCEEDED(hr) && Target)
         hr = Link->SetPath(Target);
+    if (SUCCEEDED(hr) && Arguments)
+        hr = Link->SetArguments(Arguments);
+    if (SUCCEEDED(hr) && Folder)
+        hr = Link->SetWorkingDirectory(Folder);
     if (SUCCEEDED(hr))
         hr = Link->QueryInterface(IID_PPV_ARG(IPersistFile, &File));
     if (SUCCEEDED(hr))
@@ -681,17 +685,28 @@ Test_Link(IShellFolder *Folder)
 static void
 Test_UnseenLinks(IShellFolder *Folder)
 {
-    static const struct { PCSTR Case; PCWSTR File; DWORD Attributes; BOOL Data; } Links[] =
+    static const struct { PCSTR Case; PCWSTR File; DWORD Attributes; BOOL Data; PCWSTR Arguments, Folder; } Links[] =
     {
         { "Hidden link to another program", L"other.exe", FILE_ATTRIBUTE_HIDDEN, TRUE },
         { "Link to a document", L"manual.txt", FILE_ATTRIBUTE_NORMAL, TRUE },
         { "Hidden link with an unknown target", NULL, FILE_ATTRIBUTE_HIDDEN, FALSE },
+        { "Command with a variable", L"other.exe", FILE_ATTRIBUTE_NORMAL, TRUE, L"/c \"%%LOCALAPPDATA%%\\Programs\\%s\\other.exe\"" },
+        { "Command without quotes", L"other.exe", FILE_ATTRIBUTE_NORMAL, TRUE, L"/c %%LOCALAPPDATA%%\\Programs\\%s\\other.exe /quiet" },
+        { "Command with a relative path", L"other.exe", FILE_ATTRIBUTE_NORMAL, TRUE, L"/c \"%s\\other.exe\"", L"%%LOCALAPPDATA%%\\Programs" },
+        { "Command that works in the folder", L"other.exe", FILE_ATTRIBUTE_NORMAL, TRUE, L"/c", L"%%LOCALAPPDATA%%\\Programs\\%s" },
+        { "Command with an unknown variable", L"other.exe", FILE_ATTRIBUTE_NORMAL, FALSE, L"/c %%LNT_NO_SUCH_VARIABLE%%\\other.exe" },
     };
 
     for (UINT i = 0; i < _countof(Links); i++)
     {
-        WCHAR Target[MAX_PATH], Link[MAX_PATH];
+        WCHAR Target[MAX_PATH], Link[MAX_PATH], Command[MAX_PATH], Arguments[MAX_PATH] = L"", Working[MAX_PATH] = L"";
 
+        GetSystemDirectoryW(Command, _countof(Command));
+        PathAppendW(Command, L"cmd.exe");
+        if (Links[i].Arguments)
+            StringCchPrintfW(Arguments, _countof(Arguments), Links[i].Arguments, PathFindFileNameW(g_Folder));
+        if (Links[i].Folder)
+            StringCchPrintfW(Working, _countof(Working), Links[i].Folder, PathFindFileNameW(g_Folder));
         StringCchPrintfW(Link, _countof(Link), L"%.*s unseen.lnk", lstrlenW(g_Link) - 4, g_Link);
         if (GetFileAttributesW(Link) != INVALID_FILE_ATTRIBUTES ||
             (Links[i].File && (!PathCombineW(Target, g_Folder, Links[i].File) || !FixtureFile(Target, "x", 1, 0))))
@@ -699,7 +714,7 @@ Test_UnseenLinks(IShellFolder *Folder)
             ok(FALSE, "%s: no files: %lu\n", Links[i].Case, GetLastError());
             return;
         }
-        MakeLink(Links[i].File ? Target : NULL, Link);
+        MakeLink(Links[i].Arguments ? Command : Links[i].File ? Target : NULL, Link, Arguments, Working);
         ok(SetFileAttributesW(Link, Links[i].Attributes), "%s: no attributes: %lu\n", Links[i].Case, GetLastError());
         if (Remove(Folder, APP_ALPHA, g_Folder, L"normal", IDCANCEL, FALSE))
         {

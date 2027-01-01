@@ -131,3 +131,143 @@ LeftoverAllowed(PCWSTR Folder, const PCWSTR *Shared, UINT SharedCount, const PCW
     }
     return TRUE;
 }
+
+typedef enum
+{
+    LeftoverEnd,
+    LeftoverFull,
+    LeftoverRelative,
+    LeftoverUnknown
+} LEFTOVER_PART;
+
+static inline BOOL
+LeftoverIsLetter(WCHAR Char)
+{
+    return LeftoverFold(Char) >= L'A' && LeftoverFold(Char) <= L'Z';
+}
+
+/* A variable that is still there after the expansion, also of a batch file or of PowerShell */
+static inline BOOL
+LeftoverHasVariable(PCWSTR Part)
+{
+    UINT Percents = 0, Marks = 0, Dollars = 0, Slashes = 0, i;
+
+    for (i = 0; Part[i]; i++)
+    {
+        Percents += Part[i] == L'%' && Part[i + 1];
+        Marks += Part[i] == L'!';
+        Dollars += Part[i] == L'$';
+        Slashes += Part[i] == L'\\' || Part[i] == L'/';
+    }
+    return Percents || Marks > 1 || (Dollars && Slashes);
+}
+
+static inline BOOL
+LeftoverIsAddress(PCWSTR Part)
+{
+    UINT i;
+
+    for (i = 0; LeftoverIsLetter(Part[i]); i++)
+        ;
+    return i > 1 && Part[i] == L':' && Part[i + 1] == L'/' && Part[i + 2] == L'/';
+}
+
+/*
+ * The next part of a command line that may name a file. Spaces, quotes and the signs between options end a part. A full path may
+ * have spaces without quotes, so it goes on to the next quote, and the caller tries it shorter and shorter.
+ */
+static inline LEFTOVER_PART
+LeftoverNextPart(PCWSTR *Text, PWSTR Part, UINT Size)
+{
+    static const WCHAR Ends[] = L" \t\"'=,;&|<>()", FullEnds[] = L"\"|<>*?";
+    PCWSTR Start = *Text;
+    UINT Length, Next, i;
+    BOOL Full, Option;
+
+    for (;;)
+    {
+        for (i = 0; Ends[i] && Ends[i] != *Start; i++)
+            ;
+        if (!*Start || !Ends[i])
+            break;
+        Start++;
+    }
+    *Text = Start;
+    if (!*Start)
+        return LeftoverEnd;
+
+    Option = *Start == L'-' || (*Start == L'/' && Start[1] != L'/');
+    if (Option)
+    {
+        /* An option may have its value behind a colon, such as /log:C:\file */
+        for (Next = 1; LeftoverIsLetter(Start[Next]) || Start[Next] == L'-'; Next++)
+            ;
+        if (Start[Next] == L':' && Start[Next + 1] && Start[Next + 1] != L' ')
+        {
+            *Text = Start + Next + 1;
+            return LeftoverNextPart(Text, Part, Size);
+        }
+    }
+    Full = LeftoverIsLetter(Start[0]) && Start[1] == L':' && (Start[2] == L'\\' || Start[2] == L'/');
+    for (Length = Next = 0; Start[Length]; Length++)
+    {
+        const WCHAR *Signs = Full ? FullEnds : Ends;
+
+        for (i = 0; Signs[i] && Signs[i] != Start[Length]; i++)
+            ;
+        if (Signs[i])
+            break;
+        if (Length + 1 >= Size)
+            return LeftoverUnknown;
+        Part[Length] = Start[Length];
+    }
+    Part[Length] = 0;
+    if (Full)
+    {
+        /* Go on behind the first word, where another path may begin */
+        for (Next = 0; Next < Length && Part[Next] != L' ' && Part[Next] != L'\t' && Part[Next] != L',' && Part[Next] != L';'; Next++)
+            ;
+        *Text = Start + Next;
+        return LeftoverHasVariable(Part) ? LeftoverUnknown : LeftoverFull;
+    }
+    *Text = Start + Length;
+    if (LeftoverIsAddress(Part))
+    {
+        /* file:///C:/folder */
+        if (LeftoverFold(Part[0]) != L'F' || LeftoverFold(Part[1]) != L'I')
+            return LeftoverNextPart(Text, Part, Size);
+        return LeftoverUnknown;
+    }
+    if (LeftoverHasVariable(Part) || (Part[0] == L'\\' && Part[1] == L'\\') || (LeftoverIsLetter(Part[0]) && Part[1] == L':'))
+        return LeftoverUnknown;
+    if (!Option)
+        return LeftoverRelative;
+    for (i = 1; Part[i]; i++)
+    {
+        if (Part[i] == L'\\' || Part[i] == L'/')
+            return LeftoverUnknown;
+    }
+    return LeftoverNextPart(Text, Part, Size);
+}
+
+/* Takes the last word off a path that may have gone on for too long */
+static inline BOOL
+LeftoverShorten(PWSTR Path)
+{
+    static const WCHAR Signs[] = L" \t',;&()=";
+    UINT Length = 0, i;
+
+    while (Path[Length])
+        Length++;
+    while (Length-- > 3)
+    {
+        for (i = 0; Signs[i] && Signs[i] != Path[Length]; i++)
+            ;
+        if (Signs[i])
+        {
+            Path[Length] = 0;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
