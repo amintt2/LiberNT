@@ -311,7 +311,8 @@ Path: base/applications/unixtools
 Used Version: FRP-6354 (5f09fb446adf81d005f0aad9dc47eca19ac3b74c)
 License: GPL-2.0 (https://spdx.org/licenses/GPL-2.0-only.html)
 URL: https://github.com/rmyorston/busybox-w32
-Modifications: none; built as a program of its own that no LiberNT code is linked with, from its Unicode configuration with the changes of base/applications/unixtools/busybox.config
+Modifications: none to its files. busybox.exe is a program of its own, built from the Unicode configuration with the changes of base/applications/unixtools/busybox.config. Built into it: busybox_libernt.h, which is included before every file, getopt.c with sdk/lib/crt/misc/getopt.c, sdk/lib/crt/startup/narrow_environment.c and the startup code of msvcrtex
+Source: installed beside the program as UnixTools/busybox-w32-source.tar.xz, with the configuration, these files and the build scripts; the licence as UnixTools/busybox-LICENSE.txt
 
 Title: bzip2
 Path: submodules/bzip2 (feed)

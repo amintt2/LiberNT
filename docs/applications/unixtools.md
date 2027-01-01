@@ -36,3 +36,9 @@ The shell is ash from busybox-w32. The name `bash` starts the same shell, so tha
 ## Text
 
 busybox and tar have a manifest that sets their code page to UTF-8, so a file name in any script survives. ntdll applies that setting when the process starts.
+
+## Licence and source
+
+busybox is licensed under the GPL, version 2 only. Everyone who gets the program must be able to get its exact source, so the image carries both: `busybox-LICENSE.txt` and `busybox-w32-source.tar.xz` lie beside `busybox.exe`. The build packs the archive from the files it compiles: the feed at its pinned commit, the final configuration, the files of LiberNT that go into the program, and the build scripts. `SOURCE.txt` in the archive says how to build it. Do not ship `busybox.exe` without the archive.
+
+The notices of `curl.exe` and `tar.exe` are in `System32\licenses`.

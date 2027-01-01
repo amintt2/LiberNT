@@ -1,0 +1,18 @@
+This is the complete source of the busybox.exe in this folder. busybox is licensed under version 2 of the GNU General
+Public License only; the text is in busybox-w32/LICENSE and in busybox-LICENSE.txt beside the program.
+
+busybox-w32/            https://github.com/rmyorston/busybox-w32, commit @BUSYBOX_COMMIT@,
+                        exactly as it was built, without further changes
+busybox.config.final    the configuration of the program
+LiberNT/                the files of LiberNT that are built into the program or that build it: the header included before
+                        every file, getopt, the startup code, the C runtime headers and the build scripts
+
+To build it the way it was built:
+1. Take the source of LiberNT at commit @LIBERNT_COMMIT@ and its toolchain.
+2. Copy LiberNT/ over it, and busybox-w32/ to submodules/busybox-w32.
+3. Configure LiberNT as its README says, and build the target "busybox".
+4. The program is base/applications/unixtools/busybox.exe in the build folder. It replaces busybox.exe in
+   %SystemRoot%\UnixTools; no signature or key is needed.
+
+To build it with another compiler for Windows, copy busybox.config.final to busybox-w32/.config and run make there, as
+busybox-w32/README.md says.

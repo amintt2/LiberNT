@@ -58,6 +58,22 @@ HasShell(VOID)
 }
 
 static VOID
+TestSource(VOID)
+{
+    static const PCWSTR Names[] = { L"busybox-LICENSE.txt", L"busybox-w32-source.tar.xz" };
+    WCHAR Path[MAX_PATH];
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Names); Index++)
+    {
+        GetSystemWindowsDirectoryW(Path, ARRAYSIZE(Path));
+        wcscat(Path, L"\\UnixTools\\");
+        wcscat(Path, Names[Index]);
+        ok(GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES, "busybox.exe is installed without %ls\n", Names[Index]);
+    }
+}
+
+static VOID
 TestFiles(VOID)
 {
     WCHAR Folder[MAX_PATH], Names[MAX_PATH];
@@ -144,5 +160,6 @@ START_TEST(unixtools)
     }
     CheckTool(SHELL, ShellTests, ARRAYSIZE(ShellTests));
     TestShellPath();
+    TestSource();
     TestFiles();
 }
