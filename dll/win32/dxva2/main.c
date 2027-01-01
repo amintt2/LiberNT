@@ -1187,6 +1187,7 @@ static const IDirect3DDeviceManager9Vtbl device_manager_vtbl =
     device_manager_GetVideoService,
 };
 
+#ifndef __LIBERNT__
 BOOL WINAPI CapabilitiesRequestAndCapabilitiesReply( HANDLE monitor, LPSTR buffer, DWORD length )
 {
     FIXME("%p, %p, %ld: stub.\n", monitor, buffer, length);
@@ -1194,6 +1195,7 @@ BOOL WINAPI CapabilitiesRequestAndCapabilitiesReply( HANDLE monitor, LPSTR buffe
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
+#endif
 
 HRESULT WINAPI DXVA2CreateDirect3DDeviceManager9(UINT *token, IDirect3DDeviceManager9 **manager)
 {
@@ -1247,6 +1249,7 @@ done:
     return hr;
 }
 
+#ifndef __LIBERNT__
 BOOL WINAPI DegaussMonitor( HANDLE monitor )
 {
     FIXME("(%p): stub\n", monitor);
@@ -1514,7 +1517,7 @@ BOOL WINAPI SetVCPFeature( HANDLE monitor, BYTE vcpCode, DWORD value )
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
-
+#endif
 
 HRESULT WINAPI DXVAHD_CreateDevice(IDirect3DDevice9Ex *d3d9_device, const DXVAHD_CONTENT_DESC *desc,
         DXVAHD_DEVICE_USAGE usage, PDXVAHDSW_Plugin plugin, IDXVAHD_Device **device)

@@ -21,6 +21,7 @@
 @ stdcall GetPhysicalMonitorsFromIDirect3DDevice9(ptr long ptr)
 @ stdcall GetTimingReport(ptr ptr)
 @ stdcall GetVCPFeatureAndVCPFeatureReply(ptr long ptr ptr ptr)
+@ stdcall OPMGetVideoOutputForTarget(ptr long long ptr)
 @ stdcall OPMGetVideoOutputsFromHMONITOR(ptr long ptr ptr)
 @ stdcall OPMGetVideoOutputsFromIDirect3DDevice9Object(ptr long ptr ptr)
 @ stdcall RestoreMonitorFactoryColorDefaults(ptr)
