@@ -41,10 +41,12 @@ class CFSDropTarget :
         DWORD m_grfKeyState;
         DWORD m_dwDefaultEffect;
         DWORD m_AllowedEffects;
+        DWORD m_OfferedEffects;  /* before the limits of the items */
         CComPtr<IUnknown> m_site;
         CFSDropTarget *m_nextTarget;
         CFSDropTarget **m_previousLink;
 
+        bool _IsMoveOfLinkOnly(DWORD keyState) const;
         BOOL _QueryDrop (DWORD dwKeyState, LPDWORD pdwEffect);
         HRESULT _Drop(IDataObject *data, DWORD keyState, POINTL point, DWORD *effect, bool fromClipboard);
         HRESULT _DoDrop(IDataObject *pDataObject, DWORD dwKeyState, POINTL pt, DWORD *pdwEffect,
