@@ -18,6 +18,32 @@
 
 static HKEY UserRoot;
 
+static BOOL
+Restore(void)
+{
+    LSTATUS Machine = RegOverridePredefKey(HKEY_LOCAL_MACHINE, NULL);
+    LSTATUS User = RegOverridePredefKey(HKEY_CURRENT_USER, NULL);
+
+    ok(Machine == ERROR_SUCCESS && User == ERROR_SUCCESS, "not restored, status %ld and %ld\n", Machine, User);
+    return Machine == ERROR_SUCCESS && User == ERROR_SUCCESS;
+}
+
+/* Without this nothing may be written, it would end up in the settings of the user or of the machine */
+static BOOL
+Redirect(
+    _In_opt_ HKEY Machine)
+{
+    LSTATUS Status = RegOverridePredefKey(HKEY_CURRENT_USER, UserRoot);
+
+    if (Status == ERROR_SUCCESS && Machine)
+        Status = RegOverridePredefKey(HKEY_LOCAL_MACHINE, Machine);
+    ok(Status == ERROR_SUCCESS, "RegOverridePredefKey failed with %ld\n", Status);
+    if (Status == ERROR_SUCCESS)
+        return TRUE;
+    Restore();
+    return FALSE;
+}
+
 static void
 AddToUserStore(
     _In_ PCWSTR Path,
@@ -53,10 +79,12 @@ CheckProblems(
     ok(Certificate != NULL, "CertCreateCertificateContext failed with %#lx\n", GetLastError());
     if (!Certificate)
         return;
-    RegOverridePredefKey(HKEY_CURRENT_USER, UserRoot);
-    Problems = GetCertificateProblems(Certificate, Server);
-    RegOverridePredefKey(HKEY_CURRENT_USER, NULL);
-    ok(Problems == Expected, "%s: problems %#lx, expected %#lx\n", Name, Problems, Expected);
+    if (Redirect(NULL))
+    {
+        Problems = GetCertificateProblems(Certificate, Server);
+        Restore();
+        ok(Problems == Expected, "%s: problems %#lx, expected %#lx\n", Name, Problems, Expected);
+    }
     CertFreeCertificateContext(Certificate);
 }
 
@@ -92,7 +120,8 @@ TestMemory(void)
         LongName[i] = L'a';
     LongName[i] = UNICODE_NULL;
 
-    RegOverridePredefKey(HKEY_CURRENT_USER, UserRoot);
+    if (!Redirect(NULL))
+        return;
     ok(!IsCertificateRemembered(L"first", First), "remembered before the answer\n");
     ok(RememberCertificate(L"first", First), "not saved\n");
     ok(IsCertificateRemembered(L"first", First), "not remembered\n");
@@ -104,7 +133,7 @@ TestMemory(void)
     ok(!RememberCertificate(L"", First) && !IsCertificateRemembered(L"", First), "saved without a name\n");
     ok(!RememberCertificate(L"first\\second", First), "saved below another computer\n");
     ok(!RememberCertificate(LongName, First), "saved with a cut name\n");
-    RegOverridePredefKey(HKEY_CURRENT_USER, NULL);
+    Restore();
 }
 
 static void
@@ -132,8 +161,11 @@ TestUnprotected(void)
     ok(Status == ERROR_SUCCESS, "RegCreateKeyEx failed with %ld\n", Status);
     if (Status != ERROR_SUCCESS)
         return;
-    RegOverridePredefKey(HKEY_LOCAL_MACHINE, Machine);
-    RegOverridePredefKey(HKEY_CURRENT_USER, UserRoot);
+    if (!Redirect(Machine))
+    {
+        RegCloseKey(Machine);
+        return;
+    }
 
     CheckAccess(__LINE__, L"old", UnprotectedAsk);
     ok(AllowUnprotectedConnection(L"old"), "not saved\n");
@@ -169,27 +201,37 @@ TestUnprotected(void)
         CheckAccess(__LINE__, L"old", Level == 1 ? UnprotectedForbidden : UnprotectedDowngrade);
     }
 
-    RegOverridePredefKey(HKEY_CURRENT_USER, NULL);
-    RegOverridePredefKey(HKEY_LOCAL_MACHINE, NULL);
+    Restore();
     RegCloseKey(Machine);
 }
 
 START_TEST(CertificateCheck)
 {
-    WCHAR Path[64];
+    WCHAR Path[96];
+    DWORD Disposition;
     LSTATUS Status;
 
-    StringCchPrintfW(Path, ARRAYSIZE(Path), L"Software\\LiberNTCertificateCheckTest%lu", GetCurrentProcessId());
-    Status = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &UserRoot, NULL);
+    StringCchPrintfW(Path, ARRAYSIZE(Path), L"Software\\LiberNTCertificateCheckTest%lu_%I64u", GetCurrentProcessId(),
+                     GetTickCount64());
+    Status = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &UserRoot, &Disposition);
     ok(Status == ERROR_SUCCESS, "RegCreateKeyEx failed with %ld\n", Status);
     if (Status != ERROR_SUCCESS)
         return;
+    /* A key that was there before belongs to somebody else */
+    ok(Disposition == REG_CREATED_NEW_KEY, "%ls was there before\n", Path);
+    if (Disposition != REG_CREATED_NEW_KEY)
+    {
+        RegCloseKey(UserRoot);
+        return;
+    }
 
     TestProblems();
     TestMemory();
     TestUnprotected();
 
     RegDeleteTreeW(UserRoot, NULL);
+    /* The path means the real key only when nothing is redirected any more */
+    if (Restore())
+        RegDeleteKeyW(HKEY_CURRENT_USER, Path);
     RegCloseKey(UserRoot);
-    RegDeleteKeyW(HKEY_CURRENT_USER, Path);
 }
