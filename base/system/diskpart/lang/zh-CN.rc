@@ -398,6 +398,7 @@ BEGIN
     IDS_TARGET_CHANGED "\n所选的磁盘或卷已不是原来选择的对象，或无法确认。未写入任何内容，现在没有选择任何对象。请运行 RESCAN，然后重新选择目标。\n\n"
     IDS_VOLUME_PARTIAL "\n无法完成更改。卷、其文件系统或驱动器号可能已部分更改。现在没有选择任何对象。使用前请检查该卷。\n\n"
     IDS_UNKNOWN_COMMAND "\n无法识别此命令。未进行任何更改，现在没有选择任何对象。\n\n"
+    IDS_FORMAT_SYSTEM "\n此卷包含启动或运行此系统的文件。未将其格式化，现在没有选择任何对象。\n\n"
     IDS_VDISK_FILENAME "文件名：%s\n"
     IDS_VDISK_INVALID_ARGS "为此命令指定的参数无效。\n"
     IDS_VDISK_IS_CHILD "是否为子级：%s\n"

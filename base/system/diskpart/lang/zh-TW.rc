@@ -398,6 +398,7 @@ BEGIN
     IDS_TARGET_CHANGED "\n所選的磁碟或磁碟區已不是原來選取的物件，或無法確認。未寫入任何內容，現在沒有選取任何物件。請執行 RESCAN，然後重新選取目標。\n\n"
     IDS_VOLUME_PARTIAL "\n無法完成變更。磁碟區、其檔案系統或磁碟機代號可能已部分變更。現在沒有選取任何物件。使用前請檢查該磁碟區。\n\n"
     IDS_UNKNOWN_COMMAND "\n無法辨識此命令。未進行任何變更，現在沒有選取任何物件。\n\n"
+    IDS_FORMAT_SYSTEM "\n此磁碟區包含啟動或執行此系統的檔案。未將其格式化，現在沒有選取任何物件。\n\n"
     IDS_VDISK_FILENAME "檔案名稱：%s\n"
     IDS_VDISK_INVALID_ARGS "為這個命令指定的引數無效。\n"
     IDS_VDISK_IS_CHILD "是否為子系：%s\n"

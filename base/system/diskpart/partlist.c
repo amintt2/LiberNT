@@ -1956,7 +1956,9 @@ IsVolumeSystem(
     DPRINT("SystemPartition: %S\n", szSystemPartition);
     DPRINT("DeviceName: %S\n", VolumeEntry->DeviceName);
 
-    if (_wcsnicmp(szSystemPartition, VolumeEntry->DeviceName, wcslen(szSystemPartition)) == 0)
+    /* HarddiskVolume1 is not HarddiskVolume10 */
+    if (_wcsnicmp(szSystemPartition, VolumeEntry->DeviceName, wcslen(szSystemPartition)) == 0 &&
+        !iswdigit(VolumeEntry->DeviceName[wcslen(szSystemPartition)]))
     {
         VolumeEntry->IsSystem = TRUE;
 

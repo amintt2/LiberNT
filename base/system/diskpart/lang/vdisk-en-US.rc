@@ -43,4 +43,5 @@ BEGIN
     IDS_TARGET_CHANGED          "\nThe selected disk or volume is no longer the one that was selected, or this\ncannot be confirmed. Nothing was written and nothing is selected now.\nRun RESCAN, then select the target again.\n\n"
     IDS_VOLUME_PARTIAL          "\nThe change could not be completed. The volume, its file system or its drive\nletter may be partly changed. Nothing is selected now. Check the volume\nbefore you use it.\n\n"
     IDS_UNKNOWN_COMMAND         "\nThis command is not known. Nothing was changed and nothing is selected now.\n\n"
+    IDS_FORMAT_SYSTEM           "\nThis volume holds the files that start or run this system. It was not\nformatted and nothing is selected now.\n\n"
 END

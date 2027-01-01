@@ -20,10 +20,25 @@ IsSystemOrBootDisk(
     PLIST_ENTRY ListHeads[2];
     PLIST_ENTRY Entry;
     PPARTENTRY PartEntry;
+    PVOLENTRY VolumeEntry;
+    ULONG Extent;
     INT i;
 
     if (DiskEntry->IsBoot)
         return TRUE;
+
+    /* A volume over several disks belongs to none of the partitions, so look at where the volumes are */
+    for (Entry = VolumeListHead.Flink; Entry != &VolumeListHead; Entry = Entry->Flink)
+    {
+        VolumeEntry = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
+        if ((!VolumeEntry->IsSystem && !VolumeEntry->IsBoot) || !VolumeEntry->pExtents)
+            continue;
+        for (Extent = 0; Extent < VolumeEntry->pExtents->NumberOfDiskExtents; Extent++)
+        {
+            if (VolumeEntry->pExtents->Extents[Extent].DiskNumber == DiskEntry->DiskNumber)
+                return TRUE;
+        }
+    }
 
     ListHeads[0] = &DiskEntry->PrimaryPartListHead;
     ListHeads[1] = &DiskEntry->LogicalPartListHead;

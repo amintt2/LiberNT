@@ -121,6 +121,13 @@ format_main(
         return FOCUS_FAILURE;
     }
 
+    /* A volume over several partitions has no selected partition, but it has the same flags */
+    if (CurrentVolume->IsBoot || CurrentVolume->IsSystem ||
+        (CurrentPartition && (CurrentPartition->IsBoot || CurrentPartition->IsSystem)))
+    {
+        return RefuseChange(IDS_FORMAT_SYSTEM);
+    }
+
     for (i = 1; i < argc; i++)
     {
         if (HasPrefix(argv[i], L"fs=", &pszSuffix))

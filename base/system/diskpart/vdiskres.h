@@ -41,3 +41,4 @@
 #define IDS_TARGET_CHANGED              5331
 #define IDS_VOLUME_PARTIAL              5332
 #define IDS_UNKNOWN_COMMAND             5333
+#define IDS_FORMAT_SYSTEM               5334

@@ -1886,6 +1886,68 @@ static void TestWrongWord(void)
     HOST_CHECK(Script(L"select") == EXIT_SUCCESS && Selected(0, 51, 1) && !VdisksForgotten);
 }
 
+/* Format and clean refuse the volume with the running system and the one that starts it, and their disks */
+static void TestSystemVolumes(void)
+{
+    static const struct { int System; WCHAR Boot; PCWSTR Volume, Disk; } Cases[] =
+    {
+        /* The system volume on a partition of an MBR and of a GPT disk, and over two partitions */
+        { 3, 0, L"3", L"1" }, { 4, 0, L"4", L"2" }, { 5, 0, L"5", L"3" },
+        /* The same for the volume with the system directory */
+        { NONE, 3, L"3", L"1" }, { NONE, 4, L"4", L"2" }, { NONE, 5, L"5", L"3" }
+    };
+    WCHAR Directory[MAX_PATH];
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Cases); Index++)
+    {
+        Reset();
+        SystemVolume = Cases[Index].System;
+        GetSystemDirectoryW(Directory, ARRAYSIZE(Directory));
+        if (Cases[Index].Boot)
+        {
+            Volumes[0].Letter = 0;
+            Volumes[Cases[Index].Boot].Letter = Directory[0];
+        }
+        RESCAN();
+        SELECT(Volume, Cases[Index].Volume);
+        HOST_CHECK(CurrentVolume != NULL);
+        HOST_CHECK_MSG(FORMAT() == FOCUS_FAILURE && WasSaid(IDS_FORMAT_SYSTEM) && !Changes(), "format %u", Index);
+        HOST_CHECK(Selected(NONE, NONE, NONE));
+        SELECT(Disk, Cases[Index].Disk);
+        HOST_CHECK_MSG(CLEAN() == FOCUS_FAILURE && WasSaid(IDS_CLEAN_SYSTEM) && !Changes(), "clean %u", Index);
+        HOST_CHECK(Selected(NONE, NONE, NONE) && !Disks[1].Dismounts && !Disks[2].Dismounts && !Disks[3].Dismounts);
+    }
+
+    /* A system or boot volume over two disks: neither of them is cleaned */
+    for (Index = 0; Index < 4; Index++)
+    {
+        Reset();
+        Volumes[5].Extent[1].DiskNumber = 2;
+        if (Index & 1)
+        {
+            GetSystemDirectoryW(Directory, ARRAYSIZE(Directory));
+            Volumes[5].Letter = Directory[0];
+        }
+        else
+        {
+            SystemVolume = 5;
+        }
+        RESCAN();
+        SELECT(Disk, Index & 2 ? L"3" : L"2");
+        HOST_CHECK_MSG(CLEAN() == FOCUS_FAILURE && WasSaid(IDS_CLEAN_SYSTEM) && !Changes(), "clean over two disks %u", Index);
+        HOST_CHECK(Selected(NONE, NONE, NONE) && !Disks[2].Dismounts && !Disks[3].Dismounts);
+    }
+
+    /* Volume number 20 is not volume number 2 */
+    Reset();
+    SystemVolume = 2;
+    Volumes[3].Device = 20;
+    RESCAN();
+    SELECT(Volume, L"3");
+    HOST_CHECK(FORMAT() == EXIT_SUCCESS && Volumes[3].Formats == 1);
+}
+
 int main(void)
 {
     HostUseProcessorBlock(&Teb);
@@ -1903,5 +1965,6 @@ int main(void)
     TestMovedLetter();
     TestGptSurvivors();
     TestWrongWord();
+    TestSystemVolumes();
     return HOST_CHECK_DONE();
 }
