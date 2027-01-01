@@ -601,6 +601,9 @@ static void STDMETHODCALLTYPE d2d_dc_render_target_BeginDraw(ID2D1DCRenderTarget
         }
     }
 
+#ifdef __LIBERNT__
+    render_target->drawing = TRUE;
+#endif
     ID2D1RenderTarget_BeginDraw(render_target->dxgi_target);
 }
 
@@ -611,6 +614,9 @@ static HRESULT STDMETHODCALLTYPE d2d_dc_render_target_EndDraw(ID2D1DCRenderTarge
 
     TRACE("iface %p, tag1 %p, tag2 %p.\n", iface, tag1, tag2);
 
+#ifdef __LIBERNT__
+    render_target->drawing = FALSE;
+#endif
     return ID2D1RenderTarget_EndDraw(render_target->dxgi_target, tag1, tag2);
 }
 
@@ -731,6 +737,11 @@ static HRESULT STDMETHODCALLTYPE d2d_dc_render_target_BindDC(ID2D1DCRenderTarget
     obj_type = GetObjectType(hdc);
     if (obj_type != OBJ_DC && obj_type != OBJ_ENHMETADC && obj_type != OBJ_MEMDC)
         return E_INVALIDARG;
+
+#ifdef __LIBERNT__
+    if (render_target->drawing)
+        return D2DERR_WRONG_STATE;
+#endif
 
     /* Switch dxgi target to new surface. */
     ID2D1RenderTarget_QueryInterface(render_target->dxgi_target, &IID_ID2D1DeviceContext, (void **)&context);

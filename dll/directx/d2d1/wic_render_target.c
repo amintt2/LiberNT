@@ -165,13 +165,23 @@ static HRESULT d2d_wic_resolve_pixel_format(D2D1_PIXEL_FORMAT *pixel_format,
         { &GUID_WICPixelFormat32bppPRGBA, { DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED } },
     };
 
+#ifndef __LIBERNT__
     if (pixel_format->format != DXGI_FORMAT_UNKNOWN && pixel_format->alphaMode != D2D1_ALPHA_MODE_UNKNOWN)
         return S_OK;
+#endif
 
     for (int i = 0; i < ARRAY_SIZE(formats); ++i)
     {
         if (IsEqualGUID(formats[i].wic_format, wic_format))
         {
+#ifdef __LIBERNT__
+            if (pixel_format->format != DXGI_FORMAT_UNKNOWN
+                    && pixel_format->format != formats[i].pixel_format.format)
+                return E_INVALIDARG;
+            if (pixel_format->alphaMode != D2D1_ALPHA_MODE_UNKNOWN
+                    && pixel_format->alphaMode != formats[i].pixel_format.alphaMode)
+                return E_INVALIDARG;
+#endif
             if (pixel_format->format == DXGI_FORMAT_UNKNOWN)
                 pixel_format->format = formats[i].pixel_format.format;
             if (pixel_format->alphaMode == D2D1_ALPHA_MODE_UNKNOWN)
@@ -179,6 +189,12 @@ static HRESULT d2d_wic_resolve_pixel_format(D2D1_PIXEL_FORMAT *pixel_format,
             return S_OK;
         }
     }
+
+#ifdef __LIBERNT__
+    /* TODO: other WIC formats are taken as they are when the target format is complete */
+    if (pixel_format->format != DXGI_FORMAT_UNKNOWN && pixel_format->alphaMode != D2D1_ALPHA_MODE_UNKNOWN)
+        return S_OK;
+#endif
 
     return D2DERR_UNSUPPORTED_PIXEL_FORMAT;
 }
