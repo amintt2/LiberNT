@@ -34,6 +34,7 @@ int ros_dbg_log(enum __wine_debug_class cls, struct __wine_debug_channel *channe
 
 const char *wine_dbgstr_an(const char *s, int n) { (void)s; (void)n; return ""; }
 const char *wine_dbgstr_wn(const WCHAR *s, int n) { (void)s; (void)n; return ""; }
+const char *wine_dbg_sprintf(const char *format, ...) { (void)format; return ""; }
 
 #include "dll/win32/rpcrt4/ndr_marshall.c"
 #undef timeval
@@ -48,7 +49,8 @@ DECLSPEC_NORETURN void RPC_ENTRY RpcRaiseException(RPC_STATUS Error) { longjmp(R
 #define TOP_ULONG (FC_TOP_LEVEL_CONFORMANCE | FC_ULONG)
 #define FIELD_ULONG (FC_POINTER_CONFORMANCE | FC_ULONG)
 
-static void *RPC_ENTRY Allocate(SIZE_T Size) { return calloc(1, Size); }
+static SIZE_T Allocated;
+static void *RPC_ENTRY Allocate(SIZE_T Size) { Allocated += Size; return calloc(1, Size); }
 static void RPC_ENTRY Release(void *Memory) { (void)Memory; }
 
 static void Check(int Condition, const char *What, int Error)
@@ -65,7 +67,7 @@ static MIDL_STUB_MESSAGE Stub;
 static RPC_MESSAGE Message;
 static MIDL_STUB_DESC Desc;
 static ULONG_PTR Cache[256];
-static ULONG Data[64];
+static ULONG Data[256];
 
 static void CALLBACK HalfOfStack(PMIDL_STUB_MESSAGE Msg)
 {
@@ -90,6 +92,7 @@ static void Start(BOOL Client, BOOL Robust, void *StackTop, ULONG Size)
     Stub.pfnAllocate = Allocate;
     Stub.pfnFree = Release;
     Stub.StackTop = StackTop;
+    Allocated = 0;
     if (Robust)
         NdrCorrelationInitialize(&Stub, Cache, sizeof(Cache), 0);
 }
@@ -279,7 +282,7 @@ static void TestComplexStruct(void)
         Check(Error == RPC_S_INVALID_BOUND, "a struct with an earlier count above the array", Error);
     }
 
-    Format[24] = 16;
+    Format[24] = 8 + sizeof(void *);
     Data[3] = 4;
     Start(FALSE, TRUE, NULL, 24);
     Memory = NULL;
@@ -476,6 +479,25 @@ static void TestReply(void)
 }
 
 /* A server that needs more room announces the size and sends less */
+static void TestPointerLayout(void)
+{
+    static const UCHAR One[] = { FC_PP, FC_PAD, FC_NO_REPEAT, FC_PAD, S(0), S(0), FC_UP, FC_SIMPLE_POINTER, FC_LONG, FC_PAD, FC_END, FC_LONG, FC_END };
+    static const UCHAR Sent[] =
+    {
+        FC_PP, FC_PAD, FC_NO_REPEAT, FC_PAD, S(0), S(0), FC_UP, FC_SIMPLE_POINTER, FC_LONG, FC_PAD,
+        FC_VARIABLE_REPEAT, FC_VARIABLE_OFFSET, S(4), S(0), S(0), FC_END
+    };
+    static const UCHAR All[] =
+    {
+        FC_PP, FC_PAD, FC_NO_REPEAT, FC_PAD, S(0), S(0), FC_UP, FC_SIMPLE_POINTER, FC_LONG, FC_PAD,
+        FC_VARIABLE_REPEAT, FC_FIXED_OFFSET, S(4), S(0), S(0), FC_END
+    };
+
+    Check(!has_pointers_in_all_elements(One), "a pointer that is not repeated", 0);
+    Check(!has_pointers_in_all_elements(Sent), "pointers in the sent elements behind one that is not repeated", 0);
+    Check(has_pointers_in_all_elements(All), "pointers in all elements behind one that is not repeated", 0);
+}
+
 static void TestTooSmall(void)
 {
     static const UCHAR String[] = { FC_C_CSTRING, FC_STRING_SIZED, TOP_ULONG, 0, S(0), S(0) };
@@ -590,6 +612,292 @@ static void TestUnion(void)
     Check(Error == RPC_X_BAD_STUB_DATA && !Memory, "a cut off discriminant", Error);
 }
 
+/* Layouts: the compiler says where the fields of a union are, and the format strings are built from that */
+typedef DECLSPEC_ALIGN(8) ULONGLONG HYPER8;
+typedef struct { USHORT First; USHORT Second; USHORT Third; } SIMPLE;
+typedef struct { ULONG First; HYPER8 Second; BYTE Third; } COMPLEX;
+typedef struct { BYTE Bytes[9]; } BYTES;
+typedef struct { USHORT Tag; union { HYPER8 Arm; } u; } NESTED;
+typedef struct { ULONG Tag; union { BYTE Arm; } u; } NESTED_SMALL;
+typedef struct { NESTED_SMALL Elements[3]; BYTE Last; } WITH_ARRAY;
+
+static UCHAR Built[1024];
+static ULONG Used;
+
+static ULONG Put(const void *Bytes, ULONG Size)
+{
+    memcpy(Built + Used, Bytes, Size);
+    Used += Size;
+    return Used - Size;
+}
+static ULONG Put16(ULONG Value) { USHORT Short = (USHORT)Value; return Put(&Short, 2); }
+#define PUT(...) Put((const UCHAR[]){ __VA_ARGS__ }, sizeof((const UCHAR[]){ __VA_ARGS__ }))
+
+/* Kind is a base type, or 0 for the type at Type */
+typedef struct { UCHAR Kind; ULONG Type; ULONG Offset; ULONG Size; } PART;
+
+static void PutArm(PART Arm)
+{
+    Put16(Arm.Kind ? 0x8000 | Arm.Kind : Arm.Type - Used);
+}
+
+static ULONG BuildUnion(UCHAR Switch, ULONG Increment, ULONG Storage, PART Arm)
+{
+    ULONG Start = PUT(FC_ENCAPSULATED_UNION, (UCHAR)(Increment << 4 | Switch), S(Storage), S(1), L(1));
+
+    PutArm(Arm);
+    PUT(S(0));
+    return Start;
+}
+
+static ULONG BuildStruct(ULONG Align, ULONG Size, const PART *Parts, ULONG Count)
+{
+    ULONG Start = PUT(FC_BOGUS_STRUCT, (UCHAR)(Align - 1), S(Size), S(0), S(0)), End = 0, i;
+
+    for (i = 0; i < Count; End = Parts[i].Offset + Parts[i].Size, i++)
+    {
+        if (Parts[i].Kind)
+        {
+            for (; End < Parts[i].Offset; End++)
+                PUT(FC_STRUCTPAD1);
+            PUT(Parts[i].Kind);
+        }
+        else
+        {
+            PUT(FC_EMBEDDED_COMPLEX, (UCHAR)(Parts[i].Offset - End));
+            Put16(Parts[i].Type - Used);
+        }
+    }
+    for (; End < Size; End++)
+        PUT(FC_STRUCTPAD1);
+    PUT(FC_END);
+    return Start;
+}
+
+static ULONG BuildArray(ULONG Align, ULONG Count, ULONG Type)
+{
+    ULONG Start = PUT(FC_BOGUS_ARRAY, (UCHAR)(Align - 1), S(Count), L(-1), S(0), L(-1), S(0), FC_EMBEDDED_COMPLEX, 0);
+
+    Put16(Type - Used);
+    PUT(FC_PAD, FC_END);
+    return Start;
+}
+
+#define FIELD(Kind, Type, Struct, Name) { Kind, Type, FIELD_OFFSET(Struct, Name), sizeof(((Struct *)0)->Name) }
+
+/* Every routine has to find each field where the compiler has put it, and to count the memory once */
+static void CheckLayout(ULONG Type, const void *Object, ULONG Size, const char *Switch, const char *Arm, const char *Where)
+{
+    const UCHAR *Format = Built + Type;
+    static HYPER8 Source[128];
+    ULONG Wire = 0, Length = 0, Counted = 0, Expected;
+    UCHAR *Memory = NULL;
+    char What[160];
+    int Error;
+
+    snprintf(What, sizeof(What), "switch %s, arm %s, %s", Switch, Arm, Where);
+    memset(Source, 0xee, sizeof(Source));
+    memcpy(Source, Object, Size);
+    memset(Data, 0xcc, sizeof(Data));
+    Start(TRUE, TRUE, NULL, sizeof(Data));
+    NdrAllocate(&Stub, Size);
+    Expected = Allocated;
+    Check(EmbeddedComplexSize(&Stub, Format) == Size, What, EmbeddedComplexSize(&Stub, Format));
+    if ((Error = setjmp(Raised)) == 0)
+    {
+        NdrMarshaller[*Format & NDR_TABLE_MASK](&Stub, (UCHAR *)Source, Format);
+        Wire = Stub.Buffer - Stub.BufferStart;
+        Stub.BufferLength = 0;
+        NdrBufferSizer[*Format & NDR_TABLE_MASK](&Stub, (UCHAR *)Source, Format);
+        Length = Stub.BufferLength;
+    }
+    Check(!Error && Wire && Length >= Wire, What, Error);
+
+    Start(FALSE, TRUE, NULL, Wire);
+    if ((Error = setjmp(Raised)) == 0)
+    {
+        ULONG Returned = NdrMemorySizer[*Format & NDR_TABLE_MASK](&Stub, Format);
+
+        Counted = Stub.MemorySize;
+        Check(Returned == Size, What, Returned);
+    }
+    Check(!Error && Counted == Size, What, Error ? Error : (int)Counted);
+    Check(!Error && Stub.Buffer == Stub.BufferEnd, What, Error);
+
+    Start(FALSE, TRUE, NULL, Wire);
+    Error = Run(NdrUnmarshaller[*Format & NDR_TABLE_MASK], &Memory, Format, TRUE);
+    Check(!Error && Allocated == Expected, What, Error ? Error : (int)Allocated);
+    Check(!Error && Allocated >= Expected && !memcmp(Memory, Object, Size), What, Error);
+    Check(!Error && Stub.Buffer == Stub.BufferEnd, What, Error);
+}
+
+#define LAYOUT(SwitchType, SwitchFc, Arms, ArmKind, ArmType, ...) \
+do { \
+    typedef struct { SwitchType Tag; union { Arms Arm; } u; } ALONE; \
+    typedef struct { ALONE Union; BYTE After; } FOLLOWED; \
+    typedef struct { BYTE Before; ALONE One; BYTE After; ALONE Array[3]; USHORT Last; } MIXED; \
+    typedef struct { ULONG Tag; union { ALONE Arm; } u; } OUTER; \
+    typedef struct { BYTE Tag; union { FOLLOWED Arm; } u; } OUTER_STRUCT; \
+    static const Arms Value = __VA_ARGS__; \
+    const PART Arm = { ArmKind, ArmType, 0, 0 }; \
+    ULONG Keep = Used, Union, Followed, Mixed, Array, Outer, OuterStruct, Tag; \
+    Union = BuildUnion(SwitchFc, FIELD_OFFSET(ALONE, u), sizeof(((ALONE *)0)->u), Arm); \
+    Array = BuildArray(__alignof__(ALONE), 3, Union); \
+    Followed = BuildStruct(__alignof__(FOLLOWED), sizeof(FOLLOWED), \
+                           (PART[]){ FIELD(0, Union, FOLLOWED, Union), FIELD(FC_BYTE, 0, FOLLOWED, After) }, 2); \
+    Mixed = BuildStruct(__alignof__(MIXED), sizeof(MIXED), \
+                        (PART[]){ FIELD(FC_BYTE, 0, MIXED, Before), FIELD(0, Union, MIXED, One), \
+                                  FIELD(FC_BYTE, 0, MIXED, After), FIELD(0, Array, MIXED, Array), \
+                                  FIELD(FC_USHORT, 0, MIXED, Last) }, 5); \
+    Outer = BuildUnion(FC_ULONG, FIELD_OFFSET(OUTER, u), sizeof(((OUTER *)0)->u), (PART){ 0, Union }); \
+    OuterStruct = BuildUnion(FC_USMALL, FIELD_OFFSET(OUTER_STRUCT, u), sizeof(((OUTER_STRUCT *)0)->u), (PART){ 0, Followed }); \
+    for (Tag = 1; Tag <= 9; Tag += 8) \
+    { \
+        const char *Name = Tag == 1 ? #Arms : #Arms " (empty default)"; \
+        struct { ALONE Alone; ALONE Array[3]; FOLLOWED Followed; MIXED Mixed; OUTER Outer; OUTER_STRUCT OuterStruct; } Object; \
+        int i; \
+        memset(&Object, 0, sizeof(Object)); \
+        Object.Alone.Tag = Tag; \
+        if (Tag == 1) \
+            memcpy(&Object.Alone.u.Arm, &Value, sizeof(Value)); \
+        for (i = 0; i < 3; i++) \
+            Object.Array[i] = Object.Mixed.Array[i] = Object.Alone; \
+        Object.Followed.Union = Object.Mixed.One = Object.Outer.u.Arm = Object.OuterStruct.u.Arm.Union = Object.Alone; \
+        Object.Followed.After = Object.Mixed.After = Object.OuterStruct.u.Arm.After = 0xa5; \
+        Object.Mixed.Before = 0x5a; \
+        Object.Mixed.Last = 0x1234; \
+        Object.Outer.Tag = Object.OuterStruct.Tag = 1; \
+        CheckLayout(Union, &Object.Alone, sizeof(Object.Alone), #SwitchType, Name, "alone"); \
+        CheckLayout(Array, Object.Array, sizeof(Object.Array), #SwitchType, Name, "in an array"); \
+        CheckLayout(Followed, &Object.Followed, sizeof(Object.Followed), #SwitchType, Name, "with a field behind it"); \
+        CheckLayout(Mixed, &Object.Mixed, sizeof(Object.Mixed), #SwitchType, Name, "in a struct with an array"); \
+        CheckLayout(Outer, &Object.Outer, sizeof(Object.Outer), #SwitchType, Name, "in a union"); \
+        CheckLayout(OuterStruct, &Object.OuterStruct, sizeof(Object.OuterStruct), #SwitchType, Name, "in a struct in a union"); \
+    } \
+    Used = Keep; \
+} while (0)
+
+/* struct { Tag; [switch_is(Tag)] union; BYTE After; } */
+#define LAYOUT_PLAIN(SwitchType, SwitchFc, Arms, ArmKind, ArmType, ...) \
+do { \
+    typedef struct { SwitchType Tag; union { Arms Arm; } u; BYTE After; } PLAIN; \
+    static const Arms Value = __VA_ARGS__; \
+    ULONG Keep = Used, Union, Plain, Tag; \
+    Union = PUT(FC_NON_ENCAPSULATED_UNION, SwitchFc, SwitchFc == FC_ENUM16 ? FC_SHORT : SwitchFc, 0, S(-FIELD_OFFSET(PLAIN, u)), S(1), S(2), \
+                S(sizeof(((PLAIN *)0)->u)), S(1), L(1)); \
+    PutArm((PART){ ArmKind, ArmType }); \
+    PUT(S(0)); \
+    Plain = BuildStruct(__alignof__(PLAIN), sizeof(PLAIN), \
+                        (PART[]){ FIELD(SwitchFc, 0, PLAIN, Tag), FIELD(0, Union, PLAIN, u), \
+                                  FIELD(FC_BYTE, 0, PLAIN, After) }, 3); \
+    for (Tag = 1; Tag <= 9; Tag += 8) \
+    { \
+        PLAIN Object; \
+        memset(&Object, 0, sizeof(Object)); \
+        Object.Tag = Tag; \
+        if (Tag == 1) \
+            memcpy(&Object.u.Arm, &Value, sizeof(Value)); \
+        Object.After = 0xa5; \
+        CheckLayout(Plain, &Object, sizeof(Object), #SwitchType, Tag == 1 ? #Arms : #Arms " (empty default)", \
+                    "switch outside of the union"); \
+    } \
+    Used = Keep; \
+} while (0)
+
+#define EVERY_ARM(Macro, SwitchType, SwitchFc) \
+do { \
+    Macro(SwitchType, SwitchFc, BYTE, FC_BYTE, 0, 0x11); \
+    Macro(SwitchType, SwitchFc, USHORT, FC_USHORT, 0, 0x1122); \
+    Macro(SwitchType, SwitchFc, ULONG, FC_ULONG, 0, 0x11223344); \
+    Macro(SwitchType, SwitchFc, HYPER8, FC_HYPER, 0, 0x1122334455667788ULL); \
+    Macro(SwitchType, SwitchFc, PVOID, 0, Pointer, NULL); \
+    Macro(SwitchType, SwitchFc, BYTES, 0, Bytes, { { 1, 2, 3, 4, 5, 6, 7, 8, 9 } }); \
+    Macro(SwitchType, SwitchFc, SIMPLE, 0, Simple, { 1, 2, 3 }); \
+    Macro(SwitchType, SwitchFc, COMPLEX, 0, Complex, { 1, 2, 3 }); \
+    Macro(SwitchType, SwitchFc, NESTED, 0, Nested, { 1, { 2 } }); \
+    Macro(SwitchType, SwitchFc, NESTED_SMALL, 0, NestedSmall, { 1, { 2 } }); \
+    Macro(SwitchType, SwitchFc, WITH_ARRAY, 0, WithArray, { { { 1, { 2 } }, { 1, { 3 } }, { 1, { 4 } } }, 5 }); \
+} while (0)
+
+static void TestLayout(void)
+{
+    ULONG Pointer, Bytes, Simple, Complex, Nested, NestedSmall, WithArray, Array;
+
+    Used = 0;
+    Pointer = PUT(FC_UP, FC_SIMPLE_POINTER, FC_LONG, FC_PAD);
+    Bytes = PUT(FC_SMFARRAY, 0, S(9), FC_BYTE, FC_END);
+    Simple = PUT(FC_STRUCT, 1, S(6), FC_SHORT, FC_SHORT, FC_SHORT, FC_END);
+    Complex = BuildStruct(__alignof__(COMPLEX), sizeof(COMPLEX),
+                          (PART[]){ FIELD(FC_ULONG, 0, COMPLEX, First), FIELD(FC_HYPER, 0, COMPLEX, Second),
+                                    FIELD(FC_BYTE, 0, COMPLEX, Third) }, 3);
+    Nested = BuildUnion(FC_USHORT, FIELD_OFFSET(NESTED, u), sizeof(((NESTED *)0)->u), (PART){ FC_HYPER });
+    NestedSmall = BuildUnion(FC_ULONG, FIELD_OFFSET(NESTED_SMALL, u), sizeof(((NESTED_SMALL *)0)->u), (PART){ FC_BYTE });
+    Array = BuildArray(__alignof__(NESTED_SMALL), 3, NestedSmall);
+    WithArray = BuildStruct(__alignof__(WITH_ARRAY), sizeof(WITH_ARRAY),
+                            (PART[]){ FIELD(0, Array, WITH_ARRAY, Elements), FIELD(FC_BYTE, 0, WITH_ARRAY, Last) }, 2);
+
+    EVERY_ARM(LAYOUT, BYTE, FC_USMALL);
+    EVERY_ARM(LAYOUT, USHORT, FC_USHORT);
+    EVERY_ARM(LAYOUT, ULONG, FC_ULONG);
+    EVERY_ARM(LAYOUT, UINT, FC_ENUM16);
+    EVERY_ARM(LAYOUT, HYPER8, FC_HYPER);
+    EVERY_ARM(LAYOUT_PLAIN, BYTE, FC_USMALL);
+    EVERY_ARM(LAYOUT_PLAIN, USHORT, FC_USHORT);
+    EVERY_ARM(LAYOUT_PLAIN, ULONG, FC_ULONG);
+    EVERY_ARM(LAYOUT_PLAIN, UINT, FC_ENUM16);
+}
+
+/* What the arms point to is counted on top of the memory of the union, and only once */
+static void TestReferents(void)
+{
+    typedef struct { ULONG Tag; union { ULONG *Arm; } u; } ALONE;
+    typedef struct { ALONE Array[2]; BYTE After; } HOLDER;
+    typedef struct { BYTE Tag; union { HOLDER Arm; } u; } OUTER;
+    ULONG Pointer, Union, Array, Holder, Outer, Values[2] = { 77, 88 }, Wire;
+    HOLDER Object;
+    OUTER Whole;
+    UCHAR *Memory = NULL;
+    int Error, i;
+
+    Used = 0;
+    Pointer = PUT(FC_UP, FC_SIMPLE_POINTER, FC_LONG, FC_PAD);
+    Union = BuildUnion(FC_ULONG, FIELD_OFFSET(ALONE, u), sizeof(((ALONE *)0)->u), (PART){ 0, Pointer });
+    Array = BuildArray(__alignof__(ALONE), 2, Union);
+    Holder = BuildStruct(__alignof__(HOLDER), sizeof(HOLDER),
+                         (PART[]){ FIELD(0, Array, HOLDER, Array), FIELD(FC_BYTE, 0, HOLDER, After) }, 2);
+    Outer = BuildUnion(FC_USMALL, FIELD_OFFSET(OUTER, u), sizeof(((OUTER *)0)->u), (PART){ 0, Holder });
+
+    memset(&Object, 0, sizeof(Object));
+    Object.Array[0].Tag = Object.Array[1].Tag = 1;
+    Object.Array[0].u.Arm = &Values[0];
+    Object.Array[1].u.Arm = &Values[1];
+    Object.After = 0xa5;
+    memset(&Whole, 0, sizeof(Whole));
+    Whole.Tag = 1;
+    Whole.u.Arm = Object;
+
+    memset(Data, 0, sizeof(Data));
+    Start(TRUE, TRUE, NULL, sizeof(Data));
+    if ((Error = setjmp(Raised)) == 0)
+        NdrEncapsulatedUnionMarshall(&Stub, (UCHAR *)&Whole, Built + Outer);
+    Wire = Stub.Buffer - Stub.BufferStart;
+    Start(FALSE, TRUE, NULL, Wire);
+    Error = Error ? Error : Run(NdrEncapsulatedUnionUnmarshall, &Memory, Built + Outer, TRUE);
+    Check(!Error && Memory && ((OUTER *)Memory)->u.Arm.After == 0xa5 && *((OUTER *)Memory)->u.Arm.Array[0].u.Arm == 77 &&
+          *((OUTER *)Memory)->u.Arm.Array[1].u.Arm == 88, "pointers in unions in an array in a struct in a union", Error);
+
+    /* Two unions with pointers in an array, each number right behind its pointer. A union starts at a multiple of its increment. */
+    memset(Data, 0, sizeof(Data));
+    Data[0] = 1; Data[1] = 0x20000; Data[2] = 77;
+    i = sizeof(void *) == 8 ? 4 : 3;
+    Data[i] = 1; Data[i + 1] = 0x20004; Data[i + 2] = 88;
+    Start(FALSE, TRUE, NULL, sizeof(Data));
+    if ((Error = setjmp(Raised)) == 0)
+        NdrComplexArrayMemorySize(&Stub, Built + Array);
+    Check(!Error && Stub.MemorySize == 2 * sizeof(ALONE) + 2 * sizeof(ULONG), "the size of two pointer arms",
+          Error ? Error : (int)Stub.MemorySize);
+}
+
 int main(void)
 {
     setbuf(stdout, NULL);
@@ -602,6 +910,9 @@ int main(void)
     TestLegacy();
     TestReply();
     TestTooSmall();
+    TestPointerLayout();
+    TestLayout();
+    TestReferents();
     printf("%u checks, %u failures\n", Checks, Failures);
     return Failures != 0;
 }

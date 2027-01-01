@@ -1015,7 +1015,7 @@ static BOOL has_pointers_in_all_elements(PFORMAT_STRING pFormat)
         switch (pFormat[0])
         {
         case FC_NO_REPEAT:
-            pFormat += 12;
+            pFormat += 10;
             break;
         case FC_FIXED_REPEAT:
             pFormat += 10 + 8 * *(const WORD *)&pFormat[8];
@@ -2692,7 +2692,10 @@ static inline void array_memory_size(
     unsigned char fc, PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat,
     unsigned char fHasPointers)
 {
-  ULONG i, count, SavedMemorySize;
+  ULONG i, count;
+#ifndef __LIBERNT__
+  ULONG SavedMemorySize;
+#endif
   ULONG bufsize, memsize;
   DWORD esize;
   unsigned char alignment;
@@ -2772,16 +2775,23 @@ static inline void array_memory_size(
 
     align_pointer(&pStubMsg->Buffer, alignment);
 
+#ifndef __LIBERNT__
     SavedMemorySize = pStubMsg->MemorySize;
+#endif
 
     esize = ComplexStructSize(pStubMsg, pFormat);
     memsize = safe_multiply(pStubMsg->MaxCount, esize);
+#ifdef __LIBERNT__
+    pStubMsg->MemorySize += memsize;
+#endif
 
     count = pStubMsg->ActualCount;
     for (i = 0; i < count; i++)
         ComplexStructMemorySize(pStubMsg, pFormat, NULL);
 
+#ifndef __LIBERNT__
     pStubMsg->MemorySize = SavedMemorySize + memsize;
+#endif
     break;
   default:
     ERR("unknown array format 0x%x\n", fc);
@@ -3165,6 +3175,17 @@ typedef struct
 } NDR_RANGE;
 #pragma pack(pop)
 
+#ifdef __LIBERNT__
+/* The switch, the declared storage of the arms and the padding behind them. The increment is also the alignment. */
+static ULONG encapsulated_union_size(PFORMAT_STRING pFormat)
+{
+  ULONG increment = pFormat[1] >> 4, size = increment + *(const WORD*)&pFormat[2];
+
+  align_length(&size, increment);
+  return size;
+}
+#endif
+
 static ULONG EmbeddedComplexSize(MIDL_STUB_MESSAGE *pStubMsg,
                                  PFORMAT_STRING pFormat)
 {
@@ -3219,7 +3240,14 @@ static ULONG EmbeddedComplexSize(MIDL_STUB_MESSAGE *pStubMsg,
     return sizeof(void *);
 #ifdef __LIBERNT__
   case FC_ENCAPSULATED_UNION:
-    return (pFormat[1] >> 4) + *(const WORD*)&pFormat[2];
+    return encapsulated_union_size(pFormat);
+  case FC_BOGUS_ARRAY: {
+    ULONG count = *(const WORD*)&pFormat[2];
+
+    pFormat = SkipConformance(pStubMsg, pFormat + 4);
+    pFormat = SkipVariance(pStubMsg, pFormat);
+    return safe_multiply(count, ComplexStructSize(pStubMsg, pFormat));
+  }
   case FC_SYSTEM_HANDLE:
     return sizeof(HANDLE);
 #endif
@@ -3236,14 +3264,31 @@ static ULONG EmbeddedComplexMemorySize(PMIDL_STUB_MESSAGE pStubMsg,
                                        PFORMAT_STRING pFormat)
 {
   NDR_MEMORYSIZE m = NdrMemorySizer[*pFormat & NDR_TABLE_MASK];
+#ifdef __LIBERNT__
+  ULONG size = EmbeddedComplexSize(pStubMsg, pFormat), saved_size = pStubMsg->MemorySize;
+#endif
 
   if (!m)
   {
     FIXME("no memorysizer for data type=%02x\n", *pFormat);
+#ifdef __LIBERNT__
+    return size;
+#else
     return 0;
+#endif
   }
 
+#ifdef __LIBERNT__
+  /* The memory of the type belongs to what surrounds it, only what it points to is added */
+  pStubMsg->MemorySize = 0;
+  m(pStubMsg, pFormat);
+  if (pStubMsg->MemorySize > size)
+    saved_size += pStubMsg->MemorySize - size;
+  pStubMsg->MemorySize = saved_size;
+  return size;
+#else
   return m(pStubMsg, pFormat);
+#endif
 }
 
 
@@ -4398,6 +4443,9 @@ ULONG WINAPI NdrComplexStructMemorySize(PMIDL_STUB_MESSAGE pStubMsg,
     offset = pStubMsg->Offset;
   }
 
+#ifdef __LIBERNT__
+  pStubMsg->MemorySize += size;
+#endif
   ComplexStructMemorySize(pStubMsg, pFormat, pointer_desc);
 
   if (conf_array)
@@ -6217,6 +6265,13 @@ static ULONG get_discriminant(unsigned char fc, const unsigned char *pMemory)
     case FC_ULONG:
     case FC_ENUM32:
         return *(const ULONG *)pMemory;
+#ifdef __LIBERNT__
+    case FC_HYPER:
+        /* The arms have values of 32 bits */
+        if (((const ULONG *)pMemory)[1])
+            RpcRaiseException(RPC_S_INVALID_TAG);
+        return *(const ULONG *)pMemory;
+#endif
     default:
         FIXME("Unhandled base type: 0x%02x\n", fc);
         return 0;
@@ -6238,6 +6293,8 @@ static ULONG get_discriminant_size(unsigned char fc)
     case FC_USHORT:
     case FC_ENUM16:
         return 2;
+    case FC_HYPER:
+        return 8;
     default:
         return 4;
     }
@@ -6491,21 +6548,19 @@ static void union_arm_buffer_size(PMIDL_STUB_MESSAGE pStubMsg,
 }
 
 #ifdef __LIBERNT__
-/* Every arm, also an empty one, takes the declared size of the union. What an arm points to comes on top. */
-static ULONG union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
-                                   ULONG discriminant,
-                                   PFORMAT_STRING pFormat)
+/* The union itself is counted by the caller, whatever arm it has. What the arm points to comes on top. */
+static void union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
+                                  ULONG discriminant,
+                                  PFORMAT_STRING pFormat)
 {
-    unsigned short size = *(const unsigned short*)pFormat, type;
-    ULONG fixed_size = pStubMsg->MemorySize + size, arm_size;
+    ULONG saved_size = pStubMsg->MemorySize;
+    unsigned short type;
     unsigned char *saved_buffer;
     PFORMAT_STRING desc;
-    NDR_MEMORYSIZE m;
 
-    pStubMsg->MemorySize = fixed_size;
     pFormat = get_arm_offset_from_union_arm_selector(pStubMsg, discriminant, pFormat + 2);
     if (!pFormat)
-        return size;
+        return;
 
     type = *(const unsigned short*)pFormat;
     if ((type & 0xff00) == 0x8000)
@@ -6513,8 +6568,8 @@ static ULONG union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
         unsigned char basetype = LOBYTE(type);
 
         NdrBaseTypeMemorySize(pStubMsg, &basetype);
-        pStubMsg->MemorySize = fixed_size;
-        return size;
+        pStubMsg->MemorySize = saved_size;
+        return;
     }
 
     desc = pFormat + *(const SHORT*)pFormat;
@@ -6531,21 +6586,9 @@ static ULONG union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
             PointerMemorySize(pStubMsg, saved_buffer, desc);
         break;
     default:
-        m = NdrMemorySizer[*desc & NDR_TABLE_MASK];
-        if (m)
-        {
-            pStubMsg->MemorySize = 0;
-            m(pStubMsg, desc);
-            /* The sizer of a complex struct does not count the struct */
-            arm_size = *desc == FC_BOGUS_STRUCT ? 0 : EmbeddedComplexSize(pStubMsg, desc);
-            if (pStubMsg->MemorySize > arm_size)
-                fixed_size += pStubMsg->MemorySize - arm_size;
-            pStubMsg->MemorySize = fixed_size;
-        }
-        else if (*desc)
-            FIXME("no memorysizer for embedded type %02x\n", *desc);
+        if (*desc)
+            EmbeddedComplexMemorySize(pStubMsg, desc);
     }
-    return size;
 }
 #else
 static ULONG union_arm_memory_size(PMIDL_STUB_MESSAGE pStubMsg,
@@ -6680,7 +6723,11 @@ unsigned char *  WINAPI NdrEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pStubM
     unsigned char switch_type;
     unsigned char increment;
     ULONG switch_value;
+#ifdef __LIBERNT__
+    ULONG size;
+#else
     unsigned short size;
+#endif
     unsigned char *pMemoryArm;
 
     TRACE("(%p, %p, %p, %d)\n", pStubMsg, ppMemory, pFormat, fMustAlloc);
@@ -6697,7 +6744,11 @@ unsigned char *  WINAPI NdrEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pStubM
     switch_value = get_discriminant(switch_type, pStubMsg->Buffer);
     TRACE("got switch value 0x%lx\n", switch_value);
 
+#ifdef __LIBERNT__
+    size = encapsulated_union_size(pFormat - 2);
+#else
     size = *(const unsigned short*)pFormat + increment;
+#endif
     if (!fMustAlloc && !*ppMemory)
         fMustAlloc = TRUE;
     if (fMustAlloc)
@@ -6757,6 +6808,8 @@ ULONG WINAPI NdrEncapsulatedUnionMemorySize(PMIDL_STUB_MESSAGE pStubMsg,
     ULONG switch_value;
 
 #ifdef __LIBERNT__
+    ULONG size = encapsulated_union_size(pFormat);
+
     pFormat++;
 #endif
     switch_type = *pFormat & 0xf;
@@ -6773,9 +6826,10 @@ ULONG WINAPI NdrEncapsulatedUnionMemorySize(PMIDL_STUB_MESSAGE pStubMsg,
 #ifdef __LIBERNT__
     pStubMsg->Buffer += get_discriminant_size(switch_type);
     align_length(&pStubMsg->MemorySize, increment);
-    pStubMsg->MemorySize += increment;
+    pStubMsg->MemorySize += size;
+    union_arm_memory_size(pStubMsg, switch_value, pFormat);
 
-    return increment + union_arm_memory_size(pStubMsg, switch_value, pFormat);
+    return size;
 #else
     pStubMsg->Memory += increment;
 
@@ -6965,7 +7019,15 @@ ULONG WINAPI NdrNonEncapsulatedUnionMemorySize(PMIDL_STUB_MESSAGE pStubMsg,
     discriminant = unmarshall_discriminant(pStubMsg, &pFormat);
     TRACE("unmarshalled discriminant 0x%lx\n", discriminant);
 
+#ifdef __LIBERNT__
+    pFormat += *(const SHORT*)pFormat;
+    pStubMsg->MemorySize += *(const WORD*)pFormat;
+    union_arm_memory_size(pStubMsg, discriminant, pFormat);
+
+    return *(const WORD*)pFormat;
+#else
     return union_arm_memory_size(pStubMsg, discriminant, pFormat + *(const SHORT*)pFormat);
+#endif
 }
 
 /***********************************************************************
