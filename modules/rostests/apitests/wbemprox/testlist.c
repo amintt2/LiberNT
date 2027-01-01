@@ -16,6 +16,7 @@ extern void func_Decoupled(void);
 extern void func_EventQueryError(void);
 extern void func_Firmware(void);
 extern void func_InstanceEvent(void);
+extern void func_InstanceClone(void);
 extern void func_Marshal(void);
 extern void func_MarshalObject(void);
 extern void func_NetClass(void);
@@ -48,6 +49,7 @@ const struct test winetest_testlist[] =
     { "EventQueryError", func_EventQueryError },
     { "Firmware", func_Firmware },
     { "InstanceEvent", func_InstanceEvent },
+    { "InstanceClone", func_InstanceClone },
     { "Marshal", func_Marshal },
     { "MarshalObject", func_MarshalObject },
     { "NetClass", func_NetClass },

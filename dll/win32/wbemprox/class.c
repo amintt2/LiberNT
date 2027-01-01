@@ -773,8 +773,15 @@ static HRESULT WINAPI class_object_Clone(
     IWbemClassObject *iface,
     IWbemClassObject **ppCopy )
 {
+#ifdef __LIBERNT__
+    TRACE("%p, %p\n", iface, ppCopy);
+
+    if (!ppCopy) return WBEM_E_INVALID_PARAMETER;
+    return WmiObjectImport( iface, ppCopy );
+#else
     FIXME("%p, %p\n", iface, ppCopy);
     return E_NOTIMPL;
+#endif
 }
 
 static BSTR get_body_text( const struct table *table, UINT row, UINT *len )
