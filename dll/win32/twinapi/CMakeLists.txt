@@ -3,6 +3,7 @@ spec2def(twinapi.dll twinapi.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     inputpane.c
+    virtualdesktop.c
     twinapi_main.c
     ${CMAKE_CURRENT_BINARY_DIR}/twinapi.def)
 

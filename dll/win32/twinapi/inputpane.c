@@ -12,6 +12,7 @@
 #include <shobjidl.h>
 #include <initguid.h>
 #include "inputpane.h"
+#include "virtualdesktop.h"
 
 DEFINE_GUID(IID_ICoreWindow, 0x79b9d5f2, 0x879e, 0x4b89, 0xb7, 0x98, 0x79, 0xe4, 0x75, 0x98, 0x03, 0x0c);
 
@@ -23,7 +24,7 @@ typedef struct _INPUT_PANE
     INPUT_PANE_CLIENT *Clients;
 } INPUT_PANE;
 
-static LONG g_ModuleRefs;
+LONG g_ModuleRefs;
 
 static INPUT_PANE *
 InputPaneFromInterface(IFrameworkInputPane *iface)
@@ -243,6 +244,8 @@ DllGetClassObject(REFCLSID rclsid, REFIID riid, void **ppv)
     if (!ppv)
         return E_POINTER;
     *ppv = NULL;
+    if (IsEqualCLSID(rclsid, &CLSID_VirtualDesktopManager))
+        return VirtualDesktopFactory_QueryInterface(riid, ppv);
     if (!IsEqualCLSID(rclsid, &CLSID_FrameworkInputPane))
         return CLASS_E_CLASSNOTAVAILABLE;
     return IClassFactory_QueryInterface(&g_Factory, riid, ppv);
