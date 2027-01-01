@@ -46,6 +46,10 @@
 #include "patchapi.h"
 #ifdef __LIBERNT__
 #include "sfc.h"
+#include "winternl.h"
+#include <libernt/pendingrename.h>
+
+NTSYSAPI BOOLEAN NTAPI RtlDosPathNameToNtPathName_U( PCWSTR, PUNICODE_STRING, PCWSTR *, PVOID );
 #endif
 #include "wine/debug.h"
 
@@ -1088,24 +1092,37 @@ static BOOL is_file_in_use( MSIPACKAGE *package, const WCHAR *path )
     return FALSE;
 }
 
-/* This also cancels an operation for the next start that is queued already: it does nothing without its source */
-static void discard_patched_file( MSIPACKAGE *package, MSIFILE *file )
+/* No operation for the next start names this file, so one that cannot be deleted is only in the way */
+static void discard_patched_file( MSIPACKAGE *package, MSIFILE *file, BOOL report )
 {
-    if (!file->patched) return;
-    msi_set_file_attributes( package, file->patched, FILE_ATTRIBUTE_NORMAL );
-    if (!msi_delete_file( package, file->patched ))
-        WARN( "failed to delete %s (%lu)\n", debugstr_w(file->patched), GetLastError() );
-    free( file->patched );
-    file->patched = NULL;
-    file->patch_vital = FALSE;
+    if (file->patched)
+    {
+        free( file->patch_leftover );
+        file->patch_leftover = file->patched;
+        file->patched = NULL;
+        file->patch_vital = FALSE;
+    }
+    if (!file->patch_leftover) return;
+
+    msi_set_file_attributes( package, file->patch_leftover, FILE_ATTRIBUTE_NORMAL );
+    if (msi_delete_file( package, file->patch_leftover ))
+    {
+        free( file->patch_leftover );
+        file->patch_leftover = NULL;
+    }
+    else if (report)
+        report_file( package, L"Patch: the unused new version [2] of [1] could not be deleted. Error [3].",
+                     file->TargetPath, file->patch_leftover, GetLastError() );
+    else
+        WARN( "failed to delete %s (%lu)\n", debugstr_w(file->patch_leftover), GetLastError() );
 }
 
-void msi_discard_patches( MSIPACKAGE *package )
+void msi_discard_patches( MSIPACKAGE *package, BOOL report )
 {
     MSIFILE *file;
 
     LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
-        discard_patched_file( package, file );
+        discard_patched_file( package, file, report );
 }
 
 static void report_patch_failure( MSIPACKAGE *package, MSIFILE *file, DWORD error )
@@ -1114,26 +1131,81 @@ static void report_patch_failure( MSIPACKAGE *package, MSIFILE *file, DWORD erro
                  file->TargetPath, NULL, error );
 }
 
+static BOOL is_in_batch( const MSIFILE *file, const MSIFILE *single )
+{
+    return file->patched && (single ? file == single : file->patch_vital);
+}
+
+/* Queues one file, or all that are vital, for the next start: either all of them or none */
+static DWORD queue_patched_files( MSIPACKAGE *package, MSIFILE *single )
+{
+    DWORD error = ERROR_SUCCESS;
+    PENDING_RENAME *renames;
+    UNICODE_STRING *names;
+    ULONG count = 0, i = 0;
+    MSIFILE *file;
+
+    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+        if (is_in_batch( file, single )) count++;
+    if (!count) return ERROR_SUCCESS;
+
+    renames = calloc( count, sizeof(*renames) );
+    names = calloc( count, 2 * sizeof(*names) );
+    if (!renames || !names) error = ERROR_OUTOFMEMORY;
+    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+    {
+        if (error || !is_in_batch( file, single )) continue;
+        if (!RtlDosPathNameToNtPathName_U( file->patched, &names[2 * i], NULL, NULL ) ||
+            !RtlDosPathNameToNtPathName_U( file->TargetPath, &names[2 * i + 1], NULL, NULL ))
+        {
+            error = ERROR_PATH_NOT_FOUND;
+            continue;
+        }
+        renames[i].Existing = &names[2 * i];
+        renames[i].New = &names[2 * i + 1];
+        renames[i].Replace = TRUE;
+        i++;
+    }
+    if (!error) error = RtlNtStatusToDosError( AddPendingRenames( renames, count ) );
+
+    if (names)
+        for (i = 0; i < 2 * count; i++) RtlFreeUnicodeString( &names[i] );
+    free( names );
+    free( renames );
+    if (error) return error;
+
+    package->need_reboot_at_end = 1;
+    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+    {
+        if (!is_in_batch( file, single )) continue;
+        file->replace_at_restart = TRUE;
+        free( file->patched );
+        file->patched = NULL;
+    }
+    return ERROR_SUCCESS;
+}
+
 /*
  * Queues the patched versions of the files in use for the next start. Called when nothing else can fail any more, so that
- * a failed installation leaves no operation behind. After an error the caller discards all of them, the queued ones too.
+ * a failed installation leaves no operation behind. The files that are not vital follow one by one and cannot fail it.
  */
 UINT msi_publish_patches( MSIPACKAGE *package )
 {
     MSIFILE *file;
+    DWORD error;
 
-    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+    if ((error = queue_patched_files( package, NULL )))
     {
-        if (!file->patched || msi_replace_at_restart( package, file->patched, file->TargetPath )) continue;
-        report_patch_failure( package, file, GetLastError() );
-        if (file->patch_vital) return ERROR_INSTALL_FAILURE;
-        discard_patched_file( package, file );
+        LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+            if (is_in_batch( file, NULL )) report_patch_failure( package, file, error );
+        return ERROR_INSTALL_FAILURE;
     }
 
     LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
     {
-        free( file->patched );
-        file->patched = NULL;
+        if (!file->patched || !(error = queue_patched_files( package, file ))) continue;
+        report_patch_failure( package, file, error );
+        discard_patched_file( package, file, TRUE );
     }
     return ERROR_SUCCESS;
 }
@@ -1147,7 +1219,7 @@ static UINT replace_patched_file( MSIPACKAGE *package, MSIFILEPATCH *patch, cons
     msi_set_file_attributes( package, file->TargetPath, FILE_ATTRIBUTE_NORMAL );
     if (msi_move_file( package, tmpfile, file->TargetPath, MOVEFILE_REPLACE_EXISTING ))
     {
-        discard_patched_file( package, file );
+        discard_patched_file( package, file, TRUE );
         return ERROR_SUCCESS;
     }
     error = GetLastError();
@@ -1163,7 +1235,7 @@ static UINT replace_patched_file( MSIPACKAGE *package, MSIFILEPATCH *patch, cons
             BOOL vital = file->patch_vital || !(patch->Attributes & msidbPatchAttributesNonVital);
 
             TRACE( "%s is in use, patched at the next start\n", debugstr_w(file->TargetPath) );
-            discard_patched_file( package, file );
+            discard_patched_file( package, file, TRUE );
             file->patched = patched;
             file->patch_vital = vital;
             return ERROR_SUCCESS;

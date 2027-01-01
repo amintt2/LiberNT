@@ -9,6 +9,7 @@
 
 #include <aclapi.h>
 #include <sddl.h>
+#include <winternl.h>
 
 /* The names of the NDK collide with those of this file */
 NTSYSAPI PVOID NTAPI RtlImageDirectoryEntryToData(PVOID Base, BOOLEAN MappedAsImage, USHORT Directory, PULONG Size);
@@ -87,6 +88,10 @@ static const PCWSTR TwoFilesQueries[] =
 {
     PATCH_TABLES(L"two.cab"), PATCH_ROW(L"old.txt", L"10", L"0"), PATCH_ROW(L"new.txt", L"11", L"0")
 };
+static const PCWSTR MixedQueries[] =
+{
+    PATCH_TABLES(L"two.cab"), PATCH_ROW(L"old.txt", L"10", L"0"), PATCH_ROW(L"new.txt", L"11", L"1")
+};
 static const PCWSTR TwiceQueries[] =
 {
     PATCH_TABLES(L"twice.cab"), PATCH_ROW(L"old.txt", L"10", L"0"), PATCH_ROW(L"old.txt", L"11", L"0")
@@ -129,7 +134,8 @@ static struct
     DWORD Flags;
 } Queue[8];
 static UINT QueueLength, DelayedCalls, FailedCall, Patched;
-static BOOL FailReplace;
+static BOOL FailReplace, HoldStaged;
+static HANDLE Held[_countof(Queue)];
 
 static BOOL WINAPI
 QueueMoveFileEx(LPCWSTR From, LPCWSTR To, DWORD Flags)
@@ -162,9 +168,6 @@ RunQueue(void)
 
     for (i = 0; i < QueueLength; i++)
     {
-        /* An operation without its source does nothing, as at a real start */
-        if (GetFileAttributesW(Queue[i].From) == INVALID_FILE_ATTRIBUTES)
-            continue;
         if (Queue[i].To[0])
             ok(RealMoveFileEx(Queue[i].From, Queue[i].To, Queue[i].Flags), "%u: error %lu\n", i, GetLastError());
         else
@@ -464,6 +467,97 @@ WriteCabinet(PCWSTR Path, const BYTE *Data, DWORD Size)
     return Result;
 }
 
+/*
+ * msi.dll adds the patched files itself, all in one write. It sees this list, and nothing reaches the real one. The list
+ * has a rename, a deletion and a replacement of somebody else.
+ */
+#define OTHER_OPERATIONS \
+    L"\\??\\C:\\libernt-a\0\\??\\C:\\libernt-b\0" L"\\??\\C:\\libernt-c\0\0" L"\\??\\C:\\libernt-d\0!\\??\\C:\\libernt-e\0"
+static const WCHAR OtherOperations[] = OTHER_OPERATIONS;    /* the compiler adds the end of the list */
+static const WCHAR PendingName[] = L"PendingFileRenameOperations";
+static BYTE Pending[0x4000];
+static ULONG PendingSize;
+
+typedef struct
+{
+    ULONG TitleIndex, Type, DataLength;
+    UCHAR Data[1];
+} PARTIAL_VALUE;
+
+static LONG (NTAPI *RealQueryValueKey)(HANDLE Key, PUNICODE_STRING Name, ULONG Class, PVOID Data, ULONG Size, PULONG Needed);
+static LONG (NTAPI *RealSetValueKey)(HANDLE Key, PUNICODE_STRING Name, ULONG Index, ULONG Type, PVOID Data, ULONG Size);
+
+static BOOL
+IsPendingName(PUNICODE_STRING Name)
+{
+    return Name->Length == sizeof(PendingName) - sizeof(WCHAR) && !memcmp(Name->Buffer, PendingName, Name->Length);
+}
+
+static LONG NTAPI
+QueryPending(HANDLE Key, PUNICODE_STRING Name, ULONG Class, PVOID Data, ULONG Size, PULONG Needed)
+{
+    PARTIAL_VALUE *Value = Data;
+
+    if (!IsPendingName(Name))
+        return RealQueryValueKey(Key, Name, Class, Data, Size, Needed);
+    *Needed = FIELD_OFFSET(PARTIAL_VALUE, Data) + PendingSize;
+    if (Size < *Needed)
+        return 0x80000005; /* STATUS_BUFFER_OVERFLOW */
+    Value->TitleIndex = 0;
+    Value->Type = REG_MULTI_SZ;
+    Value->DataLength = PendingSize;
+    CopyMemory(Value->Data, Pending, PendingSize);
+    return 0;
+}
+
+static LONG NTAPI
+SetPending(HANDLE Key, PUNICODE_STRING Name, ULONG Index, ULONG Type, PVOID Data, ULONG Size)
+{
+    PWSTR Next, End = (PWSTR)((PBYTE)Data + Size);
+    UINT Added = 0, i;
+    BOOL Fail;
+
+    if (!IsPendingName(Name))
+        return RealSetValueKey(Key, Name, Index, Type, Data, Size);
+    Fail = DelayedCalls++ == FailedCall;
+    ok_int(Type, REG_MULTI_SZ);
+    ok(Size > PendingSize && Size <= sizeof(Pending) && !memcmp(Data, Pending, PendingSize - sizeof(WCHAR)),
+       "The operations of others have changed\n");
+    ok(!End[-1] && !End[-2], "The list has no end\n");
+    if (Size <= PendingSize || Size > sizeof(Pending))
+        return 0xC000000D; /* STATUS_INVALID_PARAMETER */
+
+    for (Next = (PWSTR)((PBYTE)Data + PendingSize - sizeof(WCHAR)); Next < End - 1 && *Next;)
+    {
+        PCWSTR From = Next, To = From + wcslen(From) + 1;
+
+        Next = (PWSTR)To + wcslen(To) + 1;
+        ok(!wcsncmp(From, L"\\??\\", 4) && !wcsncmp(To, L"!\\??\\", 5), "Wrong operation %ls, %ls\n", From, To);
+        if (QueueLength + Added == _countof(Queue))
+            break;
+        StringCchCopyW(Queue[QueueLength + Added].From, MAX_PATH, From + 4);
+        StringCchCopyW(Queue[QueueLength + Added].To, MAX_PATH, To + 5);
+        Queue[QueueLength + Added++].Flags = MOVEFILE_REPLACE_EXISTING;
+    }
+    ok(Next == End - 1, "The list goes on behind its end\n");
+    if (HoldStaged)
+    {
+        /* Nobody can delete these until the test closes them */
+        for (i = 0; i < Added; i++)
+        {
+            Held[i] = CreateFileW(Queue[QueueLength + i].From, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                  OPEN_EXISTING, 0, NULL);
+            ok(Held[i] != INVALID_HANDLE_VALUE, "Cannot open the new version %u, error %lu\n", i, GetLastError());
+        }
+    }
+    if (Fail)
+        return 0xC000009A; /* STATUS_INSUFFICIENT_RESOURCES */
+    CopyMemory(Pending, Data, Size);
+    PendingSize = Size;
+    QueueLength += Added;
+    return 0;
+}
+
 /* The format of a patch is not under test: this one turns "user" into "pack", and "pack" into "more" */
 static BOOL (WINAPI *RealApplyPatch)(LPCWSTR Patch, LPCWSTR Old, LPCWSTR New, ULONG Flags);
 static UINT FailedPatch;
@@ -487,7 +581,7 @@ ApplyTestPatch(LPCWSTR Patch, LPCWSTR Old, LPCWSTR New, ULONG Flags)
 static void
 TestPatch(void)
 {
-    enum { One, Optional, TwoFiles, Twice };
+    enum { One, Optional, TwoFiles, Mixed, Twice };
     static const struct
     {
         PCWSTR Name, Code;
@@ -498,40 +592,50 @@ TestPatch(void)
         { L"patch.msi", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A51}", PatchQueries, _countof(PatchQueries) },
         { L"optional.msi", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A52}", OptionalQueries, _countof(OptionalQueries) },
         { L"two.msi", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A53}", TwoFilesQueries, _countof(TwoFilesQueries) },
+        { L"mixed.msi", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A55}", MixedQueries, _countof(MixedQueries) },
         { L"twice.msi", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A54}", TwiceQueries, _countof(TwiceQueries) },
     };
-    /* The contents are those after the installation and after the restart. FailedCall counts the delayed operations. */
+    /* The contents are those after the installation and after the restart. Writes of the list are counted from 0. */
     static const struct
     {
         UINT Package;
         BOOL FailReplace, Open, FailLate;
         UINT FailedPatch, FailedCall, Result, Patched, Queued;
         PCSTR Now, Old, New;
+        UINT Writes, Held;
     } Tests[] =
     {
         { One, FALSE, FALSE, FALSE, ~0u, ~0u, ERROR_SUCCESS, 1, 0, "pack", "pack", "user" },
         { One, TRUE,  FALSE, FALSE, ~0u, ~0u, ERROR_INSTALL_FAILURE, 1, 0, "user", "user", "user" },
-        { One, FALSE, TRUE,  FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 1, 1, "user", "pack", "user" },
-        { One, FALSE, TRUE,  FALSE, ~0u, 0,   ERROR_INSTALL_FAILURE, 1, 0, "user", "user", "user" },
+        { One, FALSE, TRUE,  FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 1, 1, "user", "pack", "user", 1 },
+        { One, FALSE, TRUE,  FALSE, ~0u, 0,   ERROR_INSTALL_FAILURE, 1, 0, "user", "user", "user", 1 },
         /* A later action fails: nothing was queued before the commit */
         { One, FALSE, TRUE,  TRUE,  ~0u, ~0u, ERROR_INSTALL_FAILURE, 1, 0, "user", "user", "user" },
         /* The only and last patch is not vital */
         { Optional, TRUE,  FALSE, FALSE, ~0u, ~0u, ERROR_SUCCESS, 1, 0, "user", "user", "user" },
         { Optional, FALSE, FALSE, FALSE, 0,   ~0u, ERROR_SUCCESS, 1, 0, "user", "user", "user" },
-        { Optional, FALSE, TRUE,  FALSE, ~0u, 0,   ERROR_SUCCESS, 1, 0, "user", "user", "user" },
-        { Optional, FALSE, TRUE,  FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 1, 1, "user", "pack", "user" },
+        { Optional, FALSE, TRUE,  FALSE, ~0u, 0,   ERROR_SUCCESS, 1, 0, "user", "user", "user", 1 },
+        { Optional, FALSE, TRUE,  FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 1, 1, "user", "pack", "user", 1 },
         { Optional, FALSE, TRUE,  TRUE,  ~0u, ~0u, ERROR_INSTALL_FAILURE, 1, 0, "user", "user", "user" },
-        /* The second file fails: when it is patched, and when the first one is queued already */
+        /* Two files: the second patch fails; both are in one write, which fails or not */
         { TwoFiles, FALSE, TRUE, FALSE, 1,   ~0u, ERROR_INSTALL_FAILURE, 2, 0, "user", "user", "user" },
-        { TwoFiles, FALSE, TRUE, FALSE, ~0u, 1,   ERROR_INSTALL_FAILURE, 2, 1, "user", "user", "user" },
-        { TwoFiles, FALSE, TRUE, FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 2, 2, "user", "pack", "pack" },
+        { TwoFiles, FALSE, TRUE, FALSE, ~0u, 0,   ERROR_INSTALL_FAILURE, 2, 0, "user", "user", "user", 1 },
+        { TwoFiles, FALSE, TRUE, FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 2, 2, "user", "pack", "pack", 1 },
+        /* The new versions are open and cannot be deleted after the failure */
+        { One,      FALSE, TRUE, FALSE, ~0u, 0,   ERROR_INSTALL_FAILURE, 1, 0, "user", "user", "user", 1, 1 },
+        { TwoFiles, FALSE, TRUE, FALSE, ~0u, 0,   ERROR_INSTALL_FAILURE, 2, 0, "user", "user", "user", 1, 2 },
+        { Optional, FALSE, TRUE, FALSE, ~0u, 0,   ERROR_SUCCESS, 1, 0, "user", "user", "user", 1, 1 },
+        /* The vital file comes first, the other one cannot fail the installation */
+        { Mixed, FALSE, TRUE, FALSE, ~0u, 0,   ERROR_INSTALL_FAILURE, 2, 0, "user", "user", "user", 1 },
+        { Mixed, FALSE, TRUE, FALSE, ~0u, 1,   ERROR_SUCCESS_REBOOT_REQUIRED, 2, 1, "user", "pack", "user", 2 },
+        { Mixed, FALSE, TRUE, FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 2, 2, "user", "pack", "pack", 2 },
         /* Two patches for one file in use */
-        { Twice, FALSE, TRUE, FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 2, 1, "user", "more", "user" },
+        { Twice, FALSE, TRUE, FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 2, 1, "user", "more", "user", 1 },
         { Twice, FALSE, TRUE, FALSE, 1,   ~0u, ERROR_INSTALL_FAILURE, 2, 0, "user", "user", "user" },
     };
     WCHAR Path[MAX_PATH], Command[MAX_PATH + 64];
     HANDLE Files[2];
-    UINT Result, i;
+    UINT Result, i, j;
 
     for (i = 0; i < _countof(Packages); i++)
     {
@@ -555,13 +659,23 @@ TestPatch(void)
         FailedPatch = Tests[i].FailedPatch;
         FailedCall = Tests[i].FailedCall;
         FailReplace = Tests[i].FailReplace;
+        HoldStaged = Tests[i].Held != 0;
+        CopyMemory(Pending, OtherOperations, sizeof(OtherOperations));
+        PendingSize = sizeof(OtherOperations);
         StringCchPrintfW(Path, _countof(Path), L"%ls%ls", Root, Packages[Tests[i].Package].Name);
         StringCchPrintfW(Command, _countof(Command), L"TARGETDIR=\"%ls\" REBOOT=ReallySuppress%ls", Root,
                          Tests[i].FailLate ? L" FAILLATE=1" : L"");
         Result = MsiInstallProductW(Path, Command);
-        FailReplace = FALSE;
+        FailReplace = HoldStaged = FALSE;
         FailedCall = ~0u;
         ok_int(Result, Tests[i].Result);
+        ok_int(DelayedCalls, Tests[i].Writes);
+        ok(!memcmp(Pending, OtherOperations, sizeof(OtherOperations) - sizeof(WCHAR)), "The operations of others are lost\n");
+        if (!Tests[i].Queued)
+            ok_int(PendingSize, sizeof(OtherOperations));
+        ok_int(CountCopies(NULL, FALSE), Tests[i].Queued + Tests[i].Held);
+        for (j = 0; j < Tests[i].Held; j++)
+            CloseHandle(Held[j]);
         ok_int(Patched, Tests[i].Patched);
         ok(HasText(OldFile, Tests[i].Now), "old.txt does not have the contents \"%s\"\n", Tests[i].Now);
         ok(HasText(NewFile, "user"), "new.txt has changed\n");
@@ -577,7 +691,7 @@ TestPatch(void)
         ok(HasText(OldFile, Tests[i].Old), "After the restart old.txt does not have the contents \"%s\"\n", Tests[i].Old);
         ok(HasText(NewFile, Tests[i].New), "After the restart new.txt does not have the contents \"%s\"\n", Tests[i].New);
         ok(HasRights(OldFile, FILE_RIGHTS), "The file has other rights after the restart\n");
-        ok_int(CountCopies(NULL, TRUE), 0);
+        ok_int(CountCopies(NULL, TRUE), Tests[i].Held);
         if (Result == ERROR_SUCCESS || Result == ERROR_SUCCESS_REBOOT_REQUIRED)
             ok_int(MsiConfigureProductW(PATCH_PRODUCT, 0, INSTALLSTATE_ABSENT), ERROR_SUCCESS);
         winetest_pop_context();
@@ -619,7 +733,19 @@ TestFilesInUse(void)
         TestInUse(L"cabinet.msi", CABINET_PRODUCT);
         if (RedirectIat(Msi, "mspatcha.dll", "ApplyPatchToFileW", (ULONG_PTR)ApplyTestPatch, (ULONG_PTR *)&RealApplyPatch))
         {
-            TestPatch();
+            if (RedirectIat(Msi, "ntdll.dll", "NtQueryValueKey", (ULONG_PTR)QueryPending, (ULONG_PTR *)&RealQueryValueKey))
+            {
+                if (RedirectIat(Msi, "ntdll.dll", "NtSetValueKey", (ULONG_PTR)SetPending, (ULONG_PTR *)&RealSetValueKey))
+                {
+                    TestPatch();
+                    RestoreIat(Msi, "ntdll.dll", "NtSetValueKey", (ULONG_PTR)RealSetValueKey);
+                }
+                else
+                    ok(FALSE, "NtSetValueKey of msi.dll was not found\n");
+                RestoreIat(Msi, "ntdll.dll", "NtQueryValueKey", (ULONG_PTR)RealQueryValueKey);
+            }
+            else
+                ok(FALSE, "NtQueryValueKey of msi.dll was not found\n");
             RestoreIat(Msi, "mspatcha.dll", "ApplyPatchToFileW", (ULONG_PTR)RealApplyPatch);
         }
         else

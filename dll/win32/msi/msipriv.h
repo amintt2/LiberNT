@@ -668,6 +668,7 @@ typedef struct tagMSIFILE
     SECURITY_DESCRIPTOR *security;
     WCHAR *patched;     /* patched version of a file in use, which waits for the commit */
     BOOL patch_vital;
+    WCHAR *patch_leftover;  /* a patched version that is not used and could not be deleted yet */
 #endif
 } MSIFILE;
 
@@ -1173,7 +1174,7 @@ extern void msi_discard_backup( MSIPACKAGE *, MSIFILE * );
 extern WCHAR *msi_create_name_beside( MSIPACKAGE *, const WCHAR * ) __WINE_DEALLOC(free) __WINE_MALLOC;
 extern BOOL msi_replace_at_restart( MSIPACKAGE *, const WCHAR *, const WCHAR * );
 extern UINT msi_publish_patches( MSIPACKAGE * );
-extern void msi_discard_patches( MSIPACKAGE * );
+extern void msi_discard_patches( MSIPACKAGE *, BOOL );
 #endif
 extern BOOL msi_delete_file( MSIPACKAGE *, const WCHAR * );
 extern BOOL msi_remove_directory( MSIPACKAGE *, const WCHAR * );

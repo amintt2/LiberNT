@@ -8627,7 +8627,7 @@ UINT MSI_InstallPackage( MSIPACKAGE *package, LPCWSTR szPackagePath,
     free( reinstall );
     free( action );
 #ifdef __LIBERNT__
-    if (rc != ERROR_SUCCESS) msi_discard_patches( package );
+    if (rc != ERROR_SUCCESS) msi_discard_patches( package, TRUE );
     /* An action can fail after the script that replaced the files has ended well */
     if (rc != ERROR_SUCCESS && rc != ERROR_INSTALL_SUSPEND && !package->committed &&
         !msi_get_property_int( package->db, L"RollbackDisabled", 0 ))
