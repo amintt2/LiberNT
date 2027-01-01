@@ -30,13 +30,38 @@ typedef struct
 {
     UCHAR data[600];
     int length;
+    int id, address, port;
 } REPLY;
 
-static REPLY replies[4];
+static REPLY replies[8];
 static int reply_count, reply_next;
 static UCHAR query[600];
 static int query_length;
 static char output[0x20000];
+static UCHAR random_byte = 0x40;
+static int random_fails, sends, local_port, binds, ports_in_use;
+static DWORD ticks, tick_step;
+int host_error;
+
+BOOL RtlGenRandom(PVOID data, ULONG length)
+{
+    if (random_fails) return FALSE;
+    memset(data, random_byte++, length);
+    return TRUE;
+}
+
+DWORD GetTickCount(void)
+{
+    return ticks += tick_step;
+}
+
+int host_bind(SOCKET s, const SOCKADDR *address, int length)
+{
+    binds++;
+    if (ports_in_use-- > 0) return SOCKET_ERROR;
+    local_port = ntohs(((const SOCKADDR_IN *)address)->sin_port);
+    return 0;
+}
 
 int WSAAPI WSAStartup(WORD version, LPWSADATA data) { return 0; }
 int WSAAPI WSACleanup(void) { return 0; }
@@ -51,6 +76,7 @@ sendto(SOCKET s, const char *data, int length, int flags, const struct sockaddr 
 {
     memcpy(query, data, length);
     query_length = length;
+    sends++;
     return length;
 }
 
@@ -59,12 +85,22 @@ recvfrom(SOCKET s, char *data, int length, int flags, struct sockaddr *from, int
 {
     REPLY *reply;
 
+    SOCKADDR_IN *source = (SOCKADDR_IN *)from;
+
+    host_error = WSAETIMEDOUT;
     if (reply_next == reply_count) return SOCKET_ERROR;
     reply = &replies[reply_next++];
-    if (length > reply->length) length = reply->length;
+    memset(source, 0, sizeof(*source));
+    source->sin_family = AF_INET;
+    source->sin_addr.s_addr = htonl(INADDR_LOOPBACK + reply->address);
+    source->sin_port = htons(53 + reply->port);
+    *from_length = sizeof(*source);
+    if (length >= reply->length) length = reply->length;
+    else host_error = WSAEMSGSIZE;
     memcpy(data, reply->data, length);
     if (length >= 2) memcpy(data, query, 2);
-    return length;
+    if (length >= 2 && reply->id) data[1]++;
+    return host_error == WSAEMSGSIZE ? SOCKET_ERROR : length;
 }
 
 ULONG WINAPI
@@ -393,6 +429,105 @@ static void cut_short(void)
     }
 }
 
+static REPLY *add_foreign(const char *question, int type)
+{
+    REPLY *r = begin(0, 1, 0, 0, question, type);
+    put_record(r, TYPE_PTR, 13);
+    put_name(r, "bad.example");
+    return r;
+}
+
+static void foreign_replies(void)
+{
+    static const char name[] = "4.3.2.1.in-addr.arpa";
+    REPLY *r;
+
+    add_server();
+    add_foreign(name, TYPE_PTR)->id = 1;
+    add_foreign(name, TYPE_PTR)->address = 1;
+    add_foreign(name, TYPE_PTR)->port = 1;
+    add_foreign("5.3.2.1.in-addr.arpa", TYPE_PTR);
+    add_foreign(name, TYPE_A);
+    add_pointer();
+    run("-type=PTR", "1.2.3.4", "127.0.0.1");
+    CHECK(!printed("bad.example"));
+    CHECK(printed("name = host.example\n"));
+    CHECK(reply_next == reply_count);
+
+    reply_count = reply_next = 0;
+    memset(replies, 0, sizeof(replies));
+    add_server();
+    add_foreign(name, TYPE_PTR)->data[2] = 0x01;
+    add_foreign(name, TYPE_PTR)->data[2] = 0xa9;
+    add_foreign(name, TYPE_PTR)->data[5] = 0;
+    r = add_foreign(name, TYPE_PTR);
+    r->data[12 + strlen(name) + 2 + 3] = 3;
+    r = add_foreign(name, TYPE_PTR);
+    r->address = 1;
+    r->length = 600;
+    add_pointer();
+    run("-type=PTR", "1.2.3.4", "127.0.0.1");
+    CHECK(!printed("bad.example"));
+    CHECK(printed("name = host.example\n"));
+    CHECK(reply_next == reply_count);
+}
+
+static void error_without_question(void)
+{
+    REPLY *r;
+
+    add_server();
+    r = begin(RCODE_REFUSED, 0, 0, 0, "", 0);
+    r->data[5] = 0;
+    r->length = 12;
+    run("-type=PTR", "1.2.3.4", "127.0.0.1");
+    CHECK(printed("Query refused"));
+}
+
+static void upper_case_question(void)
+{
+    REPLY *r;
+
+    add_server();
+    r = begin(0, 1, 0, 0, "4.3.2.1.IN-ADDR.arpa", TYPE_PTR);
+    put_record(r, TYPE_PTR, 14);
+    put_name(r, "host.example");
+    run("-type=PTR", "1.2.3.4", "127.0.0.1");
+    CHECK(printed("name = host.example\n"));
+}
+
+static void foreign_stream(void)
+{
+    int i;
+
+    for (i = 0; i < 8; i++) add_foreign("5.3.2.1.in-addr.arpa", TYPE_PTR);
+    tick_step = 900;
+    run("-type=PTR", "1.2.3.4", "127.0.0.1");
+    CHECK(printed("WSAETIMEDOUT"));
+    CHECK(sends == 2 && reply_next == 4);
+}
+
+static void random_numbers(void)
+{
+    add_server();
+    add_pointer();
+    ports_in_use = 2;
+    run("-type=PTR", "1.2.3.4", "127.0.0.1");
+    CHECK(sends == 2 && binds == 4);
+    CHECK(query[0] == 0x44 && query[1] == 0x44);
+    CHECK(local_port == 49152 + 0x4545 % 16384);
+
+    sends = reply_next = 0;
+    ports_in_use = 16;
+    run("-type=PTR", "1.2.3.4", "127.0.0.1");
+    CHECK(sends == 2);
+
+    sends = reply_next = 0;
+    random_fails = 1;
+    run("-type=PTR", "1.2.3.4", "127.0.0.1");
+    CHECK(!sends && !printed("host.example"));
+}
+
 static void run_case(const char *name, void (*test)(void))
 {
     int status, before = results->failures;
@@ -440,6 +575,11 @@ int main(void)
     run_case("counts larger than the reply", questions_past_end);
     run_case("record larger than the reply", full_packet);
     run_case("reply cut short", cut_short);
+    run_case("foreign replies", foreign_replies);
+    run_case("error without the question", error_without_question);
+    run_case("question in another case", upper_case_question);
+    run_case("stream of foreign replies", foreign_stream);
+    run_case("random ID and port", random_numbers);
     printf("nslookup.reply: %d checks, %d failures\n", results->checks, results->failures);
     return results->failures != 0;
 }

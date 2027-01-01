@@ -6,6 +6,6 @@ list(APPEND SOURCE
 
 add_executable(nslookup ${SOURCE} nslookup.rc)
 set_module_type(nslookup win32cui)
-add_importlibs(nslookup user32 ws2_32 snmpapi iphlpapi msvcrt kernel32)
+add_importlibs(nslookup advapi32 user32 ws2_32 snmpapi iphlpapi msvcrt kernel32)
 add_pch(nslookup nslookup.h SOURCE)
 add_cd_file(TARGET nslookup DESTINATION libernt/system32 FOR all)

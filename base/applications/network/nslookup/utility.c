@@ -8,6 +8,54 @@
 
 #include "nslookup.h"
 #include <assert.h>
+#include <ntsecapi.h>
+
+#define FIRST_DYNAMIC_PORT 49152
+#define PORT_TRIES 16
+
+static BOOL IsSameAddress( const SOCKADDR_INET *pLeft, const SOCKADDR_INET *pRight )
+{
+    if( pLeft->si_family != pRight->si_family ) return FALSE;
+    if( pLeft->si_family == AF_INET )
+        return pLeft->Ipv4.sin_port == pRight->Ipv4.sin_port &&
+               !memcmp( &pLeft->Ipv4.sin_addr, &pRight->Ipv4.sin_addr, sizeof(pLeft->Ipv4.sin_addr) );
+    return pLeft->Ipv6.sin6_port == pRight->Ipv6.sin6_port &&
+           !memcmp( &pLeft->Ipv6.sin6_addr, &pRight->Ipv6.sin6_addr, sizeof(pLeft->Ipv6.sin6_addr) );
+}
+
+static BOOL IsReplyTo( const UCHAR *pQuery, int QueryLength, const UCHAR *pReply, int ReplyLength )
+{
+    CHAR Asked[256], Name[256];
+    int AskedEnd, End;
+
+    if( ReplyLength < 12 || memcmp( pQuery, pReply, 2 ) || !(pReply[2] & 0x80) || ((pQuery[2] ^ pReply[2]) & 0x78) )
+        return FALSE;
+    /* A server that cannot read the question reports the error without it. */
+    if( !pReply[4] && !pReply[5] ) return (pReply[3] & 0x0F) != RCODE_NOERROR;
+    if( pReply[4] || pReply[5] != 1 ) return FALSE;
+    AskedEnd = DecodeName( pQuery, QueryLength, 12, Asked, sizeof(Asked) );
+    End = DecodeName( pReply, ReplyLength, 12, Name, sizeof(Name) );
+    return AskedEnd > 0 && End > 0 && AskedEnd + 4 <= QueryLength && End + 4 <= ReplyLength &&
+           !_stricmp( Asked, Name ) && !memcmp( &pQuery[AskedEnd], &pReply[End], 4 );
+}
+
+/* The system gives out ports in order, which another host can predict. */
+static void BindRandomPort( SOCKET s, ADDRESS_FAMILY Family, int AddrLen )
+{
+    SOCKADDR_INET Local;
+    USHORT Port;
+    int i;
+
+    RtlZeroMemory( &Local, sizeof(Local) );
+    Local.si_family = Family;
+    for( i = 0; i < PORT_TRIES && RtlGenRandom( &Port, sizeof(Port) ); i += 1 )
+    {
+        Local.Ipv4.sin_port = htons( FIRST_DYNAMIC_PORT + Port % (0x10000 - FIRST_DYNAMIC_PORT) );
+        if( !bind( s, (SOCKADDR*)&Local, AddrLen ) ) return;
+    }
+    Local.Ipv4.sin_port = 0;
+    bind( s, (SOCKADDR*)&Local, AddrLen );
+}
 
 BOOL SendRequest( PCHAR pInBuffer,
                   ULONG InBufferLength,
@@ -15,19 +63,17 @@ BOOL SendRequest( PCHAR pInBuffer,
                   PULONG pOutBufferLength )
 {
     int j;
-    USHORT RequestID, ResponseID;
     BOOL bWait;
     SOCKET s;
-    SOCKADDR_INET RecAddr, RecAddr2, SendAddr;
-    int SendAddrLen = sizeof(SendAddr), AddrLen;
-    DWORD Timeout = State.timeout * 1000;
+    SOCKADDR_INET RecAddr, SendAddr;
+    int SendAddrLen, AddrLen;
+    DWORD Timeout = State.timeout * 1000, Start, Elapsed, Wait;
 
     RtlZeroMemory( &RecAddr, sizeof(RecAddr) );
-    RtlZeroMemory( &RecAddr2, sizeof(RecAddr2) );
     RtlZeroMemory( &SendAddr, sizeof(SendAddr) );
 
-    /* Pull the request ID from the buffer. */
-    RequestID = ntohs( ((PSHORT)&pInBuffer[0])[0] );
+    /* Another host must not be able to guess the ID. */
+    if( !RtlGenRandom( pInBuffer, sizeof(USHORT) ) ) return FALSE;
 
     /* If D2 flags is enabled, then display D2 information. */
     if( State.d2 ) PrintD2( pInBuffer, InBufferLength );
@@ -57,13 +103,7 @@ BOOL SendRequest( PCHAR pInBuffer,
         AddrLen = sizeof(SOCKADDR_IN);
     }
 
-    /* Set up the structure to tell it what port to listen on. */
-    RecAddr2.si_family = RecAddr.si_family;
-
-    setsockopt( s, SOL_SOCKET, SO_RCVTIMEO, (char*)&Timeout, sizeof(Timeout) );
-
-    /* Bind the receive socket. */
-    bind( s, (SOCKADDR*)&RecAddr2, AddrLen );
+    BindRandomPort( s, RecAddr.si_family, AddrLen );
 
     /* Send the datagram to the DNS server. */
     j = sendto( s,
@@ -154,9 +194,22 @@ BOOL SendRequest( PCHAR pInBuffer,
     }
 
     bWait = TRUE;
+    Start = GetTickCount();
 
     while( bWait )
     {
+        /* Foreign packets do not extend the wait. A timeout of 0 waits forever. */
+        Elapsed = GetTickCount() - Start;
+        if( Timeout && Elapsed >= Timeout )
+        {
+            _tprintf( _T("recvfrom() failed with WSAETIMEDOUT\n") );
+            closesocket( s );
+            return FALSE;
+        }
+        Wait = Timeout ? Timeout - Elapsed : 0;
+        setsockopt( s, SOL_SOCKET, SO_RCVTIMEO, (char*)&Wait, sizeof(Wait) );
+        SendAddrLen = sizeof(SendAddr);
+
         /* Wait for the DNS reply. */
         j = recvfrom( s,
                       pOutBuffer,
@@ -164,6 +217,8 @@ BOOL SendRequest( PCHAR pInBuffer,
                       0,
                       (SOCKADDR*)&SendAddr,
                       &SendAddrLen );
+        if( j == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE && !IsSameAddress( &SendAddr, &RecAddr ) )
+            continue;
         if( j == SOCKET_ERROR )
         {
             switch( WSAGetLastError() )
@@ -245,11 +300,9 @@ BOOL SendRequest( PCHAR pInBuffer,
             return FALSE;
         }
 
-        if( j < 12 ) continue;
-
-        ResponseID = ntohs( ((PSHORT)&pOutBuffer[0])[0] );
-
-        if( ResponseID == RequestID ) bWait = FALSE;
+        if( IsSameAddress( &SendAddr, &RecAddr ) &&
+            IsReplyTo( (PUCHAR)pInBuffer, InBufferLength, (PUCHAR)pOutBuffer, j ) )
+            bWait = FALSE;
     }
 
     /* We don't need the sockets anymore. */
