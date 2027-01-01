@@ -80,6 +80,9 @@ SYSTEM_INFO sysinfo;
 #endif
 
 static struct process* process_first /* = NULL */;
+#ifdef __LIBERNT__
+static HWND parent_window;
+#endif
 
 #if !defined(__LIBERNT__) || !defined(DBGHELP_STATIC_LIB)
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
@@ -502,10 +505,26 @@ static BOOL check_live_target(struct process* pcs, BOOL wow64, BOOL child_wow64)
 BOOL WINAPI SymInitializeW(HANDLE hProcess, PCWSTR UserSearchPath, BOOL fInvadeProcess)
 {
     struct process*     pcs;
+#ifdef __LIBERNT__
+    BOOL wow64, child_wow64 = FALSE;
+#else
     BOOL wow64, child_wow64;
+#endif
 
     TRACE("(%p %s %u)\n", hProcess, debugstr_w(UserSearchPath), fInvadeProcess);
 
+#ifdef __LIBERNT__
+    if ((pcs = process_find_by_handle(hProcess)))
+    {
+        if (fInvadeProcess)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        pcs->sessions++;
+        return TRUE;
+    }
+#else
     if (process_find_by_handle(hProcess))
     {
         WARN("the symbols for this process have already been initialized!\n");
@@ -515,6 +534,7 @@ BOOL WINAPI SymInitializeW(HANDLE hProcess, PCWSTR UserSearchPath, BOOL fInvadeP
            Native still returns TRUE even if the process has already been initialized. */
         return TRUE;
     }
+#endif
 
     IsWow64Process(GetCurrentProcess(), &wow64);
 
@@ -545,6 +565,7 @@ BOOL WINAPI SymInitializeW(HANDLE hProcess, PCWSTR UserSearchPath, BOOL fInvadeP
     process_first = pcs;
     
 #ifdef __LIBERNT__
+    pcs->sessions = 1;
     pcs->loader = &empty_loader_ops;
     if (fInvadeProcess && !module_refresh_list(pcs))
     {
@@ -610,6 +631,9 @@ BOOL WINAPI SymCleanup(HANDLE hProcess)
     {
         if ((*ppcs)->handle == hProcess)
         {
+#ifdef __LIBERNT__
+            if (--(*ppcs)->sessions) return TRUE;
+#endif
             while ((*ppcs)->lmodules) module_remove(*ppcs, (*ppcs)->lmodules);
 
             HeapFree(GetProcessHeap(), 0, (*ppcs)->search_path);
@@ -622,6 +646,9 @@ BOOL WINAPI SymCleanup(HANDLE hProcess)
     }
 
     ERR("this process has not had SymInitialize() called for it!\n");
+#ifdef __LIBERNT__
+    SetLastError(ERROR_INVALID_HANDLE);
+#endif
     return FALSE;
 }
 
@@ -711,10 +738,55 @@ BOOL WINAPI SymGetExtendedOption(IMAGEHLP_EXTENDED_OPTIONS option)
  */
 BOOL WINAPI SymSetParentWindow(HWND hwnd)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p)\n", hwnd);
+    parent_window = hwnd;
+#else
     /* Save hwnd so it can be used as parent window */
     FIXME("(%p): stub\n", hwnd);
+#endif
     return TRUE;
 }
+
+#ifdef __LIBERNT__
+/******************************************************************
+ *		SymGetParentWindow (DBGHELP.@)
+ *
+ */
+BOOL WINAPI SymGetParentWindow(HWND *hwnd)
+{
+    if (!hwnd)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    *hwnd = parent_window;
+    return TRUE;
+}
+
+/******************************************************************
+ *		SymEnumProcesses (DBGHELP.@)
+ *
+ */
+BOOL WINAPI SymEnumProcesses(PSYM_ENUMPROCESSES_CALLBACK callback, PVOID user)
+{
+    struct process *pcs, *next;
+
+    TRACE("(%p %p)\n", callback, user);
+
+    if (!callback)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    for (pcs = process_first; pcs; pcs = next)
+    {
+        next = pcs->next;
+        if (!callback(pcs->handle, user)) break;
+    }
+    return TRUE;
+}
+#endif
 
 /******************************************************************
  *		SymSetContext (DBGHELP.@)

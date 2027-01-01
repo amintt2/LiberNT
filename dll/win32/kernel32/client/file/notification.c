@@ -195,6 +195,34 @@ CompleteInContext(
     _SEH2_END;
 }
 
+static NTSTATUS
+WaitForChanges(
+    _In_ HANDLE Directory,
+    _Out_writes_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length,
+    _In_ BOOLEAN Subtree,
+    _In_ ULONG Filter,
+    _In_ DIRECTORY_NOTIFY_INFORMATION_CLASS Class,
+    _Out_opt_ PDWORD Returned)
+{
+    IO_STATUS_BLOCK Io;
+    NTSTATUS Status;
+
+    Status = NtNotifyChangeDirectoryFileEx(Directory, NULL, NULL, NULL, &Io, Buffer, Length, Filter, Subtree, Class);
+    if (Status == STATUS_PENDING)
+    {
+        Status = NtWaitForSingleObject(Directory, FALSE, NULL);
+        if (NT_SUCCESS(Status))
+            Status = Io.Status;
+    }
+    if (NT_SUCCESS(Status) && Returned)
+        *Returned = (DWORD)Io.Information;
+    return Status;
+}
+
+/*
+ * @implemented
+ */
 BOOL
 WINAPI
 ReadDirectoryChangesExW(
@@ -212,58 +240,37 @@ ReadDirectoryChangesExW(
     DIRECTORY_NOTIFY_INFORMATION_CLASS Class = (DIRECTORY_NOTIFY_INFORMATION_CLASS)ReadDirectoryNotifyInformationClass;
     PNOTIFICATION_CONTEXT Captured = NULL;
     PIO_APC_ROUTINE Routine = NULL;
-    IO_STATUS_BLOCK Io;
-    PVOID Context;
     HANDLE Event = NULL;
+    PVOID Context;
     NTSTATUS Status;
 
     if (!lpOverlapped)
-    {
-        Status = NtNotifyChangeDirectoryFileEx(hDirectory, NULL, NULL, NULL, &Io, lpBuffer, nBufferLength,
-                                               dwNotifyFilter, bWatchSubtree != FALSE, Class);
-        if (Status == STATUS_PENDING)
-        {
-            Status = NtWaitForSingleObject(hDirectory, FALSE, NULL);
-            if (NT_SUCCESS(Status))
-                Status = Io.Status;
-        }
-        if (NT_SUCCESS(Status))
-        {
-            if (lpBytesReturned)
-                *lpBytesReturned = (DWORD)Io.Information;
-            return TRUE;
-        }
-        BaseSetLastNTError(Status);
-        return FALSE;
-    }
+        return BasepStatusResult(WaitForChanges(hDirectory, lpBuffer, nBufferLength, bWatchSubtree != FALSE, dwNotifyFilter,
+                                                Class, lpBytesReturned));
 
-    if (lpCompletionRoutine)
-    {
-        Status = CaptureContext(lpCompletionRoutine, &Captured);
-        if (!NT_SUCCESS(Status))
-        {
-            BaseSetLastNTError(Status);
-            return FALSE;
-        }
-        Routine = Captured ? CompleteInContext : CompletePlain;
-        Context = Captured ? (PVOID)Captured : (PVOID)lpCompletionRoutine;
-    }
-    else
+    if (!lpCompletionRoutine)
     {
         Event = lpOverlapped->hEvent;
         /* the low bit keeps the result from the completion port */
         Context = ((ULONG_PTR)Event & 1) ? NULL : lpOverlapped;
     }
+    else
+    {
+        if (!BasepStatusResult(CaptureContext(lpCompletionRoutine, &Captured)))
+            return FALSE;
+        Routine = Captured ? CompleteInContext : CompletePlain;
+        Context = Captured ? (PVOID)Captured : (PVOID)lpCompletionRoutine;
+    }
 
     lpOverlapped->Internal = STATUS_PENDING;
     Status = NtNotifyChangeDirectoryFileEx(hDirectory, Event, Routine, Context, (PIO_STATUS_BLOCK)lpOverlapped,
                                            lpBuffer, nBufferLength, dwNotifyFilter, bWatchSubtree != FALSE, Class);
-    if (!NT_ERROR(Status))
-        return TRUE;
-
-    FreeContext(Captured);
-    BaseSetLastNTError(Status);
-    return FALSE;
+    if (NT_ERROR(Status))
+    {
+        FreeContext(Captured);
+        return BasepStatusResult(Status);
+    }
+    return TRUE;
 }
 
 /*

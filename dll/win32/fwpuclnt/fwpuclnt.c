@@ -322,7 +322,9 @@ FwpmCalloutAdd0(
     _In_opt_ PSECURITY_DESCRIPTOR sd,
     _Out_opt_ UINT32 *id)
 {
-    WFP_IOCTL_RECORD Record;
+    FWPM_CALLOUT0 Input;
+    WFP_IOCTL_CALLOUT Header, *Record;
+    ULONG Length;
     UINT32 Id;
     DWORD Error;
 
@@ -332,13 +334,20 @@ FwpmCalloutAdd0(
     {
         return ERROR_INVALID_PARAMETER;
     }
-    ZeroMemory(&Record, sizeof(Record));
-    Record.Kind = WfpObjectCallout;
-    Record.Key = callout->calloutKey;
-    Record.LayerKey = callout->applicableLayer;
-    Record.Flags = callout->flags;
-    Error = WfpSendRecord(engineHandle, IOCTL_WFP_CALLOUT_ADD, &Record, &callout->displayData, callout->providerKey,
-                          &callout->providerData, &Id);
+    Input = *callout;
+    if (!Input.displayData.name)
+        return FWP_E_NULL_DISPLAY_NAME;
+    if (Input.providerData.size && !Input.providerData.data)
+        return FWP_E_NULL_POINTER;
+    Length = WfpMeasureCallout(&Input, &Header);
+    if (!Length)
+        return ERROR_ARITHMETIC_OVERFLOW;
+    Record = HeapAlloc(GetProcessHeap(), 0, Length);
+    if (!Record)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    WfpPackCallout(&Input, &Header, Record);
+    Error = WfpControl(engineHandle, IOCTL_WFP_CALLOUT_ADD, Record, Length, &Id, sizeof(Id));
+    HeapFree(GetProcessHeap(), 0, Record);
     if (Error == ERROR_SUCCESS && id != NULL)
     {
         *id = Id;
@@ -522,6 +531,189 @@ FwpmProviderGetByKey0(
 
 static
 DWORD
+WfpGetCallout(
+    _In_ HANDLE EngineHandle,
+    _In_ const WFP_IOCTL_FILTER_QUERY *Query,
+    _Outptr_ FWPM_CALLOUT0 **Callout)
+{
+    const ULONG Header = FIELD_OFFSET(WFP_IOCTL_BLOCK, Data);
+    PWFP_IOCTL_BLOCK Block;
+    FWPM_CALLOUT0 *Copy;
+    ULONG Length;
+    DWORD Error;
+
+    *Callout = NULL;
+    Error = WfpQueryBlock(EngineHandle, IOCTL_WFP_CALLOUT_GET, (PVOID)Query, sizeof(*Query), &Block);
+    if (Error)
+        return Error;
+    if (Block->Count != 1 || Block->Size < Header)
+    {
+        HeapFree(GetProcessHeap(), 0, Block);
+        return ERROR_INVALID_DATA;
+    }
+    Length = Block->Size - Header;
+    Copy = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Copy) + (SIZE_T)Length);
+    if (!Copy)
+    {
+        HeapFree(GetProcessHeap(), 0, Block);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    CopyMemory(Copy + 1, Block->Data, Length);
+    HeapFree(GetProcessHeap(), 0, Block);
+    if (!WfpUnpackCallout((PWFP_IOCTL_CALLOUT)(Copy + 1), Length, Copy))
+    {
+        HeapFree(GetProcessHeap(), 0, Copy);
+        return ERROR_INVALID_DATA;
+    }
+    *Callout = Copy;
+    return ERROR_SUCCESS;
+}
+
+DWORD
+WINAPI
+FwpmCalloutGetByKey0(
+    _In_ HANDLE engineHandle,
+    _In_ const GUID *key,
+    _Outptr_ FWPM_CALLOUT0 **callout)
+{
+    WFP_IOCTL_FILTER_QUERY Query = { 0 };
+
+    if (!key || !callout)
+        return FWP_E_NULL_POINTER;
+    Query.Key = *key;
+    Query.ByKey = TRUE;
+    return WfpGetCallout(engineHandle, &Query, callout);
+}
+
+DWORD
+WINAPI
+FwpmCalloutGetById0(
+    _In_ HANDLE engineHandle,
+    _In_ UINT32 id,
+    _Outptr_ FWPM_CALLOUT0 **callout)
+{
+    WFP_IOCTL_FILTER_QUERY Query = { 0 };
+
+    if (!callout)
+        return FWP_E_NULL_POINTER;
+    Query.Id = id;
+    return WfpGetCallout(engineHandle, &Query, callout);
+}
+
+typedef struct _WFP_CALLOUT_LISTENER
+{
+    HANDLE Engine;
+    HANDLE Event;
+    HANDLE Wait;
+    ULONG Id;
+    SRWLOCK Lock;
+    FWPM_CALLOUT_CHANGE_CALLBACK0 Callback;
+    PVOID Context;
+} WFP_CALLOUT_LISTENER, *PWFP_CALLOUT_LISTENER;
+
+static
+VOID
+CALLBACK
+WfpDeliverCalloutChanges(
+    _In_ PVOID Parameter,
+    _In_ BOOLEAN TimedOut)
+{
+    PWFP_CALLOUT_LISTENER Listener = Parameter;
+    WFP_IOCTL_CALLOUT_CHANGE Data;
+    FWPM_CALLOUT_CHANGE0 Change;
+
+    UNREFERENCED_PARAMETER(TimedOut);
+
+    AcquireSRWLockExclusive(&Listener->Lock);
+    while (!WfpControl(Listener->Engine, IOCTL_WFP_CALLOUT_CHANGE, &Listener->Id, sizeof(Listener->Id), &Data, sizeof(Data)))
+    {
+        Change.changeType = Data.Type;
+        Change.calloutKey = Data.Key;
+        Change.calloutId = Data.Id;
+        Listener->Callback(Listener->Context, &Change);
+    }
+    ReleaseSRWLockExclusive(&Listener->Lock);
+}
+
+DWORD
+WINAPI
+FwpmCalloutSubscribeChanges0(
+    _In_ HANDLE engineHandle,
+    _In_ const FWPM_CALLOUT_SUBSCRIPTION0 *subscription,
+    _In_ FWPM_CALLOUT_CHANGE_CALLBACK0 callback,
+    _In_opt_ void *context,
+    _Out_ HANDLE *changeHandle)
+{
+    WFP_IOCTL_CALLOUT_SUBSCRIPTION Input = { 0 };
+    PWFP_CALLOUT_LISTENER Listener;
+    DWORD Error;
+
+    if (!subscription || !callback || !changeHandle)
+        return FWP_E_NULL_POINTER;
+    *changeHandle = NULL;
+    Listener = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Listener));
+    if (!Listener)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    Listener->Engine = engineHandle;
+    Listener->Callback = callback;
+    Listener->Context = context;
+    InitializeSRWLock(&Listener->Lock);
+    Listener->Event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!Listener->Event)
+    {
+        Error = GetLastError();
+        HeapFree(GetProcessHeap(), 0, Listener);
+        return Error;
+    }
+
+    Input.Event = (ULONG_PTR)Listener->Event;
+    Input.Flags = subscription->flags;
+    if (subscription->enumTemplate)
+    {
+        Input.LayerKey = subscription->enumTemplate->layerKey;
+        if (subscription->enumTemplate->providerKey)
+        {
+            Input.HasProvider = TRUE;
+            Input.ProviderKey = *subscription->enumTemplate->providerKey;
+        }
+    }
+    Error = WfpControl(engineHandle, IOCTL_WFP_CALLOUT_SUBSCRIBE, &Input, sizeof(Input), &Listener->Id, sizeof(Listener->Id));
+    if (!Error && !RegisterWaitForSingleObject(&Listener->Wait, Listener->Event, WfpDeliverCalloutChanges, Listener,
+                                               INFINITE, WT_EXECUTELONGFUNCTION))
+    {
+        Error = GetLastError();
+        WfpControl(engineHandle, IOCTL_WFP_CALLOUT_UNSUBSCRIBE, &Listener->Id, sizeof(Listener->Id), NULL, 0);
+    }
+    if (Error)
+    {
+        CloseHandle(Listener->Event);
+        HeapFree(GetProcessHeap(), 0, Listener);
+        return Error;
+    }
+    *changeHandle = Listener;
+    return ERROR_SUCCESS;
+}
+
+DWORD
+WINAPI
+FwpmCalloutUnsubscribeChanges0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE changeHandle)
+{
+    PWFP_CALLOUT_LISTENER Listener = changeHandle;
+    DWORD Error;
+
+    if (!Listener || Listener->Engine != engineHandle)
+        return ERROR_INVALID_HANDLE;
+    Error = WfpControl(engineHandle, IOCTL_WFP_CALLOUT_UNSUBSCRIBE, &Listener->Id, sizeof(Listener->Id), NULL, 0);
+    UnregisterWaitEx(Listener->Wait, INVALID_HANDLE_VALUE);
+    CloseHandle(Listener->Event);
+    HeapFree(GetProcessHeap(), 0, Listener);
+    return Error;
+}
+
+static
+DWORD
 WfpEncodeGeneralContext(
     _In_ const FWPM_PROVIDER_CONTEXT2 *Context,
     _Out_ PWFP_IOCTL_GENERAL_CONTEXT *Result,
@@ -551,6 +743,7 @@ WfpEncodeGeneralContext(
     if (!Encoded)
         return ERROR_NOT_ENOUGH_MEMORY;
     Encoded->Key = Context->providerContextKey;
+    Encoded->Type = FWPM_GENERAL_CONTEXT;
     Encoded->Flags = Context->flags;
     if (Context->providerKey)
     {
@@ -647,6 +840,11 @@ FwpmProviderContextGetByKey2(
     {
         HeapFree(GetProcessHeap(), 0, Block);
         return ERROR_INVALID_DATA;
+    }
+    if (Encoded->Type != FWPM_GENERAL_CONTEXT)
+    {
+        HeapFree(GetProcessHeap(), 0, Block);
+        return ERROR_NOT_SUPPORTED;
     }
     Size = Block->Size - FIELD_OFFSET(WFP_IOCTL_BLOCK, Data);
     if (Size > MAXULONG - sizeof(*Copy) - sizeof(*Blob))
@@ -1106,6 +1304,7 @@ WfpCreateObjectEnum(
     _In_ WFP_OBJECT_KIND Kind,
     _In_opt_ const GUID *ProviderKey,
     _In_opt_ const GUID *LayerKey,
+    _In_opt_ const FWPM_PROVIDER_CONTEXT_TYPE *Type,
     _Out_ HANDLE *EnumHandle)
 {
     static const GUID Zero = { 0 };
@@ -1127,6 +1326,11 @@ WfpCreateObjectEnum(
     {
         Selection.Select |= WFP_SELECT_LAYER;
         Selection.LayerKey = *LayerKey;
+    }
+    if (Type)
+    {
+        Selection.Select |= WFP_SELECT_TYPE;
+        Selection.Type = *Type;
     }
     Error = WfpControl(EngineHandle, IOCTL_WFP_OBJECT_ENUM_CREATE, &Selection, sizeof(Selection), &Id, sizeof(Id));
     if (!Error)
@@ -1170,7 +1374,7 @@ FwpmSessionCreateEnumHandle0(
 {
     UNREFERENCED_PARAMETER(enumTemplate);
 
-    return WfpCreateObjectEnum(engineHandle, WfpObjectSession, NULL, NULL, enumHandle);
+    return WfpCreateObjectEnum(engineHandle, WfpObjectSession, NULL, NULL, NULL, enumHandle);
 }
 
 DWORD
@@ -1203,7 +1407,7 @@ FwpmProviderCreateEnumHandle0(
 {
     UNREFERENCED_PARAMETER(enumTemplate);
 
-    return WfpCreateObjectEnum(engineHandle, WfpObjectProvider, NULL, NULL, enumHandle);
+    return WfpCreateObjectEnum(engineHandle, WfpObjectProvider, NULL, NULL, NULL, enumHandle);
 }
 
 DWORD
@@ -1235,7 +1439,7 @@ FwpmSubLayerCreateEnumHandle0(
     _Out_ HANDLE *enumHandle)
 {
     return WfpCreateObjectEnum(engineHandle, WfpObjectSubLayer, enumTemplate ? enumTemplate->providerKey : NULL, NULL,
-                               enumHandle);
+                               NULL, enumHandle);
 }
 
 DWORD
@@ -1277,7 +1481,7 @@ FwpmCalloutCreateEnumHandle0(
     _Out_ HANDLE *enumHandle)
 {
     return WfpCreateObjectEnum(engineHandle, WfpObjectCallout, enumTemplate ? enumTemplate->providerKey : NULL,
-                               enumTemplate ? &enumTemplate->layerKey : NULL, enumHandle);
+                               enumTemplate ? &enumTemplate->layerKey : NULL, NULL, enumHandle);
 }
 
 DWORD
@@ -1303,40 +1507,13 @@ FwpmCalloutDestroyEnumHandle0(
 
 DWORD
 WINAPI
-FwpmCalloutGetById0(
-    _In_ HANDLE engineHandle,
-    _In_ UINT32 id,
-    _Outptr_ FWPM_CALLOUT0 **callout)
-{
-    return WfpGetObject(engineHandle, WfpObjectCallout, NULL, id, (PVOID *)callout);
-}
-
-DWORD
-WINAPI
-FwpmCalloutGetByKey0(
-    _In_ HANDLE engineHandle,
-    _In_ const GUID *key,
-    _Outptr_ FWPM_CALLOUT0 **callout)
-{
-    return WfpGetObjectByKey(engineHandle, WfpObjectCallout, key, (PVOID *)callout);
-}
-
-DWORD
-WINAPI
 FwpmProviderContextCreateEnumHandle0(
     _In_ HANDLE engineHandle,
     _In_opt_ const FWPM_PROVIDER_CONTEXT_ENUM_TEMPLATE0 *enumTemplate,
     _Out_ HANDLE *enumHandle)
 {
-    /* Only general contexts can be added, so a template of another type matches nothing */
-    if (enumTemplate && enumTemplate->providerContextType != FWPM_GENERAL_CONTEXT)
-    {
-        static const GUID NoProvider = { 0 };
-
-        return WfpCreateObjectEnum(engineHandle, WfpObjectContext, &NoProvider, NULL, enumHandle);
-    }
     return WfpCreateObjectEnum(engineHandle, WfpObjectContext, enumTemplate ? enumTemplate->providerKey : NULL, NULL,
-                               enumHandle);
+                               enumTemplate ? &enumTemplate->providerContextType : NULL, enumHandle);
 }
 
 DWORD

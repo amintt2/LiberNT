@@ -118,6 +118,7 @@ list(APPEND SOURCE
     ForegroundRetake.c
     ForegroundRight.c
     ForegroundStartup.c
+    FrenchLayouts.c
     GetClassInfo.c
     GetDCEx.c
     GetProp.c
@@ -139,6 +140,7 @@ list(APPEND SOURCE
     GetMessageTime.c
     GetPeekMessage.c
     GetPointerDevices.c
+    PointerDevices.c
     GetSetWindowInt.c
     GetPropRace.c
     GetSystemMetrics.c

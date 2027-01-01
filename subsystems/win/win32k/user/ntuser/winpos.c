@@ -1576,6 +1576,7 @@ typedef struct _WINPOS_ENTRY
    BOOL bRefreshFrame;
    BOOL bReordered;
    BOOL bMovesMouse;
+   PPROCESSINFO ppiWindow;
    UINT Flags;
    HWND hwndBand;
    HWND hwndChainAfter;
@@ -2761,6 +2762,7 @@ co_WinPosBatchApply(PWINPOS_ENTRY Entry, BOOL bAlone)
    Window->rcWindow = NewWindowRect;
    Window->rcClient = NewClientRect;
    Entry->bMovesMouse = WinPosMovesMouse(Window, &OldWindowRect, &NewWindowRect);
+   Entry->ppiWindow = Window->head.pti->ppi;
    WinPosUpdateMonitorRegion(Window,
                              (WinPos.flags & SWP_STATECHANGED) != 0,
                              RECTL_lGetWidth(&NewWindowRect) != RECTL_lGetWidth(&OldWindowRect) ||
@@ -3432,7 +3434,7 @@ co_WinPosBatchChanged(PWINPOS_ENTRY Entry)
           IntImeWindowPosChanged();
    }
 
-   if (Entry->bMovesMouse && (WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)
+   if ((WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)
    {
       /* Generate mouse move message */
       MSG msg;
@@ -3440,7 +3442,11 @@ co_WinPosBatchChanged(PWINPOS_ENTRY Entry)
       msg.wParam = UserGetMouseButtonsState();
       msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
       msg.pt = gpsi->ptCursor;
-      co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
+      /* Windows also sends one beside the cursor. Here only the program whose window changed gets that one. */
+      if (Entry->bMovesMouse)
+          co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
+      else
+          co_MsqInsertMouseMoveFor(Entry->ppiWindow, &msg);
    }
 
    if (Window && IntIsWindow(WinPos.hwnd) &&

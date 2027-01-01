@@ -41,9 +41,11 @@ typedef struct _DESKTOP
     /* Thread blocking input */
     PVOID BlockInputThread;
     LIST_ENTRY ShellHookWindows;
+    /* The windows that get all touch input and all pen input */
+    HWND PointerTargets[2];
 #ifdef _WIN64
     /* Keep the allocation boundary aligned with the native 64-bit object body. */
-    UCHAR NativeLayoutPadding[120];
+    UCHAR NativeLayoutPadding[104];
 #endif
 } DESKTOP, *PDESKTOP;
 

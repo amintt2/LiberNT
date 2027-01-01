@@ -362,6 +362,7 @@ list(APPEND SOURCE
     ${LIBERNT_SOURCE_DIR}/ntos/ps/property.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/tls.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/psaccessors.c
+    ${LIBERNT_SOURCE_DIR}/ntos/ps/psaffinity.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/psavailcpus.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/pssilo.c
     ${LIBERNT_SOURCE_DIR}/ntos/ps/pscallback.c
@@ -557,6 +558,7 @@ elseif(ARCH STREQUAL "arm64")
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/cpuaudit.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/early_uart.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/earlyscreen.c
+        ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/emulsuspend.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/hypervisor.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/exceptinit.c
         ${LIBERNT_SOURCE_DIR}/ntos/ke/arm64/exp.c

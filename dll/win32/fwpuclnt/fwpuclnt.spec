@@ -8,9 +8,9 @@
 @ stdcall FwpmCalloutGetByKey0(ptr ptr ptr)
 @ stub FwpmCalloutGetSecurityInfoByKey0
 @ stub FwpmCalloutSetSecurityInfoByKey0
-@ stub FwpmCalloutSubscribeChanges0
+@ stdcall FwpmCalloutSubscribeChanges0(ptr ptr ptr ptr ptr)
 @ stub FwpmCalloutSubscriptionsGet0
-@ stub FwpmCalloutUnsubscribeChanges0
+@ stdcall FwpmCalloutUnsubscribeChanges0(ptr ptr)
 @ stub FwpmDiagnoseNetFailure0
 @ stdcall FwpmEngineClose0(ptr)
 @ stub FwpmEngineGetOption0

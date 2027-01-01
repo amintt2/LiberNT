@@ -14,6 +14,7 @@ list(APPEND SOURCE
     PrinterHandle.c
     StartDocPrinter.c
     PrinterData.c
+    ResetPrinter.c
     testlist.c)
 
 add_executable(winspool_apitest ${SOURCE})

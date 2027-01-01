@@ -709,9 +709,46 @@ struct symt_custom* symt_new_custom(struct module* module, const char* name,
         sym->address       = addr;
         sym->size          = size;
         symt_add_module_ht(module, (struct symt_ht*)sym);
+#ifdef __LIBERNT__
+        HeapFree(GetProcessHeap(), 0, module->symbol_order);
+        module->symbol_order = NULL;
+#endif
     }
     return sym;
 }
+
+#ifdef __LIBERNT__
+BOOL symt_delete_custom(struct module* module, const char* name, DWORD64 addr)
+{
+    struct symt_custom* sym = NULL;
+    symref_t*           ref;
+    unsigned            i;
+
+    for (i = 0; i < module->num_symbols; i++)
+    {
+        if (module->addr_sorttab[i]->symt.tag != SymTagCustom) continue;
+        sym = (struct symt_custom*)module->addr_sorttab[i];
+        if (sym->address == addr && (!name || !strcmp(sym->hash_elt.name, name))) break;
+    }
+    if (i == module->num_symbols) return FALSE;
+
+    module->num_symbols--;
+    if (i < module->num_sorttab) module->num_sorttab--;
+    memmove(&module->addr_sorttab[i], &module->addr_sorttab[i + 1],
+            (module->num_symbols - i) * sizeof(*module->addr_sorttab));
+    module->module.NumSyms = module->num_symbols;
+    if (!module->num_symbols) module->sortlist_valid = FALSE;
+    hash_table_remove(&module->ht_symbols, &sym->hash_elt);
+    for (i = 0; i < vector_length(&module->vcustom_symt); i++)
+    {
+        ref = vector_at(&module->vcustom_symt, i);
+        if (*ref == symt_ptr_to_symref(&sym->symt)) *ref = 0;
+    }
+    HeapFree(GetProcessHeap(), 0, module->symbol_order);
+    module->symbol_order = NULL;
+    return TRUE;
+}
+#endif
 
 /* expect sym_info->MaxNameLen to be set before being called */
 static BOOL symt_fill_sym_info(struct module_pair* pair,
@@ -2206,6 +2243,7 @@ static BOOL get_line_from_addr(HANDLE hProcess, DWORD64 addr,
     return ret;
 }
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *		SymGetSymNext64 (DBGHELP.@)
  */
@@ -2254,6 +2292,7 @@ BOOL WINAPI SymGetSymPrev(HANDLE hProcess, PIMAGEHLP_SYMBOL Symbol)
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
+#endif
 #endif
 
 #ifndef _WIN64
@@ -2879,7 +2918,16 @@ BOOL WINAPI SymEnumLines(HANDLE hProcess, ULONG64 base, PCSTR compiland,
 
     if (!module_init_pair(&pair, hProcess, base)) return FALSE;
     if (!(compiland_regex = file_regex(compiland))) return FALSE;
+#ifdef __LIBERNT__
+    if (!(srcfile_regex = file_regex(srcfile)))
+    {
+        HeapFree(GetProcessHeap(), 0, compiland_regex);
+        return FALSE;
+    }
+    SetLastError(ERROR_SUCCESS);
+#else
     if (!(srcfile_regex = file_regex(srcfile))) return FALSE;
+#endif
 
     while ((module_format_vtable_iterator_next(pair.effective, &iter,
                                                MODULE_FORMAT_VTABLE_INDEX(enumerate_lines))))
@@ -2911,7 +2959,11 @@ BOOL WINAPI SymEnumLines(HANDLE hProcess, ULONG64 base, PCSTR compiland,
             if (dli->is_source_file)
             {
                 file = source_get(pair.effective, dli->u.source_file);
+#ifdef __LIBERNT__
+                if (file && strlen(file) < ARRAY_SIZE(sci.FileName) && symt_match_stringAW(file, srcfile_regex, FALSE))
+#else
                 if (file && symt_match_stringAW(file, srcfile_regex, FALSE))
+#endif
                     strcpy(sci.FileName, file);
                 else
                     sci.FileName[0] = '\0';
@@ -2922,7 +2974,11 @@ BOOL WINAPI SymEnumLines(HANDLE hProcess, ULONG64 base, PCSTR compiland,
                 sci.Obj[0] = '\0'; /* FIXME */
                 sci.LineNumber = dli->line_number;
                 sci.Address = dli->u.address;
+#ifdef __LIBERNT__
+                if (!cb(&sci, user)) SetLastError(ERROR_CANCELLED);
+#else
                 if (!cb(&sci, user)) break;
+#endif
             }
         }
     }
@@ -2930,6 +2986,7 @@ BOOL WINAPI SymEnumLines(HANDLE hProcess, ULONG64 base, PCSTR compiland,
     return TRUE;
 }
 
+#ifndef __LIBERNT__
 BOOL WINAPI SymGetLineFromName(HANDLE hProcess, PCSTR ModuleName, PCSTR FileName,
                 DWORD dwLineNumber, PLONG plDisplacement, PIMAGEHLP_LINE Line)
 {
@@ -2953,6 +3010,7 @@ BOOL WINAPI SymGetLineFromNameW64(HANDLE hProcess, PCWSTR ModuleName, PCWSTR Fil
                 dwLineNumber, plDisplacement, Line);
     return FALSE;
 }
+#endif
 
 /******************************************************************
  *		SymFromIndex (DBGHELP.@)
@@ -2994,6 +3052,7 @@ BOOL WINAPI SymFromIndexW(HANDLE hProcess, ULONG64 BaseOfDll, DWORD index, PSYMB
     return ret;
 }
 
+#ifndef __LIBERNT__
 /******************************************************************
  *		SymSetHomeDirectory (DBGHELP.@)
  *
@@ -3015,6 +3074,7 @@ PWSTR WINAPI SymSetHomeDirectoryW(HANDLE hProcess, PCWSTR dir)
 
     return NULL;
 }
+#endif
 
 /******************************************************************
  *		SymFromInlineContext (DBGHELP.@)

@@ -10,6 +10,7 @@ extern void func_DynamicUpdate(void);
 extern void func_HostsFile(void);
 extern void func_Messages(void);
 extern void func_MulticastDns(void);
+extern void func_QueryConfig(void);
 extern void func_ResolverCore(void);
 extern void func_ReverseLoopback(void);
 
@@ -24,6 +25,7 @@ const struct test winetest_testlist[] =
     { "HostsFile", func_HostsFile },
     { "Messages", func_Messages },
     { "MulticastDns", func_MulticastDns },
+    { "QueryConfig", func_QueryConfig },
     { "ResolverCore", func_ResolverCore },
     { "ReverseLoopback", func_ReverseLoopback },
     { 0, 0 }

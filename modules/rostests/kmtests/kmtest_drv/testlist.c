@@ -630,6 +630,7 @@ KMT_TESTFUNC Test_ObHandle;
 KMT_TESTFUNC Test_ObQuery;
 KMT_TESTFUNC Test_ObReference;
 KMT_TESTFUNC Test_ObSecurity;
+KMT_TESTFUNC Test_ObDriveLink;
 KMT_TESTFUNC Test_ObSymbolicLink;
 KMT_TESTFUNC Test_ObType;
 KMT_TESTFUNC Test_ObTypeClean;
@@ -1340,6 +1341,7 @@ const KMT_TEST TestList[] =
     { "ObOpenByPointer",                    Test_ObOpenByPointer },
     { "ObQuery",                            Test_ObQuery },
     { "ObReference",                        Test_ObReference },
+    { "ObDriveLink",                        Test_ObDriveLink },
     { "ObSdCache",                          Test_ObSdCache },
     { "ObSecurity",                         Test_ObSecurity },
     { "ObSecurityDescKM",                   Test_ObSecurityDescKM },

@@ -94,6 +94,7 @@ START_TEST(IoSecureOpen)
     TestRelativeOpen();
     TestAttachedDevice();
 
+    ok_eq_int(KmtSendToDriver(IOCTL_SECURE_OPEN_DEFAULTS), ERROR_SUCCESS);
     ok_eq_int(KmtSendToDriver(IOCTL_SECURE_OPEN_TEAR_DOWN), ERROR_SUCCESS);
     KmtCloseDriver();
     KmtUnloadDriver();

@@ -67,6 +67,7 @@ extern void func_GetDIBitsCorePal(void);
 extern void func_GetFontResourceInfoW(void);
 extern void func_GetGlyphIndices(void);
 extern void func_GetGlyphOutline(void);
+extern void func_GetGlyphOutlineContours(void);
 extern void func_GetObject(void);
 extern void func_GetPixel(void);
 extern void func_GetRandomRgn(void);
@@ -74,6 +75,7 @@ extern void func_GetStockObject(void);
 extern void func_GetTextExtentExPoint(void);
 extern void func_GetTextFace(void);
 extern void func_GetTextMetrics(void);
+extern void func_GlyphOutlineRace(void);
 extern void func_ItemizeOverride(void);
 extern void func_ItemizeSpaces(void);
 extern void func_LPtoDP(void);
@@ -96,6 +98,7 @@ extern void func_ScreenRows(void);
 extern void func_ScriptGetFontTags(void);
 extern void func_ScriptGetLogicalWidths(void);
 extern void func_ScriptShapeCache(void);
+extern void func_ScriptShapeMark(void);
 extern void func_ScriptIsComplex(void);
 extern void func_ScriptShapeFirstMark(void);
 extern void func_ScriptStringTabs(void);
@@ -189,6 +192,7 @@ const struct test winetest_testlist[] =
     { "GetFontResourceInfoW", func_GetFontResourceInfoW },
     { "GetGlyphIndices", func_GetGlyphIndices },
     { "GetGlyphOutline", func_GetGlyphOutline },
+    { "GetGlyphOutlineContours", func_GetGlyphOutlineContours },
     { "GetPixel", func_GetPixel },
     { "GetObject", func_GetObject },
     { "GetRandomRgn", func_GetRandomRgn },
@@ -196,6 +200,7 @@ const struct test winetest_testlist[] =
     { "GetTextExtentExPoint", func_GetTextExtentExPoint },
     { "GetTextMetrics", func_GetTextMetrics },
     { "GetTextFace", func_GetTextFace },
+    { "GlyphOutlineRace", func_GlyphOutlineRace },
     { "ItemizeOverride", func_ItemizeOverride },
     { "ItemizeSpaces", func_ItemizeSpaces },
     { "LPtoDP", func_LPtoDP },
@@ -218,6 +223,7 @@ const struct test winetest_testlist[] =
     { "ScriptGetFontTags", func_ScriptGetFontTags },
     { "ScriptGetLogicalWidths", func_ScriptGetLogicalWidths },
     { "ScriptShapeCache", func_ScriptShapeCache },
+    { "ScriptShapeMark", func_ScriptShapeMark },
     { "ScriptIsComplex", func_ScriptIsComplex },
     { "ScriptShapeFirstMark", func_ScriptShapeFirstMark },
     { "ScriptStringTabs", func_ScriptStringTabs },

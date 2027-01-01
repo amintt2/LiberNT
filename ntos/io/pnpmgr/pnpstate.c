@@ -10,6 +10,7 @@
 #include <umpnpmgr/sysguid.h>
 #include <wdmguid.h>
 #include <devpkey.h>
+#include <libernt/devlastparent.h>
 #define NDEBUG
 #include <debug.h>
 
@@ -468,6 +469,44 @@ PiSaveBootConfiguration(
         DPRINT1("PnP: cannot save boot configuration for %wZ (%lx)\n", &DeviceNode->InstancePath, Status);
 }
 
+/* DEVPKEY_Device_Parent of a device that is no longer present comes from here. A device can be unplugged while the
+ * computer is off, so its parent is saved when it is enumerated and not when it leaves. */
+static
+VOID
+PiSaveParent(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ HANDLE InstanceKey)
+{
+    PCUNICODE_STRING ParentPath;
+    NTSTATUS Status = STATUS_OBJECT_NAME_INVALID;
+    PWSTR Buffer;
+
+    PAGED_CODE();
+    ASSERT(DeviceNode->Parent != NULL);
+
+    ParentPath = &DeviceNode->Parent->InstancePath;
+    if (ParentPath->Length != 0)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        Buffer = ExAllocatePoolZero(PagedPool, ParentPath->Length + sizeof(WCHAR), TAG_IO);
+        if (Buffer != NULL)
+        {
+            RtlCopyMemory(Buffer, ParentPath->Buffer, ParentPath->Length);
+            Status = PiSetInstanceProperty(InstanceKey,
+                                           &LiberntDeviceLastParentKey,
+                                           DEVPROP_TYPE_STRING,
+                                           ParentPath->Length + sizeof(WCHAR),
+                                           Buffer);
+            ExFreePoolWithTag(Buffer, TAG_IO);
+        }
+    }
+    if (NT_SUCCESS(Status)) return;
+
+    /* No parent is better than the one of an earlier enumeration */
+    DPRINT1("PnP: cannot save the parent of %wZ (%lx)\n", &DeviceNode->InstancePath, Status);
+    PiSetInstanceProperty(InstanceKey, &LiberntDeviceLastParentKey, DEVPROP_TYPE_EMPTY, 0, NULL);
+}
+
 static
 NTSTATUS
 PiQueryAndSaveIds(
@@ -549,6 +588,8 @@ PiQueryAndSaveIds(
     ExFreePoolWithTag(Buffer, TAG_IO);
 
     if (!NT_SUCCESS(Status)) return Status;
+
+    PiSaveParent(DeviceNode, EnumKey);
 
     if (HaveCapabilities) PiSaveCapabilities(EnumKey, &Capabilities);
 
@@ -1153,6 +1194,27 @@ PiSetStackExtensionFlag(
     KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
 }
 
+/* A device that starts again can be mounted again */
+static
+VOID
+PiClearStackVpbRemovePending(
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject)
+{
+    PDEVICE_OBJECT Device;
+    KIRQL OldIrql, VpbIrql;
+
+    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+
+    for (Device = PhysicalDeviceObject; Device != NULL; Device = Device->AttachedDevice)
+    {
+        IoAcquireVpbSpinLock(&VpbIrql);
+        if (Device->Vpb != NULL) Device->Vpb->Flags &= ~VPB_REMOVE_PENDING;
+        IoReleaseVpbSpinLock(VpbIrql);
+    }
+
+    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+}
+
 static
 NTSTATUS
 PiAttachDeviceDrivers(
@@ -1232,6 +1294,8 @@ PiAttachDeviceDrivers(
 
     /* A bus filter may already hold a PDO filter here; a failed stack of the device's own drivers was removed */
     ASSERT(!NT_SUCCESS(Status) || !PiStackHoldsListedDriver(DeviceNode->PhysicalDeviceObject, &List));
+
+    if (NT_SUCCESS(Status)) PiClearStackVpbRemovePending(DeviceNode->PhysicalDeviceObject);
 
     /* What attaches from here on takes the flag over from the device below it */
     if (NT_SUCCESS(Status) && !*NullDriver && !(DeviceNode->Flags & DNF_HAS_PROBLEM))

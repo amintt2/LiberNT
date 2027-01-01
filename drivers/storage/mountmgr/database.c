@@ -663,6 +663,7 @@ ReconcileThisDatabaseWithMasterWorker(IN PVOID Parameter)
     }
 
     RtlZeroMemory(&Snapshot, sizeof(Snapshot));
+    Snapshot.DeviceExtension = DeviceExtension;
     Snapshot.Migrated = DeviceInformation->Migrated;
     Snapshot.DeviceName.Length = DeviceInformation->DeviceName.Length;
     Snapshot.DeviceName.MaximumLength = DeviceInformation->DeviceName.Length;
@@ -1822,6 +1823,9 @@ CreateRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
     KEVENT Event;
     NTSTATUS Status;
     PMIGRATE_WORK_ITEM WorkItem;
+
+    ASSERT(DeviceInformation->DeviceExtension != NULL);
+    ASSERT(DeviceInformation->DeviceName.Length != 0);
 
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
 

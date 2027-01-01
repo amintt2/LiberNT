@@ -110,6 +110,9 @@ void     hash_table_init(struct pool* pool, struct hash_table* ht,
                          unsigned num_buckets);
 void     hash_table_destroy(struct hash_table* ht);
 void     hash_table_add(struct hash_table* ht, struct hash_table_elt* elt);
+#ifdef __LIBERNT__
+void     hash_table_remove(struct hash_table* ht, struct hash_table_elt* elt);
+#endif
 
 struct hash_table_iter
 {
@@ -540,6 +543,10 @@ struct module
     unsigned                    num_symbols;
     unsigned                    sorttab_size;
     struct symt_ht**            addr_sorttab;
+#ifdef __LIBERNT__
+    struct symbol_order*        symbol_order;   /* all symbols by address, built on demand */
+    unsigned                    symbol_order_count;
+#endif
     struct hash_table           ht_symbols;
     struct symt_module*         top;
 
@@ -614,6 +621,9 @@ struct process
     BOOL                        is_host_64bit;
     BOOL (*read_memory)(void *, ULONG64, void *, SIZE_T);
     void                       *read_memory_user;
+#ifdef __LIBERNT__
+    unsigned                    sessions;
+#endif
 };
 
 static inline BOOL read_process_memory(const struct process *process, UINT64 addr, void *buf, size_t size)
@@ -1061,6 +1071,9 @@ static inline DWORD symt_ptr_to_index(struct module *module, const struct symt *
 extern struct symt_custom*
                     symt_new_custom(struct module* module, const char* name,
                                     DWORD64 addr, DWORD size);
+#ifdef __LIBERNT__
+extern BOOL         symt_delete_custom(struct module* module, const char* name, DWORD64 addr);
+#endif
 extern BOOL         lineinfo_set_nameA(struct process* pcs, struct lineinfo_t* intl, char* str);
 
 /* type.c */

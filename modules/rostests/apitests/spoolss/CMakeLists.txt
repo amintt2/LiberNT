@@ -9,6 +9,7 @@ list(APPEND SOURCE
     PrinterSelf.c
     ReallocSplStr.c
     SplInitializeWinSpoolDrv.c
+    JobAttributes.c
     testlist.c)
 
 add_executable(spoolss_apitest ${SOURCE})

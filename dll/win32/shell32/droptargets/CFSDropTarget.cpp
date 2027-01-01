@@ -296,7 +296,7 @@ static bool SHELL_IsSafeRelativeName(LPCWSTR Name)
     return true;
 }
 
-static int SHELL_ConfirmOverwriteFile(HWND hWnd, LPCWSTR pszPath, BOOL bYesToAll)
+int SHELL_ConfirmOverwriteFile(HWND hWnd, LPCWSTR pszPath, BOOL bYesToAll)
 {
     WCHAR szCaption[255], szText[255], szBuffer[MAX_PATH + 256];
     DWORD_PTR args[1] = { (DWORD_PTR)PathFindFileNameW(pszPath) };
@@ -454,6 +454,44 @@ SHELL_SaveFileContents(LPCWSTR pszPath, DWORD dwDisposition, const FILEDESCRIPTO
     return S_OK;
 }
 
+HRESULT
+SHELL_SaveDataObjectFile(IDataObject *pDataObject, LPCWSTR pszPath, FILEOP_PROGRESS *pProgress)
+{
+    FORMATETC fmt;
+    STGMEDIUM Medium;
+    FILEDESCRIPTORW Descriptor;
+
+    InitFormatEtc(fmt, RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW), TYMED_HGLOBAL);
+    HRESULT hr = pDataObject->GetData(&fmt, &Medium);
+    if (FAILED(hr))
+        return hr;
+
+    FILEGROUPDESCRIPTORW *pGroup = (FILEGROUPDESCRIPTORW*)GlobalLock(Medium.hGlobal);
+    if (pGroup && GlobalSize(Medium.hGlobal) >= sizeof(FILEGROUPDESCRIPTORW) && pGroup->cItems == 1)
+        Descriptor = pGroup->fgd[0];
+    else
+        hr = E_INVALIDARG;
+    if (pGroup)
+        GlobalUnlock(Medium.hGlobal);
+    ReleaseStgMedium(&Medium);
+    if (FAILED(hr))
+        return hr;
+
+    InitFormatEtc(fmt, RegisterClipboardFormatW(CFSTR_FILECONTENTSW), TYMED_ISTREAM | TYMED_HGLOBAL);
+    fmt.lindex = 0;
+    hr = pDataObject->GetData(&fmt, &Medium);
+    if (FAILED(hr))
+        return hr;
+
+    FILECONTENTS_PROGRESS Progress = { pProgress->Dialog, pProgress->TotalBytes, pProgress->TotalItems,
+                                       pProgress->CompletedBytes, pProgress->CompletedItems };
+    SetFileAttributesW(pszPath, FILE_ATTRIBUTE_NORMAL);
+    hr = SHELL_SaveFileContents(pszPath, CREATE_ALWAYS, Descriptor, Medium, Progress);
+    pProgress->CompletedBytes = Progress.DoneSize;
+    ReleaseStgMedium(&Medium);
+    return hr;
+}
+
 static SRWLOCK fileDropTargetsLock = SRWLOCK_INIT;
 static CFSDropTarget *fileDropTargets;
 
@@ -465,7 +503,8 @@ CFSDropTarget::CFSDropTarget():
     m_sPathTarget(NULL),
     m_hwndSite(NULL),
     m_grfKeyState(0),
-    m_AllowedEffects(0)
+    m_AllowedEffects(0),
+    m_OfferedEffects(0)
 {
     AcquireSRWLockExclusive(&fileDropTargetsLock);
     m_nextTarget = fileDropTargets;
@@ -702,6 +741,13 @@ CFSDropTarget::_GetUniqueFileName(LPCWSTR pwszBasePath, LPCWSTR pwszExt, LPWSTR 
 /****************************************************************************
  * IDropTarget implementation
  */
+// Shift with the left button asks for a move. Windows does nothing when the source offers only links.
+bool CFSDropTarget::_IsMoveOfLinkOnly(DWORD keyState) const
+{
+    return (keyState & (MK_LBUTTON | MK_SHIFT | MK_CONTROL)) == (MK_LBUTTON | MK_SHIFT) &&
+           (m_OfferedEffects & (D_COPY | D_MOVE | D_LINK)) == D_LINK;
+}
+
 BOOL CFSDropTarget::_QueryDrop(DWORD dwKeyState, LPDWORD pdwEffect)
 {
     /* TODO Windows does different drop effects if dragging across drives.
@@ -717,6 +763,9 @@ BOOL CFSDropTarget::_QueryDrop(DWORD dwKeyState, LPDWORD pdwEffect)
     }
 
     *pdwEffect = DROPEFFECT_NONE;
+    if (_IsMoveOfLinkOnly(dwKeyState))
+        return FALSE;
+
     if (m_fAcceptFmt) { /* Does our interpretation of the keystate ... */
         *pdwEffect = KeyStateToDropEffect(dwKeyState);
 
@@ -877,6 +926,7 @@ HRESULT WINAPI CFSDropTarget::DragEnter(IDataObject *pDataObject,
 
     const BOOL bAnyKeyMod = dwKeyState & (MK_SHIFT | MK_CONTROL);
     m_AllowedEffects = *pdwEffect;
+    m_OfferedEffects = *pdwEffect;
 
     if (!m_sPathTarget)
     {
@@ -962,6 +1012,8 @@ HRESULT WINAPI CFSDropTarget::DragEnter(IDataObject *pDataObject,
         m_AllowedEffects = DROPEFFECT_NONE;
     else if (IsAltShortcutDrag(dwKeyState))
         *pdwEffect = DROPEFFECT_LINK;
+    else if (_IsMoveOfLinkOnly(dwKeyState))
+        *pdwEffect = DROPEFFECT_NONE;
     else
         *pdwEffect = m_dwDefaultEffect;
     *pdwEffect &= m_AllowedEffects;
@@ -1055,7 +1107,7 @@ HRESULT CFSDropTarget::_Drop(IDataObject *pDataObject, DWORD dwKeyState, POINTL 
             return hr;
     }
 
-    if (IsAltShortcutDrag(dwKeyState) && !*pdwEffect)
+    if ((IsAltShortcutDrag(dwKeyState) || _IsMoveOfLinkOnly(dwKeyState)) && !*pdwEffect)
         return S_OK;
 
     if (*pdwEffect == DROPEFFECT_MOVE && m_site)

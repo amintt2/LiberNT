@@ -859,6 +859,18 @@ NtUserCallTwoParam(
             Ret = UserTouchRoutine(Param1, Param2, Routine);
             break;
 
+        case ROS_POINTER_GETDEVICES:
+        case ROS_POINTER_GETDEVICE:
+        case ROS_POINTER_GETCURSOR:
+        case ROS_POINTER_CREATE:
+        case ROS_POINTER_DESTROY:
+        case ROS_POINTER_INJECT:
+        case ROS_POINTER_SETTARGET:
+        case ROS_POINTER_CLEARTARGET:
+        case ROS_POINTER_NOTIFY:
+            Ret = UserPointerRoutine(Param1, Param2, Routine);
+            break;
+
         case TWOPARAM_ROUTINE_ROS_GETCALLPROCINFO:
         {
             WNDPROC_INFO ProcInfo;

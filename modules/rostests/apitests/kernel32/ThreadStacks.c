@@ -52,13 +52,14 @@ CheckStack(HANDLE Thread, SIZE_T Reserve, SIZE_T Commit, const char *What, SIZE_
     PUCHAR Address, Base, Guard = NULL;
     SIZE_T Committed = 0, Guarded = 0, GuardSize, PageSize;
     SYSTEM_INFO Info;
+    BOOL Wow64;
     PTEB Teb;
     NTSTATUS Status;
 
     GetSystemInfo(&Info);
     PageSize = Info.dwPageSize;
     Status = NtQueryInformationThread(Thread, ThreadBasicInformation, &Basic, sizeof(Basic), NULL);
-    ok(NT_SUCCESS(Status), "%s %Ix/%Ix: status %lx\n", What, First, Second, Status);
+    ok(NT_SUCCESS(Status), "%s %Ix/%Ix: status %lx\n", What, (UINT_PTR)First, (UINT_PTR)Second, Status);
     if (!NT_SUCCESS(Status))
         return NULL;
     Teb = Basic.TebBaseAddress;
@@ -66,9 +67,9 @@ CheckStack(HANDLE Thread, SIZE_T Reserve, SIZE_T Commit, const char *What, SIZE_
     Base = Teb->NtTib.StackBase;
 
     ok((SIZE_T)(Base - (PUCHAR)Allocation) == Reserve, "%s %Ix/%Ix: reserve %Ix, expected %Ix\n",
-       What, First, Second, (SIZE_T)(Base - (PUCHAR)Allocation), Reserve);
+       What, (UINT_PTR)First, (UINT_PTR)Second, (UINT_PTR)(Base - (PUCHAR)Allocation), (UINT_PTR)Reserve);
     ok((SIZE_T)(Base - (PUCHAR)Teb->NtTib.StackLimit) == Commit, "%s %Ix/%Ix: commit %Ix, expected %Ix\n",
-       What, First, Second, (SIZE_T)(Base - (PUCHAR)Teb->NtTib.StackLimit), Commit);
+       What, (UINT_PTR)First, (UINT_PTR)Second, (UINT_PTR)(Base - (PUCHAR)Teb->NtTib.StackLimit), (UINT_PTR)Commit);
 
     for (Address = Allocation; Address < Base; Address = (PUCHAR)Memory.BaseAddress + Memory.RegionSize)
     {
@@ -86,15 +87,20 @@ CheckStack(HANDLE Thread, SIZE_T Reserve, SIZE_T Commit, const char *What, SIZE_
             Committed += Memory.RegionSize;
         }
     }
-    ok(Committed == Commit, "%s %Ix/%Ix: %Ix committed, expected %Ix\n", What, First, Second, Committed, Commit);
+    ok(Committed == Commit, "%s %Ix/%Ix: %Ix committed, expected %Ix\n", What, (UINT_PTR)First, (UINT_PTR)Second, (UINT_PTR)Committed, (UINT_PTR)Commit);
 
     /* The guard is there only where the whole of it fits below the committed part */
-    GuardSize = 3 * PageSize;
+    if (sizeof(PVOID) == sizeof(ULONG64))
+        GuardSize = 3 * PageSize;
+    else if (IsWow64Process(GetCurrentProcess(), &Wow64) && Wow64)
+        GuardSize = 2 * PageSize;
+    else
+        GuardSize = PageSize;
     if (Reserve - Commit < GuardSize)
         GuardSize = 0;
-    ok(Guarded == GuardSize, "%s %Ix/%Ix: guard %Ix, expected %Ix\n", What, First, Second, Guarded, GuardSize);
+    ok(Guarded == GuardSize, "%s %Ix/%Ix: guard %Ix, expected %Ix\n", What, (UINT_PTR)First, (UINT_PTR)Second, (UINT_PTR)Guarded, (UINT_PTR)GuardSize);
     ok(!GuardSize || Guard + GuardSize == (PUCHAR)Teb->NtTib.StackLimit, "%s %Ix/%Ix: guard at %p\n",
-       What, First, Second, Guard);
+       What, (UINT_PTR)First, (UINT_PTR)Second, Guard);
     return Allocation;
 }
 
@@ -123,6 +129,7 @@ START_TEST(ThreadStacks)
     HANDLE Thread;
     NTSTATUS Status;
     PVOID Stack;
+    BOOL Wow64;
     ULONG i;
 
     for (i = 0; i < ARRAYSIZE(Sizes); i++)
@@ -134,7 +141,7 @@ START_TEST(ThreadStacks)
         Thread = NULL;
         Status = NtCreateThreadEx(&Thread, THREAD_ALL_ACCESS, NULL, NtCurrentProcess(), NothingThread, NULL,
                                   THREAD_CREATE_FLAGS_CREATE_SUSPENDED, 0, Sizes[i].Commit, Sizes[i].Reserve, NULL);
-        ok(NT_SUCCESS(Status), "%Ix/%Ix: status %lx\n", Sizes[i].Commit, Sizes[i].Reserve, Status);
+        ok(NT_SUCCESS(Status), "%Ix/%Ix: status %lx\n", (UINT_PTR)Sizes[i].Commit, (UINT_PTR)Sizes[i].Reserve, Status);
         if (!NT_SUCCESS(Status))
             continue;
         CheckStack(Thread, Reserve, Up(Commit, 0x1000), "NtCreateThreadEx", Sizes[i].Commit, Sizes[i].Reserve);
@@ -162,14 +169,19 @@ START_TEST(ThreadStacks)
         ok(VirtualQuery(Stack, &Memory, sizeof(Memory)) && Memory.State == MEM_FREE, "state %lx\n", Memory.State);
     }
 
-    /* A thread ended on a fiber takes the stack of that fiber with it */
-    InFiber = CreateEventW(NULL, FALSE, FALSE, NULL);
-    Thread = CreateThread(NULL, 0, FiberThread, InFiber, 0, NULL);
-    ok(Thread != NULL, "error %lu\n", GetLastError());
-    WaitForSingleObject(InFiber, INFINITE);
-    EndThread(Thread);
-    ok(FiberStack && VirtualQuery(FiberStack, &Memory, sizeof(Memory)) && Memory.State == MEM_FREE, "state %lx\n", Memory.State);
-    CloseHandle(InFiber);
+    /* A thread ended on a fiber takes the stack of that fiber with it. Windows 11 often keeps the stack in a
+     * 32-bit process on a 64-bit system. */
+    if (!IsWow64Process(GetCurrentProcess(), &Wow64) || !Wow64)
+    {
+        InFiber = CreateEventW(NULL, FALSE, FALSE, NULL);
+        Thread = CreateThread(NULL, 0, FiberThread, InFiber, 0, NULL);
+        ok(Thread != NULL, "error %lu\n", GetLastError());
+        WaitForSingleObject(InFiber, INFINITE);
+        EndThread(Thread);
+        ok(FiberStack && VirtualQuery(FiberStack, &Memory, sizeof(Memory)) && Memory.State == MEM_FREE,
+           "state %lx\n", Memory.State);
+        CloseHandle(InFiber);
+    }
 
     /* Ending a thread that already ended succeeds and keeps the exit code */
     Thread = CreateThread(NULL, 0, NothingThread, NULL, 0, NULL);

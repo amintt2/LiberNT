@@ -80,6 +80,9 @@ WINE_DEFAULT_DEBUG_CHANNEL(commctrl);
 static LRESULT WINAPI COMCTL32_SubclassProc (HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
 static LPWSTR COMCTL32_wSubclass = NULL;
+#ifdef __LIBERNT__
+static LPWSTR COMCTL32_wForward[2];
+#endif
 HMODULE COMCTL32_hModule = 0;
 static LANGID COMCTL32_uiLang = MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL);
 HBRUSH  COMCTL32_hPattern55AABrush = NULL;
@@ -94,6 +97,10 @@ static const WORD wPattern55AA[] =
 };
 
 static const WCHAR strCC32SubclassInfo[] = L"CC32SubclassInfo";
+#ifdef __LIBERNT__
+/* The saved procedure of a window whose last subclass is gone, for ANSI and Unicode windows */
+static const WCHAR * const strForward[2] = { L"CC32SubclassForwardA", L"CC32SubclassForwardW" };
+#endif
 
 static const struct
 {
@@ -234,6 +241,10 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
             /* add global subclassing atom (used by 'tooltip' and 'updown') */
             COMCTL32_wSubclass = (LPWSTR)(DWORD_PTR)GlobalAddAtomW (strCC32SubclassInfo);
             TRACE("Subclassing atom added: %p\n", COMCTL32_wSubclass);
+#ifdef __LIBERNT__
+            COMCTL32_wForward[0] = (LPWSTR)(DWORD_PTR)GlobalAddAtomW (strForward[0]);
+            COMCTL32_wForward[1] = (LPWSTR)(DWORD_PTR)GlobalAddAtomW (strForward[1]);
+#endif
 
             /* create local pattern brush */
             COMCTL32_hPattern55AABitmap = CreateBitmap (8, 8, 1, 1, wPattern55AA);
@@ -260,6 +271,10 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
             /* delete global subclassing atom */
             GlobalDeleteAtom (LOWORD(COMCTL32_wSubclass));
             TRACE("Subclassing atom deleted: %p\n", COMCTL32_wSubclass);
+#ifdef __LIBERNT__
+            GlobalDeleteAtom (LOWORD(COMCTL32_wForward[0]));
+            GlobalDeleteAtom (LOWORD(COMCTL32_wForward[1]));
+#endif
             break;
     }
 
@@ -1061,6 +1076,39 @@ VOID WINAPI InitMUILanguage (LANGID uiLang)
 }
 
 
+#ifdef __LIBERNT__
+static void COMCTL32_RestoreProc (HWND hWnd, WNDPROC origproc, BOOL is_unicode)
+{
+   if (is_unicode)
+      SetWindowLongPtrW (hWnd, GWLP_WNDPROC, (DWORD_PTR)origproc);
+   else
+      SetWindowLongPtrA (hWnd, GWLP_WNDPROC, (DWORD_PTR)origproc);
+}
+
+static WNDPROC COMCTL32_GetForward (HWND hWnd, BOOL *is_unicode)
+{
+   WNDPROC origproc = (WNDPROC)GetPropW (hWnd, COMCTL32_wForward[TRUE]);
+
+   *is_unicode = origproc != NULL;
+   return origproc ? origproc : (WNDPROC)GetPropW (hWnd, COMCTL32_wForward[FALSE]);
+}
+
+static void COMCTL32_DetachStack (HWND hWnd, LPSUBCLASS_INFO stack)
+{
+   TRACE("Last Subclass removed, cleaning up\n");
+   if (IsWindow (hWnd) && (WNDPROC)GetWindowLongPtrW (hWnd, GWLP_WNDPROC) != COMCTL32_SubclassProc) {
+      WARN("Window procedure has been modified, skipping restore\n");
+      /* The newer procedure may still call ours. The property goes away with the window, whoever gets its last message */
+      if (!stack->destroyed && !SetPropW (hWnd, COMCTL32_wForward[!!stack->is_unicode], (HANDLE)stack->origproc))
+         return;
+   }
+   else
+      COMCTL32_RestoreProc (hWnd, stack->origproc, stack->is_unicode);
+   RemovePropW( hWnd, COMCTL32_wSubclass );
+   Free (stack);
+}
+#endif
+
 /***********************************************************************
  * SetWindowSubclass [COMCTL32.410]
  *
@@ -1087,6 +1135,10 @@ BOOL WINAPI SetWindowSubclass (HWND hWnd, SUBCLASSPROC pfnSubclass,
 {
    LPSUBCLASS_INFO stack;
    LPSUBCLASSPROCS proc;
+#ifdef __LIBERNT__
+   WNDPROC origproc;
+   BOOL is_unicode;
+#endif
 
    TRACE("%p, %p, %Ix, %Ix\n", hWnd, pfnSubclass, uIDSubclass, dwRef);
 
@@ -1107,12 +1159,30 @@ BOOL WINAPI SetWindowSubclass (HWND hWnd, SUBCLASSPROC pfnSubclass,
          ERR ("Failed to allocate our Subclassing stack\n");
          return FALSE;
       }
+#ifdef __LIBERNT__
+      if (!SetPropW (hWnd, COMCTL32_wSubclass, stack)) {
+         Free (stack);
+         return FALSE;
+      }
+      origproc = COMCTL32_GetForward (hWnd, &is_unicode);
+      if (origproc) {
+         /* our procedure is still below a newer one */
+         stack->is_unicode = is_unicode;
+         stack->origproc = origproc;
+         RemovePropW (hWnd, COMCTL32_wForward[is_unicode]);
+      }
+      else {
+#else
       SetPropW (hWnd, COMCTL32_wSubclass, stack);
+#endif
 
       /* set window procedure to our own and save the current one */
       stack->is_unicode = IsWindowUnicode (hWnd);
       stack->origproc = (WNDPROC)SetWindowLongPtrW (hWnd, GWLP_WNDPROC,
                                                 (DWORD_PTR)COMCTL32_SubclassProc);
+#ifdef __LIBERNT__
+      }
+#endif
    }
    else {
       /* Check to see if we have called this function with the same uIDSubClass
@@ -1131,12 +1201,17 @@ BOOL WINAPI SetWindowSubclass (HWND hWnd, SUBCLASSPROC pfnSubclass,
    proc = Alloc(sizeof(SUBCLASSPROCS));
    if (!proc) {
       ERR ("Failed to allocate subclass entry in stack\n");
+#ifdef __LIBERNT__
+      if (!stack->SubclassProcs && !stack->running)
+         COMCTL32_DetachStack (hWnd, stack);
+#else
       if (stack->is_unicode)
          SetWindowLongPtrW (hWnd, GWLP_WNDPROC, (DWORD_PTR)stack->origproc);
       else
          SetWindowLongPtrA (hWnd, GWLP_WNDPROC, (DWORD_PTR)stack->origproc);
       Free (stack);
       RemovePropW( hWnd, COMCTL32_wSubclass );
+#endif
       return FALSE;
    }
    
@@ -1247,6 +1322,10 @@ BOOL WINAPI RemoveWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, UINT_PTR u
       proc = proc->next;
    }
    
+#ifdef __LIBERNT__
+   if (!stack->SubclassProcs && !stack->running)
+      COMCTL32_DetachStack (hWnd, stack);
+#else
    if (!stack->SubclassProcs && !stack->running) {
       TRACE("Last Subclass removed, cleaning up\n");
       /* clean up our heap and reset the original window procedure */
@@ -1259,6 +1338,7 @@ BOOL WINAPI RemoveWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, UINT_PTR u
       Free (stack);
       RemovePropW( hWnd, COMCTL32_wSubclass );
    }
+#endif
    
    return ret;
 }
@@ -1274,11 +1354,29 @@ static LRESULT WINAPI COMCTL32_SubclassProc (HWND hWnd, UINT uMsg, WPARAM wParam
    LPSUBCLASS_INFO stack;
    LPSUBCLASSPROCS proc;
    LRESULT ret;
+#ifdef __LIBERNT__
+   WNDPROC origproc;
+   BOOL is_unicode;
+#endif
 
    TRACE("%p, %#x, %#Ix, %#Ix\n", hWnd, uMsg, wParam, lParam);
 
    stack = GetPropW (hWnd, COMCTL32_wSubclass);
    if (!stack) {
+#ifdef __LIBERNT__
+      origproc = COMCTL32_GetForward (hWnd, &is_unicode);
+      if (origproc) {
+         ret = CallWindowProcW (origproc, hWnd, uMsg, wParam, lParam);
+
+         /* the newer procedure is gone: ours is not needed any more either */
+         if (!GetPropW (hWnd, COMCTL32_wSubclass) && COMCTL32_GetForward (hWnd, &is_unicode) == origproc &&
+             (WNDPROC)GetWindowLongPtrW (hWnd, GWLP_WNDPROC) == COMCTL32_SubclassProc) {
+            COMCTL32_RestoreProc (hWnd, origproc, is_unicode);
+            RemovePropW (hWnd, COMCTL32_wForward[is_unicode]);
+         }
+         return ret;
+      }
+#endif
       ERR ("Our sub classing stack got erased for %p!! Nothing we can do\n", hWnd);
       return 0;
    }
@@ -1287,10 +1385,18 @@ static LRESULT WINAPI COMCTL32_SubclassProc (HWND hWnd, UINT uMsg, WPARAM wParam
    proc = stack->stackpos;
    stack->stackpos = stack->SubclassProcs;
    stack->running++;
+#ifdef __LIBERNT__
+   if (uMsg == WM_NCDESTROY)
+      stack->destroyed = TRUE;
+#endif
    ret = DefSubclassProc(hWnd, uMsg, wParam, lParam);
    stack->running--;
    stack->stackpos = proc;
     
+#ifdef __LIBERNT__
+   if (!stack->SubclassProcs && !stack->running)
+      COMCTL32_DetachStack (hWnd, stack);
+#else
    if (!stack->SubclassProcs && !stack->running) {
       TRACE("Last Subclass removed, cleaning up\n");
       /* clean up our heap and reset the original window procedure */
@@ -1301,6 +1407,7 @@ static LRESULT WINAPI COMCTL32_SubclassProc (HWND hWnd, UINT uMsg, WPARAM wParam
       Free (stack);
       RemovePropW( hWnd, COMCTL32_wSubclass );
    }
+#endif
    return ret;
 }
 
@@ -1324,12 +1431,21 @@ LRESULT WINAPI DefSubclassProc (HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
 {
    LPSUBCLASS_INFO stack;
    LRESULT ret;
+#ifdef __LIBERNT__
+   WNDPROC origproc;
+   BOOL is_unicode;
+#endif
 
    TRACE("%p, %#x, %#Ix, %#Ix\n", hWnd, uMsg, wParam, lParam);
 
    /* retrieve our little stack from the Properties */
    stack = GetPropW (hWnd, COMCTL32_wSubclass);
    if (!stack) {
+#ifdef __LIBERNT__
+      origproc = COMCTL32_GetForward (hWnd, &is_unicode);
+      if (origproc)
+         return CallWindowProcW (origproc, hWnd, uMsg, wParam, lParam);
+#endif
       ERR ("Our sub classing stack got erased for %p!! Nothing we can do\n", hWnd);
       return 0;
    }

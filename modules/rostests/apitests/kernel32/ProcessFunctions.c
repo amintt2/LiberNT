@@ -224,7 +224,7 @@ static void TestAffinity(void)
     DWORD Flags, Mode;
 
     ok(GetProcessAffinityMask(Process, &Mask, &System), "Got error %lu\n", GetLastError());
-    ok(Mask && !(Mask & ~System), "Got masks %Ix and %Ix\n", Mask, System);
+    ok(Mask && !(Mask & ~System), "Got masks %Ix and %Ix\n", (UINT_PTR)Mask, (UINT_PTR)System);
     SetLastError(UNTOUCHED);
     ok(!SetProcessAffinityMask(Process, 0), "No processor was accepted\n");
     ok_err(ERROR_INVALID_PARAMETER);
@@ -235,8 +235,11 @@ static void TestAffinity(void)
         ok_err(ERROR_INVALID_PARAMETER);
     }
     ok(SetProcessAffinityMask(Process, 1), "Got error %lu\n", GetLastError());
-    ok(GetProcessAffinityMask(Process, &New, &System) && New == 1, "Got mask %Ix\n", New);
+    ok(GetProcessAffinityMask(Process, &New, &System) && New == 1, "Got mask %Ix\n", (UINT_PTR)New);
     ok(SetProcessAffinityMask(Process, Mask), "Got error %lu\n", GetLastError());
+
+    New = 0;
+    ok(GetProcessAffinityMask(Process, &New, &New) && New == System, "Got mask %Ix, expected %Ix\n", (UINT_PTR)New, (UINT_PTR)System);
 
     for (Mode = 2; Mode < 4; Mode++)
     {
@@ -309,7 +312,7 @@ static void TestWorkingSet(void)
         Error = GetLastError();
         ok(Result == !Tests[i].Error && Error == (Tests[i].Error ? Tests[i].Error : UNTOUCHED), "%lu: got %d, error %lu\n", i, Result, Error);
         ok(GetProcessWorkingSetSizeEx(GetCurrentProcess(), &Minimum, &Maximum, &Flags), "%lu: got error %lu\n", i, GetLastError());
-        ok(Minimum == Tests[i].NewMinimum && Maximum == Tests[i].NewMaximum, "%lu: got %Ix to %Ix\n", i, Minimum, Maximum);
+        ok(Minimum == Tests[i].NewMinimum && Maximum == Tests[i].NewMaximum, "%lu: got %Ix to %Ix\n", i, (UINT_PTR)Minimum, (UINT_PTR)Maximum);
         ok(Flags == Tests[i].NewFlags, "%lu: got flags %lx\n", i, Flags);
     }
 }
@@ -528,7 +531,7 @@ static void TestMemory(void)
         Result = WriteProcessMemory(Process, Base + 0x1010, "abc", 4, &Count);
         Error = GetLastError();
         ok(Result == (Tests[i].WriteError == UNTOUCHED) && Error == Tests[i].WriteError, "%lx: write gave %d, error %lu\n", Tests[i].Protection, Result, Error);
-        ok(Count == Tests[i].Written, "%lx: wrote %Ix\n", Tests[i].Protection, Count);
+        ok(Count == Tests[i].Written, "%lx: wrote %Ix\n", Tests[i].Protection, (UINT_PTR)Count);
         VirtualQuery(Base + 0x1000, &Memory, sizeof(Memory));
         ok(Memory.Protect == Tests[i].After, "%lx: protection is now %lx\n", Tests[i].Protection, Memory.Protect);
 
@@ -538,7 +541,7 @@ static void TestMemory(void)
         Result = WriteProcessMemory(Process, Base + 0xf00, Buffer, sizeof(Buffer), &Count);
         Error = GetLastError();
         ok(Result == (Tests[i].CrossError == UNTOUCHED) && Error == Tests[i].CrossError, "%lx: write into two pages gave %d, error %lu\n", Tests[i].Protection, Result, Error);
-        ok(Count == (Result ? 0x200 : 0x100), "%lx: wrote %Ix into two pages\n", Tests[i].Protection, Count);
+        ok(Count == (Result ? 0x200 : 0x100), "%lx: wrote %Ix into two pages\n", Tests[i].Protection, (UINT_PTR)Count);
 
         VirtualProtect(Base + 0x1000, 0x1000, Tests[i].Protection, &Old);
         Count = 0x77;
@@ -546,7 +549,7 @@ static void TestMemory(void)
         Result = ReadProcessMemory(Process, Base + 0x1010, Buffer, 4, &Count);
         Error = GetLastError();
         ok(Result == (Tests[i].ReadError == UNTOUCHED) && Error == Tests[i].ReadError, "%lx: read gave %d, error %lu\n", Tests[i].Protection, Result, Error);
-        ok(Count == (Result ? 4 : 0), "%lx: read %Ix\n", Tests[i].Protection, Count);
+        ok(Count == (Result ? 4 : 0), "%lx: read %Ix\n", Tests[i].Protection, (UINT_PTR)Count);
     }
     VirtualProtect(Base, 0x3000, PAGE_READWRITE, &Old);
 
@@ -562,25 +565,25 @@ static void TestMemory(void)
 
     Count = 0x77;
     SetLastError(UNTOUCHED);
-    ok(WriteProcessMemory(Process, Base, "abc", 0, &Count) && !Count, "Got count %Ix, error %lu\n", Count, GetLastError());
+    ok(WriteProcessMemory(Process, Base, "abc", 0, &Count) && !Count, "Got count %Ix, error %lu\n", (UINT_PTR)Count, GetLastError());
     Count = 0x77;
     SetLastError(UNTOUCHED);
-    ok(!WriteProcessMemory(Process, (PVOID)0x10, "abc", 0, &Count) && Count == 0x77, "Got count %Ix\n", Count);
+    ok(!WriteProcessMemory(Process, (PVOID)0x10, "abc", 0, &Count) && Count == 0x77, "Got count %Ix\n", (UINT_PTR)Count);
     ok_err(ERROR_NOACCESS);
     SetLastError(UNTOUCHED);
-    ok(!WriteProcessMemory(Process, (PVOID)0x10, "abc", 4, &Count) && Count == 0x77, "Got count %Ix\n", Count);
+    ok(!WriteProcessMemory(Process, (PVOID)0x10, "abc", 4, &Count) && Count == 0x77, "Got count %Ix\n", (UINT_PTR)Count);
     ok_err(ERROR_NOACCESS);
     SetLastError(UNTOUCHED);
-    ok(!WriteProcessMemory(Process, Base, (PVOID)0x10, 4, &Count) && !Count, "Got count %Ix\n", Count);
+    ok(!WriteProcessMemory(Process, Base, (PVOID)0x10, 4, &Count) && !Count, "Got count %Ix\n", (UINT_PTR)Count);
     ok_err(ERROR_PARTIAL_COPY);
     SetLastError(UNTOUCHED);
-    ok(!ReadProcessMemory(Process, (PVOID)0x10, Buffer, 4, &Count) && !Count, "Got count %Ix\n", Count);
+    ok(!ReadProcessMemory(Process, (PVOID)0x10, Buffer, 4, &Count) && !Count, "Got count %Ix\n", (UINT_PTR)Count);
     ok_err(ERROR_PARTIAL_COPY);
 
     VirtualFree(Base + 0x2000, 0x1000, MEM_DECOMMIT);
     Count = 0x77;
     SetLastError(UNTOUCHED);
-    ok(!WriteProcessMemory(Process, Base + 0x1ff0, Buffer, 0x20, &Count) && Count == 0x10, "Got count %Ix\n", Count);
+    ok(!WriteProcessMemory(Process, Base + 0x1ff0, Buffer, 0x20, &Count) && Count == 0x10, "Got count %Ix\n", (UINT_PTR)Count);
     ok_err(ERROR_PARTIAL_COPY);
     VirtualFree(Base, 0, MEM_RELEASE);
 }

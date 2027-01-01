@@ -124,7 +124,8 @@ IopDereferenceVpbAndFree(
 
     KeReleaseSpinLock(&IopVpbSpinLock, OldIrql);
 
-    if (Free) ExFreePoolWithTag(Vpb, TAG_VPB);
+    /* A file system that swapped the VPB allocated it with its own tag */
+    if (Free) ExFreePool(Vpb);
 }
 
 VOID
@@ -214,8 +215,6 @@ IopCheckVpbMounted(
 
     *Status = STATUS_SUCCESS;
 
-    if (DeviceObject->Vpb == NULL) return NULL;
-
     AllowRawMount = (OpenPacket->Options & IO_NO_PARAMETER_CHECKING) == 0 &&
                     RemainingName->Length == 0 &&
                     OpenPacket->RelatedFileObject == NULL;
@@ -224,9 +223,15 @@ IopCheckVpbMounted(
     {
         KeAcquireSpinLock(&IopVpbSpinLock, &OldIrql);
 
-        if (DeviceObject->Vpb->Flags & VPB_MOUNTED)
+        Vpb = DeviceObject->Vpb;
+        if (Vpb == NULL)
         {
-            Vpb = DeviceObject->Vpb;
+            KeReleaseSpinLock(&IopVpbSpinLock, OldIrql);
+            return NULL;
+        }
+
+        if (Vpb->Flags & VPB_MOUNTED)
+        {
             Vpb->ReferenceCount++;
 
             KeReleaseSpinLock(&IopVpbSpinLock, OldIrql);
@@ -257,18 +262,29 @@ IopCheckVpbMounted(
 NTSTATUS
 IopMountInitializeVpb(
     _In_ PDEVICE_OBJECT DeviceObject,
-    _In_ BOOLEAN Raw)
+    _In_ BOOLEAN Raw,
+    _Out_ PVPB *MountedVpb)
 {
     PVPB Vpb;
     KIRQL OldIrql;
 
+    *MountedVpb = NULL;
+
     KeAcquireSpinLock(&IopVpbSpinLock, &OldIrql);
 
+    /* FAT and CDFS put the VPB of a known volume back while they mount, so take the current one */
     Vpb = DeviceObject->Vpb;
     if (Vpb == NULL)
     {
         KeReleaseSpinLock(&IopVpbSpinLock, OldIrql);
         return STATUS_UNRECOGNIZED_VOLUME;
+    }
+
+    /* A removal swapped the VPB after the file system had mounted: this one names no volume */
+    if (Vpb->DeviceObject == NULL)
+    {
+        KeReleaseSpinLock(&IopVpbSpinLock, OldIrql);
+        return STATUS_VOLUME_DISMOUNTED;
     }
 
     Vpb->Flags |= VPB_MOUNTED;
@@ -278,12 +294,12 @@ IopMountInitializeVpb(
     Vpb->ReferenceCount++;
 
     /* From the volume device the way back to the storage device goes through the same VPB */
-    if (Vpb->DeviceObject != NULL)
-    {
-        IoGetDevObjExtension(Vpb->DeviceObject)->Vpb = Vpb;
-    }
+    IoGetDevObjExtension(Vpb->DeviceObject)->Vpb = Vpb;
 
     DeviceObject->Characteristics |= FILE_DEVICE_IS_MOUNTED;
+
+    /* The device can get another VPB as soon as the lock is released */
+    *MountedVpb = Vpb;
 
     KeReleaseSpinLock(&IopVpbSpinLock, OldIrql);
 
@@ -496,8 +512,7 @@ IopMountVolume(
 
                 ExReleaseResourceLite(&IopDatabaseResource);
 
-                Status = IopMountInitializeVpb(DeviceObject, Raw);
-                if (NT_SUCCESS(Status)) *Vpb = DeviceObject->Vpb;
+                Status = IopMountInitializeVpb(DeviceObject, Raw, Vpb);
 
                 if (!DeviceIsLocked)
                 {

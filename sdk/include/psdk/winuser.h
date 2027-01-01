@@ -7769,6 +7769,25 @@ typedef struct tagTOUCHPAD_PARAMETERS_V2 TOUCHPAD_PARAMETERS_V2;
 extern "C" {
 #endif
 
+#if (WINVER >= 0x0602)
+WINUSERAPI BOOL WINAPI GetPointerCursorId(UINT32 pointerId, UINT32 *cursorId);
+WINUSERAPI BOOL WINAPI GetPointerDeviceCursors(HANDLE device, UINT32 *cursorCount, POINTER_DEVICE_CURSOR_INFO *deviceCursors);
+WINUSERAPI BOOL WINAPI RegisterPointerDeviceNotifications(HWND window, BOOL notifyRange);
+WINUSERAPI BOOL WINAPI RegisterPointerInputTarget(HWND hwnd, POINTER_INPUT_TYPE pointerType);
+WINUSERAPI BOOL WINAPI RegisterPointerInputTargetEx(HWND hwnd, POINTER_INPUT_TYPE pointerType, BOOL fObserve);
+WINUSERAPI BOOL WINAPI UnregisterPointerInputTarget(HWND hwnd, POINTER_INPUT_TYPE pointerType);
+WINUSERAPI BOOL WINAPI UnregisterPointerInputTargetEx(HWND hwnd, POINTER_INPUT_TYPE pointerType);
+#endif
+
+#if (WINVER >= 0x0602) && (NTDDI_VERSION >= NTDDI_WIN10_RS5)
+WINUSERAPI HSYNTHETICPOINTERDEVICE WINAPI CreateSyntheticPointerDevice(POINTER_INPUT_TYPE pointerType, ULONG maxCount, POINTER_FEEDBACK_MODE mode);
+WINUSERAPI void WINAPI DestroySyntheticPointerDevice(HSYNTHETICPOINTERDEVICE device);
+#endif
+
+#if (WINVER >= 0x0602) && (NTDDI_VERSION >= NTDDI_WIN11_GE)
+WINUSERAPI HSYNTHETICPOINTERDEVICE WINAPI CreateSyntheticPointerDevice2(SYNTHETIC_DEVICE_CREATION_PARAMS *pParams);
+#endif
+
 /* TODO: LiberNT does not implement the functions below yet */
 #if (NTDDI_VERSION >= NTDDI_WIN11_GE)
 WINUSERAPI BOOL WINAPI ApplyWindowAction(HWND hwnd, WINDOW_ACTION *pAction);
@@ -7792,13 +7811,7 @@ WINUSERAPI HDESK WINAPI CreateDesktopExA(LPCSTR lpszDesktop, LPCSTR lpszDevice, 
 WINUSERAPI HDESK WINAPI CreateDesktopExW(LPCWSTR lpszDesktop, LPCWSTR lpszDevice, DEVMODEW *pDevmode, DWORD dwFlags, ACCESS_MASK dwDesiredAccess, LPSECURITY_ATTRIBUTES lpsa, ULONG ulHeapSize, PVOID pvoid);
 #endif
 
-#if (WINVER >= 0x0602) && (NTDDI_VERSION >= NTDDI_WIN10_RS5)
-WINUSERAPI HSYNTHETICPOINTERDEVICE WINAPI CreateSyntheticPointerDevice(POINTER_INPUT_TYPE pointerType, ULONG maxCount, POINTER_FEEDBACK_MODE mode);
-WINUSERAPI void WINAPI DestroySyntheticPointerDevice(HSYNTHETICPOINTERDEVICE device);
-#endif
-
 #if (WINVER >= 0x0602) && (NTDDI_VERSION >= NTDDI_WIN11_GE)
-WINUSERAPI HSYNTHETICPOINTERDEVICE WINAPI CreateSyntheticPointerDevice2(SYNTHETIC_DEVICE_CREATION_PARAMS *pParams);
 WINUSERAPI BOOL WINAPI GetPointerFrameTouchpadInfo(UINT32 pointerId, UINT32 *pointerCount, POINTER_TOUCH_INFO *touchpadInfo);
 WINUSERAPI BOOL WINAPI GetPointerFrameTouchpadInfoHistory(UINT32 pointerId, UINT32 *entriesCount, UINT32 *pointerCount, POINTER_TOUCH_INFO *touchpadInfo);
 WINUSERAPI BOOL WINAPI GetPointerTouchpadInfo(UINT32 pointerId, POINTER_TOUCH_INFO *touchpadInfo);
@@ -7832,8 +7845,6 @@ WINUSERAPI BOOL WINAPI UnregisterTouchWindow(HWND hwnd);
 #endif
 
 #if (WINVER >= 0x0602)
-WINUSERAPI BOOL WINAPI GetPointerCursorId(UINT32 pointerId, UINT32 *cursorId);
-WINUSERAPI BOOL WINAPI GetPointerDeviceCursors(HANDLE device, UINT32 *cursorCount, POINTER_DEVICE_CURSOR_INFO *deviceCursors);
 WINUSERAPI BOOL WINAPI GetPointerDeviceProperties(HANDLE device, UINT32 *propertyCount, POINTER_DEVICE_PROPERTY *pointerProperties);
 WINUSERAPI BOOL WINAPI GetPointerDeviceRects(HANDLE device, RECT *pointerDeviceRect, RECT *displayRect);
 WINUSERAPI BOOL WINAPI GetPointerFrameInfo(UINT32 pointerId, UINT32 *pointerCount, POINTER_INFO *pointerInfo);
@@ -7846,14 +7857,9 @@ WINUSERAPI BOOL WINAPI GetPointerPenInfoHistory(UINT32 pointerId, UINT32 *entrie
 WINUSERAPI BOOL WINAPI GetRawPointerDeviceData(UINT32 pointerId, UINT32 historyCount, UINT32 propertiesCount, POINTER_DEVICE_PROPERTY *pProperties, LONG *pValues);
 WINUSERAPI BOOL WINAPI GetWindowFeedbackSetting(HWND hwnd, FEEDBACK_TYPE feedback, DWORD dwFlags, UINT32 *pSize, void *config);
 WINUSERAPI LRESULT WINAPI PackTouchHitTestingProximityEvaluation(const TOUCH_HIT_TESTING_INPUT *pHitTestingInput, const TOUCH_HIT_TESTING_PROXIMITY_EVALUATION *pProximityEval);
-WINUSERAPI BOOL WINAPI RegisterPointerDeviceNotifications(HWND window, BOOL notifyRange);
-WINUSERAPI BOOL WINAPI RegisterPointerInputTarget(HWND hwnd, POINTER_INPUT_TYPE pointerType);
-WINUSERAPI BOOL WINAPI RegisterPointerInputTargetEx(HWND hwnd, POINTER_INPUT_TYPE pointerType, BOOL fObserve);
 WINUSERAPI BOOL WINAPI RegisterTouchHitTestingWindow(HWND hwnd, ULONG value);
 WINUSERAPI BOOL WINAPI SetWindowFeedbackSetting(HWND hwnd, FEEDBACK_TYPE feedback, DWORD dwFlags, UINT32 size, const void *configuration);
 WINUSERAPI BOOL WINAPI SkipPointerFrameMessages(UINT32 pointerId);
-WINUSERAPI BOOL WINAPI UnregisterPointerInputTarget(HWND hwnd, POINTER_INPUT_TYPE pointerType);
-WINUSERAPI BOOL WINAPI UnregisterPointerInputTargetEx(HWND hwnd, POINTER_INPUT_TYPE pointerType);
 #endif
 
 #if (WINVER >= 0x0603)

@@ -8,6 +8,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_JobAttributes(void);
 extern void func_AlignRpcPtr(void);
 extern void func_MarshallDownStructuresArray(void);
 extern void func_MarshallUpStructuresArray(void);
@@ -18,6 +19,7 @@ extern void func_SplInitializeWinSpoolDrv(void);
 
 const struct test winetest_testlist[] =
 {
+    { "JobAttributes", func_JobAttributes },
     { "AlignRpcPtr", func_AlignRpcPtr },
     { "MarshallDownStructuresArray", func_MarshallDownStructuresArray },
     { "MarshallUpStructuresArray", func_MarshallUpStructuresArray },

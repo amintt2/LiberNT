@@ -101,6 +101,7 @@ KMT_TESTFUNC Test_IoRemoveChild;
 KMT_TESTFUNC Test_IoClassRemove;
 KMT_TESTFUNC Test_IoDisableVeto;
 KMT_TESTFUNC Test_IoRemoveUnload;
+KMT_TESTFUNC Test_IoStopPnpDriver;
 KMT_TESTFUNC Test_IoSwDeviceInUse;
 KMT_TESTFUNC Test_IoSwDeviceRemoveInUse;
 KMT_TESTFUNC Test_IoSwDeviceUninstallInUse;
@@ -159,6 +160,7 @@ KMT_TESTFUNC Test_TcpIpOptions;
 KMT_TESTFUNC Test_TcpIpMptcp;
 KMT_TESTFUNC Test_TcpIpConnect;
 KMT_TESTFUNC Test_TcpIpCancelReceive;
+KMT_TESTFUNC Test_WfpContext;
 KMT_TESTFUNC Test_WfpListen;
 KMT_TESTFUNC Test_WskDatagram;
 KMT_TESTFUNC Test_WskName;
@@ -262,6 +264,7 @@ const KMT_TEST TestList[] =
     { "IoClassRemove",                Test_IoClassRemove },
     { "-IoDisableVeto",               Test_IoDisableVeto },
     { "IoRemoveUnload",               Test_IoRemoveUnload },
+    { "IoStopPnpDriver",              Test_IoStopPnpDriver },
     { "IoSwDeviceInUse",              Test_IoSwDeviceInUse },
     { "IoSwDeviceRemoveInUse",        Test_IoSwDeviceRemoveInUse },
     { "IoSwDeviceUninstallInUse",     Test_IoSwDeviceUninstallInUse },
@@ -318,6 +321,7 @@ const KMT_TEST TestList[] =
     { "TcpIpMptcp",                   Test_TcpIpMptcp },
     { "TcpIpConnect",                 Test_TcpIpConnect },
     { "TcpIpCancelReceive",           Test_TcpIpCancelReceive },
+    { "WfpContext",                   Test_WfpContext },
     { "WfpListen",                    Test_WfpListen },
     { "WskDatagram",                  Test_WskDatagram },
     { "WskName",                      Test_WskName },

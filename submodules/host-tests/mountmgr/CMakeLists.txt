@@ -15,6 +15,7 @@ if(TARGET mountmgr_mount_point_deleted)
     target_compile_options(mountmgr_mount_point_deleted PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(mountmgr_mount_point_deleted PRIVATE -fsanitize=address,undefined)
 endif()
+host_c_test(NAME mountmgr.reconcile_snapshot SOURCE t_reconcile_snapshot.c COMPONENT mountmgr)
 host_c_test(NAME mountmgr.remote_database_wait SOURCE t_remote_database_wait.c COMPONENT mountmgr)
 host_c_test(NAME mountmgr.removal_unregister SOURCE t_removal_unregister.c COMPONENT mountmgr)
 host_c_test(NAME mountmgr.unload_drain SOURCE t_unload_drain.c COMPONENT mountmgr)
@@ -26,7 +27,7 @@ if(TARGET mountmgr_redirect_saved_link)
     target_compile_options(mountmgr_redirect_saved_link PRIVATE
         -include "${CMAKE_CURRENT_SOURCE_DIR}/list_offset.h"
         -fsanitize=address,undefined -fno-omit-frame-pointer
-        -DIoCreateSymbolicLink=TestIoCreateSymbolicLink -DIoDeleteSymbolicLink=TestIoDeleteSymbolicLink)
+        -DIoCreateSymbolicLink2=TestIoCreateSymbolicLink2 -DIoDeleteSymbolicLink=TestIoDeleteSymbolicLink)
     target_link_options(mountmgr_redirect_saved_link PRIVATE -fsanitize=address,undefined)
 endif()
 host_c_test(NAME mountmgr.arrival_link_record SOURCE t_arrival_link_record.c COMPONENT mountmgr

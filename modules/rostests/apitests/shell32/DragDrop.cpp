@@ -23,6 +23,15 @@ static WCHAR s_szDestTestFile[MAX_PATH];
 static WCHAR s_szDestLinkSpec[MAX_PATH];
 static WCHAR s_szDroppedToItem[MAX_PATH];
 
+/* How the link that the file is dropped on was made, reported for the entries that fail */
+static struct
+{
+    DWORD DeleteError;
+    HRESULT CreateResult;
+    HRESULT SetPathResult;
+    HRESULT SaveResult;
+} s_DroppedToItem;
+
 enum OP
 {
     OP_NONE,
@@ -74,7 +83,7 @@ static const TEST_ENTRY s_TestEntries[] =
     { __LINE__, OP_NONE_OR_COPY, S_OK, S_OK, MK_LBUTTON | MK_SHIFT, D_COPY | D_LINK, D_NONE_OR_COPY, D_NONE_OR_COPY },
     { __LINE__, OP_MOVE, S_OK, S_OK, MK_LBUTTON | MK_SHIFT, D_MOVE, D_MOVE, D_NONE },
     { __LINE__, OP_MOVE, S_OK, S_OK, MK_LBUTTON | MK_SHIFT, D_MOVE | D_LINK, D_MOVE, D_NONE },
-    { __LINE__, OP_NONE_OR_LINK, S_OK, S_OK, MK_LBUTTON | MK_SHIFT, D_LINK, D_NONE_OR_LINK, D_NONE_OR_LINK },
+    { __LINE__, OP_NONE, S_OK, S_OK, MK_LBUTTON | MK_SHIFT, D_LINK, D_NONE, D_NONE },
 
     // MK_LBUTTON | MK_SHIFT | MK_CONTROL
 #define MK_LBUTTON_SHIFT_CTRL (MK_LBUTTON | MK_SHIFT | MK_CONTROL)
@@ -114,16 +123,19 @@ HRESULT DoCreateShortcut(
     CComPtr<IShellLinkW> psl;
     HRESULT hr;
 
+    s_DroppedToItem.SetPathResult = s_DroppedToItem.SaveResult = E_PENDING;
     hr = CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
                           IID_IShellLinkW, (LPVOID *)&psl);
+    s_DroppedToItem.CreateResult = hr;
     if (SUCCEEDED(hr))
     {
-        psl->SetPath(pszTargetPathName);
+        s_DroppedToItem.SetPathResult = psl->SetPath(pszTargetPathName);
 
         hr = psl->QueryInterface(IID_IPersistFile, (LPVOID *)&ppf);
         if (SUCCEEDED(hr))
         {
             hr = ppf->Save(pszLnkFileName, TRUE);
+            s_DroppedToItem.SaveResult = hr;
         }
     }
 
@@ -188,7 +200,8 @@ void DoDeleteSpecW(LPCWSTR pszSpec)
         {
             lstrcpyW(szFile, szPath);
             PathAppendW(szFile, find.cFileName);
-            DeleteFileW(szFile);
+            if (!DeleteFileW(szFile))
+                trace("Cannot delete %S: error %lu\n", szFile, GetLastError());
         } while (FindNextFileW(hFind, &find));
 
         FindClose(hFind);
@@ -232,14 +245,14 @@ static void DoTestEntry(const TEST_ENTRY *pEntry)
     DoCreateTestFile(s_szSrcTestFile);
     DeleteFileW(s_szDestTestFile);
     DoDeleteSpecW(s_szDestLinkSpec);
-    DeleteFileW(s_szDroppedToItem);
+    s_DroppedToItem.DeleteError = DeleteFileW(s_szDroppedToItem) ? ERROR_SUCCESS : GetLastError();
     DoCreateShortcut(s_szDroppedToItem, s_szDestFolder);
 
     // check file existence
     //
     ok(PathIsDirectoryW(s_szDestFolder), "s_szDestFolder is not directory\n");
     ok(PathFileExistsW(s_szSrcTestFile), "s_szSrcTestFile doesn't exist\n");
-    ok(!DoSpecExistsW(s_szDestLinkSpec), "s_szDestLinkSpec doesn't exist\n");
+    ok(!DoSpecExistsW(s_szDestLinkSpec), "Line %d: a link of an earlier entry is still there\n", line);
     ok(!PathFileExistsW(s_szDestTestFile), "s_szDestTestFile exists\n");
 
     // get an IDataObject
@@ -381,6 +394,20 @@ static void DoTestEntry(const TEST_ENTRY *pEntry)
     ILFree(pidlDesktop);
 }
 
+static void ReportDroppedToItem(const TEST_ENTRY *pEntry)
+{
+    WIN32_FILE_ATTRIBUTE_DATA Data;
+    DWORD Error = ERROR_SUCCESS;
+
+    ZeroMemory(&Data, sizeof(Data));
+    if (!GetFileAttributesExW(s_szDroppedToItem, GetFileExInfoStandard, &Data))
+        Error = GetLastError();
+    trace("Line %d: deleting the old link: error %lu; new link: create %08lX, SetPath %08lX, Save %08lX; "
+          "now: error %lu, %lu bytes\n",
+          pEntry->line, s_DroppedToItem.DeleteError, s_DroppedToItem.CreateResult, s_DroppedToItem.SetPathResult,
+          s_DroppedToItem.SaveResult, Error, Data.nFileSizeLow);
+}
+
 START_TEST(DragDrop)
 {
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -394,7 +421,11 @@ START_TEST(DragDrop)
 
     for (size_t i = 0; i < _countof(s_TestEntries); ++i)
     {
+        LONG Failures = winetest_get_failures();
+
         DoTestEntry(&s_TestEntries[i]);
+        if (winetest_get_failures() != Failures)
+            ReportDroppedToItem(&s_TestEntries[i]);
     }
 
     DeleteFileW(s_szSrcTestFile);

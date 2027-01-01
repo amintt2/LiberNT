@@ -323,6 +323,13 @@ Return Value:
 
         default:
 
+#if DBG
+            //  LIBERNT: name the volume that this file object was sent to
+            DbgPrint("FASTFAT: foreign file object %p device %p vpb %p vpb device %p context %p type %04x\n",
+                     FileObject, FileObject->DeviceObject, FileObject->Vpb,
+                     FileObject->Vpb ? FileObject->Vpb->DeviceObject : NULL,
+                     FsContext, NodeType(FsContext));
+#endif
 #ifdef _MSC_VER
 #pragma prefast( suppress:28159, "things are seriously wrong if we get here" )
 #endif

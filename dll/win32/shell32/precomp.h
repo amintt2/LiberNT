@@ -66,7 +66,7 @@
 #include "CEnumIDListBase.h"
 #include "shfldr.h"
 #include "CShellItem.h"
-#include "CShellLink.h"
+#include "linkobject.h"
 #include "CFolderItemVerbs.h"
 #include "CFolderItems.h"
 #include "CFolder.h"
@@ -115,6 +115,7 @@
 #include "regtreeoptions.h"
 #include "CUserAssist.h"
 #include "CDiscImageMount.h"
+BOOL SHELL_HasDefaultVerb(HKEY Class, UINT Flags);
 HRESULT SHELL_GetExplorerCommandTitle(HKEY hkVerb, IDataObject *pDataObj, PCIDLIST_ABSOLUTE pidlFolder, PWSTR pszBuf, SIZE_T cchMax);
 #include "COperationsProgressDialog.h"
 #include "CISFBand.h"
@@ -381,6 +382,8 @@ struct FILEOP_PROGRESS
 int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, void *CallerData, FILEOP_PROGRESS *Progress = NULL);
 HRESULT SHELL32_CountFileOperation(PCWSTR Path, ULONGLONG *Bytes, ULONGLONG *Items, IOperationsProgressDialog *Dialog = NULL, BOOL FollowLinks = FALSE);
 EXTERN_C DWORD SHELL32_RecycleItem(PCWSTR Path);
+int SHELL_ConfirmOverwriteFile(HWND hWnd, LPCWSTR pszPath, BOOL bYesToAll);
+HRESULT SHELL_SaveDataObjectFile(IDataObject *pDataObject, LPCWSTR pszPath, FILEOP_PROGRESS *pProgress);
 EXTERN_C HRESULT SHELL_SingleFileOperation(HWND hWnd, UINT Op, PCWSTR Src, PCWSTR Dest, UINT Flags, PWSTR *ppNewName);
 
 #include "CFileOperation.h"

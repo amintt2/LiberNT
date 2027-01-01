@@ -448,7 +448,7 @@ IopCreateSecurityDescriptors(VOID)
     Status = IopBuildSecurityDescriptor(IopRestrictedPublicAces,
                                         RTL_NUMBER_OF(IopRestrictedPublicAces),
                                         SeAliasAdminsSid,
-                                        NULL,
+                                        SeLocalSystemSid,
                                         &IopRestrictedPublicSd);
     if (!NT_SUCCESS(Status)) return FALSE;
 

@@ -121,6 +121,7 @@ typedef struct _DEFAULT_DACL
     ACCESS_MASK Restricted;
     ACCESS_MASK Other;
     ULONG Owner;
+    BOOLEAN SystemGroup;
 } DEFAULT_DACL;
 
 #define OWNER_SYSTEM 1
@@ -137,7 +138,7 @@ ReadDefaultDacl(
     BOOLEAN Allocated = FALSE, Present = FALSE, Defaulted = FALSE;
     PACCESS_ALLOWED_ACE Ace;
     PACL Dacl = NULL;
-    PSID Owner = NULL, Sid;
+    PSID Owner = NULL, Group = NULL, Sid;
     NTSTATUS Status;
     ULONG Index;
 
@@ -152,6 +153,8 @@ ReadDefaultDacl(
         Result->Owner = RtlEqualSid(Owner, SeExports->SeLocalSystemSid) ? OWNER_SYSTEM :
                         RtlEqualSid(Owner, SeExports->SeAliasAdminsSid) ? OWNER_ADMINS : OWNER_OTHER;
     }
+    if (NT_SUCCESS(RtlGetGroupSecurityDescriptor(Descriptor, &Group, &Defaulted)) && Group != NULL)
+        Result->SystemGroup = RtlEqualSid(Group, SeExports->SeLocalSystemSid);
 
     Status = RtlGetDaclSecurityDescriptor(Descriptor, &Present, &Dacl, &Defaulted);
     ok_eq_hex(Status, STATUS_SUCCESS);
@@ -208,6 +211,7 @@ CheckDefaultDacl(
     ok_eq_hex(Dacl.Restricted, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
     ok_eq_hex(Dacl.Other, 0UL);
     ok_eq_ulong(Dacl.Owner, (ULONG)OWNER_ADMINS);
+    ok_eq_bool(Dacl.SystemGroup, TRUE);
     IoDeleteDevice(Device);
 }
 
@@ -258,6 +262,7 @@ TestEntry(
     }
 
     KmtRegisterMessageHandler(IOCTL_SECURE_OPEN_TEAR_DOWN, NULL, TestMessageHandler);
+    KmtRegisterMessageHandler(IOCTL_SECURE_OPEN_DEFAULTS, NULL, TestMessageHandler);
     return STATUS_SUCCESS;
 }
 
@@ -272,11 +277,16 @@ TestMessageHandler(
 {
     PAGED_CODE();
 
-    UNREFERENCED_PARAMETER(DeviceObject);
     UNREFERENCED_PARAMETER(Buffer);
     UNREFERENCED_PARAMETER(InLength);
 
     *OutLength = 0;
+    if (ControlCode == IOCTL_SECURE_OPEN_DEFAULTS)
+    {
+        /* DriverEntry runs as the system, this runs as the user of the test */
+        TestDefaultSecurity(DeviceObject->DriverObject);
+        return STATUS_SUCCESS;
+    }
     if (ControlCode != IOCTL_SECURE_OPEN_TEAR_DOWN)
         return STATUS_INVALID_DEVICE_REQUEST;
 

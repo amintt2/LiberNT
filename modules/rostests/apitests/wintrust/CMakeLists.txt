@@ -1,13 +1,16 @@
 
 list(APPEND SOURCE
     Asn1Codecs.c
+    BerForms.c
     CatalogFromHash.c
     CatalogV2.c
     CertDialogPolicy.c
+    CutItems.c
     FindCerts.c
     Internals.c
     IssuerConfidence.c
     MsiSip.c
+    OidNumbers.c
     PeImageFlags.c
     PowerShellSip.c
     Registration.c

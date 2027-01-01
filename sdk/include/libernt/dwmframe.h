@@ -747,6 +747,7 @@ typedef struct _DWM_FRAME_HEADER
     ULONG ReducedMotion;      /* out: animation effects are off, no closing window goes on */
     ULONG RateCount;          /* out: monitors in Rates, at least 1, the primary one first */
     DWM_OUTPUT_RATE Rates[DWM_MAX_GPU_OUTPUTS];
+    ULONG Turns;              /* out: the DMDO_ value of each of Displays, two bits each */
 } DWM_FRAME_HEADER, *PDWM_FRAME_HEADER;
 
 #define DWM_REFRESH_RATE_DEFAULT 60u

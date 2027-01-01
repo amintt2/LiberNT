@@ -393,6 +393,34 @@ TestReplaceOtherKind(VOID)
     RemoveDirectoryW(Directory);
 }
 
+static
+VOID
+TestUnknownFlags(VOID)
+{
+    WCHAR Source[MAX_PATH];
+    WCHAR Target[MAX_PATH];
+    NTSTATUS Status;
+    ULONG Flag;
+
+    MakePath(Source, L"flags.bin");
+    MakePath(Target, L"flagsnew.bin");
+    if (!WriteTestFile(Source, "flags"))
+        return;
+
+    /* Windows 11 (build 26300) knows the flags up to 0x100 */
+    for (Flag = 0x200; Flag != 0; Flag <<= 1)
+    {
+        Status = RenameEx(Source, L"flagsnew.bin", Flag, FileRenameInformationEx);
+        ok(Status == STATUS_NOT_SUPPORTED, "The rename flag 0x%lx returned 0x%lx\n", Flag, Status);
+        ok(GetFileAttributesW(Target) == INVALID_FILE_ATTRIBUTES, "The rename flag 0x%lx renamed the file\n", Flag);
+        if (NT_SUCCESS(Status))
+            MoveFileW(Target, Source);
+    }
+    ok(ReadPath(Source, "flags"), "A refused rename changed the file\n");
+
+    DeleteFileW(Source);
+}
+
 START_TEST(PosixRename)
 {
     WCHAR TempPath[MAX_PATH];
@@ -409,6 +437,7 @@ START_TEST(PosixRename)
     TestRefusedTargets();
     TestReplaceDirectory();
     TestReplaceOtherKind();
+    TestUnknownFlags();
 
     ok(RemoveDirectoryW(TestDirectory), "RemoveDirectory(%S) failed with %lu\n", TestDirectory, GetLastError());
 }

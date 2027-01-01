@@ -22,6 +22,7 @@
 #include <drivers/cmapi.h>
 #ifdef __LIBERNT__
 #include "sddl.h"
+#include <libernt/devlastparent.h>
 #endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(setupapi);
@@ -1303,12 +1304,50 @@ static LSTATUS query_device_relations( const struct device *dev, BOOL siblings, 
     return err;
 }
 
-static LSTATUS query_device_parent( const struct device *dev, struct property *prop )
+/* A device that is not present still names its last parent when that one is known to the system, present or not.
+ * Otherwise its parent is the root of the device tree.
+ * https://learn.microsoft.com/en-us/windows-hardware/drivers/install/devpkey-device-parent */
+static LSTATUS query_absent_device_parent( HKEY hkey, struct property *prop )
+{
+    WCHAR id[MAX_DEVICE_ID_LEN];
+    struct property saved;
+    DWORD size = sizeof(id);
+    DEVPROPTYPE type;
+    CONFIGRET ret;
+    DEVINST node;
+    LSTATUS err;
+
+    init_property( &saved, &LiberntDeviceLastParentKey, &type, (BYTE *)id, &size, TRUE );
+    err = query_property( hkey, L"Properties\\", DEVPROP_TYPE_EMPTY, &saved );
+    if (!err)
+    {
+        if (type != DEVPROP_TYPE_STRING || size < 2 * sizeof(WCHAR) || size % sizeof(WCHAR) || id[size / sizeof(WCHAR) - 1])
+            return ERROR_INVALID_DATA;
+        ret = CM_Locate_DevNodeW( &node, id, CM_LOCATE_DEVNODE_PHANTOM );
+        if (ret == CR_SUCCESS) return return_property_string( prop, id );
+        if (ret != CR_NO_SUCH_DEVNODE) return ERROR_GEN_FAILURE;
+    }
+    else if (err != ERROR_NOT_FOUND) return err == ERROR_MORE_DATA ? ERROR_INVALID_DATA : err;
+
+    if (CM_Locate_DevNodeW( &node, NULL, CM_LOCATE_DEVNODE_NORMAL )) return ERROR_GEN_FAILURE;
+    if (!CfgmgrIdFromDevInst( node, id, ARRAY_SIZE(id) )) return ERROR_GEN_FAILURE;
+    return return_property_string( prop, id );
+}
+
+static LSTATUS query_device_parent( HKEY hkey, const struct device *dev, struct property *prop )
 {
     WCHAR id[MAX_DEVICE_ID_LEN];
     DEVINST node, parent;
+    CONFIGRET ret;
 
     if (!(node = device_get_devnode( dev ))) return ERROR_NOT_FOUND;
+    if (!CfgmgrIdFromDevInst( node, id, ARRAY_SIZE(id) )) return ERROR_NOT_FOUND;
+
+    /* CM_Get_Parent answers with the root for every device that is not present */
+    ret = CM_Locate_DevNodeW( &parent, id, CM_LOCATE_DEVNODE_NORMAL );
+    if (ret == CR_NO_SUCH_DEVNODE) return query_absent_device_parent( hkey, prop );
+    if (ret != CR_SUCCESS) return ERROR_GEN_FAILURE;
+
     if (CM_Get_Parent( &parent, node, 0 )) return ERROR_NOT_FOUND;
     if (!CfgmgrIdFromDevInst( parent, id, ARRAY_SIZE(id) )) return ERROR_NOT_FOUND;
     return return_property_string( prop, id );
@@ -1370,7 +1409,7 @@ static LSTATUS query_device_property( HKEY hkey, const struct device *dev, struc
     if (!memcmp( &DEVPKEY_Device_Class, &prop->key, sizeof(prop->key) ))
         return query_device_class_name( hkey, prop );
     if (!memcmp( &DEVPKEY_Device_Parent, &prop->key, sizeof(prop->key) ))
-        return query_device_parent( dev, prop );
+        return query_device_parent( hkey, dev, prop );
     if (!memcmp( &DEVPKEY_Device_Children, &prop->key, sizeof(prop->key) ) ||
         !memcmp( &DEVPKEY_Device_BusRelations, &prop->key, sizeof(prop->key) ))
         return query_device_relations( dev, FALSE, prop );

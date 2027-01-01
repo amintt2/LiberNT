@@ -180,9 +180,9 @@ ConnectionThread(PVOID Parameter)
 static DWORD WINAPI
 AcceptThread(PVOID Parameter)
 {
-    SOCKET Socket;
+    SOCKET Accepting = (SOCKET)Parameter, Socket;
 
-    while ((Socket = accept(Listener, NULL, NULL)) != INVALID_SOCKET)
+    while ((Socket = accept(Accepting, NULL, NULL)) != INVALID_SOCKET)
         CloseHandle(CreateThread(NULL, 0, ConnectionThread, (PVOID)Socket, 0, NULL));
     return 0;
 }
@@ -199,6 +199,17 @@ BindSocket(PUSHORT Port)
     bind(Socket, (struct sockaddr *)&Address, sizeof(Address));
     getsockname(Socket, (struct sockaddr *)&Address, &Length);
     *Port = ntohs(Address.sin_port);
+    return Socket;
+}
+
+/* A relay on a port of its own */
+static SOCKET
+StartRelay(PUSHORT Port)
+{
+    SOCKET Socket = BindSocket(Port);
+
+    ok(listen(Socket, SOMAXCONN) == 0, "listen: %d\n", WSAGetLastError());
+    CloseHandle(CreateThread(NULL, 0, AcceptThread, (PVOID)Socket, 0, NULL));
     return Socket;
 }
 
@@ -292,8 +303,9 @@ TestUnfinishedLogin(USHORT Port, ULONG Level)
 START_TEST(AuthTrailer)
 {
     static const LONG Types[] = { PACKET_REQUEST, PACKET_RESPONSE, PACKET_FAULT };
+    SOCKET Fresh[RPC_C_AUTHN_LEVEL_PKT_PRIVACY + 1] = { 0 };
     ULONG Level, Index;
-    USHORT Port;
+    USHORT Port, FreshPort;
     CHAR Endpoint[8];
     WSADATA Data;
     RPC_STATUS Status;
@@ -315,9 +327,7 @@ START_TEST(AuthTrailer)
     if (Status != RPC_S_OK)
         return;
 
-    Listener = BindSocket(&Port);
-    ok(listen(Listener, SOMAXCONN) == 0, "listen: %d\n", WSAGetLastError());
-    CloseHandle(CreateThread(NULL, 0, AcceptThread, NULL, 0, NULL));
+    Listener = StartRelay(&Port);
 
     for (Level = RPC_C_AUTHN_LEVEL_CONNECT; Level <= RPC_C_AUTHN_LEVEL_PKT_PRIVACY; Level++)
     {
@@ -341,10 +351,18 @@ START_TEST(AuthTrailer)
         }
         Status = Call(Port, Level, 0);
         ok(Status == RPC_S_OK, "level %lu, afterwards: %ld\n", Level, Status);
-        TestUnfinishedLogin(Port, Level);
+        /* The client keeps connections that have logged in, so this one needs an endpoint it does not know */
+        Fresh[Level] = StartRelay(&FreshPort);
+        TestUnfinishedLogin(FreshPort, Level);
     }
 
     closesocket(Listener);
+    /* Closed only now, so that no later level gets the port again */
+    for (Level = RPC_C_AUTHN_LEVEL_CONNECT; Level <= RPC_C_AUTHN_LEVEL_PKT_PRIVACY; Level++)
+    {
+        if (Fresh[Level])
+            closesocket(Fresh[Level]);
+    }
     RpcMgmtStopServerListening(NULL);
     RpcMgmtWaitServerListen();
     RpcServerUnregisterIf(&Server, NULL, FALSE);

@@ -5,11 +5,16 @@ include_directories(
 list(APPEND SOURCE
     accepthandle.c
     AfdHelpers.c
+    bind.c
+    connect.c
     gracefulclose.c
     udpdelivery.c
     poll.c
     rawaccess.c
+    receive.c
     send.c
+    socketevents.c
+    transportname.c
     windowsize.c)
 
 list(APPEND PCH_SKIP_SOURCE

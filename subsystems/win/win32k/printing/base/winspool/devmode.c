@@ -388,6 +388,5 @@ ExtDeviceMode(
     LPSTR pProfile,
     DWORD fMode)
 {
-    UNIMPLEMENTED;
-    return 0;
+    return DocumentPropertiesA(hWnd, NULL, pDeviceName, pDevModeOutput, pDevModeInput, fMode);
 }

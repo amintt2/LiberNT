@@ -65,7 +65,8 @@ list(APPEND SOURCE
     ToolbarAutoSizeText.c
     ToolbarExtras.c
     ToolbarLayout.c
-    tooltip.c)
+    tooltip.c
+    WindowSubclass.c)
 
 add_executable(comctl32_apitest
     ${SOURCE}

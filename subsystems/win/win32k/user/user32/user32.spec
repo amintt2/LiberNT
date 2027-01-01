@@ -106,6 +106,7 @@
 @ stdcall CreatePopupMenu()
 @ stdcall CreateSystemThreads(long)
 @ stdcall -version=0xA00+ CreateSyntheticPointerDevice(long long long)
+@ stdcall -version=0xA00+ CreateSyntheticPointerDevice2(ptr)
 @ stdcall CreateWindowExA(long str str long long long long long long long long ptr)
 @ stdcall CreateWindowExW(long wstr wstr long long long long long long long long ptr)
 @ stdcall -version=0x602+ CreateWindowInBand(long wstr wstr long long long long long long long long ptr long)
@@ -166,6 +167,7 @@
 @ stdcall DestroyIcon(long)
 @ stdcall DestroyMenu(long) NtUserDestroyMenu
 @ stdcall DestroyReasons(ptr)
+@ stdcall -version=0xA00+ DestroySyntheticPointerDevice(ptr)
 @ stdcall DestroyWindow(long) NtUserDestroyWindow
 @ stdcall DeviceEventWorker(long long long long long)
 @ stdcall DialogBoxIndirectParamA(long ptr long ptr long)
@@ -376,6 +378,7 @@
 @ stdcall -version=0x602+ GetPointerTouchInfoHistory(long ptr ptr)
 @ stdcall -version=0x602+ GetPointerCursorId(long ptr)
 @ stdcall -version=0x602+ GetPointerDevice(long ptr)
+@ stdcall -version=0x602+ GetPointerDeviceCursors(ptr ptr ptr)
 @ stdcall -version=0x602+ GetPointerDeviceProperties(long ptr ptr)
 @ stdcall -version=0x602+ GetPointerDeviceRects(long ptr ptr)
 @ stdcall -version=0x602+ GetAutoRotationState(ptr)
@@ -519,7 +522,7 @@
 @ stdcall IsWinEventHookInstalled(long)
 @ stdcall IsWindow(long)
 @ stdcall -version=0xA00+ IsWindowArranged(long)
-@ stdcall -stub -version=0xA00+ InjectSyntheticPointerInput(ptr ptr long)
+@ stdcall -version=0xA00+ InjectSyntheticPointerInput(ptr ptr long)
 @ stdcall -version=0x602+ InitializeTouchInjection(long long)
 @ stdcall -version=0x602+ InjectTouchInput(long ptr)
 @ stdcall IsWindowEnabled(long)
@@ -648,6 +651,8 @@
 @ stdcall RegisterLogonProcess(long long)
 @ stdcall RegisterMessagePumpHook(ptr)
 @ stdcall -version=0x602+ RegisterPointerDeviceNotifications(long long)
+@ stdcall -version=0x602+ RegisterPointerInputTarget(ptr long)
+@ stdcall -version=0x602+ RegisterPointerInputTargetEx(ptr long long)
 @ stdcall -version=0x600+ RegisterPowerSettingNotification(long ptr long)
 @ stdcall RegisterRawInputDevices(ptr long long)
 @ stdcall RegisterServicesProcess(long)
@@ -834,6 +839,8 @@
 @ stdcall UnregisterHotKey(long long) NtUserUnregisterHotKey
 @ stdcall UnregisterMessagePumpHook()
 @ stdcall -version=0x601+ UnregisterTouchWindow(ptr)
+@ stdcall -version=0x602+ UnregisterPointerInputTarget(ptr long)
+@ stdcall -version=0x602+ UnregisterPointerInputTargetEx(ptr long)
 @ stdcall -version=0x600+ UnregisterPowerSettingNotification(ptr)
 @ stdcall -version=0x602+ UnregisterSuspendResumeNotification(ptr)
 @ stdcall UnregisterUserApiHook() NtUserUnregisterUserApiHook

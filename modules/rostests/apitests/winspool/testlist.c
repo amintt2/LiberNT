@@ -8,6 +8,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_ResetPrinter(void);
 extern void func_PrinterData(void);
 extern void func_ChangeNotification(void);
 extern void func_ClosePrinter(void);
@@ -28,6 +29,7 @@ extern void func_StartDocPrinter(void);
 
 const struct test winetest_testlist[] =
 {
+    { "ResetPrinter", func_ResetPrinter },
     { "PrinterData", func_PrinterData },
     { "ChangeNotification", func_ChangeNotification },
     { "ClosePrinter", func_ClosePrinter },

@@ -100,9 +100,39 @@ DeletePrintProcessorW(PWSTR pName, PWSTR pEnvironment, PWSTR pPrintProcessorName
 BOOL WINAPI
 EnumPrintProcessorDatatypesA(PSTR pName, LPSTR pPrintProcessorName, DWORD Level, PBYTE pDatatypes, DWORD cbBuf, PDWORD pcbNeeded, PDWORD pcReturned)
 {
+    BOOL bReturnValue = FALSE;
+    DWORD dwErrorCode = ERROR_SUCCESS;
+    DWORD i;
+    PDATATYPES_INFO_1W pInfo = (PDATATYPES_INFO_1W)pDatatypes;
+    UNICODE_STRING NameW;
+    UNICODE_STRING ProcessorW;
+
     TRACE("EnumPrintProcessorDatatypesA(%s, %s, %lu, %p, %lu, %p, %p)\n", pName, pPrintProcessorName, Level, pDatatypes, cbBuf, pcbNeeded, pcReturned);
-    UNIMPLEMENTED;
-    return FALSE;
+
+    AsciiToUnicode(&NameW, pName);
+    AsciiToUnicode(&ProcessorW, pPrintProcessorName);
+
+    if ((pName && !NameW.Buffer) || (pPrintProcessorName && !ProcessorW.Buffer))
+    {
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+    }
+    else if (!EnumPrintProcessorDatatypesW(NameW.Buffer, ProcessorW.Buffer, Level, pDatatypes, cbBuf, pcbNeeded, pcReturned))
+    {
+        dwErrorCode = GetLastError();
+    }
+    else
+    {
+        for (i = 0; i < *pcReturned && dwErrorCode == ERROR_SUCCESS; i++)
+            dwErrorCode = UnicodeToAnsiInPlace(pInfo[i].pName);
+
+        bReturnValue = (dwErrorCode == ERROR_SUCCESS);
+    }
+
+    RtlFreeUnicodeString(&NameW);
+    RtlFreeUnicodeString(&ProcessorW);
+
+    SetLastError(dwErrorCode);
+    return bReturnValue;
 }
 
 BOOL WINAPI

@@ -429,8 +429,13 @@ static void put_ps_attributes( PS_ATTRIBUTE_LIST32 *attr32, const PS_ATTRIBUTE_L
 
 void put_vm_counters( VM_COUNTERS_EX32 *info32, const VM_COUNTERS_EX *info, ULONG size )
 {
+#ifdef __LIBERNT__
+    info32->PeakVirtualSize            = min( info->PeakVirtualSize, ~0u );
+    info32->VirtualSize                = min( info->VirtualSize, ~0u );
+#else
     info32->PeakVirtualSize            = info->PeakVirtualSize;
     info32->VirtualSize                = info->VirtualSize;
+#endif
     info32->PageFaultCount             = info->PageFaultCount;
     info32->PeakWorkingSetSize         = info->PeakWorkingSetSize;
     info32->WorkingSetSize             = info->WorkingSetSize;
@@ -1638,6 +1643,10 @@ NTSTATUS WINAPI wow64_NtQueryInformationThread( UINT *args )
         if (!(status = NtQueryInformationThread( handle, class, &info, sizeof(info), NULL )))
         {
             GROUP_AFFINITY32 info32 = { info.Mask, info.Group };
+
+            info32.Reserved[0] = info.Reserved[0];
+            info32.Reserved[1] = info.Reserved[1];
+            info32.Reserved[2] = info.Reserved[2];
             memcpy( ptr, &info32, sizeof(info32) );
         }
         return status;
@@ -1897,6 +1906,9 @@ NTSTATUS WINAPI wow64_NtSetInformationProcess( UINT *args )
                 memcpy( &info32, ptr, sizeof(info32) );
                 info.Mask = info32.Mask;
                 info.Group = info32.Group;
+                info.Reserved[0] = info32.Reserved[0];
+                info.Reserved[1] = info32.Reserved[1];
+                info.Reserved[2] = info32.Reserved[2];
                 return NtSetInformationProcess( handle, class, &info, sizeof(info) );
             }
             return STATUS_INFO_LENGTH_MISMATCH;
@@ -2060,6 +2072,11 @@ NTSTATUS WINAPI wow64_NtSetInformationThread( UINT *args )
             GROUP_AFFINITY32 *info32 = ptr;
             GROUP_AFFINITY info = { info32->Mask, info32->Group };
 
+#ifdef __LIBERNT__
+            info.Reserved[0] = info32->Reserved[0];
+            info.Reserved[1] = info32->Reserved[1];
+            info.Reserved[2] = info32->Reserved[2];
+#endif
             return NtSetInformationThread( handle, class, &info, sizeof(info) );
         }
         else return STATUS_INVALID_PARAMETER;

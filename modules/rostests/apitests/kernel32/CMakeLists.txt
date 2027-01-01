@@ -286,6 +286,7 @@ list(APPEND SOURCE
     MapFlush.c
     StarvationBoost.c
     DeleteTimerQueueTimer.c
+    SystemTimeAdjustment.c
     SystemTimeChangeTimers.c
     TzSpecificLocalTimeEx.c
     TimeZoneKeepsTime.c
@@ -433,6 +434,7 @@ list(APPEND PCH_SKIP_SOURCE
     ../advapi32/svchlp.c
     FileSecurityCache.c
     MapViewOfFile3.c
+    MapViewOfFileExecute.c
     SmartIoctl.c
     TokenExports.c
     ProcessModules.c

@@ -353,6 +353,8 @@ typedef struct _PRINTENV_T
 PPRINTENV_T validate_envW(LPCWSTR env);
 
 // printers.c
+BOOL WINAPI LocalFlushPrinter(HANDLE hPrinter, PBYTE pBuf, DWORD cbBuf, PDWORD pcWritten, DWORD cSleep);
+BOOL WINAPI LocalResetPrinter(HANDLE hPrinter, PPRINTER_DEFAULTSW pDefault);
 extern SKIPLIST PrinterList;
 BOOL InitializePrinterList(void);
 HANDLE WINAPI LocalAddPrinter(LPWSTR pName, DWORD Level, LPBYTE pPrinter);

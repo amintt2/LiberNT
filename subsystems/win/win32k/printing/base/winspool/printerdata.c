@@ -70,16 +70,14 @@ LONG WINAPI
 AdvancedDocumentPropertiesA(HWND hWnd, HANDLE hPrinter, PSTR pDeviceName, PDEVMODEA pDevModeOutput, PDEVMODEA pDevModeInput)
 {
     TRACE("AdvancedDocumentPropertiesA(%p, %p, %s, %p, %p)\n", hWnd, hPrinter, pDeviceName, pDevModeOutput, pDevModeInput);
-    UNIMPLEMENTED;
-    return 0;
+    return DocumentPropertiesA(hWnd, hPrinter, pDeviceName, pDevModeOutput, pDevModeInput, DM_IN_BUFFER | DM_IN_PROMPT | DM_OUT_BUFFER) == IDOK;
 }
 
 LONG WINAPI
 AdvancedDocumentPropertiesW(HWND hWnd, HANDLE hPrinter, PWSTR pDeviceName, PDEVMODEW pDevModeOutput, PDEVMODEW pDevModeInput)
 {
     TRACE("AdvancedDocumentPropertiesW(%p, %p, %S, %p, %p)\n", hWnd, hPrinter, pDeviceName, pDevModeOutput, pDevModeInput);
-    UNIMPLEMENTED;
-    return 0;
+    return DocumentPropertiesW(hWnd, hPrinter, pDeviceName, pDevModeOutput, pDevModeInput, DM_IN_BUFFER | DM_IN_PROMPT | DM_OUT_BUFFER) == IDOK;
 }
 
 DWORD WINAPI

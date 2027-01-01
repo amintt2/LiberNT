@@ -1355,6 +1355,25 @@ static const CMVERBMAP g_VerbMap[] =
     { NULL }
 };
 
+/* The menu asks its handlers first, so the verbs of the type are not in it yet */
+BOOL COpenWithMenu::HasDefaultVerb(UINT Flags)
+{
+    PCUITEMID_CHILD Item = (PCUITEMID_CHILD)(LPITEMIDLIST)m_Item;
+    BOOL Found = FALSE;
+    HKEY Keys[16];
+    UINT Count = 0;
+
+    if (!Item)
+        return FALSE;
+    AddFSClassKeysToArray(m_ItemCount, &Item, Keys, &Count);
+    for (UINT i = 0; i < Count; i++)
+    {
+        Found = Found || SHELL_HasDefaultVerb(Keys[i], Flags);
+        RegCloseKey(Keys[i]);
+    }
+    return Found;
+}
+
 HRESULT WINAPI COpenWithMenu::QueryContextMenu(
     HMENU hMenu,
     UINT indexMenu,
@@ -1364,10 +1383,10 @@ HRESULT WINAPI COpenWithMenu::QueryContextMenu(
 {
     TRACE("hMenu %p indexMenu %u idFirst %u idLast %u uFlags %u\n", hMenu, indexMenu, idCmdFirst, idCmdLast, uFlags);
 
-    INT DefaultPos = GetMenuDefaultItem(hMenu, TRUE, 0);
+    const BOOL HasDefault = GetMenuDefaultItem(hMenu, TRUE, 0) != (UINT)-1 || HasDefaultVerb(uFlags);
 
     WCHAR wszName[100];
-    UINT NameId = (DefaultPos == -1 ? IDS_OPEN : IDS_OPEN_WITH);
+    UINT NameId = (HasDefault ? IDS_OPEN_WITH : IDS_OPEN);
     if (!LoadStringW(shell32_hInstance, NameId, wszName, _countof(wszName)))
     {
         ERR("Failed to load string\n");
@@ -1379,7 +1398,7 @@ HRESULT WINAPI COpenWithMenu::QueryContextMenu(
     m_hSubMenu = NULL;
 
     /* We can only be a submenu if we are not the default */
-    if (DefaultPos != -1)
+    if (HasDefault)
     {
         /* Load applications list */
         m_pAppList->Load();
@@ -1419,7 +1438,7 @@ HRESULT WINAPI COpenWithMenu::QueryContextMenu(
     mii.fType = MFT_STRING;
     mii.dwTypeData = (LPWSTR)wszName;
     mii.fState = MFS_ENABLED;
-    if (DefaultPos == -1)
+    if (!HasDefault)
     {
         mii.fState |= MFS_DEFAULT;
         indexMenu = 0;
@@ -1540,6 +1559,12 @@ COpenWithMenu::Initialize(PCIDLIST_ABSOLUTE pidlFolder,
     }
 
     TRACE("szPath %s\n", debugstr_w(m_wszPath));
+
+    m_Item.Free();
+    m_Item.Attach(ILClone(pidlChild));
+    if (!m_Item)
+        return E_OUTOFMEMORY;
+    m_ItemCount = pida->cidl;
 
     LPCWSTR pwszExt = PathFindExtensionW(m_wszPath);
     if (PathIsExeW(pwszExt) || !_wcsicmp(pwszExt, L".lnk"))

@@ -12,3 +12,9 @@
     uuid(d5120aa3-46ba-44c5-822d-ca8092c1fc72)
 ]
 coclass FrameworkInputPane { interface IFrameworkInputPane; }
+
+[
+    threading(both),
+    uuid(aa509086-5ca9-4c25-8f95-589d3c07b48a)
+]
+coclass VirtualDesktopManager { interface IVirtualDesktopManager; }

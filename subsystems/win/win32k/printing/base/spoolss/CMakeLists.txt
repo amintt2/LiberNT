@@ -5,6 +5,7 @@ list(APPEND SOURCE
     ../marshalling.c
     context.c
     forms.c
+    jobattributes.c
     jobs.c
     main.c
     memory.c

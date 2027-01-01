@@ -20,6 +20,17 @@
 #define ROS_GESTURE_SETCONFIG    0x1025
 #define ROS_GESTURE_GETCONFIG    0x1026
 
+#define ROS_POINTER_GETDEVICES   0x1030
+#define ROS_POINTER_GETDEVICE    0x1031
+#define ROS_POINTER_GETCURSOR    0x1032
+#define ROS_POINTER_CREATE       0x1033
+#define ROS_POINTER_DESTROY      0x1034
+#define ROS_POINTER_INJECT       0x1035
+#define ROS_POINTER_SETTARGET    0x1036
+#define ROS_POINTER_CLEARTARGET  0x1037
+#define ROS_POINTER_NOTIFY       0x1038
+#define ROS_POINTER_FAILED       0xFFFFFFFFUL
+
 /* The gestures that a window wants, with the bits of GC_PAN and its flags in the middle */
 #define ROS_GESTURE_ZOOM         0x00000001UL
 #define ROS_GESTURE_PAN_SHIFT    1
@@ -65,5 +76,43 @@ typedef struct _ROS_GESTURE_INFO
     ULONG Sequence;
     ULONG Reserved;
 } ROS_GESTURE_INFO, *PROS_GESTURE_INFO;
+
+typedef struct _ROS_POINTER_DEVICE
+{
+    ULONG Device;
+    ULONG Type;
+    ULONG Monitor;
+    ULONG StartingCursor;
+    ULONG CursorCount;
+    ULONG MaxContacts;
+    ULONG Hardware;
+    WCHAR Product[128];
+} ROS_POINTER_DEVICE, *PROS_POINTER_DEVICE;
+
+/* Orientation is the rotation of a pen */
+typedef struct _ROS_POINTER_CONTACT
+{
+    ULONG Type;
+    ULONG Id;
+    ULONG Flags;
+    LONG X;
+    LONG Y;
+    ULONG Mask;
+    LONG Left;
+    LONG Top;
+    LONG Right;
+    LONG Bottom;
+    ULONG Orientation;
+    ULONG Pressure;
+    ULONG PenFlags;
+    LONG TiltX;
+    LONG TiltY;
+} ROS_POINTER_CONTACT, *PROS_POINTER_CONTACT;
+
+typedef struct _ROS_POINTER_INPUT
+{
+    ULONG Count;
+    ROS_POINTER_CONTACT Contacts[ANYSIZE_ARRAY];
+} ROS_POINTER_INPUT, *PROS_POINTER_INPUT;
 
 DWORD_PTR APIENTRY NtUserCallTwoParam(DWORD_PTR Param1, DWORD_PTR Param2, DWORD Routine);

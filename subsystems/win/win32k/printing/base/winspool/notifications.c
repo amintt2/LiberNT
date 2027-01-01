@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include "waitchange.h"
 
 C_ASSERT(sizeof(WINSPOOL_V2_NOTIFY_OPTIONS) == sizeof(PRINTER_NOTIFY_OPTIONS));
 C_ASSERT(sizeof(WINSPOOL_V2_NOTIFY_OPTIONS_TYPE) == sizeof(PRINTER_NOTIFY_OPTIONS_TYPE));
@@ -255,4 +256,25 @@ FreePrinterNotifyInfo(PPRINTER_NOTIFY_INFO pPrinterNotifyInfo)
 
     midl_user_free(pInfo);
     return TRUE;
+}
+
+DWORD WINAPI
+WaitForPrinterChange(HANDLE hPrinter, DWORD Flags)
+{
+    static const CHANGE_WAIT_ROUTINES Routines = { GetTickCount, WaitForSingleObject, FindNextPrinterChangeNotification };
+    DWORD dwChange;
+    DWORD dwErrorCode;
+    HANDLE hChange;
+
+    TRACE("WaitForPrinterChange(%p, %lx)\n", hPrinter, Flags);
+
+    hChange = FindFirstPrinterChangeNotification(hPrinter, Flags, 0, NULL);
+    if (hChange == INVALID_HANDLE_VALUE)
+        return 0;
+
+    dwErrorCode = WaitForChangeOrTimeout(&Routines, hChange, &dwChange);
+    FindClosePrinterChangeNotification(hChange);
+
+    SetLastError(dwErrorCode);
+    return dwChange;
 }
