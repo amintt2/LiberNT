@@ -1,0 +1,44 @@
+/*
+ * PROJECT:     LiberNT IF Monitor DLL
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     English strings of the http context
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_HTTP_ADD "Adds a configuration entry to a table.\n"
+    IDS_HTTP_DELETE "Deletes a configuration entry from a table.\n"
+    IDS_HTTP_SHOW "Displays information.\n"
+    IDS_HTTP_ADD_IPLISTEN "Adds an IP address to the IP listen list.\n"
+    IDS_HTTP_ADD_IPLISTEN_USAGE "\nUsage: %1!s! [ipaddress=]<IP address>\n\n\
+Parameters:\n\n\
+      Tag            Value\n\
+      ipaddress    - The IPv4 address to add to the IP listen list.\n\
+                     0.0.0.0 stands for every IPv4 address.\n\n\
+Remarks: HTTP servers accept connections only on the addresses in the list.\n\
+         An empty list stands for every address. Ports that are already open\n\
+         keep their addresses until they are closed.\n\n\
+Example:\n\n\
+       %1!s! ipaddress=192.0.2.10\n\n"
+    IDS_HTTP_DELETE_IPLISTEN "Deletes an IP address from the IP listen list.\n"
+    IDS_HTTP_DELETE_IPLISTEN_USAGE "\nUsage: %1!s! [ipaddress=]<IP address>\n\n\
+Parameters:\n\n\
+      Tag            Value\n\
+      ipaddress    - The IP address to delete from the IP listen list.\n\n\
+Example:\n\n\
+       %1!s! ipaddress=192.0.2.10\n\n"
+    IDS_HTTP_SHOW_IPLISTEN "Displays the IP addresses in the IP listen list.\n"
+    IDS_HTTP_SHOW_IPLISTEN_USAGE "\nUsage: %1!s!\n\n\
+Remarks: Displays the IP addresses in the IP listen list.\n\n"
+    IDS_HTTP_LIST_HEADER "\nIP addresses present in the IP listen list:\n\
+-------------------------------------------\n\n"
+    IDS_HTTP_LIST_ROW "    %1!s!\n"
+    IDS_HTTP_ADDED "\nIP address successfully added\n\n"
+    IDS_HTTP_DELETED "\nIP address successfully deleted\n\n"
+    IDS_HTTP_ADD_FAILED "\nIP address add failed, Error: %1!u!\n"
+    IDS_HTTP_DELETE_FAILED "\nIP address delete failed, Error: %1!u!\n"
+    IDS_HTTP_BAD_ADDRESS "\n%1!s! is not an IP address.\n\n"
+END

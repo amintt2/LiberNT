@@ -32,6 +32,8 @@ InitHelperDll(
         dwError = RegisterWinsockHelper();
     if (dwError == ERROR_SUCCESS)
         dwError = RegisterWlanHelper();
+    if (dwError == ERROR_SUCCESS)
+        dwError = RegisterHttpHelper();
 
     return dwError;
 }
