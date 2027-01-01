@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     COM calls inside a process never go to another process that owns a pipe of the same name
+ * PURPOSE:     COM calls go only to the process of the object, whoever else owns a pipe of the same name
  * COPYRIGHT:   Copyright 2027 LiberNT
  */
 
@@ -329,6 +329,114 @@ TestAdded(VOID)
     CoUninitialize();
 }
 
+/* Exit codes of a calling process, a failed call ends with its HRESULT */
+#define CALLER_FAILED 1
+
+/* Another process: calls the object whose marshalled form is on the command line */
+static INT
+RunCaller(PCSTR Text)
+{
+    LARGE_INTEGER Zero = { { 0 } };
+    IPersist *Proxy = NULL;
+    IStream *Stream;
+    HRESULT Result;
+    CLSID Class;
+    UINT Byte;
+
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Stream)))
+        return CALLER_FAILED;
+    for (; sscanf(Text, "%2x", &Byte) == 1; Text += 2)
+        IStream_Write(Stream, &Byte, 1, NULL);
+    IStream_Seek(Stream, Zero, STREAM_SEEK_SET, NULL);
+    if (FAILED(CoUnmarshalInterface(Stream, &IID_IPersist, (void **)&Proxy)))
+        return CALLER_FAILED;
+    Result = IPersist_GetClassID(Proxy, &Class);
+    if (Result == S_OK && !IsEqualCLSID(&Class, &TestClass))
+        Result = E_UNEXPECTED;
+    IPersist_Release(Proxy);
+    IStream_Release(Stream);
+    CoUninitialize();
+    return Result;
+}
+
+static HRESULT
+CallFromProcess(VOID)
+{
+    STARTUPINFOA Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+    CHAR CommandLine[MAX_PATH + 1100];
+    HGLOBAL Memory;
+    IStream *Stream;
+    HRESULT Result;
+    STATSTG Stat;
+    PSTR *Arguments;
+    PBYTE Data;
+    DWORD Code = CALLER_FAILED;
+    ULONG Index, Used;
+
+    Result = CreateStreamOnHGlobal(NULL, TRUE, &Stream);
+    if (FAILED(Result))
+        return Result;
+    Result = CoMarshalInterface(Stream, &IID_IPersist, (IUnknown *)&Object, MSHCTX_LOCAL, NULL, MSHLFLAGS_NORMAL);
+    ok(Result == S_OK, "marshalling: 0x%lx\n", Result);
+    IStream_Stat(Stream, &Stat, STATFLAG_NONAME);
+    if (FAILED(Result) || Stat.cbSize.LowPart > 512)
+    {
+        IStream_Release(Stream);
+        return E_FAIL;
+    }
+    winetest_get_mainargs(&Arguments);
+    Used = sprintf(CommandLine, "\"%s\" PipeOwner caller ", Arguments[0]);
+    GetHGlobalFromStream(Stream, &Memory);
+    Data = GlobalLock(Memory);
+    for (Index = 0; Index < Stat.cbSize.LowPart; Index++)
+        Used += sprintf(CommandLine + Used, "%02x", Data[Index]);
+    GlobalUnlock(Memory);
+    IStream_Release(Stream);
+
+    if (!CreateProcessA(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process))
+    {
+        ok(0, "CreateProcess failed: %lu\n", GetLastError());
+        return E_FAIL;
+    }
+    ok(WaitForSingleObject(Process.hProcess, 2 * GUARD_MS) == WAIT_OBJECT_0, "the calling process does not end\n");
+    GetExitCodeProcess(Process.hProcess, &Code);
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+    return Code;
+}
+
+/* As above, but the calls come from other processes */
+static VOID
+TestRemote(VOID)
+{
+    HANDLE Owner, Stop;
+    HRESULT Result;
+
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    Result = CallFromProcess();
+    ok(Result == S_OK, "before the other process: 0x%lx\n", Result);
+    Owner = StartOwner(&Stop);
+    if (Owner)
+    {
+        /* This one takes the instance that already listens, the next one gets the foreign one */
+        Result = CallFromProcess();
+        ok(Result == S_OK, "first call: 0x%lx\n", Result);
+        Result = CallFromProcess();
+        /* The release of the first proxy can have met the foreign instance already */
+        ok(Result == E_ACCESSDENIED || Result == S_OK, "second call: 0x%lx\n", Result);
+        Result = CallFromProcess();
+        ok(Result == E_ACCESSDENIED || Result == S_OK, "third call: 0x%lx\n", Result);
+        CheckOwner(Owner, OWNER_CONNECTED);
+        Result = CallFromProcess();
+        ok(Result == S_OK, "after the other process: 0x%lx\n", Result);
+        SetEvent(Stop);
+        CloseHandle(Stop);
+    }
+    CoUninitialize();
+}
+
 /* A client of a dead process with the same ID still holds its end of the pipe */
 static VOID
 TestLeftover(VOID)
@@ -395,7 +503,7 @@ TestApartments(VOID)
 
 START_TEST(PipeOwner)
 {
-    static const PCSTR Roles[] = { "squatted", "added", "leftover" };
+    static const PCSTR Roles[] = { "squatted", "added", "leftover", "remote" };
     STARTUPINFOA Startup = { sizeof(Startup) };
     PROCESS_INFORMATION Process;
     CHAR Name[MAX_PATH + 64];
@@ -407,6 +515,8 @@ START_TEST(PipeOwner)
     if (Count >= 6 && !strcmp(Arguments[2], "owner"))
         ExitProcess(RunOwner(strtoul(Arguments[3], NULL, 10), (HANDLE)(ULONG_PTR)strtoul(Arguments[4], NULL, 10),
                              (HANDLE)(ULONG_PTR)strtoul(Arguments[5], NULL, 10)));
+    if (Count >= 4 && !strcmp(Arguments[2], "caller"))
+        ExitProcess(RunCaller(Arguments[3]));
     if (Count >= 3)
     {
         if (!strcmp(Arguments[2], Roles[0]))
@@ -415,6 +525,8 @@ START_TEST(PipeOwner)
             TestAdded();
         else if (!strcmp(Arguments[2], Roles[2]))
             TestLeftover();
+        else if (!strcmp(Arguments[2], Roles[3]))
+            TestRemote();
         return;
     }
 
