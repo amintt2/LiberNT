@@ -1516,8 +1516,18 @@ static HRESULT WINAPI ClientRpcChannelBuffer_GetBuffer(LPRPCCHANNELBUFFER iface,
             message_state->target_tid = apt->tid;
 #ifdef __LIBERNT__
             message_state->target_oxid = apartment_getoxid(apt);
-            /* When this fails the call keeps the older context and at worst refuses a handle */
-            set_call_channel(&message_state->params.chan, TRUE);
+            hr = set_call_channel(&message_state->params.chan, TRUE);
+            if (FAILED(hr))
+            {
+                IRpcStubBuffer_Release(message_state->params.stub);
+                IRpcChannelBuffer_Release(message_state->params.chan);
+                apartment_release(apt);
+                free(channel_hook_data);
+                free(message_state);
+                free(cif);
+                msg->RpcInterfaceInformation = NULL;
+                return hr;
+            }
 #endif
             /* we assume later on that this being non-NULL is the indicator that
              * means call directly instead of going through RPC runtime */

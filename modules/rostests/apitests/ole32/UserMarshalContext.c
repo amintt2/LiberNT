@@ -21,6 +21,7 @@ unsigned char * __RPC_USER HMETAFILEPICT_UserUnmarshal(ULONG *, unsigned char *,
 
 #define CHILD_GOOD 77
 #define OBJREF_LIMIT 512
+#define ANSWER '!'
 
 static const CHAR Text[] = "the data of the object";
 
@@ -145,19 +146,26 @@ static HRESULT STDMETHODCALLTYPE Data_GetData(IDataObject *This, FORMATETC *Form
     return Medium->hGlobal ? S_OK : E_OUTOFMEMORY;
 }
 
-static HRESULT STDMETHODCALLTYPE Data_GetDataHere(IDataObject *This, FORMATETC *Format, STGMEDIUM *Medium) { return E_NOTIMPL; }
-static HRESULT STDMETHODCALLTYPE Data_QueryGetData(IDataObject *This, FORMATETC *Format) { return E_NOTIMPL; }
-static HRESULT STDMETHODCALLTYPE Data_GetCanonicalFormatEtc(IDataObject *This, FORMATETC *In, FORMATETC *Out) { return E_NOTIMPL; }
-
-static HRESULT STDMETHODCALLTYPE Data_SetData(IDataObject *This, FORMATETC *Format, STGMEDIUM *Medium, BOOL Release)
+/* The medium comes from the client and goes back to it */
+static HRESULT STDMETHODCALLTYPE Data_GetDataHere(IDataObject *This, FORMATETC *Format, STGMEDIUM *Medium)
 {
     TEST_OBJECT *Object = CONTAINING_RECORD(This, TEST_OBJECT, IDataObject_iface);
+    PCHAR Data;
 
     Object->Taken = Medium->hGlobal;
     Object->GoodData = Medium->tymed == TYMED_HGLOBAL && HasText(Medium->hGlobal);
+    if (!Object->GoodData)
+        return DV_E_TYMED;
+    Data = GlobalLock(Medium->hGlobal);
+    Data[0] = ANSWER;
+    GlobalUnlock(Medium->hGlobal);
     return S_OK;
 }
 
+static HRESULT STDMETHODCALLTYPE Data_QueryGetData(IDataObject *This, FORMATETC *Format) { return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE Data_GetCanonicalFormatEtc(IDataObject *This, FORMATETC *In, FORMATETC *Out) { return E_NOTIMPL; }
+
+static HRESULT STDMETHODCALLTYPE Data_SetData(IDataObject *This, FORMATETC *Format, STGMEDIUM *Medium, BOOL Release) { return E_NOTIMPL; }
 static HRESULT STDMETHODCALLTYPE Data_EnumFormatEtc(IDataObject *This, DWORD Direction, IEnumFORMATETC **Enum) { return E_NOTIMPL; }
 static HRESULT STDMETHODCALLTYPE Data_DAdvise(IDataObject *This, FORMATETC *Format, DWORD Flags, IAdviseSink *Sink, DWORD *Connection) { return E_NOTIMPL; }
 static HRESULT STDMETHODCALLTYPE Data_DUnadvise(IDataObject *This, DWORD Connection) { return E_NOTIMPL; }
@@ -180,6 +188,7 @@ UseObject(
     STGMEDIUM Medium = { 0 };
     IDataObject *Proxy = NULL;
     DWORD Error = 0;
+    PCHAR Data;
 
     *Got = *Sent = NULL;
     if (FAILED(CoUnmarshalInterface(Stream, &IID_IDataObject, (void **)&Proxy)))
@@ -197,11 +206,22 @@ UseObject(
         Medium.tymed = TYMED_HGLOBAL;
         Medium.pUnkForRelease = NULL;
         Medium.hGlobal = *Sent = MakeText();
-        if (FAILED(IDataObject_SetData(Proxy, &Format, &Medium, FALSE)))
+        if (FAILED(IDataObject_GetDataHere(Proxy, &Format, &Medium)))
+        {
             Error = 4;
-        else if (!HasText(Medium.hGlobal))
-            Error = 5;
-        ReleaseStgMedium(&Medium);
+        }
+        else
+        {
+            Data = Medium.hGlobal ? GlobalLock(Medium.hGlobal) : NULL;
+            if (!Data || Data[0] != ANSWER || memcmp(Data + 1, Text + 1, sizeof(Text) - 1))
+                Error = 5;
+            if (Data)
+                GlobalUnlock(Medium.hGlobal);
+            /* From another process the answer is a copy */
+            if (Medium.hGlobal && Medium.hGlobal != *Sent)
+                GlobalFree(Medium.hGlobal);
+        }
+        GlobalFree(*Sent);
     }
     IDataObject_Release(Proxy);
     return Error;
@@ -258,7 +278,30 @@ Marshal(TEST_OBJECT *Object, DWORD Context, DWORD Flags)
 }
 
 static VOID
-CallFromThread(TEST_OBJECT *Object, DWORD Model, const char *What)
+Rewind(IStream *Stream)
+{
+    LARGE_INTEGER Zero = { { 0 } };
+
+    IStream_Seek(Stream, Zero, STREAM_SEEK_SET, NULL);
+}
+
+/* Which interface of which object: behind the signature, the flags, the IID and the first fields of a standard reference */
+static BOOL
+GetIpid(IStream *Stream, GUID *Ipid)
+{
+    BYTE Data[64];
+    ULONG Size = 0;
+    HRESULT Result = IStream_Read(Stream, Data, sizeof(Data), &Size);
+
+    Rewind(Stream);
+    if (FAILED(Result) || Size != sizeof(Data) || *(DWORD *)Data != 0x574f454d || *(DWORD *)&Data[4] != 1)
+        return FALSE;
+    memcpy(Ipid, &Data[48], sizeof(*Ipid));
+    return TRUE;
+}
+
+static VOID
+CallFromThread(TEST_OBJECT *Object, IStream *Stream, DWORD Model, const char *What)
 {
     THREAD_CALL *Call;
     HANDLE Thread;
@@ -270,12 +313,9 @@ CallFromThread(TEST_OBJECT *Object, DWORD Model, const char *What)
         return;
     Call->Model = Model;
     Call->Error = 99;
-    Call->Stream = Marshal(Object, MSHCTX_INPROC, MSHLFLAGS_NORMAL);
-    if (!Call->Stream)
-    {
-        HeapFree(GetProcessHeap(), 0, Call);
-        return;
-    }
+    Call->Stream = Stream;
+    IStream_AddRef(Stream);
+    Rewind(Stream);
     Object->Given = Object->Taken = NULL;
     Object->GoodData = FALSE;
     Thread = CreateThread(NULL, 0, ClientThread, Call, 0, NULL);
@@ -298,22 +338,18 @@ CallFromThread(TEST_OBJECT *Object, DWORD Model, const char *What)
 }
 
 static VOID
-CallFromProcess(TEST_OBJECT *Object, const char *What)
+CallFromProcess(TEST_OBJECT *Object, IStream *Stream, const char *What)
 {
     CHAR CommandLine[MAX_PATH + 64 + 2 * OBJREF_LIMIT], Program[MAX_PATH];
     STARTUPINFOA Startup = { sizeof(Startup) };
     PROCESS_INFORMATION Process;
     BYTE Data[OBJREF_LIMIT];
     ULONG Size = 0, Used, Index;
-    LARGE_INTEGER Zero = { { 0 } };
     DWORD Code = 0;
-    IStream *Stream;
     HRESULT Result;
     BOOL Created;
 
-    Stream = Marshal(Object, MSHCTX_LOCAL, MSHLFLAGS_TABLESTRONG);
-    if (!Stream)
-        return;
+    Rewind(Stream);
     Object->Taken = NULL;
     Object->GoodData = FALSE;
 
@@ -343,9 +379,6 @@ CallFromProcess(TEST_OBJECT *Object, const char *What)
             CloseHandle(Process.hProcess);
         }
     }
-    IStream_Seek(Stream, Zero, STREAM_SEEK_SET, NULL);
-    CoReleaseMarshalData(Stream);
-    IStream_Release(Stream);
 }
 
 static DWORD
@@ -375,25 +408,57 @@ Child(const CHAR *Hex)
     return Error ? Error : CHILD_GOOD;
 }
 
-/* The interface keeps the context of its first marshalling, each call has its own */
+static VOID
+Forget(IStream *Stream)
+{
+    HRESULT Result;
+
+    Rewind(Stream);
+    Result = CoReleaseMarshalData(Stream);
+    ok(Result == S_OK, "CoReleaseMarshalData: 0x%lx\n", Result);
+    IStream_Release(Stream);
+}
+
+/* Both references are for the same interface, which keeps the context of the first one. Each call has its own. */
+static VOID
+TestOrder(BOOL ProcessFirst, DWORD OtherModel, const char *What)
+{
+    TEST_OBJECT Object = { { &DataVtbl } };
+    IStream *First, *Second, *Inside, *Outside;
+    GUID FirstIpid, SecondIpid;
+
+    First = Marshal(&Object, ProcessFirst ? MSHCTX_LOCAL : MSHCTX_INPROC, MSHLFLAGS_TABLESTRONG);
+    if (!First)
+        return;
+    Second = Marshal(&Object, ProcessFirst ? MSHCTX_INPROC : MSHCTX_LOCAL, MSHLFLAGS_TABLESTRONG);
+    if (Second)
+    {
+        ok(GetIpid(First, &FirstIpid) && GetIpid(Second, &SecondIpid) && IsEqualGUID(&FirstIpid, &SecondIpid),
+           "%s: the references are not for the same interface\n", What);
+        Inside = ProcessFirst ? Second : First;
+        Outside = ProcessFirst ? First : Second;
+        if (ProcessFirst)
+            CallFromProcess(&Object, Outside, What);
+        CallFromThread(&Object, Inside, OtherModel, What);
+        CallFromProcess(&Object, Outside, What);
+        CallFromThread(&Object, Inside, OtherModel, What);
+        Forget(Second);
+    }
+    Forget(First);
+    CoDisconnectObject((IUnknown *)&Object.IDataObject_iface, 0);
+}
+
 static VOID
 TestCalls(DWORD Model, DWORD OtherModel, const char *What)
 {
-    TEST_OBJECT First = { { &DataVtbl } }, Second = { { &DataVtbl } };
     HRESULT Result;
 
     Result = CoInitializeEx(NULL, Model);
     ok(Result == S_OK, "CoInitializeEx: 0x%lx\n", Result);
     if (FAILED(Result))
         return;
-    CallFromThread(&First, OtherModel, What);
-    CallFromProcess(&First, What);
-    CallFromThread(&First, OtherModel, What);
-
-    CallFromProcess(&Second, What);
-    CallFromThread(&Second, OtherModel, What);
-    CoDisconnectObject((IUnknown *)&First.IDataObject_iface, 0);
-    CoDisconnectObject((IUnknown *)&Second.IDataObject_iface, 0);
+    TestOrder(FALSE, OtherModel, What);
+    TestOrder(TRUE, OtherModel, What);
     CoUninitialize();
 }
 
