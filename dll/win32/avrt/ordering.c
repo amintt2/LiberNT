@@ -59,6 +59,7 @@ typedef struct _ORDER_CONTEXT
     struct _ORDER_CONTEXT *Next;
     ORDER_INSTANCE Instance;
     ORDER_GROUP *Group;
+    HANDLE Section;
     HANDLE Lock;
     HANDLE Alive;
     HANDLE Run;
@@ -83,6 +84,7 @@ typedef struct _ORDER_SERVER
 {
     ORDER_INSTANCE Instance;
     ORDER_GROUP *Group;
+    HANDLE Section;
     HANDLE Directory;
     HANDLE Lock;
     HANDLE Alive;
@@ -242,6 +244,7 @@ static VOID
 OrderFreeContext(
     _In_ ORDER_CONTEXT *Context)
 {
+    OrderClose(Context->Section);
     OrderClose(Context->Run);
     OrderClose(Context->Arrived);
     OrderClose(Context->Lock);
@@ -490,6 +493,7 @@ OrderFreeServer(
     for (Index = 0; Index < MAX_MEMBERS; Index++)
         OrderCloseServerSlot(&Server->Slots[Index]);
     OrderClose(Server->Timer);
+    OrderClose(Server->Section);
     OrderClose(Server->Directory);
     OrderClose(Server->Lock);
     OrderClose(Server->Alive);
@@ -546,12 +550,14 @@ OrderServerThread(
     return 0;
 }
 
+/* A section loses its name with its last handle, also while views exist, so the creator gets the handle. */
 static ORDER_GROUP *
 OrderMapGroup(
     _In_ const ORDER_INSTANCE *Instance,
-    _In_ BOOL Create)
+    _Out_opt_ HANDLE *NewSection)
 {
     WCHAR Name[OBJECT_NAME_LENGTH];
+    BOOL Create = NewSection != NULL;
     ORDER_GROUP *Group;
     HANDLE Section;
 
@@ -570,7 +576,10 @@ OrderMapGroup(
     }
 
     Group = MapViewOfFile(Section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(*Group));
-    CloseHandle(Section);
+    if (Create && Group != NULL)
+        *NewSection = Section;
+    else
+        CloseHandle(Section);
     return Group;
 }
 
@@ -619,7 +628,8 @@ OrderStartServer(
         return ERROR_NOT_ENOUGH_MEMORY;
 
     Server->Instance = Context->Instance;
-    Server->Group = OrderMapGroup(&Context->Instance, FALSE);
+    Server->Group = OrderMapGroup(&Context->Instance, NULL);
+    Server->Section = OrderDuplicate(Context->Section);
     Server->Directory = OrderDuplicate(Directory);
     Server->Lock = OrderDuplicate(Context->Lock);
     Server->Alive = OrderDuplicate(Context->Alive);
@@ -629,8 +639,8 @@ OrderStartServer(
         Server->Timer = CreateWaitableTimerW(NULL, FALSE, NULL);
     Start.Server = Server;
     Start.Ready = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (Server->Group != NULL && Server->Directory != NULL && Server->Lock != NULL && Server->Alive != NULL &&
-        Server->Stop != NULL && Server->Timer != NULL && Start.Ready != NULL)
+    if (Server->Group != NULL && Server->Section != NULL && Server->Directory != NULL && Server->Lock != NULL &&
+        Server->Alive != NULL && Server->Stop != NULL && Server->Timer != NULL && Start.Ready != NULL)
     {
         Context->Server = CreateThread(NULL, 0, OrderServerThread, &Start, 0, NULL);
     }
@@ -701,7 +711,7 @@ AvRtCreateThreadOrderingGroupExW(
         {
             NewContext->Instance.Number = InterlockedIncrement(&LastInstance);
         } while (NewContext->Instance.Number == 0);
-        NewContext->Group = OrderMapGroup(&NewContext->Instance, TRUE);
+        NewContext->Group = OrderMapGroup(&NewContext->Instance, &NewContext->Section);
     } while (NewContext->Group == NULL && GetLastError() == ERROR_ALREADY_EXISTS);
     if (NewContext->Group == NULL || !OrderOpenMutexes(NewContext) ||
         (NewContext->Stop = CreateEventW(NULL, TRUE, FALSE, NULL)) == NULL)
@@ -821,7 +831,7 @@ AvRtJoinThreadOrderingGroup(
         goto Cleanup;
     }
 
-    NewContext->Group = OrderMapGroup(&NewContext->Instance, FALSE);
+    NewContext->Group = OrderMapGroup(&NewContext->Instance, NULL);
     if (NewContext->Group == NULL || !OrderOpenMutexes(NewContext))
     {
         Error = GetLastError();
