@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s on desinstallitud. Need kaustad on alles. Valige, millised prügikasti teisaldada."
     IDS_APPS_RECYCLE "&Teisalda prügikasti"
     IDS_APPS_KEEP "&Jäta kõik alles"
+    IDS_APPS_KEPT "Neid kaustu ei teisaldatud prügikasti. Nendest ei kustutatud midagi:\n%s"
     IDS_RUNAS_VERB "Käivita kasutajana..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Kohalik ketas"

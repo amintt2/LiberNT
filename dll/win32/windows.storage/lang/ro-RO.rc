@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s a fost dezinstalat. Aceste foldere există încă. Alegeți-le pe cele de mutat în Coșul de reciclare."
     IDS_APPS_RECYCLE "&Mutare în Coșul de reciclare"
     IDS_APPS_KEEP "&Păstrează tot"
+    IDS_APPS_KEPT "Aceste foldere nu au fost mutate în Coșul de reciclare. Nu s-a șters nimic din ele:\n%s"
     IDS_RUNAS_VERB "Executare ca…"
     IDS_SYSTEMFOLDER "Folder de sistem"
     IDS_DRIVE_FIXED "Disc local"

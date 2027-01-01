@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s はアンインストールされました。次のフォルダーが残っています。ごみ箱に移動するものを選んでください。"
     IDS_APPS_RECYCLE "ごみ箱に移動(&M)"
     IDS_APPS_KEEP "すべて残す(&K)"
+    IDS_APPS_KEPT "次のフォルダーはごみ箱に移動されませんでした。中身は何も削除されていません:\n%s"
     IDS_RUNAS_VERB "別のユーザーとして実行..."
     IDS_SYSTEMFOLDER "システムフォルダー"
     IDS_DRIVE_FIXED "ローカル ディスク"

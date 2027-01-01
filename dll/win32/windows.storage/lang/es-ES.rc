@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s se ha desinstalado. Estas carpetas siguen ahí. Elija las que desea mover a la papelera de reciclaje."
     IDS_APPS_RECYCLE "&Mover a la papelera"
     IDS_APPS_KEEP "&Conservar todo"
+    IDS_APPS_KEPT "Estas carpetas no se han movido a la papelera. No se ha borrado nada de ellas:\n%s"
     IDS_RUNAS_VERB "Ejecutar como..."
     IDS_SYSTEMFOLDER "Carpeta del Sistema"
     IDS_DRIVE_FIXED "Disco local"

@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s s'ha desinstal·lat. Aquestes carpetes encara hi són. Trieu les que voleu moure a la paperera."
     IDS_APPS_RECYCLE "&Mou a la paperera"
     IDS_APPS_KEEP "&Conserva-ho tot"
+    IDS_APPS_KEPT "Aquestes carpetes no s'han mogut a la paperera. No s'hi ha suprimit res:\n%s"
     IDS_RUNAS_VERB "Run as..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Local Disk"

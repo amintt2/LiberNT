@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s wurde deinstalliert. Diese Ordner sind noch vorhanden. Wählen Sie aus, welche in den Papierkorb verschoben werden."
     IDS_APPS_RECYCLE "In den &Papierkorb verschieben"
     IDS_APPS_KEEP "&Alles behalten"
+    IDS_APPS_KEPT "Diese Ordner wurden nicht in den Papierkorb verschoben. Darin wurde nichts gelöscht:\n%s"
     IDS_RUNAS_VERB "Ausführen als..."
     IDS_SYSTEMFOLDER "Systemordner"
     IDS_DRIVE_FIXED "Lokaler Datenträger"

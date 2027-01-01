@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "Програму %s видалено. Ці папки залишилися. Виберіть, які перемістити до кошика."
     IDS_APPS_RECYCLE "&Перемістити до кошика"
     IDS_APPS_KEEP "&Залишити все"
+    IDS_APPS_KEPT "Ці папки не переміщено до кошика. Нічого в них не видалено:\n%s"
     IDS_RUNAS_VERB "Запустити як..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Локальний диск"

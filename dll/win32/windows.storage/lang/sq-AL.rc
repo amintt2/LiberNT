@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s u çinstalua. Këto dosje ekzistojnë ende. Zgjidhni ato që do të zhvendosen në kosh."
     IDS_APPS_RECYCLE "&Zhvendos në kosh"
     IDS_APPS_KEEP "&Mbaj gjithçka"
+    IDS_APPS_KEPT "Këto dosje nuk u zhvendosën në kosh. Asgjë në to nuk u fshi:\n%s"
     IDS_RUNAS_VERB "Ekzekuto Si..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Disku Vendorë"

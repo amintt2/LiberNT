@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "Aplikácia %s je odinštalovaná. Tieto priečinky stále existujú. Vyberte tie, ktoré sa majú presunúť do koša."
     IDS_APPS_RECYCLE "&Presunúť do koša"
     IDS_APPS_KEEP "&Ponechať všetko"
+    IDS_APPS_KEPT "Tieto priečinky neboli presunuté do koša. Nič v nich nebolo odstránené:\n%s"
     IDS_RUNAS_VERB "Spustiť ako..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Lokálny disk"

@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s is uninstalled. These folders are still there. Choose the ones to move to the Recycle Bin."
     IDS_APPS_RECYCLE "&Move to Recycle Bin"
     IDS_APPS_KEEP "&Keep everything"
+    IDS_APPS_KEPT "These folders were not moved to the Recycle Bin. Nothing in them was deleted:\n%s"
     IDS_RUNAS_VERB "Run as..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Local Disk"

@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s telah dihapus. Folder ini masih ada. Pilih yang akan dipindahkan ke Keranjang Sampah."
     IDS_APPS_RECYCLE "&Pindahkan ke Keranjang Sampah"
     IDS_APPS_KEEP "&Simpan semua"
+    IDS_APPS_KEPT "Folder ini tidak dipindahkan ke Keranjang Sampah. Tidak ada isinya yang dihapus:\n%s"
     IDS_RUNAS_VERB "Jalankan sebagai..."
     IDS_SYSTEMFOLDER "Folder Sistem"
     IDS_DRIVE_FIXED "Disk Lokal"

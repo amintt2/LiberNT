@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s desinstalatu da. Karpeta hauek hor daude oraindik. Aukeratu zakarrontzira eraman nahi dituzunak."
     IDS_APPS_RECYCLE "&Eraman zakarrontzira"
     IDS_APPS_KEEP "&Mantendu dena"
+    IDS_APPS_KEPT "Karpeta hauek ez dira zakarrontzira eraman. Ez da ezer ezabatu haietan:\n%s"
     IDS_RUNAS_VERB "Exekutatu honela..."
     IDS_SYSTEMFOLDER "Sistemako Karpeta"
     IDS_DRIVE_FIXED "Disko lokala"

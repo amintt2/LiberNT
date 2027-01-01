@@ -480,6 +480,7 @@
 #define IDS_APPS_LEFTOVERS       4628
 #define IDS_APPS_RECYCLE         4629
 #define IDS_APPS_KEEP            4630
+#define IDS_APPS_KEPT            4637
 
 /* Properties dialog */
 #define IDD_FILE_PROPERTIES        8

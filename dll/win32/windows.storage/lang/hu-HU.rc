@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "A(z) %s eltávolítva. Ezek a mappák még megvannak. Válassza ki a Lomtárba helyezendőket."
     IDS_APPS_RECYCLE "Áthelyezés a &Lomtárba"
     IDS_APPS_KEEP "&Minden megtartása"
+    IDS_APPS_KEPT "Ezek a mappák nem kerültek a Lomtárba. Semmi sem törlődött belőlük:\n%s"
     IDS_RUNAS_VERB "Futtatás mint..."
     IDS_SYSTEMFOLDER "Rendszermappa"
     IDS_DRIVE_FIXED "Helyi lemez"

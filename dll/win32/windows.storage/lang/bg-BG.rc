@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s е деинсталирано. Тези папки все още съществуват. Изберете кои да се преместят в кошчето."
     IDS_APPS_RECYCLE "&Преместване в кошчето"
     IDS_APPS_KEEP "&Запазване на всички"
+    IDS_APPS_KEPT "Тези папки не бяха преместени в кошчето. Нищо в тях не е изтрито:\n%s"
     IDS_RUNAS_VERB "Изпълняване като..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Местен диск"

@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s on poistettu. Nämä kansiot ovat vielä jäljellä. Valitse roskakoriin siirrettävät."
     IDS_APPS_RECYCLE "&Siirrä roskakoriin"
     IDS_APPS_KEEP "&Säilytä kaikki"
+    IDS_APPS_KEPT "Näitä kansioita ei siirretty roskakoriin. Niistä ei poistettu mitään:\n%s"
     IDS_RUNAS_VERB "Run as..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Local Disk"

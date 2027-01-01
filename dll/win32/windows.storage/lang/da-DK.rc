@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s er afinstalleret. Disse mapper findes stadig. Vælg dem, der skal flyttes til papirkurven."
     IDS_APPS_RECYCLE "&Flyt til papirkurv"
     IDS_APPS_KEEP "&Behold alt"
+    IDS_APPS_KEPT "Disse mapper blev ikke flyttet til papirkurven. Intet i dem er slettet:\n%s"
     IDS_RUNAS_VERB "Run as..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Local Disk"

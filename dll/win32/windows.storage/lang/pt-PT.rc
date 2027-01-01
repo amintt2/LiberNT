@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s foi desinstalado. Estas pastas ainda existem. Escolha as que devem ir para a Reciclagem."
     IDS_APPS_RECYCLE "&Mover para a Reciclagem"
     IDS_APPS_KEEP "Manter &tudo"
+    IDS_APPS_KEPT "Estas pastas não foram movidas para a Reciclagem. Nada nelas foi eliminado:\n%s"
     IDS_RUNAS_VERB "Executar como..."
     IDS_SYSTEMFOLDER "Pasta de sistema"
     IDS_DRIVE_FIXED "Disco Local"

@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s 已卸载。以下文件夹仍然存在。请选择要移到回收站的文件夹。"
     IDS_APPS_RECYCLE "移到回收站(&M)"
     IDS_APPS_KEEP "全部保留(&K)"
+    IDS_APPS_KEPT "这些文件夹未移到回收站。其中的内容均未删除:\n%s"
     IDS_RUNAS_VERB "运行方式..."
     IDS_SYSTEMFOLDER "系统文件夹"
     IDS_DRIVE_FIXED "本地磁盘"

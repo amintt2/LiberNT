@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "Aplikace %s je odinstalována. Tyto složky stále existují. Vyberte ty, které chcete přesunout do koše."
     IDS_APPS_RECYCLE "&Přesunout do koše"
     IDS_APPS_KEEP "&Ponechat vše"
+    IDS_APPS_KEPT "Tyto složky nebyly přesunuty do koše. Nic v nich nebylo odstraněno:\n%s"
     IDS_RUNAS_VERB "Spustit jako..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Místní disk"

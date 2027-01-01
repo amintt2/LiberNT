@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s is verwijderd. Deze mappen bestaan nog. Kies welke naar de Prullenbak gaan."
     IDS_APPS_RECYCLE "&Naar Prullenbak verplaatsen"
     IDS_APPS_KEEP "&Alles behouden"
+    IDS_APPS_KEPT "Deze mappen zijn niet naar de Prullenbak verplaatst. Er is niets uit verwijderd:\n%s"
     IDS_RUNAS_VERB "Run as..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Local Disk"

@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s kaldırıldı. Bu klasörler hâlâ duruyor. Geri Dönüşüm Kutusu'na taşınacakları seçin."
     IDS_APPS_RECYCLE "&Geri Dönüşüm Kutusu'na taşı"
     IDS_APPS_KEEP "&Tümünü koru"
+    IDS_APPS_KEPT "Bu klasörler Geri Dönüşüm Kutusu'na taşınmadı. İçlerinden hiçbir şey silinmedi:\n%s"
     IDS_RUNAS_VERB "Birlikte Aç..."
     IDS_SYSTEMFOLDER "Sistem Dizini"
     IDS_DRIVE_FIXED "Yerel Disk"

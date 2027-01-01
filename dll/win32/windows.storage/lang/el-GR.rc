@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "Το %s καταργήθηκε. Αυτοί οι φάκελοι υπάρχουν ακόμα. Επιλέξτε ποιοι θα μετακινηθούν στον Κάδο Ανακύκλωσης."
     IDS_APPS_RECYCLE "&Μετακίνηση στον Κάδο Ανακύκλωσης"
     IDS_APPS_KEEP "&Διατήρηση όλων"
+    IDS_APPS_KEPT "Αυτοί οι φάκελοι δεν μετακινήθηκαν στον Κάδο. Τίποτα μέσα τους δεν διαγράφηκε:\n%s"
     IDS_RUNAS_VERB "Run as..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Τοπικός δίσκος"

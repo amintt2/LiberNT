@@ -14,7 +14,7 @@
 
 #define START_MENU_DEPTH 8
 #define UNINSTALL_ENTRY_WAIT_MS (10 * 60 * 1000)
-#define UNINSTALL_END_WAIT_MS (30 * 1000)
+#define UNINSTALL_END_WAIT_MS (5 * 60 * 1000)
 
 struct APP_REMOVAL
 {
@@ -25,12 +25,6 @@ struct APP_REMOVAL
     HANDLE Process;
     HANDLE Job;
     HANDLE Port;
-};
-
-struct LEFTOVER
-{
-    CStringW Path;
-    BOOL Sure;
 };
 
 static HKEY
@@ -173,34 +167,49 @@ CInstalledApps::~CInstalledApps()
         RegCloseKey(m_Apps[i].Key);
 }
 
-void
+BOOL
 CInstalledApps::Load()
 {
     static const WCHAR Places[] = { L'M', L'W', L'U' };
+    BOOL Complete = TRUE;
 
     for (UINT Place = 0; Place < _countof(Places); Place++)
     {
         WCHAR Name[256];
         REGSAM View;
         HKEY Root = PlaceOf(Places[Place], &View), Apps;
+        LONG Error = RegOpenKeyExW(Root, UNINSTALL_APPS, 0, KEY_READ | View, &Apps);
 
-        if (RegOpenKeyExW(Root, UNINSTALL_APPS, 0, KEY_READ | View, &Apps) != ERROR_SUCCESS)
+        if (Error != ERROR_SUCCESS)
+        {
+            Complete = Complete && Error == ERROR_FILE_NOT_FOUND;
             continue;
+        }
         for (DWORD Index = 0; ; Index++)
         {
             DWORD Length = _countof(Name);
             INSTALLED_APP App;
 
-            if (RegEnumKeyExW(Apps, Index, Name, &Length, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            Error = RegEnumKeyExW(Apps, Index, Name, &Length, NULL, NULL, NULL, NULL);
+            if (Error != ERROR_SUCCESS)
                 break;
-            if (RegOpenKeyExW(Apps, Name, 0, KEY_READ | View, &App.Key) != ERROR_SUCCESS)
+            Error = RegOpenKeyExW(Apps, Name, 0, KEY_READ | View, &App.Key);
+            if (Error != ERROR_SUCCESS)
+            {
+                Complete = Complete && Error == ERROR_FILE_NOT_FOUND;
                 continue;
+            }
             App.Id.Format(L"%c\\%s", Places[Place], Name);
             if (!m_Apps.Add(App))
+            {
+                Complete = FALSE;
                 RegCloseKey(App.Key);
+            }
         }
+        Complete = Complete && Error == ERROR_NO_MORE_ITEMS;
         RegCloseKey(Apps);
     }
+    return Complete;
 }
 
 /* The Windows Installer product, then the program's own folder or icon: a name alone proves nothing */
@@ -268,33 +277,54 @@ StartLinkIsProgram(const START_LINK &Link)
     return FALSE;
 }
 
-static void
+static BOOL
+IsMissing(DWORD Error)
+{
+    return Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND;
+}
+
+static BOOL
 CollectStartLinks(PCWSTR Folder, PCWSTR Startup, UINT Depth, CSimpleArray<START_LINK> &Links)
 {
     WCHAR Path[MAX_PATH];
     WIN32_FIND_DATAW Data;
+    BOOL Complete = TRUE;
     HANDLE Find;
 
-    if (!lstrcmpiW(Folder, Startup) || !PathCombineW(Path, Folder, L"*"))
-        return;
+    if (!lstrcmpiW(Folder, Startup))
+        return TRUE;
+    if (!PathCombineW(Path, Folder, L"*"))
+        return FALSE;
     Find = FindFirstFileW(Path, &Data);
     if (Find == INVALID_HANDLE_VALUE)
-        return;
+        return IsMissing(GetLastError());
     do
     {
         START_LINK Link;
         BOOL Known = FALSE;
 
-        if (!wcscmp(Data.cFileName, L".") || !wcscmp(Data.cFileName, L"..") || !PathCombineW(Path, Folder, Data.cFileName))
+        if (!wcscmp(Data.cFileName, L".") || !wcscmp(Data.cFileName, L".."))
             continue;
-        if (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        if (!PathCombineW(Path, Folder, Data.cFileName))
         {
-            if (Depth && !(Data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
-                CollectStartLinks(Path, Startup, Depth - 1, Links);
+            Complete = FALSE;
             continue;
         }
-        if ((Data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) || lstrcmpiW(PathFindExtensionW(Path), L".lnk") ||
-            !ReadStartLink(Path, Link) || !StartLinkIsProgram(Link))
+        if (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        {
+            if (!Depth || (Data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+                !CollectStartLinks(Path, Startup, Depth - 1, Links))
+                Complete = FALSE;
+            continue;
+        }
+        if ((Data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) || lstrcmpiW(PathFindExtensionW(Path), L".lnk"))
+            continue;
+        if (!ReadStartLink(Path, Link))
+        {
+            Complete = FALSE;
+            continue;
+        }
+        if (!StartLinkIsProgram(Link))
             continue;
         for (int i = 0; i < Links.GetSize() && !Known; i++)
         {
@@ -302,30 +332,39 @@ CollectStartLinks(PCWSTR Folder, PCWSTR Startup, UINT Depth, CSimpleArray<START_
                     Links[i].Arguments == Link.Arguments &&
                     !lstrcmpiW(PathFindFileNameW(Links[i].Path), PathFindFileNameW(Path));
         }
-        if (!Known)
-            Links.Add(Link);
+        if (!Known && !Links.Add(Link))
+            Complete = FALSE;
     } while (FindNextFileW(Find, &Data));
+    if (GetLastError() != ERROR_NO_MORE_FILES)
+        Complete = FALSE;
     FindClose(Find);
+    return Complete;
 }
 
-void
-StartLinksLoad(CSimpleArray<START_LINK> &Links)
+BOOL
+StartLinksLoad(CSimpleArray<START_LINK> &Links, BOOL Startup)
 {
     static const struct { int Programs, Startup; } Menus[] =
     {
         { CSIDL_PROGRAMS, CSIDL_STARTUP }, { CSIDL_COMMON_PROGRAMS, CSIDL_COMMON_STARTUP }
     };
+    BOOL Complete = TRUE;
 
     for (UINT i = 0; i < _countof(Menus); i++)
     {
-        WCHAR Programs[MAX_PATH], Startup[MAX_PATH];
+        WCHAR Programs[MAX_PATH], Excluded[MAX_PATH] = L"";
 
-        if (FAILED(SHGetFolderPathW(NULL, Menus[i].Programs, NULL, SHGFP_TYPE_CURRENT, Programs)))
+        if (FAILED(SHGetFolderPathW(NULL, Menus[i].Programs | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, Programs)))
+        {
+            Complete = FALSE;
             continue;
-        if (FAILED(SHGetFolderPathW(NULL, Menus[i].Startup, NULL, SHGFP_TYPE_CURRENT, Startup)))
-            Startup[0] = UNICODE_NULL;
-        CollectStartLinks(Programs, Startup, START_MENU_DEPTH, Links);
+        }
+        if (!Startup && FAILED(SHGetFolderPathW(NULL, Menus[i].Startup, NULL, SHGFP_TYPE_CURRENT, Excluded)))
+            Excluded[0] = UNICODE_NULL;
+        if (!CollectStartLinks(Programs, Excluded, START_MENU_DEPTH, Links))
+            Complete = FALSE;
     }
+    return Complete;
 }
 
 void
@@ -340,98 +379,223 @@ AppsFolderNotify()
     }
 }
 
+/* FALSE: the value is there but cannot be read */
 static BOOL
-AddFolder(CSimpleArray<CStringW> &Folders, int Csidl, PCWSTR Child = NULL)
+ReadPlace(HKEY Key, PCWSTR Value, CStringW &Text)
 {
-    WCHAR Path[MAX_PATH] = L"";
+    WCHAR Data[MAX_PATH * 4], Expanded[MAX_PATH * 4];
+    DWORD Size = sizeof(Data), Length;
+    LONG Error = RegGetValueW(Key, NULL, Value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, Data, &Size);
 
-    return SUCCEEDED(SHGetFolderPathW(NULL, Csidl | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, Path)) && Path[0] &&
-           (!Child || PathAppendW(Path, Child)) && Folders.Add(CStringW(Path));
+    Text.Empty();
+    if (Error != ERROR_SUCCESS)
+        return Error == ERROR_FILE_NOT_FOUND;
+    Length = ExpandEnvironmentStringsW(Data, Expanded, _countof(Expanded));
+    if (!Length || Length > _countof(Expanded))
+        return FALSE;
+    Text = Expanded;
+    return TRUE;
 }
 
-static void
-AddKnownFolder(CSimpleArray<CStringW> &Folders, REFKNOWNFOLDERID Id)
+/* The path behind links, short names and substituted drives. ERROR_SUCCESS with an empty path: nothing is there. */
+static DWORD
+FinalPath(PCWSTR Path, CStringW &Final)
 {
-    PWSTR Path = NULL;
+    WCHAR Text[MAX_PATH * 4];
+    HANDLE File = CreateFileW(Path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD Length, Error;
 
-    if (SUCCEEDED(SHGetKnownFolderPath(Id, KF_FLAG_DONT_VERIFY, NULL, &Path)) && Path)
-        Folders.Add(CStringW(Path));
-    CoTaskMemFree(Path);
+    Final.Empty();
+    if (File == INVALID_HANDLE_VALUE)
+    {
+        Error = GetLastError();
+        return IsMissing(Error) || Error == ERROR_NOT_READY ? ERROR_SUCCESS : Error;
+    }
+    Length = GetFinalPathNameByHandleW(File, Text, _countof(Text), VOLUME_NAME_DOS);
+    Error = Length ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(File);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    if (Length >= _countof(Text) || wcsncmp(Text, L"\\\\?\\", 4) || Text[4] == UNICODE_NULL || Text[5] != L':')
+        return ERROR_BAD_PATHNAME;
+    Final = Text + 4;
+    return ERROR_SUCCESS;
 }
 
 /* Links and short names could lead the rules to another folder than the one they read */
 static BOOL
 IsPlainFolder(PCWSTR Path)
 {
-    WCHAR Final[MAX_PATH + 8], Drive[4] = { Path[0], L':', L'\\', UNICODE_NULL };
-    DWORD Attributes = GetFileAttributesW(Path), Length;
-    HANDLE Folder;
+    WCHAR Drive[4] = { Path[0], L':', L'\\', UNICODE_NULL };
+    DWORD Attributes = GetFileAttributesW(Path);
+    CStringW Final;
 
-    if (Attributes == INVALID_FILE_ATTRIBUTES || !(Attributes & FILE_ATTRIBUTE_DIRECTORY) ||
-        (Attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SYSTEM)) || GetDriveTypeW(Drive) != DRIVE_FIXED)
-        return FALSE;
-    Folder = CreateFileW(Path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (Folder == INVALID_HANDLE_VALUE)
-        return FALSE;
-    Length = GetFinalPathNameByHandleW(Folder, Final, _countof(Final), VOLUME_NAME_DOS);
-    CloseHandle(Folder);
-    return Length && Length < _countof(Final) && !wcsncmp(Final, L"\\\\?\\", 4) && LeftoverSame(Final + 4, Path);
+    return Attributes != INVALID_FILE_ATTRIBUTES && (Attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+           !(Attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SYSTEM)) && GetDriveTypeW(Drive) == DRIVE_FIXED &&
+           FinalPath(Path, Final) == ERROR_SUCCESS && !Final.IsEmpty() && LeftoverSame(Final, Path);
 }
 
+/* The registrations of other accounts are out of reach: their programs may use any folder outside this profile */
+static BOOL
+IsOnlyAccount(PCWSTR Profile)
+{
+    static const WCHAR Profiles[] = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList";
+    BOOL Only = TRUE;
+    LONG Error;
+    HKEY List;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, Profiles, 0, KEY_READ | KEY_WOW64_64KEY, &List) != ERROR_SUCCESS)
+        return FALSE;
+    for (DWORD Index = 0; ; Index++)
+    {
+        WCHAR Sid[256];
+        DWORD Length = _countof(Sid);
+        CStringW Path;
+        HKEY Key;
+
+        Error = RegEnumKeyExW(List, Index, Sid, &Length, NULL, NULL, NULL, NULL);
+        if (Error != ERROR_SUCCESS)
+            break;
+        if (wcsncmp(Sid, L"S-1-5-21-", 9) && wcsncmp(Sid, L"S-1-12-1-", 9))
+            continue;
+        if (RegOpenKeyExW(List, Sid, 0, KEY_READ, &Key) != ERROR_SUCCESS)
+        {
+            Only = FALSE;
+            continue;
+        }
+        Only = ReadPlace(Key, L"ProfileImagePath", Path) && LeftoverSame(Path, Profile) && Only;
+        RegCloseKey(Key);
+    }
+    RegCloseKey(List);
+    return Only && Error == ERROR_NO_MORE_ITEMS;
+}
+
+/* Offers nothing unless every other program could be read and none of them can own the folder */
 class CLeftovers
 {
 private:
     CSimpleArray<CStringW> m_Shared;
     CSimpleArray<CStringW> m_Closed;
     CSimpleArray<CStringW> m_Used;
-    CSimpleArray<CStringW> m_Programs;
+    CStringW m_Windows, m_Cache, m_Profile;
     BOOL m_NameUsed = FALSE;
+    BOOL m_OnlyAccount = FALSE;
     BOOL m_Complete = TRUE;
 
-    static BOOL Allowed(PCWSTR Path, CSimpleArray<CStringW> &Shared, CSimpleArray<CStringW> &Closed,
-                        CSimpleArray<CStringW> &Used)
+    void Add(CSimpleArray<CStringW> &List, PCWSTR Path)
     {
-        C_ASSERT(sizeof(CStringW) == sizeof(PCWSTR));
-        return LeftoverAllowed(Path, (const PCWSTR *)Shared.GetData(), Shared.GetSize(),
-                               (const PCWSTR *)Closed.GetData(), Closed.GetSize(), (const PCWSTR *)Used.GetData(),
-                               Used.GetSize());
+        CStringW Final;
+
+        if (!List.Add(CStringW(Path)) || FinalPath(Path, Final) != ERROR_SUCCESS || (!Final.IsEmpty() && !List.Add(Final)))
+            m_Complete = FALSE;
     }
 
-    void AddUsed(PCWSTR Path)
+    CStringW AddFolder(CSimpleArray<CStringW> &List, int Csidl, PCWSTR Child = NULL)
     {
-        WCHAR Long[MAX_PATH];
-        DWORD Length = GetLongPathNameW(Path, Long, _countof(Long));
+        WCHAR Path[MAX_PATH] = L"";
 
-        if (!Path[0] || PathIsRelativeW(Path))
+        if (FAILED(SHGetFolderPathW(NULL, Csidl | CSIDL_FLAG_DONT_VERIFY, NULL, SHGFP_TYPE_CURRENT, Path)) || !Path[0] ||
+            (Child && !PathAppendW(Path, Child)))
+        {
+            m_Complete = FALSE;
+            return CStringW();
+        }
+        if (PathIsUNCW(Path))
+            m_Complete = List.Add(CStringW(Path)) && m_Complete;
+        else
+            Add(List, Path);
+        return CStringW(Path);
+    }
+
+    void AddKnownFolder(CSimpleArray<CStringW> &List, REFKNOWNFOLDERID Id)
+    {
+        PWSTR Path = NULL;
+
+        if (SUCCEEDED(SHGetKnownFolderPath(Id, KF_FLAG_DONT_VERIFY, NULL, &Path)) && Path && !PathIsUNCW(Path))
+            Add(List, Path);
+        else if (!Path)
+            m_Complete = FALSE;
+        CoTaskMemFree(Path);
+    }
+
+    /* TRUE: this place tells where the program is */
+    BOOL AddUsed(PCWSTR Text)
+    {
+        WCHAR Path[MAX_PATH * 4], Drive[4] = { Text[0], L':', L'\\', UNICODE_NULL };
+        DWORD Length;
+
+        if (!Text[0])
+            return FALSE;
+        if (PathIsUNCW(Text) || Text[0] == L'\\')
+        {
+            m_Complete = FALSE;
+            return FALSE;
+        }
+        if (Text[1] != L':' || (Text[2] != L'\\' && Text[2] != L'/'))
+            return FALSE;
+        Length = GetFullPathNameW(Text, _countof(Path), Path, NULL);
+        if (!Length || Length >= _countof(Path))
+        {
+            m_Complete = FALSE;
+            return FALSE;
+        }
+        if (GetDriveTypeW(Drive) == DRIVE_REMOTE)
+            m_Complete = m_Used.Add(CStringW(Path)) && m_Complete;
+        else
+            Add(m_Used, Path);
+        return !LeftoverInside(Path, m_Windows) && !LeftoverInside(Path, m_Cache);
+    }
+
+    void AddProgram(const INSTALLED_APP &App, const APP_REMOVAL &Removal)
+    {
+        CStringW Folder, Icon, Command, Name, Publisher, Parent;
+        WCHAR Path[MAX_PATH * 4];
+        BOOL Located;
+
+        if (!ReadPlace(App.Key, L"InstallLocation", Folder) || !ReadPlace(App.Key, L"DisplayIcon", Icon) ||
+            !ReadPlace(App.Key, L"UninstallString", Command) || !ReadPlace(App.Key, L"DisplayName", Name) ||
+            !ReadPlace(App.Key, L"Publisher", Publisher) || !ReadPlace(App.Key, L"ParentKeyName", Parent))
+        {
+            m_Complete = FALSE;
             return;
-        m_Used.Add(CStringW(Path));
-        if (Length && Length < _countof(Long))
-            m_Used.Add(CStringW(Long));
+        }
+        StringCchCopyW(Path, _countof(Path), Folder);
+        PathUnquoteSpacesW(Path);
+        Located = AddUsed(Path);
+        StringCchCopyW(Path, _countof(Path), Icon);
+        PathParseIconLocationW(Path);
+        PathUnquoteSpacesW(Path);
+        Located = AddUsed(Path) || Located;
+        Located = AddUsed(CommandProgram(Command)) || Located;
+        if (!Name.CompareNoCase(Removal.Name))
+            m_NameUsed = TRUE;
+        /* It is somewhere, and programs of one publisher often share a folder */
+        if (!Located && !Name.IsEmpty() && Parent.IsEmpty() &&
+            (Publisher.IsEmpty() || Removal.Publisher.IsEmpty() || !Publisher.CompareNoCase(Removal.Publisher)))
+            m_Complete = FALSE;
     }
 
-    void Consider(PCWSTR Path, BOOL Sure)
+    void Consider(PCWSTR Path)
     {
-        LEFTOVER Leftover = { CStringW(Path), Sure };
-
         for (int i = 0; i < m_Found.GetSize(); i++)
         {
-            if (LeftoverInside(Path, m_Found[i].Path) || LeftoverInside(m_Found[i].Path, Path))
+            if (LeftoverInside(Path, m_Found[i]) || LeftoverInside(m_Found[i], Path))
                 return;
         }
         if (IsAllowed(Path))
-            m_Found.Add(Leftover);
+            m_Found.Add(CStringW(Path));
     }
 
 public:
-    CSimpleArray<LEFTOVER> m_Found;
+    CSimpleArray<CStringW> m_Found;
 
     CLeftovers(const APP_REMOVAL &Removal)
     {
         static const int Shared[] =
         {
             CSIDL_PROGRAM_FILES, CSIDL_PROGRAM_FILESX86, CSIDL_LOCAL_APPDATA, CSIDL_APPDATA, CSIDL_COMMON_APPDATA,
-            CSIDL_PROFILE, CSIDL_PROGRAMS, CSIDL_COMMON_PROGRAMS
+            CSIDL_PROGRAMS, CSIDL_COMMON_PROGRAMS
         };
         static const int Closed[] =
         {
@@ -444,50 +608,44 @@ public:
         CSimpleArray<START_LINK> Links;
 
         for (UINT i = 0; i < _countof(Shared); i++)
-            m_Complete = AddFolder(m_Shared, Shared[i]) && m_Complete;
+            AddFolder(m_Shared, Shared[i]);
+        m_Profile = AddFolder(m_Shared, CSIDL_PROFILE);
         AddFolder(m_Shared, CSIDL_LOCAL_APPDATA, L"Programs");
-        m_Complete = AddFolder(m_Closed, CSIDL_WINDOWS) && m_Complete;
+        m_Windows = AddFolder(m_Closed, CSIDL_WINDOWS);
+        m_Cache = AddFolder(m_Closed, CSIDL_COMMON_APPDATA, L"Package Cache");
         for (UINT i = 0; i < _countof(Closed); i++)
             AddFolder(m_Closed, Closed[i]);
+        AddFolder(m_Closed, CSIDL_PROGRAM_FILES, L"WindowsApps");
         AddFolder(m_Closed, CSIDL_LOCAL_APPDATA, L"Microsoft");
         AddFolder(m_Closed, CSIDL_LOCAL_APPDATA, L"Packages");
+        AddFolder(m_Closed, CSIDL_LOCAL_APPDATA, L"Temp");
         AddFolder(m_Closed, CSIDL_APPDATA, L"Microsoft");
         AddFolder(m_Closed, CSIDL_COMMON_APPDATA, L"Microsoft");
-        AddFolder(m_Closed, CSIDL_COMMON_APPDATA, L"Package Cache");
         AddKnownFolder(m_Closed, FOLDERID_Downloads);
         AddKnownFolder(m_Closed, FOLDERID_PublicDownloads);
-        AddFolder(m_Programs, CSIDL_PROGRAM_FILES);
-        AddFolder(m_Programs, CSIDL_PROGRAM_FILESX86);
-        AddFolder(m_Programs, CSIDL_LOCAL_APPDATA, L"Programs");
 
-        Apps.Load();
+        m_OnlyAccount = IsOnlyAccount(m_Profile);
+        m_Complete = Apps.Load() && m_Complete;
         for (int i = 0; i < Apps.m_Apps.GetSize(); i++)
-        {
-            PCWSTR Id = Apps.m_Apps[i].Id;
-            WCHAR Icon[MAX_PATH * 2];
-
-            AddUsed(InstalledAppFolder(Id));
-            AddUsed(InstalledAppUninstaller(Id));
-            if (UninstallReadText(Apps.m_Apps[i].Key, L"DisplayIcon", Icon, _countof(Icon)))
-            {
-                PathParseIconLocationW(Icon);
-                PathUnquoteSpacesW(Icon);
-                AddUsed(Icon);
-            }
-            if (!InstalledAppText(Id, L"DisplayName").CompareNoCase(Removal.Name))
-                m_NameUsed = TRUE;
-        }
-        StartLinksLoad(Links);
+            AddProgram(Apps.m_Apps[i], Removal);
+        m_Complete = StartLinksLoad(Links, TRUE) && m_Complete;
         for (int i = 0; i < Links.GetSize(); i++)
         {
-            if (IsFile(Links[i].Target))
-                AddUsed(Links[i].Target);
+            const CStringW &Target = Links[i].Target;
+
+            if (PathIsUNCW(Target) || (GetFileAttributesW(Target) == INVALID_FILE_ATTRIBUTES && IsMissing(GetLastError())))
+                continue;
+            AddUsed(Target);
         }
     }
 
     BOOL IsAllowed(PCWSTR Path)
     {
-        return m_Complete && Allowed(Path, m_Shared, m_Closed, m_Used) && IsPlainFolder(Path);
+        C_ASSERT(sizeof(CStringW) == sizeof(PCWSTR));
+        return m_Complete && (m_OnlyAccount || LeftoverInside(Path, m_Profile)) &&
+               LeftoverAllowed(Path, (const PCWSTR *)m_Shared.GetData(), m_Shared.GetSize(),
+                               (const PCWSTR *)m_Closed.GetData(), m_Closed.GetSize(), (const PCWSTR *)m_Used.GetData(),
+                               m_Used.GetSize()) && IsPlainFolder(Path);
     }
 
     void Find(const APP_REMOVAL &Removal)
@@ -495,14 +653,7 @@ public:
         static const int Data[] = { CSIDL_APPDATA, CSIDL_LOCAL_APPDATA, CSIDL_COMMON_APPDATA };
 
         if (!Removal.Folder.IsEmpty())
-        {
-            BOOL Program = FALSE;
-
-            for (int i = 0; i < m_Programs.GetSize() && !Program; i++)
-                Program = LeftoverInside(Removal.Folder, m_Programs[i]);
-            Consider(Removal.Folder, Program && (LeftoverNamedAfter(Removal.Folder, Removal.Name) ||
-                                                 LeftoverNamedAfter(Removal.Folder, (PCWSTR)Removal.Id + 2)));
-        }
+            Consider(Removal.Folder);
         if (m_NameUsed || !LeftoverNameValid(Removal.Name))
             return;
         for (UINT i = 0; i < _countof(Data); i++)
@@ -512,10 +663,10 @@ public:
             if (FAILED(SHGetFolderPathW(NULL, Data[i], NULL, SHGFP_TYPE_CURRENT, Root)))
                 continue;
             if (PathCombineW(Path, Root, Removal.Name))
-                Consider(Path, FALSE);
+                Consider(Path);
             if (LeftoverNameValid(Removal.Publisher) && PathCombineW(Path, Root, Removal.Publisher) &&
                 PathAppendW(Path, Removal.Name))
-                Consider(Path, FALSE);
+                Consider(Path);
         }
     }
 };
@@ -523,7 +674,7 @@ public:
 struct LEFTOVER_DIALOG
 {
     const APP_REMOVAL *Removal;
-    CSimpleArray<LEFTOVER> *Found;
+    CSimpleArray<CStringW> *Found;
 };
 
 static CStringW
@@ -562,14 +713,24 @@ LeftoverDialogProc(HWND Dialog, UINT Message, WPARAM wParam, LPARAM lParam)
             {
                 LVITEMW Item = { LVIF_TEXT, i };
 
-                Item.pszText = (PWSTR)(PCWSTR)(*Data->Found)[i].Path;
+                Item.pszText = (PWSTR)(PCWSTR)(*Data->Found)[i];
                 ListView_InsertItem(List, &Item);
-                ListView_SetCheckState(List, i, (*Data->Found)[i].Sure);
             }
             ListView_SetColumnWidth(List, 0, LVSCW_AUTOSIZE_USEHEADER);
+            EnableWindow(GetDlgItem(Dialog, IDOK), FALSE);
             SetFocus(GetDlgItem(Dialog, IDCANCEL));
             return FALSE;
         }
+        case WM_NOTIFY:
+            if (((NMHDR *)lParam)->idFrom == IDC_APPS_FOLDERS && ((NMHDR *)lParam)->code == LVN_ITEMCHANGED)
+            {
+                BOOL Any = FALSE;
+
+                for (int i = 0; i < ListView_GetItemCount(List) && !Any; i++)
+                    Any = ListView_GetCheckState(List, i);
+                EnableWindow(GetDlgItem(Dialog, IDOK), Any);
+            }
+            return FALSE;
         case WM_COMMAND:
             if (LOWORD(wParam) == IDOK)
             {
@@ -586,33 +747,6 @@ LeftoverDialogProc(HWND Dialog, UINT Message, WPARAM wParam, LPARAM lParam)
     return FALSE;
 }
 
-static void
-OfferLeftovers(const APP_REMOVAL &Removal)
-{
-    INITCOMMONCONTROLSEX Controls = { sizeof(Controls), ICC_LISTVIEW_CLASSES };
-    CLeftovers Leftovers(Removal);
-    LEFTOVER_DIALOG Data = { &Removal, &Leftovers.m_Found };
-
-    Leftovers.Find(Removal);
-    if (!Leftovers.m_Found.GetSize() || !InitCommonControlsEx(&Controls) ||
-        DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(IDD_APPS_LEFTOVERS), NULL, LeftoverDialogProc,
-                        (LPARAM)&Data) != IDOK)
-        return;
-    CLeftovers Now(Removal);
-    for (int i = 0; i < Leftovers.m_Found.GetSize(); i++)
-    {
-        WCHAR From[MAX_PATH + 1] = L"";
-        SHFILEOPSTRUCTW Operation = { NULL, FO_DELETE, From, NULL,
-                                      FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING };
-
-        if (SUCCEEDED(StringCchCopyW(From, MAX_PATH, Leftovers.m_Found[i].Path)) && Now.IsAllowed(From))
-        {
-            From[lstrlenW(From) + 1] = UNICODE_NULL;
-            SHFileOperationW(&Operation);
-        }
-    }
-}
-
 static BOOL
 EntryIsGone(PCWSTR Id)
 {
@@ -626,6 +760,34 @@ EntryIsGone(PCWSTR Id)
     if (Error == ERROR_SUCCESS)
         RegCloseKey(Key);
     return Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND;
+}
+
+/* Folders go to the recycle bin or stay where they are. The first one that cannot go there ends the move. */
+static void
+OfferLeftovers(const APP_REMOVAL &Removal)
+{
+    INITCOMMONCONTROLSEX Controls = { sizeof(Controls), ICC_LISTVIEW_CLASSES };
+    CLeftovers Leftovers(Removal);
+    LEFTOVER_DIALOG Data = { &Removal, &Leftovers.m_Found };
+    CStringW Kept;
+
+    Leftovers.Find(Removal);
+    if (!Leftovers.m_Found.GetSize() || !InitCommonControlsEx(&Controls) ||
+        DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(IDD_APPS_LEFTOVERS), NULL, LeftoverDialogProc,
+                        (LPARAM)&Data) != IDOK)
+        return;
+    CLeftovers Now(Removal);
+    for (int i = 0; i < Leftovers.m_Found.GetSize(); i++)
+    {
+        const CStringW &Path = Leftovers.m_Found[i];
+
+        if (Kept.IsEmpty() && EntryIsGone(Removal.Id) && Now.IsAllowed(Path) && SHELL32_RecycleItem(Path) == ERROR_SUCCESS)
+            continue;
+        Kept += L"\n";
+        Kept += Path;
+    }
+    if (!Kept.IsEmpty())
+        MessageBoxW(NULL, AppsText(IDS_APPS_KEPT, Kept), Removal.Name, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
 }
 
 /* Many uninstallers go on in a copy of themselves after the first process ends */
@@ -661,20 +823,31 @@ WaitForEntry(const APP_REMOVAL &Removal)
     return Gone;
 }
 
-static void
+/* TRUE only if the uninstaller succeeded and every process that it started has ended */
+static BOOL
 WaitForEnd(const APP_REMOVAL &Removal)
 {
-    OVERLAPPED *Overlapped;
-    ULONG_PTR Key;
-    DWORD Message;
+    ULONGLONG End = GetTickCount64() + UNINSTALL_END_WAIT_MS;
+    DWORD Exit;
 
-    if (Removal.Process)
-        WaitForSingleObject(Removal.Process, UNINSTALL_END_WAIT_MS);
-    while (Removal.Port &&
-           GetQueuedCompletionStatus(Removal.Port, &Message, &Key, &Overlapped, UNINSTALL_END_WAIT_MS) &&
-           Message != JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO)
+    if (!Removal.Process || !Removal.Port)
+        return FALSE;
+    for (;;)
     {
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION Processes;
+        ULONGLONG Now = GetTickCount64();
+        OVERLAPPED *Overlapped;
+        ULONG_PTR Key;
+        DWORD Message;
+
+        if (!QueryInformationJobObject(Removal.Job, JobObjectBasicAccountingInformation, &Processes, sizeof(Processes), NULL))
+            return FALSE;
+        if (!Processes.ActiveProcesses)
+            break;
+        if (Now >= End || !GetQueuedCompletionStatus(Removal.Port, &Message, &Key, &Overlapped, (DWORD)(End - Now)))
+            return FALSE;
     }
+    return GetExitCodeProcess(Removal.Process, &Exit) && Exit == ERROR_SUCCESS;
 }
 
 static void
@@ -696,9 +869,13 @@ FollowRemoval(PVOID Parameter)
 
     if (WaitForEntry(*Removal))
     {
-        WaitForEnd(*Removal);
+        BOOL Ended;
+
         AppsFolderNotify();
-        OfferLeftovers(*Removal);
+        Ended = WaitForEnd(*Removal);
+        AppsFolderNotify();
+        if (Ended && EntryIsGone(Removal->Id))
+            OfferLeftovers(*Removal);
     }
     FreeRemoval(Removal);
     return 0;

@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s अनइंस्टॉल हो गया है। ये फ़ोल्डर अभी भी मौजूद हैं। रीसायकल बिन में ले जाने के लिए फ़ोल्डर चुनें।"
     IDS_APPS_RECYCLE "रीसायकल बिन में ले जाएँ"
     IDS_APPS_KEEP "सब कुछ रखें"
+    IDS_APPS_KEPT "ये फ़ोल्डर रीसायकल बिन में नहीं ले जाए गए। इनमें से कुछ भी हटाया नहीं गया:\n%s"
     IDS_RUNAS_VERB "रन ऐज़..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "लोकल डिस्क"

@@ -21,7 +21,7 @@ public:
 
     CInstalledApps() {}
     ~CInstalledApps();
-    void Load();
+    BOOL Load();
     CStringW Match(PCWSTR Target, PCWSTR Product);
 
 private:
@@ -44,7 +44,8 @@ BOOL InstalledAppRemovable(PCWSTR Id);
 CStringW InstalledAppFolder(PCWSTR Id);
 CStringW InstalledAppUninstaller(PCWSTR Id);
 
-void StartLinksLoad(CSimpleArray<START_LINK> &Links);
+/* Both load functions return FALSE if they could not read everything */
+BOOL StartLinksLoad(CSimpleArray<START_LINK> &Links, BOOL Startup = FALSE);
 
 HRESULT InstalledAppUninstall(HWND Owner, PCWSTR Id);
 void AppsFolderNotify();

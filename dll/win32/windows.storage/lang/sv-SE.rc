@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s är avinstallerat. De här mapparna finns kvar. Välj vilka som ska flyttas till Papperskorgen."
     IDS_APPS_RECYCLE "&Flytta till Papperskorgen"
     IDS_APPS_KEEP "&Behåll allt"
+    IDS_APPS_KEPT "De här mapparna flyttades inte till papperskorgen. Inget i dem har tagits bort:\n%s"
     IDS_RUNAS_VERB "Kör som..."
     IDS_SYSTEMFOLDER "System Folder"
     IDS_DRIVE_FIXED "Lokal disk"

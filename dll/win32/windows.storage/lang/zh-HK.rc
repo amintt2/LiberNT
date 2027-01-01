@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s 已解除安裝。以下資料夾仍然存在。請選擇要移到資源回收筒的資料夾。"
     IDS_APPS_RECYCLE "移到資源回收筒(&M)"
     IDS_APPS_KEEP "全部保留(&K)"
+    IDS_APPS_KEPT "這些資料夾未移到資源回收筒。其中的內容均未刪除:\n%s"
     IDS_RUNAS_VERB "執行身分..."
     IDS_SYSTEMFOLDER "系統資料夾"
     IDS_DRIVE_FIXED "本機磁碟"

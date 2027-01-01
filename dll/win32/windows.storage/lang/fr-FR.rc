@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s est désinstallé. Ces dossiers sont encore là. Choisissez ceux à mettre à la corbeille."
     IDS_APPS_RECYCLE "&Mettre à la corbeille"
     IDS_APPS_KEEP "&Tout garder"
+    IDS_APPS_KEPT "Ces dossiers n'ont pas été mis à la corbeille. Rien n'y a été supprimé :\n%s"
     IDS_RUNAS_VERB "Exécuter en tant que..."
     IDS_SYSTEMFOLDER "Dossier système"
     IDS_DRIVE_FIXED "Disque local"
