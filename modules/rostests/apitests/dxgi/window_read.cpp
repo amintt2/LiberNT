@@ -366,6 +366,13 @@ static void TestPresent(const char *Name, DWORD Style, DXGI_SWAP_EFFECT Effect, 
         return;
     Result = SetAttribute(Window, DWMWA_TRANSITIONS_FORCEDISABLED, &NoTransitions, sizeof(NoTransitions));
     ok(Result == S_OK, "%s: DwmSetWindowAttribute gives %08lx\n", Name, Result);
+    if (ExStyle & WS_EX_LAYOUTRTL)
+    {
+        /* CheckMirrored compares the corners with the screen, where round corners show what is behind the window.
+           Systems before Windows 11 do not know the attribute and have no round corners. */
+        const DWORD Corners = DWMWCP_DONOTROUND;
+        SetAttribute(Window, DWMWA_WINDOW_CORNER_PREFERENCE, &Corners, sizeof(Corners));
+    }
     ShowWindow(Window, SW_SHOW);
     UpdateWindow(Window);
     Desc.BufferCount = 2;
