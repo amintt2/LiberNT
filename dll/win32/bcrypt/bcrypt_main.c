@@ -4652,11 +4652,47 @@ static NTSTATUS import_key_pair( const struct algorithm *alg, const WCHAR *type,
     return status;
 }
 
+#ifdef __LIBERNT__
+static const WCHAR *resolve_private_blob_type( ULONG magic )
+{
+    switch (magic)
+    {
+    case BCRYPT_ECDH_PRIVATE_P256_MAGIC:
+    case BCRYPT_ECDH_PRIVATE_P384_MAGIC:
+    case BCRYPT_ECDH_PRIVATE_P521_MAGIC:
+    case BCRYPT_ECDSA_PRIVATE_P256_MAGIC:
+    case BCRYPT_ECDSA_PRIVATE_P384_MAGIC:
+    case BCRYPT_ECDSA_PRIVATE_P521_MAGIC:
+        return BCRYPT_ECCPRIVATE_BLOB;
+
+    case BCRYPT_RSAPRIVATE_MAGIC:
+        return BCRYPT_RSAPRIVATE_BLOB;
+
+    case BCRYPT_RSAFULLPRIVATE_MAGIC:
+        return BCRYPT_RSAFULLPRIVATE_BLOB;
+
+    case BCRYPT_DSA_PRIVATE_MAGIC:
+        return BCRYPT_DSA_PRIVATE_BLOB;
+
+    case BCRYPT_DH_PRIVATE_MAGIC:
+        return BCRYPT_DH_PRIVATE_BLOB;
+
+    default:
+        FIXME( "unsupported key magic %#lx\n", magic );
+        return NULL;
+    }
+}
+#endif
+
 static const WCHAR *resolve_blob_type( const WCHAR *type, const UCHAR *input, ULONG input_len )
 {
     const BCRYPT_KEY_BLOB *blob = (const BCRYPT_KEY_BLOB *)input;
 
     if (!type) return NULL;
+#ifdef __LIBERNT__
+    if (!wcscmp( type, BCRYPT_PRIVATE_KEY_BLOB ))
+        return input_len < sizeof(*blob) ? NULL : resolve_private_blob_type( blob->Magic );
+#endif
     if (wcscmp( type, BCRYPT_PUBLIC_KEY_BLOB )) return type;
     if (input_len < sizeof(*blob)) return NULL;
 
