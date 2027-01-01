@@ -38,8 +38,9 @@ Only users who are logged on at this computer, through the pipe `\\.\pipe\LiberN
 
 ## Known gaps
 
-- The service is disabled (`Start` is 4) until `lntindex_apitest` has passed on a running system. Without it the search bar finds recent files only.
-- The time of an answer grows with the number of refused names, and an empty answer can end because of the time. Both can hint that such names exist, but not what they are.
+- The service is disabled (`Start` is 4) until `lntindex_apitest` has passed on a running system and the next gap is closed. Without it the search bar finds recent files only.
+- The time of an answer grows with the number of refused names, and an empty answer can end because of the time. The user chooses the text, so both let them guess a hidden name piece by piece. To close this, the names must be limited to folders that the user can open before they are compared.
+- While a result is checked, its file is open for reading for a moment. A program that opens the same file without sharing it can fail in that moment.
 - Four users at once can take all connections. Others then find recent files only until one of them ends.
 - Volumes with another file system are not searched.
 
