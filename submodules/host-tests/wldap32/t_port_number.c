@@ -13,6 +13,7 @@
 #include <strings.h>
 static wchar_t *wldap32_wcsdup(const wchar_t *Text);
 typedef struct _SOCKET_ADDRESS *PSOCKET_ADDRESS;
+typedef struct _SOCKET_ADDRESS *LPSOCKET_ADDRESS;
 #include "dll/win32/wldap32/init.c"
 #include <hostcheck.h>
 
@@ -56,6 +57,22 @@ int ldap_set_option(LDAP *Context, int Option, const void *Value)
 {
     (void)Context; (void)Option; (void)Value;
     return LDAP_SUCCESS;
+}
+
+/* ldap_open connects the session it makes, to the hosts the session was made for */
+int ldap_connect(LDAP *Context)
+{
+    HOST_CHECK(Context == (LDAP *)&Session && Url[0]);
+    return LDAP_SUCCESS;
+}
+
+/* No host of this test names a domain */
+DWORD WINAPI DsGetDcNameW(LPCWSTR Computer, LPCWSTR Name, GUID *Guid, LPCWSTR Site, ULONG Flags,
+                          PDOMAIN_CONTROLLER_INFOW *Information)
+{
+    (void)Name; (void)Information;
+    HOST_CHECK(!Computer && !Guid && !Site && Flags == DS_RETURN_DNS_NAME);
+    return ERROR_NO_SUCH_DOMAIN;
 }
 
 ULONG map_error(int Error)

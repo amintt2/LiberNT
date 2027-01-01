@@ -93,6 +93,9 @@ static ULONG RegionCount;
 static LONG ProcessReferences, ThreadReferences, ChildReferences, FileReferences, SectionReferences, AccessStates;
 static ULONG Made, Tebs, KernelStacks, Cids, ProcessNotices, ThreadNotices;
 static ULONG Started, Readied, Held, UserModeEntries, Terminations;
+/* Start-ups that held back the special user APCs, and the APCs pending when the thread was readied */
+static ULONG ApcHolds;
+static UCHAR ApcPending;
 static KAFFINITY Affinity, ProcessAffinity;
 static ULONG Ideal;
 static PEPROCESS CpuAreaProcess;
@@ -590,6 +593,11 @@ KeReadyThread(PKTHREAD Thread)
         Held++;
         return;
     }
+    /* APCs queued before the thread has run; a normal one would keep an ended thread from leaving */
+    Thread->ApcState.UserApcPending |= KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK;
+    if (!New.Thread.Terminated)
+        Thread->ApcState.UserApcPending |= KAPC_STATE_NORMAL_USER_APC_PENDING_MASK;
+    ApcPending = Thread->ApcState.UserApcPending;
     __writegsqword(FIELD_OFFSET(KIPCR, Prcb.CurrentThread), (ULONG64)Thread);
     Startup(NULL, NULL);
     __writegsqword(FIELD_OFFSET(KIPCR, Prcb.CurrentThread), (ULONG64)&Creator);
@@ -617,9 +625,25 @@ PspTerminateProcess(PEPROCESS Target, NTSTATUS Status)
     return STATUS_SUCCESS;
 }
 
+/* As in ntos/ke/apcobj.c: the calling thread leaves its special user APCs to its next continue */
+VOID NTAPI
+KiHoldSpecialUserApcs(VOID)
+{
+    PKTHREAD Thread = KeGetCurrentThread();
+
+    HOST_CHECK(Thread == &New.Thread.Tcb);
+    Thread->ApcState.UserApcPending &= ~KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK;
+    ApcHolds++;
+}
+
 VOID NTAPI
 PspArchInitializeUserThreadStartup(PKEXCEPTION_FRAME ExceptionFrame, PKTRAP_FRAME TrapFrame)
 {
+    UCHAR Expected = ApcPending & ~KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK;
+
+    HOST_CHECK_MSG(New.Thread.Tcb.ApcState.UserApcPending == Expected,
+                   "a new thread goes to user mode with pending APCs %#x, not %#x",
+                   New.Thread.Tcb.ApcState.UserApcPending, Expected);
     UserModeEntries++;
 }
 
@@ -657,7 +681,7 @@ ResetHost(ACCESS_MASK Access)
     ProcessAffinity = 0x7;
     ProcessReferences = ThreadReferences = ChildReferences = FileReferences = SectionReferences = AccessStates = 0;
     Lookups = RegionCount = Made = Tebs = KernelStacks = Cids = ProcessNotices = ThreadNotices = ChildEnded = 0;
-    Started = Readied = Held = UserModeEntries = Terminations = 0;
+    Started = Readied = Held = UserModeEntries = Terminations = ApcHolds = 0;
     CpuAreaProcess = NULL;
     InsertStatus = OpenStatus = WriteStatus = NoticeStatus = STATUS_SUCCESS;
     Creator.Tcb.ApcState.Process = &System.Pcb;

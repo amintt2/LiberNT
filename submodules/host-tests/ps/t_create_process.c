@@ -227,7 +227,7 @@ Works(const char *What, ACCESS_MASK Access)
     HOST_CHECK(Local.Info.State == PsCreateSuccess && Local.Image.TransferAddress == ENTRY_POINT);
     HOST_CHECK(Local.Info.SuccessState.FileHandle == MadeHandles[Kernel][FileKind].Value);
     HOST_CHECK(Local.Info.SuccessState.SectionHandle == MadeHandles[Kernel][SectionKind].Value);
-    HOST_CHECK(ProcessNotices == 1 && ThreadNotices == 1 && Readied == 1 && UserModeEntries == 1);
+    HOST_CHECK(ProcessNotices == 1 && ThreadNotices == 1 && Readied == 1 && UserModeEntries == 1 && ApcHolds == 1);
     HOST_CHECK_MSG(LiveRegions(&Child.Process) == Stacks && CpuAreaProcess == (Stacks == 2 ? &Child.Process : NULL),
                    "%s: %u stacks", What, (unsigned)LiveRegions(&Child.Process));
 }
