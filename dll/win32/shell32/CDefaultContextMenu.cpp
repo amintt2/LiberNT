@@ -383,6 +383,45 @@ static BOOL CollectVerbs(HKEY Shell, UINT Flags, CSimpleArray<CStringW> &Verbs)
     return CanBeDefault;
 }
 
+/* What the key alone says about a verb that no menu shows */
+static BOOL IsHiddenByKey(HKEY Verb, PCWSTR Name, UINT Flags)
+{
+    DWORD Policy;
+
+    if (!_wcsicmp(Name, L"printto") || RegValueExists(Verb, L"ProgrammaticAccessOnly") ||
+        (!(Flags & CMF_EXTENDEDVERBS) && RegValueExists(Verb, L"Extended")))
+    {
+        return TRUE;
+    }
+    Policy = RegGetDword(Verb, NULL, L"SuppressionPolicy", 0);
+    return Policy && SHRestricted((RESTRICTIONS)Policy);
+}
+
+/* Whether a class has a verb that becomes the default of a menu. Handlers are asked before the verbs are in the menu */
+BOOL SHELL_HasDefaultVerb(HKEY Class, UINT Flags)
+{
+    CSimpleArray<CStringW> Names;
+    CRegKey Shell;
+
+    if (Shell.Open(Class, L"shell", KEY_READ) || !CollectVerbs(Shell, Flags, Names))
+        return FALSE;
+    for (int i = 0; i < Names.GetSize(); i++)
+    {
+        CRegKey Verb;
+
+        if (Verb.Open(Shell, Names[i], KEY_READ) ||
+            (!(Flags & CMF_DISABLEDVERBS) && RegValueExists(Verb, L"LegacyDisable")) ||
+            IsHiddenByKey(Verb, Names[i], Flags) ||
+            (RegGetDword(Verb, NULL, L"CommandFlags", 0) & ECF_ISSEPARATOR))
+        {
+            continue;
+        }
+        /* Only the first verb that is shown can be the default */
+        return !RegValueExists(Verb, L"NeverDefault");
+    }
+    return FALSE;
+}
+
 /* The name of the key or its value is a class id. CLSIDFromString would also take the name of a class, and "New" is one */
 static BOOL ReadHandlerClass(HKEY Handlers, PCWSTR Name, CLSID &Class)
 {
@@ -853,11 +892,9 @@ void CStandardContextMenu::AddVerbsOfKey(MENU_BUILD &Build, HKEY Key, UINT &Plac
 BOOL CStandardContextMenu::IsHidden(HKEY Verb, PCWSTR Name, UINT Flags, EXPCMDSTATE &State)
 {
     const BOOL ForInvoke = (Flags & CMF_OPTIMIZEFORINVOKE) != 0;
-    DWORD Policy;
     CLSID Class;
 
-    if (!_wcsicmp(Name, L"printto") || RegValueExists(Verb, L"ProgrammaticAccessOnly") ||
-        (!(Flags & CMF_EXTENDEDVERBS) && RegValueExists(Verb, L"Extended")) ||
+    if (IsHiddenByKey(Verb, Name, Flags) ||
         (RegValueExists(Verb, L"OnlyInBrowserWindow") && !IsInBrowserWindow(m_Site)))
     {
         return TRUE;
@@ -870,9 +907,6 @@ BOOL CStandardContextMenu::IsHidden(HKEY Verb, PCWSTR Name, UINT Flags, EXPCMDST
     {
         return TRUE;
     }
-    Policy = RegGetDword(Verb, NULL, L"SuppressionPolicy", 0);
-    if (Policy && SHRestricted((RESTRICTIONS)Policy))
-        return TRUE;
     /* TODO: AppliesTo */
     /* TODO: take the state of an ExplorerCommandHandler verb from IExplorerCommand::GetState */
     return SUCCEEDED(GetHandledState(Verb, Name, State)) && (State & ECS_HIDDEN);

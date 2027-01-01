@@ -420,6 +420,42 @@ static void TestVerbs(void)
 }
 
 /* A handler hears of the window it is in, and that it has left it. A verb with a text that is too long is not shown */
+/* What a handler that runs before the verbs is told about the default that is still to come */
+static void TestDefaultVerb(void)
+{
+    static const struct { PCWSTR Keys; UINT Flags; BOOL Expected; } Cases[] =
+    {
+        { L"1:;", 0, FALSE },
+        { L"1:shell;", 0, FALSE },
+        { VERB(L"1", L"open"), 0, TRUE },
+        { VERB(L"1", L"edit"), 0, TRUE },
+        { VERB(L"1", L"printto"), 0, FALSE },
+        { VERB(L"1", L"open") L"1:shell\\open@NeverDefault=;", 0, FALSE },
+        { VERB(L"1", L"open") L"1:shell\\open@LegacyDisable=;", 0, FALSE },
+        { VERB(L"1", L"open") L"1:shell\\open@ProgrammaticAccessOnly=;", 0, FALSE },
+        { VERB(L"1", L"open") L"1:shell\\open@Extended=;", 0, FALSE },
+        { VERB(L"1", L"open") L"1:shell\\open@Extended=;", CMF_EXTENDEDVERBS, TRUE },
+        { VERB(L"1", L"open") L"1:shell\\open@Extended=;" VERB(L"1", L"view"), 0, TRUE },
+    };
+
+    for (UINT i = 0; i < _countof(Cases); i++)
+    {
+        HKEY Key;
+
+        MakeKeys(Cases[i].Keys);
+        if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, TEST_KEY L"1", 0, 0, &Key))
+        {
+            HOST_CHECK_MSG(SHELL_HasDefaultVerb(Key, Cases[i].Flags) == Cases[i].Expected, "case %u", i);
+            RegCloseKey(Key);
+        }
+        else
+        {
+            HOST_CHECK_MSG(FALSE, "case %u has no key", i);
+        }
+        DropKeys();
+    }
+}
+
 static void TestSites(void)
 {
     WCHAR Long[1100];
@@ -549,6 +585,7 @@ int main(void)
     TestSeparators();
     TestCommands();
     TestVerbs();
+    TestDefaultVerb();
     TestSites();
     TestInitialize();
     TestHelpers();
