@@ -9221,6 +9221,20 @@ static void compare_file2(HANDLE handle, SOCKET sock, int offset, const char *fi
     }
 }
 
+#ifdef __LIBERNT__
+/* A complete send says nothing about the receiver (documentation of send and TransmitFile), whose socket does not block */
+static void wait_for_bytes(SOCKET sock, u_long expected)
+{
+    u_long available = 0;
+    int i;
+
+    for (i = 0; i < 200 && !ioctlsocket(sock, FIONREAD, &available) && available < expected; i++)
+        Sleep(10);
+}
+#else
+#define wait_for_bytes(sock, expected)
+#endif
+
 static void test_TransmitFile(void)
 {
     DWORD num_bytes, err, file_size, total_sent;
@@ -9334,6 +9348,7 @@ static void test_TransmitFile(void)
     buffers.TailLength = sizeof(footer_msg);
     bret = pTransmitFile(client, NULL, 0, 0, NULL, &buffers, 0);
     ok(bret, "TransmitFile failed unexpectedly.\n");
+    wait_for_bytes(dest, sizeof(header_msg) + sizeof(footer_msg));
     iret = recv(dest, buf, sizeof(buf), 0);
     ok(iret == sizeof(header_msg)+sizeof(footer_msg),
        "Returned an unexpected buffer from TransmitFile: %d\n", iret );
@@ -9345,6 +9360,7 @@ static void test_TransmitFile(void)
     /* Test TransmitFile with only file data */
     bret = pTransmitFile(client, file, 0, 0, NULL, NULL, 0);
     ok(bret, "TransmitFile failed unexpectedly.\n");
+    wait_for_bytes(dest, file_size);
     compare_file(file, dest, 0);
 
     /* Test TransmitFile with both file and buffer data */
@@ -9355,6 +9371,7 @@ static void test_TransmitFile(void)
     SetFilePointer(file, 0, NULL, FILE_BEGIN);
     bret = pTransmitFile(client, file, 0, 0, NULL, &buffers, 0);
     ok(bret, "TransmitFile failed unexpectedly.\n");
+    wait_for_bytes(dest, file_size + sizeof(header_msg) + sizeof(footer_msg));
     iret = recv(dest, buf, sizeof(header_msg), 0);
     ok(memcmp(buf, &header_msg[0], sizeof(header_msg)) == 0,
        "TransmitFile header buffer did not match!\n");
@@ -9383,6 +9400,7 @@ static void test_TransmitFile(void)
     ok(total_sent == file_size,
        "Overlapped TransmitFile sent an unexpected number of bytes (%d != %d).\n",
        total_sent, file_size);
+    wait_for_bytes(dest, file_size);
     compare_file(file, dest, 0);
 
     /* Test overlapped TransmitFile w/ start offset */
@@ -9404,6 +9422,7 @@ static void test_TransmitFile(void)
     ok(total_sent == (file_size - ov.Offset),
        "Overlapped TransmitFile sent an unexpected number of bytes (%d != %d).\n",
        total_sent, file_size - ov.Offset);
+    wait_for_bytes(dest, file_size - ov.Offset);
     compare_file(file, dest, ov.Offset);
 
     /* Test overlapped TransmitFile w/ file and buffer data */
@@ -9429,6 +9448,7 @@ static void test_TransmitFile(void)
     ok(total_sent == (file_size + buffers.HeadLength + buffers.TailLength),
        "Overlapped TransmitFile sent an unexpected number of bytes (%d != %d).\n",
        total_sent, file_size  + buffers.HeadLength + buffers.TailLength);
+    wait_for_bytes(dest, file_size + sizeof(header_msg) + sizeof(footer_msg));
     iret = recv(dest, buf, sizeof(header_msg), 0);
     ok(memcmp(buf, &header_msg[0], sizeof(header_msg)) == 0,
        "TransmitFile header buffer did not match!\n");
@@ -9441,6 +9461,7 @@ static void test_TransmitFile(void)
     SetFilePointer(file, 0, NULL, FILE_BEGIN);
     bret = pTransmitFile(client, file, 0, 0, NULL, NULL, TF_DISCONNECT);
     ok(bret, "TransmitFile failed unexpectedly.\n");
+    wait_for_bytes(dest, file_size);
     compare_file(file, dest, 0);
     closesocket(client);
     ok(send(client, "test", 4, 0) == -1, "send() after TF_DISCONNECT succeeded unexpectedly.\n");
