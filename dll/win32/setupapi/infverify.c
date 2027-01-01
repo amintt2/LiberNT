@@ -161,7 +161,9 @@ VerifyInf(
             continue;
         }
         HashSize = sizeof(Hash);
-        if (!CryptCATAdminCalcHashFromFileHandle2(Admin, File, &HashSize, Hash, 0))
+        /* The hash starts at the file pointer, which the pass before left at the end */
+        if (SetFilePointer(File, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER ||
+            !CryptCATAdminCalcHashFromFileHandle2(Admin, File, &HashSize, Hash, 0))
         {
             Result = GetLastError();
         }
