@@ -64,6 +64,13 @@ BOOLEAN AfdCallerMayUseRaw(PIRP Irp, PIO_STACK_LOCATION IrpSp);
 BOOLEAN AfdAsksForRaw(PAFD_CREATE_PACKET Packet);
 BOOLEAN AfdIsRawTransport(PFILE_OBJECT FileObject);
 
+/* A helper only sends control requests through its handle and waits for them. Setting an option needs the write access */
+#define AFD_TRANSPORT_USER_ACCESS (FILE_WRITE_DATA | SYNCHRONIZE)
+
+/* transport.c */
+NTSTATUS AfdCheckTransportName(PCUNICODE_STRING Name);
+BOOLEAN AfdIsTransportFile(PFILE_OBJECT FileObject);
+
 /* info.c */
 NTSTATUS AfdApplyQosMarking(PAFD_FCB FCB);
 

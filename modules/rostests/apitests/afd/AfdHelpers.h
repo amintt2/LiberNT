@@ -16,6 +16,16 @@ AfdCreateSocket(
     _In_ int Protocol);
 
 NTSTATUS
+AfdOpenTransport(
+    _In_ PCWSTR Name,
+    _In_ ULONG Flags,
+    _Out_ PHANDLE Socket);
+
+NTSTATUS
+AfdBindLoopback(
+    _In_ HANDLE Socket);
+
+NTSTATUS
 AfdBind(
     _In_ HANDLE SocketHandle,
     _In_ const struct sockaddr *Address,

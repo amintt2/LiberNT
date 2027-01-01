@@ -146,6 +146,16 @@ AfdCreateSocket(PIRP Irp, PIO_STACK_LOCATION IrpSp)
         return AfdComplete(Irp, Status, 0);
     if (Packet && !RawAllowed && AfdAsksForRaw(Packet))
         return AfdComplete(Irp, STATUS_ACCESS_DENIED, 0);
+    if (Packet)
+    {
+        UNICODE_STRING Name;
+
+        Name.Buffer = Packet->TransportName;
+        Name.Length = Name.MaximumLength = (USHORT)Packet->SizeOfTransportName;
+        Status = AfdCheckTransportName(&Name);
+        if (!NT_SUCCESS(Status))
+            return AfdComplete(Irp, Status, 0);
+    }
 
     FCB = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(*FCB), AFD_TAG_FCB);
     if (!FCB)
@@ -306,7 +316,7 @@ AfdOpenTransportFile(PFILE_OBJECT File, KPROCESSOR_MODE Mode, PHANDLE Handle)
 {
     if (!File)
         return STATUS_SUCCESS;
-    return ObOpenObjectByPointer(File, Mode == KernelMode ? OBJ_KERNEL_HANDLE : 0, NULL, GENERIC_READ | GENERIC_WRITE, *IoFileObjectType,
+    return ObOpenObjectByPointer(File, Mode == KernelMode ? OBJ_KERNEL_HANDLE : 0, NULL, AFD_TRANSPORT_USER_ACCESS, *IoFileObjectType,
                                  KernelMode, Handle);
 }
 

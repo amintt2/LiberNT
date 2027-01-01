@@ -120,7 +120,7 @@ static NTSTATUS TdiOpenDevice(
                           0,                                    /* Initial allocation size */
                           FILE_ATTRIBUTE_NORMAL,                /* File attributes */
                           ShareAccess,                          /* Share access */
-                          FILE_OPEN_IF,                         /* Create disposition */
+                          FILE_OPEN,                            /* Create disposition */
                           0,                                    /* Create options */
                           EaInfo,                               /* EA buffer */
                           EaLength);                            /* EA length */
