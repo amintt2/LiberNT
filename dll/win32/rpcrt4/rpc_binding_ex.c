@@ -474,7 +474,7 @@ RPC_STATUS WINAPI RpcMgmtInqServerPrincNameA(RPC_BINDING_HANDLE binding, ULONG a
 struct notification
 {
     struct list entry;
-    const RpcBinding *binding; /* of the call, other calls can share the connection */
+    RpcBinding *binding; /* of the call, other calls can share the connection */
     RPC_ASYNC_STATE *async; /* what the routine gets: the asynchronous call, or the binding of a synchronous one */
     RPC_NOTIFICATION_TYPES type;
     RPC_ASYNC_NOTIFICATION_INFO info;
@@ -486,6 +486,7 @@ struct notification_apc
 {
     PFN_RPCNOTIFICATION_ROUTINE routine;
     RPC_ASYNC_STATE *async;
+    RpcBinding *binding;
 };
 
 static struct list notifications = LIST_INIT(notifications);
@@ -500,9 +501,16 @@ static void free_notification(struct notification *notification)
 static void CALLBACK notification_apc_proc(ULONG_PTR param)
 {
     struct notification_apc apc = *(struct notification_apc *)param;
+    RpcConnection *connection = NULL;
 
     free((void *)param);
-    apc.routine(apc.async, NULL, RpcClientDisconnect);
+    /* The thread may wait long after the call. Then the server must not see it again. */
+    AcquireSRWLockExclusive(&notifications_lock);
+    if (!apc.binding->call_ended) connection = RPCRT4_GrabConnection(apc.binding->FromConn);
+    ReleaseSRWLockExclusive(&notifications_lock);
+    if (connection) apc.routine(apc.async, NULL, RpcClientDisconnect);
+    RPCRT4_ReleaseBinding(apc.binding);
+    if (connection) RPCRT4_ReleaseConnection(connection);
 }
 
 /* Nothing here waits or runs code of the server, so it is done with the lock held. */
@@ -521,8 +529,14 @@ static void send_notification(const struct notification *notification)
             break;
         apc->routine = info->APC.NotificationRoutine;
         apc->async = notification->async;
+        apc->binding = notification->binding;
+        RPCRT4_AddRefBinding(apc->binding);
+        /* The call still has its own reference, so this is never the last one */
         if (!QueueUserAPC(notification_apc_proc, notification->handle, (ULONG_PTR)apc))
+        {
+            RPCRT4_ReleaseBinding(apc->binding);
             free(apc);
+        }
         break;
     case RpcNotificationTypeIoc:
         PostQueuedCompletionStatus(notification->handle, info->IOC.dwNumberOfBytesTransferred,
@@ -536,9 +550,9 @@ static void send_notification(const struct notification *notification)
     }
 }
 
-/* Delivers what it can, and returns TRUE with the next routine to call without the lock. */
+/* Delivers what it can, and returns TRUE with the next routine to call without the lock. The caller releases binding. */
 static BOOL deliver_notifications(RpcConnection *connection, PFN_RPCNOTIFICATION_ROUTINE *routine,
-                                  RPC_ASYNC_STATE **async)
+                                  RPC_ASYNC_STATE **async, RpcBinding **binding)
 {
     struct notification *notification;
     BOOL found = FALSE;
@@ -554,6 +568,8 @@ static BOOL deliver_notifications(RpcConnection *connection, PFN_RPCNOTIFICATION
         {
             *routine = notification->info.NotificationRoutine;
             *async = notification->async;
+            *binding = notification->binding;
+            RPCRT4_AddRefBinding(*binding);
             found = TRUE;
             break;
         }
@@ -563,14 +579,19 @@ static BOOL deliver_notifications(RpcConnection *connection, PFN_RPCNOTIFICATION
     return found;
 }
 
-/* Called when nothing more can be read from a client. */
+/* Called when nothing more can be read from a client. The caller holds the connection. */
 void RPCRT4_NotifyClientDisconnect(RpcConnection *connection)
 {
     PFN_RPCNOTIFICATION_ROUTINE routine;
     RPC_ASYNC_STATE *async;
+    RpcBinding *binding;
 
-    while (deliver_notifications(connection, &routine, &async))
+    /* A synchronous call can end while its routine runs, and the routine gets its binding */
+    while (deliver_notifications(connection, &routine, &async, &binding))
+    {
         routine(async, NULL, RpcClientDisconnect);
+        RPCRT4_ReleaseBinding(binding);
+    }
 }
 
 /* Called before a call ends, and its connection with it: servers may forget to unsubscribe. */

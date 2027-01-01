@@ -28,19 +28,46 @@ C_ASSERT(sizeof(RPC_SYNTAX_IDENTIFIER) == SYNTAX_SIZE);
 
 static RPC_SERVER_INTERFACE Interface, Second;
 
-/* Both interfaces answer with their number and with what the runtime says about the call */
+typedef struct
+{
+    RPC_BINDING_HANDLE Binding;
+    const RPC_SERVER_INTERFACE *Expected;
+} QUERY;
+
+/* Another thread names the call by its binding and gets the interface of this call, not the last one of the connection */
+static DWORD WINAPI
+Worker(PVOID Parameter)
+{
+    RPC_CALL_ATTRIBUTES_V2_W Attributes = { 2 };
+    QUERY *Query = Parameter;
+
+    return RpcServerInqCallAttributesW(Query->Binding, &Attributes) == RPC_S_OK &&
+           !memcmp(&Attributes.InterfaceUuid, &Query->Expected->InterfaceId.SyntaxGUID, sizeof(GUID));
+}
+
+/* Both interfaces answer with their number and with what the runtime says about the call, here and in another thread */
 static VOID
 Answer(PRPC_MESSAGE Message, ULONG Number, const RPC_SERVER_INTERFACE *Expected)
 {
     RPC_CALL_ATTRIBUTES_V2_W Attributes = { 2 };
+    QUERY Query = { Message->Handle, Expected };
+    HANDLE Thread = CreateThread(NULL, 0, Worker, &Query, 0, NULL);
+    DWORD Found = FALSE;
     PULONG Data;
+
+    if (Thread)
+    {
+        WaitForSingleObject(Thread, INFINITE);
+        GetExitCodeThread(Thread, &Found);
+        CloseHandle(Thread);
+    }
 
     Message->BufferLength = 2 * sizeof(ULONG);
     if (I_RpcGetBuffer(Message) != RPC_S_OK)
         return;
     Data = Message->Buffer;
     Data[0] = Number;
-    Data[1] = RpcServerInqCallAttributesW(NULL, &Attributes) == RPC_S_OK &&
+    Data[1] = Found && RpcServerInqCallAttributesW(NULL, &Attributes) == RPC_S_OK &&
               !memcmp(&Attributes.InterfaceUuid, &Expected->InterfaceId.SyntaxGUID, sizeof(GUID));
 }
 
