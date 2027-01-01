@@ -182,7 +182,7 @@ TestErrors(void)
 }
 
 static void
-TestDecisions(void)
+CheckDecisions(void)
 {
     static const WCHAR Host[] = L"www.libernt-cookies.test";
     ULONG Decision, Size, Index, Found = 0;
@@ -239,6 +239,39 @@ TestDecisions(void)
     SetLastError(0xdead);
     ok(!InternetEnumPerSiteCookieDecisionW(Name, &Size, &Decision, 0), "A decision is left\n");
     ok_dec(GetLastError(), ERROR_NO_MORE_ITEMS);
+}
+
+/* The decisions of the user stay out of reach: HKEY_CURRENT_USER is an empty key during the test */
+static void
+TestDecisions(void)
+{
+    WCHAR Name[64];
+    DWORD Disposition;
+    LSTATUS Status;
+    HKEY Key;
+
+    _snwprintf(Name, ARRAYSIZE(Name), L"Software\\LiberNT_wininet_%lx_%lx", GetCurrentProcessId(), GetTickCount());
+    Status = RegCreateKeyExW(HKEY_CURRENT_USER, Name, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, &Disposition);
+    ok_dec(Status, ERROR_SUCCESS);
+    if (Status)
+        return;
+    if (Disposition != REG_CREATED_NEW_KEY)
+    {
+        skip("The test key exists\n");
+        RegCloseKey(Key);
+        return;
+    }
+    Status = RegOverridePredefKey(HKEY_CURRENT_USER, Key);
+    ok_dec(Status, ERROR_SUCCESS);
+    if (!Status)
+    {
+        CheckDecisions();
+        Status = RegOverridePredefKey(HKEY_CURRENT_USER, NULL);
+        ok_dec(Status, ERROR_SUCCESS);
+    }
+    RegCloseKey(Key);
+    if (!Status)
+        ok_dec(RegDeleteTreeW(HKEY_CURRENT_USER, Name), ERROR_SUCCESS);
 }
 
 START_TEST(CookieStore)
