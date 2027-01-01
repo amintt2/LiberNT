@@ -2137,6 +2137,9 @@ HKEY WINAPI SHRegDuplicateHKey(HKEY hKey)
 DWORD WINAPI SHDeleteEmptyKeyW(HKEY hkey, const WCHAR *subkey)
 {
     DWORD ret, count = 0;
+#ifdef __LIBERNT__
+    DWORD values = 0;
+#endif
     HKEY hsubkey = 0;
 
     TRACE("(%p, %s)\n", hkey, debugstr_w(subkey));
@@ -2144,8 +2147,14 @@ DWORD WINAPI SHDeleteEmptyKeyW(HKEY hkey, const WCHAR *subkey)
     ret = RegOpenKeyExW(hkey, subkey, 0, KEY_READ, &hsubkey);
     if (!ret)
     {
+#ifdef __LIBERNT__
+        /* Values keep a key as subkeys do */
+        ret = RegQueryInfoKeyW(hsubkey, NULL, NULL, NULL, &count, NULL, NULL, &values, NULL, NULL, NULL, NULL);
+        count += values;
+#else
         ret = RegQueryInfoKeyW(hsubkey, NULL, NULL, NULL, &count,
                              NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+#endif
         RegCloseKey(hsubkey);
         if (!ret)
         {
