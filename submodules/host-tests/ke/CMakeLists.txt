@@ -7,6 +7,7 @@ host_c_test(NAME ke.sleep_tick_count SOURCE t_sleep_tick_count.c COMPONENT ntosk
 host_c_test(NAME ke.po_sleep_refused SOURCE t_po_sleep_refused.c COMPONENT ntoskrnl)
 host_c_test(NAME ke.po_noted_callback SOURCE t_po_noted_callback.c COMPONENT ntoskrnl)
 host_c_test(NAME ke.po_display_activity SOURCE t_po_display_activity.c COMPONENT ntoskrnl)
+host_c_test(NAME ke.po_display_unused SOURCE t_po_display_unused.c COMPONENT ntoskrnl)
 host_c_test(NAME wmi.firmware_block SOURCE t_wmi_firmware_block.c COMPONENT ntoskrnl)
 host_c_test(NAME ex.rundown_reuse SOURCE t_rundown_reuse.c COMPONENT ntoskrnl)
 host_c_test(NAME ke.dpc_barrier SOURCE t_dpc_barrier.c COMPONENT ntoskrnl LIBS pthread TIMEOUT 30)

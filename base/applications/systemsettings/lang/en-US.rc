@@ -734,6 +734,8 @@ BEGIN
     IDS_PAGE_LOCKSCREEN "Lock screen"
     IDS_LOCKSCREEN_DESC "Screen saver and sign-in after idle time"
     IDS_LOCKSCREEN_KEYWORDS "screen saver screensaver idle lock sign-in resume"
+    IDS_AUTO_LOCK "Lock automatically"
+    IDS_AUTO_LOCK_DESC "After this time without keyboard or mouse. A playing video delays it. Sleep and closing the lid always lock."
     IDS_SCREEN_SAVER "Screen saver"
     IDS_SCREEN_SAVER_DESC "Shown when the PC has been idle"
     IDS_SCREEN_SAVER_WAIT "Start after"

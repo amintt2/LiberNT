@@ -955,6 +955,32 @@ SetScreenSaver(const std::wstring &path)
     SystemParametersInfoW(SPI_SETSCREENSAVEACTIVE, !path.empty(), NULL, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
 }
 
+static const UINT AutoLockMinutes[] = { 1, 3, 5, 10, 30 };
+
+static void
+AddAutoLock(PageBuilder &page)
+{
+    DWORD seconds = page.Indexing ? 600 : ReadDword(HKEY_CURRENT_USER, PERSONALIZATION_KEY, L"AutoLockSeconds", 600);
+    std::vector<std::wstring> names;
+    int selected = (int)_countof(AutoLockMinutes);
+
+    for (UINT i = 0; i < _countof(AutoLockMinutes); i++)
+    {
+        names.push_back(Format(AutoLockMinutes[i] == 1 ? IDS_MINUTE : IDS_MINUTES, (ULONG)AutoLockMinutes[i]));
+        if (seconds != 0 && (i == 0 || AutoLockMinutes[i] * 60 <= seconds))
+            selected = (int)i;
+    }
+    names.push_back(Str(IDS_NEVER));
+
+    page.Choice(Str(IDS_AUTO_LOCK), Str(IDS_AUTO_LOCK_DESC), L"lock_closed_20_regular", names, selected,
+                [](int index)
+                {
+                    if (index >= 0 && index <= (int)_countof(AutoLockMinutes))
+                        WriteDword(HKEY_CURRENT_USER, PERSONALIZATION_KEY, L"AutoLockSeconds",
+                                   index < (int)_countof(AutoLockMinutes) ? AutoLockMinutes[index] * 60 : 0);
+                }).Keywords = Str(IDS_LOCKSCREEN_KEYWORDS);
+}
+
 void
 BuildLockScreen(PageBuilder &page)
 {
@@ -986,6 +1012,9 @@ BuildLockScreen(PageBuilder &page)
         if (ScreenSaverMinutes[i] * 60 <= timeout)
             wait = (int)i;
     }
+
+    page.Group(Str(IDS_PAGE_LOCKSCREEN));
+    AddAutoLock(page);
 
     page.Group(Str(IDS_SCREEN_SAVER));
     page.Choice(Str(IDS_SCREEN_SAVER), Str(IDS_SCREEN_SAVER_DESC), L"desktop_20_regular", names, selected,

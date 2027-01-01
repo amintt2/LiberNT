@@ -118,6 +118,7 @@ wmain(int argc, wchar_t* argv[])
 //    printf("Short TestName is '%S'.\n", TestName);
 
     SetNtGlobalFlags();
+    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
 
     try
     {

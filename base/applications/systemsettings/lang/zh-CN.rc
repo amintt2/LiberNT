@@ -734,6 +734,8 @@ BEGIN
     IDS_PAGE_LOCKSCREEN "锁屏界面"
     IDS_LOCKSCREEN_DESC "屏幕保护程序和空闲后登录"
     IDS_LOCKSCREEN_KEYWORDS "屏幕保护程序 屏保 空闲 锁定 登录 恢复 screen saver screensaver idle lock sign-in resume"
+    IDS_AUTO_LOCK "自动锁定"
+    IDS_AUTO_LOCK_DESC "在此时间内没有键盘或鼠标操作后锁定。播放视频会推迟锁定。睡眠和合上盖子时始终锁定。"
     IDS_SCREEN_SAVER "屏幕保护程序"
     IDS_SCREEN_SAVER_DESC "电脑空闲时显示"
     IDS_SCREEN_SAVER_WAIT "在此时间后启动"

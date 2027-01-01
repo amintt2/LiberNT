@@ -1055,6 +1055,7 @@ cleanup:
         RemoveStatusMessage(Session);
         Session->LogonState = STATE_LOGGED_ON;
         SetSessionLogon(Session->UserToken);
+        StartAutoLock(Session);
     }
     return ret;
 }
@@ -1468,6 +1469,11 @@ VOID
 UninitializeSAS(
     IN OUT PWLSESSION Session)
 {
+    if (Session->LidNotification)
+    {
+        UnregisterPowerSettingNotification(Session->LidNotification);
+        Session->LidNotification = NULL;
+    }
     if (Session->SASWindow)
     {
         DestroyWindow(Session->SASWindow);
@@ -1743,6 +1749,7 @@ DoGenericAction(
                 CallNotificationDlls(Session, UnlockHandler);
                 RemoveStatusMessage(Session);
                 Session->LogonState = STATE_LOGGED_ON;
+                StartAutoLock(Session);
                 HandleConsoleSignIn(Session);
             }
             break;
@@ -1760,6 +1767,7 @@ DispatchSAS(
     DWORD wlxAction = WLX_SAS_ACTION_NONE;
     PSID LogonSid = NULL; /* FIXME */
     BOOL bSecure = TRUE;
+    DWORD AutoLockDelay, SaverStart;
 
     switch (dwSasType)
     {
@@ -1888,8 +1896,10 @@ DispatchSAS(
             }
             else
             {
+                AutoLockDelay = GetAutoLockDelay(Session);
+                SaverStart = GetTickCount();
                 StartScreenSaver(Session);
-                if (bSecure)
+                if (bSecure || (AutoLockDelay != INFINITE && GetTickCount() - SaverStart >= AutoLockDelay))
                 {
                     wlxAction = WLX_SAS_ACTION_LOCK_WKSTA;
 //                    DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
@@ -2070,6 +2080,12 @@ SASWindowProc(
             }
             return TRUE;
         }
+        case WM_POWERBROADCAST:
+        {
+            if (wParam == PBT_POWERSETTINGCHANGE && lParam)
+                HandleLidChange(Session, (const POWERBROADCAST_SETTING *)lParam);
+            return TRUE;
+        }
         case WLX_WM_REMOTE_CONSOLE:
         {
             return HandleRemoteConsoleMessage(Session, (struct _REMOTE_CONSOLE_MESSAGE *)lParam);
@@ -2234,6 +2250,10 @@ SASWindowProc(
                     RestartDesktopCompositor(Session);
                 }
             }
+            else if (wParam == WL_TIMER_AUTO_LOCK)
+            {
+                CheckAutoLock(Session);
+            }
             break;
         }
         case WL_WM_DWM_STARTED:
@@ -2317,6 +2337,8 @@ InitializeSAS(
         ERR("WL: Failed to register SAS window\n");
         goto cleanup;
     }
+
+    WatchLid(Session);
 
     if (!SetDefaultLanguage(NULL))
         return FALSE;

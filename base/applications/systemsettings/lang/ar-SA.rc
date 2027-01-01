@@ -734,6 +734,8 @@ BEGIN
     IDS_PAGE_LOCKSCREEN "شاشة التأمين"
     IDS_LOCKSCREEN_DESC "شاشة التوقف وتسجيل الدخول بعد وقت الخمول"
     IDS_LOCKSCREEN_KEYWORDS "شاشة التوقف خمول تأمين تسجيل الدخول استئناف screen saver screensaver idle lock sign-in resume"
+    IDS_AUTO_LOCK "التأمين تلقائيًا"
+    IDS_AUTO_LOCK_DESC "بعد هذه المدة دون استخدام لوحة المفاتيح أو الماوس. يؤخره تشغيل الفيديو. السكون وإغلاق الغطاء يؤمّنان الكمبيوتر دائمًا."
     IDS_SCREEN_SAVER "شاشة التوقف"
     IDS_SCREEN_SAVER_DESC "تظهر عندما يكون الكمبيوتر في وضع الخمول"
     IDS_SCREEN_SAVER_WAIT "البدء بعد"
