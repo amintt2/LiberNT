@@ -359,14 +359,25 @@ TestCallers(void)
     FILETIME Time = { 0, 0x01dd0000 };
     CERT_SELECT_CHAIN_PARA Para = { Engine, &Time, Issuers, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL };
     HCERTSTORE Store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+    CRYPT_PROVIDER_FUNCTIONS Functions = { sizeof(Functions) };
+    BOOL (WINAPI *Load)(GUID *, CRYPT_PROVIDER_FUNCTIONS *) = (PVOID)GetProcAddress(GetModuleHandleW(L"wintrust.dll"),
+                                                                                    "WintrustLoadFunctionPointers");
+    HCERTSTORE Chain = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
     PCCERT_CONTEXT Certificate = NULL;
     ULONG Blocked, Trusted;
 
+    /* The providers are registered in the real HKEY_LOCAL_MACHINE: load them before it is redirected */
+    ok(Load(&Action, &Functions), "no trust provider, error %#lx\n", GetLastError());
+    /* Without the root the chain would be partial and not end in an untrusted root */
+    CertAddEncodedCertificateToStore(Chain, X509_ASN_ENCODING, IssuerCert, sizeof(IssuerCert), CERT_STORE_ADD_ALWAYS,
+                                     NULL);
+    CertAddEncodedCertificateToStore(Chain, X509_ASN_ENCODING, RootCert, sizeof(RootCert), CERT_STORE_ADD_ALWAYS,
+                                     NULL);
     CertAddEncodedCertificateToStore(Store, X509_ASN_ENCODING, ClientCert, sizeof(ClientCert), CERT_STORE_ADD_ALWAYS,
                                      &Certificate);
     for (Blocked = 0; Blocked < 2; Blocked++)
     {
-        WINTRUST_CERT_INFO Info = { sizeof(Info), L"test", (PCERT_CONTEXT)Certificate, 1, &Issuers };
+        WINTRUST_CERT_INFO Info = { sizeof(Info), L"test", (PCERT_CONTEXT)Certificate, 1, &Chain };
         WINTRUST_DATA Data = { sizeof(Data) };
         LONG Ret;
 
@@ -404,6 +415,7 @@ TestCallers(void)
     }
     Unblock(USER_STORE);
     CertFreeCertificateContext(Certificate);
+    CertCloseStore(Chain, 0);
     CertCloseStore(Store, 0);
 }
 
