@@ -68,7 +68,7 @@ static NTSTATUS ip6_ioctl(ULONG Code, PVOID Input, ULONG InputLength)
     HANDLE File;
 
     InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    Status = NtOpenFile(&File, SYNCHRONIZE, &Attributes, &Iosb, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    Status = NtOpenFile(&File, FILE_WRITE_DATA | SYNCHRONIZE, &Attributes, &Iosb, FILE_SHARE_READ | FILE_SHARE_WRITE,
                         FILE_SYNCHRONOUS_IO_NONALERT);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -86,7 +86,7 @@ static VOID ip4_route_set_lifetime(const MIB_IPFORWARDROW *Route, ULONG Lifetime
     HANDLE File;
 
     InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    if (!NT_SUCCESS(NtOpenFile(&File, SYNCHRONIZE, &Attributes, &Iosb, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    if (!NT_SUCCESS(NtOpenFile(&File, FILE_WRITE_DATA | SYNCHRONIZE, &Attributes, &Iosb, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                FILE_SYNCHRONOUS_IO_NONALERT)))
         return;
     memset(&Info, 0, sizeof(Info));
@@ -108,7 +108,7 @@ static DWORD ip4_interface_set(IP4_INTERFACE_INFO *Info)
     HANDLE File;
 
     InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    Status = NtOpenFile(&File, SYNCHRONIZE, &Attributes, &Iosb, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    Status = NtOpenFile(&File, FILE_WRITE_DATA | SYNCHRONIZE, &Attributes, &Iosb, FILE_SHARE_READ | FILE_SHARE_WRITE,
                         FILE_SYNCHRONOUS_IO_NONALERT);
     if (!NT_SUCCESS(Status))
         return RtlNtStatusToDosError(Status);
@@ -754,6 +754,7 @@ DWORD WINAPI FlushIpNetTable2(ADDRESS_FAMILY Family, NET_IFINDEX InterfaceIndex)
     {
         PMIB_IPNETTABLE Table = NULL;
         ULONG Size = 0, i, j;
+        BOOL Denied = FALSE;
 
         if (GetIpNetTable(NULL, &Size, FALSE) == ERROR_INSUFFICIENT_BUFFER && (Table = HeapAlloc(GetProcessHeap(), 0, Size)))
         {
@@ -766,12 +767,14 @@ DWORD WINAPI FlushIpNetTable2(ADDRESS_FAMILY Family, NET_IFINDEX InterfaceIndex)
                     if (InterfaceIndex && Index != InterfaceIndex)
                         continue;
                     for (j = 0; j < i && Table->table[j].dwIndex != Index; j++);
-                    if (j == i)
-                        FlushIpNetTable(Index);
+                    if (j == i && FlushIpNetTable(Index) == ERROR_ACCESS_DENIED)
+                        Denied = TRUE;
                 }
             }
             HeapFree(GetProcessHeap(), 0, Table);
         }
+        if (Denied)
+            return ERROR_ACCESS_DENIED;
     }
     if (Family == AF_INET)
         return NO_ERROR;
@@ -881,7 +884,7 @@ VOID ip_interface_extras(ADDRESS_FAMILY Family, MIB_IPINTERFACE_ROW *Row)
     }
 }
 
-static NTSTATUS path_device_ioctl(ADDRESS_FAMILY Family, ULONG Code, PVOID Output, ULONG OutputLength)
+static NTSTATUS path_device_ioctl(ADDRESS_FAMILY Family, ACCESS_MASK Access, ULONG Code, PVOID Output, ULONG OutputLength)
 {
     UNICODE_STRING Name;
     OBJECT_ATTRIBUTES Attributes;
@@ -891,7 +894,7 @@ static NTSTATUS path_device_ioctl(ADDRESS_FAMILY Family, ULONG Code, PVOID Outpu
 
     RtlInitUnicodeString(&Name, Family == AF_INET6 ? L"\\Device\\Ip6" : L"\\Device\\Ip");
     InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    Status = NtOpenFile(&File, SYNCHRONIZE, &Attributes, &Iosb, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    Status = NtOpenFile(&File, Access | SYNCHRONIZE, &Attributes, &Iosb, FILE_SHARE_READ | FILE_SHARE_WRITE,
                         FILE_SYNCHRONOUS_IO_NONALERT);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -912,7 +915,7 @@ static DWORD path_query(ADDRESS_FAMILY Family, IP_PATH_TABLE **Result)
         Table = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size);
         if (!Table)
             return ERROR_NOT_ENOUGH_MEMORY;
-        Status = path_device_ioctl(Family, IOCTL_IP_QUERY_PATHS, Table, Size);
+        Status = path_device_ioctl(Family, 0, IOCTL_IP_QUERY_PATHS, Table, Size);
         if (Status != STATUS_BUFFER_OVERFLOW)
             break;
         Capacity = Table->NumEntries + 16;
@@ -1046,8 +1049,8 @@ DWORD WINAPI FlushIpPathTable(ADDRESS_FAMILY Family)
     if (Family != AF_UNSPEC && Family != AF_INET && Family != AF_INET6)
         return ERROR_INVALID_PARAMETER;
     if (Family != AF_INET6)
-        Status = path_device_ioctl(AF_INET, IOCTL_IP_FLUSH_PATHS, NULL, 0);
+        Status = path_device_ioctl(AF_INET, FILE_WRITE_DATA, IOCTL_IP_FLUSH_PATHS, NULL, 0);
     if (NT_SUCCESS(Status) && Family != AF_INET)
-        Status = path_device_ioctl(AF_INET6, IOCTL_IP_FLUSH_PATHS, NULL, 0);
+        Status = path_device_ioctl(AF_INET6, FILE_WRITE_DATA, IOCTL_IP_FLUSH_PATHS, NULL, 0);
     return NT_SUCCESS(Status) ? NO_ERROR : RtlNtStatusToDosError(Status);
 }

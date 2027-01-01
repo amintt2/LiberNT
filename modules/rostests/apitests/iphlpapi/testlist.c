@@ -35,6 +35,7 @@ extern void func_IcmpReplyFlags(void);
 extern void func_InitializeIpInterfaceEntry(void);
 extern void func_IpRenewAddress(void);
 extern void func_IpconfigOutput(void);
+extern void func_IpDeviceAccess(void);
 extern void func_LoopbackInterface(void);
 extern void func_NotifyIpInterfaceChange(void);
 extern void func_SendARP(void);
@@ -80,6 +81,7 @@ const struct test winetest_testlist[] =
     { "InitializeIpInterfaceEntry", func_InitializeIpInterfaceEntry },
     { "IpRenewAddress",            func_IpRenewAddress },
     { "IpconfigOutput",             func_IpconfigOutput },
+    { "IpDeviceAccess",             func_IpDeviceAccess },
     { "LoopbackInterface",          func_LoopbackInterface },
     { "NotifyIpInterfaceChange",    func_NotifyIpInterfaceChange },
     { "SendARP",                    func_SendARP },
