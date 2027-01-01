@@ -23,6 +23,144 @@ TmpRecordEnlistmentHistory(
     Enlistment->NextHistory++;
 }
 
+typedef struct _TMP_ASYNC_REQUEST
+{
+    LIST_ENTRY ListEntry;
+    PVOID Buffer;
+    PVOID Context;
+    BOOLEAN Wow64;
+} TMP_ASYNC_REQUEST, *PTMP_ASYNC_REQUEST;
+
+typedef struct _TMP_NOTIFICATION32
+{
+    ULONG TransactionKey;
+    ULONG TransactionNotification;
+    LARGE_INTEGER TmVirtualClock;
+    ULONG ArgumentLength;
+} TMP_NOTIFICATION32;
+
+C_ASSERT(sizeof(TMP_NOTIFICATION32) == 24);
+
+static
+ULONG
+TmpNotificationSize(
+    _In_ BOOLEAN Wow64)
+{
+    return Wow64 ? sizeof(TMP_NOTIFICATION32) : sizeof(TRANSACTION_NOTIFICATION);
+}
+
+static
+BOOLEAN
+TmpCompleteRequest(
+    _In_ PKRESOURCEMANAGER ResourceManager,
+    _In_ PTMP_ASYNC_REQUEST Request,
+    _In_opt_ PVOID Key,
+    _In_ ULONG Notification,
+    _In_ LARGE_INTEGER Clock)
+{
+    PKRESOURCEMANAGER_COMPLETION_BINDING Binding = &ResourceManager->CompletionBinding;
+    TRANSACTION_NOTIFICATION Native;
+    TMP_NOTIFICATION32 Short;
+    KAPC_STATE ApcState;
+    NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS PortStatus;
+
+    ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
+    ASSERT(Binding->Port != NULL);
+    ASSERT(Binding->BindingProcess != NULL);
+
+    RtlZeroMemory(&Native, sizeof(Native));
+    Native.TransactionKey = Key;
+    Native.TransactionNotification = Notification;
+    Native.TmVirtualClock = Clock;
+
+    RtlZeroMemory(&Short, sizeof(Short));
+    Short.TransactionKey = PtrToUlong(Key);
+    Short.TransactionNotification = Notification;
+    Short.TmVirtualClock = Clock;
+
+    if (!ExAcquireRundownProtection(&Binding->BindingProcess->RundownProtect))
+    {
+        return FALSE;
+    }
+
+    KeStackAttachProcess(&Binding->BindingProcess->Pcb, &ApcState);
+    _SEH2_TRY
+    {
+        RtlCopyMemory(Request->Buffer,
+                      Request->Wow64 ? (PVOID)&Short : (PVOID)&Native,
+                      TmpNotificationSize(Request->Wow64));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    KeUnstackDetachProcess(&ApcState);
+    ExReleaseRundownProtection(&Binding->BindingProcess->RundownProtect);
+
+    PortStatus = IoSetIoCompletion(Binding->Port,
+                                   (PVOID)Binding->Key,
+                                   Request->Context,
+                                   Status,
+                                   NT_SUCCESS(Status) ? TmpNotificationSize(Request->Wow64) : 0,
+                                   FALSE);
+    return NT_SUCCESS(Status) && NT_SUCCESS(PortStatus);
+}
+
+static
+BOOLEAN
+TmpCompletePendingRequest(
+    _Inout_ PKRESOURCEMANAGER ResourceManager,
+    _In_opt_ PVOID Key,
+    _In_ ULONG Notification,
+    _In_ LARGE_INTEGER Clock)
+{
+    PLIST_ENTRY Head = &ResourceManager->CompletionBinding.NotificationListHead;
+    PTMP_ASYNC_REQUEST Request;
+    BOOLEAN Completed = FALSE;
+
+    while (!Completed && !IsListEmpty(Head))
+    {
+        Request = CONTAINING_RECORD(RemoveHeadList(Head), TMP_ASYNC_REQUEST, ListEntry);
+        Completed = TmpCompleteRequest(ResourceManager, Request, Key, Notification, Clock);
+        ExFreePoolWithTag(Request, TAG_TM);
+    }
+    return Completed;
+}
+
+static
+VOID
+TmpReleaseCompletionBinding(
+    _Inout_ PKRESOURCEMANAGER ResourceManager)
+{
+    PKRESOURCEMANAGER_COMPLETION_BINDING Binding = &ResourceManager->CompletionBinding;
+    PEPROCESS Process;
+    PVOID Port;
+
+    TmpAcquireMutex(&ResourceManager->NotificationMutex);
+    while (!IsListEmpty(&Binding->NotificationListHead))
+    {
+        ExFreePoolWithTag(CONTAINING_RECORD(RemoveHeadList(&Binding->NotificationListHead),
+                                            TMP_ASYNC_REQUEST,
+                                            ListEntry),
+                          TAG_TM);
+    }
+    Port = Binding->Port;
+    Process = Binding->BindingProcess;
+    Binding->Port = NULL;
+    Binding->Key = 0;
+    Binding->BindingProcess = NULL;
+    TmpReleaseMutex(&ResourceManager->NotificationMutex);
+
+    if (Port != NULL)
+    {
+        ASSERT(Process != NULL);
+        ObDereferenceObject(Port);
+        ObDereferenceObject(Process);
+    }
+}
+
 static
 BOOLEAN
 TmpQueueNotification(
@@ -32,6 +170,11 @@ TmpQueueNotification(
     _In_ LARGE_INTEGER Clock)
 {
     PKTMNOTIFICATION_PACKET Packet;
+
+    if (TmpCompletePendingRequest(ResourceManager, Key, Notification, Clock))
+    {
+        return TRUE;
+    }
 
     Packet = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Packet), TAG_TM);
     if (Packet == NULL)
@@ -205,6 +348,7 @@ TmpCloseResourceManager(
     ResourceManager->NotificationRoutine = NULL;
     ResourceManager->Key = NULL;
     TmpReleaseMutex(&ResourceManager->NotificationMutex);
+    TmpReleaseCompletionBinding(ResourceManager);
 
     for (;;)
     {
@@ -265,10 +409,7 @@ TmpDeleteResourceManager(
         } while (Entry != First);
     }
 
-    if (ResourceManager->CompletionBinding.Port != NULL)
-    {
-        ObDereferenceObject(ResourceManager->CompletionBinding.Port);
-    }
+    TmpReleaseCompletionBinding(ResourceManager);
     if (ResourceManager->Description.Buffer != NULL)
     {
         ExFreePoolWithTag(ResourceManager->Description.Buffer, TAG_TM);
@@ -364,7 +505,7 @@ NtCreateResourceManager(
     ResourceManager->Flags = CreateOptions;
     KeInitializeMutex(&ResourceManager->Mutex, 0);
     ResourceManager->RmId = Guid;
-    KeInitializeQueue(&ResourceManager->NotificationQueue, 0);
+    KeInitializeQueue(&ResourceManager->NotificationQueue, MAXLONG);
     KeInitializeMutex(&ResourceManager->NotificationMutex, 0);
     InitializeListHead(&ResourceManager->EnlistmentHead);
     InitializeListHead(&ResourceManager->ProtocolListHead);
@@ -510,6 +651,81 @@ NtRecoverResourceManager(
     return Status;
 }
 
+static
+NTSTATUS
+TmpGetNotificationAsync(
+    _In_ PKRESOURCEMANAGER ResourceManager,
+    _In_ PVOID Buffer,
+    _In_ BOOLEAN Wow64,
+    _In_ PVOID Context)
+{
+    PKRESOURCEMANAGER_COMPLETION_BINDING Binding = &ResourceManager->CompletionBinding;
+    PKTMNOTIFICATION_PACKET Packet;
+    PTMP_ASYNC_REQUEST Request;
+    LARGE_INTEGER NoWait;
+    PLIST_ENTRY Entry;
+    NTSTATUS Status = STATUS_PENDING;
+
+    Request = ExAllocatePoolWithQuotaTag(PagedPool | POOL_QUOTA_FAIL_INSTEAD_OF_RAISE,
+                                         sizeof(*Request),
+                                         TAG_TM);
+    if (Request == NULL)
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Request->Buffer = Buffer;
+    Request->Context = Context;
+    Request->Wow64 = Wow64;
+
+    TmpAcquireMutex(&ResourceManager->NotificationMutex);
+    if (ResourceManager->State != KResourceManagerOnline)
+    {
+        Status = STATUS_TRANSACTIONMANAGER_NOT_ONLINE;
+    }
+    else if (Binding->Port == NULL || Binding->BindingProcess != PsGetCurrentProcess())
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    else
+    {
+        InsertTailList(&Binding->NotificationListHead, &Request->ListEntry);
+        Request = NULL;
+
+        NoWait.QuadPart = 0;
+        while (!IsListEmpty(&Binding->NotificationListHead))
+        {
+            Entry = KeRemoveQueue(&ResourceManager->NotificationQueue, KernelMode, &NoWait);
+            if ((ULONG_PTR)Entry == (ULONG_PTR)STATUS_TIMEOUT ||
+                (ULONG_PTR)Entry == (ULONG_PTR)STATUS_ABANDONED)
+            {
+                break;
+            }
+
+            Packet = CONTAINING_RECORD(Entry, KTMNOTIFICATION_PACKET, ListEntry);
+            if (!TmpCompletePendingRequest(ResourceManager,
+                                           Packet->Key,
+                                           Packet->Notification,
+                                           Packet->VirtualClock))
+            {
+                KeInsertHeadQueue(&ResourceManager->NotificationQueue, &Packet->ListEntry);
+                break;
+            }
+            ExFreePoolWithTag(Packet, TAG_TM);
+        }
+        if (KeReadStateQueue(&ResourceManager->NotificationQueue) == 0)
+        {
+            KeClearEvent(&ResourceManager->NotificationAvailable);
+        }
+    }
+    TmpReleaseMutex(&ResourceManager->NotificationMutex);
+
+    if (Request != NULL)
+    {
+        ExFreePoolWithTag(Request, TAG_TM);
+    }
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 NtGetNotificationResourceManager(
@@ -527,13 +743,19 @@ NtGetNotificationResourceManager(
     PKTMNOTIFICATION_PACKET Packet;
     LARGE_INTEGER SafeTimeout;
     PLIST_ENTRY Entry;
+    ULONG RequiredLength;
+    BOOLEAN Wow64;
     NTSTATUS Status = STATUS_SUCCESS;
     PAGED_CODE();
 
-    if (Asynchronous != 0 || AsynchronousContext != 0)
+    if ((Asynchronous != 0) != (AsynchronousContext != 0))
     {
         return STATUS_INVALID_PARAMETER;
     }
+    Wow64 = (Asynchronous != 0 &&
+             PreviousMode != KernelMode &&
+             PsGetProcessWow64Process(PsGetCurrentProcess()) != NULL);
+    RequiredLength = TmpNotificationSize(Wow64);
 
     _SEH2_TRY
     {
@@ -554,12 +776,13 @@ NtGetNotificationResourceManager(
             SafeTimeout = *Timeout;
             Timeout = &SafeTimeout;
         }
-        if (NotificationLength < sizeof(TRANSACTION_NOTIFICATION))
+        if (ReturnLength != NULL &&
+            (Asynchronous != 0 || NotificationLength < RequiredLength))
         {
-            if (ReturnLength != NULL)
-            {
-                *ReturnLength = sizeof(TRANSACTION_NOTIFICATION);
-            }
+            *ReturnLength = RequiredLength;
+        }
+        if (NotificationLength < RequiredLength)
+        {
             Status = STATUS_BUFFER_TOO_SMALL;
         }
     }
@@ -582,6 +805,16 @@ NtGetNotificationResourceManager(
                                        NULL);
     if (!NT_SUCCESS(Status))
     {
+        return Status;
+    }
+
+    if (Asynchronous != 0)
+    {
+        Status = TmpGetNotificationAsync(ResourceManager,
+                                         TransactionNotification,
+                                         Wow64,
+                                         (PVOID)AsynchronousContext);
+        ObDereferenceObject(ResourceManager);
         return Status;
     }
 
@@ -694,17 +927,99 @@ NtSetInformationResourceManager(
     _In_reads_bytes_(ResourceManagerInformationLength) PVOID ResourceManagerInformation,
     _In_ ULONG ResourceManagerInformationLength)
 {
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    RESOURCEMANAGER_COMPLETION_INFORMATION Completion;
+    PKRESOURCEMANAGER_COMPLETION_BINDING Binding;
+    PKRESOURCEMANAGER ResourceManager;
+    PVOID Port, OldPort = NULL;
+    PEPROCESS OldProcess = NULL;
+    NTSTATUS Status = STATUS_SUCCESS;
     PAGED_CODE();
-
-    UNREFERENCED_PARAMETER(ResourceManagerHandle);
-    UNREFERENCED_PARAMETER(ResourceManagerInformation);
-    UNREFERENCED_PARAMETER(ResourceManagerInformationLength);
 
     if (ResourceManagerInformationClass != ResourceManagerCompletionInformation)
     {
         return STATUS_INVALID_INFO_CLASS;
     }
-    return STATUS_NOT_SUPPORTED;
+    if (ResourceManagerInformationLength != sizeof(Completion))
+    {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            ProbeForRead(ResourceManagerInformation, sizeof(Completion), sizeof(ULONG));
+        }
+        Completion = *(PRESOURCEMANAGER_COMPLETION_INFORMATION)ResourceManagerInformation;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    Status = ObReferenceObjectByHandle(ResourceManagerHandle,
+                                       RESOURCEMANAGER_SET_INFORMATION,
+                                       TmResourceManagerObjectType,
+                                       PreviousMode,
+                                       (PVOID *)&ResourceManager,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    Status = ObReferenceObjectByHandle(Completion.IoCompletionPortHandle,
+                                       IO_COMPLETION_MODIFY_STATE,
+                                       IoCompletionType,
+                                       PreviousMode,
+                                       &Port,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        ObDereferenceObject(ResourceManager);
+        return Status;
+    }
+
+    Binding = &ResourceManager->CompletionBinding;
+    TmpAcquireMutex(&ResourceManager->NotificationMutex);
+    if (ResourceManager->State != KResourceManagerOnline)
+    {
+        Status = STATUS_TRANSACTIONMANAGER_NOT_ONLINE;
+    }
+    else if (Binding->Port != NULL && Binding->BindingProcess != PsGetCurrentProcess())
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    else
+    {
+        OldPort = Binding->Port;
+        OldProcess = Binding->BindingProcess;
+        Binding->Port = Port;
+        Binding->Key = Completion.CompletionKey;
+        Binding->BindingProcess = PsGetCurrentProcess();
+        ObReferenceObject(Binding->BindingProcess);
+        Port = NULL;
+    }
+    TmpReleaseMutex(&ResourceManager->NotificationMutex);
+
+    if (Port != NULL)
+    {
+        ObDereferenceObject(Port);
+    }
+    if (OldPort != NULL)
+    {
+        ObDereferenceObject(OldPort);
+        ObDereferenceObject(OldProcess);
+    }
+    ObDereferenceObject(ResourceManager);
+    return Status;
 }
 
 NTSTATUS
