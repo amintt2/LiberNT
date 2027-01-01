@@ -263,6 +263,118 @@ TestUpdateLayeredPart(LPCWSTR ClassName)
     PumpMessages();
 }
 
+/* Both threads hold a reference: a slow one may still use it when the other is gone */
+typedef struct _DESKTOP_WINDOW
+{
+    LONG References;
+    LPCWSTR ClassName;
+    HDESK Desktop;
+    HANDLE Ready, Stop;
+    HWND Window;
+    DWORD Error;
+} DESKTOP_WINDOW;
+
+static void
+ReleaseDesktopWindow(DESKTOP_WINDOW *Context)
+{
+    if (InterlockedDecrement(&Context->References) != 0)
+        return;
+    if (Context->Ready)
+        CloseHandle(Context->Ready);
+    if (Context->Stop)
+        CloseHandle(Context->Stop);
+    if (Context->Desktop)
+        CloseDesktop(Context->Desktop);
+    HeapFree(GetProcessHeap(), 0, Context);
+}
+
+static DWORD WINAPI
+DesktopWindowThread(PVOID Parameter)
+{
+    DESKTOP_WINDOW *Context = Parameter;
+
+    if (SetThreadDesktop(Context->Desktop))
+    {
+        Context->Window = CreateWindowExW(0, Context->ClassName, L"", WS_POPUP | WS_VISIBLE, 0, 0, 200, 200,
+                                          NULL, NULL, NULL, NULL);
+    }
+    Context->Error = GetLastError();
+    SetEvent(Context->Ready);
+    if (Context->Window)
+    {
+        while (MsgWaitForMultipleObjects(1, &Context->Stop, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
+            PumpMessages();
+        DestroyWindow(Context->Window);
+    }
+    ReleaseDesktopWindow(Context);
+    return 0;
+}
+
+static void
+CheckDesktopWindow(DESKTOP_WINDOW *Context)
+{
+    COLORREF Pixel;
+    DWORD Error;
+    BOOL Ret;
+
+    if (WaitForSingleObject(Context->Ready, 30000) != WAIT_OBJECT_0)
+    {
+        ok(FALSE, "The other desktop's thread did not answer\n");
+        return;
+    }
+    ok(Context->Window != NULL, "No window on the other desktop: %lu\n", Context->Error);
+    if (!Context->Window)
+        return;
+    Ret = PrintPixel(Context->Window, 0, 100, 100, &Pixel, &Error);
+    ok(!Ret, "PrintWindow of another desktop's window succeeded\n");
+    ok(Error == ERROR_ACCESS_DENIED, "PrintWindow of another desktop's window set error %lu\n", Error);
+    ok(Pixel == RGB(255, 255, 255), "PrintWindow copied another desktop's pixel 0x%06lx\n", Pixel);
+}
+
+/* A late thread starts only after this one has asked it to stop and has given up its reference */
+static void
+TestOtherDesktop(LPCWSTR ClassName, BOOL Late)
+{
+    DESKTOP_WINDOW *Context = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Context));
+    HANDLE hThread = NULL;
+
+    ok(Context != NULL, "HeapAlloc failed\n");
+    if (!Context)
+        return;
+    Context->References = 1;
+    Context->ClassName = ClassName;
+    Context->Desktop = CreateDesktopW(L"PrintWindowContent", NULL, NULL, 0, GENERIC_ALL, NULL);
+    ok(Context->Desktop != NULL, "CreateDesktopW failed: %lu\n", GetLastError());
+    Context->Ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Context->Stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ok(Context->Ready && Context->Stop, "CreateEventW failed: %lu\n", GetLastError());
+    if (Context->Desktop && Context->Ready && Context->Stop)
+    {
+        InterlockedIncrement(&Context->References);
+        hThread = CreateThread(NULL, 0, DesktopWindowThread, Context, CREATE_SUSPENDED, NULL);
+        ok(hThread != NULL, "CreateThread failed: %lu\n", GetLastError());
+        if (!hThread)
+            ReleaseDesktopWindow(Context);
+    }
+    if (hThread && !Late)
+    {
+        ResumeThread(hThread);
+        CheckDesktopWindow(Context);
+    }
+    if (Context->Stop)
+        SetEvent(Context->Stop);
+    if (hThread && !Late)
+        ok(WaitForSingleObject(hThread, 30000) == WAIT_OBJECT_0, "The other desktop's thread did not end\n");
+    ReleaseDesktopWindow(Context);
+    if (hThread && Late)
+    {
+        ResumeThread(hThread);
+        ok(WaitForSingleObject(hThread, 30000) == WAIT_OBJECT_0, "The late thread did not end\n");
+    }
+    if (hThread)
+        CloseHandle(hThread);
+}
+
 START_TEST(PrintWindowContent)
 {
     static const UINT ValidFlags[] = { 0, PW_CLIENTONLY, PW_RENDERFULLCONTENT, PW_CLIENTONLY | PW_RENDERFULLCONTENT };
@@ -351,6 +463,8 @@ START_TEST(PrintWindowContent)
 
     TestUpdateLayered(wc.lpszClassName);
     TestUpdateLayeredPart(wc.lpszClassName);
+    TestOtherDesktop(wc.lpszClassName, FALSE);
+    TestOtherDesktop(wc.lpszClassName, TRUE);
 
     Ret = PrintPixel(NULL, 0, 1, 1, &Pixel, &Error);
     ok(!Ret, "PrintWindow of NULL succeeded\n");
