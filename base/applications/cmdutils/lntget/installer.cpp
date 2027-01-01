@@ -302,6 +302,40 @@ Status ExtractArchive(const std::wstring &archivePath, const std::wstring &desti
     return Status::Ok();
 }
 
+/* The folder that the program of an archive runs in. Only what this run puts there goes again. */
+struct UnpackFolder
+{
+    SystemPlaces places;
+    WorkFolder work;
+
+    UnpackFolder() = default;
+    UnpackFolder(const UnpackFolder &) = delete;
+    UnpackFolder &operator=(const UnpackFolder &) = delete;
+    ~UnpackFolder() { CloseWorkFolder(places, work); }
+};
+
+/* Beside the archive, which may lie in a folder of the user */
+Status UnpackInstaller(const std::wstring &archive, const InstallerEntry &installer, UnpackFolder &folder, std::wstring &program)
+{
+    std::wstring relative;
+    if (installer.nestedFiles.size() != 1 || !SafeRelativeArchivePath(installer.nestedFiles[0].relativePath, relative))
+        return Status::Fail(ERROR_BAD_FORMAT, "the manifest names an invalid nested installer");
+    std::wstring full(GetFullPathNameW(archive.c_str(), 0, nullptr, nullptr), L'\0');
+    full.resize(GetFullPathNameW(archive.c_str(), static_cast<DWORD>(full.size()), full.empty() ? nullptr : &full[0], nullptr));
+    if (full.empty())
+        return Status::Fail(ERROR_INVALID_NAME, "cannot find the folder of the archive");
+    const Outcome opened = OpenWorkIn(folder.places, ParentPath(full), folder.work);
+    if (!opened)
+        return FailedOutcome("cannot create", opened);
+    const Status status = ExtractArchive(full, folder.work.tree, folder.work.owned.objects, false);
+    if (!status)
+        return status;
+    program = JoinPath(folder.work.tree, relative);
+    if (GetFileAttributesW(program.c_str()) == INVALID_FILE_ATTRIBUTES)
+        return Status::Fail(ERROR_FILE_NOT_FOUND, "the archive does not contain " + installer.nestedFiles[0].relativePath);
+    return Status::Ok();
+}
+
 bool SamePath(const std::wstring &left, const std::wstring &right)
 {
     return _wcsicmp(left.c_str(), right.c_str()) == 0;
@@ -366,7 +400,6 @@ void InstallerService::RemoveInstaller(const PackageRecord &package, const std::
     const std::wstring versionDirectory = DefaultPackageDirectory(package);
     if (!SamePath(ParentPath(path), versionDirectory))
         return;
-    DeleteTree(path + L".extracted");
     if (!DeleteFileW(path.c_str()))
         TraceInstaller("cannot remove the installer " + Utf8FromWide(path) + ": " + WindowsErrorMessage(GetLastError()));
     if (RemoveDirectoryW(versionDirectory.c_str()))
@@ -438,30 +471,15 @@ Status InstallerService::Install(const PackageRecord &package, const InstallerEn
 
     InstallerEntry effective(installer);
     std::wstring installerPath(path);
+    UnpackFolder unpacked;
     if (AsciiEquals(installer.type, "zip"))
     {
-        std::wstring relative;
-        if (installer.nestedFiles.size() != 1 || !SafeRelativeArchivePath(installer.nestedFiles[0].relativePath, relative))
-        {
-            CloseHandle(lockedInstaller);
-            return Status::Fail(ERROR_BAD_FORMAT, "the manifest names an invalid nested installer");
-        }
-        const std::wstring extracted = path + L".extracted";
         std::printf("Extracting archive...\n");
-        std::vector<Object> made;
-        DeleteTree(extracted);
-        status = EnsureDirectory(extracted);
-        if (status) status = ExtractArchive(path, extracted, made, false);
+        status = UnpackInstaller(path, installer, unpacked, installerPath);
         if (!status)
         {
             CloseHandle(lockedInstaller);
             return status;
-        }
-        installerPath = JoinPath(extracted, relative);
-        if (GetFileAttributesW(installerPath.c_str()) == INVALID_FILE_ATTRIBUTES)
-        {
-            CloseHandle(lockedInstaller);
-            return Status::Fail(ERROR_FILE_NOT_FOUND, "the archive does not contain " + installer.nestedFiles[0].relativePath);
         }
         effective.type = installer.nestedType;
     }
@@ -502,8 +520,84 @@ Status InstallerService::Install(const PackageRecord &package, const InstallerEn
     return Status::Ok();
 }
 
+namespace
+{
+
+bool WriteBytes(const std::wstring &path, const void *data, DWORD size)
+{
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+    DWORD written = 0;
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    const bool done = WriteFile(file, data, size, &written, nullptr) && written == size;
+    CloseHandle(file);
+    return done;
+}
+
+bool HasUnpackFolder(const std::wstring &folder)
+{
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW(JoinPath(folder, L".lntget-add-*").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE)
+        return GetLastError() != ERROR_FILE_NOT_FOUND;
+    FindClose(find);
+    return true;
+}
+
+/* A folder of the user beside the archive stays, whether the archive is good or not */
+const char *TestUnpacking(const std::wstring &folder)
+{
+    /* A stored file bin/setup.exe with the contents "one" */
+    static const uint8_t Zip[] = {
+        0x50, 0x4b, 0x03, 0x04, 0x14, 0, 0, 0, 0, 0, 0, 0, 0x21, 0, 0xf1, 0x86, 0x6c, 0x7a, 3, 0, 0, 0, 3, 0, 0, 0, 13, 0, 0, 0,
+        'b', 'i', 'n', '/', 's', 'e', 't', 'u', 'p', '.', 'e', 'x', 'e', 'o', 'n', 'e',
+        0x50, 0x4b, 0x01, 0x02, 0x14, 0, 0x14, 0, 0, 0, 0, 0, 0, 0, 0x21, 0, 0xf1, 0x86, 0x6c, 0x7a, 3, 0, 0, 0, 3, 0, 0, 0, 13, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'b', 'i', 'n', '/', 's', 'e', 't', 'u', 'p', '.', 'e', 'x', 'e',
+        0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 1, 0, 1, 0, 0x3b, 0, 0, 0, 0x2e, 0, 0, 0, 0, 0};
+    constexpr std::size_t Contents = 43;
+    const std::wstring archive = JoinPath(folder, L"tool.zip"), own = archive + L".extracted", letter = JoinPath(own, L"letter.txt");
+    InstallerEntry installer;
+    installer.nestedFiles.resize(1);
+    installer.nestedFiles[0].relativePath = "bin\\setup.exe";
+    if (!CreateDirectoryW(own.c_str(), nullptr) || !WriteBytes(letter, "mine", 4))
+        return "the folder of the user is not made";
+    const char *failure = nullptr;
+    for (const bool damaged : {false, true})
+    {
+        std::vector<uint8_t> bytes(Zip, Zip + sizeof(Zip)), contents;
+        bytes[Contents] = static_cast<uint8_t>(bytes[Contents] + damaged);
+        if (!WriteBytes(archive, bytes.data(), static_cast<DWORD>(bytes.size())))
+            return "the archive is not made";
+        {
+            UnpackFolder unpacked;
+            std::wstring program;
+            const Status status = UnpackInstaller(archive, installer, unpacked, program);
+            if (static_cast<bool>(status) == damaged ||
+                (status && (!ReadFileBytes(program, contents, 16) || std::string(contents.begin(), contents.end()) != "one")))
+                failure = "the archive is not unpacked as it should be";
+        }
+        if (HasUnpackFolder(folder))
+            failure = "the unpacked files are left";
+        if (!ReadFileBytes(letter, contents, 16) || std::string(contents.begin(), contents.end()) != "mine")
+            failure = "a file of the user is gone";
+        DeleteFileW(archive.c_str());
+    }
+    DeleteFileW(letter.c_str());
+    RemoveDirectoryW(own.c_str());
+    return failure;
+}
+
+} // namespace
+
 Status RunInstallerSelfTests()
 {
+    {
+        UnpackFolder folder;
+        const Outcome outcome = OpenWorkIn(folder.places, TemporaryDirectory(), folder.work);
+        const char *const failure = outcome ? TestUnpacking(folder.work.tree) : "no folder";
+        if (failure)
+            return Status::Fail(ERROR_ASSERTION_FAILURE, std::string("installer archive self-test failed: ") + failure);
+    }
     std::wstring relative;
     if (!SafeRelativeArchivePath(".\\HxDSetup.exe", relative) || relative != L"HxDSetup.exe" ||
         !SafeRelativeArchivePath("bin/tool.exe", relative) || relative != L"bin\\tool.exe" ||
