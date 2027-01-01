@@ -20,6 +20,8 @@
 #include "PackageNode.h"
 #include "PackageResolution.h"
 
+VOID WINAPI RaiseFailFastException(EXCEPTION_RECORD *Record, CONTEXT *Context, DWORD Flags);
+
 #define DEPENDENCY_ID_SIZE 64
 #define DEPENDENCY_USER_KEY L"Software\\LiberNT\\AppModel\\Dependencies"
 #define DEPENDENCY_VALUE_CRITERIA L"Criteria"
@@ -153,6 +155,46 @@ ReadCurrentUser(
     return Error;
 }
 
+/*
+ * The package graph belongs to the process, so its user alone decides which packages and dependencies there are,
+ * whatever user the thread impersonates. Gives the token of the thread, or NULL. A token that the process may not open
+ * could not be given back, so then the call fails.
+ */
+static
+HRESULT
+LeaveImpersonation(
+    _Out_ PHANDLE Token)
+{
+    DWORD Error;
+
+    *Token = NULL;
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE, TRUE, Token))
+    {
+        Error = GetLastError();
+        *Token = NULL;
+        return Error == ERROR_NO_TOKEN ? S_OK : HRESULT_FROM_WIN32(Error);
+    }
+    if (SetThreadToken(NULL, NULL))
+        return S_OK;
+    Error = GetLastError();
+    CloseHandle(*Token);
+    *Token = NULL;
+    return HRESULT_FROM_WIN32(Error);
+}
+
+static
+VOID
+ReturnToImpersonation(
+    _In_opt_ HANDLE Token)
+{
+    if (!Token)
+        return;
+    /* The caller would go on with the rights of the process and not know it */
+    if (!SetThreadToken(NULL, Token))
+        RaiseFailFastException(NULL, NULL, 0);
+    CloseHandle(Token);
+}
+
 /* Opens the key of a dependency, or with an empty Id the key that holds all of them */
 static
 LONG
@@ -232,6 +274,43 @@ WriteStored(
 }
 
 static
+BOOL
+IsAbsolutePath(
+    _In_ PCWSTR Path)
+{
+    return (Path[0] == L'\\' && Path[1] == L'\\') || (Path[0] && Path[1] == L':' && Path[2] == L'\\');
+}
+
+/*
+ * Checks what TryCreatePackageDependency2 checked, because every process of the user can write to the key. An elevated
+ * process would otherwise act on values that no call accepts.
+ */
+static
+BOOL
+IsStoredCriteriaValid(
+    _In_opt_ PCWSTR Sid,
+    _In_ const DEPENDENCY_CRITERIA *Criteria)
+{
+    BOOL SystemScope = (Criteria->Options & CreatePackageDependencyOptions_ScopeIsSystem) != 0;
+    WCHAR User[APPX_INDEX_NAME_SIZE];
+
+    if ((Criteria->Architectures & ~VALID_ARCHITECTURES) || (Criteria->Options & ~VALID_CREATE_OPTIONS) ||
+        (Criteria->LifetimeKind != PackageDependencyLifetimeKind_FilePath &&
+         Criteria->LifetimeKind != PackageDependencyLifetimeKind_RegistryKey) ||
+        Criteria->Family[APPX_FAMILY_NAME_SIZE - 1] ||
+        !IsValidPackageFamilyName(Criteria->Family, lstrlenW(Criteria->Family)) ||
+        SystemScope != !Sid || SystemScope != !Criteria->User[0])
+    {
+        return FALSE;
+    }
+    /* A dependency belongs to the user in whose key it is */
+    return SystemScope ||
+           (IsValidSid((PSID)Criteria->User) && GetLengthSid((PSID)Criteria->User) <= sizeof(Criteria->User) &&
+            SidToText((PSID)Criteria->User, User) == ERROR_SUCCESS &&
+            CompareStringOrdinal(User, -1, Sid, -1, TRUE) == CSTR_EQUAL);
+}
+
+static
 LONG
 ReadStored(
     _In_opt_ PCWSTR Sid,
@@ -259,16 +338,11 @@ ReadStored(
     StringCchCopyW(Dependency->Id, ARRAYSIZE(Dependency->Id), Id);
     Size = sizeof(*Criteria);
     Error = RegQueryValueExW(Key, DEPENDENCY_VALUE_CRITERIA, NULL, &Type, (PBYTE)Criteria, &Size);
-    if (Error == ERROR_SUCCESS)
+    if (Error == ERROR_MORE_DATA ||
+        (Error == ERROR_SUCCESS &&
+         (Type != REG_BINARY || Size != sizeof(*Criteria) || !IsStoredCriteriaValid(Sid, Criteria))))
     {
-        Criteria->Family[APPX_FAMILY_NAME_SIZE - 1] = UNICODE_NULL;
-        if (Type != REG_BINARY || Size != sizeof(*Criteria) ||
-            (Criteria->User[0] &&
-             (!IsValidSid(Criteria->User) || GetLengthSid(Criteria->User) > sizeof(Criteria->User))) ||
-            !IsValidPackageFamilyName(Criteria->Family, lstrlenW(Criteria->Family)))
-        {
-            Error = ERROR_INVALID_DATA;
-        }
+        Error = ERROR_INVALID_DATA;
     }
     if (Error == ERROR_SUCCESS)
         Error = RegQueryValueExW(Key, DEPENDENCY_VALUE_ARTIFACT, NULL, &Type, NULL, &Size);
@@ -279,8 +353,12 @@ ReadStored(
             Error = ERROR_NOT_ENOUGH_MEMORY;
         else
             Error = RegQueryValueExW(Key, DEPENDENCY_VALUE_ARTIFACT, NULL, &Type, (PBYTE)Dependency->Artifact, &Size);
-        if (Error == ERROR_SUCCESS && Type != REG_SZ)
+        if (Error == ERROR_SUCCESS &&
+            (Type != REG_SZ || (Criteria->LifetimeKind == PackageDependencyLifetimeKind_FilePath &&
+                                !IsAbsolutePath(Dependency->Artifact))))
+        {
             Error = ERROR_INVALID_DATA;
+        }
     }
     RegCloseKey(Key);
     if (Error != ERROR_SUCCESS)
@@ -349,14 +427,6 @@ IsArtifactGone(
         return Error == ERROR_FILE_NOT_FOUND;
     }
     return TRUE;
-}
-
-static
-BOOL
-IsAbsolutePath(
-    _In_ PCWSTR Path)
-{
-    return (Path[0] == L'\\' && Path[1] == L'\\') || (Path[0] && Path[1] == L':' && Path[2] == L'\\');
 }
 
 static
@@ -480,7 +550,7 @@ ReadDependencyUser(
     return Error == ERROR_SUCCESS ? SidToText(User->Sid, User->Text) : Error;
 }
 
-/* An elevated process or a service has rights that the other processes of its user lack */
+/* An elevated process, a service or one that may control elevated windows has rights that others of its user lack */
 static
 BOOL
 IsPrivilegedProcess(VOID)
@@ -492,18 +562,19 @@ IsPrivilegedProcess(VOID)
     } Buffer;
     TOKEN_ELEVATION Elevation;
     BOOL Privileged = TRUE;
+    DWORD UIAccess;
     HANDLE Token;
     DWORD Size;
     PSID Level;
 
-    /* The graph belongs to the process, whatever user the thread impersonates */
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
         return TRUE;
     if (GetTokenInformation(Token, TokenElevation, &Elevation, sizeof(Elevation), &Size) &&
+        GetTokenInformation(Token, TokenUIAccess, &UIAccess, sizeof(UIAccess), &Size) &&
         GetTokenInformation(Token, TokenIntegrityLevel, &Buffer, sizeof(Buffer), &Size))
     {
         Level = Buffer.Label.Label.Sid;
-        Privileged = Elevation.TokenIsElevated ||
+        Privileged = Elevation.TokenIsElevated || UIAccess ||
                      *GetSidSubAuthority(Level, *GetSidSubAuthorityCount(Level) - 1) >= SECURITY_MANDATORY_HIGH_RID;
     }
     CloseHandle(Token);
@@ -693,7 +764,7 @@ LockDependency(
     *Lock = NULL;
     AcquireSRWLockExclusive(&ResolutionLock);
     if (Dependency->Criteria.LifetimeKind != PackageDependencyLifetimeKind_Process)
-        Error = LockResolutions(User->Sid, User->Text, Lock);
+        Error = LockResolutions(User->Sid, Lock);
     if (Error != ERROR_SUCCESS)
         ReleaseSRWLockExclusive(&ResolutionLock);
     return Error;
@@ -709,9 +780,9 @@ UnlockDependency(
     ReleaseSRWLockExclusive(&ResolutionLock);
 }
 
+static
 HRESULT
-WINAPI
-TryCreatePackageDependency2(
+TryCreatePackageDependency2AsProcess(
     _In_opt_ PSID User,
     _In_ PCWSTR PackageFamilyName,
     _In_ PACKAGE_VERSION MinVersion,
@@ -820,6 +891,31 @@ TryCreatePackageDependency2(
 
 HRESULT
 WINAPI
+TryCreatePackageDependency2(
+    _In_opt_ PSID User,
+    _In_ PCWSTR PackageFamilyName,
+    _In_ PACKAGE_VERSION MinVersion,
+    _In_ PackageDependencyProcessorArchitectures Architectures,
+    _In_ PackageDependencyLifetimeKind LifetimeKind,
+    _In_opt_ PCWSTR LifetimeArtifact,
+    _In_ CreatePackageDependencyOptions Options,
+    _In_opt_ const FILETIME *LifetimeExpiration,
+    _Outptr_ PWSTR *PackageDependencyId)
+{
+    HANDLE Token;
+    HRESULT Result;
+
+    Result = LeaveImpersonation(&Token);
+    if (FAILED(Result))
+        return Result;
+    Result = TryCreatePackageDependency2AsProcess(User, PackageFamilyName, MinVersion, Architectures, LifetimeKind,
+                                                  LifetimeArtifact, Options, LifetimeExpiration, PackageDependencyId);
+    ReturnToImpersonation(Token);
+    return Result;
+}
+
+HRESULT
+WINAPI
 TryCreatePackageDependency(
     _In_opt_ PSID User,
     _In_ PCWSTR PackageFamilyName,
@@ -834,9 +930,9 @@ TryCreatePackageDependency(
                                        LifetimeArtifact, Options, NULL, PackageDependencyId);
 }
 
+static
 HRESULT
-WINAPI
-DeletePackageDependency(
+DeletePackageDependencyAsProcess(
     _In_ PCWSTR PackageDependencyId)
 {
     WCHAR Sid[APPX_INDEX_NAME_SIZE];
@@ -872,7 +968,23 @@ DeletePackageDependency(
 
 HRESULT
 WINAPI
-GetResolvedPackageFullNameForPackageDependency(
+DeletePackageDependency(
+    _In_ PCWSTR PackageDependencyId)
+{
+    HANDLE Token;
+    HRESULT Result;
+
+    Result = LeaveImpersonation(&Token);
+    if (FAILED(Result))
+        return Result;
+    Result = DeletePackageDependencyAsProcess(PackageDependencyId);
+    ReturnToImpersonation(Token);
+    return Result;
+}
+
+static
+HRESULT
+GetResolvedPackageFullNameForPackageDependencyAsProcess(
     _In_ PCWSTR PackageDependencyId,
     _Outptr_result_maybenull_ PWSTR *PackageFullName)
 {
@@ -899,6 +1011,23 @@ GetResolvedPackageFullNameForPackageDependency(
     }
     FreeDependency(Dependency);
     return HRESULT_FROM_WIN32(Error);
+}
+
+HRESULT
+WINAPI
+GetResolvedPackageFullNameForPackageDependency(
+    _In_ PCWSTR PackageDependencyId,
+    _Outptr_result_maybenull_ PWSTR *PackageFullName)
+{
+    HANDLE Token;
+    HRESULT Result;
+
+    Result = LeaveImpersonation(&Token);
+    if (FAILED(Result))
+        return Result;
+    Result = GetResolvedPackageFullNameForPackageDependencyAsProcess(PackageDependencyId, PackageFullName);
+    ReturnToImpersonation(Token);
+    return Result;
 }
 
 HRESULT
@@ -1103,9 +1232,9 @@ CreateGraphEntry(
     return ERROR_SUCCESS;
 }
 
+static
 HRESULT
-WINAPI
-AddPackageDependency2(
+AddPackageDependency2AsProcess(
     _In_ PCWSTR PackageDependencyId,
     _In_ INT32 Rank,
     _In_ AddPackageDependencyOptions2 Options,
@@ -1115,6 +1244,7 @@ AddPackageDependency2(
     PGRAPH_ENTRY Entry = NULL, *Link;
     PWSTR FullName = NULL;
     PDEPENDENCY Dependency;
+    BYTE ProcessUser[SECURITY_MAX_SID_SIZE];
     DEPENDENCY_USER User;
     HANDLE Lock;
     LONG Error;
@@ -1134,6 +1264,11 @@ AddPackageDependency2(
     if (Error != ERROR_SUCCESS)
         return HRESULT_FROM_WIN32(Error);
     Error = ReadDependencyUser(&Dependency->Criteria, &User);
+    if (Error == ERROR_SUCCESS)
+        Error = ReadCurrentUser(ProcessUser);
+    /* A process can create a dependency for another user, but the libraries of that user are not for it */
+    if (Error == ERROR_SUCCESS && !EqualSid(ProcessUser, User.Sid))
+        Error = ERROR_ACCESS_DENIED;
     if (Error == ERROR_SUCCESS)
         Error = LockDependency(Dependency, &User, &Lock);
     if (Error != ERROR_SUCCESS)
@@ -1188,6 +1323,27 @@ AddPackageDependency2(
 
 HRESULT
 WINAPI
+AddPackageDependency2(
+    _In_ PCWSTR PackageDependencyId,
+    _In_ INT32 Rank,
+    _In_ AddPackageDependencyOptions2 Options,
+    _Out_ PACKAGEDEPENDENCY_CONTEXT *PackageDependencyContext,
+    _Outptr_opt_result_maybenull_ PWSTR *PackageFullName)
+{
+    HANDLE Token;
+    HRESULT Result;
+
+    Result = LeaveImpersonation(&Token);
+    if (FAILED(Result))
+        return Result;
+    Result = AddPackageDependency2AsProcess(PackageDependencyId, Rank, Options, PackageDependencyContext,
+                                           PackageFullName);
+    ReturnToImpersonation(Token);
+    return Result;
+}
+
+HRESULT
+WINAPI
 AddPackageDependency(
     _In_ PCWSTR PackageDependencyId,
     _In_ INT32 Rank,
@@ -1201,9 +1357,9 @@ AddPackageDependency(
                                  PackageDependencyContext, PackageFullName);
 }
 
+static
 HRESULT
-WINAPI
-RemovePackageDependency(
+RemovePackageDependencyAsProcess(
     _In_ PACKAGEDEPENDENCY_CONTEXT PackageDependencyContext)
 {
     PGRAPH_ENTRY *Link, Entry;
@@ -1225,7 +1381,7 @@ RemovePackageDependency(
     }
     ReleaseSRWLockExclusive(&DependencyLock);
     /* Without the lock the record stays until the process ends, which only keeps the version longer */
-    if (LastUse && Entry->Shared && LockResolutions(Entry->User.Sid, Entry->User.Text, &Lock) == ERROR_SUCCESS)
+    if (LastUse && Entry->Shared && LockResolutions(Entry->User.Sid, &Lock) == ERROR_SUCCESS)
     {
         RemoveResolution(Entry->User.Text, Entry->Id);
         UnlockResolutions(Lock);
@@ -1235,6 +1391,22 @@ RemovePackageDependency(
         return E_INVALIDARG;
     FreeGraphEntry(Entry);
     return S_OK;
+}
+
+HRESULT
+WINAPI
+RemovePackageDependency(
+    _In_ PACKAGEDEPENDENCY_CONTEXT PackageDependencyContext)
+{
+    HANDLE Token;
+    HRESULT Result;
+
+    Result = LeaveImpersonation(&Token);
+    if (FAILED(Result))
+        return Result;
+    Result = RemovePackageDependencyAsProcess(PackageDependencyContext);
+    ReturnToImpersonation(Token);
+    return Result;
 }
 
 HRESULT
@@ -1275,9 +1447,9 @@ GetPackageGraphRevisionId(VOID)
     return Revision;
 }
 
+static
 HRESULT
-WINAPI
-GetPackageDependencyInformation(
+GetPackageDependencyInformationAsProcess(
     _In_ PCWSTR PackageDependencyId,
     _Outptr_opt_result_maybenull_ PSID *User,
     _Outptr_opt_result_maybenull_ PWSTR *PackageFamilyName,
@@ -1336,6 +1508,32 @@ GetPackageDependencyInformation(
         *LifetimeExpiration = Dependency->Criteria.Expiration;
     FreeDependency(Dependency);
     return S_OK;
+}
+
+HRESULT
+WINAPI
+GetPackageDependencyInformation(
+    _In_ PCWSTR PackageDependencyId,
+    _Outptr_opt_result_maybenull_ PSID *User,
+    _Outptr_opt_result_maybenull_ PWSTR *PackageFamilyName,
+    _Out_opt_ PACKAGE_VERSION *MinVersion,
+    _Out_opt_ PackageDependencyProcessorArchitectures *Architectures,
+    _Out_opt_ PackageDependencyLifetimeKind *LifetimeKind,
+    _Outptr_opt_result_maybenull_ PWSTR *LifetimeArtifact,
+    _Out_opt_ CreatePackageDependencyOptions *Options,
+    _Out_opt_ FILETIME *LifetimeExpiration)
+{
+    HANDLE Token;
+    HRESULT Result;
+
+    Result = LeaveImpersonation(&Token);
+    if (FAILED(Result))
+        return Result;
+    Result = GetPackageDependencyInformationAsProcess(PackageDependencyId, User, PackageFamilyName, MinVersion,
+                                                     Architectures, LifetimeKind, LifetimeArtifact, Options,
+                                                     LifetimeExpiration);
+    ReturnToImpersonation(Token);
+    return Result;
 }
 
 typedef struct _ID_LIST
@@ -1411,9 +1609,9 @@ ListStored(
     return Error;
 }
 
+static
 HRESULT
-WINAPI
-FindPackageDependency(
+FindPackageDependencyAsProcess(
     _In_ const FindPackageDependencyCriteria *Criteria,
     _Out_ UINT32 *Count,
     _Outptr_result_maybenull_ PWSTR **PackageDependencyIds)
@@ -1488,7 +1686,25 @@ FindPackageDependency(
 
 HRESULT
 WINAPI
-GetProcessesUsingPackageDependency(
+FindPackageDependency(
+    _In_ const FindPackageDependencyCriteria *Criteria,
+    _Out_ UINT32 *Count,
+    _Outptr_result_maybenull_ PWSTR **PackageDependencyIds)
+{
+    HANDLE Token;
+    HRESULT Result;
+
+    Result = LeaveImpersonation(&Token);
+    if (FAILED(Result))
+        return Result;
+    Result = FindPackageDependencyAsProcess(Criteria, Count, PackageDependencyIds);
+    ReturnToImpersonation(Token);
+    return Result;
+}
+
+static
+HRESULT
+GetProcessesUsingPackageDependencyAsProcess(
     _In_ PCWSTR PackageDependencyId,
     _In_opt_ PSID User,
     _In_ BOOL ScopeIsSystem,
@@ -1553,6 +1769,27 @@ GetProcessesUsingPackageDependency(
     *ProcessIdsCount = Found;
     *ProcessIds = Ids;
     return S_OK;
+}
+
+HRESULT
+WINAPI
+GetProcessesUsingPackageDependency(
+    _In_ PCWSTR PackageDependencyId,
+    _In_opt_ PSID User,
+    _In_ BOOL ScopeIsSystem,
+    _Out_ UINT32 *ProcessIdsCount,
+    _Outptr_result_maybenull_ DWORD **ProcessIds)
+{
+    HANDLE Token;
+    HRESULT Result;
+
+    Result = LeaveImpersonation(&Token);
+    if (FAILED(Result))
+        return Result;
+    Result = GetProcessesUsingPackageDependencyAsProcess(PackageDependencyId, User, ScopeIsSystem, ProcessIdsCount,
+                                                        ProcessIds);
+    ReturnToImpersonation(Token);
+    return Result;
 }
 
 HRESULT

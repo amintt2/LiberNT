@@ -22,36 +22,53 @@
 
 #define MODEL_KEY L"Software\\LiberNT\\AppModel"
 #define RESOLUTION_KEY L"Resolved"
-#define LOCK_NAME L"Global\\LiberNT.PackageResolution."
+#define LOCK_NAMESPACE L"LiberNT.PackageResolution"
+#define LOCK_NAME L"Resolutions"
+#define NAMESPACE_ATTEMPTS 100
 /* The lock is held for a few registry calls; a process that was suspended with it must not stop all others */
 #define LOCK_TIMEOUT 30000
 #define KEY_PATH_SIZE (APPX_INDEX_NAME_SIZE + 128)
 #define VALUE_NAME_SIZE 32
 
-LONG
-LockResolutions(
-    _In_ PSID User,
-    _In_ PCWSTR Sid,
-    _Out_ PHANDLE Lock)
+/* ndk/iotypes.h, which the NDK headers of these include, clashes with winioctl.h */
+#ifndef DIRECTORY_TRAVERSE
+#define DIRECTORY_TRAVERSE 0x0002
+#define DIRECTORY_CREATE_OBJECT 0x0004
+#define DIRECTORY_ALL_ACCESS (STANDARD_RIGHTS_REQUIRED | 0xF)
+#endif
+NTSYSAPI PVOID NTAPI RtlCreateBoundaryDescriptor(PUNICODE_STRING Name, ULONG Flags);
+NTSYSAPI NTSTATUS NTAPI RtlAddSIDToBoundaryDescriptor(PVOID *Boundary, PSID Sid);
+NTSYSAPI VOID NTAPI RtlDeleteBoundaryDescriptor(PVOID Boundary);
+NTSYSAPI NTSTATUS NTAPI NtCreatePrivateNamespace(PHANDLE Namespace, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes,
+                                                  PVOID Boundary);
+NTSYSAPI NTSTATUS NTAPI NtOpenPrivateNamespace(PHANDLE Namespace, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes,
+                                                PVOID Boundary);
+
+typedef struct _LOCK_SECURITY
 {
-    static const WELL_KNOWN_SID_TYPE Trusted[] = { WinLocalSystemSid, WinBuiltinAdministratorsSid };
-    WCHAR Name[ARRAYSIZE(LOCK_NAME) + APPX_INDEX_NAME_SIZE];
+    SECURITY_DESCRIPTOR Descriptor;
     union
     {
         ACL Acl;
         BYTE Space[sizeof(ACL) + 3 * (sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE)];
-    } Buffer;
-    BYTE Group[SECURITY_MAX_SID_SIZE];
-    SECURITY_DESCRIPTOR Descriptor;
-    SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes), &Descriptor, FALSE };
-    DWORD Size, Wait;
-    ULONG Index;
-    HANDLE Mutex;
+    };
+} LOCK_SECURITY, *PLOCK_SECURITY;
 
-    *Lock = NULL;
-    /* An elevated process would otherwise create a mutex that the other processes of the user cannot open */
-    if (!InitializeAcl(&Buffer.Acl, sizeof(Buffer), ACL_REVISION) ||
-        !AddAccessAllowedAce(&Buffer.Acl, ACL_REVISION, MUTEX_ALL_ACCESS, User))
+/* An elevated process would otherwise create objects that the other processes of the user cannot open */
+static
+LONG
+BuildDescriptor(
+    _In_ PSID User,
+    _In_ ACCESS_MASK Access,
+    _Out_ PLOCK_SECURITY Security)
+{
+    static const WELL_KNOWN_SID_TYPE Trusted[] = { WinLocalSystemSid, WinBuiltinAdministratorsSid };
+    BYTE Group[SECURITY_MAX_SID_SIZE];
+    ULONG Index;
+    DWORD Size;
+
+    if (!InitializeAcl(&Security->Acl, sizeof(*Security) - FIELD_OFFSET(LOCK_SECURITY, Acl), ACL_REVISION) ||
+        !AddAccessAllowedAce(&Security->Acl, ACL_REVISION, Access, User))
     {
         return GetLastError();
     }
@@ -59,27 +76,107 @@ LockResolutions(
     {
         Size = sizeof(Group);
         if (!CreateWellKnownSid(Trusted[Index], NULL, Group, &Size) ||
-            !AddAccessAllowedAce(&Buffer.Acl, ACL_REVISION, MUTEX_ALL_ACCESS, Group))
+            !AddAccessAllowedAce(&Security->Acl, ACL_REVISION, Access, Group))
         {
             return GetLastError();
         }
     }
-    if (!InitializeSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION) ||
-        !SetSecurityDescriptorDacl(&Descriptor, TRUE, &Buffer.Acl, FALSE))
+    if (!InitializeSecurityDescriptor(&Security->Descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+        !SetSecurityDescriptorDacl(&Security->Descriptor, TRUE, &Security->Acl, FALSE))
     {
         return GetLastError();
     }
+    return ERROR_SUCCESS;
+}
 
-    StringCchPrintfW(Name, ARRAYSIZE(Name), L"%s%s", LOCK_NAME, Sid);
-    Mutex = CreateMutexExW(&Attributes, Name, 0, SYNCHRONIZE);
-    if (!Mutex)
-        return GetLastError();
+/*
+ * Opens the namespace of the user, which only a process with the SID of the user can create or open. A name that all
+ * users share would let another one take it first. It stays open, so that the name cannot go while this process runs.
+ */
+static
+LONG
+OpenLockNamespace(
+    _In_ PSID User,
+    _Out_ PHANDLE Result)
+{
+    static HANDLE Shared;
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(LOCK_NAMESPACE);
+    OBJECT_ATTRIBUTES Attributes;
+    LOCK_SECURITY Security;
+    HANDLE Namespace = NULL;
+    PVOID Boundary;
+    NTSTATUS Status;
+    ULONG Attempt;
+    LONG Error;
+
+    if (!Shared)
+    {
+        Error = BuildDescriptor(User, DIRECTORY_ALL_ACCESS, &Security);
+        if (Error != ERROR_SUCCESS)
+            return Error;
+        Boundary = RtlCreateBoundaryDescriptor(&Name, 0);
+        if (!Boundary)
+            return ERROR_NOT_ENOUGH_MEMORY;
+        Status = RtlAddSIDToBoundaryDescriptor(&Boundary, User);
+        InitializeObjectAttributes(&Attributes, NULL, 0, NULL, &Security.Descriptor);
+        /* The last process that has it open can end between the two calls */
+        for (Attempt = 0; NT_SUCCESS(Status) && !Namespace && Attempt < NAMESPACE_ATTEMPTS; Attempt++)
+        {
+            if (Attempt)
+                SwitchToThread();
+            Status = NtCreatePrivateNamespace(&Namespace, DIRECTORY_TRAVERSE | DIRECTORY_CREATE_OBJECT, &Attributes,
+                                              Boundary);
+            if (Status != STATUS_OBJECT_NAME_COLLISION)
+                break;
+            Status = NtOpenPrivateNamespace(&Namespace, DIRECTORY_TRAVERSE | DIRECTORY_CREATE_OBJECT, &Attributes,
+                                            Boundary);
+            if (Status == STATUS_OBJECT_PATH_NOT_FOUND || Status == STATUS_OBJECT_NAME_NOT_FOUND)
+            {
+                Namespace = NULL;
+                Status = STATUS_SUCCESS;
+            }
+        }
+        RtlDeleteBoundaryDescriptor(Boundary);
+        if (!NT_SUCCESS(Status))
+            return RtlNtStatusToDosError(Status);
+        if (!Namespace)
+            return ERROR_TIMEOUT;
+        /* Another thread can have opened it at the same time */
+        if (InterlockedCompareExchangePointer(&Shared, Namespace, NULL))
+            NtClose(Namespace);
+    }
+    *Result = Shared;
+    return ERROR_SUCCESS;
+}
+
+LONG
+LockResolutions(
+    _In_ PSID User,
+    _Out_ PHANDLE Lock)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(LOCK_NAME);
+    OBJECT_ATTRIBUTES Attributes;
+    LOCK_SECURITY Security;
+    HANDLE Namespace, Mutex;
+    NTSTATUS Status;
+    DWORD Wait;
+    LONG Error;
+
+    *Lock = NULL;
+    Error = OpenLockNamespace(User, &Namespace);
+    if (Error == ERROR_SUCCESS)
+        Error = BuildDescriptor(User, MUTEX_ALL_ACCESS, &Security);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_OPENIF, Namespace, &Security.Descriptor);
+    Status = NtCreateMutant(&Mutex, SYNCHRONIZE, &Attributes, FALSE);
+    if (!NT_SUCCESS(Status))
+        return RtlNtStatusToDosError(Status);
     Wait = WaitForSingleObject(Mutex, LOCK_TIMEOUT);
     /* Every registry change stands for itself, so a holder that ended leaves nothing to repair */
     if (Wait != WAIT_OBJECT_0 && Wait != WAIT_ABANDONED)
     {
-        LONG Error = Wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
-
+        Error = Wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
         CloseHandle(Mutex);
         return Error;
     }
