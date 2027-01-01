@@ -207,12 +207,15 @@ static VOID
 StopWhileEnding(BOOLEAN Later)
 {
     PTEST_SOCKET Socket = ConnectedSocket(0);
+    CALL Call;
 
     Socket->HoldDisconnects = TRUE;
-    HOST_CHECK(Disconnect(Socket, AFD_DISCONNECT_SEND) == STATUS_SUCCESS && Socket->Disconnecting);
+    StartDisconnect(&Call, Socket, AFD_DISCONNECT_SEND, 0);
+    HOST_CHECK(IsWaiting(&Call) && Socket->Disconnecting);
     Arrive(Socket, "abc", 3);
     Socket->KeepWhenCancelled = Later;
     HOST_CHECK(Disconnect(Socket, AFD_DISCONNECT_RECV) == STATUS_SUCCESS);
+    HOST_CHECK(Done(&Call) == STATUS_CANCELLED);
     Socket->KeepWhenCancelled = FALSE;
     if (Later)
     {
@@ -362,6 +365,25 @@ WaitForEnd(VOID)
     StartDisconnect(&Call, Socket, AFD_DISCONNECT_SEND, -1000000);
     FinishDisconnect(Socket, STATUS_INVALID_CONNECTION);
     HOST_CHECK(Done(&Call) == STATUS_INVALID_CONNECTION);
+    CloseSocket(Socket);
+
+    /* Without a timeout the caller learns it too */
+    Socket = ConnectedSocket(0);
+    Socket->HoldDisconnects = TRUE;
+    StartDisconnect(&Call, Socket, AFD_DISCONNECT_SEND, 0);
+    HOST_CHECK(IsWaiting(&Call) && Socket->Disconnects == 1 && !HostTimerSet(&Socket->Fcb->DisconnectTimer));
+    HOST_CHECK(Disconnect(Socket, AFD_DISCONNECT_SEND) == STATUS_SUCCESS);
+    FinishDisconnect(Socket, STATUS_ACCESS_DENIED);
+    HOST_CHECK(Done(&Call) == STATUS_ACCESS_DENIED);
+    CloseSocket(Socket);
+
+    /* But it does not wait for data in front of the end */
+    Socket = ConnectedSocket(0);
+    Socket->HoldSends = TRUE;
+    HOST_CHECK(SendByte(Socket) == STATUS_SUCCESS);
+    HOST_CHECK(Disconnect(Socket, AFD_DISCONNECT_SEND) == STATUS_SUCCESS && !Socket->Disconnects);
+    FinishSend(Socket, STATUS_SUCCESS);
+    HOST_CHECK(SentIs(Socket, "x") && Socket->Disconnects == 1);
     CloseSocket(Socket);
 
     for (Fail = 1; Fail < 8; Fail++)

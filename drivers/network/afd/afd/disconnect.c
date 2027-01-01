@@ -291,8 +291,8 @@ AfdStopReceiving(PAFD_FCB FCB)
         FCB->ReceiveShutdown = TRUE;
 }
 
-/* The request is given only if its caller wants to wait for the end. It is no longer the caller's own if that is what happens, which
-   is what the return value says */
+/* The request is given only if its caller wants to know how it ends. It is no longer the caller's own if it waits, which is what the
+   return value says. Without a timeout it does not wait for data in front of the end, only for the transport's answer to the end */
 static BOOLEAN
 AfdStopSending(PAFD_FCB FCB, PIRP Irp, LARGE_INTEGER Timeout, PNTSTATUS Status)
 {
@@ -310,9 +310,11 @@ AfdStopSending(PAFD_FCB FCB, PIRP Irp, LARGE_INTEGER Timeout, PNTSTATUS Status)
         FCB->DisconnectFlags = TDI_DISCONNECT_RELEASE;
         FCB->DisconnectTimeout = Timeout;
     }
+    if (!Timeout.QuadPart && (!First || AfdSendsLeft(FCB)))
+        Irp = NULL;
     if (Irp)
     {
-        if (IsListEmpty(&FCB->PendingIrpList[AfdDisconnects]))
+        if (Timeout.QuadPart && IsListEmpty(&FCB->PendingIrpList[AfdDisconnects]))
             AfdSetDeadline(FCB, Timeout);
         *Status = AfdWaitInList(FCB, Irp, AfdDisconnects);
     }
@@ -372,7 +374,7 @@ AfdDisconnect(PIRP Irp, PIO_STACK_LOCATION IrpSp)
         if (Request.DisconnectType & AFD_DISCONNECT_RECV)
             AfdStopReceiving(FCB);
         if ((Request.DisconnectType & AFD_DISCONNECT_SEND) &&
-            AfdStopSending(FCB, Request.Timeout.QuadPart ? Irp : NULL, Request.Timeout, &Status))
+            AfdStopSending(FCB, Irp, Request.Timeout, &Status))
         {
             AfdUnlock(FCB);
             return Status;
