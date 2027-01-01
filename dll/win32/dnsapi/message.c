@@ -13,6 +13,8 @@
 #define DNS_CLASS_IN 1
 #define DNS_MAX_LABEL 63
 #define DNS_MAX_WIRE_NAME 255
+/* The size Windows asks for, whatever the length of the question */
+#define DNS_QUESTION_BUFFER_SIZE 1472
 #define DNS_RCODE_STATUS(Code) (DNS_ERROR_RESPONSE_CODES_BASE + (Code))
 
 static
@@ -47,7 +49,6 @@ DnsWriteQuestionToBuffer_UTF8(PDNS_MESSAGE_BUFFER pDnsBuffer, PDWORD pdwBufferSi
                               BOOL fRecursionDesired)
 {
     UCHAR Wire[DNS_MAX_WIRE_NAME + sizeof(DNS_WIRE_QUESTION)];
-    DWORD Required;
     INT Length;
 
     if (!pdwBufferSize || !pszName)
@@ -60,10 +61,9 @@ DnsWriteQuestionToBuffer_UTF8(PDNS_MESSAGE_BUFFER pDnsBuffer, PDWORD pdwBufferSi
     Wire[Length++] = 0;
     Wire[Length++] = DNS_CLASS_IN;
 
-    Required = sizeof(DNS_HEADER) + Length;
-    if (!pDnsBuffer || *pdwBufferSize < Required)
+    if (!pDnsBuffer || *pdwBufferSize < DNS_QUESTION_BUFFER_SIZE)
     {
-        *pdwBufferSize = Required;
+        *pdwBufferSize = DNS_QUESTION_BUFFER_SIZE;
         return FALSE;
     }
     RtlZeroMemory(&pDnsBuffer->MessageHead, sizeof(DNS_HEADER));
@@ -71,7 +71,7 @@ DnsWriteQuestionToBuffer_UTF8(PDNS_MESSAGE_BUFFER pDnsBuffer, PDWORD pdwBufferSi
     pDnsBuffer->MessageHead.RecursionDesired = fRecursionDesired != FALSE;
     pDnsBuffer->MessageHead.QuestionCount = 1;
     RtlCopyMemory(pDnsBuffer->MessageBody, Wire, Length);
-    *pdwBufferSize = Required;
+    *pdwBufferSize = sizeof(DNS_HEADER) + Length;
     return TRUE;
 }
 
@@ -99,8 +99,6 @@ DnsExtractRecordsFromMessage_W(PDNS_MESSAGE_BUFFER pDnsBuffer, WORD wMessageLeng
 
     if (!pDnsBuffer || !ppRecord || wMessageLength < sizeof(DNS_HEADER))
         return ERROR_INVALID_PARAMETER;
-    if (!pDnsBuffer->MessageHead.IsResponse)
-        return DNS_ERROR_BAD_PACKET;
     if (pDnsBuffer->MessageHead.ResponseCode)
         return DNS_RCODE_STATUS(pDnsBuffer->MessageHead.ResponseCode);
     if (!pDnsBuffer->MessageHead.AnswerCount)
