@@ -97,6 +97,7 @@ typedef struct _AUTHZ_CLIENT_CONTEXT
     PSID AppContainerSid;
 
     AUTHZP_ATTRIBUTES LocalAttributes;
+    BOOL LocalAttributesUnknown;
     AUTHZP_ATTRIBUTES UserClaims;
     AUTHZP_ATTRIBUTES DeviceClaims;
 
