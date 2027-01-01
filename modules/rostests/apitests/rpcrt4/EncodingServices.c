@@ -39,47 +39,78 @@ static RPC_CLIENT_INTERFACE Interface =
 static void * __RPC_USER Allocate(SIZE_T Size) { return HeapAlloc(GetProcessHeap(), 0, Size); }
 static void __RPC_USER Release(void *Block) { HeapFree(GetProcessHeap(), 0, Block); }
 
-/* Blocks of this allocator have a header, so no other allocator can free them. */
+/* Blocks of these two allocators have a header that names the owner, so none can free those of another one. */
 #define PRIVATE_MAGIC 0x4c425250
-static LONG PrivateBlocks, PrivateCalls;
+#define OTHER_MAGIC 0x4c42524f
+static LONG PrivateBlocks, PrivateCalls, OtherBlocks, OtherCalls;
 
-static void * __RPC_USER
-PrivateAllocate(SIZE_T Size)
+static void *
+AllocateOwned(SIZE_T Size, ULONG Magic, LONG *Blocks, LONG *Calls)
 {
     ULONGLONG *Block = HeapAlloc(GetProcessHeap(), 0, Size + 2 * sizeof(*Block));
 
     if (!Block)
         return NULL;
-    Block[0] = PRIVATE_MAGIC;
-    PrivateBlocks++;
-    PrivateCalls++;
+    Block[0] = Magic;
+    ++*Blocks;
+    ++*Calls;
     return Block + 2;
+}
+
+static void
+ReleaseOwned(void *Memory, ULONG Magic, LONG *Blocks)
+{
+    ULONGLONG *Block = (ULONGLONG *)Memory - 2;
+
+    ok(Block[0] == Magic, "the block of %lx was freed by %lx\n", (ULONG)Block[0], Magic);
+    if (Block[0] != Magic)
+        return;
+    Block[0] = 0;
+    --*Blocks;
+    HeapFree(GetProcessHeap(), 0, Block);
+}
+
+static void * __RPC_USER
+PrivateAllocate(SIZE_T Size)
+{
+    return AllocateOwned(Size, PRIVATE_MAGIC, &PrivateBlocks, &PrivateCalls);
 }
 
 static void __RPC_USER
 PrivateRelease(void *Memory)
 {
-    ULONGLONG *Block = (ULONGLONG *)Memory - 2;
+    ReleaseOwned(Memory, PRIVATE_MAGIC, &PrivateBlocks);
+}
 
-    ok(Block[0] == PRIVATE_MAGIC, "a foreign block was freed\n");
-    if (Block[0] != PRIVATE_MAGIC)
-        return;
-    Block[0] = 0;
-    PrivateBlocks--;
-    HeapFree(GetProcessHeap(), 0, Block);
+static void * __RPC_USER
+OtherAllocate(SIZE_T Size)
+{
+    return AllocateOwned(Size, OTHER_MAGIC, &OtherBlocks, &OtherCalls);
+}
+
+static void __RPC_USER
+OtherRelease(void *Memory)
+{
+    ReleaseOwned(Memory, OTHER_MAGIC, &OtherBlocks);
 }
 
 static MIDL_STUB_DESC StubDesc;
 
 static void
-Swap(handle_t Handle, LONG *A, SHORT *B)
+SwapWith(handle_t Handle, const MIDL_STUB_DESC *Description, LONG *A, SHORT *B)
 {
 #ifdef _M_IX86
     void *Arguments[] = { Handle, A, B };
-    NdrMesProcEncodeDecode(Handle, &StubDesc, ProcFormat, (unsigned char *)Arguments);
+    NdrMesProcEncodeDecode(Handle, Description, ProcFormat, (unsigned char *)Arguments);
 #else
-    NdrMesProcEncodeDecode(Handle, &StubDesc, ProcFormat, Handle, A, B);
+    NdrMesProcEncodeDecode(Handle, Description, ProcFormat, Handle, A, B);
 #endif
+}
+
+static void
+Swap(handle_t Handle, LONG *A, SHORT *B)
+{
+    SwapWith(Handle, &StubDesc, A, B);
 }
 
 static void
@@ -224,6 +255,84 @@ TestDynamicBuffer(void)
     ok(PrivateBlocks == 0, "%ld blocks are left\n", PrivateBlocks);
 }
 
+/* Stubs with different memory functions write to one handle. The output belongs to the last one that succeeded. */
+static void
+TestTwoAllocators(void)
+{
+    MIDL_STUB_DESC First = StubDesc, Second = StubDesc;
+    LONG Values[3] = { 0x11223344, 0x55667788, 0x01020304 }, A = 0x0a0b0c0d, Code;
+    SHORT B = 0x0e0f;
+    ULONG Encoded = 0;
+    char *Buffer = NULL, *Kept;
+    handle_t Handle;
+    RPC_STATUS Status;
+
+    First.pfnAllocate = PrivateAllocate;
+    First.pfnFree = PrivateRelease;
+    Second.pfnAllocate = OtherAllocate;
+    Second.pfnFree = OtherRelease;
+    PrivateBlocks = PrivateCalls = OtherBlocks = OtherCalls = 0;
+
+    Status = MesEncodeDynBufferHandleCreate(&Buffer, &Encoded, &Handle);
+    ok(Status == RPC_S_OK, "got %ld\n", Status);
+    EXCEPTION_OF(Code, NdrMesSimpleTypeEncode(Handle, &First, &Values[0], sizeof(Values[0])));
+    ok(Code == 0, "exception %lx\n", Code);
+    ok(PrivateBlocks == 1 && OtherBlocks == 0, "%ld and %ld blocks\n", PrivateBlocks, OtherBlocks);
+
+    /* A failure does not change the output or its owner. */
+    Kept = Buffer;
+    EXCEPTION_OF(Code, NdrMesSimpleTypeEncode(Handle, &Second, NULL, sizeof(Values[0])));
+    ok(Code != 0, "a missing value was encoded\n");
+    ok(Buffer == Kept && Encoded == 16 && PrivateBlocks == 1, "%lu bytes at %p instead of %p, %ld blocks\n", Encoded,
+       Buffer, Kept, PrivateBlocks);
+
+    EXCEPTION_OF(Code, NdrMesSimpleTypeEncode(Handle, &Second, &Values[1], sizeof(Values[1])));
+    ok(Code == 0, "exception %lx\n", Code);
+    ok(PrivateBlocks == 0 && OtherBlocks == 1, "%ld and %ld blocks\n", PrivateBlocks, OtherBlocks);
+    EXCEPTION_OF(Code, NdrMesSimpleTypeEncode(Handle, &First, &Values[2], sizeof(Values[2])));
+    ok(Code == 0, "exception %lx\n", Code);
+    ok(PrivateBlocks == 1 && OtherBlocks == 0, "%ld and %ld blocks\n", PrivateBlocks, OtherBlocks);
+    ok(Encoded == 32, "%lu bytes\n", Encoded);
+    if (Encoded == 32 && Buffer)
+    {
+        ok(*(LONG *)(Buffer + 8) == Values[0], "the first value is %lx\n", *(LONG *)(Buffer + 8));
+        ok(*(LONG *)(Buffer + 16) == Values[1], "the second value is %lx\n", *(LONG *)(Buffer + 16));
+        ok(*(LONG *)(Buffer + 24) == Values[2], "the third value is %lx\n", *(LONG *)(Buffer + 24));
+    }
+
+    /* The program takes the output over, and the handle starts again. */
+    Kept = Buffer;
+    Buffer = NULL;
+    Status = MesBufferHandleReset(Handle, MES_DYNAMIC_BUFFER_HANDLE, MES_ENCODE, &Buffer, 0, &Encoded);
+    ok(Status == RPC_S_OK, "got %ld\n", Status);
+    EXCEPTION_OF(Code, NdrMesSimpleTypeEncode(Handle, &Second, &Values[0], sizeof(Values[0])));
+    ok(Code == 0, "exception %lx\n", Code);
+    ok(PrivateBlocks == 1 && OtherBlocks == 1, "%ld and %ld blocks\n", PrivateBlocks, OtherBlocks);
+    if (PrivateBlocks == 1)
+        PrivateRelease(Kept);
+    if (OtherBlocks == 1)
+        OtherRelease(Buffer);
+    MesHandleFree(Handle);
+    ok(PrivateBlocks == 0 && OtherBlocks == 0, "%ld and %ld blocks are left\n", PrivateBlocks, OtherBlocks);
+
+    /* Procedures take the same way. */
+    Buffer = NULL;
+    Status = MesEncodeDynBufferHandleCreate(&Buffer, &Encoded, &Handle);
+    ok(Status == RPC_S_OK, "got %ld\n", Status);
+    EXCEPTION_OF(Code, SwapWith(Handle, &First, &A, &B));
+    ok(Code == 0, "exception %lx\n", Code);
+    EXCEPTION_OF(Code, SwapWith(Handle, &Second, &A, &B));
+    ok(Code == 0, "exception %lx\n", Code);
+    ok(PrivateBlocks == 0 && OtherBlocks == 1, "%ld and %ld blocks\n", PrivateBlocks, OtherBlocks);
+    if (OtherBlocks == 1)
+    {
+        ok(Encoded % 2 == 0 && !memcmp(Buffer, Buffer + Encoded / 2, Encoded / 2), "the procedures differ\n");
+        OtherRelease(Buffer);
+    }
+    MesHandleFree(Handle);
+    ok(PrivateBlocks == 0 && OtherBlocks == 0, "%ld and %ld blocks are left\n", PrivateBlocks, OtherBlocks);
+}
+
 static void
 TestAllSyntaxes(void)
 {
@@ -273,5 +382,6 @@ START_TEST(EncodingServices)
     TestSimple();
     TestProcedure();
     TestDynamicBuffer();
+    TestTwoAllocators();
     TestAllSyntaxes();
 }
