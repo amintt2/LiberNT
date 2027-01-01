@@ -42,6 +42,8 @@ typedef struct _NOTIFY_CHANGE
     USHORT Flags;
     UCHAR CharacterSize;
     DIRECTORY_NOTIFY_INFORMATION_CLASS InformationClass;
+    /* The layout of what is in Buffer, fixed while it holds data */
+    DIRECTORY_NOTIFY_INFORMATION_CLASS BufferClass;
     ULONG CompletionFilter;
     PVOID AllocatedBuffer;
     PVOID Buffer;
@@ -446,6 +448,8 @@ FsRtlNotifyUpdateBuffer(
     {
         Information = (PFILE_NOTIFY_INFORMATION)((PUCHAR)Buffer + *LastEntry);
         Information->NextEntryOffset = Offset - *LastEntry;
+        /* The gap goes to the caller with the rest, so it must not keep old pool bytes */
+        RtlZeroMemory((PUCHAR)Buffer + *DataLength, Offset - *DataLength);
     }
 
     *LastEntry = Offset;
@@ -627,7 +631,7 @@ FsRtlpCompleteWithBuffered(
 
         if (!FlagOn(Notify->Flags, NOTIFY_IMMEDIATELY) &&
             (Buffer != NULL) &&
-            (FsRtlpIrpClass(Irp) == Notify->InformationClass) &&
+            (FsRtlpIrpClass(Irp) == Notify->BufferClass) &&
             (Length >= Notify->DataLength))
         {
             RtlCopyMemory(Buffer, Notify->Buffer, Notify->DataLength);
@@ -731,8 +735,16 @@ FsRtlpReportToNotify(
             }
         }
 
+        /* The request that waits longest gets the data, so it decides the layout */
+        if (Notify->DataLength == 0)
+        {
+            Notify->BufferClass = IsListEmpty(&Notify->NotifyIrps) ?
+                Notify->InformationClass :
+                FsRtlpIrpClass(CONTAINING_RECORD(Notify->NotifyIrps.Flink, IRP, Tail.Overlay.ListEntry));
+        }
+
         if ((Notify->Buffer == NULL) ||
-            !FsRtlNotifyUpdateBuffer(Notify->InformationClass,
+            !FsRtlNotifyUpdateBuffer(Notify->BufferClass,
                                      Details,
                                      Notify->Buffer,
                                      Notify->ThisBufferLength,
@@ -1005,10 +1017,10 @@ FsRtlNotifyFilterChangeDirectory(
     }
 
     /* What was gathered for another class cannot be handed out, so the caller looks for itself */
-    if (Notify->InformationClass != InformationClass)
+    Notify->InformationClass = InformationClass;
+    if ((Notify->DataLength != 0) && (Notify->BufferClass != InformationClass) && IsListEmpty(&Notify->NotifyIrps))
     {
-        Notify->InformationClass = InformationClass;
-        if (Notify->DataLength != 0) SetFlag(Notify->Flags, NOTIFY_IMMEDIATELY);
+        SetFlag(Notify->Flags, NOTIFY_IMMEDIATELY);
     }
 
     if (FlagOn(Notify->Flags, NOTIFY_IMMEDIATELY))
@@ -1020,7 +1032,7 @@ FsRtlNotifyFilterChangeDirectory(
         Status = STATUS_NOTIFY_ENUM_DIR;
         Information = 0;
     }
-    else if (Notify->DataLength != 0)
+    else if ((Notify->DataLength != 0) && (Notify->BufferClass == InformationClass))
     {
         ULONG Length = 0;
         PVOID Buffer = FsRtlpIrpBuffer(NotifyIrp, &Length);
