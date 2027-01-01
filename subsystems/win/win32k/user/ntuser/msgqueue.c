@@ -295,7 +295,8 @@ MsqSyncKeyState(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
    {
       bDown = IS_KEY_DOWN(gafAsyncKeyState, i);
       bLocked = IS_KEY_LOCKED(gafAsyncKeyState, i);
-      if (bDown == IS_KEY_DOWN(MessageQueue->afKeyStateSync, i) &&
+      if (!MessageQueue->KeyStateReset &&
+          bDown == IS_KEY_DOWN(MessageQueue->afKeyStateSync, i) &&
           bLocked == IS_KEY_LOCKED(MessageQueue->afKeyStateSync, i))
       {
          continue;
@@ -305,6 +306,26 @@ MsqSyncKeyState(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
       SET_KEY_DOWN(MessageQueue->afKeyStateSync, i, bDown);
       SET_KEY_LOCKED(MessageQueue->afKeyStateSync, i, bLocked);
    }
+   MessageQueue->KeyStateReset = FALSE;
+}
+
+/* Keys that went up while another desktop had the input left no message in the queues of this one */
+VOID FASTCALL
+MsqResetKeyStates(
+    _In_ PDESKTOP Desktop)
+{
+    PLIST_ENTRY Entry;
+    PTHREADINFO pti;
+
+    ASSERT(UserIsEnteredExclusive());
+    for (Entry = Desktop->PtiList.Flink; Entry != &Desktop->PtiList; Entry = Entry->Flink)
+    {
+        pti = CONTAINING_RECORD(Entry, THREADINFO, PtiLink);
+        if (!pti->MessageQueue)
+            continue;
+        pti->MessageQueue->KeyStateReset = TRUE;
+        MsqSyncKeyState(pti, pti->MessageQueue);
+    }
 }
 
 DWORD FASTCALL
@@ -2466,6 +2487,9 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 
    MsqClearTakenInputBits(pti);
 
+   if (MessageQueue->KeyStateReset)
+      MsqSyncKeyState(pti, MessageQueue);
+
    ListHead = MessageQueue->HardwareMessagesListHead.Flink;
 
    if (IsListEmpty(ListHead)) return FALSE;
@@ -3329,6 +3353,8 @@ NtUserGetKeyboardState(LPBYTE lpKeyState)
 
    pti = PsGetCurrentThreadWin32Thread();
    MessageQueue = pti->MessageQueue;
+   if (MessageQueue->KeyStateReset)
+      MsqSyncKeyState(pti, MessageQueue);
 
    _SEH2_TRY
    {
@@ -3378,6 +3404,7 @@ NtUserSetKeyboardState(LPBYTE pKeyState)
             SET_KEY_LOCKED(MessageQueue->afKeyState, i, pKeyState[i] & KS_LOCK_BIT);
        }
        UserCopyAsyncKeyState(pti, MessageQueue->afKeyStateSync);
+       MessageQueue->KeyStateReset = FALSE;
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {

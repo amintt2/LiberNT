@@ -95,6 +95,7 @@ typedef struct _USER_MESSAGE_QUEUE
   BYTE afKeyRecentDown[256 / 8]; // 1 bit per key
   BYTE afKeyState[256 * 2 / 8]; // 2 bits per key
   BYTE afKeyStateSync[256 * 2 / 8];
+  BOOL KeyStateReset; /* The input came back, and older key messages still wait */
 
   /* Showing cursor counter (value>=0 - cursor visible, value<0 - cursor hidden) */
   INT iCursorLevel;
@@ -352,5 +353,6 @@ co_IntWaitMessage( PWND Window,
 
 VOID FASTCALL
 MsqReleaseModifierKeys(PUSER_MESSAGE_QUEUE MessageQueue);
+VOID FASTCALL MsqResetKeyStates(_In_ struct _DESKTOP *Desktop);
 
 /* EOF */

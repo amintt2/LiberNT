@@ -95,6 +95,10 @@ int main(void)
     LogonThread.pEThread = LOGON_THREAD;
     UserThread.ppi = LogonThread.ppi = &Process;
     UserWindow.head.pti = &UserThread;
+    InitializeListHead(&UserDesktop.PtiList);
+    InitializeListHead(&SecureDesktop.PtiList);
+    InsertTailList(&UserDesktop.PtiList, &UserThread.PtiLink);
+    InsertTailList(&SecureDesktop.PtiList, &LogonThread.PtiLink);
     InitializeListHead(&UserQueue.HardwareMessagesListHead);
     InitializeListHead(&LogonQueue.HardwareMessagesListHead);
 

@@ -802,6 +802,8 @@ UserForgetTypedKeys(VOID)
         if (!IsToggleKey(i))
             SET_KEY_LOCKED(gafAsyncKeyState, i, FALSE);
     }
+    if (gpdeskInputDesktop)
+        MsqResetKeyStates(gpdeskInputDesktop);
 }
 
 /*
