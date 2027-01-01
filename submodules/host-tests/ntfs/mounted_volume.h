@@ -37,6 +37,7 @@ static struct
     VOID (*OnContextAllocation)(VOID);
     VOID (*OnReadAhead)(VOID);
     VOID (*OnStreamFile)(PFILE_OBJECT File);
+    VOID (*OnVolumeEvent)(PFILE_OBJECT File, ULONG Event);
 } Kernel;
 
 /* The trace: one line for each call that leaves the driver, with the locks held at that point */
@@ -364,7 +365,12 @@ NTSTATUS NTAPI FsRtlCheckOplock(POPLOCK Oplock, PIRP Irp, PVOID Context, POPLOCK
 /* Change notification, journal and transactions */
 VOID NTAPI FsRtlNotifyInitializeSync(PNOTIFY_SYNC *Sync) { *Sync = (PNOTIFY_SYNC)&Driver; }
 VOID NTAPI FsRtlNotifyCleanup(PNOTIFY_SYNC Sync, PLIST_ENTRY List, PVOID Context) { }
-NTSTATUS NTAPI FsRtlNotifyVolumeEvent(PFILE_OBJECT File, ULONG Event) { return STATUS_SUCCESS; }
+NTSTATUS NTAPI FsRtlNotifyVolumeEvent(PFILE_OBJECT File, ULONG Event)
+{
+    if (Kernel.OnVolumeEvent)
+        Kernel.OnVolumeEvent(File, Event);
+    return STATUS_SUCCESS;
+}
 VOID NTAPI FsRtlNotifyFullChangeDirectory(PNOTIFY_SYNC Sync, PLIST_ENTRY List, PVOID Context, PSTRING Name, BOOLEAN Tree,
                                           BOOLEAN Ignore, ULONG Filter, PIRP Irp, PCHECK_FOR_TRAVERSE_ACCESS Check,
                                           PSECURITY_SUBJECT_CONTEXT Subject) { }

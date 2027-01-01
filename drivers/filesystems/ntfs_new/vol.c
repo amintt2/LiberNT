@@ -710,11 +710,8 @@ NtfsMountVolume(IN PDEVICE_OBJECT TargetDeviceObject,
                                       FSDeviceObject->Vpb->VolumeLabel,
                                       &FSDeviceObject->Vpb->VolumeLabelLength);
 
-    // Mount volume.
-    FsRtlNotifyVolumeEvent(VolCB->StreamFileObject, FSRTL_VOLUME_MOUNT);
-
-    // This is the last step: a removal may take the volume down right after
-    // it. When it fails, the volume has already been dismounted.
+    // Mount volume. This is the last step: a removal may take the volume down
+    // right after it. When it fails, the volume has already been dismounted.
     return NtfsPublishMount(FSDeviceObject);
 
 Cleanup:

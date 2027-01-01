@@ -148,29 +148,38 @@ NtfsReleaseDismountedVolume(
  * It decides that under the VPB lock and sets VPB_REMOVE_PENDING there, so
  * either it finds the volume or this finds the removal. In the second case
  * nobody else would release the stream file, which keeps the disk open.
+ * The system hears only of a volume that was mounted, so the event comes last.
  */
 NTSTATUS
 NtfsPublishMount(
     _In_ PDEVICE_OBJECT VolumeDeviceObject)
 {
+    PVolumeContextBlock VolCB =
+        (PVolumeContextBlock)VolumeDeviceObject->DeviceExtension;
+    PFILE_OBJECT StreamFileObject = VolCB->StreamFileObject;
     PVPB Vpb = VolumeDeviceObject->Vpb;
     BOOLEAN Removed;
     KIRQL OldIrql;
 
+    /* From the publication on, a removal can release the stream file at any time */
+    ObReferenceObject(StreamFileObject);
     IoAcquireVpbSpinLock(&OldIrql);
     Removed = (Vpb->Flags & VPB_REMOVE_PENDING) != 0;
     if (!Removed)
         Vpb->Flags |= VPB_MOUNTED;
     IoReleaseVpbSpinLock(OldIrql);
 
-    /* From here on a removal can dismount the volume at any time */
     if (!Removed)
-        return STATUS_SUCCESS;
-
-    NtfsMarkVolumeRemoved(VolumeDeviceObject,
-                          (PVolumeContextBlock)VolumeDeviceObject->DeviceExtension);
-    NtfsReleaseDismountedVolume(VolumeDeviceObject);
-    return STATUS_VOLUME_DISMOUNTED;
+    {
+        FsRtlNotifyVolumeEvent(StreamFileObject, FSRTL_VOLUME_MOUNT);
+    }
+    else
+    {
+        NtfsMarkVolumeRemoved(VolumeDeviceObject, VolCB);
+        NtfsReleaseDismountedVolume(VolumeDeviceObject);
+    }
+    ObDereferenceObject(StreamFileObject);
+    return Removed ? STATUS_VOLUME_DISMOUNTED : STATUS_SUCCESS;
 }
 
 static

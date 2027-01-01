@@ -26,7 +26,7 @@ static DRIVER_OBJECT StorageDriver;
 static FILE_OBJECT *StreamFile;
 static ORDER Order;
 static NTSTATUS MountStatus;
-static ULONG Removals, FileSystemRemovals;
+static ULONG Removals, FileSystemRemovals, StreamReferences, MountEvents;
 static __declspec(align(16)) UCHAR VolumeExtension[512];
 
 static VOID Mount(VOID)
@@ -49,14 +49,31 @@ static VOID Remove(UCHAR MinorFunction)
 static VOID StreamCreated(PFILE_OBJECT File)
 {
     StreamFile = File;
+    StreamReferences = 1;
     Storage.ReferenceCount++;
     if (Order == InTheMount)
         Remove(IRP_MN_SURPRISE_REMOVAL);
 }
 
-LONG_PTR FASTCALL ObfDereferenceObject(PVOID Object)
+/* The mount manager and others act on this event, so it has to name a volume that was mounted */
+static VOID VolumeEvent(PFILE_OBJECT File, ULONG Event)
+{
+    HOST_CHECK(Event == FSRTL_VOLUME_MOUNT);
+    HOST_CHECK(File != NULL && File == StreamFile);
+    HOST_CHECK(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    MountEvents++;
+}
+
+LONG_PTR FASTCALL ObfReferenceObject(PVOID Object)
 {
     if (Object == StreamFile)
+        StreamReferences++;
+    return 2;
+}
+
+LONG_PTR FASTCALL ObfDereferenceObject(PVOID Object)
+{
+    if (Object == StreamFile && --StreamReferences == 0)
     {
         HOST_CHECK(Storage.ReferenceCount == 1);
         Storage.ReferenceCount--;
@@ -124,17 +141,18 @@ static VOID Prepare(ORDER NewOrder)
     Storage.Vpb = NewVpb;
     Storage.ReferenceCount = 0;
     StreamFile = NULL;
-    Removals = FileSystemRemovals = 0;
+    Removals = FileSystemRemovals = StreamReferences = MountEvents = 0;
     MountStatus = STATUS_PENDING;
     Order = NewOrder;
 }
 
 /* Nothing keeps the disk open, and its VPB names no volume */
-static VOID CheckRemoved(PCSTR Name)
+static VOID CheckRemoved(PCSTR Name, ULONG ExpectedEvents)
 {
-    printf("%s: mount %08x, disk opens %d, VPB flags %x\n", Name, (unsigned)MountStatus, (int)Storage.ReferenceCount,
-           Storage.Vpb->Flags);
+    printf("%s: mount %08x, disk opens %d, VPB flags %x, mount events %u\n", Name, (unsigned)MountStatus,
+           (int)Storage.ReferenceCount, Storage.Vpb->Flags, (unsigned)MountEvents);
     HOST_CHECK(Removals == 1);
+    HOST_CHECK(MountEvents == ExpectedEvents);
     HOST_CHECK(MountStatus == STATUS_VOLUME_DISMOUNTED);
     HOST_CHECK(Storage.ReferenceCount == 0 && StreamFile == NULL);
     HOST_CHECK(!(Storage.Vpb->Flags & VPB_MOUNTED));
@@ -154,6 +172,7 @@ static VOID TestPlainMount(VOID)
     HOST_CHECK(MountStatus == STATUS_SUCCESS);
     HOST_CHECK((Storage.Vpb->Flags & VPB_MOUNTED) && Storage.ReferenceCount == 1);
     HOST_CHECK(Storage.Vpb->DeviceObject != NULL && Storage.Vpb->ReferenceCount == 1);
+    HOST_CHECK(MountEvents == 1);
 
     Remove(IRP_MN_SURPRISE_REMOVAL);
     HOST_CHECK(FileSystemRemovals == 1 && Removals == 1);
@@ -161,10 +180,10 @@ static VOID TestPlainMount(VOID)
 
     /* No volume is mounted until the disk starts again */
     Mount();
-    HOST_CHECK(MountStatus == STATUS_VOLUME_DISMOUNTED && Storage.ReferenceCount == 0);
+    HOST_CHECK(MountStatus == STATUS_VOLUME_DISMOUNTED && Storage.ReferenceCount == 0 && MountEvents == 1);
     Storage.Vpb->Flags &= ~VPB_REMOVE_PENDING;
     Mount();
-    HOST_CHECK(MountStatus == STATUS_SUCCESS && Storage.ReferenceCount == 1);
+    HOST_CHECK(MountStatus == STATUS_SUCCESS && Storage.ReferenceCount == 1 && MountEvents == 2);
 }
 
 int main(int argc, char **argv)
@@ -186,6 +205,7 @@ int main(int argc, char **argv)
     InitializeListHead(&IopDiskFileSystemQueueHead);
     InsertTailList(&IopDiskFileSystemQueueHead, &Control.Queue.ListEntry);
     Kernel.OnStreamFile = StreamCreated;
+    Kernel.OnVolumeEvent = VolumeEvent;
     KeEnterCriticalRegion();
 
     /* One order alone, by its number, or all of them */
@@ -197,7 +217,7 @@ int main(int argc, char **argv)
         Prepare(InTheMount);
         Mount();
         HOST_CHECK(FileSystemRemovals == 0);
-        CheckRemoved("removal during the mount");
+        CheckRemoved("removal during the mount", 0);
     }
     if (argc < 2 || atoi(argv[1]) == InTheRemoval)
     {
@@ -205,14 +225,14 @@ int main(int argc, char **argv)
         Prepare(InTheRemoval);
         Remove(IRP_MN_SURPRISE_REMOVAL);
         HOST_CHECK(FileSystemRemovals == 0);
-        CheckRemoved("mount during the removal");
+        CheckRemoved("mount during the removal", 0);
     }
     if (argc < 2 || atoi(argv[1]) == BeforeThePublication)
     {
-        /* NTFS has finished, and the I/O manager has not taken the volume over yet */
+        /* NTFS has just mounted the volume: the event is still to come, and the I/O manager has not taken it over */
         Prepare(BeforeThePublication);
         Mount();
-        CheckRemoved("removal after the mount");
+        CheckRemoved("removal after the mount", 1);
     }
 
     KeLeaveCriticalRegion();
