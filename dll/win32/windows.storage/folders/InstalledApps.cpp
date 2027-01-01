@@ -22,6 +22,7 @@ struct APP_REMOVAL
     CStringW Name;
     CStringW Publisher;
     CStringW Folder;
+    BOOL Portable;
     HANDLE Process;
     HANDLE Job;
     HANDLE Port;
@@ -882,8 +883,8 @@ FollowRemoval(PVOID Parameter)
         AppsFolderNotify();
         if (Ended && EntryIsGone(Removal->Id))
             Told = OfferLeftovers(*Removal);
-        /* The removal of a dropped program keeps what the user added or changed */
-        if (!Told && !StrCmpNIW((PCWSTR)Removal->Id + 2, L"LntGetAdd_", 10) && PathIsDirectoryW(Removal->Folder))
+        /* lntget keeps what the user added or changed */
+        if (!Told && Removal->Portable && PathIsDirectoryW(Removal->Folder))
             MessageBoxW(NULL, AppsText(IDS_APPS_STAYED, Removal->Folder), Removal->Name, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
     FreeRemoval(Removal);
@@ -986,6 +987,7 @@ InstalledAppUninstall(HWND Owner, PCWSTR Id)
     Removal->Name = InstalledAppText(Id, L"DisplayName");
     Removal->Publisher = InstalledAppText(Id, L"Publisher");
     Removal->Folder = InstalledAppFolder(Id);
+    Removal->Portable = !InstalledAppText(Id, L"WinGetInstallerType").CompareNoCase(L"portable");
     if (MessageBoxW(Owner, AppsText(IDS_APPS_QUESTION, Removal->Name), Removal->Name,
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES)
         Error = ERROR_CANCELLED;

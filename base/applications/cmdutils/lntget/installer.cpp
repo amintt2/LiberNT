@@ -165,7 +165,9 @@ Status EnsureDirectoryTree(const std::wstring &root, const std::wstring &relativ
 void DeleteTree(const std::wstring &directory)
 {
     WIN32_FIND_DATAW data{};
-    HANDLE find = FindFirstFileW(JoinPath(directory, L"*").c_str(), &data);
+    const DWORD attributes = GetFileAttributesW(directory.c_str());
+    const bool link = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+    HANDLE find = link ? INVALID_HANDLE_VALUE : FindFirstFileW(JoinPath(directory, L"*").c_str(), &data);
     if (find != INVALID_HANDLE_VALUE)
     {
         do

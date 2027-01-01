@@ -33,7 +33,6 @@ struct ArpEntry
     bool installDirectoryAddedToPath = false;
     std::vector<std::wstring> symlinks;
     std::vector<std::wstring> pathEntries;
-    bool filesTracked = false;
     std::vector<std::wstring> files;
     std::vector<std::wstring> fileRecords;
     std::vector<std::wstring> folders;

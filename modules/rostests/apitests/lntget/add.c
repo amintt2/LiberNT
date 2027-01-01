@@ -708,6 +708,16 @@ Test_Refused(void)
     DeleteFileW(Path);
 }
 
+/* The rules for the files of the user in an upgrade of a package, without the network */
+static void
+Test_SelfTest(void)
+{
+    WCHAR CommandLine[] = L"lntget.exe selftest";
+    DWORD ExitCode = Run(CommandLine);
+
+    ok(ExitCode == 0, "The self-test returned 0x%lx: %s\n", ExitCode, g_Output);
+}
+
 START_TEST(add)
 {
     HRESULT hr = CoInitialize(NULL);
@@ -732,6 +742,7 @@ START_TEST(add)
         Test_Outside();
         Test_Choice();
         Test_Refused();
+        Test_SelfTest();
     }
     else
         ok(FALSE, "No folder for programs\n");

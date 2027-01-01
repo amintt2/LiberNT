@@ -10,6 +10,7 @@
 #include <shlobj.h>
 
 #include "portable.hpp"
+#include "dropped.hpp"
 #include "hash.hpp"
 #include "installer.hpp"
 #include "manifest.hpp"
@@ -26,6 +27,8 @@ namespace lntget
 namespace
 {
 
+constexpr unsigned MaximumKeptVersions = 1000;
+constexpr std::size_t MaximumPackageFiles = 200000;
 constexpr char WinGetSourceIdentifier[] = "Microsoft.Winget.Source_8wekyb3d8bbwe";
 
 void TracePortable(const std::string &message)
@@ -156,51 +159,9 @@ std::wstring InstallDate()
 namespace
 {
 
-Status CopyIntoPackage(const std::wstring &source, const std::wstring &target)
-{
-    if (!CopyFileW(source.c_str(), target.c_str(), FALSE))
-    {
-        const DWORD error = GetLastError();
-        return Status::Fail(error, "cannot copy " + Utf8FromWide(FileNamePart(target)) + " into the package: " + WindowsErrorMessage(error));
-    }
-    return Status::Ok();
-}
-
-Status LinkAlias(const std::wstring &target, const std::wstring &alias)
-{
-    const std::wstring link = JoinPath(ParentPath(target), alias);
-    if (_wcsicmp(link.c_str(), target.c_str()) == 0)
-        return Status::Ok();
-    DeleteFileW(link.c_str());
-    if (CreateHardLinkW(link.c_str(), target.c_str(), nullptr))
-        return Status::Ok();
-    TracePortable("hard link " + Utf8FromWide(link) + " failed with " + DecimalString(GetLastError()) + "; copying instead");
-    return CopyIntoPackage(target, link);
-}
-
 bool PathExists(const std::wstring &path)
 {
     return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
-}
-
-Status RemovePackageEntry(const std::wstring &path)
-{
-    const DWORD attributes = GetFileAttributesW(path.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES)
-        return Status::Ok();
-    if ((attributes & FILE_ATTRIBUTE_DIRECTORY) && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-        DeleteDirectoryTree(path);
-    else
-    {
-        SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
-        if (attributes & FILE_ATTRIBUTE_DIRECTORY)
-            RemoveDirectoryW(path.c_str());
-        else
-            DeleteFileW(path.c_str());
-    }
-    if (PathExists(path))
-        return Status::Fail(ERROR_SHARING_VIOLATION, "cannot remove " + Utf8FromWide(path) + "; close the application and retry");
-    return Status::Ok();
 }
 
 bool InsidePackage(const std::wstring &path, const std::wstring &directory)
@@ -220,26 +181,6 @@ bool BehindLink(const std::wstring &path, const std::wstring &directory)
             return true;
     }
     return false;
-}
-
-Status RemovePackageEntries(const std::vector<std::wstring> &entries, const std::wstring &directory)
-{
-    for (const std::wstring &entry : entries)
-    {
-        if (!InsidePackage(entry, directory))
-        {
-            TracePortable("ignoring the recorded file " + Utf8FromWide(entry) + " outside " + Utf8FromWide(directory));
-            continue;
-        }
-        if (BehindLink(entry, directory))
-        {
-            TracePortable("ignoring the recorded file " + Utf8FromWide(entry) + " behind a link");
-            continue;
-        }
-        const Status status = RemovePackageEntry(entry);
-        if (!status) return status;
-    }
-    return Status::Ok();
 }
 
 void RemoveEmptyFolders(std::vector<std::wstring> folders, const std::wstring &directory)
@@ -375,20 +316,24 @@ Status RemoveAddedFile(const std::wstring &path, const std::wstring &record)
     return status;
 }
 
-/* Only files that "lntget add" wrote and that are unchanged go, and only folders that are empty then */
-Status RemoveAddedProgram(const ArpEntry &entry)
+/* Only files that lntget wrote and that are unchanged go, and only folders that are empty then */
+Status RemoveRecordedFiles(const ArpEntry &entry)
 {
-    const DWORD attributes = entry.location.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(entry.location.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES && !entry.location.empty())
+    if (entry.location.empty())
+        return Status::Ok();
+    const DWORD attributes = GetFileAttributesW(entry.location.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES)
     {
         const DWORD error = GetLastError();
-        if (!IsAbsent(error))
-            return CannotRemove(entry.location, error);
+        return IsAbsent(error) ? Status::Ok() : CannotRemove(entry.location, error);
     }
-    const bool folder = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
-                        !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
-    const bool recorded = entry.files.size() == entry.fileRecords.size();
-    for (std::size_t index = 0; folder && recorded && index < entry.files.size(); ++index)
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        entry.files.size() != entry.fileRecords.size())
+    {
+        TracePortable("keeping everything in " + Utf8FromWide(entry.location) + ": its files have no record");
+        return Status::Ok();
+    }
+    for (std::size_t index = 0; index < entry.files.size(); ++index)
     {
         if (!InsidePackage(entry.files[index], entry.location) || BehindLink(entry.files[index], entry.location))
         {
@@ -398,15 +343,7 @@ Status RemoveAddedProgram(const ArpEntry &entry)
         const Status status = RemoveAddedFile(entry.files[index], entry.fileRecords[index]);
         if (!status) return status;
     }
-    const Status status = RemoveStartLink(entry);
-    if (!status) return status;
-    if (folder)
-    {
-        RemoveEmptyFolders(entry.folders, entry.location);
-        RemoveDirectoryW(entry.location.c_str());
-    }
-    if (attributes != INVALID_FILE_ATTRIBUTES && PathExists(entry.location))
-        std::printf("Kept the folder %s: it holds files that were added or changed later.\n", Utf8FromWide(entry.location).c_str());
+    RemoveEmptyFolders(entry.folders, entry.location);
     return Status::Ok();
 }
 
@@ -424,27 +361,128 @@ bool PreviousInstallation(bool machineScope, const std::string &productCode, Arp
     return false;
 }
 
-std::vector<std::wstring> TopLevelEntries(const std::wstring &directory)
+Status RecordOf(const std::wstring &path, std::wstring &record)
 {
-    std::vector<std::wstring> names;
-    WIN32_FIND_DATAW data{};
-    HANDLE find = FindFirstFileW(JoinPath(directory, L"*").c_str(), &data);
-    if (find == INVALID_HANDLE_VALUE)
-        return names;
-    do
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
     {
-        if (wcscmp(data.cFileName, L".") && wcscmp(data.cFileName, L".."))
-            names.push_back(data.cFileName);
-    } while (FindNextFileW(find, &data));
-    FindClose(find);
-    return names;
+        const DWORD error = GetLastError();
+        return Status::Fail(error, "cannot read " + Utf8FromWide(path) + ": " + WindowsErrorMessage(error));
+    }
+    const Status status = ReadFileRecord(file, record);
+    CloseHandle(file);
+    return status;
 }
 
-void AddTrackedEntry(std::vector<std::wstring> &entries, const std::wstring &path)
+bool HasRecord(const std::wstring &path, const std::wstring &record)
 {
-    if (std::find_if(entries.begin(), entries.end(),
-                     [&path](const std::wstring &entry) { return _wcsicmp(entry.c_str(), path.c_str()) == 0; }) == entries.end())
-        entries.push_back(path);
+    std::wstring current;
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+           RecordOf(path, current) && current == record;
+}
+
+/* What the user changed or added gets a free name beside the new file */
+Status SetAside(const std::wstring &path)
+{
+    for (unsigned number = 1; number <= MaximumKeptVersions; ++number)
+    {
+        const std::wstring kept = path + L".old" + (number == 1 ? std::wstring() : DecimalWideString(number));
+        if (MoveFileExW(path.c_str(), kept.c_str(), 0))
+        {
+            std::printf("Kept %s as %s\n", Utf8FromWide(path).c_str(), Utf8FromWide(kept).c_str());
+            return Status::Ok();
+        }
+        const DWORD error = GetLastError();
+        if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
+            return CannotRemove(path, error);
+    }
+    return CannotRemove(path, ERROR_ALREADY_EXISTS);
+}
+
+/* The records belong to the files of the tree in the order of the entry */
+Status PlaceFiles(const std::wstring &staging, const ArpEntry &entry)
+{
+    for (const std::wstring &folder : entry.folders)
+    {
+        const DWORD attributes = GetFileAttributesW(folder.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES)
+        {
+            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                continue;
+            const Status status = SetAside(folder);
+            if (!status) return status;
+        }
+        if (!CreateDirectoryW(folder.c_str(), nullptr))
+        {
+            const DWORD error = GetLastError();
+            return Status::Fail(error, "cannot create " + Utf8FromWide(folder) + ": " + WindowsErrorMessage(error));
+        }
+    }
+    for (std::size_t index = 0; index < entry.files.size(); ++index)
+    {
+        const std::wstring &file = entry.files[index];
+        if (HasRecord(file, entry.fileRecords[index]))
+            continue;
+        if (PathExists(file))
+        {
+            const Status status = SetAside(file);
+            if (!status) return status;
+        }
+        if (!MoveFileExW(JoinPath(staging, file.substr(entry.location.size() + 1)).c_str(), file.c_str(), MOVEFILE_WRITE_THROUGH))
+        {
+            const DWORD error = GetLastError();
+            return Status::Fail(error, "cannot move " + Utf8FromWide(FileNamePart(file)) + " into the package: " + WindowsErrorMessage(error));
+        }
+    }
+    return Status::Ok();
+}
+
+Status LinkAlias(const std::wstring &target, const std::wstring &link, ArpEntry &entry)
+{
+    std::wstring record;
+    if (_wcsicmp(link.c_str(), target.c_str()) == 0)
+        return Status::Ok();
+    Status status = RecordOf(target, record);
+    if (!status) return status;
+    std::size_t index = 0;
+    while (index < entry.files.size() && _wcsicmp(entry.files[index].c_str(), link.c_str()) != 0)
+        ++index;
+    if (!HasRecord(link, record))
+    {
+        if (index < entry.files.size())
+            status = RemoveAddedFile(link, entry.fileRecords[index]);
+        if (status && PathExists(link))
+            status = SetAside(link);
+        if (!status) return status;
+        if (!CreateHardLinkW(link.c_str(), target.c_str(), nullptr))
+        {
+            TracePortable("hard link " + Utf8FromWide(link) + " failed with " + DecimalString(GetLastError()) + "; copying instead");
+            if (!CopyFileW(target.c_str(), link.c_str(), TRUE))
+            {
+                const DWORD error = GetLastError();
+                return Status::Fail(error, "cannot copy " + Utf8FromWide(FileNamePart(link)) + " into the package: " + WindowsErrorMessage(error));
+            }
+        }
+    }
+    if (index == entry.files.size())
+    {
+        entry.files.push_back(link);
+        entry.fileRecords.push_back(record);
+    }
+    entry.fileRecords[index] = record;
+    return Status::Ok();
+}
+
+/* A command link holds no data, but a file of the user may have its name */
+Status RemoveCommandLink(const std::wstring &link, bool &there)
+{
+    const DWORD attributes = GetFileAttributesW(link.c_str());
+    there = attributes != INVALID_FILE_ATTRIBUTES;
+    if (!there || !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) || (attributes & FILE_ATTRIBUTE_DIRECTORY))
+        return Status::Ok();
+    there = false;
+    return DeleteFileW(link.c_str()) ? Status::Ok() : CannotRemove(link, GetLastError());
 }
 
 } // namespace
@@ -482,48 +520,30 @@ Status InstallPortable(const PackageRecord &package, const InstallerEntry &insta
 
     ArpEntry previous;
     const bool previousInstalled = PreviousInstallation(machineScope, productCode, previous);
-    const bool previousTracked = previousInstalled && previous.filesTracked;
     const bool directoryCreated = !directoryExisted || (previousInstalled && previous.installDirectoryCreated);
-    std::vector<std::wstring> trackedFiles;
     std::vector<PortableLink> links;
+    ArpEntry entry;
+    ProgramTree tree;
+    tree.maximum = MaximumPackageFiles;
+    entry.location = installDirectory;
+    const std::wstring staging = installDirectory + L".lntget-new";
     if (AsciiEquals(installer.type, "zip"))
     {
-        const std::wstring staging = installDirectory + L".lntget-new";
         std::printf("Extracting archive...\n");
         status = ExtractArchiveInto(downloadPath, staging);
-        if (!status)
+        for (std::size_t index = 0; status && index < installer.nestedFiles.size(); ++index)
         {
-            DeleteDirectoryTree(staging);
-            return status;
-        }
-        const std::vector<std::wstring> names = TopLevelEntries(staging);
-        for (const std::wstring &name : names)
-            trackedFiles.push_back(JoinPath(installDirectory, name));
-        status = RemovePackageEntries(previousTracked ? previous.files : trackedFiles, installDirectory);
-        if (status && previousTracked)
-            status = RemovePackageEntries(trackedFiles, installDirectory);
-        for (std::size_t index = 0; status && index < names.size(); ++index)
-        {
-            if (!MoveFileExW(JoinPath(staging, names[index]).c_str(), trackedFiles[index].c_str(), MOVEFILE_WRITE_THROUGH))
-            {
-                const DWORD error = GetLastError();
-                status = Status::Fail(error, "cannot move " + Utf8FromWide(names[index]) + " into the package: " + WindowsErrorMessage(error));
-            }
-        }
-        DeleteDirectoryTree(staging);
-        if (!status) return status;
-        for (const NestedInstallerFile &file : installer.nestedFiles)
-        {
+            const NestedInstallerFile &file = installer.nestedFiles[index];
             const std::wstring relative = RelativeNestedPath(file.relativePath);
-            if (relative.empty())
-                return Status::Fail(ERROR_BAD_FORMAT, "the manifest names an invalid portable file: " + file.relativePath);
             PortableLink link;
             link.target = JoinPath(installDirectory, relative);
             link.alias = WithExecutableExtension(file.portableCommandAlias.empty() ? FileNamePart(relative) :
                                                  WideFromUtf8(file.portableCommandAlias));
-            if (GetFileAttributesW(link.target.c_str()) == INVALID_FILE_ATTRIBUTES)
-                return Status::Fail(ERROR_FILE_NOT_FOUND, "the archive does not contain " + file.relativePath);
             links.push_back(link);
+            if (relative.empty())
+                status = Status::Fail(ERROR_BAD_FORMAT, "the manifest names an invalid portable file: " + file.relativePath);
+            else if (!PathExists(JoinPath(staging, relative)))
+                status = Status::Fail(ERROR_FILE_NOT_FOUND, "the archive does not contain " + file.relativePath);
         }
     }
     else
@@ -532,32 +552,43 @@ Status InstallPortable(const PackageRecord &package, const InstallerEntry &insta
         const std::wstring fileName = WithExecutableExtension(FileNamePart(downloadPath));
         link.target = JoinPath(installDirectory, fileName);
         link.alias = WithExecutableExtension(installer.commands.empty() ? fileName : WideFromUtf8(installer.commands[0]));
-        if (previousTracked)
-        {
-            status = RemovePackageEntries(previous.files, installDirectory);
-            if (!status) return status;
-        }
-        status = CopyIntoPackage(downloadPath, link.target);
-        if (!status) return status;
-        trackedFiles.push_back(link.target);
         links.push_back(link);
+        DeleteDirectoryTree(staging);
+        if (!CreateDirectoryW(staging.c_str(), nullptr) || !CopyFileW(downloadPath.c_str(), JoinPath(staging, fileName).c_str(), TRUE))
+        {
+            const DWORD error = GetLastError();
+            status = Status::Fail(error, "cannot copy " + Utf8FromWide(fileName) + " into the package: " + WindowsErrorMessage(error));
+        }
     }
+    for (std::size_t index = 0; status && index < links.size(); ++index)
+    {
+        if (!SafeAlias(links[index].alias))
+            status = Status::Fail(ERROR_BAD_FORMAT, "the manifest names an invalid command alias: " + Utf8FromWide(links[index].alias));
+    }
+    if (status) status = ListTree(staging, std::wstring(), tree);
+    if (status && tree.files.empty())
+        status = Status::Fail(ERROR_BAD_FORMAT, "the package has no files");
+    if (status) status = RecordFiles(staging, tree.files[0], tree, entry);
+    /* Without a record, the files of the previous version stay under another name */
+    if (status && previousInstalled) status = RemoveRecordedFiles(previous);
+    if (status) status = EnsureDirectoryPath(installDirectory);
+    if (status) status = PlaceFiles(staging, entry);
+    DeleteDirectoryTree(staging);
+    if (!status) return status;
 
     std::vector<std::wstring> pathEntries;
     std::vector<std::wstring> symlinks;
     std::wstring firstTarget;
     for (const PortableLink &link : links)
     {
-        if (!SafeAlias(link.alias))
-            return Status::Fail(ERROR_BAD_FORMAT, "the manifest names an invalid command alias: " + Utf8FromWide(link.alias));
-        status = LinkAlias(link.target, link.alias);
+        bool there = false;
+        status = LinkAlias(link.target, JoinPath(ParentPath(link.target), link.alias), entry);
         if (!status) return status;
-        const std::wstring aliasPath = JoinPath(ParentPath(link.target), link.alias);
-        if (_wcsicmp(aliasPath.c_str(), link.target.c_str()) != 0)
-            AddTrackedEntry(trackedFiles, aliasPath);
         if (firstTarget.empty()) firstTarget = link.target;
         const std::wstring symlink = JoinPath(linksDirectory, link.alias);
-        DeleteFileW(symlink.c_str());
+        status = RemoveCommandLink(symlink, there);
+        if (status && there) status = SetAside(symlink);
+        if (!status) return status;
         if (CreateSymbolicLinkW(symlink.c_str(), link.target.c_str(), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
         {
             symlinks.push_back(symlink);
@@ -598,7 +629,9 @@ Status InstallPortable(const PackageRecord &package, const InstallerEntry &insta
     if (status && !symlinks.empty()) status = SetString(key, L"SymlinkFullPath", symlinks[0]);
     if (status) status = SetMultiString(key, L"LntGetSymlinks", symlinks);
     if (status) status = SetMultiString(key, L"LntGetPathEntries", pathEntries);
-    if (status) status = SetMultiString(key, L"LntGetFiles", trackedFiles);
+    if (status) status = SetMultiString(key, L"LntGetFiles", entry.files);
+    if (status) status = SetMultiString(key, L"LntGetFileRecords", entry.fileRecords);
+    if (status) status = SetMultiString(key, L"LntGetFolders", entry.folders);
     if (status) status = SetDword(key, L"InstallDirectoryCreated", directoryCreated ? 1 : 0);
     if (status) status = SetDword(key, L"InstallDirectoryAddedToPath", pathEntries.empty() ? 0 : 1);
     RegCloseKey(key);
@@ -639,51 +672,108 @@ Status RemoveRegistration(const ArpEntry &entry)
 Status UninstallPortable(const ArpEntry &entry)
 {
     assert(entry.portable);
-    if (_wcsnicmp(entry.keyName.c_str(), AddedKeyPrefix, wcslen(AddedKeyPrefix)) == 0)
-    {
-        const Status status = RemoveAddedProgram(entry);
-        return status ? RemoveRegistration(entry) : status;
-    }
+    Status status = RemoveRecordedFiles(entry);
+    if (status) status = RemoveStartLink(entry);
+    if (!status) return status;
     for (const std::wstring &symlink : entry.symlinks)
     {
-        if (!DeleteFileW(symlink.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)
-        {
-            const DWORD error = GetLastError();
-            return Status::Fail(error, "cannot remove " + Utf8FromWide(symlink) + ": " + WindowsErrorMessage(error));
-        }
+        bool there = false;
+        status = RemoveCommandLink(symlink, there);
+        if (!status) return status;
+        if (there)
+            TracePortable("keeping " + Utf8FromWide(symlink) + ", which is no link");
     }
     for (const std::wstring &directory : entry.pathEntries)
     {
-        const Status status = RemovePathVariable(entry.machine, directory);
+        status = RemovePathVariable(entry.machine, directory);
         if (!status) return status;
     }
     if (entry.installDirectoryAddedToPath && entry.pathEntries.empty() && !entry.location.empty())
     {
-        const Status status = RemovePathVariable(entry.machine, entry.location);
+        status = RemovePathVariable(entry.machine, entry.location);
         if (!status) return status;
     }
-    if (entry.filesTracked)
-    {
-        const Status status = RemovePackageEntries(entry.files, entry.location);
-        if (!status) return status;
-        if (entry.installDirectoryCreated && !entry.location.empty() && PathExists(entry.location) &&
-            !RemoveDirectoryW(entry.location.c_str()))
-            std::printf("Files remain in install directory: %s\n", Utf8FromWide(entry.location).c_str());
-    }
-    else if (entry.installDirectoryCreated && !entry.location.empty())
-    {
-        DeleteDirectoryTree(entry.location);
-        if (PathExists(entry.location))
-            return Status::Fail(ERROR_SHARING_VIOLATION, "cannot remove " + Utf8FromWide(entry.location) + "; close the application and retry");
-    }
-    const Status status = RemoveRegistration(entry);
+    const DWORD attributes = entry.location.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(entry.location.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES && entry.installDirectoryCreated && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        RemoveDirectoryW(entry.location.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES && PathExists(entry.location))
+        std::printf("Kept the folder %s: it holds files that are changed or that lntget did not write.\n",
+                    Utf8FromWide(entry.location).c_str());
+    status = RemoveRegistration(entry);
     if (!status) return status;
     TracePortable("uninstalled " + entry.Identity());
     return Status::Ok();
 }
 
+namespace
+{
+
+bool HoldsText(const std::wstring &path, const std::string &text)
+{
+    std::vector<uint8_t> bytes;
+    return ReadFileBytes(path, bytes, 64) && std::string(bytes.begin(), bytes.end()) == text;
+}
+
+bool WriteText(const std::wstring &path, const std::string &text)
+{
+    return static_cast<bool>(WriteFileBytes(path, std::vector<uint8_t>(text.begin(), text.end())));
+}
+
+/* A version with the files a.txt, b.txt, sub\c.txt and sub\d.txt */
+bool StageVersion(const std::wstring &staging, const std::string &version, ArpEntry &entry)
+{
+    ProgramTree tree;
+    return CreateDirectoryW(staging.c_str(), nullptr) && CreateDirectoryW(JoinPath(staging, L"sub").c_str(), nullptr) &&
+           WriteText(JoinPath(staging, L"a.txt"), version) && WriteText(JoinPath(staging, L"b.txt"), version) &&
+           WriteText(JoinPath(staging, L"sub\\c.txt"), version) && WriteText(JoinPath(staging, L"sub\\d.txt"), version) &&
+           ListTree(staging, std::wstring(), tree) && RecordFiles(staging, L"a.txt", tree, entry) &&
+           PlaceFiles(staging, entry);
+}
+
+/* An upgrade and a removal over files that the user changed, replaced by a folder or added */
+bool TestUserFiles(const std::wstring &root)
+{
+    ArpEntry first, second;
+    first.location = second.location = JoinPath(root, L"package");
+    const std::wstring changed = JoinPath(first.location, L"a.txt"), folder = JoinPath(first.location, L"b.txt");
+    const std::wstring inner = JoinPath(first.location, L"sub\\c.txt"), added = JoinPath(first.location, L"sub\\letter.txt");
+    if (!CreateDirectoryW(first.location.c_str(), nullptr) || !StageVersion(JoinPath(root, L"one"), "one", first) ||
+        !WriteText(changed, "own") || !DeleteFileW(folder.c_str()) || !CreateDirectoryW(folder.c_str(), nullptr) ||
+        !WriteText(JoinPath(folder, L"letter.txt"), "mine") || !WriteText(added, "mine"))
+        return false;
+
+    if (!RemoveRecordedFiles(first) || !HoldsText(changed, "own") || !HoldsText(JoinPath(folder, L"letter.txt"), "mine") ||
+        PathExists(inner) || !StageVersion(JoinPath(root, L"two"), "two", second))
+        return false;
+    if (!HoldsText(changed, "two") || !HoldsText(changed + L".old", "own") || !HoldsText(folder, "two") ||
+        !HoldsText(JoinPath(folder + L".old", L"letter.txt"), "mine") || !HoldsText(inner, "two") || !HoldsText(added, "mine"))
+        return false;
+
+    /* The alias of the program is never taken from the user */
+    const std::wstring alias = JoinPath(first.location, L"alias.txt");
+    if (!WriteText(alias, "mine") || !LinkAlias(inner, alias, second) || !HoldsText(alias, "two") || !HoldsText(alias + L".old", "mine"))
+        return false;
+
+    ArpEntry unknown = second;
+    unknown.fileRecords.clear();
+    if (!RemoveRecordedFiles(unknown) || !HoldsText(inner, "two"))
+        return false;
+    return RemoveRecordedFiles(second) && !PathExists(changed) && !PathExists(folder) && !PathExists(inner) && !PathExists(alias) &&
+           HoldsText(changed + L".old", "own") && HoldsText(alias + L".old", "mine") && HoldsText(added, "mine");
+}
+
+} // namespace
+
 Status RunPortableSelfTests()
 {
+    const std::wstring root = JoinPath(TemporaryDirectory(), L"lntget-selftest-" + DecimalWideString(GetCurrentProcessId()) + L"-" +
+                                                             DecimalWideString(GetTickCount64()));
+    if (!CreateDirectoryW(root.c_str(), nullptr))
+        return Status::Fail(GetLastError(), "cannot create a folder for the portable package self-test");
+    const bool kept = TestUserFiles(root);
+    DeleteDirectoryTree(root);
+    if (!kept)
+        return Status::Fail(ERROR_ASSERTION_FAILURE, "portable package user file self-test failed");
     if (PortableProductCode("Rufus.Rufus") != "Rufus.Rufus_Microsoft.Winget.Source_8wekyb3d8bbwe")
         return Status::Fail(ERROR_ASSERTION_FAILURE, "portable product code self-test failed");
     if (WithExecutableExtension(L"tool") != L"tool.exe" || WithExecutableExtension(L"Tool.EXE") != L"Tool.EXE" ||

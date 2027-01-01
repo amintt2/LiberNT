@@ -27,7 +27,6 @@ namespace
 {
 
 constexpr std::size_t MaximumNameLength = 64;
-constexpr std::size_t MaximumFiles = 20000;
 constexpr std::size_t MaximumMarkBytes = 64 * 1024;
 constexpr std::size_t ScanBytes = 1024 * 1024;
 constexpr std::size_t NsisAlignment = 512;
@@ -41,13 +40,6 @@ enum class ImageKind
     Other,
     Program,
     Installer,
-};
-
-struct ProgramTree
-{
-    std::vector<std::wstring> files;
-    std::vector<std::wstring> folders;
-    unsigned long long bytes = 0;
 };
 
 Status LastError(const std::string &what)
@@ -221,6 +213,8 @@ std::wstring VersionText(const std::wstring &path, const wchar_t *field)
     return std::wstring(text, wcsnlen(text, length));
 }
 
+} // namespace
+
 Status ListTree(const std::wstring &root, const std::wstring &relative, ProgramTree &tree)
 {
     WIN32_FIND_DATAW data{};
@@ -236,7 +230,7 @@ Status ListTree(const std::wstring &root, const std::wstring &relative, ProgramT
         const std::wstring child = relative.empty() ? name : JoinPath(relative, name);
         if (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
             status = Status::Fail(ERROR_BAD_FORMAT, "the program contains a link: " + Utf8FromWide(child));
-        else if (tree.files.size() + tree.folders.size() >= MaximumFiles)
+        else if (tree.files.size() + tree.folders.size() >= tree.maximum)
             status = Status::Fail(ERROR_FILE_TOO_LARGE, "the archive has too many files");
         else if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
@@ -254,6 +248,9 @@ Status ListTree(const std::wstring &root, const std::wstring &relative, ProgramT
     FindClose(find);
     return status;
 }
+
+namespace
+{
 
 /* The files keep the Internet mark of what they come from, or nothing is added */
 Status CopyMark(const std::wstring &source, const std::wstring &root, const ProgramTree &tree)
@@ -301,6 +298,8 @@ Status ChooseProgram(const std::wstring &root, const ProgramTree &tree, const st
     return Status::Ok();
 }
 
+} // namespace
+
 /* What each file is now, so that the removal can tell it from what the user made of it */
 Status RecordFiles(const std::wstring &staging, const std::wstring &program, const ProgramTree &tree, ArpEntry &entry)
 {
@@ -327,6 +326,9 @@ Status RecordFiles(const std::wstring &staging, const std::wstring &program, con
         entry.folders.push_back(JoinPath(entry.location, folder));
     return Status::Ok();
 }
+
+namespace
+{
 
 Status AlreadyThere(const std::wstring &name)
 {
@@ -439,6 +441,7 @@ Status AddFromStaging(const std::wstring &file, const std::wstring &wanted, cons
         return Status::Fail(ERROR_INVALID_NAME, "the program has no usable name");
     ArpEntry entry;
     entry.portable = true;
+    entry.installDirectoryCreated = true;
     entry.name = name;
     entry.version = VersionText(staged, L"ProductVersion");
     entry.keyName = AddedKeyPrefix + name;
