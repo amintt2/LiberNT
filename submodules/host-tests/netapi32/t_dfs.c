@@ -104,12 +104,37 @@ BOOL WINAPI GetComputerNameExW(COMPUTER_NAME_FORMAT Format, LPWSTR Buffer, LPDWO
     return TRUE;
 }
 
+/* Why no domain is found, like the locator of this system, which finds none at all */
+static DWORD Locator;
+
+/* The name of a domain leads to one of its controllers */
+NET_API_STATUS WINAPI NetWkstaGetInfo(LPWSTR Server, DWORD Level, LPBYTE *Buffer)
+{
+    struct { WKSTA_INFO_100 Info; WCHAR Name[16]; } *Answer;
+
+    *Buffer = NULL;
+    HOST_CHECK(Level == 100);
+    if (_wcsicmp(Server, L"off") == 0)
+        return ERROR_BAD_NETPATH;
+    Answer = Take(sizeof(*Answer));
+    wcscpy(Answer->Name, L"DC1");
+    if (_wcsicmp(Server, L"files") == 0 || _wcsicmp(Server, L"files.corp.example") == 0)
+        wcscpy(Answer->Name, L"FILES");
+    else if (_wcsicmp(Server, L"fileserver-of-berlin") == 0)
+        wcscpy(Answer->Name, L"FILESERVER-OF-B");
+    Answer->Info.wki100_computername = Answer->Name;
+    *Buffer = (LPBYTE)Answer;
+    return NERR_Success;
+}
+
 /* The computer HERE has the name of a domain too, which must not matter */
 DWORD WINAPI DsGetDcNameW(LPCWSTR Computer, LPCWSTR Domain, GUID *Guid, LPCWSTR Site, ULONG Flags,
                           PDOMAIN_CONTROLLER_INFOW *Info)
 {
     struct { DOMAIN_CONTROLLER_INFOW Info; WCHAR Name[32]; } *Answer;
 
+    if (Locator != ERROR_SUCCESS)
+        return Locator;
     if (_wcsicmp(Domain, L"corp.example") != 0 && _wcsicmp(Domain, L"here") != 0)
         return ERROR_NO_SUCH_DOMAIN;
     Answer = Take(sizeof(*Answer));
@@ -330,6 +355,35 @@ static void TestServer(void)
     HOST_CHECK(Blocks == 0);
 }
 
+/* Only a computer that says its own name is a server, a failed search for a domain is no proof */
+static void TestLocator(void)
+{
+    static const DWORD Errors[] = {ERROR_NO_SUCH_DOMAIN, NERR_DCNotFound, RPC_S_SERVER_UNAVAILABLE};
+    LPBYTE Buffer;
+    DWORD Count;
+    ULONG Index;
+
+    Behaviour = Answers;
+    for (Index = 0; Index < _countof(Errors); Index++)
+    {
+        Locator = Errors[Index];
+        WENT(NetDfsAdd(L"\\\\corp.example\\root\\link", L"a", L"b", NULL, 0), ERROR_NOT_SUPPORTED, NULL);
+        WENT(NetDfsRemove(L"\\\\corp\\root\\link", NULL, NULL), ERROR_NOT_SUPPORTED, NULL);
+        WENT(Enumerate(L"\\\\corp.example\\root", 1, &Buffer, &Count), ERROR_NOT_SUPPORTED, NULL);
+        WENT(NetDfsRemove(L"\\\\off\\root\\link", NULL, NULL), ERROR_BAD_NETPATH, NULL);
+        WENT(NetDfsRemove(L"\\\\files\\root\\link", NULL, NULL), NERR_Success, L"\\\\files");
+        WENT(NetDfsRemove(L"\\\\files.corp.example\\root\\link", NULL, NULL), NERR_Success,
+             L"\\\\files.corp.example");
+        WENT(NetDfsRemove(L"\\\\fileserver-of-berlin\\root\\link", NULL, NULL), NERR_Success,
+             L"\\\\fileserver-of-berlin");
+        WENT(NetDfsRemove(L"\\\\HERE\\root\\link", NULL, NULL), NERR_Success, L"\\\\HERE");
+        WENT(NetDfsRemove(L"\\\\10.0.0.5\\root\\link", NULL, NULL), NERR_Success, L"\\\\10.0.0.5");
+        WENT(Enumerate(L"corp.example", 200, &Buffer, &Count), Errors[Index], NULL);
+        HOST_CHECK(Blocks == 0);
+    }
+    Locator = ERROR_SUCCESS;
+}
+
 static void TestAnswers(void)
 {
     DFS_INFO_300 *Entries;
@@ -406,6 +460,7 @@ static void TestHostileServer(void)
 int main(void)
 {
     TestServer();
+    TestLocator();
     TestAnswers();
     TestHostileServer();
     return HOST_CHECK_DONE();
