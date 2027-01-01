@@ -1431,6 +1431,38 @@ static BOOL is_fault_of_response(const RpcPktHdr *first, const RpcPktHdr *fragme
          fragment->common.call_id == first->common.call_id;
 }
 
+/* Connections have no calls of their own to sign, so RPC_C_AUTHN_LEVEL_CALL means every packet */
+static unsigned char packet_auth_level(ULONG level)
+{
+  return level == RPC_C_AUTHN_LEVEL_CALL ? RPC_C_AUTHN_LEVEL_PKT : (unsigned char)level;
+}
+
+/* On an authenticated connection the packet cannot choose how it is checked. verifier is NULL if it has none. */
+static RPC_STATUS check_verifier(RpcConnection *conn, const RpcPktHdr *hdr, const RpcAuthVerifier *verifier)
+{
+  unsigned char level;
+
+  if (packet_does_auth_negotiation(hdr) || !packet_has_auth_verifier(hdr) || !rpcrt4_conn_is_authorized(conn))
+    return RPC_S_OK;
+  level = packet_auth_level(conn->AuthInfo->AuthnLevel);
+  if (!verifier)
+  {
+    /* FIXME: accepted until Windows is measured (rpcrt4_apitest AuthTrailer): no verifier at level CONNECT, and in a fault */
+    if (level < RPC_C_AUTHN_LEVEL_PKT || hdr->common.ptype == PKT_FAULT)
+      return RPC_S_OK;
+    WARN("packet type %u without authentication at level %u\n", hdr->common.ptype, level);
+    return RPC_S_SEC_PKG_ERROR;
+  }
+  if (verifier->auth_type != (unsigned char)conn->AuthInfo->AuthnSvc || packet_auth_level(verifier->auth_level) != level ||
+      verifier->auth_context_id != conn->auth_context_id)
+  {
+    WARN("authentication %u, level %u, context %u on a connection with %lu, %u, %lu\n", verifier->auth_type, verifier->auth_level,
+         verifier->auth_context_id, conn->AuthInfo->AuthnSvc, level, conn->auth_context_id);
+    return RPC_S_SEC_PKG_ERROR;
+  }
+  return RPC_S_OK;
+}
+
 /* Makes room for needed bytes. Grows by doubling, because every fragment can come here. */
 static RPC_STATUS grow_buffer(RPC_MESSAGE *msg, ULONG needed, ULONG hint)
 {
@@ -1608,6 +1640,11 @@ first_fragment:
        * verifier data then it is just duplicated in all the fragments */
       memcpy(auth_data, (unsigned char *)payload + data_length, header_auth_len);
 
+#ifdef __LIBERNT__
+      status = check_verifier(Connection, CurrentHeader, (RpcAuthVerifier *)auth_data);
+      if (status != RPC_S_OK) goto fail;
+#endif
+
       /* these packets are handled specially, not by the generic SecurePacket
        * function */
       if (!packet_does_auth_negotiation(*Header) && rpcrt4_conn_is_authorized(Connection))
@@ -1621,6 +1658,12 @@ first_fragment:
         if (status != RPC_S_OK) goto fail;
       }
     }
+#ifdef __LIBERNT__
+    else {
+      status = check_verifier(Connection, CurrentHeader, NULL);
+      if (status != RPC_S_OK) goto fail;
+    }
+#endif
 
     buffer_length += data_length;
     if (!(CurrentHeader->common.flags & RPC_FLG_LAST)) {

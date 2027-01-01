@@ -88,22 +88,56 @@ static UCHAR Sum(const void *Data, ULONG Length)
     return Result;
 }
 
-static BOOL Authorized(RpcConnection *Connection) { (void)Connection; return TRUE; }
+static ULONG Verified, Decrypted;
 
-static RPC_STATUS VerifyPacket(RpcConnection *Connection, enum secure_packet_direction Direction, RpcPktHdr *Header,
-                               unsigned int HeaderSize, unsigned char *Data, unsigned int Size, RpcAuthVerifier *Verifier,
-                               unsigned char *Value, unsigned int ValueSize)
+/* header, data, verifier and token, as RPCRT4_default_secure_packet hands them over */
+static SECURITY_STATUS CheckBuffers(PSecBufferDesc Message)
 {
-    (void)Connection; (void)Verifier;
-    if (Direction != SECURE_PACKET_RECEIVE || ValueSize != 2 || Value[0] != Sum(Header, HeaderSize) || Value[1] != Sum(Data, Size))
-        return RPC_S_SEC_PKG_ERROR;
-    return RPC_S_OK;
+    const UCHAR *Token = Message->pBuffers[3].pvBuffer;
+
+    if (Message->cBuffers != 4 || Message->pBuffers[3].cbBuffer != 2 ||
+        Token[0] != Sum(Message->pBuffers[0].pvBuffer, Message->pBuffers[0].cbBuffer) ||
+        Token[1] != Sum(Message->pBuffers[1].pvBuffer, Message->pBuffers[1].cbBuffer))
+        return SEC_E_MESSAGE_ALTERED;
+    return SEC_E_OK;
 }
+
+SECURITY_STATUS WINAPI VerifySignature(PCtxtHandle Context, PSecBufferDesc Message, ULONG Number, PULONG Quality)
+{
+    (void)Context; (void)Number; (void)Quality;
+    Verified++;
+    return CheckBuffers(Message);
+}
+
+SECURITY_STATUS WINAPI DecryptMessage(PCtxtHandle Context, PSecBufferDesc Message, ULONG Number, PULONG Quality)
+{
+    (void)Context; (void)Number; (void)Quality;
+    Decrypted++;
+    return CheckBuffers(Message);
+}
+
+enum { SERVICE = RPC_C_AUTHN_WINNT, AUTH_CONTEXT = 0x1234567 };
 
 static const struct connection_ops SignedOperations =
 {
-    .name = "signed", .read = ReadStream, .is_authorized = Authorized, .secure_packet = VerifyPacket
+    .name = "signed", .read = ReadStream, .is_authorized = RPCRT4_default_is_authorized, .secure_packet = RPCRT4_default_secure_packet
 };
+static RpcAuthInfo SignedInfo = { .AuthnLevel = RPC_C_AUTHN_LEVEL_PKT_INTEGRITY, .AuthnSvc = SERVICE };
+/* What the next verifier says */
+static RpcAuthVerifier NextVerifier = { SERVICE, RPC_C_AUTHN_LEVEL_PKT_INTEGRITY, 0, 0, AUTH_CONTEXT };
+
+static void Connect(RpcConnection *Connection, const struct connection_ops *Ops)
+{
+    memset(Connection, 0, sizeof(*Connection));
+    Connection->ops = Ops;
+    SecInvalidateHandle(&Connection->ctx);
+    if (Ops == &SignedOperations)
+    {
+        Connection->AuthInfo = &SignedInfo;
+        Connection->auth_context_id = AUTH_CONTEXT;
+        Connection->ctx.dwLower = Connection->ctx.dwUpper = 1;
+    }
+}
 
 static void Reset(void)
 {
@@ -134,7 +168,7 @@ static void AddSigned(UCHAR Type, UCHAR Flags, ULONG HeaderSize, const UCHAR *Da
     RpcAuthVerifier *Verifier = (RpcAuthVerifier *)(Packet + Size);
 
     memcpy(Packet, Data, Size);
-    Verifier->auth_level = RPC_C_AUTHN_LEVEL_PKT_INTEGRITY;
+    *Verifier = NextVerifier;
     Add(Type, Flags, 16, 2, Packet, Size + sizeof(*Verifier) + 2);
     Stream[StreamSize - 2] = Sum(Stream + Start, HeaderSize);
     Stream[StreamSize - 1] = Sum(Stream + Start + HeaderSize, Length);
@@ -205,11 +239,11 @@ static void TestHeaders(void)
 
 static RPC_STATUS ReceiveReply(const struct connection_ops *Ops, BOOL *Reusable)
 {
-    RpcConnection Connection = { 0 };
+    RpcConnection Connection;
     RPC_MESSAGE Message = { 0 };
     RPC_STATUS Status;
 
-    Connection.ops = Ops;
+    Connect(&Connection, Ops);
     Status = receive_reply(&Connection, &Message, Reusable);
     free(Message.Buffer);
     return Status;
@@ -296,7 +330,7 @@ static void TestFaults(void)
 static void TestSignedFragments(void)
 {
     UCHAR Data[32];
-    RpcConnection Connection = { 0 };
+    RpcConnection Connection;
     RPC_MESSAGE Message;
     RpcPktHdr *Header;
     RPC_STATUS Status;
@@ -304,7 +338,7 @@ static void TestSignedFragments(void)
 
     for (i = 0; i < sizeof(Data); i++)
         Data[i] = (UCHAR)(i + 1);
-    Connection.ops = &SignedOperations;
+    Connect(&Connection, &SignedOperations);
     for (Skip = 0; Skip <= 16; Skip += 16)
     {
         Reset();
@@ -318,6 +352,113 @@ static void TestSignedFragments(void)
         Check(Message.BufferLength == 24 && !memcmp(Message.Buffer, Data + 16, 8) &&
               !memcmp((UCHAR *)Message.Buffer + 8, Data + Skip, 16), "data of signed fragments", Message.BufferLength);
         Check(!memcmp(&Header->request + 1, Data, 16), "the object of the first fragment", Skip);
+        free(Message.Buffer);
+        free(Header);
+    }
+}
+
+/* A packet cannot talk its way out of the check of an authenticated connection */
+static void TestVerifiers(void)
+{
+    enum { NONE = RPC_C_AUTHN_LEVEL_NONE, CONNECT = RPC_C_AUTHN_LEVEL_CONNECT, CALL = RPC_C_AUTHN_LEVEL_CALL,
+           PKT = RPC_C_AUTHN_LEVEL_PKT, INTEGRITY = RPC_C_AUTHN_LEVEL_PKT_INTEGRITY, PRIVACY = RPC_C_AUTHN_LEVEL_PKT_PRIVACY,
+           MISSING = 0xff };
+    static const struct { UCHAR Connection, Packet, Service; ULONG Context; BOOL Valid; } Cases[] =
+    {
+        { CONNECT, CONNECT, SERVICE, AUTH_CONTEXT, TRUE },
+        { CONNECT, MISSING, 0, 0, TRUE },
+        { CONNECT, NONE, SERVICE, AUTH_CONTEXT, FALSE },
+        { CALL, CALL, SERVICE, AUTH_CONTEXT, TRUE },
+        { CALL, PKT, SERVICE, AUTH_CONTEXT, TRUE },
+        { CALL, MISSING, 0, 0, FALSE },
+        { PKT, PKT, SERVICE, AUTH_CONTEXT, TRUE },
+        { PKT, CALL, SERVICE, AUTH_CONTEXT, TRUE },
+        { PKT, NONE, SERVICE, AUTH_CONTEXT, FALSE },
+        { PKT, CONNECT, SERVICE, AUTH_CONTEXT, FALSE },
+        { PKT, MISSING, 0, 0, FALSE },
+        { INTEGRITY, INTEGRITY, SERVICE, AUTH_CONTEXT, TRUE },
+        { INTEGRITY, NONE, SERVICE, AUTH_CONTEXT, FALSE },
+        { INTEGRITY, PKT, SERVICE, AUTH_CONTEXT, FALSE },
+        { INTEGRITY, 0, SERVICE, AUTH_CONTEXT, FALSE },
+        { INTEGRITY, MISSING, 0, 0, FALSE },
+        { INTEGRITY, INTEGRITY, RPC_C_AUTHN_GSS_NEGOTIATE, AUTH_CONTEXT, FALSE },
+        { INTEGRITY, INTEGRITY, SERVICE, AUTH_CONTEXT + 1, FALSE },
+        { PRIVACY, PRIVACY, SERVICE, AUTH_CONTEXT, TRUE },
+        { PRIVACY, INTEGRITY, SERVICE, AUTH_CONTEXT, FALSE },
+        { PRIVACY, NONE, SERVICE, AUTH_CONTEXT, FALSE },
+        { PRIVACY, MISSING, 0, 0, FALSE }
+    };
+    static const UCHAR Types[] = { PKT_REQUEST, PKT_RESPONSE, PKT_FAULT, PKT_BIND_NACK };
+    const RpcAuthVerifier Usual = NextVerifier;
+    UCHAR Data[32] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    RpcConnection Connection;
+    RPC_MESSAGE Message;
+    RpcPktHdr *Header;
+    RPC_STATUS Status;
+    ULONG i, k, Place, HeaderSize, Count, Flags;
+    BOOL Valid;
+
+    for (i = 0; i < ARRAYSIZE(Cases); i++)
+    {
+        for (k = 0; k < ARRAYSIZE(Types); k++)
+        {
+            /* The only packet, or one of three that are right otherwise */
+            for (Place = 0; Place < 4; Place++)
+            {
+                if (Place && Types[k] != PKT_REQUEST && Types[k] != PKT_RESPONSE)
+                    continue;
+                SignedInfo.AuthnLevel = Cases[i].Connection;
+                Connect(&Connection, &SignedOperations);
+                Count = Place ? 3 : 1;
+                HeaderSize = Types[k] == PKT_FAULT ? sizeof(RpcPktFaultHdr) : sizeof(RpcPktRequestHdr);
+                Reset();
+                Verified = Decrypted = 0;
+                for (ULONG n = 1; n <= Count; n++)
+                {
+                    Flags = (n == 1 ? RPC_FLG_FIRST : 0) | (n == Count ? RPC_FLG_LAST : 0);
+                    NextVerifier = Usual;
+                    NextVerifier.auth_level = Cases[i].Connection;
+                    if (!Place || n == Place)
+                    {
+                        NextVerifier.auth_level = Cases[i].Packet;
+                        NextVerifier.auth_type = Cases[i].Service;
+                        NextVerifier.auth_context_id = Cases[i].Context;
+                    }
+                    if (NextVerifier.auth_level == MISSING || Types[k] == PKT_BIND_NACK)
+                        Add(Types[k], Flags, 24, 0, Data, HeaderSize - REQUEST_SIZE + 8);
+                    else
+                        AddSigned(Types[k], Flags, HeaderSize, Data, 8);
+                }
+                NextVerifier = Usual;
+                memset(&Message, 0, sizeof(Message));
+                Status = RPCRT4_Receive(&Connection, &Header, &Message);
+                /* One without a verifier between others never passes, and only a fault or a nack can do without at all */
+                Valid = Types[k] == PKT_BIND_NACK || (Cases[i].Packet == MISSING && Types[k] == PKT_FAULT) ||
+                        (Cases[i].Valid && !(Place && Cases[i].Packet == MISSING));
+                Check((Status == RPC_S_OK) == Valid, "a verifier", i << 8 | k << 4 | Place);
+                if (Status != RPC_S_OK)
+                    continue;
+                if (Types[k] != PKT_BIND_NACK && Cases[i].Packet != MISSING)
+                    Check(Cases[i].Connection == PRIVACY ? Decrypted == Count && !Verified : Verified == Count && !Decrypted,
+                          "packets that were checked", i << 8 | k << 4 | Place);
+                free(Message.Buffer);
+                free(Header);
+            }
+        }
+    }
+    SignedInfo.AuthnLevel = RPC_C_AUTHN_LEVEL_PKT_INTEGRITY;
+
+    /* A connection without authentication takes a verifier of any kind as before */
+    Connect(&Connection, &Operations);
+    Reset();
+    NextVerifier.auth_level = NONE;
+    AddSigned(PKT_REQUEST, RPC_FLG_FIRST | RPC_FLG_LAST, REQUEST_SIZE, Data, 8);
+    NextVerifier = Usual;
+    memset(&Message, 0, sizeof(Message));
+    Status = RPCRT4_Receive(&Connection, &Header, &Message);
+    Check(Status == RPC_S_OK, "a verifier without authentication", Status);
+    if (Status == RPC_S_OK)
+    {
         free(Message.Buffer);
         free(Header);
     }
@@ -416,6 +557,7 @@ int main(void)
     TestHeaders();
     TestFaults();
     TestSignedFragments();
+    TestVerifiers();
     TestLengths();
     TestLargeCall();
     TestRandom();
