@@ -1,19 +1,25 @@
 
 list(APPEND SOURCE
     AlgorithmIdentifier.c
+    CertCompareKey.c
     CertControlStore.c
     CertEnumSystemStoreLocation.c
     CertFind.c
     CertKeySpec.c
     CertSystemStores.c
+    CertFindChain.c
     CertImplicitProperties.c
+    CertNameString.c
     CertUpdateStore.c
+    CertVerifySubject.c
     ChainEngineRoots.c
     ChainNameConstraints.c
     ChainNotBefore.c
     ChainPolicy.c
     ChainRevocation.c
+    ChainRevocationErrors.c
     ChainServerName.c
+    ChainStrongSign.c
     CmsEnvelope.c
     Countersign.c
     CryptBinaryToStringHex.c
@@ -21,6 +27,8 @@ list(APPEND SOURCE
     CryptStringToBinary.c
     CryptStringToBinaryHex.c
     CryptStringToBinaryHexDump.c
+    CtlAndLinks.c
+    DerLength.c
     EncryptionOids.c
     FileStoreOpen.c
     FindOIDInfo.c
@@ -34,6 +42,7 @@ list(APPEND SOURCE
     RevocationTimeout.c
     RootProgram.c
     SerializedStore.c
+    SignatureAlgorithm.c
     StoredKeySign.c
     StrToName.c
     SystemStoreCa.c

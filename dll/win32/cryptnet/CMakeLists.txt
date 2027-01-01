@@ -3,6 +3,8 @@ spec2def(cryptnet.dll cryptnet.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     cryptnet_main.c
+    ocspcheck.c
+    ../crypt32/crlselect.c
     ${CMAKE_CURRENT_BINARY_DIR}/cryptnet_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/cryptnet.def)
 
