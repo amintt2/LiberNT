@@ -198,6 +198,78 @@ DoubleTap(
         ok(LastActivated == 3, "Second tap %ld,%ld away activated item %ld\n", Dx, Dy, LastActivated);
 }
 
+/* A program that ends, or starts injection again, gives up its touch source. The result is a bit per failed step. */
+static
+DWORD
+RunInjector(
+    _In_ PCSTR Mode)
+{
+    DWORD Failed = 0;
+    HWND Window;
+
+    if (!InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE))
+        return 1;
+    if (!strcmp(Mode, "again"))
+    {
+        if (!InitializeTouchInjection(1, TOUCH_FEEDBACK_NONE))
+            Failed |= 2;
+        if (!InitializeTouchInjection(MAX_TOUCH_COUNT, TOUCH_FEEDBACK_NONE))
+            Failed |= 4;
+    }
+    else if (strcmp(Mode, "idle"))
+    {
+        Window = CreateWindowExW(WS_EX_TOPMOST, L"Static", L"InjectTouchInput", WS_POPUP | WS_VISIBLE,
+                                 40, 40, 300, 300, NULL, NULL, GetModuleHandleW(NULL), NULL);
+        if (!Window)
+            return 8;
+        Pump(100);
+        if (!Inject(2, 100, 100, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT))
+            Failed |= 16;
+        Pump(50);
+        if (!strcmp(Mode, "downagain"))
+        {
+            if (!InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE))
+                Failed |= 32;
+            /* The fingers went with the old source, so they can touch again */
+            if (!Inject(2, 100, 100, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT))
+                Failed |= 64;
+        }
+        else if (!strcmp(Mode, "killed"))
+        {
+            TerminateProcess(GetCurrentProcess(), Failed);
+        }
+    }
+    return Failed;
+}
+
+static
+VOID
+TestInjectorEnd(
+    _In_ PCSTR Program,
+    _In_ PCSTR Mode)
+{
+    STARTUPINFOA Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Info;
+    CHAR Command[MAX_PATH + 64];
+    DWORD Code = MAXDWORD;
+    BOOL Created;
+
+    StringCchPrintfA(Command, ARRAYSIZE(Command), "\"%s\" InjectTouchInput %s", Program, Mode);
+    Created = CreateProcessA(NULL, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Info);
+    ok(Created, "%s: CreateProcessA failed with %lu\n", Mode, GetLastError());
+    if (!Created)
+        return;
+    if (WaitForSingleObject(Info.hProcess, 20000) != WAIT_OBJECT_0)
+    {
+        ok(FALSE, "%s: the program does not end\n", Mode);
+        TerminateProcess(Info.hProcess, MAXDWORD);
+        WaitForSingleObject(Info.hProcess, 5000);
+    }
+    ok(GetExitCodeProcess(Info.hProcess, &Code) && Code == 0, "%s: the program ended with 0x%lx\n", Mode, Code);
+    CloseHandle(Info.hThread);
+    CloseHandle(Info.hProcess);
+}
+
 START_TEST(InjectTouchInput)
 {
     WNDCLASSW Class = { 0 };
@@ -208,7 +280,18 @@ START_TEST(InjectTouchInput)
     POINTER_TOUCH_INFO Touch;
     WCHAR Text[32];
     HWND Window, List;
-    int i;
+    int i, argc;
+    char **argv;
+
+    argc = winetest_get_mainargs(&argv);
+    if (argc >= 3)
+        ExitProcess(RunInjector(argv[2]));
+
+    TestInjectorEnd(argv[0], "idle");
+    TestInjectorEnd(argv[0], "again");
+    TestInjectorEnd(argv[0], "down");
+    TestInjectorEnd(argv[0], "downagain");
+    TestInjectorEnd(argv[0], "killed");
 
     Contact(&Touch, 0, 100, 100, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT);
     SetLastError(0xdeadbeef);

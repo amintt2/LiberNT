@@ -109,8 +109,12 @@ FASTCALL
 PointerRemoveSource(
     _Inout_ PPOINTER_TOUCH_SOURCE Source)
 {
-    RemoveEntryList(&Source->ListEntry);
-    InitializeListHead(&Source->ListEntry);
+    /* Injected touch is never in the list, and RemoveEntryList stops the system for an entry that is in none */
+    if (!IsListEmpty(&Source->ListEntry))
+    {
+        RemoveEntryList(&Source->ListEntry);
+        InitializeListHead(&Source->ListEntry);
+    }
     if (Source->Hardware)
         PointerNotifyWindows(WM_POINTERDEVICECHANGE, PDC_REMOVAL, (LPARAM)PointerSourceDevice(Source));
     if (Source->Path.Buffer)
