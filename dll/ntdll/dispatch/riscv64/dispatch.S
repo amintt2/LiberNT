@@ -35,11 +35,12 @@ LdrInitializeThunk:
 KiUserApcDispatcher:
     /* sp points at the saved CONTEXT; keep it across the normal routine. */
     mv s1, sp
+    mv s2, a4
     mv a4, a3
     mv a3, s1
     call KiUserApcDispatcherWorker
     mv a0, s1
-    li a1, 1
+    mv a1, s2
     call NtContinue
     /* A failed continuation must not return through the interrupted ra. */
     .word 0

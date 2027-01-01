@@ -1772,6 +1772,7 @@ typedef struct _UCALLOUT_FRAME
 typedef struct _UAPC_FRAME
 {
     CONTEXT Context;
+    ULONG64 ContextEx[4];
     MACHINE_FRAME MachineFrame;
 } UAPC_FRAME, *PUAPC_FRAME;
 

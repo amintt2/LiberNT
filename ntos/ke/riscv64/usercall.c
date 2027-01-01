@@ -59,7 +59,9 @@ KiInitializeUserApc(
     _In_ PKNORMAL_ROUTINE NormalRoutine,
     _In_ PVOID NormalContext,
     _In_ PVOID SystemArgument1,
-    _In_ PVOID SystemArgument2)
+    _In_ PVOID SystemArgument2,
+    _In_ ULONG Flags,
+    _In_opt_ PKAPC StateApc)
 {
     CONTEXT Context = {0};
     ULONG_PTR Stack;
@@ -92,6 +94,7 @@ KiInitializeUserApc(
     Frame->Context.A1 = (ULONG_PTR)SystemArgument1;
     Frame->Context.A2 = (ULONG_PTR)SystemArgument2;
     Frame->Context.A3 = (ULONG_PTR)NormalRoutine;
+    Frame->Context.A4 = !(Flags & KI_USER_APC_NOT_ALERTABLE);
     Frame->Context.Sp = Stack;
     Frame->Context.Pc = (ULONG_PTR)KeUserApcDispatcher;
     Frame->Context.Ra = 0;

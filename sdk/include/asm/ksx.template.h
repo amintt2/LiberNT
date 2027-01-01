@@ -391,6 +391,7 @@ OFFSET(AsProcess, KAPC_STATE, Process),
 OFFSET(AsKernelApcInProgress, KAPC_STATE, KernelApcInProgress), // FIXME: obsolete
 OFFSET(AsKernelApcPending, KAPC_STATE, KernelApcPending),
 OFFSET(AsUserApcPending, KAPC_STATE, UserApcPending),
+CONSTANT(KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK),
 
 HEADER("CLIENT_ID"),
 OFFSET(CidUniqueProcess, CLIENT_ID, UniqueProcess),

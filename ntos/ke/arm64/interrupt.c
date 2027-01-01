@@ -1793,10 +1793,13 @@ KiArm64InterruptDispatchExit(
         }
     }
 
-    if (ExitWork & ARM64_INTERRUPT_EXIT_APC)
+    Thread = KeGetCurrentThread();
+    if ((ExitWork & ARM64_INTERRUPT_EXIT_APC) ||
+        ((VectorId >= 8) &&
+         (Thread != NULL) &&
+         (Thread->ApcState.UserApcPending & KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK)))
     {
         OldIrql = KeGetCurrentIrql();
-        Thread = KeGetCurrentThread();
         if ((OldIrql < APC_LEVEL) &&
             (Thread != NULL) &&
             (KiIsKernelApcDeliverable(Thread, OldIrql) ||

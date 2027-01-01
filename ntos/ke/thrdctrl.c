@@ -884,7 +884,7 @@ KeTestAlertThread(
     else if ((AlertMode == UserMode) &&
              !IsListEmpty(&Thread->ApcState.ApcListHead[UserMode]))
     {
-        Thread->ApcState.UserApcPending = TRUE;
+        Thread->ApcState.UserApcPending |= KAPC_STATE_NORMAL_USER_APC_PENDING_MASK;
     }
 
     KiReleaseThreadLock(Thread);

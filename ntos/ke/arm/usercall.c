@@ -61,7 +61,9 @@ KiInitializeUserApc(
     _In_ PKNORMAL_ROUTINE NormalRoutine,
     _In_ PVOID NormalContext,
     _In_ PVOID SystemArgument1,
-    _In_ PVOID SystemArgument2)
+    _In_ PVOID SystemArgument2,
+    _In_ ULONG Flags,
+    _In_opt_ PKAPC StateApc)
 {
     KI_ARM_USER_APC_FRAME Local;
     PKI_ARM_USER_APC_FRAME UserFrame;
@@ -76,7 +78,7 @@ KiInitializeUserApc(
     Local.NormalContext = (ULONG)(ULONG_PTR)NormalContext;
     Local.SystemArgument1 = (ULONG)(ULONG_PTR)SystemArgument1;
     Local.SystemArgument2 = (ULONG)(ULONG_PTR)SystemArgument2;
-    Local.Alertable = TRUE;
+    Local.Alertable = !(Flags & KI_USER_APC_NOT_ALERTABLE);
 
     Stack = ((ULONG_PTR)Local.Context.Sp - sizeof(Local)) & ~(ULONG_PTR)7;
     UserFrame = (PKI_ARM_USER_APC_FRAME)Stack;

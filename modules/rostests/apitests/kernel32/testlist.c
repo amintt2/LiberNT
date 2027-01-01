@@ -437,6 +437,7 @@ extern void func_ReplacePartitionUnit(void);
 extern void func_LoadStringByReference(void);
 extern void func_LocalTimeConversions(void);
 extern void func_ThreadSlots(void);
+extern void func_QueueUserAPC2(void);
 const struct test winetest_testlist[] =
 {
     { "ActCtxInformation", func_ActCtxInformation },
@@ -872,5 +873,6 @@ const struct test winetest_testlist[] =
     { "ThreadpoolHelpers", func_ThreadpoolHelpers },
     { "LocalTimeConversions", func_LocalTimeConversions },
     { "ThreadSlots", func_ThreadSlots },
+    { "QueueUserAPC2", func_QueueUserAPC2 },
     { 0, 0 }
 };

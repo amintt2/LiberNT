@@ -504,6 +504,61 @@ BasepRunApc(ULONG_PTR Routine, ULONG_PTR Data, ULONG_PTR Context)
     _SEH2_END;
 }
 
+/* The user APC dispatcher hands every routine the interrupted context as well: by address, on i386 in place */
+static VOID
+CALLBACK
+#ifdef _M_IX86
+BasepRunApcWithContext(ULONG_PTR Routine, ULONG_PTR Data, ULONG_PTR ActivationContext)
+{
+    PCONTEXT Context = (PCONTEXT)((PULONG_PTR)_AddressOfReturnAddress() + 4);
+#else
+BasepRunApcWithContext(ULONG_PTR Routine, ULONG_PTR Data, ULONG_PTR ActivationContext, PCONTEXT Context)
+{
+#endif
+    APC_CALLBACK_DATA CallbackData = { .Parameter = Data, .ContextRecord = Context };
+
+    BasepRunApc(Routine, (ULONG_PTR)&CallbackData, ActivationContext);
+}
+
+BOOL
+WINAPI
+QueueUserAPC2(PAPCFUNC ApcRoutine, HANDLE Thread, ULONG_PTR Data, QUEUE_USER_APC_FLAGS Flags)
+{
+    PKNORMAL_ROUTINE Routine = (PKNORMAL_ROUTINE)BasepRunApc;
+    NTSTATUS Status;
+
+    if (Flags & ~(QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC | QUEUE_USER_APC_CALLBACK_DATA_CONTEXT))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!(Flags & (QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC | QUEUE_USER_APC_CALLBACK_DATA_CONTEXT)))
+        return QueueUserAPC(ApcRoutine, Thread, Data) != 0;
+
+    if (Flags & QUEUE_USER_APC_CALLBACK_DATA_CONTEXT)
+        Routine = (PKNORMAL_ROUTINE)BasepRunApcWithContext;
+
+    /*
+     * No activation context goes along: activating one allocates memory, and a
+     * special APC may have interrupted the thread while it held the heap lock.
+     */
+    Status = NtQueueApcThreadEx2(Thread,
+                                 NULL,
+                                 Flags & QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC,
+                                 Routine,
+                                 (PVOID)ApcRoutine,
+                                 (PVOID)Data,
+                                 NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 DWORD
 WINAPI
 QueueUserAPC(PAPCFUNC pfnAPC, HANDLE hThread, ULONG_PTR dwData)
