@@ -85,6 +85,9 @@ typedef struct _RpcDeferredCall
   RpcServerInterface *sif;
   struct context_handle_list *context_handles;
   void *request;
+#ifdef __LIBERNT__
+  USHORT context_id;
+#endif
 } RpcDeferredCall;
 
 RpcDeferredCall *RPCRT4_DeferCall(RPC_MESSAGE *msg, RPC_ASYNC_STATE *state);

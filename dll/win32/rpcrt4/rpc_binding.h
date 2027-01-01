@@ -62,6 +62,15 @@ typedef struct _RpcQualityOfService
 
 struct connection_ops;
 
+#ifdef __LIBERNT__
+/* a context that the server has accepted, requests name it by its ID */
+typedef struct _RpcContext
+{
+  USHORT Id;
+  RPC_SYNTAX_IDENTIFIER Interface;
+} RpcContext;
+#endif
+
 typedef struct _RpcConnection
 {
   LONG ref;
@@ -99,6 +108,10 @@ typedef struct _RpcConnection
   /* server-only */
   /* The active interface bound to server. */
   RPC_SYNTAX_IDENTIFIER ActiveInterface;
+#ifdef __LIBERNT__
+  RpcContext *Contexts; /* set once by the bind, before the count */
+  LONG ContextCount;
+#endif
   USHORT NextCallId;
   struct list protseq_entry;
   struct _RpcServerProtseq *protseq;
@@ -273,6 +286,10 @@ RPC_STATUS RpcTransport_ParseTopOfTower(const unsigned char *tower_data, size_t 
 void RPCRT4_SetThreadCurrentConnection(RpcConnection *Connection);
 void RPCRT4_SetThreadCurrentCallHandle(RpcBinding *Binding);
 RpcBinding *RPCRT4_GetThreadCurrentCallHandle(void);
+#ifdef __LIBERNT__
+void RPCRT4_SetThreadCurrentInterface(const RPC_SYNTAX_IDENTIFIER *Interface);
+const RPC_SYNTAX_IDENTIFIER *RPCRT4_GetThreadCurrentInterface(void);
+#endif
 #ifdef __LIBERNT__
 BOOL RPCRT4_IsClientLocal(RpcConnection *Connection);
 void RPCRT4_PushThreadContextHandle(NDR_SCONTEXT SContext, BOOL locked);

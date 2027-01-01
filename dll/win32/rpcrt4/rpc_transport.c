@@ -3790,6 +3790,9 @@ void RPCRT4_ReleaseConnection(RpcConnection *connection)
         if (connection->QOS) RpcQualityOfService_Release(connection->QOS);
 
         /* server-only */
+#ifdef __LIBERNT__
+        free(connection->Contexts);
+#endif
         if (connection->server_binding) RPCRT4_ReleaseBinding(connection->server_binding);
         else if (connection->assoc) RpcAssoc_ConnectionReleased(connection->assoc);
 
