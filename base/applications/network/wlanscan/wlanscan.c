@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <wlanapi.h>
 #include <stdio.h>
+#include <libernt/version.h>
 
 static void
 WlanEmit(PCWSTR Format, ...)
@@ -280,7 +281,7 @@ wmain(int argc, WCHAR *argv[])
     UNREFERENCED_PARAMETER(argc);
     UNREFERENCED_PARAMETER(argv);
 
-    wprintf(L"LiberNT Native WiFi scan\n\n");
+    wprintf(LIBERNT_BRAND_NAME_W L" Native WiFi scan\n\n");
 
     dwResult = WlanOpenHandle(WLAN_API_VERSION_2_0, NULL, &dwVersion, &hClient);
     if (dwResult != ERROR_SUCCESS)

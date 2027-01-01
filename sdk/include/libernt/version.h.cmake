@@ -18,6 +18,10 @@
 
 #define COPYRIGHT_YEAR "@COPYRIGHT_YEAR@"
 
+#define LIBERNT_BRAND_NAME "@LIBERNT_BRAND_NAME@"
+#define LIBERNT_BRAND_NAME_W L"@LIBERNT_BRAND_NAME@"
+#define LIBERNT_DISPLAY_NAME_W(ProductName) (wcscmp(ProductName, L"LiberNT") ? (ProductName) : LIBERNT_BRAND_NAME_W)
+
 #endif
 
 /* EOF */

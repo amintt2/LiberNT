@@ -10,6 +10,7 @@
 #include <commctrl.h>
 #include <windowsx.h>
 #include <libernt/dwmframe.h>
+#include <libernt/version.h>
 #include "plasmapopup.h"
 #include "starticons.h"
 #include "taskbarpin.h"
@@ -1142,8 +1143,8 @@ public:
 
             if (!GetComputerNameW(szHost, &cchHost))
                 szHost[0] = 0;
-            StringCchPrintfW(szInfo, _countof(szInfo), L"%s@%s (LiberNT)", m_Data.UserName ? m_Data.UserName : L"",
-                             szHost);
+            StringCchPrintfW(szInfo, _countof(szInfo), L"%s@%s (" LIBERNT_BRAND_NAME_W L")",
+                             m_Data.UserName ? m_Data.UserName : L"", szHost);
             DrawText2(hdc, szInfo, m_rcName, Ink, m_hFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
         else if (m_Data.UserName)

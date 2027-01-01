@@ -7,6 +7,7 @@
 
 #include "winload.h"
 #include <ramdisk.h>
+#include <libernt/version.h>
 #include <libwim/wimboot.h>
 #include <ntfsbl.h>
 
@@ -829,7 +830,7 @@ RdBuildWimVolume(
     if (!NT_SUCCESS(NtfsBlFormatMemory(RdBase + RD_VOLUME_START,
                                        VolumeBytes,
                                        (ULONG)(RD_VOLUME_START / RD_SECTOR_SIZE),
-                                       L"LiberNT")) ||
+                                       LIBERNT_BRAND_NAME_W)) ||
         !RdMountNtfs(RdBase, RD_VOLUME_START, VolumeBytes))
     {
         goto Done;

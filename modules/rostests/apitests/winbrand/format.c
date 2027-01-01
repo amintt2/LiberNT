@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <wchar.h>
+#include <libernt/version.h>
 
 typedef WCHAR *(WINAPI *branding_format)(const WCHAR *);
 
@@ -59,6 +60,12 @@ static void test_tokens(branding_format format)
         check_format(format, L"%Unknown%WINDOWS_LONG%", expected);
         _snwprintf(expected, ARRAYSIZE(expected), L"to%lsend", short_name);
         check_format(format, L"to%WINDOWS_SHORT%end", expected);
+    }
+    if (is_reactos())
+    {
+        check_format(format, L"%WINDOWS_SHORT%", LIBERNT_BRAND_NAME_W);
+        check_format(format, L"%WINDOWS_GENERIC%", LIBERNT_BRAND_NAME_W);
+        check_format(format, L"%WINDOWS_PRODUCT%", LIBERNT_BRAND_NAME_W);
     }
     if (long_name)
         ok(!GlobalFree(long_name), "Could not release the long product name.\n");

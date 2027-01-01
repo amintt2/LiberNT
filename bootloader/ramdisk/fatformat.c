@@ -7,6 +7,7 @@
 
 #include <bl.h>
 #include <ramdisk.h>
+#include <libernt/version.h>
 
 #ifndef ARRAYSIZE
 #define ARRAYSIZE(x) (sizeof(x) / sizeof((x)[0]))
@@ -33,6 +34,19 @@ typedef struct _FAT32_FSINFO_RECORD
     UCHAR Reserved2[12];
     ULONG TrailSignature;
 } FAT32_FSINFO_RECORD, *PFAT32_FSINFO_RECORD;
+
+static
+VOID
+SetFatLabel(
+    _Out_writes_all_(Size) PCHAR Label,
+    _In_ ULONG Size,
+    _In_ PCSTR Name)
+{
+    ULONG i;
+
+    for (i = 0; i < Size; i++)
+        Label[i] = *Name ? (CHAR)toupper((UCHAR)*Name++) : ' ';
+}
 
 static
 BOOLEAN
@@ -185,7 +199,7 @@ FormatFat32Volume(IN PUCHAR VolumeBase,
     BootSector->Reserved1 = 0;
     BootSector->BootSignature = 0x29;
     BootSector->VolumeSerialNumber = 0x20250101;
-    RtlCopyMemory(BootSector->VolumeLabel, "LIBERNT    ", sizeof(BootSector->VolumeLabel));
+    SetFatLabel(BootSector->VolumeLabel, sizeof(BootSector->VolumeLabel), LIBERNT_BRAND_NAME);
     RtlCopyMemory(BootSector->FileSystemType, "FAT32   ", sizeof(BootSector->FileSystemType));
     BootSector->BootSectorMagic = 0xAA55;
 

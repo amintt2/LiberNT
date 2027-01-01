@@ -6,6 +6,7 @@
  */
 
 #include <bios.h>
+#include <libernt/version.h>
 
 #ifdef _M_AMD64
 #define BIOS_LONG_MODE 1
@@ -101,7 +102,9 @@ BiosMessageA20:
 BiosMessageCpu:
     .asciz "BOOTMGR: this processor does not run 64-bit code.\r\n"
 BiosMessageLoader:
-    .asciz "BOOTMGR: not started by a LiberNT boot sector.\r\n"
+    .ascii "BOOTMGR: not started by a "
+    .ascii LIBERNT_BRAND_NAME
+    .asciz " boot sector.\r\n"
 BiosMessageDisk:
     .asciz "BOOTMGR: started from a boot drive that is not a hard disk.\r\n"
 BiosMessageBootSector:

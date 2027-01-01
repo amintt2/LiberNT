@@ -29,6 +29,7 @@ static ULONG TrapDisplayY;
  * that use the platform-detected UART address.
  */
 #include <libernt/arm64/early_uart.h>
+#include <libernt/version.h>
 
 /*
  * Trap UART output macros - use the runtime-detected early UART.
@@ -165,7 +166,7 @@ TrapDisplayDumpContext(
     if (!TrapDisplayBegin())
         return;
 
-    TrapDisplayPuts(" LiberNT Boot Loader ARM64 ", TRAP_DISPLAY_HEADER_ATTR);
+    TrapDisplayPuts(" " LIBERNT_BRAND_NAME " Boot Loader ARM64 ", TRAP_DISPLAY_HEADER_ATTR);
     TrapDisplayPuts(Title, TRAP_DISPLAY_HEADER_ATTR);
     TrapDisplayPutChar('\n', TRAP_DISPLAY_ATTR);
 
@@ -469,7 +470,7 @@ TrapScreenDump(
 
     FaultAddrValid = ((InstructionAbort || DataAbort) && !(Iss & ESR_ELx_FNV)) || ExceptionClass == ESR_ELx_EC_PC_ALIGN;
 
-    TrapScreenPrint("\nLiberNT loader %s: %s, class %02lx\n", Title, ExceptionName, ExceptionClass);
+    TrapScreenPrint("\n" LIBERNT_BRAND_NAME " loader %s: %s, class %02lx\n", Title, ExceptionName, ExceptionClass);
     TrapScreenPrint("ESR %016llx ISS %07lx IL %lu\n", Esr, Iss, (Esr & ESR_ELx_IL) ? 1UL : 0UL);
     if (InstructionAbort || DataAbort)
     {

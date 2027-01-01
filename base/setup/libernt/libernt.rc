@@ -17,9 +17,9 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 IDI_MAIN        ICON "res/libernt.ico"
 
 /* Bitmaps */
-IDB_WATERMARK   BITMAP "res/watermark.bmp"
-IDB_LOGO        BITMAP "../../system/userinit/res/rosbitmap.bmp"
-IDB_LOGOMASK    BITMAP "../../system/userinit/res/rosbitmap_mask.bmp"
+IDB_WATERMARK   BITMAP "libernt/brand/watermark.bmp"
+IDB_LOGO        BITMAP "libernt/brand/system.bmp"
+IDB_LOGOMASK    BITMAP "libernt/brand/system_mask.bmp"
 
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "libernt.exe.manifest"
 

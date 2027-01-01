@@ -17,6 +17,7 @@
 extern "C"
 {
 #include <libernt/monitordpi.h>
+#include <libernt/version.h>
 }
 
 #define WINDOWS_NT_KEY L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
@@ -57,7 +58,7 @@ static std::wstring
 ProductName()
 {
     std::wstring name = ReadString(HKEY_LOCAL_MACHINE, WINDOWS_NT_KEY, L"ProductName");
-    return name.empty() ? Str(IDS_LIBERNT) : name;
+    return name.empty() ? Str(IDS_LIBERNT) : LIBERNT_DISPLAY_NAME_W(name.c_str());
 }
 
 static void
