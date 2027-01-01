@@ -124,6 +124,7 @@ list(APPEND PCH_SKIP_SOURCE
     ScriptIsComplex.c
     ScriptShapeCache.c
     ScriptShapeFirstMark.c
+    ScriptShapeMark.c
     ScriptStringTabs.c
     testlist.c)
 
