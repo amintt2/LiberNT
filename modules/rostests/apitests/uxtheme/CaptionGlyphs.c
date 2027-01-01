@@ -10,6 +10,7 @@
 #include <uxtheme.h>
 #include <vssym32.h>
 #include <dwmapi.h>
+#include <strsafe.h>
 #include <libernt/dwmframe.h>
 #include "colorpreferences.h"
 
@@ -301,16 +302,25 @@ static void RemoveProbes(void)
 static BOOL ProbeDirectory(PCWSTR Name, PWSTR Root, DWORD Length)
 {
     static const PCWSTR Parents[] = { L"\\KDE", L"\\aurorae", L"\\themes" };
+    WCHAR Base[MAX_PATH], File[MAX_PATH];
+    DWORD Size = GetEnvironmentVariableW(L"LOCALAPPDATA", Base, ARRAYSIZE(Base));
     UINT i;
 
-    ExpandEnvironmentStringsW(L"%LOCALAPPDATA%", Root, Length);
+    /* The checks write these two files and close.svg, which is shorter */
+    if (!Size || Size >= ARRAYSIZE(Base) ||
+        FAILED(StringCchPrintfW(Root, Length, L"%s\\KDE\\aurorae\\themes\\%s", Base, Name)) ||
+        FAILED(StringCchPrintfW(File, ARRAYSIZE(File), L"%s\\%src", Root, Name)) ||
+        FAILED(StringCchPrintfW(File, ARRAYSIZE(File), L"%s\\decoration.svg", Root)))
+    {
+        skip("There is no path for the decoration %ls\n", Name);
+        RemoveProbes();
+        return FALSE;
+    }
     for (i = 0; i < ARRAYSIZE(Parents); i++)
     {
-        lstrcatW(Root, Parents[i]);
-        CreateProbeFolder(Root);
+        StringCchCatW(Base, ARRAYSIZE(Base), Parents[i]);
+        CreateProbeFolder(Base);
     }
-    lstrcatW(Root, L"\\");
-    lstrcatW(Root, Name);
     if (CreateProbeFolder(Root))
         return TRUE;
     skip("The folder %ls could not be created, error %lu\n", Root, GetLastError());
@@ -326,15 +336,20 @@ static void TestProbeOwnership(void)
     DWORD Size = 0;
     HANDLE File;
 
-    GetTempPathW(ARRAYSIZE(Temp), Temp);
-    wsprintfW(Root, L"%sCaptionGlyphs%lu", Temp, GetCurrentProcessId());
+    Size = GetTempPathW(ARRAYSIZE(Temp), Temp);
+    if (!Size || Size >= ARRAYSIZE(Temp) ||
+        FAILED(StringCchPrintfW(Root, ARRAYSIZE(Root), L"%sCaptionGlyphs%lu", Temp, GetCurrentProcessId())) ||
+        FAILED(StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\close.svg", Root)) ||
+        FAILED(StringCchPrintfW(Own, ARRAYSIZE(Own), L"%s\\decoration.svg", Root)))
+    {
+        skip("There is no path for the probes\n");
+        return;
+    }
     if (!CreateDirectoryW(Root, NULL))
     {
         skip("The folder %ls could not be created, error %lu\n", Root, GetLastError());
         return;
     }
-    wsprintfW(Path, L"%s\\close.svg", Root);
-    wsprintfW(Own, L"%s\\decoration.svg", Root);
     File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     ok(File != INVALID_HANDLE_VALUE, "The sentinel could not be created, error %lu\n", GetLastError());
     if (File != INVALID_HANDLE_VALUE)
@@ -405,7 +420,7 @@ static void TestCaptionDecoration(void)
         return;
     for (i = 0; i < ARRAYSIZE(Files); i++)
     {
-        wsprintfW(Path, L"%s\\%s", Root, Files[i]);
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\%s", Root, Files[i]);
         ok(WriteProbe(Path, Texts[i]), "The probe decoration file %ls could not be written\n", Files[i]);
     }
     ok(ReapplyTheme(), "The visual style could not be applied again\n");
@@ -536,11 +551,11 @@ static void TestDarkCaptionFill(void)
        "The light theme was not written\n");
     for (i = 0; i < ARRAYSIZE(Names); i++)
     {
-        wsprintfW(Path, L"%s\\decoration.svg", Roots[i]);
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\decoration.svg", Roots[i]);
         ok(WriteProbe(Path, Decoration), "The probe decoration of %ls could not be written\n", Names[i]);
-        wsprintfW(Path, L"%s\\%src", Roots[i], Names[i]);
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\%src", Roots[i], Names[i]);
         ok(WriteProbe(Path, Config), "The probe decoration settings of %ls could not be written\n", Names[i]);
-        wsprintfW(Path, L"%s\\close.svg", Roots[i]);
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\close.svg", Roots[i]);
         ok(WriteProbe(Path, Close), "The probe close button of %ls could not be written\n", Names[i]);
     }
     ok(ReapplyTheme(), "The visual style could not be applied again\n");
@@ -640,9 +655,9 @@ static void TestDecorationRefresh(void)
     }
     if (!ProbeDirectory(L"aero-caption", Root, ARRAYSIZE(Root)))
         return;
-    wsprintfW(Path, L"%s\\decoration.svg", Root);
+    StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\decoration.svg", Root);
     ok(WriteProbe(Path, Decoration), "The probe decoration could not be written\n");
-    wsprintfW(Path, L"%s\\aero-captionrc", Root);
+    StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\aero-captionrc", Root);
     ok(WriteProbe(Path, Config), "The probe decoration settings could not be written\n");
     Class.lpfnWndProc = DefWindowProcW;
     Class.hInstance = GetModuleHandleW(NULL);
@@ -657,11 +672,12 @@ static void TestDecorationRefresh(void)
         HWND Wnd;
         HDC Dc;
 
-        wsprintfA(Close, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">\n"
+        StringCchPrintfA(Close, ARRAYSIZE(Close),
+                         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">\n"
                          "<rect id=\"active-center\" x=\"0\" y=\"0\" width=\"10\" height=\"10\" fill=\"%s\"/>\n"
                          "<rect id=\"inactive-center\" x=\"20\" y=\"0\" width=\"10\" height=\"10\" fill=\"%s\"/>\n"
                          "</svg>\n", Plates[i], Plates[i]);
-        wsprintfW(Path, L"%s\\close.svg", Root);
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\close.svg", Root);
         ok(WriteProbe(Path, Close), "The probe close button could not be written\n");
         if (i)
             ok(ReapplyTheme(), "The visual style could not be applied again\n");
