@@ -9,6 +9,7 @@
 /* INCLUDES *******************************************************************/
 
 #include "diskpart.h"
+#include "vdiskres.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -651,6 +652,7 @@ AddGptPartitionToDisk(
     CopyMemory(&PartEntry->Gpt.PartitionType, &PartitionInfo->Gpt.PartitionType, sizeof(GUID));
     CopyMemory(&PartEntry->Gpt.PartitionId, &PartitionInfo->Gpt.PartitionId, sizeof(GUID));
     PartEntry->Gpt.Attributes = PartitionInfo->Gpt.Attributes;
+    CopyMemory(PartEntry->Gpt.Name, PartitionInfo->Gpt.Name, sizeof(PartEntry->Gpt.Name));
 
     PartEntry->LogicalPartition = FALSE;
     PartEntry->IsPartitioned = TRUE;
@@ -1070,63 +1072,26 @@ ScanForUnpartitionedGptDiskSpace(
 }
 
 
-VOID
+NTSTATUS
 ReadLayoutBuffer(
     _In_ HANDLE FileHandle,
     _In_ PDISKENTRY DiskEntry)
 {
-    ULONG LayoutBufferSize;
-    PDRIVE_LAYOUT_INFORMATION_EX NewLayoutBuffer;
-    IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
 
-    /* Allocate a layout buffer with 4 partition entries first */
-    LayoutBufferSize = sizeof(DRIVE_LAYOUT_INFORMATION_EX) +
-                       ((4 - ANYSIZE_ARRAY) * sizeof(PARTITION_INFORMATION_EX));
+    Status = ReadDriveLayout(FileHandle, &DiskEntry->LayoutBuffer);
+    DiskEntry->TableRead = NT_SUCCESS(Status);
+    if (NT_SUCCESS(Status))
+        return Status;
+
+    DPRINT1("Failed to read the disk layout (Status: 0x%08lx)\n", Status);
+
+    /* Go on with an empty table for the lists. TableRead says that it is not the one on the disk. */
     DiskEntry->LayoutBuffer = RtlAllocateHeap(RtlGetProcessHeap(),
                                               HEAP_ZERO_MEMORY,
-                                              LayoutBufferSize);
-    if (DiskEntry->LayoutBuffer == NULL)
-    {
-        DPRINT1("Failed to allocate the disk layout buffer!\n");
-        return;
-    }
-
-    for (;;)
-    {
-        DPRINT("Buffer size: %lu\n", LayoutBufferSize);
-        Status = NtDeviceIoControlFile(FileHandle,
-                                       NULL,
-                                       NULL,
-                                       NULL,
-                                       &Iosb,
-                                       IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
-                                       NULL,
-                                       0,
-                                       DiskEntry->LayoutBuffer,
-                                       LayoutBufferSize);
-        if (NT_SUCCESS(Status))
-            break;
-
-        if (Status != STATUS_BUFFER_TOO_SMALL)
-        {
-            DPRINT1("NtDeviceIoControlFile() failed (Status: 0x%08lx)\n", Status);
-            return;
-        }
-
-        LayoutBufferSize += 4 * sizeof(PARTITION_INFORMATION_EX);
-        NewLayoutBuffer = RtlReAllocateHeap(RtlGetProcessHeap(),
-                                            HEAP_ZERO_MEMORY,
-                                            DiskEntry->LayoutBuffer,
-                                            LayoutBufferSize);
-        if (NewLayoutBuffer == NULL)
-        {
-            DPRINT1("Failed to reallocate the disk layout buffer!\n");
-            return;
-        }
-
-        DiskEntry->LayoutBuffer = NewLayoutBuffer;
-    }
+                                              sizeof(DRIVE_LAYOUT_INFORMATION_EX) +
+                                              ((4 - ANYSIZE_ARRAY) * sizeof(PARTITION_INFORMATION_EX)));
+    return Status;
 }
 
 
@@ -1472,6 +1437,14 @@ AddDiskToList(
     InsertAscendingList(&DiskListHead, DiskEntry, DISKENTRY, ListEntry, DiskNumber);
 
     ReadLayoutBuffer(FileHandle, DiskEntry);
+    IdentifyDisk(FileHandle, DiskEntry);
+    if (DiskEntry->LayoutBuffer == NULL)
+    {
+        /* Every command that shows or changes a disk needs one */
+        RemoveEntryList(&DiskEntry->ListEntry);
+        FreeDiskIdentity(&DiskEntry->Identity);
+        return;
+    }
 
     DPRINT("PartitionCount: %lu\n", DiskEntry->LayoutBuffer->PartitionCount);
 
@@ -1670,6 +1643,8 @@ DestroyPartitionList(VOID)
         }
 
         /* Release layout buffer */
+        FreeDiskIdentity(&DiskEntry->Identity);
+
         if (DiskEntry->LayoutBuffer != NULL)
             RtlFreeHeap(RtlGetProcessHeap(), 0, DiskEntry->LayoutBuffer);
 
@@ -1694,7 +1669,6 @@ DestroyPartitionList(VOID)
 }
 
 
-static
 VOID
 GetVolumeExtents(
     _In_ HANDLE VolumeHandle,
@@ -1950,98 +1924,7 @@ GetPartitionForVolume(
 
 
 static
-VOID
-IsVolumeSystem(
-    _In_ PVOLENTRY VolumeEntry)
-{
-    WCHAR szSystemPartition[MAX_PATH];
-    PPARTENTRY PartEntry;
-    HKEY hKey;
-    DWORD dwError, dwLength;
-
-    DPRINT("IsVolumeSystem()\n");
-
-    VolumeEntry->IsSystem = FALSE;
-
-    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                            L"SYSTEM\\Setup",
-                            0,
-                            KEY_READ,
-                            &hKey);
-    if (dwError != ERROR_SUCCESS)
-    {
-        DPRINT1("\n");
-        return;
-    }
-
-    dwLength = sizeof(szSystemPartition);
-    dwError = RegQueryValueExW(hKey,
-                               L"SystemPartition",
-                               NULL,
-                               NULL,
-                               (PBYTE)szSystemPartition,
-                               &dwLength);
-    RegCloseKey(hKey);
-
-    if (dwError != ERROR_SUCCESS)
-    {
-        DPRINT1("\n");
-        return;
-    }
-
-    DPRINT("SystemPartition: %S\n", szSystemPartition);
-    DPRINT("DeviceName: %S\n", VolumeEntry->DeviceName);
-
-    if (_wcsnicmp(szSystemPartition, VolumeEntry->DeviceName, wcslen(szSystemPartition)) == 0)
-    {
-        VolumeEntry->IsSystem = TRUE;
-
-        PartEntry = GetPartitionForVolume(VolumeEntry);
-        if (PartEntry)
-            PartEntry->IsSystem = TRUE;
-    }
-}
-
-
-static
-VOID
-IsVolumeBoot(
-    _In_ PVOLENTRY VolumeEntry)
-{
-    WCHAR szSystemDir[MAX_PATH];
-    PDISKENTRY DiskEntry;
-    PPARTENTRY PartEntry;
-
-    DPRINT("IsVolumeBoot()\n");
-
-    VolumeEntry->IsBoot = FALSE;
-
-    if (VolumeEntry->DriveLetter == UNICODE_NULL)
-        return;
-
-    GetSystemDirectoryW(szSystemDir,
-                        ARRAYSIZE(szSystemDir));
-
-    DPRINT("SystemDirectory: %S\n", szSystemDir);
-    DPRINT("DriveLetter: %C\n", VolumeEntry->DriveLetter);
-
-    if (szSystemDir[0] == VolumeEntry->DriveLetter)
-    {
-        VolumeEntry->IsBoot = TRUE;
-
-        PartEntry = GetPartitionForVolume(VolumeEntry);
-        if (PartEntry)
-            PartEntry->IsBoot = TRUE;
-
-        DiskEntry = GetDiskForVolume(VolumeEntry);
-        if (DiskEntry)
-            DiskEntry->IsBoot = TRUE;
-    }
-}
-
-
-static
-VOID
+BOOL
 AddVolumeToList(
     ULONG ulVolumeNumber,
     PWSTR pszVolumeName)
@@ -2069,7 +1952,7 @@ AddVolumeToList(
                                   HEAP_ZERO_MEMORY,
                                   sizeof(VOLENTRY));
     if (VolumeEntry == NULL)
-        return;
+        return FALSE;
 
     VolumeEntry->VolumeNumber = ulVolumeNumber;
     wcscpy(VolumeEntry->VolumeName, pszVolumeName);
@@ -2085,7 +1968,7 @@ AddVolumeToList(
     if (CharCount == 0)
     {
         RtlFreeHeap(RtlGetProcessHeap(), 0, VolumeEntry);
-        return;
+        return FALSE;
     }
 
     DPRINT("DeviceName: %S\n", VolumeEntry->DeviceName);
@@ -2199,11 +2082,9 @@ AddVolumeToList(
         }
     }
 
-    IsVolumeSystem(VolumeEntry);
-    IsVolumeBoot(VolumeEntry);
-
     InsertTailList(&VolumeListHead,
                    &VolumeEntry->ListEntry);
+    return TRUE;
 }
 
 
@@ -2213,7 +2094,8 @@ CreateVolumeList(VOID)
     HANDLE hVolume = INVALID_HANDLE_VALUE;
     WCHAR szVolumeName[MAX_PATH];
     ULONG ulVolumeNumber = 0;
-    BOOL Success;
+    DWORD Error;
+    BOOL Success, Complete;
 
     CurrentVolume = NULL;
 
@@ -2222,11 +2104,12 @@ CreateVolumeList(VOID)
     hVolume = FindFirstVolumeW(szVolumeName, ARRAYSIZE(szVolumeName));
     if (hVolume == INVALID_HANDLE_VALUE)
     {
-
+        MarkProtectedEntries();
+        ConResPuts(StdErr, IDS_VOLUME_LIST_PARTIAL);
         return STATUS_UNSUCCESSFUL;
     }
 
-    AddVolumeToList(ulVolumeNumber++, szVolumeName);
+    Complete = AddVolumeToList(ulVolumeNumber++, szVolumeName);
 
     for (;;)
     {
@@ -2236,11 +2119,21 @@ CreateVolumeList(VOID)
             break;
         }
 
-        AddVolumeToList(ulVolumeNumber++, szVolumeName);
+        if (!AddVolumeToList(ulVolumeNumber++, szVolumeName))
+            Complete = FALSE;
     }
 
+    Error = GetLastError();
     FindVolumeClose(hVolume);
+    MarkProtectedEntries();
 
+    /* Volumes can be missing from the list now. No check relies on it: each one asks the disk and the volume itself. */
+    if (Error != ERROR_NO_MORE_FILES || !Complete)
+    {
+        DPRINT1("The volume list is not complete (Error %lu)\n", Error);
+        ConResPuts(StdErr, IDS_VOLUME_LIST_PARTIAL);
+        return STATUS_UNSUCCESSFUL;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -2279,16 +2172,10 @@ WriteMbrPartitions(
     _In_ PDISKENTRY DiskEntry)
 {
     NTSTATUS Status;
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    UNICODE_STRING Name;
     HANDLE FileHandle;
     IO_STATUS_BLOCK Iosb;
     ULONG BufferSize;
-    PPARTITION_INFORMATION_EX PartitionInfo;
     ULONG PartitionCount;
-    PLIST_ENTRY ListEntry;
-    PPARTENTRY PartEntry;
-    WCHAR DstPath[MAX_PATH];
 
     DPRINT("WriteMbrPartitions() Disk: %lu\n", DiskEntry->DiskNumber);
 
@@ -2296,26 +2183,10 @@ WriteMbrPartitions(
     if (!DiskEntry->Dirty)
         return STATUS_SUCCESS;
 
-    StringCchPrintfW(DstPath, ARRAYSIZE(DstPath),
-                     L"\\Device\\Harddisk%lu\\Partition0",
-                     DiskEntry->DiskNumber);
-    RtlInitUnicodeString(&Name, DstPath);
-
-    InitializeObjectAttributes(&ObjectAttributes,
-                               &Name,
-                               OBJ_CASE_INSENSITIVE,
-                               NULL,
-                               NULL);
-
-    Status = NtOpenFile(&FileHandle,
-                        GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
-                        &ObjectAttributes,
-                        &Iosb,
-                        0,
-                        FILE_SYNCHRONOUS_IO_NONALERT);
+    Status = OpenVerifiedDisk(DiskEntry, GENERIC_READ | GENERIC_WRITE, 0, &FileHandle);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("NtOpenFile() failed (Status %lx)\n", Status);
+        DPRINT1("OpenVerifiedDisk() failed (Status %lx)\n", Status);
         return Status;
     }
 
@@ -2341,6 +2212,8 @@ WriteMbrPartitions(
                                    BufferSize,
                                    DiskEntry->LayoutBuffer,
                                    BufferSize);
+    if (NT_SUCCESS(Status))
+        Status = ConfirmDiskLayout(FileHandle, DiskEntry);
     NtClose(FileHandle);
 
     /*
@@ -2352,43 +2225,11 @@ WriteMbrPartitions(
      */
     DiskEntry->LayoutBuffer->PartitionCount = PartitionCount;
 
-    /* Check whether the IOCTL_DISK_SET_DRIVE_LAYOUT call succeeded */
+    /* Check whether the new table is on the disk */
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("IOCTL_DISK_SET_DRIVE_LAYOUT failed (Status 0x%08lx)\n", Status);
         return Status;
-    }
-
-    /* Update the partition numbers */
-
-    /* Update the primary partition table */
-    for (ListEntry = DiskEntry->PrimaryPartListHead.Flink;
-         ListEntry != &DiskEntry->PrimaryPartListHead;
-         ListEntry = ListEntry->Flink)
-    {
-        PartEntry = CONTAINING_RECORD(ListEntry, PARTENTRY, ListEntry);
-
-        if (PartEntry->IsPartitioned)
-        {
-            ASSERT(PartEntry->Mbr.PartitionType != PARTITION_ENTRY_UNUSED);
-            PartitionInfo = &DiskEntry->LayoutBuffer->PartitionEntry[PartEntry->PartitionIndex];
-            PartEntry->PartitionNumber = PartitionInfo->PartitionNumber;
-        }
-    }
-
-    /* Update the logical partition table */
-    for (ListEntry = DiskEntry->LogicalPartListHead.Flink;
-         ListEntry != &DiskEntry->LogicalPartListHead;
-         ListEntry = ListEntry->Flink)
-    {
-        PartEntry = CONTAINING_RECORD(ListEntry, PARTENTRY, ListEntry);
-
-        if (PartEntry->IsPartitioned)
-        {
-            ASSERT(PartEntry->Mbr.PartitionType != PARTITION_ENTRY_UNUSED);
-            PartitionInfo = &DiskEntry->LayoutBuffer->PartitionEntry[PartEntry->PartitionIndex];
-            PartEntry->PartitionNumber = PartitionInfo->PartitionNumber;
-        }
     }
 
     /* The layout has been successfully updated, the disk is not dirty anymore */
@@ -2403,12 +2244,9 @@ WriteGptPartitions(
     _In_ PDISKENTRY DiskEntry)
 {
     NTSTATUS Status;
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    UNICODE_STRING Name;
     HANDLE FileHandle;
     IO_STATUS_BLOCK Iosb;
     ULONG BufferSize;
-    WCHAR DstPath[MAX_PATH];
 
     DPRINT("WriteGptPartitions() Disk: %lu\n", DiskEntry->DiskNumber);
 
@@ -2416,26 +2254,10 @@ WriteGptPartitions(
     if (!DiskEntry->Dirty)
         return STATUS_SUCCESS;
 
-    StringCchPrintfW(DstPath, ARRAYSIZE(DstPath),
-                     L"\\Device\\Harddisk%lu\\Partition0",
-                     DiskEntry->DiskNumber);
-    RtlInitUnicodeString(&Name, DstPath);
-
-    InitializeObjectAttributes(&ObjectAttributes,
-                               &Name,
-                               OBJ_CASE_INSENSITIVE,
-                               NULL,
-                               NULL);
-
-    Status = NtOpenFile(&FileHandle,
-                        GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
-                        &ObjectAttributes,
-                        &Iosb,
-                        0,
-                        FILE_SYNCHRONOUS_IO_NONALERT);
+    Status = OpenVerifiedDisk(DiskEntry, GENERIC_READ | GENERIC_WRITE, 0, &FileHandle);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("NtOpenFile() failed (Status %lx)\n", Status);
+        DPRINT1("OpenVerifiedDisk() failed (Status %lx)\n", Status);
         return Status;
     }
 
@@ -2458,9 +2280,11 @@ WriteGptPartitions(
                                    BufferSize,
                                    DiskEntry->LayoutBuffer,
                                    BufferSize);
+    if (NT_SUCCESS(Status))
+        Status = ConfirmDiskLayout(FileHandle, DiskEntry);
     NtClose(FileHandle);
 
-    /* Check whether the IOCTL_DISK_SET_DRIVE_LAYOUT_EX call succeeded */
+    /* Check whether the new table is on the disk */
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("IOCTL_DISK_SET_DRIVE_LAYOUT_EX failed (Status 0x%08lx)\n", Status);
@@ -2497,7 +2321,9 @@ IsSamePrimaryLayoutEntry(
     IN PPARTENTRY PartEntry)
 {
     if ((PartitionInfo->StartingOffset.QuadPart == PartEntry->StartSector.QuadPart * DiskEntry->BytesPerSector) &&
-        (PartitionInfo->PartitionLength.QuadPart == PartEntry->SectorCount.QuadPart * DiskEntry->BytesPerSector))
+        (PartitionInfo->PartitionLength.QuadPart == PartEntry->SectorCount.QuadPart * DiskEntry->BytesPerSector) &&
+        (PartitionInfo->Mbr.PartitionType == PartEntry->Mbr.PartitionType) &&
+        (!PartitionInfo->Mbr.BootIndicator == !PartEntry->Mbr.BootIndicator))
     {
         return TRUE;
     }
@@ -2805,6 +2631,12 @@ UpdateGptDiskLayout(
 
     DPRINT("Used partition entries: %lu\n", Count);
 
+    /*
+     * Deleting the last partition needs an empty entry: a table without entries re-creates the disk and keeps
+     * the device of the deleted partition. Next to other partitions the empty entry would become a partition
+     * device and could take the slot of one of them.
+     */
+    DeleteEntry = DeleteEntry && Count == 0;
     if (DeleteEntry)
         Count++;
 
@@ -2847,14 +2679,12 @@ UpdateGptDiskLayout(
             PartitionInfo->PartitionStyle = PARTITION_STYLE_GPT;
             PartitionInfo->StartingOffset.QuadPart = PartEntry->StartSector.QuadPart * DiskEntry->BytesPerSector;
             PartitionInfo->PartitionLength.QuadPart = PartEntry->SectorCount.QuadPart * DiskEntry->BytesPerSector;
-            PartitionInfo->PartitionNumber = Index + 1;
+            PartitionInfo->PartitionNumber = PartEntry->PartitionNumber;
             PartitionInfo->RewritePartition = TRUE;
             CopyMemory(&PartitionInfo->Gpt.PartitionType, &PartEntry->Gpt.PartitionType, sizeof(GUID));
             CopyMemory(&PartitionInfo->Gpt.PartitionId, &PartEntry->Gpt.PartitionId, sizeof(GUID));
             PartitionInfo->Gpt.Attributes = PartEntry->Gpt.Attributes;
-            ZeroMemory(&PartitionInfo->Gpt.Name, 36 * sizeof(WCHAR)); /* ??? */
-
-            PartEntry->PartitionNumber = PartitionInfo->PartitionNumber;
+            CopyMemory(PartitionInfo->Gpt.Name, PartEntry->Gpt.Name, sizeof(PartitionInfo->Gpt.Name));
 
             Index++;
         }
@@ -2929,14 +2759,18 @@ GetNextUnpartitionedEntry(
 
 NTSTATUS
 DismountVolume(
-    _In_ PPARTENTRY PartEntry)
+    _In_ PPARTENTRY PartEntry,
+    _In_ BOOL ForClean)
 {
     NTSTATUS Status;
+    NTSTATUS DiskStatus;
     NTSTATUS LockStatus;
     UNICODE_STRING Name;
     OBJECT_ATTRIBUTES ObjectAttributes;
     IO_STATUS_BLOCK IoStatusBlock;
     HANDLE PartitionHandle;
+    HANDLE DiskHandle;
+    PARTITION_INFORMATION_EX PartitionInfo;
     WCHAR Buffer[MAX_PATH];
 
     /* Check whether the partition is valid and was mounted by the system */
@@ -2961,7 +2795,8 @@ DismountVolume(
     {
         if (!PartEntry->IsPartitioned ||
             IsEqualGUID(&PartEntry->Gpt.PartitionType, &PARTITION_ENTRY_UNUSED_GUID) ||
-            (PartEntry->FormatState == UnknownFormat))
+            PartEntry->FormatState == UnknownFormat ||
+            PartEntry->PartitionNumber == 0)
         {
             /* The partition is not mounted, so just return success */
             return STATUS_SUCCESS;
@@ -2990,7 +2825,38 @@ DismountVolume(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("ERROR: Cannot open volume %wZ for dismounting! (Status 0x%lx)\n", &Name, Status);
-        return Status;
+        PartitionHandle = NULL;
+    }
+
+    /* The numbers in the path are only right if the disk that was listed is still there after the open */
+    DiskStatus = (ForClean ? OpenDiskToClean : OpenVerifiedDisk)(PartEntry->DiskEntry, GENERIC_READ,
+                                                                 FILE_SHARE_READ | FILE_SHARE_WRITE, &DiskHandle);
+    if (NT_SUCCESS(DiskStatus))
+        NtClose(DiskHandle);
+    if (!NT_SUCCESS(DiskStatus) || !PartitionHandle)
+    {
+        if (PartitionHandle)
+            NtClose(PartitionHandle);
+        return NT_SUCCESS(DiskStatus) ? Status : DiskStatus;
+    }
+
+    /* Make sure that this is the partition */
+    Status = NtDeviceIoControlFile(PartitionHandle,
+                                   NULL,
+                                   NULL,
+                                   NULL,
+                                   &IoStatusBlock,
+                                   IOCTL_DISK_GET_PARTITION_INFO_EX,
+                                   NULL,
+                                   0,
+                                   &PartitionInfo,
+                                   sizeof(PartitionInfo));
+    if (!NT_SUCCESS(Status) ||
+        (ULONGLONG)PartitionInfo.StartingOffset.QuadPart != PartEntry->StartSector.QuadPart * PartEntry->DiskEntry->BytesPerSector ||
+        (ULONGLONG)PartitionInfo.PartitionLength.QuadPart != PartEntry->SectorCount.QuadPart * PartEntry->DiskEntry->BytesPerSector)
+    {
+        NtClose(PartitionHandle);
+        return STATUS_TARGET_CHANGED;
     }
 
     /* Lock the volume */
@@ -3087,24 +2953,17 @@ GetVolumeFromPartition(
 VOID
 RefreshVolumeList(VOID)
 {
-    PLIST_ENTRY Entry;
-    PVOLENTRY VolumeEntry;
-    ULONG ulVolumeNumber;
+    WCHAR VolumeName[MAX_PATH] = L"";
 
-    ulVolumeNumber = (CurrentVolume != NULL) ? CurrentVolume->VolumeNumber : MAXULONG;
+    if (CurrentVolume != NULL)
+        wcscpy(VolumeName, CurrentVolume->VolumeName);
 
     DestroyVolumeList();
     CreateVolumeList();
 
-    for (Entry = VolumeListHead.Flink; Entry != &VolumeListHead; Entry = Entry->Flink)
-    {
-        VolumeEntry = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
-        if (VolumeEntry->VolumeNumber == ulVolumeNumber)
-        {
-            CurrentVolume = VolumeEntry;
-            break;
-        }
-    }
+    /* With no volume selected, the selected disk and partition stay */
+    if (VolumeName[0])
+        FocusVolumeName(VolumeName);
 }
 
 

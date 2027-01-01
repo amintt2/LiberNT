@@ -720,6 +720,10 @@ if(BUILD_TESTING AND HOST_TEST_MSRLE32)
 endif()
 
 if(BUILD_TESTING)
+    add_subdirectory(diskpart)
+endif()
+
+if(BUILD_TESTING)
     add_subdirectory(ifmon)
 endif()
 

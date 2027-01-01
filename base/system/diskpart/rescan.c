@@ -17,7 +17,8 @@ rescan_main(
     DestroyVolumeList();
     DestroyPartitionList();
     CreatePartitionList();
-    CreateVolumeList();
+    if (!NT_SUCCESS(CreateVolumeList()))
+        return FOCUS_FAILURE;
     ConResPuts(StdOut, IDS_RESCAN_END);
 
     return EXIT_SUCCESS;

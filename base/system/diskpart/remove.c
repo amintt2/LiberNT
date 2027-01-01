@@ -20,31 +20,22 @@ remove_main(
     WCHAR DriveLetter = UNICODE_NULL;
     INT i, nExclusive = 0;
     BOOL bResult;
+    NTSTATUS Status;
 
     DPRINT("remove_main()\n");
+
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
 
     if (CurrentVolume == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_VOLUME);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentVolume->DriveLetter == UNICODE_NULL)
     {
-        ConResPuts(StdOut, IDS_REMOVE_NO_LETTER);
-        return EXIT_SUCCESS;
-    }
-
-    for (i = 1; i < argc; i++)
-    {
-        if (_wcsicmp(argv[i], L"noerr") == 0)
-        {
-            /* noerr */
-            ConPuts(StdOut, L"The NOERR option is not supported yet!\n");
-#if 0
-            bNoErr = TRUE;
-#endif
-        }
+        return RefuseChange(IDS_REMOVE_NO_LETTER);
     }
 
     for (i = 1; i < argc; i++)
@@ -58,15 +49,16 @@ remove_main(
             }
             else
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS; 
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
         }
         else if (HasPrefix(argv[i], L"mount=", &pszSuffix))
         {
             DPRINT("Mount\n", pszSuffix);
             ConPuts(StdOut, L"The MOUNT option is not supported yet!\n");
-            nExclusive++;
+
+            /* Without it the command would change the drive letter, which nobody asked for */
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
         else if (_wcsicmp(argv[i], L"all") == 0)
         {
@@ -79,25 +71,20 @@ remove_main(
         }
         else if (_wcsicmp(argv[i], L"noerr") == 0)
         {
-            /* noerr - Already handled above */
+            /* noerr - See InterpretCmd() */
         }
         else
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
-    if (CurrentVolume->IsBoot || CurrentVolume->IsSystem)
-    {
-        ConResPuts(StdOut, IDS_ASSIGN_SYSTEM_VOLUME);
-        return EXIT_SUCCESS;
-    }
+    if (IsChangeRefused(NULL, NULL, CurrentVolume, IDS_ASSIGN_SYSTEM_VOLUME))
+        return FOCUS_FAILURE;
 
     if (nExclusive > 1)
     {
-        ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_ERROR_INVALID_ARGS);
     }
 
     DPRINT("VolumeName: %S\n", CurrentVolume->VolumeName);
@@ -110,14 +97,12 @@ remove_main(
 
         if ((DriveLetter < L'C') || (DriveLetter > L'Z'))
         {
-            ConResPuts(StdOut, IDS_ASSIGN_INVALID_LETTER);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ASSIGN_INVALID_LETTER);
         }
 
         if (DriveLetter != CurrentVolume->DriveLetter)
         {
-            ConResPuts(StdOut, IDS_REMOVE_WRONG_LETTER);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_REMOVE_WRONG_LETTER);
         }
     }
     else
@@ -125,11 +110,18 @@ remove_main(
         DriveLetter = CurrentVolume->DriveLetter;
     }
 
+    if (DriveLetter == UNICODE_NULL)
+        return RefuseChange(IDS_REMOVE_FAIL);
+
+    /* The letter can belong to another volume by now */
+    Status = VerifyDriveLetter(CurrentVolume, DriveLetter);
+    if (!NT_SUCCESS(Status))
+        return FailVolumeChange(Status, IDS_REMOVE_FAIL);
+
     bResult = DeleteDriveLetter(DriveLetter);
     if (bResult == FALSE)
     {
-        ConResPuts(StdOut, IDS_REMOVE_FAIL);
-        return EXIT_SUCCESS;
+        return FailVolumeChange(STATUS_UNSUCCESSFUL, IDS_REMOVE_FAIL);
     }
 
     CurrentVolume->DriveLetter = UNICODE_NULL;

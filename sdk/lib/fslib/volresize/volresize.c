@@ -36,6 +36,8 @@
 #define VR_MAX_DEPTH            256
 #define VR_COMPRESSION_UNIT     16
 #define VR_MOVE_RETRIES         4
+#define VR_LAYOUT_BUFFER        4096
+#define VR_LAYOUT_LIMIT         (1024 * 1024)
 
 typedef struct _VR_EXTENT
 {
@@ -62,6 +64,17 @@ typedef struct _VR_CONTEXT
     PVR_EXTENT Extents;
     ULONG ExtentCapacity;
 } VR_CONTEXT, *PVR_CONTEXT;
+
+/* The disk whose partition table gets the new size, and where the volume is on it */
+typedef struct _VR_TARGET
+{
+    HANDLE Disk;
+    BOOLEAN CloseDisk;
+    ULONG DiskNumber;
+    ULONG PartitionNumber;
+    LONGLONG StartingOffset;
+    LONGLONG PartitionLength;
+} VR_TARGET, *PVR_TARGET;
 
 static
 PVOID
@@ -1032,30 +1045,156 @@ VrQueryVolume(
     return STATUS_SUCCESS;
 }
 
+/* Whether the disk has the partition of this target, in the place where the volume is */
 static
 NTSTATUS
-VrGrowPartition(
-    _In_ PVOLRESIZE_INFO Info,
-    _In_ LONGLONG Bytes)
+VrFindPartition(
+    _In_ PVR_TARGET Target)
+{
+    PDRIVE_LAYOUT_INFORMATION_EX Layout;
+    PPARTITION_INFORMATION_EX Entry;
+    STORAGE_DEVICE_NUMBER Number;
+    ULONG Size, Index;
+    NTSTATUS Status;
+
+    Status = VrIoctl(Target->Disk, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &Number, sizeof(Number));
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (Number.DeviceNumber != Target->DiskNumber)
+        return STATUS_WRONG_VOLUME;
+
+    for (Size = VR_LAYOUT_BUFFER; ; Size *= 2)
+    {
+        Layout = VrAlloc(Size);
+        if (!Layout)
+            return STATUS_NO_MEMORY;
+        RtlZeroMemory(Layout, Size);
+        Status = VrIoctl(Target->Disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, NULL, 0, Layout, Size);
+        if ((Status != STATUS_BUFFER_TOO_SMALL && Status != STATUS_BUFFER_OVERFLOW) || Size >= VR_LAYOUT_LIMIT)
+            break;
+        VrFree(Layout);
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Status = STATUS_WRONG_VOLUME;
+        for (Index = 0;
+             Index < Layout->PartitionCount &&
+             Index < (Size - FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry)) / sizeof(*Entry);
+             Index++)
+        {
+            Entry = &Layout->PartitionEntry[Index];
+            if (Entry->PartitionNumber == Target->PartitionNumber &&
+                Entry->StartingOffset.QuadPart == Target->StartingOffset &&
+                Entry->PartitionLength.QuadPart == Target->PartitionLength)
+            {
+                Status = STATUS_SUCCESS;
+                break;
+            }
+        }
+    }
+    VrFree(Layout);
+    return Status;
+}
+
+static
+NTSTATUS
+VrLocateVolume(
+    _In_ HANDLE Volume,
+    _Inout_ PVR_TARGET Target)
+{
+    PARTITION_INFORMATION_EX Partition;
+    STORAGE_DEVICE_NUMBER Number;
+    NTSTATUS Status;
+
+    Status = VrIoctl(Volume, IOCTL_DISK_GET_PARTITION_INFO_EX, NULL, 0, &Partition, sizeof(Partition));
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = VrIoctl(Volume, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &Number, sizeof(Number));
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Target->DiskNumber = Number.DeviceNumber;
+    Target->PartitionNumber = Partition.PartitionNumber;
+    Target->StartingOffset = Partition.StartingOffset.QuadPart;
+    Target->PartitionLength = Partition.PartitionLength.QuadPart;
+    return STATUS_SUCCESS;
+}
+
+/* Before anything changes: the disk handle of the caller, or one for the disk that the volume names, has to have the
+ * volume. That handle stays open until the partition table is written. */
+static
+NTSTATUS
+VrPrepareDisk(
+    _In_ HANDLE Volume,
+    _In_opt_ HANDLE Disk,
+    _Out_ PVR_TARGET Target)
 {
     WCHAR Path[64];
     UNICODE_STRING Name;
-    DISK_GROW_PARTITION Grow;
-    HANDLE Disk;
     NTSTATUS Status;
 
-    _snwprintf(Path, RTL_NUMBER_OF(Path), L"\\Device\\Harddisk%lu\\Partition0", Info->DiskNumber);
-    Path[RTL_NUMBER_OF(Path) - 1] = UNICODE_NULL;
-    RtlInitUnicodeString(&Name, Path);
-    Status = VrOpen(NULL, &Name, FILE_READ_DATA | FILE_WRITE_DATA, 0, &Disk);
+    RtlZeroMemory(Target, sizeof(*Target));
+    Status = VrLocateVolume(Volume, Target);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Target->Disk = Disk;
+    if (!Disk)
+    {
+        _snwprintf(Path, RTL_NUMBER_OF(Path), L"\\Device\\Harddisk%lu\\Partition0", Target->DiskNumber);
+        Path[RTL_NUMBER_OF(Path) - 1] = UNICODE_NULL;
+        RtlInitUnicodeString(&Name, Path);
+        Status = VrOpen(NULL, &Name, FILE_READ_DATA | FILE_WRITE_DATA, 0, &Target->Disk);
+        if (!NT_SUCCESS(Status))
+        {
+            Target->Disk = NULL;
+            return Status;
+        }
+        Target->CloseDisk = TRUE;
+    }
+    Status = VrFindPartition(Target);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Disk %lu does not show the volume (Status 0x%08lx)\n", Target->DiskNumber, Status);
+    return Status;
+}
+
+static
+VOID
+VrReleaseDisk(
+    _In_ PVR_TARGET Target)
+{
+    if (Target->CloseDisk)
+        NtClose(Target->Disk);
+    Target->CloseDisk = FALSE;
+}
+
+/* Moving the files can take long, so the volume and the disk are compared again on the handle that gets the write */
+static
+NTSTATUS
+VrGrowPartition(
+    _In_ HANDLE Volume,
+    _In_ PVR_TARGET Target,
+    _In_ LONGLONG Bytes)
+{
+    VR_TARGET Now = *Target;
+    DISK_GROW_PARTITION Grow;
+    NTSTATUS Status;
+
+    Status = VrLocateVolume(Volume, &Now);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (Now.DiskNumber != Target->DiskNumber ||
+        Now.PartitionNumber != Target->PartitionNumber ||
+        Now.StartingOffset != Target->StartingOffset ||
+        Now.PartitionLength != Target->PartitionLength)
+    {
+        return STATUS_WRONG_VOLUME;
+    }
+    Status = VrFindPartition(Target);
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Grow.PartitionNumber = Info->PartitionNumber;
+    Grow.PartitionNumber = Target->PartitionNumber;
     Grow.BytesToGrow.QuadPart = Bytes;
-    Status = VrIoctl(Disk, IOCTL_DISK_GROW_PARTITION, &Grow, sizeof(Grow), NULL, 0);
-    NtClose(Disk);
-    return Status;
+    return VrIoctl(Target->Disk, IOCTL_DISK_GROW_PARTITION, &Grow, sizeof(Grow), NULL, 0);
 }
 
 static
@@ -1089,8 +1228,9 @@ VolResizeQuery(
 
 NTSTATUS
 NTAPI
-VolResizeShrink(
+VolResizeShrinkOnDisk(
     _In_ PCUNICODE_STRING VolumePath,
+    _In_opt_ HANDLE Disk,
     _In_ ULONGLONG ReclaimBytes,
     _In_opt_ PVOLRESIZE_PROGRESS Progress,
     _In_opt_ PVOID ProgressContext)
@@ -1105,6 +1245,7 @@ VolResizeShrink(
     SHRINK_VOLUME_INFORMATION Shrink;
     VOLRESIZE_INFO Info;
     VR_CONTEXT Context;
+    VR_TARGET Target;
     ULONGLONG NewSectors;
     ULONGLONG Lcn;
     HANDLE Volume;
@@ -1115,6 +1256,7 @@ VolResizeShrink(
     ULONG Pass;
 
     RtlZeroMemory(&Context, sizeof(Context));
+    RtlZeroMemory(&Target, sizeof(Target));
     Context.Progress = Progress;
     Context.ProgressContext = ProgressContext;
     Context.LastPercent = MAXULONG;
@@ -1142,11 +1284,15 @@ VolResizeShrink(
         goto Done;
     }
 
+    Status = VrPrepareDisk(Volume, Disk, &Target);
+    if (!NT_SUCCESS(Status))
+        goto Done;
+
     NewSectors = (Info.PartitionBytes - ReclaimBytes) / Info.BytesPerSector;
     if (Info.Raw || NewSectors * Info.BytesPerSector >= Info.VolumeBytes)
     {
-        Status = VrGrowPartition(&Info, (LONGLONG)(NewSectors * Info.BytesPerSector) -
-                                        (LONGLONG)Info.PartitionBytes);
+        Status = VrGrowPartition(Volume, &Target, (LONGLONG)(NewSectors * Info.BytesPerSector) -
+                                                  (LONGLONG)Info.PartitionBytes);
         if (!NT_SUCCESS(Status))
             DPRINT1("Shrinking the partition failed (Status 0x%08lx)\n", Status);
         goto Done;
@@ -1173,8 +1319,8 @@ VolResizeShrink(
         }
         if (Progress)
             Progress(ProgressContext, 100);
-        Status = VrGrowPartition(&Info, (LONGLONG)(NewSectors * Info.BytesPerSector) -
-                                        (LONGLONG)Info.PartitionBytes);
+        Status = VrGrowPartition(Volume, &Target, (LONGLONG)(NewSectors * Info.BytesPerSector) -
+                                                  (LONGLONG)Info.PartitionBytes);
         if (!NT_SUCCESS(Status))
             DPRINT1("Shrinking the partition failed (Status 0x%08lx)\n", Status);
         goto Done;
@@ -1238,8 +1384,8 @@ VolResizeShrink(
 
     if (Progress)
         Progress(ProgressContext, 100);
-    Status = VrGrowPartition(&Info, (LONGLONG)(NewSectors * Info.BytesPerSector) -
-                                    (LONGLONG)Info.PartitionBytes);
+    Status = VrGrowPartition(Volume, &Target, (LONGLONG)(NewSectors * Info.BytesPerSector) -
+                                              (LONGLONG)Info.PartitionBytes);
     if (!NT_SUCCESS(Status))
         DPRINT1("Shrinking the partition failed (Status 0x%08lx)\n", Status);
     goto Done;
@@ -1252,6 +1398,7 @@ Abort:
 Done:
     if (NT_SUCCESS(Privilege))
         RtlAdjustPrivilege(SE_BACKUP_PRIVILEGE, Enabled, FALSE, &Enabled);
+    VrReleaseDisk(&Target);
     NtClose(Volume);
     VrCleanup(&Context);
     return Status;
@@ -1259,15 +1406,25 @@ Done:
 
 NTSTATUS
 NTAPI
-VolResizeExtend(
+VolResizeShrink(
     _In_ PCUNICODE_STRING VolumePath,
+    _In_ ULONGLONG ReclaimBytes,
+    _In_opt_ PVOLRESIZE_PROGRESS Progress,
+    _In_opt_ PVOID ProgressContext)
+{
+    return VolResizeShrinkOnDisk(VolumePath, NULL, ReclaimBytes, Progress, ProgressContext);
+}
+
+NTSTATUS
+NTAPI
+VolResizeExtendOnDisk(
+    _In_ PCUNICODE_STRING VolumePath,
+    _In_opt_ HANDLE Disk,
     _In_ ULONGLONG AddBytes,
     _In_ BOOLEAN ExtendFileSystem)
 {
-    PARTITION_INFORMATION_EX Partition;
-    STORAGE_DEVICE_NUMBER Number;
     GET_LENGTH_INFORMATION Length;
-    VOLRESIZE_INFO Info;
+    VR_TARGET Target;
     LONGLONG Sectors;
     HANDLE Volume;
     NTSTATUS Status;
@@ -1279,17 +1436,9 @@ VolResizeExtend(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    RtlZeroMemory(&Info, sizeof(Info));
-    Status = VrIoctl(Volume, IOCTL_DISK_GET_PARTITION_INFO_EX, NULL, 0, &Partition, sizeof(Partition));
-    if (NT_SUCCESS(Status))
-        Status = VrIoctl(Volume, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &Number, sizeof(Number));
-    if (NT_SUCCESS(Status))
-    {
-        Info.DiskNumber = Number.DeviceNumber;
-        Info.PartitionNumber = Partition.PartitionNumber;
-        if (AddBytes != 0)
-            Status = VrGrowPartition(&Info, (LONGLONG)AddBytes);
-    }
+    Status = VrPrepareDisk(Volume, Disk, &Target);
+    if (NT_SUCCESS(Status) && AddBytes != 0)
+        Status = VrGrowPartition(Volume, &Target, (LONGLONG)AddBytes);
     if (NT_SUCCESS(Status) && ExtendFileSystem)
     {
         NTFS_VOLUME_DATA_BUFFER Ntfs;
@@ -1311,6 +1460,17 @@ VolResizeExtend(
             Status = VrFsctl(Volume, FSCTL_EXTEND_VOLUME, &Sectors, sizeof(Sectors), NULL, 0);
         }
     }
+    VrReleaseDisk(&Target);
     NtClose(Volume);
     return Status;
+}
+
+NTSTATUS
+NTAPI
+VolResizeExtend(
+    _In_ PCUNICODE_STRING VolumePath,
+    _In_ ULONGLONG AddBytes,
+    _In_ BOOLEAN ExtendFileSystem)
+{
+    return VolResizeExtendOnDisk(VolumePath, NULL, AddBytes, ExtendFileSystem);
 }

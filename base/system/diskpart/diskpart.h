@@ -125,6 +125,7 @@ typedef struct _GPT_PARTITION_DATA
     GUID PartitionType;
     GUID PartitionId;
     DWORD64 Attributes;
+    WCHAR Name[36];
 } GPT_PARTITION_DATA, *PGPT_PARTITION_DATA;
 
 typedef struct _PARTENTRY
@@ -185,6 +186,18 @@ typedef struct _BIOSDISKENTRY
 } BIOSDISKENTRY, *PBIOSDISKENTRY;
 
 
+/* What tells a disk from every other one, as it was when it was listed. See identity.c. */
+typedef struct _DISK_IDENTITY
+{
+    WCHAR DeviceName[64];
+    ULONGLONG Length;
+    ULONG BytesPerSector;
+    ULONG DescriptorSize;
+    BYTE Descriptor[1024];
+    PDRIVE_LAYOUT_INFORMATION_EX Layout;
+} DISK_IDENTITY, *PDISK_IDENTITY;
+
+
 typedef struct _DISKENTRY
 {
     LIST_ENTRY ListEntry;
@@ -232,6 +245,11 @@ typedef struct _DISKENTRY
     LIST_ENTRY LogicalPartListHead;
 
     BOOL IsBoot;
+
+    BOOL Identified;
+    BOOL TableRead;     /* LayoutBuffer comes from the disk and is not a substitute */
+    BOOL TableTrusted;  /* It was read twice, and it agrees with sector 0 */
+    DISK_IDENTITY Identity;
 
 } DISKENTRY, *PDISKENTRY;
 
@@ -336,7 +354,7 @@ compact_main(
 /* convert.c */
 NTSTATUS
 CreateDisk(
-    _In_ ULONG DiskNumber,
+    _In_ PDISKENTRY DiskEntry,
     _In_ PCREATE_DISK DiskInfo);
 
 EXIT_CODE
@@ -439,6 +457,30 @@ EXIT_CODE
 filesystems_main(
     _In_ INT argc,
     _In_ PWSTR *argv);
+
+/* focus.c */
+
+/* A command that refuses because its target is not certain: this stops a script */
+#define FOCUS_FAILURE ((EXIT_CODE)E_INVALIDARG)
+
+VOID
+FocusDisk(
+    _In_opt_ PDISKENTRY DiskEntry);
+
+VOID
+FocusPartition(
+    _In_opt_ PPARTENTRY PartEntry);
+
+VOID
+FocusVolume(
+    _In_opt_ PVOLENTRY VolumeEntry);
+
+VOID
+FocusVolumeName(
+    _In_ PCWSTR VolumeName);
+
+BOOL
+IsFocusCertain(VOID);
 
 /* format.c */
 EXIT_CODE
@@ -653,7 +695,7 @@ VOID
 ScanForUnpartitionedGptDiskSpace(
     PDISKENTRY DiskEntry);
 
-VOID
+NTSTATUS
 ReadLayoutBuffer(
     _In_ HANDLE FileHandle,
     _In_ PDISKENTRY DiskEntry);
@@ -689,7 +731,13 @@ GetPrimaryPartitionCount(
 
 NTSTATUS
 DismountVolume(
-    _In_ PPARTENTRY PartEntry);
+    _In_ PPARTENTRY PartEntry,
+    _In_ BOOL ForClean);
+
+VOID
+GetVolumeExtents(
+    _In_ HANDLE VolumeHandle,
+    _In_ PVOLENTRY VolumeEntry);
 
 PVOLENTRY
 GetVolumeFromPartition(
@@ -752,10 +800,6 @@ san_main(
     _In_ PWSTR *argv);
 
 /* select.c */
-VOID
-SelectVolumeEntry(
-    _In_ PVOLENTRY VolumeEntry);
-
 EXIT_CODE
 SelectDisk(
     INT argc,
@@ -794,14 +838,101 @@ PrintResizeSize(
     _In_ ULONGLONG ullBytes);
 
 VOID
-RefreshResizedVolume(
-    _In_ ULONG ulVolumeNumber);
+RefreshResizedVolume(VOID);
+
+/* protect.c */
+BOOL
+IsOpticalDevice(
+    _In_ PCWSTR DeviceName);
+
+BOOL
+IsChangeRefused(
+    _In_opt_ PDISKENTRY DiskEntry,
+    _In_opt_ PPARTENTRY PartEntry,
+    _In_opt_ PVOLENTRY VolumeEntry,
+    _In_ UINT MessageId);
+
+VOID
+MarkProtectedEntries(VOID);
+
+/* identity.c */
+/* The disk or volume is not the one that was listed, or nobody can tell. Nothing was written to it. */
+#define STATUS_TARGET_CHANGED STATUS_WRONG_VOLUME
+
+NTSTATUS
+ReadDriveLayout(
+    _In_ HANDLE DiskHandle,
+    _Out_ PDRIVE_LAYOUT_INFORMATION_EX *Layout);
+
+VOID
+FreeDiskIdentity(
+    _Inout_ PDISK_IDENTITY Identity);
+
+NTSTATUS
+IdentifyDisk(
+    _In_ HANDLE DiskHandle,
+    _Inout_ PDISKENTRY DiskEntry);
+
+NTSTATUS
+OpenVerifiedDisk(
+    _In_ PDISKENTRY DiskEntry,
+    _In_ ACCESS_MASK Access,
+    _In_ ULONG ShareAccess,
+    _Out_ PHANDLE DiskHandle);
+
+NTSTATUS
+OpenDiskToClean(
+    _In_ PDISKENTRY DiskEntry,
+    _In_ ACCESS_MASK Access,
+    _In_ ULONG ShareAccess,
+    _Out_ PHANDLE DiskHandle);
+
+ULONG
+CountUsedEntries(
+    _In_ PDRIVE_LAYOUT_INFORMATION_EX Layout);
+
+NTSTATUS
+ConfirmDiskLayout(
+    _In_ HANDLE DiskHandle,
+    _Inout_ PDISKENTRY DiskEntry);
+
+NTSTATUS
+VerifyVolume(
+    _In_ PVOLENTRY VolumeEntry);
+
+NTSTATUS
+OpenDiskOfVolume(
+    _In_ PVOLENTRY VolumeEntry,
+    _Out_ PHANDLE DiskHandle);
+
+NTSTATUS
+VerifyDriveLetter(
+    _In_ PVOLENTRY VolumeEntry,
+    _In_ WCHAR DriveLetter);
+
+EXIT_CODE
+RefuseChange(
+    _In_ UINT MessageId);
+
+EXIT_CODE
+FailChange(
+    _In_ NTSTATUS Status,
+    _In_ UINT MessageId);
+
+EXIT_CODE
+FailVolumeChange(
+    _In_ NTSTATUS Status,
+    _In_ UINT MessageId);
 
 /* uniqueid.c */
 EXIT_CODE
 UniqueIdDisk(
     _In_ INT argc,
     _In_ PWSTR *argv);
+
+/* vdisk.c */
+VOID
+ForgetVdisk(VOID);
 
 EXIT_CODE
 SelectVdisk(

@@ -21,16 +21,19 @@ inactive_main(
 
     DPRINT("Inactive()\n");
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentPartition == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_PARTITION);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_MBR)
@@ -45,18 +48,13 @@ inactive_main(
         CurrentDisk->Dirty = TRUE;
         UpdateMbrDiskLayout(CurrentDisk);
         Status = WriteMbrPartitions(CurrentDisk);
-        if (NT_SUCCESS(Status))
-        {
-            ConResPuts(StdOut, IDS_INACTIVE_SUCCESS);
-        }
-        else
-        {
-            ConResPuts(StdOut, IDS_INACTIVE_FAIL);
-        }
+        if (!NT_SUCCESS(Status))
+            return FailChange(Status, IDS_INACTIVE_FAIL);
+        ConResPuts(StdOut, IDS_INACTIVE_SUCCESS);
     }
     else
     {
-        ConResPuts(StdOut, IDS_INACTIVE_NO_MBR);
+        return RefuseChange(IDS_INACTIVE_NO_MBR);
     }
 
     return EXIT_SUCCESS;

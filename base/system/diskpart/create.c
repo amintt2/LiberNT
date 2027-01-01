@@ -115,29 +115,21 @@ CreateEfiPartition(
 
     DPRINT1("CreateEfiPartition()\n");
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
+    /* If this fails, a "format" that follows must not find the earlier volume */
+    FocusPartition(NULL);
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->PartitionStyle != PARTITION_STYLE_GPT)
     {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_INVALID_STYLE);
-        return EXIT_SUCCESS;
-    }
-
-    for (i = 3; i < argc; i++)
-    {
-        if (_wcsicmp(argv[i], L"noerr") == 0)
-        {
-            /* noerr */
-            DPRINT("NoErr\n", pszSuffix);
-            ConPuts(StdOut, L"The NOERR option is not supported yet!\n");
-#if 0
-            bNoErr = TRUE;
-#endif
-        }
+        return RefuseChange(IDS_CREATE_PARTITION_INVALID_STYLE);
     }
 
     for (i = 3; i < argc; i++)
@@ -150,8 +142,7 @@ CreateEfiPartition(
             ullSize = _wcstoui64(pszSuffix, NULL, 10);
             if ((ullSize == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
         }
         else if (HasPrefix(argv[i], L"offset=", &pszSuffix))
@@ -163,19 +154,17 @@ CreateEfiPartition(
             ullOffset = _wcstoui64(pszSuffix, NULL, 10);
             if ((ullOffset == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
 #endif
         }
         else if (_wcsicmp(argv[i], L"noerr") == 0)
         {
-            /* noerr - Already handled above */
+            /* noerr - Handled by the interpreter */
         }
         else
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
@@ -201,12 +190,10 @@ CreateEfiPartition(
                                    &PARTITION_SYSTEM_GUID);
     if (PartEntry == FALSE)
     {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_CREATE_PARTITION_FAIL);
     }
 
-    CurrentPartition = PartEntry;
+    FocusPartition(PartEntry);
     CurrentDisk->Dirty = TRUE;
 
 #ifdef DUMP_PARTITION_LIST
@@ -216,14 +203,11 @@ CreateEfiPartition(
     UpdateGptDiskLayout(CurrentDisk, FALSE);
     Status = WriteGptPartitions(CurrentDisk);
     if (!NT_SUCCESS(Status))
-    {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
-        return EXIT_SUCCESS;
-    }
+        return FailChange(Status, IDS_CREATE_PARTITION_FAIL);
 
     ConResPuts(StdOut, IDS_CREATE_PARTITION_SUCCESS);
-    CurrentVolume = RefreshPartitionVolume(CurrentPartition);
+    RefreshPartitionVolume(CurrentPartition);
+    FocusPartition(CurrentPartition);
 
     return EXIT_SUCCESS;
 }
@@ -246,16 +230,21 @@ CreateExtendedPartition(
     PWSTR pszSuffix = NULL;
     NTSTATUS Status;
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
+    /* If this fails, a "format" that follows must not find the earlier volume */
+    FocusPartition(NULL);
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_GPT)
     {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_INVALID_STYLE);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_CREATE_PARTITION_INVALID_STYLE);
     }
     else if (CurrentDisk->PartitionStyle == PARTITION_STYLE_RAW)
     {
@@ -265,30 +254,14 @@ CreateExtendedPartition(
         DiskInfo.PartitionStyle = PARTITION_STYLE_MBR;
         CreateSignature(&DiskInfo.Mbr.Signature);
 
-        Status = CreateDisk(CurrentDisk->DiskNumber, &DiskInfo);
+        Status = CreateDisk(CurrentDisk, &DiskInfo);
         if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("CreateDisk() failed!\n");
-            return EXIT_SUCCESS;
-        }
+            return FailChange(Status, 0);
 
         CurrentDisk->StartSector.QuadPart = (ULONGLONG)CurrentDisk->SectorAlignment;
         CurrentDisk->EndSector.QuadPart = min(CurrentDisk->SectorCount.QuadPart, 0x100000000) - 1;
 
         ScanForUnpartitionedMbrDiskSpace(CurrentDisk);
-    }
-
-    for (i = 3; i < argc; i++)
-    {
-        if (_wcsicmp(argv[i], L"noerr") == 0)
-        {
-            /* noerr */
-            DPRINT("NoErr\n", pszSuffix);
-            ConPuts(StdOut, L"The NOERR option is not supported yet!\n");
-#if 0
-            bNoErr = TRUE;
-#endif
-        }
     }
 
     for (i = 3; i < argc; i++)
@@ -301,8 +274,7 @@ CreateExtendedPartition(
             ullSize = _wcstoui64(pszSuffix, NULL, 10);
             if ((ullSize == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
         }
         else if (HasPrefix(argv[i], L"offset=", &pszSuffix))
@@ -314,8 +286,7 @@ CreateExtendedPartition(
             ullOffset = _wcstoui64(pszSuffix, NULL, 10);
             if ((ullOffset == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
 #endif
         }
@@ -330,12 +301,11 @@ CreateExtendedPartition(
         }
         else if (_wcsicmp(argv[i], L"noerr") == 0)
         {
-            /* noerr - Already handled above */
+            /* noerr - Handled by the interpreter */
         }
         else
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
@@ -346,14 +316,16 @@ CreateExtendedPartition(
 
     if (GetPrimaryPartitionCount(CurrentDisk) >= 4)
     {
+        FocusDisk(NULL);
         ConPuts(StdOut, L"No space left for an extended partition!\n");
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->ExtendedPartition != NULL)
     {
+        FocusDisk(NULL);
         ConPuts(StdOut, L"We already have an extended partition on this disk!\n");
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (ullSize != 0)
@@ -368,8 +340,9 @@ CreateExtendedPartition(
     PartEntry = CONTAINING_RECORD(ListEntry, PARTENTRY, ListEntry);
     if (PartEntry->IsPartitioned)
     {
+        FocusDisk(NULL);
         ConPuts(StdOut, L"No disk space left for an extended partition!\n");
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (ullSectorCount == 0)
@@ -380,7 +353,7 @@ CreateExtendedPartition(
         PartEntry->FormatState = Unformatted;
         PartEntry->FileSystemName[0] = L'\0';
 
-        CurrentPartition = PartEntry;
+        FocusPartition(PartEntry);
         CurrentDisk->Dirty = TRUE;
     }
     else
@@ -393,7 +366,7 @@ CreateExtendedPartition(
             PartEntry->FormatState = Unformatted;
             PartEntry->FileSystemName[0] = L'\0';
 
-            CurrentPartition = PartEntry;
+            FocusPartition(PartEntry);
             CurrentDisk->Dirty = TRUE;
         }
         else if (PartEntry->SectorCount.QuadPart > ullSectorCount)
@@ -401,8 +374,9 @@ CreateExtendedPartition(
             NewPartEntry = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(PARTENTRY));
             if (NewPartEntry == NULL)
             {
+                FocusDisk(NULL);
                 ConPuts(StdOut, L"Memory allocation failed!\n");
-                return TRUE;
+                return FOCUS_FAILURE;
             }
 
             NewPartEntry->DiskEntry = PartEntry->DiskEntry;
@@ -422,19 +396,19 @@ CreateExtendedPartition(
 
             InsertTailList(ListEntry, &NewPartEntry->ListEntry);
 
-            CurrentPartition = NewPartEntry;
+            FocusPartition(NewPartEntry);
             CurrentDisk->Dirty = TRUE;
+        }
+        else
+        {
+            return RefuseChange(IDS_CREATE_PARTITION_FAIL);
         }
     }
 
     UpdateMbrDiskLayout(CurrentDisk);
     Status = WriteMbrPartitions(CurrentDisk);
     if (!NT_SUCCESS(Status))
-    {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
-        return EXIT_SUCCESS;
-    }
+        return FailChange(Status, IDS_CREATE_PARTITION_FAIL);
 
     ConResPuts(StdOut, IDS_CREATE_PARTITION_SUCCESS);
 
@@ -460,29 +434,21 @@ CreateLogicalPartition(
     PWSTR pszSuffix = NULL;
     NTSTATUS Status;
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
+    /* If this fails, a "format" that follows must not find the earlier volume */
+    FocusPartition(NULL);
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->PartitionStyle != PARTITION_STYLE_MBR)
     {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_INVALID_STYLE);
-        return EXIT_SUCCESS;
-    }
-
-    for (i = 3; i < argc; i++)
-    {
-        if (_wcsicmp(argv[i], L"noerr") == 0)
-        {
-            /* noerr */
-            DPRINT("NoErr\n", pszSuffix);
-            ConPuts(StdOut, L"The NOERR option is not supported yet!\n");
-#if 0
-            bNoErr = TRUE;
-#endif
-        }
+        return RefuseChange(IDS_CREATE_PARTITION_INVALID_STYLE);
     }
 
     for (i = 3; i < argc; i++)
@@ -495,8 +461,7 @@ CreateLogicalPartition(
             ullSize = _wcstoui64(pszSuffix, NULL, 10);
             if ((ullSize == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
         }
         else if (HasPrefix(argv[i], L"offset=", &pszSuffix))
@@ -508,8 +473,7 @@ CreateLogicalPartition(
             ullOffset = _wcstoui64(pszSuffix, NULL, 10);
             if ((ullOffset == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
 #endif
         }
@@ -525,14 +489,12 @@ CreateLogicalPartition(
                 PartitionType = (UCHAR)wcstoul(pszSuffix, NULL, 16);
                 if ((PartitionType == 0) && (errno == ERANGE))
                 {
-                    ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                    return EXIT_SUCCESS;
+                    return RefuseChange(IDS_ERROR_INVALID_ARGS);
                 }
             }
             else
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
         }
         else if (HasPrefix(argv[i], L"align=", &pszSuffix))
@@ -546,12 +508,11 @@ CreateLogicalPartition(
         }
         else if (_wcsicmp(argv[i], L"noerr") == 0)
         {
-            /* noerr - Already handled above */
+            /* noerr - Handled by the interpreter */
         }
         else
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
@@ -568,7 +529,7 @@ CreateLogicalPartition(
 
     DPRINT1("SectorCount: %I64u\n", ullSectorCount);
 
-    CurrentPartition = NULL;
+    FocusPartition(NULL);
 
     for (ListEntry = CurrentDisk->LogicalPartListHead.Flink;
          ListEntry != &CurrentDisk->LogicalPartListHead;
@@ -586,7 +547,7 @@ CreateLogicalPartition(
             PartEntry->FormatState = Unformatted;
             PartEntry->FileSystemName[0] = L'\0';
 
-            CurrentPartition = PartEntry;
+            FocusPartition(PartEntry);
             CurrentDisk->Dirty = TRUE;
             break;
         }
@@ -600,7 +561,7 @@ CreateLogicalPartition(
                 PartEntry->FormatState = Unformatted;
                 PartEntry->FileSystemName[0] = L'\0';
 
-                CurrentPartition = PartEntry;
+                FocusPartition(PartEntry);
                 CurrentDisk->Dirty = TRUE;
                 break;
             }
@@ -609,8 +570,9 @@ CreateLogicalPartition(
                 NewPartEntry = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(PARTENTRY));
                 if (NewPartEntry == NULL)
                 {
+                    FocusDisk(NULL);
                     ConPuts(StdOut, L"Memory allocation failed!\n");
-                    return TRUE;
+                    return FOCUS_FAILURE;
                 }
 
                 NewPartEntry->DiskEntry = PartEntry->DiskEntry;
@@ -630,7 +592,7 @@ CreateLogicalPartition(
 
                 InsertTailList(ListEntry, &NewPartEntry->ListEntry);
 
-                CurrentPartition = NewPartEntry;
+                FocusPartition(NewPartEntry);
                 CurrentDisk->Dirty = TRUE;
                 break;
             }
@@ -639,21 +601,17 @@ CreateLogicalPartition(
 
     if (CurrentPartition == NULL)
     {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_CREATE_PARTITION_FAIL);
     }
 
     UpdateMbrDiskLayout(CurrentDisk);
     Status = WriteMbrPartitions(CurrentDisk);
     if (!NT_SUCCESS(Status))
-    {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
-        return EXIT_SUCCESS;
-    }
+        return FailChange(Status, IDS_CREATE_PARTITION_FAIL);
 
     ConResPuts(StdOut, IDS_CREATE_PARTITION_SUCCESS);
-    CurrentVolume = RefreshPartitionVolume(CurrentPartition);
+    RefreshPartitionVolume(CurrentPartition);
+    FocusPartition(CurrentPartition);
 
     return EXIT_SUCCESS;
 }
@@ -676,29 +634,21 @@ CreateMsrPartition(
 
     DPRINT1("CreateMsrPartition()\n");
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
+    /* If this fails, a "format" that follows must not find the earlier volume */
+    FocusPartition(NULL);
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->PartitionStyle != PARTITION_STYLE_GPT)
     {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_INVALID_STYLE);
-        return EXIT_SUCCESS;
-    }
-
-    for (i = 3; i < argc; i++)
-    {
-        if (_wcsicmp(argv[i], L"noerr") == 0)
-        {
-            /* noerr */
-            DPRINT("NoErr\n", pszSuffix);
-            ConPuts(StdOut, L"The NOERR option is not supported yet!\n");
-#if 0
-            bNoErr = TRUE;
-#endif
-        }
+        return RefuseChange(IDS_CREATE_PARTITION_INVALID_STYLE);
     }
 
     for (i = 3; i < argc; i++)
@@ -711,8 +661,7 @@ CreateMsrPartition(
             ullSize = _wcstoui64(pszSuffix, NULL, 10);
             if ((ullSize == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
         }
         else if (HasPrefix(argv[i], L"offset=", &pszSuffix))
@@ -724,19 +673,17 @@ CreateMsrPartition(
             ullOffset = _wcstoui64(pszSuffix, NULL, 10);
             if ((ullOffset == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
 #endif
         }
         else if (_wcsicmp(argv[i], L"noerr") == 0)
         {
-            /* noerr - Already handled above */
+            /* noerr - Handled by the interpreter */
         }
         else
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
@@ -762,12 +709,10 @@ CreateMsrPartition(
                                    &PARTITION_MSFT_RESERVED_GUID);
     if (PartEntry == FALSE)
     {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_CREATE_PARTITION_FAIL);
     }
 
-    CurrentPartition = PartEntry;
+    FocusPartition(PartEntry);
     CurrentDisk->Dirty = TRUE;
 
 #ifdef DUMP_PARTITION_LIST
@@ -777,11 +722,7 @@ CreateMsrPartition(
     UpdateGptDiskLayout(CurrentDisk, FALSE);
     Status = WriteGptPartitions(CurrentDisk);
     if (!NT_SUCCESS(Status))
-    {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
-        return EXIT_SUCCESS;
-    }
+        return FailChange(Status, IDS_CREATE_PARTITION_FAIL);
 
     ConResPuts(StdOut, IDS_CREATE_PARTITION_SUCCESS);
 
@@ -790,7 +731,7 @@ CreateMsrPartition(
 
 
 static
-VOID
+EXIT_CODE
 CreatePrimaryMbrPartition(
     _In_ ULONGLONG ullSize,
     _In_ PWSTR pszPartitionType)
@@ -807,15 +748,13 @@ CreatePrimaryMbrPartition(
         length = wcslen(pszPartitionType);
         if ((length != 1) && (length != 2))
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
 
         PartitionType = (UCHAR)wcstoul(pszPartitionType, NULL, 16);
         if ((PartitionType == 0) && (errno == ERANGE))
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
     else
@@ -825,8 +764,9 @@ CreatePrimaryMbrPartition(
 
     if (GetPrimaryPartitionCount(CurrentDisk) >= 4)
     {
-        ConPuts(StdOut, L"No space left for another primary partition!\n");
-        return;
+        ConPuts(StdErr, L"No space left for another primary partition!\n");
+        FocusDisk(NULL);
+        return FOCUS_FAILURE;
     }
 
     if (ullSize != 0)
@@ -836,7 +776,7 @@ CreatePrimaryMbrPartition(
 
     DPRINT1("SectorCount: %I64u\n", ullSectorCount);
 
-    CurrentPartition = NULL;
+    FocusPartition(NULL);
 
     for (ListEntry = CurrentDisk->PrimaryPartListHead.Flink;
          ListEntry != &CurrentDisk->PrimaryPartListHead;
@@ -854,7 +794,7 @@ CreatePrimaryMbrPartition(
             PartEntry->FormatState = Unformatted;
             PartEntry->FileSystemName[0] = L'\0';
 
-            CurrentPartition = PartEntry;
+            FocusPartition(PartEntry);
             CurrentDisk->Dirty = TRUE;
             break;
         }
@@ -868,7 +808,7 @@ CreatePrimaryMbrPartition(
                 PartEntry->FormatState = Unformatted;
                 PartEntry->FileSystemName[0] = L'\0';
 
-                CurrentPartition = PartEntry;
+                FocusPartition(PartEntry);
                 CurrentDisk->Dirty = TRUE;
                 break;
             }
@@ -877,8 +817,9 @@ CreatePrimaryMbrPartition(
                 NewPartEntry = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(PARTENTRY));
                 if (NewPartEntry == NULL)
                 {
-                    ConPuts(StdOut, L"Memory allocation failed!\n");
-                    return;
+                    ConPuts(StdErr, L"Memory allocation failed!\n");
+                    FocusDisk(NULL);
+                    return FOCUS_FAILURE;
                 }
 
                 NewPartEntry->DiskEntry = PartEntry->DiskEntry;
@@ -898,7 +839,7 @@ CreatePrimaryMbrPartition(
 
                 InsertTailList(ListEntry, &NewPartEntry->ListEntry);
 
-                CurrentPartition = NewPartEntry;
+                FocusPartition(NewPartEntry);
                 CurrentDisk->Dirty = TRUE;
                 break;
             }
@@ -907,26 +848,24 @@ CreatePrimaryMbrPartition(
 
     if (CurrentPartition == NULL)
     {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        return;
+        return RefuseChange(IDS_CREATE_PARTITION_FAIL);
     }
 
     UpdateMbrDiskLayout(CurrentDisk);
     Status = WriteMbrPartitions(CurrentDisk);
     if (!NT_SUCCESS(Status))
-    {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
-        return;
-    }
+        return FailChange(Status, IDS_CREATE_PARTITION_FAIL);
 
     ConResPuts(StdOut, IDS_CREATE_PARTITION_SUCCESS);
-    CurrentVolume = RefreshPartitionVolume(CurrentPartition);
+    RefreshPartitionVolume(CurrentPartition);
+    FocusPartition(CurrentPartition);
+
+    return EXIT_SUCCESS;
 }
 
 
 static
-VOID
+EXIT_CODE
 CreatePrimaryGptPartition(
     _In_ ULONGLONG ullSize,
     _In_ PWSTR pszPartitionType)
@@ -941,8 +880,7 @@ CreatePrimaryGptPartition(
     {
         if (!StringToGUID(&guidPartitionType, pszPartitionType))
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
     else
@@ -967,12 +905,10 @@ CreatePrimaryGptPartition(
                                    &guidPartitionType);
     if (PartEntry == FALSE)
     {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
-        return;
+        return RefuseChange(IDS_CREATE_PARTITION_FAIL);
     }
 
-    CurrentPartition = PartEntry;
+    FocusPartition(PartEntry);
     CurrentDisk->Dirty = TRUE;
 
 #ifdef DUMP_PARTITION_LIST
@@ -982,14 +918,13 @@ CreatePrimaryGptPartition(
     UpdateGptDiskLayout(CurrentDisk, FALSE);
     Status = WriteGptPartitions(CurrentDisk);
     if (!NT_SUCCESS(Status))
-    {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
-        return;
-    }
+        return FailChange(Status, IDS_CREATE_PARTITION_FAIL);
 
     ConResPuts(StdOut, IDS_CREATE_PARTITION_SUCCESS);
-    CurrentVolume = RefreshPartitionVolume(CurrentPartition);
+    RefreshPartitionVolume(CurrentPartition);
+    FocusPartition(CurrentPartition);
+
+    return EXIT_SUCCESS;
 }
 
 
@@ -1007,10 +942,16 @@ CreatePrimaryPartition(
     PWSTR pszSuffix = NULL;
     PWSTR pszPartitionType = NULL;
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
+    /* If this fails, a "format" that follows must not find the earlier volume */
+    FocusPartition(NULL);
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_RAW)
@@ -1021,30 +962,14 @@ CreatePrimaryPartition(
         DiskInfo.PartitionStyle = PARTITION_STYLE_MBR;
         CreateSignature(&DiskInfo.Mbr.Signature);
 
-        Status = CreateDisk(CurrentDisk->DiskNumber, &DiskInfo);
+        Status = CreateDisk(CurrentDisk, &DiskInfo);
         if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("CreateDisk() failed!\n");
-            return EXIT_SUCCESS;
-        }
+            return FailChange(Status, 0);
 
         CurrentDisk->StartSector.QuadPart = (ULONGLONG)CurrentDisk->SectorAlignment;
         CurrentDisk->EndSector.QuadPart = min(CurrentDisk->SectorCount.QuadPart, 0x100000000) - 1;
 
         ScanForUnpartitionedMbrDiskSpace(CurrentDisk);
-    }
-
-    for (i = 3; i < argc; i++)
-    {
-        if (_wcsicmp(argv[i], L"noerr") == 0)
-        {
-            /* noerr */
-            DPRINT("NoErr\n", pszSuffix);
-            ConPuts(StdOut, L"The NOERR option is not supported yet!\n");
-#if 0
-            bNoErr = TRUE;
-#endif
-        }
     }
 
     for (i = 3; i < argc; i++)
@@ -1057,8 +982,7 @@ CreatePrimaryPartition(
             ullSize = _wcstoui64(pszSuffix, NULL, 10);
             if ((ullSize == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
         }
         else if (HasPrefix(argv[i], L"offset=", &pszSuffix))
@@ -1070,8 +994,7 @@ CreatePrimaryPartition(
             ullOffset = _wcstoui64(pszSuffix, NULL, 10);
             if ((ullOffset == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
 #endif
         }
@@ -1096,8 +1019,7 @@ CreatePrimaryPartition(
         }
         else
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
@@ -1109,11 +1031,11 @@ CreatePrimaryPartition(
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_MBR)
     {
         DPRINT("Partition Type: %s\n", pszPartitionType);
-        CreatePrimaryMbrPartition(ullSize, pszPartitionType);
+        return CreatePrimaryMbrPartition(ullSize, pszPartitionType);
     }
     else if (CurrentDisk->PartitionStyle == PARTITION_STYLE_GPT)
     {
-        CreatePrimaryGptPartition(ullSize, pszPartitionType);
+        return CreatePrimaryGptPartition(ullSize, pszPartitionType);
     }
 
     return EXIT_SUCCESS;
