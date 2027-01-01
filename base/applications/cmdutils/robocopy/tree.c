@@ -622,11 +622,12 @@ RcCountJob(_In_ const RC_JOB *Job, _In_ BOOL Copied, _In_ ULONGLONG Ticks)
     Stats.Ticks[Copied ? CountCopied : CountFailed] += Ticks;
 }
 
-/* What is in the way, or is the source itself, does not go away */
+/* What is in the way, or is the source itself, does not go away, and a file system does not learn */
 static BOOL
 RcCanRetry(_In_ DWORD Error)
 {
-    return Error != ERROR_ALREADY_EXISTS;
+    return Error != ERROR_ALREADY_EXISTS && Error != ERROR_FILE_EXISTS && Error != ERROR_NOT_SUPPORTED &&
+           Error != ERROR_INVALID_FUNCTION;
 }
 
 static VOID
@@ -1155,7 +1156,7 @@ RcCopyFolderLink(_In_ const RC_VISIT *Visit, _In_ const RC_ENTRY *Entry)
     if (!Error && Move)
     {
         Verb = IDS_VERB_DELETE_SOURCE;
-        Error = RcDeleteDirectory(Source, Entry->Info.Attributes);
+        Error = RcDeleteSource(Source, Dest, Entry->Info.Attributes, FALSE, TRUE);
     }
     if (Error)
         RcReport(Error, Verb, Verb == IDS_VERB_CREATE_DIR ? Dest : Source);

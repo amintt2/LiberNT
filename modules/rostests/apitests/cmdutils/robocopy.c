@@ -1601,6 +1601,171 @@ TestReplaceFile(ULONG Denied)
 }
 
 static VOID
+HideIds(PCWSTR Level)
+{
+    ok(SetEnvironmentVariableW(L"LIBERNT_ROBOCOPY_HIDE_IDS", Level), "got %lu\n", GetLastError());
+}
+
+static VOID
+CheckNoParts(PCWSTR Arguments, PCWSTR Level)
+{
+    ok(IsClean("s\\*.new") && IsClean("s\\*.old") && IsClean("d\\*.new") && IsClean("d\\*.old"), "%ls, %ls: a part is left\n", Arguments, Level);
+}
+
+/* Without file ids two names of one file look like two files. Level 3 also leaves out the check before the replacement */
+static VOID
+TestAliasWithoutIds(VOID)
+{
+    static const PCWSTR Arguments[] =
+    {
+        L"s d /E /IS /R:0" LIST, L"s d /MOV /IS /R:0" LIST, L"s d /E /MOVE /IS /SJ /R:0" LIST,
+        L"s d /E /MOVE /IS /SJ /MT:2 /R:0" LIST, L"s d /MOV /IS /Z /R:0" LIST,
+    };
+    static const PCWSTR Levels[] = { L"2", L"3" };
+    DWORD Result;
+    ULONG Index, Level;
+
+    for (Index = 0; Index < ARRAYSIZE(Arguments); ++Index)
+    {
+        for (Level = 0; Level < ARRAYSIZE(Levels); ++Level)
+        {
+            BOOL Move = Index != 0, Late = Level == 1;
+
+            ClearRoot();
+            CreateTree("kept", "a=2020:a");
+            CreateTree("s", "own=2020:own; ro=2020:ro:r");
+            if (!MakeLink(L"/c mklink /j s\\link kept", "s\\link") || !MakeLink(L"/c mklink /j d s", "d"))
+                return;
+            HideIds(Levels[Level]);
+            Result = RunCopy(Arguments[Index]);
+            HideIds(NULL);
+            if (Move || !Late)
+                ok((Result & 24) == 8, "%ls, %ls: returned %ld\n", Arguments[Index], Levels[Level], Result);
+            ok(Holds("s\\own", "own") && Holds("s\\ro", "ro"), "%ls, %ls: a file is gone\n", Arguments[Index], Levels[Level]);
+            ok(IsThere("s\\link", TRUE) && Holds("s\\link\\a", "a") && Holds("kept\\a", "a"), "%ls, %ls: the link is gone\n", Arguments[Index], Levels[Level]);
+            CheckNoParts(Arguments[Index], Levels[Level]);
+        }
+    }
+}
+
+/* Two hard links are one file, but when one name gets a new file the other one can go */
+static VOID
+TestHardLinkWithoutIds(VOID)
+{
+    static const PCWSTR Arguments[] = { L"s d /IS /R:0" LIST, L"s d /MOV /IS /R:0" LIST, L"s d /MOV /IS /MT:2 /R:0" LIST };
+    static const PCWSTR Levels[] = { L"1", L"2" };
+    WCHAR Path[MAX_PATH], Link[MAX_PATH];
+    BY_HANDLE_FILE_INFORMATION Info;
+    ULONG Index, Level;
+    HANDLE File;
+    DWORD Result;
+
+    for (Index = 0; Index < ARRAYSIZE(Arguments); ++Index)
+    {
+        for (Level = 0; Level < ARRAYSIZE(Levels); ++Level)
+        {
+            ClearRoot();
+            CreateTree("s", "a=2020:a:r");
+            CreateTree("d", "");
+            RootPath(Path, "s\\a");
+            RootPath(Link, "d\\a");
+            if (!CreateHardLinkW(Link, Path, NULL))
+            {
+                skip("no hard links: %lu\n", GetLastError());
+                return;
+            }
+            HideIds(Levels[Level]);
+            Result = RunCopy(Arguments[Index]);
+            HideIds(NULL);
+            ok(Result == 1, "%ls, %ls: returned %ld\n", Arguments[Index], Levels[Level], Result);
+            ok(Holds("d\\a", "a"), "%ls, %ls: the destination is wrong\n", Arguments[Index], Levels[Level]);
+            ok(IsThere("s\\a", FALSE) == !Index && (Index || Holds("s\\a", "a")), "%ls, %ls: the source is wrong\n", Arguments[Index], Levels[Level]);
+            if (!Index)
+                ok(GetFileAttributesW(Path) & FILE_ATTRIBUTE_READONLY, "%ls: the source is not read-only now\n", Levels[Level]);
+            ok(GetFileAttributesW(Link) & FILE_ATTRIBUTE_READONLY, "%ls, %ls: the copy is not read-only\n", Arguments[Index], Levels[Level]);
+            File = CreateFileW(Link, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+            ok(GetFileInformationByHandle(File, &Info) && Info.nNumberOfLinks == 1, "%ls, %ls: it is still the same file\n", Arguments[Index], Levels[Level]);
+            CloseHandle(File);
+            CheckNoParts(Arguments[Index], Levels[Level]);
+        }
+    }
+}
+
+/* Ordinary copies must work, and when the old file cannot be replaced it stays as it was */
+static VOID
+TestReplaceWithoutIds(BOOL Locked)
+{
+    static const PCWSTR Arguments[] =
+    {
+        L"s d /E /R:0" LIST, L"s d /E /MOVE /R:0" LIST, L"s d /E /MOVE /MT:2 /R:0" LIST, L"s d /E /MOVE /Z /R:0" LIST, L"s d /E /MOVE /J /R:0" LIST,
+    };
+    HANDLE Lock = INVALID_HANDLE_VALUE;
+    DWORD Result;
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Arguments); ++Index)
+    {
+        ClearRoot();
+        CreateTree("s", "a=2021:longer; b=2021:b; empty=2021; new=2021:new");
+        CreateTree("d", "a=2019:old; b=2019:older:rh; empty=2019:full");
+        if (Locked)
+            Lock = KeepFile("d\\a");
+        HideIds(L"2");
+        Result = RunCopy(Arguments[Index]);
+        HideIds(NULL);
+        if (Locked)
+            CloseHandle(Lock);
+        ok(Result == (Locked ? 9 : 1), "%ls, locked %d: returned %ld\n", Arguments[Index], Locked, Result);
+        ok(Holds("d\\a", Locked ? "old" : "longer"), "%ls, locked %d: a is wrong\n", Arguments[Index], Locked);
+        ok(Holds("d\\b", "b") && Holds("d\\empty", "") && Holds("d\\new", "new"), "%ls, locked %d: a copy is wrong\n", Arguments[Index], Locked);
+        ok(IsThere("s\\a", FALSE) == (!Index || Locked), "%ls, locked %d: the source of a is wrong\n", Arguments[Index], Locked);
+        ok(IsThere("s\\b", FALSE) == !Index && IsThere("s\\new", FALSE) == !Index, "%ls, locked %d: a source is wrong\n", Arguments[Index], Locked);
+        CheckNoParts(Arguments[Index], Locked ? L"locked" : L"free");
+    }
+}
+
+/* The copy goes into the file behind a link at the destination, and a link replaces another one */
+static VOID
+TestLinksWithoutIds(VOID)
+{
+    WCHAR Path[MAX_PATH];
+    DWORD Result;
+
+    ClearRoot();
+    CreateTree("far", "x=2019:old");
+    CreateTree("s", "f=2021:new");
+    CreateTree("d", "");
+    if (MakeLink(L"/c mklink d\\f ..\\far\\x", "d\\f"))
+    {
+        HideIds(L"2");
+        Result = RunCopy(L"s d /MOV /R:0" LIST);
+        HideIds(NULL);
+        ok(Result == 1, "got %ld\n", Result);
+        ok(IsThere("d\\f", TRUE) && Holds("far\\x", "new"), "the file behind the link is wrong\n");
+        ok(!IsThere("s\\f", FALSE), "the source is still there\n");
+        ok(IsClean("far\\*.new"), "a part is left\n");
+        CheckNoParts(L"/MOV", L"2");
+        RootPath(Path, "d\\f");
+        ok(DeleteFileW(Path), "got %lu\n", GetLastError());
+    }
+
+    ClearRoot();
+    CreateTree("kept", "a=2020:a");
+    CreateTree("far", "b=2020:b");
+    CreateTree("s", "");
+    CreateTree("d", "");
+    if (!MakeLink(L"/c mklink /j s\\link kept", "s\\link") || !MakeLink(L"/c mklink /j d\\link far", "d\\link"))
+        return;
+    HideIds(L"2");
+    Result = RunCopy(L"s d /E /MOVE /SJ /R:0" LIST);
+    HideIds(NULL);
+    ok(Result == 0, "got %ld\n", Result);
+    ok(IsThere("d\\link", TRUE) && Holds("d\\link\\a", "a") && Holds("far\\b", "b"), "the link was not replaced\n");
+    ok(!IsThere("s\\link", FALSE), "the source is still there\n");
+    CheckNoParts(L"/SJ", L"2");
+}
+
+static VOID
 TestLockedFile(VOID)
 {
     WCHAR Path[MAX_PATH];
@@ -1826,6 +1991,11 @@ START_TEST(robocopy)
     TestPurgeBehindLink();
     TestPurgeNamedLink();
     TestSamePlace();
+    TestAliasWithoutIds();
+    TestHardLinkWithoutIds();
+    TestReplaceWithoutIds(FALSE);
+    TestReplaceWithoutIds(TRUE);
+    TestLinksWithoutIds();
     TestBack();
     TestRemovalDenied();
     TestMoveCreate();

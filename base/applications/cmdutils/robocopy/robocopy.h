@@ -181,6 +181,8 @@ DWORD RcFinishDirectory(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO
                         _Out_ PUINT Verb);
 DWORD RcDeleteFile(_In_ PCWSTR Path, _In_ ULONG Attributes);
 DWORD RcDeleteDirectory(_In_ PCWSTR Path, _In_ ULONG Attributes);
+DWORD RcDeleteSource(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ ULONG Attributes, _In_ BOOL FollowLink,
+                     _In_ BOOL Directory);
 
 /* tree.c */
 VOID RcShowProgress(_In_ ULONGLONG Done, _In_ ULONGLONG Size);
