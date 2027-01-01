@@ -2309,7 +2309,7 @@ public:
             return 0;
         m_SlideValue = ShellPlasmaSlideValue(Elapsed, FALSE);
         ShellPlasmaSlideLayered(m_hWnd, NULL, m_hwndPanel, m_uEdge, m_ptFinal, m_Size, m_SlideLen, m_SlideValue);
-        if (Elapsed >= SHELL_PLASMA_SLIDE_MS)
+        if (Elapsed >= ShellMotion(MotionPanelOpen).Length)
             KillTimer(KO_TIMER_ANIM);
         return 0;
     }

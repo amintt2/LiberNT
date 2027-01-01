@@ -299,10 +299,7 @@ VOID StartMenu2_SetEarzuBackdrop(IN OUT SM2_EARZU_PALETTE *pPal, IN COLORREF crB
 static double
 SM2Ease(double t)
 {
-    if (t < 0.0) t = 0.0;
-    if (t > 1.0) t = 1.0;
-    double u = 1.0 - t;
-    return 1.0 - u * u * u;
+    return MotionPosition((UINT)(max(0.0, min(t, 1.0)) * MotionOne), MotionOne) / (double)MotionOne;
 }
 
 static const UINT g_uSM2SettingsPoint = RegisterWindowMessageW(L"LiberNT.Launcher.SettingsPoint");
@@ -316,7 +313,7 @@ VOID StartMenu2_OpenTransition(IN HWND hwnd, IN INT x, IN INT y, IN INT cx, IN I
         Seq = g_SM2TransitionSeq = 1;
     SetPropW(hwnd, DWM_PROP_TRANSITION_FROM_LT, (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(x, y));
     SetPropW(hwnd, DWM_PROP_TRANSITION_FROM_RB, (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(x + cx, y + cy));
-    SetPropW(hwnd, DWM_PROP_TRANSITION_CURVE, (HANDLE)(ULONG_PTR)SM2_EARZU_FLYOUT_CURVE);
+    RemovePropW(hwnd, DWM_PROP_TRANSITION_CURVE);
     SetPropW(hwnd, DWM_PROP_TRANSITION, (HANDLE)(ULONG_PTR)DWM_TRANSITION_PACK(Seq, 0, 255, uMs));
 }
 
@@ -1212,7 +1209,7 @@ public:
 
     LRESULT OnTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
-        double t = (double)(GetTickCount64() - m_AnimT0) / 120.0;
+        double t = (double)(GetTickCount64() - m_AnimT0) / max(1u, ShellMotion(MotionMenuOpen).Length);
         BYTE alpha = (BYTE)(255.0 * SM2Ease(t));
         SetLayeredWindowAttributes(m_hWnd, 0, alpha, LWA_ALPHA);
         if (t >= 1.0)
@@ -2751,6 +2748,7 @@ public:
     BOOL StepHot(ULONGLONG now)
     {
         BOOL bMoving = FALSE;
+        int Length = max(1u, ShellMotion(MotionRelease).Length);
 
         for (int n = 0; n < SM2_HOT_ROWS; n++)
         {
@@ -2760,7 +2758,7 @@ public:
             if (!hot.bActive)
                 continue;
             hot.t0 = now;
-            hot.nLevel += hot.bHot ? elapsed * 255 / 90 : -(elapsed * 255 / 180);
+            hot.nLevel += (hot.bHot ? 1 : -1) * elapsed * 255 / Length;
             if (hot.nLevel >= 255)
                 hot.nLevel = 255;
             else if (hot.nLevel <= 0)
@@ -3405,32 +3403,21 @@ public:
 
     VOID DrawViewAnim(HDC hdc, ULONGLONG now)
     {
-        double t = (double)(now - m_ViewAnim.t0) / 200.0;
-        double e = SM2Ease(t);
+        UINT Length = ShellMotion(MotionPageChange).Length;
         int w = m_rcSlide.right - m_rcSlide.left;
         int h = m_rcSlide.bottom - m_rcSlide.top;
-        int off = (int)(w * e);
-
-        int oldX, newX;
-        if (m_ViewAnim.dir < 0)
-        {
-            oldX = m_rcSlide.left - off;
-            newX = m_rcSlide.left + w - off;
-        }
-        else
-        {
-            oldX = m_rcSlide.left + off;
-            newX = m_rcSlide.left - w + off;
-        }
+        int From = m_ViewAnim.dir < 0 ? Sc(MotionPageChangeDistance) : -Sc(MotionPageChangeDistance);
+        int newX = m_rcSlide.left + MotionBetween(From, 0, now - m_ViewAnim.t0, Length);
+        BLENDFUNCTION Blend = { AC_SRC_OVER, 0, (BYTE)MotionBetween(0, 255, now - m_ViewAnim.t0, Length), 0 };
 
         SaveDC(hdc);
         IntersectClipRect(hdc, m_rcSlide.left, m_rcSlide.top, m_rcSlide.right, m_rcSlide.bottom);
 
         HDC hdcMem = CreateCompatibleDC(hdc);
         HGDIOBJ hOld = SelectObject(hdcMem, m_ViewAnim.hbmOld);
-        BitBlt(hdc, oldX, m_rcSlide.top, w, h, hdcMem, 0, 0, SRCCOPY);
+        BitBlt(hdc, m_rcSlide.left, m_rcSlide.top, w, h, hdcMem, 0, 0, SRCCOPY);
         SelectObject(hdcMem, m_ViewAnim.hbmNew);
-        BitBlt(hdc, newX, m_rcSlide.top, w, h, hdcMem, 0, 0, SRCCOPY);
+        GdiAlphaBlend(hdc, newX, m_rcSlide.top, w, h, hdcMem, 0, 0, w, h, Blend);
         SelectObject(hdcMem, hOld);
         DeleteDC(hdcMem);
 
@@ -3732,7 +3719,7 @@ public:
         if (m_bEarzu)
         {
             SetWindowPos(HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
-            StartMenu2_OpenTransition(m_hWnd, x, y + Sc(32), w, h, 300);
+            StartMenu2_OpenTransition(m_hWnd, x, y + Sc(MotionPanelOpenDistance), w, h, MotionPanelOpenLength);
         }
         SetLayeredWindowAttributes(m_hWnd, 0, 0, LWA_ALPHA);
         SetWindowPos(HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -4346,9 +4333,9 @@ public:
 
         if (m_AnimPhase == SM2A_CLOSE)
         {
-            double t = (double)(now - m_AnimT0) / 170.0;
+            double t = (double)(now - m_AnimT0) / max(1u, ShellMotion(MotionPanelClose).Length);
             if (t > 1.0) t = 1.0;
-            double e = SM2Ease(1.0 - t);
+            double e = 1.0 - SM2Ease(t);
             BYTE alpha = (BYTE)(255.0 * e);
             int x = m_ptFinal.x + (int)(m_dxSlide * (1.0 - e));
             int y = m_ptFinal.y + (int)(m_dySlide * (1.0 - e));
@@ -4369,7 +4356,7 @@ public:
 
         if (m_ViewAnim.bActive)
         {
-            if (now - m_ViewAnim.t0 >= 200)
+            if (now - m_ViewAnim.t0 >= ShellMotion(MotionPageChange).Length)
             {
                 ClearViewAnim();
             }

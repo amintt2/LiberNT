@@ -42,7 +42,6 @@
 
 #define TIMER_ID_VALIDATE_RUDE_APP 5
 #define TIMER_ID_HOVER_PREVIEW 6
-#define HOVER_PREVIEW_DELAY 400
 #define TSWM_TASKBUTTONMBUTTON (WM_USER + 3)
 #define IDM_JUMP_LAUNCH 1
 #define IDM_JUMP_CLOSE 2
@@ -57,7 +56,6 @@
 #define VALIDATE_RUDE_MAX_COUNT 5
 #define TIMER_ID_BUTTON_ANIM 7
 #define BUTTON_ANIM_INTERVAL 15
-#define BUTTON_ANIM_DURATION 180
 #define TSWM_TASKDRAGBEGIN (WM_USER + 4)
 #define TSWM_TASKDRAGMOVE (WM_USER + 5)
 #define TSWM_TASKDRAGEND (WM_USER + 6)
@@ -1528,14 +1526,7 @@ public:
 
     static INT AnimEaseOut(IN INT Elapsed, IN INT Duration)
     {
-        INT Left;
-
-        if (Duration <= 0 || Elapsed >= Duration)
-            return 1000;
-        if (Elapsed <= 0)
-            return 0;
-        Left = 1000 - (Elapsed * 1000 / Duration);
-        return 1000 - (Left * Left * Left / 1000000);
+        return MotionBetween(0, 1000, max(0, Elapsed), max(0, Duration));
     }
 
     static BOOL GetAnimOffset(IN const TASK_ANIM *pAnim, OUT POINT *ppt)
@@ -1545,7 +1536,7 @@ public:
         ppt->x = ppt->y = 0;
         if (!pAnim->dwStart)
             return FALSE;
-        Eased = AnimEaseOut((INT)(GetTickCount() - pAnim->dwStart), BUTTON_ANIM_DURATION);
+        Eased = AnimEaseOut((INT)(GetTickCount() - pAnim->dwStart), ShellMotion(MotionWindowMove).Length);
         if (Eased >= 1000)
             return FALSE;
         ppt->x = pAnim->dx * (1000 - Eased) / 1000;
@@ -4114,7 +4105,7 @@ public:
         if (TaskPreview_IsHover())
             ShowHoverPreview(Index);
         else
-            m_HoverPreviewPending = SetTimer(TIMER_ID_HOVER_PREVIEW, HOVER_PREVIEW_DELAY, NULL) != 0;
+            m_HoverPreviewPending = SetTimer(TIMER_ID_HOVER_PREVIEW, MotionTaskbarPreviewWait, NULL) != 0;
     }
 
     VOID HandleTaskGroupClick(IN OUT PTASK_GROUP TaskGroup)

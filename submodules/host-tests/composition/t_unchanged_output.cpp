@@ -149,7 +149,7 @@ static ULONG Frame(void)
 
 int main(void)
 {
-    ULONG Value = 1, Needless = 0, Missing = 0;
+    ULONG Value = 1, Needless = 0, Missing = 0, Held = 0;
 
     for (UINT Index = 0; Index < MethodCount; ++Index)
         TextureMethods[Index] = ContextMethods[Index] = DeviceMethods[Index] = ChainMethods[Index] = (void *)Nothing;
@@ -189,9 +189,12 @@ int main(void)
             Needless += Frame();
         }
         Change(Value++, Column, Row, Column + 1, Row + 1);
+        Held -= Output[0].Presents;
         Missing += Frame() != 1;
+        Held += Output[0].Presents;
     }
     HOST_CHECK_MSG(Needless == 0, "%lu presents of a monitor on which nothing changed", (unsigned long)Needless);
+    HOST_CHECK_MSG(Held == 0, "%lu presents of the first monitor for a change on the further one", (unsigned long)Held);
     HOST_CHECK_MSG(Missing == 0, "%lu changes were not presented once", (unsigned long)Missing);
 
     /* A refused frame is offered again until the monitor takes it, whatever else changes. */

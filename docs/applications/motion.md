@@ -26,6 +26,27 @@ Every wait, length, distance and scale is a row of `MOTION_ACTIONS` in `sdk/incl
 
 `Percent` is the animation speed setting (`DWM_PROP_ANIMATION_SCALE`), from 25 to 200. Any other value counts as 100.
 
-`Reduced` is true when the person turned animation effects off (`SPI_GETCLIENTAREAANIMATION`). Nothing moves or grows then; windows and panels keep a short fade.
+`Reduced` is true when the person turned animation effects off (`SPI_GETCLIENTAREAANIMATION`). Nothing moves or grows then; windows, panels and notices keep a short fade when they open, and are gone at once when they close. The compositor applies this to every `DWM_PROP_TRANSITION` request, so a program that sends one does not have to ask. What already moves when the switch is turned is in its final place on the next frame. `SPI_GETANIMATION` turns the movement of windows off as well, as programs expect.
 
 `SPI_GETMENUSHOWDELAY` still answers programs with the stored delay.
+
+## Helpers
+
+`MotionBetween(From, To, Elapsed, Length)` gives a place on the way between two places. `MotionTimeAt(Position)` gives the time at which the curve comes to a position, so that an animation turned back can start there. In Explorer, `ShellMotion(Action)` is `MotionGet` with the person's settings.
+
+A window that is restored while it minimizes, or snapped while it moves, starts from what is on the screen. The compositor scales the lengths of its own animations and of `DWM_PROP_TRANSITION` requests with the speed setting, so requests carry the unscaled length. A timer that waits for one uses `ShellMotion`.
+
+## Themes
+
+A theme that has this in its `plasmarc` gets the values of this page for menus and windows:
+
+```ini
+[LiberNT:Animation]
+enabled=true
+```
+
+It can override one with `menu-open-`, `window-open-` or `window-close-` followed by `scale`, `duration` or `curve` (four numbers from 0 to 1), and with `menu-open-offset`. A theme without `enabled` and without these keys leaves windows without an opening animation; menus always have theirs.
+
+## Refresh rate
+
+An animation steps once per refresh of the monitor it is on. `DWM_FRAME_HEADER.Rates` lists the monitors with their rates. dwm paces each frame by the fastest monitor that the frame before it changed, and does not present a monitor on which nothing changed. When two monitors with different rates change at the same time, the slower one can hold the faster one back.

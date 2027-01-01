@@ -676,6 +676,7 @@ typedef struct _DWM_WIN
     DWM_DX_DIRTY DxDirty;
 } DWM_WIN, *PDWM_WIN;
 
+#define DWM_MAX_GPU_OUTPUTS 4
 #define DWM_MAX_CLOSED_WINDOWS 4u
 
 typedef struct _DWM_CLOSED_WINDOW
@@ -692,6 +693,13 @@ typedef struct _DWM_SHADOW_LAYER
     ULONG Blur;               /* CSS blur radius in px at 96 DPI: Gaussian sigma = Blur / 2 */
     ULONG Alpha;              /* 0..255 */
 } DWM_SHADOW_LAYER, *PDWM_SHADOW_LAYER;
+
+/* A monitor the desktop is on, screen px, and the DwmRefreshRate of its mode */
+typedef struct _DWM_OUTPUT_RATE
+{
+    LONG Left, Top, Right, Bottom;
+    ULONG Rate;
+} DWM_OUTPUT_RATE, *PDWM_OUTPUT_RATE;
 
 typedef struct _DWM_FRAME_HEADER
 {
@@ -736,7 +744,49 @@ typedef struct _DWM_FRAME_HEADER
     ULONG FlipDirect;         /* out: a window outside this frame is shown on the monitor below without dwm */
     LONG  FlipL, FlipT;       /* out: that monitor, screen px */
     LONG  FlipR, FlipB;
+    ULONG ReducedMotion;      /* out: animation effects are off, no closing window goes on */
+    ULONG RateCount;          /* out: monitors in Rates, at least 1, the primary one first */
+    DWM_OUTPUT_RATE Rates[DWM_MAX_GPU_OUTPUTS];
 } DWM_FRAME_HEADER, *PDWM_FRAME_HEADER;
+
+#define DWM_REFRESH_RATE_DEFAULT 60u
+#define DWM_REFRESH_RATE_MIN     24u
+#define DWM_REFRESH_RATE_MAX     500u
+
+/* A display driver may report 0 or 1 for the rate the hardware chose */
+static __inline ULONG
+DwmRefreshRate(ULONG Reported)
+{
+    if (Reported < DWM_REFRESH_RATE_MIN)
+        return DWM_REFRESH_RATE_DEFAULT;
+    return Reported > DWM_REFRESH_RATE_MAX ? DWM_REFRESH_RATE_MAX : Reported;
+}
+
+/* The monitor that most of a rectangle is on, or the fastest one it touches; the primary one if it is on none */
+static __inline ULONG
+DwmRateOutput(const DWM_FRAME_HEADER *Frame, LONG Left, LONG Top, LONG Right, LONG Bottom, BOOLEAN Fastest)
+{
+    ULONG Index, Best = 0;
+    LONGLONG Most = 0;
+
+    for (Index = 0; Index < Frame->RateCount && Index < DWM_MAX_GPU_OUTPUTS; ++Index)
+    {
+        const DWM_OUTPUT_RATE *Output = &Frame->Rates[Index];
+        LONGLONG Width = (LONGLONG)(Right < Output->Right ? Right : Output->Right) - (Left > Output->Left ? Left : Output->Left);
+        LONGLONG Height = (LONGLONG)(Bottom < Output->Bottom ? Bottom : Output->Bottom) - (Top > Output->Top ? Top : Output->Top);
+        LONGLONG Value;
+
+        if (Width <= 0 || Height <= 0)
+            continue;
+        Value = Fastest ? (LONGLONG)Output->Rate : Width * Height;
+        if (Value > Most)
+        {
+            Most = Value;
+            Best = Index;
+        }
+    }
+    return Best;
+}
 
 #define DWM_DEFERRED_RETRY_MS 200
 
@@ -807,8 +857,6 @@ typedef struct _DWM_ATTACH
  * allocations the attached compositor is allowed to flip directly to the
  * VidPn source scanning that monitor out. Output 0 is the primary monitor.
  * A zero Window unregisters the output. */
-#define DWM_MAX_GPU_OUTPUTS 4
-
 typedef struct _DWM_GPU_OUTPUT
 {
     ULONG StructSize;

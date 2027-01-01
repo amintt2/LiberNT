@@ -48,6 +48,7 @@
 #include <ui/rosctrls.h>
 #include <ui/rosdlgs.h>
 #include <shellutils.h>
+#include <libernt/motion.h>
 #include <libernt/trayicons.h>
 
 typedef HRESULT(WINAPI *PFN_LNT_OPEN_ACTIVE_STYLE)(DWORD, HLNTSTYLE *);
@@ -174,9 +175,6 @@ BOOL ShellRenderPlasmaLayer(INT Width, INT Height, PFN_SHELL_PLASMA_CONTENT pfnC
 VOID ShellFreePlasmaLayer(SHELL_PLASMA_LAYER *Layer);
 VOID ShellBlendPlasmaLayer(HBITMAP hbmDst, const SHELL_PLASMA_LAYER *Layer, LONG dx, BYTE Alpha);
 BOOL ShellPresentLayered(HWND hwnd, HBITMAP hbm, INT Width, INT Height);
-#define SHELL_PLASMA_SLIDE_MS 200
-#define SHELL_PLASMA_PAGE_MS 200
-#define SHELL_PLASMA_HEADING_MS 50
 
 typedef struct _SHELL_PLASMA_PAGE_FRAME
 {
@@ -191,6 +189,7 @@ VOID ShellPlasmaPageFrame(ULONGLONG Elapsed, BOOL bPush, LONG Width, LONG Headin
                           SHELL_PLASMA_PAGE_FRAME *Frame);
 UINT ShellPlasmaPanelEdge(HWND hwndPanel);
 BOOL ShellPlasmaAnimations(VOID);
+MOTION ShellMotion(MOTION_ACTION Action);
 double ShellPlasmaSlideValue(ULONGLONG Elapsed, BOOL bOut);
 VOID ShellPlasmaShadow(HWND hwnd, HLNTSTYLE Style, INT Width, INT Height, UINT Dpi, DWORD Borders);
 VOID ShellPlasmaShadowImage(HWND hwnd, HLNTSTYLE Style, PCWSTR Image, INT Width, INT Height, UINT Dpi, DWORD Borders);

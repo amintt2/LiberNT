@@ -342,27 +342,18 @@ ShellBlendPlasmaLayer(HBITMAP hbmDst, const SHELL_PLASMA_LAYER *Layer, LONG dx, 
     }
 }
 
-static LONG
-ShellPlasmaRound(double Value)
-{
-    return Value < 0 ? -(LONG)(-Value + 0.5) : (LONG)(Value + 0.5);
-}
-
 VOID
 ShellPlasmaPageFrame(ULONGLONG Elapsed, BOOL bPush, LONG Width, LONG HeadingFrom, LONG HeadingTo,
                      SHELL_PLASMA_PAGE_FRAME *Frame)
 {
-    double t = Elapsed >= SHELL_PLASMA_PAGE_MS ? 1.0 : (double)Elapsed / SHELL_PLASMA_PAGE_MS;
-    double h = Elapsed >= SHELL_PLASMA_HEADING_MS ? 1.0 : (double)Elapsed / SHELL_PLASMA_HEADING_MS;
-    double In = 1.0 - (1.0 - t) * (1.0 - t), Out = t * t;
-    double Leading = Width - Width / 4.0, Trailing = -Width / 4.0;
+    UINT Length = ShellMotion(MotionPageChange).Length;
+    LONG Distance = min(Width, ShellScaleForDpi(MotionPageChangeDistance)) * (bPush ? -1 : 1);
 
-    h = h < 0.5 ? 2.0 * h * h : 1.0 - 2.0 * (1.0 - h) * (1.0 - h);
-    Frame->NewX = ShellPlasmaRound((bPush ? Trailing : Leading) * (1.0 - In));
-    Frame->OldX = ShellPlasmaRound((bPush ? Leading : Trailing) * Out);
-    Frame->NewAlpha = (BYTE)ShellPlasmaRound(255.0 * In);
-    Frame->OldAlpha = (BYTE)ShellPlasmaRound(255.0 * (1.0 - Out));
-    Frame->Heading = HeadingFrom + ShellPlasmaRound((HeadingTo - HeadingFrom) * h);
+    Frame->NewX = MotionBetween(Distance, 0, Elapsed, Length);
+    Frame->OldX = MotionBetween(0, -Distance, Elapsed, Length);
+    Frame->NewAlpha = (BYTE)MotionBetween(0, 255, Elapsed, Length);
+    Frame->OldAlpha = (BYTE)(255 - Frame->NewAlpha);
+    Frame->Heading = MotionBetween(HeadingFrom, HeadingTo, Elapsed, Length);
 }
 
 BOOL
@@ -725,14 +716,21 @@ ShellPlasmaAnimations(VOID)
     return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &bAnimate, 0) || bAnimate;
 }
 
+MOTION
+ShellMotion(MOTION_ACTION Action)
+{
+    return MotionGet(Action, (UINT)(ULONG_PTR)GetPropW(GetDesktopWindow(), DWM_PROP_ANIMATION_SCALE), !ShellPlasmaAnimations());
+}
+
 double
 ShellPlasmaSlideValue(ULONGLONG Elapsed, BOOL bOut)
 {
-    double t = Elapsed >= SHELL_PLASMA_SLIDE_MS ? 1.0 : (double)Elapsed / SHELL_PLASMA_SLIDE_MS;
+    if (!ShellPlasmaAnimations())
+        return bOut ? 0.0 : 1.0;
 
-    if (bOut)
-        t = 1.0 - t;
-    return 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+    double Value = MotionPosition(Elapsed, ShellMotion(bOut ? MotionPanelClose : MotionPanelOpen).Length) / (double)MotionOne;
+
+    return bOut ? 1.0 - Value : Value;
 }
 
 static BYTE
@@ -1230,7 +1228,7 @@ public:
     {
         ULONGLONG Elapsed = GetTickCount64() - m_T0;
 
-        if (Elapsed >= SHELL_PLASMA_SLIDE_MS)
+        if (Elapsed >= ShellMotion(MotionPanelClose).Length)
         {
             DestroyWindow();
             return 0;

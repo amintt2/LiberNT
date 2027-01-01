@@ -3910,16 +3910,28 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_GetFrameStatistics(IDCompositionDe
         LARGE_INTEGER timeFrequency;
         LARGE_INTEGER nextEstimatedFrameTime;
     } DCOMP_FRAME_STATS_LOCAL;
+    struct dcomp_device *device = impl_from_IDCompositionDevice(iface);
     DCOMP_FRAME_STATS_LOCAL *stats = statistics;
+    MONITORINFOEXW monitor = {.cbSize = sizeof(monitor)};
+    HWND window = NULL;
+    DEVMODEW mode = {.dmSize = sizeof(mode)};
+    UINT rate = 60;
 
     if (!stats)
         return E_POINTER;
+    EnterCriticalSection(&device->lock);
+    if (!list_empty(&device->targets))
+        window = LIST_ENTRY(list_head(&device->targets), struct dcomp_target, entry)->window;
+    LeaveCriticalSection(&device->lock);
+    if (EnumDisplaySettingsW(GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)&monitor) ?
+                             monitor.szDevice : NULL, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
+        rate = mode.dmDisplayFrequency;
     QueryPerformanceFrequency(&stats->timeFrequency);
     QueryPerformanceCounter(&stats->currentTime);
     stats->lastFrameTime = stats->currentTime;
-    stats->currentCompositionRate.Numerator = 60;
+    stats->currentCompositionRate.Numerator = rate;
     stats->currentCompositionRate.Denominator = 1;
-    stats->nextEstimatedFrameTime.QuadPart = stats->currentTime.QuadPart + stats->timeFrequency.QuadPart / 60;
+    stats->nextEstimatedFrameTime.QuadPart = stats->currentTime.QuadPart + stats->timeFrequency.QuadPart / rate;
     return S_OK;
 }
 

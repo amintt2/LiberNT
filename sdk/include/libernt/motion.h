@@ -116,6 +116,31 @@ MotionPosition(unsigned long long Elapsed, unsigned long long Length)
     return MotionBezier(MotionCurveY1, MotionCurveY2, Low);
 }
 
+/* The time, in 0..MotionOne of the length, at which the curve comes to Position */
+static __inline unsigned int
+MotionTimeAt(unsigned int Position)
+{
+    unsigned int Low = 0, High = MotionOne;
+
+    while (High - Low > 1)
+    {
+        unsigned int Middle = (Low + High) / 2;
+
+        if (MotionPosition(Middle, MotionOne) <= Position)
+            Low = Middle;
+        else
+            High = Middle;
+    }
+    return Position >= MotionOne ? (unsigned int)MotionOne : Low;
+}
+
+/* A length in pixels that goes from From to To */
+static __inline int
+MotionBetween(int From, int To, unsigned long long Elapsed, unsigned long long Length)
+{
+    return To + (int)((long long)(From - To) * (MotionOne - (int)MotionPosition(Elapsed, Length)) / MotionOne);
+}
+
 /* An animation turned back at Position goes back from there, in the part of Length that it has come */
 static __inline unsigned int
 MotionBackLength(unsigned int Length, unsigned int Position)
