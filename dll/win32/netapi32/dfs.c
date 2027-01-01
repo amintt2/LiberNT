@@ -11,6 +11,7 @@
 #include "netapi32.h"
 
 #include <rpc.h>
+#include <dsgetdc.h>
 #include "netdfs_c.h"
 #include "dfsinfo.h"
 
@@ -27,12 +28,100 @@
     }                                               \
     RpcEndExcept
 
+/* After an exception the answer may be half written, so nothing in it may be used or freed */
+#define DFS_CALL_ANSWER(Status, Raised, Call)       \
+    Raised = FALSE;                                 \
+    RpcTryExcept                                    \
+    {                                               \
+        Status = Call;                              \
+    }                                               \
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)            \
+    {                                               \
+        Status = RpcExceptionCode();                \
+        Raised = TRUE;                              \
+    }                                               \
+    RpcEndExcept
+
+/* What the first name of a path stands for */
+typedef enum _DFS_NAME
+{
+    DfsNameServer,
+    DfsNameDomain,
+    DfsNameNamespace
+} DFS_NAME;
+
+static BOOL
+DfsIsThisComputer(
+    _In_ PCWSTR Name)
+{
+    static const COMPUTER_NAME_FORMAT Formats[] = {ComputerNameNetBIOS, ComputerNameDnsHostname,
+                                                   ComputerNameDnsFullyQualified};
+    WCHAR Computer[256];
+    DWORD Size;
+    ULONG Index;
+
+    for (Index = 0; Index < _countof(Formats); Index++)
+    {
+        Size = _countof(Computer);
+        if (GetComputerNameExW(Formats[Index], Computer, &Size) && _wcsicmp(Computer, Name) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Returns the server to talk to, with its two leading separators */
+static NET_API_STATUS
+DfsFindServer(
+    _In_ PCWSTR Name,
+    _In_ DFS_NAME Kind,
+    _Outptr_ PWSTR *Server)
+{
+    PDOMAIN_CONTROLLER_INFOW Controller = NULL;
+    NET_API_STATUS Status;
+    SIZE_T Size;
+
+    *Server = NULL;
+    if (Kind == DfsNameDomain)
+    {
+        Status = DsGetDcNameW(NULL, Name, NULL, NULL, DS_DIRECTORY_SERVICE_REQUIRED, &Controller);
+        if (Status != ERROR_SUCCESS)
+            return Status;
+        Name = Controller->DomainControllerName;
+        if (Name == NULL)
+        {
+            NetApiBufferFree(Controller);
+            return ERROR_NO_SUCH_DOMAIN;
+        }
+        while (*Name == L'\\')
+            Name++;
+    }
+    else if (Kind == DfsNameNamespace && !DfsIsThisComputer(Name) &&
+             DsGetDcNameW(NULL, Name, NULL, NULL, 0, &Controller) == ERROR_SUCCESS)
+    {
+        /* TODO: Ask the domain for a root target of the namespace, its own name is no server */
+        NetApiBufferFree(Controller);
+        return ERROR_NOT_SUPPORTED;
+    }
+
+    Size = (wcslen(Name) + 3) * sizeof(WCHAR);
+    *Server = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (*Server != NULL)
+    {
+        wcscpy(*Server, L"\\\\");
+        wcscat(*Server, Name);
+    }
+    NetApiBufferFree(Controller);
+    return *Server != NULL ? NERR_Success : ERROR_NOT_ENOUGH_MEMORY;
+}
+
 static NET_API_STATUS
 DfsBind(
     _In_opt_ PCWSTR Path,
+    _In_ DFS_NAME Kind,
     _Out_ handle_t *Binding)
 {
-    PWSTR Server, StringBinding;
+    PWSTR Name, Server, StringBinding;
+    NET_API_STATUS Error;
     RPC_STATUS Status;
     SIZE_T Length;
 
@@ -44,14 +133,16 @@ DfsBind(
     Length = wcscspn(Path, L"\\");
     if (Length == 0)
         return ERROR_INVALID_PARAMETER;
-    Server = HeapAlloc(GetProcessHeap(), 0, (Length + 3) * sizeof(WCHAR));
-    if (Server == NULL)
+    Name = HeapAlloc(GetProcessHeap(), 0, (Length + 1) * sizeof(WCHAR));
+    if (Name == NULL)
         return ERROR_NOT_ENOUGH_MEMORY;
-    Server[0] = Server[1] = L'\\';
-    CopyMemory(Server + 2, Path, Length * sizeof(WCHAR));
-    Server[Length + 2] = UNICODE_NULL;
+    CopyMemory(Name, Path, Length * sizeof(WCHAR));
+    Name[Length] = UNICODE_NULL;
+    Error = DfsFindServer(Name, Kind, &Server);
+    HeapFree(GetProcessHeap(), 0, Name);
+    if (Error != NERR_Success)
+        return Error;
 
-    /* TODO: Ask the domain for a root target when the path starts with the name of a domain */
     Status = RpcStringBindingComposeW(NULL, L"ncacn_np", Server, L"\\pipe\\netdfs", NULL, &StringBinding);
     HeapFree(GetProcessHeap(), 0, Server);
     if (Status != RPC_S_OK)
@@ -75,7 +166,7 @@ NetDfsAdd(
 
     if (ServerName == NULL || PathName == NULL)
         return ERROR_INVALID_PARAMETER;
-    Status = DfsBind(DfsEntryPath, &Binding);
+    Status = DfsBind(DfsEntryPath, DfsNameNamespace, &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsAdd(Binding, DfsEntryPath, ServerName, PathName, Comment, Flags));
@@ -111,7 +202,7 @@ NetDfsAddStdRoot(
 
     if (RootShare == NULL)
         return ERROR_INVALID_PARAMETER;
-    Status = DfsBind(ServerName, &Binding);
+    Status = DfsBind(ServerName, DfsNameServer, &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsAddStdRoot(Binding, ServerName, RootShare, Comment ? Comment : L"", Flags));
@@ -133,7 +224,7 @@ NetDfsAddStdRootForced(
 
     if (RootShare == NULL || Store == NULL)
         return ERROR_INVALID_PARAMETER;
-    Status = DfsBind(ServerName, &Binding);
+    Status = DfsBind(ServerName, DfsNameServer, &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsAddStdRootForced(Binding, ServerName, RootShare, Comment ? Comment : L"", Store));
@@ -157,6 +248,7 @@ NetDfsEnum(
     NET_API_STATUS Status;
     PWSTR Path = NULL;
     handle_t Binding;
+    BOOL Raised;
 
     if (Buffer == NULL || EntriesRead == NULL || ResumeHandle == NULL)
         return ERROR_INVALID_PARAMETER;
@@ -164,7 +256,8 @@ NetDfsEnum(
     *EntriesRead = 0;
     if (!DfsIsKnownLevel(Level) || Level == 7 || Level == 50 || Level == 100 || Level == 150)
         return ERROR_INVALID_LEVEL;
-    Status = DfsBind(DfsName, &Binding);
+    Status = DfsBind(DfsName, Level == 200 ? DfsNameDomain : Level == 300 ? DfsNameServer : DfsNameNamespace,
+                     &Binding);
     if (Status != NERR_Success)
         return Status;
 
@@ -184,13 +277,23 @@ NetDfsEnum(
     /* The containers of all levels have the same form */
     Info.Level = Level;
     Info.DfsInfoContainer.DfsInfo1Container = &Container;
-    DFS_CALL(Status, NetrDfsEnumEx(Binding, Path ? Path : DfsName, Level, PrefMaxLen, &Info, ResumeHandle));
-    if (Status == RPC_S_PROCNUM_OUT_OF_RANGE)
+    DFS_CALL_ANSWER(Status, Raised,
+                    NetrDfsEnumEx(Binding, Path ? Path : DfsName, Level, PrefMaxLen, &Info, ResumeHandle));
+    if (Raised && Status == RPC_S_PROCNUM_OUT_OF_RANGE)
     {
-        DFS_CALL(Status, NetrDfsEnum(Binding, Level, PrefMaxLen, &Info, ResumeHandle));
+        ZeroMemory(&Container, sizeof(Container));
+        Info.Level = Level;
+        Info.DfsInfoContainer.DfsInfo1Container = &Container;
+        DFS_CALL_ANSWER(Status, Raised, NetrDfsEnum(Binding, Level, PrefMaxLen, &Info, ResumeHandle));
     }
     RpcBindingFree(&Binding);
     HeapFree(GetProcessHeap(), 0, Path);
+    if (Raised)
+        return Status;
+
+    /* The server writes the level too. Entries of another one have other fields, they are not even freed. */
+    if (Info.Level != Level || Info.DfsInfoContainer.DfsInfo1Container != &Container)
+        return ERROR_INVALID_DATA;
 
     if (Status == NERR_Success)
         Status = DfsPackInfo(Level, Container.Buffer, Container.EntriesRead, Buffer);
@@ -228,7 +331,7 @@ NetDfsGetDcAddress(
     NET_API_STATUS Status;
     PWSTR Address = NULL;
     BOOLEAN Root = FALSE;
-    unsigned long Seconds = 0;
+    ULONG Seconds = 0;
     handle_t Binding;
     PVOID Copy;
     DWORD Size;
@@ -236,7 +339,7 @@ NetDfsGetDcAddress(
     if (DcIpAddress == NULL || IsRoot == NULL || Timeout == NULL)
         return ERROR_INVALID_PARAMETER;
     *DcIpAddress = NULL;
-    Status = DfsBind(ServerName, &Binding);
+    Status = DfsBind(ServerName, DfsNameServer, &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsGetDcAddress(Binding, ServerName, &Address, &Root, &Seconds));
@@ -290,17 +393,20 @@ NetDfsGetInfo(
     DFS_INFO_STRUCT Info = {0};
     NET_API_STATUS Status;
     handle_t Binding;
+    BOOL Raised;
 
     if (Buffer == NULL)
         return ERROR_INVALID_PARAMETER;
     *Buffer = NULL;
     if (!DfsIsKnownLevel(Level) || Level == 200 || Level == 300)
         return ERROR_INVALID_LEVEL;
-    Status = DfsBind(DfsEntryPath, &Binding);
+    Status = DfsBind(DfsEntryPath, DfsNameNamespace, &Binding);
     if (Status != NERR_Success)
         return Status;
-    DFS_CALL(Status, NetrDfsGetInfo(Binding, DfsEntryPath, ServerName, ShareName, Level, &Info));
+    DFS_CALL_ANSWER(Status, Raised, NetrDfsGetInfo(Binding, DfsEntryPath, ServerName, ShareName, Level, &Info));
     RpcBindingFree(&Binding);
+    if (Raised)
+        return Status;
     if (Status == NERR_Success)
         Status = DfsPackInfo(Level, Info.DfsInfo1, 1, Buffer);
     DfsFreeInfo(Level, Info.DfsInfo1, 1);
@@ -354,7 +460,7 @@ NetDfsManagerInitialize(
     NET_API_STATUS Status;
     handle_t Binding;
 
-    Status = DfsBind(ServerName, &Binding);
+    Status = DfsBind(ServerName, DfsNameServer, &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsManagerInitialize(Binding, ServerName, Flags));
@@ -378,7 +484,7 @@ NetDfsMove(
 
     if (NewPath == NULL)
         return ERROR_INVALID_PARAMETER;
-    Status = DfsBind(Path, &Binding);
+    Status = DfsBind(Path, DfsNameNamespace, &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsRename(Binding, Path, NewPath, Flags));
@@ -397,7 +503,7 @@ NetDfsRemove(
     NET_API_STATUS Status;
     handle_t Binding;
 
-    Status = DfsBind(DfsEntryPath, &Binding);
+    Status = DfsBind(DfsEntryPath, DfsNameNamespace, &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsRemove(Binding, DfsEntryPath, ServerName, ShareName));
@@ -445,7 +551,7 @@ NetDfsRemoveStdRoot(
 
     if (RootShare == NULL)
         return ERROR_INVALID_PARAMETER;
-    Status = DfsBind(ServerName, &Binding);
+    Status = DfsBind(ServerName, DfsNameServer, &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsRemoveStdRoot(Binding, ServerName, RootShare, Flags));
@@ -507,7 +613,7 @@ NetDfsSetInfo(
     if ((Level < 100 || Level > 107) && Level != 150)
         return ERROR_INVALID_LEVEL;
     Info.DfsInfo100 = (DFS_INFO_100 *)Buffer;
-    Status = DfsBind(DfsEntryPath, &Binding);
+    Status = DfsBind(DfsEntryPath, DfsNameNamespace, &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsSetInfo(Binding, DfsEntryPath, ServerName, ShareName, Level, &Info));
@@ -551,7 +657,8 @@ NetDfsAddRootTarget(
 
     if (pDfsPath == NULL || Flags != 0)
         return ERROR_INVALID_PARAMETER;
-    Status = DfsBind(pTargetPath ? pTargetPath : pDfsPath, &Binding);
+    Status = DfsBind(pTargetPath ? pTargetPath : pDfsPath, pTargetPath ? DfsNameServer : DfsNameNamespace,
+                     &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsAddRootTarget(Binding, pDfsPath, pTargetPath, MajorVersion, pComment,
@@ -573,7 +680,8 @@ NetDfsRemoveRootTarget(
 
     if (pDfsPath == NULL)
         return ERROR_INVALID_PARAMETER;
-    Status = DfsBind(pTargetPath ? pTargetPath : pDfsPath, &Binding);
+    Status = DfsBind(pTargetPath ? pTargetPath : pDfsPath, pTargetPath ? DfsNameServer : DfsNameNamespace,
+                     &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsRemoveRootTarget(Binding, pDfsPath, pTargetPath, Flags));
@@ -597,7 +705,8 @@ NetDfsGetSupportedNamespaceVersion(
     if (ppVersionInfo == NULL || (ULONG)Origin > DFS_NAMESPACE_VERSION_ORIGIN_DOMAIN)
         return ERROR_INVALID_PARAMETER;
     *ppVersionInfo = NULL;
-    Status = DfsBind(pName, &Binding);
+    Status = DfsBind(pName, Origin == DFS_NAMESPACE_VERSION_ORIGIN_DOMAIN ? DfsNameDomain : DfsNameServer,
+                     &Binding);
     if (Status != NERR_Success)
         return Status;
     DFS_CALL(Status, NetrDfsGetSupportedNamespaceVersion(Binding, Origin, pName, &Info));
