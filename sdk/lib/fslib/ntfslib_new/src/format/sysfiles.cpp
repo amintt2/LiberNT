@@ -618,6 +618,43 @@ FormatWriteBadClusRecord(_In_ PFormatContext Ctx)
     return FormatFlushRecord(Ctx, _BadClus);
 }
 
+/* Needs the checksum that FormatWriteUpCase takes of the table. */
+static NTSTATUS
+FormatWriteUpCaseRecord(_In_ PFormatContext Ctx)
+{
+    UpCaseInfo Info = {};
+    NTSTATUS Status;
+
+    Status = FormatBeginSystemFile(Ctx,
+                                   _UpCase,
+                                   L"$UpCase",
+                                   FR_IN_USE,
+                                   0,
+                                   Ctx->UpCaseClusters * Ctx->ClusterSize,
+                                   NTFS_UPCASE_SIZE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Info.Length = sizeof(Info);
+    Info.Crc = Ctx->UpCaseCrc;
+
+    if (!FormatAddNonResident(Ctx,
+                              TypeData,
+                              NULL,
+                              Ctx->UpCaseLcn,
+                              Ctx->UpCaseClusters,
+                              NTFS_UPCASE_SIZE,
+                              NTFS_UPCASE_SIZE,
+                              0,
+                              FALSE) ||
+        !FormatAddResident(Ctx, TypeData, L"$Info", &Info, sizeof(Info), 0))
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    return FormatFlushRecord(Ctx, _UpCase);
+}
+
 static void
 FormatWriteViewEntryHeader(_Out_ PUCHAR Entry,
                            _In_ USHORT DataOffset,
@@ -1198,6 +1235,7 @@ FormatWriteUpCase(_In_ PFormatContext Ctx)
         return STATUS_INSUFFICIENT_RESOURCES;
 
     FormatBuildUpCaseTable(Table);
+    Ctx->UpCaseCrc = FormatUpCaseCrc(Table);
 
     while (Written < NTFS_UPCASE_SIZE)
     {
@@ -1348,12 +1386,7 @@ FormatWriteMetadata(_In_ PFormatContext Ctx)
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Status = FormatWriteSimpleDataFile(Ctx,
-                                       _UpCase,
-                                       L"$UpCase",
-                                       Ctx->UpCaseLcn,
-                                       Ctx->UpCaseClusters,
-                                       NTFS_UPCASE_SIZE);
+    Status = FormatWriteUpCaseRecord(Ctx);
     if (!NT_SUCCESS(Status))
         return Status;
 
