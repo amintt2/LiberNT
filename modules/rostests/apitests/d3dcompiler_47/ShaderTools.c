@@ -106,14 +106,23 @@ CountLines(const char *Text)
     return Count;
 }
 
+static BOOL
+LineHasWord(const char *Line, const char *Word)
+{
+    const char *Found = strstr(Line, Word), *End = strchr(Line, '\n');
+
+    return Found && (!End || Found < End);
+}
+
 /* Disassembles executable instructions from First up to End, which is not included, with and without offsets.
-   Only the presence and the order of the offsets are checked, the digits around them are not documented. */
+   Instruction WordIndex must have Word in its line. Only the presence and the order of the offsets are checked,
+   the digits around them are not documented. */
 static void
-Test_Region(const BYTE *Code, SIZE_T Size, const SIZE_T *Offsets, SIZE_T First, SIZE_T End, const char *LastWord)
+Test_Region(const BYTE *Code, SIZE_T Size, const SIZE_T *Offsets, SIZE_T First, SIZE_T End, SIZE_T WordIndex, const char *Word)
 {
     ID3DBlob *Text = NULL, *Plain = NULL;
-    const char *Position, *Next;
-    SIZE_T Finish = 0, Index;
+    const char *Position, *Next, *PlainLine, *LineEnd, *PlainEnd;
+    SIZE_T Finish = 0, Index, Line;
     char Number[16];
     HRESULT hr;
 
@@ -134,7 +143,9 @@ Test_Region(const BYTE *Code, SIZE_T Size, const SIZE_T *Offsets, SIZE_T First, 
         /* The comment, the version and a line for every instruction */
         ok(CountLines(Position) == 2 + End - First, "%lu lines for %Iu instructions in %s\n",
            CountLines(Position), End - First, Position);
-        ok(strstr(Position, LastWord) != NULL, "no %s in %s\n", LastWord, Position);
+        for (Next = Position, Line = 0; Next && Line < 2 + WordIndex - First; Line++)
+            Next = (Next = strchr(Next, '\n')) ? Next + 1 : NULL;
+        ok(Next && LineHasWord(Next, Word), "no %s in line %Iu of %s\n", Word, Line, Position);
         for (Index = First; Index < End; Index++)
         {
             sprintf(Number, "%08X", (UINT)Offsets[Index]);
@@ -154,9 +165,23 @@ Test_Region(const BYTE *Code, SIZE_T Size, const SIZE_T *Offsets, SIZE_T First, 
             Next = strstr(Position, Number);
             ok(Next != NULL, "offset %s is not in %s\n", Number, Position);
             if (Next)
+            {
                 Position = Next + strlen(Number);
+                ok(Index != WordIndex || LineHasWord(Position, Word), "no %s in the line of %s: %s\n", Word, Number, Position);
+            }
         }
-        ok(strstr(Position, LastWord) != NULL, "no %s after the last offset: %s\n", LastWord, Position);
+        /* Apart from the offsets both texts are the same. */
+        Position = ID3D10Blob_GetBufferPointer(Text);
+        PlainLine = Plain ? ID3D10Blob_GetBufferPointer(Plain) : NULL;
+        for (Line = 0; PlainLine && (LineEnd = strchr(Position, '\n')) && (PlainEnd = strchr(PlainLine, '\n')); Line++)
+        {
+            ok(LineEnd - Position >= PlainEnd - PlainLine &&
+               !memcmp(LineEnd - (PlainEnd - PlainLine), PlainLine, PlainEnd - PlainLine),
+               "line %Iu is %.*s, without offsets %.*s\n", Line, (int)(LineEnd - Position), Position,
+               (int)(PlainEnd - PlainLine), PlainLine);
+            Position = LineEnd + 1;
+            PlainLine = PlainEnd + 1;
+        }
         if (First)
         {
             sprintf(Number, "%08X", (UINT)Offsets[First - 1]);
@@ -174,7 +199,8 @@ Test_ConditionalRegions(ID3DBlob *Shader)
 {
     const BYTE *Code = ID3D10Blob_GetBufferPointer(Shader);
     SIZE_T Size = ID3D10Blob_GetBufferSize(Shader);
-    SIZE_T Offsets[64], Count = 0, If = 0, Else = 0, EndIf = 0, Index;
+    const SIZE_T Missing = ~(SIZE_T)0;
+    SIZE_T Offsets[64], Count = 0, If = Missing, Else = Missing, EndIf = Missing, Index;
     UINT Token;
     HRESULT hr;
 
@@ -192,16 +218,20 @@ Test_ConditionalRegions(ID3DBlob *Shader)
             case 0x15: EndIf = Index; break;
         }
     }
-    ok(If < Else && Else < EndIf && EndIf < Count, "the blocks are at %Iu, %Iu, %Iu of %Iu\n", If, Else, EndIf, Count);
+    ok(If != Missing && Else != Missing && EndIf != Missing, "no conditional: %Iu, %Iu, %Iu\n", If, Else, EndIf);
+    if (If == Missing || Else == Missing || EndIf == Missing)
+        return;
+    ok(If < Else && Else < EndIf, "the blocks are at %Iu, %Iu, %Iu of %Iu\n", If, Else, EndIf, Count);
     if (If >= Else || Else >= EndIf)
         return;
 
-    Test_Region(Code, Size, Offsets, If, EndIf + 1, "endif");
-    Test_Region(Code, Size, Offsets, If, Else, "if");
-    Test_Region(Code, Size, Offsets, Else, EndIf + 1, "endif");
-    Test_Region(Code, Size, Offsets, EndIf, EndIf + 1, "endif");
-    Test_Region(Code, Size, Offsets, EndIf, Count, "ret");
-    Test_Region(Code, Size, Offsets, 0, Count, "ret");
+    Test_Region(Code, Size, Offsets, If, EndIf + 1, EndIf, "endif");
+    Test_Region(Code, Size, Offsets, If, If + 1, If, "if");
+    Test_Region(Code, Size, Offsets, If, Else, If, "if");
+    Test_Region(Code, Size, Offsets, Else, EndIf + 1, Else, "else");
+    Test_Region(Code, Size, Offsets, EndIf, EndIf + 1, EndIf, "endif");
+    Test_Region(Code, Size, Offsets, EndIf, Count, Count - 1, "ret");
+    Test_Region(Code, Size, Offsets, 0, Count, Else, "else");
 }
 
 static void
@@ -261,7 +291,7 @@ Test_Instructions(ID3DBlob *Shader)
     }
 
     if (Executable > 1)
-        Test_Region(Code, Size, Offsets, Executable / 2, Executable, "ret");
+        Test_Region(Code, Size, Offsets, Executable / 2, Executable, Executable - 1, "ret");
 
     hr = pD3DDisassembleRegion(Code, Size, 0, NULL, Offsets[0] + 1, 1, NULL, &Text);
     ok(FAILED(hr), "a region in the middle of an instruction: %#lx\n", hr);
