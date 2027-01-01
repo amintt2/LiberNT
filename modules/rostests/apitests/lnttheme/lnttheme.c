@@ -4921,8 +4921,12 @@ CompareWithReference(char *Text, const char *const *Reference, PCSTR What, PCSTR
         {
             if (Differences++ < 10)
                 ok(0, "%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
-            else
-                trace("%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
+            else if (winetest_debug > 0)
+            {
+                winetest_print_lock();
+                winetest_print_location("%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
+                winetest_print_unlock();
+            }
         }
         Index++;
     }
