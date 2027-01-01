@@ -418,16 +418,10 @@ Status InstallerService::DownloadTo(const PackageRecord &package, const Installe
 
 Status InstallerService::Execute(const std::wstring &commandLine, const std::wstring &workingDirectory, DWORD &exitCode) const
 {
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
-    mutableCommand.push_back(L'\0');
-    if (!CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, FALSE, 0, nullptr, workingDirectory.empty() ? nullptr : workingDirectory.c_str(), &startup, &process))
-    {
-        const DWORD error = GetLastError();
-        return Status::Fail(error, "cannot launch installer: " + WindowsErrorMessage(error));
-    }
+    const Status status = StartProgram(commandLine, workingDirectory, process);
+    if (!status)
+        return Status::Fail(status.code, "cannot launch installer: " + status.message);
     CloseHandle(process.hThread);
     const DWORD waitResult = WaitForSingleObject(process.hProcess, INFINITE);
     if (waitResult != WAIT_OBJECT_0 || !GetExitCodeProcess(process.hProcess, &exitCode))

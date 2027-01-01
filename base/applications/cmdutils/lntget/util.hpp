@@ -31,6 +31,9 @@ Status AtomicReplaceFile(const std::wstring &source, const std::wstring &destina
 Status ReadFileBytes(const std::wstring &path, std::vector<uint8_t> &bytes,
                      std::size_t maximumSize = static_cast<std::size_t>(-1));
 Status WriteFileBytes(const std::wstring &path, const std::vector<uint8_t> &bytes);
+/* The only way that lntget starts a program. One without a folder is a program of Windows or none. */
+Status CompleteCommandLine(const std::wstring &commandLine, std::wstring &complete);
+Status StartProgram(const std::wstring &commandLine, const std::wstring &workingDirectory, PROCESS_INFORMATION &process);
 std::string WindowsErrorMessage(DWORD error);
 std::string HexLower(const uint8_t *data, std::size_t size);
 bool ParseHex256(const std::string &text, uint8_t (&value)[32]);
