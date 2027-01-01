@@ -2,10 +2,6 @@
 
 > [English](../../README.md) | [中文](../zh-CN/README.md) | [Français](../fr-FR/README.md) | [Español](../es-ES/README.md) | [日本語](../ja-JP/README.md) | **العربية** | [Українська](../uk-UA/README.md)
 
-<p align="center">
-  <img src="../../media/graphics/branding/libernt-banner.png" width="480" alt="LiberNT">
-</p>
-
 > [!IMPORTANT]
 > نظام LiberNT قيد التطوير النشط. النسخ المتوفرة في صفحة [Releases](https://github.com/LiberNT/LiberNT/releases) هي إصدارات تجريبية من نوع Debug مخصصة للاختبار: شغّلها في آلة افتراضية أو على جهاز احتياطي، وليس على حاسوب تعتمد عليه.
 
@@ -40,14 +36,6 @@
     <img src="https://img.shields.io/badge/Sponsor-LiberNT-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor LiberNT">
   </a>
 </p>
-
----
-
-<p align="center">
-  <img width="1000" alt="سطح مكتب LiberNT على arm64" src="../../media/graphics/screenshots/libernt-desktop-arm64.png">
-</p>
-
-<p align="center"><sub>سطح مكتب LiberNT على arm64، من النسخة nt10.0-043-2555 في QEMU</sub></p>
 
 ---
 

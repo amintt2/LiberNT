@@ -1,9 +1,5 @@
 > **English** | [中文](translations/zh-CN/README.md) | [Français](translations/fr-FR/README.md) | [Español](translations/es-ES/README.md) | [日本語](translations/ja-JP/README.md) | [العربية](translations/ar-MA/README.md) | [Українська](translations/uk-UA/README.md)
 
-<p align="center">
-  <img src="media/graphics/branding/libernt-banner.png" width="480" alt="LiberNT">
-</p>
-
 > [!IMPORTANT]
 > LiberNT is in active development. The builds on the [LiberNT download](https://libernt.com/download) and [Releases](https://github.com/LiberNT/LiberNT/releases) page are pre-releases for testing: run them in a virtual machine or on spare hardware, not on a computer you depend on.
 
@@ -38,14 +34,6 @@
     <img src="https://img.shields.io/badge/Sponsor-LiberNT-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor LiberNT">
   </a>
 </p>
-
----
-
-<p align="center">
-  <img width="1000" alt="The LiberNT desktop on arm64" src="media/graphics/screenshots/libernt-desktop-arm64.png">
-</p>
-
-<p align="center"><sub>The LiberNT desktop on arm64, from build nt10.0-043-2555 in QEMU</sub></p>
 
 ---
 
@@ -270,7 +258,7 @@ LiberNT/
 ├── dll/             # User-mode DLLs, including ntdll and the Win32 libraries
 ├── drivers/         # Kernel-mode drivers: buses, storage, file systems, network, input and more
 ├── hal/             # Hardware abstraction layers for x86, Arm, Arm64, PowerPC and RISC-V
-├── media/           # Fonts, themes, INF files, sounds and branding
+├── media/           # Fonts, themes, INF files and sounds
 ├── modules/         # Optional applications, tests and wallpapers
 ├── ntos/            # The NT kernel and executive
 ├── sdk/             # Headers, libraries and build tools
@@ -318,7 +306,7 @@ LiberNT is licensed under the [GNU GPL 3.0](COPYING). Code inherited from other 
 
 The changes made in LiberNT are Copyright © 2026 the LiberNT contributors. Inherited and third-party code keeps the copyright notices of its authors. See [CREDITS.md](CREDITS.md).
 
-The GPL covers the code, not the brand. LiberNT™ and the LiberNT logo are the project's marks, and the artwork in `media/graphics/branding` is copyright its author, all rights reserved. [TRADEMARK.md](TRADEMARK.md) says what you may do with them without asking: refer to the project, redistribute an official build unchanged, link to us. A modified build needs its own name.
+The GPL covers the code, not the brand. LiberNT™ and the LiberNT logo are the project's marks. [TRADEMARK.md](TRADEMARK.md) says what you may do with them without asking: refer to the project, redistribute an official build unchanged, link to us. A modified build needs its own name.
 
 LiberNT is an independent project. It is not affiliated with, endorsed by or sponsored by Microsoft. Windows® is a registered trademark of Microsoft Corporation.
 

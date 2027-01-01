@@ -2,7 +2,6 @@
   "own": [
     "media/sounds",
     "media/LICENSES.md",
-    "media/graphics/screenshots",
     "media/graphics/start-button",
     "media/graphics/draw-placeholders.py",
     "dll/win32/explorerframe/res/toolbar",
@@ -2622,20 +2621,27 @@
       "status": "ok"
     },
     {
-      "name": "LiberNT logo, mark and banner",
+      "name": "Old logo pictures of LiberNT and ReactOS",
       "paths": [
-        "media/graphics/branding",
-        "bootloader/gui/assets/logo.rgba",
-        "ntos/inbv/inbvgop.c",
-        "base/applications/dxdiag/d3dmark.c"
+        "dll/cpl/sysdm/resources/reactos-banner.svg",
+        "dll/cpl/sysdm/resources/rosbitmap.bmp",
+        "dll/cpl/sysdm/resources/rosbitmap_mask.bmp",
+        "base/system/userinit/res/rosbitmap.bmp",
+        "base/system/userinit/res/rosbitmap_mask.bmp",
+        "base/system/logonui/res/123.bmp",
+        "base/setup/libernt/res/watermark.bmp",
+        "dll/win32/shell32/res/bitmaps/aboutbanner.bmp",
+        "dll/win32/syssetup/resources/reactos.bmp",
+        "ntos/inbv/resources/logo.bmp",
+        "ntos/inbv/resources/reactos_logo.bmp"
       ],
-      "origin": "LiberNT",
+      "origin": "LiberNT, ReactOS",
       "version": "not recorded",
       "license": "all rights reserved, brand policy in TRADEMARK.md",
-      "image": "yes",
+      "image": "no",
       "source": "no",
       "status": "blocked",
-      "note": "Allowed in an unchanged official build only. A changed build that is given to others needs another name and logo, or written permission. inbvgop.c draws the mark as the boot spinner and d3dmark.c in the Direct3D test."
+      "note": "The build draws the name in their place (sdk/tools/brandlogo.py), so no image has them. The source tree still does: delete them before the source is given to others."
     },
     {
       "name": "LntGet artwork",
