@@ -612,7 +612,7 @@ RPC_STATUS RPCRT4_AnswerDeferredCall(RpcDeferredCall *call, RPC_MESSAGE *msg, RP
 
 static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *hdr, RPC_MESSAGE *msg)
 {
-  RPC_STATUS status;
+  RPC_STATUS status = RPC_S_OK;
   RpcPktHdr *response = NULL;
   RpcServerInterface* sif;
   RPC_DISPATCH_FUNCTION func;
