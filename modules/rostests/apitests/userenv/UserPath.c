@@ -35,6 +35,17 @@ static void Test_DefaultPath(void)
     ok(!wcscmp(Value, L"%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps;"), "value %ls\n", Value);
 }
 
+static void Test_DefaultFolder(void)
+{
+    WCHAR Path[MAX_PATH];
+    DWORD Attributes;
+
+    ExpandEnvironmentStringsW(L"%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps", Path, _countof(Path));
+    Attributes = GetFileAttributesW(Path);
+    ok(Attributes != INVALID_FILE_ATTRIBUTES && (Attributes & FILE_ATTRIBUTE_DIRECTORY),
+       "%ls has the attributes 0x%lx, error %lu\n", Path, Attributes, GetLastError());
+}
+
 static BOOL GetPath(HANDLE Token, PWSTR Buffer, SIZE_T Length)
 {
     PVOID Environment = NULL;
@@ -206,6 +217,7 @@ START_TEST(UserPath)
     HANDLE Token;
 
     Test_DefaultPath();
+    Test_DefaultFolder();
 
     Ret = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &Token);
     ok(Ret, "error %lu\n", GetLastError());
