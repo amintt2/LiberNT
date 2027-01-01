@@ -57,7 +57,7 @@ static int Child(VOID)
     Process.DbgChannelLevel[DbgChUserDesktop] = TRACE_LEVEL;
     Callers = mmap(NULL, getpagesize(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     Callers->Length = sizeof(*Callers);
-    Status = IntCreateDesktop(&Desktop, Callers, UserMode, NULL, NULL, 0, 0x1ff);
+    Status = IntCreateDesktop(&Desktop, Callers, UserMode, NULL, NULL, 0, 0x1ff, 0);
     if (Status != STATUS_SUCCESS || Desktop != (HDESK)0x44)
         return 2;
     return (Thread.TIF_flags & TIF_DISABLEHOOKS) ? 3 : 0;

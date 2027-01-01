@@ -13,6 +13,8 @@ static DESKTOP Default, ServiceDesktop;
 static THREADINFO Thread;
 static WND Desktop, GpuOutput;
 static int Released;
+static SERVERINFO ServerInfo;
+PSERVERINFO gpsi = &ServerInfo;
 
 PWINSTATION_OBJECT UserGetDisplayInputWindowStation(VOID)
 {
@@ -44,6 +46,8 @@ PSURFACE IntCompositionGetRedirectSurface(PWND Wnd) { return NULL; }
 VOID IntNotifyWinEvent(DWORD Event, PWND pWnd, LONG idObject, LONG idChild, DWORD flags) {}
 VOID IntUpdatePaintCountVisibility(PWND Window, BOOL Visible) {}
 BOOL IntIsTrayWindow(PWND Window) { return FALSE; }
+HWND FASTCALL IntGetCaptureWindow(VOID) { return NULL; }
+PWND FASTCALL ValidateHwndNoErr(HWND Window) { return NULL; }
 
 static int Shown(PWND Window)
 {

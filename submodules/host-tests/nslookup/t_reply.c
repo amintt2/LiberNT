@@ -41,21 +41,21 @@ static char output[0x20000];
 static UCHAR random_byte = 0x40;
 static int random_fails, sends, local_port, binds, ports_in_use;
 static DWORD ticks, tick_step;
-int host_error;
+static int host_error;
 
-BOOL RtlGenRandom(PVOID data, ULONG length)
+BOOLEAN WINAPI RtlGenRandom(PVOID data, ULONG length)
 {
     if (random_fails) return FALSE;
     memset(data, random_byte++, length);
     return TRUE;
 }
 
-DWORD GetTickCount(void)
+DWORD WINAPI GetTickCount(void)
 {
     return ticks += tick_step;
 }
 
-int host_bind(SOCKET s, const SOCKADDR *address, int length)
+int WSAAPI bind(SOCKET s, const struct sockaddr *address, int length)
 {
     binds++;
     if (ports_in_use-- > 0) return SOCKET_ERROR;
@@ -65,10 +65,9 @@ int host_bind(SOCKET s, const SOCKADDR *address, int length)
 
 int WSAAPI WSAStartup(WORD version, LPWSADATA data) { return 0; }
 int WSAAPI WSACleanup(void) { return 0; }
-int WSAAPI WSAGetLastError(void) { return WSAETIMEDOUT; }
+int WSAAPI WSAGetLastError(void) { return host_error; }
 SOCKET WSAAPI socket(int family, int type, int protocol) { return 3; }
 int WSAAPI closesocket(SOCKET s) { return 0; }
-int WSAAPI bind(SOCKET s, const struct sockaddr *address, int length) { return 0; }
 int WSAAPI setsockopt(SOCKET s, int level, int option, const char *value, int length) { return 0; }
 
 int WSAAPI

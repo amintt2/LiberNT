@@ -33,9 +33,22 @@ Check(ULONG Installed, BOOL Published, BOOL Expected)
     if (Installed)
     {
         StringCchPrintfW(Build, ARRAYSIZE(Build), L"&build=%lu&", Installed);
-        HOST_CHECK(wcsstr(RequestedUrl, Build) != NULL);
+        HOST_CHECK(wcsstr(RequestedUrl, Build) != NULL && wcsstr(RequestedUrl, Feed) == RequestedUrl);
         HOST_CHECK(Info.Build == 57 && Info.Size == 1 && !wcscmp(Info.TagName, L"test"));
     }
+}
+
+/* Nobody is asked, and what an earlier check found is forgotten */
+static void
+CheckWithoutFeed(void)
+{
+    UPDATE_INFO Info = { .Available = TRUE, .Staged = TRUE, .TagId = 42 };
+
+    Feed = NULL;
+    LocalBuild = 56;
+    Requests = Writes = 0;
+    HOST_CHECK(CheckForUpdate(&Info) == ERROR_NOT_SUPPORTED);
+    HOST_CHECK(!Info.Available && !Info.Staged && !Info.TagId && !Requests && !Writes);
 }
 
 int main(void)
@@ -45,5 +58,6 @@ int main(void)
     Check(57, TRUE, FALSE);
     Check(58, TRUE, FALSE);
     Check(56, FALSE, FALSE);
+    CheckWithoutFeed();
     return HOST_CHECK_DONE();
 }

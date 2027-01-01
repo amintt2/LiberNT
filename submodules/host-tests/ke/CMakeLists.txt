@@ -105,6 +105,7 @@ host_c_test(NAME ke.bugcheck_freeze_failure SOURCE t_bugcheck_freeze_failure.c C
 host_c_test(NAME ke.apc_delivery_order SOURCE t_apc_delivery_order.c COMPONENT ntoskrnl ARCH arm64)
 add_test(NAME ke.apc_delivery_order_control COMMAND ke_apc_delivery_order lose-interrupts)
 set_tests_properties(ke.apc_delivery_order_control PROPERTIES WILL_FAIL TRUE)
+host_c_test(NAME ke.special_user_apc SOURCE t_special_user_apc.c COMPONENT ntoskrnl ARCH amd64)
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     find_program(KE_ARM64_CLANG NAMES clang)

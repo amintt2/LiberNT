@@ -79,6 +79,9 @@ add_custom_target(host_tests_pci_tables DEPENDS ${LIBERNT_BINARY_DIR}/hal/arch/c
     ${LIBERNT_BINARY_DIR}/hal/arch/common/pci_vendors.h)
 add_dependencies(host_tests_build host_tests_pci_tables)
 
+add_custom_target(host_tests_netapi32_headers DEPENDS ${LIBERNT_BINARY_DIR}/dll/win32/netapi32/netdfs_c.h)
+add_dependencies(host_tests_build host_tests_netapi32_headers)
+
 if(TARGET dnsapi_dnsrslvr_c_header)
     add_dependencies(host_tests_build dnsapi_dnsrslvr_c_header)
 endif()
@@ -117,6 +120,10 @@ endif()
 
 if(TARGET advapi32_rpc_headers)
     add_dependencies(host_tests_build advapi32_rpc_headers)
+endif()
+
+if(TARGET xdk)
+    add_dependencies(host_tests_build xdk)
 endif()
 
 if(TARGET reactos_idls)

@@ -19,8 +19,11 @@ static FILE_OBJECT Socket;
 static AFD_FCB Fcb;
 static PKSTART_ROUTINE ThreadRoutine;
 static PVOID ThreadContext;
-static UCHAR Sent[16];
+static UCHAR Sent[64];
 static ULONG SentBytes, Sends, FailAt;
+/* What one send may consist of and how much of it the socket takes */
+static ULONG MaximumBuffers = 1, Room = MAXULONG;
+static BOOLEAN CountOnly;
 
 PDEVICE_OBJECT NTAPI IoGetRelatedDeviceObject(PFILE_OBJECT FileObject) { return &Device; }
 VOID PollReeval(PAFD_DEVICE_EXTENSION DeviceExt, PFILE_OBJECT FileObject) { }
@@ -69,21 +72,29 @@ Send(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
     PAFD_SEND_INFO Info = Stack->Parameters.DeviceIoControl.Type3InputBuffer;
     NTSTATUS Status = STATUS_SUCCESS;
+    ULONG Index, Length, Left = Room;
 
     HOST_CHECK(Stack->FileObject == &Socket && Irp->RequestorMode == KernelMode);
     HOST_CHECK(Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SEND);
-    HOST_CHECK(Stack->Parameters.DeviceIoControl.InputBufferLength == sizeof(*Info) && Info->BufferCount == 1);
-    HOST_CHECK(SentBytes + Info->BufferArray[0].len <= sizeof(Sent));
+    HOST_CHECK(Stack->Parameters.DeviceIoControl.InputBufferLength == sizeof(*Info));
+    HOST_CHECK(Info->BufferCount && Info->BufferCount <= MaximumBuffers);
     Irp->IoStatus.Information = 0;
     if (++Sends == FailAt)
     {
         Status = STATUS_UNSUCCESSFUL;
     }
-    else
+    else for (Index = 0; Index < Info->BufferCount && Left; Index++)
     {
-        memcpy(Sent + SentBytes, Info->BufferArray[0].buf, Info->BufferArray[0].len);
-        SentBytes += Info->BufferArray[0].len;
-        Irp->IoStatus.Information = Info->BufferArray[0].len;
+        Length = min(Info->BufferArray[Index].len, Left);
+        HOST_CHECK(Length);
+        if (!CountOnly)
+        {
+            HOST_CHECK(SentBytes + Length <= sizeof(Sent));
+            memcpy(Sent + SentBytes, Info->BufferArray[Index].buf, Length);
+        }
+        SentBytes += Length;
+        Left -= Length;
+        Irp->IoStatus.Information += Length;
     }
     Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -103,6 +114,7 @@ OpenSocket(BOOLEAN Connectionless)
     SentBytes = Sends = 0;
 }
 
+/* A refused request starts no thread */
 static IO_STATUS_BLOCK
 Transmit(NTSTATUS (NTAPI *Request)(PDEVICE_OBJECT, PIRP, PIO_STACK_LOCATION), PVOID Info, ULONG Length)
 {
@@ -111,7 +123,9 @@ Transmit(NTSTATUS (NTAPI *Request)(PDEVICE_OBJECT, PIRP, PIO_STACK_LOCATION), PV
     IO_STATUS_BLOCK Iosb = {{0}};
     PIO_STACK_LOCATION Stack;
     PIRP Irp = IoAllocateIrp(1, FALSE);
+    NTSTATUS Status;
 
+    ThreadRoutine = NULL;
     IoSetNextIrpStackLocation(Irp);
     Stack = IoGetCurrentIrpStackLocation(Irp);
     Stack->FileObject = &Socket;
@@ -119,9 +133,13 @@ Transmit(NTSTATUS (NTAPI *Request)(PDEVICE_OBJECT, PIRP, PIO_STACK_LOCATION), PV
     Irp->AssociatedIrp.SystemBuffer = Info;
     Irp->RequestorMode = UserMode;
     Irp->UserIosb = &Iosb;
-    HOST_CHECK(Request(&Device, Irp, Stack) == STATUS_PENDING);
-    HOST_CHECK(HostCompletedIrps == Completed);
-    ThreadRoutine(ThreadContext);
+    Status = Request(&Device, Irp, Stack);
+    HOST_CHECK((Status == STATUS_PENDING) == (ThreadRoutine != NULL));
+    HOST_CHECK(HostCompletedIrps == Completed + !ThreadRoutine);
+    if (ThreadRoutine)
+        ThreadRoutine(ThreadContext);
+    else
+        HOST_CHECK(Iosb.Status == Status);
     HOST_CHECK(HostCompletedIrps == Completed + 1);
     IoFreeIrp(Irp);
     HOST_CHECK(HostObjectReferences == References && HostPoolAllocations - HostPoolFrees == Memory);

@@ -12,6 +12,7 @@ host_c_test(NAME afd.send_window_lifetime SOURCE afd/sendwindow-test.c COMPONENT
     LIBS -fsanitize=address)
 host_c_test(NAME afd.packet_completion_bytes SOURCE afd/packets-test.c COMPONENT afd)
 host_c_test(NAME afd.transmit_position SOURCE afd/position-test.c COMPONENT afd)
+host_c_test(NAME afd.transmit_file_sends SOURCE afd/transmit-file-test.c COMPONENT afd)
 host_c_test(NAME afd.fast_send SOURCE afd/fast-send-test.c COMPONENT afd)
 
 host_c_test(NAME tcpip.udp_receive_queue SOURCE t_udpqueue.c)

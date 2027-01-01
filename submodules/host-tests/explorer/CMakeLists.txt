@@ -10,12 +10,11 @@ set(atl INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/include ${LIBERNT_HOST_SOURCE_ROOT}
 
 foreach(Name traywnd_nccalcsize display_work_area plasma_shadow_teardown trayclock_minute plasma_date taskbar_shared_edge)
     host_c_test(NAME explorer.${Name} SOURCE t_${Name}.cpp COMPONENT explorer ${atl} OPTIONS -fno-access-control)
+endforeach()
 host_c_test(NAME explorer.hidden_taskbar_monitor SOURCE t_hidden_taskbar_monitor.cpp COMPONENT explorer
             INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/include ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/atl
             DEFINES _ATL_NO_EXCEPTIONS
             OPTIONS -fno-access-control)
-
-endforeach()
 host_c_test(NAME explorer.full_screen_taskbars SOURCE t_full_screen_taskbars.cpp SOURCES fullscreendesktop.cpp
     COMPONENT explorer DEFINES _ATL_NO_EXCEPTIONS OPTIONS -fno-access-control
     INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/include ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/atl
@@ -83,5 +82,4 @@ target_include_directories(explorer_version_string PRIVATE "${CMAKE_CURRENT_BINA
 target_compile_options(explorer_version_string PRIVATE -Wall -Wextra -Werror -fshort-wchar)
 add_test(NAME explorer.version_string COMMAND explorer_version_string)
 
-host_c_test(NAME explorer.zone_mark SOURCE t_zone_mark.c
-    DEFINES __u_char_defined _SYS_SELECT_H __timeval_defined)
+host_c_test(NAME explorer.zone_mark SOURCE t_zone_mark.c)
