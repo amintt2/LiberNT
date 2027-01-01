@@ -19,6 +19,7 @@ extern void func_SecureFailure(void);
 extern void func_TimeFromSystemTime(void);
 extern void func_UpgradeUnconnected(void);
 extern void func_WinHttpOpen(void);
+extern void func_ExtendedHeaders(void);
 
 const struct test winetest_testlist[] =
 {
@@ -39,6 +40,7 @@ const struct test winetest_testlist[] =
     { "TimeFromSystemTime", func_TimeFromSystemTime },
     { "UpgradeUnconnected", func_UpgradeUnconnected },
     { "WinHttpOpen", func_WinHttpOpen },
+    { "ExtendedHeaders", func_ExtendedHeaders },
 
     { 0, 0 }
 };

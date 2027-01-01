@@ -263,6 +263,10 @@ struct request
     struct netconn_stream netconn_stream;
     struct header *headers;
     DWORD num_headers;
+#ifdef __LIBERNT__
+    struct header *trailers;
+    DWORD num_trailers;
+#endif
     struct authinfo *authinfo;
     struct authinfo *proxy_authinfo;
     struct queue queue;
@@ -482,6 +486,9 @@ void destroy_data_stream( struct data_stream * );
 
 void release_host( struct hostdata * );
 DWORD process_header( struct request *, const WCHAR *, const WCHAR *, DWORD, BOOL );
+#ifdef __LIBERNT__
+void clear_trailers( struct request * );
+#endif
 
 extern HRESULT WinHttpRequest_create( void ** );
 void release_typelib( void );
