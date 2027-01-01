@@ -30,9 +30,6 @@ Nothing in the repository shows that these parts may be given to others.
 | Part | Path | In the image | Why |
 | --- | --- | --- | --- |
 | Ellipse and arc routines of App (GraphApp) | `subsystems/win/win32k/gdi/ntgdi/drawing.c` | yes | The licence allows a compiled program to be distributed, but says "You may not sell this software package". The GPL of win32k does not allow such a condition. |
-| Explorer toolbar icons | `media/graphics/explorer-toolbar`, `dll/win32/explorerframe/res/toolbar` | yes | Generated pictures. The account and the terms that applied are not recorded. |
-| Font: Fixedsys Excelsior | `media/fonts/FSEX301*.ttf`, `media/fonts/doc/Fixedsys` | yes | The author only writes that the font is free. Wikipedia says it "appears" to be public domain. There is no licence text. |
-| Licence terms of the Visual C++ runtime | `base/setup/libernt/terms` | yes | Only the text of the terms, which setup shows before it downloads the runtime from Microsoft. Nobody recorded a permission to copy the text. |
 | LntGet artwork | `base/applications/cmdutils/lntget/res/lntget.png`, `base/applications/cmdutils/lntget/res/ICON-SOURCE.txt` | no | Not in the image: the program has a Papirus icon now. The picture is still in the public repository. |
 | Raspberry Pi 5 test music | `base/applications/cmdutils/rpi5audiotest` | no | No build file uses it, but it is in the public repository without author or licence. |
 | Wallpaper: Blue Horizon | `modules/wallpapers/BlueHorizon.png` | yes | The default background. It has no author, source or licence on record, and modules/wallpapers/LICENSE.txt does not name it. |
@@ -86,7 +83,6 @@ The files below were built outside this repository. Each source is pinned by its
 | chmc and lzx_compress | `sdk/tools/hhpcomp` | https://sourceforge.net/projects/chmc/ | not recorded, imported 2015-08-11 | GPL-3.0-or-later | no | not needed | no |
 | ClassicOS icons | `media/graphics/user-folders/classicos` | https://github.com/ClassicOS-Themes/ClassicOS-2000-Icons | 6bcd68b781 | BSD-style, media | yes | yes: `third-party.txt` | no |
 | Code page tables | `media/nls/src`, `media/nls/LICENSE.icu-data` | https://github.com/unicode-org/icu-data | 6eac2f4d34 | Unicode-3.0 | yes | yes: `third-party.txt` | no |
-| Control Panel icons | `media/graphics/control-panel-icons` | not recorded (folder Control-Panel-Icons) | 2026-09-14 | not recorded | yes | **no** | no |
 | curl | `submodules/curl`, `base/applications/cmdutils/curl` | https://curl.se/ | 8.24.0 | curl | yes | yes: `system32/licenses/curl.txt` | no |
 | DirectX Shader Compiler (dxilconv) | `submodules/dxc`, `sdk/lib/3rdparty/dxc` | https://github.com/microsoft/DirectXShaderCompiler | 1.10.2605.37 | NCSA | yes | yes: `third-party.txt` | no |
 | DirectX-Headers and libdxg headers | `sdk/include/psdk/dxcore.h`, `sdk/include/psdk/dxcore_interface.h`, `sdk/include/psdk/d3dukmdt.h`, `sdk/include/psdk/d3dkmdt.h`, `sdk/include/ddk/d3dkmthk.h` | https://github.com/microsoft/DirectX-Headers, https://github.com/microsoft/libdxg | 461ef5138b and 045831e | MIT | yes | yes: `third-party.txt` | no |
