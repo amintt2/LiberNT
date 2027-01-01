@@ -133,11 +133,11 @@ FixtureUserBegin(FIXTURE_USER *User, PCWSTR Recent)
 static inline BOOL
 FixtureNukeOnDelete(const FIXTURE_USER *User, PCWSTR Path, DWORD Nuke)
 {
-    WCHAR Volume[MAX_PATH], Key[128];
+    WCHAR Drive[] = { Path[0], L':', L'\\', UNICODE_NULL }, Key[128];
     DWORD Serial;
 
-    return User->Key && GetVolumePathNameW(Path, Volume, MAX_PATH) &&
-           GetVolumeInformationW(Volume, NULL, 0, &Serial, NULL, NULL, NULL, 0) &&
+    return User->Key && Path[0] && Path[1] == L':' &&
+           GetVolumeInformationW(Drive, NULL, 0, &Serial, NULL, NULL, NULL, 0) &&
            SUCCEEDED(StringCchPrintfW(Key, _countof(Key),
                                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\%04X-%04X",
                                       LOWORD(Serial), HIWORD(Serial))) &&
