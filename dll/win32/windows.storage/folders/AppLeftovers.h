@@ -7,10 +7,11 @@
 
 #pragma once
 
+/* Names compare as the file system compares them, in every alphabet */
 static inline WCHAR
 LeftoverFold(WCHAR Char)
 {
-    return Char >= L'A' && Char <= L'Z' ? (WCHAR)(Char + (L'a' - L'A')) : Char;
+    return RtlUpcaseUnicodeChar(Char);
 }
 
 static inline UINT
@@ -80,7 +81,7 @@ LeftoverPathValid(PCWSTR Path)
     WCHAR Name[MAX_PATH];
     UINT Position = 3, Length;
 
-    if (LeftoverFold(Path[0]) < L'a' || LeftoverFold(Path[0]) > L'z' || Path[1] != L':' || Path[2] != L'\\' || !Path[3])
+    if (LeftoverFold(Path[0]) < L'A' || LeftoverFold(Path[0]) > L'Z' || Path[1] != L':' || Path[2] != L'\\' || !Path[3])
         return FALSE;
     for (;;)
     {
@@ -129,22 +130,4 @@ LeftoverAllowed(PCWSTR Folder, const PCWSTR *Shared, UINT SharedCount, const PCW
             return FALSE;
     }
     return TRUE;
-}
-
-/* The folder carries the name of the program: "7-Zip" for "7-Zip 23.01 (x64)" */
-static inline BOOL
-LeftoverNamedAfter(PCWSTR Folder, PCWSTR Program)
-{
-    UINT End = LeftoverLength(Folder), Start = End, i;
-
-    while (Start && Folder[Start - 1] != L'\\')
-        Start--;
-    if (End - Start < 2)
-        return FALSE;
-    for (i = 0; i < End - Start; i++)
-    {
-        if (!Program[i] || LeftoverFold(Program[i]) != LeftoverFold(Folder[Start + i]))
-            return FALSE;
-    }
-    return !Program[i] || Program[i] == L' ';
 }

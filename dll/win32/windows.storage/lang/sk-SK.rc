@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "Aplikácia %s je odinštalovaná. Tieto priečinky stále existujú. Vyberte tie, ktoré sa majú presunúť do koša."
     IDS_APPS_RECYCLE "&Presunúť do koša"
     IDS_APPS_KEEP "&Ponechať všetko"
+    IDS_APPS_KEPT "Tieto priečinky neboli presunuté do koša. Nič v nich nebolo odstránené:\n%s"
     IDS_APPS_INSTALLER "%s je inštalátor alebo ho obsahuje. V počítači robí vlastné zmeny.\n\nOtvoriť?"
     IDS_APPS_PRESENT "Program s názvom %s už v aplikáciách je. Najprv ho odinštalujte."
     IDS_APPS_ADDFAILED "%s sa nepodarilo pridať."

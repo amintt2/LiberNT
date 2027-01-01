@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s on poistettu. Nämä kansiot ovat vielä jäljellä. Valitse roskakoriin siirrettävät."
     IDS_APPS_RECYCLE "&Siirrä roskakoriin"
     IDS_APPS_KEEP "&Säilytä kaikki"
+    IDS_APPS_KEPT "Näitä kansioita ei siirretty roskakoriin. Niistä ei poistettu mitään:\n%s"
     IDS_APPS_INSTALLER "%s on asennusohjelma tai sisältää sellaisen. Se tekee omia muutoksiaan tietokoneeseen.\n\nAvataanko se?"
     IDS_APPS_PRESENT "Ohjelma nimellä %s on jo sovelluksissa. Poista se ensin."
     IDS_APPS_ADDFAILED "Kohdetta %s ei voitu lisätä."

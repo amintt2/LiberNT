@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s er avinstallert. Disse mappene finnes fortsatt. Velg dem som skal flyttes til papirkurven."
     IDS_APPS_RECYCLE "&Flytt til papirkurven"
     IDS_APPS_KEEP "&Behold alt"
+    IDS_APPS_KEPT "Disse mappene ble ikke flyttet til papirkurven. Ingenting i dem er slettet:\n%s"
     IDS_APPS_INSTALLER "%s er eller inneholder et installasjonsprogram. Det gjør sine egne endringer på PC-en.\n\nVil du åpne det?"
     IDS_APPS_PRESENT "Et program med navnet til %s finnes allerede. Avinstaller det først."
     IDS_APPS_ADDFAILED "%s kunne ikke legges til."

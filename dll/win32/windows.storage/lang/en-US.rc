@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s is uninstalled. These folders are still there. Choose the ones to move to the Recycle Bin."
     IDS_APPS_RECYCLE "&Move to Recycle Bin"
     IDS_APPS_KEEP "&Keep everything"
+    IDS_APPS_KEPT "These folders were not moved to the Recycle Bin. Nothing in them was deleted:\n%s"
     IDS_APPS_INSTALLER "%s is an installer, or contains one. It makes its own changes to this PC.\n\nOpen it?"
     IDS_APPS_PRESENT "A program with the name of %s is already in Applications. Uninstall it first."
     IDS_APPS_ADDFAILED "%s could not be added."

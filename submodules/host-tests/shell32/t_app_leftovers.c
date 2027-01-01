@@ -9,6 +9,15 @@
 #include <windef.h>
 #include <winnt.h>
 
+/* The part of the upper case table that the test needs */
+static WCHAR
+RtlUpcaseUnicodeChar(WCHAR Char)
+{
+    if ((Char >= L'a' && Char <= L'z') || (Char >= 0xE0 && Char <= 0xFE && Char != 0xF7) || (Char >= 0x430 && Char <= 0x44F))
+        return Char - 0x20;
+    return Char;
+}
+
 #include "dll/win32/windows.storage/folders/AppLeftovers.h"
 
 static int Failures;
@@ -27,7 +36,7 @@ static const PCWSTR Closed[] =
 };
 static const PCWSTR Used[] =
 {
-    L"C:\\Program Files\\Vendor\\Other", L"D:\\Games\\chess\\chess.exe", L"C:\\Program Files\\Suite", L""
+    L"C:\\Program Files\\Vendor\\Other", L"D:\\Games\\chess\\chess.exe", L"C:\\Program Files\\Suite", L"", L"c:\\program files\\\x00e9t\x00e9\\a.exe", L"D:\\\x041f\x0440\x043e"
 };
 
 static const struct { PCWSTR Path; BOOL Allowed; } Folders[] =
@@ -62,6 +71,9 @@ static const struct { PCWSTR Path; BOOL Allowed; } Folders[] =
     { L"C:\\Program Files\\Vendor\\Other", FALSE },
     { L"C:\\Program Files\\Suite\\Alpha", FALSE },
     { L"D:\\Games", FALSE },
+    { L"C:\\Program Files\\\x00c9T\x00c9", FALSE },
+    { L"D:\\\x041f\x0420\x041e", FALSE },
+    { L"D:\\\x041f\x0420", TRUE },
     { L"D:\\Games\\chess", FALSE },
     { L"C:\\Program Files\\Alpha\\..\\Vendor", FALSE },
     { L"C:\\Program Files\\.", FALSE },
@@ -99,11 +111,6 @@ main(void)
     CHECK(!LeftoverNameValid(L"C:"));
     CHECK(!LeftoverNameValid(L"Alpha "));
     CHECK(!LeftoverNameValid(L"Alpha\n"));
-    CHECK(LeftoverNamedAfter(L"C:\\Program Files\\7-Zip", L"7-Zip 23.01 (x64)"));
-    CHECK(LeftoverNamedAfter(L"C:\\Program Files\\7-zip\\", L"7-Zip"));
-    CHECK(!LeftoverNamedAfter(L"C:\\Program Files\\7-Zip", L"7-Zipper"));
-    CHECK(!LeftoverNamedAfter(L"D:\\Games", L"Chess"));
-    CHECK(!LeftoverNamedAfter(L"D:\\", L"Chess"));
     CHECK(LeftoverSame(L"C:\\Alpha", L"c:\\alpha\\"));
     CHECK(!LeftoverSame(L"C:\\Alpha", L"C:\\Alpha\\Beta"));
     printf("%d failures\n", Failures);

@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s est désinstallé. Ces dossiers sont encore là. Choisissez ceux à mettre à la corbeille."
     IDS_APPS_RECYCLE "&Mettre à la corbeille"
     IDS_APPS_KEEP "&Tout garder"
+    IDS_APPS_KEPT "Ces dossiers n'ont pas été mis à la corbeille. Rien n'y a été supprimé :\n%s"
     IDS_APPS_INSTALLER "%s est un installeur, ou en contient un. Il fait ses propres changements sur ce PC.\n\nL'ouvrir ?"
     IDS_APPS_PRESENT "Un programme du nom de %s est déjà dans les applications. Désinstallez-le d'abord."
     IDS_APPS_ADDFAILED "%s n'a pas pu être ajouté."

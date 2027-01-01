@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "Aplikace %s je odinstalována. Tyto složky stále existují. Vyberte ty, které chcete přesunout do koše."
     IDS_APPS_RECYCLE "&Přesunout do koše"
     IDS_APPS_KEEP "&Ponechat vše"
+    IDS_APPS_KEPT "Tyto složky nebyly přesunuty do koše. Nic v nich nebylo odstraněno:\n%s"
     IDS_APPS_INSTALLER "%s je instalátor nebo ho obsahuje. Provádí v počítači vlastní změny.\n\nOtevřít?"
     IDS_APPS_PRESENT "Program se jménem %s už v aplikacích je. Nejdřív ho odinstalujte."
     IDS_APPS_ADDFAILED "%s se nepodařilo přidat."

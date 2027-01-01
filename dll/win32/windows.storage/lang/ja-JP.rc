@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s はアンインストールされました。次のフォルダーが残っています。ごみ箱に移動するものを選んでください。"
     IDS_APPS_RECYCLE "ごみ箱に移動(&M)"
     IDS_APPS_KEEP "すべて残す(&K)"
+    IDS_APPS_KEPT "次のフォルダーはごみ箱に移動されませんでした。中身は何も削除されていません:\n%s"
     IDS_APPS_INSTALLER "%s はインストーラーであるか、インストーラーを含んでいます。この PC に独自の変更を加えます。\n\n開きますか?"
     IDS_APPS_PRESENT "%s と同じ名前のプログラムが既にあります。先にアンインストールしてください。"
     IDS_APPS_ADDFAILED "%s を追加できませんでした。"

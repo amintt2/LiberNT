@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s kaldırıldı. Bu klasörler hâlâ duruyor. Geri Dönüşüm Kutusu'na taşınacakları seçin."
     IDS_APPS_RECYCLE "&Geri Dönüşüm Kutusu'na taşı"
     IDS_APPS_KEEP "&Tümünü koru"
+    IDS_APPS_KEPT "Bu klasörler Geri Dönüşüm Kutusu'na taşınmadı. İçlerinden hiçbir şey silinmedi:\n%s"
     IDS_APPS_INSTALLER "%s bir yükleyici veya bir yükleyici içeriyor. Bu bilgisayarda kendi değişikliklerini yapar.\n\nAçılsın mı?"
     IDS_APPS_PRESENT "%s adlı bir program zaten var. Önce onu kaldırın."
     IDS_APPS_ADDFAILED "%s eklenemedi."

@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s desinstalatu da. Karpeta hauek hor daude oraindik. Aukeratu zakarrontzira eraman nahi dituzunak."
     IDS_APPS_RECYCLE "&Eraman zakarrontzira"
     IDS_APPS_KEEP "&Mantendu dena"
+    IDS_APPS_KEPT "Karpeta hauek ez dira zakarrontzira eraman. Ez da ezer ezabatu haietan:\n%s"
     IDS_APPS_INSTALLER "%s instalatzailea da edo bat dauka. Bere aldaketak egiten ditu ordenagailuan.\n\nIreki?"
     IDS_APPS_PRESENT "Badago jada %s izeneko programa bat. Desinstalatu lehenengo."
     IDS_APPS_ADDFAILED "Ezin izan da %s gehitu."

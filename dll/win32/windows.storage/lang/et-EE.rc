@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s on desinstallitud. Need kaustad on alles. Valige, millised prügikasti teisaldada."
     IDS_APPS_RECYCLE "&Teisalda prügikasti"
     IDS_APPS_KEEP "&Jäta kõik alles"
+    IDS_APPS_KEPT "Neid kaustu ei teisaldatud prügikasti. Nendest ei kustutatud midagi:\n%s"
     IDS_APPS_INSTALLER "%s on installija või sisaldab seda. See teeb arvutis oma muudatusi.\n\nKas avada?"
     IDS_APPS_PRESENT "Programm nimega %s on juba olemas. Desinstallige see esmalt."
     IDS_APPS_ADDFAILED "Faili %s ei saanud lisada."

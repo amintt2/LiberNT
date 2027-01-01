@@ -25,6 +25,7 @@ BEGIN
     IDS_APPS_LEFTOVERS "%s se ha desinstalado. Estas carpetas siguen ahí. Elija las que desea mover a la papelera de reciclaje."
     IDS_APPS_RECYCLE "&Mover a la papelera"
     IDS_APPS_KEEP "&Conservar todo"
+    IDS_APPS_KEPT "Estas carpetas no se han movido a la papelera. No se ha borrado nada de ellas:\n%s"
     IDS_APPS_INSTALLER "%s es un instalador o contiene uno. Hace sus propios cambios en el equipo.\n\n¿Abrirlo?"
     IDS_APPS_PRESENT "Ya hay un programa con el nombre de %s en Aplicaciones. Desinstálelo primero."
     IDS_APPS_ADDFAILED "No se pudo agregar %s."
