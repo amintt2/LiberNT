@@ -101,6 +101,9 @@ void update_user_agent(WCHAR*);
 void free_session(void);
 
 HRESULT find_mime_from_ext(const WCHAR*,WCHAR**);
+#ifdef __LIBERNT__
+HRESULT find_bctx_media_class(IBindCtx*,const WCHAR*,CLSID*);
+#endif
 
 HRESULT bind_to_storage(IUri*,IBindCtx*,REFIID,void**);
 HRESULT bind_to_object(IMoniker*,IUri*,IBindCtx*,REFIID,void**ppv);

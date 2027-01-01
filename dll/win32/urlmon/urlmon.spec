@@ -16,7 +16,7 @@
 @ stdcall CoInternetCombineIUri(ptr ptr long ptr long)
 @ stdcall CoInternetCreateSecurityManager(ptr ptr long)
 @ stdcall CoInternetCreateZoneManager(ptr ptr long)
-@ stub CoInternetGetProtocolFlags
+@ stdcall CoInternetGetProtocolFlags(wstr ptr long)
 @ stdcall CoInternetGetSecurityUrl(wstr ptr long long)
 @ stdcall CoInternetGetSecurityUrlEx(ptr ptr long long)
 @ stdcall CoInternetGetSession(long ptr long)
@@ -35,6 +35,7 @@
 @ stdcall CreateFormatEnumerator(long ptr ptr)
 @ stdcall CreateIUriBuilder(ptr long long ptr) iertutil.CreateIUriBuilder
 @ stdcall CreateUri(wstr long long ptr) iertutil.CreateUri
+@ stdcall CreateUriFromMultiByteString(str long long long long ptr)
 @ stdcall CreateUriWithFragment(wstr wstr long long ptr) iertutil.CreateUriWithFragment
 @ stdcall CreateURLMoniker(ptr wstr ptr)
 @ stdcall CreateURLMonikerEx(ptr wstr ptr long)
@@ -47,11 +48,11 @@
 @ stdcall -private DllUnregisterServer()
 @ stdcall Extract(ptr str)
 @ stdcall FaultInIEFeature(long ptr ptr long)
-@ stub FindMediaType
-@ stub FindMediaTypeClass
+@ stdcall FindMediaType(str ptr)
+@ stdcall FindMediaTypeClass(ptr str ptr long)
 @ stdcall FindMimeFromData(ptr wstr ptr long wstr long ptr long)
 @ stdcall GetClassFileOrMime(ptr wstr ptr long wstr long ptr)
-@ stub GetClassURL
+@ stdcall GetClassURL(wstr ptr)
 @ stub GetComponentIDFromCLSSPEC
 @ stdcall GetIUriPriv(ptr ptr)
 @ stub GetMarkOfTheWeb
@@ -72,7 +73,7 @@
 @ stub PrivateCoInstall
 @ stdcall RegisterBindStatusCallback(ptr ptr ptr long)
 @ stdcall RegisterFormatEnumerator(ptr ptr long)
-@ stub RegisterMediaTypeClass
+@ stdcall RegisterMediaTypeClass(ptr long ptr ptr long)
 @ stdcall RegisterMediaTypes(long ptr ptr)
 @ stdcall ReleaseBindInfo(ptr)
 @ stdcall RevokeBindStatusCallback(ptr ptr)
