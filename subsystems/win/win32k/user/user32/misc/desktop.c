@@ -883,6 +883,66 @@ CreateDesktopW(LPCWSTR lpszDesktop,
 }
 
 
+HDESK
+WINAPI
+CreateDesktopExW(
+    _In_ LPCWSTR lpszDesktop,
+    _Reserved_ LPCWSTR lpszDevice,
+    _Reserved_ DEVMODEW *pDevmode,
+    _In_ DWORD dwFlags,
+    _In_ ACCESS_MASK dwDesiredAccess,
+    _In_opt_ LPSECURITY_ATTRIBUTES lpsa,
+    _In_ ULONG ulHeapSize,
+    _Reserved_ PVOID pvoid)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING Name, Device = { 0 };
+    ULONG Attributes = OBJ_OPENIF | OBJ_CASE_INSENSITIVE;
+
+    if (lpszDevice != NULL || pDevmode != NULL || pvoid != NULL || (dwFlags & ~DF_ALLOWOTHERACCOUNTHOOK))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    if (lpsa != NULL && lpsa->bInheritHandle)
+        Attributes |= OBJ_INHERIT;
+    RtlInitUnicodeString(&Name, lpszDesktop);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, Attributes, NtUserGetProcessWindowStation(),
+                               lpsa ? lpsa->lpSecurityDescriptor : NULL);
+    return NtUserCreateDesktopEx(&ObjectAttributes, &Device, NULL, dwFlags, dwDesiredAccess, ulHeapSize);
+}
+
+HDESK
+WINAPI
+CreateDesktopExA(
+    _In_ LPCSTR lpszDesktop,
+    _Reserved_ LPCSTR lpszDevice,
+    _Reserved_ DEVMODEA *pDevmode,
+    _In_ DWORD dwFlags,
+    _In_ ACCESS_MASK dwDesiredAccess,
+    _In_opt_ LPSECURITY_ATTRIBUTES lpsa,
+    _In_ ULONG ulHeapSize,
+    _Reserved_ PVOID pvoid)
+{
+    UNICODE_STRING Name = { 0 };
+    HDESK Desktop;
+
+    if (lpszDevice != NULL || pDevmode != NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    if (lpszDesktop != NULL && !RtlCreateUnicodeStringFromAsciiz(&Name, lpszDesktop))
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    Desktop = CreateDesktopExW(Name.Buffer, NULL, NULL, dwFlags, dwDesiredAccess, lpsa, ulHeapSize, pvoid);
+    RtlFreeUnicodeString(&Name);
+    return Desktop;
+}
+
 /*
  * @implemented
  */

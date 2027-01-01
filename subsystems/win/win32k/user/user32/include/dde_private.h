@@ -136,6 +136,10 @@ typedef struct tagWDML_CONV
     DWORD_PTR			hUser;		/* user defined value */
     DWORD			wStatus;	/* same bits as convinfo.wStatus */
     DWORD			wConvst;	/* same values as convinfo.wConvst */
+#ifdef __LIBERNT__
+    struct tagWDML_CONVLIST*	list;		/* the DdeConnectList list it belongs to */
+    HWND			hwndTarget;	/* window that answered WM_DDE_INITIATE for the list */
+#endif
 } WDML_CONV;
 
 #define WDML_CONV_MAGIC  0xbabe1234
@@ -167,6 +171,10 @@ typedef struct tagWDML_INSTANCE
     WDML_SERVER*		servers;	/* list of registered servers */
     WDML_CONV*			convs[2];	/* active conversations for this instance (client and server) */
     WDML_LINK*			links[2];	/* active links for this instance (client and server) */
+#ifdef __LIBERNT__
+    HWND			hwndInitiate;	/* client window DdeConnectList sends WM_DDE_INITIATE for */
+    struct tagWDML_TOPICS*	topics;		/* where the further answers to it go */
+#endif
 } WDML_INSTANCE;
 
 /* header for the DDE Data objects */
@@ -233,6 +241,9 @@ extern	void		WDML_BroadcastDDEWindows(LPCWSTR clsName, UINT uMsg,
 						 WPARAM wParam, LPARAM lParam) DECLSPEC_HIDDEN;
 extern	void		WDML_NotifyThreadExit(DWORD tid) DECLSPEC_HIDDEN;
 extern	void 		WDML_NotifyThreadDetach(void) DECLSPEC_HIDDEN;
+#ifdef __LIBERNT__
+extern	void		WDML_FreeConvLists(WDML_INSTANCE* pInstance) DECLSPEC_HIDDEN;
+#endif
 
 
 static __inline void WDML_ExtractAck(WORD status, DDEACK* da)

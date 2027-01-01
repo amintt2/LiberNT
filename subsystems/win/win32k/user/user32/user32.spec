@@ -88,6 +88,8 @@
 @ stdcall CreateCaret(long long long long) NtUserCreateCaret
 @ stdcall CreateCursor(long long long long long ptr ptr)
 @ stdcall CreateDesktopA(str str ptr long long ptr)
+@ stdcall -version=0x600+ CreateDesktopExA(str str ptr long long ptr long ptr)
+@ stdcall -version=0x600+ CreateDesktopExW(wstr wstr ptr long long ptr long ptr)
 @ stdcall CreateDesktopW(wstr wstr ptr long long ptr)
 @ stdcall CreateDialogIndirectParamA(long ptr long ptr long)
 @ stdcall CreateDialogIndirectParamAorW(long ptr long ptr long long)
@@ -422,6 +424,7 @@
 @ stdcall GetTitleBarInfo(long ptr) NtUserGetTitleBarInfo
 @ stdcall GetTopWindow(long)
 @ stdcall -version=0x601+ GetTouchInputInfo(long long ptr long)
+@ stdcall -version=0x602+ GetUnpredictedMessagePos()
 @ stdcall GetUpdateRect(long ptr long)
 @ stdcall GetUpdateRgn(long long long)
 @ stdcall -version=0x600+ GetUpdatedClipboardFormats(ptr long ptr) NtUserGetUpdatedClipboardFormats
@@ -437,6 +440,7 @@
 @ stdcall -version=0xA00+ GetWindowDpiAwarenessContext(long)
 @ stdcall -version=0xA00+ GetWindowDpiHostingBehavior(ptr)
 @ stdcall -version=0x601+ GetWindowDisplayAffinity(long ptr) NtUserGetWindowDisplayAffinity
+@ stdcall -version=0x602+ GetWindowFeedbackSetting(long long long ptr ptr)
 @ stdcall GetWindowInfo(long ptr)
 @ stdcall GetWindowLongA(long long)
 @ stdcall -arch=win64 GetWindowLongPtrA(ptr long)
@@ -523,7 +527,7 @@
 @ stdcall -version=0x600+ IsWindowRedirectedForPrint(long)
 @ stdcall IsWindowUnicode(long)
 @ stdcall IsWindowVisible(long)
-@ stdcall -stub IsWow64Message()
+@ stdcall IsWow64Message()
 @ stdcall IsZoomed(long)
 @ stdcall KillSystemTimer(long long)
 @ stdcall KillTimer(long long) NtUserKillTimer
@@ -639,6 +643,7 @@
 @ stdcall RegisterClipboardFormatW(wstr)
 @ stdcall RegisterDeviceNotificationA(long ptr long) RegisterDeviceNotificationW
 @ stdcall RegisterDeviceNotificationW(long ptr long)
+@ stdcall -version=0xA00+ RegisterForTooltipDismissNotification(long long)
 @ stdcall RegisterHotKey(long long long long) NtUserRegisterHotKey
 @ stdcall RegisterLogonProcess(long long)
 @ stdcall RegisterMessagePumpHook(ptr)
@@ -683,6 +688,7 @@
 @ stdcall SendNotifyMessageA(long long long long)
 @ stdcall SendNotifyMessageW(long long long long)
 @ stdcall SetActiveWindow(long) NtUserSetActiveWindow
+@ stdcall -version=0xA00+ SetAdditionalForegroundBoostProcesses(long long ptr)
 @ stdcall SetCapture(long) NtUserSetCapture
 @ stdcall SetCaretBlinkTime(long)
 @ stdcall SetCaretPos(long long)
@@ -761,6 +767,7 @@
 @ stdcall -version=0x601+ SetWindowCompositionAttribute(ptr ptr)
 @ stdcall SetWindowContextHelpId(long long)
 @ stdcall -version=0x601+ SetWindowDisplayAffinity(long long) NtUserSetWindowDisplayAffinity
+@ stdcall -version=0x602+ SetWindowFeedbackSetting(long long long long ptr)
 @ stdcall SetWindowLongA(long long long)
 @ stdcall -arch=win64 SetWindowLongPtrA(ptr long ptr)
 @ stdcall -arch=win64 SetWindowLongPtrW(ptr long ptr)
@@ -786,6 +793,8 @@
 @ stdcall -version=0x602+ SkipPointerFrameMessages(long)
 @ stdcall -version=0x600+ ShutdownBlockReasonCreate(long wstr)
 @ stdcall -version=0x600+ ShutdownBlockReasonDestroy(long)
+@ stdcall -version=0x600+ ShutdownBlockReasonQuery(long ptr ptr)
+@ stdcall -version=0x600+ SoundSentry()
 @ stdcall SoftModalMessageBox(ptr)
 @ stdcall SubtractRect(ptr ptr ptr)
 @ stdcall SwapMouseButton(long)

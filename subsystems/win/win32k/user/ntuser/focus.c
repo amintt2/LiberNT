@@ -79,6 +79,8 @@ IntSetForegroundThread(PTHREADINFO pti)
    }
 
    gptiForeground = pti;
+   if (!pti)
+      IntUpdateForegroundBoost(NULL);
 }
 
 VOID FASTCALL
@@ -1291,6 +1293,7 @@ co_IntSetActiveWindow(
    {
       ghwndForegroundPrev = ghwndForeground;
       ghwndForeground = hWnd;
+      IntUpdateForegroundBoost(Wnd);
    }
 
    // Set state flag to prevent recursions.

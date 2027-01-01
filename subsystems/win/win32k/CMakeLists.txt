@@ -156,6 +156,7 @@ list(APPEND SOURCE
     user/ntuser/mouse.c
     user/ntuser/msgqueue.c
     user/ntuser/nonclient.c
+    user/ntuser/wndoptions.c
     user/ntuser/wndsnap.c
     user/ntuser/ntstubs.c
     user/ntuser/ntuser.c

@@ -335,6 +335,8 @@ extern void func_ProcessDpi(void);
 extern void func_TouchInput(void);
 extern void func_Gesture(void);
 extern void func_GestureTrack(void);
+extern void func_WindowOptions(void);
+extern void func_DdeConnectList(void);
 
 const struct test winetest_testlist[] =
 {
@@ -671,5 +673,7 @@ const struct test winetest_testlist[] =
     { "TouchInput", func_TouchInput },
     { "Gesture", func_Gesture },
     { "GestureTrack", func_GestureTrack },
+    { "WindowOptions", func_WindowOptions },
+    { "DdeConnectList", func_DdeConnectList },
     { 0, 0 }
 };

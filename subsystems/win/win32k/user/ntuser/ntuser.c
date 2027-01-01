@@ -32,6 +32,7 @@ ATOM gaGuiConsoleWndClass;
 ATOM AtomImeLevel;
 ATOM AtomTouchWindow;
 ATOM AtomGestureConfig;
+ATOM AtomWindowOptions;
 ATOM AtomSnapQuarter;
 ATOM AtomSnapPlace;
 ATOM AtomSnapBorders;
@@ -269,6 +270,7 @@ InitUserAtoms(VOID)
     AtomImeLevel = IntAddGlobalAtom(L"SysIMEL", TRUE);
     AtomTouchWindow = IntAddGlobalAtom(L"LiberNT.TouchWindow", TRUE);
     AtomGestureConfig = IntAddGlobalAtom(L"LiberNT.GestureConfig", TRUE);
+    AtomWindowOptions = IntAddGlobalAtom(L"LiberNT.WindowOptions", TRUE);
     AtomSnapQuarter = IntAddGlobalAtom(L"LiberNT.SnapQuarter", TRUE);
     AtomSnapPlace = IntAddGlobalAtom(L"LiberNT.SnapPlace", TRUE);
     AtomSnapBorders = IntAddGlobalAtom(L"LiberNT.SnapBorders", TRUE);
