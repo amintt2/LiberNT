@@ -140,8 +140,11 @@ CheckReadOnly(PCSTR Who)
                 continue;
             CheckQueries(Device, File, Who);
             CheckChanges(Device, File, STATUS_ACCESS_DENIED, Who);
-            Status = NtDeviceIoControlFile(File, NULL, NULL, NULL, &Iosb, IOCTL_IP_FLUSH_PATHS, NULL, 0, NULL, 0);
-            ok(Status == STATUS_ACCESS_DENIED, "%s: %S: flush returned %#lx\n", Who, Devices[Device], Status);
+            if (Disposable)
+            {
+                Status = NtDeviceIoControlFile(File, NULL, NULL, NULL, &Iosb, IOCTL_IP_FLUSH_PATHS, NULL, 0, NULL, 0);
+                ok(Status == STATUS_ACCESS_DENIED, "%s: %S: flush returned %#lx\n", Who, Devices[Device], Status);
+            }
             NtClose(File);
         }
     }
@@ -337,9 +340,17 @@ CheckReadingFunctions(VOID)
         IcmpCloseHandle(Icmp);
 }
 
-/* Counts the address on all interfaces, or returns MAXULONG if the table cannot be read */
-static ULONG
-CountAddress(const MIB_UNICASTIPADDRESS_ROW *Row)
+/* An address that no other run has. It is ours to remove only after a call that said that it made it */
+typedef struct
+{
+    MIB_UNICASTIPADDRESS_ROW Row;
+    BOOL Usable;
+    BOOL Created;
+} TEST_ADDRESS, *PTEST_ADDRESS;
+
+/* Ends the part with the address if it is not there as often as it must be, on all interfaces together */
+static VOID
+CheckAddress(PTEST_ADDRESS Address, ULONG Expected)
 {
     PMIB_UNICASTIPADDRESS_TABLE Table;
     ULONG Count = 0, i;
@@ -348,30 +359,39 @@ CountAddress(const MIB_UNICASTIPADDRESS_ROW *Row)
     Error = GetUnicastIpAddressTable(AF_INET6, &Table);
     ok(Error == NO_ERROR, "GetUnicastIpAddressTable returned %lu\n", Error);
     if (Error)
-        return MAXULONG;
+    {
+        Address->Usable = FALSE;
+        return;
+    }
     for (i = 0; i < Table->NumEntries; i++)
     {
-        Count += RtlEqualMemory(&Table->Table[i].Address.Ipv6.sin6_addr, &Row->Address.Ipv6.sin6_addr,
+        Count += RtlEqualMemory(&Table->Table[i].Address.Ipv6.sin6_addr, &Address->Row.Address.Ipv6.sin6_addr,
                                 sizeof(IN6_ADDR));
     }
     FreeMibTable(Table);
-    return Count;
+    ok(Count == Expected, "The address is there %lu times, expected %lu\n", Count, Expected);
+    if (Count != Expected)
+        Address->Usable = FALSE;
 }
 
-/* 2001:db8::ac:ce55 on the loopback interface. The address must not be there yet */
-static BOOL
-PrepareAddress(PMIB_UNICASTIPADDRESS_ROW Row)
+/* 2001:db8::/32 is for documentation. The address is for the loopback interface */
+static VOID
+PrepareAddress(PTEST_ADDRESS Address)
 {
-    static const UCHAR Address[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xac, 0xce, 0x55};
+    static const UCHAR Prefix[4] = {0x20, 0x01, 0x0d, 0xb8};
+    PMIB_UNICASTIPADDRESS_ROW Row = &Address->Row;
     PMIB_IPINTERFACE_TABLE Table;
     MIB_IF_ROW2 Interface;
-    DWORD Error;
-    ULONG Count, i;
+    LARGE_INTEGER Counter;
+    FILETIME Time;
+    DWORD Error, ProcessId = GetCurrentProcessId();
+    PUCHAR Bytes;
+    ULONG i;
 
     Error = GetIpInterfaceTable(AF_INET6, &Table);
     ok(Error == NO_ERROR, "GetIpInterfaceTable returned %lu\n", Error);
     if (Error)
-        return FALSE;
+        return;
     InitializeUnicastIpAddressEntry(Row);
     for (i = 0; i < Table->NumEntries; i++)
     {
@@ -383,32 +403,54 @@ PrepareAddress(PMIB_UNICASTIPADDRESS_ROW Row)
     FreeMibTable(Table);
     ok(Row->InterfaceIndex != 0, "There is no loopback interface\n");
     if (!Row->InterfaceIndex)
-        return FALSE;
+        return;
+
+    QueryPerformanceCounter(&Counter);
+    GetSystemTimeAsFileTime(&Time);
+    Time.dwLowDateTime ^= Counter.LowPart;
     Row->Address.Ipv6.sin6_family = AF_INET6;
-    CopyMemory(&Row->Address.Ipv6.sin6_addr, Address, sizeof(Address));
+    Bytes = (PUCHAR)&Row->Address.Ipv6.sin6_addr;
+    CopyMemory(Bytes, Prefix, sizeof(Prefix));
+    CopyMemory(Bytes + 4, &ProcessId, sizeof(ProcessId));
+    CopyMemory(Bytes + 8, &Time, sizeof(Time));
     Row->OnLinkPrefixLength = 128;
     Row->SkipAsSource = TRUE;
 
-    Count = CountAddress(Row);
-    ok(Count == 0, "The address is there %lu times before the test\n", Count);
-    return Count == 0;
+    Address->Usable = TRUE;
+    CheckAddress(Address, 0);
 }
 
-/* The caller checks first that the address is not there, so what is there now was added by this test */
 static VOID
-RemoveAddress(PMIB_UNICASTIPADDRESS_ROW Row, ULONG Expected)
+AddAddress(PTEST_ADDRESS Address, DWORD Expected, PCSTR Who)
 {
-    ULONG Count = CountAddress(Row);
+    MIB_UNICASTIPADDRESS_ROW Row = Address->Row;
     DWORD Error;
 
-    ok(Count == Expected, "The address is there %lu times, expected %lu\n", Count, Expected);
-    if (Count != 0)
-    {
-        Error = DeleteUnicastIpAddressEntry(Row);
-        ok(Error == NO_ERROR, "The address was not removed, error %lu\n", Error);
-    }
-    Count = CountAddress(Row);
-    ok(Count == 0, "The address is there %lu times after the test\n", Count);
+    if (!Address->Usable)
+        return;
+    Error = CreateUnicastIpAddressEntry(&Row);
+    ok(Error == Expected, "%s: adding an address returned %lu, expected %lu\n", Who, Error, Expected);
+    if (Error == NO_ERROR)
+        Address->Created = TRUE;
+    if (Error != Expected)
+        Address->Usable = FALSE;
+}
+
+/* Also after a failure: what this run made, it removes, and nothing else */
+static VOID
+RemoveAddress(PTEST_ADDRESS Address)
+{
+    DWORD Error;
+
+    if (!Address->Created)
+        return;
+    Error = DeleteUnicastIpAddressEntry(&Address->Row);
+    ok(Error == NO_ERROR, "The address was not removed, error %lu\n", Error);
+    if (Error)
+        Address->Usable = FALSE;
+    else
+        Address->Created = FALSE;
+    CheckAddress(Address, 0);
 }
 
 static BOOL
@@ -474,8 +516,7 @@ IsLocalSystem(VOID)
 
 START_TEST(IpDeviceAccess)
 {
-    MIB_UNICASTIPADDRESS_ROW Row;
-    BOOL HaveRow;
+    TEST_ADDRESS Address = {{{0}}};
     NTSTATUS Status;
     HANDLE File;
     DWORD Error;
@@ -483,7 +524,8 @@ START_TEST(IpDeviceAccess)
 
     /* A user who is let through by mistake also changes the machine */
     Disposable = IsDisposableMachine();
-    HaveRow = Disposable && PrepareAddress(&Row);
+    if (Disposable)
+        PrepareAddress(&Address);
 
     if (IsLocalSystem())
         skip("The system account cannot stand for an ordinary user\n");
@@ -497,11 +539,7 @@ START_TEST(IpDeviceAccess)
             Error = FlushIpPathTable(AF_UNSPEC);
             ok(Error == ERROR_ACCESS_DENIED, "User: FlushIpPathTable returned %lu\n", Error);
         }
-        if (HaveRow)
-        {
-            Error = CreateUnicastIpAddressEntry(&Row);
-            ok(Error == ERROR_ACCESS_DENIED, "User: adding an address returned %lu\n", Error);
-        }
+        AddAddress(&Address, ERROR_ACCESS_DENIED, "User");
         /* The devices and their codes are LiberNT's own */
         if (is_reactos())
         {
@@ -522,9 +560,10 @@ START_TEST(IpDeviceAccess)
         }
     }
 
-    /* Also what the user could add by mistake */
-    if (HaveRow)
-        RemoveAddress(&Row, 0);
+    /* A user who was let through by mistake did it for this run */
+    RemoveAddress(&Address);
+    if (Address.Usable)
+        CheckAddress(&Address, 0);
 
     if (!IsAdministrator())
     {
@@ -536,12 +575,11 @@ START_TEST(IpDeviceAccess)
         Error = FlushIpPathTable(AF_UNSPEC);
         ok(Error == NO_ERROR, "Administrator: FlushIpPathTable returned %lu\n", Error);
     }
-    if (HaveRow)
-    {
-        Error = CreateUnicastIpAddressEntry(&Row);
-        ok(Error == NO_ERROR, "Administrator: adding an address returned %lu\n", Error);
-        RemoveAddress(&Row, 1);
-    }
+    AddAddress(&Address, NO_ERROR, "Administrator");
+    if (Address.Usable)
+        CheckAddress(&Address, 1);
+    AddAddress(&Address, ERROR_OBJECT_ALREADY_EXISTS, "Administrator, once more");
+    RemoveAddress(&Address);
     if (is_reactos())
     {
         CheckReadOnly("administrator, no write access");
