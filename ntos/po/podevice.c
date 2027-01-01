@@ -62,6 +62,7 @@ static ULONGLONG PopPowerTurnSequence;
 static LIST_ENTRY PopKeepOnList;
 static KSPIN_LOCK PopKeepOnLock;
 static EXECUTION_STATE PopKeptOn = 0;
+static ULONGLONG PopDisplayReleaseTime;
 
 KSPIN_LOCK PopDopeGlobalLock;
 BOOLEAN PopAcpiPresent = FALSE;
@@ -136,6 +137,8 @@ PopRecountKeepOn(VOID)
         Flags |= Asked->Flags;
     }
 
+    if ((PopKeptOn & ES_DISPLAY_REQUIRED) && !(Flags & ES_DISPLAY_REQUIRED))
+        PopDisplayReleaseTime = KeQueryInterruptTime();
     PopKeptOn = Flags;
 }
 
@@ -605,6 +608,15 @@ NTAPI
 PoSetSystemState(
     _In_ EXECUTION_STATE Flags)
 {
+    KIRQL OldIrql;
+
+    if (Flags & ES_DISPLAY_REQUIRED)
+    {
+        KeAcquireSpinLock(&PopKeepOnLock, &OldIrql);
+        PopDisplayReleaseTime = KeQueryInterruptTime();
+        KeReleaseSpinLock(&PopKeepOnLock, OldIrql);
+    }
+
     /* An asking that nobody holds on to counts once and is forgotten */
     if (Flags & (ES_DISPLAY_REQUIRED | ES_USER_PRESENT))
         PopNoteDisplayActivity(Flags);
@@ -637,6 +649,21 @@ NTAPI
 PopIsDisplayRequired(VOID)
 {
     return (PopKeptOn & ES_DISPLAY_REQUIRED) != 0;
+}
+
+ULONG
+NTAPI
+PopQueryDisplayUnusedTime(VOID)
+{
+    ULONGLONG Time = 0;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&PopKeepOnLock, &OldIrql);
+    if (!PopIsDisplayRequired())
+        Time = (KeQueryInterruptTime() - PopDisplayReleaseTime) / 10000;
+    KeReleaseSpinLock(&PopKeepOnLock, OldIrql);
+
+    return (ULONG)min(Time, MAXULONG);
 }
 
 EXECUTION_STATE

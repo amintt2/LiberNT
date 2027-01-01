@@ -7,10 +7,11 @@
 
 #include "winlogon.h"
 
+#include <libernt/displayunused.h>
+
 #define AUTO_LOCK_DEFAULT_SECONDS 600
 #define AUTO_LOCK_MAXIMUM_SECONDS 599940
 #define AUTO_LOCK_CHECK_INTERVAL  60000
-#define AUTO_LOCK_WATCH_INTERVAL  1000
 
 static const GUID LidSwitchStateChange =
     {0xBA3E0F4D, 0xB817, 0x4094, {0xA2, 0xD1, 0xD5, 0x63, 0x79, 0xE6, 0xA0, 0xF3}};
@@ -65,13 +66,16 @@ RemainingDelay(
 }
 
 static
-BOOL
-IsDisplayKeptOn(VOID)
+DWORD
+DisplayUnusedTime(VOID)
 {
-    EXECUTION_STATE State = 0;
+    ULONG Time;
+    NTSTATUS Status = NtPowerInformation(LiberNTDisplayUnusedTime, NULL, 0, &Time, sizeof(Time));
 
-    return NT_SUCCESS(NtPowerInformation(SystemExecutionState, NULL, 0, &State, sizeof(State))) &&
-           (State & ES_DISPLAY_REQUIRED);
+    if (NT_SUCCESS(Status))
+        return Time;
+    WARN("The use of the display is unknown (Status 0x%08lx)\n", Status);
+    return MAXDWORD;
 }
 
 static
@@ -86,11 +90,10 @@ CanAutoLock(
 /* A program that keeps the display on holds back the user's delay, never the administrator's limit */
 DWORD
 GetAutoLockDelay(
-    _Inout_ PWLSESSION Session)
+    _In_ PWLSESSION Session)
 {
     LASTINPUTINFO Input = {sizeof(Input)};
-    DWORD Now, Idle, Unattended, UserLeft, PolicyLeft;
-    BOOL KeptOn;
+    DWORD Now, Idle, UserLeft, PolicyLeft;
 
     if (!CanAutoLock(Session))
         return INFINITE;
@@ -102,15 +105,8 @@ GetAutoLockDelay(
     }
 
     Now = GetTickCount();
-    KeptOn = IsDisplayKeptOn();
-    if (KeptOn || Session->DisplayHeld)
-        Session->DisplayKeptOn = Now;
-    Session->DisplayHeld = KeptOn;
-
     Idle = min(Now - Input.dwTime, Now - Session->AutoLockStart);
-    Unattended = min(Idle, Now - Session->DisplayKeptOn);
-
-    UserLeft = RemainingDelay(ReadUserLockDelay(Session), Unattended);
+    UserLeft = RemainingDelay(ReadUserLockDelay(Session), min(Idle, DisplayUnusedTime()));
     PolicyLeft = RemainingDelay(ReadLockDelay(HKEY_LOCAL_MACHINE,
                                               L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
                                               L"InactivityTimeoutSecs", 0), Idle);
@@ -124,8 +120,7 @@ StartAutoLock(
     if (Session->LiveSystem)
         return;
 
-    Session->AutoLockStart = Session->DisplayKeptOn = GetTickCount();
-    Session->DisplayHeld = FALSE;
+    Session->AutoLockStart = GetTickCount();
     CheckAutoLock(Session);
 }
 
@@ -145,13 +140,8 @@ CheckAutoLock(
     if (Delay == 0)
         PostMessageW(Session->SASWindow, WM_LOGONNOTIFY, LN_LOCK_WORKSTATION, 0);
 
-    /* No message tells that a program stops keeping the display on, and the user's delay starts there */
-    if (Delay == 0 || Delay == INFINITE)
-        Delay = AUTO_LOCK_CHECK_INTERVAL;
-    else if (Session->DisplayHeld || Delay <= AUTO_LOCK_CHECK_INTERVAL)
-        Delay = min(Delay, AUTO_LOCK_WATCH_INTERVAL);
-    else
-        Delay = AUTO_LOCK_CHECK_INTERVAL;
+    /* No message tells that the settings changed */
+    Delay = Delay == 0 ? AUTO_LOCK_CHECK_INTERVAL : min(Delay, AUTO_LOCK_CHECK_INTERVAL);
     if (!SetTimer(Session->SASWindow, WL_TIMER_AUTO_LOCK, Delay, NULL))
         ERR("WL: Unable to start the automatic lock timer (error %lu)\n", GetLastError());
 }
