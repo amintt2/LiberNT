@@ -40,4 +40,5 @@
 #define IDS_CMDLINE_USER_PASSWORD   313
 #define IDS_CMDLINE_SAVE            314
 #define IDS_CMDLINE_INVALID_USER    315
+#define IDS_WINDOWS_SECURITY        316
 #endif
