@@ -5626,6 +5626,9 @@ static UINT ACTION_InstallFinalize(MSIPACKAGE *package)
     rc = execute_script(package, SCRIPT_COMMIT);
     if (rc != ERROR_SUCCESS)
         return rc;
+#ifdef __LIBERNT__
+    package->committed = 1;
+#endif
 
     if (is_full_uninstall(package))
         rc = ACTION_UnpublishProduct(package);
@@ -8609,6 +8612,10 @@ UINT MSI_InstallPackage( MSIPACKAGE *package, LPCWSTR szPackagePath,
     free( reinstall );
     free( action );
 #ifdef __LIBERNT__
+    /* An action can fail after the script that replaced the files has ended well */
+    if (rc != ERROR_SUCCESS && rc != ERROR_INSTALL_SUSPEND && !package->committed &&
+        !msi_get_property_int( package->db, L"RollbackDisabled", 0 ))
+        package->restore_files = 1;
     /* a repair or a cancelled installation runs no rollback script, and that script can stop early */
     if (package->restore_files) msi_restore_files( package, TRUE );
 #endif

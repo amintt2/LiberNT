@@ -10,6 +10,7 @@
 #include <aclapi.h>
 
 #define FAILING_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A10}"
+#define REPAIR_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A30}"
 #define COMPLETE_PRODUCT L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A20}"
 
 #define FILE_TABLES(Product) \
@@ -32,6 +33,16 @@ static const PCWSTR FailingQueries[] =
 static const PCWSTR CompleteQueries[] =
 {
     FILE_TABLES(COMPLETE_PRODUCT),
+};
+
+/* The files are replaced without an error before the repair fails */
+static const PCWSTR RepairQueries[] =
+{
+    FILE_TABLES(REPAIR_PRODUCT),
+    PACKAGE_ACTION(L"InstallExecute", L"650"),
+    L"CREATE TABLE `CustomAction` (`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255) PRIMARY KEY `Action`)",
+    L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('Fail', 19, '', 'expected failure')",
+    L"INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('Fail', 'FAILLATE', 660)",
 };
 
 static WCHAR Root[MAX_PATH], App[MAX_PATH], OldFile[MAX_PATH], NewFile[MAX_PATH];
@@ -156,9 +167,39 @@ Install(PCWSTR Package, BOOL Lock)
     return Result;
 }
 
+static void
+TestRepair(PCWSTR Package)
+{
+    UINT Result;
+
+    Result = Install(Package, FALSE);
+    ok_int(Result, ERROR_SUCCESS);
+    if (Result != ERROR_SUCCESS)
+        return;
+    ok(HasText(OldFile, "pack"), "The file was not installed\n");
+
+    ok(WriteTestFile(OldFile, "user"), "Cannot write old.txt, error %lu\n", GetLastError());
+    Replaced = LockWhenReplaced = FALSE;
+    MsiSetExternalUIW(MessageHandler, INSTALLLOGMODE_ACTIONDATA | INSTALLLOGMODE_ACTIONSTART | INSTALLLOGMODE_INFO, NULL);
+    Result = MsiConfigureProductExW(REPAIR_PRODUCT, 0, INSTALLSTATE_DEFAULT,
+                                    L"REINSTALL=ALL REINSTALLMODE=amus FAILLATE=1");
+    MsiSetExternalUIW(NULL, 0, NULL);
+    ok_int(Result, ERROR_INSTALL_FAILURE);
+    ok(Replaced, "The repair did not replace the file before it failed\n");
+    ok(HasText(OldFile, "user"), "The old file was not given back\n");
+    ok_int(CountCopies(NULL, TRUE), 0);
+
+    /* A repair that is complete keeps the new contents */
+    Result = MsiConfigureProductExW(REPAIR_PRODUCT, 0, INSTALLSTATE_DEFAULT, L"REINSTALL=ALL REINSTALLMODE=amus");
+    ok_int(Result, ERROR_SUCCESS);
+    ok(HasText(OldFile, "pack"), "The repaired file is not there\n");
+    ok_int(CountCopies(NULL, TRUE), 0);
+    ok_int(MsiConfigureProductW(REPAIR_PRODUCT, 0, INSTALLSTATE_ABSENT), ERROR_SUCCESS);
+}
+
 START_TEST(rollbackfile)
 {
-    WCHAR Failing[MAX_PATH], Complete[MAX_PATH], OldSource[MAX_PATH], NewSource[MAX_PATH];
+    WCHAR Failing[MAX_PATH], Repair[MAX_PATH], Complete[MAX_PATH], OldSource[MAX_PATH], NewSource[MAX_PATH];
     INSTALLUILEVEL Level;
     UINT Result;
 
@@ -173,6 +214,7 @@ START_TEST(rollbackfile)
     StringCchPrintfW(OldSource, _countof(OldSource), L"%lsold.txt", Root);
     StringCchPrintfW(NewSource, _countof(NewSource), L"%lsnew.txt", Root);
     StringCchPrintfW(Failing, _countof(Failing), L"%lsfailing.msi", Root);
+    StringCchPrintfW(Repair, _countof(Repair), L"%lsrepair.msi", Root);
     StringCchPrintfW(Complete, _countof(Complete), L"%lscomplete.msi", Root);
     CreateDirectoryW(App, NULL);
     ok(WriteTestFile(OldSource, "pack") && WriteTestFile(NewSource, "pack"), "Cannot write the source files\n");
@@ -180,6 +222,8 @@ START_TEST(rollbackfile)
        "Cannot create the failing package\n");
     ok(CreateTestPackage(Complete, CompleteQueries, _countof(CompleteQueries), L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A21}"),
        "Cannot create the complete package\n");
+    ok(CreateTestPackage(Repair, RepairQueries, _countof(RepairQueries), L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A31}"),
+       "Cannot create the repair package\n");
     Level = MsiSetInternalUI(INSTALLUILEVEL_NONE, NULL);
 
     /* The rollback gives the old contents back and leaves nothing else */
@@ -211,12 +255,15 @@ START_TEST(rollbackfile)
     ok_int(CountCopies(NULL, TRUE), 0);
     ok_int(MsiConfigureProductW(COMPLETE_PRODUCT, 0, INSTALLSTATE_ABSENT), ERROR_SUCCESS);
 
+    TestRepair(L"repair.msi");
+
     MsiSetInternalUI(Level, NULL);
     DeleteFileW(OldFile);
     DeleteFileW(NewFile);
     DeleteFileW(OldSource);
     DeleteFileW(NewSource);
     DeleteFileW(Failing);
+    DeleteFileW(Repair);
     DeleteFileW(Complete);
     RemoveDirectoryW(App);
     RemoveDirectoryW(Root);

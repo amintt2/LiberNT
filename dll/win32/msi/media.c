@@ -477,6 +477,9 @@ static INT_PTR cabinet_copy_file(FDINOTIFICATIONTYPE fdint,
                 msi_move_file( data->package, tmpfileW, path, MOVEFILE_DELAY_UNTIL_REBOOT ))
             {
                 data->package->need_reboot_at_end = 1;
+#ifdef __LIBERNT__
+                msi_note_delayed_replace( data->package, path );
+#endif
             }
             else
             {

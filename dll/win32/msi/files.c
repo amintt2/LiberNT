@@ -586,24 +586,29 @@ static UINT backup_file( MSIPACKAGE *package, MSIFILE *file )
 
 static void restore_file( MSIPACKAGE *package, MSIFILE *file, BOOL report )
 {
-    DWORD error;
+    DWORD error = ERROR_SHARING_VIOLATION;
 
     if (!file->backup || file->keep_backup) return;
     TRACE("restoring %s\n", debugstr_w(file->TargetPath));
 
-    msi_set_file_attributes( package, file->TargetPath, FILE_ATTRIBUTE_NORMAL );
-    if (msi_copy_file( package, file->backup, file->TargetPath, FALSE ))
+    /* A new file that waits for the restart has to be replaced after it has arrived */
+    if (!file->replace_at_restart)
     {
-        msi_discard_backup( package, file );
-        return;
+        msi_set_file_attributes( package, file->TargetPath, FILE_ATTRIBUTE_NORMAL );
+        if (msi_copy_file( package, file->backup, file->TargetPath, FALSE ))
+        {
+            msi_discard_backup( package, file );
+            return;
+        }
+        error = GetLastError();
     }
-    error = GetLastError();
 
     /* The copy is all that is left of the old contents */
     file->keep_backup = TRUE;
     if ((error == ERROR_SHARING_VIOLATION || error == ERROR_USER_MAPPED_FILE) &&
         msi_move_file( package, file->backup, file->TargetPath, MOVEFILE_DELAY_UNTIL_REBOOT | MOVEFILE_REPLACE_EXISTING ))
     {
+        package->need_reboot_at_end = 1;
         TRACE("%s is in use, restored at the next start\n", debugstr_w(file->TargetPath));
         return;
     }
@@ -613,6 +618,14 @@ static void restore_file( MSIPACKAGE *package, MSIFILE *file, BOOL report )
     else
         ERR("failed to restore %s, its old contents are in %s (%lu)\n", debugstr_w(file->TargetPath),
             debugstr_w(file->backup), error);
+}
+
+void msi_note_delayed_replace( MSIPACKAGE *package, const WCHAR *path )
+{
+    MSIFILE *file;
+
+    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+        if (file->TargetPath && !wcsicmp( file->TargetPath, path )) file->replace_at_restart = TRUE;
 }
 
 /* For the files that no rollback action gave back */
@@ -738,6 +751,9 @@ static UINT copy_install_file(MSIPACKAGE *package, MSIFILE *file, LPWSTR source)
             msi_move_file( package, tmpfileW, file->TargetPath, MOVEFILE_DELAY_UNTIL_REBOOT ))
         {
             package->need_reboot_at_end = 1;
+#ifdef __LIBERNT__
+            msi_note_delayed_replace( package, file->TargetPath );
+#endif
             gle = ERROR_SUCCESS;
         }
         else
