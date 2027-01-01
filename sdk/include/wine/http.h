@@ -27,8 +27,10 @@
 
 #define IOCTL_HTTP_ADD_URL          CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, 0)
 #define IOCTL_HTTP_REMOVE_URL       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, 0)
-#define IOCTL_HTTP_RECEIVE_REQUEST  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, 0)
-#define IOCTL_HTTP_SEND_RESPONSE    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, 0)
+/* These two return the size a request needs and the number of bytes sent, which can be more than the output buffer holds.
+   With METHOD_BUFFERED the I/O manager would copy that many bytes */
+#define IOCTL_HTTP_RECEIVE_REQUEST  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_OUT_DIRECT, 0)
+#define IOCTL_HTTP_SEND_RESPONSE    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_IN_DIRECT, 0)
 #define IOCTL_HTTP_RECEIVE_BODY     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x804, METHOD_BUFFERED, 0)
 #define IOCTL_HTTP_SET_QUEUE_PROPERTY   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, METHOD_BUFFERED, 0)
 #define IOCTL_HTTP_QUERY_QUEUE_PROPERTY CTL_CODE(FILE_DEVICE_UNKNOWN, 0x806, METHOD_BUFFERED, 0)
@@ -138,5 +140,18 @@ struct http_receive_body_params
     ULONG bits;
     ULONG flags;
 };
+
+/* 32-bit and 64-bit programs send the same structures to the driver */
+C_ASSERT(sizeof(struct http_version_ea_value) == 8);
+C_ASSERT(sizeof(struct http_url_config_params) == 24);
+C_ASSERT(FIELD_OFFSET(struct http_url_config_params, config) == 8);
+C_ASSERT(FIELD_OFFSET(struct http_add_url_params, url) == 32);
+C_ASSERT(sizeof(struct http_receive_request_params) == 24);
+C_ASSERT(FIELD_OFFSET(struct http_response, buffer) == 24);
+C_ASSERT(sizeof(struct http_queue_property) == 8);
+C_ASSERT(FIELD_OFFSET(struct http_add_fragment_params, name) == 8);
+C_ASSERT(FIELD_OFFSET(struct http_read_fragment_params, name) == 16);
+C_ASSERT(FIELD_OFFSET(struct http_flush_fragments_params, name) == 4);
+C_ASSERT(sizeof(struct http_receive_body_params) == 16);
 
 #endif

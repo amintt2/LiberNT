@@ -3,6 +3,7 @@ spec2def(ifmon.dll ifmon.spec)
 
 list(APPEND SOURCE
     guid.c
+    http.c
     ifmon.c
     ifmon.rc
     interface.c
@@ -15,5 +16,6 @@ list(APPEND SOURCE
 add_library(ifmon MODULE ${SOURCE})
 set_module_type(ifmon win32dll UNICODE)
 target_link_libraries(ifmon uuid)
+add_delay_importlibs(ifmon httpapi)
 add_importlibs(ifmon netsh setupapi user32 ole32 advapi32 iphlpapi wlanapi msvcrt kernel32 ntdll)
 add_cd_file(TARGET ifmon DESTINATION libernt/system32 FOR all)

@@ -127,6 +127,110 @@ static ULONG open_config_key(const WCHAR *name, REGSAM access, BOOL create, HKEY
     return RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, access, key);
 }
 
+struct config_lock
+{
+    HANDLE space;
+    HANDLE mutex;
+};
+
+/* The prefix of a private namespace is known to the whole process */
+static SRWLOCK config_prefix_lock = SRWLOCK_INIT;
+
+/* Only administrators get into the namespace, so nobody else can take the mutex or its name first */
+static ULONG open_config_mutex(struct config_lock *lock)
+{
+    SECURITY_ATTRIBUTES attributes = {sizeof(attributes)};
+    BYTE sid[SECURITY_MAX_SID_SIZE];
+    DWORD size = sizeof(sid);
+    HANDLE boundary;
+    ULONG ret = ERROR_SUCCESS, tries;
+
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, sid, &size))
+        return GetLastError();
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1,
+            &attributes.lpSecurityDescriptor, NULL))
+        return GetLastError();
+    if (!(boundary = CreateBoundaryDescriptorW(L"LiberNT HTTP configuration", 0)))
+    {
+        ret = GetLastError();
+        goto done;
+    }
+    if (!AddSIDToBoundaryDescriptor(&boundary, sid))
+    {
+        ret = GetLastError();
+        goto done;
+    }
+
+    /* The last user can close the namespace between the two calls */
+    for (tries = 0; tries < 100; tries++)
+    {
+        if ((lock->space = CreatePrivateNamespaceW(&attributes, boundary, L"LiberNTHttpConfig")))
+            break;
+        if ((ret = GetLastError()) != ERROR_ALREADY_EXISTS)
+            goto done;
+        if ((lock->space = OpenPrivateNamespaceW(boundary, L"LiberNTHttpConfig")))
+            break;
+        if ((ret = GetLastError()) != ERROR_PATH_NOT_FOUND)
+            goto done;
+        Sleep(1);
+    }
+    if (!lock->space)
+        goto done;
+    ret = ERROR_SUCCESS;
+    if (!(lock->mutex = CreateMutexW(&attributes, FALSE, L"LiberNTHttpConfig\\Lock")))
+    {
+        ret = GetLastError();
+        ClosePrivateNamespace(lock->space, 0);
+    }
+
+done:
+    if (boundary)
+        DeleteBoundaryDescriptor(boundary);
+    LocalFree(attributes.lpSecurityDescriptor);
+    return ret;
+}
+
+/* Keeps other threads and processes from changing the records between a check and the change that depends on it */
+static ULONG lock_config(struct config_lock *lock)
+{
+    ULONG ret;
+
+    memset(lock, 0, sizeof(*lock));
+    AcquireSRWLockExclusive(&config_prefix_lock);
+    if (!(ret = open_config_mutex(lock)))
+    {
+        /*
+         * An address list and a reservation are written by a single call. An owner that ended while it wrote a
+         * certificate record leaves that record incomplete, which an update or a deletion repairs.
+         */
+        switch (WaitForSingleObject(lock->mutex, 30000))
+        {
+            case WAIT_OBJECT_0:
+            case WAIT_ABANDONED:
+                return ERROR_SUCCESS;
+            case WAIT_TIMEOUT:
+                ret = ERROR_TIMEOUT;
+                break;
+            default:
+                ret = GetLastError();
+                break;
+        }
+        CloseHandle(lock->mutex);
+        ClosePrivateNamespace(lock->space, 0);
+    }
+    ReleaseSRWLockExclusive(&config_prefix_lock);
+    ERR("The configuration cannot be locked, error %lu.\n", ret);
+    return ret;
+}
+
+static void unlock_config(struct config_lock *lock)
+{
+    ReleaseMutex(lock->mutex);
+    CloseHandle(lock->mutex);
+    ClosePrivateNamespace(lock->space, 0);
+    ReleaseSRWLockExclusive(&config_prefix_lock);
+}
+
 static BOOL is_reservation_url(const WCHAR *url)
 {
     const WCHAR *host, *port, *end;
@@ -155,6 +259,7 @@ static BOOL is_reservation_url(const WCHAR *url)
 static ULONG set_url_acl(const HTTP_SERVICE_CONFIG_URLACL_SET *set)
 {
     PSECURITY_DESCRIPTOR sd;
+    struct config_lock lock;
     ULONG ret, size;
     HKEY key;
 
@@ -166,11 +271,15 @@ static ULONG set_url_acl(const HTTP_SERVICE_CONFIG_URLACL_SET *set)
 
     if (!(ret = open_config_key(L"UrlAclInfo", KEY_QUERY_VALUE | KEY_SET_VALUE, TRUE, &key)))
     {
-        ret = RegQueryValueExW(key, set->KeyDesc.pUrlPrefix, NULL, NULL, NULL, NULL);
-        if (!ret)
-            ret = ERROR_ALREADY_EXISTS;
-        else if (ret == ERROR_FILE_NOT_FOUND)
-            ret = RegSetValueExW(key, set->KeyDesc.pUrlPrefix, 0, REG_BINARY, sd, size);
+        if (!(ret = lock_config(&lock)))
+        {
+            ret = RegQueryValueExW(key, set->KeyDesc.pUrlPrefix, NULL, NULL, NULL, NULL);
+            if (!ret)
+                ret = ERROR_ALREADY_EXISTS;
+            else if (ret == ERROR_FILE_NOT_FOUND)
+                ret = RegSetValueExW(key, set->KeyDesc.pUrlPrefix, 0, REG_BINARY, sd, size);
+            unlock_config(&lock);
+        }
         RegCloseKey(key);
     }
     LocalFree(sd);
@@ -276,10 +385,11 @@ static ULONG read_listen_list(HKEY key, WCHAR **list, DWORD *size)
     return ret;
 }
 
-static ULONG delete_listen_address(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *param)
+static ULONG change_listen_list(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *param, BOOL add)
 {
     WCHAR address[INET6_ADDRSTRLEN + 8], *list, *new_list, *entry, *next;
-    DWORD size;
+    struct config_lock lock;
+    DWORD size, length;
     BOOL found = FALSE;
     ULONG ret;
     HKEY key;
@@ -287,18 +397,27 @@ static ULONG delete_listen_address(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *pa
     if (!param->pAddress || param->AddrLength < sizeof(SOCKADDR_IN) ||
         (param->pAddress->sa_family == AF_INET6 && param->AddrLength < sizeof(SOCKADDR_IN6)))
         return ERROR_INVALID_PARAMETER;
+    /* TODO: http.sys listens on IPv4 only, so an IPv6 address would promise a server that does not exist */
+    if (add && param->pAddress->sa_family == AF_INET6)
+    {
+        FIXME("IPv6 addresses in the IP listen list are not supported.\n");
+        return ERROR_CALL_NOT_IMPLEMENTED;
+    }
     if ((ret = format_address(param->pAddress, FALSE, address, ARRAYSIZE(address))))
         return ret;
     if ((ret = open_config_key(NULL, KEY_QUERY_VALUE | KEY_SET_VALUE, TRUE, &key)))
         return ret;
-    if ((ret = read_listen_list(key, &list, &size)))
+    if ((ret = lock_config(&lock)))
         goto close;
+    if ((ret = read_listen_list(key, &list, &size)))
+        goto unlock;
 
-    if (!(new_list = calloc(1, size + sizeof(WCHAR))))
+    length = (wcslen(address) + 1) * sizeof(WCHAR);
+    if (!(new_list = calloc(1, size + length + sizeof(WCHAR))))
     {
         free(list);
         ret = ERROR_OUTOFMEMORY;
-        goto close;
+        goto unlock;
     }
     next = new_list;
     for (entry = list; entry && *entry; entry += wcslen(entry) + 1)
@@ -312,8 +431,14 @@ static ULONG delete_listen_address(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *pa
         next += wcslen(next) + 1;
     }
 
-    if (!found)
-        ret = ERROR_FILE_NOT_FOUND;
+    if (add)
+    {
+        wcscpy(next, address);
+        next += wcslen(next) + 1;
+    }
+
+    if (found == add)
+        ret = add ? ERROR_ALREADY_EXISTS : ERROR_FILE_NOT_FOUND;
     else if (next == new_list)
         ret = RegDeleteValueW(key, LISTEN_VALUE);
     else
@@ -321,6 +446,8 @@ static ULONG delete_listen_address(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *pa
                              (BYTE *)(next + 1) - (BYTE *)new_list);
     free(new_list);
     free(list);
+unlock:
+    unlock_config(&lock);
 close:
     RegCloseKey(key);
     return ret;
@@ -508,6 +635,7 @@ static ULONG set_ssl_record(HTTP_SERVICE_CONFIG_ID type, const void *config, BOO
 {
     const HTTP_SERVICE_CONFIG_SSL_PARAM *param = ssl_set_param(type, config);
     WCHAR name[MAX_RECORD_NAME];
+    struct config_lock lock;
     DWORD disposition;
     HKEY store, key;
     ULONG ret;
@@ -516,6 +644,12 @@ static ULONG set_ssl_record(HTTP_SERVICE_CONFIG_ID type, const void *config, BOO
         return ret;
     if ((ret = open_config_key(ssl_store_name(type), KEY_CREATE_SUB_KEY, !update, &store)))
         return ret;
+    /* A record has many values: those of two writers must not mix, and a failed one may only delete its own record */
+    if ((ret = lock_config(&lock)))
+    {
+        RegCloseKey(store);
+        return ret;
+    }
 
     if (update)
     {
@@ -537,6 +671,7 @@ static ULONG set_ssl_record(HTTP_SERVICE_CONFIG_ID type, const void *config, BOO
         if (ret && !update)
             RegDeleteKeyW(store, name);
     }
+    unlock_config(&lock);
     RegCloseKey(store);
     return ret;
 }
@@ -544,14 +679,24 @@ static ULONG set_ssl_record(HTTP_SERVICE_CONFIG_ID type, const void *config, BOO
 static ULONG delete_ssl_record(HTTP_SERVICE_CONFIG_ID type, const void *config)
 {
     WCHAR name[MAX_RECORD_NAME];
-    HKEY store;
+    struct config_lock lock;
+    HKEY store, key;
     ULONG ret;
 
     if ((ret = ssl_record_name(type, config, name)))
         return ret;
     if ((ret = open_config_key(ssl_store_name(type), KEY_ENUMERATE_SUB_KEYS, FALSE, &store)))
         return ret;
-    ret = RegDeleteKeyW(store, name);
+    /* Without the right to delete the record there is no right to the lock either, so this gives the error */
+    if (!(ret = RegOpenKeyExW(store, name, 0, DELETE, &key)))
+    {
+        RegCloseKey(key);
+        if (!(ret = lock_config(&lock)))
+        {
+            ret = RegDeleteKeyW(store, name);
+            unlock_config(&lock);
+        }
+    }
     RegCloseKey(store);
     return ret;
 }
@@ -711,13 +856,8 @@ ULONG change_config_record(HTTP_SERVICE_CONFIG_ID type, const void *config, ULON
 
     if (type == HttpServiceConfigIPListenList)
     {
-        /* TODO: http.sys listens on every address, so a list would promise a limit that does not exist */
-        if (change == CONFIG_SET)
-        {
-            FIXME("The IP listen list is not supported.\n");
-            return ERROR_CALL_NOT_IMPLEMENTED;
-        }
-        return delete_listen_address(config);
+        /* http.sys reads the list when a port is opened. Ports that are open keep their addresses. */
+        return change_listen_list(config, change != CONFIG_DELETE);
     }
     if (type == HttpServiceConfigUrlAclInfo)
         return change == CONFIG_SET ? set_url_acl(config) : delete_url_acl(config);

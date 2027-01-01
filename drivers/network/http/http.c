@@ -436,44 +436,176 @@ static const WSK_CLIENT_LISTEN_DISPATCH g_HttpListenDispatch =
     .WskAcceptEvent = HttpAcceptEvent,
 };
 
-static NTSTATUS HttpCreateListener(USHORT Port, PHTTP_LISTENER *Listener)
+/* Reads the addresses that may be listened on. INADDR_ANY stands for all of them. */
+static NTSTATUS HttpReadListenList(PIN_ADDR *Addresses, PULONG Count)
 {
-    PHTTP_LISTENER NewListener;
+    UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"ListenOnlyList");
+    PKEY_VALUE_PARTIAL_INFORMATION Value = NULL;
+    PIN_ADDR List;
+    PWSTR Text, Entry;
+    ULONG Length = 0, Entries = 0, Found = 0, i;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    /* A list that cannot be read must not open the server to every address */
+    if (!g_ParametersKey)
+        return STATUS_REGISTRY_IO_FAILED;
+
+    while ((Status = ZwQueryValueKey(g_ParametersKey, &ValueName, KeyValuePartialInformation,
+                                     Value, Length, &Length)) == STATUS_BUFFER_TOO_SMALL ||
+           Status == STATUS_BUFFER_OVERFLOW)
+    {
+        if (Value)
+            ExFreePoolWithTag(Value, TAG_HTTP);
+        /* Two more characters end a list that is stored without its terminators */
+        Value = ExAllocatePoolZero(PagedPool, Length + 2 * sizeof(WCHAR), TAG_HTTP);
+        if (!Value)
+            return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+    {
+        Text = L"";
+    }
+    else if (!NT_SUCCESS(Status))
+    {
+        goto done;
+    }
+    else if (Value->Type != REG_MULTI_SZ || Value->DataLength % sizeof(WCHAR))
+    {
+        Status = STATUS_OBJECT_TYPE_MISMATCH;
+        goto done;
+    }
+    else
+    {
+        Text = (PWSTR)Value->Data;
+        RtlZeroMemory(Value->Data + Value->DataLength, 2 * sizeof(WCHAR));
+    }
+
+    for (Entry = Text; *Entry; Entry += wcslen(Entry) + 1)
+        ++Entries;
+    List = ExAllocatePoolZero(PagedPool, max(Entries, 1) * sizeof(*List), TAG_HTTP);
+    if (!List)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto done;
+    }
+
+    for (Entry = Text; *Entry; Entry += wcslen(Entry) + 1)
+    {
+        IN_ADDR Address;
+        USHORT Port;
+
+        /* TODO: IPv6 addresses, when the driver listens on IPv6 */
+        if (!NT_SUCCESS(RtlIpv4StringToAddressExW(Entry, TRUE, &Address, &Port)) || Port)
+        {
+            DPRINT1("The address %S of the listen list is not used\n", Entry);
+            continue;
+        }
+        if (Address.s_addr == INADDR_ANY)
+        {
+            List[0] = Address;
+            Found = 1;
+            break;
+        }
+        for (i = 0; i < Found && List[i].s_addr != Address.s_addr; ++i)
+            ;
+        if (i == Found)
+            List[Found++] = Address;
+    }
+
+    if (!Entries)
+    {
+        List[0].s_addr = INADDR_ANY;
+        Found = 1;
+    }
+    if (!Found)
+    {
+        ExFreePoolWithTag(List, TAG_HTTP);
+        Status = STATUS_NOT_SUPPORTED;
+        goto done;
+    }
+    *Addresses = List;
+    *Count = Found;
+    Status = STATUS_SUCCESS;
+
+done:
+    if (Value)
+        ExFreePoolWithTag(Value, TAG_HTTP);
+    return Status;
+}
+
+static NTSTATUS HttpOpenListenerSocket(PHTTP_LISTENER Listener, PHTTP_LISTENER_SOCKET Entry, IN_ADDR LocalAddress)
+{
     SOCKADDR_IN Address;
     NTSTATUS Status;
 
-    NewListener = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*NewListener), TAG_HTTP);
+    Status = HttpCreateSocket(AF_INET, SOCK_STREAM, IPPROTO_TCP,
+                              WSK_FLAG_LISTEN_SOCKET,
+                              (PVOID)(ULONG_PTR)Listener->CallbackId,
+                              &g_HttpListenDispatch, &Entry->Socket);
+    if (!NT_SUCCESS(Status))
+    {
+        Entry->Socket = NULL;
+        return Status;
+    }
+
+    RtlZeroMemory(&Address, sizeof(Address));
+    Address.sin_family = AF_INET;
+    Address.sin_port = RtlUshortByteSwap(Listener->Port);
+    Address.sin_addr = LocalAddress;
+    Status = HttpBindSocket(Entry->Socket, (PSOCKADDR)&Address);
+    if (!NT_SUCCESS(Status))
+    {
+        HttpCloseSocket(Entry->Socket, Entry->CloseIrp);
+        Entry->Socket = NULL;
+    }
+    return Status;
+}
+
+static NTSTATUS HttpCreateListener(USHORT Port, const IN_ADDR *Addresses, ULONG Count, PHTTP_LISTENER *Listener)
+{
+    PHTTP_LISTENER NewListener;
+    NTSTATUS Status = STATUS_INVALID_ADDRESS;
+    ULONG i;
+
+    NewListener = ExAllocatePoolZero(NonPagedPoolNx, FIELD_OFFSET(HTTP_LISTENER, Sockets) +
+                                     Count * sizeof(HTTP_LISTENER_SOCKET), TAG_HTTP);
     if (!NewListener)
         return STATUS_INSUFFICIENT_RESOURCES;
-
-    NewListener->CloseIrp = IoAllocateIrp(1, FALSE);
-    if (!NewListener->CloseIrp)
-    {
-        ExFreePoolWithTag(NewListener, TAG_HTTP);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
 
     InitializeListHead(&NewListener->PendingConnections);
     KeInitializeSpinLock(&NewListener->PendingConnectionLock);
     NewListener->RefCount = 1;
     NewListener->Port = Port;
+    NewListener->SlotCount = Count;
     NewListener->CallbackId = (ULONG)InterlockedIncrement(&g_ListenerCallbackId);
     if (!NewListener->CallbackId)
         NewListener->CallbackId = (ULONG)InterlockedIncrement(&g_ListenerCallbackId);
 
-    Status = HttpCreateSocket(AF_INET, SOCK_STREAM, IPPROTO_TCP,
-                              WSK_FLAG_LISTEN_SOCKET,
-                              (PVOID)(ULONG_PTR)NewListener->CallbackId,
-                              &g_HttpListenDispatch, &NewListener->Socket);
-    if (!NT_SUCCESS(Status))
-        goto failed;
+    for (i = 0; i < Count; ++i)
+    {
+        PHTTP_LISTENER_SOCKET Entry = &NewListener->Sockets[NewListener->SocketCount];
 
-    RtlZeroMemory(&Address, sizeof(Address));
-    Address.sin_family = AF_INET;
-    Address.sin_port = RtlUshortByteSwap(Port);
-    Address.sin_addr.s_addr = INADDR_ANY;
-    Status = HttpBindSocket(NewListener->Socket, (PSOCKADDR)&Address);
-    if (!NT_SUCCESS(Status))
+        if (!Entry->CloseIrp)
+            Entry->CloseIrp = IoAllocateIrp(1, FALSE);
+        if (!Entry->CloseIrp)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto failed;
+        }
+        Status = HttpOpenListenerSocket(NewListener, Entry, Addresses[i]);
+        /* The list can name an address that this machine does not have at the moment */
+        if (Status == STATUS_INVALID_ADDRESS)
+        {
+            DPRINT1("The listen address %08lx is not on this machine\n", RtlUlongByteSwap(Addresses[i].s_addr));
+            continue;
+        }
+        if (!NT_SUCCESS(Status))
+            goto failed;
+        ++NewListener->SocketCount;
+    }
+    if (!NewListener->SocketCount)
         goto failed;
 
     {
@@ -484,9 +616,12 @@ static NTSTATUS HttpCreateListener(USHORT Port, PHTTP_LISTENER *Listener)
         KeReleaseSpinLock(&g_ListenerCallbackLock, Irql);
     }
 
-    Status = HttpEnableAccepts(NewListener->Socket);
-    if (!NT_SUCCESS(Status))
-        goto failed;
+    for (i = 0; i < NewListener->SocketCount; ++i)
+    {
+        Status = HttpEnableAccepts(NewListener->Sockets[i].Socket);
+        if (!NT_SUCCESS(Status))
+            goto failed;
+    }
 
     *Listener = NewListener;
     return STATUS_SUCCESS;
@@ -969,7 +1104,11 @@ static VOID HttpListenerDereference(PHTTP_LISTENER Listener)
 {
     if (InterlockedDecrement(&Listener->RefCount) == 0)
     {
-        IoFreeIrp(Listener->CloseIrp);
+        for (ULONG i = 0; i < Listener->SlotCount; ++i)
+        {
+            if (Listener->Sockets[i].CloseIrp)
+                IoFreeIrp(Listener->Sockets[i].CloseIrp);
+        }
         ExFreePoolWithTag(Listener, TAG_HTTP);
     }
 }
@@ -1043,10 +1182,13 @@ static VOID HttpCloseListener(PHTTP_LISTENER Listener)
     }
     KeReleaseSpinLock(&Listener->PendingConnectionLock, Irql);
 
-    Status = HttpCloseSocket(Listener->Socket, Listener->CloseIrp);
-    if (!NT_SUCCESS(Status))
-        DPRINT1("HttpCloseListener failed with %lx\n", Status);
-    Listener->Socket = NULL;
+    for (ULONG i = 0; i < Listener->SocketCount; ++i)
+    {
+        Status = HttpCloseSocket(Listener->Sockets[i].Socket, Listener->Sockets[i].CloseIrp);
+        if (!NT_SUCCESS(Status))
+            DPRINT1("HttpCloseListener failed with %lx\n", Status);
+        Listener->Sockets[i].Socket = NULL;
+    }
 
     while (!IsListEmpty(&ConnectionCloseList))
     {
@@ -1893,7 +2035,8 @@ static NTSTATUS HttpGetFragmentName(PIRP Irp, ULONG NameOffset, const char **Nam
     ULONG InputLength = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.InputBufferLength;
     const char *End;
 
-    if (InputLength <= NameOffset)
+    /* The I/O manager makes no buffer for a direct request when a length comes with a NULL address */
+    if (!Irp->AssociatedIrp.SystemBuffer || InputLength <= NameOffset)
         return STATUS_INVALID_PARAMETER;
     *Name = (const char *)Irp->AssociatedIrp.SystemBuffer + NameOffset;
     End = memchr(*Name, '\0', InputLength - NameOffset);
@@ -1925,6 +2068,8 @@ static NTSTATUS HttpAddFragment(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
         return STATUS_INSUFFICIENT_RESOURCES;
     if (DataLength)
     {
+        if (!Irp->MdlAddress)
+            return STATUS_INVALID_PARAMETER;
         Data = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority | MdlMappingNoExecute);
         if (!Data)
             return STATUS_INSUFFICIENT_RESOURCES;
@@ -1975,6 +2120,8 @@ static NTSTATUS HttpReadFragment(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
         return Status;
     if (OutputLength)
     {
+        if (!Irp->MdlAddress)
+            return STATUS_INVALID_PARAMETER;
         Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority | MdlMappingNoExecute);
         if (!Buffer)
             return STATUS_INSUFFICIENT_RESOURCES;
@@ -1997,6 +2144,8 @@ static NTSTATUS HttpReadFragment(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
         Length = Fragment->DataLength - (ULONG)Params->offset;
         if (Params->length != HTTP_BYTE_RANGE_TO_EOF)
             Length = (ULONG)Params->length;
+        /* This is the size the caller needs, also when its buffer is smaller. The request is METHOD_OUT_DIRECT,
+           so the I/O manager copies nothing and Information may exceed the buffer */
         Irp->IoStatus.Information = Length;
         if (Length > OutputLength)
             Status = STATUS_BUFFER_OVERFLOW;
@@ -2285,7 +2434,9 @@ static NTSTATUS HttpIoctlAddUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     PLIST_ENTRY QueueEntry, UrlEntry;
     PHTTP_URL_ENTRY NewEntry;
     PHTTP_LISTENER Listener;
-    NTSTATUS Status;
+    PIN_ADDR Addresses = NULL;
+    ULONG AddressCount = 0;
+    NTSTATUS Status, ListStatus;
 
     if (InputLen < FIELD_OFFSET(struct http_add_url_params, url) + 1)
         return STATUS_INVALID_PARAMETER;
@@ -2331,15 +2482,17 @@ static NTSTATUS HttpIoctlAddUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     NewEntry->Category = Category;
     NewEntry->Port = Port;
 
+    /* The registry cannot be read at the IRQL of the mutex. Only a new listener needs the list. */
+    ListStatus = HttpReadListenList(&Addresses, &AddressCount);
+
     ExAcquireFastMutex(&g_HttpGlobalLock);
 
     ExAcquireFastMutex(&Queue->Mutex);
     if (Queue->State & HTTP_QUEUE_STATE_CLOSING)
     {
         ExReleaseFastMutex(&Queue->Mutex);
-        ExReleaseFastMutex(&g_HttpGlobalLock);
-        ExFreePoolWithTag(NewEntry, TAG_HTTP);
-        return STATUS_FILE_CLOSED;
+        Status = STATUS_FILE_CLOSED;
+        goto failed;
     }
     ExReleaseFastMutex(&Queue->Mutex);
 
@@ -2355,9 +2508,8 @@ static NTSTATUS HttpIoctlAddUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
                 strlen(Existing->Path) == PathLen &&
                 !_strnicmp(Existing->Path, Path, PathLen))
             {
-                ExReleaseFastMutex(&g_HttpGlobalLock);
-                ExFreePoolWithTag(NewEntry, TAG_HTTP);
-                return STATUS_OBJECT_NAME_COLLISION;
+                Status = STATUS_OBJECT_NAME_COLLISION;
+                goto failed;
             }
         }
     }
@@ -2365,13 +2517,11 @@ static NTSTATUS HttpIoctlAddUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     Listener = HttpFindListener(Port);
     if (!Listener)
     {
-        Status = HttpCreateListener(Port, &Listener);
+        Status = ListStatus;
+        if (NT_SUCCESS(Status))
+            Status = HttpCreateListener(Port, Addresses, AddressCount, &Listener);
         if (!NT_SUCCESS(Status))
-        {
-            ExReleaseFastMutex(&g_HttpGlobalLock);
-            ExFreePoolWithTag(NewEntry, TAG_HTTP);
-            return Status;
-        }
+            goto failed;
         InsertTailList(&g_ListenersList, &Listener->Entry);
     }
 
@@ -2379,9 +2529,16 @@ static NTSTATUS HttpIoctlAddUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     NewEntry->BoundAddress = BoundAddress;
     ++Listener->UrlCount;
     InsertTailList(&Queue->UrlList, &NewEntry->Entry);
+    NewEntry = NULL;
+    Status = STATUS_SUCCESS;
 
+failed:
     ExReleaseFastMutex(&g_HttpGlobalLock);
-    return STATUS_SUCCESS;
+    if (NewEntry)
+        ExFreePoolWithTag(NewEntry, TAG_HTTP);
+    if (Addresses)
+        ExFreePoolWithTag(Addresses, TAG_HTTP);
+    return Status;
 }
 
 static NTSTATUS HttpIoctlRemoveUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
@@ -2640,8 +2797,12 @@ static NTSTATUS HttpReceiveRequest(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     PHTTP_CONNECTION Conn;
     NTSTATUS Status;
 
-    if (InputLen < sizeof(struct http_receive_request_params))
+    /* The I/O manager makes neither buffer when a length comes with a NULL address */
+    if (!Params || InputLen < sizeof(struct http_receive_request_params))
         return STATUS_INVALID_PARAMETER;
+    if (!Irp->MdlAddress ||
+        Stack->Parameters.DeviceIoControl.OutputBufferLength < FIELD_OFFSET(struct http_request_64, UrlContext))
+        return STATUS_BUFFER_TOO_SMALL;
 
     ExAcquireFastMutex(&Queue->Mutex);
     Status = HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_SHUTDOWN) ? STATUS_INVALID_HANDLE : STATUS_SUCCESS;
@@ -2748,15 +2909,16 @@ static NTSTATUS HttpSendResponse(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     LIST_ENTRY CompleteList;
     PHTTP_CONNECTION Conn;
     BOOLEAN Finished = FALSE, Removed = FALSE, Close = FALSE, Restart = FALSE, Drain = FALSE, Linger = FALSE;
-    ULONG Sent = (ULONG)Response->len;
+    ULONG Sent;
     NTSTATUS Status;
 
-    if (InputLen < ResponseHeaderSize ||
+    if (!Response || InputLen < ResponseHeaderSize ||
         Response->len < 0 ||
         (ULONG)Response->len > InputLen - ResponseHeaderSize ||
         (Response->response_flags &
          ~(HTTP_SEND_RESPONSE_FLAG_MORE_DATA | HTTP_SEND_RESPONSE_FLAG_DISCONNECT)))
         return STATUS_INVALID_PARAMETER;
+    Sent = (ULONG)Response->len;
 
     InitializeListHead(&CompleteList);
     ExAcquireFastMutex(&g_HttpGlobalLock);
