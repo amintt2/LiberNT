@@ -50,6 +50,7 @@ BEGIN
     IDS_UPDATE_OPTIONS "Додаткові параметри"
     IDS_UPDATE_AUTOMATIC "Автоматично перевіряти наявність оновлень"
     IDS_UPDATE_AUTOMATIC_DESC "Отримувати сповіщення, коли виходить нова версія LiberNT"
+    IDS_UPDATE_NO_FEED "Джерело оновлень ще не налаштовано"
     IDS_PAGE_DISPLAY "Дисплей"
     IDS_PAGE_SOUND "Звук"
     IDS_PAGE_POWER "Живлення"

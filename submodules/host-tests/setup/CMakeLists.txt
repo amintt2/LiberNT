@@ -37,6 +37,17 @@ target_include_directories(setup_driver_generator PRIVATE ${LIBERNT_HOST_SOURCE_
 target_compile_options(setup_driver_generator PRIVATE -std=gnu99 -fshort-wchar -w)
 host_c_test(NAME setup.driver_finish SOURCE t_driver_finish.c COMPONENT setupapi
     LIBS setup_driver_generator mkhive_inflib mkhive_unicode)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/update_feed.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/libernt/updatefeed.h
+    BLOCKS "#define UPDATE_FEED_CHARS" "#define UPDATE_FOREIGN_FEED" FUNCTIONS QueryUpdateFeed)
+foreach(feed "" "https://feed.example.org/")
+    string(LENGTH "${feed}" length)
+    set(name setup_update_feed_${length})
+    add_executable(${name} t_update_feed.c ${CMAKE_CURRENT_BINARY_DIR}/update_feed.h)
+    target_compile_definitions(${name} PRIVATE _GNU_SOURCE LIBERNT_UPDATE_FEED_W=L"${feed}")
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME setup.update_feed_${length} COMMAND ${name})
+endforeach()
+
 
 add_executable(setup_inf_buffer t_inf_buffer.c)
 target_compile_definitions(setup_inf_buffer PRIVATE INFLIB_HOST TARGET_amd64 _CRT_SECURE_NO_WARNINGS __NO_CTYPE_INLINES __LIBERNT__)

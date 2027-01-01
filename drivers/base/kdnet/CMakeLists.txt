@@ -53,7 +53,8 @@ add_library(kdnet MODULE
 
 target_compile_definitions(kdnet PRIVATE
     __WINE_PE_BUILD
-    SYMCRYPT_PLATFORM_WINE=1)
+    SYMCRYPT_PLATFORM_WINE=1
+    KDNET_DEFAULT_HOST="${LIBERNT_RELAY_HOST}")
 set_module_type(kdnet kerneldll ENTRYPOINT 0)
 set_subsystem(kdnet native)
 target_link_libraries(kdnet symcrypt_km)

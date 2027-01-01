@@ -12,6 +12,7 @@
 #define BM_PROFILE_DEBUGGING          1
 #ifdef REMOTE_ASSISTANCE
 #define BM_PROFILE_REMOTE_DEBUGGING   2
+#define BM_NO_REMOTE_ASSISTANCE       "Remote assistance is not available in " LIBERNT_BRAND_NAME " yet."
 #endif
 #define BM_PROFILE_ISOLATED_DEBUGGING 3
 
@@ -38,6 +39,7 @@ static PCSTR BmStartupDescriptions[] =
     "read-only even if you plug them in later. Nothing on them can be read or changed. When "
     LIBERNT_BRAND_NAME " runs from memory it opens no disk at all.",
 #ifdef REMOTE_ASSISTANCE
+    !LIBERNT_HAS_RELAY ? BM_NO_REMOTE_ASSISTANCE :
     "Lets a LiberNT maintainer connect to this computer to help you. The debugger joins the "
     "network and opens an encrypted session. The key to join it shows on the screen. Anyone "
     "with the key controls this PC. Give it only to a maintainer."
@@ -162,6 +164,14 @@ BmChooseStartupSettings(
 
     if (Choice < RTL_NUMBER_OF(BmStartupProfiles))
     {
+#ifdef REMOTE_ASSISTANCE
+        if (BmStartupProfiles[Choice] == BM_PROFILE_REMOTE_DEBUGGING && !LIBERNT_HAS_RELAY)
+        {
+            if (Graphical)
+                UiMessageBox(BM_NO_REMOTE_ASSISTANCE);
+            return FALSE;
+        }
+#endif
         Startup->Profile = BmStartupProfiles[Choice];
         return TRUE;
     }

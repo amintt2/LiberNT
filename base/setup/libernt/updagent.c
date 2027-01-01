@@ -17,7 +17,7 @@
 
 #include "resource.h"
 #include "update.h"
-#include <libernt/version.h>
+#include <libernt/updatefeed.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -34,7 +34,6 @@
 #define PM_STAGE_DONE           (WM_APP + 6)
 #define REMIND_DELAY            (24 * 60 * 60)
 #define FILETIME_SECOND         10000000ULL
-#define DEFAULT_SERVER          L"https://libernt.com/api/update/"
 #define BITS_POLL               500
 #define BITS_NO_PROGRESS        (120 * 1000)
 #define STAGE_SPACE_MARGIN      (64ULL * 1024 * 1024)
@@ -712,9 +711,8 @@ static DWORD
 CheckForUpdate(
     _Out_ PUPDATE_INFO Info)
 {
-    WCHAR Server[512], Url[768], TempPath[MAX_PATH], Response[MAX_PATH];
+    WCHAR Server[UPDATE_FEED_CHARS], Url[768], TempPath[MAX_PATH], Response[MAX_PATH];
     WCHAR EntryId[UPDATE_ID_CHARS], PreviousDefault[UPDATE_ID_CHARS];
-    DWORD Size = sizeof(Server);
     ULONGLONG Now;
     ULONG StagedTag;
     PSTR Json;
@@ -724,12 +722,13 @@ CheckForUpdate(
         HeapFree(ProcessHeap, 0, Info->Notes);
     ZeroMemory(Info, sizeof(*Info));
 
+    if (!QueryUpdateFeed(Server))
+        return ERROR_NOT_SUPPORTED;
+
     /* An unnumbered local build can be newer than the latest published image. */
     if (!LocalBuild)
         return ERROR_INVALID_DATA;
 
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, UPDATE_KEY, L"Server", RRF_RT_REG_SZ, NULL, Server, &Size) != ERROR_SUCCESS)
-        StringCchCopyW(Server, ARRAYSIZE(Server), DEFAULT_SERVER);
     if (FAILED(StringCchPrintfW(Url, ARRAYSIZE(Url), L"%s?arch=%s&build=%lu&package=iso", Server,
                                 GetArchitectureName(), LocalBuild)) ||
         !GetTempPathW(ARRAYSIZE(TempPath), TempPath) ||
@@ -1116,7 +1115,9 @@ CheckPageProc(
             {
                 WCHAR Text[512];
 
-                if (!LocalBuild)
+                if (wParam == ERROR_NOT_SUPPORTED)
+                    LoadPrintfW(Text, ARRAYSIZE(Text), IDS_UPDATE_NOFEED);
+                else if (!LocalBuild)
                     LoadPrintfW(Text, ARRAYSIZE(Text), IDS_UPDATE_UNKNOWNBUILD);
                 else if (wParam == ERROR_SUCCESS)
                     LoadPrintfW(Text, ARRAYSIZE(Text), IDS_UPDATE_UPTODATE, LocalBuild);
@@ -2170,12 +2171,13 @@ AgentWindowProc(
 static INT
 RunAgent(VOID)
 {
+    WCHAR Feed[UPDATE_FEED_CHARS];
     WNDCLASSW Class;
     HANDLE hMutex;
     HWND hwnd;
     MSG msg;
 
-    if (IsLiveSystem())
+    if (IsLiveSystem() || !QueryUpdateFeed(Feed))
         return 0;
 
     hMutex = CreateMutexW(NULL, FALSE, AGENT_MUTEX);

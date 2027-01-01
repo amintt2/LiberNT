@@ -50,6 +50,7 @@ BEGIN
     IDS_UPDATE_OPTIONS "مزيد من الخيارات"
     IDS_UPDATE_AUTOMATIC "البحث عن التحديثات تلقائيًا"
     IDS_UPDATE_AUTOMATIC_DESC "تلقي إشعار عند نشر إصدار جديد من LiberNT"
+    IDS_UPDATE_NO_FEED "لم يتم إعداد أي مصدر للتحديثات بعد"
     IDS_PAGE_DISPLAY "الشاشة"
     IDS_PAGE_SOUND "الصوت"
     IDS_PAGE_POWER "الطاقة"
