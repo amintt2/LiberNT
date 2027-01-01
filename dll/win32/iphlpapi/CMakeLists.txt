@@ -30,6 +30,7 @@ list(APPEND SOURCE
     iphlpapi_reactos.c
     iphlpapi_main.c
     media.c
+    nethint.c
     netio_reactos.c
     stableaddress.c
     iphlpapi_private.h

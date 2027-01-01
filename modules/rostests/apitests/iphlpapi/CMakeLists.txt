@@ -35,6 +35,7 @@ list(APPEND SOURCE
     IpconfigOutput.c
     IpDeviceAccess.c
     LoopbackInterface.c
+    NetworkHints.c
     NotifyIpInterfaceChange.c
     PacketFilter.c
     SendARP.c
