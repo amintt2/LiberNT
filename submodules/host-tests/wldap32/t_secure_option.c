@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 typedef struct _SOCKET_ADDRESS *PSOCKET_ADDRESS;
+typedef struct _SOCKET_ADDRESS *LPSOCKET_ADDRESS;
 #include "dll/win32/wldap32/option.c"
 #include <hostcheck.h>
 

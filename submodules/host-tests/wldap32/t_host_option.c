@@ -13,6 +13,7 @@
 #include <strings.h>
 wchar_t *wldap32_wcsdup(const wchar_t *Text);
 typedef struct _SOCKET_ADDRESS *PSOCKET_ADDRESS;
+typedef struct _SOCKET_ADDRESS *LPSOCKET_ADDRESS;
 #include "dll/win32/wldap32/init.c"
 #include <hostcheck.h>
 
