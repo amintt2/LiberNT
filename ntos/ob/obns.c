@@ -382,7 +382,7 @@ NtOpenPrivateNamespace(
     Namespace = ObpFindPrivateNamespace(Boundary);
     if (Namespace)
     {
-        /* A directory that is being deleted leaves the list only when its deletion gets the lock */
+        /* The last handle can be gone already, and the deletion waits for the lock to take it from the list */
         if (ObReferenceObjectSafe(Namespace->Directory))
             Directory = Namespace->Directory;
     }

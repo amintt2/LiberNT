@@ -3,6 +3,8 @@
 # PURPOSE:     Build the package deployment service host tests
 # COPYRIGHT:   Copyright 2026 LiberNT
 
+host_c_test(NAME appxsvc.blockmap SOURCE t_blockmap.c COMPONENT appxsvc
+            INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/dll/win32/xmllite ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/wine)
 host_c_test(NAME appxsvc.index SOURCE t_index.c COMPONENT appxsvc)
 host_c_test(NAME appxsvc.manifest SOURCE t_manifest.c COMPONENT appxsvc
             INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/dll/win32/xmllite ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/wine)

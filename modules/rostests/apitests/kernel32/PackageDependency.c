@@ -7,6 +7,7 @@
 
 #include "precomp.h"
 #include <appmodel.h>
+#include <sddl.h>
 #include "TemporaryPackage.h"
 
 #define FAMILY_NAME L"LiberNT.DependencyTest_3m4fkjhr2ab88"
@@ -522,19 +523,37 @@ TestFramework(
     RemovePackage(&Resource);
 }
 
+/* Fails when the token does not tell */
 static
 BOOL
-IsElevated(VOID)
+ReadPrivileged(
+    _Out_ PBOOL Privileged)
 {
-    TOKEN_ELEVATION Elevation = { 0 };
+    union
+    {
+        TOKEN_MANDATORY_LABEL Label;
+        BYTE Space[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    } Buffer;
+    TOKEN_ELEVATION Elevation;
+    DWORD UIAccess, Size;
+    BOOL Success;
     HANDLE Token;
-    DWORD Size;
+    PSID Level;
 
+    *Privileged = TRUE;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
         return FALSE;
-    GetTokenInformation(Token, TokenElevation, &Elevation, sizeof(Elevation), &Size);
+    Success = GetTokenInformation(Token, TokenElevation, &Elevation, sizeof(Elevation), &Size) &&
+              GetTokenInformation(Token, TokenUIAccess, &UIAccess, sizeof(UIAccess), &Size) &&
+              GetTokenInformation(Token, TokenIntegrityLevel, &Buffer, sizeof(Buffer), &Size);
     CloseHandle(Token);
-    return Elevation.TokenIsElevated != 0;
+    if (Success)
+    {
+        Level = Buffer.Label.Label.Sid;
+        *Privileged = Elevation.TokenIsElevated || UIAccess ||
+                      *GetSidSubAuthority(Level, *GetSidSubAuthorityCount(Level) - 1) >= SECURITY_MANDATORY_HIGH_RID;
+    }
+    return Success;
 }
 
 /* Without a mark the value goes away, as in the index of an older LiberNT */
@@ -559,7 +578,7 @@ MarkPackage(
     RegCloseKey(Key);
 }
 
-/* A normal process could have registered an unpacked package, so LiberNT keeps it out of elevated processes */
+/* A normal process could have registered an unpacked package, so LiberNT keeps it out of privileged processes */
 static
 VOID
 TestUnpacked(
@@ -567,13 +586,18 @@ TestUnpacked(
 {
     static const DWORD Packed = 0, Unpacked = 1;
     const DWORD *Marks[] = { &Unpacked, NULL };
-    BOOL Elevated = IsElevated();
     PACKAGEDEPENDENCY_CONTEXT Context, Other;
     PACKAGE_VERSION Version = { { 0 } };
     PWSTR Id = NULL, OtherId, Name;
     HRESULT Result;
+    BOOL Privileged;
     ULONG Index;
 
+    if (!ReadPrivileged(&Privileged))
+    {
+        skip("The rights of the process are not known: %lu\n", GetLastError());
+        return;
+    }
     ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_Process, NULL, 0, &Id), S_OK);
     if (!Id)
         return;
@@ -582,17 +606,17 @@ TestUnpacked(
         MarkPackage(Package, Marks[Index]);
         OtherId = NULL;
         Result = Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_Process, NULL, 0, &OtherId);
-        ok(Result == (Elevated ? STATEREPOSITORY_E_DEPENDENCY_NOT_RESOLVED : S_OK), "mark %lu: %lx\n", Index, Result);
+        ok(Result == (Privileged ? STATEREPOSITORY_E_DEPENDENCY_NOT_RESOLVED : S_OK), "mark %lu: %lx\n", Index, Result);
         if (OtherId)
             ok_hex(Delete(OtherId), S_OK);
         FreeText(OtherId);
         Name = NULL;
         ok_hex(Resolve(Id, &Name), S_OK);
-        ok((Name == NULL) == Elevated, "mark %lu: resolved to %ls\n", Index, Name ? Name : L"nothing");
+        ok((Name == NULL) == Privileged, "mark %lu: resolved to %ls\n", Index, Name ? Name : L"nothing");
         FreeText(Name);
         Context = NULL;
         Result = Add(Id, 0, 0, &Context, NULL);
-        ok(Result == (Elevated ? STATEREPOSITORY_E_DEPENDENCY_NOT_RESOLVED : S_OK), "mark %lu: %lx\n", Index, Result);
+        ok(Result == (Privileged ? STATEREPOSITORY_E_DEPENDENCY_NOT_RESOLVED : S_OK), "mark %lu: %lx\n", Index, Result);
         if (Context)
             ok_hex(Remove(Context), S_OK);
         MarkPackage(Package, &Packed);
@@ -603,7 +627,7 @@ TestUnpacked(
     MarkPackage(Package, &Unpacked);
     Other = NULL;
     Result = Add(Id, 0, 0, &Other, NULL);
-    ok(Result == (Elevated ? HRESULT_FROM_WIN32(ERROR_ACCESS_DISABLED_BY_POLICY) : S_OK), "got %lx\n", Result);
+    ok(Result == (Privileged ? HRESULT_FROM_WIN32(ERROR_ACCESS_DISABLED_BY_POLICY) : S_OK), "got %lx\n", Result);
     if (Other)
         ok_hex(Remove(Other), S_OK);
     MarkPackage(Package, &Packed);
@@ -869,6 +893,174 @@ TestLifetime(VOID)
     ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Parent), ERROR_SUCCESS);
 }
 
+/* Every process of the user can write the values of a dependency, so they are checked again when they are used */
+static
+VOID
+CheckStoredCriteria(
+    _In_ PCWSTR Id)
+{
+    static const struct
+    {
+        PCSTR Name;
+        DWORD Offset;
+        DWORD Toggled;
+    } Changes[] =
+    {
+        { "architectures", 16, 0x80000000 },
+        { "no lifetime", 20, PackageDependencyLifetimeKind_RegistryKey },
+        { "key as a file", 20, PackageDependencyLifetimeKind_RegistryKey ^ PackageDependencyLifetimeKind_FilePath },
+        { "lifetime", 20, 0x100 },
+        { "options", 24, 0x80000000 },
+        { "scope", 24, CreatePackageDependencyOptions_ScopeIsSystem },
+        { "no user", 28, SID_REVISION },
+        { "other user", 28 + FIELD_OFFSET(SID, SubAuthority), 1 },
+    };
+    BYTE Saved[1024], Changed[1024];
+    DWORD Size = sizeof(Saved), Type;
+    WCHAR Path[MAX_PATH];
+    PWSTR Name;
+    ULONG Index;
+    HRESULT Result;
+    LONG Error;
+    HKEY Key;
+
+    StringCchPrintfW(Path, ARRAYSIZE(Path), L"Software\\LiberNT\\AppModel\\Dependencies\\%s", Id);
+    Error = RegOpenKeyExW(HKEY_CURRENT_USER, Path, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &Key);
+    if (Error != ERROR_SUCCESS)
+    {
+        skip("The dependency is stored elsewhere: %ld\n", Error);
+        return;
+    }
+    Error = RegQueryValueExW(Key, L"Criteria", NULL, &Type, Saved, &Size);
+    ok(Error == ERROR_SUCCESS && Type == REG_BINARY && Size > 64, "error %ld, type %lu, size %lu\n", Error, Type, Size);
+    if (Error == ERROR_SUCCESS && Type == REG_BINARY && Size > 64)
+    {
+        for (Index = 0; Index < ARRAYSIZE(Changes); Index++)
+        {
+            CopyMemory(Changed, Saved, Size);
+            *(DWORD UNALIGNED *)(Changed + Changes[Index].Offset) ^= Changes[Index].Toggled;
+            ok_long(RegSetValueExW(Key, L"Criteria", 0, REG_BINARY, Changed, Size), ERROR_SUCCESS);
+            Name = NULL;
+            Result = Resolve(Id, &Name);
+            ok(FAILED(Result), "%s: resolved to %ls\n", Changes[Index].Name, Name ? Name : L"nothing");
+            if (SUCCEEDED(Result))
+                FreeText(Name);
+        }
+        ok_long(RegSetValueExW(Key, L"Criteria", 0, REG_BINARY, Saved, Size - 1), ERROR_SUCCESS);
+        ok(FAILED(Resolve(Id, &Name)), "a cut value resolves\n");
+        ok_long(RegSetValueExW(Key, L"Criteria", 0, REG_BINARY, Saved, Size), ERROR_SUCCESS);
+        CheckResolved(Id, FULL_NAME);
+    }
+    RegCloseKey(Key);
+}
+
+/* The thread impersonates already; the graph belongs to the process, so that makes no difference */
+static
+VOID
+CheckImpersonating(
+    _In_ PCWSTR Id,
+    _In_ PCSTR User)
+{
+    PACKAGEDEPENDENCY_CONTEXT Context = NULL;
+    HRESULT Resolved, Added, Removed = S_OK;
+    PWSTR Name = NULL;
+    HANDLE Token;
+    BOOL Same;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE, TRUE, &Token))
+    {
+        RevertToSelf();
+        skip("No access to the token of %s\n", User);
+        return;
+    }
+    CloseHandle(Token);
+    Resolved = Resolve(Id, &Name);
+    Added = Add(Id, 0, 0, &Context, NULL);
+    if (SUCCEEDED(Added))
+        Removed = Remove(Context);
+    Same = OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE, TRUE, &Token);
+    if (Same)
+        CloseHandle(Token);
+    RevertToSelf();
+    ok(Resolved == S_OK, "%s: %lx\n", User, Resolved);
+    if (Resolved == S_OK)
+    {
+        ok(Name && !wcscmp(Name, FULL_NAME), "%s: resolved to %ls\n", User, Name ? Name : L"nothing");
+        FreeText(Name);
+    }
+    ok(Added == S_OK, "%s: %lx\n", User, Added);
+    ok(Removed == S_OK, "%s: %lx\n", User, Removed);
+    ok(Same, "the thread no longer impersonates %s\n", User);
+}
+
+/* Any user can take a name that all share, so the lock of a user is not found under one */
+static
+HANDLE
+TakeSharedName(VOID)
+{
+    union
+    {
+        TOKEN_USER User;
+        BYTE Space[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } Buffer;
+    HANDLE Token, Event = NULL;
+    WCHAR Name[256];
+    PWSTR Sid;
+    DWORD Size;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return NULL;
+    if (GetTokenInformation(Token, TokenUser, &Buffer, sizeof(Buffer), &Size) &&
+        ConvertSidToStringSidW(Buffer.User.User.Sid, &Sid))
+    {
+        StringCchPrintfW(Name, ARRAYSIZE(Name), L"Global\\LiberNT.PackageResolution.%s", Sid);
+        Event = CreateEventW(NULL, TRUE, FALSE, Name);
+        LocalFree(Sid);
+    }
+    CloseHandle(Token);
+    return Event;
+}
+
+static
+VOID
+TestStored(VOID)
+{
+    PACKAGEDEPENDENCY_CONTEXT Context;
+    PACKAGE_VERSION Version = { { 0 } };
+    ARTIFACT Artifact;
+    PWSTR Id = NULL;
+    HANDLE Event;
+
+    if (!CreateArtifact(&Artifact) || !CreateArtifactKey(&Artifact))
+        return;
+    Event = TakeSharedName();
+    ok(Event != NULL, "no event: %lu\n", GetLastError());
+    ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_RegistryKey, Artifact.Text, 0, &Id),
+           S_OK);
+    if (Id)
+    {
+        Context = AddAs(Id, FULL_NAME);
+        if (Context)
+            ok_hex(Remove(Context), S_OK);
+        CheckStoredCriteria(Id);
+
+        if (ImpersonateSelf(SecurityImpersonation))
+            CheckImpersonating(Id, "the same user");
+        else
+            ok(FALSE, "no impersonation: %lu\n", GetLastError());
+        if (ImpersonateAnonymousToken(GetCurrentThread()))
+            CheckImpersonating(Id, "nobody");
+        else
+            skip("No anonymous token: %lu\n", GetLastError());
+        ok_hex(Delete(Id), S_OK);
+        FreeText(Id);
+    }
+    if (Event)
+        CloseHandle(Event);
+    ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Key), ERROR_SUCCESS);
+    ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Parent), ERROR_SUCCESS);
+}
+
 START_TEST(PackageDependency)
 {
     HMODULE KernelBase = GetModuleHandleW(L"kernelbase.dll");
@@ -913,6 +1105,7 @@ START_TEST(PackageDependency)
     TestFramework(&Package);
     TestUnpacked(&Package);
     TestLifetime();
+    TestStored();
     TestUpgrade();
     RemovePackage(&Package);
 }

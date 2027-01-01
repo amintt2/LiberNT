@@ -7,7 +7,8 @@
 
 #pragma once
 
-LONG LockResolutions(_In_ PSID User, _In_ PCWSTR Sid, _Out_ PHANDLE Lock);
+/* User is the user of this process. The caller holds a lock of its own, and no thread impersonates in here */
+LONG LockResolutions(_In_ PSID User, _Out_ PHANDLE Lock);
 VOID UnlockResolutions(_In_ HANDLE Lock);
 
 /* The records are in a key of the user, so the reader decides which full names can belong to the dependency */

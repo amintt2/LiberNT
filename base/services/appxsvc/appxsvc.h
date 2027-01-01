@@ -46,9 +46,24 @@ typedef struct _APPX_INDEX_ENTRY
     PCWSTR Path;
     const APPX_MANIFEST *Manifest;
     BYTE ManifestHash[APPX_HASH_SIZE];
-    /* The files stay in a folder that the user can change */
+    /* False only for a signed package in a folder that no user can change */
     BOOL Unpacked;
 } APPX_INDEX_ENTRY, *PAPPX_INDEX_ENTRY;
+
+/* What the block map parser calls for each file and its blocks; a failure ends the parsing */
+typedef struct _APPX_BLOCK_MAP_SINK
+{
+    PVOID Context;
+    HRESULT (*BeginFile)(_In_ PVOID Context, _In_ PCWSTR Name, _In_ ULONGLONG Size);
+    HRESULT (*Block)(_In_ PVOID Context, _In_reads_(APPX_HASH_SIZE) const BYTE *Hash);
+    HRESULT (*EndFile)(_In_ PVOID Context);
+} APPX_BLOCK_MAP_SINK, *PAPPX_BLOCK_MAP_SINK;
+
+/* blockmap.c */
+HRESULT AppxParseBlockMap(_In_ IStream *Stream, _In_ const APPX_BLOCK_MAP_SINK *Sink);
+
+/* signature.c */
+BOOL AppxIsSealed(_In_ PCWSTR Folder, _In_ PCWSTR Publisher, _In_reads_(APPX_HASH_SIZE) const BYTE *ManifestHash);
 
 /* manifest.c */
 HRESULT AppxParseManifest(_In_ IStream *Stream, _Out_ PAPPX_MANIFEST Manifest);
