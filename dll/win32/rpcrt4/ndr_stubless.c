@@ -882,6 +882,9 @@ static LONG_PTR ndr_client_call( const MIDL_STUB_DESC *stub_desc, const PFORMAT_
         TRACE( "UNMARSHAL\n" );
         client_do_args(stub_msg, format, STUBLESS_UNMARSHAL, fpu_args,
                        number_of_params, (unsigned char *)&retval);
+#ifdef __LIBERNT__
+        NdrCorrelationPass(stub_msg);
+#endif
     }
     __FINALLY_CTX(ndr_client_call_finally, &finally_ctx)
 
@@ -1360,6 +1363,25 @@ static LONG_PTR *stub_do_args(MIDL_STUB_MESSAGE *pStubMsg,
     return retval_ptr;
 }
 
+#ifdef __LIBERNT__
+static void CALLBACK free_correlation_on_error(BOOL normal, void *arg)
+{
+    if (!normal)
+        NdrCorrelationFree(arg);
+}
+
+/* The server function runs only when the counts and union arms agree with the parameters */
+static void unmarshal_server_args(MIDL_STUB_MESSAGE *stub_msg, PFORMAT_STRING format, unsigned short param_count)
+{
+    __TRY
+    {
+        stub_do_args(stub_msg, format, STUBLESS_UNMARSHAL, param_count);
+        NdrCorrelationPass(stub_msg);
+    }
+    __FINALLY_CTX(free_correlation_on_error, stub_msg)
+}
+#endif
+
 /***********************************************************************
  *            NdrStubCall2 [RPCRT4.@]
  *
@@ -1589,7 +1611,13 @@ static LONG ndr_stub_call( IRpcStubBuffer *pThis, IRpcChannelBuffer *pChannel, P
                 stubMsg.Buffer = pRpcMsg->Buffer;
             }
             break;
+#ifdef __LIBERNT__
         case STUBLESS_UNMARSHAL:
+            unmarshal_server_args(&stubMsg, pFormat, number_of_params);
+            break;
+#else
+        case STUBLESS_UNMARSHAL:
+#endif
         case STUBLESS_INITOUT:
         case STUBLESS_CALCSIZE:
         case STUBLESS_MARSHAL:
@@ -1968,8 +1996,18 @@ RPC_STATUS NdrpCompleteAsyncClientCall(RPC_ASYNC_STATE *pAsync, void *Reply)
 
     /* 2. UNMARSHAL */
     TRACE( "UNMARSHAL\n" );
+#ifdef __LIBERNT__
+    __TRY
+    {
+        client_do_args(pStubMsg, async_call_data->pParamFormat, STUBLESS_UNMARSHAL,
+                       FALSE, async_call_data->number_of_params, Reply);
+        NdrCorrelationPass(pStubMsg);
+    }
+    __FINALLY_CTX(free_correlation_on_error, pStubMsg)
+#else
     client_do_args(pStubMsg, async_call_data->pParamFormat, STUBLESS_UNMARSHAL,
                    FALSE, async_call_data->number_of_params, Reply);
+#endif
 
 cleanup:
     if (pStubMsg->fHasNewCorrDesc)
@@ -2299,7 +2337,11 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
 
     /* 1. UNMARSHAL */
     TRACE("UNMARSHAL\n");
+#ifdef __LIBERNT__
+    unmarshal_server_args(async_call_data->pStubMsg, pFormat, async_call_data->number_of_params);
+#else
     stub_do_args(async_call_data->pStubMsg, pFormat, STUBLESS_UNMARSHAL, async_call_data->number_of_params);
+#endif
 
     /* 2. INITOUT */
     TRACE("INITOUT\n");
