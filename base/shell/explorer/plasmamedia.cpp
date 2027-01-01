@@ -374,6 +374,11 @@ public:
         }
     }
 
+    VOID Cancel() override
+    {
+        m_Press = -1;
+    }
+
     VOID MouseLeave() override
     {
         m_Hot = -1;

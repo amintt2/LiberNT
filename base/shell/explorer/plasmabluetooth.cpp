@@ -351,6 +351,11 @@ public:
         }
     }
 
+    VOID Cancel() override
+    {
+        m_PressKind = PBH_NONE;
+    }
+
     VOID MouseLeave() override
     {
         m_HotKind = PBH_NONE;
