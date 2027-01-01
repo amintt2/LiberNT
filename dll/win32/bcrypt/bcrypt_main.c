@@ -4387,6 +4387,18 @@ static NTSTATUS import_ecc_key( enum alg_id alg, enum ecc_curve_id curve, const 
 
     pub_size = SymCryptEckeySizeofPublicKey( key->a.ecc.handle, SYMCRYPT_ECPOINT_FORMAT_XY );
     if (key_flags & KEY_FLAG_PRIVATE) priv_size = SymCryptEckeySizeofPrivateKey( key->a.ecc.handle );
+#ifdef __LIBERNT__
+    /* a private key with a zero public point: SymCrypt computes the point */
+    if (priv)
+    {
+        for (size = 0; size < pub_size && !pub[size]; size++) {}
+        if (size == pub_size)
+        {
+            pub = NULL;
+            pub_size = 0;
+        }
+    }
+#endif
 
     if (SymCryptEckeySetValue( priv, priv_size, pub, pub_size,
                                get_ecc_number_format( curve ),
