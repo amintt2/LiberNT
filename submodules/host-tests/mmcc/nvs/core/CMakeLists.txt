@@ -59,6 +59,7 @@ set(MM_AREAS pfn pagetable vad vm large lockrun awe clone session fault fault_sm
 
 if(APPLE)
     set_source_files_properties(${NVS_ROOT}/vad/vadtree.c PROPERTIES COMPILE_OPTIONS "-UMiVadInsert;-UMiVadNext")
+    set_source_files_properties(${NVS_ROOT}/core/pfndb.c PROPERTIES COMPILE_OPTIONS "-UMiPfnListCount")
 endif()
 
 include(${NVS_ROOT}/check-standalone.cmake)
@@ -79,11 +80,12 @@ function(mm_test_variant NAME ARCH MACHINE)
     find_package(Threads REQUIRED)
     target_link_libraries(${NAME} PRIVATE Threads::Threads)
     if(APPLE)
-        # ld64 has no --wrap: rename the callers and alias __real_ to the definition in vadtree.c
+        # ld64 has no --wrap: rename the callers and alias __real_ to the definition in vadtree.c or pfndb.c
         target_compile_definitions(${NAME} PRIVATE MiVadInsert=__wrap_MiVadInsert MiVadNext=__wrap_MiVadNext
                                    MiPfnListCount=__wrap_MiPfnListCount)
         target_link_options(${NAME} PRIVATE
-            -Wl,-alias,_MiVadInsert,___real_MiVadInsert -Wl,-alias,_MiVadNext,___real_MiVadNext)
+            -Wl,-alias,_MiVadInsert,___real_MiVadInsert -Wl,-alias,_MiVadNext,___real_MiVadNext
+            -Wl,-alias,_MiPfnListCount,___real_MiPfnListCount)
     else()
         target_link_options(${NAME} PRIVATE -Wl,--wrap=MiVadInsert -Wl,--wrap=MiVadNext
                             -Wl,--wrap=MiPfnListCount)

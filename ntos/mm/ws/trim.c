@@ -106,7 +106,7 @@ MiQuerySystemWorkingSet(
     LONG64 After = MI_ATOMIC_READ64(&System->SystemSpace.ResidentPages);
 
     MI_ASSERT(Before >= 0 && Cache >= 0 && After >= 0);
-    /* A page is in neither count while it changes state, so the lower sample never counts a moved page twice */
+    /* An estimate: N pages that move out and back during the standby count can put the total off by N either way */
     *TotalPages = (ULONG64)(Before < After ? Before : After) + Standby;
     *CachePages = (ULONG64)Cache;
 }
