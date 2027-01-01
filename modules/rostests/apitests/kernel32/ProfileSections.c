@@ -56,6 +56,20 @@ static void TestPrivate(void)
     ok(!GetPrivateProfileStructW(SECTION, L"data", Read, sizeof(Data), File), "a wrong checksum was accepted\n");
 }
 
+/* desktop.ini is hidden and a system file */
+static void TestHidden(void)
+{
+    const DWORD Hidden = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    WCHAR Text[16];
+
+    ok(SetFileAttributesW(File, Hidden), "error %lu\n", GetLastError());
+    ok(WritePrivateProfileStringW(SECTION, L"hidden", L"yes", File), "error %lu\n", GetLastError());
+    ok_int(GetPrivateProfileStringW(SECTION, L"hidden", L"", Text, ARRAYSIZE(Text), File), 3);
+    ok((GetFileAttributesW(File) & Hidden) == Hidden, "attributes 0x%lx\n", GetFileAttributesW(File));
+    ok(SetFileAttributesW(File, FILE_ATTRIBUTE_NORMAL), "error %lu\n", GetLastError());
+    ok(WritePrivateProfileStringW(SECTION, L"hidden", NULL, File), "error %lu\n", GetLastError());
+}
+
 #define LONG_ENTRY 5000
 
 static PVOID (NTAPI *RealAllocate)(PVOID, ULONG, SIZE_T);
@@ -142,6 +156,7 @@ START_TEST(ProfileSections)
     if (!CreateTestFile(L"ini", File))
         return;
     TestPrivate();
+    TestHidden();
     TestNoMemory();
     DeleteFileW(File);
 }
