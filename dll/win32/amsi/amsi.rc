@@ -5,3 +5,6 @@
 #define REACTOS_STR_INTERNAL_NAME     "amsi"
 #define REACTOS_STR_ORIGINAL_FILENAME "amsi.dll"
 #include <libernt/version.rc>
+
+/* @makedep: amsi.rgs */
+1 WINE_REGISTRY amsi.rgs

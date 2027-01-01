@@ -17,7 +17,6 @@
 
 #define CONTEXT_SIGNATURE 0x43534d41
 #define PROVIDERS_KEY L"SOFTWARE\\Microsoft\\AMSI\\Providers"
-#define CLASS_KEY L"SOFTWARE\\Classes\\CLSID\\{fdb00e52-a214-4aa1-8fba-4357bb0072ec}"
 #define GUID_LENGTH 38
 
 typedef struct _PROVIDER
@@ -56,15 +55,11 @@ typedef struct _BUFFER_STREAM
 typedef HRESULT (WINAPI *PFN_GET_CLASS_OBJECT)(REFCLSID, REFIID, LPVOID *);
 
 static LONG ModuleReferences;
-static HMODULE ThisModule;
 
 BOOL WINAPI DllMain(HINSTANCE Instance, DWORD Reason, LPVOID Reserved)
 {
     if (Reason == DLL_PROCESS_ATTACH)
-    {
-        ThisModule = Instance;
         DisableThreadLibraryCalls(Instance);
-    }
     return TRUE;
 }
 
@@ -632,32 +627,4 @@ HRESULT WINAPI DllGetClassObject(REFCLSID ClassId, REFIID Iid, LPVOID *Object)
 HRESULT WINAPI DllCanUnloadNow(void)
 {
     return ReadAcquire(&ModuleReferences) ? S_FALSE : S_OK;
-}
-
-HRESULT WINAPI DllRegisterServer(void)
-{
-    static const WCHAR ClassName[] = L"Antimalware Scan Interface", Model[] = L"Both";
-    WCHAR Path[MAX_PATH];
-    DWORD Length;
-    LONG Error;
-
-    Length = GetModuleFileNameW(ThisModule, Path, RTL_NUMBER_OF(Path));
-    if (!Length || Length == RTL_NUMBER_OF(Path))
-        return E_UNEXPECTED;
-
-    Error = RegSetKeyValueW(HKEY_LOCAL_MACHINE, CLASS_KEY, NULL, REG_SZ, ClassName, sizeof(ClassName));
-    if (Error == ERROR_SUCCESS)
-        Error = RegSetKeyValueW(HKEY_LOCAL_MACHINE, CLASS_KEY L"\\InprocServer32", NULL, REG_SZ, Path,
-                                (Length + 1) * sizeof(WCHAR));
-    if (Error == ERROR_SUCCESS)
-        Error = RegSetKeyValueW(HKEY_LOCAL_MACHINE, CLASS_KEY L"\\InprocServer32", L"ThreadingModel", REG_SZ, Model,
-                                sizeof(Model));
-    return HRESULT_FROM_WIN32(Error);
-}
-
-HRESULT WINAPI DllUnregisterServer(void)
-{
-    LONG Error = RegDeleteTreeW(HKEY_LOCAL_MACHINE, CLASS_KEY);
-
-    return Error == ERROR_FILE_NOT_FOUND ? S_OK : HRESULT_FROM_WIN32(Error);
 }
