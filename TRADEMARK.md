@@ -10,7 +10,7 @@ This policy says what anyone may do with the name and the logo without asking, a
 - The LiberNT logo and the banner, in every size, colour and file format, including the versions shipped inside the operating system and in the boot screens.
 - Any mark, name or design so close to those that it would be mistaken for them.
 
-These marks belong to the LiberNT project and its founder. The logo and the banner are works protected by copyright, held by their author, all rights reserved. Although they live in this repository next to the source code, **they are not licensed under the GPL** and may not be copied, modified or redistributed outside the permissions below.
+These marks belong to the LiberNT project and its founder. The logo and the banner are works protected by copyright, held by their author, all rights reserved. They are not in this repository. **They are not licensed under the GPL** and may not be copied, modified or redistributed outside the permissions below.
 
 ## What you may do without asking
 

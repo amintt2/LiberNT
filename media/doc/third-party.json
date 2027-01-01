@@ -2,6 +2,7 @@
   "own": [
     "media/sounds",
     "media/LICENSES.md",
+    "media/graphics/branding/LICENSE.md",
     "media/graphics/start-button",
     "media/graphics/draw-placeholders.py",
     "dll/win32/explorerframe/res/toolbar",
