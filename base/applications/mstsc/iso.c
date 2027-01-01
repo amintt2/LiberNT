@@ -57,10 +57,10 @@ iso_send_msg(uint8 code)
 }
 
 static void
-iso_send_connection_request(char *username, uint32 neg_proto)
+iso_send_connection_request(uint32 neg_proto)
 {
 	STREAM s;
-	int length = 30 + strlen(username);
+	int length = 11;
 
 	if (g_rdp_version >= RDP_V5 && g_negotiate_rdp_protocol)
 		length += 8;
@@ -77,11 +77,7 @@ iso_send_connection_request(char *username, uint32 neg_proto)
 	out_uint16(s, 0);	/* src_ref */
 	out_uint8(s, 0);	/* class */
 
-	out_uint8p(s, "Cookie: mstshash=", strlen("Cookie: mstshash="));
-	out_uint8p(s, username, strlen(username));
-
-	out_uint8(s, 0x0d);	/* cookie termination string: CR+LF */
-	out_uint8(s, 0x0a);
+	/* The optional cookie with the user name is left out, everybody on the network could read it */
 
 	if (g_rdp_version >= RDP_V5 && g_negotiate_rdp_protocol)
 	{
@@ -206,6 +202,8 @@ iso_connect(char *server, char *username, char *domain, char *password,
 	STREAM s;
 	uint8 code;
 	uint32 neg_proto;
+	RD_BOOL confirmed = False;
+	RD_BOOL asked;
 
 	g_negotiate_rdp_protocol = True;
 
@@ -227,7 +225,7 @@ iso_connect(char *server, char *username, char *domain, char *password,
 	if (!tcp_connect(server))
 		return False;
 
-	iso_send_connection_request(username, neg_proto);
+	iso_send_connection_request(neg_proto);
 
 	s = iso_recv_msg(&code, NULL);
 	if (s == NULL)
@@ -311,8 +309,13 @@ iso_connect(char *server, char *username, char *domain, char *password,
 #ifdef WITH_SSL
 			if (!tcp_tls_connect())
 			{
+				RD_BOOL refused = tcp_tls_server_refused();
+
 				/* failed to connect using cssp, let retry with plain TLS */
 				tcp_disconnect();
+				/* without TLS nobody would check the server */
+				if (refused)
+					return False;
 				neg_proto = PROTOCOL_RDP;
 				goto retry;
 			}
@@ -353,6 +356,23 @@ iso_connect(char *server, char *username, char *domain, char *password,
 		if (length || flags) {}
 
 		*selected_protocol = data;
+	}
+
+	/* Every way to a connection without TLS ends here, before the user name and the password are sent */
+	if (*selected_protocol == PROTOCOL_RDP && !confirmed)
+	{
+		if (!tcp_confirm_unprotected(server, &asked))
+		{
+			tcp_disconnect();
+			return False;
+		}
+		confirmed = True;
+		/* The server may have given up while the user was reading */
+		if (asked)
+		{
+			tcp_disconnect();
+			goto retry;
+		}
 	}
 	return True;
 }

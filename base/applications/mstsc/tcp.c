@@ -22,7 +22,9 @@
 #include "precomp.h"
 #ifdef WITH_SSL
 #include <sspi.h>
+#include <winnls.h>
 #include <schannel.h>
+#include "certificate.h"
 #endif
 
 #ifdef _WIN32
@@ -68,6 +70,7 @@ static RD_BOOL have_compat_cred_handle = False;
 static SecHandle cred_handle, compat_cred_handle;
 static netconn_t g_ssl1;
 static netconn_t *g_ssl = NULL;
+static RD_BOOL g_server_refused = False;
 #endif /* WITH_SSL */
 static int g_sock;
 static struct stream g_in;
@@ -646,6 +649,47 @@ ssl_handshake(RD_BOOL compat_mode)
 	return ERROR_SUCCESS;
 }
 
+static RD_BOOL
+tcp_tls_confirm_server(void)
+{
+	const CERT_CONTEXT *cert = NULL;
+	WCHAR server[256];
+	SECURITY_STATUS status;
+	RD_BOOL confirmed;
+
+	status = QueryContextAttributesW(&g_ssl->ssl_ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, (void*)&cert);
+	if (status != SEC_E_OK || !cert)
+	{
+		error("The server has no certificate: %08x\n", status);
+		return False;
+	}
+	confirmed = MultiByteToWideChar(CP_ACP, 0, g_ssl_server, -1, server, ARRAYSIZE(server)) &&
+		ConfirmServerCertificate(cert, server);
+	CertFreeCertificateContext(cert);
+	if (confirmed)
+		RememberProtectedConnection(server);
+	return confirmed;
+}
+
+RD_BOOL
+tcp_tls_server_refused(void)
+{
+	return g_server_refused;
+}
+
+RD_BOOL
+tcp_confirm_unprotected(const char *server, RD_BOOL *asked)
+{
+	WCHAR name[256];
+	BOOL question = FALSE;
+	RD_BOOL confirmed;
+
+	confirmed = MultiByteToWideChar(CP_ACP, 0, server, -1, name, ARRAYSIZE(name)) &&
+		ConfirmUnprotectedConnection(name, &question);
+	*asked = question;
+	return confirmed;
+}
+
 /* Establish a SSL/TLS 1.0 connection */
 RD_BOOL
 tcp_tls_connect(void)
@@ -653,6 +697,7 @@ tcp_tls_connect(void)
 	int err;
 	char tcp_port_rdp_s[10];
 
+	g_server_refused = False;
 	if (!g_ssl_initialized)
 	{
 		g_ssl = &g_ssl1;
@@ -662,16 +707,17 @@ tcp_tls_connect(void)
 	}
 
 	snprintf(tcp_port_rdp_s, 10, "%d", g_tcp_port_rdp);
+	/* After a failure tcp_disconnect() cleans up, it needs g_ssl for that */
 	if ((err = ssl_handshake(FALSE)) != 0)
+		return False;
+
+	if (!tcp_tls_confirm_server())
 	{
-		goto fail;
+		g_server_refused = True;
+		return False;
 	}
 
 	return True;
-
-      fail:
-	g_ssl = NULL;
-	return False;
 }
 
 /* Get public key from server of TLS 1.0 connection */
@@ -701,7 +747,7 @@ tcp_tls_get_server_pubkey(STREAM s)
 	}
 
 	s->data = s->p = (unsigned char *)xmalloc(s->size);
-	memcpy(cert->pbCertEncoded, &s->p, s->size);
+	memcpy(s->data, cert->pbCertEncoded, s->size);
 	s->p = s->data;
 	s->end = s->p + s->size;
 
@@ -822,6 +868,7 @@ tcp_connect(char *server)
 
 #ifdef WITH_SSL
 	g_ssl_server = xmalloc(strlen(server)+1);
+	strcpy(g_ssl_server, server);
 #endif /* WITH_SSL */
 
 	return True;
@@ -849,6 +896,8 @@ tcp_disconnect(void)
 			FreeCredentialsHandle(&cred_handle);
 		if (have_compat_cred_handle)
 			FreeCredentialsHandle(&compat_cred_handle);
+		cred_handle_initialized = False;
+		have_compat_cred_handle = False;
 		if (g_ssl_server)
 		{
 			xfree(g_ssl_server);

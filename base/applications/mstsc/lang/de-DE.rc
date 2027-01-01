@@ -47,6 +47,41 @@ BEGIN
     CONTROL "", IDC_TAB, "SysTabControl32", 0x0, 7, 50, 246, 190
 END
 
+IDD_CERTIFICATE DIALOGEX 0, 0, 300, 204
+STYLE DS_SHELLFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Remotedesktop-Verbindung"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "Die Identität des Remotecomputers konnte nicht überprüft werden. Möchten Sie trotzdem eine Verbindung herstellen?", IDC_STATIC, 7, 7, 286, 18
+    LTEXT "", IDC_CERT_PROBLEMS, 7, 28, 286, 40, SS_NOPREFIX
+    LTEXT "Computer:", IDC_STATIC, 7, 74, 85, 8
+    EDITTEXT IDC_CERT_COMPUTER, 94, 74, 199, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    LTEXT "Name im Zertifikat:", IDC_STATIC, 7, 87, 85, 8
+    EDITTEXT IDC_CERT_NAME, 94, 87, 199, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    LTEXT "Ausgestellt von:", IDC_STATIC, 7, 100, 85, 8
+    EDITTEXT IDC_CERT_ISSUER, 94, 100, 199, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    LTEXT "Fingerabdruck (SHA-256):", IDC_STATIC, 7, 113, 85, 8
+    EDITTEXT IDC_CERT_FINGERPRINT, 94, 113, 199, 20, ES_READONLY | ES_MULTILINE | NOT WS_BORDER
+    LTEXT "Wenn Sie nicht sicher sind, fragen Sie die Person, die den Remotecomputer verwaltet, ob dieser Fingerabdruck stimmt. Jemand anderes könnte sich als dieser Computer ausgeben.", IDC_STATIC, 7, 138, 286, 26
+    AUTOCHECKBOX "&Für diesen Computer nicht mehr fragen", IDC_CERT_REMEMBER, 7, 168, 286, 10
+    PUSHBUTTON "&Verbinden", IDYES, 183, 183, 53, 14
+    DEFPUSHBUTTON "Abbrechen", IDCANCEL, 240, 183, 53, 14
+END
+
+IDD_UNPROTECTED DIALOGEX 0, 0, 280, 132
+STYLE DS_SHELLFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Remotedesktop-Verbindung"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    ICON "", IDC_UNPROTECTED_ICON, 7, 7, 20, 20
+    LTEXT "", IDC_UNPROTECTED_TEXT, 36, 7, 237, 66, SS_NOPREFIX
+    LTEXT "Computer:", IDC_STATIC, 36, 78, 55, 8
+    EDITTEXT IDC_CERT_COMPUTER, 93, 78, 180, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    AUTOCHECKBOX "&Für diesen Computer nicht mehr fragen", IDC_CERT_REMEMBER, 36, 94, 237, 10
+    PUSHBUTTON "&Verbinden", IDYES, 163, 111, 53, 14
+    DEFPUSHBUTTON "Abbrechen", IDCANCEL, 220, 111, 53, 14
+END
+
 STRINGTABLE
 BEGIN
     IDS_TAB_GENERAL "Allgemein"
@@ -61,4 +96,13 @@ BEGIN
     IDS_BROWSESERVER "<Nach mehr suchen...>"
     IDS_HEADERTEXT1 "Remotedesktop"
     IDS_HEADERTEXT2 "Verbindung"
+    IDS_CERT_UNKNOWN_ISSUER "- Dieser Computer weiß nicht, wer das Zertifikat ausgestellt hat."
+    IDS_CERT_OTHER_NAME "- Das Zertifikat wurde für einen anderen Computer ausgestellt."
+    IDS_CERT_OUT_OF_DATE "- Das Zertifikat ist abgelaufen oder noch nicht gültig."
+    IDS_CERT_OTHER_USAGE "- Das Zertifikat ist nicht für Remoteverbindungen bestimmt."
+    IDS_CERT_REFUSED "Das Zertifikat von %s ist gesperrt, widerrufen oder beschädigt. Zu Ihrem Schutz wurde keine Verbindung hergestellt."
+    IDS_CERT_FORBIDDEN "Die Identität von %s konnte nicht überprüft werden. Die Regeln Ihrer Organisation erlauben solche Verbindungen nicht. Deshalb wurde keine Verbindung hergestellt."
+    IDS_UNPROTECTED "Dieser Computer bietet keine geschützte Verbindung an. Jemand im Netzwerk könnte Ihr Kennwort lesen und Ihren Bildschirm sehen.\n\nMöchten Sie trotzdem eine Verbindung herstellen?"
+    IDS_UNPROTECTED_DOWNGRADE "Achtung: Dieser Computer hatte bisher eine geschützte Verbindung und hat jetzt keine mehr. Vielleicht hat jemand im Netzwerk den Schutz entfernt, um Ihr Kennwort zu lesen und Ihren Bildschirm zu sehen.\n\nStellen Sie keine Verbindung her, außer die Person, die diesen Computer verwaltet, hat Ihnen gesagt, dass das so sein soll."
+    IDS_UNPROTECTED_FORBIDDEN "%s bietet keine geschützte Verbindung an. Die Regeln Ihrer Organisation erlauben keine Verbindungen ohne Schutz. Deshalb wurde keine Verbindung hergestellt."
 END
