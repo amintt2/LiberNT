@@ -88,6 +88,9 @@ typedef struct schan_credentials
     ULONG credential_use;
     DWORD enabled_protocols;
     UINT64 credentials;
+#ifdef __LIBERNT__
+    BOOL manual_validation;
+#endif
 } schan_credentials;
 
 struct session_params

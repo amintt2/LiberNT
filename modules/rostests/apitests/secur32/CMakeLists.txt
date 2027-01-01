@@ -13,6 +13,7 @@ list(APPEND SOURCE
     Negotiate.c
     S4ULogon.c
     SchannelAlgs.c
+    SchannelDistrust.c
     SchannelThreads.c
     TargetInfo.c
     UnboundRequests.c

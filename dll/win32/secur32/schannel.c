@@ -86,6 +86,10 @@ struct schan_context
     enum control_token control_token;
     unsigned int alert_type;
     unsigned int alert_number;
+#ifdef __LIBERNT__
+    BOOL manual_validation;
+    BOOL distrust_checked;
+#endif
 };
 
 static struct schan_handle *schan_handle_table;
@@ -506,6 +510,16 @@ static SECURITY_STATUS get_cert(const void *credentials, CERT_CONTEXT const **ce
     return status;
 }
 
+#ifdef __LIBERNT__
+static DWORD get_credential_flags(const void *credentials)
+{
+    const SCHANNEL_CRED *cred_old = credentials;
+    const SCH_CREDENTIALS *cred = credentials;
+
+    return cred->dwVersion == SCH_CREDENTIALS_VERSION ? cred->dwFlags : cred_old->dwFlags;
+}
+#endif
+
 static DWORD get_enabled_protocols(const void *credentials)
 {
     const SCHANNEL_CRED *cred_old;
@@ -847,6 +861,9 @@ static SECURITY_STATUS acquire_credentials_handle(ULONG fCredentialUse,
     if (!(creds = malloc(sizeof(*creds)))) return SEC_E_INSUFFICIENT_MEMORY;
     creds->credential_use = fCredentialUse;
     creds->enabled_protocols = enabled_protocols;
+#ifdef __LIBERNT__
+    creds->manual_validation = schanCred && (get_credential_flags(schanCred) & SCH_CRED_MANUAL_CRED_VALIDATION);
+#endif
 
 #ifdef __LIBERNT__
     if (cert && !(key_blob = get_key_blob(cert, &key_size))
@@ -1019,6 +1036,30 @@ static BOOL validate_input_buffers(SecBufferDesc *desc)
     return TRUE;
 }
 
+#ifdef __LIBERNT__
+static SECURITY_STATUS ensure_remote_cert(struct schan_context *ctx);
+
+/* FIXME: automatic validation also has to check the root, the dates, the usage and the name of the server */
+static SECURITY_STATUS check_server_distrust(struct schan_context *ctx)
+{
+    CERT_CHAIN_PARA para = { sizeof(para) };
+    const CERT_CHAIN_CONTEXT *chain;
+    SECURITY_STATUS status;
+
+    if ((status = ensure_remote_cert(ctx)) != SEC_E_OK) return status;
+    if (!CertGetCertificateChain(NULL, ctx->cert, NULL, ctx->cert->hCertStore, &para,
+                                 CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, NULL, &chain))
+    {
+        ERR("no chain for the server certificate, error %#lx\n", GetLastError());
+        return SEC_E_CERT_UNKNOWN;
+    }
+    /* TODO: INFO_NEEDED: the error of Windows 11 for a blocked server certificate */
+    if (chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_EXPLICIT_DISTRUST) status = TRUST_E_EXPLICIT_DISTRUST;
+    CertFreeCertificateChain(chain);
+    return status;
+}
+#endif
+
 static SECURITY_STATUS establish_context(
  PCredHandle phCredential, PCtxtHandle phContext, SEC_WCHAR *pszTargetName,
  PSecBufferDesc pInput, ULONG fContextReq, ULONG TargetDataRep,
@@ -1083,6 +1124,9 @@ static SECURITY_STATUS establish_context(
             return SEC_E_INTERNAL_ERROR;
         }
 
+#ifdef __LIBERNT__
+        ctx->manual_validation = cred->manual_validation;
+#endif
         create_params.cred = cred;
         create_params.session = &ctx->session;
         if (GNUTLS_CALL( create_session, &create_params ))
@@ -1245,6 +1289,16 @@ static SECURITY_STATUS establish_context(
     ctx->control_token = CONTROL_TOKEN_NONE;
     ret = GNUTLS_CALL( handshake, &params );
     input_offset += consumed_size;
+#ifdef __LIBERNT__
+    if (ret == SEC_E_OK && !bIsServer && !ctx->manual_validation && !(fContextReq & ISC_REQ_MANUAL_CRED_VALIDATION) &&
+        !ctx->distrust_checked)
+    {
+        if ((ret = check_server_distrust(ctx)) == SEC_E_OK)
+            ctx->distrust_checked = TRUE;
+        else
+            output_buffer_idx = -1;
+    }
+#endif
 
     if (output_buffer_idx != -1)
     {
