@@ -324,6 +324,56 @@ OpenDatabasePackage(const WCHAR *PublishedName, WCHAR Package[MAX_PATH])
 }
 
 static VOID
+TestVerifyInf(const WCHAR *Inf, const WCHAR *Catalog, const char *Stage)
+{
+    static const CHAR Extra[] = "; changed\r\n";
+    SP_INF_SIGNER_INFO_W Signer = { sizeof(Signer) };
+    SP_INF_SIGNER_INFO_A SignerA = { sizeof(SignerA) };
+    CHAR InfA[MAX_PATH];
+    LARGE_INTEGER Size;
+    DWORD Written;
+    HANDLE File;
+    BOOL Ret;
+
+    SetLastError(0xdeadbeef);
+    Ret = SetupVerifyInfFileW(Inf, NULL, &Signer);
+    ok(!Ret && GetLastError() == ERROR_AUTHENTICODE_TRUSTED_PUBLISHER, "%s: ret %d error 0x%lx\n", Stage, Ret,
+       GetLastError());
+    ok(!lstrcmpW(Signer.DigitalSigner, L"LiberNT catalog test"), "%s: signer %s\n", Stage,
+       wine_dbgstr_w(Signer.DigitalSigner));
+    ok(!lstrcmpiW(Signer.CatalogFile, Catalog), "%s: catalog %s\n", Stage, wine_dbgstr_w(Signer.CatalogFile));
+
+    WideCharToMultiByte(CP_ACP, 0, Inf, -1, InfA, sizeof(InfA), NULL, NULL);
+    SetLastError(0xdeadbeef);
+    Ret = SetupVerifyInfFileA(InfA, NULL, &SignerA);
+    ok(!Ret && GetLastError() == ERROR_AUTHENTICODE_TRUSTED_PUBLISHER, "%s: ANSI ret %d error 0x%lx\n", Stage, Ret,
+       GetLastError());
+    ok(!strcmp(SignerA.DigitalSigner, "LiberNT catalog test"), "%s: ANSI signer %s\n", Stage, SignerA.DigitalSigner);
+
+    File = CreateFileW(Inf, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "%s: the INF was not opened, error %lu\n", Stage, GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    GetFileSizeEx(File, &Size);
+    SetFilePointerEx(File, Size, NULL, FILE_BEGIN);
+    WriteFile(File, Extra, sizeof(Extra) - 1, &Written, NULL);
+    CloseHandle(File);
+
+    memset(&Signer, 0, sizeof(Signer));
+    Signer.cbSize = sizeof(Signer);
+    SetLastError(0xdeadbeef);
+    Ret = SetupVerifyInfFileW(Inf, NULL, &Signer);
+    ok(!Ret && GetLastError() != ERROR_AUTHENTICODE_TRUSTED_PUBLISHER &&
+       GetLastError() != ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED && !Signer.DigitalSigner[0],
+       "%s: a changed INF passes, ret %d error 0x%lx\n", Stage, Ret, GetLastError());
+
+    File = CreateFileW(Inf, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    SetFilePointerEx(File, Size, NULL, FILE_BEGIN);
+    SetEndOfFile(File);
+    CloseHandle(File);
+}
+
+static VOID
 TestCopyOEMInf(DWORD CopyStyle, const char *Stage)
 {
     WCHAR Dir[MAX_PATH], Inf[MAX_PATH], Catalog[MAX_PATH], Published[MAX_PATH] = L"", Name[MAX_PATH], Installed[MAX_PATH];
@@ -359,6 +409,8 @@ TestCopyOEMInf(DWORD CopyStyle, const char *Stage)
     CloseHandle(File);
     ok(WriteSignedCatalog(Catalog, L"lntcatonly.inf", Prov, Signer), "%s: the catalog was not written, error 0x%lx\n",
        Stage, GetLastError());
+
+    TestVerifyInf(Inf, Catalog, Stage);
 
     for (Pass = 0; Pass < 2; Pass++)
     {

@@ -733,9 +733,9 @@ SetupDiGetClassInstallParamsA(
     IN DWORD ClassInstallParamsSize,
     OUT PDWORD RequiredSize OPTIONAL)
 {
-    FIXME("SetupDiGetClassInstallParamsA(%p %p %p %lu %p) Stub\n",
-        DeviceInfoSet, DeviceInfoData, ClassInstallParams, ClassInstallParamsSize, RequiredSize);
-    return FALSE;
+    /* None of the stored parameter structures holds a string */
+    return SetupDiGetClassInstallParamsW(DeviceInfoSet, DeviceInfoData, ClassInstallParams, ClassInstallParamsSize,
+                                         RequiredSize);
 }
 
 /***********************************************************************
@@ -822,6 +822,37 @@ done:
     return ret;
 }
 
+HICON
+SETUP_LoadClassIconSize(
+    IN CONST GUID *ClassGuid OPTIONAL,
+    IN INT Width,
+    IN INT Height)
+{
+    INT iconIndex = 0;
+    LPWSTR DllName = NULL;
+    HICON hIcon = NULL;
+    UINT Count;
+
+    if (SETUP_GetClassIconInfo(ClassGuid, &iconIndex, &DllName))
+    {
+        if (DllName)
+        {
+            Count = PrivateExtractIconsW(DllName, -iconIndex, Width, Height, &hIcon, NULL, 1, LR_DEFAULTCOLOR);
+            if (Count == 0 || Count == (UINT)-1)
+                hIcon = NULL;
+            MyFree(DllName);
+        }
+        else
+        {
+            hIcon = LoadImageW(hInstance, MAKEINTRESOURCEW(iconIndex), IMAGE_ICON, Width, Height, LR_DEFAULTCOLOR);
+        }
+    }
+
+    if (!hIcon)
+        hIcon = LoadImageW(hInstance, MAKEINTRESOURCEW(UNKNOWN_ICON_INDEX), IMAGE_ICON, Width, Height, LR_DEFAULTCOLOR);
+    return hIcon;
+}
+
 /***********************************************************************
  *		SetupDiLoadClassIcon(SETUPAPI.@)
  */
@@ -831,43 +862,20 @@ SetupDiLoadClassIcon(
     OUT HICON *LargeIcon OPTIONAL,
     OUT PINT MiniIconIndex OPTIONAL)
 {
-    INT iconIndex = 0;
-    LPWSTR DllName = NULL;
-    BOOL ret = FALSE;
-    HICON hIcon = NULL;
+    HICON hIcon;
+
+    TRACE("%s %p %p\n", debugstr_guid(ClassGuid), LargeIcon, MiniIconIndex);
 
     if (LargeIcon)
     {
-        if(!SETUP_GetClassIconInfo(ClassGuid, &iconIndex, &DllName))
-            goto cleanup;
-
-        if (!DllName || ExtractIconExW(DllName, -iconIndex, &hIcon, NULL, 1) != 1 || hIcon == NULL)
-        {
-            /* load the default unknown device icon if ExtractIcon failed */
-            if(DllName)
-                iconIndex = UNKNOWN_ICON_INDEX;
-
-            hIcon = LoadImage(hInstance, MAKEINTRESOURCE(iconIndex), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
-
-            if(!hIcon)
-                goto cleanup;
-        }
-
+        hIcon = SETUP_LoadClassIconSize(ClassGuid, 32, 32);
+        if (!hIcon)
+            return FALSE;
         *LargeIcon = hIcon;
     }
-
     if (MiniIconIndex)
-        *MiniIconIndex = iconIndex;
-
-    ret = TRUE;
-
-cleanup:
-
-    if(DllName)
-        MyFree(DllName);
-
-    TRACE("Returning %d\n", ret);
-    return ret;
+        SETUP_FindMiniIcon(ClassGuid, MiniIconIndex);
+    return TRUE;
 }
 
 /***********************************************************************
@@ -1126,7 +1134,7 @@ SETUP_PropertyAddPropertyAdvancedHandler(
     PSP_ADDPROPERTYPAGE_DATA AddPropertyPageData = (PSP_ADDPROPERTYPAGE_DATA)ClassInstallParams;
     BOOL ret = FALSE;
 
-    if (ClassInstallParamsSize != sizeof(SP_PROPCHANGE_PARAMS))
+    if (ClassInstallParamsSize != sizeof(SP_ADDPROPERTYPAGE_DATA))
         SetLastError(ERROR_INVALID_PARAMETER);
     else if (AddPropertyPageData && AddPropertyPageData->Flags != 0)
         SetLastError(ERROR_INVALID_FLAGS);

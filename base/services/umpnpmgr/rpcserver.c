@@ -4674,6 +4674,9 @@ PNP_GetHwProfInfo(
     DWORD ulFlags)
 {
     WCHAR szProfileName[5];
+    WCHAR szKeyName[16];
+    PWSTR pszEnd;
+    DWORD dwKey, dwProfile;
     HKEY hKeyConfig = NULL;
     HKEY hKeyProfiles = NULL;
     HKEY hKeyProfile = NULL;
@@ -4753,9 +4756,26 @@ PNP_GetHwProfInfo(
     }
     else
     {
-        /* FIXME: not implemented yet */
-        ret = CR_CALL_NOT_IMPLEMENTED;
-        goto done;
+        for (dwKey = 0; ; dwKey++)
+        {
+            dwSize = _countof(szKeyName);
+            lError = RegEnumKeyExW(hKeyProfiles, dwKey, szKeyName, &dwSize, NULL, NULL, NULL, NULL);
+            if (lError == ERROR_MORE_DATA)
+                continue;
+            if (lError != ERROR_SUCCESS)
+            {
+                ret = (lError == ERROR_NO_MORE_ITEMS) ? CR_NO_MORE_HW_PROFILES : CR_REGISTRY_ERROR;
+                goto done;
+            }
+
+            /* Profile 0 is the template of new profiles */
+            dwProfile = wcstoul(szKeyName, &pszEnd, 10);
+            if (dwProfile == 0 || dwProfile > 9999 || *pszEnd != UNICODE_NULL)
+                continue;
+            if (ulIndex-- == 0)
+                break;
+        }
+        pHWProfileInfo->HWPI_ulHWProfile = dwProfile;
     }
 
     _swprintf(szProfileName, L"%04lu", pHWProfileInfo->HWPI_ulHWProfile);

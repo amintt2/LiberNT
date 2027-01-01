@@ -25,9 +25,12 @@ list(APPEND SOURCE
     driver.c
     drvstore.c
     filelog.c
+    hwprofile.c
     infusers.c
+    infverify.c
     install.c
     interface.c
+    miniicon.c
     misc.c
     parser.c
     query.c

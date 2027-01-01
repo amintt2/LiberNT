@@ -267,8 +267,8 @@
 @ stdcall SetupCommitFileQueue(long long ptr ptr) SetupCommitFileQueueA
 @ stdcall SetupCommitFileQueueA(long long ptr ptr)
 @ stdcall SetupCommitFileQueueW(long long ptr ptr)
-@ stub -version=0x502+ SetupConfigureWmiFromInfSectionA
-@ stub -version=0x502+ SetupConfigureWmiFromInfSectionW
+@ stdcall -version=0x502+ SetupConfigureWmiFromInfSectionA(ptr str long)
+@ stdcall -version=0x502+ SetupConfigureWmiFromInfSectionW(ptr wstr long)
 @ stdcall SetupCopyErrorA(long str str str str str long long str long ptr)
 @ stdcall SetupCopyErrorW(long wstr wstr wstr wstr wstr long long wstr long ptr)
 @ stdcall SetupCopyOEMInfA(str str long long ptr long ptr ptr)
@@ -374,13 +374,13 @@
 @ stdcall SetupDiGetDriverInfoDetailW(ptr ptr ptr ptr long ptr)
 @ stdcall SetupDiGetDriverInstallParamsA(ptr ptr ptr ptr)
 @ stdcall SetupDiGetDriverInstallParamsW(ptr ptr ptr ptr)
-@ stub SetupDiGetHwProfileFriendlyNameA
-@ stub SetupDiGetHwProfileFriendlyNameExA
-@ stub SetupDiGetHwProfileFriendlyNameExW
-@ stub SetupDiGetHwProfileFriendlyNameW
-@ stub SetupDiGetHwProfileList
-@ stub SetupDiGetHwProfileListExA
-@ stub SetupDiGetHwProfileListExW
+@ stdcall SetupDiGetHwProfileFriendlyNameA(long ptr long ptr)
+@ stdcall SetupDiGetHwProfileFriendlyNameExA(long ptr long ptr str ptr)
+@ stdcall SetupDiGetHwProfileFriendlyNameExW(long ptr long ptr wstr ptr)
+@ stdcall SetupDiGetHwProfileFriendlyNameW(long ptr long ptr)
+@ stdcall SetupDiGetHwProfileList(ptr long ptr ptr)
+@ stdcall SetupDiGetHwProfileListExA(ptr long ptr ptr str ptr)
+@ stdcall SetupDiGetHwProfileListExW(ptr long ptr ptr wstr ptr)
 @ stdcall SetupDiGetINFClassA(str ptr ptr long ptr)
 @ stdcall SetupDiGetINFClassW(wstr ptr ptr long ptr)
 @ stdcall SetupDiGetSelectedDevice(ptr ptr)
@@ -395,7 +395,7 @@
 @ stdcall SetupDiInstallDeviceInterfaces(ptr ptr)
 @ stdcall SetupDiInstallDriverFiles(ptr ptr)
 @ stdcall SetupDiLoadClassIcon(ptr ptr ptr)
-@ stub -version=0x600+ SetupDiLoadDeviceIcon
+@ stdcall -version=0x600+ SetupDiLoadDeviceIcon(ptr ptr long long long ptr)
 @ stub SetupDiMoveDuplicateDevice
 @ stdcall SetupDiOpenClassRegKey(ptr long)
 @ stdcall SetupDiOpenClassRegKeyExA(ptr long long str ptr)
