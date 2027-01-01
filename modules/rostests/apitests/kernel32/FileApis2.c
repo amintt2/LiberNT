@@ -213,8 +213,9 @@ MakeJunction(
 
 #define ok_redirected(Failed) \
     do { \
+        BOOL Failed_ = (Failed); \
         DWORD Error_ = GetLastError(); \
-        ok(Failed, "The junction was followed\n"); \
+        ok(Failed_, "The junction was followed\n"); \
         ok(Error_ != ERROR_SUCCESS && Error_ != 0xdeadbeef && Error_ != ERROR_INVALID_PARAMETER && \
                Error_ != ERROR_MR_MID_NOT_FOUND, \
            "Wrong error %lu\n", Error_); \
