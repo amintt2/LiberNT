@@ -274,14 +274,14 @@ static void Test_Kernel(void)
     RegCloseKey(Key);
 }
 
-/* The kernel adds its log files next to the hive. The folder is new, so all files in it are from this run. */
-static void Remove_Folder(void)
+/* Only for a hive this run created: removes it and the logs the kernel adds next to it, "hive.*" and "hive{*" */
+static void Remove_Hive(void)
 {
     WCHAR Path[MAX_PATH];
     WIN32_FIND_DATAW Data;
     HANDLE Find;
 
-    wsprintfW(Path, L"%s\\*", Folder);
+    wsprintfW(Path, L"%s*", HiveName);
     Find = FindFirstFileW(Path, &Data);
     if (Find != INVALID_HANDLE_VALUE)
     {
@@ -289,12 +289,13 @@ static void Remove_Folder(void)
         {
             if (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
                 continue;
+            if (Data.cFileName[4] && Data.cFileName[4] != L'.' && Data.cFileName[4] != L'{')
+                continue;
             wsprintfW(Path, L"%s\\%s", Folder, Data.cFileName);
             ok(DeleteFileW(Path), "%ls was not deleted: error %lu\n", Path, GetLastError());
         } while (FindNextFileW(Find, &Data));
         FindClose(Find);
     }
-    ok(RemoveDirectoryW(Folder), "The folder was not deleted: error %lu\n", GetLastError());
 }
 
 START_TEST(offreg)
@@ -319,6 +320,7 @@ START_TEST(offreg)
         Test_Read();
         Test_Kernel();
         Test_Damaged();
+        Remove_Hive();
     }
-    Remove_Folder();
+    ok(RemoveDirectoryW(Folder), "The folder was not deleted: error %lu\n", GetLastError());
 }
