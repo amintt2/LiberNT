@@ -45,6 +45,7 @@ struct channel_handle
     EVT_HANDLE session;
     PSUBSCRIPTION subscription;
     BOOL remote;
+    volatile LONG cancels;
     struct channel_path *paths;
     struct channel_config *config;
     PCHANNEL_SETTINGS settings;

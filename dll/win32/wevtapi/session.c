@@ -12,7 +12,7 @@
 #define NDEBUG
 #include <libernt/debug.h>
 
-static LONG SessionCancels;
+static volatile LONG DefaultCancels;
 
 static BOOL
 IsLocalServer(PCWSTR Server)
@@ -36,27 +36,48 @@ IsLocalServer(PCWSTR Server)
 }
 
 DWORD
+BeginOperation(
+    _In_opt_ EVT_HANDLE Session,
+    _Out_ POPERATION Operation)
+{
+    Operation->Session = NULL;
+    Operation->Cancel.Count = &DefaultCancels;
+    if (Session != NULL)
+    {
+        Operation->Session = acquire_channel(Session, CHANNEL_SESSION);
+        if (Operation->Session == NULL)
+            return ERROR_INVALID_HANDLE;
+        /* TODO: reach other computers, and other accounts, over the remote protocol of the event log */
+        if (Operation->Session->remote)
+        {
+            EndOperation(Operation);
+            return ERROR_NOT_SUPPORTED;
+        }
+        Operation->Cancel.Count = &Operation->Session->cancels;
+    }
+    Operation->Cancel.Start = *Operation->Cancel.Count;
+    return ERROR_SUCCESS;
+}
+
+VOID
+EndOperation(
+    _Inout_ POPERATION Operation)
+{
+    if (Operation->Session != NULL)
+        release_channel(Operation->Session);
+    Operation->Session = NULL;
+}
+
+DWORD
 CheckSession(
     _In_opt_ EVT_HANDLE Session)
 {
-    struct channel_handle *Channel;
-    BOOL Remote;
+    OPERATION Operation;
+    DWORD Error = BeginOperation(Session, &Operation);
 
-    if (Session == NULL)
-        return ERROR_SUCCESS;
-    Channel = acquire_channel(Session, CHANNEL_SESSION);
-    if (Channel == NULL)
-        return ERROR_INVALID_HANDLE;
-    Remote = Channel->remote;
-    release_channel(Channel);
-    /* TODO: reach other computers, and other accounts, over the remote protocol of the event log */
-    return Remote ? ERROR_NOT_SUPPORTED : ERROR_SUCCESS;
-}
-
-LONG
-GetSessionCancels(VOID)
-{
-    return InterlockedCompareExchange(&SessionCancels, 0, 0);
+    if (Error == ERROR_SUCCESS)
+        EndOperation(&Operation);
+    return Error;
 }
 
 EVT_HANDLE
@@ -91,7 +112,7 @@ EvtCancel(
 
     if (Object == NULL)
     {
-        InterlockedIncrement(&SessionCancels);
+        InterlockedIncrement(&DefaultCancels);
         SetLastError(ERROR_SUCCESS);
         return TRUE;
     }
@@ -99,7 +120,7 @@ EvtCancel(
     if (Channel == NULL)
         return FALSE;
     if (Channel->kind == CHANNEL_SESSION)
-        InterlockedIncrement(&SessionCancels);
+        InterlockedIncrement(&Channel->cancels);
     else if (Channel->query != NULL)
         CancelEventQuery(Channel->query);
     release_channel(Channel);
