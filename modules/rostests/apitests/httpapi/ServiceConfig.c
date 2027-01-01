@@ -7,6 +7,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <windef.h>
@@ -246,34 +247,63 @@ static int connect_to(ULONG host, USHORT port)
     return error;
 }
 
-/* Opens a port and connects to both loopback addresses */
-static void check_listener(USHORT port, int first, int second)
+/* The last part of the loopback addresses 127.0.0.x that the tests connect to */
+static const ULONG loopback[] = { 1, 9, 10 };
+
+/* Opens a port and connects to each address. A bit of the mask stands for an address that has to answer. */
+static void check_listener(USHORT port, ULONG mask, BOOL expected)
 {
     WCHAR url[64];
     HANDLE queue;
-    ULONG ret;
+    ULONG ret, i;
     int error;
 
+    winetest_push_context("port %u mask %lx", port, mask);
     ret = HttpCreateHttpHandle(&queue, 0);
     ok(ret == NO_ERROR, "got %lu\n", ret);
     if (ret)
+    {
+        winetest_pop_context();
         return;
+    }
     swprintf(url, ARRAYSIZE(url), L"http://+:%u/libernt-listen/", port);
     ret = HttpAddUrl(queue, url, NULL);
-    ok(ret == NO_ERROR, "got %lu\n", ret);
+    if (expected)
+        ok(ret == NO_ERROR, "got %lu\n", ret);
+    else
+        ok(ret != NO_ERROR, "the port was opened without an address\n");
     if (!ret)
     {
-        error = connect_to(0x7f000009, port);
-        ok(error == first, "127.0.0.9: got %d\n", error);
-        error = connect_to(INADDR_LOOPBACK, port);
-        ok(error == second, "127.0.0.1: got %d\n", error);
+        for (i = 0; i < ARRAYSIZE(loopback); i++)
+        {
+            error = connect_to(0x7f000000 + loopback[i], port);
+            ok(error == (mask & (1 << i) ? 0 : WSAECONNREFUSED), "127.0.0.%lu: got %d\n", loopback[i], error);
+        }
         ret = HttpRemoveUrl(queue, url);
         ok(ret == NO_ERROR, "got %lu\n", ret);
     }
     CloseHandle(queue);
+    winetest_pop_context();
 }
 
-/* Call only while 127.0.0.9 is the whole list */
+static ULONG change_address(ULONG host, BOOL add)
+{
+    HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM param;
+    SOCKADDR_IN address;
+
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(host);
+    param.AddrLength = sizeof(address);
+    param.pAddress = (SOCKADDR *)&address;
+    if (add)
+        return HttpSetServiceConfiguration(NULL, HttpServiceConfigIPListenList, &param, sizeof(param), NULL);
+    return HttpDeleteServiceConfiguration(NULL, HttpServiceConfigIPListenList, &param, sizeof(param), NULL);
+}
+
+#define ABSENT_ADDRESS 0xc0000201 /* 192.0.2.1 is reserved for documentation, no machine has it */
+
+/* Call only while 127.0.0.9 is the whole list, which is so again at the end */
 static void test_limited_listener(void)
 {
     HTTPAPI_VERSION version = HTTPAPI_VERSION_1;
@@ -288,10 +318,179 @@ static void test_limited_listener(void)
     ok(!ret, "got %lu\n", ret);
     if (!ret)
     {
-        check_listener(59874, 0, WSAECONNREFUSED);
+        check_listener(59874, 2, TRUE);
+
+        /* The same port follows the list when it is opened again */
+        ok(change_address(0x7f00000a, TRUE) == NO_ERROR, "127.0.0.10 was not added\n");
+        check_listener(59874, 2 | 4, TRUE);
+        ok(change_address(0x7f000009, FALSE) == NO_ERROR, "127.0.0.9 was not deleted\n");
+        check_listener(59874, 4, TRUE);
+
+        /* An address that the machine does not have is left out, but it does not open the others */
+        ok(change_address(ABSENT_ADDRESS, TRUE) == NO_ERROR, "192.0.2.1 was not added\n");
+        check_listener(59874, 4, TRUE);
+        ok(change_address(0x7f00000a, FALSE) == NO_ERROR, "127.0.0.10 was not deleted\n");
+        check_listener(59874, 0, FALSE);
+
+        ok(change_address(0x7f000009, TRUE) == NO_ERROR, "127.0.0.9 was not added\n");
+        ok(change_address(ABSENT_ADDRESS, FALSE) == NO_ERROR, "192.0.2.1 was not deleted\n");
+        check_listener(59874, 2, TRUE);
         WSACleanup();
     }
     HttpTerminate(HTTP_INITIALIZE_SERVER, NULL);
+}
+
+#define WRITERS 2
+#define ROUNDS 20
+#define OWN_ADDRESSES 4
+#define SHARED_ADDRESS 0x7f0000c8
+
+static ULONG own_address(ULONG writer, ULONG i)
+{
+    return 0x7f000000 + 100 + writer * OWN_ADDRESSES + i;
+}
+
+/* One of the processes that change the list at the same time. All of them wait for each other before every step. */
+static void run_writer(ULONG writer, const char *name)
+{
+    HANDLE start[2], ready[2], shared;
+    char text[96];
+    ULONG round, step, i, ret;
+
+    for (i = 0; i < 2; i++)
+    {
+        sprintf(text, "%s-start%lu", name, i);
+        start[i] = OpenEventA(SYNCHRONIZE, FALSE, text);
+        sprintf(text, "%s-ready%lu", name, i);
+        ready[i] = OpenSemaphoreA(SEMAPHORE_MODIFY_STATE, FALSE, text);
+        ok(start[i] && ready[i], "the events cannot be opened, error %lu\n", GetLastError());
+        if (!start[i] || !ready[i])
+            return;
+    }
+    sprintf(text, "%s-shared", name);
+    shared = OpenSemaphoreA(SEMAPHORE_MODIFY_STATE, FALSE, text);
+    ok(shared != NULL, "got error %lu\n", GetLastError());
+
+    for (round = 0; round < ROUNDS; round++)
+    {
+        for (step = 0; step < 2; step++)
+        {
+            ReleaseSemaphore(ready[step], 1, NULL);
+            if (WaitForSingleObject(start[step], 60000) != WAIT_OBJECT_0)
+            {
+                ok(FALSE, "round %lu step %lu did not start\n", round, step);
+                return;
+            }
+            for (i = 0; i < OWN_ADDRESSES; i++)
+            {
+                ret = change_address(own_address(writer, i), step == 0);
+                ok(ret == NO_ERROR, "round %lu step %lu address %lu: got %lu\n", round, step, i, ret);
+            }
+            ret = change_address(SHARED_ADDRESS, step == 0);
+            ok(ret == NO_ERROR || ret == (step == 0 ? ERROR_ALREADY_EXISTS : ERROR_FILE_NOT_FOUND),
+               "round %lu step %lu: got %lu\n", round, step, ret);
+            if (!ret)
+                ReleaseSemaphore(shared, 1, NULL);
+        }
+    }
+    ReleaseSemaphore(ready[0], 1, NULL);
+}
+
+static BOOL wait_for_writers(HANDLE ready)
+{
+    ULONG i;
+
+    for (i = 0; i < WRITERS; i++)
+    {
+        if (WaitForSingleObject(ready, 60000) != WAIT_OBJECT_0)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* No change of one process is lost while another one changes the list */
+static void test_concurrent_writers(void)
+{
+    HANDLE start[2], ready[2], shared;
+    PROCESS_INFORMATION process[WRITERS];
+    STARTUPINFOA startup = { sizeof(startup) };
+    char name[64], text[96], command[MAX_PATH + 128], **argv;
+    ULONG round, step, writer, i, before, winners, started = 0;
+    BOOL running;
+
+    before = count_listed();
+    sprintf(name, "libernt-http-%lx-%lx", GetCurrentProcessId(), GetTickCount());
+    for (i = 0; i < 2; i++)
+    {
+        sprintf(text, "%s-start%lu", name, i);
+        start[i] = CreateEventA(NULL, TRUE, FALSE, text);
+        sprintf(text, "%s-ready%lu", name, i);
+        ready[i] = CreateSemaphoreA(NULL, 0, WRITERS, text);
+        ok(start[i] && ready[i], "got error %lu\n", GetLastError());
+    }
+    sprintf(text, "%s-shared", name);
+    shared = CreateSemaphoreA(NULL, 0, WRITERS, text);
+    ok(shared != NULL, "got error %lu\n", GetLastError());
+
+    winetest_get_mainargs(&argv);
+    for (writer = 0; writer < WRITERS; writer++)
+    {
+        sprintf(command, "\"%s\" ServiceConfig writer %lu %s", argv[0], writer, name);
+        if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process[writer]))
+        {
+            ok(FALSE, "the writer was not started, error %lu\n", GetLastError());
+            break;
+        }
+        started++;
+    }
+
+    running = started == WRITERS && wait_for_writers(ready[0]);
+    ok(running, "the writers are not ready\n");
+    for (round = 0; running && round < ROUNDS; round++)
+    {
+        for (step = 0; running && step < 2; step++)
+        {
+            /* The next step is ready when the writers have ended this one */
+            ResetEvent(start[!step]);
+            SetEvent(start[step]);
+            running = wait_for_writers(ready[!step]);
+            ok(running, "round %lu step %lu did not end\n", round, step);
+            if (!running)
+                break;
+            for (winners = 0; WaitForSingleObject(shared, 0) == WAIT_OBJECT_0; winners++) ;
+            ok(winners == 1, "round %lu step %lu: %lu writers changed the same address\n", round, step, winners);
+            ok(is_listed(htonl(SHARED_ADDRESS)) == (step == 0), "round %lu step %lu: wrong shared address\n", round, step);
+            for (writer = 0; writer < WRITERS; writer++)
+            {
+                for (i = 0; i < OWN_ADDRESSES; i++)
+                    ok(is_listed(htonl(own_address(writer, i))) == (step == 0), "round %lu step %lu: change %lu of writer %lu is lost\n",
+                       round, step, i, writer);
+            }
+            i = count_listed();
+            ok(i == before + (step == 0 ? WRITERS * OWN_ADDRESSES + 1 : 0), "round %lu step %lu: %lu addresses\n", round, step, i);
+        }
+    }
+
+    for (writer = 0; writer < started; writer++)
+    {
+        if (!running)
+            TerminateProcess(process[writer].hProcess, 1);
+        wait_child_process(process[writer].hProcess);
+        CloseHandle(process[writer].hProcess);
+        CloseHandle(process[writer].hThread);
+    }
+    for (writer = 0; writer < WRITERS; writer++)
+    {
+        for (i = 0; i < OWN_ADDRESSES; i++)
+            change_address(own_address(writer, i), FALSE);
+    }
+    change_address(SHARED_ADDRESS, FALSE);
+    CloseHandle(shared);
+    for (i = 0; i < 2; i++)
+    {
+        CloseHandle(start[i]);
+        CloseHandle(ready[i]);
+    }
 }
 
 static void test_listen_list(void)
@@ -331,6 +530,7 @@ static void test_listen_list(void)
     ok(is_listed(address.sin_addr.s_addr), "the address is not listed\n");
     ret = HttpSetServiceConfiguration(NULL, HttpServiceConfigIPListenList, &param, sizeof(param), NULL);
     ok(ret == ERROR_ALREADY_EXISTS, "got %lu\n", ret);
+    test_concurrent_writers();
     if (empty)
         test_limited_listener();
     else
@@ -343,12 +543,21 @@ static void test_listen_list(void)
 START_TEST(ServiceConfig)
 {
     HTTPAPI_VERSION version = HTTPAPI_VERSION_1;
+    char **argv;
     ULONG ret;
+    int argc;
 
+    argc = winetest_get_mainargs(&argv);
     ret = HttpInitialize(version, HTTP_INITIALIZE_CONFIG, NULL);
     ok(ret == NO_ERROR, "HttpInitialize returned %lu\n", ret);
     if (ret)
         return;
+    if (argc >= 5 && !strcmp(argv[2], "writer"))
+    {
+        run_writer(strtoul(argv[3], NULL, 10), argv[4]);
+        HttpTerminate(HTTP_INITIALIZE_CONFIG, NULL);
+        return;
+    }
     swprintf(test_url, ARRAYSIZE(test_url), L"http://+:59873/libernt-%lx-%lx/", GetCurrentProcessId(), GetTickCount());
     swprintf(test_host, ARRAYSIZE(test_host), L"libernt-%lx-%lx.test", GetCurrentProcessId(), GetTickCount());
     test_url_acl();
