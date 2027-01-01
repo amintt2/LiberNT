@@ -9,6 +9,7 @@
 /* INCLUDES *******************************************************************/
 
 #include "diskpart.h"
+#include "vdiskres.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -1923,7 +1924,7 @@ GetPartitionForVolume(
 
 
 static
-VOID
+BOOL
 AddVolumeToList(
     ULONG ulVolumeNumber,
     PWSTR pszVolumeName)
@@ -1951,7 +1952,7 @@ AddVolumeToList(
                                   HEAP_ZERO_MEMORY,
                                   sizeof(VOLENTRY));
     if (VolumeEntry == NULL)
-        return;
+        return FALSE;
 
     VolumeEntry->VolumeNumber = ulVolumeNumber;
     wcscpy(VolumeEntry->VolumeName, pszVolumeName);
@@ -1967,7 +1968,7 @@ AddVolumeToList(
     if (CharCount == 0)
     {
         RtlFreeHeap(RtlGetProcessHeap(), 0, VolumeEntry);
-        return;
+        return FALSE;
     }
 
     DPRINT("DeviceName: %S\n", VolumeEntry->DeviceName);
@@ -2083,6 +2084,7 @@ AddVolumeToList(
 
     InsertTailList(&VolumeListHead,
                    &VolumeEntry->ListEntry);
+    return TRUE;
 }
 
 
@@ -2093,7 +2095,7 @@ CreateVolumeList(VOID)
     WCHAR szVolumeName[MAX_PATH];
     ULONG ulVolumeNumber = 0;
     DWORD Error;
-    BOOL Success;
+    BOOL Success, Complete;
 
     CurrentVolume = NULL;
 
@@ -2103,10 +2105,11 @@ CreateVolumeList(VOID)
     if (hVolume == INVALID_HANDLE_VALUE)
     {
         MarkProtectedEntries();
+        ConResPuts(StdErr, IDS_VOLUME_LIST_PARTIAL);
         return STATUS_UNSUCCESSFUL;
     }
 
-    AddVolumeToList(ulVolumeNumber++, szVolumeName);
+    Complete = AddVolumeToList(ulVolumeNumber++, szVolumeName);
 
     for (;;)
     {
@@ -2116,7 +2119,8 @@ CreateVolumeList(VOID)
             break;
         }
 
-        AddVolumeToList(ulVolumeNumber++, szVolumeName);
+        if (!AddVolumeToList(ulVolumeNumber++, szVolumeName))
+            Complete = FALSE;
     }
 
     Error = GetLastError();
@@ -2124,9 +2128,10 @@ CreateVolumeList(VOID)
     MarkProtectedEntries();
 
     /* Volumes can be missing from the list now. No check relies on it: each one asks the disk and the volume itself. */
-    if (Error != ERROR_NO_MORE_FILES)
+    if (Error != ERROR_NO_MORE_FILES || !Complete)
     {
         DPRINT1("The volume list is not complete (Error %lu)\n", Error);
+        ConResPuts(StdErr, IDS_VOLUME_LIST_PARTIAL);
         return STATUS_UNSUCCESSFUL;
     }
     return STATUS_SUCCESS;

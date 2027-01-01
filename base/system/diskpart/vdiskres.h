@@ -46,3 +46,5 @@
 #define IDS_CLEAN_DAMAGED               5336
 #define IDS_CONVERT_SYSTEM              5337
 #define IDS_VDISK_CHANGED               5338
+#define IDS_LOADER_UNKNOWN              5339
+#define IDS_VOLUME_LIST_PARTIAL         5340

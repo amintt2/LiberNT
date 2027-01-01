@@ -75,6 +75,12 @@ static ULONG DiskCount, NextVolumeId, NextInstance, WritesLeft;
 static int SystemVolume, OtherSystemVolume;
 static int BootVolume;          /* NONE: the system runs from a RAM disk */
 static BOOL RootFails, RegistryFails;
+static BOOL LateLoader;         /* The firmware's disk came after the I/O manager linked the names of the loader */
+static BOOL OldRegistry;        /* No SystemPartition value */
+static PCWSTR BootFile;         /* Each partition has this file */
+static NTSTATUS NoFile;         /* The answer for a file that is not there */
+static ULONG ListStops;         /* The volume list ends with an error after this many volumes */
+static BOOL NoDosDevice;
 static ULONG NoExtents;         /* Bit N: volume N does not say where it is */
 static ULONG NoLayout;          /* Bit N: every read of the partition table of disk N fails */
 static ULONG HiddenLayout;      /* Bit N: disk N shows an empty table, but its first sector has one */
@@ -353,6 +359,13 @@ NtOpenFile(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes, PI
         *Handle = NewHandle(ROOT_HANDLE, 0, 0, 0);
         return STATUS_SUCCESS;
     }
+    if (!wcsncmp(Name, L"\\ArcName\\", 9))
+    {
+        if (LateLoader || SystemVolume == NONE || wcscmp(Name + 9, L"multi(0)disk(0)rdisk(0)partition(1)"))
+            return STATUS_OBJECT_NAME_NOT_FOUND;
+        *Handle = NewHandle(VOLUME_HANDLE, Volumes[SystemVolume].Device, 0, Volumes[SystemVolume].Instance);
+        return STATUS_SUCCESS;
+    }
     if (ReadNumber(&Name, L"\\Device\\CdRom", &Number))
     {
         if (*Name || Number || !Volumes[6].Present)
@@ -371,6 +384,8 @@ NtOpenFile(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes, PI
     if (!ReadNumber(&Name, L"\\Device\\Harddisk", &Number) || !ReadNumber(&Name, L"\\Partition", &Part) || Number >= DiskCount ||
         (Part && !PartWithNumber(Number, Part)))
         return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (*Name && (!BootFile || wcscmp(Name + 1, BootFile)))
+        return NoFile;
 
     /* Without sharing, nobody else has the disk open */
     for (Index = 0; Index < HANDLES && !Part && !Share; Index++)
@@ -816,6 +831,11 @@ BOOL WINAPI FindNextVolumeW(HANDLE Handle, PWSTR Name, DWORD Size)
 {
     while (FindPosition < VOLUMES)
     {
+        if (ListStops && FindPosition == ListStops)
+        {
+            LastError = ERROR_IO_DEVICE;
+            return FALSE;
+        }
         if (Volumes[FindPosition++].Present)
         {
             StringCchPrintfW(Name, Size, L"\\\\?\\Volume{%lu-0000}\\", Volumes[FindPosition - 1].Id);
@@ -863,7 +883,7 @@ DWORD WINAPI QueryDosDeviceW(PCWSTR Name, PWSTR Target, DWORD Size)
         Index = FindVolume(Name);
         Volume = Index == NONE ? NULL : &Volumes[Index];
     }
-    if (!Volume)
+    if (!Volume || NoDosDevice)
         return 0;
     StringCchPrintfW(Target, Size, Volume->Extents ? L"\\Device\\HarddiskVolume%lu" : L"\\Device\\CdRom0", Volume->Device);
     return 1;
@@ -967,6 +987,14 @@ LONG WINAPI RegCloseKey(HKEY Key) { return ERROR_SUCCESS; }
 
 LONG WINAPI RegQueryValueExW(HKEY Key, LPCWSTR Name, LPDWORD Reserved, LPDWORD Type, LPBYTE Data, LPDWORD Size)
 {
+    if (!wcscmp(Name, L"FirmwareBootDevice"))
+    {
+        if (RegistryFails)
+            return ERROR_ACCESS_DENIED;
+        *Type = REG_SZ;
+        wcscpy((PWSTR)Data, SystemVolume == NONE ? L"ramdisk(0)" : L"multi(0)disk(0)rdisk(0)partition(1)");
+        return ERROR_SUCCESS;
+    }
     if (wcscmp(Name, L"SystemPartition"))
     {
         wcscpy((PWSTR)Data, L"ufs.dll");
@@ -974,7 +1002,7 @@ LONG WINAPI RegQueryValueExW(HKEY Key, LPCWSTR Name, LPDWORD Reserved, LPDWORD T
     }
     if (RegistryFails || Step(FALSE))
         return ERROR_ACCESS_DENIED;
-    if (SystemVolume == NONE)
+    if (SystemVolume == NONE || OldRegistry)
         return ERROR_FILE_NOT_FOUND;
     *Type = REG_SZ;
     /* A short name is the start of the name of every volume */
@@ -1142,7 +1170,10 @@ static void Reset(void)
     NextInstance = 1;
     NextVolumeId = 100;
     SystemVolume = OtherSystemVolume = BootVolume = NONE;
-    RootFails = RegistryFails = FALSE;
+    RootFails = RegistryFails = LateLoader = OldRegistry = NoDosDevice = FALSE;
+    BootFile = NULL;
+    NoFile = STATUS_OBJECT_NAME_NOT_FOUND;
+    ListStops = 0;
     NoExtents = NoLayout = HiddenLayout = NoDescriptor = 0;
     RepairedByWrite = FALSE;
     DescriptorError = STATUS_IO_DEVICE_ERROR;
@@ -1324,6 +1355,7 @@ static void TestSelectSystem(void)
     Reset();
     SystemVolume = 0;
     OtherSystemVolume = 2;
+    LateLoader = TRUE;
     RESCAN();
     SELECT(Volume, L"1");
     SELECT(Disk, L"system");
@@ -1816,7 +1848,7 @@ static void TestGivenUp(void)
         SELECT(Partition, L"1");
         Event = FailOnce;
         EventOnlyAtOpen = TRUE;
-        EventStep = Writing ? 0 : 3;    /* The first two are for the volume that is dismounted */
+        EventStep = Writing ? 0 : 4;    /* The first three are for the protected devices and the volume that is dismounted */
         WriteFails = Writing;
         HOST_CHECK(DELETE_PARTITION() == FOCUS_FAILURE && Selected(NONE, NONE, NONE) && !Disks[2].Writes);
         WriteFails = FALSE;
@@ -2124,21 +2156,15 @@ static void TestUnknownProtection(void)
 
     for (Index = 0; Index < ARRAYSIZE(Destroying); Index++)
     {
-        for (Case = 0; Case < 7; Case++)
+        for (Case = 0; Case < 2; Case++)
         {
             Prepare(&Destroying[Index]);
             BootVolume = 0;
             SystemVolume = 0;
-            switch (Case)
-            {
-                case 0: RootFails = TRUE; break;
-                case 1: RegistryFails = TRUE; break;
-                case 2: NoExtents = 1; break;
-                case 3: SystemVolume = NONE; break;         /* The system is on a disk, and its loader is nowhere */
-                case 4: OtherSystemVolume = 1; break;       /* A name that is no device */
-                case 5: SystemVolume = 1; NoExtents = 2; break;
-                case 6: BootVolume = NONE; RegistryFails = TRUE; break;
-            }
+            if (Case)
+                NoExtents = 1;
+            else
+                RootFails = TRUE;
             HOST_CHECK_MSG(RunChange(&Destroying[Index]) == FOCUS_FAILURE && WasSaid(IDS_PROTECTION_UNKNOWN),
                            "change %u, case %u was not refused", Index, Case);
             HOST_CHECK_MSG(!TargetChanges() && !Changes() && Selected(NONE, NONE, NONE), "change %u, case %u", Index, Case);
@@ -2151,6 +2177,126 @@ static void TestUnknownProtection(void)
             BootVolume = SystemVolume = Case ? 0 : NONE;
             HOST_CHECK_MSG(RunChange(&Destroying[Index]) == EXIT_SUCCESS && TargetChanges(), "change %u, allowed %u", Index, Case);
         }
+    }
+}
+
+/*
+ * The disk with the boot loader came late, and no name leads to it. A disk without anything to start from is still
+ * another one; a disk that can be it, or that does not say what it has, is refused.
+ */
+static void TestUnknownLoader(void)
+{
+    static const CHANGE Destroying[] =
+    {
+        { clean_main, 1, WHOLE, { L"clean" } },
+        { clean_main, 2, WHOLE, { L"clean" } },
+        { format_main, 1, VOLUME, { L"format", L"fs=ntfs", L"quick" } },
+        { DeletePartition, 2, VOLUME, { L"delete", L"partition", L"override" } },
+        { assign_main, 1, LETTER, { L"assign", L"letter=Q" } },
+        { remove_main, 1, LETTER, { L"remove" } },
+        { ConvertGPT, 1, EMPTY, { L"convert", L"gpt" } }
+    };
+    ULONG Index, Case, Content;
+
+    for (Index = 0; Index < ARRAYSIZE(Destroying); Index++)
+    {
+        for (Case = 0; Case < 6; Case++)
+        {
+            for (Content = 0; Content < 7; Content++)
+            {
+                BOOL Plausible = Content != 0;
+                BOOL Gpt = Destroying[Index].Disk == 2;
+
+                if (Destroying[Index].Kind == EMPTY && Content)
+                    break;
+                if (Gpt && Content == 2)
+                    continue;
+                Prepare(&Destroying[Index]);
+                BootVolume = SystemVolume = 0;
+                switch (Case)
+                {
+                    case 0: LateLoader = OldRegistry = TRUE; break;     /* The first start of a system on two disks */
+                    case 1: LateLoader = TRUE; break;                   /* The value is from an earlier start */
+                    case 2: RegistryFails = TRUE; break;
+                    case 3: SystemVolume = NONE; break;
+                    case 4: OtherSystemVolume = 1; break;
+                    case 5: SystemVolume = 1; NoExtents = 2; break;
+                }
+                if (Content == 1 || Content == 2)
+                {
+                    /* Prepare selected from a list that was read before this */
+                    if (Gpt)
+                        Disks[2].Parts[0].Gpt.PartitionType = PARTITION_SYSTEM_GUID;
+                    else if (Content == 1)
+                        Disks[1].Parts[0].Mbr.BootIndicator = TRUE;
+                    else
+                        Disks[1].Parts[0].Mbr.PartitionType = 0xEF;
+                    RESCAN();
+                    if (Destroying[Index].Kind == WHOLE)
+                        SELECT(Disk, Gpt ? L"2" : L"1");
+                    else
+                        SELECT(Volume, Gpt ? L"4" : L"3");
+                    Disks[Target].Writes = 0;
+                }
+                if (Content == 3 || Content == 4)
+                    BootFile = Content == 3 ? L"bootmgr" : L"EFI";
+                if (Content == 5)
+                    NoFile = STATUS_IO_DEVICE_ERROR;
+                if (Content == 6)
+                    NoLayout = 1 << Target;
+
+                MessageCount = 0;
+                if (Plausible)
+                {
+                    HOST_CHECK_MSG(RunChange(&Destroying[Index]) == FOCUS_FAILURE && WasSaid(IDS_LOADER_UNKNOWN) &&
+                                   !TargetChanges() && !Changes() && Selected(NONE, NONE, NONE),
+                                   "change %u, case %u, content %u was not refused", Index, Case, Content);
+                }
+                else
+                {
+                    HOST_CHECK_MSG(RunChange(&Destroying[Index]) == EXIT_SUCCESS && TargetChanges(),
+                                   "change %u, case %u was refused", Index, Case);
+                }
+                HOST_CHECK(!OpenHandles());
+            }
+        }
+
+        /* The name of the loader finds the disk without the value. Then the content of another disk says nothing. */
+        Prepare(&Destroying[Index]);
+        BootVolume = SystemVolume = 0;
+        OldRegistry = TRUE;
+        BootFile = L"EFI";
+        HOST_CHECK_MSG(RunChange(&Destroying[Index]) == EXIT_SUCCESS && TargetChanges(), "change %u, known loader", Index);
+    }
+
+    /* And it protects its own disk, when the system is on another one */
+    Reset();
+    BootVolume = 2;
+    SystemVolume = 0;
+    OldRegistry = TRUE;
+    RESCAN();
+    SELECT(Disk, L"0");
+    HOST_CHECK(CLEAN() == FOCUS_FAILURE && WasSaid(IDS_CLEAN_SYSTEM) && !Changes());
+}
+
+/* A list that misses a volume is not a finished scan */
+static void TestPartialVolumeList(void)
+{
+    ULONG Case;
+
+    for (Case = 0; Case < 4; Case++)
+    {
+        Reset();
+        if (Case == 3)
+            NoDosDevice = TRUE;
+        else
+            ListStops = Case;
+        MessageCount = 0;
+        if (Case)
+            HOST_CHECK_MSG(RESCAN() == FOCUS_FAILURE && WasSaid(IDS_VOLUME_LIST_PARTIAL) && !WasSaid(IDS_RESCAN_END),
+                           "partial list %u", Case);
+        else
+            HOST_CHECK(RESCAN() == EXIT_SUCCESS && !WasSaid(IDS_VOLUME_LIST_PARTIAL) && WasSaid(IDS_RESCAN_END));
     }
 }
 
@@ -2403,6 +2549,8 @@ int main(void)
     TestWrongWord();
     TestSystemVolumes();
     TestUnknownProtection();
+    TestUnknownLoader();
+    TestPartialVolumeList();
     TestSetupTarget();
     TestMountPoint();
     TestUnknownTable();

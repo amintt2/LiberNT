@@ -14,13 +14,18 @@
 /*
  * The volume list is no proof: a volume can have no drive letter, two of them, or be missing from the list.
  * So the two devices are asked for directly, again before each change, and each of them has to say on which
- * disks it is. A device that does not answer could be on the target, and then the change is refused.
- * An active partition or an EFI partition alone is not protected, it can belong to another installation.
+ * disks it is. While the device of the running system does not answer, every change is refused.
+ * The disk with the boot loader can come late or be gone. Then only a disk that was read, and has nothing on it
+ * that firmware could start, is surely another one. While the loader is known, an active partition or an EFI
+ * partition alone is not protected: it can belong to another installation.
  */
+
+#define MBR_TYPE_EFI_SYSTEM 0xEF
 
 typedef struct _PROTECTED_DEVICE
 {
     BOOL Known;
+    BOOL AskDisk;                   /* When not known, what is on a disk tells if it can be this one */
     WCHAR DeviceName[MAX_PATH];
     PVOLUME_DISK_EXTENTS Extents;   /* NULL for a RAM disk or an optical disc */
 } PROTECTED_DEVICE, *PPROTECTED_DEVICE;
@@ -28,6 +33,7 @@ typedef struct _PROTECTED_DEVICE
 typedef enum _PROTECTION
 {
     ProtectionNone,
+    ProtectionPossible,
     ProtectionUnknown,
     ProtectionSet
 } PROTECTION;
@@ -121,31 +127,123 @@ ResolveDevice(
 
 
 static
+DWORD
+ReadString(
+    _In_ PCWSTR KeyName,
+    _In_ PCWSTR ValueName,
+    _Out_writes_(MAX_PATH) PWSTR String)
+{
+    DWORD Error, Type = REG_NONE, Length = (MAX_PATH - 1) * sizeof(WCHAR);
+    HKEY Key;
+
+    ZeroMemory(String, MAX_PATH * sizeof(WCHAR));
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, KeyName, 0, KEY_READ, &Key) != ERROR_SUCCESS)
+        return ERROR_INVALID_DATA;
+    Error = RegQueryValueExW(Key, ValueName, NULL, &Type, (PBYTE)String, &Length);
+    RegCloseKey(Key);
+    return Error == ERROR_SUCCESS && (Type != REG_SZ || !*String) ? ERROR_INVALID_DATA : Error;
+}
+
+
+static
 VOID
 ResolveProtectedDevices(
     _Out_writes_(ProtectedDevices) PPROTECTED_DEVICE Devices)
 {
-    WCHAR Path[MAX_PATH];
-    DWORD Error, Type = REG_NONE, Length = sizeof(Path) - sizeof(WCHAR);
-    HKEY Key;
+    PPROTECTED_DEVICE System = &Devices[SystemDevice];
+    PROTECTED_DEVICE Stored;
+    WCHAR ArcName[MAX_PATH], Path[MAX_PATH + 16];
+    DWORD Error;
 
     ZeroMemory(Devices, ProtectedDevices * sizeof(*Devices));
     ResolveDevice(L"\\SystemRoot", &Devices[BootDevice]);
 
-    /* The I/O manager writes this at each start */
-    ZeroMemory(Path, sizeof(Path));
-    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\Setup", 0, KEY_READ, &Key);
-    if (Error != ERROR_SUCCESS)
-        return;
-    Error = RegQueryValueExW(Key, L"SystemPartition", NULL, &Type, (PBYTE)Path, &Length);
-    RegCloseKey(Key);
+    /*
+     * The loader says at each start which partition it came from. The I/O manager links that name to the partition
+     * after it compared the signature or the GUID of the disk, but not for a disk that comes later.
+     */
+    if (ReadString(L"SYSTEM\\CurrentControlSet\\Control", L"FirmwareBootDevice", ArcName) == ERROR_SUCCESS)
+    {
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"\\ArcName\\%s", ArcName);
+        ResolveDevice(Path, System);
+    }
 
-    if (Error == ERROR_SUCCESS && Type == REG_SZ && *Path)
-        ResolveDevice(Path, &Devices[SystemDevice]);
+    /* It stores the device too. Without the link that value is from an earlier start, and volume numbers change. */
+    Error = ReadString(L"SYSTEM\\Setup", L"SystemPartition", Path);
+    if (Error == ERROR_SUCCESS && System->Known)
+    {
+        ZeroMemory(&Stored, sizeof(Stored));
+        ResolveDevice(Path, &Stored);
+        System->Known = !_wcsicmp(Stored.DeviceName, System->DeviceName);
+        if (Stored.Extents)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, Stored.Extents);
+    }
 
     /* A system in a RAM disk or on a disc, started from no known partition, needs none of the disks */
     else if (Error == ERROR_FILE_NOT_FOUND && Devices[BootDevice].Known && !Devices[BootDevice].Extents)
-        Devices[SystemDevice].Known = TRUE;
+        System->Known = TRUE;
+}
+
+
+/* The loader was not found. FALSE: this disk was read just now, and no firmware could start from it. */
+static
+BOOL
+CanHoldLoader(
+    _In_ ULONG DiskNumber)
+{
+    static const PCWSTR Files[] = {L"bootmgr", L"EFI"};
+    PPARTITION_INFORMATION_EX Partition;
+    PDRIVE_LAYOUT_INFORMATION_EX Layout;
+    PDISKENTRY DiskEntry = NULL;
+    PLIST_ENTRY Entry;
+    WCHAR Path[80];
+    HANDLE Handle;
+    NTSTATUS Status;
+    BOOL Result = FALSE;
+    ULONG i, File;
+
+    for (Entry = DiskListHead.Flink; Entry != &DiskListHead; Entry = Entry->Flink)
+    {
+        DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
+        if (DiskEntry->DiskNumber == DiskNumber)
+            break;
+    }
+    if (Entry == &DiskListHead ||
+        !NT_SUCCESS(OpenVerifiedDisk(DiskEntry, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &Handle)))
+        return TRUE;
+    NtClose(Handle);
+
+    Layout = DiskEntry->Identity.Layout;
+    for (i = 0; i < Layout->PartitionCount && !Result; i++)
+    {
+        Partition = &Layout->PartitionEntry[i];
+        if (!Partition->PartitionLength.QuadPart)
+            continue;
+        if (Layout->PartitionStyle == PARTITION_STYLE_MBR)
+        {
+            if (Partition->Mbr.BootIndicator || Partition->Mbr.PartitionType == MBR_TYPE_EFI_SYSTEM)
+                return TRUE;
+            if (IsContainerPartition(Partition->Mbr.PartitionType))
+                continue;
+        }
+        else if (IsEqualGUID(&Partition->Gpt.PartitionType, &PARTITION_SYSTEM_GUID))
+        {
+            return TRUE;
+        }
+
+        /* Firmware also starts from other FAT partitions. Any answer but "not there" is no proof. */
+        for (File = 0; File < ARRAYSIZE(Files) && !Result; File++)
+        {
+            StringCchPrintfW(Path, ARRAYSIZE(Path), L"\\Device\\Harddisk%lu\\Partition%lu\\%s",
+                             DiskNumber, Partition->PartitionNumber, Files[File]);
+            Status = OpenDevice(Path, &Handle);
+            if (NT_SUCCESS(Status))
+                NtClose(Handle);
+            Result = !Partition->PartitionNumber ||
+                     (Status != STATUS_OBJECT_NAME_NOT_FOUND && Status != STATUS_OBJECT_PATH_NOT_FOUND);
+        }
+    }
+    return Result;
 }
 
 
@@ -176,8 +274,6 @@ CheckRange(
     PDISK_EXTENT Extent;
     ULONG i;
 
-    if (!Device->Known)
-        return ProtectionUnknown;
     for (i = 0; Device->Extents && i < Device->Extents->NumberOfDiskExtents; i++)
     {
         Extent = &Device->Extents->Extents[i];
@@ -186,7 +282,11 @@ CheckRange(
             (ULONGLONG)Extent->StartingOffset.QuadPart + Extent->ExtentLength.QuadPart > Start)
             return ProtectionSet;
     }
-    return ProtectionNone;
+    if (Device->Known)
+        return ProtectionNone;
+    if (!Device->AskDisk)
+        return ProtectionUnknown;
+    return CanHoldLoader(DiskNumber) ? ProtectionPossible : ProtectionNone;
 }
 
 
@@ -216,9 +316,9 @@ CheckVolume(
 
     if (*Device->DeviceName && !_wcsicmp(Device->DeviceName, VolumeEntry->DeviceName))
         return ProtectionSet;
-    if (!Device->Known)
+    if (!Device->Known && !Device->AskDisk)
         return ProtectionUnknown;
-    if (!VolumeEntry->pExtents)
+    if (!VolumeEntry->pExtents || !VolumeEntry->pExtents->NumberOfDiskExtents)
         return IsOpticalDevice(VolumeEntry->DeviceName) ? ProtectionNone : ProtectionUnknown;
 
     for (i = 0; i < VolumeEntry->pExtents->NumberOfDiskExtents; i++)
@@ -248,6 +348,7 @@ IsChangeRefused(
     ULONG i;
 
     ResolveProtectedDevices(Devices);
+    Devices[SystemDevice].AskDisk = TRUE;
     for (i = 0; i < ProtectedDevices; i++)
     {
         if (DiskEntry)
@@ -261,7 +362,8 @@ IsChangeRefused(
 
     if (Result == ProtectionNone)
         return FALSE;
-    RefuseChange(Result == ProtectionSet ? MessageId : IDS_PROTECTION_UNKNOWN);
+    RefuseChange(Result == ProtectionSet ? MessageId :
+                 Result == ProtectionUnknown ? IDS_PROTECTION_UNKNOWN : IDS_LOADER_UNKNOWN);
     return TRUE;
 }
 

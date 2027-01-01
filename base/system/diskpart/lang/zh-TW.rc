@@ -403,6 +403,8 @@ BEGIN
     IDS_CLEAN_DAMAGED           "\n無法讀取此磁碟的磁碟分割表，或磁碟分割表自相矛盾。已改為透過裝置名稱、大小、\n磁區大小和硬體描述識別該磁碟，並已排除執行中系統所在的磁碟。\n"
     IDS_CONVERT_SYSTEM          "\n此磁碟包含啟動或執行此系統的檔案。磁碟未轉換，現在未選取任何物件。\n\n"
     IDS_VDISK_CHANGED           "\n該虛擬磁碟檔案不是先前選取的檔案。未使用該檔案，現在未選取虛擬磁碟檔案。\n\n"
+    IDS_LOADER_UNKNOWN          "\nDiskPart 找不到啟動此系統的磁碟，它可能就是此磁碟：此磁碟包含使用中的磁碟分割、\nEFI 系統磁碟分割或開機檔案，或者無法讀取。未進行任何變更，現在未選取任何物件。\n\n"
+    IDS_VOLUME_LIST_PARTIAL     "\n無法讀取所有磁碟區。磁碟區清單不完整。\n請執行 RESCAN 重試。\n\n"
     IDS_VDISK_FILENAME "檔案名稱：%s\n"
     IDS_VDISK_INVALID_ARGS "為這個命令指定的引數無效。\n"
     IDS_VDISK_IS_CHILD "是否為子系：%s\n"

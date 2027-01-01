@@ -48,4 +48,6 @@ BEGIN
     IDS_CLEAN_DAMAGED           "\nThe partition table of this disk cannot be read or contradicts itself. The disk\nwas recognized by its device name, its size, its sector size and its hardware\ndescription instead, and the disks of the running system were ruled out.\n"
     IDS_CONVERT_SYSTEM          "\nThis disk holds the files that start or run this system. It was not converted\nand nothing is selected now.\n\n"
     IDS_VDISK_CHANGED           "\nThe virtual disk file is not the one that was selected. It was not used and\nno virtual disk file is selected now.\n\n"
+    IDS_LOADER_UNKNOWN          "\nDiskPart cannot find the disk that this system was started from, and it could be\nthis one: it has an active partition, an EFI system partition or boot files, or it\ncannot be read. Nothing was changed and nothing is selected now.\n\n"
+    IDS_VOLUME_LIST_PARTIAL     "\nNot all volumes could be read. The list of volumes is not complete.\nRun RESCAN to try again.\n\n"
 END
