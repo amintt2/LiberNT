@@ -7105,6 +7105,8 @@ SharedEase(double x)
 {
     double Low = 0.0, High = 1.0, t = 0.5;
 
+    if (x <= 0.0 || x >= 1.0)
+        return x <= 0.0 ? 0.0 : 1.0;
     for (INT i = 0; i < 48; i++)
     {
         t = (Low + High) / 2.0;
