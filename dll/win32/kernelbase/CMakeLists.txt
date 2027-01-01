@@ -24,6 +24,8 @@ add_library(kernelbase MODULE
     CpuSets.c
     DllMain.c
     AppModelToken.c
+    AuxiliaryCounter.c
+    DeviceModel.c
     FileApis.c
     FileInformation.c
     IntegratedDisplay.c
@@ -43,7 +45,9 @@ add_library(kernelbase MODULE
     PackageResolution.c
     PackageVirtualization.c
     PssSnapshot.c
+    RemotePointer.c
     Security.c
+    SetupState.c
     StringReference.c
     SyncObjects.c
     UnknownLocale.c

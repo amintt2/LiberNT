@@ -443,6 +443,7 @@ list(APPEND PCH_SKIP_SOURCE
     ThreadSlots.c
     QueueUserAPC2.c
     FileApis2.c
+    MiscApis2.c
     testlist.c)
 
 add_executable(kernel32_apitest

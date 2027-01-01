@@ -885,7 +885,18 @@ BOOL WINAPI DECLSPEC_HOTPATCH AttachConsole( DWORD pid )
 }
 
 
+#ifdef __LIBERNT__
+static BOOL alloc_console_show( BOOL headless, const WORD *show_window );
+
 static BOOL alloc_console( BOOL headless )
+{
+    return alloc_console_show( headless, NULL );
+}
+
+static BOOL alloc_console_show( BOOL headless, const WORD *show_window )
+#else
+static BOOL alloc_console( BOOL headless )
+#endif
 {
     SECURITY_ATTRIBUTES inheritable_attr = { sizeof(inheritable_attr), NULL, TRUE };
     STARTUPINFOEXW console_si;
@@ -945,6 +956,11 @@ static BOOL alloc_console( BOOL headless )
         console_si.StartupInfo.wShowWindow = app_si.wShowWindow;
     }
 #ifdef __LIBERNT__
+    if (show_window)
+    {
+        console_si.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
+        console_si.StartupInfo.wShowWindow = *show_window;
+    }
     if (app_si.dwFlags & STARTF_TITLEISLINKNAME)
         console_si.StartupInfo.dwFlags |= STARTF_TITLEISLINKNAME;
 #endif
@@ -1022,6 +1038,54 @@ BOOL WINAPI AllocConsole(void)
 {
     return alloc_console( FALSE );
 }
+
+
+#ifdef __LIBERNT__
+/* the console the parent process asked for, before init_console replaces it */
+static HANDLE requested_console;
+
+/******************************************************************
+ *      AllocConsoleWithOptions   (kernelbase.@)
+ */
+HRESULT WINAPI AllocConsoleWithOptions( ALLOC_CONSOLE_OPTIONS *options, ALLOC_CONSOLE_RESULT *result )
+{
+    ALLOC_CONSOLE_MODE mode = options ? options->mode : ALLOC_CONSOLE_MODE_DEFAULT;
+    ALLOC_CONSOLE_RESULT res = ALLOC_CONSOLE_RESULT_NEW_CONSOLE;
+    BOOL headless = mode == ALLOC_CONSOLE_MODE_NO_WINDOW;
+    BOOL ret = TRUE;
+
+    TRACE( "(%p %p)\n", options, result );
+
+    if (result) *result = ALLOC_CONSOLE_RESULT_NO_CONSOLE;
+    if (mode != ALLOC_CONSOLE_MODE_DEFAULT && mode != ALLOC_CONSOLE_MODE_NEW_WINDOW &&
+        mode != ALLOC_CONSOLE_MODE_NO_WINDOW) return E_INVALIDARG;
+
+    RtlEnterCriticalSection( &console_section );
+
+    if (RtlGetCurrentPeb()->ProcessParameters->ConsoleHandle)
+        res = ALLOC_CONSOLE_RESULT_EXISTING_CONSOLE;
+    else if (mode == ALLOC_CONSOLE_MODE_DEFAULT &&
+             (!requested_console || requested_console == CONSOLE_HANDLE_DETACHED))
+        res = ALLOC_CONSOLE_RESULT_NO_CONSOLE;
+    else if (mode == ALLOC_CONSOLE_MODE_DEFAULT && requested_console != CONSOLE_HANDLE_ALLOC &&
+             requested_console != CONSOLE_HANDLE_ALLOC_NO_WINDOW)
+    {
+        res = ALLOC_CONSOLE_RESULT_EXISTING_CONSOLE;
+        ret = AttachConsole( ATTACH_PARENT_PROCESS );
+    }
+    else
+    {
+        if (mode == ALLOC_CONSOLE_MODE_DEFAULT) headless = requested_console == CONSOLE_HANDLE_ALLOC_NO_WINDOW;
+        ret = alloc_console_show( headless, options && options->useShowWindow ? &options->showWindow : NULL );
+    }
+
+    RtlLeaveCriticalSection( &console_section );
+
+    if (!ret) return GetLastError() ? HRESULT_FROM_WIN32( GetLastError() ) : E_FAIL;
+    if (result) *result = res;
+    return S_OK;
+}
+#endif
 
 
 /******************************************************************************
@@ -3249,6 +3313,24 @@ void WINAPI ClosePseudoConsole( HPCON handle )
     HeapFree( GetProcessHeap(), 0, pseudo_console );
 }
 
+#ifdef __LIBERNT__
+/******************************************************************************
+ *	ReleasePseudoConsole   (kernelbase.@)
+ */
+HRESULT WINAPI ReleasePseudoConsole( HPCON handle )
+{
+    struct pseudo_console *pseudo_console = handle;
+    HANDLE reference;
+
+    TRACE( "%p\n", handle );
+
+    if (!pseudo_console) return E_INVALIDARG;
+    /* the clients hold references of their own, so conhost ends with the last of them */
+    if ((reference = InterlockedExchangePointer( &pseudo_console->reference, NULL ))) CloseHandle( reference );
+    return S_OK;
+}
+#endif
+
 /******************************************************************************
  *	ResizePseudoConsole   (kernelbase.@)
  */
@@ -3288,6 +3370,7 @@ void init_console( void )
     RTL_USER_PROCESS_PARAMETERS *params = RtlGetCurrentPeb()->ProcessParameters;
 
 #ifdef __LIBERNT__
+    requested_console = params->ConsoleHandle;
     if (RtlImageNtHeader( GetModuleHandleW( NULL ) )->OptionalHeader.Subsystem != IMAGE_SUBSYSTEM_WINDOWS_CUI)
     {
         if (params->hStdInput && VerifyConsoleIoHandle( params->hStdInput )) params->hStdInput = NULL;

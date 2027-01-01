@@ -81,6 +81,38 @@ VirtualAlloc2FromApp(
                          ParameterCount);
 }
 
+BOOL
+WINAPI
+VirtualProtectFromApp(
+    _In_ PVOID Address,
+    _In_ SIZE_T Size,
+    _In_ ULONG NewProtection,
+    _Out_ PULONG OldProtection)
+{
+    if (NewProtection & (PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    return VirtualProtect(Address, Size, NewProtection, OldProtection);
+}
+
+BOOL
+WINAPI
+VirtualUnlockEx(
+    _In_opt_ HANDLE Process,
+    _In_ LPVOID Address,
+    _In_ SIZE_T Size)
+{
+    NTSTATUS Status;
+
+    Status = NtUnlockVirtualMemory(Process ? Process : GetCurrentProcess(), &Address, &Size, 1);
+    if (!NT_SUCCESS(Status))
+        SetLastError(RtlNtStatusToDosError(Status));
+    return NT_SUCCESS(Status);
+}
+
 HANDLE
 WINAPI
 CreateFileMappingFromApp(
