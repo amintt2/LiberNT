@@ -104,6 +104,7 @@ list(APPEND SOURCE
     WaitChain.c
     SaferLevels.c
     SaferRules.c
+    SddlConditions.c
     SddlNullAcl.c
     SeclogonCaller.c
     SetSecurityClosedFolder.c
