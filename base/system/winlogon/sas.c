@@ -1349,6 +1349,7 @@ HandleLogoff(
     PSECURITY_ATTRIBUTES psa;
     HANDLE hThread;
     NTSTATUS Status;
+    BOOL Locked;
 
     StopDesktopCompositorWatch(Session);
     Status = CreateLogoffSecurityAttributes(&psa);
@@ -1371,9 +1372,13 @@ HandleLogoff(
         return Status;
     }
 
-    /* Invoke Logoff notifications on the application desktop */
-    ShowSignOutDesktop(Session);
-    DisplayStatusMessage(Session, Session->ApplicationDesktop, IDS_LOGGINGOFF);
+    /* Invoke Logoff notifications on the application desktop, which stays hidden when the PC is locked */
+    Locked = Session->LogonState == STATE_LOCKED || Session->LogonState == STATE_LOCKED_SAS;
+    if (Locked)
+        ShowWinlogonDesktop(Session);
+    else
+        ShowSignOutDesktop(Session);
+    DisplayStatusMessage(Session, Locked ? Session->WinlogonDesktop : Session->ApplicationDesktop, IDS_LOGGINGOFF);
     CallNotificationDlls(Session, LogoffHandler);
     RemoveStatusMessage(Session);
 

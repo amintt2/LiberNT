@@ -11,6 +11,9 @@
 
 /* The host C library has its own timeval */
 #define timeval winlogon_timeval
+#include "base/system/winlogon/winlogon.h"
+#undef RtlGetProcessHeap
+#define RtlGetProcessHeap() NULL
 #include "base/system/winlogon/sas.c"
 #include "base/system/winlogon/desktop.c"
 #undef timeval
@@ -197,6 +200,60 @@ VOID EndScreenSaver(PWLSESSION Current, BOOL Lock)
     Current->LockAfterScreenSaver = TRUE;
 }
 
+static BOOL UserDesktopShown, NoSignOut;
+static HDESK MessageOn;
+static DWORD SignOuts;
+
+BOOL DisplayStatusMessage(PWLSESSION Current, HDESK Desktop, UINT Id)
+{
+    Attack();
+    UserDesktopShown |= Input == USER;
+    if (Id == IDS_LOGGINGOFF)
+        MessageOn = Desktop;
+    return TRUE;
+}
+
+HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES Attributes, SIZE_T StackSize, LPTHREAD_START_ROUTINE Procedure,
+                           LPVOID Parameter, DWORD Flags, LPDWORD ThreadId)
+{
+    return (HANDLE)0x65;
+}
+
+BOOL WINAPI GetExitCodeThread(HANDLE Thread, LPDWORD Code)
+{
+    *Code = !NoSignOut;
+    return TRUE;
+}
+
+DWORD WINAPI WaitForSingleObject(HANDLE Handle, DWORD Milliseconds) { return WAIT_OBJECT_0; }
+BOOL WINAPI CloseHandle(HANDLE Handle) { return TRUE; }
+HANDLE WINAPI GetProcessHeap(VOID) { return NULL; }
+PVOID WINAPI HeapAlloc(HANDLE Heap, DWORD Flags, SIZE_T Size) { return calloc(1, Size); }
+BOOL WINAPI HeapFree(HANDLE Heap, DWORD Flags, PVOID Memory) { free(Memory); return TRUE; }
+LOGICAL NTAPI RtlFreeHeap(PVOID Heap, ULONG Flags, PVOID Memory) { return TRUE; }
+VOID StopDesktopCompositorWatch(PWLSESSION Current) { }
+BOOL WINAPI AllocateAndInitializeSid(PSID_IDENTIFIER_AUTHORITY Authority, BYTE Count, DWORD A, DWORD B, DWORD C,
+                                     DWORD D, DWORD E, DWORD F, DWORD G, DWORD H, PSID *Sid)
+{
+    *Sid = &Session;
+    return TRUE;
+}
+DWORD WINAPI SetEntriesInAclA(ULONG Count, PEXPLICIT_ACCESSA Entries, PACL Old, PACL *New) { return ERROR_SUCCESS; }
+BOOL WINAPI InitializeSecurityDescriptor(PSECURITY_DESCRIPTOR Descriptor, DWORD Revision) { return TRUE; }
+BOOL WINAPI SetSecurityDescriptorDacl(PSECURITY_DESCRIPTOR Descriptor, BOOL Present, PACL Acl, BOOL Default)
+{
+    return TRUE;
+}
+HMODULE WINAPI LoadLibraryW(LPCWSTR Name) { return NULL; }
+BOOL WINAPI SetWindowStationUser(HWINSTA Station, LUID *Id, PSID Sid, DWORD Size) { return TRUE; }
+BOOL WINAPI UpdatePerUserSystemParameters(DWORD Reserved, BOOL Enable) { return TRUE; }
+BOOL UpdateNamedObjectAccess(HANDLE Token, BOOL Add) { return TRUE; }
+VOID SetSessionLogon(HANDLE Token) { }
+VOID EndRemoteOnlySession(VOID) { }
+static BOOL WINAPI IsLogoffOk(PVOID Context) { return TRUE; }
+static VOID WINAPI SignedOut(PVOID Context) { SignOuts++; }
+static VOID WINAPI SignInNotice(PVOID Context) { CHECK(Input == SECURE); }
+
 static VOID Start(LOGON_STATE State, HDESK Desktop)
 {
     Session.LogonState = State;
@@ -375,6 +432,40 @@ static VOID TestScreenSaver(VOID)
     CHECK(IsShut());
 }
 
+static VOID TestSignOut(VOID)
+{
+    static const LOGON_STATE States[] = {STATE_LOCKED, STATE_LOGGED_ON};
+    unsigned i;
+
+    for (i = 0; i < ARRAYSIZE(States); i++)
+    {
+        BOOL Locked = States[i] == STATE_LOCKED;
+
+        Start(States[i], Locked ? SECURE : USER);
+        UserDesktopShown = FALSE;
+        MessageOn = NULL;
+        SignOuts = 0;
+        Send(WM_LOGONNOTIFY, LN_LOGOFF);
+        CHECK(SignOuts == 1 && Session.LogonState == STATE_LOGGED_OFF && Input == SECURE && StationLocked);
+        CHECK(UserDesktopShown == !Locked && MessageOn == (Locked ? SECURE : USER));
+    }
+
+    /* From the lock screen, after Ctrl+Alt+Del */
+    Start(STATE_LOCKED, SECURE);
+    UserDesktopShown = FALSE;
+    Answer = WLX_SAS_ACTION_LOGOFF;
+    Press();
+    CHECK(Session.LogonState == STATE_LOGGED_OFF && Input == SECURE && !UserDesktopShown && MessageOn == SECURE);
+
+    /* A program stops the sign-out, and the PC stays locked */
+    Start(STATE_LOCKED, SECURE);
+    UserDesktopShown = FALSE;
+    NoSignOut = TRUE;
+    Send(WM_LOGONNOTIFY, LN_LOGOFF);
+    NoSignOut = FALSE;
+    CHECK(IsShut() && !UserDesktopShown);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -383,6 +474,9 @@ int main(void)
     Session.ApplicationDesktop = USER;
     Session.WinlogonDesktop = SECURE;
     Session.Gina.Functions.WlxIsLockOk = IsLockOk;
+    Session.Gina.Functions.WlxIsLogoffOk = IsLogoffOk;
+    Session.Gina.Functions.WlxLogoff = SignedOut;
+    Session.Gina.Functions.WlxDisplaySASNotice = SignInNotice;
     Session.Gina.Functions.WlxDisplayLockedNotice = LockedNotice;
     Session.Gina.Functions.WlxWkstaLockedSAS = Ask;
     Session.Gina.Functions.WlxLoggedOnSAS = AskSignedIn;
@@ -394,6 +488,7 @@ int main(void)
     TestKeys();
     TestLockWhileAsking();
     TestScreenSaver();
+    TestSignOut();
 
     printf("%u checks, %u failures\n", Checks, Failures);
     return Failures != 0;
