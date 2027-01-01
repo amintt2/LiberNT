@@ -24,6 +24,10 @@ static ULONG SentBytes, Sends, FailAt;
 /* What one send may consist of and how much of it the socket takes */
 static ULONG MaximumBuffers = 1, Room = MAXULONG;
 static BOOLEAN CountOnly;
+/* The bytes each send is asked for, where a test knows them, and what changes between the request and its worker */
+static const ULONG *SendLengths;
+static ULONG SendLengthCount;
+static VOID (*BeforeWorker)(PAFD_TRANSMIT_CONTEXT Context);
 
 PDEVICE_OBJECT NTAPI IoGetRelatedDeviceObject(PFILE_OBJECT FileObject) { return &Device; }
 VOID PollReeval(PAFD_DEVICE_EXTENSION DeviceExt, PFILE_OBJECT FileObject) { }
@@ -72,12 +76,17 @@ Send(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
     PAFD_SEND_INFO Info = Stack->Parameters.DeviceIoControl.Type3InputBuffer;
     NTSTATUS Status = STATUS_SUCCESS;
-    ULONG Index, Length, Left = Room;
+    ULONG Index, Length, Left = Room, Requested = 0;
 
     HOST_CHECK(Stack->FileObject == &Socket && Irp->RequestorMode == KernelMode);
     HOST_CHECK(Stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SEND);
     HOST_CHECK(Stack->Parameters.DeviceIoControl.InputBufferLength == sizeof(*Info));
+    HOST_CHECK(Info == &((PAFD_TRANSMIT_CONTEXT)ThreadContext)->SendInfo);
     HOST_CHECK(Info->BufferCount && Info->BufferCount <= MaximumBuffers);
+    for (Index = 0; Index < Info->BufferCount; Index++)
+        Requested += Info->BufferArray[Index].len;
+    HOST_CHECK(CountOnly || Requested <= sizeof(Sent) - SentBytes);
+    HOST_CHECK(!SendLengths || (Sends < SendLengthCount && Requested == SendLengths[Sends]));
     Irp->IoStatus.Information = 0;
     if (++Sends == FailAt)
     {
@@ -114,9 +123,9 @@ OpenSocket(BOOLEAN Connectionless)
     SentBytes = Sends = 0;
 }
 
-/* A refused request starts no thread */
+/* Expected is what the request itself returns: a valid one is pending until its worker ends, a refused one starts no worker */
 static IO_STATUS_BLOCK
-Transmit(NTSTATUS (NTAPI *Request)(PDEVICE_OBJECT, PIRP, PIO_STACK_LOCATION), PVOID Info, ULONG Length)
+Transmit(NTSTATUS (NTAPI *Request)(PDEVICE_OBJECT, PIRP, PIO_STACK_LOCATION), PVOID Info, ULONG Length, NTSTATUS Expected)
 {
     LONG References = HostObjectReferences;
     ULONG Memory = HostPoolAllocations - HostPoolFrees, Completed = HostCompletedIrps;
@@ -134,12 +143,17 @@ Transmit(NTSTATUS (NTAPI *Request)(PDEVICE_OBJECT, PIRP, PIO_STACK_LOCATION), PV
     Irp->RequestorMode = UserMode;
     Irp->UserIosb = &Iosb;
     Status = Request(&Device, Irp, Stack);
-    HOST_CHECK((Status == STATUS_PENDING) == (ThreadRoutine != NULL));
-    HOST_CHECK(HostCompletedIrps == Completed + !ThreadRoutine);
+    HOST_CHECK_MSG(Status == Expected, "returned %#x, expected %#x", (unsigned)Status, (unsigned)Expected);
+    HOST_CHECK((Expected == STATUS_PENDING) == (ThreadRoutine != NULL));
+    HOST_CHECK(HostCompletedIrps == Completed + (Expected != STATUS_PENDING));
+    if (Expected != STATUS_PENDING)
+        HOST_CHECK(Iosb.Status == Expected && !Iosb.Information && !Sends);
     if (ThreadRoutine)
+    {
+        if (BeforeWorker)
+            BeforeWorker(ThreadContext);
         ThreadRoutine(ThreadContext);
-    else
-        HOST_CHECK(Iosb.Status == Status);
+    }
     HOST_CHECK(HostCompletedIrps == Completed + 1);
     IoFreeIrp(Irp);
     HOST_CHECK(HostObjectReferences == References && HostPoolAllocations - HostPoolFrees == Memory);

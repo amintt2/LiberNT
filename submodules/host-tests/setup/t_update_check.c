@@ -44,8 +44,10 @@ CheckWithoutFeed(void)
 {
     UPDATE_INFO Info = { .Available = TRUE, .Staged = TRUE, .TagId = 42 };
 
+    /* The server has an update, so only the missing feed keeps it from being offered */
+    Check(56, TRUE, TRUE);
     Feed = NULL;
-    LocalBuild = 56;
+    StagedTagId = 1;
     Requests = Writes = 0;
     HOST_CHECK(CheckForUpdate(&Info) == ERROR_NOT_SUPPORTED);
     HOST_CHECK(!Info.Available && !Info.Staged && !Info.TagId && !Requests && !Writes);

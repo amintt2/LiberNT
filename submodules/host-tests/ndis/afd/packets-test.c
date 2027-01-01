@@ -10,6 +10,7 @@
 static VOID
 CheckCompletion(ULONG Fail, ULONG_PTR Expected)
 {
+    static const ULONG Lengths[] = { 3, 2 };
     AFD_TRANSMIT_PACKET_ELEMENT_INFO Elements[2] = {{0}};
     AFD_TRANSMIT_PACKETS_INFO Info = {0};
     IO_STATUS_BLOCK Iosb;
@@ -25,7 +26,9 @@ CheckCompletion(ULONG Fail, ULONG_PTR Expected)
 
     OpenSocket(TRUE);
     FailAt = Fail;
-    Iosb = Transmit(AfdTransmitPackets, &Info, sizeof(Info));
+    SendLengths = Lengths;
+    SendLengthCount = RTL_NUMBER_OF(Lengths);
+    Iosb = Transmit(AfdTransmitPackets, &Info, sizeof(Info), STATUS_PENDING);
     HOST_CHECK(Sends == (Fail ? Fail : 2));
     HOST_CHECK(Iosb.Status == (Fail ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS));
     HOST_CHECK_MSG(Iosb.Information == Expected, "failed send %u, completed %zu bytes, expected %zu", Fail,
