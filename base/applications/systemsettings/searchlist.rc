@@ -1,0 +1,59 @@
+/*
+ * PROJECT:     LiberNT Settings
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     What the search bar of the shell finds in Settings
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
+/* Title, page it is on and keywords as strings of this file, 0 without one, then the name after ms-settings: and the glyph.
+   Pages that a PC can lack are left out */
+SEARCHLIST RCDATA
+BEGIN
+    IDS_PAGE_SYSTEM, 0, 0, L"system\0", L"desktop_20_regular\0",
+    IDS_PAGE_DEVICES, 0, 0, L"devices\0", L"bluetooth_20_regular\0",
+    IDS_PAGE_NETWORK, 0, 0, L"network\0", L"wifi_1_20_regular\0",
+    IDS_PAGE_PERSONALIZE, 0, IDS_THEME_KEYWORDS, L"personalization\0", L"paint_brush_20_regular\0",
+    IDS_PAGE_APPS, 0, 0, L"apps\0", L"apps_20_regular\0",
+    IDS_PAGE_ACCOUNTS, 0, 0, L"accounts\0", L"person_20_regular\0",
+    IDS_PAGE_TIME, 0, 0, L"time-language\0", L"globe_clock_20_regular\0",
+    IDS_PAGE_GAMING, 0, 0, L"gaming\0", L"games_20_regular\0",
+    IDS_PAGE_ACCESSIBILITY, 0, 0, L"easeofaccess\0", L"accessibility_20_regular\0",
+    IDS_PAGE_PRIVACY, 0, 0, L"privacy\0", L"shield_20_regular\0",
+    IDS_PAGE_UPDATE, 0, 0, L"windowsupdate\0", L"arrow_sync_circle_20_regular\0",
+    IDS_PAGE_DISPLAY, IDS_PAGE_SYSTEM, IDS_DISPLAY_KEYWORDS, L"display\0", L"desktop_20_regular\0",
+    IDS_PAGE_SOUND, IDS_PAGE_SYSTEM, IDS_SOUND_KEYWORDS, L"sound\0", L"speaker_2_20_regular\0",
+    IDS_PAGE_POWER, IDS_PAGE_SYSTEM, 0, L"powersleep\0", L"power_20_regular\0",
+    IDS_PAGE_STORAGE, IDS_PAGE_SYSTEM, 0, L"storagesense\0", L"storage_20_regular\0",
+    IDS_TEMP_FILES, IDS_PAGE_STORAGE, IDS_CLEANUP_KEYWORDS, L"storagesense\0", L"storage_20_regular\0",
+    IDS_PAGE_MULTITASKING, IDS_PAGE_SYSTEM, 0, L"multitasking\0", L"window_multiple_20_regular\0",
+    IDS_PAGE_ABOUT, IDS_PAGE_SYSTEM, 0, L"about\0", L"info_20_regular\0",
+    IDS_PAGE_BOOTLOADER, IDS_PAGE_SYSTEM, IDS_BOOTLOADER_KEYWORDS, L"bootloader\0", L"power_20_regular\0",
+    IDS_PAGE_BLUETOOTH, IDS_PAGE_DEVICES, IDS_BT_KEYWORDS, L"bluetooth\0", L"bluetooth_20_regular\0",
+    IDS_PAGE_MOUSE, IDS_PAGE_DEVICES, 0, L"mousetouchpad\0", L"cursor_20_regular\0",
+    IDS_PAGE_TYPING, IDS_PAGE_DEVICES, 0, L"typing\0", L"keyboard_20_regular\0",
+    IDS_PAGE_PRINTERS, IDS_PAGE_DEVICES, 0, L"printers\0", L"print_20_regular\0",
+    IDS_PAGE_WIFI, IDS_PAGE_NETWORK, IDS_WIFI_KEYWORDS, L"network-wifi\0", L"wifi_1_20_regular\0",
+    IDS_PAGE_VPN, IDS_PAGE_NETWORK, 0, L"network-vpn\0", L"globe_shield_20_regular\0",
+    IDS_PAGE_PROXY, IDS_PAGE_NETWORK, 0, L"network-proxy\0", L"globe_20_regular\0",
+    IDS_ADVANCED_NETWORK, IDS_PAGE_NETWORK, 0, L"network-advancedsettings\0", L"network_check_20_regular\0",
+    IDS_THEME_MODE, IDS_PAGE_PERSONALIZE, IDS_MODE_KEYWORDS, L"colors\0", L"dark_theme_20_regular\0",
+    IDS_PAGE_BACKGROUND, IDS_PAGE_PERSONALIZE, IDS_BACKGROUND_KEYWORDS, L"personalization-background\0", L"image_20_regular\0",
+    IDS_PAGE_TASKBAR, IDS_PAGE_PERSONALIZE, IDS_OPT_OPTION_KEYWORDS, L"taskbar\0", L"panel_bottom_20_regular\0",
+    IDS_PAGE_LOCKSCREEN, IDS_PAGE_PERSONALIZE, IDS_LOCKSCREEN_KEYWORDS, L"lockscreen\0", L"lock_closed_20_regular\0",
+    IDS_PAGE_FONTS, IDS_PAGE_PERSONALIZE, 0, L"fonts\0", L"text_font_20_regular\0",
+    IDS_PAGE_INSTALLED, IDS_PAGE_APPS, IDS_INSTALLED_KEYWORDS, L"appsfeatures\0", L"apps_list_20_regular\0",
+    IDS_PAGE_DEFAULT_APPS, IDS_PAGE_APPS, 0, L"defaultapps\0", L"apps_add_in_20_regular\0",
+    IDS_PAGE_STARTUP, IDS_PAGE_APPS, 0, L"startupapps\0", L"rocket_20_regular\0",
+    IDS_PAGE_SIGNIN, IDS_PAGE_ACCOUNTS, IDS_SIGNIN_KEYWORDS, L"signinoptions\0", L"key_20_regular\0",
+    IDS_PAGE_OTHER_USERS, IDS_PAGE_ACCOUNTS, 0, L"otherusers\0", L"people_20_regular\0",
+    IDS_PAGE_DATETIME, IDS_PAGE_TIME, IDS_DATETIME_KEYWORDS, L"dateandtime\0", L"calendar_clock_20_regular\0",
+    IDS_TIME_ZONE, IDS_PAGE_DATETIME, IDS_TIME_ZONE_KEYWORDS, L"dateandtime\0", L"globe_clock_20_regular\0",
+    IDS_PAGE_LANGUAGE, IDS_PAGE_TIME, IDS_LANGUAGE_KEYWORDS, L"regionlanguage\0", L"local_language_20_regular\0",
+    IDS_KEYBOARDS, IDS_PAGE_LANGUAGE, IDS_KEYBOARD_KEYWORDS, L"keyboard\0", L"keyboard_20_regular\0",
+    IDS_STICKY_KEYS, IDS_PAGE_ACCESSIBILITY, IDS_STICKY_KEYWORDS, L"easeofaccess-keyboard\0", L"keyboard_shift_20_regular\0",
+    IDS_FILTER_KEYS, IDS_PAGE_ACCESSIBILITY, IDS_FILTER_KEYWORDS, L"easeofaccess-keyboard\0", L"filter_20_regular\0",
+    IDS_MOUSE_KEYS, IDS_PAGE_ACCESSIBILITY, IDS_MOUSE_KEYWORDS, L"easeofaccess-mouse\0", L"cursor_20_regular\0",
+    IDS_POINTER_STYLE, IDS_PAGE_ACCESSIBILITY, IDS_POINTER_KEYWORDS, L"easeofaccess-mouse\0", L"color_20_regular\0",
+    IDS_CONTRAST_THEMES, IDS_PAGE_ACCESSIBILITY, IDS_CONTRAST_KEYWORDS, L"easeofaccess-highcontrast\0", L"dark_theme_20_regular\0",
+    0
+END

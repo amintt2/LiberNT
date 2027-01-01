@@ -314,6 +314,35 @@ TestResults(void)
 }
 
 static void
+TestSettings(void)
+{
+    static const struct { UINT Title; PCWSTR Query; } Cases[] =
+    {
+        { 123, NULL }, { 138, NULL }, { 123, L"screen dpi" }, { 124, L"mute" },
+    };
+    HMODULE Settings;
+    WCHAR Path[MAX_PATH], Title[128];
+    UINT i;
+
+    GetWindowsDirectoryW(Path, MAX_PATH);
+    PathAppendW(Path, L"ImmersiveControlPanel\\SystemSettings.exe");
+    Settings = LoadLibraryExW(Path, NULL, LOAD_LIBRARY_AS_DATAFILE);
+    ok(Settings && FindResourceW(Settings, L"SEARCHLIST", (PCWSTR)RT_RCDATA), "Settings has no list for the search\n");
+    if (Settings && Open('S'))
+    {
+        for (i = 0; i < _countof(Cases); i++)
+        {
+            ok(LoadStringW(Settings, Cases[i].Title, Title, _countof(Title)), "Title %u is missing\n", Cases[i].Title);
+            Type(Cases[i].Query ? Cases[i].Query : Title);
+            ok(HasResult(Title), "%ls does not find %ls\n", Cases[i].Query ? Cases[i].Query : Title, Title);
+        }
+        SendMessageW(Bar, WM_CLOSE, 0, 0);
+        ok(WaitShown(FALSE), "The bar did not close\n");
+    }
+    FreeLibrary(Settings);
+}
+
+static void
 TestPrivacy(void)
 {
     static const WORD Search[] = { VK_LWIN, 'S' };
@@ -357,6 +386,7 @@ START_TEST(SearchBar)
     TestPlace(Before);
     TestKeys(Before);
     TestResults();
+    TestSettings();
     TestPrivacy();
 
     DestroyWindow(Before);

@@ -31,7 +31,7 @@ if(ENABLE_RDPSERVER)
     endif()
 endif()
 
-file(GLOB systemsettings_rc_deps res/*.* lang/*.rc)
+file(GLOB systemsettings_rc_deps res/*.* lang/*.rc searchlist.rc)
 add_rc_deps(systemsettings.rc ${systemsettings_rc_deps})
 add_executable(systemsettings ${SOURCE} systemsettings.rc)
 target_include_directories(systemsettings PRIVATE ${LIBERNT_SOURCE_DIR}/subsystems/win/win32k)

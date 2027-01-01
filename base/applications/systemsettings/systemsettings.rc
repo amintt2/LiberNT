@@ -16,6 +16,7 @@
 
 1 RT_MANIFEST "res/systemsettings.exe.manifest"
 IDR_OPENH264_LICENSE RCDATA "res/OpenH264License.txt"
+#include "searchlist.rc"
 
 IDI_SYSTEMSETTINGS ICON "res/systemsettings.ico"
 IDI_EASEOFACCESS ICON "res/easeofaccess.ico"
