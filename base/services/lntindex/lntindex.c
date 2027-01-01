@@ -13,7 +13,8 @@
 #define NDEBUG
 #include <debug.h>
 
-#define CONNECTION_LIMIT 8
+/* One instance of the pipe waits for the next client */
+#define CONNECTION_LIMIT (SEARCH_FILES_INSTANCES - 1)
 #define USER_LIMIT 2
 #define IDLE_TIMEOUT 10000
 #define STOP_WAIT_HINT 5000
@@ -250,7 +251,7 @@ static HANDLE
 CreateInstance(SECURITY_ATTRIBUTES *Security, DWORD Flags)
 {
     return CreateNamedPipeW(SEARCH_FILES_PIPE, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | Flags,
-                            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, CONNECTION_LIMIT + 1,
+                            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, SEARCH_FILES_INSTANCES,
                             SEARCH_FILES_REPLY_BYTES, sizeof(SEARCH_FILES_REQUEST), 0, Security);
 }
 

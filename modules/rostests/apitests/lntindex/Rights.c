@@ -398,12 +398,17 @@ TestConnections(void)
         ok(!Done, "A request of another version was answered\n");
         CloseHandle(Pipe);
     }
-    /* Opening the pipe as a client does not ask for the right to serve it, so try to serve it */
-    if (ImpersonateLoggedOnUser(Tokens[1]))
+    /* Opening the pipe as a client does not ask for the right to serve it, so try to serve it. Everything but the rights is as
+       in the service, because other parameters are refused with the same error */
+    Done = ImpersonateLoggedOnUser(Tokens[1]);
+    ok(Done, "The second user was not impersonated, error %lu\n", GetLastError());
+    if (Done)
     {
-        Pipe = CreateNamedPipeW(SEARCH_FILES_PIPE, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, 0, 0, 0, NULL);
+        Pipe = CreateNamedPipeW(SEARCH_FILES_PIPE, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, SEARCH_FILES_INSTANCES,
+                                SEARCH_FILES_REPLY_BYTES, sizeof(SEARCH_FILES_REQUEST), 0, NULL);
         Size = GetLastError();
-        RevertToSelf();
+        ok(RevertToSelf(), "The test still runs as the second user, error %lu\n", GetLastError());
         ok(Pipe == INVALID_HANDLE_VALUE && Size == ERROR_ACCESS_DENIED, "A user may serve the pipe, error %lu\n", Size);
         if (Pipe != INVALID_HANDLE_VALUE)
             CloseHandle(Pipe);
