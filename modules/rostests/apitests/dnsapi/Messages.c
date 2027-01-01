@@ -121,9 +121,7 @@ static void test_ConfigNames(void)
     CHAR narrow[256];
     PWSTR allocated = NULL;
     DWORD size = sizeof(host), count = ARRAYSIZE(expected);
-    static const DWORD inputs[] = { 0, sizeof(PVOID) };
     DNS_STATUS status;
-    UINT i;
 
     ok(GetComputerNameExW(ComputerNameDnsHostname, expected, &count), "error %lu\n", GetLastError());
     status = DnsQueryConfig(DnsConfigHostName_W, 0, NULL, NULL, host, &size);
@@ -139,18 +137,15 @@ static void test_ConfigNames(void)
     size = sizeof(narrow);
     status = DnsQueryConfig(DnsConfigHostName_UTF8, 0, NULL, NULL, narrow, &size);
     ok(status == ERROR_SUCCESS && strlen(narrow) == wcslen(expected), "status %ld name %s\n", status, narrow);
-    /* The input length is ignored when allocating */
-    for (i = 0; i < ARRAYSIZE(inputs); i++)
-    {
-        allocated = NULL;
-        size = inputs[i];
-        status = DnsQueryConfig(DnsConfigHostName_W, DNS_CONFIG_FLAG_ALLOC, NULL, NULL, &allocated, &size);
-        trace("length %lu: status %ld, length %lu, pointer %p, name %S\n", inputs[i], status, size, allocated,
-              status == ERROR_SUCCESS && allocated ? allocated : L"");
-        ok(status == ERROR_SUCCESS && allocated && !wcscmp(allocated, expected), "length %lu: status %ld\n", inputs[i], status);
-        if (status == ERROR_SUCCESS)
-            LocalFree(allocated);
-    }
+    /* The length is that of the buffer for the pointer, see QueryConfig.c */
+    size = 0;
+    status = DnsQueryConfig(DnsConfigHostName_W, DNS_CONFIG_FLAG_ALLOC, NULL, NULL, &allocated, &size);
+    ok(status == ERROR_MORE_DATA && !allocated, "status %ld pointer %p\n", status, allocated);
+    ok(size == sizeof(allocated), "size %lu\n", size);
+    status = DnsQueryConfig(DnsConfigHostName_W, DNS_CONFIG_FLAG_ALLOC, NULL, NULL, &allocated, &size);
+    ok(status == ERROR_SUCCESS && allocated && !wcscmp(allocated, expected), "status %ld\n", status);
+    if (status == ERROR_SUCCESS)
+        LocalFree(allocated);
 }
 
 START_TEST(Messages)
