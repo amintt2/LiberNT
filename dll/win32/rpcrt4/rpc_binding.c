@@ -113,12 +113,37 @@ static RPC_STATUS RPCRT4_AllocBinding(RpcBinding** Binding, BOOL server)
   return RPC_S_OK;
 }
 
+#ifdef __LIBERNT__
+/* TODO: a documented protocol sequence without a transport here is refused only when the binding is used */
+static BOOL RPCRT4_IsDocumentedProtseq(LPCSTR Protseq)
+{
+  static const char * const names[] =
+  {
+    "ncacn_at_dsp", "ncacn_dnet_nsp", "ncacn_http", "ncacn_hvsocket", "ncacn_ip_tcp",
+    "ncacn_nb_ipx", "ncacn_nb_nb", "ncacn_nb_tcp", "ncacn_np", "ncacn_spx",
+    "ncacn_vns_spp", "ncadg_ip_udp", "ncadg_ipx", "ncadg_mq", "ncalrpc",
+  };
+  unsigned int i;
+
+  for (i = 0; i < ARRAY_SIZE(names); i++)
+    if (!_stricmp(names[i], Protseq)) return TRUE;
+  return FALSE;
+}
+#endif
+
 static RPC_STATUS RPCRT4_CreateBindingA(RpcBinding** Binding, BOOL server, LPCSTR Protseq)
 {
   RpcBinding* NewBinding;
 
   RPCRT4_AllocBinding(&NewBinding, server);
   NewBinding->Protseq = strdup(Protseq);
+#ifdef __LIBERNT__
+  if (NewBinding->Protseq && !RPCRT4_IsDocumentedProtseq(NewBinding->Protseq))
+  {
+    RPCRT4_ReleaseBinding(NewBinding);
+    return RPC_S_INVALID_RPC_PROTSEQ;
+  }
+#endif
 
   TRACE("binding: %p\n", NewBinding);
   *Binding = NewBinding;
@@ -132,6 +157,13 @@ static RPC_STATUS RPCRT4_CreateBindingW(RpcBinding** Binding, BOOL server, LPCWS
 
   RPCRT4_AllocBinding(&NewBinding, server);
   NewBinding->Protseq = RPCRT4_strdupWtoA(Protseq);
+#ifdef __LIBERNT__
+  if (NewBinding->Protseq && !RPCRT4_IsDocumentedProtseq(NewBinding->Protseq))
+  {
+    RPCRT4_ReleaseBinding(NewBinding);
+    return RPC_S_INVALID_RPC_PROTSEQ;
+  }
+#endif
 
   TRACE("binding: %p\n", NewBinding);
   *Binding = NewBinding;

@@ -16,6 +16,7 @@ list(APPEND SOURCE
     ContextBinding.c
     CustomMarshal.c
     DispatchBounds.c
+    EncodingServices.c
     EndpointSecurity.c
     EmbeddedPointers.c
     ErrorRecords.c

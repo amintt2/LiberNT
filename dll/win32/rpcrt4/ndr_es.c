@@ -33,12 +33,51 @@
 #include "ndr_stubless.h"
 
 #include "wine/debug.h"
+#ifdef __LIBERNT__
+#include "wine/exception.h"
+#endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 
+#ifdef __LIBERNT__
+/* Programs know MIDL_ES_MESSAGE, so what only this file needs comes after it. */
+struct mes_handle
+{
+    MIDL_ES_MESSAGE message;
+    /* The output in *pDynBuffer, if there is any, came from the allocator that belongs to this function. */
+    void (__RPC_API *free_output)(void *);
+    /* The buffer that replaces the output once it has all the data, and its function */
+    unsigned char *next_output;
+    void (__RPC_API *free_next_output)(void *);
+};
+
+static MIDL_ES_MESSAGE *alloc_MIDL_ES_MESSAGE(void)
+{
+    struct mes_handle *handle = calloc(1, sizeof(*handle));
+
+    return handle ? &handle->message : NULL;
+}
+
+/* An encoding that raised an exception leaves its buffer behind. */
+static void discard_next_output(MIDL_ES_MESSAGE *pEsMsg)
+{
+    struct mes_handle *handle = CONTAINING_RECORD(pEsMsg, struct mes_handle, message);
+    unsigned char *buffer = handle->next_output;
+
+    handle->next_output = NULL;
+    if (buffer) handle->free_next_output(buffer);
+}
+#endif
+
 static inline void init_MIDL_ES_MESSAGE(MIDL_ES_MESSAGE *pEsMsg)
 {
+#ifdef __LIBERNT__
+    /* The output so far belongs to the program. */
+    discard_next_output(pEsMsg);
+    memset(CONTAINING_RECORD(pEsMsg, struct mes_handle, message), 0, sizeof(struct mes_handle));
+#else
     memset(pEsMsg, 0, sizeof(*pEsMsg));
+#endif
     /* even if we are unmarshalling, as we don't want pointers to be pointed
      * to buffer memory */
     pEsMsg->StubMsg.IsClient = TRUE;
@@ -56,7 +95,11 @@ RPC_STATUS WINAPI MesEncodeIncrementalHandleCreate(
 
     TRACE("(%p, %p, %p, %p)\n", UserState, AllocFn, WriteFn, pHandle);
 
+#ifdef __LIBERNT__
+    pEsMsg = alloc_MIDL_ES_MESSAGE();
+#else
     pEsMsg = malloc(sizeof(*pEsMsg));
+#endif
     if (!pEsMsg)
         return RPC_S_OUT_OF_MEMORY;
 
@@ -83,7 +126,11 @@ RPC_STATUS WINAPI MesDecodeIncrementalHandleCreate(
 
     TRACE("(%p, %p, %p)\n", UserState, ReadFn, pHandle);
 
+#ifdef __LIBERNT__
+    pEsMsg = alloc_MIDL_ES_MESSAGE();
+#else
     pEsMsg = malloc(sizeof(*pEsMsg));
+#endif
     if (!pEsMsg)
         return RPC_S_OUT_OF_MEMORY;
 
@@ -163,6 +210,9 @@ RPC_STATUS WINAPI MesBufferHandleReset(handle_t Handle, ULONG HandleStyle,
 RPC_STATUS WINAPI MesHandleFree(handle_t Handle)
 {
     TRACE("(%p)\n", Handle);
+#ifdef __LIBERNT__
+    if (Handle) discard_next_output(Handle);
+#endif
     free(Handle);
     return RPC_S_OK;
 }
@@ -202,7 +252,11 @@ RPC_STATUS RPC_ENTRY MesEncodeFixedBufferHandleCreate(
     /* FIXME: check BufferSize too */
 #endif
 
+#ifdef __LIBERNT__
+    pEsMsg = alloc_MIDL_ES_MESSAGE();
+#else
     pEsMsg = malloc(sizeof(*pEsMsg));
+#endif
     if (!pEsMsg)
         return RPC_S_OUT_OF_MEMORY;
 
@@ -232,7 +286,11 @@ RPC_STATUS RPC_ENTRY MesEncodeDynBufferHandleCreate(char **Buffer,
     if (!pEncodedSize)
         return RPC_S_INVALID_ARG;
 
+#ifdef __LIBERNT__
+    pEsMsg = alloc_MIDL_ES_MESSAGE();
+#else
     pEsMsg = malloc(sizeof(*pEsMsg));
+#endif
     if (!pEsMsg)
         return RPC_S_OUT_OF_MEMORY;
 
@@ -262,7 +320,11 @@ RPC_STATUS RPC_ENTRY MesDecodeBufferHandleCreate(
     if ((status = validate_mes_buffer_pointer(Buffer)))
         return status;
 
+#ifdef __LIBERNT__
+    pEsMsg = alloc_MIDL_ES_MESSAGE();
+#else
     pEsMsg = malloc(sizeof(*pEsMsg));
+#endif
     if (!pEsMsg)
         return RPC_S_OUT_OF_MEMORY;
 
@@ -278,6 +340,7 @@ RPC_STATUS RPC_ENTRY MesDecodeBufferHandleCreate(
     return RPC_S_OK;
 }
 
+#ifndef __LIBERNT__ /* see mes_proc_encode_decode() */
 static void es_data_alloc(MIDL_ES_MESSAGE *pEsMsg, ULONG size)
 {
     if (pEsMsg->HandleStyle == MES_INCREMENTAL_HANDLE)
@@ -518,9 +581,11 @@ void WINAPIV NdrMesProcEncodeDecode(handle_t Handle, const MIDL_STUB_DESC * pStu
     if (pProcHeader->Oi_flags & Oi_FULL_PTR_USED)
         NdrFullPointerXlatFree(pEsMsg->StubMsg.FullPtrXlatTables);
 }
+#endif
 
 #ifdef __LIBERNT__
 #define MES_TYPE_HEADER_DONE 0x01
+#define MES_PROC_ID_VALID    0x02
 #define MES_TYPE_COMMON_HEADER_SIZE 8
 #define MES_TYPE_PRIVATE_HEADER_SIZE 8
 
@@ -534,6 +599,22 @@ static void __RPC_USER mes_type_free(void *ptr)
     HeapFree(GetProcessHeap(), 0, ptr);
 }
 
+/* The program frees what it gets with the functions that it gave to its stubs, so they have to allocate it. */
+static BOOL mes_has_allocator(const MIDL_STUB_DESC *pStubDesc)
+{
+    return pStubDesc && pStubDesc->pfnAllocate && pStubDesc->pfnFree;
+}
+
+static void * (__RPC_API *mes_allocator(const MIDL_STUB_DESC *pStubDesc))(SIZE_T)
+{
+    return mes_has_allocator(pStubDesc) ? pStubDesc->pfnAllocate : mes_type_alloc;
+}
+
+static void (__RPC_API *mes_deallocator(const MIDL_STUB_DESC *pStubDesc))(void *)
+{
+    return mes_has_allocator(pStubDesc) ? pStubDesc->pfnFree : mes_type_free;
+}
+
 static void mes_type_init(MIDL_ES_MESSAGE *pEsMsg, RPC_MESSAGE *rpcMsg, const MIDL_STUB_DESC *pStubDesc)
 {
     memset(&pEsMsg->StubMsg, 0, sizeof(pEsMsg->StubMsg));
@@ -542,8 +623,8 @@ static void mes_type_init(MIDL_ES_MESSAGE *pEsMsg, RPC_MESSAGE *rpcMsg, const MI
     pEsMsg->StubMsg.RpcMsg = rpcMsg;
     pEsMsg->StubMsg.StubDesc = pStubDesc;
     pEsMsg->StubMsg.IsClient = TRUE;
-    pEsMsg->StubMsg.pfnAllocate = mes_type_alloc;
-    pEsMsg->StubMsg.pfnFree = mes_type_free;
+    pEsMsg->StubMsg.pfnAllocate = mes_allocator(pStubDesc);
+    pEsMsg->StubMsg.pfnFree = mes_deallocator(pStubDesc);
 }
 
 static ULONG mes_type_data_size(MIDL_ES_MESSAGE *pEsMsg, PFORMAT_STRING pFormat, const void *pObject)
@@ -560,6 +641,75 @@ static ULONG mes_type_data_size(MIDL_ES_MESSAGE *pEsMsg, PFORMAT_STRING pFormat,
 static ULONG mes_type_header_size(MIDL_ES_MESSAGE *pEsMsg)
 {
     return (pEsMsg->HandleFlags & MES_TYPE_HEADER_DONE) ? 0 : MES_TYPE_COMMON_HEADER_SIZE;
+}
+
+/* Returns room for the next piece of the encoded data. mes_buffer_done() makes it a part of the output. */
+static unsigned char *mes_get_buffer(MIDL_ES_MESSAGE *pEsMsg, const MIDL_STUB_DESC *pStubDesc, ULONG size)
+{
+    struct mes_handle *handle = CONTAINING_RECORD(pEsMsg, struct mes_handle, message);
+    ULONG offset = pEsMsg->IncrDataSize;
+    unsigned char *buffer = NULL;
+    unsigned int allocated;
+
+    if (size > ~0u - offset)
+        RpcRaiseException(RPC_S_OUT_OF_MEMORY);
+
+    switch (pEsMsg->HandleStyle)
+    {
+    case MES_FIXED_BUFFER_HANDLE:
+        if (offset > pEsMsg->BufferSize || pEsMsg->BufferSize - offset < size)
+            RpcRaiseException(RPC_S_BUFFER_TOO_SMALL);
+        return pEsMsg->Buffer + offset;
+    case MES_DYNAMIC_BUFFER_HANDLE:
+        discard_next_output(pEsMsg);
+        buffer = mes_allocator(pStubDesc)(offset + size);
+        if (!buffer)
+            RpcRaiseException(RPC_S_OUT_OF_MEMORY);
+        handle->next_output = buffer;
+        handle->free_next_output = mes_deallocator(pStubDesc);
+        if (offset)
+            memcpy(buffer, *pEsMsg->pDynBuffer, offset);
+        return buffer + offset;
+    case MES_INCREMENTAL_HANDLE:
+        allocated = size;
+        pEsMsg->Alloc(pEsMsg->UserState, (char **)&buffer, &allocated);
+        if (!buffer || allocated < size)
+            RpcRaiseException(RPC_S_OUT_OF_MEMORY);
+        return buffer;
+    default:
+        RpcRaiseException(RPC_S_INVALID_ARG);
+        return NULL;
+    }
+}
+
+static void mes_buffer_done(MIDL_ES_MESSAGE *pEsMsg, unsigned char *buffer, ULONG size)
+{
+    struct mes_handle *handle = CONTAINING_RECORD(pEsMsg, struct mes_handle, message);
+    void (__RPC_API *free_output)(void *) = handle->free_output;
+    unsigned char *output;
+
+    if (pEsMsg->HandleStyle == MES_INCREMENTAL_HANDLE)
+        pEsMsg->Write(pEsMsg->UserState, (char *)buffer, size);
+    else if (pEsMsg->HandleStyle == MES_DYNAMIC_BUFFER_HANDLE)
+    {
+        /* Every call can come with another stub, and only the allocator of the old output can free it. */
+        output = *pEsMsg->pDynBuffer;
+        *pEsMsg->pDynBuffer = handle->next_output;
+        handle->free_output = handle->free_next_output;
+        handle->next_output = NULL;
+        if (free_output) free_output(output);
+    }
+    pEsMsg->IncrDataSize += size;
+    if (pEsMsg->pEncodedSize)
+        *pEsMsg->pEncodedSize = pEsMsg->IncrDataSize;
+}
+
+static void mes_write_type_header(unsigned char *buffer)
+{
+    buffer[0] = 1;
+    buffer[1] = NDR_LOCAL_ENDIAN;
+    *(USHORT *)(buffer + 2) = MES_TYPE_COMMON_HEADER_SIZE;
+    *(ULONG *)(buffer + 4) = 0xcccccccc;
 }
 
 SIZE_T RPC_ENTRY NdrMesTypeAlignSize2(handle_t Handle, const MIDL_TYPE_PICKLING_INFO *pPicklingInfo,
@@ -582,9 +732,8 @@ void RPC_ENTRY NdrMesTypeEncode2(handle_t Handle, const MIDL_TYPE_PICKLING_INFO 
 {
     MIDL_ES_MESSAGE *pEsMsg = Handle;
     NDR_MARSHALL marshaller = NdrMarshaller[*pFormatString & 127];
-    ULONG header, data, total, offset = pEsMsg ? pEsMsg->IncrDataSize : 0;
-    unsigned char *buffer, *grown;
-    unsigned int allocated;
+    ULONG header, data, total;
+    unsigned char *buffer;
     RPC_MESSAGE rpcMsg;
 
     TRACE("(%p, %p, %p, %p, %p)\n", Handle, pPicklingInfo, pStubDesc, pFormatString, pObject);
@@ -596,45 +745,10 @@ void RPC_ENTRY NdrMesTypeEncode2(handle_t Handle, const MIDL_TYPE_PICKLING_INFO 
     data = mes_type_data_size(pEsMsg, pFormatString, pObject);
     total = header + MES_TYPE_PRIVATE_HEADER_SIZE + data;
 
-    switch (pEsMsg->HandleStyle)
-    {
-    case MES_FIXED_BUFFER_HANDLE:
-        if (offset > pEsMsg->BufferSize || pEsMsg->BufferSize - offset < total)
-            RpcRaiseException(RPC_S_BUFFER_TOO_SMALL);
-        buffer = pEsMsg->Buffer + offset;
-        break;
-    case MES_DYNAMIC_BUFFER_HANDLE:
-        grown = HeapAlloc(GetProcessHeap(), 0, offset + total);
-        if (!grown)
-            RpcRaiseException(RPC_S_OUT_OF_MEMORY);
-        if (offset)
-        {
-            memcpy(grown, *pEsMsg->pDynBuffer, offset);
-            HeapFree(GetProcessHeap(), 0, *pEsMsg->pDynBuffer);
-        }
-        *pEsMsg->pDynBuffer = grown;
-        buffer = grown + offset;
-        break;
-    case MES_INCREMENTAL_HANDLE:
-        allocated = total;
-        buffer = NULL;
-        pEsMsg->Alloc(pEsMsg->UserState, (char **)&buffer, &allocated);
-        if (!buffer || allocated < total)
-            RpcRaiseException(RPC_S_OUT_OF_MEMORY);
-        break;
-    default:
-        RpcRaiseException(RPC_S_INVALID_ARG);
-        return;
-    }
+    buffer = mes_get_buffer(pEsMsg, pStubDesc, total);
 
     memset(buffer, 0, total);
-    if (header)
-    {
-        buffer[0] = 1;
-        buffer[1] = NDR_LOCAL_ENDIAN;
-        *(USHORT *)(buffer + 2) = MES_TYPE_COMMON_HEADER_SIZE;
-        *(ULONG *)(buffer + 4) = 0xcccccccc;
-    }
+    if (header) mes_write_type_header(buffer);
     *(ULONG *)(buffer + header) = data;
     pEsMsg->StubMsg.Buffer = pEsMsg->StubMsg.BufferStart = buffer + header + MES_TYPE_PRIVATE_HEADER_SIZE;
     pEsMsg->StubMsg.BufferEnd = pEsMsg->StubMsg.Buffer + data;
@@ -643,12 +757,8 @@ void RPC_ENTRY NdrMesTypeEncode2(handle_t Handle, const MIDL_TYPE_PICKLING_INFO 
     rpcMsg.BufferLength = data;
     marshaller(&pEsMsg->StubMsg, (unsigned char *)pObject, pFormatString);
 
-    if (pEsMsg->HandleStyle == MES_INCREMENTAL_HANDLE)
-        pEsMsg->Write(pEsMsg->UserState, (char *)buffer, total);
     pEsMsg->HandleFlags |= MES_TYPE_HEADER_DONE;
-    pEsMsg->IncrDataSize = offset + total;
-    if (pEsMsg->pEncodedSize)
-        *pEsMsg->pEncodedSize = pEsMsg->IncrDataSize;
+    mes_buffer_done(pEsMsg, buffer, total);
 }
 
 static unsigned char *mes_type_read(MIDL_ES_MESSAGE *pEsMsg, ULONG size)
@@ -673,6 +783,19 @@ static unsigned char *mes_type_read(MIDL_ES_MESSAGE *pEsMsg, ULONG size)
     return data;
 }
 
+static void mes_read_type_header(MIDL_ES_MESSAGE *pEsMsg)
+{
+    unsigned char *header;
+
+    if (pEsMsg->HandleFlags & MES_TYPE_HEADER_DONE)
+        return;
+    header = mes_type_read(pEsMsg, MES_TYPE_COMMON_HEADER_SIZE);
+    if (header[0] != 1 || header[1] != NDR_LOCAL_ENDIAN ||
+        *(USHORT *)(header + 2) != MES_TYPE_COMMON_HEADER_SIZE)
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
+    pEsMsg->HandleFlags |= MES_TYPE_HEADER_DONE;
+}
+
 void RPC_ENTRY NdrMesTypeDecode2(handle_t Handle, const MIDL_TYPE_PICKLING_INFO *pPicklingInfo,
     const MIDL_STUB_DESC *pStubDesc, PFORMAT_STRING pFormatString, void *pObject)
 {
@@ -687,14 +810,7 @@ void RPC_ENTRY NdrMesTypeDecode2(handle_t Handle, const MIDL_TYPE_PICKLING_INFO 
     if (!pEsMsg || pEsMsg->Operation != MES_DECODE || !unmarshaller)
         RpcRaiseException(RPC_S_INVALID_ARG);
     mes_type_init(pEsMsg, &rpcMsg, pStubDesc);
-    if (!(pEsMsg->HandleFlags & MES_TYPE_HEADER_DONE))
-    {
-        header = mes_type_read(pEsMsg, MES_TYPE_COMMON_HEADER_SIZE);
-        if (header[0] != 1 || header[1] != NDR_LOCAL_ENDIAN ||
-            *(USHORT *)(header + 2) != MES_TYPE_COMMON_HEADER_SIZE)
-            RpcRaiseException(RPC_X_BAD_STUB_DATA);
-        pEsMsg->HandleFlags |= MES_TYPE_HEADER_DONE;
-    }
+    mes_read_type_header(pEsMsg);
     header = mes_type_read(pEsMsg, MES_TYPE_PRIVATE_HEADER_SIZE);
     data = *(ULONG *)header;
     if (data & 7)
@@ -721,6 +837,472 @@ void RPC_ENTRY NdrMesTypeFree2(handle_t Handle, const MIDL_TYPE_PICKLING_INFO *p
     mes_type_init(pEsMsg, &rpcMsg, pStubDesc);
     if (freer)
         freer(&pEsMsg->StubMsg, pObject, pFormatString);
+}
+
+/***********************************************************************
+ *            NdrMesTypeAlignSize [RPCRT4.@]
+ */
+SIZE_T RPC_ENTRY NdrMesTypeAlignSize(handle_t Handle, const MIDL_STUB_DESC *pStubDesc, PFORMAT_STRING pFormatString,
+    const void *pObject)
+{
+    return NdrMesTypeAlignSize2(Handle, NULL, pStubDesc, pFormatString, pObject);
+}
+
+/***********************************************************************
+ *            NdrMesTypeEncode [RPCRT4.@]
+ */
+void RPC_ENTRY NdrMesTypeEncode(handle_t Handle, const MIDL_STUB_DESC *pStubDesc, PFORMAT_STRING pFormatString,
+    const void *pObject)
+{
+    NdrMesTypeEncode2(Handle, NULL, pStubDesc, pFormatString, pObject);
+}
+
+/***********************************************************************
+ *            NdrMesTypeDecode [RPCRT4.@]
+ */
+void RPC_ENTRY NdrMesTypeDecode(handle_t Handle, const MIDL_STUB_DESC *pStubDesc, PFORMAT_STRING pFormatString,
+    void *pObject)
+{
+    NdrMesTypeDecode2(Handle, NULL, pStubDesc, pFormatString, pObject);
+}
+
+/* A primitive type has no private header and fills eight bytes. */
+#define MES_SIMPLE_TYPE_SIZE 8
+
+/***********************************************************************
+ *            NdrMesSimpleTypeAlignSize [RPCRT4.@]
+ */
+SIZE_T RPC_ENTRY NdrMesSimpleTypeAlignSize(handle_t Handle)
+{
+    MIDL_ES_MESSAGE *pEsMsg = Handle;
+
+    TRACE("(%p)\n", Handle);
+
+    if (!pEsMsg || pEsMsg->Operation != MES_ENCODE)
+        RpcRaiseException(RPC_S_INVALID_ARG);
+    return mes_type_header_size(pEsMsg) + MES_SIMPLE_TYPE_SIZE;
+}
+
+/***********************************************************************
+ *            NdrMesSimpleTypeEncode [RPCRT4.@]
+ */
+void RPC_ENTRY NdrMesSimpleTypeEncode(handle_t Handle, const MIDL_STUB_DESC *pStubDesc, const void *pObject, short Size)
+{
+    MIDL_ES_MESSAGE *pEsMsg = Handle;
+    unsigned char *buffer;
+    ULONG header;
+
+    TRACE("(%p, %p, %p, %d)\n", Handle, pStubDesc, pObject, Size);
+
+    if (!pEsMsg || pEsMsg->Operation != MES_ENCODE || Size <= 0 || Size > MES_SIMPLE_TYPE_SIZE)
+        RpcRaiseException(RPC_S_INVALID_ARG);
+
+    header = mes_type_header_size(pEsMsg);
+    buffer = mes_get_buffer(pEsMsg, pStubDesc, header + MES_SIMPLE_TYPE_SIZE);
+    memset(buffer, 0, header + MES_SIMPLE_TYPE_SIZE);
+    if (header) mes_write_type_header(buffer);
+    memcpy(buffer + header, pObject, Size);
+    pEsMsg->HandleFlags |= MES_TYPE_HEADER_DONE;
+    mes_buffer_done(pEsMsg, buffer, header + MES_SIMPLE_TYPE_SIZE);
+}
+
+/***********************************************************************
+ *            NdrMesSimpleTypeDecode [RPCRT4.@]
+ */
+void RPC_ENTRY NdrMesSimpleTypeDecode(handle_t Handle, void *pObject, short Size)
+{
+    MIDL_ES_MESSAGE *pEsMsg = Handle;
+
+    TRACE("(%p, %p, %d)\n", Handle, pObject, Size);
+
+    if (!pEsMsg || pEsMsg->Operation != MES_DECODE || Size <= 0 || Size > MES_SIMPLE_TYPE_SIZE)
+        RpcRaiseException(RPC_S_INVALID_ARG);
+
+    mes_read_type_header(pEsMsg);
+    memcpy(pObject, mes_type_read(pEsMsg, MES_SIMPLE_TYPE_SIZE), Size);
+}
+
+/*
+ * Stubs for several transfer syntaxes describe each of them. Data is always written as NDR here, which is
+ * what every handle asks for that was not reset to MES_ENCODE_NDR64.
+ */
+static const GUID ndr_syntax = { 0x8a885d04, 0x1ceb, 0x11c9, { 0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60 } };
+
+static const MIDL_SYNTAX_INFO *mes_find_ndr_syntax(const MIDL_STUBLESS_PROXY_INFO *pProxyInfo, ULONG *index)
+{
+    ULONG i;
+
+    for (i = 0; pProxyInfo->pSyntaxInfo && i < pProxyInfo->nCount; i++)
+    {
+        if (IsEqualGUID(&pProxyInfo->pSyntaxInfo[i].TransferSyntax.SyntaxGUID, &ndr_syntax))
+        {
+            *index = i;
+            return &pProxyInfo->pSyntaxInfo[i];
+        }
+    }
+
+    WARN("The stubs have no NDR description\n");
+    RpcRaiseException(RPC_S_UNSUPPORTED_TRANS_SYN);
+    return NULL;
+}
+
+static PFORMAT_STRING mes_find_type(const MIDL_STUBLESS_PROXY_INFO *pProxyInfo, const ULONG *ArrTypeOffset[],
+    ULONG nTypeIndex)
+{
+    const MIDL_SYNTAX_INFO *syntax;
+    ULONG index;
+
+    syntax = mes_find_ndr_syntax(pProxyInfo, &index);
+    return syntax->TypeString + ArrTypeOffset[index][nTypeIndex];
+}
+
+/***********************************************************************
+ *            NdrMesTypeAlignSize3 [RPCRT4.@]
+ */
+size_t WINAPI NdrMesTypeAlignSize3(handle_t Handle, const MIDL_TYPE_PICKLING_INFO *pPicklingInfo,
+    const MIDL_STUBLESS_PROXY_INFO *pProxyInfo, const ULONG *ArrTypeOffset[], ULONG nTypeIndex, const void *pObject)
+{
+    return NdrMesTypeAlignSize2(Handle, pPicklingInfo, pProxyInfo->pStubDesc,
+                                mes_find_type(pProxyInfo, ArrTypeOffset, nTypeIndex), pObject);
+}
+
+/***********************************************************************
+ *            NdrMesTypeEncode3 [RPCRT4.@]
+ */
+void WINAPI NdrMesTypeEncode3(handle_t Handle, const MIDL_TYPE_PICKLING_INFO *pPicklingInfo,
+    const MIDL_STUBLESS_PROXY_INFO *pProxyInfo, const ULONG *ArrTypeOffset[], ULONG nTypeIndex, const void *pObject)
+{
+    NdrMesTypeEncode2(Handle, pPicklingInfo, pProxyInfo->pStubDesc,
+                      mes_find_type(pProxyInfo, ArrTypeOffset, nTypeIndex), pObject);
+}
+
+/***********************************************************************
+ *            NdrMesTypeDecode3 [RPCRT4.@]
+ */
+void WINAPI NdrMesTypeDecode3(handle_t Handle, const MIDL_TYPE_PICKLING_INFO *pPicklingInfo,
+    const MIDL_STUBLESS_PROXY_INFO *pProxyInfo, const ULONG *ArrTypeOffset[], ULONG nTypeIndex, void *pObject)
+{
+    NdrMesTypeDecode2(Handle, pPicklingInfo, pProxyInfo->pStubDesc,
+                      mes_find_type(pProxyInfo, ArrTypeOffset, nTypeIndex), pObject);
+}
+
+/***********************************************************************
+ *            NdrMesTypeFree3 [RPCRT4.@]
+ */
+void WINAPI NdrMesTypeFree3(handle_t Handle, const MIDL_TYPE_PICKLING_INFO *pPicklingInfo,
+    const MIDL_STUBLESS_PROXY_INFO *pProxyInfo, const ULONG *ArrTypeOffset[], ULONG nTypeIndex, void *pObject)
+{
+    NdrMesTypeFree2(Handle, pPicklingInfo, pProxyInfo->pStubDesc,
+                    mes_find_type(pProxyInfo, ArrTypeOffset, nTypeIndex), pObject);
+}
+
+/***********************************************************************
+ *            NdrMesSimpleTypeAlignSizeAll [RPCRT4.@]
+ */
+size_t WINAPI NdrMesSimpleTypeAlignSizeAll(handle_t Handle, const MIDL_STUBLESS_PROXY_INFO *pProxyInfo)
+{
+    return NdrMesSimpleTypeAlignSize(Handle);
+}
+
+/***********************************************************************
+ *            NdrMesSimpleTypeEncodeAll [RPCRT4.@]
+ */
+void WINAPI NdrMesSimpleTypeEncodeAll(handle_t Handle, const MIDL_STUBLESS_PROXY_INFO *pProxyInfo, const void *pObject,
+    short Size)
+{
+    NdrMesSimpleTypeEncode(Handle, pProxyInfo ? pProxyInfo->pStubDesc : NULL, pObject, Size);
+}
+
+/***********************************************************************
+ *            NdrMesSimpleTypeDecodeAll [RPCRT4.@]
+ */
+void WINAPI NdrMesSimpleTypeDecodeAll(handle_t Handle, const MIDL_STUBLESS_PROXY_INFO *pProxyInfo, void *pObject,
+    short Size)
+{
+    NdrMesSimpleTypeDecode(Handle, pObject, Size);
+}
+
+struct mes_proc_header
+{
+    USHORT version;
+    USHORT filler;
+    RPC_SYNTAX_IDENTIFIER transfer_syntax;
+    RPC_SYNTAX_IDENTIFIER interface_id;
+    ULONG proc_num;
+    ULONG unknown;
+    ULONG byte_count;
+};
+C_ASSERT(sizeof(struct mes_proc_header) == 56);
+
+/* Stays valid until the procedure is decoded, so that MesInqProcEncodingId() can look ahead. */
+static void mes_read_proc_header(MIDL_ES_MESSAGE *pEsMsg)
+{
+    struct mes_proc_header header;
+
+    if (pEsMsg->HandleFlags & MES_PROC_ID_VALID)
+        return;
+
+    memcpy(&header, mes_type_read(pEsMsg, sizeof(header)), sizeof(header));
+    if (header.version != 0x0101)
+        RpcRaiseException(RPC_X_WRONG_ES_VERSION);
+    if (!IsEqualGUID(&header.transfer_syntax.SyntaxGUID, &ndr_syntax))
+        RpcRaiseException(RPC_S_UNSUPPORTED_TRANS_SYN);
+
+    pEsMsg->InterfaceId = header.interface_id;
+    pEsMsg->ProcNumber = header.proc_num;
+    pEsMsg->ByteCount = header.byte_count;
+    pEsMsg->HandleFlags |= MES_PROC_ID_VALID;
+}
+
+/***********************************************************************
+ *            MesInqProcEncodingId [RPCRT4.@]
+ */
+RPC_STATUS RPC_ENTRY MesInqProcEncodingId(handle_t Handle, RPC_SYNTAX_IDENTIFIER *pInterfaceId, ULONG *pProcNum)
+{
+    MIDL_ES_MESSAGE *pEsMsg = Handle;
+    RPC_STATUS status = RPC_S_OK;
+
+    TRACE("(%p, %p, %p)\n", Handle, pInterfaceId, pProcNum);
+
+    if (!pEsMsg || !pInterfaceId || !pProcNum)
+        return RPC_S_INVALID_ARG;
+
+    if (pEsMsg->Operation == MES_DECODE)
+    {
+        __TRY
+        {
+            mes_read_proc_header(pEsMsg);
+        }
+        __EXCEPT_ALL
+        {
+            status = GetExceptionCode();
+        }
+        __ENDTRY
+        if (status)
+            return status;
+    }
+    else if (!(pEsMsg->HandleFlags & MES_PROC_ID_VALID))
+        return RPC_X_INVALID_ES_ACTION;
+
+    *pInterfaceId = pEsMsg->InterfaceId;
+    *pProcNum = pEsMsg->ProcNumber;
+    return RPC_S_OK;
+}
+
+static void mes_proc_encode(MIDL_ES_MESSAGE *pEsMsg, PFORMAT_STRING params, unsigned int count)
+{
+    const RPC_CLIENT_INTERFACE *client_interface = pEsMsg->StubMsg.StubDesc->RpcInterfaceInformation;
+    struct mes_proc_header header;
+    unsigned char *buffer;
+    ULONG size;
+
+    pEsMsg->StubMsg.BufferLength = sizeof(header);
+    client_do_args(&pEsMsg->StubMsg, params, STUBLESS_CALCSIZE, FALSE, count, NULL);
+    size = (pEsMsg->StubMsg.BufferLength + 7) & ~7;
+    pEsMsg->ByteCount = size - sizeof(header);
+
+    header.version = 0x0101;
+    header.filler = 0xcccc;
+    header.transfer_syntax = client_interface->TransferSyntax;
+    header.interface_id = pEsMsg->InterfaceId;
+    header.proc_num = pEsMsg->ProcNumber;
+    header.unknown = 1;
+    header.byte_count = pEsMsg->ByteCount;
+
+    buffer = mes_get_buffer(pEsMsg, pEsMsg->StubMsg.StubDesc, size);
+    memset(buffer, 0, size);
+    memcpy(buffer, &header, sizeof(header));
+
+    pEsMsg->StubMsg.RpcMsg->Buffer = pEsMsg->StubMsg.BufferStart = buffer;
+    pEsMsg->StubMsg.RpcMsg->BufferLength = pEsMsg->StubMsg.BufferLength = size;
+    pEsMsg->StubMsg.BufferEnd = buffer + size;
+    pEsMsg->StubMsg.Buffer = buffer + sizeof(header);
+    client_do_args(&pEsMsg->StubMsg, params, STUBLESS_MARSHAL, FALSE, count, NULL);
+
+    pEsMsg->HandleFlags |= MES_PROC_ID_VALID;
+    mes_buffer_done(pEsMsg, buffer, size);
+}
+
+static void mes_proc_decode(MIDL_ES_MESSAGE *pEsMsg, PFORMAT_STRING params, unsigned int count)
+{
+    unsigned char *buffer = NULL;
+
+    mes_read_proc_header(pEsMsg);
+    pEsMsg->HandleFlags &= ~MES_PROC_ID_VALID;
+    if (pEsMsg->ByteCount)
+        buffer = mes_type_read(pEsMsg, pEsMsg->ByteCount);
+
+    pEsMsg->StubMsg.RpcMsg->Buffer = pEsMsg->StubMsg.Buffer = pEsMsg->StubMsg.BufferStart = buffer;
+    pEsMsg->StubMsg.RpcMsg->BufferLength = pEsMsg->StubMsg.BufferLength = pEsMsg->ByteCount;
+    pEsMsg->StubMsg.BufferEnd = buffer + pEsMsg->ByteCount;
+    client_do_args(&pEsMsg->StubMsg, params, STUBLESS_UNMARSHAL, FALSE, count, NULL);
+}
+
+static void mes_proc_encode_decode(MIDL_ES_MESSAGE *pEsMsg, const MIDL_STUB_DESC *pStubDesc, PFORMAT_STRING pFormat,
+    unsigned char *stack_top)
+{
+    const NDR_PROC_HEADER *pProcHeader = (const NDR_PROC_HEADER *)pFormat;
+    const RPC_CLIENT_INTERFACE *client_interface = pStubDesc->RpcInterfaceInformation;
+    unsigned int number_of_params;
+    unsigned short stack_size;
+    NDR_PARAM_OIF old_args[256];
+    RPC_STATUS status = RPC_S_OK;
+    RPC_MESSAGE rpcMsg;
+    ULONG proc_num;
+
+    if (!pEsMsg || (pEsMsg->Operation != MES_ENCODE && pEsMsg->Operation != MES_DECODE))
+        RpcRaiseException(RPC_S_INVALID_ARG);
+
+    if (pStubDesc->Version > 0x60001)
+    {
+        FIXME("Incompatible stub description version: 0x%lx\n", pStubDesc->Version);
+        RpcRaiseException(RPC_X_WRONG_STUB_VERSION);
+    }
+
+    if (pProcHeader->Oi_flags & Oi_HAS_RPCFLAGS)
+    {
+        const NDR_PROC_HEADER_RPC *header_rpc = (const NDR_PROC_HEADER_RPC *)pFormat;
+        stack_size = header_rpc->stack_size;
+        proc_num = header_rpc->proc_num;
+        pFormat += sizeof(NDR_PROC_HEADER_RPC);
+    }
+    else
+    {
+        stack_size = pProcHeader->stack_size;
+        proc_num = pProcHeader->proc_num;
+        pFormat += sizeof(NDR_PROC_HEADER);
+    }
+
+    if (!pProcHeader->handle_type)
+    {
+        switch (*pFormat)
+        {
+        case FC_BIND_PRIMITIVE:
+            pFormat += sizeof(NDR_EHD_PRIMITIVE);
+            break;
+        case FC_BIND_GENERIC:
+            pFormat += sizeof(NDR_EHD_GENERIC);
+            break;
+        case FC_BIND_CONTEXT:
+            pFormat += sizeof(NDR_EHD_CONTEXT);
+            break;
+        default:
+            ERR("bad explicit binding handle type (0x%02x)\n", *pFormat);
+            RpcRaiseException(RPC_X_BAD_STUB_DATA);
+        }
+    }
+
+    memset(&pEsMsg->StubMsg, 0, sizeof(pEsMsg->StubMsg));
+    memset(&rpcMsg, 0, sizeof(rpcMsg));
+    rpcMsg.DataRepresentation = NDR_LOCAL_DATA_REPRESENTATION;
+    pEsMsg->StubMsg.RpcMsg = &rpcMsg;
+    pEsMsg->StubMsg.StubDesc = pStubDesc;
+    pEsMsg->StubMsg.IsClient = TRUE;
+    pEsMsg->StubMsg.pfnAllocate = pStubDesc->pfnAllocate;
+    pEsMsg->StubMsg.pfnFree = pStubDesc->pfnFree;
+    pEsMsg->StubMsg.StackTop = stack_top;
+
+    if (pStubDesc->Version >= 0x20000)
+    {
+        const NDR_PROC_PARTIAL_OIF_HEADER *pOIFHeader = (const NDR_PROC_PARTIAL_OIF_HEADER *)pFormat;
+
+        number_of_params = pOIFHeader->number_of_params;
+        pFormat += sizeof(NDR_PROC_PARTIAL_OIF_HEADER);
+        if (pOIFHeader->Oi2Flags.HasExtensions)
+            pFormat += ((const NDR_PROC_HEADER_EXTS *)pFormat)->Size;
+    }
+    else
+        pFormat = convert_old_args(&pEsMsg->StubMsg, pFormat, stack_size, FALSE, old_args, sizeof(old_args),
+                                   &number_of_params);
+
+    /* The returned status is not a part of the encoded data. */
+    if (number_of_params && ((const NDR_PARAM_OIF *)pFormat)[number_of_params - 1].attr.IsReturn)
+        number_of_params--;
+
+    if (pProcHeader->Oi_flags & Oi_FULL_PTR_USED)
+        pEsMsg->StubMsg.FullPtrXlatTables = NdrFullPointerXlatInit(0, XLAT_CLIENT);
+
+    __TRY
+    {
+        if (pEsMsg->Operation == MES_ENCODE)
+        {
+            pEsMsg->InterfaceId = client_interface->InterfaceId;
+            pEsMsg->ProcNumber = proc_num;
+            mes_proc_encode(pEsMsg, pFormat, number_of_params);
+        }
+        else
+            mes_proc_decode(pEsMsg, pFormat, number_of_params);
+    }
+    __EXCEPT_ALL
+    {
+        status = GetExceptionCode();
+    }
+    __ENDTRY
+
+    if (pProcHeader->Oi_flags & Oi_FULL_PTR_USED)
+        NdrFullPointerXlatFree(pEsMsg->StubMsg.FullPtrXlatTables);
+    pEsMsg->StubMsg.RpcMsg = NULL;
+    if (status)
+        RpcRaiseException(status);
+}
+
+/* The stubs pass the address of the arguments on x86 and the arguments themselves elsewhere. */
+#ifdef __i386__
+#define MES_STACK_TOP(args) va_arg(args, unsigned char *)
+#else
+#define MES_STACK_TOP(args) ((unsigned char *)(args))
+#endif
+
+/***********************************************************************
+ *            NdrMesProcEncodeDecode [RPCRT4.@]
+ */
+void WINAPIV NdrMesProcEncodeDecode(handle_t Handle, const MIDL_STUB_DESC *pStubDesc, PFORMAT_STRING pFormat, ...)
+{
+    va_list args;
+
+    TRACE("(%p, %p, %p)\n", Handle, pStubDesc, pFormat);
+
+    va_start(args, pFormat);
+    mes_proc_encode_decode(Handle, pStubDesc, pFormat, MES_STACK_TOP(args));
+    va_end(args);
+}
+
+/***********************************************************************
+ *            NdrMesProcEncodeDecode2 [RPCRT4.@]
+ */
+CLIENT_CALL_RETURN WINAPIV NdrMesProcEncodeDecode2(handle_t Handle, const MIDL_STUB_DESC *pStubDesc,
+    PFORMAT_STRING pFormat, ...)
+{
+    CLIENT_CALL_RETURN ret = { 0 };
+    va_list args;
+
+    TRACE("(%p, %p, %p)\n", Handle, pStubDesc, pFormat);
+
+    va_start(args, pFormat);
+    mes_proc_encode_decode(Handle, pStubDesc, pFormat, MES_STACK_TOP(args));
+    va_end(args);
+    return ret;
+}
+
+/***********************************************************************
+ *            NdrMesProcEncodeDecode3 [RPCRT4.@]
+ */
+CLIENT_CALL_RETURN WINAPIV NdrMesProcEncodeDecode3(handle_t Handle, const MIDL_STUBLESS_PROXY_INFO *pProxyInfo,
+    ULONG nProcNum, void *pReturnValue, ...)
+{
+    const MIDL_SYNTAX_INFO *syntax;
+    CLIENT_CALL_RETURN ret = { 0 };
+    va_list args;
+    ULONG index;
+
+    TRACE("(%p, %p, %lu, %p)\n", Handle, pProxyInfo, nProcNum, pReturnValue);
+
+    syntax = mes_find_ndr_syntax(pProxyInfo, &index);
+    va_start(args, pReturnValue);
+    mes_proc_encode_decode(Handle, pProxyInfo->pStubDesc, syntax->ProcString + syntax->FmtStringOffset[nProcNum],
+                           (unsigned char *)args);
+    va_end(args);
+    return ret;
 }
 #else
 void RPC_ENTRY NdrMesTypeDecode2(handle_t Handle, const MIDL_TYPE_PICKLING_INFO *pPicklingInfo,
