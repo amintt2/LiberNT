@@ -2085,6 +2085,9 @@ _StructuredTaskCollection* __thiscall _StructuredTaskCollection_ctor(
         FIXME("_StructuredTaskCollection with cancellation token not implemented!\n");
 
     memset(this, 0, sizeof(*this));
+#ifdef __LIBERNT__
+    this->unk2 = 0x1fffffff;
+#endif
     this->finished = FINISHED_INITIAL;
     return this;
 }
