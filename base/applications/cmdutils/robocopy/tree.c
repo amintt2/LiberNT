@@ -64,7 +64,7 @@ typedef struct _RC_FINISH
     PWSTR Dest;
     RC_INFO Info;
     BOOL New;
-    BOOL Link;
+    BOOL BehindLink;
 } RC_FINISH, *PRC_FINISH;
 
 typedef struct _RC_VISIT
@@ -74,7 +74,7 @@ typedef struct _RC_VISIT
     RC_INFO Info;
     BOOL New;
     BOOL Created;
-    BOOL Link;
+    BOOL BehindLink;
     ULONG Level;
 } RC_VISIT, *PRC_VISIT;
 
@@ -909,6 +909,7 @@ RcMakeJob(_In_ const RC_VISIT *Visit, _In_ const RC_ENTRY *Entry)
     Job->Label = IDS_COPY_LONELY + (Entry->Class - ReasonLonely);
     Job->CopyLink = RcIsCopiedAsLink(Entry);
     Job->SkipData = !(Options.CopyFlags & COPY_DATA);
+    Job->KeepSource = Visit->BehindLink;
     if (Entry->Peer)
     {
         Job->DestExists = TRUE;
@@ -1043,7 +1044,7 @@ RcCopyFiles(_Inout_ PRC_VISIT Visit, _Inout_ PRC_FOLDER Source)
 }
 
 static VOID
-RcRunFinish(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ BOOL New, _In_ BOOL Link)
+RcRunFinish(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_ BOOL New, _In_ BOOL BehindLink)
 {
     RC_INFO Found, Current = *Info;
     DWORD Error = ERROR_SUCCESS;
@@ -1064,10 +1065,10 @@ RcRunFinish(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ const RC_INFO *Info, _In_
         RcUnlock();
         return;
     }
-    if (!Options.On[OptMove] || RcReadFolder(Source, TRUE, &Left))
+    if (!Options.On[OptMove] || BehindLink || RcReadFolder(Source, TRUE, &Left))
         return;
     if (!Left.Count)
-        RcDeleteDirectory(Source, Link ? 0 : Info->Attributes);
+        RcDeleteDirectory(Source, Info->Attributes);
     RcFreeFolder(&Left);
 }
 
@@ -1080,7 +1081,7 @@ RcFinishFolder(_In_ const RC_VISIT *Visit)
         return;
     if (!Options.Threads)
     {
-        RcRunFinish(Visit->Source, Visit->Dest, &Visit->Info, Visit->New, Visit->Link);
+        RcRunFinish(Visit->Source, Visit->Dest, &Visit->Info, Visit->New, Visit->BehindLink);
         return;
     }
     Finish = RcAlloc(sizeof(*Finish));
@@ -1088,7 +1089,7 @@ RcFinishFolder(_In_ const RC_VISIT *Visit)
     Finish->Dest = RcFormat(L"%s", Visit->Dest);
     Finish->Info = Visit->Info;
     Finish->New = Visit->New;
-    Finish->Link = Visit->Link;
+    Finish->BehindLink = Visit->BehindLink;
     *FinishTail = Finish;
     FinishTail = &Finish->Next;
 }
@@ -1182,7 +1183,7 @@ RcVisitChild(_Inout_ PRC_VISIT Visit, _Inout_ PRC_ENTRY Entry)
     Child.Dest = Dest;
     Child.Info = Entry->Info;
     Child.New = !Entry->Peer;
-    Child.Link = Entry->LinkTag != 0;
+    Child.BehindLink = Visit->BehindLink || Entry->LinkTag;
     Child.Level = Visit->Level + 1;
     RcVisitFolder(&Child);
     free(Source);
@@ -1390,7 +1391,7 @@ RcCopyTree(VOID)
     {
         Finish = FinishHead;
         FinishHead = Finish->Next;
-        RcRunFinish(Finish->Source, Finish->Dest, &Finish->Info, Finish->New, Finish->Link);
+        RcRunFinish(Finish->Source, Finish->Dest, &Finish->Info, Finish->New, Finish->BehindLink);
         free(Finish->Source);
         free(Finish->Dest);
         free(Finish);

@@ -531,7 +531,7 @@ RcCopyFile(_In_ const RC_JOB *Job, _Out_ PUINT Verb)
         *Verb = IDS_VERB_ATTRIBUTES;
         Error = GetLastError();
     }
-    if (!Error && (Options.On[OptMov] || Options.On[OptMove]))
+    if (!Error && !Job->KeepSource && (Options.On[OptMov] || Options.On[OptMove]))
     {
         *Verb = IDS_VERB_DELETE_SOURCE;
         Error = RcDeleteFile(Job->Source, Job->Info.Attributes);

@@ -1085,6 +1085,41 @@ TestCopies(VOID)
     }
 }
 
+/* What is behind a junction can be copied, but it does not belong to the moved folder */
+static VOID
+TestMoveJunction(VOID)
+{
+    static const PCWSTR Arguments[] = { L"s d /S /MOV" LIST, L"s d /E /MOVE" LIST, L"s d /E /MOVE /MT:2" LIST };
+    WCHAR Path[MAX_PATH];
+    DWORD Attributes, Result;
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Arguments); ++Index)
+    {
+        ClearRoot();
+        CreateTree("kept", "deep\\=2018; deep\\b=2020:b; a=2020:a");
+        CreateTree("s", "own=2020:own");
+        Result = RunTool(L"cmd", L"/c mklink /j s\\link kept", NULL);
+        RootPath(Path, "s\\link");
+        Attributes = GetFileAttributesW(Path);
+        if (Result || Attributes == INVALID_FILE_ATTRIBUTES || !(Attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        {
+            skip("no junction: %ld\n", Result);
+            return;
+        }
+        Result = RunCopy(Arguments[Index]);
+        ok(Result == 1, "%ls returned %ld\n", Arguments[Index], Result);
+        RootPath(Path, "s\\own");
+        ok(GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES, "%ls: the file was not moved\n", Arguments[Index]);
+        RootPath(Path, "d\\link\\deep\\b");
+        ok(GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES, "%ls: the file was not copied\n", Arguments[Index]);
+        RootPath(Path, "kept\\a");
+        ok(GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES, "%ls: the file behind it is gone\n", Arguments[Index]);
+        RootPath(Path, "kept\\deep\\b");
+        ok(GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES, "%ls: the deep file behind it is gone\n", Arguments[Index]);
+    }
+}
+
 static VOID
 TestLockedFile(VOID)
 {
@@ -1302,6 +1337,7 @@ START_TEST(robocopy)
     WideCharToMultiByte(CP_OEMCP, 0, Root, -1, RootText, sizeof(RootText), NULL, NULL);
     EnterTestFolder(Root);
     TestCopies();
+    TestMoveJunction();
     TestLockedFile();
     TestJobFile();
     TestLog();

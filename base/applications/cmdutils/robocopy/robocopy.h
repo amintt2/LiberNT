@@ -123,6 +123,7 @@ typedef struct _RC_JOB
     BOOL CopyLink;
     BOOL DestExists;
     BOOL SkipData;
+    BOOL KeepSource;
     ULONG Attempt;
 } RC_JOB, *PRC_JOB;
 
