@@ -44,8 +44,8 @@
       "git": "https://github.com/wine-mirror/wine.git",
       "commit": "6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987",
       "paths": ["COPYING.LIB", "LICENSE", "AUTHORS", "fonts", "tools", "include"],
-      "rebuild": "sfnt2fon -o vgasys.fon -d 128 fonts/system.ttf 16,1252,7. tools/sfnt2fon needs FreeType.",
-      "compared": "The command gives media/fonts/vgasys.fon byte for byte."
+      "rebuild": "sfnt2fon -o vgasys.fon -d 128 fonts/system.ttf 16,1252,7 and sfnt2fon -o vgafix.fon -d 128 fonts/fixedsys.ttf 15,1252,8. tools/sfnt2fon needs FreeType.",
+      "compared": "The commands give media/fonts/vgasys.fon and media/fonts/vgafix.fon byte for byte."
     },
     {
       "name": "wine-tahoma",

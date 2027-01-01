@@ -2179,12 +2179,14 @@
       "status": "ok"
     },
     {
-      "name": "Font: Courier and System, raster",
+      "name": "Font: Courier, Fixedsys and System, raster",
       "paths": [
         "media/fonts/coure.fon",
+        "media/fonts/vgafix.fon",
         "media/fonts/vgasys.fon",
         "media/fonts/doc/Courier",
-        "media/fonts/doc/System"
+        "media/fonts/doc/System",
+        "media/fonts/doc/Fixedsys"
       ],
       "origin": "https://www.winehq.org/",
       "version": "Wine 11.23",
@@ -2216,20 +2218,6 @@
       ],
       "source": "no",
       "status": "ok"
-    },
-    {
-      "name": "Font: Fixedsys Excelsior",
-      "paths": [
-        "media/fonts/FSEX301*.ttf",
-        "media/fonts/doc/Fixedsys"
-      ],
-      "origin": "http://www.fixedsysexcelsior.com/",
-      "version": "3.01 and 3.01-L2",
-      "license": "not recorded",
-      "image": "yes",
-      "source": "no",
-      "status": "unclear",
-      "note": "The author only writes that the font is free. Wikipedia says it \"appears\" to be public domain. There is no licence text."
     },
     {
       "name": "Font: Georgia (Gelasio)",
@@ -2331,6 +2319,34 @@
         "libernt/3rdParty/NotoSansKhmer-LICENSE.txt": "media/fonts/CMakeLists.txt",
         "libernt/3rdParty/NotoSansSinhala-LICENSE.txt": "media/fonts/CMakeLists.txt"
       },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Noto Sans Ethiopic, Myanmar, Tai Le, Tamil, Thaana",
+      "paths": [
+        "media/fonts/NotoSansEthiopic-Regular.ttf",
+        "media/fonts/NotoSansMyanmar-Regular.ttf",
+        "media/fonts/NotoSansTaiLe-Regular.ttf",
+        "media/fonts/NotoSansTamil-Regular.ttf",
+        "media/fonts/NotoSansThaana-Regular.ttf",
+        "media/fonts/doc/NotoSansEthiopic",
+        "media/fonts/doc/NotoSansMyanmar",
+        "media/fonts/doc/NotoSansTaiLe",
+        "media/fonts/doc/NotoSansTamil",
+        "media/fonts/doc/NotoSansThaana"
+      ],
+      "origin": "https://github.com/notofonts/notofonts.github.io",
+      "version": "2.102, 2.107, 2.002, 2.004, 3.001",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/NotoSansEthiopic/LICENSE.txt",
+        "media/fonts/doc/NotoSansMyanmar/LICENSE.txt",
+        "media/fonts/doc/NotoSansTaiLe/LICENSE.txt",
+        "media/fonts/doc/NotoSansTamil/LICENSE.txt",
+        "media/fonts/doc/NotoSansThaana/LICENSE.txt"
+      ],
       "source": "no",
       "status": "ok"
     },
@@ -2748,26 +2764,13 @@
       "note": "No build file uses it, but it is in the public repository without author or licence."
     },
     {
-      "name": "Oxygen colour schemes",
-      "paths": [
-        "media/themes/KDE/color-schemes/Oxygen*.colors"
-      ],
-      "origin": "https://invent.kde.org/plasma/oxygen",
-      "version": "2074e0f6af",
-      "license": "not recorded",
-      "image": "yes",
-      "source": "no",
-      "status": "unclear",
-      "note": "KDE states no licence for these two files. The rest of the package is under the GPL or LGPL, so the risk is small."
-    },
-    {
       "name": "KDE Breeze and Oxygen themes",
       "paths": [
         "media/themes/KDE"
       ],
       "origin": "https://invent.kde.org/",
       "version": "41187965b3, 7bb154333d, fcadbab722, 2074e0f6af",
-      "license": "LGPL-2.0-or-later, GPL-2.0-or-later",
+      "license": "LGPL-2.0-or-later, GPL-2.0-or-later, GPL-2.0-only for Oxygen.colors",
       "image": "yes",
       "texts": [
         "media/themes/KDE/README.txt",
