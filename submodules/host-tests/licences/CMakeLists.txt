@@ -9,3 +9,6 @@ add_test(NAME licences.inventory
 add_test(NAME licences.checker
     COMMAND "${LICENCES_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/t_third_party.py"
             "${LIBERNT_HOST_SOURCE_ROOT}/sdk/tools/third_party.py")
+add_test(NAME licences.source_archive
+    COMMAND "${LICENCES_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/t_source_archive.py"
+            "${LIBERNT_HOST_SOURCE_ROOT}/sdk/tools/source_archive.py")

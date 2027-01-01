@@ -107,6 +107,36 @@ class ThirdParty(unittest.TestCase):
         self.save()
         self.assert_problem("GPL-2.0-only asks for the source")
 
+    def test_source_archive(self):
+        pinned = "media/doc/third-party-sources.json"
+        source = {"name": "good-1", "url": "https://example.org/good-1.tar.gz", "sha256": "0" * 64, "rebuild": "make",
+                  "compared": "The same bytes.", "with": [LIB]}
+        self.part.update({"license": "GPL-2.0-only", "source": "archive", "archive": ["good-1"]})
+        self.write(pinned, json.dumps({"sources": [source]}))
+        self.save()
+        self.assertEqual(self.run_script("check").returncode, 0)
+        self.assertIn("Source:  the source archive of the release: good-1", self.notices())
+        os.remove(os.path.join(self.root, "notices.txt"))
+        os.remove(os.path.join(self.root, "notices.txt.d"))
+        for change, problem in (({"sha256": "0" * 40}, "source good-1: give the full SHA-256"),
+                                ({"commit": "0" * 40}, "source good-1: missing or unknown fields: commit"),
+                                ({"with": ["patches/gone"]}, "source good-1: patches/gone does not exist")):
+            with self.subTest(problem):
+                self.write(pinned, json.dumps({"sources": [dict(source, **change)]}))
+                self.save()
+                self.assert_problem(problem)
+        self.write(pinned, json.dumps({"sources": [source, dict(source, name="good-2")]}))
+        self.save()
+        self.assert_problem("source good-2: no part uses it")
+        self.write(pinned, json.dumps({"sources": [source]}))
+        self.part["archive"] = ["good-1", "gone-1"]
+        self.save()
+        self.assert_problem("Good: the source gone-1 is not in media/doc/third-party-sources.json")
+        del self.part["archive"]
+        self.write(pinned, json.dumps({"sources": []}))
+        self.save()
+        self.assert_problem("Good: the source value archive and the list of sources in archive go together")
+
     def test_unclear_needs_a_note(self):
         self.part["status"] = "unclear"
         self.part["note"] = ""

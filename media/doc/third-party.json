@@ -1972,7 +1972,7 @@
         "media/boot/rpi/overlays"
       ],
       "origin": "https://github.com/raspberrypi/linux",
-      "version": "not recorded",
+      "version": "359f37f0fa, from raspberrypi/firmware e57538c91b",
       "license": "GPL-2.0-only",
       "image": [
         "arm64",
@@ -1981,8 +1981,10 @@
       "texts": [
         "COPYING2"
       ],
-      "source": "missing",
-      "source_at": "The commit of raspberrypi/linux the files were built from, and its source.",
+      "source": "archive",
+      "archive": [
+        "raspberrypi-device-trees"
+      ],
       "status": "ok"
     },
     {
@@ -2019,8 +2021,10 @@
       "texts": [
         "media/boot/rpi-arm/LICENCE.u-boot"
       ],
-      "source": "missing",
-      "source_at": "The source of the named U-Boot commit with the build configuration.",
+      "source": "archive",
+      "archive": [
+        "u-boot"
+      ],
       "status": "ok"
     },
     {
@@ -2038,8 +2042,11 @@
         "media/boot/spacemit-k1/LICENCE.u-boot",
         "media/boot/spacemit-k1/LICENCE.opensbi"
       ],
-      "source": "missing",
-      "source_at": "The source of the named U-Boot commit with the build configuration. The patches are in media/boot/spacemit-k1/patches.",
+      "source": "archive",
+      "archive": [
+        "spacemit-u-boot",
+        "spacemit-opensbi"
+      ],
       "status": "ok"
     },
     {
@@ -2057,8 +2064,11 @@
         "media/boot/starfive-jh7110/LICENCE.u-boot",
         "media/boot/starfive-jh7110/LICENCE.opensbi"
       ],
-      "source": "missing",
-      "source_at": "The source of the named U-Boot commit with the build configuration.",
+      "source": "archive",
+      "archive": [
+        "u-boot",
+        "opensbi"
+      ],
       "status": "ok"
     },
     {
@@ -2142,8 +2152,11 @@
         "media/fonts/doc/CourierNew/COPYING.txt",
         "media/fonts/doc/CourierNew/README.txt"
       ],
-      "source": "missing",
-      "source_at": "The font sources (SFD) of the changed version.",
+      "source": "archive",
+      "archive": [
+        "freefont-src-20120503",
+        "freefont-ttf-20120503"
+      ],
       "status": "ok"
     },
     {
@@ -2159,8 +2172,10 @@
       "texts": [
         "media/fonts/doc/FreeFont/COPYING.txt"
       ],
-      "source": "missing",
-      "source_at": "The font sources (SFD) of release 20120503.",
+      "source": "archive",
+      "archive": [
+        "freefont-src-20120503"
+      ],
       "status": "ok"
     },
     {
@@ -2179,8 +2194,11 @@
         "media/fonts/doc/System/LICENSE.txt"
       ],
       "comments": [],
-      "source": "missing",
-      "source_at": "Wine's fonts/courier.sfd and fonts/system.sfd.",
+      "source": "archive",
+      "archive": [
+        "wine-courier-raster",
+        "wine-11.23"
+      ],
       "status": "ok"
     },
     {
@@ -2438,8 +2456,11 @@
       "texts": [
         "COPYING.LIB"
       ],
-      "source": "missing",
-      "source_at": "Wine's fonts/symbol.sfd and fonts/wingding.sfd.",
+      "source": "archive",
+      "archive": [
+        "wine-symbol",
+        "wine-wingdings"
+      ],
       "status": "ok"
     },
     {
@@ -2456,9 +2477,13 @@
         "media/fonts/doc/Tahoma/LICENSE.txt",
         "COPYING.LIB"
       ],
-      "source": "missing",
-      "source_at": "The font sources (SFD) of the changed version.",
-      "status": "ok"
+      "source": "archive",
+      "archive": [
+        "wine-tahoma",
+        "wine-tahoma-bold"
+      ],
+      "status": "ok",
+      "note": "Later changes by Katayama Hirofumi MZ (public domain) and LiberNT were made in the TrueType files, so these files and their history are the source of the changes."
     },
     {
       "name": "Font: Times New Roman (Liberation Serif)",
@@ -2943,30 +2968,21 @@
       "status": "ok"
     },
     {
-      "name": "Microsoft code page tables",
+      "name": "Code page tables",
       "paths": [
-        "media/nls/src"
+        "media/nls/src",
+        "media/nls/LICENSE.icu-data"
       ],
-      "origin": "https://download.microsoft.com/, Windows Supported Code Page Data Files.zip",
-      "version": "not recorded",
-      "license": "not recorded",
+      "origin": "https://github.com/unicode-org/icu-data",
+      "version": "6eac2f4d34",
+      "license": "Unicode-3.0",
       "image": "yes",
-      "source": "no",
-      "status": "unclear",
-      "note": "The c_*.nls files are made from Microsoft's published mapping tables. They are tables of facts, but the licence that came with the download is not recorded."
-    },
-    {
-      "name": "Licence terms of the Visual C++ runtime",
-      "paths": [
-        "base/setup/libernt/terms"
+      "texts": [
+        "media/nls/LICENSE.icu-data"
       ],
-      "origin": "Microsoft",
-      "version": "2025-10-01",
-      "license": "text of Microsoft",
-      "image": "yes",
       "source": "no",
-      "status": "unclear",
-      "note": "Only the text of the terms, which setup shows before it downloads the runtime from Microsoft. Nobody recorded a permission to copy the text."
+      "status": "ok",
+      "note": "sdk/tools/mkcodepages.py writes 111 tables from charset/data/ucm/windows-*.ucm and media/nls/additions.txt. The pages 424, 1006, 20932, 28600, 28604 and 28606 were written by ReactOS."
     },
     {
       "name": "libime Pinyin dictionary",
@@ -2980,9 +2996,12 @@
       "installed": {
         "libernt/LiberPy-LGPL-2.1.txt": "base/ctf/liberpy/full.cmake"
       },
-      "source": "missing",
-      "source_at": "Only when a builder sets LIBERPY_FULL_DICTIONARY. base/ctf/liberpy/DICTIONARY.md names the source archives that must then be offered.",
-      "status": "ok"
+      "source": "archive",
+      "archive": [
+        "libime-1.1.10+dict20250327"
+      ],
+      "status": "ok",
+      "note": "Only when a builder sets LIBERPY_FULL_DICTIONARY."
     }
   ]
 }

@@ -8,7 +8,7 @@ This page is written by `sdk/tools/third_party.py page` from `media/doc/third-pa
 
 - A new feed, a new `3rdparty` folder, and a new font, picture, sound, firmware, binary or licence file needs an entry in `media/doc/third-party.json`. The host test `licences.inventory` fails without it, because a part nobody wrote down ships without its notice.
 - `texts` names licence files, `comments` names source files whose copyright comments are the notice. The build gathers both into `%SystemRoot%\System32\licenses\third-party.txt`. `installed` names a notice that another CMake file installs.
-- `source` says whether the licence asks for the source and where it is. `here` means the public LiberNT commit of the release holds it.
+- `source` says whether the licence asks for the source and where it is. `here` means the public LiberNT commit of the release holds it. `archive` means the file was built elsewhere: the field `archive` names its sources in `media/doc/third-party-sources.json`, and `sdk/tools/source_archive.py pack` puts them into the source archive of the release.
 - `status` is `blocked` when the part may not be given to others, and `unclear` when nobody can show that it may. Both need a note, and both must be settled before a release.
 - Write "not recorded" when the origin or the version is unknown. Do not guess.
 
@@ -35,9 +35,7 @@ Nothing in the repository shows that these parts may be given to others.
 | Ellipse and arc routines of App (GraphApp) | `subsystems/win/win32k/gdi/ntgdi/drawing.c` | yes | The licence allows a compiled program to be distributed, but says "You may not sell this software package". The GPL of win32k does not allow such a condition. |
 | Explorer toolbar icons | `media/graphics/explorer-toolbar`, `dll/win32/explorerframe/res/toolbar` | yes | Generated pictures. The account and the terms that applied are not recorded. |
 | Font: Fixedsys Excelsior | `media/fonts/FSEX301*.ttf`, `media/fonts/doc/Fixedsys` | yes | The author only writes that the font is free. Wikipedia says it "appears" to be public domain. There is no licence text. |
-| Licence terms of the Visual C++ runtime | `base/setup/libernt/terms` | yes | Only the text of the terms, which setup shows before it downloads the runtime from Microsoft. Nobody recorded a permission to copy the text. |
 | LntGet artwork | `base/applications/cmdutils/lntget/res/lntget.png`, `base/applications/cmdutils/lntget/res/ICON-SOURCE.txt` | no | Not in the image: the program has a Papirus icon now. The picture is still in the public repository. |
-| Microsoft code page tables | `media/nls/src` | yes | The c_*.nls files are made from Microsoft's published mapping tables. They are tables of facts, but the licence that came with the download is not recorded. |
 | Oxygen colour schemes | `media/themes/KDE/color-schemes/Oxygen*.colors` | yes | KDE states no licence for these two files. The rest of the package is under the GPL or LGPL, so the risk is small. |
 | Raspberry Pi 5 test music | `base/applications/cmdutils/rpi5audiotest` | no | No build file uses it, but it is in the public repository without author or licence. |
 | Start button pictures | `media/graphics/start-button` | yes | "Supplied" SVG files without author or licence. |
@@ -49,18 +47,28 @@ Nothing in the repository shows that these parts may be given to others.
 
 The licence of these parts asks for the source, and neither the repository nor the image holds it.
 
-| Part | In the image | What is missing |
-| --- | --- | --- |
-| Font: Courier and System, raster | yes | Wine's fonts/courier.sfd and fonts/system.sfd. |
-| Font: Courier New (FreeMono) | yes | The font sources (SFD) of the changed version. |
-| Font: FreeSans | yes | The font sources (SFD) of release 20120503. |
-| Font: Symbol and Wingdings | yes | Wine's fonts/symbol.sfd and fonts/wingding.sfd. |
-| Font: Tahoma (Bitstream Vera) | yes | The font sources (SFD) of the changed version. |
-| libime Pinyin dictionary | optional | Only when a builder sets LIBERPY_FULL_DICTIONARY. base/ctf/liberpy/DICTIONARY.md names the source archives that must then be offered. |
-| Raspberry Pi device trees and overlays | arm64, arm only | The commit of raspberrypi/linux the files were built from, and its source. |
-| U-Boot and OpenSBI for the SpacemiT K1 | riscv64 only | The source of the named U-Boot commit with the build configuration. The patches are in media/boot/spacemit-k1/patches. |
-| U-Boot and OpenSBI for the StarFive JH7110 | riscv64 only | The source of the named U-Boot commit with the build configuration. |
-| U-Boot for the Raspberry Pi 3 | arm only | The source of the named U-Boot commit with the build configuration. |
+None.
+
+## Sources in the source archive
+
+The files below were built outside this repository. Each source is pinned by its hash or commit.
+
+| Source | For | Origin | How to rebuild | What was compared |
+| --- | --- | --- | --- | --- |
+| `freefont-src-20120503` | Font: Courier New (FreeMono), Font: FreeSans | https://ftp.gnu.org/gnu/freefont/freefont-src-20120503.tar.gz | BUILDING in the archive: make ttf, with FontForge. The release was made with FontForge of 2012; a later one rounds some outlines differently. | The four FreeSans files are byte for byte those of freefont-ttf-20120503.zip, the release GNU made from this source. |
+| `freefont-ttf-20120503` | Font: Courier New (FreeMono) | https://ftp.gnu.org/gnu/freefont/freefont-ttf-20120503.zip | python3 mkcourier.py FOLDER OUTPUT --compare media/fonts makes the Courier New files from the FreeMono files of this archive. | mkcourier.py gives the same characters, widths, names and Arabic forms as the shipped files. At most 125 outlines of a file differ, by 5 units of 1000 or less, because FontForge rounded scaled parts. |
+| `wine-symbol` | Font: Symbol and Wingdings | https://github.com/wine-mirror/wine.git, commit c51aee637b7f15853218f719426ba6ff0d275a13 | fontforge -lang=ff -c 'Open($1); Generate($2)' fonts/symbol.sfd symbol.ttf | media/fonts/symbol.ttf is byte for byte fonts/symbol.ttf of this commit. |
+| `wine-wingdings` | Font: Symbol and Wingdings | https://github.com/wine-mirror/wine.git, commit 5e3081c82d432b0a4d5e2c13819d82059ef464aa | fontforge -lang=ff -c 'Open($1); Generate($2)' fonts/wingding.sfd wingding.ttf | media/fonts/wingding.ttf is byte for byte fonts/wingding.ttf of this commit. The outlines and widths FontForge 20251009 makes from the SFD file are the same bytes. |
+| `wine-courier-raster` | Font: Courier and System, raster | https://github.com/wine-mirror/wine.git, commit 40166848a7944383a4cfdaac9b18bd03fbb2b4f9 | sfnt2fon -o coure.fon -d 128 fonts/courier.ttf 13,1252,8, with tools/sfnt2fon of the source wine-11.23 | The command gives media/fonts/coure.fon byte for byte. |
+| `wine-11.23` | Font: Courier and System, raster | https://github.com/wine-mirror/wine.git, commit 6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987 | sfnt2fon -o vgasys.fon -d 128 fonts/system.ttf 16,1252,7. tools/sfnt2fon needs FreeType. | The command gives media/fonts/vgasys.fon byte for byte. |
+| `wine-tahoma` | Font: Tahoma (Bitstream Vera) | https://github.com/wine-mirror/wine.git, commit e2cbfb68ad63e01384826f4d509cd257280b1197 | fontforge -lang=ff -c 'Open($1); Generate($2)' fonts/tahoma.sfd tahoma.ttf. The later changes were made in the TrueType file itself: it is their source, and the history of media/fonts/tahoma.ttf holds each step. | media/fonts/tahoma.ttf of LiberNT commit cd5b304861 is byte for byte fonts/tahoma.ttf of this commit. |
+| `wine-tahoma-bold` | Font: Tahoma (Bitstream Vera) | https://github.com/wine-mirror/wine.git, commit d71fb5b54350e3efa0267c362fb6c64e8543db33 | fontforge -lang=ff -c 'Open($1); Generate($2)' fonts/tahomabd.sfd tahomabd.ttf. The later changes were made in the TrueType file itself: it is their source, and the history of media/fonts/tahomabd.ttf holds each step. | media/fonts/tahomabd.ttf of LiberNT commit c2c66aff7d is byte for byte fonts/tahomabd.ttf of this commit. |
+| `raspberrypi-device-trees` | Raspberry Pi device trees and overlays | https://github.com/raspberrypi/linux.git, commit 359f37f0faefb712add32a39f98751aea67d5c1f | Build scripts/dtc. For each file: cpp -nostdinc -I scripts/dtc/include-prefixes -undef -D__DTS__ -x assembler-with-cpp NAME.dts \| dtc -@ -I dts -O dtb -b 0 -i FOLDER -o NAME.dtb -. The overlays are arch/arm/boot/dts/overlays/NAME-overlay.dts, with -H epapr and -I include in place of the first -I. | The commands give all 20 device trees and all 356 overlays byte for byte. The files came with raspberrypi/firmware e57538c91b473d23f98bf41fcffdc61b4198a632, whose extra/git_hash names this commit. |
+| `u-boot` | U-Boot and OpenSBI for the StarFive JH7110, U-Boot for the Raspberry Pi 3 | https://github.com/u-boot/u-boot.git, commit 0a55b098d6f5f6bafa84fc2f18b433dd167bf729 | Raspberry Pi 3: make rpi_3_32b_defconfig, then make CROSS_COMPILE=arm-linux-gnueabihf- (GCC 12.5.0). StarFive JH7110: copy u-boot-sd.dtsi to arch/riscv/dts/libernt-jh7110-sd-u-boot.dtsi, merge starfive_visionfive2_defconfig and u-boot.config with scripts/kconfig/merge_config.sh, then make CROSS_COMPILE=riscv64-linux-gnu- OPENSBI=fw_dynamic.bin of the source opensbi. | The binaries name this commit. The device tree of the Orange Pi RV made from it has the same content as the shipped one. The binaries themselves were not built again. |
+| `opensbi` | U-Boot and OpenSBI for the StarFive JH7110 | https://github.com/riscv-software-src/opensbi.git, commit 6ad246a1494807ee91e36ffcf60e4c30bb309d45 | make PLATFORM=generic CROSS_COMPILE=riscv64-linux-gnu- | Not built again. |
+| `spacemit-u-boot` | U-Boot and OpenSBI for the SpacemiT K1 | https://github.com/spacemit-com/uboot-2022.10.git, commit 7f51f4453f9811eeaafbdd839b1bf1b0cc27a413 | FSBL.bin: make k1_defconfig, then make, without the patches. u-boot.itb and the device tree: apply the two patches with git apply, then the same commands. The compiler was GCC 13.3.0 of Buildroot. | Both patches apply to this commit. The device tree of the Orange Pi RV2 made from it has the same content as the shipped one. The binaries themselves were not built again. |
+| `spacemit-opensbi` | U-Boot and OpenSBI for the SpacemiT K1 | https://github.com/spacemit-com/opensbi.git, commit fc02b891b17b8bdc1273a39f80aa374cd99ba9a2 | make PLATFORM=generic PLATFORM_DEFCONFIG=k1_defconfig | Not built again. |
+| `libime-1.1.10+dict20250327` | libime Pinyin dictionary | https://deb.debian.org/debian/pool/main/libi/libime/libime_1.1.10+dict20250327.orig.tar.xz | DICTIONARY.md, section "Reproduce on a Linux host". | DICTIONARY.md lists the hashes of the inputs and of the result. |
 
 ## All parts
 
@@ -81,6 +89,7 @@ The licence of these parts asks for the source, and neither the repository nor t
 | C-Media CMI8738 driver | `drivers/wdm/audio/drivers/CMIDriver` | https://code.google.com/archive/p/cmediadrivers/ | 1.2.6 | BSD-3-Clause, LGPL-3.0-or-later OR CC-BY-SA-3.0 for one icon | yes | yes: `third-party.txt` | no |
 | chmc and lzx_compress | `sdk/tools/hhpcomp` | https://sourceforge.net/projects/chmc/ | not recorded, imported 2015-08-11 | GPL-3.0-or-later | no | not needed | no |
 | ClassicOS icons | `media/graphics/user-folders/classicos` | https://github.com/ClassicOS-Themes/ClassicOS-2000-Icons | 6bcd68b781 | BSD-style, media | yes | yes: `third-party.txt` | no |
+| Code page tables | `media/nls/src`, `media/nls/LICENSE.icu-data` | https://github.com/unicode-org/icu-data | 6eac2f4d34 | Unicode-3.0 | yes | yes: `third-party.txt` | no |
 | Control Panel icons | `media/graphics/control-panel-icons` | not recorded (folder Control-Panel-Icons) | 2026-09-14 | not recorded | yes | **no** | no |
 | curl | `submodules/curl`, `base/applications/cmdutils/curl` | https://curl.se/ | 8.24.0 | curl | yes | yes: `system32/licenses/curl.txt` | no |
 | DirectX Shader Compiler (dxilconv) | `submodules/dxc`, `sdk/lib/3rdparty/dxc` | https://github.com/microsoft/DirectXShaderCompiler | 1.10.2605.37 | NCSA | yes | yes: `third-party.txt` | no |
@@ -106,11 +115,11 @@ The licence of these parts asks for the source, and neither the repository nor t
 | Font: Arial Black (Archivo Black) | `media/fonts/ariblk.ttf`, `media/fonts/doc/ArialBlack` | https://github.com/Omnibus-Type/ArchivoBlack | 1.003, changed | OFL-1.1 | yes | yes: `third-party.txt` | no |
 | Font: Cascadia Code and Mono | `media/fonts/Cascadia*.ttf`, `media/fonts/doc/Cascadia` | https://github.com/microsoft/cascadia-code | 2407.024 | OFL-1.1 | yes | yes: `3rdParty/Cascadia-OFL.txt` | no |
 | Font: Comic Sans MS (Comic Relief) | `media/fonts/comic*.ttf`, `media/fonts/doc/ComicSansMS` | https://github.com/loudifier/Comic-Relief | 1.0, changed | OFL-1.1 | yes | yes: `third-party.txt` | no |
-| Font: Courier and System, raster | `media/fonts/coure.fon`, `media/fonts/vgasys.fon`, `media/fonts/doc/Courier`, `media/fonts/doc/System` | https://www.winehq.org/ | Wine 11.23 | LGPL-2.1-or-later | yes | yes: `third-party.txt` | yes, **missing** |
-| Font: Courier New (FreeMono) | `media/fonts/cour.ttf`, `media/fonts/courbd.ttf`, `media/fonts/courbi.ttf`, `media/fonts/couri.ttf`, `media/fonts/doc/CourierNew` | http://savannah.gnu.org/projects/freefont/ | 2012-05-03, changed | GPL-3.0-or-later WITH Font-exception-2.0 | yes | yes: `third-party.txt` | yes, **missing** |
+| Font: Courier and System, raster | `media/fonts/coure.fon`, `media/fonts/vgasys.fon`, `media/fonts/doc/Courier`, `media/fonts/doc/System` | https://www.winehq.org/ | Wine 11.23 | LGPL-2.1-or-later | yes | yes: `third-party.txt` | yes, the source archive |
+| Font: Courier New (FreeMono) | `media/fonts/cour.ttf`, `media/fonts/courbd.ttf`, `media/fonts/courbi.ttf`, `media/fonts/couri.ttf`, `media/fonts/doc/CourierNew` | http://savannah.gnu.org/projects/freefont/ | 2012-05-03, changed | GPL-3.0-or-later WITH Font-exception-2.0 | yes | yes: `third-party.txt` | yes, the source archive |
 | Font: Fixedsys Excelsior | `media/fonts/FSEX301*.ttf`, `media/fonts/doc/Fixedsys` | http://www.fixedsysexcelsior.com/ | 3.01 and 3.01-L2 | not recorded | yes | **no** | no |
 | Font: Franklin Gothic Medium (Libre Franklin) | `media/fonts/framd*.ttf`, `media/fonts/doc/FranklinGothicMedium` | https://github.com/alexeiva/Libre-Franklin | 1.502, changed | OFL-1.1 | yes | yes: `third-party.txt` | no |
-| Font: FreeSans | `media/fonts/FreeSans*.ttf`, `media/fonts/doc/FreeFont` | http://savannah.gnu.org/projects/freefont/ | 2012-05-03 | GPL-3.0-or-later WITH Font-exception-2.0 | yes | yes: `third-party.txt` | yes, **missing** |
+| Font: FreeSans | `media/fonts/FreeSans*.ttf`, `media/fonts/doc/FreeFont` | http://savannah.gnu.org/projects/freefont/ | 2012-05-03 | GPL-3.0-or-later WITH Font-exception-2.0 | yes | yes: `third-party.txt` | yes, the source archive |
 | Font: Georgia (Gelasio) | `media/fonts/georgia*.ttf`, `media/fonts/doc/Georgia` | https://github.com/SorkinType/Gelasio | 1.005, changed | OFL-1.1 | yes | yes: `third-party.txt` | no |
 | Font: Lucida Console (DejaVu Sans Mono) | `media/fonts/lucon.ttf`, `media/fonts/doc/LucidaConsole` | http://dejavu.sourceforge.net | 2.37, changed | Bitstream-Vera | yes | yes: `third-party.txt` | no |
 | Font: Marlett | `media/fonts/Marlett.ttf` | ReactOS, TransGaming Technologies | 0.32 | HPND-style permission, in the name table of the font | yes | not needed: the font file itself carries the copyright and the permission | no |
@@ -123,8 +132,8 @@ The licence of these parts asks for the source, and neither the repository nor t
 | Font: Segoe MDL2 Assets (Fluent icons) | `media/fonts/segmdl2.ttf`, `media/doc/FluentIcons-LICENSE.txt` | https://github.com/microsoft/fluentui-system-icons | b9d852d0c2 | MIT | yes | yes: `third-party.txt` | no |
 | Font: Selawik | `media/fonts/selawk*.ttf`, `media/fonts/doc/Selawik` | https://github.com/winjs/winstrap | 1.01 | OFL-1.1 | yes | yes: `third-party.txt` | no |
 | Font: Source Sans Pro | `media/fonts/SourceSansPro-*.ttf`, `media/fonts/doc/SourceSansPro` | https://github.com/adobe-fonts/source-sans | 2.020 | OFL-1.1 | yes | yes: `third-party.txt` | no |
-| Font: Symbol and Wingdings | `media/fonts/symbol.ttf`, `media/fonts/wingding.ttf` | https://www.winehq.org/ | 1.1 and 001.000 | LGPL-2.1-or-later | yes | yes: `third-party.txt` | yes, **missing** |
-| Font: Tahoma (Bitstream Vera) | `media/fonts/tahoma*.ttf`, `media/fonts/doc/Tahoma` | https://www.winehq.org/ | 0.020 and 0.021 | LGPL-2.1-or-later, Bitstream-Vera | yes | yes: `third-party.txt` | yes, **missing** |
+| Font: Symbol and Wingdings | `media/fonts/symbol.ttf`, `media/fonts/wingding.ttf` | https://www.winehq.org/ | 1.1 and 001.000 | LGPL-2.1-or-later | yes | yes: `third-party.txt` | yes, the source archive |
+| Font: Tahoma (Bitstream Vera) | `media/fonts/tahoma*.ttf`, `media/fonts/doc/Tahoma` | https://www.winehq.org/ | 0.020 and 0.021 | LGPL-2.1-or-later, Bitstream-Vera | yes | yes: `third-party.txt` | yes, the source archive |
 | Font: Terminal (UniVGA) | `media/fonts/UniVGA16.ttf`, `media/fonts/doc/UniVGA` | http://www.inp.nsk.su/~bolkhov/files/fonts/univga/ | 1.01 | X11 | yes | yes: `third-party.txt` | no |
 | Font: Terminal, raster | `media/fonts/vgaoem.fon`, `media/fonts/doc/vgaoem` | XFree86, grischka | 2009 | X11 | yes | yes: `third-party.txt` | no |
 | Font: Times New Roman (Liberation Serif) | `media/fonts/times*.ttf`, `media/fonts/doc/TimesNewRoman` | https://github.com/liberationfonts/liberation-fonts | 2.00.1, changed | OFL-1.1 | yes | yes: `third-party.txt` | no |
@@ -144,7 +153,7 @@ The licence of these parts asks for the source, and neither the repository nor t
 | libarchive (tar) | `submodules/libarchive`, `base/applications/cmdutils/tar` | https://libarchive.org/ | 3.8.12 | BSD-2-Clause | yes | yes: `system32/licenses/tar.txt` | no |
 | LiberNT logo, mark and banner | `media/graphics/branding`, `bootloader/gui/assets/logo.rgba` | LiberNT | not recorded | all rights reserved, brand policy in TRADEMARK.md | yes | **no** | no |
 | libgsm | `sdk/lib/3rdparty/libgsm` | http://www.quut.com/gsm/ | from Wine 11.14 | TU-Berlin-2.0 | yes | yes: `third-party.txt` | no |
-| libime Pinyin dictionary | `base/ctf/liberpy/full.cmake` | https://github.com/fcitx/libime | 1.1.10+dict20250327-1 | LGPL-2.1-or-later | optional | yes: `LiberPy-LGPL-2.1.txt` | yes, **missing** |
+| libime Pinyin dictionary | `base/ctf/liberpy/full.cmake` | https://github.com/fcitx/libime | 1.1.10+dict20250327-1 | LGPL-2.1-or-later | optional | yes: `LiberPy-LGPL-2.1.txt` | yes, the source archive |
 | libjpeg | `dll/3rdparty/libjpeg` | http://www.ijg.org/ | 10 | IJG | yes | yes: `third-party.txt` | no |
 | libmpg123 | `sdk/lib/3rdparty/libmpg123` | http://www.mpg123.de/ | 1.26.1 | LGPL-2.1-only | yes | yes: `third-party.txt` | yes, this repository |
 | libpng | `dll/3rdparty/libpng` | http://libpng.sourceforge.net/ | 1.6.51 | libpng-2.0 | yes | yes: `third-party.txt` | no |
@@ -152,7 +161,6 @@ The licence of these parts asks for the source, and neither the repository nor t
 | libtiff | `dll/3rdparty/libtiff` | http://www.simplesystems.org/libtiff/ | 4.7.1 | libtiff | yes | yes: `third-party.txt` | no |
 | libxml2 | `sdk/lib/3rdparty/libxml2` | http://xmlsoft.org | 2.12.10 | MIT | yes | yes: `third-party.txt` | no |
 | libxslt | `dll/3rdparty/libxslt` | http://xmlsoft.org | 1.1.45 | MIT | yes | yes: `third-party.txt` | no |
-| Licence terms of the Visual C++ runtime | `base/setup/libernt/terms` | Microsoft | 2025-10-01 | text of Microsoft | yes | **no** | no |
 | linkedom and its packages | `sdk/lib/3rdparty/linkedom` | https://github.com/WebReflection/linkedom | 0.18.15 | ISC, MIT, BSD-2-Clause, Apache-2.0 | yes | yes: `third-party.txt` | no |
 | Linux DRM helpers | `sdk/lib/drivers/drm` | https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git | 6addb4f38 | MIT | yes | yes: `third-party.txt` | no |
 | Linux i915 data | `drivers/directx/hdgfx/core` | https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git | 21a7f44fd | MIT | yes | not needed: no code copied, only register and table facts restated in LiberNT code | no |
@@ -178,7 +186,6 @@ The licence of these parts asks for the source, and neither the repository nor t
 | Microsoft CD-ROM class driver | `drivers/storage/class/cdrom` | https://github.com/microsoft/Windows-driver-samples | 96eb96d | MS-PL | yes | yes: `third-party.txt` | no |
 | Microsoft CDFS driver | `drivers/filesystems/cdfs` | https://github.com/microsoft/Windows-driver-samples | f73e552 | MS-PL | yes | yes: `third-party.txt` | no |
 | Microsoft ClassPnP library | `drivers/storage/class/classpnp` | https://github.com/microsoft/Windows-driver-samples | 88541f7 | MS-PL | yes | yes: `third-party.txt` | no |
-| Microsoft code page tables | `media/nls/src` | https://download.microsoft.com/, Windows Supported Code Page Data Files.zip | not recorded | not recorded | yes | **no** | no |
 | Microsoft Disk class driver | `drivers/storage/class/disk` | https://github.com/microsoft/Windows-driver-samples | 3428c5f | MS-PL | yes | yes: `third-party.txt` | no |
 | Microsoft FastFAT driver | `drivers/filesystems/fastfat` | https://github.com/microsoft/Windows-driver-samples | 16022c5 | MS-PL | yes | yes: `third-party.txt` | no |
 | Microsoft Universal C Runtime source | `sdk/lib/ucrt` | https://www.nuget.org/packages/Microsoft.Windows.SDK.CRTSource/10.0.22621.3 | 10.0.22621.3 | MIT | yes | yes: `third-party.txt` | no |
@@ -203,7 +210,7 @@ The licence of these parts asks for the source, and neither the repository nor t
 | Ralink RT2870 firmware | `drivers/network/dd/rt2800usb/fw` | https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git | rt2870.bin, 20260319 | Ralink binary redistribution licence | optional | yes: `third-party.txt`, `3rdParty/LICENCE.ralink-firmware.txt` | no |
 | Raspberry Pi 5 test music | `base/applications/cmdutils/rpi5audiotest` | not recorded | 2026-08-31 | not recorded | no | not needed | no |
 | Raspberry Pi boot firmware | `media/boot/rpi/bootcode.bin`, `media/boot/rpi/start*.elf`, `media/boot/rpi/fixup*.dat`, `media/boot/rpi/LICENCE.broadcom` | https://github.com/raspberrypi/firmware | not recorded | Broadcom binary redistribution licence, Raspberry Pi devices only | arm64, arm only | yes: `third-party.txt` | no |
-| Raspberry Pi device trees and overlays | `media/boot/rpi/*.dtb`, `media/boot/rpi/overlays` | https://github.com/raspberrypi/linux | not recorded | GPL-2.0-only | arm64, arm only | yes: `third-party.txt` | yes, **missing** |
+| Raspberry Pi device trees and overlays | `media/boot/rpi/*.dtb`, `media/boot/rpi/overlays` | https://github.com/raspberrypi/linux | 359f37f0fa, from raspberrypi/firmware e57538c91b | GPL-2.0-only | arm64, arm only | yes: `third-party.txt` | yes, the source archive |
 | Raspberry Pi UEFI firmware | `media/boot/rpi/RPI*_EFI.fd`, `media/boot/rpi/LICENCE.trusted-firmware` | https://github.com/pftf/RPi4, https://github.com/tianocore/edk2-platforms, https://github.com/ARM-software/arm-trusted-firmware | Pi 4: v1.53. Pi 3 and Pi 5: own builds, version not recorded | BSD-2-Clause-Patent, BSD-3-Clause | arm64, arm only | yes: `third-party.txt` | no |
 | Raspberry Pi Windows drivers | `drivers/platform/rpi3winsync` | https://github.com/raspberrypi/windows-drivers | 88ee238c9d | MIT, binary terms of Broadcom for bspfiles | yes | yes: `third-party.txt`, `system32/drivers/bcmgenet.LICENSE` | no |
 | rdesktop (mstsc) | `base/applications/mstsc` | https://github.com/rdesktop/rdesktop | 1.8.3 | GPL-3.0-or-later | yes | yes: `third-party.txt` | yes, this repository |
@@ -216,9 +223,9 @@ The licence of these parts asks for the source, and neither the repository nor t
 | STLport | `sdk/lib/3rdparty/stlport`, `sdk/include/c++/stlport` | http://stlport.sourceforge.net/ | 5.2.1 | STLport terms | yes | yes: `third-party.txt` | no |
 | SymCrypt | `sdk/lib/3rdparty/symcrypt` | https://github.com/microsoft/SymCrypt | 103.11.0, from Wine 11.14 | MIT | yes | yes: `third-party.txt` | no |
 | Tango icons | `*/Tango.txt`, `dll/win32/shell32/res/avis`, `dll/win32/shell32/res/icons/Icon_Licence/COPYING`, `dll/win32/setupapi/res/Icon_Licence/COPYING` | http://tango.freedesktop.org/ | not recorded | CC-BY-SA-2.5 | yes | yes: `third-party.txt` | no |
-| U-Boot and OpenSBI for the SpacemiT K1 | `media/boot/spacemit-k1` | https://github.com/spacemit-com/uboot-2022.10, https://github.com/spacemit-com/opensbi | 7f51f4453f and fc02b891b1 | GPL-2.0-or-later, BSD-2-Clause for OpenSBI | riscv64 only | yes: `third-party.txt` | yes, **missing** |
-| U-Boot and OpenSBI for the StarFive JH7110 | `media/boot/starfive-jh7110` | https://github.com/u-boot/u-boot, https://github.com/riscv-software-src/opensbi | 0a55b098d6 and 6ad246a149 | GPL-2.0-or-later, BSD-2-Clause for OpenSBI | riscv64 only | yes: `third-party.txt` | yes, **missing** |
-| U-Boot for the Raspberry Pi 3 | `media/boot/rpi-arm` | https://source.denx.de/u-boot/u-boot.git | 0a55b098d6 | GPL-2.0-or-later | arm only | yes: `third-party.txt` | yes, **missing** |
+| U-Boot and OpenSBI for the SpacemiT K1 | `media/boot/spacemit-k1` | https://github.com/spacemit-com/uboot-2022.10, https://github.com/spacemit-com/opensbi | 7f51f4453f and fc02b891b1 | GPL-2.0-or-later, BSD-2-Clause for OpenSBI | riscv64 only | yes: `third-party.txt` | yes, the source archive |
+| U-Boot and OpenSBI for the StarFive JH7110 | `media/boot/starfive-jh7110` | https://github.com/u-boot/u-boot, https://github.com/riscv-software-src/opensbi | 0a55b098d6 and 6ad246a149 | GPL-2.0-or-later, BSD-2-Clause for OpenSBI | riscv64 only | yes: `third-party.txt` | yes, the source archive |
+| U-Boot for the Raspberry Pi 3 | `media/boot/rpi-arm` | https://source.denx.de/u-boot/u-boot.git | 0a55b098d6 | GPL-2.0-or-later | arm only | yes: `third-party.txt` | yes, the source archive |
 | Unicode CLDR time zone names | `dll/win32/windows.globalization/time_zone_names.h` | https://cldr.unicode.org | 48 | Unicode-3.0 | yes | yes: `third-party.txt` | no |
 | vcruntime and vcstartup | `sdk/lib/vcruntime`, `sdk/lib/vcstartup` | Timo Kreuzer, ReactOS | 2024 | MIT | yes | yes: `third-party.txt` | no |
 | virglrenderer and libepoxy (lxgpu) | `submodules/lxgpu.cmake` | https://gitlab.freedesktop.org/virgl/virglrenderer, https://github.com/anholt/libepoxy | 1.1.1 and 1.5.10 | MIT | optional | yes: `3rdParty/lxgpu-licenses.zip` | no |

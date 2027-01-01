@@ -15,16 +15,18 @@ import sys
 INVENTORY = "media/doc/third-party.json"
 RECORD = "media/doc/3rd Party Files.txt"
 PAGE = "docs/third-party.md"
+PINNED = "media/doc/third-party-sources.json"
 NOTICES = "libernt/system32/licenses/third-party.txt"
 
 REQUIRED = {"name", "paths", "origin", "version", "license", "image", "source", "status"}
-OPTIONAL = {"texts", "comments", "installed", "no_notice", "source_at", "note"}
+OPTIONAL = {"texts", "comments", "installed", "no_notice", "source_at", "archive", "note"}
 ARCHES = {"i386", "amd64", "arm", "arm64", "riscv64"}
 SOURCES = {
     "no": "no",
     "here": "yes, this repository",
     "feed": "yes, the feed",
     "image": "yes, in the image",
+    "archive": "yes, the source archive",
     "missing": "yes, **missing**",
 }
 STATUSES = {"ok", "unclear", "blocked"}
@@ -116,6 +118,36 @@ def check_installed(root, files, item, errors):
             errors.append(f"{item['name']}: {where} does not install {path}")
 
 
+def check_sources(root, known, items):
+    if PINNED not in known:
+        return [f"{item['name']}: {PINNED} does not exist" for item in items if item.get("archive")]
+    errors = []
+    sources = json.loads(read(root, PINNED))["sources"]
+    names = [source.get("name") for source in sources]
+    for name in sorted({name for name in names if names.count(name) > 1}):
+        errors.append(f"source {name}: listed twice")
+    for source in sources:
+        name = source.get("name", "?")
+        pin = {"url", "sha256"} if "url" in source else {"git", "commit"}
+        allowed = {"name", "rebuild", "compared", "with"} | pin | ({"paths"} if "git" in source else set())
+        wrong = ({"name", "rebuild", "compared"} | pin) - source.keys() | source.keys() - allowed
+        if wrong:
+            errors.append(f"source {name}: missing or unknown fields: {', '.join(sorted(wrong))}")
+            continue
+        if not re.fullmatch(r"[0-9a-f]{64}" if "url" in source else r"[0-9a-f]{40}", source.get("sha256") or source["commit"]):
+            errors.append(f"source {name}: give the full SHA-256 of the file or the full commit")
+        for path in source.get("with", []):
+            if not any(covers(path, file) for file in known):
+                errors.append(f"source {name}: {path} does not exist")
+        if not any(name in item.get("archive", []) for item in items):
+            errors.append(f"source {name}: no part uses it")
+    for item in items:
+        for name in item.get("archive", []):
+            if name not in names:
+                errors.append(f"{item['name']}: the source {name} is not in {PINNED}")
+    return errors
+
+
 def check(root):
     errors = []
     inventory = json.loads(read(root, INVENTORY))
@@ -143,6 +175,8 @@ def check(root):
             errors.append(f"{name}: unknown source value {item['source']}")
         if item["source"] == "no" and re.search(r"(?<![A-Z])L?GPL|MPL|CDDL", item["license"]) and " OR " not in item["license"]:
             errors.append(f"{name}: {item['license']} asks for the source, but the entry says no source offer is needed")
+        if (item["source"] == "archive") != bool(item.get("archive")):
+            errors.append(f"{name}: the source value archive and the list of sources in archive go together")
         if item["status"] not in STATUSES:
             errors.append(f"{name}: unknown status {item['status']}")
         if item["status"] != "ok" and not item.get("note"):
@@ -157,6 +191,7 @@ def check(root):
             if path not in fetched and not any(covers(path, f) for f in files):
                 errors.append(f"{name}: nothing matches the path {path}")
         check_installed(root, known, item, errors)
+    errors += check_sources(root, known, items)
     for path in own:
         if not any(covers(path, f) for f in files):
             errors.append(f"own work: nothing matches the path {path}")
@@ -173,7 +208,7 @@ def check(root):
             errors.append(f"{path}: listed in {RECORD} but not in {INVENTORY}")
 
     page = os.path.join(root, PAGE)
-    if not errors and (not os.path.exists(page) or read(root, PAGE) != write_page(inventory)):
+    if not errors and (not os.path.exists(page) or read(root, PAGE) != write_page(root, inventory)):
         errors.append(f"{PAGE} is out of date: run sdk/tools/third_party.py page")
     return errors
 
@@ -196,7 +231,7 @@ def notice_text(item):
     return "not needed: " + item["no_notice"] if item.get("no_notice") else "**no**"
 
 
-def write_page(inventory):
+def write_page(root, inventory):
     items = sorted(inventory["parts"], key=lambda item: item["name"].lower())
     lines = [
         "# Third-party parts of the image",
@@ -215,7 +250,8 @@ def write_page(inventory):
         f"gathers both into `%SystemRoot%\\System32\\licenses\\third-party.txt`. `installed` names a notice that another "
         "CMake file installs.",
         "- `source` says whether the licence asks for the source and where it is. `here` means the public LiberNT commit of "
-        "the release holds it.",
+        "the release holds it. `archive` means the file was built elsewhere: the field `archive` names its sources in "
+        f"`{PINNED}`, and `sdk/tools/source_archive.py pack` puts them into the source archive of the release.",
         "- `status` is `blocked` when the part may not be given to others, and `unclear` when nobody can show that it may. "
         "Both need a note, and both must be settled before a release.",
         "- Write \"not recorded\" when the origin or the version is unknown. Do not guess.",
@@ -233,11 +269,20 @@ def write_page(inventory):
                 lines.append(f"| {cell(item['name'])} | {cell(paths)} | {image_text(item)} | {cell(item['note'])} |")
         lines.append("")
     lines += ["## Source still missing", "",
-              "The licence of these parts asks for the source, and neither the repository nor the image holds it.", "",
-              "| Part | In the image | What is missing |", "| --- | --- | --- |"]
-    for item in items:
-        if item["source"] == "missing":
-            lines.append(f"| {cell(item['name'])} | {image_text(item)} | {cell(item['source_at'])} |")
+              "The licence of these parts asks for the source, and neither the repository nor the image holds it.", ""]
+    missing = [item for item in items if item["source"] == "missing"]
+    lines += ["| Part | In the image | What is missing |", "| --- | --- | --- |"] if missing else ["None."]
+    for item in missing:
+        lines.append(f"| {cell(item['name'])} | {image_text(item)} | {cell(item['source_at'])} |")
+    if os.path.exists(os.path.join(root, PINNED)):
+        lines += ["", "## Sources in the source archive", "",
+                  "The files below were built outside this repository. Each source is pinned by its hash or commit.", "",
+                  "| Source | For | Origin | How to rebuild | What was compared |", "| --- | --- | --- | --- | --- |"]
+        for source in json.loads(read(root, PINNED))["sources"]:
+            users = ", ".join(item["name"] for item in items if source["name"] in item.get("archive", []))
+            origin = source.get("url") or f"{source['git']}, commit {source['commit']}"
+            lines.append("| " + " | ".join(cell(text) for text in (
+                f"`{source['name']}`", users, origin, source["rebuild"], source["compared"])) + " |")
     lines += ["", "## All parts", "",
               "| Part | Path | Origin | Version | Licence | In the image | Notice installed | Source offer needed |",
               "| --- | --- | --- | --- | --- | --- | --- | --- |"]
@@ -291,6 +336,8 @@ def write_notices(root, arch):
         lines = [item["name"], f"  Version: {item['version']}", f"  Origin:  {item['origin']}", f"  Licence: {item['license']}"]
         if item.get("source_at") and item["source"] != "missing":
             lines.append(f"  Source:  {item['source_at']}")
+        elif item.get("archive"):
+            lines.append(f"  Source:  the source archive of the release: {', '.join(item['archive'])}")
         lines.append("  Texts:   " + (", ".join(f"[{number}]" for number in refs) or "not available in this build"))
         sections.append("\n".join(lines))
     rule = "\n\n" + "-" * 70 + "\n"
@@ -329,7 +376,7 @@ def main():
 
     if args.command == "page":
         with open(os.path.join(root, PAGE), "w", encoding="utf-8", newline="\n") as f:
-            f.write(write_page(json.loads(read(root, INVENTORY))))
+            f.write(write_page(root, json.loads(read(root, INVENTORY))))
     elif args.command == "notices":
         text, used, missing = write_notices(root, args.arch)
         with open(args.output, "w", encoding="utf-8", newline="\n") as f:

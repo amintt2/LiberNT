@@ -7,6 +7,7 @@ What must be true before an image is given to anyone outside the project. A buil
 - [ ] The commit the image was built from is public, in a repository that everyone who gets the image can reach. The GPL asks for the source that matches the program, so a later or an earlier commit is not enough.
 - [ ] The work tree had no local changes: `git status --short` is empty.
 - [ ] The feeds had no local changes, and their commits are written down with the release: `scripts/feeds status`. Some feeds follow a tag or a branch, which can move, so the name alone does not identify the source.
+- [ ] The source archive is offered at the same place as the image, for as long as the image is. `python3 sdk/tools/source_archive.py pack --cache FOLDER --output libernt-source.tar` writes it from the checked-out commit. It holds LiberNT, the feeds whose licence asks for the source, and the pinned sources of `media/doc/third-party-sources.json`, and it refuses local changes and downloads with another hash.
 - [ ] `%SystemRoot%\UnixTools\busybox-w32-source.tar.xz` is in the image, and `SOURCE.txt` in it names the public commit of LiberNT and the commit of the busybox-w32 feed. The value `unknown` is an error.
 
 ## Build
