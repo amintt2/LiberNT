@@ -1576,6 +1576,7 @@ typedef struct _WINPOS_ENTRY
    BOOL bRefreshFrame;
    BOOL bReordered;
    BOOL bMovesMouse;
+   PPROCESSINFO ppiWindow;
    UINT Flags;
    HWND hwndBand;
    HWND hwndChainAfter;
@@ -2559,25 +2560,34 @@ co_WinPosActivateChild(PWINDOWPOS WinPos)
 
 PWND FASTCALL IntTopLevelWindowFromPoint(INT x, INT y);
 
-/*
- * Windows sends a mouse move after a window change even beside the cursor. Only the program under
- * the cursor gets it here for its own windows, changes of others count when they are at the cursor.
- */
+/* Only a window under the cursor or with the capture changes what the mouse points at */
 static BOOL FASTCALL
 WinPosMovesMouse(PWND Window, const RECTL *OldRect, const RECTL *NewRect)
 {
    PWND Capture = ValidateHwndNoErr(IntGetCaptureWindow());
-   PWND Pointed;
 
    if (Capture && (Capture == Window || IntIsChildWindow(Window, Capture)))
       return TRUE;
-   if (RECTL_bPointInRect(OldRect, gpsi->ptCursor.x, gpsi->ptCursor.y) ||
-       RECTL_bPointInRect(NewRect, gpsi->ptCursor.x, gpsi->ptCursor.y))
+   return RECTL_bPointInRect(OldRect, gpsi->ptCursor.x, gpsi->ptCursor.y) ||
+          RECTL_bPointInRect(NewRect, gpsi->ptCursor.x, gpsi->ptCursor.y);
+}
+
+/*
+ * Windows sends a mouse move after a window change even beside the cursor. Here it does so only for
+ * the program that gets the move, which co_MsqInsertMouseMessage picks by capture and then by child.
+ */
+static BOOL FASTCALL
+WinPosMouseGoesTo(PPROCESSINFO ppi)
+{
+   PWND Target = ValidateHwndNoErr(IntGetCaptureWindow());
+
+   if (!Target)
    {
-      return TRUE;
+      Target = IntTopLevelWindowFromPoint(gpsi->ptCursor.x, gpsi->ptCursor.y);
+      if (Target && Target != UserGetInputDesktopWindow())
+         Target = IntInputWindowFromPoint(Target, gpsi->ptCursor.x, gpsi->ptCursor.y);
    }
-   Pointed = IntTopLevelWindowFromPoint(gpsi->ptCursor.x, gpsi->ptCursor.y);
-   return Pointed && Pointed->head.pti->ppi == Window->head.pti->ppi;
+   return Target && Target->head.pti->ppi == ppi;
 }
 
 static BOOL FASTCALL
@@ -2772,6 +2782,7 @@ co_WinPosBatchApply(PWINPOS_ENTRY Entry, BOOL bAlone)
    Window->rcWindow = NewWindowRect;
    Window->rcClient = NewClientRect;
    Entry->bMovesMouse = WinPosMovesMouse(Window, &OldWindowRect, &NewWindowRect);
+   Entry->ppiWindow = Window->head.pti->ppi;
    WinPosUpdateMonitorRegion(Window,
                              (WinPos.flags & SWP_STATECHANGED) != 0,
                              RECTL_lGetWidth(&NewWindowRect) != RECTL_lGetWidth(&OldWindowRect) ||
@@ -3443,7 +3454,9 @@ co_WinPosBatchChanged(PWINPOS_ENTRY Entry)
           IntImeWindowPosChanged();
    }
 
-   if (Entry->bMovesMouse && (WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)
+   /* The recipient is looked up now, after the change and the messages about it */
+   if ((WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE &&
+       (Entry->bMovesMouse || WinPosMouseGoesTo(Entry->ppiWindow)))
    {
       /* Generate mouse move message */
       MSG msg;
