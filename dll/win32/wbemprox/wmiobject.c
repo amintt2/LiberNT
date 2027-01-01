@@ -16,6 +16,7 @@
 #include <assert.h>
 #include "wmirepo.h"
 
+#define WMI_MAX_DEPTH 64
 #define WMI_KEY_FLAVOR (WBEM_FLAVOR_FLAG_PROPAGATE_TO_INSTANCE | WBEM_FLAVOR_FLAG_PROPAGATE_TO_DERIVED_CLASS | \
                         WBEM_FLAVOR_NOT_OVERRIDABLE)
 #define WMI_FLAVOR_PROPAGATION (WBEM_FLAVOR_FLAG_PROPAGATE_TO_INSTANCE | WBEM_FLAVOR_FLAG_PROPAGATE_TO_DERIVED_CLASS)
@@ -754,7 +755,7 @@ static HRESULT
 WmiCloneObject(WMI_OBJECT *Source, WMI_OBJECT **Result)
 {
     WMI_BUFFER Buffer = { 0 };
-    WMI_READER Reader;
+    WMI_READER Reader = { 0 };
     IWbemClassObject *Copy;
     HRESULT hr = WmiObjectSerialize(&Source->IWbemClassObject_iface, &Buffer);
 
@@ -762,8 +763,6 @@ WmiCloneObject(WMI_OBJECT *Source, WMI_OBJECT **Result)
     {
         Reader.Data = Buffer.Data;
         Reader.Size = Buffer.Size;
-        Reader.Offset = 0;
-        Reader.Failed = FALSE;
         hr = WmiObjectDeserialize(&Reader, &Copy);
         if (SUCCEEDED(hr))
             *Result = WmiObjectFromIface(Copy);
@@ -1281,8 +1280,8 @@ WmiObjectSerialize(IWbemClassObject *Iface, WMI_BUFFER *Buffer)
     return Buffer->Failed ? WBEM_E_OUT_OF_MEMORY : S_OK;
 }
 
-HRESULT
-WmiObjectDeserialize(WMI_READER *Reader, IWbemClassObject **Result)
+static HRESULT
+WmiObjectDeserializeBody(WMI_READER *Reader, IWbemClassObject **Result)
 {
     WMI_OBJECT *Object;
     ULONG Index, Count;
@@ -1367,6 +1366,21 @@ WmiObjectDeserialize(WMI_READER *Reader, IWbemClassObject **Result)
     }
     *Result = &Object->IWbemClassObject_iface;
     return S_OK;
+}
+
+/* An object can hold others in its values and methods, and a forged one enough of them to use up the stack */
+HRESULT
+WmiObjectDeserialize(WMI_READER *Reader, IWbemClassObject **Result)
+{
+    HRESULT hr;
+
+    *Result = NULL;
+    if (Reader->Depth >= WMI_MAX_DEPTH)
+        return WBEM_E_INVALID_OBJECT;
+    Reader->Depth++;
+    hr = WmiObjectDeserializeBody(Reader, Result);
+    Reader->Depth--;
+    return hr;
 }
 
 /* IWbemClassObject */

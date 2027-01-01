@@ -27,6 +27,7 @@ typedef struct _WMI_READER
     SIZE_T Size;
     SIZE_T Offset;
     BOOL Failed;
+    ULONG Depth; /* Objects around the one that is read */
 } WMI_READER;
 
 void WmiBufferFree(WMI_BUFFER *Buffer);
