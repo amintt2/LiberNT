@@ -3,6 +3,7 @@ add_subdirectory(appcertdll)
 add_subdirectory(appinitdll)
 add_subdirectory(actctxdep)
 add_subdirectory(consoleversion)
+add_subdirectory(errorchild)
 add_subdirectory(loaderwait)
 add_subdirectory(muitest)
 add_subdirectory(redirptest)
@@ -18,6 +19,7 @@ list(APPEND SOURCE
     DateAltCalendar.c
     DosDevices.c
     ErrorModes.c
+    InheritedErrorMode.c
     FileApisCodePage.c
     FileIdentity.c
     FileInformationClasses.c
@@ -433,7 +435,7 @@ target_link_libraries(kernel32_apitest wine ${PSEH_LIB})
 set_module_type(kernel32_apitest win32cui)
 add_delay_importlibs(kernel32_apitest advapi32 shlwapi ws2_32)
 add_importlibs(kernel32_apitest advapi32 netapi32 user32 gdi32 wintrust msvcrt kernel32 ntdll)
-add_dependencies(kernel32_apitest FormatMessage kernel32_consoleversion kernel32_actctxchild kernel32_actctxdep)
+add_dependencies(kernel32_apitest FormatMessage kernel32_consoleversion kernel32_errorchild kernel32_actctxchild kernel32_actctxdep)
 add_pch(kernel32_apitest precomp.h "${PCH_SKIP_SOURCE}")
 add_rostests_file(TARGET kernel32_apitest)
 
