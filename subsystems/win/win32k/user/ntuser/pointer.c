@@ -511,21 +511,66 @@ PointerDestroyTouchSource(
     ExFreePoolWithTag(Source, USERTAG_HIDDATA);
 }
 
+/* Input for another desktop than the one of the caller is refused, as for NtUserSendInput */
+static
+BOOLEAN
+PointerCallerHasInput(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    return pti && pti->rpdesk && ThreadHasInputAccess(pti) && IntIsActiveDesktop(pti->rpdesk) &&
+           pti->rpdesk == IntGetActiveDesktop();
+}
+
+static
+BOOLEAN
+PointerMayReach(
+    _In_ const POINTER_TOUCH_SOURCE *Source,
+    _In_opt_ PWND Window)
+{
+    return !Window || !Source->Owner || !Window->head.pti ||
+           IntUipiIsAllowed(Source->Owner, Window->head.pti->ppi, Window, WM_POINTERDOWN);
+}
+
+/* Injected input does not reach a window of a higher integrity level. The caller is not told, as for SendInput. */
+static
+PWND
+PointerFindWindow(
+    _In_ const POINTER_TOUCH_SOURCE *Source,
+    _In_ POINT Pt,
+    _Out_ PWND *Input)
+{
+    HWND Target = PointerGetTarget(Source);
+    PWND Window;
+
+    if (Target)
+    {
+        Window = ValidateHwndNoErr(Target);
+        *Input = Window;
+    }
+    else
+    {
+        Window = IntTopLevelWindowFromPoint(Pt.x, Pt.y);
+        *Input = Window ? IntInputWindowFromPoint(Window, Pt.x, Pt.y) : NULL;
+    }
+    if (!PointerMayReach(Source, Window) || !PointerMayReach(Source, *Input))
+    {
+        *Input = NULL;
+        return NULL;
+    }
+    return Window;
+}
+
 static
 HWND
 PointerHoverWindow(
     _In_ const POINTER_TOUCH_SOURCE *Source,
     _In_ POINT Pt)
 {
-    HWND Target = PointerGetTarget(Source);
-    PWND Window;
+    PWND Input;
 
-    if (Target)
-        return Target;
-    Window = IntTopLevelWindowFromPoint(Pt.x, Pt.y);
-    if (Window)
-        Window = IntInputWindowFromPoint(Window, Pt.x, Pt.y);
-    return Window ? UserHMGetHandle(Window) : NULL;
+    PointerFindWindow(Source, Pt, &Input);
+    return Input ? UserHMGetHandle(Input) : NULL;
 }
 
 /* The first finger that touches is the primary one until all fingers are lifted. One that only hovers gives way to it. */
@@ -553,7 +598,7 @@ PointerStartSlot(
 {
     PPOINTER_ROUTE Route = PointerTouchRoute(Slot->PointerId);
     HWND Target = PointerGetTarget(Source);
-    PWND pwnd;
+    PWND pwnd, Input;
 
     Slot->Active = TRUE;
     Slot->Entering = TRUE;
@@ -564,27 +609,30 @@ PointerStartSlot(
     Slot->Detail = Contact->Detail;
     Slot->Event = Contact->InContact ? PointerEventDown : PointerEventUpdate;
     PointerMapToScreen(Contact, &Slot->Pt);
-    Slot->hwndHover = PointerHoverWindow(Source, Slot->Pt);
+    pwnd = PointerFindWindow(Source, Slot->Pt, &Input);
+    Slot->hwndHover = Input ? UserHMGetHandle(Input) : NULL;
+    Slot->hwndTopLevel = pwnd ? UserHMGetHandle(pwnd) : NULL;
     PointerCountContact(Source, Slot);
-
-    pwnd = Target ? NULL : IntTopLevelWindowFromPoint(Slot->Pt.x, Slot->Pt.y);
-    Slot->hwndTopLevel = pwnd ? UserHMGetHandle(pwnd) : Target;
 
     RtlZeroMemory(Route, sizeof(*Route));
     Route->hwndTarget = Slot->hwndTopLevel;
     Route->HitTest = HTCLIENT;
-    Route->Resolved = Target != NULL;
+    Route->Resolved = pwnd && Target;
     Route->Pen = Source->Pen;
     Route->Touched = Slot->Touching;
 }
 
-/* Returns TRUE when a hovering pen or finger has left its window, which ends the pointer. The contact then starts a new one. */
+/*
+ * Returns TRUE when a hovering pen or finger has left its window, which ends the pointer. The contact then starts a
+ * new one in a second call with StartOnly, which leaves the contacts alone that the first call has already handled.
+ */
 static
 BOOLEAN
 PointerUpdateSlots(
     _Inout_ PPOINTER_TOUCH_SOURCE Source,
     _In_reads_(Count) const TOUCH_CONTACT *Contacts,
-    _In_ ULONG Count)
+    _In_ ULONG Count,
+    _In_ BOOLEAN StartOnly)
 {
     PPOINTER_TOUCH_SLOT Slot, Free;
     ULONG Contact, Index;
@@ -612,7 +660,7 @@ PointerUpdateSlots(
                 PointerStartSlot(Source, Free, &Contacts[Contact]);
             continue;
         }
-        if (Slot->Event != PointerEventNone)
+        if (StartOnly || Slot->Event != PointerEventNone)
             continue;
 
         PointerMapToScreen(&Contacts[Contact], &Pt);
@@ -647,7 +695,7 @@ PointerUpdateSlots(
         }
     }
 
-    for (Index = 0; Index < Source->Capacity; Index++)
+    for (Index = 0; Index < Source->Capacity && !StartOnly; Index++)
     {
         Slot = &Source->Slots[Index];
         if (Slot->Active && Slot->Event == PointerEventNone)
@@ -668,10 +716,10 @@ PointerProcessTouchFrame(
     _In_reads_(Count) const TOUCH_CONTACT *Contacts,
     _In_ ULONG Count)
 {
-    if (PointerUpdateSlots(Source, Contacts, Count))
+    if (PointerUpdateSlots(Source, Contacts, Count, FALSE))
     {
         PointerCommitFrame(Source, FALSE);
-        PointerUpdateSlots(Source, Contacts, Count);
+        PointerUpdateSlots(Source, Contacts, Count, TRUE);
     }
     PointerCommitFrame(Source, FALSE);
     PointerUpdateRange(Source);
@@ -776,6 +824,16 @@ PointerSendMouse(
     Input.dy = (LONG)((((LONGLONG)Pt.y << 16) + Height - 1) / Height);
     Input.mouseData = Data;
     Input.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | Flags;
+    if (!PointerCallerHasInput())
+    {
+        /* The window handles its message after a switch to another desktop. Only a button that it holds is let go. */
+        Input.dwFlags = Flags & (MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP);
+        if (!Input.dwFlags || !Route ||
+            (Route->PromotionState != PointerPromotionLeftDrag && Route->PromotionState != PointerPromotionRightDrag))
+        {
+            return;
+        }
+    }
     Input.dwExtraInfo = (Pen ? POINTER_PEN_EXTRA_INFO : POINTER_TOUCH_EXTRA_INFO) | (PointerId & POINTER_TOUCH_EXTRA_ID_MASK);
     UserSendTouchMouseInput(&Input, Pen ? IMDT_PEN : IMDT_TOUCH);
 }
@@ -1933,6 +1991,11 @@ PointerInjectContacts(
     ULONG Index, Other;
 
     ASSERT(UserIsEnteredExclusive());
+    if (!PointerCallerHasInput())
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
     if (Count == 0 || Count > Source->Capacity)
     {
         EngSetLastError(ERROR_INVALID_PARAMETER);

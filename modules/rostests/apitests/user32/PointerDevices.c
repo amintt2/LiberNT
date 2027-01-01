@@ -44,6 +44,7 @@ static LONG MouseDown, MouseUp, RightDown, RightUp;
 static LONG InRange, OutOfRange;
 static HANDLE RangeDevice;
 static BOOL PassOn;
+static HDESK SwitchOnDown;
 
 static LRESULT CALLBACK
 PointerProc(HWND Window, UINT Message, WPARAM wParam, LPARAM lParam)
@@ -76,6 +77,12 @@ PointerProc(HWND Window, UINT Message, WPARAM wParam, LPARAM lParam)
             Record->Device = Record->Pen.pointerInfo.sourceDevice;
             pGetCursorId(Record->Id, &Record->Cursor);
             RecordCount++;
+            if (Message == WM_POINTERDOWN && SwitchOnDown)
+            {
+                ok(SwitchDesktop(SwitchOnDown), "SwitchDesktop failed with %lu\n", GetLastError());
+                SwitchOnDown = NULL;
+                break;
+            }
             if (!PassOn)
                 return 0;
             break;
@@ -503,6 +510,219 @@ TestTouchHover(VOID)
     TouchDrain();
 }
 
+/* One finger that hovers into another window does not repeat the input of the finger beside it */
+static VOID
+TestHoverBesideTouch(HWND Window)
+{
+    HSYNTHETICPOINTERDEVICE Device;
+    POINTER_TYPE_INFO Info[2];
+    LONG i, Count[3] = { 0 };
+    UINT32 Second = 0;
+    HWND Other;
+
+    Other = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"PointerDevicesTest", L"Other", WS_POPUP | WS_VISIBLE,
+                            500, 100, 100, 400, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    ok(Other != NULL, "CreateWindowExW failed with %lu\n", GetLastError());
+    Device = pCreate(PT_TOUCH, 2, POINTER_FEEDBACK_NONE);
+    ok(Device != NULL, "No touch device, error %lu\n", GetLastError());
+    if (!Other || !Device)
+        goto Cleanup;
+
+    Reset();
+    PassOn = FALSE;
+    ZeroMemory(Info, sizeof(Info));
+    Info[0].type = Info[1].type = PT_TOUCH;
+    TouchContact(&Info[0].touchInfo, 0, PEN_X - GetSystemMetrics(SM_XVIRTUALSCREEN), PEN_Y - GetSystemMetrics(SM_YVIRTUALSCREEN),
+                 POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE);
+    ok(pInject(Device, Info, 1), "Hover failed with %lu\n", GetLastError());
+    TouchContact(&Info[0].touchInfo, 0, 550 - GetSystemMetrics(SM_XVIRTUALSCREEN), PEN_Y - GetSystemMetrics(SM_YVIRTUALSCREEN),
+                 POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE);
+    TouchContact(&Info[1].touchInfo, 1, PEN_X + 50 - GetSystemMetrics(SM_XVIRTUALSCREEN), PEN_Y - GetSystemMetrics(SM_YVIRTUALSCREEN),
+                 POINTER_FLAG_DOWN | TOUCH_ON);
+    ok(pInject(Device, Info, 2), "Down failed with %lu\n", GetLastError());
+    TouchPump(&RecordCount, 5);
+    TouchDrain();
+
+    for (i = 0; i < RecordCount; i++)
+    {
+        if (Records[i].Message == WM_POINTERDOWN)
+            Second = Records[i].Id;
+    }
+    ok(Second != 0, "The second finger did not touch\n");
+    for (i = 0; i < RecordCount; i++)
+    {
+        if (Records[i].Id != Second)
+            continue;
+        Count[0] += Records[i].Message == WM_POINTERENTER;
+        Count[1] += Records[i].Message == WM_POINTERDOWN;
+        Count[2] += Records[i].Message == WM_POINTERUPDATE;
+    }
+    ok(Count[0] == 1 && Count[1] == 1 && Count[2] == 0, "The second finger entered %ld, touched %ld and moved %ld times\n",
+       Count[0], Count[1], Count[2]);
+
+Cleanup:
+    if (Device)
+        pDestroy(Device);
+    TouchDrain();
+    if (Other)
+        DestroyWindow(Other);
+    SetForegroundWindow(Window);
+}
+
+static VOID
+TestDeviceLimit(VOID)
+{
+    HSYNTHETICPOINTERDEVICE Devices[64];
+    ULONG Count, i;
+
+    for (Count = 0; Count < RTL_NUMBER_OF(Devices); Count++)
+    {
+        SetLastError(0xdeadbeef);
+        Devices[Count] = pCreate(PT_TOUCH, 1, POINTER_FEEDBACK_NONE);
+        if (!Devices[Count])
+            break;
+    }
+    if (Count < RTL_NUMBER_OF(Devices))
+        ok(GetLastError() == ERROR_NOT_ENOUGH_MEMORY, "Error %lu after %lu devices\n", GetLastError(), Count);
+    if (is_reactos())
+        ok(Count < RTL_NUMBER_OF(Devices), "One process has %lu devices\n", Count);
+    ok(Count > 1, "Only %lu devices\n", Count);
+    for (i = 0; i < Count; i++)
+        pDestroy(Devices[i]);
+    Devices[0] = pCreate(PT_TOUCH, 1, POINTER_FEEDBACK_NONE);
+    ok(Devices[0] != NULL, "No device after all were destroyed, error %lu\n", GetLastError());
+    if (Devices[0])
+        pDestroy(Devices[0]);
+}
+
+typedef struct
+{
+    HDESK Desktop;
+    HANDLE Ready;
+    HANDLE Stop;
+    HSYNTHETICPOINTERDEVICE Pen;
+    HSYNTHETICPOINTERDEVICE Touch;
+    LONG Input;
+} OTHER_DESKTOP;
+
+static OTHER_DESKTOP OtherDesktop;
+
+static LRESULT CALLBACK
+OtherDesktopProc(HWND Window, UINT Message, WPARAM wParam, LPARAM lParam)
+{
+    if (Message == WM_LBUTTONDOWN || Message == WM_RBUTTONDOWN || Message == WM_POINTERDOWN)
+        OtherDesktop.Input++;
+    return DefWindowProcW(Window, Message, wParam, lParam);
+}
+
+static DWORD WINAPI
+OtherDesktopThread(PVOID Parameter)
+{
+    WNDCLASSW Class = { 0 };
+    HWND Window;
+    BOOL Ret;
+    MSG Msg;
+
+    ok(SetThreadDesktop(OtherDesktop.Desktop), "SetThreadDesktop failed with %lu\n", GetLastError());
+
+    /* This desktop is not the one on the screen, so its threads have no say in the input */
+    SetLastError(0xdeadbeef);
+    Ret = Pen(OtherDesktop.Pen, PEN_X, PEN_Y, POINTER_FLAG_DOWN | TOUCH_ON, 0);
+    ok(!Ret, "A pen wrote on another desktop\n");
+    ok(GetLastError() == ERROR_ACCESS_DENIED, "Pen: error %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = Finger(OtherDesktop.Touch, 0, PEN_X, POINTER_FLAG_DOWN | TOUCH_ON);
+    ok(!Ret, "A synthetic finger touched another desktop\n");
+    ok(GetLastError() == ERROR_ACCESS_DENIED, "Finger: error %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = TouchOne(0, PEN_X, PEN_Y, POINTER_FLAG_DOWN | TOUCH_ON);
+    ok(!Ret, "InjectTouchInput touched another desktop\n");
+    ok(GetLastError() == ERROR_ACCESS_DENIED, "InjectTouchInput: error %lu\n", GetLastError());
+
+    Class.lpfnWndProc = OtherDesktopProc;
+    Class.hInstance = GetModuleHandleW(NULL);
+    Class.lpszClassName = L"PointerDevicesOther";
+    ok(RegisterClassW(&Class) != 0, "RegisterClassW failed with %lu\n", GetLastError());
+    Window = CreateWindowExW(WS_EX_TOPMOST, Class.lpszClassName, L"Other", WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN),
+                             GetSystemMetrics(SM_CYSCREEN), NULL, NULL, Class.hInstance, NULL);
+    ok(Window != NULL, "CreateWindowExW failed with %lu\n", GetLastError());
+    SetEvent(OtherDesktop.Ready);
+    while (MsgWaitForMultipleObjects(1, &OtherDesktop.Stop, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
+    {
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Msg);
+    }
+    while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+        DispatchMessageW(&Msg);
+    if (Window)
+        DestroyWindow(Window);
+    UnregisterClassW(Class.lpszClassName, Class.hInstance);
+    return 0;
+}
+
+static VOID
+TestOtherDesktop(VOID)
+{
+    HDESK Input = OpenInputDesktop(0, FALSE, DESKTOP_SWITCHDESKTOP);
+    HANDLE Thread = NULL;
+    WCHAR Name[64];
+
+    wsprintfW(Name, L"PointerDevices%lu", GetCurrentProcessId());
+    OtherDesktop.Desktop = CreateDesktopW(Name, NULL, NULL, 0, GENERIC_ALL, NULL);
+    OtherDesktop.Ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    OtherDesktop.Stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    OtherDesktop.Pen = pCreate(PT_PEN, 1, POINTER_FEEDBACK_NONE);
+    OtherDesktop.Touch = pCreate(PT_TOUCH, 1, POINTER_FEEDBACK_NONE);
+    ok(InitializeTouchInjection(1, TOUCH_FEEDBACK_NONE), "InitializeTouchInjection failed with %lu\n", GetLastError());
+    ok(Input && OtherDesktop.Desktop && OtherDesktop.Ready && OtherDesktop.Stop && OtherDesktop.Pen && OtherDesktop.Touch,
+       "Setup failed with %lu\n", GetLastError());
+    if (!Input || !OtherDesktop.Desktop || !OtherDesktop.Ready || !OtherDesktop.Stop || !OtherDesktop.Pen || !OtherDesktop.Touch)
+        goto Cleanup;
+
+    Reset();
+    PassOn = FALSE;
+    Thread = CreateThread(NULL, 0, OtherDesktopThread, NULL, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed with %lu\n", GetLastError());
+    if (!Thread)
+        goto Cleanup;
+    ok(WaitForSingleObject(OtherDesktop.Ready, 10000) == WAIT_OBJECT_0, "The other desktop is not ready\n");
+    TouchDrain();
+    ok(RecordCount == 0, "%ld pointer messages from the other desktop\n", RecordCount);
+
+    /* The window gets its message, the desktop changes, and only then the default handling makes a click of it */
+    SwitchOnDown = OtherDesktop.Desktop;
+    ok(Pen(OtherDesktop.Pen, PEN_X, PEN_Y, POINTER_FLAG_DOWN | TOUCH_ON, 0), "Down failed with %lu\n", GetLastError());
+    TouchPump(&RecordCount, 2);
+    ok(SwitchOnDown == NULL, "The pen did not touch\n");
+    SetLastError(0xdeadbeef);
+    ok(!Pen(OtherDesktop.Pen, PEN_X, PEN_Y, POINTER_FLAG_UP, 0), "A pen was lifted on another desktop\n");
+    ok(GetLastError() == ERROR_ACCESS_DENIED, "Error %lu\n", GetLastError());
+    SetEvent(OtherDesktop.Stop);
+    ok(WaitForSingleObject(Thread, 10000) == WAIT_OBJECT_0, "The thread of the other desktop did not end\n");
+    ok(OtherDesktop.Input == 0, "The other desktop got %ld clicks\n", OtherDesktop.Input);
+
+Cleanup:
+    SwitchOnDown = NULL;
+    if (Input)
+    {
+        ok(SwitchDesktop(Input), "SwitchDesktop back failed with %lu\n", GetLastError());
+        CloseDesktop(Input);
+    }
+    if (Thread)
+        CloseHandle(Thread);
+    if (OtherDesktop.Pen)
+        pDestroy(OtherDesktop.Pen);
+    if (OtherDesktop.Touch)
+        pDestroy(OtherDesktop.Touch);
+    if (OtherDesktop.Ready)
+        CloseHandle(OtherDesktop.Ready);
+    if (OtherDesktop.Stop)
+        CloseHandle(OtherDesktop.Stop);
+    if (OtherDesktop.Desktop)
+        CloseDesktop(OtherDesktop.Desktop);
+    TouchDrain();
+}
+
 START_TEST(PointerDevices)
 {
     HMODULE User32 = GetModuleHandleW(L"user32.dll");
@@ -537,5 +757,8 @@ START_TEST(PointerDevices)
     TestPen(Window);
     TestTouch();
     TestTouchHover();
+    TestHoverBesideTouch(Window);
+    TestDeviceLimit();
+    TestOtherDesktop();
     DestroyWindow(Window);
 }

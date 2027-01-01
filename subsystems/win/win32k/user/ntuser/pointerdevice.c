@@ -11,6 +11,7 @@
 
 #define POINTER_FIRST_SYNTHETIC 0x20004
 #define POINTER_SYNTHETIC_STEP 4
+#define POINTER_MAX_SYNTHETIC 16
 
 typedef struct _POINTER_NOTIFY
 {
@@ -160,20 +161,30 @@ PointerCreateSynthetic(
     _In_ ULONG Type,
     _In_ ULONG MaxCount)
 {
+    PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
     PPOINTER_TOUCH_SOURCE Source;
+    PLIST_ENTRY Entry;
+    ULONG Owned = 0;
 
     if ((Type != PT_TOUCH && Type != PT_PEN) || !MaxCount || MaxCount > (Type == PT_PEN ? 1 : MAX_TOUCH_COUNT))
     {
         EngSetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
-    Source = PointerCreateTouchSource(MaxCount);
+    for (Entry = gPointerSources.Flink; Entry != &gPointerSources; Entry = Entry->Flink)
+    {
+        Source = CONTAINING_RECORD(Entry, POINTER_TOUCH_SOURCE, ListEntry);
+        if (Source->Synthetic && Source->Owner == ppi)
+            Owned++;
+    }
+    /* The devices take memory that is never paged out */
+    Source = Owned < POINTER_MAX_SYNTHETIC ? PointerCreateTouchSource(MaxCount) : NULL;
     if (!Source)
     {
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return 0;
     }
-    Source->Owner = PsGetCurrentProcessWin32Process();
+    Source->Owner = ppi;
     Source->Pen = Type == PT_PEN;
     Source->StartingCursor = Source->Pen ? POINTER_INJECTED_PEN_CURSOR : POINTER_INJECTED_TOUCH_CURSOR;
     Source->Synthetic = UlongToHandle(gPointerNextSynthetic);
