@@ -15,7 +15,9 @@
 typedef enum _DURING_WAIT { WAIT_ONLY, WAIT_PROTECTED, WAIT_CLOSED } DURING_WAIT;
 
 static WND Window;
-static THREADINFO Thread;
+static THREADINFO Thread, CallerThread;
+static DESKTOP CallerDesktop, OtherDesktop;
+static ULONG LastError;
 static PROCESSINFO Owner, Caller;
 static DWORD Affinity;
 static HWND DcWindow;
@@ -28,6 +30,13 @@ static int ReleasedDcs, GdiCopies, SavedStates;
 #define TARGET_DC ((HDC)(ULONG_PTR)0x300)
 
 PVOID NTAPI PsGetCurrentProcessWin32Process(VOID) { return &Caller; }
+PVOID NTAPI PsGetCurrentThreadWin32Thread(VOID) { return &CallerThread; }
+VOID FASTCALL UserEnterExclusive(VOID) { }
+VOID FASTCALL UserLeave(VOID) { }
+VOID APIENTRY EngSetLastError(ULONG Error) { LastError = Error; }
+PWND FASTCALL UserGetWindowObject(HWND Handle) { return &Window; }
+VOID FASTCALL UserReferenceObject(PVOID Object) { Window.head.cLockObj++; }
+BOOL FASTCALL UserDereferenceObject(PVOID Object) { Window.head.cLockObj--; return TRUE; }
 BOOL FASTCALL UserIsEnteredExclusive(VOID) { return TRUE; }
 PWND FASTCALL UserGetAncestor(PWND Wnd, UINT Type) { return Wnd; }
 BOOL FASTCALL IntIsWindowVisible(PWND Wnd) { return TRUE; }
@@ -93,6 +102,22 @@ static void Print(const char *Name, DURING_WAIT During, BOOL NoBitmap, BOOL Resu
     HOST_CHECK_MSG(ReleasedDcs == Released, "%s: %d DCs released", Name, ReleasedDcs);
 }
 
+static void PrintFrom(PDESKTOP Desktop, BOOL Result)
+{
+    BOOL Printed;
+
+    Window.head.rpdesk = Desktop;
+    DuringWait = WAIT_ONLY;
+    Affinity = WDA_NONE;
+    Bare = FALSE;
+    ReleasedDcs = GdiCopies = 0;
+    LastError = ERROR_SUCCESS;
+    Printed = NtUserPrintWindow((HWND)&Window, TARGET_DC, PW_RENDERFULLCONTENT);
+    HOST_CHECK_MSG(Printed == Result && GdiCopies == Result &&
+                       LastError == (Result ? ERROR_SUCCESS : ERROR_ACCESS_DENIED),
+                   "PrintWindow gives %d with %d copies and error %u", Printed, GdiCopies, (unsigned)LastError);
+}
+
 int main(void)
 {
     Window.head.h = (HANDLE)&Window;
@@ -108,5 +133,8 @@ int main(void)
         Print("protected while waiting", WAIT_PROTECTED, NoBitmap, TRUE, 0, 1);
         Print("closed while waiting", WAIT_CLOSED, NoBitmap, FALSE, 0, 0);
     }
+    CallerThread.rpdesk = &CallerDesktop;
+    PrintFrom(&CallerDesktop, TRUE);
+    PrintFrom(&OtherDesktop, FALSE);
     return HOST_CHECK_DONE();
 }

@@ -263,6 +263,79 @@ TestUpdateLayeredPart(LPCWSTR ClassName)
     PumpMessages();
 }
 
+typedef struct _DESKTOP_WINDOW
+{
+    LPCWSTR ClassName;
+    HDESK Desktop;
+    HANDLE Ready;
+    HWND Window;
+    DWORD Error;
+} DESKTOP_WINDOW;
+
+static DWORD WINAPI
+DesktopWindowThread(PVOID Parameter)
+{
+    DESKTOP_WINDOW *Context = Parameter;
+    MSG msg;
+
+    if (!SetThreadDesktop(Context->Desktop))
+    {
+        Context->Error = GetLastError();
+        SetEvent(Context->Ready);
+        return 0;
+    }
+    Context->Window = CreateWindowExW(0, Context->ClassName, L"", WS_POPUP | WS_VISIBLE, 0, 0, 200, 200,
+                                      NULL, NULL, NULL, NULL);
+    Context->Error = GetLastError();
+    SetEvent(Context->Ready);
+    if (Context->Window == NULL)
+        return 0;
+    while (GetMessageW(&msg, NULL, 0, 0) > 0)
+        DispatchMessageW(&msg);
+    DestroyWindow(Context->Window);
+    return 0;
+}
+
+static void
+TestOtherDesktop(LPCWSTR ClassName)
+{
+    DESKTOP_WINDOW Context = { ClassName };
+    COLORREF Pixel;
+    HANDLE hThread = NULL;
+    DWORD Error, ThreadId;
+    BOOL Ret;
+
+    Context.Desktop = CreateDesktopW(L"PrintWindowContent", NULL, NULL, 0, GENERIC_ALL, NULL);
+    ok(Context.Desktop != NULL, "CreateDesktopW failed: %lu\n", GetLastError());
+    Context.Ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ok(Context.Ready != NULL, "CreateEventW failed: %lu\n", GetLastError());
+    if (Context.Desktop && Context.Ready)
+        hThread = CreateThread(NULL, 0, DesktopWindowThread, &Context, 0, &ThreadId);
+    if (hThread)
+    {
+        ok(WaitForSingleObject(Context.Ready, 30000) == WAIT_OBJECT_0, "The other desktop's thread did not answer\n");
+        ok(Context.Window != NULL, "No window on the other desktop: %lu\n", Context.Error);
+        if (Context.Window)
+        {
+            Ret = PrintPixel(Context.Window, 0, 100, 100, &Pixel, &Error);
+            ok(!Ret, "PrintWindow of another desktop's window succeeded\n");
+            ok(Error == ERROR_ACCESS_DENIED, "PrintWindow of another desktop's window set error %lu\n", Error);
+            ok(Pixel == RGB(255, 255, 255), "PrintWindow copied another desktop's pixel 0x%06lx\n", Pixel);
+            PostThreadMessageW(ThreadId, WM_QUIT, 0, 0);
+        }
+        ok(WaitForSingleObject(hThread, 30000) == WAIT_OBJECT_0, "The other desktop's thread did not end\n");
+        CloseHandle(hThread);
+    }
+    else
+    {
+        skip("No thread for the other desktop\n");
+    }
+    if (Context.Ready)
+        CloseHandle(Context.Ready);
+    if (Context.Desktop)
+        CloseDesktop(Context.Desktop);
+}
+
 START_TEST(PrintWindowContent)
 {
     static const UINT ValidFlags[] = { 0, PW_CLIENTONLY, PW_RENDERFULLCONTENT, PW_CLIENTONLY | PW_RENDERFULLCONTENT };
@@ -351,6 +424,7 @@ START_TEST(PrintWindowContent)
 
     TestUpdateLayered(wc.lpszClassName);
     TestUpdateLayeredPart(wc.lpszClassName);
+    TestOtherDesktop(wc.lpszClassName);
 
     Ret = PrintPixel(NULL, 0, 1, 1, &Pixel, &Error);
     ok(!Ret, "PrintWindow of NULL succeeded\n");
