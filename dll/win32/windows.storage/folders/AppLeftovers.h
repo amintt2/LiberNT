@@ -172,6 +172,13 @@ LeftoverIsAddress(PCWSTR Part)
     return i > 1 && Part[i] == L':' && Part[i + 1] == L'/' && Part[i + 2] == L'/';
 }
 
+/* On a server, or in a folder that depends on the current drive */
+static inline BOOL
+LeftoverIsElsewhere(PCWSTR Part)
+{
+    return Part[0] == L'\\' || (LeftoverIsLetter(Part[0]) && Part[1] == L':');
+}
+
 /*
  * The next part of a command line that may name a file. Spaces, quotes and the signs between options end a part. A full path may
  * have spaces without quotes, so it goes on to the next quote, and the caller tries it shorter and shorter.
@@ -182,7 +189,8 @@ LeftoverNextPart(PCWSTR *Text, PWSTR Part, UINT Size)
     static const WCHAR Ends[] = L" \t\"'=,;&|<>()", FullEnds[] = L"\"|<>*?";
     PCWSTR Start = *Text;
     UINT Length, Next, i;
-    BOOL Full, Option;
+    BOOL Full, Option, Split;
+    WCHAR Quote = 0;
 
     for (;;)
     {
@@ -190,6 +198,7 @@ LeftoverNextPart(PCWSTR *Text, PWSTR Part, UINT Size)
             ;
         if (!*Start || !Ends[i])
             break;
+        Quote = *Start == L'"' || *Start == L'\'' ? *Start : 0;
         Start++;
     }
     *Text = Start;
@@ -202,13 +211,41 @@ LeftoverNextPart(PCWSTR *Text, PWSTR Part, UINT Size)
         /* An option may have its value behind a colon, such as /log:C:\file */
         for (Next = 1; LeftoverIsLetter(Start[Next]) || Start[Next] == L'-'; Next++)
             ;
-        if (Start[Next] == L':' && Start[Next + 1] && Start[Next + 1] != L' ')
+        if (Start[Next] == L':' && Start[Next + 1] && Start[Next + 1] != L' ' &&
+            (!Quote || (LeftoverIsLetter(Start[Next + 1]) && Start[Next + 2] == L':')))
         {
             *Text = Start + Next + 1;
             return LeftoverNextPart(Text, Part, Size);
         }
     }
     Full = LeftoverIsLetter(Start[0]) && Start[1] == L':' && (Start[2] == L'\\' || Start[2] == L'/');
+    if (Quote && !Full)
+    {
+        /* A quoted name is one name with all its blanks. After it come its words, because it may also be a whole command. */
+        for (Length = 0, Split = FALSE; Start[Length] && Start[Length] != Quote; Length++)
+        {
+            if (Length + 1 >= Size)
+                return LeftoverUnknown;
+            Part[Length] = Start[Length];
+            for (i = 0; Ends[i] && Ends[i] != Start[Length]; i++)
+                ;
+            Split = Split || Ends[i];
+        }
+        Part[Length] = 0;
+        if (Split && Option)
+        {
+            for (i = 1; Part[i]; i++)
+            {
+                if (Part[i] == L'\\' || Part[i] == L'/')
+                    return LeftoverUnknown;
+            }
+        }
+        else if (Split && !LeftoverIsAddress(Part))
+        {
+            *Text = Start;
+            return LeftoverHasVariable(Part) || LeftoverIsElsewhere(Part) ? LeftoverUnknown : LeftoverRelative;
+        }
+    }
     for (Length = Next = 0; Start[Length]; Length++)
     {
         const WCHAR *Signs = Full ? FullEnds : Ends;
@@ -238,7 +275,7 @@ LeftoverNextPart(PCWSTR *Text, PWSTR Part, UINT Size)
             return LeftoverNextPart(Text, Part, Size);
         return LeftoverUnknown;
     }
-    if (LeftoverHasVariable(Part) || (Part[0] == L'\\' && Part[1] == L'\\') || (LeftoverIsLetter(Part[0]) && Part[1] == L':'))
+    if (LeftoverHasVariable(Part) || LeftoverIsElsewhere(Part))
         return LeftoverUnknown;
     if (!Option)
         return LeftoverRelative;

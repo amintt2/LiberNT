@@ -671,10 +671,13 @@ private:
                     while (LeftoverShorten(Part));
                     break;
                 case LeftoverRelative:
-                    if (!Link.Folder.IsEmpty() && SUCCEEDED(StringCchPrintfW(Path, _countof(Path), L"%s\\%s", (PCWSTR)Link.Folder, Part)))
-                        AddNamed(Path);
-                    else if (!Link.Folder.IsEmpty() || StrPBrkW(Part, L"\\/"))
-                        m_Complete = FALSE;
+                    do
+                    {
+                        if (!Link.Folder.IsEmpty() && SUCCEEDED(StringCchPrintfW(Path, _countof(Path), L"%s\\%s", (PCWSTR)Link.Folder, Part)))
+                            AddNamed(Path);
+                        else if (!Link.Folder.IsEmpty() || StrPBrkW(Part, L"\\/"))
+                            m_Complete = FALSE;
+                    } while (m_Complete && LeftoverShorten(Part));
                     break;
                 default:
                     m_Complete = FALSE;
