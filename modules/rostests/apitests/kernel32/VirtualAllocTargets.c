@@ -23,7 +23,7 @@ START_TEST(VirtualAllocTargets)
             continue;
         ok(VirtualQuery(Memory, &Info, sizeof(Info)) == sizeof(Info), "%#lx: error %lu\n", Protections[i], GetLastError());
         ok_hex(Info.State, MEM_COMMIT);
-        ok(Info.RegionSize == 0x3000, "%#lx: %#Ix bytes\n", Protections[i], Info.RegionSize);
+        ok(Info.RegionSize == 0x3000, "%#lx: %#Ix bytes\n", Protections[i], (UINT_PTR)Info.RegionSize);
         ok(VirtualFree(Memory, 0, MEM_RELEASE), "%#lx: error %lu\n", Protections[i], GetLastError());
     }
 }

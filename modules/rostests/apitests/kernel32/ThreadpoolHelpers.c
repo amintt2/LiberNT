@@ -122,7 +122,7 @@ static void TestGroups(void)
     ok(Group != NULL, "no group, error %lu\n", GetLastError());
     ok(SetThreadpoolStackInformation(Pool, &Stack), "error %lu\n", GetLastError());
     ok(QueryThreadpoolStackInformation(Pool, &Read), "error %lu\n", GetLastError());
-    ok(Read.StackReserve == 0x80000 && Read.StackCommit == 0x10000, "%Ix, %Ix\n", Read.StackReserve, Read.StackCommit);
+    ok(Read.StackReserve == 0x80000 && Read.StackCommit == 0x10000, "%Ix, %Ix\n", (UINT_PTR)Read.StackReserve, (UINT_PTR)Read.StackCommit);
 
     Environment.Pool = Pool;
     Environment.CleanupGroup = Group;

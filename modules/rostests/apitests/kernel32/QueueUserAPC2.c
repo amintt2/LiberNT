@@ -201,9 +201,9 @@ static void Test_NoFlags(void)
     ok_long(SpecialRuns, 0);
     ok_long(SleepEx(0, TRUE), WAIT_IO_COMPLETION);
     ok_long(SpecialRuns, 1);
-    ok(Seen.Parameter == 0x1234, "Got %Ix\n", Seen.Parameter);
+    ok(Seen.Parameter == 0x1234, "Got %Ix\n", (UINT_PTR)Seen.Parameter);
     ok(Seen.StackPointer > Seen.StackLow && Seen.StackPointer < Seen.StackHigh,
-       "%Ix is not in %Ix-%Ix\n", Seen.StackPointer, Seen.StackLow, Seen.StackHigh);
+       "%Ix is not in %Ix-%Ix\n", (UINT_PTR)Seen.StackPointer, (UINT_PTR)Seen.StackLow, (UINT_PTR)Seen.StackHigh);
 }
 
 static void Test_CurrentThread(void)
@@ -246,12 +246,12 @@ static void Test_RunningThread(void)
     SpecialRuns = 0;
     ok_int(pQueueUserAPC2(DataApc, Thread, 0x5678, SPECIAL_WITH_DATA), TRUE);
     ok(WaitForCount(&SpecialRuns, 1), "The APC did not run\n");
-    ok(Seen.Parameter == 0x5678, "Got %Ix\n", Seen.Parameter);
-    ok(Seen.Reserved0 == 0 && Seen.Reserved1 == 0, "Got %Ix, %Ix\n", Seen.Reserved0, Seen.Reserved1);
+    ok(Seen.Parameter == 0x5678, "Got %Ix\n", (UINT_PTR)Seen.Parameter);
+    ok(Seen.Reserved0 == 0 && Seen.Reserved1 == 0, "Got %Ix, %Ix\n", (UINT_PTR)Seen.Reserved0, (UINT_PTR)Seen.Reserved1);
     ok_long(Seen.ThreadId, GetThreadId(Thread));
     ok((Seen.ContextFlags & CONTEXT_FULL) == CONTEXT_FULL, "Got flags %lx\n", Seen.ContextFlags);
     ok(Seen.StackPointer > Seen.StackLow && Seen.StackPointer < Seen.StackHigh,
-       "%Ix is not in %Ix-%Ix\n", Seen.StackPointer, Seen.StackLow, Seen.StackHigh);
+       "%Ix is not in %Ix-%Ix\n", (UINT_PTR)Seen.StackPointer, (UINT_PTR)Seen.StackLow, (UINT_PTR)Seen.StackHigh);
 
     EndThread(Thread);
 }

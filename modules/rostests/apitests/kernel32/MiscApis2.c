@@ -341,7 +341,7 @@ TestCpuSetMasks(
     ok_int(Get(Object, Read, RTL_NUMBER_OF(Read), &Count), TRUE);
     ok_int(Count, 1);
     ok_int(Read[0].Group, Affinity.Group);
-    ok(Read[0].Mask == Affinity.Mask, "Got mask %Ix, expected %Ix\n", Read[0].Mask, Affinity.Mask);
+    ok(Read[0].Mask == Affinity.Mask, "Got mask %Ix, expected %Ix\n", (UINT_PTR)Read[0].Mask, (UINT_PTR)Affinity.Mask);
 
     ok_int(GetSets(Object, Ids, RTL_NUMBER_OF(Ids), &IdCount), TRUE);
     ok_int(IdCount, 1);
