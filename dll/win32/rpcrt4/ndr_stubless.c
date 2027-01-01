@@ -524,6 +524,12 @@ void client_do_args( PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat, enum s
     const NDR_PARAM_OIF *params = (const NDR_PARAM_OIF *)pFormat;
     unsigned int i;
 
+#ifdef __LIBERNT__
+    /* The reply can overwrite a count before the array that it belongs to */
+    if (phase == STUBLESS_UNMARSHAL)
+        ndr_save_param_counts(pStubMsg, params, number_of_params);
+
+#endif
     for (i = 0; i < number_of_params; i++)
     {
         unsigned char *pArg = pStubMsg->StackTop + params[i].stack_offset;
@@ -566,6 +572,9 @@ void client_do_args( PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat, enum s
             if (params[i].attr.IsOut)
             {
                 if (params[i].attr.IsReturn && pRetVal) pArg = pRetVal;
+#ifdef __LIBERNT__
+                ndr_set_in_param(pStubMsg, params[i].attr.IsIn);
+#endif
                 call_unmarshaller(pStubMsg, &pArg, &params[i], 0);
 #if defined(__LIBERNT__) && defined(__riscv) && (__riscv_xlen == 64)
                 if (params[i].attr.IsReturn && pRetVal && params[i].attr.IsBasetype)
