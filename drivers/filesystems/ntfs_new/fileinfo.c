@@ -185,6 +185,12 @@ NtfsReplaceClosedTarget(_In_ PVolumeContextBlock VolCB,
 
 static
 NTSTATUS
+NtfsCheckReplacedReadOnly(_In_ PNtfsFileRecord ReplacedFile,
+                          _In_ ULONG RenameFlags,
+                          _In_ KPROCESSOR_MODE AccessMode);
+
+static
+NTSTATUS
 NtfsSetLinkInformation(_In_ PVolumeContextBlock VolCB,
                        _In_ PFileContextBlock FileCB,
                        _In_ PIO_STACK_LOCATION IrpSp,
@@ -305,6 +311,8 @@ NtfsSetLinkInformation(_In_ PVolumeContextBlock VolCB,
         {
             Status = NtfsCheckNamespaceAccess(VolCB, &ParentName, NULL,
                                               ExistingRecord, FILE_DELETE_CHILD, AccessMode);
+            if (NT_SUCCESS(Status))
+                Status = NtfsCheckReplacedReadOnly(ExistingRecord, 0, AccessMode);
             if (!NT_SUCCESS(Status))
             {
                 NtfsFileRecordDestroy(ExistingRecord);

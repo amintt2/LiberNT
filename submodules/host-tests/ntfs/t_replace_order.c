@@ -405,11 +405,48 @@ static VOID Prepare(const REPLACE *Case, ULONG Fillers)
     RamVolumeSave();
 }
 
+static VOID CheckReadOnly(const REPLACE *Case)
+{
+    NtfsFileBasicInformation Basic;
+    HOST_FILE File, Target;
+    ULONGLONG Before;
+    NTSTATUS Status;
+
+    Prepare(Case, 999);
+    Mount(Case);
+    Open(Case->New, FILE_OPEN, 0, 0, &Target);
+    LockVolume();
+    if (NtfsFileRecordGetBasicInformation(Context(&Target)->FileRec, &Basic) != STATUS_SUCCESS)
+        HostFail("the attributes of the target were not read");
+    Basic.FileAttributes |= FILE_ATTRIBUTE_READONLY;
+    if (NtfsFileRecordSetBasicInformation(Context(&Target)->FileRec, &Basic) != STATUS_SUCCESS)
+        HostFail("the target was not made read-only");
+    UnlockVolume();
+    Close(&Target);
+    Before = RamVolumeHash();
+
+    Open(Case->Old, FILE_OPEN, 0, 0, &File);
+    Status = Replace(&File, Case, NULL);
+    HOST_CHECK_MSG(Status == STATUS_ACCESS_DENIED, "%s over a read-only file: %x", Case->What, Status);
+    HOST_CHECK_MSG(RamVolumeHash() == Before, "%s over a read-only file changed the volume", Case->What);
+    Close(&File);
+    Unmount();
+    Check(Case, "a writable target", 0, FALSE, FALSE, FALSE);
+}
+
 int main(void)
 {
+    static const REPLACE ReadOnly[] =
+    {
+        {"rename", L"\\dir\\source", L"\\dir\\target"},
+        {"POSIX rename", L"\\dir\\source", L"\\dir\\target", .Posix = TRUE},
+        {"link", L"\\dir\\source", L"\\dir\\target", .Link = TRUE},
+    };
     ULONG Index, Fault;
     LONG After, Total = 0;
 
+    for (Index = 0; Index < ARRAYSIZE(ReadOnly); Index++)
+        CheckReadOnly(&ReadOnly[Index]);
     for (Index = 0; Index < ARRAYSIZE(Cases); Index++)
     {
         Prepare(&Cases[Index], 999);
