@@ -27,6 +27,7 @@ extern void func_ProxyFactory(void);
 extern void func_RpcMisc(void);
 extern void func_RpcSsAllocate(void);
 extern void func_ServerRestart(void);
+extern void func_SizeLimit(void);
 extern void func_TypePickling(void);
 extern void func_UuidAndBinding(void);
 
@@ -51,6 +52,7 @@ const struct test winetest_testlist[] =
     { "RpcMisc", func_RpcMisc },
     { "RpcSsAllocate", func_RpcSsAllocate },
     { "ServerRestart", func_ServerRestart },
+    { "SizeLimit", func_SizeLimit },
     { "TypePickling", func_TypePickling },
     { "UuidAndBinding", func_UuidAndBinding },
     { 0, 0 }

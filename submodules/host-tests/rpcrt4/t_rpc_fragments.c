@@ -524,6 +524,89 @@ static void TestLargeCall(void)
     free(Data);
 }
 
+static ULONG Limit = ~0u, Lookups;
+
+ULONG RPCRT4_GetSizeLimit(RpcConnection *Connection, const RpcPktHdr *Header, ULONG Size)
+{
+    (void)Connection; (void)Header; (void)Size;
+    Lookups++;
+    return Limit;
+}
+
+/* Size bytes in pieces of 8 on a server connection, then a small call, which must come through */
+static void TestLimit(const struct connection_ops *Ops, UCHAR Type, ULONG Size, BOOL Server)
+{
+    static const UCHAR Data[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    BOOL TooLarge = Server && Size > Limit, Signed = Ops == &SignedOperations;
+    RpcConnection Connection;
+    RPC_MESSAGE Message = { 0 };
+    RpcPktHdr *Header;
+    RPC_STATUS Status;
+    ULONG At;
+
+    Connect(&Connection, Ops);
+    Connection.server = Server;
+    Reset();
+    for (At = 0; At < Size; At += 8)
+    {
+        UCHAR Flags = (At ? 0 : RPC_FLG_FIRST) | (At + 8 >= Size ? RPC_FLG_LAST : 0);
+
+        if (Signed)
+            AddSigned(Type, Flags, REQUEST_SIZE, Data, 8);
+        else
+            Add(Type, Flags, Size, 0, Data, 8);
+    }
+    if (Signed)
+        AddSigned(PKT_REQUEST, RPC_FLG_FIRST | RPC_FLG_LAST, REQUEST_SIZE, Data, 8);
+    else
+        Add(PKT_REQUEST, RPC_FLG_FIRST | RPC_FLG_LAST, 8, 0, Data, 8);
+
+    Verified = Lookups = 0;
+    Status = RPCRT4_Receive(&Connection, &Header, &Message);
+    if (TooLarge && Type != PKT_REQUEST)
+    {
+        Check(Status == RPC_S_PROTOCOL_ERROR && !Message.Buffer, "too large before a call", Status);
+        return;
+    }
+    Check(Status == RPC_S_OK, "a call with a limit", Status);
+    if (Status != RPC_S_OK)
+        return;
+    Check(Connection.RequestTooLarge == TooLarge, "whether it is too large", Size);
+    Check(TooLarge ? Message.BufferLength <= 8 : Message.BufferLength == Size, "what is kept", Message.BufferLength);
+    Check(Lookups == (Server ? 1 + TooLarge : 0), "lookups of the limit", Lookups);
+    Check(!Signed || Verified == Size / 8, "signatures checked", Verified);
+    if (TooLarge && !Signed)
+        Check(LargestBuffer <= max(MAX_FIRST_BUFFER, 2 * Limit), "memory for a call that is refused", LargestBuffer);
+    free(Message.Buffer);
+    free(Header);
+
+    Status = RPCRT4_Receive(&Connection, &Header, &Message);
+    Check(Status == RPC_S_OK && Message.BufferLength == 8 && !Connection.RequestTooLarge, "the next call", Status);
+    if (Status == RPC_S_OK)
+    {
+        free(Message.Buffer);
+        free(Header);
+    }
+}
+
+static void TestLimits(void)
+{
+    static const ULONG Sizes[] = { 8, 992, 1000, 1008, 2000, 800000 };
+    ULONG i;
+
+    Limit = 1000;
+    for (i = 0; i < ARRAYSIZE(Sizes); i++)
+    {
+        TestLimit(&Operations, PKT_REQUEST, Sizes[i], TRUE);
+        TestLimit(&SignedOperations, PKT_REQUEST, Sizes[i], TRUE);
+        TestLimit(&Operations, PKT_REQUEST, Sizes[i], FALSE);
+        if (Sizes[i] > Limit)
+            TestLimit(&Operations, PKT_AUTH3, Sizes[i], TRUE);
+    }
+    Limit = ~0u;
+    TestLimit(&Operations, PKT_REQUEST, 800000, TRUE);
+}
+
 /* Any fields at all: only the sanitizer can complain */
 static void TestRandom(void)
 {
@@ -560,6 +643,7 @@ int main(void)
     TestVerifiers();
     TestLengths();
     TestLargeCall();
+    TestLimits();
     TestRandom();
     free(Stream);
     printf("%u checks, %u failures\n", Checks, Failures);

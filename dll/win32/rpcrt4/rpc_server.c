@@ -264,6 +264,82 @@ static const RPC_SYNTAX_IDENTIFIER *find_context(const RpcConnection *conn, USHO
   return NULL;
 }
 
+/* Windows documents no limit for interfaces that give none. This one is ours, for clients that have not logged in. */
+#define DEFAULT_MAX_SIZE 0x400000
+
+/* Whether the client has an identity, an anonymous login is none. Costs an impersonation. */
+static BOOL is_known_user(RpcConnection *conn)
+{
+  BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+  TOKEN_USER *user = (TOKEN_USER *)buffer;
+  DWORD size = sizeof(buffer);
+  BOOL known = FALSE;
+  HANDLE token;
+
+  if (rpcrt4_conn_impersonate_client(conn) != RPC_S_OK)
+    return FALSE;
+  if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+  {
+    known = GetTokenInformation(token, TokenUser, user, size, &size) && !IsWellKnownSid(user->User.Sid, WinAnonymousSid);
+    CloseHandle(token);
+  }
+  rpcrt4_conn_revert_to_self(conn);
+  return known;
+}
+
+/* The context can be valid before the login is complete, the length of its signatures is known only then */
+static BOOL is_logged_in(RpcConnection *conn)
+{
+  if (rpcrt4_conn_is_authorized(conn) ? !conn->signature_auth_len : strcmp(conn->ops->name, "ncacn_np") != 0)
+    return FALSE;
+  return is_known_user(conn);
+}
+
+/* The most bytes of data this message may have. size is what it has already. */
+ULONG RPCRT4_GetSizeLimit(RpcConnection *conn, const RpcPktHdr *hdr, ULONG size)
+{
+  const RPC_SYNTAX_IDENTIFIER *iface;
+  RpcServerInterface *sif;
+  UUID *object = NULL;
+  ULONG limit = ~0u;
+
+  if (!strcmp(conn->ops->name, "ncalrpc"))
+    return ~0u;
+
+  if (hdr->common.ptype == PKT_REQUEST && (iface = find_context(conn, hdr->request.context_id)))
+  {
+    if (hdr->common.flags & RPC_FLG_OBJECT_UUID)
+      object = (UUID *)(&hdr->request + 1);
+    sif = RPCRT4_find_interface(object, iface, NULL, TRUE);
+    if (sif)
+    {
+      BOOL given = !sif->NoMaxRpcSize && sif->MaxRpcSize;
+
+      limit = sif->MaxRpcSize;
+      RPCRT4_release_server_interface(sif);
+      if (given)
+        return limit;
+    }
+  }
+  if (size <= DEFAULT_MAX_SIZE)
+    return DEFAULT_MAX_SIZE;
+  return is_logged_in(conn) ? ~0u : DEFAULT_MAX_SIZE;
+}
+
+static RPC_STATUS send_too_large(RpcConnection *conn, const RpcPktRequestHdr *hdr)
+{
+  RpcPktHdr *response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION, RPC_S_ACCESS_DENIED);
+  RPC_STATUS status;
+
+  WARN("request for context %u on connection %p is too large\n", hdr->context_id, conn);
+  if (!response)
+    return RPC_S_OUT_OF_RESOURCES;
+  set_answer_context(response, hdr->context_id);
+  status = RPCRT4_Send(conn, response, NULL, 0);
+  free(response);
+  return status;
+}
+
 static RPC_STATUS process_mgmt_request(RpcConnection *conn, RpcPktRequestHdr *hdr)
 {
   RpcPktHdr *response;
@@ -916,6 +992,12 @@ static DWORD CALLBACK RPCRT4_io_thread(LPVOID the_arg)
     case PKT_REQUEST:
       TRACE("got request packet\n");
 
+#ifdef __LIBERNT__
+      if (conn->RequestTooLarge) {
+        status = send_too_large(conn, &hdr->request);
+        break;
+      }
+#endif
       packet = malloc(sizeof(RpcPacket));
       if (!packet) {
         I_RpcFree(msg->Buffer);
@@ -1496,13 +1578,22 @@ void RPCRT4_destroy_all_protseqs(void)
     DeleteCriticalSection(&listen_cs);
 }
 
+#ifdef __LIBERNT__
+static RPC_STATUS register_interface( RPC_IF_HANDLE IfSpec, UUID* MgrTypeUuid, RPC_MGR_EPV* MgrEpv,
+    UINT Flags, UINT MaxCalls, UINT MaxRpcSize, BOOL NoMaxRpcSize, RPC_IF_CALLBACK_FN* IfCallbackFn, void* SecurityDescriptor);
+#endif
+
 /***********************************************************************
  *             RpcServerRegisterIf (RPCRT4.@)
  */
 RPC_STATUS WINAPI RpcServerRegisterIf( RPC_IF_HANDLE IfSpec, UUID* MgrTypeUuid, RPC_MGR_EPV* MgrEpv )
 {
   TRACE("(%p,%s,%p)\n", IfSpec, debugstr_guid(MgrTypeUuid), MgrEpv);
+#ifdef __LIBERNT__
+  return register_interface( IfSpec, MgrTypeUuid, MgrEpv, 0, RPC_C_LISTEN_MAX_CALLS_DEFAULT, (UINT)-1, TRUE, NULL, NULL );
+#else
   return RpcServerRegisterIf3( IfSpec, MgrTypeUuid, MgrEpv, 0, RPC_C_LISTEN_MAX_CALLS_DEFAULT, (UINT)-1, NULL, NULL );
+#endif
 }
 
 /***********************************************************************
@@ -1512,7 +1603,11 @@ RPC_STATUS WINAPI RpcServerRegisterIfEx( RPC_IF_HANDLE IfSpec, UUID* MgrTypeUuid
                        UINT Flags, UINT MaxCalls, RPC_IF_CALLBACK_FN* IfCallbackFn )
 {
   TRACE("(%p,%s,%p,%u,%u,%p)\n", IfSpec, debugstr_guid(MgrTypeUuid), MgrEpv, Flags, MaxCalls, IfCallbackFn);
+#ifdef __LIBERNT__
+  return register_interface( IfSpec, MgrTypeUuid, MgrEpv, Flags, MaxCalls, (UINT)-1, TRUE, IfCallbackFn, NULL );
+#else
   return RpcServerRegisterIf3( IfSpec, MgrTypeUuid, MgrEpv, Flags, MaxCalls, (UINT)-1, IfCallbackFn, NULL );
+#endif
 }
 
 /***********************************************************************
@@ -1524,11 +1619,25 @@ RPC_STATUS WINAPI RpcServerRegisterIf2( RPC_IF_HANDLE IfSpec, UUID* MgrTypeUuid,
   return RpcServerRegisterIf3( IfSpec, MgrTypeUuid, MgrEpv, Flags, MaxCalls, MaxRpcSize, IfCallbackFn, NULL );
 }
 
+#ifdef __LIBERNT__
 /***********************************************************************
  *             RpcServerRegisterIf3 (RPCRT4.@)
  */
 RPC_STATUS WINAPI RpcServerRegisterIf3( RPC_IF_HANDLE IfSpec, UUID* MgrTypeUuid, RPC_MGR_EPV* MgrEpv,
     UINT Flags, UINT MaxCalls, UINT MaxRpcSize, RPC_IF_CALLBACK_FN* IfCallbackFn, void* SecurityDescriptor)
+{
+  return register_interface( IfSpec, MgrTypeUuid, MgrEpv, Flags, MaxCalls, MaxRpcSize, FALSE, IfCallbackFn, SecurityDescriptor );
+}
+
+static RPC_STATUS register_interface( RPC_IF_HANDLE IfSpec, UUID* MgrTypeUuid, RPC_MGR_EPV* MgrEpv,
+    UINT Flags, UINT MaxCalls, UINT MaxRpcSize, BOOL NoMaxRpcSize, RPC_IF_CALLBACK_FN* IfCallbackFn, void* SecurityDescriptor)
+#else
+/***********************************************************************
+ *             RpcServerRegisterIf3 (RPCRT4.@)
+ */
+RPC_STATUS WINAPI RpcServerRegisterIf3( RPC_IF_HANDLE IfSpec, UUID* MgrTypeUuid, RPC_MGR_EPV* MgrEpv,
+    UINT Flags, UINT MaxCalls, UINT MaxRpcSize, RPC_IF_CALLBACK_FN* IfCallbackFn, void* SecurityDescriptor)
+#endif
 {
   PRPC_SERVER_INTERFACE If = IfSpec;
   RpcServerInterface* sif;
@@ -1578,6 +1687,9 @@ RPC_STATUS WINAPI RpcServerRegisterIf3( RPC_IF_HANDLE IfSpec, UUID* MgrTypeUuid,
   sif->Flags        = Flags;
   sif->MaxCalls     = MaxCalls;
   sif->MaxRpcSize   = MaxRpcSize;
+#ifdef __LIBERNT__
+  sif->NoMaxRpcSize = NoMaxRpcSize;
+#endif
   sif->IfCallbackFn = IfCallbackFn;
 
   EnterCriticalSection(&server_cs);

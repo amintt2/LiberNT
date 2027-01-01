@@ -27,6 +27,7 @@ list(APPEND SOURCE
     RpcMisc.c
     RpcSsAllocate.c
     ServerRestart.c
+    SizeLimit.c
     TypePickling.c
     UuidAndBinding.c
     testlist.c
