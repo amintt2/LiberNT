@@ -7,6 +7,7 @@
 
 #define NOMINMAX
 #include <windows.h>
+#include <sddl.h>
 #include <wininet.h>
 
 #include "source.hpp"
@@ -38,38 +39,47 @@ inline constexpr wchar_t CommunitySourceBase[] = L"https://cdn.winget.microsoft.
 inline constexpr unsigned long long MaximumSourcePackageSize = 512ull * 1024 * 1024;
 inline constexpr ULONGLONG SourceAutoUpdateInterval = 15ull * 60 * 10000000;
 
+/* A file beside the cache, because a named lock of one session is not seen in another, and every user can take a global name first.
+   That of an administrator cannot be opened by others, who could hold it otherwise. */
 class CacheLock
 {
 public:
-    Status Acquire()
-    {
-        handle_ = CreateMutexW(nullptr, FALSE, L"Local\\lntget-winget-source-cache-v1");
-        if (!handle_)
-        {
-            const DWORD error = GetLastError();
-            return Status::Fail(error, "cannot create source cache lock: " + WindowsErrorMessage(error));
-        }
-        const DWORD result = WaitForSingleObject(handle_, 30000);
-        if (result != WAIT_OBJECT_0 && result != WAIT_ABANDONED)
-        {
-            const DWORD error = result == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
-            CloseHandle(handle_);
-            handle_ = nullptr;
-            return Status::Fail(error, "timed out waiting for the source cache lock");
-        }
-        acquired_ = true;
-        return Status::Ok();
-    }
-
+    CacheLock() = default;
+    CacheLock(const CacheLock &) = delete;
+    CacheLock &operator=(const CacheLock &) = delete;
     ~CacheLock()
     {
-        if (acquired_) ReleaseMutex(handle_);
-        if (handle_) CloseHandle(handle_);
+        if (file_ != INVALID_HANDLE_VALUE) CloseHandle(file_);
+    }
+
+    Status Acquire(const std::wstring &directory, DWORD timeout = 30000)
+    {
+        const std::wstring path = JoinPath(directory, L"source2.lock");
+        SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, FALSE};
+        if (IsAdministrator() && !ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)", SDDL_REVISION_1,
+                                                                                       &attributes.lpSecurityDescriptor, nullptr))
+        {
+            const DWORD error = GetLastError();
+            return Status::Fail(error, "cannot protect the source cache lock: " + WindowsErrorMessage(error));
+        }
+        const ULONGLONG start = GetTickCount64();
+        DWORD error = ERROR_SUCCESS;
+        for (;;)
+        {
+            file_ = CreateFileW(path.c_str(), GENERIC_WRITE, 0, &attributes, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            error = file_ == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+            if (error != ERROR_SHARING_VIOLATION || GetTickCount64() - start >= timeout)
+                break;
+            Sleep(100);
+        }
+        if (attributes.lpSecurityDescriptor) LocalFree(attributes.lpSecurityDescriptor);
+        if (error == ERROR_SHARING_VIOLATION)
+            return Status::Fail(ERROR_TIMEOUT, "timed out waiting for the source cache lock");
+        return error ? Status::Fail(error, "cannot open the source cache lock: " + WindowsErrorMessage(error)) : Status::Ok();
     }
 
 private:
-    HANDLE handle_ = nullptr;
-    bool acquired_ = false;
+    HANDLE file_ = INVALID_HANDLE_VALUE;
 };
 
 class ZipArchive
@@ -326,8 +336,15 @@ const char *TestExchange()
         if (failure)
             break;
     }
-    DeleteFileW(package.c_str());
-    DeleteFileW(copy.c_str());
+    {
+        CacheLock lock, second;
+        if (!failure && (!lock.Acquire(work.tree) || second.Acquire(work.tree, 0).code != ERROR_TIMEOUT))
+            failure = "two programs use the cache at the same time";
+    }
+    if (!failure && !CacheLock().Acquire(work.tree, 0))
+        failure = "the cache stays locked";
+    for (const std::wstring &path : {package, copy, JoinPath(work.tree, L"source2.lock")})
+        DeleteFileW(path.c_str());
     CloseWorkFolder(places, work);
     return failure;
 }
@@ -515,11 +532,9 @@ Status SourceManager::ActivateSource(const std::wstring &sourcePackage, bool cop
 Status SourceManager::UpdateUnlocked()
 {
     ready_ = false;
-    Status status = PrepareCache();
-    if (!status) return status;
     const std::wstring downloaded = packagePath_ + L".download";
     std::printf("Updating source: winget\n");
-    status = http_.Download(CommunitySourceUrl, downloaded, std::wstring(), MaximumSourcePackageSize);
+    Status status = http_.Download(CommunitySourceUrl, downloaded, std::wstring(), MaximumSourcePackageSize);
     if (!status) return status;
     status = ActivateSource(downloaded, true);
     DeleteFileW(downloaded.c_str());
@@ -533,7 +548,8 @@ Status SourceManager::Update()
 {
     Guard guard(lock_);
     CacheLock lock;
-    Status status = lock.Acquire();
+    Status status = PrepareCache();
+    if (status) status = lock.Acquire(cacheDirectory_);
     return status ? UpdateUnlocked() : status;
 }
 
@@ -541,8 +557,8 @@ Status SourceManager::Import(const std::wstring &packagePath)
 {
     Guard guard(lock_);
     CacheLock lock;
-    Status status = lock.Acquire();
-    if (status) status = PrepareCache();
+    Status status = PrepareCache();
+    if (status) status = lock.Acquire(cacheDirectory_);
     if (!status) return status;
     ready_ = false;
     const bool copy = _wcsicmp(packagePath.c_str(), packagePath_.c_str()) != 0;
@@ -558,8 +574,8 @@ Status SourceManager::EnsureReady()
     Guard guard(lock_);
     if (ready_) return Status::Ok();
     CacheLock lock;
-    Status status = lock.Acquire();
-    if (status) status = PrepareCache();
+    Status status = PrepareCache();
+    if (status) status = lock.Acquire(cacheDirectory_);
     if (!status) return status;
     if (GetFileAttributesW(packagePath_.c_str()) == INVALID_FILE_ATTRIBUTES)
         return UpdateUnlocked();
