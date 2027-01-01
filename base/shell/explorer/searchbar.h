@@ -58,6 +58,35 @@ private:
     CAtlArray<SEARCH_ENTRY> m_Settings;
 };
 
+/* All other files. A thread asks for them, and only the answer to the last question counts */
+class CSearchFiles
+{
+public:
+    CSearchFiles();
+    ~CSearchFiles();
+    /* The message says that Take has an answer */
+    VOID Attach(HWND hWnd, UINT uMsg);
+    VOID Ask(PCWSTR pszText);
+    BOOL Take(CAtlArray<SEARCH_ENTRY> &Found, BOOL *pbMore);
+    VOID Stop();
+
+private:
+    static DWORD WINAPI ThreadProc(PVOID pParameter);
+    VOID Run();
+
+    CRITICAL_SECTION m_Lock;
+    HWND m_hWnd;
+    UINT m_uMsg;
+    HANDLE m_hEvent;
+    HANDLE m_hThread;
+    CStringW m_Text;
+    ULONG m_Asked;
+    ULONG m_Answered;
+    BOOL m_bMore;
+    BOOL m_bStop;
+    CAtlArray<SEARCH_ENTRY> m_Found;
+};
+
 VOID SearchBar_Toggle(HWND hwndTray);
 VOID SearchBar_Hide(VOID);
 VOID SearchBar_ClearHistory(VOID);

@@ -255,6 +255,7 @@
 #define IDS_SB_COPY_PATH                   1670
 #define IDS_SB_COPY                        1671
 #define IDS_SB_HINT                        1672
+#define IDS_SB_MORE                        1673
 #define IDS_SM2_RESTART                    833
 #define IDS_SM2_LOGOFF                     834
 #define IDS_SM2_LOCK                       835

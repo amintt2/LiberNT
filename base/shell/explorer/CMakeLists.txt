@@ -25,6 +25,7 @@ list(APPEND SOURCE
     quicklinks.cpp
     searchbar.cpp
     searchdata.cpp
+    searchfiles.cpp
     startaccess.cpp
     startbutton.cpp
     starticons.cpp

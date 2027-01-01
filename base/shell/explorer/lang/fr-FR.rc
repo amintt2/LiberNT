@@ -173,4 +173,5 @@ BEGIN
     IDS_SB_COPY_PATH "Copier le chemin"
     IDS_SB_COPY "Copier"
     IDS_SB_HINT "Entrée pour ouvrir  ·  Tab pour filtrer  ·  Ctrl+K pour les actions"
+    IDS_SB_MORE "D'autres résultats sont possibles"
 END

@@ -27,11 +27,14 @@ enum
     SB_SCOPE_WIDTH = 112,
     SB_GLASS_OPACITY = 230,
     SB_KEPT_ICONS = 32,
+    SB_INDEX_FILES = 8,
     /* FIXME: take the time from the motion values that all of the shell will share */
     SB_OPEN_MS = 100,
+    SB_MORE_ITEM = 0x7FFFFFFF,
     SBM_INVOKE = WM_APP + 60,
     SBM_ICONS,
-    SBM_REFRESH
+    SBM_REFRESH,
+    SBM_FILES
 };
 
 enum SEARCH_ACTION
@@ -43,6 +46,8 @@ enum SEARCH_ACTION
 };
 
 static const UINT g_ScopeLabels[] = { IDS_SB_ALL, IDS_SM2_APPS, IDS_SB_SETTINGS, IDS_SB_FILES };
+
+static const SEARCH_KIND g_Scopes[] = { SearchKindCount, SearchKindApp, SearchKindSetting, SearchKindFile };
 
 static COLORREF
 SearchBlend(COLORREF Ink, COLORREF Base, INT Alpha)
@@ -99,6 +104,11 @@ public:
     BOOL m_bFrameStarted;
 
     CSearchData m_Data;
+    CSearchFiles m_Files;
+    CAtlArray<SEARCH_ENTRY> m_IndexFiles;
+    /* The service may know more files than it gave, or the bar more than it shows */
+    BOOL m_bIndexMore;
+    BOOL m_bMore;
     CStartIcons m_Icons;
     CStringW m_Query;
     CAtlArray<SEARCH_ENTRY> m_Found;
@@ -118,7 +128,7 @@ public:
 
     CSearchBarWnd() :
         m_hwndTray(NULL), m_hwndEdit(NULL), m_hwndLabel(NULL), m_hwndBefore(NULL), m_Colors(), m_hMaterial(NULL), m_PlasmaStyle(NULL),
-        m_hbrBack(NULL), m_hEditFont(NULL), m_uFontDpi(0), m_bFrameStarted(FALSE), m_rcMonitor(), m_Height(0), m_Scope(0),
+        m_hbrBack(NULL), m_hEditFont(NULL), m_uFontDpi(0), m_bFrameStarted(FALSE), m_bIndexMore(FALSE), m_bMore(FALSE), m_rcMonitor(), m_Height(0), m_Scope(0),
         m_Selected(START_NO_ITEM), m_iHot(START_NO_ITEM), m_iPressed(START_NO_ITEM), m_ptMouse(), m_bBest(FALSE), m_bMoved(FALSE),
         m_bTracking(FALSE), m_bMenu(FALSE), m_Generation(0)
     {
@@ -136,7 +146,7 @@ public:
 
     BOOL InScope(const SEARCH_ENTRY &Entry) const
     {
-        return !m_Scope || Entry.Kind == (SEARCH_KIND)(SearchKindApp + m_Scope - 1);
+        return !m_Scope || Entry.Kind == g_Scopes[m_Scope];
     }
 
     /* The best answer comes first, whatever it is. The others follow by kind, always in the same order */
@@ -163,12 +173,62 @@ public:
         }
     }
 
+    /* Files of the index come later than the rest. They go to the end, so that no row moves under the eyes or the mouse */
+    VOID AddIndexFiles()
+    {
+        UINT Added = 0;
+
+        m_bMore = FALSE;
+        if (m_Query.IsEmpty() || (m_Scope && g_Scopes[m_Scope] != SearchKindFile))
+            return;
+        m_bMore = m_bIndexMore;
+        for (SIZE_T i = 0; i < m_IndexFiles.GetCount(); i++)
+        {
+            BOOL bShown = FALSE;
+
+            for (SIZE_T n = 0; n < m_Found.GetCount() && !bShown; n++)
+            {
+                /* A recent file has no folder yet. A second file of the same name is another file */
+                bShown = m_Found[n].Kind == SearchKindFile && m_Found[n].Detail.IsEmpty() && !lstrcmpiW(m_Found[n].Name, m_IndexFiles[i].Name);
+                if (bShown)
+                    m_Found[n].Detail = m_IndexFiles[i].Detail;
+            }
+            if (bShown)
+                continue;
+            if (Added == SB_INDEX_FILES)
+            {
+                m_bMore = TRUE;
+                break;
+            }
+            m_bBest |= !m_Found.GetCount();
+            m_Found.Add(m_IndexFiles[i]);
+            Added++;
+        }
+    }
+
+    /* Until the new answer is there, the files that still match stay */
+    VOID AskForFiles()
+    {
+        SEARCH_QUERY Query;
+        SIZE_T Kept = 0;
+
+        SearchParse(m_Query, &Query);
+        for (SIZE_T i = 0; i < m_IndexFiles.GetCount(); i++)
+        {
+            if (SearchScore(&Query, m_IndexFiles[i].Name, NULL))
+                m_IndexFiles[Kept++] = m_IndexFiles[i];
+        }
+        m_IndexFiles.SetCount(Kept);
+        m_Files.Ask(m_Query);
+    }
+
     VOID Search()
     {
         CAtlArray<SEARCH_ENTRY> Found;
 
         m_Data.Find(m_Query, Found);
         Arrange(Found);
+        AddIndexFiles();
         m_Selected = m_Query.IsEmpty() ? START_NO_ITEM : 0;
         Layout();
         if (SelectedItem() != START_NO_ITEM)
@@ -182,6 +242,7 @@ public:
         ::GetWindowTextW(m_hwndEdit, m_Query.GetBuffer(Length + 1), Length + 1);
         m_Query.ReleaseBuffer();
         m_bMoved = FALSE;
+        AskForFiles();
         Search();
     }
 
@@ -207,6 +268,8 @@ public:
         m_Generation++;
         m_iHot = m_iPressed = START_NO_ITEM;
         m_Items.SetCount(0);
+        if (m_bMore)
+            Limit -= Sc(SB_HEADING_HEIGHT);
         if (m_Found.GetCount())
             Next += Side;
         for (SIZE_T i = 0; i < m_Found.GetCount(); i++)
@@ -232,6 +295,11 @@ public:
         {
             AddItem(StartKindHeading, 0, Side + Sc(12), Next + Side, Right, Next + Side + Sc(SB_ROW_HEIGHT));
             Next += Side + Sc(SB_ROW_HEIGHT);
+        }
+        if (m_bMore)
+        {
+            AddItem(StartKindHeading, SB_MORE_ITEM, Side + Sc(12), Next, Right, Next + Sc(SB_HEADING_HEIGHT));
+            Next += Sc(SB_HEADING_HEIGHT);
         }
         if (m_Found.GetCount())
             Next += Side + Sc(SB_FOOTER_HEIGHT);
@@ -433,6 +501,8 @@ public:
             return (LPCWSTR)SM2Str(g_ScopeLabels[m_Scope]);
         if (Item.Kind == StartKindResult)
             return m_Found[Item.Index].Name;
+        if (Item.Index == SB_MORE_ITEM)
+            return (LPCWSTR)SM2Str(IDS_SB_MORE);
         if (Item.Index < m_Found.GetCount())
             return (LPCWSTR)SM2Str(m_Query.IsEmpty() && m_Found[Item.Index].Kind == SearchKindFile ? IDS_SP_RECENT : Heading(m_Found[Item.Index].Kind));
         Text.Format(SM2Str(IDS_SP_NORESULTS), (PCWSTR)m_Query);
@@ -650,6 +720,7 @@ public:
         m_bMenu = TRUE;
         uCommand = TrackPopupMenuEx(hMenu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, m_hWnd, NULL);
         m_bMenu = FALSE;
+        PostMessageW(SBM_FILES, 0, 0);
         DestroyMenu(hMenu);
         if (GetForegroundWindow() != m_hWnd)
             Hide();
@@ -717,6 +788,19 @@ public:
         m_Data.Refresh();
         if (!m_bMoved && !m_bMenu)
             Search();
+        return 0;
+    }
+
+    LRESULT OnFiles(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+    {
+        INT Selected = m_Selected;
+
+        /* An open menu belongs to a row, and the answer waits until it is closed */
+        if (!IsShown() || m_bMenu || m_Query.IsEmpty() || !m_Files.Take(m_IndexFiles, &m_bIndexMore))
+            return 0;
+        Search();
+        if (m_bMoved)
+            Select(Selected);
         return 0;
     }
 
@@ -925,12 +1009,14 @@ public:
         ::SendMessageW(m_hwndEdit, EM_LIMITTEXT, SEARCH_QUERY_CHARS, 0);
         SetWindowSubclass(m_hwndEdit, SearchProc, 1, (DWORD_PTR)this);
         m_Icons.Attach(m_hWnd, SBM_ICONS);
+        m_Files.Attach(m_hWnd, SBM_FILES);
         return 0;
     }
 
     LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
         m_Icons.Attach(NULL, 0);
+        m_Files.Stop();
         if (m_hwndEdit)
             RemoveWindowSubclass(m_hwndEdit, SearchProc, 1);
         m_hwndEdit = NULL;
@@ -1042,6 +1128,8 @@ public:
         RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
         SetLayeredWindowAttributes(m_hWnd, 0, 255, LWA_ALPHA);
         PostMessageW(SBM_REFRESH, 0, 0);
+        /* The service catches up while the first word is typed */
+        m_Files.Ask(L"");
     }
 
     VOID Dismiss()
@@ -1060,6 +1148,8 @@ public:
         m_Generation++;
         m_Items.SetCount(0);
         m_Found.SetCount(0);
+        m_IndexFiles.SetCount(0);
+        m_bIndexMore = FALSE;
         m_Icons.Trim(SB_KEPT_ICONS);
     }
 
@@ -1076,6 +1166,7 @@ public:
         MESSAGE_HANDLER(SBM_INVOKE, OnInvoke)
         MESSAGE_HANDLER(SBM_ICONS, OnIcons)
         MESSAGE_HANDLER(SBM_REFRESH, OnRefresh)
+        MESSAGE_HANDLER(SBM_FILES, OnFiles)
         MESSAGE_HANDLER(WM_PAINT, OnPaint)
         MESSAGE_HANDLER(WM_PRINTCLIENT, OnPrintClient)
         MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)

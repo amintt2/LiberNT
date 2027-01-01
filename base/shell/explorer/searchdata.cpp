@@ -270,6 +270,9 @@ CSearchData::Record(const SEARCH_ENTRY &Entry)
     SEARCH_USE Use;
     HKEY hKey;
 
+    /* Files of the index come without a use, and the shell notes them as recent */
+    if (Entry.Kind == SearchKindFile && lstrcmpiW(PathFindExtensionW(Entry.Path), L".lnk"))
+        return;
     if (Entry.Kind == SearchKindSum || !StartMenu2_Tracks(Entry.Kind == SearchKindFile) ||
         RegCreateKeyExW(HKEY_CURRENT_USER, SEARCH_USE_KEY, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &hKey, NULL) != ERROR_SUCCESS)
     {

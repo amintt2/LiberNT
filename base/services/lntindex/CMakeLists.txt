@@ -1,0 +1,5 @@
+add_executable(lntindex access.c lntindex.c volumes.c lntindex.rc)
+target_link_libraries(lntindex lntsearch)
+set_module_type(lntindex win32cui UNICODE)
+add_importlibs(lntindex advapi32 msvcrt kernel32 ntdll)
+add_cd_file(TARGET lntindex DESTINATION libernt/system32 FOR all)
