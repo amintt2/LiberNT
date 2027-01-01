@@ -296,6 +296,7 @@ list(APPEND SOURCE
     MaximumProcessorCount.c
     MulDiv.c
     MuiResources.c
+    MoveFileExPending.c
     MultiByteToWideChar.c
     NamedPipeClientComputerName.c
     NlsStringApis.c
