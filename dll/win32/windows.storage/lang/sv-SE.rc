@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "&Flytta till Papperskorgen"
     IDS_APPS_KEEP "&Behåll allt"
     IDS_APPS_KEPT "De här mapparna flyttades inte till papperskorgen. Inget i dem har tagits bort:\n%s"
+    IDS_APPS_EXTRACT "%s innehåller ett installationsprogram. Packa upp arkivet först och öppna sedan installationsprogrammet."
+    IDS_APPS_STAYED "Den här mappen har behållits, eftersom filer i den har lagts till eller ändrats senare:\n%s"
     IDS_APPS_INSTALLER "%s är eller innehåller ett installationsprogram. Det gör egna ändringar på datorn.\n\nVill du öppna det?"
     IDS_APPS_PRESENT "Ett program med namnet på %s finns redan. Avinstallera det först."
     IDS_APPS_ADDFAILED "%s kunde inte läggas till."

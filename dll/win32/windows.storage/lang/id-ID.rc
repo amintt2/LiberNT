@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "&Pindahkan ke Keranjang Sampah"
     IDS_APPS_KEEP "&Simpan semua"
     IDS_APPS_KEPT "Folder ini tidak dipindahkan ke Keranjang Sampah. Tidak ada isinya yang dihapus:\n%s"
+    IDS_APPS_EXTRACT "%s berisi penginstal. Ekstrak arsipnya dahulu, lalu buka penginstalnya."
+    IDS_APPS_STAYED "Folder ini dipertahankan karena ada file yang ditambahkan atau diubah kemudian:\n%s"
     IDS_APPS_INSTALLER "%s adalah penginstal atau berisi penginstal. Program ini membuat perubahan sendiri pada PC.\n\nBuka?"
     IDS_APPS_PRESENT "Program dengan nama %s sudah ada di Aplikasi. Hapus instalannya dahulu."
     IDS_APPS_ADDFAILED "%s tidak dapat ditambahkan."

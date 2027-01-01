@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "&Siirrä roskakoriin"
     IDS_APPS_KEEP "&Säilytä kaikki"
     IDS_APPS_KEPT "Näitä kansioita ei siirretty roskakoriin. Niistä ei poistettu mitään:\n%s"
+    IDS_APPS_EXTRACT "%s sisältää asennusohjelman. Pura arkisto ensin ja avaa sitten asennusohjelma."
+    IDS_APPS_STAYED "Tämä kansio säilytettiin, koska siinä on myöhemmin lisättyjä tai muutettuja tiedostoja:\n%s"
     IDS_APPS_INSTALLER "%s on asennusohjelma tai sisältää sellaisen. Se tekee omia muutoksiaan tietokoneeseen.\n\nAvataanko se?"
     IDS_APPS_PRESENT "Ohjelma nimellä %s on jo sovelluksissa. Poista se ensin."
     IDS_APPS_ADDFAILED "Kohdetta %s ei voitu lisätä."

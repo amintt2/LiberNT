@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "&Mover para a Reciclagem"
     IDS_APPS_KEEP "Manter &tudo"
     IDS_APPS_KEPT "Estas pastas não foram movidas para a Reciclagem. Nada nelas foi eliminado:\n%s"
+    IDS_APPS_EXTRACT "%s contém um instalador. Extraia primeiro o arquivo e depois abra o instalador."
+    IDS_APPS_STAYED "Esta pasta foi mantida porque tem ficheiros adicionados ou alterados mais tarde:\n%s"
     IDS_APPS_INSTALLER "%s é um instalador ou contém um. Faz as suas próprias alterações neste PC.\n\nAbrir?"
     IDS_APPS_PRESENT "Já existe um programa com o nome de %s em Aplicações. Desinstale-o primeiro."
     IDS_APPS_ADDFAILED "Não foi possível adicionar %s."

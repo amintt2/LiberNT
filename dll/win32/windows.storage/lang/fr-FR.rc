@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "&Mettre à la corbeille"
     IDS_APPS_KEEP "&Tout garder"
     IDS_APPS_KEPT "Ces dossiers n'ont pas été mis à la corbeille. Rien n'y a été supprimé :\n%s"
+    IDS_APPS_EXTRACT "%s contient un installeur. Extrayez d'abord l'archive, puis ouvrez l'installeur."
+    IDS_APPS_STAYED "Ce dossier a été gardé, car des fichiers y ont été ajoutés ou modifiés depuis :\n%s"
     IDS_APPS_INSTALLER "%s est un installeur, ou en contient un. Il fait ses propres changements sur ce PC.\n\nL'ouvrir ?"
     IDS_APPS_PRESENT "Un programme du nom de %s est déjà dans les applications. Désinstallez-le d'abord."
     IDS_APPS_ADDFAILED "%s n'a pas pu être ajouté."

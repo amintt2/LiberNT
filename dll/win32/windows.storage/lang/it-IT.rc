@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "&Sposta nel Cestino"
     IDS_APPS_KEEP "&Mantieni tutto"
     IDS_APPS_KEPT "Queste cartelle non sono state spostate nel Cestino. Non è stato eliminato nulla:\n%s"
+    IDS_APPS_EXTRACT "%s contiene un programma di installazione. Estrarre prima l'archivio, poi aprire il programma."
+    IDS_APPS_STAYED "Questa cartella è stata conservata perché contiene file aggiunti o modificati in seguito:\n%s"
     IDS_APPS_INSTALLER "%s è un programma di installazione o ne contiene uno. Apporta le proprie modifiche al PC.\n\nAprirlo?"
     IDS_APPS_PRESENT "Un programma con il nome di %s è già presente. Disinstallarlo prima."
     IDS_APPS_ADDFAILED "Impossibile aggiungere %s."

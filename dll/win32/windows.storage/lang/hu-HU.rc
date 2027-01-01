@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "Áthelyezés a &Lomtárba"
     IDS_APPS_KEEP "&Minden megtartása"
     IDS_APPS_KEPT "Ezek a mappák nem kerültek a Lomtárba. Semmi sem törlődött belőlük:\n%s"
+    IDS_APPS_EXTRACT "A(z) %s telepítőt tartalmaz. Előbb bontsa ki az archívumot, majd nyissa meg a telepítőt."
+    IDS_APPS_STAYED "Ez a mappa megmaradt, mert később hozzáadott vagy módosított fájlok vannak benne:\n%s"
     IDS_APPS_INSTALLER "A(z) %s telepítő, vagy telepítőt tartalmaz. Saját módosításokat végez a számítógépen.\n\nMegnyitja?"
     IDS_APPS_PRESENT "Már van %s nevű program az alkalmazások között. Előbb távolítsa el."
     IDS_APPS_ADDFAILED "A(z) %s nem adható hozzá."

@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "&Premakni v koš"
     IDS_APPS_KEEP "&Obdrži vse"
     IDS_APPS_KEPT "Te mape niso bile premaknjene v koš. V njih ni bilo nič izbrisano:\n%s"
+    IDS_APPS_EXTRACT "%s vsebuje namestitveni program. Najprej razširite arhiv, nato odprite namestitveni program."
+    IDS_APPS_STAYED "Ta mapa je ohranjena, ker so bile datoteke v njej dodane ali spremenjene pozneje:\n%s"
     IDS_APPS_INSTALLER "%s je namestitveni program ali ga vsebuje. V računalniku naredi svoje spremembe.\n\nGa želite odpreti?"
     IDS_APPS_PRESENT "Program z imenom %s že obstaja. Najprej ga odstranite."
     IDS_APPS_ADDFAILED "%s ni bilo mogoče dodati."

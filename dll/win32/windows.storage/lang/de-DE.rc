@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "In den &Papierkorb verschieben"
     IDS_APPS_KEEP "&Alles behalten"
     IDS_APPS_KEPT "Diese Ordner wurden nicht in den Papierkorb verschoben. Darin wurde nichts gelöscht:\n%s"
+    IDS_APPS_EXTRACT "%s enthält ein Installationsprogramm. Entpacken Sie zuerst das Archiv und öffnen Sie es dann."
+    IDS_APPS_STAYED "Dieser Ordner wurde behalten, weil Dateien darin später hinzugefügt oder geändert wurden:\n%s"
     IDS_APPS_INSTALLER "%s ist oder enthält ein Installationsprogramm. Es nimmt eigene Änderungen am PC vor.\n\nÖffnen?"
     IDS_APPS_PRESENT "Ein Programm mit dem Namen von %s ist bereits vorhanden. Deinstallieren Sie es zuerst."
     IDS_APPS_ADDFAILED "%s konnte nicht hinzugefügt werden."

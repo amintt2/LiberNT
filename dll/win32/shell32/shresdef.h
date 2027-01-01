@@ -487,6 +487,8 @@
 #define IDS_APPS_ADD             4635
 #define IDS_APPS_CANCEL          4636
 #define IDS_APPS_KEPT            4637
+#define IDS_APPS_EXTRACT         4638
+#define IDS_APPS_STAYED          4639
 
 /* Properties dialog */
 #define IDD_FILE_PROPERTIES        8

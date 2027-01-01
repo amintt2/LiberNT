@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "&Mou a la paperera"
     IDS_APPS_KEEP "&Conserva-ho tot"
     IDS_APPS_KEPT "Aquestes carpetes no s'han mogut a la paperera. No s'hi ha suprimit res:\n%s"
+    IDS_APPS_EXTRACT "%s conté un instal·lador. Primer extraieu l'arxiu i després obriu l'instal·lador."
+    IDS_APPS_STAYED "Aquesta carpeta s'ha conservat perquè conté fitxers afegits o canviats més tard:\n%s"
     IDS_APPS_INSTALLER "%s és un instal·lador o en conté un. Fa els seus propis canvis a l'ordinador.\n\nVoleu obrir-lo?"
     IDS_APPS_PRESENT "Ja hi ha un programa amb el nom de %s a les aplicacions. Desinstal·leu-lo primer."
     IDS_APPS_ADDFAILED "No s'ha pogut afegir %s."

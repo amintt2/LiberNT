@@ -21,6 +21,30 @@ struct CHOICE
     CSimpleArray<CStringW> Programs;
 };
 
+/* Signs that turn the reading direction could make "exe.txt" of another name */
+static CStringW
+ReadablePath(PCWSTR Path)
+{
+    CStringW Name;
+
+    for (; *Path; Path++)
+    {
+        WCHAR Sign = *Path;
+
+        if (Sign < 0x20 || Sign == 0x61C || Sign == 0x200E || Sign == 0x200F || (Sign >= 0x202A && Sign <= 0x202E) ||
+            (Sign >= 0x2066 && Sign <= 0x2069))
+            Sign = L'_';
+        Name += Sign;
+    }
+    return Name;
+}
+
+static CStringW
+ReadableName(PCWSTR Path)
+{
+    return ReadablePath(PathFindFileNameW(Path));
+}
+
 static BOOL
 IsAddable(PCWSTR Path)
 {
@@ -28,6 +52,24 @@ IsAddable(PCWSTR Path)
 
     return !PathIsDirectoryW(Path) &&
            (!lstrcmpiW(Extension, L".exe") || !lstrcmpiW(Extension, L".zip") || !lstrcmpiW(Extension, L".msi"));
+}
+
+/* The data comes from another program: the list must end inside it */
+static BOOL
+IsWholeList(const BYTE *List, SIZE_T Size)
+{
+    while (Size >= sizeof(USHORT))
+    {
+        USHORT Item = *(const UNALIGNED USHORT *)List;
+
+        if (!Item)
+            return TRUE;
+        if (Item < sizeof(USHORT) || Item > Size)
+            return FALSE;
+        List += Item;
+        Size -= Item;
+    }
+    return FALSE;
 }
 
 /* A program that is dragged out of Applications is already there */
@@ -38,13 +80,20 @@ ComesFrom(IDataObject *Data, PCIDLIST_ABSOLUTE Folder)
     STGMEDIUM Medium;
     const CIDA *Items;
     BOOL Same = FALSE;
+    SIZE_T Size;
 
     if (FAILED(Data->GetData(&Format, &Medium)))
         return FALSE;
+    Size = GlobalSize(Medium.hGlobal);
     Items = (const CIDA *)GlobalLock(Medium.hGlobal);
     if (Items)
     {
-        Same = ILIsEqual((PCIDLIST_ABSOLUTE)((const BYTE *)Items + Items->aoffset[0]), Folder);
+        if (Size >= sizeof(*Items) && Items->aoffset[0] < Size)
+        {
+            const BYTE *Source = (const BYTE *)Items + Items->aoffset[0];
+
+            Same = IsWholeList(Source, Size - Items->aoffset[0]) && ILIsEqual((PCIDLIST_ABSOLUTE)Source, Folder);
+        }
         GlobalUnlock(Medium.hGlobal);
     }
     ReleaseStgMedium(&Medium);
@@ -141,7 +190,7 @@ RunAdd(CHOICE &Choice)
     if (CreateProcessW(Program, Line.GetBuffer(), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, System, &Startup, &Process))
     {
         CloseHandle(Process.hThread);
-        WaitWithProgress(Process.hProcess, PathFindFileNameW(Choice.File));
+        WaitWithProgress(Process.hProcess, ReadableName(Choice.File));
         if (!GetExitCodeProcess(Process.hProcess, &Error))
             Error = GetLastError();
         CloseHandle(Process.hProcess);
@@ -164,12 +213,12 @@ ChooseDialogProc(HWND Dialog, UINT Message, WPARAM wParam, LPARAM lParam)
         case WM_INITDIALOG:
             Choice = (CHOICE *)lParam;
             SetWindowLongPtrW(Dialog, DWLP_USER, lParam);
-            SetWindowTextW(Dialog, PathFindFileNameW(Choice->File));
-            SetDlgItemTextW(Dialog, IDC_APPS_TEXT, AppsText(IDS_APPS_CHOOSE, PathFindFileNameW(Choice->File)));
+            SetWindowTextW(Dialog, ReadableName(Choice->File));
+            SetDlgItemTextW(Dialog, IDC_APPS_TEXT, AppsText(IDS_APPS_CHOOSE, ReadableName(Choice->File)));
             SetDlgItemTextW(Dialog, IDOK, CStringW(MAKEINTRESOURCEW(IDS_APPS_ADD)));
             SetDlgItemTextW(Dialog, IDCANCEL, CStringW(MAKEINTRESOURCEW(IDS_APPS_CANCEL)));
             for (int i = 0; i < Choice->Programs.GetSize(); i++)
-                SendDlgItemMessageW(Dialog, IDC_APPS_PROGRAMS, LB_ADDSTRING, 0, (LPARAM)(PCWSTR)Choice->Programs[i]);
+                SendDlgItemMessageW(Dialog, IDC_APPS_PROGRAMS, LB_ADDSTRING, 0, (LPARAM)(PCWSTR)ReadablePath(Choice->Programs[i]));
             SendDlgItemMessageW(Dialog, IDC_APPS_PROGRAMS, LB_SETCURSEL, 0, 0);
             return TRUE;
         case WM_COMMAND:
@@ -208,21 +257,27 @@ ShowFailure(PCWSTR Name, DWORD Error)
 static void
 OfferInstaller(PCWSTR File)
 {
-    PCWSTR Name = PathFindFileNameW(File);
-    SHELLEXECUTEINFOW Execute = { sizeof(Execute), SEE_MASK_NOASYNC };
+    CStringW Name = ReadableName(File);
+    SHELLEXECUTEINFOW Execute = { sizeof(Execute), SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI };
 
+    if (!lstrcmpiW(PathFindExtensionW(File), L".zip"))
+    {
+        MessageBoxW(NULL, AppsText(IDS_APPS_EXTRACT, Name), Name, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        return;
+    }
     if (MessageBoxW(NULL, AppsText(IDS_APPS_INSTALLER, Name), Name,
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES)
         return;
     Execute.lpFile = File;
     Execute.nShow = SW_SHOWNORMAL;
-    ShellExecuteExW(&Execute);
+    if (!ShellExecuteExW(&Execute) && GetLastError() != ERROR_CANCELLED)
+        ShowFailure(Name, GetLastError());
 }
 
 static void
 AddDropped(PCWSTR File)
 {
-    PCWSTR Name = PathFindFileNameW(File);
+    CStringW Name = ReadableName(File);
     CHOICE Choice;
     DWORD Error;
 

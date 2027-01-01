@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "&Przenieś do Kosza"
     IDS_APPS_KEEP "&Zachowaj wszystko"
     IDS_APPS_KEPT "Tych folderów nie przeniesiono do Kosza. Niczego w nich nie usunięto:\n%s"
+    IDS_APPS_EXTRACT "%s zawiera instalator. Najpierw wypakuj archiwum, a potem otwórz instalator."
+    IDS_APPS_STAYED "Ten folder został zachowany, ponieważ pliki w nim dodano lub zmieniono później:\n%s"
     IDS_APPS_INSTALLER "%s jest instalatorem lub go zawiera. Wprowadza własne zmiany na komputerze.\n\nOtworzyć?"
     IDS_APPS_PRESENT "Program o nazwie %s już istnieje. Najpierw go odinstaluj."
     IDS_APPS_ADDFAILED "Nie można dodać %s."

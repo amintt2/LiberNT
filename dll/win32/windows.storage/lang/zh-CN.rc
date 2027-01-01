@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "移到回收站(&M)"
     IDS_APPS_KEEP "全部保留(&K)"
     IDS_APPS_KEPT "这些文件夹未移到回收站。其中的内容均未删除:\n%s"
+    IDS_APPS_EXTRACT "%s 包含安装程序。请先解压缩该文件，然后打开安装程序。"
+    IDS_APPS_STAYED "此文件夹已保留，因为其中有后来添加或更改的文件:\n%s"
     IDS_APPS_INSTALLER "%s 是安装程序或包含安装程序。它会自行更改此电脑。\n\n是否打开?"
     IDS_APPS_PRESENT "已存在与 %s 同名的程序。请先将其卸载。"
     IDS_APPS_ADDFAILED "无法添加 %s。"

@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "移到資源回收筒(&M)"
     IDS_APPS_KEEP "全部保留(&K)"
     IDS_APPS_KEPT "這些資料夾未移到資源回收筒。其中的內容均未刪除:\n%s"
+    IDS_APPS_EXTRACT "%s 包含安裝程式。請先解壓縮該檔案，然後開啟安裝程式。"
+    IDS_APPS_STAYED "此資料夾已保留，因為其中有後來加入或變更的檔案:\n%s"
     IDS_APPS_INSTALLER "%s 是安裝程式或包含安裝程式。它會自行變更此電腦。\n\n是否開啟?"
     IDS_APPS_PRESENT "已有與 %s 同名的程式。請先將其解除安裝。"
     IDS_APPS_ADDFAILED "無法新增 %s。"

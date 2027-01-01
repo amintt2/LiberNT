@@ -26,6 +26,8 @@ BEGIN
     IDS_APPS_RECYCLE "&Flyt til papirkurv"
     IDS_APPS_KEEP "&Behold alt"
     IDS_APPS_KEPT "Disse mapper blev ikke flyttet til papirkurven. Intet i dem er slettet:\n%s"
+    IDS_APPS_EXTRACT "%s indeholder et installationsprogram. Pak arkivet ud først, og åbn så installationsprogrammet."
+    IDS_APPS_STAYED "Denne mappe er beholdt, fordi filer i den er tilføjet eller ændret senere:\n%s"
     IDS_APPS_INSTALLER "%s er eller indeholder et installationsprogram. Det foretager sine egne ændringer på pc'en.\n\nVil du åbne det?"
     IDS_APPS_PRESENT "Et program med navnet på %s findes allerede. Afinstaller det først."
     IDS_APPS_ADDFAILED "%s kunne ikke tilføjes."

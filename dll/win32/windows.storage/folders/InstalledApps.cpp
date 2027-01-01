@@ -763,19 +763,24 @@ EntryIsGone(PCWSTR Id)
 }
 
 /* Folders go to the recycle bin or stay where they are. The first one that cannot go there ends the move. */
-static void
+/* TRUE if the folder of the program was in the list, so that the user knows about it */
+static BOOL
 OfferLeftovers(const APP_REMOVAL &Removal)
 {
     INITCOMMONCONTROLSEX Controls = { sizeof(Controls), ICC_LISTVIEW_CLASSES };
     CLeftovers Leftovers(Removal);
     LEFTOVER_DIALOG Data = { &Removal, &Leftovers.m_Found };
     CStringW Kept;
+    BOOL Told = FALSE;
 
     Leftovers.Find(Removal);
-    if (!Leftovers.m_Found.GetSize() || !InitCommonControlsEx(&Controls) ||
-        DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(IDD_APPS_LEFTOVERS), NULL, LeftoverDialogProc,
+    for (int i = 0; i < Leftovers.m_Found.GetSize(); i++)
+        Told = Told || !Leftovers.m_Found[i].CompareNoCase(Removal.Folder);
+    if (!Leftovers.m_Found.GetSize() || !InitCommonControlsEx(&Controls))
+        return FALSE;
+    if (DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(IDD_APPS_LEFTOVERS), NULL, LeftoverDialogProc,
                         (LPARAM)&Data) != IDOK)
-        return;
+        return Told;
     CLeftovers Now(Removal);
     for (int i = 0; i < Leftovers.m_Found.GetSize(); i++)
     {
@@ -788,6 +793,7 @@ OfferLeftovers(const APP_REMOVAL &Removal)
     }
     if (!Kept.IsEmpty())
         MessageBoxW(NULL, AppsText(IDS_APPS_KEPT, Kept), Removal.Name, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    return Told;
 }
 
 /* Many uninstallers go on in a copy of themselves after the first process ends */
@@ -869,13 +875,16 @@ FollowRemoval(PVOID Parameter)
 
     if (WaitForEntry(*Removal))
     {
-        BOOL Ended;
+        BOOL Ended, Told = FALSE;
 
         AppsFolderNotify();
         Ended = WaitForEnd(*Removal);
         AppsFolderNotify();
         if (Ended && EntryIsGone(Removal->Id))
-            OfferLeftovers(*Removal);
+            Told = OfferLeftovers(*Removal);
+        /* The removal of a dropped program keeps what the user added or changed */
+        if (!Told && !StrCmpNIW((PCWSTR)Removal->Id + 2, L"LntGetAdd_", 10) && PathIsDirectoryW(Removal->Folder))
+            MessageBoxW(NULL, AppsText(IDS_APPS_STAYED, Removal->Folder), Removal->Name, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
     FreeRemoval(Removal);
     return 0;
