@@ -5,18 +5,42 @@
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
+#define WIN32_NO_STATUS
 #include <apitest.h>
 #include <stdio.h>
 #include <winsock2.h>
 #include <rpc.h>
 #include <rpcasync.h>
 #include <rpcdcep.h>
+#undef WIN32_NO_STATUS
+#include <ntstatus.h>
 
 #include "callinfo_s.h"
 
 #define TEST_TIMEOUT 20000
 
-static HANDLE Subscribed, Finished;
+/* What the thread does that gets the APC about the client */
+enum
+{
+    APC_LATE, /* it runs the APC long after the call */
+    APC_LOST, /* it ends without running the APC */
+    APC_REFUSED, /* it has ended before the client goes */
+    APC_MODES
+};
+
+typedef struct _APC_TARGET
+{
+    HANDLE Thread, Go;
+    BOOL Alertable;
+    LONG Delivered;
+    PRPC_ASYNC_STATE Argument;
+    RPC_ASYNC_EVENT Event;
+} APC_TARGET;
+
+static HANDLE Subscribed, Finished, RunDown;
+static APC_TARGET Target;
+static RPC_BINDING_HANDLE ApcBinding;
+static unsigned long ApcQueued;
 
 static void NeverCalled(PRPC_ASYNC_STATE Async, void *Context, RPC_ASYNC_EVENT Event)
 {
@@ -215,6 +239,84 @@ long s_WaitForDisconnect(handle_t Binding)
     return 0;
 }
 
+void __RPC_USER CLIENT_CONTEXT_rundown(CLIENT_CONTEXT Context)
+{
+    ok(Context == &Target, "context %p\n", Context);
+    SetEvent(RunDown);
+}
+
+long s_OpenContext(handle_t Binding, CLIENT_CONTEXT *Context)
+{
+    *Context = &Target;
+    return 0;
+}
+
+static void __RPC_USER CountApc(PRPC_ASYNC_STATE Async, void *Context, RPC_ASYNC_EVENT Event)
+{
+    Target.Argument = Async;
+    Target.Event = Event;
+    Target.Delivered++;
+}
+
+static DWORD WINAPI TargetThread(void *Context)
+{
+    WaitForSingleObject(Target.Go, INFINITE);
+    if (Target.Alertable)
+        SleepEx(TEST_TIMEOUT, TRUE);
+    return 0;
+}
+
+/* A client that is gone is reported at once to the subscription that follows */
+static BOOL WaitForClientExit(handle_t Binding)
+{
+    RPC_ASYNC_NOTIFICATION_INFO Info = { { 0 } };
+    unsigned long Queued = 0;
+    RPC_STATUS Status;
+    DWORD Wait;
+
+    Info.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Status = RpcServerSubscribeForNotification(Binding, RpcNotificationClientDisconnect, RpcNotificationTypeEvent, &Info);
+    ok(Status == RPC_S_OK, "RpcServerSubscribeForNotification returned %ld\n", Status);
+    SetEvent(Subscribed);
+    if (Status == RPC_S_OK)
+    {
+        Wait = WaitForSingleObject(Info.hEvent, TEST_TIMEOUT);
+        ok(Wait == WAIT_OBJECT_0, "the client is gone, but the wait returned %lu\n", Wait);
+        Status = RpcServerUnsubscribeForNotification(Binding, RpcNotificationClientDisconnect, &Queued);
+        ok(Status == RPC_S_OK && Queued == 1, "status %ld, %lu notifications\n", Status, Queued);
+    }
+    CloseHandle(Info.hEvent);
+    return Queued == 1;
+}
+
+long s_WaitForApc(handle_t Binding, long Mode)
+{
+    RPC_ASYNC_NOTIFICATION_INFO Info = { { 0 } };
+    RPC_STATUS Status;
+
+    ApcBinding = Binding;
+    ApcQueued = 0x5555;
+    if (WaitForClientExit(Binding))
+    {
+        if (Mode == APC_REFUSED)
+        {
+            SetEvent(Target.Go);
+            WaitForSingleObject(Target.Thread, INFINITE);
+        }
+        Info.APC.NotificationRoutine = CountApc;
+        Info.APC.hThread = Target.Thread;
+        Status = RpcServerSubscribeForNotification(Binding, RpcNotificationClientDisconnect, RpcNotificationTypeApc, &Info);
+        ok(Status == RPC_S_OK, "mode %ld: RpcServerSubscribeForNotification returned %ld\n", Mode, Status);
+        if (Status == RPC_S_OK)
+        {
+            Status = RpcServerUnsubscribeForNotification(Binding, RpcNotificationClientDisconnect, &ApcQueued);
+            ok(Status == RPC_S_OK, "mode %ld: RpcServerUnsubscribeForNotification returned %ld\n", Mode, Status);
+        }
+    }
+    SetEvent(Finished);
+    return 0;
+}
+
 static RPC_STATUS CreateLocalBinding(PCWSTR Endpoint, RPC_BINDING_HANDLE *Binding)
 {
     RPC_BINDING_HANDLE_TEMPLATE_V1_W Template = { 1 };
@@ -243,8 +345,9 @@ static void CallInspect(RPC_BINDING_HANDLE Binding, long Transport, long Tcp)
 }
 
 /* Runs in another process, which is terminated during the call. */
-static void RunClient(PCSTR Endpoint)
+static void RunClient(PCSTR Endpoint, PCSTR Mode)
 {
+    CLIENT_CONTEXT Context = NULL;
     RPC_BINDING_HANDLE Binding = NULL;
     WCHAR EndpointW[64];
     RPC_STATUS Status;
@@ -258,7 +361,15 @@ static void RunClient(PCSTR Endpoint)
     ok(Status == RPC_S_OK, "RpcBindingBind returned %ld\n", Status);
     RpcTryExcept
     {
-        WaitForDisconnect(Binding);
+        if (Mode)
+        {
+            OpenContext(Binding, &Context);
+            WaitForApc(Binding, atoi(Mode));
+        }
+        else
+        {
+            WaitForDisconnect(Binding);
+        }
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -296,6 +407,32 @@ static void TestTemplates(void)
     RpcBindingFree(&Binding);
 }
 
+/* Without an endpoint only RpcBindingBind may look for a server */
+static void TestUnbound(void)
+{
+    RPC_BINDING_HANDLE Binding = NULL;
+    RPC_STATUS Status;
+    ULONG Code = RPC_S_OK;
+
+    Status = CreateLocalBinding(NULL, &Binding);
+    ok(Status == RPC_S_OK, "RpcBindingCreateW returned %ld\n", Status);
+    if (Status != RPC_S_OK)
+        return;
+    RpcTryExcept
+    {
+        Inspect(Binding, TRANSPORT_TYPE_LPC, FALSE);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Code = RpcExceptionCode();
+    }
+    RpcEndExcept;
+    ok(Code != RPC_S_OK && Code != EXCEPTION_ACCESS_VIOLATION, "a handle that was never bound: 0x%lx\n", Code);
+    if (is_reactos())
+        ok(Code == RPC_S_INVALID_BINDING, "a handle that was never bound: 0x%lx\n", Code);
+    RpcBindingFree(&Binding);
+}
+
 static void TestMutex(void)
 {
     I_RPC_MUTEX Mutex = NULL;
@@ -308,7 +445,8 @@ static void TestMutex(void)
     I_RpcDeleteMutex(Mutex);
 }
 
-static void TestDisconnect(PCWSTR Endpoint)
+/* Returns TRUE when the server routine has seen the end of the client */
+static BOOL RunDisconnect(PCWSTR Endpoint, PCSTR Mode)
 {
     PROCESS_INFORMATION Process;
     STARTUPINFOA Startup = { sizeof(Startup) };
@@ -318,12 +456,14 @@ static void TestDisconnect(PCWSTR Endpoint)
     DWORD Wait;
     BOOL Ret;
 
+    ResetEvent(Subscribed);
+    ResetEvent(Finished);
     winetest_get_mainargs(&Arguments);
-    snprintf(Command, sizeof(Command), "\"%s\" CallInfo %ls", Arguments[0], Endpoint);
+    snprintf(Command, sizeof(Command), "\"%s\" CallInfo %ls %s", Arguments[0], Endpoint, Mode);
     Ret = CreateProcessA(NULL, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process);
     ok(Ret, "CreateProcessA failed: %lu\n", GetLastError());
     if (!Ret)
-        return;
+        return FALSE;
 
     Handles[0] = Subscribed;
     Handles[1] = Process.hProcess;
@@ -337,6 +477,60 @@ static void TestDisconnect(PCWSTR Endpoint)
     }
     CloseHandle(Process.hThread);
     CloseHandle(Process.hProcess);
+    return Wait == WAIT_OBJECT_0;
+}
+
+/* The server may wait for every notification that was reported to it, also after its call. */
+static void TestApc(PCWSTR Endpoint, long Mode)
+{
+    char ModeText[16];
+    DWORD Wait;
+
+    memset(&Target, 0, sizeof(Target));
+    Target.Alertable = Mode == APC_LATE;
+    Target.Go = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Target.Thread = CreateThread(NULL, 0, TargetThread, NULL, 0, NULL);
+    ok(Target.Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    if (!Target.Thread)
+    {
+        CloseHandle(Target.Go);
+        return;
+    }
+
+    ResetEvent(RunDown);
+    snprintf(ModeText, sizeof(ModeText), "%ld", Mode);
+    if (RunDisconnect(Endpoint, ModeText))
+    {
+        /* The APC still waits for its thread. It must not keep the contexts of the client. */
+        Wait = WaitForSingleObject(RunDown, TEST_TIMEOUT);
+        ok(Wait == WAIT_OBJECT_0, "mode %ld: the context was not run down: %lu\n", Mode, Wait);
+        ok(Target.Delivered == 0, "mode %ld: the thread did not wait, but got %ld\n", Mode, Target.Delivered);
+        SetEvent(Target.Go);
+        WaitForSingleObject(Target.Thread, INFINITE);
+
+        if (is_reactos())
+            ok(ApcQueued == (Mode != APC_REFUSED), "mode %ld: %lu notifications\n", Mode, ApcQueued);
+        if (Mode == APC_LATE)
+        {
+            ok(Target.Delivered == (LONG)ApcQueued, "%ld of %lu notifications came\n", Target.Delivered, ApcQueued);
+            if (Target.Delivered)
+            {
+                ok(Target.Argument == (PRPC_ASYNC_STATE)ApcBinding, "argument %p, expected %p\n", Target.Argument, ApcBinding);
+                ok(Target.Event == RpcClientDisconnect, "event %d\n", Target.Event);
+            }
+        }
+        else
+        {
+            ok(Target.Delivered == 0, "mode %ld: %ld notifications came\n", Mode, Target.Delivered);
+        }
+    }
+    else
+    {
+        SetEvent(Target.Go);
+        WaitForSingleObject(Target.Thread, INFINITE);
+    }
+    CloseHandle(Target.Thread);
+    CloseHandle(Target.Go);
 }
 
 START_TEST(CallInfo)
@@ -348,10 +542,13 @@ START_TEST(CallInfo)
     unsigned int Value;
     ULONG Code;
     char **Arguments;
+    long Mode;
+    int Count;
 
-    if (winetest_get_mainargs(&Arguments) > 2)
+    Count = winetest_get_mainargs(&Arguments);
+    if (Count > 2)
     {
-        RunClient(Arguments[2]);
+        RunClient(Arguments[2], Count > 3 ? Arguments[3] : NULL);
         return;
     }
 
@@ -361,9 +558,11 @@ START_TEST(CallInfo)
     ok(Status == RPC_S_NO_CALL_ACTIVE, "no call: %ld\n", Status);
     TestMutex();
     TestTemplates();
+    TestUnbound();
 
     Subscribed = CreateEventW(NULL, TRUE, FALSE, NULL);
     Finished = CreateEventW(NULL, TRUE, FALSE, NULL);
+    RunDown = CreateEventW(NULL, TRUE, FALSE, NULL);
     swprintf(Endpoint, ARRAYSIZE(Endpoint), L"LiberNTCallInfo%lu", GetCurrentProcessId());
     Status = RpcServerUseProtseqEpW((RPC_WSTR)L"ncalrpc", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_WSTR)Endpoint, NULL);
     ok(Status == RPC_S_OK, "ncalrpc: %ld\n", Status);
@@ -404,7 +603,9 @@ START_TEST(CallInfo)
             Code = RpcExceptionCode();
         }
         RpcEndExcept;
-        ok(Code != RPC_S_OK, "an unbound handle made a call\n");
+        ok(Code != RPC_S_OK && Code != EXCEPTION_ACCESS_VIOLATION, "a call with an unbound handle: 0x%lx\n", Code);
+        if (is_reactos())
+            ok(Code == RPC_S_INVALID_BINDING, "a call with an unbound handle: 0x%lx\n", Code);
         Status = RpcBindingBind(NULL, Binding, CallInfo_v1_0_c_ifspec);
         ok(Status == RPC_S_OK, "the second RpcBindingBind returned %ld\n", Status);
         CallInspect(Binding, TRANSPORT_TYPE_LPC, FALSE);
@@ -423,7 +624,9 @@ START_TEST(CallInfo)
         RpcBindingFree(&Binding);
     }
 
-    TestDisconnect(Endpoint);
+    RunDisconnect(Endpoint, "");
+    for (Mode = 0; Mode < APC_MODES; Mode++)
+        TestApc(Endpoint, Mode);
 
     Status = RpcMgmtStopServerListening(NULL);
     ok(Status == RPC_S_OK, "RpcMgmtStopServerListening returned %ld\n", Status);
@@ -433,4 +636,5 @@ START_TEST(CallInfo)
     ok(Status == RPC_S_OK, "RpcServerUnregisterIf returned %ld\n", Status);
     CloseHandle(Subscribed);
     CloseHandle(Finished);
+    CloseHandle(RunDown);
 }
