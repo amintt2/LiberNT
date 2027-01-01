@@ -139,6 +139,29 @@ BOOL WINAPI SystemTimeToFileTime(const SYSTEMTIME *Time, FILETIME *File)
     return TRUE;
 }
 
+/* What Windows 11 (build 26300) cannot decode: it reports the size 0, without and with a buffer */
+static const ENCODED_ITEM Undecodable[] =
+{
+    { "certificate without items", X509_CERT, 2, CRYPT_E_ASN1_CORRUPT, { 0x30, 0x00 } },
+    { "certificate with only the content", X509_CERT, 4, CRYPT_E_ASN1_EOD, { 0x30, 0x02, 0x30, 0x00 } },
+    { "certificate without signature", X509_CERT, 11, CRYPT_E_ASN1_EOD,
+      { 0x30, 0x09, 0x30, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04 } },
+    { "content without notAfter", X509_CERT_TO_BE_SIGNED, 45, CRYPT_E_ASN1_CORRUPT,
+      { 0x30, 0x2b, 0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x30, 0x00, 0x30, 0x0f, 0x17, 0x0d,
+        '2', '6', '0', '1', '0', '1', '0', '0', '0', '0', '0', '0', 'Z', 0x30, 0x00,
+        0x30, 0x0a, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x03, 0x01, 0x00 } },
+    { "content without times", X509_CERT_TO_BE_SIGNED, 30, CRYPT_E_ASN1_CORRUPT,
+      { 0x30, 0x1c, 0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x30, 0x00, 0x30, 0x00, 0x30, 0x00,
+        0x30, 0x0a, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x03, 0x01, 0x00 } },
+    { "content without items", X509_CERT_TO_BE_SIGNED, 2, CRYPT_E_ASN1_EOD, { 0x30, 0x00 } },
+    { "revocation list without thisUpdate", X509_CERT_CRL_TO_BE_SIGNED, 11, CRYPT_E_ASN1_CORRUPT,
+      { 0x30, 0x09, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x30, 0x00 } },
+    { "revocation list with only a time", X509_CERT_CRL_TO_BE_SIGNED, 17, CRYPT_E_ASN1_BADTAG,
+      { 0x30, 0x0f, 0x17, 0x0d, '2', '6', '0', '1', '0', '1', '0', '0', '0', '0', '0', '0', 'Z' } },
+    { "algorithm without items", X509_ALGORITHM_IDENTIFIER, 2, CRYPT_E_ASN1_EOD, { 0x30, 0x00 } },
+    { "content info without items", PKCS_CONTENT_INFO, 2, CRYPT_E_ASN1_EOD, { 0x30, 0x00 } },
+};
+
 static DWORD
 Decode(const ENCODED_ITEM *Item, DWORD Size)
 {
@@ -165,7 +188,9 @@ Decode(const ENCODED_ITEM *Item, DWORD Size)
 int main(void)
 {
     const ENCODED_ITEM *Item;
-    DWORD Size, Error;
+    DWORD Size, Error, Needed, WithBuffer;
+    DECLSPEC_ALIGN(16) BYTE Output[1024];
+    BOOL Result;
     ULONG i;
 
     for (i = 0; i < ARRAY_SIZE(Invalid); i++)
@@ -174,6 +199,22 @@ int main(void)
         Error = Decode(Item, Item->Size);
         HOST_CHECK_MSG(Error == Item->Error, "%s: error %08x, expected %08x", Item->Name, (unsigned)Error,
                        (unsigned)Item->Error);
+    }
+
+    for (i = 0; i < ARRAY_SIZE(Undecodable); i++)
+    {
+        Item = &Undecodable[i];
+        for (WithBuffer = 0; WithBuffer < 2; WithBuffer++)
+        {
+            Needed = sizeof(Output);
+            SetLastError(ERROR_SUCCESS);
+            Result = CryptDecodeObjectEx(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, Item->Type, Item->Data, Item->Size, 0,
+                                         NULL, WithBuffer ? Output : NULL, &Needed);
+            Error = GetLastError();
+            HOST_CHECK_MSG(!Result && Error == Item->Error, "%s, buffer %u: result %d, error %08x, expected %08x", Item->Name,
+                           (unsigned)WithBuffer, Result, (unsigned)Error, (unsigned)Item->Error);
+            HOST_CHECK_MSG(Needed == 0, "%s, buffer %u: size %u", Item->Name, (unsigned)WithBuffer, (unsigned)Needed);
+        }
     }
 
     for (i = 0; i < ARRAY_SIZE(Valid); i++)

@@ -7677,8 +7677,22 @@ BOOL WINAPI CryptDecodeObjectEx(DWORD dwCertEncodingType, LPCSTR lpszStructType,
          &hFunc);
     }
     if (decodeFunc)
+    {
         ret = decodeFunc(dwCertEncodingType, lpszStructType, pbEncoded,
          cbEncoded, dwFlags, pDecodePara, pvStructInfo, pcbStructInfo);
+#ifdef __LIBERNT__
+        /* Windows reports no size for data that it cannot decode, also with a
+         * buffer. A decoder of a registered DLL answers for itself. */
+        if (!ret && !hFunc && pcbStructInfo)
+        {
+            DWORD error = GetLastError();
+
+            if (error == CRYPT_E_ASN1_EOD || error == CRYPT_E_ASN1_CORRUPT ||
+             error == CRYPT_E_ASN1_BADTAG)
+                *pcbStructInfo = 0;
+        }
+#endif
+    }
     else
     {
         CryptDecodeObjectFunc pCryptDecodeObject =

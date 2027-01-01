@@ -101,6 +101,29 @@ static const ENCODED_ITEM Invalid[] =
     { "sequence without an end", PKCS_CONTENT_INFO, 6, CRYPT_E_ASN1_EOD, { 0x30, 0x80, 0x06, 0x02, 0x2a, 0x03 } },
 };
 
+/* What Windows 11 (build 26300) cannot decode: it reports the size 0, without and with a buffer */
+static const ENCODED_ITEM Undecodable[] =
+{
+    { "certificate without items", X509_CERT, 2, CRYPT_E_ASN1_CORRUPT, { 0x30, 0x00 } },
+    { "certificate with only the content", X509_CERT, 4, CRYPT_E_ASN1_EOD, { 0x30, 0x02, 0x30, 0x00 } },
+    { "certificate without signature", X509_CERT, 11, CRYPT_E_ASN1_EOD,
+      { 0x30, 0x09, 0x30, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04 } },
+    { "content without notAfter", X509_CERT_TO_BE_SIGNED, 45, CRYPT_E_ASN1_CORRUPT,
+      { 0x30, 0x2b, 0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x30, 0x00, 0x30, 0x0f, 0x17, 0x0d,
+        '2', '6', '0', '1', '0', '1', '0', '0', '0', '0', '0', '0', 'Z', 0x30, 0x00,
+        0x30, 0x0a, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x03, 0x01, 0x00 } },
+    { "content without times", X509_CERT_TO_BE_SIGNED, 30, CRYPT_E_ASN1_CORRUPT,
+      { 0x30, 0x1c, 0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x30, 0x00, 0x30, 0x00, 0x30, 0x00,
+        0x30, 0x0a, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x03, 0x01, 0x00 } },
+    { "content without items", X509_CERT_TO_BE_SIGNED, 2, CRYPT_E_ASN1_EOD, { 0x30, 0x00 } },
+    { "revocation list without thisUpdate", X509_CERT_CRL_TO_BE_SIGNED, 11, CRYPT_E_ASN1_CORRUPT,
+      { 0x30, 0x09, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x30, 0x00 } },
+    { "revocation list with only a time", X509_CERT_CRL_TO_BE_SIGNED, 17, CRYPT_E_ASN1_BADTAG,
+      { 0x30, 0x0f, 0x17, 0x0d, '2', '6', '0', '1', '0', '1', '0', '0', '0', '0', '0', '0', 'Z' } },
+    { "algorithm without items", X509_ALGORITHM_IDENTIFIER, 2, CRYPT_E_ASN1_EOD, { 0x30, 0x00 } },
+    { "content info without items", PKCS_CONTENT_INFO, 2, CRYPT_E_ASN1_EOD, { 0x30, 0x00 } },
+};
+
 static DWORD
 Decode(const ENCODED_ITEM *Item, DWORD Size, BYTE *End)
 {
@@ -120,7 +143,9 @@ Decode(const ENCODED_ITEM *Item, DWORD Size, BYTE *End)
 START_TEST(CutItems)
 {
     const ENCODED_ITEM *Item;
-    DWORD Size, Error;
+    DWORD Size, Error, Needed, WithBuffer;
+    DECLSPEC_ALIGN(16) BYTE Output[1024];
+    BOOL Result;
     SYSTEM_INFO Info;
     BYTE *Pages, *End;
     ULONG i;
@@ -139,6 +164,22 @@ START_TEST(CutItems)
         Item = &Invalid[i];
         Error = Decode(Item, Item->Size, End);
         ok(Error == Item->Error, "%s: error 0x%lx, expected 0x%lx\n", Item->Name, Error, Item->Error);
+    }
+
+    for (i = 0; i < RTL_NUMBER_OF(Undecodable); i++)
+    {
+        Item = &Undecodable[i];
+        for (WithBuffer = 0; WithBuffer < 2; WithBuffer++)
+        {
+            Needed = sizeof(Output);
+            SetLastError(ERROR_SUCCESS);
+            Result = CryptDecodeObjectEx(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, Item->Type, Item->Data, Item->Size, 0,
+                                         NULL, WithBuffer ? Output : NULL, &Needed);
+            Error = GetLastError();
+            ok(!Result && Error == Item->Error, "%s, buffer %lu: result %d, error 0x%lx, expected 0x%lx\n", Item->Name,
+               WithBuffer, Result, Error, Item->Error);
+            ok(Needed == 0, "%s, buffer %lu: size %lu\n", Item->Name, WithBuffer, Needed);
+        }
     }
 
     for (i = 0; i < RTL_NUMBER_OF(Valid); i++)
