@@ -9,6 +9,7 @@ set(IDL_FLAGS ${OLD_IDL_FLAGS})
 
 list(APPEND SOURCE
     AsyncCall.c
+    AuthTrailer.c
     BindContexts.c
     CertPrincipal.c
     ClientLocal.c
