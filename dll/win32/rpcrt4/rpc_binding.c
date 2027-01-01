@@ -329,6 +329,9 @@ RPC_STATUS RPCRT4_ReleaseBinding(RpcBinding* Binding)
   free(Binding->CookieAuth);
   if (Binding->AuthInfo) RpcAuthInfo_Release(Binding->AuthInfo);
   if (Binding->QOS) RpcQualityOfService_Release(Binding->QOS);
+#ifdef __LIBERNT__
+  I_RpcFree(Binding->call_async);
+#endif
   free(Binding);
   return RPC_S_OK;
 }
@@ -2276,6 +2279,10 @@ RPC_STATUS WINAPI I_RpcBindingInqLocalClientPID(RPC_BINDING_HANDLE ClientBinding
         return RPC_S_NO_CALL_ACTIVE;
 
     connection = binding->FromConn;
+#ifdef __LIBERNT__
+    if (!connection) /* the call is over */
+        return RPC_S_INVALID_BINDING;
+#endif
     if (!connection->ops->inquire_client_pid)
         return RPC_S_INVALID_BINDING;
 

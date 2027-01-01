@@ -196,7 +196,7 @@ typedef struct _RpcBinding
   BOOL call;
   BOOL call_ended; /* guarded by the lock of the notifications */
   const RPC_SYNTAX_IDENTIFIER *Interface; /* of the call, belongs to FromConn: a connection can have several */
-  RPC_ASYNC_STATE *call_async; /* set before the manager routine of an asynchronous call runs */
+  RPC_ASYNC_STATE *call_async; /* set before the manager routine of an asynchronous call runs, freed with the binding */
 #endif
 } RpcBinding;
 

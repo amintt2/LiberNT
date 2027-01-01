@@ -2493,6 +2493,10 @@ static RPC_STATUS finish_async_server_call(RPC_ASYNC_STATE *pAsync, RPC_STATUS f
     stub_do_args(pStubMsg, data->pHandleFormat, STUBLESS_FREE, data->number_of_params);
     RPCRT4_LeaveDeferredCall(data->deferred_call, previous);
 
+#ifdef __LIBERNT__
+    /* The binding of the call frees the state: a notification on its way may still need it */
+    pAsync->StubInfo = NULL;
+#endif
     status = RPCRT4_AnswerDeferredCall(data->deferred_call, pStubMsg->RpcMsg, fault);
 
     /* FIXME: the correlation package and the full pointer tables are not freed */
@@ -2503,7 +2507,9 @@ static RPC_STATUS finish_async_server_call(RPC_ASYNC_STATE *pAsync, RPC_STATUS f
     I_RpcFree(pStubMsg->RpcMsg->Buffer);
     free(pStubMsg->StackTop);
     I_RpcFree(data);
+#ifndef __LIBERNT__
     I_RpcFree(pAsync);
+#endif
     return status;
 }
 
