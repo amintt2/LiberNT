@@ -56,4 +56,5 @@ BEGIN
     IDS_LOGONUI_EMERGENCY_TEXT "حدد موافق لإعادة التشغيل فورًا. سيتم فقد أي شيء لم تحفظه. استخدم هذا كملاذ أخير فقط."
     IDS_LOGONUI_SIGN_IN "تسجيل الدخول"
     IDS_LOGONUI_DATE_FORMAT "dddd، d MMMM"
+    IDS_LOGONUI_POWER "خيارات الطاقة"
 END

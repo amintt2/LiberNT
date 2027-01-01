@@ -24,11 +24,15 @@ extern "C" {
 #define LOGONUI_CLOCK_MS        500
 #define LOGONUI_CONFIRM_MS      1600
 #define WM_LOGONUI_DONE         (WM_APP + 0x40)
+#define WM_LOGONUI_FOCUS        (WM_APP + 0x41)
 #define LOGONUI_MAX_USERS       6
 #define LOGONUI_MAX_OPTIONS     4
 #define LOGONUI_TEXT            256
 #define LOGONUI_ACCENT          RGB(0, 103, 192)
 #define LOGONUI_ACCENT_HOT      RGB(0, 120, 215)
+#define LOGONUI_FIELD           RGB(32, 32, 38)
+#define LOGONUI_FIELD_TEXT      RGB(255, 255, 255)
+#define LOGONUI_FIELD_CUE       RGB(200, 200, 206)
 #define LOGONUI_PASSWORD_CHAR   0x2022
 #define LOGONUI_CUE_PROP        L"LiberNTLogonCue"
 #define LOGONUI_COVER_CLASS     L"LiberNTLogonCover"
@@ -48,9 +52,8 @@ enum class Anim
 {
     None,
     Enter,
-    Dismiss,
-    Shake,
-    Leave
+    Fade,
+    Shake
 };
 
 enum class Job
@@ -108,6 +111,14 @@ struct LogonJob
     INT Action;
 };
 
+/* What was typed on the notice, for the dialog that Winlogon opens to check it */
+struct LogonHandover
+{
+    BOOL OtherUser;
+    WCHAR User[LOGONUI_TEXT];
+    WCHAR Password[LOGONUI_TEXT];
+};
+
 struct PowerChoice
 {
     UINT Text;
@@ -127,10 +138,12 @@ static const PowerChoice PowerChoices[] =
 static Backdrop g_Backdrops[2];
 static ULONG_PTR g_GdiplusToken;
 static WNDPROC g_EditProc;
+static WNDPROC g_ButtonProc;
 static HWND g_Cover;
 static BOOL g_LogonUiShown = FALSE;
 static HBITMAP g_CoverBitmap;
 static HWND g_LockWindow;
+static LogonHandover *g_Handover;
 
 static HBITMAP
 CreateDib(int Width, int Height, UINT32 **Bits)
@@ -181,6 +194,16 @@ CoverWindowProc(HWND Window, UINT Message, WPARAM wParam, LPARAM lParam)
     }
 
     return DefWindowProcW(Window, Message, wParam, lParam);
+}
+
+static void
+DiscardHandover()
+{
+    if (!g_Handover)
+        return;
+    SecureZeroMemory(g_Handover, sizeof(*g_Handover));
+    HeapFree(GetProcessHeap(), 0, g_Handover);
+    g_Handover = NULL;
 }
 
 static float
@@ -523,24 +546,42 @@ LoadText(UINT Id, PWSTR Buffer, int Chars)
 }
 
 static void
-FillRound(Gdiplus::Graphics &Graphics, const RECT &Rect, float Radius, BYTE Alpha, COLORREF Color)
+AddRound(Gdiplus::GraphicsPath &Path, const RECT &Rect, float Radius)
 {
-    Gdiplus::GraphicsPath Path(Gdiplus::FillModeAlternate);
     Gdiplus::REAL d = Radius * 2, l = (Gdiplus::REAL)Rect.left, t = (Gdiplus::REAL)Rect.top;
     Gdiplus::REAL r = (Gdiplus::REAL)Rect.right, b = (Gdiplus::REAL)Rect.bottom;
-    Gdiplus::SolidBrush Brush(Gdiplus::Color(Alpha, GetRValue(Color), GetGValue(Color), GetBValue(Color)));
 
-    if (d <= 0)
-    {
-        Graphics.FillRectangle(&Brush, l, t, r - l, b - t);
-        return;
-    }
     Path.AddArc(l, t, d, d, 180, 90);
     Path.AddArc(r - d, t, d, d, 270, 90);
     Path.AddArc(r - d, b - d, d, d, 0, 90);
     Path.AddArc(l, b - d, d, d, 90, 90);
     Path.CloseFigure();
+}
+
+static void
+FillRound(Gdiplus::Graphics &Graphics, const RECT &Rect, float Radius, BYTE Alpha, COLORREF Color)
+{
+    Gdiplus::GraphicsPath Path(Gdiplus::FillModeAlternate);
+    Gdiplus::SolidBrush Brush(Gdiplus::Color(Alpha, GetRValue(Color), GetGValue(Color), GetBValue(Color)));
+
+    if (Radius <= 0)
+    {
+        Graphics.FillRectangle(&Brush, (Gdiplus::REAL)Rect.left, (Gdiplus::REAL)Rect.top,
+                               (Gdiplus::REAL)(Rect.right - Rect.left), (Gdiplus::REAL)(Rect.bottom - Rect.top));
+        return;
+    }
+    AddRound(Path, Rect, Radius);
     Graphics.FillPath(&Brush, &Path);
+}
+
+static void
+DrawRound(Gdiplus::Graphics &Graphics, const RECT &Rect, float Radius, float Thickness, COLORREF Color)
+{
+    Gdiplus::GraphicsPath Path(Gdiplus::FillModeAlternate);
+    Gdiplus::Pen Pen(Gdiplus::Color(255, GetRValue(Color), GetGValue(Color), GetBValue(Color)), Thickness);
+
+    AddRound(Path, Rect, Radius);
+    Graphics.DrawPath(&Pen, &Path);
 }
 
 static void
@@ -585,16 +626,20 @@ TextHeight(HDC Dc, HFONT Font, PCWSTR String, int Width, UINT Flags)
 static LRESULT CALLBACK
 CueEditProc(HWND Window, UINT Message, WPARAM wParam, LPARAM lParam)
 {
-    LRESULT Result = CallWindowProcW(g_EditProc, Window, Message, wParam, lParam);
+    LRESULT Result;
     PCWSTR Cue;
 
+    if (Message == WM_KEYDOWN && (wParam == VK_UP || wParam == VK_DOWN))
+        return SendMessageW(GetParent(Window), Message, wParam, lParam);
+
+    Result = CallWindowProcW(g_EditProc, Window, Message, wParam, lParam);
     if (Message == WM_PAINT && GetWindowTextLengthW(Window) == 0 && (Cue = (PCWSTR)GetPropW(Window, LOGONUI_CUE_PROP)))
     {
         HDC Dc = GetDC(Window);
         RECT Rect;
 
         SendMessageW(Window, EM_GETRECT, 0, (LPARAM)&Rect);
-        Text(Dc, (HFONT)SendMessageW(Window, WM_GETFONT, 0, 0), Cue, Rect, DT_SINGLELINE | DT_LEFT, RGB(112, 112, 112));
+        Text(Dc, (HFONT)SendMessageW(Window, WM_GETFONT, 0, 0), Cue, Rect, DT_SINGLELINE | DT_LEFT, LOGONUI_FIELD_CUE);
         ReleaseDC(Window, Dc);
     }
     else if (Message == WM_SETFOCUS || Message == WM_KILLFOCUS)
@@ -606,6 +651,28 @@ CueEditProc(HWND Window, UINT Message, WPARAM wParam, LPARAM lParam)
         RemovePropW(Window, LOGONUI_CUE_PROP);
     }
     return Result;
+}
+
+/* The screen draws the buttons. These windows carry the name, the role and the keyboard focus for them. */
+static LRESULT CALLBACK
+ControlProc(HWND Window, UINT Message, WPARAM wParam, LPARAM lParam)
+{
+    switch (Message)
+    {
+        case WM_GETDLGCODE:
+            return DLGC_BUTTON | DLGC_WANTARROWS;
+
+        case WM_KEYDOWN:
+            if (wParam != VK_SPACE)
+                return SendMessageW(GetParent(Window), Message, wParam, lParam);
+            break;
+
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+            SendMessageW(GetParent(Window), WM_LOGONUI_FOCUS, 0, 0);
+            break;
+    }
+    return CallWindowProcW(g_ButtonProc, Window, Message, wParam, lParam);
 }
 
 static DWORD WINAPI
@@ -620,6 +687,7 @@ public:
     Page Current = Page::Lock;
     BOOL ExpiredFlow = FALSE;
     BOOL Dismissed = FALSE;
+    BOOL Engaged = FALSE;
     BOOL Completed = FALSE;
     INT CompletedAction = WLX_SAS_ACTION_NONE;
     WCHAR ExpiredUser[UNLEN + 1] = L"";
@@ -655,6 +723,9 @@ public:
     HWND OldEdit = NULL;
     HWND NewEdit = NULL;
     HWND ConfirmEdit = NULL;
+    HWND EditLabels[5] = {};
+    HWND Status = NULL;
+    BOOL ShowFocus = FALSE;
     WCHAR Users[LOGONUI_MAX_USERS][UNLEN + 1] = {};
     BOOL NoPassword[LOGONUI_MAX_USERS] = {};
     int UserCount = 0;
@@ -700,6 +771,11 @@ public:
         return Mode == LogonUiLockedNotice || Mode == LogonUiUnlock || Mode == LogonUiOptions;
     }
 
+    BOOL Notice() const
+    {
+        return Mode == LogonUiNotice || Mode == LogonUiLockedNotice;
+    }
+
     BOOL OtherUser() const
     {
         return Selected >= UserCount;
@@ -712,7 +788,7 @@ public:
 
     PCWSTR SelectedName() const
     {
-        if (Mode == LogonUiUnlock && !OtherUser())
+        if (Locked() && !OtherUser())
             return Context->UserName;
         return OtherUser() ? L"" : Users[Selected];
     }
@@ -723,9 +799,311 @@ public:
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, Face);
     }
 
+    /* An empty region hides a window from the picture and the mouse, not from the keyboard or a screen reader */
+    HWND MakeHidden(PCWSTR Class, PCWSTR Text, DWORD Style, int Id)
+    {
+        HWND Child = CreateWindowExW(0, Class, Text, WS_CHILD | Style, 0, 0, 10, 10, Window, (HMENU)(INT_PTR)Id,
+                                     hDllInstance, NULL);
+        HRGN Nothing;
+
+        if (!Child)
+            return NULL;
+        Nothing = CreateRectRgn(0, 0, 0, 0);
+        if (!Nothing || !SetWindowRgn(Child, Nothing, FALSE))
+        {
+            if (Nothing)
+                DeleteObject(Nothing);
+            DestroyWindow(Child);
+            return NULL;
+        }
+        return Child;
+    }
+
+    void MakeControl(int Target)
+    {
+        BOOL User = Target >= HitUser && Target < HitOption;
+        HWND Button = MakeHidden(L"BUTTON", L"", (User ? BS_RADIOBUTTON : BS_PUSHBUTTON | WS_TABSTOP),
+                                 IDC_LOGONUI_CONTROL + Target);
+
+        if (!Button)
+            return;
+        if (!g_ButtonProc)
+            g_ButtonProc = (WNDPROC)GetWindowLongPtrW(Button, GWLP_WNDPROC);
+        SetWindowLongPtrW(Button, GWLP_WNDPROC, (LONG_PTR)ControlProc);
+    }
+
+    /* Tab goes through them in this order, after the fields */
+    void MakeControls()
+    {
+        int i;
+
+        MakeControl(HitSubmit);
+        for (i = 0; i < OptionCount; i++)
+            MakeControl(HitOption + i);
+        MakeControl(HitOk);
+        MakeControl(HitEmergency);
+        MakeControl(HitCancel);
+        for (i = 0; UserCount && i <= UserCount; i++)
+            MakeControl(HitUser + i);
+        MakeControl(HitPower);
+        Status = MakeHidden(L"STATIC", L"", SS_NOPREFIX, IDC_LOGONUI_STATUS);
+    }
+
+    BOOL HasTarget(int Target) const
+    {
+        BOOL Option = Target >= HitOption && Target < HitOption + OptionCount;
+
+        if (Busy || Completed)
+            return FALSE;
+        switch (Current)
+        {
+            case Page::Lock:
+                return Target == HitPower && CanPowerOff && !Dismissed;
+            case Page::SignIn:
+                return Target == HitSubmit || (Target == HitPower && CanPowerOff) ||
+                       (UserCount && Target >= HitUser && Target <= HitUser + UserCount);
+            case Page::Password:
+                return Target == HitSubmit;
+            case Page::Options:
+                return Option || Target == HitCancel || (Target == HitPower && CanPowerOff);
+            case Page::Power:
+                return Option || Target == HitCancel;
+            case Page::Emergency:
+                return Target == HitEmergency || Target == HitCancel;
+            case Page::Legal:
+                return Target == HitOk;
+        }
+        return FALSE;
+    }
+
+    const RECT &TargetRect(int Target) const
+    {
+        if (Target >= HitOption)
+            return OptionRows[Target - HitOption];
+        if (Target >= HitUser)
+            return UserItems[Target - HitUser];
+        if (Target == HitSubmit)
+            return Submit;
+        if (Target == HitCancel)
+            return Cancel;
+        return Target == HitPower ? Power : Ok;
+    }
+
+    void TargetName(int Target, PWSTR Name, int Chars) const
+    {
+        UINT Id = IDS_LOGONUI_OK;
+
+        if (Target >= HitOption)
+            Id = OptionText(Target - HitOption);
+        else if (Target >= HitUser && Target - HitUser < UserCount)
+        {
+            StringCchCopyW(Name, Chars, Users[Target - HitUser]);
+            return;
+        }
+        else if (Target >= HitUser)
+            Id = IDS_LOGONUI_OTHER_USER;
+        else if (Target == HitSubmit)
+            Id = Current == Page::Password ? IDS_LOGONUI_CHANGE_PASSWORD : IDS_LOGONUI_SIGN_IN;
+        else if (Target == HitCancel)
+            Id = IDS_LOGONUI_CANCEL;
+        else if (Target == HitPower)
+            Id = IDS_LOGONUI_POWER;
+        LoadText(Id, Name, Chars);
+    }
+
+    UINT OptionText(int Index) const
+    {
+        static const UINT Labels[] = {IDS_LOGONUI_LOCK, IDS_LOGONUI_SIGN_OUT, IDS_LOGONUI_CHANGE_PASSWORD,
+                                      IDS_LOGONUI_TASK_MANAGER};
+
+        return Mode == LogonUiPower ? PowerChoices[PowerRows[Index]].Text : Labels[Options[Index]];
+    }
+
+    HWND FirstControl() const
+    {
+        return GetWindow(Window, GW_CHILD);
+    }
+
+    static int ControlTarget(HWND Control)
+    {
+        int Id = Control ? GetDlgCtrlID(Control) : 0;
+
+        return Id > IDC_LOGONUI_CONTROL && Id <= IDC_LOGONUI_CONTROL + HitOption + (int)_countof(PowerChoices) ?
+               Id - IDC_LOGONUI_CONTROL : HitNone;
+    }
+
+    int FocusedTarget() const
+    {
+        HWND Focused = GetFocus();
+
+        return Focused && GetParent(Focused) == Window ? ControlTarget(Focused) : HitNone;
+    }
+
+    BOOL FocusTarget(int Target)
+    {
+        HWND Control = GetDlgItem(Window, IDC_LOGONUI_CONTROL + Target);
+
+        if (Target == HitNone || !Control || !IsWindowVisible(Control))
+            return FALSE;
+        SetFocus(Control);
+        return TRUE;
+    }
+
+    void PlaceControls()
+    {
+        for (HWND Control = FirstControl(); Control; Control = GetWindow(Control, GW_HWNDNEXT))
+        {
+            int Target = ControlTarget(Control);
+
+            if (Target != HitNone && HasTarget(Target))
+                Place(Control, TargetRect(Target));
+        }
+        Place(Status, Current == Page::Legal || Current == Page::Emergency ? LegalRect : MessageRect);
+        const RECT *Fields[] = {&UserField, &PasswordField, &OldField, &NewField, &ConfirmField};
+        for (int i = 0; i < (int)_countof(Fields); i++)
+            Place(EditLabels[i], *Fields[i]);
+    }
+
+    static void Place(HWND Child, const RECT &Rect)
+    {
+        if (Child)
+            SetWindowPos(Child, NULL, Rect.left, Rect.top, Rect.right - Rect.left, Rect.bottom - Rect.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    }
+
+    void ShowControls(BOOL Show)
+    {
+        WCHAR Name[2 * UNLEN];
+
+        for (HWND Control = FirstControl(); Control; Control = GetWindow(Control, GW_HWNDNEXT))
+        {
+            int Target = ControlTarget(Control);
+
+            if (Target == HitNone)
+                continue;
+            if (Show && HasTarget(Target))
+            {
+                TargetName(Target, Name, _countof(Name));
+                SetWindowTextW(Control, Name);
+                if (Target >= HitUser && Target < HitOption)
+                {
+                    BOOL Chosen = Target - HitUser == Selected;
+                    LONG Style = GetWindowLongW(Control, GWL_STYLE);
+
+                    SendMessageW(Control, BM_SETCHECK, Chosen ? BST_CHECKED : BST_UNCHECKED, 0);
+                    SetWindowLongW(Control, GWL_STYLE, Chosen ? Style | WS_TABSTOP : Style & ~WS_TABSTOP);
+                }
+            }
+            ShowWindow(Control, Show && HasTarget(Target) ? SW_SHOWNA : SW_HIDE);
+        }
+        if (Status)
+            ShowWindow(Status, SW_SHOWNA);
+        if (!Show)
+            return;
+
+        if (EditLabels[1])
+        {
+            StringCchCopyW(Name, _countof(Name), Cues[1]);
+            if (!OtherUser())
+            {
+                StringCchCatW(Name, _countof(Name), L", ");
+                StringCchCatW(Name, _countof(Name), SelectedName());
+            }
+            SetWindowTextW(EditLabels[1], Name);
+        }
+        PageName(Name, _countof(Name));
+        SetWindowTextW(Window, Name);
+        PlaceControls();
+    }
+
+    UINT HintText() const
+    {
+        if (CadRequired)
+            return Locked() ? IDS_LOGONUI_HINT_CAD_UNLOCK : IDS_LOGONUI_HINT_CAD_SIGNIN;
+        return Locked() ? IDS_LOGONUI_HINT_UNLOCK : IDS_LOGONUI_HINT_SIGNIN;
+    }
+
+    void PageName(PWSTR Name, int Chars) const
+    {
+        switch (Current)
+        {
+            case Page::Lock: LoadText(HintText(), Name, Chars); break;
+            case Page::SignIn: LoadText(IDS_LOGONUI_SIGN_IN, Name, Chars); break;
+            case Page::Password: LoadText(IDS_LOGONUI_CHANGE_PASSWORD, Name, Chars); break;
+            case Page::Emergency: LoadText(IDS_LOGONUI_EMERGENCY_TITLE, Name, Chars); break;
+            case Page::Power: LoadText(IDS_LOGONUI_POWER, Name, Chars); break;
+            case Page::Legal: StringCchCopyW(Name, Chars, LegalCaption); break;
+            case Page::Options: Name[0] = UNICODE_NULL; break;
+        }
+    }
+
+    /* Hands the text that is on the screen besides the fields to a screen reader, once for every change */
+    void Announce()
+    {
+        WCHAR Loaded[256] = L"", Old[_countof(Message)] = L"";
+        PCWSTR New = Loaded;
+
+        if (!Status)
+            return;
+        if (Busy)
+            LoadText(IDS_LOGONUI_WELCOME, Loaded, _countof(Loaded));
+        else if (Message[0])
+            New = Message;
+        else if (Current == Page::Legal)
+            New = LegalText;
+        else if (Current == Page::Emergency)
+            LoadText(IDS_LOGONUI_EMERGENCY_TEXT, Loaded, _countof(Loaded));
+        else if (ShowsCapsLock())
+            LoadText(IDS_LOGONUI_CAPSLOCK, Loaded, _countof(Loaded));
+
+        GetWindowTextW(Status, Old, _countof(Old));
+        if (!wcsncmp(Old, New, _countof(Old) - 1))
+            return;
+        SetWindowTextW(Status, New);
+        if (New[0])
+            NotifyWinEvent(EVENT_SYSTEM_ALERT, Status, OBJID_CLIENT, CHILDID_SELF);
+    }
+
+    BOOL ShowsCapsLock() const
+    {
+        return CapsLock && (Current == Page::Password || (Current == Page::SignIn && !Passwordless()));
+    }
+
+    void FocusChanged()
+    {
+        int Target = FocusedTarget();
+
+        if (Target != HitNone && GetKeyState(VK_TAB) < 0)
+            ShowFocus = TRUE;
+        if (Target >= HitOption)
+            Focus = Target - HitOption;
+        if (Target != HitNone && ShowFocus)
+            Hover = HitNone;
+        InvalidateRect(Window, NULL, FALSE);
+    }
+
+    void DrawFocus(Gdiplus::Graphics &Graphics)
+    {
+        int Target = FocusedTarget();
+        RECT Ring;
+        float Radius;
+
+        if (!ShowFocus || Target == HitNone || !HasTarget(Target))
+            return;
+        Ring = TargetRect(Target);
+        InflateRect(&Ring, S(4), S(4));
+        Radius = Target == HitPower ? (Ring.right - Ring.left) / 2.0f : (float)S(12);
+        DrawRound(Graphics, Ring, Radius, (float)S(5), RGB(0, 0, 0));
+        DrawRound(Graphics, Ring, Radius, (float)S(2), RGB(255, 255, 255));
+    }
+
     HWND MakeEdit(int Id, UINT CueId, int CueIndex, BOOL Password)
     {
-        HWND Edit = CreateWindowExW(0, L"EDIT", L"",
+        HWND Edit;
+
+        LoadText(CueId, Cues[CueIndex], _countof(Cues[CueIndex]));
+        EditLabels[CueIndex] = MakeHidden(L"STATIC", Cues[CueIndex], SS_NOPREFIX, IDC_LOGONUI_LABEL);
+        Edit = CreateWindowExW(0, L"EDIT", L"",
                                     WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL | (Password ? ES_PASSWORD : 0),
                                     0, 0, 10, 10, Window, (HMENU)(INT_PTR)Id, hDllInstance, NULL);
 
@@ -735,7 +1113,6 @@ public:
         SendMessageW(Edit, EM_LIMITTEXT, LOGONUI_TEXT - 1, 0);
         if (Password)
             SendMessageW(Edit, EM_SETPASSWORDCHAR, LOGONUI_PASSWORD_CHAR, 0);
-        LoadText(CueId, Cues[CueIndex], _countof(Cues[CueIndex]));
         SetPropW(Edit, LOGONUI_CUE_PROP, (HANDLE)Cues[CueIndex]);
         if (!g_EditProc)
             g_EditProc = (WNDPROC)GetWindowLongPtrW(Edit, GWLP_WNDPROC);
@@ -750,7 +1127,7 @@ public:
         NET_API_STATUS Status;
         int Default = -1;
 
-        if (Mode == LogonUiUnlock)
+        if (Locked())
         {
             StringCchCopyW(Users[0], _countof(Users[0]), Context->UserName);
             NoPassword[0] = IsUserPasswordBlank(Context->UserName);
@@ -885,25 +1262,25 @@ public:
         OldFrame = SelectObject(FrameDc, FrameBitmap);
         OldLayer = SelectObject(LayerDc, LayerBitmap);
 
-        ClockFont = MakeFont(L"Selawik Light", 132);
-        DateFont = MakeFont(L"Selawik Semilight", 32);
-        NameFont = MakeFont(L"Selawik Semilight", 36);
+        ClockFont = MakeFont(L"Selawik Semibold", 132);
+        DateFont = MakeFont(L"Selawik Semibold", 24);
+        NameFont = MakeFont(L"Selawik Semibold", 24);
         BodyFont = MakeFont(L"Selawik", 17);
         SmallFont = MakeFont(L"Selawik", 16);
         OptionFont = MakeFont(L"Selawik Semilight", 25);
-        FieldBrush = CreateSolidBrush(RGB(255, 255, 255));
+        FieldBrush = CreateSolidBrush(LOGONUI_FIELD);
 
         CadRequired = !Context->bDisableCAD;
-        if (Mode == LogonUiNotice || Mode == LogonUiLockedNotice)
+        if (Mode == LogonUiSignIn || Mode == LogonUiNotice)
+            LoadLegalNotice();
+        if (Notice())
             CanPowerOff = Context->bShutdownWithoutLogon;
-        if (Mode == LogonUiSignIn || Mode == LogonUiUnlock)
+        if (Mode == LogonUiSignIn || Mode == LogonUiUnlock || OnePage())
         {
             LoadUsers();
             UserEdit = MakeEdit(IDC_LOGONUI_USERNAME, IDS_LOGONUI_USERNAME, 0, FALSE);
             PasswordEdit = MakeEdit(IDC_LOGONUI_PASSWORD, IDS_LOGONUI_PASSWORD, 1, TRUE);
             CanPowerOff = Context->bShutdownWithoutLogon;
-            if (Mode == LogonUiSignIn)
-                LoadLegalNotice();
         }
         if (Mode == LogonUiOptions)
             LoadOptions();
@@ -926,25 +1303,31 @@ public:
             }
         }
 
-        if (Mode == LogonUiNotice || Mode == LogonUiLockedNotice)
-            Current = Page::Lock;
+        if (Notice())
+            Current = OnePage() ? Page::SignIn : Page::Lock;
         else if (Mode == LogonUiPower)
             Current = Page::Power;
         else if (Mode == LogonUiOptions)
             Current = Page::Options;
-        else if (LegalCaption && LegalCaption[0] && LegalText && LegalText[0])
+        else if (HasLegalText() && !g_Handover)
             Current = Page::Legal;
         else
             Current = Page::SignIn;
 
+        MakeControls();
         SetWindowPos(Window, HWND_TOPMOST, 0, 0, Width, Height, SWP_NOACTIVATE);
         UpdateClock();
         CapsLock = (GetKeyState(VK_CAPITAL) & 1) != 0;
         SetTimer(Window, LOGONUI_TIMER_CLOCK, LOGONUI_CLOCK_MS, NULL);
+        if (Mode == LogonUiSignIn || Mode == LogonUiUnlock)
+            TakeHandover();
         Layout(0);
-        if ((Mode == LogonUiSignIn || Mode == LogonUiUnlock) && g_LockWindow && IsWindowVisible(g_LockWindow))
-            Start(Anim::Dismiss, 340);
-        else if (Current != Page::Lock)
+        if ((Mode == LogonUiSignIn || Mode == LogonUiUnlock) && !Busy && g_LockWindow && IsWindowVisible(g_LockWindow))
+        {
+            SaveScreen();
+            Start(Anim::Fade, 200);
+        }
+        else if (!Notice() && !Busy)
         {
             SaveScreen();
             Start(Anim::Enter, 300);
@@ -953,14 +1336,75 @@ public:
         UpdateWindow(Window);
         g_LogonUiShown = TRUE;
         LogonUiRemoveCover();
-        if (Current == Page::Lock)
-        {
+        if (Notice())
             g_LockWindow = Window;
+        if (Notice() || Animation == Anim::Fade)
             ShowFields(TRUE);
-        }
-        if (Pending)
+        if (Pending && !Busy)
             PostMessageW(Window, WM_LOGONUI_DONE, 0, (LPARAM)Pending);
         return TRUE;
+    }
+
+    BOOL HasLegalText() const
+    {
+        return LegalCaption && LegalCaption[0] && LegalText && LegalText[0];
+    }
+
+    /* Ctrl+Alt+Del and the legal notice have to come before the password */
+    BOOL OnePage() const
+    {
+        return Notice() && !CadRequired && !HasLegalText();
+    }
+
+    void HandOver()
+    {
+        LogonHandover *Typed;
+
+        if (Dismissed || (OtherUser() && !GetWindowTextLengthW(UserEdit)))
+        {
+            SetFocus(UserEdit);
+            return;
+        }
+        Typed = (LogonHandover *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Typed));
+        if (!Typed)
+            return;
+        Typed->OtherUser = OtherUser();
+        if (OtherUser())
+            GetWindowTextW(UserEdit, Typed->User, _countof(Typed->User));
+        else
+            StringCchCopyW(Typed->User, _countof(Typed->User), SelectedName());
+        GetWindowTextW(PasswordEdit, Typed->Password, _countof(Typed->Password));
+        DiscardHandover();
+        g_Handover = Typed;
+
+        Dismissed = TRUE;
+        Busy = TRUE;
+        BusyStart = GetTickCount64();
+        SetWindowTextW(PasswordEdit, L"");
+        ShowFields(FALSE);
+        SetFocus(Window);
+        InvalidateRect(Window, NULL, FALSE);
+        Context->pWlxFuncs->WlxSasNotify(Context->hWlx, WLX_SAS_TYPE_CTRL_ALT_DEL);
+    }
+
+    void TakeHandover()
+    {
+        int i;
+
+        if (!g_Handover)
+            return;
+        Selected = UserCount;
+        for (i = 0; !g_Handover->OtherUser && i < UserCount; i++)
+        {
+            if (!_wcsicmp(Users[i], g_Handover->User))
+                Selected = i;
+        }
+        Engaged = TRUE;
+        if (OtherUser())
+            SetWindowTextW(UserEdit, g_Handover->User);
+        SetWindowTextW(PasswordEdit, g_Handover->Password);
+        DiscardHandover();
+        SubmitSignIn();
     }
 
     void Destroy()
@@ -1084,9 +1528,9 @@ public:
         Scale = max(0.6f, min(2.0f, Height / 1080.0f));
 
         HFONT *Fonts[] = {&ClockFont, &DateFont, &NameFont, &BodyFont, &SmallFont, &OptionFont};
-        PCWSTR Faces[] = {L"Selawik Light", L"Selawik Semilight", L"Selawik Semilight", L"Selawik", L"Selawik",
+        PCWSTR Faces[] = {L"Selawik Semibold", L"Selawik Semibold", L"Selawik Semibold", L"Selawik", L"Selawik",
                           L"Selawik Semilight"};
-        int Sizes[] = {132, 32, 36, 17, 16, 25};
+        int Sizes[] = {132, 24, 24, 17, 16, 25};
         for (int i = 0; i < (int)_countof(Fonts); i++)
         {
             HFONT Font = MakeFont(Faces[i], Sizes[i]);
@@ -1105,7 +1549,7 @@ public:
 
         SetWindowPos(Window, HWND_TOPMOST, 0, 0, Width, Height, SWP_NOACTIVATE);
         Layout(0);
-        if (Running == Anim::Enter || Running == Anim::Dismiss)
+        if (Running == Anim::Enter)
             ShowFields(TRUE);
         InvalidateRect(Window, NULL, FALSE);
         return TRUE;
@@ -1119,8 +1563,28 @@ public:
         if (wcscmp(Time, ClockText))
         {
             StringCchCopyW(ClockText, _countof(ClockText), Time);
-            if (Current == Page::Lock)
+            if (Current == Page::Lock || Current == Page::SignIn)
                 InvalidateRect(Window, NULL, FALSE);
+        }
+    }
+
+    void UpdateEngaged()
+    {
+        BOOL Now = Current == Page::SignIn &&
+                   (Busy || Message[0] || GetWindowTextLengthW(PasswordEdit) || GetWindowTextLengthW(UserEdit));
+
+        if (Now == Engaged)
+            return;
+        if (Animation == Anim::None && BeforeBitmap)
+        {
+            SaveFrame();
+            Engaged = Now;
+            Start(Anim::Fade, 200);
+        }
+        else
+        {
+            Engaged = Now;
+            InvalidateRect(Window, NULL, FALSE);
         }
     }
 
@@ -1130,7 +1594,7 @@ public:
         AnimationStart = GetTickCount64();
         AnimationLength = Length;
         Progress = 0.0f;
-        if (Kind == Anim::Enter || Kind == Anim::Dismiss || Kind == Anim::Leave)
+        if (Kind == Anim::Enter)
             ShowFields(FALSE);
         SetTimer(Window, LOGONUI_TIMER_ANIMATION, LOGONUI_FRAME_MS, NULL);
         InvalidateRect(Window, NULL, FALSE);
@@ -1155,7 +1619,7 @@ public:
             KillTimer(Window, LOGONUI_TIMER_ANIMATION);
         InvalidateRect(Window, NULL, FALSE);
 
-        if (Finished == Anim::Enter || Finished == Anim::Dismiss)
+        if (Finished == Anim::Enter)
             ShowFields(TRUE);
     }
 
@@ -1182,11 +1646,17 @@ public:
             if (!Edits[i])
                 continue;
             ShowWindow(Edits[i], Show && Visible[i] ? SW_SHOWNA : SW_HIDE);
+            if (EditLabels[i])
+                ShowWindow(EditLabels[i], Show && Visible[i] ? SW_SHOWNA : SW_HIDE);
             if (Show && Visible[i] && !First)
                 First = Edits[i];
         }
+        ShowControls(Show);
         if (Show)
+        {
+            Announce();
             SetForegroundWindow(Window);
+        }
         if (Show && First)
         {
             if (Current == Page::SignIn && !OtherUser())
@@ -1195,9 +1665,22 @@ public:
                 First = PasswordEdit;
             SetFocus(First);
         }
-        else if (Show)
+        else if (Show && !FocusTarget(DefaultTarget()))
         {
             SetFocus(Window);
+        }
+    }
+
+    int DefaultTarget() const
+    {
+        switch (Current)
+        {
+            case Page::SignIn: return HitSubmit;
+            case Page::Options: return OptionCount ? HitOption + Focus : HitCancel;
+            case Page::Power: return HitOption + Focus;
+            case Page::Emergency: return HitEmergency;
+            case Page::Legal: return HitOk;
+            default: return HitNone;
         }
     }
 
@@ -1221,10 +1704,12 @@ public:
 
         if (Current == Page::SignIn)
         {
-            y = (int)(Height * 0.36f) - S(84);
-            SetRect(&Avatar, Center - S(84), y, Center + S(84), y + S(168));
-            SetRect(&Name, Center - S(400), Avatar.bottom + S(18), Center + S(400), Avatar.bottom + S(18) + S(50));
-            y = Name.bottom + S(22);
+            y = Height - S(143) - FieldHeight - S(12) - S(40) - S(14) - S(96);
+            if (OtherUser())
+                y -= FieldHeight + S(10);
+            SetRect(&Avatar, Center - S(48), y, Center + S(48), y + S(96));
+            SetRect(&Name, Center - S(260), Avatar.bottom + S(14), Center + S(260), Avatar.bottom + S(14) + S(40));
+            y = Name.bottom + S(12);
             SetRectEmpty(&UserField);
             if (OtherUser())
             {
@@ -1299,6 +1784,7 @@ public:
             SetRect(&LegalRect, Title.left, Title.bottom + S(18), Title.right, Height - S(200));
             SetRect(&Ok, Center - S(66), Height - S(150), Center + S(66), Height - S(150) + S(42));
         }
+        PlaceControls();
     }
 
     void SaveScreen()
@@ -1315,19 +1801,29 @@ public:
         ReleaseDC(NULL, ScreenDc);
     }
 
+    void SaveFrame()
+    {
+        if (!BeforeBitmap)
+            return;
+        GdiFlush();
+        CopyMemory(BeforeBits, FrameBits, (SIZE_T)Width * Height * sizeof(UINT32));
+    }
+
     void SwitchPage(Page Next)
     {
-        if (BeforeBitmap)
-        {
-            GdiFlush();
-            CopyMemory(BeforeBits, FrameBits, (SIZE_T)Width * Height * sizeof(UINT32));
-        }
+        BOOL SamePage = Current == Next;
+
+        SaveFrame();
         Current = Next;
         Message[0] = UNICODE_NULL;
         Hover = HitNone;
         Focus = 0;
+        Engaged = FALSE;
         Layout(0);
-        Start(Anim::Enter, 260);
+        Announce();
+        Start(SamePage ? Anim::Fade : Anim::Enter, SamePage ? 160 : 260);
+        if (SamePage)
+            ShowFields(TRUE);
     }
 
     void SetMessage(UINT Id, PCWSTR Argument)
@@ -1341,11 +1837,18 @@ public:
             StringCchCopyW(Message, _countof(Message), Format);
     }
 
-    void Fail(UINT Id, PCWSTR Argument, HWND Clear)
+    void Fail(UINT Id, PCWSTR Argument, HWND Clear, PCWSTR Hint)
     {
-        SetMessage(Id, Argument);
         if (Clear)
             SetWindowTextW(Clear, L"");
+        SetMessage(Id, Argument);
+        if (Hint && Hint[0])
+        {
+            StringCchCatW(Message, _countof(Message), L"\n");
+            StringCchCatW(Message, _countof(Message), Hint);
+        }
+        Announce();
+        Engaged = Current == Page::SignIn;
         Start(Anim::Shake, 360);
         if (Clear)
             SetFocus(Clear);
@@ -1360,9 +1863,11 @@ public:
             GetComputerNameW(Request->Domain, &Length);
         Pending = Request;
         Busy = TRUE;
+        Engaged = Current == Page::SignIn;
         BusyStart = GetTickCount64();
         Message[0] = UNICODE_NULL;
         ShowFields(FALSE);
+        Announce();
         SetFocus(Window);
         Worker = CreateThread(NULL, 0, LogonJobThread, Request, 0, NULL);
         if (!Worker)
@@ -1389,6 +1894,11 @@ public:
 
         if (Busy)
             return;
+        if (Notice())
+        {
+            HandOver();
+            return;
+        }
         Request = NewJob(Mode == LogonUiUnlock ? Job::Unlock : Job::Logon);
         if (!Request)
             return;
@@ -1410,8 +1920,8 @@ public:
             StringCchCopyW(Request->Domain, _countof(Request->Domain), Request->User);
             MoveMemory(Request->User, Separator + 1, (wcslen(Separator + 1) + 1) * sizeof(WCHAR));
         }
-        SetWindowTextW(PasswordEdit, L"");
         BeginJob(Request);
+        SetWindowTextW(PasswordEdit, L"");
     }
 
     void SubmitPassword()
@@ -1444,8 +1954,7 @@ public:
             SecureZeroMemory(Confirm, sizeof(Confirm));
             HeapFree(GetProcessHeap(), 0, Request);
             SetWindowTextW(ConfirmEdit, L"");
-            Fail(IDS_LOGONUI_MISMATCH, NULL, NewEdit);
-            SetWindowTextW(NewEdit, L"");
+            Fail(IDS_LOGONUI_MISMATCH, NULL, NewEdit, NULL);
             return;
         }
         SecureZeroMemory(Confirm, sizeof(Confirm));
@@ -1490,6 +1999,7 @@ public:
                 SwitchPage(Page::Password);
                 SetMessage(Reason == STATUS_PASSWORD_EXPIRED ? IDS_LOGONUI_PASSWORD_EXPIRED
                                                              : IDS_LOGONUI_PASSWORD_MUST_CHANGE, NULL);
+                Announce();
                 Release(Done);
                 return;
             }
@@ -1562,6 +2072,7 @@ public:
                 Completed = TRUE;
                 CompletedAction = WLX_SAS_ACTION_PWD_CHANGED;
                 SetMessage(IDS_LOGONUI_CHANGED, NULL);
+                Announce();
                 Release(Done);
                 SetTimer(Window, LOGONUI_TIMER_FINISH, LOGONUI_CONFIRM_MS, NULL);
                 InvalidateRect(Window, NULL, FALSE);
@@ -1591,12 +2102,8 @@ public:
             }
         }
         ShowFields(TRUE);
-        Fail(Error, Done->Kind == Job::Unlock ? Context->UserName : NULL, Retry);
-        if (Error == IDS_LOGONUI_WRONG_PASSWORD && Done->Hint[0])
-        {
-            StringCchCatW(Message, _countof(Message), L"\n");
-            StringCchCatW(Message, _countof(Message), Done->Hint);
-        }
+        Fail(Error, Done->Kind == Job::Unlock ? Context->UserName : NULL, Retry,
+             Error == IDS_LOGONUI_WRONG_PASSWORD ? Done->Hint : NULL);
         Release(Done);
     }
 
@@ -1613,7 +2120,7 @@ public:
 
         LogonUiRemoveCover();
         if (Welcome)
-            Busy = TRUE;
+            Busy = Engaged = TRUE;
         Animation = Anim::None;
         Layout(0);
         Render();
@@ -1659,7 +2166,7 @@ public:
 
     void Dismiss()
     {
-        if (Current != Page::Lock || CadRequired || Dismissed)
+        if (!Notice() || CadRequired || Dismissed)
             return;
         Dismissed = TRUE;
         Context->pWlxFuncs->WlxSasNotify(Context->hWlx, WLX_SAS_TYPE_CTRL_ALT_DEL);
@@ -1689,7 +2196,7 @@ public:
 
     void Activate(int Target)
     {
-        if (Busy || Completed || Animation == Anim::Dismiss)
+        if (Busy || Completed)
             return;
         if (Current == Page::Lock && Target != HitPower)
         {
@@ -1742,10 +2249,14 @@ public:
         {
             if (Selected != Target - HitUser)
             {
+                int Focused = FocusedTarget();
+
                 Selected = Target - HitUser;
                 SetWindowTextW(PasswordEdit, L"");
                 SetWindowTextW(UserEdit, L"");
                 SwitchPage(Page::SignIn);
+                if (Focused >= HitUser && Focused < HitOption)
+                    FocusTarget(Target);
             }
         }
         else if (Target >= HitOption && Target < HitOption + OptionCount && Current == Page::Options)
@@ -1778,53 +2289,23 @@ public:
             SecureZeroMemory(Context->Password, sizeof(Context->Password));
             SwitchPage(Page::SignIn);
         }
+        else if (OnePage())
+        {
+            SetWindowTextW(PasswordEdit, L"");
+            SetWindowTextW(UserEdit, L"");
+        }
         else
             Finish(WLX_SAS_ACTION_NONE, NULL);
     }
 
-    int HitTest(POINT Point)
+    int HitTest(POINT Point) const
     {
-        int i;
+        for (HWND Control = FirstControl(); Control; Control = GetWindow(Control, GW_HWNDNEXT))
+        {
+            int Target = ControlTarget(Control);
 
-        if (Busy)
-            return HitNone;
-        if (Current == Page::Lock)
-        {
-            if (CanPowerOff && !Dismissed && Animation != Anim::Dismiss && PtInRect(&Power, Point))
-                return HitPower;
-            return HitNone;
-        }
-        if (Current == Page::Emergency)
-        {
-            if (PtInRect(&Ok, Point))
-                return HitEmergency;
-            if (PtInRect(&Cancel, Point))
-                return HitCancel;
-            return HitNone;
-        }
-        if (CanPowerOff && Current != Page::Legal && Current != Page::Power && PtInRect(&Power, Point))
-            return HitPower;
-        if ((Current == Page::SignIn || Current == Page::Password) && PtInRect(&Submit, Point))
-            return HitSubmit;
-        if ((Current == Page::Options || Current == Page::Power) && PtInRect(&Cancel, Point))
-            return HitCancel;
-        if (Current == Page::Legal && PtInRect(&Ok, Point))
-            return HitOk;
-        if (Current == Page::SignIn && UserCount)
-        {
-            for (i = 0; i <= UserCount; i++)
-            {
-                if (PtInRect(&UserItems[i], Point))
-                    return HitUser + i;
-            }
-        }
-        if (Current == Page::Options || Current == Page::Power)
-        {
-            for (i = 0; i < OptionCount; i++)
-            {
-                if (PtInRect(&OptionRows[i], Point))
-                    return HitOption + i;
-            }
+            if (Target != HitNone && HasTarget(Target) && PtInRect(&TargetRect(Target), Point))
+                return Target;
         }
         return HitNone;
     }
@@ -1837,32 +2318,60 @@ public:
         {
             Hover = Target;
             if (Target >= HitOption)
+            {
                 Focus = Target - HitOption;
+                FocusTarget(Target);
+                Hover = Target;
+            }
             InvalidateRect(Window, NULL, FALSE);
         }
     }
 
     void Key(WPARAM Key)
     {
+        if (Key == VK_UP || Key == VK_DOWN)
+            ShowFocus = TRUE;
         if (Current == Page::Lock)
         {
             if (Key != VK_SHIFT && Key != VK_CONTROL && Key != VK_MENU && Key != VK_LWIN && Key != VK_RWIN &&
                 Key != VK_CAPITAL)
                 Dismiss();
         }
-        else if ((Current == Page::Options || Current == Page::Power) && OptionCount)
+        else if ((Current == Page::Options || Current == Page::Power) && OptionCount &&
+                 (Key == VK_UP || Key == VK_DOWN || Key == VK_TAB))
         {
-            if (Key == VK_DOWN || Key == VK_TAB)
-                Focus = (Focus + 1) % OptionCount;
-            else if (Key == VK_UP)
-                Focus = (Focus + OptionCount - 1) % OptionCount;
-            Hover = HitOption + Focus;
+            Focus = (Focus + (Key == VK_UP ? OptionCount - 1 : 1)) % OptionCount;
+            Hover = HitNone;
+            FocusTarget(HitOption + Focus);
             InvalidateRect(Window, NULL, FALSE);
         }
+        else if (Current == Page::SignIn && UserCount && (Key == VK_UP || Key == VK_DOWN))
+        {
+            Activate(HitUser + (Selected + (Key == VK_DOWN ? 1 : UserCount)) % (UserCount + 1));
+        }
+        else if (Current == Page::SignIn && Passwordless() && Key == VK_SPACE)
+        {
+            Activate(HitSubmit);
+        }
+    }
+
+    /* A key typed before the field has the focus is part of the password */
+    void Char(WPARAM Char)
+    {
+        if (Current == Page::SignIn && !Busy && !Completed && !Passwordless() && Char >= L' ')
+            SendMessageW(OtherUser() && !GetWindowTextLengthW(UserEdit) ? UserEdit : PasswordEdit, WM_CHAR, Char, 1);
     }
 
     void Command(WORD Id, WORD Code)
     {
+        int Target;
+
+        if (Id > IDC_LOGONUI_CONTROL)
+        {
+            if (Code == BN_CLICKED)
+                Activate(Id - IDC_LOGONUI_CONTROL);
+            return;
+        }
         if (Code == EN_CHANGE)
         {
             HWND Edit = GetDlgItem(Window, Id);
@@ -1872,13 +2381,21 @@ public:
             if (Message[0] && !Busy)
             {
                 Message[0] = UNICODE_NULL;
+                Announce();
                 InvalidateRect(Window, NULL, FALSE);
             }
+            if (Current == Page::SignIn && !Busy)
+                UpdateEngaged();
             return;
         }
         if (Id == IDOK)
         {
-            if ((Current == Page::Options || Current == Page::Power) && OptionCount)
+            Target = FocusedTarget();
+            if (Target >= HitUser && Target < HitOption)
+                ShowFields(TRUE);
+            else if (Target != HitNone)
+                Activate(Target);
+            else if ((Current == Page::Options || Current == Page::Power) && OptionCount)
                 Activate(HitOption + Focus);
             else if (Current == Page::Emergency)
                 Activate(HitEmergency);
@@ -1901,12 +2418,15 @@ public:
     {
         RECT Line = Field;
 
-        FillRound(Graphics, Field, (float)S(6), 255, RGB(255, 255, 255));
+        InflateRect(&Line, 1, 1);
+        FillRound(Graphics, Line, (float)S(6), 110, RGB(255, 255, 255));
+        FillRound(Graphics, Field, (float)S(6), 255, LOGONUI_FIELD);
+        Line = Field;
         if (GetFocus() == Edit)
         {
             Line.top = Line.bottom - S(2);
             InflateRect(&Line, -S(4), 0);
-            FillRound(Graphics, Line, 0, 255, LOGONUI_ACCENT);
+            FillRound(Graphics, Line, 0, 255, RGB(255, 255, 255));
         }
         if (Arrow)
         {
@@ -1938,23 +2458,29 @@ public:
         Text(Dc, NameFont, Welcome, Label, DT_CENTER | DT_SINGLELINE, RGB(255, 255, 255));
     }
 
-    void DrawLock(HDC Dc, int Shift)
+    void DrawClock(HDC Dc, int Shift)
     {
         SYSTEMTIME Now;
-        WCHAR Date[96] = L"", Hint[96], Format[32];
-        int Center = Width / 2, Top = (int)(Height * 0.17f) + Shift;
+        WCHAR Date[96] = L"", Format[32];
+        int Top = (int)(Height * 0.12f) + Shift;
         RECT Clock = {0, Top, Width, Top + S(170)};
         RECT DateRect = {0, Clock.bottom - S(4), Width, Clock.bottom + S(46)};
-        RECT HintRect = {Center - S(400), Height - S(78), Center + S(400), Height - S(46)};
 
         GetLocalTime(&Now);
         LoadText(IDS_LOGONUI_DATE_FORMAT, Format, _countof(Format));
         GetDateFormatW(LOCALE_USER_DEFAULT, 0, &Now, Format, Date, _countof(Date));
         Text(Dc, ClockFont, ClockText, Clock, DT_CENTER | DT_SINGLELINE | DT_BOTTOM, RGB(255, 255, 255));
         Text(Dc, DateFont, Date, DateRect, DT_CENTER | DT_SINGLELINE, RGB(244, 244, 244));
-        LoadText(CadRequired ? (Locked() ? IDS_LOGONUI_HINT_CAD_UNLOCK : IDS_LOGONUI_HINT_CAD_SIGNIN)
-                             : (Locked() ? IDS_LOGONUI_HINT_UNLOCK : IDS_LOGONUI_HINT_SIGNIN),
-                 Hint, _countof(Hint));
+    }
+
+    void DrawLock(HDC Dc, int Shift)
+    {
+        WCHAR Hint[96];
+        int Center = Width / 2;
+        RECT HintRect = {Center - S(400), Height - S(78), Center + S(400), Height - S(46)};
+
+        DrawClock(Dc, Shift);
+        LoadText(HintText(), Hint, _countof(Hint));
         Text(Dc, SmallFont, Hint, HintRect, DT_CENTER | DT_SINGLELINE | DT_VCENTER, RGB(228, 228, 228));
     }
 
@@ -1967,16 +2493,19 @@ public:
         Glyph(Graphics, L"power_20_regular", Power, S(22), RGB(255, 255, 255));
     }
 
-    void DrawSignIn(Gdiplus::Graphics &Graphics, HDC Dc)
+    void DrawUserPicture(Gdiplus::Graphics &Graphics, const RECT &Circle, BOOL Other)
     {
-        RECT Ring = Avatar;
+        FillCircle(Graphics, Circle, 52, RGB(255, 255, 255));
+        Glyph(Graphics, Other ? L"person_add_20_regular" : L"person_20_regular", Circle,
+              (Circle.right - Circle.left) / 2, RGB(255, 255, 255));
+    }
+
+    void DrawSignIn(Gdiplus::Graphics &Graphics, HDC Dc, int Shift)
+    {
         int i;
 
-        InflateRect(&Ring, S(2), S(2));
-        FillCircle(Graphics, Ring, 70, RGB(255, 255, 255));
-        FillCircle(Graphics, Avatar, 46, RGB(255, 255, 255));
-        Glyph(Graphics, OtherUser() && Mode == LogonUiSignIn ? L"person_add_20_regular" : L"person_20_regular",
-              Avatar, S(84), RGB(255, 255, 255));
+        DrawClock(Dc, Shift);
+        DrawUserPicture(Graphics, Avatar, OtherUser() && !Locked());
 
         if (OtherUser())
         {
@@ -2026,9 +2555,7 @@ public:
                 else if (Hover == HitUser + i)
                     FillRound(Graphics, Item, (float)S(8), 26, RGB(255, 255, 255));
                 SetRect(&Badge, Item.left + S(8), Item.top + S(8), Item.left + S(44), Item.top + S(44));
-                FillCircle(Graphics, Badge, 52, RGB(255, 255, 255));
-                Glyph(Graphics, i == UserCount ? L"person_add_20_regular" : L"person_20_regular", Badge, S(18),
-                      RGB(255, 255, 255));
+                DrawUserPicture(Graphics, Badge, i == UserCount);
                 SetRect(&Label, Badge.right + S(12), Item.top, Item.right - S(8), Item.bottom);
                 if (i == UserCount)
                     LoadText(IDS_LOGONUI_OTHER_USER, Other, _countof(Other));
@@ -2047,7 +2574,7 @@ public:
         {
             Text(Dc, SmallFont, Message, MessageRect, DT_CENTER | DT_WORDBREAK, RGB(255, 255, 255));
         }
-        else if (CapsLock && (Current != Page::SignIn || !Passwordless()))
+        else if (ShowsCapsLock())
         {
             LoadText(IDS_LOGONUI_CAPSLOCK, Caps, _countof(Caps));
             Text(Dc, SmallFont, Caps, MessageRect, DT_CENTER | DT_SINGLELINE, RGB(236, 236, 236));
@@ -2092,19 +2619,17 @@ public:
 
     void DrawOptions(Gdiplus::Graphics &Graphics, HDC Dc)
     {
-        static const UINT Labels[] = {IDS_LOGONUI_LOCK, IDS_LOGONUI_SIGN_OUT, IDS_LOGONUI_CHANGE_PASSWORD,
-                                      IDS_LOGONUI_TASK_MANAGER};
         WCHAR Label[96];
+        int i, Target = FocusedTarget();
         RECT Row;
-        int i;
 
         for (i = 0; i < OptionCount; i++)
         {
             Row = OptionRows[i];
-            if (Hover == HitOption + i || (Hover < HitOption && Focus == i))
+            if (Hover == HitOption + i ||
+                (Hover < HitOption && Focus == i && (Target == HitNone || Target >= HitOption)))
                 FillRound(Graphics, Row, (float)S(10), Hover == HitOption + i ? 40 : 28, RGB(255, 255, 255));
-            LoadText(Current == Page::Power ? PowerChoices[PowerRows[i]].Text : Labels[Options[i]], Label,
-                     _countof(Label));
+            LoadText(OptionText(i), Label, _countof(Label));
             Row.left += S(22);
             Text(Dc, OptionFont, Label, Row, DT_LEFT | DT_SINGLELINE | DT_VCENTER, RGB(255, 255, 255));
         }
@@ -2158,7 +2683,7 @@ public:
                 break;
             case Page::SignIn:
                 ShiftRects(Shift);
-                DrawSignIn(Graphics, Dc);
+                DrawSignIn(Graphics, Dc, Shift);
                 ShiftRects(-Shift);
                 break;
             case Page::Password:
@@ -2183,6 +2708,7 @@ public:
                 ShiftRects(-Shift);
                 break;
         }
+        DrawFocus(Graphics);
     }
 
     void ShiftRects(int Shift)
@@ -2207,26 +2733,9 @@ public:
 
     void Render()
     {
-        BOOL Sharp = Current == Page::Lock;
+        BOOL Sharp = Current == Page::Lock || (Current == Page::SignIn && !Engaged);
         int Shift = 0;
         BYTE Alpha = 255;
-
-        if (Animation == Anim::Dismiss)
-        {
-            int Offset = (int)(EaseInOut(Progress) * Height);
-
-            CopyBackdrop(FrameDc, Wall->Soft);
-            DrawContent(FrameDc, 0);
-            CopyBackdrop(LayerDc, Wall->Sharp);
-            DrawLock(LayerDc, 0);
-            BitBlt(FrameDc, 0, -Offset, Width, Height, LayerDc, 0, 0, SRCCOPY);
-            Gdiplus::Graphics Graphics(FrameDc);
-
-            Graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-            Graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-            DrawPower(Graphics);
-            return;
-        }
 
         CopyBackdrop(FrameDc, Sharp ? Wall->Sharp : Wall->Soft);
         if (Animation == Anim::Enter)
@@ -2236,6 +2745,10 @@ public:
             Shift = (int)((1.0f - Eased) * S(22));
             Alpha = (BYTE)(255 * min(1.0f, Progress * 1.6f));
         }
+        else if (Animation == Anim::Fade)
+        {
+            Alpha = (BYTE)(255 * EaseOut(Progress));
+        }
         if (Alpha == 255)
         {
             DrawContent(FrameDc, Shift);
@@ -2244,7 +2757,7 @@ public:
 
         BitBlt(LayerDc, 0, 0, Width, Height, FrameDc, 0, 0, SRCCOPY);
         DrawContent(LayerDc, Shift);
-        if (Animation == Anim::Enter && BeforeBitmap)
+        if (BeforeBitmap)
         {
             GdiFlush();
             CopyMemory(FrameBits, BeforeBits, (SIZE_T)Width * Height * sizeof(UINT32));
@@ -2272,6 +2785,7 @@ public:
         if (Caps != CapsLock)
         {
             CapsLock = Caps;
+            Announce();
             InvalidateRect(Window, NULL, FALSE);
         }
     }
@@ -2365,8 +2879,8 @@ LogonUiDialogProc(HWND Dialog, UINT Message, WPARAM wParam, LPARAM lParam)
             return TRUE;
 
         case WM_CTLCOLOREDIT:
-            SetTextColor((HDC)wParam, RGB(24, 24, 24));
-            SetBkColor((HDC)wParam, RGB(255, 255, 255));
+            SetTextColor((HDC)wParam, LOGONUI_FIELD_TEXT);
+            SetBkColor((HDC)wParam, LOGONUI_FIELD);
             return (INT_PTR)Screen->FieldBrush;
 
         case WM_MOUSEMOVE:
@@ -2396,6 +2910,7 @@ LogonUiDialogProc(HWND Dialog, UINT Message, WPARAM wParam, LPARAM lParam)
         {
             POINT Point = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
 
+            Screen->ShowFocus = FALSE;
             if (Screen->Current == Page::Lock && Screen->HitTest(Point) == HitNone)
                 Screen->Dismiss();
             return TRUE;
@@ -2419,11 +2934,17 @@ LogonUiDialogProc(HWND Dialog, UINT Message, WPARAM wParam, LPARAM lParam)
 
         case WM_SETFOCUS:
             /* The dialog manager would hand the focus to the hidden password fields */
-            return Screen->Current == Page::Options || Screen->Current == Page::Power;
+            return Screen->Current == Page::Lock || Screen->Current == Page::Options ||
+                   Screen->Current == Page::Power ||
+                   (Screen->Current == Page::SignIn && (Screen->Busy || Screen->Passwordless()));
 
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
             Screen->Key(wParam);
+            return TRUE;
+
+        case WM_CHAR:
+            Screen->Char(wParam);
             return TRUE;
 
         case WM_COMMAND:
@@ -2434,13 +2955,17 @@ LogonUiDialogProc(HWND Dialog, UINT Message, WPARAM wParam, LPARAM lParam)
             Screen->JobDone((LogonJob *)lParam);
             return TRUE;
 
+        case WM_LOGONUI_FOCUS:
+            Screen->FocusChanged();
+            return TRUE;
+
         case WM_DISPLAYCHANGE:
             if (!Screen->Resize() && !Screen->Wall)
                 EndDialog(Dialog, -1);
             return TRUE;
 
         case WM_ACTIVATE:
-            if (LOWORD(wParam) != WA_INACTIVE && Screen->Animation != Anim::Enter && Screen->Animation != Anim::Dismiss)
+            if (LOWORD(wParam) != WA_INACTIVE && Screen->Animation != Anim::Enter)
                 Screen->ShowFields(TRUE);
             return FALSE;
 
@@ -2504,7 +3029,7 @@ LogonUiRun(
         return WLX_SAS_ACTION_NONE;
     }
 
-    if (Mode == LogonUiSignIn && pgContext->bAutoAdminLogon && !HasLegalNotice())
+    if (Mode == LogonUiSignIn && pgContext->bAutoAdminLogon && !g_Handover && !HasLegalNotice())
     {
         Failed = (LogonJob *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(LogonJob));
         if (Failed)
@@ -2546,6 +3071,7 @@ LogonUiRun(
                                                      LogonUiDialogProc,
                                                      (LPARAM)Screen);
     delete Screen;
+    DiscardHandover();
 
     if ((Mode == LogonUiNotice || Mode == LogonUiLockedNotice) &&
         (Result == WLX_SAS_ACTION_SHUTDOWN_POWER_OFF || Result == WLX_SAS_ACTION_SHUTDOWN_REBOOT))
