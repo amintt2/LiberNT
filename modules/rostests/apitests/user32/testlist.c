@@ -136,6 +136,7 @@ extern void func_MouseMoveExtraInfo(void);
 extern void func_MouseMoveOnWindowChange(void);
 extern void func_MoveSizeCapture(void);
 extern void func_KeyboardTypeAhead(void);
+extern void func_KeysOfOtherDesktop(void);
 extern void func_GetMessageTime(void);
 extern void func_GetPeekMessage(void);
 extern void func_GetPointerDevices(void);
@@ -463,6 +464,7 @@ const struct test winetest_testlist[] =
     { "MouseMoveOnWindowChange", func_MouseMoveOnWindowChange },
     { "MoveSizeCapture", func_MoveSizeCapture },
     { "KeyboardTypeAhead", func_KeyboardTypeAhead },
+    { "KeysOfOtherDesktop", func_KeysOfOtherDesktop },
     { "GetMessageTime", func_GetMessageTime },
     { "GetPeekMessage", func_GetPeekMessage },
     { "GetPointerDevices", func_GetPointerDevices },

@@ -274,11 +274,14 @@ int UserShowCursor(BOOL bShow)
 }
 
 static VOID FASTCALL
-MsqSyncKeyState(PUSER_MESSAGE_QUEUE MessageQueue)
+MsqSyncKeyState(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
 {
    PLIST_ENTRY Entry;
    BOOL bDown, bLocked;
    UINT i;
+
+   if (!UserCanReadKeys(pti))
+      return;
 
    for (Entry = MessageQueue->HardwareMessagesListHead.Flink;
         Entry != &MessageQueue->HardwareMessagesListHead;
@@ -316,7 +319,7 @@ UserGetKeyState(DWORD dwKey)
 
    if (dwKey < 0x100)
    {
-       MsqSyncKeyState(MessageQueue);
+       MsqSyncKeyState(pti, MessageQueue);
        if (IS_KEY_DOWN(MessageQueue->afKeyState, dwKey))
            dwRet |= 0xFF80; // If down, windows returns 0xFF80.
        if (IS_KEY_LOCKED(MessageQueue->afKeyState, dwKey))
@@ -2856,8 +2859,8 @@ MsqInitializeMessageQueue(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
       TRACE("Default cursor hcur %p\n",UserHMGetHandle(MessageQueue->CursorObject));
       UserReferenceObject(MessageQueue->CursorObject);
    }
-   RtlCopyMemory(MessageQueue->afKeyState, gafAsyncKeyState, sizeof(gafAsyncKeyState));
-   RtlCopyMemory(MessageQueue->afKeyStateSync, gafAsyncKeyState, sizeof(gafAsyncKeyState));
+   UserCopyAsyncKeyState(pti, MessageQueue->afKeyState);
+   UserCopyAsyncKeyState(pti, MessageQueue->afKeyStateSync);
    for (i = 0; i < 256; i++)
       SET_KEY_DOWN(MessageQueue->afKeyState, i, FALSE);
    MessageQueue->ptiMouse = pti;
@@ -3374,7 +3377,7 @@ NtUserSetKeyboardState(LPBYTE pKeyState)
             SET_KEY_DOWN(MessageQueue->afKeyState, i, pKeyState[i] & KS_DOWN_BIT);
             SET_KEY_LOCKED(MessageQueue->afKeyState, i, pKeyState[i] & KS_LOCK_BIT);
        }
-       RtlCopyMemory(MessageQueue->afKeyStateSync, gafAsyncKeyState, sizeof(gafAsyncKeyState));
+       UserCopyAsyncKeyState(pti, MessageQueue->afKeyStateSync);
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {

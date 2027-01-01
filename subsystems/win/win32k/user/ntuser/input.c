@@ -1754,8 +1754,8 @@ IntAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach, BOOL 
        or GetKeyboardState function, is reset after a call to AttachThreadInput.
        ATM which one?
      */
-    RtlCopyMemory(ptiTo->MessageQueue->afKeyState, gafAsyncKeyState, sizeof(gafAsyncKeyState));
-    RtlCopyMemory(ptiTo->MessageQueue->afKeyStateSync, gafAsyncKeyState, sizeof(gafAsyncKeyState));
+    UserCopyAsyncKeyState(ptiTo, ptiTo->MessageQueue->afKeyState);
+    UserCopyAsyncKeyState(ptiTo, ptiTo->MessageQueue->afKeyStateSync);
 
     ptiTo->MessageQueue->msgDblClk.message = 0;
 
