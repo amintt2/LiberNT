@@ -55,6 +55,9 @@ typedef struct _CertificateChainEngine
     DWORD      dwUrlRetrievalTimeout;
     DWORD      MaximumCachedCertificates;
     DWORD      CycleDetectionModulus;
+#ifdef __LIBERNT__
+    DWORD      DisallowedLocation;
+#endif
 } CertificateChainEngine;
 
 static inline void CRYPT_AddStoresToCollection(HCERTSTORE collection,
@@ -123,6 +126,10 @@ HCERTCHAINENGINE CRYPT_CreateChainEngine(HCERTSTORE root, DWORD system_store, co
     CertificateChainEngine *engine;
     HCERTSTORE worldStores[4];
     DWORD store_flags = system_store | CERT_STORE_READONLY_FLAG;
+#ifdef __LIBERNT__
+    /* The engine with its own root store only imports roots, which decides no trust */
+    DWORD disallowed_location = root ? 0 : system_store;
+#endif
 
     if (root) {
         root = CertDuplicateStore(root);
@@ -172,6 +179,9 @@ HCERTCHAINENGINE CRYPT_CreateChainEngine(HCERTSTORE root, DWORD system_store, co
         engine->CycleDetectionModulus = config->CycleDetectionModulus;
     else
         engine->CycleDetectionModulus = DEFAULT_CYCLE_MODULUS;
+#ifdef __LIBERNT__
+    engine->DisallowedLocation = disallowed_location;
+#endif
 
     return engine;
 }
@@ -2768,6 +2778,9 @@ static DWORD CRYPT_ChainQuality(const CertificateChain *chain)
      CERT_TRUST_IS_NOT_SIGNATURE_VALID))
         quality &= ~CHAIN_QUALITY_SIGNATURE_VALID;
 #ifdef __LIBERNT__
+    /* A path around the blocked certificate wins only when it ends in a trusted root */
+    if (IS_TRUST_ERROR_SET(&chain->context.TrustStatus, CERT_TRUST_IS_EXPLICIT_DISTRUST))
+        quality &= ~CHAIN_QUALITY_TRUSTED_ROOT;
     quality = quality * 2 + !(chain->context.TrustStatus.dwErrorStatus & CERT_TRUST_IS_NOT_VALID_FOR_USAGE);
 #endif
     return quality;
@@ -3314,6 +3327,14 @@ BOOL WINAPI CertGetCertificateChain(HCERTCHAINENGINE hChainEngine,
         } while (ret && alternate);
 #ifdef __LIBERNT__
         ChainCheckRequest(chain, pChainPara);
+        if (engine->DisallowedLocation && !CRYPT_CheckDisallowed(&chain->context, engine->DisallowedLocation))
+        {
+            DWORD error = GetLastError();
+
+            CertFreeCertificateChain(&chain->context);
+            SetLastError(error);
+            return FALSE;
+        }
 #endif
         chain = CRYPT_ChooseHighestQualityChain(chain);
         if (!(dwFlags & CERT_CHAIN_RETURN_LOWER_QUALITY_CONTEXTS))
@@ -4483,6 +4504,16 @@ BOOL WINAPI CertVerifyCertificateChainPolicy(LPCSTR szPolicyOID,
     if (verifyPolicy)
         ret = verifyPolicy(szPolicyOID, pChainContext, pPolicyPara,
          pPolicyStatus);
+#ifdef __LIBERNT__
+    /* No policy and no flag makes a blocked certificate good */
+    if (ret && (pChainContext->TrustStatus.dwErrorStatus & CERT_TRUST_IS_EXPLICIT_DISTRUST))
+    {
+        pPolicyStatus->dwError = TRUST_E_EXPLICIT_DISTRUST;
+        pPolicyStatus->lChainIndex = pPolicyStatus->lElementIndex = -1;
+        find_element_with_error(pChainContext, CERT_TRUST_IS_EXPLICIT_DISTRUST, &pPolicyStatus->lChainIndex,
+         &pPolicyStatus->lElementIndex);
+    }
+#endif
     if (hFunc)
         CryptFreeOIDFunctionAddress(hFunc, 0);
     TRACE("returning %d (%08lx)\n", ret, pPolicyStatus->dwError);

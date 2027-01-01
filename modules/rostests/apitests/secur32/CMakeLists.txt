@@ -15,6 +15,7 @@ list(APPEND SOURCE
     S4ULogon.c
     Sasl.c
     SchannelAlgs.c
+    SchannelDistrust.c
     SchannelThreads.c
     TargetInfo.c
     UnboundRequests.c
