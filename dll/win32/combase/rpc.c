@@ -1375,6 +1375,48 @@ static RPC_STATUS client_binding(ClientRpcChannelBuffer *channel, RPC_BINDING_HA
 }
 #endif
 
+#ifdef __LIBERNT__
+/* An interface keeps the context of its first marshalling, but callers of other kinds can follow */
+static DWORD get_call_context(DWORD dest_context, BOOL same_process)
+{
+    if (same_process)
+        return MSHCTX_INPROC;
+    if (dest_context == MSHCTX_INPROC || dest_context == MSHCTX_CROSSCTX)
+        return MSHCTX_LOCAL;
+    return dest_context;
+}
+
+/* Replaces the channel of the interface with one that has the context of this call, if they differ */
+static HRESULT set_call_channel(IRpcChannelBuffer **chan, BOOL same_process)
+{
+    IRpcChannelBuffer *call_chan;
+    DWORD dest_context, call_context;
+    void *dest_context_data;
+    HRESULT hr;
+
+    hr = IRpcChannelBuffer_GetDestCtx(*chan, &dest_context, &dest_context_data);
+    if (FAILED(hr))
+        return hr;
+    call_context = get_call_context(dest_context, same_process);
+    if (call_context == dest_context)
+        return S_OK;
+    hr = rpc_create_serverchannel(call_context, NULL, &call_chan);
+    if (FAILED(hr))
+        return hr;
+    IRpcChannelBuffer_Release(*chan);
+    *chan = call_chan;
+    return S_OK;
+}
+
+/* The transport names the client, not the packet */
+static BOOL is_call_from_this_process(RPC_BINDING_HANDLE binding)
+{
+    ULONG pid;
+
+    return I_RpcBindingInqLocalClientPID(binding, &pid) == RPC_S_OK && pid == GetCurrentProcessId();
+}
+#endif
+
 static HRESULT WINAPI ClientRpcChannelBuffer_GetBuffer(LPRPCCHANNELBUFFER iface, RPCOLEMESSAGE* olemsg, REFIID riid)
 {
     ClientRpcChannelBuffer *This = (ClientRpcChannelBuffer *)iface;
@@ -1474,6 +1516,18 @@ static HRESULT WINAPI ClientRpcChannelBuffer_GetBuffer(LPRPCCHANNELBUFFER iface,
             message_state->target_tid = apt->tid;
 #ifdef __LIBERNT__
             message_state->target_oxid = apartment_getoxid(apt);
+            hr = set_call_channel(&message_state->params.chan, TRUE);
+            if (FAILED(hr))
+            {
+                IRpcStubBuffer_Release(message_state->params.stub);
+                IRpcChannelBuffer_Release(message_state->params.chan);
+                apartment_release(apt);
+                free(channel_hook_data);
+                free(message_state);
+                free(cif);
+                msg->RpcInterfaceInformation = NULL;
+                return hr;
+            }
 #endif
             /* we assume later on that this being non-NULL is the indicator that
              * means call directly instead of going through RPC runtime */
@@ -1910,6 +1964,9 @@ HRESULT rpc_create_clientchannel(const OXID *oxid, const IPID *ipid,
     RPC_BINDING_HANDLE      bind;
     RPC_STATUS              status;
     LPWSTR                  string_binding;
+#ifdef __LIBERNT__
+    struct apartment       *server_apt;
+#endif
 
     /* FIXME: get the endpoint from oxid_info->psa instead */
     get_rpc_endpoint(endpoint, oxid);
@@ -1958,6 +2015,13 @@ HRESULT rpc_create_clientchannel(const OXID *oxid, const IPID *ipid,
     This->super.dest_context_data = dest_context_data;
     This->bind = bind;
 #ifdef __LIBERNT__
+    /* The server chooses the context for each call in the same way */
+    server_apt = apartment_findfromoxid(*oxid);
+    This->super.dest_context = get_call_context(dest_context, server_apt != NULL);
+    if (This->super.dest_context != dest_context)
+        This->super.dest_context_data = NULL;
+    if (server_apt)
+        apartment_release(server_apt);
     This->imp_level = RPC_C_IMP_LEVEL_DEFAULT;
     memset(This->bindings, 0, sizeof(This->bindings));
 #endif
@@ -2489,6 +2553,20 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
         return;
     }
 
+#ifdef __LIBERNT__
+    hr = set_call_channel(&params->chan, is_call_from_this_process(msg->Handle));
+    if (FAILED(hr))
+    {
+        IRpcChannelBuffer_Release(params->chan);
+        IRpcStubBuffer_Release(params->stub);
+        free(params);
+        stub_manager_int_release(stub_manager);
+        apartment_leave_call(apt);
+        RpcRaiseException(hr);
+        return;
+    }
+
+#endif
     params->msg = (RPCOLEMESSAGE *)msg;
     params->status = RPC_S_OK;
     params->hr = S_OK;

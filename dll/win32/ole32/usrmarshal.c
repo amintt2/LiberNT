@@ -223,6 +223,10 @@ unsigned char * __RPC_USER HMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned char 
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
+#ifdef __LIBERNT__
+    if (fContext == WDT_INPROC_CALL || fContext == WDT_INPROC64_CALL)
+        check_inproc(pFlags);
+#endif
     if (((fContext == WDT_INPROC_CALL) && (sizeof(*phmf) < 8)) ||
         ((fContext == WDT_INPROC64_CALL) && (sizeof(*phmf) == 8)))
     {
@@ -423,6 +427,10 @@ unsigned char * __RPC_USER HENHMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned ch
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
+#ifdef __LIBERNT__
+    if (fContext == WDT_INPROC_CALL || fContext == WDT_INPROC64_CALL)
+        check_inproc(pFlags);
+#endif
     if (((fContext == WDT_INPROC_CALL) && (sizeof(*phEmf) < 8)) ||
         ((fContext == WDT_INPROC64_CALL) && (sizeof(*phEmf) == 8)))
     {
@@ -633,6 +641,10 @@ unsigned char * __RPC_USER HMETAFILEPICT_UserUnmarshal(ULONG *pFlags, unsigned c
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
+#ifdef __LIBERNT__
+    if (fContext == WDT_INPROC_CALL || fContext == WDT_INPROC64_CALL)
+        check_inproc(pFlags);
+#endif
     if ((fContext == WDT_INPROC_CALL) || fContext == WDT_INPROC64_CALL)
     {
         check_wire(pFlags, pBuffer, sizeof(HMETAFILEPICT));
