@@ -20,10 +20,9 @@ An image with these parts must not be given to others.
 
 | Part | Path | In the image | Why |
 | --- | --- | --- | --- |
-| LiberNT logo, mark and banner | `media/graphics/branding`, `bootloader/gui/assets/logo.rgba` | yes | Allowed in an unchanged official build only. A changed build that is given to others needs another name and logo, or written permission. |
+| LiberNT logo, mark and banner | `media/graphics/branding`, `bootloader/gui/assets/logo.rgba`, `ntos/inbv/inbvgop.c`, `base/applications/dxdiag/d3dmark.c` | yes | Allowed in an unchanged official build only. A changed build that is given to others needs another name and logo, or written permission. inbvgop.c draws the mark as the boot spinner and d3dmark.c in the Direct3D test. |
 | MediaTek netr28ux Wi-Fi driver and firmware | `drivers/network/dd/netr28ux` | amd64 only | A finished Windows driver of MediaTek with its firmware. No licence came with it, and the terms of the Update Catalog do not allow passing it on. |
 | Wallpapers from Magnific (Freepik) | `modules/wallpapers/Calm Lake.jpg`, `modules/wallpapers/Feather Droplets.jpg`, `modules/wallpapers/Forest Canopy.jpg`, `modules/wallpapers/Lake Mountains.jpg`, `modules/wallpapers/Lugano Reflections.jpg`, `modules/wallpapers/Modern Villa.jpg`, `modules/wallpapers/Mountain Lake.jpg`, `modules/wallpapers/Night Sky.jpg`, `modules/wallpapers/Oil and Water.jpg`, `modules/wallpapers/Plant Textures.jpg`, `modules/wallpapers/Rain Lights.jpg`, `modules/wallpapers/Sea Bridge.*` | yes | The terms forbid distributing downloaded pictures. Nobody recorded the item, the account or the date of any of them. modules/wallpapers/LICENSE.txt says private builds only. |
-| Windows 8 style: pictures from Windows 8.1 | `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_CLOSEBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_MINBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_MAXBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_RESTOREBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_FLYOUTBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_SHOWDESKTOP*.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_TASKBANDBUTTON*.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/LIGHT_CLOSEBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/LIGHT_MINBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/LIGHT_MAXBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/LIGHT_RESTOREBUTTON.bmp` | yes | captionbuttons.py, showdesktop.py and taskbandbutton.py cut these pictures out of Microsoft's file and recolour them, and lightbuttons.py makes the light ones from them. Commits 1c848aa732, 40f596b4bf, f64efac878, c3013413b6 and 6357cc4127 say so. They are in Resources/Themes/Aero/aero.msstyles, the default window style. |
 
 ## Rights unclear
 
@@ -31,12 +30,12 @@ Nothing in the repository shows that these parts may be given to others.
 
 | Part | Path | In the image | Why |
 | --- | --- | --- | --- |
-| Control Panel icons | `media/graphics/control-panel-icons` | yes | 26 pictures taken from a download folder, without author or licence. They are built into the Control Panel applets and shell32.dll. |
 | Ellipse and arc routines of App (GraphApp) | `subsystems/win/win32k/gdi/ntgdi/drawing.c` | yes | The licence allows a compiled program to be distributed, but says "You may not sell this software package". The GPL of win32k does not allow such a condition. |
 | Explorer toolbar icons | `media/graphics/explorer-toolbar`, `dll/win32/explorerframe/res/toolbar` | yes | Generated pictures. The account and the terms that applied are not recorded. |
+| Font: Fixedsys Excelsior | `media/fonts/FSEX301*.ttf`, `media/fonts/doc/Fixedsys` | yes | The author only writes that the font is free. Wikipedia says it "appears" to be public domain. There is no licence text. |
+| Licence terms of the Visual C++ runtime | `base/setup/libernt/terms` | yes | Only the text of the terms, which setup shows before it downloads the runtime from Microsoft. Nobody recorded a permission to copy the text. |
 | LntGet artwork | `base/applications/cmdutils/lntget/res/lntget.png`, `base/applications/cmdutils/lntget/res/ICON-SOURCE.txt` | no | Not in the image: the program has a Papirus icon now. The picture is still in the public repository. |
 | Raspberry Pi 5 test music | `base/applications/cmdutils/rpi5audiotest` | no | No build file uses it, but it is in the public repository without author or licence. |
-| Start button pictures | `media/graphics/start-button` | yes | "Supplied" SVG files without author or licence. |
 | Wallpaper: Blue Horizon | `modules/wallpapers/BlueHorizon.png` | yes | The default background. It has no author, source or licence on record, and modules/wallpapers/LICENSE.txt does not name it. |
 | Wallpaper: Fog Ridge | `modules/wallpapers/Fog Ridge.jpg` | yes | The licence forbids passing photos on through a wallpaper platform. Nobody has confirmed that an operating system with wallpapers is allowed, and the photo page could not be checked. |
 | Wallpaper: Sunlit Meadow | `modules/wallpapers/Sunlit Meadow.jpg` | yes | Supplied as a local file without author or licence. |
@@ -98,7 +97,6 @@ The files below were built outside this repository. Each source is pinned by its
 | EDK II headers | `sdk/include/libernt/edk2`, `sdk/include/libernt/x86x64` | https://github.com/tianocore/edk2 | not recorded | BSD-2-Clause-Patent | yes | yes: `third-party.txt` | no |
 | EDK II network drivers | `media/boot/uefi_drivers/amd64`, `media/boot/uefi_drivers/arm64/HttpDxe.efi`, `media/boot/uefi_drivers/THIRDPARTY_NOTICES.txt`, `media/boot/uefi_drivers/LICENSE.edk2` | https://github.com/tianocore/edk2 | edk2-stable202602 and edk2-stable202605 | BSD-2-Clause-Patent | amd64, arm64 only | yes: `third-party.txt` | no |
 | Ellipse and arc routines of App (GraphApp) | `subsystems/win/win32k/gdi/ntgdi/drawing.c` | http://enchantia.com/software/graphapp/, L. Patrick | not recorded | App Software Licence | yes | yes: `third-party.txt` | no |
-| Explorer toolbar icons | `media/graphics/explorer-toolbar`, `dll/win32/explorerframe/res/toolbar` | ChatGPT image generator, by the file names | 2026-09-13 | not recorded | yes | **no** | no |
 | Farm-Fresh icons | `base/system/winlogon/res/COPYING`, `base/applications/mscutils/eventvwr/res/COPYING` | http://www.fatcow.com/free-icons | not recorded | CC-BY-3.0 | yes | yes: `third-party.txt` | no |
 | FatFs | `sdk/lib/3rdparty/fatfs` | http://elm-chan.org/fsw/ff/ | R0.16 with patch 2 | BSD-1-Clause | yes | yes: `third-party.txt` | no |
 | FAudio | `sdk/lib/3rdparty/faudio` | https://github.com/FNA-XNA/FAudio | 24.10, from Wine 10.0 | Zlib | yes | yes: `third-party.txt` | no |
@@ -149,7 +147,7 @@ The files below were built outside this repository. Each source is pinned by its
 | KDE Breeze and Oxygen themes | `media/themes/KDE` | https://invent.kde.org/ | 41187965b3, 7bb154333d, fcadbab722, 2074e0f6af | LGPL-2.0-or-later, GPL-2.0-or-later, GPL-2.0-only for Oxygen.colors | yes | yes: `third-party.txt` | yes, this repository |
 | Key click of the on-screen keyboard | `base/applications/osk/res/click.wav` | Midori Mizuno, for ReactOS | not recorded | GPL-2.0-or-later, as the program | yes | yes: `third-party.txt` | yes, this repository |
 | libarchive (tar) | `submodules/libarchive`, `base/applications/cmdutils/tar` | https://libarchive.org/ | 3.8.12 | BSD-2-Clause | yes | yes: `system32/licenses/tar.txt` | no |
-| LiberNT logo, mark and banner | `media/graphics/branding`, `bootloader/gui/assets/logo.rgba` | LiberNT | not recorded | all rights reserved, brand policy in TRADEMARK.md | yes | **no** | no |
+| LiberNT logo, mark and banner | `media/graphics/branding`, `bootloader/gui/assets/logo.rgba`, `ntos/inbv/inbvgop.c`, `base/applications/dxdiag/d3dmark.c` | LiberNT | not recorded | all rights reserved, brand policy in TRADEMARK.md | yes | **no** | no |
 | libgsm | `sdk/lib/3rdparty/libgsm` | http://www.quut.com/gsm/ | from Wine 11.14 | TU-Berlin-2.0 | yes | yes: `third-party.txt` | no |
 | libime Pinyin dictionary | `base/ctf/liberpy/full.cmake` | https://github.com/fcitx/libime | 1.1.10+dict20250327-1 | LGPL-2.1-or-later | optional | yes: `LiberPy-LGPL-2.1.txt` | yes, the source archive |
 | libjpeg | `dll/3rdparty/libjpeg` | http://www.ijg.org/ | 10 | IJG | yes | yes: `third-party.txt` | no |
@@ -216,7 +214,6 @@ The files below were built outside this repository. Each source is pinned by its
 | sklhdaudbus | `drivers/wdm/audio/hdaudbus` | https://github.com/coolstar/sklhdaudbus | 5477b93 | BSD-3-Clause | yes | yes: `third-party.txt` | no |
 | SQLite | `sdk/lib/3rdparty/sqlite` | https://sqlite.org | 3.51.1 | blessing | yes | not needed: public domain | no |
 | sRGB colour profile | `dll/win32/mscms/srgb2014.icc` | https://www.color.org/srgbprofiles.xalter | sRGB2014 | ICC profile terms | yes | not needed: the ICC lets anyone copy and distribute the profile without conditions | no |
-| Start button pictures | `media/graphics/start-button` | not recorded | 2026-09-13 | not recorded | yes | **no** | no |
 | STLport | `sdk/lib/3rdparty/stlport`, `sdk/include/c++/stlport` | http://stlport.sourceforge.net/ | 5.2.1 | STLport terms | yes | yes: `third-party.txt` | no |
 | SymCrypt | `sdk/lib/3rdparty/symcrypt` | https://github.com/microsoft/SymCrypt | 103.11.0, from Wine 11.14 | MIT | yes | yes: `third-party.txt` | no |
 | Tango icons | `*/Tango.txt`, `dll/win32/shell32/res/avis`, `dll/win32/shell32/res/icons/Icon_Licence/COPYING`, `dll/win32/setupapi/res/Icon_Licence/COPYING` | http://tango.freedesktop.org/ | not recorded | CC-BY-SA-2.5 | yes | yes: `third-party.txt` | no |
@@ -236,7 +233,6 @@ The files below were built outside this repository. Each source is pinned by its
 | Wayland protocols | `subsystems/linux/lxwayland/protocols` | https://gitlab.freedesktop.org/wayland/wayland-protocols | not recorded | MIT | yes | yes: `third-party.txt` | no |
 | wimlib | `sdk/lib/3rdparty/wimlib` | https://wimlib.net/ | 1.14.5 | LGPL-2.1-or-later OR GPL-3.0-or-later | yes | yes: `third-party.txt` | yes, this repository |
 | win-iconv | `sdk/lib/3rdparty/libwin-iconv` | https://github.com/win-iconv/win-iconv | 8765259 | public domain | yes | not needed: public domain | no |
-| Windows 8 style: pictures from Windows 8.1 | `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_CLOSEBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_MINBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_MAXBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_RESTOREBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_FLYOUTBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_SHOWDESKTOP*.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/NORMAL_TASKBANDBUTTON*.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/LIGHT_CLOSEBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/LIGHT_MINBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/LIGHT_MAXBUTTON.bmp`, `media/themes/Win8/win8.msstyles/bitmaps/LIGHT_RESTOREBUTTON.bmp` | aero.msstyles of Microsoft Windows 8.1 | Windows 8.1 | proprietary, Microsoft all rights reserved | yes | **no** | no |
 | Windows Driver Frameworks | `sdk/lib/drivers/wdf` | https://github.com/microsoft/Windows-Driver-Frameworks | d9c6040 | MIT | yes | yes: `third-party.txt` | no |
 | Windows Implementation Libraries | `sdk/include/libernt/wil` | https://github.com/microsoft/wil | not recorded | MIT | yes | yes: `third-party.txt` | no |
 | Wine | `media/doc/WINESYNC.txt`, `dll/directx/wine`, `dll/win32/pidgen/bink.bin`, `sdk/lib/3rdparty/libwine`, `sdk/lib/3rdparty/strmbase` | https://www.winehq.org/ | each module: media/doc/WINESYNC.txt | LGPL-2.1-or-later | yes | yes: `third-party.txt` | yes, this repository |

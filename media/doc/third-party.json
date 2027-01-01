@@ -3,6 +3,9 @@
     "media/sounds",
     "media/LICENSES.md",
     "media/graphics/screenshots",
+    "media/graphics/start-button",
+    "media/graphics/draw-placeholders.py",
+    "dll/win32/explorerframe/res/toolbar",
     "media/graphics/user-folders",
     "media/themes/Win8",
     "bootloader/gui/assets",
@@ -2660,33 +2663,12 @@
       "status": "ok"
     },
     {
-      "name": "Windows 8 style: pictures from Windows 8.1",
-      "paths": [
-        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_CLOSEBUTTON.bmp",
-        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_MINBUTTON.bmp",
-        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_MAXBUTTON.bmp",
-        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_RESTOREBUTTON.bmp",
-        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_FLYOUTBUTTON.bmp",
-        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_SHOWDESKTOP*.bmp",
-        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_TASKBANDBUTTON*.bmp",
-        "media/themes/Win8/win8.msstyles/bitmaps/LIGHT_CLOSEBUTTON.bmp",
-        "media/themes/Win8/win8.msstyles/bitmaps/LIGHT_MINBUTTON.bmp",
-        "media/themes/Win8/win8.msstyles/bitmaps/LIGHT_MAXBUTTON.bmp",
-        "media/themes/Win8/win8.msstyles/bitmaps/LIGHT_RESTOREBUTTON.bmp"
-      ],
-      "origin": "aero.msstyles of Microsoft Windows 8.1",
-      "version": "Windows 8.1",
-      "license": "proprietary, Microsoft all rights reserved",
-      "image": "yes",
-      "source": "no",
-      "status": "blocked",
-      "note": "captionbuttons.py, showdesktop.py and taskbandbutton.py cut these pictures out of Microsoft's file and recolour them, and lightbuttons.py makes the light ones from them. Commits 1c848aa732, 40f596b4bf, f64efac878, c3013413b6 and 6357cc4127 say so. They are in Resources/Themes/Aero/aero.msstyles, the default window style."
-    },
-    {
       "name": "LiberNT logo, mark and banner",
       "paths": [
         "media/graphics/branding",
-        "bootloader/gui/assets/logo.rgba"
+        "bootloader/gui/assets/logo.rgba",
+        "ntos/inbv/inbvgop.c",
+        "base/applications/dxdiag/d3dmark.c"
       ],
       "origin": "LiberNT",
       "version": "not recorded",
@@ -2694,47 +2676,7 @@
       "image": "yes",
       "source": "no",
       "status": "blocked",
-      "note": "Allowed in an unchanged official build only. A changed build that is given to others needs another name and logo, or written permission."
-    },
-    {
-      "name": "Control Panel icons",
-      "paths": [
-        "media/graphics/control-panel-icons"
-      ],
-      "origin": "not recorded (folder Control-Panel-Icons)",
-      "version": "2026-09-14",
-      "license": "not recorded",
-      "image": "yes",
-      "source": "no",
-      "status": "unclear",
-      "note": "26 pictures taken from a download folder, without author or licence. They are built into the Control Panel applets and shell32.dll."
-    },
-    {
-      "name": "Explorer toolbar icons",
-      "paths": [
-        "media/graphics/explorer-toolbar",
-        "dll/win32/explorerframe/res/toolbar"
-      ],
-      "origin": "ChatGPT image generator, by the file names",
-      "version": "2026-09-13",
-      "license": "not recorded",
-      "image": "yes",
-      "source": "no",
-      "status": "unclear",
-      "note": "Generated pictures. The account and the terms that applied are not recorded."
-    },
-    {
-      "name": "Start button pictures",
-      "paths": [
-        "media/graphics/start-button"
-      ],
-      "origin": "not recorded",
-      "version": "2026-09-13",
-      "license": "not recorded",
-      "image": "yes",
-      "source": "no",
-      "status": "unclear",
-      "note": "\"Supplied\" SVG files without author or licence."
+      "note": "Allowed in an unchanged official build only. A changed build that is given to others needs another name and logo, or written permission. inbvgop.c draws the mark as the boot spinner and d3dmark.c in the Direct3D test."
     },
     {
       "name": "LntGet artwork",
