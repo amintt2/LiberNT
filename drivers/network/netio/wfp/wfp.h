@@ -15,6 +15,7 @@
 #include <ntstrsafe.h>
 #include <drivers/wfp/wfpshim.h>
 #include <drivers/wfp/wfpioctl.h>
+#include <drivers/wfp/wfprecord.h>
 
 #define WFP_TAG 'pfWN'
 
@@ -37,6 +38,7 @@ typedef struct _WFP_SESSION
     UINT32 TransactionTimeout;
     BOOLEAN InTransaction;
     BOOLEAN ReadOnly;
+    PWFP_IOCTL_RECORD Record;
 } WFP_SESSION, *PWFP_SESSION;
 
 typedef struct _WFP_PROVIDER
@@ -279,7 +281,23 @@ WfpGetProviderObject(
 NTSTATUS
 WfpDeleteGeneralContext(
     _In_ HANDLE EngineHandle,
-    _In_ const GUID *Key);
+    _In_opt_ const GUID *Key,
+    _In_ UINT64 Id);
+
+NTSTATUS
+WfpOpenSession(
+    _In_opt_ const FWPM_SESSION0 *Template,
+    _In_ BOOLEAN KernelMode,
+    _Out_ HANDLE *EngineHandle);
+
+NTSTATUS
+WfpSnapshotObjects(
+    _In_ HANDLE EngineHandle,
+    _In_ const WFP_IOCTL_SELECTION *Selection,
+    _In_ ULONG HeaderSize,
+    _Outptr_ PVOID *Buffer,
+    _Out_ PULONG Length,
+    _Out_ PULONG Count);
 
 NTSTATUS
 WfpSnapshotFilters(

@@ -209,6 +209,256 @@ FwpmFilterDestroyEnumHandle0(
 
 DWORD
 WINAPI
+FwpmSessionCreateEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _In_opt_ const FWPM_SESSION_ENUM_TEMPLATE0 *enumTemplate,
+    _Out_ HANDLE *enumHandle);
+
+DWORD
+WINAPI
+FwpmSessionEnum0(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_SESSION0 ***entries,
+    _Out_ UINT32 *numEntriesReturned);
+
+DWORD
+WINAPI
+FwpmSessionDestroyEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE enumHandle);
+
+DWORD
+WINAPI
+FwpmProviderCreateEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _In_opt_ const FWPM_PROVIDER_ENUM_TEMPLATE0 *enumTemplate,
+    _Out_ HANDLE *enumHandle);
+
+DWORD
+WINAPI
+FwpmProviderEnum0(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_PROVIDER0 ***entries,
+    _Out_ UINT32 *numEntriesReturned);
+
+DWORD
+WINAPI
+FwpmProviderDestroyEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE enumHandle);
+
+DWORD
+WINAPI
+FwpmSubLayerCreateEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _In_opt_ const FWPM_SUBLAYER_ENUM_TEMPLATE0 *enumTemplate,
+    _Out_ HANDLE *enumHandle);
+
+DWORD
+WINAPI
+FwpmSubLayerEnum0(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_SUBLAYER0 ***entries,
+    _Out_ UINT32 *numEntriesReturned);
+
+DWORD
+WINAPI
+FwpmSubLayerDestroyEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE enumHandle);
+
+DWORD
+WINAPI
+FwpmCalloutCreateEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _In_opt_ const FWPM_CALLOUT_ENUM_TEMPLATE0 *enumTemplate,
+    _Out_ HANDLE *enumHandle);
+
+DWORD
+WINAPI
+FwpmCalloutEnum0(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_CALLOUT0 ***entries,
+    _Out_ UINT32 *numEntriesReturned);
+
+DWORD
+WINAPI
+FwpmCalloutDestroyEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE enumHandle);
+
+DWORD
+WINAPI
+FwpmCalloutGetById0(
+    _In_ HANDLE engineHandle,
+    _In_ UINT32 id,
+    _Outptr_ FWPM_CALLOUT0 **callout);
+
+DWORD
+WINAPI
+FwpmCalloutGetByKey0(
+    _In_ HANDLE engineHandle,
+    _In_ const GUID *key,
+    _Outptr_ FWPM_CALLOUT0 **callout);
+
+DWORD
+WINAPI
+FwpmProviderContextCreateEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _In_opt_ const FWPM_PROVIDER_CONTEXT_ENUM_TEMPLATE0 *enumTemplate,
+    _Out_ HANDLE *enumHandle);
+
+DWORD
+WINAPI
+FwpmProviderContextEnum0(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_PROVIDER_CONTEXT0 ***entries,
+    _Out_ UINT32 *numEntriesReturned);
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+DWORD
+WINAPI
+FwpmProviderContextEnum1(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_PROVIDER_CONTEXT1 ***entries,
+    _Out_ UINT32 *numEntriesReturned);
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+DWORD
+WINAPI
+FwpmProviderContextEnum2(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_PROVIDER_CONTEXT2 ***entries,
+    _Out_ UINT32 *numEntriesReturned);
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_WIN10_RS3)
+DWORD
+WINAPI
+FwpmProviderContextEnum3(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_PROVIDER_CONTEXT3 ***entries,
+    _Out_ UINT32 *numEntriesReturned);
+#endif
+
+DWORD
+WINAPI
+FwpmProviderContextDestroyEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE enumHandle);
+
+DWORD
+WINAPI
+FwpmProviderContextGetById0(
+    _In_ HANDLE engineHandle,
+    _In_ UINT64 id,
+    _Outptr_ FWPM_PROVIDER_CONTEXT0 **providerContext);
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+DWORD
+WINAPI
+FwpmProviderContextGetById1(
+    _In_ HANDLE engineHandle,
+    _In_ UINT64 id,
+    _Outptr_ FWPM_PROVIDER_CONTEXT1 **providerContext);
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+DWORD
+WINAPI
+FwpmProviderContextGetById2(
+    _In_ HANDLE engineHandle,
+    _In_ UINT64 id,
+    _Outptr_ FWPM_PROVIDER_CONTEXT2 **providerContext);
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_WIN10_RS3)
+DWORD
+WINAPI
+FwpmProviderContextGetById3(
+    _In_ HANDLE engineHandle,
+    _In_ UINT64 id,
+    _Outptr_ FWPM_PROVIDER_CONTEXT3 **providerContext);
+#endif
+
+DWORD
+WINAPI
+FwpmProviderContextGetByKey0(
+    _In_ HANDLE engineHandle,
+    _In_ const GUID *key,
+    _Outptr_ FWPM_PROVIDER_CONTEXT0 **providerContext);
+
+DWORD
+WINAPI
+FwpmProviderContextAdd0(
+    _In_ HANDLE engineHandle,
+    _In_ const FWPM_PROVIDER_CONTEXT0 *providerContext,
+    _In_opt_ PSECURITY_DESCRIPTOR sd,
+    _Out_opt_ UINT64 *id);
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+DWORD
+WINAPI
+FwpmProviderContextGetByKey1(
+    _In_ HANDLE engineHandle,
+    _In_ const GUID *key,
+    _Outptr_ FWPM_PROVIDER_CONTEXT1 **providerContext);
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+DWORD
+WINAPI
+FwpmProviderContextAdd1(
+    _In_ HANDLE engineHandle,
+    _In_ const FWPM_PROVIDER_CONTEXT1 *providerContext,
+    _In_opt_ PSECURITY_DESCRIPTOR sd,
+    _Out_opt_ UINT64 *id);
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_WIN10_RS3)
+DWORD
+WINAPI
+FwpmProviderContextGetByKey3(
+    _In_ HANDLE engineHandle,
+    _In_ const GUID *key,
+    _Outptr_ FWPM_PROVIDER_CONTEXT3 **providerContext);
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_WIN10_RS3)
+DWORD
+WINAPI
+FwpmProviderContextAdd3(
+    _In_ HANDLE engineHandle,
+    _In_ const FWPM_PROVIDER_CONTEXT3 *providerContext,
+    _In_opt_ PSECURITY_DESCRIPTOR sd,
+    _Out_opt_ UINT64 *id);
+#endif
+
+DWORD
+WINAPI
+FwpmProviderContextDeleteById0(
+    _In_ HANDLE engineHandle,
+    _In_ UINT64 id);
+
+DWORD
+WINAPI
 FwpmGetAppIdFromFileName0(
     _In_ PCWSTR fileName,
     _Outptr_ FWP_BYTE_BLOB **appId);
