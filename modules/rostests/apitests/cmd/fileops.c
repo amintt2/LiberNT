@@ -550,6 +550,45 @@ START_TEST(setp)
     CleanupDirs();
 }
 
+START_TEST(junctions)
+{
+    static const PCSTR Commands[] = { "del /s /q tree\\*.txt", "move tree\\link other", "rmdir /s /q tree", "rmdir /s /q tree\\link\\" };
+    CMD_RESULT Result;
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Commands); Index++)
+    {
+        if (!SetupDirs("j"))
+            return;
+        MakeDir("kept");
+        WriteText("kept\\sentinel.txt", "sentinel");
+        MakeDir("tree");
+        WriteText("tree\\own.txt", "own");
+        if (!RunCmd("mklink /j tree\\link kept", NULL, &Result) || Result.Exit != 0 || !Exists("tree\\link"))
+        {
+            skip("No junction: exit %lu\n", Result.Exit);
+            CleanupDirs();
+            return;
+        }
+        ok(RunCmd(Commands[Index], NULL, &Result), "%s did not run\n", Commands[Index]);
+        ok(Exists("kept\\sentinel.txt"), "%s took the file behind the junction\n", Commands[Index]);
+        if (Index == 0)
+        {
+            ok(!Exists("tree\\own.txt"), "%s left the file\n", Commands[Index]);
+            ok(Exists("tree\\link"), "%s removed the junction\n", Commands[Index]);
+        }
+        else if (Index == 1)
+        {
+            ok(Exists("other\\sentinel.txt") && !Exists("tree\\link"), "%s did not move the junction\n", Commands[Index]);
+        }
+        else
+        {
+            ok(!Exists(Index == 2 ? "tree" : "tree\\link"), "%s did not remove it\n", Commands[Index]);
+        }
+        CleanupDirs();
+    }
+}
+
 START_TEST(movevolume)
 {
     static const CHAR Contents[] = "moved across volumes\r\n";

@@ -1697,6 +1697,11 @@ static BOOL WCMD_delete_one (const WCHAR *thisArg) {
         DIRECTORY_STACK *lastEntry = NULL;
 
         do {
+#ifdef __LIBERNT__
+          /* What is behind a junction or a link does not belong to this directory */
+          if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            continue;
+#endif
           if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
               (lstrcmpW(fd.cFileName, L"..") != 0) && (lstrcmpW(fd.cFileName, L".") != 0)) {
 
