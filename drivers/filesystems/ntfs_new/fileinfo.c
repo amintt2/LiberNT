@@ -1205,7 +1205,7 @@ NtfsSetRenameInformation(_In_ PVolumeContextBlock VolCB,
                             FILE_RENAME_PRESERVE_AVAILABLE_SPACE |
                             FILE_RENAME_IGNORE_READONLY_ATTRIBUTE | FILE_RENAME_FORCE_RESIZE_SR))
         {
-            return STATUS_INVALID_PARAMETER;
+            return STATUS_NOT_SUPPORTED;
         }
         /* TODO: storage reserve areas, and the manage-volume access their rename flags require, are not implemented */
     }
