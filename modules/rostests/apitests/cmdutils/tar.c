@@ -60,12 +60,12 @@ START_TEST(tar)
     ULONG Index, File;
 
     Result = RunTool(L"tar", L"--version", NULL);
-    ok(Result == 0 && !strncmp(Output, "bsdtar ", 7), "tar --version returned %lu and wrote %s\n", Result, Output);
     if (Result == MAXDWORD)
     {
         skip("the image has no tar.exe\n");
         return;
     }
+    ok(Result == 0 && !strncmp(Output, "bsdtar ", 7), "tar --version returned %lu and wrote %s\n", Result, Output);
     ok(strstr(Output, "zlib/") && strstr(Output, "liblzma/") && strstr(Output, "bz2lib/") && strstr(Output, "libzstd/"),
        "a compression is missing: %s\n", Output);
 

@@ -311,23 +311,26 @@ Path: base/applications/unixtools
 Used Version: FRP-6354 (5f09fb446adf81d005f0aad9dc47eca19ac3b74c)
 License: GPL-2.0 (https://spdx.org/licenses/GPL-2.0-only.html)
 URL: https://github.com/rmyorston/busybox-w32
-Modifications: none; built as a program of its own that no LiberNT code is linked with, from its Unicode configuration with the changes of base/applications/unixtools/busybox.config
+Modifications: none to its files. busybox.exe is a program of its own, built from the Unicode configuration with the changes of base/applications/unixtools/busybox.config. Built into it: busybox_libernt.h, which is included before every file, getopt.c with sdk/lib/crt/misc/getopt.c, sdk/lib/crt/startup/narrow_environment.c and the startup code of msvcrtex
+Source: installed beside the program as UnixTools/busybox-w32-source.tar.xz, with the configuration, these files and the build scripts; the licence as UnixTools/busybox-LICENSE.txt
 
 Title: bzip2
 Path: submodules/bzip2 (feed)
 Path: sdk/lib/3rdparty/bzip2
-Used Version: 1.0.8 (git tag bzip2-1.0.8)
+Used Version: 1.0.8 (git tag bzip2-1.0.8, 6a8690fc8d26c815e798c588f796eabe9d684cf0)
 License: bzip2-1.0.6 (https://spdx.org/licenses/bzip2-1.0.6.html)
 URL: https://sourceware.org/bzip2/
 Modifications: none; only the library sources are built, with BZ_NO_STDIO, for the RDP server to unpack the OpenH264 binary Cisco publishes as .bz2, and for tar.exe
+Notices: installed as system32/licenses/tar.txt with tar.exe
 
 Title: curl
 Path: submodules/curl (feed)
 Path: base/applications/cmdutils/curl
-Used Version: 8.24.0 (git tag curl-8_24_0)
+Used Version: 8.24.0 (git tag curl-8_24_0, e84766b621302deca6061aa5687a24e73bfaabbe)
 License: curl (https://spdx.org/licenses/curl.html)
 URL: https://curl.se/
 Modifications: none; only curl.exe and the static libcurl it links are built, with Schannel, SSPI, WinIDN and zlib
+Notices: installed as system32/licenses/curl.txt
 
 Title: FreeRDP
 Path: submodules/freerdp (feed)
@@ -395,26 +398,29 @@ Modifications: none. Only the codec/api/wels headers are used, by the FreeRDP Op
 Title: libarchive
 Path: submodules/libarchive (feed)
 Path: base/applications/cmdutils/tar
-Used Version: 3.8.12 (git tag v3.8.12)
+Used Version: 3.8.12 (git tag v3.8.12, 68acf70c1fb6e490e45bbd0c29590945c29a069d)
 License: BSD-2-Clause (https://spdx.org/licenses/BSD-2-Clause.html)
 URL: https://libarchive.org/
 Modifications: none; only bsdtar, installed as tar.exe, and the static library it links are built
+Notices: installed as system32/licenses/tar.txt with tar.exe
 
 Title: XZ Utils (liblzma)
 Path: submodules/xz (feed)
 Path: base/applications/cmdutils/tar
-Used Version: 5.8.5 (git tag v5.8.5)
+Used Version: 5.8.5 (git tag v5.8.5, 4ff438ec456af147cd881dc2e168c7d555ef5b51)
 License: 0BSD (https://spdx.org/licenses/0BSD.html)
 URL: https://tukaani.org/xz/
 Modifications: none; only liblzma is built, for tar.exe
+Notices: installed as system32/licenses/tar.txt with tar.exe
 
 Title: Zstandard (compressor)
 Path: submodules/zstd (feed)
 Path: base/applications/cmdutils/tar
-Used Version: 1.5.7 (git tag v1.5.7)
+Used Version: 1.5.7 (git tag v1.5.7, f8745da6ff1ad1e7bab384bd1f9d742439278e99)
 License: BSD-3-Clause (https://spdx.org/licenses/BSD-3-Clause.html)
 URL: https://github.com/facebook/zstd
 Modifications: none; only the library is built, for tar.exe
+Notices: installed as system32/licenses/tar.txt with tar.exe
 
 Title: OpenSSL
 Path: submodules/openssl (feed)

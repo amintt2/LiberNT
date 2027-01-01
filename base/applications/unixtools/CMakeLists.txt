@@ -66,6 +66,7 @@ file(CHMOD "${_tools}/clang" "${_tools}/windres"
 
 set(_source "${CMAKE_CURRENT_BINARY_DIR}/busybox-src")
 set(_busybox "${CMAKE_CURRENT_BINARY_DIR}/busybox.exe")
+set(_busybox_source "${CMAKE_CURRENT_BINARY_DIR}/busybox-w32-source.tar.xz")
 cmake_host_system_information(RESULT _jobs QUERY NUMBER_OF_LOGICAL_CORES)
 
 include(ExternalProject)
@@ -94,11 +95,28 @@ ExternalProject_Add(busybox
         "STRIP=${_llvm}/llvm-strip"
         "OBJCOPY=${_llvm}/llvm-objcopy"
         "WINDRES=${_tools}/windres"
-    INSTALL_COMMAND ${CMAKE_COMMAND} -E copy "<SOURCE_DIR>/busybox.exe" "${_busybox}"
-    BUILD_BYPRODUCTS "${_busybox}"
+    INSTALL_COMMAND ""
     LOG_CONFIGURE TRUE
     LOG_BUILD TRUE
     LOG_OUTPUT_ON_FAILURE TRUE)
+ExternalProject_Add_Step(busybox program
+    DEPENDEES build
+    COMMAND ${CMAKE_COMMAND} -E copy "<SOURCE_DIR>/busybox.exe" "${_busybox}"
+    BYPRODUCTS "${_busybox}")
+ExternalProject_Add_Step(busybox source
+    DEPENDEES configure
+    COMMAND ${CMAKE_COMMAND}
+        "-DFEED=${BUSYBOX_FEED}"
+        "-DTREE=${LIBERNT_SOURCE_DIR}"
+        "-DCONFIG=<SOURCE_DIR>/.config"
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/source-package"
+        "-DOUTPUT=${_busybox_source}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/package-source.cmake"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/package-source.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/SOURCE.txt.in"
+    BYPRODUCTS "${_busybox_source}")
 ExternalProject_Add_StepDependencies(busybox download "${BUSYBOX_FEED}/Makefile")
 ExternalProject_Add_StepDependencies(busybox configure
     "${CMAKE_CURRENT_SOURCE_DIR}/busybox.config"
@@ -116,7 +134,7 @@ add_executable(unixtool launcher.c launcher.rc)
 set_module_type(unixtool win32cui UNICODE ENTRYPOINT LauncherEntry)
 add_importlibs(unixtool kernel32 ntdll)
 
-add_cd_file(FILE "${_busybox}" DESTINATION libernt/UnixTools FOR all)
+add_cd_file(TARGET busybox FILE "${_busybox}" "${_busybox_source}" DESTINATION libernt/UnixTools FOR all)
 add_cd_file(FILE "${BUSYBOX_FEED}/LICENSE" DESTINATION libernt/UnixTools NAME_ON_CD busybox-LICENSE.txt FOR all)
 
 set(_names

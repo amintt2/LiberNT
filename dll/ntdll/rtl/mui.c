@@ -684,12 +684,47 @@ RtlpGetCodePageData(USHORT CodePage)
     return Data;
 }
 
+static BOOLEAN
+RtlpIsUnicodeOnlyCodePage(USHORT CodePage)
+{
+    return CodePage == CP_ACP || CodePage == CP_OEMCP || CodePage == CP_UTF8;
+}
+
+static VOID
+RtlpGetSystemLocaleCodePages(PUSHORT AnsiCodePage, PUSHORT OemCodePage)
+{
+    WCHAR Buffer[LOCALE_NAME_MAX_LENGTH];
+    UNICODE_STRING Name = { 0, sizeof(Buffer) - sizeof(UNICODE_NULL), Buffer };
+    const RTL_NLS_LOCALE_DATA *Locale = NULL;
+    PCWSTR Strings;
+    LCID Lcid;
+
+    if (NT_SUCCESS(NtQueryDefaultLocale(FALSE, &Lcid)) &&
+        NT_SUCCESS(RtlLcidToLocaleName(Lcid, &Name, RTL_LOCALE_ALLOW_NEUTRAL_NAMES, FALSE)))
+    {
+        Buffer[Name.Length / sizeof(WCHAR)] = UNICODE_NULL;
+        Locale = RtlpFindLocaleData(Buffer, &Strings);
+    }
+
+    if (Locale && !RtlpIsUnicodeOnlyCodePage(Locale->IDefaultAnsiCodePage) && !RtlpIsUnicodeOnlyCodePage(Locale->IDefaultCodePage))
+    {
+        *AnsiCodePage = Locale->IDefaultAnsiCodePage;
+        *OemCodePage = Locale->IDefaultCodePage;
+    }
+    else
+    {
+        *AnsiCodePage = 1252;
+        *OemCodePage = 437;
+    }
+}
+
 /* Runs before any DLL reads the code pages of the PEB. A value that names no locale keeps those of the system. */
 VOID NTAPI
 RtlpApplyManifestCodePage(PPEB Peb)
 {
     WCHAR Value[LOCALE_NAME_MAX_LENGTH];
     const RTL_NLS_LOCALE_DATA *Locale;
+    USHORT AnsiCodePage, OemCodePage;
     PUSHORT AnsiData, OemData;
     PCWSTR Strings;
 
@@ -702,15 +737,24 @@ RtlpApplyManifestCodePage(PPEB Peb)
 
     if (_wcsicmp(Value, L"UTF-8") == 0)
     {
-        AnsiData = OemData = RtlpGetCodePageData(CP_UTF8);
+        AnsiCodePage = OemCodePage = CP_UTF8;
+    }
+    else if (_wcsicmp(Value, L"Legacy") == 0)
+    {
+        RtlGetDefaultCodePage(&AnsiCodePage, &OemCodePage);
+        if (AnsiCodePage != CP_UTF8) return;
+        RtlpGetSystemLocaleCodePages(&AnsiCodePage, &OemCodePage);
     }
     else
     {
         Locale = RtlpFindLocaleData(Value, &Strings);
         if (!Locale) return;
-        AnsiData = RtlpGetCodePageData(Locale->IDefaultAnsiCodePage);
-        OemData = RtlpGetCodePageData(Locale->IDefaultCodePage);
+        AnsiCodePage = Locale->IDefaultAnsiCodePage;
+        OemCodePage = Locale->IDefaultCodePage;
     }
+
+    AnsiData = RtlpGetCodePageData(AnsiCodePage);
+    OemData = RtlpGetCodePageData(OemCodePage);
     if (!AnsiData || !OemData) return;
 
     Peb->AnsiCodePageData = AnsiData;
