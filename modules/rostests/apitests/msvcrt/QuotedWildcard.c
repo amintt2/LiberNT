@@ -79,23 +79,76 @@ RunChild(
 }
 
 static
-VOID
-CreateEmptyFile(
+BOOL
+JoinPath(
+    _Out_writes_(MAX_PATH) PSTR Path,
+    _In_ PCSTR Folder,
     _In_ PCSTR Name)
 {
-    HANDLE File = CreateFileA(Name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    int Length = _snprintf(Path, MAX_PATH, "%s\\%s", Folder, Name);
 
-    ok(File != INVALID_HANDLE_VALUE, "%s was not created: %lu\n", Name, GetLastError());
-    if (File != INVALID_HANDLE_VALUE)
-        CloseHandle(File);
+    return Length > 0 && Length < MAX_PATH;
+}
+
+static
+BOOL
+CreateTestFile(
+    _In_ PCSTR Name)
+{
+    HANDLE File = CreateFileA(Name, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    DWORD Written;
+    BOOL Result;
+
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Result = WriteFile(File, "x", 1, &Written, NULL) && Written == 1;
+    CloseHandle(File);
+    if (!Result)
+        DeleteFileA(Name);
+    return Result;
+}
+
+static
+VOID
+RunChildren(
+    _In_ PCSTR Program,
+    _In_ PCSTR Root)
+{
+    CHAR CommandLine[2 * MAX_PATH];
+    PROCESS_INFORMATION Process;
+    ULONG Index;
+    int Length;
+
+    for (Index = 0; Index < RTL_NUMBER_OF(Patterns); Index++)
+    {
+        STARTUPINFOA Startup = { sizeof(Startup) };
+
+        Length = _snprintf(CommandLine, sizeof(CommandLine), "\"%s\" QuotedWildcard child:%lu %s", Program, Index,
+                           Patterns[Index].Argument);
+        if (Length <= 0 || Length >= (int)sizeof(CommandLine))
+        {
+            ok(FALSE, "The command line is too long\n");
+            return;
+        }
+        if (!CreateProcessA(Program, CommandLine, NULL, NULL, TRUE, 0, NULL, Root, &Startup, &Process))
+        {
+            ok(FALSE, "CreateProcessA failed with %lu\n", GetLastError());
+            continue;
+        }
+        winetest_wait_child_process(Process.hProcess);
+        CloseHandle(Process.hThread);
+        CloseHandle(Process.hProcess);
+    }
 }
 
 START_TEST(QuotedWildcard)
 {
-    CHAR Program[MAX_PATH], CommandLine[2 * MAX_PATH], Temp[MAX_PATH], Old[MAX_PATH];
-    PROCESS_INFORMATION Process;
+    CHAR Program[MAX_PATH], Temp[MAX_PATH], Root[MAX_PATH], Folder[MAX_PATH], First[MAX_PATH], Second[MAX_PATH];
+    WIN32_FILE_ATTRIBUTE_DATA Data;
     ULONG Index;
+    DWORD Length;
     PSTR Child;
+    int Written;
 
     /* The index is the only word of the command line with this mark */
     Child = strstr(GetCommandLineA(), " child:");
@@ -107,36 +160,58 @@ START_TEST(QuotedWildcard)
         return;
     }
 
-    GetModuleFileNameA(NULL, Program, sizeof(Program));
-    GetCurrentDirectoryA(sizeof(Old), Old);
-    if (!GetTempPathA(sizeof(Temp), Temp) || !SetCurrentDirectoryA(Temp))
+    Length = GetModuleFileNameA(NULL, Program, sizeof(Program));
+    if (!Length || Length >= sizeof(Program))
+    {
+        skip("The path of the program is too long\n");
+        return;
+    }
+    Length = GetTempPathA(sizeof(Temp), Temp);
+    if (!Length || Length >= sizeof(Temp))
     {
         skip("No temporary directory\n");
         return;
     }
-    ok(CreateDirectoryA("qwild", NULL), "qwild was not created: %lu\n", GetLastError());
-    CreateEmptyFile("qwild\\a.tst");
-    CreateEmptyFile("qwild\\b.tst");
-
-    for (Index = 0; Index < RTL_NUMBER_OF(Patterns); Index++)
+    Written = _snprintf(Root, sizeof(Root), "%sqw%lx-%lx", Temp, GetCurrentProcessId(), GetTickCount());
+    if (Written <= 0 || Written >= (int)sizeof(Root) || !JoinPath(Folder, Root, "qwild") ||
+        !JoinPath(First, Folder, "a.tst") || !JoinPath(Second, Folder, "b.tst"))
     {
-        STARTUPINFOA Startup = { sizeof(Startup) };
-
-        _snprintf(CommandLine, sizeof(CommandLine), "\"%s\" QuotedWildcard child:%lu %s", Program, Index,
-                  Patterns[Index].Argument);
-        CommandLine[sizeof(CommandLine) - 1] = '\0';
-        if (!CreateProcessA(Program, CommandLine, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, &Process))
-        {
-            ok(FALSE, "CreateProcessA failed with %lu\n", GetLastError());
-            continue;
-        }
-        winetest_wait_child_process(Process.hProcess);
-        CloseHandle(Process.hThread);
-        CloseHandle(Process.hProcess);
+        skip("The temporary path is too long\n");
+        return;
     }
 
-    DeleteFileA("qwild\\a.tst");
-    DeleteFileA("qwild\\b.tst");
-    RemoveDirectoryA("qwild");
-    SetCurrentDirectoryA(Old);
+    if (!CreateDirectoryA(Root, NULL))
+    {
+        ok(FALSE, "%s was not created: %lu\n", Root, GetLastError());
+        return;
+    }
+    if (!CreateDirectoryA(Folder, NULL))
+    {
+        ok(FALSE, "%s was not created: %lu\n", Folder, GetLastError());
+        goto RemoveRoot;
+    }
+    if (!CreateTestFile(First))
+    {
+        ok(FALSE, "%s was not created: %lu\n", First, GetLastError());
+        goto RemoveFolder;
+    }
+    if (!CreateTestFile(Second))
+    {
+        ok(FALSE, "%s was not created: %lu\n", Second, GetLastError());
+        goto RemoveFirst;
+    }
+
+    ok(!CreateDirectoryA(Root, NULL), "An existing folder was taken as new\n");
+    ok(!CreateTestFile(First), "An existing file was taken as new\n");
+    ok(GetFileAttributesExA(First, GetFileExInfoStandard, &Data) && Data.nFileSizeLow == 1, "The existing file was changed\n");
+
+    RunChildren(Program, Root);
+
+    ok(DeleteFileA(Second), "%s was not deleted: %lu\n", Second, GetLastError());
+RemoveFirst:
+    ok(DeleteFileA(First), "%s was not deleted: %lu\n", First, GetLastError());
+RemoveFolder:
+    ok(RemoveDirectoryA(Folder), "%s was not removed: %lu\n", Folder, GetLastError());
+RemoveRoot:
+    ok(RemoveDirectoryA(Root), "%s was not removed: %lu\n", Root, GetLastError());
 }
