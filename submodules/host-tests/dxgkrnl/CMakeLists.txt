@@ -33,6 +33,11 @@ host_c_test(NAME dxgkrnl.redirection_placement SOURCE t_redirection_placement.c 
 host_c_test(NAME dxgkrnl.surface_size SOURCE t_surface_size.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.rpi5vc4_surface_size SOURCE t_rpi5vc4_surface_size.c COMPONENT softgpu
             INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/rpi5vc4)
+host_c_test(NAME dxgkrnl.rpi5vc4_stream_copy SOURCE t_rpi5vc4_stream_copy.c COMPONENT softgpu
+            INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/rpi5vc4)
+host_c_test(NAME dxgkrnl.rpi3vc4_stream_copy SOURCE t_rpi3vc4_stream_copy.c COMPONENT softgpu
+            INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/rpi3vc4)
+host_c_test(NAME dxgkrnl.softgpu_stream_copy SOURCE t_softgpu_stream_copy.c COMPONENT softgpu)
 host_c_test(NAME dxgkrnl.window_blt_open SOURCE t_window_blt_open.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.present_user_lock SOURCE t_present_user_lock.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.desktop_settings SOURCE t_desktop_settings.c COMPONENT dxgkrnl)
@@ -177,3 +182,4 @@ host_c_test(NAME dxgkrnl.resident_placement SOURCE t_resident_placement.c COMPON
 host_c_test(NAME dxgkrnl.primary_reuse SOURCE t_primary_reuse.c COMPONENT dxgkrnl
             SOURCES ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/dxgkrnl/present_queue_core.c)
 host_c_test(NAME dxgkrnl.hdgfx_flip SOURCE t_hdgfx_flip.c COMPONENT hdgfx)
+host_c_test(NAME dxgkrnl.hdgfx_stream_copy SOURCE t_hdgfx_stream_copy.c COMPONENT hdgfx)
