@@ -317,6 +317,10 @@ static HRESULT enum_values( HKEY root, const WCHAR *subkey, VARIANT *names, VARI
     if ((res = RegQueryInfoKeyW( hkey, NULL, NULL, NULL, NULL, NULL, NULL, &count, &buflen, NULL, NULL, NULL )))
         goto done;
 
+#ifdef __LIBERNT__
+    /* realloc to zero bytes frees the block */
+    count = max( count, 1 );
+#endif
     hr = E_OUTOFMEMORY;
     if (!(buf = malloc( (buflen + 1) * sizeof(WCHAR) ))) goto done;
     if (!(value_names = malloc( count * sizeof(BSTR) ))) goto done;
