@@ -510,8 +510,11 @@ HRESULT WINAPI CRegFolder::ParseDisplayName(HWND hwndOwner, LPBC pbc, LPOLESTR l
             pchNextOfComma = pch + 1;
     }
 
+    /* The name ends after the closing brace, whatever follows */
     CLSID clsid;
-    if (!GUIDFromStringW(&lpszDisplayName[2], &clsid))
+    WCHAR szGuid[CHARS_IN_GUID];
+    lstrcpynW(szGuid, &lpszDisplayName[2], _countof(szGuid));
+    if (!GUIDFromStringW(szGuid, &clsid))
         return CO_E_CLASSSTRING;
 
     if (pchNextOfComma)
