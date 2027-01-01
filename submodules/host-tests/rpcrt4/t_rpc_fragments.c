@@ -43,7 +43,7 @@ const char *wine_dbg_sprintf(const char *format, ...) { (void)format; return "";
 
 static unsigned Checks, Failures;
 static UCHAR *Stream;
-static ULONG StreamSize, StreamAt, StreamRoom, LargestBuffer;
+static ULONG StreamSize, StreamAt, StreamRoom, LargestBuffer, CallId = 1;
 
 static void Check(int Condition, const char *What, unsigned Value)
 {
@@ -77,6 +77,34 @@ static BOOL NotAuthorized(RpcConnection *Connection) { (void)Connection; return 
 
 static const struct connection_ops Operations = { .name = "test", .read = ReadStream, .is_authorized = NotAuthorized };
 
+/* The signature is the sum of header and data, so a wrong length of either shows */
+static UCHAR Sum(const void *Data, ULONG Length)
+{
+    const UCHAR *Bytes = Data;
+    UCHAR Result = 0;
+
+    while (Length--)
+        Result = Result * 3 + *Bytes++;
+    return Result;
+}
+
+static BOOL Authorized(RpcConnection *Connection) { (void)Connection; return TRUE; }
+
+static RPC_STATUS VerifyPacket(RpcConnection *Connection, enum secure_packet_direction Direction, RpcPktHdr *Header,
+                               unsigned int HeaderSize, unsigned char *Data, unsigned int Size, RpcAuthVerifier *Verifier,
+                               unsigned char *Value, unsigned int ValueSize)
+{
+    (void)Connection; (void)Verifier;
+    if (Direction != SECURE_PACKET_RECEIVE || ValueSize != 2 || Value[0] != Sum(Header, HeaderSize) || Value[1] != Sum(Data, Size))
+        return RPC_S_SEC_PKG_ERROR;
+    return RPC_S_OK;
+}
+
+static const struct connection_ops SignedOperations =
+{
+    .name = "signed", .read = ReadStream, .is_authorized = Authorized, .secure_packet = VerifyPacket
+};
+
 static void Reset(void)
 {
     StreamSize = StreamAt = LargestBuffer = 0;
@@ -85,7 +113,7 @@ static void Reset(void)
 /* Data is what follows the fixed part of the request header, also the object UUID */
 static void Add(UCHAR Type, UCHAR Flags, ULONG Hint, USHORT AuthLength, const UCHAR *Data, ULONG Length)
 {
-    RpcPktRequestHdr Header = { { RPC_VER_MAJOR, RPC_VER_MINOR, Type, Flags, { 0x10 }, REQUEST_SIZE + Length, AuthLength, 1 }, Hint };
+    RpcPktRequestHdr Header = { { RPC_VER_MAJOR, RPC_VER_MINOR, Type, Flags, { 0x10 }, REQUEST_SIZE + Length, AuthLength, CallId }, Hint };
 
     if (StreamSize + sizeof(Header) + Length > StreamRoom)
     {
@@ -96,6 +124,20 @@ static void Add(UCHAR Type, UCHAR Flags, ULONG Hint, USHORT AuthLength, const UC
     if (Length)
         memcpy(Stream + StreamSize + sizeof(Header), Data, Length);
     StreamSize += sizeof(Header) + Length;
+}
+
+/* As Add, with a signature that fits */
+static void AddSigned(UCHAR Type, UCHAR Flags, ULONG HeaderSize, const UCHAR *Data, ULONG Length)
+{
+    UCHAR Packet[128] = { 0 };
+    ULONG Start = StreamSize, Size = HeaderSize - REQUEST_SIZE + Length;
+    RpcAuthVerifier *Verifier = (RpcAuthVerifier *)(Packet + Size);
+
+    memcpy(Packet, Data, Size);
+    Verifier->auth_level = RPC_C_AUTHN_LEVEL_PKT_INTEGRITY;
+    Add(Type, Flags, 16, 2, Packet, Size + sizeof(*Verifier) + 2);
+    Stream[StreamSize - 2] = Sum(Stream + Start, HeaderSize);
+    Stream[StreamSize - 1] = Sum(Stream + Start + HeaderSize, Length);
 }
 
 static RPC_STATUS Receive(RPC_MESSAGE *Message)
@@ -129,7 +171,8 @@ static void TestHeaders(void)
         { OBJECT_FLAG, PKT_REQUEST, OBJECT_FLAG, 16, RPC_S_OK, "an empty second fragment with an object" },
         { 0, PKT_REQUEST, OBJECT_FLAG, 16, RPC_S_PROTOCOL_ERROR, "an object only in the second fragment, no data" },
         { 0, PKT_REQUEST, OBJECT_FLAG, 24, RPC_S_PROTOCOL_ERROR, "an object only in the second fragment" },
-        { OBJECT_FLAG, PKT_REQUEST, 0, 24, RPC_S_PROTOCOL_ERROR, "an object only in the first fragment" },
+        { OBJECT_FLAG, PKT_REQUEST, 0, 24, RPC_S_OK, "an object only in the first fragment" },
+        { OBJECT_FLAG, PKT_REQUEST, 0, 0, RPC_S_OK, "an object only in the first fragment, no more data" },
         { 0, PKT_RESPONSE, 0, 8, RPC_S_PROTOCOL_ERROR, "a response after a request" },
         { 0, PKT_FAULT, 0, 16, RPC_S_PROTOCOL_ERROR, "a fault after a request" },
         { 0, PKT_BIND, 0, 16, RPC_S_PROTOCOL_ERROR, "a bind after a request" }
@@ -137,25 +180,146 @@ static void TestHeaders(void)
     UCHAR Data[32], Expected[32];
     RPC_MESSAGE Message;
     RPC_STATUS Status;
-    ULONG i, Skip, Length;
+    ULONG i, FirstSkip, Skip, Length;
 
     for (i = 0; i < sizeof(Data); i++)
         Data[i] = (UCHAR)(i + 1);
     for (i = 0; i < ARRAYSIZE(Cases); i++)
     {
         Reset();
-        Skip = Cases[i].FirstFlags ? 16 : 0;
-        Add(PKT_REQUEST, RPC_FLG_FIRST | Cases[i].FirstFlags, 16, 0, Data, Skip + 8);
+        FirstSkip = Cases[i].FirstFlags ? 16 : 0;
+        Skip = Cases[i].Flags ? 16 : 0;
+        Add(PKT_REQUEST, RPC_FLG_FIRST | Cases[i].FirstFlags, 16, 0, Data, FirstSkip + 8);
         Add(Cases[i].Type, RPC_FLG_LAST | Cases[i].Flags, 16, 0, Data, Cases[i].Length);
         Status = Receive(&Message);
         Check(Status == Cases[i].Expected, Cases[i].What, Status);
         if (Status != RPC_S_OK)
             continue;
         Length = Cases[i].Length - Skip;
-        memcpy(Expected, Data + Skip, 8);
+        memcpy(Expected, Data + FirstSkip, 8);
         memcpy(Expected + 8, Data + Skip, Length);
         Check(Message.BufferLength == 8 + Length && !memcmp(Message.Buffer, Expected, 8 + Length), Cases[i].What, Message.BufferLength);
         free(Message.Buffer);
+    }
+}
+
+static RPC_STATUS ReceiveReply(const struct connection_ops *Ops, BOOL *Reusable)
+{
+    RpcConnection Connection = { 0 };
+    RPC_MESSAGE Message = { 0 };
+    RPC_STATUS Status;
+
+    Connection.ops = Ops;
+    Status = receive_reply(&Connection, &Message, Reusable);
+    free(Message.Buffer);
+    return Status;
+}
+
+/* A fault ends a response at any place, and only its status is left */
+static void TestFaults(void)
+{
+    enum { BOTH = RPC_FLG_FIRST | RPC_FLG_LAST };
+    static const struct { UCHAR Flags, Call; ULONG Status, Length; RPC_STATUS Expected; BOOL Reusable; const char *What; } Cases[] =
+    {
+        { BOTH, 1, NCA_S_FAULT_CONTEXT_MISMATCH, 8, ERROR_INVALID_HANDLE, TRUE, "a fault in a response" },
+        { BOTH, 1, NCA_S_FAULT_CONTEXT_MISMATCH, 20, ERROR_INVALID_HANDLE, TRUE, "a fault with data in a response" },
+        { BOTH, 1, NCA_S_SERVER_TOO_BUSY, 8, RPC_S_SERVER_TOO_BUSY, TRUE, "another fault in a response" },
+        { BOTH, 1, 0xe0001234, 8, 0xe0001234, TRUE, "an exception in a response" },
+        { BOTH, 1, NCA_S_FAULT_UNSPEC, 8, RPC_S_CALL_FAILED, FALSE, "a fault that ends the connection" },
+        { BOTH, 1, STATUS_ACCESS_VIOLATION, 8, RPC_S_PROTOCOL_ERROR, FALSE, "a disallowed status" },
+        { BOTH, 1, ERROR_SUCCESS, 8, RPC_S_PROTOCOL_ERROR, FALSE, "a fault without a status" },
+        { BOTH, 1, STATUS_ASSERTION_FAILURE, 8, RPC_S_PROTOCOL_ERROR, FALSE, "the last disallowed status" },
+        { BOTH, 2, NCA_S_FAULT_CONTEXT_MISMATCH, 8, RPC_S_PROTOCOL_ERROR, FALSE, "a fault of another call" },
+        { RPC_FLG_LAST, 1, NCA_S_FAULT_CONTEXT_MISMATCH, 8, RPC_S_PROTOCOL_ERROR, FALSE, "a fault without a start" },
+        { BOTH | OBJECT_FLAG, 1, NCA_S_FAULT_CONTEXT_MISMATCH, 20, RPC_S_CALL_FAILED, FALSE, "a fault shorter than its header" }
+    };
+    UCHAR Data[32] = { 1, 2, 3, 4, 5, 6, 7, 8 }, Fault[32] = { 0 };
+    RPC_STATUS Status;
+    BOOL Reusable;
+    ULONG i, Before, Signed;
+
+    for (i = 0; i < ARRAYSIZE(Cases); i++)
+    {
+        memcpy(Fault, &Cases[i].Status, sizeof(ULONG));
+        for (Before = 0; Before < 3; Before++)
+        {
+            for (Signed = 0; Signed < 2; Signed++)
+            {
+                /* Alone it has nothing to be compared with, and the signed ones have one length */
+                if ((!Before && Cases[i].Call != 1) || (Signed && (Cases[i].Flags & OBJECT_FLAG)))
+                    continue;
+                Reset();
+                for (ULONG k = 0; k < Before; k++)
+                {
+                    if (Signed)
+                        AddSigned(PKT_RESPONSE, k ? 0 : RPC_FLG_FIRST, sizeof(RpcPktResponseHdr), Data, 8);
+                    else
+                        Add(PKT_RESPONSE, k ? 0 : RPC_FLG_FIRST, 64, 0, Data, 8);
+                }
+                CallId = Cases[i].Call;
+                if (Signed)
+                    AddSigned(PKT_FAULT, Cases[i].Flags, sizeof(RpcPktFaultHdr), Fault, Cases[i].Length - 8);
+                else
+                    Add(PKT_FAULT, Cases[i].Flags, 0, 0, Fault, Cases[i].Length);
+                CallId = 1;
+                Reusable = 2;
+                Status = ReceiveReply(Signed ? &SignedOperations : &Operations, &Reusable);
+                if (Cases[i].Flags & OBJECT_FLAG)
+                    Check(Status != RPC_S_OK && !Reusable, Cases[i].What, Status);
+                else
+                    Check(Status == Cases[i].Expected && Reusable == Cases[i].Reusable, Cases[i].What, Status);
+                Check(StreamAt == StreamSize || Status == RPC_S_PROTOCOL_ERROR, "the connection has bytes left", i);
+            }
+        }
+    }
+
+    /* A wrong signature of the fault, and a signature it does not have room for */
+    memcpy(Fault, &Cases[0].Status, sizeof(ULONG));
+    Reset();
+    AddSigned(PKT_RESPONSE, RPC_FLG_FIRST, sizeof(RpcPktResponseHdr), Data, 8);
+    AddSigned(PKT_FAULT, BOTH, sizeof(RpcPktFaultHdr), Fault, 0);
+    Stream[StreamSize - 2] ^= 1;
+    Status = ReceiveReply(&SignedOperations, &Reusable);
+    Check(Status == RPC_S_SEC_PKG_ERROR && !Reusable, "a fault with a wrong signature", Status);
+    Reset();
+    Add(PKT_RESPONSE, RPC_FLG_FIRST, 64, 0, Data, 8);
+    Add(PKT_FAULT, BOTH, 0, 0xfff0, Fault, 8);
+    Status = ReceiveReply(&Operations, &Reusable);
+    Check(Status == RPC_S_PROTOCOL_ERROR && !Reusable, "a fault with more authentication than packet", Status);
+
+    /* What a server makes of an exception is never disallowed */
+    Check(RPC2NCA_STATUS(STATUS_STACK_OVERFLOW) == NCA_S_FAULT_UNSPEC, "a stack overflow", RPC2NCA_STATUS(STATUS_STACK_OVERFLOW));
+    Check(RPC2NCA_STATUS(0) == NCA_S_FAULT_UNSPEC, "an exception without a code", RPC2NCA_STATUS(0));
+}
+
+/* The signature covers the header of its own fragment */
+static void TestSignedFragments(void)
+{
+    UCHAR Data[32];
+    RpcConnection Connection = { 0 };
+    RPC_MESSAGE Message;
+    RpcPktHdr *Header;
+    RPC_STATUS Status;
+    ULONG i, Skip;
+
+    for (i = 0; i < sizeof(Data); i++)
+        Data[i] = (UCHAR)(i + 1);
+    Connection.ops = &SignedOperations;
+    for (Skip = 0; Skip <= 16; Skip += 16)
+    {
+        Reset();
+        AddSigned(PKT_REQUEST, RPC_FLG_FIRST | OBJECT_FLAG, REQUEST_SIZE + 16, Data, 8);
+        AddSigned(PKT_REQUEST, RPC_FLG_LAST | (Skip ? OBJECT_FLAG : 0), REQUEST_SIZE + Skip, Data, 16);
+        memset(&Message, 0, sizeof(Message));
+        Status = RPCRT4_Receive(&Connection, &Header, &Message);
+        Check(Status == RPC_S_OK, "signed fragments", Status);
+        if (Status != RPC_S_OK)
+            continue;
+        Check(Message.BufferLength == 24 && !memcmp(Message.Buffer, Data + 16, 8) &&
+              !memcmp((UCHAR *)Message.Buffer + 8, Data + Skip, 16), "data of signed fragments", Message.BufferLength);
+        Check(!memcmp(&Header->request + 1, Data, 16), "the object of the first fragment", Skip);
+        free(Message.Buffer);
+        free(Header);
     }
 }
 
@@ -250,6 +414,8 @@ static void TestRandom(void)
 int main(void)
 {
     TestHeaders();
+    TestFaults();
+    TestSignedFragments();
     TestLengths();
     TestLargeCall();
     TestRandom();
