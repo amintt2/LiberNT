@@ -10,6 +10,7 @@
 #include <shlobj.h>
 
 #include "portable.hpp"
+#include "archive.hpp"
 #include "hash.hpp"
 #include "installer.hpp"
 #include "manifest.hpp"
@@ -94,17 +95,8 @@ Status EnsureDirectoryPath(const std::wstring &path)
 
 std::wstring RelativeNestedPath(const std::string &relativePath)
 {
-    std::wstring path = WideFromUtf8(relativePath);
-    for (wchar_t &character : path)
-    {
-        if (character == L'/')
-            character = L'\\';
-    }
-    while (path.size() >= 2 && path[0] == L'.' && path[1] == L'\\')
-        path.erase(0, 2);
-    if (path.empty() || path[0] == L'\\' || path.find(L':') != std::wstring::npos || path.find(L"..") != std::wstring::npos)
-        return std::wstring();
-    return path;
+    std::wstring relative;
+    return CleanArchivePath(WideFromUtf8(relativePath), relative) && relative.back() != L'\\' ? relative : std::wstring();
 }
 
 struct PortableLink

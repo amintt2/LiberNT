@@ -30,6 +30,36 @@ TestNames(void)
 }
 
 static void
+TestPaths(void)
+{
+    static const struct { const wchar_t *Path, *Clean; } Good[] = {
+        {L"tool.exe", L"tool.exe"}, {L".\\HxDSetup.exe", L"HxDSetup.exe"}, {L"././bin/tool.exe", L"bin\\tool.exe"},
+        {L"a/./b", L"a\\b"}, {L"a\\.\\.\\b/c", L"a\\b\\c"}, {L"docs/", L"docs\\"}, {L"docs/.", L"docs\\"}, {L"docs/./", L"docs\\"},
+        {L"bin/console.exe", L"bin\\console.exe"}, {L"a/..b", L"a\\..b"}, {L".hidden/a b", L".hidden\\a b"}, {L"a..b/ c", L"a..b\\ c"}};
+    static const wchar_t *const Bad[] = {
+        L"", L".", L"./", L"..", L"../evil.exe", L"a\\..\\..\\b", L"a/..", L"C:\\Windows\\x.dll", L"C:x.dll", L"a/b:stream", L"/etc/x",
+        L"\\\\server\\x", L"a//b", L"a//", L"a/.. /b", L"con.txt", L"bin/Lpt1 .dll", L"nul/tool.exe", L"...", L"foo./x", L"foo /x", L"a/foo.",
+        L"a/foo ", L"a/foo. /x", L"a/. /x", L".//a"};
+    std::wstring Clean;
+
+    for (const auto &Case : Good)
+        CHECK(CleanArchivePath(Case.Path, Clean) && Clean == Case.Clean);
+    for (const wchar_t *Path : Bad)
+        CHECK(!CleanArchivePath(Path, Clean));
+}
+
+static void
+TestFileNames(void)
+{
+    static const struct { const wchar_t *Name, *Clean; } Cases[] = {
+        {L"", L""}, {L"Vendor.Tool", L"Vendor.Tool"}, {L"1.0 beta", L"1.0 beta"}, {L".", L"_"}, {L"..", L"__"}, {L"1.0.", L"1.0_"},
+        {L"1.0. ", L"1.0__"}, {L"a/..\\b", L"a_.._b"}, {L"a:b*?\"<>|", L"a_b______"}, {L"a\nb", L"a_b"}, {L"nul", L"_nul"}, {L"COM1.exe", L"_COM1.exe"}};
+
+    for (const auto &Case : Cases)
+        CHECK(CleanFileName(Case.Name) == Case.Clean);
+}
+
+static void
 TestSizes(void)
 {
     const unsigned long long Limit = 8ull << 30;
@@ -49,6 +79,8 @@ int
 main(void)
 {
     TestNames();
+    TestPaths();
+    TestFileNames();
     TestSizes();
     std::printf("%d failures\n", g_Failures);
     return g_Failures != 0;

@@ -41,13 +41,7 @@ void TraceInstaller(const std::string &message)
 
 std::wstring SafePathComponent(const std::string &value)
 {
-    std::wstring result = WideFromUtf8(value);
-    for (wchar_t &character : result)
-    {
-        if (character == L'<' || character == L'>' || character == L':' || character == L'"' || character == L'/' ||
-            character == L'\\' || character == L'|' || character == L'?' || character == L'*')
-            character = L'_';
-    }
+    const std::wstring result = CleanFileName(WideFromUtf8(value));
     return result.empty() ? L"package" : result;
 }
 
@@ -118,29 +112,6 @@ void TrackInstalledPackage(const PackageRecord &package, const InstallerEntry &i
     }
     if (tracked)
         *tracked = record;
-}
-
-bool SafeRelativeArchivePath(const std::string &name, std::wstring &relative)
-{
-    std::wstring path = WideFromUtf8(name);
-    std::replace(path.begin(), path.end(), L'/', L'\\');
-    while (path.size() >= 2 && path[0] == L'.' && path[1] == L'\\')
-        path.erase(0, 2);
-    if (path.empty() || path[0] == L'\\' || path.find(L':') != std::wstring::npos)
-        return false;
-    std::size_t start = 0;
-    for (;;)
-    {
-        const std::size_t end = path.find(L'\\', start);
-        const std::wstring component = path.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
-        if (component == L".." || (component != L"." && !component.empty() && component.find_first_not_of(L" .") == std::wstring::npos) || IsReservedName(component) || (component.empty() && end != std::wstring::npos && end + 1 < path.size()))
-            return false;
-        if (end == std::wstring::npos)
-            break;
-        start = end + 1;
-    }
-    relative = path;
-    return true;
 }
 
 /* Only what is new is recorded as made */
@@ -238,7 +209,7 @@ Status ExtractArchive(const std::wstring &archivePath, const std::wstring &desti
             return Status::Fail(ERROR_BAD_FORMAT, "the downloaded archive has an invalid entry");
         }
         std::wstring relative;
-        if (!SafeRelativeArchivePath(name, relative))
+        if (!CleanArchivePath(WideFromUtf8(name), relative))
         {
             unzClose(archive);
             return Status::Fail(ERROR_BAD_FORMAT, std::string("the downloaded archive contains an unsafe path: ") + name);
@@ -294,7 +265,8 @@ struct UnpackFolder
 Status UnpackInstaller(const std::wstring &archive, const InstallerEntry &installer, UnpackFolder &folder, std::wstring &program)
 {
     std::wstring relative;
-    if (installer.nestedFiles.size() != 1 || !SafeRelativeArchivePath(installer.nestedFiles[0].relativePath, relative))
+    if (installer.nestedFiles.size() != 1 || !CleanArchivePath(WideFromUtf8(installer.nestedFiles[0].relativePath), relative) ||
+        relative.back() == L'\\')
         return Status::Fail(ERROR_BAD_FORMAT, "the manifest names an invalid nested installer");
     std::wstring full(GetFullPathNameW(archive.c_str(), 0, nullptr, nullptr), L'\0');
     full.resize(GetFullPathNameW(archive.c_str(), static_cast<DWORD>(full.size()), full.empty() ? nullptr : &full[0], nullptr));
@@ -569,17 +541,6 @@ Status RunInstallerSelfTests()
         if (failure)
             return Status::Fail(ERROR_ASSERTION_FAILURE, std::string("installer archive self-test failed: ") + failure);
     }
-    std::wstring relative;
-    if (!SafeRelativeArchivePath(".\\HxDSetup.exe", relative) || relative != L"HxDSetup.exe" ||
-        !SafeRelativeArchivePath("bin/tool.exe", relative) || relative != L"bin\\tool.exe" ||
-        !SafeRelativeArchivePath("docs/", relative) || relative != L"docs\\" ||
-        SafeRelativeArchivePath("../evil.exe", relative) || SafeRelativeArchivePath("a\\..\\..\\b", relative) ||
-        SafeRelativeArchivePath("C:\\Windows\\x.dll", relative) || SafeRelativeArchivePath("/etc/x", relative) ||
-        SafeRelativeArchivePath("a//b", relative) || SafeRelativeArchivePath("a/.. /b", relative) ||
-        SafeRelativeArchivePath("con.txt", relative) || SafeRelativeArchivePath("bin/Lpt1 .dll", relative) ||
-        SafeRelativeArchivePath("nul/tool.exe", relative) || !SafeRelativeArchivePath("bin/console.exe", relative) ||
-        SafeRelativeArchivePath("...", relative) || !SafeRelativeArchivePath("a/..b", relative))
-        return Status::Fail(ERROR_ASSERTION_FAILURE, "archive path validation self-test failed");
     InstallerEntry installer;
     installer.type = "exe";
     installer.switches.silent = "/quiet";

@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include "util.hpp"
+#include "archive.hpp"
 
 #include <algorithm>
 #include <ctype.h>
@@ -174,13 +175,7 @@ std::wstring FileNameFromUrl(const std::string &fullUrl)
     std::string name = slash == std::string::npos ? url : url.substr(slash + 1);
     if (name.empty())
         name = "installer.bin";
-    for (char &character : name)
-    {
-        if (character == '<' || character == '>' || character == ':' || character == '"' || character == '/' ||
-            character == '\\' || character == '|' || character == '?' || character == '*')
-            character = '_';
-    }
-    return WideFromUtf8(name);
+    return CleanFileName(WideFromUtf8(name));
 }
 
 static std::wstring EnvironmentPath(const wchar_t *name)
