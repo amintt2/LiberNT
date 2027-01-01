@@ -103,10 +103,7 @@ ReadTemplateEa(
             return TRUE;
         Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Information.EaSize);
         if (!Buffer)
-        {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-            return FALSE;
-        }
+            return BasepFailure(ERROR_NOT_ENOUGH_MEMORY);
         Status = NtQueryEaFile(Template, &Io, Buffer, Information.EaSize, FALSE, NULL, 0, NULL, TRUE);
         if (NT_SUCCESS(Status))
         {
@@ -223,7 +220,7 @@ CreateFileCommon(
     PVOID Ea = NULL;
     BOOLEAN TrailingSlash;
 
-    if (!lpFileName || !lpFileName[0])
+    if (!lpFileName || !*lpFileName)
     {
         SetLastError(ERROR_PATH_NOT_FOUND);
         return INVALID_HANDLE_VALUE;
@@ -242,9 +239,9 @@ CreateFileCommon(
     else if (Disposition == FILE_CREATE && (dwFlagsAndAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
              (dwFlagsAndAttributes & FILE_FLAG_POSIX_SEMANTICS))
         Options |= FILE_DIRECTORY_FILE;
+    dwDesiredAccess |= SYNCHRONIZE | FILE_READ_ATTRIBUTES;
     if (dwFlagsAndAttributes & FILE_FLAG_DELETE_ON_CLOSE)
         dwDesiredAccess |= DELETE;
-    dwDesiredAccess |= SYNCHRONIZE | FILE_READ_ATTRIBUTES;
 
     FileAttributes = dwFlagsAndAttributes & (FILE_ATTRIBUTE_VALID_FLAGS & ~FILE_ATTRIBUTE_DIRECTORY);
     if (Options & FILE_DIRECTORY_FILE)

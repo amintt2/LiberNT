@@ -448,6 +448,7 @@ int main(int argc, char **argv)
     SharedUserData->CyclesPerYield = 64;
     Peb.OSMajorVersion = 10;
     RtlpTimeoutDisable = TRUE;
+    SharedUserData->CyclesPerYield = 64;
     for (ULONG Index = 0; Index < CS_MAX_THREAD_IDS; Index++)
     {
         pthread_mutex_init(&Alerts[Index].Mutex, NULL);

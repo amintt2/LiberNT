@@ -5,6 +5,7 @@ host_c_test(NAME win32k.returning_monitor SOURCE t_returning_monitor.c COMPONENT
 host_c_test(NAME win32k.attach_display_failure SOURCE t_attach_display_failure.c COMPONENT win32k)
 host_c_test(NAME win32k.display_join SOURCE t_display_join.c COMPONENT win32k)
 host_c_test(NAME win32k.new_display_mode SOURCE t_new_display_mode.c COMPONENT win32k)
+host_c_test(NAME win32k.turned_display SOURCE t_turned_display.c COMPONENT win32k)
 host_c_test(NAME win32k.display_paths SOURCE t_display_paths.c COMPONENT user32)
 host_c_test(NAME win32k.display_info_calls SOURCE t_display_info_calls.c COMPONENT user32)
 host_c_test(NAME win32k.find_cursor_icon SOURCE t_find_cursor_icon.c COMPONENT win32k)
@@ -24,6 +25,8 @@ host_c_test(NAME win32k.color_adjustment SOURCE t_color_adjustment.c COMPONENT w
     OPTIONS -fsanitize=address,undefined -fno-sanitize-recover=undefined
     LIBS -fsanitize=address,undefined)
 host_c_test(NAME win32k.region_count SOURCE t_region_count.c COMPONENT win32k)
+host_c_test(NAME win32k.screen_dc_clip SOURCE t_screen_dc_clip.c COMPONENT win32k
+    INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/dxsdk ${LIBERNT_BINARY_DIR}/sdk/include/dxsdk)
 host_c_test(NAME win32k.debug_channels SOURCE t_debug_channels.c COMPONENT win32k
     OPTIONS -fsanitize=pointer-overflow -fno-sanitize-recover=pointer-overflow
     LIBS -fsanitize=pointer-overflow)

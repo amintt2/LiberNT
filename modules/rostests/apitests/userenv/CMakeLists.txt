@@ -6,6 +6,7 @@ list(APPEND SOURCE
     DeleteProfileDeep.c
     GetProfileDirs.c
     LoadUserProfile.c
+    Ordinals.c
     PolicyList.c
     ProfileCreation.c
     SystemProfileLocalLow.c

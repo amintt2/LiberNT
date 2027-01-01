@@ -221,8 +221,9 @@ WfpExpandRecord(
             Copy->Context.flags = Record->Flags;
             Copy->Context.providerKey = ProviderKey;
             Copy->Context.providerData = Data;
-            Copy->Context.type = FWPM_GENERAL_CONTEXT;
-            Copy->Context.dataBuffer = &Copy->Blob;
+            Copy->Context.type = (FWPM_PROVIDER_CONTEXT_TYPE)Record->Value;
+            /* FIXME: The data of the other types is not expanded */
+            Copy->Context.dataBuffer = Record->Value == FWPM_GENERAL_CONTEXT ? &Copy->Blob : NULL;
             Copy->Context.providerContextId = Record->Id;
             Copy->Blob.size = Record->Lengths[WfpSectionExtra];
             Copy->Blob.data = Extra;

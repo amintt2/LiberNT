@@ -387,7 +387,7 @@ WfpQueryProviderObject(
         return STATUS_BUFFER_TOO_SMALL;
 
     Key = *(GUID *)Buffer;
-    Status = WfpGetProviderObject(Session, IsContext, &Key, Block->Data, OutputLength - Header, &Length);
+    Status = WfpGetProviderObject(Session, IsContext, &Key, 0, Block->Data, OutputLength - Header, &Length);
     if (!NT_SUCCESS(Status) && Status != STATUS_BUFFER_TOO_SMALL)
         return Status;
     ASSERT(Length >= (IsContext ? sizeof(WFP_IOCTL_GENERAL_CONTEXT) : sizeof(WFP_IOCTL_PROVIDER)));
@@ -396,6 +396,36 @@ WfpQueryProviderObject(
     Block->Count = NT_SUCCESS(Status) ? 1 : 0;
     *Information = Block->Count ? Block->Size : Header;
     ASSERT(*Information <= OutputLength);
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+WfpReturnCallout(
+    _Out_writes_bytes_(OutputLength) PVOID Buffer,
+    _In_ ULONG OutputLength,
+    _In_ const FWPM_CALLOUT0 *Copy,
+    _Out_ PULONG_PTR Information)
+{
+    const ULONG Header = FIELD_OFFSET(WFP_IOCTL_BLOCK, Data);
+    PWFP_IOCTL_BLOCK Block = Buffer;
+    WFP_IOCTL_CALLOUT Record;
+    ULONG Length;
+
+    if (OutputLength < Header)
+        return STATUS_BUFFER_TOO_SMALL;
+    Length = WfpMeasureCallout(Copy, &Record);
+    if (!Length || Length > MAXULONG - Header)
+        return STATUS_INTEGER_OVERFLOW;
+    Block->Size = Header + Length;
+    Block->Count = 0;
+    *Information = Header;
+    if (OutputLength < Block->Size)
+        return STATUS_SUCCESS;
+
+    WfpPackCallout(Copy, &Record, (PWFP_IOCTL_CALLOUT)Block->Data);
+    Block->Count = 1;
+    *Information = Block->Size;
     return STATUS_SUCCESS;
 }
 
@@ -417,6 +447,10 @@ WfpDeviceControl(
     WFP_IOCTL_ENUM_PAGE Page;
     PWFP_FILTER_SNAPSHOT Snapshot;
     FWPM_FILTER0 *Copy;
+    FWPM_CALLOUT0 Callout, *CalloutCopy;
+    WFP_IOCTL_CALLOUT_SUBSCRIPTION Subscription;
+    WFP_IOCTL_CALLOUT_CHANGE Change;
+    ULONG SubscriptionId;
     SIZE_T CopySize;
     NTSTATUS Status;
     UINT64 FilterId;
@@ -457,6 +491,9 @@ WfpDeviceControl(
 
             if (OutputLength < sizeof(Id))
                 return STATUS_BUFFER_TOO_SMALL;
+            if (InputLength >= sizeof(WFP_IOCTL_GENERAL_CONTEXT) &&
+                ((PWFP_IOCTL_GENERAL_CONTEXT)Buffer)->Type != FWPM_GENERAL_CONTEXT)
+                return STATUS_NOT_SUPPORTED;
             Status = WfpAddGeneralContext(File->Session, Buffer, InputLength, &Id);
             if (NT_SUCCESS(Status))
             {
@@ -510,20 +547,6 @@ WfpDeviceControl(
             WfpExpandRecord(Buffer, &New);
             return FwpmSubLayerAdd0(File->Session, &New.SubLayer, NULL);
 
-        case IOCTL_WFP_CALLOUT_ADD:
-            if (OutputLength < sizeof(UINT32))
-                return STATUS_BUFFER_TOO_SMALL;
-            if (!WfpValidRecord(Buffer, InputLength, WfpObjectCallout))
-                return STATUS_INVALID_PARAMETER;
-            WfpExpandRecord(Buffer, &New);
-            Status = FwpmCalloutAdd0(File->Session, &New.Callout, NULL, &CalloutId);
-            if (NT_SUCCESS(Status))
-            {
-                *(PUINT32)Buffer = CalloutId;
-                *Information = sizeof(UINT32);
-            }
-            return Status;
-
         case IOCTL_WFP_FILTER_ENUM_CREATE:
             if (OutputLength < sizeof(ULONG))
                 return STATUS_BUFFER_TOO_SMALL;
@@ -570,6 +593,70 @@ WfpDeviceControl(
                 return STATUS_INVALID_PARAMETER;
             }
             return FwpmFilterDeleteById0(File->Session, *(PUINT64)Buffer);
+
+        case IOCTL_WFP_CALLOUT_ADD:
+            if (OutputLength < sizeof(UINT32))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+            if (!WfpUnpackCallout(Buffer, InputLength, &Callout))
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
+            Status = FwpmCalloutAdd0(File->Session, &Callout, NULL, &CalloutId);
+            if (NT_SUCCESS(Status))
+            {
+                *(PUINT32)Buffer = CalloutId;
+                *Information = sizeof(UINT32);
+            }
+            return Status;
+
+        case IOCTL_WFP_CALLOUT_GET:
+            if (InputLength < sizeof(Query))
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
+            Query = *(PWFP_IOCTL_FILTER_QUERY)Buffer;
+            Status = Query.ByKey ? FwpmCalloutGetByKey0(File->Session, &Query.Key, &CalloutCopy) :
+                                   FwpmCalloutGetById0(File->Session, (UINT32)Query.Id, &CalloutCopy);
+            if (NT_SUCCESS(Status))
+            {
+                Status = WfpReturnCallout(Buffer, OutputLength, CalloutCopy, Information);
+                FwpmFreeMemory0((PVOID *)&CalloutCopy);
+            }
+            return Status;
+
+        case IOCTL_WFP_CALLOUT_SUBSCRIBE:
+            if (InputLength != sizeof(Subscription))
+                return STATUS_INVALID_PARAMETER;
+            if (OutputLength < sizeof(ULONG))
+                return STATUS_BUFFER_TOO_SMALL;
+            Subscription = *(PWFP_IOCTL_CALLOUT_SUBSCRIPTION)Buffer;
+            Status = WfpSubscribeCallouts(File, &Subscription, &SubscriptionId);
+            if (NT_SUCCESS(Status))
+            {
+                *(PULONG)Buffer = SubscriptionId;
+                *Information = sizeof(ULONG);
+            }
+            return Status;
+
+        case IOCTL_WFP_CALLOUT_UNSUBSCRIBE:
+            if (InputLength != sizeof(ULONG))
+                return STATUS_INVALID_PARAMETER;
+            return WfpUnsubscribeCallouts(File, *(PULONG)Buffer);
+
+        case IOCTL_WFP_CALLOUT_CHANGE:
+            if (InputLength != sizeof(ULONG))
+                return STATUS_INVALID_PARAMETER;
+            if (OutputLength < sizeof(Change))
+                return STATUS_BUFFER_TOO_SMALL;
+            Status = WfpReadCalloutChange(File, *(PULONG)Buffer, &Change);
+            if (NT_SUCCESS(Status))
+            {
+                *(PWFP_IOCTL_CALLOUT_CHANGE)Buffer = Change;
+                *Information = sizeof(Change);
+            }
+            return Status;
 
         case IOCTL_WFP_CALLOUT_DELETE_ID:
             if (InputLength < sizeof(UINT32))
@@ -676,6 +763,7 @@ WfpDispatch(
 
                 ExFreePoolWithTag(CONTAINING_RECORD(Entry, WFP_FILTER_SNAPSHOT, Link), WFP_TAG);
             }
+            while (NT_SUCCESS(WfpUnsubscribeCallouts(File, 0)));
             if (File->Session != NULL)
             {
                 FwpmEngineClose0(File->Session);

@@ -65,7 +65,7 @@ Decode(PCSTR Type, const BYTE *Data, DWORD Size, DWORD Flags, PVOID *Decoded)
                                Flags | CRYPT_DECODE_ALLOC_FLAG, NULL, Decoded, &Length);
 }
 
-/* ITU-T X.690, 8.6.2: the first byte counts the unused bits and is always there */
+/* ITU-T X.690, 8.6.2, wants a first byte with the number of unused bits; Windows takes a string without it as empty */
 static void
 CheckBitStrings(void)
 {
@@ -77,8 +77,8 @@ CheckBitStrings(void)
         DWORD Count;
         BYTE Last;
     } Tests[] = {
-        { { 3, 0 }, 2, FALSE },
-        { { 3, 0x81, 0 }, 3, FALSE },
+        { { 3, 0 }, 2, TRUE, 0 },
+        { { 3, 0x81, 0 }, 3, TRUE, 0 },
         { { 3, 1, 0 }, 3, TRUE, 0 },
         { { 3, 2, 0, 0xff }, 4, TRUE, 1, 0xff },
         { { 3, 2, 7, 0xff }, 4, TRUE, 1, 0x80 },
@@ -112,16 +112,20 @@ CheckEmptySignature(void)
 {
     static const BYTE Signed[] = { 0x30, 0x0b, 0x30, 0x00, ALGORITHM, 0x03, 0x00 };
     static const BYTE Key[] = { 0x30, 0x09, ALGORITHM, 0x03, 0x00 };
-    PVOID Decoded;
+    CERT_SIGNED_CONTENT_INFO *Content;
+    CERT_PUBLIC_KEY_INFO *Info;
     BOOL Ret;
 
-    Ret = Decode(X509_CERT, Signed, sizeof(Signed), 0, &Decoded);
-    ok(!Ret && GetLastError() == CRYPT_E_ASN1_CORRUPT, "Empty signature: returned %d, error %#lx\n", Ret,
-       GetLastError());
-    LocalFree(Decoded);
-    Ret = Decode(X509_PUBLIC_KEY_INFO, Key, sizeof(Key), 0, &Decoded);
-    ok(!Ret && GetLastError() == CRYPT_E_ASN1_CORRUPT, "Empty key: returned %d, error %#lx\n", Ret, GetLastError());
-    LocalFree(Decoded);
+    Ret = Decode(X509_CERT, Signed, sizeof(Signed), 0, (PVOID *)&Content);
+    ok(Ret, "Empty signature: error %#lx\n", GetLastError());
+    if (Ret)
+        ok(Content->Signature.cbData == 0, "Empty signature: %lu bytes\n", Content->Signature.cbData);
+    LocalFree(Content);
+    Ret = Decode(X509_PUBLIC_KEY_INFO, Key, sizeof(Key), 0, (PVOID *)&Info);
+    ok(Ret, "Empty key: error %#lx\n", GetLastError());
+    if (Ret)
+        ok(Info->PublicKey.cbData == 0, "Empty key: %lu bytes\n", Info->PublicKey.cbData);
+    LocalFree(Info);
 }
 
 static void

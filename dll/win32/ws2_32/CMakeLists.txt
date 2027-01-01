@@ -11,6 +11,7 @@ add_library(ws2_32_inaddr STATIC src/inaddr.c)
 add_dependencies(ws2_32_inaddr psdk)
 
 list(APPEND SOURCE
+    src/accept.c
     src/addrconv.c
     src/addrinfo.c
     src/addrinfoex.c
@@ -19,6 +20,7 @@ list(APPEND SOURCE
     src/catstore.c
     src/confchange.c
     src/connname.c
+    src/connect.c
     src/dcatalog.c
     src/dcatitem.c
     src/dllmain.c
@@ -36,6 +38,8 @@ list(APPEND SOURCE
     src/nscatent.c
     src/nsprovid.c
     src/nsquery.c
+    src/overlapped.c
+    src/poll.c
     src/qos.c
     src/qshelpr.c
     src/rasdial.c
@@ -43,11 +47,14 @@ list(APPEND SOURCE
     src/rnr.c
     src/select.c
     src/send.c
-    src/sockctrl.c
-    src/socklife.c
+    src/sockcall.c
+    src/socket.c
+    src/sockname.c
+    src/sockopt.c
     src/sputil.c
     src/startup.c
     src/svcclass.c
+    src/upcall.c
     src/wine.c
     src/wsautil.c
     inc/ws2_32.h)
