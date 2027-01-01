@@ -9,10 +9,13 @@
 
 #include <winreg.h>
 #include <ws2spi.h>
+#include <rpc.h>
+#include <disposable.h>
 
 #define WAIT_TIME 20000
 
-static GUID TestProvider = {0x6d1a0a6e, 0x2b0f, 0x4c0e, {0x9a, 0x11, 0x5e, 0x21, 0x7c, 0x3d, 0x80, 0x03}};
+/* New for every run, so that the provider of someone else is never removed */
+static GUID TestProvider;
 static GUID TestClass = {0x6d1a0a6e, 0x2b0f, 0x4c0e, {0x9a, 0x11, 0x5e, 0x21, 0x7c, 0x3d, 0x80, 0x04}};
 static GUID OtherClass = {0x6d1a0a6e, 0x2b0f, 0x4c0e, {0x9a, 0x11, 0x5e, 0x21, 0x7c, 0x3d, 0x80, 0x05}};
 
@@ -193,37 +196,57 @@ static void CALLBACK ChangeRoutine(DWORD Error, DWORD Transferred, LPWSAOVERLAPP
     InterlockedIncrement(&Notified);
 }
 
-/* A write below the Winsock key that changes no provider completes nothing */
+/* A write below the Winsock key that changes no provider completes nothing. Only a key made here is written. */
 static void TestUnrelatedChange(HANDLE Event)
 {
-    static const WCHAR Name[] = L"LiberNT ServiceClasses test";
-    DWORD Value = 1;
+    WCHAR Name[64];
+    DWORD Value = 1, Disposition;
+    HKEY Parameters, Key;
     LSTATUS Error;
-    HKEY Key;
 
     Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters", 0,
-                          KEY_SET_VALUE, &Key);
+                          KEY_CREATE_SUB_KEY, &Parameters);
     if (Error)
     {
         skip("The Winsock key cannot be written, error %ld\n", Error);
         return;
     }
-    ok_dec(RegSetValueExW(Key, Name, 0, REG_DWORD, (const BYTE *)&Value, sizeof(Value)), 0);
+    swprintf(Name, ARRAYSIZE(Name), L"LiberNT test %08lx%04x%04x", TestProvider.Data1, TestProvider.Data2, TestProvider.Data3);
+    Error = RegCreateKeyExW(Parameters, Name, 0, NULL, REG_OPTION_VOLATILE, KEY_SET_VALUE, NULL, &Key, &Disposition);
+    if (Error || Disposition != REG_CREATED_NEW_KEY)
+    {
+        skip("No new key for the test, error %ld\n", Error);
+        if (!Error)
+            RegCloseKey(Key);
+        RegCloseKey(Parameters);
+        return;
+    }
+    ok_dec(RegSetValueExW(Key, L"Test", 0, REG_DWORD, (const BYTE *)&Value, sizeof(Value)), 0);
     ok_dec(WaitForSingleObjectEx(Event, 1000, TRUE), WAIT_TIMEOUT);
-    ok_dec(RegDeleteValueW(Key, Name), 0);
+    RegCloseKey(Key);
+    ok_dec(RegDeleteKeyW(Parameters, Name), 0);
     ok_dec(WaitForSingleObjectEx(Event, 1000, TRUE), WAIT_TIMEOUT);
     ok_dec(Notified, 0);
-    RegCloseKey(Key);
+    RegCloseKey(Parameters);
 }
 
 START_TEST(ServiceClasses)
 {
     HANDLE Change = NULL, Early = NULL, Routine = NULL, Wrong = CreateEventW(NULL, FALSE, FALSE, NULL);
-    WSAOVERLAPPED Overlapped = {0}, RoutineOverlapped = {0};
+    /* A request that is still pending at the end writes to its structure */
+    static WSAOVERLAPPED Overlapped, RoutineOverlapped;
+    BOOL Completed = FALSE;
     WCHAR Path[MAX_PATH];
     WSADATA Data;
     HMODULE Module;
+    RPC_STATUS Status;
 
+    Status = UuidCreate(&TestProvider);
+    if (Status != RPC_S_OK && Status != RPC_S_UUID_LOCAL_ONLY)
+    {
+        skip("No identifier for the provider, error %ld\n", Status);
+        return;
+    }
     ok_dec(WSAProviderConfigChange(&Change, NULL, NULL), SOCKET_ERROR);
     ok_dec(WSAGetLastError(), WSANOTINITIALISED);
     ok(WSAStartup(MAKEWORD(2, 2), &Data) == 0, "WSAStartup failed\n");
@@ -247,13 +270,19 @@ START_TEST(ServiceClasses)
     GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
     Module = GetModuleHandleW(NULL);
     ok(GetProcAddress(Module, "NSPStartup") != NULL, "NSPStartup is not exported\n");
-    if (WSCInstallNameSpace(L"LiberNT classes", Path, NS_SAP, 1, &TestProvider) != 0)
+    /* Every program that looks a name up in the meantime loads this program as a provider */
+    if (!IsDisposableMachine())
+    {
+        skip("No provider is installed\n");
+    }
+    else if (WSCInstallNameSpace(L"LiberNT classes", Path, NS_SAP, 1, &TestProvider) != 0)
     {
         skip("The name space cannot be installed, error %d\n", WSAGetLastError());
     }
     else
     {
-        ok_dec(WaitForSingleObject(Overlapped.hEvent, WAIT_TIME), WAIT_OBJECT_0);
+        Completed = WaitForSingleObject(Overlapped.hEvent, WAIT_TIME) == WAIT_OBJECT_0;
+        ok(Completed, "The provider was not reported\n");
         ok_dec(SleepEx(WAIT_TIME, TRUE), WAIT_IO_COMPLETION);
         ok_dec(Notified, 1);
         ok_dec(WSAProviderConfigChange(&Early, NULL, NULL), 0);
@@ -261,15 +290,21 @@ START_TEST(ServiceClasses)
         TestParameters();
         TestClasses();
         ok_dec(WSCUnInstallNameSpace(&TestProvider), 0);
-        ResetEvent(Overlapped.hEvent);
-        ok_dec(WSAProviderConfigChange(&Change, &Overlapped, NULL), 0);
-        ok_dec(WaitForSingleObject(Overlapped.hEvent, WAIT_TIME), WAIT_OBJECT_0);
+        if (Completed)
+        {
+            ResetEvent(Overlapped.hEvent);
+            ok_dec(WSAProviderConfigChange(&Change, &Overlapped, NULL), 0);
+            ok_dec(WaitForSingleObject(Overlapped.hEvent, WAIT_TIME), WAIT_OBJECT_0);
+        }
     }
 
-    /* Closing the handle ends a pending request */
-    ResetEvent(Overlapped.hEvent);
-    ok_dec(WSAProviderConfigChange(&Change, &Overlapped, NULL), SOCKET_ERROR);
-    ok_dec(WSAGetLastError(), WSA_IO_PENDING);
+    /* Closing the handle ends a pending request. The first one is still pending when no provider was reported. */
+    if (Completed)
+    {
+        ResetEvent(Overlapped.hEvent);
+        ok_dec(WSAProviderConfigChange(&Change, &Overlapped, NULL), SOCKET_ERROR);
+        ok_dec(WSAGetLastError(), WSA_IO_PENDING);
+    }
     ok(CloseHandle(Change), "CloseHandle failed\n");
     ok_dec(WaitForSingleObject(Overlapped.hEvent, WAIT_TIME), WAIT_OBJECT_0);
     CloseHandle(Early);
