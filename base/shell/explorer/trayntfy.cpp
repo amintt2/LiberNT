@@ -180,7 +180,7 @@ public:
         if (PtInRect(&rc, pt))
         {
             m_Tooltip.Pop();
-            GetWindowRect(&rc);
+            ShellTrayShownRect(m_hWnd, &rc);
             TrayOverflow_Toggle(m_hWnd, &rc, m_hwndPager);
         }
         Invalidate(FALSE);
@@ -475,7 +475,7 @@ public:
         if (PtInRect(&rc, pt))
         {
             m_Tooltip.Pop();
-            GetWindowRect(&rc);
+            ShellTrayShownRect(m_hWnd, &rc);
             TrayQuickSettings_Toggle(m_hWnd, &rc);
         }
         Invalidate(FALSE);
@@ -1033,13 +1033,13 @@ public:
 
         if (!ppt)
             return FALSE;
-        if (m_bChevron && m_Chevron.IsWindowVisible() && m_Chevron.GetWindowRect(&rc))
+        if (m_bChevron && m_Chevron.IsWindowVisible() && ShellTrayShownRect(m_Chevron.m_hWnd, &rc))
         {
             ppt->x = (rc.left + rc.right) / 2;
             ppt->y = (rc.top + rc.bottom) / 2;
             return TRUE;
         }
-        GetWindowRect(&rc);
+        ShellTrayShownRect(m_hWnd, &rc);
         ppt->x = (rc.left + rc.right) / 2;
         ppt->y = (rc.top + rc.bottom) / 2;
         return TRUE;

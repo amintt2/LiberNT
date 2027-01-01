@@ -1129,7 +1129,7 @@ LRESULT CTrayClockWnd::OnLButtonUp(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL
     if (IsWindowVisible() && IsThemeActive())
     {
         RECT rc;
-        GetWindowRect(&rc);
+        ShellTrayShownRect(m_hWnd, &rc);
         TrayCalendar_Toggle(m_hWnd, &rc);
         return TRUE;
     }

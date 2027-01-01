@@ -2130,7 +2130,7 @@ LRESULT CNotifyToolbar::OnTooltipShow(INT uCode, LPNMHDR hdr, BOOL& bHandled)
     if (iBtn >= 0)
     {
         MONITORINFO monInfo = { 0 };
-        HMONITOR hMon = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
+        HMONITOR hMon = ShellTrayMonitor(m_hWnd);
 
         monInfo.cbSize = sizeof(monInfo);
 

@@ -559,7 +559,7 @@ ShellPlasmaDialogBorders(HWND hwnd, const RECT *prcWindow)
         Borders &= ~LNT_FRAME_BORDER_RIGHT;
     if (Rect.bottom >= Monitor.rcMonitor.bottom)
         Borders &= ~LNT_FRAME_BORDER_BOTTOM;
-    if (Tray && IsWindowVisible(Tray) && GetWindowRect(Tray, &Panel) && Rect.left < Panel.right &&
+    if (Tray && IsWindowVisible(Tray) && ShellTrayShownRect(Tray, &Panel) && Rect.left < Panel.right &&
         Rect.right > Panel.left && Rect.top < Panel.bottom + 1 && Rect.bottom > Panel.top - 1)
     {
         if (Rect.bottom == Panel.top)
@@ -697,7 +697,7 @@ ShellPlasmaEdgePrefix(HWND hwnd)
     HWND Tray = GetAncestor(hwnd, GA_ROOT);
     RECT Rect;
 
-    if (!GetWindowRect(Tray, &Rect) || !GetMonitorInfoW(MonitorFromWindow(Tray, MONITOR_DEFAULTTONEAREST), &Monitor))
+    if (!ShellTrayShownRect(Tray, &Rect) || !GetMonitorInfoW(ShellTrayMonitor(Tray), &Monitor))
         return L"south";
     if (Rect.right - Rect.left >= Rect.bottom - Rect.top)
         return (Rect.top + Rect.bottom) / 2 > (Monitor.rcMonitor.top + Monitor.rcMonitor.bottom) / 2 ? L"south" : L"north";
@@ -710,8 +710,7 @@ ShellPlasmaPanelEdge(HWND hwndPanel)
     MONITORINFO Monitor = { sizeof(Monitor) };
     RECT Rect;
 
-    if (!hwndPanel || !GetWindowRect(hwndPanel, &Rect) ||
-        !GetMonitorInfoW(MonitorFromWindow(hwndPanel, MONITOR_DEFAULTTONEAREST), &Monitor))
+    if (!ShellTrayShownRect(hwndPanel, &Rect) || !GetMonitorInfoW(ShellTrayMonitor(hwndPanel), &Monitor))
         return ABE_BOTTOM;
     if (Rect.right - Rect.left >= Rect.bottom - Rect.top)
         return (Rect.top + Rect.bottom) / 2 > (Monitor.rcMonitor.top + Monitor.rcMonitor.bottom) / 2 ? ABE_BOTTOM : ABE_TOP;

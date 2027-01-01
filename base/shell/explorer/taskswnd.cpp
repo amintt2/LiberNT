@@ -3975,7 +3975,7 @@ public:
             TaskGroup->LaunchInProgress = TRUE;
         CancelTaskPreview();
         HANDLE Process = NULL;
-        HMONITOR Monitor = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
+        HMONITOR Monitor = ShellTrayMonitor(m_hWnd);
         HRESULT hr = Command.IsEmpty() ? TaskbarPin_Launch(Source, Monitor, &Process)
                                        : TaskbarPin_LaunchCommand(Command, Monitor, &Process);
 
@@ -5229,7 +5229,7 @@ public:
     /* Each taskbar looks at its own monitor only */
     HWND FindRudeApp(_In_opt_ HWND hwndFirstCheck)
     {
-        return FindRudeApp(hwndFirstCheck, ::MonitorFromWindow(m_Tray->GetHWND(), MONITOR_DEFAULTTONEAREST));
+        return FindRudeApp(hwndFirstCheck, ShellTrayMonitor(m_Tray->GetHWND()));
     }
 
     HWND FindRudeApp(_In_opt_ HWND hwndFirstCheck, _In_ HMONITOR hMon)
@@ -5441,14 +5441,14 @@ public:
         WCHAR szClass[32];
         HWND hTray;
 
-        if (MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST) == hMonitor)
+        if (ShellTrayMonitor(m_hWnd) == hMonitor)
             return TRUE;
         if (!GetClassNameW(m_Tray->GetHWND(), szClass, _countof(szClass)) || wcscmp(szClass, L"Shell_TrayWnd") != 0)
             return FALSE;
         for (hTray = FindWindowExW(NULL, NULL, L"Shell_SecondaryTrayWnd", NULL); hTray != NULL;
              hTray = FindWindowExW(NULL, hTray, L"Shell_SecondaryTrayWnd", NULL))
         {
-            if (MonitorFromWindow(hTray, MONITOR_DEFAULTTONEAREST) == hMonitor)
+            if (ShellTrayMonitor(hTray) == hMonitor)
                 return FALSE;
         }
         return TRUE;

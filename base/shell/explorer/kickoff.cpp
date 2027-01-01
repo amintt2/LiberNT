@@ -909,7 +909,7 @@ public:
         HDC hdc;
         MONITORINFO Monitor = { sizeof(Monitor) };
 
-        GetMonitorInfoW(MonitorFromWindow(m_hwndPanel, MONITOR_DEFAULTTONEAREST), &Monitor);
+        GetMonitorInfoW(ShellTrayMonitor(m_hwndPanel), &Monitor);
         SideBarW = m_SideW + m_Pad.Left;
         ContentW = m_Cell * m_Columns + m_Pad.Left + m_Pad.Right;
         m_Size.cx = (m_Dialog.Left - m_Pad.Left) + SideBarW + m_VLine.cx + ContentW + (m_Dialog.Right - m_Pad.Right);
@@ -2354,7 +2354,7 @@ public:
         Layout();
         RefreshEntries();
 
-        ::GetWindowRect(hwndPanel, &rcTray);
+        ShellTrayShownRect(hwndPanel, &rcTray);
         switch (uPos)
         {
             case ABE_TOP:
