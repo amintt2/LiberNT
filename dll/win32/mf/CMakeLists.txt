@@ -2,6 +2,7 @@ include_directories(${LIBERNT_SOURCE_DIR}/sdk/include/dxsdk)
 spec2def(mf.dll mf.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    aggregate_source.c
     clock.c
     copier.c
     evr.c
