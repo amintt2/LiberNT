@@ -13,6 +13,7 @@
 #define NDEBUG
 #include <debug.h>
 
+#include "resolver_net.h"
 #include "resolver_override.h"
 
 typedef struct _ASYNC_QUERY
@@ -436,6 +437,7 @@ RawTakeQuery(PASYNC_QUERY Query, const DNS_QUERY_RAW_REQUEST *Request)
     DWORD Size = 0;
     PUCHAR Packet;
     INT Offset;
+    WORD Id;
 
     if (Request->dnsQueryRaw)
     {
@@ -465,8 +467,9 @@ RawTakeQuery(PASYNC_QUERY Query, const DNS_QUERY_RAW_REQUEST *Request)
     Query->Raw.Query = RtlAllocateHeap(RtlGetProcessHeap(), 0, Size);
     if (!Query->Name || !Query->Raw.Query)
         return ERROR_OUTOFMEMORY;
-    if (!DnsWriteQuestionToBuffer_W((PDNS_MESSAGE_BUFFER)Query->Raw.Query, &Size, Request->dnsQueryName, Query->Type,
-                                    (WORD)(GetTickCount() ^ (ULONG_PTR)Query >> 4),
+    if (!DnsIntRandomId(&Id))
+        return ERROR_INTERNAL_ERROR;
+    if (!DnsWriteQuestionToBuffer_W((PDNS_MESSAGE_BUFFER)Query->Raw.Query, &Size, Request->dnsQueryName, Query->Type, Id,
                                     !(Request->queryOptions & DNS_QUERY_NO_RECURSION)))
         return ERROR_INVALID_NAME;
     DNS_BYTE_FLIP_HEADER_COUNTS((PDNS_HEADER)Query->Raw.Query);
