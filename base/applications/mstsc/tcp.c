@@ -692,10 +692,9 @@ tcp_tls_connect(void)
 	}
 
 	snprintf(tcp_port_rdp_s, 10, "%d", g_tcp_port_rdp);
+	/* After a failure tcp_disconnect() cleans up, it needs g_ssl for that */
 	if ((err = ssl_handshake(FALSE)) != 0)
-	{
-		goto fail;
-	}
+		return False;
 
 	if (!tcp_tls_confirm_server())
 	{
@@ -704,10 +703,6 @@ tcp_tls_connect(void)
 	}
 
 	return True;
-
-      fail:
-	g_ssl = NULL;
-	return False;
 }
 
 /* Get public key from server of TLS 1.0 connection */
