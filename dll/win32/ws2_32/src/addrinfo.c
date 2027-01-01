@@ -828,7 +828,7 @@ GetAddrInfoW(IN PCWSTR pszNodeName,
                 /* Allocate memory for a copy */
                 (*pptResult)->ai_canonname = HeapAlloc(WsSockHeap,
                                                        0,
-                                                       wcslen(CanonicalName));
+                                                       (wcslen(CanonicalName) + 1) * sizeof(WCHAR));
 
                 if (!(*pptResult)->ai_canonname)
                 {
@@ -840,7 +840,7 @@ GetAddrInfoW(IN PCWSTR pszNodeName,
                     /* Duplicate the string */
                     RtlMoveMemory((*pptResult)->ai_canonname,
                                   CanonicalName,
-                                  wcslen(CanonicalName));
+                                  (wcslen(CanonicalName) + 1) * sizeof(WCHAR));
                 }
             }
         }
