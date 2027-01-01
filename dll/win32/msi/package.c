@@ -177,6 +177,7 @@ static void free_package_structures( MSIPACKAGE *package )
 
 #ifdef __LIBERNT__
     /* a caller that runs the actions itself has no rollback */
+    msi_discard_patches( package );
     if (package->restore_files) msi_restore_files( package, FALSE );
 #endif
     LIST_FOR_EACH_SAFE( item, cursor, &package->files )

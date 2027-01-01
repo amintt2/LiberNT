@@ -1088,42 +1088,105 @@ static BOOL is_file_in_use( MSIPACKAGE *package, const WCHAR *path )
     return FALSE;
 }
 
-/* The old file stays until the new one, which is complete and on the same volume, takes its name in one step */
-static UINT replace_patched_file( MSIPACKAGE *package, MSIFILE *file, const WCHAR *tmpfile )
+/* This also cancels an operation for the next start that is queued already: it does nothing without its source */
+static void discard_patched_file( MSIPACKAGE *package, MSIFILE *file )
 {
+    if (!file->patched) return;
+    msi_set_file_attributes( package, file->patched, FILE_ATTRIBUTE_NORMAL );
+    if (!msi_delete_file( package, file->patched ))
+        WARN( "failed to delete %s (%lu)\n", debugstr_w(file->patched), GetLastError() );
+    free( file->patched );
+    file->patched = NULL;
+    file->patch_vital = FALSE;
+}
+
+void msi_discard_patches( MSIPACKAGE *package )
+{
+    MSIFILE *file;
+
+    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+        discard_patched_file( package, file );
+}
+
+static void report_patch_failure( MSIPACKAGE *package, MSIFILE *file, DWORD error )
+{
+    report_file( package, L"Patch: [1] could not be replaced and keeps its old contents. Error [3].",
+                 file->TargetPath, NULL, error );
+}
+
+/*
+ * Queues the patched versions of the files in use for the next start. Called when nothing else can fail any more, so that
+ * a failed installation leaves no operation behind. After an error the caller discards all of them, the queued ones too.
+ */
+UINT msi_publish_patches( MSIPACKAGE *package )
+{
+    MSIFILE *file;
+
+    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+    {
+        if (!file->patched || msi_replace_at_restart( package, file->patched, file->TargetPath )) continue;
+        report_patch_failure( package, file, GetLastError() );
+        if (file->patch_vital) return ERROR_INSTALL_FAILURE;
+        discard_patched_file( package, file );
+    }
+
+    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+    {
+        free( file->patched );
+        file->patched = NULL;
+    }
+    return ERROR_SUCCESS;
+}
+
+/* The old file stays until the new one, which is complete and on the same volume, takes its name in one step */
+static UINT replace_patched_file( MSIPACKAGE *package, MSIFILEPATCH *patch, const WCHAR *tmpfile )
+{
+    MSIFILE *file = patch->File;
     DWORD error, attrs = msi_get_file_attributes( package, file->TargetPath );
 
     msi_set_file_attributes( package, file->TargetPath, FILE_ATTRIBUTE_NORMAL );
-    if (msi_move_file( package, tmpfile, file->TargetPath, MOVEFILE_REPLACE_EXISTING )) return ERROR_SUCCESS;
+    if (msi_move_file( package, tmpfile, file->TargetPath, MOVEFILE_REPLACE_EXISTING ))
+    {
+        discard_patched_file( package, file );
+        return ERROR_SUCCESS;
+    }
     error = GetLastError();
     if (attrs != INVALID_FILE_ATTRIBUTES) msi_set_file_attributes( package, file->TargetPath, attrs );
 
     /* A global assembly is only a working copy here, which is used right after this */
     if (!msi_is_global_assembly( file->Component ) && is_file_in_use( package, file->TargetPath ))
     {
-        if (msi_replace_at_restart( package, tmpfile, file->TargetPath ))
+        WCHAR *patched = wcsdup( tmpfile );
+
+        if (patched)
         {
-            TRACE("%s is in use, patched at the next start\n", debugstr_w(file->TargetPath));
+            BOOL vital = file->patch_vital || !(patch->Attributes & msidbPatchAttributesNonVital);
+
+            TRACE( "%s is in use, patched at the next start\n", debugstr_w(file->TargetPath) );
+            discard_patched_file( package, file );
+            file->patched = patched;
+            file->patch_vital = vital;
             return ERROR_SUCCESS;
         }
-        error = GetLastError();
+        error = ERROR_OUTOFMEMORY;
     }
-    report_file( package, L"Patch: [1] could not be replaced and keeps its old contents. Error [3].",
-                 file->TargetPath, NULL, error );
+    report_patch_failure( package, file, error );
     return ERROR_INSTALL_FAILURE;
 }
 
 static UINT patch_file( MSIPACKAGE *package, MSIFILEPATCH *patch )
 {
     const WCHAR *target = patch->File->TargetPath;
+    /* A second patch for a file in use belongs to the result of the first one */
+    const WCHAR *old = patch->File->patched ? patch->File->patched : target;
     WCHAR *tmpfile = msi_create_name_beside( package, target );
     SECURITY_DESCRIPTOR *sd = NULL;
     UINT r = ERROR_INSTALL_FAILURE;
 
     /* The new file has the rights of the old one from the start */
     if (tmpfile && (sd = get_file_security( package, target )) && set_file_security( package, tmpfile, sd ) &&
-        apply_filepatch( package, patch->path, target, tmpfile ))
-        r = replace_patched_file( package, patch->File, tmpfile );
+        apply_filepatch( package, patch->path, old, tmpfile ))
+        r = replace_patched_file( package, patch, tmpfile );
     else
         WARN( "failed to patch %s: %#lx\n", debugstr_w(target), GetLastError() );
 
@@ -1276,6 +1339,13 @@ UINT ACTION_PatchFiles( MSIPACKAGE *package )
             ERR("Failed to apply patch to file: %s\n", debugstr_w(patch->File->File));
             break;
         }
+#ifdef __LIBERNT__
+        if (rc)
+        {
+            WARN("failed to apply patch to file %s, which is not vital\n", debugstr_w(patch->File->File));
+            rc = ERROR_SUCCESS;
+        }
+#endif
     }
 
 done:

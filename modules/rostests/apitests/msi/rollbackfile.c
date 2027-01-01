@@ -66,16 +66,30 @@ static const PCWSTR CabinetQueries[] =
     LATE_FAILURE,
 };
 
-/* No InstallFiles: old.txt is there already and is only patched, with the file of the same name in the cabinet */
-static const PCWSTR PatchQueries[] =
+/* No InstallFiles: the files are there already and are only patched, with the files of the same names in the cabinet */
+#define PATCH_TABLES(CabinetName) \
+    PACKAGE_BASE_TABLES(L"msi_apitest rollbackfile", PATCH_PRODUCT), \
+    PACKAGE_COMPONENT(L"old", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A05}", L"old.txt"), \
+    PACKAGE_COMPONENT(L"new", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A06}", L"new.txt"), \
+    PACKAGE_FILE(L"old.txt", L"old", L"1"), \
+    PACKAGE_FILE(L"new.txt", L"new", L"2"), \
+    L"INSERT INTO `Media` (`DiskId`, `LastSequence`, `DiskPrompt`, `Cabinet`, `VolumeLabel`, `Source`) VALUES (2, 19, '', '" CabinetName L"', 'DISK2', '')", \
+    L"CREATE TABLE `Patch` (`File_` CHAR(72) NOT NULL, `Sequence` LONG NOT NULL, `PatchSize` LONG NOT NULL, `Attributes` SHORT NOT NULL, `Header` OBJECT, `StreamRef_` CHAR(72) PRIMARY KEY `File_`, `Sequence`)", \
+    PACKAGE_ACTION(L"PatchFiles", L"580"), \
+    LATE_FAILURE
+
+#define PATCH_ROW(File, Sequence, Attributes) \
+    L"INSERT INTO `Patch` (`File_`, `Sequence`, `PatchSize`, `Attributes`) VALUES ('" File L"', " Sequence L", 4, " Attributes L")"
+
+static const PCWSTR PatchQueries[] = { PATCH_TABLES(L"old.cab"), PATCH_ROW(L"old.txt", L"10", L"0") };
+static const PCWSTR OptionalQueries[] = { PATCH_TABLES(L"old.cab"), PATCH_ROW(L"old.txt", L"10", L"1") };
+static const PCWSTR TwoFilesQueries[] =
 {
-    PACKAGE_BASE_TABLES(L"msi_apitest rollbackfile", PATCH_PRODUCT),
-    PACKAGE_COMPONENT(L"old", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A05}", L"old.txt"),
-    PACKAGE_FILE(L"old.txt", L"old", L"1"),
-    L"INSERT INTO `Media` (`DiskId`, `LastSequence`, `DiskPrompt`, `Cabinet`, `VolumeLabel`, `Source`) VALUES (2, 19, '', 'old.cab', 'DISK2', '')",
-    L"CREATE TABLE `Patch` (`File_` CHAR(72) NOT NULL, `Sequence` LONG NOT NULL, `PatchSize` LONG NOT NULL, `Attributes` SHORT NOT NULL, `Header` OBJECT, `StreamRef_` CHAR(72) PRIMARY KEY `File_`, `Sequence`)",
-    L"INSERT INTO `Patch` (`File_`, `Sequence`, `PatchSize`, `Attributes`) VALUES ('old.txt', 10, 4, 0)",
-    PACKAGE_ACTION(L"PatchFiles", L"580"),
+    PATCH_TABLES(L"two.cab"), PATCH_ROW(L"old.txt", L"10", L"0"), PATCH_ROW(L"new.txt", L"11", L"0")
+};
+static const PCWSTR TwiceQueries[] =
+{
+    PATCH_TABLES(L"twice.cab"), PATCH_ROW(L"old.txt", L"10", L"0"), PATCH_ROW(L"old.txt", L"11", L"0")
 };
 
 /* A cabinet without compression that holds old.txt with the text "pack" */
@@ -89,6 +103,20 @@ static const BYTE Cabinet[] =
     0, 0, 0, 0, 4, 0, 4, 0, 'p', 'a', 'c', 'k',     /* no checksum */
 };
 C_ASSERT(sizeof(Cabinet) == 80);
+
+/* The same with two files. The name of the second one starts at byte 84. */
+static const BYTE TwoFilesCabinet[] =
+{
+    'M', 'S', 'C', 'F', 0, 0, 0, 0, 108, 0, 0, 0, 0, 0, 0, 0, 44, 0, 0, 0, 0, 0, 0, 0,
+    3, 1, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0,
+    92, 0, 0, 0, 1, 0, 0, 0,
+    4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x21, 0x5c, 0, 0, 0x20, 0,
+    'o', 'l', 'd', '.', 't', 'x', 't', 0,
+    4, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0x21, 0x5c, 0, 0, 0x20, 0,
+    'n', 'e', 'w', '.', 't', 'x', 't', 0,
+    0, 0, 0, 0, 8, 0, 8, 0, 'p', 'a', 'c', 'k', 'p', 'a', 'c', 'k',
+};
+C_ASSERT(sizeof(TwoFilesCabinet) == 108);
 
 static WCHAR Root[MAX_PATH], App[MAX_PATH], OldFile[MAX_PATH], NewFile[MAX_PATH];
 static BOOL Replaced, LockWhenReplaced, CheckRights;
@@ -134,6 +162,9 @@ RunQueue(void)
 
     for (i = 0; i < QueueLength; i++)
     {
+        /* An operation without its source does nothing, as at a real start */
+        if (GetFileAttributesW(Queue[i].From) == INVALID_FILE_ATTRIBUTES)
+            continue;
         if (Queue[i].To[0])
             ok(RealMoveFileEx(Queue[i].From, Queue[i].To, Queue[i].Flags), "%u: error %lu\n", i, GetLastError());
         else
@@ -420,7 +451,7 @@ TestInUse(PCWSTR Package, PCWSTR Product)
 }
 
 static BOOL
-WriteCabinet(PCWSTR Path)
+WriteCabinet(PCWSTR Path, const BYTE *Data, DWORD Size)
 {
     HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     DWORD Written = 0;
@@ -428,98 +459,156 @@ WriteCabinet(PCWSTR Path)
 
     if (File == INVALID_HANDLE_VALUE)
         return FALSE;
-    Result = WriteFile(File, Cabinet, sizeof(Cabinet), &Written, NULL) && Written == sizeof(Cabinet);
+    Result = WriteFile(File, Data, Size, &Written, NULL) && Written == Size;
     CloseHandle(File);
     return Result;
 }
 
-/* The format of a patch is not under test: this one turns "user" into "pack" */
+/* The format of a patch is not under test: this one turns "user" into "pack", and "pack" into "more" */
 static BOOL (WINAPI *RealApplyPatch)(LPCWSTR Patch, LPCWSTR Old, LPCWSTR New, ULONG Flags);
+static UINT FailedPatch;
 
 static BOOL WINAPI
 ApplyTestPatch(LPCWSTR Patch, LPCWSTR Old, LPCWSTR New, ULONG Flags)
 {
-    Patched++;
     ok(HasText(Patch, "pack"), "The patch was not extracted\n");
+    if (Patched++ == FailedPatch)
+    {
+        SetLastError(ERROR_INVALID_DATA);
+        return FALSE;
+    }
+    if (HasText(Old, "pack"))
+        return WriteTestFile(New, "more");
     ok(HasText(Old, "user"), "The patch is for other contents\n");
     return WriteTestFile(New, "pack");
 }
 
-/* Whatever happens, old.txt has its old or its new contents at every moment */
+/* Whatever happens, a file has its old or its new contents at every moment */
 static void
-TestPatch(PCWSTR Package)
+TestPatch(void)
 {
+    enum { One, Optional, TwoFiles, Twice };
     static const struct
     {
-        BOOL FailReplace, Open;
-        UINT FailedCall, Result, Queued;
-        PCSTR Text;
+        PCWSTR Name, Code;
+        const PCWSTR *Queries;
+        UINT Count;
+    } Packages[] =
+    {
+        { L"patch.msi", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A51}", PatchQueries, _countof(PatchQueries) },
+        { L"optional.msi", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A52}", OptionalQueries, _countof(OptionalQueries) },
+        { L"two.msi", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A53}", TwoFilesQueries, _countof(TwoFilesQueries) },
+        { L"twice.msi", L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A54}", TwiceQueries, _countof(TwiceQueries) },
+    };
+    /* The contents are those after the installation and after the restart. FailedCall counts the delayed operations. */
+    static const struct
+    {
+        UINT Package;
+        BOOL FailReplace, Open, FailLate;
+        UINT FailedPatch, FailedCall, Result, Patched, Queued;
+        PCSTR Now, Old, New;
     } Tests[] =
     {
-        { FALSE, FALSE, ~0u, ERROR_SUCCESS, 0, "pack" },
-        { TRUE,  FALSE, ~0u, ERROR_INSTALL_FAILURE, 0, "user" },
-        { FALSE, TRUE,  ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 1, "user" },
-        { FALSE, TRUE,  0,   ERROR_INSTALL_FAILURE, 0, "user" },
+        { One, FALSE, FALSE, FALSE, ~0u, ~0u, ERROR_SUCCESS, 1, 0, "pack", "pack", "user" },
+        { One, TRUE,  FALSE, FALSE, ~0u, ~0u, ERROR_INSTALL_FAILURE, 1, 0, "user", "user", "user" },
+        { One, FALSE, TRUE,  FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 1, 1, "user", "pack", "user" },
+        { One, FALSE, TRUE,  FALSE, ~0u, 0,   ERROR_INSTALL_FAILURE, 1, 0, "user", "user", "user" },
+        /* A later action fails: nothing was queued before the commit */
+        { One, FALSE, TRUE,  TRUE,  ~0u, ~0u, ERROR_INSTALL_FAILURE, 1, 0, "user", "user", "user" },
+        /* The only and last patch is not vital */
+        { Optional, TRUE,  FALSE, FALSE, ~0u, ~0u, ERROR_SUCCESS, 1, 0, "user", "user", "user" },
+        { Optional, FALSE, FALSE, FALSE, 0,   ~0u, ERROR_SUCCESS, 1, 0, "user", "user", "user" },
+        { Optional, FALSE, TRUE,  FALSE, ~0u, 0,   ERROR_SUCCESS, 1, 0, "user", "user", "user" },
+        { Optional, FALSE, TRUE,  FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 1, 1, "user", "pack", "user" },
+        { Optional, FALSE, TRUE,  TRUE,  ~0u, ~0u, ERROR_INSTALL_FAILURE, 1, 0, "user", "user", "user" },
+        /* The second file fails: when it is patched, and when the first one is queued already */
+        { TwoFiles, FALSE, TRUE, FALSE, 1,   ~0u, ERROR_INSTALL_FAILURE, 2, 0, "user", "user", "user" },
+        { TwoFiles, FALSE, TRUE, FALSE, ~0u, 1,   ERROR_INSTALL_FAILURE, 2, 1, "user", "user", "user" },
+        { TwoFiles, FALSE, TRUE, FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 2, 2, "user", "pack", "pack" },
+        /* Two patches for one file in use */
+        { Twice, FALSE, TRUE, FALSE, ~0u, ~0u, ERROR_SUCCESS_REBOOT_REQUIRED, 2, 1, "user", "more", "user" },
+        { Twice, FALSE, TRUE, FALSE, 1,   ~0u, ERROR_INSTALL_FAILURE, 2, 0, "user", "user", "user" },
     };
     WCHAR Path[MAX_PATH], Command[MAX_PATH + 64];
-    HANDLE File = INVALID_HANDLE_VALUE;
+    HANDLE Files[2];
     UINT Result, i;
 
-    StringCchPrintfW(Path, _countof(Path), L"%ls%ls", Root, Package);
-    StringCchPrintfW(Command, _countof(Command), L"TARGETDIR=\"%ls\" REBOOT=ReallySuppress", Root);
+    for (i = 0; i < _countof(Packages); i++)
+    {
+        StringCchPrintfW(Path, _countof(Path), L"%ls%ls", Root, Packages[i].Name);
+        ok(CreateTestPackage(Path, Packages[i].Queries, Packages[i].Count, Packages[i].Code), "Cannot create %ls\n", Path);
+    }
     for (i = 0; i < _countof(Tests); i++)
     {
         winetest_push_context("patch %u", i);
         DeleteFileW(OldFile);
-        ok(WriteTestFile(OldFile, "user"), "Cannot write old.txt, error %lu\n", GetLastError());
+        DeleteFileW(NewFile);
+        ok(WriteTestFile(OldFile, "user") && WriteTestFile(NewFile, "user"), "Cannot write the files, error %lu\n", GetLastError());
         ok_int(SetRights(OldFile, FILE_RIGHTS), ERROR_SUCCESS);
         if (Tests[i].Open)
         {
-            File = CreateFileW(OldFile, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-            ok(File != INVALID_HANDLE_VALUE, "Cannot open old.txt, error %lu\n", GetLastError());
+            Files[0] = CreateFileW(OldFile, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+            Files[1] = CreateFileW(NewFile, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+            ok(Files[0] != INVALID_HANDLE_VALUE && Files[1] != INVALID_HANDLE_VALUE, "Cannot open the files\n");
         }
         QueueLength = DelayedCalls = Patched = 0;
+        FailedPatch = Tests[i].FailedPatch;
         FailedCall = Tests[i].FailedCall;
         FailReplace = Tests[i].FailReplace;
+        StringCchPrintfW(Path, _countof(Path), L"%ls%ls", Root, Packages[Tests[i].Package].Name);
+        StringCchPrintfW(Command, _countof(Command), L"TARGETDIR=\"%ls\" REBOOT=ReallySuppress%ls", Root,
+                         Tests[i].FailLate ? L" FAILLATE=1" : L"");
         Result = MsiInstallProductW(Path, Command);
         FailReplace = FALSE;
         FailedCall = ~0u;
         ok_int(Result, Tests[i].Result);
-        ok_int(Patched, 1);
-        ok(HasText(OldFile, Tests[i].Text), "The file does not have the contents \"%s\"\n", Tests[i].Text);
+        ok_int(Patched, Tests[i].Patched);
+        ok(HasText(OldFile, Tests[i].Now), "old.txt does not have the contents \"%s\"\n", Tests[i].Now);
+        ok(HasText(NewFile, "user"), "new.txt has changed\n");
         ok(HasRights(OldFile, FILE_RIGHTS), "The file has other rights\n");
         if (Tests[i].Open)
-            CloseHandle(File);
+        {
+            CloseHandle(Files[0]);
+            CloseHandle(Files[1]);
+        }
 
         ok_int(QueueLength, Tests[i].Queued);
-        if (QueueLength)
-        {
-            RunQueue();
-            ok(HasText(OldFile, "pack"), "The file was not patched at the restart\n");
-            ok(HasRights(OldFile, FILE_RIGHTS), "The file has other rights after the restart\n");
-        }
+        RunQueue();
+        ok(HasText(OldFile, Tests[i].Old), "After the restart old.txt does not have the contents \"%s\"\n", Tests[i].Old);
+        ok(HasText(NewFile, Tests[i].New), "After the restart new.txt does not have the contents \"%s\"\n", Tests[i].New);
+        ok(HasRights(OldFile, FILE_RIGHTS), "The file has other rights after the restart\n");
         ok_int(CountCopies(NULL, TRUE), 0);
         if (Result == ERROR_SUCCESS || Result == ERROR_SUCCESS_REBOOT_REQUIRED)
             ok_int(MsiConfigureProductW(PATCH_PRODUCT, 0, INSTALLSTATE_ABSENT), ERROR_SUCCESS);
         winetest_pop_context();
     }
+    for (i = 0; i < _countof(Packages); i++)
+    {
+        StringCchPrintfW(Path, _countof(Path), L"%ls%ls", Root, Packages[i].Name);
+        DeleteFileW(Path);
+    }
     DeleteFileW(OldFile);
+    DeleteFileW(NewFile);
 }
 
 static void
 TestFilesInUse(void)
 {
-    WCHAR Package[MAX_PATH], PatchPackage[MAX_PATH], CabinetFile[MAX_PATH];
+    WCHAR Package[MAX_PATH], CabinetFile[MAX_PATH], TwoFiles[MAX_PATH], Twice[MAX_PATH];
+    BYTE TwiceCabinet[sizeof(TwoFilesCabinet)];
     HMODULE Msi = GetModuleHandleW(L"msi.dll");
 
     StringCchPrintfW(Package, _countof(Package), L"%lscabinet.msi", Root);
     StringCchPrintfW(CabinetFile, _countof(CabinetFile), L"%lsold.cab", Root);
-    ok(WriteCabinet(CabinetFile), "Cannot write the cabinet, error %lu\n", GetLastError());
+    StringCchPrintfW(TwoFiles, _countof(TwoFiles), L"%lstwo.cab", Root);
+    StringCchPrintfW(Twice, _countof(Twice), L"%lstwice.cab", Root);
+    CopyMemory(TwiceCabinet, TwoFilesCabinet, sizeof(TwiceCabinet));
+    CopyMemory(TwiceCabinet + 84, "old", 3);
+    ok(WriteCabinet(CabinetFile, Cabinet, sizeof(Cabinet)) &&
+       WriteCabinet(TwoFiles, TwoFilesCabinet, sizeof(TwoFilesCabinet)) &&
+       WriteCabinet(Twice, TwiceCabinet, sizeof(TwiceCabinet)), "Cannot write the cabinets, error %lu\n", GetLastError());
     ok(CreateTestPackage(Package, CabinetQueries, _countof(CabinetQueries), L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A41}"),
        "Cannot create the package with the cabinet\n");
-    StringCchPrintfW(PatchPackage, _countof(PatchPackage), L"%lspatch.msi", Root);
-    ok(CreateTestPackage(PatchPackage, PatchQueries, _countof(PatchQueries), L"{5B9D2F60-41C7-4E8A-B6A3-17D0C95E3A51}"),
-       "Cannot create the package with the patch\n");
 
     /* Windows installs the files in its service, where the operations cannot be seen */
     if (!is_reactos())
@@ -530,7 +619,7 @@ TestFilesInUse(void)
         TestInUse(L"cabinet.msi", CABINET_PRODUCT);
         if (RedirectIat(Msi, "mspatcha.dll", "ApplyPatchToFileW", (ULONG_PTR)ApplyTestPatch, (ULONG_PTR *)&RealApplyPatch))
         {
-            TestPatch(L"patch.msi");
+            TestPatch();
             RestoreIat(Msi, "mspatcha.dll", "ApplyPatchToFileW", (ULONG_PTR)RealApplyPatch);
         }
         else
@@ -538,7 +627,8 @@ TestFilesInUse(void)
         RestoreIat(Msi, "kernel32.dll", "MoveFileExW", (ULONG_PTR)RealMoveFileEx);
     }
     DeleteFileW(CabinetFile);
-    DeleteFileW(PatchPackage);
+    DeleteFileW(TwoFiles);
+    DeleteFileW(Twice);
     DeleteFileW(Package);
 }
 
