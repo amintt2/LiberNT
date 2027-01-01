@@ -13,6 +13,7 @@ extern void func_EndpointSecurity(void);
 extern void func_AsyncCall(void);
 extern void func_AuthTrailer(void);
 extern void func_BindContexts(void);
+extern void func_CallInfo(void);
 extern void func_CertPrincipal(void);
 extern void func_ClientLocal(void);
 extern void func_ContextBinding(void);
@@ -28,6 +29,7 @@ extern void func_Ndr64Exports(void);
 extern void func_ProxyFactory(void);
 extern void func_RpcMisc(void);
 extern void func_RpcSsAllocate(void);
+extern void func_ServerCallAll(void);
 extern void func_ServerRestart(void);
 extern void func_SizeLimit(void);
 extern void func_TypePickling(void);
@@ -40,6 +42,7 @@ const struct test winetest_testlist[] =
     { "AsyncCall", func_AsyncCall },
     { "AuthTrailer", func_AuthTrailer },
     { "BindContexts", func_BindContexts },
+    { "CallInfo", func_CallInfo },
     { "CertPrincipal", func_CertPrincipal },
     { "ClientLocal", func_ClientLocal },
     { "ContextBinding", func_ContextBinding },
@@ -55,6 +58,7 @@ const struct test winetest_testlist[] =
     { "ProxyFactory", func_ProxyFactory },
     { "RpcMisc", func_RpcMisc },
     { "RpcSsAllocate", func_RpcSsAllocate },
+    { "ServerCallAll", func_ServerCallAll },
     { "ServerRestart", func_ServerRestart },
     { "SizeLimit", func_SizeLimit },
     { "TypePickling", func_TypePickling },

@@ -1,0 +1,16 @@
+/*
+ * PROJECT:     LiberNT API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Interface whose server asks questions about its current call
+ * COPYRIGHT:   Copyright 2026 LiberNT
+ */
+
+[
+    uuid(3f0d6c1e-7a52-4b0e-9c7d-52b1e8a4d906),
+    version(1.0)
+]
+interface CallInfo
+{
+    long Inspect([in] handle_t Binding, [in] long Transport, [in] long Tcp);
+    long WaitForDisconnect([in] handle_t Binding);
+}

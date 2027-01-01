@@ -635,6 +635,11 @@ RpcDeferredCall *RPCRT4_DeferCall(RPC_MESSAGE *msg, RPC_ASYNC_STATE *state)
   call->context_handles = RPCRT4_ExchangeThreadContextHandles(NULL);
   call->request = msg->Buffer;
   msg->Buffer = NULL;
+#ifdef __LIBERNT__
+  call->binding = msg->Handle;
+  call->binding->call_async = state;
+  RPCRT4_AddRefBinding(call->binding);
+#endif
   dispatch->deferred = state;
   return call;
 }
@@ -661,6 +666,9 @@ RPC_STATUS RPCRT4_AnswerDeferredCall(RpcDeferredCall *call, RPC_MESSAGE *msg, RP
 
   assert(!call->context_handles);
 
+#ifdef __LIBERNT__
+  RPCRT4_EndCallNotifications(call->binding);
+#endif
   if (fault)
     response = RPCRT4_BuildFaultHeader(msg->DataRepresentation, RPC2NCA_STATUS(fault));
   else
@@ -681,6 +689,9 @@ RPC_STATUS RPCRT4_AnswerDeferredCall(RpcDeferredCall *call, RPC_MESSAGE *msg, RP
 
   I_RpcFree(call->request);
   RPCRT4_release_server_interface(call->sif);
+#ifdef __LIBERNT__
+  RPCRT4_ReleaseBinding(call->binding);
+#endif
   RPCRT4_ReleaseConnection(call->conn);
   free(call);
   return status;
@@ -698,6 +709,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
   void *buf = msg->Buffer;
 #ifdef __LIBERNT__
   const RPC_SYNTAX_IDENTIFIER *iface;
+  RpcBinding *binding = msg->Handle; /* the stub can change the message */
 #endif
 
   /* fail if the connection isn't bound with an interface */
@@ -727,6 +739,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     return status;
   }
   dispatch.context_id = hdr->context_id;
+  if (binding) binding->Interface = iface;
 
   if (is_mgmt_syntax(iface))
     return process_mgmt_request(conn, hdr);
@@ -822,6 +835,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     RPCRT4_SetThreadCurrentCallHandle(NULL);
 #ifdef __LIBERNT__
   RPCRT4_SetThreadCurrentInterface(NULL);
+  if (!dispatch.deferred) RPCRT4_EndCallNotifications(binding);
 #endif
   msg->ReservedForRuntime = NULL;
 
@@ -888,6 +902,32 @@ static RPC_STATUS process_auth3_packet(RpcConnection *conn,
     return RPC_S_OK;
 }
 
+#ifdef __LIBERNT__
+/* Calls of one client can overlap, and their server may ask about each of them from any thread. */
+static RPC_STATUS process_call(RpcConnection *conn, RpcPktRequestHdr *hdr, RPC_MESSAGE *msg)
+{
+  RpcBinding *binding = NULL;
+  RpcPktHdr *response;
+  RPC_STATUS status;
+
+  if (conn->server_binding && RPCRT4_MakeCallBinding(&binding, conn))
+  {
+    response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION, RPC2NCA_STATUS(RPC_S_OUT_OF_MEMORY));
+    if (response)
+    {
+      set_answer_context(response, hdr->context_id);
+      RPCRT4_Send(conn, response, NULL, 0);
+    }
+    free(response);
+    return RPC_S_OUT_OF_MEMORY;
+  }
+  msg->Handle = binding;
+  status = process_request_packet(conn, hdr, msg);
+  if (binding) RPCRT4_ReleaseBinding(binding);
+  return status;
+}
+#endif
+
 static void RPCRT4_process_packet(RpcConnection* conn, RpcPktHdr* hdr,
                                   RPC_MESSAGE* msg, unsigned char *auth_data,
                                   ULONG auth_length)
@@ -902,7 +942,11 @@ static void RPCRT4_process_packet(RpcConnection* conn, RpcPktHdr* hdr,
 
     case PKT_REQUEST:
       TRACE("got request packet\n");
+#ifdef __LIBERNT__
+      process_call(conn, &hdr->request, msg);
+#else
       process_request_packet(conn, &hdr->request, msg);
+#endif
       break;
 
     case PKT_AUTH3:
@@ -1051,6 +1095,9 @@ static DWORD CALLBACK RPCRT4_io_thread(LPVOID the_arg)
     }
   }
 exit:
+#ifdef __LIBERNT__
+  if (!conn->read_closed) RPCRT4_NotifyClientDisconnect(conn);
+#endif
   RPCRT4_ReleaseConnection(conn);
   return 0;
 }
@@ -1117,6 +1164,9 @@ static DWORD CALLBACK RPCRT4_server_thread(LPVOID the_arg)
   LIST_FOR_EACH_ENTRY(conn, &cps->connections, RpcConnection, protseq_entry)
   {
     RPCRT4_GrabConnection(conn);
+#ifdef __LIBERNT__
+    conn->read_closed = TRUE;
+#endif
     rpcrt4_conn_close_read(conn);
   }
   LeaveCriticalSection(&cps->cs);
@@ -3316,9 +3366,11 @@ static RPC_STATUS inq_call_attributes( RPC_BINDING_HANDLE ClientBinding, void *a
     attr->OpNum = 0;
 #ifdef __LIBERNT__
     {
-      const RPC_SYNTAX_IDENTIFIER *iface = RPCRT4_GetThreadCurrentInterface();
+      const RPC_SYNTAX_IDENTIFIER *iface = bind->Interface; /* also for a worker that has the binding of the call */
 
-      if (!iface || bind != RPCRT4_GetThreadCurrentCallHandle())
+      if (!iface && bind == RPCRT4_GetThreadCurrentCallHandle())
+        iface = RPCRT4_GetThreadCurrentInterface();
+      if (!iface)
         iface = &bind->FromConn->ActiveInterface;
       attr->InterfaceUuid = iface->SyntaxGUID;
     }

@@ -387,11 +387,12 @@ static RpcAssoc *RpcAssoc_Linger(RpcAssoc *assoc)
     return oldest;
 }
 
-void RpcAssoc_AddRef(RpcAssoc *assoc)
+RpcAssoc *RpcAssoc_AddRef(RpcAssoc *assoc)
 {
     EnterCriticalSection(&assoc_list_cs);
     assoc->refs++;
     LeaveCriticalSection(&assoc_list_cs);
+    return assoc;
 }
 
 ULONG RpcAssoc_Release(RpcAssoc *assoc)

@@ -41,6 +41,9 @@
 
 #include "rpc.h"
 #include "rpcndr.h"
+#ifdef __LIBERNT__
+#include "rpcdcep.h"
+#endif
 
 #include "wine/debug.h"
 
@@ -4203,3 +4206,39 @@ end:
     RpcProtseqVectorFreeA(protseqs);
   return status;
 }
+
+#ifdef __LIBERNT__
+/* Copies the socket address of one side of a TCP connection. */
+RPC_STATUS RPCRT4_InqConnectionAddress(RpcConnection *connection, BOOL remote, void *buffer, ULONG *size, ULONG *format)
+{
+  const RpcConnection_tcp *tcpc = (const RpcConnection_tcp *)connection;
+  SOCKADDR_STORAGE address;
+  int length = sizeof(address);
+  int ret;
+
+  if (!buffer || !size || !format)
+    return RPC_S_INVALID_ARG;
+  if (!connection->ops->name || strcmp(connection->ops->name, "ncacn_ip_tcp"))
+    return RPC_S_CANNOT_SUPPORT;
+
+  if (remote)
+    ret = getpeername(tcpc->sock, (struct sockaddr *)&address, &length);
+  else
+    ret = getsockname(tcpc->sock, (struct sockaddr *)&address, &length);
+  if (ret)
+  {
+    WARN("no address, error %d\n", WSAGetLastError());
+    return RPC_S_CALL_FAILED;
+  }
+
+  if (*size < length)
+  {
+    *size = length;
+    return ERROR_INSUFFICIENT_BUFFER;
+  }
+  memcpy(buffer, &address, length);
+  *size = length;
+  *format = address.ss_family == AF_INET6 ? RPC_P_ADDR_FORMAT_TCP_IPV6 : RPC_P_ADDR_FORMAT_TCP_IPV4;
+  return RPC_S_OK;
+}
+#endif

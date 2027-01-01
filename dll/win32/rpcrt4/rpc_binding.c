@@ -281,6 +281,35 @@ RPC_STATUS RPCRT4_MakeBinding(RpcBinding** Binding, RpcConnection* Connection)
   return RPC_S_OK;
 }
 
+#ifdef __LIBERNT__
+/* Makes the binding of one call from the connection that it came from, which must live longer than the call. */
+RPC_STATUS RPCRT4_MakeCallBinding(RpcBinding **binding, RpcConnection *connection)
+{
+  const RpcBinding *source = connection->server_binding;
+  RpcBinding *call;
+
+  if (!(call = calloc(1, sizeof(*call)))) return RPC_S_OUT_OF_MEMORY;
+  call->refs = 1;
+  call->server = TRUE;
+  call->ComTimeout = RPC_C_BINDING_DEFAULT_TIMEOUT;
+  call->FromConn = connection;
+  call->call = TRUE;
+  if (source->Assoc) call->Assoc = RpcAssoc_AddRef(source->Assoc);
+  call->Protseq = strdup(source->Protseq);
+  call->NetworkAddr = strdup(source->NetworkAddr);
+  call->Endpoint = strdup(source->Endpoint);
+  if ((source->Protseq && !call->Protseq) || (source->NetworkAddr && !call->NetworkAddr) ||
+      (source->Endpoint && !call->Endpoint))
+  {
+    RPCRT4_ReleaseBinding(call);
+    return RPC_S_OUT_OF_MEMORY;
+  }
+
+  *binding = call;
+  return RPC_S_OK;
+}
+#endif
+
 void RPCRT4_AddRefBinding(RpcBinding* Binding)
 {
   InterlockedIncrement(&Binding->refs);
@@ -350,6 +379,9 @@ RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
      RpcIdentity identity;
 
      RPCRT4_GetBindingIdentity(Binding, &identity);
+#ifdef __LIBERNT__
+     if (Binding->fast && !Binding->bound) return RPC_S_INVALID_BINDING;
+#endif
      return RpcAssoc_GetClientConnection(Binding->Assoc, InterfaceId,
 #ifdef __LIBERNT__
          TransferSyntax, &identity, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Binding->ServerPid, Connection, from_cache);
@@ -1079,6 +1111,7 @@ RPC_STATUS WINAPI RpcBindingToStringBindingW( RPC_BINDING_HANDLE Binding, RPC_WS
   return ret;
 }
 
+#ifndef __LIBERNT__ /* rpc_binding_ex.c */
 /***********************************************************************
  *             I_RpcBindingInqTransportType (RPCRT4.@)
  */
@@ -1089,6 +1122,7 @@ RPC_STATUS WINAPI I_RpcBindingInqTransportType( RPC_BINDING_HANDLE Binding, unsi
   *Type = TRANSPORT_TYPE_LPC;
   return RPC_S_OK;
 }
+#endif
 
 /***********************************************************************
  *             I_RpcBindingSetAsync (RPCRT4.@)
@@ -1143,6 +1177,9 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
   DestBinding->QOS = SrcBinding->QOS;
 #ifdef __LIBERNT__
   DestBinding->ServerPid = SrcBinding->ServerPid;
+  DestBinding->fast = SrcBinding->fast;
+  DestBinding->bound = SrcBinding->bound;
+  DestBinding->endpoint_resolved = SrcBinding->endpoint_resolved;
 #endif
 
   *DestinationBinding = DestBinding;

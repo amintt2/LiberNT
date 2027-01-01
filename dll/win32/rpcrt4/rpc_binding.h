@@ -128,6 +128,10 @@ typedef struct _RpcConnection
   struct list protseq_entry;
   struct _RpcServerProtseq *protseq;
   struct _RpcBinding *server_binding;
+#ifdef __LIBERNT__
+  BOOL read_closed; /* this server stopped reading, the client may still be there */
+  BOOL client_gone; /* guarded by the lock of the notifications */
+#endif
 } RpcConnection;
 
 struct connection_ops {
@@ -184,6 +188,15 @@ typedef struct _RpcBinding
   unsigned int ComTimeout;
   ULONG_PTR Options[RPC_C_OPT_MAX_OPTIONS];
   ULONG ServerPid; /* the process that must be the server, 0 for any */
+  /* A fast handle comes from RpcBindingCreate and makes calls only between RpcBindingBind and RpcBindingUnbind. */
+  BOOL fast;
+  BOOL bound;
+  BOOL endpoint_resolved; /* the endpoint mapper gave the endpoint, so the next bind asks it again */
+  /* Every call that a server dispatches has its own binding, which tells it from the other calls of the client. */
+  BOOL call;
+  BOOL call_ended; /* guarded by the lock of the notifications */
+  const RPC_SYNTAX_IDENTIFIER *Interface; /* of the call, belongs to FromConn: a connection can have several */
+  RPC_ASYNC_STATE *call_async; /* set before the manager routine of an asynchronous call runs */
 #endif
 } RpcBinding;
 
@@ -206,6 +219,11 @@ RPC_STATUS RPCRT4_CreateConnection(RpcConnection** Connection, BOOL server, LPCS
     RpcQualityOfService *QOS, LPCWSTR CookieAuth);
 RpcConnection *RPCRT4_GrabConnection( RpcConnection *conn );
 void RPCRT4_ReleaseConnection(RpcConnection* Connection);
+#ifdef __LIBERNT__
+RPC_STATUS RPCRT4_InqConnectionAddress(RpcConnection *connection, BOOL remote, void *buffer, ULONG *size, ULONG *format);
+void RPCRT4_NotifyClientDisconnect(RpcConnection *connection);
+void RPCRT4_EndCallNotifications(RpcBinding *binding);
+#endif
 RPC_STATUS RPCRT4_OpenClientConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_CloseConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_IsServerListening(const char *protseq, const char *endpoint);
@@ -213,6 +231,9 @@ RPC_STATUS RPCRT4_IsServerListening(const char *protseq, const char *endpoint);
 RPC_STATUS RPCRT4_ResolveBinding(RpcBinding* Binding, LPCSTR Endpoint);
 RPC_STATUS RPCRT4_SetBindingObject(RpcBinding* Binding, const UUID* ObjectUuid);
 RPC_STATUS RPCRT4_MakeBinding(RpcBinding** Binding, RpcConnection* Connection);
+#ifdef __LIBERNT__
+RPC_STATUS RPCRT4_MakeCallBinding(RpcBinding **binding, RpcConnection *connection);
+#endif
 void       RPCRT4_AddRefBinding(RpcBinding* Binding);
 RPC_STATUS RPCRT4_ReleaseBinding(RpcBinding* Binding);
 RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,

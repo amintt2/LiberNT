@@ -90,6 +90,7 @@ typedef struct _RpcDeferredCall
   void *request;
 #ifdef __LIBERNT__
   USHORT context_id;
+  RpcBinding *binding;
 #endif
 } RpcDeferredCall;
 
