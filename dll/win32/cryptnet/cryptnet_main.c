@@ -1062,11 +1062,17 @@ static BOOL WINAPI HTTP_RetrieveEncodedObjectW(LPCWSTR pszURL,
         {
             HINTERNET hInt, hHost;
             struct InetContext *context = NULL;
+#ifdef __LIBERNT__
+            DWORD error;
+#endif
 
             if (dwTimeout)
                 context = CRYPT_MakeInetContext(dwTimeout);
             ret = CRYPT_Connect(&components, context, pCredentials, &hInt,
              &hHost);
+#ifdef __LIBERNT__
+            error = GetLastError();
+#endif
             if (ret)
             {
                 static LPCWSTR types[] =
@@ -1137,6 +1143,9 @@ static BOOL WINAPI HTTP_RetrieveEncodedObjectW(LPCWSTR pszURL,
                                     &st, &len, NULL) && SystemTimeToFileTime(&st, &ft))
                             CRYPT_CacheURL(pszURL, pObject, dwRetrievalFlags, ft);
                     }
+#ifdef __LIBERNT__
+                    error = GetLastError();
+#endif
                     InternetCloseHandle(hHttp);
                 }
                 InternetCloseHandle(hHost);
@@ -1153,6 +1162,11 @@ static BOOL WINAPI HTTP_RetrieveEncodedObjectW(LPCWSTR pszURL,
             }
             CryptMemFree(components.lpszUrlPath);
             CryptMemFree(components.lpszHostName);
+#ifdef __LIBERNT__
+            /* Closing a request that did not finish sets its own error */
+            if (!ret)
+                SetLastError(error);
+#endif
         }
     }
     TRACE("returning %d\n", ret);
