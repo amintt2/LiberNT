@@ -137,7 +137,11 @@ static void test_ConfigNames(void)
     size = sizeof(narrow);
     status = DnsQueryConfig(DnsConfigHostName_UTF8, 0, NULL, NULL, narrow, &size);
     ok(status == ERROR_SUCCESS && strlen(narrow) == wcslen(expected), "status %ld name %s\n", status, narrow);
+    /* The length is that of the buffer for the pointer, see QueryConfig.c */
     size = 0;
+    status = DnsQueryConfig(DnsConfigHostName_W, DNS_CONFIG_FLAG_ALLOC, NULL, NULL, &allocated, &size);
+    ok(status == ERROR_MORE_DATA && !allocated, "status %ld pointer %p\n", status, allocated);
+    ok(size == sizeof(allocated), "size %lu\n", size);
     status = DnsQueryConfig(DnsConfigHostName_W, DNS_CONFIG_FLAG_ALLOC, NULL, NULL, &allocated, &size);
     ok(status == ERROR_SUCCESS && allocated && !wcscmp(allocated, expected), "status %ld\n", status);
     if (status == ERROR_SUCCESS)

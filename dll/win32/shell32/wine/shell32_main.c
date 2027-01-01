@@ -1792,6 +1792,11 @@ DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path,DWORD dwFileAttributes,
         if (!(flags & SHGFI_ATTR_SPECIFIED))
         {
             psfi->dwAttributes = 0xffffffff;
+#ifdef __LIBERNT__
+            /* The caller describes the item, it does not have to exist */
+            if (flags & SHGFI_USEFILEATTRIBUTES)
+                psfi->dwAttributes &= ~SFGAO_VALIDATE;
+#endif
         }
         hr = IShellFolder_GetAttributesOf(psfParent, 1, (LPCITEMIDLIST*)&pidlLast, &psfi->dwAttributes);
     }
