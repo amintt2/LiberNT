@@ -865,9 +865,6 @@ LONG WINAPI I_RpcMapWin32Status(RPC_STATUS status)
     case RPC_S_CANNOT_SUPPORT: return RPC_NT_CANNOT_SUPPORT;
     case RPC_S_NO_CONTEXT_AVAILABLE: return RPC_NT_NO_CONTEXT_AVAILABLE;
     case RPC_S_INTERNAL_ERROR: return RPC_NT_INTERNAL_ERROR;
-#ifdef __LIBERNT__
-    case RPC_S_SEC_PKG_ERROR: return RPC_NT_SEC_PKG_ERROR;
-#endif
     case RPC_S_ZERO_DIVIDE: return RPC_NT_ZERO_DIVIDE;
     case RPC_S_ADDRESS_ERROR: return RPC_NT_ADDRESS_ERROR;
     case RPC_S_FP_DIV_ZERO: return RPC_NT_FP_DIV_ZERO;
@@ -896,7 +893,12 @@ LONG WINAPI I_RpcMapWin32Status(RPC_STATUS status)
     case RPC_X_PIPE_EMPTY: return RPC_NT_PIPE_EMPTY;
     case ERROR_PASSWORD_MUST_CHANGE: return STATUS_PASSWORD_MUST_CHANGE;
     case ERROR_ACCOUNT_LOCKED_OUT: return STATUS_ACCOUNT_LOCKED_OUT;
+#ifdef __LIBERNT__
+    /* winetest rpc.c: Windows gives this for every other error. NT_SUCCESS would take the error itself for success. */
+    default: return status > 0 ? STATUS_UNSUCCESSFUL : status;
+#else
     default: return status;
+#endif
     }
 }
 
