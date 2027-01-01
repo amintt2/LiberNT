@@ -537,6 +537,17 @@ NtfsGetFileContext(_In_opt_ PFILE_OBJECT FileObject)
     if (!FileObject)
         return NULL;
 
+#if DBG
+    /* NTFS leaves the node type zero, FAT and CDFS do not */
+    if (FileObject->FsContext && ((PFSRTL_COMMON_FCB_HEADER)FileObject->FsContext)->NodeTypeCode)
+    {
+        DbgPrint("NTFS: foreign file object %p device %p vpb %p vpb device %p context %p type %04x\n",
+                 FileObject, FileObject->DeviceObject, FileObject->Vpb,
+                 FileObject->Vpb ? FileObject->Vpb->DeviceObject : NULL,
+                 FileObject->FsContext, ((PFSRTL_COMMON_FCB_HEADER)FileObject->FsContext)->NodeTypeCode);
+    }
+#endif
+
     return (PFileContextBlock)(FileObject->FsContext2 ? FileObject->FsContext2 : FileObject->FsContext);
 }
 

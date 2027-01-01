@@ -200,6 +200,11 @@ NtfsFsdPnp(_In_ PDEVICE_OBJECT VolumeDeviceObject,
         case IRP_MN_SURPRISE_REMOVAL:
         case IRP_MN_REMOVE_DEVICE:
             NtfsMarkVolumeRemoved(VolumeDeviceObject, VolCB);
+#if DBG
+            DbgPrint("NTFS: removed volume %p vpb %p disk %p disk vpb %p\n",
+                     VolumeDeviceObject, VolumeDeviceObject->Vpb, VolumeDeviceObject->Vpb->RealDevice,
+                     VolumeDeviceObject->Vpb->RealDevice ? VolumeDeviceObject->Vpb->RealDevice->Vpb : NULL);
+#endif
             Status = NtfsForwardPnpSynchronously(VolCB, Irp);
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             NtfsReleaseDismountedVolume(VolumeDeviceObject);
