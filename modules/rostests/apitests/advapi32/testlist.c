@@ -147,6 +147,8 @@ extern void func_TraceQueryInformation(void);
 extern void func_CredProtect(void);
 extern void func_SddlConditions(void);
 extern void func_SddlNullAcl(void);
+extern void func_SecurityLookup(void);
+extern void func_InheritanceSource(void);
 extern void func_SetSecurityInfoKey(void);
 extern void func_TokenRegLsaAppMgmt(void);
 const struct test winetest_testlist[] =
@@ -295,6 +297,8 @@ const struct test winetest_testlist[] =
     { "CredProtect", func_CredProtect },
     { "SddlConditions", func_SddlConditions },
     { "SddlNullAcl", func_SddlNullAcl },
+    { "SecurityLookup", func_SecurityLookup },
+    { "InheritanceSource", func_InheritanceSource },
     { "SetSecurityInfoKey", func_SetSecurityInfoKey },
     { "TokenRegLsaAppMgmt", func_TokenRegLsaAppMgmt },
     { 0, 0 }

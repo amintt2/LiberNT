@@ -516,6 +516,8 @@
 @ stdcall OpenThreadWaitChainSession(long ptr)
 @ stdcall -ret64 OpenTraceA(ptr)
 @ stdcall -ret64 OpenTraceW(ptr)
+@ stdcall OperationEnd(ptr)
+@ stdcall OperationStart(ptr)
 @ stdcall -version=0x600+ PerfAddCounters(ptr ptr long)
 @ stdcall -version=0x600+ PerfCloseQueryHandle(ptr)
 @ stdcall -version=0x600+ PerfCreateInstance(long ptr wstr long) kernelbase.PerfCreateInstance

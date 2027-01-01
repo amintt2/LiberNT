@@ -3,6 +3,7 @@ spec2def(ntmarta.dll ntmarta.spec)
 
 list(APPEND SOURCE
     filedacl.c
+    inherit.c
     ntmarta.c
     ntmarta.rc
     ${CMAKE_CURRENT_BINARY_DIR}/ntmarta.def)

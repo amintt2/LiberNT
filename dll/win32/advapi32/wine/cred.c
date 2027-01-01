@@ -1548,6 +1548,7 @@ BOOL WINAPI CredReadDomainCredentialsA(PCREDENTIAL_TARGET_INFORMATIONA TargetInf
     return ret;
 }
 
+#ifndef __LIBERNT__
 /******************************************************************************
  * CredReadDomainCredentialsW [ADVAPI32.@]
  */
@@ -1568,6 +1569,7 @@ BOOL WINAPI CredReadDomainCredentialsW(PCREDENTIAL_TARGET_INFORMATIONW TargetInf
     SetLastError(ERROR_NOT_FOUND);
     return FALSE;
 }
+#endif
 
 /******************************************************************************
  * CredWriteA [ADVAPI32.@]
