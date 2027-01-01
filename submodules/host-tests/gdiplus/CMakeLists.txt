@@ -14,3 +14,13 @@ foreach(Test malformed_metafile malformed_region malformed_image)
         OPTIONS -fsanitize=address -fno-omit-frame-pointer
         LIBS -fsanitize=address)
 endforeach()
+
+host_c_test(NAME gdiplus.bitmap_sample SOURCE t_bitmap_sample.c COMPONENT gdiplus LIBS m)
+
+host_c_test(NAME gdiplus.metafile_counts SOURCE t_metafile_counts.c
+    INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/dll/win32/gdiplus ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/wine
+    DEFINES __WINESRC__ _USE_MATH_DEFINES _WINSOCK2API_ _WINSOCKAPI_)
+
+host_c_test(NAME gdiplus.blank_line SOURCE t_blank_line.c
+    INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/dll/win32/gdiplus ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/wine
+    DEFINES __WINESRC__ _USE_MATH_DEFINES _WINSOCK2API_ _WINSOCKAPI_ LIBS m)

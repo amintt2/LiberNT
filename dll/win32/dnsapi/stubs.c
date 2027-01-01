@@ -803,6 +803,7 @@ QueryDnsServerList(PCWSTR AdapterName, PIP4_ARRAY Output, PDWORD OutputLength)
     if (!Servers.Count)
     {
         HeapFree(GetProcessHeap(), 0, Servers.Addresses);
+        *OutputLength = 0;
         return DNS_ERROR_NO_DNS_SERVERS;
     }
 
@@ -1156,31 +1157,43 @@ DnsQueryConfig(DNS_CONFIG_TYPE Config,
                PVOID pBuffer,
                PDWORD pBufferLength)
 {
+    DWORD Length = 0;
     DNS_STATUS Status;
     PVOID Data;
 
     UNREFERENCED_PARAMETER(pReserved);
 
-    if (!(Flag & DNS_CONFIG_FLAG_ALLOC))
+    if (!(Flag & DNS_CONFIG_FLAG_ALLOC) || !pBuffer || !pBufferLength)
         return QueryConfigValue(Config, pwsAdapterName, pBuffer, pBufferLength);
 
-    if (!pBuffer || !pBufferLength)
-        return ERROR_INVALID_PARAMETER;
-    *pBufferLength = 0;
-    Status = QueryConfigValue(Config, pwsAdapterName, NULL, pBufferLength);
-    if (Status != ERROR_SUCCESS)
-        return Status;
-    Data = LocalAlloc(LMEM_FIXED, *pBufferLength);
-    if (!Data)
-        return ERROR_OUTOFMEMORY;
-    Status = QueryConfigValue(Config, pwsAdapterName, Data, pBufferLength);
+    Status = QueryConfigValue(Config, pwsAdapterName, NULL, &Length);
     if (Status != ERROR_SUCCESS)
     {
-        LocalFree(Data);
+        if (Status == DNS_ERROR_NO_DNS_SERVERS)
+            *pBufferLength = 0;
         return Status;
     }
-    *(PVOID *)pBuffer = Data;
-    return ERROR_SUCCESS;
+    if (*pBufferLength < sizeof(PVOID))
+    {
+        *pBufferLength = sizeof(PVOID);
+        return ERROR_MORE_DATA;
+    }
+
+    do
+    {
+        Data = LocalAlloc(LMEM_FIXED, Length);
+        if (!Data)
+            return ERROR_NOT_ENOUGH_MEMORY;
+        Status = QueryConfigValue(Config, pwsAdapterName, Data, &Length);
+        if (Status != ERROR_SUCCESS)
+            LocalFree(Data);
+    } while (Status == ERROR_MORE_DATA);
+
+    if (Status == ERROR_SUCCESS)
+        *(PVOID *)pBuffer = Data;
+    if (Status == ERROR_SUCCESS || Status == DNS_ERROR_NO_DNS_SERVERS)
+        *pBufferLength = Length;
+    return Status;
 }
 
 DNS_STATUS WINAPI

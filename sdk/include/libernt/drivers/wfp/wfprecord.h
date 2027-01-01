@@ -32,7 +32,8 @@ typedef enum _WFP_RECORD_SECTION
 #define WFP_SELECT_ID       0x02
 #define WFP_SELECT_PROVIDER 0x04
 #define WFP_SELECT_LAYER    0x08
-#define WFP_SELECT_ALL      0x0F
+#define WFP_SELECT_TYPE     0x10 /* of a provider context */
+#define WFP_SELECT_ALL      0x1F
 
 typedef struct _WFP_IOCTL_SELECTION
 {
@@ -42,7 +43,19 @@ typedef struct _WFP_IOCTL_SELECTION
     GUID LayerKey;
     ULONG Kind;
     ULONG Select;
+    ULONG Type;
+    ULONG Reserved;
 } WFP_IOCTL_SELECTION, *PWFP_IOCTL_SELECTION;
+
+/* The data of a context with classify options is an array of these. FWPM_CLASSIFY_OPTION0 has a pointer in it, so its
+ * size is not the same for a 32-bit caller. Value has no bytes that the caller did not set. */
+typedef struct _WFP_IOCTL_CLASSIFY_OPTION
+{
+    ULONG64 Value;
+    ULONG Type;
+    ULONG ValueType;
+    ULONG64 Reserved;
+} WFP_IOCTL_CLASSIFY_OPTION, *PWFP_IOCTL_CLASSIFY_OPTION;
 
 /* The sections follow in their order, each at a multiple of eight bytes. Extra is the service name of a provider,
  * the data of a context and the SID of a session. Size is where WFP_FILTER_RESULT has it. */
@@ -64,7 +77,9 @@ typedef struct _WFP_IOCTL_RECORD
     ULONG Padding;
 } WFP_IOCTL_RECORD, *PWFP_IOCTL_RECORD;
 
-C_ASSERT(sizeof(WFP_IOCTL_SELECTION) == 64);
+C_ASSERT(sizeof(WFP_IOCTL_SELECTION) == 72);
+C_ASSERT(sizeof(WFP_IOCTL_CLASSIFY_OPTION) == 24);
+C_ASSERT(sizeof(FWPM_CLASSIFY_OPTION0) <= sizeof(WFP_IOCTL_CLASSIFY_OPTION));
 C_ASSERT(sizeof(WFP_IOCTL_RECORD) == 112);
 
 typedef union _WFP_OBJECT_COPY
@@ -76,7 +91,11 @@ typedef union _WFP_OBJECT_COPY
     struct
     {
         FWPM_PROVIDER_CONTEXT0 Context;
-        FWP_BYTE_BLOB Blob;
+        union
+        {
+            FWP_BYTE_BLOB Blob;
+            FWPM_CLASSIFY_OPTIONS0 Options;
+        };
     };
 } WFP_OBJECT_COPY, *PWFP_OBJECT_COPY;
 
@@ -167,6 +186,12 @@ WfpValidRecord(
         return FALSE;
     if (Kind == WfpObjectProvider)
         return WfpValidText(Record, WfpSectionExtra);
+    if (Kind == WfpObjectContext)
+    {
+        return Record->Value == FWPM_GENERAL_CONTEXT ||
+               (Record->Value == FWPM_CLASSIFY_OPTIONS_CONTEXT &&
+                Record->Lengths[WfpSectionExtra] % sizeof(WFP_IOCTL_CLASSIFY_OPTION) == 0);
+    }
     if (Kind == WfpObjectSession)
     {
         return !Record->Lengths[WfpSectionExtra] ||
@@ -177,7 +202,29 @@ WfpValidRecord(
     return TRUE;
 }
 
-/* The copy points into the record, so the record must live as long as the copy */
+/* The options may be in the same memory as the data they come from */
+static __inline
+VOID
+WfpExpandOptions(
+    _In_ const WFP_IOCTL_CLASSIFY_OPTION *Data,
+    _In_ ULONG Count,
+    _Out_ FWPM_CLASSIFY_OPTION0 *Options)
+{
+    WFP_IOCTL_CLASSIFY_OPTION Option;
+    ULONG Index;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        RtlCopyMemory(&Option, &Data[Index], sizeof(Option));
+        RtlZeroMemory(&Options[Index], sizeof(Options[Index]));
+        Options[Index].type = (FWP_CLASSIFY_OPTION_TYPE)Option.Type;
+        Options[Index].value.type = (FWP_DATA_TYPE)Option.ValueType;
+        Options[Index].value.uint32 = (UINT32)Option.Value;
+    }
+}
+
+/* The copy points into the record, so the record must live as long as the copy. A record is expanded once, because
+ * classify options are converted where they are */
 static __inline
 VOID
 WfpExpandRecord(
@@ -221,9 +268,17 @@ WfpExpandRecord(
             Copy->Context.flags = Record->Flags;
             Copy->Context.providerKey = ProviderKey;
             Copy->Context.providerData = Data;
-            Copy->Context.type = FWPM_GENERAL_CONTEXT;
-            Copy->Context.dataBuffer = &Copy->Blob;
+            Copy->Context.type = (FWPM_PROVIDER_CONTEXT_TYPE)Record->Value;
             Copy->Context.providerContextId = Record->Id;
+            if (Record->Value == FWPM_CLASSIFY_OPTIONS_CONTEXT)
+            {
+                Copy->Context.classifyOptions = &Copy->Options;
+                Copy->Options.numOptions = Record->Lengths[WfpSectionExtra] / sizeof(WFP_IOCTL_CLASSIFY_OPTION);
+                Copy->Options.options = Extra;
+                WfpExpandOptions(Extra, Copy->Options.numOptions, Extra);
+                break;
+            }
+            Copy->Context.dataBuffer = &Copy->Blob;
             Copy->Blob.size = Record->Lengths[WfpSectionExtra];
             Copy->Blob.data = Extra;
             break;

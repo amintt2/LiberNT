@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT NTFS tests
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Exercise file-size queries with a poisoned file record and hard links with a failing refresh
+ * PURPOSE:     Exercise file-size queries with a poisoned file record
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -30,6 +30,7 @@
 #define FILE_ATTRIBUTE_NORMAL 0x80u
 #define FILE_ATTRIBUTE_REPARSE_POINT 0x400u
 #define FILE_ATTRIBUTE_SPARSE_FILE 0x200u
+#define FILE_ATTRIBUTE_COMPRESSED 0x800u
 #define FILE_OPEN_BY_FILE_ID 0x2000u
 #define FILE_OPEN_FOR_BACKUP_INTENT 0x4000u
 #define FILE_WRITE_DATA 0x2u
@@ -118,6 +119,8 @@
 #define STATUS_OPERATION_NOT_SUPPORTED_IN_TRANSACTION ((NTSTATUS)0xC019005A)
 #define EXCEPTION_EXECUTE_HANDLER 1
 #define ASSERT(x) ((void)0)
+#define PAGED_CODE() ((void)0)
+#define NT_ERROR(Status) ((ULONG)(Status) >> 30 == 3)
 #define NT_ASSERT(x) ((void)0)
 #define DPRINT1(...) ((void)0)
 #define BooleanFlagOn(F, SF) ((F) & (SF))
@@ -201,6 +204,7 @@ struct SECURITY_SUBJECT_CONTEXT { int Unused; };
 using PSECURITY_SUBJECT_CONTEXT = SECURITY_SUBJECT_CONTEXT*;
 using PPRIVILEGE_SET = void*;
 using PSECURITY_DESCRIPTOR = void*;
+using SECURITY_INFORMATION = ULONG;
 using KPROCESSOR_MODE = int;
 using LOCK_OPERATION = int;
 using HANDLE = void*;
@@ -277,6 +281,17 @@ struct FILE_STANDARD_INFORMATION
     BOOLEAN Directory;
 };
 using PFILE_STANDARD_INFORMATION = FILE_STANDARD_INFORMATION*;
+struct FILE_STANDARD_INFORMATION_EX
+{
+    LARGE_INTEGER AllocationSize;
+    LARGE_INTEGER EndOfFile;
+    ULONG NumberOfLinks;
+    BOOLEAN DeletePending;
+    BOOLEAN Directory;
+    BOOLEAN AlternateStream;
+    BOOLEAN MetadataAttribute;
+};
+using PFILE_STANDARD_INFORMATION_EX = FILE_STANDARD_INFORMATION_EX*;
 struct FILE_INTERNAL_INFORMATION { LARGE_INTEGER IndexNumber; };
 using PFILE_INTERNAL_INFORMATION = FILE_INTERNAL_INFORMATION*;
 struct FILE_EA_INFORMATION { ULONG EaSize; };
@@ -339,6 +354,7 @@ struct FILE_STAT_INFORMATION
     ULONG NumberOfLinks;
     ACCESS_MASK EffectiveAccess;
 };
+using PFILE_STAT_INFORMATION = FILE_STAT_INFORMATION*;
 struct FILE_STAT_LX_INFORMATION : FILE_STAT_INFORMATION
 {
     ULONG LxFlags;
@@ -516,12 +532,6 @@ VOID NtfsDereferenceStreamContext(PVolumeContextBlock, PStreamContextBlock) {}
 NTSTATUS NtfsQueryLxMetadata(PFileContextBlock, PFILE_STAT_LX_INFORMATION) { return STATUS_SUCCESS; }
 PCUNICODE_STRING NtfsTxfDisplayName(PFileContextBlock FileCB) { return &FileCB->FileName; }
 
-/* Test-controlled stream set: the default stream plus named streams, mirroring
- * the capacity contract of the real NtfsFileRecordQueryDataStreams. */
-struct TestStream { UINT16 NameLength; WCHAR Name[32]; UINT64 DataSize; UINT64 AllocationSize; };
-static TestStream TestStreams[8];
-static ULONG TestStreamCount;
-
 #ifndef NTFS_ROLLBACK_DRIVER
 extern "C" UINT64 NtfsAttributeGetPhysicalAllocationSize(PAttribute Attribute) { return Attribute && Attribute->IsNonResident ? Attribute->NonResident.AllocatedSize : 0; }
 
@@ -538,6 +548,12 @@ extern "C" NTSTATUS NtfsVolumeQueryInformation(PNtfsVolume, PNtfsVolumeInformati
 }
 extern "C" NTSTATUS NtfsFileRecordReadExtendedAttributes(PNtfsFileRecord, PUCHAR, PULONG, PEAInformationEx) { return STATUS_NO_EAS_ON_FILE; }
 extern "C" NTSTATUS NtfsMasterFileTableEnumerateLinks(PNtfsMasterFileTable, PNtfsFileRecord, PULONG, PULONGLONG, PUNICODE_STRING) { return STATUS_NO_MORE_ENTRIES; }
+/* Test-controlled stream set: the default stream plus named streams, mirroring
+ * the capacity contract of the real NtfsFileRecordQueryDataStreams. */
+struct TestStream { UINT16 NameLength; WCHAR Name[32]; UINT64 DataSize; UINT64 AllocationSize; };
+static TestStream TestStreams[8];
+static ULONG TestStreamCount;
+
 extern "C" NTSTATUS NtfsFileRecordQueryDataStreams(PNtfsFileRecord, PNtfsDataStreamInformation Streams, PULONG StreamCount)
 {
     if (!StreamCount)
@@ -582,13 +598,6 @@ extern "C" ULONGLONG NtfsFileRecordGetReference(PNtfsFileRecord) { return 0x1000
 extern "C" ULONG NtfsFileRecordGetNumber(PNtfsFileRecord) { return 1; }
 #endif
 
-static NTSTATUS FsRtlCheckOplock(...) { return STATUS_SUCCESS; }
-static void FsRtlNotifyFullChangeDirectory(...) {}
-static BOOLEAN MmCanFileBeTruncated(SECTION_OBJECT_POINTERS*, PLARGE_INTEGER) { return TRUE; }
-static void CcFlushCache(SECTION_OBJECT_POINTERS*, PLARGE_INTEGER, ULONG, PIO_STATUS_BLOCK IoStatus) { IoStatus->Status = STATUS_SUCCESS; IoStatus->Information = 0; }
-static NTSTATUS NtfsPersistPendingSize(PVolumeContextBlock, PFileContextBlock, BOOLEAN) { return STATUS_SUCCESS; }
-static NTSTATUS NtfsApplyPendingArchive(PVolumeContextBlock, PFileContextBlock) { return STATUS_SUCCESS; }
-static LONG InterlockedExchange(volatile LONG *Target, LONG Value) { LONG Old = *Target; *Target = Value; return Old; }
 static int _wcsicmp(PCWSTR A, PCWSTR B)
 {
     while (*A && *B && (*A == *B || (*A >= L'a' && *A <= L'z' && *A - L'a' + L'A' == *B) || (*B >= L'a' && *B <= L'z' && *B - L'a' + L'A' == *A)))
@@ -598,18 +607,9 @@ static int _wcsicmp(PCWSTR A, PCWSTR B)
     }
     return (int)*A - (int)*B;
 }
-static NTSTATUS _SEH2_GetExceptionCode() { return STATUS_SUCCESS; }
-static BOOLEAN FsRtlIsNameInExpression(PUNICODE_STRING, PUNICODE_STRING, BOOLEAN, void*) { return TRUE; }
-static void FsRtlNotifyFullReportChange(void*, void*, void*, ULONG, ULONG, void*, void*, ULONG, void*) {}
-static void InterlockedOr(volatile LONG *Target, LONG Value) { *Target |= Value; }
-static void SeCaptureSubjectContext(PSECURITY_SUBJECT_CONTEXT) {}
-static void SeReleaseSubjectContext(PSECURITY_SUBJECT_CONTEXT) {}
-static void SeFreePrivileges(void*) {}
-static BOOLEAN MmFlushImageSection(SECTION_OBJECT_POINTERS*, MMFLUSH_TYPE) { return TRUE; }
-static BOOLEAN CcIsFileCached(PFILE_OBJECT) { return TRUE; }
-static void CcSetFileSizes(PFILE_OBJECT, PCC_FILE_SIZES) {}
-static BOOLEAN CcPurgeCacheSection(SECTION_OBJECT_POINTERS*, PLARGE_INTEGER, ULONG, BOOLEAN) { return TRUE; }
-#include "../fileinfo.c"
+static size_t wcslen(PCWSTR Text) { size_t Length = 0; while (Text[Length]) ++Length; return Length; }
+static BOOLEAN BitScanReverse(PULONG Index, ULONG Mask) { if (Mask) *Index = 31 - __builtin_clz(Mask); return Mask != 0; }
+#include "../queryinfo.c"
 
 static void Check(bool Condition, const char *Message)
 {
@@ -647,10 +647,11 @@ static NTSTATUS QueryStandard(VolumeContextBlock& Volume,
     return Status;
 }
 
+#ifndef NTFS_ROLLBACK_DRIVER
 /*
  * Stream enumeration boundary tests (MS-FSA 2.1.5.10 FileStreamInformation
  * pseudocode; MS-FSCC 2.4.49 FILE_STREAM_INFORMATION alignment rules):
- * GetFileStreamInformation must never write outside the caller-declared
+ * NtfsQueryStreams must never write outside the caller-declared
  * output length, the placement check must precede the write, entries must
  * be 8-byte aligned with no padding after the last one, and the chain, the
  * stride and the reported byte count must agree. Phase A walks a size matrix
@@ -882,6 +883,7 @@ static int RunStreamEnumerationTests(VolumeContextBlock& Volume, FILE_OBJECT& Ob
     TestStreamCount = 0;
     return StreamFailures;
 }
+#endif
 
 #ifdef NTFS_ROLLBACK_DRIVER
 #define DBG_UNREFERENCED_PARAMETER(x) ((void)(x))
@@ -947,93 +949,6 @@ void CheckRollbackDriver(PNtfsVolume Disk, PNtfsFileRecord Record, LONGLONG Size
           "unexpected cache access across rollback");
 }
 #else
-static NTSTATUS RereadStatus, RefreshStatus;
-static bool RecordKnowsLink;
-static int LinksCreated, NamesWritten, StaleNamesWritten;
-
-VOID NtfsEvictCachedRecord(PVolumeContextBlock, PCWSTR, USHORT, BOOLEAN) {}
-VOID NtfsEvictCachedRecordsOfFile(PVolumeContextBlock, ULONGLONG) {}
-VOID NtfsForgetMissingName(PVolumeContextBlock, PCWSTR, USHORT) {}
-NTSTATUS NtfsTxfCheckNewName(PVolumeContextBlock, PCUNICODE_STRING) { return STATUS_SUCCESS; }
-NTSTATUS NtfsTxfRename(PVolumeContextBlock, PFileContextBlock, PFileContextBlock, PCUNICODE_STRING, BOOLEAN, BOOLEAN)
-{
-    std::abort();
-}
-NTSTATUS NtfsCheckRecordAccess(PNtfsFileRecord, PSECURITY_SUBJECT_CONTEXT, ACCESS_MASK Desired, ACCESS_MASK, KPROCESSOR_MODE,
-                               PACCESS_MASK Granted, PPRIVILEGE_SET* Privileges)
-{
-    *Granted = Desired;
-    *Privileges = nullptr;
-    return STATUS_SUCCESS;
-}
-BOOLEAN NtfsSplitParentName(PUNICODE_STRING Name, PUSHORT ParentLength, PWCHAR* LeafName, PUSHORT LeafLength)
-{
-    *ParentLength = 1;
-    *LeafName = Name->Buffer + 1;
-    *LeafLength = 1;
-    return TRUE;
-}
-extern "C" VOID NtfsFileRecordDestroy(PNtfsFileRecord) {}
-extern "C" NTSTATUS NtfsMasterFileTableRenameFile(PNtfsMasterFileTable, PWCHAR, ULONG, PWCHAR, ULONG) { std::abort(); }
-extern "C" NTSTATUS NtfsMasterFileTableDeleteFileEx(PNtfsMasterFileTable, PWCHAR, ULONG, BOOLEAN, PNtfsFileRecord, BOOLEAN,
-                                                    PBOOLEAN)
-{
-    std::abort();
-}
-extern "C" NTSTATUS NtfsMasterFileTableGetFileRecordFromQueryEx(PNtfsMasterFileTable, PWCHAR Name, ULONG Length, BOOLEAN,
-                                                                PULONG Remaining, PNtfsFileRecord* Record)
-{
-    static int Reread;
-
-    *Record = nullptr;
-    *Remaining = 0;
-    if (Name[Length - 1] == L'n')
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-    if (Name[Length - 1] == L'o' && !NT_SUCCESS(RereadStatus))
-        return RereadStatus;
-    *Record = reinterpret_cast<PNtfsFileRecord>(&Reread);
-    return STATUS_SUCCESS;
-}
-extern "C" NTSTATUS NtfsMasterFileTableCreateHardLink(PNtfsMasterFileTable, PWCHAR, ULONG, PWCHAR, ULONG)
-{
-    ++LinksCreated;
-    return STATUS_SUCCESS;
-}
-extern "C" NTSTATUS NtfsFileRecordRefresh(PNtfsFileRecord, PNtfsFileRecord)
-{
-    RecordKnowsLink = NT_SUCCESS(RefreshStatus);
-    return RefreshStatus;
-}
-extern "C" BOOLEAN NtfsFileRecordNamesAreOutdated(PNtfsFileRecord) { return TRUE; }
-extern "C" NTSTATUS NtfsFileRecordRefreshNames(PNtfsFileRecord)
-{
-    ++NamesWritten;
-    StaleNamesWritten += !RecordKnowsLink;
-    return STATUS_SUCCESS;
-}
-
-static void CheckHardLink(VolumeContextBlock& Volume, FileContextBlock& File, NTSTATUS Reread, NTSTATUS Refresh)
-{
-    static WCHAR OldName[] = { L'\\', L'o' };
-    struct { FILE_LINK_INFORMATION Link; WCHAR More[4]; } Buffer = {};
-    IO_STACK_LOCATION Stack = {};
-    const bool Written = NT_SUCCESS(Reread) && NT_SUCCESS(Refresh);
-
-    File.FileName.Buffer = OldName;
-    File.FileName.Length = File.FileName.MaximumLength = sizeof(OldName);
-    Buffer.Link.FileNameLength = sizeof(WCHAR);
-    Buffer.Link.FileName[0] = L'n';
-    RereadStatus = Reread;
-    RefreshStatus = Refresh;
-    RecordKnowsLink = false;
-    LinksCreated = NamesWritten = StaleNamesWritten = 0;
-    const NTSTATUS Status = NtfsSetLinkInformation(&Volume, &File, &Stack, &Buffer.Link, sizeof(Buffer), 0);
-    Check(LinksCreated == 1, "the hard link was not created once");
-    Check(Status == Refresh, "the hard link returns the wrong status");
-    Check(StaleNamesWritten == 0, "a record that does not know the new link was written");
-    Check(NamesWritten == (Written ? 1 : 0), "the listed attributes were not written after a hard link");
-}
-
 int main()
 {
     VolumeContextBlock Volume = {};
@@ -1078,9 +993,6 @@ int main()
     Check(Stream.MainResource.Acquisitions == 0, "poisoned size query leaks its stream resource");
 
     DurableStatus = STATUS_SUCCESS;
-    CheckHardLink(Volume, File, STATUS_SUCCESS, STATUS_SUCCESS);
-    CheckHardLink(Volume, File, STATUS_INSUFFICIENT_RESOURCES, STATUS_SUCCESS);
-    CheckHardLink(Volume, File, STATUS_SUCCESS, STATUS_INSUFFICIENT_RESOURCES);
     if (RunStreamEnumerationTests(Volume, Object) != 0)
     {
         std::fprintf(stderr, "stream enumeration: %d failure(s)\n", StreamFailures);

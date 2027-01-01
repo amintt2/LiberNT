@@ -223,7 +223,7 @@ UINT MSI_OpenDatabaseW(LPCWSTR szDBPath, LPCWSTR szPersist, MSIDATABASE **pdb)
     {
         WARN("open failed r = %#lx for %s\n", r, debugstr_w(szDBPath));
 #ifdef __LIBERNT__
-        if (mode == MSI_OPEN_READONLY || mode == MSI_OPEN_TRANSACT || mode == MSI_OPEN_DIRECT)
+        if (r == STG_E_SHAREVIOLATION || mode == MSI_OPEN_READONLY || mode == MSI_OPEN_TRANSACT || mode == MSI_OPEN_DIRECT)
             return ERROR_OPEN_FAILED;
 #endif
         return ERROR_FUNCTION_FAILED;

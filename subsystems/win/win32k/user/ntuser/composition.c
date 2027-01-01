@@ -15,6 +15,7 @@
 #include "composition.h"
 #include "dcomposition.h"
 #include <libernt/dwmframe.h>
+#include <libernt/displayrotate.h>
 #include <libernt/motion.h>
 #include "captioncache.h"
 #include "flushwait.h"
@@ -727,6 +728,7 @@ typedef struct _DWM_GPU_OUTPUT_SLOT
     volatile LONG Width;
     volatile LONG Height;
     volatile LONG VidPnSourceId;
+    ULONG Orientation; /* DMDO_ value; Width and Height are those of the scanout */
     DWM_GPU_OUTPUT_OWNER Owner;
 } DWM_GPU_OUTPUT_SLOT;
 
@@ -743,6 +745,18 @@ IntCompositionClearGpuOutputWindow(_Inout_ DWM_GPU_OUTPUT_SLOT *Slot)
     InterlockedExchange(&Slot->Width, 0);
     InterlockedExchange(&Slot->Height, 0);
     InterlockedExchange(&Slot->VidPnSourceId, 0);
+    Slot->Orientation = DMDO_DEFAULT;
+}
+
+static ULONG
+IntCompositionDisplayOrientation(_In_opt_ PPDEVOBJ ppdev)
+{
+    const DEVMODEW *Mode = ppdev != NULL ? ppdev->pdmwDev : NULL;
+
+    if (Mode == NULL || !(Mode->dmFields & DM_DISPLAYORIENTATION))
+        return DMDO_DEFAULT;
+    ASSERT(Mode->dmDisplayOrientation <= DISPLAY_TURN_MASK);
+    return Mode->dmDisplayOrientation & DISPLAY_TURN_MASK;
 }
 
 static NTSTATUS
@@ -815,7 +829,8 @@ IntCompositionQueryOutputSource(
     _In_ PWND Window,
     _In_ PCWSTR Device,
     _Out_ LUID *AdapterLuid,
-    _Out_ ULONG *VidPnSourceId)
+    _Out_ ULONG *VidPnSourceId,
+    _Out_ ULONG *Orientation)
 {
     PMONITOR Monitor;
     PPDEVOBJ ppdev;
@@ -826,6 +841,7 @@ IntCompositionQueryOutputSource(
     ppdev = (PPDEVOBJ)Monitor->hDev;
     if (ppdev->pGraphicsDevice == NULL || ppdev->pGraphicsDevice->szNtDeviceName[0] == UNICODE_NULL)
         return STATUS_NOT_FOUND;
+    *Orientation = IntCompositionDisplayOrientation(ppdev);
     return D3dkmtQueryDisplayDeviceSource(ppdev->pGraphicsDevice->szNtDeviceName, AdapterLuid, VidPnSourceId);
 }
 
@@ -834,6 +850,7 @@ IntCompositionClaimGpuOutput(_In_ const DWM_GPU_OUTPUT *Request, _In_ PWND Windo
 {
     DWM_GPU_OUTPUT_SLOT *Slot;
     DWM_GPU_OUTPUT_OWNER Owner;
+    ULONG Orientation = DMDO_DEFAULT;
     NTSTATUS Status;
 
     ASSERT(Request->Output < DWM_MAX_GPU_OUTPUTS);
@@ -859,7 +876,7 @@ IntCompositionClaimGpuOutput(_In_ const DWM_GPU_OUTPUT *Request, _In_ PWND Windo
         return STATUS_INTEGER_OVERFLOW;
 
     RtlZeroMemory(&Owner, sizeof(Owner));
-    Status = IntCompositionQueryOutputSource(Window, Request->Device, &Owner.AdapterLuid, &Owner.VidPnSourceId);
+    Status = IntCompositionQueryOutputSource(Window, Request->Device, &Owner.AdapterLuid, &Owner.VidPnSourceId, &Orientation);
     if (!NT_SUCCESS(Status))
         return Status;
     Owner.ProcessId = PsGetProcessId(g_DwmProcess);
@@ -873,6 +890,7 @@ IntCompositionClaimGpuOutput(_In_ const DWM_GPU_OUTPUT *Request, _In_ PWND Windo
         return Status;
 
     Slot->Owner = Owner;
+    Slot->Orientation = Orientation;
     InterlockedExchange(&Slot->X, Window->rcWindow.left);
     InterlockedExchange(&Slot->Y, Window->rcWindow.top);
     InterlockedExchange(&Slot->Width, (LONG)Request->Width);
@@ -7456,6 +7474,8 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
     Frame.ClosedCount = g_DwmClosedCount;
     Frame.ReducedMotion = IntCompositionReducedMotion();
     Frame.Displays = gpmdev != NULL ? gpmdev->cDev : 1;
+    for (ULONG Display = 0; gpmdev != NULL && Display < min(gpmdev->cDev, 16); Display++)
+        Frame.Turns |= IntCompositionDisplayOrientation(gpmdev->dev[Display].ppdev) << (2 * Display);
     Frame.GlassClip = UserGetDesktopWindow() != NULL && AtomDwmGlassClip != 0 &&
                       UserGetProp(UserGetDesktopWindow(), AtomDwmGlassClip, FALSE) != NULL;
     C_ASSERT(sizeof(Frame.Shadow) == 2 * LNT_SHADOW_LAYERS * sizeof(DWM_SHADOW_LAYER));
@@ -9574,7 +9594,7 @@ IntCompositionRestoreDC(_Inout_ PDC pdc)
     pdc->flGraphicsCaps2 = pdc->ppdev->devinfo.flGraphicsCaps2;
     pdc->pdcattr->ulDirty_ |= DIRTY_CHARSET | DIRTY_BACKGROUND | DIRTY_TEXT | DIRTY_LINE | DIRTY_FILL;
     pdc->dctype = DCTYPE_DIRECT;
-    pdc->fs &= ~DC_REDIRECTION;
+    pdc->fs = (pdc->fs & ~DC_REDIRECTION) | DC_DIRTY_RAO;
 }
 
 /*

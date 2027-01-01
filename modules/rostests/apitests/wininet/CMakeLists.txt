@@ -1,5 +1,5 @@
 
-add_executable(wininet_apitest HeadCache.c InternetOpen.c KeepAliveQuery.c MiscExports.c PasswordDialog.c ProxyTunnel.c RequestFragment.c StatusCodeSize.c UrlCacheSyncTime.c WriteUnconnected.c WinsockUnload.c CookieStore.c CacheGroups.c FtpFileSize.c StrictTransport.c testlist.c)
+add_executable(wininet_apitest CacheGroups.c CookieStore.c FtpFileSize.c FtpListing.c HeadCache.c InternetOpen.c KeepAliveQuery.c MiscExports.c PasswordDialog.c ProxyTunnel.c QueryNumber.c RequestFragment.c StatusCodeSize.c StrictTransport.c UrlCacheSyncTime.c WinsockUnload.c WriteUnconnected.c testlist.c)
 target_link_libraries(wininet_apitest wine)
 set_module_type(wininet_apitest win32cui)
 #add_delay_importlibs(wininet_apitest wininet)

@@ -121,6 +121,42 @@ static BOOL CRYPT_AsnDecodePKCSAttributeInternal(const BYTE *pbEncoded,
  * error code and returns FALSE.  If the encoded length is unknown due to
  * indefinite length encoding, *len is set to CMSG_INDEFINITE_LENGTH.
  */
+#ifdef __LIBERNT__
+static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
+ DWORD *len)
+{
+    DWORD header, length = 0, i;
+
+    if (cbEncoded < 2)
+    {
+        SetLastError(CRYPT_E_ASN1_EOD);
+        return FALSE;
+    }
+    if (pbEncoded[1] == 0x80)
+    {
+        *len = CMSG_INDEFINITE_LENGTH;
+        return TRUE;
+    }
+    if (pbEncoded[1] > 0x84)
+    {
+        SetLastError(CRYPT_E_ASN1_CORRUPT);
+        return FALSE;
+    }
+
+    header = 1 + GET_LEN_BYTES(pbEncoded[1]);
+    if (pbEncoded[1] < 0x80)
+        length = pbEncoded[1];
+    for (i = 2; i < header && header <= cbEncoded; i++)
+        length = length << 8 | pbEncoded[i];
+    if (header > cbEncoded || length > cbEncoded - header)
+    {
+        SetLastError(CRYPT_E_ASN1_EOD);
+        return FALSE;
+    }
+    *len = length;
+    return TRUE;
+}
+#else
 static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
  DWORD *len)
 {
@@ -133,11 +169,7 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
     }
     else if (pbEncoded[1] <= 0x7f)
     {
-#ifdef __LIBERNT__
-        if (pbEncoded[1] > cbEncoded - 2)
-#else
         if (pbEncoded[1] + 1 > cbEncoded)
-#endif
         {
             SetLastError(CRYPT_E_ASN1_EOD);
             ret = FALSE;
@@ -162,25 +194,14 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
             SetLastError(CRYPT_E_ASN1_LARGE);
             ret = FALSE;
         }
-#ifdef __LIBERNT__
-        else if (lenLen + 1 > cbEncoded) /* the tag and the length bytes; the content can be empty */
-#else
         else if (lenLen + 2 > cbEncoded)
-#endif
         {
-#ifdef __LIBERNT__
-            SetLastError(CRYPT_E_ASN1_EOD);
-#else
             SetLastError(CRYPT_E_ASN1_CORRUPT);
-#endif
             ret = FALSE;
         }
         else
         {
             DWORD out = 0;
-#ifdef __LIBERNT__
-            const DWORD available = cbEncoded - 1 - lenLen;
-#endif
 
             pbEncoded += 2;
             while (--lenLen)
@@ -188,11 +209,7 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
                 out <<= 8;
                 out |= *pbEncoded++;
             }
-#ifdef __LIBERNT__
-            if (out > available)
-#else
             if (out + lenLen + 1 > cbEncoded)
-#endif
             {
                 SetLastError(CRYPT_E_ASN1_EOD);
                 ret = FALSE;
@@ -206,6 +223,7 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
     }
     return ret;
 }
+#endif
 
 /* Like CRYPT_GetLengthIndefinite, but disallows indefinite-length encoding. */
 static BOOL CRYPT_GetLen(const BYTE *pbEncoded, DWORD cbEncoded, DWORD *len)
@@ -462,7 +480,11 @@ static BOOL CRYPT_AsnDecodeSequenceItems(struct AsnDecodeSequenceItem items[],
         else
         {
             TRACE("not enough bytes for item %ld, failing\n", i);
+#ifdef __LIBERNT__
+            SetLastError(CRYPT_E_ASN1_EOD);
+#else
             SetLastError(CRYPT_E_ASN1_CORRUPT);
+#endif
             ret = FALSE;
         }
     }
@@ -523,6 +545,21 @@ static BOOL CRYPT_AsnDecodeSequence(struct AsnDecodeSequenceItem items[],
             {
                 ret = CRYPT_AsnDecodeSequenceItems(items, cItem,
                  ptr, dataLen, dwFlags, NULL, NULL, &cbDecoded);
+#ifdef __LIBERNT__
+                if (ret && indefinite)
+                {
+                    if (dataLen - cbDecoded < 2)
+                    {
+                        SetLastError(CRYPT_E_ASN1_EOD);
+                        ret = FALSE;
+                    }
+                    else if (ptr[cbDecoded] || ptr[cbDecoded + 1])
+                    {
+                        SetLastError(CRYPT_E_ASN1_CORRUPT);
+                        ret = FALSE;
+                    }
+                }
+#else
                 if (ret && dataLen == CMSG_INDEFINITE_LENGTH)
                 {
                     if (cbDecoded > cbEncoded - 2)
@@ -541,6 +578,7 @@ static BOOL CRYPT_AsnDecodeSequence(struct AsnDecodeSequenceItem items[],
                     else
                         cbDecoded += 2;
                 }
+#endif
             }
             if (ret && !indefinite && cbDecoded != dataLen)
             {
@@ -674,11 +712,25 @@ static BOOL CRYPT_AsnDecodeArray(const struct AsnArrayDescriptor *arrayDesc,
             {
                 const BYTE *ptr;
                 BOOL doneDecoding = FALSE;
+#ifdef __LIBERNT__
+                const BYTE *end = pbEncoded + cbEncoded;
+
+                if (dataLen != CMSG_INDEFINITE_LENGTH)
+                    end = pbEncoded + 1 + lenBytes + dataLen;
+#endif
 
                 for (ptr = pbEncoded + 1 + lenBytes; ret && !doneDecoding; )
                 {
                     if (dataLen == CMSG_INDEFINITE_LENGTH)
                     {
+#ifdef __LIBERNT__
+                        if (end - ptr < 2)
+                        {
+                            SetLastError(CRYPT_E_ASN1_EOD);
+                            ret = FALSE;
+                            break;
+                        }
+#endif
                         if (ptr[0] == 0)
                         {
                             doneDecoding = TRUE;
@@ -700,12 +752,20 @@ static BOOL CRYPT_AsnDecodeArray(const struct AsnArrayDescriptor *arrayDesc,
                         /* Each item decoded may not tolerate extraneous bytes,
                          * so get the length of the next element if known.
                          */
+#ifdef __LIBERNT__
+                        if ((ret = CRYPT_GetLengthIndefinite(ptr, end - ptr, &itemDataLen)))
+                        {
+                            if (itemDataLen == CMSG_INDEFINITE_LENGTH)
+                                itemEncoded = end - ptr;
+                            else
+#else
                         if ((ret = CRYPT_GetLengthIndefinite(ptr,
                          cbEncoded - (ptr - pbEncoded), &itemDataLen)))
                         {
                             if (itemDataLen == CMSG_INDEFINITE_LENGTH)
                                 itemEncoded = cbEncoded - (ptr - pbEncoded);
                             else
+#endif
                                 itemEncoded = 1 + GET_LEN_BYTES(ptr[1]) +
                                  itemDataLen;
                         }
@@ -713,6 +773,10 @@ static BOOL CRYPT_AsnDecodeArray(const struct AsnArrayDescriptor *arrayDesc,
                             ret = arrayDesc->decodeFunc(ptr, itemEncoded,
                              dwFlags & ~CRYPT_DECODE_ALLOC_FLAG, NULL, &size,
                              &itemDecoded);
+#ifdef __LIBERNT__
+                        if (ret && size && itemDataLen == CMSG_INDEFINITE_LENGTH)
+                            itemEncoded = itemDecoded;
+#endif
                         if (ret)
                         {
                             /* Ignore an item that failed to decode but the decoder doesn't want to fail the whole process */
@@ -3035,6 +3099,17 @@ static BOOL CRYPT_AsnDecodeBool(const BYTE *pbEncoded, DWORD cbEncoded,
  DWORD dwFlags, void *pvStructInfo, DWORD *pcbStructInfo, DWORD *pcbDecoded)
 {
     BOOL ret;
+#ifdef __LIBERNT__
+    DWORD dataLen;
+
+    if (!CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen))
+        return FALSE;
+    if (pbEncoded[1] != 1)
+    {
+        SetLastError(CRYPT_E_ASN1_CORRUPT);
+        return FALSE;
+    }
+#else
 
     if (cbEncoded < 3)
     {
@@ -3051,6 +3126,7 @@ static BOOL CRYPT_AsnDecodeBool(const BYTE *pbEncoded, DWORD cbEncoded,
         SetLastError(CRYPT_E_ASN1_CORRUPT);
         return FALSE;
     }
+#endif
     if (pcbDecoded)
         *pcbDecoded = 3;
     if (!pvStructInfo)
@@ -3086,6 +3162,11 @@ static BOOL CRYPT_AsnDecodeAltNameEntry(const BYTE *pbEncoded, DWORD cbEncoded,
     TRACE("%p, %ld, %08lx, %p, %ld\n", pbEncoded, cbEncoded, dwFlags,
      pvStructInfo, *pcbStructInfo);
 
+#ifdef __LIBERNT__
+    if (!CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen))
+        return FALSE;
+    lenBytes = GET_LEN_BYTES(pbEncoded[1]);
+#else
     if (cbEncoded < 2)
     {
         SetLastError(CRYPT_E_ASN1_CORRUPT);
@@ -3097,6 +3178,7 @@ static BOOL CRYPT_AsnDecodeAltNameEntry(const BYTE *pbEncoded, DWORD cbEncoded,
         SetLastError(CRYPT_E_ASN1_CORRUPT);
         return FALSE;
     }
+#endif
     if ((ret = CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen)))
     {
         switch (pbEncoded[0] & ASN_TYPE_MASK)
@@ -3417,7 +3499,7 @@ static BOOL CRYPT_AsnDecodePKCSContent(const BYTE *pbEncoded, DWORD cbEncoded,
 #ifdef __LIBERNT__
         if (dataLen == CMSG_INDEFINITE_LENGTH && cbEncoded < 2)
         {
-            SetLastError(CRYPT_E_ASN1_EOD);
+            SetLastError(CRYPT_E_ASN1_CORRUPT);
             return FALSE;
         }
 #endif
@@ -4373,6 +4455,67 @@ static BOOL CRYPT_AsnDecodeOctets(const BYTE *pbEncoded,
 static BOOL CRYPT_AsnDecodeOctetStringInternal(const BYTE *encoded, DWORD encoded_size,
     DWORD flags, void *buf, DWORD *buf_size, DWORD *ret_decoded)
 {
+#ifdef __LIBERNT__
+    DWORD decoded = 0, indefinite_len_depth = 0, header, len = 0, bytes_needed, i;
+    BOOL empty = FALSE;
+    CRYPT_DATA_BLOB *blob;
+    const BYTE *string;
+
+    /* FIXME: Of a string in several parts only the first one is read */
+    while (!empty && encoded_size && encoded[0] == (ASN_CONSTRUCTOR | ASN_OCTETSTRING))
+    {
+        if (!CRYPT_GetLengthIndefinite(encoded, encoded_size, &len))
+            return FALSE;
+
+        header = 1 + GET_LEN_BYTES(encoded[1]);
+        encoded += header;
+        encoded_size -= header;
+        decoded += header;
+        if (len == CMSG_INDEFINITE_LENGTH)
+            indefinite_len_depth++;
+        else
+            empty = !len;
+    }
+
+    string = encoded;
+    if (!empty)
+    {
+        if (!encoded_size)
+        {
+            SetLastError(CRYPT_E_ASN1_EOD);
+            return FALSE;
+        }
+        if (encoded[0] != ASN_OCTETSTRING)
+        {
+            WARN("Unexpected tag %02x\n", encoded[0]);
+            SetLastError(CRYPT_E_ASN1_BADTAG);
+            return FALSE;
+        }
+        if (!CRYPT_GetLen(encoded, encoded_size, &len))
+            return FALSE;
+        header = 1 + GET_LEN_BYTES(encoded[1]);
+        string = encoded + header;
+        encoded += header + len;
+        encoded_size -= header + len;
+        decoded += header + len;
+    }
+    if (encoded_size / 2 < indefinite_len_depth)
+    {
+        SetLastError(CRYPT_E_ASN1_EOD);
+        return FALSE;
+    }
+    for (i = 0; i < 2 * indefinite_len_depth; i++)
+    {
+        if (encoded[i])
+        {
+            SetLastError(CRYPT_E_ASN1_CORRUPT);
+            return FALSE;
+        }
+    }
+    decoded += 2 * indefinite_len_depth;
+    if (ret_decoded)
+        *ret_decoded = decoded;
+#else
     DWORD decoded = 0, indefinite_len_depth = 0, len_size, len, bytes_needed;
     CRYPT_DATA_BLOB *blob;
     const BYTE *string;
@@ -4434,6 +4577,7 @@ static BOOL CRYPT_AsnDecodeOctetStringInternal(const BYTE *encoded, DWORD encode
             return FALSE;
         }
     }
+#endif
 
     bytes_needed = sizeof(*blob);
     if (!(flags & CRYPT_DECODE_NOCOPY_FLAG)) bytes_needed += len;
@@ -4473,7 +4617,11 @@ static BOOL WINAPI CRYPT_AsnDecodeOctetString(DWORD dwCertEncodingType,
 
     if (!cbEncoded)
     {
+#ifdef __LIBERNT__
+        SetLastError(CRYPT_E_ASN1_EOD);
+#else
         SetLastError(CRYPT_E_ASN1_CORRUPT);
+#endif
         return FALSE;
     }
 
@@ -4517,7 +4665,11 @@ static BOOL CRYPT_AsnDecodeBitsInternal(const BYTE *pbEncoded, DWORD cbEncoded,
 {
     BOOL ret;
     DWORD bytesNeeded, dataLen;
+#ifdef __LIBERNT__
+    BYTE lenBytes;
+#else
     BYTE lenBytes = GET_LEN_BYTES(pbEncoded[1]);
+#endif
 
     TRACE("(%p, %ld, 0x%08lx, %p, %ld, %p)\n", pbEncoded, cbEncoded, dwFlags,
      pvStructInfo, *pcbStructInfo, pcbDecoded);
@@ -4525,8 +4677,9 @@ static BOOL CRYPT_AsnDecodeBitsInternal(const BYTE *pbEncoded, DWORD cbEncoded,
     if ((ret = CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen)))
     {
 #ifdef __LIBERNT__
-        /* X.690, 8.6.2: the byte with the number of unused bits is always there */
-        if (!dataLen)
+        lenBytes = GET_LEN_BYTES(pbEncoded[1]);
+        /* X.690 8.6.2: the number of unused bits comes first, and is 0 without bits */
+        if (!dataLen || pbEncoded[1 + lenBytes] > 7 || (dataLen == 1 && pbEncoded[1 + lenBytes]))
         {
             SetLastError(CRYPT_E_ASN1_CORRUPT);
             return FALSE;
@@ -4587,10 +4740,25 @@ static BOOL WINAPI CRYPT_AsnDecodeBits(DWORD dwCertEncodingType,
     __TRY
     {
         DWORD bytesNeeded = 0;
+#ifdef __LIBERNT__
+        static const BYTE noBits[] = { ASN_BITSTRING, 1, 0 };
+        DWORD dataLen;
+
+        /* Windows takes a bit string without any content as empty, but only when it stands alone */
+        if (cbEncoded && pbEncoded[0] == ASN_BITSTRING && CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen) && !dataLen)
+        {
+            pbEncoded = noBits;
+            cbEncoded = sizeof(noBits);
+        }
+#endif
 
         if (!cbEncoded)
         {
+#ifdef __LIBERNT__
+            SetLastError(CRYPT_E_ASN1_EOD);
+#else
             SetLastError(CRYPT_E_ASN1_CORRUPT);
+#endif
             ret = FALSE;
         }
         else if (pbEncoded[0] != ASN_BITSTRING)
@@ -4643,6 +4811,14 @@ static BOOL CRYPT_AsnDecodeIntInternal(const BYTE *pbEncoded, DWORD cbEncoded,
 
         if (pcbDecoded)
             *pcbDecoded = 1 + lenBytes + dataLen;
+#ifdef __LIBERNT__
+        if (!dataLen)
+        {
+            SetLastError(CRYPT_E_ASN1_CORRUPT);
+            ret = FALSE;
+        }
+        else
+#endif
         if (dataLen > sizeof(int))
         {
             SetLastError(CRYPT_E_ASN1_LARGE);
@@ -4775,6 +4951,14 @@ static BOOL WINAPI CRYPT_AsnDecodeInteger(DWORD dwCertEncodingType,
     {
         DWORD bytesNeeded = 0;
 
+#ifdef __LIBERNT__
+        if (!cbEncoded)
+        {
+            SetLastError(CRYPT_E_ASN1_EOD);
+            ret = FALSE;
+        }
+        else
+#endif
         if (pbEncoded[0] != ASN_INTEGER)
         {
             SetLastError(CRYPT_E_ASN1_BADTAG);
@@ -4928,6 +5112,14 @@ static BOOL WINAPI CRYPT_AsnDecodeEnumerated(DWORD dwCertEncodingType,
     }
     __TRY
     {
+#ifdef __LIBERNT__
+        if (!cbEncoded)
+        {
+            SetLastError(CRYPT_E_ASN1_EOD);
+            ret = FALSE;
+        }
+        else
+#endif
         if (pbEncoded[0] == ASN_ENUMERATED)
         {
             unsigned int val = 0, i;
@@ -5075,6 +5267,12 @@ static BOOL CRYPT_AsnDecodeUtcTimeInternal(const BYTE *pbEncoded,
  DWORD *pcbDecoded)
 {
     BOOL ret = FALSE;
+#ifdef __LIBERNT__
+    DWORD dataLen;
+
+    if (!CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen))
+        return FALSE;
+#endif
 
     if (pbEncoded[0] == ASN_UTCTIME)
     {
@@ -5085,10 +5283,6 @@ static BOOL CRYPT_AsnDecodeUtcTimeInternal(const BYTE *pbEncoded,
             /* long-form date strings really can't be valid */
             SetLastError(CRYPT_E_ASN1_CORRUPT);
         }
-#ifdef __LIBERNT__
-        else if (pbEncoded[1] > cbEncoded - 2)
-            SetLastError(CRYPT_E_ASN1_EOD);
-#endif
         else
         {
             SYSTEMTIME sysTime = { 0 };
@@ -5182,6 +5376,12 @@ static BOOL CRYPT_AsnDecodeGeneralizedTime(const BYTE *pbEncoded,
  DWORD *pcbDecoded)
 {
     BOOL ret = FALSE;
+#ifdef __LIBERNT__
+    DWORD dataLen;
+
+    if (!CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen))
+        return FALSE;
+#endif
 
     if (pbEncoded[0] == ASN_GENERALTIME)
     {
@@ -5192,10 +5392,6 @@ static BOOL CRYPT_AsnDecodeGeneralizedTime(const BYTE *pbEncoded,
             /* long-form date strings really can't be valid */
             SetLastError(CRYPT_E_ASN1_CORRUPT);
         }
-#ifdef __LIBERNT__
-        else if (pbEncoded[1] > cbEncoded - 2)
-            SetLastError(CRYPT_E_ASN1_EOD);
-#endif
         else
         {
             BYTE len = pbEncoded[1];
@@ -5266,6 +5462,13 @@ static BOOL CRYPT_AsnDecodeChoiceOfTimeInternal(const BYTE *pbEncoded,
     BOOL ret;
     InternalDecodeFunc decode = NULL;
 
+#ifdef __LIBERNT__
+    if (!cbEncoded)
+    {
+        SetLastError(CRYPT_E_ASN1_EOD);
+        return FALSE;
+    }
+#endif
     if (pbEncoded[0] == ASN_UTCTIME)
         decode = CRYPT_AsnDecodeUtcTimeInternal;
     else if (pbEncoded[0] == ASN_GENERALTIME)
@@ -5327,6 +5530,14 @@ static BOOL WINAPI CRYPT_AsnDecodeSequenceOfAny(DWORD dwCertEncodingType,
 
     __TRY
     {
+#ifdef __LIBERNT__
+        if (!cbEncoded)
+        {
+            SetLastError(CRYPT_E_ASN1_EOD);
+            ret = FALSE;
+        }
+        else
+#endif
         if (pbEncoded[0] == ASN_SEQUENCEOF)
         {
             DWORD bytesNeeded, dataLen, remainingLen, cValue;

@@ -8,6 +8,7 @@ extern void func_DeleteProfile(void);
 extern void func_DeleteProfileDeep(void);
 extern void func_GetProfileDirs(void);
 extern void func_LoadUserProfile(void);
+extern void func_Ordinals(void);
 extern void func_PolicyList(void);
 extern void func_ProfileCreation(void);
 extern void func_SystemProfileLocalLow(void);
@@ -21,6 +22,7 @@ const struct test winetest_testlist[] =
     { "DeleteProfileDeep", func_DeleteProfileDeep },
     { "GetProfileDirs", func_GetProfileDirs },
     { "LoadUserProfile", func_LoadUserProfile },
+    { "Ordinals", func_Ordinals },
     { "PolicyList", func_PolicyList },
     { "ProfileCreation", func_ProfileCreation },
     { "SystemProfileLocalLow", func_SystemProfileLocalLow },

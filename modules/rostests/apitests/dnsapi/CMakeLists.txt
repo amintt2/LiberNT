@@ -9,6 +9,7 @@ list(APPEND SOURCE
     HostsFile.c
     Messages.c
     MulticastDns.c
+    QueryConfig.c
     ResolverCore.c
     ReverseLoopback.c
     testlist.c)

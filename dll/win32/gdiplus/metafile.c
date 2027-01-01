@@ -2087,6 +2087,16 @@ static void metafile_set_object_table_entry(GpMetafile *metafile, BYTE id, BYTE 
     metafile->objtable[id].u.object = object;
 }
 
+#ifdef __LIBERNT__
+/* The attributes of an image are optional, a number that names none stands for an image without them */
+static const GpImageAttributes *metafile_get_image_attributes(const GpMetafile *metafile, DWORD id)
+{
+    if (id >= EmfPlusObjectTableSize || metafile->objtable[id].type != ObjectTypeImageAttributes)
+        return NULL;
+    return metafile->objtable[id].u.image_attributes;
+}
+#endif
+
 static GpStatus metafile_deserialize_image(const BYTE *record_data, UINT data_size, GpImage **image)
 {
     EmfPlusImage *data = (EmfPlusImage *)record_data;
@@ -2123,7 +2133,7 @@ static GpStatus metafile_deserialize_image(const BYTE *record_data, UINT data_si
                 if (data_size <= palette_size)
                     return InvalidParameter;
 #ifdef __LIBERNT__
-                if (!elements_fit(data_size, palette_size, palette_obj->PaletteCount, sizeof(EmfPlusARGB)))
+                if (palette_obj->PaletteCount > (data_size - palette_size) / sizeof(EmfPlusARGB))
                     return InvalidParameter;
 #endif
                 palette_size += palette_obj->PaletteCount * sizeof(EmfPlusARGB);
@@ -2237,7 +2247,11 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
 {
     EmfPlusPath *data = (EmfPlusPath *)record_data;
     BYTE *types;
+#ifdef __LIBERNT__
+    UINT64 size;
+#else
     UINT size;
+#endif
     DWORD i;
 
     *path = NULL;
@@ -3592,9 +3606,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                     (flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))
                 return InvalidParameter;
 
+#ifndef __LIBERNT__
             if (draw->ImageAttributesID >= EmfPlusObjectTableSize ||
                     real_metafile->objtable[draw->ImageAttributesID].type != ObjectTypeImageAttributes)
                 return InvalidParameter;
+#endif
 
             if (flags & 0x4000) /* C */
             {
@@ -3617,7 +3633,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             return GdipDrawImagePointsRect(real_metafile->playback_graphics, real_metafile->objtable[image].u.image,
                 points, 3, draw->SrcRect.X, draw->SrcRect.Y, draw->SrcRect.Width, draw->SrcRect.Height, draw->SrcUnit,
+#ifdef __LIBERNT__
+                metafile_get_image_attributes(real_metafile, draw->ImageAttributesID), NULL, NULL);
+#else
                 real_metafile->objtable[draw->ImageAttributesID].u.image_attributes, NULL, NULL);
+#endif
         }
         case EmfPlusRecordTypeDrawImagePoints:
         {
@@ -3636,9 +3656,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 return InvalidParameter;
             dataSize -= fixed_part_size;
 
+#ifndef __LIBERNT__
             if (draw->ImageAttributesID >= EmfPlusObjectTableSize ||
                     real_metafile->objtable[draw->ImageAttributesID].type != ObjectTypeImageAttributes)
                 return InvalidParameter;
+#endif
 
             if (draw->count != 3)
                 return InvalidParameter;
@@ -3679,7 +3701,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             return GdipDrawImagePointsRect(real_metafile->playback_graphics, real_metafile->objtable[image].u.image,
                 points, 3, draw->SrcRect.X, draw->SrcRect.Y, draw->SrcRect.Width, draw->SrcRect.Height, draw->SrcUnit,
+#ifdef __LIBERNT__
+                metafile_get_image_attributes(real_metafile, draw->ImageAttributesID), NULL, NULL);
+#else
                 real_metafile->objtable[draw->ImageAttributesID].u.image_attributes, NULL, NULL);
+#endif
         }
         case EmfPlusRecordTypeFillPath:
         {
@@ -3722,7 +3748,12 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             GpSolidFill *solidfill = NULL;
             GpFillMode mode;
             GpBrush *brush;
+#ifdef __LIBERNT__
+            UINT64 size;
+            UINT i;
+#else
             UINT size, i;
+#endif
 
             if (dataSize <= fixed_part_size)
                 return InvalidParameter;
@@ -3731,17 +3762,21 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 return InvalidParameter;
 
 #ifdef __LIBERNT__
-            if (!elements_fit(dataSize, fixed_part_size, fill->Count, flags & 0x800 ? sizeof(EmfPlusPointR7) :
-                    flags & 0x4000 ? sizeof(EmfPlusPoint) : sizeof(EmfPlusPointF)))
-                return InvalidParameter;
-
-#endif
+            size = fill->Count;
+            if (flags & 0x800) /* P */
+                size = (fixed_part_size + sizeof(EmfPlusPointR7) * size + 3) & ~3;
+            else if (flags & 0x4000) /* C */
+                size = fixed_part_size + sizeof(EmfPlusPoint) * size;
+            else
+                size = fixed_part_size + sizeof(EmfPlusPointF) * size;
+#else
             if (flags & 0x800) /* P */
                 size = (fixed_part_size + sizeof(EmfPlusPointR7) * fill->Count + 3) & ~3;
             else if (flags & 0x4000) /* C */
                 size = fixed_part_size + sizeof(EmfPlusPoint) * fill->Count;
             else
                 size = fixed_part_size + sizeof(EmfPlusPointF) * fill->Count;
+#endif
 
             if (dataSize != size)
                 return InvalidParameter;
@@ -4007,7 +4042,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
         case EmfPlusRecordTypeDrawDriverString:
         {
             GpBrush *brush;
+#ifdef __LIBERNT__
+            UINT64 expected_size;
+#else
             DWORD expected_size;
+#endif
             UINT16 *text;
             PointF *positions;
             GpSolidFill *solidfill = NULL;
@@ -4026,11 +4065,10 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 return InvalidParameter;
 
 #ifdef __LIBERNT__
-            if (!elements_fit(dataSize, expected_size, draw->GlyphCount, sizeof(*text) + sizeof(*positions)))
-                return InvalidParameter;
-
-#endif
+            expected_size += (UINT64)draw->GlyphCount * (sizeof(*text) + sizeof(*positions));
+#else
             expected_size += draw->GlyphCount * (sizeof(*text) + sizeof(*positions));
+#endif
             if (draw->MatrixPresent)
                 expected_size += sizeof(*matrix);
 

@@ -136,6 +136,7 @@ static void Connect(RpcConnection *Connection, const struct connection_ops *Ops)
         Connection->AuthInfo = &SignedInfo;
         Connection->auth_context_id = AUTH_CONTEXT;
         Connection->ctx.dwLower = Connection->ctx.dwUpper = 1;
+        Connection->LoginComplete = TRUE;
     }
 }
 
@@ -603,6 +604,35 @@ static void TestLimit(const struct connection_ops *Ops, UCHAR Type, ULONG Size, 
 }
 
 /* The thread cannot go back to itself after it asked who the client is: nothing more is read */
+/* A client that has not finished its login has no keys: its request is read but neither checked nor collected */
+static void TestLoginPending(void)
+{
+    static const UCHAR Data[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    RpcConnection Connection;
+    RPC_MESSAGE Message;
+    RpcPktHdr *Header = NULL;
+    RPC_STATUS Status;
+
+    Connect(&Connection, &SignedOperations);
+    Connection.server = TRUE;
+    Connection.LoginComplete = FALSE;
+    Reset();
+    AddSigned(PKT_REQUEST, RPC_FLG_FIRST, REQUEST_SIZE, Data, sizeof(Data));
+    AddSigned(PKT_REQUEST, RPC_FLG_LAST, REQUEST_SIZE, Data, sizeof(Data));
+    memset(&Message, 0, sizeof(Message));
+    Verified = Lookups = 0;
+    Status = RPCRT4_Receive(&Connection, &Header, &Message);
+    Check(Status == RPC_S_OK, "request during the login", Status);
+    Check(!Lookups, "lookups during the login", Lookups);
+    Check(!Verified, "signatures checked during the login", Verified);
+    Check(Message.BufferLength == sizeof(Data), "earlier fragments kept during the login", Message.BufferLength);
+    if (Status == RPC_S_OK)
+    {
+        free(Message.Buffer);
+        free(Header);
+    }
+}
+
 static void TestLimitFails(void)
 {
     static const UCHAR Data[8] = { 0 };
@@ -695,6 +725,7 @@ int main(void)
     TestLengths();
     TestLargeCall();
     TestLimits();
+    TestLoginPending();
     TestRandom();
     free(Stream);
     printf("%u checks, %u failures\n", Checks, Failures);

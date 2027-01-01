@@ -235,6 +235,7 @@ KiInsertQueueApc(
 
     if (ApcMode == KernelMode)
     {
+        KeMemoryBarrier();
         ApcState->KernelApcPending = TRUE;
     }
 
