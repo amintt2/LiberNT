@@ -42,7 +42,7 @@ IntArc( DC *dc,
     SURFACE *psurf;
     BOOL ret = TRUE;
     LONG PenWidth, PenOrigWidth;
-    double AngleStart, AngleEnd;
+    POINTL Start, End;
     LONG CenterX, CenterY;
 
     if (Right < Left)
@@ -130,10 +130,12 @@ IntArc( DC *dc,
         RectBounds.bottom++;
     }
 
-    CenterX = (RectBounds.right + RectBounds.left) / 2;
-    CenterY = (RectBounds.bottom + RectBounds.top) / 2;
-    AngleEnd   = atan2((RectSEpts.bottom - CenterY), RectSEpts.right - CenterX)*(360.0/(M_PI*2));
-    AngleStart = atan2((RectSEpts.top - CenterY), RectSEpts.left - CenterX)*(360.0/(M_PI*2));
+    CenterX = RectBounds.left + (RectBounds.right - RectBounds.left) / 2;
+    CenterY = RectBounds.top + (RectBounds.bottom - RectBounds.top) / 2;
+    Start.x = RectSEpts.left;
+    Start.y = RectSEpts.top;
+    End.x = RectSEpts.right;
+    End.y = RectSEpts.bottom;
 
     /* Arcs sweep counterclockwise in logical space; a flipping transform
        inverts the sweep direction in device space */
@@ -144,16 +146,10 @@ IntArc( DC *dc,
         XFORMOBJ_iGetXform(&xo, &xform);
         if ((xform.eM11 * xform.eM22 - xform.eM12 * xform.eM21) < 0)
         {
-            double AngleTmp = AngleStart;
-            AngleStart = AngleEnd;
-            AngleEnd = AngleTmp;
+            POINTL Swap = Start;
+            Start = End;
+            End = Swap;
         }
-    }
-
-    /* Edge Case: Check if the start segments overlaps(is equal) the end segment */
-    if (AngleEnd == AngleStart)
-    {
-        AngleStart = AngleEnd + 360.0; // Arc(), ArcTo(), Pie() and Chord() are counterclockwise APIs.
     }
 
     if ((arctype == GdiTypePie) || (arctype == GdiTypeChord))
@@ -163,8 +159,8 @@ IntArc( DC *dc,
               RectBounds.top,
               abs(RectBounds.right-RectBounds.left), // Width
               abs(RectBounds.bottom-RectBounds.top), // Height
-              AngleStart,
-              AngleEnd,
+              &Start,
+              &End,
               arctype);
     }
 
@@ -175,9 +171,8 @@ IntArc( DC *dc,
                   RectBounds.top,
                   abs(RectBounds.right-RectBounds.left), // Width
                   abs(RectBounds.bottom-RectBounds.top), // Height
-                  AngleStart,
-                  AngleEnd,
-                  arctype,
+                  &Start,
+                  &End,
                   pbrPen);
     }
 

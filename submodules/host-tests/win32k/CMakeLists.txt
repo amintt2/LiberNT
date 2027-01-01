@@ -48,6 +48,9 @@ host_c_test(NAME win32k.removed_only_display SOURCE t_removed_only_display.c COM
 host_c_test(NAME win32k.unplugged_only_display SOURCE t_unplugged_only_display.c COMPONENT win32k)
 host_c_test(NAME win32k.removed_device_wait SOURCE t_removed_device_wait.c COMPONENT win32k)
 host_c_test(NAME win32k.display_sequences SOURCE t_display_sequences.c COMPONENT win32k)
+host_c_test(NAME win32k.ellipse_drawing SOURCE t_ellipse_drawing.c COMPONENT win32k
+    OPTIONS -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined
+    LIBS -fsanitize=address,undefined m)
 
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/mouse_accel_code.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/subsystems/win/win32k/user/ntuser/mouse.c
     BLOCKS "#define MOUSE_CURVE_POINTS" "static LONGLONG gMouseAccelRemainder"
