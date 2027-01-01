@@ -920,6 +920,9 @@ DWORD setTcpEntry(PMIB_TCPROW Row)
             memcpy(Request.Req.Buffer, Row, sizeof(MIB_TCPROW));
             Result = DeviceIoControl(tcpFile, IOCTL_TCP_SET_INFORMATION_EX, &Request, sizeof(Request),
                                      NULL, 0, &returnSize, NULL) ? NO_ERROR : GetLastError();
+            /* the same answer as for a caller who cannot even open the device for writing */
+            if (Result == ERROR_ACCESS_DENIED)
+                Result = ERROR_NETWORK_ACCESS_DENIED;
             break;
         }
         tdiFreeThingSet(Rows);

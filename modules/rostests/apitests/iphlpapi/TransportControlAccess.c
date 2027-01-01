@@ -58,11 +58,34 @@ static NTSTATUS delete_address(HANDLE File)
                                  &Context, sizeof(Context), NULL, 0);
 }
 
+/* Keeps the user and the other groups, as the filtered token of an administrator does */
+static BOOL impersonate_without_administrators(void)
+{
+    SID_IDENTIFIER_AUTHORITY Authority = {SECURITY_NT_AUTHORITY};
+    SID_AND_ATTRIBUTES DenyOnly = {0};
+    HANDLE Token = NULL, Restricted = NULL;
+    BOOL Result = FALSE;
+
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Token) &&
+        AllocateAndInitializeSid(&Authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+                                 0, 0, 0, 0, 0, 0, &DenyOnly.Sid) &&
+        CreateRestrictedToken(Token, 0, 1, &DenyOnly, 0, NULL, 0, NULL, &Restricted))
+        Result = ImpersonateLoggedOnUser(Restricted);
+    if (Restricted)
+        CloseHandle(Restricted);
+    if (DenyOnly.Sid)
+        FreeSid(DenyOnly.Sid);
+    if (Token)
+        CloseHandle(Token);
+    return Result;
+}
+
 START_TEST(TransportControlAccess)
 {
     static const PCWSTR Open[] = {L"\\Device\\Udp", L"\\Device\\RawIp", L"\\Device\\Ip", L"\\Device\\Ip6"};
     static const ULONG Entities[] = {CL_NL_ENTITY, AT_ENTITY, CO_TL_ENTITY};
-    NTSTATUS Status;
+    NTSTATUS Status, Results[ARRAYSIZE(Entities)];
+    BOOL Impersonated;
     HANDLE File;
     ULONG i, j;
 
@@ -107,6 +130,20 @@ START_TEST(TransportControlAccess)
         Status = set_provider(File, Entities[j]);
         ok(!NT_SUCCESS(Status) && Status != STATUS_ACCESS_DENIED,
            "TCP: set for entity %#lx returned %#lx\n", Entities[j], Status);
+    }
+    /* A handle with write access is what an operator has: enough for routes and neighbors, not for connections */
+    Impersonated = impersonate_without_administrators();
+    ok(Impersonated, "Cannot impersonate, error %lu\n", GetLastError());
+    if (Impersonated)
+    {
+        for (j = 0; j < ARRAYSIZE(Entities); j++)
+            Results[j] = set_provider(File, Entities[j]);
+        ok(RevertToSelf(), "RevertToSelf failed, error %lu\n", GetLastError());
+        for (j = 0; j < ARRAYSIZE(Entities); j++)
+        {
+            ok(!NT_SUCCESS(Results[j]) && (Results[j] == STATUS_ACCESS_DENIED) == (Entities[j] == CO_TL_ENTITY),
+               "TCP: without the group, set for entity %#lx returned %#lx\n", Entities[j], Results[j]);
+        }
     }
     Status = delete_address(File);
     ok(!NT_SUCCESS(Status) && Status != STATUS_ACCESS_DENIED, "TCP: address delete returned %#lx\n", Status);
