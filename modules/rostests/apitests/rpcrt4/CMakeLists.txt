@@ -13,6 +13,7 @@ list(APPEND SOURCE
     ClientLocal.c
     ContextBinding.c
     CustomMarshal.c
+    DispatchBounds.c
     EndpointSecurity.c
     EmbeddedPointers.c
     ErrorRecords.c

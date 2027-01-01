@@ -14,6 +14,7 @@ extern void func_CertPrincipal(void);
 extern void func_ClientLocal(void);
 extern void func_ContextBinding(void);
 extern void func_CustomMarshal(void);
+extern void func_DispatchBounds(void);
 extern void func_EmbeddedPointers(void);
 extern void func_ErrorRecords(void);
 extern void func_HttpChallenge(void);
@@ -35,6 +36,7 @@ const struct test winetest_testlist[] =
     { "ClientLocal", func_ClientLocal },
     { "ContextBinding", func_ContextBinding },
     { "CustomMarshal", func_CustomMarshal },
+    { "DispatchBounds", func_DispatchBounds },
     { "EmbeddedPointers", func_EmbeddedPointers },
     { "ErrorRecords", func_ErrorRecords },
     { "HttpChallenge", func_HttpChallenge },
