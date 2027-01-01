@@ -969,7 +969,14 @@ SECURITY_STATUS WINAPI NCryptFreeObject(NCRYPT_HANDLE handle)
 
     for (i = 0; i < object->num_properties; i++)
     {
+#ifdef __LIBERNT__
+        /* a custom property comes from the caller or the key file: its value is never a handle */
+        if (!object->properties[i].custom && object->properties[i].value &&
+            object->properties[i].value_size == sizeof(NCRYPT_HANDLE) && object->properties[i].key &&
+            !wcscmp(object->properties[i].key, NCRYPT_PROVIDER_HANDLE_PROPERTY))
+#else
         if (object->properties[i].key && !wcscmp(object->properties[i].key, NCRYPT_PROVIDER_HANDLE_PROPERTY))
+#endif
             NCryptFreeObject(*(NCRYPT_HANDLE *)object->properties[i].value);
 
         free(object->properties[i].key);
@@ -1748,7 +1755,6 @@ SECURITY_STATUS WINAPI NCryptSetProperty(NCRYPT_HANDLE handle, const WCHAR *name
             NCRYPT_UI_POLICY_PROPERTY,
             NCRYPT_WINDOW_HANDLE_PROPERTY,
             NCRYPT_USE_CONTEXT_PROPERTY,
-            NCRYPT_SECURITY_DESCR_PROPERTY,
             NCRYPT_CERTIFICATE_PROPERTY,
             NCRYPT_PIN_PROPERTY,
             BCRYPT_DH_PARAMETERS,
@@ -1760,6 +1766,7 @@ SECURITY_STATUS WINAPI NCryptSetProperty(NCRYPT_HANDLE handle, const WCHAR *name
         {
             if (!lstrcmpW(name, writable_properties[i])) break;
         }
+        /* also NCRYPT_SECURITY_DESCR_PROPERTY: the rights of a key file are fixed, success would be a lie */
         if (i == sizeof(writable_properties) / sizeof(writable_properties[0])) return NTE_NOT_SUPPORTED;
         if (!lstrcmpW(name, NCRYPT_LENGTH_PROPERTY)) return set_length(object, input, insize);
         if (!lstrcmpW(name, NCRYPT_UI_POLICY_PROPERTY)) return store_ui_policy(object, input, insize);

@@ -14,11 +14,16 @@
 #define WIN32_NO_STATUS
 #include "windef.h"
 #include "winbase.h"
+#include "winreg.h"
+#include "sddl.h"
 #include "wincrypt.h"
 #include "ncrypt.h"
 #include "bcrypt.h"
 #include "ncrypt_internal.h"
 #include "keystore.h"
+#include "wine/debug.h"
+
+WINE_DEFAULT_DEBUG_CHANNEL(ncrypt);
 
 #define KEYSTORE_MAGIC 0x4B544E4C
 #define KEYSTORE_VERSION 1
@@ -51,6 +56,144 @@ struct keystore_property
     DWORD value_size;
 };
 
+union user_buffer
+{
+    TOKEN_USER token;
+    BYTE data[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+};
+
+static BOOL current_user(union user_buffer *user)
+{
+    HANDLE token;
+    DWORD size;
+    BOOL ret;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) &&
+        (GetLastError() != ERROR_NO_TOKEN || !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)))
+        return FALSE;
+    ret = GetTokenInformation(token, TokenUser, user, sizeof(*user), &size);
+    CloseHandle(token);
+    return ret;
+}
+
+/* SYSTEM, the administrators and the creator; nothing comes from the folder above */
+static PSECURITY_DESCRIPTOR key_file_security(PSID creator, BOOL directory)
+{
+    const WCHAR *inherit = directory ? L"OICI" : L"";
+    PSECURITY_DESCRIPTOR security = NULL;
+    WCHAR sddl[320], *sid;
+
+    if (!ConvertSidToStringSidW(creator, &sid))
+        return NULL;
+    if (swprintf(sddl, ARRAYSIZE(sddl), L"D:P(A;%ls;FA;;;SY)(A;%ls;FA;;;BA)(A;%ls;FA;;;%ls)", inherit, inherit, inherit,
+                 sid) > 0 &&
+        !ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &security, NULL))
+        security = NULL;
+    LocalFree(sid);
+    return security;
+}
+
+/* every user may add a machine key and list the folder, only administrators may touch the keys of others */
+static PSECURITY_DESCRIPTOR folder_security(BOOL machine)
+{
+    static const WCHAR machine_sddl[] = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200ab;;;AU)";
+    union user_buffer user;
+    PSECURITY_DESCRIPTOR security = NULL;
+
+    if (!machine)
+        return current_user(&user) ? key_file_security(user.token.User.Sid, TRUE) : NULL;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(machine_sddl, SDDL_REVISION_1, &security, NULL))
+        return NULL;
+    return security;
+}
+
+/* replaces the inherited rights that older versions left on machine keys, as far as the caller may */
+static void protect_existing(const WCHAR *path, HANDLE file, PSECURITY_DESCRIPTOR security)
+{
+    SECURITY_DESCRIPTOR_CONTROL control;
+    PSECURITY_DESCRIPTOR present;
+    DWORD size = 0, revision;
+    HANDLE writable;
+
+    GetKernelObjectSecurity(file, DACL_SECURITY_INFORMATION, NULL, 0, &size);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || !(present = malloc(size)))
+        return;
+    if (GetKernelObjectSecurity(file, DACL_SECURITY_INFORMATION, present, size, &size) &&
+        GetSecurityDescriptorControl(present, &control, &revision) && !(control & SE_DACL_PROTECTED))
+    {
+        writable = CreateFileW(path, WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (writable != INVALID_HANDLE_VALUE)
+        {
+            if (!SetKernelObjectSecurity(writable, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                         security))
+                WARN("old rights stay on %s, error %lu\n", debugstr_w(path), GetLastError());
+            CloseHandle(writable);
+        }
+    }
+    free(present);
+}
+
+/* FAT keeps no owners: there is nothing to check and nothing to protect */
+static BOOL volume_has_owners(const WCHAR *path)
+{
+    WCHAR volume[MAX_PATH];
+    DWORD flags;
+
+    return !GetVolumePathNameW(path, volume, ARRAYSIZE(volume)) ||
+           !GetVolumeInformationW(volume, NULL, 0, NULL, NULL, &flags, NULL, 0) || (flags & FILE_PERSISTENT_ACLS);
+}
+
+/* any user can put a file into the machine folder: only administrators, SYSTEM and the caller are believed */
+static BOOL machine_file_trusted(const WCHAR *path, HANDLE file)
+{
+    union user_buffer user;
+    PSECURITY_DESCRIPTOR security, wanted;
+    BOOL trusted = FALSE, defaulted;
+    PSID owner = NULL;
+    DWORD size = 0;
+
+    if (!volume_has_owners(path))
+        return TRUE;
+    GetKernelObjectSecurity(file, OWNER_SECURITY_INFORMATION, NULL, 0, &size);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || !(security = malloc(size)))
+        return FALSE;
+    if (GetKernelObjectSecurity(file, OWNER_SECURITY_INFORMATION, security, size, &size) &&
+        GetSecurityDescriptorOwner(security, &owner, &defaulted) && owner)
+        trusted = IsWellKnownSid(owner, WinLocalSystemSid) || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) ||
+                  (current_user(&user) && EqualSid(owner, user.token.User.Sid));
+    if (trusted && (wanted = key_file_security(owner, FALSE)))
+    {
+        protect_existing(path, file, wanted);
+        LocalFree(wanted);
+    }
+    free(security);
+    return trusted;
+}
+
+static BOOL create_key_folder(const WCHAR *path, BOOL machine)
+{
+    SECURITY_ATTRIBUTES attributes = { sizeof(attributes) };
+    HANDLE folder;
+    BOOL ret;
+
+    if (!(attributes.lpSecurityDescriptor = folder_security(machine)))
+        return FALSE;
+    ret = CreateDirectoryW(path, &attributes);
+    if (!ret && (ret = GetLastError() == ERROR_ALREADY_EXISTS) && machine)
+    {
+        folder = CreateFileW(path, READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (folder != INVALID_HANDLE_VALUE)
+        {
+            protect_existing(path, folder, attributes.lpSecurityDescriptor);
+            CloseHandle(folder);
+        }
+    }
+    LocalFree(attributes.lpSecurityDescriptor);
+    return ret;
+}
+
 static BOOL keystore_directory(BOOL machine, WCHAR *path, DWORD count, BOOL create)
 {
     static const WCHAR suffix[] = L"\\Microsoft\\Crypto\\Keys";
@@ -81,7 +224,7 @@ static BOOL keystore_directory(BOOL machine, WCHAR *path, DWORD count, BOOL crea
         CreateDirectoryW(path, NULL);
         *p = L'\\';
     }
-    return CreateDirectoryW(path, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
+    return create_key_folder(path, machine);
 }
 
 BOOL keystore_unique_name(const WCHAR *name, WCHAR *unique, DWORD count)
@@ -122,7 +265,7 @@ static BOOL keystore_path(const WCHAR *name, BOOL machine, BOOL create, WCHAR *p
     return TRUE;
 }
 
-static BYTE *read_file(const WCHAR *path, DWORD *size)
+static BYTE *read_file(const WCHAR *path, BOOL machine, DWORD *size)
 {
     HANDLE file;
     BYTE *data = NULL;
@@ -132,6 +275,12 @@ static BYTE *read_file(const WCHAR *path, DWORD *size)
     file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
     if (file == INVALID_HANDLE_VALUE)
         return NULL;
+    if (machine && !machine_file_trusted(path, file))
+    {
+        WARN("%s has an untrusted owner\n", debugstr_w(path));
+        CloseHandle(file);
+        return NULL;
+    }
     *size = GetFileSize(file, NULL);
     if (*size != INVALID_FILE_SIZE && *size >= sizeof(struct keystore_header) && (data = malloc(*size)) &&
         (!ReadFile(file, data, *size, &read, NULL) || read != *size))
@@ -255,14 +404,22 @@ SECURITY_STATUS keystore_unpack_properties(const struct keystore_record *record,
 /* writes a new file and renames it, so that a failure never leaves a key half written */
 static SECURITY_STATUS replace_file(const WCHAR *path, BOOL overwrite, const BYTE *data, DWORD size)
 {
+    union user_buffer user;
+    SECURITY_ATTRIBUTES attributes = { sizeof(attributes) };
     WCHAR temporary[MAX_PATH];
     SECURITY_STATUS status = ERROR_SUCCESS;
     DWORD written, error;
+    ULONGLONG random;
     HANDLE file;
 
-    if (swprintf(temporary, ARRAYSIZE(temporary), L"%ls.%lx.%lx", path, GetCurrentProcessId(), GetCurrentThreadId()) < 0)
+    if (BCryptGenRandom(NULL, (UCHAR *)&random, sizeof(random), BCRYPT_USE_SYSTEM_PREFERRED_RNG) ||
+        swprintf(temporary, ARRAYSIZE(temporary), L"%ls.%I64x", path, random) < 0 ||
+        !current_user(&user) ||
+        !(attributes.lpSecurityDescriptor = key_file_security(user.token.User.Sid, FALSE)))
         return NTE_INTERNAL_ERROR;
-    file = CreateFileW(temporary, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_SYSTEM, NULL);
+    /* never into a file that somebody else prepared: it would keep its owner and rights */
+    file = CreateFileW(temporary, GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_SYSTEM, NULL);
+    LocalFree(attributes.lpSecurityDescriptor);
     if (file == INVALID_HANDLE_VALUE)
         return NTE_INTERNAL_ERROR;
     if (!WriteFile(file, data, size, &written, NULL) || written != size || !FlushFileBuffers(file))
@@ -335,7 +492,7 @@ SECURITY_STATUS keystore_read(const WCHAR *name, BOOL machine, struct keystore_r
     DWORD size, used;
 
     memset(record, 0, sizeof(*record));
-    if (!keystore_path(name, machine, FALSE, path, ARRAYSIZE(path)) || !(data = read_file(path, &size)))
+    if (!keystore_path(name, machine, FALSE, path, ARRAYSIZE(path)) || !(data = read_file(path, machine, &size)))
         return NTE_BAD_KEYSET;
     if ((header = parse_header(data, size, &stored_name, &algorithm, &protected_data)) && !lstrcmpiW(stored_name, name))
     {
@@ -434,7 +591,7 @@ SECURITY_STATUS keystore_enum(BOOL machine, void **state, NCryptKeyName **key_na
             wcslen(directory) + 1 + wcslen(find.cFileName) >= ARRAYSIZE(path))
             continue;
         swprintf(path, ARRAYSIZE(path), L"%ls\\%ls", directory, find.cFileName);
-        if (!(data = read_file(path, &size)))
+        if (!(data = read_file(path, machine, &size)))
             continue;
         if ((header = parse_header(data, size, &name, &algorithm, &protected_data)))
         {
