@@ -1505,7 +1505,7 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
   ULONG buffer_length;
   ULONG auth_length = 0;
 #ifdef __LIBERNT__
-  ULONG hint, limit = 0;
+  ULONG hint, limit = 0, padding;
   BOOL too_large = FALSE;
 #endif
   unsigned char *auth_data = NULL;
@@ -1606,13 +1606,18 @@ first_fragment:
 
     data_length = CurrentHeader->common.frag_len - hdr_length - header_auth_len;
 #ifdef __LIBERNT__
-    if (data_length > ~0u - buffer_length) {
+    /* The padding belongs to the signature. It is verified with the data, but it is no data of the call. */
+    padding = 0;
+    if (header_auth_len >= sizeof(RpcAuthVerifier) && !packet_does_auth_negotiation(*Header) && rpcrt4_conn_is_authorized(Connection))
+      padding = ((RpcAuthVerifier *)((unsigned char *)payload + data_length))->auth_pad_length;
+    if (data_length > ~0u - buffer_length || padding > data_length) {
       status = RPC_S_PROTOCOL_ERROR;
       goto fail;
     }
-    if (Connection->server && !too_large && buffer_length + data_length > limit) {
-      limit = RPCRT4_GetSizeLimit(Connection, *Header, buffer_length + data_length);
-      too_large = buffer_length + data_length > limit;
+    if (Connection->server && !too_large && buffer_length + data_length - padding > limit) {
+      status = RPCRT4_GetSizeLimit(Connection, *Header, buffer_length + data_length - padding, &limit);
+      if (status != RPC_S_OK) goto fail;
+      too_large = buffer_length + data_length - padding > limit;
       if (too_large && (*Header)->common.ptype != PKT_REQUEST) {
         status = RPC_S_PROTOCOL_ERROR;
         goto fail;
@@ -1679,6 +1684,9 @@ first_fragment:
 #endif
 
     buffer_length += data_length;
+#ifdef __LIBERNT__
+    buffer_length -= padding;
+#endif
     if (!(CurrentHeader->common.flags & RPC_FLG_LAST)) {
       TRACE("next header\n");
 

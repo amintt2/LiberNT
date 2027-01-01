@@ -525,16 +525,20 @@ static void TestLargeCall(void)
 }
 
 static ULONG Limit = ~0u, Lookups;
+static RPC_STATUS LimitStatus;
 
-ULONG RPCRT4_GetSizeLimit(RpcConnection *Connection, const RpcPktHdr *Header, ULONG Size)
+RPC_STATUS RPCRT4_GetSizeLimit(RpcConnection *Connection, const RpcPktHdr *Header, ULONG Size, ULONG *Result)
 {
     (void)Connection; (void)Header; (void)Size;
     Lookups++;
-    return Limit;
+    *Result = Limit;
+    return LimitStatus;
 }
 
+enum { PAD_NONE, PAD_LAST, PAD_ALL };
+
 /* Size bytes in pieces of 8 on a server connection, then a small call, which must come through */
-static void TestLimit(const struct connection_ops *Ops, UCHAR Type, ULONG Size, BOOL Server)
+static void TestLimit(const struct connection_ops *Ops, UCHAR Type, ULONG Size, BOOL Server, ULONG Padding)
 {
     static const UCHAR Data[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     BOOL TooLarge = Server && Size > Limit, Signed = Ops == &SignedOperations;
@@ -542,20 +546,25 @@ static void TestLimit(const struct connection_ops *Ops, UCHAR Type, ULONG Size, 
     RPC_MESSAGE Message = { 0 };
     RpcPktHdr *Header;
     RPC_STATUS Status;
-    ULONG At;
+    ULONG At, i, Wrong = 0;
 
     Connect(&Connection, Ops);
     Connection.server = Server;
     Reset();
     for (At = 0; At < Size; At += 8)
     {
-        UCHAR Flags = (At ? 0 : RPC_FLG_FIRST) | (At + 8 >= Size ? RPC_FLG_LAST : 0);
+        UCHAR Flags = (At ? 0 : RPC_FLG_FIRST) | (At + 8 >= Size ? RPC_FLG_LAST : 0), Piece[24];
+        ULONG Length = min(Size - At, 8), Pad = Padding == PAD_ALL || (Padding == PAD_LAST && (Flags & RPC_FLG_LAST)) ? 16 - Length : 0;
 
+        memset(Piece, 0xee, sizeof(Piece));
+        memcpy(Piece, Data, Length);
+        NextVerifier.auth_pad_length = Pad;
         if (Signed)
-            AddSigned(Type, Flags, REQUEST_SIZE, Data, 8);
+            AddSigned(Type, Flags, REQUEST_SIZE, Piece, Length + Pad);
         else
-            Add(Type, Flags, Size, 0, Data, 8);
+            Add(Type, Flags, Size, 0, Piece, Length);
     }
+    NextVerifier.auth_pad_length = 0;
     if (Signed)
         AddSigned(PKT_REQUEST, RPC_FLG_FIRST | RPC_FLG_LAST, REQUEST_SIZE, Data, 8);
     else
@@ -574,7 +583,11 @@ static void TestLimit(const struct connection_ops *Ops, UCHAR Type, ULONG Size, 
     Check(Connection.RequestTooLarge == TooLarge, "whether it is too large", Size);
     Check(TooLarge ? Message.BufferLength <= 8 : Message.BufferLength == Size, "what is kept", Message.BufferLength);
     Check(Lookups == (Server ? 1 + TooLarge : 0), "lookups of the limit", Lookups);
-    Check(!Signed || Verified == Size / 8, "signatures checked", Verified);
+    Check(!Signed || Verified == (Size + 7) / 8, "signatures checked", Verified);
+    if (!TooLarge)
+        for (i = 0; i < Message.BufferLength; i++)
+            Wrong += ((UCHAR *)Message.Buffer)[i] != Data[i % 8];
+    Check(!Wrong, "padding in the data", Wrong);
     if (TooLarge && !Signed)
         Check(LargestBuffer <= max(MAX_FIRST_BUFFER, 2 * Limit), "memory for a call that is refused", LargestBuffer);
     free(Message.Buffer);
@@ -589,22 +602,60 @@ static void TestLimit(const struct connection_ops *Ops, UCHAR Type, ULONG Size, 
     }
 }
 
+/* The thread cannot go back to itself after it asked who the client is: nothing more is read */
+static void TestLimitFails(void)
+{
+    static const UCHAR Data[8] = { 0 };
+    RpcConnection Connection;
+    RPC_MESSAGE Message = { 0 };
+    RpcPktHdr *Header;
+    RPC_STATUS Status;
+    ULONG Half;
+
+    Connect(&Connection, &Operations);
+    Connection.server = TRUE;
+    Reset();
+    Add(PKT_REQUEST, RPC_FLG_FIRST, 8, 0, Data, 8);
+    Half = StreamSize;
+    Add(PKT_REQUEST, RPC_FLG_LAST, 8, 0, Data, 8);
+    LimitStatus = RPC_S_NO_CONTEXT_AVAILABLE;
+    Status = RPCRT4_Receive(&Connection, &Header, &Message);
+    LimitStatus = RPC_S_OK;
+    Check(Status == RPC_S_NO_CONTEXT_AVAILABLE && !Message.Buffer && !Header, "a failed lookup of the limit", Status);
+    Check(StreamAt == Half, "bytes read after a failed lookup", StreamAt);
+
+    /* More padding than data */
+    Connect(&Connection, &SignedOperations);
+    Connection.server = TRUE;
+    Reset();
+    NextVerifier.auth_pad_length = 9;
+    AddSigned(PKT_REQUEST, RPC_FLG_FIRST | RPC_FLG_LAST, REQUEST_SIZE, Data, 8);
+    NextVerifier.auth_pad_length = 0;
+    Status = RPCRT4_Receive(&Connection, &Header, &Message);
+    Check(Status == RPC_S_PROTOCOL_ERROR && !Message.Buffer, "more padding than data", Status);
+}
+
 static void TestLimits(void)
 {
-    static const ULONG Sizes[] = { 8, 992, 1000, 1008, 2000, 800000 };
-    ULONG i;
+    static const ULONG Sizes[] = { 8, 992, 999, 1000, 1001, 1008, 2000, 800000 };
+    ULONG i, Padding;
 
     Limit = 1000;
     for (i = 0; i < ARRAYSIZE(Sizes); i++)
     {
-        TestLimit(&Operations, PKT_REQUEST, Sizes[i], TRUE);
-        TestLimit(&SignedOperations, PKT_REQUEST, Sizes[i], TRUE);
-        TestLimit(&Operations, PKT_REQUEST, Sizes[i], FALSE);
+        TestLimit(&Operations, PKT_REQUEST, Sizes[i], TRUE, PAD_NONE);
+        for (Padding = PAD_NONE; Padding <= PAD_ALL; Padding++)
+        {
+            TestLimit(&SignedOperations, PKT_REQUEST, Sizes[i], TRUE, Padding);
+            TestLimit(&SignedOperations, PKT_REQUEST, Sizes[i], FALSE, Padding);
+        }
+        TestLimit(&Operations, PKT_REQUEST, Sizes[i], FALSE, PAD_NONE);
         if (Sizes[i] > Limit)
-            TestLimit(&Operations, PKT_AUTH3, Sizes[i], TRUE);
+            TestLimit(&Operations, PKT_AUTH3, Sizes[i], TRUE, PAD_NONE);
     }
     Limit = ~0u;
-    TestLimit(&Operations, PKT_REQUEST, 800000, TRUE);
+    TestLimit(&Operations, PKT_REQUEST, 800000, TRUE, PAD_NONE);
+    TestLimitFails();
 }
 
 /* Any fields at all: only the sanitizer can complain */

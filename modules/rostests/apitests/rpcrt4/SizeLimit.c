@@ -10,6 +10,7 @@
 #include <rpcdcep.h>
 
 #define SMALL_LIMIT 1000
+#define FRAGMENTED_LIMIT 20000 /* several fragments */
 /* Ours for clients that have not logged in to an interface without a limit. Windows documents none. */
 #define DEFAULT_LIMIT 0x400000
 #define PIPE_ENDPOINT "\\pipe\\LiberNTSizeLimit"
@@ -33,9 +34,9 @@ static RPC_DISPATCH_TABLE DispatchTable = { ARRAYSIZE(Functions), Functions, 0 }
 #define SERVER(Number) { sizeof(RPC_SERVER_INTERFACE), INTERFACE_ID(Number), NDR_SYNTAX, &DispatchTable, 0, NULL, NULL, NULL, 0 }
 #define CLIENT(Number) { sizeof(RPC_CLIENT_INTERFACE), INTERFACE_ID(Number), NDR_SYNTAX, NULL, 0, NULL, 0, NULL, 0 }
 
-enum { Limited, NoneGiven, Unlimited, INTERFACES };
-static RPC_SERVER_INTERFACE Servers[INTERFACES] = { SERVER(0), SERVER(1), SERVER(2) };
-static RPC_CLIENT_INTERFACE Clients[INTERFACES] = { CLIENT(0), CLIENT(1), CLIENT(2) };
+enum { Limited, NoneGiven, Unlimited, Fragmented, INTERFACES };
+static RPC_SERVER_INTERFACE Servers[INTERFACES] = { SERVER(0), SERVER(1), SERVER(2), SERVER(3) };
+static RPC_CLIENT_INTERFACE Clients[INTERFACES] = { CLIENT(0), CLIENT(1), CLIENT(2), CLIENT(3) };
 
 /* Without it Windows itself refuses calls that have no authentication */
 static RPC_STATUS CALLBACK
@@ -63,6 +64,8 @@ Call(RPC_BINDING_HANDLE Binding, ULONG Interface, ULONG Size)
     {
         ok(Message.BufferLength >= sizeof(ULONG) && *(PULONG)Message.Buffer >= Size && *(PULONG)Message.Buffer < Size + 16,
            "interface %lu: not all of %lu bytes arrived\n", Interface, Size);
+        if (is_reactos())
+            ok(*(PULONG)Message.Buffer == Size, "interface %lu: %lu bytes, padding included: %lu\n", Interface, Size, *(PULONG)Message.Buffer);
         I_RpcFreeBuffer(&Message);
     }
     return Status;
@@ -90,6 +93,23 @@ Bind(PCSTR Protocol, PCSTR Address, PCSTR Endpoint, BOOL Login)
     return Binding;
 }
 
+/* One byte less, exactly the limit and one byte more. The documentation does not say whether Windows rounds. */
+static VOID
+TestBoundary(RPC_BINDING_HANDLE Binding, ULONG Interface, ULONG Size, BOOL Limit)
+{
+    RPC_STATUS Status, Expected;
+    ULONG Index;
+
+    for (Index = 0; Index < 3; Index++)
+    {
+        Status = Call(Binding, Interface, Size - 1 + Index);
+        Expected = Limit && Index == 2 ? ERROR_ACCESS_DENIED : RPC_S_OK;
+        trace("MEASURED limit %lu, %lu bytes: %ld\n", Size, Size - 1 + Index, Status);
+        if (is_reactos())
+            ok(Status == Expected, "limit %lu, %lu bytes: %ld, expected %ld\n", Size, Size - 1 + Index, Status, Expected);
+    }
+}
+
 static VOID
 TestClient(PCSTR Protocol, PCSTR Address, PCSTR Endpoint, BOOL Login, ULONG Limit, ULONG Default)
 {
@@ -101,9 +121,10 @@ TestClient(PCSTR Protocol, PCSTR Address, PCSTR Endpoint, BOOL Login, ULONG Limi
         return;
     winetest_push_context("%s, login %d", Protocol, Login);
 
-    /* A signature can add padding, so stay below the limit by that much */
-    Status = Call(Binding, Limited, SMALL_LIMIT - (Login ? 16 : 0));
-    ok(Status == RPC_S_OK, "up to the limit: %ld\n", Status);
+    TestBoundary(Binding, Limited, SMALL_LIMIT, Limit);
+    TestBoundary(Binding, Fragmented, FRAGMENTED_LIMIT, Limit);
+    Status = Call(Binding, Limited, SMALL_LIMIT - 16);
+    ok(Status == RPC_S_OK, "below the limit: %ld\n", Status);
     Status = Call(Binding, Limited, SMALL_LIMIT + 8);
     ok(Status == (Limit ? ERROR_ACCESS_DENIED : RPC_S_OK), "just above the limit: %ld\n", Status);
     Status = Call(Binding, Limited, 100 * SMALL_LIMIT);
@@ -147,6 +168,9 @@ START_TEST(SizeLimit)
     ok(Status == RPC_S_OK, "RpcServerRegisterAuthInfo: %ld\n", Status);
     Status = RpcServerRegisterIf2(&Servers[Limited], NULL, NULL, RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH,
                                   RPC_C_LISTEN_MAX_CALLS_DEFAULT, SMALL_LIMIT, AllowAll);
+    ok(Status == RPC_S_OK, "RpcServerRegisterIf2: %ld\n", Status);
+    Status = RpcServerRegisterIf2(&Servers[Fragmented], NULL, NULL, RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH,
+                                  RPC_C_LISTEN_MAX_CALLS_DEFAULT, FRAGMENTED_LIMIT, AllowAll);
     ok(Status == RPC_S_OK, "RpcServerRegisterIf2: %ld\n", Status);
     Status = RpcServerRegisterIfEx(&Servers[NoneGiven], NULL, NULL, RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH,
                                    RPC_C_LISTEN_MAX_CALLS_DEFAULT, AllowAll);
