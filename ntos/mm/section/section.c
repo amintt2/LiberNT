@@ -2637,6 +2637,13 @@ MiReleaseViewPageEx(
     }
 
     MI_ATOMIC_ADD64(&Space->ResidentPages, -1);
+    if (Vad->CacheView)
+    {
+        LONG64 Resident = MI_ATOMIC_ADD64(&System->ResidentCachePages, -1);
+
+        MI_ASSERT(Resident > 0);
+        UNREFERENCED_PARAMETER(Resident);
+    }
 }
 
 static
@@ -2975,6 +2982,8 @@ MiResolvePrototypeFault(
 
     Status = MiMakePageValid(Space, VirtualAddress, Slot, TableFrame, Frame, Protection,
                              (BOOLEAN)(Access == MiFaultWrite && MI_PROT_IS_WRITABLE(Protection)));
+    if (Vad->CacheView)
+        MI_ATOMIC_ADD64(&Space->System->ResidentCachePages, 1);
     MI_ATOMIC_ADD64(&Space->PrototypeFaults, 1);
     if (NT_SUCCESS(Status) && (Access != MiFaultWrite) && !Space->IsSystem)
         MiPrototypeFaultAround(Space, Vad, VirtualAddress, Slot, TableFrame);

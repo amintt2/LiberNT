@@ -468,6 +468,46 @@ CcmmFaultableCopy(void)
 
 static
 void
+CcmmResidentPages(void)
+{
+    static TEST_WORLD World;
+    static CCMM_FILE File;
+    CC_CACHE Cache;
+    const ULONG64 Size = 4 << 20;
+    LONG64 Before, Resident;
+    ULONG64 Offset;
+    UCHAR Byte;
+
+    WorldCreate(&World, 4096, 1, 1000000);
+    WorldAttach(&World, 0, NULL);
+    CHECK(NT_SUCCESS(CcCacheInitialize(&Cache, CC_MIN_VIEWS, 100000)));
+    CcmmFileCreate(&File, &World, &Cache, Size);
+    Before = MI_ATOMIC_READ64(&World.System.SystemSpace.ResidentPages);
+    CHECK(MI_ATOMIC_READ64(&World.System.ResidentCachePages) == 0);
+
+    for (Offset = 0; Offset < Size; Offset += CC_VIEW_SIZE)
+        CHECK(NT_SUCCESS(CachedRead(&File, 0, Offset, &Byte, 1)));
+    Resident = MI_ATOMIC_READ64(&World.System.ResidentCachePages);
+    CHECK(Resident >= (LONG64)(Size / CC_VIEW_SIZE));
+    CHECK(Resident < File.Views * (LONG64)CC_VIEW_PAGES);
+    CHECK(Resident == MI_ATOMIC_READ64(&World.System.SystemSpace.ResidentPages) - Before);
+
+    CHECK(NT_SUCCESS(CachedRead(&File, 0, 0, &Byte, 1)));
+    CHECK(MI_ATOMIC_READ64(&World.System.ResidentCachePages) == Resident);
+    CHECK(MiTrimAddressSpace(&World.System.SystemSpace, 4, TRUE) != 0);
+    CHECK(MI_ATOMIC_READ64(&World.System.ResidentCachePages) < Resident);
+    CHECK(MI_ATOMIC_READ64(&World.System.ResidentCachePages) ==
+          MI_ATOMIC_READ64(&World.System.SystemSpace.ResidentPages) - Before);
+
+    CHECK(CcMapDetachViews(&File.Map, 0, (ULONG64)-1));
+    CHECK(MI_ATOMIC_READ64(&World.System.ResidentCachePages) == 0);
+    CcmmFileDestroy(&File);
+    CcCacheUninitialize(&Cache);
+    WorldDestroy(&World);
+}
+
+static
+void
 CcmmBasic(void)
 {
     static TEST_WORLD World;
@@ -3602,6 +3642,7 @@ TestCcOnMm(void)
     CcmmCachedReopen(FALSE);
     CcmmCachedReopen(TRUE);
     CcmmClosedWithoutFrames();
+    CcmmResidentPages();
     CcmmBasic();
     CcmmGrow();
     CcmmNtClose(0, FALSE, FALSE);

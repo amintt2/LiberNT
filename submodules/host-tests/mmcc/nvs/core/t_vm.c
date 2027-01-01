@@ -8,6 +8,7 @@
  */
 
 #include "mmharness.h"
+#include <mm/include/misys.h>
 #include "ntprotectshim.h"
 
 _Thread_local SIZE_T MiHostFailAllocationSize;
@@ -1202,6 +1203,117 @@ VmWorkingSetList(void)
     WorldDestroy(&World);
 }
 
+static ULONG
+VmWorkingSetFind(const MI_WORKING_SET_ENTRY *Entries, ULONG Count, ULONG64 Address, ULONG Pages, BOOLEAN Shared)
+{
+    ULONG Found = 0, Index;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        if (Entries[Index].VirtualAddress >= Address &&
+            Entries[Index].VirtualAddress < Address + (ULONG64)Pages * PAGE_SIZE)
+        {
+            CHECK(Entries[Index].Shared == Shared);
+            Found++;
+        }
+    }
+    return Found;
+}
+
+static void
+VmWorkingSetListPageableOnly(void)
+{
+    static MI_SEGMENT_LAYOUT Layout[] = { { 0, 4, 0, 4 * PAGE_SIZE, MI_PROT_WRITECOPY } };
+    static MI_WORKING_SET_ENTRY Entries[4096];
+    TEST_WORLD World;
+    TEST_FILE File, ImageFile;
+    MI_ADDRESS_SPACE Space;
+    MI_WORKING_SET_EX_INFORMATION Ws;
+    PMI_SEGMENT Segment, Image;
+    PMI_MDL Mdl;
+    ULONG64 Private = 0, View = 0, ImageView = 0, Awe = 0, Large = 0, Locked = 0, Size, Address;
+    MI_FRAME_NUMBER Frames[3];
+    ULONG AweCount = 3, Count, Index, PrivateCount = 0;
+    BOOLEAN More;
+    NTSTATUS Status;
+
+    WorldCreate(&World, 4096, 1, 100000);
+    WorldAttachPageFile(&World, 1024);
+    FileCreate(&File, 4 * PAGE_SIZE);
+    FileCreate(&ImageFile, 4 * PAGE_SIZE);
+    ProcessCreate(&World, &Space);
+
+    CHECK(NT_SUCCESS(Alloc(&Space, &Private, 3 * PAGE_SIZE, MI_MEM_RESERVE | MI_MEM_COMMIT, MI_PROT_READWRITE)));
+    for (Index = 0; Index < 3; Index++)
+        CHECK(NT_SUCCESS(UserWrite64(&World, 0, Private + Index * PAGE_SIZE, 1)));
+
+    CHECK(NT_SUCCESS(MiSegmentCreate(&World.System, MiSegmentDataFile, 4 * PAGE_SIZE, MI_PROT_READWRITE,
+                                     &TestFileOps, &File, NULL, 0, &Segment)));
+    Size = PAGE_SIZE;
+    CHECK(NT_SUCCESS(MiMapView(&Space, Segment, &View, 0, &Size, MI_PROT_READWRITE, 0)));
+    UserRead64(&World, 0, View, &Status);
+    CHECK(NT_SUCCESS(Status));
+
+    CHECK(NT_SUCCESS(MiSegmentCreate(&World.System, MiSegmentImage, 4 * PAGE_SIZE, MI_PROT_EXECUTE_READWRITE,
+                                     &TestFileOps, &ImageFile, Layout, 1, &Image)));
+    Size = 0;
+    CHECK(NT_SUCCESS(MiMapView(&Space, Image, &ImageView, 0, &Size, MI_PROT_WRITECOPY, 0)));
+    CHECK(NT_SUCCESS(UserWrite64(&World, 0, ImageView, 1)));
+    CHECK(NT_SUCCESS(UserWrite64(&World, 0, ImageView + PAGE_SIZE, 1)));
+
+    Mdl = MiMdlAllocate(&Space, Private, 3 * PAGE_SIZE);
+    CHECK(NT_SUCCESS(MiProbeAndLockPages(Mdl, TRUE, TRUE)));
+    CHECK(NT_SUCCESS(MiMapFramesUser(&Space, Mdl->Frames, 3, MI_PROT_READWRITE, 0, TRUE, &Locked)));
+    CHECK(NT_SUCCESS(MiQueryWorkingSetEx(&Space, Locked, &Ws)) && Ws.Valid && !Ws.Shared && Ws.Locked);
+
+    Size = 3 * PAGE_SIZE;
+    CHECK(NT_SUCCESS(MiAllocateVirtualMemory(&Space, &Awe, &Size, MI_MEM_RESERVE | MI_MEM_PHYSICAL,
+                                             MI_PROT_READWRITE)));
+    CHECK(NT_SUCCESS(MiAweAllocatePages(&Space, &AweCount, Frames)) && AweCount == 3);
+    CHECK(NT_SUCCESS(MiAweMapPages(&Space, Awe, NULL, 3, Frames)));
+    CHECK(NT_SUCCESS(MiQueryWorkingSetEx(&Space, Awe, &Ws)) && Ws.Valid && !Ws.Shared);
+
+    if (World.System.Arch->SupportsLargePages)
+    {
+        Size = World.System.Arch->LargePageSize;
+        CHECK(NT_SUCCESS(MiAllocateVirtualMemory(&Space, &Large, &Size,
+                                                 MI_MEM_RESERVE | MI_MEM_COMMIT | MI_MEM_LARGE_PAGES,
+                                                 MI_PROT_READWRITE)));
+        CHECK(NT_SUCCESS(MiQueryWorkingSetEx(&Space, Large, &Ws)) && Ws.Valid && !Ws.Shared);
+    }
+
+    Address = 0;
+    CHECK(NT_SUCCESS(MiQueryWorkingSetList(&Space, &Address, Entries, RTL_NUMBER_OF(Entries), &Count, &More)));
+    CHECK(!More);
+    for (Index = 0; Index < Count; Index++)
+        PrivateCount += !Entries[Index].Shared;
+    CHECK(VmWorkingSetFind(Entries, Count, Private, 3, FALSE) == 3);
+    CHECK(VmWorkingSetFind(Entries, Count, ImageView, 2, FALSE) == 2);
+    CHECK(VmWorkingSetFind(Entries, Count, View, 1, TRUE) == 1);
+    CHECK(VmWorkingSetFind(Entries, Count, Locked, 3, FALSE) == 0);
+    CHECK(VmWorkingSetFind(Entries, Count, Awe, 3, FALSE) == 0);
+    if (Large != 0)
+        CHECK(VmWorkingSetFind(Entries, Count, Large, 1, FALSE) == 0);
+    CHECK(Count == (ULONG64)MI_ATOMIC_READ64(&Space.ResidentPages));
+    CHECK(PrivateCount == (ULONG64)MI_ATOMIC_READ64(&Space.ResidentPrivatePages));
+    CHECK(PrivateCount <= (ULONG64)MI_ATOMIC_READ64(&Space.CommittedPages));
+
+    CHECK(NT_SUCCESS(MiUnmapFramesUser(&Space, Locked, TRUE)));
+    MiUnlockPages(Mdl);
+    MiMdlFree(Mdl);
+    CHECK(NT_SUCCESS(MiAweMapPages(&Space, Awe, NULL, 3, NULL)));
+    CHECK(NT_SUCCESS(MiAweFreePages(&Space, &AweCount, Frames)) && AweCount == 3);
+    CHECK(NT_SUCCESS(MiUnmapView(&Space, View)));
+    CHECK(NT_SUCCESS(MiUnmapView(&Space, ImageView)));
+    MiSegmentDereference(Segment);
+    MiSegmentDereference(Image);
+    ProcessDestroy(&World, &Space);
+    WorldExpectClean(&World, 4096);
+    WorldDestroy(&World);
+    FileDestroy(&File);
+    FileDestroy(&ImageFile);
+}
+
 static _Thread_local ULONG64 VmVadNextCalls;
 PMI_VAD_NODE __real_MiVadNext(PMI_VAD_NODE Node);
 
@@ -1907,6 +2019,7 @@ TestVm(void)
     VmExecutableWriteTrackingReset();
     VmWorkingSetEx();
     VmWorkingSetList();
+    VmWorkingSetListPageableOnly();
     VmWorkingSetListCost();
     VmLockRanges();
     VmTrimConcurrentDirty();

@@ -147,6 +147,7 @@ typedef struct _MI_SYSTEM
     volatile LONG64 CommittedPages;
     LONG64 CommitLimit;
     volatile LONG64 AwePages;
+    volatile LONG64 ResidentCachePages;
     struct _MI_PAGEFILE *PageFile;
     struct _MI_SYSTEM_PTES *SystemPtes;
     struct _MI_SYSTEM_IMAGES *SystemImages;

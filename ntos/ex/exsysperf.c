@@ -493,13 +493,15 @@ ExpQueryFileCacheInformation(
         return STATUS_INFO_LENGTH_MISMATCH;
     }
 
-    ULONG MappedPages;
+    PFN_NUMBER ResidentPages;
+    PFN_NUMBER StandbyPages;
     ULONG MaximumPages;
     SIZE_T Minimum = 0;
     SIZE_T Maximum;
     ULONG Flags;
 
-    CcNtQueryCachePages(&MappedPages, &MaximumPages);
+    MmQuerySystemCachePages(&ResidentPages, &StandbyPages);
+    CcNtQueryCachePages(&MaximumPages);
     Maximum = (SIZE_T)MaximumPages << PAGE_SHIFT;
 
     KeEnterCriticalRegion();
@@ -515,12 +517,12 @@ ExpQueryFileCacheInformation(
 
     RtlZeroMemory(Info, sizeof(*Info));
 
-    Info->CurrentSize = (SIZE_T)MappedPages << PAGE_SHIFT;
+    Info->CurrentSize = (SIZE_T)ResidentPages << PAGE_SHIFT;
     Info->PeakSize = Info->CurrentSize;
     Info->MinimumWorkingSet = Minimum;
     Info->MaximumWorkingSet = Maximum;
-    Info->CurrentSizeIncludingTransitionInPages = MappedPages;
-    Info->PeakSizeIncludingTransitionInPages = MappedPages;
+    Info->CurrentSizeIncludingTransitionInPages = ResidentPages + StandbyPages;
+    Info->PeakSizeIncludingTransitionInPages = ResidentPages + StandbyPages;
     Info->Flags = Flags;
 
     /* TODO: the cache manager does not keep a fault count of its own. */
