@@ -110,10 +110,17 @@ CheckError(
 static void
 TestPolicy(void)
 {
+    PCCERT_CONTEXT Root = NULL;
     HCERTSTORE Roots;
     DWORD Error;
 
+    /* Without its root the chain is partial (CERT_TRUST_IS_PARTIAL_CHAIN), with an untrusted one it is complete */
+    CheckError("missing root", CERTIFICATE(ServerCert), CERT_E_CHAINING);
+    ok(CertAddEncodedCertificateToStore(Issuers, X509_ASN_ENCODING, CERTIFICATE(RootCert), CERT_STORE_ADD_ALWAYS,
+                                        &Root),
+       "CertAddEncodedCertificateToStore failed with %#lx\n", GetLastError());
     CheckError("unknown root", CERTIFICATE(ServerCert), CERT_E_UNTRUSTEDROOT);
+    CertDeleteCertificateFromStore(Root);
     Roots = NewMemoryStore(CERTIFICATE(RootCert));
     Error = GetFinalError(CERTIFICATE(ServerCert), Roots);
     ok(Error != ERROR_SUCCESS, "a root of the caller that the system does not trust was enough\n");
