@@ -832,47 +832,6 @@ HoldsText(PCWSTR Path, PCSTR Text)
     return Same;
 }
 
-/* A file of the user with the name of the installer, and files with the names of an unfinished download, stay */
-static void
-TestOwnFiles(PCWSTR Installer)
-{
-    static const PCWSTR Commands[] =
-    {
-        L"download --id 7zip.7zip -e -s winget -a x64 --installer-type wix -d \"%s\" --accept-package-agreements",
-        L"install --id 7zip.7zip -e -s winget --installer-type wix -h -d \"%s\" --accept-package-agreements --disable-interactivity",
-    };
-    WCHAR Directory[MAX_PATH], Partial[MAX_PATH], Length[MAX_PATH], Arguments[1024];
-    DWORD ExitCode;
-    UINT i;
-
-    if (wcsstr(GetTool(), L"winget"))
-        return;
-    StringCchCopyW(Directory, _countof(Directory), Installer);
-    *wcsrchr(Directory, L'\\') = UNICODE_NULL;
-    StringCchPrintfW(Partial, _countof(Partial), L"%s.partial", Installer);
-    StringCchPrintfW(Length, _countof(Length), L"%s.partial.length", Installer);
-    ok(PutText(Partial, "mine") && PutText(Length, "4"), "no files of the user: %lu\n", GetLastError());
-    StringCchPrintfW(Arguments, _countof(Arguments), Commands[0], Directory);
-    if (RunTool(Arguments, &ExitCode))
-        ok(ExitCode == 0, "a second download returned 0x%08lx:\n%s\n", ExitCode, Output);
-    ok(DeleteFileW(Installer) && PutText(Installer, "mine"), "no file of the user: %lu\n", GetLastError());
-    for (i = 0; i < _countof(Commands); i++)
-    {
-        StringCchPrintfW(Arguments, _countof(Arguments), Commands[i], Directory);
-        if (!RunTool(Arguments, &ExitCode))
-            continue;
-        ok(ExitCode != 0, "%u: a file of the user is no error:\n%s\n", i, Output);
-        ok(OutputContains(Installer), "%u: the file is not named:\n%s\n", i, Output);
-        ok(HoldsText(Installer, "mine"), "%u: the file of the user is replaced\n", i);
-    }
-    ok(!ArpHasDisplayName(WixPackage.DisplayName), "a refused installer was started\n");
-    ok(DeleteFileW(Installer), "the file of the user is gone: %lu\n", GetLastError());
-    StringCchPrintfW(Arguments, _countof(Arguments), Commands[0], Directory);
-    if (RunTool(Arguments, &ExitCode))
-        ok(ExitCode == 0 && GetFileAttributesW(Installer) != INVALID_FILE_ATTRIBUTES, "download returned 0x%08lx:\n%s\n", ExitCode, Output);
-    ok(HoldsText(Partial, "mine") && HoldsText(Length, "4"), "the other files of the user changed\n");
-}
-
 static void
 RemoveDirectoryFiles(PCWSTR Directory)
 {
@@ -894,6 +853,78 @@ RemoveDirectoryFiles(PCWSTR Directory)
         FindClose(Find);
     }
     RemoveDirectoryW(Directory);
+}
+
+/* A file of the user with the name of the installer, and files with the names of an unfinished download, stay.
+ * Both commands choose the architecture themselves, so that the install that must be refused is for this file. */
+static void
+TestOwnFiles(PCWSTR Temp)
+{
+    static const PCWSTR Commands[] =
+    {
+        L"download --id 7zip.7zip -e -s winget --installer-type wix -d \"%s\" --accept-package-agreements",
+        L"install --id 7zip.7zip -e -s winget --installer-type wix -h -d \"%s\" --accept-package-agreements --disable-interactivity",
+    };
+    WCHAR Directory[MAX_PATH], Installer[MAX_PATH], Partial[MAX_PATH], Length[MAX_PATH], Arguments[1024];
+    WIN32_FIND_DATAW Data;
+    HANDLE Find;
+    DWORD ExitCode;
+    UINT i;
+
+    if (wcsstr(GetTool(), L"winget"))
+        return;
+    StringCchPrintfW(Directory, _countof(Directory), L"%slntown%lu", Temp, GetCurrentProcessId());
+    if (!CreateDirectoryW(Directory, NULL))
+    {
+        ok(FALSE, "cannot create %ls: %lu\n", Directory, GetLastError());
+        return;
+    }
+    StringCchPrintfW(Arguments, _countof(Arguments), Commands[0], Directory);
+    if (RunTool(Arguments, &ExitCode))
+        ok(ExitCode == 0, "the first download returned 0x%08lx:\n%s\n", ExitCode, Output);
+    StringCchPrintfW(Installer, _countof(Installer), L"%s\\*.msi", Directory);
+    Find = FindFirstFileW(Installer, &Data);
+    if (Find == INVALID_HANDLE_VALUE)
+    {
+        ok(FALSE, "no installer was downloaded to %ls\n", Directory);
+        RemoveDirectoryFiles(Directory);
+        return;
+    }
+    FindClose(Find);
+    StringCchPrintfW(Installer, _countof(Installer), L"%s\\%s", Directory, Data.cFileName);
+    StringCchPrintfW(Partial, _countof(Partial), L"%s.partial", Installer);
+    StringCchPrintfW(Length, _countof(Length), L"%s.partial.length", Installer);
+    if (!PutText(Partial, "mine") || !PutText(Length, "4"))
+    {
+        ok(FALSE, "no files of the user: %lu\n", GetLastError());
+        RemoveDirectoryFiles(Directory);
+        return;
+    }
+    StringCchPrintfW(Arguments, _countof(Arguments), Commands[0], Directory);
+    if (RunTool(Arguments, &ExitCode))
+        ok(ExitCode == 0, "a second download returned 0x%08lx:\n%s\n", ExitCode, Output);
+    if (!DeleteFileW(Installer) || !PutText(Installer, "mine"))
+    {
+        ok(FALSE, "no file of the user: %lu\n", GetLastError());
+        RemoveDirectoryFiles(Directory);
+        return;
+    }
+    for (i = 0; i < _countof(Commands); i++)
+    {
+        StringCchPrintfW(Arguments, _countof(Arguments), Commands[i], Directory);
+        if (!RunTool(Arguments, &ExitCode))
+            continue;
+        ok(ExitCode != 0, "%u: a file of the user is no error:\n%s\n", i, Output);
+        ok(OutputContains(Installer), "%u: the file is not named:\n%s\n", i, Output);
+        ok(HoldsText(Installer, "mine"), "%u: the file of the user is replaced\n", i);
+    }
+    ok(!ArpHasDisplayName(WixPackage.DisplayName), "a refused installer was started\n");
+    ok(DeleteFileW(Installer), "the file of the user is gone: %lu\n", GetLastError());
+    StringCchPrintfW(Arguments, _countof(Arguments), Commands[0], Directory);
+    if (RunTool(Arguments, &ExitCode))
+        ok(ExitCode == 0 && GetFileAttributesW(Installer) != INVALID_FILE_ATTRIBUTES, "download returned 0x%08lx:\n%s\n", ExitCode, Output);
+    ok(HoldsText(Partial, "mine") && HoldsText(Length, "4"), "the other files of the user changed\n");
+    RemoveDirectoryFiles(Directory);
 }
 
 START_TEST(options)
@@ -932,12 +963,9 @@ START_TEST(options)
         Find = FindFirstFileW(Pattern, &Data);
         ok(Find != INVALID_HANDLE_VALUE, "no installer was downloaded to %ls\n", Directory);
         if (Find != INVALID_HANDLE_VALUE)
-        {
             FindClose(Find);
-            StringCchPrintfW(Pattern, _countof(Pattern), L"%s\\%s", Directory, Data.cFileName);
-            TestOwnFiles(Pattern);
-        }
     }
+    TestOwnFiles(Temp);
     StringCchPrintfW(Arguments, _countof(Arguments),
                      L"download --id 7zip.7zip -e -s winget -a arm64 --installer-type exe -d \"%s\" --accept-source-agreements --accept-package-agreements",
                      Directory);
