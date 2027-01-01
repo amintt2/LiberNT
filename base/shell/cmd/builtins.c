@@ -1569,7 +1569,12 @@ static BOOL WCMD_delete_confirm_wildcard(const WCHAR *filename, BOOL *pPrompted)
  * If /S was given, does it recursively.
  * Returns TRUE if a file was deleted.
  */
+#ifdef __LIBERNT__
+/* recursed: the name was built for a subdirectory and not given by the user */
+static BOOL WCMD_delete_one (const WCHAR *thisArg, BOOL recursed) {
+#else
 static BOOL WCMD_delete_one (const WCHAR *thisArg) {
+#endif
     DWORD wanted_attrs;
     DWORD unwanted_attrs;
     BOOL found = FALSE;
@@ -1604,6 +1609,9 @@ static BOOL WCMD_delete_one (const WCHAR *thisArg) {
     if (handleParm
         && (wcschr(argCopy,'*') == NULL)
         && (wcschr(argCopy,'?') == NULL)
+#ifdef __LIBERNT__
+        && !(recursed && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+#endif
         && (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
     {
       WCHAR modifiedParm[MAX_PATH];
@@ -1612,7 +1620,11 @@ static BOOL WCMD_delete_one (const WCHAR *thisArg) {
       lstrcatW(modifiedParm, L"\\*");
       FindClose(hff);
       found = TRUE;
+#ifdef __LIBERNT__
+      WCMD_delete_one(modifiedParm, recursed);
+#else
       WCMD_delete_one(modifiedParm);
+#endif
 
     } else if (handleParm) {
 
@@ -1697,6 +1709,11 @@ static BOOL WCMD_delete_one (const WCHAR *thisArg) {
         DIRECTORY_STACK *lastEntry = NULL;
 
         do {
+#ifdef __LIBERNT__
+          /* What is behind a junction or a link does not belong to this directory */
+          if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            continue;
+#endif
           if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
               (lstrcmpW(fd.cFileName, L"..") != 0) && (lstrcmpW(fd.cFileName, L".") != 0)) {
 
@@ -1729,7 +1746,11 @@ static BOOL WCMD_delete_one (const WCHAR *thisArg) {
 
         /* Go through each subdir doing the delete */
         while (allDirs != NULL) {
+#ifdef __LIBERNT__
+          found |= WCMD_delete_one (allDirs->dirName, TRUE);
+#else
           found |= WCMD_delete_one (allDirs->dirName);
+#endif
           allDirs = WCMD_dir_stack_free(allDirs);
         }
       }
@@ -1771,7 +1792,11 @@ RETURN_CODE WCMD_delete(WCHAR *args)
             continue;    /* skip options */
 
         argsProcessed = TRUE;
+#ifdef __LIBERNT__
+        if (!WCMD_delete_one(thisArg, FALSE))
+#else
         if (!WCMD_delete_one(thisArg))
+#endif
         {
             errorlevel = ERROR_INVALID_FUNCTION;
         }
@@ -2131,8 +2156,13 @@ static BOOL WCMD_move_force(void)
 
 static BOOL WCMD_move_one(const WCHAR *src, const WCHAR *dest, DWORD flags, BOOL list, BOOL *force, BOOL *skipped)
 {
+  DWORD attribs = GetFileAttributesW(dest);
+
   *skipped = FALSE;
-  if (GetFileAttributesW(dest) != INVALID_FILE_ATTRIBUTES && !WCMD_IsSameFile(src, dest)) {
+  /* A copy to another volume would write to the file behind a link */
+  if (attribs != INVALID_FILE_ATTRIBUTES && (attribs & FILE_ATTRIBUTE_REPARSE_POINT))
+    flags &= ~MOVEFILE_COPY_ALLOWED;
+  if (attribs != INVALID_FILE_ATTRIBUTES && !WCMD_IsSameFile(src, dest)) {
     if (!*force && !WCMD_ask_overwrite(dest, force)) {
       *skipped = TRUE;
       return TRUE;
