@@ -3323,15 +3323,31 @@ NtfsTxfCheckReplaced(_In_ PVolumeContextBlock VolCB,
         Status = STATUS_OBJECT_NAME_NOT_FOUND;
     if (NT_SUCCESS(Status))
         Status = NtfsCheckReplacedFile(VolCB, &ParentPhysical, Link ? NULL : FileCB, Record, RenameFlags, AccessMode);
-    /* TODO: a transaction cannot take the name of a file away from those who have it open */
-    if (NT_SUCCESS(Status) && (RenameFlags & FILE_RENAME_POSIX_SEMANTICS) &&
-        NtfsIsFileRecordOpen(VolCB, NtfsFileRecordGetNumber(Record)))
-    {
-        Status = STATUS_ACCESS_DENIED;
-    }
     if (Record)
         NtfsFileRecordDestroy(Record);
     NtfsTxfFreeString(&ParentPhysical);
+    return Status;
+}
+
+/* The directory on the volume that gets the new name of a rename or a link within the directory the file is in */
+NTSTATUS
+NtfsTxfRenameParent(_In_ PFileContextBlock FileCB,
+                    _Out_ PUNICODE_STRING Physical)
+{
+    UNICODE_STRING Parent, Leaf;
+    NTFS_TXF_VIEW View;
+    NTSTATUS Status;
+
+    Physical->Buffer = NULL;
+    if (FileCB->Txf->Ending)
+        return STATUS_TRANSACTION_NOT_ACTIVE;
+    NtfsTxfSplit(&FileCB->TxfLogicalName, &Parent, &Leaf);
+    Status = NtfsTxfResolve(FileCB->Txf, &Parent, &View, Physical);
+    if (NT_SUCCESS(Status) && View != NtfsTxfViewMapped && View != NtfsTxfViewCommitted)
+    {
+        NtfsTxfFreeString(Physical);
+        Status = STATUS_OBJECT_PATH_NOT_FOUND;
+    }
     return Status;
 }
 
@@ -3353,7 +3369,7 @@ NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
     ULONGLONG TargetIdentity;
     NTSTATUS Status;
     BOOLEAN Directory = FileCB->FileRec && (NtfsFileRecordGetHeader(FileCB->FileRec)->Flags & FR_IS_DIRECTORY);
-    BOOLEAN Exists = FALSE, Reserved, Locked, Staged;
+    BOOLEAN Exists = FALSE, Reserved, Locked, Staged, Replaces;
 
     if (Txf->Ending)
         return STATUS_TRANSACTION_NOT_ACTIVE;
@@ -3398,7 +3414,11 @@ NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
         if (!ReplaceIfExists)
             Status = STATUS_OBJECT_NAME_COLLISION;
         else if (Target.Directory)
-            Status = STATUS_ACCESS_DENIED;
+        {
+            /* TODO: a POSIX rename of a directory replaces an empty one */
+            Status = !Directory && (RenameFlags & FILE_RENAME_POSIX_SEMANTICS) ? STATUS_FILE_IS_A_DIRECTORY
+                                                                               : STATUS_ACCESS_DENIED;
+        }
         else
         {
             ExAcquireFastMutex(&VolCB->TxfMutex);
@@ -3408,12 +3428,22 @@ NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
             TargetIdentity = Shadow ? Shadow->FileReference : Target.FileReference;
             ExReleaseFastMutex(&VolCB->TxfMutex);
             /* Another name of the same file is not replaced */
-            if (!TargetIdentity || TargetIdentity != NtfsTxfIdentity(FileCB))
+            Replaces = !TargetIdentity || TargetIdentity != NtfsTxfIdentity(FileCB);
+            if (Replaces)
                 Status = NtfsTxfCheckReplaced(VolCB, FileCB, &Parent, &TargetPhysical, Link, RenameFlags, AccessMode);
             if (!NT_SUCCESS(Status))
                 NOTHING;
+            else if (Directory && (RenameFlags & FILE_RENAME_POSIX_SEMANTICS))
+                Status = STATUS_NOT_A_DIRECTORY;
             else if (Locked)
                 Status = STATUS_SHARING_VIOLATION;
+            /*
+             * The commit could not replace a file somebody has open.
+             * TODO: a POSIX rename takes the name away from those who have the file open
+             */
+            else if (Replaces && (NtfsIsFileRecordOpen(VolCB, Target.FileReference & 0x0000FFFFFFFFFFFFULL) ||
+                                  NtfsIsFileRecordOpen(VolCB, TargetIdentity & 0x0000FFFFFFFFFFFFULL)))
+                Status = STATUS_ACCESS_DENIED;
             else if (TargetIdentity && NtfsTxfSectionKeepsFile(VolCB, TargetIdentity))
                 Status = STATUS_ACCESS_DENIED;
             else

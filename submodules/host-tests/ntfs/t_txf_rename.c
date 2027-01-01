@@ -10,6 +10,7 @@
 #include <hostrt.h>
 
 #define STAGED NTFS_TXF_STAGING_ROOT L"\\1"
+#define STAGED_SOURCE NTFS_TXF_STAGING_ROOT L"\\2"
 #define REFERENCE(Number) (0x0001000000000000ULL | (Number))
 
 /* One name on the volume: what its file is, and what its descriptor does not let the caller do */
@@ -23,7 +24,7 @@ typedef struct
     FileRecordHeader Header;
 } NODE;
 
-enum { Top, Folder, Source, Target, Copy, OtherName };
+enum { Top, Folder, Source, Target, Copy, OtherName, Staging, NewFile };
 
 static NODE Nodes[] =
 {
@@ -33,13 +34,15 @@ static NODE Nodes[] =
     [Target] = {L"\\dir\\target", 32},
     [Copy] = {STAGED, 33},
     [OtherName] = {L"\\dir\\again", 31},
+    [Staging] = {NTFS_TXF_STAGING_ROOT, 34, TRUE},
+    [NewFile] = {STAGED_SOURCE, 35},
 };
 
 typedef struct
 {
     PCSTR What;
     NTSTATUS Status;
-    BOOLEAN Keep, Kernel, Restore, Backup, Directory, Open, Staged, Moved, Taken, Again;
+    BOOLEAN Keep, Kernel, Restore, Backup, Directory, Open, Staged, Moved, Taken, Again, New, SourceDirectory;
     ULONG Flags, Attributes, CopyAttributes;
     ACCESS_MASK Denied, ParentDenied, CopyDenied;
 } REQUEST;
@@ -202,6 +205,9 @@ static VOID Run(const REQUEST *Request, BOOLEAN Link)
     Nodes[Target].Attributes = Request->Attributes;
     Nodes[Target].Denied = Request->Denied;
     Nodes[Folder].Denied = Request->ParentDenied;
+    Nodes[Source].Directory = Request->SourceDirectory;
+    /* What callers may do in the staging directory says nothing about the directory the name goes to */
+    Nodes[Staging].Denied = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
     Nodes[Copy].Attributes = Request->CopyAttributes;
     Nodes[Copy].Denied = Request->CopyDenied;
     for (Index = 0; Index < ARRAYSIZE(Nodes); Index++)
@@ -242,13 +248,16 @@ static VOID Run(const REQUEST *Request, BOOLEAN Link)
     if (Request->Moved)
         Record(&Txf, NtfsTxfRenamed, L"\\moved", L"\\dir", L"\\dir", Nodes[Folder].Number, TRUE);
 
+    if (Request->New)
+        Record(&Txf, NtfsTxfCreated, L"\\dir\\source", NULL, STAGED_SOURCE, Nodes[NewFile].Number, FALSE);
+
     File.Txf = &Txf;
-    File.FileRec = (PNtfsFileRecord)&Nodes[Source];
+    File.FileRec = (PNtfsFileRecord)&Nodes[Request->New ? NewFile : Source];
     File.StreamCB = &Streams[0];
     File.DesiredAccess = DELETE | FILE_WRITE_ATTRIBUTES;
     File.RestoreAccess = Request->Restore;
     File.CreateOptions = Request->Backup ? FILE_OPEN_FOR_BACKUP_INTENT : 0;
-    RtlInitUnicodeString(&File.FileName, L"\\dir\\source");
+    RtlInitUnicodeString(&File.FileName, Request->New ? STAGED_SOURCE : L"\\dir\\source");
     HOST_CHECK(NtfsTxfCopy(&File.TxfLogicalName, &OldName) == STATUS_SUCCESS);
     Before = Count(&Txf, 0, NULL);
 
@@ -339,6 +348,13 @@ int main(void)
         {"a moved directory", STATUS_SUCCESS, .Moved = TRUE, .Denied = DELETE},
         {"a moved directory, no right to delete", STATUS_ACCESS_DENIED, .Moved = TRUE, .Denied = DELETE, .ParentDenied = FILE_DELETE_CHILD},
         {"a moved directory, read-only", STATUS_ACCESS_DENIED, .Moved = TRUE, .Attributes = Ro},
+        {"open", STATUS_ACCESS_DENIED, .Open = TRUE},
+        {"a copy of an open file", STATUS_ACCESS_DENIED, .Staged = TRUE, .Open = TRUE},
+        {"open, used by another transaction", STATUS_SHARING_VIOLATION, .Open = TRUE, .Taken = TRUE},
+        {"no right to add", STATUS_ACCESS_DENIED, .ParentDenied = FILE_ADD_FILE},
+        {"a new file", STATUS_SUCCESS, .New = TRUE},
+        {"a new file, no right to add", STATUS_ACCESS_DENIED, .New = TRUE, .ParentDenied = FILE_ADD_FILE},
+        {"a moved directory, no right to add", STATUS_ACCESS_DENIED, .Moved = TRUE, .ParentDenied = FILE_ADD_FILE},
         /* Another name of the source is not a file that gets lost */
         {"its own other name", STATUS_SUCCESS, .Again = TRUE, .ParentDenied = FILE_DELETE_CHILD},
     };
@@ -354,6 +370,13 @@ int main(void)
         {"backup without the privilege", STATUS_ACCESS_DENIED, .Backup = TRUE, .Denied = DELETE, .ParentDenied = FILE_DELETE_CHILD},
         {"POSIX", STATUS_SUCCESS, .Flags = Posix},
         {"POSIX, open", STATUS_ACCESS_DENIED, .Flags = Posix, .Open = TRUE},
+        {"POSIX, a directory", STATUS_FILE_IS_A_DIRECTORY, .Flags = Posix, .Directory = TRUE},
+        {"a directory", STATUS_SUCCESS, .SourceDirectory = TRUE},
+        {"POSIX, of a directory", STATUS_NOT_A_DIRECTORY, .Flags = Posix, .SourceDirectory = TRUE},
+        {"POSIX, of a directory, no right to delete", STATUS_ACCESS_DENIED, .Flags = Posix, .SourceDirectory = TRUE,
+         .Denied = DELETE, .ParentDenied = FILE_DELETE_CHILD},
+        {"both directories", STATUS_ACCESS_DENIED, .SourceDirectory = TRUE, .Directory = TRUE},
+        {"a directory, no right to add one", STATUS_ACCESS_DENIED, .SourceDirectory = TRUE, .ParentDenied = FILE_ADD_SUBDIRECTORY},
         {"POSIX, its own other name", STATUS_SUCCESS, .Flags = Posix, .Again = TRUE},
     };
     static const REQUEST Link[] =

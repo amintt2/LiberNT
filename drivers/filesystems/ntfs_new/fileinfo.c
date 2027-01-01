@@ -128,6 +128,32 @@ Done:
     return Status;
 }
 
+/* Whether the caller may add a name to the directory a rename or a link goes to */
+static
+NTSTATUS
+NtfsCheckNewNameAccess(
+    _In_ PVolumeContextBlock VolCB,
+    _In_ PFileContextBlock FileCB,
+    _In_ PUNICODE_STRING ParentName,
+    _In_opt_ PFILE_OBJECT TargetFileObject,
+    _In_ ACCESS_MASK ParentAccess,
+    _In_ KPROCESSOR_MODE AccessMode)
+{
+    UNICODE_STRING Physical;
+    NTSTATUS Status;
+
+    if (!FileCB->Txf || TargetFileObject)
+        return NtfsCheckNamespaceAccess(VolCB, ParentName, TargetFileObject, NULL, ParentAccess, AccessMode);
+    /* The file itself may be in the staging directory, or in one the transaction moved it out of */
+    Status = NtfsTxfRenameParent(FileCB, &Physical);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = NtfsCheckNamespaceAccess(VolCB, &Physical, NULL, NULL, ParentAccess, AccessMode);
+    if (Physical.Buffer)
+        ExFreePool(Physical.Buffer);
+    return Status;
+}
+
 static
 VOID
 NtfsTargetLeaf(_Inout_ PUNICODE_STRING Name)
@@ -278,8 +304,7 @@ NtfsSetLinkInformation(_In_ PVolumeContextBlock VolCB,
         }
     }
 
-    Status = NtfsCheckNamespaceAccess(VolCB, &ParentName, TargetFileObject,
-                                      NULL, FILE_ADD_FILE, AccessMode);
+    Status = NtfsCheckNewNameAccess(VolCB, FileCB, &ParentName, TargetFileObject, FILE_ADD_FILE, AccessMode);
     if (!NT_SUCCESS(Status))
         return Status;
     if (FileCB->Txf)
@@ -1318,11 +1343,10 @@ NtfsSetRenameInformation(_In_ PVolumeContextBlock VolCB,
         return STATUS_ACCESS_DENIED;
     }
 
-    Status = NtfsCheckNamespaceAccess(VolCB, &ParentName, TargetFileObject,
-                                      NULL,
-                                      (NtfsFileRecordGetHeader(FileCB->FileRec)->Flags & FR_IS_DIRECTORY)
-                                          ? FILE_ADD_SUBDIRECTORY : FILE_ADD_FILE,
-                                      AccessMode);
+    Status = NtfsCheckNewNameAccess(VolCB, FileCB, &ParentName, TargetFileObject,
+                                    (NtfsFileRecordGetHeader(FileCB->FileRec)->Flags & FR_IS_DIRECTORY)
+                                        ? FILE_ADD_SUBDIRECTORY : FILE_ADD_FILE,
+                                    AccessMode);
     if (!NT_SUCCESS(Status))
         return Status;
     if (FileCB->Txf)

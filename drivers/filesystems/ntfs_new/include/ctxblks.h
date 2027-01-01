@@ -1106,6 +1106,10 @@ NtfsTxfSetDisposition(_In_ PVolumeContextBlock VolCB,
                       _Out_ PBOOLEAN Handled);
 
 NTSTATUS
+NtfsTxfRenameParent(_In_ PFileContextBlock FileCB,
+                    _Out_ PUNICODE_STRING Physical);
+
+NTSTATUS
 NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
               _Inout_ PFileContextBlock FileCB,
               _In_opt_ PFileContextBlock TargetFileCB,
