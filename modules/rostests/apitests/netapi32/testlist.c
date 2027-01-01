@@ -9,6 +9,7 @@
 #include <apitest.h>
 
 extern void func_DcLocator(void);
+extern void func_DsGetDcOpen(void);
 extern void func_DsRoleGetPrimaryDomainInformation(void);
 extern void func_NetDfs(void);
 extern void func_NetGetAadJoinInformation(void);
@@ -27,6 +28,7 @@ extern void func_SamResultLeak(void);
 const struct test winetest_testlist[] =
 {
     { "DcLocator", func_DcLocator },
+    { "DsGetDcOpen", func_DsGetDcOpen },
     { "DsRoleGetPrimaryDomainInformation", func_DsRoleGetPrimaryDomainInformation },
     { "NetDfs", func_NetDfs },
     { "NetGetAadJoinInformation", func_NetGetAadJoinInformation },
