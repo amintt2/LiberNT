@@ -1125,6 +1125,60 @@ static void TestCallerUnion(void)
     }
 }
 
+/* Several switch values can select one arm: the client keeps its pointer and gets the new value behind it */
+static void TestCallerSharedArm(void)
+{
+    enum { P = sizeof(void *) };
+#define SHARED_ARMS S(P), S(4), L(1), S(0x8008), L(2), S(16), L(3), S(10), L(4), S(8), S(2), \
+        FC_UP, FC_SIMPLE_POINTER, FC_LONG, FC_PAD, FC_UP, FC_SIMPLE_POINTER, FC_SHORT, FC_PAD
+    static const UCHAR Inside[] = { FC_ENCAPSULATED_UNION, P << 4 | FC_ULONG, SHARED_ARMS };
+    static const UCHAR Outside[] =
+    {
+        FC_BOGUS_STRUCT, 3, S(2 * P), S(0), S(0), FC_LONG, FC_EMBEDDED_COMPLEX, P - 4, S(3), FC_END,
+        FC_NON_ENCAPSULATED_UNION, FC_ULONG, FC_ULONG, 0, S(-P), S(1), S(2), SHARED_ARMS
+    };
+    /* 7 and 9 have no label, the default arm has the description of 2 and 3 */
+    static const struct { ULONG Old, New; BOOL Same; } Cases[] =
+    {
+        { 2, 2, TRUE }, { 2, 3, TRUE }, { 3, 2, TRUE }, { 7, 9, TRUE }, { 9, 9, TRUE }, { 2, 7, TRUE }, { 7, 3, TRUE },
+        { 1, 3, FALSE }, { 1, 7, FALSE }, { 2, 4, FALSE }, { 4, 9, FALSE }
+    };
+    struct { ULONG Tag; union { ULONG Number; ULONG *Pointer; } u; } Object;
+    ULONG Kind, Value, i;
+    UCHAR *Memory;
+    int Error;
+
+    for (Kind = 0; Kind < 2; Kind++)
+    {
+        for (i = 0; i < ARRAYSIZE(Cases); i++)
+        {
+            memset(Data, 0, sizeof(Data));
+            Data[0] = Data[Kind] = Cases[i].New;
+            Data[Kind + 1] = 1; Data[Kind + 2] = 77;
+            memset(&Object, 0, sizeof(Object));
+            Object.Tag = Cases[i].Old;
+            Value = 5;
+            if (Cases[i].Old == 1)
+                Object.u.Number = 0x10;
+            else
+                Object.u.Pointer = &Value;
+            Start(TRUE, TRUE, NULL, sizeof(Data));
+            ndr_set_in_param(&Stub, TRUE);
+            Memory = (UCHAR *)&Object;
+            Error = Run(Kind ? NdrComplexStructUnmarshall : NdrEncapsulatedUnionUnmarshall, &Memory,
+                        Kind ? Outside : Inside, TRUE);
+            if (Cases[i].Same)
+                Check(!Error && Object.Tag == Cases[i].New && Object.u.Pointer == &Value && Value == 77,
+                      "another value for the same arm", Error ? Error : (int)(Kind * 100 + i));
+            else
+                Check(!Error && Object.Tag == Cases[i].New && Object.u.Pointer != &Value &&
+                      (ULONG_PTR)Object.u.Pointer > 0x10 && *(USHORT *)Object.u.Pointer == 77 && Value == 5,
+                      "a value for another arm", Error ? Error : (int)(Kind * 100 + i));
+        }
+    }
+#undef SHARED_ARMS
+}
+
 /* struct { BYTE *First; BYTE *Second; } Array[2], the arrays behind First change the counts of the stub */
 static void TestRepeatedPointers(void)
 {
@@ -1197,6 +1251,7 @@ int main(void)
     TestCallerStruct();
     TestCallerTail();
     TestCallerUnion();
+    TestCallerSharedArm();
     TestRepeatedPointers();
     TestUnknownSwitch();
     printf("%u checks, %u failures\n", Checks, Failures);

@@ -6729,6 +6729,29 @@ static ULONG get_discriminant_size(unsigned char fc)
 }
 #endif
 
+#ifdef __LIBERNT__
+/* Names the arm of a switch value: several values can select the same one. format is the number of arms. */
+static ULONG_PTR get_union_arm(PFORMAT_STRING format, ULONG value)
+{
+    unsigned int arms = *(const unsigned short *)format & 0x0fff;
+    unsigned short type;
+
+    for (format += 2; arms; arms--, format += 6)
+    {
+        if (*(const ULONG *)format == value)
+        {
+            format += 4;
+            break;
+        }
+    }
+    type = *(const unsigned short *)format;
+    /* Base types, the empty arm and a missing default have no description */
+    if ((type & 0xff00) == 0x8000 || !type || type == 0xffff)
+        return type;
+    return (ULONG_PTR)(format + *(const SHORT *)format);
+}
+#endif
+
 static PFORMAT_STRING get_arm_offset_from_union_arm_selector(PMIDL_STUB_MESSAGE pStubMsg,
                                                              ULONG discriminant,
                                                              PFORMAT_STRING pFormat)
@@ -7191,7 +7214,8 @@ unsigned char *  WINAPI NdrEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pStubM
         memset(*ppMemory, 0, size);
 #ifdef __LIBERNT__
     /* What the client has in another arm is no pointer of the new arm */
-    else if (has_caller_values(pStubMsg) && get_discriminant(switch_type, *ppMemory) != switch_value)
+    else if (has_caller_values(pStubMsg) &&
+             get_union_arm(pFormat + 2, get_discriminant(switch_type, *ppMemory)) != get_union_arm(pFormat + 2, switch_value))
         memset(*ppMemory + increment, 0, size - increment);
 #endif
 
@@ -7419,7 +7443,8 @@ unsigned char *  WINAPI NdrNonEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pSt
 #ifdef __LIBERNT__
     /* What the client has in another arm is no pointer of the new arm */
     else if (has_caller_values(pStubMsg) && (caller_switch = find_caller_count(pStubMsg, type_format + 1)) &&
-             ((caller_switch->value ^ discriminant) & (~0u >> (32 - 8 * get_discriminant_size(*type_format)))))
+             get_union_arm(pFormat + 2, caller_switch->value & (~0u >> (32 - 8 * get_discriminant_size(*type_format)))) !=
+             get_union_arm(pFormat + 2, discriminant))
         memset(*ppMemory, 0, size);
 #endif
 
