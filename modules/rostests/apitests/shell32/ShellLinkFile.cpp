@@ -187,6 +187,7 @@ static void Test_EmptyFile(void)
 static void Test_LoadSharesDelete(void)
 {
     static const DWORD Modes[] = { STGM_READ, STGM_READ | STGM_SHARE_DENY_NONE };
+    static const DWORD Access[] = { GENERIC_WRITE, GENERIC_WRITE | DELETE };
     WCHAR Path[MAX_PATH];
     TEST_LINK Link;
     HANDLE File;
@@ -213,6 +214,20 @@ static void Test_LoadSharesDelete(void)
     }
     if (File != INVALID_HANDLE_VALUE)
         CloseHandle(File);
+
+    /* A handle that may write does not keep others from loading the link, one that may also delete does */
+    for (UINT i = 0; i < _countof(Access); i++)
+    {
+        TEST_LINK Reader;
+
+        if (!Reader.Ready)
+            break;
+        File = CreateFileW(Path, Access[i], FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        ok(File != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
+        ok_hr(Reader.File->Load(Path, STGM_READ), i ? HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) : S_OK);
+        if (File != INVALID_HANDLE_VALUE)
+            CloseHandle(File);
+    }
     ok(DeleteFileW(Path), "error %lu\n", GetLastError());
 }
 

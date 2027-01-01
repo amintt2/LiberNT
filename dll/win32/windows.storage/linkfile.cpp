@@ -59,7 +59,7 @@ HRESULT STDMETHODCALLTYPE CShellLink::IsDirty()
     return m_Dirty ? S_OK : S_FALSE;
 }
 
-/* No link file is that long, so a longer file is not read into memory */
+/* No link file is that long. A longer file is not read into memory, its stream keeps others from deleting it */
 #define MAX_COPIED_LINK (1024 * 1024)
 
 /* Whoever only reads a link must not keep others from deleting or renaming it, which a stream on the file does */
@@ -71,11 +71,19 @@ static HRESULT OpenLinkForReading(PCWSTR Name, IStream **Stream)
     LARGE_INTEGER Size;
     DWORD Read;
     HRESULT hr = S_OK;
-    HANDLE File = CreateFileW(Name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+    /* Nobody may write while the file is copied, or the copy could mix two links */
+    HANDLE File = CreateFileW(Name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 
     if (File == INVALID_HANDLE_VALUE)
-        return HRESULT_FROM_WIN32(GetLastError());
+    {
+        const DWORD Error = GetLastError();
+
+        /* Somebody has the file open for writing, which only the stream on the file allows */
+        if (Error == ERROR_SHARING_VIOLATION)
+            return SHCreateStreamOnFileW(Name, STGM_READ, Stream);
+        return HRESULT_FROM_WIN32(Error);
+    }
     if (!GetFileSizeEx(File, &Size) || Size.QuadPart > MAX_COPIED_LINK)
     {
         CloseHandle(File);
@@ -90,7 +98,7 @@ static HRESULT OpenLinkForReading(PCWSTR Name, IStream **Stream)
         if (!ReadFile(File, Buffer, sizeof(Buffer), &Read, NULL))
             hr = HRESULT_FROM_WIN32(GetLastError());
         else if (!Read)
-            break;
+            hr = HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
         else
             hr = Contents->Write(Buffer, Read, NULL);
     }
