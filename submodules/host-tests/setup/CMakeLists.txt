@@ -28,6 +28,10 @@ host_extract(${CMAKE_CURRENT_BINARY_DIR}/live_setup_code.h SOURCE ${LIBERNT_HOST
     FUNCTIONS InstallLiveCD)
 host_c_test(NAME setup.live_setup_result SOURCE t_live_setup_result.c COMPONENT syssetup INCLUDES ${CMAKE_CURRENT_BINARY_DIR}
     SOURCES ${CMAKE_CURRENT_BINARY_DIR}/live_setup_head.h ${CMAKE_CURRENT_BINARY_DIR}/live_setup_code.h)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/admin_result.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/dll/win32/syssetup/target.c
+    FUNCTIONS EnableTargetAdministrator)
+host_c_test(NAME setup.admin_result SOURCE t_admin_result.c COMPONENT syssetup INCLUDES ${CMAKE_CURRENT_BINARY_DIR}
+    SOURCES ${CMAKE_CURRENT_BINARY_DIR}/admin_result.h)
 host_c_test(NAME setup.system_profile_owner SOURCE t_system_profile_owner.c COMPONENT userenv)
 host_c_test(NAME setup.legacy_admin_profile SOURCE t_legacy_admin_profile.c COMPONENT userenv)
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/uninstall_oem.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/dll/win32/setupapi/misc.c

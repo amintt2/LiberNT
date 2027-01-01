@@ -4033,7 +4033,7 @@ static ACTIVATION_CONTEXT *get_current_actctx_no_addref(void)
 {
     ACTIVATION_CONTEXT_STACK *actctx_stack = NtCurrentTeb()->ActivationContextStackPointer;
 
-    if (actctx_stack->ActiveFrame)
+    if (actctx_stack && actctx_stack->ActiveFrame)
         return actctx_stack->ActiveFrame->ActivationContext;
 
     return NULL;
@@ -6601,6 +6601,12 @@ NTSTATUS WINAPI RtlActivateActivationContextEx( ULONG flags, TEB *teb, HANDLE ha
 
 #ifdef __LIBERNT__
     if (!cookie || handle == INVALID_HANDLE_VALUE) return STATUS_INVALID_PARAMETER;
+    if (!actctx_stack)
+    {
+        NTSTATUS status = RtlAllocateActivationContextStack( &teb->ActivationContextStackPointer );
+        if (!NT_SUCCESS(status)) return status;
+        actctx_stack = teb->ActivationContextStackPointer;
+    }
 #endif
 
     frame = RtlAllocateHeap( GetProcessHeap(), HEAP_GENERATE_EXCEPTIONS, sizeof(*frame) );
@@ -6636,7 +6642,7 @@ void WINAPI RtlDeactivateActivationContext( ULONG flags, ULONG_PTR cookie )
 #endif
 
     /* find the right frame */
-    top = actctx_stack->ActiveFrame;
+    top = actctx_stack ? actctx_stack->ActiveFrame : NULL;
     for (frame = top; frame; frame = frame->Previous)
         if ((ULONG_PTR)frame == cookie) break;
 
@@ -6669,7 +6675,14 @@ void WINAPI RtlDeactivateActivationContext( ULONG flags, ULONG_PTR cookie )
  */
 void WINAPI RtlFreeThreadActivationContextStack(void)
 {
+#ifdef __LIBERNT__
+    ACTIVATION_CONTEXT_STACK *actctx_stack = NtCurrentTeb()->ActivationContextStackPointer;
+
+    NtCurrentTeb()->ActivationContextStackPointer = NULL;
+    RtlFreeActivationContextStack( actctx_stack );
+#else
     RtlFreeActivationContextStack( NtCurrentTeb()->ActivationContextStackPointer );
+#endif
 }
 
 
@@ -6695,6 +6708,9 @@ void WINAPI RtlFreeActivationContextStack( ACTIVATION_CONTEXT_STACK *actctx_stac
         frame = prev;
     }
     actctx_stack->ActiveFrame = NULL;
+#ifdef __LIBERNT__
+    RtlFreeHeap( GetProcessHeap(), 0, actctx_stack );
+#endif
 }
 
 
@@ -6719,6 +6735,7 @@ BOOLEAN WINAPI RtlIsActivationContextActive( HANDLE handle )
     ACTIVATION_CONTEXT_STACK *actctx_stack = NtCurrentTeb()->ActivationContextStackPointer;
     RTL_ACTIVATION_CONTEXT_STACK_FRAME *frame;
 
+    if (!actctx_stack) return FALSE;
     for (frame = actctx_stack->ActiveFrame; frame; frame = frame->Previous)
         if (frame->ActivationContext == handle) return TRUE;
     return FALSE;
@@ -7341,12 +7358,23 @@ RtlActivateActivationContextUnsafeFast(IN PRTL_CALLER_ALLOCATED_ACTIVATION_CONTE
 {
     ACTIVATION_CONTEXT_STACK *ContextStack = NtCurrentTeb()->ActivationContextStackPointer;
 
+    if (!ContextStack && NT_SUCCESS(RtlAllocateActivationContextStack(&NtCurrentTeb()->ActivationContextStackPointer)))
+        ContextStack = NtCurrentTeb()->ActivationContextStackPointer;
+
+    Frame->Frame.ActivationContext = Context;
+    if (!ContextStack)
+    {
+        /* There is no way to report it, so the code runs under the context of the process */
+        Frame->Frame.Previous = NULL;
+        Frame->Frame.Flags = RTL_ACTIVATION_CONTEXT_STACK_FRAME_FLAG_NOT_REALLY_ACTIVATED;
+        return &Frame->Frame;
+    }
+
     DPRINT("ActiveSP %p: ACTIVATE (ActiveFrame %p -> NewFrame %p, Context %p)\n",
         ContextStack, ContextStack->ActiveFrame,
         &Frame->Frame, Context);
 
     Frame->Frame.Previous = ContextStack->ActiveFrame;
-    Frame->Frame.ActivationContext = Context;
     Frame->Frame.Flags = 0;
     ContextStack->ActiveFrame = &Frame->Frame;
     RtlAddRefActivationContext( Context );
@@ -7358,8 +7386,14 @@ FASTCALL
 RtlDeactivateActivationContextUnsafeFast(IN PRTL_CALLER_ALLOCATED_ACTIVATION_CONTEXT_STACK_FRAME_EXTENDED Frame)
 {
     ACTIVATION_CONTEXT_STACK *ContextStack = NtCurrentTeb()->ActivationContextStackPointer;
-    PVOID Context = ContextStack->ActiveFrame->ActivationContext;
+    PRTL_ACTIVATION_CONTEXT_STACK_FRAME Active = ContextStack ? ContextStack->ActiveFrame : NULL;
+    PVOID Context;
 
+    /* The frame is not there when the activation had no memory for a stack, or when the stack was freed since */
+    while (Active && Active != &Frame->Frame) Active = Active->Previous;
+    if (!Active) return;
+
+    Context = ContextStack->ActiveFrame->ActivationContext;
     DPRINT("ActiveSP %p: DEACTIVATE (ActiveFrame %p -> PreviousFrame %p)\n",
         ContextStack, ContextStack->ActiveFrame, Frame->Frame.Previous);
 
