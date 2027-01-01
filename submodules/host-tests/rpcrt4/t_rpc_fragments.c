@@ -136,6 +136,7 @@ static void Connect(RpcConnection *Connection, const struct connection_ops *Ops)
         Connection->AuthInfo = &SignedInfo;
         Connection->auth_context_id = AUTH_CONTEXT;
         Connection->ctx.dwLower = Connection->ctx.dwUpper = 1;
+        Connection->LoginComplete = TRUE;
     }
 }
 
