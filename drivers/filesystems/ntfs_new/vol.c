@@ -620,9 +620,17 @@ NtfsMountVolume(IN PDEVICE_OBJECT TargetDeviceObject,
     VolCB = (PVolumeContextBlock)FSDeviceObject->DeviceExtension;
     RtlZeroMemory(VolCB, sizeof(VolumeContextBlock));
     ExInitializePushLock(&VolCB->MetadataGate.Value);
+    VolCB->RemovalVpb = ExAllocatePoolZero(NonPagedPoolNx, sizeof(VPB), TAG_NTFS);
+    if (!VolCB->RemovalVpb)
+    {
+        IoDeleteDevice(FSDeviceObject);
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
+    }
     Status = ExInitializeResourceLite(&VolCB->MetadataResource);
     if (!NT_SUCCESS(Status))
     {
+        ExFreePoolWithTag(VolCB->RemovalVpb, TAG_NTFS);
         IoDeleteDevice(FSDeviceObject);
         goto Cleanup;
     }

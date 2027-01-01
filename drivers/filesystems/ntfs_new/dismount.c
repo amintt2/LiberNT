@@ -17,6 +17,7 @@ NtfsCompleteDismount(_In_ PDEVICE_OBJECT VolumeDeviceObject,
 {
     PVolumeContextBlock VolCB = (PVolumeContextBlock)VolumeDeviceObject->DeviceExtension;
     PVPB OldVpb = VolumeDeviceObject->Vpb;
+    PVPB RemovalVpb = NULL;
     KIRQL OldIrql;
 
     PAGED_CODE();
@@ -39,12 +40,16 @@ NtfsCompleteDismount(_In_ PDEVICE_OBJECT VolumeDeviceObject,
         NewVpb->Flags = OldVpb->Flags & VPB_REMOVE_PENDING;
         OldVpb->RealDevice->Vpb = NewVpb;
         NewVpb = NULL;
+        RemovalVpb = VolCB->RemovalVpb;
+        VolCB->RemovalVpb = NULL;
     }
     ASSERT(OldVpb->RealDevice->Vpb != OldVpb || ReadBooleanAcquire(&VolCB->DeviceRemoved));
     IoReleaseVpbSpinLock(OldIrql);
 
     if (NewVpb)
         ExFreePoolWithTag(NewVpb, TAG_NTFS);
+    if (RemovalVpb)
+        ExFreePoolWithTag(RemovalVpb, TAG_NTFS);
     /* TODO: free the VPB swapped out here once the volume device is deleted at its last close */
 }
 

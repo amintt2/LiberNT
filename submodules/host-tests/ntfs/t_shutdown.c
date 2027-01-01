@@ -211,6 +211,7 @@ int main(void)
     RemoveDuring = 0;
     Check(&Control, STATUS_SUCCESS, 34);
     First.DeviceRemoved = First.Dismounted = 0;
+    Vpb.RealDevice = &A;
     A.Vpb = &Vpb;
     First.ShutdownFlushes.Count = 2;
     NtfsMarkVolumeRemoved(&A, &First);

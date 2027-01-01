@@ -44,6 +44,8 @@ typedef struct _VolumeContextBlock
     LONG UnlockedVolumeHandleCount;
     PFILE_OBJECT VolumeLockOwner;
     PVPB DismountVpb;
+    /* Goes to the storage device when that is removed, allocated ahead because a removal cannot fail */
+    PVPB RemovalVpb;
     PFILE_OBJECT ShrinkOwner;
     ULONGLONG ShrinkVolumeSectors;
     BOOLEAN Dismounting;

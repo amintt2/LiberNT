@@ -9,6 +9,9 @@
 #include <windows.h>
 #include <winioctl.h>
 #include <ntddstor.h>
+#include <ndk/iofuncs.h>
+#include <ndk/obfuncs.h>
+#include <ndk/rtlfuncs.h>
 #include "isotest.h"
 
 #define TXF_DISK_SIZE (64ULL * 1024 * 1024)
@@ -312,7 +315,9 @@ static VOID TestReplay(WCHAR Letter)
     RemoveDirectoryW(Outside);
 }
 
-START_TEST(TxfReplayMount)
+
+/* Removed runs once the disk of the volume is gone */
+static VOID RunOnNtfsVolume(VOID (*Test)(WCHAR Letter), VOID (*Removed)(VOID))
 {
     WCHAR Path[MAX_PATH], Device[MAX_PATH], Root[] = L"A:\\";
     CREATE_VIRTUAL_DISK_PARAMETERS Parameters;
@@ -369,12 +374,96 @@ START_TEST(TxfReplayMount)
                 pFormatEx(Root, 0xC, L"NTFS", L"LNTTXF", TRUE, 0, FormatCallback);
                 ok(FormatSucceeded, "formatting %ls failed\n", Root);
                 if (FormatSucceeded)
-                    TestReplay(Letter);
+                    Test(Letter);
             }
         }
         pDetachVirtualDisk(Handle, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
         WaitDevice(Device, FALSE);
+        if (Removed)
+            Removed();
     }
     CloseHandle(Handle);
     DeleteFileW(Path);
+}
+
+static HANDLE RemovedFile, RemovedDirectory, OpenerThread;
+static WCHAR RemovedDevice[MAX_PATH];
+static volatile LONG StopOpening;
+
+/* Every open of a device without a mounted volume asks the file systems to mount it again */
+static DWORD WINAPI OpenRemovedDevice(PVOID Context)
+{
+    OBJECT_ATTRIBUTES Attributes;
+    IO_STATUS_BLOCK IoStatus;
+    UNICODE_STRING Name;
+    HANDLE Handle;
+
+    RtlInitUnicodeString(&Name, RemovedDevice);
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    while (!StopOpening)
+    {
+        if (NT_SUCCESS(NtOpenFile(&Handle, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &Attributes, &IoStatus,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT)))
+            NtClose(Handle);
+        SwitchToThread();
+    }
+    return 0;
+}
+
+static VOID HoldFiles(WCHAR Letter)
+{
+    WCHAR Path[] = L"A:\\held.txt", Root[] = L"A:\\", Drive[] = L"A:";
+
+    Path[0] = Root[0] = Drive[0] = Letter;
+    RemovedFile = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+    ok(RemovedFile != INVALID_HANDLE_VALUE, "create %ls: error %lu\n", Path, GetLastError());
+    RemovedDirectory = CreateFileW(Root, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                                   FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    ok(RemovedDirectory != INVALID_HANDLE_VALUE, "open %ls: error %lu\n", Root, GetLastError());
+
+    StopOpening = FALSE;
+    ok(QueryDosDeviceW(Drive, RemovedDevice, MAX_PATH) != 0, "no device for %ls: error %lu\n", Drive, GetLastError());
+    OpenerThread = CreateThread(NULL, 0, OpenRemovedDevice, NULL, 0, NULL);
+    ok(OpenerThread != NULL, "CreateThread: error %lu\n", GetLastError());
+}
+
+static VOID CloseHeldFiles(VOID)
+{
+    WIN32_FIND_DATAW Data[4];
+    IO_STATUS_BLOCK IoStatus;
+    NTSTATUS Status;
+
+    Sleep(100);
+    StopOpening = TRUE;
+    if (OpenerThread)
+    {
+        ok(WaitForSingleObject(OpenerThread, 30000) == WAIT_OBJECT_0, "the thread still opens the device\n");
+        CloseHandle(OpenerThread);
+        OpenerThread = NULL;
+    }
+
+    /* These reach the file system that opened them; on a wrong one the system stops */
+    if (RemovedDirectory && RemovedDirectory != INVALID_HANDLE_VALUE)
+    {
+        Status = NtQueryDirectoryFile(RemovedDirectory, NULL, NULL, NULL, &IoStatus, Data, sizeof(Data),
+                                      FileDirectoryInformation, FALSE, NULL, TRUE);
+        ok(!NT_SUCCESS(Status), "the directory of a removed disk can be listed\n");
+        ok(CloseHandle(RemovedDirectory), "close the directory: error %lu\n", GetLastError());
+    }
+    if (RemovedFile && RemovedFile != INVALID_HANDLE_VALUE)
+        ok(CloseHandle(RemovedFile), "close the file: error %lu\n", GetLastError());
+    RemovedDirectory = RemovedFile = NULL;
+}
+
+START_TEST(TxfReplayMount)
+{
+    RunOnNtfsVolume(TestReplay, NULL);
+}
+
+START_TEST(NtfsRemovedVolume)
+{
+    ULONG Round;
+
+    for (Round = 0; Round < 5; Round++)
+        RunOnNtfsVolume(HoldFiles, CloseHeldFiles);
 }
