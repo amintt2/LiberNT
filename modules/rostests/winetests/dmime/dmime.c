@@ -4890,7 +4890,7 @@ skip_tests:
     IDirectMusicTool_Release(tool);
 }
 
-static void test_tempo_track_start_point(void)
+static void test_tempo_track_start_point(unsigned int num_repeats)
 {
     static const DWORD message_types[] = {DMUS_PMSGT_TEMPO, DMUS_PMSGT_DIRTY};
     static const LARGE_INTEGER zero = {0};
@@ -4903,8 +4903,11 @@ static void test_tempo_track_start_point(void)
     IDirectMusicTool *tool;
     IStream *stream;
     DMUS_PMSG *msg;
+    unsigned int i;
     HRESULT hr;
     DWORD ret;
+
+    winetest_push_context("%u repeats", num_repeats);
 
     hr = test_tool_create(message_types, ARRAY_SIZE(message_types), &tool);
     ok(hr == S_OK, "got %#lx\n", hr);
@@ -4945,11 +4948,18 @@ static void test_tempo_track_start_point(void)
     ok(hr == S_OK, "got %#lx\n", hr);
     hr = IDirectMusicSegment_SetStartPoint(segment, 50);
     ok(hr == S_OK, "got %#lx\n", hr);
+    if (num_repeats)
+    {
+        hr = IDirectMusicSegment_SetLoopPoints(segment, 0, 100);
+        ok(hr == S_OK, "got %#lx\n", hr);
+        hr = IDirectMusicSegment_SetRepeats(segment, num_repeats);
+        ok(hr == S_OK, "got %#lx\n", hr);
+    }
 
     hr = IDirectMusicPerformance_Init(performance, NULL, 0, 0);
     ok(hr == S_OK, "got %#lx\n", hr);
 
-    /* the start point, 50, is played at 20, so the item at 60 comes at 30 and the end at 70 */
+    /* the start point, 50, is played at 20: the item at 60 comes at 30, the end at 70, each repeat adds 100 */
 
     hr = IDirectMusicPerformance_PlaySegment(performance, segment, 0, 20, NULL);
     ok(hr == S_OK, "got %#lx\n", hr);
@@ -4961,18 +4971,22 @@ static void test_tempo_track_start_point(void)
     hr = IDirectMusicPerformance_FreePMsg(performance, msg);
     ok(hr == S_OK, "got %#lx\n", hr);
 
-    ret = test_tool_wait_message(tool, 500, &msg);
-    ok(!ret, "got %#lx\n", ret);
-    if (!msg) goto done;
-    ok(msg->dwType == DMUS_PMSGT_TEMPO, "got %#lx\n", msg->dwType);
-    if (msg->dwType == DMUS_PMSGT_TEMPO) check_dmus_tempo_pmsg((DMUS_TEMPO_PMSG *)msg, 30, 80);
-    hr = IDirectMusicPerformance_FreePMsg(performance, msg);
-    ok(hr == S_OK, "got %#lx\n", hr);
+    for (i = 0; i <= num_repeats; i++)
+    {
+        ret = test_tool_wait_message(tool, 500, &msg);
+        ok(!ret, "got %#lx\n", ret);
+        if (!msg) goto done;
+        ok(msg->dwType == DMUS_PMSGT_TEMPO, "got %#lx\n", msg->dwType);
+        if (msg->dwType == DMUS_PMSGT_TEMPO) check_dmus_tempo_pmsg((DMUS_TEMPO_PMSG *)msg, 30 + 100 * i, 80);
+        hr = IDirectMusicPerformance_FreePMsg(performance, msg);
+        ok(hr == S_OK, "got %#lx\n", hr);
+    }
 
     ret = test_tool_wait_message(tool, 500, &msg);
     ok(!ret, "got %#lx\n", ret);
     if (!msg) goto done;
     ok(msg->dwType == DMUS_PMSGT_DIRTY, "got %#lx\n", msg->dwType);
+    ok(msg->mtTime == 70 + 100 * num_repeats, "got mtTime %ld\n", msg->mtTime);
     hr = IDirectMusicPerformance_FreePMsg(performance, msg);
     ok(hr == S_OK, "got %#lx\n", hr);
 
@@ -4982,6 +4996,8 @@ done:
     ok(hr == S_OK, "got %#lx\n", hr);
     IDirectMusicPerformance_Release(performance);
     IDirectMusicTool_Release(tool);
+
+    winetest_pop_context();
 }
 
 static void test_connect_to_collection(void)
@@ -5328,7 +5344,8 @@ START_TEST(dmime)
     test_tempo_track();
     test_band_track_play();
     test_tempo_track_play();
-    test_tempo_track_start_point();
+    test_tempo_track_start_point(0);
+    test_tempo_track_start_point(1);
     test_connect_to_collection();
     test_segment_state();
 
