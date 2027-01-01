@@ -3655,6 +3655,12 @@ HRESULT WINAPI MFInitAttributesFromBlob(IMFAttributes *dest, const UINT8 *buffer
     if (header.magic != ATTRIBUTES_STORE_MAGIC)
         return E_UNEXPECTED;
 
+#ifdef __LIBERNT__
+    /* The count sets how much memory is allocated. */
+    if (header.count > (size - sizeof(header)) / sizeof(item))
+        return E_UNEXPECTED;
+#endif
+
     if (FAILED(hr = MFCreateAttributes(&attributes, header.count)))
         return hr;
 
