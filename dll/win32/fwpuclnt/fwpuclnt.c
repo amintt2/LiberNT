@@ -1229,8 +1229,6 @@ WfpExpandObjects(
         return ERROR_INVALID_DATA;
     if (!Block->Count)
         return ERROR_SUCCESS;
-    if (Single && Kind == WfpObjectContext && ((const WFP_IOCTL_RECORD *)Data)->Value != FWPM_GENERAL_CONTEXT)
-        return ERROR_NOT_SUPPORTED;
 
     Start = Single ? 0 : (Block->Count * sizeof(PVOID) + sizeof(UINT64) - 1) & ~(sizeof(UINT64) - 1);
     Memory = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Start + Total);
@@ -1306,6 +1304,7 @@ WfpCreateObjectEnum(
     _In_ WFP_OBJECT_KIND Kind,
     _In_opt_ const GUID *ProviderKey,
     _In_opt_ const GUID *LayerKey,
+    _In_opt_ const FWPM_PROVIDER_CONTEXT_TYPE *Type,
     _Out_ HANDLE *EnumHandle)
 {
     static const GUID Zero = { 0 };
@@ -1327,6 +1326,11 @@ WfpCreateObjectEnum(
     {
         Selection.Select |= WFP_SELECT_LAYER;
         Selection.LayerKey = *LayerKey;
+    }
+    if (Type)
+    {
+        Selection.Select |= WFP_SELECT_TYPE;
+        Selection.Type = *Type;
     }
     Error = WfpControl(EngineHandle, IOCTL_WFP_OBJECT_ENUM_CREATE, &Selection, sizeof(Selection), &Id, sizeof(Id));
     if (!Error)
@@ -1370,7 +1374,7 @@ FwpmSessionCreateEnumHandle0(
 {
     UNREFERENCED_PARAMETER(enumTemplate);
 
-    return WfpCreateObjectEnum(engineHandle, WfpObjectSession, NULL, NULL, enumHandle);
+    return WfpCreateObjectEnum(engineHandle, WfpObjectSession, NULL, NULL, NULL, enumHandle);
 }
 
 DWORD
@@ -1403,7 +1407,7 @@ FwpmProviderCreateEnumHandle0(
 {
     UNREFERENCED_PARAMETER(enumTemplate);
 
-    return WfpCreateObjectEnum(engineHandle, WfpObjectProvider, NULL, NULL, enumHandle);
+    return WfpCreateObjectEnum(engineHandle, WfpObjectProvider, NULL, NULL, NULL, enumHandle);
 }
 
 DWORD
@@ -1435,7 +1439,7 @@ FwpmSubLayerCreateEnumHandle0(
     _Out_ HANDLE *enumHandle)
 {
     return WfpCreateObjectEnum(engineHandle, WfpObjectSubLayer, enumTemplate ? enumTemplate->providerKey : NULL, NULL,
-                               enumHandle);
+                               NULL, enumHandle);
 }
 
 DWORD
@@ -1477,7 +1481,7 @@ FwpmCalloutCreateEnumHandle0(
     _Out_ HANDLE *enumHandle)
 {
     return WfpCreateObjectEnum(engineHandle, WfpObjectCallout, enumTemplate ? enumTemplate->providerKey : NULL,
-                               enumTemplate ? &enumTemplate->layerKey : NULL, enumHandle);
+                               enumTemplate ? &enumTemplate->layerKey : NULL, NULL, enumHandle);
 }
 
 DWORD
@@ -1508,15 +1512,8 @@ FwpmProviderContextCreateEnumHandle0(
     _In_opt_ const FWPM_PROVIDER_CONTEXT_ENUM_TEMPLATE0 *enumTemplate,
     _Out_ HANDLE *enumHandle)
 {
-    /* Only general contexts can be added, so a template of another type matches nothing */
-    if (enumTemplate && enumTemplate->providerContextType != FWPM_GENERAL_CONTEXT)
-    {
-        static const GUID NoProvider = { 0 };
-
-        return WfpCreateObjectEnum(engineHandle, WfpObjectContext, &NoProvider, NULL, enumHandle);
-    }
     return WfpCreateObjectEnum(engineHandle, WfpObjectContext, enumTemplate ? enumTemplate->providerKey : NULL, NULL,
-                               enumHandle);
+                               enumTemplate ? &enumTemplate->providerContextType : NULL, enumHandle);
 }
 
 DWORD

@@ -36,9 +36,9 @@ WfpUnpackContext(
     Cursor += Data->ProviderSize;
     if (Data->Type == FWPM_CLASSIFY_OPTIONS_CONTEXT)
     {
-        Copy->Options.numOptions = Data->DataSize / sizeof(FWPM_CLASSIFY_OPTION0);
+        Copy->Options.numOptions = Data->DataSize / sizeof(WFP_IOCTL_CLASSIFY_OPTION);
         Copy->Options.options = (FWPM_CLASSIFY_OPTION0 *)((PUCHAR)Data + ALIGN_UP_BY(Length, sizeof(UINT64)));
-        RtlCopyMemory(Copy->Options.options, Cursor, Data->DataSize);
+        WfpExpandOptions((PWFP_IOCTL_CLASSIFY_OPTION)Cursor, Copy->Options.numOptions, Copy->Options.options);
         Context->classifyOptions = &Copy->Options;
     }
     else
@@ -71,7 +71,7 @@ WfpContextData(
     Options = Context->classifyOptions;
     if (Options->numOptions && Options->options == NULL)
         return STATUS_FWP_NULL_POINTER;
-    if (Options->numOptions > MAXULONG / sizeof(*Options->options))
+    if (Options->numOptions > MAXULONG / sizeof(WFP_IOCTL_CLASSIFY_OPTION))
         return STATUS_INTEGER_OVERFLOW;
     for (Index = 0; Index < Options->numOptions; Index++)
     {
@@ -79,9 +79,30 @@ WfpContextData(
             Options->options[Index].value.type != FWP_UINT32)
             return STATUS_NOT_SUPPORTED;
     }
-    Blob->size = Options->numOptions * sizeof(*Options->options);
-    Blob->data = (UINT8 *)Options->options;
+    Blob->size = Options->numOptions * sizeof(WFP_IOCTL_CLASSIFY_OPTION);
+    Blob->data = NULL;
     return STATUS_SUCCESS;
+}
+
+static
+VOID
+WfpPackOptions(
+    _In_ const FWPM_CLASSIFY_OPTIONS0 *Options,
+    _Out_ PUCHAR Data)
+{
+    WFP_IOCTL_CLASSIFY_OPTION Option = { 0 };
+    const FWP_VALUE0 *Value;
+    ULONG Index;
+
+    for (Index = 0; Index < Options->numOptions; Index++)
+    {
+        Value = &Options->options[Index].value;
+        Option.Type = Options->options[Index].type;
+        Option.ValueType = Value->type;
+        Option.Value = Value->type == FWP_UINT8 ? Value->uint8 :
+                       Value->type == FWP_UINT16 ? Value->uint16 : Value->uint32;
+        RtlCopyMemory(Data + Index * sizeof(Option), &Option, sizeof(Option));
+    }
 }
 
 static
@@ -138,7 +159,10 @@ WfpAddContext(
     Cursor += Data->DescriptionSize;
     RtlCopyMemory(Cursor, Context->providerData.data, Data->ProviderSize);
     Cursor += Data->ProviderSize;
-    RtlCopyMemory(Cursor, Blob.data, Data->DataSize);
+    if (Context->type == FWPM_CLASSIFY_OPTIONS_CONTEXT)
+        WfpPackOptions(Context->classifyOptions, Cursor);
+    else
+        RtlCopyMemory(Cursor, Blob.data, Data->DataSize);
 
     Status = WfpAddGeneralContext(EngineHandle, Data, (ULONG)Size, &NewId);
     ExFreePoolWithTag(Data, WFP_TAG);

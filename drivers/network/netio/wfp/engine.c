@@ -3623,7 +3623,8 @@ WfpCollectObjectsLocked(
             ((Selection->Select & WFP_SELECT_ID) && Header.Id != Selection->Id) ||
             ((Selection->Select & WFP_SELECT_PROVIDER) &&
              (!Header.HasProvider || !IsEqualGUID(&Header.ProviderKey, &Selection->ProviderKey))) ||
-            ((Selection->Select & WFP_SELECT_LAYER) && !IsEqualGUID(&Header.LayerKey, &Selection->LayerKey)))
+            ((Selection->Select & WFP_SELECT_LAYER) && !IsEqualGUID(&Header.LayerKey, &Selection->LayerKey)) ||
+            ((Selection->Select & WFP_SELECT_TYPE) && Header.Value != Selection->Type))
             continue;
         if (Buffer && Length + Header.Size <= Capacity)
             WfpPackRecord(&Header, Sections, (PWFP_IOCTL_RECORD)(Buffer + Length));

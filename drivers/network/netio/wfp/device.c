@@ -165,7 +165,8 @@ WfpValidSelection(
     _In_ ULONG Length)
 {
     return Length == sizeof(*Selection) && Selection->Kind > WfpObjectFilter && Selection->Kind < WfpObjectKindMax &&
-           !(Selection->Select & ~WFP_SELECT_ALL);
+           !(Selection->Select & ~WFP_SELECT_ALL) &&
+           (!(Selection->Select & WFP_SELECT_TYPE) || Selection->Kind == WfpObjectContext);
 }
 
 static
