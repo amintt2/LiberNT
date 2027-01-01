@@ -308,6 +308,8 @@ HRESULT CFileOperation::MoveEntry(PCWSTR sourcePath, IShellItem *source, PCWSTR 
                 result = MoveFileExW(sourcePath, target, 0) ? COPYENGINE_S_DONT_PROCESS_CHILDREN : HRESULT_FROM_WIN32(GetLastError());
             else if (!(targetAttributes & FILE_ATTRIBUTE_DIRECTORY))
                 result = COPYENGINE_E_FLD_IS_FILE_DEST;
+            else if (sourceAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+                result = HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
             else
             {
                 merge = TRUE;
@@ -437,7 +439,7 @@ STDMETHODIMP CFileOperation::PerformOperations()
             PWSTR path = NULL;
             hr = job->Item->GetDisplayName(SIGDN_FILESYSPATH, &path);
             ULONGLONG bytes = 0, items = 0;
-            HRESULT count = SUCCEEDED(hr) ? SHELL32_CountFileOperation(path, &bytes, &items, started ? dialog.p : NULL) : hr;
+            HRESULT count = SUCCEEDED(hr) ? SHELL32_CountFileOperation(path, &bytes, &items, started ? dialog.p : NULL, job->Operation == FO_COPY) : hr;
             CoTaskMemFree(path);
             if (count == HRESULT_FROM_WIN32(ERROR_CANCELLED)) hr = count;
             if (SUCCEEDED(count))
