@@ -130,6 +130,7 @@ ULONG RtlpShutdownProcessFlags; // TODO: Use it
 
 NTSTATUS LdrPerformRelocations(PIMAGE_NT_HEADERS NTHeaders, PVOID ImageBase);
 NTSTATUS NTAPI RtlpInitializeActCtx(PVOID* pOldShimData);
+VOID NTAPI RtlpApplyManifestCodePage(PPEB Peb);
 extern BOOLEAN RtlpUse16ByteSLists;
 
 #ifdef _M_AMD64
@@ -3351,6 +3352,7 @@ LdrpInitializeProcess(IN PCONTEXT Context,
 
     ASSERT(LdrpImageEntry->DllBase == Peb->ImageBaseAddress);
     RtlpInitializeActCtx(&OldShimData);
+    RtlpApplyManifestCodePage(Peb);
 
     /* Check if the Application Verifier was enabled */
     if (Peb->NtGlobalFlag & FLG_APPLICATION_VERIFIER)

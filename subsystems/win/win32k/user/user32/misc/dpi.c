@@ -218,7 +218,7 @@ User32InitializeDpiAwareness(VOID)
             Namespace2016,
             L"dpiAwareness",
             Buffer,
-            ARRAYSIZE(Buffer),
+            ARRAYSIZE(Buffer) - 1,
             NULL) >= 0)
     {
         for (Start = Buffer; *Start; Start = *End ? End + 1 : End)
@@ -246,7 +246,7 @@ User32InitializeDpiAwareness(VOID)
             Namespace2005,
             L"dpiAware",
             Buffer,
-            ARRAYSIZE(Buffer),
+            ARRAYSIZE(Buffer) - 1,
             NULL) < 0)
     {
         return;

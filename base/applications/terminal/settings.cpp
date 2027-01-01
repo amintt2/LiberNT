@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "json.h"
 
+#include <algorithm>
 #include <shlobj.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -63,6 +64,8 @@ struct SchemeSource
     COLORREF Selection;
     COLORREF Table[16];
 };
+
+const wchar_t UnixShellName[] = L"Unix Shell";
 
 /* The LiberNT schemes are this project's own palettes; Solarized and Tango keep the
    published values of those palettes, and the Campbell schemes those of Windows Terminal. */
@@ -511,11 +514,26 @@ FindPowerShell(const std::vector<std::wstring> &roots)
     return best;
 }
 
+static std::wstring UnixToolsFolder()
+{
+    wchar_t path[MAX_PATH];
+    UINT length = GetSystemWindowsDirectoryW(path, MAX_PATH);
+
+    return length && length < MAX_PATH ? std::wstring(path) + L"\\UnixTools" : std::wstring();
+}
+
+bool
+HasUnixShell(const std::wstring &folder)
+{
+    return !folder.empty() && IsFile(folder + L"\\sh.exe") && IsFile(folder + L"\\busybox.exe");
+}
+
 DetectedPrograms
 DetectPrograms()
 {
     DetectedPrograms found;
 
+    found.UnixShell = HasUnixShell(UnixToolsFolder());
     found.WindowsPowerShell = FileExistsInSystem(L"WindowsPowerShell\\v1.0\\powershell.exe");
     found.PowerShell = FindPowerShell(PowerShellRoots());
     found.Ubuntu = FileExistsInSystem(L"lxterm.exe");
@@ -525,6 +543,13 @@ DetectPrograms()
 void
 MergeDetectedProfiles(Settings &settings, const Profile &base, const DetectedPrograms &found)
 {
+    if (found.UnixShell && ShouldAdd(settings, UnixShellName))
+    {
+        Profile shell = base;
+        shell.Name = UnixShellName;
+        shell.CommandLine = L"%SystemRoot%\\UnixTools\\sh.exe -l -d .";
+        settings.Profiles.push_back(shell);
+    }
     if (found.WindowsPowerShell && ShouldAdd(settings, L"Windows PowerShell"))
     {
         Profile powershell = base;
@@ -566,8 +591,25 @@ MergeDetectedProfiles(Settings &settings, const Profile &base, const DetectedPro
     }
 }
 
+void
+ChooseDefaultProfile(Settings &settings)
+{
+    std::vector<Profile>::iterator shell = std::find_if(settings.Profiles.begin(), settings.Profiles.end(),
+        [](const Profile &profile) { return profile.Name == UnixShellName; });
+
+    if (shell != settings.Profiles.end())
+        std::rotate(settings.Profiles.begin(), shell, shell + 1);
+    settings.DefaultProfile = settings.Profiles.front().Name;
+}
+
 Settings
 Defaults()
+{
+    return Defaults(DetectPrograms());
+}
+
+Settings
+Defaults(const DetectedPrograms &found)
 {
     Settings settings;
     Profile cmd;
@@ -578,12 +620,11 @@ Defaults()
     cmd.ColorScheme = L"LiberNT Dark";
     cmd.FontFace = L"Lucida Console";
     settings.Profiles.push_back(cmd);
-    MergeDetectedProfiles(settings, cmd, DetectPrograms());
+    MergeDetectedProfiles(settings, cmd, found);
+    settings.DefaultProfile = cmd.Name;
 
     for (const SchemeSource &source : BuiltInSchemes)
         settings.Schemes.push_back(SchemeFromSource(source));
-
-    settings.DefaultProfile = cmd.Name;
 
     AddBinding(settings, Action::NewTab, 0, L"ctrl+shift+t");
     AddBinding(settings, Action::DuplicateTab, 0, L"ctrl+shift+d");
@@ -637,26 +678,28 @@ LastWrite()
     return data.ftLastWriteTime;
 }
 
-static bool ReadFileText(const std::wstring &path, std::string &text)
+static DWORD ReadFileText(const std::wstring &path, std::string &text)
 {
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     LARGE_INTEGER size;
-    DWORD read = 0;
+    DWORD read = 0, error = ERROR_SUCCESS;
 
     if (file == INVALID_HANDLE_VALUE)
-        return false;
-    if (!GetFileSizeEx(file, &size) || size.QuadPart > 16 * 1024 * 1024)
+        return GetLastError();
+    if (!GetFileSizeEx(file, &size))
+        error = GetLastError();
+    else if (size.QuadPart > 16 * 1024 * 1024)
+        error = ERROR_FILE_TOO_LARGE;
+    else
     {
-        CloseHandle(file);
-        return false;
+        text.resize((size_t)size.QuadPart);
+        if (!text.empty() && !ReadFile(file, &text[0], (DWORD)text.size(), &read, NULL))
+            error = GetLastError();
+        text.resize(read);
     }
-    text.resize((size_t)size.QuadPart);
-    if (!text.empty() && !ReadFile(file, &text[0], (DWORD)text.size(), &read, NULL))
-        read = 0;
     CloseHandle(file);
-    text.resize(read);
-    return true;
+    return error;
 }
 
 static void CreateParentDirectories(const std::wstring &path)
@@ -671,17 +714,40 @@ static void CreateParentDirectories(const std::wstring &path)
 Settings
 Load(std::wstring *error)
 {
-    Settings defaults = Defaults(), settings;
-    std::wstring path = FilePath();
+    return LoadFrom(FilePath(), DetectPrograms(), error);
+}
+
+Settings
+LoadFrom(const std::wstring &path, const DetectedPrograms &found, std::wstring *error)
+{
+    Settings defaults = Defaults(found), settings;
     std::string text;
     Json::Value root;
     int line = 0;
+    DWORD status;
 
     if (error)
         error->clear();
-    if (!ReadFileText(path, text))
+    status = ReadFileText(path, text);
+    if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND)
     {
-        Save(defaults, NULL);
+        settings = defaults;
+        ChooseDefaultProfile(settings);
+        status = WriteTo(path, settings, false);
+        if (status == ERROR_SUCCESS)
+            return settings;
+        if (status != ERROR_ALREADY_EXISTS && status != ERROR_FILE_EXISTS)
+        {
+            if (error)
+                *error = L"settings.json cannot be created; the defaults are in use.";
+            return defaults;
+        }
+        status = ReadFileText(path, text);
+    }
+    if (status != ERROR_SUCCESS)
+    {
+        if (error)
+            *error = L"settings.json cannot be read; the defaults are in use and the file is unchanged.";
         return defaults;
     }
     if (!Json::Parse(text, root, &line) || !root.IsObject())
@@ -738,7 +804,7 @@ Load(std::wstring *error)
             }
             if (settings.Profiles.empty())
                 settings.Profiles = defaults.Profiles;
-            MergeDetectedProfiles(settings, base, DetectPrograms());
+            MergeDetectedProfiles(settings, base, found);
         }
     }
 
@@ -799,15 +865,24 @@ Load(std::wstring *error)
 bool
 Save(const Settings &settings, std::wstring *error)
 {
+    if (WriteTo(FilePath(), settings, true) == ERROR_SUCCESS)
+        return true;
+    if (error)
+        *error = L"The settings file cannot be written.";
+    return false;
+}
+
+DWORD
+WriteTo(const std::wstring &path, const Settings &settings, bool replace)
+{
     Json::Value root = Json::Value::MakeObject();
     Json::Value profiles = Json::Value::MakeArray();
     Json::Value schemes = Json::Value::MakeArray();
     Json::Value actions = Json::Value::MakeArray();
-    std::wstring path = FilePath(), temporary;
+    std::wstring temporary;
     std::string text;
     HANDLE file;
-    DWORD written = 0;
-    BOOL ok;
+    DWORD written = 0, status = ERROR_SUCCESS;
 
     root.Set(U"defaultProfile", Str(settings.DefaultProfile));
     root.Set(U"theme", Str(settings.Theme == ThemeMode::Light ? L"light" : settings.Theme == ThemeMode::Dark ? L"dark" : L"system"));
@@ -858,24 +933,23 @@ Save(const Settings &settings, std::wstring *error)
 
     text = Json::Write(root);
     CreateParentDirectories(path);
-    temporary = path + L".tmp";
-    file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    temporary = path + L"." + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
+    file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE)
     {
-        if (error)
-            *error = L"The settings file cannot be written.";
-        return false;
+        status = GetLastError();
+        return status == ERROR_FILE_EXISTS ? ERROR_SHARING_VIOLATION : status;
     }
-    ok = WriteFile(file, text.data(), (DWORD)text.size(), &written, NULL) && written == text.size();
+    if (!WriteFile(file, text.data(), (DWORD)text.size(), &written, NULL))
+        status = GetLastError();
+    else if (written != text.size())
+        status = ERROR_WRITE_FAULT;
     CloseHandle(file);
-    if (!ok || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
-    {
+    if (status == ERROR_SUCCESS && !MoveFileExW(temporary.c_str(), path.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0))
+        status = GetLastError();
+    if (status != ERROR_SUCCESS)
         DeleteFileW(temporary.c_str());
-        if (error)
-            *error = L"The settings file cannot be written.";
-        return false;
-    }
-    return true;
+    return status;
 }
 
 std::wstring

@@ -123,6 +123,7 @@ struct Settings
 
 struct DetectedPrograms
 {
+    bool UnixShell = false;
     bool WindowsPowerShell = false;
     std::wstring PowerShell;
     bool Ubuntu = false;
@@ -134,12 +135,20 @@ namespace SettingsStore
 std::wstring FilePath();
 std::vector<std::wstring> PowerShellRoots();
 std::wstring FindPowerShell(const std::vector<std::wstring> &roots);
+/* The shell needs both its launcher and busybox.exe. */
+bool HasUnixShell(const std::wstring &folder);
 DetectedPrograms DetectPrograms();
 void MergeDetectedProfiles(Settings &settings, const Profile &base, const DetectedPrograms &found);
+void ChooseDefaultProfile(Settings &settings);
 Settings Defaults();
-/* Loads the settings file, creating it with the defaults when it does not exist. */
+Settings Defaults(const DetectedPrograms &found);
+/* Loads the settings file, creating it when it does not exist; only then the Unix shell becomes the default. A file that
+   cannot be read stays as it is, and the built-in defaults are in use. */
 Settings Load(std::wstring *error);
+Settings LoadFrom(const std::wstring &path, const DetectedPrograms &found, std::wstring *error);
 bool Save(const Settings &settings, std::wstring *error);
+/* Returns a Win32 error. Without replace an existing file is kept, and the error is ERROR_ALREADY_EXISTS. */
+DWORD WriteTo(const std::wstring &path, const Settings &settings, bool replace);
 FILETIME LastWrite();
 
 std::wstring ActionName(Action command);
