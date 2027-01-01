@@ -794,14 +794,15 @@ static UINT copy_install_file(MSIPACKAGE *package, MSIFILE *file, LPWSTR source)
         if (!GetTempFileNameW( pathW, L"msi", 0, tmpfileW )) tmpfileW[0] = 0;
         free( pathW );
 
+#ifdef __LIBERNT__
+        /* The first of the two operations stays scheduled when the second one fails */
+        msi_note_delayed_replace( package, file->TargetPath );
+#endif
         if (msi_copy_file( package, source, tmpfileW, FALSE ) &&
             msi_move_file( package, file->TargetPath, NULL, MOVEFILE_DELAY_UNTIL_REBOOT ) &&
             msi_move_file( package, tmpfileW, file->TargetPath, MOVEFILE_DELAY_UNTIL_REBOOT ))
         {
             package->need_reboot_at_end = 1;
-#ifdef __LIBERNT__
-            msi_note_delayed_replace( package, file->TargetPath );
-#endif
             gle = ERROR_SUCCESS;
         }
         else

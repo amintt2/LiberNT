@@ -470,6 +470,10 @@ static INT_PTR cabinet_copy_file(FDINOTIFICATIONTYPE fdint,
             if (!msi_get_temp_file_name( data->package, tmppathW, L"msi", tmpfileW )) tmpfileW[0] = 0;
             free( tmppathW );
 
+#ifdef __LIBERNT__
+            /* The first of the two operations stays scheduled when the second one fails */
+            msi_note_delayed_replace( data->package, path );
+#endif
             handle = msi_create_file( data->package, tmpfileW, GENERIC_READ | GENERIC_WRITE, 0, CREATE_ALWAYS, attrs );
 
             if (handle != INVALID_HANDLE_VALUE &&
@@ -477,9 +481,6 @@ static INT_PTR cabinet_copy_file(FDINOTIFICATIONTYPE fdint,
                 msi_move_file( data->package, tmpfileW, path, MOVEFILE_DELAY_UNTIL_REBOOT ))
             {
                 data->package->need_reboot_at_end = 1;
-#ifdef __LIBERNT__
-                msi_note_delayed_replace( data->package, path );
-#endif
             }
             else
             {
