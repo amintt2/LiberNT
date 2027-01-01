@@ -77,21 +77,37 @@ typedef struct _ARTIFACT
     WCHAR Text[112];
 } ARTIFACT, *PARTIFACT;
 
-/* Fails if the key exists, so that only keys of this run are deleted later */
+/* Fails if the key exists, so that only keys of this run are written and deleted later */
+static
+LONG
+OpenNewKey(
+    _In_ PCWSTR Path,
+    _In_ DWORD Options,
+    _In_ REGSAM Access,
+    _Out_ PHKEY Key)
+{
+    DWORD Disposition;
+    LONG Error;
+
+    Error = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, Options, Access, NULL, Key, &Disposition);
+    if (Error != ERROR_SUCCESS || Disposition == REG_CREATED_NEW_KEY)
+        return Error;
+    RegCloseKey(*Key);
+    return ERROR_ALREADY_EXISTS;
+}
+
 static
 LONG
 CreateNewKey(
     _In_ PCWSTR Path)
 {
-    DWORD Disposition;
     LONG Error;
     HKEY Key;
 
-    Error = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_READ, NULL, &Key, &Disposition);
-    if (Error != ERROR_SUCCESS)
-        return Error;
-    RegCloseKey(Key);
-    return Disposition == REG_CREATED_NEW_KEY ? ERROR_SUCCESS : ERROR_ALREADY_EXISTS;
+    Error = OpenNewKey(Path, 0, KEY_READ, &Key);
+    if (Error == ERROR_SUCCESS)
+        RegCloseKey(Key);
+    return Error;
 }
 
 static
@@ -114,6 +130,21 @@ CreateArtifact(
     return Error == ERROR_SUCCESS;
 }
 
+/* If this fails, the test may not go on: the parent is gone, unless there is a key of somebody else in it */
+static
+BOOL
+CreateArtifactKey(
+    _In_ const ARTIFACT *Artifact)
+{
+    LONG Error = CreateNewKey(Artifact->Key);
+
+    ok(Error == ERROR_SUCCESS, "no key %ls: %ld\n", Artifact->Key, Error);
+    if (Error == ERROR_SUCCESS)
+        return TRUE;
+    RegDeleteKeyW(HKEY_CURRENT_USER, Artifact->Parent);
+    return FALSE;
+}
+
 /* The fixture itself: a key that exists is neither used nor deleted */
 static
 VOID
@@ -130,9 +161,11 @@ TestArtifact(VOID)
     if (CreateArtifact(&Artifact))
     {
         ok(_wcsicmp(Artifact.Parent, Existing.Parent), "%ls was used again\n", Existing.Parent);
-        ok_long(CreateNewKey(Artifact.Key), ERROR_SUCCESS);
-        ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Key), ERROR_SUCCESS);
-        ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Parent), ERROR_SUCCESS);
+        if (CreateArtifactKey(&Artifact))
+        {
+            ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Key), ERROR_SUCCESS);
+            ok_long(RegDeleteKeyW(HKEY_CURRENT_USER, Artifact.Parent), ERROR_SUCCESS);
+        }
     }
     ok_long(RegGetValueW(HKEY_CURRENT_USER, Existing.Parent, L"Sentinel", RRF_RT_REG_DWORD, NULL, &Value, &Size),
             ERROR_SUCCESS);
@@ -683,9 +716,8 @@ TestUpgrade(VOID)
     CHAR Parent[16];
     PWSTR Id = NULL;
 
-    if (!CreateArtifact(&Artifact))
+    if (!CreateArtifact(&Artifact) || !CreateArtifactKey(&Artifact))
         return;
-    ok_long(CreateNewKey(Artifact.Key), ERROR_SUCCESS);
     StringCchPrintfA(Parent, ARRAYSIZE(Parent), "%lu", GetCurrentProcessId());
     Ready = OpenChildEvent(L"Ready", Parent);
     Leave = OpenChildEvent(L"Leave", Parent);
@@ -754,20 +786,29 @@ CheckRecords(
     };
     PACKAGEDEPENDENCY_CONTEXT Context;
     FILETIME Start, Exit, Kernel, User;
+    DWORD Sentinel = 0x4c4e5400, Found = 0, Size = sizeof(Found);
     WCHAR Path[160], Value[32];
-    DWORD Disposition;
     PWSTR Name = NULL;
     ULONG Index;
     LONG Error;
-    HKEY Key;
+    HKEY Key, Other;
 
     StringCchPrintfW(Path, ARRAYSIZE(Path), RESOLUTION_KEY L"\\%s", Id);
-    Error = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, REG_OPTION_VOLATILE, KEY_SET_VALUE | KEY_WOW64_64KEY,
-                            NULL, &Key, &Disposition);
-    ok_long(Error, ERROR_SUCCESS);
+    Error = OpenNewKey(Path, REG_OPTION_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &Key);
+    ok(Error == ERROR_SUCCESS, "no key %ls: %ld\n", Path, Error);
     if (Error != ERROR_SUCCESS)
         return;
-    ok_long(Disposition, REG_CREATED_NEW_KEY);
+
+    /* The key of another dependency would stay as it is */
+    ok_long(RegSetValueExW(Key, L"Sentinel", 0, REG_DWORD, (const BYTE *)&Sentinel, sizeof(Sentinel)), ERROR_SUCCESS);
+    Error = OpenNewKey(Path, REG_OPTION_VOLATILE, KEY_SET_VALUE | KEY_WOW64_64KEY, &Other);
+    ok_long(Error, ERROR_ALREADY_EXISTS);
+    if (Error == ERROR_SUCCESS)
+        RegCloseKey(Other);
+    ok_long(RegQueryValueExW(Key, L"Sentinel", NULL, NULL, (BYTE *)&Found, &Size), ERROR_SUCCESS);
+    ok_hex(Found, Sentinel);
+    ok_long(RegDeleteValueW(Key, L"Sentinel"), ERROR_SUCCESS);
+
     GetProcessTimes(GetCurrentProcess(), &Start, &Exit, &Kernel, &User);
     StringCchPrintfW(Value, ARRAYSIZE(Value), L"%08lx.%08lx%08lx", GetCurrentProcessId(), Start.dwHighDateTime,
                      Start.dwLowDateTime);
@@ -803,7 +844,8 @@ TestLifetime(VOID)
     Version.Major = 2;
     ok(FAILED(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_RegistryKey, Artifact.Text, 0, &Id)),
        "a missing key keeps a dependency alive\n");
-    ok_long(CreateNewKey(Artifact.Key), ERROR_SUCCESS);
+    if (!CreateArtifactKey(&Artifact))
+        return;
     ok_hex(Create(NULL, FAMILY_NAME, Version, 0, PackageDependencyLifetimeKind_RegistryKey, Artifact.Text, 0, &Id),
            S_OK);
     if (Id)
