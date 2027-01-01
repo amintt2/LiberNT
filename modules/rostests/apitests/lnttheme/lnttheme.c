@@ -5570,6 +5570,22 @@ TestAuroraeGlyphSizes(VOID)
     }
 }
 
+/* A window DC shows the frame as DWM composed it, or the key itself when DWM does not answer in time */
+static BOOL
+IsGlassOver(COLORREF Pixel, COLORREF Key, UINT Alpha)
+{
+    if (Pixel == Key)
+        return TRUE;
+    for (UINT Shift = 0; Shift < 24; Shift += 8)
+    {
+        INT Value = (Pixel >> Shift) & 0xFF, Least = MulDiv((Key >> Shift) & 0xFF, Alpha, 255);
+
+        if (Pixel == CLR_INVALID || Value < Least - 1 || Value > Least + 255 - (INT)Alpha + 1)
+            return FALSE;
+    }
+    return TRUE;
+}
+
 static VOID
 TestAuroraeDecoration(VOID)
 {
@@ -5843,10 +5859,10 @@ TestAuroraeDecoration(VOID)
                 Left = GetPixel(Dc, (INT)Info.cxWindowBorders + 2, Middle);
                 Corner = GetPixel(Dc, Bar.rgrect[5].left - Info.rcWindow.left + 2, Bar.rgrect[5].top - Info.rcWindow.top + 2);
                 ReleaseDC(Window, Dc);
-                ok(Left == Key && Corner == Key,
+                ok(IsGlassOver(Left, Key, Glass.Alpha) && IsGlassOver(Corner, Key, Glass.Alpha),
                    "The title bar of a window that extends its frame is %06lx before the icon and %06lx behind the close "
-                   "button instead of the glass key %06lx\n",
-                   Left, Corner, Key);
+                   "button instead of the glass key %06lx, alone or at %u over the backdrop\n",
+                   Left, Corner, Key, Glass.Alpha);
             }
             {
                 static const PCWSTR Props[] = { DWM_PROP_SYSTEM_BACKDROP_TYPE, DWM_PROP_BACKDROP_REGION,
