@@ -2244,9 +2244,9 @@
 @ cdecl labs(long)
 @ cdecl ldexp(double long)
 @ cdecl -ret64 ldiv(long long)
-@ stub lgamma
-@ stub lgammaf
-@ cdecl lgammal(double) ucrtbase.lgammal
+@ cdecl lgamma(double)
+@ cdecl lgammaf(float)
+@ cdecl lgammal(double) lgamma
 @ cdecl -ret64 llabs(int64)
 @ cdecl -norelay lldiv(int64 int64)
 @ cdecl -ret64 llrint(double)
@@ -2406,9 +2406,9 @@
 @ cdecl -arch=!i386 tanf(float)
 @ cdecl tanh(double) MSVCRT_tanh
 @ cdecl -arch=!i386 tanhf(float) MSVCRT_tanhf
-@ stub tgamma
-@ stub tgammaf
-@ cdecl tgammal(double) ucrtbase.tgammal
+@ cdecl tgamma(double)
+@ cdecl tgammaf(float)
+@ cdecl tgammal(double) tgamma
 @ cdecl tmpfile()
 @ cdecl tmpfile_s(ptr)
 @ cdecl tmpnam(ptr)
