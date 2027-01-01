@@ -20,7 +20,6 @@ An image with these parts must not be given to others.
 
 | Part | Path | In the image | Why |
 | --- | --- | --- | --- |
-| LiberNT logo, mark and banner | `media/graphics/branding`, `bootloader/gui/assets/logo.rgba`, `ntos/inbv/inbvgop.c`, `base/applications/dxdiag/d3dmark.c` | yes | Allowed in an unchanged official build only. A changed build that is given to others needs another name and logo, or written permission. inbvgop.c draws the mark as the boot spinner and d3dmark.c in the Direct3D test. |
 | MediaTek netr28ux Wi-Fi driver and firmware | `drivers/network/dd/netr28ux` | amd64 only | A finished Windows driver of MediaTek with its firmware. No licence came with it, and the terms of the Update Catalog do not allow passing it on. |
 | Wallpapers from Magnific (Freepik) | `modules/wallpapers/Calm Lake.jpg`, `modules/wallpapers/Feather Droplets.jpg`, `modules/wallpapers/Forest Canopy.jpg`, `modules/wallpapers/Lake Mountains.jpg`, `modules/wallpapers/Lugano Reflections.jpg`, `modules/wallpapers/Modern Villa.jpg`, `modules/wallpapers/Mountain Lake.jpg`, `modules/wallpapers/Night Sky.jpg`, `modules/wallpapers/Oil and Water.jpg`, `modules/wallpapers/Plant Textures.jpg`, `modules/wallpapers/Rain Lights.jpg`, `modules/wallpapers/Sea Bridge.*` | yes | The terms forbid distributing downloaded pictures. Nobody recorded the item, the account or the date of any of them. modules/wallpapers/LICENSE.txt says private builds only. |
 
@@ -147,7 +146,6 @@ The files below were built outside this repository. Each source is pinned by its
 | KDE Breeze and Oxygen themes | `media/themes/KDE` | https://invent.kde.org/ | 41187965b3, 7bb154333d, fcadbab722, 2074e0f6af | LGPL-2.0-or-later, GPL-2.0-or-later, GPL-2.0-only for Oxygen.colors | yes | yes: `third-party.txt` | yes, this repository |
 | Key click of the on-screen keyboard | `base/applications/osk/res/click.wav` | Midori Mizuno, for ReactOS | not recorded | GPL-2.0-or-later, as the program | yes | yes: `third-party.txt` | yes, this repository |
 | libarchive (tar) | `submodules/libarchive`, `base/applications/cmdutils/tar` | https://libarchive.org/ | 3.8.12 | BSD-2-Clause | yes | yes: `system32/licenses/tar.txt` | no |
-| LiberNT logo, mark and banner | `media/graphics/branding`, `bootloader/gui/assets/logo.rgba`, `ntos/inbv/inbvgop.c`, `base/applications/dxdiag/d3dmark.c` | LiberNT | not recorded | all rights reserved, brand policy in TRADEMARK.md | yes | **no** | no |
 | libgsm | `sdk/lib/3rdparty/libgsm` | http://www.quut.com/gsm/ | from Wine 11.14 | TU-Berlin-2.0 | yes | yes: `third-party.txt` | no |
 | libime Pinyin dictionary | `base/ctf/liberpy/full.cmake` | https://github.com/fcitx/libime | 1.1.10+dict20250327-1 | LGPL-2.1-or-later | optional | yes: `LiberPy-LGPL-2.1.txt` | yes, the source archive |
 | libjpeg | `dll/3rdparty/libjpeg` | http://www.ijg.org/ | 10 | IJG | yes | yes: `third-party.txt` | no |

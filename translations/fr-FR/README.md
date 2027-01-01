@@ -1,9 +1,5 @@
 > [English](../../README.md) | [中文](../zh-CN/README.md) | **Français** | [Español](../es-ES/README.md) | [日本語](../ja-JP/README.md) | [العربية](../ar-MA/README.md) | [Українська](../uk-UA/README.md)
 
-<p align="center">
-  <img src="../../media/graphics/branding/libernt-banner.png" width="480" alt="LiberNT">
-</p>
-
 > [!IMPORTANT]
 > LiberNT est en plein développement. Les compilations de la page [Releases](https://github.com/LiberNT/LiberNT/releases) sont des préversions Debug destinées aux tests : lancez-les dans une machine virtuelle ou sur du matériel de rechange, pas sur un ordinateur dont vous dépendez.
 
@@ -38,14 +34,6 @@
     <img src="https://img.shields.io/badge/Sponsor-LiberNT-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor LiberNT">
   </a>
 </p>
-
----
-
-<p align="center">
-  <img width="1000" alt="Le bureau de LiberNT sur arm64" src="../../media/graphics/screenshots/libernt-desktop-arm64.png">
-</p>
-
-<p align="center"><sub>Le bureau de LiberNT sur arm64, compilation nt10.0-043-2555 dans QEMU</sub></p>
 
 ---
 

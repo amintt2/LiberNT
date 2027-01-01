@@ -1,9 +1,5 @@
 > [English](../../README.md) | [中文](../zh-CN/README.md) | [Français](../fr-FR/README.md) | [Español](../es-ES/README.md) | **日本語** | [العربية](../ar-MA/README.md) | [Українська](../uk-UA/README.md)
 
-<p align="center">
-  <img src="../../media/graphics/branding/libernt-banner.png" width="480" alt="LiberNT">
-</p>
-
 > [!IMPORTANT]
 > LiberNT は活発に開発中です。[Releases](https://github.com/LiberNT/LiberNT/releases) ページのビルドはテスト用の Debug プレリリースです。仮想マシンや予備のハードウェアで実行し、普段使いのコンピューターでは実行しないでください。
 
@@ -38,14 +34,6 @@
     <img src="https://img.shields.io/badge/Sponsor-LiberNT-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor LiberNT">
   </a>
 </p>
-
----
-
-<p align="center">
-  <img width="1000" alt="arm64 上の LiberNT デスクトップ" src="../../media/graphics/screenshots/libernt-desktop-arm64.png">
-</p>
-
-<p align="center"><sub>arm64 上の LiberNT デスクトップ。QEMU で実行したビルド nt10.0-043-2555</sub></p>
 
 ---
 

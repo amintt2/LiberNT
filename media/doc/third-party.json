@@ -2,7 +2,7 @@
   "own": [
     "media/sounds",
     "media/LICENSES.md",
-    "media/graphics/screenshots",
+    "media/graphics/branding",
     "media/graphics/start-button",
     "media/graphics/draw-placeholders.py",
     "dll/win32/explorerframe/res/toolbar",
@@ -2661,22 +2661,6 @@
       "no_notice": "the licence asks for none; the origin is in Web/Wallpaper/LICENSE.txt",
       "source": "no",
       "status": "ok"
-    },
-    {
-      "name": "LiberNT logo, mark and banner",
-      "paths": [
-        "media/graphics/branding",
-        "bootloader/gui/assets/logo.rgba",
-        "ntos/inbv/inbvgop.c",
-        "base/applications/dxdiag/d3dmark.c"
-      ],
-      "origin": "LiberNT",
-      "version": "not recorded",
-      "license": "all rights reserved, brand policy in TRADEMARK.md",
-      "image": "yes",
-      "source": "no",
-      "status": "blocked",
-      "note": "Allowed in an unchanged official build only. A changed build that is given to others needs another name and logo, or written permission. inbvgop.c draws the mark as the boot spinner and d3dmark.c in the Direct3D test."
     },
     {
       "name": "LntGet artwork",
