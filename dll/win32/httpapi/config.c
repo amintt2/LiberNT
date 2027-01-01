@@ -276,10 +276,10 @@ static ULONG read_listen_list(HKEY key, WCHAR **list, DWORD *size)
     return ret;
 }
 
-static ULONG delete_listen_address(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *param)
+static ULONG change_listen_list(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *param, BOOL add)
 {
     WCHAR address[INET6_ADDRSTRLEN + 8], *list, *new_list, *entry, *next;
-    DWORD size;
+    DWORD size, length;
     BOOL found = FALSE;
     ULONG ret;
     HKEY key;
@@ -287,6 +287,12 @@ static ULONG delete_listen_address(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *pa
     if (!param->pAddress || param->AddrLength < sizeof(SOCKADDR_IN) ||
         (param->pAddress->sa_family == AF_INET6 && param->AddrLength < sizeof(SOCKADDR_IN6)))
         return ERROR_INVALID_PARAMETER;
+    /* TODO: http.sys listens on IPv4 only, so an IPv6 address would promise a server that does not exist */
+    if (add && param->pAddress->sa_family == AF_INET6)
+    {
+        FIXME("IPv6 addresses in the IP listen list are not supported.\n");
+        return ERROR_CALL_NOT_IMPLEMENTED;
+    }
     if ((ret = format_address(param->pAddress, FALSE, address, ARRAYSIZE(address))))
         return ret;
     if ((ret = open_config_key(NULL, KEY_QUERY_VALUE | KEY_SET_VALUE, TRUE, &key)))
@@ -294,7 +300,8 @@ static ULONG delete_listen_address(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *pa
     if ((ret = read_listen_list(key, &list, &size)))
         goto close;
 
-    if (!(new_list = calloc(1, size + sizeof(WCHAR))))
+    length = (wcslen(address) + 1) * sizeof(WCHAR);
+    if (!(new_list = calloc(1, size + length + sizeof(WCHAR))))
     {
         free(list);
         ret = ERROR_OUTOFMEMORY;
@@ -312,8 +319,14 @@ static ULONG delete_listen_address(const HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM *pa
         next += wcslen(next) + 1;
     }
 
-    if (!found)
-        ret = ERROR_FILE_NOT_FOUND;
+    if (add)
+    {
+        wcscpy(next, address);
+        next += wcslen(next) + 1;
+    }
+
+    if (found == add)
+        ret = add ? ERROR_ALREADY_EXISTS : ERROR_FILE_NOT_FOUND;
     else if (next == new_list)
         ret = RegDeleteValueW(key, LISTEN_VALUE);
     else
@@ -711,13 +724,8 @@ ULONG change_config_record(HTTP_SERVICE_CONFIG_ID type, const void *config, ULON
 
     if (type == HttpServiceConfigIPListenList)
     {
-        /* TODO: http.sys listens on every address, so a list would promise a limit that does not exist */
-        if (change == CONFIG_SET)
-        {
-            FIXME("The IP listen list is not supported.\n");
-            return ERROR_CALL_NOT_IMPLEMENTED;
-        }
-        return delete_listen_address(config);
+        /* http.sys reads the list when a port is opened. Ports that are open keep their addresses. */
+        return change_listen_list(config, change != CONFIG_DELETE);
     }
     if (type == HttpServiceConfigUrlAclInfo)
         return change == CONFIG_SET ? set_url_acl(config) : delete_url_acl(config);

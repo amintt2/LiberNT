@@ -32,20 +32,27 @@
 #define HTTP_ENTITY_BODY_SECONDS 120
 #define HTTP_MAX_FRAGMENT_BYTES (64 * 1024 * 1024)
 
+typedef struct _HTTP_LISTENER_SOCKET
+{
+    PWSK_SOCKET Socket;
+    PIRP CloseIrp;
+} HTTP_LISTENER_SOCKET, *PHTTP_LISTENER_SOCKET;
+
 typedef struct _HTTP_LISTENER
 {
     LIST_ENTRY Entry;
     LIST_ENTRY CallbackEntry;
     LIST_ENTRY PendingConnections;
     KSPIN_LOCK PendingConnectionLock;
-    PWSK_SOCKET Socket;
-    PIRP CloseIrp;
     USHORT Port;
     ULONG CallbackId;
     ULONG UrlCount;
     LONG RefCount;
     BOOLEAN Closing;
     BOOLEAN InCallbackList;
+    ULONG SocketCount;
+    ULONG SlotCount;
+    HTTP_LISTENER_SOCKET Sockets[ANYSIZE_ARRAY];
 } HTTP_LISTENER, *PHTTP_LISTENER;
 
 typedef enum _HTTP_URL_CATEGORY

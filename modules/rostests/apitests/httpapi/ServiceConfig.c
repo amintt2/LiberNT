@@ -16,6 +16,7 @@
 #include <http.h>
 
 #include <wine/test.h>
+#include <disposable.h>
 
 static WCHAR test_url[64], test_host[64];
 
@@ -215,12 +216,94 @@ static BOOL is_listed(ULONG address)
     return FALSE;
 }
 
+static ULONG count_listed(void)
+{
+    char DECLSPEC_ALIGN(8) buffer[4096];
+    HTTP_SERVICE_CONFIG_IP_LISTEN_QUERY *list = (HTTP_SERVICE_CONFIG_IP_LISTEN_QUERY *)buffer;
+    ULONG ret, length;
+
+    ret = HttpQueryServiceConfiguration(NULL, HttpServiceConfigIPListenList, NULL, 0, buffer, sizeof(buffer),
+                                        &length, NULL);
+    ok(ret == NO_ERROR, "got %lu\n", ret);
+    return ret ? ~0u : list->AddrCount;
+}
+
+static int connect_to(ULONG host, USHORT port)
+{
+    SOCKADDR_IN address;
+    int error;
+    SOCKET s;
+
+    s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET)
+        return WSAGetLastError();
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(host);
+    error = connect(s, (SOCKADDR *)&address, sizeof(address)) ? WSAGetLastError() : 0;
+    closesocket(s);
+    return error;
+}
+
+/* Opens a port and connects to both loopback addresses */
+static void check_listener(USHORT port, int first, int second)
+{
+    WCHAR url[64];
+    HANDLE queue;
+    ULONG ret;
+    int error;
+
+    ret = HttpCreateHttpHandle(&queue, 0);
+    ok(ret == NO_ERROR, "got %lu\n", ret);
+    if (ret)
+        return;
+    swprintf(url, ARRAYSIZE(url), L"http://+:%u/libernt-listen/", port);
+    ret = HttpAddUrl(queue, url, NULL);
+    ok(ret == NO_ERROR, "got %lu\n", ret);
+    if (!ret)
+    {
+        error = connect_to(0x7f000009, port);
+        ok(error == first, "127.0.0.9: got %d\n", error);
+        error = connect_to(INADDR_LOOPBACK, port);
+        ok(error == second, "127.0.0.1: got %d\n", error);
+        ret = HttpRemoveUrl(queue, url);
+        ok(ret == NO_ERROR, "got %lu\n", ret);
+    }
+    CloseHandle(queue);
+}
+
+/* Call only while 127.0.0.9 is the whole list */
+static void test_limited_listener(void)
+{
+    HTTPAPI_VERSION version = HTTPAPI_VERSION_1;
+    WSADATA data;
+    ULONG ret;
+
+    ret = HttpInitialize(version, HTTP_INITIALIZE_SERVER, NULL);
+    ok(ret == NO_ERROR, "got %lu\n", ret);
+    if (ret)
+        return;
+    ret = WSAStartup(MAKEWORD(2, 2), &data);
+    ok(!ret, "got %lu\n", ret);
+    if (!ret)
+    {
+        check_listener(59874, 0, WSAECONNREFUSED);
+        WSACleanup();
+    }
+    HttpTerminate(HTTP_INITIALIZE_SERVER, NULL);
+}
+
 static void test_listen_list(void)
 {
     HTTP_SERVICE_CONFIG_IP_LISTEN_PARAM param;
     SOCKADDR_IN address;
+    BOOL empty;
     ULONG ret;
 
+    /* While the address is listed, the HTTP servers of the machine cannot open a port on another one */
+    if (!IsDisposableMachine())
+        return;
     memset(&address, 0, sizeof(address));
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(0x7f000009);
@@ -232,14 +315,13 @@ static void test_listen_list(void)
         skip("the address is already listed\n");
         return;
     }
+    empty = count_listed() == 0;
     ret = HttpSetServiceConfiguration(NULL, HttpServiceConfigIPListenList, &param, sizeof(param), NULL);
     if (ret == ERROR_ACCESS_DENIED)
     {
         skip("no administrator rights\n");
         return;
     }
-    /* An address that is accepted must limit the server, which http.sys of LiberNT cannot do yet */
-    todo_if(ret == ERROR_CALL_NOT_IMPLEMENTED)
     ok(ret == NO_ERROR, "got %lu\n", ret);
     if (ret)
     {
@@ -249,6 +331,10 @@ static void test_listen_list(void)
     ok(is_listed(address.sin_addr.s_addr), "the address is not listed\n");
     ret = HttpSetServiceConfiguration(NULL, HttpServiceConfigIPListenList, &param, sizeof(param), NULL);
     ok(ret == ERROR_ALREADY_EXISTS, "got %lu\n", ret);
+    if (empty)
+        test_limited_listener();
+    else
+        skip("other addresses are listed\n");
     ret = HttpDeleteServiceConfiguration(NULL, HttpServiceConfigIPListenList, &param, sizeof(param), NULL);
     ok(ret == NO_ERROR, "got %lu\n", ret);
     ok(!is_listed(address.sin_addr.s_addr), "the address is still listed\n");
