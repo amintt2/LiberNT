@@ -1272,6 +1272,10 @@ static SECURITY_STATUS ntlm_CreateSignature(PNegoHelper helper, PSecBufferDesc p
 
     sig = pMessage->pBuffers[token_idx].pvBuffer;
 
+    /* The keys exist only when the authentication is complete */
+    if(helper->neg_flags & NTLMSSP_NEGOTIATE_SIGN && !helper->crypt.ntlm.a4i)
+        return SEC_E_INVALID_HANDLE;
+
     if(helper->neg_flags & NTLMSSP_NEGOTIATE_NTLM2 &&
             helper->neg_flags & NTLMSSP_NEGOTIATE_SIGN)
     {
@@ -1555,6 +1559,9 @@ SECURITY_STATUS SEC_ENTRY ntlm_EncryptMessage(PCtxtHandle phContext,
     if(!(helper->neg_flags & (NTLMSSP_NEGOTIATE_SIGN | NTLMSSP_NEGOTIATE_SEAL)))
         return SEC_E_UNSUPPORTED_FUNCTION;
 
+    if(!helper->crypt.ntlm.a4i)
+        return SEC_E_INVALID_HANDLE;
+
     if(helper->neg_flags & NTLMSSP_NEGOTIATE_NTLM2)
     { 
         ULONG save_flags = helper->neg_flags;
@@ -1629,6 +1636,9 @@ SECURITY_STATUS SEC_ENTRY ntlm_DecryptMessage(PCtxtHandle phContext,
 
     if(!(helper->neg_flags & (NTLMSSP_NEGOTIATE_SIGN | NTLMSSP_NEGOTIATE_SEAL)))
         return SEC_E_UNSUPPORTED_FUNCTION;
+
+    if(!helper->crypt.ntlm.a4i)
+        return SEC_E_INVALID_HANDLE;
 
     if(helper->neg_flags & NTLMSSP_NEGOTIATE_NTLM2)
     {

@@ -121,6 +121,7 @@ typedef struct _RpcConnection
   RPC_SYNTAX_IDENTIFIER ActiveInterface;
 #ifdef __LIBERNT__
   BOOL RequestTooLarge; /* the request just received, its data is gone */
+  BOOL LoginComplete; /* until then no packet is checked with the context, and no call runs */
   RpcContext *Contexts; /* set once by the bind, before the count */
   LONG ContextCount;
 #endif

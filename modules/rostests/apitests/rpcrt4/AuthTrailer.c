@@ -14,6 +14,7 @@
 #define PACKET_REQUEST 0
 #define PACKET_RESPONSE 2
 #define PACKET_FAULT 3
+#define PACKET_AUTH3 16
 #define HEADER_SIZE 16
 #define TRAILER_SIZE 8
 #define TEST_EXCEPTION 0xE0001234
@@ -35,7 +36,7 @@ typedef struct _RELAY
 
 static SOCKET Listener;
 static USHORT ServerPort;
-static volatile LONG Change, ChangeType, Changed, Executed, Show;
+static volatile LONG Change, ChangeType, Changed, Executed, Show, DropLogin;
 
 static void __RPC_STUB
 Echo(PRPC_MESSAGE Message)
@@ -134,6 +135,11 @@ RelayThread(PVOID Parameter)
             }
             else
                 trace("%s: type %u, flags %02x, %u bytes, auth_len %u\n", Relay->Name, Packet[2], Packet[3], Length, Auth);
+        }
+        if (DropLogin && Packet[2] == PACKET_AUTH3)
+        {
+            InterlockedIncrement(&Changed);
+            continue;
         }
         Length = ChangePacket(Packet, Length);
         if (send(Relay->To, (PCHAR)Packet, Length, 0) != Length)
@@ -263,6 +269,26 @@ TestChange(USHORT Port, ULONG Level, LONG Type, CHANGE Kind)
         ok(!Accepted, "level %lu, type %ld, %s: accepted, status %ld\n", Level, Type, Kinds[Kind], Status);
 }
 
+/* The last packet of the login does not arrive, so the server does not know who calls */
+static VOID
+TestUnfinishedLogin(USHORT Port, ULONG Level)
+{
+    LONG Before = Executed;
+    RPC_STATUS Status;
+
+    Changed = 0;
+    DropLogin = TRUE;
+    Status = Call(Port, Level, 0);
+    DropLogin = FALSE;
+    ok(Changed != 0, "level %lu: the login has no third packet\n", Level);
+    if (!Changed)
+        return;
+    ok(Status != RPC_S_OK, "level %lu, unfinished login: %ld\n", Level, Status);
+    ok(Executed == Before, "level %lu, unfinished login: the call ran\n", Level);
+    if (is_reactos())
+        ok(Status == ERROR_ACCESS_DENIED, "level %lu, unfinished login: %ld\n", Level, Status);
+}
+
 START_TEST(AuthTrailer)
 {
     static const LONG Types[] = { PACKET_REQUEST, PACKET_RESPONSE, PACKET_FAULT };
@@ -315,6 +341,7 @@ START_TEST(AuthTrailer)
         }
         Status = Call(Port, Level, 0);
         ok(Status == RPC_S_OK, "level %lu, afterwards: %ld\n", Level, Status);
+        TestUnfinishedLogin(Port, Level);
     }
 
     closesocket(Listener);

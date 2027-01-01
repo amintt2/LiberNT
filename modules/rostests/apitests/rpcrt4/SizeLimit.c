@@ -26,7 +26,31 @@ Count(PRPC_MESSAGE Message)
         *(PULONG)Message->Buffer = Length;
 }
 
-static RPC_DISPATCH_FUNCTION Functions[] = { Count };
+/* Whether the login says who the client is. Without credentials of the network it is anonymous. */
+static void __RPC_STUB
+Identify(PRPC_MESSAGE Message)
+{
+    union { TOKEN_USER User; BYTE Space[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } Client;
+    ULONG Known = FALSE;
+    HANDLE Token;
+    DWORD Size;
+
+    if (RpcImpersonateClient(NULL) == RPC_S_OK)
+    {
+        if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token))
+        {
+            Known = GetTokenInformation(Token, TokenUser, &Client, sizeof(Client), &Size) &&
+                    !IsWellKnownSid(Client.User.User.Sid, WinAnonymousSid);
+            CloseHandle(Token);
+        }
+        RpcRevertToSelf();
+    }
+    Message->BufferLength = sizeof(Known);
+    if (I_RpcGetBuffer(Message) == RPC_S_OK)
+        *(PULONG)Message->Buffer = Known;
+}
+
+static RPC_DISPATCH_FUNCTION Functions[] = { Count, Identify };
 static RPC_DISPATCH_TABLE DispatchTable = { ARRAYSIZE(Functions), Functions, 0 };
 
 #define INTERFACE_ID(Number) { { 0xd3475a10 + Number, 0x58be, 0x4c06, { 0x9d, 0x72, 0x10, 0xe8, 0x3b, 0xf5, 0x6a, 0xc1 } }, { 1, 0 } }
@@ -69,6 +93,33 @@ Call(RPC_BINDING_HANDLE Binding, ULONG Interface, ULONG Size)
         I_RpcFreeBuffer(&Message);
     }
     return Status;
+}
+
+static BOOL
+IsKnown(RPC_BINDING_HANDLE Binding)
+{
+    RPC_MESSAGE Message = { 0 };
+    RPC_STATUS Status;
+    BOOL Known = FALSE;
+
+    Message.Handle = Binding;
+    Message.DataRepresentation = 0x10;
+    Message.BufferLength = 8;
+    Message.ProcNum = 1;
+    Message.RpcInterfaceInformation = &Clients[NoneGiven];
+    Status = I_RpcGetBuffer(&Message);
+    if (Status == RPC_S_OK)
+    {
+        memset(Message.Buffer, 0, 8);
+        Status = I_RpcSendReceive(&Message);
+    }
+    ok(Status == RPC_S_OK, "who is the client: %ld\n", Status);
+    if (Status == RPC_S_OK)
+    {
+        Known = Message.BufferLength >= sizeof(ULONG) && *(PULONG)Message.Buffer;
+        I_RpcFreeBuffer(&Message);
+    }
+    return Known;
 }
 
 static RPC_BINDING_HANDLE
@@ -120,6 +171,12 @@ TestClient(PCSTR Protocol, PCSTR Address, PCSTR Endpoint, BOOL Login, ULONG Limi
     if (!Binding)
         return;
     winetest_push_context("%s, login %d", Protocol, Login);
+
+    if (Login && !IsKnown(Binding))
+    {
+        trace("the login is anonymous, the default limit applies\n");
+        Default = TRUE;
+    }
 
     TestBoundary(Binding, Limited, SMALL_LIMIT, Limit);
     TestBoundary(Binding, Fragmented, FRAGMENTED_LIMIT, Limit);

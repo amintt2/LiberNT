@@ -333,12 +333,12 @@ RPC_STATUS RPCRT4_GetSizeLimit(RpcConnection *conn, const RpcPktHdr *hdr, ULONG 
   return status;
 }
 
-static RPC_STATUS send_too_large(RpcConnection *conn, const RpcPktRequestHdr *hdr)
+static RPC_STATUS send_access_denied(RpcConnection *conn, const RpcPktRequestHdr *hdr)
 {
   RpcPktHdr *response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION, RPC_S_ACCESS_DENIED);
   RPC_STATUS status;
 
-  WARN("request for context %u on connection %p is too large\n", hdr->context_id, conn);
+  WARN("request for context %u on connection %p is too large or comes before the login\n", hdr->context_id, conn);
   if (!response)
     return RPC_S_OUT_OF_RESOURCES;
   set_answer_context(response, hdr->context_id);
@@ -906,9 +906,15 @@ static RPC_STATUS process_auth3_packet(RpcConnection *conn,
                                              auth_length, NULL, NULL);
     }
 
+#ifdef __LIBERNT__
+    /* The client expects no response to this message. Without a complete login its requests get a fault. */
+    if (status != RPC_S_OK)
+        WARN("login on connection %p failed with error %lu\n", conn, status);
+#else
     /* FIXME: client doesn't expect a response to this message so must store
      * status in connection so that fault packet can be returned when next
      * packet is received */
+#endif
 
     return RPC_S_OK;
 }
@@ -1053,8 +1059,8 @@ static DWORD CALLBACK RPCRT4_io_thread(LPVOID the_arg)
       TRACE("got request packet\n");
 
 #ifdef __LIBERNT__
-      if (conn->RequestTooLarge) {
-        status = send_too_large(conn, &hdr->request);
+      if (conn->RequestTooLarge || RPCRT4_IsLoginPending(conn)) {
+        status = send_access_denied(conn, &hdr->request);
         break;
       }
 #endif
