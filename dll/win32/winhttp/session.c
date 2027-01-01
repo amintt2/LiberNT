@@ -2110,13 +2110,20 @@ static WCHAR *detect_autoproxyconfig_url_dns(void)
     return ret;
 }
 
+#ifdef __LIBERNT__
+static SRWLOCK apc_cache_lock = SRWLOCK_INIT;
+static BOOL dhcp_cache_valid, dns_cache_valid;
+#endif
+
 /***********************************************************************
  *          WinHttpDetectAutoProxyConfigUrl (winhttp.@)
  */
 BOOL WINAPI WinHttpDetectAutoProxyConfigUrl( DWORD flags, WCHAR **url )
 {
+#ifndef __LIBERNT__
     static SRWLOCK apc_cache_lock = SRWLOCK_INIT;
     static BOOL dhcp_cache_valid, dns_cache_valid;
+#endif
     static WCHAR *dhcp_apc_url, *dns_apc_url;
     static HANDLE notifyaddr_handle = INVALID_HANDLE_VALUE;
     static OVERLAPPED notifyaddr_ol;
@@ -2579,7 +2586,13 @@ BOOL WINAPI InternetGetProxyInfo(LPCSTR, DWORD, LPSTR, DWORD, LPSTR *, LPDWORD);
 BOOL WINAPI InternetInitializeAutoProxyDll(DWORD, LPSTR, LPSTR, void *, struct AUTO_PROXY_SCRIPT_BUFFER *);
 
 #define MAX_SCHEME_LENGTH 32
+#ifdef __LIBERNT__
+static SRWLOCK script_lock = SRWLOCK_INIT;
+
+static BOOL run_script( char *script, DWORD size, const WCHAR *url, char **text, DWORD flags )
+#else
 static BOOL run_script( char *script, DWORD size, const WCHAR *url, WINHTTP_PROXY_INFO *info, DWORD flags )
+#endif
 {
     WCHAR scheme[MAX_SCHEME_LENGTH + 1], buf[MAX_HOST_NAME_LENGTH + 1], *hostname;
     BOOL ret;
@@ -2630,14 +2643,23 @@ static BOOL run_script( char *script, DWORD size, const WCHAR *url, WINHTTP_PROX
     buffer.lpszScriptBuffer = script;
     buffer.dwScriptBufferSize = size;
 
+#ifdef __LIBERNT__
+    AcquireSRWLockExclusive( &script_lock );
+#endif
     if (!InternetInitializeAutoProxyDll( 0, NULL, NULL, NULL, &buffer ))
     {
+#ifdef __LIBERNT__
+        ReleaseSRWLockExclusive( &script_lock );
+#endif
         free( urlA );
         return FALSE;
     }
 
     if ((ret = InternetGetProxyInfo( urlA, strlen(urlA), hostnameA, len_hostname, &result, &len )))
     {
+#ifdef __LIBERNT__
+        *text = result;
+#else
         ret = parse_script_result( result, info );
 #ifdef __LIBERNT__
         GlobalFree( result );
@@ -2648,8 +2670,42 @@ static BOOL run_script( char *script, DWORD size, const WCHAR *url, WINHTTP_PROX
 
     free( urlA );
     InternetDeInitializeAutoProxyDll( NULL, 0 );
+#ifdef __LIBERNT__
+    ReleaseSRWLockExclusive( &script_lock );
+#endif
     return ret;
 }
+
+#ifdef __LIBERNT__
+DWORD run_proxy_script( const WCHAR *script_url, const WCHAR *url, DWORD flags, char **text )
+{
+    DWORD size, ret = ERROR_SUCCESS;
+    char *script;
+
+    SetLastError( ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT );
+    if (!(script = download_script( script_url, &size ))) return GetLastError();
+    if (!run_script( script, size, url, text, flags )) ret = ERROR_WINHTTP_BAD_AUTO_PROXY_SCRIPT;
+    free( script );
+    return ret;
+}
+
+void reset_proxy_script_cache( BOOL detection, BOOL script )
+{
+    if (detection)
+    {
+        AcquireSRWLockExclusive( &apc_cache_lock );
+        dhcp_cache_valid = dns_cache_valid = FALSE;
+        ReleaseSRWLockExclusive( &apc_cache_lock );
+    }
+    if (script)
+    {
+        AcquireSRWLockExclusive( &cache_lock );
+        free( cached_url );
+        cached_url = NULL;
+        ReleaseSRWLockExclusive( &cache_lock );
+    }
+}
+#endif
 
 /***********************************************************************
  *          WinHttpGetProxyForUrl (winhttp.@)
@@ -2698,7 +2754,17 @@ BOOL WINAPI WinHttpGetProxyForUrl( HINTERNET hsession, LPCWSTR url, WINHTTP_AUTO
 
     if (script)
     {
+#ifdef __LIBERNT__
+        char *text;
+
+        if ((ret = run_script( script, size, url, &text, options->dwFlags )))
+        {
+            ret = parse_script_result( text, info );
+            free( text );
+        }
+#else
         ret = run_script( script, size, url, info, options->dwFlags );
+#endif
         free( script );
     }
     else if (options->dwFlags & WINHTTP_AUTOPROXY_ALLOW_STATIC)
@@ -2818,6 +2884,7 @@ BOOL WINAPI WinHttpSetDefaultProxyConfiguration( WINHTTP_PROXY_INFO *info )
     return ret;
 }
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *          WinHttpCreateProxyResolver (winhttp.@)
  */
@@ -2918,6 +2985,7 @@ DWORD WINAPI WinHttpResetAutoProxy( HINTERNET hsession, DWORD flags )
     FIXME( "%p, %#lx\n", hsession, flags );
     return ERROR_WINHTTP_AUTO_PROXY_SERVICE_ERROR;
 }
+#endif
 
 DWORD WINAPI WinHttpWriteProxySettings( HINTERNET hsession, BOOL force, WINHTTP_PROXY_SETTINGS *settings )
 {
