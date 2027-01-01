@@ -448,17 +448,22 @@ RcCopyData(_Inout_ PRC_TRANSFER Transfer, _In_ BOOL Sparse, _In_ ULONGLONG Offse
     return Error;
 }
 
+/* Not emptied first: written onto itself through another name, a stream stays as it is */
 static DWORD
 RcCopyStream(_In_ PCWSTR Source, _In_ PCWSTR Dest, _In_ PCWSTR Name, _In_ DWORD Flags)
 {
     PWSTR SourcePath = RcFormat(L"%s%s", Source, Name), DestPath = RcFormat(L"%s%s", Dest, Name);
     RC_TRANSFER Transfer = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE, Dest };
+    FILE_END_OF_FILE_INFO EndOfFile;
     DWORD Error;
 
     Transfer.Source = CreateFileW(SourcePath, GENERIC_READ, RC_SHARE_ALL, NULL, OPEN_EXISTING, Flags, NULL);
     if (Transfer.Source != INVALID_HANDLE_VALUE)
-        Transfer.Dest = CreateFileW(DestPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, Flags, NULL);
+        Transfer.Dest = CreateFileW(DestPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, Flags, NULL);
     Error = Transfer.Dest == INVALID_HANDLE_VALUE ? GetLastError() : RcCopyData(&Transfer, FALSE, 0);
+    EndOfFile.EndOfFile.QuadPart = Transfer.Size;
+    if (!Error && !SetFileInformationByHandle(Transfer.Dest, FileEndOfFileInfo, &EndOfFile, sizeof(EndOfFile)))
+        Error = GetLastError();
     if (Error == ERROR_INVALID_NAME)
         Error = ERROR_SUCCESS;
     if (Transfer.Source != INVALID_HANDLE_VALUE)

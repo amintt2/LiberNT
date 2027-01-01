@@ -1600,6 +1600,23 @@ TestReplaceFile(ULONG Denied)
     DeleteLinks(Path);
 }
 
+static BOOL
+WriteStream(PCSTR Name, PCSTR Text)
+{
+    WCHAR Path[MAX_PATH];
+    HANDLE File;
+    DWORD Size;
+    BOOL Result;
+
+    RootPath(Path, Name);
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Result = WriteFile(File, Text, (DWORD)strlen(Text), &Size, NULL);
+    CloseHandle(File);
+    return Result;
+}
+
 static VOID
 HideIds(PCWSTR Level)
 {
@@ -1629,16 +1646,19 @@ TestAliasWithoutIds(VOID)
     {
         for (Level = 0; Level < ARRAYSIZE(Levels); ++Level)
         {
-            BOOL Move = Index != 0, Late = Level == 1;
+            BOOL Move = Index != 0, Late = Level == 1, Stream;
 
             ClearRoot();
             CreateTree("kept", "a=2020:a");
             CreateTree("s", "own=2020:own; ro=2020:ro:r");
             if (!MakeLink(L"/c mklink /j s\\link kept", "s\\link") || !MakeLink(L"/c mklink /j d s", "d"))
                 return;
+            Stream = WriteStream("s:more", "stream");
             HideIds(Levels[Level]);
             Result = RunCopy(Arguments[Index]);
             HideIds(NULL);
+            if (Stream)
+                ok(Holds("s:more", "stream"), "%ls, %ls: the stream of the folder is gone\n", Arguments[Index], Levels[Level]);
             if (Move || !Late)
                 ok((Result & 24) == 8, "%ls, %ls: returned %ld\n", Arguments[Index], Levels[Level], Result);
             ok(Holds("s\\own", "own") && Holds("s\\ro", "ro"), "%ls, %ls: a file is gone\n", Arguments[Index], Levels[Level]);
@@ -1702,12 +1722,14 @@ TestReplaceWithoutIds(BOOL Locked)
     HANDLE Lock = INVALID_HANDLE_VALUE;
     DWORD Result;
     ULONG Index;
+    BOOL Stream;
 
     for (Index = 0; Index < ARRAYSIZE(Arguments); ++Index)
     {
         ClearRoot();
         CreateTree("s", "a=2021:longer; b=2021:b; empty=2021; new=2021:new");
         CreateTree("d", "a=2019:old; b=2019:older:rh; empty=2019:full");
+        Stream = WriteStream("s:more", "new") && WriteStream("d:more", "older");
         if (Locked)
             Lock = KeepFile("d\\a");
         HideIds(L"2");
@@ -1717,6 +1739,8 @@ TestReplaceWithoutIds(BOOL Locked)
             CloseHandle(Lock);
         ok(Result == (Locked ? 9 : 1), "%ls, locked %d: returned %ld\n", Arguments[Index], Locked, Result);
         ok(Holds("d\\a", Locked ? "old" : "longer"), "%ls, locked %d: a is wrong\n", Arguments[Index], Locked);
+        if (Stream)
+            ok(Holds("d:more", "new"), "%ls, locked %d: the stream of the folder is wrong\n", Arguments[Index], Locked);
         ok(Holds("d\\b", "b") && Holds("d\\empty", "") && Holds("d\\new", "new"), "%ls, locked %d: a copy is wrong\n", Arguments[Index], Locked);
         ok(IsThere("s\\a", FALSE) == (!Index || Locked), "%ls, locked %d: the source of a is wrong\n", Arguments[Index], Locked);
         ok(IsThere("s\\b", FALSE) == !Index && IsThere("s\\new", FALSE) == !Index, "%ls, locked %d: a source is wrong\n", Arguments[Index], Locked);
