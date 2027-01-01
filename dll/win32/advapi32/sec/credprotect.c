@@ -551,9 +551,9 @@ CredReadDomainCredentialsW(PCREDENTIAL_TARGET_INFORMATIONW TargetInfo,
         return FALSE;
     }
     /* TODO: Keep the target for CredGetTargetInfo when CRED_CACHE_TARGET_INFORMATION is set */
-    if (Flags & ~CRED_CACHE_TARGET_INFORMATION)
+    if (Flags != 0)
     {
-        SetLastError(ERROR_INVALID_FLAGS);
+        SetLastError(Flags == CRED_CACHE_TARGET_INFORMATION ? ERROR_NOT_SUPPORTED : ERROR_INVALID_FLAGS);
         return FALSE;
     }
 

@@ -160,33 +160,35 @@ static void ExpectUser(PCREDENTIAL_TARGET_INFORMATIONW Info, PCWSTR User)
     CredFree(Credentials);
 }
 
+static BOOL IsFreeTarget(PCWSTR Target)
+{
+    PCREDENTIALW Credential;
+    BOOL Found;
+
+    SetLastError(0xdeadbeef);
+    Found = CredReadW(Target, CRED_TYPE_DOMAIN_PASSWORD, 0, &Credential);
+    if (Found)
+        CredFree(Credential);
+    ok(!Found && GetLastError() == ERROR_NOT_FOUND, "%ls: %d, %lu\n", Target, Found, GetLastError());
+    return !Found && GetLastError() == ERROR_NOT_FOUND;
+}
+
 static void TestCredentials(void)
 {
-    static WCHAR Server[] = L"host.liberntapitest.example", Other[] = L"other.liberntapitest.example";
-    static WCHAR Outside[] = L"host.liberntoutside.example";
-    static WCHAR Wildcard[] = L"*.liberntapitest.example", First[] = L"dom\\first", Second[] = L"dom\\second";
-    CREDENTIAL_TARGET_INFORMATIONW Info = {0};
+    static WCHAR First[] = L"dom\\first", Second[] = L"dom\\second";
+    WCHAR Domain[48], Server[64], Other[64], Outside[64], Wildcard[64];
+    CREDENTIAL_TARGET_INFORMATIONW Info = {0}, *Cached;
     DWORD Certificate = CRED_TYPE_DOMAIN_CERTIFICATE, Count;
     PCREDENTIALW *Credentials;
+    BOOL Result;
 
-    if (!Store(Wildcard, First))
-    {
-        skip("No credential set: %lu\n", GetLastError());
-        return;
-    }
-    Info.DnsServerName = Server;
-    ExpectUser(&Info, First);
-    ok(Store(Server, Second), "CredWriteW: %lu\n", GetLastError());
-    ExpectUser(&Info, Second);
-    Info.CredTypeCount = 1;
-    Info.CredTypes = &Certificate;
-    ExpectUser(&Info, NULL);
-    Info.CredTypeCount = 0;
-    Info.DnsServerName = Other;
-    ExpectUser(&Info, First);
+    swprintf(Domain, _countof(Domain), L"lnt%08lx%08lx", GetCurrentProcessId(), GetTickCount());
+    swprintf(Server, _countof(Server), L"host.%ls.invalid", Domain);
+    swprintf(Other, _countof(Other), L"other.%ls.invalid", Domain);
+    swprintf(Outside, _countof(Outside), L"host.%lsx.invalid", Domain);
+    swprintf(Wildcard, _countof(Wildcard), L"*.%ls.invalid", Domain);
+
     Info.DnsServerName = Outside;
-    ExpectUser(&Info, NULL);
-
     SetLastError(0xdeadbeef);
     ok(!CredReadDomainCredentialsW(&Info, 0x80, &Count, &Credentials) && GetLastError() == ERROR_INVALID_FLAGS,
        "Flags: %lu\n", GetLastError());
@@ -195,8 +197,53 @@ static void TestCredentials(void)
     ok(!CredReadDomainCredentialsW(&Info, 0, &Count, &Credentials) && GetLastError() == ERROR_INVALID_PARAMETER,
        "No name: %lu\n", GetLastError());
 
+    if (!IsFreeTarget(Wildcard) || !IsFreeTarget(Server))
+        return;
+    if (!Store(Wildcard, First))
+    {
+        skip("No credential set: %lu\n", GetLastError());
+        return;
+    }
+    Info.DnsServerName = Server;
+    ExpectUser(&Info, First);
+    Result = Store(Server, Second);
+    ok(Result, "CredWriteW: %lu\n", GetLastError());
+    if (Result)
+    {
+        ExpectUser(&Info, Second);
+        Info.CredTypeCount = 1;
+        Info.CredTypes = &Certificate;
+        ExpectUser(&Info, NULL);
+        Info.CredTypeCount = 0;
+    }
+
+    Info.TargetName = Server;
+    SetLastError(0xdeadbeef);
+    if (CredReadDomainCredentialsW(&Info, CRED_CACHE_TARGET_INFORMATION, &Count, &Credentials))
+    {
+        CredFree(Credentials);
+        Cached = NULL;
+        ok(CredGetTargetInfoW(Server, 0, &Cached) && Cached != NULL, "The target was not kept: %lu\n", GetLastError());
+        if (Cached != NULL)
+        {
+            ok(Cached->DnsServerName != NULL && !_wcsicmp(Cached->DnsServerName, Server), "Another target was kept\n");
+            CredFree(Cached);
+        }
+    }
+    else
+    {
+        ok(is_reactos() && GetLastError() == ERROR_NOT_SUPPORTED, "Keep the target: %lu\n", GetLastError());
+    }
+    Info.TargetName = NULL;
+
+    Info.DnsServerName = Other;
+    ExpectUser(&Info, First);
+    Info.DnsServerName = Outside;
+    ExpectUser(&Info, NULL);
+
     ok(CredDeleteW(Wildcard, CRED_TYPE_DOMAIN_PASSWORD, 0), "CredDeleteW: %lu\n", GetLastError());
-    ok(CredDeleteW(Server, CRED_TYPE_DOMAIN_PASSWORD, 0), "CredDeleteW: %lu\n", GetLastError());
+    if (Result)
+        ok(CredDeleteW(Server, CRED_TYPE_DOMAIN_PASSWORD, 0), "CredDeleteW: %lu\n", GetLastError());
 }
 
 static void TestTrustedDomain(void)
@@ -238,6 +285,13 @@ static void TestOperation(void)
         ok(Start(&Parameters), "OperationStart: %lu\n", GetLastError());
         ok(End(&EndParameters), "OperationEnd: %lu\n", GetLastError());
     }
+    Parameters.Flags = 0x80;
+    EndParameters.Flags = 0x80;
+    SetLastError(0xdeadbeef);
+    ok(!Start(&Parameters) && GetLastError() != 0xdeadbeef, "OperationStart accepts an unknown flag\n");
+    SetLastError(0xdeadbeef);
+    ok(!End(&EndParameters) && GetLastError() != 0xdeadbeef, "OperationEnd accepts an unknown flag\n");
+    Parameters.Flags = EndParameters.Flags = 0;
     Parameters.Version = EndParameters.Version = OPERATION_API_VERSION + 100;
     ok(!Start(&Parameters), "OperationStart accepts a wrong version\n");
     ok(!End(&EndParameters), "OperationEnd accepts a wrong version\n");

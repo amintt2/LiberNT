@@ -71,81 +71,133 @@ static BOOL SameDirectory(PCWSTR First, PCWSTR Second)
     return _wcsnicmp(First, Second, Length) == 0 && (First[Length] == 0 || wcscmp(First + Length, L"\\") == 0);
 }
 
-static void TestFiles(void)
+static BOOL MakeFile(PCWSTR Name)
 {
-    WCHAR Temp[MAX_PATH], Top[MAX_PATH], Middle[MAX_PATH], File[MAX_PATH], Ancestor[MAX_PATH];
+    HANDLE Handle = CreateFileW(Name, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+
+    ok(Handle != INVALID_HANDLE_VALUE, "CreateFileW: %lu\n", GetLastError());
+    if (Handle == INVALID_HANDLE_VALUE)
+        return FALSE;
+    CloseHandle(Handle);
+    return TRUE;
+}
+
+static BOOL MakeDirectory(PCWSTR Name, PCWSTR Security)
+{
     SECURITY_ATTRIBUTES Attributes;
-    HANDLE Handle;
+    BOOL Made;
+
+    if (Security != NULL && !MakeAttributes(Security, &Attributes))
+    {
+        ok(FALSE, "%ls: %lu\n", Security, GetLastError());
+        return FALSE;
+    }
+    Made = CreateDirectoryW(Name, Security != NULL ? &Attributes : NULL);
+    ok(Made, "CreateDirectoryW: %lu\n", GetLastError());
+    if (Security != NULL)
+        LocalFree(Attributes.lpSecurityDescriptor);
+    return Made;
+}
+
+static void TestExplicitFolder(PCWSTR Top, PCWSTR Middle, PCWSTR File)
+{
+    WCHAR Ancestor[MAX_PATH];
     LONG Gap;
 
-    GetTempPathW(_countof(Temp), Temp);
-    GetLongPathNameW(Temp, Temp, _countof(Temp));
-    _snwprintf(Top, _countof(Top), L"%sInherit%lu", Temp, GetCurrentProcessId());
-    _snwprintf(Middle, _countof(Middle), L"%s\\middle", Top);
-    _snwprintf(File, _countof(File), L"%s\\file.txt", Middle);
-
-    if (!MakeAttributes(L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;WD)", &Attributes))
+    if (!MakeDirectory(Middle, L"D:AI(A;OICI;FR;;;AU)(A;CI;FR;;;NU)"))
         return;
-    ok(CreateDirectoryW(Top, &Attributes), "CreateDirectoryW: %lu\n", GetLastError());
-    LocalFree(Attributes.lpSecurityDescriptor);
-    if (!MakeAttributes(L"D:AI(A;OICI;FR;;;AU)(A;CI;FR;;;NU)", &Attributes))
-        return;
-    ok(CreateDirectoryW(Middle, &Attributes), "CreateDirectoryW: %lu\n", GetLastError());
-    LocalFree(Attributes.lpSecurityDescriptor);
-    Handle = CreateFileW(File, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
-    ok(Handle != INVALID_HANDLE_VALUE, "CreateFileW: %lu\n", GetLastError());
-    CloseHandle(Handle);
-
-    Gap = FindGap(File, SE_FILE_OBJECT, FALSE, WinAuthenticatedUserSid, Ancestor);
-    ok(Gap == 1 && SameDirectory(Ancestor, Middle), "Parent: %ld, %ls\n", Gap, Ancestor);
-    Gap = FindGap(File, SE_FILE_OBJECT, FALSE, WinNetworkSid, Ancestor);
-    ok(Gap == -100, "A container entry reached the file: %ld\n", Gap);
+    if (MakeFile(File))
+    {
+        Gap = FindGap(File, SE_FILE_OBJECT, FALSE, WinAuthenticatedUserSid, Ancestor);
+        ok(Gap == 1 && SameDirectory(Ancestor, Middle), "Parent: %ld, %ls\n", Gap, Ancestor);
+        Gap = FindGap(File, SE_FILE_OBJECT, FALSE, WinNetworkSid, Ancestor);
+        ok(Gap == -100, "A container entry reached the file: %ld\n", Gap);
+        ok(DeleteFileW(File), "DeleteFileW: %lu\n", GetLastError());
+    }
     Gap = FindGap(Middle, SE_FILE_OBJECT, TRUE, WinAuthenticatedUserSid, Ancestor);
     ok(Gap == 0 && *Ancestor == 0, "Explicit: %ld, %ls\n", Gap, Ancestor);
     Gap = FindGap(Top, SE_FILE_OBJECT, TRUE, WinWorldSid, Ancestor);
     ok(Gap == 0 && *Ancestor == 0, "Protected: %ld, %ls\n", Gap, Ancestor);
-
-    ok(DeleteFileW(File), "DeleteFileW: %lu\n", GetLastError());
     ok(RemoveDirectoryW(Middle), "RemoveDirectoryW: %lu\n", GetLastError());
-    ok(CreateDirectoryW(Middle, NULL), "CreateDirectoryW: %lu\n", GetLastError());
-    Handle = CreateFileW(File, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
-    ok(Handle != INVALID_HANDLE_VALUE, "CreateFileW: %lu\n", GetLastError());
-    CloseHandle(Handle);
+}
+
+static void TestInheritingFolder(PCWSTR Top, PCWSTR Middle, PCWSTR File)
+{
+    WCHAR Ancestor[MAX_PATH];
+    LONG Gap;
+
+    if (!MakeDirectory(Middle, NULL))
+        return;
     Gap = FindGap(Middle, SE_FILE_OBJECT, TRUE, WinWorldSid, Ancestor);
     ok(Gap == 1 && SameDirectory(Ancestor, Top), "Directory: %ld, %ls\n", Gap, Ancestor);
-    Gap = FindGap(File, SE_FILE_OBJECT, FALSE, WinWorldSid, Ancestor);
-    ok(Gap == 2 && SameDirectory(Ancestor, Top), "Grandparent: %ld, %ls\n", Gap, Ancestor);
+    if (MakeFile(File))
+    {
+        Gap = FindGap(File, SE_FILE_OBJECT, FALSE, WinWorldSid, Ancestor);
+        ok(Gap == 2 && SameDirectory(Ancestor, Top), "Grandparent: %ld, %ls\n", Gap, Ancestor);
+        ok(DeleteFileW(File), "DeleteFileW: %lu\n", GetLastError());
+    }
+    ok(RemoveDirectoryW(Middle), "RemoveDirectoryW: %lu\n", GetLastError());
+}
 
-    DeleteFileW(File);
-    RemoveDirectoryW(Middle);
+static void TestFiles(void)
+{
+    WCHAR Temp[MAX_PATH], Top[MAX_PATH], Middle[MAX_PATH], File[MAX_PATH];
+
+    GetTempPathW(_countof(Temp), Temp);
+    GetLongPathNameW(Temp, Temp, _countof(Temp));
+    _snwprintf(Top, _countof(Top), L"%sInherit%08lx%08lx", Temp, GetCurrentProcessId(), GetTickCount());
+    _snwprintf(Middle, _countof(Middle), L"%s\\middle", Top);
+    _snwprintf(File, _countof(File), L"%s\\file.txt", Middle);
+
+    if (!MakeDirectory(Top, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;WD)"))
+        return;
+    TestExplicitFolder(Top, Middle, File);
+    TestInheritingFolder(Top, Middle, File);
     ok(RemoveDirectoryW(Top), "RemoveDirectoryW: %lu\n", GetLastError());
 }
 
 static void TestKeys(void)
 {
-    static const WCHAR Path[] = L"Software\\LiberNTInherit";
+    WCHAR Path[64], Name[96], ChildName[96], Ancestor[MAX_PATH];
     SECURITY_ATTRIBUTES Attributes;
-    WCHAR Ancestor[MAX_PATH];
+    DWORD Disposition = 0, Error;
     HKEY Key, Child;
     LONG Gap;
 
+    _snwprintf(Path, _countof(Path), L"Software\\LiberNTInherit%08lx%08lx", GetCurrentProcessId(), GetTickCount());
+    _snwprintf(Name, _countof(Name), L"CURRENT_USER\\%s", Path);
+    _snwprintf(ChildName, _countof(ChildName), L"%s\\a\\b", Name);
     if (!MakeAttributes(L"D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KA;;;WD)", &Attributes))
+    {
+        ok(FALSE, "No descriptor: %lu\n", GetLastError());
         return;
-    ok(RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_ALL_ACCESS, &Attributes, &Key, NULL) == ERROR_SUCCESS,
-       "No key\n");
+    }
+    Error = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_ALL_ACCESS, &Attributes, &Key, &Disposition);
     LocalFree(Attributes.lpSecurityDescriptor);
-    ok(RegCreateKeyExW(Key, L"a\\b", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Child, NULL) == ERROR_SUCCESS, "No child\n");
-    RegCloseKey(Child);
-
-    Gap = FindGap(L"CURRENT_USER\\Software\\LiberNTInherit\\a\\b", SE_REGISTRY_KEY, TRUE, WinWorldSid, Ancestor);
-    ok(Gap == 2 && !_wcsicmp(Ancestor, L"CURRENT_USER\\Software\\LiberNTInherit"), "Key: %ld, %ls\n", Gap, Ancestor);
-    Gap = FindGap(L"CURRENT_USER\\Software\\LiberNTInherit", SE_REGISTRY_KEY, TRUE, WinWorldSid, Ancestor);
+    ok(Error == ERROR_SUCCESS, "No key: %lu\n", Error);
+    if (Error != ERROR_SUCCESS)
+        return;
+    ok(Disposition == REG_CREATED_NEW_KEY, "%ls exists\n", Path);
+    if (Disposition != REG_CREATED_NEW_KEY)
+    {
+        RegCloseKey(Key);
+        return;
+    }
+    Error = RegCreateKeyExW(Key, L"a\\b", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Child, NULL);
+    ok(Error == ERROR_SUCCESS, "No child: %lu\n", Error);
+    if (Error == ERROR_SUCCESS)
+    {
+        RegCloseKey(Child);
+        Gap = FindGap(ChildName, SE_REGISTRY_KEY, TRUE, WinWorldSid, Ancestor);
+        ok(Gap == 2 && !_wcsicmp(Ancestor, Name), "Key: %ld, %ls\n", Gap, Ancestor);
+    }
+    Gap = FindGap(Name, SE_REGISTRY_KEY, TRUE, WinWorldSid, Ancestor);
     ok(Gap == 0, "Explicit key: %ld\n", Gap);
 
     RegDeleteKeyW(Key, L"a\\b");
     RegDeleteKeyW(Key, L"a");
     RegCloseKey(Key);
-    RegDeleteKeyW(HKEY_CURRENT_USER, Path);
+    ok(RegDeleteKeyW(HKEY_CURRENT_USER, Path) == ERROR_SUCCESS, "%ls stays\n", Path);
 }
 
 static void TestParameters(void)

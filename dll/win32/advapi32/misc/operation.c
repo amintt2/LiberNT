@@ -7,7 +7,10 @@
 
 #include <advapi32.h>
 
-/* TODO: Record the file accesses of the operation, there is no prefetcher yet */
+/*
+ * TODO: Record the file accesses of the operation, there is no prefetcher yet.
+ * The call is only a hint, and its documented result is TRUE for all valid parameters.
+ */
 BOOL
 WINAPI
 OperationStart(
