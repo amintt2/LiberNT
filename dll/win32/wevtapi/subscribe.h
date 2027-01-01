@@ -27,5 +27,18 @@ DWORD
 CheckSession(
     _In_opt_ EVT_HANDLE Session);
 
-LONG
-GetSessionCancels(VOID);
+typedef struct _OPERATION
+{
+    struct channel_handle *Session;
+    CANCEL_POINT Cancel;
+} OPERATION, *POPERATION;
+
+/* A session that is cancelled in between ends the operation; without a session the default one counts */
+DWORD
+BeginOperation(
+    _In_opt_ EVT_HANDLE Session,
+    _Out_ POPERATION Operation);
+
+VOID
+EndOperation(
+    _Inout_ POPERATION Operation);

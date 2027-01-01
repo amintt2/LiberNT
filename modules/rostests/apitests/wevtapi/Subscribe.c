@@ -8,13 +8,15 @@
 #include <apitest.h>
 #include <stdio.h>
 #include <winbase.h>
+#include <winreg.h>
 #include <winevt.h>
+#include <disposable.h>
 
 #define WAIT_TIME 15000
 #define QUIET_TIME 1500
 
 static HANDLE Source, Delivered;
-static WCHAR Query[128];
+static WCHAR Query[128], LogName[64], SourceName[64], LogKey[128];
 static ULONG Marker;
 static volatile LONG Events, Errors, LastId;
 static EVT_HANDLE CloseInCallback;
@@ -44,6 +46,17 @@ static DWORD WINAPI Deliver(EVT_SUBSCRIBE_NOTIFY_ACTION Action, PVOID Context, E
     SetEvent(Delivered);
     return ERROR_SUCCESS;
 }
+
+typedef struct _EXPORT
+{
+    EVT_HANDLE Session;
+    WCHAR Target[MAX_PATH];
+    volatile LONG Stop;
+    DWORD Error;
+    ULONG Count;
+} EXPORT, *PEXPORT;
+
+static EXPORT Exports[2];
 
 static void Report(DWORD Id)
 {
@@ -116,7 +129,7 @@ static void TestPull(void)
     DWORD Wait;
 
     Report(1);
-    Result = EvtSubscribe(NULL, Signal, L"Application", Query, NULL, NULL, NULL, EvtSubscribeStartAtOldestRecord);
+    Result = EvtSubscribe(NULL, Signal, LogName, Query, NULL, NULL, NULL, EvtSubscribeStartAtOldestRecord);
     ok(Result != NULL, "Error %lu\n", GetLastError());
     if (Result == NULL)
         return;
@@ -140,7 +153,7 @@ static void TestPush(void)
     DWORD Wait;
 
     Events = Errors = 0;
-    Result = EvtSubscribe(NULL, NULL, L"Application", Query, NULL, &Marker, Deliver, EvtSubscribeToFutureEvents);
+    Result = EvtSubscribe(NULL, NULL, LogName, Query, NULL, &Marker, Deliver, EvtSubscribeToFutureEvents);
     ok(Result != NULL, "Error %lu\n", GetLastError());
     if (Result == NULL)
         return;
@@ -171,11 +184,11 @@ static void TestBookmark(void)
     DWORD Returned;
 
     Mark = EvtCreateBookmark(NULL);
-    Results = EvtQuery(NULL, L"Application", Query, EvtQueryChannelPath);
+    Results = EvtQuery(NULL, LogName, Query, EvtQueryChannelPath);
     ok(EvtNext(Results, 1, &Event, INFINITE, 0, &Returned), "Error %lu\n", GetLastError());
     ok(EvtUpdateBookmark(Mark, Event), "Error %lu\n", GetLastError());
     EvtClose(Event);
-    Result = EvtSubscribe(NULL, Signal, L"Application", Query, Mark, NULL, NULL,
+    Result = EvtSubscribe(NULL, Signal, LogName, Query, Mark, NULL, NULL,
                           EvtSubscribeStartAfterBookmark | EvtSubscribeStrict);
     ok(Result != NULL, "Error %lu\n", GetLastError());
     if (Result != NULL)
@@ -212,6 +225,83 @@ static void TestSession(void)
     ok(GetLastError() == ERROR_INVALID_HANDLE, "Error %lu\n", GetLastError());
 }
 
+static DWORD WINAPI ExportThread(LPVOID Parameter)
+{
+    PEXPORT Export = Parameter;
+
+    do
+    {
+        if (!EvtExportLog(Export->Session, L"System", L"*", Export->Target, EvtExportLogChannelPath))
+        {
+            Export->Error = GetLastError();
+            break;
+        }
+        Export->Count++;
+        DeleteFileW(Export->Target);
+    } while (!Export->Stop);
+    return 0;
+}
+
+/* One session exports until it is cancelled, the exports of the other one must all end well */
+static void TestTwoSessions(void)
+{
+    WCHAR Dot[] = L".", Directory[MAX_PATH];
+    EVT_RPC_LOGIN Login = {Dot, NULL, NULL, NULL, EvtRpcLoginAuthDefault};
+    HANDLE Threads[ARRAYSIZE(Exports)] = {NULL};
+    DWORD Start, Wait;
+    ULONG i;
+
+    GetTempPathW(ARRAYSIZE(Directory), Directory);
+    for (i = 0; i < ARRAYSIZE(Exports); i++)
+    {
+        swprintf(Exports[i].Target, ARRAYSIZE(Exports[i].Target), L"%ls%ls-%lu.evtx", Directory, SourceName, i);
+        if (GetFileAttributesW(Exports[i].Target) != INVALID_FILE_ATTRIBUTES)
+        {
+            ok(FALSE, "%ls exists\n", Exports[i].Target);
+            return;
+        }
+        Exports[i].Session = EvtOpenSession(EvtRpcLogin, &Login, 0, 0);
+        ok(Exports[i].Session != NULL, "Error %lu\n", GetLastError());
+    }
+    for (i = 0; i < ARRAYSIZE(Exports) && Exports[0].Session != NULL && Exports[1].Session != NULL; i++)
+    {
+        Threads[i] = CreateThread(NULL, 0, ExportThread, &Exports[i], 0, NULL);
+        ok(Threads[i] != NULL, "Error %lu\n", GetLastError());
+    }
+    if (Threads[0] != NULL && Threads[1] != NULL)
+    {
+        Start = GetTickCount();
+        while (WaitForSingleObject(Threads[0], 0) == WAIT_TIMEOUT && GetTickCount() - Start < WAIT_TIME)
+            ok(EvtCancel(Exports[0].Session), "Error %lu\n", GetLastError());
+        ok(WaitForSingleObject(Threads[1], 0) == WAIT_TIMEOUT, "The other session stopped with error %lu\n",
+           Exports[1].Error);
+    }
+    for (i = 0; i < ARRAYSIZE(Exports); i++)
+    {
+        InterlockedExchange(&Exports[i].Stop, TRUE);
+        if (Threads[i] == NULL)
+            continue;
+        Wait = WaitForSingleObject(Threads[i], 4 * WAIT_TIME);
+        ok(Wait == WAIT_OBJECT_0, "%lu: wait %lu\n", i, Wait);
+        CloseHandle(Threads[i]);
+        if (Wait != WAIT_OBJECT_0)
+            return;
+    }
+    if (Threads[0] != NULL && Threads[1] != NULL)
+    {
+        ok(Exports[0].Error == ERROR_CANCELLED, "The cancelled session: error %lu\n", Exports[0].Error);
+        ok(Exports[1].Error == ERROR_SUCCESS && Exports[1].Count != 0, "The other session: error %lu, %lu exports\n",
+           Exports[1].Error, Exports[1].Count);
+        ok(GetFileAttributesW(Exports[0].Target) == INVALID_FILE_ATTRIBUTES, "A cancelled export left its file\n");
+    }
+    for (i = 0; i < ARRAYSIZE(Exports); i++)
+    {
+        DeleteFileW(Exports[i].Target);
+        if (Exports[i].Session != NULL)
+            EvtClose(Exports[i].Session);
+    }
+}
+
 static DWORD WINAPI WriteEvents(LPVOID Stop)
 {
     do
@@ -220,45 +310,107 @@ static DWORD WINAPI WriteEvents(LPVOID Stop)
     return 0;
 }
 
+static DWORD GetNewestId(void)
+{
+    EVT_HANDLE Results, Event = NULL, Render;
+    EVT_VARIANT Values[64];
+    DWORD Returned, Used, Count, Id = MAXDWORD;
+
+    Results = EvtQuery(NULL, LogName, Query, EvtQueryChannelPath | EvtQueryReverseDirection);
+    Render = EvtCreateRenderContext(0, NULL, EvtRenderContextSystem);
+    if (Results != NULL && Render != NULL && EvtNext(Results, 1, &Event, INFINITE, 0, &Returned))
+    {
+        if (EvtRender(Render, Event, EvtRenderEventValues, sizeof(Values), Values, &Used, &Count))
+            Id = Values[EvtSystemEventID].UInt16Val;
+        EvtClose(Event);
+    }
+    if (Render != NULL)
+        EvtClose(Render);
+    if (Results != NULL)
+        EvtClose(Results);
+    return Id;
+}
+
+/* Nobody else writes to this log, so the notice can only come from the thread */
 static void TestNotify(void)
 {
-    HANDLE Log = OpenEventLogW(NULL, L"Application");
+    HANDLE Log = OpenEventLogW(NULL, LogName);
     HANDLE Change = CreateEventW(NULL, FALSE, FALSE, NULL), Stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     HANDLE Thread;
     DWORD Wait;
 
+    ok(Log != NULL && Change != NULL && Stop != NULL, "Error %lu\n", GetLastError());
     ok(!NotifyChangeEventLog(Log, NULL), "A missing event was accepted\n");
     ok(NotifyChangeEventLog(Log, Change), "Error %lu\n", GetLastError());
+    Wait = WaitForSingleObject(Change, QUIET_TIME);
+    ok(Wait == WAIT_TIMEOUT, "A notice without an event: %lu\n", Wait);
+    ok(GetNewestId() != 20, "The event is there before it was written\n");
     Thread = CreateThread(NULL, 0, WriteEvents, Stop, 0, NULL);
-    Wait = WaitForSingleObject(Change, WAIT_TIME);
-    ok(Wait == WAIT_OBJECT_0, "Wait %lu\n", Wait);
-    SetEvent(Stop);
-    WaitForSingleObject(Thread, INFINITE);
-    CloseHandle(Thread);
+    ok(Thread != NULL, "Error %lu\n", GetLastError());
+    if (Thread != NULL)
+    {
+        Wait = WaitForSingleObject(Change, WAIT_TIME);
+        ok(Wait == WAIT_OBJECT_0, "Wait %lu\n", Wait);
+        ok(GetNewestId() == 20, "The newest event is %lu\n", GetNewestId());
+        SetEvent(Stop);
+        WaitForSingleObject(Thread, INFINITE);
+        CloseHandle(Thread);
+    }
     CloseEventLog(Log);
     CloseHandle(Change);
     CloseHandle(Stop);
 }
 
+static BOOL CreateLog(void)
+{
+    DWORD Disposition, Error;
+    HKEY Key, SourceKey;
+
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, LogKey, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, &Disposition);
+    if (Error != ERROR_SUCCESS)
+    {
+        skip("No log of our own: %lu\n", Error);
+        return FALSE;
+    }
+    if (Disposition != REG_CREATED_NEW_KEY)
+    {
+        ok(FALSE, "%ls exists\n", LogKey);
+        RegCloseKey(Key);
+        return FALSE;
+    }
+    Error = RegCreateKeyExW(Key, SourceName, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &SourceKey, NULL);
+    ok(Error == ERROR_SUCCESS, "Error %lu\n", Error);
+    if (Error == ERROR_SUCCESS)
+        RegCloseKey(SourceKey);
+    RegCloseKey(Key);
+    Source = Error == ERROR_SUCCESS ? RegisterEventSourceW(NULL, SourceName) : NULL;
+    ok(Source != NULL, "Error %lu\n", GetLastError());
+    if (Source != NULL)
+        return TRUE;
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, LogKey);
+    return FALSE;
+}
+
 START_TEST(Subscribe)
 {
-    WCHAR Name[64];
-
-    swprintf(Name, ARRAYSIZE(Name), L"LiberNT-Subscribe-%lu-%lu", GetCurrentProcessId(), GetTickCount());
-    swprintf(Query, ARRAYSIZE(Query), L"*[System/Provider[@Name='%ls']]", Name);
-    Source = RegisterEventSourceW(NULL, Name);
+    swprintf(LogName, ARRAYSIZE(LogName), L"%08lx-%lu-LiberNT", GetTickCount(), GetCurrentProcessId());
+    swprintf(SourceName, ARRAYSIZE(SourceName), L"LiberNT-Subscribe-%lu-%lu", GetCurrentProcessId(), GetTickCount());
+    swprintf(LogKey, ARRAYSIZE(LogKey), L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\%ls", LogName);
+    swprintf(Query, ARRAYSIZE(Query), L"*[System/Provider[@Name='%ls']]", SourceName);
     Delivered = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (Source == NULL)
-    {
-        skip("No event source: %lu\n", GetLastError());
-        return;
-    }
     TestParameters();
-    TestPull();
-    TestPush();
-    TestBookmark();
     TestSession();
-    TestNotify();
-    DeregisterEventSource(Source);
+    TestTwoSessions();
+
+    /* A log cannot be removed while the service runs */
+    if (IsDisposableMachine() && CreateLog())
+    {
+        TestPull();
+        TestPush();
+        TestBookmark();
+        TestNotify();
+        DeregisterEventSource(Source);
+        ok(RegDeleteTreeW(HKEY_LOCAL_MACHINE, LogKey) == ERROR_SUCCESS, "%ls stays\n", LogKey);
+    }
     CloseHandle(Delivered);
 }

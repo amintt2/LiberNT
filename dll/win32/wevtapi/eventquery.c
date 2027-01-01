@@ -47,7 +47,15 @@ struct _EVENT_QUERY
     HANDLE Change;
     volatile LONG Cancels;
     LONG Started;
+    CANCEL_POINT Cancel;
 };
+
+BOOL
+IsCancelled(
+    _In_ const CANCEL_POINT *Point)
+{
+    return Point->Count != NULL && *Point->Count != Point->Start;
+}
 
 const struct channel_path *
 FindChannel(
@@ -164,6 +172,7 @@ OpenEventQuery(
     _In_opt_ PCWSTR Path,
     _In_opt_ PCWSTR Text,
     _In_ DWORD Flags,
+    _In_ const CANCEL_POINT *Cancel,
     _Outptr_ PEVENT_QUERY *Query)
 {
     const BOOL Tolerate = (Flags & EvtQueryTolerateQueryErrors) != 0;
@@ -180,7 +189,7 @@ OpenEventQuery(
     New->ReadFlags |= (Flags & EvtQueryReverseDirection) ? EVENTLOG_BACKWARDS_READ : EVENTLOG_FORWARDS_READ;
     Error = ParseQueryRules(Path, Text, (Flags & EvtQueryFilePath) != 0, Tolerate, &New->Rules);
     for (Rule = New->Rules; Error == ERROR_SUCCESS && Rule != NULL; Rule = Rule->Next)
-        Error = AddSource(New, Channels, Rule, Tolerate);
+        Error = IsCancelled(Cancel) ? ERROR_CANCELLED : AddSource(New, Channels, Rule, Tolerate);
     if (Error != ERROR_SUCCESS)
     {
         CloseEventQuery(New);
@@ -189,6 +198,18 @@ OpenEventQuery(
     ASSERT(New->Sources != NULL);
     *Query = New;
     return ERROR_SUCCESS;
+}
+
+VOID
+SetQueryCancel(
+    _Inout_ PEVENT_QUERY Query,
+    _In_opt_ const CANCEL_POINT *Cancel)
+{
+    static const CANCEL_POINT Never = {NULL, 0};
+
+    AcquireSRWLockExclusive(&Query->Lock);
+    Query->Cancel = Cancel != NULL ? *Cancel : Never;
+    ReleaseSRWLockExclusive(&Query->Lock);
 }
 
 VOID
@@ -303,7 +324,7 @@ FindMatch(PEVENT_QUERY Query, PQUERY_SOURCE Source)
 
     while (Source->Match == NULL)
     {
-        if (Query->Cancels != Query->Started)
+        if (Query->Cancels != Query->Started || IsCancelled(&Query->Cancel))
             return ERROR_CANCELLED;
         if (Source->Offset == Source->Bytes)
         {
@@ -634,6 +655,8 @@ SkipExistingEvents(PEVENT_QUERY Query)
     {
         if (Source->Log == NULL)
             continue;
+        if (IsCancelled(&Query->Cancel))
+            return ERROR_CANCELLED;
         Error = GetNextRecord(Source->Log, &Oldest, &Source->NextRecord);
         if (Error != ERROR_SUCCESS)
             return Error;

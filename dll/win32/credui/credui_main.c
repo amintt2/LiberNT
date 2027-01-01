@@ -1088,14 +1088,14 @@ static DWORD pack_result( DWORD flags, WCHAR *username, WCHAR *password, void **
 {
     DWORD pack = 0, size = 0, error;
     BYTE *buf;
+    const BOOL whole_name = (flags & CREDUIWIN_GENERIC) != 0;
 
-    if (flags & CREDUIWIN_GENERIC) pack = CRED_PACK_GENERIC_CREDENTIALS;
-    if (flags & CREDUIWIN_PACK_32_WOW) pack |= CRED_PACK_WOW_BUFFER;
+    if (flags & CREDUIWIN_PACK_32_WOW) pack = CRED_PACK_WOW_BUFFER;
 
-    CredPackAuthenticationBufferW( pack, username, password, NULL, &size );
+    PackAuthStrings( pack, whole_name, username, password, NULL, &size );
     if ((error = GetLastError()) != ERROR_INSUFFICIENT_BUFFER) return error;
     if (!(buf = CoTaskMemAlloc( size ))) return ERROR_OUTOFMEMORY;
-    if (!CredPackAuthenticationBufferW( pack, username, password, buf, &size ))
+    if (!PackAuthStrings( pack, whole_name, username, password, buf, &size ))
     {
         error = GetLastError();
         CoTaskMemFree( buf );
