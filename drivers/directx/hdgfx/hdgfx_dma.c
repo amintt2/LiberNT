@@ -461,7 +461,8 @@ HdgfxRenderCommand(
     _Inout_opt_ PHDGFX_DMA_WRITER Writer,
     _Inout_ PUINT Patches)
 {
-    CONST SOFTGPU_CMD *Command = (CONST SOFTGPU_CMD *)((CONST UCHAR *)Render->pCommand + Offset);
+    SOFTGPU_CMD Copy;
+    CONST SOFTGPU_CMD *Command = &Copy;
     HDGFX_DMA_SURFACE Source;
     HDGFX_DMA_SURFACE Destination;
     UINT SourceOffset = Offset + FIELD_OFFSET(SOFTGPU_CMD, SrcAddress);
@@ -469,6 +470,8 @@ HdgfxRenderCommand(
     UINT Index;
     NTSTATUS Status;
 
+    /* The program can still write the command. Each pass validates the copy it emits. */
+    RtlCopyMemory(&Copy, (CONST UCHAR *)Render->pCommand + Offset, sizeof(Copy));
     if (Command->Magic != SOFTGPU_CMD_MAGIC || Command->Size != sizeof(SOFTGPU_CMD))
         return STATUS_INVALID_PARAMETER;
 

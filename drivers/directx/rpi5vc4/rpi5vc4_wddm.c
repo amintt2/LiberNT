@@ -2773,16 +2773,16 @@ Rpi5Vc4DdiRender(
 
     /*
      * The user-mode command stream is the hardware-consumable RPI5VC4
-     * packet stream (see rpi5vc4.h); validate before accepting it.
+     * packet stream (see rpi5vc4.h). The program can still write it, so
+     * only the copy is validated and read.
      */
-    if (!Rpi5Vc4ParseDmaStream(Render->pCommand, Render->CommandLength,
+    RtlCopyMemory(Render->pDmaBuffer, Render->pCommand,
+                  Render->CommandLength);
+    if (!Rpi5Vc4ParseDmaStream(Render->pDmaBuffer, Render->CommandLength,
                                NULL, NULL, NULL))
     {
         return STATUS_INVALID_PARAMETER;
     }
-
-    RtlCopyMemory(Render->pDmaBuffer, Render->pCommand,
-                  Render->CommandLength);
 
     /*
      * Emit patch locations for allocation-relative V3D jobs (WDDM
