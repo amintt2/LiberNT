@@ -12,6 +12,7 @@ list(APPEND SOURCE
     devobject.c
     devprop.c
     notification.c
+    rangelist.c
     rpc.c
     swdevice.c
     ${CMAKE_CURRENT_BINARY_DIR}/pnp_c.c
