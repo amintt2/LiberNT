@@ -555,6 +555,10 @@ unsigned char * __RPC_USER HBITMAP_UserUnmarshal(ULONG *flags, unsigned char *bu
     context = *(ULONG *)buffer;
     buffer += sizeof(ULONG);
 
+#ifdef __LIBERNT__
+    if (context == WDT_INPROC_CALL || context == WDT_INPROC64_CALL)
+        check_inproc(flags);
+#endif
     if (context == WDT_INPROC_CALL)
     {
 #ifdef __LIBERNT__
@@ -964,6 +968,10 @@ unsigned char * __RPC_USER HGLOBAL_UserUnmarshal(ULONG *pFlags, unsigned char *p
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
+#ifdef __LIBERNT__
+    if (fContext == WDT_INPROC_CALL || fContext == WDT_INPROC64_CALL)
+        check_inproc(pFlags);
+#endif
     if (((fContext == WDT_INPROC_CALL) && (sizeof(*phGlobal) < 8)) ||
         ((fContext == WDT_INPROC64_CALL) && (sizeof(*phGlobal) == 8)))
     {
