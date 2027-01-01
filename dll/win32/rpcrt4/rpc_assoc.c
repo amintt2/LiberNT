@@ -391,10 +391,24 @@ static RpcConnection *RpcAssoc_GetIdleConnection(RpcAssoc *assoc,
     return NULL;
 }
 
+#ifdef __LIBERNT__
+static BOOL is_own_server(RpcConnection *connection)
+{
+    ULONG pid;
+
+    return connection->ops->inquire_server_pid &&
+           connection->ops->inquire_server_pid(connection, &pid) == RPC_S_OK &&
+           pid == GetCurrentProcessId();
+}
+#endif
+
 RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
                                         const RPC_SYNTAX_IDENTIFIER *InterfaceId,
                                         const RPC_SYNTAX_IDENTIFIER *TransferSyntax, RpcAuthInfo *AuthInfo,
                                         RpcQualityOfService *QOS, LPCWSTR CookieAuth,
+#ifdef __LIBERNT__
+                                        BOOL OwnProcess,
+#endif
                                         RpcConnection **Connection, BOOL *from_cache)
 {
     RpcConnection *NewConnection;
@@ -402,6 +416,13 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
     BOOL first_connection;
 
     *Connection = RpcAssoc_GetIdleConnection(assoc, InterfaceId, TransferSyntax, AuthInfo, QOS);
+#ifdef __LIBERNT__
+    /* The pool is shared with bindings that take any server */
+    if (*Connection && OwnProcess && !is_own_server(*Connection)) {
+        RPCRT4_ReleaseConnection(*Connection);
+        *Connection = NULL;
+    }
+#endif
     if (*Connection) {
         TRACE("return idle connection %p for association %p\n", *Connection, assoc);
         if (from_cache) *from_cache = TRUE;
@@ -428,6 +449,18 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
         RPCRT4_ReleaseConnection(NewConnection);
         goto done;
     }
+
+#ifdef __LIBERNT__
+    /* Anybody can create a pipe of this name, so look before the first byte is sent */
+    if (OwnProcess && !is_own_server(NewConnection))
+    {
+        ERR("endpoint %s belongs to another process\n", debugstr_a(assoc->Endpoint));
+        NewConnection->assoc = NULL; /* not counted yet */
+        RPCRT4_ReleaseConnection(NewConnection);
+        status = RPC_S_ACCESS_DENIED;
+        goto done;
+    }
+#endif
 
     status = RpcAssoc_BindConnection(assoc, NewConnection, InterfaceId, TransferSyntax);
     if (status != RPC_S_OK)

@@ -150,7 +150,11 @@ DWORD *rpc_client_imp_level(IRpcChannelBuffer *iface);
 HRESULT rpc_register_interface(REFIID riid);
 void rpc_unregister_interface(REFIID riid);
 HRESULT rpc_resolve_oxid(OXID oxid, OXID_INFO *oxid_info);
+#ifdef __LIBERNT__
+HRESULT rpc_start_remoting(struct apartment *apt);
+#else
 void rpc_start_remoting(struct apartment *apt);
+#endif
 HRESULT rpc_register_channel_hook(REFGUID rguid, IChannelHook *hook);
 void rpc_unregister_channel_hooks(void);
 
