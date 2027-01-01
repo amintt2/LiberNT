@@ -12,6 +12,7 @@
 #include <poclass.h>
 #include <acpiioct.h>
 #include <libernt/drivers/acpi/acpithermal.h>
+#include <libernt/version.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -43,7 +44,7 @@ static BOOL FanctlGetIntegerArgument(PACPI_METHOD_ARGUMENT Argument, PUCHAR End,
 
 static VOID FanctlUsage(VOID)
 {
-    wprintf(L"LiberNT ACPI fan control (Windows thermal ABI)\n\n");
+    wprintf(LIBERNT_BRAND_NAME_W L" ACPI fan control (Windows thermal ABI)\n\n");
     wprintf(L"Usage:\n");
     wprintf(L"  fanctl status\n");
     wprintf(L"  fanctl max\n");

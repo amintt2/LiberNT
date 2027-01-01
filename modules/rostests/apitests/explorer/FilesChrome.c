@@ -11,6 +11,7 @@
 #include <dwmapi.h>
 #include <libernt/lnttheme.h>
 #include <libernt/colorscheme.h>
+#include <libernt/version.h>
 #include <shlobj.h>
 #include <commctrl.h>
 #include <uxtheme.h>
@@ -1565,9 +1566,9 @@ START_TEST(FilesGlassText)
     wsprintfW(Folder, L"%slntglass", Temp);
     CreateDirectoryW(Folder, NULL);
     CheckNavigationGlassText(L"Oxygen Light", NULL, Folder);
-    CheckNavigationGlassText(L"LiberNT", L"Light", Folder);
+    CheckNavigationGlassText(LIBERNT_BRAND_NAME_W, L"Light", Folder);
     UnhookWinEvent(Focus);
-    ChooseSetting(L"Theme", L"LiberNT");
+    ChooseSetting(L"Theme", LIBERNT_BRAND_NAME_W);
     ChooseSetting(L"Theme mode", HadLight && Light ? L"Light" : L"Dark");
     RemoveDirectoryW(Folder);
 }

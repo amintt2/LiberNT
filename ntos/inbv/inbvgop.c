@@ -9,6 +9,7 @@
 #define NDEBUG
 #include <debug.h>
 #include <drivers/bootvid/bootvid.h>
+#include <libernt/version.h>
 #include "logo.h"
 #include "resource.h"
 #include "inbvgop.h"
@@ -1363,7 +1364,7 @@ InbvGopHandleBootBitmap(VOID)
 
     if (!WordmarkDrawn)
     {
-        static const CHAR LoadingMsg[] = "LiberNT";
+        static const CHAR LoadingMsg[] = LIBERNT_BRAND_NAME;
         ULONG CharW;
         ULONG msgPx;
         ULONG x;

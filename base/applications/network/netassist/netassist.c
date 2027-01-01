@@ -9,6 +9,7 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <stdio.h>
+#include <libernt/version.h>
 #include "resource.h"
 
 static HINSTANCE Instance;
@@ -72,6 +73,11 @@ AssistShowState(HWND Dialog)
         AssistSetText(Dialog, IDC_STATE, IDS_ON);
         AssistSetText(Dialog, IDC_DETAIL, IDS_DENIED_DETAIL);
     }
+    else if (!LIBERNT_HAS_RELAY)
+    {
+        AssistSetText(Dialog, IDC_STATE, IDS_UNAVAILABLE);
+        AssistSetText(Dialog, IDC_DETAIL, IDS_UNAVAILABLE_DETAIL);
+    }
     else
     {
         AssistSetText(Dialog, IDC_STATE, IDS_OFF);
@@ -81,6 +87,7 @@ AssistShowState(HWND Dialog)
     SetDlgItemTextW(Dialog, IDC_KEY, Key);
     ShowWindow(GetDlgItem(Dialog, IDC_KEY), HaveKey ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(Dialog, IDC_COPY), HaveKey ? SW_SHOW : SW_HIDE);
+    ShowWindow(GetDlgItem(Dialog, IDC_LINKS), LIBERNT_HAS_RELAY ? SW_SHOW : SW_HIDE);
     SetFocus(GetDlgItem(Dialog, HaveKey ? IDC_COPY : IDCANCEL));
 }
 

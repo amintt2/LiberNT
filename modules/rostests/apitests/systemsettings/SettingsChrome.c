@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <libernt/version.h>
 
 #define IDC_SEARCH 100
 
@@ -364,7 +365,7 @@ START_TEST(SettingsCaption)
     if (!CreateProcessW(Path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Info))
     {
         skip("systemsettings.exe did not start: %lu\n", GetLastError());
-        ChooseCaptionTheme(L"LiberNT");
+        ChooseCaptionTheme(LIBERNT_BRAND_NAME_W);
         return;
     }
     WaitForInputIdle(Info.hProcess, INFINITE);
@@ -467,7 +468,7 @@ START_TEST(SettingsCaption)
     CloseHandle(Info.hProcess);
     CheckEarzuCard(L"Earzu", RGB(244, 248, 254), RGB(252, 254, 255));
     CheckEarzuCard(L"Earzu Dark", RGB(18, 24, 31), RGB(28, 36, 46));
-    ok(ChooseCaptionTheme(L"LiberNT") == 0, "The LiberNT theme could not be chosen back\n");
+    ok(ChooseCaptionTheme(LIBERNT_BRAND_NAME_W) == 0, "The LiberNT theme could not be chosen back\n");
 }
 
 static DWORD
@@ -514,7 +515,7 @@ START_TEST(ThemeRepaint)
     ok(pApply != NULL, "lnttheme.dll misses LntThemeApplyGlobalTheme\n");
     if (!pApply)
         return;
-    ok(ChooseSetting(L"Theme", L"LiberNT") == 0 && ChooseSetting(L"Theme mode", L"Dark") == 0,
+    ok(ChooseSetting(L"Theme", LIBERNT_BRAND_NAME_W) == 0 && ChooseSetting(L"Theme mode", L"Dark") == 0,
        "The dark LiberNT theme could not be chosen\n");
     GetWindowsDirectoryW(Path, _countof(Path));
     lstrcatW(Path, L"\\ImmersiveControlPanel\\systemsettings.exe");
@@ -599,6 +600,6 @@ START_TEST(ThemeRepaint)
     WaitForSingleObject(Info.hProcess, INFINITE);
     CloseHandle(Info.hThread);
     CloseHandle(Info.hProcess);
-    ok(ChooseSetting(L"Theme", L"LiberNT") == 0 && ChooseSetting(L"Theme mode", L"Light") == 0,
+    ok(ChooseSetting(L"Theme", LIBERNT_BRAND_NAME_W) == 0 && ChooseSetting(L"Theme mode", L"Light") == 0,
        "The light LiberNT theme could not be chosen back\n");
 }

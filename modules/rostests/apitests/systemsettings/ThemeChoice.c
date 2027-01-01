@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <ntstatus.h>
 #include <libernt/lnttheme.h>
+#include <libernt/version.h>
 
 static BOOL
 WriteText(PCWSTR Path, PCSTR Text)
@@ -164,7 +165,7 @@ START_TEST(ThemeChoice)
     ok(RegQueryValueExW(Key, LNT_THEME_VALUE_GLOBAL, NULL, NULL, (LPBYTE)Text, &PreviousSize) == ERROR_SUCCESS &&
            !lstrcmpW(Text, L"org.lnttest.settings"),
        "Picking the global theme recorded '%ls'\n", Text);
-    ok(ChooseTheme(L"LiberNT") == 0, "Picking the LiberNT theme failed\n");
+    ok(ChooseTheme(LIBERNT_BRAND_NAME_W) == 0, "Picking the LiberNT theme failed\n");
     PreviousSize = sizeof(Text);
     ok(RegQueryValueExW(Key, LNT_THEME_VALUE_GLOBAL, NULL, NULL, (LPBYTE)Text, &PreviousSize) == ERROR_FILE_NOT_FOUND,
        "The global theme is still selected after picking the LiberNT theme\n");
@@ -172,7 +173,7 @@ START_TEST(ThemeChoice)
     ok(ChooseTheme(L"Classic") == 0, "Picking the Classic theme failed\n");
     ok(ReadThemeActive(Text, _countof(Text)) && !lstrcmpW(Text, L"0"),
        "Picking the Classic theme left ThemeActive '%ls'\n", Text);
-    ok(ChooseTheme(L"LiberNT") == 0, "Picking the LiberNT theme after Classic failed\n");
+    ok(ChooseTheme(LIBERNT_BRAND_NAME_W) == 0, "Picking the LiberNT theme after Classic failed\n");
     ok(ReadThemeActive(Text, _countof(Text)) && !lstrcmpW(Text, L"1"),
        "Picking the LiberNT theme after Classic left ThemeActive '%ls'\n", Text);
 
@@ -359,7 +360,7 @@ START_TEST(ThemeSysColors)
     if (RegGetValueW(HKEY_CURRENT_USER, LNT_THEME_KEY, LNT_THEME_VALUE_GLOBAL, RRF_RT_REG_SZ, NULL, Previous, &Size) !=
         ERROR_SUCCESS)
         Previous[0] = 0;
-    ok(ChooseTheme(L"LiberNT") == 0, "Settings could not pick the LiberNT theme\n");
+    ok(ChooseTheme(LIBERNT_BRAND_NAME_W) == 0, "Settings could not pick the LiberNT theme\n");
     ok(ChooseRow(L"Theme mode", L"Dark") == 0, "Settings could not pick the dark mode\n");
     for (UINT i = 0; i < _countof(ProbeElements); i++)
         Before[i] = GetSysColor(ProbeElements[i]);
@@ -396,7 +397,7 @@ START_TEST(ThemeSysColors)
         pClose(Scheme);
     }
 
-    ok(ChooseTheme(L"LiberNT") == 0, "Settings could not pick the LiberNT theme\n");
+    ok(ChooseTheme(LIBERNT_BRAND_NAME_W) == 0, "Settings could not pick the LiberNT theme\n");
     HaveInbox = HaveInbox && ReadInboxColors(Inbox);
     for (UINT i = 0; i < _countof(ProbeElements); i++)
     {
@@ -424,14 +425,14 @@ START_TEST(ThemeSysColors)
             ok(Themed[Rest[i].Element] == Rest[i].Color, "Under the dark LiberNT theme, system color %d is %06lx in an "
                "inbox program instead of %06lx\n", Rest[i].Element, Themed[Rest[i].Element], Rest[i].Color);
         ok(ChooseTheme(L"Classic") == 0, "Settings could not pick the Classic theme\n");
-        ok(ChooseTheme(L"LiberNT") == 0, "Settings could not pick the LiberNT theme again\n");
+        ok(ChooseTheme(LIBERNT_BRAND_NAME_W) == 0, "Settings could not pick the LiberNT theme again\n");
         ok(Read && ReadInboxTable(Again), "An inbox program could not report its color table again\n");
         for (UINT i = 0; Read && i <= COLOR_MENUBAR; i++)
             ok(Again[i] == Themed[i], "After Classic and back to LiberNT, system color %u is %06lx in an inbox program "
                "instead of %06lx\n", i, Again[i], Themed[i]);
         ok(ChooseTheme(L"Breeze") == 0, "Settings could not pick Breeze\n");
         ok(ChooseTheme(L"Classic") == 0, "Settings could not pick the Classic theme after Breeze\n");
-        ok(ChooseTheme(L"LiberNT") == 0, "Settings could not pick the LiberNT theme after Breeze and Classic\n");
+        ok(ChooseTheme(LIBERNT_BRAND_NAME_W) == 0, "Settings could not pick the LiberNT theme after Breeze and Classic\n");
         ok(Read && ReadInboxTable(Again), "An inbox program could not report its color table after Breeze\n");
         for (UINT i = 0; Read && i <= COLOR_MENUBAR; i++)
             ok(Again[i] == Themed[i], "After Breeze, Classic and back to LiberNT, system color %u is %06lx in an inbox "

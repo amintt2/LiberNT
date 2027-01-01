@@ -23,7 +23,8 @@ target_include_directories(setup_sm_registry PRIVATE "${CMAKE_CURRENT_BINARY_DIR
 add_test(NAME setup.sm_registry COMMAND setup_sm_registry)
 
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/live_setup_head.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/dll/win32/syssetup/install.c
-    BLOCKS "#include \"precomp.h\"" "#include \"precomp.h\"")
+    BLOCKS "#include \"precomp.h\"" "#include \"precomp.h\""
+           "#include <libernt/version.h>" "#include <libernt/version.h>")
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/live_setup_code.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/dll/win32/syssetup/install.c
     FUNCTIONS InstallLiveCD)
 host_c_test(NAME setup.live_setup_result SOURCE t_live_setup_result.c COMPONENT syssetup INCLUDES ${CMAKE_CURRENT_BINARY_DIR}
@@ -65,10 +66,23 @@ add_executable(setup_update_check t_update_check.c "${update_check}")
 target_include_directories(setup_update_check PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME setup.update_check COMMAND setup_update_check)
 
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/update_feed.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/libernt/updatefeed.h
+    BLOCKS "#define UPDATE_FEED_CHARS" "#define UPDATE_FOREIGN_FEED" FUNCTIONS QueryUpdateFeed)
+foreach(feed "" "https://feed.example.org/")
+    string(LENGTH "${feed}" length)
+    set(name setup_update_feed_${length})
+    add_executable(${name} t_update_feed.c ${CMAKE_CURRENT_BINARY_DIR}/update_feed.h)
+    target_compile_definitions(${name} PRIVATE _GNU_SOURCE LIBERNT_UPDATE_FEED_W=L"${feed}")
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME setup.update_feed_${length} COMMAND ${name})
+endforeach()
+
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/update_copy.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/base/setup/libernt/updagent.c
-    FUNCTIONS CopyStagedImage StageUpdate)
+    BLOCKS "#define UPDATE_DESCRIPTION" "#define UPDATE_DESCRIPTION" FUNCTIONS CopyStagedImage StageUpdate)
+file(STRINGS ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/libernt/version.cmake brand_name REGEX "^set\\(LIBERNT_BRAND_NAME ")
+string(REGEX REPLACE ".*\"(.*)\".*" "\\1" brand_name "${brand_name}")
 add_executable(setup_update_copy t_update_copy.c ${CMAKE_CURRENT_BINARY_DIR}/update_copy.h)
-target_compile_definitions(setup_update_copy PRIVATE _GNU_SOURCE)
+target_compile_definitions(setup_update_copy PRIVATE _GNU_SOURCE LIBERNT_BRAND_NAME_W=L"${brand_name}")
 target_include_directories(setup_update_copy PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME setup.update_copy COMMAND setup_update_copy)
 

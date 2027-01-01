@@ -11,6 +11,7 @@
 
 #include <sddl.h>
 #include <aclapi.h>
+#include <libernt/version.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -2543,7 +2544,7 @@ cleanup:
     {
         // TODO: Use a localized *.mc resource message* error.
         ReportError(lpProfileInfo->dwFlags,
-                    L"LiberNT could not load the locally stored user profile. "
+                    LIBERNT_BRAND_NAME_W L" could not load the locally stored user profile. "
                     L"Possible causes of this error include insufficient security rights or a corrupt local profile.\n"
                     L"\nError: %lu\n",
                     dwError);

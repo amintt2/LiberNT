@@ -30,4 +30,6 @@ BEGIN
     IDS_DENIED_DETAIL "本次启动已开启网络协助，但此帐户无权读取密钥。密钥也显示在桌面的角落中。"
     IDS_COPIED "已复制"
     IDS_LINK_FAILED "无法在此处打开此地址。请在其他设备上打开:\n\n%s"
+    IDS_UNAVAILABLE "网络协助尚不可用"
+    IDS_UNAVAILABLE_DETAIL "尚未配置中继服务器，因此没有人能连接到此计算机，此计算机也不会联系任何服务器。"
 END

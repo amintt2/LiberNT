@@ -7,10 +7,12 @@
 
 #include <bl.h>
 #include <gui.h>
+#include <libernt/version.h>
 
 #define BM_PROFILE_DEBUGGING          1
 #ifdef REMOTE_ASSISTANCE
 #define BM_PROFILE_REMOTE_DEBUGGING   2
+#define BM_NO_REMOTE_ASSISTANCE       "Remote assistance is not available in " LIBERNT_BRAND_NAME " yet."
 #endif
 #define BM_PROFILE_ISOLATED_DEBUGGING 3
 
@@ -27,16 +29,17 @@ static PCSTR BmStartupNames[] =
 
 static PCSTR BmStartupDescriptions[] =
 {
-    "Starts LiberNT with only the drivers it needs to reach the desktop. Use it when LiberNT "
+    "Starts " LIBERNT_BRAND_NAME " with only the drivers it needs to reach the desktop. Use it when " LIBERNT_BRAND_NAME " "
     "stops starting after a driver was installed, then remove or disable that driver.",
     "Like Safe mode, with the network drivers and services as well.",
-    "Starts LiberNT with the kernel debugger. The log shows on the screen and goes to a log file, "
+    "Starts " LIBERNT_BRAND_NAME " with the kernel debugger. The log shows on the screen and goes to a log file, "
     "the serial port and the network cable without encryption. A debugger at the other end can "
     "read it and break in. LiberNT maintainers have one.",
-    "Like Debugging but LiberNT only opens the disk it starts from. Other disks stay offline and "
+    "Like Debugging but " LIBERNT_BRAND_NAME " only opens the disk it starts from. Other disks stay offline and "
     "read-only even if you plug them in later. Nothing on them can be read or changed. When "
-    "LiberNT runs from memory it opens no disk at all.",
+    LIBERNT_BRAND_NAME " runs from memory it opens no disk at all.",
 #ifdef REMOTE_ASSISTANCE
+    !LIBERNT_HAS_RELAY ? BM_NO_REMOTE_ASSISTANCE :
     "Lets a LiberNT maintainer connect to this computer to help you. The debugger joins the "
     "network and opens an encrypted session. The key to join it shows on the screen. Anyone "
     "with the key controls this PC. Give it only to a maintainer."
@@ -161,6 +164,14 @@ BmChooseStartupSettings(
 
     if (Choice < RTL_NUMBER_OF(BmStartupProfiles))
     {
+#ifdef REMOTE_ASSISTANCE
+        if (BmStartupProfiles[Choice] == BM_PROFILE_REMOTE_DEBUGGING && !LIBERNT_HAS_RELAY)
+        {
+            if (Graphical)
+                UiMessageBox(BM_NO_REMOTE_ASSISTANCE);
+            return FALSE;
+        }
+#endif
         Startup->Profile = BmStartupProfiles[Choice];
         return TRUE;
     }

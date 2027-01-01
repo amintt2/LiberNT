@@ -10,6 +10,7 @@
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <strsafe.h>
+#include <libernt/version.h>
 
 #include "resource.h"
 
@@ -90,7 +91,7 @@ FillSummary(VOID)
     ListView_DeleteAllItems(g_List);
 
     ReadMachineString(g_CurrentVersionKey, L"ProductName", Text, ARRAYSIZE(Text));
-    AddItem(IDS_OS_NAME, Text);
+    AddItem(IDS_OS_NAME, LIBERNT_DISPLAY_NAME_W(Text));
 
     ZeroMemory(&Version, sizeof(Version));
     Version.dwOSVersionInfoSize = sizeof(Version);

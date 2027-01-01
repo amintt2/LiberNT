@@ -50,6 +50,7 @@ BEGIN
     IDS_UPDATE_OPTIONS "更多选项"
     IDS_UPDATE_AUTOMATIC "自动检查更新"
     IDS_UPDATE_AUTOMATIC_DESC "发布新的 LiberNT 版本时收到通知"
+    IDS_UPDATE_NO_FEED "尚未配置更新源"
     IDS_PAGE_DISPLAY "屏幕"
     IDS_PAGE_SOUND "声音"
     IDS_PAGE_POWER "电源"

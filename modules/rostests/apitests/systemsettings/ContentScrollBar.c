@@ -7,6 +7,7 @@
 
 #include <apitest.h>
 #include <windows.h>
+#include <libernt/version.h>
 
 static DWORD
 ChooseSettingsTheme(PCWSTR Option)
@@ -63,7 +64,7 @@ START_TEST(ContentScrollBar)
     {
         skip("systemsettings.exe did not start: %lu\n", GetLastError());
         SystemParametersInfoW(SPI_SETANIMATION, sizeof(Saved), &Saved, 0);
-        ChooseSettingsTheme(L"LiberNT");
+        ChooseSettingsTheme(LIBERNT_BRAND_NAME_W);
         return;
     }
     WaitForInputIdle(Info.hProcess, INFINITE);
@@ -140,5 +141,5 @@ START_TEST(ContentScrollBar)
     CloseHandle(Info.hThread);
     CloseHandle(Info.hProcess);
     SystemParametersInfoW(SPI_SETANIMATION, sizeof(Saved), &Saved, 0);
-    ok(ChooseSettingsTheme(L"LiberNT") == 0, "The LiberNT theme could not be chosen back\n");
+    ok(ChooseSettingsTheme(LIBERNT_BRAND_NAME_W) == 0, "The LiberNT theme could not be chosen back\n");
 }

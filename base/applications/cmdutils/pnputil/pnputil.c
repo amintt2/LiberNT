@@ -23,6 +23,7 @@
 #include <regstr.h>
 
 #include <conutils.h>
+#include <libernt/version.h>
 
 #define PROBLEM_NAME(x) { x, L"" #x }
 
@@ -272,7 +273,7 @@ GetDriverKeyString(
 static VOID
 PrintHeader(VOID)
 {
-    ConPuts(StdOut, L"LiberNT PnP Utility\n\n");
+    ConPuts(StdOut, LIBERNT_BRAND_NAME_W L" PnP Utility\n\n");
 }
 
 static BOOL

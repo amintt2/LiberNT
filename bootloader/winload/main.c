@@ -7,6 +7,7 @@
 
 #include "winload.h"
 #include <libernt/kdboot.h>
+#include <libernt/version.h>
 
 #define OSL_STACK_SIZE    0x40000
 #define OSL_MAX_ENTRIES   16
@@ -464,7 +465,7 @@ OslMain(VOID)
 #ifndef OSL_HAS_LIBERNT_DEBUGGER
     if (Debugger == KdBootLibernt)
     {
-        FwPrint(L"This image was built without the LiberNT debugger.\r\n");
+        FwPrint(L"This image was built without the " LIBERNT_BRAND_NAME_W L" debugger.\r\n");
         return;
     }
 #endif
@@ -483,7 +484,7 @@ OslMain(VOID)
     if (!FwDebugEnabled && OslDebugRequested(Options))
     {
         FwDebugEnable();
-        FwDebugAnnounce("LiberNT OS Loader", FALSE);
+        FwDebugAnnounce(LIBERNT_BRAND_NAME " OS Loader", FALSE);
     }
     FwDebugScreen = OslHasDebugPort(Options, "SCREEN");
 
@@ -671,7 +672,7 @@ BlMain(VOID)
 {
     PUCHAR Stack;
 
-    FwDebugAnnounce("LiberNT OS Loader", FALSE);
+    FwDebugAnnounce(LIBERNT_BRAND_NAME " OS Loader", FALSE);
     OslTrace("OS loader: describing the platform");
     OslArchInitialize();
 

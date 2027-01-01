@@ -4,7 +4,8 @@
 # COPYRIGHT:   Copyright 2026 LiberNT
 
 host_c_test(NAME kdnet.share SOURCE t_kdshare.c COMPONENT kdnet)
-host_c_test(NAME kdnet.crash_relay SOURCE t_crash_relay.c COMPONENT kdnet)
+host_c_test(NAME kdnet.crash_relay SOURCE t_crash_relay.c COMPONENT kdnet DEFINES TEST_RELAY="relay.example.org")
+host_c_test(NAME kdnet.no_relay SOURCE t_crash_relay.c COMPONENT kdnet DEFINES TEST_RELAY="")
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/kdnet_sleep_extracted.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/drivers/base/kdnet/kdnet.c
     FUNCTIONS KdpStartNetwork KdpTerminalSave? KdpTerminalRestore? KdSave KdRestore)
 host_c_test(NAME kdnet.adapter_change SOURCE t_adapter_change.c COMPONENT kdnet

@@ -103,3 +103,12 @@ add_test(NAME buildsys.utf8_manifest_read
             -DCC=${CMAKE_C_COMPILER}
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/utf8-manifest-read
             -P ${CMAKE_CURRENT_SOURCE_DIR}/utf8_manifest_read.cmake)
+
+find_program(BUILDSYS_PYTHON NAMES python3 python)
+if(BUILDSYS_PYTHON)
+    add_test(NAME buildsys.brand_name
+        COMMAND ${BUILDSYS_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/t_brand_name.py ${LIBERNT_HOST_SOURCE_ROOT}
+                ${CMAKE_CURRENT_BINARY_DIR}/brand-name ${CMAKE_C_COMPILER})
+    add_test(NAME buildsys.own_services
+        COMMAND ${BUILDSYS_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/t_own_services.py ${LIBERNT_HOST_SOURCE_ROOT})
+endif()

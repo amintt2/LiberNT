@@ -59,7 +59,8 @@ function(add_message_headers _type)
         if(TARGET ${CMAKE_MC_COMPILER})
             list(APPEND _mc_depends ${CMAKE_MC_COMPILER})
         endif()
-        utf16le_convert(${_source_file} ${_converted_file} nobom)
+        brand_text_file(mc ${_source_file} ${_converted_file}.brand)
+        utf16le_convert(${_converted_file}.brand ${_converted_file} nobom)
         add_custom_command(
             OUTPUT ${_header_dir}/${_file_name}.h ${CMAKE_CURRENT_BINARY_DIR}/${_file_name}.rc
             COMMAND ${CMAKE_COMMAND} -E make_directory ${_header_dir}
@@ -1059,7 +1060,8 @@ function(create_registry_hives)
         file(RELATIVE_PATH _subdir ${CMAKE_SOURCE_DIR} ${_file})
         get_filename_component(_subdir ${_subdir}  DIRECTORY)
         set(_converted_file ${CMAKE_BINARY_DIR}/${_subdir}/${_file_name}_utf16.inf)
-        utf16le_convert(${_file} ${_converted_file})
+        brand_text_file(inf ${_file} ${_converted_file}.brand)
+        utf16le_convert(${_converted_file}.brand ${_converted_file})
         list(APPEND _converted_files ${_converted_file})
     endforeach()
 
@@ -1101,7 +1103,8 @@ function(create_registry_hives)
         file(RELATIVE_PATH _subdir ${CMAKE_SOURCE_DIR} ${_file})
         get_filename_component(_subdir ${_subdir} DIRECTORY)
         set(_converted_file ${CMAKE_BINARY_DIR}/${_subdir}/${_file_name}_utf16.inf)
-        utf16le_convert(${_file} ${_converted_file})
+        brand_text_file(inf ${_file} ${_converted_file}.brand)
+        utf16le_convert(${_converted_file}.brand ${_converted_file})
         list(APPEND _converted_optional_files ${_converted_file})
         string(APPEND _optional_inf_list "${_required}|${_converted_file}\n")
     endforeach()
@@ -1164,10 +1167,14 @@ function(create_registry_hives)
                 DESTINATION ${ARCH}
                 FOR preinstall)
 
+    foreach(_image_inf livecd preinstall)
+        brand_text_file(inf ${CMAKE_SOURCE_DIR}/image/data/${_image_inf}.inf ${CMAKE_BINARY_DIR}/boot/bootdata/${_image_inf}.inf)
+    endforeach()
+
     # LiveCD hives
     list(APPEND _livecd_inf_files
         ${_registry_inf}
-        ${CMAKE_SOURCE_DIR}/image/data/livecd.inf
+        ${CMAKE_BINARY_DIR}/boot/bootdata/livecd.inf
         ${CMAKE_SOURCE_DIR}/image/data/caroots.inf)
     list(APPEND _livecd_inf_files
         ${CMAKE_SOURCE_DIR}/image/data/hiveinst.inf)
@@ -1216,7 +1223,7 @@ function(create_registry_hives)
 
     list(APPEND _preinstall_inf_files
         ${_registry_inf}
-        ${CMAKE_SOURCE_DIR}/image/data/preinstall.inf
+        ${CMAKE_BINARY_DIR}/boot/bootdata/preinstall.inf
         ${CMAKE_SOURCE_DIR}/image/data/caroots.inf)
     list(APPEND _preinstall_inf_files
         ${CMAKE_SOURCE_DIR}/image/data/app_launcher.inf)
@@ -1285,6 +1292,10 @@ function(add_driver_inf _module)
             set(_source_item ${CMAKE_CURRENT_SOURCE_DIR}/${_file})
         endif()
         set(_converted_item ${CMAKE_CURRENT_BINARY_DIR}/${_file})
+        if(_file STREQUAL "shortcuts.inf")
+            brand_text_file(inf ${_source_item} ${_converted_item}.brand)
+            set(_source_item ${_converted_item}.brand)
+        endif()
         utf16le_convert(${_source_item} ${_converted_item})
         list(APPEND _converted_inf_files ${_converted_item})
     endforeach()

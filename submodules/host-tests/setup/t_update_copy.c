@@ -44,7 +44,6 @@ typedef struct { STAGE_STEP Step; } STAGE_CONTEXT, *PSTAGE_CONTEXT;
 #define UPDATE_STAGE_IMAGE L"LiberNT.iso"
 #define UPDATE_STAGE_LOADER L"winload.efi"
 #define UPDATE_IMAGE_LOADER L"loader"
-#define UPDATE_DESCRIPTION L"LiberNT Setup"
 #define STAGE_LOADER_PATH L"loader"
 #define STAGE_IMAGE_PATH L"image"
 #define FAILED(hr) ((hr) < 0)

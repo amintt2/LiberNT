@@ -23,9 +23,6 @@
 #define KDNET_TAG               'tNdK'
 
 #define KDNET_DEFAULT_PORT      50000
-#ifdef REMOTE_ASSISTANCE
-#define KDNET_DEFAULT_HOST      "libernt.com"
-#endif
 #define KDNET_BROADCAST_INPUT_PORT  6665
 #define KDNET_BROADCAST_OUTPUT_PORT 6666
 #define KDNET_DATAGRAM_SIZE     1200

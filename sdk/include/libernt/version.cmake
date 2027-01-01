@@ -8,6 +8,16 @@ endif()
 
 set(COPYRIGHT_YEAR "2026")
 
+# The product name people see: boot, Setup, desktop, dialogs, volume labels and text logos.
+# Identifiers, file names and the values programs read keep the name LiberNT.
+set(LIBERNT_BRAND_NAME "OpenEleven")
+
+# The services of this product. An empty update feed or relay host turns that service off, and the
+# programs say so. The feed is the URL that answers lntupdate.exe, the relay is a host name for kdnet.
+set(LIBERNT_UPDATE_FEED "")
+set(LIBERNT_RELAY_HOST "")
+set(LIBERNT_HOMEPAGE_URL "https://github.com/amintt2/LiberNT")
+
 # KERNEL_VERSION_BUILD_TYPE is "dev" for Git builds
 # or "RC1", "RC2", "" for releases.
 set(KERNEL_VERSION_BUILD_TYPE "dev")

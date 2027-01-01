@@ -21,12 +21,13 @@ typedef char *PSTR;
 #define UPDATE_ID_CHARS 39
 #define ERROR_SUCCESS 0
 #define ERROR_INVALID_DATA 13
+#define ERROR_NOT_SUPPORTED 50
 #define ERROR_BUFFER_OVERFLOW 111
 #define FAILED(hr) ((hr) < 0)
 #define ZeroMemory(ptr, size) memset(ptr, 0, size)
 #define HeapFree(heap, flags, ptr) ((void)(ptr))
-#define RegGetValueW(root, key, name, flags, type, data, size) ((void)(size), ERROR_SUCCESS)
-#define StringCchCopyW(...) ((void)0)
+#define UPDATE_FEED_CHARS 512
+#define QueryUpdateFeed(feed) ((void)(feed), HaveFeed)
 #define StringCchPrintfW(dst, ...) ((void)(dst), ERROR_SUCCESS)
 #define GetTempPathW(length, dst) ((void)(dst), 1)
 #define DownloadFile(...) (++Requests, ERROR_SUCCESS)
@@ -45,7 +46,7 @@ typedef char *PSTR;
 
 static ULONG LocalBuild;
 static int Requests, Writes;
-static BOOL Offered;
+static BOOL Offered, HaveFeed = 1;
 
 #include "update_check.h"
 
@@ -71,10 +72,21 @@ Check(ULONG Installed, BOOL Published, BOOL Expected)
 
 int main(void)
 {
+    UPDATE_INFO Info = { .Available = 1 };
     int Failures = Check(0, 1, 0);
     Failures += Check(56, 1, 1);
     Failures += Check(57, 1, 0);
     Failures += Check(58, 1, 0);
     Failures += Check(56, 0, 0);
+
+    HaveFeed = 0;
+    LocalBuild = 56;
+    Offered = 1;
+    Requests = Writes = 0;
+    if (CheckForUpdate(&Info) != ERROR_NOT_SUPPORTED || Info.Available || Requests || Writes)
+    {
+        fprintf(stderr, "without a feed: available %d, requests %d, writes %d\n", Info.Available, Requests, Writes);
+        Failures++;
+    }
     return Failures != 0;
 }
