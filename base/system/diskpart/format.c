@@ -121,12 +121,8 @@ format_main(
         return FOCUS_FAILURE;
     }
 
-    /* A volume over several partitions has no selected partition, but it has the same flags */
-    if (CurrentVolume->IsBoot || CurrentVolume->IsSystem ||
-        (CurrentPartition && (CurrentPartition->IsBoot || CurrentPartition->IsSystem)))
-    {
-        return RefuseChange(IDS_FORMAT_SYSTEM);
-    }
+    if (IsChangeRefused(NULL, CurrentPartition, CurrentVolume, IDS_FORMAT_SYSTEM))
+        return FOCUS_FAILURE;
 
     for (i = 1; i < argc; i++)
     {

@@ -44,4 +44,8 @@ BEGIN
     IDS_VOLUME_PARTIAL          "\nThe change could not be completed. The volume, its file system or its drive\nletter may be partly changed. Nothing is selected now. Check the volume\nbefore you use it.\n\n"
     IDS_UNKNOWN_COMMAND         "\nThis command is not known. Nothing was changed and nothing is selected now.\n\n"
     IDS_FORMAT_SYSTEM           "\nThis volume holds the files that start or run this system. It was not\nformatted and nothing is selected now.\n\n"
+    IDS_PROTECTION_UNKNOWN      "\nDiskPart cannot find out which disks this system was started from and runs on.\nNothing was changed and nothing is selected now.\n\n"
+    IDS_CLEAN_DAMAGED           "\nThe partition table of this disk cannot be read or contradicts itself. The disk\nwas recognized by its device name, its size, its sector size and its hardware\ndescription instead, and the disks of the running system were ruled out.\n"
+    IDS_CONVERT_SYSTEM          "\nThis disk holds the files that start or run this system. It was not converted\nand nothing is selected now.\n\n"
+    IDS_VDISK_CHANGED           "\nThe virtual disk file is not the one that was selected. It was not used and\nno virtual disk file is selected now.\n\n"
 END

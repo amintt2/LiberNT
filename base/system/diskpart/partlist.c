@@ -1071,7 +1071,7 @@ ScanForUnpartitionedGptDiskSpace(
 }
 
 
-VOID
+NTSTATUS
 ReadLayoutBuffer(
     _In_ HANDLE FileHandle,
     _In_ PDISKENTRY DiskEntry)
@@ -1079,16 +1079,18 @@ ReadLayoutBuffer(
     NTSTATUS Status;
 
     Status = ReadDriveLayout(FileHandle, &DiskEntry->LayoutBuffer);
+    DiskEntry->TableRead = NT_SUCCESS(Status);
     if (NT_SUCCESS(Status))
-        return;
+        return Status;
 
     DPRINT1("Failed to read the disk layout (Status: 0x%08lx)\n", Status);
 
-    /* Go on with an empty table */
+    /* Go on with an empty table for the lists. TableRead says that it is not the one on the disk. */
     DiskEntry->LayoutBuffer = RtlAllocateHeap(RtlGetProcessHeap(),
                                               HEAP_ZERO_MEMORY,
                                               sizeof(DRIVE_LAYOUT_INFORMATION_EX) +
                                               ((4 - ANYSIZE_ARRAY) * sizeof(PARTITION_INFORMATION_EX)));
+    return Status;
 }
 
 
@@ -1435,6 +1437,13 @@ AddDiskToList(
 
     ReadLayoutBuffer(FileHandle, DiskEntry);
     IdentifyDisk(FileHandle, DiskEntry);
+    if (DiskEntry->LayoutBuffer == NULL)
+    {
+        /* Every command that shows or changes a disk needs one */
+        RemoveEntryList(&DiskEntry->ListEntry);
+        FreeDiskIdentity(&DiskEntry->Identity);
+        return;
+    }
 
     DPRINT("PartitionCount: %lu\n", DiskEntry->LayoutBuffer->PartitionCount);
 
@@ -1915,99 +1924,6 @@ GetPartitionForVolume(
 
 static
 VOID
-IsVolumeSystem(
-    _In_ PVOLENTRY VolumeEntry)
-{
-    WCHAR szSystemPartition[MAX_PATH];
-    PPARTENTRY PartEntry;
-    HKEY hKey;
-    DWORD dwError, dwLength;
-
-    DPRINT("IsVolumeSystem()\n");
-
-    VolumeEntry->IsSystem = FALSE;
-
-    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                            L"SYSTEM\\Setup",
-                            0,
-                            KEY_READ,
-                            &hKey);
-    if (dwError != ERROR_SUCCESS)
-    {
-        DPRINT1("\n");
-        return;
-    }
-
-    dwLength = sizeof(szSystemPartition);
-    dwError = RegQueryValueExW(hKey,
-                               L"SystemPartition",
-                               NULL,
-                               NULL,
-                               (PBYTE)szSystemPartition,
-                               &dwLength);
-    RegCloseKey(hKey);
-
-    if (dwError != ERROR_SUCCESS)
-    {
-        DPRINT1("\n");
-        return;
-    }
-
-    DPRINT("SystemPartition: %S\n", szSystemPartition);
-    DPRINT("DeviceName: %S\n", VolumeEntry->DeviceName);
-
-    /* HarddiskVolume1 is not HarddiskVolume10 */
-    if (_wcsnicmp(szSystemPartition, VolumeEntry->DeviceName, wcslen(szSystemPartition)) == 0 &&
-        !iswdigit(VolumeEntry->DeviceName[wcslen(szSystemPartition)]))
-    {
-        VolumeEntry->IsSystem = TRUE;
-
-        PartEntry = GetPartitionForVolume(VolumeEntry);
-        if (PartEntry)
-            PartEntry->IsSystem = TRUE;
-    }
-}
-
-
-static
-VOID
-IsVolumeBoot(
-    _In_ PVOLENTRY VolumeEntry)
-{
-    WCHAR szSystemDir[MAX_PATH];
-    PDISKENTRY DiskEntry;
-    PPARTENTRY PartEntry;
-
-    DPRINT("IsVolumeBoot()\n");
-
-    VolumeEntry->IsBoot = FALSE;
-
-    if (VolumeEntry->DriveLetter == UNICODE_NULL)
-        return;
-
-    GetSystemDirectoryW(szSystemDir,
-                        ARRAYSIZE(szSystemDir));
-
-    DPRINT("SystemDirectory: %S\n", szSystemDir);
-    DPRINT("DriveLetter: %C\n", VolumeEntry->DriveLetter);
-
-    if (szSystemDir[0] == VolumeEntry->DriveLetter)
-    {
-        VolumeEntry->IsBoot = TRUE;
-
-        PartEntry = GetPartitionForVolume(VolumeEntry);
-        if (PartEntry)
-            PartEntry->IsBoot = TRUE;
-
-        DiskEntry = GetDiskForVolume(VolumeEntry);
-        if (DiskEntry)
-            DiskEntry->IsBoot = TRUE;
-    }
-}
-
-
-static
-VOID
 AddVolumeToList(
     ULONG ulVolumeNumber,
     PWSTR pszVolumeName)
@@ -2165,9 +2081,6 @@ AddVolumeToList(
         }
     }
 
-    IsVolumeSystem(VolumeEntry);
-    IsVolumeBoot(VolumeEntry);
-
     InsertTailList(&VolumeListHead,
                    &VolumeEntry->ListEntry);
 }
@@ -2179,6 +2092,7 @@ CreateVolumeList(VOID)
     HANDLE hVolume = INVALID_HANDLE_VALUE;
     WCHAR szVolumeName[MAX_PATH];
     ULONG ulVolumeNumber = 0;
+    DWORD Error;
     BOOL Success;
 
     CurrentVolume = NULL;
@@ -2188,7 +2102,7 @@ CreateVolumeList(VOID)
     hVolume = FindFirstVolumeW(szVolumeName, ARRAYSIZE(szVolumeName));
     if (hVolume == INVALID_HANDLE_VALUE)
     {
-
+        MarkProtectedEntries();
         return STATUS_UNSUCCESSFUL;
     }
 
@@ -2205,8 +2119,16 @@ CreateVolumeList(VOID)
         AddVolumeToList(ulVolumeNumber++, szVolumeName);
     }
 
+    Error = GetLastError();
     FindVolumeClose(hVolume);
+    MarkProtectedEntries();
 
+    /* Volumes can be missing from the list now. No check relies on it: each one asks the disk and the volume itself. */
+    if (Error != ERROR_NO_MORE_FILES)
+    {
+        DPRINT1("The volume list is not complete (Error %lu)\n", Error);
+        return STATUS_UNSUCCESSFUL;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -2832,7 +2754,8 @@ GetNextUnpartitionedEntry(
 
 NTSTATUS
 DismountVolume(
-    _In_ PPARTENTRY PartEntry)
+    _In_ PPARTENTRY PartEntry,
+    _In_ BOOL ForClean)
 {
     NTSTATUS Status;
     NTSTATUS DiskStatus;
@@ -2901,7 +2824,8 @@ DismountVolume(
     }
 
     /* The numbers in the path are only right if the disk that was listed is still there after the open */
-    DiskStatus = OpenVerifiedDisk(PartEntry->DiskEntry, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &DiskHandle);
+    DiskStatus = (ForClean ? OpenDiskToClean : OpenVerifiedDisk)(PartEntry->DiskEntry, GENERIC_READ,
+                                                                 FILE_SHARE_READ | FILE_SHARE_WRITE, &DiskHandle);
     if (NT_SUCCESS(DiskStatus))
         NtClose(DiskHandle);
     if (!NT_SUCCESS(DiskStatus) || !PartitionHandle)

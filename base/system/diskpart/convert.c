@@ -7,6 +7,7 @@
  */
 
 #include "diskpart.h"
+#include "vdiskres.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -53,9 +54,9 @@ CreateDisk(
     DiskEntry->PartitionStyle = DiskInfo->PartitionStyle;
 
     /* The new table has to be there, and it is what the next change is checked against */
-    ReadLayoutBuffer(FileHandle, DiskEntry);
-    if (!NT_SUCCESS(IdentifyDisk(FileHandle, DiskEntry)) ||
-        !DiskEntry->Identity.Layout ||
+    if (!NT_SUCCESS(ReadLayoutBuffer(FileHandle, DiskEntry)) ||
+        !NT_SUCCESS(IdentifyDisk(FileHandle, DiskEntry)) ||
+        !DiskEntry->TableTrusted ||
         DiskEntry->Identity.Layout->PartitionStyle != DiskInfo->PartitionStyle)
         Status = STATUS_UNSUCCESSFUL;
 
@@ -104,6 +105,9 @@ ConvertGPT(
         return EXIT_SUCCESS;
     }
 #endif
+
+    if (IsChangeRefused(CurrentDisk, NULL, NULL, IDS_CONVERT_SYSTEM))
+        return FOCUS_FAILURE;
 
     DiskInfo.PartitionStyle = PARTITION_STYLE_GPT;
     CreateGUID(&DiskInfo.Gpt.DiskId);
@@ -157,6 +161,9 @@ ConvertMBR(
     {
         return RefuseChange(IDS_CONVERT_MBR_NOT_EMPTY);
     }
+
+    if (IsChangeRefused(CurrentDisk, NULL, NULL, IDS_CONVERT_SYSTEM))
+        return FOCUS_FAILURE;
 
     DiskInfo.PartitionStyle = PARTITION_STYLE_MBR;
     CreateSignature(&DiskInfo.Mbr.Signature);

@@ -37,6 +37,7 @@ list(APPEND SOURCE
     offline.c
     online.c
     partlist.c
+    protect.c
     recover.c
     remove.c
     repair.c

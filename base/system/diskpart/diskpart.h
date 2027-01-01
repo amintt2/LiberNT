@@ -247,6 +247,8 @@ typedef struct _DISKENTRY
     BOOL IsBoot;
 
     BOOL Identified;
+    BOOL TableRead;     /* LayoutBuffer comes from the disk and is not a substitute */
+    BOOL TableTrusted;  /* It was read twice, and it agrees with sector 0 */
     DISK_IDENTITY Identity;
 
 } DISKENTRY, *PDISKENTRY;
@@ -693,7 +695,7 @@ VOID
 ScanForUnpartitionedGptDiskSpace(
     PDISKENTRY DiskEntry);
 
-VOID
+NTSTATUS
 ReadLayoutBuffer(
     _In_ HANDLE FileHandle,
     _In_ PDISKENTRY DiskEntry);
@@ -729,7 +731,8 @@ GetPrimaryPartitionCount(
 
 NTSTATUS
 DismountVolume(
-    _In_ PPARTENTRY PartEntry);
+    _In_ PPARTENTRY PartEntry,
+    _In_ BOOL ForClean);
 
 VOID
 GetVolumeExtents(
@@ -837,6 +840,21 @@ PrintResizeSize(
 VOID
 RefreshResizedVolume(VOID);
 
+/* protect.c */
+BOOL
+IsOpticalDevice(
+    _In_ PCWSTR DeviceName);
+
+BOOL
+IsChangeRefused(
+    _In_opt_ PDISKENTRY DiskEntry,
+    _In_opt_ PPARTENTRY PartEntry,
+    _In_opt_ PVOLENTRY VolumeEntry,
+    _In_ UINT MessageId);
+
+VOID
+MarkProtectedEntries(VOID);
+
 /* identity.c */
 /* The disk or volume is not the one that was listed, or nobody can tell. Nothing was written to it. */
 #define STATUS_TARGET_CHANGED STATUS_WRONG_VOLUME
@@ -863,6 +881,17 @@ OpenVerifiedDisk(
     _Out_ PHANDLE DiskHandle);
 
 NTSTATUS
+OpenDiskToClean(
+    _In_ PDISKENTRY DiskEntry,
+    _In_ ACCESS_MASK Access,
+    _In_ ULONG ShareAccess,
+    _Out_ PHANDLE DiskHandle);
+
+ULONG
+CountUsedEntries(
+    _In_ PDRIVE_LAYOUT_INFORMATION_EX Layout);
+
+NTSTATUS
 ConfirmDiskLayout(
     _In_ HANDLE DiskHandle,
     _Inout_ PDISKENTRY DiskEntry);
@@ -870,6 +899,11 @@ ConfirmDiskLayout(
 NTSTATUS
 VerifyVolume(
     _In_ PVOLENTRY VolumeEntry);
+
+NTSTATUS
+OpenDiskOfVolume(
+    _In_ PVOLENTRY VolumeEntry,
+    _Out_ PHANDLE DiskHandle);
 
 NTSTATUS
 VerifyDriveLetter(

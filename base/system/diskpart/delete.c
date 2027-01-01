@@ -70,7 +70,7 @@ DeleteMbrPartition(
             LogicalPartEntry = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
 
             /* Dismount the logical partition */
-            if (DismountVolume(LogicalPartEntry) == STATUS_TARGET_CHANGED)
+            if (DismountVolume(LogicalPartEntry, FALSE) == STATUS_TARGET_CHANGED)
                 return FailChange(STATUS_TARGET_CHANGED, IDS_DELETE_PARTITION_FAIL);
 
             /* Delete it */
@@ -82,7 +82,7 @@ DeleteMbrPartition(
     else
     {
         /* A primary partition is being deleted: dismount it */
-        if (DismountVolume(CurrentPartition) == STATUS_TARGET_CHANGED)
+        if (DismountVolume(CurrentPartition, FALSE) == STATUS_TARGET_CHANGED)
             return FailChange(STATUS_TARGET_CHANGED, IDS_DELETE_PARTITION_FAIL);
     }
 
@@ -187,7 +187,7 @@ DeleteGptPartition(
 #endif
 
     /* Dismount the partition */
-    if (DismountVolume(CurrentPartition) == STATUS_TARGET_CHANGED)
+    if (DismountVolume(CurrentPartition, FALSE) == STATUS_TARGET_CHANGED)
         return FailChange(STATUS_TARGET_CHANGED, IDS_DELETE_PARTITION_FAIL);
 
     /* Adjust the unpartitioned disk space entries */
@@ -315,10 +315,8 @@ DeletePartition(
         }
     }
 
-    if (CurrentPartition->IsBoot || CurrentPartition->IsSystem)
-    {
-        return RefuseChange(IDS_DELETE_PARTITION_SYSTEM);
-    }
+    if (IsChangeRefused(NULL, CurrentPartition, NULL, IDS_DELETE_PARTITION_SYSTEM))
+        return FOCUS_FAILURE;
 
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_MBR)
     {

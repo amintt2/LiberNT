@@ -76,6 +76,7 @@ shrink_main(
     ULONGLONG ullDesired = 0, ullMinimum = 0, ullReclaim;
     BOOL bDesired = FALSE, bMinimum = FALSE, bQueryMax = FALSE;
     PWSTR pszSuffix = NULL;
+    HANDLE DiskHandle;
     NTSTATUS Status;
     INT i;
 
@@ -180,11 +181,12 @@ shrink_main(
     }
 
     ullReclaim -= ullReclaim % Info.BytesPerSector;
-    Status = VerifyVolume(CurrentVolume);
+    Status = OpenDiskOfVolume(CurrentVolume, &DiskHandle);
     if (!NT_SUCCESS(Status))
         return FailVolumeChange(Status, 0);
 
-    Status = VolResizeShrink(&VolumePath, ullReclaim, NULL, NULL);
+    Status = VolResizeShrinkOnDisk(&VolumePath, DiskHandle, ullReclaim, NULL, NULL);
+    NtClose(DiskHandle);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("VolResizeShrink failed 0x%08lx\n", Status);

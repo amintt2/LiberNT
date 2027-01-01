@@ -42,3 +42,7 @@
 #define IDS_VOLUME_PARTIAL              5332
 #define IDS_UNKNOWN_COMMAND             5333
 #define IDS_FORMAT_SYSTEM               5334
+#define IDS_PROTECTION_UNKNOWN          5335
+#define IDS_CLEAN_DAMAGED               5336
+#define IDS_CONVERT_SYSTEM              5337
+#define IDS_VDISK_CHANGED               5338

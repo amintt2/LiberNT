@@ -67,6 +67,7 @@ extend_main(
     ULONGLONG ullSize = 0, ullFree, ullAdd;
     BOOL bSize = FALSE, bFileSystem = FALSE, bNtfs, bRaw;
     PWSTR pszSuffix = NULL;
+    HANDLE DiskHandle;
     NTSTATUS Status;
     INT i;
 
@@ -122,11 +123,12 @@ extend_main(
 
     if (bFileSystem)
     {
-        Status = VerifyVolume(CurrentVolume);
+        Status = OpenDiskOfVolume(CurrentVolume, &DiskHandle);
         if (!NT_SUCCESS(Status))
             return FailVolumeChange(Status, 0);
 
-        Status = VolResizeExtend(&VolumePath, 0, TRUE);
+        Status = VolResizeExtendOnDisk(&VolumePath, DiskHandle, 0, TRUE);
+        NtClose(DiskHandle);
         if (!NT_SUCCESS(Status))
             return FailVolumeChange(STATUS_UNSUCCESSFUL, IDS_RESIZE_INVALID_PARAMETER);
         ConResPuts(StdOut, IDS_EXTEND_FS_SUCCESS);
@@ -147,11 +149,12 @@ extend_main(
         return RefuseChange(IDS_EXTEND_NOT_ENOUGH);
     }
 
-    Status = VerifyVolume(CurrentVolume);
+    Status = OpenDiskOfVolume(CurrentVolume, &DiskHandle);
     if (!NT_SUCCESS(Status))
         return FailVolumeChange(Status, 0);
 
-    Status = VolResizeExtend(&VolumePath, ullAdd, bNtfs);
+    Status = VolResizeExtendOnDisk(&VolumePath, DiskHandle, ullAdd, bNtfs);
+    NtClose(DiskHandle);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("VolResizeExtend failed 0x%08lx\n", Status);

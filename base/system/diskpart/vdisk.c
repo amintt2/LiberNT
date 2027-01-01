@@ -18,10 +18,24 @@
 
 static WCHAR VdiskPath[MAX_PATH];
 
+/* Another file can take the path after the selection, so this is what the file was when it was selected */
+typedef struct _VDISK_IDENTITY
+{
+    DWORD VolumeSerialNumber;
+    DWORD FileIndexHigh;
+    DWORD FileIndexLow;
+    FILETIME CreationTime;
+    ULONGLONG VirtualSize;
+    GUID Identifier;
+} VDISK_IDENTITY, *PVDISK_IDENTITY;
+
+static VDISK_IDENTITY VdiskIdentity;
+
 VOID
 ForgetVdisk(VOID)
 {
     VdiskPath[0] = UNICODE_NULL;
+    RtlZeroMemory(&VdiskIdentity, sizeof(VdiskIdentity));
 }
 
 static const GUID VdiskVendorMicrosoft =
@@ -90,6 +104,25 @@ VdiskString(
     return Buffer;
 }
 
+/*
+ * "noerr" lets a script go on after a failure, and a person can go on typing. The commands that follow are meant for
+ * the virtual disk, so the disk that was selected before must not get them.
+ */
+static
+EXIT_CODE
+VdiskFailSelection(
+    _In_ INT argc,
+    _In_ PWSTR *argv,
+    _In_ UINT Message,
+    _In_ BOOL HadSelection)
+{
+    FocusDisk(NULL);
+    ConResPuts(StdErr, Message);
+    if (HadSelection)
+        ConResPuts(StdErr, IDS_VDISK_DESELECTED);
+    return VdiskHasOption(argc, argv, L"noerr") ? EXIT_SUCCESS : VDISK_FAILURE;
+}
+
 static
 EXIT_CODE
 VdiskFail(
@@ -97,8 +130,7 @@ VdiskFail(
     _In_ PWSTR *argv,
     _In_ UINT Message)
 {
-    ConResPuts(StdErr, Message);
-    return VdiskHasOption(argc, argv, L"noerr") ? EXIT_SUCCESS : VDISK_FAILURE;
+    return VdiskFailSelection(argc, argv, Message, CurrentDisk || CurrentVolume);
 }
 
 static
@@ -119,6 +151,67 @@ VdiskStorageType(
     return TRUE;
 }
 
+/*
+ * The open virtual disk tells its identifier and its size, but a copy has the same ones, so ask the file too. The
+ * handle is open without FILE_SHARE_DELETE: until it is closed, no other file can take the path.
+ */
+static
+BOOL
+VdiskReadIdentity(
+    _In_ HANDLE Handle,
+    _In_ PCWSTR Path,
+    _Out_ PVDISK_IDENTITY Identity)
+{
+    BY_HANDLE_FILE_INFORMATION Information;
+    GET_VIRTUAL_DISK_INFO Info;
+    HANDLE File;
+    ULONG Size;
+    BOOL Success;
+
+    RtlZeroMemory(Identity, sizeof(*Identity));
+    Size = sizeof(Info);
+    Info.Version = GET_VIRTUAL_DISK_INFO_SIZE;
+    if (GetVirtualDiskInformation(Handle, &Size, &Info, NULL) != ERROR_SUCCESS)
+        return FALSE;
+    Identity->VirtualSize = Info.Size.VirtualSize;
+    Size = sizeof(Info);
+    Info.Version = GET_VIRTUAL_DISK_INFO_IDENTIFIER;
+    if (GetVirtualDiskInformation(Handle, &Size, &Info, NULL) != ERROR_SUCCESS)
+        return FALSE;
+    Identity->Identifier = Info.Identifier;
+
+    File = CreateFileW(Path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Success = GetFileInformationByHandle(File, &Information);
+    CloseHandle(File);
+    if (!Success)
+        return FALSE;
+    Identity->VolumeSerialNumber = Information.dwVolumeSerialNumber;
+    Identity->FileIndexHigh = Information.nFileIndexHigh;
+    Identity->FileIndexLow = Information.nFileIndexLow;
+    Identity->CreationTime = Information.ftCreationTime;
+    return TRUE;
+}
+
+/* Remember the file of this handle as the selected one */
+static
+BOOL
+VdiskRemember(
+    _In_ HANDLE Handle,
+    _In_ PCWSTR Path)
+{
+    if (!VdiskReadIdentity(Handle, Path, &VdiskIdentity) ||
+        FAILED(StringCchCopyW(VdiskPath, ARRAYSIZE(VdiskPath), Path)))
+    {
+        ForgetVdisk();
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* Opens the selected file. ERROR_FILE_INVALID: it is not that file any more, or nobody can tell. */
 static
 DWORD
 VdiskOpen(
@@ -126,10 +219,20 @@ VdiskOpen(
     _Out_ PHANDLE Handle)
 {
     VIRTUAL_STORAGE_TYPE Type;
+    VDISK_IDENTITY Identity;
+    DWORD Error;
 
     if (!VdiskStorageType(VdiskPath, &Type))
         return ERROR_INVALID_PARAMETER;
-    return OpenVirtualDisk(&Type, VdiskPath, Mask, OPEN_VIRTUAL_DISK_FLAG_NONE, NULL, Handle);
+    Error = OpenVirtualDisk(&Type, VdiskPath, Mask, OPEN_VIRTUAL_DISK_FLAG_NONE, NULL, Handle);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    if (VdiskReadIdentity(*Handle, VdiskPath, &Identity) && !memcmp(&Identity, &VdiskIdentity, sizeof(Identity)))
+        return ERROR_SUCCESS;
+    CloseHandle(*Handle);
+    *Handle = NULL;
+    ForgetVdisk();
+    return ERROR_FILE_INVALID;
 }
 
 static
@@ -262,6 +365,7 @@ SelectVdisk(
     VIRTUAL_STORAGE_TYPE Type;
     HANDLE Handle;
     DWORD Attributes;
+    BOOL Remembered;
 
     /* If this fails, an "attach vdisk" that follows must not get the file selected before */
     ForgetVdisk();
@@ -279,25 +383,12 @@ SelectVdisk(
     {
         return VdiskFail(argc, argv, IDS_VDISK_OPEN_FAILED);
     }
+    Remembered = VdiskRemember(Handle, Path);
     CloseHandle(Handle);
-    StringCchCopyW(VdiskPath, ARRAYSIZE(VdiskPath), Path);
+    if (!Remembered)
+        return VdiskFail(argc, argv, IDS_VDISK_OPEN_FAILED);
     ConResPuts(StdOut, IDS_VDISK_SELECTED);
     return EXIT_SUCCESS;
-}
-
-static
-EXIT_CODE
-VdiskFailAttach(
-    _In_ INT argc,
-    _In_ PWSTR *argv,
-    _In_ UINT Message,
-    _In_ BOOL HadSelection)
-{
-    EXIT_CODE Result = VdiskFail(argc, argv, Message);
-
-    if (HadSelection)
-        ConResPuts(StdErr, IDS_VDISK_DESELECTED);
-    return Result;
 }
 
 EXIT_CODE
@@ -319,26 +410,27 @@ AttachVdisk(
     FocusDisk(NULL);
 
     if (!VdiskPath[0])
-        return VdiskFailAttach(argc, argv, IDS_VDISK_NONE_SELECTED, HadSelection);
+        return VdiskFailSelection(argc, argv, IDS_VDISK_NONE_SELECTED, HadSelection);
     if (ReadOnly)
         Flags |= ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY;
     Error = VdiskOpen(ReadOnly ? VIRTUAL_DISK_ACCESS_ATTACH_RO | VIRTUAL_DISK_ACCESS_GET_INFO
                                : VIRTUAL_DISK_ACCESS_ATTACH_RW | VIRTUAL_DISK_ACCESS_GET_INFO,
                       &Handle);
     if (Error != ERROR_SUCCESS)
-        return VdiskFailAttach(argc, argv, IDS_VDISK_OPEN_FAILED, HadSelection);
+        return VdiskFailSelection(argc, argv, Error == ERROR_FILE_INVALID ? IDS_VDISK_CHANGED : IDS_VDISK_OPEN_FAILED,
+                                  HadSelection);
     Error = AttachVirtualDisk(Handle, NULL, Flags, 0, NULL, NULL);
     if (Error != ERROR_SUCCESS)
     {
         CloseHandle(Handle);
-        return VdiskFailAttach(argc, argv, IDS_VDISK_ATTACH_FAILED, HadSelection);
+        return VdiskFailSelection(argc, argv, IDS_VDISK_ATTACH_FAILED, HadSelection);
     }
     ConResPuts(StdOut, IDS_VDISK_ATTACHED);
 
     DiskEntry = VdiskFindDisk(Handle);
     CloseHandle(Handle);
     if (!DiskEntry)
-        return VdiskFailAttach(argc, argv, IDS_VDISK_DISK_UNKNOWN, TRUE);
+        return VdiskFailSelection(argc, argv, IDS_VDISK_DISK_UNKNOWN, TRUE);
     FocusDisk(DiskEntry);
     return EXIT_SUCCESS;
 }
@@ -357,7 +449,7 @@ DetachVdisk(
         return VdiskFail(argc, argv, IDS_VDISK_NONE_SELECTED);
     Error = VdiskOpen(VIRTUAL_DISK_ACCESS_DETACH | VIRTUAL_DISK_ACCESS_GET_INFO, &Handle);
     if (Error != ERROR_SUCCESS)
-        return VdiskFail(argc, argv, IDS_VDISK_OPEN_FAILED);
+        return VdiskFail(argc, argv, Error == ERROR_FILE_INVALID ? IDS_VDISK_CHANGED : IDS_VDISK_OPEN_FAILED);
     OtherSelected = CurrentDisk ? !VdiskDiskNumber(Handle, &Number) || CurrentDisk->DiskNumber != Number
                                 : CurrentVolume != NULL;
     Error = DetachVirtualDisk(Handle, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
@@ -383,12 +475,14 @@ DetailVdisk(
     VIRTUAL_STORAGE_TYPE Type;
     ULONG Size, DiskNumber;
     BOOL Attached, Child = FALSE;
+    DWORD Error;
     HANDLE Handle;
 
     if (!VdiskPath[0])
         return VdiskFail(argc, argv, IDS_VDISK_NONE_SELECTED);
-    if (VdiskOpen(VIRTUAL_DISK_ACCESS_GET_INFO, &Handle) != ERROR_SUCCESS)
-        return VdiskFail(argc, argv, IDS_VDISK_OPEN_FAILED);
+    Error = VdiskOpen(VIRTUAL_DISK_ACCESS_GET_INFO, &Handle);
+    if (Error != ERROR_SUCCESS)
+        return VdiskFail(argc, argv, Error == ERROR_FILE_INVALID ? IDS_VDISK_CHANGED : IDS_VDISK_OPEN_FAILED);
 
     Attached = VdiskDiskNumber(Handle, &DiskNumber);
     RtlZeroMemory(&Type, sizeof(Type));
@@ -458,7 +552,7 @@ CreateVdisk(
     CREATE_VIRTUAL_DISK_FLAG Flags = CREATE_VIRTUAL_DISK_FLAG_NONE;
     VIRTUAL_STORAGE_TYPE Type;
     ULONGLONG Megabytes = 0;
-    BOOL HasParent, HasSource;
+    BOOL HasParent, HasSource, Remembered;
     HANDLE Handle;
     DWORD Error;
 
@@ -493,9 +587,10 @@ CreateVdisk(
     Error = CreateVirtualDisk(&Type, Path, VIRTUAL_DISK_ACCESS_NONE, NULL, Flags, 0, &Parameters, NULL, &Handle);
     if (Error != ERROR_SUCCESS)
         return VdiskFail(argc, argv, IDS_VDISK_CREATE_FAILED);
+    Remembered = VdiskRemember(Handle, Path);
     CloseHandle(Handle);
-
-    StringCchCopyW(VdiskPath, ARRAYSIZE(VdiskPath), Path);
+    if (!Remembered)
+        return VdiskFail(argc, argv, IDS_VDISK_OPEN_FAILED);
     ConResPuts(StdOut, IDS_VDISK_CREATED);
     return EXIT_SUCCESS;
 }

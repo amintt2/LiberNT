@@ -51,7 +51,9 @@ assign_main(
         {
             DPRINT("Mount\n", pszSuffix);
             ConPuts(StdOut, L"The MOUNT option is not supported yet!\n");
-            nExclusive++;
+
+            /* Without it the command would change the drive letter, which nobody asked for */
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
         else if (_wcsicmp(argv[i], L"noerr") == 0)
         {
@@ -63,10 +65,8 @@ assign_main(
         }
     }
 
-    if (CurrentVolume->IsBoot || CurrentVolume->IsSystem)
-    {
-        return RefuseChange(IDS_ASSIGN_SYSTEM_VOLUME);
-    }
+    if (IsChangeRefused(NULL, NULL, CurrentVolume, IDS_ASSIGN_SYSTEM_VOLUME))
+        return FOCUS_FAILURE;
 
     if (nExclusive > 1)
     {

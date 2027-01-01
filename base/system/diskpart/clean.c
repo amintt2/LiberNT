@@ -7,53 +7,11 @@
  */
 
 #include "diskpart.h"
+#include "vdiskres.h"
 
 #define NDEBUG
 #include <debug.h>
 
-
-static
-BOOL
-IsSystemOrBootDisk(
-    _In_ PDISKENTRY DiskEntry)
-{
-    PLIST_ENTRY ListHeads[2];
-    PLIST_ENTRY Entry;
-    PPARTENTRY PartEntry;
-    PVOLENTRY VolumeEntry;
-    ULONG Extent;
-    INT i;
-
-    if (DiskEntry->IsBoot)
-        return TRUE;
-
-    /* A volume over several disks belongs to none of the partitions, so look at where the volumes are */
-    for (Entry = VolumeListHead.Flink; Entry != &VolumeListHead; Entry = Entry->Flink)
-    {
-        VolumeEntry = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
-        if ((!VolumeEntry->IsSystem && !VolumeEntry->IsBoot) || !VolumeEntry->pExtents)
-            continue;
-        for (Extent = 0; Extent < VolumeEntry->pExtents->NumberOfDiskExtents; Extent++)
-        {
-            if (VolumeEntry->pExtents->Extents[Extent].DiskNumber == DiskEntry->DiskNumber)
-                return TRUE;
-        }
-    }
-
-    ListHeads[0] = &DiskEntry->PrimaryPartListHead;
-    ListHeads[1] = &DiskEntry->LogicalPartListHead;
-    for (i = 0; i < ARRAYSIZE(ListHeads); i++)
-    {
-        for (Entry = ListHeads[i]->Flink; Entry != ListHeads[i]; Entry = Entry->Flink)
-        {
-            PartEntry = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
-            if (PartEntry->IsSystem || PartEntry->IsBoot)
-                return TRUE;
-        }
-    }
-
-    return FALSE;
-}
 
 EXIT_CODE
 clean_main(
@@ -69,7 +27,7 @@ clean_main(
     INT i;
     IO_STATUS_BLOCK IoStatusBlock;
     HANDLE FileHandle = NULL;
-    LARGE_INTEGER Offset, Count, MaxCount;
+    LARGE_INTEGER Offset, Count, MaxCount, DiskSize;
     NTSTATUS Status;
 
     DPRINT("Clean()\n");
@@ -84,8 +42,8 @@ clean_main(
     }
 
     /* Do not allow to clean the disk holding the system or boot volume */
-    if (IsSystemOrBootDisk(CurrentDisk))
-        return RefuseChange(IDS_CLEAN_SYSTEM);
+    if (IsChangeRefused(CurrentDisk, NULL, NULL, IDS_CLEAN_SYSTEM))
+        return FOCUS_FAILURE;
 
     for (i = 1; i < argc; i++)
     {
@@ -96,7 +54,7 @@ clean_main(
     }
 
     /* Is it still this disk? Ask before anything is dismounted, and again on the handle that writes. */
-    Status = OpenVerifiedDisk(CurrentDisk, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &FileHandle);
+    Status = OpenDiskToClean(CurrentDisk, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &FileHandle);
     if (!NT_SUCCESS(Status))
         return FailChange(Status, IDS_CLEAN_FAIL);
     NtClose(FileHandle);
@@ -112,9 +70,9 @@ clean_main(
         PartEntry = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
 
         /* Dismount the logical partition */
-        if (PartEntry->Mbr.PartitionType != 0)
+        if (PartEntry->IsPartitioned)
         {
-            if (DismountVolume(PartEntry) == STATUS_TARGET_CHANGED)
+            if (DismountVolume(PartEntry, TRUE) == STATUS_TARGET_CHANGED)
                 Status = STATUS_TARGET_CHANGED;
             VolumeEntry = GetVolumeFromPartition(PartEntry);
             if (VolumeEntry)
@@ -132,10 +90,9 @@ clean_main(
         PartEntry = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
 
         /* Dismount the primary partition */
-        if ((PartEntry->Mbr.PartitionType != 0) &&
-            (IsContainerPartition(PartEntry->Mbr.PartitionType) == FALSE))
+        if (PartEntry->IsPartitioned)
         {
-            if (DismountVolume(PartEntry) == STATUS_TARGET_CHANGED)
+            if (DismountVolume(PartEntry, TRUE) == STATUS_TARGET_CHANGED)
                 Status = STATUS_TARGET_CHANGED;
             VolumeEntry = GetVolumeFromPartition(PartEntry);
             if (VolumeEntry)
@@ -173,18 +130,22 @@ clean_main(
     }
 
     /* Open the disk for writing */
-    Status = OpenVerifiedDisk(CurrentDisk, GENERIC_READ | GENERIC_WRITE, 0, &FileHandle);
+    Status = OpenDiskToClean(CurrentDisk, GENERIC_READ | GENERIC_WRITE, 0, &FileHandle);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to open the disk! (Status 0x%08lx)\n", Status);
         goto done;
     }
 
-    /* Clean sectors */
+    if (!CurrentDisk->TableTrusted)
+        ConResPuts(StdOut, IDS_CLEAN_DAMAGED);
+
+    /* Clean sectors, with the size that was compared on this handle */
+    DiskSize.QuadPart = CurrentDisk->Identity.Length;
     Written = TRUE;
     if (bAll)
     {
-        MaxCount.QuadPart = (CurrentDisk->SectorCount.QuadPart * CurrentDisk->BytesPerSector) / (1024 * 1024);
+        MaxCount.QuadPart = DiskSize.QuadPart / (1024 * 1024);
         for (Count.QuadPart = 0; Count.QuadPart < MaxCount.QuadPart; Count.QuadPart++)
         {
             Offset.QuadPart = Count.QuadPart * (1024 * 1024);
@@ -204,7 +165,7 @@ clean_main(
             }
         }
 
-        Size = (ULONG)((CurrentDisk->SectorCount.QuadPart * CurrentDisk->BytesPerSector) % (1024 * 1024));
+        Size = (ULONG)(DiskSize.QuadPart % (1024 * 1024));
         if (Size != 0)
         {
             Offset.QuadPart = MaxCount.QuadPart * (1024 * 1024);
@@ -227,6 +188,7 @@ clean_main(
     else
     {
         /* Clean the first MB */
+        Size = (ULONG)min(DiskSize.QuadPart, 1024 * 1024);
         Offset.QuadPart = 0;
         Status = NtWriteFile(FileHandle,
                              NULL,
@@ -234,7 +196,7 @@ clean_main(
                              NULL,
                              &IoStatusBlock,
                              SectorsBuffer,
-                             1024 * 1024,
+                             Size,
                              &Offset,
                              NULL);
         if (!NT_SUCCESS(Status))
@@ -244,14 +206,14 @@ clean_main(
         }
 
         /* Clean the last MB */
-        Offset.QuadPart = (CurrentDisk->SectorCount.QuadPart * CurrentDisk->BytesPerSector) - (1024 * 1024);
+        Offset.QuadPart = DiskSize.QuadPart - Size;
         Status = NtWriteFile(FileHandle,
                              NULL,
                              NULL,
                              NULL,
                              &IoStatusBlock,
                              SectorsBuffer,
-                             1024 * 1024,
+                             Size,
                              &Offset,
                              NULL);
         if (!NT_SUCCESS(Status))
@@ -278,15 +240,11 @@ clean_main(
     }
 
     /* Nothing may be left, and the empty disk is what the next change is checked against */
-    ReadLayoutBuffer(FileHandle, CurrentDisk);
-    Status = IdentifyDisk(FileHandle, CurrentDisk);
-    if (NT_SUCCESS(Status) && CurrentDisk->LayoutBuffer == NULL)
-        Status = STATUS_NO_MEMORY;
-    for (i = 0; NT_SUCCESS(Status) && i < (INT)CurrentDisk->LayoutBuffer->PartitionCount; i++)
-    {
-        if (CurrentDisk->LayoutBuffer->PartitionEntry[i].PartitionLength.QuadPart != 0)
-            Status = STATUS_UNSUCCESSFUL;
-    }
+    Status = ReadLayoutBuffer(FileHandle, CurrentDisk);
+    if (NT_SUCCESS(Status))
+        Status = IdentifyDisk(FileHandle, CurrentDisk);
+    if (NT_SUCCESS(Status) && !CurrentDisk->TableTrusted)
+        Status = STATUS_UNSUCCESSFUL;
 
 done:
     if (FileHandle != NULL)

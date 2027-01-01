@@ -9,10 +9,11 @@ host_c_test(NAME diskpart.vdisk_selection SOURCE t_vdisk_selection.c DEFINES UNI
 
 set(DISKPART ${LIBERNT_HOST_SOURCE_ROOT}/base/system/diskpart)
 set(Sources)
-foreach(File active assign clean convert create delete extend focus format gpt identity inactive interpreter misc partlist remove
+foreach(File active assign clean convert create delete extend focus format gpt identity inactive interpreter misc partlist protect remove
              rescan select setid shrink uniqueid)
     list(APPEND Sources ${DISKPART}/${File}.c)
 endforeach()
+list(APPEND Sources ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/fslib/volresize/volresize.c)
 
 # The message compiler makes this header in a real build. Here only the names count.
 file(STRINGS ${DISKPART}/diskpart_msg.mc Names REGEX "^SymbolicName=")
