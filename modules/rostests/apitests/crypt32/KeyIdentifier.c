@@ -204,7 +204,7 @@ TestEncryptedKey(VOID)
     CRYPT_PKCS8_IMPORT_PARAMS Import = { { 0 } };
     HCRYPTPROV Provider = 0, Imported = 0;
     BYTE Before[1024], After[1024];
-    DWORD Size, BeforeSize, AfterSize, i;
+    DWORD Size = 0, BeforeSize, AfterSize, i;
     HCRYPTKEY Key = 0;
     BOOL Refuse = FALSE, Ret;
 
