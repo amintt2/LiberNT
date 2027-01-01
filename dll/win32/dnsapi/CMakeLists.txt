@@ -1,18 +1,15 @@
 
 include_directories(
     include
-    ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl
-    ${LIBERNT_SOURCE_DIR}/sdk/lib/3rdparty/adns/src
-    ${LIBERNT_SOURCE_DIR}/sdk/lib/3rdparty/adns/adns_win32)
+    ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl)
 
 add_rpc_files(client ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/dnsrslvr.idl)
 add_custom_target(dnsapi_dnsrslvr_c_header DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dnsrslvr_c.h)
 
-add_definitions(-DADNS_JGAA_WIN32 -D_CRT_NO_POSIX_ERROR_CODES)
+add_definitions(-D_CRT_NO_POSIX_ERROR_CODES)
 spec2def(dnsapi.dll dnsapi.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
-    adns.c
     async.c
     context.c
     mdns.c
@@ -38,7 +35,7 @@ add_library(dnsapi MODULE
     ${CMAKE_CURRENT_BINARY_DIR}/dnsapi.def)
 
 set_module_type(dnsapi win32dll)
-target_link_libraries(dnsapi adns ${PSEH_LIB})
+target_link_libraries(dnsapi ${PSEH_LIB})
 add_importlibs(dnsapi advapi32 rpcrt4 user32 ws2_32 iphlpapi msvcrt kernel32 ntdll)
 add_pch(dnsapi precomp.h SOURCE)
 add_cd_file(TARGET dnsapi DESTINATION libernt/system32 FOR all)
