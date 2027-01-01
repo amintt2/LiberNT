@@ -159,6 +159,43 @@ GetVendorOption(
 
 /* This represents the service portion of the DHCP client API */
 
+static
+DWORD
+ApiCheckCaller(VOID)
+{
+    static const WELL_KNOWN_SID_TYPE Groups[] =
+    {
+        WinBuiltinAdministratorsSid,
+        WinBuiltinNetworkConfigurationOperatorsSid
+    };
+    BYTE Sid[SECURITY_MAX_SID_SIZE];
+    BOOL Opened, Member = FALSE;
+    HANDLE Token;
+    DWORD Size;
+    ULONG i;
+
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return ERROR_ACCESS_DENIED;
+    /* Without a thread token CheckTokenMembership(NULL) would test the service itself */
+    Opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token);
+    RpcRevertToSelf();
+    if (!Opened)
+        return ERROR_ACCESS_DENIED;
+
+    for (i = 0; i < RTL_NUMBER_OF(Groups) && !Member; i++)
+    {
+        Size = sizeof(Sid);
+        if (!CreateWellKnownSid(Groups[i], NULL, Sid, &Size) ||
+            !CheckTokenMembership(Token, Sid, &Member))
+        {
+            Member = FALSE;
+        }
+    }
+    CloseHandle(Token);
+
+    return Member ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+}
+
 /* Function 0 */
 DWORD
 __stdcall
@@ -172,6 +209,10 @@ Server_EnableDhcp(
     DWORD ret = ERROR_SUCCESS;
 
     DPRINT1("Server_EnableDhcp(%S %u)\n", AdapterName, Enable);
+
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
 
     ApiLock();
 
@@ -240,6 +281,10 @@ Server_AcquireParameters(
 
     DPRINT("Server_AcquireParameters(%S)\n", AdapterName);
 
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
+
     ApiLock();
 
     Adapter = AdapterFindName(AdapterName);
@@ -297,6 +342,10 @@ Server_ReleaseParameters(
 
     DPRINT("Server_ReleaseParameters(%S)\n", AdapterName);
 
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
+
     ApiLock();
 
     Adapter = AdapterFindName(AdapterName);
@@ -335,6 +384,10 @@ Server_FallbackRefreshParams(
     DWORD ret = ERROR_SUCCESS;
 
     DPRINT("Server_FallbackRefreshParams(%S)\n", AdapterName);
+
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
 
     ApiLock();
 
@@ -381,6 +434,10 @@ Server_StaticRefreshParams(
     DWORD ret = ERROR_SUCCESS;
 
     DPRINT("Server_StaticRefreshParams()\n");
+
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
 
     ApiLock();
 
@@ -664,7 +721,13 @@ Server_AcquireParametersV6(
     _In_ PDHCP_SERVER_NAME ServerName,
     _In_ LPWSTR AdapterName)
 {
+    DWORD ret;
+
     DPRINT("Server_AcquireParametersV6(%S)\n", AdapterName);
+
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
 
     return Dhcp6RenewAdapter(AdapterName);
 }
@@ -676,7 +739,13 @@ Server_ReleaseParametersV6(
     _In_ PDHCP_SERVER_NAME ServerName,
     _In_ LPWSTR AdapterName)
 {
+    DWORD ret;
+
     DPRINT("Server_ReleaseParametersV6(%S)\n", AdapterName);
+
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
 
     return Dhcp6ReleaseAdapter(AdapterName);
 }
