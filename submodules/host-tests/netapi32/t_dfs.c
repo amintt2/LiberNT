@@ -10,15 +10,7 @@
 #include "dll/win32/netapi32/netapi32.h"
 #include <rpc.h>
 
-/* stdlib.h of the host declares some names of winsock2.h otherwise */
-#define u_long winsock_u_long
-#define _SYS_TYPES_FD_SET
-#define timeval winsock_timeval
-#define select winsock_select
 #include <dsgetdc.h>
-#undef u_long
-#undef timeval
-#undef select
 
 /* An RPC exception leaves the call like a long jump */
 static void *Jump[5];
