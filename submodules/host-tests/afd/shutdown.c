@@ -460,7 +460,7 @@ DeadlineBehindUntimed(VOID)
         CloseSocket(Socket);
     }
 
-    /* One that gives up takes neither the other nor its time along */
+    /* One that gives up takes neither the other nor the other's time along */
     for (Step = 0; Step < 3; Step++)
     {
         Socket = ConnectedSocket(0);
@@ -469,14 +469,17 @@ DeadlineBehindUntimed(VOID)
         StartDisconnect(&Timed, Socket, AFD_DISCONNECT_SEND, -1000000);
         Cancel(Step ? &Timed : &First);
         HOST_CHECK(Done(Step ? &Timed : &First) == STATUS_CANCELLED && IsWaiting(Step ? &First : &Timed));
+        HOST_CHECK(HostTimerSet(&Socket->Fcb->DisconnectTimer) == !Step);
         if (Step == 2)
         {
             StartDisconnect(&Timed, Socket, AFD_DISCONNECT_SEND, -5000000);
             HOST_CHECK(IsWaiting(&Timed) && HostTimerSet(&Socket->Fcb->DisconnectTimer));
         }
-        RunDeadline(Socket);
         if (Step != 1)
+        {
+            RunDeadline(Socket);
             HOST_CHECK(Done(&Timed) == STATUS_SUCCESS);
+        }
         if (Step)
             HOST_CHECK(IsWaiting(&First));
         FinishDisconnect(Socket, STATUS_SUCCESS);
@@ -485,6 +488,73 @@ DeadlineBehindUntimed(VOID)
         HOST_CHECK(!Held(Socket) && Socket->Disconnects == 1);
         CloseSocket(Socket);
     }
+}
+
+/* The cancel routine of a timed one has been taken but waits for the socket, while the time runs out and another one comes */
+static VOID
+DeadlineWhileCancelling(BOOLEAN Untimed, ULONG Step)
+{
+    PTEST_SOCKET Socket = ConnectedSocket(0);
+    PKTIMER Timer = &Socket->Fcb->DisconnectTimer;
+    PDRIVER_CANCEL Routine;
+    CALL First, Cancelled, Next;
+
+    Socket->HoldDisconnects = TRUE;
+    if (Untimed)
+        StartDisconnect(&First, Socket, AFD_DISCONNECT_SEND, 0);
+    StartDisconnect(&Cancelled, Socket, AFD_DISCONNECT_SEND, -1000000);
+    HostExpireTimer(Timer);
+    HostRunDpc(&Socket->Fcb->DisconnectDpc);
+
+    Cancelled.Irp->Cancel = TRUE;
+    Routine = IoSetCancelRoutine(Cancelled.Irp, NULL);
+    HOST_CHECK(Routine != NULL);
+    if (Step != 3)
+    {
+        HOST_CHECK(HostRunWorkItems() == 1);
+        HOST_CHECK(IsWaiting(&Cancelled) && !HostTimerSet(Timer) && !Held(Socket));
+        StartDisconnect(&Next, Socket, AFD_DISCONNECT_SEND, -5000000);
+        HOST_CHECK_MSG(IsWaiting(&Next) && HostTimerSet(Timer), "untimed %u, step %u: no deadline", Untimed, Step);
+    }
+
+    /* The cancelling ends before the socket is closed, or after that */
+    if (Step == 2)
+        CleanUp(Socket);
+    IoAcquireCancelSpinLock(&Cancelled.Irp->CancelIrql);
+    Routine(Afd, Cancelled.Irp);
+    HOST_CHECK(Done(&Cancelled) == STATUS_CANCELLED);
+
+    /* The worker of the old deadline comes last and must leave the new one alone */
+    if (Step == 3)
+    {
+        StartDisconnect(&Next, Socket, AFD_DISCONNECT_SEND, -5000000);
+        HOST_CHECK(HostTimerSet(Timer) && HostRunWorkItems() == 1);
+    }
+    HOST_CHECK(HostTimerSet(Timer));
+    if (Step == 1)
+        CleanUp(Socket);
+    if (Step == 1 || Step == 2)
+    {
+        /* The timer is that of the closed socket now */
+        HOST_CHECK(Done(&Next) == STATUS_CANCELLED && HostTimerSet(Timer));
+        if (Untimed)
+            HOST_CHECK(Done(&First) == STATUS_CANCELLED);
+    }
+    else
+    {
+        HOST_CHECK(IsWaiting(&Next));
+        RunDeadline(Socket);
+        HOST_CHECK(Done(&Next) == STATUS_SUCCESS);
+        if (Untimed)
+            HOST_CHECK(IsWaiting(&First));
+    }
+    HOST_CHECK(Socket->Disconnecting && Socket->Disconnects == 1);
+    FinishDisconnect(Socket, STATUS_ACCESS_DENIED);
+    if (Untimed && Step != 1 && Step != 2)
+        HOST_CHECK(Done(&First) == STATUS_ACCESS_DENIED);
+    HOST_CHECK(!HostTimerSet(Timer) && !HostRunWorkItems());
+    HOST_CHECK_MSG(!Held(Socket), "untimed %u, step %u: %d references", Untimed, Step, Held(Socket));
+    CloseSocket(Socket);
 }
 
 /* What is left of the connection when the transport has refused the end, with and without giving the connection up */
@@ -695,6 +765,8 @@ TestShutdown(VOID)
     StopSending();
     WaitForEnd();
     DeadlineBehindUntimed();
+    for (Index = 0; Index < 8; Index++)
+        DeadlineWhileCancelling(Index & 1, Index / 2);
     AfterRefusal();
     LateTimeout();
     Refused();

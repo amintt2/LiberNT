@@ -50,9 +50,10 @@ AfdReleaseSocket(PAFD_FCB FCB)
 }
 
 /* The timer has a reference of its own to the socket, which goes to the worker when the time is over */
-static VOID
+VOID
 AfdDropDeadline(PAFD_FCB FCB)
 {
+    FCB->DisconnectDeadline = FALSE;
     if (KeCancelTimer(&FCB->DisconnectTimer) || KeRemoveQueueDpc(&FCB->DisconnectDpc))
         ObDereferenceObjectDeferDelete(FCB->FileObject);
 }
@@ -263,7 +264,11 @@ AfdDrainTimeoutWorker(PDEVICE_OBJECT DeviceObject, PVOID Context)
         if (FCB->CleanedUp)
             AfdAbortConnection(FCB, TRUE);
         else
+        {
+            /* One that is being cancelled can stay in the list, but whoever comes now needs a new deadline */
+            FCB->DisconnectDeadline = FALSE;
             AfdEndWaiting(FCB, AfdTimedDisconnects, STATUS_SUCCESS);
+        }
     }
     AfdUnlock(FCB);
     ObDereferenceObjectDeferDelete(FileObject);
@@ -322,8 +327,11 @@ AfdStopSending(PAFD_FCB FCB, PIRP Irp, LARGE_INTEGER Timeout, PNTSTATUS Status)
     if (Irp)
     {
         /* The first deadline counts for all that have one. A request without one does not end with it */
-        if (Timeout.QuadPart && IsListEmpty(&FCB->PendingIrpList[AfdTimedDisconnects]))
+        if (Timeout.QuadPart && !FCB->DisconnectDeadline)
+        {
             AfdSetDeadline(FCB, Timeout);
+            FCB->DisconnectDeadline = TRUE;
+        }
         *Status = AfdWaitInList(FCB, Irp, Timeout.QuadPart ? AfdTimedDisconnects : AfdDisconnects);
     }
     if (First && !AfdSendsLeft(FCB))

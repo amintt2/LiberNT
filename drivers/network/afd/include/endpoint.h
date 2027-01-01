@@ -48,6 +48,7 @@ VOID AfdSendsDone(PAFD_FCB FCB);
 VOID AfdAbortConnection(PAFD_FCB FCB, BOOLEAN TellPeer);
 VOID AfdResetPeer(PAFD_FCB FCB);
 VOID AfdCloseStream(PAFD_FCB FCB);
+VOID AfdDropDeadline(PAFD_FCB FCB);
 
 /* addresslist.c: these lock the socket themselves */
 VOID AfdStartAddressList(VOID);

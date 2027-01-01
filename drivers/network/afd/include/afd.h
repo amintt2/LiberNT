@@ -216,6 +216,7 @@ struct _AFD_FCB
     USHORT DisconnectFlags; /* TDI_DISCONNECT_* */
     BOOLEAN BackgroundDisconnect;
     LARGE_INTEGER DisconnectTimeout;
+    BOOLEAN DisconnectDeadline; /* The timer runs for the timed disconnects, not for a closed socket */
     KTIMER DisconnectTimer;
     KDPC DisconnectDpc;
     PIO_WORKITEM DisconnectWorkItem;
