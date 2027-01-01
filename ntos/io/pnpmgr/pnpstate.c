@@ -10,6 +10,7 @@
 #include <umpnpmgr/sysguid.h>
 #include <wdmguid.h>
 #include <devpkey.h>
+#include <libernt/devlastparent.h>
 #define NDEBUG
 #include <debug.h>
 
@@ -549,6 +550,9 @@ PiQueryAndSaveIds(
     ExFreePoolWithTag(Buffer, TAG_IO);
 
     if (!NT_SUCCESS(Status)) return Status;
+
+    /* The device is in the tree again, maybe below another parent */
+    PiSetInstanceProperty(EnumKey, &LiberntDeviceLastParentKey, DEVPROP_TYPE_EMPTY, 0, NULL);
 
     if (HaveCapabilities) PiSaveCapabilities(EnumKey, &Capabilities);
 
@@ -2245,6 +2249,42 @@ PiRemoveGonePdo(
     IopSynchronousCall(DeviceNode->PhysicalDeviceObject, &StackLocation, NULL);
 }
 
+/* DiUninstallDevice also uninstalls the children that are not present, which only their last parent tells */
+static
+VOID
+PiSaveLastParent(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PCUNICODE_STRING ParentPath;
+    HANDLE InstanceKey;
+    NTSTATUS Status;
+    PWSTR Buffer;
+
+    PAGED_CODE();
+    ASSERT(DeviceNode->Parent != NULL);
+
+    ParentPath = &DeviceNode->Parent->InstancePath;
+    if ((DeviceNode->Flags & DNF_UNINSTALLED) || ParentPath->Length == 0) return;
+
+    /* A node whose instance name was taken by its successor has no key any more */
+    Status = PnpDeviceObjectToDeviceInstance(DeviceNode->PhysicalDeviceObject, &InstanceKey, KEY_ALL_ACCESS);
+    if (!NT_SUCCESS(Status)) return;
+
+    Buffer = ExAllocatePoolZero(PagedPool, ParentPath->Length + sizeof(WCHAR), TAG_IO);
+    if (Buffer != NULL)
+    {
+        RtlCopyMemory(Buffer, ParentPath->Buffer, ParentPath->Length);
+        PiSetInstanceProperty(InstanceKey,
+                              &LiberntDeviceLastParentKey,
+                              DEVPROP_TYPE_STRING,
+                              ParentPath->Length + sizeof(WCHAR),
+                              Buffer);
+        ExFreePoolWithTag(Buffer, TAG_IO);
+    }
+
+    ZwClose(InstanceKey);
+}
+
 /* A node out of the tree lives as long as its device object, whose delete routine frees it */
 static
 VOID
@@ -2254,6 +2294,8 @@ PiDeleteDevNode(
     PDEVICE_OBJECT DeviceObject = DeviceNode->PhysicalDeviceObject;
 
     PAGED_CODE();
+
+    PiSaveLastParent(DeviceNode);
 
     KeEnterCriticalRegion();
     ExAcquireResourceExclusiveLite(&IopDeviceTreeResource, TRUE);

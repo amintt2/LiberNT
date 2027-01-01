@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <winnls.h>
+#include <libernt/devlastparent.h>
 
 /* Global variables */
 HINSTANCE hDllInstance;
@@ -1312,6 +1313,17 @@ DiUninstallDriverA(
     return DiUninstallDriverW(hwndParent, InfPathW, Flags, NeedReboot);
 }
 
+/* setupapi.h has no names for these yet */
+#ifndef LOGTOKEN_SETUPAPI_DEVLOG
+#define LOGTOKEN_SETUPAPI_DEVLOG 3
+#endif
+#ifndef TXTLOG_DEVINST
+#define TXTLOG_DEVINST  0x00000001
+#define TXTLOG_ERROR    0x00000001
+#define TXTLOG_WARNING  0x00000002
+#define TXTLOG_SUMMARY  0x00000004
+#endif
+
 typedef struct _DEVICE_ID_LIST
 {
     WCHAR (*Ids)[MAX_DEVICE_ID_LEN];
@@ -1320,38 +1332,183 @@ typedef struct _DEVICE_ID_LIST
 } DEVICE_ID_LIST;
 
 static BOOL
+AddDeviceId(
+    IN OUT DEVICE_ID_LIST *List,
+    IN LPCWSTR Id)
+{
+    WCHAR (*Ids)[MAX_DEVICE_ID_LEN];
+    DWORD Capacity;
+
+    if (List->Count == List->Capacity)
+    {
+        Capacity = List->Capacity ? List->Capacity * 2 : 8;
+        if (List->Ids)
+            Ids = HeapReAlloc(GetProcessHeap(), 0, List->Ids, Capacity * sizeof(*Ids));
+        else
+            Ids = HeapAlloc(GetProcessHeap(), 0, Capacity * sizeof(*Ids));
+        if (!Ids)
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+        List->Ids = Ids;
+        List->Capacity = Capacity;
+    }
+    lstrcpynW(List->Ids[List->Count++], Id, MAX_DEVICE_ID_LEN);
+    return TRUE;
+}
+
+static BOOL
 AddDescendants(
     IN DEVINST Parent,
     IN OUT DEVICE_ID_LIST *List)
 {
-    WCHAR (*Ids)[MAX_DEVICE_ID_LEN];
+    WCHAR Id[MAX_DEVICE_ID_LEN];
     DEVINST Child;
     CONFIGRET cr;
 
     for (cr = CM_Get_Child(&Child, Parent, 0); cr == CR_SUCCESS; cr = CM_Get_Sibling(&Child, Child, 0))
     {
-        if (List->Count == List->Capacity)
-        {
-            DWORD Capacity = List->Capacity ? List->Capacity * 2 : 8;
-
-            if (List->Ids)
-                Ids = HeapReAlloc(GetProcessHeap(), 0, List->Ids, Capacity * sizeof(*Ids));
-            else
-                Ids = HeapAlloc(GetProcessHeap(), 0, Capacity * sizeof(*Ids));
-            if (!Ids)
-            {
-                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-                return FALSE;
-            }
-            List->Ids = Ids;
-            List->Capacity = Capacity;
-        }
-        if (CM_Get_Device_IDW(Child, List->Ids[List->Count], MAX_DEVICE_ID_LEN, 0) == CR_SUCCESS)
-            List->Count++;
+        if (CM_Get_Device_IDW(Child, Id, _countof(Id), 0) == CR_SUCCESS && !AddDeviceId(List, Id))
+            return FALSE;
         if (!AddDescendants(Child, List))
             return FALSE;
     }
     return TRUE;
+}
+
+static LPWSTR
+GetAllDeviceIds(VOID)
+{
+    LPWSTR Ids;
+    ULONG Length;
+    CONFIGRET cr;
+
+    /* Devices can arrive between the two calls */
+    do
+    {
+        if (CM_Get_Device_ID_List_SizeW(&Length, NULL, CM_GETIDLIST_FILTER_NONE) != CR_SUCCESS)
+            return NULL;
+        Ids = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (Length + 1) * sizeof(WCHAR));
+        if (!Ids)
+            return NULL;
+        cr = CM_Get_Device_ID_ListW(NULL, Ids, Length, CM_GETIDLIST_FILTER_NONE);
+        if (cr != CR_SUCCESS)
+            HeapFree(GetProcessHeap(), 0, Ids);
+    } while (cr == CR_BUFFER_SMALL);
+
+    return cr == CR_SUCCESS ? Ids : NULL;
+}
+
+static BOOL
+IsDevicePresent(
+    IN LPCWSTR Id)
+{
+    DEVINST Node;
+
+    return CM_Locate_DevNodeW(&Node, (DEVINSTID_W)Id, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS;
+}
+
+typedef struct _ABSENT_DEVICE
+{
+    LPCWSTR Id;
+    WCHAR LastParent[MAX_DEVICE_ID_LEN];
+} ABSENT_DEVICE;
+
+/* Appends the devices that are not present and were last seen below the device or below one of the list */
+static BOOL
+AddAbsentDescendants(
+    IN LPCWSTR TopId,
+    IN OUT DEVICE_ID_LIST *List)
+{
+    ABSENT_DEVICE *Absent;
+    LPWSTR Ids;
+    LPCWSTR Id;
+    DWORD Total = 0, Count = 0, Index, Parent;
+    BOOL Added, Result = TRUE;
+    DEVPROPTYPE Type;
+    DEVINST Node;
+    ULONG Size;
+
+    Ids = GetAllDeviceIds();
+    if (!Ids)
+        return FALSE;
+    for (Id = Ids; *Id; Id += wcslen(Id) + 1)
+        Total++;
+    Absent = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (Total + 1) * sizeof(*Absent));
+    if (!Absent)
+    {
+        HeapFree(GetProcessHeap(), 0, Ids);
+        return FALSE;
+    }
+
+    for (Id = Ids; *Id; Id += wcslen(Id) + 1)
+    {
+        Size = sizeof(Absent[Count].LastParent);
+        if (CM_Locate_DevNodeW(&Node, (DEVINSTID_W)Id, CM_LOCATE_DEVNODE_PHANTOM) != CR_SUCCESS ||
+            CM_Get_DevNode_PropertyW(Node, &LiberntDeviceLastParentKey, &Type, (PBYTE)Absent[Count].LastParent, &Size, 0) != CR_SUCCESS ||
+            Type != DEVPROP_TYPE_STRING || IsDevicePresent(Id))
+        {
+            continue;
+        }
+        Absent[Count].LastParent[MAX_DEVICE_ID_LEN - 1] = UNICODE_NULL;
+        Absent[Count++].Id = Id;
+    }
+
+    /* A parent always comes before its children in the list */
+    do
+    {
+        Added = FALSE;
+        for (Index = 0; Result && Index < Count; Index++)
+        {
+            if (!Absent[Index].Id || !_wcsicmp(Absent[Index].Id, TopId))
+                continue;
+            for (Parent = 0; Parent < List->Count && _wcsicmp(Absent[Index].LastParent, List->Ids[Parent]); Parent++)
+                ;
+            if (Parent == List->Count && _wcsicmp(Absent[Index].LastParent, TopId))
+                continue;
+            Result = AddDeviceId(List, Absent[Index].Id);
+            Absent[Index].Id = NULL;
+            Added = TRUE;
+        }
+    } while (Result && Added);
+
+    HeapFree(GetProcessHeap(), 0, Absent);
+    HeapFree(GetProcessHeap(), 0, Ids);
+    return Result;
+}
+
+/* The result of the call is the one of the device itself, so the log is the only place that tells about its children */
+static VOID
+UninstallChild(
+    IN LPCWSTR Id,
+    IN BOOL Absent)
+{
+    DEVINST Node;
+    CONFIGRET cr;
+
+    if (Absent && IsDevicePresent(Id))
+    {
+        SetupWriteTextLog(LOGTOKEN_SETUPAPI_DEVLOG, TXTLOG_DEVINST, TXTLOG_WARNING,
+                          "DiUninstallDevice: child %ls arrived again and stays", Id);
+        return;
+    }
+
+    cr = CM_Locate_DevNodeW(&Node, (DEVINSTID_W)Id, CM_LOCATE_DEVNODE_PHANTOM);
+    if (cr == CR_SUCCESS)
+        cr = CM_Uninstall_DevNode(Node, 0);
+    if (cr == CR_SUCCESS)
+    {
+        SetupWriteTextLog(LOGTOKEN_SETUPAPI_DEVLOG, TXTLOG_DEVINST, TXTLOG_SUMMARY,
+                          "DiUninstallDevice: child %ls uninstalled", Id);
+    }
+    else
+    {
+        WARN("The child %s was not uninstalled, 0x%lx\n", debugstr_w(Id), cr);
+        SetupWriteTextLogError(LOGTOKEN_SETUPAPI_DEVLOG, TXTLOG_DEVINST, TXTLOG_ERROR,
+                               CM_MapCrToWin32Err(cr, ERROR_GEN_FAILURE),
+                               "DiUninstallDevice: child %ls not uninstalled.", Id);
+    }
 }
 
 BOOL WINAPI
@@ -1365,8 +1522,8 @@ DiUninstallDevice(
     SP_REMOVEDEVICE_PARAMS Params;
     DEVICE_ID_LIST Children = { NULL };
     DEVINSTDATA DevInstData;
-    DEVINST Child;
-    DWORD Error;
+    WCHAR TopId[MAX_DEVICE_ID_LEN];
+    DWORD Error, Present;
     BOOL Reboot, Result, Wow64 = FALSE;
 
     TRACE("DiUninstallDevice(%p %p %p 0x%lx %p)\n", hwndParent, DeviceInfoSet, DeviceInfoData, Flags, NeedReboot);
@@ -1400,21 +1557,23 @@ DiUninstallDevice(
     Params.ClassInstallHeader.InstallFunction = DIF_REMOVE;
     Params.Scope = DI_REMOVEDEVICE_GLOBAL;
 
-    /* TODO: children that are not present stay, because the last parent of a device is not recorded */
-    Result = AddDescendants(DeviceInfoData->DevInst, &Children) &&
+    Result = AddDescendants(DeviceInfoData->DevInst, &Children);
+    Present = Children.Count;
+    if (Result && (CM_Get_Device_IDW(DeviceInfoData->DevInst, TopId, _countof(TopId), 0) != CR_SUCCESS ||
+                   !AddAbsentDescendants(TopId, &Children)))
+    {
+        SetupWriteTextLog(LOGTOKEN_SETUPAPI_DEVLOG, TXTLOG_DEVINST, TXTLOG_WARNING,
+                          "DiUninstallDevice: not all children that are not present were found");
+    }
+
+    Result = Result &&
              SetupDiSetClassInstallParamsW(DeviceInfoSet, DeviceInfoData, &Params.ClassInstallHeader, sizeof(Params)) &&
              SetupDiCallClassInstaller(DIF_REMOVE, DeviceInfoSet, DeviceInfoData);
     Error = GetLastError();
     if (Result)
     {
         while (Children.Count-- > 0)
-        {
-            if (CM_Locate_DevNodeW(&Child, Children.Ids[Children.Count], CM_LOCATE_DEVNODE_PHANTOM) != CR_SUCCESS ||
-                CM_Uninstall_DevNode(Child, 0) != CR_SUCCESS)
-            {
-                WARN("The child %s was not uninstalled\n", debugstr_w(Children.Ids[Children.Count]));
-            }
-        }
+            UninstallChild(Children.Ids[Children.Count], Children.Count >= Present);
 
         ZeroMemory(&DevInstData, sizeof(DevInstData));
         DevInstData.hDevInfo = DeviceInfoSet;
