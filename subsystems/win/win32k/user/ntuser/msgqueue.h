@@ -32,10 +32,12 @@ typedef struct _USER_SENT_MESSAGE
   PTHREADINFO ptiSender;
   PTHREADINFO ptiReceiver;
   SENDASYNCPROC CompletionCallback;
+  /* Without a CompletionCallback the sender may have ended: only compare this pointer, never follow it */
   PTHREADINFO ptiCallBackSender;
   ULONG_PTR CompletionCallbackContext;
   INT HookMessage;
   BOOL HasPackedLParam;
+  BOOLEAN Wow64Sender;
   SIZE_T OwnedLParamSize;
   KEVENT CompletionEvent;
 } USER_SENT_MESSAGE, *PUSER_SENT_MESSAGE;

@@ -2638,6 +2638,7 @@ co_IntSendMessageWithCallBack(HWND hWnd,
     Message->CompletionCallbackContext = CompletionCallbackContext;
     Message->HookMessage = MSQ_NORMAL;
     Message->HasPackedLParam = (lParamBufferSize > 0);
+    Message->Wow64Sender = PsGetCurrentProcessWow64Process() != NULL;
     Message->QS_Flags = QS_SENDMESSAGE;
     Message->flags = SMF_RECEIVERFREE;
 
