@@ -108,6 +108,7 @@ extern void func_ServiceDelayedStart(void);
 extern void func_ServiceDisplay(void);
 extern void func_LsaAccountRights(void);
 extern void func_LsaLookupPolicy(void);
+extern void func_LsaManageSidNameMapping(void);
 extern void func_LsaPipeSecurity(void);
 extern void func_LsaPipeSecurityChild(void);
 extern void func_LsaPolicyAccess(void);
@@ -251,6 +252,7 @@ const struct test winetest_testlist[] =
     { "ServiceDisplay", func_ServiceDisplay },
     { "LsaAccountRights", func_LsaAccountRights },
     { "LsaLookupPolicy", func_LsaLookupPolicy },
+    { "LsaManageSidNameMapping", func_LsaManageSidNameMapping },
     { "LsaPipeSecurity", func_LsaPipeSecurity },
     { "LsaPipeSecurityChild", func_LsaPipeSecurityChild },
     { "LsaPolicyAccess", func_LsaPolicyAccess },

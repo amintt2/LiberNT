@@ -74,6 +74,7 @@ LsarStartRpcServer(VOID)
     }
 
     DsSetupInit();
+    LsapSidNameMappingInit();
 
     Status = RpcServerListen(1, 20, TRUE);
     if (Status != RPC_S_OK)

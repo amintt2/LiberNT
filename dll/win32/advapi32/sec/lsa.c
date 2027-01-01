@@ -13,6 +13,8 @@
 #include <advapi32.h>
 
 #include <lsa_c.h>
+#include <sidnamemap_c.h>
+#include <libernt/lsasidname.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(advapi);
 
@@ -2368,5 +2370,66 @@ LsaLookupSids2(IN LSA_HANDLE PolicyHandle,
             midl_user_free(TranslatedNames.Names[Index].Name.Buffer);
     }
     midl_user_free(TranslatedNames.Names);
+    return Status;
+}
+
+NTSTATUS
+WINAPI
+LsaManageSidNameMapping(
+    _In_ LSA_SID_NAME_MAPPING_OPERATION_TYPE OpType,
+    _In_ PLSA_SID_NAME_MAPPING_OPERATION_INPUT OpInput,
+    _Out_ PLSA_SID_NAME_MAPPING_OPERATION_OUTPUT *OpOutput)
+{
+    PLSA_SID_NAME_MAPPING_OPERATION_OUTPUT Output;
+    RPC_UNICODE_STRING DomainName, AccountName;
+    DWORD MappingError = LsaSidNameMappingOperation_NonMappingError;
+    handle_t Binding;
+    NTSTATUS Status;
+
+    if (!OpOutput)
+        return STATUS_INVALID_PARAMETER;
+    *OpOutput = NULL;
+    if (!OpInput)
+        return STATUS_INVALID_PARAMETER;
+
+    if (OpType != LsaSidNameMappingOperation_Add && OpType != LsaSidNameMappingOperation_Remove)
+    {
+        /* TODO: LsaSidNameMappingOperation_AddMultiple */
+        return OpType == LsaSidNameMappingOperation_AddMultiple ? STATUS_NOT_IMPLEMENTED : STATUS_INVALID_PARAMETER;
+    }
+
+    DomainName.Length = DomainName.MaximumLength = OpInput->AddInput.DomainName.Length;
+    DomainName.Buffer = OpInput->AddInput.DomainName.Buffer;
+    AccountName.Length = AccountName.MaximumLength = OpInput->AddInput.AccountName.Length;
+    AccountName.Buffer = OpInput->AddInput.AccountName.Buffer;
+
+    Output = midl_user_allocate(sizeof(*Output));
+    if (!Output)
+        return STATUS_NO_MEMORY;
+    Binding = PLSAPR_SERVER_NAME_bind(NULL);
+    if (!Binding)
+    {
+        midl_user_free(Output);
+        return RPC_NT_INVALID_BINDING;
+    }
+
+    RpcTryExcept
+    {
+        Status = LsaprManageSidNameMapping(Binding,
+                                           OpType,
+                                           &DomainName,
+                                           &AccountName,
+                                           OpType == LsaSidNameMappingOperation_Add ? OpInput->AddInput.Sid : NULL,
+                                           &MappingError);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = I_RpcMapWin32Status(RpcExceptionCode());
+    }
+    RpcEndExcept;
+    PLSAPR_SERVER_NAME_unbind(NULL, Binding);
+
+    Output->AddOutput.ErrorCode = MappingError;
+    *OpOutput = Output;
     return Status;
 }
