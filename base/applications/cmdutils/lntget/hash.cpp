@@ -189,6 +189,11 @@ Status HashFileSha256(const std::wstring &path, uint8_t (&digest)[32])
     return status;
 }
 
+Status HashFileSha256(HANDLE file, uint8_t (&digest)[32])
+{
+    return HashFileHandleSha256Streamed(file, digest);
+}
+
 Status VerifyFileSha256(const std::wstring &path, const std::string &expectedHex)
 {
     uint8_t expected[32]{};

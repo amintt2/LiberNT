@@ -14,6 +14,7 @@ namespace lntget
 
 Status HashBytesSha256(const uint8_t *bytes, std::size_t size, uint8_t (&digest)[32]);
 Status HashFileSha256(const std::wstring &path, uint8_t (&digest)[32]);
+Status HashFileSha256(HANDLE file, uint8_t (&digest)[32]);
 Status VerifyFileSha256(const std::wstring &path, const std::string &expectedHex);
 Status RunHashSelfTests();
 

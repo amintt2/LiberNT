@@ -7,14 +7,15 @@
 
 #include <apitest.h>
 #include <windows.h>
-#include <shlobj.h>
-#include <strsafe.h>
+#include <stdio.h>
+#include "../include/shellfixture.h"
 #include "../../../../base/applications/cmdutils/lntget/addcodes.h"
 
 #define UNINSTALL_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LntGetAdd_"
 #define PROGRAM_SIZE 512
 #define NSIS_SIZE (PROGRAM_SIZE + 512)
 #define ZIP_SIZE (16 * 1024)
+#define ZIP64_SIZE MAXDWORD
 #define UNIX_LINK (0120777u << 16)
 
 typedef struct _ZIP
@@ -24,6 +25,13 @@ typedef struct _ZIP
     DWORD Size, DirectorySize;
     WORD Count;
 } ZIP;
+
+/* A program is added under the name of its file, so the random name keeps the programs of the user out of the test */
+typedef struct _APP
+{
+    WCHAR Name[32], File[40], Link[40], Folder[MAX_PATH];
+    char Entry[40];
+} APP;
 
 static WCHAR g_Source[MAX_PATH], g_Programs[MAX_PATH], g_Menu[MAX_PATH];
 static char g_Output[8192];
@@ -47,15 +55,28 @@ Exists(PCWSTR Folder, PCWSTR Name)
 static BOOL
 Save(PCWSTR Path, const void *Data, DWORD Size)
 {
-    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    DWORD Written = 0;
-    BOOL Good;
+    return FixtureFile(Path, Data, Size, 0);
+}
 
-    if (File == INVALID_HANDLE_VALUE)
+static BOOL
+Replace(PCWSTR Path, const void *Data, DWORD Size)
+{
+    return DeleteFileW(Path) && Save(Path, Data, Size);
+}
+
+static BOOL
+MakeApp(APP *App)
+{
+    WCHAR Token[FIXTURE_TOKEN];
+
+    if (!FixtureToken(&Token))
         return FALSE;
-    Good = WriteFile(File, Data, Size, &Written, NULL) && Written == Size;
-    CloseHandle(File);
-    return Good;
+    StringCchPrintfW(App->Name, _countof(App->Name), L"LNT Add %s", Token);
+    StringCchPrintfW(App->File, _countof(App->File), L"%s.exe", App->Name);
+    StringCchPrintfW(App->Link, _countof(App->Link), L"%s.lnk", App->Name);
+    StringCchPrintfA(App->Entry, _countof(App->Entry), "%ls", App->File);
+    Join(App->Folder, g_Programs, App->Name);
+    return !Exists(g_Programs, App->Name) && !Exists(g_Menu, App->Link);
 }
 
 static DWORD
@@ -117,6 +138,7 @@ static void
 AddEntry(PCSTR Name, const void *Data, DWORD Size, DWORD ClaimedSize, DWORD Attributes)
 {
     DWORD Offset = g_Zip.Size, Length = (DWORD)strlen(Name), Sum = Checksum(Data, Size);
+    DWORD Extra = ClaimedSize == ZIP64_SIZE ? 12 : 0;
 
     Put(g_Zip.Data, &g_Zip.Size, 0x04034B50, 4);
     Put(g_Zip.Data, &g_Zip.Size, 20, 2);
@@ -141,12 +163,21 @@ AddEntry(PCSTR Name, const void *Data, DWORD Size, DWORD ClaimedSize, DWORD Attr
     Put(g_Zip.Directory, &g_Zip.DirectorySize, Size, 4);
     Put(g_Zip.Directory, &g_Zip.DirectorySize, ClaimedSize, 4);
     Put(g_Zip.Directory, &g_Zip.DirectorySize, Length, 2);
-    Put(g_Zip.Directory, &g_Zip.DirectorySize, 0, 4);
+    Put(g_Zip.Directory, &g_Zip.DirectorySize, Extra, 2);
+    Put(g_Zip.Directory, &g_Zip.DirectorySize, 0, 2);
     Put(g_Zip.Directory, &g_Zip.DirectorySize, 0, 4);
     Put(g_Zip.Directory, &g_Zip.DirectorySize, Attributes, 4);
     Put(g_Zip.Directory, &g_Zip.DirectorySize, Offset, 4);
     CopyMemory(g_Zip.Directory + g_Zip.DirectorySize, Name, Length);
     g_Zip.DirectorySize += Length;
+    if (Extra)
+    {
+        /* The size is 2^64 - 1 */
+        Put(g_Zip.Directory, &g_Zip.DirectorySize, 1, 2);
+        Put(g_Zip.Directory, &g_Zip.DirectorySize, 8, 2);
+        Put(g_Zip.Directory, &g_Zip.DirectorySize, MAXDWORD, 4);
+        Put(g_Zip.Directory, &g_Zip.DirectorySize, MAXDWORD, 4);
+    }
     g_Zip.Count++;
 }
 
@@ -181,7 +212,12 @@ Run(PWSTR CommandLine)
                                      FILE_SHARE_READ | FILE_SHARE_WRITE, &Inherit, CREATE_ALWAYS, 0, NULL);
     if (CreateProcessW(NULL, CommandLine, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Process))
     {
-        WaitForSingleObject(Process.hProcess, INFINITE);
+        if (WaitForSingleObject(Process.hProcess, FIXTURE_DEADLINE_MS) != WAIT_OBJECT_0)
+        {
+            ok(FALSE, "%ls does not end\n", CommandLine);
+            TerminateProcess(Process.hProcess, MAXDWORD);
+            WaitForSingleObject(Process.hProcess, INFINITE);
+        }
         GetExitCodeProcess(Process.hProcess, &ExitCode);
         CloseHandle(Process.hThread);
         CloseHandle(Process.hProcess);
@@ -230,25 +266,42 @@ IsRegistered(PCWSTR Name)
     return Key != NULL;
 }
 
-static void
-Remove(PCWSTR Name)
+static DWORD
+RunRemoval(PCWSTR Name)
 {
     WCHAR Command[1024] = L"";
-    DWORD Size = sizeof(Command), ExitCode;
+    DWORD Size = sizeof(Command);
     HKEY Key = OpenEntry(Name, KEY_READ);
     LONG Error;
 
     ok(Key != NULL, "%ls is not registered\n", Name);
     if (!Key)
-        return;
+        return MAXDWORD;
     Error = RegGetValueW(Key, NULL, L"UninstallString", RRF_RT_REG_SZ, NULL, Command, &Size);
     RegCloseKey(Key);
     ok(Error == ERROR_SUCCESS, "%ls has no uninstall command: %ld\n", Name, Error);
-    if (Error != ERROR_SUCCESS)
-        return;
-    ExitCode = Run(Command);
+    return Error == ERROR_SUCCESS ? Run(Command) : MAXDWORD;
+}
+
+static void
+Remove(PCWSTR Name)
+{
+    DWORD ExitCode = RunRemoval(Name);
+
     ok(ExitCode == 0, "The removal of %ls returned 0x%lx: %s\n", Name, ExitCode, g_Output);
     ok(!IsRegistered(Name), "%ls is still registered\n", Name);
+}
+
+/* Only after "lntget add" made the folder under the random name */
+static void
+CleanApp(const APP *App)
+{
+    WCHAR Path[MAX_PATH];
+
+    DeleteFileW(Join(Path, g_Menu, App->Link));
+    FixtureRemoveFolder(App->Folder);
+    StringCchPrintfW(Path, _countof(Path), L"%s%s", UNINSTALL_KEY, App->Name);
+    RegDeleteKeyW(HKEY_CURRENT_USER, Path);
 }
 
 static UINT
@@ -283,180 +336,405 @@ CheckRefused(PCWSTR File, PCWSTR Name, DWORD Expected)
     ok(CountStaging() == Staging, "%ls left a temporary folder\n", File);
 }
 
+static BOOL
+HasText(PCWSTR Folder, PCWSTR Name, PCSTR Text)
+{
+    char Data[32];
+    WCHAR Path[MAX_PATH];
+    DWORD Size = Load(Join(Path, Folder, Name), Data, sizeof(Data));
+
+    return Size == strlen(Text) && !memcmp(Data, Text, Size);
+}
+
 static void
 Test_Program(void)
 {
     static const char Mark[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
     BYTE Program[PROGRAM_SIZE], Copy[PROGRAM_SIZE + 1];
     char Text[sizeof(Mark) + 1];
-    WCHAR Path[MAX_PATH], Folder[MAX_PATH];
+    WCHAR Path[MAX_PATH], Stream[MAX_PATH];
     BOOL Marked;
     DWORD ExitCode, Size;
+    APP App;
 
     MakeProgram(Program, sizeof(Program));
-    ok(Save(Join(Path, g_Source, L"LNT Add One.exe"), Program, sizeof(Program)), "No source: %lu\n", GetLastError());
-    Marked = Save(Join(Path, g_Source, L"LNT Add One.exe:Zone.Identifier"), Mark, sizeof(Mark) - 1);
+    if (!MakeApp(&App) || !Save(Join(Path, g_Source, App.File), Program, sizeof(Program)))
+    {
+        ok(FALSE, "No source: %lu\n", GetLastError());
+        return;
+    }
+    StringCchPrintfW(Stream, _countof(Stream), L"%s:Zone.Identifier", Path);
+    Marked = Save(Stream, Mark, sizeof(Mark) - 1);
 
-    ExitCode = Add(L"LNT Add One.exe", NULL);
+    ExitCode = Add(App.File, NULL);
     ok(ExitCode == 0, "The program returned 0x%lx: %s\n", ExitCode, g_Output);
     if (ExitCode)
         return;
-    Join(Folder, g_Programs, L"LNT Add One");
-    Size = Load(Join(Path, Folder, L"LNT Add One.exe"), Copy, sizeof(Copy));
+    Size = Load(Join(Path, App.Folder, App.File), Copy, sizeof(Copy));
     ok(Size == sizeof(Program) && !memcmp(Copy, Program, sizeof(Program)), "The copy differs, %lu bytes\n", Size);
-    ok(Exists(g_Source, L"LNT Add One.exe"), "The original is gone\n");
-    ok(Exists(g_Menu, L"LNT Add One.lnk"), "There is no Start menu link\n");
+    ok(Exists(g_Source, App.File), "The original is gone\n");
+    ok(Exists(g_Menu, App.Link), "There is no Start menu link\n");
     if (Marked)
     {
-        Size = Load(Join(Path, Folder, L"LNT Add One.exe:Zone.Identifier"), Text, sizeof(Text));
+        StringCchPrintfW(Stream, _countof(Stream), L"%s:Zone.Identifier", Path);
+        Size = Load(Stream, Text, sizeof(Text));
         ok(Size == sizeof(Mark) - 1 && !memcmp(Text, Mark, Size), "The Internet mark is lost, %lu bytes\n", Size);
     }
     else
         skip("The file system has no streams\n");
 
-    ok(Save(Join(Path, Folder, L"settings.ini"), Mark, sizeof(Mark) - 1), "No settings: %lu\n", GetLastError());
-    ExitCode = Add(L"LNT Add One.exe", NULL);
+    ok(Save(Join(Path, App.Folder, L"letter.txt"), "mine", 4), "No document: %lu\n", GetLastError());
+    ExitCode = Add(App.File, NULL);
     ok(ExitCode == LNTGET_ADD_PRESENT, "The second add returned 0x%lx\n", ExitCode);
-    ok(Exists(Folder, L"settings.ini"), "The second add replaced the folder\n");
+    ok(HasText(App.Folder, L"letter.txt", "mine"), "The second add replaced the folder\n");
 
-    Remove(L"LNT Add One");
-    ok(!Exists(Folder, L"LNT Add One.exe"), "The program is still there\n");
-    ok(!Exists(g_Menu, L"LNT Add One.lnk"), "The Start menu link is still there\n");
-    ok(Exists(Folder, L"settings.ini"), "The removal deleted a file that it did not write\n");
-    DeleteFileW(Join(Path, Folder, L"settings.ini"));
-    RemoveDirectoryW(Folder);
-    DeleteFileW(Join(Path, g_Source, L"LNT Add One.exe"));
+    Remove(App.Name);
+    ok(!Exists(App.Folder, App.File), "The program is still there\n");
+    ok(!Exists(g_Menu, App.Link), "The Start menu link is still there\n");
+    ok(HasText(App.Folder, L"letter.txt", "mine"), "The removal deleted a document of the user\n");
+    ok(strstr(g_Output, "Kept the folder ") != NULL, "Nobody is told about the kept folder: %s\n", g_Output);
+    CleanApp(&App);
+
+    ExitCode = Add(App.File, NULL);
+    ok(ExitCode == 0, "The program returned 0x%lx: %s\n", ExitCode, g_Output);
+    if (!ExitCode)
+    {
+        Remove(App.Name);
+        ok(!Exists(g_Programs, App.Name), "The empty folder is still there\n");
+        ok(strstr(g_Output, "Kept the folder ") == NULL, "A folder that is gone is called kept: %s\n", g_Output);
+        CleanApp(&App);
+    }
 }
 
-static void
-Test_Archive(void)
+/* Adds a program with the files that the other tests change: changed.txt, folder.txt, same.txt, data\inner.txt */
+static BOOL
+AddArchive(APP *App)
 {
-    static const char Text[] = "text";
     BYTE Program[PROGRAM_SIZE];
-    WCHAR Path[MAX_PATH], Folder[MAX_PATH], Outside[MAX_PATH];
-    WCHAR Files[2048];
-    DWORD ExitCode, Size = sizeof(Files) - MAX_PATH * sizeof(WCHAR), Length;
-    BOOL Linked;
-    HKEY Key;
+    WCHAR Path[MAX_PATH];
+    DWORD ExitCode;
 
     MakeProgram(Program, sizeof(Program));
     ZeroMemory(&g_Zip, sizeof(g_Zip));
-    AddEntry("tool/LNT Add Two.exe", Program, sizeof(Program), sizeof(Program), 0);
-    AddEntry("tool/other.exe", Program, sizeof(Program), sizeof(Program), 0);
-    AddEntry("tool/data/kept.txt", Text, sizeof(Text), sizeof(Text), 0);
-    AddEntry("tool/help/help.txt", Text, sizeof(Text), sizeof(Text), 0);
-    ok(SaveZip(Join(Path, g_Source, L"two.zip")), "No archive: %lu\n", GetLastError());
-
-    CheckRefused(L"two.zip", L"LNT Add Two", LNTGET_ADD_CHOOSE);
-    ok(strstr(g_Output, LNTGET_ADD_PROGRAM_LINE "tool\\LNT Add Two.exe") != NULL, "The first program is not listed: %s\n", g_Output);
-    ok(strstr(g_Output, LNTGET_ADD_PROGRAM_LINE "tool\\other.exe") != NULL, "The second program is not listed: %s\n", g_Output);
-    ExitCode = Add(L"two.zip", L"missing.exe");
-    ok(ExitCode == ERROR_FILE_NOT_FOUND, "A program that is not in the archive returned 0x%lx\n", ExitCode);
-    ExitCode = Add(L"two.zip", L"\"tool\\LNT Add Two.exe\"");
+    if (!MakeApp(App))
+        return FALSE;
+    AddEntry(App->Entry, Program, sizeof(Program), sizeof(Program), 0);
+    AddEntry("changed.txt", "text", 4, 4, 0);
+    AddEntry("folder.txt", "text", 4, 4, 0);
+    AddEntry("same.txt", "text", 4, 4, 0);
+    AddEntry("data/inner.txt", "text", 4, 4, 0);
+    ok(SaveZip(Join(Path, g_Source, L"app.zip")), "No archive: %lu\n", GetLastError());
+    ExitCode = Add(L"app.zip", NULL);
     ok(ExitCode == 0, "The archive returned 0x%lx: %s\n", ExitCode, g_Output);
-    if (ExitCode)
-        return;
-    Join(Folder, g_Programs, L"LNT Add Two");
-    ok(Exists(Folder, L"tool\\LNT Add Two.exe") && Exists(Folder, L"tool\\data\\kept.txt"), "A file of the archive is missing\n");
+    DeleteFileW(Path);
+    return ExitCode == 0;
+}
 
-    /* A folder of the program that became a link, and a recorded file outside it, belong to the user */
-    CreateDirectoryW(Join(Outside, g_Source, L"outside"), NULL);
-    Save(Join(Path, Outside, L"kept.txt"), Text, sizeof(Text));
-    Save(Join(Path, Outside, L"listed.txt"), Text, sizeof(Text));
-    DeleteFileW(Join(Path, Folder, L"tool\\data\\kept.txt"));
-    RemoveDirectoryW(Join(Path, Folder, L"tool\\data"));
+static BOOL
+Retarget(PCWSTR Link, PCWSTR Target)
+{
+    IShellLinkW *Shell = NULL;
+    IPersistFile *File = NULL;
+    HRESULT hr = CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&Shell);
+
+    if (SUCCEEDED(hr))
+        hr = Shell->lpVtbl->QueryInterface(Shell, &IID_IPersistFile, (void **)&File);
+    if (SUCCEEDED(hr))
+        hr = Shell->lpVtbl->SetPath(Shell, Target);
+    if (SUCCEEDED(hr))
+        hr = File->lpVtbl->Save(File, Link, TRUE);
+    if (File)
+        File->lpVtbl->Release(File);
+    if (Shell)
+        Shell->lpVtbl->Release(Shell);
+    return SUCCEEDED(hr);
+}
+
+static void
+Test_Changed(void)
+{
+    WCHAR Path[MAX_PATH], Folder[MAX_PATH], Target[MAX_PATH];
+    APP App;
+
+    if (!AddArchive(&App))
+        return;
+    /* As long as before, so only the contents tell */
+    ok(Replace(Join(Path, App.Folder, L"changed.txt"), "mine", 4), "No change: %lu\n", GetLastError());
+    ok(DeleteFileW(Join(Folder, App.Folder, L"folder.txt")) && CreateDirectoryW(Folder, NULL) &&
+       Save(Join(Path, Folder, L"letter.txt"), "mine", 4), "No folder in place of the file: %lu\n", GetLastError());
+    SetFileAttributesW(Join(Path, App.Folder, L"same.txt"), FILE_ATTRIBUTE_READONLY);
+    Join(Target, App.Folder, L"changed.txt");
+    ok(Retarget(Join(Path, g_Menu, App.Link), Target), "No change of the link\n");
+
+    Remove(App.Name);
+    ok(HasText(App.Folder, L"changed.txt", "mine"), "A file that the user changed is gone\n");
+    ok(HasText(Folder, L"letter.txt", "mine"), "A folder of the user in place of a file is gone\n");
+    ok(Exists(g_Menu, App.Link), "A link that the user changed is gone\n");
+    ok(!Exists(App.Folder, App.File) && !Exists(App.Folder, L"same.txt"), "An unchanged file is still there\n");
+    ok(!Exists(App.Folder, L"data"), "An empty folder of the program is still there\n");
+    CleanApp(&App);
+}
+
+static void
+Test_Interrupted(void)
+{
+    WCHAR Path[MAX_PATH];
+    DWORD ExitCode;
+    HANDLE File;
+    APP App;
+
+    if (!AddArchive(&App))
+        return;
+    File = CreateFileW(Join(Path, App.Folder, L"same.txt"), GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "No lock: %lu\n", GetLastError());
+    ExitCode = RunRemoval(App.Name);
+    ok(ExitCode == ERROR_SHARING_VIOLATION, "The removal of a file in use returned 0x%lx\n", ExitCode);
+    ok(IsRegistered(App.Name), "The program can no longer be removed\n");
+    ok(Exists(App.Folder, L"same.txt"), "The file in use is gone\n");
+    if (File != INVALID_HANDLE_VALUE)
+        CloseHandle(File);
+    Remove(App.Name);
+    ok(!Exists(g_Programs, App.Name) && !Exists(g_Menu, App.Link), "The second removal left something\n");
+    CleanApp(&App);
+}
+
+/* Something of the same name is never replaced, and nothing else stays behind */
+static void
+Test_Collision(void)
+{
+    BYTE Program[PROGRAM_SIZE];
+    WCHAR Path[MAX_PATH], KeyPath[MAX_PATH], Source[MAX_PATH];
+    UINT Staging = CountStaging();
+    DWORD ExitCode, Value = 7, Size = sizeof(Value);
+    HKEY Key;
+    APP App;
+
+    MakeProgram(Program, sizeof(Program));
+    if (!MakeApp(&App) || !Save(Join(Source, g_Source, App.File), Program, sizeof(Program)))
+    {
+        ok(FALSE, "No source: %lu\n", GetLastError());
+        return;
+    }
+    if (Save(Join(Path, g_Menu, App.Link), "mine", 4))
+    {
+        ExitCode = Add(App.File, NULL);
+        ok(ExitCode == LNTGET_ADD_PRESENT, "With a link there, the program returned 0x%lx\n", ExitCode);
+        ok(HasText(g_Menu, App.Link, "mine"), "The link of the user is replaced\n");
+        ok(!Exists(g_Programs, App.Name) && !IsRegistered(App.Name), "The refused program left something\n");
+        DeleteFileW(Path);
+    }
+    else
+        ok(FALSE, "No link: %lu\n", GetLastError());
+
+    if (CreateDirectoryW(App.Folder, NULL))
+    {
+        Save(Join(Path, App.Folder, L"letter.txt"), "mine", 4);
+        ExitCode = Add(App.File, NULL);
+        ok(ExitCode == LNTGET_ADD_PRESENT, "With a folder there, the program returned 0x%lx\n", ExitCode);
+        ok(HasText(App.Folder, L"letter.txt", "mine") && !Exists(App.Folder, App.File), "The folder of the user is changed\n");
+        ok(!Exists(g_Menu, App.Link) && !IsRegistered(App.Name), "The refused program left something\n");
+        FixtureRemoveFolder(App.Folder);
+    }
+    else
+        ok(FALSE, "No folder: %lu\n", GetLastError());
+
+    StringCchPrintfW(KeyPath, _countof(KeyPath), L"%s%s", UNINSTALL_KEY, App.Name);
+    if (FixtureKey(HKEY_CURRENT_USER, 0, KeyPath, &Key))
+    {
+        RegSetValueExW(Key, L"Mine", 0, REG_DWORD, (const BYTE *)&Value, sizeof(Value));
+        ExitCode = Add(App.File, NULL);
+        ok(ExitCode == LNTGET_ADD_PRESENT, "With a registration there, the program returned 0x%lx\n", ExitCode);
+        Value = 0;
+        ok(RegQueryValueExW(Key, L"Mine", NULL, NULL, (BYTE *)&Value, &Size) == ERROR_SUCCESS && Value == 7 &&
+           RegQueryValueExW(Key, L"DisplayName", NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND,
+           "The registration of the user is changed\n");
+        ok(!Exists(g_Programs, App.Name) && !Exists(g_Menu, App.Link), "The refused program left something\n");
+        RegCloseKey(Key);
+        RegDeleteKeyW(HKEY_CURRENT_USER, KeyPath);
+    }
+    else
+        ok(FALSE, "No registration\n");
+    ok(CountStaging() == Staging, "A temporary folder is left\n");
+    DeleteFileW(Source);
+}
+
+static BOOL
+AppendText(HKEY Key, PCWSTR Name, PCWSTR Text)
+{
+    WCHAR Data[4096];
+    DWORD Size = sizeof(Data) - (MAX_PATH + 1) * sizeof(WCHAR), Length;
+
+    if (RegQueryValueExW(Key, Name, NULL, NULL, (BYTE *)Data, &Size) != ERROR_SUCCESS)
+        return FALSE;
+    Length = Size / sizeof(WCHAR) - 1;
+    StringCchCopyW(Data + Length, MAX_PATH, Text);
+    Length += lstrlenW(Data + Length) + 1;
+    Data[Length++] = UNICODE_NULL;
+    return RegSetValueExW(Key, Name, 0, REG_MULTI_SZ, (const BYTE *)Data, Length * sizeof(WCHAR)) == ERROR_SUCCESS;
+}
+
+/* A folder of the program that became a link, and a recorded file outside it, belong to the user */
+static void
+Test_Outside(void)
+{
+    static const WCHAR Record[] = L"4:982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1";
+    WCHAR Path[MAX_PATH], Outside[MAX_PATH], Listed[MAX_PATH];
+    BOOL Linked;
+    HKEY Key;
+    APP App;
+
+    if (!AddArchive(&App))
+        return;
+    if (!CreateDirectoryW(Join(Outside, g_Source, L"outside"), NULL))
+    {
+        ok(FALSE, "No folder outside: %lu\n", GetLastError());
+        CleanApp(&App);
+        return;
+    }
+    Save(Join(Path, Outside, L"inner.txt"), "text", 4);
+    Save(Join(Listed, Outside, L"listed.txt"), "text", 4);
+    DeleteFileW(Join(Path, App.Folder, L"data\\inner.txt"));
+    RemoveDirectoryW(Join(Path, App.Folder, L"data"));
     Linked = CreateSymbolicLinkW(Path, Outside, SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE);
     if (!Linked)
         skip("No link to a folder: %lu\n", GetLastError());
-    Key = OpenEntry(L"LNT Add Two", KEY_READ | KEY_WRITE);
-    if (Key && RegQueryValueExW(Key, L"LntGetFiles", NULL, NULL, (BYTE *)Files, &Size) == ERROR_SUCCESS)
-    {
-        Length = Size / sizeof(WCHAR) - 1;
-        StringCchPrintfW(Files + Length, MAX_PATH, L"%s\\listed.txt", Outside);
-        Length += lstrlenW(Files + Length) + 1;
-        Files[Length++] = UNICODE_NULL;
-        RegSetValueExW(Key, L"LntGetFiles", 0, REG_MULTI_SZ, (const BYTE *)Files, Length * sizeof(WCHAR));
-    }
-    else
-        ok(FALSE, "The files are not recorded\n");
+    Key = OpenEntry(App.Name, KEY_READ | KEY_WRITE);
+    ok(Key && AppendText(Key, L"LntGetFiles", Listed) && AppendText(Key, L"LntGetFileRecords", Record),
+       "The files are not recorded\n");
     if (Key)
         RegCloseKey(Key);
 
-    Remove(L"LNT Add Two");
-    ok(Exists(Outside, L"kept.txt"), "The removal followed a link\n");
-    ok(Exists(Outside, L"listed.txt"), "The removal deleted a file outside the program\n");
-    ok(!Exists(Folder, L"tool\\LNT Add Two.exe"), "The program is still there\n");
-    ok(!Exists(Folder, L"tool\\help"), "An empty folder of the program is still there\n");
-    if (Linked)
-        RemoveDirectoryW(Join(Path, Folder, L"tool\\data"));
-    RemoveDirectoryW(Join(Path, Folder, L"tool"));
-    RemoveDirectoryW(Folder);
-    DeleteFileW(Join(Path, Outside, L"kept.txt"));
-    DeleteFileW(Join(Path, Outside, L"listed.txt"));
-    RemoveDirectoryW(Outside);
-    DeleteFileW(Join(Path, g_Source, L"two.zip"));
+    Remove(App.Name);
+    ok(HasText(Outside, L"inner.txt", "text"), "The removal followed a link\n");
+    ok(HasText(Outside, L"listed.txt", "text"), "The removal deleted a file outside the program\n");
+    ok(!Exists(App.Folder, App.File), "The program is still there\n");
+    CleanApp(&App);
+    FixtureRemoveFolder(Outside);
+}
+
+static void
+Test_Choice(void)
+{
+    BYTE Program[PROGRAM_SIZE];
+    WCHAR Path[MAX_PATH], Wanted[64];
+    char Entry[64], Line[96];
+    DWORD ExitCode;
+    APP App;
+
+    MakeProgram(Program, sizeof(Program));
+    ZeroMemory(&g_Zip, sizeof(g_Zip));
+    if (!MakeApp(&App))
+        return;
+    StringCchPrintfA(Entry, _countof(Entry), "tool/%s", App.Entry);
+    AddEntry(Entry, Program, sizeof(Program), sizeof(Program), 0);
+    AddEntry("tool/other.exe", Program, sizeof(Program), sizeof(Program), 0);
+    ok(SaveZip(Join(Path, g_Source, L"two.zip")), "No archive: %lu\n", GetLastError());
+
+    CheckRefused(L"two.zip", App.Name, LNTGET_ADD_CHOOSE);
+    StringCchPrintfA(Line, _countof(Line), LNTGET_ADD_PROGRAM_LINE "tool\\%s", App.Entry);
+    ok(strstr(g_Output, Line) != NULL, "The first program is not listed: %s\n", g_Output);
+    ok(strstr(g_Output, LNTGET_ADD_PROGRAM_LINE "tool\\other.exe") != NULL, "The second program is not listed: %s\n", g_Output);
+    ExitCode = Add(L"two.zip", L"missing.exe");
+    ok(ExitCode == ERROR_FILE_NOT_FOUND, "A program that is not in the archive returned 0x%lx\n", ExitCode);
+    StringCchPrintfW(Wanted, _countof(Wanted), L"\"tool\\%s\"", App.File);
+    ExitCode = Add(L"two.zip", Wanted);
+    ok(ExitCode == 0, "The archive returned 0x%lx: %s\n", ExitCode, g_Output);
+    if (!ExitCode)
+    {
+        ok(Exists(App.Folder, L"tool\\other.exe"), "A file of the archive is missing\n");
+        Remove(App.Name);
+        ok(!Exists(g_Programs, App.Name), "The folder of the program is still there\n");
+        CleanApp(&App);
+    }
+    DeleteFileW(Path);
+}
+
+static void
+CheckArchive(PCSTR Entry, const void *Data, DWORD Size, DWORD ClaimedSize, DWORD Attributes, DWORD Expected)
+{
+    BYTE Program[PROGRAM_SIZE];
+    WCHAR Path[MAX_PATH];
+    APP App;
+
+    MakeProgram(Program, sizeof(Program));
+    ZeroMemory(&g_Zip, sizeof(g_Zip));
+    if (!MakeApp(&App))
+        return;
+    AddEntry(App.Entry, Program, sizeof(Program), sizeof(Program), 0);
+    AddEntry("first.txt", "text", 4, 4, 0);
+    AddEntry(Entry, Data, Size, ClaimedSize, Attributes);
+    ok(SaveZip(Join(Path, g_Source, L"bad.zip")), "No archive: %lu\n", GetLastError());
+    winetest_push_context("%s", Entry);
+    CheckRefused(L"bad.zip", App.Name, Expected);
+    winetest_pop_context();
+    DeleteFileW(Path);
 }
 
 static void
 Test_Refused(void)
 {
     static const BYTE Nsis[] = { 0xEF, 0xBE, 0xAD, 0xDE, 'N', 'u', 'l', 'l', 's', 'o', 'f', 't', 'I', 'n', 's', 't' };
+    static const PCSTR Devices[] = { "CON", "prn.txt", "bin/aux.dll", "nul/inner.txt", "COM1", "bin/LPT9 .log", "CONIN$", "conout$.txt",
+                                     "com\xC2\xB9.txt" };
     BYTE Program[NSIS_SIZE];
     WCHAR Path[MAX_PATH];
+    UINT i;
+    APP App;
 
+    if (!MakeApp(&App))
+        return;
     MakeProgram(Program, sizeof(Program));
     CopyMemory(Program + PROGRAM_SIZE + sizeof(DWORD), Nsis, sizeof(Nsis));
-    Save(Join(Path, g_Source, L"LNT Add Bad.exe"), Program, sizeof(Program));
-    CheckRefused(L"LNT Add Bad.exe", L"LNT Add Bad", LNTGET_ADD_INSTALLER);
-    Save(Path, "text", 4);
-    CheckRefused(L"LNT Add Bad.exe", L"LNT Add Bad", ERROR_BAD_EXE_FORMAT);
+    Save(Join(Path, g_Source, App.File), Program, sizeof(Program));
+    CheckRefused(App.File, App.Name, LNTGET_ADD_INSTALLER);
+    Replace(Path, "text", 4);
+    CheckRefused(App.File, App.Name, ERROR_BAD_EXE_FORMAT);
     DeleteFileW(Path);
 
-    MakeProgram(Program, sizeof(Program));
-    Join(Path, g_Source, L"bad.zip");
-    ZeroMemory(&g_Zip, sizeof(g_Zip));
-    AddEntry("LNT Add Bad.exe", Program, PROGRAM_SIZE, PROGRAM_SIZE, 0);
-    AddEntry("../LNT Add Escape.txt", "text", 4, 4, 0);
-    SaveZip(Path);
-    CheckRefused(L"bad.zip", L"LNT Add Bad", ERROR_BAD_FORMAT);
-    ok(!Exists(g_Programs, L"LNT Add Escape.txt"), "A file left the folder of the archive\n");
-
-    ZeroMemory(&g_Zip, sizeof(g_Zip));
-    AddEntry("LNT Add Bad.exe", Program, PROGRAM_SIZE, PROGRAM_SIZE, 0);
-    AddEntry("link", "C:\\", 3, 3, UNIX_LINK);
-    SaveZip(Path);
-    CheckRefused(L"bad.zip", L"LNT Add Bad", ERROR_BAD_FORMAT);
-
-    ZeroMemory(&g_Zip, sizeof(g_Zip));
-    AddEntry("LNT Add Bad.exe", Program, PROGRAM_SIZE, PROGRAM_SIZE, 0);
-    AddEntry("lie.txt", "0123456789", 10, 4, 0);
-    SaveZip(Path);
-    CheckRefused(L"bad.zip", L"LNT Add Bad", 0);
+    CheckArchive("../lntescape.txt", "text", 4, 4, 0, ERROR_BAD_FORMAT);
+    ok(!Exists(g_Programs, L"lntescape.txt"), "A file left the folder of the archive\n");
+    CheckArchive("link", "C:\\", 3, 3, UNIX_LINK, ERROR_BAD_FORMAT);
+    CheckArchive("lie.txt", "0123456789", 10, 4, 0, 0);
+    CheckArchive("first.txt", "more", 4, 4, 0, ERROR_FILE_EXISTS);
+    CheckArchive("FIRST.TXT", "more", 4, 4, 0, ERROR_FILE_EXISTS);
+    CheckArchive("huge.txt", "text", 4, ZIP64_SIZE, 0, ERROR_FILE_TOO_LARGE);
+    for (i = 0; i < _countof(Devices); i++)
+        CheckArchive(Devices[i], "text", 4, 4, 0, ERROR_BAD_FORMAT);
 
     ZeroMemory(&g_Zip, sizeof(g_Zip));
     AddEntry("readme.txt", "text", 4, 4, 0);
-    SaveZip(Path);
-    CheckRefused(L"bad.zip", L"LNT Add Bad", ERROR_BAD_EXE_FORMAT);
+    SaveZip(Join(Path, g_Source, L"bad.zip"));
+    CheckRefused(L"bad.zip", App.Name, ERROR_BAD_EXE_FORMAT);
     DeleteFileW(Path);
 }
 
 START_TEST(add)
 {
-    WCHAR Temp[MAX_PATH];
+    HRESULT hr = CoInitialize(NULL);
 
-    GetTempPathW(_countof(Temp), Temp);
-    StringCchPrintfW(g_Source, _countof(g_Source), L"%slntget_add_%lu", Temp, GetCurrentProcessId());
-    ok(CreateDirectoryW(g_Source, NULL), "No folder for the test: %lu\n", GetLastError());
-    SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, g_Programs);
-    StringCchCatW(g_Programs, _countof(g_Programs), L"\\Programs");
-    SHGetFolderPathW(NULL, CSIDL_PROGRAMS, NULL, SHGFP_TYPE_CURRENT, g_Menu);
-    if (Exists(g_Programs, L"LNT Add One") || Exists(g_Programs, L"LNT Add Two") || Exists(g_Programs, L"LNT Add Bad"))
-        skip("A program of the test is already there\n");
-    else
+    if (FAILED(hr) || !FixtureFolder(NULL, L"lntget_add_", &g_Source))
     {
+        ok(FALSE, "No folder for the test: 0x%lx, %lu\n", hr, GetLastError());
+        if (SUCCEEDED(hr))
+            CoUninitialize();
+        return;
+    }
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, g_Programs)) &&
+        SUCCEEDED(StringCchCatW(g_Programs, _countof(g_Programs), L"\\Programs")) &&
+        SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_PROGRAMS, NULL, SHGFP_TYPE_CURRENT, g_Menu)))
+    {
+        /* Test_Collision puts a folder there before lntget makes the parent */
+        CreateDirectoryW(g_Programs, NULL);
         Test_Program();
-        Test_Archive();
+        Test_Changed();
+        Test_Interrupted();
+        Test_Collision();
+        Test_Outside();
+        Test_Choice();
         Test_Refused();
     }
-    RemoveDirectoryW(g_Source);
+    else
+        ok(FALSE, "No folder for programs\n");
+    FixtureRemoveFolder(g_Source);
+    CoUninitialize();
 }

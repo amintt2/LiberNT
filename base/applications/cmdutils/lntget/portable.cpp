@@ -10,6 +10,7 @@
 #include <shlobj.h>
 
 #include "portable.hpp"
+#include "hash.hpp"
 #include "installer.hpp"
 #include "manifest.hpp"
 #include "util.hpp"
@@ -286,18 +287,127 @@ HRESULT UseStartLink(const std::wstring &link, const std::wstring *target, std::
     return result;
 }
 
+/* Another target means that the user made it a link of their own */
 Status RemoveStartLink(const ArpEntry &entry)
 {
     std::wstring target;
-    if (entry.startLink.empty() || !PathExists(entry.startLink))
+    if (entry.startLink.empty() || entry.files.empty() || !PathExists(entry.startLink))
         return Status::Ok();
     if (!InsidePackage(entry.startLink, KnownFolder(CSIDL_PROGRAMS)) ||
-        FAILED(UseStartLink(entry.startLink, nullptr, target)) || !InsidePackage(target, entry.location))
+        FAILED(UseStartLink(entry.startLink, nullptr, target)) || _wcsicmp(target.c_str(), entry.files[0].c_str()) != 0)
     {
         TracePortable("keeping " + Utf8FromWide(entry.startLink) + ", which does not open this program");
         return Status::Ok();
     }
-    return RemovePackageEntry(entry.startLink);
+    if (!DeleteFileW(entry.startLink.c_str()))
+    {
+        const DWORD error = GetLastError();
+        return Status::Fail(error, "cannot remove " + Utf8FromWide(entry.startLink) + ": " + WindowsErrorMessage(error));
+    }
+    return Status::Ok();
+}
+
+Status CannotRemove(const std::wstring &path, DWORD error)
+{
+    return Status::Fail(error, "cannot remove " + Utf8FromWide(path) + "; close the application and retry: " + WindowsErrorMessage(error));
+}
+
+/* One handle for the check and the removal: no other file can take the place of the checked one */
+Status RemoveIfUnchanged(HANDLE file, const std::wstring &path, const std::wstring &record)
+{
+    BY_HANDLE_FILE_INFORMATION information{};
+    std::wstring current;
+    if (!GetFileInformationByHandle(file, &information))
+        return CannotRemove(path, GetLastError());
+    if (information.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+        return Status::Ok();
+    const Status status = ReadFileRecord(file, current);
+    if (!status) return status;
+    if (current != record)
+    {
+        TracePortable("keeping " + Utf8FromWide(path) + ", which was changed");
+        return Status::Ok();
+    }
+
+    FILE_BASIC_INFO attributes{};
+    const bool readOnly = (information.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0;
+    attributes.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+    if (readOnly && !SetFileInformationByHandle(file, FileBasicInfo, &attributes, sizeof(attributes)))
+        return CannotRemove(path, GetLastError());
+    FILE_DISPOSITION_INFO disposition{};
+    disposition.DeleteFile = TRUE;
+    if (SetFileInformationByHandle(file, FileDispositionInfo, &disposition, sizeof(disposition)))
+        return Status::Ok();
+    const DWORD error = GetLastError();
+    attributes.FileAttributes = information.dwFileAttributes;
+    if (readOnly)
+        SetFileInformationByHandle(file, FileBasicInfo, &attributes, sizeof(attributes));
+    return CannotRemove(path, error);
+}
+
+bool IsAbsent(DWORD error)
+{
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
+Status RemoveAddedFile(const std::wstring &path, const std::wstring &record)
+{
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+    {
+        const DWORD error = GetLastError();
+        return IsAbsent(error) ? Status::Ok() : CannotRemove(path, error);
+    }
+    if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+    {
+        TracePortable("keeping " + Utf8FromWide(path) + ", which took the place of a file");
+        return Status::Ok();
+    }
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        const DWORD error = GetLastError();
+        return IsAbsent(error) ? Status::Ok() : CannotRemove(path, error);
+    }
+    const Status status = RemoveIfUnchanged(file, path, record);
+    CloseHandle(file);
+    return status;
+}
+
+/* Only files that "lntget add" wrote and that are unchanged go, and only folders that are empty then */
+Status RemoveAddedProgram(const ArpEntry &entry)
+{
+    const DWORD attributes = entry.location.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(entry.location.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES && !entry.location.empty())
+    {
+        const DWORD error = GetLastError();
+        if (!IsAbsent(error))
+            return CannotRemove(entry.location, error);
+    }
+    const bool folder = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                        !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+    const bool recorded = entry.files.size() == entry.fileRecords.size();
+    for (std::size_t index = 0; folder && recorded && index < entry.files.size(); ++index)
+    {
+        if (!InsidePackage(entry.files[index], entry.location) || BehindLink(entry.files[index], entry.location))
+        {
+            TracePortable("keeping the recorded file " + Utf8FromWide(entry.files[index]) + " outside the program");
+            continue;
+        }
+        const Status status = RemoveAddedFile(entry.files[index], entry.fileRecords[index]);
+        if (!status) return status;
+    }
+    const Status status = RemoveStartLink(entry);
+    if (!status) return status;
+    if (folder)
+    {
+        RemoveEmptyFolders(entry.folders, entry.location);
+        RemoveDirectoryW(entry.location.c_str());
+    }
+    if (attributes != INVALID_FILE_ATTRIBUTES && PathExists(entry.location))
+        std::printf("Kept the folder %s: it holds files that were added or changed later.\n", Utf8FromWide(entry.location).c_str());
+    return Status::Ok();
 }
 
 bool PreviousInstallation(bool machineScope, const std::string &productCode, ArpEntry &previous)
@@ -501,9 +611,39 @@ Status InstallPortable(const PackageRecord &package, const InstallerEntry &insta
     return Status::Ok();
 }
 
+Status ReadFileRecord(HANDLE file, std::wstring &record)
+{
+    LARGE_INTEGER size{};
+    uint8_t digest[32]{};
+    if (!GetFileSizeEx(file, &size))
+    {
+        const DWORD error = GetLastError();
+        return Status::Fail(error, "cannot read the size of a file: " + WindowsErrorMessage(error));
+    }
+    const Status status = HashFileSha256(file, digest);
+    if (status)
+        record = DecimalWideString(static_cast<unsigned long long>(size.QuadPart)) + L":" + WideFromUtf8(HexLower(digest, sizeof(digest)));
+    return status;
+}
+
+Status RemoveRegistration(const ArpEntry &entry)
+{
+    const std::wstring subKey = std::wstring(ArpUninstallKey) + L"\\" + entry.keyName;
+    const LONG result = RegDeleteKeyExW(entry.machine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER, subKey.c_str(),
+                                        entry.machine ? (entry.wow64View ? KEY_WOW64_32KEY : KEY_WOW64_64KEY) : 0, 0);
+    if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND)
+        return Status::Fail(static_cast<DWORD>(result), "cannot remove the portable registration: " + WindowsErrorMessage(static_cast<DWORD>(result)));
+    return Status::Ok();
+}
+
 Status UninstallPortable(const ArpEntry &entry)
 {
     assert(entry.portable);
+    if (_wcsnicmp(entry.keyName.c_str(), AddedKeyPrefix, wcslen(AddedKeyPrefix)) == 0)
+    {
+        const Status status = RemoveAddedProgram(entry);
+        return status ? RemoveRegistration(entry) : status;
+    }
     for (const std::wstring &symlink : entry.symlinks)
     {
         if (!DeleteFileW(symlink.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)
@@ -524,10 +664,8 @@ Status UninstallPortable(const ArpEntry &entry)
     }
     if (entry.filesTracked)
     {
-        Status status = RemovePackageEntries(entry.files, entry.location);
-        if (status) status = RemoveStartLink(entry);
+        const Status status = RemovePackageEntries(entry.files, entry.location);
         if (!status) return status;
-        RemoveEmptyFolders(entry.folders, entry.location);
         if (entry.installDirectoryCreated && !entry.location.empty() && PathExists(entry.location) &&
             !RemoveDirectoryW(entry.location.c_str()))
             std::printf("Files remain in install directory: %s\n", Utf8FromWide(entry.location).c_str());
@@ -538,11 +676,8 @@ Status UninstallPortable(const ArpEntry &entry)
         if (PathExists(entry.location))
             return Status::Fail(ERROR_SHARING_VIOLATION, "cannot remove " + Utf8FromWide(entry.location) + "; close the application and retry");
     }
-    const std::wstring subKey = std::wstring(ArpUninstallKey) + L"\\" + entry.keyName;
-    const LONG result = RegDeleteKeyExW(entry.machine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER, subKey.c_str(),
-                                        entry.machine ? (entry.wow64View ? KEY_WOW64_32KEY : KEY_WOW64_64KEY) : 0, 0);
-    if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND)
-        return Status::Fail(static_cast<DWORD>(result), "cannot remove the portable registration: " + WindowsErrorMessage(static_cast<DWORD>(result)));
+    const Status status = RemoveRegistration(entry);
+    if (!status) return status;
     TracePortable("uninstalled " + entry.Identity());
     return Status::Ok();
 }

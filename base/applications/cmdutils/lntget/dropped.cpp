@@ -11,6 +11,7 @@
 
 #include "dropped.hpp"
 #include "addcodes.h"
+#include "archive.hpp"
 #include "installer.hpp"
 #include "portable.hpp"
 #include "util.hpp"
@@ -70,18 +71,6 @@ std::wstring StemOf(const std::wstring &path)
 {
     const std::wstring name = FileNameOf(path);
     return name.substr(0, name.rfind(L'.'));
-}
-
-bool IsReservedName(const std::wstring &name)
-{
-    const std::wstring base = name.substr(0, name.find(L'.'));
-    for (const wchar_t *device : {L"CON", L"PRN", L"AUX", L"NUL"})
-    {
-        if (_wcsicmp(base.c_str(), device) == 0)
-            return true;
-    }
-    return base.size() == 4 && base[3] >= L'0' && base[3] <= L'9' &&
-           (_wcsnicmp(base.c_str(), L"COM", 3) == 0 || _wcsnicmp(base.c_str(), L"LPT", 3) == 0);
 }
 
 /* The name becomes a folder, a link and a registry key, and the user reads it */
@@ -260,6 +249,8 @@ Status ListTree(const std::wstring &root, const std::wstring &relative, ProgramT
             tree.bytes += (static_cast<unsigned long long>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
         }
     } while (status && FindNextFileW(find, &data));
+    if (status && GetLastError() != ERROR_NO_MORE_FILES)
+        status = LastError("cannot list the program");
     FindClose(find);
     return status;
 }
@@ -310,53 +301,114 @@ Status ChooseProgram(const std::wstring &root, const ProgramTree &tree, const st
     return Status::Ok();
 }
 
-Status RegisterProgram(const std::wstring &keyName, const std::wstring &name, const std::wstring &version,
-                       const std::wstring &directory, const std::wstring &program, const std::wstring &link, const ProgramTree &tree)
+/* What each file is now, so that the removal can tell it from what the user made of it */
+Status RecordFiles(const std::wstring &staging, const std::wstring &program, const ProgramTree &tree, ArpEntry &entry)
 {
-    std::vector<std::wstring> files(1, JoinPath(directory, program));
-    std::vector<std::wstring> folders;
+    std::vector<std::wstring> files(1, program);
     for (const std::wstring &file : tree.files)
     {
         if (file != program)
-            files.push_back(JoinPath(directory, file));
+            files.push_back(file);
+    }
+    for (const std::wstring &file : files)
+    {
+        std::wstring record;
+        HANDLE handle = CreateFileW(JoinPath(staging, file).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
+            return LastError("cannot read a file of the program");
+        const Status status = ReadFileRecord(handle, record);
+        CloseHandle(handle);
+        if (!status) return status;
+        entry.files.push_back(JoinPath(entry.location, file));
+        entry.fileRecords.push_back(record);
     }
     for (const std::wstring &folder : tree.folders)
-        folders.push_back(JoinPath(directory, folder));
-
-    HKEY key = nullptr;
-    const std::wstring subKey = std::wstring(ArpUninstallKey) + L"\\" + keyName;
-    const std::wstring uninstall = L"\"" + JoinPath(KnownFolder(CSIDL_SYSTEM), L"lntget.exe") +
-                                   L"\" uninstall --product-code \"" + keyName + L"\"";
-    const LONG result = RegCreateKeyExW(HKEY_CURRENT_USER, subKey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
-    if (result != ERROR_SUCCESS)
-        return Status::Fail(static_cast<DWORD>(result), "cannot register the program: " + WindowsErrorMessage(static_cast<DWORD>(result)));
-    Status status = SetString(key, L"DisplayName", name);
-    if (status && !version.empty()) status = SetString(key, L"DisplayVersion", version);
-    if (status) status = SetString(key, L"DisplayIcon", files[0]);
-    if (status) status = SetString(key, L"InstallDate", InstallDate());
-    if (status) status = SetString(key, L"InstallLocation", directory);
-    if (status) status = SetString(key, L"TargetFullPath", files[0]);
-    if (status) status = SetString(key, L"UninstallString", uninstall);
-    if (status) status = SetString(key, L"WinGetInstallerType", L"portable");
-    if (status) status = SetString(key, L"LntGetStartLink", link);
-    if (status) status = SetMultiString(key, L"LntGetFiles", files);
-    if (status) status = SetMultiString(key, L"LntGetFolders", folders);
-    if (status) status = SetDword(key, L"InstallDirectoryCreated", 1);
-    if (status) status = SetDword(key, L"EstimatedSize", static_cast<DWORD>(std::min<unsigned long long>(tree.bytes / 1024 + 1, MAXDWORD)));
-    RegCloseKey(key);
-    if (!status)
-        RegDeleteKeyExW(HKEY_CURRENT_USER, subKey.c_str(), 0, 0);
-    return status;
+        entry.folders.push_back(JoinPath(entry.location, folder));
+    return Status::Ok();
 }
 
-bool IsRegistered(const std::wstring &keyName)
+Status AlreadyThere(const std::wstring &name)
+{
+    return Status::Fail(LNTGET_ADD_PRESENT, Utf8FromWide(name) + " is already there");
+}
+
+/* A cleanup that fails leaves the program in the list, where it can be removed again */
+Status Undone(const Status &failure, const Status &cleanup)
+{
+    return cleanup ? failure : Status::Fail(failure.code, failure.message + "; the cleanup failed too: " + cleanup.message);
+}
+
+/* Only a key that did not exist is written, and only that one is taken back */
+Status RegisterProgram(const ArpEntry &entry, unsigned long long bytes)
 {
     HKEY key = nullptr;
-    const std::wstring subKey = std::wstring(ArpUninstallKey) + L"\\" + keyName;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, subKey.c_str(), 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
-        return false;
+    DWORD disposition = 0;
+    const std::wstring subKey = std::wstring(ArpUninstallKey) + L"\\" + entry.keyName;
+    const std::wstring uninstall = L"\"" + JoinPath(KnownFolder(CSIDL_SYSTEM), L"lntget.exe") +
+                                   L"\" uninstall --product-code \"" + entry.keyName + L"\"";
+    const LONG result = RegCreateKeyExW(HKEY_CURRENT_USER, subKey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, &disposition);
+    if (result != ERROR_SUCCESS)
+        return Status::Fail(static_cast<DWORD>(result), "cannot register the program: " + WindowsErrorMessage(static_cast<DWORD>(result)));
+    if (disposition != REG_CREATED_NEW_KEY)
+    {
+        RegCloseKey(key);
+        return AlreadyThere(entry.name);
+    }
+    Status status = SetString(key, L"DisplayName", entry.name);
+    if (status && !entry.version.empty()) status = SetString(key, L"DisplayVersion", entry.version);
+    if (status) status = SetString(key, L"DisplayIcon", entry.files[0]);
+    if (status) status = SetString(key, L"InstallDate", InstallDate());
+    if (status) status = SetString(key, L"InstallLocation", entry.location);
+    if (status) status = SetString(key, L"TargetFullPath", entry.files[0]);
+    if (status) status = SetString(key, L"UninstallString", uninstall);
+    if (status) status = SetString(key, L"WinGetInstallerType", L"portable");
+    if (status) status = SetString(key, L"LntGetStartLink", entry.startLink);
+    if (status) status = SetMultiString(key, L"LntGetFiles", entry.files);
+    if (status) status = SetMultiString(key, L"LntGetFileRecords", entry.fileRecords);
+    if (status) status = SetMultiString(key, L"LntGetFolders", entry.folders);
+    if (status) status = SetDword(key, L"InstallDirectoryCreated", 1);
+    if (status) status = SetDword(key, L"EstimatedSize", static_cast<DWORD>(std::min<unsigned long long>(bytes / 1024 + 1, MAXDWORD)));
     RegCloseKey(key);
-    return true;
+    return status ? status : Undone(status, RemoveRegistration(entry));
+}
+
+/* Nothing that is there is replaced, and a place that cannot be read counts as an error and not as free */
+Status RequireFree(const std::wstring &path, const std::wstring &name)
+{
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+        return AlreadyThere(name);
+    const DWORD error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? Status::Ok() :
+           Status::Fail(error, "cannot look for " + Utf8FromWide(path) + ": " + WindowsErrorMessage(error));
+}
+
+Status MoveNew(const std::wstring &source, const std::wstring &target, DWORD flags, const std::wstring &name)
+{
+    if (MoveFileExW(source.c_str(), target.c_str(), flags))
+        return Status::Ok();
+    const DWORD error = GetLastError();
+    return error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS ? AlreadyThere(name) :
+           Status::Fail(error, "cannot create " + Utf8FromWide(target) + ": " + WindowsErrorMessage(error));
+}
+
+Status PublishProgram(const ArpEntry &entry, const std::wstring &staging, unsigned long long bytes)
+{
+    Status status = RegisterProgram(entry, bytes);
+    if (!status) return status;
+    status = MoveNew(staging, entry.location, 0, entry.name);
+    if (!status)
+        return Undone(status, RemoveRegistration(entry));
+
+    const std::wstring link = JoinPath(staging, L"program.lnk");
+    if (!CreateDirectoryW(staging.c_str(), nullptr))
+        status = LastError("cannot create a folder for the Start menu link");
+    if (status) status = CreateStartLink(link, entry.files[0]);
+    if (status) status = MoveNew(link, entry.startLink, MOVEFILE_COPY_ALLOWED, entry.name);
+    if (status) return status;
+    ArpEntry added = entry;
+    added.startLink.clear();
+    return Undone(status, UninstallPortable(added));
 }
 
 Status AddFromStaging(const std::wstring &file, const std::wstring &wanted, const std::wstring &programs, const std::wstring &staging)
@@ -385,37 +437,27 @@ Status AddFromStaging(const std::wstring &file, const std::wstring &wanted, cons
     if (name.empty()) name = CleanName(StemOf(program));
     if (name.empty())
         return Status::Fail(ERROR_INVALID_NAME, "the program has no usable name");
-    const std::wstring version = VersionText(staged, L"ProductVersion");
-    const std::wstring directory = JoinPath(programs, name);
-    const std::wstring link = JoinPath(KnownFolder(CSIDL_PROGRAMS), name + L".lnk");
-    const std::wstring keyName = L"LntGetAdd_" + name;
-    if (GetFileAttributesW(directory.c_str()) != INVALID_FILE_ATTRIBUTES ||
-        GetFileAttributesW(link.c_str()) != INVALID_FILE_ATTRIBUTES || IsRegistered(keyName))
-        return Status::Fail(LNTGET_ADD_PRESENT, Utf8FromWide(name) + " is already there");
+    ArpEntry entry;
+    entry.portable = true;
+    entry.name = name;
+    entry.version = VersionText(staged, L"ProductVersion");
+    entry.keyName = AddedKeyPrefix + name;
+    entry.location = JoinPath(programs, name);
+    entry.startLink = JoinPath(KnownFolder(CSIDL_PROGRAMS), name + L".lnk");
+    status = RequireFree(entry.location, name);
+    if (status) status = RequireFree(entry.startLink, name);
+    if (!status) return status;
     for (const std::wstring &path : tree.files)
     {
-        if (JoinPath(directory, path).size() >= MAX_PATH)
+        if (JoinPath(entry.location, path).size() >= MAX_PATH)
             return Status::Fail(ERROR_FILENAME_EXCED_RANGE, "a file of the archive has a path that is too long");
     }
     status = CopyMark(file, staging, tree);
+    if (status) status = RecordFiles(staging, program, tree, entry);
+    if (status) status = PublishProgram(entry, staging, tree.bytes);
     if (!status) return status;
-
-    if (!MoveFileExW(staging.c_str(), directory.c_str(), 0))
-        return LastError("cannot create the folder of the program");
-    status = RegisterProgram(keyName, name, version, directory, program, link, tree);
-    if (status)
-    {
-        status = CreateStartLink(link, JoinPath(directory, program));
-        if (!status)
-            RegDeleteKeyExW(HKEY_CURRENT_USER, (std::wstring(ArpUninstallKey) + L"\\" + keyName).c_str(), 0, 0);
-    }
-    if (!status)
-    {
-        DeleteDirectoryTree(directory);
-        return status;
-    }
-    std::printf("Added %s to %s\n", Utf8FromWide(name).c_str(), Utf8FromWide(directory).c_str());
-    std::printf("LNTGET_ADD_DONE product=%s\n", Utf8FromWide(keyName).c_str());
+    std::printf("Added %s to %s\n", Utf8FromWide(name).c_str(), Utf8FromWide(entry.location).c_str());
+    std::printf("LNTGET_ADD_DONE product=%s\n", Utf8FromWide(entry.keyName).c_str());
     return Status::Ok();
 }
 

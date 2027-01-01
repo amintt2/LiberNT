@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include "installer.hpp"
+#include "archive.hpp"
 #include "hash.hpp"
 #include "manifest.hpp"
 #include "portable.hpp"
@@ -131,7 +132,7 @@ bool SafeRelativeArchivePath(const std::string &name, std::wstring &relative)
     {
         const std::size_t end = path.find(L'\\', start);
         const std::wstring component = path.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
-        if (component == L".." || (component != L"." && !component.empty() && component.find_first_not_of(L" .") == std::wstring::npos) || (component.empty() && end != std::wstring::npos && end + 1 < path.size()))
+        if (component == L".." || (component != L"." && !component.empty() && component.find_first_not_of(L" .") == std::wstring::npos) || IsReservedName(component) || (component.empty() && end != std::wstring::npos && end + 1 < path.size()))
             return false;
         if (end == std::wstring::npos)
             break;
@@ -198,7 +199,7 @@ Status ExtractEntry(unzFile archive, const std::string &name, unsigned long long
 {
     if (unzOpenCurrentFile(archive) != UNZ_OK)
         return Status::Fail(ERROR_BAD_COMPRESSION_BUFFER, "cannot decompress " + name);
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE)
     {
         const DWORD error = GetLastError();
@@ -264,8 +265,7 @@ Status ExtractArchive(const std::wstring &archivePath, const std::wstring &desti
             unzClose(archive);
             return Status::Fail(ERROR_BAD_FORMAT, std::string("the archive contains a link: ") + name);
         }
-        total += information.uncompressed_size;
-        if (total > MaximumExtractedBytes)
+        if (!AddWithinLimit(total, information.uncompressed_size, MaximumExtractedBytes))
         {
             unzClose(archive);
             return Status::Fail(ERROR_FILE_TOO_LARGE, "the downloaded archive expands beyond 8 GiB");
@@ -501,6 +501,8 @@ Status RunInstallerSelfTests()
         SafeRelativeArchivePath("../evil.exe", relative) || SafeRelativeArchivePath("a\\..\\..\\b", relative) ||
         SafeRelativeArchivePath("C:\\Windows\\x.dll", relative) || SafeRelativeArchivePath("/etc/x", relative) ||
         SafeRelativeArchivePath("a//b", relative) || SafeRelativeArchivePath("a/.. /b", relative) ||
+        SafeRelativeArchivePath("con.txt", relative) || SafeRelativeArchivePath("bin/Lpt1 .dll", relative) ||
+        SafeRelativeArchivePath("nul/tool.exe", relative) || !SafeRelativeArchivePath("bin/console.exe", relative) ||
         SafeRelativeArchivePath("...", relative) || !SafeRelativeArchivePath("a/..b", relative))
         return Status::Fail(ERROR_ASSERTION_FAILURE, "archive path validation self-test failed");
     InstallerEntry installer;

@@ -87,3 +87,8 @@ host_extract("${CMAKE_CURRENT_BINARY_DIR}/xcopy_restartable.h"
     FUNCTIONS is_whitespace skip_whitespace is_digit get_arg strip_quotes XCOPY_ParseValueSwitch XCOPY_ParseCommandLine)
 host_c_test(NAME cmdutils.xcopy_restartable SOURCE xcopy_restartable.c INCLUDES "${CMAKE_CURRENT_BINARY_DIR}"
     SOURCES "${CMAKE_CURRENT_BINARY_DIR}/xcopy_restartable.h")
+
+add_executable(cmdutils_archive_rules t_archive_rules.cpp)
+target_include_directories(cmdutils_archive_rules PRIVATE "${LIBERNT_HOST_SOURCE_ROOT}")
+set_target_properties(cmdutils_archive_rules PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME cmdutils.archive_rules COMMAND cmdutils_archive_rules)
