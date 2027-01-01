@@ -202,18 +202,22 @@ SameText(
 
 /* Gives the newest package that satisfies the dependency and runs in a process of this architecture, or NULL */
 static
-PCWSTR
+LONG
 FindDependency(
     _In_ const APPX_NAME_LIST *Names,
     _In_ const MANIFEST_DEPENDENCY *Dependency,
-    _In_ UINT32 Architecture)
+    _In_ UINT32 Architecture,
+    _Outptr_result_maybenull_ PCWSTR *FullName)
 {
     WCHAR Family[APPX_FAMILY_NAME_SIZE];
     ULONGLONG BestVersion = 0;
     PACKAGE_ID_BUFFER Id;
     PCWSTR Best = NULL;
+    BOOL Suitable;
     ULONG Index;
+    LONG Error;
 
+    *FullName = NULL;
     for (Index = 0; Index < Names->Count; Index++)
     {
         if (!AppxNameFamily(Names->Names[Index], Family) || !SameText(Family, Dependency->Family) ||
@@ -224,10 +228,17 @@ FindDependency(
         {
             continue;
         }
+        Error = CheckDependencyTarget(Names->Names[Index], Dependency->Property == PACKAGE_PROPERTY_HOSTRUNTIME,
+                                      &Suitable);
+        if (Error != ERROR_SUCCESS)
+            return Error;
+        if (!Suitable)
+            continue;
         Best = Names->Names[Index];
         BestVersion = Id.Id.version.Version;
     }
-    return Best;
+    *FullName = Best;
+    return ERROR_SUCCESS;
 }
 
 static
@@ -337,8 +348,8 @@ CollectGraph(
         Property = Manifest->Dependencies[Index].Property;
         if (!(Flags & (Property ? PACKAGE_FILTER_HOSTRUNTIME : PACKAGE_FILTER_DIRECT)))
             continue;
-        FullName = FindDependency(Names, &Manifest->Dependencies[Index], Architecture);
-        if (FullName)
+        Error = FindDependency(Names, &Manifest->Dependencies[Index], Architecture, &FullName);
+        if (Error == ERROR_SUCCESS && FullName)
             Error = AddPackage(List, FullName, Property);
     }
     if (Error == ERROR_SUCCESS && (Flags & (PACKAGE_FILTER_RESOURCE | PACKAGE_FILTER_OPTIONAL)))

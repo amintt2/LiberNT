@@ -31,3 +31,5 @@ typedef struct _PACKAGE_MANIFEST
 
 LONG ReadPackageManifest(_In_ PCWSTR Folder, _Outptr_ PPACKAGE_MANIFEST *Manifest);
 VOID FreePackageManifest(_In_opt_ PPACKAGE_MANIFEST Manifest);
+BOOL IsFrameworkManifest(_In_ const PACKAGE_MANIFEST *Manifest);
+LONG CheckDependencyTarget(_In_ PCWSTR FullName, _In_ BOOL HostRuntime, _Out_ PBOOL Suitable);

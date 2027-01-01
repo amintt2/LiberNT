@@ -13,6 +13,7 @@
 #define FAMILY_NAME L"LiberNT.PackageQueries_3m4fkjhr2ab88"
 #define PUBLISHER L"CN=LiberNT Test"
 #define FRAMEWORK_FULL_NAME L"LiberNT.PackageFramework_2.0.0.0_neutral__3m4fkjhr2ab88"
+#define FRAMEWORK_RESOURCE_FULL_NAME L"LiberNT.PackageFramework_3.0.0.0_neutral_split.fr_3m4fkjhr2ab88"
 #define RESOURCE_FULL_NAME L"LiberNT.PackageQueries_1.2.3.4_neutral_split.fr_3m4fkjhr2ab88"
 
 #define PACKAGE_START "<?xml version=\"1.0\"?><Package xmlns=\"" FOUNDATION_NAMESPACE "\">"
@@ -302,6 +303,7 @@ TestGraph(
     PFN_CLOSE Close = Load("ClosePackageInfo");
     PACKAGE_INFO_REFERENCE Other = NULL;
     TEMPORARY_PACKAGE Framework, Resource;
+    BOOL HasResource;
 
     if (!Open || !Close || !AddTemporaryPackage(FRAMEWORK_FULL_NAME, PUBLISHER, &Framework))
         return;
@@ -315,6 +317,33 @@ TestGraph(
     CheckGraph(Reference, PACKAGE_FILTER_DYNAMIC, 0, NULL, 0, NULL, 0);
     WriteTemporaryManifest(Package, MANIFEST_NEEDING("2.0.0.1"));
     CheckGraph(Reference, PACKAGE_FILTER_DIRECT, 0, NULL, 0, NULL, 0);
+
+    /* A newer resource package has the same family name but is no framework */
+    HasResource = AddTemporaryPackage(FRAMEWORK_RESOURCE_FULL_NAME, PUBLISHER, &Resource);
+    if (HasResource)
+    {
+        WriteTemporaryManifest(&Resource,
+                               PACKAGE_START "<Properties><ResourcePackage>true</ResourcePackage></Properties>"
+                               "</Package>");
+        CheckGraph(Reference, PACKAGE_FILTER_DIRECT, 0, NULL, 0, NULL, 0);
+        WriteTemporaryManifest(Package, MANIFEST_NEEDING("1.5.0.0"));
+        CheckGraph(Reference, PACKAGE_FILTER_DIRECT, 1, FRAMEWORK_FULL_NAME, PACKAGE_PROPERTY_FRAMEWORK, NULL, 0);
+        WriteTemporaryManifest(&Resource,
+                               PACKAGE_START "<Properties><Framework>true</Framework><ResourcePackage>true"
+                               "</ResourcePackage></Properties></Package>");
+        CheckGraph(Reference, PACKAGE_FILTER_DIRECT, 1, FRAMEWORK_FULL_NAME, PACKAGE_PROPERTY_FRAMEWORK, NULL, 0);
+        WriteTemporaryManifest(&Resource, "<Package");
+        CheckGraph(Reference, PACKAGE_FILTER_DIRECT, 1, FRAMEWORK_FULL_NAME, PACKAGE_PROPERTY_FRAMEWORK, NULL, 0);
+    }
+
+    /* Without a framework the family does not satisfy the dependency */
+    WriteTemporaryManifest(Package, MANIFEST_NEEDING("1.5.0.0"));
+    WriteTemporaryManifest(&Framework, PACKAGE_START "<Properties/></Package>");
+    CheckGraph(Reference, PACKAGE_FILTER_DIRECT, 0, NULL, 0, NULL, 0);
+    WriteTemporaryManifest(&Framework,
+                           PACKAGE_START "<Properties><Framework>true</Framework></Properties></Package>");
+    if (HasResource)
+        RemoveTemporaryPackage(&Resource);
 
     ok_long(Open(FRAMEWORK_FULL_NAME, 0, &Other), ERROR_SUCCESS);
     if (Other)
