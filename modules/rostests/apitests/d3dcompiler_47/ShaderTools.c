@@ -28,6 +28,14 @@ static const char VertexSource[] =
     "cbuffer C : register(b0) { float4 k; }; float4 main(float4 p : POSITION) : SV_Position { return p * k + k.x; }";
 static const char PixelSource[] = "float4 main(float4 c : COLOR) : SV_Target { return c * 0.5 + 0.25; }";
 
+static const char BranchSource[] =
+    "float4 main(float4 c : COLOR) : SV_Target\n"
+    "{\n"
+    "    float4 r;\n"
+    "    [branch] if (c.x > 0.5) r = c * c.y + 0.25; else r = c - c.z;\n"
+    "    return r * c.w;\n"
+    "}";
+
 static ID3DBlob *
 CompileTestShader(const char *Source, const char *Profile)
 {
@@ -85,47 +93,115 @@ Test_PrivateData(ID3DBlob *Shader)
     ID3D10Blob_Release(Changed);
 }
 
-/* Only the presence and the order of the offsets are checked, the digits around them are not documented. */
+static DWORD
+CountLines(const char *Text)
+{
+    DWORD Count = 0;
+
+    while ((Text = strchr(Text, '\n')))
+    {
+        Count++;
+        Text++;
+    }
+    return Count;
+}
+
+/* Disassembles executable instructions from First up to End, which is not included, with and without offsets.
+   Only the presence and the order of the offsets are checked, the digits around them are not documented. */
 static void
-Test_RegionOffsets(const BYTE *Code, SIZE_T Size, const SIZE_T *Offsets, SIZE_T Count)
+Test_Region(const BYTE *Code, SIZE_T Size, const SIZE_T *Offsets, SIZE_T First, SIZE_T End, const char *LastWord)
 {
     ID3DBlob *Text = NULL, *Plain = NULL;
     const char *Position, *Next;
-    SIZE_T First = Count / 2, Finish = 0, Index;
+    SIZE_T Finish = 0, Index;
     char Number[16];
     HRESULT hr;
 
-    ok(First > 0, "the shader has only %Iu instructions\n", Count);
-    hr = pD3DDisassembleRegion(Code, Size, 0, "// region\n", Offsets[First], Count - First, NULL, &Plain);
-    ok(hr == S_OK && Plain, "D3DDisassembleRegion returned %#lx\n", hr);
+    hr = pD3DDisassembleRegion(Code, Size, 0, "// region\n", Offsets[First], End - First, NULL, &Plain);
+    ok(hr == S_OK && Plain, "region %Iu to %Iu: %#lx\n", First, End, hr);
     if (hr != S_OK)
-        return;
+        Plain = NULL;
     hr = pD3DDisassembleRegion(Code, Size, D3D_DISASM_ENABLE_INSTRUCTION_OFFSET, "// region\n", Offsets[First],
-                               Count - First, &Finish, &Text);
-    ok(hr == S_OK && Text, "D3DDisassembleRegion with offsets returned %#lx\n", hr);
+                               End - First, &Finish, &Text);
+    ok(hr == S_OK && Text, "region %Iu to %Iu with offsets: %#lx\n", First, End, hr);
     if (hr != S_OK)
-    {
-        ID3D10Blob_Release(Plain);
-        return;
-    }
+        Text = NULL;
 
-    ok(Finish == Offsets[Count - 1] + 4, "the region ends at %Iu, expected %Iu\n", Finish, Offsets[Count - 1] + 4);
-    Position = ID3D10Blob_GetBufferPointer(Text);
-    ok(!strncmp(Position, "// region\n", 10), "no comment at the start of %s\n", Position);
-    for (Index = First; Index < Count; Index++)
+    if (Plain)
     {
-        sprintf(Number, "%08X", (UINT)Offsets[Index]);
-        ok(!strstr(ID3D10Blob_GetBufferPointer(Plain), Number), "%s is in the text without offsets\n", Number);
-        Next = strstr(Position, Number);
-        ok(Next != NULL, "offset %s is not in %s\n", Number, Position);
-        if (Next)
-            Position = Next + strlen(Number);
+        Position = ID3D10Blob_GetBufferPointer(Plain);
+        ok(!strncmp(Position, "// region\n", 10), "no comment at the start of %s\n", Position);
+        /* The comment, the version and a line for every instruction */
+        ok(CountLines(Position) == 2 + End - First, "%lu lines for %Iu instructions in %s\n",
+           CountLines(Position), End - First, Position);
+        ok(strstr(Position, LastWord) != NULL, "no %s in %s\n", LastWord, Position);
+        for (Index = First; Index < End; Index++)
+        {
+            sprintf(Number, "%08X", (UINT)Offsets[Index]);
+            ok(!strstr(Position, Number), "%s is in the text without offsets\n", Number);
+        }
     }
-    ok(strstr(Position, "ret") != NULL, "no ret after the last offset: %s\n", Position);
-    sprintf(Number, "%08X", (UINT)Offsets[First - 1]);
-    ok(!strstr(ID3D10Blob_GetBufferPointer(Text), Number), "%s is before the region\n", Number);
-    ID3D10Blob_Release(Text);
-    ID3D10Blob_Release(Plain);
+    if (Text)
+    {
+        ok(Finish > Offsets[End - 1] && Finish <= Size, "the region ends at %Iu\n", Finish);
+        Position = ID3D10Blob_GetBufferPointer(Text);
+        ok(!strncmp(Position, "// region\n", 10), "no comment at the start of %s\n", Position);
+        ok(CountLines(Position) == 2 + End - First, "%lu lines for %Iu instructions in %s\n",
+           CountLines(Position), End - First, Position);
+        for (Index = First; Index < End; Index++)
+        {
+            sprintf(Number, "%08X", (UINT)Offsets[Index]);
+            Next = strstr(Position, Number);
+            ok(Next != NULL, "offset %s is not in %s\n", Number, Position);
+            if (Next)
+                Position = Next + strlen(Number);
+        }
+        ok(strstr(Position, LastWord) != NULL, "no %s after the last offset: %s\n", LastWord, Position);
+        if (First)
+        {
+            sprintf(Number, "%08X", (UINT)Offsets[First - 1]);
+            ok(!strstr(ID3D10Blob_GetBufferPointer(Text), Number), "%s is before the region\n", Number);
+        }
+        ID3D10Blob_Release(Text);
+    }
+    if (Plain)
+        ID3D10Blob_Release(Plain);
+}
+
+/* Regions with a whole block, and regions that start or end inside one */
+static void
+Test_ConditionalRegions(ID3DBlob *Shader)
+{
+    const BYTE *Code = ID3D10Blob_GetBufferPointer(Shader);
+    SIZE_T Size = ID3D10Blob_GetBufferSize(Shader);
+    SIZE_T Offsets[64], Count = 0, If = 0, Else = 0, EndIf = 0, Index;
+    UINT Token;
+    HRESULT hr;
+
+    hr = pD3DGetTraceInstructionOffsets(Code, Size, 0, 0, _countof(Offsets), Offsets, &Count);
+    ok(hr == S_OK && Count && Count <= _countof(Offsets), "D3DGetTraceInstructionOffsets: %#lx, %Iu\n", hr, Count);
+    if (hr != S_OK || Count > _countof(Offsets))
+        return;
+    for (Index = 0; Index < Count && Offsets[Index] <= Size - sizeof(Token); Index++)
+    {
+        memcpy(&Token, Code + Offsets[Index], sizeof(Token));
+        switch (Token & 0x7ff)
+        {
+            case 0x1f: If = Index; break;
+            case 0x12: Else = Index; break;
+            case 0x15: EndIf = Index; break;
+        }
+    }
+    ok(If < Else && Else < EndIf && EndIf < Count, "the blocks are at %Iu, %Iu, %Iu of %Iu\n", If, Else, EndIf, Count);
+    if (If >= Else || Else >= EndIf)
+        return;
+
+    Test_Region(Code, Size, Offsets, If, EndIf + 1, "endif");
+    Test_Region(Code, Size, Offsets, If, Else, "if");
+    Test_Region(Code, Size, Offsets, Else, EndIf + 1, "endif");
+    Test_Region(Code, Size, Offsets, EndIf, EndIf + 1, "endif");
+    Test_Region(Code, Size, Offsets, EndIf, Count, "ret");
+    Test_Region(Code, Size, Offsets, 0, Count, "ret");
 }
 
 static void
@@ -185,7 +261,7 @@ Test_Instructions(ID3DBlob *Shader)
     }
 
     if (Executable > 1)
-        Test_RegionOffsets(Code, Size, Offsets, Executable);
+        Test_Region(Code, Size, Offsets, Executable / 2, Executable, "ret");
 
     hr = pD3DDisassembleRegion(Code, Size, 0, NULL, Offsets[0] + 1, 1, NULL, &Text);
     ok(FAILED(hr), "a region in the middle of an instruction: %#lx\n", hr);
@@ -317,7 +393,7 @@ Test_Library(void)
 START_TEST(ShaderTools)
 {
     HMODULE Module = GetModuleHandleW(L"d3dcompiler_47.dll");
-    ID3DBlob *Vertex, *Pixel;
+    ID3DBlob *Vertex, *Pixel, *Branch;
 
     pD3DCompressShaders = (void *)GetProcAddress(Module, "D3DCompressShaders");
     pD3DDecompressShaders = (void *)GetProcAddress(Module, "D3DDecompressShaders");
@@ -336,6 +412,12 @@ START_TEST(ShaderTools)
         Test_Instructions(Vertex);
         Test_Instructions(Pixel);
         Test_ShaderSet(Vertex, Pixel);
+    }
+    Branch = CompileTestShader(BranchSource, "ps_4_0");
+    if (Branch)
+    {
+        Test_ConditionalRegions(Branch);
+        ID3D10Blob_Release(Branch);
     }
     if (Vertex)
         ID3D10Blob_Release(Vertex);

@@ -12,6 +12,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(d3dcompiler);
 
 /* Numbers of the shader model 4 and 5 token format */
 #define OPCODE_CUSTOM_DATA              0x35
+#define CUSTOM_DATA_TYPE_MASK           0x7800
+#define CUSTOM_DATA_IMMEDIATE_CONSTANT_BUFFER (3 << 11)
 #define OPCODE_FIRST_SM4_DECLARATION    0x58
 #define OPCODE_LAST_SM4_DECLARATION     0x6a
 #define OPCODE_HS_DECLARATIONS          0x71
@@ -19,6 +21,9 @@ WINE_DEFAULT_DEBUG_CHANNEL(d3dcompiler);
 #define OPCODE_FIRST_SM5_DECLARATION    0x8f
 #define OPCODE_LAST_SM5_DECLARATION     0xa2
 #define OPCODE_DCL_GS_INSTANCE_COUNT    0xce
+
+/* After the version and the number of tokens */
+#define FIRST_INSTRUCTION               2
 
 #define SHADER_SET_MAGIC                MAKE_TAG('L', 'N', 'S', 'C')
 #define MAX_SHADER_SET_SIZE             0x40000000
@@ -117,7 +122,7 @@ static HRESULT instruction_reader_init(struct instruction_reader *reader, const 
         reader->section = section;
         reader->tokens = section->data.code;
         reader->offset = (const char *)section->data.code - (const char *)data;
-        reader->position = 2;
+        reader->position = FIRST_INSTRUCTION;
         if (section->data.size < 2 * sizeof(uint32_t) || reader->offset % sizeof(uint32_t)
                 || (reader->count = reader->tokens[1]) < 2 || reader->count > section->data.size / sizeof(uint32_t))
             break;
@@ -189,7 +194,8 @@ HRESULT WINAPI D3DGetTraceInstructionOffsets(const void *data, SIZE_T data_size,
     return S_OK;
 }
 
-static HRESULT disassemble_tokens(const struct instruction_reader *reader, uint32_t start, uint32_t end, BOOL colour,
+/* The instructions before the token at 'end' */
+static HRESULT disassemble_tokens(const struct instruction_reader *reader, uint32_t end, BOOL colour,
         struct vkd3d_shader_code *text)
 {
     struct vkd3d_shader_compile_option option =
@@ -205,7 +211,7 @@ static HRESULT disassemble_tokens(const struct instruction_reader *reader, uint3
     int ret;
 
     sections = malloc(count * sizeof(*sections));
-    tokens = malloc((end - start + 2) * sizeof(*tokens));
+    tokens = malloc(end * sizeof(*tokens));
     if (!sections || !tokens)
     {
         free(sections);
@@ -213,8 +219,8 @@ static HRESULT disassemble_tokens(const struct instruction_reader *reader, uint3
         return E_OUTOFMEMORY;
     }
     tokens[0] = reader->tokens[0];
-    tokens[1] = end - start + 2;
-    memcpy(tokens + 2, reader->tokens + start, (end - start) * sizeof(*tokens));
+    tokens[1] = end;
+    memcpy(tokens + FIRST_INSTRUCTION, reader->tokens + FIRST_INSTRUCTION, (end - FIRST_INSTRUCTION) * sizeof(*tokens));
 
     memcpy(sections, reader->desc.sections, count * sizeof(*sections));
     i = reader->section - reader->desc.sections;
@@ -261,63 +267,76 @@ static HRESULT text_buffer_append(struct text_buffer *buffer, const char *data, 
     return S_OK;
 }
 
-/* The disassembler cannot print offsets, so every instruction is given to it alone. The text is the same as that of
-   the whole region, which is not indented. */
-static HRESULT disassemble_with_offsets(const struct instruction_reader *reader, uint32_t start, uint32_t end,
-        BOOL colour, struct text_buffer *buffer)
+/* An instruction is one line of text, an immediate constant buffer has a line more for every four values and one for
+   the closing brace. */
+static uint32_t instruction_line_count(const struct instruction_reader *reader, uint32_t position, uint32_t length)
 {
-    struct instruction_reader region = *reader;
-    struct vkd3d_shader_code text;
-    const char *code, *line;
-    uint32_t position;
-    char prefix[16];
-    BOOL executable;
-    size_t size;
-    HRESULT hr;
-
-    region.position = start;
-    while (region.position < end)
-    {
-        if (FAILED(hr = instruction_reader_next(&region, &position, &executable)))
-            return hr;
-        if (FAILED(hr = disassemble_tokens(reader, position, region.position, colour, &text)))
-            return hr;
-
-        /* The first line is the version of the shader. */
-        code = text.code;
-        line = memchr(code, '\n', text.size);
-        size = line ? line + 1 - code : text.size;
-        if (position == start)
-            hr = text_buffer_append(buffer, code, size);
-        if (SUCCEEDED(hr) && size < text.size)
-        {
-            sprintf(prefix, "0x%08X: ", (unsigned int)(reader->offset + position * sizeof(uint32_t)));
-            if (SUCCEEDED(hr = text_buffer_append(buffer, prefix, strlen(prefix))))
-                hr = text_buffer_append(buffer, code + size, text.size - size);
-        }
-        vkd3d_shader_free_shader_code(&text);
-        if (FAILED(hr))
-            return hr;
-    }
-    return S_OK;
+    if ((reader->tokens[position] & 0x7ff) == OPCODE_CUSTOM_DATA
+            && (reader->tokens[position] & CUSTOM_DATA_TYPE_MASK) == CUSTOM_DATA_IMMEDIATE_CONSTANT_BUFFER)
+        return (length - 2) / 4 + 2;
+    return 1;
 }
 
+static const char *skip_lines(const char *text, const char *end, uint32_t count)
+{
+    while (text && count--)
+    {
+        if ((text = memchr(text, '\n', end - text)))
+            ++text;
+    }
+    return text;
+}
+
+/* The disassembler checks that blocks are complete: a region can start with the end of one. So it gets everything up
+   to the end of the region, and the lines before the region are left out. */
 static HRESULT disassemble_region(const struct instruction_reader *reader, uint32_t start, uint32_t end, UINT flags,
         const char *comments, ID3DBlob **blob)
 {
-    BOOL colour = flags & D3D_DISASM_ENABLE_COLOR_CODE;
+    struct instruction_reader walk = *reader;
+    const char *line, *next, *text_end;
     struct text_buffer buffer = {0};
     struct vkd3d_shader_code text;
+    uint32_t position;
+    char prefix[16];
+    BOOL executable;
     HRESULT hr;
 
+    if (FAILED(hr = disassemble_tokens(reader, end, flags & D3D_DISASM_ENABLE_COLOR_CODE, &text)))
+        return hr;
+    line = text.code;
+    text_end = line + text.size;
+
     hr = text_buffer_append(&buffer, comments, comments ? strlen(comments) : 0);
-    if (SUCCEEDED(hr) && (flags & D3D_DISASM_ENABLE_INSTRUCTION_OFFSET) && start != end)
-        hr = disassemble_with_offsets(reader, start, end, colour, &buffer);
-    else if (SUCCEEDED(hr) && SUCCEEDED(hr = disassemble_tokens(reader, start, end, colour, &text)))
+    /* The first line is the version of the shader. */
+    if (!(next = skip_lines(line, text_end, 1)))
+        hr = E_FAIL;
+    if (SUCCEEDED(hr))
+        hr = text_buffer_append(&buffer, line, next - line);
+
+    walk.position = FIRST_INSTRUCTION;
+    while (SUCCEEDED(hr) && walk.position < end)
     {
-        hr = text_buffer_append(&buffer, text.code, text.size);
-        vkd3d_shader_free_shader_code(&text);
+        if (FAILED(hr = instruction_reader_next(&walk, &position, &executable)))
+            break;
+        line = next;
+        if (!(next = skip_lines(line, text_end, instruction_line_count(reader, position, walk.position - position))))
+        {
+            ERR("The text ends before the instruction at token %u.\n", position);
+            hr = E_FAIL;
+            break;
+        }
+        if (position < start)
+            continue;
+        if (flags & D3D_DISASM_ENABLE_INSTRUCTION_OFFSET)
+        {
+            sprintf(prefix, "0x%08X: ", (unsigned int)(reader->offset + position * sizeof(uint32_t)));
+            hr = text_buffer_append(&buffer, prefix, strlen(prefix));
+        }
+        if (SUCCEEDED(hr))
+            hr = text_buffer_append(&buffer, line, next - line);
     }
+    vkd3d_shader_free_shader_code(&text);
+
     if (SUCCEEDED(hr))
         hr = text_buffer_append(&buffer, "", 1);
     if (SUCCEEDED(hr))
