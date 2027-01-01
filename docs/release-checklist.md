@@ -16,8 +16,11 @@ What must be true before an image is given to anyone outside the project. A buil
 
 ## Licences
 
-- [ ] `%SystemRoot%\System32\licenses` holds `curl.txt` and `tar.txt`, and `%SystemRoot%\UnixTools` holds `busybox-LICENSE.txt`.
-- [ ] Every third-party program in the image is listed in `media/doc/3rd Party Files.txt` with the version that was built.
-- [ ] The image carries the notices of every listed program whose licence asks for them, and the source or an offer for every program under the GPL or LGPL.
+- [ ] `python3 sdk/tools/third_party.py check` finds no problem. [Third-party parts of the image](third-party.md) is then complete.
+- [ ] `python3 sdk/tools/third_party.py image LIST` finds no problem. `LIST` is the file list of the image, for example `boot/preinstall.Debug.lst` in the build folder.
+- [ ] `%SystemRoot%\System32\licenses` holds `third-party.txt`, `curl.txt` and `tar.txt`, and `%SystemRoot%\UnixTools` holds `busybox-LICENSE.txt`.
+- [ ] The build printed no "its notice is left out" for a part that is in the image. The notice of a feed can only be gathered when the feed is checked out.
+- [ ] The tables "May not be redistributed", "Rights unclear" and "Source still missing" of that page name nothing that is in the image.
+- [ ] The versions of the parts that follow a branch (Mesa, FEX) are written down with the release.
 
-Known gap: the last point was checked for curl, tar and busybox only. The other third-party programs in the image still need that check before a release.
+Known gap: the three tables are not empty yet, so an image must not be given to others until each entry is replaced, removed or cleared.

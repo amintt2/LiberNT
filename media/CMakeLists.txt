@@ -1,4 +1,5 @@
 
+add_subdirectory(doc)
 add_subdirectory(fonts)
 add_subdirectory(inf)
 add_subdirectory(nls)

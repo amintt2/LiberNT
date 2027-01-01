@@ -207,12 +207,6 @@ Used Version: git commit 3428c5f
 License: MS-PL (https://spdx.org/licenses/MS-PL.html)
 URL: https://github.com/microsoft/Windows-driver-samples/tree/master/storage/class/disk
 
-Title: Universal ATA driver for Windows
-Path: drivers/storage/ide/uniata
-Used Version: 0.47b
-License: BSD-like
-URL: https://alter.org.ua/soft/win/uni_ata/
-
 Title: AC97 Sample Driver
 Path: drivers/wdm/audio/drivers/ac97
 Used Version: git commit 411c271
@@ -232,8 +226,8 @@ License: BSD-3-Clause (https://opensource.org/licenses/BSD-3-Clause)
 URL: https://github.com/coolstar/sklhdaudbus/tree/master
 
 Title: PCI hardware IDs database
-Path: hal/halx86/legacy/bus/pci_classes.ids
-Path: hal/halx86/legacy/bus/pci_vendors.ids
+Path: hal/arch/common/legacy/bus/pci_classes.ids
+Path: hal/arch/common/legacy/bus/pci_vendors.ids
 Used Version: 2026.01.31
 License: GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later.html)
 URL: https://pci-ids.ucw.cz/
@@ -574,3 +568,86 @@ Used Version: git commit b9d852d0c2
 License: MIT (https://spdx.org/licenses/MIT.html)
 URL: https://github.com/microsoft/fluentui-system-icons
 Modifications: media/fonts/segmdl2.py puts the icons listed in media/fonts/segmdl2.map at the codes of the Windows symbol font, without the padding around them
+
+Title: FatFs
+Path: sdk/lib/3rdparty/fatfs
+Used Version: R0.16 with patch 2
+License: BSD-1-Clause (https://spdx.org/licenses/BSD-1-Clause.html)
+URL: http://elm-chan.org/fsw/ff/
+
+Title: FAudio
+Path: sdk/lib/3rdparty/faudio
+Used Version: 24.10, from Wine 10.0
+License: Zlib (https://spdx.org/licenses/Zlib.html)
+URL: https://github.com/FNA-XNA/FAudio
+
+Title: OpenLDAP libraries
+Path: sdk/lib/3rdparty/ldap
+Used Version: from Wine 11.14
+License: OLDAP-2.8 (https://spdx.org/licenses/OLDAP-2.8.html)
+URL: https://www.openldap.org/
+
+Title: libgsm
+Path: sdk/lib/3rdparty/libgsm
+Used Version: from Wine 11.14
+License: TU-Berlin-2.0 (https://spdx.org/licenses/TU-Berlin-2.0.html)
+URL: http://www.quut.com/gsm/
+
+Title: Wine support libraries
+Path: sdk/lib/3rdparty/libwine
+Path: sdk/lib/3rdparty/strmbase
+Used Version: see /media/doc/WINESYNC.txt
+License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html)
+URL: https://www.winehq.org/
+
+Title: LZMA SDK
+Path: sdk/lib/3rdparty/lzma
+Used Version: 19.00
+License: public domain
+URL: https://www.7-zip.org/sdk.html
+
+Title: SymCrypt
+Path: sdk/lib/3rdparty/symcrypt
+Used Version: 103.11.0, from Wine 11.14
+License: MIT (https://spdx.org/licenses/MIT.html)
+URL: https://github.com/microsoft/SymCrypt
+
+Title: vkd3d
+Path: sdk/lib/3rdparty/vkd3d
+Used Version: 2.0, from Wine 11.14
+License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html)
+URL: https://gitlab.winehq.org/wine/vkd3d
+
+Title: wimlib
+Path: sdk/lib/3rdparty/wimlib
+Used Version: 1.14.5
+License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html) or GPL-3.0-or-later
+URL: https://wimlib.net/
+
+Title: DirectX Shader Compiler (dxilconv)
+Path: submodules/dxc (feed)
+Used Version: 1.10.2605.37
+License: NCSA (https://spdx.org/licenses/NCSA.html)
+URL: https://github.com/microsoft/DirectXShaderCompiler
+Modifications: submodules/dxc-reactos-sdk.patch is applied at build time; only dxilconv is built
+
+Title: FEX
+Path: submodules/fex-arm64ec (feed)
+Used Version: branch main-ros
+License: MIT (https://spdx.org/licenses/MIT.html), and the licences of the libraries in External
+URL: https://github.com/LiberNT/FEX
+Modifications: a fork
+
+Title: FFmpeg
+Path: submodules/ffmpeg (feed)
+Used Version: 8.1.3 (git tag n8.1.3)
+License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html)
+URL: https://github.com/FFmpeg/FFmpeg
+Modifications: none; configured for LGPL use only. The second stage of setup downloads the binaries
+
+Title: Mesa
+Path: submodules/mesa (feed)
+Used Version: branch ros-dev
+License: MIT (https://spdx.org/licenses/MIT.html), and the licences in its folder licenses
+URL: https://github.com/LiberNT/libernt-mesa
+Modifications: a fork

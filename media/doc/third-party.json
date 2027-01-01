@@ -1,0 +1,2988 @@
+{
+  "own": [
+    "media/sounds",
+    "media/LICENSES.md",
+    "media/graphics/screenshots",
+    "media/graphics/user-folders",
+    "media/themes/Win8",
+    "bootloader/gui/assets",
+    "dll/win32/perfos",
+    "drivers/hid/xboxhid/LICENSE",
+    "sdk/lib/gip/LICENSE",
+    "sdk/lib/fast486/COPYING",
+    "sdk/lib/cryptlib/mvAesBoxes.dat",
+    "dll/win32/syssetup/COPYING",
+    "dll/cpl/sysdm/resources/License.txt",
+    "*.rgs.license",
+    "media/boot/uefi_drivers/arm64/Rp1GemDxe.efi",
+    "media/boot/uefi_drivers/src"
+  ],
+  "parts": [
+    {
+      "name": "glmark2",
+      "paths": [
+        "base/applications/cmdutils/glmark2"
+      ],
+      "origin": "https://github.com/glmark2/glmark2",
+      "version": "2023.01",
+      "license": "GPL-3.0-or-later, SGI notice for src/scene-ideas",
+      "image": "yes",
+      "texts": [
+        "base/applications/cmdutils/glmark2/COPYING",
+        "base/applications/cmdutils/glmark2/COPYING.SGI",
+        "base/applications/cmdutils/glmark2/src/libmatrix/COPYING"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "rdesktop (mstsc)",
+      "paths": [
+        "base/applications/mstsc"
+      ],
+      "origin": "https://github.com/rdesktop/rdesktop",
+      "version": "1.8.3",
+      "license": "GPL-3.0-or-later",
+      "image": "yes",
+      "texts": [
+        "COPYING"
+      ],
+      "comments": [
+        "base/applications/mstsc/rdp.c"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "finger, ftp, telnet and whois of BSD",
+      "paths": [
+        "base/applications/network/finger",
+        "base/applications/network/ftp",
+        "base/applications/network/telnet",
+        "base/applications/network/whois"
+      ],
+      "origin": "University of California, Berkeley",
+      "version": "not recorded",
+      "license": "BSD-4-Clause-UC, GPL-2.0-or-later for the rest of telnet",
+      "image": "yes",
+      "texts": [
+        "base/applications/network/finger/LICENSE.txt",
+        "COPYING2"
+      ],
+      "comments": [
+        "base/applications/network/finger/finger.c",
+        "base/applications/network/finger/err.c",
+        "base/applications/network/finger/getopt.c",
+        "base/applications/network/ftp/ftp.c",
+        "base/applications/network/ftp/domacro.c",
+        "base/applications/network/telnet/src/telnet.h",
+        "base/applications/network/whois/whois.c"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "ping",
+      "paths": [
+        "base/applications/network/ping/ping.c"
+      ],
+      "origin": "Tim Crawford",
+      "version": "2015",
+      "license": "MIT",
+      "image": "yes",
+      "comments": [
+        "base/applications/network/ping/ping.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "gears demo (wglgears)",
+      "paths": [
+        "base/applications/cmdutils/wglgears"
+      ],
+      "origin": "Brian Paul, Mesa demos",
+      "version": "not recorded",
+      "license": "MIT",
+      "image": "yes",
+      "comments": [
+        "base/applications/cmdutils/wglgears/wglgears.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "ISC and OpenBSD DHCP client",
+      "paths": [
+        "base/services/dhcpcsvc"
+      ],
+      "origin": "https://www.openbsd.org/",
+      "version": "not recorded",
+      "license": "BSD-3-Clause",
+      "image": "yes",
+      "comments": [
+        "base/services/dhcpcsvc/dhcp/dhclient.c",
+        "base/services/dhcpcsvc/dhcp/alloc.c",
+        "base/services/dhcpcsvc/dhcp/hash.c",
+        "base/services/dhcpcsvc/dhcp/tables.c",
+        "base/services/dhcpcsvc/include/dhcpd.h",
+        "base/services/dhcpcsvc/include/tree.h"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "NFSv4.1 client for Windows",
+      "paths": [
+        "base/services/nfsd",
+        "dll/3rdparty/libtirpc",
+        "dll/np/nfs",
+        "drivers/filesystems/nfs"
+      ],
+      "origin": "http://www.citi.umich.edu/projects/nfsv4/windows/readme.html",
+      "version": "not recorded, imported 2017-06-18",
+      "license": "LGPL-2.1-or-later, BSD-3-Clause for libtirpc",
+      "image": "yes",
+      "texts": [
+        "COPYING.LIB",
+        "dll/3rdparty/libtirpc/COPYING"
+      ],
+      "comments": [
+        "base/services/nfsd/acl.c"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "busybox-w32",
+      "paths": [
+        "submodules/busybox-w32",
+        "base/applications/unixtools"
+      ],
+      "origin": "https://github.com/rmyorston/busybox-w32",
+      "version": "FRP-6354",
+      "license": "GPL-2.0-only",
+      "image": "yes",
+      "installed": {
+        "libernt/UnixTools/busybox-LICENSE.txt": "base/applications/unixtools/CMakeLists.txt"
+      },
+      "source": "image",
+      "source_at": "UnixTools/busybox-w32-source.tar.xz",
+      "status": "ok"
+    },
+    {
+      "name": "curl",
+      "paths": [
+        "submodules/curl",
+        "base/applications/cmdutils/curl"
+      ],
+      "origin": "https://curl.se/",
+      "version": "8.24.0",
+      "license": "curl",
+      "image": "yes",
+      "installed": {
+        "libernt/system32/licenses/curl.txt": "base/applications/cmdutils/curl/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "libarchive (tar)",
+      "paths": [
+        "submodules/libarchive",
+        "base/applications/cmdutils/tar"
+      ],
+      "origin": "https://libarchive.org/",
+      "version": "3.8.12",
+      "license": "BSD-2-Clause",
+      "image": "yes",
+      "installed": {
+        "libernt/system32/licenses/tar.txt": "base/applications/cmdutils/tar/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "XZ Utils (liblzma)",
+      "paths": [
+        "submodules/xz"
+      ],
+      "origin": "https://tukaani.org/xz/",
+      "version": "5.8.5",
+      "license": "0BSD",
+      "image": "yes",
+      "installed": {
+        "libernt/system32/licenses/tar.txt": "base/applications/cmdutils/tar/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Zstandard compressor",
+      "paths": [
+        "submodules/zstd"
+      ],
+      "origin": "https://github.com/facebook/zstd",
+      "version": "1.5.7",
+      "license": "BSD-3-Clause OR GPL-2.0-only",
+      "image": "yes",
+      "installed": {
+        "libernt/system32/licenses/tar.txt": "base/applications/cmdutils/tar/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "bzip2",
+      "paths": [
+        "submodules/bzip2",
+        "sdk/lib/3rdparty/bzip2"
+      ],
+      "origin": "https://sourceware.org/bzip2/",
+      "version": "1.0.8",
+      "license": "bzip2-1.0.6",
+      "image": "yes",
+      "installed": {
+        "libernt/system32/licenses/tar.txt": "base/applications/cmdutils/tar/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "FreeRDP",
+      "paths": [
+        "submodules/freerdp",
+        "sdk/lib/3rdparty/freerdp",
+        "submodules/rdpserver-payload.cmake"
+      ],
+      "origin": "https://github.com/FreeRDP/FreeRDP",
+      "version": "3.32.0",
+      "license": "Apache-2.0",
+      "image": "optional",
+      "installed": {
+        "libernt/system32/rdpserver/licenses/FreeRDP-LICENSE": "base/services/rdpserver/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok",
+      "note": "Comes as source or as the prebuilt RDP server payload. The image has it only when one of them is there."
+    },
+    {
+      "name": "OpenSSL",
+      "paths": [
+        "submodules/openssl",
+        "sdk/lib/3rdparty/openssl"
+      ],
+      "origin": "https://github.com/openssl/openssl",
+      "version": "3.5.4",
+      "license": "Apache-2.0",
+      "image": "optional",
+      "installed": {
+        "libernt/system32/rdpserver/licenses/OpenSSL-LICENSE": "base/services/rdpserver/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "OpenH264 API headers",
+      "paths": [
+        "submodules/openh264",
+        "base/applications/systemsettings/res/OpenH264License.txt"
+      ],
+      "origin": "https://github.com/cisco/openh264",
+      "version": "2.6.0",
+      "license": "BSD-2-Clause",
+      "image": "no",
+      "source": "no",
+      "status": "ok",
+      "note": "The codec is Cisco's binary. Each user downloads it from Cisco, and Settings shows its licence first."
+    },
+    {
+      "name": "WinUI 3",
+      "paths": [
+        "submodules/winui"
+      ],
+      "origin": "https://github.com/microsoft/microsoft-ui-xaml",
+      "version": "19b8658, Windows App SDK 2.7.2",
+      "license": "MIT",
+      "image": "no",
+      "source": "no",
+      "status": "ok",
+      "note": "Not built yet."
+    },
+    {
+      "name": "FFmpeg",
+      "paths": [
+        "submodules/ffmpeg",
+        "submodules/ffmpeg-payload.cmake"
+      ],
+      "origin": "https://github.com/FFmpeg/FFmpeg",
+      "version": "8.1.3",
+      "license": "LGPL-2.1-or-later",
+      "image": "no",
+      "source": "feed",
+      "status": "ok",
+      "note": "The second stage installs it after setup. The image only builds against its headers. Whoever offers that download must offer its source."
+    },
+    {
+      "name": "ICU",
+      "paths": [
+        "submodules/icu-payload.cmake"
+      ],
+      "origin": "https://github.com/unicode-org/icu",
+      "version": "72.1",
+      "license": "Unicode-3.0",
+      "image": "no",
+      "source": "no",
+      "status": "ok",
+      "note": "The second stage installs it after setup. The image has a small icu.dll of LiberNT."
+    },
+    {
+      "name": "Mesa software renderer (BasicRender)",
+      "paths": [
+        "submodules/mesa-llvmpipe-payload.cmake",
+        "submodules/mesa-llvmpipe.cmake"
+      ],
+      "origin": "https://github.com/LiberNT/libernt-mesa",
+      "version": "26.2.2-2, with LLVM and DirectX-Headers",
+      "license": "MIT, Apache-2.0 WITH LLVM-exception",
+      "image": "optional",
+      "installed": {
+        "libernt/3rdParty/mesa-llvmpipe-licenses.zip": "submodules/mesa-llvmpipe-payload.cmake"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Mesa hardware drivers",
+      "paths": [
+        "submodules/mesa",
+        "dll/opengl/mesa_gallium"
+      ],
+      "origin": "https://github.com/LiberNT/libernt-mesa",
+      "version": "branch ros-dev",
+      "license": "MIT",
+      "image": [
+        "arm64",
+        "arm"
+      ],
+      "texts": [
+        "submodules/mesa/licenses/MIT",
+        "submodules/mesa/licenses/SGI-B-2.0",
+        "submodules/mesa/licenses/BSL-1.0",
+        "submodules/mesa/licenses/Apache-2.0"
+      ],
+      "source": "no",
+      "status": "ok",
+      "note": "Follows a branch, so the version must be written down with each release."
+    },
+    {
+      "name": "Mesa VC4 driver, packaged",
+      "paths": [
+        "dll/opengl/rpi3vc4ogl/rpi3vc4ogl.dll.tar.xz"
+      ],
+      "origin": "https://gitlab.freedesktop.org/mesa/mesa",
+      "version": "26.1.0-devel, e7f6c8ab7e with local changes",
+      "license": "MIT",
+      "image": "no",
+      "source": "no",
+      "status": "ok",
+      "note": "Used only with MESA_GALLIUM_FROM_SOURCE=OFF on the Raspberry Pi 3. It then needs the Mesa notice."
+    },
+    {
+      "name": "virglrenderer and libepoxy (lxgpu)",
+      "paths": [
+        "submodules/lxgpu.cmake"
+      ],
+      "origin": "https://gitlab.freedesktop.org/virgl/virglrenderer, https://github.com/anholt/libepoxy",
+      "version": "1.1.1 and 1.5.10",
+      "license": "MIT",
+      "image": "optional",
+      "installed": {
+        "libernt/3rdParty/lxgpu-licenses.zip": "submodules/lxgpu.cmake"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "DirectX Shader Compiler (dxilconv)",
+      "paths": [
+        "submodules/dxc",
+        "sdk/lib/3rdparty/dxc"
+      ],
+      "origin": "https://github.com/microsoft/DirectXShaderCompiler",
+      "version": "1.10.2605.37",
+      "license": "NCSA",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/dxc/LICENSE.TXT"
+      ],
+      "source": "no",
+      "status": "ok",
+      "note": "With the feed checked out, dxilconv.dll installs the same licence as 3rdParty/DirectXShaderCompiler-LICENSE.TXT."
+    },
+    {
+      "name": "FEX",
+      "paths": [
+        "submodules/fex-arm64ec"
+      ],
+      "origin": "https://github.com/LiberNT/FEX",
+      "version": "branch main-ros",
+      "license": "MIT, BSD-3-Clause for SoftFloat and vixl, BSD-2-Clause for xxHash, BSL-1.0 for range-v3",
+      "image": [
+        "arm64"
+      ],
+      "texts": [
+        "submodules/fex-arm64ec/LICENSE",
+        "submodules/fex-arm64ec/External/cephes/LICENSE",
+        "submodules/fex-arm64ec/External/tiny-json/LICENSE",
+        "submodules/fex-arm64ec/External/zydis/LICENSE",
+        "submodules/fex-arm64ec/External/fmt/LICENSE",
+        "submodules/fex-arm64ec/External/zydis/dependencies/zycore/LICENSE",
+        "submodules/fex-arm64ec/External/xxhash/LICENSE",
+        "submodules/fex-arm64ec/External/rpmalloc/LICENSE",
+        "submodules/fex-arm64ec/External/vixl/LICENCE",
+        "submodules/fex-arm64ec/External/range-v3/LICENSE.txt",
+        "submodules/fex-arm64ec/External/unordered_dense/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok",
+      "note": "Follows a branch, so the version must be written down with each release.",
+      "comments": [
+        "submodules/fex-arm64ec/External/SoftFloat-3e/src/extF80_add.c"
+      ]
+    },
+    {
+      "name": "felix86",
+      "paths": [
+        "submodules/felix86",
+        "dll/win32/amd64emu"
+      ],
+      "origin": "https://github.com/OFFTKP/felix86",
+      "version": "26.10",
+      "license": "MIT, BSD-3-Clause for SoftFloat",
+      "image": [
+        "riscv64"
+      ],
+      "texts": [
+        "submodules/felix86/LICENSE",
+        "submodules/felix86/external/FEX/LICENSE",
+        "submodules/felix86/external/berkeley-softfloat-3/COPYING.txt",
+        "submodules/felix86/external/biscuit/LICENSE.md",
+        "submodules/felix86/external/cephes/LICENSE",
+        "submodules/felix86/external/fmt/LICENSE",
+        "submodules/felix86/external/zydis/LICENSE",
+        "submodules/felix86/external/zydis/dependencies/zycore/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Wine",
+      "paths": [
+        "media/doc/WINESYNC.txt",
+        "dll/directx/wine",
+        "dll/win32/pidgen/bink.bin",
+        "sdk/lib/3rdparty/libwine",
+        "sdk/lib/3rdparty/strmbase"
+      ],
+      "origin": "https://www.winehq.org/",
+      "version": "each module: media/doc/WINESYNC.txt",
+      "license": "LGPL-2.1-or-later",
+      "image": "yes",
+      "texts": [
+        "COPYING.LIB"
+      ],
+      "comments": [
+        "sdk/lib/3rdparty/libwine/debug.c",
+        "sdk/lib/3rdparty/strmbase/filter.c"
+      ],
+      "source": "here",
+      "status": "ok",
+      "note": "bink.bin is Wine's placeholder, not a key of Microsoft."
+    },
+    {
+      "name": "Bidirectional text and GIF code in Wine modules",
+      "paths": [
+        "dll/win32/lpk/bidi.c",
+        "dll/win32/dwrite/bidi.c",
+        "dll/win32/windowscodecs/ungif.c",
+        "dll/win32/msxml3/xpath.c",
+        "dll/win32/msvcrt/math.c",
+        "dll/win32/oleaut32/variant.c"
+      ],
+      "origin": "https://www.winehq.org/",
+      "version": "as in Wine",
+      "license": "MIT, LGPL-2.1-or-later",
+      "image": "yes",
+      "comments": [
+        "dll/win32/lpk/bidi.c",
+        "dll/win32/windowscodecs/ungif.c",
+        "dll/win32/msxml3/xpath.c",
+        "dll/win32/msvcrt/math.c",
+        "dll/win32/oleaut32/variant.c"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "Public Suffix List",
+      "paths": [
+        "dll/win32/wininet/public_suffix_list.h"
+      ],
+      "origin": "https://publicsuffix.org/",
+      "version": "2026-10-07",
+      "license": "MPL-2.0",
+      "image": "yes",
+      "source": "here",
+      "status": "ok",
+      "comments": [
+        "dll/win32/wininet/public_suffix_list.h"
+      ]
+    },
+    {
+      "name": "Unicode CLDR time zone names",
+      "paths": [
+        "dll/win32/windows.globalization/time_zone_names.h"
+      ],
+      "origin": "https://cldr.unicode.org",
+      "version": "48",
+      "license": "Unicode-3.0",
+      "image": "yes",
+      "comments": [
+        "dll/win32/windows.globalization/time_zone_names.h"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "sRGB colour profile",
+      "paths": [
+        "dll/win32/mscms/srgb2014.icc"
+      ],
+      "origin": "https://www.color.org/srgbprofiles.xalter",
+      "version": "sRGB2014",
+      "license": "ICC profile terms",
+      "image": "yes",
+      "no_notice": "the ICC lets anyone copy and distribute the profile without conditions",
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "DXTN texture compression",
+      "paths": [
+        "dll/3rdparty/dxtn"
+      ],
+      "origin": "http://www.geocities.com/dborca/opengl/tc.html",
+      "version": "1.1",
+      "license": "MIT",
+      "image": "yes",
+      "comments": [
+        "dll/3rdparty/dxtn/txc_fetch_dxtn.c",
+        "dll/3rdparty/dxtn/txc_compress_dxtn.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "libjpeg",
+      "paths": [
+        "dll/3rdparty/libjpeg"
+      ],
+      "origin": "http://www.ijg.org/",
+      "version": "10",
+      "license": "IJG",
+      "image": "yes",
+      "texts": [
+        "dll/3rdparty/libjpeg/README"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "libpng",
+      "paths": [
+        "dll/3rdparty/libpng"
+      ],
+      "origin": "http://libpng.sourceforge.net/",
+      "version": "1.6.51",
+      "license": "libpng-2.0",
+      "image": "yes",
+      "texts": [
+        "dll/3rdparty/libpng/docs/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "libtiff",
+      "paths": [
+        "dll/3rdparty/libtiff"
+      ],
+      "origin": "http://www.simplesystems.org/libtiff/",
+      "version": "4.7.1",
+      "license": "libtiff",
+      "image": "yes",
+      "comments": [
+        "dll/3rdparty/libtiff/tif_open.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "libxslt",
+      "paths": [
+        "dll/3rdparty/libxslt"
+      ],
+      "origin": "http://xmlsoft.org",
+      "version": "1.1.45",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "dll/3rdparty/libxslt/Copyright"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Mbed TLS",
+      "paths": [
+        "dll/3rdparty/mbedtls"
+      ],
+      "origin": "https://github.com/Mbed-TLS/mbedtls",
+      "version": "3.6.7",
+      "license": "Apache-2.0 OR GPL-2.0-or-later",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/OpenSans/Apache License.txt"
+      ],
+      "comments": [
+        "dll/3rdparty/mbedtls/aes.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "GNU adns",
+      "paths": [
+        "sdk/lib/3rdparty/adns"
+      ],
+      "origin": "http://www.gnu.org/software/adns/",
+      "version": "1.0 REV 5",
+      "license": "GPL-2.0-or-later",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/adns/COPYING"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "Brotli decoder",
+      "paths": [
+        "sdk/lib/3rdparty/brotli"
+      ],
+      "origin": "https://github.com/google/brotli",
+      "version": "1.1.0",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/brotli/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "FatFs",
+      "paths": [
+        "sdk/lib/3rdparty/fatfs"
+      ],
+      "origin": "http://elm-chan.org/fsw/ff/",
+      "version": "R0.16 with patch 2",
+      "license": "BSD-1-Clause",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/fatfs/LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "FAudio",
+      "paths": [
+        "sdk/lib/3rdparty/faudio"
+      ],
+      "origin": "https://github.com/FNA-XNA/FAudio",
+      "version": "24.10, from Wine 10.0",
+      "license": "Zlib",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/faudio/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "FluidSynth",
+      "paths": [
+        "sdk/lib/3rdparty/fluidsynth"
+      ],
+      "origin": "https://www.fluidsynth.org/",
+      "version": "2.4.2",
+      "license": "LGPL-2.1-or-later",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/fluidsynth/COPYING.md",
+        "sdk/lib/3rdparty/fluidsynth/AUTHORS",
+        "COPYING.LIB"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "FreeType",
+      "paths": [
+        "sdk/lib/3rdparty/freetype"
+      ],
+      "origin": "https://freetype.org/",
+      "version": "2.15.0",
+      "license": "FTL",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/freetype/FTL.TXT"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "JPEG XR reference codec",
+      "paths": [
+        "sdk/lib/3rdparty/jxr"
+      ],
+      "origin": "https://gitlab.winehq.org/wine/wine/-/tree/wine-11.14/libs/jxr",
+      "version": "Wine 11.14",
+      "license": "BSD-2-Clause",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/jxr/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Little CMS",
+      "paths": [
+        "sdk/lib/3rdparty/lcms2"
+      ],
+      "origin": "https://www.littlecms.com/",
+      "version": "2.19",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/lcms2/COPYING"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "OpenLDAP libraries",
+      "paths": [
+        "sdk/lib/3rdparty/ldap"
+      ],
+      "origin": "https://www.openldap.org/",
+      "version": "from Wine 11.14",
+      "license": "OLDAP-2.8",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/ldap/COPYRIGHT",
+        "sdk/lib/3rdparty/ldap/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "libgsm",
+      "paths": [
+        "sdk/lib/3rdparty/libgsm"
+      ],
+      "origin": "http://www.quut.com/gsm/",
+      "version": "from Wine 11.14",
+      "license": "TU-Berlin-2.0",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/libgsm/COPYRIGHT"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "libmpg123",
+      "paths": [
+        "sdk/lib/3rdparty/libmpg123"
+      ],
+      "origin": "http://www.mpg123.de/",
+      "version": "1.26.1",
+      "license": "LGPL-2.1-only",
+      "image": "yes",
+      "texts": [
+        "COPYING.LIB"
+      ],
+      "comments": [
+        "sdk/lib/3rdparty/libmpg123/libmpg123.c"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "libsamplerate",
+      "paths": [
+        "sdk/lib/3rdparty/libsamplerate"
+      ],
+      "origin": "http://www.mega-nerd.com/SRC/",
+      "version": "0.1.9",
+      "license": "BSD-2-Clause",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/libsamplerate/COPYING"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "win-iconv",
+      "paths": [
+        "sdk/lib/3rdparty/libwin-iconv"
+      ],
+      "origin": "https://github.com/win-iconv/win-iconv",
+      "version": "8765259",
+      "license": "public domain",
+      "image": "yes",
+      "no_notice": "public domain",
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "libxml2",
+      "paths": [
+        "sdk/lib/3rdparty/libxml2"
+      ],
+      "origin": "http://xmlsoft.org",
+      "version": "2.12.10",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/libxml2/COPYING"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "linkedom and its packages",
+      "paths": [
+        "sdk/lib/3rdparty/linkedom"
+      ],
+      "origin": "https://github.com/WebReflection/linkedom",
+      "version": "0.18.15",
+      "license": "ISC, MIT, BSD-2-Clause, Apache-2.0",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/linkedom/LICENSES.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "litehtml with gumbo",
+      "paths": [
+        "sdk/lib/3rdparty/litehtml"
+      ],
+      "origin": "https://github.com/litehtml/litehtml",
+      "version": "0.10",
+      "license": "BSD-3-Clause, Apache-2.0 for gumbo",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/litehtml/LICENSE",
+        "sdk/lib/3rdparty/litehtml/src/gumbo/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "lunasvg",
+      "paths": [
+        "sdk/lib/3rdparty/lunasvg"
+      ],
+      "origin": "https://github.com/sammycage/lunasvg",
+      "version": "3.5.0",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/lunasvg/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "lwext4",
+      "paths": [
+        "sdk/lib/3rdparty/lwext4"
+      ],
+      "origin": "https://github.com/gkostka/lwext4",
+      "version": "58bcf89",
+      "license": "BSD-3-Clause, GPL-2.0-or-later for ext4_extent.c and ext4_xattr.c",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/lwext4/LICENSE",
+        "COPYING2"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "LZMA SDK",
+      "paths": [
+        "sdk/lib/3rdparty/lzma"
+      ],
+      "origin": "https://www.7-zip.org/sdk.html",
+      "version": "19.00",
+      "license": "public domain",
+      "image": "yes",
+      "no_notice": "public domain",
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "plutovg",
+      "paths": [
+        "sdk/lib/3rdparty/plutovg"
+      ],
+      "origin": "https://github.com/sammycage/plutovg",
+      "version": "1.3.3",
+      "license": "MIT, FTL for the rasterizer",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/plutovg/LICENSE",
+        "sdk/lib/3rdparty/freetype/FTL.TXT"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "QuickJS-ng",
+      "paths": [
+        "sdk/lib/3rdparty/quickjs"
+      ],
+      "origin": "https://github.com/quickjs-ng/quickjs",
+      "version": "0.18.0",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/quickjs/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "SQLite",
+      "paths": [
+        "sdk/lib/3rdparty/sqlite"
+      ],
+      "origin": "https://sqlite.org",
+      "version": "3.51.1",
+      "license": "blessing",
+      "image": "yes",
+      "no_notice": "public domain",
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "STLport",
+      "paths": [
+        "sdk/lib/3rdparty/stlport",
+        "sdk/include/c++/stlport"
+      ],
+      "origin": "http://stlport.sourceforge.net/",
+      "version": "5.2.1",
+      "license": "STLport terms",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/stlport/README"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "SymCrypt",
+      "paths": [
+        "sdk/lib/3rdparty/symcrypt"
+      ],
+      "origin": "https://github.com/microsoft/SymCrypt",
+      "version": "103.11.0, from Wine 11.14",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/symcrypt/LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "vkd3d",
+      "paths": [
+        "sdk/lib/3rdparty/vkd3d"
+      ],
+      "origin": "https://gitlab.winehq.org/wine/vkd3d",
+      "version": "2.0, from Wine 11.14",
+      "license": "LGPL-2.1-or-later",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/vkd3d/COPYING",
+        "sdk/lib/3rdparty/vkd3d/AUTHORS",
+        "COPYING.LIB"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "wimlib",
+      "paths": [
+        "sdk/lib/3rdparty/wimlib"
+      ],
+      "origin": "https://wimlib.net/",
+      "version": "1.14.5",
+      "license": "LGPL-2.1-or-later OR GPL-3.0-or-later",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/wimlib/COPYING",
+        "sdk/lib/3rdparty/wimlib/COPYING.LGPL"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "WOFF2 decoder",
+      "paths": [
+        "sdk/lib/3rdparty/woff2"
+      ],
+      "origin": "https://github.com/google/woff2",
+      "version": "1.0.2",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/woff2/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "zlib",
+      "paths": [
+        "sdk/lib/3rdparty/zlib"
+      ],
+      "origin": "http://www.zlib.net",
+      "version": "1.4",
+      "license": "Zlib",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/zlib/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Zstandard decompressor",
+      "paths": [
+        "sdk/lib/3rdparty/zstd"
+      ],
+      "origin": "https://github.com/facebook/zstd",
+      "version": "1.5.7",
+      "license": "BSD-3-Clause OR GPL-2.0-only",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/3rdparty/zstd/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Mesa 2.6",
+      "paths": [
+        "dll/opengl/mesa"
+      ],
+      "origin": "http://www.mesa3d.org",
+      "version": "2.6",
+      "license": "LGPL-2.0-or-later",
+      "image": "yes",
+      "texts": [
+        "COPYING.LIB"
+      ],
+      "comments": [
+        "dll/opengl/mesa/context.c"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "Mesa GLU",
+      "paths": [
+        "dll/opengl/glu32"
+      ],
+      "origin": "https://gitlab.freedesktop.org/mesa/glu",
+      "version": "9.0.1",
+      "license": "SGI-B-2.0",
+      "image": "yes",
+      "comments": [
+        "dll/opengl/glu32/src/libutil/glue.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Microsoft Universal C Runtime source",
+      "paths": [
+        "sdk/lib/ucrt"
+      ],
+      "origin": "https://www.nuget.org/packages/Microsoft.Windows.SDK.CRTSource/10.0.22621.3",
+      "version": "10.0.22621.3",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/ucrt/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "vcruntime and vcstartup",
+      "paths": [
+        "sdk/lib/vcruntime",
+        "sdk/lib/vcstartup"
+      ],
+      "origin": "Timo Kreuzer, ReactOS",
+      "version": "2024",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/ucrt/LICENSE"
+      ],
+      "comments": [
+        "sdk/lib/vcstartup/atexit.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "AMD LibM for Windows",
+      "paths": [
+        "sdk/lib/crt/math/libm_sse2"
+      ],
+      "origin": "https://github.com/amd/win-libm",
+      "version": "6121d02",
+      "license": "MIT",
+      "image": "yes",
+      "comments": [
+        "sdk/lib/crt/math/libm_sse2/acos.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "C runtime mathematics of Sun, FreeBSD and musl",
+      "paths": [
+        "sdk/lib/crt/math"
+      ],
+      "origin": "https://www.netlib.org/fdlibm/, https://www.freebsd.org/, https://musl.libc.org/",
+      "version": "not recorded",
+      "license": "SunPro, BSD-2-Clause, BSD-3-Clause, MIT",
+      "image": "yes",
+      "comments": [
+        "sdk/lib/crt/math/erf.c",
+        "sdk/lib/crt/math/exp.c",
+        "sdk/lib/crt/math/fmaf.c",
+        "sdk/lib/crt/math/i386/alldiv_asm.s"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Arm optimized string routines",
+      "paths": [
+        "sdk/lib/crt/string/arm64"
+      ],
+      "origin": "https://github.com/ARM-software/optimized-routines",
+      "version": "not recorded",
+      "license": "MIT OR Apache-2.0 WITH LLVM-exception",
+      "image": [
+        "arm64"
+      ],
+      "texts": [
+        "sdk/lib/ucrt/LICENSE"
+      ],
+      "comments": [
+        "sdk/lib/crt/string/arm64/memchr.S",
+        "sdk/lib/crt/string/arm64/memset.S"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "PSEH",
+      "paths": [
+        "sdk/lib/pseh"
+      ],
+      "origin": "KJK::Hyperion, ReactOS",
+      "version": "2008",
+      "license": "MIT",
+      "image": [
+        "i386",
+        "amd64"
+      ],
+      "comments": [
+        "sdk/lib/pseh/include/pseh/pseh.h",
+        "sdk/lib/pseh/include/pseh/pseh2.h"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "mingw-w64 headers and start-up code",
+      "paths": [
+        "sdk/lib/crt/startup",
+        "sdk/lib/crt/include/internal/mingw-w64"
+      ],
+      "origin": "https://www.mingw-w64.org/",
+      "version": "not recorded",
+      "license": "public domain",
+      "image": "yes",
+      "no_notice": "public domain",
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "DirectX-Headers and libdxg headers",
+      "paths": [
+        "sdk/include/psdk/dxcore.h",
+        "sdk/include/psdk/dxcore_interface.h",
+        "sdk/include/psdk/d3dukmdt.h",
+        "sdk/include/psdk/d3dkmdt.h",
+        "sdk/include/ddk/d3dkmthk.h"
+      ],
+      "origin": "https://github.com/microsoft/DirectX-Headers, https://github.com/microsoft/libdxg",
+      "version": "461ef5138b and 045831e",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/ucrt/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Windows Implementation Libraries",
+      "paths": [
+        "sdk/include/libernt/wil"
+      ],
+      "origin": "https://github.com/microsoft/wil",
+      "version": "not recorded",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/include/libernt/wil/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "EDK II headers",
+      "paths": [
+        "sdk/include/libernt/edk2",
+        "sdk/include/libernt/x86x64"
+      ],
+      "origin": "https://github.com/tianocore/edk2",
+      "version": "not recorded",
+      "license": "BSD-2-Clause-Patent",
+      "image": "yes",
+      "texts": [
+        "media/boot/uefi_drivers/LICENSE.edk2"
+      ],
+      "comments": [
+        "sdk/include/libernt/edk2/Http.h",
+        "sdk/include/libernt/edk2/Fdt.h",
+        "sdk/include/libernt/x86x64/Amd/Cpuid.h"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "dosfstools",
+      "paths": [
+        "sdk/lib/fslib/vfatlib/check"
+      ],
+      "origin": "https://github.com/dosfstools/dosfstools",
+      "version": "4.1",
+      "license": "GPL-3.0-or-later",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/fslib/vfatlib/check/COPYING"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "chmc and lzx_compress",
+      "paths": [
+        "sdk/tools/hhpcomp"
+      ],
+      "origin": "https://sourceforge.net/projects/chmc/",
+      "version": "not recorded, imported 2015-08-11",
+      "license": "GPL-3.0-or-later",
+      "image": "no",
+      "source": "here",
+      "status": "ok",
+      "note": "A tool of the build machine."
+    },
+    {
+      "name": "mkisofs",
+      "paths": [
+        "sdk/tools/mkisofs/schilytools"
+      ],
+      "origin": "https://sourceforge.net/projects/schilytools/",
+      "version": "2017-09-07",
+      "license": "CDDL-1.0",
+      "image": "no",
+      "source": "here",
+      "status": "ok",
+      "note": "A tool of the build machine."
+    },
+    {
+      "name": "ACPICA",
+      "paths": [
+        "drivers/bus/acpi/acpica"
+      ],
+      "origin": "https://acpica.org/",
+      "version": "20260930",
+      "license": "BSD-3-Clause OR GPL-2.0-only",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/drivers/virtio/LICENSE"
+      ],
+      "comments": [
+        "drivers/bus/acpi/acpica/include/acpi.h"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "disarm",
+      "paths": [
+        "ntos/kdbg/arm64"
+      ],
+      "origin": "https://github.com/aengelke/disarm",
+      "version": "not recorded",
+      "license": "BSD-3-Clause",
+      "image": [
+        "arm64"
+      ],
+      "texts": [
+        "ntos/kdbg/arm64/LICENSE.disarm"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "PCI ID database",
+      "paths": [
+        "hal/arch/common/legacy/bus/pci_classes.ids",
+        "hal/arch/common/legacy/bus/pci_vendors.ids"
+      ],
+      "origin": "https://pci-ids.ucw.cz/",
+      "version": "2026.01.31",
+      "license": "GPL-2.0-or-later OR BSD-3-Clause",
+      "image": "yes",
+      "texts": [
+        "COPYING2"
+      ],
+      "source": "here",
+      "status": "ok",
+      "comments": [
+        "hal/arch/common/legacy/bus/pci_vendors.ids"
+      ]
+    },
+    {
+      "name": "Ellipse and arc routines of App (GraphApp)",
+      "paths": [
+        "subsystems/win/win32k/gdi/ntgdi/drawing.c"
+      ],
+      "origin": "http://enchantia.com/software/graphapp/, L. Patrick",
+      "version": "not recorded",
+      "license": "App Software Licence",
+      "image": "yes",
+      "comments": [
+        "subsystems/win/win32k/gdi/ntgdi/drawing.c"
+      ],
+      "source": "no",
+      "status": "unclear",
+      "note": "The licence allows a compiled program to be distributed, but says \"You may not sell this software package\". The GPL of win32k does not allow such a condition."
+    },
+    {
+      "name": "Wine code in win32k",
+      "paths": [
+        "subsystems/win/win32k/gdi/ntgdi/region.c",
+        "subsystems/win/win32k/gdi/gdi32/wine"
+      ],
+      "origin": "https://www.winehq.org/",
+      "version": "not recorded",
+      "license": "LGPL-2.1-or-later, MIT",
+      "image": "yes",
+      "comments": [
+        "subsystems/win/win32k/gdi/ntgdi/region.c"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "lwIP",
+      "paths": [
+        "drivers/network/tcpip/lwip"
+      ],
+      "origin": "https://savannah.nongnu.org/projects/lwip/",
+      "version": "2.2.0",
+      "license": "BSD-3-Clause",
+      "image": "yes",
+      "texts": [
+        "drivers/network/tcpip/lwip/COPYING"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "llhttp",
+      "paths": [
+        "drivers/network/http/llhttp"
+      ],
+      "origin": "https://github.com/nodejs/llhttp",
+      "version": "9.4.3",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "drivers/network/http/llhttp/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Network Adapter Class Extension",
+      "paths": [
+        "drivers/network/netadaptercx"
+      ],
+      "origin": "https://github.com/microsoft/Network-Adapter-Class-Extension",
+      "version": "25H2",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "drivers/network/netadaptercx/LICENSE",
+        "drivers/network/netadaptercx/ndl/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "WinSock kernel layer (netio)",
+      "paths": [
+        "drivers/network/netio"
+      ],
+      "origin": "Johannes Khoshnazar-Thoma",
+      "version": "2025",
+      "license": "MIT",
+      "image": "yes",
+      "comments": [
+        "drivers/network/netio/netio.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Windows Driver Frameworks",
+      "paths": [
+        "sdk/lib/drivers/wdf"
+      ],
+      "origin": "https://github.com/microsoft/Windows-Driver-Frameworks",
+      "version": "d9c6040",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/drivers/wdf/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "VirtIO library and NetKVM",
+      "paths": [
+        "sdk/lib/drivers/virtio",
+        "drivers/network/dd/netkvm"
+      ],
+      "origin": "https://github.com/virtio-win/kvm-guest-drivers-windows",
+      "version": "4c4d181 and 5e01b36",
+      "license": "BSD-3-Clause",
+      "image": "yes",
+      "texts": [
+        "sdk/lib/drivers/virtio/LICENSE"
+      ],
+      "comments": [
+        "drivers/network/dd/netkvm/Common/ndis56common.h"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Microsoft CDFS driver",
+      "paths": [
+        "drivers/filesystems/cdfs"
+      ],
+      "origin": "https://github.com/microsoft/Windows-driver-samples",
+      "version": "f73e552",
+      "license": "MS-PL",
+      "image": "yes",
+      "texts": [
+        "drivers/filesystems/cdfs/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Microsoft FastFAT driver",
+      "paths": [
+        "drivers/filesystems/fastfat"
+      ],
+      "origin": "https://github.com/microsoft/Windows-driver-samples",
+      "version": "16022c5",
+      "license": "MS-PL",
+      "image": "yes",
+      "texts": [
+        "drivers/filesystems/cdfs/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Microsoft CD-ROM class driver",
+      "paths": [
+        "drivers/storage/class/cdrom"
+      ],
+      "origin": "https://github.com/microsoft/Windows-driver-samples",
+      "version": "96eb96d",
+      "license": "MS-PL",
+      "image": "yes",
+      "texts": [
+        "drivers/storage/class/cdrom/license.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Microsoft ClassPnP library",
+      "paths": [
+        "drivers/storage/class/classpnp"
+      ],
+      "origin": "https://github.com/microsoft/Windows-driver-samples",
+      "version": "88541f7",
+      "license": "MS-PL",
+      "image": "yes",
+      "texts": [
+        "drivers/storage/class/classpnp/license.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Microsoft Disk class driver",
+      "paths": [
+        "drivers/storage/class/disk"
+      ],
+      "origin": "https://github.com/microsoft/Windows-driver-samples",
+      "version": "3428c5f",
+      "license": "MS-PL",
+      "image": "yes",
+      "texts": [
+        "drivers/storage/class/disk/license.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "AC97 sample driver",
+      "paths": [
+        "drivers/wdm/audio/drivers/ac97"
+      ],
+      "origin": "https://github.com/microsoftarchive/msdn-code-gallery-microsoft",
+      "version": "411c271",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "drivers/wdm/audio/drivers/ac97/license.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "C-Media CMI8738 driver",
+      "paths": [
+        "drivers/wdm/audio/drivers/CMIDriver"
+      ],
+      "origin": "https://code.google.com/archive/p/cmediadrivers/",
+      "version": "1.2.6",
+      "license": "BSD-3-Clause, LGPL-3.0-or-later OR CC-BY-SA-3.0 for one icon",
+      "image": "yes",
+      "texts": [
+        "drivers/wdm/audio/drivers/CMIDriver/cmicontrol/window.ico-license.txt"
+      ],
+      "comments": [
+        "drivers/wdm/audio/drivers/CMIDriver/adapter.cpp"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "sklhdaudbus",
+      "paths": [
+        "drivers/wdm/audio/hdaudbus"
+      ],
+      "origin": "https://github.com/coolstar/sklhdaudbus",
+      "version": "5477b93",
+      "license": "BSD-3-Clause",
+      "image": "yes",
+      "texts": [
+        "drivers/wdm/audio/hdaudbus/LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "FreeBSD HD Audio codec driver",
+      "paths": [
+        "drivers/wdm/audio/drivers/hdaudio"
+      ],
+      "origin": "https://cgit.freebsd.org/src/tree/sys/dev/sound/pci/hda",
+      "version": "3fd55be",
+      "license": "BSD-2-Clause",
+      "image": "yes",
+      "comments": [
+        "drivers/wdm/audio/drivers/hdaudio/freebsd/dev/sound/pci/hda/hdaa.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Asahi Linux interface descriptions",
+      "paths": [
+        "drivers/wdm/audio/drivers/appleaudio",
+        "sdk/include/libernt/drivers/appleagxuapi.h",
+        "sdk/lib/drivers/applertkit/agxinit.c",
+        "sdk/include/libernt/drivers/appleagxinit.h"
+      ],
+      "origin": "https://github.com/AsahiLinux, https://github.com/aurora-silicon/linux",
+      "version": "c880586",
+      "license": "MIT",
+      "image": [
+        "arm64"
+      ],
+      "comments": [
+        "drivers/wdm/audio/drivers/appleaudio/protect.c",
+        "sdk/include/libernt/drivers/appleagxuapi.h"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Linux i915 data",
+      "paths": [
+        "drivers/directx/hdgfx/core"
+      ],
+      "origin": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+      "version": "21a7f44fd",
+      "license": "MIT",
+      "image": "yes",
+      "no_notice": "no code copied, only register and table facts restated in LiberNT code",
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Linux PowerVR driver",
+      "paths": [
+        "drivers/directx/powervr/upstream"
+      ],
+      "origin": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+      "version": "6addb4f38",
+      "license": "GPL-2.0-only OR MIT",
+      "image": [
+        "riscv64"
+      ],
+      "texts": [
+        "sdk/lib/ucrt/LICENSE"
+      ],
+      "comments": [
+        "drivers/directx/powervr/upstream/pvr_ccb.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Linux DRM helpers",
+      "paths": [
+        "sdk/lib/drivers/drm"
+      ],
+      "origin": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+      "version": "6addb4f38",
+      "license": "MIT",
+      "image": "yes",
+      "comments": [
+        "sdk/lib/drivers/drm/drm_gpuvm.c",
+        "sdk/lib/drivers/drm/scheduler/sched_main.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Linux VC4 validation code",
+      "paths": [
+        "drivers/directx/rpi3vc4"
+      ],
+      "origin": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+      "version": "not recorded",
+      "license": "MIT",
+      "image": [
+        "arm64",
+        "arm"
+      ],
+      "comments": [
+        "drivers/directx/rpi3vc4/vc4_validate.c"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Realtek rtw89 parts",
+      "paths": [
+        "drivers/network/dd/rtw8852bs/COPYING.rtw89"
+      ],
+      "origin": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+      "version": "not recorded",
+      "license": "GPL-2.0-only OR BSD-3-Clause",
+      "image": "optional",
+      "texts": [
+        "drivers/network/dd/rtw8852bs/COPYING.rtw89"
+      ],
+      "source": "no",
+      "status": "ok",
+      "note": "Only in a build with ENABLE_RTW8852BS."
+    },
+    {
+      "name": "Raspberry Pi Windows drivers",
+      "paths": [
+        "drivers/platform/rpi3winsync"
+      ],
+      "origin": "https://github.com/raspberrypi/windows-drivers",
+      "version": "88ee238c9d",
+      "license": "MIT, binary terms of Broadcom for bspfiles",
+      "image": "yes",
+      "texts": [
+        "drivers/platform/rpi3winsync/LICENSE",
+        "drivers/platform/rpi3winsync/drivers/net/bcm2711/bcmgenet/License.txt"
+      ],
+      "installed": {
+        "libernt/system32/drivers/bcmgenet.LICENSE": "drivers/platform/rpi3winsync/drivers/net/bcm2711/bcmgenet/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok",
+      "note": "The firmware in bspfiles is not put into any image."
+    },
+    {
+      "name": "Wayland protocols",
+      "paths": [
+        "subsystems/linux/lxwayland/protocols"
+      ],
+      "origin": "https://gitlab.freedesktop.org/wayland/wayland-protocols",
+      "version": "not recorded",
+      "license": "MIT",
+      "image": "yes",
+      "comments": [
+        "subsystems/linux/lxwayland/protocols/wayland.xml",
+        "subsystems/linux/lxwayland/protocols/xdg-shell.xml",
+        "subsystems/linux/lxwayland/protocols/cursor-shape-v1.xml",
+        "subsystems/linux/lxwayland/protocols/linux-dmabuf-v1.xml",
+        "subsystems/linux/lxwayland/protocols/xdg-decoration-unstable-v1.xml",
+        "subsystems/linux/lxwayland/protocols/xdg-toplevel-icon-v1.xml"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "MediaTek netr28ux Wi-Fi driver and firmware",
+      "paths": [
+        "drivers/network/dd/netr28ux"
+      ],
+      "origin": "Microsoft Update Catalog",
+      "version": "5.1.38.0",
+      "license": "proprietary, MediaTek all rights reserved",
+      "image": [
+        "amd64"
+      ],
+      "source": "no",
+      "status": "blocked",
+      "note": "A finished Windows driver of MediaTek with its firmware. No licence came with it, and the terms of the Update Catalog do not allow passing it on."
+    },
+    {
+      "name": "Marvell SD8797 firmware",
+      "paths": [
+        "drivers/network/dd/mrvlwifi/fw"
+      ],
+      "origin": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git",
+      "version": "sd8797_uapsta.bin",
+      "license": "Marvell binary redistribution licence",
+      "image": "yes",
+      "texts": [
+        "drivers/network/dd/mrvlwifi/fw/LICENCE.Marvell"
+      ],
+      "installed": {
+        "libernt/system32/drivers/mrvl/LICENCE.Marvell": "drivers/network/dd/mrvlwifi/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Ralink RT2870 firmware",
+      "paths": [
+        "drivers/network/dd/rt2800usb/fw"
+      ],
+      "origin": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git",
+      "version": "rt2870.bin, 20260319",
+      "license": "Ralink binary redistribution licence",
+      "image": "optional",
+      "texts": [
+        "drivers/network/dd/rt2800usb/fw/LICENCE.ralink-firmware.txt"
+      ],
+      "installed": {
+        "libernt/3rdParty/LICENCE.ralink-firmware.txt": "drivers/network/dd/rt2800usb/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok",
+      "note": "Only in a build with ENABLE_RT2800USB."
+    },
+    {
+      "name": "Realtek RTL8852B firmware",
+      "paths": [
+        "drivers/network/dd/rtw8852bs/fw"
+      ],
+      "origin": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git",
+      "version": "rtw8852b_fw-2.bin, 20260319",
+      "license": "Realtek binary redistribution licence",
+      "image": "optional",
+      "texts": [
+        "drivers/network/dd/rtw8852bs/fw/LICENCE.rtlwifi_firmware.txt"
+      ],
+      "installed": {
+        "libernt/3rdParty/LICENCE.rtlwifi_firmware.txt": "drivers/network/dd/rtw8852bs/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok",
+      "note": "Only in a build with ENABLE_RTW8852BS."
+    },
+    {
+      "name": "Broadcom and Cypress Wi-Fi firmware",
+      "paths": [
+        "drivers/network/dd/cyw43455/fw"
+      ],
+      "origin": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git",
+      "version": "brcmfmac43430 and brcmfmac43455",
+      "license": "Broadcom and Cypress binary redistribution licences",
+      "image": [
+        "arm64",
+        "arm"
+      ],
+      "texts": [
+        "drivers/network/dd/cyw43455/fw/LICENCE.broadcom_bcm43xx",
+        "drivers/network/dd/cyw43455/fw/LICENCE.cypress"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "PowerVR Rogue firmware",
+      "paths": [
+        "drivers/directx/powervr/fw"
+      ],
+      "origin": "https://gitlab.freedesktop.org/imagination/linux-firmware",
+      "version": "rogue_36.29.52.182_v1.fw, 8a58f81",
+      "license": "Imagination binary redistribution licence",
+      "image": [
+        "riscv64"
+      ],
+      "texts": [
+        "drivers/directx/powervr/fw/LICENSE.powervr"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "EDK II network drivers",
+      "paths": [
+        "media/boot/uefi_drivers/amd64",
+        "media/boot/uefi_drivers/arm64/HttpDxe.efi",
+        "media/boot/uefi_drivers/THIRDPARTY_NOTICES.txt",
+        "media/boot/uefi_drivers/LICENSE.edk2"
+      ],
+      "origin": "https://github.com/tianocore/edk2",
+      "version": "edk2-stable202602 and edk2-stable202605",
+      "license": "BSD-2-Clause-Patent",
+      "image": [
+        "amd64",
+        "arm64"
+      ],
+      "texts": [
+        "media/boot/uefi_drivers/LICENSE.edk2"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Raspberry Pi boot firmware",
+      "paths": [
+        "media/boot/rpi/bootcode.bin",
+        "media/boot/rpi/start*.elf",
+        "media/boot/rpi/fixup*.dat",
+        "media/boot/rpi/LICENCE.broadcom"
+      ],
+      "origin": "https://github.com/raspberrypi/firmware",
+      "version": "not recorded",
+      "license": "Broadcom binary redistribution licence, Raspberry Pi devices only",
+      "image": [
+        "arm64",
+        "arm"
+      ],
+      "texts": [
+        "media/boot/rpi/LICENCE.broadcom"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Raspberry Pi device trees and overlays",
+      "paths": [
+        "media/boot/rpi/*.dtb",
+        "media/boot/rpi/overlays"
+      ],
+      "origin": "https://github.com/raspberrypi/linux",
+      "version": "not recorded",
+      "license": "GPL-2.0-only",
+      "image": [
+        "arm64",
+        "arm"
+      ],
+      "texts": [
+        "COPYING2"
+      ],
+      "source": "missing",
+      "source_at": "The commit of raspberrypi/linux the files were built from, and its source.",
+      "status": "ok"
+    },
+    {
+      "name": "Raspberry Pi UEFI firmware",
+      "paths": [
+        "media/boot/rpi/RPI*_EFI.fd",
+        "media/boot/rpi/LICENCE.trusted-firmware"
+      ],
+      "origin": "https://github.com/pftf/RPi4, https://github.com/tianocore/edk2-platforms, https://github.com/ARM-software/arm-trusted-firmware",
+      "version": "Pi 4: v1.53. Pi 3 and Pi 5: own builds, version not recorded",
+      "license": "BSD-2-Clause-Patent, BSD-3-Clause",
+      "image": [
+        "arm64",
+        "arm"
+      ],
+      "texts": [
+        "media/boot/uefi_drivers/LICENSE.edk2",
+        "media/boot/rpi/LICENCE.trusted-firmware"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "U-Boot for the Raspberry Pi 3",
+      "paths": [
+        "media/boot/rpi-arm"
+      ],
+      "origin": "https://source.denx.de/u-boot/u-boot.git",
+      "version": "0a55b098d6",
+      "license": "GPL-2.0-or-later",
+      "image": [
+        "arm"
+      ],
+      "texts": [
+        "media/boot/rpi-arm/LICENCE.u-boot"
+      ],
+      "source": "missing",
+      "source_at": "The source of the named U-Boot commit with the build configuration.",
+      "status": "ok"
+    },
+    {
+      "name": "U-Boot and OpenSBI for the SpacemiT K1",
+      "paths": [
+        "media/boot/spacemit-k1"
+      ],
+      "origin": "https://github.com/spacemit-com/uboot-2022.10, https://github.com/spacemit-com/opensbi",
+      "version": "7f51f4453f and fc02b891b1",
+      "license": "GPL-2.0-or-later, BSD-2-Clause for OpenSBI",
+      "image": [
+        "riscv64"
+      ],
+      "texts": [
+        "media/boot/spacemit-k1/LICENCE.u-boot",
+        "media/boot/spacemit-k1/LICENCE.opensbi"
+      ],
+      "source": "missing",
+      "source_at": "The source of the named U-Boot commit with the build configuration. The patches are in media/boot/spacemit-k1/patches.",
+      "status": "ok"
+    },
+    {
+      "name": "U-Boot and OpenSBI for the StarFive JH7110",
+      "paths": [
+        "media/boot/starfive-jh7110"
+      ],
+      "origin": "https://github.com/u-boot/u-boot, https://github.com/riscv-software-src/opensbi",
+      "version": "0a55b098d6 and 6ad246a149",
+      "license": "GPL-2.0-or-later, BSD-2-Clause for OpenSBI",
+      "image": [
+        "riscv64"
+      ],
+      "texts": [
+        "media/boot/starfive-jh7110/LICENCE.u-boot",
+        "media/boot/starfive-jh7110/LICENCE.opensbi"
+      ],
+      "source": "missing",
+      "source_at": "The source of the named U-Boot commit with the build configuration.",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Arial (Liberation Sans)",
+      "paths": [
+        "media/fonts/arial*.ttf",
+        "media/fonts/doc/Arial"
+      ],
+      "origin": "https://github.com/liberationfonts/liberation-fonts",
+      "version": "2.00.1, changed",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/Arial/LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Arial Black (Archivo Black)",
+      "paths": [
+        "media/fonts/ariblk.ttf",
+        "media/fonts/doc/ArialBlack"
+      ],
+      "origin": "https://github.com/Omnibus-Type/ArchivoBlack",
+      "version": "1.003, changed",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/ArialBlack/OFL.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Cascadia Code and Mono",
+      "paths": [
+        "media/fonts/Cascadia*.ttf",
+        "media/fonts/doc/Cascadia"
+      ],
+      "origin": "https://github.com/microsoft/cascadia-code",
+      "version": "2407.024",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "installed": {
+        "libernt/3rdParty/Cascadia-OFL.txt": "media/fonts/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Comic Sans MS (Comic Relief)",
+      "paths": [
+        "media/fonts/comic*.ttf",
+        "media/fonts/doc/ComicSansMS"
+      ],
+      "origin": "https://github.com/loudifier/Comic-Relief",
+      "version": "1.0, changed",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/ComicSansMS/OFL.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Courier New (FreeMono)",
+      "paths": [
+        "media/fonts/cour.ttf",
+        "media/fonts/courbd.ttf",
+        "media/fonts/courbi.ttf",
+        "media/fonts/couri.ttf",
+        "media/fonts/doc/CourierNew"
+      ],
+      "origin": "http://savannah.gnu.org/projects/freefont/",
+      "version": "2012-05-03, changed",
+      "license": "GPL-3.0-or-later WITH Font-exception-2.0",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/CourierNew/COPYING.txt",
+        "media/fonts/doc/CourierNew/README.txt"
+      ],
+      "source": "missing",
+      "source_at": "The font sources (SFD) of the changed version.",
+      "status": "ok"
+    },
+    {
+      "name": "Font: FreeSans",
+      "paths": [
+        "media/fonts/FreeSans*.ttf",
+        "media/fonts/doc/FreeFont"
+      ],
+      "origin": "http://savannah.gnu.org/projects/freefont/",
+      "version": "2012-05-03",
+      "license": "GPL-3.0-or-later WITH Font-exception-2.0",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/FreeFont/COPYING.txt"
+      ],
+      "source": "missing",
+      "source_at": "The font sources (SFD) of release 20120503.",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Courier and System, raster",
+      "paths": [
+        "media/fonts/coure.fon",
+        "media/fonts/vgasys.fon",
+        "media/fonts/doc/Courier",
+        "media/fonts/doc/System"
+      ],
+      "origin": "https://www.winehq.org/",
+      "version": "Wine 11.23",
+      "license": "LGPL-2.1-or-later",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/System/LICENSE.txt"
+      ],
+      "comments": [],
+      "source": "missing",
+      "source_at": "Wine's fonts/courier.sfd and fonts/system.sfd.",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Franklin Gothic Medium (Libre Franklin)",
+      "paths": [
+        "media/fonts/framd*.ttf",
+        "media/fonts/doc/FranklinGothicMedium"
+      ],
+      "origin": "https://github.com/alexeiva/Libre-Franklin",
+      "version": "1.502, changed",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/FranklinGothicMedium/SIL Open Font License.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Fixedsys Excelsior",
+      "paths": [
+        "media/fonts/FSEX301*.ttf",
+        "media/fonts/doc/Fixedsys"
+      ],
+      "origin": "http://www.fixedsysexcelsior.com/",
+      "version": "3.01 and 3.01-L2",
+      "license": "not recorded",
+      "image": "yes",
+      "source": "no",
+      "status": "unclear",
+      "note": "The author only writes that the font is free. Wikipedia says it \"appears\" to be public domain. There is no licence text."
+    },
+    {
+      "name": "Font: Georgia (Gelasio)",
+      "paths": [
+        "media/fonts/georgia*.ttf",
+        "media/fonts/doc/Georgia"
+      ],
+      "origin": "https://github.com/SorkinType/Gelasio",
+      "version": "1.005, changed",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/Georgia/LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Lucida Console (DejaVu Sans Mono)",
+      "paths": [
+        "media/fonts/lucon.ttf",
+        "media/fonts/doc/LucidaConsole"
+      ],
+      "origin": "http://dejavu.sourceforge.net",
+      "version": "2.37, changed",
+      "license": "Bitstream-Vera",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/LucidaConsole/LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Marlett",
+      "paths": [
+        "media/fonts/Marlett.ttf"
+      ],
+      "origin": "ReactOS, TransGaming Technologies",
+      "version": "0.32",
+      "license": "HPND-style permission, in the name table of the font",
+      "image": "yes",
+      "no_notice": "the font file itself carries the copyright and the permission",
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Microsoft Sans Serif (Noto)",
+      "paths": [
+        "media/fonts/micross.ttf",
+        "media/fonts/doc/MicrosoftSansSerif"
+      ],
+      "origin": "https://fonts.google.com/noto",
+      "version": "4, changed",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/MicrosoftSansSerif/LICENSE_OFL.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: MS Sans Serif, raster",
+      "paths": [
+        "media/fonts/sserif*.fon",
+        "media/fonts/ssee*.fon",
+        "media/fonts/doc/MSSansSerif"
+      ],
+      "origin": "Katayama Hirofumi MZ",
+      "version": "2019-2025",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/MSSansSerif/LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Noto Sans, Thai, Khmer, Sinhala",
+      "paths": [
+        "media/fonts/NotoSans-*.ttf",
+        "media/fonts/NotoSansThai-*.ttf",
+        "media/fonts/NotoSansKhmer-*.ttf",
+        "media/fonts/NotoSansSinhala-*.ttf",
+        "media/fonts/doc/NotoSans",
+        "media/fonts/doc/NotoSansThai",
+        "media/fonts/doc/NotoSansKhmer",
+        "media/fonts/doc/NotoSansSinhala"
+      ],
+      "origin": "https://fonts.google.com/noto",
+      "version": "2.015, 2.002, 2.004, 3.000",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "installed": {
+        "libernt/3rdParty/NotoSans-LICENSE.txt": "media/fonts/CMakeLists.txt",
+        "libernt/3rdParty/NotoSansThai-LICENSE.txt": "media/fonts/CMakeLists.txt",
+        "libernt/3rdParty/NotoSansKhmer-LICENSE.txt": "media/fonts/CMakeLists.txt",
+        "libernt/3rdParty/NotoSansSinhala-LICENSE.txt": "media/fonts/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Noto Sans JP, KR, SC, TC",
+      "paths": [
+        "media/fonts/NotoSansJP-*.otf",
+        "media/fonts/NotoSansKR-*.otf",
+        "media/fonts/NotoSansSC-*.otf",
+        "media/fonts/NotoSansTC-*.otf",
+        "media/fonts/doc/NotoSansJP",
+        "media/fonts/doc/NotoSansKR",
+        "media/fonts/doc/NotoSansSC",
+        "media/fonts/doc/NotoSansTC"
+      ],
+      "origin": "https://github.com/notofonts/noto-cjk",
+      "version": "2.004",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "installed": {
+        "libernt/3rdParty/NotoSansJP-LICENSE.txt": "media/fonts/CMakeLists.txt",
+        "libernt/3rdParty/NotoSansKR-LICENSE.txt": "media/fonts/CMakeLists.txt",
+        "libernt/3rdParty/NotoSansSC-LICENSE.txt": "media/fonts/CMakeLists.txt",
+        "libernt/3rdParty/NotoSansTC-LICENSE.txt": "media/fonts/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Noto Emoji",
+      "paths": [
+        "media/fonts/NotoEmoji.ttf",
+        "media/fonts/Noto-COLRv1.ttf",
+        "media/fonts/doc/NotoEmoji",
+        "media/fonts/doc/NotoColorEmoji"
+      ],
+      "origin": "https://github.com/googlefonts/noto-emoji",
+      "version": "3.002 and 2.057",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "installed": {
+        "libernt/3rdParty/NotoEmoji-LICENSE.txt": "media/fonts/CMakeLists.txt",
+        "libernt/3rdParty/NotoColorEmoji-LICENSE.txt": "media/fonts/CMakeLists.txt"
+      },
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Palatino Linotype (TeX Gyre Pagella)",
+      "paths": [
+        "media/fonts/pala*.ttf",
+        "media/fonts/doc/PalatinoLinotype"
+      ],
+      "origin": "https://www.gust.org.pl/projects/e-foundry/tex-gyre",
+      "version": "1.103, changed",
+      "license": "GUST Font License, LPPL-1.3c",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/PalatinoLinotype/LICENSE.txt",
+        "media/fonts/doc/PalatinoLinotype/LATEX-LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Segoe MDL2 Assets (Fluent icons)",
+      "paths": [
+        "media/fonts/segmdl2.ttf",
+        "media/doc/FluentIcons-LICENSE.txt"
+      ],
+      "origin": "https://github.com/microsoft/fluentui-system-icons",
+      "version": "b9d852d0c2",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "media/doc/FluentIcons-LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Selawik",
+      "paths": [
+        "media/fonts/selawk*.ttf",
+        "media/fonts/doc/Selawik"
+      ],
+      "origin": "https://github.com/winjs/winstrap",
+      "version": "1.01",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/Selawik/OFL.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Source Sans Pro",
+      "paths": [
+        "media/fonts/SourceSansPro-*.ttf",
+        "media/fonts/doc/SourceSansPro"
+      ],
+      "origin": "https://github.com/adobe-fonts/source-sans",
+      "version": "2.020",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/SourceSansPro/LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Symbol and Wingdings",
+      "paths": [
+        "media/fonts/symbol.ttf",
+        "media/fonts/wingding.ttf"
+      ],
+      "origin": "https://www.winehq.org/",
+      "version": "1.1 and 001.000",
+      "license": "LGPL-2.1-or-later",
+      "image": "yes",
+      "texts": [
+        "COPYING.LIB"
+      ],
+      "source": "missing",
+      "source_at": "Wine's fonts/symbol.sfd and fonts/wingding.sfd.",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Tahoma (Bitstream Vera)",
+      "paths": [
+        "media/fonts/tahoma*.ttf",
+        "media/fonts/doc/Tahoma"
+      ],
+      "origin": "https://www.winehq.org/",
+      "version": "0.020 and 0.021",
+      "license": "LGPL-2.1-or-later, Bitstream-Vera",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/Tahoma/LICENSE.txt",
+        "COPYING.LIB"
+      ],
+      "source": "missing",
+      "source_at": "The font sources (SFD) of the changed version.",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Times New Roman (Liberation Serif)",
+      "paths": [
+        "media/fonts/times*.ttf",
+        "media/fonts/doc/TimesNewRoman"
+      ],
+      "origin": "https://github.com/liberationfonts/liberation-fonts",
+      "version": "2.00.1, changed",
+      "license": "OFL-1.1",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/TimesNewRoman/LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Trebuchet MS (Open Sans)",
+      "paths": [
+        "media/fonts/trebuc*.ttf",
+        "media/fonts/doc/TrebuchetMS",
+        "media/fonts/doc/OpenSans"
+      ],
+      "origin": "http://www.google.com/fonts/specimen/Open+Sans",
+      "version": "1.10",
+      "license": "Apache-2.0",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/TrebuchetMS/Apache License.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Terminal (UniVGA)",
+      "paths": [
+        "media/fonts/UniVGA16.ttf",
+        "media/fonts/doc/UniVGA"
+      ],
+      "origin": "http://www.inp.nsk.su/~bolkhov/files/fonts/univga/",
+      "version": "1.01",
+      "license": "X11",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/UniVGA/README.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Terminal, raster",
+      "paths": [
+        "media/fonts/vgaoem.fon",
+        "media/fonts/doc/vgaoem"
+      ],
+      "origin": "XFree86, grischka",
+      "version": "2009",
+      "license": "X11",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/vgaoem/LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Font: Verdana (DejaVu Sans)",
+      "paths": [
+        "media/fonts/verdana*.ttf",
+        "media/fonts/doc/Verdana"
+      ],
+      "origin": "http://dejavu.sourceforge.net",
+      "version": "2.37, changed",
+      "license": "Bitstream-Vera",
+      "image": "yes",
+      "texts": [
+        "media/fonts/doc/Verdana/LICENSE.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Wallpapers from Magnific (Freepik)",
+      "paths": [
+        "modules/wallpapers/Calm Lake.jpg",
+        "modules/wallpapers/Feather Droplets.jpg",
+        "modules/wallpapers/Forest Canopy.jpg",
+        "modules/wallpapers/Lake Mountains.jpg",
+        "modules/wallpapers/Lugano Reflections.jpg",
+        "modules/wallpapers/Modern Villa.jpg",
+        "modules/wallpapers/Mountain Lake.jpg",
+        "modules/wallpapers/Night Sky.jpg",
+        "modules/wallpapers/Oil and Water.jpg",
+        "modules/wallpapers/Plant Textures.jpg",
+        "modules/wallpapers/Rain Lights.jpg",
+        "modules/wallpapers/Sea Bridge.*"
+      ],
+      "origin": "https://www.magnific.com/",
+      "version": "not recorded",
+      "license": "Magnific terms of use",
+      "image": "yes",
+      "source": "no",
+      "status": "blocked",
+      "note": "The terms forbid distributing downloaded pictures. Nobody recorded the item, the account or the date of any of them. modules/wallpapers/LICENSE.txt says private builds only."
+    },
+    {
+      "name": "Wallpaper: Blue Horizon",
+      "paths": [
+        "modules/wallpapers/BlueHorizon.png"
+      ],
+      "origin": "not recorded",
+      "version": "not recorded",
+      "license": "not recorded",
+      "image": "yes",
+      "source": "no",
+      "status": "unclear",
+      "note": "The default background. It has no author, source or licence on record, and modules/wallpapers/LICENSE.txt does not name it."
+    },
+    {
+      "name": "Wallpaper: Sunlit Meadow",
+      "paths": [
+        "modules/wallpapers/Sunlit Meadow.jpg"
+      ],
+      "origin": "not recorded (8220trolley.jpg)",
+      "version": "not recorded",
+      "license": "not recorded",
+      "image": "yes",
+      "source": "no",
+      "status": "unclear",
+      "note": "Supplied as a local file without author or licence."
+    },
+    {
+      "name": "Wallpaper: Fog Ridge",
+      "paths": [
+        "modules/wallpapers/Fog Ridge.jpg"
+      ],
+      "origin": "https://www.pexels.com/photo/34169628/",
+      "version": "2026-11-13",
+      "license": "Pexels License",
+      "image": "yes",
+      "source": "no",
+      "status": "unclear",
+      "note": "The licence forbids passing photos on through a wallpaper platform. Nobody has confirmed that an operating system with wallpapers is allowed, and the photo page could not be checked."
+    },
+    {
+      "name": "Wallpaper: Misty Forest",
+      "paths": [
+        "modules/wallpapers/Misty Forest.jpg",
+        "modules/wallpapers/LICENSE.txt"
+      ],
+      "origin": "https://unsplash.com/photos/JEgC_sk19To",
+      "version": "2026-10-11",
+      "license": "Unsplash License",
+      "image": "yes",
+      "no_notice": "the licence asks for none; the origin is in Web/Wallpaper/LICENSE.txt",
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Windows 8 style: pictures from Windows 8.1",
+      "paths": [
+        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_CLOSEBUTTON.bmp",
+        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_MINBUTTON.bmp",
+        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_MAXBUTTON.bmp",
+        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_RESTOREBUTTON.bmp",
+        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_FLYOUTBUTTON.bmp",
+        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_SHOWDESKTOP*.bmp",
+        "media/themes/Win8/win8.msstyles/bitmaps/NORMAL_TASKBANDBUTTON*.bmp",
+        "media/themes/Win8/win8.msstyles/bitmaps/LIGHT_CLOSEBUTTON.bmp",
+        "media/themes/Win8/win8.msstyles/bitmaps/LIGHT_MINBUTTON.bmp",
+        "media/themes/Win8/win8.msstyles/bitmaps/LIGHT_MAXBUTTON.bmp",
+        "media/themes/Win8/win8.msstyles/bitmaps/LIGHT_RESTOREBUTTON.bmp"
+      ],
+      "origin": "aero.msstyles of Microsoft Windows 8.1",
+      "version": "Windows 8.1",
+      "license": "proprietary, Microsoft all rights reserved",
+      "image": "yes",
+      "source": "no",
+      "status": "blocked",
+      "note": "captionbuttons.py, showdesktop.py and taskbandbutton.py cut these pictures out of Microsoft's file and recolour them, and lightbuttons.py makes the light ones from them. Commits 1c848aa732, 40f596b4bf, f64efac878, c3013413b6 and 6357cc4127 say so. They are in Resources/Themes/Aero/aero.msstyles, the default window style."
+    },
+    {
+      "name": "LiberNT logo, mark and banner",
+      "paths": [
+        "media/graphics/branding",
+        "bootloader/gui/assets/logo.rgba"
+      ],
+      "origin": "LiberNT",
+      "version": "not recorded",
+      "license": "all rights reserved, brand policy in TRADEMARK.md",
+      "image": "yes",
+      "source": "no",
+      "status": "blocked",
+      "note": "Allowed in an unchanged official build only. A changed build that is given to others needs another name and logo, or written permission."
+    },
+    {
+      "name": "Control Panel icons",
+      "paths": [
+        "media/graphics/control-panel-icons"
+      ],
+      "origin": "not recorded (folder Control-Panel-Icons)",
+      "version": "2026-09-14",
+      "license": "not recorded",
+      "image": "yes",
+      "source": "no",
+      "status": "unclear",
+      "note": "26 pictures taken from a download folder, without author or licence. They are built into the Control Panel applets and shell32.dll."
+    },
+    {
+      "name": "Explorer toolbar icons",
+      "paths": [
+        "media/graphics/explorer-toolbar",
+        "dll/win32/explorerframe/res/toolbar"
+      ],
+      "origin": "ChatGPT image generator, by the file names",
+      "version": "2026-09-13",
+      "license": "not recorded",
+      "image": "yes",
+      "source": "no",
+      "status": "unclear",
+      "note": "Generated pictures. The account and the terms that applied are not recorded."
+    },
+    {
+      "name": "Start button pictures",
+      "paths": [
+        "media/graphics/start-button"
+      ],
+      "origin": "not recorded",
+      "version": "2026-09-13",
+      "license": "not recorded",
+      "image": "yes",
+      "source": "no",
+      "status": "unclear",
+      "note": "\"Supplied\" SVG files without author or licence."
+    },
+    {
+      "name": "LntGet artwork",
+      "paths": [
+        "base/applications/cmdutils/lntget/res/lntget.png",
+        "base/applications/cmdutils/lntget/res/ICON-SOURCE.txt"
+      ],
+      "origin": "not recorded (pngegg.png)",
+      "version": "not recorded",
+      "license": "not recorded",
+      "image": "no",
+      "source": "no",
+      "status": "unclear",
+      "note": "Not in the image: the program has a Papirus icon now. The picture is still in the public repository."
+    },
+    {
+      "name": "Raspberry Pi 5 test music",
+      "paths": [
+        "base/applications/cmdutils/rpi5audiotest"
+      ],
+      "origin": "not recorded",
+      "version": "2026-08-31",
+      "license": "not recorded",
+      "image": "no",
+      "source": "no",
+      "status": "unclear",
+      "note": "No build file uses it, but it is in the public repository without author or licence."
+    },
+    {
+      "name": "Oxygen colour schemes",
+      "paths": [
+        "media/themes/KDE/color-schemes/Oxygen*.colors"
+      ],
+      "origin": "https://invent.kde.org/plasma/oxygen",
+      "version": "2074e0f6af",
+      "license": "not recorded",
+      "image": "yes",
+      "source": "no",
+      "status": "unclear",
+      "note": "KDE states no licence for these two files. The rest of the package is under the GPL or LGPL, so the risk is small."
+    },
+    {
+      "name": "KDE Breeze and Oxygen themes",
+      "paths": [
+        "media/themes/KDE"
+      ],
+      "origin": "https://invent.kde.org/",
+      "version": "41187965b3, 7bb154333d, fcadbab722, 2074e0f6af",
+      "license": "LGPL-2.0-or-later, GPL-2.0-or-later",
+      "image": "yes",
+      "texts": [
+        "media/themes/KDE/README.txt",
+        "media/themes/KDE/LICENSES/GPL-2.0-or-later.txt",
+        "media/themes/KDE/LICENSES/LGPL-2.0-or-later.txt"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "Fluent UI System Icons",
+      "paths": [
+        "base/applications/capture/res/LICENSE-fluent.txt",
+        "base/applications/mspaint/res/LICENSE-fluent.txt",
+        "base/applications/sudoku/res/LICENSE-fluent.txt",
+        "base/shell/shellframe/res/icons",
+        "bootloader/gui/assets/LICENSE",
+        "dll/win32/comdlg32/res/icons/fluent",
+        "dll/win32/explorerframe/res/sources",
+        "media/graphics/status-icons",
+        "media/graphics/tray-icons",
+        "media/graphics/user-folders/fluentui",
+        "media/themes/KDE/sources/caption-glyphs",
+        "media/themes/Win8/win8.msstyles/sources/fluentui-system-icons"
+      ],
+      "origin": "https://github.com/microsoft/fluentui-system-icons",
+      "version": "4d685f77b2 and a3de63245b",
+      "license": "MIT",
+      "image": "yes",
+      "texts": [
+        "media/graphics/user-folders/fluentui/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Lucide icons",
+      "paths": [
+        "base/applications/taskmgr/res/LICENSE-lucide.txt"
+      ],
+      "origin": "https://github.com/lucide-icons/lucide",
+      "version": "1.16.0",
+      "license": "ISC, MIT",
+      "image": "yes",
+      "texts": [
+        "base/applications/taskmgr/res/LICENSE-lucide.txt"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Papirus icons",
+      "paths": [
+        "media/graphics/user-folders/papirus",
+        "dll/win32/shell32/res/icons/Icon_Licence/Papirus.txt"
+      ],
+      "origin": "https://github.com/PapirusDevelopmentTeam/papirus-icon-theme",
+      "version": "bf539287ef",
+      "license": "GPL-3.0-only",
+      "image": "yes",
+      "texts": [
+        "media/graphics/user-folders/papirus/LICENSE"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "Fluent icon theme",
+      "paths": [
+        "media/graphics/user-folders/fluent",
+        "dll/win32/devmgr/resources/Fluent.txt",
+        "dll/win32/setupapi/res/Icon_Licence/Fluent.txt"
+      ],
+      "origin": "https://github.com/vinceliuice/Fluent-icon-theme",
+      "version": "c8a244f571",
+      "license": "GPL-3.0-only",
+      "image": "yes",
+      "texts": [
+        "media/graphics/user-folders/fluent/COPYING"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "MoreWaita icon",
+      "paths": [
+        "media/graphics/user-folders/morewaita"
+      ],
+      "origin": "https://github.com/somepaulo/MoreWaita",
+      "version": "298968f878",
+      "license": "GPL-3.0-only",
+      "image": "yes",
+      "texts": [
+        "media/graphics/user-folders/morewaita/LICENSE"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "Oxygen icon",
+      "paths": [
+        "media/graphics/user-folders/oxygen"
+      ],
+      "origin": "https://invent.kde.org/frameworks/oxygen-icons",
+      "version": "acf76c74a1",
+      "license": "LGPL-3.0-or-later",
+      "image": "yes",
+      "texts": [
+        "media/graphics/user-folders/oxygen/COPYING"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "ClassicOS icons",
+      "paths": [
+        "media/graphics/user-folders/classicos"
+      ],
+      "origin": "https://github.com/ClassicOS-Themes/ClassicOS-2000-Icons",
+      "version": "6bcd68b781",
+      "license": "BSD-style, media",
+      "image": "yes",
+      "texts": [
+        "media/graphics/user-folders/classicos/LICENSE"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Adwaita icons",
+      "paths": [
+        "media/graphics/adwaita-icons",
+        "media/graphics/user-folders/adwaita",
+        "*/Adwaita.txt"
+      ],
+      "origin": "https://gitlab.gnome.org/GNOME/adwaita-icon-theme",
+      "version": "82d3057 and 700a078",
+      "license": "LGPL-3.0-only OR CC-BY-SA-3.0",
+      "image": "yes",
+      "texts": [
+        "media/graphics/user-folders/adwaita/COPYING",
+        "media/graphics/user-folders/adwaita/COPYING_CCBYSA3"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "Tango icons",
+      "paths": [
+        "*/Tango.txt",
+        "dll/win32/shell32/res/avis",
+        "dll/win32/shell32/res/icons/Icon_Licence/COPYING",
+        "dll/win32/setupapi/res/Icon_Licence/COPYING"
+      ],
+      "origin": "http://tango.freedesktop.org/",
+      "version": "not recorded",
+      "license": "CC-BY-SA-2.5",
+      "image": "yes",
+      "texts": [
+        "dll/win32/shell32/res/icons/Icon_Licence/Tango.txt",
+        "dll/win32/shell32/res/avis/Licence/Tango.txt",
+        "dll/win32/setupapi/res/Icon_Licence/Tango.txt",
+        "dll/win32/shell32/res/icons/Icon_Licence/COPYING"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Farm-Fresh icons",
+      "paths": [
+        "base/system/winlogon/res/COPYING",
+        "base/applications/mscutils/eventvwr/res/COPYING"
+      ],
+      "origin": "http://www.fatcow.com/free-icons",
+      "version": "not recorded",
+      "license": "CC-BY-3.0",
+      "image": "yes",
+      "texts": [
+        "base/system/winlogon/res/COPYING",
+        "base/applications/mscutils/eventvwr/res/COPYING"
+      ],
+      "source": "no",
+      "status": "ok"
+    },
+    {
+      "name": "Key click of the on-screen keyboard",
+      "paths": [
+        "base/applications/osk/res/click.wav"
+      ],
+      "origin": "Midori Mizuno, for ReactOS",
+      "version": "not recorded",
+      "license": "GPL-2.0-or-later, as the program",
+      "image": "yes",
+      "texts": [
+        "COPYING2"
+      ],
+      "source": "here",
+      "status": "ok"
+    },
+    {
+      "name": "Microsoft code page tables",
+      "paths": [
+        "media/nls/src"
+      ],
+      "origin": "https://download.microsoft.com/, Windows Supported Code Page Data Files.zip",
+      "version": "not recorded",
+      "license": "not recorded",
+      "image": "yes",
+      "source": "no",
+      "status": "unclear",
+      "note": "The c_*.nls files are made from Microsoft's published mapping tables. They are tables of facts, but the licence that came with the download is not recorded."
+    },
+    {
+      "name": "Licence terms of the Visual C++ runtime",
+      "paths": [
+        "base/setup/libernt/terms"
+      ],
+      "origin": "Microsoft",
+      "version": "2025-10-01",
+      "license": "text of Microsoft",
+      "image": "yes",
+      "source": "no",
+      "status": "unclear",
+      "note": "Only the text of the terms, which setup shows before it downloads the runtime from Microsoft. Nobody recorded a permission to copy the text."
+    },
+    {
+      "name": "libime Pinyin dictionary",
+      "paths": [
+        "base/ctf/liberpy/full.cmake"
+      ],
+      "origin": "https://github.com/fcitx/libime",
+      "version": "1.1.10+dict20250327-1",
+      "license": "LGPL-2.1-or-later",
+      "image": "optional",
+      "installed": {
+        "libernt/LiberPy-LGPL-2.1.txt": "base/ctf/liberpy/full.cmake"
+      },
+      "source": "missing",
+      "source_at": "Only when a builder sets LIBERPY_FULL_DICTIONARY. base/ctf/liberpy/DICTIONARY.md names the source archives that must then be offered.",
+      "status": "ok"
+    }
+  ]
+}
