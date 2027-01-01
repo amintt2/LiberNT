@@ -1,0 +1,113 @@
+{
+  "sources": [
+    {
+      "name": "freefont-src-20120503",
+      "url": "https://ftp.gnu.org/gnu/freefont/freefont-src-20120503.tar.gz",
+      "sha256": "0d62e2e22655f841c3ac5fb8c8059a52fe2c09c695d9e8eda9903406e942657a",
+      "rebuild": "BUILDING in the archive: make ttf, with FontForge. The release was made with FontForge of 2012; a later one rounds some outlines differently.",
+      "compared": "The four FreeSans files are byte for byte those of freefont-ttf-20120503.zip, the release GNU made from this source."
+    },
+    {
+      "name": "freefont-ttf-20120503",
+      "url": "https://ftp.gnu.org/gnu/freefont/freefont-ttf-20120503.zip",
+      "sha256": "7c85baf1bf82a1a1845d1322112bc6ca982221b484e3b3925022e25b5cae89af",
+      "with": ["sdk/tools/mkcourier.py"],
+      "rebuild": "python3 mkcourier.py FOLDER OUTPUT --compare media/fonts makes the Courier New files from the FreeMono files of this archive.",
+      "compared": "mkcourier.py gives the same characters, widths, names and Arabic forms as the shipped files. At most 125 outlines of a file differ, by 5 units of 1000 or less, because FontForge rounded scaled parts."
+    },
+    {
+      "name": "wine-symbol",
+      "git": "https://github.com/wine-mirror/wine.git",
+      "commit": "c51aee637b7f15853218f719426ba6ff0d275a13",
+      "paths": ["COPYING.LIB", "LICENSE", "AUTHORS", "fonts"],
+      "rebuild": "fontforge -lang=ff -c 'Open($1); Generate($2)' fonts/symbol.sfd symbol.ttf",
+      "compared": "media/fonts/symbol.ttf is byte for byte fonts/symbol.ttf of this commit."
+    },
+    {
+      "name": "wine-wingdings",
+      "git": "https://github.com/wine-mirror/wine.git",
+      "commit": "5e3081c82d432b0a4d5e2c13819d82059ef464aa",
+      "paths": ["COPYING.LIB", "LICENSE", "AUTHORS", "fonts"],
+      "rebuild": "fontforge -lang=ff -c 'Open($1); Generate($2)' fonts/wingding.sfd wingding.ttf",
+      "compared": "media/fonts/wingding.ttf is byte for byte fonts/wingding.ttf of this commit. The outlines and widths FontForge 20251009 makes from the SFD file are the same bytes."
+    },
+    {
+      "name": "wine-courier-raster",
+      "git": "https://github.com/wine-mirror/wine.git",
+      "commit": "40166848a7944383a4cfdaac9b18bd03fbb2b4f9",
+      "paths": ["COPYING.LIB", "LICENSE", "AUTHORS", "fonts", "tools", "include"],
+      "rebuild": "sfnt2fon -o coure.fon -d 128 fonts/courier.ttf 13,1252,8, with tools/sfnt2fon of the source wine-11.23",
+      "compared": "The command gives media/fonts/coure.fon byte for byte."
+    },
+    {
+      "name": "wine-11.23",
+      "git": "https://github.com/wine-mirror/wine.git",
+      "commit": "6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987",
+      "paths": ["COPYING.LIB", "LICENSE", "AUTHORS", "fonts", "tools", "include"],
+      "rebuild": "sfnt2fon -o vgasys.fon -d 128 fonts/system.ttf 16,1252,7 and sfnt2fon -o vgafix.fon -d 128 fonts/fixedsys.ttf 15,1252,8. tools/sfnt2fon needs FreeType.",
+      "compared": "The commands give media/fonts/vgasys.fon and media/fonts/vgafix.fon byte for byte."
+    },
+    {
+      "name": "wine-tahoma",
+      "git": "https://github.com/wine-mirror/wine.git",
+      "commit": "e2cbfb68ad63e01384826f4d509cd257280b1197",
+      "paths": ["COPYING.LIB", "LICENSE", "AUTHORS", "fonts"],
+      "rebuild": "fontforge -lang=ff -c 'Open($1); Generate($2)' fonts/tahoma.sfd tahoma.ttf. The later changes were made in the TrueType file itself: it is their source, and the history of media/fonts/tahoma.ttf holds each step.",
+      "compared": "media/fonts/tahoma.ttf of LiberNT commit cd5b304861 is byte for byte fonts/tahoma.ttf of this commit."
+    },
+    {
+      "name": "wine-tahoma-bold",
+      "git": "https://github.com/wine-mirror/wine.git",
+      "commit": "d71fb5b54350e3efa0267c362fb6c64e8543db33",
+      "paths": ["COPYING.LIB", "LICENSE", "AUTHORS", "fonts"],
+      "rebuild": "fontforge -lang=ff -c 'Open($1); Generate($2)' fonts/tahomabd.sfd tahomabd.ttf. The later changes were made in the TrueType file itself: it is their source, and the history of media/fonts/tahomabd.ttf holds each step.",
+      "compared": "media/fonts/tahomabd.ttf of LiberNT commit c2c66aff7d is byte for byte fonts/tahomabd.ttf of this commit."
+    },
+    {
+      "name": "raspberrypi-device-trees",
+      "git": "https://github.com/raspberrypi/linux.git",
+      "commit": "359f37f0faefb712add32a39f98751aea67d5c1f",
+      "paths": ["COPYING", "LICENSES", "arch/arm/boot/dts", "arch/arm64/boot/dts", "include/dt-bindings", "scripts/dtc"],
+      "rebuild": "Build scripts/dtc. For each file: cpp -nostdinc -I scripts/dtc/include-prefixes -undef -D__DTS__ -x assembler-with-cpp NAME.dts | dtc -@ -I dts -O dtb -b 0 -i FOLDER -o NAME.dtb -. The overlays are arch/arm/boot/dts/overlays/NAME-overlay.dts, with -H epapr and -I include in place of the first -I.",
+      "compared": "The commands give all 20 device trees and all 356 overlays byte for byte. The files came with raspberrypi/firmware e57538c91b473d23f98bf41fcffdc61b4198a632, whose extra/git_hash names this commit."
+    },
+    {
+      "name": "u-boot",
+      "git": "https://github.com/u-boot/u-boot.git",
+      "commit": "0a55b098d6f5f6bafa84fc2f18b433dd167bf729",
+      "with": ["media/boot/rpi-arm/u-boot.txt", "media/boot/starfive-jh7110/u-boot.config", "media/boot/starfive-jh7110/u-boot-sd.dtsi"],
+      "rebuild": "Raspberry Pi 3: make rpi_3_32b_defconfig, then make CROSS_COMPILE=arm-linux-gnueabihf- (GCC 12.5.0). StarFive JH7110: copy u-boot-sd.dtsi to arch/riscv/dts/libernt-jh7110-sd-u-boot.dtsi, merge starfive_visionfive2_defconfig and u-boot.config with scripts/kconfig/merge_config.sh, then make CROSS_COMPILE=riscv64-linux-gnu- OPENSBI=fw_dynamic.bin of the source opensbi.",
+      "compared": "The binaries name this commit. The device tree of the Orange Pi RV made from it has the same content as the shipped one. The binaries themselves were not built again."
+    },
+    {
+      "name": "opensbi",
+      "git": "https://github.com/riscv-software-src/opensbi.git",
+      "commit": "6ad246a1494807ee91e36ffcf60e4c30bb309d45",
+      "rebuild": "make PLATFORM=generic CROSS_COMPILE=riscv64-linux-gnu-",
+      "compared": "Not built again."
+    },
+    {
+      "name": "spacemit-u-boot",
+      "git": "https://github.com/spacemit-com/uboot-2022.10.git",
+      "commit": "7f51f4453f9811eeaafbdd839b1bf1b0cc27a413",
+      "with": ["media/boot/spacemit-k1/patches", "media/boot/spacemit-k1/env_k1-x.txt"],
+      "rebuild": "FSBL.bin: make k1_defconfig, then make, without the patches. u-boot.itb and the device tree: apply the two patches with git apply, then the same commands. The compiler was GCC 13.3.0 of Buildroot.",
+      "compared": "Both patches apply to this commit. The device tree of the Orange Pi RV2 made from it has the same content as the shipped one. The binaries themselves were not built again."
+    },
+    {
+      "name": "spacemit-opensbi",
+      "git": "https://github.com/spacemit-com/opensbi.git",
+      "commit": "fc02b891b17b8bdc1273a39f80aa374cd99ba9a2",
+      "rebuild": "make PLATFORM=generic PLATFORM_DEFCONFIG=k1_defconfig",
+      "compared": "Not built again."
+    },
+    {
+      "name": "libime-1.1.10+dict20250327",
+      "url": "https://deb.debian.org/debian/pool/main/libi/libime/libime_1.1.10+dict20250327.orig.tar.xz",
+      "sha256": "91cbe6fc62a51825a74377b77b12bddc429fcb4f3b6f8a8f42fc96836fee3aa0",
+      "with": ["base/ctf/liberpy/DICTIONARY.md", "base/ctf/liberpy/tools"],
+      "rebuild": "DICTIONARY.md, section \"Reproduce on a Linux host\".",
+      "compared": "DICTIONARY.md lists the hashes of the inputs and of the result."
+    }
+  ]
+}

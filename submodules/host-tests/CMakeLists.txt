@@ -117,6 +117,7 @@ option(HOST_TEST_WINTYPES "Build native Windows Runtime property value tests" ON
 option(HOST_TEST_JXR "Build native JPEG XR decoder tests" ON)
 option(HOST_TEST_XINPUT "Build native XInput controller tests" ON)
 option(HOST_TEST_VKD3D "Build native vkd3d tests" ON)
+option(HOST_TEST_LICENCES "Check the inventory of third-party parts" ON)
 option(HOST_TEST_DXGKRNL "Build native DirectX graphics kernel tests" ON)
 option(HOST_TEST_BOOTLOADER "Build native boot loader tests" ON)
 option(HOST_TEST_APPLEAGX "Build native Apple graphics firmware data tests" ON)
@@ -746,4 +747,8 @@ endif()
 
 if(BUILD_TESTING AND HOST_TEST_VKD3D)
     add_subdirectory(vkd3d)
+endif()
+
+if(BUILD_TESTING AND HOST_TEST_LICENCES)
+    add_subdirectory(licences)
 endif()

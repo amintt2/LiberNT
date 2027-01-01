@@ -68,11 +68,14 @@ extern "C" {
 #define USER_ALL_PARAMETERS 2097152
 #if !defined(_NTDEF_H) && !defined(_NTSECAPI_H)
 typedef LONG NTSTATUS, *PNTSTATUS;
+#ifndef __UNICODE_STRING_DEFINED__
+#define __UNICODE_STRING_DEFINED__
 typedef struct _UNICODE_STRING {
   USHORT Length;
   USHORT MaximumLength;
   PWSTR Buffer;
 } UNICODE_STRING, *PUNICODE_STRING;
+#endif
 typedef struct _STRING {
   USHORT Length;
   USHORT MaximumLength;

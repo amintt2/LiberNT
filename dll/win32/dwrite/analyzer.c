@@ -268,11 +268,7 @@ system_fallback_config[] =
 #else
     { "0700-074F",              L"Noto Sans Syriac" },
 #endif
-#ifdef __LIBERNT__
-    { "0780-07BF",              L"Noto Sans Thaana, Fixedsys Excelsior 3.01" },
-#else
     { "0780-07BF",              L"Noto Sans Thaana" },
-#endif
 #ifdef __LIBERNT__
     { "07C0-07FF",              L"Noto Sans NKo, Verdana" },
 #else
@@ -298,11 +294,7 @@ system_fallback_config[] =
 #endif
     { "0A80-0AFF",              L"Noto Sans Gujarati" },
     { "0B00-0B7F",              L"Noto Sans Oriya" },
-#ifdef __LIBERNT__
-    { "0B80-0BFF",              L"Noto Sans Tamil, Fixedsys Excelsior 3.01" },
-#else
     { "0B80-0BFF",              L"Noto Sans Tamil" },
-#endif
     { "0C00-0C7F",              L"Noto Sans Telugu" },
     { "0C80-0CFF",              L"Noto Sans Kannada" },
 #ifdef __LIBERNT__
@@ -312,11 +304,7 @@ system_fallback_config[] =
 #endif
     { "0D80-0DFF",              L"Noto Sans Sinhala" },
 
-#ifdef __LIBERNT__
-    { "0E00-0E7F",              L"Noto Sans Thai, Fixedsys Excelsior 3.01" },
-#else
     { "0E00-0E7F",              L"Noto Sans Thai" },
-#endif
 #ifdef __LIBERNT__
     { "0E80-0EFF",              L"Noto Sans Lao, Verdana" },
 #else
@@ -325,11 +313,7 @@ system_fallback_config[] =
 
     { "0F00-0FFF",              L"Noto Serif Tibetan" },
 
-#ifdef __LIBERNT__
-    { "1000-109F, A9E0-A9FF, AA60-AA7F", L"Noto Sans Myanmar, Fixedsys Excelsior 3.01" },
-#else
     { "1000-109F, A9E0-A9FF, AA60-AA7F", L"Noto Sans Myanmar" },
-#endif
 
 #ifdef __LIBERNT__
     { "10A0-10FF, 2D00-2D2F",   L"Noto Sans Georgian, FreeSans" },
@@ -355,7 +339,7 @@ system_fallback_config[] =
 #endif
 
 #ifdef __LIBERNT__
-    { "1200-137F",              L"Fixedsys Excelsior 3.01" },
+    { "1200-139F, 2D80-2DDF, AB00-AB2F", L"Noto Sans Ethiopic" },
 #endif
 
 #ifdef __LIBERNT__
@@ -386,11 +370,7 @@ system_fallback_config[] =
     { "1800-18AF, 202F, 11660-1167F", L"Noto Sans Mongolian" },
 
     { "1900-194F",              L"Noto Sans Limbu" },
-#ifdef __LIBERNT__
-    { "1950-197F",              L"Noto Sans Tai Le, Fixedsys Excelsior 3.01" },
-#else
     { "1950-197F",              L"Noto Sans Tai Le" },
-#endif
     { "1980-19DF",              L"Noto Sans New Tai Lue" },
     { "1A00-1A1F",              L"Noto Sans Buginese" },
     { "1A20-1AAF",              L"Noto Sans Tai Tham" },
@@ -441,7 +421,7 @@ system_fallback_config[] =
     { "2700-27BF",              L"Segoe UI Emoji, Noto Color Emoji, Noto Sans Symbols2, Noto Sans Symbols 2" },
 
 #ifdef __LIBERNT__
-    { "2800-283F",              L"Segoe UI Symbol, Noto Sans Symbols2, Noto Sans Symbols 2, Fixedsys Excelsior 3.01" },
+    { "2800-283F",              L"Segoe UI Symbol, Noto Sans Symbols2, Noto Sans Symbols 2, Verdana" },
 #endif
 
     /* Misc Symbols and Arrows - 2B00-2BFF

@@ -9,6 +9,8 @@ The website publishes them in the [LiberNT wiki](https://libernt.com/wiki/).
 - [Applications](applications/README.md)
 - [Kernel](kernel/README.md)
 - [Service start order](services/README.md)
+- [Release checklist](release-checklist.md)
+- [Third-party parts of the image](third-party.md)
 
 ## How to write a page
 
