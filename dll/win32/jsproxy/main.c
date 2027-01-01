@@ -307,7 +307,12 @@ static HRESULT dns_resolve( const WCHAR *hostname, VARIANT *result )
 
         if (!hostnameA) return E_OUTOFMEMORY;
         res = getaddrinfo( hostnameA, NULL, NULL, &ai );
+#ifdef __LIBERNT__
+        if (hostname[0]) GlobalFree( hostnameA );
+        else free( hostnameA );
+#else
         free( hostnameA );
+#endif
         if (res) return S_FALSE;
 
         elem = ai;
