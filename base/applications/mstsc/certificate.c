@@ -127,6 +127,31 @@ RememberCertificate(
 }
 
 static BOOL
+IsAuthenticationRequired(void)
+{
+    DWORD Value, Size = sizeof(Value);
+
+    return RegGetValueW(HKEY_LOCAL_MACHINE, POLICY_KEY, L"AuthenticationLevel", RRF_RT_REG_DWORD, NULL, &Value,
+                        &Size) == ERROR_SUCCESS && Value == AUTHENTICATION_REQUIRED;
+}
+
+/* The policy comes before every answer of the user, also before a remembered one */
+CERTIFICATE_ACCESS
+GetCertificateAccess(
+    _In_ PCWSTR Server,
+    _In_ DWORD Problems,
+    _In_reads_opt_(FINGERPRINT_SIZE) const BYTE *Fingerprint)
+{
+    if (!Problems)
+        return CertificateAllowed;
+    if (IsAuthenticationRequired())
+        return CertificateForbidden;
+    if ((Problems & CERTIFICATE_REFUSED) || !Fingerprint)
+        return CertificateRefused;
+    return IsCertificateRemembered(Server, Fingerprint) ? CertificateAllowed : CertificateAsk;
+}
+
+static BOOL
 SetServerFlag(
     _In_ PCWSTR Server,
     _In_ PCWSTR Name)
@@ -169,11 +194,8 @@ GetUnprotectedAccess(
     WCHAR Path[MAX_PATH + 64];
     DWORD Value, Size = sizeof(Value);
 
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, POLICY_KEY, L"AuthenticationLevel", RRF_RT_REG_DWORD, NULL, &Value,
-                     &Size) == ERROR_SUCCESS && Value == AUTHENTICATION_REQUIRED)
-    {
+    if (IsAuthenticationRequired())
         return UnprotectedForbidden;
-    }
     if (!GetServerKeyPath(Server, Path, ARRAYSIZE(Path)))
         return UnprotectedAsk;
     /* A remembered certificate comes from a protected connection too. What cannot be read counts as a yes. */
@@ -182,7 +204,6 @@ GetUnprotectedAccess(
     {
         return UnprotectedDowngrade;
     }
-    Size = sizeof(Value);
     if (RegGetValueW(HKEY_CURRENT_USER, Path, L"AllowUnprotected", RRF_RT_REG_DWORD, NULL, &Value,
                      &Size) == ERROR_SUCCESS && Value == 1)
     {

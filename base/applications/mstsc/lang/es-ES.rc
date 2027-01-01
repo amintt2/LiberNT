@@ -103,6 +103,7 @@ BEGIN
     IDS_CERT_OUT_OF_DATE "- El certificado ha caducado o todavía no es válido."
     IDS_CERT_OTHER_USAGE "- El certificado no se hizo para conexiones remotas."
     IDS_CERT_REFUSED "El certificado de %s está bloqueado, revocado o dañado. Para protegerle, no se estableció la conexión."
+    IDS_CERT_FORBIDDEN "No se pudo comprobar la identidad de %s. Las reglas de su organización no permiten estas conexiones, por lo que no se estableció la conexión."
     IDS_UNPROTECTED "Este equipo no ofrece una conexión protegida. Alguien en la red podría leer su contraseña y ver su pantalla.\n\n¿Desea conectarse de todos modos?"
     IDS_UNPROTECTED_DOWNGRADE "Atención: este equipo tenía antes una conexión protegida y ahora no la tiene. Puede que alguien en la red haya quitado la protección para leer su contraseña y ver su pantalla.\n\nNo se conecte, a menos que la persona que administra este equipo le haya dicho que esto es normal."
     IDS_UNPROTECTED_FORBIDDEN "%s no ofrece una conexión protegida. Las reglas de su organización no permiten conexiones sin protección, por lo que no se estableció la conexión."

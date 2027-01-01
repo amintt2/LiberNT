@@ -101,6 +101,7 @@ BEGIN
     IDS_CERT_OUT_OF_DATE "- Le certificat a expiré ou n'est pas encore valable."
     IDS_CERT_OTHER_USAGE "- Le certificat n'a pas été fait pour les connexions à distance."
     IDS_CERT_REFUSED "Le certificat de %s est bloqué, révoqué ou endommagé. Pour vous protéger, la connexion n'a pas été établie."
+    IDS_CERT_FORBIDDEN "L'identité de %s n'a pas pu être vérifiée. Les règles de votre organisation interdisent ces connexions ; la connexion n'a donc pas été établie."
     IDS_UNPROTECTED "Cet ordinateur ne propose pas de connexion protégée. Quelqu'un sur le réseau pourrait lire votre mot de passe et voir votre écran.\n\nVoulez-vous vous connecter quand même ?"
     IDS_UNPROTECTED_DOWNGRADE "Attention : cet ordinateur avait auparavant une connexion protégée et n'en a plus. Quelqu'un sur le réseau a peut-être retiré la protection pour lire votre mot de passe et voir votre écran.\n\nNe vous connectez pas, sauf si la personne qui gère cet ordinateur vous a dit que c'est normal."
     IDS_UNPROTECTED_FORBIDDEN "%s ne propose pas de connexion protégée. Les règles de votre organisation interdisent les connexions sans protection ; la connexion n'a donc pas été établie."

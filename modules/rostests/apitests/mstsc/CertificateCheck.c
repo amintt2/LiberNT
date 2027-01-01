@@ -148,7 +148,20 @@ CheckAccess(
 }
 
 static void
-TestUnprotected(void)
+CheckCertificate(
+    _In_ int Line,
+    _In_ PCWSTR Server,
+    _In_ DWORD Problems,
+    _In_opt_ const BYTE *Fingerprint,
+    _In_ CERTIFICATE_ACCESS Expected)
+{
+    CERTIFICATE_ACCESS Access = GetCertificateAccess(Server, Problems, Fingerprint);
+
+    ok_(__FILE__, Line)(Access == Expected, "%ls: access %d, expected %d\n", Server, Access, Expected);
+}
+
+static void
+TestPolicy(void)
 {
     static const WCHAR Policy[] = L"Software\\Policies\\Microsoft\\Windows NT\\Terminal Services";
     static const WCHAR Servers[] = L"Software\\Microsoft\\Terminal Server Client\\Servers\\";
@@ -192,10 +205,22 @@ TestUnprotected(void)
     ok(!AllowUnprotectedConnection(L""), "saved without a name\n");
     CheckAccess(__LINE__, L"", UnprotectedAsk);
 
+    /* "certificate" has a remembered fingerprint, "new" has none */
+    CheckCertificate(__LINE__, L"certificate", CERTIFICATE_OTHER_NAME, Fingerprint, CertificateAllowed);
     ok(AllowUnprotectedConnection(L"allowed"), "not saved\n");
     for (Level = 0; Level < 4; Level++)
     {
-        RegSetKeyValueW(HKEY_LOCAL_MACHINE, Policy, L"AuthenticationLevel", REG_DWORD, &Level, sizeof(Level));
+        Status = RegSetKeyValueW(HKEY_LOCAL_MACHINE, Policy, L"AuthenticationLevel", REG_DWORD, &Level, sizeof(Level));
+        ok(Status == ERROR_SUCCESS, "RegSetKeyValue failed with %ld\n", Status);
+        CheckCertificate(__LINE__, L"certificate", CERTIFICATE_OTHER_NAME, Fingerprint,
+                         Level == 1 ? CertificateForbidden : CertificateAllowed);
+        CheckCertificate(__LINE__, L"new", CERTIFICATE_OTHER_NAME, Fingerprint,
+                         Level == 1 ? CertificateForbidden : CertificateAsk);
+        CheckCertificate(__LINE__, L"certificate", CERTIFICATE_REFUSED, Fingerprint,
+                         Level == 1 ? CertificateForbidden : CertificateRefused);
+        CheckCertificate(__LINE__, L"certificate", CERTIFICATE_OTHER_NAME, NULL,
+                         Level == 1 ? CertificateForbidden : CertificateRefused);
+        CheckCertificate(__LINE__, L"new", 0, Fingerprint, CertificateAllowed);
         CheckAccess(__LINE__, L"new", Level == 1 ? UnprotectedForbidden : UnprotectedAsk);
         CheckAccess(__LINE__, L"allowed", Level == 1 ? UnprotectedForbidden : UnprotectedAllowed);
         CheckAccess(__LINE__, L"old", Level == 1 ? UnprotectedForbidden : UnprotectedDowngrade);
@@ -227,7 +252,7 @@ START_TEST(CertificateCheck)
 
     TestProblems();
     TestMemory();
-    TestUnprotected();
+    TestPolicy();
 
     RegDeleteTreeW(UserRoot, NULL);
     /* The path means the real key only when nothing is redirected any more */

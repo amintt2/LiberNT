@@ -167,17 +167,18 @@ ConfirmServerCertificate(
     static WCHAR AcceptedServer[256];
     BYTE Fingerprint[FINGERPRINT_SIZE];
     CERTIFICATE_QUESTION Question = { Certificate, Server, Fingerprint };
+    CERTIFICATE_ACCESS Access;
 
     Question.Problems = GetCertificateProblems(Certificate, Server);
-    if (!Question.Problems)
+    Access = GetCertificateAccess(Server, Question.Problems,
+                                  GetCertificateFingerprint(Certificate, Fingerprint) ? Fingerprint : NULL);
+    if (Access == CertificateAllowed)
         return TRUE;
-    if ((Question.Problems & CERTIFICATE_REFUSED) || !GetCertificateFingerprint(Certificate, Fingerprint))
+    if (Access != CertificateAsk)
     {
-        ShowRefusal(IDS_CERT_REFUSED, Server);
+        ShowRefusal(Access == CertificateForbidden ? IDS_CERT_FORBIDDEN : IDS_CERT_REFUSED, Server);
         return FALSE;
     }
-    if (IsCertificateRemembered(Server, Fingerprint))
-        return TRUE;
     /* A reconnection of the same session asks no second time */
     if (!_wcsicmp(AcceptedServer, Server) && !memcmp(Accepted, Fingerprint, sizeof(Accepted)))
         return TRUE;

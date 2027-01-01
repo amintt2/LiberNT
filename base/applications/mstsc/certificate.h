@@ -15,6 +15,14 @@
 
 #define FINGERPRINT_SIZE 32
 
+typedef enum _CERTIFICATE_ACCESS
+{
+    CertificateAsk,
+    CertificateAllowed,
+    CertificateRefused,
+    CertificateForbidden,
+} CERTIFICATE_ACCESS;
+
 typedef enum _UNPROTECTED_ACCESS
 {
     UnprotectedAsk,
@@ -28,6 +36,7 @@ DWORD GetCertificateProblems(PCCERT_CONTEXT Certificate, PCWSTR Server);
 BOOL GetCertificateFingerprint(PCCERT_CONTEXT Certificate, BYTE Fingerprint[FINGERPRINT_SIZE]);
 BOOL IsCertificateRemembered(PCWSTR Server, const BYTE Fingerprint[FINGERPRINT_SIZE]);
 BOOL RememberCertificate(PCWSTR Server, const BYTE Fingerprint[FINGERPRINT_SIZE]);
+CERTIFICATE_ACCESS GetCertificateAccess(PCWSTR Server, DWORD Problems, const BYTE *Fingerprint);
 BOOL RememberProtectedConnection(PCWSTR Server);
 BOOL AllowUnprotectedConnection(PCWSTR Server);
 UNPROTECTED_ACCESS GetUnprotectedAccess(PCWSTR Server);

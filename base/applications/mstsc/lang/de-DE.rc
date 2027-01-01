@@ -101,6 +101,7 @@ BEGIN
     IDS_CERT_OUT_OF_DATE "- Das Zertifikat ist abgelaufen oder noch nicht gültig."
     IDS_CERT_OTHER_USAGE "- Das Zertifikat ist nicht für Remoteverbindungen bestimmt."
     IDS_CERT_REFUSED "Das Zertifikat von %s ist gesperrt, widerrufen oder beschädigt. Zu Ihrem Schutz wurde keine Verbindung hergestellt."
+    IDS_CERT_FORBIDDEN "Die Identität von %s konnte nicht überprüft werden. Die Regeln Ihrer Organisation erlauben solche Verbindungen nicht. Deshalb wurde keine Verbindung hergestellt."
     IDS_UNPROTECTED "Dieser Computer bietet keine geschützte Verbindung an. Jemand im Netzwerk könnte Ihr Kennwort lesen und Ihren Bildschirm sehen.\n\nMöchten Sie trotzdem eine Verbindung herstellen?"
     IDS_UNPROTECTED_DOWNGRADE "Achtung: Dieser Computer hatte bisher eine geschützte Verbindung und hat jetzt keine mehr. Vielleicht hat jemand im Netzwerk den Schutz entfernt, um Ihr Kennwort zu lesen und Ihren Bildschirm zu sehen.\n\nStellen Sie keine Verbindung her, außer die Person, die diesen Computer verwaltet, hat Ihnen gesagt, dass das so sein soll."
     IDS_UNPROTECTED_FORBIDDEN "%s bietet keine geschützte Verbindung an. Die Regeln Ihrer Organisation erlauben keine Verbindungen ohne Schutz. Deshalb wurde keine Verbindung hergestellt."
