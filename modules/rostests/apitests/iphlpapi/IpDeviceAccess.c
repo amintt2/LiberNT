@@ -13,6 +13,7 @@
 #include <icmpapi.h>
 #include <tcpioctl.h>
 #include <tcpip_undoc.h>
+#include <disposable.h>
 #define NTOS_MODE_USER
 #include <ndk/iofuncs.h>
 #include <ndk/obfuncs.h>
@@ -40,25 +41,35 @@ static const struct
     {1, IOCTL_IP6_SET_NEIGHBOR, sizeof(IP6_NEIGHBOR_SET), FIELD_OFFSET(IP6_NEIGHBOR_SET, Index)},
 };
 
+static BOOL Disposable;
+
 static NTSTATUS
-OpenDevice(ULONG Device, ACCESS_MASK Access, PHANDLE File)
+OpenName(HANDLE Root, PCWSTR Path, ACCESS_MASK Access, PHANDLE File)
 {
     OBJECT_ATTRIBUTES Attributes;
     IO_STATUS_BLOCK Iosb;
     UNICODE_STRING Name;
 
-    RtlInitUnicodeString(&Name, Devices[Device]);
-    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, Root, NULL);
     return NtOpenFile(File, Access | SYNCHRONIZE, &Attributes, &Iosb, FILE_SHARE_READ | FILE_SHARE_WRITE,
                       FILE_SYNCHRONOUS_IO_NONALERT);
 }
 
+static NTSTATUS
+OpenDevice(ULONG Device, ACCESS_MASK Access, PHANDLE File)
+{
+    return OpenName(NULL, Devices[Device], Access, File);
+}
+
+/* Valid but for the interface, so that only STATUS_NOT_FOUND says that the driver knows the request and looked */
 static NTSTATUS
 SendChange(HANDLE File, ULONG Index)
 {
     union
     {
         IP4_INTERFACE_INFO Interface;
+        IP4_ADDRESS_INFO Address;
         IP6_INTERFACE_SET Interface6;
         IP6_ROUTE_SET Route6;
         UCHAR Bytes[512];
@@ -67,6 +78,10 @@ SendChange(HANDLE File, ULONG Index)
 
     C_ASSERT(sizeof(Data) >= sizeof(IP4_INTERFACE_INFO) && sizeof(Data) >= sizeof(IP6_INTERFACE_SET));
     ZeroMemory(&Data, sizeof(Data));
+    if (Changes[Index].Code == IOCTL_IP_SET_INTERFACE)
+        Data.Interface.BaseReachableTime = Data.Interface.RetransmitTime = 1000;
+    else if (Changes[Index].Code == IOCTL_IP_SET_ADDRESS)
+        Data.Address.Origin = IpPrefixOriginDhcp;
     *(PULONG)(Data.Bytes + Changes[Index].IndexOffset) = NO_SUCH_INTERFACE;
     return NtDeviceIoControlFile(File, NULL, NULL, NULL, &Iosb, Changes[Index].Code, &Data, Changes[Index].Size,
                                  &Data, Changes[Index].Size);
@@ -90,6 +105,21 @@ CheckQueries(ULONG Device, HANDLE File, PCSTR Who)
     }
 }
 
+static VOID
+CheckChanges(ULONG Device, HANDLE File, NTSTATUS Expected, PCSTR Who)
+{
+    NTSTATUS Status;
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(Changes); i++)
+    {
+        if (Changes[i].Device != Device)
+            continue;
+        Status = SendChange(File, i);
+        ok(Status == Expected, "%s: change %lu returned %#lx, expected %#lx\n", Who, i, Status, Expected);
+    }
+}
+
 /* A handle without write access reads everything and changes nothing, whoever has it */
 static VOID
 CheckReadOnly(PCSTR Who)
@@ -98,7 +128,7 @@ CheckReadOnly(PCSTR Who)
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
     HANDLE File;
-    ULONG Device, i, j;
+    ULONG Device, i;
 
     for (Device = 0; Device < ARRAYSIZE(Devices); Device++)
     {
@@ -109,16 +139,79 @@ CheckReadOnly(PCSTR Who)
             if (!NT_SUCCESS(Status))
                 continue;
             CheckQueries(Device, File, Who);
-            for (j = 0; j < ARRAYSIZE(Changes); j++)
-            {
-                if (Changes[j].Device != Device)
-                    continue;
-                Status = SendChange(File, j);
-                ok(Status == STATUS_ACCESS_DENIED, "%s: change %lu returned %#lx\n", Who, j, Status);
-            }
+            CheckChanges(Device, File, STATUS_ACCESS_DENIED, Who);
             Status = NtDeviceIoControlFile(File, NULL, NULL, NULL, &Iosb, IOCTL_IP_FLUSH_PATHS, NULL, 0, NULL, 0);
             ok(Status == STATUS_ACCESS_DENIED, "%s: %S: flush returned %#lx\n", Who, Devices[Device], Status);
             NtClose(File);
+        }
+    }
+}
+
+/* The rights of the device also count for a name behind it and for an open relative to a handle with fewer rights */
+static VOID
+CheckOtherNames(BOOL MayWrite, PCSTR Who)
+{
+    static const struct
+    {
+        BOOL Relative;
+        ACCESS_MASK RootAccess;
+        PCWSTR Name;
+    } Ways[] =
+    {
+        {FALSE, 0, L"\\x"},
+        {FALSE, 0, L"\\"},
+        {TRUE, 0, L""},
+        {TRUE, 0, L"x"},
+        {TRUE, GENERIC_READ, L""},
+        {TRUE, GENERIC_READ, L"x"},
+    };
+    static const ACCESS_MASK WriteAccess[] = {FILE_WRITE_DATA, GENERIC_WRITE, FILE_READ_DATA | FILE_WRITE_DATA};
+    WCHAR Path[32];
+    NTSTATUS Status;
+    HANDLE Root, File;
+    ULONG Device, i, j;
+
+    for (Device = 0; Device < ARRAYSIZE(Devices); Device++)
+    {
+        for (i = 0; i < ARRAYSIZE(Ways); i++)
+        {
+            Root = NULL;
+            Path[0] = UNICODE_NULL;
+            if (Ways[i].Relative)
+            {
+                Status = OpenDevice(Device, Ways[i].RootAccess, &Root);
+                ok(Status == STATUS_SUCCESS, "%s: %S: way %lu: the first open returned %#lx\n",
+                   Who, Devices[Device], i, Status);
+                if (!NT_SUCCESS(Status))
+                    continue;
+            }
+            else
+            {
+                wcscpy(Path, Devices[Device]);
+            }
+            wcscat(Path, Ways[i].Name);
+
+            /* If this fails, the refusals below prove nothing */
+            Status = OpenName(Root, Path, FILE_READ_DATA, &File);
+            ok(Status == STATUS_SUCCESS, "%s: %S: way %lu: open for reading returned %#lx\n",
+               Who, Devices[Device], i, Status);
+            if (NT_SUCCESS(Status))
+            {
+                CheckChanges(Device, File, STATUS_ACCESS_DENIED, Who);
+                NtClose(File);
+            }
+            for (j = 0; j < ARRAYSIZE(WriteAccess); j++)
+            {
+                Status = OpenName(Root, Path, WriteAccess[j], &File);
+                ok(Status == (MayWrite ? STATUS_SUCCESS : STATUS_ACCESS_DENIED),
+                   "%s: %S: way %lu: open for %#lx returned %#lx\n", Who, Devices[Device], i, WriteAccess[j], Status);
+                if (!NT_SUCCESS(Status))
+                    continue;
+                CheckChanges(Device, File, MayWrite ? STATUS_NOT_FOUND : STATUS_ACCESS_DENIED, Who);
+                NtClose(File);
+            }
+            if (Root)
+                NtClose(Root);
         }
     }
 }
@@ -177,7 +270,7 @@ CheckAdministrator(VOID)
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
     HANDLE File;
-    ULONG Device, j;
+    ULONG Device;
 
     for (Device = 0; Device < ARRAYSIZE(Devices); Device++)
     {
@@ -186,15 +279,12 @@ CheckAdministrator(VOID)
         if (!NT_SUCCESS(Status))
             continue;
         CheckQueries(Device, File, "administrator, write access");
-        for (j = 0; j < ARRAYSIZE(Changes); j++)
+        CheckChanges(Device, File, STATUS_NOT_FOUND, "administrator, write access");
+        if (Disposable)
         {
-            if (Changes[j].Device != Device)
-                continue;
-            Status = SendChange(File, j);
-            ok(!NT_SUCCESS(Status) && Status != STATUS_ACCESS_DENIED, "change %lu returned %#lx\n", j, Status);
+            Status = NtDeviceIoControlFile(File, NULL, NULL, NULL, &Iosb, IOCTL_IP_FLUSH_PATHS, NULL, 0, NULL, 0);
+            ok(Status == STATUS_SUCCESS, "%S: flush returned %#lx\n", Devices[Device], Status);
         }
-        Status = NtDeviceIoControlFile(File, NULL, NULL, NULL, &Iosb, IOCTL_IP_FLUSH_PATHS, NULL, 0, NULL, 0);
-        ok(Status == STATUS_SUCCESS, "%S: flush returned %#lx\n", Devices[Device], Status);
         NtClose(File);
     }
 }
@@ -247,42 +337,95 @@ CheckReadingFunctions(VOID)
         IcmpCloseHandle(Icmp);
 }
 
-/* Returns the error of adding 2001:db8::ac:ce55 to the loopback interface. An address that was added is removed. */
-static DWORD
-AddAddress(VOID)
+/* Counts the address on all interfaces, or returns MAXULONG if the table cannot be read */
+static ULONG
+CountAddress(const MIB_UNICASTIPADDRESS_ROW *Row)
+{
+    PMIB_UNICASTIPADDRESS_TABLE Table;
+    ULONG Count = 0, i;
+    DWORD Error;
+
+    Error = GetUnicastIpAddressTable(AF_INET6, &Table);
+    ok(Error == NO_ERROR, "GetUnicastIpAddressTable returned %lu\n", Error);
+    if (Error)
+        return MAXULONG;
+    for (i = 0; i < Table->NumEntries; i++)
+    {
+        Count += RtlEqualMemory(&Table->Table[i].Address.Ipv6.sin6_addr, &Row->Address.Ipv6.sin6_addr,
+                                sizeof(IN6_ADDR));
+    }
+    FreeMibTable(Table);
+    return Count;
+}
+
+/* 2001:db8::ac:ce55 on the loopback interface. The address must not be there yet */
+static BOOL
+PrepareAddress(PMIB_UNICASTIPADDRESS_ROW Row)
 {
     static const UCHAR Address[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xac, 0xce, 0x55};
-    MIB_UNICASTIPADDRESS_ROW Row;
     PMIB_IPINTERFACE_TABLE Table;
     MIB_IF_ROW2 Interface;
-    DWORD Error, Deleted;
-    ULONG i;
+    DWORD Error;
+    ULONG Count, i;
 
     Error = GetIpInterfaceTable(AF_INET6, &Table);
+    ok(Error == NO_ERROR, "GetIpInterfaceTable returned %lu\n", Error);
     if (Error)
-        return Error;
-    InitializeUnicastIpAddressEntry(&Row);
+        return FALSE;
+    InitializeUnicastIpAddressEntry(Row);
     for (i = 0; i < Table->NumEntries; i++)
     {
         ZeroMemory(&Interface, sizeof(Interface));
         Interface.InterfaceIndex = Table->Table[i].InterfaceIndex;
         if (GetIfEntry2(&Interface) == NO_ERROR && Interface.Type == IF_TYPE_SOFTWARE_LOOPBACK)
-            Row.InterfaceIndex = Interface.InterfaceIndex;
+            Row->InterfaceIndex = Interface.InterfaceIndex;
     }
     FreeMibTable(Table);
-    if (!Row.InterfaceIndex)
-        return ERROR_NOT_FOUND;
-    Row.Address.Ipv6.sin6_family = AF_INET6;
-    CopyMemory(&Row.Address.Ipv6.sin6_addr, Address, sizeof(Address));
-    Row.OnLinkPrefixLength = 128;
-    Row.SkipAsSource = TRUE;
-    Error = CreateUnicastIpAddressEntry(&Row);
-    if (Error == NO_ERROR)
+    ok(Row->InterfaceIndex != 0, "There is no loopback interface\n");
+    if (!Row->InterfaceIndex)
+        return FALSE;
+    Row->Address.Ipv6.sin6_family = AF_INET6;
+    CopyMemory(&Row->Address.Ipv6.sin6_addr, Address, sizeof(Address));
+    Row->OnLinkPrefixLength = 128;
+    Row->SkipAsSource = TRUE;
+
+    Count = CountAddress(Row);
+    ok(Count == 0, "The address is there %lu times before the test\n", Count);
+    return Count == 0;
+}
+
+/* The caller checks first that the address is not there, so what is there now was added by this test */
+static VOID
+RemoveAddress(PMIB_UNICASTIPADDRESS_ROW Row, ULONG Expected)
+{
+    ULONG Count = CountAddress(Row);
+    DWORD Error;
+
+    ok(Count == Expected, "The address is there %lu times, expected %lu\n", Count, Expected);
+    if (Count != 0)
     {
-        Deleted = DeleteUnicastIpAddressEntry(&Row);
-        ok(Deleted == NO_ERROR, "The address was not removed, error %lu\n", Deleted);
+        Error = DeleteUnicastIpAddressEntry(Row);
+        ok(Error == NO_ERROR, "The address was not removed, error %lu\n", Error);
     }
-    return Error;
+    Count = CountAddress(Row);
+    ok(Count == 0, "The address is there %lu times after the test\n", Count);
+}
+
+static BOOL
+IsAdministrator(VOID)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    BOOL Member = FALSE;
+    PSID Administrators;
+
+    if (AllocateAndInitializeSid(&NtAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+                                 0, 0, 0, 0, 0, 0, &Administrators))
+    {
+        if (!CheckTokenMembership(NULL, Administrators, &Member))
+            Member = FALSE;
+        FreeSid(Administrators);
+    }
+    return Member;
 }
 
 static BOOL
@@ -331,10 +474,16 @@ IsLocalSystem(VOID)
 
 START_TEST(IpDeviceAccess)
 {
+    MIB_UNICASTIPADDRESS_ROW Row;
+    BOOL HaveRow;
     NTSTATUS Status;
     HANDLE File;
     DWORD Error;
     ULONG i;
+
+    /* A user who is let through by mistake also changes the machine */
+    Disposable = IsDisposableMachine();
+    HaveRow = Disposable && PrepareAddress(&Row);
 
     if (IsLocalSystem())
         skip("The system account cannot stand for an ordinary user\n");
@@ -343,14 +492,21 @@ START_TEST(IpDeviceAccess)
     else
     {
         CheckReadingFunctions();
-        Error = FlushIpPathTable(AF_UNSPEC);
-        ok(Error == ERROR_ACCESS_DENIED, "User: FlushIpPathTable returned %lu\n", Error);
-        Error = AddAddress();
-        ok(Error == ERROR_ACCESS_DENIED, "User: adding an address returned %lu\n", Error);
+        if (Disposable)
+        {
+            Error = FlushIpPathTable(AF_UNSPEC);
+            ok(Error == ERROR_ACCESS_DENIED, "User: FlushIpPathTable returned %lu\n", Error);
+        }
+        if (HaveRow)
+        {
+            Error = CreateUnicastIpAddressEntry(&Row);
+            ok(Error == ERROR_ACCESS_DENIED, "User: adding an address returned %lu\n", Error);
+        }
         /* The devices and their codes are LiberNT's own */
         if (is_reactos())
         {
             CheckReadOnly("user");
+            CheckOtherNames(FALSE, "user");
             for (i = 0; i < ARRAYSIZE(Devices); i++)
             {
                 Status = OpenDevice(i, FILE_WRITE_DATA, &File);
@@ -366,18 +522,30 @@ START_TEST(IpDeviceAccess)
         }
     }
 
-    Error = FlushIpPathTable(AF_UNSPEC);
-    if (Error == ERROR_ACCESS_DENIED)
+    /* Also what the user could add by mistake */
+    if (HaveRow)
+        RemoveAddress(&Row, 0);
+
+    if (!IsAdministrator())
     {
         skip("The other half needs an administrator\n");
         return;
     }
-    ok(Error == NO_ERROR, "Administrator: FlushIpPathTable returned %lu\n", Error);
-    Error = AddAddress();
-    ok(Error == NO_ERROR, "Administrator: adding an address returned %lu\n", Error);
+    if (Disposable)
+    {
+        Error = FlushIpPathTable(AF_UNSPEC);
+        ok(Error == NO_ERROR, "Administrator: FlushIpPathTable returned %lu\n", Error);
+    }
+    if (HaveRow)
+    {
+        Error = CreateUnicastIpAddressEntry(&Row);
+        ok(Error == NO_ERROR, "Administrator: adding an address returned %lu\n", Error);
+        RemoveAddress(&Row, 1);
+    }
     if (is_reactos())
     {
         CheckReadOnly("administrator, no write access");
+        CheckOtherNames(TRUE, "administrator");
         CheckAdministrator();
         CheckOperators();
     }
