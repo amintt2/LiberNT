@@ -283,19 +283,31 @@ static RPC_STATUS process_bind_packet_no_send(
   RpcContextElement *ctxt_elem;
   unsigned int i;
   RpcResult *results;
+#ifdef __LIBERNT__
+  unsigned int left = msg->BufferLength;
+#endif
 
   /* validate data */
   for (i = 0, ctxt_elem = msg->Buffer;
        i < hdr->num_elements;
        i++, ctxt_elem = (RpcContextElement *)&ctxt_elem->transfer_syntaxes[ctxt_elem->num_syntaxes])
   {
+#ifdef __LIBERNT__
+      /* num_syntaxes can be read only when the fixed part is there */
+      if (left < FIELD_OFFSET(RpcContextElement, transfer_syntaxes) ||
+          left < FIELD_OFFSET(RpcContextElement, transfer_syntaxes[ctxt_elem->num_syntaxes]))
+#else
       if (((char *)ctxt_elem - (char *)msg->Buffer) > msg->BufferLength ||
           ((char *)&ctxt_elem->transfer_syntaxes[ctxt_elem->num_syntaxes] - (char *)msg->Buffer) > msg->BufferLength)
+#endif
       {
           ERR("inconsistent data in packet - packet length %d, num elements %d\n",
               msg->BufferLength, hdr->num_elements);
           return RPC_S_INVALID_BOUND;
       }
+#ifdef __LIBERNT__
+      left -= FIELD_OFFSET(RpcContextElement, transfer_syntaxes[ctxt_elem->num_syntaxes]);
+#endif
   }
 
   if (hdr->max_tsize < RPC_MIN_PACKET_SIZE ||
