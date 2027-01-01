@@ -10,6 +10,7 @@
 #include <winbase.h>
 #include <winreg.h>
 #include <winevt.h>
+#include <strsafe.h>
 #include <disposable.h>
 
 #define WAIT_TIME 15000
@@ -242,24 +243,79 @@ static DWORD WINAPI ExportThread(LPVOID Parameter)
     return 0;
 }
 
+/* A folder of this run alone, so that everything in it may be deleted */
+static BOOL MakeExportFolder(PWSTR Folder, DWORD Size)
+{
+    WCHAR Temp[MAX_PATH];
+    DWORD Length = GetTempPathW(ARRAYSIZE(Temp), Temp);
+    ULONG i;
+
+    if (Length == 0 || Length >= ARRAYSIZE(Temp) ||
+        FAILED(StringCchPrintfW(Folder, Size, L"%ls%ls", Temp, SourceName)))
+    {
+        skip("No usable temporary folder: length %lu, error %lu\n", Length, GetLastError());
+        return FALSE;
+    }
+    for (i = 0; i < ARRAYSIZE(Exports); i++)
+    {
+        if (FAILED(StringCchPrintfW(Exports[i].Target, ARRAYSIZE(Exports[i].Target), L"%ls\\%lu.evtx", Folder, i)))
+        {
+            skip("The temporary folder %ls is too long\n", Temp);
+            return FALSE;
+        }
+    }
+    if (!CreateDirectoryW(Folder, NULL))
+    {
+        ok(FALSE, "%ls: error %lu\n", Folder, GetLastError());
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* The threads use the sessions and the folder, so nothing may be released before both have ended */
+static void JoinExports(HANDLE *Threads)
+{
+    HANDLE Running[ARRAYSIZE(Exports)];
+    DWORD Count = 0, Start = GetTickCount(), Wait;
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(Exports); i++)
+    {
+        InterlockedExchange(&Exports[i].Stop, TRUE);
+        if (Threads[i] != NULL)
+            Running[Count++] = Threads[i];
+    }
+    if (Count == 0)
+        return;
+
+    Wait = WaitForMultipleObjects(Count, Running, TRUE, WAIT_TIME);
+    ok(Wait != WAIT_TIMEOUT && Wait != WAIT_FAILED, "The exports do not end: wait %lu\n", Wait);
+    while (Wait == WAIT_TIMEOUT && GetTickCount() - Start < 4 * WAIT_TIME)
+    {
+        for (i = 0; i < ARRAYSIZE(Exports); i++)
+            EvtCancel(Exports[i].Session);
+        Wait = WaitForMultipleObjects(Count, Running, TRUE, 100);
+    }
+    if (Wait == WAIT_TIMEOUT)
+        WaitForMultipleObjects(Count, Running, TRUE, INFINITE);
+    for (i = 0; i < Count; i++)
+        CloseHandle(Running[i]);
+}
+
 /* One session exports until it is cancelled, the exports of the other one must all end well */
 static void TestTwoSessions(void)
 {
-    WCHAR Dot[] = L".", Directory[MAX_PATH];
+    WCHAR Dot[] = L".", Folder[MAX_PATH];
     EVT_RPC_LOGIN Login = {Dot, NULL, NULL, NULL, EvtRpcLoginAuthDefault};
     HANDLE Threads[ARRAYSIZE(Exports)] = {NULL};
-    DWORD Start, Wait;
+    BOOL Both;
+    DWORD Start;
     ULONG i;
 
-    GetTempPathW(ARRAYSIZE(Directory), Directory);
+    if (!MakeExportFolder(Folder, ARRAYSIZE(Folder)))
+        return;
     for (i = 0; i < ARRAYSIZE(Exports); i++)
     {
-        swprintf(Exports[i].Target, ARRAYSIZE(Exports[i].Target), L"%ls%ls-%lu.evtx", Directory, SourceName, i);
-        if (GetFileAttributesW(Exports[i].Target) != INVALID_FILE_ATTRIBUTES)
-        {
-            ok(FALSE, "%ls exists\n", Exports[i].Target);
-            return;
-        }
         Exports[i].Session = EvtOpenSession(EvtRpcLogin, &Login, 0, 0);
         ok(Exports[i].Session != NULL, "Error %lu\n", GetLastError());
     }
@@ -268,7 +324,8 @@ static void TestTwoSessions(void)
         Threads[i] = CreateThread(NULL, 0, ExportThread, &Exports[i], 0, NULL);
         ok(Threads[i] != NULL, "Error %lu\n", GetLastError());
     }
-    if (Threads[0] != NULL && Threads[1] != NULL)
+    Both = Threads[0] != NULL && Threads[1] != NULL;
+    if (Both)
     {
         Start = GetTickCount();
         while (WaitForSingleObject(Threads[0], 0) == WAIT_TIMEOUT && GetTickCount() - Start < WAIT_TIME)
@@ -276,18 +333,8 @@ static void TestTwoSessions(void)
         ok(WaitForSingleObject(Threads[1], 0) == WAIT_TIMEOUT, "The other session stopped with error %lu\n",
            Exports[1].Error);
     }
-    for (i = 0; i < ARRAYSIZE(Exports); i++)
-    {
-        InterlockedExchange(&Exports[i].Stop, TRUE);
-        if (Threads[i] == NULL)
-            continue;
-        Wait = WaitForSingleObject(Threads[i], 4 * WAIT_TIME);
-        ok(Wait == WAIT_OBJECT_0, "%lu: wait %lu\n", i, Wait);
-        CloseHandle(Threads[i]);
-        if (Wait != WAIT_OBJECT_0)
-            return;
-    }
-    if (Threads[0] != NULL && Threads[1] != NULL)
+    JoinExports(Threads);
+    if (Both)
     {
         ok(Exports[0].Error == ERROR_CANCELLED, "The cancelled session: error %lu\n", Exports[0].Error);
         ok(Exports[1].Error == ERROR_SUCCESS && Exports[1].Count != 0, "The other session: error %lu, %lu exports\n",
@@ -296,10 +343,11 @@ static void TestTwoSessions(void)
     }
     for (i = 0; i < ARRAYSIZE(Exports); i++)
     {
-        DeleteFileW(Exports[i].Target);
         if (Exports[i].Session != NULL)
             EvtClose(Exports[i].Session);
+        DeleteFileW(Exports[i].Target);
     }
+    ok(RemoveDirectoryW(Folder), "%ls stays: error %lu\n", Folder, GetLastError());
 }
 
 static DWORD WINAPI WriteEvents(LPVOID Stop)
