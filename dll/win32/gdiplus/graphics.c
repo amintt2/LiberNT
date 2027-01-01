@@ -982,7 +982,7 @@ static BOOL has_own_adjustments(const GpImageAttributes *attributes, ColorAdjust
 {
     return attributes->colorkeys[type].enabled || attributes->colorremaptables[type].enabled ||
            attributes->colormatrices[type].enabled || attributes->gamma_enabled[type] ||
-           attributes->threshold_enabled[type];
+           attributes->threshold_enabled[type] || attributes->channel_enabled[type];
 }
 #endif
 
@@ -1171,6 +1171,33 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
                     if (((*color >> i) & 0xff) > limit)
                         result |= 0xff << i;
                 *color = result;
+            }
+    }
+
+    if (attributes->channel_enabled[type] ||
+        (attributes->channel_enabled[ColorAdjustTypeDefault] && !has_own_adjustments(attributes, type)))
+    {
+        ColorChannelFlags channel;
+
+        if (!data || fmt != PixelFormat32bppARGB)
+            return PixelFormat32bppARGB;
+
+        channel = attributes->channel[attributes->channel_enabled[type] ? type : ColorAdjustTypeDefault];
+
+        for (y=0; y<height; y++)
+            for (x=0; x<width; x++)
+            {
+                ARGB *color = (ARGB*)(data + stride * y + sizeof(ARGB) * x);
+                /* cyan, magenta and yellow lie in the order of red, green and blue */
+                INT inks[3] = { 255 - ((*color >> 16) & 0xff), 255 - ((*color >> 8) & 0xff), 255 - (*color & 0xff) };
+                INT black = min(inks[0], min(inks[1], inks[2])), ink;
+
+                /* FIXME: the output color profile is not used for the separation */
+                if (channel == ColorChannelFlagsK)
+                    ink = black;
+                else
+                    ink = black == 255 ? 0 : (inks[channel] - black) * 255 / (255 - black);
+                *color = (*color & 0xff000000) | (255 - ink) * 0x010101;
             }
     }
 #endif
@@ -5174,6 +5201,9 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
 GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
 {
     GpStatus retval;
+#ifdef __LIBERNT__
+    GpPen device_pen;
+#endif
 
     TRACE("(%p, %p, %p)\n", graphics, pen, path);
 
@@ -5185,6 +5215,16 @@ GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
 
     if (path->pathdata.Count == 0)
         return Ok;
+
+#ifdef __LIBERNT__
+    if (!is_metafile_graphics(graphics) && pen->unit != UnitWorld && pen->unit != UnitPixel)
+    {
+        device_pen = *pen;
+        device_pen.width = units_to_pixels(pen->width, pen->unit, graphics->xres, graphics->printer_display);
+        device_pen.unit = UnitPixel;
+        pen = &device_pen;
+    }
+#endif
 
     if (is_metafile_graphics(graphics))
         retval = METAFILE_DrawPath((GpMetafile*)graphics->image, pen, path);

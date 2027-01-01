@@ -11,6 +11,7 @@ list(APPEND SOURCE
     FlatMetafile.c
     FlatPath.c
     FlatPen.c
+    FlatRest.c
     testlist.c)
 
 add_executable(gdiplus_apitest ${SOURCE})

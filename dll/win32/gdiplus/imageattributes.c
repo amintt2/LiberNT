@@ -196,6 +196,12 @@ GpStatus WINGDIPAPI GdipSetImageAttributesWrapMode(GpImageAttributes *imageAttr,
 GpStatus WINGDIPAPI GdipSetImageAttributesCachedBackground(GpImageAttributes *imageAttr,
     BOOL enableFlag)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p,%i)\n", imageAttr, enableFlag);
+
+    /* only a hint for the speed of repeated drawing */
+    return imageAttr ? Ok : InvalidParameter;
+#else
     static int calls;
 
     TRACE("(%p,%i)\n", imageAttr, enableFlag);
@@ -204,6 +210,7 @@ GpStatus WINGDIPAPI GdipSetImageAttributesCachedBackground(GpImageAttributes *im
         FIXME("not implemented\n");
 
     return NotImplemented;
+#endif
 }
 
 GpStatus WINGDIPAPI GdipSetImageAttributesGamma(GpImageAttributes *imageAttr,
@@ -236,6 +243,19 @@ GpStatus WINGDIPAPI GdipSetImageAttributesNoOp(GpImageAttributes *imageAttr,
 GpStatus WINGDIPAPI GdipSetImageAttributesOutputChannel(GpImageAttributes *imageAttr,
     ColorAdjustType type, BOOL enableFlag, ColorChannelFlags channelFlags)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p,%u,%i,%x)\n", imageAttr, type, enableFlag, channelFlags);
+
+    if (!imageAttr || !is_valid_ColorAdjustType(type) ||
+        (enableFlag && (UINT)channelFlags >= ColorChannelFlagsLast))
+        return InvalidParameter;
+
+    imageAttr->channel_enabled[type] = enableFlag;
+    if (enableFlag)
+        imageAttr->channel[type] = channelFlags;
+
+    return Ok;
+#else
     static int calls;
 
     TRACE("(%p,%u,%i,%x)\n", imageAttr, type, enableFlag, channelFlags);
@@ -244,6 +264,7 @@ GpStatus WINGDIPAPI GdipSetImageAttributesOutputChannel(GpImageAttributes *image
         FIXME("not implemented\n");
 
     return NotImplemented;
+#endif
 }
 
 GpStatus WINGDIPAPI GdipSetImageAttributesOutputChannelColorProfile(GpImageAttributes *imageAttr,
@@ -359,6 +380,7 @@ GpStatus WINGDIPAPI GdipResetImageAttributes(GpImageAttributes *imageAttr,
     GdipSetImageAttributesGamma(imageAttr, type, FALSE, 0.0);
 #ifdef __LIBERNT__
     GdipSetImageAttributesThreshold(imageAttr, type, FALSE, 0.0);
+    GdipSetImageAttributesOutputChannel(imageAttr, type, FALSE, ColorChannelFlagsC);
 #endif
     imageAttr->noop[type] = IMAGEATTR_NOOP_UNDEFINED;
 

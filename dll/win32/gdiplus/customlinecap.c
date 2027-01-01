@@ -186,6 +186,22 @@ GpStatus WINGDIPAPI GdipDeleteCustomLineCap(GpCustomLineCap *customCap)
     return Ok;
 }
 
+#ifdef __LIBERNT__
+GpStatus WINGDIPAPI GdipGetCustomLineCapStrokeCaps(GpCustomLineCap *custom,
+    GpLineCap *startcap, GpLineCap *endcap)
+{
+    TRACE("(%p,%p,%p)\n", custom, startcap, endcap);
+
+    if (!custom || !startcap || !endcap)
+        return InvalidParameter;
+
+    *startcap = custom->strokeStartCap;
+    *endcap = custom->strokeEndCap;
+
+    return Ok;
+}
+#endif
+
 GpStatus WINGDIPAPI GdipGetCustomLineCapStrokeJoin(GpCustomLineCap* customCap,
     GpLineJoin* lineJoin)
 {
