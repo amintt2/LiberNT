@@ -92,3 +92,8 @@ add_executable(cmdutils_archive_rules t_archive_rules.cpp)
 target_include_directories(cmdutils_archive_rules PRIVATE "${LIBERNT_HOST_SOURCE_ROOT}")
 set_target_properties(cmdutils_archive_rules PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME cmdutils.archive_rules COMMAND cmdutils_archive_rules)
+
+add_executable(cmdutils_ownership t_ownership.cpp)
+target_include_directories(cmdutils_ownership PRIVATE "${LIBERNT_HOST_SOURCE_ROOT}")
+set_target_properties(cmdutils_ownership PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME cmdutils.ownership COMMAND cmdutils_ownership)

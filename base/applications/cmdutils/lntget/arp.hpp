@@ -8,6 +8,7 @@
 #pragma once
 
 #include "model.hpp"
+#include "ownership.hpp"
 #include "util.hpp"
 
 #include <map>
@@ -15,7 +16,7 @@
 namespace lntget
 {
 
-struct ArpEntry
+struct ArpEntry : OwnedFiles
 {
     bool machine = false;
     bool wow64View = false;
@@ -23,21 +24,15 @@ struct ArpEntry
     std::wstring name;
     std::wstring version;
     std::wstring publisher;
-    std::wstring location;
     std::wstring uninstall;
     std::wstring quietUninstall;
     bool windowsInstaller = false;
     bool innoSetup = false;
     bool portable = false;
-    bool installDirectoryCreated = false;
     bool installDirectoryAddedToPath = false;
     std::vector<std::wstring> symlinks;
     std::vector<std::wstring> pathEntries;
     bool filesTracked = false;
-    std::vector<std::wstring> files;
-    std::vector<std::wstring> fileRecords;
-    std::vector<std::wstring> folders;
-    std::wstring startLink;
     unsigned long long estimatedBytes = 0;
 
     std::string Identity() const;

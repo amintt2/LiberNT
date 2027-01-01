@@ -431,7 +431,7 @@ AddArchive(APP *App)
 }
 
 static BOOL
-Retarget(PCWSTR Link, PCWSTR Target)
+Retarget(PCWSTR Link, PCWSTR Target, PCWSTR Arguments)
 {
     IShellLinkW *Shell = NULL;
     IPersistFile *File = NULL;
@@ -441,6 +441,8 @@ Retarget(PCWSTR Link, PCWSTR Target)
         hr = Shell->lpVtbl->QueryInterface(Shell, &IID_IPersistFile, (void **)&File);
     if (SUCCEEDED(hr))
         hr = Shell->lpVtbl->SetPath(Shell, Target);
+    if (SUCCEEDED(hr) && Arguments)
+        hr = Shell->lpVtbl->SetArguments(Shell, Arguments);
     if (SUCCEEDED(hr))
         hr = File->lpVtbl->Save(File, Link, TRUE);
     if (File)
@@ -464,7 +466,7 @@ Test_Changed(void)
        Save(Join(Path, Folder, L"letter.txt"), "mine", 4), "No folder in place of the file: %lu\n", GetLastError());
     SetFileAttributesW(Join(Path, App.Folder, L"same.txt"), FILE_ATTRIBUTE_READONLY);
     Join(Target, App.Folder, L"changed.txt");
-    ok(Retarget(Join(Path, g_Menu, App.Link), Target), "No change of the link\n");
+    ok(Retarget(Join(Path, g_Menu, App.Link), Target, NULL), "No change of the link\n");
 
     Remove(App.Name);
     ok(HasText(App.Folder, L"changed.txt", "mine"), "A file that the user changed is gone\n");
@@ -561,7 +563,7 @@ Test_Collision(void)
 static BOOL
 AppendText(HKEY Key, PCWSTR Name, PCWSTR Text)
 {
-    WCHAR Data[4096];
+    WCHAR Data[8192];
     DWORD Size = sizeof(Data) - (MAX_PATH + 1) * sizeof(WCHAR), Length;
 
     if (RegQueryValueExW(Key, Name, NULL, NULL, (BYTE *)Data, &Size) != ERROR_SUCCESS)
@@ -573,12 +575,72 @@ AppendText(HKEY Key, PCWSTR Name, PCWSTR Text)
     return RegSetValueExW(Key, Name, 0, REG_MULTI_SZ, (const BYTE *)Data, Length * sizeof(WCHAR)) == ERROR_SUCCESS;
 }
 
+/* The new file exists before the old one goes, so the file system cannot give it the same number */
+static BOOL
+Swap(PCWSTR Path)
+{
+    BYTE Data[4096];
+    WCHAR New[MAX_PATH];
+    DWORD Size = Load(Path, Data, sizeof(Data));
+
+    return Size && SUCCEEDED(StringCchPrintfW(New, _countof(New), L"%s.new", Path)) && Save(New, Data, Size) && DeleteFileW(Path) &&
+           MoveFileW(New, Path);
+}
+
+/* Neither the same contents nor the same target make a file or a link the program's */
+static void
+Test_Replaced(void)
+{
+    WCHAR Path[MAX_PATH], Link[MAX_PATH], Target[MAX_PATH];
+    UINT i;
+    APP App;
+
+    for (i = 0; i < 2; i++)
+    {
+        if (!AddArchive(&App))
+            return;
+        Join(Link, g_Menu, App.Link);
+        Join(Target, App.Folder, App.File);
+        ok(Swap(Join(Path, App.Folder, L"same.txt")), "No other file: %lu\n", GetLastError());
+        if (i)
+            ok(Swap(Link), "No other link: %lu\n", GetLastError());
+        else
+            ok(Retarget(Link, Target, L"/mine"), "No arguments in the link\n");
+
+        Remove(App.Name);
+        ok(HasText(App.Folder, L"same.txt", "text"), "Another file with the same contents is gone\n");
+        ok(Exists(g_Menu, App.Link), i ? "Another link with the same contents is gone\n" : "A link with arguments of the user is gone\n");
+        ok(strstr(g_Output, "Kept the link ") != NULL, "Nobody is told about the kept link: %s\n", g_Output);
+        ok(!Exists(App.Folder, App.File) && !Exists(App.Folder, L"changed.txt"), "An unchanged file is still there\n");
+        CleanApp(&App);
+    }
+}
+
+/* What "lntget add" would record for a file with the contents "text" */
+static BOOL
+RecordOf(PCWSTR Path, PWSTR Record, DWORD Length)
+{
+    BY_HANDLE_FILE_INFORMATION Data = { 0 };
+    HANDLE File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    ULARGE_INTEGER Number, Created;
+    BOOL Good = File != INVALID_HANDLE_VALUE && GetFileInformationByHandle(File, &Data);
+
+    if (File != INVALID_HANDLE_VALUE)
+        CloseHandle(File);
+    Number.LowPart = Data.nFileIndexLow;
+    Number.HighPart = Data.nFileIndexHigh;
+    Created.LowPart = Data.ftCreationTime.dwLowDateTime;
+    Created.HighPart = Data.ftCreationTime.dwHighDateTime;
+    return Good && SUCCEEDED(StringCchPrintfW(Record, Length,
+                                              L"4:982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1:%lu:%I64u:%I64u",
+                                              Data.dwVolumeSerialNumber, Number.QuadPart, Created.QuadPart));
+}
+
 /* A folder of the program that became a link, and a recorded file outside it, belong to the user */
 static void
 Test_Outside(void)
 {
-    static const WCHAR Record[] = L"4:982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1";
-    WCHAR Path[MAX_PATH], Outside[MAX_PATH], Listed[MAX_PATH];
+    WCHAR Path[MAX_PATH], Outside[MAX_PATH], Listed[MAX_PATH], Record[256];
     BOOL Linked;
     HKEY Key;
     APP App;
@@ -599,7 +661,7 @@ Test_Outside(void)
     if (!Linked)
         skip("No link to a folder: %lu\n", GetLastError());
     Key = OpenEntry(App.Name, KEY_READ | KEY_WRITE);
-    ok(Key && AppendText(Key, L"LntGetFiles", Listed) && AppendText(Key, L"LntGetFileRecords", Record),
+    ok(Key && RecordOf(Listed, Record, _countof(Record)) && AppendText(Key, L"LntGetFiles", Listed) && AppendText(Key, L"LntGetFileRecords", Record),
        "The files are not recorded\n");
     if (Key)
         RegCloseKey(Key);
@@ -727,6 +789,7 @@ START_TEST(add)
         CreateDirectoryW(g_Programs, NULL);
         Test_Program();
         Test_Changed();
+    Test_Replaced();
         Test_Interrupted();
         Test_Collision();
         Test_Outside();

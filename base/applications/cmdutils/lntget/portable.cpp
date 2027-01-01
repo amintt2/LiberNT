@@ -13,6 +13,7 @@
 #include "hash.hpp"
 #include "installer.hpp"
 #include "manifest.hpp"
+#include "places.hpp"
 #include "util.hpp"
 
 #include <algorithm>
@@ -203,13 +204,6 @@ Status RemovePackageEntry(const std::wstring &path)
     return Status::Ok();
 }
 
-bool InsidePackage(const std::wstring &path, const std::wstring &directory)
-{
-    return !directory.empty() && path.size() > directory.size() + 1 &&
-           _wcsnicmp(path.c_str(), directory.c_str(), directory.size()) == 0 && path[directory.size()] == L'\\' &&
-           (path + L"\\").find(L"\\..\\", directory.size()) == std::wstring::npos && path.find(L'/') == std::wstring::npos;
-}
-
 /* The user may have put a link in place of a folder of the program: what is behind it is not the program's */
 bool BehindLink(const std::wstring &path, const std::wstring &directory)
 {
@@ -226,7 +220,7 @@ Status RemovePackageEntries(const std::vector<std::wstring> &entries, const std:
 {
     for (const std::wstring &entry : entries)
     {
-        if (!InsidePackage(entry, directory))
+        if (!IsInside(entry, directory))
         {
             TracePortable("ignoring the recorded file " + Utf8FromWide(entry) + " outside " + Utf8FromWide(directory));
             continue;
@@ -242,171 +236,26 @@ Status RemovePackageEntries(const std::vector<std::wstring> &entries, const std:
     return Status::Ok();
 }
 
-void RemoveEmptyFolders(std::vector<std::wstring> folders, const std::wstring &directory)
+Status CannotRemove(const Outcome &outcome)
 {
-    std::sort(folders.begin(), folders.end(),
-              [](const std::wstring &left, const std::wstring &right) { return left.size() > right.size(); });
-    for (const std::wstring &folder : folders)
-    {
-        const DWORD attributes = GetFileAttributesW(folder.c_str());
-        if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-            InsidePackage(folder, directory) && !BehindLink(folder, directory))
-            RemoveDirectoryW(folder.c_str());
-    }
+    return Status::Fail(outcome.error, "cannot remove " + Utf8FromWide(outcome.path) + "; close the application and retry: " +
+                                       WindowsErrorMessage(outcome.error));
 }
 
-/* A null target reads the link, any other one writes it */
-HRESULT UseStartLink(const std::wstring &link, const std::wstring *target, std::wstring &current)
-{
-    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    IShellLinkW *shellLink = nullptr;
-    IPersistFile *file = nullptr;
-    wchar_t path[MAX_PATH]{};
-    HRESULT result = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
-                                      reinterpret_cast<void **>(&shellLink));
-    if (SUCCEEDED(result))
-        result = shellLink->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&file));
-    if (SUCCEEDED(result) && target)
-    {
-        result = shellLink->SetPath(target->c_str());
-        if (SUCCEEDED(result))
-            result = shellLink->SetWorkingDirectory(ParentPath(*target).c_str());
-        if (SUCCEEDED(result))
-            result = file->Save(link.c_str(), TRUE);
-    }
-    else if (SUCCEEDED(result))
-    {
-        result = file->Load(link.c_str(), STGM_READ);
-        if (SUCCEEDED(result))
-            result = shellLink->GetPath(path, ARRAYSIZE(path), nullptr, SLGP_RAWPATH);
-        current = path;
-    }
-    if (file) file->Release();
-    if (shellLink) shellLink->Release();
-    if (SUCCEEDED(initialized)) CoUninitialize();
-    return result;
-}
-
-/* Another target means that the user made it a link of their own */
-Status RemoveStartLink(const ArpEntry &entry)
-{
-    std::wstring target;
-    if (entry.startLink.empty() || entry.files.empty() || !PathExists(entry.startLink))
-        return Status::Ok();
-    if (!InsidePackage(entry.startLink, KnownFolder(CSIDL_PROGRAMS)) ||
-        FAILED(UseStartLink(entry.startLink, nullptr, target)) || _wcsicmp(target.c_str(), entry.files[0].c_str()) != 0)
-    {
-        TracePortable("keeping " + Utf8FromWide(entry.startLink) + ", which does not open this program");
-        return Status::Ok();
-    }
-    if (!DeleteFileW(entry.startLink.c_str()))
-    {
-        const DWORD error = GetLastError();
-        return Status::Fail(error, "cannot remove " + Utf8FromWide(entry.startLink) + ": " + WindowsErrorMessage(error));
-    }
-    return Status::Ok();
-}
-
-Status CannotRemove(const std::wstring &path, DWORD error)
-{
-    return Status::Fail(error, "cannot remove " + Utf8FromWide(path) + "; close the application and retry: " + WindowsErrorMessage(error));
-}
-
-/* One handle for the check and the removal: no other file can take the place of the checked one */
-Status RemoveIfUnchanged(HANDLE file, const std::wstring &path, const std::wstring &record)
-{
-    BY_HANDLE_FILE_INFORMATION information{};
-    std::wstring current;
-    if (!GetFileInformationByHandle(file, &information))
-        return CannotRemove(path, GetLastError());
-    if (information.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
-        return Status::Ok();
-    const Status status = ReadFileRecord(file, current);
-    if (!status) return status;
-    if (current != record)
-    {
-        TracePortable("keeping " + Utf8FromWide(path) + ", which was changed");
-        return Status::Ok();
-    }
-
-    FILE_BASIC_INFO attributes{};
-    const bool readOnly = (information.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0;
-    attributes.FileAttributes = FILE_ATTRIBUTE_NORMAL;
-    if (readOnly && !SetFileInformationByHandle(file, FileBasicInfo, &attributes, sizeof(attributes)))
-        return CannotRemove(path, GetLastError());
-    FILE_DISPOSITION_INFO disposition{};
-    disposition.DeleteFile = TRUE;
-    if (SetFileInformationByHandle(file, FileDispositionInfo, &disposition, sizeof(disposition)))
-        return Status::Ok();
-    const DWORD error = GetLastError();
-    attributes.FileAttributes = information.dwFileAttributes;
-    if (readOnly)
-        SetFileInformationByHandle(file, FileBasicInfo, &attributes, sizeof(attributes));
-    return CannotRemove(path, error);
-}
-
-bool IsAbsent(DWORD error)
-{
-    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
-}
-
-Status RemoveAddedFile(const std::wstring &path, const std::wstring &record)
-{
-    const DWORD attributes = GetFileAttributesW(path.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES)
-    {
-        const DWORD error = GetLastError();
-        return IsAbsent(error) ? Status::Ok() : CannotRemove(path, error);
-    }
-    if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
-    {
-        TracePortable("keeping " + Utf8FromWide(path) + ", which took the place of a file");
-        return Status::Ok();
-    }
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                              FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-    {
-        const DWORD error = GetLastError();
-        return IsAbsent(error) ? Status::Ok() : CannotRemove(path, error);
-    }
-    const Status status = RemoveIfUnchanged(file, path, record);
-    CloseHandle(file);
-    return status;
-}
-
-/* Only files that "lntget add" wrote and that are unchanged go, and only folders that are empty then */
+/* What "lntget add" wrote */
 Status RemoveAddedProgram(const ArpEntry &entry)
 {
-    const DWORD attributes = entry.location.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(entry.location.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES && !entry.location.empty())
-    {
-        const DWORD error = GetLastError();
-        if (!IsAbsent(error))
-            return CannotRemove(entry.location, error);
-    }
-    const bool folder = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
-                        !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
-    const bool recorded = entry.files.size() == entry.fileRecords.size();
-    for (std::size_t index = 0; folder && recorded && index < entry.files.size(); ++index)
-    {
-        if (!InsidePackage(entry.files[index], entry.location) || BehindLink(entry.files[index], entry.location))
-        {
-            TracePortable("keeping the recorded file " + Utf8FromWide(entry.files[index]) + " outside the program");
-            continue;
-        }
-        const Status status = RemoveAddedFile(entry.files[index], entry.fileRecords[index]);
-        if (!status) return status;
-    }
-    const Status status = RemoveStartLink(entry);
-    if (!status) return status;
-    if (folder)
-    {
-        RemoveEmptyFolders(entry.folders, entry.location);
-        RemoveDirectoryW(entry.location.c_str());
-    }
-    if (attributes != INVALID_FILE_ATTRIBUTES && PathExists(entry.location))
-        std::printf("Kept the folder %s: it holds files that were added or changed later.\n", Utf8FromWide(entry.location).c_str());
+    OwnedFiles owned = entry;
+    FilePlaces places;
+    owned.installDirectoryCreated = true;
+    if (!IsInside(owned.startLink, KnownFolder(CSIDL_PROGRAMS)))
+        owned.startLink.clear();
+    const Outcome outcome = RemoveOwned(places, owned);
+    if (!outcome) return CannotRemove(outcome);
+    if (!owned.location.empty() && PathExists(owned.location))
+        std::printf("Kept the folder %s: it holds files that were added or changed later.\n", Utf8FromWide(owned.location).c_str());
+    if (!owned.startLink.empty() && PathExists(owned.startLink))
+        std::printf("Kept the link %s: it was changed.\n", Utf8FromWide(owned.startLink).c_str());
     return Status::Ok();
 }
 
@@ -451,8 +300,22 @@ void AddTrackedEntry(std::vector<std::wstring> &entries, const std::wstring &pat
 
 Status CreateStartLink(const std::wstring &link, const std::wstring &target)
 {
-    std::wstring ignored;
-    const HRESULT result = UseStartLink(link, &target, ignored);
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IShellLinkW *shellLink = nullptr;
+    IPersistFile *file = nullptr;
+    HRESULT result = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
+                                      reinterpret_cast<void **>(&shellLink));
+    if (SUCCEEDED(result))
+        result = shellLink->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&file));
+    if (SUCCEEDED(result))
+        result = shellLink->SetPath(target.c_str());
+    if (SUCCEEDED(result))
+        result = shellLink->SetWorkingDirectory(ParentPath(target).c_str());
+    if (SUCCEEDED(result))
+        result = file->Save(link.c_str(), TRUE);
+    if (file) file->Release();
+    if (shellLink) shellLink->Release();
+    if (SUCCEEDED(initialized)) CoUninitialize();
     return SUCCEEDED(result) ? Status::Ok() :
            Status::Fail(static_cast<DWORD>(result), "cannot create the Start menu link: " + WindowsErrorMessage(static_cast<DWORD>(result)));
 }
@@ -611,21 +474,6 @@ Status InstallPortable(const PackageRecord &package, const InstallerEntry &insta
     return Status::Ok();
 }
 
-Status ReadFileRecord(HANDLE file, std::wstring &record)
-{
-    LARGE_INTEGER size{};
-    uint8_t digest[32]{};
-    if (!GetFileSizeEx(file, &size))
-    {
-        const DWORD error = GetLastError();
-        return Status::Fail(error, "cannot read the size of a file: " + WindowsErrorMessage(error));
-    }
-    const Status status = HashFileSha256(file, digest);
-    if (status)
-        record = DecimalWideString(static_cast<unsigned long long>(size.QuadPart)) + L":" + WideFromUtf8(HexLower(digest, sizeof(digest)));
-    return status;
-}
-
 Status RemoveRegistration(const ArpEntry &entry)
 {
     const std::wstring subKey = std::wstring(ArpUninstallKey) + L"\\" + entry.keyName;
@@ -689,10 +537,10 @@ Status RunPortableSelfTests()
     if (WithExecutableExtension(L"tool") != L"tool.exe" || WithExecutableExtension(L"Tool.EXE") != L"Tool.EXE" ||
         WithExecutableExtension(L"tool-1.2") != L"tool-1.2.exe")
         return Status::Fail(ERROR_ASSERTION_FAILURE, "portable alias extension self-test failed");
-    if (!InsidePackage(L"C:\\P\\pkg\\tool.exe", L"C:\\P\\pkg") || InsidePackage(L"C:\\P\\pkg", L"C:\\P\\pkg") ||
-        InsidePackage(L"C:\\P\\pkg2\\tool.exe", L"C:\\P\\pkg") || InsidePackage(L"C:\\P\\pkg\\..\\x", L"C:\\P\\pkg") || InsidePackage(L"C:\\P\\pkg\\a\\..", L"C:\\P\\pkg") ||
-        !InsidePackage(L"C:\\P\\pkg\\..x", L"C:\\P\\pkg") ||
-        InsidePackage(L"C:\\Users", L""))
+    if (!IsInside(L"C:\\P\\pkg\\tool.exe", L"C:\\P\\pkg") || IsInside(L"C:\\P\\pkg", L"C:\\P\\pkg") ||
+        IsInside(L"C:\\P\\pkg2\\tool.exe", L"C:\\P\\pkg") || IsInside(L"C:\\P\\pkg\\..\\x", L"C:\\P\\pkg") || IsInside(L"C:\\P\\pkg\\a\\..", L"C:\\P\\pkg") ||
+        !IsInside(L"C:\\P\\pkg\\..x", L"C:\\P\\pkg") ||
+        IsInside(L"C:\\Users", L""))
         return Status::Fail(ERROR_ASSERTION_FAILURE, "portable package containment self-test failed");
     if (RelativeNestedPath(".\\bin/tool.exe") != L"bin\\tool.exe" || !RelativeNestedPath("..\\tool.exe").empty() ||
         !RelativeNestedPath("C:\\tool.exe").empty() || SafeAlias(L"..\\x.exe") || !SafeAlias(L"tool.exe"))

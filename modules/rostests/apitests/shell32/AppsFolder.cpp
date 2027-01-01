@@ -763,6 +763,22 @@ HasDropped(PCWSTR Name)
     return TRUE;
 }
 
+/* The registration that the add made under the random name, with the file that it installed */
+static BOOL
+IsInstalled(PCWSTR Name, PCWSTR Folder, PCWSTR File)
+{
+    WCHAR Path[MAX_PATH], Location[MAX_PATH] = L"", Target[MAX_PATH] = L"";
+    DWORD Size = sizeof(Location), TargetSize = sizeof(Target);
+    CStringW Key = CStringW(UNINSTALL_KEY L"LntGetAdd_") + Name;
+    BOOL Good = PathCombineW(Path, Folder, File) &&
+                RegGetValueW(HKEY_CURRENT_USER, Key, L"InstallLocation", RRF_RT_REG_SZ, NULL, Location, &Size) == ERROR_SUCCESS &&
+                RegGetValueW(HKEY_CURRENT_USER, Key, L"TargetFullPath", RRF_RT_REG_SZ, NULL, Target, &TargetSize) == ERROR_SUCCESS &&
+                !lstrcmpiW(Location, Folder) && !lstrcmpiW(Target, Path) && HasFile(Folder, File);
+
+    ok(Good, "%ls was not added as %ls: '%ls', '%ls'\n", Name, Path, Location, Target);
+    return Good;
+}
+
 static void
 DropFile(IDropTarget *Target, PCWSTR Path, DWORD Expected)
 {
@@ -824,9 +840,13 @@ Test_Drop(IShellFolder *Folder)
     PathCombineW(Archive, Source, L"archive.zip");
     PathCombineW(Setup, Source, L"setup.exe");
     PathCombineW(Letter, Installed, L"letter.txt");
-    ok(FixtureFile(Text, "text", 4, 0) && MakeArchive(Archive, ProgramData(TRUE, Bytes), sizeof(Bytes)) &&
-       FixtureFile(Setup, Bytes, sizeof(Bytes), 0) && FixtureFile(Program, ProgramData(FALSE, Bytes), sizeof(Bytes), 0),
-       "No files to drop: %lu\n", GetLastError());
+    if (!FixtureFile(Text, "text", 4, 0) || !MakeArchive(Archive, ProgramData(TRUE, Bytes), sizeof(Bytes)) ||
+        !FixtureFile(Setup, Bytes, sizeof(Bytes), 0) || !FixtureFile(Program, ProgramData(FALSE, Bytes), sizeof(Bytes), 0))
+    {
+        ok(FALSE, "No files to drop: %lu\n", GetLastError());
+        FixtureRemoveFolder(Source);
+        return;
+    }
 
     Reset(IDNO, IDCANCEL, FALSE);
     DropFile(Target, Text, DROPEFFECT_NONE);
@@ -851,20 +871,28 @@ Test_Drop(IShellFolder *Folder)
     ok(g_Questions == 0 && g_Reports == 0, "The program: %u questions, %u messages\n", g_Questions, g_Reports);
     ok(HasFile(Installed, File), "The program was not copied\n");
     ok(HasFile(Source, File), "The original is gone\n");
-    if (HasDropped(Name))
+    if (IsInstalled(Name, Installed, File))
     {
         UninstallDropped(Folder, Name);
         ok(GetFileAttributesW(Installed) == INVALID_FILE_ATTRIBUTES, "The folder of the program is still there\n");
         ok(g_Offers == 0 && g_Reports == 0, "Nothing is left, but %u lists and %u messages came\n", g_Offers, g_Reports);
 
-        Reset(IDNO, IDCANCEL, FALSE);
-        DropFile(Target, Program, DROPEFFECT_COPY);
-        ok(FixtureFile(Letter, "mine", 4, 0), "No document: %lu\n", GetLastError());
-        UninstallDropped(Folder, Name);
-        ok(HasFile(Installed, L"letter.txt") && !HasFile(Installed, File), "The wrong files are gone\n");
-        ok(OfferOf(Installed) >= 0 || (g_Reports == 1 && StrStrIW(g_Report, Installed)),
-           "The user does not learn that %ls is kept\n", Installed);
-        FixtureRemoveFolder(Installed);
+        if (!HasDropped(Name) && GetFileAttributesW(Installed) == INVALID_FILE_ATTRIBUTES)
+        {
+            Reset(IDNO, IDCANCEL, FALSE);
+            DropFile(Target, Program, DROPEFFECT_COPY);
+            if (IsInstalled(Name, Installed, File) && FixtureFile(Letter, "mine", 4, 0))
+            {
+                UninstallDropped(Folder, Name);
+                ok(HasFile(Installed, L"letter.txt") && !HasFile(Installed, File), "The wrong files are gone\n");
+                ok(OfferOf(Installed) >= 0 || (g_Reports == 1 && StrStrIW(g_Report, Installed)),
+                   "The user does not learn that %ls is kept\n", Installed);
+                DeleteFileW(Letter);
+                ok(RemoveDirectoryW(Installed), "More than the document is left: %lu\n", GetLastError());
+            }
+            else
+                ok(FALSE, "No second program with a document: %lu\n", GetLastError());
+        }
     }
     FixtureRemoveFolder(Source);
 }
@@ -929,6 +957,7 @@ START_TEST(AppsFolder)
     PFN_REFERENCE pSetReference;
     char **Arguments;
     int Count = winetest_get_mainargs(&Arguments);
+    BOOL Ended;
     HRESULT hr;
 
     GetModuleFileNameW(NULL, g_Program, _countof(g_Program));
@@ -974,7 +1003,18 @@ START_TEST(AppsFolder)
             Test_NoOffer(Folder);
             Test_Recycle(Folder);
             Test_Shared(Folder);
-            Test_Drop(Folder);
+
+            /* lntget is a process of its own with the settings of the user: this part shares them, under random names */
+            for (UINT i = 0; i < APPS; i++)
+            {
+                if (g_Apps[i].Root == HKEY_CURRENT_USER)
+                    RemoveApp(i);
+            }
+            SetEnvironmentVariableW(USER_VARIABLE, NULL);
+            Ended = FixtureUserEnd(&g_User);
+            ok(Ended, "The settings of the test are left\n");
+            if (Ended)
+                Test_Drop(Folder);
             pSetReference(NULL);
         }
         if (Hook)
