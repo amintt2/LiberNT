@@ -235,7 +235,7 @@ MdnsParse(const UCHAR *Packet, INT Length, PMDNS_MESSAGE Message)
     WCHAR Name[DNS_MAX_NAME_BUFFER_LENGTH];
     PDNS_RECORDW *Tail = &Message->Records, Record;
     INT Offset = sizeof(DNS_HEADER);
-    ULONG Section, i, Count;
+    ULONG Section, i, Count, Kept = 0;
 
     RtlZeroMemory(Message, sizeof(*Message));
     /* RFC 6762 18.3 and 18.11: ignore messages with another opcode or a response code. */
@@ -280,13 +280,14 @@ MdnsParse(const UCHAR *Packet, INT Length, PMDNS_MESSAGE Message)
             if (Offset + DataLength > Length)
                 goto Malformed;
             Record = NULL;
-            if (Class == MDNS_CLASS_IN && Type != DNS_TYPE_OPT)
+            if (Class == MDNS_CLASS_IN && Type != DNS_TYPE_OPT && Kept < MDNS_MAX_RECORDS)
                 Record = ResolverParseRecord(Packet, Length, Name, Type, Ttl, Offset, DataLength);
             if (Record)
             {
                 Record->Flags.S.Section = Section;
                 *Tail = Record;
                 Tail = &Record->pNext;
+                Kept++;
             }
             Offset += DataLength;
         }
