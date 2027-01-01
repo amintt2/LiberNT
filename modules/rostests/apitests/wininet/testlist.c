@@ -13,6 +13,7 @@ extern void func_RequestFragment(void);
 extern void func_StatusCodeSize(void);
 extern void func_UrlCacheSyncTime(void);
 extern void func_WriteUnconnected(void);
+extern void func_WinsockUnload(void);
 const struct test winetest_testlist[] =
 {
     { "HeadCache", func_HeadCache },
@@ -26,5 +27,6 @@ const struct test winetest_testlist[] =
     { "StatusCodeSize", func_StatusCodeSize },
     { "UrlCacheSyncTime", func_UrlCacheSyncTime },
     { "WriteUnconnected", func_WriteUnconnected },
+    { "WinsockUnload", func_WinsockUnload },
     { 0, 0 }
 };

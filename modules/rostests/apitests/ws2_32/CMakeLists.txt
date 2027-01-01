@@ -48,6 +48,7 @@ list(APPEND SOURCE
     nostartup.c
     open_osfhandle.c
     pollable_event.c
+    ProcessExit.c
     recv.c
     SendAfterReset.c
     send.c

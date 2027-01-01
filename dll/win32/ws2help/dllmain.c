@@ -152,7 +152,7 @@ Ws2HelpDllMain(
             if (!LibraryHdl) break;
 
             /* Check if we are cleaning up */
-            if (lpReserved)
+            if (!lpReserved)
             {
                 /* Free the security descriptor */
                 if (pSDPipe) HeapFree(GlobalHeap, 0, pSDPipe);
