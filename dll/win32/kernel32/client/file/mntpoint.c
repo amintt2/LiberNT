@@ -27,10 +27,12 @@ typedef struct _FIND_MOUNT_POINT
     UNICODE_STRING Current;
 } FIND_MOUNT_POINT, *PFIND_MOUNT_POINT;
 
+/* Only an administrator gets write access, and asking for names needs no access at all */
 static HANDLE
-BasepOpenMountManager(VOID)
+BasepOpenMountManager(
+    _In_ DWORD Access)
 {
-    return CreateFileW(MOUNTMGR_DOS_DEVICE_NAME, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+    return CreateFileW(MOUNTMGR_DOS_DEVICE_NAME, Access, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                        OPEN_EXISTING, 0, NULL);
 }
 
@@ -42,7 +44,7 @@ BasepControlMountManager(
     _Out_writes_bytes_opt_(OutputSize) PVOID Output,
     _In_ DWORD OutputSize)
 {
-    HANDLE Manager = BasepOpenMountManager();
+    HANDLE Manager = BasepOpenMountManager(GENERIC_READ | GENERIC_WRITE);
     DWORD Returned;
     BOOL Result;
 
@@ -61,7 +63,7 @@ BasepQueryMountManager(
     _In_ DWORD InputSize)
 {
     DWORD Size = Code == IOCTL_MOUNTMGR_QUERY_POINTS ? sizeof(MOUNTMGR_MOUNT_POINTS) : sizeof(MOUNTMGR_VOLUME_PATHS);
-    HANDLE Manager = BasepOpenMountManager();
+    HANDLE Manager = BasepOpenMountManager(0);
     PVOID Output = NULL;
     DWORD Returned;
     BOOL Result;
