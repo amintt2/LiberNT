@@ -390,18 +390,21 @@ static HRESULT segment_state_play_until(struct segment_state *This, IDirectMusic
     IDirectMusicSegmentState *iface = (IDirectMusicSegmentState *)&This->IDirectMusicSegmentState8_iface;
     struct track_entry *entry;
     HRESULT hr = S_OK;
-    MUSIC_TIME played;
+    MUSIC_TIME played, time_offset;
 
     played = min(end_time - This->start_time, This->end_point - This->start_point);
 
     if (This->track_flags & DMUS_TRACKF_DIRTY)
         This->actual_duration = 0;
 
+    /* tracks add the offset to their own times, and the start point is played at the start time */
+    time_offset = This->start_time - This->start_point;
+
     LIST_FOR_EACH_ENTRY(entry, &This->tracks, struct track_entry, entry)
     {
         if (FAILED(hr = IDirectMusicTrack_Play(entry->track, entry->state_data,
                 This->start_point + This->played, This->start_point + played,
-                This->start_time, track_flags, (IDirectMusicPerformance *)performance,
+                time_offset, track_flags, (IDirectMusicPerformance *)performance,
                 iface, entry->track_id)))
         {
             WARN("Failed to play track %p, hr %#lx\n", entry->track, hr);
