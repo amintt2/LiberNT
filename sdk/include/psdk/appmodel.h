@@ -337,6 +337,21 @@ LONG WINAPI GetCurrentApplicationUserModelId(UINT32 *applicationUserModelIdLengt
 LONG WINAPI ParseApplicationUserModelId(PCWSTR applicationUserModelId, UINT32 *packageFamilyNameLength, PWSTR packageFamilyName, UINT32 *packageRelativeApplicationIdLength, PWSTR packageRelativeApplicationId);
 
 typedef struct PACKAGEDEPENDENCY_CONTEXT__ *PACKAGEDEPENDENCY_CONTEXT;
+typedef struct PACKAGE_VIRTUALIZATION_CONTEXT_HANDLE__ *PACKAGE_VIRTUALIZATION_CONTEXT_HANDLE;
+
+typedef enum PackageInfo3Type
+{
+    PackageInfo3Type_PackageInfoGeneration = 16,
+} PackageInfo3Type;
+
+WINBASEAPI HRESULT WINAPI ActivatePackageVirtualizationContext(PACKAGE_VIRTUALIZATION_CONTEXT_HANDLE context, ULONG_PTR *cookie);
+WINBASEAPI HRESULT WINAPI CreatePackageVirtualizationContext(PCWSTR packageFamilyName, PACKAGE_VIRTUALIZATION_CONTEXT_HANDLE *context);
+WINBASEAPI VOID WINAPI DeactivatePackageVirtualizationContext(ULONG_PTR cookie);
+WINBASEAPI HRESULT WINAPI DuplicatePackageVirtualizationContext(PACKAGE_VIRTUALIZATION_CONTEXT_HANDLE sourceContext, PACKAGE_VIRTUALIZATION_CONTEXT_HANDLE *destContext);
+WINBASEAPI PACKAGE_VIRTUALIZATION_CONTEXT_HANDLE WINAPI GetCurrentPackageVirtualizationContext(void);
+WINBASEAPI HRESULT WINAPI GetProcessesInVirtualizationContext(PCWSTR packageFamilyName, UINT32 *count, HANDLE **processes);
+WINBASEAPI VOID WINAPI ReleasePackageVirtualizationContext(PACKAGE_VIRTUALIZATION_CONTEXT_HANDLE context);
+WINBASEAPI HRESULT WINAPI GetCurrentPackageInfo3(UINT32 flags, PackageInfo3Type packageInfoType, UINT32 *bufferLength, void *buffer, UINT32 *count);
 
 WINBASEAPI HRESULT WINAPI AddPackageDependency(PCWSTR packageDependencyId, INT32 rank, AddPackageDependencyOptions options, PACKAGEDEPENDENCY_CONTEXT *packageDependencyContext, PWSTR *packageFullName);
 WINBASEAPI HRESULT WINAPI AddPackageDependency2(PCWSTR packageDependencyId, INT32 rank, AddPackageDependencyOptions2 options, PACKAGEDEPENDENCY_CONTEXT *packageDependencyContext, PWSTR *packageFullName);
@@ -373,6 +388,7 @@ WINBASEAPI LONG WINAPI OpenPackageInfoByFullNameForUser(PSID userSid, PCWSTR pac
 WINBASEAPI LONG WINAPI PackageFamilyNameFromId(const PACKAGE_ID *packageId, UINT32 *packageFamilyNameLength, PWSTR packageFamilyName);
 WINBASEAPI LONG WINAPI PackageFullNameFromId(const PACKAGE_ID *packageId, UINT32 *packageFullNameLength, PWSTR packageFullName);
 WINBASEAPI LONG WINAPI PackageNameAndPublisherIdFromFamilyName(PCWSTR packageFamilyName, UINT32 *packageNameLength, PWSTR packageName, UINT32 *packagePublisherIdLength, PWSTR packagePublisherId);
+WINBASEAPI HRESULT WINAPI RemovePackageDependency(PACKAGEDEPENDENCY_CONTEXT packageDependencyContext);
 WINBASEAPI HRESULT WINAPI TryCreatePackageDependency(PSID user, PCWSTR packageFamilyName, PACKAGE_VERSION minVersion, PackageDependencyProcessorArchitectures packageDependencyProcessorArchitectures, PackageDependencyLifetimeKind lifetimeKind, PCWSTR lifetimeArtifact, CreatePackageDependencyOptions options, PWSTR *packageDependencyId);
 WINBASEAPI HRESULT WINAPI TryCreatePackageDependency2(PSID user, PCWSTR packageFamilyName, PACKAGE_VERSION minVersion, PackageDependencyProcessorArchitectures packageDependencyProcessorArchitectures, PackageDependencyLifetimeKind lifetimeKind, PCWSTR lifetimeArtifact, CreatePackageDependencyOptions options, const FILETIME *lifetimeExpiration, PWSTR *packageDependencyId);
 WINBASEAPI LONG WINAPI VerifyApplicationUserModelId(PCWSTR applicationUserModelId);

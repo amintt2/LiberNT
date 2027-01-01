@@ -411,6 +411,29 @@ AppxIndexReadStagedPath(
     return Error == ERROR_FILE_NOT_FOUND || Error == ERROR_KEY_DELETED ? ERROR_NOT_FOUND : Error;
 }
 
+/* Tells whether the package was registered from a folder that stayed in the hands of the user */
+LONG
+AppxIndexReadUnpacked(
+    _In_ PCWSTR FullName,
+    _Out_ PBOOL Unpacked)
+{
+    DWORD Value, Type, Size = sizeof(Value);
+    LONG Error;
+    HKEY Key;
+
+    *Unpacked = TRUE;
+    Error = OpenIndexKey(APPX_INDEX_PACKAGES, NULL, FullName, &Key);
+    if (Error != ERROR_SUCCESS)
+        return Error == ERROR_FILE_NOT_FOUND ? ERROR_NOT_FOUND : Error;
+    if (RegQueryValueExW(Key, APPX_VALUE_UNPACKED, NULL, &Type, (PBYTE)&Value, &Size) == ERROR_SUCCESS &&
+        Type == REG_DWORD && Size == sizeof(Value))
+    {
+        *Unpacked = Value != 0;
+    }
+    RegCloseKey(Key);
+    return ERROR_SUCCESS;
+}
+
 LONG
 AppxIndexReadInstallTime(
     _In_ PCWSTR Sid,

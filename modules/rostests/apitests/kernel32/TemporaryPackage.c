@@ -19,7 +19,7 @@ CreateIndexEntry(
     _In_opt_ PCWSTR Folder,
     _In_opt_ PCWSTR Publisher)
 {
-    DWORD Ready = 2, Disposition;
+    DWORD Ready = 2, Unpacked = 0, Disposition;
     HKEY Handle;
     LONG Error;
 
@@ -35,6 +35,9 @@ CreateIndexEntry(
     }
     if (Folder)
         Error = RegSetValueExW(Handle, L"Path", 0, REG_SZ, (PBYTE)Folder, (lstrlenW(Folder) + 1) * sizeof(WCHAR));
+    /* Elevated processes do not use packages that are unpacked or that do not say what they are */
+    if (Folder && !Error)
+        Error = RegSetValueExW(Handle, L"Unpacked", 0, REG_DWORD, (PBYTE)&Unpacked, sizeof(Unpacked));
     if (Publisher && !Error)
     {
         Error = RegSetValueExW(Handle, L"Publisher", 0, REG_SZ, (PBYTE)Publisher,

@@ -24,6 +24,8 @@ extern "C" {
 #define APPX_VALUE_LOGO L"Logo"
 #define APPX_VALUE_MANIFEST_HASH L"ManifestHash"
 #define APPX_VALUE_INSTALL_TIME L"InstallTime"
+/* Zero only for a package whose files no user can change; AppxIndexReadUnpacked takes a missing value as nonzero */
+#define APPX_VALUE_UNPACKED L"Unpacked"
 
 #define APPX_STATE_PENDING 1
 #define APPX_STATE_READY 2
@@ -49,6 +51,7 @@ LONG AppxIndexCurrentUser(_Out_writes_(APPX_INDEX_NAME_SIZE) PWSTR Sid);
 BOOL AppxIndexHasUser(_In_ PCWSTR Sid, _In_ PCWSTR FullName);
 LONG AppxIndexReadString(_In_ PCWSTR FullName, _In_ PCWSTR Value, _Outptr_ PWSTR *Data);
 LONG AppxIndexReadStagedPath(_In_ PCWSTR FullName, _Outptr_ PWSTR *Folder);
+LONG AppxIndexReadUnpacked(_In_ PCWSTR FullName, _Out_ PBOOL Unpacked);
 LONG AppxIndexReadInstallTime(_In_ PCWSTR Sid, _In_ PCWSTR FullName, _Out_ PULONGLONG Time);
 DWORD AppxIndexReadState(_In_ PCWSTR Root, _In_opt_ PCWSTR Sid, _In_ PCWSTR FullName);
 

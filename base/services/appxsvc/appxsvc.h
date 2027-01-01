@@ -46,6 +46,8 @@ typedef struct _APPX_INDEX_ENTRY
     PCWSTR Path;
     const APPX_MANIFEST *Manifest;
     BYTE ManifestHash[APPX_HASH_SIZE];
+    /* The files stay in a folder that the user can change */
+    BOOL Unpacked;
 } APPX_INDEX_ENTRY, *PAPPX_INDEX_ENTRY;
 
 /* manifest.c */

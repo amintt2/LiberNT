@@ -7,6 +7,7 @@
  */
 
 #include "loader.h"
+#include "../PackageGraph.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -339,6 +340,14 @@ BasepLoadLibrary(
     if (!NT_SUCCESS(Status))
         return Status;
     ASSERT(Path != NULL);
+    /* A caller that names its directories gets packages only together with those the program added itself */
+    if ((!(SearchFlags & BASEP_LOAD_SEARCH_FLAGS) ||
+         (SearchFlags & (LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))) &&
+        !PrependPackageGraph(&Path))
+    {
+        RtlReleasePath(Path);
+        return STATUS_NO_MEMORY;
+    }
 
     if (AsResource)
     {

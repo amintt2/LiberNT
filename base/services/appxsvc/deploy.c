@@ -625,6 +625,8 @@ RegisterLocked(
     if (SUCCEEDED(hr))
     {
         CopyMemory(Entry.ManifestHash, Deployment->Hash, sizeof(Entry.ManifestHash));
+        /* A package is always registered from a folder of the caller, and nobody checked who made it */
+        Entry.Unpacked = TRUE;
         GetSystemTimeAsFileTime(&Now);
         Time.LowPart = Now.dwLowDateTime;
         Time.HighPart = Now.dwHighDateTime;
