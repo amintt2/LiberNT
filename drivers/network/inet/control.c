@@ -223,8 +223,10 @@ InetControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             Status = DispTdiGetBestSource(Irp, IrpSp);
             break;
         case IOCTL_IP_RESOLVE_NEIGHBOR:
-        case IOCTL_QUERY_IP_HW_ADDRESS:
             Status = DispTdiQueryIpHwAddress(DeviceObject, Irp, IrpSp);
+            break;
+        case IOCTL_QUERY_IP_HW_ADDRESS:
+            Status = STATUS_NOT_IMPLEMENTED;
             break;
         case IOCTL_ICMP_ECHO_REQUEST:
             if (DeviceObject != IP6DeviceObject)
