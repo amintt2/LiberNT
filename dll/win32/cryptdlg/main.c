@@ -137,8 +137,13 @@ static BOOL CRYPTDLG_CheckOnlineCRL(void)
 static BOOL CRYPTDLG_IsCertAllowed(PCCERT_CONTEXT pCert)
 {
     BOOL ret;
+#ifdef __LIBERNT__
+    BYTE hash[64];
+    DWORD size = sizeof(hash), error = TRUST_E_SYSTEM_ERROR;
+#else
     BYTE hash[20];
     DWORD size = sizeof(hash);
+#endif
 
     if ((ret = CertGetCertificateContextProperty(pCert,
      CERT_SIGNATURE_HASH_PROP_ID, hash, &size)))
@@ -148,17 +153,30 @@ static BOOL CRYPTDLG_IsCertAllowed(PCCERT_CONTEXT pCert)
 
         if (disallowed)
         {
+#ifdef __LIBERNT__
+            CRYPT_HASH_BLOB blob = { size, hash };
+            PCCERT_CONTEXT found = CertFindCertificateInStore(disallowed,
+             X509_ASN_ENCODING, 0, CERT_FIND_SIGNATURE_HASH, &blob, NULL);
+#else
             PCCERT_CONTEXT found = CertFindCertificateInStore(disallowed,
              X509_ASN_ENCODING, 0, CERT_FIND_SIGNATURE_HASH, hash, NULL);
+#endif
 
             if (found)
             {
                 ret = FALSE;
+#ifdef __LIBERNT__
+                error = TRUST_E_EXPLICIT_DISTRUST;
+#endif
                 CertFreeCertificateContext(found);
             }
             CertCloseStore(disallowed, 0);
         }
     }
+#ifdef __LIBERNT__
+    if (!ret)
+        SetLastError(error);
+#endif
     return ret;
 }
 
@@ -241,9 +259,29 @@ static CERT_VERIFY_CERTIFICATE_TRUST *CRYPTDLG_GetVerifyData(
     return pCert;
 }
 
+#ifdef __LIBERNT__
+static DWORD CRYPTDLG_CheckBasePolicy(PCCERT_CHAIN_CONTEXT chain, DWORD trustFlags)
+{
+    CERT_CHAIN_POLICY_PARA para = { sizeof(para) };
+    CERT_CHAIN_POLICY_STATUS status = { sizeof(status) };
+
+    if (trustFlags & CERT_TRUST_PERMIT_MISSING_CRLS)
+        para.dwFlags = CERT_CHAIN_POLICY_IGNORE_ALL_REV_UNKNOWN_FLAGS;
+    if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_BASE, chain, &para, &status))
+        return TRUST_E_SYSTEM_ERROR;
+    return status.dwError;
+}
+
+/* A NULL engine is the one of the current user, it must not replace an engine that cannot be made */
+static BOOL CRYPTDLG_MakeEngine(CERT_VERIFY_CERTIFICATE_TRUST *cert, HCERTCHAINENGINE *result)
+#else
 static HCERTCHAINENGINE CRYPTDLG_MakeEngine(CERT_VERIFY_CERTIFICATE_TRUST *cert)
+#endif
 {
     HCERTCHAINENGINE engine = NULL;
+#ifdef __LIBERNT__
+    BOOL ret = TRUE;
+#endif
     HCERTSTORE root = NULL, trust = NULL;
     DWORD i;
 
@@ -278,11 +316,20 @@ static HCERTCHAINENGINE CRYPTDLG_MakeEngine(CERT_VERIFY_CERTIFICATE_TRUST *cert)
         config.cAdditionalStore = cert->cStores;
         config.rghAdditionalStore = cert->rghstoreCAs;
         config.hRestrictedRoot = root;
+#ifdef __LIBERNT__
+        ret = CertCreateCertificateChainEngine(&config, &engine);
+#else
         CertCreateCertificateChainEngine(&config, &engine);
+#endif
         CertCloseStore(root, 0);
         CertCloseStore(trust, 0);
     }
+#ifdef __LIBERNT__
+    *result = engine;
+    return ret;
+#else
     return engine;
+#endif
 }
 
 /***********************************************************************
@@ -303,16 +350,30 @@ HRESULT WINAPI CertTrustFinalPolicy(CRYPT_PROVIDER_DATA *data)
     {
         DWORD flags = 0;
         CERT_CHAIN_PARA chainPara;
+#ifdef __LIBERNT__
+        HCERTCHAINENGINE engine = NULL;
+#else
         HCERTCHAINENGINE engine;
+#endif
 
         memset(&chainPara, 0, sizeof(chainPara));
         chainPara.cbSize = sizeof(chainPara);
         if (CRYPTDLG_CheckOnlineCRL())
             flags |= CERT_CHAIN_REVOCATION_CHECK_END_CERT;
+#ifdef __LIBERNT__
+        GetSystemTimeAsFileTime(&data->sftSystemTime);
+        ret = CRYPTDLG_IsCertAllowed(pCert->pccert);
+        if (!ret)
+            err = GetLastError();
+        else if (!(ret = CRYPTDLG_MakeEngine(pCert, &engine)))
+            err = TRUST_E_SYSTEM_ERROR;
+        else
+#else
         engine = CRYPTDLG_MakeEngine(pCert);
         GetSystemTimeAsFileTime(&data->sftSystemTime);
         ret = CRYPTDLG_IsCertAllowed(pCert->pccert);
         if (ret)
+#endif
         {
             PCCERT_CHAIN_CONTEXT chain;
 
@@ -328,12 +389,17 @@ HRESULT WINAPI CertTrustFinalPolicy(CRYPT_PROVIDER_DATA *data)
                 }
                 else if ((ret = CRYPTDLG_CopyChain(data, chain)))
                 {
+#ifdef __LIBERNT__
+                    err = CRYPTDLG_CheckBasePolicy(chain, pCert->dwFlags);
+                    ret = !err;
+#else
                     if (CertVerifyTimeValidity(&data->sftSystemTime,
                      pCert->pccert->pCertInfo))
                     {
                         ret = FALSE;
                         err = CERT_E_EXPIRED;
                     }
+#endif
                 }
                 else
                     err = TRUST_E_SYSTEM_ERROR;
