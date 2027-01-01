@@ -2991,13 +2991,32 @@ NdisIDeviceIoControl(
   switch (ControlCode)
   {
     case IOCTL_NDIS_QUERY_GLOBAL_STATS:
+    {
+      PVOID OutBuffer = NULL;
+      ULONG OutLength = 0;
+
+      if (Irp->AssociatedIrp.SystemBuffer == NULL || Stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(NDIS_OID))
+        break;
+
+      if (Irp->MdlAddress != NULL)
+      {
+        OutBuffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+        if (OutBuffer == NULL)
+        {
+          Status = STATUS_INSUFFICIENT_RESOURCES;
+          break;
+        }
+        OutLength = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+      }
+
       Status = MiniQueryInformation(Adapter,
                                     *(PNDIS_OID)Irp->AssociatedIrp.SystemBuffer,
-                                    Stack->Parameters.DeviceIoControl.OutputBufferLength,
-                                    MmGetSystemAddressForMdl(Irp->MdlAddress),
+                                    OutLength,
+                                    OutBuffer,
                                     &Written);
       Irp->IoStatus.Information = Written;
       break;
+    }
 
     case IOCTL_NDIS_RESERVED7:
       NDIS_DbgPrint(MIN_TRACE, ("NdisIDeviceIoControl: IOCTL_NDIS_RESERVED7 UNIMPLEMENTED (CORE-13831)\n"));

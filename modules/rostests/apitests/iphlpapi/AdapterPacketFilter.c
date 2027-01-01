@@ -45,7 +45,7 @@ START_TEST(AdapterPacketFilter)
         CHAR Path[MAX_ADAPTER_NAME_LENGTH + 32];
         NDIS_OID Oid = OID_GEN_CURRENT_PACKET_FILTER;
         ULONG Filter = 0;
-        DWORD Returned = 0;
+        DWORD Returned = 0, Length;
         HANDLE Device;
         BOOL Result;
 
@@ -73,6 +73,15 @@ START_TEST(AdapterPacketFilter)
                Adapter->AdapterName, Filter);
             Tested++;
         }
+
+        for (Length = 0; Length < sizeof(Oid); Length++)
+        {
+            Result = DeviceIoControl(Device, IOCTL_NDIS_QUERY_GLOBAL_STATS, Length ? &Oid : NULL, Length,
+                                     &Filter, sizeof(Filter), &Returned, NULL);
+            ok(!Result, "%s: a query with %lu bytes of an OID succeeded\n", Adapter->AdapterName, Length);
+        }
+        Result = DeviceIoControl(Device, IOCTL_NDIS_QUERY_GLOBAL_STATS, &Oid, sizeof(Oid), NULL, 0, &Returned, NULL);
+        ok(!Result, "%s: a query without an output buffer succeeded\n", Adapter->AdapterName);
         CloseHandle(Device);
     }
 
