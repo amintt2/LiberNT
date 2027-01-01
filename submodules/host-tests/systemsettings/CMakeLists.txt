@@ -3,6 +3,8 @@
 # PURPOSE:     Settings UI host regression tests
 # COPYRIGHT:   Copyright 2026 LiberNT
 
+enable_language(CXX)
+
 add_executable(systemsettings_refresh_gate test.c)
 target_include_directories(systemsettings_refresh_gate PRIVATE ${LIBERNT_HOST_SOURCE_ROOT})
 target_compile_options(systemsettings_refresh_gate PRIVATE -Wall -Wextra -Werror)

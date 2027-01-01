@@ -5,6 +5,11 @@
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
+/* The target build replaces them with macros, which the C library of the host cannot declare */
+#undef fmin
+#undef fmax
+#undef fminf
+#undef fmaxf
 #define WIN32_LEAN_AND_MEAN
 #define WINE_NO_TRACE_MSGS
 #include "dll/win32/gdiplus/image.c"

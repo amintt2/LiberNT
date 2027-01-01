@@ -413,25 +413,25 @@ static void TestDebugInfo(void)
     unsigned int i;
 
     for (i = 0; i < 200; i++)
-        CHECK(RtlInitializeCriticalSectionEx(&Locks[i], 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO) == STATUS_SUCCESS);
-    CHECK(__atomic_load_n(&HeapBlocks, __ATOMIC_RELAXED) == Before + 200 - 64);
+        HOST_CHECK(RtlInitializeCriticalSectionEx(&Locks[i], 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO) == STATUS_SUCCESS);
+    HOST_CHECK(__atomic_load_n(&HeapBlocks, __ATOMIC_RELAXED) == Before + 200 - 64);
 
-    CHECK(RtlInitializeCriticalSection(&Lock) == STATUS_SUCCESS);
+    HOST_CHECK(RtlInitializeCriticalSection(&Lock) == STATUS_SUCCESS);
     Static.CriticalSection = &Lock;
     Static.ProcessLocksList.Flink = Static.ProcessLocksList.Blink = &Foreign;
     Lock.DebugInfo = &Static;
-    CHECK(RtlDeleteCriticalSection(&Lock) == STATUS_SUCCESS);
-    CHECK(Foreign.Flink == &Static.ProcessLocksList && Static.CriticalSection == &Lock);
+    HOST_CHECK(RtlDeleteCriticalSection(&Lock) == STATUS_SUCCESS);
+    HOST_CHECK(Foreign.Flink == &Static.ProcessLocksList && Static.CriticalSection == &Lock);
 
     Copy = Locks[199];
-    CHECK(RtlDeleteCriticalSection(&Copy) == STATUS_SUCCESS);
-    CHECK(__atomic_load_n(&HeapBlocks, __ATOMIC_RELAXED) == Before + 200 - 64);
+    HOST_CHECK(RtlDeleteCriticalSection(&Copy) == STATUS_SUCCESS);
+    HOST_CHECK(__atomic_load_n(&HeapBlocks, __ATOMIC_RELAXED) == Before + 200 - 64);
 
     for (i = 0; i < 200; i += 2)
-        CHECK(RtlDeleteCriticalSection(&Locks[i]) == STATUS_SUCCESS);
+        HOST_CHECK(RtlDeleteCriticalSection(&Locks[i]) == STATUS_SUCCESS);
     for (i = 1; i < 200; i += 2)
-        CHECK(RtlDeleteCriticalSection(&Locks[i]) == STATUS_SUCCESS);
-    CHECK(__atomic_load_n(&HeapBlocks, __ATOMIC_RELAXED) == Before);
+        HOST_CHECK(RtlDeleteCriticalSection(&Locks[i]) == STATUS_SUCCESS);
+    HOST_CHECK(__atomic_load_n(&HeapBlocks, __ATOMIC_RELAXED) == Before);
 }
 
 int main(int argc, char **argv)
@@ -445,6 +445,7 @@ int main(int argc, char **argv)
     double Seconds = argc > 1 ? atof(argv[1]) : 0.3;
 
     Peb.NumberOfProcessors = (ULONG)sysconf(_SC_NPROCESSORS_ONLN);
+    SharedUserData->CyclesPerYield = 64;
     Peb.OSMajorVersion = 10;
     RtlpTimeoutDisable = TRUE;
     for (ULONG Index = 0; Index < CS_MAX_THREAD_IDS; Index++)

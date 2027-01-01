@@ -3,6 +3,8 @@
 # PURPOSE:     Exercise the bounded command runner with controlled child outcomes
 # COPYRIGHT:   Copyright 2026 LiberNT
 
+enable_language(CXX)
+
 set(apitests "${LIBERNT_HOST_SOURCE_ROOT}/modules/rostests/apitests")
 host_c_test(NAME cmdutils.capture SOURCE capture.c INCLUDES "${apitests}/include")
 host_c_test(NAME cmdutils.comp_fixture SOURCE comp_fixture.c INCLUDES "${apitests}/include" SOURCES "${apitests}/cmdutils/run.c")

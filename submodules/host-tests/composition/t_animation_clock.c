@@ -36,7 +36,7 @@ ATOM AtomDwmAnimationScale, AtomDwmBackdropColor, AtomDwmBackdropColorization, A
      AtomDwmCaptionColor, AtomDwmCaptionMaximize, AtomDwmCaptionMinimize, AtomDwmCaptionRow, AtomDwmCaptionState,
      AtomDwmCloseTransition, AtomDwmCloseTransitionCurve, AtomDwmCloseTransitionProgress, AtomDwmCompositionHold,
      AtomDwmContentBackdrop, AtomDwmCornerPreference, AtomDwmCornerRadius, AtomDwmDarkMode, AtomDwmDirectPresent,
-     AtomDwmFrameAlpha, AtomDwmGlassClip, AtomDwmMicaEffect, AtomDwmNcRenderingPolicy, AtomDwmNcRtlLayout,
+     AtomDwmFrameAlpha, AtomDwmGlassClip, AtomDwmMicaEffect, AtomDwmNcRenderingPolicy, AtomDwmNcRtlLayout, AtomDwmNonClientOptions,
      AtomDwmOpaqueFramePaint, AtomDwmOpenTransition, AtomDwmOpenTransitionCurve, AtomDwmResizeOnlyFrame,
      AtomDwmSheetOfGlass, AtomDwmShellHold, AtomDwmSystemBackdropType, AtomDwmTextColor, AtomDwmThemedFrame,
      AtomDwmUxthemeBackdropType, AtomDwmWallpaperDim;
