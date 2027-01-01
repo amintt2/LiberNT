@@ -157,6 +157,7 @@ static UINT CountHeapBlocks(void)
 typedef enum _REMOVE_TIME
 {
     RemoveBefore,
+    RemoveAfterRestore,
     RemoveInSubclass,
     RemoveInUpper
 } REMOVE_TIME;
@@ -190,7 +191,10 @@ static void TestDestroy(REMOVE_TIME Time)
         if (!Window || !SetWindowSubclass(Window, DestroySubclassProc, 1, Time))
             break;
         BelowUpper = (WNDPROC)SetWindowLongPtrW(Window, GWLP_WNDPROC, (LONG_PTR)(Time == RemoveInUpper ? RemovingUpperProc : UpperProc));
-        if (Time == RemoveBefore)
+        /* A procedure that never calls the one that it replaced */
+        if (Time == RemoveAfterRestore)
+            SetWindowLongPtrW(Window, GWLP_WNDPROC, (LONG_PTR)WindowProc);
+        if (Time == RemoveBefore || Time == RemoveAfterRestore)
             RemoveWindowSubclass(Window, DestroySubclassProc, 1);
         DestroyWindow(Window);
     }
@@ -217,6 +221,7 @@ START_TEST(WindowSubclass)
     TestSecondSubclass(FALSE);
     TestSecondSubclass(TRUE);
     TestDestroy(RemoveBefore);
+    TestDestroy(RemoveAfterRestore);
     TestDestroy(RemoveInSubclass);
     TestDestroy(RemoveInUpper);
 
