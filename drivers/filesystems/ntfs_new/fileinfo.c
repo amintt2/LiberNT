@@ -1794,12 +1794,64 @@ NtfsCaptureNotifyName(_In_ PVolumeContextBlock VolCB,
     return Status;
 }
 
+NTKERNELAPI
+VOID
+NTAPI
+LntNotifyReportDetailedChange(_In_ PNOTIFY_SYNC NotifySync,
+                              _In_ PLIST_ENTRY NotifyList,
+                              _In_ PSTRING FullTargetName,
+                              _In_ USHORT TargetNameOffset,
+                              _In_ ULONG FilterMatch,
+                              _In_ ULONG Action,
+                              _In_opt_ PFILE_NOTIFY_EXTENDED_INFORMATION Details);
+
+/* A removed file is asked before it goes. Without a file ID there is nothing to tell */
+VOID
+NtfsQueryNotifyDetails(_In_ PVolumeContextBlock VolCB,
+                       _In_ PFileContextBlock FileCB,
+                       _Out_ PFILE_NOTIFY_EXTENDED_INFORMATION Details)
+{
+    FILE_NETWORK_OPEN_INFORMATION Network;
+    FILE_EA_INFORMATION Ea;
+    ULONG Length = sizeof(Network);
+    NTSTATUS Status;
+
+    RtlZeroMemory(Details, sizeof(*Details));
+    if (!VolCB->NotifyDetails || !FileCB->FileRec)
+        return;
+
+    Status = GetFileNetworkOpenInformation(FileCB, &Network, &Length);
+    if (!NT_SUCCESS(Status))
+        return;
+    Details->CreationTime = Network.CreationTime;
+    Details->LastModificationTime = Network.LastWriteTime;
+    Details->LastChangeTime = Network.ChangeTime;
+    Details->LastAccessTime = Network.LastAccessTime;
+    Details->AllocatedLength = Network.AllocationSize;
+    Details->FileSize = Network.EndOfFile;
+    Details->FileAttributes = Network.FileAttributes;
+    if (Network.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+    {
+        Status = GetFileReparseTag(FileCB, Network.FileAttributes, &Details->ReparsePointTag);
+    }
+    else
+    {
+        Length = sizeof(Ea);
+        Status = GetFileEaInformation(FileCB, &Ea, &Length);
+        if (NT_SUCCESS(Status))
+            Details->EaSize = Ea.EaSize;
+    }
+    if (NT_SUCCESS(Status))
+        Details->FileId.QuadPart = NtfsFileRecordGetReference(FileCB->FileRec);
+}
+
 VOID
 NtfsReportNameChange(_In_ PVolumeContextBlock VolCB,
                      _In_ ULONGLONG ParentReference,
                      _In_ PCUNICODE_STRING LeafName,
                      _In_ ULONG FilterMatch,
-                     _In_ ULONG Action)
+                     _In_ ULONG Action,
+                     _Inout_ PFILE_NOTIFY_EXTENDED_INFORMATION Details)
 {
     ULONG Capacity = MAXUSHORT / sizeof(WCHAR) - 1;
     ULONG Length = 0;
@@ -1830,15 +1882,14 @@ NtfsReportNameChange(_In_ PVolumeContextBlock VolCB,
         FullName.Buffer = Buffer;
         FullName.Length = (USHORT)(Length * sizeof(WCHAR) + LeafName->Length);
         FullName.MaximumLength = FullName.Length;
-        FsRtlNotifyFullReportChange(VolCB->NotifySync,
-                                    &VolCB->NotifyList,
-                                    (PSTRING)&FullName,
-                                    (USHORT)(Length * sizeof(WCHAR)),
-                                    NULL,
-                                    NULL,
-                                    FilterMatch,
-                                    Action,
-                                    NULL);
+        Details->ParentFileId.QuadPart = ParentReference;
+        LntNotifyReportDetailedChange(VolCB->NotifySync,
+                                      &VolCB->NotifyList,
+                                      (PSTRING)&FullName,
+                                      (USHORT)(Length * sizeof(WCHAR)),
+                                      FilterMatch,
+                                      Action,
+                                      Details->FileId.QuadPart ? Details : NULL);
     }
     NtfsReleaseMetadata(VolCB);
     KeLeaveCriticalRegion();
@@ -1849,8 +1900,10 @@ VOID
 NtfsReportFileChange(_In_ PVolumeContextBlock VolCB,
                      _In_ PFileContextBlock FileCB,
                      _In_ ULONG FilterMatch,
-                     _In_ ULONG Action)
+                     _In_ ULONG Action,
+                     _In_opt_ PFILE_NOTIFY_EXTENDED_INFORMATION Removed)
 {
+    FILE_NOTIFY_EXTENDED_INFORMATION Details;
     PNTFS_NATIVE_LCB Lcb;
 
     if (!VolCB->NotifySync || IsListEmpty(&VolCB->NotifyList))
@@ -1860,11 +1913,14 @@ NtfsReportFileChange(_In_ PVolumeContextBlock VolCB,
     Lcb = FileCB->NativeCcb.Lcb;
     if (Lcb)
     {
+        if (!Removed)
+            NtfsQueryNotifyDetails(VolCB, FileCB, &Details);
         NtfsReportNameChange(VolCB,
                              CONTAINING_RECORD(Lcb->ParentScb, StreamContextBlock, NativeScb)->FileReference,
                              &Lcb->FileName,
                              FilterMatch,
-                             Action);
+                             Action,
+                             Removed ? Removed : &Details);
     }
     NtfsReleaseMetadata(VolCB);
     KeLeaveCriticalRegion();
@@ -2382,6 +2438,7 @@ NtfsSetRenameInformation(_In_ PVolumeContextBlock VolCB,
     BOOLEAN RecordDeleted = FALSE;
     BOOLEAN IsDirectory;
     BOOLEAN SameParent = FALSE;
+    FILE_NOTIFY_EXTENDED_INFORMATION NotifyDetails;
     ULONG NameFilter;
     ULONG RenameFlags;
 
@@ -2678,11 +2735,13 @@ NtfsSetRenameInformation(_In_ PVolumeContextBlock VolCB,
     if (Lcb)
     {
         SameParent = Lcb->ParentScb == &NewParent->NativeScb;
+        NtfsQueryNotifyDetails(VolCB, FileCB, &NotifyDetails);
         NtfsReportNameChange(VolCB,
                              CONTAINING_RECORD(Lcb->ParentScb, StreamContextBlock, NativeScb)->FileReference,
                              &Lcb->FileName,
                              NameFilter,
-                             SameParent ? FILE_ACTION_RENAMED_OLD_NAME : FILE_ACTION_REMOVED);
+                             SameParent ? FILE_ACTION_RENAMED_OLD_NAME : FILE_ACTION_REMOVED,
+                             &NotifyDetails);
     }
 
     if (IsDirectory)
@@ -2726,7 +2785,8 @@ NtfsSetRenameInformation(_In_ PVolumeContextBlock VolCB,
                              CONTAINING_RECORD(Lcb->ParentScb, StreamContextBlock, NativeScb)->FileReference,
                              &Lcb->FileName,
                              NameFilter,
-                             SameParent ? FILE_ACTION_RENAMED_NEW_NAME : FILE_ACTION_ADDED);
+                             SameParent ? FILE_ACTION_RENAMED_NEW_NAME : FILE_ACTION_ADDED,
+                             &NotifyDetails);
     }
     if (IsDirectory && FileCB->StreamCB)
     {
@@ -4297,9 +4357,17 @@ DirectoryDone:
 
     else
     {
-        if (IrpSp->MinorFunction == IRP_MN_NOTIFY_CHANGE_DIRECTORY)
+        if (IrpSp->MinorFunction == IRP_MN_NOTIFY_CHANGE_DIRECTORY ||
+            IrpSp->MinorFunction == IRP_MN_NOTIFY_CHANGE_DIRECTORY_EX)
         {
-            if (!FileCB || !FileCB->FileDir || !FileCB->StreamCB || !VolCB->NotifySync)
+            if (IrpSp->MinorFunction == IRP_MN_NOTIFY_CHANGE_DIRECTORY_EX &&
+                (IrpSp->Parameters.NotifyDirectoryEx.DirectoryNotifyInformationClass < DirectoryNotifyInformation ||
+                 IrpSp->Parameters.NotifyDirectoryEx.DirectoryNotifyInformationClass >=
+                     DirectoryNotifyMaximumInformation))
+            {
+                Status = STATUS_INVALID_PARAMETER;
+            }
+            else if (!FileCB || !FileCB->FileDir || !FileCB->StreamCB || !VolCB->NotifySync)
             {
                 Status = STATUS_INVALID_PARAMETER;
             }
@@ -4313,6 +4381,8 @@ DirectoryDone:
                     Status = FileCB->NotifyName.Buffer ? STATUS_SUCCESS : NtfsCaptureNotifyName(VolCB, FileCB);
                 if (NT_SUCCESS(Status))
                 {
+                    if (IrpSp->MinorFunction == IRP_MN_NOTIFY_CHANGE_DIRECTORY_EX)
+                        VolCB->NotifyDetails = TRUE;
                     FsRtlNotifyFullChangeDirectory(
                         VolCB->NotifySync,
                         &VolCB->NotifyList,

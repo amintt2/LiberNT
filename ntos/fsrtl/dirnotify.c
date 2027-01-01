@@ -41,6 +41,7 @@ typedef struct _NOTIFY_CHANGE
     PFILTER_REPORT_CHANGE FilterCallback;
     USHORT Flags;
     UCHAR CharacterSize;
+    DIRECTORY_NOTIFY_INFORMATION_CLASS InformationClass;
     ULONG CompletionFilter;
     PVOID AllocatedBuffer;
     PVOID Buffer;
@@ -93,6 +94,18 @@ FsRtlNotifyReleaseFastMutex(
 
     Sync->OwningThread = 0;
     ExReleaseFastMutex(&Sync->FastMutex);
+}
+
+static
+DIRECTORY_NOTIFY_INFORMATION_CLASS
+FsRtlpIrpClass(
+    _In_ PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+
+    if (Stack->MinorFunction != IRP_MN_NOTIFY_CHANGE_DIRECTORY_EX) return DirectoryNotifyInformation;
+
+    return Stack->Parameters.NotifyDirectoryEx.DirectoryNotifyInformationClass;
 }
 
 static
@@ -391,9 +404,18 @@ FsRtlpCopyName(
     return Copy;
 }
 
+C_ASSERT(FIELD_OFFSET(FILE_NOTIFY_FULL_INFORMATION, FileName) ==
+         FIELD_OFFSET(FILE_NOTIFY_EXTENDED_INFORMATION, FileName));
+C_ASSERT(FIELD_OFFSET(FILE_NOTIFY_FULL_INFORMATION, FileNameLength) ==
+         FIELD_OFFSET(FILE_NOTIFY_EXTENDED_INFORMATION, FileNameLength));
+C_ASSERT(FIELD_OFFSET(FILE_NOTIFY_FULL_INFORMATION, ParentFileId) ==
+         FIELD_OFFSET(FILE_NOTIFY_EXTENDED_INFORMATION, ParentFileId));
+
 static
 BOOLEAN
 FsRtlNotifyUpdateBuffer(
+    _In_ DIRECTORY_NOTIFY_INFORMATION_CLASS InformationClass,
+    _In_opt_ PFILE_NOTIFY_EXTENDED_INFORMATION Details,
     _In_ PVOID Buffer,
     _In_ ULONG BufferLength,
     _Inout_ PULONG DataLength,
@@ -404,14 +426,21 @@ FsRtlNotifyUpdateBuffer(
     _In_reads_bytes_opt_(StreamBytes) PVOID StreamName,
     _In_ ULONG StreamBytes)
 {
+    BOOLEAN Plain = (InformationClass == DirectoryNotifyInformation);
     PFILE_NOTIFY_INFORMATION Information;
+    PFILE_NOTIFY_EXTENDED_INFORMATION Extended;
+    PFILE_NOTIFY_FULL_INFORMATION Full;
     ULONG Separator = (StreamBytes != 0) ? sizeof(WCHAR) : 0;
     ULONG TotalName = NameBytes + Separator + StreamBytes;
-    ULONG Size = FIELD_OFFSET(FILE_NOTIFY_INFORMATION, FileName) + TotalName;
-    ULONG Offset = (*DataLength != 0) ? ALIGN_UP_BY(*DataLength, sizeof(ULONG)) : 0;
+    ULONG Size = TotalName + (Plain ? FIELD_OFFSET(FILE_NOTIFY_INFORMATION, FileName)
+                                    : FIELD_OFFSET(FILE_NOTIFY_EXTENDED_INFORMATION, FileName));
+    ULONG Alignment = Plain ? sizeof(ULONG) : sizeof(LONGLONG);
+    ULONG Offset = (*DataLength != 0) ? ALIGN_UP_BY(*DataLength, Alignment) : 0;
     PUCHAR Target;
 
     if (Offset + Size > BufferLength) return FALSE;
+    if (!Plain && (Details == NULL)) return FALSE;
+    if ((InformationClass == DirectoryNotifyFullInformation) && (TotalName > MAXUSHORT)) return FALSE;
 
     if (*DataLength != 0)
     {
@@ -421,12 +450,33 @@ FsRtlNotifyUpdateBuffer(
 
     *LastEntry = Offset;
 
+    /* Every class starts with the offset of the next entry and the action */
     Information = (PFILE_NOTIFY_INFORMATION)((PUCHAR)Buffer + Offset);
+    if (Plain)
+    {
+        Information->FileNameLength = TotalName;
+        Target = (PUCHAR)Information->FileName;
+    }
+    else
+    {
+        Extended = (PFILE_NOTIFY_EXTENDED_INFORMATION)Information;
+        RtlCopyMemory(Extended, Details, FIELD_OFFSET(FILE_NOTIFY_EXTENDED_INFORMATION, FileNameLength));
+        if (InformationClass == DirectoryNotifyFullInformation)
+        {
+            Full = (PFILE_NOTIFY_FULL_INFORMATION)Information;
+            Full->FileNameLength = (USHORT)TotalName;
+            Full->FileNameFlags = FILE_NAME_FLAGS_UNSPECIFIED;
+            Full->Reserved = 0;
+        }
+        else
+        {
+            Extended->FileNameLength = TotalName;
+        }
+        Target = (PUCHAR)Extended->FileName;
+    }
     Information->NextEntryOffset = 0;
     Information->Action = Action;
-    Information->FileNameLength = TotalName;
 
-    Target = (PUCHAR)Information->FileName;
     RtlCopyMemory(Target, Name, NameBytes);
     Target += NameBytes;
 
@@ -577,6 +627,7 @@ FsRtlpCompleteWithBuffered(
 
         if (!FlagOn(Notify->Flags, NOTIFY_IMMEDIATELY) &&
             (Buffer != NULL) &&
+            (FsRtlpIrpClass(Irp) == Notify->InformationClass) &&
             (Length >= Notify->DataLength))
         {
             RtlCopyMemory(Buffer, Notify->Buffer, Notify->DataLength);
@@ -601,6 +652,7 @@ FsRtlpReportToNotify(
     _In_ ULONG RelativeOffset,
     _In_opt_ PSTRING StreamName,
     _In_ ULONG Action,
+    _In_opt_ PFILE_NOTIFY_EXTENDED_INFORMATION Details,
     _Inout_ PLIST_ENTRY Completed)
 {
     PVOID Name = &FullTargetName->Buffer[RelativeOffset];
@@ -637,7 +689,9 @@ FsRtlpReportToNotify(
 
         if ((Buffer != NULL) &&
             (Notify->BufferLength != 0) &&
-            FsRtlNotifyUpdateBuffer(Buffer,
+            FsRtlNotifyUpdateBuffer(FsRtlpIrpClass(Irp),
+                                    Details,
+                                    Buffer,
                                     Length,
                                     &DataLength,
                                     &LastEntry,
@@ -678,7 +732,9 @@ FsRtlpReportToNotify(
         }
 
         if ((Notify->Buffer == NULL) ||
-            !FsRtlNotifyUpdateBuffer(Notify->Buffer,
+            !FsRtlNotifyUpdateBuffer(Notify->InformationClass,
+                                     Details,
+                                     Notify->Buffer,
                                      Notify->ThisBufferLength,
                                      &Notify->DataLength,
                                      &Notify->LastEntry,
@@ -808,6 +864,7 @@ FsRtlNotifyFilterChangeDirectory(
     PIO_STACK_LOCATION Stack;
     PNOTIFY_CHANGE Notify;
     LIST_ENTRY Collected;
+    DIRECTORY_NOTIFY_INFORMATION_CLASS InformationClass;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG Information = 0;
     PIRP Complete = NULL;
@@ -847,6 +904,7 @@ FsRtlNotifyFilterChangeDirectory(
     }
 
     Stack = IoGetCurrentIrpStackLocation(NotifyIrp);
+    InformationClass = FsRtlpIrpClass(NotifyIrp);
     IoMarkIrpPending(NotifyIrp);
 
     if (FlagOn(Stack->FileObject->Flags, FO_CLEANUP_COMPLETE))
@@ -898,6 +956,7 @@ FsRtlNotifyFilterChangeDirectory(
         Notify->SubjectContext = SubjectContext;
         Notify->FilterCallback = FilterCallback;
         Notify->CompletionFilter = CompletionFilter;
+        Notify->InformationClass = InformationClass;
         Notify->OwningProcess = PsGetCurrentProcess();
         Notify->ReferenceCount = 1;
 
@@ -943,6 +1002,13 @@ FsRtlNotifyFilterChangeDirectory(
             SeReleaseSubjectContext(SubjectContext);
             ExFreePool(SubjectContext);
         }
+    }
+
+    /* What was gathered for another class cannot be handed out, so the caller looks for itself */
+    if (Notify->InformationClass != InformationClass)
+    {
+        Notify->InformationClass = InformationClass;
+        if (Notify->DataLength != 0) SetFlag(Notify->Flags, NOTIFY_IMMEDIATELY);
     }
 
     if (FlagOn(Notify->Flags, NOTIFY_IMMEDIATELY))
@@ -1047,9 +1113,9 @@ FsRtlNotifyChangeDirectory(
                                      NULL);
 }
 
+static
 VOID
-NTAPI
-FsRtlNotifyFilterReportChange(
+FsRtlpReportChange(
     _In_ PNOTIFY_SYNC NotifySync,
     _In_ PLIST_ENTRY NotifyList,
     _In_ PSTRING FullTargetName,
@@ -1059,7 +1125,8 @@ FsRtlNotifyFilterReportChange(
     _In_ ULONG FilterMatch,
     _In_ ULONG Action,
     _In_opt_ PVOID TargetContext,
-    _In_opt_ PVOID FilterContext)
+    _In_opt_ PVOID FilterContext,
+    _In_opt_ PFILE_NOTIFY_EXTENDED_INFORMATION Details)
 {
     PREAL_NOTIFY_SYNC Sync = FsRtlpSyncOf(NotifySync);
     PNOTIFY_CHANGE StackSnapshot[FSRTL_NOTIFY_INLINE_WATCHERS];
@@ -1173,6 +1240,7 @@ FsRtlNotifyFilterReportChange(
                              RelativeOffset,
                              StreamName,
                              Action,
+                             Details,
                              &Completed);
     }
 
@@ -1206,6 +1274,61 @@ FsRtlNotifyFilterReportChange(
     }
 
     FsRtlpCompleteQueued(&Completed);
+}
+
+VOID
+NTAPI
+FsRtlNotifyFilterReportChange(
+    _In_ PNOTIFY_SYNC NotifySync,
+    _In_ PLIST_ENTRY NotifyList,
+    _In_ PSTRING FullTargetName,
+    _In_ USHORT TargetNameOffset,
+    _In_opt_ PSTRING StreamName,
+    _In_opt_ PSTRING NormalizedParentName,
+    _In_ ULONG FilterMatch,
+    _In_ ULONG Action,
+    _In_opt_ PVOID TargetContext,
+    _In_opt_ PVOID FilterContext)
+{
+    FsRtlpReportChange(NotifySync,
+                       NotifyList,
+                       FullTargetName,
+                       TargetNameOffset,
+                       StreamName,
+                       NormalizedParentName,
+                       FilterMatch,
+                       Action,
+                       TargetContext,
+                       FilterContext,
+                       NULL);
+}
+
+/*
+ * The documented report routines carry no file times, sizes or IDs, which the
+ * extended classes need. Without them such a watcher is told to look for itself.
+ */
+VOID
+NTAPI
+LntNotifyReportDetailedChange(
+    _In_ PNOTIFY_SYNC NotifySync,
+    _In_ PLIST_ENTRY NotifyList,
+    _In_ PSTRING FullTargetName,
+    _In_ USHORT TargetNameOffset,
+    _In_ ULONG FilterMatch,
+    _In_ ULONG Action,
+    _In_opt_ PFILE_NOTIFY_EXTENDED_INFORMATION Details)
+{
+    FsRtlpReportChange(NotifySync,
+                       NotifyList,
+                       FullTargetName,
+                       TargetNameOffset,
+                       NULL,
+                       NULL,
+                       FilterMatch,
+                       Action,
+                       NULL,
+                       NULL,
+                       Details);
 }
 
 VOID

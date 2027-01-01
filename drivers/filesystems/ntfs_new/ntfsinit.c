@@ -579,6 +579,7 @@ NtfsUnlinkOpenFile(_In_ PVolumeContextBlock VolCB,
     PNTFS_NATIVE_LCB Lcb = FileCB->NativeCcb.Lcb;
     PLIST_ENTRY Bucket = NtfsStreamHashBucket(VolCB, BaseStream->FileReference);
     PLIST_ENTRY Entry;
+    FILE_NOTIFY_EXTENDED_INFORMATION Removed;
     NTFS_TUNNEL_NAME Tunnel;
     UNICODE_STRING DeleteName;
     NTSTATUS Status;
@@ -587,6 +588,7 @@ NtfsUnlinkOpenFile(_In_ PVolumeContextBlock VolCB,
     DeleteName.Buffer = DeletePath;
     DeleteName.Length = DeleteName.MaximumLength = (USHORT)(DeletePathLength * sizeof(WCHAR));
     NtfsCaptureTunnelName(VolCB, FileCB->FileRec, &DeleteName, &Tunnel);
+    NtfsQueryNotifyDetails(VolCB, FileCB, &Removed);
     Status = NtfsMasterFileTableUnlinkFile(NtfsVolumeGetMft(VolCB->DiskVolume),
                                            DeletePath,
                                            DeletePathLength,
@@ -606,7 +608,8 @@ NtfsUnlinkOpenFile(_In_ PVolumeContextBlock VolCB,
     NtfsReportFileChange(VolCB,
                          FileCB,
                          IsDirectory ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME,
-                         FILE_ACTION_REMOVED);
+                         FILE_ACTION_REMOVED,
+                         &Removed);
 
     NtfsLockStreamBucket(VolCB, BaseStream->FileReference);
     for (Entry = Bucket->Flink; Entry != Bucket; Entry = Entry->Flink)
@@ -639,6 +642,7 @@ NtfsFinalizePendingDelete(_In_ PVolumeContextBlock VolCB,
     BOOLEAN Deleted = FALSE;
     BOOLEAN RecordDeleted = FALSE;
     BOOLEAN StreamDeleted = FALSE;
+    FILE_NOTIFY_EXTENDED_INFORMATION Removed;
     PStreamContextBlock* DeleteStreams = NULL;
     SIZE_T DeleteStreamCount = 0;
     SIZE_T StreamIndex;
@@ -936,6 +940,7 @@ NtfsFinalizePendingDelete(_In_ PVolumeContextBlock VolCB,
         DeleteName.Length = DeleteName.MaximumLength =
             (USHORT)(DeletePathLength * sizeof(WCHAR));
         NtfsCaptureTunnelName(VolCB, FileCB->FileRec, &DeleteName, &Tunnel);
+        NtfsQueryNotifyDetails(VolCB, FileCB, &Removed);
         DeleteStatus = NtfsMasterFileTableDeleteFileEx(
             NtfsVolumeGetMft(VolCB->DiskVolume),
             DeletePath,
@@ -968,7 +973,8 @@ NtfsFinalizePendingDelete(_In_ PVolumeContextBlock VolCB,
         NtfsReportFileChange(VolCB,
                              FileCB,
                              IsDirectory ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME,
-                             FILE_ACTION_REMOVED);
+                             FILE_ACTION_REMOVED,
+                             &Removed);
     }
 
 DeleteDone:
@@ -1392,7 +1398,7 @@ NtfsFsdCleanup(_In_ PDEVICE_OBJECT VolumeDeviceObject,
             if (FileCB->RequestedStream && FileCB->RequestedStream[0])
                 NotifyFilter &= ~FILE_NOTIFY_CHANGE_SIZE;
             if (NotifyFilter && !(FileCB->StreamCB && FileCB->StreamCB->Deleted))
-                NtfsReportFileChange(VolCB, FileCB, NotifyFilter, FILE_ACTION_MODIFIED);
+                NtfsReportFileChange(VolCB, FileCB, NotifyFilter, FILE_ACTION_MODIFIED, NULL);
         }
 
         /* The cache holds a file-object reference, so waiting for CLOSE to

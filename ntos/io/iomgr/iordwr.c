@@ -1922,7 +1922,7 @@ IopNotifyChangeDirectory(
     _In_ ULONG BufferSize,
     _In_ ULONG CompletionFilter,
     _In_ BOOLEAN WatchTree,
-    _In_ ULONG NotifyInformationClass)
+    _In_ DIRECTORY_NOTIFY_INFORMATION_CLASS NotifyInformationClass)
 {
     IOP_REQUEST Request;
     NTSTATUS Status;
@@ -1971,10 +1971,12 @@ IopNotifyChangeDirectory(
         CompletionFilter;
     Request.StackPtr->Parameters.NotifyDirectory.Length = BufferSize;
 
-    if (NotifyInformationClass != 0)
+    /* The plain class is what the old request returns, and every file system knows that one */
+    if (NotifyInformationClass != DirectoryNotifyInformation)
     {
-        Request.StackPtr->MinorFunction =
-            IRP_MN_NOTIFY_CHANGE_DIRECTORY_EX;
+        Request.StackPtr->MinorFunction = IRP_MN_NOTIFY_CHANGE_DIRECTORY_EX;
+        Request.StackPtr->Parameters.NotifyDirectoryEx.DirectoryNotifyInformationClass =
+            NotifyInformationClass;
     }
 
     /* TODO: pass the buffer in the mode of the device; FsRtl writes its result through the locked pages */
@@ -2031,7 +2033,7 @@ NtNotifyChangeDirectoryFile(
                                     BufferSize,
                                     CompletionFilter,
                                     WatchTree,
-                                    0);
+                                    DirectoryNotifyInformation);
 }
 
 NTSTATUS
@@ -2048,8 +2050,8 @@ NtNotifyChangeDirectoryFileEx(
     _In_ BOOLEAN WatchTree,
     _In_ DIRECTORY_NOTIFY_INFORMATION_CLASS DirectoryNotifyInformationClass)
 {
-    if (DirectoryNotifyInformationClass != DirectoryNotifyInformation &&
-        DirectoryNotifyInformationClass != DirectoryNotifyExtendedInformation)
+    if (DirectoryNotifyInformationClass < DirectoryNotifyInformation ||
+        DirectoryNotifyInformationClass >= DirectoryNotifyMaximumInformation)
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -2063,7 +2065,7 @@ NtNotifyChangeDirectoryFileEx(
                                     BufferSize,
                                     CompletionFilter,
                                     WatchTree,
-                                    (ULONG)DirectoryNotifyInformationClass);
+                                    DirectoryNotifyInformationClass);
 }
 
 #define IOP_MAXIMUM_USER_PATTERN_LENGTH 0x200

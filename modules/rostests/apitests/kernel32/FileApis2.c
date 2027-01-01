@@ -457,7 +457,8 @@ TestInformationByName(VOID)
 }
 
 static VOID
-TestDirectoryChanges(VOID)
+TestDirectoryChanges(
+    _In_ ULONG Class)
 {
     union
     {
@@ -467,7 +468,9 @@ TestDirectoryChanges(VOID)
     OVERLAPPED Overlapped = { 0 };
     WCHAR Name[MAX_PATH];
     HANDLE Directory;
-    DWORD Bytes = 0;
+    DWORD Bytes = 0, Error;
+    ULONG NameLength;
+    BOOL Ret;
 
     if (!pReadDirectoryChangesExW)
     {
@@ -481,9 +484,19 @@ TestDirectoryChanges(VOID)
     ok(Directory != INVALID_HANDLE_VALUE, "No directory: %lu\n", GetLastError());
 
     RtlZeroMemory(&Buffer, sizeof(Buffer));
-    ok(pReadDirectoryChangesExW(Directory, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME, NULL,
-                                &Overlapped, NULL, 2 /* ReadDirectoryNotifyExtendedInformation */),
-       "ReadDirectoryChangesExW failed: %lu\n", GetLastError());
+    Ret = pReadDirectoryChangesExW(Directory, &Buffer, sizeof(Buffer), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME, NULL,
+                                   &Overlapped, NULL, Class);
+    Error = GetLastError();
+    if (!Ret && Class == 3 && Error == ERROR_INVALID_PARAMETER && !is_reactos())
+        skip("Class 3 came with a later Windows 11\n");
+    else
+        ok(Ret, "Class %lu: ReadDirectoryChangesExW failed: %lu\n", Class, Error);
+    if (!Ret)
+    {
+        CloseHandle(Overlapped.hEvent);
+        CloseHandle(Directory);
+        return;
+    }
     Join(Name, Target, L"changed");
     ok(MakeFile(Name), "No file: %lu\n", GetLastError());
     if (WaitForSingleObject(Overlapped.hEvent, 5000) == WAIT_OBJECT_0)
@@ -491,7 +504,9 @@ TestDirectoryChanges(VOID)
         ok(GetOverlappedResult(Directory, &Overlapped, &Bytes, FALSE), "The request failed: %lu\n", GetLastError());
         ok(Bytes >= FIELD_OFFSET(NOTIFY_EXTENDED, FileName) + 7 * sizeof(WCHAR), "Only %lu bytes\n", Bytes);
         ok(Buffer.Entry.Action == FILE_ACTION_ADDED, "Wrong action %lu\n", Buffer.Entry.Action);
-        ok(Buffer.Entry.FileNameLength == 7 * sizeof(WCHAR), "Wrong length %lu\n", Buffer.Entry.FileNameLength);
+        /* Class 3 has flags of the name in the upper half */
+        NameLength = Class == 3 ? LOWORD(Buffer.Entry.FileNameLength) : Buffer.Entry.FileNameLength;
+        ok(NameLength == 7 * sizeof(WCHAR), "Class %lu: wrong length %lu\n", Class, NameLength);
         ok(!wcsncmp(Buffer.Entry.FileName, L"changed", 7), "Wrong name\n");
         ok(Buffer.Entry.FileId.QuadPart != 0, "No file ID\n");
         ok(Buffer.Entry.ParentFileId.QuadPart != 0 &&
@@ -655,7 +670,8 @@ START_TEST(FileApis2)
     TestDirectories(HaveJunction);
     TestDeleteFile2(HaveJunction);
     TestInformationByName();
-    TestDirectoryChanges();
+    TestDirectoryChanges(2); /* ReadDirectoryNotifyExtendedInformation */
+    TestDirectoryChanges(3); /* ReadDirectoryNotifyFullInformation */
     TestDiskSpace();
     TestCommPorts();
 

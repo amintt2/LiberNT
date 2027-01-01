@@ -66,6 +66,8 @@ typedef struct _VolumeContextBlock
     } OpenParents[256];
     PNOTIFY_SYNC NotifySync;
     LIST_ENTRY NotifyList;
+    /* A watcher asked for times, sizes and IDs once */
+    BOOLEAN NotifyDetails;
     FAST_MUTEX UsnMutex;
     struct _NTFS_USN_JOURNAL* UsnJournal;
     ULONGLONG UsnLastJournalId;
@@ -823,13 +825,20 @@ NtfsReportNameChange(_In_ PVolumeContextBlock VolCB,
                      _In_ ULONGLONG ParentReference,
                      _In_ PCUNICODE_STRING LeafName,
                      _In_ ULONG FilterMatch,
-                     _In_ ULONG Action);
+                     _In_ ULONG Action,
+                     _Inout_ PFILE_NOTIFY_EXTENDED_INFORMATION Details);
+
+VOID
+NtfsQueryNotifyDetails(_In_ PVolumeContextBlock VolCB,
+                       _In_ PFileContextBlock FileCB,
+                       _Out_ PFILE_NOTIFY_EXTENDED_INFORMATION Details);
 
 VOID
 NtfsReportFileChange(_In_ PVolumeContextBlock VolCB,
                      _In_ PFileContextBlock FileCB,
                      _In_ ULONG FilterMatch,
-                     _In_ ULONG Action);
+                     _In_ ULONG Action,
+                     _In_opt_ PFILE_NOTIFY_EXTENDED_INFORMATION Removed);
 
 NTSTATUS
 NtfsQueryLxMetadata(_In_ PFileContextBlock FileCB,
