@@ -16,6 +16,8 @@
 #define HIDDEN_EVENT 99
 #define MAX_LOGS     2
 
+static BOOL CancelOnOpen;
+
 typedef struct _FAKE_LOG
 {
     DWORD First;
@@ -44,6 +46,8 @@ static union
 } Channels[MAX_LOGS];
 static ULONG RuleCount, OpenHandles;
 static PEVENT_QUERY CancelOnMatch;
+static volatile LONG Sessions[2], *CancelSession;
+static ULONG CancelAfter;
 static DWORD LastError;
 
 DWORD WINAPI GetLastError(VOID) { return LastError; }
@@ -68,6 +72,8 @@ HANDLE WINAPI OpenEventLogW(LPCWSTR Server, LPCWSTR Name)
 {
     FAKE_HANDLE *Handle = calloc(1, sizeof(*Handle));
 
+    if (CancelOnOpen)
+        ++*CancelSession;
     Handle->Log = &Logs[NameIndex(Name)];
     OpenHandles++;
     return Handle;
@@ -152,6 +158,8 @@ BOOL MatchQueryRules(const QUERY_RULE *Rules, PCWSTR Channel, const EVENT_DOCUME
 {
     if (CancelOnMatch != NULL)
         CancelEventQuery(CancelOnMatch);
+    if (CancelSession != NULL && CancelAfter-- == 0)
+        ++*CancelSession;
     return ((const EVENTLOGRECORD *)Document)->EventID != HIDDEN_EVENT;
 }
 
@@ -228,9 +236,11 @@ static void Reset(ULONG Rules)
 
 static PEVENT_QUERY Open(void)
 {
+    const CANCEL_POINT Never = {NULL, 0};
     PEVENT_QUERY Query = NULL;
 
-    HOST_CHECK(OpenEventQuery(&Channels[0].Path, NULL, NULL, EvtQueryChannelPath | EvtQueryForwardDirection, &Query) == 0);
+    HOST_CHECK(OpenEventQuery(&Channels[0].Path, NULL, NULL, EvtQueryChannelPath | EvtQueryForwardDirection, &Never,
+                              &Query) == 0);
     return Query;
 }
 
@@ -442,8 +452,71 @@ static void TestCancel(void)
     CloseEventQuery(Query);
 }
 
+static void TestSessions(void)
+{
+    CANCEL_POINT Points[2] = {{&Sessions[0], 0}, {&Sessions[1], 0}};
+    BOOKMARK Mark = {{40, 0}, 0};
+    PEVENT_QUERY First, Second;
+    ULONG Index;
+
+    Reset(1);
+    for (Index = 0; Index < 50; Index++)
+        Write(0, HIDDEN_EVENT);
+    Write(0, 5);
+    First = Open();
+    Second = Open();
+    SetQueryCancel(First, &Points[0]);
+    SetQueryCancel(Second, &Points[1]);
+    CancelSession = &Sessions[0];
+    CancelAfter = 10;
+    HOST_CHECK(Next(Second) == 5);
+    HOST_CHECK(Sessions[0] == 1 && Sessions[1] == 0);
+    HOST_CHECK(Next(First) == (0x80000000 | ERROR_CANCELLED));
+    SetQueryCancel(First, NULL);
+    HOST_CHECK(Next(First) == 5);
+    CloseEventQuery(First);
+    CloseEventQuery(Second);
+
+    First = Open();
+    Points[0].Start = Sessions[0];
+    SetQueryCancel(First, &Points[0]);
+    CancelAfter = 20;
+    HOST_CHECK(Next(First) == (0x80000000 | ERROR_CANCELLED));
+    CloseEventQuery(First);
+
+    Reset(1);
+    for (Index = 0; Index < 50; Index++)
+        Write(0, 1);
+    for (Index = 0; Index < 2; Index++)
+    {
+        First = Open();
+        Points[0].Start = Sessions[0];
+        Points[1].Start = Sessions[1];
+        SetQueryCancel(First, &Points[Index]);
+        CancelAfter = 20;
+        HOST_CHECK(StartEventQuery(First, EvtSubscribeStartAfterBookmark, &Mark, TRUE) ==
+                   (Index == 0 ? ERROR_CANCELLED : ERROR_SUCCESS));
+        CloseEventQuery(First);
+    }
+
+    Reset(2);
+    CancelOnOpen = TRUE;
+    for (Index = 0; Index < 2; Index++)
+    {
+        Points[Index].Start = Sessions[Index];
+        First = NULL;
+        HOST_CHECK(OpenEventQuery(&Channels[0].Path, NULL, NULL, EvtQueryChannelPath, &Points[Index], &First) ==
+                   (Index == 0 ? ERROR_CANCELLED : ERROR_SUCCESS));
+        HOST_CHECK((First == NULL) == (Index == 0));
+        CloseEventQuery(First);
+    }
+    CancelOnOpen = FALSE;
+    CancelSession = NULL;
+}
+
 int main(void)
 {
+    TestSessions();
     TestFuture();
     TestOldest();
     TestBookmark();

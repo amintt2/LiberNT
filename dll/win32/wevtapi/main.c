@@ -533,6 +533,7 @@ EVT_HANDLE WINAPI EvtQuery(EVT_HANDLE session, const WCHAR *path, const WCHAR *f
     const DWORD directions = EvtQueryForwardDirection | EvtQueryReverseDirection;
     const DWORD sources = EvtQueryChannelPath | EvtQueryFilePath;
     struct channel_handle *channel;
+    OPERATION operation;
     DWORD error;
 
     SetQueryStatus( ERROR_SUCCESS, 0 );
@@ -552,8 +553,14 @@ EVT_HANDLE WINAPI EvtQuery(EVT_HANDLE session, const WCHAR *path, const WCHAR *f
     channel = alloc_channel( CHANNEL_QUERY );
     if (!channel) return NULL;
     channel->session = session;
-    error = collect_channels( &channel->paths );
-    if (!error) error = OpenEventQuery( channel->paths, path, filter, flags, &channel->query );
+    error = BeginOperation( session, &operation );
+    if (!error)
+    {
+        error = collect_channels( &channel->paths );
+        if (!error)
+            error = OpenEventQuery( channel->paths, path, filter, flags, &operation.Cancel, &channel->query );
+        EndOperation( &operation );
+    }
     if (error)
     {
         if (!GetQueryStatus()) SetQueryStatus( error, 0 );

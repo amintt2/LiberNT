@@ -968,15 +968,15 @@ done:
 }
 
 
-BOOL
-WINAPI
-CreateUserProfileExW(
+static BOOL
+CreateProfileOfUser(
     _In_ PSID pSid,
     _In_ LPCWSTR lpUserName,
     _In_opt_ LPCWSTR lpUserHive,
     _Out_opt_ LPWSTR lpProfileDir,
     _In_ DWORD dwDirSize,
-    _In_ BOOL bWin9xUpg)
+    _In_ BOOL bWin9xUpg,
+    _In_ BOOL bWholePath)
 {
     WCHAR szRawProfilesPath[MAX_PATH];
     WCHAR szProfilesPath[MAX_PATH];
@@ -1097,6 +1097,19 @@ CreateUserProfileExW(
                 return FALSE;
             }
         }
+        if (i == 1000)
+        {
+            SetLastError(ERROR_ALREADY_EXISTS);
+            return FALSE;
+        }
+    }
+
+    /* The folder is new and empty here, nothing else of the profile exists yet */
+    if (bWholePath && wcslen(szUserProfilePath) >= dwDirSize)
+    {
+        RemoveDirectoryW(szUserProfilePath);
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
     }
 
     SetProfileDirectorySecurity(szUserProfilePath, pSid);
@@ -1237,6 +1250,20 @@ done:
     DPRINT("CreateUserProfileExW() done\n");
 
     return bRet;
+}
+
+
+BOOL
+WINAPI
+CreateUserProfileExW(
+    _In_ PSID pSid,
+    _In_ LPCWSTR lpUserName,
+    _In_opt_ LPCWSTR lpUserHive,
+    _Out_opt_ LPWSTR lpProfileDir,
+    _In_ DWORD dwDirSize,
+    _In_ BOOL bWin9xUpg)
+{
+    return CreateProfileOfUser(pSid, lpUserName, lpUserHive, lpProfileDir, dwDirSize, bWin9xUpg, FALSE);
 }
 
 
@@ -2744,7 +2771,6 @@ CreateProfile(
 {
     static const WCHAR ProfileList[] = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\";
     WCHAR Path[MAX_PATH];
-    WCHAR Profile[MAX_PATH];
     LONG Error;
     HKEY Key;
     HRESULT hr;
@@ -2753,7 +2779,8 @@ CreateProfile(
     if (!pszUserSid || !pszUserName || !*pszUserName || !pszProfilePath || cchProfilePath == 0)
         return E_INVALIDARG;
     pszProfilePath[0] = UNICODE_NULL;
-    if (wcspbrk(pszUserName, L"\\/:*?\"<>|"))
+    /* A name in use gets a point and three digits, all of that has to fit into MAX_PATH */
+    if (wcspbrk(pszUserName, L"\\/:*?\"<>|") || wcslen(pszUserName) >= MAX_PATH - 4)
         return E_INVALIDARG;
     if (!ConvertStringSidToSidW(pszUserSid, &Sid))
         return HRESULT_FROM_WIN32(GetLastError());
@@ -2782,10 +2809,8 @@ CreateProfile(
         else
             hr = HRESULT_FROM_WIN32(Error);
     }
-    if (SUCCEEDED(hr) && !CreateUserProfileExW(Sid, pszUserName, NULL, Profile, ARRAYSIZE(Profile), FALSE))
+    if (SUCCEEDED(hr) && !CreateProfileOfUser(Sid, pszUserName, NULL, pszProfilePath, cchProfilePath, FALSE, TRUE))
         hr = HRESULT_FROM_WIN32(GetLastError());
-    if (SUCCEEDED(hr))
-        hr = StringCchCopyW(pszProfilePath, cchProfilePath, Profile);
     LocalFree(Sid);
     return hr;
 }
