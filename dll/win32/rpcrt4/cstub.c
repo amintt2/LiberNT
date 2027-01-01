@@ -292,6 +292,16 @@ HRESULT WINAPI CStdStubBuffer_Invoke(LPRPCSTUBBUFFER iface,
 
   TRACE("(%p)->Invoke(%p,%p)\n",This,pMsg,pChannel);
 
+#ifdef __LIBERNT__
+  /* The caller chooses the method; the tables have no entries for IUnknown */
+  if (pMsg->iMethod < 3 || pMsg->iMethod >= header->DispatchTableCount ||
+      (header->pDispatchTable && !header->pDispatchTable[pMsg->iMethod]))
+  {
+    WARN("invalid method %lu of %lu\n", pMsg->iMethod, header->DispatchTableCount);
+    return HRESULT_FROM_WIN32(RPC_S_PROCNUM_OUT_OF_RANGE);
+  }
+#endif
+
   __TRY
   {
     if (header->pDispatchTable)

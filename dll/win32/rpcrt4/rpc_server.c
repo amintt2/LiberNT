@@ -596,6 +596,11 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
 
       RPCRT4_Send(conn, response, NULL, 0);
       free(response);
+#ifdef __LIBERNT__
+      msg->RpcInterfaceInformation = NULL;
+      RPCRT4_release_server_interface(sif);
+      return RPC_S_OK;
+#endif
     }
     func = sif->If->DispatchTable->DispatchTable[msg->ProcNum];
   }

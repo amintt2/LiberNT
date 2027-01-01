@@ -1399,6 +1399,11 @@ static LONG ndr_stub_call( IRpcStubBuffer *pThis, IRpcChannelBuffer *pChannel, P
     TRACE("pThis %p, pChannel %p, pRpcMsg %p, pdwStubPhase %p\n", pThis, pChannel, pRpcMsg, pdwStubPhase);
 
     pStubDesc = pServerInfo->pStubDesc;
+#ifdef __LIBERNT__
+    /* A [local] method has no format string */
+    if (pServerInfo->FmtStringOffset[pRpcMsg->ProcNum] == (unsigned short)-1)
+        RpcRaiseException(RPC_S_PROCNUM_OUT_OF_RANGE);
+#endif
     pFormat = pServerInfo->ProcString + pServerInfo->FmtStringOffset[pRpcMsg->ProcNum];
     pProcHeader = (const NDR_PROC_HEADER *)&pFormat[0];
 
@@ -2140,6 +2145,11 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
     pServerInfo = ((RPC_SERVER_INTERFACE *)pRpcMsg->RpcInterfaceInformation)->InterpreterInfo;
 
     pStubDesc = pServerInfo->pStubDesc;
+#ifdef __LIBERNT__
+    /* A [local] method has no format string */
+    if (pServerInfo->FmtStringOffset[pRpcMsg->ProcNum] == (unsigned short)-1)
+        RpcRaiseException(RPC_S_PROCNUM_OUT_OF_RANGE);
+#endif
     pFormat = pServerInfo->ProcString + pServerInfo->FmtStringOffset[pRpcMsg->ProcNum];
     pProcHeader = (const NDR_PROC_HEADER *)&pFormat[0];
 
