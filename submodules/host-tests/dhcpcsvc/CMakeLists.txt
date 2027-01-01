@@ -67,3 +67,12 @@ add_executable(dhcpcsvc_lease_sleep "${CMAKE_CURRENT_BINARY_DIR}/lease_sleep.c"
 target_include_directories(dhcpcsvc_lease_sleep PRIVATE
     ${LIBERNT_HOST_SOURCE_ROOT}/base/services/dhcpcsvc/include)
 add_test(NAME dhcpcsvc.lease_sleep COMMAND dhcpcsvc_lease_sleep)
+
+set(implementation "")
+dhcp_read_part(implementation base/services/dhcpcsvc/dhcp/api.c
+               "static\nPBYTE\nGetVendorOption(" "/* This represents the service portion")
+dhcp_read_part(implementation base/services/dhcpcsvc/dhcp/api.c
+               "/* Every option number" "/* Function 8 */")
+configure_file(request_params.c.in request_params.c @ONLY)
+add_executable(dhcpcsvc_request_params "${CMAKE_CURRENT_BINARY_DIR}/request_params.c")
+add_test(NAME dhcpcsvc.request_params COMMAND dhcpcsvc_request_params)
