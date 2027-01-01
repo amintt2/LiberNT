@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 namespace lntget
 {
@@ -249,6 +250,13 @@ Status ExtractArchive(const std::wstring &archivePath, const std::wstring &desti
     return Status::Ok();
 }
 
+std::wstring FullPath(const std::wstring &path)
+{
+    std::wstring full(GetFullPathNameW(path.c_str(), 0, nullptr, nullptr), L'\0');
+    full.resize(GetFullPathNameW(path.c_str(), static_cast<DWORD>(full.size()), full.empty() ? nullptr : &full[0], nullptr));
+    return full;
+}
+
 /* The folder that the program of an archive runs in. Only what this run puts there goes again. */
 struct UnpackFolder
 {
@@ -261,15 +269,14 @@ struct UnpackFolder
     ~UnpackFolder() { CloseWorkFolder(places, work); }
 };
 
-/* Beside the archive, which may lie in a folder of the user */
+/* Beside the archive */
 Status UnpackInstaller(const std::wstring &archive, const InstallerEntry &installer, UnpackFolder &folder, std::wstring &program)
 {
     std::wstring relative;
     if (installer.nestedFiles.size() != 1 || !CleanArchivePath(WideFromUtf8(installer.nestedFiles[0].relativePath), relative) ||
         relative.back() == L'\\')
         return Status::Fail(ERROR_BAD_FORMAT, "the manifest names an invalid nested installer");
-    std::wstring full(GetFullPathNameW(archive.c_str(), 0, nullptr, nullptr), L'\0');
-    full.resize(GetFullPathNameW(archive.c_str(), static_cast<DWORD>(full.size()), full.empty() ? nullptr : &full[0], nullptr));
+    const std::wstring full = FullPath(archive);
     if (full.empty())
         return Status::Fail(ERROR_INVALID_NAME, "cannot find the folder of the archive");
     const Outcome opened = OpenWorkIn(folder.places, ParentPath(full), folder.work);
@@ -296,29 +303,63 @@ Status ExtractArchiveInto(const std::wstring &archivePath, const std::wstring &d
     return ExtractArchive(archivePath, destination, made, refuseLinks);
 }
 
+namespace
+{
+
 /* An installer of an administrator lies where no other program of the user can exchange it */
-std::wstring InstallerService::DefaultPackageDirectory(const PackageRecord &package) const
+std::wstring CacheDirectory(const PackageRecord &package)
 {
     const std::wstring root = IsAdministrator() ? ProtectedFolderPath() : JoinPath(TemporaryDirectory(), L"lntget");
     return JoinPath(JoinPath(root, SafePathComponent(package.id)), SafePathComponent(package.version));
 }
 
-Status InstallerService::PrepareDefaultDirectory(const PackageRecord &package, std::wstring &directory) const
+std::wstring CachedInstaller(const PackageRecord &package, const InstallerEntry &installer)
 {
-    Status status = IsAdministrator() ? MakeProtectedFolder() : Status::Ok();
-    directory = DefaultPackageDirectory(package);
-    return status ? EnsureDirectory(directory) : status;
+    return JoinPath(CacheDirectory(package), FileNameFromUrl(installer.url));
 }
 
-Status InstallerService::Download(const PackageRecord &package, const InstallerEntry &installer, const std::wstring *directory,
-                                  std::wstring &path, DownloadProgressCallback *progress, InstallerStageCallback *stage)
+void RemoveInstaller(const PackageRecord &package, const std::wstring &path)
 {
-    std::wstring targetDirectory = directory ? *directory : std::wstring();
-    Status status = directory ? EnsureDirectory(targetDirectory) : PrepareDefaultDirectory(package, targetDirectory);
+    const std::wstring versionDirectory = CacheDirectory(package);
+    if (!SamePath(ParentPath(path), versionDirectory))
+        return;
+    if (!DeleteFileW(path.c_str()))
+        TraceInstaller("cannot remove the installer " + Utf8FromWide(path) + ": " + WindowsErrorMessage(GetLastError()));
+    if (RemoveDirectoryW(versionDirectory.c_str()))
+        RemoveDirectoryW(ParentPath(versionDirectory).c_str());
+}
+
+} // namespace
+
+Status FindDownloadTarget(const InstallerEntry &installer, const std::wstring &directory, std::wstring &target, bool &present)
+{
+    const std::wstring full = FullPath(directory.empty() ? L"." : directory);
+    present = false;
+    if (full.empty())
+        return Status::Fail(ERROR_INVALID_NAME, "the download directory is not valid");
+    target = JoinPath(full, FileNameFromUrl(installer.url));
+    if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES)
+    {
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? Status::Ok() :
+               Status::Fail(error, "cannot look at " + Utf8FromWide(target) + ": " + WindowsErrorMessage(error));
+    }
+    present = static_cast<bool>(VerifyFileSha256(target, installer.sha256));
+    return present ? Status::Ok() :
+           Status::Fail(ERROR_FILE_EXISTS, Utf8FromWide(target) + " exists and is not this installer. It was not changed; move it away or choose another directory");
+}
+
+Status InstallerService::Download(const PackageRecord &package, const InstallerEntry &installer, std::wstring &cached,
+                                  DownloadProgressCallback *progress, InstallerStageCallback *stage, const std::wstring *same)
+{
+    Status status = IsAdministrator() ? MakeProtectedFolder() : Status::Ok();
+    if (status) status = EnsureDirectory(CacheDirectory(package));
     if (!status)
         return status;
-    path = JoinPath(targetDirectory, FileNameFromUrl(installer.url));
-    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES && VerifyFileSha256(path, installer.sha256))
+    cached = CachedInstaller(package, installer);
+    if ((GetFileAttributesW(cached.c_str()) != INVALID_FILE_ATTRIBUTES && VerifyFileSha256(cached, installer.sha256)) ||
+        (same && CopyFileW(same->c_str(), cached.c_str(), FALSE) && SetFileAttributesW(cached.c_str(), FILE_ATTRIBUTE_NORMAL) &&
+         VerifyFileSha256(cached, installer.sha256)))
     {
         std::printf("Using the verified installer already downloaded for %s %s.\n", package.name.c_str(), package.version.c_str());
         if (stage) stage->Stage(InstallerDownloadStage::Verified);
@@ -328,15 +369,15 @@ Status InstallerService::Download(const PackageRecord &package, const InstallerE
     {
         std::printf("Downloading %s %s [%s]\n", package.name.c_str(), package.version.c_str(), installer.architecture.c_str());
         if (stage) stage->Stage(InstallerDownloadStage::Downloading);
-        status = http_.Download(WideFromUtf8(installer.url), path, std::wstring(), ~0ull, progress);
+        status = http_.Download(WideFromUtf8(installer.url), cached, std::wstring(), ~0ull, progress);
         if (!status)
             return status;
         std::printf("Verifying installer SHA-256...\n");
         if (stage) stage->Stage(InstallerDownloadStage::Verifying);
-        status = VerifyFileSha256(path, installer.sha256);
+        status = VerifyFileSha256(cached, installer.sha256);
         if (status)
             break;
-        DeleteFileW(path.c_str());
+        DeleteFileW(cached.c_str());
         TraceInstaller("verification attempt " + DecimalString(attempt + 1) + "/" + DecimalString(VerifiedDownloadAttempts) + " failed: " + status.message);
         if (status.code != ERROR_CRC || attempt + 1 == VerifiedDownloadAttempts)
             return status;
@@ -347,15 +388,25 @@ Status InstallerService::Download(const PackageRecord &package, const InstallerE
     return Status::Ok();
 }
 
-void InstallerService::RemoveInstaller(const PackageRecord &package, const std::wstring &path) const
+Status InstallerService::DownloadTo(const PackageRecord &package, const InstallerEntry &installer, const std::wstring &directory, bool start,
+                                    std::wstring &cached, std::wstring &target)
 {
-    const std::wstring versionDirectory = DefaultPackageDirectory(package);
-    if (!SamePath(ParentPath(path), versionDirectory))
-        return;
-    if (!DeleteFileW(path.c_str()))
-        TraceInstaller("cannot remove the installer " + Utf8FromWide(path) + ": " + WindowsErrorMessage(GetLastError()));
-    if (RemoveDirectoryW(versionDirectory.c_str()))
-        RemoveDirectoryW(ParentPath(versionDirectory).c_str());
+    bool present = false;
+    Status status = FindDownloadTarget(installer, directory, target, present);
+    if (!status || (present && !start))
+        return status;
+    const bool kept = GetFileAttributesW(CachedInstaller(package, installer).c_str()) != INVALID_FILE_ATTRIBUTES;
+    status = Download(package, installer, cached, nullptr, nullptr, present ? &target : nullptr);
+    if (!status || SamePath(cached, target))
+        return status;
+    if (!present)
+    {
+        status = EnsureDirectory(ParentPath(target));
+        if (status) status = PublishFile(cached, target, installer.sha256);
+    }
+    if (status && !start && !kept)
+        RemoveInstaller(package, cached);
+    return status;
 }
 
 Status InstallerService::Execute(const std::wstring &commandLine, const std::wstring &workingDirectory, DWORD &exitCode) const
@@ -382,24 +433,11 @@ Status InstallerService::Execute(const std::wstring &commandLine, const std::wst
     return Status::Ok();
 }
 
-Status InstallerService::Install(const PackageRecord &package, const InstallerEntry &installer, const std::wstring &downloaded,
+Status InstallerService::Install(const PackageRecord &package, const InstallerEntry &installer, const std::wstring &path,
                                  InstallMode mode, DWORD &exitCode, TrackedPackage *tracked, InstallLockWait *wait)
 {
-    std::wstring path(downloaded);
-    if (IsAdministrator() && !IsInside(downloaded, ProtectedFolderPath()))
-    {
-        /* From a folder that was asked for. The copy is what is checked and started. */
-        std::wstring directory;
-        const Status prepared = PrepareDefaultDirectory(package, directory);
-        if (!prepared)
-            return prepared;
-        path = JoinPath(directory, CleanFileName(downloaded.substr(downloaded.find_last_of(L"\\/") + 1)));
-        if (!CopyFileW(downloaded.c_str(), path.c_str(), FALSE))
-        {
-            const DWORD error = GetLastError();
-            return Status::Fail(error, "cannot copy the installer to " + Utf8FromWide(path) + ": " + WindowsErrorMessage(error));
-        }
-    }
+    if (IsAdministrator() && !IsInside(path, ProtectedFolderPath()))
+        return Status::Fail(ERROR_ACCESS_DENIED, "an administrator starts installers from the protected cache only");
     const std::wstring ownedPath(path);
     HANDLE lockedInstaller = CreateFileW(ownedPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                          FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -554,6 +592,66 @@ const char *TestUnpacking(const std::wstring &folder)
     return failure;
 }
 
+bool Holds(const std::wstring &path, const std::string &text)
+{
+    std::vector<uint8_t> bytes;
+    return ReadFileBytes(path, bytes, 64) && std::string(bytes.begin(), bytes.end()) == text;
+}
+
+/* The folder of the user for downloads: nothing in it is replaced, and the cache has the work in progress. No network is used. */
+const char *TestDownloadTarget(const std::wstring &folder, const std::wstring &name)
+{
+    const std::wstring out = JoinPath(folder, L"out"), file = JoinPath(out, L"tool.bin"), partial = file + L".partial", length = partial + L".length";
+    uint8_t digest[32]{};
+    PackageRecord package;
+    InstallerEntry installer;
+    InstallerService service;
+    std::wstring cached, target;
+    package.id = Utf8FromWide(name);
+    package.version = "1";
+    installer.url = "invalid:/tool.bin";
+    if (!HashBytesSha256(reinterpret_cast<const uint8_t *>("one"), 3, digest))
+        return "no hash";
+    installer.sha256 = HexLower(digest, sizeof(digest));
+    const std::wstring cache = CachedInstaller(package, installer);
+    const auto put = [](const std::wstring &path, const char *text) { return WriteBytes(path, text, static_cast<DWORD>(std::strlen(text))); };
+    const auto absent = [](const std::wstring &path) { return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES; };
+    const auto run = [&]() -> const char * {
+        if (!CreateDirectoryW(out.c_str(), nullptr) || !put(partial, "mine") || !put(length, "4"))
+            return "the files of the user are not made";
+        if (service.DownloadTo(package, installer, out, false, cached, target) || !absent(file))
+            return "a failed download is stored";
+        if (!put(cache, "one") || !service.DownloadTo(package, installer, out, false, cached, target) || target != file || !Holds(file, "one") ||
+            !Holds(cache, "one"))
+            return "the installer is not stored";
+        if (!DeleteFileW(cache.c_str()) || !service.DownloadTo(package, installer, out, false, cached, target) || !absent(cache) || !Holds(file, "one"))
+            return "the stored installer is not recognized";
+        if (!service.DownloadTo(package, installer, out, true, cached, target) || cached != cache || !Holds(cache, "one") || !Holds(file, "one"))
+            return "the stored installer is not used again";
+        if (!DeleteFileW(file.c_str()) || !put(file, "mine"))
+            return "the file of the user is not made";
+        for (const bool start : {false, true})
+        {
+            if (service.DownloadTo(package, installer, out, start, cached, target).code != ERROR_FILE_EXISTS || !Holds(file, "mine"))
+                return "a file of the user is replaced";
+        }
+        if (PublishFile(cache, file, installer.sha256) || !Holds(file, "mine"))
+            return "a file that came in the meantime is replaced";
+        if (!DeleteFileW(file.c_str()) || PublishFile(partial, file, installer.sha256) || !absent(file))
+            return "a damaged installer is stored";
+        if (!CreateDirectoryW(file.c_str(), nullptr) || service.DownloadTo(package, installer, out, false, cached, target) ||
+            !RemoveDirectoryW(file.c_str()))
+            return "a folder of the user is replaced";
+        return Holds(partial, "mine") && Holds(length, "4") && !HasUnpackFolder(out) ? nullptr : "something else in the folder changed";
+    };
+    const char *const failure = run();
+    for (const std::wstring &path : {file, partial, length})
+        DeleteFileW(path.c_str());
+    RemoveDirectoryW(out.c_str());
+    RemoveInstaller(package, cache);
+    return failure;
+}
+
 } // namespace
 
 Status RunInstallerSelfTests()
@@ -561,9 +659,12 @@ Status RunInstallerSelfTests()
     {
         UnpackFolder folder;
         const Outcome outcome = OpenWorkIn(folder.places, TemporaryDirectory(), folder.work);
-        const char *const failure = outcome ? TestUnpacking(folder.work.tree) : "no folder";
+        const std::wstring &location = folder.work.owned.location;
+        const char *failure = outcome ? TestUnpacking(folder.work.tree) : "no folder";
+        if (!failure)
+            failure = TestDownloadTarget(folder.work.tree, location.substr(ParentPath(location).size() + 1));
         if (failure)
-            return Status::Fail(ERROR_ASSERTION_FAILURE, std::string("installer archive self-test failed: ") + failure);
+            return Status::Fail(ERROR_ASSERTION_FAILURE, std::string("installer file self-test failed: ") + failure);
     }
     InstallerEntry installer;
     installer.type = "exe";

@@ -990,7 +990,7 @@ private:
 
         DownloadReporter progress(*this, update);
         InstallerService service;
-        status = service.Download(job.package, job.installer, nullptr, job.path, &progress, &progress);
+        status = service.Download(job.package, job.installer, job.path, &progress, &progress);
         if (!status)
             return Fail(update, status);
         update.path = job.path;

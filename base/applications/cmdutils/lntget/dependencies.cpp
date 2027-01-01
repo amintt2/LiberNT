@@ -156,7 +156,7 @@ Status InstallDependencyPlan(SourceManager &source, const std::vector<Dependency
         std::printf("Installing dependency %s %s\n", step.package.id.c_str(), step.package.version.c_str());
         InstallerService service;
         std::wstring path;
-        status = service.Download(step.package, step.installer, nullptr, path);
+        status = service.Download(step.package, step.installer, path);
         DWORD exitCode = 0;
         if (status) status = service.Install(step.package, step.installer, path, DependencySelection(selection).mode, exitCode, nullptr, wait);
         if (!status)

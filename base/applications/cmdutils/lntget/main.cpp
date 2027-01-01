@@ -80,7 +80,7 @@ void PrintHelp()
         "  --scope <scope>           user or machine\n"
         "  --locale <locale>         Require an installer locale\n"
         "  -d, --download-directory <p>\n"
-        "                            Store the verified installer in p\n"
+        "                            Store the verified installer in p; never replaces a file\n"
         "  -h, --silent              Run with silent installer switches\n"
         "  -i, --interactive         Run interactively\n"
         "  --disable-interactivity   Never prompt for user input\n"
@@ -395,6 +395,14 @@ Status DownloadOrInstallCommand(SourceManager &source, const CommandOptions &opt
     if (!status)
         return status;
     PrintPackage(package, manifest, installer);
+    std::wstring path, target;
+    if (options.hasDownloadDirectory)
+    {
+        bool present = false;
+        status = FindDownloadTarget(installer, options.downloadDirectory, target, present);
+        if (!status)
+            return status;
+    }
     if (install)
     {
         status = InstallPackageDependencies(source, installer, selection);
@@ -403,14 +411,15 @@ Status DownloadOrInstallCommand(SourceManager &source, const CommandOptions &opt
     }
 
     InstallerService service;
-    std::wstring path;
-    status = service.Download(package, installer, options.hasDownloadDirectory ? &options.downloadDirectory : nullptr, path);
+    status = options.hasDownloadDirectory ? service.DownloadTo(package, installer, options.downloadDirectory, install, path, target) :
+                                            service.Download(package, installer, path);
     if (!status)
         return status;
-    std::printf("Installer downloaded to: %s\n", Utf8FromWide(path).c_str());
+    const std::string stored = Utf8FromWide(options.hasDownloadDirectory ? target : path);
+    std::printf("Installer downloaded to: %s\n", stored.c_str());
     if (!install)
     {
-        std::printf("LNTGET_DOWNLOAD_DONE id=%s path=%s\n", package.id.c_str(), Utf8FromWide(path).c_str());
+        std::printf("LNTGET_DOWNLOAD_DONE id=%s path=%s\n", package.id.c_str(), stored.c_str());
         return Status::Ok();
     }
 

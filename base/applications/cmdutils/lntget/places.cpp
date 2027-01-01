@@ -332,7 +332,9 @@ DWORD CheckProtected(const std::wstring &path, bool &isProtected)
         return ERROR_SUCCESS;
     if (!(flags & FILE_PERSISTENT_ACLS))
     {
-        std::fprintf(stderr, "lntget: this volume has no permissions, so other users can change the installer and Windows itself\n");
+        static LONG warned = 0;
+        if (!InterlockedExchange(&warned, 1))
+            std::fprintf(stderr, "lntget: this volume has no permissions, so other users can change the installer and Windows itself\n");
         isProtected = true;
         return ERROR_SUCCESS;
     }
@@ -735,6 +737,26 @@ void CloseWorkFolder(Places &places, WorkFolder &work)
         std::fprintf(stderr, "lntget: %s\n", FailedOutcome("cannot remove", outcome).message.c_str());
     if (made && !places.Look(path, found) && found != Found::Nothing)
         std::fprintf(stderr, "lntget: the work folder %s is not empty and stays\n", Utf8FromWide(path).c_str());
+}
+
+Status PublishFile(const std::wstring &source, const std::wstring &target, const std::string &sha256)
+{
+    SystemPlaces places;
+    WorkFolder work;
+    const Outcome opened = OpenWorkIn(places, ParentPath(target), work);
+    const std::wstring staged = NextPart(work);
+    Status status = opened ? CopyIntoWork(source, staged, work) : FailedOutcome("cannot create", opened);
+    if (status) status = VerifyFileSha256(staged, sha256);
+    if (status)
+    {
+        const Object made = work.owned.objects.back();
+        std::wstring record = made.record;
+        const DWORD error = places.Move(made, target, record);
+        if (error)
+            status = Status::Fail(error, "cannot store " + Utf8FromWide(target) + ": " + WindowsErrorMessage(error));
+    }
+    CloseWorkFolder(places, work);
+    return status;
 }
 
 Status FailedOutcome(const std::string &what, const Outcome &outcome)
