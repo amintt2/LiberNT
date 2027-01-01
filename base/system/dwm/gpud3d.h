@@ -35,6 +35,9 @@ BOOL DwmD3dBegin(ULONG BackdropColor, const BYTE *BackdropPixels,
                  BOOL RefreshBackdrop, const RECT *Damage, ULONG DamageCount);
 BOOL DwmD3dWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG OriginY);
 BOOL DwmD3dAnimatedWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG OriginY);
+void DwmD3dShowThumbnails(BOOL Shown);
+BOOL DwmD3dThumbnail(const DWM_THUMBNAIL *Thumbnail, const DWM_WIN *Source, const DWM_WIN *Destination, ULONG Children,
+                     const BYTE *Pixels, LONG OriginX, LONG OriginY);
 void DwmD3dCommitStableWindow(const DWM_WIN *Window);
 BOOL DwmD3dVisualTree(const DWM_WIN *Window, BOOL Topmost, LONG OriginX, LONG OriginY);
 BOOL DwmD3dBlurRect(const RECT *Rect, ULONG Radius);
@@ -42,7 +45,7 @@ BOOL DwmD3dCaptureBackdrop(const DWM_WIN *Window, const RECTL *Rectangles,
                            LONG OriginX, LONG OriginY, ULONG Radius);
 BOOL DwmD3dBlurWindow(const DWM_WIN *Window, const RECTL *Rectangles,
                       LONG OriginX, LONG OriginY, ULONG Radius);
-BOOL DwmD3dWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY);
+BOOL DwmD3dWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY, BOOL BelowContent);
 BOOL DwmD3dWindowChrome(const DWM_WIN *Window, LONG OriginX, LONG OriginY);
 BOOL DwmD3dShadow(const RECT *Bounds, LONGLONG X, LONGLONG Y, LONG Width,
                   LONG Height, FLOAT WideSigma, FLOAT TightSigma, LONG WideOffset, LONG TightOffset,

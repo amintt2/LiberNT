@@ -51,6 +51,7 @@ extern void func_TimeZones(void);
 extern void func_TokenExports(void);
 extern void func_HeapGrowInPlace(void);
 extern void func_ExportForwarders(void);
+extern void func_PackageDependency(void);
 extern void func_PackageInfo(void);
 extern void func_ApiSetHosts(void);
 extern void func_GlobalMemoryStatusVirtual(void);
@@ -64,6 +65,7 @@ extern void func_UniversalThunks(void);
 extern void func_LoadAppInitDlls(void);
 extern void func_ComPlusPackageInstallStatus(void);
 extern void func_IntegratedDisplaySize(void);
+extern void func_IoRing(void);
 extern void func_MessageWaitingIndicator(void);
 extern void func_TermsrvAppInstallMode(void);
 extern void func_ApiSetCoreSynch(void);
@@ -90,6 +92,7 @@ extern void func_CreateSymbolicLinkDevMode(void);
 extern void func_UnstartedThreadExit(void);
 extern void func_VerifyPackageNames(void);
 extern void func_VerifyVersion(void);
+extern void func_VirtualAllocTargets(void);
 extern void func_VirtualUnlock(void);
 extern void func_SataDiskAddress(void);
 extern void func_SmartIoctl(void);
@@ -118,6 +121,7 @@ extern void func_ConsoleFontInfo(void);
 extern void func_ConsoleHostStart(void);
 extern void func_ConsoleInputSignal(void);
 extern void func_ConsoleManifestVersion(void);
+extern void func_ManifestCodePage(void);
 extern void func_CompletionResults(void);
 extern void func_ConsoleNotConsoleHandle(void);
 extern void func_ConsoleRepaintRate(void);
@@ -251,6 +255,7 @@ extern void func_LoadLibraryEmptyName(void);
 extern void func_LoadLibraryExW(void);
 extern void func_LoaderForwards(void);
 extern void func_LockFileClose(void);
+extern void func_LongPathAware(void);
 extern void func_LockFileEx(void);
 extern void func_QuantumRoundRobin(void);
 extern void func_RegisterWaitPeriodic(void);
@@ -286,6 +291,7 @@ extern void func_StringApi(void);
 extern void func_MaximumProcessorCount(void);
 extern void func_MulDiv(void);
 extern void func_MuiResources(void);
+extern void func_MoveFileExPending(void);
 extern void func_MultiByteToWideChar(void);
 extern void func_NamedPipeClientComputerName(void);
 extern void func_NlsStringApis(void);
@@ -297,6 +303,7 @@ extern void func_Pipes(void);
 extern void func_PackageIdentity(void);
 extern void func_PackageInfoReference(void);
 extern void func_PackageNames(void);
+extern void func_PackageQueries(void);
 extern void func_ParentHandleList(void);
 extern void func_PixeloramaCompat(void);
 extern void func_ProcessAffinityUpdateMode(void);
@@ -390,6 +397,7 @@ extern void func_TransactedFileApis(void);
 extern void func_ProcessorEfficiency(void);
 extern void func_TunnelCache(void);
 extern void func_TimerPeriodRequests(void);
+extern void func_TimeGetTimeSource(void);
 extern void func_TimerResolutionSleep(void);
 extern void func_ThreadContextInCallback(void);
 extern void func_UEFIBootOption(void);
@@ -434,6 +442,9 @@ extern void func_ReplacePartitionUnit(void);
 extern void func_LoadStringByReference(void);
 extern void func_LocalTimeConversions(void);
 extern void func_ThreadSlots(void);
+extern void func_QueueUserAPC2(void);
+extern void func_FileApis2(void);
+extern void func_MiscApis2(void);
 const struct test winetest_testlist[] =
 {
     { "ActCtxInformation", func_ActCtxInformation },
@@ -463,6 +474,7 @@ const struct test winetest_testlist[] =
     { "NameErrors", func_NameErrors },
     { "NlsEnumerations", func_NlsEnumerations },
     { "OfferVirtualMemory", func_OfferVirtualMemory },
+    { "PackageDependency", func_PackageDependency },
     { "PackageInfo", func_PackageInfo },
     { "MemoryAndTopology", func_MemoryAndTopology },
     { "NamedPipeParameters", func_NamedPipeParameters },
@@ -491,6 +503,7 @@ const struct test winetest_testlist[] =
     { "LoadAppInitDlls",              func_LoadAppInitDlls },
     { "ComPlusPackageInstallStatus",  func_ComPlusPackageInstallStatus },
     { "IntegratedDisplaySize",        func_IntegratedDisplaySize },
+    { "IoRing",                      func_IoRing },
     { "MessageWaitingIndicator",      func_MessageWaitingIndicator },
     { "TermsrvAppInstallMode",        func_TermsrvAppInstallMode },
     { "ApiSetCoreSynch",             func_ApiSetCoreSynch },
@@ -517,6 +530,7 @@ const struct test winetest_testlist[] =
     { "UnstartedThreadExit",         func_UnstartedThreadExit },
     { "VerifyPackageNames", func_VerifyPackageNames },
     { "VerifyVersion", func_VerifyVersion },
+    { "VirtualAllocTargets", func_VirtualAllocTargets },
     { "VirtualUnlock", func_VirtualUnlock },
     { "SataDiskAddress", func_SataDiskAddress },
     { "SmartIoctl", func_SmartIoctl },
@@ -547,6 +561,7 @@ const struct test winetest_testlist[] =
     { "ConsoleHostStart",          func_ConsoleHostStart },
     { "ConsoleInputSignal",          func_ConsoleInputSignal },
     { "ConsoleManifestVersion",      func_ConsoleManifestVersion },
+    { "ManifestCodePage", func_ManifestCodePage },
     { "CompletionResults",           func_CompletionResults },
     { "ConsoleNotConsoleHandle", func_ConsoleNotConsoleHandle },
     { "ConsoleRepaintRate",          func_ConsoleRepaintRate },
@@ -680,6 +695,7 @@ const struct test winetest_testlist[] =
     { "LoadLibraryExW",              func_LoadLibraryExW },
     { "LoaderForwards",              func_LoaderForwards },
     { "LockFileClose",               func_LockFileClose },
+    { "LongPathAware",               func_LongPathAware },
     { "LockFileEx",                  func_LockFileEx },
     { "SignaturePolicyCatalog",         func_SignaturePolicyCatalog },
     { "SignaturePolicyNested",         func_SignaturePolicyNested },
@@ -715,6 +731,7 @@ const struct test winetest_testlist[] =
     { "MaximumProcessorCount",       func_MaximumProcessorCount },
     { "MulDiv",                      func_MulDiv },
     { "MuiResources",                func_MuiResources },
+    { "MoveFileExPending",           func_MoveFileExPending },
     { "MultiByteToWideChar",         func_MultiByteToWideChar },
     { "NamedPipeClientComputerName", func_NamedPipeClientComputerName },
     { "NlsStringApis",               func_NlsStringApis },
@@ -726,6 +743,7 @@ const struct test winetest_testlist[] =
     { "PackageIdentity",             func_PackageIdentity },
     { "PackageInfoReference",        func_PackageInfoReference },
     { "PackageNames",                func_PackageNames },
+    { "PackageQueries",              func_PackageQueries },
     { "ParentHandleList",            func_ParentHandleList },
     { "PixeloramaCompat",            func_PixeloramaCompat },
     { "ProcessAffinityUpdateMode",   func_ProcessAffinityUpdateMode },
@@ -817,6 +835,7 @@ const struct test winetest_testlist[] =
     { "ProcessorEfficiency",         func_ProcessorEfficiency },
     { "TunnelCache",                 func_TunnelCache },
     { "TimerPeriodRequests",         func_TimerPeriodRequests },
+    { "TimeGetTimeSource",         func_TimeGetTimeSource },
     { "TimerResolutionSleep",        func_TimerResolutionSleep },
     { "ThreadContextInCallback",     func_ThreadContextInCallback },
     { "UEFIBootOption",              func_UEFIBootOption },
@@ -866,5 +885,8 @@ const struct test winetest_testlist[] =
     { "ThreadpoolHelpers", func_ThreadpoolHelpers },
     { "LocalTimeConversions", func_LocalTimeConversions },
     { "ThreadSlots", func_ThreadSlots },
+    { "QueueUserAPC2", func_QueueUserAPC2 },
+    { "FileApis2", func_FileApis2 },
+    { "MiscApis2", func_MiscApis2 },
     { 0, 0 }
 };

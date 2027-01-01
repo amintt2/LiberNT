@@ -221,6 +221,8 @@ char *tcp_get_address(void);
 RD_BOOL tcp_is_connected(void);
 void tcp_reset_state(void);
 RD_BOOL tcp_tls_connect(void);
+RD_BOOL tcp_tls_server_refused(void);
+RD_BOOL tcp_confirm_unprotected(const char *server, RD_BOOL *asked);
 RD_BOOL tcp_tls_get_server_pubkey(STREAM s);
 void tcp_run_ui(RD_BOOL run);
 

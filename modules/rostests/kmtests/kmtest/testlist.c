@@ -22,11 +22,13 @@ KMT_TESTFUNC Test_PipeClientComputerName;
 KMT_TESTFUNC Test_SecureMemoryCache;
 KMT_TESTFUNC Test_NtFilterToken;
 KMT_TESTFUNC Test_NtFilterTokenCapture;
+KMT_TESTFUNC Test_SeAccessStatePackage;
 KMT_TESTFUNC Test_SeLowBoxToken;
 KMT_TESTFUNC Test_SeAuditAlarm;
 KMT_TESTFUNC Test_SeSecurityDirectory;
 KMT_TESTFUNC Test_SeSaclParts;
 KMT_TESTFUNC Test_FltMgrIo;
+KMT_TESTFUNC Test_FltMgrStatus;
 KMT_TESTFUNC Test_FltMgrVolInfo;
 KMT_TESTFUNC Test_FltMgrExtras;
 KMT_TESTFUNC Test_FltMgrNames;
@@ -58,6 +60,7 @@ KMT_TESTFUNC Test_IoCreateFile;
 KMT_TESTFUNC Test_IoI8042StartInformation;
 KMT_TESTFUNC Test_IoDeviceObject;
 KMT_TESTFUNC Test_IoHandleAccess;
+KMT_TESTFUNC Test_IoBufferedControl;
 KMT_TESTFUNC Test_IoIs32bitProcess;
 KMT_TESTFUNC Test_IoQueryDirectory;
 KMT_TESTFUNC Test_IoQueryEa;
@@ -80,6 +83,7 @@ KMT_TESTFUNC Test_IoRemoveChildren;
 KMT_TESTFUNC Test_IoReadWrite;
 KMT_TESTFUNC Test_IoPowerData;
 KMT_TESTFUNC Test_IoCancelOpen;
+KMT_TESTFUNC Test_IoLateQuery;
 KMT_TESTFUNC Test_IoSecureOpen;
 KMT_TESTFUNC Test_ExCpuSetInformation;
 KMT_TESTFUNC Test_ExHandleInformation;
@@ -182,11 +186,13 @@ const KMT_TEST TestList[] =
     { "SecureMemoryCache",            Test_SecureMemoryCache },
     { "NtFilterToken",                Test_NtFilterToken },
     { "NtFilterTokenCapture",         Test_NtFilterTokenCapture },
+    { "SeAccessStatePackage",         Test_SeAccessStatePackage },
     { "SeLowBoxToken",                Test_SeLowBoxToken },
     { "SeAuditAlarm",                 Test_SeAuditAlarm },
     { "SeSecurityDirectory",          Test_SeSecurityDirectory },
     { "SeSaclParts",                  Test_SeSaclParts },
     { "FltMgrIo",                     Test_FltMgrIo },
+    { "FltMgrStatus",                 Test_FltMgrStatus },
     { "FltMgrVolInfo",                Test_FltMgrVolInfo },
     { "FltMgrExtras",                 Test_FltMgrExtras },
     { "FltMgrNames",                  Test_FltMgrNames },
@@ -218,6 +224,7 @@ const KMT_TEST TestList[] =
     { "IoI8042StartInformation",      Test_IoI8042StartInformation },
     { "IoDeviceObject",               Test_IoDeviceObject },
     { "IoHandleAccess",               Test_IoHandleAccess },
+    { "IoBufferedControl",            Test_IoBufferedControl },
     { "IoIs32bitProcess",             Test_IoIs32bitProcess },
     { "IoQueryDirectory",             Test_IoQueryDirectory },
     { "IoQueryEa",                    Test_IoQueryEa },
@@ -240,6 +247,7 @@ const KMT_TEST TestList[] =
     { "IoReadWrite",                  Test_IoReadWrite },
     { "IoPowerData",                  Test_IoPowerData },
     { "IoCancelOpen",                 Test_IoCancelOpen },
+    { "IoLateQuery",                  Test_IoLateQuery },
     { "IoSecureOpen",                 Test_IoSecureOpen },
     { "ExCpuSetInformation",          Test_ExCpuSetInformation },
     { "ExHandleInformation",          Test_ExHandleInformation },

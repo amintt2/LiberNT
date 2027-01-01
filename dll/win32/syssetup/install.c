@@ -28,6 +28,7 @@
 #include <ntsecapi.h>
 #include <strsafe.h>
 #include <umpnpmgr/pnpsetup.h>
+#include <libernt/version.h>
 #define WIDL_using_Windows_System_Profile
 #include <windows.system.profile.h>
 
@@ -62,7 +63,7 @@ FatalError(char *pszFmt,...)
     strcat(szBuffer, "\nRebooting now!");
     MessageBoxA(NULL,
                 szBuffer,
-                "LiberNT Setup",
+                LIBERNT_BRAND_NAME " Setup",
                 MB_OK);
 }
 
@@ -1588,7 +1589,7 @@ error:
     MessageBoxW(
         NULL,
         L"Failed to load LiveCD! You can shutdown your computer, or press ENTER to reboot.",
-        L"LiberNT LiveCD",
+        LIBERNT_BRAND_NAME_W L" LiveCD",
         MB_OK);
     if (!pSetupEnablePrivilege(SE_SHUTDOWN_NAME, TRUE))
         DPRINT1("pSetupEnablePrivilege(SE_SHUTDOWN_NAME) failed (Error %lu)\n", GetLastError());

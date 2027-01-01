@@ -8,6 +8,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_LogFile(void);
 extern void func_CounterData(void);
 extern void func_CounterSamples(void);
 extern void func_DataSource(void);
@@ -26,6 +27,7 @@ extern void func_Statistics(void);
 
 const struct test winetest_testlist[] =
 {
+    { "LogFile", func_LogFile },
     { "CounterData", func_CounterData },
     { "CounterSamples", func_CounterSamples },
     { "DataSource", func_DataSource },

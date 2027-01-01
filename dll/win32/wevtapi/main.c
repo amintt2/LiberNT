@@ -33,18 +33,12 @@
 #endif
 #include "wine/debug.h"
 
+#if !defined(__LIBERNT__) && !defined(__REACTOS__)
 WINE_DEFAULT_DEBUG_CHANNEL(wevtapi);
 
-#if !defined(__LIBERNT__) && !defined(__REACTOS__)
 static const WCHAR log_pathW[] = L"C:\\windows\\temp\\evt.log";
 
 #endif
-EVT_HANDLE WINAPI EvtOpenSession(EVT_LOGIN_CLASS login_class, void *login, DWORD timeout, DWORD flags)
-{
-    FIXME("(%u %p %lu %lu) stub\n", login_class, login, timeout, flags);
-    return NULL;
-}
-
 #if !defined(__LIBERNT__) && !defined(__REACTOS__)
 EVT_HANDLE WINAPI EvtOpenLog(EVT_HANDLE session, const WCHAR *path, DWORD flags)
 {
@@ -96,15 +90,6 @@ BOOL WINAPI EvtSetChannelConfigProperty(EVT_HANDLE ChannelConfig,
 }
 
 #endif
-EVT_HANDLE WINAPI EvtSubscribe(EVT_HANDLE Session, HANDLE SignalEvent, LPCWSTR ChannelPath,
-                               LPCWSTR Query, EVT_HANDLE Bookmark, PVOID context,
-                               EVT_SUBSCRIBE_CALLBACK Callback, DWORD Flags)
-{
-    FIXME("(%p %p %s %s %p %p %p %lu) stub\n", Session, SignalEvent, debugstr_w(ChannelPath),
-          debugstr_w(Query), Bookmark, context, Callback, Flags);
-    return NULL;
-}
-
 #if defined(__LIBERNT__) || defined(__REACTOS__)
 static SRWLOCK channel_lock = SRWLOCK_INIT;
 static struct channel_handle *channel_handles;
@@ -164,6 +149,30 @@ struct channel_handle *acquire_channel( EVT_HANDLE handle, enum channel_kind kin
     return channel;
 }
 
+struct channel_handle *acquire_any_channel( EVT_HANDLE handle )
+{
+    struct channel_handle *channel;
+
+    AcquireSRWLockShared( &channel_lock );
+    channel = *find_channel_locked( handle );
+    if (channel) InterlockedIncrement( &channel->refs );
+    ReleaseSRWLockShared( &channel_lock );
+    if (!channel) SetLastError( ERROR_INVALID_HANDLE );
+    return channel;
+}
+
+static EVT_HANDLE find_session_handle( EVT_HANDLE session )
+{
+    struct channel_handle *channel;
+    EVT_HANDLE handle = NULL;
+
+    AcquireSRWLockShared( &channel_lock );
+    for (channel = channel_handles; channel && !handle; channel = channel->next)
+        if (channel->session == session) handle = channel->handle;
+    ReleaseSRWLockShared( &channel_lock );
+    return handle;
+}
+
 void free_channel_paths( struct channel_path *paths )
 {
     struct channel_path *path;
@@ -189,6 +198,7 @@ void release_channel( struct channel_handle *channel )
     if (InterlockedDecrement( &channel->refs )) return;
     if (channel->log) CloseEventLog( channel->log );
     CloseEventQuery( channel->query );
+    FreeSubscription( channel->subscription );
     FreeRenderContext( channel->context );
     if (channel->category_files) HeapFree( GetProcessHeap(), 0, channel->category_files );
     if (channel->files) HeapFree( GetProcessHeap(), 0, channel->files );
@@ -247,13 +257,15 @@ EVT_HANDLE WINAPI EvtOpenChannelEnum(EVT_HANDLE session, DWORD flags)
     struct channel_handle *enumerator;
     DWORD error;
 
-    if (flags || session)
+    error = flags ? ERROR_INVALID_PARAMETER : CheckSession( session );
+    if (error)
     {
-        SetLastError( flags ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE );
+        SetLastError( error );
         return NULL;
     }
     enumerator = alloc_channel( CHANNEL_ENUM );
     if (!enumerator) return NULL;
+    enumerator->session = session;
     error = collect_channels( &enumerator->paths );
     if (error)
     {
@@ -341,7 +353,7 @@ DWORD validate_channel_path( const WCHAR *path )
     return ERROR_SUCCESS;
 }
 
-static EVT_HANDLE open_local_channel( const WCHAR *path, enum channel_kind kind )
+static EVT_HANDLE open_local_channel( EVT_HANDLE session, const WCHAR *path, enum channel_kind kind )
 {
     struct channel_handle *channel;
     HKEY root, key;
@@ -356,6 +368,7 @@ static EVT_HANDLE open_local_channel( const WCHAR *path, enum channel_kind kind 
     }
     channel = alloc_channel( kind );
     if (!channel) return NULL;
+    channel->session = session;
     error = RegOpenKeyExW( HKEY_LOCAL_MACHINE, eventlog, 0, KEY_ENUMERATE_SUB_KEYS, &root );
     if (!error)
     {
@@ -390,12 +403,15 @@ static EVT_HANDLE open_local_channel( const WCHAR *path, enum channel_kind kind 
 
 EVT_HANDLE WINAPI EvtOpenChannelConfig(EVT_HANDLE session, const WCHAR *path, DWORD flags)
 {
-    if (flags || session)
+    DWORD error;
+
+    error = flags ? ERROR_INVALID_PARAMETER : CheckSession( session );
+    if (error)
     {
-        SetLastError( flags ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE );
+        SetLastError( error );
         return NULL;
     }
-    return open_local_channel( path, CHANNEL_CONFIG );
+    return open_local_channel( session, path, CHANNEL_CONFIG );
 }
 
 EVT_HANDLE WINAPI EvtOpenLog(EVT_HANDLE session, const WCHAR *path, DWORD flags)
@@ -403,18 +419,21 @@ EVT_HANDLE WINAPI EvtOpenLog(EVT_HANDLE session, const WCHAR *path, DWORD flags)
     struct channel_handle *log;
     DWORD error;
 
-    if (session || !path || (flags != EvtOpenChannelPath && flags != EvtOpenFilePath))
+    error = CheckSession( session );
+    if (!error && (!path || (flags != EvtOpenChannelPath && flags != EvtOpenFilePath))) error = ERROR_INVALID_PARAMETER;
+    if (error)
     {
-        SetLastError( session ? ERROR_INVALID_HANDLE : ERROR_INVALID_PARAMETER );
+        SetLastError( error );
         return NULL;
     }
-    if (flags == EvtOpenChannelPath) return open_local_channel( path, CHANNEL_LOG );
+    if (flags == EvtOpenChannelPath) return open_local_channel( session, path, CHANNEL_LOG );
     error = OpenSavedLog( path, &log );
     if (error)
     {
         SetLastError( error );
         return NULL;
     }
+    log->session = session;
     return register_channel( log );
 }
 
@@ -514,12 +533,14 @@ EVT_HANDLE WINAPI EvtQuery(EVT_HANDLE session, const WCHAR *path, const WCHAR *f
     const DWORD directions = EvtQueryForwardDirection | EvtQueryReverseDirection;
     const DWORD sources = EvtQueryChannelPath | EvtQueryFilePath;
     struct channel_handle *channel;
+    OPERATION operation;
     DWORD error;
 
     SetQueryStatus( ERROR_SUCCESS, 0 );
-    if (session)
+    error = CheckSession( session );
+    if (error)
     {
-        SetLastError( ERROR_INVALID_HANDLE );
+        SetLastError( error );
         return NULL;
     }
     if (!(flags & sources) || (flags & sources) == sources || (flags & directions) == directions ||
@@ -531,8 +552,15 @@ EVT_HANDLE WINAPI EvtQuery(EVT_HANDLE session, const WCHAR *path, const WCHAR *f
 
     channel = alloc_channel( CHANNEL_QUERY );
     if (!channel) return NULL;
-    error = collect_channels( &channel->paths );
-    if (!error) error = OpenEventQuery( channel->paths, path, filter, flags, &channel->query );
+    channel->session = session;
+    error = BeginOperation( session, &operation );
+    if (!error)
+    {
+        error = collect_channels( &channel->paths );
+        if (!error)
+            error = OpenEventQuery( channel->paths, path, filter, flags, &operation.Cancel, &channel->query );
+        EndOperation( &operation );
+    }
     if (error)
     {
         if (!GetQueryStatus()) SetQueryStatus( error, 0 );
@@ -554,9 +582,9 @@ BOOL WINAPI EvtGetQueryInfo(EVT_HANDLE handle, EVT_QUERY_PROPERTY_ID id, DWORD s
         SetLastError( ERROR_INVALID_PARAMETER );
         return FALSE;
     }
-    channel = acquire_channel( handle, CHANNEL_QUERY );
+    channel = acquire_any_channel( handle );
     if (!channel) return FALSE;
-    error = GetEventQueryProperty( channel->query, id, size, buffer, used );
+    error = channel->query ? GetEventQueryProperty( channel->query, id, size, buffer, used ) : ERROR_INVALID_HANDLE;
     release_channel( channel );
     SetLastError( error );
     return !error;
@@ -599,6 +627,7 @@ BOOL WINAPI EvtClose(EVT_HANDLE handle)
 {
 #if defined(__LIBERNT__) || defined(__REACTOS__)
     struct channel_handle **entry, *channel;
+    EVT_HANDLE child;
 
     AcquireSRWLockExclusive( &channel_lock );
     entry = find_channel_locked( handle );
@@ -610,6 +639,9 @@ BOOL WINAPI EvtClose(EVT_HANDLE handle)
         SetLastError( ERROR_INVALID_HANDLE );
         return FALSE;
     }
+    if (channel->kind == CHANNEL_SESSION)
+        while ((child = find_session_handle( handle ))) EvtClose( child );
+    if (channel->subscription) StopSubscription( channel->subscription );
     release_channel( channel );
     SetLastError( ERROR_SUCCESS );
 #else
@@ -619,13 +651,14 @@ BOOL WINAPI EvtClose(EVT_HANDLE handle)
 }
 
 #if defined(__LIBERNT__) || defined(__REACTOS__)
-static DWORD next_event( struct channel_handle *channel, EVT_HANDLE *result )
+DWORD next_event( struct channel_handle *channel, EVT_HANDLE *result )
 {
     struct channel_handle *event;
     DWORD error;
 
     event = alloc_channel( CHANNEL_EVENT );
     if (!event) return ERROR_OUTOFMEMORY;
+    event->session = channel->session;
     error = ReadQueryEvent( channel->query, &event->record, &event->bookmark );
     if (error)
     {
@@ -640,18 +673,32 @@ BOOL WINAPI EvtNext(EVT_HANDLE result_set, DWORD size, EVT_HANDLE *array, DWORD 
 {
     struct channel_handle *channel;
     DWORD count = 0, error = ERROR_NO_MORE_ITEMS;
+    LONG cancels;
 
     if (!ret_count || !array)
     {
         SetLastError( ERROR_INVALID_PARAMETER );
         return FALSE;
     }
-    channel = acquire_channel( result_set, CHANNEL_QUERY );
+    channel = acquire_any_channel( result_set );
     if (!channel) return FALSE;
+    if (channel->kind != CHANNEL_QUERY &&
+        (channel->kind != CHANNEL_SUBSCRIPTION || !CanReadSubscription( channel->subscription )))
+    {
+        release_channel( channel );
+        SetLastError( ERROR_INVALID_HANDLE );
+        return FALSE;
+    }
+    cancels = GetQueryCancels( channel->query );
     while (count < size)
     {
         EVT_HANDLE event;
 
+        if (GetQueryCancels( channel->query ) != cancels)
+        {
+            error = ERROR_CANCELLED;
+            break;
+        }
         error = next_event( channel, &event );
         if (error) break;
         array[count++] = event;
@@ -951,9 +998,10 @@ EVT_HANDLE WINAPI EvtOpenPublisherMetadata(EVT_HANDLE session, const WCHAR *sour
     struct channel_handle *publisher;
     DWORD error;
 
-    if (flags || session)
+    error = flags ? ERROR_INVALID_PARAMETER : CheckSession( session );
+    if (error)
     {
-        SetLastError( flags ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE );
+        SetLastError( error );
         return NULL;
     }
     error = CheckPublisherFile( file );
@@ -964,6 +1012,7 @@ EVT_HANDLE WINAPI EvtOpenPublisherMetadata(EVT_HANDLE session, const WCHAR *sour
     }
     publisher = alloc_channel( CHANNEL_PUBLISHER );
     if (!publisher) return NULL;
+    publisher->session = session;
     publisher->language = LANGIDFROMLCID(locale);
     error = find_publisher( source, publisher );
     if (error)

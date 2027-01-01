@@ -2230,9 +2230,40 @@ HRESULT WINAPI GetThemeBackgroundRegion(HTHEME hTheme, HDC hdc, int iPartId,
 HRESULT WINAPI GetThemeBitmap(HTHEME hTheme, int iPartId, int iStateId,
                               int iPropId, ULONG dwFlags, HBITMAP *phBitmap)
 {
+#ifdef __LIBERNT__
+    int bgtype = BT_BORDERFILL, glyphtype = GT_NONE;
+    RECT rect = {0, 0, 0, 0}, source;
+    HBITMAP bitmap;
+    BOOL glyph, alpha;
+    HRESULT hr;
+
+    TRACE("(%p,%d,%d,%d,0x%08lx,%p)\n", hTheme, iPartId, iStateId, iPropId, dwFlags, phBitmap);
+
+    if(!MSSTYLES_ValidateHandle(hTheme))
+        return E_HANDLE;
+    if(!phBitmap)
+        return E_POINTER;
+    if(dwFlags != GBF_DIRECT && dwFlags != GBF_COPY)
+        return E_INVALIDARG;
+    if(iPropId != 0 && iPropId != TMT_DIBDATA && iPropId != TMT_GLYPHDIBDATA)
+        return E_PROP_ID_UNSUPPORTED;
+
+    GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_BGTYPE, &bgtype);
+    GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_GLYPHTYPE, &glyphtype);
+    glyph = iPropId == TMT_GLYPHDIBDATA || (iPropId == 0 && bgtype != BT_IMAGEFILE);
+    if(glyph ? glyphtype != GT_IMAGEGLYPH : bgtype != BT_IMAGEFILE)
+        return E_PROP_ID_UNSUPPORTED;
+    if(FAILED(hr = UXTHEME_LoadImage(hTheme, iPartId, iStateId, &rect, glyph, &bitmap, &source, &alpha, NULL, NULL)))
+        return hr;
+    if(dwFlags == GBF_COPY && !(bitmap = CopyImage(bitmap, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION)))
+        return HRESULT_FROM_WIN32(GetLastError());
+    *phBitmap = bitmap;
+    return S_OK;
+#else
     FIXME("(%p,%d,%d,%d,0x%08lx,%p) stub\n", hTheme, iPartId, iStateId, iPropId, dwFlags, phBitmap);
 
     return E_NOTIMPL;
+#endif
 }
 
 /***********************************************************************
@@ -2241,9 +2272,20 @@ HRESULT WINAPI GetThemeBitmap(HTHEME hTheme, int iPartId, int iStateId,
 HRESULT WINAPI GetThemeStream(HTHEME hTheme, int iPartId, int iStateId, int iPropId,
                               void **ppvStream, DWORD *pcbStream, HINSTANCE hInst)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p,%d,%d,%d,%p,%p,%p)\n", hTheme, iPartId, iStateId, iPropId, ppvStream, pcbStream, hInst);
+
+    if(!MSSTYLES_ValidateHandle(hTheme))
+        return E_HANDLE;
+    if(!ppvStream)
+        return E_POINTER;
+    /* The styles that LiberNT reads are text and have no stream properties */
+    return E_PROP_ID_UNSUPPORTED;
+#else
     FIXME("(%p,%d,%d,%d,%p,%p,%p) stub\n", hTheme, iPartId, iStateId, iPropId, ppvStream, pcbStream, hInst);
 
     return E_NOTIMPL;
+#endif
 }
 
 /* compute part size for "borderfill" backgrounds */

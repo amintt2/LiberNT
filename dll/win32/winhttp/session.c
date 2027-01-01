@@ -106,6 +106,23 @@ static BOOL session_query_option( struct object_header *hdr, DWORD option, void 
 
     switch (option)
     {
+#ifdef __LIBERNT__
+    case WINHTTP_OPTION_PROXY:
+    {
+        const WCHAR *server, *bypass;
+        DWORD access, error;
+
+        if (!validate_buffer( buffer, buflen, sizeof(WINHTTP_PROXY_INFO) )) return FALSE;
+
+        EnterCriticalSection( &session->cs );
+        get_session_proxy( session, &access, &server, &bypass );
+        error = write_proxy_info( access, server, bypass, buffer );
+        LeaveCriticalSection( &session->cs );
+        *buflen = sizeof(WINHTTP_PROXY_INFO);
+        if (error) SetLastError( error );
+        return !error;
+    }
+#endif
     case WINHTTP_OPTION_REDIRECT_POLICY:
     {
         if (!validate_buffer( buffer, buflen, sizeof(DWORD) )) return FALSE;
@@ -170,12 +187,40 @@ static BOOL session_query_option( struct object_header *hdr, DWORD option, void 
     }
 }
 
+#ifdef __LIBERNT__
+#define SECURE_DEFAULT_PROTOCOLS (WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3)
+#endif
+
 static BOOL session_set_option( struct object_header *hdr, DWORD option, void *buffer, DWORD buflen )
 {
     struct session *session = (struct session *)hdr;
 
     switch (option)
     {
+#ifdef __LIBERNT__
+    case WINHTTP_OPTION_PROXY:
+    {
+        struct proxy_config config;
+        WCHAR *server, *bypass;
+        DWORD error;
+
+        if ((error = read_proxy_info( buffer, buflen, &config )))
+        {
+            SetLastError( error );
+            return FALSE;
+        }
+        EnterCriticalSection( &session->cs );
+        server = session->proxy_server;
+        bypass = session->proxy_bypass;
+        session->access = config.access;
+        session->proxy_server = config.server;
+        session->proxy_bypass = config.bypass;
+        LeaveCriticalSection( &session->cs );
+        free( server );
+        free( bypass );
+        return TRUE;
+    }
+#else
     case WINHTTP_OPTION_PROXY:
     {
         WINHTTP_PROXY_INFO *pi = buffer;
@@ -184,6 +229,7 @@ static BOOL session_set_option( struct object_header *hdr, DWORD option, void *b
                debugstr_w(pi->lpszProxyBypass) );
         return TRUE;
     }
+#endif
     case WINHTTP_OPTION_REDIRECT_POLICY:
     {
         if (buflen != sizeof(hdr->redirect_policy))
@@ -202,6 +248,13 @@ static BOOL session_set_option( struct object_header *hdr, DWORD option, void *b
             SetLastError( ERROR_INSUFFICIENT_BUFFER );
             return FALSE;
         }
+#ifdef __LIBERNT__
+        if (session->secure_defaults && *(DWORD *)buffer & ~SECURE_DEFAULT_PROTOCOLS)
+        {
+            SetLastError( ERROR_ACCESS_DENIED );
+            return FALSE;
+        }
+#endif
         EnterCriticalSection( &session->cs );
         session->secure_protocols = *(DWORD *)buffer;
         LeaveCriticalSection( &session->cs );
@@ -408,6 +461,9 @@ HINTERNET WINAPI WinHttpOpen( LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWST
     HINTERNET handle = NULL;
 
     TRACE( "%s, %lu, %s, %s, %#lx\n", debugstr_w(agent), access, debugstr_w(proxy), debugstr_w(bypass), flags );
+#ifdef __LIBERNT__
+    if ((flags & WINHTTP_FLAG_SECURE_DEFAULTS) != WINHTTP_FLAG_SECURE_DEFAULTS)
+#endif
     if (flags & ~WINHTTP_FLAG_ASYNC) FIXME( "flags %#lx not supported\n", flags );
 
 #ifdef __LIBERNT__
@@ -417,6 +473,11 @@ HINTERNET WINAPI WinHttpOpen( LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWST
     if (!(session = calloc( 1, sizeof(*session) ))) return NULL;
 #ifdef __LIBERNT__
     session->id = InterlockedIncrement( &last_id );
+    if ((flags & WINHTTP_FLAG_SECURE_DEFAULTS) == WINHTTP_FLAG_SECURE_DEFAULTS)
+    {
+        session->secure_defaults = TRUE;
+        session->secure_protocols = SECURE_DEFAULT_PROTOCOLS;
+    }
 #endif
 #ifdef __LIBERNT__
     winsock_init();
@@ -464,6 +525,9 @@ HINTERNET WINAPI WinHttpOpen( LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWST
         if (proxy && !(session->proxy_server = wcsdup( proxy ))) goto end;
         if (bypass && !(session->proxy_bypass = wcsdup( bypass ))) goto end;
     }
+#ifdef __LIBERNT__
+    else if (access == WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY) session->access = access;
+#endif
 
     handle = alloc_handle( &session->hdr );
 
@@ -586,6 +650,7 @@ static const struct object_vtbl connect_vtbl =
 #endif
 };
 
+#ifndef __LIBERNT__
 static BOOL domain_matches(LPCWSTR server, LPCWSTR domain)
 {
     BOOL ret = FALSE;
@@ -636,9 +701,12 @@ static BOOL domain_matches(LPCWSTR server, LPCWSTR domain)
     return ret;
 }
 
+#endif
+
 /* Matches INTERNET_MAX_HOST_NAME_LENGTH in wininet.h, also RFC 1035 */
 #define MAX_HOST_NAME_LENGTH 256
 
+#ifndef __LIBERNT__
 static BOOL should_bypass_proxy(struct session *session, LPCWSTR server)
 {
     LPCWSTR ptr;
@@ -728,6 +796,7 @@ BOOL set_server_for_hostname( struct connect *connect, const WCHAR *server, INTE
 end:
     return ret;
 }
+#endif
 
 /***********************************************************************
  *          WinHttpConnect (winhttp.@)
@@ -776,7 +845,11 @@ HINTERNET WINAPI WinHttpConnect( HINTERNET hsession, const WCHAR *server, INTERN
 
     if (!(connect->hostname = wcsdup( server ))) goto end;
     connect->hostport = port;
+#ifdef __LIBERNT__
+    connect->serverport = port;
+#else
     if (!set_server_for_hostname( connect, server, port )) goto end;
+#endif
 
     if ((hconnect = alloc_handle( &connect->hdr )))
     {
@@ -824,6 +897,12 @@ static void request_destroy( struct object_header *hdr )
         free( request->headers[i].value );
     }
     free( request->headers );
+#ifdef __LIBERNT__
+    clear_trailers( request );
+    free_proxy_config( &request->proxy );
+    free_proxy_entries( request->proxies, request->num_proxies );
+    free( request->target.servername );
+#endif
     for (i = 0; i < TARGET_MAX; i++)
     {
         for (j = 0; j < SCHEME_MAX; j++)
@@ -1052,12 +1131,46 @@ static BOOL request_query_option( struct object_header *hdr, DWORD option, void 
         *buflen = sizeof(DWORD);
         return TRUE;
     }
+#ifdef __LIBERNT__
+    case WINHTTP_OPTION_PROXY:
+    {
+        struct session *session = request->connect->session;
+        const WCHAR *server, *bypass;
+        DWORD access, error;
+
+        if (!validate_buffer( buffer, buflen, sizeof(WINHTTP_PROXY_INFO) )) return FALSE;
+
+        if (request->proxy.set)
+            error = write_proxy_info( request->proxy.access, request->proxy.server, request->proxy.bypass, buffer );
+        else
+        {
+            EnterCriticalSection( &session->cs );
+            get_session_proxy( session, &access, &server, &bypass );
+            error = write_proxy_info( access, server, bypass, buffer );
+            LeaveCriticalSection( &session->cs );
+        }
+        *buflen = sizeof(WINHTTP_PROXY_INFO);
+        if (error) SetLastError( error );
+        return !error;
+    }
+    case WINHTTP_OPTION_IS_PROXY_CONNECT_RESPONSE:
+        if (!validate_buffer( buffer, buflen, sizeof(BOOL) )) return FALSE;
+
+        *(BOOL *)buffer = request->connect_response;
+        *buflen = sizeof(BOOL);
+        return TRUE;
+
+#endif
     case WINHTTP_OPTION_CONNECTION_INFO:
     {
         WINHTTP_CONNECTION_INFO *info = buffer;
         struct sockaddr local;
         socklen_t len = sizeof(local);
+#ifdef __LIBERNT__
+        const struct sockaddr *remote = (const struct sockaddr *)&request->target.sockaddr;
+#else
         const struct sockaddr *remote = (const struct sockaddr *)&request->connect->sockaddr;
+#endif
 
         if (!validate_buffer( buffer, buflen, sizeof(*info) )) return FALSE;
 
@@ -1193,6 +1306,31 @@ static BOOL request_set_option( struct object_header *hdr, DWORD option, void *b
 
     switch (option)
     {
+#ifdef __LIBERNT__
+    case WINHTTP_OPTION_PROXY:
+    {
+        struct proxy_config config;
+        DWORD error;
+
+        if ((error = read_proxy_info( buffer, buflen, &config )))
+        {
+            SetLastError( error );
+            return FALSE;
+        }
+        free_proxy_config( &request->proxy );
+        request->proxy = config;
+        return TRUE;
+    }
+    case WINHTTP_OPTION_RECEIVE_PROXY_CONNECT_RESPONSE:
+        if (buflen != sizeof(BOOL))
+        {
+            SetLastError( ERROR_INSUFFICIENT_BUFFER );
+            return FALSE;
+        }
+        request->receive_connect_response = !!*(BOOL *)buffer;
+        return TRUE;
+
+#else
     case WINHTTP_OPTION_PROXY:
     {
         WINHTTP_PROXY_INFO *pi = buffer;
@@ -1206,6 +1344,7 @@ static BOOL request_set_option( struct object_header *hdr, DWORD option, void *b
                debugstr_w(pi->lpszProxyBypass) );
         return TRUE;
     }
+#endif
     case WINHTTP_OPTION_DISABLE_FEATURE:
     {
         if (buflen != sizeof(hdr->disable_flags))
@@ -1753,6 +1892,14 @@ BOOL WINAPI WinHttpQueryOption( HINTERNET handle, DWORD option, void *buffer, DW
 
     TRACE( "%p, %lu, %p, %p\n", handle, option, buffer, buflen );
 
+#ifdef __LIBERNT__
+    if (!handle && option == WINHTTP_OPTION_PROXY)
+    {
+        if (!validate_buffer( buffer, buflen, sizeof(WINHTTP_PROXY_INFO) )) return FALSE;
+        *buflen = sizeof(WINHTTP_PROXY_INFO);
+        return WinHttpGetDefaultProxyConfiguration( buffer );
+    }
+#endif
     if (!(hdr = grab_object( handle )))
     {
         SetLastError( ERROR_INVALID_HANDLE );
@@ -1985,13 +2132,20 @@ static WCHAR *detect_autoproxyconfig_url_dns(void)
     return ret;
 }
 
+#ifdef __LIBERNT__
+static SRWLOCK apc_cache_lock = SRWLOCK_INIT;
+static BOOL dhcp_cache_valid, dns_cache_valid;
+#endif
+
 /***********************************************************************
  *          WinHttpDetectAutoProxyConfigUrl (winhttp.@)
  */
 BOOL WINAPI WinHttpDetectAutoProxyConfigUrl( DWORD flags, WCHAR **url )
 {
+#ifndef __LIBERNT__
     static SRWLOCK apc_cache_lock = SRWLOCK_INIT;
     static BOOL dhcp_cache_valid, dns_cache_valid;
+#endif
     static WCHAR *dhcp_apc_url, *dns_apc_url;
     static HANDLE notifyaddr_handle = INVALID_HANDLE_VALUE;
     static OVERLAPPED notifyaddr_ol;
@@ -2454,7 +2608,13 @@ BOOL WINAPI InternetGetProxyInfo(LPCSTR, DWORD, LPSTR, DWORD, LPSTR *, LPDWORD);
 BOOL WINAPI InternetInitializeAutoProxyDll(DWORD, LPSTR, LPSTR, void *, struct AUTO_PROXY_SCRIPT_BUFFER *);
 
 #define MAX_SCHEME_LENGTH 32
+#ifdef __LIBERNT__
+static SRWLOCK script_lock = SRWLOCK_INIT;
+
+static BOOL run_script( char *script, DWORD size, const WCHAR *url, char **text, DWORD flags )
+#else
 static BOOL run_script( char *script, DWORD size, const WCHAR *url, WINHTTP_PROXY_INFO *info, DWORD flags )
+#endif
 {
     WCHAR scheme[MAX_SCHEME_LENGTH + 1], buf[MAX_HOST_NAME_LENGTH + 1], *hostname;
     BOOL ret;
@@ -2505,26 +2665,66 @@ static BOOL run_script( char *script, DWORD size, const WCHAR *url, WINHTTP_PROX
     buffer.lpszScriptBuffer = script;
     buffer.dwScriptBufferSize = size;
 
+#ifdef __LIBERNT__
+    AcquireSRWLockExclusive( &script_lock );
+#endif
     if (!InternetInitializeAutoProxyDll( 0, NULL, NULL, NULL, &buffer ))
     {
+#ifdef __LIBERNT__
+        ReleaseSRWLockExclusive( &script_lock );
+#endif
         free( urlA );
         return FALSE;
     }
 
     if ((ret = InternetGetProxyInfo( urlA, strlen(urlA), hostnameA, len_hostname, &result, &len )))
     {
-        ret = parse_script_result( result, info );
 #ifdef __LIBERNT__
-        GlobalFree( result );
+        *text = result;
 #else
+        ret = parse_script_result( result, info );
         free( result );
 #endif
     }
 
     free( urlA );
     InternetDeInitializeAutoProxyDll( NULL, 0 );
+#ifdef __LIBERNT__
+    ReleaseSRWLockExclusive( &script_lock );
+#endif
     return ret;
 }
+
+#ifdef __LIBERNT__
+DWORD run_proxy_script( const WCHAR *script_url, const WCHAR *url, DWORD flags, char **text )
+{
+    DWORD size, ret = ERROR_SUCCESS;
+    char *script;
+
+    SetLastError( ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT );
+    if (!(script = download_script( script_url, &size ))) return GetLastError();
+    if (!run_script( script, size, url, text, flags )) ret = ERROR_WINHTTP_BAD_AUTO_PROXY_SCRIPT;
+    free( script );
+    return ret;
+}
+
+void reset_proxy_script_cache( BOOL detection, BOOL script )
+{
+    if (detection)
+    {
+        AcquireSRWLockExclusive( &apc_cache_lock );
+        dhcp_cache_valid = dns_cache_valid = FALSE;
+        ReleaseSRWLockExclusive( &apc_cache_lock );
+    }
+    if (script)
+    {
+        AcquireSRWLockExclusive( &cache_lock );
+        free( cached_url );
+        cached_url = NULL;
+        ReleaseSRWLockExclusive( &cache_lock );
+    }
+}
+#endif
 
 /***********************************************************************
  *          WinHttpGetProxyForUrl (winhttp.@)
@@ -2573,7 +2773,17 @@ BOOL WINAPI WinHttpGetProxyForUrl( HINTERNET hsession, LPCWSTR url, WINHTTP_AUTO
 
     if (script)
     {
+#ifdef __LIBERNT__
+        char *text;
+
+        if ((ret = run_script( script, size, url, &text, options->dwFlags )))
+        {
+            ret = parse_script_result( text, info );
+            GlobalFree( text );
+        }
+#else
         ret = run_script( script, size, url, info, options->dwFlags );
+#endif
         free( script );
     }
     else if (options->dwFlags & WINHTTP_AUTOPROXY_ALLOW_STATIC)
@@ -2693,6 +2903,7 @@ BOOL WINAPI WinHttpSetDefaultProxyConfiguration( WINHTTP_PROXY_INFO *info )
     return ret;
 }
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *          WinHttpCreateProxyResolver (winhttp.@)
  */
@@ -2793,6 +3004,7 @@ DWORD WINAPI WinHttpResetAutoProxy( HINTERNET hsession, DWORD flags )
     FIXME( "%p, %#lx\n", hsession, flags );
     return ERROR_WINHTTP_AUTO_PROXY_SERVICE_ERROR;
 }
+#endif
 
 DWORD WINAPI WinHttpWriteProxySettings( HINTERNET hsession, BOOL force, WINHTTP_PROXY_SETTINGS *settings )
 {

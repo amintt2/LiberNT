@@ -1575,6 +1575,7 @@ typedef struct _WINPOS_ENTRY
    BOOL bExposedParent;
    BOOL bRefreshFrame;
    BOOL bReordered;
+   BOOL bMovesMouse;
    UINT Flags;
    HWND hwndBand;
    HWND hwndChainAfter;
@@ -2556,6 +2557,18 @@ co_WinPosActivateChild(PWINDOWPOS WinPos)
       co_IntSendMessageNoWait(WinPos->hwnd, WM_CHILDACTIVATE, 0, 0);
 }
 
+/* Only a window under the cursor or with the capture changes what the mouse points at */
+static BOOL FASTCALL
+WinPosMovesMouse(PWND Window, const RECTL *OldRect, const RECTL *NewRect)
+{
+   PWND Capture = ValidateHwndNoErr(IntGetCaptureWindow());
+
+   if (Capture && (Capture == Window || IntIsChildWindow(Window, Capture)))
+      return TRUE;
+   return RECTL_bPointInRect(OldRect, gpsi->ptCursor.x, gpsi->ptCursor.y) ||
+          RECTL_bPointInRect(NewRect, gpsi->ptCursor.x, gpsi->ptCursor.y);
+}
+
 static BOOL FASTCALL
 co_WinPosBatchApply(PWINPOS_ENTRY Entry, BOOL bAlone)
 {
@@ -2747,6 +2760,7 @@ co_WinPosBatchApply(PWINPOS_ENTRY Entry, BOOL bAlone)
 
    Window->rcWindow = NewWindowRect;
    Window->rcClient = NewClientRect;
+   Entry->bMovesMouse = WinPosMovesMouse(Window, &OldWindowRect, &NewWindowRect);
    WinPosUpdateMonitorRegion(Window,
                              (WinPos.flags & SWP_STATECHANGED) != 0,
                              RECTL_lGetWidth(&NewWindowRect) != RECTL_lGetWidth(&OldWindowRect) ||
@@ -3418,7 +3432,7 @@ co_WinPosBatchChanged(PWINPOS_ENTRY Entry)
           IntImeWindowPosChanged();
    }
 
-   if ((WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)
+   if (Entry->bMovesMouse && (WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)
    {
       /* Generate mouse move message */
       MSG msg;
@@ -3866,7 +3880,7 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
                      if (ShowFlag != SW_SHOWNORMAL && ShowFlag != SW_SHOWDEFAULT)
                      {
                         if (edge)
-                           co_IntCalculateSnapPosition(Wnd, edge, NewPos);
+                           co_IntCalculateSnapPosition(Wnd, edge, NewPos, NULL);
                      }
                      IntForgetSnapPlace(Wnd);
                      NewPos->right -= NewPos->left;

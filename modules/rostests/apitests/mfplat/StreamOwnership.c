@@ -550,6 +550,7 @@ START_TEST(StreamOwnership)
     RECORDER *Recorder;
     HMODULE Module;
     ULONG Case;
+    BOOL Avi;
 
     ok_hr(hr, S_OK);
     if (FAILED(hr))
@@ -578,18 +579,30 @@ START_TEST(StreamOwnership)
             IMFMediaSource_Shutdown(Source);
             IMFMediaSource_Release(Source);
         }
+        /* Only WAVE files open without the optional demuxers */
+        Avi = GetModuleHandleW(L"avformat-62.dll") || !GetModuleHandleW(L"winedmo.dll");
         for (Case = 0; Case < 4; Case++)
-            TestSource(Module, Case & 1, !(Case & 2));
+        {
+            if (Avi || !(Case & 1))
+                TestSource(Module, Case & 1, !(Case & 2));
+        }
         TestClosedFile(Module, FALSE);
-        TestClosedFile(Module, TRUE);
         TestGarbage(Module, FALSE);
-        TestGarbage(Module, TRUE);
-        TestVideoFormat(Module, BI_RGB, 32, 64, &MFVideoFormat_RGB32, -256);
-        TestVideoFormat(Module, BI_RGB, 32, -64, &MFVideoFormat_RGB32, 256);
-        TestVideoFormat(Module, BI_RGB, 24, 64, &MFVideoFormat_RGB24, -192);
-        TestVideoFormat(Module, BI_RGB, 16, 64, &MFVideoFormat_RGB555, -128);
-        TestVideoFormat(Module, MAKEFOURCC('Y', 'U', 'Y', '2'), 16, 64, &MFVideoFormat_YUY2, 128);
-        TestVideoFormat(Module, MAKEFOURCC('I', '4', '2', '0'), 12, 64, &MFVideoFormat_I420, 64);
+        if (Avi)
+        {
+            TestClosedFile(Module, TRUE);
+            TestGarbage(Module, TRUE);
+            TestVideoFormat(Module, BI_RGB, 32, 64, &MFVideoFormat_RGB32, -256);
+            TestVideoFormat(Module, BI_RGB, 32, -64, &MFVideoFormat_RGB32, 256);
+            TestVideoFormat(Module, BI_RGB, 24, 64, &MFVideoFormat_RGB24, -192);
+            TestVideoFormat(Module, BI_RGB, 16, 64, &MFVideoFormat_RGB555, -128);
+            TestVideoFormat(Module, MAKEFOURCC('Y', 'U', 'Y', '2'), 16, 64, &MFVideoFormat_YUY2, 128);
+            TestVideoFormat(Module, MAKEFOURCC('I', '4', '2', '0'), 12, 64, &MFVideoFormat_I420, 64);
+        }
+        else
+        {
+            skip("The AVI demuxer is not installed\n");
+        }
         TestResolver(FALSE);
         TestResolver(TRUE);
     }

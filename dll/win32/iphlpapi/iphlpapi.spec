@@ -10,6 +10,8 @@
 @ stdcall AllocateAndGetUdpTableFromStack( ptr long long long )
 @ stdcall CancelIPChangeNotify( ptr )
 @ stdcall CancelMibChangeNotify2( ptr )
+@ stdcall ConvertCompartmentGuidToId( ptr ptr )
+@ stdcall ConvertCompartmentIdToGuid( long ptr )
 @ stdcall ConvertGuidToStringA( ptr ptr long )
 @ stdcall ConvertGuidToStringW( ptr ptr long )
 @ stdcall ConvertInterfaceAliasToLuid( wstr ptr )
@@ -23,7 +25,7 @@
 @ stdcall ConvertInterfaceNameToLuidA( str ptr )
 @ stdcall ConvertInterfaceNameToLuidW( wstr ptr )
 #@ stub ConvertInterfacePhysicalAddressToLuid
-#@ stub ConvertIpv4MaskToLength
+@ stdcall ConvertIpv4MaskToLength( long ptr )
 @ stdcall ConvertLengthToIpv4Mask( long ptr )
 #@ stub ConvertRemoteInterfaceAliasToLuid
 #@ stub ConvertRemoteInterfaceGuidToLuid
@@ -72,7 +74,7 @@
 @ stub GetAdapterOrderMap
 @ stdcall GetAdaptersAddresses( long long ptr ptr ptr )
 @ stdcall GetAdaptersInfo( ptr ptr )
-#@ stub GetAnycastIpAddressEntry
+@ stdcall GetAnycastIpAddressEntry( ptr )
 @ stdcall GetAnycastIpAddressTable( long ptr )
 @ stdcall GetBestInterface( long ptr )
 @ stdcall GetBestInterfaceEx( ptr ptr )
@@ -81,6 +83,8 @@
 @ stdcall GetBestRoute2( ptr long ptr ptr long ptr ptr )
 @ stub GetBestRouteFromStack
 @ stdcall GetCurrentThreadCompartmentId()
+@ stdcall GetCurrentThreadCompartmentScope( ptr ptr )
+@ stdcall GetDefaultCompartmentId()
 @ stdcall GetExtendedTcpTable( ptr ptr long long long long )
 @ stdcall GetExtendedUdpTable( ptr ptr long long long long )
 @ stdcall GetFriendlyIfIndex( long )
@@ -117,12 +121,15 @@
 @ stdcall GetIpStatisticsEx( ptr long )
 @ stdcall GetIpStatistics( ptr )
 @ stub GetIpStatsFromStack
-#@ stub GetMulticastIpAddressEntry
-#@ stub GetMulticastIpAddressTable
+@ stdcall GetJobCompartmentId( ptr )
+@ stdcall GetMulticastIpAddressEntry( ptr )
+@ stdcall GetMulticastIpAddressTable( long ptr )
+@ stdcall GetNetworkConnectivityHint( ptr )
+@ stdcall GetNetworkConnectivityHintForInterface( long ptr )
 #@ stub GetNetworkInformation
 @ stdcall GetNetworkParams( ptr ptr )
 @ stdcall GetNumberOfInterfaces( ptr )
-#@ stub GetOwnerModuleFromPidAndInfo
+@ cdecl GetOwnerModuleFromPidAndInfo( long ptr long ptr ptr )
 @ stdcall GetOwnerModuleFromTcp6Entry( ptr long ptr ptr )
 @ stdcall GetOwnerModuleFromTcpEntry( ptr long ptr ptr )
 @ stdcall GetOwnerModuleFromUdp6Entry(ptr long ptr ptr)
@@ -133,18 +140,20 @@
 @ stdcall GetPerTcpConnectionEStats( ptr long ptr long long ptr long long ptr long long )
 #@ stub GetPerTcpConnectionStats
 @ stdcall GetRTTAndHopCount( long ptr long ptr )
-#@ stub GetSessionCompartmentId
+@ stdcall GetSessionCompartmentId( long )
 @ stdcall GetTcp6Table( ptr ptr long )
 @ stdcall GetTcp6Table2( ptr ptr long )
 @ stdcall GetTcpStatisticsEx( ptr long )
+@ stdcall GetTcpStatisticsEx2( ptr long )
 @ stdcall GetTcpStatistics( ptr )
 @ stub GetTcpStatsFromStack
 @ stdcall GetTcpTable( ptr ptr long )
 @ stdcall GetTcpTable2( ptr ptr long )
 @ stub GetTcpTableFromStack
-#@ stub GetTeredoPort
+@ stdcall GetTeredoPort( ptr )
 @ stdcall GetUdp6Table( ptr ptr long )
 @ stdcall GetUdpStatisticsEx( ptr long )
+@ stdcall GetUdpStatisticsEx2( ptr long )
 @ stdcall GetUdpStatistics( ptr )
 @ stub GetUdpStatsFromStack
 @ stdcall GetUdpTable( ptr ptr long )
@@ -236,11 +245,12 @@
 @ stub NhpGetInterfaceIndexFromStack
 @ stdcall NotifyAddrChange( ptr ptr )
 @ stdcall NotifyIpInterfaceChange( long ptr ptr long ptr )
+@ stdcall NotifyNetworkConnectivityHintChange( ptr ptr long ptr )
 @ stdcall NotifyRouteChange( ptr ptr )
 @ stdcall NotifyRouteChange2( long ptr ptr long ptr )
 @ stub NotifyRouteChangeEx
 @ stdcall NotifyStableUnicastIpAddressTable(long ptr ptr ptr ptr)
-#@ stub NotifyTeredoPortChange
+@ stdcall NotifyTeredoPortChange( ptr ptr long ptr )
 @ stdcall NotifyUnicastIpAddressChange(long ptr ptr long ptr)
 #@ stub NTPTimeToNTFileTime
 #@ stub NTTimeToNTPTime
@@ -269,6 +279,7 @@
 @ stub SetAdapterIpAddress
 @ stub SetBlockRoutes
 @ stdcall SetCurrentThreadCompartmentId( long )
+@ stdcall SetCurrentThreadCompartmentScope( long )
 @ stdcall SetIfEntry( ptr )
 @ stub SetIfEntryToStack
 @ stdcall SetIpForwardEntry2( ptr )
@@ -284,6 +295,7 @@
 @ stdcall SetIpStatistics( ptr )
 @ stub SetIpStatsToStack
 @ stdcall SetIpTTL( long )
+@ stdcall SetJobCompartmentId( ptr long )
 #@ stub SetNetworkInformation
 @ stdcall SetPerTcp6ConnectionEStats( ptr long ptr long long long )
 #@ stub SetPerTcp6ConnectionStats
@@ -291,11 +303,14 @@
 #@ stub SetPerTcpConnectionStats
 @ stub SetProxyArpEntryToStack
 @ stub SetRouteWithRef
-#@ stub SetSessionCompartmentId
+@ stdcall SetSessionCompartmentId( long long )
 @ stdcall SetTcpEntry( ptr )
 @ stub SetTcpEntryToStack
 @ stdcall SetUnicastIpAddressEntry( ptr )
 @ stdcall UnenableRouter( ptr ptr )
+@ stdcall FreeDnsSettings( ptr )
 @ stdcall FreeInterfaceDnsSettings( ptr )
+@ stdcall GetDnsSettings( ptr )
 @ stdcall GetInterfaceDnsSettings( int128 ptr )
+@ stdcall SetDnsSettings( ptr )
 @ stdcall SetInterfaceDnsSettings( int128 ptr )

@@ -5173,6 +5173,63 @@ NTSTATUS WINAPI wow64_NtUserSetActiveWindow( UINT *args )
     return HandleToUlong( NtUserSetActiveWindow( hwnd ));
 }
 
+#ifdef __LIBERNT__
+NTSTATUS WINAPI wow64_NtUserGetWindowFeedbackSetting( UINT *args )
+{
+    HWND hwnd = get_handle( &args );
+    ULONG feedback = get_ulong( &args );
+    DWORD flags = get_ulong( &args );
+    UINT32 *size = get_ptr( &args );
+    void *config = get_ptr( &args );
+
+    return NtUserGetWindowFeedbackSetting( hwnd, feedback, flags, size, config );
+}
+
+NTSTATUS WINAPI wow64_NtUserRegisterForTooltipDismissNotification( UINT *args )
+{
+    HWND hwnd = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+
+    return NtUserRegisterForTooltipDismissNotification( hwnd, flags );
+}
+
+NTSTATUS WINAPI wow64_NtUserSetWindowFeedbackSetting( UINT *args )
+{
+    HWND hwnd = get_handle( &args );
+    ULONG feedback = get_ulong( &args );
+    DWORD flags = get_ulong( &args );
+    UINT32 size = get_ulong( &args );
+    const void *config = get_ptr( &args );
+
+    return NtUserSetWindowFeedbackSetting( hwnd, feedback, flags, size, config );
+}
+
+NTSTATUS WINAPI wow64_NtUserShutdownBlockReasonCreate( UINT *args )
+{
+    HWND hwnd = get_handle( &args );
+    UNICODE_STRING32 *reason32 = get_ptr( &args );
+    UNICODE_STRING reason;
+
+    return NtUserShutdownBlockReasonCreate( hwnd, unicode_str_32to64( &reason, reason32 ));
+}
+
+NTSTATUS WINAPI wow64_NtUserShutdownBlockReasonQuery( UINT *args )
+{
+    HWND hwnd = get_handle( &args );
+    WCHAR *buffer = get_ptr( &args );
+    DWORD *count = get_ptr( &args );
+
+    return NtUserShutdownBlockReasonQuery( hwnd, buffer, count );
+}
+
+NTSTATUS WINAPI wow64_NtUserShutdownReasonDestroy( UINT *args )
+{
+    HWND hwnd = get_handle( &args );
+
+    return NtUserShutdownReasonDestroy( hwnd );
+}
+#endif
+
 NTSTATUS WINAPI wow64_NtUserSetAdditionalForegroundBoostProcesses( UINT *args )
 {
     HWND hwnd = get_handle( &args );
@@ -5189,7 +5246,11 @@ NTSTATUS WINAPI wow64_NtUserSetAdditionalForegroundBoostProcesses( UINT *args )
     }
     for (i = 0; i < count; i++) handles[i] = LongToHandle( handles32[i] );
 
+#ifdef __LIBERNT__
+    return NtUserSetAdditionalForegroundBoostProcesses( hwnd, count, handles32 ? handles : NULL );
+#else
     return NtUserSetAdditionalForegroundBoostProcesses( hwnd, count, handles );
+#endif
 }
 
 NTSTATUS WINAPI wow64_NtUserSetCapture( UINT *args )

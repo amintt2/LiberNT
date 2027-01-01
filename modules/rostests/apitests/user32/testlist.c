@@ -2,6 +2,8 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_WindowHelpers(void);
+extern void func_CharacterHelpers(void);
 extern void func_MirroredScrollLook(void);
 extern void func_MirroredScrollBar(void);
 extern void func_EditMirroring(void);
@@ -136,6 +138,7 @@ extern void func_MouseMoveExtraInfo(void);
 extern void func_MouseMoveOnWindowChange(void);
 extern void func_MoveSizeCapture(void);
 extern void func_KeyboardTypeAhead(void);
+extern void func_KeysOfOtherDesktop(void);
 extern void func_GetMessageTime(void);
 extern void func_GetPeekMessage(void);
 extern void func_GetPointerDevices(void);
@@ -231,6 +234,7 @@ extern void func_OwnedWindowAttach(void);
 extern void func_OwnedZOrder(void);
 extern void func_OwnerDestroy(void);
 extern void func_OwnerDrawButtonCues(void);
+extern void func_PaintEraseFlag(void);
 extern void func_PersianLayout(void);
 extern void func_ArabicText(void);
 extern void func_AsyncWindowOrder(void);
@@ -260,6 +264,7 @@ extern void func_SendMessageTimeoutBuffer(void);
 extern void func_SendMessageInvalidNestedPointer(void);
 extern void func_SendMessageNoStructure(void);
 extern void func_SendMessageTimeoutHung(void);
+extern void func_SentMessageEndedSender(void);
 extern void func_ServiceAccountDesktop(void);
 extern void func_ServiceNotification(void);
 extern void func_SetActiveWindow(void);
@@ -289,6 +294,7 @@ extern void func_ShellWindowQueries(void);
 extern void func_ShellWindowZOrder(void);
 extern void func_ShortIconFile(void);
 extern void func_ShowWindow(void);
+extern void func_SwitchDesktopAccess(void);
 extern void func_SwitchDesktopActivate(void);
 extern void func_SwitchToThisWindow(void);
 extern void func_SwissCapsLock(void);
@@ -327,6 +333,13 @@ extern void func_CallWindowProc(void);
 extern void func_WindowOrderEvents(void);
 extern void func_WndProc(void);
 extern void func_wsprintfApi(void);
+extern void func_IconInfoAnsi(void);
+extern void func_ProcessDpi(void);
+extern void func_TouchInput(void);
+extern void func_Gesture(void);
+extern void func_GestureTrack(void);
+extern void func_WindowOptions(void);
+extern void func_DdeConnectList(void);
 
 const struct test winetest_testlist[] =
 {
@@ -463,6 +476,7 @@ const struct test winetest_testlist[] =
     { "MouseMoveOnWindowChange", func_MouseMoveOnWindowChange },
     { "MoveSizeCapture", func_MoveSizeCapture },
     { "KeyboardTypeAhead", func_KeyboardTypeAhead },
+    { "KeysOfOtherDesktop", func_KeysOfOtherDesktop },
     { "GetMessageTime", func_GetMessageTime },
     { "GetPeekMessage", func_GetPeekMessage },
     { "GetPointerDevices", func_GetPointerDevices },
@@ -558,6 +572,7 @@ const struct test winetest_testlist[] =
     { "OwnedZOrder", func_OwnedZOrder },
     { "OwnerDestroy", func_OwnerDestroy },
     { "OwnerDrawButtonCues", func_OwnerDrawButtonCues },
+    { "PaintEraseFlag", func_PaintEraseFlag },
     { "PersianLayout", func_PersianLayout },
     { "ArabicText", func_ArabicText },
     { "AsyncWindowOrder", func_AsyncWindowOrder },
@@ -587,6 +602,7 @@ const struct test winetest_testlist[] =
     { "SendMessageInvalidNestedPointer", func_SendMessageInvalidNestedPointer },
     { "SendMessageNoStructure", func_SendMessageNoStructure },
     { "SendMessageTimeoutHung", func_SendMessageTimeoutHung },
+    { "SentMessageEndedSender", func_SentMessageEndedSender },
     { "ServiceAccountDesktop", func_ServiceAccountDesktop },
     { "ServiceNotification", func_ServiceNotification },
     { "SetActiveWindow", func_SetActiveWindow },
@@ -616,6 +632,7 @@ const struct test winetest_testlist[] =
     { "ShellWindowZOrder", func_ShellWindowZOrder },
     { "ShortIconFile", func_ShortIconFile },
     { "ShowWindow", func_ShowWindow },
+    { "SwitchDesktopAccess", func_SwitchDesktopAccess },
     { "SwitchDesktopActivate", func_SwitchDesktopActivate },
     { "SwitchToThisWindow", func_SwitchToThisWindow },
     { "SystemMenu", func_SystemMenu },
@@ -655,5 +672,14 @@ const struct test winetest_testlist[] =
     { "WindowOrderEvents", func_WindowOrderEvents },
     { "WndProc", func_WndProc },
     { "wsprintfApi", func_wsprintfApi },
+    { "CharacterHelpers", func_CharacterHelpers },
+    { "WindowHelpers", func_WindowHelpers },
+    { "IconInfoAnsi", func_IconInfoAnsi },
+    { "ProcessDpi", func_ProcessDpi },
+    { "TouchInput", func_TouchInput },
+    { "Gesture", func_Gesture },
+    { "GestureTrack", func_GestureTrack },
+    { "WindowOptions", func_WindowOptions },
+    { "DdeConnectList", func_DdeConnectList },
     { 0, 0 }
 };

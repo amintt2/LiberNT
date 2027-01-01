@@ -159,11 +159,27 @@ void DwmGpuComposeDirectOutput(const RECT *Output)
 
 DWM_GPU_RESULT DwmGpuComposeEnd(void) { return DWM_GPU_COMPLETE; }
 
+BOOL WINAPI SetRect(LPRECT Rect, int Left, int Top, int Right, int Bottom)
+{
+    *Rect = (RECT){Left, Top, Right, Bottom};
+    return TRUE;
+}
+
+BOOL WINAPI UnionRect(LPRECT Rect, const RECT *First, const RECT *Second)
+{
+    if (First->left >= First->right || First->top >= First->bottom)
+        *Rect = *Second;
+    else
+        *Rect = (RECT){min(First->left, Second->left), min(First->top, Second->top), max(First->right, Second->right),
+                       max(First->bottom, Second->bottom)};
+    return TRUE;
+}
+
 ULONG_PTR Zero(void) { return 0; }
 ULONG_PTR One(void) { return 1; }
 #pragma GCC diagnostic ignored "-Wattribute-alias"
-#define RETURNS_ZERO(Name) extern __typeof__(Name) Name __attribute__((alias("Zero")))
-#define RETURNS_ONE(Name) extern __typeof__(Name) Name __attribute__((alias("One")))
+#define RETURNS_ZERO(Name) HOST_ALIAS(Name, Zero)
+#define RETURNS_ONE(Name) HOST_ALIAS(Name, One)
 
 RETURNS_ZERO(DwmGpuComposeNeedsSurfacePixels); RETURNS_ZERO(DwmGpuComposeSupportsPointer);
 RETURNS_ZERO(DwmSettingsUpdateRemote); RETURNS_ZERO(GetMonitorInfoW); RETURNS_ZERO(GetPixel);
@@ -177,7 +193,8 @@ RETURNS_ONE(DwmFrameOutlineColor); RETURNS_ONE(DwmGpuComposeBlurWindow); RETURNS
 RETURNS_ONE(DwmGpuComposeClientCopiesRetired); RETURNS_ONE(DwmGpuComposeCommitStableWindow);
 RETURNS_ONE(DwmGpuComposeHasPointerImage); RETURNS_ONE(DwmGpuComposeIsActive); RETURNS_ONE(DwmGpuComposeOutline);
 RETURNS_ONE(DwmGpuComposePrepare); RETURNS_ONE(DwmGpuComposePrepareWindow); RETURNS_ONE(DwmGpuComposeResize);
-RETURNS_ONE(DwmGpuComposeScene); RETURNS_ONE(DwmGpuComposeShutdown); RETURNS_ONE(DwmGpuComposeVisualTree);
+RETURNS_ONE(DwmGpuComposeScene); RETURNS_ONE(DwmGpuComposeShowThumbnails); RETURNS_ONE(DwmGpuComposeShutdown);
+RETURNS_ONE(DwmGpuComposeVisualTree);
 RETURNS_ONE(DwmGpuComposeWaitPrepared); RETURNS_ONE(DwmGpuComposeWindow); RETURNS_ONE(DwmGpuComposeWindowChrome);
 RETURNS_ONE(DwmGpuComposeWindowExtendedButtons); RETURNS_ONE(DwmPresentTraceFrame);
 RETURNS_ONE(DwmSettingsApplyWindow); RETURNS_ONE(DwmSettingsRead); RETURNS_ONE(DwmSettingsUpdateBlurScale);
@@ -202,9 +219,58 @@ static void SeedView(ULONG Slot, ULONG Id, ULONG Gen, BOOL Pinned)
 }
 
 
+/* Primary and Second Hz side by side, with the canvas starting left of the primary monitor */
+static void PacesTheChangedMonitor(ULONG Primary, ULONG Second)
+{
+    static DWM_FRAME_HEADER Header;
+    const RECT OnPrimary = {1930, 10, 2000, 90}, OnSecond = {10, 10, 90, 90}, Both[2] = {OnPrimary, OnSecond};
+
+    memset(&Header, 0, sizeof(Header));
+    Header.RateCount = 2;
+    Header.Rates[0] = (DWM_OUTPUT_RATE){0, 0, 1920, 1080, Primary};
+    Header.Rates[1] = (DWM_OUTPUT_RATE){-1920, 0, 0, 1080, Second};
+    g_qpcPerSecond = 1440000;
+    g_originX = -1920;
+    DwmPaceTo(&Header, &OnPrimary, 1);
+    HOST_CHECK(g_refreshPeriodQpc == 1440000 / Primary && g_paceOutput == 0 && g_pacePlace.x == 0);
+    DwmPaceTo(&Header, &OnSecond, 1);
+    HOST_CHECK(g_refreshPeriodQpc == 1440000 / Second && g_paceOutput == 1 && g_pacePlace.x == -1920);
+    DwmPaceTo(&Header, Both, 2);
+    HOST_CHECK(g_refreshPeriodQpc == 1440000 / max(Primary, Second));
+    g_originX = 0;
+}
+
+static void ClosingWindowStops(void)
+{
+    static DWM_FRAME_HEADER Header;
+    static DWM_WIN Windows[DWM_MAX_WINDOWS];
+
+    memset(&Header, 0, sizeof(Header));
+    Header.CloseProgress = 1 + 500;
+    g_ghosts[0].Used = TRUE;
+    g_ghosts[0].View = &g_views[5];
+    g_views[5].Pinned = TRUE;
+    g_ghosts[0].Scale = 960;
+    g_ghosts[0].Window.x = 100;
+    g_ghosts[0].Window.y = 50;
+    g_ghosts[0].Window.cx = 200;
+    g_ghosts[0].Window.cy = 80;
+    HOST_CHECK(DwmGhostFrame(&Header, Windows) && Header.Count == 1 && Windows[0].Alpha > 0 && Windows[0].Alpha < 255);
+    Header.Count = Header.Dirty = 0;
+    Header.DmgR = Header.DmgB = 0;
+    Header.ReducedMotion = 1;
+    HOST_CHECK(DwmGhostFrame(&Header, Windows) && Header.Dirty == 1);
+    HOST_CHECK_MSG(Header.Count == 0 && !g_ghosts[0].Used && !g_views[5].Pinned, "a closing window goes on after the switch");
+    HOST_CHECK(Header.DmgL == 100 && Header.DmgT == 50 && Header.DmgR == 300 && Header.DmgB == 130);
+    HOST_CHECK(!DwmGhostFrame(&Header, Windows));
+}
 
 int main(void)
 {
+    ClosingWindowStops();
+    PacesTheChangedMonitor(60, 144);
+    PacesTheChangedMonitor(144, 60);
+    g_qpcPerSecond = g_refreshPeriodQpc = 0;
     memset(g_views, 0, sizeof(g_views));
     g_frameSeq = 1;
     SeedView(0, 10, 1, FALSE); /* stays live */

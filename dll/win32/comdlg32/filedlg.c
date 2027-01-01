@@ -34,10 +34,8 @@
  *
  * FIXME: algorithm for selecting the initial directory is too simple
  *
- * FIXME: add to recent docs
- *
- * FIXME: flags not implemented: OFN_DONTADDTORECENT,
- * OFN_NODEREFERENCELINKS, OFN_NOREADONLYRETURN,
+ * FIXME: flags not implemented: OFN_NODEREFERENCELINKS,
+ * OFN_NOREADONLYRETURN,
  * OFN_NOTESTFILECREATE, OFN_USEMONIKERS
  *
  * FIXME: lCustData for lpfnHook (WM_INITDIALOG)
@@ -77,8 +75,7 @@ EXTERN_C HRESULT DoReleaseAutoCompleteWithCWD(FileOpenDlgInfos *pInfo);
 WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
 
 #define UNIMPLEMENTED_FLAGS \
-(OFN_DONTADDTORECENT |\
-OFN_NODEREFERENCELINKS | OFN_NOREADONLYRETURN |\
+(OFN_NODEREFERENCELINKS | OFN_NOREADONLYRETURN |\
 OFN_NOTESTFILECREATE /*| OFN_USEMONIKERS*/)
 
 /***********************************************************************
@@ -2545,6 +2542,20 @@ BOOL FILEDLG95_OnOpenMultipleFiles(HWND hwnd, LPWSTR lpstrFileList, UINT nFileCo
   if ( !FILEDLG95_SendFileOK(hwnd, fodInfos) )
     return FALSE;
 
+#ifdef __LIBERNT__
+  if (!(fodInfos->ofnInfos->Flags & OFN_DONTADDTORECENT))
+  {
+    LPCWSTR name = lpstrFileList;
+    WCHAR recent[MAX_PATH];
+
+    for (nCount = 0; nCount < nFileCount; nCount++, name += lstrlenW(name) + 1)
+    {
+      if (PathCombineW(recent, lpstrPathSpec, name))
+        SHAddToRecentDocs(SHARD_PATHW, recent);
+    }
+  }
+#endif
+
   /* clean and exit */
   FILEDLG95_Clean(hwnd);
   return EndDialog(hwnd,TRUE);
@@ -3574,6 +3585,8 @@ BOOL FILEDLG95_OnOpen(HWND hwnd)
           FILEDLG95_MRU_save_filename(lpstrPathAndFile);
 #ifdef __LIBERNT__
           FILEDLG95_MRU_save_ext(lpstrPathAndFile);
+          if (!(fodInfos->ofnInfos->Flags & OFN_DONTADDTORECENT))
+              SHAddToRecentDocs(SHARD_PATHW, lpstrPathAndFile);
 #endif
 
           TRACE("close\n");

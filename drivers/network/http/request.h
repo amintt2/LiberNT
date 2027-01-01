@@ -89,15 +89,18 @@ static NTSTATUS complete_irp(PHTTP_CONNECTION conn, PIRP irp)
     ULONG cooked_len, host_len, abs_path_len, query_len, chunk_len = 0, body_len, offset, processed;
     PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(irp);
     const ULONG output_len = stack->Parameters.DeviceIoControl.OutputBufferLength;
-    struct http_request *req = (struct http_request *)irp->AssociatedIrp.SystemBuffer;
     const char *p, *host, *abs_path, *query;
     struct http_unknown_header *unk_headers = NULL;
-    char *buffer = (char *)irp->AssociatedIrp.SystemBuffer;
+    char *buffer = MmGetSystemAddressForMdlSafe(irp->MdlAddress, NormalPagePriority | MdlMappingNoExecute);
+    struct http_request *req = (struct http_request *)buffer;
     ULONG irp_size = sizeof(struct http_request);
     USHORT unk_headers_count = 0, unk_header_idx;
     struct http_data_chunk *chunk = NULL;
     struct sockaddr_in addr;
     ULONG i;
+
+    if (!buffer)
+        return STATUS_INSUFFICIENT_RESOURCES;
 
     if (conn->UnknownVerbLength)
         irp_size += conn->UnknownVerbLength + 1;
@@ -139,7 +142,7 @@ static NTSTATUS complete_irp(PHTTP_CONNECTION conn, PIRP irp)
     irp_size += unk_headers_count * sizeof(struct http_unknown_header);
 
     irp->IoStatus.Information = irp_size;
-    memset(irp->AssociatedIrp.SystemBuffer, 0, output_len);
+    memset(buffer, 0, output_len);
 
     if (output_len < irp_size)
     {

@@ -31,6 +31,16 @@ target_compile_definitions(iocancelopen_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET iocancelopen_drv)
 
 #
+# IoLateQuery
+#
+add_library(iolatequery_drv MODULE ../kmtest_drv/kmtest_standalone.c IoLateQuery_drv.c)
+set_module_type(iolatequery_drv kernelmodedriver)
+target_link_libraries(iolatequery_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(iolatequery_drv ntoskrnl hal)
+target_compile_definitions(iolatequery_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET iolatequery_drv)
+
+#
 # IoSecureOpen
 #
 list(APPEND IOSECUREOPEN_DRV_SOURCE
@@ -74,6 +84,20 @@ target_link_libraries(ioi8042startinformation_drv kmtest_printf ${PSEH_LIB})
 add_importlibs(ioi8042startinformation_drv ntoskrnl hal)
 target_compile_definitions(ioi8042startinformation_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET ioi8042startinformation_drv)
+
+#
+# IoBufferedControl
+#
+list(APPEND IOBUFFEREDCONTROL_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    IoBufferedControl_drv.c)
+
+add_library(iobufferedcontrol_drv MODULE ${IOBUFFEREDCONTROL_DRV_SOURCE})
+set_module_type(iobufferedcontrol_drv kernelmodedriver)
+target_link_libraries(iobufferedcontrol_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(iobufferedcontrol_drv ntoskrnl hal)
+target_compile_definitions(iobufferedcontrol_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET iobufferedcontrol_drv)
 
 #
 # IoIs32bitProcess

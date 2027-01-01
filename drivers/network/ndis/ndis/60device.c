@@ -6,6 +6,7 @@
  */
 
 #include "ndis6_internal.h"
+#include <wdmsec.h>
 
 #ifndef EXPORT
 #define EXPORT NTAPI
@@ -275,13 +276,28 @@ NdisRegisterDeviceEx(
 
     /* Keep the NDIS control block in the device extension so its lifetime is
      * protected by the I/O manager while an IRP dispatch is still active. */
-    Status = IoCreateDevice(DriverObject,
-                            DeviceExtensionSize,
-                            Attrs->DeviceName,
-                            FILE_DEVICE_NETWORK,
-                            0,
-                            FALSE,
-                            &Device);
+    if (Attrs->DefaultSDDLString != NULL)
+    {
+        Status = IoCreateDeviceSecure(DriverObject,
+                                      DeviceExtensionSize,
+                                      Attrs->DeviceName,
+                                      FILE_DEVICE_NETWORK,
+                                      FILE_DEVICE_SECURE_OPEN,
+                                      FALSE,
+                                      Attrs->DefaultSDDLString,
+                                      Attrs->DeviceClassGuid,
+                                      &Device);
+    }
+    else
+    {
+        Status = IoCreateDevice(DriverObject,
+                                DeviceExtensionSize,
+                                Attrs->DeviceName,
+                                FILE_DEVICE_NETWORK,
+                                FILE_DEVICE_SECURE_OPEN,
+                                FALSE,
+                                &Device);
+    }
     if (!NT_SUCCESS(Status))
         return (NDIS_STATUS)Status;
 

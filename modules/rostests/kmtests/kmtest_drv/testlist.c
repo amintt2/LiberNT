@@ -181,6 +181,8 @@ KMT_TESTFUNC Test_MmExtras;
 KMT_TESTFUNC Test_MmExtrasMapViewEx;
 KMT_TESTFUNC Test_MmMapMdlTwice;
 KMT_TESTFUNC Test_SeExtras;
+KMT_TESTFUNC Test_SeAccessStatePackage;
+KMT_TESTFUNC Test_SeAccessStateLpac;
 KMT_TESTFUNC Test_IoExtrasFile;
 KMT_TESTFUNC Test_IoExtrasIrp;
 KMT_TESTFUNC Test_IoExtrasWork;
@@ -398,6 +400,7 @@ KMT_TESTFUNC Test_IoInterfaceOrderCheck;
 KMT_TESTFUNC Test_IoResourceSearch;
 KMT_TESTFUNC Test_IoMessageInterruptClaim;
 KMT_TESTFUNC Test_IoCreateDriverContext;
+KMT_TESTFUNC Test_IoCreateInformation;
 KMT_TESTFUNC Test_IoBuildFsdRequest;
 KMT_TESTFUNC Test_IoDefaultDispatch;
 KMT_TESTFUNC Test_PciLineInterrupt;
@@ -563,6 +566,8 @@ KMT_TESTFUNC Test_RtlImageKM;
 KMT_TESTFUNC Test_CrtSecureKM;
 KMT_TESTFUNC Test_CrtSecureKMNarrow;
 KMT_TESTFUNC Test_RtlQueryRegistryKM;
+KMT_TESTFUNC Test_RtlChunksKM;
+KMT_TESTFUNC Test_RtlImageResourcesKM;
 KMT_TESTFUNC Test_RtlRandomKM;
 KMT_TESTFUNC Test_ZwSystemInfoKM;
 KMT_TESTFUNC Test_KePulseWaiter;
@@ -1074,6 +1079,7 @@ const KMT_TEST TestList[] =
     { "IoResourceSearch",                   Test_IoResourceSearch },
     { "IoMessageInterruptClaim",            Test_IoMessageInterruptClaim },
     { "IoCreateDriverContext",              Test_IoCreateDriverContext },
+    { "IoCreateInformation",                Test_IoCreateInformation },
     { "IoBuildFsdRequest",                  Test_IoBuildFsdRequest },
     { "IoDefaultDispatch",                  Test_IoDefaultDispatch },
     { "PciLineInterrupt",                   Test_PciLineInterrupt },
@@ -1384,6 +1390,8 @@ const KMT_TEST TestList[] =
     { "MmExtrasMapViewEx",                  Test_MmExtrasMapViewEx },
     { "MmMapMdlTwice",                      Test_MmMapMdlTwice },
     { "SeExtras",                           Test_SeExtras },
+    { "-SeAccessStatePackage",              Test_SeAccessStatePackage },
+    { "-SeAccessStateLpac",                 Test_SeAccessStateLpac },
     { "IoExtrasFile",                       Test_IoExtrasFile },
     { "IoExtrasIrp",                        Test_IoExtrasIrp },
     { "IoExtrasWork",                       Test_IoExtrasWork },
@@ -1447,6 +1455,8 @@ const KMT_TEST TestList[] =
     { "CrtSecureKM",                        Test_CrtSecureKM },
     { "CrtSecureKMNarrow",                  Test_CrtSecureKMNarrow },
     { "RtlQueryRegistryKM",                 Test_RtlQueryRegistryKM },
+    { "RtlChunksKM",                        Test_RtlChunksKM },
+    { "RtlImageResourcesKM",                Test_RtlImageResourcesKM },
     { "RtlRandomKM",                        Test_RtlRandomKM },
     { "ZwDuplicateKM",                      Test_ZwDuplicateKM },
     { "ZwFileKM",                           Test_ZwFileKM },

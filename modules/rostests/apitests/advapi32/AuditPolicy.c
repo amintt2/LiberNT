@@ -19,6 +19,108 @@ static const GUID TestAuditLogon = { 0x69979849, 0x797a, 0x11d9, { 0xbe, 0xd3, 0
 static const GUID TestAuditLogonLogon = { 0x0cce9215, 0x69ae, 0x11d9, { 0xbe, 0xd3, 0x50, 0x50, 0x54, 0x50, 0x30, 0x30 } };
 static const GUID TestAuditProcessCreation = { 0x0cce922b, 0x69ae, 0x11d9, { 0xbe, 0xd3, 0x50, 0x50, 0x54, 0x50, 0x30, 0x30 } };
 
+static const GUID TestAuditDetailedTracking = { 0x6997984c, 0x797a, 0x11d9, { 0xbe, 0xd3, 0x50, 0x50, 0x54, 0x50, 0x30, 0x30 } };
+
+/* Query has Logon and Process Creation, in this order */
+static void CheckEffectivePolicy(PCSTR Name, BOOLEAN Ret, DWORD Error, TEST_AUDIT_POLICY_INFORMATION *Policy)
+{
+    const ULONG Known = POLICY_AUDIT_EVENT_SUCCESS | POLICY_AUDIT_EVENT_FAILURE | POLICY_AUDIT_EVENT_NONE;
+    ULONG i;
+
+    if (!Ret && (Error == ERROR_ACCESS_DENIED || Error == ERROR_PRIVILEGE_NOT_HELD))
+    {
+        skip("%s needs SeSecurityPrivilege: %lu\n", Name, Error);
+        return;
+    }
+    ok(Ret, "%s: %lu\n", Name, Error);
+    if (!Ret)
+        return;
+    ok(Policy != NULL, "%s: success without a policy\n", Name);
+    if (Policy == NULL)
+        return;
+    ok(IsEqualGUID(&Policy[0].AuditSubCategoryGuid, &TestAuditLogonLogon), "%s: the first subcategory changed\n", Name);
+    ok(IsEqualGUID(&Policy[0].AuditCategoryGuid, &TestAuditLogon), "%s: the category of Logon is wrong\n", Name);
+    ok(IsEqualGUID(&Policy[1].AuditSubCategoryGuid, &TestAuditProcessCreation), "%s: the second subcategory changed\n",
+       Name);
+    ok(IsEqualGUID(&Policy[1].AuditCategoryGuid, &TestAuditDetailedTracking),
+       "%s: the category of Process Creation is wrong\n", Name);
+    for (i = 0; i < 2; i++)
+        ok(!(Policy[i].AuditingInformation & ~Known), "%s: auditing information %lu is %#lx\n", Name, i,
+           Policy[i].AuditingInformation);
+    AuditFree(Policy);
+}
+
+static void TestEffectivePolicyBySid(const GUID *Query)
+{
+    TEST_AUDIT_POLICY_INFORMATION *Policy = NULL;
+    BYTE Sid[SECURITY_MAX_SID_SIZE];
+    DWORD Size = sizeof(Sid), Error;
+    BOOLEAN Ret;
+
+    ok(CreateWellKnownSid(WinBuiltinUsersSid, NULL, Sid, &Size), "no SID: %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = AuditComputeEffectivePolicyBySid(Sid, Query, 2, (PAUDIT_POLICY_INFORMATION *)&Policy);
+    Error = GetLastError();
+    CheckEffectivePolicy("AuditComputeEffectivePolicyBySid", Ret, Error, Policy);
+}
+
+static void TestEffectivePolicyByToken(const GUID *Query)
+{
+    TEST_AUDIT_POLICY_INFORMATION *Policy = NULL;
+    HANDLE Token;
+    DWORD Error;
+    BOOLEAN Ret;
+
+    Ret = AuditComputeEffectivePolicyByToken(NULL, Query, 2, (PAUDIT_POLICY_INFORMATION *)&Policy);
+    ok(!Ret, "no token has a policy\n");
+
+    Ret = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token);
+    ok(Ret, "no token: %lu\n", GetLastError());
+    if (!Ret)
+        return;
+    Policy = NULL;
+    SetLastError(0xdeadbeef);
+    Ret = AuditComputeEffectivePolicyByToken(Token, Query, 2, (PAUDIT_POLICY_INFORMATION *)&Policy);
+    Error = GetLastError();
+    CheckEffectivePolicy("AuditComputeEffectivePolicyByToken", Ret, Error, Policy);
+    CloseHandle(Token);
+}
+
+static void TestCategoryIds(void)
+{
+    POLICY_AUDIT_EVENT_TYPE Id = AuditCategorySystem;
+    GUID Guid;
+    ULONG i;
+
+    ok(AuditLookupCategoryIdFromCategoryGuid(&TestAuditLogon, &Id) && Id == AuditCategoryLogon, "Logon has id %d\n", Id);
+    for (i = AuditCategorySystem; i <= AuditCategoryAccountLogon; i++)
+    {
+        ok(AuditLookupCategoryGuidFromCategoryId(i, &Guid), "id %lu: error %lu\n", i, GetLastError());
+        ok(AuditLookupCategoryIdFromCategoryGuid(&Guid, &Id) && (ULONG)Id == i, "id %lu became %d\n", i, Id);
+    }
+    SetLastError(0xdeadbeef);
+    ok(!AuditLookupCategoryGuidFromCategoryId(AuditCategoryAccountLogon + 1, &Guid), "a tenth category exists\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    ok(!AuditLookupCategoryIdFromCategoryGuid(&TestAuditLogonLogon, &Id), "a subcategory has a category id\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error %lu\n", GetLastError());
+}
+
+static void TestAnsiNames(void)
+{
+    PSTR Name = NULL;
+    PACL Acl = NULL;
+
+    ok(AuditLookupCategoryNameA(&TestAuditLogon, &Name) && !strcmp(Name, "Logon/Logoff"), "category %s\n", Name);
+    if (Name) AuditFree(Name);
+    Name = NULL;
+    ok(AuditLookupSubCategoryNameA(&TestAuditProcessCreation, &Name) && !strcmp(Name, "Process Creation"), "subcategory %s\n", Name);
+    if (Name) AuditFree(Name);
+    ok(!AuditLookupCategoryNameA(&TestAuditLogonLogon, &Name), "a subcategory is a category\n");
+    ok(!AuditQueryGlobalSaclA("LiberNTNoSuchType", &Acl), "an unknown object type has a global SACL\n");
+    ok(!AuditSetGlobalSaclA(NULL, NULL), "a missing object type was accepted\n");
+}
+
 START_TEST(AuditPolicy)
 {
     GUID *Categories = NULL, *Subcategories = NULL, Bad = { 1 };
@@ -28,8 +130,6 @@ START_TEST(AuditPolicy)
     PWSTR Name = NULL;
     ULONG Count = 0, AllCount = 0, Total = 0, i;
     PACL Acl = (PACL)1;
-    BYTE SidBuffer[SECURITY_MAX_SID_SIZE];
-    DWORD SidSize = sizeof(SidBuffer);
     BOOLEAN Ret;
 
     Ret = AuditEnumerateCategories(&Categories, &Count);
@@ -88,12 +188,10 @@ START_TEST(AuditPolicy)
     ok(!Ret, "an unknown subcategory was queried\n");
     trace("unknown subcategory error %lu\n", GetLastError());
 
-    if (CreateWellKnownSid(WinBuiltinUsersSid, NULL, SidBuffer, &SidSize))
-    {
-        Ret = AuditComputeEffectivePolicyBySid(SidBuffer, Query, 2, (PAUDIT_POLICY_INFORMATION *)&Policy);
-        ok(!Ret && GetLastError() == ERROR_NOT_SUPPORTED, "AuditComputeEffectivePolicyBySid: %d, %lu\n", Ret, Ret ? 0 : GetLastError());
-        if (Ret && Policy) AuditFree(Policy);
-    }
+    TestEffectivePolicyBySid(Query);
+    TestEffectivePolicyByToken(Query);
+    TestCategoryIds();
+    TestAnsiNames();
     Ret = AuditEnumeratePerUserPolicy(&SidArray);
     trace("AuditEnumeratePerUserPolicy: %d, %lu, %lu users\n", Ret, Ret ? 0 : GetLastError(), SidArray ? SidArray->UsersCount : 0);
     if (Ret && SidArray) AuditFree(SidArray);

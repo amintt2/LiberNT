@@ -5825,7 +5825,6 @@ static void test_shared_bitmap(BOOL d3d11)
             bitmap_desc.pixelFormat = bitmap_format_tests[i].original;
 
             hr = ID2D1RenderTarget_CreateSharedBitmap(rt2, &IID_IDXGISurface, surface2, &bitmap_desc, &bitmap2);
-            todo_wine_if(i == 2 || i == 3 || i == 5 || i == 6)
             ok(hr == bitmap_format_tests[i].hr, "%u: Got unexpected hr %#lx.\n", i, hr);
 
             if (SUCCEEDED(hr) && hr == bitmap_format_tests[i].hr)
@@ -6953,11 +6952,9 @@ static void test_dc_target(BOOL d3d11)
     ID2D1DCRenderTarget_SetTags(rt, 1, 2);
     ID2D1DCRenderTarget_BeginDraw(rt);
     hr = ID2D1DCRenderTarget_BindDC(rt, hdc, &rect);
-    todo_wine
     ok(hr == D2DERR_WRONG_STATE, "Got unexpected hr %#lx.\n", hr);
     ID2D1DCRenderTarget_SetTags(rt, 3, 4);
     hr = ID2D1DCRenderTarget_EndDraw(rt, &tag1, &tag2);
-    todo_wine
     ok(hr == D2DERR_WRONG_STATE, "Got unexpected hr %#lx.\n", hr);
     ok(!tag1, "Unexpected tag %s.\n", wine_dbgstr_longlong(tag1));
     ok(!tag2, "Unexpected tag %s.\n", wine_dbgstr_longlong(tag2));
@@ -7041,7 +7038,6 @@ static void test_dc_target_gdi_interop(BOOL d3d11)
     ID2D1DCRenderTarget_BeginDraw(rt);
     hdc = (void *)0xdeadbeef;
     hr = ID2D1GdiInteropRenderTarget_GetDC(interop, D2D1_DC_INITIALIZE_MODE_COPY, &hdc);
-    todo_wine
     ok(hr == D2DERR_WRONG_STATE, "Got unexpected hr %#lx.\n", hr);
     ok(!hdc, "Got unexpected DC %p.\n", hdc);
     hr = ID2D1DCRenderTarget_EndDraw(rt, NULL, NULL);
@@ -10208,7 +10204,6 @@ static void test_bitmap_surface(BOOL d3d11)
         bitmap_desc.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
 
         hr = ID2D1DeviceContext_CreateBitmapFromDxgiSurface(device_context, ctx.surface, &bitmap_desc, &bitmap);
-        todo_wine_if(bitmap_format_tests[i].hr == D2DERR_UNSUPPORTED_PIXEL_FORMAT)
         ok(hr == bitmap_format_tests[i].hr, "%u: Got unexpected hr %#lx.\n", i, hr);
 
         if (SUCCEEDED(hr) && hr == bitmap_format_tests[i].hr)
@@ -14897,14 +14892,19 @@ static void test_blend_transform(BOOL d3d11)
 
     /* Set output buffer */
     hr = ID2D1BlendTransform_SetOutputBuffer(transform, 0xdeadbeef, D2D1_CHANNEL_DEPTH_DEFAULT);
-    todo_wine
     ok(hr == E_INVALIDARG, "Got unexpected hr %#lx.\n", hr);
     hr = ID2D1BlendTransform_SetOutputBuffer(transform, D2D1_BUFFER_PRECISION_UNKNOWN, 0xdeadbeef);
-    todo_wine
     ok(hr == E_INVALIDARG, "Got unexpected hr %#lx.\n", hr);
     hr = ID2D1BlendTransform_SetOutputBuffer(transform, D2D1_BUFFER_PRECISION_UNKNOWN, D2D1_CHANNEL_DEPTH_DEFAULT);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+#ifdef __LIBERNT__
+    hr = ID2D1BlendTransform_SetOutputBuffer(transform, D2D1_BUFFER_PRECISION_16BPC_FLOAT, D2D1_CHANNEL_DEPTH_4);
     todo_wine
     ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ok(hr == S_OK || hr == E_NOTIMPL, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1BlendTransform_SetOutputBuffer(transform, D2D1_BUFFER_PRECISION_UNKNOWN, D2D1_CHANNEL_DEPTH_DEFAULT);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+#endif
 
     /* Set description */
     expected.sourceBlend = D2D1_BLEND_ZERO;
@@ -14995,14 +14995,19 @@ static void test_border_transform(BOOL d3d11)
 
     /* Set output buffer */
     hr = ID2D1BorderTransform_SetOutputBuffer(transform, 0xdeadbeef, D2D1_CHANNEL_DEPTH_DEFAULT);
-    todo_wine
     ok(hr == E_INVALIDARG, "Got unexpected hr %#lx.\n", hr);
     hr = ID2D1BorderTransform_SetOutputBuffer(transform, D2D1_BUFFER_PRECISION_UNKNOWN, 0xdeadbeef);
-    todo_wine
     ok(hr == E_INVALIDARG, "Got unexpected hr %#lx.\n", hr);
     hr = ID2D1BorderTransform_SetOutputBuffer(transform, D2D1_BUFFER_PRECISION_UNKNOWN, D2D1_CHANNEL_DEPTH_DEFAULT);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+#ifdef __LIBERNT__
+    hr = ID2D1BorderTransform_SetOutputBuffer(transform, D2D1_BUFFER_PRECISION_16BPC_FLOAT, D2D1_CHANNEL_DEPTH_4);
     todo_wine
     ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ok(hr == S_OK || hr == E_NOTIMPL, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1BorderTransform_SetOutputBuffer(transform, D2D1_BUFFER_PRECISION_UNKNOWN, D2D1_CHANNEL_DEPTH_DEFAULT);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+#endif
 
     /* Set extend mode */
     ID2D1BorderTransform_SetExtendModeX(transform, D2D1_EXTEND_MODE_MIRROR);
@@ -15614,7 +15619,6 @@ static void test_bitmap_map(BOOL d3d11)
         hr = ID2D1Bitmap1_Map(bitmap, D2D1_MAP_OPTIONS_READ, &mapped_rect);
         ok(hr == D2DERR_WRONG_STATE, "Got unexpected hr %#lx.\n", hr);
         hr = ID2D1Bitmap1_Map(bitmap, D2D1_MAP_OPTIONS_WRITE, &mapped_rect);
-        todo_wine
         ok(hr == E_INVALIDARG, "Got unexpected hr %#lx.\n", hr);
 
         hr = ID2D1Bitmap1_Unmap(bitmap);
@@ -16783,39 +16787,28 @@ static void test_effect_vertex_buffer(BOOL d3d11)
     /* Mapping static buffer. */
     ptr = NULL;
     hr = ID2D1VertexBuffer_Map(buffer, &ptr, buffer_desc.byteWidth);
-    todo_wine
     ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
-    todo_wine
     ok(!!ptr, "Unexpected pointer.\n");
     hr = ID2D1VertexBuffer_Unmap(buffer);
-    todo_wine
     ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
 
     hr = ID2D1VertexBuffer_Map(buffer, &ptr, buffer_desc.byteWidth + 1);
-    todo_wine
     ok(hr == E_INVALIDARG, "Got unexpected hr %#lx.\n", hr);
     hr = ID2D1VertexBuffer_Map(buffer, &ptr, buffer_desc.byteWidth - 1);
-    todo_wine
     ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
-    todo_wine
     ok(!!ptr, "Unexpected pointer.\n");
     hr = ID2D1VertexBuffer_Unmap(buffer);
-    todo_wine
     ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
 
     /* Map already mapped. */
     hr = ID2D1VertexBuffer_Map(buffer, &ptr, buffer_desc.byteWidth);
-    todo_wine
     ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
-    todo_wine
     ok(!!ptr, "Unexpected pointer.\n");
     ptr2 = NULL;
     hr = ID2D1VertexBuffer_Map(buffer, &ptr2, buffer_desc.byteWidth);
-    todo_wine
     ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
     ok(ptr == ptr2, "Unexpected pointer.\n");
     hr = ID2D1VertexBuffer_Unmap(buffer);
-    todo_wine
     ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
 
     ID2D1VertexBuffer_Release(buffer);
@@ -17169,7 +17162,6 @@ static void test_wic_target_format(BOOL d3d11)
         rt_desc.usage = D2D1_RENDER_TARGET_USAGE_NONE;
         rt_desc.minLevel = D2D1_FEATURE_LEVEL_DEFAULT;
         hr = ID2D1Factory_CreateWicBitmapRenderTarget(ctx.factory, wic_bitmap, &rt_desc, &rt);
-        todo_wine_if(FAILED(wic_target_formats[i].hr))
         ok(hr == wic_target_formats[i].hr, "Got unexpected hr %#lx.\n", hr);
 
         if (hr == S_OK && hr == wic_target_formats[i].hr && ctx.context)

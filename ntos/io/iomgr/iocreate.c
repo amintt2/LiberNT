@@ -127,6 +127,7 @@ IopCreateFile(
     DUMMY_FILE_OBJECT LocalFileObject;
     LARGE_INTEGER SafeAllocationSize;
     PVOID CapturedEaBuffer = NULL;
+    IOP_EXTENDED_CREATE Extended = { 0 };
     OPEN_PACKET OpenPacket;
     ACCESS_STATE AccessState;
     AUX_ACCESS_DATA AuxData;
@@ -183,7 +184,7 @@ IopCreateFile(
             return STATUS_INVALID_PARAMETER;
         }
 
-        if (CreateOptions & ~FILE_VALID_OPTION_FLAGS)
+        if (CreateOptions & ~(FILE_VALID_OPTION_FLAGS | FILE_CONTAINS_EXTENDED_CREATE_INFORMATION))
         {
             return STATUS_INVALID_PARAMETER;
         }
@@ -231,6 +232,19 @@ IopCreateFile(
         }
     }
 
+    if (CreateOptions & FILE_CONTAINS_EXTENDED_CREATE_INFORMATION)
+    {
+        if (CreateFileType != CreateFileTypeNone)
+            return STATUS_INVALID_PARAMETER;
+
+        Status = IopCaptureExtendedCreate(EaBuffer, EaLength, AccessMode, &Extended);
+        if (!NT_SUCCESS(Status)) return Status;
+
+        EaBuffer = Extended.EaBuffer;
+        EaLength = Extended.EaLength;
+        CreateOptions &= ~FILE_CONTAINS_EXTENDED_CREATE_INFORMATION;
+    }
+
     Status = IopCaptureEaBuffer(EaBuffer,
                                 EaLength,
                                 AccessMode,
@@ -259,6 +273,13 @@ IopCreateFile(
     OpenPacket.LocalFileObject = &LocalFileObject;
     OpenPacket.InternalFlags = InternalFlags;
     OpenPacket.AccessMode = AccessMode;
+    OpenPacket.ExtendedCreateFlags = Extended.Flags;
+    if (Extended.OplockKeys.Flags != 0)
+    {
+        ASSERT(CreateFileType == CreateFileTypeNone);
+        OpenPacket.ExtendedCreateFlags |= IOP_EX_CREATE_OPLOCK_KEYS;
+        OpenPacket.MailslotOrPipeParameters = &Extended.OplockKeys;
+    }
 
     if (DriverContext != NULL)
     {

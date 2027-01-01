@@ -1543,7 +1543,8 @@ void WINAPI Wow64ApcRoutine( ULONG_PTR arg1, ULONG_PTR arg2, ULONG_PTR arg3, CON
             pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
 
 #ifdef __LIBERNT__
-            stack = (struct apc_stack_layout32 *)ULongToPtr( ((ctx.Esp & ~3) - 8) & ~3 ) - 1;
+            stack = (struct apc_stack_layout32 *)ULongToPtr( (ctx.Esp & ~3) - 12 ) - 1;
+            ((UINT *)(stack + 1))[2] = TRUE;  /* alertable, above the exception registration */
 #else
             stack = (struct apc_stack_layout32 *)ULongToPtr( ctx.Esp & ~3 ) - 1;
 #endif

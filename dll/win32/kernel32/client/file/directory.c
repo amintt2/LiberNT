@@ -181,6 +181,73 @@ CreateDirectoryA(
     return Created;
 }
 
+HANDLE
+WINAPI
+CreateDirectory2W(
+    _In_ LPCWSTR lpPathName,
+    _In_ DWORD dwDesiredAccess,
+    _In_ DWORD dwShareMode,
+    _In_ DIRECTORY_FLAGS DirectoryFlags,
+    _In_opt_ LPSECURITY_ATTRIBUTES lpSecurityAttributes)
+{
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING Name, Relative;
+    HANDLE Directory, Root = NULL;
+    IO_STATUS_BLOCK Io;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (DirectoryFlags & ~DIRECTORY_FLAGS_DISALLOW_PATH_REDIRECTS)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    if (!GetNewDirectoryPath(lpPathName, &Name))
+        return INVALID_HANDLE_VALUE;
+
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (lpSecurityAttributes)
+    {
+        if (lpSecurityAttributes->bInheritHandle)
+            Attributes.Attributes |= OBJ_INHERIT;
+        Attributes.SecurityDescriptor = lpSecurityAttributes->lpSecurityDescriptor;
+    }
+
+    if (DirectoryFlags & DIRECTORY_FLAGS_DISALLOW_PATH_REDIRECTS)
+        Status = BasepDisallowRedirects(&Attributes, &Relative, &Root);
+    if (NT_SUCCESS(Status))
+        Status = NtCreateFile(&Directory, dwDesiredAccess | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &Attributes, &Io,
+                              NULL, FILE_ATTRIBUTE_NORMAL, dwShareMode, FILE_CREATE,
+                              FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT,
+                              NULL, 0);
+    if (Root)
+        NtClose(Root);
+    RtlFreeUnicodeString(&Name);
+    if (NT_SUCCESS(Status))
+        return Directory;
+    BaseSetLastNTError(Status);
+    return INVALID_HANDLE_VALUE;
+}
+
+HANDLE
+WINAPI
+CreateDirectory2A(
+    _In_ LPCSTR lpPathName,
+    _In_ DWORD dwDesiredAccess,
+    _In_ DWORD dwShareMode,
+    _In_ DIRECTORY_FLAGS DirectoryFlags,
+    _In_opt_ LPSECURITY_ATTRIBUTES lpSecurityAttributes)
+{
+    UNICODE_STRING Name;
+    HANDLE Directory;
+
+    if (!Basep8BitStringToDynamicUnicodeString(&Name, lpPathName))
+        return INVALID_HANDLE_VALUE;
+    Directory = CreateDirectory2W(Name.Buffer, dwDesiredAccess, dwShareMode, DirectoryFlags, lpSecurityAttributes);
+    RtlFreeUnicodeString(&Name);
+    return Directory;
+}
+
 static NTSTATUS
 ReadExtendedAttributes(
     _In_ HANDLE File,
@@ -318,14 +385,13 @@ Free:
     return NT_SUCCESS(Status);
 }
 
-/*
- * @implemented
- */
-BOOL
-WINAPI
-RemoveDirectoryW(
-    _In_ LPCWSTR lpPathName)
+static BOOL
+RemoveDirectoryCommon(
+    _In_ LPCWSTR lpPathName,
+    _In_ BOOL DisallowRedirects)
 {
+    UNICODE_STRING Relative;
+    HANDLE Root = NULL;
     static const ULONG Options = FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT;
     FILE_ATTRIBUTE_TAG_INFORMATION Tag;
     WCHAR Volume[MAX_PATH], Path[MAX_PATH];
@@ -340,6 +406,16 @@ RemoveDirectoryW(
         return FALSE;
 
     InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (DisallowRedirects)
+    {
+        Status = BasepDisallowRedirects(&Attributes, &Relative, &Root);
+        if (!NT_SUCCESS(Status))
+        {
+            RtlFreeUnicodeString(&Name);
+            BaseSetLastNTError(Status);
+            return FALSE;
+        }
+    }
     Status = NtOpenFile(&Directory, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &Attributes, &Io, FILE_SHARE_ALL,
                         Options | FILE_OPEN_REPARSE_POINT);
     if (Status == STATUS_INVALID_PARAMETER)
@@ -384,6 +460,8 @@ RemoveDirectoryW(
             }
         }
     }
+    if (Root)
+        NtClose(Root);
     RtlFreeUnicodeString(&Name);
 
     if (NT_SUCCESS(Status))
@@ -395,6 +473,47 @@ RemoveDirectoryW(
         return TRUE;
     BaseSetLastNTError(Status);
     return FALSE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+RemoveDirectoryW(
+    _In_ LPCWSTR lpPathName)
+{
+    return RemoveDirectoryCommon(lpPathName, FALSE);
+}
+
+BOOL
+WINAPI
+RemoveDirectory2W(
+    _In_ LPCWSTR lpPathName,
+    _In_ DIRECTORY_FLAGS DirectoryFlags)
+{
+    if (DirectoryFlags & ~DIRECTORY_FLAGS_DISALLOW_PATH_REDIRECTS)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return RemoveDirectoryCommon(lpPathName, DirectoryFlags != 0);
+}
+
+BOOL
+WINAPI
+RemoveDirectory2A(
+    _In_ LPCSTR lpPathName,
+    _In_ DIRECTORY_FLAGS DirectoryFlags)
+{
+    UNICODE_STRING Name;
+    BOOL Result;
+
+    if (!Basep8BitStringToDynamicUnicodeString(&Name, lpPathName))
+        return FALSE;
+    Result = RemoveDirectory2W(Name.Buffer, DirectoryFlags);
+    RtlFreeUnicodeString(&Name);
+    return Result;
 }
 
 /*

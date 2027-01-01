@@ -5,6 +5,7 @@ list(APPEND SOURCE
     choice.c
     clip.c
     comp.c
+    curl.c
     dbgprint.c
     doskey.c
     eventmanifest.c
@@ -21,10 +22,12 @@ list(APPEND SOURCE
     retired.c
     robocopy.c
     run.c
+    schtasks.c
     setx.c
     sort.c
     subst.c
     takeown.c
+    tar.c
     where_environment.c
     where_detail_format.c
     timeout.c
@@ -32,6 +35,7 @@ list(APPEND SOURCE
     testlist.c
     where_option_errors.c
     tzutil.c
+    unixtools.c
     wevtutil.c
     wmic.c
     where.c
@@ -43,5 +47,5 @@ list(APPEND SOURCE
 add_executable(cmdutils_apitest ${SOURCE})
 target_sources(cmdutils_apitest PRIVATE where_match_order.c)
 set_module_type(cmdutils_apitest win32cui)
-add_importlibs(cmdutils_apitest setupapi user32 advapi32 msvcrt kernel32)
+add_importlibs(cmdutils_apitest ole32 oleaut32 xmllite setupapi user32 advapi32 msvcrt kernel32)
 add_rostests_file(TARGET cmdutils_apitest)

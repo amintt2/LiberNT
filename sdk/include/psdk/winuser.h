@@ -1907,6 +1907,12 @@ typedef struct {
 #define WM_DROPFILES 563
 #define WM_MDIREFRESHMENU 564
 
+#if (WINVER >= 0x0601)
+#define WM_GESTURE                  0x0119
+#define WM_GESTURENOTIFY            0x011A
+#define WM_TOUCH                    0x0240
+#endif
+
 #if (WINVER >= 0x0602)
 #define WM_POINTERDEVICECHANGE      0x0238
 #define WM_POINTERDEVICEINRANGE     0x0239
@@ -7992,17 +7998,18 @@ typedef const TOUCHINPUT *PCTOUCHINPUT;
 extern "C" {
 #endif
 
-/* TODO: LiberNT does not implement the functions below yet */
 WINUSERAPI BOOL WINAPI CloseGestureInfoHandle(HGESTUREINFO hGestureInfo);
 WINUSERAPI BOOL WINAPI CloseTouchInputHandle(HTOUCHINPUT hTouchInput);
-WINUSERAPI BOOL WINAPI GetDisplayAutoRotationPreferences(ORIENTATION_PREFERENCE *pOrientation);
-WINUSERAPI BOOL WINAPI GetDisplayAutoRotationPreferencesByProcessId(DWORD dwProcessId, ORIENTATION_PREFERENCE *pOrientation, BOOL *fRotateScreen);
 WINUSERAPI BOOL WINAPI GetGestureConfig(HWND hwnd, DWORD dwReserved, DWORD dwFlags, PUINT pcIDs, PGESTURECONFIG pGestureConfig, UINT cbSize);
 WINUSERAPI BOOL WINAPI GetGestureExtraArgs(HGESTUREINFO hGestureInfo, UINT cbExtraArgs, PBYTE pExtraArgs);
 WINUSERAPI BOOL WINAPI GetGestureInfo(HGESTUREINFO hGestureInfo, PGESTUREINFO pGestureInfo);
 WINUSERAPI BOOL WINAPI GetTouchInputInfo(HTOUCHINPUT hTouchInput, UINT cInputs, PTOUCHINPUT pInputs, int cbSize);
-WINUSERAPI BOOL WINAPI SetDisplayAutoRotationPreferences(ORIENTATION_PREFERENCE orientation);
 WINUSERAPI BOOL WINAPI SetGestureConfig(HWND hwnd, DWORD dwReserved, UINT cIDs, PGESTURECONFIG pGestureConfig, UINT cbSize);
+
+/* TODO: LiberNT does not implement the functions below yet */
+WINUSERAPI BOOL WINAPI GetDisplayAutoRotationPreferences(ORIENTATION_PREFERENCE *pOrientation);
+WINUSERAPI BOOL WINAPI GetDisplayAutoRotationPreferencesByProcessId(DWORD dwProcessId, ORIENTATION_PREFERENCE *pOrientation, BOOL *fRotateScreen);
+WINUSERAPI BOOL WINAPI SetDisplayAutoRotationPreferences(ORIENTATION_PREFERENCE orientation);
 
 #ifdef __cplusplus
 }

@@ -161,6 +161,80 @@ InterfaceDnsSettings(const GUID *Id, DNS_INTERFACE_SETTINGS *Settings, BOOL Writ
     return Error;
 }
 
+static DWORD
+GlobalDnsSettings(DNS_SETTINGS *Settings, BOOL Write)
+{
+    ULONG64 Flags = Write ? Settings->Flags : MAXULONGLONG;
+    DWORD Error;
+    HKEY Key;
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters", 0,
+                          Write ? KEY_SET_VALUE : KEY_QUERY_VALUE, &Key);
+    if (Error)
+        return Error;
+    if (!Write)
+        Error = DnsString(Key, L"Hostname", FALSE, &Settings->Hostname);
+    else if ((Flags & DNS_SETTING_HOSTNAME) && !SetComputerNameExW(ComputerNamePhysicalDnsHostname, Settings->Hostname))
+        Error = GetLastError();
+    if (!Error && (Flags & DNS_SETTING_DOMAIN))
+        Error = DnsString(Key, L"Domain", Write, &Settings->Domain);
+    if (!Error && Write && (Flags & DNS_SETTING_DOMAIN))
+        Error = DnsString(Key, L"NV Domain", Write, &Settings->Domain);
+    if (!Error && (Flags & DNS_SETTING_SEARCHLIST))
+        Error = DnsString(Key, L"SearchList", Write, &Settings->SearchList);
+    RegCloseKey(Key);
+    return Error;
+}
+
+VOID NETIOAPI_API_
+FreeDnsSettings(DNS_SETTINGS *Settings)
+{
+    if (!Settings || Settings->Version != DNS_SETTINGS_VERSION1)
+        return;
+
+    HeapFree(GetProcessHeap(), 0, Settings->Hostname);
+    HeapFree(GetProcessHeap(), 0, Settings->Domain);
+    HeapFree(GetProcessHeap(), 0, Settings->SearchList);
+    Settings->Hostname = NULL;
+    Settings->Domain = NULL;
+    Settings->SearchList = NULL;
+}
+
+NETIOAPI_API
+GetDnsSettings(DNS_SETTINGS *Settings)
+{
+    DNS_SETTINGS Result = { DNS_SETTINGS_VERSION1 };
+    DWORD Error;
+
+    if (!Settings || Settings->Version != DNS_SETTINGS_VERSION1)
+        return ERROR_INVALID_PARAMETER;
+
+    Result.Flags = Settings->Flags;
+    Error = GlobalDnsSettings(&Result, FALSE);
+    if (Error)
+        FreeDnsSettings(&Result);
+    else
+        *Settings = Result;
+    return Error;
+}
+
+NETIOAPI_API
+SetDnsSettings(const DNS_SETTINGS *Settings)
+{
+    DNS_SETTINGS Input;
+
+    if (!Settings || Settings->Version != DNS_SETTINGS_VERSION1)
+        return ERROR_INVALID_PARAMETER;
+    Input = *Settings;
+    if (((Input.Flags & DNS_SETTING_HOSTNAME) && !Input.Hostname) ||
+        ((Input.Flags & DNS_SETTING_DOMAIN) && !Input.Domain) ||
+        ((Input.Flags & DNS_SETTING_SEARCHLIST) && !Input.SearchList))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+    return GlobalDnsSettings(&Input, TRUE);
+}
+
 VOID NETIOAPI_API_
 FreeInterfaceDnsSettings(DNS_INTERFACE_SETTINGS *Settings)
 {

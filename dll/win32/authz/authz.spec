@@ -7,9 +7,9 @@
 7 stdcall AuthzFreeHandle(ptr)
 8 stdcall AuthzFreeResourceManager(ptr)
 9 stdcall AuthzGetInformationFromContext(ptr ptr long ptr ptr)
-10 stdcall AuthzInitializeContextFromAuthzContext(long ptr ptr long long ptr ptr)
-11 stdcall AuthzInitializeContextFromSid(long ptr ptr ptr long long ptr ptr)
-12 stdcall AuthzInitializeContextFromToken(long ptr ptr ptr long long ptr ptr)
+10 stdcall AuthzInitializeContextFromAuthzContext(long ptr ptr int64 ptr ptr)
+11 stdcall AuthzInitializeContextFromSid(long ptr ptr ptr int64 ptr ptr)
+12 stdcall AuthzInitializeContextFromToken(long ptr ptr ptr int64 ptr ptr)
 13 cdecl AuthzInitializeObjectAccessAuditEvent(long ptr wstr wstr wstr wstr ptr long)
 14 cdecl AuthzInitializeObjectAccessAuditEvent2(long ptr wstr wstr wstr wstr wstr ptr long)
 15 stdcall AuthzInitializeResourceManager(long ptr ptr ptr wstr ptr)
@@ -39,3 +39,14 @@
 39 stub AuthziQueryAuditPolicy
 40 stub AuthziSetAuditPolicy
 41 stub AuthziSourceAudit
+@ stdcall AuthzEvaluateSacl(ptr ptr ptr long long ptr)
+@ stdcall AuthzFreeCentralAccessPolicyCache()
+@ stdcall AuthzInitializeCompoundContext(ptr ptr ptr)
+@ stdcall AuthzInitializeRemoteResourceManager(ptr ptr)
+@ stdcall AuthzInitializeResourceManagerEx(long ptr ptr)
+@ stdcall AuthzModifyClaims(ptr long ptr ptr)
+@ stdcall AuthzModifySecurityAttributes(ptr ptr ptr)
+@ stdcall AuthzModifySids(ptr long ptr ptr)
+@ stdcall AuthzRegisterCapChangeNotification(ptr ptr ptr)
+@ stdcall AuthzSetAppContainerInformation(ptr ptr long ptr)
+@ stdcall AuthzUnregisterCapChangeNotification(ptr)

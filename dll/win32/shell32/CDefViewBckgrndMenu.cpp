@@ -30,6 +30,7 @@ class CDefViewBckgrndMenu :
         BOOL _bCanPaste();
         HWND _GetViewWindow();
         void _BuildDesktopPart(HMENU hMenuPart);
+        void _BuildFolderPart(HMENU hMenuPart);
         UINT _AddDesktopBackgroundVerbs(HMENU hMenu, UINT idCmdFirst, UINT idCmdLast, UINT uFlags);
     public:
         CDefViewBckgrndMenu();
@@ -141,7 +142,6 @@ void CDefViewBckgrndMenu::_BuildDesktopPart(HMENU hMenuPart)
     };
     HMENU hPopup = GetSubMenu(hMenuPart, 0);
     MENUITEMINFOW mii = { sizeof(mii), MIIM_SUBMENU };
-    WCHAR szSortBy[64];
 
     if (GetMenuItemInfoW(hPopup, FCIDM_SHVIEW_VIEW, FALSE, &mii) && mii.hSubMenu)
     {
@@ -172,12 +172,24 @@ void CDefViewBckgrndMenu::_BuildDesktopPart(HMENU hMenuPart)
         while (DeleteMenu(mii.hSubMenu, 0, MF_BYPOSITION))
             ;
     }
-    if (LoadStringW(shell32_hInstance, IDS_DESKMENU_SORTBY, szSortBy, _countof(szSortBy)))
+}
+
+void CDefViewBckgrndMenu::_BuildFolderPart(HMENU hMenuPart)
+{
+    static const struct { UINT Id; UINT String; } Items[] =
     {
-        mii.fMask = MIIM_STRING;
-        mii.dwTypeData = szSortBy;
-        SetMenuItemInfoW(hPopup, FCIDM_SHVIEW_ARRANGE, FALSE, &mii);
+        { FCIDM_SHVIEW_SHOWHIDDEN, IDS_FOLDERMENU_HIDDEN },
+        { FCIDM_SHVIEW_SHOWEXTENSIONS, IDS_FOLDERMENU_EXTENSIONS },
+    };
+    HMENU hPopup = GetSubMenu(hMenuPart, 0);
+    WCHAR szText[64];
+
+    for (UINT i = 0; i < _countof(Items); i++)
+    {
+        if (LoadStringW(shell32_hInstance, Items[i].String, szText, _countof(szText)))
+            InsertMenuW(hPopup, FCIDM_SHVIEW_REFRESH, MF_BYCOMMAND | MF_STRING, Items[i].Id, szText);
     }
+    InsertMenuW(hPopup, FCIDM_SHVIEW_REFRESH, MF_BYCOMMAND | MF_SEPARATOR, 0, NULL);
 }
 
 UINT CDefViewBckgrndMenu::_AddDesktopBackgroundVerbs(HMENU hMenu, UINT idCmdFirst, UINT idCmdLast, UINT uFlags)
@@ -302,8 +314,19 @@ CDefViewBckgrndMenu::QueryContextMenu(HMENU hMenu, UINT indexMenu, UINT idCmdFir
     hMenuPart = LoadMenuW(shell32_hInstance, L"MENU_002");
     if (hMenuPart)
     {
+        WCHAR szSortBy[64];
+
         if (bDesktop)
             _BuildDesktopPart(hMenuPart);
+        else
+            _BuildFolderPart(hMenuPart);
+        if (LoadStringW(shell32_hInstance, IDS_DESKMENU_SORTBY, szSortBy, _countof(szSortBy)))
+        {
+            MENUITEMINFOW mii = { sizeof(mii), MIIM_STRING };
+
+            mii.dwTypeData = szSortBy;
+            SetMenuItemInfoW(GetSubMenu(hMenuPart, 0), FCIDM_SHVIEW_ARRANGE, FALSE, &mii);
+        }
 
         if (!_bCanPaste())
         {
@@ -404,6 +427,8 @@ CDefViewBckgrndMenu::InvokeCommand(LPCMINVOKECOMMANDINFO lpcmi)
     case FCIDM_SHVIEW_DESKTOPMEDIUM:
     case FCIDM_SHVIEW_DESKTOPSMALL:
     case FCIDM_SHVIEW_DESKTOPICONS:
+    case FCIDM_SHVIEW_SHOWHIDDEN:
+    case FCIDM_SHVIEW_SHOWEXTENSIONS:
         if (!m_site)
             return E_FAIL;
 
@@ -449,6 +474,8 @@ CDefViewBckgrndMenu::GetCommandString(UINT_PTR idCommand, UINT uFlags, UINT *lpR
         { FCIDM_SHVIEW_AUTOARRANGE, "arrangeauto" },
         { FCIDM_SHVIEW_ALIGNTOGRID, "arrangeautogrid" },
         { FCIDM_SHVIEW_DESKTOPICONS, "showdesktopicons" },
+        { FCIDM_SHVIEW_SHOWHIDDEN, "showhidden" },
+        { FCIDM_SHVIEW_SHOWEXTENSIONS, "showextensions" },
     };
     UINT idCmd = LOWORD(idCommand);
 

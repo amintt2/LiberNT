@@ -1330,7 +1330,7 @@ PopLeaveConsoleSession(
     MmQuitNextSession(Session);
 }
 
-VOID
+NTSTATUS
 PopSleepCallWin32(
     _In_ POWERSTATETASK Task,
     _In_ POWER_ACTION SystemAction,
@@ -1343,7 +1343,7 @@ PopSleepCallWin32(
     NTSTATUS Status;
 
     if (PopStateCallout == NULL)
-        return;
+        return STATUS_SUCCESS;
 
     RtlZeroMemory(&Parameters, sizeof(Parameters));
     Parameters.SystemAction = SystemAction;
@@ -1354,7 +1354,7 @@ PopSleepCallWin32(
     if (!PopEnterConsoleSession(&Session, &ApcState))
     {
         DPRINT1("Win32 power state task %u skipped: no console session\n", Task);
-        return;
+        return STATUS_SUCCESS;
     }
 
     Status = PopStateCallout(&Parameters);
@@ -1362,6 +1362,7 @@ PopSleepCallWin32(
 
     if (!NT_SUCCESS(Status))
         DPRINT1("Win32 power state task %u failed: 0x%08lx\n", Task, Status);
+    return Status;
 }
 
 static
@@ -1501,6 +1502,17 @@ PopSleepSystem(
         return STATUS_CANCELLED;
     }
 
+    if (PopLockConsoleOnWake())
+        Flags |= POWER_ACTION_LOCK_CONSOLE;
+
+    /* A PC that cannot be locked stays awake, except when it has to stop: Winlogon goes on trying after the wake */
+    Status = PopSleepCallWin32(PowerState_NotifyWL, SystemAction, SystemState, Flags);
+    if (!NT_SUCCESS(Status) && (Flags & POWER_ACTION_LOCK_CONSOLE) && !(Flags & POWER_ACTION_CRITICAL))
+    {
+        PopEndSleep();
+        return Status;
+    }
+
     if (SystemState == PowerSystemHibernate)
     {
         Status = PopHiberPrepare(&Call.SystemContext);
@@ -1514,10 +1526,6 @@ PopSleepSystem(
 
     DPRINT1("Entering sleep state S%u\n", SystemState - PowerSystemWorking);
 
-    if (PopLockConsoleOnWake())
-        Flags |= POWER_ACTION_LOCK_CONSOLE;
-
-    PopSleepCallWin32(PowerState_NotifyWL, SystemAction, SystemState, Flags);
     PopSleepCallWin32(PowerState_SuspendApps, SystemAction, SystemState, Flags);
     PopSleepCallWin32(PowerState_SuspendServices, SystemAction, SystemState, Flags);
 

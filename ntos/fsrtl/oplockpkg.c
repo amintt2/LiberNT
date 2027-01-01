@@ -22,6 +22,21 @@ static const GUID FsRtlpOplockKeyEcpType =
 /* PRIVATE FUNCTIONS **********************************************************/
 
 static
+BOOLEAN
+FsRtlpOplockKeyFromFileObject(
+    _In_opt_ PFILE_OBJECT FileObject,
+    _Out_ LPGUID Key)
+{
+    POPLOCK_KEY_ECP_CONTEXT Context = FileObject != NULL ? IoGetOplockKeyContext(FileObject) : NULL;
+
+    RtlZeroMemory(Key, sizeof(*Key));
+    if (Context == NULL)
+        return FALSE;
+    *Key = Context->OplockKey;
+    return TRUE;
+}
+
+static
 ULONG
 FsRtlpCacheLevelOfKind(
     _In_ ULONG Kind)
@@ -357,28 +372,22 @@ FsRtlpOplockKeyFromIrp(
     PECP_LIST EcpList = NULL;
     ULONG Size = 0;
 
-    RtlZeroMemory(Key, sizeof(*Key));
-
-    /* TODO: only a create carries the key; an operation on an open file object has nowhere to read it from until the file object extension holds one */
-    if (Stack->MajorFunction != IRP_MJ_CREATE) return FALSE;
+    if (Stack->MajorFunction != IRP_MJ_CREATE)
+        return FsRtlpOplockKeyFromFileObject(Stack->FileObject, Key);
 
     if (!NT_SUCCESS(FsRtlGetEcpListFromIrp(Irp, &EcpList)) ||
         (EcpList == NULL))
     {
-        return FALSE;
+        return FsRtlpOplockKeyFromFileObject(Stack->FileObject, Key);
     }
 
     if (!NT_SUCCESS(FsRtlFindExtraCreateParameter(EcpList,
                                                   &FsRtlpOplockKeyEcpType,
                                                   (PVOID *)&Context,
-                                                  &Size)))
+                                                  &Size)) ||
+        (Context == NULL) || (Size < sizeof(OPLOCK_KEY_ECP_CONTEXT)))
     {
-        return FALSE;
-    }
-
-    if ((Context == NULL) || (Size < sizeof(OPLOCK_KEY_ECP_CONTEXT)))
-    {
-        return FALSE;
+        return FsRtlpOplockKeyFromFileObject(Stack->FileObject, Key);
     }
 
     *Key = Context->OplockKey;
@@ -1766,7 +1775,7 @@ FsRtlpCheckOplockInternal(
 
     if (State == NULL) return STATUS_SUCCESS;
 
-    /* TODO: attach the oplock key the create carries to the file object */
+    /* The I/O manager has already put the key of the create on the file object */
     if (FlagOn(Flags, OPLOCK_FLAG_OPLOCK_KEY_CHECK_ONLY))
         return STATUS_SUCCESS;
 

@@ -76,7 +76,7 @@ static SECURITY_STATUS SECUR32_makeSecHandle(PSecHandle phSec,
     return ret;
 }
 
-static SecurePackage *SECUR32_handlePackage(const SecHandle *phSec)
+SecurePackage *SECUR32_handlePackage(const SecHandle *phSec)
 {
     SecurePackage *package = NULL;
     SECUR32_HANDLE *handle;

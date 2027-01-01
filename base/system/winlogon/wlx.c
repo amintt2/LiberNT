@@ -415,7 +415,7 @@ WlxSwitchDesktopToUser(
 
     TRACE("WlxSwitchDesktopToUser()\n");
 
-    bRet = SwitchDesktop(Session->ApplicationDesktop);
+    bRet = ShowUserDesktop(Session);
     if (bRet)
         SetThreadDesktop(Session->ApplicationDesktop);
     return (int)bRet;
@@ -434,7 +434,7 @@ WlxSwitchDesktopToWinlogon(
 
     TRACE("WlxSwitchDesktopToWinlogon()\n");
 
-    bRet = SwitchDesktop(Session->WinlogonDesktop);
+    bRet = ShowWinlogonDesktop(Session);
     if (bRet)
         SetThreadDesktop(Session->WinlogonDesktop);
     return (int)bRet;
@@ -1076,7 +1076,7 @@ CreateWindowStationAndDesktops(
      * Switch to winlogon desktop
     */
     if (!SetThreadDesktop(Session->WinlogonDesktop) ||
-        !SwitchDesktop(Session->WinlogonDesktop))
+        !ShowWinlogonDesktop(Session))
     {
         ERR("WL: Cannot switch to Winlogon desktop (%lu)\n", GetLastError());
         goto cleanup;

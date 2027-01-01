@@ -5,6 +5,8 @@ add_subdirectory(actctxdep)
 add_subdirectory(consoleversion)
 add_subdirectory(errorchild)
 add_subdirectory(loaderwait)
+add_subdirectory(longpath)
+add_subdirectory(manifestcodepage)
 add_subdirectory(muitest)
 add_subdirectory(redirptest)
 add_subdirectory(werhandler)
@@ -26,6 +28,7 @@ list(APPEND SOURCE
     FileOperations.c
     FinalPathDevices.c
     FormatLimits.c
+    ManifestCodePage.c
     MemoryAndTopology.c
     FileMappingAccess.c
     ModuleFunctions.c
@@ -62,6 +65,7 @@ list(APPEND SOURCE
     NamedPipeAttribute.c
     ObjectCreation.c
     OfferVirtualMemory.c
+    PackageDependency.c
     PackageInfo.c
     BackupSemanticsAccess.c
     FileSecurityCache.c
@@ -78,6 +82,7 @@ list(APPEND SOURCE
     LoadAppInitDlls.c
     ComPlusPackageInstallStatus.c
     IntegratedDisplaySize.c
+    IoRing.c
     Mailslot.c
     ThreadStacks.c
     ThreadFunctions.c
@@ -137,6 +142,7 @@ list(APPEND SOURCE
     UnstartedThreadExit.c
     VerifyPackageNames.c
     VerifyVersion.c
+    VirtualAllocTargets.c
     VolumeNames.c
     ZeroFillExtend.c
     OplockCreate.c
@@ -259,6 +265,7 @@ list(APPEND SOURCE
     OpenFileByIdRename.c
     OpenFileModes.c
     LoaderLock.c
+    LongPathAware.c
     PagingFileOpen.c
     ChildProcessPolicy.c
     ProcessMitigationPolicy.c
@@ -298,6 +305,7 @@ list(APPEND SOURCE
     MaximumProcessorCount.c
     MulDiv.c
     MuiResources.c
+    MoveFileExPending.c
     MultiByteToWideChar.c
     NamedPipeClientComputerName.c
     NlsStringApis.c
@@ -309,6 +317,8 @@ list(APPEND SOURCE
     PackageIdentity.c
     PackageInfoReference.c
     PackageNames.c
+    PackageQueries.c
+    TemporaryPackage.c
     ParentHandleList.c
     PixeloramaCompat.c
     ProcessAffinityUpdateMode.c
@@ -388,6 +398,7 @@ list(APPEND SOURCE
     LocaleDisplayName.c
     ProcessPowerThrottling.c
     TimerPeriodRequests.c
+    TimeGetTimeSource.c
     TimerResolutionSleep.c
     ThreadContextInCallback.c
     TransactedFileApis.c
@@ -430,6 +441,9 @@ list(APPEND PCH_SKIP_SOURCE
     ThreadpoolHelpers.c
     LocalTimeConversions.c
     ThreadSlots.c
+    QueueUserAPC2.c
+    FileApis2.c
+    MiscApis2.c
     testlist.c)
 
 add_executable(kernel32_apitest
@@ -441,7 +455,8 @@ target_link_libraries(kernel32_apitest wine ${PSEH_LIB})
 set_module_type(kernel32_apitest win32cui)
 add_delay_importlibs(kernel32_apitest advapi32 shlwapi ws2_32)
 add_importlibs(kernel32_apitest advapi32 netapi32 user32 gdi32 wintrust msvcrt kernel32 ntdll)
-add_dependencies(kernel32_apitest FormatMessage kernel32_consoleversion kernel32_errorchild kernel32_actctxchild kernel32_actctxdep)
+add_dependencies(kernel32_apitest FormatMessage kernel32_consoleversion kernel32_errorchild kernel32_actctxchild kernel32_longpath kernel32_actctxdep
+    kernel32_codepage_utf8 kernel32_codepage_japanese kernel32_codepage_legacy kernel32_codepage_invalid kernel32_codepage_longest kernel32_codepage_absent)
 add_pch(kernel32_apitest precomp.h "${PCH_SKIP_SOURCE}")
 add_rostests_file(TARGET kernel32_apitest)
 

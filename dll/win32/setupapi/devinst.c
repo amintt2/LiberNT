@@ -7982,6 +7982,13 @@ SetupDiInstallDevice(
         goto cleanup;
     }
 
+    strcpyW(pSectionName, L".WMI");
+    if (SetupGetLineCountW(SelectedDriver->InfFileDetails->hInf, SectionName) > 0 &&
+        !SetupConfigureWmiFromInfSectionW(SelectedDriver->InfFileDetails->hInf, SectionName, 0))
+    {
+        goto cleanup;
+    }
+
     /* Open device registry key. DDInstall.HW AddReg commonly creates
      * nested subkeys such as "Interrupt Management\\..."; KEY_SET_VALUE
      * alone cannot do that. */

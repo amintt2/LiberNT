@@ -168,6 +168,8 @@ struct DCompResource
 
     /* Surface fields */
     ULONGLONG SurfaceToken;
+    UINT TileOf;
+    FLOAT Tile[6];
 
     /* Shared visual and shared target fields */
     ULONGLONG SharedToken;
@@ -729,6 +731,7 @@ void ApplyCommands(DCompChannel *Ch, const BYTE *Data, ULONG Bytes, ULONGLONG No
                             case DCOMP_REF_VISUAL_EFFECT: Res->EffectRef = Payload[1]; break;
                             case DCOMP_REF_TARGET_ROOT: Res->TargetRootRef = Payload[1]; break;
                             case DCOMP_REF_EFFECT_TRANSFORM3D: Res->EffectTransform3DRef = Payload[1]; break;
+                            case DCOMP_REF_TILE_SURFACE: Res->TileOf = Payload[1]; break;
                             default: break;
                         }
                     }
@@ -819,6 +822,10 @@ void ApplyCommands(DCompChannel *Ch, const BYTE *Data, ULONG Bytes, ULONGLONG No
                                 Res->TrGroupCount = Count;
                                 for (UINT k = 0; k < Count; ++k)
                                     Res->TrGroupMembers[k] = Payload[2 + k];
+                                break;
+                            case DCOMP_FARR_SURFACE_TILE:
+                                if (Count == 6)
+                                    memcpy(Res->Tile, Vals, 6 * sizeof(FLOAT));
                                 break;
                             case DCOMP_FARR_TRANSFORM_3D:
                                 if (Count == 16)
@@ -1126,6 +1133,59 @@ Matrix4x4 VisualToWorld(DCompChannel *Ch, const DCompResource *Visual, const DCo
     return MatMul(LocalTransform, OffsetMat);
 }
 
+struct ContentPart
+{
+    DWM_VISUAL_SURFACE_DESC Desc;
+    FLOAT X;
+    FLOAT Y;
+    BOOL Tile;
+};
+
+BOOL NextContentPart(DCompChannel *Ch, const DCompResource *Content, ULONG *Position, ContentPart *Part)
+{
+    while (*Position < Ch->Count)
+    {
+        const DCompResource *Res = &Ch->Resources[*Position];
+        const DCompSurfaceEntry *Surface;
+
+        Part->Tile = Content->SurfaceToken == 0;
+        if (Part->Tile)
+        {
+            ++*Position;
+            if (Res->Type != DCOMP_RESOURCE_SURFACE || Res->TileOf != Content->InternalId || Res->SurfaceToken == 0)
+                continue;
+        }
+        else
+        {
+            *Position = Ch->Count;
+            Res = Content;
+        }
+        Surface = FindSurface(Res->SurfaceToken);
+        if (Surface == NULL || (!Surface->HasData && !Surface->HasRetained) || Surface->Destroyed)
+            continue;
+
+        Part->Desc = Surface->Desc;
+        Part->X = Part->Y = 0.0f;
+        if (Part->Tile)
+        {
+            if (!(Res->Tile[2] >= 1.0f && Res->Tile[3] >= 1.0f && Res->Tile[4] >= 0.0f && Res->Tile[5] >= 0.0f &&
+                  Res->Tile[4] + Res->Tile[2] <= (FLOAT)Surface->Desc.Width &&
+                  Res->Tile[5] + Res->Tile[3] <= (FLOAT)Surface->Desc.Height))
+            {
+                continue;
+            }
+            Part->X = Res->Tile[0];
+            Part->Y = Res->Tile[1];
+            Part->Desc.SourceWidth = (ULONG)Res->Tile[2];
+            Part->Desc.SourceHeight = (ULONG)Res->Tile[3];
+            Part->Desc.SourceX = (ULONG)Res->Tile[4];
+            Part->Desc.SourceY = (ULONG)Res->Tile[5];
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
 BOOL RenderNode(DCompChannel *Ch, const DCompResource *Visual,
                 const Matrix4x4 &ParentWorld, const RECT &ParentScissor,
                 const DWM_VISUAL_CLIP_STACK *ActiveClips,
@@ -1267,16 +1327,26 @@ BOOL RenderNode(DCompChannel *Ch, const DCompResource *Visual,
     if (Visual->ContentRef != 0)
     {
         const DCompResource *SurfRes = FindResource(Ch, Visual->ContentRef);
-        if (SurfRes != NULL && SurfRes->Type == DCOMP_RESOURCE_SURFACE && SurfRes->SurfaceToken != 0)
+        if (SurfRes != NULL && SurfRes->Type == DCOMP_RESOURCE_SURFACE)
         {
-            const DCompSurfaceEntry *Surf = FindSurface(SurfRes->SurfaceToken);
-            if (Surf != NULL && (Surf->HasData || Surf->HasRetained) && !Surf->Destroyed)
+            ContentPart Part;
+            ULONG Position = 0;
+            while (NextContentPart(Ch, SurfRes, &Position, &Part))
             {
-                BOOL Premul = (Surf->Desc.Flags & DWM_DCOMP_SURFACE_PREMULTIPLIED) != 0;
+                Matrix4x4 PartWorld = Part.Tile ? MatMul(MatTranslate(Part.X, Part.Y, 0.0f), World) : World;
+                RECT PartScissor = Scissor;
+                if (Part.Tile)
+                {
+                    RECT PartBounds = TransformBounds(PartWorld, 0.0f, 0.0f, (FLOAT)Part.Desc.SourceWidth,
+                                                      (FLOAT)Part.Desc.SourceHeight);
+                    if (!IntersectRect(&PartScissor, &PartScissor, &PartBounds))
+                        continue;
+                }
+                BOOL Premul = (Part.Desc.Flags & DWM_DCOMP_SURFACE_PREMULTIPLIED) != 0;
                 BOOL Nearest = Visual->InterpolationMode == 0;
-                if (!DwmD3dVisualDrawSurface(&Surf->Desc, World.M,
+                if (!DwmD3dVisualDrawSurface(&Part.Desc, PartWorld.M,
                                              &InnerClips,
-                                             &Scissor, DrawOpacity, Nearest, Premul,
+                                             &PartScissor, DrawOpacity, Nearest, Premul, Part.Tile,
                                              Visual->CompositeMode))
                 {
                     if (LayerOpened)
@@ -1496,13 +1566,13 @@ void CollectInput(const DCompResource *Target, DCompChannel *Ch, const DCompReso
     }
 
     const DCompResource *Content = Visual->ContentRef ? FindResource(Ch, Visual->ContentRef) : NULL;
-    const DCompSurfaceEntry *Surface =
-        (Content != NULL && Content->Type == DCOMP_RESOURCE_SURFACE && Content->SurfaceToken != 0)
-            ? FindSurface(Content->SurfaceToken) : NULL;
-    if (Surface != NULL && (Surface->HasData || Surface->HasRetained) && !Surface->Destroyed)
+    ContentPart Part;
+    ULONG Position = 0;
+    while (Content != NULL && Content->Type == DCOMP_RESOURCE_SURFACE && NextContentPart(Ch, Content, &Position, &Part))
     {
         InputPolygon Polygon;
-        if (PolygonFromRect(World, 0.0f, 0.0f, (FLOAT)Surface->Desc.SourceWidth, (FLOAT)Surface->Desc.SourceHeight, &Polygon) &&
+        if (PolygonFromRect(World, Part.X, Part.Y, Part.X + (FLOAT)Part.Desc.SourceWidth,
+                            Part.Y + (FLOAT)Part.Desc.SourceHeight, &Polygon) &&
             IntersectPolygon(&Polygon, &Clip))
         {
             AddInputRegion(Target, Owner, Polygon);

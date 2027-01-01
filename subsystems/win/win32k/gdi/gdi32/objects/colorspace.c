@@ -64,24 +64,6 @@ GetLogColorSpaceW(
 }
 
 /*
- * @unimplemented
- */
-BOOL
-WINAPI
-CheckColorsInGamut(
-    HDC	a0,
-    LPVOID	a1,
-    LPVOID	a2,
-    DWORD	a3
-)
-{
-    UNIMPLEMENTED;
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
-}
-
-
-/*
  * @implemented
  */
 BOOL
@@ -142,16 +124,19 @@ ColorMatchToTarget(
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOL
 WINAPI
 SetColorAdjustment(
-    HDC			hdc,
-    CONST COLORADJUSTMENT	*a1
-)
+    HDC hdc,
+    CONST COLORADJUSTMENT *pca)
 {
-    UNIMPLEMENTED;
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    if (!pca)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    HANDLE_EMETAFDC(BOOL, SetColorAdjustment, FALSE, hdc, pca);
+    return NtGdiSetColorAdjustment(hdc, (LPCOLORADJUSTMENT)pca);
 }

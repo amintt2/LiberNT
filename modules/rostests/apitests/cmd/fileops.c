@@ -550,6 +550,78 @@ START_TEST(setp)
     CleanupDirs();
 }
 
+static VOID
+TestLiteralName(VOID)
+{
+    CMD_RESULT Result;
+
+    if (!SetupDirs("l"))
+        return;
+    MakeDir("kept");
+    WriteText("kept\\sentinel.txt", "sentinel");
+    MakeDir("tree");
+    MakeDir("tree\\child");
+    MakeDir("tree\\other");
+    MakeDir("tree\\folder");
+    MakeDir("tree\\folder\\report.txt");
+    WriteText("tree\\report.txt", "own");
+    WriteText("tree\\other\\report.txt", "own");
+    WriteText("tree\\folder\\report.txt\\inside.txt", "own");
+    if (!RunCmd("mklink /j tree\\child\\report.txt kept", NULL, &Result) || Result.Exit != 0 || !Exists("tree\\child\\report.txt"))
+    {
+        skip("No junction: exit %lu\n", Result.Exit);
+    }
+    else
+    {
+        ok(RunCmd("del /s /q tree\\report.txt", NULL, &Result), "del did not run\n");
+        ok(!Exists("tree\\report.txt") && !Exists("tree\\other\\report.txt"), "A file with the name is left\n");
+        ok(!Exists("tree\\folder\\report.txt\\inside.txt"), "An ordinary folder with the name was not emptied\n");
+        ok(Exists("tree\\child\\report.txt"), "The junction with the name is gone\n");
+        ok(Exists("kept\\sentinel.txt"), "The file behind the junction is gone\n");
+    }
+    CleanupDirs();
+}
+
+START_TEST(junctions)
+{
+    static const PCSTR Commands[] = { "del /s /q tree\\*.txt", "move tree\\link other", "rmdir /s /q tree", "rmdir /s /q tree\\link\\" };
+    CMD_RESULT Result;
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Commands); Index++)
+    {
+        if (!SetupDirs("j"))
+            return;
+        MakeDir("kept");
+        WriteText("kept\\sentinel.txt", "sentinel");
+        MakeDir("tree");
+        WriteText("tree\\own.txt", "own");
+        if (!RunCmd("mklink /j tree\\link kept", NULL, &Result) || Result.Exit != 0 || !Exists("tree\\link"))
+        {
+            skip("No junction: exit %lu\n", Result.Exit);
+            CleanupDirs();
+            return;
+        }
+        ok(RunCmd(Commands[Index], NULL, &Result), "%s did not run\n", Commands[Index]);
+        ok(Exists("kept\\sentinel.txt"), "%s took the file behind the junction\n", Commands[Index]);
+        if (Index == 0)
+        {
+            ok(!Exists("tree\\own.txt"), "%s left the file\n", Commands[Index]);
+            ok(Exists("tree\\link"), "%s removed the junction\n", Commands[Index]);
+        }
+        else if (Index == 1)
+        {
+            ok(Exists("other\\sentinel.txt") && !Exists("tree\\link"), "%s did not move the junction\n", Commands[Index]);
+        }
+        else
+        {
+            ok(!Exists(Index == 2 ? "tree" : "tree\\link"), "%s did not remove it\n", Commands[Index]);
+        }
+        CleanupDirs();
+    }
+    TestLiteralName();
+}
+
 START_TEST(movevolume)
 {
     static const CHAR Contents[] = "moved across volumes\r\n";
@@ -594,6 +666,35 @@ START_TEST(movevolume)
         ok(!Exists("old.txt"), "Source still exists\n");
         ReadText(File, Buffer, sizeof(Buffer));
         ok(!strcmp(Buffer, Contents), "Unexpected destination contents %s\n", wine_dbgstr_a(Buffer));
+    }
+    if (!ChildPending && DeleteFileA(File))
+    {
+        CMD_RESULT Result;
+        DWORD Attributes;
+        BOOL Ran;
+
+        WriteText("old.txt", Contents);
+        WriteText("kept.txt", "kept");
+        StringCbPrintfA(Command, sizeof(Command), "mklink \"%s\" \"%s\\kept.txt\"", File, WorkDir);
+        if (!RunCmd(Command, NULL, &Result) || Result.Exit != 0)
+        {
+            skip("No link to a file: exit %lu\n", Result.Exit);
+        }
+        else
+        {
+            StringCbPrintfA(Command, sizeof(Command), "move /y old.txt \"%s\"", File);
+            Ran = RunCmd(Command, NULL, &Result);
+            ok(Ran && Result.Exit != 0, "The move onto a link was not refused\n");
+            StringCbPrintfA(Command, sizeof(Command), "%s\\kept.txt", WorkDir);
+            ReadText(Command, Buffer, sizeof(Buffer));
+            ok(!strcmp(Buffer, "kept"), "The file behind the link is now %s\n", wine_dbgstr_a(Buffer));
+            ReadText("old.txt", Buffer, sizeof(Buffer));
+            ok(!strcmp(Buffer, Contents), "The source is now %s\n", wine_dbgstr_a(Buffer));
+            Attributes = GetFileAttributesA(File);
+            ok(Attributes != INVALID_FILE_ATTRIBUTES && (Attributes & FILE_ATTRIBUTE_REPARSE_POINT), "The link has attributes %#lx\n", Attributes);
+            ReadText(File, Buffer, sizeof(Buffer));
+            ok(!strcmp(Buffer, "kept"), "The link leads to %s\n", wine_dbgstr_a(Buffer));
+        }
     }
     if (!ChildPending)
     {

@@ -7,7 +7,9 @@ add_rpc_files(server ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/winreg.idl)
 add_rpc_files(client ${LIBERNT_SOURCE_DIR}/sdk/include/wine/plugplay.idl)
 
 list(APPEND SOURCE
+    autolock.c
     compositor.c
+    desktop.c
     devnodes.c
     environment.c
     notify.c

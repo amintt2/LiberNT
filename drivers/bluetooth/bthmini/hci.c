@@ -6,6 +6,7 @@
  */
 
 #include "bthmini.h"
+#include <libernt/version.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -262,7 +263,7 @@ BthHciReadComputerName(
     ULONG Size;
     NTSTATUS Status;
 
-    RtlStringCbCopyA(Name, BTH_MAX_NAME_SIZE, "LiberNT");
+    RtlStringCbCopyA(Name, BTH_MAX_NAME_SIZE, LIBERNT_BRAND_NAME);
     RtlInitUnicodeString(&String, KeyName);
     InitializeObjectAttributes(&Attributes, &String, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
     if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_READ, &Attributes)))

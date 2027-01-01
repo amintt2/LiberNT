@@ -14,6 +14,7 @@ set(COMPAT_RUNTIME_MODULES
     actxprxy
     advapi32
     advpack
+    amsi
     amstream
     apphelp
     appxalluserstore
@@ -123,6 +124,7 @@ set(COMPAT_RUNTIME_MODULES
     dpnlobby
     dpvoice
     drvstore
+    dsparse
     dsrole
     dssenh
     dswave
@@ -314,6 +316,7 @@ set(COMPAT_RUNTIME_MODULES
     objsel
     odbc32
     odbccp32
+    offreg
     ole32
     oleacc
     oleaut32

@@ -50,4 +50,8 @@ DWORD
 WINAPI
 RegisterWlanHelper(VOID);
 
+DWORD
+WINAPI
+RegisterHttpHelper(VOID);
+
 #endif /* PRECOMP_H */

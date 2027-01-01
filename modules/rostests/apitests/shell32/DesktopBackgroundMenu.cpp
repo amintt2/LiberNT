@@ -174,6 +174,9 @@ static void CheckDesktopMenu(IContextMenu *pcm, HMENU hMenu)
     if (cTop > 0 && Top[0].SubMenu)
         cView = ReadMenu(pcm, Top[0].SubMenu, View, _countof(View));
     ok(cTop > 0 && Top[0].SubMenu, "The View item has no submenu\n");
+    for (UINT i = 0; i < cTop; i++)
+        ok(lstrcmpW(Top[i].Verb, L"showhidden") && lstrcmpW(Top[i].Verb, L"showextensions"),
+           "The desktop menu has the folder switch '%ls'\n", Top[i].Verb);
     CheckVerbs(View, cView, ViewVerbs, _countof(ViewVerbs), "The View submenu");
     for (UINT i = 0; i < 3 && i < cView; i++)
         cSizes += View[i].Checked;

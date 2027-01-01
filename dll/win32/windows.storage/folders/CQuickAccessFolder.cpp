@@ -7,6 +7,7 @@
 
 #include <precomp.h>
 #include "CQuickAccessFolder.h"
+#include "RecentFilter.h"
 
 #define QUICKACCESS_APPID     L"Microsoft.Windows.Explorer"
 #define QUICKACCESS_FOLDER    L"AutomaticDestinations"
@@ -16,6 +17,27 @@
 #define QUICKACCESS_MAXPINS   256
 #define QUICKACCESS_ITEM_TAG  0x51414C50
 #define QUICKACCESS_HEADER    12
+#define QUICKACCESS_MAXRECENT 20
+#define QUICKACCESS_MAXLINKS  100
+#define RECENT_ITEM_TAG       0x52414C50
+#define RECENT_HEADER         28
+#define RECENT_ORDER          0x80000000
+
+enum { HOME_COLUMN_NAME, HOME_COLUMN_ACTIVITY, HOME_COLUMN_LOCATION, HOME_COLUMNS };
+enum { RECENT_CMD_LOCATION, RECENT_CMD_FORGET, RECENT_CMDS };
+
+typedef struct _RECENT_TIMES
+{
+    FILETIME Opened;
+    FILETIME Written;
+} RECENT_TIMES;
+
+static const GUID FMTID_HomeActivity = { 0x5d8f5d0b, 0x2f7e, 0x4b4e, { 0x9c, 0x2b, 0x61, 0x0c, 0x3a, 0x57, 0xe4, 0x18 } };
+static const SHCOLUMNID HomeLocationColumn =
+{
+    { 0xe3e0584c, 0xb788, 0x4a5a, { 0xbb, 0x20, 0x7f, 0x5a, 0x44, 0xc9, 0xac, 0xdd } }, 6
+};
+static const PCWSTR RecentVerbs[RECENT_CMDS] = { L"openfilelocation", L"removefromrecent" };
 
 static const KNOWNFOLDERID *const QuickAccessDefaults[] =
 {
@@ -24,12 +46,14 @@ static const KNOWNFOLDERID *const QuickAccessDefaults[] =
 };
 
 static PCIDLIST_ABSOLUTE
-QuickAccessTarget(PCUIDLIST_RELATIVE pidl, DWORD *Order)
+QuickAccessTarget(PCUIDLIST_RELATIVE pidl, DWORD *Order, RECENT_TIMES *Times = NULL)
 {
     const BYTE *Item = (const BYTE *)pidl;
     USHORT Size, Part;
     DWORD Tag;
-    UINT Offset;
+    UINT Offset, Header;
+
+    C_ASSERT(RECENT_HEADER == QUICKACCESS_HEADER + sizeof(RECENT_TIMES));
 
     if (!pidl)
         return NULL;
@@ -37,9 +61,16 @@ QuickAccessTarget(PCUIDLIST_RELATIVE pidl, DWORD *Order)
     if (Size < QUICKACCESS_HEADER + sizeof(USHORT))
         return NULL;
     CopyMemory(&Tag, Item + 4, sizeof(Tag));
-    if (Tag != QUICKACCESS_ITEM_TAG)
+    if (Tag != QUICKACCESS_ITEM_TAG && Tag != RECENT_ITEM_TAG)
         return NULL;
-    for (Offset = QUICKACCESS_HEADER; ; Offset += Part)
+    Header = Tag == RECENT_ITEM_TAG ? RECENT_HEADER : QUICKACCESS_HEADER;
+    if (Times)
+    {
+        if (Tag != RECENT_ITEM_TAG || Size < RECENT_HEADER)
+            return NULL;
+        CopyMemory(Times, Item + QUICKACCESS_HEADER, sizeof(*Times));
+    }
+    for (Offset = Header; ; Offset += Part)
     {
         if (Offset + sizeof(USHORT) > Size)
             return NULL;
@@ -53,15 +84,16 @@ QuickAccessTarget(PCUIDLIST_RELATIVE pidl, DWORD *Order)
         return NULL;
     if (Order)
         CopyMemory(Order, Item + 8, sizeof(*Order));
-    return (PCIDLIST_ABSOLUTE)(Item + QUICKACCESS_HEADER);
+    return (PCIDLIST_ABSOLUTE)(Item + Header);
 }
 
 static PITEMID_CHILD
-QuickAccessCreateItem(PCIDLIST_ABSOLUTE Target, DWORD Order)
+QuickAccessCreateItem(PCIDLIST_ABSOLUTE Target, DWORD Order, const RECENT_TIMES *Times = NULL)
 {
     UINT TargetSize = ILGetSize(Target);
-    UINT Size = QUICKACCESS_HEADER + TargetSize;
-    DWORD Tag = QUICKACCESS_ITEM_TAG;
+    UINT Header = Times ? RECENT_HEADER : QUICKACCESS_HEADER;
+    UINT Size = Header + TargetSize;
+    DWORD Tag = Times ? RECENT_ITEM_TAG : QUICKACCESS_ITEM_TAG;
     BYTE *Item;
 
     if (Size + sizeof(USHORT) > MAXUSHORT)
@@ -73,8 +105,10 @@ QuickAccessCreateItem(PCIDLIST_ABSOLUTE Target, DWORD Order)
     *(USHORT *)Item = (USHORT)Size;
     CopyMemory(Item + 4, &Tag, sizeof(Tag));
     CopyMemory(Item + 8, &Order, sizeof(Order));
-    CopyMemory(Item + QUICKACCESS_HEADER, Target, TargetSize);
-    ASSERT(QuickAccessTarget((PCUIDLIST_RELATIVE)Item, NULL) == (PCIDLIST_ABSOLUTE)(Item + QUICKACCESS_HEADER));
+    if (Times)
+        CopyMemory(Item + QUICKACCESS_HEADER, Times, sizeof(*Times));
+    CopyMemory(Item + Header, Target, TargetSize);
+    ASSERT(QuickAccessTarget((PCUIDLIST_RELATIVE)Item, NULL) == (PCIDLIST_ABSOLUTE)(Item + Header));
     return (PITEMID_CHILD)Item;
 }
 
@@ -404,9 +438,218 @@ QuickAccessInsertPins(IShellItemArray *Items, PCWSTR AnchorName, bool After, boo
     return hr;
 }
 
+typedef struct _RECENT_LINK
+{
+    ULONGLONG Written;
+    WCHAR Name[MAX_PATH];
+} RECENT_LINK;
+
+static BOOL
+RecentIsTracked()
+{
+    return !SHRestricted(REST_NORECENTDOCSHISTORY) &&
+           SHRegGetBoolUSValueW(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", L"Start_TrackDocs", FALSE,
+                                TRUE);
+}
+
+static HRESULT
+RecentLinkTarget(PCWSTR Link, PWSTR Target)
+{
+    CComPtr<IShellLinkW> Shortcut;
+    CComPtr<IPersistFile> File;
+    WCHAR Path[MAX_PATH];
+    DWORD Length;
+    HRESULT hr;
+
+    hr = CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARG(IShellLinkW, &Shortcut));
+    if (SUCCEEDED(hr))
+        hr = Shortcut->QueryInterface(IID_PPV_ARG(IPersistFile, &File));
+    if (SUCCEEDED(hr))
+        hr = File->Load(Link, STGM_READ);
+    if (SUCCEEDED(hr))
+        hr = Shortcut->GetPath(Path, _countof(Path), NULL, 0);
+    if (hr != S_OK || !Path[0])
+        return FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    if (PathIsUNCW(Path) || PathIsNetworkPathW(Path))
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    Length = GetLongPathNameW(Path, Target, MAX_PATH);
+    if (!Length || Length >= MAX_PATH)
+        return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    return S_OK;
+}
+
+class CRecentRoots
+{
+public:
+    CSimpleArray<PWSTR> m_Roots;
+
+    CRecentRoots()
+    {
+        static const KNOWNFOLDERID *const Folders[] =
+        {
+            &FOLDERID_Windows, &FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86, &FOLDERID_ProgramData,
+            &FOLDERID_LocalAppData, &FOLDERID_LocalAppDataLow, &FOLDERID_RoamingAppData
+        };
+        WCHAR Temp[MAX_PATH], Long[MAX_PATH];
+        DWORD Length;
+        PWSTR Path;
+
+        for (UINT i = 0; i < _countof(Folders); i++)
+        {
+            Path = NULL;
+            if (SUCCEEDED(SHGetKnownFolderPath(*Folders[i], KF_FLAG_DONT_VERIFY, NULL, &Path)) && !m_Roots.Add(Path))
+                CoTaskMemFree(Path);
+        }
+        Length = GetTempPathW(_countof(Temp), Temp);
+        if (!Length || Length >= _countof(Temp))
+            return;
+        Length = GetLongPathNameW(Temp, Long, _countof(Long));
+        if (SUCCEEDED(SHStrDupW(Length && Length < _countof(Long) ? Long : Temp, &Path)) && !m_Roots.Add(Path))
+            CoTaskMemFree(Path);
+    }
+
+    ~CRecentRoots()
+    {
+        for (int i = 0; i < m_Roots.GetSize(); i++)
+            CoTaskMemFree(m_Roots[i]);
+    }
+};
+
+static BOOL
+RecentLinkPath(PCWSTR Name, WCHAR (&Path)[MAX_PATH])
+{
+    return SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_RECENT, NULL, SHGFP_TYPE_CURRENT, Path)) && PathAppendW(Path, Name);
+}
+
+static void
+RecentReadLinks(CSimpleArray<RECENT_LINK> &Links)
+{
+    WCHAR Pattern[MAX_PATH];
+    WIN32_FIND_DATAW Data;
+    HANDLE Find;
+
+    if (!RecentLinkPath(L"*.lnk", Pattern))
+        return;
+    Find = FindFirstFileW(Pattern, &Data);
+    if (Find == INVALID_HANDLE_VALUE)
+        return;
+    do
+    {
+        RECENT_LINK Link;
+        int Position;
+
+        if (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        Link.Written = ((ULONGLONG)Data.ftLastWriteTime.dwHighDateTime << 32) | Data.ftLastWriteTime.dwLowDateTime;
+        StringCchCopyW(Link.Name, _countof(Link.Name), Data.cFileName);
+        if (Links.GetSize() == QUICKACCESS_MAXLINKS)
+        {
+            if (Links[QUICKACCESS_MAXLINKS - 1].Written >= Link.Written)
+                continue;
+            Links.RemoveAt(QUICKACCESS_MAXLINKS - 1);
+        }
+        if (!Links.Add(Link))
+            break;
+        for (Position = Links.GetSize() - 1; Position > 0 && Links[Position - 1].Written < Link.Written; Position--)
+            Links[Position] = Links[Position - 1];
+        Links[Position] = Link;
+    } while (FindNextFileW(Find, &Data));
+    FindClose(Find);
+}
+
+/* Goes on after a failure and returns the first one. A record that cannot be read may be the one to remove. */
+static HRESULT
+RecentForget(PCWSTR Target, UINT &Removed)
+{
+    WCHAR Pattern[MAX_PATH], Link[MAX_PATH], Path[MAX_PATH];
+    HRESULT Failure = S_OK, Unread = S_OK, hr;
+    WIN32_FIND_DATAW Data;
+    BOOL Found = FALSE;
+    DWORD Error;
+    HANDLE Find;
+
+    if (!RecentLinkPath(L"*.lnk", Pattern))
+        return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+    Find = FindFirstFileW(Pattern, &Data);
+    if (Find == INVALID_HANDLE_VALUE)
+    {
+        Error = GetLastError();
+        return Error == ERROR_FILE_NOT_FOUND ? S_OK : HRESULT_FROM_WIN32(Error);
+    }
+    do
+    {
+        if (Data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        hr = RecentLinkPath(Data.cFileName, Link) ? RecentLinkTarget(Link, Path) : HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+        if (FAILED(hr))
+        {
+            if (SUCCEEDED(Unread) && hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) && hr != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
+                Unread = hr;
+            continue;
+        }
+        if (_wcsicmp(Path, Target))
+            continue;
+        Found = TRUE;
+        if (DeleteFileW(Link))
+            Removed++;
+        else if (SUCCEEDED(Failure))
+            Failure = HRESULT_FROM_WIN32(GetLastError());
+    } while (FindNextFileW(Find, &Data));
+    Error = GetLastError();
+    FindClose(Find);
+    if (FAILED(Failure))
+        return Failure;
+    if (Error != ERROR_NO_MORE_FILES)
+        return HRESULT_FROM_WIN32(Error);
+    return Found ? S_OK : Unread;
+}
+
 class CQuickAccessEnum :
     public CEnumIDListBase
 {
+private:
+    HRESULT AddRecent()
+    {
+        CSimpleArray<RECENT_LINK> Links;
+        CSimpleArray<CStringW> Shown;
+        CRecentRoots Roots;
+        DWORD OldMode;
+
+        if (!RecentIsTracked())
+            return S_OK;
+        RecentReadLinks(Links);
+        RtlSetThreadErrorMode(RTL_SEM_FAILCRITICALERRORS, &OldMode);
+        for (int i = 0; i < Links.GetSize() && Shown.GetSize() < QUICKACCESS_MAXRECENT; i++)
+        {
+            CComHeapPtr<ITEMIDLIST> Pidl;
+            WIN32_FILE_ATTRIBUTE_DATA Data;
+            WCHAR Link[MAX_PATH], Path[MAX_PATH];
+            RECENT_TIMES Times;
+            PITEMID_CHILD Item;
+
+            if (!RecentLinkPath(Links[i].Name, Link) || FAILED(RecentLinkTarget(Link, Path)) ||
+                !RecentPathAllowed(Path, (const PCWSTR *)Roots.m_Roots.GetData(), Roots.m_Roots.GetSize()) ||
+                Shown.Find(CStringW(Path)) >= 0 || !GetFileAttributesExW(Path, GetFileExInfoStandard, &Data) ||
+                !RecentAttributesAllowed(Data.dwFileAttributes) || FAILED(SHParseDisplayName(Path, NULL, &Pidl, 0, NULL)))
+                continue;
+            Times.Opened.dwLowDateTime = (DWORD)Links[i].Written;
+            Times.Opened.dwHighDateTime = (DWORD)(Links[i].Written >> 32);
+            Times.Written = Data.ftLastWriteTime;
+            Item = QuickAccessCreateItem(Pidl, RECENT_ORDER | Shown.GetSize(), &Times);
+            if (!Item)
+                continue;
+            if (!AddToEnumList(Item))
+            {
+                ILFree(Item);
+                RtlSetThreadErrorMode(OldMode, NULL);
+                return E_OUTOFMEMORY;
+            }
+            Shown.Add(CStringW(Path));
+        }
+        RtlSetThreadErrorMode(OldMode, NULL);
+        return S_OK;
+    }
+
 public:
     HRESULT WINAPI Initialize(DWORD dwFlags)
     {
@@ -414,7 +657,7 @@ public:
         HRESULT hr;
 
         if (!(dwFlags & SHCONTF_FOLDERS))
-            return S_OK;
+            return dwFlags & SHCONTF_NONFOLDERS ? AddRecent() : S_OK;
         hr = QuickAccessLoadPins(Pins);
         if (FAILED(hr))
             return hr;
@@ -430,13 +673,84 @@ public:
                 return E_OUTOFMEMORY;
             }
         }
-        return S_OK;
+        return dwFlags & SHCONTF_NONFOLDERS ? AddRecent() : S_OK;
     }
 
     BEGIN_COM_MAP(CQuickAccessEnum)
         COM_INTERFACE_ENTRY_IID(IID_IEnumIDList, IEnumIDList)
     END_COM_MAP()
 };
+
+static HRESULT
+RecentActivity(PCUIDLIST_RELATIVE pidl, CStringW &Text)
+{
+    RECENT_TIMES Times;
+    ULARGE_INTEGER Opened, Written;
+    WCHAR Date[80], Time[40];
+    SYSTEMTIME Utc, Local;
+    BOOL Modified;
+
+    if (!QuickAccessTarget(pidl, NULL))
+        return E_INVALIDARG;
+    Text.Empty();
+    if (!QuickAccessTarget(pidl, NULL, &Times))
+        return S_OK;
+    Opened.LowPart = Times.Opened.dwLowDateTime;
+    Opened.HighPart = Times.Opened.dwHighDateTime;
+    Written.LowPart = Times.Written.dwLowDateTime;
+    Written.HighPart = Times.Written.dwHighDateTime;
+    Modified = RecentWasModified(Opened.QuadPart, Written.QuadPart);
+    if (!FileTimeToSystemTime(Modified ? &Times.Written : &Times.Opened, &Utc) ||
+        !SystemTimeToTzSpecificLocalTime(NULL, &Utc, &Local) ||
+        !GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &Local, NULL, Date, _countof(Date)) ||
+        !GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &Local, NULL, Time, _countof(Time)))
+        return HRESULT_FROM_WIN32(GetLastError());
+    StringCchCatW(Date, _countof(Date), L" ");
+    StringCchCatW(Date, _countof(Date), Time);
+    Text.Format(CStringW(MAKEINTRESOURCEW(Modified ? IDS_HOME_MODIFIED : IDS_HOME_OPENED)), Date);
+    return S_OK;
+}
+
+static HRESULT
+InvokeRecent(HWND Owner, IDataObject *Data, BOOL Forget)
+{
+    PIDLIST_ABSOLUTE Folder;
+    PUITEMID_CHILD *Items;
+    UINT Count, Removed = 0;
+    HRESULT hr = SH_GetApidlFromDataObject(Data, &Folder, &Items, &Count), Failure = S_OK;
+    WCHAR Text[512];
+
+    if (FAILED(hr))
+        return hr;
+    for (UINT i = 0; i < Count; i++)
+    {
+        CComHeapPtr<ITEMIDLIST> Full;
+        WCHAR Path[MAX_PATH];
+        RECENT_TIMES Times;
+
+        if (!QuickAccessTarget(Items[i], NULL, &Times))
+            continue;
+        Full.Attach(QuickAccessFullTarget(Items[i]));
+        if (!Full)
+            hr = E_OUTOFMEMORY;
+        else if (!Forget)
+            hr = SHOpenFolderAndSelectItems(Full, 0, NULL, 0);
+        else if (SHGetPathFromIDListW(Full, Path))
+            hr = RecentForget(Path, Removed);
+        else
+            hr = E_INVALIDARG;
+        if (FAILED(hr) && SUCCEEDED(Failure))
+            Failure = hr;
+    }
+    if (Removed)
+        QuickAccessNotify();
+    SHFree(Folder);
+    _ILFreeaPidl(Items, Count);
+    if (FAILED(Failure) && Owner &&
+        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, Failure, 0, Text, _countof(Text), NULL))
+        MessageBoxW(Owner, Text, CStringW(MAKEINTRESOURCEW(Forget ? IDS_HOME_FORGET : IDS_OPENFILELOCATION)), MB_OK | MB_ICONERROR);
+    return Failure;
+}
 
 static HRESULT
 BindToTargetParent(PCUIDLIST_RELATIVE pidl, IShellFolder **Parent, PCUITEMID_CHILD *Child, PIDLIST_ABSOLUTE *Full)
@@ -531,7 +845,7 @@ STDMETHODIMP CQuickAccessFolder::CreateViewObject(HWND hwndOwner, REFIID riid, L
     *ppvOut = NULL;
     if (IsEqualIID(riid, IID_IShellView))
     {
-        SFV_CREATE Create = { sizeof(Create), this, NULL, NULL };
+        SFV_CREATE Create = { sizeof(Create), this, NULL, this };
         return SHCreateShellFolderView(&Create, (IShellView **)ppvOut);
     }
     if (IsEqualIID(riid, IID_IContextMenu))
@@ -593,11 +907,20 @@ STDMETHODIMP CQuickAccessFolder::GetUIObjectOf(HWND hwndOwner, UINT cidl, PCUITE
         CRegKeyHandleArray Keys;
         PCUITEMID_CHILD Last;
         const CLSID *Class;
+        IContextMenuCB *Callback = this;
+        RECENT_TIMES Times;
+
+        for (UINT i = 0; i < cidl; i++)
+        {
+            if (!QuickAccessTarget(apidl[i], NULL, &Times))
+                Callback = NULL;
+        }
 
         hr = BindToTargetParent(apidl[0], &Parent, &Child, &Full);
         if (FAILED(hr))
             return hr;
-        AddClassKeyToArray(L"PinnedFrequentPlace", Keys, Keys);
+        if (!Callback)
+            AddClassKeyToArray(L"PinnedFrequentPlace", Keys, Keys);
         Last = ILFindLastID(Full);
         Class = _ILGetGUIDPointer(Last);
         if (Class && !_ILIsFolder(Last) && !_ILIsValue(Last) && !_ILIsDrive(Last))
@@ -609,7 +932,7 @@ STDMETHODIMP CQuickAccessFolder::GetUIObjectOf(HWND hwndOwner, UINT cidl, PCUITE
         {
             AddFSClassKeysToArray(1, &Last, Keys, Keys);
         }
-        DEFCONTEXTMENU Menu = { hwndOwner, NULL, m_pidlRoot, this, cidl, apidl, NULL, Keys, Keys };
+        DEFCONTEXTMENU Menu = { hwndOwner, Callback, m_pidlRoot, this, cidl, apidl, NULL, Keys, Keys };
         return SHCreateDefaultContextMenu(&Menu, riid, ppvOut);
     }
     if (IsEqualIID(riid, IID_IDataObject))
@@ -682,7 +1005,7 @@ STDMETHODIMP CQuickAccessFolder::GetDefaultColumn(DWORD dwRes, ULONG *pSort, ULO
 
 STDMETHODIMP CQuickAccessFolder::GetDefaultColumnState(UINT iColumn, DWORD *pcsFlags)
 {
-    if (!pcsFlags || iColumn)
+    if (!pcsFlags || iColumn >= HOME_COLUMNS)
         return E_INVALIDARG;
     *pcsFlags = SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT;
     return S_OK;
@@ -698,6 +1021,17 @@ STDMETHODIMP CQuickAccessFolder::GetDetailsEx(PCUITEMID_CHILD pidl, const SHCOLU
 
     if (!pscid || !pv)
         return E_INVALIDARG;
+    if (IsEqualGUID(pscid->fmtid, FMTID_HomeActivity))
+    {
+        CStringW Text;
+
+        hr = RecentActivity(pidl, Text);
+        if (FAILED(hr))
+            return hr;
+        V_VT(pv) = VT_BSTR;
+        V_BSTR(pv) = SysAllocString(Text);
+        return V_BSTR(pv) ? S_OK : E_OUTOFMEMORY;
+    }
     hr = BindToTargetParent(pidl, &Parent, &Child, &Full);
     if (FAILED(hr))
         return hr;
@@ -709,22 +1043,109 @@ STDMETHODIMP CQuickAccessFolder::GetDetailsEx(PCUITEMID_CHILD pidl, const SHCOLU
 
 STDMETHODIMP CQuickAccessFolder::GetDetailsOf(PCUITEMID_CHILD pidl, UINT iColumn, SHELLDETAILS *psd)
 {
-    if (!psd || iColumn)
+    static const UINT Titles[HOME_COLUMNS] = { IDS_SHV_COLUMN_NAME, IDS_HOME_ACTIVITY, IDS_HOME_LOCATION };
+    CComHeapPtr<ITEMIDLIST> Full;
+    WCHAR Path[MAX_PATH];
+    CStringW Text;
+    HRESULT hr;
+
+    if (!psd || iColumn >= HOME_COLUMNS)
         return E_INVALIDARG;
     psd->fmt = LVCFMT_LEFT;
     psd->cxChar = 30;
     if (!pidl)
-        return SHSetStrRet(&psd->str, IDS_SHV_COLUMN_NAME);
-    return GetDisplayNameOf(pidl, SHGDN_NORMAL | SHGDN_INFOLDER, &psd->str);
+        return SHSetStrRet(&psd->str, Titles[iColumn]);
+    switch (iColumn)
+    {
+        case HOME_COLUMN_NAME:
+            return GetDisplayNameOf(pidl, SHGDN_NORMAL | SHGDN_INFOLDER, &psd->str);
+        case HOME_COLUMN_ACTIVITY:
+            hr = RecentActivity(pidl, Text);
+            return SUCCEEDED(hr) ? SHSetStrRet(&psd->str, Text.GetString()) : hr;
+        default:
+            Full.Attach(QuickAccessFullTarget(pidl));
+            if (!Full)
+                return E_INVALIDARG;
+            if (!SHGetPathFromIDListW(Full, Path) || !PathRemoveFileSpecW(Path))
+                Path[0] = UNICODE_NULL;
+            return SHSetStrRet(&psd->str, (PCWSTR)Path);
+    }
 }
 
 STDMETHODIMP CQuickAccessFolder::MapColumnToSCID(UINT column, SHCOLUMNID *pscid)
 {
-    if (!pscid || column)
+    if (!pscid || column >= HOME_COLUMNS)
         return E_INVALIDARG;
-    pscid->fmtid = FMTID_Storage;
-    pscid->pid = PID_STG_NAME;
+    switch (column)
+    {
+        case HOME_COLUMN_NAME:
+            pscid->fmtid = FMTID_Storage;
+            pscid->pid = PID_STG_NAME;
+            break;
+        case HOME_COLUMN_ACTIVITY:
+            pscid->fmtid = FMTID_HomeActivity;
+            pscid->pid = PID_FIRST_USABLE;
+            break;
+        default:
+            *pscid = HomeLocationColumn;
+            break;
+    }
     return S_OK;
+}
+
+STDMETHODIMP CQuickAccessFolder::MessageSFVCB(UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    if (uMsg != SFVM_DEFVIEWMODE)
+        return E_NOTIMPL;
+    *(FOLDERVIEWMODE *)lParam = FVM_DETAILS;
+    return S_OK;
+}
+
+STDMETHODIMP CQuickAccessFolder::CallBack(IShellFolder *psf, HWND hwndOwner, IDataObject *pdtobj, UINT uMsg, WPARAM wParam,
+                                          LPARAM lParam)
+{
+    if (!pdtobj)
+        return E_NOTIMPL;
+    switch (uMsg)
+    {
+        case DFM_MERGECONTEXTMENU:
+        {
+            QCMINFO *Info = (QCMINFO *)lParam;
+
+            if (Info->idCmdFirst + RECENT_CMDS > Info->idCmdLast)
+                return E_FAIL;
+            _InsertMenuItemW(Info->hmenu, Info->indexMenu++, TRUE, 0, MFT_SEPARATOR, NULL, 0);
+            _InsertMenuItemW(Info->hmenu, Info->indexMenu++, TRUE, Info->idCmdFirst + RECENT_CMD_LOCATION, MFT_STRING,
+                             MAKEINTRESOURCEW(IDS_OPENFILELOCATION), MFS_ENABLED);
+            _InsertMenuItemW(Info->hmenu, Info->indexMenu++, TRUE, Info->idCmdFirst + RECENT_CMD_FORGET, MFT_STRING,
+                             MAKEINTRESOURCEW(IDS_HOME_FORGET), MFS_ENABLED);
+            Info->idCmdFirst += RECENT_CMDS + 1;
+            return S_OK;
+        }
+        case DFM_GETVERBW:
+            if (LOWORD(wParam) >= RECENT_CMDS)
+                return E_INVALIDARG;
+            return StringCchCopyW((PWSTR)lParam, HIWORD(wParam), RecentVerbs[LOWORD(wParam)]);
+        case DFM_GETVERBA:
+            if (LOWORD(wParam) >= RECENT_CMDS)
+                return E_INVALIDARG;
+            return SHUnicodeToAnsi(RecentVerbs[LOWORD(wParam)], (PSTR)lParam, HIWORD(wParam)) ? S_OK : E_FAIL;
+        case DFM_MAPCOMMANDNAME:
+            for (UINT i = 0; i < RECENT_CMDS; i++)
+            {
+                if (!_wcsicmp((PCWSTR)lParam, RecentVerbs[i]))
+                {
+                    *(UINT_PTR *)wParam = i;
+                    return S_OK;
+                }
+            }
+            return E_FAIL;
+        case DFM_INVOKECOMMAND:
+            if (wParam == RECENT_CMD_LOCATION || wParam == RECENT_CMD_FORGET)
+                return InvokeRecent(hwndOwner, pdtobj, wParam == RECENT_CMD_FORGET);
+            return wParam == (WPARAM)DFM_CMD_PROPERTIES ? S_FALSE : E_FAIL;
+    }
+    return E_NOTIMPL;
 }
 
 STDMETHODIMP CQuickAccessFolder::GetClassID(CLSID *lpClassId)

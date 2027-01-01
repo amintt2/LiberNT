@@ -797,6 +797,17 @@ public:
         return 0;
     }
 
+    LRESULT OnCaptureChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+    {
+        if ((HWND)lParam != m_hWnd && m_PressKind != PCH_NONE)
+        {
+            m_PressKind = PCH_NONE;
+            m_PressIndex = -1;
+            Redraw();
+        }
+        return 0;
+    }
+
     LRESULT OnMouseWheel(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
     {
         m_WheelRest += GET_WHEEL_DELTA_WPARAM(wParam);
@@ -840,7 +851,7 @@ public:
             return 0;
         m_SlideValue = ShellPlasmaSlideValue(Elapsed, FALSE);
         ShellPlasmaSlideLayered(m_hWnd, NULL, m_hwndPanel, m_uEdge, m_ptFinal, m_Size, m_SlideLen, m_SlideValue);
-        if (Elapsed >= SHELL_PLASMA_SLIDE_MS)
+        if (Elapsed >= ShellMotion(MotionPanelOpen).Length)
             KillTimer(PC_TIMER_ANIM);
         return 0;
     }
@@ -859,7 +870,7 @@ public:
 
         GetMonitorInfoW(MonitorFromRect(&m_rcAnchor, MONITOR_DEFAULTTONEAREST), &Monitor);
         if (m_hwndPanel)
-            ::GetWindowRect(m_hwndPanel, &rcPanel);
+            ShellTrayShownRect(m_hwndPanel, &rcPanel);
         switch (m_uEdge)
         {
             case ABE_TOP:
@@ -952,6 +963,7 @@ public:
         MESSAGE_HANDLER(WM_MOUSELEAVE, OnMouseLeave)
         MESSAGE_HANDLER(WM_LBUTTONDOWN, OnLButtonDown)
         MESSAGE_HANDLER(WM_LBUTTONUP, OnLButtonUp)
+        MESSAGE_HANDLER(WM_CAPTURECHANGED, OnCaptureChanged)
         MESSAGE_HANDLER(WM_MOUSEWHEEL, OnMouseWheel)
         MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(WM_ACTIVATE, OnActivate)

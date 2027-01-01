@@ -107,6 +107,11 @@ void CryptReleaseSigningKey(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE Key);
 BOOL CryptExportStoredPublicKey(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE Key, CERT_PUBLIC_KEY_INFO *Info, DWORD *Size,
                                 BOOL *Success);
 
+BOOL WINAPI CryptDecodeTimestamp(DWORD Encoding, LPCSTR Type, const BYTE *Data, DWORD Size, DWORD Flags,
+                                 PCRYPT_DECODE_PARA Parameters, void *Output, DWORD *OutputSize);
+BOOL WINAPI CryptEncodeTimestampRequest(DWORD Encoding, LPCSTR Type, const void *Input, DWORD Flags,
+                                        PCRYPT_ENCODE_PARA Parameters, BYTE *Output, DWORD *OutputSize);
+
 BOOL CertGetKeySpec(PCCERT_CONTEXT Context, void *Data, DWORD *Size);
 BOOL CertSetKeySpec(PCCERT_CONTEXT Context, const DWORD *KeySpec);
 
@@ -393,7 +398,7 @@ WINECRYPT_CERTSTORE *CRYPT_FileNameOpenStoreW(HCRYPTPROV hCryptProv,
 void CRYPT_ImportSystemRootCertsToReg(void);
 BOOL CRYPT_SerializeContextToReg(HKEY key, DWORD flags, const WINE_CONTEXT_INTERFACE *context_iface,
     const void *context);
-void CRYPT_RegReadSerializedFromReg(HKEY key, DWORD contextType,
+LONG CRYPT_RegReadSerializedFromReg(HKEY key, DWORD contextType,
     HCERTSTORE store, DWORD disposition);
 void CRYPT_RegDeleteFromReg(HKEY key, const BYTE *sha1_hash);
 void CRYPT_HashToStr(const BYTE *hash, LPWSTR asciiHash);
@@ -566,6 +571,7 @@ BOOL CertIsPrivateKeyOf(PCCERT_CONTEXT Context, HCRYPTPROV_OR_NCRYPT_KEY_HANDLE 
 BOOL CtlIsSearchValid(DWORD Type, const void *Parameter);
 BOOL CtlMatchesUsage(PCCTL_CONTEXT Ctl, DWORD Type, DWORD Flags, const void *Parameter);
 BOOL CtlMatchesSubject(PCCTL_CONTEXT Ctl, DWORD Type, DWORD Flags, const void *Parameter);
+BOOL CRYPT_CheckDisallowed(CERT_CHAIN_CONTEXT *Chain, DWORD Location);
 LPCWSTR CRYPT_StrongSignKeyName(const CERT_PUBLIC_KEY_INFO *key);
 const WCHAR *CRYPT_FindStrongSignPair(const WCHAR *list, LPCWSTR first, LPCWSTR second);
 BOOL CRYPT_IsSingleElement(const CRYPT_DATA_BLOB *blob);
@@ -573,6 +579,8 @@ DWORD StrongSignReadBits(const WCHAR *Text);
 BOOL StrongSignIsValid(const CERT_STRONG_SIGN_PARA *Para, DWORD Flags);
 void StrongSignCheckChain(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Para, DWORD Flags);
 void StrongSignCheckRevocation(CERT_CHAIN_CONTEXT *Chain, const CERT_STRONG_SIGN_PARA *Para, DWORD Flags);
+DWORD WINAPI I_CryptNetRetrieveOcspResponse(PCCERT_CONTEXT Certificate, PCCERT_CONTEXT Issuer, DWORD Timeout,
+                                           CRYPT_DATA_BLOB *Response, FILETIME *NextUpdate);
 void ChainCheckIssuancePolicy(CERT_CHAIN_CONTEXT *Chain, const CERT_USAGE_MATCH *Request);
 
 #endif

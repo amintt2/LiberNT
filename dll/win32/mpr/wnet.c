@@ -367,6 +367,18 @@ static DWORD _findProviderIndexW(LPCWSTR lpProvider)
     return ret;
 }
 
+#ifdef __LIBERNT__
+BOOL wnetGetProvider(DWORD index, HMODULE *module, LPCWSTR *name, PF_NPGetCaps *getCaps)
+{
+    if (!providerTable || index >= providerTable->numProviders)
+        return FALSE;
+    *module = providerTable->table[index].hLib;
+    *name = providerTable->table[index].name;
+    *getCaps = providerTable->table[index].getCaps;
+    return TRUE;
+}
+#endif
+
 /*
  * Browsing Functions
  */
@@ -1814,6 +1826,7 @@ DWORD WINAPI WNetGetResourceInformationW( LPNETRESOURCEW lpNetResource,
     return ret;
 }
 
+#ifndef __LIBERNT__
 /*********************************************************************
  * WNetGetResourceParentA [MPR.@]
  */
@@ -1839,8 +1852,7 @@ DWORD WINAPI WNetGetResourceParentW( LPNETRESOURCEW lpNetResource,
     SetLastError(WN_NO_NETWORK);
     return WN_NO_NETWORK;
 }
-
-
+#endif
 
 /*
  * Connection Functions
@@ -2788,10 +2800,15 @@ DWORD WINAPI WNetConnectionDialog( HWND hwnd, DWORD dwType )
     conn_dlg.lpConnRes = &net_res;
     conn_dlg.hwndOwner = hwnd;
     net_res.dwType = dwType;
+#ifdef __LIBERNT__
+    /* Without this flag a dialog without a path is read-only */
+    conn_dlg.dwFlags = CONNDLG_USE_MRU;
+#endif
 
     return WNetConnectionDialog1W(&conn_dlg);
 }
 
+#ifndef __LIBERNT__
 /*********************************************************************
  * WNetConnectionDialog1A [MPR.@]
  */
@@ -2874,6 +2891,7 @@ DWORD WINAPI WNetGetLastErrorW( LPDWORD lpError,
     SetLastError(WN_NO_NETWORK);
     return WN_NO_NETWORK;
 }
+#endif
 
 /*********************************************************************
  * WNetGetNetworkInformationA [MPR.@]

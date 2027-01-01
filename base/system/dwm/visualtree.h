@@ -55,6 +55,8 @@ typedef struct _DWM_VISUAL_SURFACE_DESC
     ULONG Height;
     ULONG Format;
     ULONG Flags;
+    ULONG SourceX;
+    ULONG SourceY;
     ULONG SourceWidth;
     ULONG SourceHeight;
 } DWM_VISUAL_SURFACE_DESC;
@@ -76,6 +78,7 @@ BOOL DwmD3dVisualDrawSurface(const DWM_VISUAL_SURFACE_DESC *Surface,
                              FLOAT Opacity,
                              BOOL NearestFilter,
                              BOOL Premultiplied,
+                             BOOL Tile,
                              ULONG CompositeMode);
 BOOL DwmD3dVisualDrawBackdrop(const FLOAT WorldMatrix[16],
                               FLOAT Width, FLOAT Height,

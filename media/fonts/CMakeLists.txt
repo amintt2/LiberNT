@@ -26,8 +26,6 @@ list(APPEND FONT_FILES
     FreeSansBold.ttf
     FreeSansBoldOblique.ttf
     FreeSansOblique.ttf
-    FSEX301.ttf
-    FSEX301-L2.ttf
     georgia.ttf
     georgiab.ttf
     georgiai.ttf
@@ -41,14 +39,19 @@ list(APPEND FONT_FILES
     NotoSans-BoldItalic.ttf
     NotoSans-Italic.ttf
     NotoSans-Regular.ttf
+    NotoSansEthiopic-Regular.ttf
     NotoSansJP-Regular.otf
     NotoSansKhmer-Bold.ttf
     NotoSansKhmer-Regular.ttf
     NotoSansKR-Regular.otf
+    NotoSansMyanmar-Regular.ttf
     NotoSansSC-Regular.otf
     NotoSansSinhala-Bold.ttf
     NotoSansSinhala-Regular.ttf
+    NotoSansTaiLe-Regular.ttf
+    NotoSansTamil-Regular.ttf
     NotoSansTC-Regular.otf
+    NotoSansThaana-Regular.ttf
     NotoSansThai-Bold.ttf
     NotoSansThai-Regular.ttf
     pala.ttf
@@ -89,6 +92,7 @@ list(APPEND FONT_FILES
     verdanaz.ttf
     verdanai.ttf
     verdana.ttf
+    vgafix.fon
     vgaoem.fon
     vgasys.fon
     wingding.ttf)

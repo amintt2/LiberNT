@@ -40,6 +40,7 @@ typedef struct _DEPLOYMENT
     BYTE Hash[APPX_HASH_SIZE];
     WCHAR Folder[APPX_PATH_SIZE];
     WCHAR RealFolder[APPX_PATH_SIZE];
+    BOOL Sealed;
 } DEPLOYMENT, *PDEPLOYMENT;
 
 static SRWLOCK DeploymentLock = SRWLOCK_INIT;
@@ -625,6 +626,7 @@ RegisterLocked(
     if (SUCCEEDED(hr))
     {
         CopyMemory(Entry.ManifestHash, Deployment->Hash, sizeof(Entry.ManifestHash));
+        Entry.Unpacked = !Deployment->Sealed;
         GetSystemTimeAsFileTime(&Now);
         Time.LowPart = Now.dwLowDateTime;
         Time.HighPart = Now.dwHighDateTime;
@@ -676,6 +678,10 @@ AppxDeployRegister(
         hr = LoadPackage(Deployment, ManifestPath, Detail, Text);
     if (SUCCEEDED(hr))
     {
+        /* The index keeps the path of the caller, so that has to be the one that was checked */
+        Deployment->Sealed =
+            CompareStringOrdinal(Deployment->Folder, -1, Deployment->RealFolder, -1, TRUE) == CSTR_EQUAL &&
+            AppxIsSealed(Deployment->RealFolder, Deployment->Manifest.Publisher, Deployment->Hash);
         AcquireSRWLockExclusive(&DeploymentLock);
         hr = RegisterLocked(Deployment, Detail, Text);
         ReleaseSRWLockExclusive(&DeploymentLock);

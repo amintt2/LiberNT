@@ -51,6 +51,7 @@ add_custom_command(
 
 list(APPEND SOURCE
     gdi/dib/alphablend.c
+    gdi/dib/coloradj.c
     gdi/dib/dib1bpp.c
     gdi/dib/dib4bpp.c
     gdi/dib/dib8bpp.c
@@ -155,11 +156,13 @@ list(APPEND SOURCE
     user/ntuser/mouse.c
     user/ntuser/msgqueue.c
     user/ntuser/nonclient.c
+    user/ntuser/wndoptions.c
     user/ntuser/wndsnap.c
     user/ntuser/ntstubs.c
     user/ntuser/ntuser.c
     user/ntuser/painting.c
     user/ntuser/pointer.c
+    user/ntuser/gesture.c
     user/ntuser/power.c
     user/ntuser/prop.c
     user/ntuser/rawinput.c

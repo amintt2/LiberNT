@@ -23,6 +23,12 @@
 #include <stdlib.h>
 #include <assert.h>
 
+#include "ntstatus.h"
+#define WIN32_NO_STATUS
+#include "windef.h"
+#include "winbase.h"
+#include "wine/winternl.h"
+
 #include "rpc.h"
 #include "rpcndr.h"
 
@@ -47,6 +53,14 @@ static struct list client_assoc_list = LIST_INIT(client_assoc_list);
 static struct list server_assoc_list = LIST_INIT(server_assoc_list);
 
 static LONG last_assoc_group_id;
+
+#define LINGER_TIME 20000
+#define LINGER_STACK_SIZE 0x10000
+#define MAX_LINGERING_ASSOCS 16
+#define MAX_FOREIGN_CONNECTIONS 4
+
+static BOOL linger_thread_running; /* CS assoc_list_cs */
+static unsigned int lingering_assocs; /* CS assoc_list_cs */
 
 typedef struct _RpcContextHandle
 {
@@ -83,6 +97,8 @@ static RPC_STATUS RpcAssoc_Alloc(LPCSTR Protseq, LPCSTR NetworkAddr,
     assoc->NetworkOptions = wcsdup(NetworkOptions);
     assoc->assoc_group_id = 0;
     assoc->connection_cnt = 0;
+    assoc->can_linger = FALSE;
+    assoc->linger_end = 0;
     UuidCreate(&assoc->http_uuid);
     list_init(&assoc->entry);
     *assoc_out = assoc;
@@ -98,12 +114,49 @@ static BOOL compare_networkoptions(LPCWSTR opts1, LPCWSTR opts2)
     return !wcscmp(opts1, opts2);
 }
 
+static BOOL is_thread_impersonating(void)
+{
+    RpcIdentity identity;
+
+    RpcIdentity_Get(&identity);
+    return !identity.known || identity.TokenType == TokenImpersonation;
+}
+
+/* The linger thread runs in this module until the last idle connection is closed */
+static void keep_module_loaded(void)
+{
+    static LONG kept;
+    HMODULE module;
+
+    if (!InterlockedExchange(&kept, TRUE))
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                           (LPCWSTR)&kept, &module);
+}
+
+/* The association group belongs to one server process. It ends with the last connection, so a new server gets a new group. */
+static void drop_closed_connections(RpcAssoc *assoc)
+{
+    RpcConnection *conn, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE(conn, next, &assoc->free_connection_pool, RpcConnection, conn_pool_entry)
+    {
+        if (conn->ops->is_connected(conn))
+            continue;
+        list_remove(&conn->conn_pool_entry);
+        RPCRT4_ReleaseConnection(conn);
+    }
+}
+
 RPC_STATUS RPCRT4_GetAssociation(LPCSTR Protseq, LPCSTR NetworkAddr,
                                  LPCSTR Endpoint, LPCWSTR NetworkOptions,
                                  RpcAssoc **assoc_out)
 {
+    BOOL can_linger = !strcmp(Protseq, "ncalrpc") || !strcmp(Protseq, "ncacn_np");
     RpcAssoc *assoc;
     RPC_STATUS status;
+
+    if (can_linger)
+        keep_module_loaded();
 
     EnterCriticalSection(&assoc_list_cs);
     LIST_FOR_EACH_ENTRY(assoc, &client_assoc_list, RpcAssoc, entry)
@@ -113,6 +166,14 @@ RPC_STATUS RPCRT4_GetAssociation(LPCSTR Protseq, LPCSTR NetworkAddr,
             !strcmp(Endpoint, assoc->Endpoint) &&
             compare_networkoptions(NetworkOptions, assoc->NetworkOptions))
         {
+            if (!assoc->refs)
+            {
+                /* Its idle connections belong to the process, so this thread could not use them */
+                if (is_thread_impersonating())
+                    continue;
+                lingering_assocs--;
+                drop_closed_connections(assoc);
+            }
             assoc->refs++;
             *assoc_out = assoc;
             LeaveCriticalSection(&assoc_list_cs);
@@ -127,6 +188,7 @@ RPC_STATUS RPCRT4_GetAssociation(LPCSTR Protseq, LPCSTR NetworkAddr,
         LeaveCriticalSection(&assoc_list_cs);
         return status;
     }
+    assoc->can_linger = can_linger;
     list_add_head(&client_assoc_list, &assoc->entry);
     *assoc_out = assoc;
 
@@ -187,43 +249,167 @@ RPC_STATUS RpcServerAssoc_GetAssociation(LPCSTR Protseq, LPCSTR NetworkAddr,
     return RPC_S_OK;
 }
 
+static void RpcAssoc_Destroy(RpcAssoc *assoc)
+{
+    RpcConnection *Connection, *cursor2;
+    RpcContextHandle *context_handle, *context_handle_cursor;
+
+    TRACE("destroying assoc %p\n", assoc);
+
+    RPCRT4_AbandonCancelledCalls(assoc);
+    LIST_FOR_EACH_ENTRY_SAFE(Connection, cursor2, &assoc->free_connection_pool, RpcConnection, conn_pool_entry)
+    {
+        list_remove(&Connection->conn_pool_entry);
+        RPCRT4_ReleaseConnection(Connection);
+    }
+
+    LIST_FOR_EACH_ENTRY_SAFE(context_handle, context_handle_cursor, &assoc->context_handle_list, RpcContextHandle, entry)
+        RpcContextHandle_Destroy(context_handle);
+
+    free(assoc->NetworkOptions);
+    free(assoc->Endpoint);
+    free(assoc->NetworkAddr);
+    free(assoc->Protseq);
+
+    assoc->cs.DebugInfo->Spare[0] = 0;
+    DeleteCriticalSection(&assoc->cs);
+
+    free(assoc);
+}
+
+static HANDLE open_other_thread(void)
+{
+    HANDLE thread = NULL, next;
+
+    while (!NtGetNextThread(GetCurrentProcess(), thread, SYNCHRONIZE | THREAD_QUERY_INFORMATION, 0, 0, &next))
+    {
+        if (thread)
+            CloseHandle(thread);
+        thread = next;
+        if (GetThreadId(thread) != GetCurrentThreadId() && WaitForSingleObject(thread, 0) == WAIT_TIMEOUT)
+            return thread;
+    }
+    if (thread)
+        CloseHandle(thread);
+    return NULL;
+}
+
+/* Returns the time until the next association expires, or 0 when none lingers any more */
+static DWORD destroy_expired_assocs(void)
+{
+    struct list expired = LIST_INIT(expired);
+    ULONGLONG now = GetTickCount64(), next = 0;
+    RpcAssoc *assoc, *cursor;
+
+    EnterCriticalSection(&assoc_list_cs);
+    LIST_FOR_EACH_ENTRY_SAFE(assoc, cursor, &client_assoc_list, RpcAssoc, entry)
+    {
+        if (assoc->refs)
+            continue;
+        if (assoc->linger_end <= now)
+        {
+            list_remove(&assoc->entry);
+            list_add_tail(&expired, &assoc->entry);
+            lingering_assocs--;
+        }
+        else if (!next || assoc->linger_end < next)
+            next = assoc->linger_end;
+    }
+    if (!next)
+        linger_thread_running = FALSE;
+    LeaveCriticalSection(&assoc_list_cs);
+
+    LIST_FOR_EACH_ENTRY_SAFE(assoc, cursor, &expired, RpcAssoc, entry)
+        RpcAssoc_Destroy(assoc);
+    return next ? next - now : 0;
+}
+
+/* A process ends with its last thread. This one follows the others, starting with the one that created it, so it does
+ * not keep the process and passes on the exit code of the last of them. */
+static DWORD CALLBACK linger_thread_proc(void *arg)
+{
+    DWORD timeout, exit_code = 0;
+    HANDLE other = arg;
+
+    while ((timeout = destroy_expired_assocs()))
+    {
+        if (WaitForSingleObject(other, timeout) == WAIT_TIMEOUT)
+            continue;
+        GetExitCodeThread(other, &exit_code);
+        CloseHandle(other);
+        if (!(other = open_other_thread()))
+            return exit_code;
+    }
+    CloseHandle(other);
+    return 0;
+}
+
+static BOOL start_linger_thread(void)
+{
+    HANDLE thread, creator;
+
+    if (linger_thread_running)
+        return TRUE;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &creator,
+                         SYNCHRONIZE | THREAD_QUERY_INFORMATION, FALSE, 0))
+        return FALSE;
+    thread = CreateThread(NULL, LINGER_STACK_SIZE, linger_thread_proc, creator, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (!thread)
+    {
+        CloseHandle(creator);
+        return FALSE;
+    }
+    CloseHandle(thread);
+    return linger_thread_running = TRUE;
+}
+
+/* Returns the association to destroy, which is another one when too many linger. CS assoc_list_cs */
+static RpcAssoc *RpcAssoc_Linger(RpcAssoc *assoc)
+{
+    RpcAssoc *oldest = NULL, *cursor;
+
+    if (!assoc->can_linger || list_empty(&assoc->free_connection_pool))
+        return assoc;
+
+    if (!start_linger_thread())
+        return assoc;
+
+    assoc->linger_end = GetTickCount64() + LINGER_TIME;
+    if (++lingering_assocs <= MAX_LINGERING_ASSOCS)
+        return NULL;
+
+    LIST_FOR_EACH_ENTRY(cursor, &client_assoc_list, RpcAssoc, entry)
+    {
+        if (!cursor->refs && (!oldest || cursor->linger_end < oldest->linger_end))
+            oldest = cursor;
+    }
+    lingering_assocs--;
+    return oldest;
+}
+
+RpcAssoc *RpcAssoc_AddRef(RpcAssoc *assoc)
+{
+    EnterCriticalSection(&assoc_list_cs);
+    assoc->refs++;
+    LeaveCriticalSection(&assoc_list_cs);
+    return assoc;
+}
+
 ULONG RpcAssoc_Release(RpcAssoc *assoc)
 {
+    RpcAssoc *unused = NULL;
     ULONG refs;
 
     EnterCriticalSection(&assoc_list_cs);
     refs = --assoc->refs;
     if (!refs)
-        list_remove(&assoc->entry);
+        unused = RpcAssoc_Linger(assoc);
+    if (unused)
+        list_remove(&unused->entry);
     LeaveCriticalSection(&assoc_list_cs);
 
-    if (!refs)
-    {
-        RpcConnection *Connection, *cursor2;
-        RpcContextHandle *context_handle, *context_handle_cursor;
-
-        TRACE("destroying assoc %p\n", assoc);
-
-        RPCRT4_AbandonCancelledCalls(assoc);
-        LIST_FOR_EACH_ENTRY_SAFE(Connection, cursor2, &assoc->free_connection_pool, RpcConnection, conn_pool_entry)
-        {
-            list_remove(&Connection->conn_pool_entry);
-            RPCRT4_ReleaseConnection(Connection);
-        }
-
-        LIST_FOR_EACH_ENTRY_SAFE(context_handle, context_handle_cursor, &assoc->context_handle_list, RpcContextHandle, entry)
-            RpcContextHandle_Destroy(context_handle);
-
-        free(assoc->NetworkOptions);
-        free(assoc->Endpoint);
-        free(assoc->NetworkAddr);
-        free(assoc->Protseq);
-
-        assoc->cs.DebugInfo->Spare[0] = 0;
-        DeleteCriticalSection(&assoc->cs);
-
-        free(assoc);
-    }
+    if (unused)
+        RpcAssoc_Destroy(unused);
 
     return refs;
 }
@@ -367,7 +553,8 @@ static RPC_STATUS RpcAssoc_BindConnection(const RpcAssoc *assoc, RpcConnection *
 
 static RpcConnection *RpcAssoc_GetIdleConnection(RpcAssoc *assoc,
                                                  const RPC_SYNTAX_IDENTIFIER *InterfaceId,
-                                                 const RPC_SYNTAX_IDENTIFIER *TransferSyntax, const RpcAuthInfo *AuthInfo,
+                                                 const RPC_SYNTAX_IDENTIFIER *TransferSyntax,
+                                                 const RpcIdentity *identity, const RpcAuthInfo *AuthInfo,
                                                  const RpcQualityOfService *QOS)
 {
     RpcConnection *Connection;
@@ -377,6 +564,7 @@ static RpcConnection *RpcAssoc_GetIdleConnection(RpcAssoc *assoc,
     {
         if (!memcmp(&Connection->ActiveInterface, InterfaceId,
                     sizeof(RPC_SYNTAX_IDENTIFIER)) &&
+            RpcIdentity_IsEqual(&Connection->identity, identity) &&
             RpcAuthInfo_IsEqual(Connection->AuthInfo, AuthInfo) &&
             RpcQualityOfService_IsEqual(Connection->QOS, QOS))
         {
@@ -391,17 +579,60 @@ static RpcConnection *RpcAssoc_GetIdleConnection(RpcAssoc *assoc,
     return NULL;
 }
 
+/* Each identity that is gone would leave its idle connections in the pool. Only called while a connection is in use. */
+static void close_foreign_connection(RpcAssoc *assoc, const RpcIdentity *identity)
+{
+    RpcConnection *conn, *oldest = NULL;
+    unsigned int count = 0;
+
+    EnterCriticalSection(&assoc->cs);
+    LIST_FOR_EACH_ENTRY(conn, &assoc->free_connection_pool, RpcConnection, conn_pool_entry)
+    {
+        if (RpcIdentity_IsEqual(&conn->identity, identity))
+            continue;
+        oldest = conn;
+        count++;
+    }
+    if (count > MAX_FOREIGN_CONNECTIONS)
+        list_remove(&oldest->conn_pool_entry);
+    LeaveCriticalSection(&assoc->cs);
+
+    if (count > MAX_FOREIGN_CONNECTIONS)
+        RPCRT4_ReleaseConnection(oldest);
+}
+
+#ifdef __LIBERNT__
+static BOOL is_expected_server(RpcConnection *connection, ULONG expected)
+{
+    ULONG pid;
+
+    return connection->ops->inquire_server_pid &&
+           connection->ops->inquire_server_pid(connection, &pid) == RPC_S_OK &&
+           pid == expected;
+}
+#endif
+
 RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
                                         const RPC_SYNTAX_IDENTIFIER *InterfaceId,
-                                        const RPC_SYNTAX_IDENTIFIER *TransferSyntax, RpcAuthInfo *AuthInfo,
-                                        RpcQualityOfService *QOS, LPCWSTR CookieAuth,
+                                        const RPC_SYNTAX_IDENTIFIER *TransferSyntax, const RpcIdentity *identity,
+                                        RpcAuthInfo *AuthInfo, RpcQualityOfService *QOS, LPCWSTR CookieAuth,
+#ifdef __LIBERNT__
+                                        ULONG ServerPid,
+#endif
                                         RpcConnection **Connection, BOOL *from_cache)
 {
     RpcConnection *NewConnection;
     RPC_STATUS status;
     BOOL first_connection;
 
-    *Connection = RpcAssoc_GetIdleConnection(assoc, InterfaceId, TransferSyntax, AuthInfo, QOS);
+    *Connection = RpcAssoc_GetIdleConnection(assoc, InterfaceId, TransferSyntax, identity, AuthInfo, QOS);
+#ifdef __LIBERNT__
+    /* The pool is shared with bindings that take any server */
+    if (*Connection && ServerPid && !is_expected_server(*Connection, ServerPid)) {
+        RPCRT4_ReleaseConnection(*Connection);
+        *Connection = NULL;
+    }
+#endif
     if (*Connection) {
         TRACE("return idle connection %p for association %p\n", *Connection, assoc);
         if (from_cache) *from_cache = TRUE;
@@ -422,12 +653,27 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
         goto done;
 
     NewConnection->assoc = assoc;
+    RpcIdentity_Get(&NewConnection->identity);
+    if (!NewConnection->identity.known || NewConnection->identity.TokenType == TokenImpersonation)
+        assoc->can_linger = FALSE;
     status = RPCRT4_OpenClientConnection(NewConnection);
     if (status != RPC_S_OK)
     {
         RPCRT4_ReleaseConnection(NewConnection);
         goto done;
     }
+
+#ifdef __LIBERNT__
+    /* Anybody can create a pipe of this name, so look before the first byte is sent */
+    if (ServerPid && !is_expected_server(NewConnection, ServerPid))
+    {
+        ERR("endpoint %s is not served by process %lu\n", debugstr_a(assoc->Endpoint), ServerPid);
+        NewConnection->assoc = NULL; /* not counted yet */
+        RPCRT4_ReleaseConnection(NewConnection);
+        status = RPC_S_ACCESS_DENIED;
+        goto done;
+    }
+#endif
 
     status = RpcAssoc_BindConnection(assoc, NewConnection, InterfaceId, TransferSyntax);
     if (status != RPC_S_OK)
@@ -439,6 +685,7 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
     if (first_connection)
         assoc->assoc_group_id = NewConnection->assoc_group_id;
     InterlockedIncrement(&assoc->connection_cnt);
+    close_foreign_connection(assoc, &NewConnection->identity);
 
     TRACE("return new connection %p for association %p\n", *Connection, assoc);
     *Connection = NewConnection;

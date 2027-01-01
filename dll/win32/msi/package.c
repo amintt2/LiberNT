@@ -175,6 +175,11 @@ static void free_package_structures( MSIPACKAGE *package )
         free_folder( folder );
     }
 
+#ifdef __LIBERNT__
+    /* a caller that runs the actions itself has no rollback */
+    msi_discard_patches( package, FALSE );
+    if (package->restore_files) msi_restore_files( package, FALSE );
+#endif
     LIST_FOR_EACH_SAFE( item, cursor, &package->files )
     {
         MSIFILE *file = LIST_ENTRY( item, MSIFILE, entry );
@@ -188,6 +193,10 @@ static void free_package_structures( MSIPACKAGE *package )
         free( file->Language );
         if (msi_is_global_assembly( file->Component )) DeleteFileW( file->TargetPath );
         free( file->TargetPath );
+#ifdef __LIBERNT__
+        msi_discard_backup( package, file );
+        free( file->patch_leftover );
+#endif
         free( file );
     }
 
@@ -1193,11 +1202,19 @@ static UINT parse_suminfo( MSISUMMARYINFO *si, MSIPACKAGE *package )
 
     platform = template;
     if ((q = wcschr( platform, ',' ))) *q = 0;
+#ifdef __LIBERNT__
+    /* Only a list without any platform means Intel, not an empty place in a list */
+    package->platform = q && !platform[0] ? PLATFORM_UNRECOGNIZED : parse_platform( platform );
+#else
     package->platform = parse_platform( platform );
+#endif
     while (package->platform == PLATFORM_UNRECOGNIZED && q)
     {
         platform = q + 1;
         if ((q = wcschr( platform, ',' ))) *q = 0;
+#ifdef __LIBERNT__
+        if (!platform[0]) continue;
+#endif
         package->platform = parse_platform( platform );
     }
     if (package->platform == PLATFORM_UNRECOGNIZED)
@@ -1569,7 +1586,7 @@ UINT MSI_OpenPackageW(LPCWSTR szPackage, DWORD dwOptions, MSIPACKAGE **pPackage)
             if (GetFileAttributesW( file ) == INVALID_FILE_ATTRIBUTES)
                 return ERROR_FILE_NOT_FOUND;
 #ifdef __LIBERNT__
-            if (r == ERROR_FUNCTION_FAILED)
+            if (r == ERROR_FUNCTION_FAILED || r == ERROR_OPEN_FAILED)
                 return ERROR_INSTALL_PACKAGE_INVALID;
 #endif
             return r;

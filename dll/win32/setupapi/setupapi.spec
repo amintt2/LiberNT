@@ -248,18 +248,18 @@
 @ stub -version=0x600+ PnpIsFileContentIntact
 @ stub -version=0x600+ PnpIsFilePnpDriver
 @ stub -version=0x600+ PnpRepairWindowsProtectedDriver
-@ stdcall SetupAddInstallSectionToDiskSpaceListA(long long long str ptr long)
-@ stub SetupAddInstallSectionToDiskSpaceListW
-@ stdcall -stub SetupAddSectionToDiskSpaceListA(long long long str long ptr long)
-@ stub SetupAddSectionToDiskSpaceListW
+@ stdcall SetupAddInstallSectionToDiskSpaceListA(ptr ptr ptr str ptr long)
+@ stdcall SetupAddInstallSectionToDiskSpaceListW(ptr ptr ptr wstr ptr long)
+@ stdcall SetupAddSectionToDiskSpaceListA(ptr ptr ptr str long ptr long)
+@ stdcall SetupAddSectionToDiskSpaceListW(ptr ptr ptr wstr long ptr long)
 @ stdcall SetupAddToDiskSpaceListA(long str int64 long ptr long)
 @ stdcall SetupAddToDiskSpaceListW(long wstr int64 long ptr long)
 @ stdcall SetupAddToSourceListA(long str)
 @ stdcall SetupAddToSourceListW(long wstr)
-@ stub SetupAdjustDiskSpaceListA
-@ stub SetupAdjustDiskSpaceListW
-@ stub SetupBackupErrorA
-@ stub SetupBackupErrorW
+@ stdcall SetupAdjustDiskSpaceListA(ptr str int64 ptr long)
+@ stdcall SetupAdjustDiskSpaceListW(ptr wstr int64 ptr long)
+@ stdcall SetupBackupErrorA(ptr str str str long long)
+@ stdcall SetupBackupErrorW(ptr wstr wstr wstr long long)
 @ stdcall SetupCancelTemporarySourceList()
 @ stdcall SetupCloseFileQueue(ptr)
 @ stdcall SetupCloseInfFile(long)
@@ -267,8 +267,8 @@
 @ stdcall SetupCommitFileQueue(long long ptr ptr) SetupCommitFileQueueA
 @ stdcall SetupCommitFileQueueA(long long ptr ptr)
 @ stdcall SetupCommitFileQueueW(long long ptr ptr)
-@ stub -version=0x502+ SetupConfigureWmiFromInfSectionA
-@ stub -version=0x502+ SetupConfigureWmiFromInfSectionW
+@ stdcall -version=0x502+ SetupConfigureWmiFromInfSectionA(ptr str long)
+@ stdcall -version=0x502+ SetupConfigureWmiFromInfSectionW(ptr wstr long)
 @ stdcall SetupCopyErrorA(long str str str str str long long str long ptr)
 @ stdcall SetupCopyErrorW(long wstr wstr wstr wstr wstr long long wstr long ptr)
 @ stdcall SetupCopyOEMInfA(str str long long ptr long ptr ptr)
@@ -374,13 +374,13 @@
 @ stdcall SetupDiGetDriverInfoDetailW(ptr ptr ptr ptr long ptr)
 @ stdcall SetupDiGetDriverInstallParamsA(ptr ptr ptr ptr)
 @ stdcall SetupDiGetDriverInstallParamsW(ptr ptr ptr ptr)
-@ stub SetupDiGetHwProfileFriendlyNameA
-@ stub SetupDiGetHwProfileFriendlyNameExA
-@ stub SetupDiGetHwProfileFriendlyNameExW
-@ stub SetupDiGetHwProfileFriendlyNameW
-@ stub SetupDiGetHwProfileList
-@ stub SetupDiGetHwProfileListExA
-@ stub SetupDiGetHwProfileListExW
+@ stdcall SetupDiGetHwProfileFriendlyNameA(long ptr long ptr)
+@ stdcall SetupDiGetHwProfileFriendlyNameExA(long ptr long ptr str ptr)
+@ stdcall SetupDiGetHwProfileFriendlyNameExW(long ptr long ptr wstr ptr)
+@ stdcall SetupDiGetHwProfileFriendlyNameW(long ptr long ptr)
+@ stdcall SetupDiGetHwProfileList(ptr long ptr ptr)
+@ stdcall SetupDiGetHwProfileListExA(ptr long ptr ptr str ptr)
+@ stdcall SetupDiGetHwProfileListExW(ptr long ptr ptr wstr ptr)
 @ stdcall SetupDiGetINFClassA(str ptr ptr long ptr)
 @ stdcall SetupDiGetINFClassW(wstr ptr ptr long ptr)
 @ stdcall SetupDiGetSelectedDevice(ptr ptr)
@@ -395,7 +395,7 @@
 @ stdcall SetupDiInstallDeviceInterfaces(ptr ptr)
 @ stdcall SetupDiInstallDriverFiles(ptr ptr)
 @ stdcall SetupDiLoadClassIcon(ptr ptr ptr)
-@ stub -version=0x600+ SetupDiLoadDeviceIcon
+@ stdcall -version=0x600+ SetupDiLoadDeviceIcon(ptr ptr long long long ptr)
 @ stub SetupDiMoveDuplicateDevice
 @ stdcall SetupDiOpenClassRegKey(ptr long)
 @ stdcall SetupDiOpenClassRegKeyExA(ptr long long str ptr)
@@ -482,8 +482,8 @@
 @ stdcall SetupGetNonInteractiveMode()
 @ stdcall SetupGetSourceFileLocationA(ptr ptr str ptr ptr long ptr)
 @ stdcall SetupGetSourceFileLocationW(ptr ptr wstr ptr ptr long ptr)
-@ stub SetupGetSourceFileSizeA
-@ stub SetupGetSourceFileSizeW
+@ stdcall SetupGetSourceFileSizeA(ptr ptr str str ptr long)
+@ stdcall SetupGetSourceFileSizeW(ptr ptr wstr wstr ptr long)
 @ stdcall SetupGetSourceInfoA(ptr long long ptr long ptr)
 @ stdcall SetupGetSourceInfoW(ptr long long ptr long ptr)
 @ stdcall SetupGetStringFieldA(ptr long ptr long ptr)
@@ -529,8 +529,8 @@
 @ stdcall SetupPromptReboot(ptr ptr long)
 @ stdcall SetupQueryDrivesInDiskSpaceListA(ptr ptr long ptr)
 @ stdcall SetupQueryDrivesInDiskSpaceListW(ptr ptr long ptr)
-@ stub SetupQueryFileLogA
-@ stub SetupQueryFileLogW
+@ stdcall SetupQueryFileLogA(ptr str str long ptr long ptr)
+@ stdcall SetupQueryFileLogW(ptr wstr wstr long ptr long ptr)
 @ stdcall SetupQueryInfFileInformationA(ptr long str long ptr)
 @ stdcall SetupQueryInfFileInformationW(ptr long wstr long ptr)
 @ stdcall SetupQueryInfOriginalFileInformationA(ptr long ptr ptr)
@@ -557,24 +557,24 @@
 @ stdcall SetupQueueRenameSectionA(long long long str)
 @ stdcall SetupQueueRenameSectionW(long long long wstr)
 @ stdcall SetupQueueRenameW(long wstr wstr wstr wstr)
-@ stub SetupRemoveFileLogEntryA
-@ stub SetupRemoveFileLogEntryW
-@ stub SetupRemoveFromDiskSpaceListA
-@ stub SetupRemoveFromDiskSpaceListW
+@ stdcall SetupRemoveFileLogEntryA(ptr str str)
+@ stdcall SetupRemoveFileLogEntryW(ptr wstr wstr)
+@ stdcall SetupRemoveFromDiskSpaceListA(ptr str long ptr long)
+@ stdcall SetupRemoveFromDiskSpaceListW(ptr wstr long ptr long)
 @ stdcall SetupRemoveFromSourceListA(long str)
 @ stdcall SetupRemoveFromSourceListW(long wstr)
-@ stub SetupRemoveInstallSectionFromDiskSpaceListA
-@ stub SetupRemoveInstallSectionFromDiskSpaceListW
-@ stub SetupRemoveSectionFromDiskSpaceListA
-@ stub SetupRemoveSectionFromDiskSpaceListW
+@ stdcall SetupRemoveInstallSectionFromDiskSpaceListA(ptr ptr ptr str ptr long)
+@ stdcall SetupRemoveInstallSectionFromDiskSpaceListW(ptr ptr ptr wstr ptr long)
+@ stdcall SetupRemoveSectionFromDiskSpaceListA(ptr ptr ptr str long ptr long)
+@ stdcall SetupRemoveSectionFromDiskSpaceListW(ptr ptr ptr wstr long ptr long)
 @ stdcall SetupRenameErrorA(long str str str long long)
 @ stdcall SetupRenameErrorW(long wstr wstr wstr long long)
 @ stdcall SetupScanFileQueue(long long long ptr ptr ptr) SetupScanFileQueueA
 @ stdcall SetupScanFileQueueA(long long long ptr ptr ptr)
 @ stdcall SetupScanFileQueueW(long long long ptr ptr ptr)
 @ stdcall SetupSetDirectoryIdA(long long str)
-@ stub SetupSetDirectoryIdExA
-@ stub SetupSetDirectoryIdExW
+@ stdcall SetupSetDirectoryIdExA(ptr long str long long ptr)
+@ stdcall SetupSetDirectoryIdExW(ptr long wstr long long ptr)
 @ stdcall SetupSetDirectoryIdW(long long wstr)
 @ stdcall SetupSetFileQueueAlternatePlatformA(ptr ptr str)
 @ stdcall SetupSetFileQueueAlternatePlatformW(ptr ptr wstr)

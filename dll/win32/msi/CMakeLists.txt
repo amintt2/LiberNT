@@ -53,6 +53,7 @@ set(IDL_FLAGS ${IDL_FLAGS} --prefix-server=s_)
 add_rpc_files(client winemsi.idl)
 add_rpc_files(server winemsi.idl)
 set(IDL_FLAGS ${OLD_IDL_FLAGS})
+add_custom_target(msi_winemsi_s_header DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/winemsi_s.h)
 
 list(APPEND PCH_SKIP_SOURCE
     custom.c    # Need custom defines for WIN32_NO_STATUS
@@ -87,7 +88,7 @@ add_idl_headers(msi_idlheader msiserver.idl winemsi.idl)
 add_typelib(msiserver.idl)
 set_source_files_properties(msi.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/msiserver.tlb")
 set_module_type(msi win32dll)
-target_link_libraries(msi uuid ${PSEH_LIB} wine_dll_register oldnames)
+target_link_libraries(msi pendingrename uuid ${PSEH_LIB} wine_dll_register oldnames)
 add_dependencies(msi msi_idlheader)
 add_delay_importlibs(msi odbccp32 crypt32 wintrust sfc_os)
 add_importlibs(msi advapi32 cabinet comctl32 gdi32 ole32 oleaut32 shell32 shlwapi rpcrt4 urlmon user32 version wininet sxs

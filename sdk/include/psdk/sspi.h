@@ -92,6 +92,11 @@ typedef struct _UNICODE_STRING {
 
 typedef UNICODE_STRING SECURITY_STRING, *PSECURITY_STRING;
 
+#ifndef SEC_WINNT_AUTH_IDENTITY_UNICODE
+#define SEC_WINNT_AUTH_IDENTITY_ANSI 0x1
+#define SEC_WINNT_AUTH_IDENTITY_UNICODE 0x2
+#endif
+
 #define SEC_WINNT_AUTH_IDENTITY_VERSION 0x200
 
 typedef struct _SEC_WINNT_AUTH_IDENTITY_EXW
@@ -1043,6 +1048,44 @@ PSecurityFunctionTableW SEC_ENTRY InitSecurityInterfaceW(void);
 typedef PSecurityFunctionTableA (SEC_ENTRY *INIT_SECURITY_INTERFACE_A)(void);
 typedef PSecurityFunctionTableW (SEC_ENTRY *INIT_SECURITY_INTERFACE_W)(void);
 #define INIT_SECURITY_INTERFACE WINELIB_NAME_AW(INIT_SECURITY_INTERFACE_)
+
+SECURITY_STATUS SEC_ENTRY ChangeAccountPasswordA(SEC_CHAR *, SEC_CHAR *, SEC_CHAR *, SEC_CHAR *, SEC_CHAR *, BOOLEAN,
+                                                 ULONG, PSecBufferDesc);
+SECURITY_STATUS SEC_ENTRY ChangeAccountPasswordW(SEC_WCHAR *, SEC_WCHAR *, SEC_WCHAR *, SEC_WCHAR *, SEC_WCHAR *,
+                                                 BOOLEAN, ULONG, PSecBufferDesc);
+#define ChangeAccountPassword WINELIB_NAME_AW(ChangeAccountPassword)
+
+#define SASL_OPTION_SEND_SIZE        1
+#define SASL_OPTION_RECV_SIZE        2
+#define SASL_OPTION_AUTHZ_STRING     3
+#define SASL_OPTION_AUTHZ_PROCESSING 4
+
+typedef enum _SASL_AUTHZID_STATE
+{
+    Sasl_AuthZIDForbidden,
+    Sasl_AuthZIDProcessed
+} SASL_AUTHZID_STATE;
+
+SECURITY_STATUS SEC_ENTRY SaslEnumerateProfilesA(LPSTR *, ULONG *);
+SECURITY_STATUS SEC_ENTRY SaslEnumerateProfilesW(LPWSTR *, ULONG *);
+#define SaslEnumerateProfiles WINELIB_NAME_AW(SaslEnumerateProfiles)
+SECURITY_STATUS SEC_ENTRY SaslGetProfilePackageA(LPSTR, PSecPkgInfoA *);
+SECURITY_STATUS SEC_ENTRY SaslGetProfilePackageW(LPWSTR, PSecPkgInfoW *);
+#define SaslGetProfilePackage WINELIB_NAME_AW(SaslGetProfilePackage)
+SECURITY_STATUS SEC_ENTRY SaslIdentifyPackageA(PSecBufferDesc, PSecPkgInfoA *);
+SECURITY_STATUS SEC_ENTRY SaslIdentifyPackageW(PSecBufferDesc, PSecPkgInfoW *);
+#define SaslIdentifyPackage WINELIB_NAME_AW(SaslIdentifyPackage)
+SECURITY_STATUS SEC_ENTRY SaslInitializeSecurityContextA(PCredHandle, PCtxtHandle, LPSTR, ULONG, ULONG, ULONG,
+                                                         PSecBufferDesc, ULONG, PCtxtHandle, PSecBufferDesc, ULONG *,
+                                                         PTimeStamp);
+SECURITY_STATUS SEC_ENTRY SaslInitializeSecurityContextW(PCredHandle, PCtxtHandle, LPWSTR, ULONG, ULONG, ULONG,
+                                                         PSecBufferDesc, ULONG, PCtxtHandle, PSecBufferDesc, ULONG *,
+                                                         PTimeStamp);
+#define SaslInitializeSecurityContext WINELIB_NAME_AW(SaslInitializeSecurityContext)
+SECURITY_STATUS SEC_ENTRY SaslAcceptSecurityContext(PCredHandle, PCtxtHandle, PSecBufferDesc, ULONG, ULONG, PCtxtHandle,
+                                                    PSecBufferDesc, ULONG *, PTimeStamp);
+SECURITY_STATUS SEC_ENTRY SaslSetContextOption(PCtxtHandle, ULONG, PVOID, ULONG);
+SECURITY_STATUS SEC_ENTRY SaslGetContextOption(PCtxtHandle, ULONG, PVOID, ULONG, PULONG);
 
 #ifdef __cplusplus
 }

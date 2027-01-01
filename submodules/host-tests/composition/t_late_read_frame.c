@@ -118,8 +118,8 @@ void DwmGpuComposeDirectOutput(const RECT *Output) { }
 ULONG_PTR Zero(void) { return 0; }
 ULONG_PTR One(void) { return 1; }
 #pragma GCC diagnostic ignored "-Wattribute-alias"
-#define RETURNS_ZERO(Name) extern __typeof__(Name) Name __attribute__((alias("Zero")))
-#define RETURNS_ONE(Name) extern __typeof__(Name) Name __attribute__((alias("One")))
+#define RETURNS_ZERO(Name) HOST_ALIAS(Name, Zero)
+#define RETURNS_ONE(Name) HOST_ALIAS(Name, One)
 
 /* What the loop calls besides the functions above, which has no part in the test */
 RETURNS_ZERO(DwmGpuComposeNeedsSurfacePixels); RETURNS_ZERO(DwmGpuComposeSupportsPointer);
@@ -134,7 +134,8 @@ RETURNS_ONE(DwmFrameOutlineColor); RETURNS_ONE(DwmGpuComposeBlurWindow); RETURNS
 RETURNS_ONE(DwmGpuComposeClientCopiesRetired); RETURNS_ONE(DwmGpuComposeCommitStableWindow);
 RETURNS_ONE(DwmGpuComposeHasPointerImage); RETURNS_ONE(DwmGpuComposeIsActive); RETURNS_ONE(DwmGpuComposeOutline);
 RETURNS_ONE(DwmGpuComposePrepare); RETURNS_ONE(DwmGpuComposePrepareWindow); RETURNS_ONE(DwmGpuComposeResize);
-RETURNS_ONE(DwmGpuComposeScene); RETURNS_ONE(DwmGpuComposeShutdown); RETURNS_ONE(DwmGpuComposeVisualTree);
+RETURNS_ONE(DwmGpuComposeScene); RETURNS_ONE(DwmGpuComposeShowThumbnails); RETURNS_ONE(DwmGpuComposeShutdown);
+RETURNS_ONE(DwmGpuComposeVisualTree);
 RETURNS_ONE(DwmGpuComposeWaitPrepared); RETURNS_ONE(DwmGpuComposeWindow); RETURNS_ONE(DwmGpuComposeWindowChrome);
 RETURNS_ONE(DwmGpuComposeWindowExtendedButtons); RETURNS_ONE(DwmPresentTraceFrame);
 RETURNS_ONE(DwmSettingsApplyWindow); RETURNS_ONE(DwmSettingsRead); RETURNS_ONE(DwmSettingsUpdateBlurScale);

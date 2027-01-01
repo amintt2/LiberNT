@@ -235,8 +235,13 @@ PopApplyDisplayState(
         ASSERT(PopAoAc);
         ASSERT(PopDisplayState == PowerMonitorOff);
 
-        if (PopLockConsoleOnWake())
-            PopSleepCallWin32(PowerState_NotifyWL, PowerActionSleep, PowerSystemWorking, POWER_ACTION_LOCK_CONSOLE);
+        /* Winlogon keeps running in modern standby and goes on trying when it cannot lock */
+        if (PopLockConsoleOnWake() &&
+            !NT_SUCCESS(PopSleepCallWin32(PowerState_NotifyWL, PowerActionSleep, PowerSystemWorking,
+                                          POWER_ACTION_LOCK_CONSOLE)))
+        {
+            DPRINT1("Modern standby starts with the console not locked yet\n");
+        }
 
         DPRINT1("Modern standby entered\n");
         PopStandbyActive = TRUE;

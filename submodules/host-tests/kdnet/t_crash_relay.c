@@ -5,6 +5,8 @@
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
+#undef KDNET_DEFAULT_HOST
+#define KDNET_DEFAULT_HOST TEST_RELAY
 #include "drivers/base/kdnet/kdip.c"
 #include "drivers/base/kdnet/kdsession.c"
 #include "drivers/base/kdnet/kdnet.c"
@@ -249,7 +251,7 @@ static void Wait(ULONG Seconds)
     }
 }
 
-static void Start(PCSTR Text)
+static NTSTATUS Initialize(PCSTR Text)
 {
     static const KD_TERMINAL_HOST Host = { NULL, QueryState, ShowPrompt };
     static LOADER_PARAMETER_BLOCK LoaderBlock;
@@ -276,7 +278,12 @@ static void Start(PCSTR Text)
     KdQueryTerminalInterface(&Terminal);
     Terminal.Configure(Options);
     Terminal.SetHost(&Host);
-    CHECK(Terminal.Initialize(&LoaderBlock) == STATUS_SUCCESS);
+    return Terminal.Initialize(&LoaderBlock);
+}
+
+static void Start(PCSTR Text)
+{
+    CHECK(Initialize(Text) == STATUS_SUCCESS);
 }
 
 static void Run(ULONG Seconds)
@@ -290,10 +297,38 @@ static void Run(ULONG Seconds)
     }
 }
 
+/* A product without a relay contacts nobody unless the options name a host */
+static int NoRelay(void)
+{
+    Start("DEBUG DEBUGPORT=NET LOCAL_BROADCAST=1 CRASH_RELAY=1");
+    Crashed = TRUE;
+    Terminal.Write("crash\n", 6);
+    Wait(20);
+    CHECK(Cable == 6 && !Dhcp && !Dns && !Hello && !Other && !KeysShown);
+
+    CHECK(Initialize("DEBUG DEBUGPORT=NET") == STATUS_NOT_SUPPORTED);
+    Crashed = TRUE;
+    Terminal.Write("crash\n", 6);
+    Run(20);
+    Wait(20);
+    CHECK(!Cable && !Dhcp && !Dns && !Hello && !Other && !KeysShown);
+
+    Start("DEBUG DEBUGPORT=NET LOCAL_BROADCAST=1 CRASH_RELAY=1 HOST_NAME=kd.example.org");
+    Crashed = TRUE;
+    Wait(20);
+    CHECK(Hello >= 5 && !strcmp(DnsName, "kd.example.org"));
+
+    printf("%u checks, %u failures\n", Checks, Failures);
+    return Failures != 0;
+}
+
 int main(void)
 {
     CHAR Text[160];
     LONGLONG Before;
+
+    if (!KDNET_DEFAULT_HOST[0])
+        return NoRelay();
 
     Start("DEBUG DEBUGPORT=NET LOCAL_BROADCAST=1 CRASH_RELAY=1");
     Terminal.Write("boot\n", 5);
@@ -305,7 +340,7 @@ int main(void)
     Crashed = TRUE;
     Wait(20);
     CHECK(Dhcp == 2 && KdIpAddress == CLIENT);
-    CHECK(Dns >= 1 && !strcmp(DnsName, "libernt.com"));
+    CHECK(Dns >= 1 && !strcmp(DnsName, KDNET_DEFAULT_HOST));
     CHECK(Hello >= 5 && (HelloFlags & (KDS_HELLO_CRASHED | KDS_HELLO_STOPPED)) == (KDS_HELLO_CRASHED | KDS_HELLO_STOPPED));
     CHECK(KeysShown == 1 && ShownKey[0] && !strcmp(ShownKey, KdSessionKeyText));
     CHECK(Terminal.QueryStatus(Text, sizeof(Text)) && strstr(Text, "10.77.0.100 to 192.0.2.7"));

@@ -4,6 +4,8 @@ list(APPEND SOURCE
     AdapterPacketFilter.c
     AdapterStart.c
     AdapterGateways.c
+    ArpEntries.c
+    Compartments.c
     DeleteIpForwardEntry.c
     GetBestRoute.c
     GetExtendedTcpTable.c
@@ -32,12 +34,15 @@ list(APPEND SOURCE
     InitializeIpInterfaceEntry.c
     IpRenewAddress.c
     IpconfigOutput.c
+    IpDeviceAccess.c
     LoopbackInterface.c
+    NetworkHints.c
     NotifyIpInterfaceChange.c
     PacketFilter.c
     SendARP.c
     StableUnicastTable.c
     TcpTableAccepted.c
+    TransportControlAccess.c
     UnicastIpAddressChange.c
     UnicastIpAddressTimeChange.c
     testlist.c)

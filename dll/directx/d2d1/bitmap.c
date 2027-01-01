@@ -313,6 +313,20 @@ static HRESULT STDMETHODCALLTYPE d2d_bitmap_GetSurface(ID2D1Bitmap1 *iface, IDXG
     return *surface ? S_OK : D2DERR_INVALID_CALL;
 }
 
+#ifdef __LIBERNT__
+static BOOL d2d_bitmap_is_cpu_writable(const struct d2d_bitmap *bitmap)
+{
+    D3D11_TEXTURE2D_DESC desc;
+    ID3D11Texture2D *texture;
+
+    if (FAILED(ID3D11Resource_QueryInterface(bitmap->resource, &IID_ID3D11Texture2D, (void **)&texture)))
+        return FALSE;
+    ID3D11Texture2D_GetDesc(texture, &desc);
+    ID3D11Texture2D_Release(texture);
+    return !!(desc.CPUAccessFlags & D3D11_CPU_ACCESS_WRITE);
+}
+#endif
+
 static HRESULT STDMETHODCALLTYPE d2d_bitmap_Map(ID2D1Bitmap1 *iface, D2D1_MAP_OPTIONS options,
         D2D1_MAPPED_RECT *mapped_rect)
 {
@@ -327,6 +341,16 @@ static HRESULT STDMETHODCALLTYPE d2d_bitmap_Map(ID2D1Bitmap1 *iface, D2D1_MAP_OP
 
     if (!(bitmap->options & D2D1_BITMAP_OPTIONS_CPU_READ))
         return E_INVALIDARG;
+
+#ifdef __LIBERNT__
+    /* Bitmaps that Direct2D creates can only be read, a surface of the program may allow more. */
+    if (!options || options & ~(D2D1_MAP_OPTIONS_READ | D2D1_MAP_OPTIONS_WRITE)
+            || (options & D2D1_MAP_OPTIONS_WRITE && !d2d_bitmap_is_cpu_writable(bitmap)))
+    {
+        WARN("Invalid mapping options %#x.\n", options);
+        return E_INVALIDARG;
+    }
+#endif
 
     if (bitmap->mapped_resource.pData)
         return D2DERR_WRONG_STATE;

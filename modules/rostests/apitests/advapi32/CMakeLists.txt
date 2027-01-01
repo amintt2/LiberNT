@@ -3,9 +3,13 @@ include_directories(${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl ${CMAKE_CURREN
 add_rpc_files(client ${LIBERNT_SOURCE_DIR}/sdk/include/libernt/idl/seclogon.idl)
 
 list(APPEND SOURCE
+    LsaResultLeak.c
+    RpcBindingLeak.c
+    RpcLinger.c
     TokenRegLsaAppMgmt.c
     InstallTraceGuids.c
     AuditPolicy.c
+    AuditedAccessCheck.c
     DefaultEnvironment.c
     EventAccess.c
     CredProtect.c
@@ -100,7 +104,10 @@ list(APPEND SOURCE
     WaitChain.c
     SaferLevels.c
     SaferRules.c
+    SddlConditions.c
     SddlNullAcl.c
+    SecurityLookup.c
+    InheritanceSource.c
     SeclogonCaller.c
     SetSecurityClosedFolder.c
     SecurityInheritance.c

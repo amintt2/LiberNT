@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <signal.h>
 #include <windows.h>
+#include <libernt/version.h>
 
 #undef OutputDebugString
 #undef _CrtSetReportMode
@@ -189,7 +190,7 @@ static int _CrtDbgReportWindow(int reportType, const char_t *filename, int linen
         return (IsDebuggerPresent() ? IDRETRY : IDABORT);
 
     // TODO: If we are not interacive, add MB_SERVICE_NOTIFICATION
-    return messageBox(NULL, szCompleteMessage, L"LiberNT C++ Runtime Library",
+    return messageBox(NULL, szCompleteMessage, LIBERNT_BRAND_NAME_W L" C++ Runtime Library",
                       MB_ABORTRETRYIGNORE | MB_ICONHAND | MB_SETFOREGROUND | MB_TASKMODAL);
 }
 

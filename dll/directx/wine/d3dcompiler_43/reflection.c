@@ -118,6 +118,9 @@ struct d3dcompiler_shader_reflection
     LONG refcount;
 
     enum D3DCOMPILER_REFLECTION_VERSION interface_version;
+#ifdef __LIBERNT__
+    BOOL library_function;
+#endif
 
     struct vkd3d_shader_scan_signature_info signature_info;
     struct vkd3d_shader_scan_thread_group_size_info thread_group_size_info;
@@ -1587,7 +1590,12 @@ static HRESULT d3dcompiler_shader_reflection_init(struct d3dcompiler_shader_refl
 
     reflection->thread_group_size_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_THREAD_GROUP_SIZE_INFO;
 
+#ifdef __LIBERNT__
+    /* The code of a library function has no signatures and is no shader of its own. */
+    if (!reflection->library_function && (ret = vkd3d_shader_scan(&compile_info, NULL)) < 0)
+#else
     if ((ret = vkd3d_shader_scan(&compile_info, NULL)) < 0)
+#endif
     {
         WARN("Failed to scan shader, ret %d.\n", ret);
         return E_FAIL;
@@ -1595,7 +1603,12 @@ static HRESULT d3dcompiler_shader_reflection_init(struct d3dcompiler_shader_refl
 
     wine_rb_init(&reflection->types, d3dcompiler_shader_reflection_type_compare);
 
+#ifdef __LIBERNT__
+    if ((ret = vkd3d_shader_parse_dxbc(&compile_info.source,
+            reflection->library_function ? VKD3D_SHADER_PARSE_DXBC_IGNORE_CHECKSUM : 0, &src_dxbc_desc, NULL)) < 0)
+#else
     if ((ret = vkd3d_shader_parse_dxbc(&compile_info.source, 0, &src_dxbc_desc, NULL)) < 0)
+#endif
     {
         WARN("Failed to parse reflection, ret %d.\n", ret);
         vkd3d_shader_free_scan_signature_info(&reflection->signature_info);
@@ -1748,6 +1761,39 @@ HRESULT WINAPI D3DReflect(const void *data, SIZE_T data_size, REFIID riid, void 
     *reflector = object;
     TRACE("Created ID3D11ShaderReflection %p\n", object);
 
+    return S_OK;
+}
+#endif
+
+#if defined(__LIBERNT__) && D3D_COMPILER_VERSION >= 47
+ID3D11ShaderReflectionConstantBuffer *reflection_get_null_constant_buffer(void)
+{
+    return &null_constant_buffer.ID3D11ShaderReflectionConstantBuffer_iface;
+}
+
+ID3D11ShaderReflectionVariable *reflection_get_null_variable(void)
+{
+    return &null_variable.ID3D11ShaderReflectionVariable_iface;
+}
+
+HRESULT reflection_create_for_function(const void *data, SIZE_T size, BOOL d3d12, ID3D11ShaderReflection **reflection)
+{
+    struct d3dcompiler_shader_reflection *object;
+    HRESULT hr;
+
+    if (!(object = calloc(1, sizeof(*object))))
+        return E_OUTOFMEMORY;
+
+    object->ID3D11ShaderReflection_iface.lpVtbl = &d3dcompiler_shader_reflection_vtbl;
+    object->refcount = 1;
+    object->interface_version = d3d12 ? D3DCOMPILER_REFLECTION_VERSION_D3D12 : D3DCOMPILER_REFLECTION_VERSION_D3D11;
+    object->library_function = TRUE;
+    if (FAILED(hr = d3dcompiler_shader_reflection_init(object, data, size)))
+    {
+        free(object);
+        return hr;
+    }
+    *reflection = &object->ID3D11ShaderReflection_iface;
     return S_OK;
 }
 #endif

@@ -1,6 +1,6 @@
 spec2def(dxva2.dll dxva2.spec ADD_IMPORTLIB)
 
-add_library(dxva2 MODULE decoder.c main.c ${CMAKE_CURRENT_BINARY_DIR}/dxva2.def ${CMAKE_CURRENT_BINARY_DIR}/dxva2_stubs.c)
+add_library(dxva2 MODULE decoder.c main.c monitor.c ${CMAKE_CURRENT_BINARY_DIR}/dxva2.def ${CMAKE_CURRENT_BINARY_DIR}/dxva2_stubs.c)
 set_module_type(dxva2 win32dll)
 target_compile_definitions(dxva2 PRIVATE __WINESRC__)
 target_link_libraries(dxva2 uuid wine)

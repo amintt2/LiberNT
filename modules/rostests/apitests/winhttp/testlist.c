@@ -19,6 +19,10 @@ extern void func_SecureFailure(void);
 extern void func_TimeFromSystemTime(void);
 extern void func_UpgradeUnconnected(void);
 extern void func_WinHttpOpen(void);
+extern void func_ExtendedHeaders(void);
+extern void func_ProxyOption(void);
+extern void func_ProxyResolver(void);
+extern void func_SessionModes(void);
 
 const struct test winetest_testlist[] =
 {
@@ -39,6 +43,10 @@ const struct test winetest_testlist[] =
     { "TimeFromSystemTime", func_TimeFromSystemTime },
     { "UpgradeUnconnected", func_UpgradeUnconnected },
     { "WinHttpOpen", func_WinHttpOpen },
+    { "ExtendedHeaders", func_ExtendedHeaders },
+    { "ProxyOption", func_ProxyOption },
+    { "ProxyResolver", func_ProxyResolver },
+    { "SessionModes", func_SessionModes },
 
     { 0, 0 }
 };

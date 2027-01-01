@@ -89,6 +89,7 @@ list(APPEND SOURCE
     ExFatOverwrite.c
     FileStatInformation.c
     arm64_chpe.c
+    UuidRanges.c
     wow64_startup.c
     wow64_native_process.c
     KnownDlls.c
@@ -97,6 +98,7 @@ list(APPEND SOURCE
     LdrBoundImports.c
     LdrEnumResources.c
     LdrFindResource_U.c
+    LdrResources.c
     LdrForwarderPath.c
     LdrInitOrder.c
     LdrGetProcedureAddress.c
@@ -354,9 +356,15 @@ list(APPEND SOURCE
     RtlIpv6StringToAddressEx.c
     RtlNetworkAddress.c
     RtlRunOnce.c
+    RtlRandom.c
+    RtlResource.c
+    RtlStatusErrors.c
+    RtlChecksum.c
+    RtlCompression.c
     RtlSecurityObjects.c
     RtlSystemVolumeFolder.c
     RtlRXact.c
+    RtlPathNames.c
     RtlPrivileges.c
     RtlSecurityDescriptor.c
     RtlAcl.c
@@ -471,6 +479,8 @@ endif()
 list(APPEND PCH_SKIP_SOURCE
     NtNotifyChangeKey.c
     RtlWaitOnAddressPriority.c
+    RtlLibraryExports.c
+    Utf8ShortBuffer.c
     testlist.c)
 
 add_rc_deps(testdata.rc ${CMAKE_CURRENT_BINARY_DIR}/load_notifications/load_notifications.dll)

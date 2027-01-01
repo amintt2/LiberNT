@@ -9,6 +9,7 @@
 #include <winioctl.h>
 #include <ntddstor.h>
 #include <commdlg.h>
+#include <libernt/version.h>
 
 #define BCD_KEY            L"BCD00000000"
 #define BCD_IMPORT_KEY     L"LiberNTBcdImport"
@@ -829,7 +830,7 @@ InstallRemoteDesktopService()
     manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
     if (!manager)
         return GetLastError();
-    service = CreateServiceW(manager, L"LiberNTRDPServer", L"LiberNT RDP Console Server", SERVICE_START,
+    service = CreateServiceW(manager, L"LiberNTRDPServer", LIBERNT_BRAND_NAME_W L" RDP Console Server", SERVICE_START,
                              SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
                              (folder + L"rdpserver.exe /service " + folder + L"rdpserver.ini").c_str(),
                              NULL, NULL, NULL, NULL, NULL);

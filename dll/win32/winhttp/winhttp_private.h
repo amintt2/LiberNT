@@ -68,6 +68,7 @@ struct session
     struct object_header hdr;
 #ifdef __LIBERNT__
     LONG id;
+    BOOL secure_defaults;
 #endif
     CRITICAL_SECTION cs;
     WCHAR *agent;
@@ -226,10 +227,40 @@ struct netconn_stream
 
 extern const struct data_stream_vtbl netconn_stream_vtbl;
 
+#ifdef __LIBERNT__
+struct proxy_config
+{
+    BOOL set;
+    DWORD access;
+    WCHAR *server;
+    WCHAR *bypass;
+};
+
+/* The server a request connects to: its host or a proxy */
+struct target
+{
+    WCHAR *servername;
+    INTERNET_PORT serverport;
+    struct sockaddr_storage sockaddr;
+    BOOL resolved;
+    BOOL use_proxy;
+};
+#endif
+
 struct request
 {
     struct object_header hdr;
     struct connect *connect;
+#ifdef __LIBERNT__
+    struct proxy_config proxy;
+    struct target target;
+    WINHTTP_PROXY_RESULT_ENTRY *proxies;
+    DWORD num_proxies;
+    DWORD proxy_index;
+    BOOL tunnel_refused;
+    BOOL connect_response;
+    BOOL receive_connect_response;
+#endif
     enum request_flags flags;
     WCHAR *verb;
     WCHAR *path;
@@ -263,6 +294,10 @@ struct request
     struct netconn_stream netconn_stream;
     struct header *headers;
     DWORD num_headers;
+#ifdef __LIBERNT__
+    struct header *trailers;
+    DWORD num_trailers;
+#endif
     struct authinfo *authinfo;
     struct authinfo *proxy_authinfo;
     struct queue queue;
@@ -482,6 +517,24 @@ void destroy_data_stream( struct data_stream * );
 
 void release_host( struct hostdata * );
 DWORD process_header( struct request *, const WCHAR *, const WCHAR *, DWORD, BOOL );
+#ifdef __LIBERNT__
+void clear_trailers( struct request * );
+
+void free_proxy_entries( WINHTTP_PROXY_RESULT_ENTRY *, DWORD );
+DWORD add_proxy_entry( WINHTTP_PROXY_RESULT_ENTRY **, DWORD *, INTERNET_SCHEME, const WCHAR *, size_t, BOOL );
+DWORD parse_proxy_list( const WCHAR *, BOOL, WINHTTP_PROXY_RESULT_ENTRY **, DWORD * );
+BOOL match_bypass_list( const WCHAR *, const WCHAR * );
+void free_proxy_config( struct proxy_config * );
+DWORD read_proxy_info( const WINHTTP_PROXY_INFO *, DWORD, struct proxy_config * );
+DWORD write_proxy_info( DWORD, const WCHAR *, const WCHAR *, WINHTTP_PROXY_INFO * );
+void get_session_proxy( struct session *, DWORD *, const WCHAR **, const WCHAR ** );
+DWORD set_request_target( struct request * );
+BOOL next_request_target( struct request *, DWORD );
+
+DWORD run_proxy_script( const WCHAR *, const WCHAR *, DWORD, char ** );
+void reset_proxy_script_cache( BOOL, BOOL );
+DWORD resolve_proxies( const WCHAR *, const WINHTTP_AUTOPROXY_OPTIONS *, WINHTTP_PROXY_RESULT_ENTRY **, DWORD * );
+#endif
 
 extern HRESULT WinHttpRequest_create( void ** );
 void release_typelib( void );

@@ -71,7 +71,8 @@ RevertToPrinterSelf(VOID)
     // But in rare occasions, spoolss code is also called from a higher-privileged thread that doesn't impersonate the client. Then we don't get an impersonation token.
     // Anyway, we can't just return nothing in this case, because this is being treated as failure by the caller. So we return the token of the current process.
     // This behaviour is verified with Windows!
-    if (OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE, TRUE, &hToken))
+    // ImpersonatePrinterClient queries the type of the token before it sets it again.
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_IMPERSONATE, TRUE, &hToken))
     {
         // Tell the thread to stop impersonating.
         if (!SetThreadToken(NULL, NULL))
@@ -80,6 +81,13 @@ RevertToPrinterSelf(VOID)
             ERR("SetThreadToken failed with error %lu!\n", dwErrorCode);
             goto Cleanup;
         }
+    }
+    else if (GetLastError() != ERROR_NO_TOKEN)
+    {
+        // The thread still impersonates a client, so the process token would be wrong.
+        dwErrorCode = GetLastError();
+        ERR("OpenThreadToken failed with error %lu!\n", dwErrorCode);
+        goto Cleanup;
     }
     else if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken))
     {

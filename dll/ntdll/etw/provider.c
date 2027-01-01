@@ -43,6 +43,12 @@ static const GUID EtwpNullSourceId;
 static RTL_SRWLOCK EtwpProviderLock = RTL_SRWLOCK_INIT;
 static LIST_ENTRY EtwpProviderList = {&EtwpProviderList, &EtwpProviderList};
 
+static RTL_SRWLOCK EtwpActivityIdLock = RTL_SRWLOCK_INIT;
+static ULARGE_INTEGER EtwpActivityIdTime;
+static ULONG EtwpActivityIdsLeft;
+static ULONG EtwpActivityIdSequence;
+static UCHAR EtwpActivityIdSeed[6];
+
 static
 PETW_USER_PROVIDER
 EtwpFindProvider(
@@ -205,26 +211,53 @@ EtwpWriteEvent(
     return Error;
 }
 
+/* One range of names serves many calls. The kernel has no new range until its clock moves. */
 static
 ULONG
 EtwpCreateActivityId(
     _Out_ GUID *ActivityId)
 {
     ULARGE_INTEGER Time;
-    ULONG Range;
-    ULONG Sequence;
-    UCHAR Seed[6];
-    NTSTATUS Status;
+    LARGE_INTEGER Delay;
+    ULONG Attempt;
+    NTSTATUS Status = STATUS_SUCCESS;
+    GUID NewId;
 
-    Status = NtAllocateUuids(&Time, &Range, &Sequence, Seed);
-    if (!NT_SUCCESS(Status)) return RtlNtStatusToDosError(Status);
+    RtlAcquireSRWLockExclusive(&EtwpActivityIdLock);
+    if (EtwpActivityIdsLeft == 0)
+    {
+        Delay.QuadPart = -10000;
+        for (Attempt = 0; Attempt < 100; Attempt++)
+        {
+            Status = NtAllocateUuids(&EtwpActivityIdTime,
+                                     &EtwpActivityIdsLeft,
+                                     &EtwpActivityIdSequence,
+                                     EtwpActivityIdSeed);
+            if (Status != STATUS_RETRY) break;
+            NtDelayExecution(FALSE, &Delay);
+        }
+        if (Status != STATUS_SUCCESS)
+        {
+            EtwpActivityIdsLeft = 0;
+            RtlReleaseSRWLockExclusive(&EtwpActivityIdLock);
+            return RtlNtStatusToDosError(Status);
+        }
+        ASSERT(EtwpActivityIdsLeft != 0);
+    }
 
-    ActivityId->Data1 = Time.LowPart;
-    ActivityId->Data2 = (USHORT)Time.HighPart;
-    ActivityId->Data3 = (USHORT)(((Time.HighPart >> 16) & 0x0fff) | 0x1000);
-    ActivityId->Data4[0] = (UCHAR)(((Sequence >> 8) & 0x3f) | 0x80);
-    ActivityId->Data4[1] = (UCHAR)Sequence;
-    RtlCopyMemory(&ActivityId->Data4[2], Seed, sizeof(Seed));
+    Time = EtwpActivityIdTime;
+    EtwpActivityIdTime.QuadPart++;
+    EtwpActivityIdsLeft--;
+    NewId.Data1 = Time.LowPart;
+    NewId.Data2 = (USHORT)Time.HighPart;
+    NewId.Data3 = (USHORT)(((Time.HighPart >> 16) & 0x0fff) | 0x1000);
+    NewId.Data4[0] = (UCHAR)(((EtwpActivityIdSequence >> 8) & 0x3f) | 0x80);
+    NewId.Data4[1] = (UCHAR)EtwpActivityIdSequence;
+    RtlCopyMemory(&NewId.Data4[2], EtwpActivityIdSeed, sizeof(EtwpActivityIdSeed));
+    RtlReleaseSRWLockExclusive(&EtwpActivityIdLock);
+
+    /* A fault in the memory of the caller must not leave the lock held */
+    *ActivityId = NewId;
     return ERROR_SUCCESS;
 }
 

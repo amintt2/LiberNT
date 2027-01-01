@@ -56,6 +56,14 @@
 @ stdcall BuildCommDCBAndTimeoutsA(str ptr ptr)
 @ stdcall BuildCommDCBAndTimeoutsW(wstr ptr ptr)
 @ stdcall BuildCommDCBW(wstr ptr)
+@ stdcall -thunk BuildIoRingCancelRequest(ptr int64 ptr ptr) kernelbase.BuildIoRingCancelRequest
+@ stdcall -thunk BuildIoRingFlushFile(ptr int64 long ptr long) kernelbase.BuildIoRingFlushFile
+@ stdcall -thunk BuildIoRingReadFile(ptr int64 int64 long long int64 ptr long) kernelbase.BuildIoRingReadFile
+@ stdcall -thunk BuildIoRingReadFileScatter(ptr int64 long ptr long int64 ptr long) kernelbase.BuildIoRingReadFileScatter
+@ stdcall -thunk BuildIoRingRegisterBuffers(ptr long ptr ptr) kernelbase.BuildIoRingRegisterBuffers
+@ stdcall -thunk BuildIoRingRegisterFileHandles(ptr long ptr ptr) kernelbase.BuildIoRingRegisterFileHandles
+@ stdcall -thunk BuildIoRingWriteFile(ptr int64 int64 long long int64 long ptr long) kernelbase.BuildIoRingWriteFile
+@ stdcall -thunk BuildIoRingWriteFileGather(ptr int64 long ptr long int64 long ptr long) kernelbase.BuildIoRingWriteFileGather
 @ stdcall CallNamedPipeA(str ptr long ptr long ptr long)
 @ stdcall -thunk CallNamedPipeW(wstr ptr long ptr long ptr long) kernelbase.CallNamedPipeW
 @ stdcall -thunk -version=0x600+ CallbackMayRunLong(ptr) kernelbase.CallbackMayRunLong
@@ -78,6 +86,7 @@
 @ stdcall ClearCommError(long ptr ptr)
 @ stdcall -thunk CloseConsoleHandle(long) kernelbase.CloseConsoleHandle
 @ stdcall CloseHandle(long)
+@ stdcall -thunk CloseIoRing(ptr) kernelbase.CloseIoRing
 @ stdcall -thunk -version=0xA00+ ClosePseudoConsole(ptr) kernelbase.ClosePseudoConsole
 @ stdcall -version=0x600+ ClosePrivateNamespace(ptr long)
 @ stdcall CloseProfileUserMapping()
@@ -150,6 +159,7 @@
 @ stdcall -version=0x600+ CreateHardLinkTransactedW(wstr wstr ptr ptr)
 @ stdcall CreateHardLinkW(wstr wstr ptr)
 @ stdcall CreateIoCompletionPort(long long long long)
+@ stdcall -thunk CreateIoRing(long int64 long long ptr) kernelbase.CreateIoRing
 @ stdcall CreateJobObjectA(ptr str)
 @ stdcall CreateJobObjectW(ptr wstr)
 @ stdcall CreateJobSet(long ptr long)
@@ -214,6 +224,8 @@
 @ stdcall -version=0x600+ DeleteBoundaryDescriptor(ptr)
 @ stdcall DeleteCriticalSection(ptr) ntdll.RtlDeleteCriticalSection
 @ stdcall DeleteFiber(ptr)
+@ stdcall -version=0xA00+ DeleteFile2A(str long)
+@ stdcall -version=0xA00+ DeleteFile2W(wstr long)
 @ stdcall DeleteFileA(str)
 @ stdcall -version=0x600+ DeleteFileTransactedA(str ptr)
 @ stdcall -version=0x600+ DeleteFileTransactedW(wstr ptr)
@@ -554,7 +566,7 @@
 @ stdcall -thunk GetLocaleInfoW(long long ptr long) kernelbase.GetLocaleInfoW
 @ stdcall -arch=win64 GetNextUmsListItem(ptr)
 @ stdcall -version=0x602+ GetOsSafeBootMode(ptr)
-@ stdcall -version=0x603+ GetPackageApplicationIds(ptr ptr ptr ptr)
+@ stdcall -version=0x603+ GetPackageApplicationIds(ptr ptr ptr ptr) kernelbase.GetPackageApplicationIds
 @ stdcall -version=0x602+ GetPackageFullName(long ptr ptr) kernelbase.GetPackageFullName
 @ stdcall -version=0x602+ GetStateSettingsFolder(ptr ptr ptr)
 @ stdcall -version=0xA00+ GetSystemMetadataPathForPackage(ptr ptr ptr)
@@ -647,6 +659,7 @@
 @ stdcall -thunk -version=0x601+ GetProcessPreferredUILanguages(long ptr ptr ptr) kernelbase.GetProcessPreferredUILanguages
 @ stdcall -version=0x602+ GetProcessInformation(long long ptr long)
 @ stdcall -thunk -version=0x602+ GetAppContainerNamedObjectPath(ptr ptr long ptr ptr) kernelbase.GetAppContainerNamedObjectPath
+@ stdcall -thunk GetIoRingInfo(ptr ptr) kernelbase.GetIoRingInfo
 @ stdcall -version=0x602+ GetProcessMitigationPolicy(long long ptr long)
 @ stdcall GetProcessPriorityBoost(long ptr)
 @ stdcall GetProcessShutdownParameters(ptr ptr)
@@ -839,6 +852,7 @@
 @ stdcall -thunk IsDBCSLeadByte(long) kernelbase.IsDBCSLeadByte
 @ stdcall -thunk IsDBCSLeadByteEx(long long) kernelbase.IsDBCSLeadByteEx
 @ stdcall IsDebuggerPresent()
+@ stdcall -thunk IsIoRingOpSupported(ptr long) kernelbase.IsIoRingOpSupported
 @ stdcall -thunk IsNLSDefinedString(long long ptr long long) kernelbase.IsNLSDefinedString
 @ stdcall -thunk -version=0x600+ IsNormalizedString(long wstr long) kernelbase.IsNormalizedString
 @ stdcall -version=0x603+ IsProcessCritical(ptr ptr)
@@ -990,6 +1004,7 @@
 @ stdcall -thunk PeekConsoleInputA(ptr ptr long ptr) kernelbase.PeekConsoleInputA
 @ stdcall -thunk PeekConsoleInputW(ptr ptr long ptr) kernelbase.PeekConsoleInputW
 @ stdcall -thunk PeekNamedPipe(long ptr long ptr ptr ptr) kernelbase.PeekNamedPipe
+@ stdcall -thunk PopIoRingCompletion(ptr ptr) kernelbase.PopIoRingCompletion
 @ stdcall PostQueuedCompletionStatus(long long ptr ptr)
 @ stdcall -version=0x602+ PrefetchVirtualMemory(ptr ptr ptr long)
 @ stdcall PrepareTape(ptr long long)
@@ -1026,6 +1041,7 @@
 @ stdcall -version=0x601+ QueryIdleProcessorCycleTimeEx(long ptr ptr)
 @ stdcall -version=0x601+ GetProcessorSystemCycleTime(long ptr ptr)
 @ stdcall QueryInformationJobObject(long long ptr long ptr)
+@ stdcall -thunk QueryIoRingCapabilities(ptr) kernelbase.QueryIoRingCapabilities
 @ stdcall QueryMemoryResourceNotification(ptr ptr)
 @ stdcall QueryPerformanceCounter(ptr)
 @ stdcall QueryPerformanceFrequency(ptr)
@@ -1037,6 +1053,7 @@
 @ stdcall -version=0x600+ QueryUnbiasedInterruptTime(ptr)
 @ stdcall -version=0x602+ QueryUnbiasedInterruptTimePrecise(ptr)
 @ stdcall QueueUserAPC(ptr long long)
+@ stdcall -version=0xA00+ QueueUserAPC2(ptr long long long)
 @ stdcall -thunk QueueUserWorkItem(ptr ptr long) kernelbase.QueueUserWorkItem
 @ stdcall -norelay -arch=x86_64 RaiseException(long long long ptr)
 @ stdcall -thunk -arch=!x86_64 RaiseException(long long long ptr) kernelbase.RaiseException
@@ -1053,6 +1070,7 @@
 @ stdcall -thunk ReadConsoleOutputCharacterW(long ptr long long ptr) kernelbase.ReadConsoleOutputCharacterW
 @ stdcall -thunk ReadConsoleOutputW(long ptr long long ptr) kernelbase.ReadConsoleOutputW
 @ stdcall -thunk ReadConsoleW(long ptr long ptr ptr) kernelbase.ReadConsoleW
+@ stdcall -version=0xA00+ ReadDirectoryChangesExW(long ptr long long long ptr ptr ptr long)
 @ stdcall ReadDirectoryChangesW(long ptr long long long ptr ptr ptr)
 @ stdcall ReadFile(long ptr long ptr ptr)
 @ stdcall ReadFileEx(long ptr long ptr ptr)
@@ -1250,6 +1268,7 @@
 @ stdcall SetHandleCount(long)
 @ stdcall SetHandleInformation(long long long)
 @ stdcall SetInformationJobObject(long long ptr long)
+@ stdcall -thunk SetIoRingCompletionEvent(ptr long) kernelbase.SetIoRingCompletionEvent
 @ stdcall SetLastConsoleEventActive() kernelbase.SetLastConsoleEventActive
 @ stdcall -thunk SetLastError(long) ntdll.RtlSetLastWin32Error
 @ stdcall SetLocalPrimaryComputerNameA(str long)
@@ -1287,6 +1306,7 @@
 @ stdcall -version=0x601+ SetThreadGroupAffinity(long ptr ptr)
 @ stdcall -thunk SetThreadContext(long ptr) kernelbase.SetThreadContext
 @ stdcall -thunk -version=0x600+ SetThreadErrorMode(long ptr) kernelbase.SetThreadErrorMode
+@ stdcall -thunk SubmitIoRing(ptr long long ptr) kernelbase.SubmitIoRing
 @ stdcall SetThreadExecutionState(long)
 @ stdcall -thunk SetThreadIdealProcessor(long long) kernelbase.SetThreadIdealProcessor
 @ stdcall -thunk GetThreadIdealProcessorEx(ptr ptr) kernelbase.GetThreadIdealProcessorEx
@@ -1514,21 +1534,85 @@
 @ stdcall AppPolicyGetShowDeveloperDiagnostic(ptr ptr) kernelbase.AppPolicyGetShowDeveloperDiagnostic
 @ stdcall AppPolicyGetThreadInitializationType(ptr ptr) kernelbase.AppPolicyGetThreadInitializationType
 @ stdcall AppPolicyGetWindowingModel(ptr ptr) kernelbase.AppPolicyGetWindowingModel
+@ stdcall -version=0xA00+ AreShortNamesEnabled(long ptr)
 @ stdcall CheckTokenMembershipEx(ptr ptr long ptr) kernelbase.CheckTokenMembershipEx
 @ stdcall CreateFileMappingFromApp(long ptr long int64 wstr) kernelbase.CreateFileMappingFromApp
 @ stdcall DnsHostnameToComputerNameExW(wstr ptr ptr) kernelbase.DnsHostnameToComputerNameExW
 @ stdcall GetAppContainerAce(ptr long ptr ptr) kernelbase.GetAppContainerAce
+@ stdcall -version=0xA00+ GetCommPorts(ptr long ptr)
+@ stdcall -version=0xA00+ GetDiskSpaceInformationA(str ptr)
+@ stdcall -version=0xA00+ GetDiskSpaceInformationW(wstr ptr)
+@ stdcall -version=0xA00+ GetFileInformationByName(wstr long ptr long)
 @ stdcall MapViewOfFileFromApp(long long int64 long) kernelbase.MapViewOfFileFromApp
 @ stdcall SetCachedSigningLevel(ptr long long long) kernelbase.SetCachedSigningLevel
 @ stdcall -version=0x602+ ClosePackageInfo(ptr) kernelbase.ClosePackageInfo
+@ stdcall -version=0xA00+ CreateDirectory2A(str long long long ptr)
+@ stdcall -version=0xA00+ CreateDirectory2W(wstr long long long ptr)
+@ stdcall -version=0xA00+ CreateFile3(wstr long long long ptr)
 @ stdcall -version=0x602+ GetPackageInfo(ptr long ptr ptr ptr) kernelbase.GetPackageInfo
 @ stdcall -version=0x602+ OpenPackageInfoByFullName(wstr long ptr) kernelbase.OpenPackageInfoByFullName
 @ stdcall -version=0xA00+ FormatApplicationUserModelId(wstr wstr ptr ptr) kernelbase.FormatApplicationUserModelId
 @ stdcall -version=0xA00+ IsDeveloperModeEnabled(ptr) kernelbase.IsDeveloperModeEnabled
 @ stdcall -version=0xA00+ OfferVirtualMemory(ptr long long) kernelbase.OfferVirtualMemory
+@ stdcall -version=0xA00+ OpenCommPort(long long long)
 @ stdcall -version=0xA00+ ReclaimVirtualMemory(ptr long) kernelbase.ReclaimVirtualMemory
+@ stdcall -version=0xA00+ RemoveDirectory2A(str long)
+@ stdcall -version=0xA00+ RemoveDirectory2W(wstr long)
 @ stdcall -version=0xA00+ TerminateProcessOnMemoryExhaustion(long) kernelbase.TerminateProcessOnMemoryExhaustion
 @ stdcall -version=0xA00+ VerifyApplicationUserModelId(wstr) kernelbase.VerifyApplicationUserModelId
 @ stdcall -version=0xA00+ VerifyPackageFamilyName(wstr) kernelbase.VerifyPackageFamilyName
 @ stdcall -version=0xA00+ VerifyPackageFullName(wstr) kernelbase.VerifyPackageFullName
 @ stdcall -version=0xA00+ VerifyPackageRelativeApplicationId(wstr) kernelbase.VerifyPackageRelativeApplicationId
+@ stdcall -version=0xA00+ AppPolicyGetClrCompat(ptr ptr) kernelbase.AppPolicyGetClrCompat
+@ stdcall -version=0xA00+ AppPolicyGetCreateFileAccess(ptr ptr) kernelbase.AppPolicyGetCreateFileAccess
+@ stdcall -version=0xA00+ AppPolicyGetLifecycleManagement(ptr ptr) kernelbase.AppPolicyGetLifecycleManagement
+@ stdcall -version=0xA00+ CheckIsMSIXPackage(wstr ptr) kernelbase.CheckIsMSIXPackage
+@ stdcall -version=0xA00+ GetCurrentPackageInfo2(long long ptr ptr ptr) kernelbase.GetCurrentPackageInfo2
+@ stdcall -version=0xA00+ GetCurrentPackagePath2(long ptr ptr) kernelbase.GetCurrentPackagePath2
+@ stdcall -version=0xA00+ GetPackageInfo2(ptr long long ptr ptr ptr) kernelbase.GetPackageInfo2
+@ stdcall -version=0x602+ GetPackagePath(ptr long ptr ptr) kernelbase.GetPackagePath
+@ stdcall -version=0xA00+ GetPackagePathByFullName2(wstr long ptr ptr) kernelbase.GetPackagePathByFullName2
+@ stdcall -version=0xA00+ GetStagedPackageOrigin(wstr ptr) kernelbase.GetStagedPackageOrigin
+@ stdcall -version=0xA00+ GetStagedPackageOrigin2(wstr ptr) kernelbase.GetStagedPackageOrigin2
+@ stdcall -version=0xA00+ GetStagedPackagePathByFullName2(wstr long ptr ptr) kernelbase.GetStagedPackagePathByFullName2
+@ stdcall -version=0xA00+ IsPackageFeatureSupported(long) kernelbase.IsPackageFeatureSupported
+@ stdcall -version=0x602+ OpenPackageInfoByFullNameForUser(ptr wstr long ptr) kernelbase.OpenPackageInfoByFullNameForUser
+@ stdcall -version=0x602+ PackageFullNameFromId(ptr ptr ptr) kernelbase.PackageFullNameFromId
+@ stdcall -version=0x602+ PackageNameAndPublisherIdFromFamilyName(wstr ptr ptr ptr ptr) kernelbase.PackageNameAndPublisherIdFromFamilyName
+@ stdcall -version=0x602+ VerifyPackageId(ptr) kernelbase.VerifyPackageId
+@ stdcall -version=0xA00+ ActivatePackageVirtualizationContext(ptr ptr) kernelbase.ActivatePackageVirtualizationContext
+@ stdcall -version=0xA00+ AddPackageDependency2(wstr long long ptr ptr) kernelbase.AddPackageDependency2
+@ stdcall -version=0xA00+ CreatePackageVirtualizationContext(wstr ptr) kernelbase.CreatePackageVirtualizationContext
+@ stdcall -version=0xA00+ DeactivatePackageVirtualizationContext(ptr) kernelbase.DeactivatePackageVirtualizationContext
+@ stdcall -version=0xA00+ DuplicatePackageVirtualizationContext(ptr ptr) kernelbase.DuplicatePackageVirtualizationContext
+@ stdcall -version=0xA00+ FindPackageDependency(ptr ptr ptr) kernelbase.FindPackageDependency
+@ stdcall -version=0xA00+ GetCurrentPackageInfo3(long long ptr ptr ptr) kernelbase.GetCurrentPackageInfo3
+@ stdcall -version=0xA00+ GetCurrentPackageVirtualizationContext() kernelbase.GetCurrentPackageVirtualizationContext
+@ stdcall -version=0xA00+ GetPackageDependencyInformation(wstr ptr ptr ptr ptr ptr ptr ptr ptr) kernelbase.GetPackageDependencyInformation
+@ stdcall -version=0xA00+ GetPackageGraphRevisionId() kernelbase.GetPackageGraphRevisionId
+@ stdcall -version=0xA00+ GetProcessesInVirtualizationContext(wstr ptr ptr) kernelbase.GetProcessesInVirtualizationContext
+@ stdcall -version=0xA00+ GetProcessesUsingPackageDependency(wstr ptr long ptr ptr) kernelbase.GetProcessesUsingPackageDependency
+@ stdcall -version=0xA00+ GetResolvedPackageFullNameForPackageDependency2(wstr ptr) kernelbase.GetResolvedPackageFullNameForPackageDependency2
+@ stdcall -version=0xA00+ ReleasePackageVirtualizationContext(ptr) kernelbase.ReleasePackageVirtualizationContext
+@ stdcall -version=0xA00+ TryCreatePackageDependency2(ptr wstr int64 long long wstr long ptr ptr) kernelbase.TryCreatePackageDependency2
+@ stdcall -version=0xA00+ AllocConsoleWithOptions(ptr ptr) kernelbase.AllocConsoleWithOptions
+@ stdcall -version=0xA00+ CeipIsOptedIn() kernelbase.CeipIsOptedIn
+@ stdcall -version=0xA00+ ConvertAuxiliaryCounterToPerformanceCounter(int64 ptr ptr) kernelbase.ConvertAuxiliaryCounterToPerformanceCounter
+@ stdcall -version=0xA00+ ConvertPerformanceCounterToAuxiliaryCounter(int64 ptr ptr) kernelbase.ConvertPerformanceCounterToAuxiliaryCounter
+@ stdcall -version=0xA00+ CreateFileMapping2(ptr ptr long long long int64 wstr ptr long) kernelbase.CreateFileMapping2
+@ stdcall -version=0xA00+ DecodeRemotePointer(ptr ptr ptr) kernelbase.DecodeRemotePointer
+@ stdcall -version=0xA00+ EncodeRemotePointer(ptr ptr ptr) kernelbase.EncodeRemotePointer
+@ stdcall -version=0xA00+ EnumSystemGeoNames(long ptr long) kernelbase.EnumSystemGeoNames
+@ stdcall -version=0xA00+ GetGamingDeviceModelInformation(ptr) kernelbase.GetGamingDeviceModelInformation
+@ stdcall -version=0xA00+ GetProcessDefaultCpuSetMasks(ptr ptr long ptr) kernelbase.GetProcessDefaultCpuSetMasks
+@ stdcall -version=0xA00+ GetThreadSelectedCpuSetMasks(ptr ptr long ptr) kernelbase.GetThreadSelectedCpuSetMasks
+@ stdcall -version=0xA00+ OOBEComplete(ptr) kernelbase.OOBEComplete
+@ stdcall -version=0xA00+ QueryAuxiliaryCounterFrequency(ptr) kernelbase.QueryAuxiliaryCounterFrequency
+@ stdcall -version=0xA00+ QueryOptionalDelayLoadedAPI(ptr str str long) kernelbase.QueryOptionalDelayLoadedAPI
+@ stdcall -version=0xA00+ RegisterWaitUntilOOBECompleted(ptr ptr ptr) kernelbase.RegisterWaitUntilOOBECompleted
+@ stdcall -version=0xA00+ ReleasePseudoConsole(ptr) kernelbase.ReleasePseudoConsole
+@ stdcall -version=0xA00+ SetProcessDefaultCpuSetMasks(ptr ptr long) kernelbase.SetProcessDefaultCpuSetMasks
+@ stdcall -version=0xA00+ SetThreadSelectedCpuSetMasks(ptr ptr long) kernelbase.SetThreadSelectedCpuSetMasks
+@ stdcall -version=0xA00+ UnregisterWaitUntilOOBECompleted(ptr) kernelbase.UnregisterWaitUntilOOBECompleted
+@ stdcall -version=0xA00+ VirtualProtectFromApp(ptr long long ptr) kernelbase.VirtualProtectFromApp
+@ stdcall -version=0xA00+ VirtualUnlockEx(ptr ptr long) kernelbase.VirtualUnlockEx

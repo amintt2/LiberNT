@@ -633,18 +633,6 @@ WSANSPIoctl(HANDLE hLookup,
     return ErrorCode;
 }
 
-/*
- * @unimplemented
- */
-INT
-WSAAPI
-WSARemoveServiceClass(IN LPGUID lpServiceClassId)
-{
-    DPRINT("WSARemoveServiceClass: %lx\n", lpServiceClassId);
-    SetLastError(WSAEINVAL);
-    return SOCKET_ERROR;
-}
-
 typedef struct _WS_SET_SERVICE_CONTEXT
 {
     PNSCATALOG Catalog;
@@ -809,88 +797,6 @@ WSASetServiceW(IN LPWSAQUERYSETW lpqsRegInfo,
         return ERROR_SUCCESS;
 
     SetLastError(Context.ErrorCode);
-    return SOCKET_ERROR;
-}
-
-/*
- * @unimplemented
- */
-INT
-WSAAPI
-WSAGetServiceClassInfoA(IN LPGUID lpProviderId,
-                        IN LPGUID lpServiceClassId,
-                        IN OUT LPDWORD lpdwBufferLength,
-                        OUT LPWSASERVICECLASSINFOA lpServiceClassInfo)
-{
-    DPRINT("WSAGetServiceClassInfoA: %lx\n", lpProviderId);
-    SetLastError(WSAEINVAL);
-    return SOCKET_ERROR;
-}
-
-/*
- * @unimplemented
- */
-INT
-WSAAPI
-WSAGetServiceClassInfoW(IN LPGUID lpProviderId,
-                        IN LPGUID lpServiceClassId,
-                        IN OUT LPDWORD lpdwBufferLength,
-                        OUT LPWSASERVICECLASSINFOW lpServiceClassInfo)
-{
-    DPRINT("WSAGetServiceClassInfoW: %lx\n", lpProviderId);
-    SetLastError(WSAEINVAL);
-    return SOCKET_ERROR;
-}
-
-/*
- * @unimplemented
- */
-INT
-WSAAPI
-WSAGetServiceClassNameByClassIdA(IN LPGUID lpServiceClassId,
-                                 OUT LPSTR lpszServiceClassName,
-                                 IN OUT LPDWORD lpdwBufferLength)
-{
-    DPRINT("WSAGetServiceClassNameByClassIdA: %lx\n", lpServiceClassId);
-    SetLastError(WSAEINVAL);
-    return SOCKET_ERROR;
-}
-
-/*
- * @unimplemented
- */
-INT
-WSAAPI
-WSAGetServiceClassNameByClassIdW(IN LPGUID lpServiceClassId,
-                                 OUT LPWSTR lpszServiceClassName,
-                                 IN OUT LPDWORD lpdwBufferLength)
-{
-    DPRINT("WSAGetServiceClassNameByClassIdW: %lx\n", lpServiceClassId);
-    SetLastError(WSAEINVAL);
-    return SOCKET_ERROR;
-}
-
-/*
- * @unimplemented
- */
-INT
-WSAAPI
-WSAInstallServiceClassA(IN LPWSASERVICECLASSINFOA lpServiceClassInfo)
-{
-    DPRINT("WSAInstallServiceClassA: %lx\n", lpServiceClassInfo);
-    SetLastError(WSAEINVAL);
-    return SOCKET_ERROR;
-}
-
-/*
-* @unimplemented
-*/
-INT
-WSAAPI
-WSAInstallServiceClassW(IN LPWSASERVICECLASSINFOW lpServiceClassInfo)
-{
-    DPRINT("WSAInstallServiceClassW: %lx\n", lpServiceClassInfo);
-    SetLastError(WSAEINVAL);
     return SOCKET_ERROR;
 }
 

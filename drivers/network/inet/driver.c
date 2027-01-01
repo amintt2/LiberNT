@@ -29,6 +29,12 @@ ULONG EntityCount;
 ULONG EntityMax;
 UDP_STATISTICS UDPStats;
 
+/*
+ * The codes that change addresses, routes, neighbors or interfaces need a handle with write access. The system,
+ * administrators and Network Configuration Operators (S-1-5-32-556) can get one.
+ */
+#define INET_CONFIGURE L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGWGX;;;S-1-5-32-556)"
+
 static struct
 {
     PCWSTR Name;
@@ -36,11 +42,11 @@ static struct
     PCWSTR Security;
 } Devices[] =
 {
-    {DD_TCP_DEVICE_NAME, &TCPDeviceObject, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GX;;;WD)(A;;GX;;;RC)"},
+    {DD_TCP_DEVICE_NAME, &TCPDeviceObject, INET_CONFIGURE L"(A;;GX;;;WD)(A;;GX;;;RC)"},
     {DD_UDP_DEVICE_NAME, &UDPDeviceObject, NULL},
-    {DD_RAWIP_DEVICE_NAME, &RawIPDeviceObject, NULL},
-    {DD_IP_DEVICE_NAME, &IPDeviceObject, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGWGX;;;WD)(A;;GRGX;;;RC)"},
-    {DD_IPV6_DEVICE_NAME, &IP6DeviceObject, NULL}
+    {DD_RAWIP_DEVICE_NAME, &RawIPDeviceObject, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)"},
+    {DD_IP_DEVICE_NAME, &IPDeviceObject, INET_CONFIGURE L"(A;;GRGX;;;WD)(A;;GRGX;;;RC)"},
+    {DD_IPV6_DEVICE_NAME, &IP6DeviceObject, INET_CONFIGURE L"(A;;GRGX;;;WD)(A;;GRGX;;;RC)"}
 };
 
 static const struct

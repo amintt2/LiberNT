@@ -6,6 +6,7 @@ list(APPEND SOURCE
     MarshallDownStructuresArray.c
     MarshallUpStructuresArray.c
     PackStrings.c
+    PrinterSelf.c
     ReallocSplStr.c
     SplInitializeWinSpoolDrv.c
     testlist.c)
@@ -13,5 +14,5 @@ list(APPEND SOURCE
 add_executable(spoolss_apitest ${SOURCE})
 target_link_libraries(spoolss_apitest wine ${PSEH_LIB})
 set_module_type(spoolss_apitest win32cui)
-add_importlibs(spoolss_apitest spoolss msvcrt kernel32 ntdll)
+add_importlibs(spoolss_apitest spoolss advapi32 msvcrt kernel32 ntdll)
 add_rostests_file(TARGET spoolss_apitest)

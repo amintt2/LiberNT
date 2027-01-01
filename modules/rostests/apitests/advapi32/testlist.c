@@ -2,6 +2,9 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_LsaResultLeak(void);
+extern void func_RpcBindingLeak(void);
+extern void func_RpcLinger(void);
 extern void func_TraceCallback(void);
 extern void func_TraceClassDelivery(void);
 extern void func_BcdStoreAccess(void);
@@ -133,6 +136,7 @@ extern void func_TraceGuids(void);
 extern void func_UserHiveAccess(void);
 
 extern void func_AuditPolicy(void);
+extern void func_AuditedAccessCheck(void);
 extern void func_DefaultEnvironment(void);
 extern void func_EventAccess(void);
 extern void func_InstallTraceGuids(void);
@@ -141,11 +145,17 @@ extern void func_ServiceWait(void);
 extern void func_TraceEnable(void);
 extern void func_TraceQueryInformation(void);
 extern void func_CredProtect(void);
+extern void func_SddlConditions(void);
 extern void func_SddlNullAcl(void);
+extern void func_SecurityLookup(void);
+extern void func_InheritanceSource(void);
 extern void func_SetSecurityInfoKey(void);
 extern void func_TokenRegLsaAppMgmt(void);
 const struct test winetest_testlist[] =
 {
+    { "LsaResultLeak", func_LsaResultLeak },
+    { "RpcBindingLeak", func_RpcBindingLeak },
+    { "RpcLinger", func_RpcLinger },
     { "TraceCallback", func_TraceCallback },
     { "TraceClassDelivery", func_TraceClassDelivery },
     { "BcdStoreAccess", func_BcdStoreAccess },
@@ -276,6 +286,7 @@ const struct test winetest_testlist[] =
     { "TraceGuids", func_TraceGuids },
     { "UserHiveAccess", func_UserHiveAccess },
     { "AuditPolicy", func_AuditPolicy },
+    { "AuditedAccessCheck", func_AuditedAccessCheck },
     { "DefaultEnvironment", func_DefaultEnvironment },
     { "EventAccess", func_EventAccess },
     { "InstallTraceGuids", func_InstallTraceGuids },
@@ -284,7 +295,10 @@ const struct test winetest_testlist[] =
     { "TraceEnable", func_TraceEnable },
     { "TraceQueryInformation", func_TraceQueryInformation },
     { "CredProtect", func_CredProtect },
+    { "SddlConditions", func_SddlConditions },
     { "SddlNullAcl", func_SddlNullAcl },
+    { "SecurityLookup", func_SecurityLookup },
+    { "InheritanceSource", func_InheritanceSource },
     { "SetSecurityInfoKey", func_SetSecurityInfoKey },
     { "TokenRegLsaAppMgmt", func_TokenRegLsaAppMgmt },
     { 0, 0 }

@@ -8,8 +8,6 @@
 #include "precomp.h"
 #include <ndk/iofuncs.h>
 
-#define MOUNT_LEAF L"libernt_vmp_apitest"
-#define JUNCTION_LEAF L"libernt_vmp_junction"
 #define MAX_ENTRIES 64
 
 typedef HANDLE (WINAPI *FN_FindFirstVolumeMountPointW)(LPCWSTR, LPWSTR, DWORD);
@@ -24,6 +22,11 @@ static FN_FindNextVolumeMountPointW pFindNextW;
 static FN_FindNextVolumeMountPointA pFindNextA;
 static FN_FindVolumeMountPointClose pFindClose;
 
+/* Unique per run, so a folder that was there before is never touched */
+static WCHAR MountLeaf[64];
+static WCHAR MountLeafSlash[64];
+static WCHAR JunctionLeaf[64];
+static BOOL JunctionCreated;
 static WCHAR DriveRoot[4];
 static WCHAR VolumeName[MAX_PATH];
 static WCHAR MountDir[MAX_PATH];
@@ -52,9 +55,9 @@ ClassifyName(
     Result->Entries++;
     if (Length == 0 || Name[0] == L'\\' || Name[Length - 1] != L'\\' || wcschr(Name, L':') != NULL)
         Result->AllRelative = FALSE;
-    if (_wcsicmp(Name, MOUNT_LEAF L"\\") == 0)
+    if (_wcsicmp(Name, MountLeafSlash) == 0)
         Result->MountHits++;
-    if (_wcsnicmp(Name, JUNCTION_LEAF, wcslen(JUNCTION_LEAF)) == 0)
+    if (_wcsnicmp(Name, JunctionLeaf, wcslen(JunctionLeaf)) == 0)
         Result->JunctionHits++;
 }
 
@@ -156,7 +159,8 @@ CreateJunction(
     HANDLE Handle;
     BOOL Ok;
 
-    if (!CreateDirectoryW(Directory, NULL))
+    JunctionCreated = CreateDirectoryW(Directory, NULL);
+    if (!JunctionCreated)
         return FALSE;
 
     Handle = CreateFileW(Directory, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
@@ -251,6 +255,115 @@ TestSmallBuffer(VOID)
     pFindClose(Find);
 }
 
+/* Reads the reparse point of the test folder, 0 bytes when it has none */
+static
+DWORD
+ReadMountDir(
+    _Out_writes_bytes_(MAXIMUM_REPARSE_DATA_BUFFER_SIZE) PBYTE Data)
+{
+    HANDLE Handle;
+    DWORD Size = 0;
+
+    Handle = CreateFileW(MountDir, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    ok(Handle != INVALID_HANDLE_VALUE, "Opening %S failed with %lu\n", MountDir, GetLastError());
+    if (Handle == INVALID_HANDLE_VALUE)
+        return 0;
+    if (!DeviceIoControl(Handle, FSCTL_GET_REPARSE_POINT, NULL, 0, Data, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, &Size, NULL))
+        Size = 0;
+    CloseHandle(Handle);
+    return Size;
+}
+
+/* A token without the Administrators group may write the folder, but not change what is mounted there */
+static
+VOID
+TestOrdinaryUser(
+    _In_ BOOL Mounted)
+{
+    static BYTE Before[MAXIMUM_REPARSE_DATA_BUFFER_SIZE], After[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+    SID_IDENTIFIER_AUTHORITY Authority = SECURITY_NT_AUTHORITY;
+    SID_AND_ATTRIBUTES Administrators = { 0 };
+    DWORD BeforeSize, AfterSize, Error;
+    HANDLE Token, Restricted = NULL;
+    SCAN_RESULT Scan;
+    BOOL Ok;
+
+    BeforeSize = ReadMountDir(Before);
+    Ok = OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &Token);
+    ok(Ok, "OpenProcessToken failed with %lu\n", GetLastError());
+    if (!Ok)
+        return;
+    Ok = AllocateAndInitializeSid(&Authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+                                  0, 0, 0, 0, 0, 0, &Administrators.Sid) &&
+         CreateRestrictedToken(Token, DISABLE_MAX_PRIVILEGE, 1, &Administrators, 0, NULL, 0, NULL, &Restricted) &&
+         ImpersonateLoggedOnUser(Restricted);
+    ok(Ok, "Impersonating an ordinary user failed with %lu\n", GetLastError());
+    if (Ok)
+    {
+        SetLastError(0xdeadbeef);
+        Ok = SetVolumeMountPointW(MountDirSlash, VolumeName);
+        Error = GetLastError();
+        ok(!Ok && Error == ERROR_ACCESS_DENIED, "SetVolumeMountPointW returned %d, error %lu\n", Ok, Error);
+        if (Mounted)
+        {
+            SetLastError(0xdeadbeef);
+            Ok = DeleteVolumeMountPointW(MountDirSlash);
+            Error = GetLastError();
+            ok(!Ok && Error == ERROR_ACCESS_DENIED, "DeleteVolumeMountPointW returned %d, error %lu\n", Ok, Error);
+        }
+        RevertToSelf();
+    }
+
+    AfterSize = ReadMountDir(After);
+    ok(AfterSize == BeforeSize && !memcmp(Before, After, BeforeSize),
+       "The reparse point changed from %lu to %lu bytes\n", BeforeSize, AfterSize);
+    Scan = ScanW(VolumeName);
+    ok(Scan.MountHits == (Mounted ? 1 : 0), "Mounted folder found %lu times\n", Scan.MountHits);
+
+    if (Restricted)
+        CloseHandle(Restricted);
+    if (Administrators.Sid)
+        FreeSid(Administrators.Sid);
+    CloseHandle(Token);
+}
+
+/* Creates a new folder for the current user alone, fails if the name is taken */
+static
+BOOL
+CreateOwnDirectory(
+    _In_ PCWSTR Directory)
+{
+    union
+    {
+        TOKEN_USER User;
+        BYTE Bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } Info;
+    union
+    {
+        ACL Acl;
+        BYTE Bytes[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE];
+    } Dacl;
+    SECURITY_DESCRIPTOR Descriptor;
+    SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes), &Descriptor, FALSE };
+    HANDLE Token;
+    DWORD Size;
+    BOOL Ok;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return FALSE;
+    Ok = GetTokenInformation(Token, TokenUser, &Info, sizeof(Info), &Size);
+    CloseHandle(Token);
+
+    return Ok &&
+           InitializeAcl(&Dacl.Acl, sizeof(Dacl), ACL_REVISION) &&
+           AddAccessAllowedAceEx(&Dacl.Acl, ACL_REVISION, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                                 GENERIC_ALL, Info.User.User.Sid) &&
+           InitializeSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION) &&
+           SetSecurityDescriptorDacl(&Descriptor, TRUE, &Dacl.Acl, FALSE) &&
+           CreateDirectoryW(Directory, &Attributes);
+}
+
 START_TEST(VolumeMountPoints)
 {
     HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll");
@@ -281,20 +394,25 @@ START_TEST(VolumeMountPoints)
     if (!Ok)
         return;
 
-    StringCchPrintfW(MountDir, RTL_NUMBER_OF(MountDir), L"%s%s", DriveRoot, MOUNT_LEAF);
+    StringCchPrintfW(MountLeaf, RTL_NUMBER_OF(MountLeaf), L"libernt_vmp_%lx_%lx", GetCurrentProcessId(), GetTickCount());
+    StringCchPrintfW(MountLeafSlash, RTL_NUMBER_OF(MountLeafSlash), L"%s\\", MountLeaf);
+    StringCchPrintfW(JunctionLeaf, RTL_NUMBER_OF(JunctionLeaf), L"%s_junction", MountLeaf);
+    StringCchPrintfW(MountDir, RTL_NUMBER_OF(MountDir), L"%s%s", DriveRoot, MountLeaf);
     StringCchPrintfW(MountDirSlash, RTL_NUMBER_OF(MountDirSlash), L"%s\\", MountDir);
-    StringCchPrintfW(JunctionDir, RTL_NUMBER_OF(JunctionDir), L"%s%s", DriveRoot, JUNCTION_LEAF);
+    StringCchPrintfW(JunctionDir, RTL_NUMBER_OF(JunctionDir), L"%s%s", DriveRoot, JunctionLeaf);
     StringCchPrintfW(JunctionTarget, RTL_NUMBER_OF(JunctionTarget), L"\\??\\%s", WindowsDir);
     WideCharToMultiByte(CP_ACP, 0, VolumeName, -1, VolumeNameA, sizeof(VolumeNameA), NULL, NULL);
 
-    DeleteVolumeMountPointW(MountDirSlash);
-    RemoveDirectoryW(MountDir);
-    RemoveDirectoryW(JunctionDir);
-
     TestParameters();
 
-    Ok = CreateDirectoryW(MountDir, NULL);
-    ok(Ok == TRUE, "CreateDirectoryW(%S) failed with %lu\n", MountDir, GetLastError());
+    /* The user may write the folder, so only the mount manager can refuse them without the administrators */
+    if (!CreateOwnDirectory(MountDir))
+    {
+        skip("Creating %S failed with %lu\n", MountDir, GetLastError());
+        return;
+    }
+    TestOrdinaryUser(FALSE);
+
     Ok = SetVolumeMountPointW(MountDirSlash, VolumeName);
     ok(Ok == TRUE, "SetVolumeMountPointW(%S, %S) failed with %lu\n", MountDirSlash, VolumeName, GetLastError());
     if (!Ok)
@@ -303,8 +421,13 @@ START_TEST(VolumeMountPoints)
         return;
     }
 
+    TestOrdinaryUser(TRUE);
+
     Ok = CreateJunction(JunctionDir, JunctionTarget);
-    ok(Ok == TRUE, "Creating the junction %S failed with %lu\n", JunctionDir, GetLastError());
+    if (!JunctionCreated)
+        skip("Creating %S failed with %lu\n", JunctionDir, GetLastError());
+    else
+        ok(Ok == TRUE, "Creating the junction %S failed with %lu\n", JunctionDir, GetLastError());
 
     Scan = ScanW(VolumeName);
     ok(Scan.Opened, "FindFirstVolumeMountPointW(%S) failed with %lu\n", VolumeName, Scan.FirstError);
@@ -337,5 +460,6 @@ START_TEST(VolumeMountPoints)
     ok(Scan.JunctionHits == 0, "Directory junction reported after the delete\n");
 
     RemoveDirectoryW(MountDir);
-    RemoveDirectoryW(JunctionDir);
+    if (JunctionCreated)
+        RemoveDirectoryW(JunctionDir);
 }

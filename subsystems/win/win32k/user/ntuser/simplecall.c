@@ -28,6 +28,7 @@ C_ASSERT(DWM_ROUTINE_FLUSH == ONEPARAM_ROUTINE_DWMFLUSH);
 C_ASSERT(DWM_ROUTINE_PRESENTED == ONEPARAM_ROUTINE_DWMPRESENTED);
 C_ASSERT(DWM_ROUTINE_DCOMP == ONEPARAM_ROUTINE_DWMDCOMP);
 C_ASSERT(DWM_ROUTINE_CHROME == ONEPARAM_ROUTINE_DWMCHROME);
+C_ASSERT(DWM_ROUTINE_THUMBNAIL == ONEPARAM_ROUTINE_DWMTHUMBNAIL);
 C_ASSERT(DWM_ROUTINE_CLOAK == TWOPARAM_ROUTINE_DWMCLOAK);
 
 BOOL FASTCALL
@@ -36,6 +37,12 @@ co_IntRegisterLogonProcess(HANDLE ProcessId, BOOL Register)
     NTSTATUS Status;
     PEPROCESS Process;
     PUSER_SESSION Session;
+
+    if (!SeSinglePrivilegeCheck(RtlConvertUlongToLuid(SE_TCB_PRIVILEGE), UserMode))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
 
     Status = PsLookupProcessByProcessId(ProcessId, &Process);
     if (!NT_SUCCESS(Status))
@@ -63,8 +70,11 @@ co_IntRegisterLogonProcess(HANDLE ProcessId, BOOL Register)
     else
     {
         /* Deregister the logon process */
-        if (Session->LogonPid != ProcessId)
+        if (Session->LogonPid != ProcessId || ProcessId != PsGetCurrentProcessId())
+        {
+            EngSetLastError(ERROR_ACCESS_DENIED);
             return FALSE;
+        }
 
         Session->LogonPid = 0;
     }
@@ -553,6 +563,10 @@ NtUserCallOneParam(
             Result = (DWORD_PTR)IntCompositionDwmChrome((PVOID)Param);
             break;
 
+        case ONEPARAM_ROUTINE_DWMTHUMBNAIL:
+            Result = (DWORD_PTR)IntCompositionDwmThumbnail((PVOID)Param);
+            break;
+
         case ONEPARAM_ROUTINE_DWMGETFRAME:
         {
             /* dwm.exe pulls one frame (Z-ordered window backings) into its
@@ -835,6 +849,16 @@ NtUserCallTwoParam(
             }
             break;
         }
+        case ROS_TOUCH_GETINPUT:
+        case ROS_TOUCH_CLOSEINPUT:
+        case ROS_GESTURE_GETINFO:
+        case ROS_GESTURE_CLOSEINFO:
+        case ROS_GESTURE_DEFAULT:
+        case ROS_GESTURE_SETCONFIG:
+        case ROS_GESTURE_GETCONFIG:
+            Ret = UserTouchRoutine(Param1, Param2, Routine);
+            break;
+
         case TWOPARAM_ROUTINE_ROS_GETCALLPROCINFO:
         {
             WNDPROC_INFO ProcInfo;

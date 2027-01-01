@@ -15,6 +15,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <http.h>
+#include <wine/http.h>
 
 #include <wine/test.h>
 
@@ -4316,6 +4317,431 @@ cleanup_wsa:
     WSACleanup();
 }
 
+#define HTTP_SB_FILL 0xa5
+
+static const char http_sb_get[] =
+    "GET /small/0123456789012345678901234567890123456789012345678901234567890123456789 HTTP/1.1\r\n"
+    "Host: 127.0.0.1:59979\r\nX-One: 0123456789012345678901234567890123456789\r\n\r\n";
+
+static BOOL http_sb_open(HANDLE *Queue, HANDLE *Event)
+{
+    HTTPAPI_VERSION Version = HTTPAPI_VERSION_1;
+    WSADATA Data;
+    ULONG Result;
+
+    *Queue = NULL;
+    *Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    WSAStartup(MAKEWORD(2, 2), &Data);
+    Result = HttpInitialize(Version, HTTP_INITIALIZE_SERVER, NULL);
+    ok(Result == NO_ERROR, "HttpInitialize failed with %lu\n", Result);
+    Result = HttpCreateHttpHandle(Queue, 0);
+    ok(Result == NO_ERROR, "HttpCreateHttpHandle failed with %lu\n", Result);
+    if (Result == NO_ERROR)
+    {
+        Result = HttpAddUrl(*Queue, L"http://127.0.0.1:59979/small/", NULL);
+        ok(Result == NO_ERROR, "HttpAddUrl failed with %lu\n", Result);
+    }
+    return *Event && Result == NO_ERROR;
+}
+
+static void http_sb_close(HANDLE Queue, HANDLE Event)
+{
+    if (Queue)
+        CloseHandle(Queue);
+    if (Event)
+        CloseHandle(Event);
+    HttpTerminate(HTTP_INITIALIZE_SERVER, NULL);
+    WSACleanup();
+}
+
+/* Everything behind the size that the call was given belongs to the caller */
+static void http_sb_check_rest(const char *What, const char *Buffer, ULONG Size, ULONG Whole)
+{
+    ULONG i, Changed = 0;
+
+    for (i = Size; i < Whole; i++)
+        Changed += (BYTE)Buffer[i] != HTTP_SB_FILL;
+    ok(!Changed, "%s: %lu bytes behind the buffer were changed\n", What, Changed);
+}
+
+/* The size a request needs comes back, and only the buffer is written */
+static void test_small_buffer(void)
+{
+    char DECLSPEC_ALIGN(8) Buffer[8192];
+    HTTP_REQUEST *Request = (HTTP_REQUEST *)Buffer;
+    OVERLAPPED Overlapped = {0};
+    HTTP_KA_CLIENT Client;
+    HTTP_REQUEST_ID Id;
+    HANDLE Queue, Event;
+    ULONG Result, Needed;
+    DWORD Bytes;
+    BOOL Pending;
+
+    if (!http_sb_open(&Queue, &Event))
+    {
+        http_sb_close(Queue, Event);
+        return;
+    }
+
+    for (Pending = FALSE; Pending <= TRUE; Pending++)
+    {
+        winetest_push_context("%s", Pending ? "pending" : "queued");
+        if (!http_ka_connect(&Client, 59979))
+        {
+            ok(FALSE, "connect failed with %d\n", WSAGetLastError());
+            winetest_pop_context();
+            break;
+        }
+
+        memset(Buffer, HTTP_SB_FILL, sizeof(Buffer));
+        Needed = 0;
+        if (Pending)
+        {
+            memset(&Overlapped, 0, sizeof(Overlapped));
+            Overlapped.hEvent = Event;
+            ResetEvent(Event);
+            Result = HttpReceiveHttpRequest(Queue, HTTP_NULL_ID, 0, Request, sizeof(*Request), NULL, &Overlapped);
+            ok(Result == ERROR_IO_PENDING, "HttpReceiveHttpRequest returned %lu\n", Result);
+            ok(http_ka_send(&Client, http_sb_get), "send failed with %d\n", WSAGetLastError());
+            if (Result == ERROR_IO_PENDING)
+            {
+                if (WaitForSingleObject(Event, 10000) != WAIT_OBJECT_0)
+                {
+                    ok(FALSE, "The request did not arrive\n");
+                    CancelIoEx(Queue, &Overlapped);
+                }
+                Bytes = 0;
+                Result = GetOverlappedResult(Queue, &Overlapped, &Bytes, TRUE) ? NO_ERROR : GetLastError();
+                Needed = Bytes;
+            }
+        }
+        else
+        {
+            ok(http_ka_send(&Client, http_sb_get), "send failed with %d\n", WSAGetLastError());
+            Result = HttpReceiveHttpRequest(Queue, HTTP_NULL_ID, 0, Request, sizeof(*Request), &Needed, NULL);
+        }
+        ok(Result == ERROR_MORE_DATA, "The small buffer gave %lu\n", Result);
+        ok(Needed > sizeof(*Request) && Needed < sizeof(Buffer), "The request needs %lu bytes\n", Needed);
+        http_sb_check_rest("small", Buffer, sizeof(*Request), sizeof(Buffer));
+
+        Id = Request->s.RequestId;
+        if (Result == ERROR_MORE_DATA && Needed > sizeof(*Request) && Needed < sizeof(Buffer))
+        {
+            memset(Buffer, HTTP_SB_FILL, sizeof(Buffer));
+            Bytes = 0;
+            Result = HttpReceiveHttpRequest(Queue, Id, 0, Request, Needed, &Bytes, NULL);
+            ok(Result == NO_ERROR, "The buffer of the size it asked for gave %lu\n", Result);
+            ok(Bytes == Needed, "%lu bytes instead of %lu\n", Bytes, Needed);
+            http_sb_check_rest("exact", Buffer, Needed, sizeof(Buffer));
+            if (Result == NO_ERROR)
+            {
+                ok(Request->s.RequestId == Id, "Another request\n");
+                ok(Request->s.Headers.UnknownHeaderCount == 1, "%u unknown headers\n", Request->s.Headers.UnknownHeaderCount);
+                ok(http_ka_respond(Queue, Id, 0, "body") == NO_ERROR, "The response failed\n");
+            }
+        }
+        closesocket(Client.Socket);
+        winetest_pop_context();
+    }
+    http_sb_close(Queue, Event);
+}
+
+static DWORD http_sb_ioctl(HANDLE Queue, HANDLE Event, DWORD Code, void *In, DWORD InSize, void *Out, DWORD OutSize, DWORD *Bytes)
+{
+    OVERLAPPED Overlapped = {0};
+
+    *Bytes = 0;
+    ResetEvent(Event);
+    Overlapped.hEvent = Event;
+    if (DeviceIoControl(Queue, Code, In, InSize, Out, OutSize, Bytes, &Overlapped))
+        return NO_ERROR;
+    if (GetLastError() != ERROR_IO_PENDING)
+    {
+        *Bytes = (DWORD)Overlapped.InternalHigh;
+        return GetLastError();
+    }
+    return GetOverlappedResult(Queue, &Overlapped, Bytes, TRUE) ? NO_ERROR : GetLastError();
+}
+
+/* The requests of this driver, not those of Windows. A program can send them with any buffers */
+static void test_driver_buffers(void)
+{
+    static const char Text[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    char DECLSPEC_ALIGN(8) Buffer[4096], Output[4096];
+    struct http_response *Response = (struct http_response *)Buffer;
+    HTTP_REQUEST *Request = (HTTP_REQUEST *)Buffer;
+    HTTP_KA_CLIENT Client;
+    HANDLE Queue, Event;
+    HTTP_REQUEST_ID Id;
+    DWORD Result, Bytes;
+
+    if (!http_sb_open(&Queue, &Event) || !http_ka_connect(&Client, 59979))
+    {
+        ok(FALSE, "No connection, error %d\n", WSAGetLastError());
+        http_sb_close(Queue, Event);
+        return;
+    }
+    ok(http_ka_send(&Client, http_sb_get), "send failed with %d\n", WSAGetLastError());
+    Result = HttpReceiveHttpRequest(Queue, HTTP_NULL_ID, 0, Request, sizeof(Buffer), NULL, NULL);
+    ok(Result == NO_ERROR, "HttpReceiveHttpRequest returned %lu\n", Result);
+    if (Result == NO_ERROR)
+    {
+        /* The number of bytes sent before is what the caller says */
+        Id = Request->s.RequestId;
+        memset(Buffer, 0, sizeof(Buffer));
+        memset(Output, HTTP_SB_FILL, sizeof(Output));
+        Response->id = Id;
+        Response->len = sizeof(Text) - 1;
+        Response->sent = 16;
+        memcpy(Response->buffer, Text, sizeof(Text) - 1);
+        Result = http_sb_ioctl(Queue, Event, IOCTL_HTTP_SEND_RESPONSE, Response,
+                               FIELD_OFFSET(struct http_response, buffer) + sizeof(Text) - 1, Output, 1, &Bytes);
+        ok(Result == NO_ERROR, "The response gave %lu\n", Result);
+        ok(Bytes == 16 + sizeof(Text) - 1, "%lu bytes were sent\n", Bytes);
+        http_sb_check_rest("response", Output, 1, sizeof(Output));
+    }
+    closesocket(Client.Socket);
+    http_sb_close(Queue, Event);
+}
+
+/* A driver that trusts these lengths brings the system down, so this is a test of its own */
+static void test_driver_no_input(void)
+{
+    static const DWORD Codes[] = { IOCTL_HTTP_RECEIVE_REQUEST, IOCTL_HTTP_SEND_RESPONSE };
+    struct http_receive_request_params Params = {0};
+    HANDLE Queue, Event;
+    DWORD Bytes, i;
+    char Output[64];
+
+    if (http_sb_open(&Queue, &Event))
+    {
+        for (i = 0; i < ARRAYSIZE(Codes); i++)
+        {
+            ok(http_sb_ioctl(Queue, Event, Codes[i], NULL, 0, NULL, 0, &Bytes) == ERROR_INVALID_PARAMETER,
+               "%lu: no input gave %lu\n", i, GetLastError());
+            ok(http_sb_ioctl(Queue, Event, Codes[i], NULL, 256, Output, sizeof(Output), &Bytes) == ERROR_INVALID_PARAMETER,
+               "%lu: a length without input gave %lu\n", i, GetLastError());
+        }
+        Params.bits = sizeof(void *) * 8;
+        ok(http_sb_ioctl(Queue, Event, IOCTL_HTTP_RECEIVE_REQUEST, &Params, sizeof(Params), NULL, 4096, &Bytes) ==
+               ERROR_INSUFFICIENT_BUFFER, "a length without output gave %lu\n", GetLastError());
+        ok(http_sb_ioctl(Queue, Event, IOCTL_HTTP_RECEIVE_REQUEST, &Params, sizeof(Params), Output, 8, &Bytes) ==
+               ERROR_INSUFFICIENT_BUFFER, "8 bytes of output gave %lu\n", GetLastError());
+    }
+    http_sb_close(Queue, Event);
+}
+
+#define HTTP_SB_NAME "http://127.0.0.1:59979/small/fragment"
+#define HTTP_SB_DATA "0123456789"
+
+static DWORD http_sb_add_fragment(HANDLE Queue, HANDLE Event, const char *Name, void *Data, DWORD Size)
+{
+    char DECLSPEC_ALIGN(8) Buffer[128];
+    struct http_add_fragment_params *Params = (struct http_add_fragment_params *)Buffer;
+    DWORD Bytes;
+
+    Params->policy = HttpCachePolicyUserInvalidates;
+    Params->seconds = 0;
+    strcpy(Params->name, Name);
+    return http_sb_ioctl(Queue, Event, IOCTL_HTTP_ADD_FRAGMENT, Params,
+                         FIELD_OFFSET(struct http_add_fragment_params, name) + strlen(Name) + 1, Data, Size, &Bytes);
+}
+
+static DWORD http_sb_read_fragment(HANDLE Queue, HANDLE Event, const char *Name, ULONGLONG Offset, ULONGLONG Length,
+                                   void *Data, DWORD Size, DWORD *Bytes)
+{
+    char DECLSPEC_ALIGN(8) Buffer[128];
+    struct http_read_fragment_params *Params = (struct http_read_fragment_params *)Buffer;
+
+    Params->offset = Offset;
+    Params->length = Length;
+    strcpy(Params->name, Name);
+    return http_sb_ioctl(Queue, Event, IOCTL_HTTP_READ_FRAGMENT, Params,
+                         FIELD_OFFSET(struct http_read_fragment_params, name) + strlen(Name) + 1, Data, Size, Bytes);
+}
+
+/* A driver that trusts these lengths brings the system down, so this is a test of its own */
+static void test_driver_fragments(void)
+{
+    static const DWORD Codes[] = { IOCTL_HTTP_ADD_FRAGMENT, IOCTL_HTTP_READ_FRAGMENT };
+    HANDLE Queue, Event;
+    DWORD Result, Bytes, i;
+    char Output[64];
+
+    if (http_sb_open(&Queue, &Event))
+    {
+        for (i = 0; i < ARRAYSIZE(Codes); i++)
+        {
+            Result = http_sb_ioctl(Queue, Event, Codes[i], NULL, 0, NULL, 0, &Bytes);
+            ok(Result == ERROR_INVALID_PARAMETER, "%lu: no input gave %lu\n", i, Result);
+            Result = http_sb_ioctl(Queue, Event, Codes[i], NULL, 256, NULL, 0, &Bytes);
+            ok(Result == ERROR_INVALID_PARAMETER, "%lu: a length without input gave %lu\n", i, Result);
+            Result = http_sb_ioctl(Queue, Event, Codes[i], NULL, 256, Output, sizeof(Output), &Bytes);
+            ok(Result == ERROR_INVALID_PARAMETER, "%lu: only an output buffer gave %lu\n", i, Result);
+        }
+
+        Result = http_sb_add_fragment(Queue, Event, HTTP_SB_NAME, NULL, 16);
+        ok(Result == ERROR_INVALID_PARAMETER, "a length without data gave %lu\n", Result);
+        Result = http_sb_read_fragment(Queue, Event, HTTP_SB_NAME, 0, HTTP_BYTE_RANGE_TO_EOF, Output, sizeof(Output), &Bytes);
+        ok(Result == ERROR_FILE_NOT_FOUND, "the refused fragment gave %lu\n", Result);
+
+        /* No data and no length is an empty fragment */
+        Result = http_sb_add_fragment(Queue, Event, HTTP_SB_NAME, NULL, 0);
+        ok(Result == NO_ERROR, "an empty fragment gave %lu\n", Result);
+        Result = http_sb_read_fragment(Queue, Event, HTTP_SB_NAME, 0, HTTP_BYTE_RANGE_TO_EOF, NULL, 0, &Bytes);
+        ok(Result == NO_ERROR && !Bytes, "reading it gave %lu, %lu bytes\n", Result, Bytes);
+        Result = http_sb_read_fragment(Queue, Event, HTTP_SB_NAME, 0, HTTP_BYTE_RANGE_TO_EOF, NULL, 16, &Bytes);
+        ok(Result == ERROR_INVALID_PARAMETER, "a length without output gave %lu\n", Result);
+    }
+    http_sb_close(Queue, Event);
+}
+
+/* Lengths and offsets inside the structures, and structures that end too early */
+static void test_driver_lengths(void)
+{
+    static const struct
+    {
+        DWORD Code;
+        DWORD NameOffset;
+    } Names[] =
+    {
+        { IOCTL_HTTP_ADD_URL, FIELD_OFFSET(struct http_add_url_params, url) },
+        { IOCTL_HTTP_REMOVE_URL, 0 },
+        { IOCTL_HTTP_ADD_FRAGMENT, FIELD_OFFSET(struct http_add_fragment_params, name) },
+        { IOCTL_HTTP_READ_FRAGMENT, FIELD_OFFSET(struct http_read_fragment_params, name) },
+        { IOCTL_HTTP_FLUSH_FRAGMENTS, FIELD_OFFSET(struct http_flush_fragments_params, name) },
+        { IOCTL_HTTP_FIND_URL_GROUP, 0 },
+    };
+    static const struct
+    {
+        DWORD Code;
+        DWORD Size;
+    } Sizes[] =
+    {
+        { IOCTL_HTTP_RECEIVE_REQUEST, sizeof(struct http_receive_request_params) },
+        { IOCTL_HTTP_SEND_RESPONSE, FIELD_OFFSET(struct http_response, buffer) },
+        { IOCTL_HTTP_RECEIVE_BODY, sizeof(struct http_receive_body_params) },
+        { IOCTL_HTTP_SET_QUEUE_PROPERTY, sizeof(struct http_queue_property) },
+        { IOCTL_HTTP_QUERY_QUEUE_PROPERTY, sizeof(ULONG) },
+        { IOCTL_HTTP_SET_URL_CONFIG, sizeof(struct http_url_config_params) },
+        { IOCTL_HTTP_CANCEL_REQUEST, sizeof(HTTP_REQUEST_ID) },
+        { IOCTL_HTTP_WAIT_DISCONNECT, sizeof(HTTP_CONNECTION_ID) },
+        { IOCTL_HTTP_CHECK_REQUEST, sizeof(HTTP_REQUEST_ID) },
+        { IOCTL_HTTP_RECEIVE_CERTIFICATE, sizeof(HTTP_CONNECTION_ID) },
+    };
+    static const struct
+    {
+        int Length;
+        DWORD Result;
+    } Responses[] =
+    {
+        { 16, ERROR_CONNECTION_INVALID },
+        { 17, ERROR_INVALID_PARAMETER },
+        { 0x7fffffff, ERROR_INVALID_PARAMETER },
+        { -1, ERROR_INVALID_PARAMETER },
+        { (int)0x80000000, ERROR_INVALID_PARAMETER },
+    };
+    static const struct
+    {
+        ULONGLONG Offset;
+        ULONGLONG Length;
+        DWORD Result;
+        const char *Data;
+    } Ranges[] =
+    {
+        { 0, HTTP_BYTE_RANGE_TO_EOF, NO_ERROR, HTTP_SB_DATA },
+        { 3, 4, NO_ERROR, "3456" },
+        { 10, HTTP_BYTE_RANGE_TO_EOF, NO_ERROR, "" },
+        { 10, 0, NO_ERROR, "" },
+        { 0, 11, ERROR_INVALID_PARAMETER },
+        { 5, 6, ERROR_INVALID_PARAMETER },
+        { 11, 0, ERROR_INVALID_PARAMETER },
+        { 11, HTTP_BYTE_RANGE_TO_EOF, ERROR_INVALID_PARAMETER },
+        { 5, ~(ULONGLONG)0 - 1, ERROR_INVALID_PARAMETER },
+        { ~(ULONGLONG)0, 2, ERROR_INVALID_PARAMETER },
+        { (ULONGLONG)1 << 32, 1, ERROR_INVALID_PARAMETER },
+        { 0, ((ULONGLONG)1 << 32) + 1, ERROR_INVALID_PARAMETER },
+    };
+    char DECLSPEC_ALIGN(8) Buffer[256], Output[64];
+    struct http_response *Response = (struct http_response *)Buffer;
+    HANDLE Queue, Event;
+    DWORD Result, Bytes, i;
+
+    if (!http_sb_open(&Queue, &Event))
+    {
+        http_sb_close(Queue, Event);
+        return;
+    }
+
+    for (i = 0; i < ARRAYSIZE(Names); i++)
+    {
+        winetest_push_context("name %lu", i);
+        memset(Buffer, 0, sizeof(Buffer));
+        Result = http_sb_ioctl(Queue, Event, Names[i].Code, NULL, 0, Output, sizeof(Output), &Bytes);
+        ok(Result == ERROR_INVALID_PARAMETER, "no input gave %lu\n", Result);
+        Result = http_sb_ioctl(Queue, Event, Names[i].Code, Buffer, Names[i].NameOffset, Output, sizeof(Output), &Bytes);
+        ok(Result == ERROR_INVALID_PARAMETER, "no name gave %lu\n", Result);
+        /* The byte behind the input ends the name, but it does not belong to the input */
+        strcpy(Buffer + Names[i].NameOffset, HTTP_SB_NAME);
+        Result = http_sb_ioctl(Queue, Event, Names[i].Code, Buffer, Names[i].NameOffset + sizeof(HTTP_SB_NAME) - 1,
+                               Output, sizeof(Output), &Bytes);
+        ok(Result == ERROR_INVALID_PARAMETER, "a name without an end gave %lu\n", Result);
+        winetest_pop_context();
+    }
+
+    memset(Buffer, 0, sizeof(Buffer));
+    for (i = 0; i < ARRAYSIZE(Sizes); i++)
+    {
+        winetest_push_context("size %lu", i);
+        Result = http_sb_ioctl(Queue, Event, Sizes[i].Code, NULL, 0, Output, sizeof(Output), &Bytes);
+        ok(Result == ERROR_INVALID_PARAMETER, "no input gave %lu\n", Result);
+        Result = http_sb_ioctl(Queue, Event, Sizes[i].Code, Buffer, Sizes[i].Size - 1, Output, sizeof(Output), &Bytes);
+        ok(Result == ERROR_INVALID_PARAMETER, "a short structure gave %lu\n", Result);
+        winetest_pop_context();
+    }
+
+    Result = http_sb_ioctl(Queue, Event, IOCTL_HTTP_QUERY_QUEUE_PROPERTY, Buffer, sizeof(ULONG),
+                           Output, sizeof(ULONG) - 1, &Bytes);
+    ok(Result == ERROR_INVALID_PARAMETER, "a short property gave %lu\n", Result);
+    strcpy(Buffer, HTTP_SB_NAME);
+    Result = http_sb_ioctl(Queue, Event, IOCTL_HTTP_FIND_URL_GROUP, Buffer, sizeof(HTTP_SB_NAME),
+                           Output, sizeof(HTTP_URL_GROUP_ID) - 1, &Bytes);
+    ok(Result == ERROR_INVALID_PARAMETER, "a short group gave %lu\n", Result);
+
+    memset(Buffer, 0, sizeof(Buffer));
+    Response->id = ((ULONGLONG)1 << 62) + 1;
+    for (i = 0; i < ARRAYSIZE(Responses); i++)
+    {
+        Response->len = Responses[i].Length;
+        Result = http_sb_ioctl(Queue, Event, IOCTL_HTTP_SEND_RESPONSE, Response,
+                               FIELD_OFFSET(struct http_response, buffer) + 16, NULL, 0, &Bytes);
+        ok(Result == Responses[i].Result, "a response of %d bytes gave %lu\n", Responses[i].Length, Result);
+    }
+
+    Result = http_sb_add_fragment(Queue, Event, HTTP_SB_NAME, (void *)HTTP_SB_DATA, sizeof(HTTP_SB_DATA) - 1);
+    ok(Result == NO_ERROR, "the fragment gave %lu\n", Result);
+    for (i = 0; i < ARRAYSIZE(Ranges); i++)
+    {
+        winetest_push_context("range %lu", i);
+        memset(Output, HTTP_SB_FILL, sizeof(Output));
+        Result = http_sb_read_fragment(Queue, Event, HTTP_SB_NAME, Ranges[i].Offset, Ranges[i].Length,
+                                       Output, sizeof(Output), &Bytes);
+        ok(Result == Ranges[i].Result, "got %lu\n", Result);
+        if (Ranges[i].Data)
+            ok(Bytes == strlen(Ranges[i].Data) && !memcmp(Output, Ranges[i].Data, Bytes), "got %lu bytes\n", Bytes);
+        http_sb_check_rest("range", Output, Ranges[i].Data ? strlen(Ranges[i].Data) : 0, sizeof(Output));
+        winetest_pop_context();
+    }
+
+    /* The size it needs comes back, and only the buffer may be written */
+    memset(Output, HTTP_SB_FILL, sizeof(Output));
+    Result = http_sb_read_fragment(Queue, Event, HTTP_SB_NAME, 0, HTTP_BYTE_RANGE_TO_EOF, Output, 4, &Bytes);
+    ok(Result == ERROR_MORE_DATA, "4 bytes of output gave %lu\n", Result);
+    ok(Bytes == sizeof(HTTP_SB_DATA) - 1, "%lu bytes are needed\n", Bytes);
+    http_sb_check_rest("fragment", Output, 4, sizeof(Output));
+    http_sb_close(Queue, Event);
+}
+
 START_TEST(httpapi)
 {
     test_initialize();
@@ -4356,4 +4782,29 @@ START_TEST(limits)
 START_TEST(connlimit)
 {
     test_limits(TRUE);
+}
+
+START_TEST(smallbuffer)
+{
+    test_small_buffer();
+}
+
+START_TEST(driverbuffers)
+{
+    test_driver_buffers();
+}
+
+START_TEST(driverfragments)
+{
+    test_driver_fragments();
+}
+
+START_TEST(driverlengths)
+{
+    test_driver_lengths();
+}
+
+START_TEST(drivernoinput)
+{
+    test_driver_no_input();
 }

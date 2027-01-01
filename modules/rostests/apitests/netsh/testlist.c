@@ -2,12 +2,14 @@
 #include <apitest.h>
 
 extern void func_commandline(void);
+extern void func_http(void);
 extern void func_interface(void);
 extern void func_wlan(void);
 
 const struct test winetest_testlist[] =
 {
     { "commandline", func_commandline },
+    { "http", func_http },
     { "interface", func_interface },
     { "wlan", func_wlan },
     { 0, 0 }

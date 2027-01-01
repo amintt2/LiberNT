@@ -108,6 +108,9 @@ typedef struct {
    BOOL hasnext;  /* bug free indicator */
    int folder_resv, header_resv;
    cab_UBYTE block_resv;
+#ifdef __LIBERNT__
+   LONG file_table;
+#endif
 } MORE_ISCAB_INFO, *PMORE_ISCAB_INFO;
 
 typedef struct
@@ -564,6 +567,10 @@ static BOOL FDI_read_entries(
 
   /* get the cabinet size */
   cabsize = EndGetI32(buf+cfhead_CabinetSize);
+
+#ifdef __LIBERNT__
+  if (pmii) pmii->file_table = EndGetI32(buf+cfhead_FileOffset);
+#endif
 
   /* get the number of folders */
   num_folders = EndGetI16(buf+cfhead_NumFolders);
@@ -2244,6 +2251,11 @@ static int fdi_decomp(const struct fdi_file *fi, int savemode, fdi_decomp_state 
             linkfol = fol;
           }
         
+#ifdef __LIBERNT__
+          if (CAB(fdi)->seek(cab->cabhf, cab->mii.file_table, SEEK_SET) == -1)
+            return DECR_INPUT;
+#endif
+
           /* read files */
           for (i = 0; i < fdici.cFiles; i++) {
             if (CAB(fdi)->read(cab->cabhf, buf2, cffile_SIZEOF) != cffile_SIZEOF)
@@ -2637,6 +2649,14 @@ BOOL __cdecl FDICopy(
     linkfol = fol;
   }
 
+#ifdef __LIBERNT__
+  /* There can be a gap behind the folders, FDITruncateCabinet leaves one */
+  if (fdi->seek(cabhf, CAB(mii).file_table, SEEK_SET) == -1) {
+    set_error( fdi, FDIERROR_CORRUPT_CABINET, 0 );
+    goto bail_and_fail;
+  }
+#endif
+
   /* read files */
   for (i = 0; i < fdici.cFiles; i++) {
     if (fdi->read(cabhf, buf, cffile_SIZEOF) != cffile_SIZEOF) {
@@ -2979,6 +2999,135 @@ BOOL __cdecl FDITruncateCabinet(
 	char   *pszCabinetName,
 	USHORT  iFolderToDelete)
 {
+#ifdef __LIBERNT__
+  FDI_Int *fdi = get_fdi_ptr( hfdi );
+  cab_UBYTE header[cfhead_SIZEOF], entry[cffold_SIZEOF], *files = NULL;
+  LONG folders, table, first, cut, length = 0, in, out;
+  unsigned int count, kept = 0, folder, i;
+  MORE_ISCAB_INFO more = { 0 };
+  FDICABINETINFO info;
+  BOOL ok = FALSE;
+  INT_PTR hf;
+
+  TRACE("(hfdi == ^%p, pszCabinetName == %s, iFolderToDelete == %hu)\n",
+    hfdi, debugstr_a(pszCabinetName), iFolderToDelete);
+
+  if (!fdi) return FALSE;
+
+  if (!pszCabinetName || !fdi->write)
+  {
+    set_error( fdi, FDIERROR_NONE, ERROR_BAD_ARGUMENTS );
+    return FALSE;
+  }
+
+  hf = fdi->open(pszCabinetName, _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+  if (hf == -1)
+  {
+    set_error( fdi, FDIERROR_CABINET_NOT_FOUND, ERROR_FILE_NOT_FOUND );
+    return FALSE;
+  }
+
+  if (!FDI_read_entries(fdi, hf, &info, &more))
+  {
+    fdi->close(hf);
+    return FALSE;
+  }
+  folders = FDI_getoffset(fdi, hf);
+
+  if (iFolderToDelete >= info.cFolders)
+  {
+    set_error( fdi, FDIERROR_NONE, ERROR_BAD_ARGUMENTS );
+    goto done;
+  }
+
+  set_error( fdi, FDIERROR_CORRUPT_CABINET, 0 );
+  if (fdi->seek(hf, 0, SEEK_SET) == -1 ||
+      fdi->read(hf, header, sizeof(header)) != sizeof(header) ||
+      fdi->seek(hf, folders + iFolderToDelete * (cffold_SIZEOF + more.folder_resv), SEEK_SET) == -1 ||
+      fdi->read(hf, entry, sizeof(entry)) != sizeof(entry))
+    goto done;
+
+  /* The entries of the files are between the folders and the data */
+  first = EndGetI32(header + cfhead_FileOffset);
+  cut = EndGetI32(entry + cffold_DataOffset);
+  table = folders + info.cFolders * (cffold_SIZEOF + more.folder_resv);
+  if (first < table || cut < first || cut > info.cbCabinet) goto done;
+
+  /* Data of the folders that stay must be in front of the cut */
+  for (i = 0; i < iFolderToDelete; i++)
+  {
+    if (fdi->seek(hf, folders + i * (cffold_SIZEOF + more.folder_resv), SEEK_SET) == -1 ||
+        fdi->read(hf, entry, sizeof(entry)) != sizeof(entry) ||
+        (LONG)EndGetI32(entry + cffold_DataOffset) > cut ||
+        (LONG)EndGetI32(entry + cffold_DataOffset) < first)
+      goto done;
+    if (!i || (LONG)EndGetI32(entry + cffold_DataOffset) < length)
+      length = EndGetI32(entry + cffold_DataOffset);
+  }
+  if (!iFolderToDelete) length = cut;
+  length -= first;
+
+  if (!(files = fdi->alloc(length ? length : 1)))
+  {
+    set_error( fdi, FDIERROR_ALLOC_FAIL, ERROR_NOT_ENOUGH_MEMORY );
+    goto done;
+  }
+  if (fdi->seek(hf, first, SEEK_SET) == -1 || fdi->read(hf, files, length) != length) goto done;
+
+  for (count = in = out = 0; count < info.cFiles; count++)
+  {
+    LONG size = cffile_SIZEOF;
+
+    if (length - in < size) goto done;
+    while (in + size < length && files[in + size]) size++;
+    if (in + size == length) goto done;
+    size++;
+
+    folder = EndGetI16(files + in + cffile_FolderIndex);
+    if (folder == cffileCONTINUED_FROM_PREV || folder == cffileCONTINUED_PREV_AND_NEXT) folder = 0;
+    else if (folder == cffileCONTINUED_TO_NEXT) folder = info.cFolders - 1;
+
+    if (folder < iFolderToDelete)
+    {
+      memmove(files + out, files + in, size);
+      out += size;
+      kept++;
+    }
+    in += size;
+  }
+
+  header[cfhead_CabinetSize]     = (cab_UBYTE)cut;
+  header[cfhead_CabinetSize + 1] = (cab_UBYTE)(cut >> 8);
+  header[cfhead_CabinetSize + 2] = (cab_UBYTE)(cut >> 16);
+  header[cfhead_CabinetSize + 3] = (cab_UBYTE)(cut >> 24);
+  header[cfhead_NumFolders]      = (cab_UBYTE)iFolderToDelete;
+  header[cfhead_NumFolders + 1]  = (cab_UBYTE)(iFolderToDelete >> 8);
+  header[cfhead_NumFiles]        = (cab_UBYTE)kept;
+  header[cfhead_NumFiles + 1]    = (cab_UBYTE)(kept >> 8);
+
+  /* The place of the folders is implied, so the gap of the removed ones stays behind them */
+  set_error( fdi, FDIERROR_TARGET_FILE, ERROR_WRITE_FAULT );
+  if ((out && (fdi->seek(hf, first, SEEK_SET) == -1 || fdi->write(hf, files, out) != out)) ||
+      fdi->seek(hf, 0, SEEK_SET) == -1 ||
+      fdi->write(hf, header, sizeof(header)) != sizeof(header) ||
+      fdi->seek(hf, cut, SEEK_SET) == -1 ||
+      fdi->write(hf, header, 0) != 0)
+    goto done;
+
+  fdi->perf->erfOper = FDIERROR_NONE;
+  fdi->perf->erfType = 0;
+  fdi->perf->fError = FALSE;
+  ok = TRUE;
+
+done:
+  if (files) fdi->free(files);
+  if (more.prevname) fdi->free(more.prevname);
+  if (more.previnfo) fdi->free(more.previnfo);
+  if (more.nextname) fdi->free(more.nextname);
+  if (more.nextinfo) fdi->free(more.nextinfo);
+  fdi->close(hf);
+  return ok;
+#else
   FDI_Int *fdi = get_fdi_ptr( hfdi );
 
   FIXME("(hfdi == ^%p, pszCabinetName == %s, iFolderToDelete == %hu): stub\n",
@@ -2988,4 +3137,5 @@ BOOL __cdecl FDITruncateCabinet(
 
   SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
   return FALSE;
+#endif
 }

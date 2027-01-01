@@ -5,14 +5,11 @@
 
 add_executable(v3d42_ct1_test v3d42-ct1-test.c)
 add_test(NAME dxgkrnl.v3d42_ct1 COMMAND v3d42_ct1_test)
-add_executable(v3d42_phase_test v3d42-phase-test.c)
-add_test(NAME dxgkrnl.v3d42_phase COMMAND v3d42_phase_test)
+host_c_test(NAME dxgkrnl.v3d42_phase SOURCE v3d42-phase-test.c COMPONENT softgpu)
 add_executable(v3d42_tfu_test v3d42-tfu-test.c)
 add_test(NAME dxgkrnl.v3d42_tfu COMMAND v3d42_tfu_test)
-add_executable(v3d42_scanout_test v3d42-scanout-test.c)
-add_test(NAME dxgkrnl.v3d42_scanout COMMAND v3d42_scanout_test)
-add_executable(v3d42_vidpn_test v3d42-vidpn-test.c)
-add_test(NAME dxgkrnl.v3d42_vidpn COMMAND v3d42_vidpn_test)
+host_c_test(NAME dxgkrnl.v3d42_scanout SOURCE v3d42-scanout-test.c COMPONENT softgpu)
+host_c_test(NAME dxgkrnl.v3d42_vidpn SOURCE v3d42-vidpn-test.c COMPONENT softgpu)
 host_c_test(NAME dxgkrnl.extended_outputs SOURCE t_extended_outputs.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.many_source_modes SOURCE t_many_source_modes.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.off_desktop_mode SOURCE t_off_desktop_mode.c COMPONENT dxgkrnl)
@@ -36,6 +33,11 @@ host_c_test(NAME dxgkrnl.redirection_placement SOURCE t_redirection_placement.c 
 host_c_test(NAME dxgkrnl.surface_size SOURCE t_surface_size.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.rpi5vc4_surface_size SOURCE t_rpi5vc4_surface_size.c COMPONENT softgpu
             INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/rpi5vc4)
+host_c_test(NAME dxgkrnl.rpi5vc4_stream_copy SOURCE t_rpi5vc4_stream_copy.c COMPONENT softgpu
+            INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/rpi5vc4)
+host_c_test(NAME dxgkrnl.rpi3vc4_stream_copy SOURCE t_rpi3vc4_stream_copy.c COMPONENT softgpu
+            INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/rpi3vc4)
+host_c_test(NAME dxgkrnl.softgpu_stream_copy SOURCE t_softgpu_stream_copy.c COMPONENT softgpu)
 host_c_test(NAME dxgkrnl.window_blt_open SOURCE t_window_blt_open.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.present_user_lock SOURCE t_present_user_lock.c COMPONENT dxgkrnl)
 host_c_test(NAME dxgkrnl.desktop_settings SOURCE t_desktop_settings.c COMPONENT dxgkrnl)
@@ -180,3 +182,4 @@ host_c_test(NAME dxgkrnl.resident_placement SOURCE t_resident_placement.c COMPON
 host_c_test(NAME dxgkrnl.primary_reuse SOURCE t_primary_reuse.c COMPONENT dxgkrnl
             SOURCES ${LIBERNT_HOST_SOURCE_ROOT}/drivers/directx/dxgkrnl/present_queue_core.c)
 host_c_test(NAME dxgkrnl.hdgfx_flip SOURCE t_hdgfx_flip.c COMPONENT hdgfx)
+host_c_test(NAME dxgkrnl.hdgfx_stream_copy SOURCE t_hdgfx_stream_copy.c COMPONENT hdgfx)

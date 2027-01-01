@@ -11,6 +11,7 @@
 #include <dwmapi.h>
 #include <libernt/lnttheme.h>
 #include <libernt/colorscheme.h>
+#include <libernt/version.h>
 #include <shlobj.h>
 #include <commctrl.h>
 #include <uxtheme.h>
@@ -762,7 +763,7 @@ CheckFilesNavSelection(PFN_APPLY pApply, PCWSTR Theme, BOOL Highlight)
     if (Tree)
     {
         COLORREF Fill, Ink = CLR_INVALID;
-        LONG X, Y, Far = -1;
+        LONG X, Y, LabelLeft, LabelRight, Far = -1;
         HDC Dc;
 
         RECT Row = { 0 };
@@ -795,9 +796,12 @@ CheckFilesNavSelection(PFN_APPLY pApply, PCWSTR Theme, BOOL Highlight)
                 }
             }
         }
-        for (Y = max(Top, 0L); Y < Bottom && Top >= 0; Y++)
+        LabelLeft = MulDiv(53, GetDeviceCaps(Dc, LOGPIXELSX), 96);
+        LabelRight = MulDiv(180, GetDeviceCaps(Dc, LOGPIXELSX), 96);
+        /* The label is in the middle half of the row. Above and below the plate the row shows the list behind it */
+        for (Y = max(Top + (Bottom - Top) / 4, 0L); Y < Bottom - (Bottom - Top) / 4 && Top >= 0; Y++)
         {
-            for (X = 40; X < 180; X++)
+            for (X = LabelLeft; X < LabelRight; X++)
             {
                 COLORREF Pixel = GetPixel(Dc, X, Y);
 
@@ -809,6 +813,8 @@ CheckFilesNavSelection(PFN_APPLY pApply, PCWSTR Theme, BOOL Highlight)
             }
         }
         ReleaseDC(Tree, Dc);
+        ok(Fill != CLR_INVALID && Ink != CLR_INVALID && Far > 0,
+           "Under %ls no label ink was found in the selected row, fill 0x%06lx, ink 0x%06lx\n", Theme, Fill, Ink);
         if (Highlight)
         {
             ok(Fill == Colors.Accent,
@@ -906,7 +912,7 @@ START_TEST(FilesNavigation)
     HWINEVENTHOOK Hook, Focus = NULL;
     HWND Window = NULL, Host, Tree = NULL;
     MSG Message;
-    UINT Expected = 1 + 6 + 1 + 2, Count;
+    UINT Expected = 1 + 6 + 1 + 3, Count;
     HDC Dc;
     COLORREF Bar;
 
@@ -953,8 +959,8 @@ START_TEST(FilesNavigation)
     ok(SendMessageW(Tree, TVM_GETITEMHEIGHT, 0, 0) == 36, "Navigation items are %ld pixels apart instead of 34 plus 2\n",
        (LONG)SendMessageW(Tree, TVM_GETITEMHEIGHT, 0, 0));
     Count = (UINT)SendMessageW(Tree, TVM_GETCOUNT, 0, 0);
-    ok(Count == Expected, "The navigation lists %u items instead of Home, 6 pinned folders, This PC, %u drives, Network and "
-       "Recycle Bin\n", Count, Expected - 10);
+    ok(Count == Expected, "The navigation lists %u items instead of Home, 6 pinned folders, This PC, %u drives, Network, "
+       "Applications and Recycle Bin\n", Count, Expected - 11);
     ok(!(GetWindowLongW(Tree, GWL_STYLE) & (TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT)),
        "The navigation still shows tree expanders or lines\n");
     RedrawWindow(Tree, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
@@ -1565,9 +1571,9 @@ START_TEST(FilesGlassText)
     wsprintfW(Folder, L"%slntglass", Temp);
     CreateDirectoryW(Folder, NULL);
     CheckNavigationGlassText(L"Oxygen Light", NULL, Folder);
-    CheckNavigationGlassText(L"LiberNT", L"Light", Folder);
+    CheckNavigationGlassText(LIBERNT_BRAND_NAME_W, L"Light", Folder);
     UnhookWinEvent(Focus);
-    ChooseSetting(L"Theme", L"LiberNT");
+    ChooseSetting(L"Theme", LIBERNT_BRAND_NAME_W);
     ChooseSetting(L"Theme mode", HadLight && Light ? L"Light" : L"Dark");
     RemoveDirectoryW(Folder);
 }

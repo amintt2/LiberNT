@@ -60,7 +60,26 @@ typedef struct _RpcQualityOfService
     RPC_SECURITY_QOS_V2_W *qos;
 } RpcQualityOfService;
 
+/* The security context of a client. A connection keeps the one it was opened under. */
+typedef struct _RpcIdentity
+{
+  BOOL known;
+  LUID AuthenticationId;
+  LUID ModifiedId;
+  TOKEN_TYPE TokenType;
+  SECURITY_IMPERSONATION_LEVEL ImpersonationLevel;
+} RpcIdentity;
+
 struct connection_ops;
+
+#ifdef __LIBERNT__
+/* a context that the server has accepted, requests name it by its ID */
+typedef struct _RpcContext
+{
+  USHORT Id;
+  RPC_SYNTAX_IDENTIFIER Interface;
+} RpcContext;
+#endif
 
 typedef struct _RpcConnection
 {
@@ -85,6 +104,7 @@ typedef struct _RpcConnection
   LPWSTR CookieAuth;
 
   /* client-only */
+  RpcIdentity identity;
   struct list conn_pool_entry;
   ULONG assoc_group_id; /* association group returned during binding */
   RPC_ASYNC_STATE *async_state;
@@ -99,10 +119,20 @@ typedef struct _RpcConnection
   /* server-only */
   /* The active interface bound to server. */
   RPC_SYNTAX_IDENTIFIER ActiveInterface;
+#ifdef __LIBERNT__
+  BOOL RequestTooLarge; /* the request just received, its data is gone */
+  BOOL LoginComplete; /* until then no packet is checked with the context, and no call runs */
+  RpcContext *Contexts; /* set once by the bind, before the count */
+  LONG ContextCount;
+#endif
   USHORT NextCallId;
   struct list protseq_entry;
   struct _RpcServerProtseq *protseq;
   struct _RpcBinding *server_binding;
+#ifdef __LIBERNT__
+  BOOL read_closed; /* this server stopped reading, the client may still be there */
+  BOOL client_gone; /* guarded by the lock of the notifications */
+#endif
 } RpcConnection;
 
 struct connection_ops {
@@ -128,6 +158,10 @@ struct connection_ops {
   RPC_STATUS (*revert_to_self)(RpcConnection *conn);
   RPC_STATUS (*inquire_auth_client)(RpcConnection *, RPC_AUTHZ_HANDLE *, RPC_WSTR *, ULONG *, ULONG *, ULONG *, ULONG);
   RPC_STATUS (*inquire_client_pid)(RpcConnection *conn, ULONG *pid);
+  BOOL (*is_connected)(RpcConnection *conn); /* only for transports whose idle connections can linger */
+#ifdef __LIBERNT__
+  RPC_STATUS (*inquire_server_pid)(RpcConnection *conn, ULONG *pid);
+#endif
 };
 
 /* don't know what MS's structure looks like */
@@ -150,9 +184,20 @@ typedef struct _RpcBinding
   RpcAuthInfo *AuthInfo;
   RpcQualityOfService *QOS;
   LPWSTR CookieAuth;
+  RpcIdentity identity; /* protected by Assoc->cs, taken from the first call */
 #ifdef __LIBERNT__
   unsigned int ComTimeout;
   ULONG_PTR Options[RPC_C_OPT_MAX_OPTIONS];
+  ULONG ServerPid; /* the process that must be the server, 0 for any */
+  /* A fast handle comes from RpcBindingCreate and makes calls only between RpcBindingBind and RpcBindingUnbind. */
+  BOOL fast;
+  BOOL bound;
+  BOOL endpoint_resolved; /* the endpoint mapper gave the endpoint, so the next bind asks it again */
+  /* Every call that a server dispatches has its own binding, which tells it from the other calls of the client. */
+  BOOL call;
+  BOOL call_ended; /* guarded by the lock of the notifications */
+  const RPC_SYNTAX_IDENTIFIER *Interface; /* of the call, belongs to FromConn: a connection can have several */
+  RPC_ASYNC_STATE *call_async; /* set before the manager routine of an asynchronous call runs, freed with the binding */
 #endif
 } RpcBinding;
 
@@ -167,12 +212,19 @@ BOOL RpcAuthInfo_IsEqual(const RpcAuthInfo *AuthInfo1, const RpcAuthInfo *AuthIn
 ULONG RpcQualityOfService_AddRef(RpcQualityOfService *qos);
 ULONG RpcQualityOfService_Release(RpcQualityOfService *qos);
 BOOL RpcQualityOfService_IsEqual(const RpcQualityOfService *qos1, const RpcQualityOfService *qos2);
+void RpcIdentity_Get(RpcIdentity *identity);
+BOOL RpcIdentity_IsEqual(const RpcIdentity *identity1, const RpcIdentity *identity2);
 
 RPC_STATUS RPCRT4_CreateConnection(RpcConnection** Connection, BOOL server, LPCSTR Protseq,
     LPCSTR NetworkAddr, LPCSTR Endpoint, LPCWSTR NetworkOptions, RpcAuthInfo* AuthInfo,
     RpcQualityOfService *QOS, LPCWSTR CookieAuth);
 RpcConnection *RPCRT4_GrabConnection( RpcConnection *conn );
 void RPCRT4_ReleaseConnection(RpcConnection* Connection);
+#ifdef __LIBERNT__
+RPC_STATUS RPCRT4_InqConnectionAddress(RpcConnection *connection, BOOL remote, void *buffer, ULONG *size, ULONG *format);
+void RPCRT4_NotifyClientDisconnect(RpcConnection *connection);
+void RPCRT4_EndCallNotifications(RpcBinding *binding);
+#endif
 RPC_STATUS RPCRT4_OpenClientConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_CloseConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_IsServerListening(const char *protseq, const char *endpoint);
@@ -180,6 +232,9 @@ RPC_STATUS RPCRT4_IsServerListening(const char *protseq, const char *endpoint);
 RPC_STATUS RPCRT4_ResolveBinding(RpcBinding* Binding, LPCSTR Endpoint);
 RPC_STATUS RPCRT4_SetBindingObject(RpcBinding* Binding, const UUID* ObjectUuid);
 RPC_STATUS RPCRT4_MakeBinding(RpcBinding** Binding, RpcConnection* Connection);
+#ifdef __LIBERNT__
+RPC_STATUS RPCRT4_MakeCallBinding(RpcBinding **binding, RpcConnection *connection);
+#endif
 void       RPCRT4_AddRefBinding(RpcBinding* Binding);
 RPC_STATUS RPCRT4_ReleaseBinding(RpcBinding* Binding);
 RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
@@ -273,6 +328,10 @@ RPC_STATUS RpcTransport_ParseTopOfTower(const unsigned char *tower_data, size_t 
 void RPCRT4_SetThreadCurrentConnection(RpcConnection *Connection);
 void RPCRT4_SetThreadCurrentCallHandle(RpcBinding *Binding);
 RpcBinding *RPCRT4_GetThreadCurrentCallHandle(void);
+#ifdef __LIBERNT__
+void RPCRT4_SetThreadCurrentInterface(const RPC_SYNTAX_IDENTIFIER *Interface);
+const RPC_SYNTAX_IDENTIFIER *RPCRT4_GetThreadCurrentInterface(void);
+#endif
 #ifdef __LIBERNT__
 BOOL RPCRT4_IsClientLocal(RpcConnection *Connection);
 void RPCRT4_PushThreadContextHandle(NDR_SCONTEXT SContext, BOOL locked);

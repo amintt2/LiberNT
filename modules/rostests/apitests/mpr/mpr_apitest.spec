@@ -2,3 +2,7 @@
 @ stdcall NPOpenEnum(long long long ptr ptr)
 @ stdcall NPEnumResource(ptr ptr ptr ptr)
 @ stdcall NPCloseEnum(ptr)
+@ stdcall NPAddConnection3(ptr ptr wstr wstr long)
+@ stdcall NPAddConnection4(ptr ptr ptr long long ptr long)
+@ stdcall NPGetConnectionPerformance(wstr ptr)
+@ stdcall NPGetResourceParent(ptr ptr ptr)

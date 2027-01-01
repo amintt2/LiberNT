@@ -396,20 +396,47 @@ typedef struct _D3D11_LIBRARY_DESC {
   UINT FunctionCount;
 } D3D11_LIBRARY_DESC;
 
+DEFINE_GUID(IID_ID3D11FunctionParameterReflection, 0x42757488, 0x334f, 0x47fe, 0x98, 0x2e, 0x1a, 0x65, 0xd0, 0x8c, 0xc4, 0x62);
+
+#define INTERFACE ID3D11FunctionParameterReflection
+DECLARE_INTERFACE(ID3D11FunctionParameterReflection)
+{
+    STDMETHOD(GetDesc)(THIS_ D3D11_PARAMETER_DESC *desc) PURE;
+};
+#undef INTERFACE
+
+DEFINE_GUID(IID_ID3D11FunctionReflection, 0x207bcecb, 0xd683, 0x4a06, 0xa8, 0xa3, 0x9b, 0x14, 0x9b, 0x9f, 0x73, 0xa4);
+
+#define INTERFACE ID3D11FunctionReflection
+DECLARE_INTERFACE(ID3D11FunctionReflection)
+{
+    STDMETHOD(GetDesc)(THIS_ D3D11_FUNCTION_DESC *desc) PURE;
+    STDMETHOD_(struct ID3D11ShaderReflectionConstantBuffer *, GetConstantBufferByIndex)(THIS_ UINT index) PURE;
+    STDMETHOD_(struct ID3D11ShaderReflectionConstantBuffer *, GetConstantBufferByName)(THIS_ const char *name) PURE;
+    STDMETHOD(GetResourceBindingDesc)(THIS_ UINT index, D3D11_SHADER_INPUT_BIND_DESC *desc) PURE;
+    STDMETHOD_(struct ID3D11ShaderReflectionVariable *, GetVariableByName)(THIS_ const char *name) PURE;
+    STDMETHOD(GetResourceBindingDescByName)(THIS_ const char *name, D3D11_SHADER_INPUT_BIND_DESC *desc) PURE;
+    STDMETHOD_(struct ID3D11FunctionParameterReflection *, GetFunctionParameter)(THIS_ INT index) PURE;
+};
+#undef INTERFACE
+
+DEFINE_GUID(IID_ID3D11LibraryReflection, 0x54384f1b, 0x5b3e, 0x4bb7, 0xae, 0x01, 0x60, 0xba, 0x30, 0x97, 0xcb, 0xb6);
+
+#define INTERFACE ID3D11LibraryReflection
+DECLARE_INTERFACE_(ID3D11LibraryReflection, IUnknown)
+{
+    /* IUnknown methods */
+    STDMETHOD(QueryInterface)(THIS_ REFIID riid, void **out) PURE;
+    STDMETHOD_(ULONG, AddRef)(THIS) PURE;
+    STDMETHOD_(ULONG, Release)(THIS) PURE;
+    /* ID3D11LibraryReflection methods */
+    STDMETHOD(GetDesc)(THIS_ D3D11_LIBRARY_DESC *desc) PURE;
+    STDMETHOD_(struct ID3D11FunctionReflection *, GetFunctionByIndex)(THIS_ INT index) PURE;
+};
+#undef INTERFACE
+
 
 typedef struct ID3D11FunctionLinkingGraphVtbl ID3D11FunctionLinkingGraphVtbl;
-
-typedef struct ID3D11FunctionParameterReflection ID3D11FunctionParameterReflection;
-
-typedef struct ID3D11FunctionParameterReflectionVtbl ID3D11FunctionParameterReflectionVtbl;
-
-typedef struct ID3D11FunctionReflection ID3D11FunctionReflection;
-
-typedef struct ID3D11FunctionReflectionVtbl ID3D11FunctionReflectionVtbl;
-
-typedef struct ID3D11LibraryReflection ID3D11LibraryReflection;
-
-typedef struct ID3D11LibraryReflectionVtbl ID3D11LibraryReflectionVtbl;
 
 typedef struct ID3D11LinkerVtbl ID3D11LinkerVtbl;
 

@@ -104,7 +104,7 @@ public:
 
         if (m_hWnd != NULL)
         {
-            HWND hwndToolbar = ::GetWindow(m_hWnd, GW_CHILD);
+            HWND hwndToolbar = ::FindWindowExW(m_hWnd, NULL, TOOLBARCLASSNAMEW, NULL);
 
             /* The task band never has a title */
             pdbi->dwMask &= ~DBIM_TITLE;
@@ -131,6 +131,13 @@ public:
             {
                 pdbi->ptIntegral.x = 0;
                 pdbi->ptIntegral.y = GET_Y_LPARAM(size);
+            }
+
+            /* These buttons are as high as the band, so they cannot limit its height */
+            if (ShellTrayInStrip(m_hWnd))
+            {
+                pdbi->ptMinSize.y = ShellScaleForDpi(40);
+                pdbi->ptIntegral.y = 1;
             }
 
             /* Ignored: pdbi->ptMaxSize.x */

@@ -20,6 +20,8 @@ list(APPEND SOURCE
     publisher.c
     queryrules.c
     querystatus.c
+    session.c
+    subscribe.c
     tagreader.c
     textwriter.c
     ${CMAKE_CURRENT_BINARY_DIR}/eventlevels.rc

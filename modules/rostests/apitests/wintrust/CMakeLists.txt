@@ -3,10 +3,12 @@ list(APPEND SOURCE
     Asn1Codecs.c
     CatalogFromHash.c
     CatalogV2.c
+    CertDialogPolicy.c
     FindCerts.c
     Internals.c
     IssuerConfidence.c
     MsiSip.c
+    PeImageFlags.c
     PowerShellSip.c
     Registration.c
     SignedCatalog.c

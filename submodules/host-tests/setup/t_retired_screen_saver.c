@@ -40,7 +40,10 @@ BOOL WINAPI SetEvent(HANDLE Event) { return TRUE; }
 BOOL WINAPI ResetEvent(HANDLE Event) { return TRUE; }
 BOOL WINAPI PostMessageW(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam) { return TRUE; }
 BOOL WINAPI SystemParametersInfoW(UINT Action, UINT Parameter, PVOID Value, UINT Flags) { return TRUE; }
-DWORD WINAPI WaitForMultipleObjects(DWORD Count, const HANDLE *Handles, BOOL All, DWORD Timeout) { return WAIT_OBJECT_0; }
+DWORD WINAPI MsgWaitForMultipleObjectsEx(DWORD Count, const HANDLE *Handles, DWORD Timeout, DWORD WakeMask, DWORD Flags)
+{
+    return WAIT_OBJECT_0;
+}
 VOID CallNotificationDlls(PWLSESSION Session, NOTIFICATION_TYPE Type) { }
 
 LONG WINAPI RegOpenCurrentUser(REGSAM Access, PHKEY Key)

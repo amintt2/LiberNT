@@ -30,6 +30,14 @@ HRESULT WINAPI D3D10CompileShader(const char *data, SIZE_T data_size, const char
             entrypoint, profile, flags, 0, shader, error_messages);
 }
 
+#ifdef __LIBERNT__
+HRESULT WINAPI D3D10PreprocessShader(const char *data, SIZE_T data_size, const char *filename,
+        const D3D10_SHADER_MACRO *defines, ID3D10Include *include, ID3D10Blob **shader_text, ID3D10Blob **error_messages)
+{
+    return D3DPreprocessFromMemory(data, data_size, filename, defines, include, shader_text, error_messages);
+}
+#endif
+
 HRESULT WINAPI D3D10DisassembleShader(const void *data, SIZE_T data_size,
         BOOL color_code, const char *comments, ID3D10Blob **disassembly)
 {

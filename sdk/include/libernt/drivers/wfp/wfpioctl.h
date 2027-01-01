@@ -37,6 +37,9 @@
 #define IOCTL_WFP_FILTER_ENUM_CREATE  WFP_IOCTL(20)
 #define IOCTL_WFP_FILTER_ENUM_PAGE    WFP_IOCTL(21)
 #define IOCTL_WFP_FILTER_ENUM_DESTROY WFP_IOCTL(22)
+#define IOCTL_WFP_OBJECT_GET          WFP_IOCTL(23)
+#define IOCTL_WFP_OBJECT_ENUM_CREATE  WFP_IOCTL(24)
+#define IOCTL_WFP_CONTEXT_DELETE_ID   WFP_IOCTL(25)
 
 typedef struct _WFP_IOCTL_FILTER_TEMPLATE
 {
@@ -54,6 +57,7 @@ typedef struct _WFP_IOCTL_ENUM_PAGE
 {
     ULONG Id;
     ULONG Requested;
+    ULONG Kind;
 } WFP_IOCTL_ENUM_PAGE, *PWFP_IOCTL_ENUM_PAGE;
 
 /* The three terminated strings precede the arbitrary, possibly odd-sized data. */
@@ -79,12 +83,6 @@ typedef struct _WFP_IOCTL_GENERAL_CONTEXT
     ULONG ProviderSize;
     ULONG DataSize;
 } WFP_IOCTL_GENERAL_CONTEXT, *PWFP_IOCTL_GENERAL_CONTEXT;
-
-typedef struct _WFP_IOCTL_OPEN
-{
-    ULONG Flags;
-    ULONG TransactionTimeout;
-} WFP_IOCTL_OPEN, *PWFP_IOCTL_OPEN;
 
 typedef struct _WFP_IOCTL_OBJECT
 {

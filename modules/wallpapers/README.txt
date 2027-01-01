@@ -1,16 +1,25 @@
 Wallpapers
 ===========
 
-The JPEG wallpapers are resampled to 1920 px wide (Lanczos) and re-encoded as
-progressive JPEG at quality 82 with metadata stripped. "Sea Bridge" ships
-additionally as a PNG because the
-experimental early splash (base/system/winlogon/splash.c) decodes the default
-wallpaper with libpng before the shell is up. See LICENSE.txt for the governing
-terms, current clearance status, and required provenance record.
+The pictures made for LiberNT (author "LiberNT" below) are 3840 x 2160 JPEG
+files. Each has a 1920 x 1080 twin of the same name in the 1080p folder, for
+slower machines; the Background page of Settings offers the one that suits the
+screen. A picture named "NAME Light" and one named "NAME Dark" form a pair:
+Settings switches between the two when the light or dark mode changes.
+
+The other JPEG wallpapers are resampled to 1920 px wide (Lanczos) and
+re-encoded as progressive JPEG at quality 82 with metadata stripped. See
+LICENSE.txt for the governing terms, current clearance status, and required
+provenance record.
 
 |-------------------------|--------------|-----------------|-------------------------|
 | Filename                | License      | Author          | Origin                  |
 |-------------------------|--------------|-----------------|-------------------------|
+| Blades.jpg              | CC0-1.0      | LiberNT         | source folder           |
+| Dunes Dark.jpg          | CC0-1.0      | LiberNT         | source folder           |
+| Dunes Light.jpg         | CC0-1.0      | LiberNT         | source folder           |
+| Veil Dark.jpg           | CC0-1.0      | LiberNT         | source folder           |
+| Veil Light.jpg          | CC0-1.0      | LiberNT         | source folder           |
 | Calm Lake.jpg           | Restricted*  | Unrecorded      | magnific.com (Freepik)  |
 | Feather Droplets.jpg    | Restricted*  | Unrecorded      | magnific.com (Freepik)  |
 | Forest Canopy.jpg       | Restricted*  | Unrecorded      | magnific.com (Freepik)  |
@@ -49,7 +58,19 @@ resampled from 7000 x 4667 to 1920 x 1280 using the same JPEG settings as the
 other wallpapers. Its size is 324,085 bytes, down from 4,742,546 bytes. Its
 provenance record is in LICENSE.txt.
 
-"Sea Bridge" is the default wallpaper. Changing it means updating
-HKCU Control Panel\Desktop\Wallpaper in image/data/hivedef.inf.
+"Veil Dark" is the default wallpaper, because the dark mode is the default.
+Changing it means updating HKCU Control Panel\Desktop\Wallpaper in
+image/data/hivedef.inf.
+
+Making the LiberNT pictures again needs Blender 5.0, ffmpeg, and Python with
+NumPy and Pillow. From a folder with "masters" and "source" side by side:
+
+    blender -b --factory-startup -P source/render.py -- voiles dark 3840 96 masters/voiles-dark.png
+    python source/finish.py voiles-dark "Veil Dark"
+
+The first command renders the scene in five columns, the second joins them and
+writes finals/NAME.jpg and finals/1080p/NAME.jpg. The scenes are voiles (Veil),
+lames (Blades, dark) and dunes (Dunes); strates, monts, soie and mer are drafts
+without a picture here.
 
 The wallpapers are included in every built image.

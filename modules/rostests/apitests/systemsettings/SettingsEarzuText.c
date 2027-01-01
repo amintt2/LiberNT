@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <libernt/version.h>
 #include "backdrop.h"
 
 static DWORD
@@ -155,7 +156,7 @@ START_TEST(SettingsEarzuText)
     {
         skip("systemsettings.exe did not start: %lu\n", GetLastError());
         SystemParametersInfoW(SPI_SETANIMATION, sizeof(Saved), &Saved, 0);
-        ChooseEarzuTextTheme(L"LiberNT");
+        ChooseEarzuTextTheme(LIBERNT_BRAND_NAME_W);
         return;
     }
     WaitForInputIdle(Info.hProcess, INFINITE);
@@ -241,5 +242,5 @@ Done:
     CloseHandle(Info.hThread);
     CloseHandle(Info.hProcess);
     SystemParametersInfoW(SPI_SETANIMATION, sizeof(Saved), &Saved, 0);
-    ok(ChooseEarzuTextTheme(L"LiberNT") == 0, "The LiberNT theme could not be chosen back\n");
+    ok(ChooseEarzuTextTheme(LIBERNT_BRAND_NAME_W) == 0, "The LiberNT theme could not be chosen back\n");
 }

@@ -24,6 +24,16 @@ ReadPreference(LPCWSTR Key, LPCWSTR Name, BOOL Fallback)
     return Data != 0;
 }
 
+static DWORD
+ReadLevel(LPCWSTR Key, LPCWSTR Name, DWORD Highest, DWORD Fallback)
+{
+    DWORD Data, Size = sizeof(Data);
+
+    if (RegGetValueW(HKEY_CURRENT_USER, Key, Name, RRF_RT_REG_DWORD, NULL, &Data, &Size) != ERROR_SUCCESS)
+        return Fallback;
+    return Data <= Highest ? Data : Fallback;
+}
+
 static VOID
 DefaultPlacement(TASKBAR_PLACEMENT *Placement)
 {
@@ -46,6 +56,9 @@ TaskbarSettings::Load()
     bSmallIcons = ReadPreference(ADVANCED_KEY, L"TaskbarSmallIcons", TRUE);
     bShowSeconds = ReadPreference(ADVANCED_KEY, L"ShowSeconds", FALSE);
     bShowDesktopButton = ReadPreference(ADVANCED_KEY, L"TaskbarSd", TRUE);
+    bCentered = ReadPreference(ADVANCED_KEY, L"TaskbarAl", TRUE);
+    GlomLevel = ReadLevel(ADVANCED_KEY, L"TaskbarGlomLevel", 2, 0);
+    SearchMode = ReadLevel(L"Software\\Microsoft\\Windows\\CurrentVersion\\Search", L"SearchboxTaskbarMode", 3, 3);
     bHideInactiveIcons = ReadPreference(EXPLORER_KEY, L"EnableAutotray", TRUE);
 
     if (RegGetValueW(HKEY_CURRENT_USER, PLACEMENT_KEY, L"Settings", RRF_RT_REG_BINARY, NULL, &Placement, &Size) !=
@@ -55,6 +68,9 @@ TaskbarSettings::Load()
         DefaultPlacement(&Placement);
     }
     sr = Placement;
+    Size = sizeof(PlacementDpi);
+    if (RegGetValueW(HKEY_CURRENT_USER, PLACEMENT_KEY, L"Dpi", RRF_RT_REG_DWORD, NULL, &PlacementDpi, &Size) != ERROR_SUCCESS)
+        PlacementDpi = 0;
     return TRUE;
 }
 
@@ -63,5 +79,10 @@ TaskbarSettings::Save()
 {
     sr.cbSize = sizeof(sr);
     ASSERT(sr.Position <= ABE_BOTTOM);
+    if (PlacementDpi &&
+        RegSetKeyValueW(HKEY_CURRENT_USER, PLACEMENT_KEY, L"Dpi", REG_DWORD, &PlacementDpi, sizeof(PlacementDpi)) != ERROR_SUCCESS)
+    {
+        return FALSE;
+    }
     return RegSetKeyValueW(HKEY_CURRENT_USER, PLACEMENT_KEY, L"Settings", REG_BINARY, &sr, sizeof(sr)) == ERROR_SUCCESS;
 }

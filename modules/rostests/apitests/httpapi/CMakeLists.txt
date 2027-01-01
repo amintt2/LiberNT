@@ -1,5 +1,9 @@
 
 list(APPEND SOURCE
+    RequestInfo.c
+    ServiceConfig.c
+    NamedQueue.c
+    FragmentCache.c
     httpapi.c)
 
 list(APPEND PCH_SKIP_SOURCE

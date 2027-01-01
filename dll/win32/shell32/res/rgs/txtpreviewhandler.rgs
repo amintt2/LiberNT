@@ -1,5 +1,12 @@
 HKCR
 {
+    NoRemove AppID
+    {
+        {6d2b5079-2f0b-48dd-ab7f-97cec514d30b} = s 'Preview Handler Surrogate Host'
+        {
+            val DllSurrogate = s ''
+        }
+    }
     NoRemove CLSID
     {
         ForceRemove {1531d583-8375-4d3f-b5fb-d23bbd169f22} = s 'Windows TXT Previewer'

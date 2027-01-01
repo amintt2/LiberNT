@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT API tests
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Test the rotating mark of the DirectX Diagnostic Tool's Direct3D tests
+ * PURPOSE:     Test the rotating shape of the DirectX Diagnostic Tool's Direct3D tests
  * COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
  */
 
@@ -15,10 +15,9 @@
 #define VIEW_HEIGHT 180
 #define FRAME_STEP_MS 80
 #define FRAME_LAST_MS 12000
-#define MARK_BLUE 0xff0161b6
+#define MARK_GREEN 0xff2f9e6e
 #define MARK_WIDTH 407.0
-#define MARK_HEIGHT 356.0
-#define MARK_STROKE 88.0
+#define MARK_HEIGHT 352.48
 
 static DWORD Painted[VIEW_HEIGHT][VIEW_WIDTH];
 static FLOAT PaintedRhw[VIEW_HEIGHT][VIEW_WIDTH];
@@ -123,9 +122,7 @@ static VOID TestDrawOrder(VOID)
 
 static VOID TestFacingTheViewer(VOID)
 {
-    LONG Left = VIEW_WIDTH, Right = -1, Top = VIEW_HEIGHT, Bottom = -1, Row, x, y;
-    LONG Runs[4][2];
-    UINT RunCount = 0;
+    LONG Left = VIEW_WIDTH, Right = -1, Top = VIEW_HEIGHT, Bottom = -1, TopCount = 0, MiddleCount = 0, x, y;
     double Width, Height;
 
     if (!Render(0))
@@ -134,7 +131,7 @@ static VOID TestFacingTheViewer(VOID)
     {
         for (x = 0; x < VIEW_WIDTH; ++x)
         {
-            if (Painted[y][x] != MARK_BLUE)
+            if (Painted[y][x] != MARK_GREEN)
                 continue;
             Left = min(Left, x);
             Right = max(Right, x);
@@ -149,39 +146,28 @@ static VOID TestFacingTheViewer(VOID)
     Width = Right - Left + 1;
     Height = Bottom - Top + 1;
     ok(fabs(Height / Width - MARK_HEIGHT / MARK_WIDTH) < 0.02, "Mark is %.0f x %.0f pixels\n", Width, Height);
-    ok(Painted[VIEW_HEIGHT / 2][VIEW_WIDTH / 2] == 0, "The middle of the mark is drawn: 0x%08lx\n", Painted[VIEW_HEIGHT / 2][VIEW_WIDTH / 2]);
-
-    Row = (Top + Bottom) / 2;
-    for (x = Left; x <= Right && RunCount < ARRAYSIZE(Runs); ++x)
+    for (x = Left; x <= Right; ++x)
     {
-        if (Painted[Row][x] != MARK_BLUE || (x > Left && Painted[Row][x - 1] == MARK_BLUE))
-            continue;
-        Runs[RunCount][0] = x;
-        while (x <= Right && Painted[Row][x] == MARK_BLUE)
-            ++x;
-        Runs[RunCount++][1] = x - 1;
+        if (Painted[Top + 1][x] == MARK_GREEN)
+            ++TopCount;
+        if (Painted[(Top + Bottom) / 2][x] == MARK_GREEN)
+            ++MiddleCount;
     }
-    ok(RunCount == 2, "%u strokes cross the middle row\n", RunCount);
-    if (RunCount != 2)
-        return;
-    ok(fabs((Runs[0][1] - Runs[0][0] + 1) - Width * MARK_STROKE / MARK_WIDTH) <= 1.5,
-       "Left stroke is %ld pixels of %.0f\n", Runs[0][1] - Runs[0][0] + 1, Width);
-    ok(fabs((Runs[1][1] - Runs[1][0] + 1) - Width * MARK_STROKE / MARK_WIDTH) <= 1.5,
-       "Right stroke is %ld pixels of %.0f\n", Runs[1][1] - Runs[1][0] + 1, Width);
-    ok(Runs[0][0] == Left && Runs[1][1] == Right, "Strokes span %ld-%ld, mark %ld-%ld\n", Runs[0][0], Runs[1][1], Left, Right);
+    ok(MiddleCount >= Width - 2, "The middle row has %ld of %.0f pixels\n", MiddleCount, Width);
+    ok(fabs(TopCount - Width / 2) <= 3, "The top row has %ld of %.0f pixels\n", TopCount, Width);
 }
 
 static VOID TestClipSpace(VOID)
 {
     static const D3DTEST_VERTEX Input[] =
     {
-        { 0.0f, 0.0f, 0.25f, 1.0f, MARK_BLUE },
+        { 0.0f, 0.0f, 0.25f, 1.0f, MARK_GREEN },
         { VIEW_WIDTH, VIEW_HEIGHT, 0.75f, 1.0f, 0x80ff0000 },
         { VIEW_WIDTH / 2.0f, VIEW_HEIGHT / 4.0f, 0.5f, 1.0f, 0xff00ff00 },
     };
     static const FLOAT Expected[ARRAYSIZE(Input)][8] =
     {
-        { -1.0f, 1.0f, 0.25f, 1.0f, 1.0f / 255.0f, 97.0f / 255.0f, 182.0f / 255.0f, 1.0f },
+        { -1.0f, 1.0f, 0.25f, 1.0f, 47.0f / 255.0f, 158.0f / 255.0f, 110.0f / 255.0f, 1.0f },
         { 1.0f, -1.0f, 0.75f, 1.0f, 1.0f, 0.0f, 0.0f, 128.0f / 255.0f },
         { 0.0f, 0.5f, 0.5f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f },
     };

@@ -799,7 +799,11 @@ BOOL WINAPI GetNamedPipeClientComputerNameA( HANDLE pipe, LPSTR name, ULONG size
  */
 DWORD WINAPI timeGetTime(void)
 {
+#ifdef __LIBERNT__
+    return (DWORD)(KiReadSystemTime(&SharedUserData->InterruptTime).QuadPart / 10000);
+#else
     return GetTickCount();
+#endif
 }
 
 /******************************************************************************

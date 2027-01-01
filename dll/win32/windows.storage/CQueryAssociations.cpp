@@ -95,7 +95,7 @@ EXTERN_C HRESULT SHELL32_AssocGetFileDescription(PCWSTR Name, PWSTR Buf, UINT cc
  * METHODS
  */
 
-CQueryAssociations::CQueryAssociations() : hkeySource(0), hkeyProgID(0), bByExeName(FALSE), bUserChoice(FALSE)
+CQueryAssociations::CQueryAssociations() : hkeySource(0), hkeyProgID(0), bByExeName(FALSE), bUserChoice(FALSE), bUnknown(FALSE)
 {
 }
 
@@ -164,6 +164,7 @@ HRESULT STDMETHODCALLTYPE CQueryAssociations::Init(
 #endif
     this->bByExeName = FALSE;
     this->bUserChoice = FALSE;
+    this->bUnknown = FALSE;
     if (pszAssoc != NULL)
     {
         WCHAR *progId;
@@ -215,6 +216,7 @@ HRESULT STDMETHODCALLTYPE CQueryAssociations::Init(
                             &this->hkeySource);
         if (ret)
         {
+            this->bUnknown = *pszAssoc == L'.' && !(cfFlags & ASSOCF_INIT_IGNOREUNKNOWN);
             return S_OK;
         }
 
@@ -314,6 +316,16 @@ HRESULT STDMETHODCALLTYPE CQueryAssociations::GetString(
 
     if (!this->hkeySource && !this->hkeyProgID)
     {
+        /* TODO: ASSOCSTR_EXECUTABLE gives OpenWith.exe on Windows, which does not exist here */
+        if (this->bUnknown && str == ASSOCSTR_COMMAND)
+        {
+            CComHeapPtr<WCHAR> unknown;
+
+            hr = GetUnknownCommand(pszExtra, &unknown);
+            if (SUCCEEDED(hr))
+                hr = this->ReturnString(flags, pszOut, pcchOut, unknown, strlenW(unknown) + 1);
+            return hr;
+        }
         return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
     }
 
@@ -732,6 +744,33 @@ HRESULT CQueryAssociations::GetValue(HKEY hkey, const WCHAR *name, void **data, 
     if (data_size)
         *data_size = size;
 
+    return S_OK;
+}
+
+/* The class HKCR\Unknown opens files whose extension is not registered */
+HRESULT CQueryAssociations::GetUnknownCommand(LPCWSTR verb, WCHAR **command)
+{
+    WCHAR defaultVerb[64], key[MAX_PATH];
+    DWORD size = sizeof(defaultVerb);
+
+    if (!verb || !_wcsicmp(verb, L"open"))
+    {
+        if (RegGetValueW(HKEY_CLASSES_ROOT, L"Unknown\\shell", NULL, RRF_RT_REG_SZ, NULL, defaultVerb, &size) != ERROR_SUCCESS)
+            return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
+        verb = defaultVerb;
+    }
+    if (FAILED(StringCchPrintfW(key, _countof(key), L"Unknown\\shell\\%s\\command", verb)) ||
+        RegGetValueW(HKEY_CLASSES_ROOT, key, NULL, RRF_RT_REG_SZ, NULL, NULL, &size) != ERROR_SUCCESS)
+        return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
+    *command = static_cast<WCHAR *>(CoTaskMemAlloc(size));
+    if (!*command)
+        return E_OUTOFMEMORY;
+    if (RegGetValueW(HKEY_CLASSES_ROOT, key, NULL, RRF_RT_REG_SZ, NULL, *command, &size) != ERROR_SUCCESS)
+    {
+        CoTaskMemFree(*command);
+        *command = NULL;
+        return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
+    }
     return S_OK;
 }
 

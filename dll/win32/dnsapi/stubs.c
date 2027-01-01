@@ -1,5 +1,6 @@
 #include "precomp.h"
 #include <winreg.h>
+#include <winsock2.h>
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
@@ -195,24 +196,6 @@ DnsEnableBNodeResolverThread()
 
 DNS_STATUS WINAPI
 DnsEnableDynamicRegistration()
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsExtractRecordsFromMessage_UTF8(PDNS_MESSAGE_BUFFER pDnsBuffer,
-                                  WORD wMessageLength,
-                                  PDNS_RECORD* ppRecord)
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsExtractRecordsFromMessage_W(PDNS_MESSAGE_BUFFER pDnsBuffer,
-                               WORD wMessageLength,
-                               PDNS_RECORD* ppRecord)
 {
     UNIMPLEMENTED;
     return ERROR_OUTOFMEMORY;
@@ -423,42 +406,6 @@ DnsModifyRecordSet_UTF8()
 
 DNS_STATUS WINAPI
 DnsModifyRecordSet_W()
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsModifyRecordsInSet_A(PDNS_RECORD pAddRecords,
-                        PDNS_RECORD pDeleteRecords,
-                        DWORD Options,
-                        HANDLE hContext,
-                        PIP4_ARRAY pExtraList,
-                        PVOID pReserved)
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsModifyRecordsInSet_UTF8(PDNS_RECORD pAddRecords,
-                           PDNS_RECORD pDeleteRecords,
-                           DWORD Options,
-                           HANDLE hContext,
-                           PIP4_ARRAY pExtraList,
-                           PVOID pReserved)
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsModifyRecordsInSet_W(PDNS_RECORD pAddRecords,
-                        PDNS_RECORD pDeleteRecords,
-                        DWORD Options,
-                        HANDLE hContext,
-                        PIP4_ARRAY pExtraList,
-                        PVOID pReserved)
 {
     UNIMPLEMENTED;
     return ERROR_OUTOFMEMORY;
@@ -1067,6 +1014,140 @@ QuerySearchList(PCWSTR AdapterName, PVOID Buffer, PDWORD BufferLength)
     return ERROR_SUCCESS;
 }
 
+static DNS_STATUS
+QueryAdapterDomainName(PCWSTR AdapterName, PWSTR Name, DWORD Count)
+{
+    PIP_ADAPTER_ADDRESSES List = NULL, Adapter;
+    ULONG Size = 16384;
+    CHAR AdapterNameA[MAX_ADAPTER_NAME_LENGTH];
+    DWORD Error;
+
+    Name[0] = UNICODE_NULL;
+    if (AdapterName && *AdapterName &&
+        !WideCharToMultiByte(CP_ACP, 0, AdapterName, -1, AdapterNameA, sizeof(AdapterNameA), NULL, NULL))
+        return ERROR_INVALID_PARAMETER;
+    do
+    {
+        if (List)
+            HeapFree(GetProcessHeap(), 0, List);
+        List = HeapAlloc(GetProcessHeap(), 0, Size);
+        if (!List)
+            return ERROR_OUTOFMEMORY;
+        Error = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_UNICAST | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                                     GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME, NULL, List, &Size);
+    } while (Error == ERROR_BUFFER_OVERFLOW);
+    for (Adapter = Error == ERROR_SUCCESS ? List : NULL; Adapter; Adapter = Adapter->Next)
+    {
+        if (AdapterName && *AdapterName ? _stricmp(Adapter->AdapterName, AdapterNameA) : !Adapter->DnsSuffix || !*Adapter->DnsSuffix)
+            continue;
+        if (Adapter->DnsSuffix)
+            StringCchCopyW(Name, Count, Adapter->DnsSuffix);
+        break;
+    }
+    HeapFree(GetProcessHeap(), 0, List);
+    if (Error == ERROR_NO_DATA)
+        Error = ERROR_SUCCESS;
+    return Error;
+}
+
+static DNS_STATUS
+QueryConfigName(DNS_CONFIG_TYPE Config, PCWSTR AdapterName, PVOID Output, PDWORD OutputLength)
+{
+    WCHAR Name[DNS_MAX_NAME_BUFFER_LENGTH];
+    DWORD Count = ARRAYSIZE(Name), Required;
+    COMPUTER_NAME_FORMAT Format;
+    DNS_STATUS Status;
+    UINT CodePage = CP_ACP;
+    BOOL Wide = FALSE;
+
+    if (!OutputLength)
+        return ERROR_INVALID_PARAMETER;
+    switch (Config)
+    {
+    case DnsConfigPrimaryDomainName_A:
+    case DnsConfigAdapterDomainName_A:
+    case DnsConfigHostName_A:
+    case DnsConfigFullHostName_A:
+        Config--;
+        break;
+    case DnsConfigPrimaryDomainName_UTF8:
+    case DnsConfigAdapterDomainName_UTF8:
+    case DnsConfigHostName_UTF8:
+    case DnsConfigFullHostName_UTF8:
+        CodePage = CP_UTF8;
+        Config -= 2;
+        break;
+    default:
+        Wide = TRUE;
+        break;
+    }
+
+    if (Config == DnsConfigAdapterDomainName_W)
+    {
+        Status = QueryAdapterDomainName(AdapterName, Name, Count);
+        if (Status != ERROR_SUCCESS)
+            return Status;
+    }
+    else
+    {
+        Format = Config == DnsConfigPrimaryDomainName_W ? ComputerNameDnsDomain :
+                 Config == DnsConfigHostName_W ? ComputerNameDnsHostname : ComputerNameDnsFullyQualified;
+        if (!GetComputerNameExW(Format, Name, &Count))
+            return GetLastError();
+    }
+
+    if (Wide)
+        Required = (DWORD)((wcslen(Name) + 1) * sizeof(WCHAR));
+    else
+        Required = WideCharToMultiByte(CodePage, 0, Name, -1, NULL, 0, NULL, NULL);
+    if (!Output || *OutputLength < Required)
+    {
+        *OutputLength = Required;
+        return Output ? ERROR_MORE_DATA : ERROR_SUCCESS;
+    }
+    if (Wide)
+        RtlCopyMemory(Output, Name, Required);
+    else
+        WideCharToMultiByte(CodePage, 0, Name, -1, Output, Required, NULL, NULL);
+    *OutputLength = Required;
+    return ERROR_SUCCESS;
+}
+
+static DNS_STATUS
+QueryConfigValue(DNS_CONFIG_TYPE Config, PCWSTR AdapterName, PVOID Buffer, PDWORD Length)
+{
+    switch (Config)
+    {
+    case DnsConfigDnsServerList:
+        return QueryDnsServerList(AdapterName, Buffer, Length);
+    case DnsConfigDnsServersUnspec:
+        return QueryDnsServerAddrArray(AdapterName, AF_UNSPEC, Buffer, Length);
+    case DnsConfigDnsServersIpv4:
+        return QueryDnsServerAddrArray(AdapterName, AF_INET, Buffer, Length);
+    case DnsConfigDnsServersIpv6:
+        return QueryDnsServerAddrArray(AdapterName, AF_INET6, Buffer, Length);
+    case DnsConfigSearchList:
+        return QuerySearchList(AdapterName, Buffer, Length);
+    case DnsConfigPrimaryDomainName_W:
+    case DnsConfigPrimaryDomainName_A:
+    case DnsConfigPrimaryDomainName_UTF8:
+    case DnsConfigAdapterDomainName_W:
+    case DnsConfigAdapterDomainName_A:
+    case DnsConfigAdapterDomainName_UTF8:
+    case DnsConfigHostName_W:
+    case DnsConfigHostName_A:
+    case DnsConfigHostName_UTF8:
+    case DnsConfigFullHostName_W:
+    case DnsConfigFullHostName_A:
+    case DnsConfigFullHostName_UTF8:
+        return QueryConfigName(Config, AdapterName, Buffer, Length);
+    default:
+        /* TODO: DnsConfigAdapterInfo, DnsConfigPrimaryHostNameRegistrationEnabled, DnsConfigAdapterHostNameRegistrationEnabled, DnsConfigAddressRegistrationMaxCount */
+        UNIMPLEMENTED;
+        return ERROR_INVALID_PARAMETER;
+    }
+}
+
 DNS_STATUS WINAPI
 DnsQueryConfig(DNS_CONFIG_TYPE Config,
                DWORD Flag,
@@ -1075,29 +1156,31 @@ DnsQueryConfig(DNS_CONFIG_TYPE Config,
                PVOID pBuffer,
                PDWORD pBufferLength)
 {
-    UNREFERENCED_PARAMETER(Flag);
+    DNS_STATUS Status;
+    PVOID Data;
+
     UNREFERENCED_PARAMETER(pReserved);
 
-    if (Config == DnsConfigDnsServerList)
-        return QueryDnsServerList(pwsAdapterName, pBuffer, pBufferLength);
-    if (Config == DnsConfigDnsServersUnspec)
-        return QueryDnsServerAddrArray(pwsAdapterName, AF_UNSPEC, pBuffer, pBufferLength);
-    if (Config == DnsConfigDnsServersIpv4)
-        return QueryDnsServerAddrArray(pwsAdapterName, AF_INET, pBuffer, pBufferLength);
-    if (Config == DnsConfigDnsServersIpv6)
-        return QueryDnsServerAddrArray(pwsAdapterName, AF_INET6, pBuffer, pBufferLength);
-    if (Config == DnsConfigSearchList)
-        return QuerySearchList(pwsAdapterName, pBuffer, pBufferLength);
+    if (!(Flag & DNS_CONFIG_FLAG_ALLOC))
+        return QueryConfigValue(Config, pwsAdapterName, pBuffer, pBufferLength);
 
-    UNIMPLEMENTED;
-    return ERROR_INVALID_PARAMETER;
-}
-
-DNS_STATUS WINAPI
-DnsQueryEx()
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
+    if (!pBuffer || !pBufferLength)
+        return ERROR_INVALID_PARAMETER;
+    *pBufferLength = 0;
+    Status = QueryConfigValue(Config, pwsAdapterName, NULL, pBufferLength);
+    if (Status != ERROR_SUCCESS)
+        return Status;
+    Data = LocalAlloc(LMEM_FIXED, *pBufferLength);
+    if (!Data)
+        return ERROR_OUTOFMEMORY;
+    Status = QueryConfigValue(Config, pwsAdapterName, Data, pBufferLength);
+    if (Status != ERROR_SUCCESS)
+    {
+        LocalFree(Data);
+        return Status;
+    }
+    *(PVOID *)pBuffer = Data;
+    return ERROR_SUCCESS;
 }
 
 DNS_STATUS WINAPI
@@ -1151,39 +1234,6 @@ DnsRelationalCompare_W()
 
 DNS_STATUS WINAPI
 DnsRemoveRegistrations()
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsReplaceRecordSetA(PDNS_RECORD pNewSet,
-                     DWORD Options,
-                     HANDLE hContext,
-                     PIP4_ARRAY pExtraInfo,
-                     PVOID pReserved)
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsReplaceRecordSetUTF8(PDNS_RECORD pNewSet,
-                        DWORD Options,
-                        HANDLE hContext,
-                        PIP4_ARRAY pExtraInfo,
-                        PVOID pReserved)
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-DNS_STATUS WINAPI
-DnsReplaceRecordSetW(PDNS_RECORD pNewSet,
-                     DWORD Options,
-                     HANDLE hContext,
-                     PIP4_ARRAY pExtraInfo,
-                     PVOID pReserved)
 {
     UNIMPLEMENTED;
     return ERROR_OUTOFMEMORY;
@@ -1331,30 +1381,6 @@ DnsWinsRecordFlagForString()
 
 DNS_STATUS WINAPI
 DnsWinsRecordFlagString()
-{
-    UNIMPLEMENTED;
-    return ERROR_OUTOFMEMORY;
-}
-
-BOOL WINAPI
-DnsWriteQuestionToBuffer_UTF8(PDNS_MESSAGE_BUFFER pDnsBuffer,
-                              LPDWORD pdwBufferSize,
-                              LPSTR pszName,
-                              WORD wType,
-                              WORD Xid,
-                              BOOL fRecursionDesired)
-{
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
-BOOL WINAPI
-DnsWriteQuestionToBuffer_W(PDNS_MESSAGE_BUFFER pDnsBuffer,
-                           LPDWORD pdwBufferSize,
-                           LPWSTR pszName,
-                           WORD wType,
-                           WORD Xid,
-                           BOOL fRecursionDesired)
 {
     UNIMPLEMENTED;
     return ERROR_OUTOFMEMORY;

@@ -10,6 +10,7 @@
 #include <ntstatus.h>
 #include <libernt/dwmframe.h>
 #include <libernt/lnttheme.h>
+#include <libernt/version.h>
 
 #define PERSONALIZE_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
 #define ACCENT_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent"
@@ -415,7 +416,7 @@ TestRows(HMODULE Engine)
     ok(DumpPersonalization(), "The Settings rows could not be listed\n");
     ok_shows(L"Themes | Theme | Classic");
     ok(!wcsstr(Dump, L" | Theme mode | "), "The Classic theme still offers a Theme mode row:%ls\n", Dump);
-    ok(Choose(L"Theme", L"LiberNT") == 0, "Picking the LiberNT theme failed\n");
+    ok(Choose(L"Theme", LIBERNT_BRAND_NAME_W) == 0, "Picking the LiberNT theme failed\n");
 }
 
 static VOID
@@ -487,7 +488,7 @@ TestPackageAccent(HMODULE Engine)
            Colors.Link == RGB(Palette[0], Palette[1], Palette[2]),
        "After the indigo accent the shell accent is 0x%06lx and link 0x%06lx\n", Colors.Accent, Colors.Link);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, ACCENT_KEY, L"AccentPalette");
-    ok(Choose(L"Theme", L"LiberNT") == 0, "Picking the LiberNT theme failed\n");
+    ok(Choose(L"Theme", LIBERNT_BRAND_NAME_W) == 0, "Picking the LiberNT theme failed\n");
 }
 
 static VOID
@@ -547,7 +548,7 @@ TestEarzuAccent(HMODULE Engine)
            ActiveSchemeColor(Engine, LntColorSetWindow, &Window) && Window == RGB(238, 244, 252),
        "Without a picked accent, Earzu shows selection 0x%06lx and window 0x%06lx instead of its own colours\n",
        Selection, Window);
-    ok(Choose(L"Theme", L"LiberNT") == 0, "Picking the LiberNT theme failed\n");
+    ok(Choose(L"Theme", LIBERNT_BRAND_NAME_W) == 0, "Picking the LiberNT theme failed\n");
 }
 
 static VOID

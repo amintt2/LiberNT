@@ -305,8 +305,8 @@ KdpParseOptions(
     KdNetBroadcasting = KdNetOptions.Broadcast;
 #ifdef REMOTE_ASSISTANCE
     Text = KdpFindOption(Options, "CRASH_RELAY");
-    KdNetOptions.CrashRelay = KdNetOptions.Broadcast && Text && *Text == '1';
     NoHost = !KdpFindOption(Options, "HOST_IP") && !KdpFindOption(Options, "HOST_NAME");
+    KdNetOptions.CrashRelay = KdNetOptions.Broadcast && Text && *Text == '1' && (!NoHost || KDNET_DEFAULT_HOST[0]);
     if (NoHost && !KdNetOptions.Broadcast)
         RtlCopyMemory(KdNetOptions.HostName, KDNET_DEFAULT_HOST, sizeof(KDNET_DEFAULT_HOST));
 #endif
@@ -409,6 +409,12 @@ KdpTerminalInitialize(
 
     if (KdNetReady)
         return STATUS_SUCCESS;
+
+#ifdef REMOTE_ASSISTANCE
+    /* Without a relay and a host there is nobody to join, and the session would call out to the whole network */
+    if (!KdNetNative && !KdNetOptions.Broadcast && !KdNetOptions.HostIp && !KdNetOptions.HostName[0])
+        return STATUS_NOT_SUPPORTED;
+#endif
 
     Status = KdCryptoInitialize();
     if (!NT_SUCCESS(Status))

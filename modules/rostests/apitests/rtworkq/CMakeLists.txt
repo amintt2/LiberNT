@@ -1,0 +1,5 @@
+add_executable(rtworkq_apitest WorkQueueMMCSS.c testlist.c)
+target_link_libraries(rtworkq_apitest uuid)
+set_module_type(rtworkq_apitest win32cui)
+add_importlibs(rtworkq_apitest rtworkq avrt msvcrt kernel32 ntdll)
+add_rostests_file(TARGET rtworkq_apitest)

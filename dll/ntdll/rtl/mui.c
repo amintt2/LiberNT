@@ -59,7 +59,8 @@ typedef struct _RTL_NLS_LOCALE_DATA
     UINT SName;
     UCHAR Reserved1[0x06e - 0x004];
     USHORT IDefaultAnsiCodePage;
-    UCHAR Reserved2[0x114 - 0x070];
+    USHORT IDefaultCodePage;
+    UCHAR Reserved2[0x114 - 0x072];
     UINT SConsoleFallbackName;
 } RTL_NLS_LOCALE_DATA;
 
@@ -67,9 +68,13 @@ C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_HEADER, LocalesOffset) == 0x24);
 C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_HEADER, LcnamesOffset) == 0x30);
 C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_HEADER, StringsOffset) == 0x40);
 C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_DATA, IDefaultAnsiCodePage) == 0x06e);
+C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_DATA, IDefaultCodePage) == 0x070);
 C_ASSERT(FIELD_OFFSET(RTL_NLS_LOCALE_DATA, SConsoleFallbackName) == 0x114);
 
 #define RTL_MUI_MAX_PROCESS_LANGUAGES 5
+#define NLS_SECTION_CODEPAGE 11
+
+VOID NTAPI RtlpSetNlsTables(_In_ PUSHORT AnsiTableBase, _In_ PUSHORT OemTableBase, _In_ PUSHORT CaseTableBase);
 
 static PWSTR RtlpProcessPreferredLanguages;
 static ULONG RtlpProcessPreferredLanguageCharacters;
@@ -665,6 +670,97 @@ RtlpFindLocaleData(PCWSTR Name, PCWSTR *Strings)
                                                   (ULONG)Index[Middle].Index * Header->LocaleSize);
     }
     return NULL;
+}
+
+static PUSHORT
+RtlpGetCodePageData(USHORT CodePage)
+{
+    static USHORT Utf8Data[] = { 0, CP_UTF8 };
+    PVOID Data;
+    SIZE_T Size;
+
+    if (CodePage == CP_UTF8) return Utf8Data;
+    if (!NT_SUCCESS(NtGetNlsSectionPtr(NLS_SECTION_CODEPAGE, CodePage, NULL, &Data, &Size))) return NULL;
+    return Data;
+}
+
+static BOOLEAN
+RtlpIsUnicodeOnlyCodePage(USHORT CodePage)
+{
+    return CodePage == CP_ACP || CodePage == CP_OEMCP || CodePage == CP_UTF8;
+}
+
+static VOID
+RtlpGetSystemLocaleCodePages(PUSHORT AnsiCodePage, PUSHORT OemCodePage)
+{
+    WCHAR Buffer[LOCALE_NAME_MAX_LENGTH];
+    UNICODE_STRING Name = { 0, sizeof(Buffer) - sizeof(UNICODE_NULL), Buffer };
+    const RTL_NLS_LOCALE_DATA *Locale = NULL;
+    PCWSTR Strings;
+    LCID Lcid;
+
+    if (NT_SUCCESS(NtQueryDefaultLocale(FALSE, &Lcid)) &&
+        NT_SUCCESS(RtlLcidToLocaleName(Lcid, &Name, RTL_LOCALE_ALLOW_NEUTRAL_NAMES, FALSE)))
+    {
+        Buffer[Name.Length / sizeof(WCHAR)] = UNICODE_NULL;
+        Locale = RtlpFindLocaleData(Buffer, &Strings);
+    }
+
+    if (Locale && !RtlpIsUnicodeOnlyCodePage(Locale->IDefaultAnsiCodePage) && !RtlpIsUnicodeOnlyCodePage(Locale->IDefaultCodePage))
+    {
+        *AnsiCodePage = Locale->IDefaultAnsiCodePage;
+        *OemCodePage = Locale->IDefaultCodePage;
+    }
+    else
+    {
+        *AnsiCodePage = 1252;
+        *OemCodePage = 437;
+    }
+}
+
+/* Runs before any DLL reads the code pages of the PEB. A value that names no locale keeps those of the system. */
+VOID NTAPI
+RtlpApplyManifestCodePage(PPEB Peb)
+{
+    WCHAR Value[LOCALE_NAME_MAX_LENGTH];
+    const RTL_NLS_LOCALE_DATA *Locale;
+    USHORT AnsiCodePage, OemCodePage;
+    PUSHORT AnsiData, OemData;
+    PCWSTR Strings;
+
+    /* The size does not count the terminator that the function writes */
+    if (!NT_SUCCESS(RtlQueryActivationContextApplicationSettings(0, NULL,
+                                                                 L"http://schemas.microsoft.com/SMI/2019/WindowsSettings",
+                                                                 L"activeCodePage", Value, RTL_NUMBER_OF(Value) - 1, NULL)))
+    {
+        return;
+    }
+
+    if (_wcsicmp(Value, L"UTF-8") == 0)
+    {
+        AnsiCodePage = OemCodePage = CP_UTF8;
+    }
+    else if (_wcsicmp(Value, L"Legacy") == 0)
+    {
+        RtlGetDefaultCodePage(&AnsiCodePage, &OemCodePage);
+        if (AnsiCodePage != CP_UTF8) return;
+        RtlpGetSystemLocaleCodePages(&AnsiCodePage, &OemCodePage);
+    }
+    else
+    {
+        Locale = RtlpFindLocaleData(Value, &Strings);
+        if (!Locale) return;
+        AnsiCodePage = Locale->IDefaultAnsiCodePage;
+        OemCodePage = Locale->IDefaultCodePage;
+    }
+
+    AnsiData = RtlpGetCodePageData(AnsiCodePage);
+    OemData = RtlpGetCodePageData(OemCodePage);
+    if (!AnsiData || !OemData) return;
+
+    Peb->AnsiCodePageData = AnsiData;
+    Peb->OemCodePageData = OemData;
+    RtlpSetNlsTables(AnsiData, OemData, Peb->UnicodeCaseTableData);
 }
 
 static BOOLEAN

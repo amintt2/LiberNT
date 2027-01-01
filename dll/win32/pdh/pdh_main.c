@@ -40,7 +40,9 @@
 #endif
 WINE_DEFAULT_DEBUG_CHANNEL(pdh);
 
+#ifndef __LIBERNT__
 static CRITICAL_SECTION pdh_handle_cs;
+#endif
 static CRITICAL_SECTION_DEBUG pdh_handle_cs_debug =
 {
     0, 0, &pdh_handle_cs,
@@ -48,7 +50,10 @@ static CRITICAL_SECTION_DEBUG pdh_handle_cs_debug =
       &pdh_handle_cs_debug.ProcessLocksList },
       0, 0, { (DWORD_PTR)(__FILE__ ": pdh_handle_cs") }
 };
-static CRITICAL_SECTION pdh_handle_cs = { &pdh_handle_cs_debug, -1, 0, 0, 0, 0 };
+#ifndef __LIBERNT__
+static
+#endif
+CRITICAL_SECTION pdh_handle_cs = { &pdh_handle_cs_debug, -1, 0, 0, 0, 0 };
 
 static inline WCHAR *pdh_strdup_aw( const char *src )
 {
@@ -117,6 +122,7 @@ static void destroy_counter( struct counter *counter )
     free( counter );
 }
 
+#ifndef __LIBERNT__
 #define PDH_MAGIC_QUERY     0x50444830 /* 'PDH0' */
 
 struct query
@@ -129,6 +135,7 @@ struct query
     HANDLE      stop;       /* stop event */
     struct list counters;   /* counter list */
 };
+#endif
 
 static struct query *create_query( void )
 {
@@ -147,6 +154,10 @@ static void destroy_query( struct query *query )
 {
     /* Ensure compiler doesn't optimize out the assignment with 0. */
     SecureZeroMemory( &query->magic, sizeof( query->magic ) );
+#ifdef __LIBERNT__
+    log_forget_query( query );
+    log_release( query->log );
+#endif
     free( query );
 }
 
@@ -548,7 +559,7 @@ PDH_STATUS WINAPI PdhAddCounterW( PDH_HQUERY hquery, LPCWSTR path,
         LeaveCriticalSection( &pdh_handle_cs );
         return PDH_MEMORY_ALLOCATION_FAILURE;
     }
-    ret = PerfOpenCounter( counter, path );
+    ret = query->log ? log_open_counter( query->log, counter, path ) : PerfOpenCounter( counter, path );
     if (ret == PDH_CSTATUS_NO_MACHINE && !local)
     {
         counter->status = ret;
@@ -684,6 +695,8 @@ static PDH_STATUS format_counter( struct counter *counter, DWORD format, const P
         return ret == PDH_CSTATUS_INVALID_DATA ? PDH_INVALID_DATA : ret;
     }
 #ifdef __LIBERNT__
+    /* the raw value of a text log has no fraction */
+    if (counter->log_field && raw1->FirstValue == (LONGLONG)counter->log_value) result = counter->log_value;
     if (counter->scale && !(format & PDH_FMT_NOSCALE)) result *= pow( 10, counter->scale );
 #else
     factor = counter->scale ? counter->scale : counter->defaultscale;
@@ -1066,6 +1079,13 @@ static void collect_query_data( struct query *query )
 }
 
 #endif
+#ifdef __LIBERNT__
+static PDH_STATUS sample_query( struct query *query )
+{
+    return query->log ? log_collect( query ) : PerfSampleCounters( &query->counters );
+}
+
+#endif
 /***********************************************************************
  *              PdhCollectQueryData   (PDH.@)
  */
@@ -1092,7 +1112,7 @@ PDH_STATUS WINAPI PdhCollectQueryData( PDH_HQUERY handle )
     }
 
 #ifdef __LIBERNT__
-    ret = PerfSampleCounters( &query->counters );
+    ret = sample_query( query );
 
     LeaveCriticalSection( &pdh_handle_cs );
     return ret;
@@ -1122,7 +1142,7 @@ static DWORD CALLBACK collect_query_thread( void *arg )
         }
 
 #ifdef __LIBERNT__
-        PerfSampleCounters( &query->counters );
+        sample_query( query );
 #else
         collect_query_data( query );
 #endif
@@ -1224,7 +1244,7 @@ PDH_STATUS WINAPI PdhCollectQueryDataWithTime( PDH_HQUERY handle, LONGLONG *time
     }
 
 #ifdef __LIBERNT__
-    ret = PerfSampleCounters( &query->counters );
+    ret = sample_query( query );
 #else
     collect_query_data( query );
 #endif
@@ -1785,6 +1805,25 @@ PDH_STATUS WINAPI PdhOpenQueryA( LPCSTR source, DWORD_PTR userdata, PDH_HQUERY *
     return ret;
 }
 
+#ifdef __LIBERNT__
+/* the query takes over the reference to the log */
+static PDH_STATUS open_log_query( struct log *log, DWORD_PTR userdata, PDH_HQUERY *handle )
+{
+    struct query *query;
+
+    if (!(query = create_query()))
+    {
+        log_release( log );
+        return PDH_MEMORY_ALLOCATION_FAILURE;
+    }
+    query->user = userdata;
+    query->log = log;
+    query->log_end = MAX_TIME_VALUE;
+    *handle = query;
+    return ERROR_SUCCESS;
+}
+
+#endif
 /***********************************************************************
  *              PdhOpenQueryW   (PDH.@)
  */
@@ -1796,11 +1835,22 @@ PDH_STATUS WINAPI PdhOpenQueryW( LPCWSTR source, DWORD_PTR userdata, PDH_HQUERY 
 
     if (!handle) return PDH_INVALID_ARGUMENT;
 
+#ifdef __LIBERNT__
+    if (source)
+    {
+        struct log *log;
+        PDH_STATUS ret;
+
+        if ((ret = log_open_file( source, &log ))) return ret;
+        return open_log_query( log, userdata, handle );
+    }
+#else
     if (source)
     {
         FIXME("log file data source not supported\n");
         return PDH_INVALID_ARGUMENT;
     }
+#endif
     if ((query = create_query()))
     {
         query->user = userdata;
@@ -1949,11 +1999,25 @@ PDH_STATUS WINAPI PdhValidatePathExA( PDH_HLOG source, LPCSTR path )
 {
     TRACE("%p %s\n", source, debugstr_a(path));
 
+#ifdef __LIBERNT__
+    if (source)
+    {
+        WCHAR *pathW;
+        PDH_STATUS ret;
+
+        if (!path) return PDH_INVALID_ARGUMENT;
+        if (!(pathW = pdh_strdup_aw( path ))) return PDH_MEMORY_ALLOCATION_FAILURE;
+        ret = PdhValidatePathExW( source, pathW );
+        free( pathW );
+        return ret;
+    }
+#else
     if (source)
     {
         FIXME("log file data source not supported\n");
         return ERROR_SUCCESS;
     }
+#endif
     return PdhValidatePathA( path );
 }
 
@@ -1964,11 +2028,26 @@ PDH_STATUS WINAPI PdhValidatePathExW( PDH_HLOG source, LPCWSTR path )
 {
     TRACE("%p %s\n", source, debugstr_w(path));
 
+#ifdef __LIBERNT__
+    if (source)
+    {
+        struct log *log;
+        PDH_STATUS ret;
+
+        EnterCriticalSection( &pdh_handle_cs );
+        log = log_from_handle( source );
+        ret = log ? log_validate_path( log, path ) : PDH_INVALID_HANDLE;
+        log_release( log );
+        LeaveCriticalSection( &pdh_handle_cs );
+        return ret;
+    }
+#else
     if (source)
     {
         FIXME("log file data source not supported\n");
         return ERROR_SUCCESS;
     }
+#endif
     return PdhValidatePathW( path );
 }
 
@@ -2311,7 +2390,7 @@ BOOL WINAPI PdhIsRealTimeQuery( PDH_HQUERY handle )
 
     TRACE( "%p\n", handle );
 
-    return query && query->magic == PDH_MAGIC_QUERY;
+    return query && query->magic == PDH_MAGIC_QUERY && !query->log;
 }
 
 PDH_STATUS WINAPI PdhGetDefaultPerfObjectW( LPCWSTR source, LPCWSTR machine, LPWSTR object, LPDWORD size )
@@ -2374,31 +2453,45 @@ PDH_STATUS WINAPI PdhTranslate009CounterW( LPWSTR path, LPWSTR translated, LPDWO
     return write_stringW( path, translated, size );
 }
 
-static PDH_STATUS expand_wildcard_path( const WCHAR *source, const WCHAR *path, DWORD flags, WCHAR **result,
-                                        SIZE_T *result_len )
+static PDH_STATUS expand_wildcard_path( const WCHAR *source, PDH_HLOG handle, const WCHAR *path, DWORD flags,
+                                        WCHAR **result, SIZE_T *result_len )
 {
+    struct log *log = NULL;
+    PDH_STATUS ret;
+
     *result = NULL;
     *result_len = 0;
     if (!path) return PDH_INVALID_ARGUMENT;
     if (source && *source)
     {
-        if (GetFileAttributesW( source ) == INVALID_FILE_ATTRIBUTES) return PDH_FILE_NOT_FOUND;
-        FIXME( "log files are not supported: %s\n", debugstr_w(source) );
-        return PDH_NOT_IMPLEMENTED;
+        if ((ret = log_open_file( source, &log ))) return ret;
+        ret = log_expand_path( log, path, result, result_len );
+        log_release( log );
+        return ret;
+    }
+    if (handle != H_REALTIME_DATASOURCE)
+    {
+        EnterCriticalSection( &pdh_handle_cs );
+        log = log_from_handle( handle );
+        ret = log ? log_expand_path( log, path, result, result_len ) : PDH_INVALID_HANDLE;
+        log_release( log );
+        LeaveCriticalSection( &pdh_handle_cs );
+        return ret;
     }
     return PerfExpandPath( path, flags, result, result_len );
 }
 
-PDH_STATUS WINAPI PdhExpandWildCardPathW( LPCWSTR source, LPCWSTR path, LPWSTR list, LPDWORD size, DWORD flags )
+static PDH_STATUS expand_wildcard_listW( LPCWSTR source, PDH_HLOG handle, LPCWSTR path, LPWSTR list, LPDWORD size,
+                                         DWORD flags )
 {
     WCHAR *expanded;
     SIZE_T length;
     PDH_STATUS ret;
 
-    TRACE( "%s %s %p %p %#lx\n", debugstr_w(source), debugstr_w(path), list, size, flags );
+    TRACE( "%s %p %s %p %p %#lx\n", debugstr_w(source), handle, debugstr_w(path), list, size, flags );
 
     if (!size || (!list && *size)) return PDH_INVALID_ARGUMENT;
-    if ((ret = expand_wildcard_path( source, path, flags, &expanded, &length ))) return ret;
+    if ((ret = expand_wildcard_path( source, handle, path, flags, &expanded, &length ))) return ret;
     if (!length)
     {
         if (list) list[0] = 0;
@@ -2414,14 +2507,20 @@ PDH_STATUS WINAPI PdhExpandWildCardPathW( LPCWSTR source, LPCWSTR path, LPWSTR l
     return ret;
 }
 
-PDH_STATUS WINAPI PdhExpandWildCardPathA( LPCSTR source, LPCSTR path, LPSTR list, LPDWORD size, DWORD flags )
+PDH_STATUS WINAPI PdhExpandWildCardPathW( LPCWSTR source, LPCWSTR path, LPWSTR list, LPDWORD size, DWORD flags )
+{
+    return expand_wildcard_listW( source, H_REALTIME_DATASOURCE, path, list, size, flags );
+}
+
+static PDH_STATUS expand_wildcard_listA( LPCSTR source, PDH_HLOG handle, LPCSTR path, LPSTR list, LPDWORD size,
+                                         DWORD flags )
 {
     WCHAR *sourceW = NULL, *pathW = NULL, *expanded = NULL;
     SIZE_T length;
     DWORD needed;
     PDH_STATUS ret;
 
-    TRACE( "%s %s %p %p %#lx\n", debugstr_a(source), debugstr_a(path), list, size, flags );
+    TRACE( "%s %p %s %p %p %#lx\n", debugstr_a(source), handle, debugstr_a(path), list, size, flags );
 
     if (!size || !path || (!list && *size)) return PDH_INVALID_ARGUMENT;
     if ((source && !(sourceW = pdh_strdup_aw( source ))) || !(pathW = pdh_strdup_aw( path )))
@@ -2429,7 +2528,7 @@ PDH_STATUS WINAPI PdhExpandWildCardPathA( LPCSTR source, LPCSTR path, LPSTR list
         ret = PDH_MEMORY_ALLOCATION_FAILURE;
         goto done;
     }
-    if ((ret = expand_wildcard_path( sourceW, pathW, flags, &expanded, &length ))) goto done;
+    if ((ret = expand_wildcard_path( sourceW, handle, pathW, flags, &expanded, &length ))) goto done;
     if (!length)
     {
         if (list) list[0] = 0;
@@ -2449,19 +2548,28 @@ done:
     return ret;
 }
 
+PDH_STATUS WINAPI PdhExpandWildCardPathA( LPCSTR source, LPCSTR path, LPSTR list, LPDWORD size, DWORD flags )
+{
+    return expand_wildcard_listA( source, H_REALTIME_DATASOURCE, path, list, size, flags );
+}
+
 PDH_STATUS WINAPI PdhOpenQueryH( PDH_HLOG source, DWORD_PTR userdata, PDH_HQUERY *query )
 {
     TRACE( "%p %Ix %p\n", source, userdata, query );
 
-    if (source != H_REALTIME_DATASOURCE) return PDH_INVALID_ARGUMENT;
+    if (source != H_REALTIME_DATASOURCE)
+    {
+        struct log *log;
+        PDH_STATUS ret;
+
+        if (!query) return PDH_INVALID_ARGUMENT;
+        EnterCriticalSection( &pdh_handle_cs );
+        log = log_from_handle( source );
+        ret = log ? open_log_query( log, userdata, query ) : PDH_INVALID_ARGUMENT;
+        LeaveCriticalSection( &pdh_handle_cs );
+        return ret;
+    }
     return PdhOpenQueryW( NULL, userdata, query );
-}
-
-PDH_STATUS WINAPI PdhCloseLog( PDH_HLOG source, DWORD flags )
-{
-    TRACE( "%p %#lx\n", source, flags );
-
-    return source == H_REALTIME_DATASOURCE ? ERROR_SUCCESS : PDH_INVALID_HANDLE;
 }
 
 PDH_STATUS WINAPI PdhEnumObjectsHW( PDH_HLOG source, LPCWSTR machine, PZZWSTR list, LPDWORD size, DWORD detail,
@@ -2498,14 +2606,12 @@ PDH_STATUS WINAPI PdhEnumObjectItemsHA( PDH_HLOG source, LPCSTR machine, LPCSTR 
 
 PDH_STATUS WINAPI PdhExpandWildCardPathHW( PDH_HLOG source, LPCWSTR path, PZZWSTR list, LPDWORD size, DWORD flags )
 {
-    if (source != H_REALTIME_DATASOURCE) return PDH_INVALID_HANDLE;
-    return PdhExpandWildCardPathW( NULL, path, list, size, flags );
+    return expand_wildcard_listW( NULL, source, path, list, size, flags );
 }
 
 PDH_STATUS WINAPI PdhExpandWildCardPathHA( PDH_HLOG source, LPCSTR path, PZZSTR list, LPDWORD size, DWORD flags )
 {
-    if (source != H_REALTIME_DATASOURCE) return PDH_INVALID_HANDLE;
-    return PdhExpandWildCardPathA( NULL, path, list, size, flags );
+    return expand_wildcard_listA( NULL, source, path, list, size, flags );
 }
 
 PDH_STATUS WINAPI PdhEnumMachinesHW( PDH_HLOG source, PZZWSTR list, LPDWORD size )
@@ -2774,10 +2880,17 @@ PDH_STATUS WINAPI PdhEnumObjectItemsW(LPCWSTR szDataSource, LPCWSTR szMachineNam
  */
 PDH_STATUS WINAPI PdhSetDefaultRealTimeDataSource( DWORD source )
 {
+#ifdef __LIBERNT__
+    TRACE("%lu\n", source);
+    if (source != DATA_SOURCE_REGISTRY && source != DATA_SOURCE_WBEM) return PDH_INVALID_ARGUMENT;
+    if (source == DATA_SOURCE_WBEM) FIXME("counters are not read through WMI\n");
+#else
     FIXME("%lu\n", source);
+#endif
     return ERROR_SUCCESS;
 }
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *              PdhGetLogFileTypeA   (PDH.@)
  */
@@ -2810,20 +2923,10 @@ PDH_STATUS WINAPI PdhBindInputDataSourceA(PDH_HLOG *source, const char *filename
  */
 PDH_STATUS WINAPI PdhBindInputDataSourceW(PDH_HLOG *source, const WCHAR *filenamelist)
 {
-#ifdef __LIBERNT__
-    TRACE("%p %s\n", source, debugstr_w(filenamelist));
-
-    if (!source) return PDH_INVALID_ARGUMENT;
-    *source = H_REALTIME_DATASOURCE;
-    if (!filenamelist || !*filenamelist) return ERROR_SUCCESS;
-    if (GetFileAttributesW( filenamelist ) == INVALID_FILE_ATTRIBUTES) return PDH_FILE_NOT_FOUND;
-    FIXME("log files are not supported: %s\n", debugstr_w(filenamelist));
-    return PDH_NOT_IMPLEMENTED;
-#else
     FIXME("%p %s: stub\n", source, debugstr_w(filenamelist));
     return PDH_NOT_IMPLEMENTED;
-#endif
 }
+#endif
 
 /***********************************************************************
  *              PdhConnectMachineA   (PDH.@)

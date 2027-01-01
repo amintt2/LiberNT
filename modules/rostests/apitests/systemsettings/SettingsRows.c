@@ -12,6 +12,8 @@
 #include <shlwapi.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <libernt/version.h>
+#include <libernt/updatefeed.h>
 #include "backdrop.h"
 #include "builtintheme.h"
 
@@ -447,7 +449,7 @@ ShrinkItems(const LONG *Base, const LONG *Min, LONG *Size, UINT Count, LONG Spac
 static VOID
 ReadUpdateStatus(PWSTR Status, SIZE_T Count)
 {
-    WCHAR Path[MAX_PATH], Date[64], Time[64];
+    WCHAR Path[MAX_PATH], Date[64], Time[64], Feed[UPDATE_FEED_CHARS];
     ULONGLONG Value = 0;
     DWORD Size = sizeof(Value);
     FILETIME Utc, Local;
@@ -457,6 +459,11 @@ ReadUpdateStatus(PWSTR Status, SIZE_T Count)
         lstrcatW(Path, L"\\$LiberNT.~BT\\upgrade.ini") && GetPrivateProfileIntW(L"Upgrade", L"TagId", 0, Path))
     {
         lstrcpynW(Status, L"Restart required", (INT)Count);
+        return;
+    }
+    if (!QueryUpdateFeed(Feed))
+    {
+        lstrcpynW(Status, L"No update source is configured yet", (INT)Count);
         return;
     }
     lstrcpynW(Status, L"Last checked: never", (INT)Count);
@@ -505,8 +512,9 @@ ReadDevice(PWSTR Name, DWORD NameCount, PWSTR Model, DWORD ModelCount)
         return;
     Size = ModelCount * sizeof(WCHAR);
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"ProductName",
-                     RRF_RT_REG_SZ, NULL, Model, &Size) != ERROR_SUCCESS || !Model[0])
-        lstrcpynW(Model, L"LiberNT", ModelCount);
+                     RRF_RT_REG_SZ, NULL, Model, &Size) != ERROR_SUCCESS || !Model[0] ||
+        !wcscmp(Model, L"LiberNT"))
+        lstrcpynW(Model, LIBERNT_BRAND_NAME_W, ModelCount);
 }
 
 static PCWSTR ShownText[2];
@@ -557,7 +565,7 @@ static VOID
 TestSystemHero(VOID)
 {
     WCHAR Name[MAX_COMPUTERNAME_LENGTH + 64], Model[256], Status[128], Use[2][96], Text[256], Want[256];
-    PCWSTR TileTitle[2] = { L"LiberNT Update", L"Storage" }, TileDetail[2];
+    PCWSTR TileTitle[2] = { LIBERNT_BRAND_NAME_W L" Update", L"Storage" }, TileDetail[2];
     LONG Width, Top, Bottom, Inner, Item[2], ItemMin[2], Size[2], TileBase[2], TileMin[2], TileSize[2];
     LONG Max[2], Min[2], TitleMax, TitleMin, DetailMax, DetailMin, TilesLeft, TileHeight = 0, DeviceHeight, Content;
     HFONT Subtitle, Body, Strong, Caption;
@@ -936,7 +944,7 @@ TestBreadcrumb(VOID)
     ok(Hook != NULL, "The page changes could not be watched\n");
     if (!Hook)
         goto Done;
-    ExpectShown(L"LiberNT Update ", NULL, TRUE);
+    ExpectShown(LIBERNT_BRAND_NAME_W L" Update ", NULL, TRUE);
     SendMessageW(Crumbs.Tile[0], WM_KEYDOWN, VK_RETURN, 1);
     ok(WaitShown() != NULL, "Enter on the System crumb did not open the System page\n");
     {
@@ -959,7 +967,7 @@ TestBreadcrumb(VOID)
     {
         HWND Crumb = ShownWindow;
 
-        ExpectShown(L"LiberNT Update ", NULL, TRUE);
+        ExpectShown(LIBERNT_BRAND_NAME_W L" Update ", NULL, TRUE);
         SendMessageW(Crumb, BM_CLICK, 0, 0);
         ok(WaitShown() != NULL, "Clicking the System crumb did not open the System page\n");
     }
@@ -1663,7 +1671,7 @@ ShowControl(HWND Window, HWND Control)
 static VOID
 TestWrappedDetail(VOID)
 {
-    static const WCHAR Detail[] = L"Open the Start menu in the middle of the screen instead of at the left edge";
+    static const WCHAR Detail[] = L"Keep Start, search and your apps in the middle of the taskbar instead of at the left edge";
     SETTINGS Settings;
     HWND Switch;
     RECT Box;
@@ -1678,15 +1686,15 @@ TestWrappedDetail(VOID)
     if (!ShrinkSettings(&Settings))
         goto Done;
     Dpi = Settings.Dpi;
-    Switch = FindWindowExW(Settings.Window, NULL, L"Button", L"Centre the Start menu");
-    ok(Switch != NULL, "The Taskbar page has no Start menu switch\n");
+    Switch = FindWindowExW(Settings.Window, NULL, L"Button", L"Centre the taskbar");
+    ok(Switch != NULL, "The Taskbar page has no switch for the centre\n");
     if (!Switch)
         goto Done;
     ShowControl(Settings.Window, Switch);
     GetWindowRect(Switch, &Box);
     MapWindowPoints(NULL, Settings.Window, (POINT *)&Box, 2);
     Lines = WrappedLines(Detail, Dpi, Box.left - DIP(16) - (Settings.Left + DIP(52)));
-    ok(Lines >= 2, "The Start menu description fits on %d line\n", Lines);
+    ok(Lines >= 2, "The switch description fits on %d line\n", Lines);
     Middle = (Box.top + Box.bottom) / 2;
     Dc = GetDC(Settings.Window);
     for (Top = Middle; Top > 0 && GetPixel(Dc, Settings.Left + DIP(10), Top - 1) != Settings.Page; Top--)
@@ -1695,7 +1703,7 @@ TestWrappedDetail(VOID)
          Bottom++)
         ;
     ok(Bottom - Top == max(DIP(64), DIP(12 + 20 + 1) + Lines * DIP(16) + DIP(12)),
-       "The Start menu row is %ld high instead of 12 + 20 + 1 + %d lines of 16 + 12\n", Bottom - Top, Lines);
+       "The switch row is %ld high instead of 12 + 20 + 1 + %d lines of 16 + 12\n", Bottom - Top, Lines);
     Card = GetPixel(Dc, Settings.Left + DIP(44), Top + DIP(4));
     TextTop = (Top + Bottom - DIP(21) - Lines * DIP(16)) / 2;
     for (Y = TextTop + DIP(21) + (Lines - 1) * DIP(16); Y < TextTop + DIP(21) + Lines * DIP(16); Y++)
@@ -1709,8 +1717,8 @@ TestWrappedDetail(VOID)
             Stray += GetPixel(Dc, X, Y) != Card;
     }
     ReleaseDC(Settings.Window, Dc);
-    ok(Ink > 0, "Nothing is drawn on line %d of the Start menu description\n", Lines);
-    ok(Stray == 0, "%ld pixels are drawn below the last line of the Start menu description\n", Stray);
+    ok(Ink > 0, "Nothing is drawn on line %d of the switch description\n", Lines);
+    ok(Stray == 0, "%ld pixels are drawn below the last line of the switch description\n", Stray);
 Done:
     CloseSettings(&Settings);
 }

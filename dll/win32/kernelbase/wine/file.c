@@ -4597,6 +4597,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH WaitCommEvent( HANDLE handle, DWORD *events, OVERL
 }
 
 
+#ifndef __LIBERNT__ /* IoRing.c implements I/O rings */
 /***********************************************************************
  *	QueryIoRingCapabilities   (kernelbase.@)
  */
@@ -4606,3 +4607,4 @@ HRESULT WINAPI QueryIoRingCapabilities(IORING_CAPABILITIES *caps)
 
     return E_NOTIMPL;
 }
+#endif

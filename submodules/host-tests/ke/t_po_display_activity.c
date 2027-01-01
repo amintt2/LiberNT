@@ -37,7 +37,10 @@ PVOID NTAPI RtlPcToFileHeader(PVOID PcValue, PVOID *BaseOfImage) { Reports++; *B
 BOOLEAN NTAPI PopEnterConsoleSession(PVOID *Session, PKAPC_STATE ApcState) { return FALSE; }
 VOID NTAPI PopLeaveConsoleSession(PVOID Session, PKAPC_STATE ApcState) { }
 BOOLEAN NTAPI PopLockConsoleOnWake(VOID) { return FALSE; }
-VOID PopSleepCallWin32(POWERSTATETASK Task, POWER_ACTION SystemAction, SYSTEM_POWER_STATE SystemState, ULONG Flags) { }
+NTSTATUS PopSleepCallWin32(POWERSTATETASK Task, POWER_ACTION SystemAction, SYSTEM_POWER_STATE SystemState, ULONG Flags)
+{
+    return STATUS_SUCCESS;
+}
 
 VOID NTAPI PopWaitForSettingCalls(VOID) { }
 ULONG NTAPI PopGetVideoTimeout(VOID) { return TIMEOUT; }
@@ -124,6 +127,9 @@ static VOID SetTime(ULONG Seconds)
     SharedUserData->TickCount.High2Time = (LONG)(Ticks >> 32);
     SharedUserData->TickCount.LowPart = (ULONG)Ticks;
     SharedUserData->TickCount.High1Time = (LONG)(Ticks >> 32);
+#ifdef _M_ARM64
+    KeTickCount = SharedUserData->TickCount;
+#endif
 }
 
 static VOID Begin(VOID)

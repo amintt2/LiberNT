@@ -636,6 +636,24 @@ KiSaveUserXState(
     _In_ ULONG Length,
     _Out_ PVOID Scratch);
 
+ULONG
+NTAPI
+KiGetUserXStateStorageLength(VOID);
+
+#define KiArchUserApcStateLength() KiGetUserXStateStorageLength()
+
+ULONG
+NTAPI
+KiCaptureUserXState(
+    _Out_ PUCHAR XState);
+
+VOID
+NTAPI
+KiInitializeContextEx(
+    _Out_ PCONTEXT_EX ContextEx,
+    _In_ PVOID XState,
+    _In_ ULONG XStateLength);
+
 VOID
 NTAPI
 KiRestoreUserXState(

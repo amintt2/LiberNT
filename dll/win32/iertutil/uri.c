@@ -5179,12 +5179,55 @@ static HRESULT WINAPI Marshal_GetUnmarshalClass(IMarshal *iface, REFIID riid, vo
     return S_OK;
 }
 
+#ifdef __LIBERNT__
+struct inproc_marshal_uri {
+    DWORD size;
+    DWORD mshlflags;
+    GUID secret;
+    Uri *uri;
+};
+
+static INIT_ONCE marshal_secret_once = INIT_ONCE_STATIC_INIT;
+static GUID marshal_secret;
+
+static BOOL WINAPI create_marshal_secret(INIT_ONCE *once, void *param, void **context)
+{
+    return SUCCEEDED(CoCreateGuid(&marshal_secret));
+}
+
+static const GUID *get_marshal_secret(void)
+{
+    if(!InitOnceExecuteOnce(&marshal_secret_once, create_marshal_secret, NULL, NULL))
+        return NULL;
+    return &marshal_secret;
+}
+
+/* Anybody can write a stream: without the secret of this process there is no pointer */
+static HRESULT read_inproc_uri(IStream *stream, Uri **uri)
+{
+    struct inproc_marshal_uri data;
+    const DWORD size = sizeof(data) - FIELD_OFFSET(struct inproc_marshal_uri, secret);
+    const GUID *secret;
+    ULONG read;
+    HRESULT hres;
+
+    hres = IStream_Read(stream, &data.secret, size, &read);
+    if(FAILED(hres))
+        return hres;
+    if(read != size)
+        return E_UNEXPECTED;
+    secret = get_marshal_secret();
+    *uri = secret && IsEqualGUID(&data.secret, secret) ? data.uri : NULL;
+    return S_OK;
+}
+#else
 struct inproc_marshal_uri {
     DWORD size;
     DWORD mshlflags;
     DWORD unk[4]; /* process identifier? */
     Uri *uri;
 };
+#endif
 
 static HRESULT WINAPI Marshal_GetMarshalSizeMax(IMarshal *iface, REFIID riid, void *pv,
         DWORD dwDestContext, void *pvDestContext, DWORD mshlflags, DWORD *pSize)
@@ -5232,13 +5275,21 @@ static HRESULT WINAPI Marshal_MarshalInterface(IMarshal *iface, IStream *pStm, R
 
     if(dwDestContext == MSHCTX_INPROC) {
         struct inproc_marshal_uri data;
+#ifdef __LIBERNT__
+        const GUID *secret = get_marshal_secret();
 
-        data.size = sizeof(data);
-        data.mshlflags = MSHCTX_INPROC;
+        if(!secret)
+            return E_UNEXPECTED;
+        memset(&data, 0, sizeof(data));
+        data.secret = *secret;
+#else
         data.unk[0] = 0;
         data.unk[1] = 0;
         data.unk[2] = 0;
         data.unk[3] = 0;
+#endif
+        data.size = sizeof(data);
+        data.mshlflags = MSHCTX_INPROC;
         data.uri = This;
 
         hres = IStream_Write(pStm, &data, data.size, NULL);
@@ -5306,14 +5357,14 @@ static HRESULT WINAPI Marshal_UnmarshalInterface(IMarshal *iface,
         parse_data parse;
 
 #ifdef __LIBERNT__
-        hres = IStream_Read(pStm, data.unk, sizeof(data)-2*sizeof(DWORD), &read);
+        hres = read_inproc_uri(pStm, &data.uri);
 #else
         hres = IStream_Read(pStm, data.unk, sizeof(data)-2*sizeof(DWORD), NULL);
 #endif
         if(FAILED(hres))
             return hres;
 #ifdef __LIBERNT__
-        if(read != sizeof(data)-2*sizeof(DWORD))
+        if(!data.uri)
             return E_UNEXPECTED;
 #endif
 
@@ -5376,15 +5427,15 @@ static HRESULT WINAPI Marshal_ReleaseMarshalData(IMarshal *iface, IStream *pStm)
         struct inproc_marshal_uri data;
 
 #ifdef __LIBERNT__
-        hres = IStream_Read(pStm, data.unk, sizeof(data)-2*sizeof(DWORD), &read);
+        hres = read_inproc_uri(pStm, &data.uri);
 #else
         hres = IStream_Read(pStm, data.unk, sizeof(data)-2*sizeof(DWORD), NULL);
 #endif
         if(FAILED(hres))
             return hres;
 #ifdef __LIBERNT__
-        if(read != sizeof(data)-2*sizeof(DWORD))
-            return E_UNEXPECTED;
+        if(!data.uri)
+            return S_OK;
 #endif
 
         IUri_Release(&data.uri->IUri_iface);

@@ -8,6 +8,8 @@
 #ifndef NCRYPT_KEYSTORE_H
 #define NCRYPT_KEYSTORE_H
 
+struct object;
+
 struct keystore_record
 {
     WCHAR *algorithm;
@@ -16,14 +18,20 @@ struct keystore_record
     DWORD key_usage;
     BYTE *blob;
     DWORD blob_size;
+    BYTE *properties;
+    DWORD properties_size;
 };
 
 BOOL keystore_unique_name(const WCHAR *name, WCHAR *unique, DWORD count);
 SECURITY_STATUS keystore_exists(const WCHAR *name, BOOL machine);
 SECURITY_STATUS keystore_write(const WCHAR *name, BOOL machine, BOOL overwrite, const struct keystore_record *record);
 SECURITY_STATUS keystore_read(const WCHAR *name, BOOL machine, struct keystore_record *record);
+BOOL keystore_can_persist(const WCHAR *name);
+SECURITY_STATUS keystore_pack_properties(const struct object *object, struct keystore_record *record);
+SECURITY_STATUS keystore_unpack_properties(const struct keystore_record *record, struct object *object);
 void keystore_free_record(struct keystore_record *record);
 SECURITY_STATUS keystore_delete(const WCHAR *name, BOOL machine);
+HANDLE keystore_watch(BOOL machine);
 SECURITY_STATUS keystore_enum(BOOL machine, void **state, NCryptKeyName **key_name);
 
 #endif

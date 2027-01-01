@@ -557,3 +557,197 @@ GetAddrInfoExOverlappedResult(IN LPOVERLAPPED lpOverlapped)
 
     return (INT)ReadULongPtrAcquire(&lpOverlapped->Internal);
 }
+
+VOID
+WSAAPI
+FreeAddrInfoEx(IN PADDRINFOEXA pAddrInfoEx)
+{
+    FreeAddrInfoExW((PADDRINFOEXW)pAddrInfoEx);
+}
+
+INT
+WSAAPI
+GetAddrInfoExA(IN PCSTR pName,
+               IN PCSTR pServiceName,
+               IN DWORD dwNameSpace,
+               IN LPGUID lpNspId,
+               IN const ADDRINFOEXA *hints,
+               OUT PADDRINFOEXA *ppResult,
+               IN struct timeval *timeout,
+               IN LPOVERLAPPED lpOverlapped,
+               IN LPLOOKUPSERVICE_COMPLETION_ROUTINE lpCompletionRoutine,
+               OUT LPHANDLE lpHandle)
+{
+    PWSTR NameW = NULL, ServiceNameW = NULL;
+    PADDRINFOEXW Result = NULL, Info;
+    PSTR CanonName;
+    INT ErrorCode;
+
+    C_ASSERT(sizeof(ADDRINFOEXA) == sizeof(ADDRINFOEXW));
+
+    DPRINT("GetAddrInfoExA: %s, %s, %lu, %p\n", pName, pServiceName, dwNameSpace, ppResult);
+
+    if ((ErrorCode = WsQuickProlog()) != ERROR_SUCCESS)
+        goto Quit;
+
+    if (!ppResult)
+    {
+        ErrorCode = WSAEFAULT;
+        goto Quit;
+    }
+    *ppResult = NULL;
+
+    if (timeout || lpOverlapped || lpCompletionRoutine || lpHandle)
+    {
+        ErrorCode = WSAEINVAL;
+        goto Quit;
+    }
+
+    ErrorCode = WSA_NOT_ENOUGH_MEMORY;
+    if (pName && !(NameW = UnicodeDupFromAnsi(pName)))
+        goto Quit;
+    if (pServiceName && !(ServiceNameW = UnicodeDupFromAnsi(pServiceName)))
+        goto Quit;
+
+    ErrorCode = GetAddrInfoExW(NameW,
+                               ServiceNameW,
+                               dwNameSpace,
+                               lpNspId,
+                               (const ADDRINFOEXW *)hints,
+                               &Result,
+                               NULL,
+                               NULL,
+                               NULL,
+                               NULL);
+    if (ErrorCode != ERROR_SUCCESS)
+        goto Quit;
+
+    for (Info = Result; Info; Info = Info->ai_next)
+    {
+        if (!Info->ai_canonname) continue;
+
+        CanonName = AnsiDupFromUnicode(Info->ai_canonname);
+        if (!CanonName)
+        {
+            FreeAddrInfoExW(Result);
+            ErrorCode = WSA_NOT_ENOUGH_MEMORY;
+            goto Quit;
+        }
+        HeapFree(WsSockHeap, 0, Info->ai_canonname);
+        Info->ai_canonname = (PWSTR)CanonName;
+    }
+
+    *ppResult = (PADDRINFOEXA)Result;
+
+Quit:
+    if (NameW) HeapFree(WsSockHeap, 0, NameW);
+    if (ServiceNameW) HeapFree(WsSockHeap, 0, ServiceNameW);
+    SetLastError(ErrorCode);
+    return ErrorCode;
+}
+
+INT
+WSAAPI
+SetAddrInfoExW(IN PCWSTR pName,
+               IN PCWSTR pServiceName,
+               IN OUT SOCKET_ADDRESS *pAddresses,
+               IN DWORD dwAddressCount,
+               IN LPBLOB lpBlob,
+               IN DWORD dwFlags,
+               IN DWORD dwNameSpace,
+               IN LPGUID lpNspId,
+               IN struct timeval *timeout,
+               IN LPOVERLAPPED lpOverlapped,
+               IN LPLOOKUPSERVICE_COMPLETION_ROUTINE lpCompletionRoutine,
+               OUT LPHANDLE lpNameHandle)
+{
+    WSAQUERYSETW QuerySet;
+    PCSADDR_INFO Addresses = NULL;
+    INT ErrorCode;
+    DWORD i;
+
+    DPRINT("SetAddrInfoExW: %S, %S, %lu, %lu\n", pName, pServiceName, dwAddressCount, dwNameSpace);
+
+    if ((ErrorCode = WsQuickProlog()) != ERROR_SUCCESS)
+        goto Quit;
+
+    if (!pName || timeout || lpOverlapped || lpCompletionRoutine || lpNameHandle ||
+        (dwAddressCount && !pAddresses))
+    {
+        ErrorCode = WSAEINVAL;
+        goto Quit;
+    }
+
+    if (dwAddressCount)
+    {
+        if (dwAddressCount > MAXLONG / sizeof(*Addresses) ||
+            !(Addresses = HeapAlloc(WsSockHeap, HEAP_ZERO_MEMORY, dwAddressCount * sizeof(*Addresses))))
+        {
+            ErrorCode = WSA_NOT_ENOUGH_MEMORY;
+            goto Quit;
+        }
+        for (i = 0; i < dwAddressCount; i++)
+            Addresses[i].LocalAddr = pAddresses[i];
+    }
+
+    RtlZeroMemory(&QuerySet, sizeof(QuerySet));
+    QuerySet.dwSize = sizeof(QuerySet);
+    QuerySet.lpszServiceInstanceName = (PWSTR)pName;
+    QuerySet.lpszQueryString = (PWSTR)pServiceName;
+    QuerySet.dwNameSpace = dwNameSpace;
+    QuerySet.lpNSProviderId = lpNspId;
+    QuerySet.dwNumberOfCsAddrs = dwAddressCount;
+    QuerySet.lpcsaBuffer = Addresses;
+    QuerySet.lpBlob = lpBlob;
+
+    ErrorCode = ERROR_SUCCESS;
+    if (WSASetServiceW(&QuerySet, dwAddressCount ? RNRSERVICE_REGISTER : RNRSERVICE_DELETE, dwFlags) != 0)
+        ErrorCode = GetLastError();
+
+    if (Addresses) HeapFree(WsSockHeap, 0, Addresses);
+
+Quit:
+    SetLastError(ErrorCode);
+    return ErrorCode;
+}
+
+INT
+WSAAPI
+SetAddrInfoExA(IN PCSTR pName,
+               IN PCSTR pServiceName,
+               IN OUT SOCKET_ADDRESS *pAddresses,
+               IN DWORD dwAddressCount,
+               IN LPBLOB lpBlob,
+               IN DWORD dwFlags,
+               IN DWORD dwNameSpace,
+               IN LPGUID lpNspId,
+               IN struct timeval *timeout,
+               IN LPOVERLAPPED lpOverlapped,
+               IN LPLOOKUPSERVICE_COMPLETION_ROUTINE lpCompletionRoutine,
+               OUT LPHANDLE lpNameHandle)
+{
+    PWSTR NameW = pName ? UnicodeDupFromAnsi(pName) : NULL;
+    PWSTR ServiceNameW = pServiceName ? UnicodeDupFromAnsi(pServiceName) : NULL;
+    INT ErrorCode = WSA_NOT_ENOUGH_MEMORY;
+
+    if ((NameW || !pName) && (ServiceNameW || !pServiceName))
+    {
+        ErrorCode = SetAddrInfoExW(NameW,
+                                   ServiceNameW,
+                                   pAddresses,
+                                   dwAddressCount,
+                                   lpBlob,
+                                   dwFlags,
+                                   dwNameSpace,
+                                   lpNspId,
+                                   timeout,
+                                   lpOverlapped,
+                                   lpCompletionRoutine,
+                                   lpNameHandle);
+    }
+
+    if (NameW) HeapFree(WsSockHeap, 0, NameW);
+    if (ServiceNameW) HeapFree(WsSockHeap, 0, ServiceNameW);
+    SetLastError(ErrorCode);
+    return ErrorCode;
+}

@@ -83,6 +83,7 @@ add_library(ndis MODULE
     ndis.rc
     ${CMAKE_CURRENT_BINARY_DIR}/ndis.def)
 
+target_link_libraries(ndis wdmsec)
 set_module_type(ndis kernelmodedriver)
 add_importlibs(ndis ntoskrnl hal wmilib)
 add_pch(ndis include/ndissys.h SOURCE)

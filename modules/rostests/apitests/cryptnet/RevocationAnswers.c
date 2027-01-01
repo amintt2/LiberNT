@@ -90,6 +90,27 @@ static const struct
     { "OCSP, answer for another certificate", DATA(OtherCert), CRYPT_E_REVOCATION_OFFLINE },
 };
 
+static volatile LONG Drip;
+
+/* A byte every 200 ms: each step is fast, the whole answer never comes. Gives up so that old code ends, too late. */
+static void
+Send(SOCKET Socket, const char *Data, int Size)
+{
+    const ULONGLONG Start = GetTickCount64();
+
+    if (!Drip)
+    {
+        send(Socket, Data, Size, 0);
+        return;
+    }
+    for (; Size && Drip && GetTickCount64() - Start < 15000; Size--, Data++)
+    {
+        if (send(Socket, Data, 1, 0) != 1)
+            break;
+        Sleep(200);
+    }
+}
+
 static void
 Answer(SOCKET Socket)
 {
@@ -104,14 +125,18 @@ Answer(SOCKET Socket)
     Path = strchr(Buffer, '/');
     for (i = 0; Path && i < ARRAYSIZE(Answers) && strncmp(Path, Answers[i].Path, strlen(Answers[i].Path)); i++)
         ;
-    if (!Path || i == ARRAYSIZE(Answers))
+    /* RFC 6960, A.1: this responder only knows POST */
+    if (!Path || i == ARRAYSIZE(Answers) || (!strcmp(Answers[i].Path, "/named") && strncmp(Buffer, "POST", 4)))
     {
         send(Socket, NotFound, sizeof(NotFound) - 1, 0);
         return;
     }
     StringCbPrintfA(Buffer, sizeof(Buffer), "HTTP/1.1 200 OK\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", Answers[i].Size);
-    send(Socket, Buffer, (int)strlen(Buffer), 0);
-    send(Socket, (const char *)Answers[i].Data, Answers[i].Size, 0);
+    if (Drip == 2)
+        send(Socket, Buffer, (int)strlen(Buffer), 0);
+    else
+        Send(Socket, Buffer, (int)strlen(Buffer));
+    Send(Socket, (const char *)Answers[i].Data, Answers[i].Size);
 }
 
 static DWORD WINAPI
@@ -153,6 +178,35 @@ CheckCertificate(PCCERT_CONTEXT Issuer, DWORD Index)
         ok(Result == !Cases[Index].Error, "%s, pass %lu: result %d\n", Cases[Index].Name, Pass, Result);
         ok(Status.dwError == Cases[Index].Error, "%s, pass %lu: error %#lx, expected %#lx\n", Cases[Index].Name, Pass,
            Status.dwError, Cases[Index].Error);
+    }
+    CertFreeCertificateContext(Certificate);
+}
+
+/* Learn, CERT_REVOCATION_PARA: dwUrlRetrievalTimeout is for the retrieval, not for each of its steps */
+static void
+CheckSlowServer(PCCERT_CONTEXT Issuer)
+{
+    PCCERT_CONTEXT Certificate = CertCreateCertificateContext(X509_ASN_ENCODING, DirectCert, sizeof(DirectCert));
+    LONG Mode;
+
+    /* 1: slow from the first byte of the head, 2: only the answer is slow */
+    for (Mode = 1; Mode <= 2; Mode++)
+    {
+        CERT_REVOCATION_PARA Para = { sizeof(Para) };
+        CERT_REVOCATION_STATUS Status = { sizeof(Status) };
+        ULONGLONG Time;
+        BOOL Result;
+
+        Para.pIssuerCert = Issuer;
+        Para.dwUrlRetrievalTimeout = 1000;
+        InterlockedExchange(&Drip, Mode);
+        Time = GetTickCount64();
+        Result = CertVerifyRevocation(X509_ASN_ENCODING, CERT_CONTEXT_REVOCATION_TYPE, 1, (void **)&Certificate, 0, &Para, &Status);
+        Time = GetTickCount64() - Time;
+        InterlockedExchange(&Drip, 0);
+        ok(!Result && Status.dwError == CRYPT_E_REVOCATION_OFFLINE, "Mode %ld: result %d, error %#lx\n", Mode, Result,
+           Status.dwError);
+        ok(Time < 8000, "Mode %ld: 1000 ms were allowed, it took %lu\n", Mode, (DWORD)Time);
     }
     CertFreeCertificateContext(Certificate);
 }
@@ -208,6 +262,100 @@ CheckOcspOnly(PCCERT_CONTEXT Issuer)
             ok(Error == Tests[i].Any, "%s, pass %lu: any: %#lx, expected %#lx\n", Tests[i].Name, Pass, Error, Tests[i].Any);
         }
         CertFreeCertificateContext(Certificate);
+    }
+}
+
+static PCCERT_CHAIN_CONTEXT
+BuildChain(PCCERT_CONTEXT Issuer, const BYTE *Data, DWORD Size)
+{
+    const PCCERT_CONTEXT Certificate = CertCreateCertificateContext(X509_ASN_ENCODING, Data, Size);
+    const HCERTSTORE Store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+    CERT_CHAIN_PARA Para = { sizeof(Para) };
+    PCCERT_CHAIN_CONTEXT Chain = NULL;
+
+    CertAddCertificateContextToStore(Store, Issuer, CERT_STORE_ADD_ALWAYS, NULL);
+    CertGetCertificateChain(NULL, Certificate, NULL, Store, &Para, 0, NULL, &Chain);
+    CertCloseStore(Store, 0);
+    CertFreeCertificateContext(Certificate);
+    return Chain;
+}
+
+/* Learn, CertOpenServerOcspResponse and CertGetServerOcspResponseContext */
+static void
+CheckServerOcsp(PCCERT_CONTEXT Issuer)
+{
+    static const struct
+    {
+        const char *Name;
+        const BYTE *Data;
+        DWORD Size;
+        DWORD Flags;
+        const BYTE *Answer;
+        DWORD AnswerSize;
+        DWORD OpenError;
+    } Tests[] =
+    {
+        { "good answer", DATA(DirectCert), 0, DATA(DirectOcsp), ERROR_SUCCESS },
+        { "good answer, asynchronous", DATA(DirectCert), CERT_SERVER_OCSP_RESPONSE_ASYNC_FLAG, DATA(DirectOcsp), ERROR_SUCCESS },
+        { "responder of the issuer, POST only", DATA(NamedCert), 0, DATA(NamedOcsp), ERROR_SUCCESS },
+        { "damaged signature", DATA(DamagedCert), 0, NULL, 0, ERROR_SUCCESS },
+        { "responder of another CA", DATA(StrangerCert), 0, NULL, 0, ERROR_SUCCESS },
+        { "answer after its period", DATA(OldCert), 0, NULL, 0, ERROR_SUCCESS },
+        { "revoked, after its period", DATA(OldRevokedCert), 0, NULL, 0, ERROR_SUCCESS },
+        { "answer for another certificate", DATA(OtherCert), 0, NULL, 0, ERROR_SUCCESS },
+        { "no OCSP address", DATA(GoodCert), 0, NULL, 0, CRYPT_E_NOT_IN_REVOCATION_DATABASE },
+        { "unknown flag", DATA(DirectCert), 2, NULL, 0, ERROR_INVALID_PARAMETER },
+    };
+    DWORD i, Try;
+
+    for (i = 0; i < ARRAYSIZE(Tests); i++)
+    {
+        const PCCERT_CHAIN_CONTEXT Chain = BuildChain(Issuer, Tests[i].Data, Tests[i].Size);
+        PCCERT_SERVER_OCSP_RESPONSE_CONTEXT Context = NULL;
+        HCERT_SERVER_OCSP_RESPONSE Handle;
+        DWORD Error;
+
+        if (!Chain || Chain->rgpChain[0]->cElement != 2)
+        {
+            ok(FALSE, "%s: no chain of two certificates\n", Tests[i].Name);
+            continue;
+        }
+        SetLastError(0xdeadbeef);
+        Handle = CertOpenServerOcspResponse(Chain, Tests[i].Flags, NULL);
+        Error = GetLastError();
+        CertFreeCertificateChain(Chain);
+        ok(!Handle == !!Tests[i].OpenError, "%s: handle %p, error %#lx\n", Tests[i].Name, Handle, Error);
+        if (!Handle)
+        {
+            ok(Error == Tests[i].OpenError, "%s: error %#lx, expected %#lx\n", Tests[i].Name, Error, Tests[i].OpenError);
+            continue;
+        }
+        CertAddRefServerOcspResponse(Handle);
+        CertCloseServerOcspResponse(Handle, 0);
+        for (Try = 0; Try < 100; Try++)
+        {
+            SetLastError(0xdeadbeef);
+            Context = CertGetServerOcspResponseContext(Handle, 0, NULL);
+            Error = GetLastError();
+            if (Context || !(Tests[i].Flags & CERT_SERVER_OCSP_RESPONSE_ASYNC_FLAG))
+                break;
+            Sleep(100);
+        }
+        ok(!Context == !Tests[i].Answer, "%s: context %p, error %#lx\n", Tests[i].Name, Context, Error);
+        if (!Context)
+            ok(Error == CRYPT_E_REVOCATION_OFFLINE, "%s: error %#lx\n", Tests[i].Name, Error);
+        CertCloseServerOcspResponse(Handle, 0);
+        if (Context)
+        {
+            /* The answer stays valid after its handle */
+            CertAddRefServerOcspResponseContext(Context);
+            CertFreeServerOcspResponseContext(Context);
+            ok(Context->cbSize == sizeof(*Context), "%s: cbSize %lu\n", Tests[i].Name, Context->cbSize);
+            ok(Context->cbEncodedOcspResponse == Tests[i].AnswerSize &&
+               !memcmp(Context->pbEncodedOcspResponse, Tests[i].Answer, Tests[i].AnswerSize), "%s: another answer\n",
+               Tests[i].Name);
+            CertFreeServerOcspResponseContext(Context);
+        }
     }
 }
 
@@ -388,9 +536,12 @@ START_TEST(RevocationAnswers)
                              NULL, NULL))
     {
         CertFreeCRLContext(Object);
+        /* before a good answer for the same certificate is stored */
+        CheckSlowServer(Issuer);
         for (i = 0; i < ARRAYSIZE(Cases); i++)
             CheckCertificate(Issuer, i);
         CheckOcspOnly(Issuer);
+        CheckServerOcsp(Issuer);
         CheckOldResults(Issuer);
         CheckStoredResults(Issuer);
     }

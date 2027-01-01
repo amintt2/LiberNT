@@ -130,6 +130,12 @@ InetControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     {
         return IRPFinish(Irp, STATUS_ACCESS_DENIED);
     }
+    /* Everyone may write to the other devices, so an address change has to come through the TCP device */
+    if (Irp->RequestorMode == UserMode && DeviceObject != TCPDeviceObject &&
+        (Code == IOCTL_SET_IP_ADDRESS || Code == IOCTL_DELETE_IP_ADDRESS))
+    {
+        return IRPFinish(Irp, STATUS_ACCESS_DENIED);
+    }
 
     switch (Code)
     {
@@ -217,8 +223,10 @@ InetControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             Status = DispTdiGetBestSource(Irp, IrpSp);
             break;
         case IOCTL_IP_RESOLVE_NEIGHBOR:
-        case IOCTL_QUERY_IP_HW_ADDRESS:
             Status = DispTdiQueryIpHwAddress(DeviceObject, Irp, IrpSp);
+            break;
+        case IOCTL_QUERY_IP_HW_ADDRESS:
+            Status = STATUS_NOT_IMPLEMENTED;
             break;
         case IOCTL_ICMP_ECHO_REQUEST:
             if (DeviceObject != IP6DeviceObject)

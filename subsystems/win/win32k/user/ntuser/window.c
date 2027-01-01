@@ -843,6 +843,7 @@ LRESULT co_UserFreeWindow(PWND Window,
    IntLayeredOnWindowDestroy(Window);
    if (Window->PropListItems)
    {
+      IntFreeWindowOptions(Window);
       UserRemoveWindowProps(Window);
       TRACE("Window->PropListItems %lu\n",Window->PropListItems);
       ASSERT(Window->PropListItems==0);
@@ -3519,11 +3520,14 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
     }
 
     /* Generate mouse move message for the next window */
-    msg.message = WM_MOUSEMOVE;
-    msg.wParam = UserGetMouseButtonsState();
-    msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
-    msg.pt = gpsi->ptCursor;
-    co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
+    if (RECTL_bPointInRect(&Window->rcWindow, gpsi->ptCursor.x, gpsi->ptCursor.y))
+    {
+        msg.message = WM_MOUSEMOVE;
+        msg.wParam = UserGetMouseButtonsState();
+        msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
+        msg.pt = gpsi->ptCursor;
+        co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
+    }
 
    IntNotifyWinEvent(EVENT_OBJECT_DESTROY, Window, OBJID_WINDOW, CHILDID_SELF, 0);
 
@@ -5153,8 +5157,7 @@ DefSetText(PWND Wnd, PCWSTR WindowText)
           Wnd->strName.Buffer[0] = L'\0';
    }
 
-   if (Wnd->ExStyle & WS_EX_NOREDIRECTIONBITMAP)
-      IntCompositionDamageWindowMetadata(Wnd);
+   IntCompositionDamageCaption(Wnd);
 
    // FIXME: HAX! Windows does not do this in here!
    // In User32, these are called after: NotifyWinEvent EVENT_OBJECT_NAMECHANGE than
@@ -5289,8 +5292,7 @@ NtUserDefSetText(HWND hWnd, PLARGE_STRING WindowText)
           Wnd->strName.Buffer[0] = L'\0';
    }
 
-   if (Wnd->ExStyle & WS_EX_NOREDIRECTIONBITMAP)
-      IntCompositionDamageWindowMetadata(Wnd);
+   IntCompositionDamageCaption(Wnd);
 
    // FIXME: HAX! Windows does not do this in here!
    // In User32, these are called after: NotifyWinEvent EVENT_OBJECT_NAMECHANGE than

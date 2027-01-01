@@ -445,6 +445,7 @@ private:
     CLSID m_Category;
     BOOL  m_Destroyed;
     BOOL  m_FillListIsRefresh;
+    UINT  m_ShownState;
     ULONG m_FillListGeneration;
     BOOL m_ChangeAddedDuringFill;
     DWORD m_dwPositionCookie;
@@ -592,6 +593,12 @@ public:
     HRESULT CheckViewMode(HMENU hmenuView);
     void CheckDesktopViewMenu(HMENU hmenuView);
     void ToggleDesktopIcons();
+    void ToggleShellState(UINT Mask);
+    static UINT ReadShownState();
+    void ApplyShellState();
+    CComPtr<IShellItemArray> GetOpenedItems();
+    static void RecordOpenedItems(IShellItemArray *Items);
+    static BOOL IsOpeningCommand(IContextMenu *Menu, UINT Command);
     LRESULT DoColumnContextMenu(LRESULT lParam);
     HRESULT SelectAndPositionItem(int Idx, UINT fSVSI, POINT *ppt);
     UINT GetSelections();
@@ -806,6 +813,7 @@ public:
     LRESULT OnUpdateStatusbar(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnFillList(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnFillBackgroundMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnShellStateChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnArrangeComputer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnMenuMessage(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
@@ -862,6 +870,7 @@ public:
     MESSAGE_HANDLER(SHV_ICONS_LOADED, OnIconsLoaded)
     MESSAGE_HANDLER(SHV_ARRANGE_COMPUTER, OnArrangeComputer)
     MESSAGE_HANDLER(SHV_FILL_BACKGROUND_MENU, OnFillBackgroundMenu)
+    MESSAGE_HANDLER(SHV_SHELL_STATE_CHANGED, OnShellStateChanged)
     MESSAGE_HANDLER(WM_CONTEXTMENU, OnContextMenu)
     MESSAGE_HANDLER(WM_DRAWITEM, OnMenuMessage)
     MESSAGE_HANDLER(WM_MEASUREITEM, OnMenuMessage)
@@ -957,6 +966,7 @@ CDefView::CDefView() :
     m_ExplorerBackdropWindow(NULL),
     m_Destroyed(FALSE),
     m_FillListIsRefresh(FALSE),
+    m_ShownState(0),
     m_FillListGeneration(0),
     m_ChangeAddedDuringFill(FALSE),
     m_dwPositionCookie(0)
@@ -3358,6 +3368,7 @@ HRESULT CDefView::FillList(BOOL IsRefreshCommand)
         m_ComputerNeedsFinalArrange = true;
 
     SHELLSTATE shellstate;
+    m_ShownState = ReadShownState();
     SHGetSetSettings(&shellstate, SSF_SHOWALLOBJECTS | SSF_SHOWSUPERHIDDEN, FALSE);
     if (GetCommDlgViewFlags() & CDB2GVF_SHOWALLFILES)
         shellstate.fShowAllObjects = shellstate.fShowSuperHidden = TRUE;
@@ -3819,8 +3830,41 @@ void CDefView::ToggleDesktopIcons()
     SetCurrentFolderFlags(FWF_NOICONS, ss.fHideIcons ? FWF_NOICONS : 0);
 }
 
+UINT CDefView::ReadShownState()
+{
+    SHELLSTATE ss = {};
+
+    SHGetSetSettings(&ss, SSF_SHOWALLOBJECTS | SSF_SHOWSUPERHIDDEN | SSF_SHOWEXTENSIONS, FALSE);
+    return (ss.fShowAllObjects ? SSF_SHOWALLOBJECTS : 0) | (ss.fShowSuperHidden ? SSF_SHOWSUPERHIDDEN : 0) |
+           (ss.fShowExtensions ? SSF_SHOWEXTENSIONS : 0);
+}
+
+void CDefView::ApplyShellState()
+{
+    if (m_ListView && ReadShownState() != m_ShownState)
+        Refresh();
+}
+
+void CDefView::ToggleShellState(UINT Mask)
+{
+    BOOL bShow = !(ReadShownState() & Mask);
+    SHELLSTATE ss = {};
+
+    ss.fShowAllObjects = bShow;
+    ss.fShowExtensions = bShow;
+    SHGetSetSettings(&ss, Mask, TRUE);
+    ApplyShellState();
+}
+
+LRESULT CDefView::OnShellStateChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    ApplyShellState();
+    return 0;
+}
+
 LRESULT CDefView::OnFillBackgroundMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
+    UINT Shown = ReadShownState();
     HMENU hMenu = (HMENU)wParam;
     HMENU hmenuView = GetSubmenuByID(hMenu, FCIDM_SHVIEW_VIEW);
     HMENU hmenuArrange = GetSubmenuByID(hMenu, FCIDM_SHVIEW_ARRANGE);
@@ -3829,6 +3873,10 @@ LRESULT CDefView::OnFillBackgroundMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, 
         CheckDesktopViewMenu(hmenuView);
     else if (hmenuView)
         CheckViewMode(hmenuView);
+    CheckMenuItem(hMenu, FCIDM_SHVIEW_SHOWHIDDEN,
+                  MF_BYCOMMAND | (Shown & SSF_SHOWALLOBJECTS ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(hMenu, FCIDM_SHVIEW_SHOWEXTENSIONS,
+                  MF_BYCOMMAND | (Shown & SSF_SHOWEXTENSIONS ? MF_CHECKED : MF_UNCHECKED));
     if (hmenuArrange)
     {
         if (GetMenuItemCount(hmenuArrange) == 0 && m_hMenuArrangeModes)
@@ -4061,6 +4109,45 @@ HRESULT CDefView::InvokeContextMenuCommand(CComPtr<IContextMenu>& pCM, LPCSTR lp
     return S_OK;
 }
 
+CComPtr<IShellItemArray> CDefView::GetOpenedItems()
+{
+    CComPtr<IShellItemArray> Items;
+
+    if (GetSelections())
+        SHCreateShellItemArray(NULL, m_pSFParent, m_cidl, m_apidl, &Items);
+    return Items;
+}
+
+void CDefView::RecordOpenedItems(IShellItemArray *Items)
+{
+    DWORD Count = 0;
+
+    if (!Items || FAILED(Items->GetCount(&Count)))
+        return;
+    for (DWORD i = 0; i < Count; i++)
+    {
+        CComPtr<IShellItem> Item;
+        CComHeapPtr<WCHAR> Path;
+        SFGAOF Attributes = 0;
+
+        if (FAILED(Items->GetItemAt(i, &Item)) ||
+            FAILED(Item->GetAttributes(SFGAO_FILESYSTEM | SFGAO_FOLDER, &Attributes)) ||
+            (Attributes & (SFGAO_FILESYSTEM | SFGAO_FOLDER)) != SFGAO_FILESYSTEM ||
+            FAILED(Item->GetDisplayName(SIGDN_FILESYSPATH, &Path)))
+            continue;
+        SHAddToRecentDocs(SHARD_PATHW, Path);
+    }
+}
+
+/* Print, play or a command of another program does not count as opening the file */
+BOOL CDefView::IsOpeningCommand(IContextMenu *Menu, UINT Command)
+{
+    WCHAR Verb[32] = L"";
+
+    return SUCCEEDED(Menu->GetCommandString(Command, GCS_VERBW, NULL, (LPSTR)Verb, _countof(Verb))) &&
+           (!lstrcmpiW(Verb, L"open") || !lstrcmpiW(Verb, L"edit"));
+}
+
 HRESULT CDefView::OpenSelectedItems(PCSTR pszVerb)
 {
     HMENU hMenu;
@@ -4095,12 +4182,18 @@ HRESULT CDefView::OpenSelectedItems(PCSTR pszVerb)
         ERR("GetMenuDefaultItem returned -1\n");
         return E_FAIL;
     }
+    CComPtr<IShellItemArray> Opened;
     if (!pszVerb)
+    {
         pszVerb = MAKEINTRESOURCEA(uCommand);
+        if (IsOpeningCommand(pCM, uCommand))
+            Opened = GetOpenedItems();
+    }
 
     POINT pt;
     BOOL bPointer = IsDesktop() && GetCursorPos(&pt);
-    InvokeContextMenuCommand(pCM, pszVerb, bPointer ? &pt : NULL);
+    if (SUCCEEDED(InvokeContextMenuCommand(pCM, pszVerb, bPointer ? &pt : NULL)))
+        RecordOpenedItems(Opened);
 
     return hResult;
 }
@@ -4226,7 +4319,13 @@ LRESULT CDefView::OnContextMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &b
     }
     else if (uCommand != 0 && !(uCommand == DVIDM_COMMDLG_SELECT && OnDefaultCommand() == S_OK))
     {
-        InvokeContextMenuCommand(m_pCM, MAKEINTRESOURCEA(uCommand - CONTEXT_MENU_BASE_ID), &pt);
+        UINT idCommand = uCommand - CONTEXT_MENU_BASE_ID;
+        CComPtr<IShellItemArray> Opened;
+
+        if (count && uCommand >= CONTEXT_MENU_BASE_ID && IsOpeningCommand(m_pCM, idCommand))
+            Opened = GetOpenedItems();
+        if (SUCCEEDED(InvokeContextMenuCommand(m_pCM, MAKEINTRESOURCEA(idCommand), &pt)))
+            RecordOpenedItems(Opened);
     }
 
     if (pcdb2)
@@ -4507,6 +4606,12 @@ LRESULT CDefView::OnCommand(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHand
             break;
         case FCIDM_SHVIEW_DESKTOPICONS:
             ToggleDesktopIcons();
+            break;
+        case FCIDM_SHVIEW_SHOWHIDDEN:
+            ToggleShellState(SSF_SHOWALLOBJECTS);
+            break;
+        case FCIDM_SHVIEW_SHOWEXTENSIONS:
+            ToggleShellState(SSF_SHOWEXTENSIONS);
             break;
         case FCIDM_SHVIEW_SNAPTOGRID:
             m_ListView.Arrange(LVA_SNAPTOGRID);
@@ -5201,6 +5306,9 @@ LRESULT CDefView::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL 
 
     m_HostSpecLook = -1;
     ClearComputerTiles();
+
+    if (lParam && !lstrcmpiW((PCWSTR)lParam, L"ShellState"))
+        PostMessage(SHV_SHELL_STATE_CHANGED, 0, 0);
 
     if (wParam == SPI_SETWORKAREA)
         PlaceItemsInWorkAreas();

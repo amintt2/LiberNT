@@ -33,10 +33,38 @@ NotifyCompositor()
         SendMessageTimeoutW(compositor, WM_SETTINGCHANGE, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &reply);
 }
 
+static std::wstring CurrentWallpaper();
+static void SetWallpaper(HWND owner, const std::wstring &path);
+static bool SlideshowActive();
+
+/* Built-in pictures come in pairs named "NAME Light" and "NAME Dark". Follow the mode with those only: a picture
+   that the person chose elsewhere, a solid color and a slideshow stay as they are. */
+static void
+MatchWallpaperToMode(bool dark)
+{
+    const std::wstring from = dark ? L" Light.jpg" : L" Dark.jpg", to = dark ? L" Dark.jpg" : L" Light.jpg";
+    std::wstring path = CurrentWallpaper(), folder;
+    WCHAR windows[MAX_PATH];
+
+    if (!GetWindowsDirectoryW(windows, _countof(windows)))
+        return;
+    folder = std::wstring(windows) + L"\\Web\\Wallpaper\\";
+    if (path.size() <= folder.size() + from.size() ||
+        CompareStringOrdinal(path.c_str(), (int)folder.size(), folder.c_str(), (int)folder.size(), TRUE) != CSTR_EQUAL ||
+        CompareStringOrdinal(path.c_str() + path.size() - from.size(), (int)from.size(), from.c_str(), (int)from.size(),
+                             TRUE) != CSTR_EQUAL ||
+        SlideshowActive())
+        return;
+    path.replace(path.size() - from.size(), from.size(), to);
+    if (PathFileExistsW(path.c_str()))
+        SetWallpaper(NULL, path);
+}
+
 static void
 SetDarkMode(bool dark)
 {
     DwmSettingsWriteColorScheme(dark ? DWM_COLOR_SCHEME_DARK : DWM_COLOR_SCHEME_LIGHT);
+    MatchWallpaperToMode(dark);
     BroadcastSetting(L"ImmersiveColorSet");
     BroadcastSetting(REACTOS_DWM_SETTINGS_KEY);
 }
@@ -72,8 +100,6 @@ struct PartOption
     std::wstring Id;
     std::wstring Name;
 };
-
-static std::wstring CurrentWallpaper();
 
 static HMODULE
 ThemeEngine()
@@ -361,8 +387,8 @@ AddThemeMode(PageBuilder &page, const std::vector<std::wstring> &Names)
                     PFN_LNT_APPLY_GLOBAL pApply =
                         (PFN_LNT_APPLY_GLOBAL)GetProcAddress(ThemeEngine(), "LntThemeApplyGlobalTheme");
 
-                    if (pApply && index >= 0 && index < (int)Ids.size())
-                        pApply(Ids[index].c_str());
+                    if (pApply && index >= 0 && index < (int)Ids.size() && SUCCEEDED(pApply(Ids[index].c_str())))
+                        MatchWallpaperToMode(index == 1);
                 }).Keywords = Str(IDS_MODE_KEYWORDS);
 }
 
@@ -686,8 +712,14 @@ BuildBackground(PageBuilder &page)
 
         folder = std::wstring(windows) + L"\\Web\\Wallpaper";
         CollectImages(folder, 2, found);
-        std::sort(found.begin(), found.end(), [](const std::wstring &a, const std::wstring &b)
-                  { return lstrcmpiW(PathFindFileNameW(a.c_str()), PathFindFileNameW(b.c_str())) < 0; });
+        /* The 4K pictures have a twin of the same name in the 1080p folder: offer the one that suits the screen */
+        const bool compact = GetSystemMetrics(SM_CXSCREEN) <= 1920;
+        std::sort(found.begin(), found.end(), [compact](const std::wstring &a, const std::wstring &b)
+                  {
+                      const int order = lstrcmpiW(PathFindFileNameW(a.c_str()), PathFindFileNameW(b.c_str()));
+
+                      return order ? order < 0 : compact ? a.size() > b.size() : a.size() < b.size();
+                  });
         for (const std::wstring &path : found)
         {
             std::wstring name = PathFindFileNameW(path.c_str());
@@ -923,6 +955,32 @@ SetScreenSaver(const std::wstring &path)
     SystemParametersInfoW(SPI_SETSCREENSAVEACTIVE, !path.empty(), NULL, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
 }
 
+static const UINT AutoLockMinutes[] = { 1, 3, 5, 10, 30 };
+
+static void
+AddAutoLock(PageBuilder &page)
+{
+    DWORD seconds = page.Indexing ? 600 : ReadDword(HKEY_CURRENT_USER, PERSONALIZATION_KEY, L"AutoLockSeconds", 600);
+    std::vector<std::wstring> names;
+    int selected = (int)_countof(AutoLockMinutes);
+
+    for (UINT i = 0; i < _countof(AutoLockMinutes); i++)
+    {
+        names.push_back(Format(AutoLockMinutes[i] == 1 ? IDS_MINUTE : IDS_MINUTES, (ULONG)AutoLockMinutes[i]));
+        if (seconds != 0 && (i == 0 || AutoLockMinutes[i] * 60 <= seconds))
+            selected = (int)i;
+    }
+    names.push_back(Str(IDS_NEVER));
+
+    page.Choice(Str(IDS_AUTO_LOCK), Str(IDS_AUTO_LOCK_DESC), L"lock_closed_20_regular", names, selected,
+                [](int index)
+                {
+                    if (index >= 0 && index <= (int)_countof(AutoLockMinutes))
+                        WriteDword(HKEY_CURRENT_USER, PERSONALIZATION_KEY, L"AutoLockSeconds",
+                                   index < (int)_countof(AutoLockMinutes) ? AutoLockMinutes[index] * 60 : 0);
+                }).Keywords = Str(IDS_LOCKSCREEN_KEYWORDS);
+}
+
 void
 BuildLockScreen(PageBuilder &page)
 {
@@ -954,6 +1012,9 @@ BuildLockScreen(PageBuilder &page)
         if (ScreenSaverMinutes[i] * 60 <= timeout)
             wait = (int)i;
     }
+
+    page.Group(Str(IDS_PAGE_LOCKSCREEN));
+    AddAutoLock(page);
 
     page.Group(Str(IDS_SCREEN_SAVER));
     page.Choice(Str(IDS_SCREEN_SAVER), Str(IDS_SCREEN_SAVER_DESC), L"desktop_20_regular", names, selected,
@@ -1026,9 +1087,8 @@ BuildTaskbar(PageBuilder &page)
                      L"TaskbarGlomming", 0, false);
     AddTaskbarToggle(page, IDS_SHOW_DESKTOP_CORNER, IDS_SHOW_DESKTOP_CORNER_DESC, L"desktop_20_regular", ADVANCED_KEY,
                      L"TaskbarSd", 1, false);
-    /* TODO: centre the taskbar buttons with the same TaskbarAl value */
     AddTaskbarToggle(page, IDS_START_CENTER, IDS_START_CENTER_DESC, L"panel_bottom_20_regular", ADVANCED_KEY,
-                     L"TaskbarAl", 0, false);
+                     L"TaskbarAl", 1, false);
 
     AddTaskbarToggle(page, IDS_TASKBAR_ALL_DISPLAYS, IDS_TASKBAR_ALL_DISPLAYS_DESC, L"desktop_20_regular", ADVANCED_KEY,
                      L"MMTaskbarEnabled", 1, false);

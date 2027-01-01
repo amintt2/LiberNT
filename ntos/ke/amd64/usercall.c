@@ -32,17 +32,34 @@ KiInitializeUserApc(
     _In_ PKNORMAL_ROUTINE NormalRoutine,
     _In_ PVOID NormalContext,
     _In_ PVOID SystemArgument1,
-    _In_ PVOID SystemArgument2)
+    _In_ PVOID SystemArgument2,
+    _In_ ULONG Flags,
+    _In_opt_ PKAPC StateApc)
 {
-    PUAPC_FRAME Frame = (PUAPC_FRAME)ALIGN_DOWN_POINTER_BY(TrapFrame->Rsp - sizeof(UAPC_FRAME), 16);
-    PCONTEXT Context = &Frame->Context;
+    PUAPC_FRAME Frame;
+    PCONTEXT Context;
+    PUCHAR XState = NULL;
+    ULONG XStateLength = 0;
+    BOOLEAN Delivered = TRUE;
     EXCEPTION_RECORD Record;
 
     ASSERT((TrapFrame->SegCs & MODE_MASK) != KernelMode);
+    ASSERT((StateApc != NULL) == ((Flags & KI_USER_APC_FULL_STATE) && KiGetUserXStateFeatures()));
+
+    /* An ordinary APC returns to a system service, whose caller expects no vector state above XMM15 back */
+    if (StateApc != NULL)
+    {
+        XState = (PUCHAR)StateApc + KI_USER_APC_STATE_OFFSET;
+        XStateLength = KiCaptureUserXState(XState);
+    }
+
+    Frame = (PUAPC_FRAME)ALIGN_DOWN_POINTER_BY(TrapFrame->Rsp - sizeof(UAPC_FRAME) - XStateLength, 16);
+    Context = &Frame->Context;
 
     _SEH2_TRY
     {
-        ProbeForWrite(Frame, sizeof(*Frame), 16);
+        ProbeForWrite(Frame, sizeof(*Frame) + XStateLength, 16);
+        RtlZeroMemory(Frame, sizeof(*Frame));
 
         Context->ContextFlags = CONTEXT_FULL | CONTEXT_DEBUG_REGISTERS;
         KeTrapFrameToContext(TrapFrame, ExceptionFrame, Context);
@@ -52,6 +69,14 @@ KiInitializeUserApc(
         Context->P2Home = (ULONG64)SystemArgument1;
         Context->P3Home = (ULONG64)SystemArgument2;
         Context->P4Home = (ULONG64)NormalRoutine;
+        Context->P5Home = !(Flags & KI_USER_APC_NOT_ALERTABLE);
+
+        if (XState != NULL)
+        {
+            RtlCopyMemory(Frame + 1, XState, XStateLength);
+            KiInitializeContextEx((PCONTEXT_EX)Frame->ContextEx, Frame + 1, XStateLength);
+            Context->ContextFlags |= CONTEXT_XSTATE;
+        }
 
         /* The machine frame lets user-mode unwinding walk out of the dispatcher */
         Frame->MachineFrame.Rip = TrapFrame->Rip;
@@ -60,10 +85,20 @@ KiInitializeUserApc(
     _SEH2_EXCEPT(Record = *_SEH2_GetExceptionInformation()->ExceptionRecord, EXCEPTION_EXECUTE_HANDLER)
     {
         /* The user stack cannot take the frame: raise the fault in the thread instead */
-        Record.ExceptionAddress = (PVOID)TrapFrame->Rip;
-        KiDispatchException(&Record, ExceptionFrame, TrapFrame, UserMode, TRUE);
+        Delivered = FALSE;
     }
     _SEH2_END;
+
+    /* Before the exception is raised, which does not return when it ends the process */
+    if (StateApc != NULL)
+        StateApc->RundownRoutine(StateApc);
+
+    if (!Delivered)
+    {
+        Record.ExceptionAddress = (PVOID)TrapFrame->Rip;
+        KiDispatchException(&Record, ExceptionFrame, TrapFrame, UserMode, TRUE);
+        return;
+    }
 
     KiResumeInUserMode(TrapFrame, (ULONG64)KeUserApcDispatcher, (ULONG64)Context);
 }

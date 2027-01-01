@@ -5508,6 +5508,43 @@ BOOL WINAPI DECLSPEC_HOTPATCH EnumSystemGeoID( GEOCLASS class, GEOID parent, GEO
 }
 
 
+#ifdef __LIBERNT__
+/******************************************************************************
+ *	EnumSystemGeoNames   (kernelbase.@)
+ */
+BOOL WINAPI EnumSystemGeoNames( GEOCLASS class, GEO_ENUMNAMEPROC proc, LPARAM data )
+{
+    WCHAR name[ARRAY_SIZE(geo_ids->iso2)];
+    INT i;
+
+    TRACE( "(%ld, %p, %Ix)\n", class, proc, data );
+
+    if (!proc)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (class != GEOCLASS_NATION && class != GEOCLASS_REGION && class != GEOCLASS_ALL)
+    {
+        SetLastError( ERROR_INVALID_FLAGS );
+        return FALSE;
+    }
+
+    for (i = 0; i < geo_ids_count; i++)
+    {
+        if (class != GEOCLASS_ALL && geo_ids[i].class != class) continue;
+        if (geo_ids[i].class == GEOCLASS_NATION && geo_ids[i].iso2[0])
+            lstrcpynW( name, geo_ids[i].iso2, ARRAY_SIZE(name) );
+        else if (geo_ids[i].uncode)
+            swprintf( name, ARRAY_SIZE(name), L"%03u", geo_ids[i].uncode );
+        else continue;
+        if (!proc( name, data )) break;
+    }
+    return TRUE;
+}
+#endif
+
+
 /******************************************************************************
  *	EnumSystemLanguageGroupsW   (kernelbase.@)
  */
@@ -8158,7 +8195,10 @@ DWORD WINAPI DECLSPEC_HOTPATCH VerLanguageNameA( DWORD lang, LPSTR buffer, DWORD
 #ifdef __LIBERNT__
     char name[128];
 
-    if (!GetLocaleInfoA( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, name, ARRAY_SIZE(name) ))
+    /* The locale data has the same name for both sorts of Spanish */
+    if (lang == MAKELANGID( LANG_SPANISH, SUBLANG_SPANISH ))
+        lstrcpyA( name, "Spanish (Traditional Sort)" );
+    else if (!GetLocaleInfoA( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, name, ARRAY_SIZE(name) ))
         lstrcpyA( name, "Language Neutral" );
     if (!buffer || !size) return lstrlenA( name );
     lstrcpynA( buffer, name, size );
@@ -8177,7 +8217,10 @@ DWORD WINAPI DECLSPEC_HOTPATCH VerLanguageNameW( DWORD lang, LPWSTR buffer, DWOR
 #ifdef __LIBERNT__
     WCHAR name[128];
 
-    if (!GetLocaleInfoW( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, name, ARRAY_SIZE(name) ))
+    /* The locale data has the same name for both sorts of Spanish */
+    if (lang == MAKELANGID( LANG_SPANISH, SUBLANG_SPANISH ))
+        lstrcpyW( name, L"Spanish (Traditional Sort)" );
+    else if (!GetLocaleInfoW( MAKELCID( lang, SORT_DEFAULT ), LOCALE_SENGLANGUAGE, name, ARRAY_SIZE(name) ))
         lstrcpyW( name, L"Language Neutral" );
     if (!buffer || !size) return lstrlenW( name );
     lstrcpynW( buffer, name, size );

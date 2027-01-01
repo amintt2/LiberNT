@@ -691,6 +691,10 @@ public:
     virtual VOID MouseMove(POINT pt, BOOL bPressed)
     {
     }
+    /* The press ended without a release, as the popup lost the mouse capture */
+    virtual VOID Cancel()
+    {
+    }
     virtual VOID MouseLeave()
     {
     }

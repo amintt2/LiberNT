@@ -13,6 +13,7 @@ extern void func_StreamWinRtContract(void);
 extern void func_StringStreamsThreads(void);
 
 extern void func_Win81ExportSurface(void);
+extern void func_ThreadReference(void);
 
 const struct test winetest_testlist[] =
 {
@@ -25,5 +26,6 @@ const struct test winetest_testlist[] =
     { "StreamWinRtContract", func_StreamWinRtContract },
     { "StringStreamsThreads", func_StringStreamsThreads },
     { "Win81ExportSurface", func_Win81ExportSurface },
+    { "ThreadReference", func_ThreadReference },
     { 0, 0 }
 };

@@ -2362,6 +2362,7 @@ static INT_PTR CALLBACK AboutDlgProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM
 {
 #ifdef __LIBERNT__
 
+    static const WCHAR szBasedOn[] = LIBERNT_BRAND_NAME_W L" is based on LiberNT and ReactOS";
     static const WCHAR szLogoCopyright[] = L"\u00A9 2026 LiberNT Team & Contributors";
     static HWND    hWndAuthors;
 
@@ -2524,6 +2525,7 @@ static INT_PTR CALLBACK AboutDlgProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM
                 SetTextColor(hdc, ABOUT_BAND_NOTE);
                 OldAlign = SetTextAlign(hdc, TA_BASELINE | TA_CENTER);
                 hOldFont = SelectObject(hdc, hNoteFont ? hNoteFont : (HFONT)SendMessageW(hWnd, WM_GETFONT, 0, 0));
+                TextOutW(hdc, rcClient.right / 2, bmpBanner.bmHeight * 58 / 72, szBasedOn, ARRAY_SIZE(szBasedOn) - 1);
                 TextOutW(hdc, rcClient.right / 2, bmpBanner.bmHeight * 68 / 72, szLogoCopyright,
                          ARRAY_SIZE(szLogoCopyright) - 1);
                 SelectObject(hdc, hOldFont);

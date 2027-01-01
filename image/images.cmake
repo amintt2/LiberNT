@@ -149,7 +149,7 @@ file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/bootfiles.sort ${ISO_SORT_FILE_DATA})
 
 # ISO image identifier names
 set(ISO_MANUFACTURER "LiberNT Project") # For both the publisher and the preparer
-set(ISO_VOLNAME      "LiberNT")         # For both the Volume ID and the Volume set ID
+set(ISO_VOLNAME      "${LIBERNT_BRAND_NAME}") # For both the Volume ID and the Volume set ID
 
 # ISO image options
 # Preserve Windows DLL names such as avformat-62.dll in the primary ISO directory.
@@ -214,6 +214,7 @@ function(add_user_profile_dirs _image_filelist _rootdir _username)
     file(APPEND ${_image_filelist} "${_rootdir}/${_username}/AppData/Local/Microsoft/Windows/INetCookies=${CMAKE_CURRENT_BINARY_DIR}/empty\n")
     file(APPEND ${_image_filelist} "${_rootdir}/${_username}/AppData/Local/Microsoft/Windows/History=${CMAKE_CURRENT_BINARY_DIR}/empty\n")
     file(APPEND ${_image_filelist} "${_rootdir}/${_username}/AppData/Local/Microsoft/Windows/INetCache=${CMAKE_CURRENT_BINARY_DIR}/empty\n")
+    file(APPEND ${_image_filelist} "${_rootdir}/${_username}/AppData/Local/Microsoft/WindowsApps=${CMAKE_CURRENT_BINARY_DIR}/empty\n")
     file(APPEND ${_image_filelist} "${_rootdir}/${_username}/AppData/Local/Temp=${CMAKE_CURRENT_BINARY_DIR}/empty\n")
     file(APPEND ${_image_filelist} "${_rootdir}/${_username}/Desktop=${CMAKE_CURRENT_BINARY_DIR}/empty\n")
     file(APPEND ${_image_filelist} "${_rootdir}/${_username}/Favorites=${CMAKE_CURRENT_BINARY_DIR}/empty\n")
@@ -804,7 +805,7 @@ add_custom_command(
         ${_preinstall_system_partition_sectors}
         ${_preinstall_system_partition_start}
         ${_preinstall_ntfs_sectors_per_cluster}
-        LiberNT
+        ${LIBERNT_BRAND_NAME}
     COMMAND native-ntfsimg
         --short-names
         --addfiles
@@ -863,7 +864,7 @@ add_custom_target(liberntramimg
         -DHIDDEN_SECTORS=${_preinstall_system_partition_start}
         -DSECTORS_PER_CLUSTER=${_preinstall_ntfs_sectors_per_cluster}
         -DFREE_MB=${LIBERNT_RAM_IMAGE_FREE_MB}
-        -DLABEL=LiberNT
+        -DLABEL=${LIBERNT_BRAND_NAME}
         -P ${LIBERNT_SOURCE_DIR}/sdk/cmake/format_ram_partition.cmake
     COMMAND native-ntfsimg
         --short-names
@@ -994,7 +995,7 @@ add_custom_command(
         ${_preinstall_vhd_partition_sectors}
         ${_preinstall_system_partition_start}
         ${_preinstall_ntfs_sectors_per_cluster}
-        LiberNT
+        ${LIBERNT_BRAND_NAME}
     COMMAND native-ntfsimg
         --short-names
         --addfiles

@@ -25,6 +25,7 @@ extern "C"
 #include <libernt/dwmsettings.h>
 #include <libernt/lnttheme.h>
 #include <libernt/dwmframe.h>
+#include <libernt/motion.h>
 #include <uxtheme.h>
 #include <vssym32.h>
 #include <algorithm>
@@ -3390,6 +3391,8 @@ private:
 
         UNREFERENCED_PARAMETER(index);
         GetWindowTextW(item->hwndItem, title, _countof(title));
+        /* The crumb lies on the page, whose colour can be that of the glass */
+        canvas.KeepGlassKey();
         canvas.Fill(rc, PaneColor());
         canvas.Graphics().Flush(Gdiplus::FlushIntentionSync);
         if (hot)
@@ -4021,8 +4024,12 @@ private:
         at.x = window.left;
         at.y = window.top;
         if (m_MenuAnimate)
-            t = min(1.0, (double)(GetTickCount64() - m_MenuStart) / 220.0);
-        e = CubicBezier(0.1, 0.9, 0.2, 1.0, t);
+        {
+            UINT percent = (UINT)(ULONG_PTR)GetPropW(GetDesktopWindow(), DWM_PROP_ANIMATION_SCALE);
+
+            t = min(1.0, (double)(GetTickCount64() - m_MenuStart) / MotionGet(MotionMenuOpen, percent, FALSE).Length);
+        }
+        e = MotionPosition((UINT)(t * MotionOne), MotionOne) / (double)MotionOne;
         dc = CreateCompatibleDC(NULL);
         if (e < 1.0)
         {
@@ -4080,26 +4087,6 @@ private:
         DeleteDC(dc);
         if (frame)
             DeleteObject(frame);
-    }
-
-    static double CubicBezier(double x1, double y1, double x2, double y2, double t)
-    {
-        double lo = 0.0, hi = 1.0, u = t;
-
-        if (t <= 0.0 || t >= 1.0)
-            return t <= 0.0 ? 0.0 : 1.0;
-        for (int i = 0; i < 40; i++)
-        {
-            double x;
-
-            u = (lo + hi) / 2.0;
-            x = 3.0 * (1.0 - u) * (1.0 - u) * u * x1 + 3.0 * (1.0 - u) * u * u * x2 + u * u * u;
-            if (x < t)
-                lo = u;
-            else
-                hi = u;
-        }
-        return 3.0 * (1.0 - u) * (1.0 - u) * u * y1 + 3.0 * (1.0 - u) * u * u * y2 + u * u * u;
     }
 
     static BOOL PointerOver(HWND hwnd)

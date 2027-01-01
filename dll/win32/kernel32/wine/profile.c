@@ -688,6 +688,9 @@ static BOOL PROFILE_FlushFile(void)
 {
     HANDLE hFile = NULL;
     FILETIME LastWriteTime;
+#ifdef __LIBERNT__
+    DWORD Attributes;
+#endif
 
     if(!CurProfile)
     {
@@ -697,8 +700,18 @@ static BOOL PROFILE_FlushFile(void)
 
     if (!CurProfile->changed) return TRUE;
 
+#ifdef __LIBERNT__
+    /* A hidden or system file, such as desktop.ini, is only replaced under the attributes it has */
+    Attributes = GetFileAttributesW(CurProfile->filename);
+    if (Attributes == INVALID_FILE_ATTRIBUTES)
+        Attributes = 0;
+    Attributes &= FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    hFile = CreateFileW(CurProfile->filename, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        NULL, CREATE_ALWAYS, Attributes ? Attributes : FILE_ATTRIBUTE_NORMAL, NULL);
+#else
     hFile = CreateFileW(CurProfile->filename, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                         NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+#endif
 
     if (hFile == INVALID_HANDLE_VALUE)
     {
@@ -2116,20 +2129,40 @@ BOOL WINAPI WritePrivateProfileSectionW( LPCWSTR section,
 
     if (PROFILE_Open( filename, TRUE ))
     {
+#ifdef __LIBERNT__
+        /* One buffer for all entries, before the old keys are gone */
+        SIZE_T size = 1;
+        WCHAR *buf;
+
+        for (p = (WCHAR *)string; *p; p += lstrlenW( p ) + 1) size = max( size, lstrlenW( p ) + 1 );
+        if (!(buf = HeapAlloc( GetProcessHeap(), 0, size * sizeof(WCHAR) )))
+        {
+            LeaveCriticalSection( &PROFILE_CritSect );
+            SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+            return FALSE;
+        }
+#endif
         PROFILE_DeleteAllKeys(section);
         ret = TRUE;
         while (*string && ret)
         {
+#ifndef __LIBERNT__
             WCHAR *buf = HeapAlloc( GetProcessHeap(), 0, (lstrlenW( string ) + 1) * sizeof(WCHAR) );
+#endif
             lstrcpyW( buf, string );
             if ((p = wcschr( buf, '=')))
             {
                 *p = '\0';
                 ret = PROFILE_SetString( section, buf, p+1, TRUE );
             }
+#ifndef __LIBERNT__
             HeapFree( GetProcessHeap(), 0, buf );
+#endif
             string += lstrlenW( string ) + 1;
         }
+#ifdef __LIBERNT__
+        HeapFree( GetProcessHeap(), 0, buf );
+#endif
         if (ret) ret = PROFILE_FlushFile();
     }
 

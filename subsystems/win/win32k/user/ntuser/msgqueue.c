@@ -274,11 +274,14 @@ int UserShowCursor(BOOL bShow)
 }
 
 static VOID FASTCALL
-MsqSyncKeyState(PUSER_MESSAGE_QUEUE MessageQueue)
+MsqSyncKeyState(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
 {
    PLIST_ENTRY Entry;
    BOOL bDown, bLocked;
    UINT i;
+
+   if (!UserCanReadKeys(pti))
+      return;
 
    for (Entry = MessageQueue->HardwareMessagesListHead.Flink;
         Entry != &MessageQueue->HardwareMessagesListHead;
@@ -292,7 +295,8 @@ MsqSyncKeyState(PUSER_MESSAGE_QUEUE MessageQueue)
    {
       bDown = IS_KEY_DOWN(gafAsyncKeyState, i);
       bLocked = IS_KEY_LOCKED(gafAsyncKeyState, i);
-      if (bDown == IS_KEY_DOWN(MessageQueue->afKeyStateSync, i) &&
+      if (!MessageQueue->KeyStateReset &&
+          bDown == IS_KEY_DOWN(MessageQueue->afKeyStateSync, i) &&
           bLocked == IS_KEY_LOCKED(MessageQueue->afKeyStateSync, i))
       {
          continue;
@@ -302,6 +306,26 @@ MsqSyncKeyState(PUSER_MESSAGE_QUEUE MessageQueue)
       SET_KEY_DOWN(MessageQueue->afKeyStateSync, i, bDown);
       SET_KEY_LOCKED(MessageQueue->afKeyStateSync, i, bLocked);
    }
+   MessageQueue->KeyStateReset = FALSE;
+}
+
+/* Keys that went up while another desktop had the input left no message in the queues of this one */
+VOID FASTCALL
+MsqResetKeyStates(
+    _In_ PDESKTOP Desktop)
+{
+    PLIST_ENTRY Entry;
+    PTHREADINFO pti;
+
+    ASSERT(UserIsEnteredExclusive());
+    for (Entry = Desktop->PtiList.Flink; Entry != &Desktop->PtiList; Entry = Entry->Flink)
+    {
+        pti = CONTAINING_RECORD(Entry, THREADINFO, PtiLink);
+        if (!pti->MessageQueue)
+            continue;
+        pti->MessageQueue->KeyStateReset = TRUE;
+        MsqSyncKeyState(pti, pti->MessageQueue);
+    }
 }
 
 DWORD FASTCALL
@@ -316,7 +340,7 @@ UserGetKeyState(DWORD dwKey)
 
    if (dwKey < 0x100)
    {
-       MsqSyncKeyState(MessageQueue);
+       MsqSyncKeyState(pti, MessageQueue);
        if (IS_KEY_DOWN(MessageQueue->afKeyState, dwKey))
            dwRet |= 0xFF80; // If down, windows returns 0xFF80.
        if (IS_KEY_LOCKED(MessageQueue->afKeyState, dwKey))
@@ -1271,10 +1295,14 @@ co_MsqDispatchOneSentMessage(
    }
    else
    {  /* Call the window procedure. */
+      BOOL WasWow64 = pti->pClientInfo && (pti->pClientInfo->CI_flags & CI_ROS_WOW64MESSAGE);
+
+      UserSetWow64Message(pti, Message->Wow64Sender);
       Result = co_IntSendMessage( Message->Msg.hwnd,
                                   Message->Msg.message,
                                   Message->Msg.wParam,
                                   Message->Msg.lParam);
+      UserSetWow64Message(pti, WasWow64);
    }
 
    /* If the message is a callback, insert it in the callback senders MessageQueue */
@@ -1370,6 +1398,7 @@ co_MsqSendMessageAsync(PTHREADINFO ptiReceiver,
     Message->CompletionCallbackContext = CompletionCallbackContext;
     Message->HookMessage = HookMessage;
     Message->HasPackedLParam = HasPackedLParam;
+    Message->Wow64Sender = PsGetCurrentProcessWow64Process() != NULL;
     Message->QS_Flags = QS_SENDMESSAGE;
     Message->flags = SMF_RECEIVERFREE;
 
@@ -1511,6 +1540,7 @@ co_MsqSendMessage(PTHREADINFO ptirec,
    }
    Message->ptiReceiver = ptirec;
    Message->ptiSender = pti;
+   Message->Wow64Sender = PsGetCurrentProcessWow64Process() != NULL;
    Message->HookMessage = HookMessage;
    Message->QS_Flags = QS_SENDMESSAGE;
 
@@ -1776,6 +1806,7 @@ MsqPostMessageEx(PTHREADINFO pti,
    Message->pti = pti;
    if (Source)
       Message->Source = *Source;
+   Message->Wow64Sender = MessageBits == QS_POSTMESSAGE && PsGetCurrentProcessWow64Process() != NULL;
 
    BOOLEAN bDom12 = UserDomainLockExclusive(DLT_POST);
    if (!HardwareMessage)
@@ -2463,6 +2494,9 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 
    MsqClearTakenInputBits(pti);
 
+   if (MessageQueue->KeyStateReset)
+      MsqSyncKeyState(pti, MessageQueue);
+
    ListHead = MessageQueue->HardwareMessagesListHead.Flink;
 
    if (IsListEmpty(ListHead)) return FALSE;
@@ -2721,6 +2755,7 @@ MsqPeekMessage(IN PTHREADINFO pti,
             return TRUE;
          }
          *Passed = CurrentMessage->dwQEvent == POSTEVENT_PASSED;
+         UserSetWow64Message(pti, CurrentMessage->Wow64Sender);
 
          if (CurrentMessage->RawInput)
             RawInputSetThreadData(pti, CurrentMessage, Remove);
@@ -2842,10 +2877,23 @@ HungAppSysTimerProc(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD dwTime)
    // Process list of windows that are hung and waiting.
 }
 
+/* Keys that are down when a queue begins are no news to its thread: they count as seen and as up */
+VOID FASTCALL
+MsqInitKeyStates(
+    _In_ PTHREADINFO pti,
+    _Inout_ PUSER_MESSAGE_QUEUE MessageQueue)
+{
+    UINT i;
+
+    UserCopyAsyncKeyState(pti, MessageQueue->afKeyState);
+    UserCopyAsyncKeyState(pti, MessageQueue->afKeyStateSync);
+    for (i = 0; i < 256; i++)
+        SET_KEY_DOWN(MessageQueue->afKeyState, i, FALSE);
+}
+
 BOOLEAN FASTCALL
 MsqInitializeMessageQueue(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
 {
-   UINT i;
 
    InitializeListHead(&MessageQueue->HardwareMessagesListHead); // Keep here!
    MessageQueue->spwndFocus = NULL;
@@ -2856,10 +2904,7 @@ MsqInitializeMessageQueue(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
       TRACE("Default cursor hcur %p\n",UserHMGetHandle(MessageQueue->CursorObject));
       UserReferenceObject(MessageQueue->CursorObject);
    }
-   RtlCopyMemory(MessageQueue->afKeyState, gafAsyncKeyState, sizeof(gafAsyncKeyState));
-   RtlCopyMemory(MessageQueue->afKeyStateSync, gafAsyncKeyState, sizeof(gafAsyncKeyState));
-   for (i = 0; i < 256; i++)
-      SET_KEY_DOWN(MessageQueue->afKeyState, i, FALSE);
+   MsqInitKeyStates(pti, MessageQueue);
    MessageQueue->ptiMouse = pti;
    MessageQueue->ptiKeyboard = pti;
    MessageQueue->cThreads++;
@@ -3326,6 +3371,8 @@ NtUserGetKeyboardState(LPBYTE lpKeyState)
 
    pti = PsGetCurrentThreadWin32Thread();
    MessageQueue = pti->MessageQueue;
+   if (MessageQueue->KeyStateReset)
+      MsqSyncKeyState(pti, MessageQueue);
 
    _SEH2_TRY
    {
@@ -3374,7 +3421,8 @@ NtUserSetKeyboardState(LPBYTE pKeyState)
             SET_KEY_DOWN(MessageQueue->afKeyState, i, pKeyState[i] & KS_DOWN_BIT);
             SET_KEY_LOCKED(MessageQueue->afKeyState, i, pKeyState[i] & KS_LOCK_BIT);
        }
-       RtlCopyMemory(MessageQueue->afKeyStateSync, gafAsyncKeyState, sizeof(gafAsyncKeyState));
+       UserCopyAsyncKeyState(pti, MessageQueue->afKeyStateSync);
+       MessageQueue->KeyStateReset = FALSE;
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {

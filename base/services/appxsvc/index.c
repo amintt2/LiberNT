@@ -141,6 +141,7 @@ AppxIndexStage(
     _In_ const APPX_INDEX_ENTRY *Entry)
 {
     const APPX_MANIFEST *Manifest = Entry->Manifest;
+    const DWORD Unpacked = Entry->Unpacked != FALSE;
     LONG Error;
     HKEY Key;
 
@@ -163,6 +164,8 @@ AppxIndexStage(
         Error = SetString(Key, APPX_VALUE_LOGO, Manifest->Logo);
     if (Error == ERROR_SUCCESS)
         Error = RegSetValueExW(Key, APPX_VALUE_MANIFEST_HASH, 0, REG_BINARY, Entry->ManifestHash, sizeof(Entry->ManifestHash));
+    if (Error == ERROR_SUCCESS)
+        Error = RegSetValueExW(Key, APPX_VALUE_UNPACKED, 0, REG_DWORD, (const BYTE *)&Unpacked, sizeof(Unpacked));
     if (Error == ERROR_SUCCESS)
         Error = SetState(Key, APPX_STATE_READY);
     RegCloseKey(Key);

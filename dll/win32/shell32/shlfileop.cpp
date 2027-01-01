@@ -54,6 +54,7 @@ typedef struct
     void *CallerCallbackData;
     HWND hWndOwner;
     BOOL bHasDisplayedError;
+    BOOL bFollowLinks;
     DWORD dwFatalError;
 } FILE_OPERATION;
 
@@ -88,7 +89,7 @@ static DWORD SHNotifyCopyFileW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, BO
 static DWORD SHFindAttrW(LPCWSTR pName, BOOL fileOnly);
 
 DWORD WINAPI _FileOpCountManager(FILE_OPERATION *op, const FILE_LIST *flFrom);
-static BOOL _FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, BOOL bFolder, DWORD *ticks);
+static BOOL _FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, DWORD attributes, DWORD *ticks);
 
 static BOOL _OperationCancelled(FILE_OPERATION *op)
 {
@@ -531,12 +532,6 @@ static void SHELL32_FreeUnicodeBuf(LPWSTR wPath)
     HeapFree(GetProcessHeap(), 0, wPath);
 }
 
-EXTERN_C HRESULT WINAPI SHIsFileAvailableOffline(LPCWSTR path, LPDWORD status)
-{
-    FIXME("(%s, %p) stub\n", debugstr_w(path), status);
-    return E_FAIL;
-}
-
 static HRESULT FileOpCallback(FILE_OPERATION *op, FILEOPCALLBACKEVENT Event, LPCWSTR Source,
                               LPCWSTR Destination, UINT Attributes, HRESULT hrOp = S_OK)
 {
@@ -587,6 +582,16 @@ static CStringW SH32AppendFileOpPath(LPCWSTR pszDir, LPCWSTR pszName)
     return strResult;
 }
 
+static CStringW SH32RemoveTrailingSeparators(LPCWSTR pszPath)
+{
+    CStringW strPath(pszPath);
+    INT cch = strPath.GetLength();
+
+    while (cch > 1 && (strPath[cch - 1] == L'\\' || strPath[cch - 1] == L'/') && strPath[cch - 2] != L':')
+        --cch;
+    return strPath.Left(cch);
+}
+
 /**************************************************************************
  * SHELL_DeleteDirectory()  [internal]
  *
@@ -603,6 +608,28 @@ BOOL SHELL_DeleteDirectoryW(FILE_OPERATION *op, LPCWSTR pszDir, BOOL bShowUI)
     {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
+    }
+
+    /* A junction or a link goes alone: what is behind it does not belong to this directory */
+    CStringW strLink = SH32RemoveTrailingSeparators(pszDir);
+    DWORD dwAttributes = GetFileAttributesW(strLink);
+    if (dwAttributes == INVALID_FILE_ATTRIBUTES)
+    {
+        if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)
+            return FALSE;
+    }
+    else if (dwAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+    {
+        if (FAILED(FileOpCallback(op, FOCE_PREDELETEITEM, pszDir, NULL, dwAttributes)))
+            return FALSE;
+        if (bShowUI && !SHELL_ConfirmDialogW(op->hWndOwner, ASK_DELETE_FOLDER, pszDir, NULL))
+            return FALSE;
+        DWORD dwError = SHNotifyRemoveDirectoryW(strLink);
+        FileOpCallback(op, FOCE_POSTDELETEITEM, pszDir, NULL, dwAttributes, HRESULT_FROM_WIN32(dwError));
+        if (dwError == ERROR_SUCCESS)
+            _OperationItemComplete(op, 0);
+        SetLastError(dwError);
+        return dwError == ERROR_SUCCESS;
     }
 
     /* Make sure the directory exists before eventually prompting the user */
@@ -954,6 +981,122 @@ static DWORD SHNotifyMoveFileW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, BO
         return ERROR_SUCCESS;
     }
     return CheckForError(op, LastError, src);
+}
+
+static DWORD ReadLinkData(HANDLE hLink, PREPARSE_DATA_BUFFER pData, DWORD *pcbData)
+{
+    if (!DeviceIoControl(hLink, FSCTL_GET_REPARSE_POINT, NULL, 0, pData, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, pcbData, NULL))
+        return GetLastError();
+    return ERROR_SUCCESS;
+}
+
+/* Tells whether the link means the same on another volume */
+static BOOL CanCopyLink(const REPARSE_DATA_BUFFER *pData, LPCWSTR src, LPCWSTR dest)
+{
+    static const WCHAR szVolume[] = L"\\??\\Volume{";
+    const WCHAR *pszTarget;
+
+    if (pData->ReparseTag == IO_REPARSE_TAG_SYMLINK)
+        return TRUE;
+    if (pData->ReparseTag != IO_REPARSE_TAG_MOUNT_POINT || PathIsNetworkPathW(src) || PathIsNetworkPathW(dest))
+        return FALSE;
+    /* A volume mount point is also registered with the mount manager */
+    pszTarget = pData->MountPointReparseBuffer.PathBuffer +
+                pData->MountPointReparseBuffer.SubstituteNameOffset / sizeof(WCHAR);
+    return pData->MountPointReparseBuffer.SubstituteNameLength < sizeof(szVolume) - sizeof(WCHAR) ||
+           _wcsnicmp(pszTarget, szVolume, _countof(szVolume) - 1) != 0;
+}
+
+static DWORD CopyDirectoryLink(LPCWSTR src, LPCWSTR dest)
+{
+    const DWORD dwFlags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+    CHeapPtr<BYTE> Data, Written;
+    FILE_BASIC_INFO Info;
+    DWORD cbData, cbWritten, cbReturned, dwError;
+    HANDLE hLink;
+
+    if (!Data.Allocate(MAXIMUM_REPARSE_DATA_BUFFER_SIZE) || !Written.Allocate(MAXIMUM_REPARSE_DATA_BUFFER_SIZE))
+        return ERROR_NOT_ENOUGH_MEMORY;
+    PREPARSE_DATA_BUFFER pData = (PREPARSE_DATA_BUFFER)(BYTE *)Data;
+
+    hLink = CreateFileW(src, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                        OPEN_EXISTING, dwFlags, NULL);
+    if (hLink == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    dwError = ReadLinkData(hLink, pData, &cbData);
+    if (dwError == ERROR_SUCCESS && !GetFileInformationByHandleEx(hLink, FileBasicInfo, &Info, sizeof(Info)))
+        dwError = GetLastError();
+    CloseHandle(hLink);
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+    if (!CanCopyLink(pData, src, dest))
+        return ERROR_NOT_SUPPORTED;
+
+    if (!CreateDirectoryW(dest, NULL))
+        return GetLastError();
+    hLink = CreateFileW(dest, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, dwFlags, NULL);
+    if (hLink == INVALID_HANDLE_VALUE)
+    {
+        dwError = GetLastError();
+    }
+    else
+    {
+        if (!DeviceIoControl(hLink, FSCTL_SET_REPARSE_POINT, pData, cbData, NULL, 0, &cbReturned, NULL))
+            dwError = GetLastError();
+        else
+            dwError = ReadLinkData(hLink, (PREPARSE_DATA_BUFFER)(BYTE *)Written, &cbWritten);
+        if (dwError == ERROR_SUCCESS && (cbWritten != cbData || memcmp(Data, Written, cbData)))
+            dwError = ERROR_WRITE_FAULT;
+        if (dwError == ERROR_SUCCESS)
+        {
+            Info.FileAttributes &= FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
+                                   FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+            SetFileInformationByHandle(hLink, FileBasicInfo, &Info, sizeof(Info));
+        }
+        CloseHandle(hLink);
+    }
+    if (dwError != ERROR_SUCCESS)
+        RemoveDirectoryW(dest);
+    return dwError;
+}
+
+/* Moves a junction or a directory link itself, never what is behind it */
+static DWORD SHNotifyMoveLinkW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, DWORD attrib)
+{
+    CStringW strLink = SH32RemoveTrailingSeparators(src), strDest = SH32RemoveTrailingSeparators(dest);
+    DWORD dwError = ERROR_SUCCESS;
+
+    _SetOperationTexts(op, strLink, strDest);
+    if (FAILED(FileOpCallback(op, FOCE_PREMOVEITEM, strLink, strDest, attrib)))
+        return ERROR_CANCELLED;
+
+    if (MoveFileExW(strLink, strDest, 0))
+    {
+        SHChangeNotify(SHCNE_RMDIR, SHCNF_PATHW, strLink, NULL);
+    }
+    else
+    {
+        dwError = GetLastError();
+        if (dwError == ERROR_NOT_SAME_DEVICE)
+        {
+            dwError = CopyDirectoryLink(strLink, strDest);
+            if (dwError == ERROR_SUCCESS)
+            {
+                dwError = SHNotifyRemoveDirectoryW(strLink);
+                if (dwError != ERROR_SUCCESS)
+                {
+                    SetFileAttributesW(strDest, FILE_ATTRIBUTE_NORMAL);
+                    RemoveDirectoryW(strDest);
+                }
+            }
+        }
+    }
+    FileOpCallback(op, FOCE_POSTMOVEITEM, strLink, strDest, attrib, HRESULT_FROM_WIN32(dwError));
+    if (dwError != ERROR_SUCCESS)
+        return CheckForError(op, dwError, strLink);
+    _OperationItemComplete(op, 0);
+    SHChangeNotify(SHCNE_MKDIR, SHCNF_PATHW, strDest, NULL);
+    return ERROR_SUCCESS;
 }
 
 static BOOL SHIsCdRom(LPCWSTR path)
@@ -1638,9 +1781,19 @@ static DWORD copy_move_item(FILE_OPERATION *op, const FILE_ENTRY *feFrom, const 
     LPCWSTR szTargetDir = Append ? feTo->szFullPath : feTo->szDirectory;
     const BOOL IsMove = op->req->wFunc == FO_MOVE;
     const BOOL IsWildcard = StrPBrkW(feFrom->szFullPath, L"*?") != NULL;
+    DWORD LinkAttributes = 0;
 
     if (_OperationCancelled(op))
         return ERROR_CANCELLED;
+
+    if (IsMove && !IsWildcard && IsAttribDir(feFrom->attributes))
+    {
+        LinkAttributes = GetFileAttributesW(SH32RemoveTrailingSeparators(feFrom->szFullPath));
+        if (LinkAttributes == INVALID_FILE_ATTRIBUTES)
+            return CheckForError(op, GetLastError(), feFrom->szFullPath);
+        if (!(LinkAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            LinkAttributes = 0;
+    }
 
     StringCchCopyW(szTarget, _countof(szTarget), feTo->szFullPath);
     if (Append && feFrom->szFilename)
@@ -1665,6 +1818,10 @@ static DWORD copy_move_item(FILE_OPERATION *op, const FILE_ENTRY *feFrom, const 
             if (!NewPath.IsEmpty())
                 StringCchCopyW(szTarget, _countof(szTarget), NewPath);
         }
+        else if (LinkAttributes)
+        {
+            return CheckForError(op, ERROR_ALREADY_EXISTS, feFrom->szFullPath);
+        }
         else if (!(op->req->fFlags & FOF_NOCONFIRMATION) &&
                  !SHELL_ConfirmDialogW(op->hWndOwner, TargetIsDir ? ASK_OVERWRITE_FOLDER : ASK_OVERWRITE_FILE,
                                        PathFindFileNameW(szTarget), op))
@@ -1684,6 +1841,13 @@ static DWORD copy_move_item(FILE_OPERATION *op, const FILE_ENTRY *feFrom, const 
 
     if (IsWildcard)
         return copy_move_wildcard(op, feFrom, feTo);
+
+    if (LinkAttributes)
+    {
+        if (op->req->fFlags & FOF_FILESONLY)
+            return ERROR_SUCCESS;
+        return SHNotifyMoveLinkW(op, feFrom->szFullPath, szTarget, LinkAttributes);
+    }
 
     if (IsAttribDir(feFrom->attributes))
         return copy_move_dir(op, feFrom, szTarget);
@@ -1906,6 +2070,12 @@ static DWORD merge_renamed_dir(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest)
     WCHAR szPattern[MAX_PATH], szFrom[MAX_PATH], szTo[MAX_PATH];
     WIN32_FIND_DATAW wfd;
     DWORD ret = ERROR_SUCCESS;
+
+    DWORD dwAttributes = GetFileAttributesW(SH32RemoveTrailingSeparators(src));
+    if (dwAttributes == INVALID_FILE_ATTRIBUTES)
+        return CheckForError(op, GetLastError(), src);
+    if (dwAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        return CheckForError(op, ERROR_ALREADY_EXISTS, src);
 
     if (!PathCombineW(szPattern, src, L"*"))
         return ERROR_FILENAME_EXCED_RANGE;
@@ -2558,13 +2728,15 @@ _FileOpCountManager(FILE_OPERATION *op, const FILE_LIST *from)
     DWORD ticks = GetTickCount();
     FILE_ENTRY *entryToCount;
 
+    op->bFollowLinks = op->req->wFunc == FO_COPY;
+
     for (UINT i = 0; i < from->dwNumFiles; i++)
     {
         entryToCount = &from->feFiles[i];
 
         WCHAR theFileName[MAX_PATH];
         StringCchCopyW(theFileName, MAX_PATH, entryToCount->szFullPath);
-        _FileOpCount(op, theFileName, IsAttribDir(entryToCount->attributes), &ticks);
+        _FileOpCount(op, theFileName, entryToCount->attributes, &ticks);
         if (op->bCancelled) break;
     }
     return 0;
@@ -2572,7 +2744,7 @@ _FileOpCountManager(FILE_OPERATION *op, const FILE_LIST *from)
 
 // All path manipulations, even when this function is nested, occur on the one buffer.
 static BOOL
-_FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, BOOL bFolder, DWORD *ticks)
+_FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, DWORD attributes, DWORD *ticks)
 {
     /* Find filename position */
     UINT cchBuf = wcslen(pwszBuf);
@@ -2581,8 +2753,10 @@ _FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, BOOL bFolder, DWORD *ticks)
     if (!cchFilenameMax)
         return FALSE;
 
-    if (bFolder) {
+    if (IsAttribDir(attributes)) {
         if (op->totalItems < MAXULONGLONG) ++op->totalItems;
+        if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) && !op->bFollowLinks)
+            return TRUE;
         *(pwszFilename++) = '\\';
         --cchFilenameMax;
         /* Find all files, FIXME: shouldn't be "*"? */
@@ -2606,7 +2780,7 @@ _FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, BOOL bFolder, DWORD *ticks)
                 continue;
 
             StringCchCopyW(pwszFilename, cchFilenameMax, wfd.cFileName);
-            _FileOpCount(op, pwszBuf, TRUE, ticks);
+            _FileOpCount(op, pwszBuf, wfd.dwFileAttributes, ticks);
         }
         else
         {
@@ -2632,7 +2806,7 @@ _FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, BOOL bFolder, DWORD *ticks)
     return TRUE;
 }
 
-HRESULT SHELL32_CountFileOperation(PCWSTR Path, ULONGLONG *Bytes, ULONGLONG *Items, IOperationsProgressDialog *Dialog)
+HRESULT SHELL32_CountFileOperation(PCWSTR Path, ULONGLONG *Bytes, ULONGLONG *Items, IOperationsProgressDialog *Dialog, BOOL FollowLinks)
 {
     WCHAR path[MAX_PATH];
     HRESULT hr = StringCchCopyW(path, _countof(path), Path);
@@ -2641,8 +2815,9 @@ HRESULT SHELL32_CountFileOperation(PCWSTR Path, ULONGLONG *Bytes, ULONGLONG *Ite
     if (attributes == INVALID_FILE_ATTRIBUTES) return HRESULT_FROM_WIN32(GetLastError());
     FILE_OPERATION op = {0};
     op.progress = Dialog;
+    op.bFollowLinks = FollowLinks;
     DWORD ticks = GetTickCount();
-    if (!_FileOpCount(&op, path, !!(attributes & FILE_ATTRIBUTE_DIRECTORY), &ticks)) return HRESULT_FROM_WIN32(GetLastError());
+    if (!_FileOpCount(&op, path, attributes, &ticks)) return HRESULT_FROM_WIN32(GetLastError());
     if (op.bCancelled) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     *Bytes = op.totalSize.QuadPart;
     *Items = op.totalItems;

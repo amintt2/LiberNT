@@ -41,6 +41,8 @@ typedef struct _RpcAssoc
     CRITICAL_SECTION cs;
 
     /* client-only */
+    BOOL can_linger; /* stays for a while after its last binding */
+    ULONGLONG linger_end; /* protected by assoc_list_cs, valid without references */
     /* connections available to be used (protected by cs) */
     struct list free_connection_pool;
     /* connections whose cancelled call is not answered yet (protected by async_cs) */
@@ -53,9 +55,14 @@ typedef struct _RpcAssoc
 
 RPC_STATUS RPCRT4_GetAssociation(LPCSTR Protseq, LPCSTR NetworkAddr, LPCSTR Endpoint, LPCWSTR NetworkOptions, RpcAssoc **assoc);
 RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc, const RPC_SYNTAX_IDENTIFIER *InterfaceId,
-    const RPC_SYNTAX_IDENTIFIER *TransferSyntax, RpcAuthInfo *AuthInfo, RpcQualityOfService *QOS,
-    LPCWSTR CookieAuth, RpcConnection **Connection, BOOL *from_cache);
+    const RPC_SYNTAX_IDENTIFIER *TransferSyntax, const RpcIdentity *identity, RpcAuthInfo *AuthInfo,
+#ifdef __LIBERNT__
+    RpcQualityOfService *QOS, LPCWSTR CookieAuth, ULONG ServerPid, RpcConnection **Connection, BOOL *from_cache);
+#else
+    RpcQualityOfService *QOS, LPCWSTR CookieAuth, RpcConnection **Connection, BOOL *from_cache);
+#endif
 void RpcAssoc_ReleaseIdleConnection(RpcAssoc *assoc, RpcConnection *Connection);
+RpcAssoc *RpcAssoc_AddRef(RpcAssoc *assoc);
 ULONG RpcAssoc_Release(RpcAssoc *assoc);
 RPC_STATUS RpcServerAssoc_GetAssociation(LPCSTR Protseq, LPCSTR NetworkAddr, LPCSTR Endpoint, LPCWSTR NetworkOptions, ULONG assoc_gid, RpcAssoc **assoc_out);
 RPC_STATUS RpcServerAssoc_AllocateContextHandle(RpcAssoc *assoc, void *CtxGuard, NDR_SCONTEXT *SContext);

@@ -31,6 +31,7 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(mscms);
 
+#ifndef __LIBERNT__
 BOOL WINAPI CheckBitmapBits( HTRANSFORM transform, PVOID srcbits, BMFORMAT format, DWORD width,
                              DWORD height, DWORD stride, PBYTE result, PBMCALLBACKFN callback,
                              LPARAM data )
@@ -85,6 +86,7 @@ BOOL WINAPI CreateProfileFromLogColorSpaceW( LPLOGCOLORSPACEW space, PBYTE *buff
 
     return FALSE;
 }
+#endif
 
 DWORD WINAPI GenerateCopyFilePaths( LPCWSTR printer, LPCWSTR directory, LPBYTE clientinfo,
                                     DWORD level, LPWSTR sourcedir, LPDWORD sourcedirsize,
@@ -96,6 +98,7 @@ DWORD WINAPI GenerateCopyFilePaths( LPCWSTR printer, LPCWSTR directory, LPBYTE c
     return ERROR_SUCCESS;
 }
 
+#ifndef __LIBERNT__
 DWORD WINAPI GetCMMInfo( HTRANSFORM transform, DWORD info )
 {
     FIXME( "( %p, %#lx ) stub\n", transform, info );
@@ -179,6 +182,7 @@ BOOL WINAPI SetStandardColorSpaceProfileW( PCWSTR machine, DWORD id, PWSTR profi
     FIXME( "( %#lx, %p ) stub\n", id, profile );
     return TRUE;
 }
+#endif
 
 BOOL WINAPI SpoolerCopyFileEvent( LPWSTR printer, LPWSTR key, DWORD event )
 {
@@ -186,6 +190,7 @@ BOOL WINAPI SpoolerCopyFileEvent( LPWSTR printer, LPWSTR key, DWORD event )
     return TRUE;
 }
 
+#ifndef __LIBERNT__
 BOOL WINAPI UnregisterCMMA( PCSTR machine, DWORD id )
 {
     FIXME( "( %p, %s ) stub\n", machine, debugstr_fourcc(id) );
@@ -209,3 +214,4 @@ BOOL WINAPI WcsGetCalibrationManagementState( BOOL *is_enabled )
 
     return TRUE;
 }
+#endif

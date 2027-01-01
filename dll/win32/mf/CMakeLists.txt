@@ -2,6 +2,7 @@ include_directories(${LIBERNT_SOURCE_DIR}/sdk/include/dxsdk)
 spec2def(mf.dll mf.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    aggregate_source.c
     clock.c
     copier.c
     evr.c
@@ -15,7 +16,8 @@ list(APPEND SOURCE
     scheme_handler.c
     session.c
     topology.c
-    topology_loader.c)
+    topology_loader.c
+    transcode.c)
 
 set_source_files_properties(mf.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/mf.rgs)
 add_library(mf MODULE ${SOURCE} mf.rc ${CMAKE_CURRENT_BINARY_DIR}/mf.def ${CMAKE_CURRENT_BINARY_DIR}/mf_stubs.c)

@@ -8,6 +8,7 @@
 #include <apitest.h>
 #include <winreg.h>
 #include <winuser.h>
+#include <libernt/version.h>
 
 #define PERSONALIZE_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
 
@@ -79,7 +80,7 @@ START_TEST(SettingsBroadcast)
     BOOL WasLight;
     int i;
 
-    ok(Choose(L"Theme", L"LiberNT") == 0, "Settings could not pick the LiberNT theme\n");
+    ok(Choose(L"Theme", LIBERNT_BRAND_NAME_W) == 0, "Settings could not pick the LiberNT theme\n");
     RegGetValueW(HKEY_CURRENT_USER, PERSONALIZE_KEY, L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &Light, &Size);
     WasLight = Light != 0;
     RegisterClassW(&Class);

@@ -344,6 +344,9 @@ PspCopyNoWow64DebugRegisters(
 }
 #endif
 
+/* NtQueueApcThreadEx2 flag; the public name is an enumerator of processthreadsapi.h */
+#define QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC   0x00000001
+
 #ifndef PspArchInitializeUserThreadStartup
 #define PspArchInitializeUserThreadStartup PspStartUserThreadAtSystemDll
 
@@ -358,6 +361,8 @@ PspStartUserThreadAtSystemDll(
                         PspSystemDllEntryPoint,
                         NULL,
                         PspSystemDllBase,
+                        NULL,
+                        0,
                         NULL);
 }
 #endif

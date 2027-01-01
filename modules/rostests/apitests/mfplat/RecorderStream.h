@@ -18,6 +18,7 @@ typedef struct
     DWORD Capabilities;
     ULONG Length;
     ULONG Position;
+    ULONG ReadLimit;    /* The most that one read returns, 0 for no limit */
     BYTE Data[0x60000];
 } RECORDER;
 
@@ -107,6 +108,8 @@ static HRESULT WINAPI StreamRead(IMFByteStream *This, BYTE *Buffer, ULONG Size, 
 
     EnterCriticalSection(&Recorder->Lock);
     *Count = min(Size, Recorder->Length - Recorder->Position);
+    if (Recorder->ReadLimit)
+        *Count = min(*Count, Recorder->ReadLimit);
     memcpy(Buffer, Recorder->Data + Recorder->Position, *Count);
     Recorder->Position += *Count;
     LeaveCriticalSection(&Recorder->Lock);
@@ -238,7 +241,7 @@ static void InitRecorder(RECORDER *Recorder, DWORD Capabilities)
 
 #define FRAMES 6
 
-static void FillVideo(RECORDER *Recorder, DWORD Compression, WORD Bits, LONG Height)
+static __inline void FillVideo(RECORDER *Recorder, DWORD Compression, WORD Bits, LONG Height)
 {
     static BYTE Frame[64 * 64 * 4];
     ULONG Size = 64 * 64 * Bits / 8;

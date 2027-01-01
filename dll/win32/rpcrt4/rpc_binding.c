@@ -113,12 +113,37 @@ static RPC_STATUS RPCRT4_AllocBinding(RpcBinding** Binding, BOOL server)
   return RPC_S_OK;
 }
 
+#ifdef __LIBERNT__
+/* TODO: a documented protocol sequence without a transport here is refused only when the binding is used */
+static BOOL RPCRT4_IsDocumentedProtseq(LPCSTR Protseq)
+{
+  static const char * const names[] =
+  {
+    "ncacn_at_dsp", "ncacn_dnet_nsp", "ncacn_http", "ncacn_hvsocket", "ncacn_ip_tcp",
+    "ncacn_nb_ipx", "ncacn_nb_nb", "ncacn_nb_tcp", "ncacn_np", "ncacn_spx",
+    "ncacn_vns_spp", "ncadg_ip_udp", "ncadg_ipx", "ncadg_mq", "ncalrpc",
+  };
+  unsigned int i;
+
+  for (i = 0; i < ARRAY_SIZE(names); i++)
+    if (!_stricmp(names[i], Protseq)) return TRUE;
+  return FALSE;
+}
+#endif
+
 static RPC_STATUS RPCRT4_CreateBindingA(RpcBinding** Binding, BOOL server, LPCSTR Protseq)
 {
   RpcBinding* NewBinding;
 
   RPCRT4_AllocBinding(&NewBinding, server);
   NewBinding->Protseq = strdup(Protseq);
+#ifdef __LIBERNT__
+  if (NewBinding->Protseq && !RPCRT4_IsDocumentedProtseq(NewBinding->Protseq))
+  {
+    RPCRT4_ReleaseBinding(NewBinding);
+    return RPC_S_INVALID_RPC_PROTSEQ;
+  }
+#endif
 
   TRACE("binding: %p\n", NewBinding);
   *Binding = NewBinding;
@@ -132,6 +157,13 @@ static RPC_STATUS RPCRT4_CreateBindingW(RpcBinding** Binding, BOOL server, LPCWS
 
   RPCRT4_AllocBinding(&NewBinding, server);
   NewBinding->Protseq = RPCRT4_strdupWtoA(Protseq);
+#ifdef __LIBERNT__
+  if (NewBinding->Protseq && !RPCRT4_IsDocumentedProtseq(NewBinding->Protseq))
+  {
+    RPCRT4_ReleaseBinding(NewBinding);
+    return RPC_S_INVALID_RPC_PROTSEQ;
+  }
+#endif
 
   TRACE("binding: %p\n", NewBinding);
   *Binding = NewBinding;
@@ -195,6 +227,16 @@ static RPC_STATUS RPCRT4_CompleteBindingW(RpcBinding* Binding, LPCWSTR NetworkAd
   return RPC_S_OK;
 }
 
+static void RPCRT4_ReleaseAssociation(RpcBinding *Binding)
+{
+  if (!Binding->Assoc) return;
+
+  /* The option is valid for the whole association */
+  if (Binding->Options[RPC_C_OPT_DONT_LINGER]) Binding->Assoc->can_linger = FALSE;
+  RpcAssoc_Release(Binding->Assoc);
+  Binding->Assoc = NULL;
+}
+
 RPC_STATUS RPCRT4_ResolveBinding(RpcBinding* Binding, LPCSTR Endpoint)
 {
   RPC_STATUS status;
@@ -204,8 +246,7 @@ RPC_STATUS RPCRT4_ResolveBinding(RpcBinding* Binding, LPCSTR Endpoint)
   free(Binding->Endpoint);
   Binding->Endpoint = strdup(Endpoint);
 
-  if (Binding->Assoc) RpcAssoc_Release(Binding->Assoc);
-  Binding->Assoc = NULL;
+  RPCRT4_ReleaseAssociation(Binding);
   status = RPCRT4_GetAssociation(Binding->Protseq, Binding->NetworkAddr,
                                  Binding->Endpoint, Binding->NetworkOptions,
                                  &Binding->Assoc);
@@ -240,6 +281,35 @@ RPC_STATUS RPCRT4_MakeBinding(RpcBinding** Binding, RpcConnection* Connection)
   return RPC_S_OK;
 }
 
+#ifdef __LIBERNT__
+/* Makes the binding of one call from the connection that it came from, which must live longer than the call. */
+RPC_STATUS RPCRT4_MakeCallBinding(RpcBinding **binding, RpcConnection *connection)
+{
+  const RpcBinding *source = connection->server_binding;
+  RpcBinding *call;
+
+  if (!(call = calloc(1, sizeof(*call)))) return RPC_S_OUT_OF_MEMORY;
+  call->refs = 1;
+  call->server = TRUE;
+  call->ComTimeout = RPC_C_BINDING_DEFAULT_TIMEOUT;
+  call->FromConn = connection;
+  call->call = TRUE;
+  if (source->Assoc) call->Assoc = RpcAssoc_AddRef(source->Assoc);
+  call->Protseq = strdup(source->Protseq);
+  call->NetworkAddr = strdup(source->NetworkAddr);
+  call->Endpoint = strdup(source->Endpoint);
+  if ((source->Protseq && !call->Protseq) || (source->NetworkAddr && !call->NetworkAddr) ||
+      (source->Endpoint && !call->Endpoint))
+  {
+    RPCRT4_ReleaseBinding(call);
+    return RPC_S_OUT_OF_MEMORY;
+  }
+
+  *binding = call;
+  return RPC_S_OK;
+}
+#endif
+
 void RPCRT4_AddRefBinding(RpcBinding* Binding)
 {
   InterlockedIncrement(&Binding->refs);
@@ -251,7 +321,7 @@ RPC_STATUS RPCRT4_ReleaseBinding(RpcBinding* Binding)
     return RPC_S_OK;
 
   TRACE("binding: %p\n", Binding);
-  if (Binding->Assoc) RpcAssoc_Release(Binding->Assoc);
+  RPCRT4_ReleaseAssociation(Binding);
   free(Binding->Endpoint);
   free(Binding->NetworkAddr);
   free(Binding->Protseq);
@@ -259,8 +329,47 @@ RPC_STATUS RPCRT4_ReleaseBinding(RpcBinding* Binding)
   free(Binding->CookieAuth);
   if (Binding->AuthInfo) RpcAuthInfo_Release(Binding->AuthInfo);
   if (Binding->QOS) RpcQualityOfService_Release(Binding->QOS);
+#ifdef __LIBERNT__
+  I_RpcFree(Binding->call_async);
+#endif
   free(Binding);
   return RPC_S_OK;
+}
+
+void RpcIdentity_Get(RpcIdentity *identity)
+{
+  TOKEN_STATISTICS statistics;
+  DWORD size;
+
+  identity->known = GetTokenInformation(GetCurrentThreadEffectiveToken(), TokenStatistics,
+                                        &statistics, sizeof(statistics), &size);
+  if (!identity->known) return;
+  identity->AuthenticationId = statistics.AuthenticationId;
+  identity->ModifiedId = statistics.ModifiedId;
+  identity->TokenType = statistics.TokenType;
+  identity->ImpersonationLevel = statistics.TokenType == TokenImpersonation ? statistics.ImpersonationLevel
+                                                                            : SecurityAnonymous;
+}
+
+BOOL RpcIdentity_IsEqual(const RpcIdentity *identity1, const RpcIdentity *identity2)
+{
+  return identity1->known && identity2->known &&
+         RtlEqualLuid(&identity1->AuthenticationId, &identity2->AuthenticationId) &&
+         RtlEqualLuid(&identity1->ModifiedId, &identity2->ModifiedId) &&
+         identity1->TokenType == identity2->TokenType &&
+         identity1->ImpersonationLevel == identity2->ImpersonationLevel;
+}
+
+/* With static tracking, the default, a binding keeps the identity of its first call. Dynamic tracking asks at each call. */
+static void RPCRT4_GetBindingIdentity(RpcBinding *Binding, RpcIdentity *identity)
+{
+  BOOL dynamic = Binding->QOS && Binding->QOS->qos->IdentityTracking == RPC_C_QOS_IDENTITY_DYNAMIC;
+
+  EnterCriticalSection(&Binding->Assoc->cs);
+  if (dynamic || !Binding->identity.known)
+    RpcIdentity_Get(&Binding->identity);
+  *identity = Binding->identity;
+  LeaveCriticalSection(&Binding->Assoc->cs);
 }
 
 RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
@@ -270,8 +379,19 @@ RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
   TRACE("(Binding == ^%p)\n", Binding);
 
   if (!Binding->server) {
+     RpcIdentity identity;
+
+#ifdef __LIBERNT__
+     /* First: without its server the handle has no association, which the identity needs */
+     if (Binding->fast && !Binding->bound) return RPC_S_INVALID_BINDING;
+#endif
+     RPCRT4_GetBindingIdentity(Binding, &identity);
      return RpcAssoc_GetClientConnection(Binding->Assoc, InterfaceId,
-         TransferSyntax, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Connection, from_cache);
+#ifdef __LIBERNT__
+         TransferSyntax, &identity, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Binding->ServerPid, Connection, from_cache);
+#else
+         TransferSyntax, &identity, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Connection, from_cache);
+#endif
   } else {
     /* we already have a connection with acceptable binding, so use it */
     if (Binding->FromConn) {
@@ -995,6 +1115,7 @@ RPC_STATUS WINAPI RpcBindingToStringBindingW( RPC_BINDING_HANDLE Binding, RPC_WS
   return ret;
 }
 
+#ifndef __LIBERNT__ /* rpc_binding_ex.c */
 /***********************************************************************
  *             I_RpcBindingInqTransportType (RPCRT4.@)
  */
@@ -1005,6 +1126,7 @@ RPC_STATUS WINAPI I_RpcBindingInqTransportType( RPC_BINDING_HANDLE Binding, unsi
   *Type = TRANSPORT_TYPE_LPC;
   return RPC_S_OK;
 }
+#endif
 
 /***********************************************************************
  *             I_RpcBindingSetAsync (RPCRT4.@)
@@ -1049,13 +1171,20 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
   DestBinding->Endpoint = strdup(SrcBinding->Endpoint);
   DestBinding->NetworkOptions = wcsdup(SrcBinding->NetworkOptions);
   DestBinding->CookieAuth = wcsdup(SrcBinding->CookieAuth);
-  if (SrcBinding->Assoc) SrcBinding->Assoc->refs++;
+  if (SrcBinding->Assoc) RpcAssoc_AddRef(SrcBinding->Assoc);
   DestBinding->Assoc = SrcBinding->Assoc;
+  DestBinding->identity = SrcBinding->identity;
 
   if (SrcBinding->AuthInfo) RpcAuthInfo_AddRef(SrcBinding->AuthInfo);
   DestBinding->AuthInfo = SrcBinding->AuthInfo;
   if (SrcBinding->QOS) RpcQualityOfService_AddRef(SrcBinding->QOS);
   DestBinding->QOS = SrcBinding->QOS;
+#ifdef __LIBERNT__
+  DestBinding->ServerPid = SrcBinding->ServerPid;
+  DestBinding->fast = SrcBinding->fast;
+  DestBinding->bound = SrcBinding->bound;
+  DestBinding->endpoint_resolved = SrcBinding->endpoint_resolved;
+#endif
 
   *DestinationBinding = DestBinding;
   return RPC_S_OK;
@@ -1076,8 +1205,7 @@ RPC_STATUS RPC_ENTRY RpcBindingReset(RPC_BINDING_HANDLE Binding)
 
     free(bind->Endpoint);
     bind->Endpoint = NULL;
-    if (bind->Assoc) RpcAssoc_Release(bind->Assoc);
-    bind->Assoc = NULL;
+    RPCRT4_ReleaseAssociation(bind);
 
     return RPC_S_OK;
 }
@@ -1819,6 +1947,8 @@ RpcBindingSetAuthInfoExA( RPC_BINDING_HANDLE Binding, RPC_CSTR ServerPrincName,
   TRACE("%p %s %lu %lu %p %lu %p\n", Binding, debugstr_a((const char*)ServerPrincName),
         AuthnLevel, AuthnSvc, AuthIdentity, AuthzSvr, SecurityQos);
 
+  bind->identity.known = FALSE;
+
   if (SecurityQos)
   {
       RPC_STATUS status;
@@ -1840,6 +1970,8 @@ RpcBindingSetAuthInfoExA( RPC_BINDING_HANDLE Binding, RPC_CSTR ServerPrincName,
                     SecurityQos2->u.HttpCredentials->ServerCertificateSubject);
       }
       TRACE("}\n");
+      if (bind->QOS) RpcQualityOfService_Release(bind->QOS);
+      bind->QOS = NULL;
       status = RpcQualityOfService_Create(SecurityQos, FALSE, &bind->QOS);
       if (status != RPC_S_OK)
           return status;
@@ -1953,6 +2085,8 @@ RpcBindingSetAuthInfoExW( RPC_BINDING_HANDLE Binding, RPC_WSTR ServerPrincName, 
   TRACE("%p %s %lu %lu %p %lu %p\n", Binding, debugstr_w(ServerPrincName),
         AuthnLevel, AuthnSvc, AuthIdentity, AuthzSvr, SecurityQos);
 
+  bind->identity.known = FALSE;
+
   if (SecurityQos)
   {
       RPC_STATUS status;
@@ -1974,6 +2108,8 @@ RpcBindingSetAuthInfoExW( RPC_BINDING_HANDLE Binding, RPC_WSTR ServerPrincName, 
                     debugstr_w(SecurityQos2->u.HttpCredentials->ServerCertificateSubject));
       }
       TRACE("}\n");
+      if (bind->QOS) RpcQualityOfService_Release(bind->QOS);
+      bind->QOS = NULL;
       status = RpcQualityOfService_Create(SecurityQos, TRUE, &bind->QOS);
       if (status != RPC_S_OK)
           return status;
@@ -2143,6 +2279,10 @@ RPC_STATUS WINAPI I_RpcBindingInqLocalClientPID(RPC_BINDING_HANDLE ClientBinding
         return RPC_S_NO_CALL_ACTIVE;
 
     connection = binding->FromConn;
+#ifdef __LIBERNT__
+    if (!connection) /* the call is over */
+        return RPC_S_INVALID_BINDING;
+#endif
     if (!connection->ops->inquire_client_pid)
         return RPC_S_INVALID_BINDING;
 
@@ -2150,6 +2290,21 @@ RPC_STATUS WINAPI I_RpcBindingInqLocalClientPID(RPC_BINDING_HANDLE ClientBinding
 }
 
 #ifdef __LIBERNT__
+/* Private: calls through this client binding fail unless the process with this ID is the server */
+RPC_STATUS WINAPI __libernt_RpcBindingSetServerPid(RPC_BINDING_HANDLE BindingHandle, ULONG ServerPid)
+{
+    RpcBinding *binding = BindingHandle;
+
+    TRACE("%p %lu\n", BindingHandle, ServerPid);
+
+    if (!binding || binding->server)
+        return RPC_S_INVALID_BINDING;
+    if (!ServerPid)
+        return RPC_S_INVALID_ARG;
+    binding->ServerPid = ServerPid;
+    return RPC_S_OK;
+}
+
 RPC_STATUS WINAPI I_RpcBindingIsClientLocal(RPC_BINDING_HANDLE BindingHandle, unsigned int *ClientLocalFlag)
 {
   RpcBinding *binding;

@@ -30,6 +30,7 @@ list(APPEND PCH_SKIP_SOURCE
     cabinet/bands.cpp
     cabinet/entry.cpp
     cabinet/pindrop.cpp
+    cabinet/preview.cpp
     cabinet/reuse.cpp
     cabinet/site.cpp
     cabinet/window.cpp

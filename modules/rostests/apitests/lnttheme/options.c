@@ -492,6 +492,15 @@ TestThemeModes(VOID)
     }
 }
 
+static INT
+SetPreferredAppMode(INT Mode)
+{
+    INT(WINAPI *pSetMode)(INT) = (PVOID)GetProcAddress(GetModuleHandleW(L"uxtheme.dll"), MAKEINTRESOURCEA(135));
+
+    ok(pSetMode != NULL, "uxtheme.dll misses SetPreferredAppMode\n");
+    return pSetMode ? pSetMode(Mode) : 0;
+}
+
 static VOID
 TestStatusBars(VOID)
 {
@@ -534,6 +543,7 @@ TestStatusBars(VOID)
                    Names[Index], Parts[Part], Result, GetPixel(Memory, 20, 10), Window);
             }
             pReload();
+            INT Mode = SetPreferredAppMode(Index % 2 ? 2 : 0);
             HTHEME Theme = OpenThemeData(NULL, L"STATUS");
             ok(Theme != NULL, "%ls has no status bar theme data\n", Names[Index]);
             for (UINT Part = 0; Theme && Part < _countof(Parts); Part++)
@@ -548,6 +558,7 @@ TestStatusBars(VOID)
             }
             if (Theme)
                 CloseThemeData(Theme);
+            SetPreferredAppMode(Mode);
         }
         if (Style)
             pClose(Style);
@@ -834,6 +845,13 @@ TestPinList(VOID)
            !lstrcmpW(StartPinsGet(List, 1), L"bb.lnk") && !StartPinsGet(List, 3), "The pins are in the wrong places\n");
     ok(!StartPinsMove(List, L"a.lnk", -1) && !StartPinsMove(List, L"ccc.lnk", 1) && !StartPinsMove(List, L"d.lnk", 1) &&
            !StartPinsMove(List, L"a.lnk", 2) && SameList(List, Three), "A move past the end changed the pins\n");
+    ok(!StartPinsPlace(List, L"a.lnk", L"a.lnk") && !StartPinsPlace(List, L"a.lnk", L"bb.lnk") &&
+           !StartPinsPlace(List, L"ccc.lnk", NULL) && !StartPinsPlace(List, L"d.lnk", NULL) &&
+           !StartPinsPlace(List, L"a.lnk", L"d.lnk") && SameList(List, Three), "A pin dropped on its own place moved\n");
+    ok(StartPinsPlace(List, L"a.lnk", NULL) && SameList(List, L"bb.lnk\0ccc.lnk\0a.lnk\0"), "The pin was not dropped last\n");
+    ok(StartPinsPlace(List, L"a.lnk", L"BB.lnk") && SameList(List, Three), "The pin was not dropped first\n");
+    ok(StartPinsPlace(List, L"a.lnk", L"ccc.lnk") && SameList(List, L"bb.lnk\0a.lnk\0ccc.lnk\0") &&
+           StartPinsPlace(List, L"bb.lnk", L"ccc.lnk") && SameList(List, Three), "The pin was not dropped in the middle\n");
     ok(StartPinsMove(List, L"a.lnk", 1) && SameList(List, L"bb.lnk\0a.lnk\0ccc.lnk\0"), "The pin did not move right\n");
     ok(StartPinsMove(List, L"ccc.lnk", -1) && SameList(List, L"bb.lnk\0ccc.lnk\0a.lnk\0"), "The pin did not move left\n");
     ok(StartPinsRemove(List, L"ccc.lnk") && SameList(List, L"bb.lnk\0a.lnk\0") && !StartPinsRemove(List, L"ccc.lnk"),
@@ -856,7 +874,7 @@ TestPinList(VOID)
 static HWND
 OpenStart(HWND Taskbar)
 {
-    static const PCWSTR Classes[] = { L"StartMenu2", L"PlasmaKickoff" };
+    static const PCWSTR Classes[] = { L"StartMenuPanel", L"StartMenu2", L"PlasmaKickoff" };
     UINT Index;
 
     AllowSetForegroundWindow(ASFW_ANY);

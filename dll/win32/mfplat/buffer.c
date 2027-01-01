@@ -2536,6 +2536,9 @@ struct legacy_buffer
 
     IMFSample *sample;
     IMF2DBuffer2 *buffer_2d;
+#ifdef __LIBERNT__
+    DWORD offset;
+#endif
 };
 
 static struct legacy_buffer *legacy_buffer_from_IMediaBuffer(IMediaBuffer *iface)
@@ -2612,14 +2615,28 @@ static HRESULT WINAPI legacy_buffer_SetLength(IMediaBuffer *iface, DWORD len)
 {
     struct legacy_buffer *buffer = legacy_buffer_from_IMediaBuffer(iface);
     TRACE("%p, len %lu.\n", buffer, len);
+#ifdef __LIBERNT__
+    if (len > ~0u - buffer->offset)
+        return E_INVALIDARG;
+    len += buffer->offset;
+#endif
     return IMFMediaBuffer_SetCurrentLength(buffer->media_buffer, len);
 }
 
 static HRESULT WINAPI legacy_buffer_GetMaxLength(IMediaBuffer *iface, DWORD *len)
 {
     struct legacy_buffer *buffer = legacy_buffer_from_IMediaBuffer(iface);
+#ifdef __LIBERNT__
+    HRESULT hr;
+
+    TRACE("%p, len %p.\n", buffer, len);
+    if (SUCCEEDED(hr = IMFMediaBuffer_GetMaxLength(buffer->media_buffer, len)))
+        *len -= min(*len, buffer->offset);
+    return hr;
+#else
     TRACE("%p, len %p.\n", buffer, len);
     return IMFMediaBuffer_GetMaxLength(buffer->media_buffer, len);
+#endif
 }
 
 static HRESULT WINAPI legacy_buffer_GetBufferAndLength(IMediaBuffer *iface, BYTE **data, DWORD *len)
@@ -2629,6 +2646,18 @@ static HRESULT WINAPI legacy_buffer_GetBufferAndLength(IMediaBuffer *iface, BYTE
 
     TRACE("%p, data %p, len %p.\n", buffer, data, len);
 
+#ifdef __LIBERNT__
+    if (!(*data = InterlockedCompareExchangePointer(&buffer->locked_data, NULL, NULL)))
+    {
+        if (FAILED(hr = IMFMediaBuffer_Lock(buffer->media_buffer, data, NULL, NULL)))
+            return hr;
+        InterlockedExchangePointer(&buffer->locked_data, *data);
+    }
+    *data += buffer->offset;
+    if (SUCCEEDED(hr = IMFMediaBuffer_GetCurrentLength(buffer->media_buffer, len)))
+        *len -= min(*len, buffer->offset);
+    return hr;
+#else
     if ((*data = InterlockedCompareExchangePointer(&buffer->locked_data, NULL, NULL)))
         return IMFMediaBuffer_GetCurrentLength(buffer->media_buffer, len);
 
@@ -2637,6 +2666,7 @@ static HRESULT WINAPI legacy_buffer_GetBufferAndLength(IMediaBuffer *iface, BYTE
     InterlockedExchangePointer(&buffer->locked_data, *data);
 
     return IMFMediaBuffer_GetCurrentLength(buffer->media_buffer, len);
+#endif
 }
 
 static const IMediaBufferVtbl legacy_buffer_vtbl =
@@ -3090,14 +3120,30 @@ HRESULT WINAPI MFCreateLegacyMediaBufferOnMFMediaBuffer(IMFSample *sample, IMFMe
 
     if (!obj)
         return E_INVALIDARG;
+#ifdef __LIBERNT__
+    if (offset)
+    {
+        DWORD length;
+        HRESULT hr;
+
+        if (FAILED(hr = IMFMediaBuffer_GetMaxLength(media_buffer, &length)))
+            return hr;
+        if (offset > length)
+            return E_INVALIDARG;
+    }
+#else
     if (offset)
     {
         FIXME("Not implemented\n");
         return E_NOTIMPL;
     }
+#endif
 
     if (!(buffer = calloc(1, sizeof(*buffer))))
         return E_OUTOFMEMORY;
+#ifdef __LIBERNT__
+    buffer->offset = offset;
+#endif
     buffer->IMediaBuffer_iface.lpVtbl = &legacy_buffer_vtbl;
     buffer->IMFSample_iface.lpVtbl = &legacy_buffer_IMFSample_vtbl;
     buffer->IMF2DBuffer2_iface.lpVtbl = &legacy_buffer_IMF2DBuffer2_vtbl;

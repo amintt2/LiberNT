@@ -20,13 +20,23 @@
 
 #define TAG_HTTP 'PTHH'
 #define HTTP_QUEUE_STATE_CLOSING 0x00000001
-#define HTTP_QUEUE_STATE_SHUTDOWN 0x00000002
+#define HTTP_HANDLE_CLOSING 0x00000001
+#define HTTP_HANDLE_SHUTDOWN 0x00000002
+#define HTTP_HANDLE_CONTROLLER 0x00000004
+#define HTTP_HANDLE_CREATOR 0x00000008
 #define HTTP_MAX_HEADER_SIZE (16 * 1024 - 1)
 #define HTTP_MIN_MAX_CONNECTIONS 1024
 #define HTTP_MAX_MAX_CONNECTIONS 2031616
 #define HTTP_MAX_HEADERS 128
 #define HTTP_DEFAULT_TIMEOUT_SECONDS 120
 #define HTTP_ENTITY_BODY_SECONDS 120
+#define HTTP_MAX_FRAGMENT_BYTES (64 * 1024 * 1024)
+
+typedef struct _HTTP_LISTENER_SOCKET
+{
+    PWSK_SOCKET Socket;
+    PIRP CloseIrp;
+} HTTP_LISTENER_SOCKET, *PHTTP_LISTENER_SOCKET;
 
 typedef struct _HTTP_LISTENER
 {
@@ -34,14 +44,15 @@ typedef struct _HTTP_LISTENER
     LIST_ENTRY CallbackEntry;
     LIST_ENTRY PendingConnections;
     KSPIN_LOCK PendingConnectionLock;
-    PWSK_SOCKET Socket;
-    PIRP CloseIrp;
     USHORT Port;
     ULONG CallbackId;
     ULONG UrlCount;
     LONG RefCount;
     BOOLEAN Closing;
     BOOLEAN InCallbackList;
+    ULONG SocketCount;
+    ULONG SlotCount;
+    HTTP_LISTENER_SOCKET Sockets[ANYSIZE_ARRAY];
 } HTTP_LISTENER, *PHTTP_LISTENER;
 
 typedef enum _HTTP_URL_CATEGORY
@@ -70,6 +81,17 @@ typedef struct _HTTP_URL_ENTRY
     char *Path;
 } HTTP_URL_ENTRY, *PHTTP_URL_ENTRY;
 
+typedef struct _HTTP_FRAGMENT
+{
+    LIST_ENTRY Entry;
+    ULONGLONG ExpirationTime;
+    SIZE_T Size;
+    size_t NameLength;
+    ULONG DataLength;
+    PCHAR Data;
+    char Name[1];
+} HTTP_FRAGMENT, *PHTTP_FRAGMENT;
+
 typedef struct _HTTP_REQUEST_QUEUE
 {
     LIST_ENTRY Entry;
@@ -81,11 +103,17 @@ typedef struct _HTTP_REQUEST_QUEUE
     IO_CSQ BodyCsq;
     KSPIN_LOCK PendingBodyIrpLock;
     FAST_MUTEX Mutex;
+    FAST_MUTEX FragmentMutex;
+    LIST_ENTRY FragmentList;
     ULONG State;
     ULONG MaxQueueLength;
     ULONG EnabledState;
     ULONG Verbosity;
     BOOLEAN Version2;
+    ULONG HandleCount;
+    ULONG RefCount;
+    UNICODE_STRING Name;
+    PSECURITY_DESCRIPTOR SecurityDescriptor;
 } HTTP_REQUEST_QUEUE, *PHTTP_REQUEST_QUEUE;
 
 typedef enum _HTTP_UNAVAILABLE_REASON
@@ -123,6 +151,7 @@ typedef struct _HTTP_CONNECTION
     HTTP_REQUEST_ID RequestId;
     HTTP_URL_CONTEXT Context;
     PHTTP_REQUEST_QUEUE Queue;
+    PFILE_OBJECT Receiver;
     struct sockaddr_in LocalAddress;
     struct sockaddr_in RemoteAddress;
     PWSK_SOCKET Socket;

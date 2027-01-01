@@ -5604,14 +5604,12 @@ static void test_package_validation(void)
     create_database_template(msifile, pv_tables, ARRAY_SIZE(pv_tables), 200, ",;");
 
     r = MsiInstallProductA(msifile, NULL);
-    todo_wine
     ok(r == ERROR_INSTALL_PLATFORM_UNSUPPORTED, "Expected ERROR_INSTALL_PLATFORM_UNSUPPORTED, got %u\n", r);
 
     DeleteFileA(msifile);
     create_database_template(msifile, pv_tables, ARRAY_SIZE(pv_tables), 200, "Alpha,,Beta;");
 
     r = MsiInstallProductA(msifile, NULL);
-    todo_wine
     ok(r == ERROR_INSTALL_PLATFORM_UNSUPPORTED, "Expected ERROR_INSTALL_PLATFORM_UNSUPPORTED, got %u\n", r);
 
     DeleteFileA(msifile);

@@ -377,9 +377,11 @@ IopIssueRequest(
     PIO_STATUS_BLOCK CallerIosb = NULL;
     IO_STATUS_BLOCK LocalIosb;
     KEVENT LocalEvent;
+    BOOLEAN Synchronous;
     BOOLEAN LocalWait;
+    BOOLEAN Is32Bit = FALSE;
     BOOLEAN Deferred;
-    NTSTATUS Status;
+    NTSTATUS Status, FinalStatus;
 
     ASSERT(Request->Irp != NULL);
 
@@ -389,9 +391,17 @@ IopIssueRequest(
     KeClearEvent(&Request->FileObject->Event);
 
     /* A synchronous service returns only once its request is done, even on a file opened for asynchronous I/O */
-    LocalWait = !Request->SynchIo && (Request->Irp->Flags & IRP_SYNCHRONOUS_API);
+    Synchronous = BooleanFlagOn(Request->Irp->Flags, IRP_SYNCHRONOUS_API);
+    LocalWait = !Request->SynchIo && Synchronous;
+
+    /* A filter may turn an inline success into an error, which signals nothing. Only the deferred completion tells */
+    if (Synchronous) Request->Irp->Flags |= IRP_DEFER_IO_COMPLETION;
+
     if (LocalWait)
     {
+        /* The file may be gone once the request is done */
+        Is32Bit = IopIs32BitFileIo(Request->FileObject, Request->PreviousMode);
+
         ASSERT(Request->Irp->UserEvent == NULL);
 
         KeInitializeEvent(&LocalEvent, NotificationEvent, FALSE);
@@ -417,16 +427,22 @@ IopIssueRequest(
 
     if (Deferred && Status != STATUS_PENDING)
     {
-        IopCompleteDeferredIrp(Request->Irp, Request->FileObject);
+        FinalStatus = IopCompleteDeferredIrp(Request->Irp, Request->FileObject);
+        if (Synchronous) Status = FinalStatus;
     }
 
     if (LocalWait)
     {
-        /* An error the driver gave straight back left the status block alone and signalled nothing */
-        if (Status != STATUS_PENDING && NT_ERROR(Status)) return Status;
-
-        IopWaitForLocalRequest(&LocalEvent, Request->Irp, Request->PreviousMode);
-        if (Status == STATUS_PENDING) Status = LocalIosb.Status;
+        if (Status == STATUS_PENDING)
+        {
+            IopWaitForLocalRequest(&LocalEvent, Request->Irp, Request->PreviousMode);
+            Status = LocalIosb.Status;
+        }
+        else if (NT_ERROR(Status))
+        {
+            /* An error without a wait left the status block alone */
+            return Status;
+        }
 
         if (Request->PreviousMode == KernelMode)
         {
@@ -436,9 +452,7 @@ IopIssueRequest(
 
         _SEH2_TRY
         {
-            IopWriteIoStatusBlock(CallerIosb,
-                                  &LocalIosb,
-                                  IopIs32BitFileIo(Request->FileObject, Request->PreviousMode));
+            IopWriteIoStatusBlock(CallerIosb, &LocalIosb, Is32Bit);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -1643,6 +1657,7 @@ IopDeviceFsIoControl(
     if (Method == METHOD_BUFFERED)
     {
         ULONG BufferLength = max(InputBufferLength, OutputBufferLength);
+        ULONG Filled;
 
         if (BufferLength != 0)
         {
@@ -1686,6 +1701,11 @@ IopDeviceFsIoControl(
                     return Status;
                 }
             }
+
+            /* The driver reads both lengths as filled, so what the caller did not give must not be old pool memory */
+            Filled = InputBuffer != NULL ? InputBufferLength : 0;
+            if (Filled < BufferLength)
+                RtlZeroMemory((PUCHAR)Irp->AssociatedIrp.SystemBuffer + Filled, BufferLength - Filled);
 
             if (OutputBuffer != NULL && OutputBufferLength != 0)
             {
@@ -1902,7 +1922,7 @@ IopNotifyChangeDirectory(
     _In_ ULONG BufferSize,
     _In_ ULONG CompletionFilter,
     _In_ BOOLEAN WatchTree,
-    _In_ ULONG NotifyInformationClass)
+    _In_ DIRECTORY_NOTIFY_INFORMATION_CLASS NotifyInformationClass)
 {
     IOP_REQUEST Request;
     NTSTATUS Status;
@@ -1951,10 +1971,12 @@ IopNotifyChangeDirectory(
         CompletionFilter;
     Request.StackPtr->Parameters.NotifyDirectory.Length = BufferSize;
 
-    if (NotifyInformationClass != 0)
+    /* The plain class is what the old request returns, and every file system knows that one */
+    if (NotifyInformationClass != DirectoryNotifyInformation)
     {
-        Request.StackPtr->MinorFunction =
-            IRP_MN_NOTIFY_CHANGE_DIRECTORY_EX;
+        Request.StackPtr->MinorFunction = IRP_MN_NOTIFY_CHANGE_DIRECTORY_EX;
+        Request.StackPtr->Parameters.NotifyDirectoryEx.DirectoryNotifyInformationClass =
+            NotifyInformationClass;
     }
 
     /* TODO: pass the buffer in the mode of the device; FsRtl writes its result through the locked pages */
@@ -2011,7 +2033,7 @@ NtNotifyChangeDirectoryFile(
                                     BufferSize,
                                     CompletionFilter,
                                     WatchTree,
-                                    0);
+                                    DirectoryNotifyInformation);
 }
 
 NTSTATUS
@@ -2028,8 +2050,8 @@ NtNotifyChangeDirectoryFileEx(
     _In_ BOOLEAN WatchTree,
     _In_ DIRECTORY_NOTIFY_INFORMATION_CLASS DirectoryNotifyInformationClass)
 {
-    if (DirectoryNotifyInformationClass != DirectoryNotifyInformation &&
-        DirectoryNotifyInformationClass != DirectoryNotifyExtendedInformation)
+    if (DirectoryNotifyInformationClass < DirectoryNotifyInformation ||
+        DirectoryNotifyInformationClass >= DirectoryNotifyMaximumInformation)
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -2043,7 +2065,7 @@ NtNotifyChangeDirectoryFileEx(
                                     BufferSize,
                                     CompletionFilter,
                                     WatchTree,
-                                    (ULONG)DirectoryNotifyInformationClass);
+                                    DirectoryNotifyInformationClass);
 }
 
 #define IOP_MAXIMUM_USER_PATTERN_LENGTH 0x200

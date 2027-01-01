@@ -3051,6 +3051,19 @@ static INT SHADD_create_add_mru_data(HANDLE mruhandle, LPCSTR doc_name, LPCSTR n
  * FIXME
  *  convert to unicode
  */
+#ifdef __LIBERNT__
+static void SHADD_refresh_home(void)
+{
+    LPITEMIDLIST home = NULL;
+
+    if (SUCCEEDED(SHParseDisplayName(L"shell:::{679F85CB-0220-4080-B29B-5540CC05AAB6}", NULL, &home, 0, NULL)))
+    {
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_IDLIST, home, NULL);
+        ILFree(home);
+    }
+}
+#endif
+
 void WINAPI SHAddToRecentDocs (UINT uFlags,LPCVOID pv)
 {
 #ifdef __LIBERNT__
@@ -3181,15 +3194,25 @@ void WINAPI SHAddToRecentDocs (UINT uFlags,LPCVOID pv)
 
         SHDeleteKeyW(hExplorerKey, L"RecentDocs");
         RegCloseKey(hExplorerKey);
+        SHADD_refresh_home();
         return;
     }
 
-    if (szTargetPath[0] == 0 || !PathFileExistsW(szTargetPath) ||
-        PathIsDirectoryW(szTargetPath))
+    if (szTargetPath[0] == 0 || PathIsDirectoryW(szTargetPath))
     {
         /* path is not normal file */
         RegCloseKey(hExplorerKey);
         return;
+    }
+    if (!PathFileExistsW(szTargetPath))
+    {
+        /* a save dialog names its file before the program writes it */
+        lstrcpynW(szPath, szTargetPath, ARRAYSIZE(szPath));
+        if (!PathRemoveFileSpecW(szPath) || !PathIsDirectoryW(szPath))
+        {
+            RegCloseKey(hExplorerKey);
+            return;
+        }
     }
 
     hr = CoInitialize(NULL);
@@ -3225,9 +3248,9 @@ void WINAPI SHAddToRecentDocs (UINT uFlags,LPCVOID pv)
             goto Quit;
         }
     }
-    if (!lstrcmpiW(pchDotExt, L".exe"))
+    if (!lstrcmpiW(pchDotExt, L".exe") || PathIsDirectoryW(szTargetPath))
     {
-        /* executables are not added */
+        /* executables and folders are not added */
         goto Quit;
     }
 
@@ -3275,22 +3298,6 @@ void WINAPI SHAddToRecentDocs (UINT uFlags,LPCVOID pv)
         goto Quit;
     }
 
-    /* already exists? */
-    ret = FindMRUData(hMRUList, Buffer, cbBuffer, NULL);
-    if (ret >= 0)
-    {
-        /* Just touch for speed */
-        HANDLE hFile;
-        hFile = CreateFileW(szLinkFile, GENERIC_READ | GENERIC_WRITE,
-                            FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-        if (hFile != INVALID_HANDLE_VALUE)
-        {
-            TRACE("Just touch file '%S'.\n", szLinkFile);
-            CloseHandle(hFile);
-            goto Quit;
-        }
-    }
-
     /* add MRU data */
     ret = AddMRUData(hMRUList, Buffer, cbBuffer);
     if (ret < 0)
@@ -3336,6 +3343,7 @@ void WINAPI SHAddToRecentDocs (UINT uFlags,LPCVOID pv)
     {
         ERR("IPersistFile_SaveCompleted: 0x%08X\n", hr);
     }
+    SHADD_refresh_home();
 
 Quit:
     if (hMRUList)
@@ -3834,15 +3842,6 @@ void WINAPI SHFreeUnusedLibraries (void)
 	CoFreeUnusedLibraries();
 }
 /*************************************************************************
- * DAD_AutoScroll				[SHELL32.129]
- *
- */
-BOOL WINAPI DAD_AutoScroll(HWND hwnd, AUTO_SCROLL_DATA *samples, const POINT * pt)
-{
-    FIXME("hwnd = %p %p %p\n",hwnd,samples,pt);
-    return FALSE;
-}
-/*************************************************************************
  * DAD_DragEnter				[SHELL32.130]
  *
  * @param[in] hwnd
@@ -4180,16 +4179,6 @@ DWORD WINAPI RLBuildListOfPaths (void)
 {	FIXME("stub\n");
 	return 0;
 }
-/************************************************************************
- *	SHValidateUNC				[SHELL32.173]
- *
- */
-BOOL WINAPI SHValidateUNC (HWND hwndOwner, PWSTR pszFile, UINT fConnect)
-{
-	FIXME("(%p, %s, 0x%08x): stub\n", hwndOwner, debugstr_w(pszFile), fConnect);
-	return FALSE;
-}
-
 /************************************************************************
  * DoEnvironmentSubstA [SHELL32.@]
  *

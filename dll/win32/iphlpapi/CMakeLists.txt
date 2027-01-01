@@ -23,12 +23,14 @@ target_link_libraries(iphlpapi_native wine tdilib)
 add_pch(iphlpapi_native iphlpapi_private.h NATIVE_SOURCE)
 
 list(APPEND SOURCE
+    compartment.c
     dnssettings.c
     icmp.c
     iferrors.c
     iphlpapi_reactos.c
     iphlpapi_main.c
     media.c
+    nethint.c
     netio_reactos.c
     stableaddress.c
     iphlpapi_private.h

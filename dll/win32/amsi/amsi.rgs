@@ -1,0 +1,10 @@
+HKCR
+{
+    NoRemove CLSID
+    {
+        ForceRemove '{fdb00e52-a214-4aa1-8fba-4357bb0072ec}' = s 'Antimalware Scan Interface'
+        {
+            InprocServer32 = s '%MODULE%' { val ThreadingModel = s 'Both' }
+        }
+    }
+}

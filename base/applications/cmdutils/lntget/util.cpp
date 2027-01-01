@@ -9,6 +9,8 @@
 #include <windows.h>
 
 #include "util.hpp"
+#include "command_line.hpp"
+#include "archive.hpp"
 
 #include <algorithm>
 #include <ctype.h>
@@ -174,13 +176,7 @@ std::wstring FileNameFromUrl(const std::string &fullUrl)
     std::string name = slash == std::string::npos ? url : url.substr(slash + 1);
     if (name.empty())
         name = "installer.bin";
-    for (char &character : name)
-    {
-        if (character == '<' || character == '>' || character == ':' || character == '"' || character == '/' ||
-            character == '\\' || character == '|' || character == '?' || character == '*')
-            character = '_';
-    }
-    return WideFromUtf8(name);
+    return CleanFileName(WideFromUtf8(name));
 }
 
 static std::wstring EnvironmentPath(const wchar_t *name)
@@ -381,6 +377,31 @@ Status WriteFileBytes(const std::wstring &path, const std::vector<uint8_t> &byte
     }
     CloseHandle(file);
     return Status::Ok();
+}
+
+Status CompleteCommandLine(const std::wstring &commandLine, std::wstring &complete)
+{
+    wchar_t system[MAX_PATH]{}, windows[MAX_PATH]{};
+    if (GetSystemDirectoryW(system, ARRAYSIZE(system)) >= ARRAYSIZE(system)) system[0] = L'\0';
+    if (GetSystemWindowsDirectoryW(windows, ARRAYSIZE(windows)) >= ARRAYSIZE(windows)) windows[0] = L'\0';
+    const auto isFile = [](const std::wstring &path) { return !(GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_DIRECTORY); };
+    return CompleteCommand(commandLine, {system, windows}, isFile, complete) ? Status::Ok() :
+           Status::Fail(ERROR_BAD_PATHNAME, "this command does not name the folder of its program, and it is no program of Windows: " + Utf8FromWide(commandLine));
+}
+
+Status StartProgram(const std::wstring &commandLine, const std::wstring &workingDirectory, PROCESS_INFORMATION &process)
+{
+    std::wstring complete;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    const Status status = CompleteCommandLine(commandLine, complete);
+    if (!status)
+        return status;
+    if (CreateProcessW(nullptr, &complete[0], nullptr, nullptr, FALSE, 0, nullptr, workingDirectory.empty() ? nullptr : workingDirectory.c_str(),
+                       &startup, &process))
+        return Status::Ok();
+    const DWORD error = GetLastError();
+    return Status::Fail(error, WindowsErrorMessage(error));
 }
 
 std::string WindowsErrorMessage(DWORD error)

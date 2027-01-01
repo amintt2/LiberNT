@@ -1,11 +1,13 @@
 /*
  * PROJECT:     LiberNT KernelBase
- * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Loading, finding and freeing modules
+ * LICENSE:     See COPYING in the top level directory
+ * PURPOSE:     Loading and freeing libraries
+ * COPYRIGHT:   Aleksey Bragin <aleksey@reactos.org>
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
 #include "loader.h"
+#include "../PackageGraph.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -338,6 +340,14 @@ BasepLoadLibrary(
     if (!NT_SUCCESS(Status))
         return Status;
     ASSERT(Path != NULL);
+    /* A caller that names its directories gets packages only together with those the program added itself */
+    if ((!(SearchFlags & BASEP_LOAD_SEARCH_FLAGS) ||
+         (SearchFlags & (LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))) &&
+        !PrependPackageGraph(&Path))
+    {
+        RtlReleasePath(Path);
+        return STATUS_NO_MEMORY;
+    }
 
     if (AsResource)
     {

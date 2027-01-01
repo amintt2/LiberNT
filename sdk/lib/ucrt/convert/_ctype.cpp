@@ -161,6 +161,11 @@ extern "C" int (__cdecl ispunct)(int const c)
 
 extern "C" int (__cdecl _isblank_l)(int const c, _locale_t const locale)
 {
+    // The tab is not in the table: see isblank
+    if (c == '\t') {
+        return _BLANK;
+    }
+
     return fast_check_given_locale(c, _BLANK, locale);
 }
 

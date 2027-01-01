@@ -113,3 +113,17 @@ Clearance note: shipping this file as one of several desktop backgrounds in an
          wallpapers, so a public release should confirm it.
 Processing: Lanczos resampling to 1920 x 1280; progressive JPEG quality 82
             with Huffman optimization and metadata stripped
+
+LiberNT asset record
+--------------------
+
+Files: Blades.jpg, Dunes Dark.jpg, Dunes Light.jpg, Veil Dark.jpg,
+       Veil Light.jpg, their twins in the 1080p folder, and the scripts in the
+       source folder
+Source: rendered with Blender 5.0.1 from the scripts in the source folder. All
+        shapes, colours and lights are computed there; no picture, texture,
+        model or other outside material is used.
+Author: LiberNT, 2027
+License: CC0 1.0 Universal
+         (https://creativecommons.org/publicdomain/zero/1.0/)
+Clearance: free to ship, change and redistribute.

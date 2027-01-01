@@ -2189,6 +2189,35 @@ NtfsIsVolumeDirty(
 
 static
 NTSTATUS
+NtfsQueryPersistentVolumeState(
+    _Inout_ PIRP Irp,
+    _In_ PIO_STACK_LOCATION IrpSp)
+{
+    PFILE_FS_PERSISTENT_VOLUME_INFORMATION Information = Irp->AssociatedIrp.SystemBuffer;
+    ULONG Mask;
+
+    Irp->IoStatus.Information = 0;
+    if (!Information ||
+        IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(*Information) ||
+        IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(*Information) ||
+        Information->Version != 1)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* TODO: The volume keeps no flags of its own yet; the registry sets the short name policy of all of them */
+    Mask = Information->FlagMask;
+    RtlZeroMemory(Information, sizeof(*Information));
+    Information->Version = 1;
+    Information->FlagMask = Mask;
+    if (gShortNamesDisabled)
+        Information->VolumeFlags = Mask & PERSISTENT_VOLUME_STATE_SHORT_NAME_CREATION_DISABLED;
+    Irp->IoStatus.Information = sizeof(*Information);
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
 NtfsMarkVolumeDirty(
     _In_ PDEVICE_OBJECT VolumeDeviceObject,
     _In_ PIO_STACK_LOCATION IrpSp)
@@ -2861,6 +2890,13 @@ NtfsFsdFileSystemControl(_In_ PDEVICE_OBJECT VolumeDeviceObject,
                         Irp->IoStatus.Status =
                             NtfsIsVolumeDirty(
                                 VolumeDeviceObject,
+                                Irp,
+                                IrpSp);
+                        break;
+
+                    case FSCTL_QUERY_PERSISTENT_VOLUME_STATE:
+                        Irp->IoStatus.Status =
+                            NtfsQueryPersistentVolumeState(
                                 Irp,
                                 IrpSp);
                         break;

@@ -10,7 +10,9 @@
 #include <uxtheme.h>
 #include <vssym32.h>
 #include <dwmapi.h>
+#include <strsafe.h>
 #include <libernt/dwmframe.h>
+#include "colorpreferences.h"
 
 typedef DPI_AWARENESS_CONTEXT (WINAPI *PSETTHREADDPIAWARENESSCONTEXT)(DPI_AWARENESS_CONTEXT);
 typedef UINT (WINAPI *PGETDPIFORSYSTEM)(void);
@@ -193,7 +195,7 @@ static void CheckThemeButton(const char *Name, HTHEME Theme, int Part, const REC
        Width, Height, Size.cx, Size.cy);
 }
 
-static void CheckRedClose(const RECT *Close)
+static void CheckPlainClose(const RECT *Close)
 {
     GLYPH_SCAN Scan;
 
@@ -202,9 +204,8 @@ static void CheckRedClose(const RECT *Close)
         ok(0, "close button: cannot read the button pixels\n");
         return;
     }
-    ok(GetRValue(Scan.Background) > GetGValue(Scan.Background) + 64 &&
-       GetRValue(Scan.Background) > GetBValue(Scan.Background) + 64,
-       "close button: normal background %06lx is not the red theme part\n", Scan.Background);
+    ok(GetRValue(Scan.Background) <= GetGValue(Scan.Background) + 32,
+       "close button: background %06lx is red without the mouse over it\n", Scan.Background);
 }
 
 static void CheckHover(const RECT *Max, const RECT *Close, UINT Dpi)
@@ -243,30 +244,136 @@ static void CheckHover(const RECT *Max, const RECT *Close, UINT Dpi)
     Pump(200);
 }
 
+/* The folders of caption decorations belong to the user, so only what this run created is written again or removed */
+static struct
+{
+    WCHAR Path[MAX_PATH];
+    BOOL Folder;
+} s_Probes[16];
+static UINT s_ProbeCount;
+
+static BOOL CreateProbeFolder(PCWSTR Path)
+{
+    if (s_ProbeCount >= ARRAYSIZE(s_Probes) || !CreateDirectoryW(Path, NULL))
+        return FALSE;
+    lstrcpynW(s_Probes[s_ProbeCount].Path, Path, MAX_PATH);
+    s_Probes[s_ProbeCount++].Folder = TRUE;
+    return TRUE;
+}
+
 static BOOL WriteProbe(PCWSTR Path, const char *Text)
 {
-    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     DWORD Written = 0;
+    HANDLE File;
     BOOL Done;
+    UINT i;
 
+    for (i = 0; i < s_ProbeCount && (s_Probes[i].Folder || lstrcmpiW(s_Probes[i].Path, Path)); i++)
+        ;
+    if (i == ARRAYSIZE(s_Probes))
+        return FALSE;
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, i < s_ProbeCount ? TRUNCATE_EXISTING : CREATE_NEW,
+                       FILE_ATTRIBUTE_NORMAL, NULL);
     if (File == INVALID_HANDLE_VALUE)
         return FALSE;
+    if (i == s_ProbeCount)
+    {
+        lstrcpynW(s_Probes[i].Path, Path, MAX_PATH);
+        s_Probes[i].Folder = FALSE;
+        s_ProbeCount++;
+    }
     Done = WriteFile(File, Text, lstrlenA(Text), &Written, NULL) && Written == (DWORD)lstrlenA(Text);
     CloseHandle(File);
     return Done;
 }
 
-static void ProbeDirectory(PCWSTR Name, PWSTR Root, DWORD Length)
+static void RemoveProbes(void)
 {
-    ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\KDE", Root, Length);
-    CreateDirectoryW(Root, NULL);
-    lstrcatW(Root, L"\\aurorae");
-    CreateDirectoryW(Root, NULL);
-    lstrcatW(Root, L"\\themes");
-    CreateDirectoryW(Root, NULL);
-    lstrcatW(Root, L"\\");
-    lstrcatW(Root, Name);
-    CreateDirectoryW(Root, NULL);
+    while (s_ProbeCount)
+    {
+        s_ProbeCount--;
+        if (s_Probes[s_ProbeCount].Folder)
+            RemoveDirectoryW(s_Probes[s_ProbeCount].Path);
+        else
+            DeleteFileW(s_Probes[s_ProbeCount].Path);
+    }
+}
+
+static BOOL ProbeDirectory(PCWSTR Name, PWSTR Root, DWORD Length)
+{
+    static const PCWSTR Parents[] = { L"\\KDE", L"\\aurorae", L"\\themes" };
+    WCHAR Base[MAX_PATH], File[MAX_PATH];
+    DWORD Size = GetEnvironmentVariableW(L"LOCALAPPDATA", Base, ARRAYSIZE(Base));
+    UINT i;
+
+    /* The checks write these two files and close.svg, which is shorter */
+    if (!Size || Size >= ARRAYSIZE(Base) ||
+        FAILED(StringCchPrintfW(Root, Length, L"%s\\KDE\\aurorae\\themes\\%s", Base, Name)) ||
+        FAILED(StringCchPrintfW(File, ARRAYSIZE(File), L"%s\\%src", Root, Name)) ||
+        FAILED(StringCchPrintfW(File, ARRAYSIZE(File), L"%s\\decoration.svg", Root)))
+    {
+        skip("There is no path for the decoration %ls\n", Name);
+        RemoveProbes();
+        return FALSE;
+    }
+    for (i = 0; i < ARRAYSIZE(Parents); i++)
+    {
+        StringCchCatW(Base, ARRAYSIZE(Base), Parents[i]);
+        CreateProbeFolder(Base);
+    }
+    if (CreateProbeFolder(Root))
+        return TRUE;
+    skip("The folder %ls could not be created, error %lu\n", Root, GetLastError());
+    RemoveProbes();
+    return FALSE;
+}
+
+static void TestProbeOwnership(void)
+{
+    static const char Sentinel[] = "sentinel";
+    WCHAR Temp[MAX_PATH], Root[MAX_PATH], Path[MAX_PATH], Own[MAX_PATH];
+    char Text[sizeof(Sentinel)] = "";
+    DWORD Size = 0;
+    HANDLE File;
+
+    Size = GetTempPathW(ARRAYSIZE(Temp), Temp);
+    if (!Size || Size >= ARRAYSIZE(Temp) ||
+        FAILED(StringCchPrintfW(Root, ARRAYSIZE(Root), L"%sCaptionGlyphs%lu", Temp, GetCurrentProcessId())) ||
+        FAILED(StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\close.svg", Root)) ||
+        FAILED(StringCchPrintfW(Own, ARRAYSIZE(Own), L"%s\\decoration.svg", Root)))
+    {
+        skip("There is no path for the probes\n");
+        return;
+    }
+    if (!CreateDirectoryW(Root, NULL))
+    {
+        skip("The folder %ls could not be created, error %lu\n", Root, GetLastError());
+        return;
+    }
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "The sentinel could not be created, error %lu\n", GetLastError());
+    if (File != INVALID_HANDLE_VALUE)
+    {
+        ok(WriteFile(File, Sentinel, sizeof(Sentinel), &Size, NULL), "The sentinel could not be written\n");
+        CloseHandle(File);
+
+        ok(!CreateProbeFolder(Root), "An existing folder was taken for a probe\n");
+        ok(!WriteProbe(Path, "probe"), "An existing file was overwritten\n");
+        ok(WriteProbe(Own, "probe") && WriteProbe(Own, "again"), "An own probe could not be written twice\n");
+        RemoveProbes();
+        ok(GetFileAttributesW(Own) == INVALID_FILE_ATTRIBUTES, "An own probe was not removed\n");
+
+        File = CreateFileW(Path, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+        ok(File != INVALID_HANDLE_VALUE, "The sentinel is gone, error %lu\n", GetLastError());
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            ok(ReadFile(File, Text, sizeof(Text), &Size, NULL) && Size == sizeof(Sentinel) &&
+                   !memcmp(Text, Sentinel, sizeof(Sentinel)), "The sentinel was changed\n");
+            CloseHandle(File);
+        }
+        DeleteFileW(Path);
+    }
+    RemoveDirectoryW(Root);
 }
 
 static BOOL ReapplyTheme(void)
@@ -309,10 +416,11 @@ static void TestCaptionDecoration(void)
         skip("The default visual style is not active: %ls\n", Theme);
         return;
     }
-    ProbeDirectory(L"aero-caption", Root, ARRAYSIZE(Root));
+    if (!ProbeDirectory(L"aero-caption", Root, ARRAYSIZE(Root)))
+        return;
     for (i = 0; i < ARRAYSIZE(Files); i++)
     {
-        wsprintfW(Path, L"%s\\%s", Root, Files[i]);
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\%s", Root, Files[i]);
         ok(WriteProbe(Path, Texts[i]), "The probe decoration file %ls could not be written\n", Files[i]);
     }
     ok(ReapplyTheme(), "The visual style could not be applied again\n");
@@ -342,12 +450,7 @@ static void TestCaptionDecoration(void)
         DestroyWindow(Wnd);
     }
     UnregisterClassW(Class.lpszClassName, Class.hInstance);
-    for (i = 0; i < ARRAYSIZE(Files); i++)
-    {
-        wsprintfW(Path, L"%s\\%s", Root, Files[i]);
-        DeleteFileW(Path);
-    }
-    RemoveDirectoryW(Root);
+    RemoveProbes();
     ReapplyTheme();
 }
 
@@ -356,8 +459,10 @@ static void TestStandaloneClose(void)
     WCHAR Theme[MAX_PATH] = L"";
     TITLEBARINFOEX Info = {sizeof(Info)};
     WNDCLASSW Class = {0};
+    COLORREF Caption = RGB(0x40, 0x80, 0xC0);
     RECT Window, Close;
     BOOL Mirror = TRUE;
+    LONG Corner;
     HWND Wnd;
     HDC Dc;
     LONG x, y;
@@ -378,15 +483,20 @@ static void TestStandaloneClose(void)
     ok(Wnd != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
     if (Wnd)
     {
+        /* The material behind a caption without a color differs from pixel to pixel */
+        ok(DwmSetWindowAttribute(Wnd, DWMWA_CAPTION_COLOR, &Caption, sizeof(Caption)) == S_OK,
+           "The caption color was not set\n");
         ShowWindow(Wnd, SW_SHOWNORMAL);
         RedrawWindow(Wnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
         GetWindowRect(Wnd, &Window);
         SendMessageW(Wnd, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Info);
         Close = Info.rgrect[5];
+        Corner = MulDiv(DWM_CORNER_RADIUS_96, GetDpiForWindow(Wnd), 96);
         OffsetRect(&Close, -Window.left, -Window.top);
-        ok(Close.right - Close.left > 8, "The close button is %ld pixels wide\n", Close.right - Close.left);
+        ok(Close.right - Close.left > 8 && Close.bottom - Close.top > Corner + 4, "The close button is %ldx%ld\n",
+           Close.right - Close.left, Close.bottom - Close.top);
         Dc = GetWindowDC(Wnd);
-        for (y = Close.top; y < Close.bottom; y++)
+        for (y = max(Close.top, Corner); y < Close.bottom; y++)
         {
             for (x = 0; x < 4 && Close.right - Close.left > 8; x++)
                 Mirror &= GetPixel(Dc, Close.left + x, y) == GetPixel(Dc, Close.right - 1 - x, y);
@@ -402,17 +512,21 @@ static void TestDarkCaptionFill(void)
 {
     static const char Decoration[] =
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"30\">\n"
-        "<rect id=\"decoration-center\" x=\"10\" y=\"10\" width=\"10\" height=\"10\" fill=\"#ff00ff\"/>\n</svg>\n";
+        "<rect id=\"decoration-center\" x=\"10\" y=\"10\" width=\"10\" height=\"10\" fill=\"#202020\"/>\n</svg>\n";
+    static const char Close[] =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">\n"
+        "<rect id=\"active-center\" x=\"0\" y=\"0\" width=\"10\" height=\"10\" fill=\"#ff00ff\"/>\n"
+        "<rect id=\"inactive-center\" x=\"20\" y=\"0\" width=\"10\" height=\"10\" fill=\"#ff00ff\"/>\n"
+        "</svg>\n";
     static const char Config[] = "[General]\nActiveTextColor=255,255,255\nInactiveTextColor=160,160,160\n";
     static const PCWSTR Names[] = { L"dark-caption", L"dark-caption-inactive" };
-    WCHAR Theme[MAX_PATH] = L"", Root[MAX_PATH], Path[MAX_PATH];
+    WCHAR Theme[MAX_PATH] = L"", Roots[ARRAYSIZE(Names)][MAX_PATH], Path[MAX_PATH];
     TITLEBARINFOEX Info = {sizeof(Info)};
     WNDCLASSW Class = {0};
-    DWORD Light = 1, Saved = 0, Size = sizeof(Saved), Type = 0;
-    BOOL HadSaved, Dark = TRUE;
+    COLOR_PREFERENCES Saved;
+    BOOL Dark = TRUE;
     RECT Window;
-    COLORREF Pixel;
-    HKEY Key;
+    COLORREF Pixel, Fill;
     HWND Wnd;
     HDC Dc;
     UINT i;
@@ -423,22 +537,28 @@ static void TestDarkCaptionFill(void)
         skip("The default visual style is not active: %ls\n", Theme);
         return;
     }
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0,
-                        NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &Key, NULL) != ERROR_SUCCESS)
-    {
-        ok(0, "The Personalize key could not be opened\n");
-        return;
-    }
-    HadSaved = RegQueryValueExW(Key, L"SystemUsesLightTheme", NULL, &Type, (LPBYTE)&Saved, &Size) == ERROR_SUCCESS;
-    RegSetValueExW(Key, L"SystemUsesLightTheme", 0, REG_DWORD, (const BYTE *)&Light, sizeof(Light));
     for (i = 0; i < ARRAYSIZE(Names); i++)
     {
-        ProbeDirectory(Names[i], Root, ARRAYSIZE(Root));
-        wsprintfW(Path, L"%s\\decoration.svg", Root);
-        ok(WriteProbe(Path, Decoration), "The probe decoration of %ls could not be written\n", Names[i]);
-        wsprintfW(Path, L"%s\\%src", Root, Names[i]);
-        ok(WriteProbe(Path, Config), "The probe decoration settings of %ls could not be written\n", Names[i]);
+        if (!ProbeDirectory(Names[i], Roots[i], ARRAYSIZE(Roots[i])))
+            return;
     }
+    if (!SaveColorPreferences(&Saved))
+    {
+        RemoveProbes();
+        return;
+    }
+    ok(DwmSettingsSetDword(REACTOS_PERSONALIZE_KEY, L"SystemUsesLightTheme", 1) == ERROR_SUCCESS,
+       "The light theme was not written\n");
+    for (i = 0; i < ARRAYSIZE(Names); i++)
+    {
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\decoration.svg", Roots[i]);
+        ok(WriteProbe(Path, Decoration), "The probe decoration of %ls could not be written\n", Names[i]);
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\%src", Roots[i], Names[i]);
+        ok(WriteProbe(Path, Config), "The probe decoration settings of %ls could not be written\n", Names[i]);
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\close.svg", Roots[i]);
+        ok(WriteProbe(Path, Close), "The probe close button of %ls could not be written\n", Names[i]);
+    }
+    ok(ReapplyTheme(), "The visual style could not be applied again\n");
 
     Class.lpfnWndProc = DefWindowProcW;
     Class.hInstance = GetModuleHandleW(NULL);
@@ -457,28 +577,19 @@ static void TestDarkCaptionFill(void)
         GetWindowRect(Wnd, &Window);
         SendMessageW(Wnd, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Info);
         Dc = GetWindowDC(Wnd);
-        Pixel = GetPixel(Dc, Info.rgrect[2].left - Window.left - 40, Info.rgrect[5].top - Window.top + 3);
+        Pixel = GetPixel(Dc, Info.rgrect[5].left - Window.left + 2, (Info.rgrect[5].top + Info.rgrect[5].bottom) / 2 - Window.top);
+        Fill = GetPixel(Dc, Info.rgrect[2].left - Window.left - 40, (Info.rgrect[5].top + Info.rgrect[5].bottom) / 2 - Window.top);
         ReleaseDC(Wnd, Dc);
         ok(Pixel == RGB(255, 0, 255),
-           "The dark title bar of a light theme shows 0x%06lx instead of the dark caption decoration\n", Pixel);
+           "The close button in a dark title bar of a light theme shows 0x%06lx instead of the dark caption decoration\n",
+           Pixel);
+        ok(Luma(Fill) < 96, "The dark title bar of a light theme is 0x%06lx\n", Fill);
         DestroyWindow(Wnd);
     }
     UnregisterClassW(Class.lpszClassName, Class.hInstance);
-    for (i = 0; i < ARRAYSIZE(Names); i++)
-    {
-        ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\KDE\\aurorae\\themes\\", Root, ARRAYSIZE(Root));
-        lstrcatW(Root, Names[i]);
-        wsprintfW(Path, L"%s\\decoration.svg", Root);
-        DeleteFileW(Path);
-        wsprintfW(Path, L"%s\\%src", Root, Names[i]);
-        DeleteFileW(Path);
-        RemoveDirectoryW(Root);
-    }
-    if (HadSaved)
-        RegSetValueExW(Key, L"SystemUsesLightTheme", 0, Type, (const BYTE *)&Saved, Size);
-    else
-        RegDeleteValueW(Key, L"SystemUsesLightTheme");
-    RegCloseKey(Key);
+    RemoveProbes();
+    RestoreColorPreferences(&Saved);
+    ok(ReapplyTheme(), "The visual style was not applied again\n");
 }
 
 static void TestNoRedirectionGeometry(void)
@@ -542,11 +653,12 @@ static void TestDecorationRefresh(void)
         skip("The default visual style is not active: %ls\n", Theme);
         return;
     }
-    ProbeDirectory(L"aero-caption", Root, ARRAYSIZE(Root));
-    wsprintfW(Path, L"%s\\decoration.svg", Root);
-    WriteProbe(Path, Decoration);
-    wsprintfW(Path, L"%s\\aero-captionrc", Root);
-    WriteProbe(Path, Config);
+    if (!ProbeDirectory(L"aero-caption", Root, ARRAYSIZE(Root)))
+        return;
+    StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\decoration.svg", Root);
+    ok(WriteProbe(Path, Decoration), "The probe decoration could not be written\n");
+    StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\aero-captionrc", Root);
+    ok(WriteProbe(Path, Config), "The probe decoration settings could not be written\n");
     Class.lpfnWndProc = DefWindowProcW;
     Class.hInstance = GetModuleHandleW(NULL);
     Class.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
@@ -560,11 +672,12 @@ static void TestDecorationRefresh(void)
         HWND Wnd;
         HDC Dc;
 
-        wsprintfA(Close, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">\n"
+        StringCchPrintfA(Close, ARRAYSIZE(Close),
+                         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">\n"
                          "<rect id=\"active-center\" x=\"0\" y=\"0\" width=\"10\" height=\"10\" fill=\"%s\"/>\n"
                          "<rect id=\"inactive-center\" x=\"20\" y=\"0\" width=\"10\" height=\"10\" fill=\"%s\"/>\n"
                          "</svg>\n", Plates[i], Plates[i]);
-        wsprintfW(Path, L"%s\\close.svg", Root);
+        StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\close.svg", Root);
         ok(WriteProbe(Path, Close), "The probe close button could not be written\n");
         if (i)
             ok(ReapplyTheme(), "The visual style could not be applied again\n");
@@ -586,13 +699,7 @@ static void TestDecorationRefresh(void)
         DestroyWindow(Wnd);
     }
     UnregisterClassW(Class.lpszClassName, Class.hInstance);
-    wsprintfW(Path, L"%s\\close.svg", Root);
-    DeleteFileW(Path);
-    wsprintfW(Path, L"%s\\decoration.svg", Root);
-    DeleteFileW(Path);
-    wsprintfW(Path, L"%s\\aero-captionrc", Root);
-    DeleteFileW(Path);
-    RemoveDirectoryW(Root);
+    RemoveProbes();
     pSetStyle(Theme, Color, Size, 0);
 }
 
@@ -662,7 +769,7 @@ static void TestCaptionButtons(void)
             CheckThemeButton("min button", Theme, WP_MINBUTTON, &Info.rgrect[2]);
             CheckThemeButton("max button", Theme, WP_MAXBUTTON, &Info.rgrect[3]);
             CheckThemeButton("close button", Theme, WP_CLOSEBUTTON, &Info.rgrect[5]);
-            CheckRedClose(&Info.rgrect[5]);
+            CheckPlainClose(&Info.rgrect[5]);
             CloseThemeData(Theme);
         }
     }
@@ -680,6 +787,7 @@ static void TestCaptionButtons(void)
 
 START_TEST(CaptionGlyphs)
 {
+    TestProbeOwnership();
     if (!IsThemeActive())
     {
         skip("No visual style is active\n");

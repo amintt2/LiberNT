@@ -27,6 +27,12 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 
+#ifdef __LIBERNT__
+#include "wirecheck.h"
+#else
+#define check_wire(flags, buffer, size) ((void)0)
+#endif
+
 #define ALIGNED_LENGTH(_Len, _Align) (((_Len)+(_Align))&~(_Align))
 #define ALIGNED_POINTER(_Ptr, _Align) ((LPVOID)ALIGNED_LENGTH((ULONG_PTR)(_Ptr), _Align))
 #define ALIGN_LENGTH(_Len, _Align) _Len = ALIGNED_LENGTH(_Len, _Align)
@@ -101,6 +107,7 @@ static unsigned char * handle_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffe
     RemotableHandle *remhandle;
 
     ALIGN_POINTER(pBuffer, 3);
+    check_wire(pFlags, pBuffer, sizeof(RemotableHandle));
     remhandle = (RemotableHandle *)pBuffer;
     if (remhandle->fContext != WDT_INPROC_CALL)
 #ifdef __LIBERNT__
@@ -148,6 +155,10 @@ IMPL_WIREM_HANDLE(HDC)
 IMPL_WIREM_HANDLE(HICON)
 IMPL_WIREM_HANDLE(HMENU)
 IMPL_WIREM_HANDLE(HWND)
+#ifdef __LIBERNT__
+IMPL_WIREM_HANDLE(HMONITOR)
+IMPL_WIREM_HANDLE(HRGN)
+#endif
 
 #ifdef __LIBERNT__
 #define IMPL_WIREM_HANDLE64(type) \
@@ -181,6 +192,8 @@ IMPL_WIREM_HANDLE64(HDC)
 IMPL_WIREM_HANDLE64(HICON)
 IMPL_WIREM_HANDLE64(HMENU)
 IMPL_WIREM_HANDLE64(HWND)
+IMPL_WIREM_HANDLE64(HMONITOR)
+IMPL_WIREM_HANDLE64(HRGN)
 #endif
 
 /******************************************************************************
@@ -318,6 +331,7 @@ unsigned char * __RPC_USER CLIPFORMAT_UserUnmarshal(ULONG *pFlags, unsigned char
 
     ALIGN_POINTER(pBuffer, 3);
 
+    check_wire(pFlags, pBuffer, 2 * sizeof(DWORD));
     fContext = *(DWORD *)pBuffer;
     pBuffer += 4;
 
@@ -336,6 +350,7 @@ unsigned char * __RPC_USER CLIPFORMAT_UserUnmarshal(ULONG *pFlags, unsigned char
             RaiseException(RPC_S_INVALID_BOUND, 0, 0, NULL);
         pBuffer += 4;
 
+        check_wire(pFlags, pBuffer, 3 * sizeof(UINT));
         len = *(UINT *)pBuffer;
         pBuffer += sizeof(UINT);
         if (*(UINT *)pBuffer != 0)
@@ -344,6 +359,11 @@ unsigned char * __RPC_USER CLIPFORMAT_UserUnmarshal(ULONG *pFlags, unsigned char
         if (*(UINT *)pBuffer != len)
             RaiseException(RPC_S_INVALID_BOUND, 0, 0, NULL);
         pBuffer += sizeof(UINT);
+#ifdef __LIBERNT__
+        if (!len)
+            RaiseException(RPC_S_INVALID_BOUND, 0, 0, NULL);
+#endif
+        check_wire(pFlags, pBuffer, (ULONGLONG)len * sizeof(WCHAR));
         if (((WCHAR *)pBuffer)[len - 1] != '\0')
             RaiseException(RPC_S_INVALID_BOUND, 0, 0, NULL);
         TRACE("unmarshaling clip format %s\n", debugstr_w((LPCWSTR)pBuffer));
@@ -496,6 +516,20 @@ unsigned char * __RPC_USER HBITMAP_UserMarshal(ULONG *flags, unsigned char *buff
     return buffer;
 }
 
+#ifdef __LIBERNT__
+/* CreateBitmapIndirect reads as many bits as the dimensions ask for */
+static void check_bitmap(const userBITMAP *remote, ULONG size)
+{
+    ULONGLONG line;
+
+    if (remote->bmWidth < 0 || remote->bmHeight < 0)
+        RaiseException(RPC_X_BAD_STUB_DATA, 0, 0, NULL);
+    line = ((ULONGLONG)remote->bmWidth * ((ULONG)remote->bmPlanes * remote->bmBitsPixel) + 15) / 16 * 2;
+    if (remote->bmHeight && line > size / (ULONG)remote->bmHeight)
+        RaiseException(RPC_X_BAD_STUB_DATA, 0, 0, NULL);
+}
+#endif
+
 /******************************************************************************
  *           HBITMAP_UserUnmarshal (combase.@)
  *
@@ -523,9 +557,14 @@ unsigned char * __RPC_USER HBITMAP_UserUnmarshal(ULONG *flags, unsigned char *bu
 
     ALIGN_POINTER(buffer, 3);
 
+    check_wire(flags, buffer, 2 * sizeof(ULONG));
     context = *(ULONG *)buffer;
     buffer += sizeof(ULONG);
 
+#ifdef __LIBERNT__
+    if (context == WDT_INPROC_CALL || context == WDT_INPROC64_CALL)
+        check_inproc(flags);
+#endif
     if (context == WDT_INPROC_CALL)
     {
 #ifdef __LIBERNT__
@@ -548,8 +587,13 @@ unsigned char * __RPC_USER HBITMAP_UserUnmarshal(ULONG *flags, unsigned char *bu
             ULONG bitmap_size;
             unsigned char *bits;
 
+            check_wire(flags, buffer, sizeof(ULONG) + header_size);
             bitmap_size = *(ULONG *)buffer;
             buffer += sizeof(ULONG);
+            check_wire(flags, buffer, (ULONGLONG)header_size + bitmap_size);
+#ifdef __LIBERNT__
+            check_bitmap((const userBITMAP *)buffer, bitmap_size);
+#endif
             bits = malloc(bitmap_size);
 #ifdef __LIBERNT__
             if (!bits)
@@ -672,12 +716,14 @@ unsigned char * __RPC_USER HBITMAP_UserUnmarshal64(ULONG *flags, unsigned char *
     TRACE("%s, %p, %p.\n", debugstr_user_flags(flags), buffer, bmp);
 
     ALIGN_POINTER(buffer, 7);
+    check_wire(flags, buffer, 2 * sizeof(ULONG) + sizeof(ULONG64));
     context = *(ULONG *)buffer;
     buffer += 2 * sizeof(ULONG);
     handle = *(ULONG64 *)buffer;
     buffer += sizeof(ULONG64);
     if (context == WDT_INPROC64_CALL)
     {
+        check_inproc(flags);
         *bmp = (HBITMAP)(ULONG_PTR)handle;
         return buffer;
     }
@@ -688,10 +734,13 @@ unsigned char * __RPC_USER HBITMAP_UserUnmarshal64(ULONG *flags, unsigned char *
         *bmp = NULL;
         return buffer;
     }
+    check_wire(flags, buffer, sizeof(ULONG));
     bitmap_size = *(ULONG *)buffer;
     buffer += sizeof(ULONG);
     ALIGN_POINTER(buffer, 7);
+    check_wire(flags, buffer, (ULONGLONG)FIELD_OFFSET(userBITMAP, pBuffer) + bitmap_size);
     remote = (const userBITMAP *)buffer;
+    check_bitmap(remote, bitmap_size);
     bitmap.bmType = remote->bmType;
     bitmap.bmWidth = remote->bmWidth;
     bitmap.bmHeight = remote->bmHeight;
@@ -732,8 +781,19 @@ void __RPC_USER HBITMAP_UserFree64(ULONG *flags, HBITMAP *bmp)
  */
 ULONG __RPC_USER HPALETTE_UserSize(ULONG *pFlags, ULONG StartingSize, HPALETTE *phPal)
 {
+#ifdef __LIBERNT__
+    TRACE("%s, %lu, %p.\n", debugstr_user_flags(pFlags), StartingSize, *phPal);
+
+    ALIGN_LENGTH(StartingSize, 3);
+    StartingSize += 2 * sizeof(ULONG);
+    if (LOWORD(*pFlags) != MSHCTX_INPROC && *phPal)
+        StartingSize += sizeof(ULONG) + 2 * sizeof(WORD) +
+                        GetPaletteEntries(*phPal, 0, 0, NULL) * sizeof(PALETTEENTRY);
+    return StartingSize;
+#else
     FIXME(":stub\n");
     return StartingSize;
+#endif
 }
 
 /******************************************************************************
@@ -757,8 +817,34 @@ ULONG __RPC_USER HPALETTE_UserSize(ULONG *pFlags, ULONG StartingSize, HPALETTE *
  */
 unsigned char * __RPC_USER HPALETTE_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, HPALETTE *phPal)
 {
+#ifdef __LIBERNT__
+    LOGPALETTE *remote;
+    UINT count;
+
+    TRACE("%s, %p, %p.\n", debugstr_user_flags(pFlags), pBuffer, *phPal);
+
+    while ((ULONG_PTR)pBuffer & 3)
+        *pBuffer++ = 0;
+    *(ULONG *)pBuffer = LOWORD(*pFlags) == MSHCTX_INPROC ? WDT_INPROC_CALL : WDT_REMOTE_CALL;
+    pBuffer += sizeof(ULONG);
+    *(ULONG *)pBuffer = HandleToULong(*phPal);
+    pBuffer += sizeof(ULONG);
+    if (LOWORD(*pFlags) == MSHCTX_INPROC || !*phPal)
+        return pBuffer;
+
+    count = GetPaletteEntries(*phPal, 0, 0, NULL);
+    *(ULONG *)pBuffer = count;
+    pBuffer += sizeof(ULONG);
+    remote = (LOGPALETTE *)pBuffer;
+    remote->palVersion = 0x300;
+    remote->palNumEntries = count;
+    if (GetPaletteEntries(*phPal, 0, count, remote->palPalEntry) != count)
+        RaiseException(E_INVALIDARG, 0, 0, NULL);
+    return pBuffer + FIELD_OFFSET(LOGPALETTE, palPalEntry) + count * sizeof(PALETTEENTRY);
+#else
     FIXME(":stub\n");
     return pBuffer;
+#endif
 }
 
 /******************************************************************************
@@ -782,8 +868,44 @@ unsigned char * __RPC_USER HPALETTE_UserMarshal(ULONG *pFlags, unsigned char *pB
  */
 unsigned char * __RPC_USER HPALETTE_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer, HPALETTE *phPal)
 {
+#ifdef __LIBERNT__
+    const LOGPALETTE *remote;
+    ULONG context, count;
+    LONG handle;
+
+    TRACE("%s, %p, %p.\n", debugstr_user_flags(pFlags), pBuffer, phPal);
+
+    ALIGN_POINTER(pBuffer, 3);
+    check_wire(pFlags, pBuffer, 2 * sizeof(ULONG));
+    context = *(ULONG *)pBuffer;
+    pBuffer += sizeof(ULONG);
+    handle = *(LONG *)pBuffer;
+    pBuffer += sizeof(LONG);
+    if (context != WDT_INPROC_CALL && context != WDT_REMOTE_CALL)
+        RaiseException(RPC_S_INVALID_TAG, 0, 0, NULL);
+    if (context == WDT_INPROC_CALL)
+        check_inproc(pFlags);
+    if (context == WDT_INPROC_CALL || !handle)
+    {
+        *phPal = LongToHandle(handle);
+        return pBuffer;
+    }
+
+    check_wire(pFlags, pBuffer, sizeof(ULONG) + FIELD_OFFSET(LOGPALETTE, palPalEntry));
+    count = *(ULONG *)pBuffer;
+    pBuffer += sizeof(ULONG);
+    remote = (const LOGPALETTE *)pBuffer;
+    if (count != remote->palNumEntries)
+        RaiseException(RPC_X_BAD_STUB_DATA, 0, 0, NULL);
+    check_wire(pFlags, pBuffer, FIELD_OFFSET(LOGPALETTE, palPalEntry) + (ULONGLONG)count * sizeof(PALETTEENTRY));
+    *phPal = CreatePalette(remote);
+    if (!*phPal)
+        RaiseException(E_OUTOFMEMORY, 0, 0, NULL);
+    return pBuffer + FIELD_OFFSET(LOGPALETTE, palPalEntry) + count * sizeof(PALETTEENTRY);
+#else
     FIXME(":stub\n");
     return pBuffer;
+#endif
 }
 
 /******************************************************************************
@@ -922,12 +1044,18 @@ unsigned char * __RPC_USER HGLOBAL_UserUnmarshal(ULONG *pFlags, unsigned char *p
 
     ALIGN_POINTER(pBuffer, 3);
 
+    check_wire(pFlags, pBuffer, 2 * sizeof(ULONG));
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
+#ifdef __LIBERNT__
+    if (fContext == WDT_INPROC_CALL || fContext == WDT_INPROC64_CALL)
+        check_inproc(pFlags);
+#endif
     if (((fContext == WDT_INPROC_CALL) && (sizeof(*phGlobal) < 8)) ||
         ((fContext == WDT_INPROC64_CALL) && (sizeof(*phGlobal) == 8)))
     {
+        check_wire(pFlags, pBuffer, sizeof(*phGlobal));
         *phGlobal = *(HGLOBAL *)pBuffer;
         pBuffer += sizeof(*phGlobal);
     }
@@ -943,6 +1071,7 @@ unsigned char * __RPC_USER HGLOBAL_UserUnmarshal(ULONG *pFlags, unsigned char *p
             ULONG size;
             void *memory;
 
+            check_wire(pFlags, pBuffer, 3 * sizeof(ULONG));
             size = *(ULONG *)pBuffer;
             pBuffer += sizeof(ULONG);
             /* redundancy is bad - it means you have to check consistency like
@@ -962,9 +1091,17 @@ unsigned char * __RPC_USER HGLOBAL_UserUnmarshal(ULONG *pFlags, unsigned char *p
             }
             pBuffer += sizeof(ULONG);
 
+#ifdef __LIBERNT__
+            check_wire(pFlags, pBuffer, size);
+
+            *phGlobal = GlobalAlloc(GMEM_MOVEABLE, size);
+            if (!*phGlobal)
+                RaiseException(RPC_S_OUT_OF_MEMORY, 0, 0, NULL);
+#else
             /* FIXME: check size is not too big */
 
             *phGlobal = GlobalAlloc(GMEM_MOVEABLE, size);
+#endif
             memory = GlobalLock(*phGlobal);
             memcpy(memory, pBuffer, size);
             pBuffer += size;
@@ -1025,7 +1162,14 @@ void __RPC_USER HGLOBAL_UserFree(ULONG *pFlags, HGLOBAL *phGlobal)
  */
 void __RPC_USER HPALETTE_UserFree(ULONG *pFlags, HPALETTE *phPal)
 {
+#ifdef __LIBERNT__
+    TRACE("%s, %p.\n", debugstr_user_flags(pFlags), *phPal);
+
+    if (LOWORD(*pFlags) != MSHCTX_INPROC && *phPal)
+        DeleteObject(*phPal);
+#else
     FIXME(":stub\n");
+#endif
 }
 
 /******************************************************************************
@@ -1154,6 +1298,7 @@ unsigned char * WINAPI WdtpInterfacePointer_UserUnmarshal(ULONG *pFlags, unsigne
 
     ALIGN_POINTER(pBuffer, 3);
 
+    check_wire(pFlags, pBuffer, 2 * sizeof(DWORD));
     size = *(DWORD *)pBuffer;
     pBuffer += sizeof(DWORD);
     if (size != *(DWORD *)pBuffer)
@@ -1161,7 +1306,11 @@ unsigned char * WINAPI WdtpInterfacePointer_UserUnmarshal(ULONG *pFlags, unsigne
 
     pBuffer += sizeof(DWORD);
 
+#ifdef __LIBERNT__
+    check_wire(pFlags, pBuffer, size);
+#else
     /* FIXME: sanity check on size */
+#endif
 
     h = GlobalAlloc(GMEM_MOVEABLE, size);
     if (!h) RaiseException(RPC_X_NO_MEMORY, 0, 0, NULL);
@@ -1278,6 +1427,7 @@ BYTE * __RPC_USER HSTRING_UserUnmarshal(ULONG *flags, BYTE *buf, HSTRING *str)
     {
         const struct hstring_wire_inproc *wire = ALIGNED_POINTER(buf, 7);
 
+        check_wire(flags, (const BYTE *)wire, sizeof(*wire));
         *str = wire->str;
         TRACE("str=%s\n", debugstr_hstring(*str));
         buf = (BYTE *)(wire + 1);
@@ -1288,6 +1438,8 @@ BYTE * __RPC_USER HSTRING_UserUnmarshal(ULONG *flags, BYTE *buf, HSTRING *str)
         UINT32 len;
         HRESULT hr;
 
+        check_wire(flags, (const BYTE *)wire, offsetof(struct hstring_wire_local, data));
+        check_wire(flags, (const BYTE *)wire->data, wire->size);
         len = wire->size / sizeof(WCHAR);
         hr = WindowsCreateString(wire->data, len, str);
         if (FAILED(hr))

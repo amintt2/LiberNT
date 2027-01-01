@@ -1622,6 +1622,8 @@ NtUserGetObjectInformation(
     POBJECT_HEADER_NAME_INFO NameInfo;
     OBJECT_HANDLE_INFORMATION HandleInfo;
     USEROBJECTFLAGS ObjectFlags;
+    ULONG HeapKilobytes;
+    BOOL ReceivesInput;
     PUNICODE_STRING pStrNameU = NULL;
     PVOID pvData = NULL;
     SIZE_T nDataSize = 0;
@@ -1757,6 +1759,29 @@ NtUserGetObjectInformation(
         case UOI_USER_SID:
             Status = STATUS_NOT_IMPLEMENTED;
             ERR("UOI_USER_SID unimplemented!\n");
+            break;
+
+        case UOI_HEAPSIZE:
+            if (DesktopObject == NULL)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            HeapKilobytes = (ULONG)(((ULONG_PTR)DesktopObject->pDeskInfo->pvDesktopLimit -
+                                     (ULONG_PTR)DesktopObject->pDeskInfo->pvDesktopBase) / 1024);
+            pvData = &HeapKilobytes;
+            nDataSize = sizeof(HeapKilobytes);
+            break;
+
+        case UOI_IO:
+            if (DesktopObject == NULL)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            ReceivesInput = (DesktopObject == gpdeskInputDesktop);
+            pvData = &ReceivesInput;
+            nDataSize = sizeof(ReceivesInput);
             break;
 
         default:

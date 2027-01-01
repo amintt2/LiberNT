@@ -2,6 +2,8 @@
 #include <apitest.h>
 
 extern void func_adapter_removal(void);
+extern void func_d3d10_preprocess(void);
+extern void func_vblank_virtualization(void);
 extern void func_render_stop(void);
 extern void func_format_support(void);
 extern void func_stub_surface(void);
@@ -88,6 +90,8 @@ extern void func_window_across_displays(void);
 const struct test winetest_testlist[] =
 {
     { "adapter_removal", func_adapter_removal },
+    { "d3d10_preprocess", func_d3d10_preprocess },
+    { "vblank_virtualization", func_vblank_virtualization },
     { "render_stop", func_render_stop },
     { "format_support", func_format_support },
     { "stub_surface", func_stub_surface },

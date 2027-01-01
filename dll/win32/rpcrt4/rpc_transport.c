@@ -41,6 +41,9 @@
 
 #include "rpc.h"
 #include "rpcndr.h"
+#ifdef __LIBERNT__
+#include "rpcdcep.h"
+#endif
 
 #include "wine/debug.h"
 
@@ -90,6 +93,43 @@ static void release_np_event(RpcConnection_np *connection, HANDLE event)
 }
 
 #ifdef __LIBERNT__
+/* What a client opens a pipe with, without FILE_CREATE_PIPE_INSTANCE */
+#define PIPE_CLIENT_ACCESS ((FILE_GENERIC_READ | FILE_GENERIC_WRITE) & ~FILE_CREATE_PIPE_INSTANCE)
+C_ASSERT(PIPE_CLIENT_ACCESS == 0x12019b);
+
+static DWORD
+rpcrt4_get_process_user(TOKEN_USER *User, DWORD Size)
+{
+    HANDLE Client = NULL, Token;
+    DWORD ErrCode = ERROR_SUCCESS;
+
+    /* An impersonated client may have no right to the token of this process */
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_IMPERSONATE, TRUE, &Client) && !SetThreadToken(NULL, NULL))
+    {
+        ErrCode = GetLastError();
+        CloseHandle(Client);
+        return ErrCode;
+    }
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        ErrCode = GetLastError();
+    else
+    {
+        if (!GetTokenInformation(Token, TokenUser, User, Size, &Size))
+            ErrCode = GetLastError();
+        CloseHandle(Token);
+    }
+
+    if (Client)
+    {
+        /* Never go on with more rights than the caller had */
+        if (!SetThreadToken(NULL, Client))
+            RaiseException(STATUS_BAD_IMPERSONATION_LEVEL, EXCEPTION_NONCONTINUABLE, 0, NULL);
+        CloseHandle(Client);
+    }
+    return ErrCode;
+}
+
 /**
  * @brief
  * Creates a security descriptor for RPC4 pipe
@@ -103,9 +143,10 @@ static void release_np_event(RpcConnection_np *connection, HANDLE event)
  * otherwise a Win32 error code is returned.
  *
  * @remarks
- * Everyone (aka World SID) and anonynous users
- * are given a subset of rights to access the pipe,
- * whereas admins are given full power.
+ * Everyone (aka World SID) and anonymous users can connect to the pipe
+ * and use it, but not add an instance of it: that would make them the
+ * server of some of the clients. The user of this process, SYSTEM and
+ * admins are given full power.
  */
 static DWORD
 rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
@@ -113,7 +154,12 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
     DWORD ErrCode;
     PACL Dacl = NULL;
     ULONG DaclSize, RelSDSize = 0;
-    PSID EveryoneSid = NULL, AnonymousSid = NULL, AdminsSid = NULL;
+    PSID EveryoneSid = NULL, AnonymousSid = NULL, AdminsSid = NULL, SystemSid = NULL, RestrictedSid = NULL;
+    union
+    {
+        TOKEN_USER User;
+        BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } Process;
     PSECURITY_DESCRIPTOR AbsSD = NULL, RelSD = NULL;
     static SID_IDENTIFIER_AUTHORITY WorldAuthority = {SECURITY_WORLD_SID_AUTHORITY};
     static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
@@ -152,6 +198,35 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
         goto Quit;
     }
 
+    if (!AllocateAndInitializeSid(&NtAuthority,
+                                  1,
+                                  SECURITY_LOCAL_SYSTEM_RID,
+                                  0, 0, 0, 0, 0, 0, 0,
+                                  &SystemSid))
+    {
+        ErrCode = GetLastError();
+        ERR("rpcrt4_create_pipe_security(): Failed to allocate SYSTEM SID (error %lu)\n", ErrCode);
+        goto Quit;
+    }
+
+    if (!AllocateAndInitializeSid(&NtAuthority,
+                                  1,
+                                  SECURITY_RESTRICTED_CODE_RID,
+                                  0, 0, 0, 0, 0, 0, 0,
+                                  &RestrictedSid))
+    {
+        ErrCode = GetLastError();
+        ERR("rpcrt4_create_pipe_security(): Failed to allocate RESTRICTED SID (error %lu)\n", ErrCode);
+        goto Quit;
+    }
+
+    ErrCode = rpcrt4_get_process_user(&Process.User, sizeof(Process));
+    if (ErrCode != ERROR_SUCCESS)
+    {
+        ERR("rpcrt4_create_pipe_security(): Failed to get the user of the process (error %lu)\n", ErrCode);
+        goto Quit;
+    }
+
     AbsSD = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(SECURITY_DESCRIPTOR));
     if (AbsSD == NULL)
     {
@@ -170,7 +245,10 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
     DaclSize = sizeof(ACL) +
                sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(EveryoneSid) +
                sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(AnonymousSid) +
-               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(AdminsSid);
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(AdminsSid) +
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(SystemSid) +
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(RestrictedSid) +
+               sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(Process.User.User.Sid);
 
     Dacl = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, DaclSize);
     if (Dacl == NULL)
@@ -189,7 +267,7 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
 
     if (!AddAccessAllowedAce(Dacl,
                              ACL_REVISION,
-                             GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE | READ_CONTROL,
+                             PIPE_CLIENT_ACCESS,
                              EveryoneSid))
     {
         ErrCode = GetLastError();
@@ -199,7 +277,7 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
 
     if (!AddAccessAllowedAce(Dacl,
                              ACL_REVISION,
-                             GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE | READ_CONTROL,
+                             PIPE_CLIENT_ACCESS,
                              AnonymousSid))
     {
         ErrCode = GetLastError();
@@ -214,6 +292,16 @@ rpcrt4_create_pipe_security(PSECURITY_DESCRIPTOR *SecDesc)
     {
         ErrCode = GetLastError();
         ERR("rpcrt4_create_pipe_security(): Failed to set up ACE for Admins SID (error %lu)\n", ErrCode);
+        goto Quit;
+    }
+
+    /* A restricted token is checked twice, RESTRICTED lets a sandboxed server pass the second time and gives nobody else a right */
+    if (!AddAccessAllowedAce(Dacl, ACL_REVISION, GENERIC_ALL, SystemSid) ||
+        !AddAccessAllowedAce(Dacl, ACL_REVISION, GENERIC_ALL, RestrictedSid) ||
+        !AddAccessAllowedAce(Dacl, ACL_REVISION, GENERIC_ALL, Process.User.User.Sid))
+    {
+        ErrCode = GetLastError();
+        ERR("rpcrt4_create_pipe_security(): Failed to set up ACEs for the server (error %lu)\n", ErrCode);
         goto Quit;
     }
 
@@ -261,6 +349,12 @@ Quit:
     if (AdminsSid != NULL)
         FreeSid(AdminsSid);
 
+    if (SystemSid != NULL)
+        FreeSid(SystemSid);
+
+    if (RestrictedSid != NULL)
+        FreeSid(RestrictedSid);
+
     if (Dacl != NULL)
         HeapFree(GetProcessHeap(), 0, Dacl);
 
@@ -295,7 +389,11 @@ static PSECURITY_DESCRIPTOR rpcrt4_copy_security(void *security)
     return copy;
 }
 
+#ifdef __LIBERNT__
+static RPC_STATUS rpcrt4_conn_create_pipe_instance(RpcConnection *conn, DWORD open_flags)
+#else
 static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn)
+#endif
 {
     RpcConnection_np *connection = (RpcConnection_np *) conn;
 #ifdef __LIBERNT__
@@ -321,11 +419,13 @@ static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn)
     SecurityAttributes.lpSecurityDescriptor = connection->security ? connection->security : PipeSecDesc;
     SecurityAttributes.bInheritHandle = FALSE;
 
-    connection->pipe = CreateNamedPipeA(connection->listen_pipe, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+    connection->pipe = CreateNamedPipeA(connection->listen_pipe, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | open_flags,
                                         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
                                         PIPE_UNLIMITED_INSTANCES,
                                         RPC_MAX_PACKET_SIZE, RPC_MAX_PACKET_SIZE, 5000, &SecurityAttributes);
+    ErrCode = GetLastError();
     HeapFree(GetProcessHeap(), 0, PipeSecDesc);
+    SetLastError(ErrCode);
 #else
     connection->pipe = CreateNamedPipeA(connection->listen_pipe, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                                         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
@@ -347,6 +447,29 @@ static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn)
 
     return RPC_S_OK;
 }
+
+#ifdef __LIBERNT__
+static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn)
+{
+    return rpcrt4_conn_create_pipe_instance(conn, 0);
+}
+
+/* Creates the pipe of a name that no other process may serve */
+static RPC_STATUS rpcrt4_conn_create_first_pipe(RpcConnection *conn)
+{
+    RpcConnection_np *connection = (RpcConnection_np *)conn;
+    RPC_STATUS status;
+
+    status = rpcrt4_conn_create_pipe_instance(conn, FILE_FLAG_FIRST_PIPE_INSTANCE);
+    if (status == RPC_S_OK || GetLastError() != ERROR_ACCESS_DENIED)
+        return status;
+
+    /* Clients of a dead process with the same ID keep the name alive, but then no server end is open */
+    if (WaitNamedPipeA(connection->listen_pipe, NMPWAIT_NOWAIT) || GetLastError() != ERROR_FILE_NOT_FOUND)
+        return RPC_S_DUPLICATE_ENDPOINT;
+    return rpcrt4_conn_create_pipe(conn);
+}
+#endif
 
 static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname, BOOL wait)
 {
@@ -475,6 +598,22 @@ static RPC_STATUS rpcrt4_protseq_ncalrpc_open_endpoint(RpcServerProtseq* protseq
 
   ((RpcConnection_np*)Connection)->listen_pipe = ncalrpc_pipe_name(Connection->Endpoint);
   ((RpcConnection_np*)Connection)->security = rpcrt4_copy_security(security);
+#ifdef __LIBERNT__
+  /* COM names its endpoint after the process ID, a service may still share its name with the one it replaces */
+  if (!strncmp(endpoint, "OLE", 3))
+  {
+    r = rpcrt4_conn_create_first_pipe(Connection);
+    if (r != RPC_S_OK)
+    {
+      /* A listener without a pipe would make the next attempt look successful */
+      ((RpcConnection_np*)Connection)->pipe = 0;
+      I_RpcFree(((RpcConnection_np*)Connection)->listen_pipe);
+      RPCRT4_ReleaseConnection(Connection);
+      return r;
+    }
+  }
+  else
+#endif
   r = rpcrt4_conn_create_pipe(Connection);
 
   EnterCriticalSection(&protseq->cs);
@@ -899,6 +1038,13 @@ BOOL RPCRT4_IsClientLocal(RpcConnection *Connection)
 }
 #endif
 
+static BOOL rpcrt4_conn_np_is_connected(RpcConnection *conn)
+{
+    RpcConnection_np *connection = (RpcConnection_np *)conn;
+
+    return PeekNamedPipe(connection->pipe, NULL, 0, NULL, NULL, NULL);
+}
+
 static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
 {
     RpcConnection_np *npc = (RpcConnection_np *)conn;
@@ -914,11 +1060,16 @@ static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
     {
         DWORD error = GetLastError();
         WARN("ImpersonateNamedPipeClient failed with error %lu\n", error);
+#ifdef __LIBERNT__
+        /* Whatever the reason, the server must not go on as itself */
+        return RPC_S_NO_CONTEXT_AVAILABLE;
+#else
         switch (error)
         {
         case ERROR_CANNOT_IMPERSONATE:
             return RPC_S_NO_CONTEXT_AVAILABLE;
         }
+#endif
     }
     return RPC_S_OK;
 }
@@ -1233,6 +1384,15 @@ static RPC_STATUS rpcrt4_ncalrpc_inquire_client_pid(RpcConnection *conn, ULONG *
 
     return GetNamedPipeClientProcessId(connection->pipe, pid) ? RPC_S_OK : RPC_S_INVALID_BINDING;
 }
+
+#ifdef __LIBERNT__
+static RPC_STATUS rpcrt4_ncalrpc_inquire_server_pid(RpcConnection *conn, ULONG *pid)
+{
+    RpcConnection_np *connection = (RpcConnection_np *)conn;
+
+    return GetNamedPipeServerProcessId(connection->pipe, pid) ? RPC_S_OK : RPC_S_INVALID_BINDING;
+}
+#endif
 
 /**** ncacn_ip_tcp support ****/
 
@@ -3524,7 +3684,8 @@ static const struct connection_ops conn_protseq_list[] = {
     rpcrt4_conn_np_impersonate_client,
     rpcrt4_conn_np_revert_to_self,
     RPCRT4_default_inquire_auth_client,
-    NULL
+    NULL,
+    rpcrt4_conn_np_is_connected
   },
   { "ncalrpc",
     { EPM_PROTOCOL_NCALRPC, EPM_PROTOCOL_PIPE },
@@ -3547,7 +3708,11 @@ static const struct connection_ops conn_protseq_list[] = {
     rpcrt4_conn_np_impersonate_client,
     rpcrt4_conn_np_revert_to_self,
     rpcrt4_ncalrpc_inquire_auth_client,
-    rpcrt4_ncalrpc_inquire_client_pid
+    rpcrt4_ncalrpc_inquire_client_pid,
+    rpcrt4_conn_np_is_connected,
+#ifdef __LIBERNT__
+    rpcrt4_ncalrpc_inquire_server_pid
+#endif
   },
   { "ncacn_ip_tcp",
     { EPM_PROTOCOL_NCACN, EPM_PROTOCOL_TCP },
@@ -3790,6 +3955,9 @@ void RPCRT4_ReleaseConnection(RpcConnection *connection)
         if (connection->QOS) RpcQualityOfService_Release(connection->QOS);
 
         /* server-only */
+#ifdef __LIBERNT__
+        free(connection->Contexts);
+#endif
         if (connection->server_binding) RPCRT4_ReleaseBinding(connection->server_binding);
         else if (connection->assoc) RpcAssoc_ConnectionReleased(connection->assoc);
 
@@ -4038,3 +4206,49 @@ end:
     RpcProtseqVectorFreeA(protseqs);
   return status;
 }
+
+#ifdef __LIBERNT__
+/* Copies the socket address of one side of a TCP connection. */
+RPC_STATUS RPCRT4_InqConnectionAddress(RpcConnection *connection, BOOL remote, void *buffer, ULONG *size, ULONG *format)
+{
+  const RpcConnection_tcp *tcpc = (const RpcConnection_tcp *)connection;
+  SOCKADDR_STORAGE address;
+  int length = sizeof(address);
+  int ret;
+
+  if (!buffer || !size || !format)
+    return RPC_S_INVALID_ARG;
+  if (!connection->ops->name || strcmp(connection->ops->name, "ncacn_ip_tcp"))
+    return RPC_S_CANNOT_SUPPORT;
+
+  if (remote)
+    ret = getpeername(tcpc->sock, (struct sockaddr *)&address, &length);
+  else
+    ret = getsockname(tcpc->sock, (struct sockaddr *)&address, &length);
+  if (ret)
+  {
+    WARN("no address, error %d\n", WSAGetLastError());
+    return RPC_S_CALL_FAILED;
+  }
+
+  /* The dual-stack listener reports IPv4 clients as IPv4-mapped IPv6 addresses */
+  if (address.ss_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(&((struct sockaddr_in6 *)&address)->sin6_addr))
+  {
+    struct sockaddr_in ipv4 = { AF_INET, ((struct sockaddr_in6 *)&address)->sin6_port };
+
+    memcpy(&ipv4.sin_addr, &((struct sockaddr_in6 *)&address)->sin6_addr.s6_addr[12], sizeof(ipv4.sin_addr));
+    memcpy(&address, &ipv4, sizeof(ipv4));
+    length = sizeof(ipv4);
+  }
+
+  if (*size < length)
+  {
+    *size = length;
+    return ERROR_INSUFFICIENT_BUFFER;
+  }
+  memcpy(buffer, &address, length);
+  *size = length;
+  *format = address.ss_family == AF_INET6 ? RPC_P_ADDR_FORMAT_TCP_IPV6 : RPC_P_ADDR_FORMAT_TCP_IPV4;
+  return RPC_S_OK;
+}
+#endif

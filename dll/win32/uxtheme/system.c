@@ -1008,7 +1008,7 @@ static void UXTHEME_ApplyLiquidProperties(HWND hwnd, LPCWSTR classList,
     {
         UXTHEME_ClearWidgetFrameGlass(hwnd);
         role = L"NonClient";
-        backdropType = DWM_BACKDROP_TRANSIENT;
+        backdropType = DWM_BACKDROP_MAIN;
         region = DWM_BACKDROP_REGION_NONCLIENT;
         shell = FALSE;
     }
@@ -1291,8 +1291,32 @@ HRESULT WINAPI SetWindowTheme(HWND hwnd, LPCWSTR pszSubAppName,
 HRESULT WINAPI SetWindowThemeAttribute(HWND hwnd, enum WINDOWTHEMEATTRIBUTETYPE type,
                                        PVOID attribute, DWORD size)
 {
+#ifdef __LIBERNT__
+    const WTA_OPTIONS *options = attribute;
+    DWORD current, changed;
+
+    TRACE("(%p,%d,%p,%ld)\n", hwnd, type, attribute, size);
+    if (!IsWindow(hwnd))
+        return E_HANDLE;
+    if (type != WTA_NONCLIENT || !options || size != sizeof(*options))
+        return E_INVALIDARG;
+    if ((options->dwFlags | options->dwMask) & ~WTNCA_VALIDBITS)
+        return E_INVALIDARG;
+
+    current = HandleToUlong(GetPropW(hwnd, DWM_PROP_NONCLIENT_OPTIONS));
+    changed = (current & ~options->dwMask) | (options->dwFlags & options->dwMask);
+    if (changed == current)
+        return S_OK;
+    if (!changed)
+        RemovePropW(hwnd, DWM_PROP_NONCLIENT_OPTIONS);
+    else if (!SetPropW(hwnd, DWM_PROP_NONCLIENT_OPTIONS, UlongToHandle(changed)))
+        return HRESULT_FROM_WIN32(GetLastError());
+    RedrawWindow(hwnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_NOCHILDREN);
+    return S_OK;
+#else
    FIXME("(%p,%d,%p,%ld): stub\n", hwnd, type, attribute, size);
    return E_NOTIMPL;
+#endif
 }
 
 /***********************************************************************
@@ -1351,6 +1375,58 @@ HRESULT WINAPI CloseThemeData(HTHEME hTheme)
     return MSSTYLES_CloseThemeClass(hTheme);
 }
 
+#ifdef __LIBERNT__
+#define HIT_LEFT   1
+#define HIT_TOP    2
+#define HIT_RIGHT  4
+#define HIT_BOTTOM 8
+
+/* The sides of inner that pt is beyond, 0 inside inner */
+static UINT UXTHEME_HitEdges(const RECT *inner, POINT pt)
+{
+    UINT edges = 0;
+
+    if (pt.x < inner->left)
+        edges |= HIT_LEFT;
+    else if (pt.x >= inner->right)
+        edges |= HIT_RIGHT;
+    if (pt.y < inner->top)
+        edges |= HIT_TOP;
+    else if (pt.y >= inner->bottom)
+        edges |= HIT_BOTTOM;
+    return edges;
+}
+
+static WORD UXTHEME_EdgesToHitTest(UINT edges)
+{
+    switch (edges)
+    {
+        case HIT_LEFT: return HTLEFT;
+        case HIT_TOP: return HTTOP;
+        case HIT_RIGHT: return HTRIGHT;
+        case HIT_BOTTOM: return HTBOTTOM;
+        case HIT_LEFT | HIT_TOP: return HTTOPLEFT;
+        case HIT_RIGHT | HIT_TOP: return HTTOPRIGHT;
+        case HIT_LEFT | HIT_BOTTOM: return HTBOTTOMLEFT;
+        case HIT_RIGHT | HIT_BOTTOM: return HTBOTTOMRIGHT;
+        default: return HTCLIENT;
+    }
+}
+
+static BOOL UXTHEME_IsPointTransparent(HTHEME theme, HDC hdc, int part, int state, const RECT *rect, POINT pt)
+{
+    HRGN region = NULL;
+    BOOL transparent;
+
+    if (!IsThemeBackgroundPartiallyTransparent(theme, part, state) ||
+        FAILED(GetThemeBackgroundRegion(theme, hdc, part, state, rect, &region)) || !region)
+        return FALSE;
+    transparent = !PtInRegion(region, pt.x, pt.y);
+    DeleteObject(region);
+    return transparent;
+}
+#endif
+
 /***********************************************************************
  *      HitTestThemeBackground                              (UXTHEME.@)
  */
@@ -1359,10 +1435,66 @@ HRESULT WINAPI HitTestThemeBackground(HTHEME hTheme, HDC hdc, int iPartId,
                                      const RECT *pRect, HRGN hrgn,
                                      POINT ptTest, WORD *pwHitTestCode)
 {
+#ifdef __LIBERNT__
+    RECT content, sizing;
+    UINT edges, resize = 0;
+    HRESULT hr;
+
+    TRACE("%d %d 0x%08lx\n", iPartId, iStateId, dwOptions);
+    if(!MSSTYLES_ValidateHandle(hTheme))
+        return E_HANDLE;
+    if(!pRect || !pwHitTestCode)
+        return E_POINTER;
+
+    *pwHitTestCode = HTNOWHERE;
+    if(!PtInRect(pRect, ptTest))
+        return S_OK;
+    if(hrgn && !(dwOptions & HTTB_SIZINGTEMPLATE) && !PtInRegion(hrgn, ptTest.x, ptTest.y))
+        return S_OK;
+    if(UXTHEME_IsPointTransparent(hTheme, hdc, iPartId, iStateId, pRect, ptTest))
+        return S_OK;
+
+    if(FAILED(hr = GetThemeBackgroundContentRect(hTheme, hdc, iPartId, iStateId, pRect, &content)))
+        return hr;
+    edges = UXTHEME_HitEdges(&content, ptTest);
+    if(!(dwOptions & (HTTB_FIXEDBORDER | HTTB_CAPTION | HTTB_RESIZINGBORDER)))
+    {
+        *pwHitTestCode = UXTHEME_EdgesToHitTest(edges);
+        return S_OK;
+    }
+
+    if(dwOptions & HTTB_RESIZINGBORDER)
+    {
+        sizing = content;
+        if((dwOptions & (HTTB_SIZINGTEMPLATE | HTTB_SYSTEMSIZINGMARGINS)) == HTTB_SYSTEMSIZINGMARGINS)
+        {
+            sizing = *pRect;
+            InflateRect(&sizing, -(GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER)),
+                        -(GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER)));
+        }
+        if(!(dwOptions & HTTB_SIZINGTEMPLATE) || !hrgn || PtInRegion(hrgn, ptTest.x, ptTest.y))
+            resize = UXTHEME_HitEdges(&sizing, ptTest);
+        if(!(dwOptions & HTTB_RESIZINGBORDER_LEFT)) resize &= ~HIT_LEFT;
+        if(!(dwOptions & HTTB_RESIZINGBORDER_TOP)) resize &= ~HIT_TOP;
+        if(!(dwOptions & HTTB_RESIZINGBORDER_RIGHT)) resize &= ~HIT_RIGHT;
+        if(!(dwOptions & HTTB_RESIZINGBORDER_BOTTOM)) resize &= ~HIT_BOTTOM;
+    }
+
+    if(resize)
+        *pwHitTestCode = UXTHEME_EdgesToHitTest(resize);
+    else if((dwOptions & HTTB_CAPTION) && (edges & HIT_TOP))
+        *pwHitTestCode = HTCAPTION;
+    else if(edges && (dwOptions & (HTTB_FIXEDBORDER | HTTB_RESIZINGBORDER)))
+        *pwHitTestCode = HTBORDER;
+    else
+        *pwHitTestCode = HTCLIENT;
+    return S_OK;
+#else
     FIXME("%d %d 0x%08lx: stub\n", iPartId, iStateId, dwOptions);
     if(!MSSTYLES_ValidateHandle(hTheme))
         return E_HANDLE;
     return E_NOTIMPL;
+#endif
 }
 
 /***********************************************************************

@@ -2,7 +2,7 @@
  * COPYRIGHT:   See COPYING in the top level directory
  * PROJECT:     ReactOS system libraries
  * FILE:        lib/dnsapi/dnsapi/query.c
- * PURPOSE:     DNSAPI functions built on the ADNS library.
+ * PURPOSE:     DNS queries and local names
  * PROGRAMER:   Art Yerkes
  * UPDATE HISTORY:
  *              12/15/03 -- Created
@@ -18,6 +18,8 @@
 
 #define NDEBUG
 #include <debug.h>
+
+#include "resolver_override.h"
 
 static
 BOOL
@@ -349,36 +351,11 @@ SetNativeDataLengths(PDNS_RECORD Record)
     }
 }
 
+static
 DNS_STATUS
-WINAPI
-DnsQuery_W(LPCWSTR Name,
-           WORD Type,
-           DWORD Options,
-           PVOID Extra,
-           PDNS_RECORD *QueryResultSet,
-           PVOID *Reserved)
+CheckQueryName(LPCWSTR Name)
 {
-    DWORD dwRecords = 0;
-    PDNS_RECORDW pRecord = NULL;
     size_t NameLen, i;
-    DNS_STATUS Status = ERROR_SUCCESS;
-
-    DPRINT("DnsQuery_W()\n");
-
-    if ((Name == NULL) ||
-        (QueryResultSet == NULL))
-        return ERROR_INVALID_PARAMETER;
-
-    *QueryResultSet = NULL;
-
-    /* Create an A or AAAA record for an IP4 or IP6 address */
-    pRecord = CreateRecordForIpAddress(Name,
-                                       Type);
-    if (pRecord != NULL)
-    {
-        *QueryResultSet = (PDNS_RECORD)pRecord;
-        return ERROR_SUCCESS;
-    }
 
     /*
      * Check allowed characters
@@ -405,6 +382,45 @@ DnsQuery_W(LPCWSTR Name,
 
         i++;
     }
+    return ERROR_SUCCESS;
+}
+
+DNS_STATUS
+WINAPI
+DnsQuery_W(LPCWSTR Name,
+           WORD Type,
+           DWORD Options,
+           PVOID Extra,
+           PDNS_RECORD *QueryResultSet,
+           PVOID *Reserved)
+{
+    DWORD dwRecords = 0;
+    PDNS_RECORDW pRecord = NULL;
+    DNS_STATUS Status = ERROR_SUCCESS;
+
+    DPRINT("DnsQuery_W()\n");
+
+    if ((Name == NULL) ||
+        (QueryResultSet == NULL))
+        return ERROR_INVALID_PARAMETER;
+
+    *QueryResultSet = NULL;
+
+    /* Create an A or AAAA record for an IP4 or IP6 address */
+    pRecord = CreateRecordForIpAddress(Name,
+                                       Type);
+    if (pRecord != NULL)
+    {
+        *QueryResultSet = (PDNS_RECORD)pRecord;
+        return ERROR_SUCCESS;
+    }
+
+    Status = CheckQueryName(Name);
+    if (Status != ERROR_SUCCESS)
+        return Status;
+
+    if (DnsIntHasApplicationServers())
+        return Query_Main(Name, Type, Options, QueryResultSet);
 
     if (!IsResolverMarshalledType(Type))
         return Query_Main(Name, Type, Options, QueryResultSet);
@@ -743,6 +759,20 @@ QueryLocalName(LPCWSTR Name, WORD Type, PDNS_RECORD *Result)
 }
 
 DNS_STATUS
+DnsIntQueryImmediate(LPCWSTR Name, WORD Type, PDNS_RECORD *Result)
+{
+    DNS_STATUS Status;
+
+    *Result = (PDNS_RECORD)CreateRecordForIpAddress(Name, Type);
+    if (*Result)
+        return ERROR_SUCCESS;
+    Status = CheckQueryName(Name);
+    if (Status != ERROR_SUCCESS)
+        return Status;
+    return QueryLocalName(Name, Type, Result);
+}
+
+DNS_STATUS
 WINAPI
 Query_Main(LPCWSTR Name,
            WORD Type,
@@ -750,6 +780,7 @@ Query_Main(LPCWSTR Name,
            PDNS_RECORD *QueryResultSet)
 {
     DNS_STATUS Status;
+    BOOL Exclusive;
 
     if (Name == NULL || QueryResultSet == NULL)
         return ERROR_INVALID_PARAMETER;
@@ -760,6 +791,12 @@ Query_Main(LPCWSTR Name,
     if (Status != ERROR_FILE_NOT_FOUND)
         return Status;
 
+    if (DnsIntHasApplicationServers())
+    {
+        Status = DnsIntResolveApplication(Name, Type, Options, (PDNS_RECORDW *)QueryResultSet, &Exclusive);
+        if (Exclusive || Status == ERROR_SUCCESS || Status == DNS_ERROR_RCODE_NAME_ERROR || Status == DNS_INFO_NO_RECORDS)
+            return Status;
+    }
     return DnsIntResolve(Name, Type, Options, (PDNS_RECORDW *)QueryResultSet);
 }
 
@@ -784,14 +821,18 @@ DnsIntFreeRecordList(PDNS_RECORD ToDelete)
             case DNS_TYPE_MF:
             case DNS_TYPE_MG:
             case DNS_TYPE_MR:
+            case DNS_TYPE_DNAME:
                 RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.PTR.pNameHost);
                 break;
 
             case DNS_TYPE_MX:
+            case DNS_TYPE_AFSDB:
+            case DNS_TYPE_RT:
                 RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.MX.pNameExchange);
                 break;
 
             case DNS_TYPE_MINFO:
+            case DNS_TYPE_RP:
                 RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.MINFO.pNameMailbox);
                 RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.MINFO.pNameErrorsMailbox);
                 break;
@@ -805,13 +846,14 @@ DnsIntFreeRecordList(PDNS_RECORD ToDelete)
                 RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.SRV.pNameTarget);
                 break;
 
-            case DNS_TYPE_HINFO:
-                for(i = 0; i < ToDelete->Data.TXT.dwStringCount; i++)
-                    RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.TXT.pStringArray[i]);
-
-                RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.TXT.pStringArray);
+            case DNS_TYPE_SIG:
+            case DNS_TYPE_RRSIG:
+                RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.SIG.pNameSigner);
                 break;
 
+            case DNS_TYPE_HINFO:
+            case DNS_TYPE_ISDN:
+            case DNS_TYPE_X25:
             case DNS_TYPE_TEXT:
                 for(i = 0; i < ToDelete->Data.TXT.dwStringCount; i++)
                     RtlFreeHeap(RtlGetProcessHeap(), 0, ToDelete->Data.TXT.pStringArray[i]);

@@ -51,6 +51,41 @@ BEGIN
     CONTROL "", IDC_TAB, "SysTabControl32", 0x0, 7, 50, 246, 190
 END
 
+IDD_CERTIFICATE DIALOGEX 0, 0, 300, 204
+STYLE DS_SHELLFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Lidhja e Desktopit të Larget"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "The identity of the remote computer could not be verified. Do you want to connect anyway?", IDC_STATIC, 7, 7, 286, 18
+    LTEXT "", IDC_CERT_PROBLEMS, 7, 28, 286, 40, SS_NOPREFIX
+    LTEXT "Computer:", IDC_STATIC, 7, 74, 85, 8
+    EDITTEXT IDC_CERT_COMPUTER, 94, 74, 199, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    LTEXT "Name in the certificate:", IDC_STATIC, 7, 87, 85, 8
+    EDITTEXT IDC_CERT_NAME, 94, 87, 199, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    LTEXT "Issued by:", IDC_STATIC, 7, 100, 85, 8
+    EDITTEXT IDC_CERT_ISSUER, 94, 100, 199, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    LTEXT "Fingerprint (SHA-256):", IDC_STATIC, 7, 113, 85, 8
+    EDITTEXT IDC_CERT_FINGERPRINT, 94, 113, 199, 20, ES_READONLY | ES_MULTILINE | NOT WS_BORDER
+    LTEXT "If you are not sure, ask the person who manages the remote computer whether this fingerprint is right. Somebody else could be pretending to be this computer.", IDC_STATIC, 7, 138, 286, 26
+    AUTOCHECKBOX "&Do not ask me again for this computer", IDC_CERT_REMEMBER, 7, 168, 286, 10
+    PUSHBUTTON "C&onnect", IDYES, 183, 183, 53, 14
+    DEFPUSHBUTTON "Cancel", IDCANCEL, 240, 183, 53, 14
+END
+
+IDD_UNPROTECTED DIALOGEX 0, 0, 280, 132
+STYLE DS_SHELLFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Lidhja e Desktopit të Larget"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    ICON "", IDC_UNPROTECTED_ICON, 7, 7, 20, 20
+    LTEXT "", IDC_UNPROTECTED_TEXT, 36, 7, 237, 66, SS_NOPREFIX
+    LTEXT "Computer:", IDC_STATIC, 36, 78, 55, 8
+    EDITTEXT IDC_CERT_COMPUTER, 93, 78, 180, 10, ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER
+    AUTOCHECKBOX "&Do not ask me again for this computer", IDC_CERT_REMEMBER, 36, 94, 237, 10
+    PUSHBUTTON "C&onnect", IDYES, 163, 111, 53, 14
+    DEFPUSHBUTTON "Cancel", IDCANCEL, 220, 111, 53, 14
+END
+
 STRINGTABLE
 BEGIN
     IDS_TAB_GENERAL "E'përgjithshme"
@@ -65,4 +100,13 @@ BEGIN
     IDS_BROWSESERVER "<Shfleto për më shume...>"
     IDS_HEADERTEXT1 "Desktop i Larget"
     IDS_HEADERTEXT2 "Lidhu"
+    IDS_CERT_UNKNOWN_ISSUER "- This computer does not know who issued the certificate."
+    IDS_CERT_OTHER_NAME "- The certificate was made for another computer."
+    IDS_CERT_OUT_OF_DATE "- The certificate has expired or is not valid yet."
+    IDS_CERT_OTHER_USAGE "- The certificate was not made for remote connections."
+    IDS_CERT_REFUSED "The certificate of %s is blocked, revoked or damaged. To protect you, the connection was not made."
+    IDS_CERT_FORBIDDEN "The identity of %s could not be verified. The rules of your organization do not allow such connections, so the connection was not made."
+    IDS_UNPROTECTED "This computer does not offer a protected connection. Someone on the network could read your password and see your screen.\n\nDo you want to connect anyway?"
+    IDS_UNPROTECTED_DOWNGRADE "Warning: this computer had a protected connection before, and now it has none. Someone on the network may have removed the protection to read your password and see your screen.\n\nDo not connect, unless the person who manages this computer has told you that this is expected."
+    IDS_UNPROTECTED_FORBIDDEN "%s does not offer a protected connection. The rules of your organization do not allow connections without protection, so the connection was not made."
 END

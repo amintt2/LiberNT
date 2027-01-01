@@ -192,14 +192,14 @@
 192 stdcall GdipEndContainer(ptr long)
 193 stdcall GdipEnumerateMetafileDestPoint(ptr ptr ptr ptr ptr ptr)
 194 stdcall GdipEnumerateMetafileDestPointI(ptr ptr ptr ptr ptr ptr)
-195 stub GdipEnumerateMetafileDestPoints
-196 stub GdipEnumerateMetafileDestPointsI
+195 stdcall GdipEnumerateMetafileDestPoints(ptr ptr ptr long ptr ptr ptr)
+196 stdcall GdipEnumerateMetafileDestPointsI(ptr ptr ptr long ptr ptr ptr)
 197 stdcall GdipEnumerateMetafileDestRect(ptr ptr ptr ptr ptr ptr)
 198 stdcall GdipEnumerateMetafileDestRectI(ptr ptr ptr ptr ptr ptr)
-199 stub GdipEnumerateMetafileSrcRectDestPoint
-200 stub GdipEnumerateMetafileSrcRectDestPointI
+199 stdcall GdipEnumerateMetafileSrcRectDestPoint(ptr ptr ptr ptr long ptr ptr ptr)
+200 stdcall GdipEnumerateMetafileSrcRectDestPointI(ptr ptr ptr ptr long ptr ptr ptr)
 201 stdcall GdipEnumerateMetafileSrcRectDestPoints(ptr ptr ptr long ptr long ptr ptr ptr)
-202 stub GdipEnumerateMetafileSrcRectDestPointsI
+202 stdcall GdipEnumerateMetafileSrcRectDestPointsI(ptr ptr ptr long ptr long ptr ptr ptr)
 203 stdcall GdipEnumerateMetafileSrcRectDestRect(ptr ptr ptr ptr long ptr ptr ptr)
 204 stdcall GdipEnumerateMetafileSrcRectDestRectI(ptr ptr ptr ptr long ptr ptr ptr)
 205 stdcall GdipFillClosedCurve2(ptr ptr ptr long float long)
@@ -238,7 +238,7 @@
 238 stdcall GdipGetCompositingQuality(ptr ptr)
 239 stdcall GdipGetCustomLineCapBaseCap(ptr ptr)
 240 stdcall GdipGetCustomLineCapBaseInset(ptr ptr)
-241 stub GdipGetCustomLineCapStrokeCaps
+241 stdcall GdipGetCustomLineCapStrokeCaps(ptr ptr ptr)
 242 stdcall GdipGetCustomLineCapStrokeJoin(ptr ptr)
 243 stdcall GdipGetCustomLineCapType(ptr ptr)
 244 stdcall GdipGetCustomLineCapWidthScale(ptr ptr)
@@ -557,7 +557,7 @@
 557 stdcall GdipSetPenMode(ptr long)
 558 stdcall GdipSetPenStartCap(ptr long)
 559 stdcall GdipSetPenTransform(ptr ptr)
-560 stub GdipSetPenUnit
+560 stdcall GdipSetPenUnit(ptr long)
 561 stdcall GdipSetPenWidth(ptr float)
 562 stdcall GdipSetPixelOffsetMode(ptr long)
 563 stdcall GdipSetPropertyItem(ptr ptr)
@@ -626,5 +626,5 @@
 626 stdcall GdipDrawImageFX(ptr ptr ptr ptr ptr ptr long)
 627 stdcall GdipConvertToEmfPlus(ptr ptr ptr long wstr ptr)
 628 stdcall GdipConvertToEmfPlusToFile(ptr ptr ptr wstr long wstr ptr)
-629 stub GdipConvertToEmfPlusToStream
+629 stdcall GdipConvertToEmfPlusToStream(ptr ptr ptr ptr long wstr ptr)
 630 stub GdipPlayTSClientRecord

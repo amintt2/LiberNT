@@ -977,20 +977,35 @@ static BOOL color_is_gray(ARGB color)
     return (r == g) && (g == b);
 }
 
+#ifdef __LIBERNT__
+static BOOL has_own_adjustments(const GpImageAttributes *attributes, ColorAdjustType type)
+{
+    return attributes->colorkeys[type].enabled || attributes->colorremaptables[type].enabled ||
+           attributes->colormatrices[type].enabled || attributes->gamma_enabled[type] ||
+           attributes->threshold_enabled[type] || attributes->channel_enabled[type];
+}
+#endif
+
 /* returns preferred pixel format for the applied attributes */
 PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE data,
     UINT width, UINT height, INT stride, ColorAdjustType type, PixelFormat fmt)
 {
     UINT x, y;
     INT i;
+#ifdef __LIBERNT__
+    /* the default does not apply to a category with adjustments of its own */
+    const ColorAdjustType fallback = has_own_adjustments(attributes, type) ? type : ColorAdjustTypeDefault;
+#else
+    const ColorAdjustType fallback = ColorAdjustTypeDefault;
+#endif
 
     if ((attributes->noop[type] == IMAGEATTR_NOOP_UNDEFINED &&
-            attributes->noop[ColorAdjustTypeDefault] == IMAGEATTR_NOOP_SET) ||
+            attributes->noop[fallback] == IMAGEATTR_NOOP_SET) ||
             (attributes->noop[type] == IMAGEATTR_NOOP_SET))
         return fmt;
 
     if (attributes->colorkeys[type].enabled ||
-        attributes->colorkeys[ColorAdjustTypeDefault].enabled)
+        attributes->colorkeys[fallback].enabled)
     {
         const struct color_key *key;
         BYTE min_blue, min_green, min_red;
@@ -1002,7 +1017,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
         if (attributes->colorkeys[type].enabled)
             key = &attributes->colorkeys[type];
         else
-            key = &attributes->colorkeys[ColorAdjustTypeDefault];
+            key = &attributes->colorkeys[fallback];
 
         min_blue = key->low&0xff;
         min_green = (key->low>>8)&0xff;
@@ -1028,7 +1043,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
     }
 
     if (attributes->colorremaptables[type].enabled ||
-        attributes->colorremaptables[ColorAdjustTypeDefault].enabled)
+        attributes->colorremaptables[fallback].enabled)
     {
         const struct color_remap_table *table;
 
@@ -1038,7 +1053,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
         if (attributes->colorremaptables[type].enabled)
             table = &attributes->colorremaptables[type];
         else
-            table = &attributes->colorremaptables[ColorAdjustTypeDefault];
+            table = &attributes->colorremaptables[fallback];
 
         for (y=0; y<height; y++)
             for (x=0; x<width; x++)
@@ -1057,7 +1072,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
     }
 
     if (attributes->colormatrices[type].enabled ||
-        attributes->colormatrices[ColorAdjustTypeDefault].enabled)
+        attributes->colormatrices[fallback].enabled)
     {
         const struct color_matrix *colormatrices;
         int color_matrix[5][5];
@@ -1070,7 +1085,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
         if (attributes->colormatrices[type].enabled)
             colormatrices = &attributes->colormatrices[type];
         else
-            colormatrices = &attributes->colormatrices[ColorAdjustTypeDefault];
+            colormatrices = &attributes->colormatrices[fallback];
 
         identity = round_color_matrix(&colormatrices->colormatrix, color_matrix);
 
@@ -1101,7 +1116,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
     }
 
     if (attributes->gamma_enabled[type] ||
-        attributes->gamma_enabled[ColorAdjustTypeDefault])
+        attributes->gamma_enabled[fallback])
     {
         REAL gamma;
 
@@ -1111,7 +1126,7 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
         if (attributes->gamma_enabled[type])
             gamma = attributes->gamma[type];
         else
-            gamma = attributes->gamma[ColorAdjustTypeDefault];
+            gamma = attributes->gamma[fallback];
 
         for (y=0; y<height; y++)
             for (x=0; x<width; x++)
@@ -1132,6 +1147,60 @@ PixelFormat apply_image_attributes(const GpImageAttributes *attributes, LPBYTE d
                 *src_color = (*src_color & 0xff000000) | (red << 16) | (green << 8) | blue;
             }
     }
+
+#ifdef __LIBERNT__
+    if (attributes->threshold_enabled[type] || attributes->threshold_enabled[fallback])
+    {
+        REAL limit;
+
+        if (!data || fmt != PixelFormat32bppARGB)
+            return PixelFormat32bppARGB;
+
+        if (attributes->threshold_enabled[type])
+            limit = attributes->threshold[type] * 255.0f;
+        else
+            limit = attributes->threshold[fallback] * 255.0f;
+
+        for (y=0; y<height; y++)
+            for (x=0; x<width; x++)
+            {
+                ARGB *color = (ARGB*)(data + stride * y + sizeof(ARGB) * x);
+                ARGB result = *color & 0xff000000;
+
+                for (i=0; i<24; i+=8)
+                    if (((*color >> i) & 0xff) > limit)
+                        result |= 0xff << i;
+                *color = result;
+            }
+    }
+
+    if (attributes->channel_enabled[type] ||
+        (attributes->channel_enabled[ColorAdjustTypeDefault] && !has_own_adjustments(attributes, type)))
+    {
+        ColorChannelFlags channel;
+
+        if (!data || fmt != PixelFormat32bppARGB)
+            return PixelFormat32bppARGB;
+
+        channel = attributes->channel[attributes->channel_enabled[type] ? type : ColorAdjustTypeDefault];
+
+        for (y=0; y<height; y++)
+            for (x=0; x<width; x++)
+            {
+                ARGB *color = (ARGB*)(data + stride * y + sizeof(ARGB) * x);
+                /* cyan, magenta and yellow lie in the order of red, green and blue */
+                INT inks[3] = { 255 - ((*color >> 16) & 0xff), 255 - ((*color >> 8) & 0xff), 255 - (*color & 0xff) };
+                INT black = min(inks[0], min(inks[1], inks[2])), ink;
+
+                /* FIXME: the output color profile is not used for the separation */
+                if (channel == ColorChannelFlagsK)
+                    ink = black;
+                else
+                    ink = black == 255 ? 0 : (inks[channel] - black) * 255 / (255 - black);
+                *color = (*color & 0xff000000) | (255 - ink) * 0x010101;
+            }
+    }
+#endif
 
     return fmt;
 }
@@ -3689,8 +3758,13 @@ GpStatus WINGDIPAPI GdipDrawImageFX(GpGraphics *graphics, GpImage *image, GpRect
     if (!graphics || !image)
         return InvalidParameter;
 
+#ifdef __LIBERNT__
+    if (effect && image->type != ImageTypeBitmap)
+        FIXME("effect not implemented for image type %d\n", image->type);
+#else
     if (effect)
         FIXME("effect not implemented\n");
+#endif
 
     if (!src_rect)
     {
@@ -3706,6 +3780,11 @@ GpStatus WINGDIPAPI GdipDrawImageFX(GpGraphics *graphics, GpImage *image, GpRect
 
         src_rect = &src_rect_buf;
     }
+
+#ifdef __LIBERNT__
+    if (effect && image->type == ImageTypeBitmap)
+        return draw_image_effect(graphics, (GpBitmap *)image, src_rect, src_unit, transform, effect, imageattr);
+#endif
 
     points[0].X = points[2].X = src_rect->X;
     points[0].Y = points[1].Y = src_rect->Y;
@@ -5122,6 +5201,9 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
 GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
 {
     GpStatus retval;
+#ifdef __LIBERNT__
+    GpPen device_pen;
+#endif
 
     TRACE("(%p, %p, %p)\n", graphics, pen, path);
 
@@ -5133,6 +5215,16 @@ GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
 
     if (path->pathdata.Count == 0)
         return Ok;
+
+#ifdef __LIBERNT__
+    if (!is_metafile_graphics(graphics) && pen->unit != UnitWorld && pen->unit != UnitPixel)
+    {
+        device_pen = *pen;
+        device_pen.width = units_to_pixels(pen->width, pen->unit, graphics->xres, graphics->printer_display);
+        device_pen.unit = UnitPixel;
+        pen = &device_pen;
+    }
+#endif
 
     if (is_metafile_graphics(graphics))
         retval = METAFILE_DrawPath((GpMetafile*)graphics->image, pen, path);
@@ -7701,8 +7793,17 @@ GpStatus WINGDIPAPI GdipBeginContainerI(GpGraphics *graphics, GDIPCONST GpRect *
 
 GpStatus WINGDIPAPI GdipComment(GpGraphics *graphics, UINT sizeData, GDIPCONST BYTE *data)
 {
+#ifdef __LIBERNT__
+    TRACE("(%p, %d, %p)\n", graphics, sizeData, data);
+
+    if (!graphics || (sizeData && !data) || !is_metafile_graphics(graphics))
+        return InvalidParameter;
+
+    return METAFILE_Comment((GpMetafile*)graphics->image, sizeData, data);
+#else
     FIXME("(%p, %d, %p): stub\n", graphics, sizeData, data);
     return NotImplemented;
+#endif
 }
 
 static GpStatus end_container(GpGraphics *graphics, GraphicsContainerType type,
@@ -8327,7 +8428,11 @@ GpStatus WINGDIPAPI GdipDrawPolygonI(GpGraphics *graphics,GpPen *pen,GDIPCONST G
 
     TRACE("(%p, %p, %p, %d)\n", graphics, pen, points, count);
 
+#ifdef __LIBERNT__
+    if(!points || count <= 0) return InvalidParameter;
+#else
     if(count <= 0) return InvalidParameter;
+#endif
     ptf = malloc(sizeof(GpPointF) * count);
     if (!ptf) return OutOfMemory;
 
@@ -8762,6 +8867,11 @@ GpStatus WINGDIPAPI GdipTransformPointsI(GpGraphics *graphics, GpCoordinateSpace
 
 HPALETTE WINGDIPAPI GdipCreateHalftonePalette(void)
 {
+#ifdef __LIBERNT__
+    TRACE("\n");
+
+    return CreateHalftonePalette(NULL);
+#else
     static int calls;
 
     TRACE("\n");
@@ -8770,6 +8880,7 @@ HPALETTE WINGDIPAPI GdipCreateHalftonePalette(void)
       FIXME("stub\n");
 
     return NULL;
+#endif
 }
 
 /*****************************************************************************

@@ -7,6 +7,7 @@
 
 #include <k32.h>
 #include "../../include/fileops.h"
+#include <libernt/pendingrename.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -50,79 +51,6 @@ OpenEntry(
     NtClose(*File);
     if (NT_SUCCESS(Status))
         *File = Target;
-    return Status;
-}
-
-/* Adds a pair of names to the list that the session manager works through at the next boot */
-static NTSTATUS
-AddPendingRename(
-    _In_ PCUNICODE_STRING Existing,
-    _In_opt_ PCUNICODE_STRING New,
-    _In_ BOOLEAN Replace)
-{
-    static UNICODE_STRING KeyName =
-        RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Session Manager");
-    static UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"PendingFileRenameOperations");
-    PKEY_VALUE_PARTIAL_INFORMATION Value = NULL;
-    ULONG Added, Size = 0, Needed = 0x400;
-    OBJECT_ATTRIBUTES Attributes;
-    NTSTATUS Status;
-    HANDLE Key;
-    PWSTR Next;
-
-    InitializeObjectAttributes(&Attributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    /* TODO: write the pending rename inside the thread's current transaction (NtCreateKeyTransacted) */
-    Status = NtOpenKey(&Key, KEY_QUERY_VALUE | KEY_SET_VALUE, &Attributes);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    /* both names, their terminators, the mark for a replacement and the end of the list */
-    Added = Existing->Length + (New ? New->Length : 0) + 4 * sizeof(WCHAR);
-    do
-    {
-        if (Value)
-            RtlFreeHeap(RtlGetProcessHeap(), 0, Value);
-        Size = Needed;
-        Value = RtlAllocateHeap(RtlGetProcessHeap(), 0, Size + Added);
-        if (!Value)
-        {
-            Status = STATUS_NO_MEMORY;
-            break;
-        }
-        Status = NtQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Value, Size, &Needed);
-    } while ((Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_BUFFER_TOO_SMALL) && Needed > Size);
-
-    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
-    {
-        Value->DataLength = 0;
-        Status = STATUS_SUCCESS;
-    }
-    if (NT_SUCCESS(Status))
-    {
-        /* the new pair takes the place of the terminator of the list */
-        if (Value->DataLength < sizeof(WCHAR))
-            Next = (PWSTR)Value->Data;
-        else
-            Next = (PWSTR)(Value->Data + (Value->DataLength & ~1) - sizeof(WCHAR));
-
-        RtlCopyMemory(Next, Existing->Buffer, Existing->Length);
-        Next += Existing->Length / sizeof(WCHAR);
-        *Next++ = UNICODE_NULL;
-        if (New)
-        {
-            if (Replace)
-                *Next++ = L'!';
-            RtlCopyMemory(Next, New->Buffer, New->Length);
-            Next += New->Length / sizeof(WCHAR);
-        }
-        *Next++ = UNICODE_NULL;
-        *Next++ = UNICODE_NULL;
-        Status = NtSetValueKey(Key, &ValueName, 0, REG_MULTI_SZ, Value->Data, (ULONG)((PUCHAR)Next - Value->Data));
-    }
-
-    if (Value)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, Value);
-    NtClose(Key);
     return Status;
 }
 
@@ -198,6 +126,7 @@ MoveFileWithProgressW(
     BOOLEAN Replace = (dwFlags & MOVEFILE_REPLACE_EXISTING) != 0;
     BOOLEAN Link = (dwFlags & MOVEFILE_CREATE_HARDLINK) != 0;
     UNICODE_STRING Existing, New;
+    PENDING_RENAME Pending;
     NTSTATUS Status;
     HANDLE File;
 
@@ -216,7 +145,10 @@ MoveFileWithProgressW(
             RtlFreeUnicodeString(&Existing);
             return FALSE;
         }
-        Status = AddPendingRename(&Existing, lpNewFileName ? &New : NULL, Replace);
+        Pending.Existing = &Existing;
+        Pending.New = lpNewFileName ? &New : NULL;
+        Pending.Replace = Replace;
+        Status = AddPendingRenames(&Pending, 1);
         RtlFreeUnicodeString(&Existing);
         if (lpNewFileName)
             RtlFreeUnicodeString(&New);

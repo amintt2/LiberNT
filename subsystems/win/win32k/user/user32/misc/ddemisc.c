@@ -220,8 +220,12 @@ LPARAM WINAPI ReuseDDElParam(LPARAM lParam, UINT msgIn, UINT msgOut,
  */
 BOOL WINAPI ImpersonateDdeClientWindow(HWND hWndClient, HWND hWndServer)
 {
+#ifdef __LIBERNT__
+     return NtUserImpersonateDdeClientWindow(hWndClient, hWndServer);
+#else
      FIXME("(%p %p): stub\n", hWndClient, hWndServer);
      return FALSE;
+#endif
 }
 
 /*****************************************************************
@@ -231,8 +235,12 @@ BOOL WINAPI ImpersonateDdeClientWindow(HWND hWndClient, HWND hWndServer)
 BOOL WINAPI DdeSetQualityOfService(HWND hwndClient, const SECURITY_QUALITY_OF_SERVICE *pqosNew,
 				   PSECURITY_QUALITY_OF_SERVICE pqosPrev)
 {
+#ifdef __LIBERNT__
+     return NtUserDdeSetQualityOfService(hwndClient, (PSECURITY_QUALITY_OF_SERVICE)pqosNew, pqosPrev);
+#else
      FIXME("(%p %p %p): stub\n", hwndClient, pqosNew, pqosPrev);
      return TRUE;
+#endif
 }
 
 /* ================================================================
@@ -870,6 +878,10 @@ static UINT WDML_Initialize(LPDWORD pidInst, PFNCALLBACK pfnCallback,
     pInstance->convs[1] = NULL;
     pInstance->links[0] = NULL;
     pInstance->links[1] = NULL;
+#ifdef __LIBERNT__
+    pInstance->hwndInitiate = 0;
+    pInstance->topics = NULL;
+#endif
 
     /* isolate CBF flags in one go, expect this will go the way of all attempts to be clever !! */
 
@@ -1153,6 +1165,9 @@ BOOL WINAPI DdeUninitialize(DWORD idInst)
 
     /* OK now delete the instance handle itself */
 
+#ifdef __LIBERNT__
+    WDML_FreeConvLists(pInstance);
+#endif
     if (WDML_InstanceList == pInstance)
     {
 	/* special case - the first/only entry */
@@ -2031,6 +2046,10 @@ WDML_CONV*	WDML_AddConv(WDML_INSTANCE* pInstance, WDML_SIDE side,
 	pConv->wStatus |= ST_ISSELF;
     }
     pConv->wConvst = XST_NULL;
+#ifdef __LIBERNT__
+    pConv->list = NULL;
+    pConv->hwndTarget = 0;
+#endif
 
     pConv->next = pInstance->convs[side];
     pInstance->convs[side] = pConv;

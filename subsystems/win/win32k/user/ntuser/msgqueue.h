@@ -16,6 +16,7 @@ typedef struct _USER_MESSAGE
   INPUT_MESSAGE_SOURCE Source;
   PRAWINPUT RawInput;
   ULONGLONG Id;
+  BOOLEAN Wow64Sender;
 } USER_MESSAGE, *PUSER_MESSAGE;
 
 struct _USER_MESSAGE_QUEUE;
@@ -28,6 +29,7 @@ typedef struct _USER_SENT_MESSAGE
   PKEVENT pkCompletionEvent;
   LRESULT lResult;
   DWORD flags;
+  /* The sender may have ended: compare this and, without a CompletionCallback, ptiCallBackSender, but never follow them */
   PTHREADINFO ptiSender;
   PTHREADINFO ptiReceiver;
   SENDASYNCPROC CompletionCallback;
@@ -35,6 +37,7 @@ typedef struct _USER_SENT_MESSAGE
   ULONG_PTR CompletionCallbackContext;
   INT HookMessage;
   BOOL HasPackedLParam;
+  BOOLEAN Wow64Sender;
   SIZE_T OwnedLParamSize;
   KEVENT CompletionEvent;
 } USER_SENT_MESSAGE, *PUSER_SENT_MESSAGE;
@@ -95,6 +98,7 @@ typedef struct _USER_MESSAGE_QUEUE
   BYTE afKeyRecentDown[256 / 8]; // 1 bit per key
   BYTE afKeyState[256 * 2 / 8]; // 2 bits per key
   BYTE afKeyStateSync[256 * 2 / 8];
+  BOOL KeyStateReset; /* The input came back, and older key messages still wait */
 
   /* Showing cursor counter (value>=0 - cursor visible, value<0 - cursor hidden) */
   INT iCursorLevel;
@@ -352,5 +356,7 @@ co_IntWaitMessage( PWND Window,
 
 VOID FASTCALL
 MsqReleaseModifierKeys(PUSER_MESSAGE_QUEUE MessageQueue);
+VOID FASTCALL MsqResetKeyStates(_In_ struct _DESKTOP *Desktop);
+VOID FASTCALL MsqInitKeyStates(_In_ PTHREADINFO pti, _Inout_ PUSER_MESSAGE_QUEUE MessageQueue);
 
 /* EOF */

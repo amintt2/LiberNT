@@ -782,7 +782,11 @@ GpStatus WINGDIPAPI GdipAddPathLine2I(GpPath *path, GDIPCONST GpPoint *points, I
 
     TRACE("(%p, %p, %d)\n", path, points, count);
 
+#ifdef __LIBERNT__
+    if(!points || count <= 0)
+#else
     if(count <= 0)
+#endif
         return InvalidParameter;
 
     pointsF = malloc(sizeof(GpPointF) * count);
@@ -1312,6 +1316,10 @@ GpStatus WINGDIPAPI GdipClosePathFigures(GpPath* path)
         if(path->pathdata.Types[i] == PathPointTypeStart)
             path->pathdata.Types[i-1] |= PathPointTypeCloseSubpath;
     }
+#ifdef __LIBERNT__
+    if(path->pathdata.Count > 0)
+        path->pathdata.Types[path->pathdata.Count - 1] |= PathPointTypeCloseSubpath;
+#endif
 
     path->newfigure = TRUE;
 
@@ -1399,6 +1407,11 @@ GpStatus WINGDIPAPI GdipCreatePath2I(GDIPCONST GpPoint* points,
     INT i;
 
     TRACE("(%p, %p, %d, %d, %p)\n", points, types, count, fill, path);
+
+#ifdef __LIBERNT__
+    if (!points)
+        return InvalidParameter;
+#endif
 
     ptF = malloc(sizeof(GpPointF) * count);
 #ifdef __LIBERNT__
@@ -1583,7 +1596,11 @@ GpStatus WINGDIPAPI GdipGetPathPointsI(GpPath *path, GpPoint* points, INT count)
 
     TRACE("(%p, %p, %d)\n", path, points, count);
 
+#ifdef __LIBERNT__
+    if(!points || count <= 0)
+#else
     if(count <= 0)
+#endif
         return InvalidParameter;
 
     ptf = malloc(sizeof(GpPointF) * count);
@@ -1591,7 +1608,11 @@ GpStatus WINGDIPAPI GdipGetPathPointsI(GpPath *path, GpPoint* points, INT count)
 
     ret = GdipGetPathPoints(path,ptf,count);
     if(ret == Ok)
+#ifdef __LIBERNT__
+        for(i = 0;i < path->pathdata.Count;i++){
+#else
         for(i = 0;i < count;i++){
+#endif
             points[i].X = gdip_round(ptf[i].X);
             points[i].Y = gdip_round(ptf[i].Y);
         };
@@ -1731,6 +1752,11 @@ GpStatus WINGDIPAPI GdipGetPathWorldBoundsI(GpPath* path, GpRect* bounds,
     GpRectF boundsF;
 
     TRACE("(%p, %p, %s, %p)\n", path, bounds, debugstr_matrix(matrix), pen);
+
+#ifdef __LIBERNT__
+    if(!bounds)
+        return InvalidParameter;
+#endif
 
     ret = GdipGetPathWorldBounds(path,&boundsF,matrix,pen);
 
@@ -3072,7 +3098,11 @@ GpStatus WINGDIPAPI GdipClearPathMarkers(GpPath* path)
 
     count = path->pathdata.Count;
 
+#ifdef __LIBERNT__
+    for(i = 0; i < count; i++){
+#else
     for(i = 0; i < count - 1; i++){
+#endif
         path->pathdata.Types[i] &= ~PathPointTypePathMarker;
     }
 

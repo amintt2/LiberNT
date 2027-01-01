@@ -231,6 +231,26 @@ void ThemeDestroyWndData(HWND hWnd)
     ThemeDestroyWndDataInternal(hWnd, TRUE);
 }
 
+static VOID
+ThemeFollowDpi(HWND hWnd, PWND_DATA pwndData)
+{
+    UINT Dpi = GetDpiForWindow(hWnd);
+
+    if (pwndData->ThemeDpi == Dpi)
+        return;
+    pwndData->ThemeDpi = Dpi;
+    if (pwndData->hthemeWindow)
+    {
+        CloseThemeData(pwndData->hthemeWindow);
+        pwndData->hthemeWindow = NULL;
+    }
+    if (pwndData->hthemeScrollbar)
+    {
+        CloseThemeData(pwndData->hthemeScrollbar);
+        pwndData->hthemeScrollbar = NULL;
+    }
+}
+
 HTHEME GetNCCaptionTheme(HWND hWnd, DWORD style)
 {
     PWND_DATA pwndData;
@@ -253,6 +273,8 @@ HTHEME GetNCCaptionTheme(HWND hWnd, DWORD style)
         }
         return NULL;
     }
+
+    ThemeFollowDpi(hWnd, pwndData);
 
     /* If the theme data was not cached, open it now */
     if (!pwndData->hthemeWindow)
@@ -303,6 +325,8 @@ HTHEME GetNCScrollbarTheme(HWND hWnd, DWORD style)
         return NULL;
     }
 
+    ThemeFollowDpi(hWnd, pwndData);
+
     /* If the theme data was not cached, open it now */
     if (!pwndData->hthemeScrollbar)
         pwndData->hthemeScrollbar = Control ? OpenThemeData(hWnd, L"SCROLLBAR")
@@ -331,7 +355,10 @@ static BOOL CALLBACK ThemeCleanupWndContext(HWND hWnd, LPARAM msg)
         EnumChildWindows (hWnd, ThemeCleanupChildWndContext, 0);
         GetWindowThreadProcessId(hWnd, &ProcessId);
         if (ProcessId == GetCurrentProcessId())
+        {
             UXTHEME_ClearNonClientLiquidProperties(hWnd);
+            ThemeDwmForgetFrame(hWnd);
+        }
     }
 
     return TRUE;
@@ -562,6 +589,23 @@ ThemeDwmUpdateThemedFrame(HWND hWnd)
         SetPropW(hWnd, DWM_PROP_THEMED_FRAME, (HANDLE)1);
     else
         RemovePropW(hWnd, DWM_PROP_THEMED_FRAME);
+    ThemeUpdateResizeOnlyFrame(hWnd);
+}
+
+static VOID
+ThemeUpdateFrameColorScheme(HWND hWnd)
+{
+    PWND_DATA pwndData;
+
+    if (GetAncestor(hWnd, GA_PARENT) != GetDesktopWindow() || !UXTHEME_IsAppThemed() ||
+        !(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
+        return;
+    pwndData = ThemeGetWndData(hWnd);
+    if (!pwndData || !pwndData->hthemeWindow)
+        return;
+    CloseThemeData(pwndData->hthemeWindow);
+    pwndData->hthemeWindow = NULL;
+    ThemeCalculateCaptionButtonsPos(hWnd, NULL);
 }
 
 static BOOL CALLBACK
@@ -663,14 +707,20 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
             return TRUE;
         }
         case WM_SETTINGCHANGE:
-            if (lParam && !lstrcmpiW((LPCWSTR)lParam, L"ImmersiveColorSet") &&
-                UserSetLightColorScheme(DwmSettingsReadColorScheme() == DWM_COLOR_SCHEME_LIGHT))
+            if (lParam && !lstrcmpiW((LPCWSTR)lParam, L"ImmersiveColorSet"))
             {
-                EnumWindows(ThemeNotifyProcessColorScheme, 0);
-                if (!IsWindow(hWnd))
+                if (UserSetLightColorScheme(DwmSettingsReadColorScheme() == DWM_COLOR_SCHEME_LIGHT))
                 {
-                    *(LRESULT *)ret = 0;
-                    return TRUE;
+                    EnumWindows(ThemeNotifyProcessColorScheme, 0);
+                    if (!IsWindow(hWnd))
+                    {
+                        *(LRESULT *)ret = 0;
+                        return TRUE;
+                    }
+                }
+                else
+                {
+                    ThemeUpdateFrameColorScheme(hWnd);
                 }
             }
             if (wParam == SPI_SETDESKWALLPAPER && GetAncestor(hWnd, GA_ROOT) == hWnd)
@@ -690,6 +740,10 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
                 ThemeCalculateCaptionButtonsPos(hWnd, NULL);
             break;
         }
+        case WM_DPICHANGED:
+            if (UXTHEME_IsAppThemed() && (GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
+                ThemeCalculateCaptionButtonsPos(hWnd, NULL);
+            break;
         case WM_THEMECHANGED:
         {
             PWND_DATA pwndData = ThemeGetWndData(hWnd);
@@ -728,7 +782,10 @@ ThemePreWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG_PTR 
             if(UXTHEME_IsAppThemed() && (GetThemeAppProperties() & STAP_ALLOW_NONCLIENT))
                 ThemeCalculateCaptionButtonsPos(hWnd, NULL);
             else
+            {
                 UXTHEME_ClearNonClientLiquidProperties(hWnd);
+                ThemeDwmUpdateCaptionButtons(hWnd);
+            }
 
             pwndData->DirtyThemeRegion = TRUE;
             break;
@@ -1179,6 +1236,7 @@ ThemeInitApiHook(UAPIHK State, PUSERAPIHOOK puah)
     UAH_HOOK_MESSAGE(puah->WndProcArray, WM_MENUCHAR);
     UAH_HOOK_MESSAGE(puah->WndProcArray, WM_MDISETMENU);
     UAH_HOOK_MESSAGE(puah->WndProcArray, WM_THEMECHANGED);
+    UAH_HOOK_MESSAGE(puah->WndProcArray, WM_DPICHANGED);
     UAH_HOOK_MESSAGE(puah->WndProcArray, WM_UAHINIT);
 
     puah->DlgProcArray.MsgBitArray = gabDLGPmessages;

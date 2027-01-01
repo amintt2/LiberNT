@@ -2,10 +2,6 @@
 >
 > 翻译说明：本译文由 AI 初译并排版；术语、代码块、链接与锚点已与英文原版核对，中文术语已经人工核对。如有纰漏，请提交 issue 指出；表述以英文版为准。
 
-<p align="center">
-  <img src="../../media/graphics/branding/libernt-banner.png" width="480" alt="LiberNT">
-</p>
-
 > [!IMPORTANT]
 > LiberNT 正在积极开发中。[Releases](https://github.com/LiberNT/LiberNT/releases) 页面上的构建均为用于测试的 Debug 预发布版：请放在虚拟机或备用机上运行，别装到日常使用的电脑上。
 
@@ -40,14 +36,6 @@
     <img src="https://img.shields.io/badge/Sponsor-LiberNT-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor LiberNT">
   </a>
 </p>
-
----
-
-<p align="center">
-  <img width="1000" alt="arm64 上的 LiberNT 桌面" src="../../media/graphics/screenshots/libernt-desktop-arm64.png">
-</p>
-
-<p align="center"><sub>arm64 上的 LiberNT 桌面，运行于 QEMU，构建版本 nt10.0-043-2555</sub></p>
 
 ---
 

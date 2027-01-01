@@ -731,11 +731,15 @@ public:
         PTHIT Kind, Pressed = m_PressKind;
         INT Index, PressedIndex = m_PressIndex;
 
-        if (GetCapture() == m_hWnd)
-            ReleaseCapture();
-        HitTest(pt, &Kind, &Index);
         m_PressKind = PTH_NONE;
         m_PressIndex = -1;
+        if (GetCapture() == m_hWnd)
+        {
+            ReleaseCapture();
+            if (Pressed != PTH_NONE && Applet())
+                Applet()->MouseLeave();
+        }
+        HitTest(pt, &Kind, &Index);
         InvalidateRect(NULL, FALSE);
         if (Pressed == PTH_APPLET && Applet())
             Applet()->LButtonUp(pt);
@@ -773,7 +777,10 @@ public:
             m_PressKind = PTH_NONE;
             m_PressIndex = -1;
             if (Applet())
+            {
+                Applet()->Cancel();
                 Applet()->MouseLeave();
+            }
             InvalidateRect(NULL, FALSE);
         }
         return 0;
@@ -878,7 +885,7 @@ public:
         if (wParam == PT_TIMER_PAGE)
         {
             m_PageElapsed = GetTickCount64() - m_PageT0;
-            if (m_PageElapsed >= SHELL_PLASMA_PAGE_MS)
+            if (m_PageElapsed >= ShellMotion(MotionPageChange).Length)
                 EndPageTransition();
             Redraw();
             return 0;
@@ -891,7 +898,7 @@ public:
         }
         m_SlideValue = ShellPlasmaSlideValue(Elapsed, FALSE);
         ShellPlasmaSlideLayered(m_hWnd, NULL, m_hwndPanel, m_uEdge, m_ptFinal, m_Size, m_SlideLen, m_SlideValue);
-        if (Elapsed >= SHELL_PLASMA_SLIDE_MS)
+        if (Elapsed >= ShellMotion(MotionPanelOpen).Length)
             KillTimer(PT_TIMER_ANIM);
         return 0;
     }
@@ -911,7 +918,7 @@ public:
 
         GetMonitorInfoW(MonitorFromRect(&m_rcAnchor, MONITOR_DEFAULTTONEAREST), &Monitor);
         if (m_hwndPanel)
-            ::GetWindowRect(m_hwndPanel, &rcPanel);
+            ShellTrayShownRect(m_hwndPanel, &rcPanel);
         switch (m_uEdge)
         {
             case ABE_TOP:

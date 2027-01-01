@@ -71,6 +71,10 @@ extern void func_UrlEscapeW(void);
 extern void func_UrlUnescapeA(void);
 extern void func_UrlUnescapeW(void);
 extern void func_StrChrNIW(void);
+extern void func_UrlAndPath(void);
+extern void func_StringsAndColors(void);
+extern void func_RegistryHelpers(void);
+extern void func_SHRegDeleteUS(void);
 const struct test winetest_testlist[] =
 {
     { "AssocQueryKey", func_AssocQueryKey },
@@ -142,5 +146,9 @@ const struct test winetest_testlist[] =
     { "UrlEscapeW", func_UrlEscapeW },
     { "UrlUnescapeA", func_UrlUnescapeA },
     { "UrlUnescapeW", func_UrlUnescapeW },
+    { "UrlAndPath", func_UrlAndPath },
+    { "StringsAndColors", func_StringsAndColors },
+    { "RegistryHelpers", func_RegistryHelpers },
+    { "SHRegDeleteUS", func_SHRegDeleteUS },
     { 0, 0 }
 };

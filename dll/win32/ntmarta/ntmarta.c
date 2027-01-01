@@ -108,7 +108,7 @@ AccpGetAceAccessMode(IN PACE_HEADER AceHeader)
     return Mode;
 }
 
-static UINT
+UINT
 AccpGetAceStructureSize(IN PACE_HEADER AceHeader)
 {
     UINT Size = 0;
@@ -2869,28 +2869,6 @@ Cleanup:
     SetLastError(LastErr);
 
     return Ret;
-}
-
-
-/**********************************************************************
- * AccGetInheritanceSource				EXPORTED
- *
- * @unimplemented
- */
-DWORD WINAPI
-AccGetInheritanceSource(LPWSTR pObjectName,
-                        SE_OBJECT_TYPE ObjectType,
-                        SECURITY_INFORMATION SecurityInfo,
-                        BOOL Container,
-                        GUID** pObjectClassGuids,
-                        DWORD GuidCount,
-                        PACL pAcl,
-                        PFN_OBJECT_MGR_FUNCTS pfnArray,
-                        PGENERIC_MAPPING pGenericMapping,
-                        PINHERITED_FROMW pInheritArray)
-{
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 

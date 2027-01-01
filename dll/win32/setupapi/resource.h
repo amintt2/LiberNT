@@ -15,6 +15,16 @@
 #define IDS_QUERY_REBOOT_CAPTION    2000
 #define IDS_INF_FILE                2001
 
+#define IDS_COPY_ERROR              2032
+#define IDS_DELETE_ERROR            2033
+#define IDS_RENAME_ERROR            2034
+#define IDS_BACKUP_ERROR            2035
+#define IDS_COPY_ERROR_TEXT         2036
+#define IDS_DELETE_ERROR_TEXT       2037
+#define IDS_RENAME_ERROR_TEXT       2038
+#define IDS_BACKUP_ERROR_TEXT       2039
+#define IDS_SKIP_WARNING            2040
+
 #define COPYFILEDLGORD              3000
 #define SOURCESTRORD                3001
 #define DESTSTRORD                  3002

@@ -22,6 +22,47 @@
        &RectBounds,                              \
        ROP2_TO_MIX(pdcattr->jROP2));
 
+/* The edges in order, or FALSE if they or the size of the box do not fit */
+static
+BOOL
+IntGetArcBounds(
+    _In_ DC *dc,
+    _In_ BOOL IncludeEdge,
+    _Inout_ RECTL *Bounds)
+{
+    LONG64 Left = (LONG64)min(Bounds->left, Bounds->right) + dc->ptlDCOrig.x;
+    LONG64 Right = (LONG64)max(Bounds->left, Bounds->right) + dc->ptlDCOrig.x + IncludeEdge;
+    LONG64 Top = (LONG64)min(Bounds->top, Bounds->bottom) + dc->ptlDCOrig.y;
+    LONG64 Bottom = (LONG64)max(Bounds->top, Bounds->bottom) + dc->ptlDCOrig.y + IncludeEdge;
+
+    if (Left < (LONG)MINLONG || Right > MAXLONG || Top < (LONG)MINLONG || Bottom > MAXLONG ||
+        Right - Left > MAXLONG || Bottom - Top > MAXLONG)
+    {
+        return FALSE;
+    }
+
+    Bounds->left = (LONG)Left;
+    Bounds->top = (LONG)Top;
+    Bounds->right = (LONG)Right;
+    Bounds->bottom = (LONG)Bottom;
+    return TRUE;
+}
+
+static
+BOOL
+IntMovePoint(
+    _In_ DC *dc,
+    _Inout_ LONG *X,
+    _Inout_ LONG *Y)
+{
+    LONG64 NewX = (LONG64)*X + dc->ptlDCOrig.x;
+    LONG64 NewY = (LONG64)*Y + dc->ptlDCOrig.y;
+
+    *X = (LONG)NewX;
+    *Y = (LONG)NewY;
+    return *X == NewX && *Y == NewY;
+}
+
 static
 BOOL
 FASTCALL
@@ -42,7 +83,7 @@ IntArc( DC *dc,
     SURFACE *psurf;
     BOOL ret = TRUE;
     LONG PenWidth, PenOrigWidth;
-    double AngleStart, AngleEnd;
+    POINTL Start, End;
     LONG CenterX, CenterY;
 
     if (Right < Left)
@@ -60,7 +101,7 @@ IntArc( DC *dc,
     // FIXME: this needs to be verified
     if ((arctype == GdiTypeChord ) || (arctype == GdiTypePie))
     {
-        if ((Right - Left == 1) || (Bottom - Top == 1))
+        if (((LONG64)Right - Left == 1) || ((LONG64)Bottom - Top == 1))
            return TRUE;
     }
 
@@ -80,8 +121,11 @@ IntArc( DC *dc,
 
     if (pbrPen->ulPenStyle == PS_INSIDEFRAME)
     {
-       if (2*PenWidth > (Right - Left)) PenWidth = (Right -Left + 1)/2;
-       if (2*PenWidth > (Bottom - Top)) PenWidth = (Bottom -Top + 1)/2;
+       LONG64 Width = (LONG64)Right - Left;
+       LONG64 Height = (LONG64)Bottom - Top;
+
+       if (2 * (LONG64)PenWidth > Width) PenWidth = (LONG)((Width + 1) / 2);
+       if (2 * (LONG64)PenWidth > Height) PenWidth = (LONG)((Height + 1) / 2);
        Left   += PenWidth / 2;
        Right  -= (PenWidth - 1) / 2;
        Top    += PenWidth / 2;
@@ -101,18 +145,17 @@ IntArc( DC *dc,
     RectSEpts.right  = XRadialEnd;
     RectSEpts.bottom = YRadialEnd;
 
-    IntLPtoDP(dc, (LPPOINT)&RectBounds, 2);
-    IntLPtoDP(dc, (LPPOINT)&RectSEpts, 2);
-
-    RectBounds.left   += dc->ptlDCOrig.x;
-    RectBounds.right  += dc->ptlDCOrig.x;
-    RectBounds.top    += dc->ptlDCOrig.y;
-    RectBounds.bottom += dc->ptlDCOrig.y;
-
-    RectSEpts.left    += dc->ptlDCOrig.x;
-    RectSEpts.top     += dc->ptlDCOrig.y;
-    RectSEpts.right   += dc->ptlDCOrig.x;
-    RectSEpts.bottom  += dc->ptlDCOrig.y;
+    /* The transform may have flipped the rect. In advanced mode it includes the right/bottom edge. */
+    if (!IntLPtoDP(dc, (PPOINTL)&RectBounds, 2) || !IntLPtoDP(dc, (PPOINTL)&RectSEpts, 2) ||
+        !IntGetArcBounds(dc, pdcattr->iGraphicsMode == GM_ADVANCED, &RectBounds) ||
+        !IntMovePoint(dc, &RectSEpts.left, &RectSEpts.top) ||
+        !IntMovePoint(dc, &RectSEpts.right, &RectSEpts.bottom))
+    {
+        pbrPen->lWidth = PenOrigWidth;
+        PEN_ShareUnlockPen(pbrPen);
+        EngSetLastError(ERROR_ARITHMETIC_OVERFLOW);
+        return FALSE;
+    }
 
     DPRINT("1: StartX: %d, StartY: %d, EndX: %d, EndY: %d\n",
                RectSEpts.left,RectSEpts.top,RectSEpts.right,RectSEpts.bottom);
@@ -120,20 +163,12 @@ IntArc( DC *dc,
     DPRINT("1: Left: %d, Top: %d, Right: %d, Bottom: %d\n",
                RectBounds.left,RectBounds.top,RectBounds.right,RectBounds.bottom);
 
-    /* The transform may have flipped the rect */
-    RECTL_vMakeWellOrdered(&RectBounds);
-
-    if (pdcattr->iGraphicsMode == GM_ADVANCED)
-    {
-        /* In advanced mode the bounding box includes the right/bottom edge */
-        RectBounds.right++;
-        RectBounds.bottom++;
-    }
-
-    CenterX = (RectBounds.right + RectBounds.left) / 2;
-    CenterY = (RectBounds.bottom + RectBounds.top) / 2;
-    AngleEnd   = atan2((RectSEpts.bottom - CenterY), RectSEpts.right - CenterX)*(360.0/(M_PI*2));
-    AngleStart = atan2((RectSEpts.top - CenterY), RectSEpts.left - CenterX)*(360.0/(M_PI*2));
+    CenterX = RectBounds.left + (RectBounds.right - RectBounds.left) / 2;
+    CenterY = RectBounds.top + (RectBounds.bottom - RectBounds.top) / 2;
+    Start.x = RectSEpts.left;
+    Start.y = RectSEpts.top;
+    End.x = RectSEpts.right;
+    End.y = RectSEpts.bottom;
 
     /* Arcs sweep counterclockwise in logical space; a flipping transform
        inverts the sweep direction in device space */
@@ -144,16 +179,10 @@ IntArc( DC *dc,
         XFORMOBJ_iGetXform(&xo, &xform);
         if ((xform.eM11 * xform.eM22 - xform.eM12 * xform.eM21) < 0)
         {
-            double AngleTmp = AngleStart;
-            AngleStart = AngleEnd;
-            AngleEnd = AngleTmp;
+            POINTL Swap = Start;
+            Start = End;
+            End = Swap;
         }
-    }
-
-    /* Edge Case: Check if the start segments overlaps(is equal) the end segment */
-    if (AngleEnd == AngleStart)
-    {
-        AngleStart = AngleEnd + 360.0; // Arc(), ArcTo(), Pie() and Chord() are counterclockwise APIs.
     }
 
     if ((arctype == GdiTypePie) || (arctype == GdiTypeChord))
@@ -161,10 +190,10 @@ IntArc( DC *dc,
         ret = IntFillArc( dc,
               RectBounds.left,
               RectBounds.top,
-              abs(RectBounds.right-RectBounds.left), // Width
-              abs(RectBounds.bottom-RectBounds.top), // Height
-              AngleStart,
-              AngleEnd,
+              RectBounds.right - RectBounds.left, // Width
+              RectBounds.bottom - RectBounds.top, // Height
+              &Start,
+              &End,
               arctype);
     }
 
@@ -173,11 +202,10 @@ IntArc( DC *dc,
         ret = IntDrawArc( dc,
                   RectBounds.left,
                   RectBounds.top,
-                  abs(RectBounds.right-RectBounds.left), // Width
-                  abs(RectBounds.bottom-RectBounds.top), // Height
-                  AngleStart,
-                  AngleEnd,
-                  arctype,
+                  RectBounds.right - RectBounds.left, // Width
+                  RectBounds.bottom - RectBounds.top, // Height
+                  &Start,
+                  &End,
                   pbrPen);
     }
 
@@ -185,6 +213,7 @@ IntArc( DC *dc,
     if (NULL == psurf)
     {
         DPRINT1("Arc Fail 2\n");
+        pbrPen->lWidth = PenOrigWidth;
         PEN_ShareUnlockPen(pbrPen);
         EngSetLastError(ERROR_INTERNAL_ERROR);
         return FALSE;

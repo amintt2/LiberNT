@@ -2,11 +2,14 @@
 spec2def(shell32_apitest.exe shell32_apitest.spec)
 
 list(APPEND SOURCE
+    AppsFolder.cpp
     WindowPropertyStore.cpp
     AddCommas.cpp
     AssocCreateElement.cpp
     AssocCreateForClasses.cpp
     DefaultProperties.cpp
+    DeleteJunction.cpp
+    MoveJunction.cpp
     ILLoadFromStreamEx.cpp
     ItemPropertyStores.cpp
     KnownFolderThreading.cpp
@@ -17,6 +20,7 @@ list(APPEND SOURCE
     SHAssocEnumHandlers.cpp
     SHGetDriveMedia.cpp
     DriveBackupAvailability.cpp
+    StockIconInfo.c
     StockIconResources.c
     CFSFolder.cpp
     CheckEscapes.cpp
@@ -42,6 +46,9 @@ list(APPEND SOURCE
     FindExecutable.cpp
     FolderItemsEnum.c
     FolderReuseObserver.c
+    FolderCustomSettings.cpp
+    StgMakeUniqueName.cpp
+    ShellMiscFunctions.cpp
     GetDisplayNameOf.cpp
     GUIDFromString.cpp
     DesktopIconPlaces.cpp
@@ -49,6 +56,8 @@ list(APPEND SOURCE
     ImageAssociations.cpp
     LockServer.cpp
     Int64ToString.cpp
+    FolderMenuSwitches.cpp
+    HomeRecentFiles.cpp
     FolderViewClosing.cpp
     FolderViewDuplicateItems.cpp
     FolderViewEmptyMessage.cpp
@@ -105,6 +114,7 @@ list(APPEND SOURCE
     ShellExecuteLink.cpp
     ShellApplicationScript.cpp
     ShellExtensionNames.cpp
+    ShellExecuteLongName.cpp
     ShellExecuteUrlExe.cpp
     #ShellExecuteW.cpp # Broke on Windows
     ShellHook.cpp

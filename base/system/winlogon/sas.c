@@ -1051,10 +1051,10 @@ cleanup:
     }
     else // if (ret)
     {
-        SwitchDesktop(Session->ApplicationDesktop);
+        ReturnToUser(Session);
         RemoveStatusMessage(Session);
-        Session->LogonState = STATE_LOGGED_ON;
         SetSessionLogon(Session->UserToken);
+        StartAutoLock(Session);
     }
     return ret;
 }
@@ -1349,6 +1349,7 @@ HandleLogoff(
     PSECURITY_ATTRIBUTES psa;
     HANDLE hThread;
     NTSTATUS Status;
+    BOOL Locked;
 
     StopDesktopCompositorWatch(Session);
     Status = CreateLogoffSecurityAttributes(&psa);
@@ -1371,14 +1372,18 @@ HandleLogoff(
         return Status;
     }
 
-    /* Invoke Logoff notifications on the application desktop */
-    SwitchDesktop(Session->ApplicationDesktop);
-    DisplayStatusMessage(Session, Session->ApplicationDesktop, IDS_LOGGINGOFF);
+    /* Invoke Logoff notifications on the application desktop, which stays hidden when the PC is locked */
+    Locked = Session->LogonState == STATE_LOCKED || Session->LogonState == STATE_LOCKED_SAS;
+    if (Locked)
+        ShowWinlogonDesktop(Session);
+    else
+        ShowSignOutDesktop(Session);
+    DisplayStatusMessage(Session, Locked ? Session->WinlogonDesktop : Session->ApplicationDesktop, IDS_LOGGINGOFF);
     CallNotificationDlls(Session, LogoffHandler);
     RemoveStatusMessage(Session);
 
     /* The remaining Logoff steps run on the Winlogon desktop */
-    SwitchDesktop(Session->WinlogonDesktop);
+    ShowWinlogonDesktop(Session);
 
     PlayLogoffShutdownSound(Session, WLX_SHUTTINGDOWN(wlxAction));
 
@@ -1468,6 +1473,11 @@ VOID
 UninitializeSAS(
     IN OUT PWLSESSION Session)
 {
+    if (Session->LidNotification)
+    {
+        UnregisterPowerSettingNotification(Session->LidNotification);
+        Session->LidNotification = NULL;
+    }
     if (Session->SASWindow)
     {
         DestroyWindow(Session->SASWindow);
@@ -1647,7 +1657,7 @@ DoGenericAction(
             }
             else if (Session->LogonState == STATE_LOGGED_ON_SAS)
             {
-                Session->LogonState = STATE_LOGGED_ON;
+                ReturnToUser(Session);
             }
             else if (Session->LogonState == STATE_LOCKED_SAS)
             {
@@ -1662,8 +1672,7 @@ DoGenericAction(
                 if (Session->Gina.Functions.WlxIsLockOk(Session->Gina.Context))
                 {
                     Session->LogonState = STATE_LOCKED;
-                    SwitchDesktop(Session->WinlogonDesktop);
-                    ReplyMessage(TRUE);
+                    ReplyMessage(ShowWinlogonDesktop(Session));
                     /* We may be on the Logged-On SAS dialog, in which case
                      * we need to close it if the lock action came via Win-L */
                     CloseAllDialogWindows();
@@ -1702,7 +1711,7 @@ DoGenericAction(
                 {
                     RemoveStatusMessage(Session);
                     if (Session->LogonState == STATE_INIT)
-                        SwitchDesktop(Session->ApplicationDesktop);
+                        ReturnToSetup(Session);
                     else
                     {
                         Session->LogonState = STATE_LOGGED_OFF;
@@ -1739,10 +1748,14 @@ DoGenericAction(
             if ((Session->LogonState == STATE_LOCKED) ||
                 (Session->LogonState == STATE_LOCKED_SAS))
             {
-                SwitchDesktop(Session->ApplicationDesktop);
+                if (!ReturnToUser(Session))
+                {
+                    RemoveStatusMessage(Session);
+                    break;
+                }
                 CallNotificationDlls(Session, UnlockHandler);
                 RemoveStatusMessage(Session);
-                Session->LogonState = STATE_LOGGED_ON;
+                StartAutoLock(Session);
                 HandleConsoleSignIn(Session);
             }
             break;
@@ -1760,6 +1773,7 @@ DispatchSAS(
     DWORD wlxAction = WLX_SAS_ACTION_NONE;
     PSID LogonSid = NULL; /* FIXME */
     BOOL bSecure = TRUE;
+    DWORD AutoLockDelay, SaverStart;
 
     switch (dwSasType)
     {
@@ -1773,12 +1787,12 @@ DispatchSAS(
                         if (Session->LiveSas)
                             return;
                         Session->LiveSas = TRUE;
-                        SwitchDesktop(Session->WinlogonDesktop);
+                        ShowWinlogonDesktop(Session);
                         wlxAction = (DWORD)Session->Gina.Functions.WlxLoggedOnSAS(Session->Gina.Context, dwSasType, NULL);
                         Session->LiveSas = FALSE;
                         if (!WLX_SHUTTINGDOWN(wlxAction))
                         {
-                            SwitchDesktop(Session->ApplicationDesktop);
+                            ReturnToSetup(Session);
                             if (wlxAction != WLX_SAS_ACTION_TASKLIST)
                                 wlxAction = WLX_SAS_ACTION_NONE;
                         }
@@ -1813,8 +1827,11 @@ DispatchSAS(
 
                 case STATE_LOGGED_ON:
                     Session->LogonState = STATE_LOGGED_ON_SAS;
-                    SwitchDesktop(Session->WinlogonDesktop);
+                    ShowWinlogonDesktop(Session);
                     wlxAction = (DWORD)Session->Gina.Functions.WlxLoggedOnSAS(Session->Gina.Context, dwSasType, NULL);
+                    /* A lock that came while the screen was open decides, not the answer of the closed screen */
+                    if (Session->LogonState != STATE_LOGGED_ON_SAS)
+                        return;
                     if ((wlxAction == WLX_SAS_ACTION_NONE) ||
                         (wlxAction == WLX_SAS_ACTION_TASKLIST))
                     {
@@ -1830,8 +1847,7 @@ DispatchSAS(
                          * to start it while being on the Logged-On SAS dialog
                          * and wanting to stay there.
                          */
-                        SwitchDesktop(Session->ApplicationDesktop);
-                        Session->LogonState = STATE_LOGGED_ON;
+                        ReturnToUser(Session);
                     }
                     break;
 
@@ -1842,6 +1858,8 @@ DispatchSAS(
                 case STATE_LOCKED:
                     Session->LogonState = STATE_LOCKED_SAS;
 
+                    if (Session->DesktopPending)
+                        ShowWinlogonDesktop(Session);
                     CloseAllDialogWindows();
 
                     wlxAction = (DWORD)Session->Gina.Functions.WlxWkstaLockedSAS(Session->Gina.Context, dwSasType);
@@ -1888,8 +1906,11 @@ DispatchSAS(
             }
             else
             {
+                AutoLockDelay = GetAutoLockDelay(Session);
+                SaverStart = GetTickCount();
                 StartScreenSaver(Session);
-                if (bSecure)
+                if (bSecure || Session->LockAfterScreenSaver ||
+                    (AutoLockDelay != INFINITE && GetTickCount() - SaverStart >= AutoLockDelay))
                 {
                     wlxAction = WLX_SAS_ACTION_LOCK_WKSTA;
 //                    DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
@@ -1909,8 +1930,7 @@ DispatchSAS(
 
     if (Session->LogonState == STATE_LOGGED_ON_SAS)
     {
-        SwitchDesktop(Session->ApplicationDesktop);
-        Session->LogonState = STATE_LOGGED_ON;
+        ReturnToUser(Session);
     }
     else if (Session->LogonState == STATE_LOCKED_SAS)
     {
@@ -2070,8 +2090,19 @@ SASWindowProc(
             }
             return TRUE;
         }
+        case WM_POWERBROADCAST:
+        {
+            if (wParam == PBT_POWERSETTINGCHANGE && lParam)
+                HandleLidChange(Session, (const POWERBROADCAST_SETTING *)lParam);
+            return TRUE;
+        }
         case WLX_WM_REMOTE_CONSOLE:
         {
+            if (Session->ScreenSaverRuns)
+            {
+                EndScreenSaver(Session, FALSE);
+                return ERROR_RETRY;
+            }
             return HandleRemoteConsoleMessage(Session, (struct _REMOTE_CONSOLE_MESSAGE *)lParam);
         }
         case WLX_WM_REMOTE_END:
@@ -2124,8 +2155,12 @@ SASWindowProc(
 #endif
                 case LN_LOCK_WORKSTATION:
                 {
-                    DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
-                    break;
+                    /* A sleep does not start while the desktop of a locked user is still shown */
+                    if (Session->ScreenSaverRuns)
+                        EndScreenSaver(Session, TRUE);
+                    else
+                        DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
+                    return !Session->DesktopPending || ShowWinlogonDesktop(Session);
                 }
                 case LN_LOGOFF:
                 {
@@ -2234,6 +2269,15 @@ SASWindowProc(
                     RestartDesktopCompositor(Session);
                 }
             }
+            else if (wParam == WL_TIMER_AUTO_LOCK)
+            {
+                CheckAutoLock(Session);
+            }
+            else if (wParam == WL_TIMER_DESKTOP)
+            {
+                if (Session->DesktopPending)
+                    ShowWinlogonDesktop(Session);
+            }
             break;
         }
         case WL_WM_DWM_STARTED:
@@ -2251,12 +2295,18 @@ SASWindowProc(
             DispatchSAS(Session, (DWORD)wParam);
             return TRUE;
         }
+        case WL_WM_SETUP_DESKTOP:
+        {
+            if (Session->LogonState != STATE_INIT)
+                return FALSE;
+            return wParam ? ShowUserDesktop(Session) : ShowWinlogonDesktop(Session);
+        }
         case WL_WM_SETUP_DONE:
         {
             RegisterHotKeys(Session, hwndDlg);
             if (!StartRemoteConsole(Session))
                 TRACE("WL: No remote console for this session\n");
-            SwitchDesktop(Session->WinlogonDesktop);
+            ShowWinlogonDesktop(Session);
             PostMessageW(hwndDlg, WLX_WM_SAS, WLX_SAS_TYPE_CTRL_ALT_DEL, 0);
             return TRUE;
         }
@@ -2272,7 +2322,7 @@ InitializeSAS(
     WNDCLASSEXW swc;
     BOOL ret = FALSE;
 
-    if (!SwitchDesktop(Session->WinlogonDesktop))
+    if (!ShowWinlogonDesktop(Session))
     {
         ERR("WL: Failed to switch to winlogon desktop\n");
         goto cleanup;
@@ -2317,6 +2367,8 @@ InitializeSAS(
         ERR("WL: Failed to register SAS window\n");
         goto cleanup;
     }
+
+    WatchLid(Session);
 
     if (!SetDefaultLanguage(NULL))
         return FALSE;

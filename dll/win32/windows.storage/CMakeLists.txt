@@ -26,7 +26,7 @@ add_dependencies(windows_storage windows_storage_private_idl)
 set_module_type(windows_storage win32dll)
 target_compile_definitions(windows_storage PRIVATE __WINESRC__)
 target_link_libraries(windows_storage shell32_shared cpprt atl_classes uuid wine wine_dll_canunload oldnames)
-add_delay_importlibs(windows_storage shell32 shdocvw comctl32 comdlg32 mpr netapi32 propsys userenv version explorerframe urlmon)
+add_delay_importlibs(windows_storage shell32 shdocvw comctl32 comdlg32 mpr netapi32 propsys userenv version explorerframe urlmon msi)
 add_importlibs(windows_storage shlwapi shcore gdi32 ole32 oleaut32 user32 advapi32 combase msvcrt kernel32 ntdll)
 add_cd_file(TARGET windows_storage DESTINATION libernt/system32 FOR all)
 set_wine_module_FIXME(windows_storage)
@@ -53,6 +53,7 @@ list(APPEND SHELL_SOURCE
     CShellItem.cpp
     CShellLink.cpp
     CStructuredQuery.cpp
+    folders/CAppsFolder.cpp
     folders/CDesktopFolder.cpp
     folders/CDrivesFolder.cpp
     folders/CFSFolder.cpp
@@ -61,6 +62,8 @@ list(APPEND SHELL_SOURCE
     folders/CQuickAccessFolder.cpp
     folders/CSearchFolder.cpp
     folders/CUsersFilesFolder.cpp
+    folders/AppsDrop.cpp
+    folders/InstalledApps.cpp
     folders/virtualdrive.cpp
     shellmodule.cpp)
 

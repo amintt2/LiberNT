@@ -106,6 +106,7 @@ list(APPEND SOURCE
     wine/res.c
     wine/sync.c
     client/file/backup.c
+    client/file/commport.c
     client/file/completion.c
     client/file/control.c
     client/file/copying.c
@@ -119,6 +120,7 @@ list(APPEND SOURCE
     client/file/fileid.c
     client/file/filenames.c
     client/file/hfile.c
+    client/file/infobyname.c
     client/file/links.c
     client/file/messageslot.c
     client/file/metadata.c
@@ -199,7 +201,7 @@ set_module_type(kernel32 win32dll ENTRYPOINT DllMain 12)
 # The MSVC build does not link with the subsystem of win32dll
 set_subsystem(kernel32 console)
 
-target_link_libraries(kernel32 psapi_static kernel32_shared wine chkstk symz ${PSEH_LIB})
+target_link_libraries(kernel32 pendingrename psapi_static kernel32_shared wine chkstk symz ${PSEH_LIB})
 add_importlibs(kernel32 kernelbase ntdll)
 add_pch(kernel32 k32.h SOURCE)
 if(CLANG_NATIVE_SEH AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND NOT USE_DUMMY_PSEH)

@@ -79,25 +79,25 @@
 @ stdcall NCryptImportKey(long long wstr ptr ptr ptr long long)
 @ stdcall NCryptIsAlgSupported(long wstr long)
 @ stdcall NCryptIsKeyHandle(long)
-@ stub NCryptKeyDerivation
-@ stub NCryptNotifyChangeKey
+@ stdcall NCryptKeyDerivation(long ptr ptr long ptr long)
+@ stdcall NCryptNotifyChangeKey(long ptr long)
 @ stdcall NCryptOpenKey(long ptr wstr long long)
 @ stub NCryptOpenKeyProtector
 @ stdcall NCryptOpenStorageProvider(ptr wstr long)
 @ stub NCryptProtectKey
 @ stdcall NCryptProtectSecret(ptr long ptr long ptr ptr ptr ptr)
-@ stub NCryptQueryProtectionDescriptorName
-@ stub NCryptRegisterProtectionDescriptorName
+@ stdcall NCryptQueryProtectionDescriptorName(wstr ptr ptr long)
+@ stdcall NCryptRegisterProtectionDescriptorName(wstr wstr long)
 @ stdcall NCryptSecretAgreement(ptr ptr ptr long)
 @ stub NCryptSetAuditingInterface
 @ stdcall NCryptSetProperty(ptr wstr ptr long long)
 @ stdcall NCryptSignHash(long ptr ptr long ptr long ptr long)
-@ stub NCryptStreamClose
-@ stub NCryptStreamOpenToProtect
-@ stub NCryptStreamOpenToUnprotect
-@ stub NCryptStreamOpenToUnprotectEx
-@ stub NCryptStreamUpdate
-@ stub NCryptTranslateHandle
+@ stdcall NCryptStreamClose(ptr)
+@ stdcall NCryptStreamOpenToProtect(ptr long ptr ptr ptr)
+@ stdcall NCryptStreamOpenToUnprotect(ptr long ptr ptr)
+@ stdcall NCryptStreamOpenToUnprotectEx(ptr long ptr ptr)
+@ stdcall NCryptStreamUpdate(ptr ptr ptr long)
+@ stdcall NCryptTranslateHandle(ptr ptr ptr ptr long long)
 @ stub NCryptUnprotectKey
 @ stdcall NCryptUnprotectSecret(ptr long ptr long ptr ptr ptr ptr)
 @ stdcall NCryptVerifyClaim(ptr ptr long ptr ptr long ptr long)

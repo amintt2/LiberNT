@@ -38,7 +38,22 @@ HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
 
     if (IsEqualGUID(clsid, &CLSID_MFWAVESinkClassFactory))
         return IClassFactory_QueryInterface(wave_sink_class_factory, riid, out);
+    if (IsEqualGUID(clsid, &CLSID_MFAVISinkClassFactory))
+        return IClassFactory_QueryInterface(avi_sink_class_factory, riid, out);
 
     FIXME("Unknown clsid %s.\n", debugstr_guid(clsid));
     return CLASS_E_CLASSNOTAVAILABLE;
+}
+
+/***********************************************************************
+ *              MFCreateAVIMediaSink (mfsrcsnk.@)
+ */
+HRESULT WINAPI MFCreateAVIMediaSink(IMFByteStream *stream, IMFMediaType *video_type, IMFMediaType *audio_type,
+        IMFMediaSink **sink)
+{
+    TRACE("%p, %p, %p, %p.\n", stream, video_type, audio_type, sink);
+
+    if (!stream || !video_type || !sink)
+        return E_POINTER;
+    return avi_sink_create(stream, video_type, audio_type, sink);
 }

@@ -1780,7 +1780,6 @@ IntBeginPaint(PWND Window, PPAINTSTRUCT Ps)
    }
 
    Ps->fErase = !!(Window->state & WNDS_ERASEBACKGROUND);
-   Window->state &= ~WNDS_ERASEBACKGROUND;
 
    IntSendChildNCPaint(Window);
 
@@ -2879,6 +2878,11 @@ NtUserPrintWindow(
         if (nFlags & ~(PW_CLIENTONLY | PW_RENDERFULLCONTENT))
         {
             EngSetLastError(ERROR_INVALID_PARAMETER);
+        }
+        /* The lock screen and the windows of other desktops are not for this program */
+        else if (Window->head.rpdesk != ((PTHREADINFO)PsGetCurrentThreadWin32Thread())->rpdesk)
+        {
+            EngSetLastError(ERROR_ACCESS_DENIED);
         }
         else
         {

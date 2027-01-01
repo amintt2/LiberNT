@@ -24,9 +24,11 @@
 #include <libernt/dwmframe.h>
 #include <libernt/lntspi.h>
 #include <libernt/colorscheme.h>
+#include <libernt/motion.h>
 #include <dwmapi.h>
 #include <libernt/shelltoast.h>
 #include <libernt/mediasession.h>
+#include <libernt/version.h>
 
 #include "fixture.h"
 #include "events.h"
@@ -1181,7 +1183,7 @@ TestKickoff(HWND Tray)
 
     AllowSetForegroundWindow(ASFW_ANY);
     SendMessageW(Tray, WM_USER + 260, 0, 0);
-    ok(FindWindowW(L"StartMenu2", NULL) == NULL || !IsWindowVisible(FindWindowW(L"StartMenu2", NULL)),
+    ok(!IsWindowVisible(FindWindowW(L"StartMenu2", NULL)) && !IsWindowVisible(FindWindowW(L"StartMenuPanel", NULL)),
        "A global theme whose layout has Kickoff opened the default Start menu\n");
     Menu = FindWindowW(L"PlasmaKickoff", NULL);
     ok(Menu && IsWindowVisible(Menu), "Under a Plasma style the Start button did not open the Kickoff launcher\n");
@@ -1282,7 +1284,7 @@ TestKickoff(HWND Tray)
     SetGlobalThemeValue(L"org.lnttest.plain");
     AllowSetForegroundWindow(ASFW_ANY);
     SendMessageW(Tray, WM_USER + 260, 0, 0);
-    Edit = FindWindowW(L"StartMenu2", NULL);
+    Edit = FindWindowW(L"StartMenuPanel", NULL);
     ok(Edit && IsWindowVisible(Edit), "A global theme without a layout did not open the default Start menu\n");
     ok(!IsWindowVisible(Menu), "A global theme without a layout opened the Kickoff launcher\n");
     if (Edit)
@@ -1737,6 +1739,13 @@ ClickClient(HWND Window, INT X, INT Y)
     SendMessageW(Window, WM_LBUTTONUP, 0, MAKELPARAM(X, Y));
 }
 
+static VOID
+SendClick(HWND Window, INT X, INT Y)
+{
+    SendMessageW(Window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(X, Y));
+    SendMessageW(Window, WM_LBUTTONUP, 0, MAKELPARAM(X, Y));
+}
+
 static UINT g_MediaCommands[8];
 static UINT g_cMediaCommands;
 static UINT g_MediaRequestMessage;
@@ -1907,6 +1916,127 @@ TestPlasmaMedia(HWND Popup, INT DL, INT DT, INT RowH, INT DB, INT GridTop, INT C
     SendMessageW(Popup, WM_LBUTTONUP, 0, MAKELPARAM(DL + Tool / 2, DT + RowH / 2));
 }
 
+static INT
+WaitForPowerMode(HMODULE PowrProf, INT Mode)
+{
+    for (UINT i = 0; i < 100 && CurrentPowerMode(PowrProf) != Mode; i++)
+        Sleep(20);
+    return CurrentPowerMode(PowrProf);
+}
+
+static BOOL
+HasCapture(HWND Window)
+{
+    GUITHREADINFO Info = { sizeof(Info) };
+
+    return GetGUIThreadInfo(GetWindowThreadProcessId(Window, NULL), &Info) && Info.hwndCapture == Window;
+}
+
+static ULONG HashBytes(ULONG Hash, const void *Data, SIZE_T Size);
+
+static ULONG
+PowerSliderPicture(HWND Popup, INT Left, INT Right, INT Y, INT Half)
+{
+    HBITMAP Bitmap = NULL;
+    ULONG *Bits, Hash = 2166136261u;
+    RECT Rect;
+
+    SendMessageW(Popup, WM_MOUSELEAVE, 0, 0);
+    RedrawWindow(Popup, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+    GetClientRect(Popup, &Rect);
+    Bits = PrintLauncher(Popup, &Rect, &Bitmap);
+    ok(Bits != NULL, "The power profile slider could not be captured\n");
+    for (INT Row = Y - Half; Bits && Row < Y + Half; Row++)
+        Hash = HashBytes(Hash, &Bits[Row * Rect.right + Left], (Right - Left) * sizeof(ULONG));
+    if (Bitmap)
+        DeleteObject(Bitmap);
+    return Hash;
+}
+
+static VOID
+TestPowerSliderCancel(HWND Popup, HMODULE PowrProf, INT Left, INT Right, INT Y, INT Half)
+{
+    static const GUID Performance = { 0xDED574B5, 0x45A0, 0x4F42, { 0x87, 0x37, 0x46, 0x34, 0x5C, 0x09, 0xC2, 0x38 } };
+    DWORD(WINAPI *pSetOverlay)(GUID) = (PVOID)GetProcAddress(PowrProf, "PowerSetActiveOverlayScheme");
+    ULONG Low, High, Now;
+
+    SendClick(Popup, Right, Y);
+    High = PowerSliderPicture(Popup, Left, Right, Y, Half);
+    SendClick(Popup, Left, Y);
+    Low = PowerSliderPicture(Popup, Left, Right, Y, Half);
+    ok(Low != High, "The power profile slider looks the same at both ends\n");
+
+    SendMessageW(Popup, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(Left, Y));
+    SendMessageW(Popup, WM_CANCELMODE, 0, 0);
+    Now = PowerSliderPicture(Popup, Left, Right, Y, Half);
+    ok(Now == Low, "The power profile slider still looks pressed after the press was cancelled\n");
+    ok(pSetOverlay && pSetOverlay(Performance) == ERROR_SUCCESS, "The power mode could not be changed from outside\n");
+    SendMessageW(Popup, WM_POWERBROADCAST, PBT_APMPOWERSTATUSCHANGE, 0);
+    for (UINT i = 0; i < 100 && Now != High; i++)
+    {
+        Sleep(20);
+        Now = PowerSliderPicture(Popup, Left, Right, Y, Half);
+    }
+    ok(Now == High, "After a cancelled press the power profile slider does not follow a new power mode\n");
+}
+
+static VOID
+TestPowerSliderDrag(HWND Popup, HMODULE PowrProf, INT Left, INT Right, INT Y)
+{
+    const INT Places[3] = { Left, (Left + Right) / 2, Right };
+    POINT Points[3];
+    INT Mode;
+
+    SendMessageW(Popup, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(Right, Y));
+    ok(HasCapture(Popup), "The pressed power profile slider does not capture the mouse\n");
+    for (INT i = 2; i >= 0; i--)
+    {
+        SendMessageW(Popup, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(Places[i], Y));
+        Mode = CurrentPowerMode(PowrProf);
+        ok(Mode == i, "Dragging the power profile slider to step %d set mode %d\n", i, Mode);
+    }
+    SendMessageW(Popup, WM_LBUTTONUP, 0, MAKELPARAM(Left, Y));
+    ok(!HasCapture(Popup), "The released power profile slider keeps the mouse\n");
+    SendMessageW(Popup, WM_MOUSEMOVE, 0, MAKELPARAM(Right, Y));
+    Mode = CurrentPowerMode(PowrProf);
+    ok(Mode == 0, "A move after the release set mode %d\n", Mode);
+
+    SendMessageW(Popup, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(Left, Y));
+    SendMessageW(Popup, WM_CANCELMODE, 0, 0);
+    SendMessageW(Popup, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(Right, Y));
+    Mode = CurrentPowerMode(PowrProf);
+    ok(Mode == 0 && !HasCapture(Popup), "A move after the drag was cancelled set mode %d\n", Mode);
+    SendMessageW(Popup, WM_LBUTTONUP, 0, MAKELPARAM(Right, Y));
+
+    for (UINT i = 0; i < 3; i++)
+    {
+        Points[i].x = Places[i];
+        Points[i].y = Y;
+        ClientToScreen(Popup, &Points[i]);
+        if (WindowFromPoint(Points[i]) != Popup)
+        {
+            skip("Another window covers the power profile slider, the drag with real input is not checked\n");
+            return;
+        }
+    }
+    SetCursorPos(Points[2].x, Points[2].y);
+    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+    for (INT i = 2; i >= 0; i--)
+    {
+        SetCursorPos(Points[i].x, Points[i].y);
+        Mode = WaitForPowerMode(PowrProf, i);
+        ok(Mode == i, "Dragging the power profile slider with the mouse to step %d set mode %d\n", i, Mode);
+    }
+    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    for (UINT i = 0; i < 100 && HasCapture(Popup); i++)
+        Sleep(20);
+    ok(!HasCapture(Popup), "The slider keeps the mouse after the button is up\n");
+    SetCursorPos(Points[2].x, Points[2].y);
+    Sleep(300);
+    Mode = CurrentPowerMode(PowrProf);
+    ok(Mode == 0, "Moving the mouse after the button is up set mode %d\n", Mode);
+}
+
 static VOID
 TestPlasmaPower(HWND Popup, INT DL, INT DT, INT RowH, INT DB, INT GridTop, INT CellW, INT CellH, INT FontH)
 {
@@ -1949,18 +2079,24 @@ TestPlasmaPower(HWND Popup, INT DL, INT DT, INT RowH, INT DB, INT GridTop, INT C
     SliderLeft = MulDiv(6 + 32 + 18, Dpi, 96);
     SliderRight = Rect.right - MulDiv(6, Dpi, 96);
     SliderY = Band + MulDiv(6, Dpi, 96) + FontH + MulDiv(4, Dpi, 96) + MulDiv(10, Dpi, 96);
-    ClickClient(Popup, SliderRight - 2, SliderY);
+    SendClick(Popup, SliderRight - 2, SliderY);
     ok(CurrentPowerMode(PowrProf) == 2, "The right end of the power profile slider set mode %d, not best performance\n",
        CurrentPowerMode(PowrProf));
-    ClickClient(Popup, SliderLeft + 2, SliderY);
+    SendClick(Popup, SliderLeft + 2, SliderY);
     ok(CurrentPowerMode(PowrProf) == 0, "The left end of the power profile slider set mode %d, not best power efficiency\n",
        CurrentPowerMode(PowrProf));
-    ClickClient(Popup, SliderLeft + (SliderRight - SliderLeft) * Mode / 2 - (Mode - 1) * MulDiv(8, Dpi, 96), SliderY);
+    TestPowerSliderCancel(Popup, PowrProf, SliderLeft + 2, SliderRight - 2, SliderY, MulDiv(10, Dpi, 96));
+    TestPowerSliderDrag(Popup, PowrProf, SliderLeft + 2, SliderRight - 2, SliderY);
+    SendClick(Popup, SliderLeft + (SliderRight - SliderLeft) * Mode / 2 - (Mode - 1) * MulDiv(8, Dpi, 96), SliderY);
     ok(CurrentPowerMode(PowrProf) == Mode, "The power profile slider set mode %d, not the initial mode %d\n",
        CurrentPowerMode(PowrProf), Mode);
 
     SwitchY = Band + MulDiv(6 + 4 + 20 + 4 + 22 + 4 + 6, Dpi, 96) + FontH + MulDiv(6 + 5, Dpi, 96) + MulDiv(11, Dpi, 96);
     Before = KeptOnState(PowrProf);
+    SendMessageW(Popup, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(SliderLeft + MulDiv(10, Dpi, 96), SwitchY));
+    SendMessageW(Popup, WM_CANCELMODE, 0, 0);
+    ok(KeptOnState(PowrProf) == Before, "A cancelled press on the switch changed the kept-on state to 0x%lx\n",
+       KeptOnState(PowrProf));
     ClickClient(Popup, SliderLeft + MulDiv(10, Dpi, 96), SwitchY);
     ok(KeptOnState(PowrProf) == (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED),
        "Blocking sleep left the kept-on state at 0x%lx\n", KeptOnState(PowrProf));
@@ -4240,6 +4376,15 @@ RenderThemeParts(PCWSTR Output)
     CloseHandle(File);
 }
 
+static INT
+SetPreferredAppMode(INT Mode)
+{
+    INT(WINAPI *pSetMode)(INT) = (PVOID)GetProcAddress(GetModuleHandleW(L"uxtheme.dll"), MAKEINTRESOURCEA(135));
+
+    ok(pSetMode != NULL, "uxtheme.dll misses SetPreferredAppMode\n");
+    return pSetMode ? pSetMode(Mode) : 0;
+}
+
 static VOID
 RenderBreezeParts(PCWSTR Output)
 {
@@ -4917,8 +5062,17 @@ CompareWithReference(char *Text, const char *const *Reference, PCSTR What, PCSTR
             Differences++;
             break;
         }
-        if (strcmp(Line, Reference[Index]) && Differences++ < 10)
-            ok(0, "%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
+        if (strcmp(Line, Reference[Index]))
+        {
+            if (Differences++ < 10)
+                ok(0, "%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
+            else if (winetest_debug > 0)
+            {
+                winetest_print_lock();
+                winetest_print_location("%s %s: '%s' instead of the recorded '%s'\n", What, Mode, Line, Reference[Index]);
+                winetest_print_unlock();
+            }
+        }
         Index++;
     }
     ok(Reference[Index] == NULL, "%s %s: the results stop before the recorded result '%s'\n", What, Mode,
@@ -5561,6 +5715,105 @@ TestAuroraeGlyphSizes(VOID)
     }
 }
 
+static BOOL
+IsNearColor(COLORREF Pixel, COLORREF Expected)
+{
+    return Pixel != CLR_INVALID && abs(GetRValue(Pixel) - GetRValue(Expected)) <= 2 &&
+           abs(GetGValue(Pixel) - GetGValue(Expected)) <= 2 && abs(GetBValue(Pixel) - GetBValue(Expected)) <= 2;
+}
+
+static VOID
+TestFrameGlassBlend(HWND Window)
+{
+    /* The Earzu tint 238,245,254 at 209/255 over each backdrop */
+    static const struct
+    {
+        PCSTR Name;
+        INT Brush;
+        COLORREF Backdrop, Expected;
+    } Cases[] = {
+        { "black", BLACK_BRUSH, RGB(0, 0, 0), RGB(195, 201, 208) },
+        { "white", WHITE_BRUSH, RGB(255, 255, 255), RGB(241, 247, 254) },
+    };
+    WNDCLASSW Class = { 0 };
+    TITLEBARINFOEX Bar = { sizeof(Bar) };
+    WINDOWINFO Info = { sizeof(Info) };
+    POINT Points[2];
+    HWND Back;
+
+    Class.lpfnWndProc = DefWindowProcW;
+    Class.hInstance = GetModuleHandleW(NULL);
+    Class.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    Class.lpszClassName = L"LntGlassBackdrop";
+    RegisterClassW(&Class);
+    /* The blur reaches 64 pixels at most, the backdrop 150 pixels past the window */
+    Back = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, Class.lpszClassName, L"", WS_POPUP, 10, 10,
+                           600, 500, NULL, NULL, Class.hInstance, NULL);
+    ok(Back != NULL, "The backdrop window could not be created\n");
+    if (!Back)
+    {
+        UnregisterClassW(Class.lpszClassName, Class.hInstance);
+        return;
+    }
+    ShowWindow(Back, SW_SHOWNOACTIVATE);
+    ok(SetWindowPos(Window, HWND_TOPMOST, 160, 160, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE),
+       "The window could not be placed over the backdrop\n");
+    GetWindowInfo(Window, &Info);
+    SendMessageW(Window, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Bar);
+    Points[0].x = Info.cxWindowBorders + 2;
+    Points[0].y = ((LONG)Info.cyWindowBorders + Info.rcClient.top - Info.rcWindow.top) / 2;
+    Points[1].x = Bar.rgrect[5].left - Info.rcWindow.left + 2;
+    Points[1].y = Bar.rgrect[5].top - Info.rcWindow.top + 2;
+    for (UINT i = 0; i < _countof(Cases); i++)
+    {
+        COLORREF Own[2] = { CLR_INVALID, CLR_INVALID }, Shown[2] = { CLR_INVALID, CLR_INVALID }, Behind = CLR_INVALID;
+        BOOL Composited = TRUE, Blended = FALSE;
+        LONG Opacity;
+
+        SetClassLongPtrW(Back, GCLP_HBRBACKGROUND, (LONG_PTR)GetStockObject(Cases[i].Brush));
+        RedrawWindow(Back, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+        RedrawWindow(Window, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+        /* A window DC gives the unblended key while DWM does not answer in time, so the read is repeated */
+        for (UINT Try = 0; Try < 40 && !Blended; Try++)
+        {
+            HDC Dc, Screen;
+
+            if (FAILED(DwmIsCompositionEnabled(&Composited)) || !Composited)
+                break;
+            if (Try)
+                Sleep(25);
+            DwmFlush();
+            Dc = GetWindowDC(Window);
+            Screen = GetDC(NULL);
+            Behind = GetPixel(Screen, 30, 30);
+            Blended = Behind == Cases[i].Backdrop;
+            for (UINT j = 0; j < _countof(Points); j++)
+            {
+                Own[j] = GetPixel(Dc, Points[j].x, Points[j].y);
+                Shown[j] = GetPixel(Screen, Info.rcWindow.left + Points[j].x, Info.rcWindow.top + Points[j].y);
+                Blended = Blended && IsNearColor(Own[j], Cases[i].Expected) && IsNearColor(Shown[j], Cases[i].Expected);
+            }
+            ReleaseDC(NULL, Screen);
+            ReleaseDC(Window, Dc);
+        }
+        if (!Blended && (FAILED(DwmIsCompositionEnabled(&Composited)) || !Composited))
+        {
+            skip("Desktop composition went off, so the frame has no glass\n");
+            break;
+        }
+        Opacity = (LONG)(ULONG_PTR)GetPropW(Window, DWM_PROP_BACKDROP_OPACITY) - 1;
+        ok(abs(Opacity - 209) <= 1, "Over %s the frame glass has the opacity %ld instead of 209\n", Cases[i].Name, Opacity);
+        ok(Behind == Cases[i].Backdrop, "The %s backdrop is %06lx on the screen\n", Cases[i].Name, Behind);
+        ok(Blended,
+           "Over %s the title bar is %06lx before the icon and %06lx behind the close button, on the screen %06lx and "
+           "%06lx, instead of the glass %06lx\n",
+           Cases[i].Name, Own[0], Own[1], Shown[0], Shown[1], Cases[i].Expected);
+    }
+    SetWindowPos(Window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    DestroyWindow(Back);
+    UnregisterClassW(Class.lpszClassName, Class.hInstance);
+}
+
 static VOID
 TestAuroraeDecoration(VOID)
 {
@@ -5819,26 +6072,7 @@ TestAuroraeDecoration(VOID)
                (size_t)GetPropW(Window, DWM_PROP_SYSTEM_BACKDROP_TYPE),
                (size_t)GetPropW(Window, DWM_PROP_BACKDROP_REGION), (size_t)GetPropW(Window, DWM_PROP_BACKDROP_GLASS),
                (size_t)GetPropW(Window, DWM_PROP_BACKDROP_COLOR));
-            {
-                TITLEBARINFOEX Bar = { sizeof(Bar) };
-                WINDOWINFO Info = { sizeof(Info) };
-                COLORREF Key = (COLORREF)((ULONG_PTR)GetPropW(Window, DWM_PROP_BACKDROP_COLOR) - 1), Left, Corner;
-                LONG Middle;
-                HDC Dc;
-
-                RedrawWindow(Window, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
-                GetWindowInfo(Window, &Info);
-                SendMessageW(Window, WM_GETTITLEBARINFOEX, 0, (LPARAM)&Bar);
-                Middle = (LONG)Info.cyWindowBorders + (Info.rcClient.top - Info.rcWindow.top - (LONG)Info.cyWindowBorders) / 2;
-                Dc = GetWindowDC(Window);
-                Left = GetPixel(Dc, (INT)Info.cxWindowBorders + 2, Middle);
-                Corner = GetPixel(Dc, Bar.rgrect[5].left - Info.rcWindow.left + 2, Bar.rgrect[5].top - Info.rcWindow.top + 2);
-                ReleaseDC(Window, Dc);
-                ok(Left == Key && Corner == Key,
-                   "The title bar of a window that extends its frame is %06lx before the icon and %06lx behind the close "
-                   "button instead of the glass key %06lx\n",
-                   Left, Corner, Key);
-            }
+            TestFrameGlassBlend(Window);
             {
                 static const PCWSTR Props[] = { DWM_PROP_SYSTEM_BACKDROP_TYPE, DWM_PROP_BACKDROP_REGION,
                                                 DWM_PROP_BACKDROP_GLASS, DWM_PROP_BACKDROP_COLOR,
@@ -7010,20 +7244,22 @@ FindDockGlass(HWND Window, LPARAM Param)
 }
 
 static double
-SpecEaseOut(double x)
+SharedEase(double x)
 {
     double Low = 0.0, High = 1.0, t = 0.5;
 
+    if (x <= 0.0 || x >= 1.0)
+        return x <= 0.0 ? 0.0 : 1.0;
     for (INT i = 0; i < 48; i++)
     {
         t = (Low + High) / 2.0;
-        if (3.0 * (1.0 - t) * (1.0 - t) * t * 0.1 + 3.0 * (1.0 - t) * t * t * 0.2 + t * t * t < x)
+        if (3.0 * (1.0 - t) * (1.0 - t) * t * 0.2 + 3.0 * (1.0 - t) * t * t * 0.2 + t * t * t < x)
             Low = t;
         else
             High = t;
     }
     t = (Low + High) / 2.0;
-    return 3.0 * (1.0 - t) * (1.0 - t) * t * 0.9 + 3.0 * (1.0 - t) * t * t + t * t * t;
+    return 3.0 * (1.0 - t) * (1.0 - t) * t * 0.7 + 3.0 * (1.0 - t) * t * t + t * t * t;
 }
 
 static ULONG
@@ -7139,7 +7375,7 @@ CheckDockMotion(HWND Tray, HWND Panel, const MONITORINFO *Monitor, UINT Dpi, BOO
                "The settled floating dock is %ld,%ld-%ld,%ld\n", Rect.left, Rect.top, Rect.right, Rect.bottom);
         return;
     }
-    Band = From + (LONG)floor((Target - From) * SpecEaseOut(Progress / 1000.0) + 0.5);
+    Band = Target + (LONG)((From - Target) * (1.0 - SharedEase(Progress / 1000.0)));
     ok(Rect.right - Rect.left < Screen && Rect.bottom - Rect.top == Height && Bottom - Rect.bottom == (Band - Height) / 2,
        "Going %s at t=%u.%03u the dock is %ld,%ld-%ld,%ld instead of a capsule %ld above the bottom\n", Direction,
        Progress / 1000, Progress % 1000, Rect.left, Rect.top, Rect.right, Rect.bottom, (Band - Height) / 2);
@@ -7631,6 +7867,7 @@ TestTaskbarDockStepCost(HWND Tray, HWND Panel, HWND Window, const MONITORINFO *M
         BYTE Plate = 255;
         DWORD Flags;
         ULONGLONG Tick;
+        BOOL Animate = SetPopupAnimations(TRUE);
 
         SetPropW(Tray, L"LiberNT.Test.HoldTimers", (HANDLE)1);
         SendMessageW(Tray, WM_APP + 0x106, FALSE, 0);
@@ -7646,6 +7883,7 @@ TestTaskbarDockStepCost(HWND Tray, HWND Panel, HWND Window, const MONITORINFO *M
         SendMessageW(Tray, WM_APP + 0x105, 1000, 0);
         RemovePropW(Tray, L"LiberNT.Test.HoldTimers");
         UnhookWindowsHookEx(Hook);
+        SetPopupAnimations(Animate);
     }
 
 Done:
@@ -9019,15 +9257,15 @@ CheckEarzuOpenMotion(HWND Window, PCSTR Name, UINT Dpi)
     RECT Rect;
 
     GetWindowRect(Window, &Rect);
-    ok(((Request >> 16) & 0xFF) * DWM_TRANSITION_UNIT_MS == 300 && (Request & 0xFF) == 0 &&
+    ok(((Request >> 16) & 0xFF) * DWM_TRANSITION_UNIT_MS == MotionPanelOpenLength && (Request & 0xFF) == 0 &&
            ((Request >> 8) & 0xFF) == 255,
-       "The %s opens over %lu ms from alpha %lu instead of the spec's flyout-in, 300 ms from transparent\n", Name,
-       (ULONG)(((Request >> 16) & 0xFF) * DWM_TRANSITION_UNIT_MS), (ULONG)(Request & 0xFF));
-    ok(From && FromX == Rect.left && FromY == Rect.top + MulDiv(32, Dpi, 96),
-       "The %s slides in from %ld,%ld instead of 32 px below its place %ld,%ld\n", Name, FromX, FromY, Rect.left,
-       Rect.top);
-    ok((ULONG_PTR)GetPropW(Window, DWM_PROP_TRANSITION_CURVE) == DWM_TRANSITION_CURVE(26, 230, 51, 255),
-       "The %s eases with curve 0x%08Ix instead of the spec's --ease-out cubic-bezier(.1, .9, .2, 1)\n", Name,
+       "The %s opens over %lu ms from alpha %lu instead of %d ms from transparent\n", Name,
+       (ULONG)(((Request >> 16) & 0xFF) * DWM_TRANSITION_UNIT_MS), (ULONG)(Request & 0xFF), MotionPanelOpenLength);
+    ok(From && FromX == Rect.left && FromY == Rect.top + MulDiv(MotionPanelOpenDistance, Dpi, 96),
+       "The %s slides in from %ld,%ld instead of %d px below its place %ld,%ld\n", Name, FromX, FromY,
+       MotionPanelOpenDistance, Rect.left, Rect.top);
+    ok(!GetPropW(Window, DWM_PROP_TRANSITION_CURVE),
+       "The %s eases with its own curve 0x%08Ix instead of the one of all animations\n", Name,
        (size_t)GetPropW(Window, DWM_PROP_TRANSITION_CURVE));
 }
 
@@ -9322,7 +9560,7 @@ CheckReopenAfterDismiss(HWND Tray)
         return;
     AllowSetForegroundWindow(ASFW_ANY);
     SendMessageW(Tray, WM_USER + 260, 0, 0);
-    Menu = FindWindowW(L"StartMenu2", NULL);
+    Menu = FindWindowW(L"StartMenuPanel", NULL);
     ok(Menu && (SendMessageW(Button, BM_GETSTATE, 0, 0) & BST_PUSHED), "The Start menu did not open\n");
     if (!Menu)
         return;
@@ -9365,7 +9603,7 @@ TestLauncherSettings(VOID)
     SetSelectionValue(LNT_THEME_VALUE_LAYOUT, NULL);
     ApplyTrayTheme(Tray);
     CheckReopenAfterDismiss(Tray);
-    CheckLauncherSettings(Tray, L"StartMenu2", "default");
+    CheckLauncherSettings(Tray, L"StartMenuPanel", "default");
 
     SetSelectionValue(LNT_THEME_VALUE_GLOBAL, L"org.lnttest.kickoff");
     SetSelectionValue(LNT_THEME_VALUE_STYLE, L"default");
@@ -9620,6 +9858,7 @@ TestTaskbarDock(VOID)
                "%ld dock cells ask for %ld pixels instead of cells of %ld with gaps of 2 and the 4 pixel stack\n", Count,
                Ideal, Cell);
             SetRect(&Button, 0, 0, Cell, Cell);
+            OffsetRect(&Button, (Count - 1) * (Cell + MulDiv(2, Dpi, 96)), 0);
             if (Toolbar && Count > 0)
             {
                 HDC Dc;
@@ -9632,7 +9871,7 @@ TestTaskbarDock(VOID)
                 Dc = GetDC(Toolbar);
                 Dot = GetPixel(Dc, (Button.left + Button.right) / 2, Button.bottom - MulDiv(2, Dpi, 96) - MulDiv(3, Dpi, 96));
                 ReleaseDC(Toolbar, Dc);
-                ok(Dot == RGB(255, 0, 255), "The running mark under the first cell is 0x%06lx instead of the style's dot\n",
+                ok(Dot == RGB(255, 0, 255), "The running mark under Notepad's cell is 0x%06lx instead of the style's dot\n",
                    Dot);
             }
             if (Toolbar && Count > 0)
@@ -9645,6 +9884,8 @@ TestTaskbarDock(VOID)
                 HDC Dc;
                 COLORREF Stack;
 
+                ShowWindow(Own, SW_SHOWNOACTIVATE);
+                ShowWindow(Own2, SW_SHOWNOACTIVATE);
                 SendMessageW(TaskSwitch, ShellHook, HSHELL_WINDOWCREATED, (LPARAM)Own);
                 SendMessageW(TaskSwitch, ShellHook, HSHELL_WINDOWCREATED, (LPARAM)Own2);
                 SendMessageW(TaskSwitch, ShellHook, HSHELL_WINDOWACTIVATED, (LPARAM)Own);
@@ -11044,21 +11285,24 @@ TestDesktopEffects(VOID)
     HWND Desktop = GetDesktopWindow();
     WCHAR Saved[MAX_PATH];
     BOOL Had = ReadSelectionValue(LNT_THEME_VALUE_STYLE, Saved, sizeof(Saved));
+    ULONG Curve = DWM_TRANSITION_CURVE(MotionCurveX1, MotionCurveY1, MotionCurveX2, MotionCurveY2);
 
     ok(pPublish != NULL, "lnttheme.dll misses LntThemePublishDesktopEffects\n");
     if (!pPublish)
         return;
     SetSelectionValue(LNT_THEME_VALUE_STYLE, L"earzu");
     ok(pPublish() == S_OK, "The Earzu window animations could not be published\n");
-    ok((ULONG_PTR)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION) == DWM_OPEN_TRANSITION_PACK(940, 280) &&
-           (ULONG_PTR)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION_CURVE) == DWM_TRANSITION_CURVE(26, 230, 51, 255),
-       "Earzu publishes the window-open transition 0x%Ix with curve 0x%Ix instead of the spec's win-in (scale 0.94, "
-       "280 ms, cubic-bezier(.1,.9,.2,1))\n", (size_t)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION),
+    ok((ULONG_PTR)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION) ==
+               DWM_OPEN_TRANSITION_PACK(MotionWindowOpenScale, MotionWindowOpenLength) &&
+           (ULONG_PTR)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION_CURVE) == Curve,
+       "Earzu publishes the window-open transition 0x%Ix with curve 0x%Ix instead of the one of docs/applications/"
+       "motion.md (scale 0.96, 150 ms, cubic-bezier(.2,.7,.2,1))\n", (size_t)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION),
        (size_t)GetPropW(Desktop, DWM_PROP_OPEN_TRANSITION_CURVE));
-    ok((ULONG_PTR)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION) == DWM_OPEN_TRANSITION_PACK(950, 160) &&
-           (ULONG_PTR)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION_CURVE) == DWM_TRANSITION_CURVE(179, 0, 255, 128),
-       "Earzu publishes the window-close transition 0x%Ix with curve 0x%Ix instead of the spec's win-out (scale 0.95, "
-       "160 ms, cubic-bezier(.7,0,1,.5))\n", (size_t)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION),
+    ok((ULONG_PTR)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION) ==
+               DWM_OPEN_TRANSITION_PACK(MotionWindowCloseScale, MotionWindowCloseLength) &&
+           (ULONG_PTR)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION_CURVE) == Curve,
+       "Earzu publishes the window-close transition 0x%Ix with curve 0x%Ix instead of the one of docs/applications/"
+       "motion.md (scale 0.96, 100 ms, cubic-bezier(.2,.7,.2,1))\n", (size_t)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION),
        (size_t)GetPropW(Desktop, DWM_PROP_CLOSE_TRANSITION_CURVE));
     ok(!GetPropW(Desktop, DWM_PROP_WALLPAPER_DIM), "The light Earzu style asks the desktop to dim the wallpaper\n");
     SetSelectionValue(LNT_THEME_VALUE_STYLE, L"earzu-dark");
@@ -11141,6 +11385,7 @@ START_TEST(lnttheme)
     }
     if (GetEnvironmentVariableW(L"LNTTHEME_BREEZE", RenderOutput, _countof(RenderOutput)))
     {
+        SetPreferredAppMode(2);
         RenderBreezeParts(RenderOutput);
         return;
     }
@@ -11361,6 +11606,7 @@ TestEarzuButtons(VOID)
     HMODULE Engine = LoadLibraryW(L"lnttheme.dll");
     PFN_APPLY pApply = Engine ? (PFN_APPLY)GetProcAddress(Engine, "LntThemeApplyGlobalTheme") : NULL;
     PFN_CLEAR pClear = Engine ? (PFN_CLEAR)GetProcAddress(Engine, "LntThemeClearSelection") : NULL;
+    INT Mode;
 
     ok(pApply && pClear, "The theme engine exports are missing\n");
     if (!pApply || !pClear)
@@ -11370,7 +11616,9 @@ TestEarzuButtons(VOID)
     CheckEarzuButtons("Earzu", RGB(0, 113, 224), RGB(255, 255, 255), 240, 255, 0xB8, 0, 0x4D, 0, 0x2B);
     ok(pApply(L"org.libernt.earzudark") == S_OK, "The Earzu Dark global theme was not applied\n");
     ThemeSelectionChanged();
+    Mode = SetPreferredAppMode(2);
     CheckEarzuButtons("Earzu Dark", RGB(121, 186, 255), RGB(6, 16, 28), 32, 255, 0x11, 0, 0x29, 255, 0x13);
+    SetPreferredAppMode(Mode);
     pClear();
     ThemeSelectionChanged();
 }
@@ -11917,11 +12165,12 @@ TestEarzuMenuMetrics(VOID)
        "12 px icon gap, 4 px menu padding, 9 px separators, 200 px menus, 8 px corners and 4 px item corners\n",
        Metrics.iItemHeight, Metrics.iItemPadding, Metrics.iIconGap, Metrics.iPadding, Metrics.iSeparatorHeight,
        Metrics.iMinWidth, Metrics.iRadius, Metrics.iItemRadius);
-    ok((ULONG_PTR)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION) == DWM_MENU_TRANSITION_PACK(940, 220, -4) &&
+    ok((ULONG_PTR)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION) ==
+               DWM_MENU_TRANSITION_PACK(MotionMenuOpenScale, MotionMenuOpenLength, 0) &&
            (ULONG_PTR)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION_CURVE) ==
-               DWM_TRANSITION_CURVE(26, 230, 51, 255),
-       "Earzu publishes menu transition 0x%08Ix on curve 0x%08Ix instead of the spec's menu-in: 94%% scale, 220 ms, "
-       "4 px up, on its ease-out\n", (size_t)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION),
+               DWM_TRANSITION_CURVE(MotionCurveX1, MotionCurveY1, MotionCurveX2, MotionCurveY2),
+       "Earzu publishes menu transition 0x%08Ix on curve 0x%08Ix instead of the one of docs/applications/motion.md: "
+       "96%% scale, 100 ms, cubic-bezier(.2,.7,.2,1)\n", (size_t)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION),
        (size_t)GetPropW(GetDesktopWindow(), DWM_PROP_MENU_TRANSITION_CURVE));
     CheckEarzuMenuGlass(Engine);
     CheckPublishedLumaGrid(Engine);
@@ -12049,7 +12298,7 @@ TestScrimTeardown(HWND Tray)
     HWND Files, Assert = NULL;
     UINT i;
 
-    ok(ChooseThemeInSettings(L"LiberNT"), "Settings did not apply LiberNT\n");
+    ok(ChooseThemeInSettings(LIBERNT_BRAND_NAME_W), "Settings did not apply the default theme\n");
     ShellExecuteW(NULL, L"open", L"explorer.exe", L"::{450D8FBA-AD25-11D0-98A8-0800361B1103}", NULL, SW_SHOWNORMAL);
     ok(WaitShown(FilesShown, NULL), "File Explorer did not open\n");
     Files = FindWindowW(L"CabinetWClass", NULL);
@@ -12079,7 +12328,7 @@ TestScrimTeardown(HWND Tray)
         PostMessageW(Assert, WM_COMMAND, IDIGNORE, 0);
     if (Files)
         PostMessageW(Files, WM_CLOSE, 0, 0);
-    ChooseThemeInSettings(L"LiberNT");
+    ChooseThemeInSettings(LIBERNT_BRAND_NAME_W);
 }
 
 START_TEST(lntscrim)

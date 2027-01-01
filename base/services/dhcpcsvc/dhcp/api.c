@@ -159,6 +159,43 @@ GetVendorOption(
 
 /* This represents the service portion of the DHCP client API */
 
+static
+DWORD
+ApiCheckCaller(VOID)
+{
+    static const WELL_KNOWN_SID_TYPE Groups[] =
+    {
+        WinBuiltinAdministratorsSid,
+        WinBuiltinNetworkConfigurationOperatorsSid
+    };
+    BYTE Sid[SECURITY_MAX_SID_SIZE];
+    BOOL Opened, Member = FALSE;
+    HANDLE Token;
+    DWORD Size;
+    ULONG i;
+
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return ERROR_ACCESS_DENIED;
+    /* Without a thread token CheckTokenMembership(NULL) would test the service itself */
+    Opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token);
+    RpcRevertToSelf();
+    if (!Opened)
+        return ERROR_ACCESS_DENIED;
+
+    for (i = 0; i < RTL_NUMBER_OF(Groups) && !Member; i++)
+    {
+        Size = sizeof(Sid);
+        if (!CreateWellKnownSid(Groups[i], NULL, Sid, &Size) ||
+            !CheckTokenMembership(Token, Sid, &Member))
+        {
+            Member = FALSE;
+        }
+    }
+    CloseHandle(Token);
+
+    return Member ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+}
+
 /* Function 0 */
 DWORD
 __stdcall
@@ -172,6 +209,10 @@ Server_EnableDhcp(
     DWORD ret = ERROR_SUCCESS;
 
     DPRINT1("Server_EnableDhcp(%S %u)\n", AdapterName, Enable);
+
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
 
     ApiLock();
 
@@ -240,6 +281,10 @@ Server_AcquireParameters(
 
     DPRINT("Server_AcquireParameters(%S)\n", AdapterName);
 
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
+
     ApiLock();
 
     Adapter = AdapterFindName(AdapterName);
@@ -297,6 +342,10 @@ Server_ReleaseParameters(
 
     DPRINT("Server_ReleaseParameters(%S)\n", AdapterName);
 
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
+
     ApiLock();
 
     Adapter = AdapterFindName(AdapterName);
@@ -335,6 +384,10 @@ Server_FallbackRefreshParams(
     DWORD ret = ERROR_SUCCESS;
 
     DPRINT("Server_FallbackRefreshParams(%S)\n", AdapterName);
+
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
 
     ApiLock();
 
@@ -381,6 +434,10 @@ Server_StaticRefreshParams(
     DWORD ret = ERROR_SUCCESS;
 
     DPRINT("Server_StaticRefreshParams()\n");
+
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
 
     ApiLock();
 
@@ -439,6 +496,30 @@ Server_RemoveDNSRegistrations(
     return ERROR_SUCCESS;
 }
 
+/* Every option number, once of the lease and once of the vendor */
+#define MAX_REQUEST_PARAMS 512
+
+static
+BOOL
+IsParamsArrayValid(
+    _In_opt_ const DHCPCAPI_PARAMS_ARRAY *Array)
+{
+    return Array == NULL || Array->nParams == 0 || (Array->Params != NULL && Array->nParams <= MAX_REQUEST_PARAMS);
+}
+
+static
+BOOL
+AddResultLength(
+    _Inout_ PDWORD Total,
+    _In_ DWORD Length)
+{
+    if (Length > MAXDWORD - *Total)
+        return FALSE;
+
+    *Total += Length;
+    return TRUE;
+}
+
 /* Function 7 */
 DWORD
 __stdcall
@@ -480,6 +561,9 @@ Server_RequestParams(
         }
     }
 #endif
+
+    if (!IsParamsArrayValid(SendParams) || !IsParamsArrayValid(RecdParams))
+        return ERROR_INVALID_PARAMETER;
 
     ApiLock();
 
@@ -523,7 +607,11 @@ Server_RequestParams(
                 DPRINT("Option %u: Length %d \n", OptionId, Options[OptionId].len);
                 if (Options[OptionId].len != 0)
                 {
-                    dwReturnLength += Options[OptionId].len;
+                    if (!AddResultLength(&dwReturnLength, Options[OptionId].len))
+                    {
+                        ret = ERROR_INVALID_PARAMETER;
+                        goto done;
+                    }
                     dwReturnCount++;
                 }
             }
@@ -538,7 +626,11 @@ Server_RequestParams(
                     if (OptionPtr)
                     {
                         DPRINT("Vendor option %lu: Length %lu\n", OptionId, (DWORD)*(OptionPtr + 1));
-                        dwReturnLength += (DWORD)*(OptionPtr + 1);
+                        if (!AddResultLength(&dwReturnLength, *(OptionPtr + 1)))
+                        {
+                            ret = ERROR_INVALID_PARAMETER;
+                            goto done;
+                        }
                         dwReturnCount++;
                     }
                 }
@@ -664,7 +756,13 @@ Server_AcquireParametersV6(
     _In_ PDHCP_SERVER_NAME ServerName,
     _In_ LPWSTR AdapterName)
 {
+    DWORD ret;
+
     DPRINT("Server_AcquireParametersV6(%S)\n", AdapterName);
+
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
 
     return Dhcp6RenewAdapter(AdapterName);
 }
@@ -676,7 +774,13 @@ Server_ReleaseParametersV6(
     _In_ PDHCP_SERVER_NAME ServerName,
     _In_ LPWSTR AdapterName)
 {
+    DWORD ret;
+
     DPRINT("Server_ReleaseParametersV6(%S)\n", AdapterName);
+
+    ret = ApiCheckCaller();
+    if (ret != ERROR_SUCCESS)
+        return ret;
 
     return Dhcp6ReleaseAdapter(AdapterName);
 }

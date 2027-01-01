@@ -783,6 +783,7 @@ struct device_query_context
     DEVPROP_FILTER_EXPRESSION *filter_exprs;
     ULONG filter_exprs_len;
     LONG close_pending;
+    WCHAR *ids;
 #endif
 
     CRITICAL_SECTION cs;
@@ -950,6 +951,66 @@ static BOOL device_query_context_object_matches( struct device_query_context *ct
     return matches;
 }
 
+static BOOL is_id_in_list( const WCHAR *ids, const WCHAR *end, const WCHAR *id )
+{
+    for (; ids != end && *ids; ids += wcslen( ids ) + 1)
+        if (!wcsicmp( ids, id )) return TRUE;
+    return FALSE;
+}
+
+static HRESULT device_query_context_copy_ids( struct device_query_context *ctx, const WCHAR *ids )
+{
+    const WCHAR *end = ids;
+    SIZE_T size;
+
+    while (*end) end += wcslen( end ) + 1;
+    size = (end - ids + 1) * sizeof(*ids);
+    if (!(ctx->ids = malloc( size ))) return E_OUTOFMEMORY;
+    memcpy( ctx->ids, ids, size );
+    return S_OK;
+}
+
+/* Object types that exist but cannot be looked up here. Windows finds no objects of a type that does not exist. */
+static BOOL is_object_type_unsupported( DEV_OBJECT_TYPE type )
+{
+    return type > DevObjectTypeUnknown && type <= DevObjectTypeAEPProtocol && type != DevObjectTypeDeviceInterface
+           && type != DevObjectTypeDeviceInterfaceDisplay;
+}
+
+static LSTATUS enum_dev_objects_from_ids( struct device_query_context *ctx )
+{
+    struct enum_dev_object_params params =
+    {
+        .type = ctx->type,
+        .props = ctx->prop_keys,
+        .props_len = ctx->prop_keys_len,
+        .all_props = !!(ctx->flags & DevQueryFlagAllProperties),
+        .filters = ctx->filter_exprs,
+        .filters_end = ctx->filter_exprs ? ctx->filter_exprs + ctx->filter_exprs_len : NULL,
+        .callback = device_query_context_add_object,
+        .context = ctx,
+    };
+    LSTATUS err = ERROR_SUCCESS;
+    const WCHAR *id;
+
+    if (ctx->type != DevObjectTypeDeviceInterface && ctx->type != DevObjectTypeDeviceInterfaceDisplay)
+        return ERROR_SUCCESS;
+
+    for (id = ctx->ids; !err && *id; id += wcslen( id ) + 1)
+    {
+        struct device_interface iface;
+        HKEY hkey;
+
+        /* Objects that do not exist are left out of the results. */
+        if (is_id_in_list( ctx->ids, id, id ) || init_device_interface( &iface, id )
+            || open_device_interface_key( &iface, KEY_READ, TRUE, &hkey ))
+            continue;
+        err = enum_dev_objects_device_interface( hkey, &iface, id, wcslen( id ), &params );
+        RegCloseKey( hkey );
+    }
+    return err;
+}
+
 static void CALLBACK device_query_context_notify_closed_async( TP_CALLBACK_INSTANCE *instance, void *data );
 
 #endif
@@ -975,6 +1036,7 @@ static void device_query_context_release( struct device_query_context *ctx )
         free( ctx->prop_keys );
 #ifdef __LIBERNT__
         free( ctx->filter_exprs );
+        free( ctx->ids );
 #endif
         ctx->cs.DebugInfo->Spare[0] = 0;
         DeleteCriticalSection( &ctx->cs );
@@ -1136,7 +1198,8 @@ static DWORD CALLBACK device_query_context_cm_notify_callback( HCMNOTIFICATION n
     else
     {
 #ifdef __LIBERNT__
-        if (ctx->filter_exprs && !device_query_context_object_matches( ctx, iface_path ))
+        if ((ctx->ids && !is_id_in_list( ctx->ids, NULL, iface_path ))
+            || (ctx->filter_exprs && !device_query_context_object_matches( ctx, iface_path )))
         {
             free( notify_data );
             LeaveCriticalSection( &ctx->cs );
@@ -1182,7 +1245,8 @@ static void CALLBACK device_query_enum_objects_async( TP_CALLBACK_INSTANCE *inst
     BOOL success;
 
 #ifdef __LIBERNT__
-    err = enum_dev_objects( ctx->type, ctx->prop_keys, ctx->prop_keys_len, !!(ctx->flags & DevQueryFlagAllProperties),
+    if (ctx->ids) err = enum_dev_objects_from_ids( ctx );
+    else err = enum_dev_objects( ctx->type, ctx->prop_keys, ctx->prop_keys_len, !!(ctx->flags & DevQueryFlagAllProperties),
                             ctx->filter_exprs, ctx->filter_exprs ? ctx->filter_exprs + ctx->filter_exprs_len : NULL,
                             device_query_context_add_object, ctx );
 #else
@@ -1272,10 +1336,17 @@ HRESULT WINAPI DevCreateObjectQuery( DEV_OBJECT_TYPE type, ULONG flags, ULONG pr
                                    devquery );
 }
 
+#ifdef __LIBERNT__
+static HRESULT create_object_query( DEV_OBJECT_TYPE type, const WCHAR *ids, ULONG flags, ULONG props_len, const DEVPROPCOMPKEY *props,
+                                    ULONG filters_len, const DEVPROP_FILTER_EXPRESSION *filters, ULONG params_len,
+                                    const DEV_QUERY_PARAMETER *params, PDEV_QUERY_RESULT_CALLBACK callback,
+                                    void *user_data, HDEVQUERY *devquery )
+#else
 HRESULT WINAPI DevCreateObjectQueryEx( DEV_OBJECT_TYPE type, ULONG flags, ULONG props_len, const DEVPROPCOMPKEY *props,
                                        ULONG filters_len, const DEVPROP_FILTER_EXPRESSION *filters, ULONG params_len,
                                        const DEV_QUERY_PARAMETER *params, PDEV_QUERY_RESULT_CALLBACK callback,
                                        void *user_data, HDEVQUERY *devquery )
+#endif
 {
     ULONG valid_flags = DevQueryFlagUpdateResults | DevQueryFlagAllProperties | DevQueryFlagLocalize | DevQueryFlagAsyncClose;
     struct device_query_context *ctx = NULL;
@@ -1294,12 +1365,21 @@ HRESULT WINAPI DevCreateObjectQueryEx( DEV_OBJECT_TYPE type, ULONG flags, ULONG 
 #endif
     if (params)
         FIXME( "Query parameters are not supported!\n" );
+#ifdef __LIBERNT__
+    if (ids && is_object_type_unsupported( type ))
+    {
+        FIXME( "Unsupported DEV_OBJECT_TYPE: %d\n", type );
+        *devquery = NULL;
+        return HRESULT_FROM_WIN32( ERROR_NOT_SUPPORTED );
+    }
+#endif
 
     hr = device_query_context_create( &ctx, type, flags, props_len, props, callback, user_data );
     if (FAILED( hr ))
         return hr;
 #ifdef __LIBERNT__
-    if (filters && FAILED( hr = device_query_context_copy_filters( ctx, filters_len, filters ) ))
+    if ((filters && FAILED( hr = device_query_context_copy_filters( ctx, filters_len, filters ) ))
+        || (ids && FAILED( hr = device_query_context_copy_ids( ctx, ids ) )))
     {
         device_query_context_release( ctx );
         return hr;
@@ -1320,6 +1400,69 @@ HRESULT WINAPI DevCreateObjectQueryEx( DEV_OBJECT_TYPE type, ULONG flags, ULONG 
     return hr;
 }
 
+#ifdef __LIBERNT__
+HRESULT WINAPI DevCreateObjectQueryEx( DEV_OBJECT_TYPE type, ULONG flags, ULONG props_len, const DEVPROPCOMPKEY *props,
+                                       ULONG filters_len, const DEVPROP_FILTER_EXPRESSION *filters, ULONG params_len,
+                                       const DEV_QUERY_PARAMETER *params, PDEV_QUERY_RESULT_CALLBACK callback,
+                                       void *user_data, HDEVQUERY *devquery )
+{
+    return create_object_query( type, NULL, flags, props_len, props, filters_len, filters, params_len, params, callback,
+                                user_data, devquery );
+}
+
+HRESULT WINAPI DevCreateObjectQueryFromId( DEV_OBJECT_TYPE type, const WCHAR *id, ULONG flags, ULONG props_len,
+                                           const DEVPROPCOMPKEY *props, ULONG filters_len,
+                                           const DEVPROP_FILTER_EXPRESSION *filters, PDEV_QUERY_RESULT_CALLBACK callback,
+                                           void *user_data, HDEVQUERY *devquery )
+{
+    return DevCreateObjectQueryFromIdEx( type, id, flags, props_len, props, filters_len, filters, 0, NULL, callback,
+                                         user_data, devquery );
+}
+
+HRESULT WINAPI DevCreateObjectQueryFromIdEx( DEV_OBJECT_TYPE type, const WCHAR *id, ULONG flags, ULONG props_len,
+                                             const DEVPROPCOMPKEY *props, ULONG filters_len,
+                                             const DEVPROP_FILTER_EXPRESSION *filters, ULONG params_len,
+                                             const DEV_QUERY_PARAMETER *params, PDEV_QUERY_RESULT_CALLBACK callback,
+                                             void *user_data, HDEVQUERY *devquery )
+{
+    SIZE_T len;
+    WCHAR *ids;
+    HRESULT hr;
+
+    if (!id || !*id) return E_INVALIDARG;
+    len = wcslen( id );
+    if (!(ids = calloc( len + 2, sizeof(*ids) ))) return E_OUTOFMEMORY;
+    memcpy( ids, id, len * sizeof(*ids) );
+    hr = DevCreateObjectQueryFromIdsEx( type, ids, flags, props_len, props, filters_len, filters, params_len, params,
+                                        callback, user_data, devquery );
+    free( ids );
+    return hr;
+}
+
+HRESULT WINAPI DevCreateObjectQueryFromIds( DEV_OBJECT_TYPE type, const WCHAR *ids, ULONG flags, ULONG props_len,
+                                            const DEVPROPCOMPKEY *props, ULONG filters_len,
+                                            const DEVPROP_FILTER_EXPRESSION *filters, PDEV_QUERY_RESULT_CALLBACK callback,
+                                            void *user_data, HDEVQUERY *devquery )
+{
+    return DevCreateObjectQueryFromIdsEx( type, ids, flags, props_len, props, filters_len, filters, 0, NULL, callback,
+                                          user_data, devquery );
+}
+
+HRESULT WINAPI DevCreateObjectQueryFromIdsEx( DEV_OBJECT_TYPE type, const WCHAR *ids, ULONG flags, ULONG props_len,
+                                              const DEVPROPCOMPKEY *props, ULONG filters_len,
+                                              const DEVPROP_FILTER_EXPRESSION *filters, ULONG params_len,
+                                              const DEV_QUERY_PARAMETER *params, PDEV_QUERY_RESULT_CALLBACK callback,
+                                              void *user_data, HDEVQUERY *devquery )
+{
+    TRACE( "(%d, %s, %#lx, %lu, %p, %lu, %p, %lu, %p, %p, %p, %p)\n", type, debugstr_w( ids ), flags, props_len, props,
+           filters_len, filters, params_len, params, callback, user_data, devquery );
+
+    if (!ids || !*ids || !devquery) return E_INVALIDARG;
+    return create_object_query( type, ids, flags, props_len, props, filters_len, filters, params_len, params, callback,
+                                user_data, devquery );
+}
+
+#endif
 void WINAPI DevCloseObjectQuery( HDEVQUERY query )
 {
     struct device_query_context *ctx = (struct device_query_context *)query;

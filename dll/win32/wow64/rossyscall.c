@@ -299,6 +299,14 @@ typedef struct
 
 typedef struct
 {
+    ULONG64 IoCompletionPortHandle;
+    ULONG64 CompletionKey;
+} RESOURCEMANAGER_COMPLETION_INFORMATION64;
+
+#define ResourceManagerCompletionInformation 1
+
+typedef struct
+{
     void         *TransactionKey;
     ULONG         TransactionNotification;
     LARGE_INTEGER TmVirtualClock;
@@ -2807,6 +2815,8 @@ NTSTATUS WINAPI wow64_NtGetNotificationResourceManager( UINT *args )
         return STATUS_BUFFER_TOO_SMALL;
     }
 
+    if (async || context) return NtGetNotificationResourceManager( handle, (void *)notification32, len, timeout, retlen, async, context );
+
     status = NtGetNotificationResourceManager( handle, &notification, sizeof(notification), timeout, NULL, async, context );
     if (status == STATUS_SUCCESS)
     {
@@ -3180,6 +3190,16 @@ NTSTATUS WINAPI wow64_NtSetInformationResourceManager( UINT *args )
     void *info = get_ptr( &args );
     ULONG len = get_ulong( &args );
 
+    if (class == ResourceManagerCompletionInformation)
+    {
+        RESOURCEMANAGER_COMPLETION_INFORMATION64 completion;
+        const ULONG *completion32 = info;
+
+        if (len != 2 * sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        completion.IoCompletionPortHandle = (ULONG_PTR)LongToHandle( completion32[0] );
+        completion.CompletionKey = completion32[1];
+        return NtSetInformationResourceManager( handle, class, &completion, sizeof(completion) );
+    }
     return NtSetInformationResourceManager( handle, class, info, len );
 }
 

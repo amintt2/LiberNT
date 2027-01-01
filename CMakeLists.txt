@@ -354,6 +354,8 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
     # This will set I18N_DEFS for later use
     set_i18n_language(${I18N_LANG})
 
+    include(sdk/cmake/brand.cmake)
+
     # Compiler specific definitions and macros
     if(MSVC)
         include(sdk/cmake/msvc.cmake)

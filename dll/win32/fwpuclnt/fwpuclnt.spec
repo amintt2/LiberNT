@@ -1,11 +1,11 @@
 @ stdcall FwpmCalloutAdd0(ptr ptr ptr ptr)
-@ stub FwpmCalloutCreateEnumHandle0
+@ stdcall FwpmCalloutCreateEnumHandle0(ptr ptr ptr)
 @ stdcall FwpmCalloutDeleteById0(ptr long)
 @ stdcall FwpmCalloutDeleteByKey0(ptr ptr)
-@ stub FwpmCalloutDestroyEnumHandle0
-@ stub FwpmCalloutEnum0
-@ stub FwpmCalloutGetById0
-@ stub FwpmCalloutGetByKey0
+@ stdcall FwpmCalloutDestroyEnumHandle0(ptr ptr)
+@ stdcall FwpmCalloutEnum0(ptr ptr long ptr ptr)
+@ stdcall FwpmCalloutGetById0(ptr long ptr)
+@ stdcall FwpmCalloutGetByKey0(ptr ptr ptr)
 @ stub FwpmCalloutGetSecurityInfoByKey0
 @ stub FwpmCalloutSetSecurityInfoByKey0
 @ stub FwpmCalloutSubscribeChanges0
@@ -52,37 +52,43 @@
 @ stub FwpmNetEventsGetSecurityInfo0
 @ stub FwpmNetEventsSetSecurityInfo0
 @ stdcall FwpmProviderAdd0(ptr ptr ptr)
-@ stub FwpmProviderContextAdd0
-@ stub FwpmProviderContextCreateEnumHandle0
-@ stub FwpmProviderContextDeleteById0
+@ stdcall FwpmProviderContextAdd0(ptr ptr ptr ptr)
+@ stdcall FwpmProviderContextCreateEnumHandle0(ptr ptr ptr)
+@ stdcall FwpmProviderContextDeleteById0(ptr int64)
 @ stdcall FwpmProviderContextDeleteByKey0(ptr ptr)
-@ stub FwpmProviderContextDestroyEnumHandle0
-@ stub FwpmProviderContextEnum0
-@ stub FwpmProviderContextGetById0
-@ stub FwpmProviderContextGetByKey0
+@ stdcall FwpmProviderContextDestroyEnumHandle0(ptr ptr)
+@ stdcall FwpmProviderContextEnum0(ptr ptr long ptr ptr)
+@ stdcall FwpmProviderContextEnum1(ptr ptr long ptr ptr)
+@ stdcall FwpmProviderContextEnum2(ptr ptr long ptr ptr)
+@ stdcall FwpmProviderContextEnum3(ptr ptr long ptr ptr)
+@ stdcall FwpmProviderContextGetById0(ptr int64 ptr)
+@ stdcall FwpmProviderContextGetById1(ptr int64 ptr)
+@ stdcall FwpmProviderContextGetById2(ptr int64 ptr)
+@ stdcall FwpmProviderContextGetById3(ptr int64 ptr)
+@ stdcall FwpmProviderContextGetByKey0(ptr ptr ptr)
 @ stub FwpmProviderContextGetSecurityInfoByKey0
 @ stub FwpmProviderContextSetSecurityInfoByKey0
 @ stub FwpmProviderContextSubscribeChanges0
 @ stub FwpmProviderContextSubscriptionsGet0
 @ stub FwpmProviderContextUnsubscribeChanges0
-@ stub FwpmProviderCreateEnumHandle0
+@ stdcall FwpmProviderCreateEnumHandle0(ptr ptr ptr)
 @ stdcall FwpmProviderDeleteByKey0(ptr ptr)
-@ stub FwpmProviderDestroyEnumHandle0
-@ stub FwpmProviderEnum0
+@ stdcall FwpmProviderDestroyEnumHandle0(ptr ptr)
+@ stdcall FwpmProviderEnum0(ptr ptr long ptr ptr)
 @ stdcall FwpmProviderGetByKey0(ptr ptr ptr)
 @ stub FwpmProviderGetSecurityInfoByKey0
 @ stub FwpmProviderSetSecurityInfoByKey0
 @ stub FwpmProviderSubscribeChanges0
 @ stub FwpmProviderSubscriptionsGet0
 @ stub FwpmProviderUnsubscribeChanges0
-@ stub FwpmSessionCreateEnumHandle0
-@ stub FwpmSessionDestroyEnumHandle0
-@ stub FwpmSessionEnum0
+@ stdcall FwpmSessionCreateEnumHandle0(ptr ptr ptr)
+@ stdcall FwpmSessionDestroyEnumHandle0(ptr ptr)
+@ stdcall FwpmSessionEnum0(ptr ptr long ptr ptr)
 @ stdcall FwpmSubLayerAdd0(ptr ptr ptr)
-@ stub FwpmSubLayerCreateEnumHandle0
+@ stdcall FwpmSubLayerCreateEnumHandle0(ptr ptr ptr)
 @ stdcall FwpmSubLayerDeleteByKey0(ptr ptr)
-@ stub FwpmSubLayerDestroyEnumHandle0
-@ stub FwpmSubLayerEnum0
+@ stdcall FwpmSubLayerDestroyEnumHandle0(ptr ptr)
+@ stdcall FwpmSubLayerEnum0(ptr ptr long ptr ptr)
 @ stdcall FwpmSubLayerGetByKey0(ptr ptr ptr)
 @ stub FwpmSubLayerGetSecurityInfoByKey0
 @ stub FwpmSubLayerSetSecurityInfoByKey0
@@ -145,4 +151,8 @@
 @ stub WfpGetV4TransportSaSelectors
 @ stub wfpdiagW
 @ stdcall FwpmProviderContextAdd2(ptr ptr ptr ptr)
+@ stdcall FwpmProviderContextAdd1(ptr ptr ptr ptr)
+@ stdcall FwpmProviderContextAdd3(ptr ptr ptr ptr)
 @ stdcall FwpmProviderContextGetByKey2(ptr ptr ptr)
+@ stdcall FwpmProviderContextGetByKey1(ptr ptr ptr)
+@ stdcall FwpmProviderContextGetByKey3(ptr ptr ptr)

@@ -11,9 +11,10 @@
 #include <ntstatus.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
+#include <libernt/version.h>
 
 #define DIP(x) MulDiv((x), (int)Dpi, 96)
-#define GALLERY L"LiberNT wallpapers"
+#define GALLERY LIBERNT_BRAND_NAME_W L" wallpapers"
 #define CELL 121
 #define MAX_IMAGES 48
 
@@ -75,6 +76,18 @@ SwapImages(UINT a, UINT b)
     lstrcpyW(Swap, Images.File[a]); lstrcpyW(Images.File[a], Images.File[b]); lstrcpyW(Images.File[b], Swap);
 }
 
+/* Same order as the page: by file name, then the 1080p twin first on a screen of at most 1920 pixels */
+static BOOL
+IsAfter(UINT a, UINT b)
+{
+    INT Order = lstrcmpiW(Images.File[a], Images.File[b]);
+
+    if (Order)
+        return Order > 0;
+    return GetSystemMetrics(SM_CXSCREEN) <= 1920 ? lstrlenW(Images.Path[a]) < lstrlenW(Images.Path[b])
+                                                 : lstrlenW(Images.Path[a]) > lstrlenW(Images.Path[b]);
+}
+
 static VOID
 NameImages(VOID)
 {
@@ -82,7 +95,7 @@ NameImages(VOID)
 
     for (i = 1; i < Images.Count; i++)
     {
-        for (j = i; j > 0 && lstrcmpiW(Images.File[j - 1], Images.File[j]) > 0; j--)
+        for (j = i; j > 0 && IsAfter(j - 1, j); j--)
             SwapImages(j - 1, j);
     }
     for (i = 0; i < Images.Count; i++)

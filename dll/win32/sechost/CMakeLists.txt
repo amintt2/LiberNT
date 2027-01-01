@@ -9,6 +9,7 @@ spec2def(sechost.dll sechost.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     audit.c
+    condition.c
     eventaccess.c
     lsalookup.c
     security.c

@@ -12,6 +12,7 @@
 /* INCLUDES ******************************************************************/
 
 #include <stdarg.h>
+#include <stdio.h>
 
 /* PSDK/NDK Headers */
 #define WIN32_NO_STATUS
@@ -27,11 +28,9 @@
 
 #include <dnsrslvr_c.h>
 
-#include <adns.h>
-
 typedef struct
 {
-    adns_state State;
+    DWORD CredentialsFlags;
 } WINDNS_CONTEXT, *PWINDNS_CONTEXT;
 
 static inline LPWSTR dns_strdup_uw( const char *str )
@@ -138,9 +137,14 @@ static inline LPSTR dns_strdup_ua( const char *src )
     return dst;
 }
 
-DNS_STATUS DnsIntTranslateAdnsToDNS_STATUS(int Status);
 void DnsIntFreeRecordList(PDNS_RECORD ToFree);
 DNS_STATUS DnsIntResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result);
+DNS_STATUS DnsIntQueryImmediate(LPCWSTR Name, WORD Type, PDNS_RECORD *Result);
+BOOL DnsIntHasApplicationServers(VOID);
+INT ResolverReadName(const UCHAR *Packet, INT Length, INT Offset, PWSTR Name, INT Count);
+BOOL ResolverCanParseType(WORD Type);
+BOOL ResolverIsFlatType(WORD Type);
+PDNS_RECORDW ResolverParseRecord(const UCHAR *Packet, INT Length, PCWSTR Owner, WORD Type, DWORD Ttl, INT Data, WORD DataLength);
 WCHAR *xstrsave(const WCHAR *str);
 
 #endif /* _DNSAPI_H */

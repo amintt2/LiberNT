@@ -175,7 +175,8 @@ IntCreateDesktop(
     IN PUNICODE_STRING lpszDesktopDevice OPTIONAL,
     IN LPDEVMODEW lpdmw OPTIONAL,
     IN DWORD dwFlags,
-    IN ACCESS_MASK dwDesiredAccess);
+    IN ACCESS_MASK dwDesiredAccess,
+    IN ULONG ulHeapSize);
 
 VOID APIENTRY UserRedrawDesktop(VOID);
 VOID APIENTRY UserRedrawDesktopPicture(VOID);
@@ -349,6 +350,13 @@ DesktopHeapAddressToUser(PVOID lpMem)
     }
 
     return NULL;
+}
+
+/* The lock screen or the Ctrl+Alt+Del screen of Winlogon has the input */
+FORCEINLINE BOOL
+UserIsInputLocked(VOID)
+{
+    return gpdeskInputDesktop && (gpdeskInputDesktop->rpwinstaParent->Flags & WSS_LOCKED);
 }
 
 PWND FASTCALL IntGetThreadDesktopWindow(PTHREADINFO);

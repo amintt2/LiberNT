@@ -566,25 +566,105 @@ Quit:
 }
 
 
+typedef struct _RECORD_OUTPUT
+{
+    PUCHAR Buffer;
+    SIZE_T Size;
+    SIZE_T Used; /* Counts on past Size, so that it ends as the size the whole record needs */
+} RECORD_OUTPUT, *PRECORD_OUTPUT;
+
+/* Returns where the next Length bytes go, or NULL when they do not fit */
+static PVOID
+ReserveOutput(PRECORD_OUTPUT Output,
+              SIZE_T Length)
+{
+    PVOID Place = NULL;
+
+    if (Output->Used <= Output->Size && Length <= Output->Size - Output->Used)
+        Place = Output->Buffer + Output->Used;
+    Output->Used += Length;
+    return Place;
+}
+
+static VOID
+AddZeros(PRECORD_OUTPUT Output,
+         SIZE_T Length)
+{
+    PVOID Place = ReserveOutput(Output, Length);
+
+    if (Place != NULL)
+        RtlZeroMemory(Place, Length);
+}
+
+/* Adds a block of the record; RecordSize does not count the length at the end of the record */
+static NTSTATUS
+AddBlock(PRECORD_OUTPUT Output,
+         PEVENTLOGRECORD Record,
+         SIZE_T RecordSize,
+         ULONG Offset,
+         ULONG Length)
+{
+    PVOID Place;
+
+    if (Length == 0)
+        return STATUS_SUCCESS;
+
+    if (Offset > RecordSize || Length > RecordSize - Offset)
+        return STATUS_EVENTLOG_FILE_CORRUPT;
+
+    Place = ReserveOutput(Output, Length);
+    if (Place != NULL)
+        RtlCopyMemory(Place, (PUCHAR)Record + Offset, Length);
+    return STATUS_SUCCESS;
+}
+
+/* Adds the string at *Offset in ANSI and moves *Offset behind it */
+static NTSTATUS
+AddAnsiString(PRECORD_OUTPUT Output,
+              PEVENTLOGRECORD Record,
+              SIZE_T RecordSize,
+              PSIZE_T Offset)
+{
+    PWCHAR Text;
+    SIZE_T Count, MaxCount;
+    ULONG AnsiSize;
+    PVOID Place;
+
+    if (*Offset > RecordSize)
+        return STATUS_EVENTLOG_FILE_CORRUPT;
+
+    Text = (PWCHAR)((PUCHAR)Record + *Offset);
+    MaxCount = (RecordSize - *Offset) / sizeof(WCHAR);
+    for (Count = 0; Count < MaxCount && Text[Count] != UNICODE_NULL; Count++)
+        ;
+    if (Count == MaxCount)
+        return STATUS_EVENTLOG_FILE_CORRUPT;
+
+    /* Convert the null too */
+    Count = (Count + 1) * sizeof(WCHAR);
+    *Offset += Count;
+    RtlUnicodeToMultiByteSize(&AnsiSize, Text, (ULONG)Count);
+    Place = ReserveOutput(Output, AnsiSize);
+    if (Place == NULL)
+        return STATUS_SUCCESS;
+    return RtlUnicodeToMultiByteN(Place, AnsiSize, NULL, Text, (ULONG)Count);
+}
+
 static NTSTATUS
 ReadRecord(IN  PEVTLOGFILE LogFile,
            IN  ULONG RecordNumber,
            OUT PEVENTLOGRECORD Record,
            IN  SIZE_T  BufSize, // Length
-           OUT PSIZE_T BytesRead OPTIONAL,
-           OUT PSIZE_T BytesNeeded OPTIONAL,
+           OUT PSIZE_T BytesRead,
+           OUT PSIZE_T BytesNeeded,
            IN  BOOLEAN Ansi)
 {
     NTSTATUS Status;
-    PEVENTLOGRECORD UnicodeBuffer = NULL;
-    PEVENTLOGRECORD Src, Dst;
-    ANSI_STRING StringA;
-    UNICODE_STRING StringW;
-    PVOID SrcPtr, DstPtr;
-    DWORD i;
-    DWORD dwPadding;
-    DWORD dwRecordLength;
-    PDWORD pLength;
+    PEVENTLOGRECORD Src;
+    RECORD_OUTPUT Output;
+    SIZE_T RecordSize, Offset;
+    ULONG UserSidOffset, StringOffset, DataOffset, Length, i;
+    PVOID Place;
 
     if (!Ansi)
     {
@@ -596,14 +676,11 @@ ReadRecord(IN  PEVTLOGFILE LogFile,
                              BytesNeeded);
     }
 
-    if (BytesRead)
-        *BytesRead = 0;
+    *BytesRead = 0;
+    *BytesNeeded = 0;
 
-    if (BytesNeeded)
-        *BytesNeeded = 0;
-
-    UnicodeBuffer = LogfpAlloc(BufSize, HEAP_ZERO_MEMORY, TAG_ELF_BUF);
-    if (UnicodeBuffer == NULL)
+    Src = LogfpAlloc(BufSize, HEAP_ZERO_MEMORY, TAG_ELF_BUF);
+    if (Src == NULL)
     {
         DPRINT1("Alloc failed!\n");
         return STATUS_NO_MEMORY;
@@ -611,120 +688,78 @@ ReadRecord(IN  PEVTLOGFILE LogFile,
 
     Status = ElfReadRecord(LogFile,
                            RecordNumber,
-                           UnicodeBuffer,
+                           Src,
                            BufSize,
-                           BytesRead,
+                           &RecordSize,
                            BytesNeeded);
     if (!NT_SUCCESS(Status))
         goto Quit;
 
-    Src = UnicodeBuffer;
-    Dst = Record;
-
-    Dst->Reserved      = Src->Reserved;
-    Dst->RecordNumber  = Src->RecordNumber;
-    Dst->TimeGenerated = Src->TimeGenerated;
-    Dst->TimeWritten   = Src->TimeWritten;
-    Dst->EventID       = Src->EventID;
-    Dst->EventType     = Src->EventType;
-    Dst->EventCategory = Src->EventCategory;
-    Dst->NumStrings    = Src->NumStrings;
-    Dst->UserSidLength = Src->UserSidLength;
-    Dst->DataLength    = Src->DataLength;
-
-    SrcPtr = (PVOID)((ULONG_PTR)Src + sizeof(EVENTLOGRECORD));
-    DstPtr = (PVOID)((ULONG_PTR)Dst + sizeof(EVENTLOGRECORD));
-
-    /* Convert the module name */
-    RtlInitUnicodeString(&StringW, SrcPtr);
-    Status = RtlUnicodeStringToAnsiString(&StringA, &StringW, TRUE);
-    if (NT_SUCCESS(Status))
+    /* The record comes from a file that anybody may have written: trust none of its offsets and lengths */
+    if (RecordSize < sizeof(EVENTLOGRECORD) + sizeof(ULONG))
     {
-        RtlCopyMemory(DstPtr, StringA.Buffer, StringA.MaximumLength);
-        DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringA.MaximumLength);
-
-        RtlFreeAnsiString(&StringA);
+        Status = STATUS_EVENTLOG_FILE_CORRUPT;
+        goto Quit;
     }
-    else
-    {
-        RtlZeroMemory(DstPtr, StringW.MaximumLength / sizeof(WCHAR));
-        DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringW.MaximumLength / sizeof(WCHAR));
-    }
-    SrcPtr = (PVOID)((ULONG_PTR)SrcPtr + StringW.MaximumLength);
+    RecordSize -= sizeof(ULONG);
 
-    /* Convert the computer name */
-    RtlInitUnicodeString(&StringW, SrcPtr);
-    Status = RtlUnicodeStringToAnsiString(&StringA, &StringW, TRUE);
-    if (NT_SUCCESS(Status))
-    {
-        RtlCopyMemory(DstPtr, StringA.Buffer, StringA.MaximumLength);
-        DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringA.MaximumLength);
+    Output.Buffer = (PUCHAR)Record;
+    Output.Size = BufSize;
+    Output.Used = sizeof(EVENTLOGRECORD);
 
-        RtlFreeAnsiString(&StringA);
-    }
-    else
+    /* Convert the module name and the computer name */
+    Offset = sizeof(EVENTLOGRECORD);
+    for (i = 0; i < 2; i++)
     {
-        RtlZeroMemory(DstPtr, StringW.MaximumLength / sizeof(WCHAR));
-        DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringW.MaximumLength / sizeof(WCHAR));
+        Status = AddAnsiString(&Output, Src, RecordSize, &Offset);
+        if (!NT_SUCCESS(Status))
+            goto Quit;
     }
 
     /* Add the padding and the User SID */
-    dwPadding = ROUND_UP((ULONG_PTR)DstPtr - (ULONG_PTR)Dst, 2 * sizeof(ULONG)) - ((ULONG_PTR)DstPtr - (ULONG_PTR)Dst);
-    RtlZeroMemory(DstPtr, dwPadding);
-
-    SrcPtr = (PVOID)((ULONG_PTR)Src + Src->UserSidOffset);
-    DstPtr = (PVOID)((ULONG_PTR)DstPtr + dwPadding);
-
-    Dst->UserSidOffset = (DWORD)((ULONG_PTR)DstPtr - (ULONG_PTR)Dst);
-    RtlCopyMemory(DstPtr, SrcPtr, Src->UserSidLength);
+    AddZeros(&Output, ROUND_UP(Output.Used, 2 * sizeof(ULONG)) - Output.Used);
+    UserSidOffset = (ULONG)Output.Used;
+    Status = AddBlock(&Output, Src, RecordSize, Src->UserSidOffset, Src->UserSidLength);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
 
     /* Convert the strings */
-    SrcPtr = (PVOID)((ULONG_PTR)Src + Src->StringOffset);
-    DstPtr = (PVOID)((ULONG_PTR)DstPtr + Src->UserSidLength);
-    Dst->StringOffset = (DWORD)((ULONG_PTR)DstPtr - (ULONG_PTR)Dst);
-
-    for (i = 0; i < Dst->NumStrings; i++)
+    StringOffset = (ULONG)Output.Used;
+    Offset = Src->StringOffset;
+    for (i = 0; i < Src->NumStrings; i++)
     {
-        RtlInitUnicodeString(&StringW, SrcPtr);
-        Status = RtlUnicodeStringToAnsiString(&StringA, &StringW, TRUE);
-        if (NT_SUCCESS(Status))
-        {
-            RtlCopyMemory(DstPtr, StringA.Buffer, StringA.MaximumLength);
-            DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringA.MaximumLength);
-
-            RtlFreeAnsiString(&StringA);
-        }
-        else
-        {
-            RtlZeroMemory(DstPtr, StringW.MaximumLength / sizeof(WCHAR));
-            DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringW.MaximumLength / sizeof(WCHAR));
-        }
-        SrcPtr = (PVOID)((ULONG_PTR)SrcPtr + StringW.MaximumLength);
+        Status = AddAnsiString(&Output, Src, RecordSize, &Offset);
+        if (!NT_SUCCESS(Status))
+            goto Quit;
     }
 
     /* Copy the binary data */
-    SrcPtr = (PVOID)((ULONG_PTR)Src + Src->DataOffset);
-    Dst->DataOffset = (ULONG_PTR)DstPtr - (ULONG_PTR)Dst;
-    RtlCopyMemory(DstPtr, SrcPtr, Src->DataLength);
-    DstPtr = (PVOID)((ULONG_PTR)DstPtr + Src->DataLength);
+    DataOffset = (ULONG)Output.Used;
+    Status = AddBlock(&Output, Src, RecordSize, Src->DataOffset, Src->DataLength);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
 
-    /* Add the padding */
-    dwPadding = sizeof(ULONG) - (((ULONG_PTR)DstPtr - (ULONG_PTR)Dst) % sizeof(ULONG));
-    RtlZeroMemory(DstPtr, dwPadding);
+    /* Add the padding, and the record length at the end of the record */
+    AddZeros(&Output, sizeof(ULONG) - Output.Used % sizeof(ULONG));
+    Place = ReserveOutput(&Output, sizeof(ULONG));
+    if (Place == NULL)
+    {
+        *BytesNeeded = Output.Used;
+        Status = STATUS_BUFFER_TOO_SMALL;
+        goto Quit;
+    }
+    Length = (ULONG)Output.Used;
+    RtlCopyMemory(Place, &Length, sizeof(Length));
 
-    /* Set the record length at the beginning and the end of the record */
-    dwRecordLength = (DWORD)((ULONG_PTR)DstPtr + dwPadding + sizeof(ULONG) - (ULONG_PTR)Dst);
-    Dst->Length = dwRecordLength;
-    pLength = (PDWORD)((ULONG_PTR)DstPtr + dwPadding);
-    *pLength = dwRecordLength;
-
-    if (BytesRead)
-        *BytesRead = dwRecordLength;
-
-    Status = STATUS_SUCCESS;
+    *Record = *Src;
+    Record->Length = Length;
+    Record->UserSidOffset = UserSidOffset;
+    Record->StringOffset = StringOffset;
+    Record->DataOffset = DataOffset;
+    *BytesRead = Length;
 
 Quit:
-    LogfpFree(UnicodeBuffer, 0, TAG_ELF_BUF);
+    LogfpFree(Src, 0, TAG_ELF_BUF);
 
     return Status;
 }
@@ -906,6 +941,9 @@ LogfWriteRecord(PLOGFILE LogFile,
 
     /* Unlock the log file */
     RtlReleaseResource(&LogFile->Lock);
+
+    if (NT_SUCCESS(Status))
+        SignalLogChange(LogFile);
 
     return Status;
 }

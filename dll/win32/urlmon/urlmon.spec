@@ -16,11 +16,12 @@
 @ stdcall CoInternetCombineIUri(ptr ptr long ptr long)
 @ stdcall CoInternetCreateSecurityManager(ptr ptr long)
 @ stdcall CoInternetCreateZoneManager(ptr ptr long)
-@ stub CoInternetGetProtocolFlags
+@ stdcall CoInternetGetProtocolFlags(wstr ptr long)
 @ stdcall CoInternetGetSecurityUrl(wstr ptr long long)
 @ stdcall CoInternetGetSecurityUrlEx(ptr ptr long long)
 @ stdcall CoInternetGetSession(long ptr long)
 @ stdcall CoInternetIsFeatureEnabled(long long)
+@ stdcall CoInternetIsFeatureEnabledForIUri(long long ptr ptr)
 @ stdcall CoInternetIsFeatureEnabledForUrl(long long wstr ptr)
 @ stdcall CoInternetIsFeatureZoneElevationEnabled(wstr wstr ptr long)
 @ stdcall CoInternetParseUrl(wstr long long ptr long ptr long)
@@ -28,6 +29,7 @@
 @ stdcall CoInternetQueryInfo(wstr long long ptr long ptr long)
 @ stdcall CoInternetSetFeatureEnabled(long long long)
 @ stdcall CompareSecurityIds(ptr long ptr long long)
+@ stdcall CompatFlagsFromClsid(ptr ptr ptr)
 @ stdcall CopyBindInfo(ptr ptr)
 @ stdcall CopyStgMedium(ptr ptr)
 @ stdcall CreateAsyncBindCtx(long ptr ptr ptr)
@@ -35,6 +37,7 @@
 @ stdcall CreateFormatEnumerator(long ptr ptr)
 @ stdcall CreateIUriBuilder(ptr long long ptr) iertutil.CreateIUriBuilder
 @ stdcall CreateUri(wstr long long ptr) iertutil.CreateUri
+@ stdcall CreateUriFromMultiByteString(str long long long long ptr)
 @ stdcall CreateUriWithFragment(wstr wstr long long ptr) iertutil.CreateUriWithFragment
 @ stdcall CreateURLMoniker(ptr wstr ptr)
 @ stdcall CreateURLMonikerEx(ptr wstr ptr long)
@@ -47,12 +50,12 @@
 @ stdcall -private DllUnregisterServer()
 @ stdcall Extract(ptr str)
 @ stdcall FaultInIEFeature(long ptr ptr long)
-@ stub FindMediaType
-@ stub FindMediaTypeClass
+@ stdcall FindMediaType(str ptr)
+@ stdcall FindMediaTypeClass(ptr str ptr long)
 @ stdcall FindMimeFromData(ptr wstr ptr long wstr long ptr long)
 @ stdcall GetClassFileOrMime(ptr wstr ptr long wstr long ptr)
-@ stub GetClassURL
-@ stub GetComponentIDFromCLSSPEC
+@ stdcall GetClassURL(wstr ptr)
+@ stdcall GetComponentIDFromCLSSPEC(ptr ptr)
 @ stdcall GetIUriPriv(ptr ptr)
 @ stub GetMarkOfTheWeb
 @ stdcall GetSoftwareUpdateInfo(wstr ptr)
@@ -62,7 +65,7 @@
 @ stdcall HlinkNavigateString(ptr wstr)
 @ stdcall HlinkSimpleNavigateToMoniker(ptr wstr wstr ptr ptr ptr long long)
 @ stdcall HlinkSimpleNavigateToString(wstr wstr wstr ptr ptr ptr long long)
-@ stub IEInstallScope
+@ stdcall IEInstallScope(ptr)
 @ stdcall IsAsyncMoniker(ptr)
 @ stdcall IsLoggingEnabledA(str)
 @ stdcall IsLoggingEnabledW(wstr)
@@ -72,11 +75,12 @@
 @ stub PrivateCoInstall
 @ stdcall RegisterBindStatusCallback(ptr ptr ptr long)
 @ stdcall RegisterFormatEnumerator(ptr ptr long)
-@ stub RegisterMediaTypeClass
+@ stdcall RegisterMediaTypeClass(ptr long ptr ptr long)
 @ stdcall RegisterMediaTypes(long ptr ptr)
 @ stdcall ReleaseBindInfo(ptr)
 @ stdcall RevokeBindStatusCallback(ptr ptr)
 @ stdcall RevokeFormatEnumerator(ptr ptr)
+@ stdcall SetAccessForIEAppContainer(ptr long long)
 @ stub SetSoftwareUpdateAdvertisementState
 @ stdcall ShouldShowIntranetWarningSecband(long)
 @ stub URLDownloadA
@@ -87,14 +91,14 @@
 @ stub URLDownloadW
 @ stdcall URLOpenBlockingStreamA(ptr str ptr long ptr)
 @ stdcall URLOpenBlockingStreamW(ptr wstr ptr long ptr)
-@ stub URLOpenPullStreamA
+@ stdcall URLOpenPullStreamA(ptr str long ptr)
 @ stdcall URLOpenPullStreamW(ptr wstr long ptr)
 @ stdcall URLOpenStreamA(ptr str long ptr)
 @ stdcall URLOpenStreamW(ptr wstr long ptr)
 @ stub UrlMkBuildVersion
 @ stdcall UrlMkGetSessionOption(long ptr long ptr long)
 @ stdcall UrlMkSetSessionOption(long ptr long long)
-@ stub WriteHitLogging
+@ stdcall WriteHitLogging(ptr)
 @ stub ZonesReInit
 
 108 stdcall @() IsInternetESCEnabledLocal

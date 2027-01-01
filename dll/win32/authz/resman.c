@@ -219,97 +219,84 @@ AuthzpInitSelf(IN OUT PAUTHZ_RESMAN ResMan,
 }
 
 
-/*
- * @unimplemented
- */
-AUTHZAPI
 BOOL
 WINAPI
-AuthzInitializeResourceManager(IN DWORD flags,
-                               IN PFN_AUTHZ_DYNAMIC_ACCESS_CHECK pfnAccessCheck  OPTIONAL,
-                               IN PFN_AUTHZ_COMPUTE_DYNAMIC_GROUPS pfnComputeDynamicGroups  OPTIONAL,
-                               IN PFN_AUTHZ_FREE_DYNAMIC_GROUPS pfnFreeDynamicGroups  OPTIONAL,
-                               IN PCWSTR ResourceManagerName  OPTIONAL,
-                               IN PAUTHZ_RESOURCE_MANAGER_HANDLE pAuthzResourceManager)
+AuthzInitializeResourceManagerEx(
+    _In_ DWORD Flags,
+    _In_opt_ PAUTHZ_INIT_INFO pAuthzInitInfo,
+    _Out_ PAUTHZ_RESOURCE_MANAGER_HANDLE phAuthzResourceManager)
 {
-    BOOL Ret = FALSE;
+    static const AUTHZ_INIT_INFO NoInfo = {AUTHZ_INIT_INFO_VERSION_V1};
+    const AUTHZ_INIT_INFO *Info = pAuthzInitInfo != NULL ? pAuthzInitInfo : &NoInfo;
+    PCWSTR Name = Info->szResourceManagerName != NULL ? Info->szResourceManagerName : L"";
+    PAUTHZ_RESMAN Manager;
+    SIZE_T NameSize = (wcslen(Name) + 1) * sizeof(WCHAR);
+    BOOL NeedAudit = !(Flags & AUTHZ_RM_FLAG_NO_AUDIT);
+    BOOL Success;
+    DWORD Error;
 
-    if (pAuthzResourceManager != NULL &&
-        !(flags & ~(AUTHZ_RM_FLAG_NO_AUDIT | AUTHZ_RM_FLAG_INITIALIZE_UNDER_IMPERSONATION |
-                           AUTHZ_RM_FLAG_NO_CENTRAL_ACCESS_POLICIES)))
+    if (phAuthzResourceManager == NULL || Info->version != AUTHZ_INIT_INFO_VERSION_V1 ||
+        (Flags & ~AUTHZ_VALID_RM_INIT_FLAGS))
     {
-        PAUTHZ_RESMAN ResMan;
-        SIZE_T RequiredSize = sizeof(AUTHZ_RESMAN);
-
-        if (ResourceManagerName != NULL)
-        {
-            RequiredSize += wcslen(ResourceManagerName) * sizeof(WCHAR);
-        }
-
-        ResMan = (PAUTHZ_RESMAN)LocalAlloc(LMEM_FIXED,
-                                           RequiredSize);
-        if (ResMan != NULL)
-        {
-            /* initialize the resource manager structure */
-#if DBG
-            ResMan->Tag = RESMAN_TAG;
-#endif
-
-            ResMan->flags = flags;
-            ResMan->UserSid = NULL;
-
-            if (ResourceManagerName != NULL)
-            {
-                wcscpy(ResMan->ResourceManagerName,
-                       ResourceManagerName);
-            }
-            else
-                ResMan->ResourceManagerName[0] = UNICODE_NULL;
-
-            ResMan->pfnAccessCheck = pfnAccessCheck;
-            ResMan->pfnComputeDynamicGroups = pfnComputeDynamicGroups;
-            ResMan->pfnFreeDynamicGroups = pfnFreeDynamicGroups;
-
-            if (!(flags & AUTHZ_RM_FLAG_NO_AUDIT))
-            {
-                /* FIXME - initialize auditing */
-                DPRINT1("Auditing not implemented!\n");
-            }
-
-            if (flags & AUTHZ_RM_FLAG_INITIALIZE_UNDER_IMPERSONATION)
-            {
-                Ret = AuthzpInitUnderImpersonation(ResMan,
-                                                  !(flags & AUTHZ_RM_FLAG_NO_AUDIT));
-            }
-            else
-            {
-                Ret = AuthzpInitSelf(ResMan,
-                                       !(flags & AUTHZ_RM_FLAG_NO_AUDIT));
-            }
-
-            if (Ret)
-            {
-                /* finally return the handle */
-                *pAuthzResourceManager = (AUTHZ_RESOURCE_MANAGER_HANDLE)ResMan;
-            }
-            else
-            {
-                DWORD Error = GetLastError();
-                DPRINT1("Querying the token failed!\n");
-                LocalFree((HLOCAL)ResMan);
-                SetLastError(Error);
-            }
-        }
-    }
-    else
         SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
 
-    return Ret;
+    Manager = LocalAlloc(LPTR, FIELD_OFFSET(AUTHZ_RESMAN, ResourceManagerName) + NameSize);
+    if (Manager == NULL)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+#if DBG
+    Manager->Tag = RESMAN_TAG;
+#endif
+    Manager->flags = Flags;
+    Manager->pfnAccessCheck = Info->pfnDynamicAccessCheck;
+    Manager->pfnComputeDynamicGroups = Info->pfnComputeDynamicGroups;
+    Manager->pfnFreeDynamicGroups = Info->pfnFreeDynamicGroups;
+    Manager->pfnGetCentralAccessPolicy = Info->pfnGetCentralAccessPolicy;
+    Manager->pfnFreeCentralAccessPolicy = Info->pfnFreeCentralAccessPolicy;
+    CopyMemory(Manager->ResourceManagerName, Name, NameSize);
+
+    if (Flags & AUTHZ_RM_FLAG_INITIALIZE_UNDER_IMPERSONATION)
+        Success = AuthzpInitUnderImpersonation(Manager, NeedAudit);
+    else
+        Success = AuthzpInitSelf(Manager, NeedAudit);
+    if (!Success)
+    {
+        Error = GetLastError();
+        LocalFree(Manager);
+        SetLastError(Error);
+        return FALSE;
+    }
+
+    *phAuthzResourceManager = (AUTHZ_RESOURCE_MANAGER_HANDLE)Manager;
+    return TRUE;
+}
+
+BOOL
+WINAPI
+AuthzInitializeResourceManager(
+    _In_ DWORD flags,
+    _In_opt_ PFN_AUTHZ_DYNAMIC_ACCESS_CHECK pfnAccessCheck,
+    _In_opt_ PFN_AUTHZ_COMPUTE_DYNAMIC_GROUPS pfnComputeDynamicGroups,
+    _In_opt_ PFN_AUTHZ_FREE_DYNAMIC_GROUPS pfnFreeDynamicGroups,
+    _In_opt_ PCWSTR ResourceManagerName,
+    _Out_ PAUTHZ_RESOURCE_MANAGER_HANDLE pAuthzResourceManager)
+{
+    AUTHZ_INIT_INFO Info = {AUTHZ_INIT_INFO_VERSION_V1};
+
+    Info.szResourceManagerName = ResourceManagerName;
+    Info.pfnDynamicAccessCheck = pfnAccessCheck;
+    Info.pfnComputeDynamicGroups = pfnComputeDynamicGroups;
+    Info.pfnFreeDynamicGroups = pfnFreeDynamicGroups;
+    return AuthzInitializeResourceManagerEx(flags, &Info, pAuthzResourceManager);
 }
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 AUTHZAPI
 BOOL
@@ -323,11 +310,6 @@ AuthzFreeResourceManager(IN AUTHZ_RESOURCE_MANAGER_HANDLE AuthzResourceManager)
         PAUTHZ_RESMAN ResMan = (PAUTHZ_RESMAN)AuthzResourceManager;
 
         VALIDATE_RESMAN_HANDLE(AuthzResourceManager);
-
-        if (!(ResMan->flags & AUTHZ_RM_FLAG_NO_AUDIT))
-        {
-            /* FIXME - cleanup auditing */
-        }
 
         if (ResMan->UserSid != NULL)
         {

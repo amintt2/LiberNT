@@ -390,6 +390,75 @@ static void Test_CapXHeightAndMacLineGap(void)
     DeleteDC(hDC);
 }
 
+static void Test_SystemFixedFont(void)
+{
+    HDC hDC = CreateCompatibleDC(NULL);
+    HGDIOBJ hFontOld = SelectObject(hDC, GetStockObject(SYSTEM_FIXED_FONT));
+    WCHAR Face[LF_FACESIZE] = L"";
+    TEXTMETRICW tm;
+
+    if (GetACP() != 1252 || GetDeviceCaps(hDC, LOGPIXELSY) != 96)
+    {
+        skip("The font depends on the code page and the resolution\n");
+    }
+    else
+    {
+        ok(GetTextFaceW(hDC, _countof(Face), Face) > 0, "GetTextFaceW failed\n");
+        ok(lstrcmpiW(Face, L"Fixedsys") == 0, "The face is '%S'\n", Face);
+        ok(GetTextMetricsW(hDC, &tm), "GetTextMetricsW failed\n");
+        ok(!(tm.tmPitchAndFamily & (TMPF_TRUETYPE | TMPF_VECTOR)), "tmPitchAndFamily is %02x\n", tm.tmPitchAndFamily);
+        ok(tm.tmHeight == 15, "tmHeight is %ld\n", tm.tmHeight);
+        ok(tm.tmAscent == 12, "tmAscent is %ld\n", tm.tmAscent);
+        ok(tm.tmInternalLeading == 3, "tmInternalLeading is %ld\n", tm.tmInternalLeading);
+        ok(tm.tmAveCharWidth == 8, "tmAveCharWidth is %ld\n", tm.tmAveCharWidth);
+        ok(tm.tmMaxCharWidth == 8, "tmMaxCharWidth is %ld\n", tm.tmMaxCharWidth);
+    }
+    SelectObject(hDC, hFontOld);
+    DeleteDC(hDC);
+}
+
+static void Test_LinkedScripts(void)
+{
+    static const struct { const char *Name; WCHAR First, Second; } Scripts[] =
+    {
+        { "Thaana", 0x0780, 0x0784 }, { "Tamil", 0x0B95, 0x0BB3 }, { "Myanmar", 0x1000, 0x1019 },
+        { "Ethiopic", 0x1200, 0x1260 }, { "Tai Le", 0x1950, 0x1956 },
+    };
+    static const char *Faces[] = { "Segoe UI", "Tahoma", "Microsoft Sans Serif" };
+    static DWORD Pixels[2][64 * 64];
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), 64, -64, 1, 32, BI_RGB } };
+    HDC hDC = CreateCompatibleDC(NULL);
+    void *Bits;
+    HBITMAP hBitmap = CreateDIBSection(hDC, &bmi, DIB_RGB_COLORS, &Bits, NULL, 0);
+    HGDIOBJ hBitmapOld = SelectObject(hDC, hBitmap);
+    size_t i, j;
+
+    ok(hBitmap != NULL, "CreateDIBSection failed\n");
+    for (i = 0; hBitmap && i < _countof(Faces); ++i)
+    {
+        HFONT hFont = CreateFontA(-32, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, NONANTIALIASED_QUALITY, 0, Faces[i]);
+        HGDIOBJ hFontOld = SelectObject(hDC, hFont);
+
+        for (j = 0; j < _countof(Scripts); ++j)
+        {
+            PatBlt(hDC, 0, 0, 64, 64, WHITENESS);
+            TextOutW(hDC, 4, 4, &Scripts[j].First, 1);
+            GdiFlush();
+            memcpy(Pixels[0], Bits, sizeof(Pixels[0]));
+            PatBlt(hDC, 0, 0, 64, 64, WHITENESS);
+            TextOutW(hDC, 4, 4, &Scripts[j].Second, 1);
+            GdiFlush();
+            memcpy(Pixels[1], Bits, sizeof(Pixels[1]));
+            ok(memcmp(Pixels[0], Pixels[1], sizeof(Pixels[0])) != 0, "%s: two letters of %s look the same\n", Faces[i], Scripts[j].Name);
+        }
+        SelectObject(hDC, hFontOld);
+        DeleteObject(hFont);
+    }
+    SelectObject(hDC, hBitmapOld);
+    DeleteObject(hBitmap);
+    DeleteDC(hDC);
+}
+
 START_TEST(GetTextMetrics)
 {
     size_t i, k;
@@ -522,4 +591,6 @@ START_TEST(GetTextMetrics)
     Test_TrueTypeFlagFollowsSelectedFont();
     Test_MinimumPpemFromHead();
     Test_CapXHeightAndMacLineGap();
+    Test_SystemFixedFont();
+    Test_LinkedScripts();
 }

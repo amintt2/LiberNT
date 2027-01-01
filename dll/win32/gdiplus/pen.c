@@ -143,6 +143,25 @@ GpStatus WINGDIPAPI GdipClonePen(GpPen *pen, GpPen **clonepen)
     return Ok;
 }
 
+#ifdef __LIBERNT__
+static BOOL is_valid_pen_unit(GpUnit unit)
+{
+    return unit >= UnitWorld && unit <= UnitMillimeter && unit != UnitDisplay;
+}
+
+GpStatus WINGDIPAPI GdipSetPenUnit(GpPen *pen, GpUnit unit)
+{
+    TRACE("(%p, %d)\n", pen, unit);
+
+    if (!pen || !is_valid_pen_unit(unit))
+        return InvalidParameter;
+
+    pen->unit = unit;
+
+    return Ok;
+}
+#endif
+
 GpStatus WINGDIPAPI GdipCreatePen1(ARGB color, REAL width, GpUnit unit,
     GpPen **pen)
 {
@@ -188,11 +207,18 @@ GpStatus WINGDIPAPI GdipCreatePen2(GpBrush *brush, REAL width, GpUnit unit,
     gp_pen->compound_array_size = 0;
     GdipSetMatrixElements(&gp_pen->transform, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
 
+#ifdef __LIBERNT__
+    if (!is_valid_pen_unit(gp_pen->unit)) {
+        free(gp_pen);
+        return InvalidParameter;
+    }
+#else
     if(!((gp_pen->unit == UnitWorld) || (gp_pen->unit == UnitPixel))) {
         FIXME("UnitWorld, UnitPixel only supported units\n");
         free(gp_pen);
         return NotImplemented;
     }
+#endif
 
     GdipCloneBrush(brush, &clone_brush);
     gp_pen->brush = clone_brush;

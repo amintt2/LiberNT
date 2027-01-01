@@ -194,6 +194,16 @@ WriteLogBuffer(
 }
 
 
+/* The file may have changed since the log was loaded */
+static BOOL
+ElfpIsRecordLengthValid(
+    IN PEVTLOGFILE LogFile,
+    IN ULONG Length)
+{
+    return Length >= sizeof(EVENTLOGRECORD) &&
+           Length <= LogFile->CurrentSize - sizeof(EVENTLOGHEADER);
+}
+
 /* Returns 0 if nothing is found */
 static ULONG
 ElfpOffsetByNumber(
@@ -397,14 +407,13 @@ ElfpInitExistingFile(
     IN ULONG Retention)
 {
     NTSTATUS Status;
-    LARGE_INTEGER FileOffset, NextOffset;
+    LARGE_INTEGER FileOffset, NextOffset, EndOffset;
     SIZE_T ReadLength;
     ULONG RecordNumber = 0;
     ULONG RecOffset;
-    PULONG pRecSize2;
+    ULONG RecordSpace, RecordSizeEnd;
     EVENTLOGEOF EofRec;
     EVENTLOGRECORD RecBuf;
-    PEVENTLOGRECORD pRecBuf;
     BOOLEAN Wrapping = FALSE;
     BOOLEAN IsLogDirty = FALSE;
 
@@ -735,6 +744,7 @@ Continue:
             LogFile->Header.StartOffset, LogFile->Header.EndOffset);
 #endif
 
+    RecordSpace = LogFile->CurrentSize - sizeof(EVENTLOGHEADER);
     while (FileOffset.QuadPart != LogFile->Header.EndOffset)
     {
         if (Wrapping && FileOffset.QuadPart >= RecOffset)
@@ -760,72 +770,55 @@ Continue:
             break;
         }
 
+        /* All the records together fit into the file, which also ends this loop in a damaged log */
         if (RecBuf.Reserved != LOGFILE_SIGNATURE ||
-            RecBuf.Length < sizeof(EVENTLOGRECORD))
+            RecBuf.Length < sizeof(EVENTLOGRECORD) ||
+            RecBuf.Length > RecordSpace)
         {
             DPRINT1("RecBuf problem\n");
             break;
         }
+        RecordSpace -= RecBuf.Length;
 
-        /* Allocate a full EVENTLOGRECORD (header + data) */
-        pRecBuf = LogFile->Allocate(RecBuf.Length, 0, TAG_ELF_BUF);
-        if (pRecBuf == NULL)
-        {
-            EVTLTRACE1("Cannot allocate heap!\n");
-            return STATUS_NO_MEMORY;
-        }
-
-        /* Attempt to read the full EVENTLOGRECORD (can wrap) */
+        /* Read the length at the end of the record (can wrap) */
+        EndOffset.QuadPart = FileOffset.QuadPart + RecBuf.Length - sizeof(RecordSizeEnd);
+        if (EndOffset.QuadPart >= LogFile->CurrentSize)
+            EndOffset.QuadPart -= LogFile->CurrentSize - sizeof(EVENTLOGHEADER);
         Status = ReadLogBuffer(LogFile,
-                               pRecBuf,
-                               RecBuf.Length,
+                               &RecordSizeEnd,
+                               sizeof(RecordSizeEnd),
                                &ReadLength,
-                               &FileOffset,
+                               &EndOffset,
                                &NextOffset);
         if (!NT_SUCCESS(Status))
         {
             EVTLTRACE1("ReadLogBuffer failed (Status 0x%08lx)\n", Status);
-            LogFile->Free(pRecBuf, 0, TAG_ELF_BUF);
             return STATUS_EVENTLOG_FILE_CORRUPT;
         }
-        if (ReadLength != RecBuf.Length)
+        if (ReadLength != sizeof(RecordSizeEnd))
         {
             DPRINT1("Oh oh!!\n");
-            LogFile->Free(pRecBuf, 0, TAG_ELF_BUF);
             break;
         }
 
-        // /* If OverWrittenRecords is TRUE and this record has already been read */
-        // if (OverWrittenRecords && (pRecBuf->RecordNumber == LogFile->Header.OldestRecordNumber))
-        // {
-            // LogFile->Free(pRecBuf, 0, TAG_ELF_BUF);
-            // break;
-        // }
-
-        pRecSize2 = (PULONG)((ULONG_PTR)pRecBuf + RecBuf.Length - 4);
-
-        if (*pRecSize2 != RecBuf.Length)
+        if (RecordSizeEnd != RecBuf.Length)
         {
             EVTLTRACE1("Invalid RecordSizeEnd of record %d (0x%x) in `%wZ'\n",
-                    RecordNumber, *pRecSize2, &LogFile->FileName);
-            LogFile->Free(pRecBuf, 0, TAG_ELF_BUF);
+                    RecordNumber, RecordSizeEnd, &LogFile->FileName);
             break;
         }
 
-        EVTLTRACE("Add new record %d @ offset 0x%x\n", pRecBuf->RecordNumber, FileOffset.QuadPart);
+        EVTLTRACE("Add new record %d @ offset 0x%x\n", RecBuf.RecordNumber, FileOffset.QuadPart);
 
         RecordNumber++;
 
         if (!ElfpAddOffsetInformation(LogFile,
-                                      pRecBuf->RecordNumber,
+                                      RecBuf.RecordNumber,
                                       FileOffset.QuadPart))
         {
             EVTLTRACE1("ElfpAddOffsetInformation() failed!\n");
-            LogFile->Free(pRecBuf, 0, TAG_ELF_BUF);
             return STATUS_EVENTLOG_FILE_CORRUPT;
         }
-
-        LogFile->Free(pRecBuf, 0, TAG_ELF_BUF);
 
         if (NextOffset.QuadPart == LogFile->Header.EndOffset)
         {
@@ -1068,8 +1061,12 @@ ElfBackupFile(
             goto Quit;
         }
 
-        // if (ReadLength != sizeof(RecBuf))
-            // break;
+        if (ReadLength != sizeof(RecBuf) || !ElfpIsRecordLengthValid(LogFile, RecBuf.Length))
+        {
+            EVTLTRACE1("Record %lu is damaged\n", i);
+            Status = STATUS_EVENTLOG_FILE_CORRUPT;
+            goto Quit;
+        }
 
         Buffer = LogFile->Allocate(RecBuf.Length, 0, TAG_ELF_BUF);
         if (Buffer == NULL)
@@ -1091,6 +1088,12 @@ ElfBackupFile(
             EVTLTRACE1("ReadLogBuffer failed (Status 0x%08lx)\n", Status);
             LogFile->Free(Buffer, 0, TAG_ELF_BUF);
             // Status = STATUS_EVENTLOG_FILE_CORRUPT;
+            goto Quit;
+        }
+        if (ReadLength != RecBuf.Length)
+        {
+            LogFile->Free(Buffer, 0, TAG_ELF_BUF);
+            Status = STATUS_EVENTLOG_FILE_CORRUPT;
             goto Quit;
         }
 
@@ -1254,6 +1257,9 @@ ElfReadRecord(
         return Status;
     }
 
+    if (ReadLength != sizeof(RecSize) || !ElfpIsRecordLengthValid(LogFile, RecSize))
+        return STATUS_EVENTLOG_FILE_CORRUPT;
+
     /* Check whether the buffer is big enough to hold the event record */
     if (BufSize < RecSize)
     {
@@ -1275,6 +1281,10 @@ ElfReadRecord(
     {
         EVTLTRACE1("ReadLogBuffer failed (Status 0x%08lx)\n", Status);
         // Status = STATUS_EVENTLOG_FILE_CORRUPT;
+    }
+    else if (ReadLength != RecSize)
+    {
+        Status = STATUS_EVENTLOG_FILE_CORRUPT;
     }
 
     if (BytesRead)

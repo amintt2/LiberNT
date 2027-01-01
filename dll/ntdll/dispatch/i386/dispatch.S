@@ -81,7 +81,7 @@ _KiUserApcDispatcher@16:
     mov fs:[TEB_EXCEPTION_LIST], ecx
 
     /* Switch back to the context */
-    push 1
+    push dword ptr [edi+CONTEXT_ALIGNED_SIZE+8]
     push edi
     call _ZwContinue@8
 

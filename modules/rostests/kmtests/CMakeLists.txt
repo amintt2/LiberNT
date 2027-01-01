@@ -303,6 +303,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoResourceSearch.c
     ntos_io/IoMessageInterruptClaim.c
     ntos_io/IoCreateDriverContext.c
+    ntos_io/IoCreateInformation.c
     ntos_io/IoBuildFsdRequest.c
     ntos_io/IoDefaultDispatch.c
     ntos_io/PciLineInterrupt.c
@@ -574,6 +575,8 @@ list(APPEND KMTEST_DRV_SOURCE
     rtl/RtlIsValidOemCharacter.c
     rtl/RtlModern.c
     rtl/RtlTokenMembership.c
+    rtl/RtlChunksKM.c
+    rtl/RtlImageResourcesKM.c
     rtl/RtlRandomKM.c
     rtl/RtlRangeList.c
     rtl/RtlCmResource.c
@@ -826,6 +829,7 @@ list(APPEND KMTEST_SOURCE
     fltmgr/fltmgr_scan/fltmgr_scan_user.c
     fltmgr/fltmgr_tx/fltmgr_tx_user.c
     fltmgr/fltmgr_volinfo/fltmgr_volinfo_user.c
+    fltmgr/fltmgr_status/fltmgr_status_user.c
     fltmgr/fltmgr_extras/fltmgr_extras_user.c
     fltmgr/fltmgr_names/fltmgr_names_user.c
     fltmgr/fltmgr_load/fltmgr_user.c
@@ -844,6 +848,7 @@ list(APPEND KMTEST_SOURCE
     kernel32/PipeClientComputerName_user.c
     kernel32/SecureMemoryCache_user.c
     ntos_se/NtFilterToken.c
+    ntos_se/SeAccessStatePackage_user.c
     ntos_se/SeLowBoxToken.c
     ntos_se/SeLinkedPair_user.c
     ntos_se/SeTokenLayout_user.c
@@ -879,6 +884,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/IoDeviceObject_user.c
     ntos_io/IoHandleAccess_user.c
     ntos_io/IoI8042StartInformation_user.c
+    ntos_io/IoBufferedControl_user.c
     ntos_io/IoIs32bitProcess_user.c
     ntos_io/IoQueryDirectory_user.c
     ntos_io/IoQueryEa_user.c
@@ -892,6 +898,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/IoInterfaceOrder_user.c
     ntos_etw/EtwWriteIrql_user.c
     ntos_io/IoCancelOpen_user.c
+    ntos_io/IoLateQuery_user.c
     ntos_io/IoMessageRestart_user.c
     ntos_io/IoPciOrphanPdo_user.c
     ntos_io/IoRemovalPolicy_user.c
@@ -993,6 +1000,7 @@ add_dependencies(kmtest_drivers
     FltMgrLoad_drv
     fltmgrio_drv
     fltmgrvolinfo_drv
+    fltmgrstatus_drv
     fltmgr_create
     fltmgrreg_drv
     ntfscase_drv
@@ -1009,6 +1017,7 @@ add_dependencies(kmtest_drivers
     iofilterrequirements_drv
     iocreatefile_drv
     iocancelopen_drv
+    iolatequery_drv
     iodeviceobject_drv
     iohelper_drv
     ioi8042startinformation_drv

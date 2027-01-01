@@ -112,4 +112,7 @@ HRESULT reactos_audio_session_set_peak(const struct reactos_audio_session_id *id
 HRESULT reactos_audio_session_read_peak(const struct reactos_audio_session_id *id, float *peak, DWORD *tick);
 HRESULT reactos_audio_session_max_peak(IMMDevice *device, float *peak);
 HRESULT reactos_audio_session_set_state(const struct reactos_audio_session_id *id, AudioSessionState state);
+/* An event that is set when any process makes, renames, starts, stops or ends a session; NULL if there is none left */
+HRESULT reactos_audio_session_create_watch(HANDLE *event);
+HRESULT reactos_audio_session_remove_ended(void);
 void reactos_audio_sessions_shutdown(void);

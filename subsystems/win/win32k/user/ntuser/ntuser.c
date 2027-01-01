@@ -31,8 +31,11 @@ BOOL ClientPfnInit = FALSE;
 ATOM gaGuiConsoleWndClass;
 ATOM AtomImeLevel;
 ATOM AtomTouchWindow;
+ATOM AtomGestureConfig;
+ATOM AtomWindowOptions;
 ATOM AtomSnapQuarter;
 ATOM AtomSnapPlace;
+ATOM AtomSnapBorders;
 ATOM AtomDwmDarkMode;
 ATOM AtomDwmSystemBackdropType;
 ATOM AtomDwmUxthemeBackdropType;
@@ -48,6 +51,7 @@ ATOM AtomDwmBackdropNcExtendRight;
 ATOM AtomDwmBackdropNcExtendBottom;
 ATOM AtomDwmFrameAlpha;
 ATOM AtomDwmOpaqueFramePaint;
+ATOM AtomDwmNonClientOptions;
 ATOM AtomDwmResizeOnlyFrame;
 ATOM AtomDwmCaptionClose;
 ATOM AtomDwmCaptionMaximize;
@@ -172,6 +176,7 @@ static const PCWSTR PrivatePropertyNames[] =
     DWM_PROP_BACKDROP_NC_EXTEND_BOTTOM,
     DWM_PROP_FRAME_ALPHA,
     DWM_PROP_OPAQUE_FRAME_PAINT,
+    DWM_PROP_NONCLIENT_OPTIONS,
     DWM_PROP_RESIZE_ONLY_FRAME,
     DWM_PROP_CAPTION_CLOSE,
     DWM_PROP_CAPTION_MAXIMIZE,
@@ -264,8 +269,11 @@ InitUserAtoms(VOID)
     AtomQOS      = IntAddGlobalAtom(L"SysQOS", TRUE);
     AtomImeLevel = IntAddGlobalAtom(L"SysIMEL", TRUE);
     AtomTouchWindow = IntAddGlobalAtom(L"LiberNT.TouchWindow", TRUE);
+    AtomGestureConfig = IntAddGlobalAtom(L"LiberNT.GestureConfig", TRUE);
+    AtomWindowOptions = IntAddGlobalAtom(L"LiberNT.WindowOptions", TRUE);
     AtomSnapQuarter = IntAddGlobalAtom(L"LiberNT.SnapQuarter", TRUE);
     AtomSnapPlace = IntAddGlobalAtom(L"LiberNT.SnapPlace", TRUE);
+    AtomSnapBorders = IntAddGlobalAtom(L"LiberNT.SnapBorders", TRUE);
     AtomDwmDarkMode = IntAddUserPropertyAtom(L"LiberNT.Dwm.ImmersiveDarkMode");
     AtomDwmSystemBackdropType = IntAddUserPropertyAtom(DWM_PROP_SYSTEM_BACKDROP_TYPE);
     AtomDwmUxthemeBackdropType = IntAddUserPropertyAtom(DWM_PROP_UXTHEME_BACKDROP_TYPE);
@@ -284,6 +292,7 @@ InitUserAtoms(VOID)
     AtomDwmBackdropNcExtendBottom = IntAddUserPropertyAtom(DWM_PROP_BACKDROP_NC_EXTEND_BOTTOM);
     AtomDwmFrameAlpha = IntAddUserPropertyAtom(DWM_PROP_FRAME_ALPHA);
     AtomDwmOpaqueFramePaint = IntAddUserPropertyAtom(DWM_PROP_OPAQUE_FRAME_PAINT);
+    AtomDwmNonClientOptions = IntAddUserPropertyAtom(DWM_PROP_NONCLIENT_OPTIONS);
     AtomDwmResizeOnlyFrame = IntAddUserPropertyAtom(DWM_PROP_RESIZE_ONLY_FRAME);
     AtomDwmCaptionClose = IntAddUserPropertyAtom(DWM_PROP_CAPTION_CLOSE);
     AtomDwmCaptionMaximize = IntAddUserPropertyAtom(DWM_PROP_CAPTION_MAXIMIZE);

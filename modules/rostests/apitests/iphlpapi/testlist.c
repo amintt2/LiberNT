@@ -6,7 +6,9 @@ extern void func_AdapterMulticastList(void);
 extern void func_AdapterPacketFilter(void);
 extern void func_AdapterStart(void);
 extern void func_AdapterGateways(void);
+extern void func_ArpEntries(void);
 extern void func_AdapterGatewaysIpv6(void);
+extern void func_Compartments(void);
 extern void func_DeleteIpForwardEntry(void);
 extern void func_GetBestRoute(void);
 extern void func_GetExtendedTcpTable(void);
@@ -35,11 +37,14 @@ extern void func_IcmpReplyFlags(void);
 extern void func_InitializeIpInterfaceEntry(void);
 extern void func_IpRenewAddress(void);
 extern void func_IpconfigOutput(void);
+extern void func_IpDeviceAccess(void);
 extern void func_LoopbackInterface(void);
+extern void func_NetworkHints(void);
 extern void func_NotifyIpInterfaceChange(void);
 extern void func_SendARP(void);
 extern void func_StableUnicastTable(void);
 extern void func_TcpTableAccepted(void);
+extern void func_TransportControlAccess(void);
 extern void func_UnicastIpAddressChange(void);
 extern void func_UnicastIpAddressTimeChange(void);
 
@@ -50,7 +55,9 @@ const struct test winetest_testlist[] =
     { "AdapterPacketFilter",        func_AdapterPacketFilter },
     { "AdapterStart",               func_AdapterStart },
     { "AdapterGateways",            func_AdapterGateways },
+    { "ArpEntries",                 func_ArpEntries },
     { "AdapterGatewaysIpv6",        func_AdapterGatewaysIpv6 },
+    { "Compartments",               func_Compartments },
     { "DeleteIpForwardEntry",       func_DeleteIpForwardEntry },
     { "GetBestRoute",               func_GetBestRoute },
     { "GetExtendedTcpTable",        func_GetExtendedTcpTable },
@@ -79,11 +86,14 @@ const struct test winetest_testlist[] =
     { "InitializeIpInterfaceEntry", func_InitializeIpInterfaceEntry },
     { "IpRenewAddress",            func_IpRenewAddress },
     { "IpconfigOutput",             func_IpconfigOutput },
+    { "IpDeviceAccess",             func_IpDeviceAccess },
     { "LoopbackInterface",          func_LoopbackInterface },
+    { "NetworkHints",               func_NetworkHints },
     { "NotifyIpInterfaceChange",    func_NotifyIpInterfaceChange },
     { "SendARP",                    func_SendARP },
     { "StableUnicastTable", func_StableUnicastTable },
     { "TcpTableAccepted",           func_TcpTableAccepted },
+    { "TransportControlAccess",     func_TransportControlAccess },
     { "UnicastIpAddressChange",     func_UnicastIpAddressChange },
     { "UnicastIpAddressTimeChange", func_UnicastIpAddressTimeChange },
 

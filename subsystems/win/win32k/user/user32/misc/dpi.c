@@ -218,7 +218,7 @@ User32InitializeDpiAwareness(VOID)
             Namespace2016,
             L"dpiAwareness",
             Buffer,
-            ARRAYSIZE(Buffer),
+            ARRAYSIZE(Buffer) - 1,
             NULL) >= 0)
     {
         for (Start = Buffer; *Start; Start = *End ? End + 1 : End)
@@ -246,7 +246,7 @@ User32InitializeDpiAwareness(VOID)
             Namespace2005,
             L"dpiAware",
             Buffer,
-            ARRAYSIZE(Buffer),
+            ARRAYSIZE(Buffer) - 1,
             NULL) < 0)
     {
         return;
@@ -553,6 +553,28 @@ GetProcessDpiAwarenessInternal(_In_opt_ HANDLE Process, _Out_ DPI_AWARENESS *Awa
 
     *Awareness = (DPI_AWARENESS)NTUSER_DPI_CONTEXT_GET_AWARENESS(Context);
     return TRUE;
+}
+
+UINT
+WINAPI
+GetSystemDpiForProcess(_In_opt_ HANDLE Process)
+{
+    ULONG Context;
+
+    if (!Process)
+        return GetDpiForSystem();
+
+    Context = NtUserGetProcessDpiAwarenessContext(Process);
+    if (!Context)
+    {
+        if (GetLastError() == ERROR_INVALID_HANDLE)
+            SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+
+    /* The process keeps the system DPI that it started with. A per-monitor context has none. */
+    Context = NTUSER_DPI_CONTEXT_GET_DPI(Context);
+    return Context ? Context : GetRawSystemDpi();
 }
 
 BOOL

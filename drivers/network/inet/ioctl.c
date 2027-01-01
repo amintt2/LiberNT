@@ -5,7 +5,10 @@
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
+#include <ntifs.h>
 #include "precomp.h"
+#include <libernt/drivers/qosmark.h>
+#include <libernt/drivers/udprecv.h>
 #include <dispatch.h>
 #include <tcpip_undoc.h>
 
@@ -101,6 +104,33 @@ DispTdiQueryInformationEx(PIRP Irp, PIO_STACK_LOCATION Stack)
     return Status;
 }
 
+/* Network Configuration Operators can write to the TCP device too, but this needs the group to be enabled in the token */
+static BOOLEAN
+CallerIsAdministrator(VOID)
+{
+    UCHAR Buffer[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE];
+    SECURITY_SUBJECT_CONTEXT Subject;
+    SECURITY_DESCRIPTOR Descriptor;
+    PACL Dacl = (PACL)Buffer;
+    ACCESS_MASK Granted;
+    NTSTATUS Status;
+    BOOLEAN Result;
+
+    PAGED_CODE();
+    if (!NT_SUCCESS(RtlCreateSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION)) ||
+        !NT_SUCCESS(RtlCreateAcl(Dacl, sizeof(Buffer), ACL_REVISION)) ||
+        !NT_SUCCESS(RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_WRITE_DATA, SeExports->SeAliasAdminsSid)) ||
+        !NT_SUCCESS(RtlSetDaclSecurityDescriptor(&Descriptor, TRUE, Dacl, FALSE)) ||
+        !NT_SUCCESS(RtlSetOwnerSecurityDescriptor(&Descriptor, SeExports->SeAliasAdminsSid, FALSE)) ||
+        !NT_SUCCESS(RtlSetGroupSecurityDescriptor(&Descriptor, SeExports->SeAliasAdminsSid, FALSE)))
+        return FALSE;
+    SeCaptureSubjectContext(&Subject);
+    Result = SeAccessCheck(&Descriptor, &Subject, FALSE, FILE_WRITE_DATA, 0, NULL, IoGetFileObjectGenericMapping(),
+                           UserMode, &Granted, &Status);
+    SeReleaseSubjectContext(&Subject);
+    return Result;
+}
+
 NTSTATUS
 DispTdiSetInformationEx(PIRP Irp, PIO_STACK_LOCATION Stack)
 {
@@ -113,6 +143,20 @@ DispTdiSetInformationEx(PIRP Irp, PIO_STACK_LOCATION Stack)
 
     if (!Input || Size < Header || Input->BufferSize > Size - Header)
         return STATUS_INVALID_PARAMETER;
+    /* Provider requests change the whole machine; only the TCP device limits write access to administrators */
+    if (Input->ID.toi_type == INFO_TYPE_PROVIDER && Irp->RequestorMode != KernelMode &&
+        (Stack->DeviceObject != TCPDeviceObject || Kind != TDI_CONTROL_CHANNEL_FILE))
+        return STATUS_ACCESS_DENIED;
+    /* AFD sets these for a socket after its own checks, see qosmark.h and udprecv.h */
+    if (Irp->RequestorMode != KernelMode &&
+        ((Input->ID.toi_type == INFO_TYPE_ADDRESS_OBJECT &&
+          (Input->ID.toi_id == AO_OPTION_UDP_RECEIVE_WINDOW || Input->ID.toi_id == AO_OPTION_QOS_DSCP)) ||
+         (Input->ID.toi_type == INFO_TYPE_CONNECTION && Input->ID.toi_id == TCP_SOCKET_QOS_DSCP)))
+        return STATUS_ACCESS_DENIED;
+    /* This closes connections, those of other users too. Addresses, routes and neighbors need only the write access. */
+    if (Input->ID.toi_type == INFO_TYPE_PROVIDER && Input->ID.toi_entity.tei_entity == CO_TL_ENTITY &&
+        Irp->RequestorMode != KernelMode && !CallerIsAdministrator())
+        return STATUS_ACCESS_DENIED;
     if (Input->ID.toi_type == INFO_TYPE_CONNECTION && Kind == TDI_CONNECTION_FILE)
         return SetConnectionEndpointInfo(&Input->ID, Transport->Handle.ConnectionContext, Input->Buffer, Input->BufferSize);
     if (Input->ID.toi_type == INFO_TYPE_CONNECTION || Input->ID.toi_type == INFO_TYPE_ADDRESS_OBJECT)

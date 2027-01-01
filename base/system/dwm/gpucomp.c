@@ -152,6 +152,28 @@ DwmGpuComposeAnimatedWindow(const DWM_WIN *Window, const BYTE *Pixels,
 }
 
 void
+DwmGpuComposeShowThumbnails(BOOL Shown)
+{
+    if (DwmD3dIsActive())
+        DwmD3dShowThumbnails(Shown);
+}
+
+BOOL
+DwmGpuComposeThumbnail(const DWM_THUMBNAIL *Thumbnail, const DWM_WIN *Source, const DWM_WIN *Destination,
+                       ULONG Children, const BYTE *Pixels, LONG OriginX, LONG OriginY)
+{
+    DPT_SCOPE Trace;
+    BOOL Result;
+
+    if (!DwmD3dIsActive())
+        return FALSE;
+    Trace = DptBegin(&g_DwmPresentTrace, DPT_WINDOW);
+    Result = DwmD3dThumbnail(Thumbnail, Source, Destination, Children, Pixels, OriginX, OriginY);
+    DptEnd(&g_DwmPresentTrace, Trace, Result, 0);
+    return Result;
+}
+
+void
 DwmGpuComposeCommitStableWindow(const DWM_WIN *Window)
 {
     if (DwmD3dIsActive())
@@ -212,7 +234,7 @@ DwmGpuComposeBlurWindow(const DWM_WIN *Window, const RECTL *Rectangles,
 }
 
 BOOL
-DwmGpuComposeWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY)
+DwmGpuComposeWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY, BOOL BelowContent)
 {
     DPT_SCOPE Trace;
     BOOL Result;
@@ -220,7 +242,7 @@ DwmGpuComposeWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG Ori
     if (!DwmD3dIsActive())
         return FALSE;
     Trace = DptBegin(&g_DwmPresentTrace, DPT_WINDOW);
-    Result = DwmD3dWindowExtendedButtons(Window, OriginX, OriginY);
+    Result = DwmD3dWindowExtendedButtons(Window, OriginX, OriginY, BelowContent);
     DptEnd(&g_DwmPresentTrace, Trace, Result, 0);
     return Result;
 }

@@ -263,6 +263,11 @@ typedef struct _HTTP_DATA_CHUNK
             USHORT FragmentNameLength;
             const WCHAR *pFragmentName;
         } FromFragmentCache;
+        struct
+        {
+            HTTP_BYTE_RANGE ByteRange;
+            const WCHAR *pFragmentName;
+        } FromFragmentCacheEx;
     } DUMMYUNIONNAME;
 } HTTP_DATA_CHUNK, *PHTTP_DATA_CHUNK;
 

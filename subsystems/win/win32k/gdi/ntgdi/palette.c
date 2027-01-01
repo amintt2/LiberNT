@@ -671,8 +671,51 @@ NtGdiGetColorAdjustment(
     HDC hdc,
     LPCOLORADJUSTMENT pca)
 {
-    UNIMPLEMENTED;
-    return FALSE;
+    COLORADJUSTMENT ca;
+    BOOL bResult = TRUE;
+    PDC pdc;
+
+    pdc = DC_LockDc(hdc);
+    if (!pdc)
+    {
+        EngSetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    ca = pdc->dclevel.ca;
+    DC_UnlockDc(pdc);
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(pca, sizeof(ca), sizeof(WORD));
+        *pca = ca;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        bResult = FALSE;
+    }
+    _SEH2_END;
+
+    if (!bResult)
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+    return bResult;
+}
+
+static BOOL
+IsValidColorAdjustment(
+    _In_ const COLORADJUSTMENT *pca)
+{
+    return pca->caSize == sizeof(*pca) &&
+           !(pca->caFlags & ~(CA_NEGATIVE | CA_LOG_FILTER)) &&
+           pca->caIlluminantIndex <= ILLUMINANT_MAX_INDEX &&
+           pca->caRedGamma >= RGB_GAMMA_MIN && pca->caRedGamma <= RGB_GAMMA_MAX &&
+           pca->caGreenGamma >= RGB_GAMMA_MIN && pca->caGreenGamma <= RGB_GAMMA_MAX &&
+           pca->caBlueGamma >= RGB_GAMMA_MIN && pca->caBlueGamma <= RGB_GAMMA_MAX &&
+           pca->caReferenceBlack <= REFERENCE_BLACK_MAX &&
+           pca->caReferenceWhite >= REFERENCE_WHITE_MIN && pca->caReferenceWhite <= REFERENCE_WHITE_MAX &&
+           pca->caContrast >= COLOR_ADJ_MIN && pca->caContrast <= COLOR_ADJ_MAX &&
+           pca->caBrightness >= COLOR_ADJ_MIN && pca->caBrightness <= COLOR_ADJ_MAX &&
+           pca->caColorfulness >= COLOR_ADJ_MIN && pca->caColorfulness <= COLOR_ADJ_MAX &&
+           pca->caRedGreenTint >= COLOR_ADJ_MIN && pca->caRedGreenTint <= COLOR_ADJ_MAX;
 }
 
 BOOL
@@ -681,8 +724,43 @@ NtGdiSetColorAdjustment(
     HDC hdc,
     LPCOLORADJUSTMENT pca)
 {
-    UNIMPLEMENTED;
-    return FALSE;
+    COLORADJUSTMENT ca;
+    BOOL bResult = TRUE;
+    PDC pdc;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pca, sizeof(ca), sizeof(WORD));
+        ca = *pca;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        bResult = FALSE;
+    }
+    _SEH2_END;
+
+    if (!bResult || !IsValidColorAdjustment(&ca))
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* TODO: light sources and the logarithmic filter */
+    if (ca.caIlluminantIndex != ILLUMINANT_DEVICE_DEFAULT || (ca.caFlags & CA_LOG_FILTER))
+    {
+        EngSetLastError(ERROR_NOT_SUPPORTED);
+        return FALSE;
+    }
+
+    pdc = DC_LockDc(hdc);
+    if (!pdc)
+    {
+        EngSetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    pdc->dclevel.ca = ca;
+    DC_UnlockDc(pdc);
+    return TRUE;
 }
 
 COLORREF

@@ -14,6 +14,7 @@
 #include <dpfilter.h>
 #include <libernt/dwmcore.h>
 #include <libernt/dwmframe.h>
+#include <libernt/motion.h>
 #include <libernt/ntdcomp.h>
 
 #include "backdrop.h"
@@ -243,7 +244,7 @@ typedef struct _DWM_GHOST
     DWM_WIN Window;
     BOOL Used;
     DWM_SURFACE *View; /* NULL: the GPU compositor keeps its pictures */
-    ULONG Start;
+    ULONGLONG Start;
     ULONG Duration;
     ULONG Scale;
     ULONG Curve;
@@ -251,6 +252,10 @@ typedef struct _DWM_GHOST
     ULONG AboveGeneration;
 } DWM_GHOST;
 
+static ULONGLONG g_qpcPerSecond;
+static ULONGLONG g_refreshPeriodQpc;
+static ULONG g_paceOutput;
+static POINT g_pacePlace;
 static DWM_GHOST g_ghosts[DWM_MAX_CLOSED_WINDOWS];
 static DWM_WIN g_stack[DWM_MAX_WINDOWS];
 static ULONG g_stackCount;
@@ -271,7 +276,7 @@ DwmCurveAt(double Progress, ULONG Curve)
     int Step;
 
     if (Curve == 0)
-        return Progress * Progress * (3.0 - 2.0 * Progress);
+        return MotionPosition((ULONG)(Progress * MotionOne), MotionOne) / (double)MotionOne;
     for (Step = 0; Step < 40; ++Step)
     {
         T = (Low + High) / 2.0;
@@ -286,8 +291,12 @@ DwmCurveAt(double Progress, ULONG Curve)
 static void
 DwmGhostIntake(const DWM_FRAME_HEADER *Header)
 {
-    ULONG Index, View, Slot, Last;
+    LARGE_INTEGER Now;
+    ULONG Index, View, Slot, Last, Output;
 
+    if (Header->ClosedCount == 0)
+        return;
+    QueryPerformanceCounter(&Now);
     for (Index = 0; Index < Header->ClosedCount && Index < DWM_MAX_CLOSED_WINDOWS; ++Index)
     {
         const DWM_CLOSED_WINDOW *Closed = &Header->Closed[Index];
@@ -324,7 +333,10 @@ DwmGhostIntake(const DWM_FRAME_HEADER *Header)
         }
         g_ghosts[Slot].Used = TRUE;
         g_ghosts[Slot].View = Found;
-        g_ghosts[Slot].Start = GetTickCount();
+        Output = DwmRateOutput(Header, g_ghosts[Slot].Window.x, g_ghosts[Slot].Window.y,
+                               g_ghosts[Slot].Window.x + g_ghosts[Slot].Window.cx,
+                               g_ghosts[Slot].Window.y + g_ghosts[Slot].Window.cy, FALSE);
+        g_ghosts[Slot].Start = (ULONGLONG)Now.QuadPart - g_qpcPerSecond / DwmRefreshRate(Header->Rates[Output].Rate);
         g_ghosts[Slot].Duration = ((Closed->Transition >> 10) & 0xFFu) * DWM_TRANSITION_UNIT_MS;
         g_ghosts[Slot].Scale = Closed->Transition & 0x3FFu;
         g_ghosts[Slot].Curve = Closed->Curve;
@@ -337,9 +349,36 @@ DwmGhostIntake(const DWM_FRAME_HEADER *Header)
     }
 }
 
-static BOOL
-DwmGhostFrame(PDWM_WIN Windows, ULONG *Count, ULONG Driven)
+/* The next frame follows the fastest monitor that this one changed; the others are not presented */
+static VOID
+DwmPaceTo(const DWM_FRAME_HEADER *Header, const RECT *Parts, ULONG Count)
 {
+    const DWM_OUTPUT_RATE *Output;
+    ULONG Index, Best = 0, Rate = 0;
+
+    for (Index = 0; Index < Count; ++Index)
+    {
+        ULONG Touched = DwmRateOutput(Header, Parts[Index].left + g_originX, Parts[Index].top + g_originY,
+                                      Parts[Index].right + g_originX, Parts[Index].bottom + g_originY, TRUE);
+
+        if (Header->Rates[Touched].Rate > Rate)
+        {
+            Rate = Header->Rates[Touched].Rate;
+            Best = Touched;
+        }
+    }
+    Output = &Header->Rates[Best];
+    g_paceOutput = Best;
+    g_pacePlace.x = Output->Left;
+    g_pacePlace.y = Output->Top;
+    g_refreshPeriodQpc = g_qpcPerSecond / DwmRefreshRate(Rate);
+}
+
+static BOOL
+DwmGhostFrame(PDWM_FRAME_HEADER Header, PDWM_WIN Windows)
+{
+    ULONG *Count = &Header->Count, Driven = Header->CloseProgress;
+    RECT Damage = {Header->DmgL, Header->DmgT, Header->DmgR, Header->DmgB};
     BOOL Shown = FALSE;
     ULONG Slot;
 
@@ -347,16 +386,27 @@ DwmGhostFrame(PDWM_WIN Windows, ULONG *Count, ULONG Driven)
     {
         DWM_GHOST *Ghost = &g_ghosts[Slot];
         DWM_WIN Window;
+        RECT Place;
         double Progress, Eased, Scale;
         LONG Width, Height;
 
         if (!Ghost->Used)
             continue;
         Shown = TRUE;
-        if (Driven >= 1 && Driven <= 1001)
+        SetRect(&Place, Ghost->Window.x, Ghost->Window.y, Ghost->Window.x + Ghost->Window.cx, Ghost->Window.y + Ghost->Window.cy);
+        UnionRect(&Damage, &Damage, &Place);
+        if (Header->ReducedMotion)
+            Progress = 1.0;
+        else if (Driven >= 1 && Driven <= 1001)
             Progress = (Driven - 1) / 1000.0;
         else
-            Progress = Ghost->Duration != 0 ? (GetTickCount() - Ghost->Start) / (double)Ghost->Duration : 1.0;
+        {
+            LARGE_INTEGER Now;
+
+            QueryPerformanceCounter(&Now);
+            Progress = Ghost->Duration != 0 && g_qpcPerSecond != 0 ?
+                       ((ULONGLONG)Now.QuadPart - Ghost->Start) * 1000.0 / ((double)Ghost->Duration * g_qpcPerSecond) : 1.0;
+        }
         if (Progress >= 1.0 || *Count >= DWM_MAX_WINDOWS ||
             (Ghost->View == NULL && !DwmGpuComposeHasClosedWindow(&Ghost->Window)))
         {
@@ -403,6 +453,14 @@ DwmGhostFrame(PDWM_WIN Windows, ULONG *Count, ULONG Driven)
             Windows[Position] = Window;
             (*Count)++;
         }
+    }
+    if (Shown)
+    {
+        Header->Dirty = 1;
+        Header->DmgL = Damage.left;
+        Header->DmgT = Damage.top;
+        Header->DmgR = Damage.right;
+        Header->DmgB = Damage.bottom;
     }
     return Shown;
 }
@@ -850,8 +908,6 @@ DwmGpuFrameOutline(const DWM_WIN *w)
     return DwmGpuComposeOutline(w, g_originX, g_originY, Rgb);
 }
 
-static ULONGLONG g_qpcPerSecond;
-static ULONGLONG g_refreshPeriodQpc;
 static ULONGLONG g_lastFrameQpc;
 
 #define DWM_STAT_FRAMES 60
@@ -1083,6 +1139,60 @@ static BOOL g_composeDetached;
 
 #define DWM_OCCLUDED_FRAME_MS 16
 
+static ULONG
+DwmWindowChildren(const DWM_WIN *Windows, ULONG Count, ULONG Window)
+{
+    ULONG Last = Window;
+
+    if (!(Windows[Window].LayerFlags & DWM_WINDOW_HAS_CHILD_LAYERS))
+        return 0;
+    while (Last + 1 < Count && !(Windows[Last].LayerFlags & DWM_WINDOW_LAST_CHILD_LAYER))
+        ++Last;
+    return Last - Window;
+}
+
+/* Index is the last entry of the destination window */
+static BOOL
+DwmComposeThumbnails(const DWM_FRAME_HEADER *Frame, const DWM_WIN *Windows, ULONG Index, BOOL *Stale)
+{
+    const DWM_THUMBNAIL *Thumbnails = (const DWM_THUMBNAIL *)(g_buf + DWM_THUMBNAILARRAY_BASE);
+    ULONG Slot, Destination, Source;
+
+    if ((Windows[Index].LayerFlags & DWM_WINDOW_HAS_CHILD_LAYERS) || Windows[Index].WindowHandle == 0)
+        return TRUE;
+    for (Destination = 0; Windows[Destination].WindowHandle != Windows[Index].WindowHandle; ++Destination);
+    if (Windows[Destination].AnimFlags != 0)
+        return TRUE;
+
+    for (Slot = 0; Slot < Frame->ThumbnailCount; ++Slot)
+    {
+        const BYTE *Pixels = NULL;
+
+        if (Thumbnails[Slot].Destination != Windows[Index].WindowHandle)
+            continue;
+        for (Source = 0; Source < Frame->Count; ++Source)
+        {
+            if (Windows[Source].WindowHandle == Thumbnails[Slot].Source)
+                break;
+        }
+        if (Source == Frame->Count)
+            continue;
+        if (DwmGpuComposeNeedsSurfacePixels(&Windows[Source]))
+        {
+            Pixels = DwmGetSurfaceView(&Windows[Source]);
+            if (Pixels == NULL)
+            {
+                *Stale = TRUE;
+                return FALSE;
+            }
+        }
+        if (!DwmGpuComposeThumbnail(&Thumbnails[Slot], &Windows[Source], &Windows[Destination],
+                                    DwmWindowChildren(Windows, Frame->Count, Source), Pixels, g_originX, g_originY))
+            return FALSE;
+    }
+    return TRUE;
+}
+
 /* Whether a client published a Direct3D frame since the last call; such a client waits for its buffer. */
 static BOOL
 DwmHasNewDxFrame(const DWM_WIN *Windows, ULONG Count)
@@ -1132,6 +1242,7 @@ DwmComposeLoop(HANDLE hStopEvent)
     BOOL forceFull = TRUE;
     BOOL fading;
     BOOL backdropStale = TRUE;
+    BOOL thumbnailsShown = FALSE;
     BOOL pointerChanged;
     ULONG screenRead = 0;
     ULONG screenCaptureProbes = 0;
@@ -1187,14 +1298,11 @@ DwmComposeLoop(HANDLE hStopEvent)
 
     {
         LARGE_INTEGER Frequency;
-        LONG Hz = GetDeviceCaps(hdcScreen, VREFRESH);
 
         if (QueryPerformanceFrequency(&Frequency) && Frequency.QuadPart > 0)
         {
             g_qpcPerSecond = (ULONGLONG)Frequency.QuadPart;
-            if (Hz < 24 || Hz > 480)
-                Hz = 60;
-            g_refreshPeriodQpc = g_qpcPerSecond / (ULONGLONG)Hz;
+            g_refreshPeriodQpc = g_qpcPerSecond / DWM_REFRESH_RATE_DEFAULT;
         }
     }
 
@@ -1372,7 +1480,7 @@ DwmComposeLoop(HANDLE hStopEvent)
 
                 if (WaitMs != 0)
                 {
-                    if (DwmDxWaitForVBlank())
+                    if (DwmDxWaitForVBlank(g_paceOutput, g_pacePlace))
                     {
                         if (WaitForSingleObject(hStopEvent, 0) == WAIT_OBJECT_0)
                             break;
@@ -1437,6 +1545,7 @@ DwmComposeLoop(HANDLE hStopEvent)
             hdr->Count > DWM_MAX_WINDOWS ||
             hdr->BlurRectCount > DWM_MAX_BLUR_RECTS ||
             hdr->ShapeRectCount > DWM_MAX_SHAPE_RECTS ||
+            hdr->ThumbnailCount > DWM_MAX_THUMBNAILS ||
             hdr->ScreenW > MAXLONG || hdr->ScreenH > MAXLONG)
         {
             DwmLog("DWM: invalid frame metadata\n");
@@ -1460,8 +1569,6 @@ DwmComposeLoop(HANDLE hStopEvent)
         }
         DwmDxHoldFrames(wins, hdr->Count);
         DwmDxSweepSurfaces(wins, hdr->Count);
-        for (i = 0; i < hdr->Count; ++i)
-            DwmApplyResizeBorders(&wins[i], (PRECTL)(g_buf + hdr->BlurRectArrayBase), hdr->BlurRectCount);
         if (hdr->ChromeRequest)
         {
             for (i = 0; i < hdr->Count; ++i)
@@ -1471,10 +1578,10 @@ DwmComposeLoop(HANDLE hStopEvent)
                                          g_originX, g_originY))
                 forceFull = TRUE;
         }
+        for (i = 0; i < hdr->Count; ++i)
+            DwmApplyResizeBorders(&wins[i], (PRECTL)(g_buf + hdr->BlurRectArrayBase), hdr->BlurRectCount);
         DwmGhostIntake(hdr);
-        fading = DwmGhostFrame(wins, &hdr->Count, hdr->CloseProgress);
-        if (fading)
-            forceFull = TRUE;
+        fading = DwmGhostFrame(hdr, wins);
         DwmRememberStack(wins, hdr->Count);
         DwmPruneViews(wins, hdr->Count);
         if (DwmShadowConfigure(hdcScreen, hdr->Shadow))
@@ -1566,6 +1673,12 @@ DwmComposeLoop(HANDLE hStopEvent)
         ULONGLONG dcompBatchSeq = 0;
 
         DwmVisualTreePull(&dcompBatchSeq, &dcompChanged, &dcompAnimating);
+
+        /* TODO: redraw only the thumbnails whose source changed */
+        if ((thumbnailsShown || hdr->ThumbnailCount != 0) && (hdr->Dirty || dcompChanged || dcompAnimating))
+            forceFull = TRUE;
+        thumbnailsShown = hdr->ThumbnailCount != 0;
+        DwmGpuComposeShowThumbnails(thumbnailsShown);
 
         pointerChanged = DwmPointerUpdate(hdcScreen, hdr);
         screenRead = hdr->ScreenReadRequest;
@@ -1801,6 +1914,10 @@ DwmComposeLoop(HANDLE hStopEvent)
             }
 
             forceFull = FALSE;
+            if (redrawAll || damagePartCount == 0)
+                DwmPaceTo(hdr, &(RECT){pl, pt, pr, pb}, 1);
+            else
+                DwmPaceTo(hdr, damageParts, damagePartCount);
 
             if (pr > pl && pb > pt)
             {
@@ -1900,8 +2017,9 @@ DwmComposeLoop(HANDLE hStopEvent)
                                  !DwmComposeWindowShadow(g_W, g_H, &wins[i]) ||
                                  !DwmGpuComposeBlurWindow(&wins[i], blurRects, g_originX, g_originY, blurRadius) ||
                                  !DwmGpuFrameOutline(&wins[i]) ||
+                                 !DwmGpuComposeWindowExtendedButtons(&wins[i], g_originX, g_originY, TRUE) ||
                                  !DwmGpuComposeWindow(&wins[i], gpix, g_originX, g_originY) ||
-                                 !DwmGpuComposeWindowExtendedButtons(&wins[i], g_originX, g_originY) ||
+                                 !DwmGpuComposeWindowExtendedButtons(&wins[i], g_originX, g_originY, FALSE) ||
                                  !DwmGpuComposeVisualTree(&wins[i], FALSE, g_originX, g_originY) ||
                                  !DwmGpuComposeVisualTree(&wins[i], TRUE, g_originX, g_originY) ||
                                  !DwmGpuComposeWindowChrome(&wins[i], g_originX, g_originY))
@@ -1913,6 +2031,8 @@ DwmComposeLoop(HANDLE hStopEvent)
                             DwmGpuComposeCommitStableWindow(&wins[i]);
                         }
                     }
+                    if (gpuFrame && hdr->ThumbnailCount != 0)
+                        gpuFrame = DwmComposeThumbnails(hdr, wins, i, &gpuStale);
                 }
 
                 if (gpuFrame && (screenRead != 0 || (screenMirrorNeeded != 0 && !screenMirrorPrimed)))

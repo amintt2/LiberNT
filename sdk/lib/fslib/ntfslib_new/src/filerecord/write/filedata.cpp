@@ -2757,6 +2757,19 @@ Retry:
             NtfsReleaseRecordScratch(DiskVolume, RecordBackup, RecordBufferSize);
             RecordBackup = NULL;
 
+            /* The gap before the write becomes a hole, so only the write itself takes up clusters */
+            BOOLEAN KeepHoles = FALSE;
+            if (AttrType == TypeData && (ULONGLONG)Offset->QuadPart > OldResidentDataLength)
+            {
+                PAttribute StandardAttribute;
+                PStandardInformationEx Standard;
+
+                Status = GetStandardInformationForUpdate(&StandardAttribute, &Standard);
+                if (!NT_SUCCESS(Status))
+                    return Status;
+                KeepHoles = !!(Standard->FilePermissions & FILE_PERM_SPARSE);
+            }
+
             if ((AttrType != TypeData &&
                  AttrType != TypeEA &&
                  AttrType != TypeBitmap &&
@@ -2778,7 +2791,9 @@ Retry:
                     : OldResidentDataLength,
                 EndOffset > OldResidentDataLength
                     ? EndOffset
-                    : OldResidentDataLength);
+                    : OldResidentDataLength,
+                NULL, NULL, NULL,
+                KeepHoles);
             if (Status == STATUS_BUFFER_TOO_SMALL &&
                 AttributeOwner == this &&
                 !SpaceReleased &&
@@ -2814,6 +2829,13 @@ Retry:
             if (NT_SUCCESS(Status))
             {
                 *Length = RequestedLength;
+                /* A stream with a hole was written together with the base record */
+                if (KeepHoles)
+                {
+                    TargetAttribute = GetAttribute(AttrType, StreamName);
+                    if (TargetAttribute && (TargetAttribute->Flags & ATTR_SPARSE))
+                        return STATUS_SUCCESS;
+                }
                 if (AttributeOwner != this &&
                     AttrType == TypeData &&
                     Unnamed)
@@ -3343,44 +3365,22 @@ FileRecord::SetFileDataSize(_In_ AttributeType AttrType,
                 AttributeOwner->Data);
         AttributeOwner->ClearDataRunCache();
         NtfsReleaseRecordScratch(DiskVolume, RecordBackup, RecordBufferSize);
-        if (SparseFile)
-        {
-            Status = AttributeOwner->PromoteResidentData(
-                TargetAttribute,
-                NULL,
-                0,
-                0,
-                OldDataLength,
-                BytesPerCluster(DiskVolume));
-            if (NT_SUCCESS(Status))
-            {
-                TargetAttribute = GetAttribute(AttrType, StreamName);
-                Status = TargetAttribute
-                    ? ResizeSparseData(TargetAttribute,
-                                       NewSize)
-                    : STATUS_FILE_CORRUPT_ERROR;
-            }
-            /* FIXME: an empty sparse stream of a directory, of a reserved record or in an extension record keeps the cluster the promotion gave it */
-            if (NT_SUCCESS(Status) &&
-                OldDataLength == 0 &&
-                AttributeOwner == this &&
-                !(Header->Flags & FR_IS_DIRECTORY) &&
-                RecordNumber > NTFS_LAST_RESERVED_FILE_RECORD)
-            {
-                Status = SetZeroData(AttrType,
-                                     StreamName,
-                                     0,
-                                     NewSize);
-            }
-            return Status;
-        }
         Status = AttributeOwner->PromoteResidentData(
             TargetAttribute,
             NULL,
             0,
             0,
             NewSize,
-            NewSize);
+            NewSize,
+            NULL, NULL, NULL,
+            SparseFile);
+        if (NT_SUCCESS(Status) && SparseFile)
+        {
+            /* A stream with a hole was written together with the base record */
+            TargetAttribute = GetAttribute(AttrType, StreamName);
+            if (TargetAttribute && (TargetAttribute->Flags & ATTR_SPARSE))
+                return STATUS_SUCCESS;
+        }
         if (NT_SUCCESS(Status) &&
             AttributeOwner != this &&
             UnnamedData)
@@ -3639,6 +3639,13 @@ FileRecord::SetFileAllocationSize(
                                NewAllocationSize);
     }
     if (NewAllocationSize == 0)
+        return STATUS_SUCCESS;
+
+    Status = GetStandardInformationForUpdate(&StandardAttribute, &Standard);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    /* A sparse file gets its clusters when data is written, not before */
+    if ((Standard->FilePermissions & FILE_PERM_SPARSE) || (TargetAttribute->Flags & ATTR_SPARSE))
         return STATUS_SUCCESS;
 
     Status = AttributeOwner->PromoteResidentData(
@@ -4790,6 +4797,13 @@ FileRecord::WriteResident(_In_ PUCHAR Buffer, _In_ ULONG Length, _In_ ULONGLONG 
     PAttribute Attribute = FindAttributeInRecord(TypeData, NULL, NULL);
     if (!Attribute || Attribute->Flags || Attribute->IsNonResident || GetAttribute(TypeReparsePoint, NULL))
         return STATUS_SUCCESS;
+    PAttribute StandardAttribute;
+    PStandardInformationEx Standard;
+    if (!NT_SUCCESS(GetStandardInformationForUpdate(&StandardAttribute, &Standard)) ||
+        (Standard->FilePermissions & FILE_PERM_SPARSE))
+    {
+        return STATUS_SUCCESS;
+    }
     *Handled = TRUE;
     NTSTATUS Status = PromoteResidentData(Attribute, Buffer, Length, Offset, Offset + Length, Offset + Length, Transfer, Context);
     if (Status == STATUS_BUFFER_TOO_SMALL || Status == STATUS_RETRY)
@@ -4809,9 +4823,15 @@ FileRecord::PromoteResidentData(
     _In_ ULONGLONG NewDataSize,
     _In_ ULONGLONG RequestedAllocationSize,
     _In_opt_ NTFS_TRANSFER_RESIDENT_WRITE *Transfer, _In_opt_ void *Context,
-    _Out_opt_ PDataRun *IndexRuns)
+    _Out_opt_ PDataRun *IndexRuns,
+    _In_ BOOLEAN KeepHoles)
 {
     PDataRun AllocatedRuns = NULL;
+    PDataRun SparseRuns = NULL;
+    PDataRun Runs;
+    PFileRecord TimeOwner = this;
+    PUCHAR TimeOwnerBackup = NULL;
+    BOOLEAN TimeOwnerChanged = FALSE;
     PUCHAR InitialData = NULL;
     ULONG InitialLength;
     BOOLEAN WholePrefix;
@@ -4822,6 +4842,9 @@ FileRecord::PromoteResidentData(
     ULONGLONG NewInitializedSize;
     ULONGLONG AllocationTarget;
     ULONGLONG RequiredClusters;
+    ULONGLONG OldClusters = 0;
+    ULONGLONG WriteStart = 0;
+    ULONGLONG WriteEnd = 0;
     ULONG ClusterCount;
     ULONG MaxRuns;
     ULONG OldDataLength;
@@ -4903,18 +4926,39 @@ FileRecord::PromoteResidentData(
     RequiredClusters =
         (AllocationTarget + ClusterSize - 1) /
         ClusterSize;
-    if (RequiredClusters == 0 ||
+    AllocatedSize = RequiredClusters * ClusterSize;
+    if (KeepHoles)
+    {
+        /* Only the old data and the write get clusters */
+        ASSERT(!Transfer && !IndexRuns && TargetAttribute->AttributeType == TypeData);
+        OldClusters = (OldDataLength + ClusterSize - 1) / ClusterSize;
+        WriteStart = WriteEnd = OldClusters;
+        if (Length != 0)
+        {
+            if (Offset / ClusterSize > OldClusters)
+                WriteStart = Offset / ClusterSize;
+            WriteEnd = (EndOffset + ClusterSize - 1) / ClusterSize;
+            if (WriteEnd < WriteStart)
+                WriteEnd = WriteStart;
+        }
+        if (OldClusters + WriteEnd - WriteStart == RequiredClusters)
+            KeepHoles = FALSE;
+        else
+            RequiredClusters = OldClusters + WriteEnd - WriteStart;
+    }
+    if ((RequiredClusters == 0 && !KeepHoles) ||
         RequiredClusters > MAXULONG)
     {
         return STATUS_FILE_TOO_LARGE;
     }
     ClusterCount = (ULONG)RequiredClusters;
-    AllocatedSize =
-        (ULONGLONG)ClusterCount * ClusterSize;
     MaxRuns = ClusterCount;
+    /* An empty stream that only grows is one hole, all of it valid */
+    if (KeepHoles && ClusterCount == 0)
+        NewInitializedSize = NewDataSize;
 
     InitialLength = (ULONG)min(ClusterSize, (ULONGLONG)NTFS_METADATA_BLOCK_SIZE);
-    WholePrefix = NewInitializedSize != 0 && NewInitializedSize <= InitialLength;
+    WholePrefix = !KeepHoles && NewInitializedSize != 0 && NewInitializedSize <= InitialLength;
     if (!WholePrefix)
         InitialLength = OldDataLength;
     if (Transfer)
@@ -4947,12 +4991,35 @@ FileRecord::PromoteResidentData(
         goto Done;
     }
 
-    Status = DiskVolume->AllocateClusters(0,
-                                          ClusterCount,
-                                          MaxRuns,
-                                          &AllocatedRuns);
-    if (!NT_SUCCESS(Status))
-        goto Done;
+    if (ClusterCount != 0)
+    {
+        Status = DiskVolume->AllocateClusters(0,
+                                              ClusterCount,
+                                              MaxRuns,
+                                              &AllocatedRuns);
+        if (!NT_SUCCESS(Status))
+            goto Done;
+    }
+
+    Runs = AllocatedRuns;
+    if (KeepHoles)
+    {
+        PDataRun Tail = NULL;
+        PDataRun Cursor = AllocatedRuns;
+        ULONGLONG CursorOffset = 0;
+        ULONGLONG LogicalClusters = AllocatedSize / ClusterSize;
+
+        Status = AppendAllocatedClusters(&Cursor, &CursorOffset, OldClusters, &SparseRuns, &Tail);
+        if (NT_SUCCESS(Status) && WriteStart > OldClusters)
+            Status = AppendLogicalRun(&SparseRuns, &Tail, TRUE, 0, WriteStart - OldClusters);
+        if (NT_SUCCESS(Status))
+            Status = AppendAllocatedClusters(&Cursor, &CursorOffset, WriteEnd - WriteStart, &SparseRuns, &Tail);
+        if (NT_SUCCESS(Status) && LogicalClusters > WriteEnd)
+            Status = AppendLogicalRun(&SparseRuns, &Tail, TRUE, 0, LogicalClusters - WriteEnd);
+        if (!NT_SUCCESS(Status))
+            goto ReleaseAllocation;
+        Runs = SparseRuns;
+    }
 
     if (Transfer)
     {
@@ -4979,12 +5046,20 @@ FileRecord::PromoteResidentData(
     }
 
     RtlCopyMemory(RecordBackup, Data, RecordBufferSize);
-    Status = ConvertResidentToNonResident(
-        TargetAttribute,
-        AllocatedRuns,
-        AllocatedSize,
-        NewDataSize,
-        NewInitializedSize);
+    if (KeepHoles)
+    {
+        Status = ReplaceNonResidentMappingPairs(&TargetAttribute, Runs, AllocatedSize, NewDataSize,
+                                                NewInitializedSize, &MappingUpdate, NULL, NULL, &RecoveryStatus);
+    }
+    else
+    {
+        Status = ConvertResidentToNonResident(
+            TargetAttribute,
+            Runs,
+            AllocatedSize,
+            NewDataSize,
+            NewInitializedSize);
+    }
     if (Status == STATUS_BUFFER_TOO_SMALL &&
         TargetAttribute->AttributeType == TypeData)
     {
@@ -5058,7 +5133,7 @@ FileRecord::PromoteResidentData(
         Status = SpillOwner->
             ReplaceNonResidentMappingPairs(
                 &TargetAttribute,
-                AllocatedRuns,
+                Runs,
                 AllocatedSize,
                 NewDataSize,
                 NewInitializedSize,
@@ -5085,36 +5160,57 @@ FileRecord::PromoteResidentData(
     if (!Transfer && !WholePrefix && Length != 0 &&
         Offset > OldDataLength)
     {
-        Status = ZeroRunBytes(
-            DiskVolume,
-            AllocatedRuns,
-            OldDataLength,
-            Offset - OldDataLength);
+        Status = KeepHoles
+            ? ZeroLogicalAllocatedBytes(DiskVolume, Runs, OldDataLength, Offset - OldDataLength)
+            : ZeroRunBytes(
+                  DiskVolume,
+                  Runs,
+                  OldDataLength,
+                  Offset - OldDataLength);
         if (!NT_SUCCESS(Status))
             goto Rollback;
     }
     if (!Transfer && !WholePrefix && Length != 0)
     {
-        Status = WriteRunBytes(DiskVolume,
-                               AllocatedRuns,
-                               Offset,
-                               Buffer,
-                               Length);
+        Status = KeepHoles
+            ? WriteLogicalRunBytes(DiskVolume, Runs, Offset, Buffer, Length)
+            : WriteRunBytes(DiskVolume,
+                            Runs,
+                            Offset,
+                            Buffer,
+                            Length);
         if (!NT_SUCCESS(Status))
             goto Rollback;
+    }
+
+    /* The base record has the names and the times. A mapping update brings it along, else it is written after this record. */
+    if (KeepHoles && Header->BaseFileRecord != 0 && BaseRecordOwner)
+    {
+        TimeOwner = BaseRecordOwner;
+        if (!MappingUpdate)
+        {
+            TimeOwnerBackup = NtfsAcquireRecordScratch(DiskVolume, TimeOwner->RecordBufferSize);
+            if (!TimeOwnerBackup)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                goto Rollback;
+            }
+            RtlCopyMemory(TimeOwnerBackup, TimeOwner->Data, TimeOwner->RecordBufferSize);
+            TimeOwnerChanged = TRUE;
+        }
     }
 
     if (TargetAttribute->AttributeType == TypeData &&
         TargetAttribute->NameLength == 0)
     {
         NameSizesAttempted = TRUE;
-        Status = SynchronizeFileNameSizes(AllocatedSize,
+        Status = SynchronizeFileNameSizes((ULONGLONG)ClusterCount * ClusterSize,
                                           NewDataSize);
         if (!NT_SUCCESS(Status))
             goto Rollback;
     }
 
-    Status = PrepareAutomaticTimestamps(
+    Status = TimeOwner->PrepareAutomaticTimestamps(
         AutomaticTimestampFieldsForAttribute(
             (AttributeType)
                 TargetAttribute->AttributeType,
@@ -5145,6 +5241,8 @@ FileRecord::PromoteResidentData(
                 goto Rollback;
         }
         Status = DiskVolume->MFT->WriteFileRecordToMFT(this);
+        if (NT_SUCCESS(Status) && TimeOwnerChanged)
+            Status = DiskVolume->MFT->WriteFileRecordToMFT(TimeOwner);
     }
     if (NT_SUCCESS(Status))
         goto Done;
@@ -5170,6 +5268,12 @@ Rollback:
     RtlCopyMemory(Data, RecordBackup, RecordBufferSize);
     Header = reinterpret_cast<PFileRecordHeader>(Data);
     ClearDataRunCache();
+    if (TimeOwnerChanged)
+    {
+        RtlCopyMemory(TimeOwner->Data, TimeOwnerBackup, TimeOwner->RecordBufferSize);
+        TimeOwner->Header = reinterpret_cast<PFileRecordHeader>(TimeOwner->Data);
+        TimeOwner->ClearDataRunCache();
+    }
     if (NameSizesAttempted)
     {
         NTSTATUS RestoreStatus = SynchronizeFileNameSizes(NtfsResidentAllocatedSize(OldDataLength), OldDataLength);
@@ -5183,11 +5287,17 @@ Rollback:
         {
             RecoveryStatus = RestoreStatus;
         }
+        if (TimeOwnerChanged)
+        {
+            RestoreStatus = DiskVolume->MFT->WriteFileRecordToMFT(TimeOwner);
+            if (!NT_SUCCESS(RestoreStatus))
+                RecoveryStatus = RestoreStatus;
+        }
     }
 ReleaseAllocation:
     if (!NT_SUCCESS(RecoveryStatus))
         Status = RecoveryStatus;
-    else
+    else if (AllocatedRuns)
     {
         NTSTATUS ReleaseStatus = DiskVolume->ReleaseClusters(AllocatedRuns);
         if (!NT_SUCCESS(ReleaseStatus))
@@ -5204,6 +5314,8 @@ Done:
         AllocatedRuns = NULL;
     }
     FreeDataRun(AllocatedRuns);
+    FreeDataRun(SparseRuns);
+    NtfsReleaseRecordScratch(DiskVolume, TimeOwnerBackup, RecordBufferSize);
     NtfsReleaseRecordScratch(DiskVolume, RecordBackup, RecordBufferSize);
     delete[] InitialData;
     return Status;
@@ -5224,7 +5336,9 @@ FileRecord::SynchronizeExtensionDataSizes()
 
     Status = DataAttribute->IsNonResident
         ? SynchronizeFileNameSizes(
-              DataAttribute->NonResident.AllocatedSize,
+              DataAttribute->Flags & (ATTR_SPARSE | ATTR_COMPRESSION_MASK)
+                  ? DataAttribute->NonResident.CompressedDataSize
+                  : DataAttribute->NonResident.AllocatedSize,
               DataAttribute->NonResident.DataSize)
         : SynchronizeFileNameSizes(
               NtfsResidentAllocatedSize(DataAttribute->Resident.DataLength),

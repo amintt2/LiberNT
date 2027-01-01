@@ -21,6 +21,7 @@ typedef enum _ANSWER
     AnswerLongLabels,
     AnswerPointerLoop,
     AnswerCutShort,
+    AnswerForeignFirst,
 } ANSWER;
 
 typedef struct _SERVER
@@ -104,6 +105,27 @@ static INT BuildReply(PUCHAR Reply, INT Length, ANSWER Answer, PCSTR Name)
     return Length;
 }
 
+static void SendForeign(SOCKET Socket, const UCHAR *Query, INT Length, const struct sockaddr_in *To)
+{
+    UCHAR Packet[1024];
+    SOCKET Other;
+    INT i, Size;
+
+    for (i = 0; i < 3; i++)
+    {
+        memcpy(Packet, Query, Length);
+        Size = BuildReply(Packet, Length, AnswerValid, "bad.example");
+        if (i == 0)
+            Packet[1]++;
+        if (i == 1)
+            Packet[13]++;
+        Other = i == 2 ? socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP) : Socket;
+        sendto(Other, (char *)Packet, Size, 0, (const struct sockaddr *)To, sizeof(*To));
+        if (Other != Socket)
+            closesocket(Other);
+    }
+}
+
 static DWORD WINAPI ServerThread(PVOID Context)
 {
     SERVER *Server = Context;
@@ -122,7 +144,11 @@ static DWORD WINAPI ServerThread(PVOID Context)
         if (Packet[12] == 1 && Packet[13] == '1')
             Length = BuildReply(Packet, Length, Server->ServerName, "dns.example");
         else
+        {
+            if (Server->Lookup == AnswerForeignFirst)
+                SendForeign(Server->Socket, Packet, Length, &From);
             Length = BuildReply(Packet, Length, Server->Lookup, "host.example");
+        }
         if (Length)
             sendto(Server->Socket, (char *)Packet, Length, 0, (struct sockaddr *)&From, FromLength);
     }
@@ -236,6 +262,12 @@ START_TEST(Reply)
               Output, sizeof(Output));
     if (RunLookup("reply cut short", "-type=PTR 1.2.3.4 127.0.0.1", AnswerValid, AnswerCutShort, Output, sizeof(Output)))
         ok(strstr(Output, "name = host.example") == NULL, "output %s\n", Output);
+
+    if (RunLookup("foreign replies first", "-type=PTR 1.2.3.4 127.0.0.1", AnswerValid, AnswerForeignFirst, Output, sizeof(Output)))
+    {
+        ok(strstr(Output, "bad.example") == NULL, "output %s\n", Output);
+        ok(strstr(Output, "name = host.example") != NULL, "output %s\n", Output);
+    }
 
     WSACleanup();
 }

@@ -319,14 +319,14 @@ static HRESULT get_media_type( UINT code, void *params, struct media_type *media
 
     media_type->format = NULL;
 #ifdef __LIBERNT__
-    if ((status = demuxer_stream_type( params )) && status == STATUS_BUFFER_TOO_SMALL)
+    if ((status = UNIX_CALL( demuxer_stream_type, params )) && status == STATUS_BUFFER_TOO_SMALL)
 #else
     if ((status = WINE_UNIX_CALL( code, params )) && status == STATUS_BUFFER_TOO_SMALL)
 #endif
     {
         if (!(media_type->format = malloc( media_type->format_size ))) return STATUS_NO_MEMORY;
 #ifdef __LIBERNT__
-        status = demuxer_stream_type( params );
+        status = UNIX_CALL( demuxer_stream_type, params );
 #else
         status = WINE_UNIX_CALL( code, params );
 #endif

@@ -9,6 +9,9 @@
 #include <wingdi.h>
 #include <winuser.h>
 #include <winnls.h>
+#include <ndk/rtlfuncs.h>
+#include <apitest_iathook.h>
+#include <tempfile.h>
 
 #define SECTION L"LiberNT profile test"
 
@@ -51,6 +54,58 @@ static void TestPrivate(void)
     Text[1] = Text[1] == L'0' ? L'1' : L'0';
     WritePrivateProfileStringW(SECTION, L"data", Text, File);
     ok(!GetPrivateProfileStructW(SECTION, L"data", Read, sizeof(Data), File), "a wrong checksum was accepted\n");
+}
+
+/* desktop.ini is hidden and a system file */
+static void TestHidden(void)
+{
+    const DWORD Hidden = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    WCHAR Text[16];
+
+    ok(SetFileAttributesW(File, Hidden), "error %lu\n", GetLastError());
+    ok(WritePrivateProfileStringW(SECTION, L"hidden", L"yes", File), "error %lu\n", GetLastError());
+    ok_int(GetPrivateProfileStringW(SECTION, L"hidden", L"", Text, ARRAYSIZE(Text), File), 3);
+    ok((GetFileAttributesW(File) & Hidden) == Hidden, "attributes 0x%lx\n", GetFileAttributesW(File));
+    ok(SetFileAttributesW(File, FILE_ATTRIBUTE_NORMAL), "error %lu\n", GetLastError());
+    ok(WritePrivateProfileStringW(SECTION, L"hidden", NULL, File), "error %lu\n", GetLastError());
+}
+
+#define LONG_ENTRY 5000
+
+static PVOID (NTAPI *RealAllocate)(PVOID, ULONG, SIZE_T);
+static ULONG Refused;
+
+/* There is no memory for the longest entry */
+static PVOID NTAPI RefuseLongEntry(PVOID Heap, ULONG Flags, SIZE_T Size)
+{
+    if (Size != (LONG_ENTRY + 1) * sizeof(WCHAR))
+        return RealAllocate(Heap, Flags, Size);
+    Refused++;
+    return NULL;
+}
+
+/* A section that cannot be replaced keeps its keys, and the profile stays usable */
+static void TestNoMemory(void)
+{
+    static WCHAR Keys[LONG_ENTRY + 2];
+    HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll");
+    ULONG i;
+    BOOL Ret;
+
+    ok(WritePrivateProfileSectionW(SECTION, L"old=5\0", File), "error %lu\n", GetLastError());
+    for (i = 0; i < LONG_ENTRY; i++) Keys[i] = L'x';
+    Keys[3] = L'=';
+    if (!RedirectIat(Kernel32, "ntdll.dll", "RtlAllocateHeap", (ULONG_PTR)RefuseLongEntry, (ULONG_PTR *)&RealAllocate))
+        return;
+    SetLastError(0xdeadbeef);
+    Ret = WritePrivateProfileSectionW(SECTION, Keys, File);
+    i = GetLastError();
+    RestoreIat(Kernel32, "ntdll.dll", "RtlAllocateHeap", (ULONG_PTR)RealAllocate);
+    ok(Refused != 0, "the entry needed no memory\n");
+    ok(!Ret && i == ERROR_NOT_ENOUGH_MEMORY, "returned %d, error %lu\n", Ret, i);
+    ok_int(GetPrivateProfileIntW(SECTION, L"old", 77, File), 5);
+    ok(WritePrivateProfileSectionW(SECTION, L"new=6\0", File), "error %lu\n", GetLastError());
+    ok_int(GetPrivateProfileIntW(SECTION, L"new", 77, File), 6);
 }
 
 /* These functions use win.ini */
@@ -97,11 +152,11 @@ static void TestWinIni(void)
 
 START_TEST(ProfileSections)
 {
-    WCHAR Folder[MAX_PATH];
-
-    GetTempPathW(MAX_PATH, Folder);
-    GetTempFileNameW(Folder, L"ini", 0, File);
-    TestPrivate();
     TestWinIni();
+    if (!CreateTestFile(L"ini", File))
+        return;
+    TestPrivate();
+    TestHidden();
+    TestNoMemory();
     DeleteFileW(File);
 }

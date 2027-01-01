@@ -61,15 +61,18 @@ static CRITICAL_SECTION registered_classes_cs = { NULL, -1, 0, 0, 0, 0 };
 static struct list registered_classes = LIST_INIT(registered_classes);
 
 #ifdef __LIBERNT__
-/* A client whose rights cannot be read counts as one without administrator rights */
-static BOOL client_is_elevated(handle_t h)
+/* A client whose rights cannot be read counts as one without administrator rights, one that cannot be impersonated is refused.
+ * With a process ID also opens that process, as the client. */
+static HRESULT get_client(handle_t h, ULONG pid, HANDLE *process, BOOL *elevated)
 {
     TOKEN_ELEVATION elevation = {0};
     HANDLE token;
     DWORD size;
 
     if (RpcImpersonateClient(h) != RPC_S_OK)
-        return FALSE;
+        return E_ACCESSDENIED;
+    if (pid)
+        *process = OpenProcess(SYNCHRONIZE, FALSE, pid);
     if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, FALSE, &token))
     {
         if (!GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size))
@@ -77,7 +80,8 @@ static BOOL client_is_elevated(handle_t h)
         CloseHandle(token);
     }
     RpcRevertToSelf();
-    return elevation.TokenIsElevated != 0;
+    *elevated = elevation.TokenIsElevated != 0;
+    return S_OK;
 }
 
 /* TODO: apply LaunchPermission and AccessPermission of the application ID to every class */
@@ -92,14 +96,34 @@ HRESULT __cdecl irpcss_server_register(handle_t h, const GUID *clsid, unsigned i
 {
     struct registered_class *entry;
     static LONG next_cookie;
+#ifdef __LIBERNT__
+    HANDLE process = NULL;
+    ULONG pid = 0;
+    BOOL elevated;
+    HRESULT hr;
+
+    /* RpcSs runs as Network Service, so the server process is opened with its own token */
+    if (I_RpcBindingInqLocalClientPID(h, &pid) != RPC_S_OK)
+        pid = 0;
+    if (FAILED(hr = get_client(h, pid, &process, &elevated)))
+        return hr;
+#endif
 
     if (!(entry = calloc(1, sizeof(*entry))))
+    {
+#ifdef __LIBERNT__
+        if (process) CloseHandle(process);
+#endif
         return E_OUTOFMEMORY;
+    }
 
     entry->clsid = *clsid;
     entry->single_use = !(flags & (REGCLS_MULTIPLEUSE | REGCLS_MULTI_SEPARATE));
     if (!(entry->object = malloc(FIELD_OFFSET(MInterfacePointer, abData[object->ulCntData]))))
     {
+#ifdef __LIBERNT__
+        if (process) CloseHandle(process);
+#endif
         free(entry);
         return E_OUTOFMEMORY;
     }
@@ -107,18 +131,9 @@ HRESULT __cdecl irpcss_server_register(handle_t h, const GUID *clsid, unsigned i
     memcpy(&entry->object->abData, object->abData, object->ulCntData);
     *cookie = entry->cookie = InterlockedIncrement(&next_cookie);
 #ifdef __LIBERNT__
-    {
-        ULONG pid;
-
-        /* RpcSs runs as Network Service, so open the server process with its own token */
-        if (I_RpcBindingInqLocalClientPID(h, &pid) == RPC_S_OK && RpcImpersonateClient(h) == RPC_S_OK)
-        {
-            entry->process = OpenProcess(SYNCHRONIZE, FALSE, pid);
-            RpcRevertToSelf();
-        }
-        entry->surrogate = !!(flags & REGCLS_SURROGATE);
-        entry->elevated = client_is_elevated(h);
-    }
+    entry->process = process;
+    entry->surrogate = !!(flags & REGCLS_SURROGATE);
+    entry->elevated = elevated;
 #endif
 
     EnterCriticalSection(&registered_classes_cs);
@@ -164,10 +179,15 @@ HRESULT __cdecl irpcss_get_class_object(handle_t h, const GUID *clsid,
     struct registered_class *cur;
 #ifdef __LIBERNT__
     struct registered_class *next;
-    BOOL elevated = client_is_elevated(h);
+    BOOL elevated;
+    HRESULT hr;
 #endif
 
     *object = NULL;
+#ifdef __LIBERNT__
+    if (FAILED(hr = get_client(h, 0, NULL, &elevated)))
+        return hr;
+#endif
 
     EnterCriticalSection(&registered_classes_cs);
 

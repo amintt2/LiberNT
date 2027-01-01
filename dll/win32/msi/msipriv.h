@@ -494,6 +494,10 @@ typedef struct tagMSIPACKAGE
     unsigned char need_reboot_at_end : 1;
     unsigned char need_reboot_now : 1;
     unsigned char need_rollback : 1;
+#ifdef __LIBERNT__
+    unsigned char restore_files : 1;
+    unsigned char committed : 1;
+#endif
     unsigned char rpc_server_started : 1;
 #ifdef __LIBERNT__
     unsigned char property_table_held : 1;
@@ -656,6 +660,16 @@ typedef struct tagMSIFILE
     BOOL IsCompressed;
     MSIFILEHASHINFO hash;
     UINT disk_id;
+#ifdef __LIBERNT__
+    msi_file_state state_before;
+    WCHAR *backup;
+    BOOL keep_backup;
+    BOOL replace_at_restart;
+    SECURITY_DESCRIPTOR *security;
+    WCHAR *patched;     /* patched version of a file in use, which waits for the commit */
+    BOOL patch_vital;
+    WCHAR *patch_leftover;  /* a patched version that is not used and could not be deleted yet */
+#endif
 } MSIFILE;
 
 typedef struct tagMSIFILEPATCH
@@ -1154,8 +1168,19 @@ static inline void msi_revert_fs_redirection( MSIPACKAGE *package )
 extern BOOL msi_get_temp_file_name( MSIPACKAGE *, const WCHAR *, const WCHAR *, WCHAR * );
 extern HANDLE msi_create_file( MSIPACKAGE *, const WCHAR *, DWORD, DWORD, DWORD, DWORD );
 extern BOOL msi_copy_file( MSIPACKAGE *, const WCHAR *, const WCHAR *, BOOL );
+#ifdef __LIBERNT__
+extern void msi_restore_files( MSIPACKAGE *, BOOL );
+extern void msi_discard_backup( MSIPACKAGE *, MSIFILE * );
+extern WCHAR *msi_create_name_beside( MSIPACKAGE *, const WCHAR * ) __WINE_DEALLOC(free) __WINE_MALLOC;
+extern BOOL msi_replace_at_restart( MSIPACKAGE *, const WCHAR *, const WCHAR * );
+extern UINT msi_publish_patches( MSIPACKAGE * );
+extern void msi_discard_patches( MSIPACKAGE *, BOOL );
+#endif
 extern BOOL msi_delete_file( MSIPACKAGE *, const WCHAR * );
 extern BOOL msi_remove_directory( MSIPACKAGE *, const WCHAR * );
+#ifdef __LIBERNT__
+extern void msi_remove_empty_folders( MSIPACKAGE *, MSIFOLDER * );
+#endif
 extern DWORD msi_get_file_attributes( MSIPACKAGE *, const WCHAR * );
 extern BOOL msi_set_file_attributes( MSIPACKAGE *, const WCHAR *, DWORD );
 extern HANDLE msi_find_first_file( MSIPACKAGE *, const WCHAR *, WIN32_FIND_DATAW * );

@@ -81,6 +81,14 @@ static void TestLanguages(void)
     ok_int(VerLanguageNameA(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), NameA, 64), lstrlenA(NameA));
     ok(strstr(NameA, "English") != NULL, "%s\n", NameA);
 
+    /* The names of the documentation: only one sort of Spanish has its sort in the name */
+    ok_int(VerLanguageNameW(0x040a, Name, 64), 26);
+    ok_wstr(Name, L"Spanish (Traditional Sort)");
+    ok_int(VerLanguageNameA(0x040a, NameA, 64), 26);
+    ok_str(NameA, "Spanish (Traditional Sort)");
+    ok_int(VerLanguageNameW(0x040a, Short, 4), 3);
+    ok_wstr(Short, L"Spa");
+
     /* An unknown identifier is no error */
     ok_int(VerLanguageNameW(0xffff, Name, 64), 16);
     ok_wstr(Name, L"Language Neutral");

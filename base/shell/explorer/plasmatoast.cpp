@@ -18,8 +18,7 @@ enum
     PTS_TIMER_REPOSITION = 3,
     PTS_TIMER_GHOST = 4,
     PTS_TIMEOUT_MS = 5000,
-    PTS_REPOSITION_MS = 250,
-    PTS_SLIDE_MS = 390
+    PTS_REPOSITION_MS = 250
 };
 
 enum PTSHIT
@@ -40,9 +39,9 @@ PtsTransition(HWND hWnd, const RECT &rcFrom, BYTE FromAlpha, BYTE ToAlpha)
         Seq = g_PtsTransitionSeq = 1;
     SetPropW(hWnd, DWM_PROP_TRANSITION_FROM_LT, (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(rcFrom.left, rcFrom.top));
     SetPropW(hWnd, DWM_PROP_TRANSITION_FROM_RB, (HANDLE)(ULONG_PTR)DWM_TRANSITION_POINT(rcFrom.right, rcFrom.bottom));
-    /* FIXME: the compositor eases with its own curve, not the critically damped springs of the Plasma slide effect */
     SetPropW(hWnd, DWM_PROP_TRANSITION,
-             (HANDLE)(ULONG_PTR)DWM_TRANSITION_PACK(Seq, FromAlpha, ToAlpha, PTS_SLIDE_MS));
+             (HANDLE)(ULONG_PTR)DWM_TRANSITION_PACK(Seq, FromAlpha, ToAlpha,
+                                                    ToAlpha ? MotionNoticeShowLength : MotionNoticeHideLength));
 }
 
 typedef CWinTraits<WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED>
@@ -516,7 +515,7 @@ public:
                 PtsTransition(pGhost->m_hWnd, rcWindow, 255, 0);
                 pGhost->SetWindowPos(HWND_TOPMOST, m_rcSlide.left, m_rcSlide.top, 0, 0,
                                      SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                pGhost->SetTimer(PTS_TIMER_GHOST, PTS_SLIDE_MS, NULL);
+                pGhost->SetTimer(PTS_TIMER_GHOST, ShellMotion(MotionNoticeHide).Length, NULL);
             }
             else if (pGhost)
                 delete pGhost;
@@ -632,8 +631,8 @@ PtsReposition(VOID)
     D = g_PtsToasts[0]->Sc(36);
     S = g_PtsToasts[0]->Sc(18);
     if (hwndPanel && IsWindowVisible(hwndPanel))
-        ::GetWindowRect(hwndPanel, &rcPanel);
-    GetMonitorInfoW(hwndPanel ? MonitorFromWindow(hwndPanel, MONITOR_DEFAULTTOPRIMARY)
+        ShellTrayShownRect(hwndPanel, &rcPanel);
+    GetMonitorInfoW(hwndPanel ? ShellTrayMonitor(hwndPanel)
                               : MonitorFromPoint(ptOrigin, MONITOR_DEFAULTTOPRIMARY),
                     &Monitor);
     Area = Monitor.rcWork;
@@ -643,7 +642,7 @@ PtsReposition(VOID)
         Area.right = min(Area.right, rcPanel.right);
     }
     hwndNotify = hwndPanel ? FindWindowExW(hwndPanel, NULL, L"TrayNotifyWnd", NULL) : NULL;
-    if (!hwndNotify || !::GetWindowRect(hwndNotify, &rcNotify))
+    if (!hwndNotify || !ShellTrayShownRect(hwndNotify, &rcNotify))
         rcNotify = IsRectEmpty(&rcPanel) ? Area : rcPanel;
     bRight = uEdge == ABE_RIGHT ||
              (uEdge != ABE_LEFT && (rcNotify.left + rcNotify.right) / 2 >= (rcPanel.left + rcPanel.right) / 2);

@@ -538,8 +538,10 @@ Rpi3Vc4PrepareResourceWrappers(
         struct drm_vc4_bo *Wrapper = &Validation->Wrappers[Index];
         ULONGLONG Physical;
         SIZE_T Offset;
+        ULONG Flags;
 
-        if ((ResourceFlags[Index] & ~RPI3VC4_RESOURCE_SHADER) != 0 ||
+        RtlCopyMemory(&Flags, &ResourceFlags[Index], sizeof(Flags));
+        if ((Flags & ~RPI3VC4_RESOURCE_SHADER) != 0 ||
             Open == NULL || Open->Magic != SOFTGPU_OPENALLOC_MAGIC ||
             Open->Device != KmdDevice || Open->Size == 0 ||
             Entry->SegmentId != SOFTGPU_SEGMENT_ID ||
@@ -565,7 +567,7 @@ Rpi3Vc4PrepareResourceWrappers(
         Objects[Index] = &Wrapper->base;
         Validation->WrapperCount++;
 
-        if ((ResourceFlags[Index] & RPI3VC4_RESOURCE_SHADER) != 0)
+        if ((Flags & RPI3VC4_RESOURCE_SHADER) != 0)
         {
             NTSTATUS Status = Rpi3Vc4PrepareShader(Validation->Platform,
                                                    Open,
@@ -592,7 +594,9 @@ Rpi3Vc4ValidateRender(
     _Inout_ PDXGKARG_RENDER Render)
 {
     static volatile LONG FailureReports;
-    const RPI3VC4_SUBMIT_CL *Submit;
+    RPI3VC4_SUBMIT_CL Header;
+    const RPI3VC4_SUBMIT_CL *Submit = &Header;
+    const UCHAR *Input;
     const ULONG *ResourceFlags;
     PRPI3VC4_CONTEXT Platform;
     PRPI3VC4_VALIDATION_CONTEXT Validation = NULL;
@@ -619,7 +623,9 @@ Rpi3Vc4ValidateRender(
     {
         return STATUS_INVALID_PARAMETER;
     }
-    Submit = (const RPI3VC4_SUBMIT_CL *)Render->pCommand;
+    /* The program can still write the command: the header is read once, and each stream is copied before it is validated. */
+    Input = (const UCHAR *)Render->pCommand;
+    RtlCopyMemory(&Header, Input, sizeof(Header));
     if (Submit->Version != RPI3VC4_SUBMIT_CL_VERSION)
         return STATUS_NOT_SUPPORTED;
     Platform = (PRPI3VC4_CONTEXT)Device->PlatformContext;
@@ -643,8 +649,7 @@ Rpi3Vc4ValidateRender(
         return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
     }
     UNREFERENCED_PARAMETER(InputEnd);
-    ResourceFlags = (const ULONG *)((const UCHAR *)Submit +
-                                    Submit->ResourceFlagsOffset);
+    ResourceFlags = (const ULONG *)(Input + Submit->ResourceFlagsOffset);
 
     Validation = Rpi3Vc4ValidatorAllocate(sizeof(*Validation), TRUE);
     Objects = Rpi3Vc4ValidatorAllocate(
@@ -687,12 +692,9 @@ Rpi3Vc4ValidateRender(
         goto Cleanup;
 
     RtlZeroMemory(&Args, sizeof(Args));
-    Args.bin_cl = (uint64_t)(ULONG_PTR)
-        ((const UCHAR *)Submit + Submit->BinClOffset);
-    Args.shader_rec = (uint64_t)(ULONG_PTR)
-        ((const UCHAR *)Submit + Submit->ShaderRecOffset);
-    Args.uniforms = (uint64_t)(ULONG_PTR)
-        ((const UCHAR *)Submit + Submit->UniformsOffset);
+    Args.bin_cl = (uint64_t)(ULONG_PTR)(Input + Submit->BinClOffset);
+    Args.shader_rec = (uint64_t)(ULONG_PTR)(Input + Submit->ShaderRecOffset);
+    Args.uniforms = (uint64_t)(ULONG_PTR)(Input + Submit->UniformsOffset);
     Args.bin_cl_size = Submit->BinClSize;
     Args.shader_rec_size = Submit->ShaderRecSize;
     Args.shader_rec_count = Submit->ShaderRecCount;

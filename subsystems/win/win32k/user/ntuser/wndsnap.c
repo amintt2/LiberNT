@@ -24,6 +24,10 @@ DBG_DEFAULT_CHANNEL(UserWinpos);
 #define SNAP_PREVIEW_FILL         RGB(176, 214, 244)
 #define SNAP_PREVIEW_BORDER       RGB(94, 150, 214)
 
+#define SNAP_BORDER_BITS   7
+#define SNAP_BORDER_MASK   0x7F
+#define SNAP_BORDERS_KNOWN 0x80000000u
+
 static struct
 {
     HWND hwnd;      /* Preview popup, kept hidden between snap zones */
@@ -305,13 +309,55 @@ IntRememberSnapQuarter(PWND Wnd)
         UserRemoveProp(Wnd, AtomSnapQuarter, TRUE);
 }
 
+/* The parts of the frame that only resize the window: the compositor shows nothing there */
+static VOID
+IntGetResizeBorders(PWND Wnd, OUT RECT *Borders)
+{
+    ULONG ResizeOnly = AtomDwmResizeOnlyFrame ? PtrToUlong(UserGetProp(Wnd, AtomDwmResizeOnlyFrame, FALSE)) : 0;
+    ULONG Remembered = PtrToUlong(UserGetProp(Wnd, AtomSnapBorders, TRUE));
+    LONG EdgeX = 0, EdgeY = 0;
+    SIZE Border;
+
+    RECTL_vSetEmptyRect(Borders);
+    if (!ResizeOnly || !IntCompositionIsEnabled())
+        return;
+    if (Remembered != 0)
+    {
+        RECTL_vSetRect(Borders, Remembered & SNAP_BORDER_MASK, (Remembered >> SNAP_BORDER_BITS) & SNAP_BORDER_MASK,
+                       (Remembered >> (2 * SNAP_BORDER_BITS)) & SNAP_BORDER_MASK,
+                       (Remembered >> (3 * SNAP_BORDER_BITS)) & SNAP_BORDER_MASK);
+        return;
+    }
+    if (ResizeOnly != DWM_RESIZE_ONLY_ALL)
+    {
+        EdgeX = UserGetSystemMetrics(SM_CXBORDER);
+        EdgeY = UserGetSystemMetrics(SM_CYBORDER);
+    }
+    UserGetWindowBorders(Wnd, Wnd->style & ~WS_MINIMIZE, Wnd->ExStyle, &Border, FALSE);
+    RECTL_vSetRect(Borders, Border.cx, ResizeOnly == DWM_RESIZE_ONLY_ALL ? Border.cy : 0, Border.cx, Border.cy);
+    /* A maximized window keeps another part of its frame, so its place is computed again once it is restored */
+    if (!(Wnd->style & (WS_MINIMIZE | WS_MAXIMIZE)))
+    {
+        Borders->left = min(Borders->left, Wnd->rcClient.left - Wnd->rcWindow.left);
+        Borders->top = min(Borders->top, Wnd->rcClient.top - Wnd->rcWindow.top);
+        Borders->right = min(Borders->right, Wnd->rcWindow.right - Wnd->rcClient.right);
+        Borders->bottom = min(Borders->bottom, Wnd->rcWindow.bottom - Wnd->rcClient.bottom);
+    }
+    Borders->left = max(0, Borders->left - EdgeX);
+    Borders->top = max(0, Borders->top);
+    Borders->right = max(0, Borders->right - EdgeX);
+    Borders->bottom = max(0, Borders->bottom - EdgeY);
+}
+
 /* A minimized window lies on the main display, so the display it is snapped on is kept beside it */
 VOID FASTCALL
 IntRememberSnapPlace(PWND Wnd)
 {
     const RECT *Normal = &Wnd->InternalPos.NormalRect;
+    RECT Borders;
 
     ASSERT(!(Wnd->style & WS_MINIMIZE));
+    UserRemoveProp(Wnd, AtomSnapBorders, TRUE);
     if (!IntIsWindowSnapped(Wnd))
     {
         IntForgetSnapPlace(Wnd);
@@ -320,12 +366,19 @@ IntRememberSnapPlace(PWND Wnd)
     UserSetProp(Wnd, AtomSnapPlace,
                 UlongToHandle(MAKELONG(((Wnd->rcWindow.left + Wnd->rcWindow.right) / 2 - Normal->left) | 1,
                                        (Wnd->rcWindow.top + Wnd->rcWindow.bottom) / 2 - Normal->top)), TRUE);
+    IntGetResizeBorders(Wnd, &Borders);
+    UserSetProp(Wnd, AtomSnapBorders,
+                UlongToHandle(SNAP_BORDERS_KNOWN | min(Borders.left, SNAP_BORDER_MASK) |
+                              (min(Borders.top, SNAP_BORDER_MASK) << SNAP_BORDER_BITS) |
+                              (min(Borders.right, SNAP_BORDER_MASK) << (2 * SNAP_BORDER_BITS)) |
+                              (min(Borders.bottom, SNAP_BORDER_MASK) << (3 * SNAP_BORDER_BITS))), TRUE);
 }
 
 VOID FASTCALL
 IntForgetSnapPlace(PWND Wnd)
 {
     UserRemoveProp(Wnd, AtomSnapPlace, TRUE);
+    UserRemoveProp(Wnd, AtomSnapBorders, TRUE);
 }
 
 static PMONITOR
@@ -345,30 +398,34 @@ IntGetSnapMonitor(PWND Wnd)
 }
 
 VOID FASTCALL
-co_IntCalculateSnapPosition(PWND Wnd, UINT Edge, OUT RECT *Pos)
+co_IntCalculateSnapPosition(PWND Wnd, UINT Edge, OUT RECT *Pos, OUT RECT *Visible OPTIONAL)
 {
     POINT maxs, mint, maxt;
-    UINT width, height;
+    RECT Work, Borders;
+    LONG width, height, BordersX, BordersY;
     PMONITOR pMonitor = IntGetSnapMonitor(Wnd);
 
     if (pMonitor != NULL)
-        *Pos = pMonitor->rcWork;
+        Work = pMonitor->rcWork;
     else
-        UserSystemParametersInfo(SPI_GETWORKAREA, 0, Pos, 0);
+        UserSystemParametersInfo(SPI_GETWORKAREA, 0, &Work, 0);
 
     co_WinPosGetMinMaxInfo(Wnd, &maxs, NULL, &mint, &maxt);
-    width = Pos->right - Pos->left;
-    width = min(min(max(width / 2, mint.x), maxt.x), width);
-    height = Pos->bottom - Pos->top;
+    IntGetResizeBorders(Wnd, &Borders);
+    BordersX = Borders.left + Borders.right;
+    BordersY = Borders.top + Borders.bottom;
+    width = Work.right - Work.left;
+    width = min(min(max(width / 2 + BordersX, mint.x), maxt.x), width + BordersX) - BordersX;
+    height = Work.bottom - Work.top;
     if (UserSnapIsQuarter(Edge))
-        height = min(min(max(height / 2, mint.y), maxt.y), height);
+        height = min(min(max(height / 2 + BordersY, mint.y), maxt.y), height + BordersY) - BordersY;
     else
-        height = min(max(height, mint.y), maxt.y);
+        height = min(max(height + BordersY, mint.y), maxt.y) - BordersY;
 
     switch (Edge)
     {
     case HTTOP: /* Maximized (Calculate RECT snap preview for SC_MOVE) */
-        height = min(Pos->bottom - Pos->top, maxs.y);
+        height = min(Work.bottom - Work.top, maxs.y);
         break;
     case HTLEFT:
     case HTRIGHT:
@@ -379,10 +436,21 @@ co_IntCalculateSnapPosition(PWND Wnd, UINT Edge, OUT RECT *Pos)
         break;
     default:
         ERR("Unexpected snap edge %#x\n", Edge);
+        *Pos = Work;
         Pos->bottom = Pos->top + height;
+        if (Visible)
+            *Visible = *Pos;
         return;
     }
-    UserSnapRect(Pos, Edge, width, height, Pos);
+    UserSnapRect(&Work, Edge, width, height, Pos);
+    if (Visible)
+        *Visible = *Pos;
+    if (Edge == HTTOP)
+        return;
+    Pos->left -= Borders.left;
+    Pos->top -= Borders.top;
+    Pos->right += Borders.right;
+    Pos->bottom += Borders.bottom;
 }
 
 VOID FASTCALL
@@ -390,6 +458,7 @@ co_IntSnapWindow(PWND Wnd, UINT Edge)
 {
     RECT newPos;
     RECT oldPos = Wnd->rcWindow;
+    RECT Borders, NewBorders;
     BOOLEAN wasSnapped = IntIsWindowSnapped(Wnd);
     UINT normal = !(Wnd->style & (WS_MAXIMIZE | WS_MINIMIZE));
     USER_REFERENCE_ENTRY ref;
@@ -404,7 +473,8 @@ co_IntSnapWindow(PWND Wnd, UINT Edge)
     {
         UserRefObjectCo(Wnd, &ref);
         hasRef = TRUE;
-        co_IntCalculateSnapPosition(Wnd, Edge, &newPos);
+        co_IntCalculateSnapPosition(Wnd, Edge, &newPos, NULL);
+        IntGetResizeBorders(Wnd, &Borders);
         IntSetSnapInfo(Wnd, Edge, (wasSnapped || !normal) ? NULL : &Wnd->rcWindow);
     }
     else if (wasSnapped)
@@ -429,6 +499,17 @@ co_IntSnapWindow(PWND Wnd, UINT Edge)
                           newPos.right - newPos.left,
                           newPos.bottom - newPos.top,
                           0);
+    if (hasRef && VerifyWnd(Wnd) && IntGetWindowSnapEdge(Wnd) == Edge && !(Wnd->style & (WS_MINIMIZE | WS_MAXIMIZE)))
+    {
+        IntGetResizeBorders(Wnd, &NewBorders);
+        /* A program can answer the first new size with a frame of its own, or restore from a maximized frame */
+        if (!RtlEqualMemory(&Borders, &NewBorders, sizeof(Borders)))
+        {
+            co_IntCalculateSnapPosition(Wnd, Edge, &newPos, NULL);
+            co_WinPosSetWindowPos(Wnd, HWND_TOP, newPos.left, newPos.top, newPos.right - newPos.left,
+                                  newPos.bottom - newPos.top, 0);
+        }
+    }
     IntCompositionAnimateMove(Wnd, (const RECTL *)&oldPos);
     if (hasRef)
         UserDerefObjectCo(Wnd);

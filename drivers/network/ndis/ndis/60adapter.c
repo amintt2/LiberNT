@@ -893,7 +893,7 @@ Ndis6CreateLogicalAdapter(
         sizeof(LOGICAL_ADAPTER),
         &AdapterName,
         FILE_DEVICE_PHYSICAL_NETCARD,
-        0,
+        FILE_DEVICE_SECURE_OPEN,
         FALSE,
         &Fdo);
     if (!NT_SUCCESS(Status))
@@ -1968,7 +1968,7 @@ Ndis6CreateImInstance(
         return NDIS_STATUS_RESOURCES;
 
     Status = IoCreateDevice(DriverObject, sizeof(LOGICAL_ADAPTER),
-                            &AdapterName, FILE_DEVICE_PHYSICAL_NETCARD, 0, FALSE,
+                            &AdapterName, FILE_DEVICE_PHYSICAL_NETCARD, FILE_DEVICE_SECURE_OPEN, FALSE,
                             &Fdo);
     if (!NT_SUCCESS(Status))
     {

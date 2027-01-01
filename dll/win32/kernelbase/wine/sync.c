@@ -820,6 +820,43 @@ HANDLE WINAPI DECLSPEC_HOTPATCH CreateFileMappingW( HANDLE file, LPSECURITY_ATTR
     return ret;
 }
 
+#ifdef __LIBERNT__
+/***********************************************************************
+ *             CreateFileMapping2   (kernelbase.@)
+ */
+HANDLE WINAPI CreateFileMapping2( HANDLE file, SECURITY_ATTRIBUTES *sa, ULONG access, ULONG protect,
+                                  ULONG attributes, ULONG64 max_size, PCWSTR name,
+                                  MEM_EXTENDED_PARAMETER *params, ULONG count )
+{
+    OBJECT_ATTRIBUTES attr;
+    UNICODE_STRING nameW;
+    LARGE_INTEGER size;
+    HANDLE ret = 0;
+    NTSTATUS status;
+
+    size.QuadPart = max_size;
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        file = 0;
+        if (!max_size)
+        {
+            SetLastError( ERROR_INVALID_PARAMETER );
+            return 0;
+        }
+    }
+
+    get_create_object_attributes( &attr, &nameW, sa, name );
+
+    status = NtCreateSectionEx( &ret, access, &attr, &size, protect, attributes ? attributes : SEC_COMMIT,
+                                file, params, count );
+    if (status == STATUS_OBJECT_NAME_EXISTS)
+        SetLastError( ERROR_ALREADY_EXISTS );
+    else
+        SetLastError( RtlNtStatusToDosError(status) );
+    return ret;
+}
+#endif
+
 /***********************************************************************
  *             OpenFileMappingW   (kernelbase.@)
  */

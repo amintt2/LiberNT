@@ -38,16 +38,23 @@
 @ stdcall -thunk AreAllAccessesGranted(long long) kernelbase.AreAllAccessesGranted
 @ stdcall -thunk AreAnyAccessesGranted(long long) kernelbase.AreAnyAccessesGranted
 @ stdcall -version=0x600+ AuditComputeEffectivePolicyBySid(ptr ptr long ptr) sechost.AuditComputeEffectivePolicyBySid
+@ stdcall -version=0x600+ AuditComputeEffectivePolicyByToken(ptr ptr long ptr)
 @ stdcall -version=0x600+ AuditEnumerateCategories(ptr ptr) sechost.AuditEnumerateCategories
 @ stdcall -version=0x600+ AuditEnumeratePerUserPolicy(ptr) sechost.AuditEnumeratePerUserPolicy
 @ stdcall -version=0x600+ AuditEnumerateSubCategories(ptr long ptr ptr) sechost.AuditEnumerateSubCategories
 @ stdcall -version=0x600+ AuditFree(ptr) sechost.AuditFree
+@ stdcall -version=0x600+ AuditLookupCategoryGuidFromCategoryId(long ptr)
+@ stdcall -version=0x600+ AuditLookupCategoryIdFromCategoryGuid(ptr ptr)
+@ stdcall -version=0x600+ AuditLookupCategoryNameA(ptr ptr)
 @ stdcall -version=0x600+ AuditLookupCategoryNameW(ptr ptr) sechost.AuditLookupCategoryNameW
+@ stdcall -version=0x600+ AuditLookupSubCategoryNameA(ptr ptr)
 @ stdcall -version=0x600+ AuditLookupSubCategoryNameW(ptr ptr) sechost.AuditLookupSubCategoryNameW
+@ stdcall -version=0x600+ AuditQueryGlobalSaclA(str ptr)
 @ stdcall -version=0x600+ AuditQueryGlobalSaclW(wstr ptr) sechost.AuditQueryGlobalSaclW
 @ stdcall -version=0x600+ AuditQueryPerUserPolicy(ptr ptr long ptr) sechost.AuditQueryPerUserPolicy
 @ stdcall -version=0x600+ AuditQuerySecurity(long ptr) sechost.AuditQuerySecurity
 @ stdcall -version=0x600+ AuditQuerySystemPolicy(ptr long ptr) sechost.AuditQuerySystemPolicy
+@ stdcall -version=0x600+ AuditSetGlobalSaclA(str ptr)
 @ stdcall -version=0x600+ AuditSetGlobalSaclW(wstr ptr) sechost.AuditSetGlobalSaclW
 @ stdcall -version=0x600+ AuditSetPerUserPolicy(ptr ptr long) sechost.AuditSetPerUserPolicy
 @ stdcall -version=0x600+ AuditSetSecurity(long ptr) sechost.AuditSetSecurity
@@ -509,6 +516,8 @@
 @ stdcall OpenThreadWaitChainSession(long ptr)
 @ stdcall -ret64 OpenTraceA(ptr)
 @ stdcall -ret64 OpenTraceW(ptr)
+@ stdcall OperationEnd(ptr)
+@ stdcall OperationStart(ptr)
 @ stdcall -version=0x600+ PerfAddCounters(ptr ptr long)
 @ stdcall -version=0x600+ PerfCloseQueryHandle(ptr)
 @ stdcall -version=0x600+ PerfCreateInstance(long ptr wstr long) kernelbase.PerfCreateInstance
@@ -542,6 +551,7 @@
 @ stdcall -version=0x502 QueryAllTracesW(ptr long ptr) ntdll.EtwQueryAllTracesW
 @ stdcall -version=0x600+ QueryAllTracesW(ptr long ptr) EtwQueryAllTracesW
 @ stdcall QueryRecoveryAgentsOnEncryptedFile(wstr ptr)
+@ stdcall -version=0x600+ QuerySecurityAccessMask(long ptr)
 @ stdcall QueryServiceConfig2A(long long ptr long ptr)
 @ stdcall QueryServiceConfig2W(long long ptr long ptr)
 @ stdcall QueryServiceConfigA(long ptr long ptr)

@@ -243,6 +243,8 @@ struct async_call_data
     BOOL cancelled;
     /* server: the request that is answered later */
     struct _RpcDeferredCall *deferred_call;
+    /* server: what a routine with a pointer to its binding handle gets the address of */
+    handle_t server_binding;
     /* correlation cache */
     ULONG_PTR NdrCorrCache[256];
 };
@@ -261,6 +263,10 @@ enum stubless_phase
 
 void client_do_args( PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat, enum stubless_phase phase,
                      BOOLEAN fpu_args, unsigned short number_of_params, unsigned char *pRetVal );
+#ifdef __LIBERNT__
+void ndr_save_param_counts(PMIDL_STUB_MESSAGE pStubMsg, const NDR_PARAM_OIF *params, unsigned int count);
+void ndr_set_in_param(PMIDL_STUB_MESSAGE pStubMsg, BOOL in_param);
+#endif
 PFORMAT_STRING convert_old_args( PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat,
                                  unsigned int stack_size, BOOL object_proc,
                                  void *buffer, unsigned int size, unsigned int *count );

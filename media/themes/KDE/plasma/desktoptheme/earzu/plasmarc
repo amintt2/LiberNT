@@ -29,16 +29,7 @@ active=0 36px 90px #0000004d, 0 10px 26px #00000024
 inactive=0 14px 36px #00000029, 0 3px 8px #00000014
 
 [LiberNT:Animation]
-window-open-scale=0.94
-window-open-duration=280
-window-open-curve=0.1,0.9,0.2,1
-window-close-scale=0.95
-window-close-duration=160
-window-close-curve=0.7,0,1,0.5
-menu-open-scale=0.94
-menu-open-duration=220
-menu-open-curve=0.1,0.9,0.2,1
-menu-open-offset=-4
+enabled=true
 
 [LiberNT:Accent]
 Follow=true

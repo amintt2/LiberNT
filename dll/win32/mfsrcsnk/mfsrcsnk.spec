@@ -1,4 +1,5 @@
 @ stdcall -private DllGetClassObject(ptr ptr ptr)
 @ stdcall -private DllRegisterServer()
 @ stdcall -private DllUnregisterServer()
+@ stdcall MFCreateAVIMediaSink(ptr ptr ptr ptr)
 @ stdcall MFCreateWAVEMediaSink(ptr ptr ptr)

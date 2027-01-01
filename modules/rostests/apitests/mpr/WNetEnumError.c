@@ -21,10 +21,17 @@ static DWORD OpenResult[PROVIDERS], EnumResult[PROVIDERS];
 static ULONG_PTR Opened;
 static ULONG Listed[PROVIDERS];
 
+extern BOOL ConnectionProvider;
+
 DWORD
 WINAPI
 NPGetCaps(DWORD Index)
 {
+    if (ConnectionProvider && Index == WNNC_DIALOG)
+        return WNNC_DLG_GETRESOURCEPARENT;
+    if (ConnectionProvider && Index == WNNC_CONNECTION)
+        return WNNC_CON_ADDCONNECTION3 | WNNC_CON_ADDCONNECTION4 | WNNC_CON_GETPERFORMANCE;
+
     switch (Index)
     {
         case WNNC_SPEC_VERSION: return WNNC_SPEC_VERSION51;

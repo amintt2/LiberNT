@@ -98,7 +98,11 @@ static void clip_to_window(struct paintbuffer *buffer, DWORD flags)
  */
 HRESULT WINAPI BufferedPaintInit(VOID)
 {
+#ifdef __LIBERNT__
+    TRACE("()\n");
+#else
     FIXME("Stub ()\n");
+#endif
     return S_OK;
 }
 
@@ -107,7 +111,11 @@ HRESULT WINAPI BufferedPaintInit(VOID)
  */
 HRESULT WINAPI BufferedPaintUnInit(VOID)
 {
+#ifdef __LIBERNT__
+    TRACE("()\n");
+#else
     FIXME("Stub ()\n");
+#endif
     return S_OK;
 }
 
@@ -412,7 +420,7 @@ struct animbuffer
     BOOL timer;
 };
 
-#define ANIMBUFFER_TIMER_INTERVAL 50
+#define ANIMBUFFER_TIMER_INTERVAL USER_TIMER_MINIMUM
 
 /* TODO: running animation buffers of a window destroyed before its timer ends are not pruned */
 static struct list animbuffers = LIST_INIT(animbuffers);

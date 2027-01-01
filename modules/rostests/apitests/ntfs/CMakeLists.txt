@@ -14,6 +14,7 @@ list(APPEND SOURCE
     ColdDirectory.c
     ControlDevice.c
     OverwriteFlush.c
+    SparseFirstWrite.c
     SparseWriteGrowth.c
     SparseVolumeFlag.c
     WriteTime.c

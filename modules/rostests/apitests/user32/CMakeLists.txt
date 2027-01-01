@@ -135,6 +135,7 @@ list(APPEND SOURCE
     MoveSizeCapture.c
     GuiThreadConversion.c
     KeyboardTypeAhead.c
+    KeysOfOtherDesktop.c
     GetMessageTime.c
     GetPeekMessage.c
     GetPointerDevices.c
@@ -159,6 +160,9 @@ list(APPEND SOURCE
     InitializeLpkHooks.c
     KeyboardAttachedThread.c
     InjectTouchInput.c
+    TouchInput.c
+    Gesture.c
+    GestureTrack.c
     InputMessageSource.c
     InvalidHandles.c
     IsThreadDesktopComposited.c
@@ -222,6 +226,7 @@ list(APPEND SOURCE
     OwnedZOrder.c
     OwnerDestroy.c
     OwnerDrawButtonCues.c
+    PaintEraseFlag.c
     PersianLayout.c
     ArabicText.c
     AsyncWindowOrder.c
@@ -254,6 +259,7 @@ list(APPEND SOURCE
     ServiceAccountDesktop.c
     ServiceNotification.c
     SendMessageTimeoutHung.c
+    SentMessageEndedSender.c
     SetActiveWindow.c
     SetCursorDestroy.c
     SetCursorNoForeground.c
@@ -281,6 +287,7 @@ list(APPEND SOURCE
     ShellWindowZOrder.c
     ShortIconFile.c
     ShowWindow.c
+    SwitchDesktopAccess.c
     SwitchDesktopActivate.c
     SwitchToThisWindow.c
     SystemMenu.c
@@ -320,6 +327,12 @@ list(APPEND SOURCE
 
 list(APPEND PCH_SKIP_SOURCE
     RegisterTouchWindow.c
+    CharacterHelpers.c
+    WindowHelpers.c
+    IconInfoAnsi.c
+    ProcessDpi.c
+    WindowOptions.c
+    DdeConnectList.c
     testlist.c)
 
 add_executable(user32_apitest

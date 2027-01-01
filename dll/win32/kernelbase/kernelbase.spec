@@ -52,6 +52,7 @@
 @ stdcall AreAllAccessesGranted(long long)
 @ stdcall AreAnyAccessesGranted(long long)
 @ stdcall AreFileApisANSI()
+@ stdcall -thunk -version=0xA00+ AreShortNamesEnabled(long ptr) kernel32.AreShortNamesEnabled
 @ stdcall AttachConsole(long)
 @ stdcall BaseCheckAppcompatCache(wstr ptr wstr ptr)
 @ stdcall BaseCleanupAppcompatCacheSupport(ptr)
@@ -67,6 +68,14 @@
 @ stdcall BaseUpdateAppcompatCache(long long long)
 @ stdcall -thunk BasepAdjustObjectAttributesForPrivateNamespace(ptr) kernel32.BasepAdjustObjectAttributesForPrivateNamespace
 @ stdcall -thunk Beep(long long) kernel32.Beep
+@ stdcall BuildIoRingCancelRequest(ptr int64 ptr ptr)
+@ stdcall BuildIoRingFlushFile(ptr int64 long ptr long)
+@ stdcall BuildIoRingReadFile(ptr int64 int64 long long int64 ptr long)
+@ stdcall BuildIoRingReadFileScatter(ptr int64 long ptr long int64 ptr long)
+@ stdcall BuildIoRingRegisterBuffers(ptr long ptr ptr)
+@ stdcall BuildIoRingRegisterFileHandles(ptr long ptr ptr)
+@ stdcall BuildIoRingWriteFile(ptr int64 int64 long long int64 long ptr long)
+@ stdcall BuildIoRingWriteFileGather(ptr int64 long ptr long int64 long ptr long)
 @ stdcall CallNamedPipeW(wstr ptr long ptr long ptr long)
 @ stdcall CallbackMayRunLong(ptr)
 @ stdcall -thunk CancelIo(long) kernel32.CancelIo
@@ -99,6 +108,7 @@
 @ stdcall -thunk ClearCommBreak(long) kernel32.ClearCommBreak
 @ stdcall -thunk ClearCommError(long ptr ptr) kernel32.ClearCommError
 @ stdcall -thunk CloseHandle(long) kernel32.CloseHandle
+@ stdcall CloseIoRing(ptr)
 @ stdcall -thunk ClosePrivateNamespace(ptr long) kernel32.ClosePrivateNamespace
 @ stdcall ClosePseudoConsole(ptr)
 @ stdcall CloseThreadpool(ptr) ntdll.TpReleasePool
@@ -150,6 +160,7 @@
 @ stdcall -thunk CreateHardLinkA(str str ptr) kernel32.CreateHardLinkA
 @ stdcall -thunk CreateHardLinkW(wstr wstr ptr) kernel32.CreateHardLinkW
 @ stdcall -thunk CreateIoCompletionPort(long long long long) kernel32.CreateIoCompletionPort
+@ stdcall CreateIoRing(long int64 long long ptr)
 @ stdcall -thunk CreateMemoryResourceNotification(long) kernel32.CreateMemoryResourceNotification
 @ stdcall CreateMutexA(ptr long str)
 @ stdcall CreateMutexExA(ptr str long long)
@@ -205,6 +216,8 @@
 @ stdcall DeriveCapabilitySidsFromName(ptr ptr ptr ptr ptr)
 @ stdcall DeleteAce(ptr long)
 @ stdcall -thunk DeleteBoundaryDescriptor(ptr) kernel32.DeleteBoundaryDescriptor
+@ stdcall -thunk -version=0xA00+ DeleteFile2A(str long) kernel32.DeleteFile2A
+@ stdcall -thunk -version=0xA00+ DeleteFile2W(wstr long) kernel32.DeleteFile2W
 @ stdcall -thunk -version=0x600+ DeleteProcThreadAttributeList(ptr) kernel32.DeleteProcThreadAttributeList
 @ stdcall DeleteSynchronizationBarrier(ptr)
 @ stdcall DestroyPrivateObjectSecurity(ptr)
@@ -359,6 +372,7 @@
 @ stdcall -thunk GetCommTimeouts(long ptr) kernel32.GetCommTimeouts
 @ stdcall -thunk GetCommandLineA() kernel32.GetCommandLineA
 @ stdcall -thunk GetCommandLineW() kernel32.GetCommandLineW
+@ stdcall -thunk -version=0xA00+ GetCommPorts(ptr long ptr) kernel32.GetCommPorts
 @ stdcall -thunk GetCompressedFileSizeA(long ptr) kernel32.GetCompressedFileSizeA
 @ stdcall -thunk GetCompressedFileSizeW(long ptr) kernel32.GetCompressedFileSizeW
 @ stdcall GetComputerNameExA(long ptr ptr)
@@ -466,6 +480,7 @@
 @ stdcall GetGeoInfoEx(ptr long ptr long)
 @ stdcall -thunk GetHandleInformation(long ptr) kernel32.GetHandleInformation
 @ stdcall GetIntegratedDisplaySize(ptr)
+@ stdcall GetIoRingInfo(ptr ptr)
 @ stdcall GetKernelObjectSecurity(long long ptr long ptr)
 @ stdcall -thunk GetLargePageMinimum() kernel32.GetLargePageMinimum
 @ stdcall GetLargestConsoleWindowSize(long)
@@ -737,6 +752,7 @@
 @ stdcall IsDBCSLeadByteEx(long long)
 @ stdcall -thunk IsDebuggerPresent() kernel32.IsDebuggerPresent
 @ stdcall IsInternetESCEnabled()
+@ stdcall IsIoRingOpSupported(ptr long)
 @ stdcall IsNLSDefinedString(long long ptr wstr long)
 @ stdcall IsNormalizedString(long wstr long)
 @ stdcall -thunk -version=0x603+ IsProcessCritical(ptr ptr) kernel32.IsProcessCritical
@@ -991,6 +1007,7 @@
 @ stdcall PerfStartProvider(ptr ptr ptr)
 @ stdcall PerfStartProviderEx(ptr ptr ptr)
 @ stdcall PerfStopProvider(long)
+@ stdcall PopIoRingCompletion(ptr ptr)
 @ stdcall -thunk PostQueuedCompletionStatus(long long ptr ptr) kernel32.PostQueuedCompletionStatus
 @ stdcall -thunk PrivCopyFileExW(wstr wstr ptr ptr long long) kernel32.PrivCopyFileExW
 @ stdcall PrivilegeCheck(ptr ptr ptr)
@@ -1017,7 +1034,7 @@
 @ stdcall -thunk -version=0x600+ QueryFullProcessImageNameW(ptr long ptr ptr) kernel32.QueryFullProcessImageNameW
 @ stdcall -thunk -version=0x600+ QueryIdleProcessorCycleTime(ptr ptr) kernel32.QueryIdleProcessorCycleTime
 @ stdcall -thunk -version=0x601+ QueryIdleProcessorCycleTimeEx(long ptr ptr) kernel32.QueryIdleProcessorCycleTimeEx
-@ stub QueryIoRingCapabilities
+@ stdcall QueryIoRingCapabilities(ptr)
 @ stdcall -thunk QueryMemoryResourceNotification(ptr ptr) kernel32.QueryMemoryResourceNotification
 # TODO: Windows 11 kernelbase forwards this to NTDLL
 @ stdcall -thunk QueryPerformanceCounter(ptr) kernel32.QueryPerformanceCounter
@@ -1031,6 +1048,7 @@
 @ stdcall -thunk -version=0x601+ QueryWorkingSet(long ptr long) kernel32.K32QueryWorkingSet
 @ stdcall -thunk -version=0x601+ QueryWorkingSetEx(long ptr long) kernel32.K32QueryWorkingSetEx
 @ stdcall -thunk QueueUserAPC(ptr long long) kernel32.QueueUserAPC
+@ stdcall -thunk -version=0xA00+ QueueUserAPC2(ptr long long long) kernel32.QueueUserAPC2
 @ stdcall QueueUserWorkItem(ptr ptr long)
 @ stdcall QuirkIsEnabled(ptr)
 @ stdcall QuirkIsEnabled3(ptr ptr)
@@ -1211,6 +1229,7 @@
 @ stdcall -thunk SetFileValidData(long double) kernel32.SetFileValidData
 @ stdcall -thunk SetHandleCount(long) kernel32.SetHandleCount
 @ stdcall -thunk SetHandleInformation(long long long) kernel32.SetHandleInformation
+@ stdcall SetIoRingCompletionEvent(ptr long)
 @ stdcall SetKernelObjectSecurity(long long ptr)
 @ stdcall SetLastError(long) ntdll.RtlSetLastWin32Error
 @ stdcall -thunk SetLocalTime(ptr) kernel32.SetLocalTime
@@ -1286,6 +1305,7 @@
 @ stdcall StrCSpnW(wstr wstr)
 @ stdcall StrCatBuffA(str str long)
 @ stdcall StrCatBuffW(wstr wstr long)
+@ stdcall SubmitIoRing(ptr long long ptr)
 @ stdcall StrCatChainW(ptr long long wstr)
 @ stdcall StrChrA(str long)
 @ stdcall StrChrIA(str long)
@@ -1504,11 +1524,15 @@
 @ stdcall GetConsoleKeyboardLayoutNameW(ptr)
 @ stdcall GetConsoleNlsMode(long ptr)
 @ stdcall GetConsoleSelectionInfo(ptr)
+@ stdcall -thunk -version=0xA00+ GetDiskSpaceInformationA(str ptr) kernel32.GetDiskSpaceInformationA
+@ stdcall -thunk -version=0xA00+ GetDiskSpaceInformationW(wstr ptr) kernel32.GetDiskSpaceInformationW
+@ stdcall -thunk -version=0xA00+ GetFileInformationByName(wstr long ptr long) kernel32.GetFileInformationByName
 @ stdcall GetNumberOfConsoleFonts()
 @ stdcall InvalidateConsoleDIBits(long long)
 @ stdcall OpenConsoleW(wstr long long long)
 @ stdcall ReadConsoleInputExA(long ptr long ptr long)
 @ stdcall ReadConsoleInputExW(long ptr long ptr long)
+@ stdcall -thunk -version=0xA00+ ReadDirectoryChangesExW(long ptr long long long ptr ptr ptr long) kernel32.ReadDirectoryChangesExW
 @ stdcall RegisterConsoleIME(ptr ptr)
 @ stdcall RegisterConsoleOS2(long)
 @ stdcall -version=0x351-0x502 SetConsoleCommandHistoryMode(long)
@@ -1544,11 +1568,78 @@
 @ stdcall FormatApplicationUserModelId(wstr wstr ptr ptr)
 @ stdcall IsDeveloperModeEnabled(ptr)
 @ stdcall OfferVirtualMemory(ptr long long)
+@ stdcall -thunk -version=0xA00+ OpenCommPort(long long long) kernel32.OpenCommPort
 @ stdcall ReclaimVirtualMemory(ptr long)
 @ stdcall TerminateProcessOnMemoryExhaustion(long)
 @ stdcall VerifyApplicationUserModelId(wstr)
 @ stdcall VerifyPackageFamilyName(wstr)
 @ stdcall VerifyPackageFullName(wstr)
 @ stdcall VerifyPackageRelativeApplicationId(wstr)
+@ stdcall AppPolicyGetClrCompat(ptr ptr)
+@ stdcall AppPolicyGetCreateFileAccess(ptr ptr)
+@ stdcall AppPolicyGetLifecycleManagement(ptr ptr)
+@ stdcall CheckIsMSIXPackage(wstr ptr)
+@ stdcall GetCurrentPackageInfo2(long long ptr ptr ptr)
+@ stdcall GetCurrentPackagePath2(long ptr ptr)
+@ stdcall GetPackageApplicationIds(ptr ptr ptr ptr)
+@ stdcall GetPackageInfo2(ptr long long ptr ptr ptr)
+@ stdcall GetPackagePath(ptr long ptr ptr)
+@ stdcall GetPackagePathByFullName2(wstr long ptr ptr)
+@ stdcall GetStagedPackageOrigin(wstr ptr)
+@ stdcall GetStagedPackageOrigin2(wstr ptr)
+@ stdcall GetStagedPackagePathByFullName2(wstr long ptr ptr)
+@ stdcall IsPackageFeatureSupported(long)
+@ stdcall OpenPackageInfoByFullNameForUser(ptr wstr long ptr)
+@ stdcall PackageFullNameFromId(ptr ptr ptr)
+@ stdcall PackageNameAndPublisherIdFromFamilyName(wstr ptr ptr ptr ptr)
+@ stdcall VerifyPackageId(ptr)
+@ stdcall ActivatePackageVirtualizationContext(ptr ptr)
+@ stdcall AddPackageDependency(wstr long long ptr ptr)
+@ stdcall AddPackageDependency2(wstr long long ptr ptr)
+@ stdcall CreatePackageVirtualizationContext(wstr ptr)
+@ stdcall DeactivatePackageVirtualizationContext(ptr)
+@ stdcall DeletePackageDependency(wstr)
+@ stdcall DuplicatePackageVirtualizationContext(ptr ptr)
+@ stdcall FindPackageDependency(ptr ptr ptr)
+@ stdcall GetCurrentPackageInfo3(long long ptr ptr ptr)
+@ stdcall GetCurrentPackageVirtualizationContext()
+@ stdcall GetIdForPackageDependencyContext(ptr ptr)
+@ stdcall GetPackageDependencyInformation(wstr ptr ptr ptr ptr ptr ptr ptr ptr)
+@ stdcall GetPackageGraphRevisionId()
+@ stdcall LntFindPackageGraphClass(wstr ptr)
+@ stdcall GetProcessesInVirtualizationContext(wstr ptr ptr)
+@ stdcall GetProcessesUsingPackageDependency(wstr ptr long ptr ptr)
+@ stdcall GetResolvedPackageFullNameForPackageDependency(wstr ptr)
+@ stdcall GetResolvedPackageFullNameForPackageDependency2(wstr ptr)
+@ stdcall ReleasePackageVirtualizationContext(ptr)
+@ stdcall RemovePackageDependency(ptr)
+@ stdcall TryCreatePackageDependency(ptr wstr int64 long long wstr long ptr)
+@ stdcall TryCreatePackageDependency2(ptr wstr int64 long long wstr long ptr ptr)
 @ stdcall RegDisablePredefinedCacheEx() advapi32.RegDisablePredefinedCacheEx
+@ stdcall -thunk -version=0xA00+ RemoveDirectory2A(str long) kernel32.RemoveDirectory2A
+@ stdcall -thunk -version=0xA00+ RemoveDirectory2W(wstr long) kernel32.RemoveDirectory2W
 @ stdcall -arch=arm64,riscv64 CopyMemoryNonTemporal(ptr ptr long) ntdll.RtlCopyMemoryNonTemporal
+@ stdcall -thunk -version=0xA00+ CreateDirectory2A(str long long long ptr) kernel32.CreateDirectory2A
+@ stdcall -thunk -version=0xA00+ CreateDirectory2W(wstr long long long ptr) kernel32.CreateDirectory2W
+@ stdcall -thunk -version=0xA00+ CreateFile3(wstr long long long ptr) kernel32.CreateFile3
+@ stdcall -version=0xA00+ AllocConsoleWithOptions(ptr ptr)
+@ stdcall -version=0xA00+ CeipIsOptedIn()
+@ stdcall -version=0xA00+ ConvertAuxiliaryCounterToPerformanceCounter(int64 ptr ptr)
+@ stdcall -version=0xA00+ ConvertPerformanceCounterToAuxiliaryCounter(int64 ptr ptr)
+@ stdcall -version=0xA00+ CreateFileMapping2(ptr ptr long long long int64 wstr ptr long)
+@ stdcall -version=0xA00+ DecodeRemotePointer(ptr ptr ptr)
+@ stdcall -version=0xA00+ EncodeRemotePointer(ptr ptr ptr)
+@ stdcall -version=0xA00+ EnumSystemGeoNames(long ptr long)
+@ stdcall -version=0xA00+ GetGamingDeviceModelInformation(ptr)
+@ stdcall -version=0xA00+ GetProcessDefaultCpuSetMasks(ptr ptr long ptr)
+@ stdcall -version=0xA00+ GetThreadSelectedCpuSetMasks(ptr ptr long ptr)
+@ stdcall -version=0xA00+ OOBEComplete(ptr)
+@ stdcall -version=0xA00+ QueryAuxiliaryCounterFrequency(ptr)
+@ stdcall -version=0xA00+ QueryOptionalDelayLoadedAPI(ptr str str long)
+@ stdcall -version=0xA00+ RegisterWaitUntilOOBECompleted(ptr ptr ptr)
+@ stdcall -version=0xA00+ ReleasePseudoConsole(ptr)
+@ stdcall -version=0xA00+ SetProcessDefaultCpuSetMasks(ptr ptr long)
+@ stdcall -version=0xA00+ SetThreadSelectedCpuSetMasks(ptr ptr long)
+@ stdcall -version=0xA00+ UnregisterWaitUntilOOBECompleted(ptr)
+@ stdcall -version=0xA00+ VirtualProtectFromApp(ptr long long ptr)
+@ stdcall -version=0xA00+ VirtualUnlockEx(ptr ptr long)

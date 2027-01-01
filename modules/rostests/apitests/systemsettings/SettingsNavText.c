@@ -8,6 +8,7 @@
 #include <apitest.h>
 #include <windows.h>
 #include <commctrl.h>
+#include <libernt/version.h>
 #include "backdrop.h"
 
 #define PERSONALIZE_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
@@ -129,7 +130,7 @@ START_TEST(SettingsNavText)
     HWND Window, Tree;
 
     RegGetValueW(HKEY_CURRENT_USER, PERSONALIZE_KEY, L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &Light, &Size);
-    ok(ChooseNavTextOption(L"Theme", L"LiberNT") == 0, "The LiberNT theme could not be chosen\n");
+    ok(ChooseNavTextOption(L"Theme", LIBERNT_BRAND_NAME_W) == 0, "The LiberNT theme could not be chosen\n");
     ok(ChooseNavTextOption(L"Theme mode", L"Light") == 0, "The light mode could not be chosen\n");
     SystemParametersInfoW(SPI_GETANIMATION, sizeof(Saved), &Saved, 0);
     SystemParametersInfoW(SPI_SETANIMATION, sizeof(Still), &Still, 0);

@@ -14,12 +14,6 @@ SCALE = 123
 KEYS = ((255, 0, 255), (0, 0, 0))
 
 BUTTONS = (
-    ("CLOSEBUTTON", 8, "alpha", ()),
-    ("MINBUTTON", 8, "alpha", ()),
-    ("MAXBUTTON", 8, "alpha", ()),
-    ("RESTOREBUTTON", 8, "alpha", ()),
-    ("SMALLCLOSEBUTTON", 8, "flat", ()),
-    ("HELPBUTTON", 8, "flat", ()),
     ("MDICAPTIONBUTTON", 6, "flat", ()),
     ("FLUENT_SMALLCLOSEGLYPH12", 8, "glyph", (1, 2, 5, 6)),
     ("HELPGLYPH9", 8, "glyph", ()),

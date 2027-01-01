@@ -2,6 +2,13 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_DriverInstallParams(void);
+extern void func_InfVersionSecurity(void);
+extern void func_MiniIcons(void);
+extern void func_HwProfiles(void);
+extern void func_SetupErrorDialogs(void);
+extern void func_SetupFileLog(void);
+extern void func_DiskSpaceSections(void);
 extern void func_ClassAddProperty(void);
 extern void func_AcpiDeviceCapabilities(void);
 extern void func_CfgMgr32EnumSubkeys(void);
@@ -99,6 +106,13 @@ extern void func_WineFakeDlls(void);
 extern void func_ClassPropertyAndLog(void);
 const struct test winetest_testlist[] =
 {
+    { "DriverInstallParams", func_DriverInstallParams },
+    { "InfVersionSecurity", func_InfVersionSecurity },
+    { "MiniIcons", func_MiniIcons },
+    { "HwProfiles", func_HwProfiles },
+    { "SetupErrorDialogs", func_SetupErrorDialogs },
+    { "SetupFileLog", func_SetupFileLog },
+    { "DiskSpaceSections", func_DiskSpaceSections },
     { "ClassAddProperty", func_ClassAddProperty },
     { "AcpiDeviceCapabilities", func_AcpiDeviceCapabilities },
     { "CfgMgr32EnumSubkeys", func_CfgMgr32EnumSubkeys },

@@ -314,6 +314,7 @@ typedef struct _CALLBACKWND
 #define CI_CICERO_STARTED    0x00000200 /* Is Cicero started in the thread? */
 #define CI_TSFDISABLED       0x00000400 /* TSF (Text Services Framework a.k.a. Cicero) */
 #define CI_AIMMACTIVATED     0x00000800 /* Active IMM (AIMM) */
+#define CI_ROS_WOW64MESSAGE  0x40000000 /* The last message came from a 32-bit program */
 #define CI_ROS_COMPLETIONS   0x80000000 /* The thread drains its completion port while it waits */
 
 /*
@@ -2049,6 +2050,65 @@ NtUserCreateDesktop(
     LPDEVMODEW lpdmw,
     DWORD dwFlags,
     ACCESS_MASK dwDesiredAccess);
+
+HDESK
+NTAPI
+NtUserCreateDesktopEx(
+    POBJECT_ATTRIBUTES poa,
+    PUNICODE_STRING lpszDesktopDevice,
+    LPDEVMODEW lpdmw,
+    DWORD dwFlags,
+    ACCESS_MASK dwDesiredAccess,
+    ULONG ulHeapSize);
+
+BOOL
+NTAPI
+NtUserShutdownBlockReasonCreate(
+    _In_ HWND hWnd,
+    _In_ PUNICODE_STRING Reason);
+
+BOOL
+NTAPI
+NtUserShutdownReasonDestroy(
+    _In_ HWND hWnd);
+
+BOOL
+NTAPI
+NtUserShutdownBlockReasonQuery(
+    _In_ HWND hWnd,
+    _Out_writes_opt_(*Count) PWSTR Buffer,
+    _Inout_ PDWORD Count);
+
+BOOL
+NTAPI
+NtUserSetWindowFeedbackSetting(
+    _In_ HWND hWnd,
+    _In_ ULONG Feedback,
+    _In_ DWORD Flags,
+    _In_ UINT32 Size,
+    _In_reads_bytes_opt_(Size) const VOID *Configuration);
+
+BOOL
+NTAPI
+NtUserGetWindowFeedbackSetting(
+    _In_ HWND hWnd,
+    _In_ ULONG Feedback,
+    _In_ DWORD Flags,
+    _Inout_ UINT32 *Size,
+    _Out_writes_bytes_opt_(*Size) PVOID Configuration);
+
+BOOL
+NTAPI
+NtUserRegisterForTooltipDismissNotification(
+    _In_ HWND hWnd,
+    _In_ ULONG Flags);
+
+BOOL
+NTAPI
+NtUserSetAdditionalForegroundBoostProcesses(
+    _In_ HWND hWnd,
+    _In_ DWORD Count,
+    _In_reads_opt_(Count) PHANDLE Handles);
 
 HIMC
 NTAPI
@@ -4010,6 +4070,7 @@ NtUserYieldTask(VOID);
 #define ONEPARAM_ROUTINE_DWMPRESENTED              0xfffe001c
 #define ONEPARAM_ROUTINE_DWMDCOMP                  0xfffe0022
 #define ONEPARAM_ROUTINE_DWMCHROME                 0xfffe0024
+#define ONEPARAM_ROUTINE_DWMTHUMBNAIL              0xfffe0026
 #define ONEPARAM_ROUTINE_ISJOBUILIMITED            0xfffe001a
 #define ONEPARAM_ROUTINE_ROS_USEDEFAULTSYSCOLORS    0xfffe001d
 #define ONEPARAM_ROUTINE_ROS_GETDESKTOPWINDOW     0xfffe001e

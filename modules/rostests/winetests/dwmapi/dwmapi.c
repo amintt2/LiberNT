@@ -48,7 +48,7 @@ static void test_DwmWindowMetadata(void)
         return;
 
     hr = DwmExtendFrameIntoClientArea(NULL, &margins);
-    ok(hr == E_HANDLE, "Expected E_HANDLE for a NULL window, got %#lx.\n", hr);
+    ok(hr == E_INVALIDARG, "Expected E_INVALIDARG for a NULL window, got %#lx.\n", hr);
     hr = DwmExtendFrameIntoClientArea(hwnd, NULL);
     ok(hr == E_INVALIDARG, "Expected E_INVALIDARG for NULL margins, got %#lx.\n", hr);
     hr = DwmExtendFrameIntoClientArea(hwnd, &margins);

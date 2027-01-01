@@ -849,20 +849,28 @@ KiApcInterruptMmioEoi:
     mov dword ptr [APIC_EOI], 0
 KiApcInterruptEoiDone:
 
+    /* A user APC may run anywhere in user-mode code, so its context needs the nonvolatile registers too */
+    test byte ptr [rbp + KTRAP_FRAME_SegCs], 1
+    jz KiApcInterruptKernelMode
+    mov rcx, rbp
+    call KiInitiateUserApc
+    jmp KiApcInterruptDelivered
+KiApcInterruptKernelMode:
+
     sti
 
-    mov cl, [rbp + KTRAP_FRAME_SegCs]
-    and cl, 1
-    mov rdx, 0
+    xor ecx, ecx
+    xor edx, edx
     mov r8, rbp
     call KiDeliverApc
 
     cli
+KiApcInterruptDelivered:
 
     mov rax, PASSIVE_LEVEL
     mov cr8, rax
 
-    ExitTrap (TF_SAVE_ALL OR TF_IRQL)
+    ExitTrap (TF_SAVE_ALL OR TF_IRQL OR TF_CHECKUSERAPC)
 .ENDP
 
 EXTERN KiRetireDpcList:PROC
@@ -922,7 +930,7 @@ PUBLIC KiDpcInterrupt
     call KiDpcInterruptHandler
 
     /* The handler already sent the EOI */
-    ExitTrap (TF_SAVE_ALL OR TF_IRQL)
+    ExitTrap (TF_SAVE_ALL OR TF_IRQL OR TF_CHECKUSERAPC)
 .ENDP
 
 PUBLIC KiIpiInterrupt
@@ -935,7 +943,7 @@ PUBLIC KiIpiInterrupt
     /* Service the hardware IPI */
     call KiIpiInterruptHandler
 
-    ExitTrap (TF_SAVE_ALL OR TF_IRQL)
+    ExitTrap (TF_SAVE_ALL OR TF_IRQL OR TF_CHECKUSERAPC)
 .ENDP
 
 EXTERN KiUnexpectedInterruptHandler:PROC
@@ -971,7 +979,7 @@ KiUnexpectedEoiCheckX2Apic:
 KiUnexpectedEoiMmio:
     mov dword ptr [APIC_EOI], 0
 KiUnexpectedEoiDone:
-    ExitTrap (TF_SAVE_ALL)
+    ExitTrap (TF_SAVE_ALL OR TF_CHECKUSERAPC)
 ENDFUNC
 
 PUBLIC KiInterruptDispatch
@@ -1042,7 +1050,7 @@ KiInterruptDispatchEoiCheckX2Apic:
 KiInterruptDispatchEoiMmio:
     mov dword ptr [APIC_EOI], 0
 KiInterruptDispatchEoiDone:
-    ExitTrap (TF_SAVE_ALL)
+    ExitTrap (TF_SAVE_ALL OR TF_CHECKUSERAPC)
 ENDFUNC
 
 EXTERN KiSystemCallHandler:PROC
@@ -1154,6 +1162,9 @@ GLOBAL_LABEL KiSystemServiceExit
     test r9w, r9w
     jnz SystemServiceApcMismatch
 
+    /* The interrupt of a special user APC queued after this check arrives in user mode */
+    cli
+
     xor r10d, r10d
     mov rcx, gs:[PcCurrentThread]
     cmp byte ptr [rcx + ThApcState + AsUserApcPending], 0
@@ -1179,13 +1190,15 @@ GLOBAL_LABEL KiSystemServiceExit
     movdqa [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm4], xmm0
     movdqa [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm5], xmm0
 
+SystemServiceDeliverUserApc:
     lea rcx, [rsp + MAX_SYSCALL_PARAM_SIZE]
     call KiInitiateUserApc
+    mov rcx, gs:[PcCurrentThread]
+    test byte ptr [rcx + ThApcState + AsUserApcPending], KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK
+    jnz SystemServiceDeliverUserApc
     mov r10, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_R10]
 
 NoUserApcPending:
-
-    cli
 
     ldmxcsr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_MxCsr]
 

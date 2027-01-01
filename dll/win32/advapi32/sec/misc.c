@@ -875,7 +875,6 @@ LookupPrivilegeNameW(LPCWSTR lpSystemName,
             *cchName = PrivilegeName->Length / sizeof(WCHAR);
         }
 
-        LsaFreeMemory(PrivilegeName->Buffer);
         LsaFreeMemory(PrivilegeName);
     }
 
@@ -945,7 +944,6 @@ LookupPrivilegeDisplayNameW(LPCWSTR lpSystemName,
             *cchDisplayName = DisplayName->Length / sizeof(WCHAR);
         }
 
-        LsaFreeMemory(DisplayName->Buffer);
         LsaFreeMemory(DisplayName);
     }
 

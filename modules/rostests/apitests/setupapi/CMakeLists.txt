@@ -90,10 +90,17 @@ list(APPEND SOURCE
     SwDevice.c
     UsbInterfaceIds.c
     WineFakeDlls.c
+    DiskSpaceSections.c
+    SetupFileLog.c
+    SetupErrorDialogs.c
+    HwProfiles.c
+    MiniIcons.c
+    InfVersionSecurity.c
+    DriverInstallParams.c
     testlist.c)
 
 add_executable(setupapi_apitest ${SOURCE})
 target_link_libraries(setupapi_apitest ${PSEH_LIB})
 set_module_type(setupapi_apitest win32cui)
-add_importlibs(setupapi_apitest advapi32 cfgmgr32 crypt32 newdev setupapi user32 ole32 wintrust msvcrt kernel32 ntdll)
+add_importlibs(setupapi_apitest advapi32 cfgmgr32 crypt32 gdi32 newdev setupapi user32 ole32 wintrust msvcrt kernel32 ntdll)
 add_rostests_file(TARGET setupapi_apitest)

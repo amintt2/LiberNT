@@ -36,6 +36,7 @@
 #include "gpud3dshader.h"
 #include "animation.h"
 #include "gpugeometry.h"
+#include "gputhumbnail.h"
 #include "backdrop.h"
 #include "chrome.h"
 #include "windowshape.h"
@@ -139,6 +140,14 @@ struct AnimSnapshot
         SurfaceId = AnimFlags = LastFrame = EndGeneration = 0;
         EndBaseUpdateId = EndDxUpdateId = 0;
     }
+};
+
+struct ThumbnailPicture
+{
+    ULONG SurfaceId;
+    ULONG Frame;
+    Texture Image;
+    BOOL Valid;
 };
 
 struct ClientSource
@@ -314,6 +323,8 @@ struct Compositor
     DCompGpuSurface DCompSurfaces[256];
     StableWindow StableWindows[DWM_MAX_WINDOWS];
     AnimSnapshot AnimSnapshots[16];
+    ThumbnailPicture Thumbnails[8];
+    BOOL ThumbnailsShown;
     BOOL CapturingSnapshot;
     RECT ReadScene;
     LayerFrame Layers[4];
@@ -3342,6 +3353,7 @@ static void ReleaseSessionResources(void)
 {
     for (ULONG Index = 0; Index < ARRAYSIZE(State.AnimSnapshots); ++Index)
         State.AnimSnapshots[Index].Reset();
+    DwmD3dShowThumbnails(FALSE);
     ZeroMemory(State.StableWindows, sizeof(State.StableWindows));
     State.CapturingSnapshot = FALSE;
     for (ULONG Index = 0; Index < ARRAYSIZE(State.Surfaces); ++Index)
@@ -3874,7 +3886,7 @@ static void
 SelectOverlays(void)
 {
     State.OverlayCount = 0;
-    if (State.OverlayChain == NULL || !State.SceneCurrent || State.OverlayFailures >= 3)
+    if (State.OverlayChain == NULL || !State.SceneCurrent || State.ThumbnailsShown || State.OverlayFailures >= 3)
         return;
     for (ULONG Index = 0; Index < State.Scene.Count; ++Index)
     {
@@ -4376,6 +4388,8 @@ FlattenWindowToTexture(const DWM_WIN *Window, const BYTE *Pixels,
     BOOL Ok = ChromeOnly ? ReadClient == NULL || DrawClientLayer(Window, OrgX, OrgY, ReadClient) : TRUE;
     if (Ok)
         Ok = DwmBackdropRenderWindow(&Flat, NULL, OrgX, OrgY, 0);
+    if (Ok)
+        Ok = DwmChromeRenderExtendedButtons(&Flat, OrgX, OrgY, TRUE);
     if (Ok && !ChromeOnly)
     {
         if (UseExistingSurfacesOnly)
@@ -4405,7 +4419,7 @@ FlattenWindowToTexture(const DWM_WIN *Window, const BYTE *Pixels,
         }
     }
     if (Ok)
-        Ok = DwmChromeRenderExtendedButtons(&Flat, OrgX, OrgY);
+        Ok = DwmChromeRenderExtendedButtons(&Flat, OrgX, OrgY, FALSE);
     if (Ok && (!ChromeOnly || ReadVisuals))
         Ok = DwmD3dVisualTree(&Whole, FALSE, OrgX, OrgY);
     for (ULONG Index = 1; Ok && Index <= Children; ++Index)
@@ -4659,6 +4673,102 @@ DwmD3dAnimatedWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LO
         return DrawSnapshotQuad(Snap->Start, Geometry, WinAlpha);
     if (Snap->EndValid)
         return DrawSnapshotQuad(Snap->End, Geometry, WinAlpha);
+    return TRUE;
+}
+
+void
+DwmD3dShowThumbnails(BOOL Shown)
+{
+    State.ThumbnailsShown = Shown;
+    if (Shown)
+        return;
+    for (ULONG Index = 0; Index < ARRAYSIZE(State.Thumbnails); ++Index)
+    {
+        State.Thumbnails[Index].Image.Reset();
+        State.Thumbnails[Index].Valid = FALSE;
+    }
+}
+
+/* Several thumbnails of one window share the picture that the first of them draws in a frame */
+static Texture *
+ThumbnailImage(const DWM_WIN *Source, ULONG Children, const BYTE *Pixels)
+{
+    ThumbnailPicture *Picture = NULL;
+
+    for (ULONG Index = 0; Index < ARRAYSIZE(State.Thumbnails); ++Index)
+    {
+        ThumbnailPicture *Slot = &State.Thumbnails[Index];
+
+        if (Slot->Valid && Slot->SurfaceId == Source->SurfaceId)
+        {
+            Picture = Slot;
+            break;
+        }
+        if (Picture == NULL || (Picture->Valid && (!Slot->Valid || Slot->Frame < Picture->Frame)))
+            Picture = Slot;
+    }
+    if (Picture->Valid && Picture->SurfaceId == Source->SurfaceId && Picture->Frame == State.Frame)
+        return &Picture->Image;
+
+    Picture->Valid = FALSE;
+    if (!FlattenWindowToTexture(Source, Pixels, Picture->Image, FALSE, FALSE, NULL, 0, 0, FALSE, Children))
+        return NULL;
+    Picture->SurfaceId = Source->SurfaceId;
+    Picture->Frame = State.Frame;
+    Picture->Valid = TRUE;
+    return &Picture->Image;
+}
+
+BOOL
+DwmD3dThumbnail(const DWM_THUMBNAIL *Thumbnail, const DWM_WIN *Source, const DWM_WIN *Destination, ULONG Children,
+                const BYTE *Pixels, LONG OriginX, LONG OriginY)
+{
+    DWM_GPU_THUMBNAIL Place;
+    DWM_GPU_WINDOW_GEOMETRY Owner;
+    FLOAT Alpha = min(Thumbnail->Opacity, 255u) / 255.0f;
+    RECT Bounds;
+
+    if (!State.Active)
+        return FALSE;
+    if (Destination->LayerFlags & DWM_LWA_ALPHA)
+        Alpha *= min(Destination->Alpha, 255u) / 255.0f;
+    if (Alpha <= 0.0f || !DwmGpuPlaceThumbnail(Thumbnail, Source, Destination, OriginX, OriginY, &Place) ||
+        !DwmGpuWindowGeometry(Destination, OriginX, OriginY, &Owner) ||
+        !DwmGpuDamageBounds(&Bounds, State.Width, State.Height, Place.ClipLeft, Place.ClipTop, Place.ClipRight,
+                            Place.ClipBottom))
+        return TRUE;
+    if (State.WindowIndex >= State.OccluderIndex)
+        State.OccluderActive = FALSE;
+    if (!DrawVisible(Bounds))
+        return TRUE;
+
+    Texture *Image = ThumbnailImage(Source, Children, Pixels);
+    if (State.PixelsPending)
+        return FALSE;
+    if (Image == NULL)
+        return TRUE;
+
+    Constants Data = {};
+    SetRectangle(Data, Place.Left, Place.Top, Place.Right, Place.Bottom);
+    Data.SourceSize[0] = (FLOAT)Image->Width;
+    Data.SourceSize[1] = (FLOAT)Image->Height;
+    Data.SourceSize[2] = Alpha;
+    Data.SourceSize[3] = (FLOAT)min(Destination->CornerRadius,
+                                    (ULONG)min(max(Owner.Width, 0L) / 2, max(Owner.Height, 0L) / 2));
+    Data.CaptureRect[0] = (FLOAT)Owner.Left;
+    Data.CaptureRect[1] = (FLOAT)Owner.Top;
+    Data.CaptureRect[2] = (FLOAT)Owner.Width;
+    Data.CaptureRect[3] = (FLOAT)Owner.Height;
+    Data.Extra[3] = 1.0f;
+    const RECT Clip = ClipDraw(Bounds);
+    if (!(Destination->LayerFlags & DWM_WINDOW_SHAPED))
+        return Draw(State.Canvas, DwmShaderWindow, Clip, Data, Image->View, NULL, TRUE, TRUE);
+    RECT Part;
+    for (ULONG Index = 0; DwmWindowShapeClip(Destination, Index, &Clip, OriginX, OriginY, &Part); ++Index)
+    {
+        if (!Draw(State.Canvas, DwmShaderWindow, Part, Data, Image->View, NULL, TRUE, TRUE))
+            return FALSE;
+    }
     return TRUE;
 }
 
@@ -5020,6 +5130,7 @@ DwmD3dVisualDrawSurface(const DWM_VISUAL_SURFACE_DESC *SurfaceDesc,
                         FLOAT Opacity,
                         BOOL NearestFilter,
                         BOOL Premultiplied,
+                        BOOL Tile,
                         ULONG CompositeMode)
 {
     if (!State.Active || SurfaceDesc == NULL || WorldMatrix == NULL || ScissorClip == NULL)
@@ -5052,6 +5163,16 @@ DwmD3dVisualDrawSurface(const DWM_VISUAL_SURFACE_DESC *SurfaceDesc,
     Data.SourceSize[1] = (FLOAT)SurfaceDesc->SourceHeight;
     Data.SourceScale[0] = (FLOAT)SurfaceDesc->SourceWidth / SurfaceDesc->Width;
     Data.SourceScale[1] = (FLOAT)SurfaceDesc->SourceHeight / SurfaceDesc->Height;
+    if (Tile)
+    {
+        Data.SampleOrigin[0] = (FLOAT)SurfaceDesc->SourceX / SurfaceDesc->Width;
+        Data.SampleOrigin[1] = (FLOAT)SurfaceDesc->SourceY / SurfaceDesc->Height;
+        Data.SampleOrigin[2] = (SurfaceDesc->SourceX + 0.5f) / SurfaceDesc->Width;
+        Data.SampleOrigin[3] = (SurfaceDesc->SourceY + 0.5f) / SurfaceDesc->Height;
+        Data.SampleExtent[2] = (SurfaceDesc->SourceX + SurfaceDesc->SourceWidth - 0.5f) / SurfaceDesc->Width;
+        Data.SampleExtent[3] = (SurfaceDesc->SourceY + SurfaceDesc->SourceHeight - 0.5f) / SurfaceDesc->Height;
+        Data.SourceScale[3] = 1.0f;
+    }
     Data.SourceSize[2] = Opacity;
     Data.SourceScale[2] = SurfaceDesc->Format == DWM_DX_FORMAT_R16G16B16A16_FLOAT && !GpuSurf->Foreign ? 1.0f : 0.0f;
     Data.Flags[0] = 0.0f;
@@ -5467,9 +5588,9 @@ DwmD3dBlurWindow(const DWM_WIN *Window, const RECTL *Rectangles,
 }
 
 BOOL
-DwmD3dWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY)
+DwmD3dWindowExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY, BOOL BelowContent)
 {
-    return DwmChromeRenderExtendedButtons(Window, OriginX, OriginY);
+    return DwmChromeRenderExtendedButtons(Window, OriginX, OriginY, BelowContent);
 }
 
 BOOL
@@ -5957,11 +6078,18 @@ DwmD3dEnd(void)
         return DWM_GPU_FAILED;
     UnbindTextures();
     const BOOL Direct = ShownDirectly(State.OutputRect);
+    DWM_REPAIR_SET Damage;
+    OutputDamage(State.OutputRect, Damage);
+    /* A present here would hold a faster monitor back to the rate of this one */
+    const BOOL Unchanged = !Direct && State.ExtraCount != 0 && State.PresentedBuffers != 0 && Damage.Count == 0 &&
+                           State.OverlayCount == 0 && State.PreviousOverlayCount == 0;
     if (Direct)
     {
         State.PresentedBuffers = 0;
         State.OverlayCount = 0;
     }
+    else if (Unchanged)
+        ;
     else if (State.ScanoutDevice == NULL)
         CopyOutput(State.BackBuffer, State.OutputRect, State.PresentedBuffers);
     else if (!CopyThroughStaging(State.ScanoutStaging, State.ScanoutContext, State.BackBuffer, State.OutputRect,
@@ -5970,13 +6098,11 @@ DwmD3dEnd(void)
     for (ULONG Index = 0; Index < State.ExtraCount; ++Index)
     {
         ExtraOutput &Output = State.Extras[Index];
-        DWM_REPAIR_SET Damage;
-        if (!ShownDirectly(Output.Rect) && !OutputUnchanged(Output, Damage) && !CopyExtraOutput(Output))
+        DWM_REPAIR_SET Changed;
+        if (!ShownDirectly(Output.Rect) && !OutputUnchanged(Output, Changed) && !CopyExtraOutput(Output))
             return DWM_GPU_FAILED;
     }
     State.WorkPending = TRUE;
-    DWM_REPAIR_SET Damage;
-    OutputDamage(State.OutputRect, Damage);
     DXGI_PRESENT_PARAMETERS Present = {};
     Present.DirtyRectsCount = Damage.Count;
     Present.pDirtyRects = Damage.Parts;
@@ -5988,7 +6114,7 @@ DwmD3dEnd(void)
     /* The flip waits for the rendering anyway, and the display for the flip: let the clients go on before it. */
     if (FinishGpuReads())
         DwmDxIdleFrames(Scanout, State.OverlayCount);
-    if (Direct)
+    if (Direct || Unchanged)
         Status = S_OK;
     else if (State.OverlayCount != 0)
     {
@@ -6063,8 +6189,11 @@ DwmD3dEnd(void)
         State.PresentedBuffers = 0;
         return DWM_GPU_DEFERRED;
     }
-    DwmOutputPresented(&State.History, &State.Repair);
-    State.PresentedBuffers = Direct ? 0 : DwmOutputCount(State.PresentedBuffers);
+    if (!Unchanged)
+    {
+        DwmOutputPresented(&State.History, &State.Repair);
+        State.PresentedBuffers = Direct ? 0 : DwmOutputCount(State.PresentedBuffers);
+    }
     State.FrameValid = TRUE;
     State.Scene.Valid = TRUE;
     return DWM_GPU_COMPLETE;

@@ -109,6 +109,39 @@ StartPinsRemove(PWSTR List, PCWSTR Path)
     return TRUE;
 }
 
+/* Puts Path before Before, or last without one */
+static inline BOOL
+StartPinsPlace(PWSTR List, PCWSTR Path, PCWSTR Before)
+{
+    UINT From = StartPinsFind(List, Path), To = Before ? StartPinsFind(List, Before) : StartPinsCount(List);
+    SIZE_T Moved, Between;
+    PWSTR Source, Target, Copy;
+
+    if (From == START_PINS_NONE || To == START_PINS_NONE || From == To || From + 1 == To)
+        return FALSE;
+    Source = (PWSTR)StartPinsGet(List, From);
+    Moved = lstrlenW(Source) + 1;
+    Target = To < StartPinsCount(List) ? (PWSTR)StartPinsGet(List, To) : List + StartPinsLength(List);
+    Copy = (PWSTR)LocalAlloc(LPTR, Moved * sizeof(WCHAR));
+    if (!Copy)
+        return FALSE;
+    CopyMemory(Copy, Source, Moved * sizeof(WCHAR));
+    if (From < To)
+    {
+        Between = Target - (Source + Moved);
+        MoveMemory(Source, Source + Moved, Between * sizeof(WCHAR));
+        CopyMemory(Source + Between, Copy, Moved * sizeof(WCHAR));
+    }
+    else
+    {
+        Between = Source - Target;
+        MoveMemory(Target + Moved, Target, Between * sizeof(WCHAR));
+        CopyMemory(Target, Copy, Moved * sizeof(WCHAR));
+    }
+    LocalFree(Copy);
+    return TRUE;
+}
+
 static inline BOOL
 StartPinsMove(PWSTR List, PCWSTR Path, INT Step)
 {

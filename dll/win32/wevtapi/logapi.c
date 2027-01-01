@@ -56,13 +56,15 @@ OpenSavedLog(
 }
 
 static DWORD
-CopyEvents(PEVENT_QUERY Query, PLOG_WRITER Writer, PCWSTR Channel)
+CopyEvents(PEVENT_QUERY Query, PLOG_WRITER Writer, PCWSTR Channel, const CANCEL_POINT *Cancel)
 {
     EVENTLOGRECORD *Event;
     DWORD Error;
 
     for (;;)
     {
+        if (IsCancelled(Cancel))
+            return ERROR_CANCELLED;
         Error = ReadQueryEvent(Query, &Event, NULL);
         if (Error == ERROR_NO_MORE_ITEMS)
             return ERROR_SUCCESS;
@@ -76,7 +78,7 @@ CopyEvents(PEVENT_QUERY Query, PLOG_WRITER Writer, PCWSTR Channel)
 }
 
 static DWORD
-ExportEvents(PCWSTR Path, PCWSTR Text, PCWSTR Target, DWORD Flags, PCWSTR Channel)
+ExportEvents(PCWSTR Path, PCWSTR Text, PCWSTR Target, DWORD Flags, PCWSTR Channel, const CANCEL_POINT *Cancel)
 {
     struct channel_path *Channels = NULL;
     PEVENT_QUERY Query = NULL;
@@ -85,11 +87,13 @@ ExportEvents(PCWSTR Path, PCWSTR Text, PCWSTR Target, DWORD Flags, PCWSTR Channe
 
     Error = collect_channels(&Channels);
     if (Error == ERROR_SUCCESS)
-        Error = OpenEventQuery(Channels, Path, Text, Flags & ~EvtExportLogOverwrite, &Query);
+        Error = OpenEventQuery(Channels, Path, Text, Flags & ~EvtExportLogOverwrite, Cancel, &Query);
+    if (Error == ERROR_SUCCESS)
+        SetQueryCancel(Query, Cancel);
     if (Error == ERROR_SUCCESS)
         Error = CreateLogFile(Target, (Flags & EvtExportLogOverwrite) != 0, &Writer);
     if (Error == ERROR_SUCCESS)
-        Error = CloseLogFile(Writer, CopyEvents(Query, Writer, Channel));
+        Error = CloseLogFile(Writer, CopyEvents(Query, Writer, Channel, Cancel));
     CloseEventQuery(Query);
     free_channel_paths(Channels);
     return Error;
@@ -105,15 +109,19 @@ EvtExportLog(
     _In_ DWORD Flags)
 {
     const DWORD Source = Flags & EXPORT_SOURCES;
+    OPERATION Operation;
     DWORD Error;
 
-    if (Session != NULL)
-        Error = ERROR_INVALID_HANDLE;
-    else if (TargetFilePath == NULL || *TargetFilePath == UNICODE_NULL || Source == 0 || Source == EXPORT_SOURCES ||
-             (Flags & ~(EXPORT_SOURCES | EXPORT_OPTIONS)) != 0)
-        Error = ERROR_INVALID_PARAMETER;
-    else
-        Error = ExportEvents(Path, Query, TargetFilePath, Flags, NULL);
+    Error = BeginOperation(Session, &Operation);
+    if (Error == ERROR_SUCCESS)
+    {
+        if (TargetFilePath == NULL || *TargetFilePath == UNICODE_NULL || Source == 0 || Source == EXPORT_SOURCES ||
+            (Flags & ~(EXPORT_SOURCES | EXPORT_OPTIONS)) != 0)
+            Error = ERROR_INVALID_PARAMETER;
+        else
+            Error = ExportEvents(Path, Query, TargetFilePath, Flags, NULL, &Operation.Cancel);
+        EndOperation(&Operation);
+    }
     SetLastError(Error);
     return Error == ERROR_SUCCESS;
 }
@@ -122,6 +130,7 @@ static DWORD
 NameBackupChannel(PCWSTR Backup, PCWSTR Channel)
 {
     static const WCHAR Suffix[] = L".tmp";
+    static const CANCEL_POINT Never = {NULL, 0};
     const SIZE_T Length = wcslen(Backup);
     PWSTR Copy;
     DWORD Error;
@@ -131,7 +140,7 @@ NameBackupChannel(PCWSTR Backup, PCWSTR Channel)
         return ERROR_OUTOFMEMORY;
     CopyMemory(Copy, Backup, Length * sizeof(WCHAR));
     CopyMemory(Copy + Length, Suffix, sizeof(Suffix));
-    Error = ExportEvents(Backup, L"*", Copy, EvtExportLogFilePath, Channel);
+    Error = ExportEvents(Backup, L"*", Copy, EvtExportLogFilePath, Channel, &Never);
     if (Error == ERROR_SUCCESS && !MoveFileExW(Copy, Backup, MOVEFILE_REPLACE_EXISTING))
     {
         Error = GetLastError();
@@ -142,14 +151,17 @@ NameBackupChannel(PCWSTR Backup, PCWSTR Channel)
 }
 
 static DWORD
-ClearChannel(PCWSTR Name, PCWSTR Target)
+ClearChannel(PCWSTR Name, PCWSTR Target, const CANCEL_POINT *Cancel)
 {
     HANDLE Log = OpenEventLogW(NULL, Name);
     DWORD Attributes, Error = ERROR_SUCCESS;
 
     if (Log == NULL)
         return GetLastError();
-    if (!ClearEventLogW(Log, Target))
+    /* Once the log is empty the operation is not cancelled any more, the backup would stay unfinished */
+    if (IsCancelled(Cancel))
+        Error = ERROR_CANCELLED;
+    else if (!ClearEventLogW(Log, Target))
         Error = GetLastError();
     CloseEventLog(Log);
     if (Error == ERROR_SUCCESS && Target != NULL)
@@ -173,11 +185,16 @@ EvtClearLog(
 {
     struct channel_path *Channels = NULL;
     const struct channel_path *Channel;
+    OPERATION Operation;
     DWORD Error;
 
-    if (Session != NULL)
-        Error = ERROR_INVALID_HANDLE;
-    else if (ChannelPath == NULL || Flags != 0 || (TargetFilePath != NULL && *TargetFilePath == UNICODE_NULL))
+    Error = BeginOperation(Session, &Operation);
+    if (Error != ERROR_SUCCESS)
+    {
+        SetLastError(Error);
+        return FALSE;
+    }
+    if (ChannelPath == NULL || Flags != 0 || (TargetFilePath != NULL && *TargetFilePath == UNICODE_NULL))
         Error = ERROR_INVALID_PARAMETER;
     else
         Error = validate_channel_path(ChannelPath);
@@ -186,9 +203,11 @@ EvtClearLog(
     if (Error == ERROR_SUCCESS)
     {
         Channel = FindChannel(Channels, ChannelPath);
-        Error = Channel != NULL ? ClearChannel(Channel->name, TargetFilePath) : ERROR_EVT_CHANNEL_NOT_FOUND;
+        Error = Channel != NULL ? ClearChannel(Channel->name, TargetFilePath, &Operation.Cancel)
+                                : ERROR_EVT_CHANNEL_NOT_FOUND;
     }
     free_channel_paths(Channels);
+    EndOperation(&Operation);
     SetLastError(Error);
     return Error == ERROR_SUCCESS;
 }

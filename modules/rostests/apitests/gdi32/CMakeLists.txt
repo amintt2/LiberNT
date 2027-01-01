@@ -60,6 +60,7 @@ list(APPEND SOURCE
     GetDIBColorTable.c
     GetDIBits.c
     GetDIBitsCorePal.c
+    IcmProfile.c
     GetFontResourceInfoW.c
     GetGlyphIndices.c
     GetGlyphOutline.c

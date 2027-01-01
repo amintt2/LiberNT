@@ -148,6 +148,7 @@ extern const GUID SHELL32_AdvtShortcutComponent;
 #define SHV_ARRANGE_COMPUTER (WM_USER + 0x1114)
 #define SHV_FILL_BACKGROUND_MENU (WM_USER + 0x1115)
 #define SHV_ICONS_LOADED    (WM_USER + 0x1116)
+#define SHV_SHELL_STATE_CHANGED (WM_USER + 0x1117)
 
 extern inline
 BOOL
@@ -378,7 +379,8 @@ struct FILEOP_PROGRESS
     BOOL SkippedFileConflict;
 };
 int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, void *CallerData, FILEOP_PROGRESS *Progress = NULL);
-HRESULT SHELL32_CountFileOperation(PCWSTR Path, ULONGLONG *Bytes, ULONGLONG *Items, IOperationsProgressDialog *Dialog = NULL);
+HRESULT SHELL32_CountFileOperation(PCWSTR Path, ULONGLONG *Bytes, ULONGLONG *Items, IOperationsProgressDialog *Dialog = NULL, BOOL FollowLinks = FALSE);
+EXTERN_C DWORD SHELL32_RecycleItem(PCWSTR Path);
 EXTERN_C HRESULT SHELL_SingleFileOperation(HWND hWnd, UINT Op, PCWSTR Src, PCWSTR Dest, UINT Flags, PWSTR *ppNewName);
 
 #include "CFileOperation.h"

@@ -15,6 +15,11 @@
 #define IOP_FILE_OBJECT_EXT_FILTER        0x0004
 #define IOP_FILE_OBJECT_EXT_IGNORE_SHARING 0x0008
 #define IOP_FILE_OBJECT_EXT_SHADOW_FILE    0x0010
+#define IOP_FILE_OBJECT_EXT_COPY_SOURCE    0x0020
+#define IOP_FILE_OBJECT_EXT_COPY_DESTINATION 0x0040
+
+/* A plain create has no pipe parameters, so that member of its open packet points to its oplock keys */
+#define IOP_EX_CREATE_OPLOCK_KEYS 0x100000000LL
 
 #define IOP_DEVICE_LIST_MASK 0x00000003
 
@@ -191,7 +196,7 @@ extern GENERAL_LOOKASIDE IoCompletionPacketLookaside;
 VOID IopDisassociateThreadIrp(VOID);
 VOID NTAPI IopFreeIrpKernelApc(_In_ PKAPC Apc);
 VOID NTAPI IopAbortIrpKernelApc(_In_ PKAPC Apc);
-VOID IopCompleteDeferredIrp(_In_ PIRP Irp, _In_opt_ PFILE_OBJECT FileObject);
+NTSTATUS IopCompleteDeferredIrp(_In_ PIRP Irp, _In_opt_ PFILE_OBJECT FileObject);
 NTSTATUS IopSetDeviceResources(_Inout_ PDEVICE_NODE DeviceNode, _In_ PCM_RESOURCE_LIST Raw);
 BOOLEAN NTAPI WmiInitialize(VOID);
 VOID IopFreeReserveIrp(_In_ CCHAR PriorityBoost);

@@ -33,6 +33,7 @@ static WSK_PROVIDER_NPI g_WskProviderNpi;
 static BOOLEAN g_WskRegistered;
 static BOOLEAN g_WskCaptured;
 static LONG g_ConnectionCount;
+static LONG64 g_FragmentBytes;
 static ULONG g_MaxConnections = MAXULONG;
 static LIST_ENTRY g_GroupConnectionsList;
 static KSPIN_LOCK g_GroupConnectionsLock;
@@ -51,7 +52,7 @@ static KSPIN_LOCK g_DisconnectIrpLock;
 typedef struct _HTTP_DISCONNECT_PEEK
 {
     PHTTP_CONNECTION Connection;
-    PHTTP_REQUEST_QUEUE Queue;
+    PFILE_OBJECT FileObject;
 } HTTP_DISCONNECT_PEEK, *PHTTP_DISCONNECT_PEEK;
 
 static VOID NTAPI HttpConnectionWorker(PDEVICE_OBJECT DeviceObject, PVOID Context);
@@ -64,6 +65,16 @@ static VOID HttpRemoveListenerConnection(PHTTP_CONNECTION Connection);
 static BOOLEAN HttpWantsBody(PHTTP_CONNECTION Connection);
 static NTSTATUS HttpStartBodyReceive(PHTTP_CONNECTION Connection);
 static VOID HttpRejectBody(PHTTP_CONNECTION Connection);
+
+static VOID HttpSetHandleFlag(PFILE_OBJECT FileObject, ULONG Flag)
+{
+    FileObject->FsContext2 = (PVOID)((ULONG_PTR)FileObject->FsContext2 | Flag);
+}
+
+static BOOLEAN HttpTestHandleFlag(PFILE_OBJECT FileObject, ULONG Flag)
+{
+    return ((ULONG_PTR)FileObject->FsContext2 & Flag) != 0;
+}
 
 static VOID HttpReleaseWsk(VOID)
 {
@@ -425,44 +436,176 @@ static const WSK_CLIENT_LISTEN_DISPATCH g_HttpListenDispatch =
     .WskAcceptEvent = HttpAcceptEvent,
 };
 
-static NTSTATUS HttpCreateListener(USHORT Port, PHTTP_LISTENER *Listener)
+/* Reads the addresses that may be listened on. INADDR_ANY stands for all of them. */
+static NTSTATUS HttpReadListenList(PIN_ADDR *Addresses, PULONG Count)
 {
-    PHTTP_LISTENER NewListener;
+    UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"ListenOnlyList");
+    PKEY_VALUE_PARTIAL_INFORMATION Value = NULL;
+    PIN_ADDR List;
+    PWSTR Text, Entry;
+    ULONG Length = 0, Entries = 0, Found = 0, i;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    /* A list that cannot be read must not open the server to every address */
+    if (!g_ParametersKey)
+        return STATUS_REGISTRY_IO_FAILED;
+
+    while ((Status = ZwQueryValueKey(g_ParametersKey, &ValueName, KeyValuePartialInformation,
+                                     Value, Length, &Length)) == STATUS_BUFFER_TOO_SMALL ||
+           Status == STATUS_BUFFER_OVERFLOW)
+    {
+        if (Value)
+            ExFreePoolWithTag(Value, TAG_HTTP);
+        /* Two more characters end a list that is stored without its terminators */
+        Value = ExAllocatePoolZero(PagedPool, Length + 2 * sizeof(WCHAR), TAG_HTTP);
+        if (!Value)
+            return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+    {
+        Text = L"";
+    }
+    else if (!NT_SUCCESS(Status))
+    {
+        goto done;
+    }
+    else if (Value->Type != REG_MULTI_SZ || Value->DataLength % sizeof(WCHAR))
+    {
+        Status = STATUS_OBJECT_TYPE_MISMATCH;
+        goto done;
+    }
+    else
+    {
+        Text = (PWSTR)Value->Data;
+        RtlZeroMemory(Value->Data + Value->DataLength, 2 * sizeof(WCHAR));
+    }
+
+    for (Entry = Text; *Entry; Entry += wcslen(Entry) + 1)
+        ++Entries;
+    List = ExAllocatePoolZero(PagedPool, max(Entries, 1) * sizeof(*List), TAG_HTTP);
+    if (!List)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto done;
+    }
+
+    for (Entry = Text; *Entry; Entry += wcslen(Entry) + 1)
+    {
+        IN_ADDR Address;
+        USHORT Port;
+
+        /* TODO: IPv6 addresses, when the driver listens on IPv6 */
+        if (!NT_SUCCESS(RtlIpv4StringToAddressExW(Entry, TRUE, &Address, &Port)) || Port)
+        {
+            DPRINT1("The address %S of the listen list is not used\n", Entry);
+            continue;
+        }
+        if (Address.s_addr == INADDR_ANY)
+        {
+            List[0] = Address;
+            Found = 1;
+            break;
+        }
+        for (i = 0; i < Found && List[i].s_addr != Address.s_addr; ++i)
+            ;
+        if (i == Found)
+            List[Found++] = Address;
+    }
+
+    if (!Entries)
+    {
+        List[0].s_addr = INADDR_ANY;
+        Found = 1;
+    }
+    if (!Found)
+    {
+        ExFreePoolWithTag(List, TAG_HTTP);
+        Status = STATUS_NOT_SUPPORTED;
+        goto done;
+    }
+    *Addresses = List;
+    *Count = Found;
+    Status = STATUS_SUCCESS;
+
+done:
+    if (Value)
+        ExFreePoolWithTag(Value, TAG_HTTP);
+    return Status;
+}
+
+static NTSTATUS HttpOpenListenerSocket(PHTTP_LISTENER Listener, PHTTP_LISTENER_SOCKET Entry, IN_ADDR LocalAddress)
+{
     SOCKADDR_IN Address;
     NTSTATUS Status;
 
-    NewListener = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*NewListener), TAG_HTTP);
+    Status = HttpCreateSocket(AF_INET, SOCK_STREAM, IPPROTO_TCP,
+                              WSK_FLAG_LISTEN_SOCKET,
+                              (PVOID)(ULONG_PTR)Listener->CallbackId,
+                              &g_HttpListenDispatch, &Entry->Socket);
+    if (!NT_SUCCESS(Status))
+    {
+        Entry->Socket = NULL;
+        return Status;
+    }
+
+    RtlZeroMemory(&Address, sizeof(Address));
+    Address.sin_family = AF_INET;
+    Address.sin_port = RtlUshortByteSwap(Listener->Port);
+    Address.sin_addr = LocalAddress;
+    Status = HttpBindSocket(Entry->Socket, (PSOCKADDR)&Address);
+    if (!NT_SUCCESS(Status))
+    {
+        HttpCloseSocket(Entry->Socket, Entry->CloseIrp);
+        Entry->Socket = NULL;
+    }
+    return Status;
+}
+
+static NTSTATUS HttpCreateListener(USHORT Port, const IN_ADDR *Addresses, ULONG Count, PHTTP_LISTENER *Listener)
+{
+    PHTTP_LISTENER NewListener;
+    NTSTATUS Status = STATUS_INVALID_ADDRESS;
+    ULONG i;
+
+    NewListener = ExAllocatePoolZero(NonPagedPoolNx, FIELD_OFFSET(HTTP_LISTENER, Sockets) +
+                                     Count * sizeof(HTTP_LISTENER_SOCKET), TAG_HTTP);
     if (!NewListener)
         return STATUS_INSUFFICIENT_RESOURCES;
-
-    NewListener->CloseIrp = IoAllocateIrp(1, FALSE);
-    if (!NewListener->CloseIrp)
-    {
-        ExFreePoolWithTag(NewListener, TAG_HTTP);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
 
     InitializeListHead(&NewListener->PendingConnections);
     KeInitializeSpinLock(&NewListener->PendingConnectionLock);
     NewListener->RefCount = 1;
     NewListener->Port = Port;
+    NewListener->SlotCount = Count;
     NewListener->CallbackId = (ULONG)InterlockedIncrement(&g_ListenerCallbackId);
     if (!NewListener->CallbackId)
         NewListener->CallbackId = (ULONG)InterlockedIncrement(&g_ListenerCallbackId);
 
-    Status = HttpCreateSocket(AF_INET, SOCK_STREAM, IPPROTO_TCP,
-                              WSK_FLAG_LISTEN_SOCKET,
-                              (PVOID)(ULONG_PTR)NewListener->CallbackId,
-                              &g_HttpListenDispatch, &NewListener->Socket);
-    if (!NT_SUCCESS(Status))
-        goto failed;
+    for (i = 0; i < Count; ++i)
+    {
+        PHTTP_LISTENER_SOCKET Entry = &NewListener->Sockets[NewListener->SocketCount];
 
-    RtlZeroMemory(&Address, sizeof(Address));
-    Address.sin_family = AF_INET;
-    Address.sin_port = RtlUshortByteSwap(Port);
-    Address.sin_addr.s_addr = INADDR_ANY;
-    Status = HttpBindSocket(NewListener->Socket, (PSOCKADDR)&Address);
-    if (!NT_SUCCESS(Status))
+        if (!Entry->CloseIrp)
+            Entry->CloseIrp = IoAllocateIrp(1, FALSE);
+        if (!Entry->CloseIrp)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto failed;
+        }
+        Status = HttpOpenListenerSocket(NewListener, Entry, Addresses[i]);
+        /* The list can name an address that this machine does not have at the moment */
+        if (Status == STATUS_INVALID_ADDRESS)
+        {
+            DPRINT1("The listen address %08lx is not on this machine\n", RtlUlongByteSwap(Addresses[i].s_addr));
+            continue;
+        }
+        if (!NT_SUCCESS(Status))
+            goto failed;
+        ++NewListener->SocketCount;
+    }
+    if (!NewListener->SocketCount)
         goto failed;
 
     {
@@ -473,9 +616,12 @@ static NTSTATUS HttpCreateListener(USHORT Port, PHTTP_LISTENER *Listener)
         KeReleaseSpinLock(&g_ListenerCallbackLock, Irql);
     }
 
-    Status = HttpEnableAccepts(NewListener->Socket);
-    if (!NT_SUCCESS(Status))
-        goto failed;
+    for (i = 0; i < NewListener->SocketCount; ++i)
+    {
+        Status = HttpEnableAccepts(NewListener->Sockets[i].Socket);
+        if (!NT_SUCCESS(Status))
+            goto failed;
+    }
 
     *Listener = NewListener;
     return STATUS_SUCCESS;
@@ -839,6 +985,7 @@ static NTSTATUS complete_irp(PHTTP_CONNECTION conn, PIRP irp)
     if (!conn->RequestId)
         conn->RequestId = InterlockedIncrement64((LONG64 *)&g_RequestIdCounter);
 
+    conn->Receiver = IoGetCurrentIrpStackLocation(irp)->FileObject;
     if (params.bits == 32)
         return complete_irp_32(conn, irp);
     else
@@ -957,7 +1104,11 @@ static VOID HttpListenerDereference(PHTTP_LISTENER Listener)
 {
     if (InterlockedDecrement(&Listener->RefCount) == 0)
     {
-        IoFreeIrp(Listener->CloseIrp);
+        for (ULONG i = 0; i < Listener->SlotCount; ++i)
+        {
+            if (Listener->Sockets[i].CloseIrp)
+                IoFreeIrp(Listener->Sockets[i].CloseIrp);
+        }
         ExFreePoolWithTag(Listener, TAG_HTTP);
     }
 }
@@ -1031,10 +1182,13 @@ static VOID HttpCloseListener(PHTTP_LISTENER Listener)
     }
     KeReleaseSpinLock(&Listener->PendingConnectionLock, Irql);
 
-    Status = HttpCloseSocket(Listener->Socket, Listener->CloseIrp);
-    if (!NT_SUCCESS(Status))
-        DPRINT1("HttpCloseListener failed with %lx\n", Status);
-    Listener->Socket = NULL;
+    for (ULONG i = 0; i < Listener->SocketCount; ++i)
+    {
+        Status = HttpCloseSocket(Listener->Sockets[i].Socket, Listener->Sockets[i].CloseIrp);
+        if (!NT_SUCCESS(Status))
+            DPRINT1("HttpCloseListener failed with %lx\n", Status);
+        Listener->Sockets[i].Socket = NULL;
+    }
 
     while (!IsListEmpty(&ConnectionCloseList))
     {
@@ -1100,6 +1254,13 @@ static BOOLEAN HttpUrlMatchesConnection(
            !_strnicmp(Connection->Host, Url->Host, HostLength);
 }
 
+/* The kind of host decides first, then the longer path */
+static BOOLEAN HttpUrlIsBetter(PHTTP_URL_ENTRY Url, PHTTP_URL_ENTRY Best)
+{
+    return !Best || Url->Category < Best->Category ||
+           (Url->Category == Best->Category && Url->PathLength > Best->PathLength);
+}
+
 static ULONG HttpQueuedRequestCount(PHTTP_REQUEST_QUEUE Queue)
 {
     PLIST_ENTRY Entry;
@@ -1120,7 +1281,7 @@ static BOOLEAN HttpQueueConnection(PHTTP_CONNECTION Connection)
     PHTTP_URL_ENTRY BestUrl = NULL;
     PHTTP_REQUEST_QUEUE BestQueue = NULL;
     PHTTP_REQUEST_QUEUE Queue;
-    PIRP PendingIrp = NULL;
+    PIRP PendingIrp = NULL, DemandIrp;
     UCHAR Reason = HttpUnavailableNone;
     NTSTATUS Status;
 
@@ -1148,9 +1309,7 @@ static BOOLEAN HttpQueueConnection(PHTTP_CONNECTION Connection)
                 continue;
             if (!HttpUrlMatchesConnection(Url, Connection))
                 continue;
-            if (!BestUrl || Url->Category < BestUrl->Category ||
-                (Url->Category == BestUrl->Category &&
-                 Url->PathLength > BestUrl->PathLength))
+            if (HttpUrlIsBetter(Url, BestUrl))
             {
                 BestUrl = Url;
                 BestQueue = Queue;
@@ -1222,6 +1381,7 @@ static BOOLEAN HttpQueueConnection(PHTTP_CONNECTION Connection)
             HttpConnectionDereference(Connection);
     }
 
+    DemandIrp = IoCsqRemoveNextIrp(&BestQueue->BodyCsq, BestQueue);
     PendingIrp = IoCsqRemoveNextIrp(&BestQueue->Csq, NULL);
     if (PendingIrp)
     {
@@ -1234,6 +1394,12 @@ static BOOLEAN HttpQueueConnection(PHTTP_CONNECTION Connection)
     ExReleaseFastMutex(&BestQueue->Mutex);
     ExReleaseFastMutex(&g_HttpGlobalLock);
 
+    if (DemandIrp)
+    {
+        DemandIrp->IoStatus.Status = STATUS_SUCCESS;
+        DemandIrp->IoStatus.Information = 0;
+        IoCompleteRequest(DemandIrp, IO_NO_INCREMENT);
+    }
     if (PendingIrp)
         IoCompleteRequest(PendingIrp, IO_NO_INCREMENT);
     return TRUE;
@@ -1400,6 +1566,7 @@ static VOID HttpResetRequest(PHTTP_CONNECTION Connection)
     Connection->RequestId = InterlockedIncrement64((LONG64 *)&g_RequestIdCounter);
     Connection->Context = 0;
     Connection->Queue = NULL;
+    Connection->Receiver = NULL;
     Connection->ResponseStarted = FALSE;
     Connection->KeepAlive = FALSE;
     Connection->CloseAfterResponse = FALSE;
@@ -1799,6 +1966,225 @@ static VOID NTAPI HttpConnectionWorker(PDEVICE_OBJECT DeviceObject, PVOID Contex
     HttpConnectionDereference(Connection);
 }
 
+static BOOLEAN HttpUrlIsBelow(const char *Url, size_t UrlLength, const char *Prefix, size_t PrefixLength)
+{
+    if (UrlLength < PrefixLength || _strnicmp(Url, Prefix, PrefixLength))
+        return FALSE;
+    return UrlLength == PrefixLength || Prefix[PrefixLength - 1] == '/' || Url[PrefixLength] == '/';
+}
+
+static BOOLEAN HttpQueueOwnsUrl(PHTTP_REQUEST_QUEUE Queue, const char *Url, size_t UrlLength)
+{
+    PLIST_ENTRY Entry;
+    BOOLEAN Found = FALSE;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    for (Entry = Queue->UrlList.Flink; Entry != &Queue->UrlList && !Found; Entry = Entry->Flink)
+    {
+        PHTTP_URL_ENTRY UrlEntry = CONTAINING_RECORD(Entry, HTTP_URL_ENTRY, Entry);
+
+        Found = HttpUrlIsBelow(Url, UrlLength, UrlEntry->Url, UrlEntry->UrlLength);
+    }
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    return Found;
+}
+
+static VOID HttpRemoveFragment(PHTTP_FRAGMENT Fragment)
+{
+    RemoveEntryList(&Fragment->Entry);
+    InterlockedExchangeAdd64(&g_FragmentBytes, -(LONG64)Fragment->Size);
+    ExFreePoolWithTag(Fragment, TAG_HTTP);
+}
+
+static PHTTP_FRAGMENT HttpFindFragment(PHTTP_REQUEST_QUEUE Queue, const char *Name, size_t NameLength)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = Queue->FragmentList.Flink; Entry != &Queue->FragmentList; Entry = Entry->Flink)
+    {
+        PHTTP_FRAGMENT Fragment = CONTAINING_RECORD(Entry, HTTP_FRAGMENT, Entry);
+
+        if (Fragment->NameLength != NameLength || _strnicmp(Fragment->Name, Name, NameLength))
+            continue;
+        if (Fragment->ExpirationTime > KeQueryInterruptTime())
+            return Fragment;
+        HttpRemoveFragment(Fragment);
+        return NULL;
+    }
+    return NULL;
+}
+
+static VOID HttpPurgeFragments(PHTTP_REQUEST_QUEUE Queue, ULONGLONG Now)
+{
+    PLIST_ENTRY Entry;
+
+    ExAcquireFastMutex(&Queue->FragmentMutex);
+    for (Entry = Queue->FragmentList.Flink; Entry != &Queue->FragmentList; )
+    {
+        PHTTP_FRAGMENT Fragment = CONTAINING_RECORD(Entry, HTTP_FRAGMENT, Entry);
+
+        Entry = Entry->Flink;
+        if (Fragment->ExpirationTime <= Now)
+            HttpRemoveFragment(Fragment);
+    }
+    ExReleaseFastMutex(&Queue->FragmentMutex);
+}
+
+static NTSTATUS HttpGetFragmentName(PIRP Irp, ULONG NameOffset, const char **Name, size_t *NameLength)
+{
+    ULONG InputLength = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.InputBufferLength;
+    const char *End;
+
+    /* The I/O manager makes no buffer for a direct request when a length comes with a NULL address */
+    if (!Irp->AssociatedIrp.SystemBuffer || InputLength <= NameOffset)
+        return STATUS_INVALID_PARAMETER;
+    *Name = (const char *)Irp->AssociatedIrp.SystemBuffer + NameOffset;
+    End = memchr(*Name, '\0', InputLength - NameOffset);
+    if (!End || End == *Name)
+        return STATUS_INVALID_PARAMETER;
+    *NameLength = End - *Name;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS HttpAddFragment(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
+{
+    const struct http_add_fragment_params *Params = Irp->AssociatedIrp.SystemBuffer;
+    ULONG DataLength = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength;
+    PHTTP_FRAGMENT Fragment, Old;
+    PVOID Data = NULL;
+    const char *Name;
+    size_t NameLength;
+    SIZE_T Size;
+    NTSTATUS Status;
+
+    Irp->IoStatus.Information = 0;
+    Status = HttpGetFragmentName(Irp, FIELD_OFFSET(struct http_add_fragment_params, name), &Name, &NameLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if ((Params->policy != HttpCachePolicyUserInvalidates && Params->policy != HttpCachePolicyTimeToLive) ||
+        !HttpQueueOwnsUrl(Queue, Name, NameLength))
+        return STATUS_INVALID_PARAMETER;
+    if (DataLength > HTTP_MAX_FRAGMENT_BYTES)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    if (DataLength)
+    {
+        if (!Irp->MdlAddress)
+            return STATUS_INVALID_PARAMETER;
+        Data = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority | MdlMappingNoExecute);
+        if (!Data)
+            return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Size = FIELD_OFFSET(HTTP_FRAGMENT, Name) + NameLength + 1 + DataLength;
+    if (InterlockedExchangeAdd64(&g_FragmentBytes, Size) + (LONG64)Size > HTTP_MAX_FRAGMENT_BYTES ||
+        !(Fragment = ExAllocatePoolWithTag(PagedPool, Size, TAG_HTTP)))
+    {
+        InterlockedExchangeAdd64(&g_FragmentBytes, -(LONG64)Size);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Fragment->Size = Size;
+    Fragment->NameLength = NameLength;
+    memcpy(Fragment->Name, Name, NameLength + 1);
+    Fragment->DataLength = DataLength;
+    Fragment->Data = Fragment->Name + NameLength + 1;
+    if (DataLength)
+        memcpy(Fragment->Data, Data, DataLength);
+    Fragment->ExpirationTime = MAXULONGLONG;
+    if (Params->policy == HttpCachePolicyTimeToLive)
+        Fragment->ExpirationTime = KeQueryInterruptTime() + Params->seconds * 10000000ULL;
+
+    ExAcquireFastMutex(&Queue->FragmentMutex);
+    Old = HttpFindFragment(Queue, Name, NameLength);
+    if (Old)
+        HttpRemoveFragment(Old);
+    InsertTailList(&Queue->FragmentList, &Fragment->Entry);
+    ExReleaseFastMutex(&Queue->FragmentMutex);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS HttpReadFragment(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
+{
+    const struct http_read_fragment_params *Params = Irp->AssociatedIrp.SystemBuffer;
+    ULONG OutputLength = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength;
+    PHTTP_FRAGMENT Fragment;
+    PVOID Buffer = NULL;
+    const char *Name;
+    size_t NameLength;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Irp->IoStatus.Information = 0;
+    Status = HttpGetFragmentName(Irp, FIELD_OFFSET(struct http_read_fragment_params, name), &Name, &NameLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (OutputLength)
+    {
+        if (!Irp->MdlAddress)
+            return STATUS_INVALID_PARAMETER;
+        Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority | MdlMappingNoExecute);
+        if (!Buffer)
+            return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    ExAcquireFastMutex(&Queue->FragmentMutex);
+    Fragment = HttpFindFragment(Queue, Name, NameLength);
+    if (!Fragment)
+    {
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    else if (Params->offset > Fragment->DataLength ||
+             (Params->length != HTTP_BYTE_RANGE_TO_EOF &&
+              Params->length > Fragment->DataLength - Params->offset))
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    else
+    {
+        Length = Fragment->DataLength - (ULONG)Params->offset;
+        if (Params->length != HTTP_BYTE_RANGE_TO_EOF)
+            Length = (ULONG)Params->length;
+        /* This is the size the caller needs, also when its buffer is smaller. The request is METHOD_OUT_DIRECT,
+           so the I/O manager copies nothing and Information may exceed the buffer */
+        Irp->IoStatus.Information = Length;
+        if (Length > OutputLength)
+            Status = STATUS_BUFFER_OVERFLOW;
+        else if (Length)
+            memcpy(Buffer, Fragment->Data + Params->offset, Length);
+    }
+    ExReleaseFastMutex(&Queue->FragmentMutex);
+    return Status;
+}
+
+static NTSTATUS HttpFlushFragments(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
+{
+    const struct http_flush_fragments_params *Params = Irp->AssociatedIrp.SystemBuffer;
+    PLIST_ENTRY Entry;
+    const char *Name;
+    size_t NameLength;
+    NTSTATUS Status;
+
+    Irp->IoStatus.Information = 0;
+    Status = HttpGetFragmentName(Irp, FIELD_OFFSET(struct http_flush_fragments_params, name), &Name, &NameLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if ((Params->flags & ~HTTP_FLUSH_RESPONSE_FLAG_RECURSIVE) || !HttpQueueOwnsUrl(Queue, Name, NameLength))
+        return STATUS_INVALID_PARAMETER;
+
+    ExAcquireFastMutex(&Queue->FragmentMutex);
+    for (Entry = Queue->FragmentList.Flink; Entry != &Queue->FragmentList; )
+    {
+        PHTTP_FRAGMENT Fragment = CONTAINING_RECORD(Entry, HTTP_FRAGMENT, Entry);
+
+        Entry = Entry->Flink;
+        if (HttpUrlIsBelow(Fragment->Name, Fragment->NameLength, Name, NameLength) &&
+            ((Params->flags & HTTP_FLUSH_RESPONSE_FLAG_RECURSIVE) || Fragment->NameLength == NameLength))
+            HttpRemoveFragment(Fragment);
+    }
+    ExReleaseFastMutex(&Queue->FragmentMutex);
+    return STATUS_SUCCESS;
+}
+
 static BOOLEAN HttpQueryParameter(PCWSTR Name, PULONG Result)
 {
     UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)];
@@ -1889,6 +2275,8 @@ static VOID NTAPI HttpTimeoutWorker(PDEVICE_OBJECT DeviceObject, PVOID Context)
         HttpConnectionReference(Connection);
         InsertTailList(&ExpiredList, &Connection->TimeoutEntry);
     }
+    for (Entry = g_RequestQueuesList.Flink; Entry != &g_RequestQueuesList; Entry = Entry->Flink)
+        HttpPurgeFragments(CONTAINING_RECORD(Entry, HTTP_REQUEST_QUEUE, Entry), KeQueryInterruptTime());
     ExReleaseFastMutex(&g_HttpGlobalLock);
 
     while (!IsListEmpty(&ExpiredList))
@@ -2046,7 +2434,9 @@ static NTSTATUS HttpIoctlAddUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     PLIST_ENTRY QueueEntry, UrlEntry;
     PHTTP_URL_ENTRY NewEntry;
     PHTTP_LISTENER Listener;
-    NTSTATUS Status;
+    PIN_ADDR Addresses = NULL;
+    ULONG AddressCount = 0;
+    NTSTATUS Status, ListStatus;
 
     if (InputLen < FIELD_OFFSET(struct http_add_url_params, url) + 1)
         return STATUS_INVALID_PARAMETER;
@@ -2092,15 +2482,17 @@ static NTSTATUS HttpIoctlAddUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     NewEntry->Category = Category;
     NewEntry->Port = Port;
 
+    /* The registry cannot be read at the IRQL of the mutex. Only a new listener needs the list. */
+    ListStatus = HttpReadListenList(&Addresses, &AddressCount);
+
     ExAcquireFastMutex(&g_HttpGlobalLock);
 
     ExAcquireFastMutex(&Queue->Mutex);
     if (Queue->State & HTTP_QUEUE_STATE_CLOSING)
     {
         ExReleaseFastMutex(&Queue->Mutex);
-        ExReleaseFastMutex(&g_HttpGlobalLock);
-        ExFreePoolWithTag(NewEntry, TAG_HTTP);
-        return STATUS_FILE_CLOSED;
+        Status = STATUS_FILE_CLOSED;
+        goto failed;
     }
     ExReleaseFastMutex(&Queue->Mutex);
 
@@ -2116,9 +2508,8 @@ static NTSTATUS HttpIoctlAddUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
                 strlen(Existing->Path) == PathLen &&
                 !_strnicmp(Existing->Path, Path, PathLen))
             {
-                ExReleaseFastMutex(&g_HttpGlobalLock);
-                ExFreePoolWithTag(NewEntry, TAG_HTTP);
-                return STATUS_OBJECT_NAME_COLLISION;
+                Status = STATUS_OBJECT_NAME_COLLISION;
+                goto failed;
             }
         }
     }
@@ -2126,13 +2517,11 @@ static NTSTATUS HttpIoctlAddUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     Listener = HttpFindListener(Port);
     if (!Listener)
     {
-        Status = HttpCreateListener(Port, &Listener);
+        Status = ListStatus;
+        if (NT_SUCCESS(Status))
+            Status = HttpCreateListener(Port, Addresses, AddressCount, &Listener);
         if (!NT_SUCCESS(Status))
-        {
-            ExReleaseFastMutex(&g_HttpGlobalLock);
-            ExFreePoolWithTag(NewEntry, TAG_HTTP);
-            return Status;
-        }
+            goto failed;
         InsertTailList(&g_ListenersList, &Listener->Entry);
     }
 
@@ -2140,9 +2529,16 @@ static NTSTATUS HttpIoctlAddUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     NewEntry->BoundAddress = BoundAddress;
     ++Listener->UrlCount;
     InsertTailList(&Queue->UrlList, &NewEntry->Entry);
+    NewEntry = NULL;
+    Status = STATUS_SUCCESS;
 
+failed:
     ExReleaseFastMutex(&g_HttpGlobalLock);
-    return STATUS_SUCCESS;
+    if (NewEntry)
+        ExFreePoolWithTag(NewEntry, TAG_HTTP);
+    if (Addresses)
+        ExFreePoolWithTag(Addresses, TAG_HTTP);
+    return Status;
 }
 
 static NTSTATUS HttpIoctlRemoveUrl(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
@@ -2228,11 +2624,16 @@ static PIRP NTAPI HttpCsqPeekNextIrp(
     PHTTP_REQUEST_QUEUE Queue = CONTAINING_RECORD(Csq, HTTP_REQUEST_QUEUE, Csq);
     PLIST_ENTRY Entry;
 
-    UNREFERENCED_PARAMETER(PeekContext);
-    Entry = Irp ? Irp->Tail.Overlay.ListEntry.Flink : Queue->PendingIrpQueue.Flink;
-    if (Entry == &Queue->PendingIrpQueue)
-        return NULL;
-    return CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+    for (Entry = Irp ? Irp->Tail.Overlay.ListEntry.Flink : Queue->PendingIrpQueue.Flink;
+         Entry != &Queue->PendingIrpQueue;
+         Entry = Entry->Flink)
+    {
+        PIRP Next = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        if (!PeekContext || IoGetCurrentIrpStackLocation(Next)->FileObject == PeekContext)
+            return Next;
+    }
+
+    return NULL;
 }
 
 static VOID NTAPI HttpCsqAcquireLock(
@@ -2290,7 +2691,8 @@ static PIRP NTAPI HttpBodyCsqPeekNextIrp(
          Entry = Entry->Flink)
     {
         PIRP Next = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
-        if (!PeekContext || Next->Tail.Overlay.DriverContext[0] == PeekContext)
+        if (!PeekContext || Next->Tail.Overlay.DriverContext[0] == PeekContext ||
+            IoGetCurrentIrpStackLocation(Next)->FileObject == PeekContext)
             return Next;
     }
 
@@ -2339,7 +2741,7 @@ static PIRP NTAPI HttpDisconnectCsqPeekNextIrp(
         PIRP Next = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
         if (!Peek ||
             Next->Tail.Overlay.DriverContext[0] == Peek->Connection ||
-            Next->Tail.Overlay.DriverContext[1] == Peek->Queue)
+            IoGetCurrentIrpStackLocation(Next)->FileObject == Peek->FileObject)
             return Next;
     }
 
@@ -2395,11 +2797,15 @@ static NTSTATUS HttpReceiveRequest(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     PHTTP_CONNECTION Conn;
     NTSTATUS Status;
 
-    if (InputLen < sizeof(struct http_receive_request_params))
+    /* The I/O manager makes neither buffer when a length comes with a NULL address */
+    if (!Params || InputLen < sizeof(struct http_receive_request_params))
         return STATUS_INVALID_PARAMETER;
+    if (!Irp->MdlAddress ||
+        Stack->Parameters.DeviceIoControl.OutputBufferLength < FIELD_OFFSET(struct http_request_64, UrlContext))
+        return STATUS_BUFFER_TOO_SMALL;
 
     ExAcquireFastMutex(&Queue->Mutex);
-    Status = (Queue->State & HTTP_QUEUE_STATE_SHUTDOWN) ? STATUS_INVALID_HANDLE : STATUS_SUCCESS;
+    Status = HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_SHUTDOWN) ? STATUS_INVALID_HANDLE : STATUS_SUCCESS;
     ExReleaseFastMutex(&Queue->Mutex);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -2434,9 +2840,10 @@ static NTSTATUS HttpReceiveRequest(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     }
 
     ExAcquireFastMutex(&Queue->Mutex);
-    if (Queue->State & (HTTP_QUEUE_STATE_CLOSING | HTTP_QUEUE_STATE_SHUTDOWN))
+    if (HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CLOSING | HTTP_HANDLE_SHUTDOWN))
     {
-        Status = (Queue->State & HTTP_QUEUE_STATE_CLOSING) ? STATUS_FILE_CLOSED : STATUS_INVALID_HANDLE;
+        Status = HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CLOSING) ? STATUS_FILE_CLOSED
+                                                                            : STATUS_INVALID_HANDLE;
         ExReleaseFastMutex(&Queue->Mutex);
         ExReleaseFastMutex(&g_HttpGlobalLock);
         return Status;
@@ -2502,15 +2909,16 @@ static NTSTATUS HttpSendResponse(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     LIST_ENTRY CompleteList;
     PHTTP_CONNECTION Conn;
     BOOLEAN Finished = FALSE, Removed = FALSE, Close = FALSE, Restart = FALSE, Drain = FALSE, Linger = FALSE;
-    ULONG Sent = (ULONG)Response->len;
+    ULONG Sent;
     NTSTATUS Status;
 
-    if (InputLen < ResponseHeaderSize ||
+    if (!Response || InputLen < ResponseHeaderSize ||
         Response->len < 0 ||
         (ULONG)Response->len > InputLen - ResponseHeaderSize ||
         (Response->response_flags &
          ~(HTTP_SEND_RESPONSE_FLAG_MORE_DATA | HTTP_SEND_RESPONSE_FLAG_DISCONNECT)))
         return STATUS_INVALID_PARAMETER;
+    Sent = (ULONG)Response->len;
 
     InitializeListHead(&CompleteList);
     ExAcquireFastMutex(&g_HttpGlobalLock);
@@ -2679,7 +3087,7 @@ static NTSTATUS HttpReceiveBody(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     }
 
     ExAcquireFastMutex(&Queue->Mutex);
-    if (Queue->State & HTTP_QUEUE_STATE_CLOSING)
+    if (HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CLOSING))
     {
         ExReleaseFastMutex(&Queue->Mutex);
         ExReleaseFastMutex(&g_HttpGlobalLock);
@@ -2717,6 +3125,8 @@ static NTSTATUS HttpSetQueueProperty(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
         return STATUS_INVALID_PARAMETER;
     if (!Queue->Version2)
         return STATUS_NOT_SUPPORTED;
+    if (!HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CREATOR))
+        return STATUS_ACCESS_DENIED;
 
     ExAcquireFastMutex(&Queue->Mutex);
     switch (Params->property)
@@ -2786,15 +3196,15 @@ static NTSTATUS HttpQueryQueueProperty(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
 
 C_ASSERT(FIELD_OFFSET(struct http_version_ea, name) == FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName));
 
-static NTSTATUS HttpShutdownQueue(PHTTP_REQUEST_QUEUE Queue)
+static NTSTATUS HttpShutdownQueue(PHTTP_REQUEST_QUEUE Queue, PFILE_OBJECT FileObject)
 {
     LIST_ENTRY CancelList;
     PIRP Irp;
 
     InitializeListHead(&CancelList);
     ExAcquireFastMutex(&Queue->Mutex);
-    Queue->State |= HTTP_QUEUE_STATE_SHUTDOWN;
-    while ((Irp = IoCsqRemoveNextIrp(&Queue->Csq, NULL)) != NULL)
+    HttpSetHandleFlag(FileObject, HTTP_HANDLE_SHUTDOWN);
+    while ((Irp = IoCsqRemoveNextIrp(&Queue->Csq, FileObject)) != NULL)
     {
         Irp->IoStatus.Status = STATUS_CANCELLED;
         Irp->IoStatus.Information = 0;
@@ -2804,6 +3214,141 @@ static NTSTATUS HttpShutdownQueue(PHTTP_REQUEST_QUEUE Queue)
 
     HttpCompleteIrpList(&CancelList);
     return STATUS_SUCCESS;
+}
+
+/* A request for the URL would reach the entry. A wildcard in the URL names only an entry with the same wildcard. */
+static BOOLEAN HttpUrlEntryCovers(
+    PHTTP_URL_ENTRY Entry,
+    HTTP_URL_CATEGORY Category,
+    USHORT Port,
+    const char *Host,
+    size_t HostLength,
+    const char *Path,
+    size_t PathLength,
+    IN_ADDR Address)
+{
+    if (Entry->Port != Port || !HttpUrlIsBelow(Path, PathLength, Entry->Path, Entry->PathLength))
+        return FALSE;
+    if (Category == HttpUrlCategoryStrongWildcard || Category == HttpUrlCategoryWeakWildcard)
+        return Entry->Category == Category;
+    if (Entry->Category == HttpUrlCategoryStrongWildcard || Entry->Category == HttpUrlCategoryWeakWildcard)
+        return TRUE;
+    if (Entry->Category != Category)
+        return FALSE;
+    if (Category == HttpUrlCategoryIPBound)
+        return Entry->BoundAddress.s_addr == Address.s_addr;
+    return strlen(Entry->Host) == HostLength && !_strnicmp(Entry->Host, Host, HostLength);
+}
+
+static NTSTATUS HttpFindUrlGroup(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    PHTTP_URL_ENTRY Best = NULL;
+    HTTP_URL_GROUP_ID Group = HTTP_NULL_ID;
+    PLIST_ENTRY Entry;
+    const char *Url, *Host, *Path;
+    size_t UrlLength, HostLength, PathLength, Length;
+    HTTP_URL_CATEGORY Category;
+    IN_ADDR Address;
+    USHORT Port;
+    NTSTATUS Status;
+
+    Irp->IoStatus.Information = 0;
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(Group))
+        return STATUS_INVALID_PARAMETER;
+    Status = HttpGetFragmentName(Irp, 0, &Url, &UrlLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* The query does not decide where a request goes */
+    for (Length = 0; Length < UrlLength && Url[Length] != '?'; Length++) ;
+    if (!ParseUrlPrefix(Url, Length, &Category, &Port, &Host, &HostLength, &Path, &PathLength, &Address))
+        return STATUS_INVALID_PARAMETER;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    for (Entry = Queue->UrlList.Flink; Entry != &Queue->UrlList; Entry = Entry->Flink)
+    {
+        PHTTP_URL_ENTRY UrlEntry = CONTAINING_RECORD(Entry, HTTP_URL_ENTRY, Entry);
+
+        if (HttpUrlEntryCovers(UrlEntry, Category, Port, Host, HostLength, Path, PathLength, Address) &&
+            HttpUrlIsBetter(UrlEntry, Best))
+            Best = UrlEntry;
+    }
+    if (Best)
+        Group = Best->Group;
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    if (!Group)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    *(HTTP_URL_GROUP_ID *)Irp->AssociatedIrp.SystemBuffer = Group;
+    Irp->IoStatus.Information = sizeof(Group);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS HttpCheckId(PHTTP_REQUEST_QUEUE Queue, PIRP Irp, BOOLEAN Request)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS Status = STATUS_CONNECTION_INVALID;
+    HTTP_OPAQUE_ID Id;
+    PLIST_ENTRY Entry;
+
+    Irp->IoStatus.Information = 0;
+    if (Stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(Id))
+        return STATUS_INVALID_PARAMETER;
+    Id = *(HTTP_OPAQUE_ID *)Irp->AssociatedIrp.SystemBuffer;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    for (Entry = g_ConnectionsList.Flink; Entry != &g_ConnectionsList; Entry = Entry->Flink)
+    {
+        PHTTP_CONNECTION Conn = CONTAINING_RECORD(Entry, HTTP_CONNECTION, Entry);
+
+        if (Conn->Queue == Queue && Id == (Request ? Conn->RequestId : Conn->ConnectionId))
+        {
+            Status = STATUS_SUCCESS;
+            break;
+        }
+    }
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    return Status;
+}
+
+static NTSTATUS HttpWaitDemandStart(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
+{
+    PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation(Irp)->FileObject;
+    NTSTATUS Status = STATUS_PENDING;
+    BOOLEAN Registered;
+    KIRQL Irql;
+
+    Irp->IoStatus.Information = 0;
+    if (!HttpTestHandleFlag(FileObject, HTTP_HANDLE_CONTROLLER))
+        return STATUS_INVALID_ID_AUTHORITY;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    ExAcquireFastMutex(&Queue->Mutex);
+    KeAcquireSpinLock(&Queue->PendingBodyIrpLock, &Irql);
+    Registered = HttpBodyCsqPeekNextIrp(&Queue->BodyCsq, NULL, Queue) != NULL;
+    KeReleaseSpinLock(&Queue->PendingBodyIrpLock, Irql);
+
+    if (HttpTestHandleFlag(FileObject, HTTP_HANDLE_CLOSING | HTTP_HANDLE_SHUTDOWN))
+    {
+        Status = STATUS_INVALID_HANDLE;
+    }
+    else if (Registered)
+    {
+        Status = STATUS_OBJECT_NAME_COLLISION;
+    }
+    else if (HttpQueuedRequestCount(Queue))
+    {
+        Status = STATUS_SUCCESS;
+    }
+    else
+    {
+        Irp->Tail.Overlay.DriverContext[0] = Queue;
+        IoCsqInsertIrp(&Queue->BodyCsq, Irp, NULL);
+    }
+    ExReleaseFastMutex(&Queue->Mutex);
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    return Status;
 }
 
 static NTSTATUS HttpCancelRequest(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
@@ -2864,10 +3409,9 @@ static NTSTATUS HttpWaitDisconnect(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
 
         ExAcquireFastMutex(&Queue->Mutex);
         ExAcquireFastMutex(&Conn->SocketMutex);
-        if (Conn->Socket && !(Queue->State & HTTP_QUEUE_STATE_CLOSING))
+        if (Conn->Socket && !HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CLOSING))
         {
             Irp->Tail.Overlay.DriverContext[0] = Conn;
-            Irp->Tail.Overlay.DriverContext[1] = Queue;
             IoCsqInsertIrp(&g_DisconnectCsq, Irp, NULL);
             Status = STATUS_PENDING;
         }
@@ -2879,22 +3423,170 @@ static NTSTATUS HttpWaitDisconnect(PHTTP_REQUEST_QUEUE Queue, PIRP Irp)
     return Status;
 }
 
-static BOOLEAN HttpCreateIsVersion2(PIRP Irp)
+static VOID HttpGetCreateValue(PIRP Irp, struct http_version_ea_value *Value)
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
     PFILE_FULL_EA_INFORMATION Ea = Irp->AssociatedIrp.SystemBuffer;
     ULONG Length = Stack->Parameters.Create.EaLength;
-    HTTPAPI_VERSION Version;
 
+    RtlZeroMemory(Value, sizeof(*Value));
     if (!Ea || Length < FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) ||
         Ea->EaNameLength != sizeof(HTTP_VERSION_EA_NAME) - 1 ||
-        Ea->EaValueLength != sizeof(Version) ||
+        Ea->EaValueLength != sizeof(*Value) ||
         Length < FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + Ea->EaNameLength + 1 + Ea->EaValueLength ||
         memcmp(Ea->EaName, HTTP_VERSION_EA_NAME, Ea->EaNameLength))
-        return FALSE;
+        return;
 
-    memcpy(&Version, Ea->EaName + Ea->EaNameLength + 1, sizeof(Version));
-    return Version.HttpApiMajorVersion >= 2;
+    memcpy(Value, Ea->EaName + Ea->EaNameLength + 1, sizeof(*Value));
+}
+
+static VOID HttpDereferenceQueue(PHTTP_REQUEST_QUEUE Queue)
+{
+    ULONG RefCount;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    RefCount = --Queue->RefCount;
+    if (!RefCount)
+        RemoveEntryList(&Queue->Entry);
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    if (RefCount)
+        return;
+
+    HttpPurgeFragments(Queue, MAXULONGLONG);
+    if (Queue->SecurityDescriptor)
+        SeDeassignSecurity(&Queue->SecurityDescriptor);
+    ExFreePoolWithTag(Queue, TAG_HTTP);
+}
+
+static PHTTP_REQUEST_QUEUE HttpFindNamedQueue(PCUNICODE_STRING Name)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = g_RequestQueuesList.Flink; Entry != &g_RequestQueuesList; Entry = Entry->Flink)
+    {
+        PHTTP_REQUEST_QUEUE Queue = CONTAINING_RECORD(Entry, HTTP_REQUEST_QUEUE, Entry);
+
+        if (Queue->Name.Length && !(Queue->State & HTTP_QUEUE_STATE_CLOSING) &&
+            RtlEqualUnicodeString(&Queue->Name, Name, TRUE))
+            return Queue;
+    }
+    return NULL;
+}
+
+static BOOLEAN HttpCheckQueueAccess(PHTTP_REQUEST_QUEUE Queue, PIRP Irp, PNTSTATUS Status)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    PACCESS_STATE AccessState = Stack->Parameters.Create.SecurityContext->AccessState;
+    ACCESS_MASK Granted;
+
+    return SeAccessCheck(Queue->SecurityDescriptor,
+                         &AccessState->SubjectSecurityContext,
+                         FALSE,
+                         FILE_GENERIC_READ,
+                         0,
+                         NULL,
+                         IoGetFileObjectGenericMapping(),
+                         Irp->RequestorMode,
+                         &Granted,
+                         Status);
+}
+
+static NTSTATUS HttpOpenRequestQueue(PFILE_OBJECT FileObject, PCUNICODE_STRING Name, PIRP Irp)
+{
+    PHTTP_REQUEST_QUEUE Queue;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    Queue = HttpFindNamedQueue(Name);
+    if (Queue)
+        ++Queue->RefCount;
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    if (!Queue)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    HttpCheckQueueAccess(Queue, Irp, &Status);
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    ExAcquireFastMutex(&Queue->Mutex);
+    if (NT_SUCCESS(Status) && (Queue->State & HTTP_QUEUE_STATE_CLOSING))
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    if (NT_SUCCESS(Status))
+    {
+        ++Queue->RefCount;
+        ++Queue->HandleCount;
+        FileObject->FsContext = Queue;
+        FileObject->FsContext2 = NULL;
+    }
+    ExReleaseFastMutex(&Queue->Mutex);
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+
+    HttpDereferenceQueue(Queue);
+    return Status;
+}
+
+static NTSTATUS HttpCreateRequestQueue(PFILE_OBJECT FileObject, PCUNICODE_STRING Name, BOOLEAN Version2,
+                                       ULONG Flags, PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    PACCESS_STATE AccessState = Stack->Parameters.Create.SecurityContext->AccessState;
+    PHTTP_REQUEST_QUEUE Queue;
+    NTSTATUS Status;
+
+    Queue = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Queue) + Name->Length, TAG_HTTP);
+    if (!Queue)
+        return STATUS_NO_MEMORY;
+
+    InitializeListHead(&Queue->UrlList);
+    InitializeListHead(&Queue->PendingIrpQueue);
+    InitializeListHead(&Queue->PendingBodyIrpQueue);
+    InitializeListHead(&Queue->FragmentList);
+    ExInitializeFastMutex(&Queue->Mutex);
+    ExInitializeFastMutex(&Queue->FragmentMutex);
+    Status = HttpInitializeRequestQueue(Queue);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Queue, TAG_HTTP);
+        return Status;
+    }
+    Queue->MaxQueueLength = 1000;
+    Queue->EnabledState = HttpEnabledStateActive;
+    Queue->Verbosity = Http503ResponseVerbosityBasic;
+    Queue->Version2 = Version2;
+    Queue->HandleCount = 1;
+    Queue->RefCount = 1;
+
+    if (Name->Length)
+    {
+        Queue->Name.Buffer = (PWCH)(Queue + 1);
+        Queue->Name.Length = Queue->Name.MaximumLength = Name->Length;
+        memcpy(Queue->Name.Buffer, Name->Buffer, Name->Length);
+        Status = SeAssignSecurity(NULL,
+                                  AccessState->SecurityDescriptor,
+                                  &Queue->SecurityDescriptor,
+                                  FALSE,
+                                  &AccessState->SubjectSecurityContext,
+                                  IoGetFileObjectGenericMapping(),
+                                  PagedPool);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(Queue, TAG_HTTP);
+            return Status;
+        }
+    }
+
+    ExAcquireFastMutex(&g_HttpGlobalLock);
+    if (Name->Length && HttpFindNamedQueue(Name))
+    {
+        ExReleaseFastMutex(&g_HttpGlobalLock);
+        SeDeassignSecurity(&Queue->SecurityDescriptor);
+        ExFreePoolWithTag(Queue, TAG_HTTP);
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+    InsertTailList(&g_RequestQueuesList, &Queue->Entry);
+    FileObject->FsContext = Queue;
+    FileObject->FsContext2 = (PVOID)(ULONG_PTR)Flags;
+    ExReleaseFastMutex(&g_HttpGlobalLock);
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS NTAPI HttpDispatchCreate(
@@ -2902,49 +3594,32 @@ static NTSTATUS NTAPI HttpDispatchCreate(
     _Inout_ PIRP Irp)
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
-    PHTTP_REQUEST_QUEUE Queue;
+    ULONG Disposition = Stack->Parameters.Create.Options >> 24;
+    struct http_version_ea_value Value;
+    UNICODE_STRING Name = Stack->FileObject->FileName;
+    ULONG Flags = HTTP_HANDLE_CREATOR;
+    NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
-    Queue = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Queue), TAG_HTTP);
-    if (!Queue)
+    HttpGetCreateValue(Irp, &Value);
+    if (Value.flags & HTTP_CREATE_REQUEST_QUEUE_FLAG_CONTROLLER)
+        Flags |= HTTP_HANDLE_CONTROLLER;
+    if (Name.Length && Name.Buffer[0] == L'\\')
     {
-        Irp->IoStatus.Status = STATUS_NO_MEMORY;
-        Irp->IoStatus.Information = 0;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return STATUS_NO_MEMORY;
+        ++Name.Buffer;
+        Name.Length -= sizeof(WCHAR);
     }
 
-    InitializeListHead(&Queue->UrlList);
-    InitializeListHead(&Queue->PendingIrpQueue);
-    InitializeListHead(&Queue->PendingBodyIrpQueue);
-    ExInitializeFastMutex(&Queue->Mutex);
-    {
-        NTSTATUS Status = HttpInitializeRequestQueue(Queue);
-        if (!NT_SUCCESS(Status))
-        {
-            ExFreePoolWithTag(Queue, TAG_HTTP);
-            Irp->IoStatus.Status = Status;
-            Irp->IoStatus.Information = 0;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return Status;
-        }
-    }
-    Queue->MaxQueueLength = 1000;
-    Queue->EnabledState = HttpEnabledStateActive;
-    Queue->Verbosity = Http503ResponseVerbosityBasic;
-    Queue->Version2 = HttpCreateIsVersion2(Irp);
+    if (Name.Length && Disposition == FILE_OPEN)
+        Status = HttpOpenRequestQueue(Stack->FileObject, &Name, Irp);
+    else
+        Status = HttpCreateRequestQueue(Stack->FileObject, &Name, Value.version.HttpApiMajorVersion >= 2, Flags, Irp);
 
-    ExAcquireFastMutex(&g_HttpGlobalLock);
-    InsertTailList(&g_RequestQueuesList, &Queue->Entry);
-    ExReleaseFastMutex(&g_HttpGlobalLock);
-
-    Stack->FileObject->FsContext = Queue;
-
-    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Status = Status;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 static NTSTATUS NTAPI HttpDispatchCleanup(
@@ -2952,7 +3627,8 @@ static NTSTATUS NTAPI HttpDispatchCleanup(
     _Inout_ PIRP Irp)
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
-    PHTTP_REQUEST_QUEUE Queue = Stack->FileObject ? Stack->FileObject->FsContext : NULL;
+    PFILE_OBJECT FileObject = Stack->FileObject;
+    PHTTP_REQUEST_QUEUE Queue = FileObject ? FileObject->FsContext : NULL;
     LIST_ENTRY CancelList;
     PLIST_ENTRY Entry;
 
@@ -2961,13 +3637,16 @@ static NTSTATUS NTAPI HttpDispatchCleanup(
 
     if (Queue)
     {
-        HTTP_DISCONNECT_PEEK Peek = { NULL, Queue };
+        HTTP_DISCONNECT_PEEK Peek = { NULL, FileObject };
         PIRP PendingIrp;
+
         ExAcquireFastMutex(&Queue->Mutex);
-        Queue->State |= HTTP_QUEUE_STATE_CLOSING;
-        while ((PendingIrp = IoCsqRemoveNextIrp(&Queue->Csq, NULL)) != NULL)
+        HttpSetHandleFlag(FileObject, HTTP_HANDLE_CLOSING);
+        if (!--Queue->HandleCount)
+            Queue->State |= HTTP_QUEUE_STATE_CLOSING;
+        while ((PendingIrp = IoCsqRemoveNextIrp(&Queue->Csq, FileObject)) != NULL)
             InsertTailList(&CancelList, &PendingIrp->Tail.Overlay.ListEntry);
-        while ((PendingIrp = IoCsqRemoveNextIrp(&Queue->BodyCsq, NULL)) != NULL)
+        while ((PendingIrp = IoCsqRemoveNextIrp(&Queue->BodyCsq, FileObject)) != NULL)
             InsertTailList(&CancelList, &PendingIrp->Tail.Overlay.ListEntry);
         while ((PendingIrp = IoCsqRemoveNextIrp(&g_DisconnectCsq, &Peek)) != NULL)
             InsertTailList(&CancelList, &PendingIrp->Tail.Overlay.ListEntry);
@@ -2995,19 +3674,21 @@ static NTSTATUS NTAPI HttpDispatchClose(
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
     PHTTP_REQUEST_QUEUE Queue = Stack->FileObject ? Stack->FileObject->FsContext : NULL;
-    LIST_ENTRY ListenerCloseList, ConnectionCloseList;
+    LIST_ENTRY ListenerCloseList, ConnectionCloseList, CompleteList;
     PLIST_ENTRY Entry;
+    BOOLEAN Last;
 
     UNREFERENCED_PARAMETER(DeviceObject);
+    InitializeListHead(&CompleteList);
     InitializeListHead(&ListenerCloseList);
     InitializeListHead(&ConnectionCloseList);
 
     if (Queue)
     {
         ExAcquireFastMutex(&g_HttpGlobalLock);
-        RemoveEntryList(&Queue->Entry);
+        Last = (Queue->State & HTTP_QUEUE_STATE_CLOSING) != 0;
 
-        while (!IsListEmpty(&Queue->UrlList))
+        while (Last && !IsListEmpty(&Queue->UrlList))
         {
             Entry = RemoveHeadList(&Queue->UrlList);
             PHTTP_URL_ENTRY UrlEntry = CONTAINING_RECORD(Entry, HTTP_URL_ENTRY, Entry);
@@ -3024,16 +3705,19 @@ static NTSTATUS NTAPI HttpDispatchClose(
         {
             PHTTP_CONNECTION Connection = CONTAINING_RECORD(Entry, HTTP_CONNECTION, Entry);
             Entry = Entry->Flink;
-            if (Connection->Queue == Queue)
+            if (Connection->Queue == Queue &&
+                (Last || (!Connection->Available && Connection->Receiver == Stack->FileObject)))
             {
                 RemoveEntryList(&Connection->Entry);
                 Connection->InConnectionList = FALSE;
                 InterlockedExchange(&Connection->Shutdown, TRUE);
+                HttpFlushBodyIrps(Connection, &CompleteList);
                 InsertTailList(&ConnectionCloseList, &Connection->Entry);
             }
         }
 
         ExReleaseFastMutex(&g_HttpGlobalLock);
+        HttpCompleteIrpList(&CompleteList);
 
         while (!IsListEmpty(&ListenerCloseList))
         {
@@ -3053,14 +3737,20 @@ static NTSTATUS NTAPI HttpDispatchClose(
             HttpConnectionDereference(Connection);
         }
 
-        ExFreePoolWithTag(Queue, TAG_HTTP);
         Stack->FileObject->FsContext = NULL;
+        HttpDereferenceQueue(Queue);
     }
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
     return STATUS_SUCCESS;
+}
+
+static BOOLEAN HttpIsRequestIoctl(ULONG Code)
+{
+    return Code == IOCTL_HTTP_RECEIVE_REQUEST || Code == IOCTL_HTTP_RECEIVE_BODY ||
+           Code == IOCTL_HTTP_SEND_RESPONSE;
 }
 
 static NTSTATUS NTAPI HttpDispatchDeviceControl(
@@ -3079,6 +3769,15 @@ static NTSTATUS NTAPI HttpDispatchDeviceControl(
         Irp->IoStatus.Information = 0;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_INVALID_HANDLE;
+    }
+
+    if (HttpTestHandleFlag(Stack->FileObject, HTTP_HANDLE_CONTROLLER) &&
+        HttpIsRequestIoctl(Stack->Parameters.DeviceIoControl.IoControlCode))
+    {
+        Irp->IoStatus.Status = STATUS_ACCESS_DENIED;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_ACCESS_DENIED;
     }
 
     switch (Stack->Parameters.DeviceIoControl.IoControlCode)
@@ -3108,13 +3807,37 @@ static NTSTATUS NTAPI HttpDispatchDeviceControl(
             Status = HttpIoctlSetUrlConfig(Queue, Irp);
             break;
         case IOCTL_HTTP_SHUTDOWN_QUEUE:
-            Status = HttpShutdownQueue(Queue);
+            Status = HttpShutdownQueue(Queue, Stack->FileObject);
             break;
         case IOCTL_HTTP_CANCEL_REQUEST:
             Status = HttpCancelRequest(Queue, Irp);
             break;
         case IOCTL_HTTP_WAIT_DISCONNECT:
             Status = HttpWaitDisconnect(Queue, Irp);
+            break;
+        case IOCTL_HTTP_WAIT_DEMAND_START:
+            Status = HttpWaitDemandStart(Queue, Irp);
+            break;
+        case IOCTL_HTTP_FIND_URL_GROUP:
+            Status = HttpFindUrlGroup(Queue, Irp);
+            break;
+        case IOCTL_HTTP_CHECK_REQUEST:
+            Status = HttpCheckId(Queue, Irp, TRUE);
+            break;
+        case IOCTL_HTTP_RECEIVE_CERTIFICATE:
+            /* TODO: TLS connections; a plain connection never has a client certificate */
+            Status = HttpCheckId(Queue, Irp, FALSE);
+            if (NT_SUCCESS(Status))
+                Status = STATUS_NOT_FOUND;
+            break;
+        case IOCTL_HTTP_ADD_FRAGMENT:
+            Status = HttpAddFragment(Queue, Irp);
+            break;
+        case IOCTL_HTTP_READ_FRAGMENT:
+            Status = HttpReadFragment(Queue, Irp);
+            break;
+        case IOCTL_HTTP_FLUSH_FRAGMENTS:
+            Status = HttpFlushFragments(Queue, Irp);
             break;
         default:
             Status = STATUS_INVALID_DEVICE_REQUEST;

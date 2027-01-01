@@ -22,12 +22,14 @@ typedef struct _WFP_FILTER_SNAPSHOT
 {
     LIST_ENTRY Link;
     ULONG Id;
+    ULONG Kind;
     ULONG Next;
     ULONG Length;
     UINT64 Records[ANYSIZE_ARRAY];
 } WFP_FILTER_SNAPSHOT, *PWFP_FILTER_SNAPSHOT;
 
 static LONG WfpNextSnapshot;
+C_ASSERT(FIELD_OFFSET(WFP_IOCTL_RECORD, Size) == FIELD_OFFSET(WFP_FILTER_RESULT, Size));
 C_ASSERT(FIELD_OFFSET(WFP_FILTER_SNAPSHOT, Records) % sizeof(UINT64) == 0);
 
 static
@@ -141,6 +143,102 @@ WfpFindSnapshot(
 }
 
 static
+ULONG
+WfpKeepSnapshot(
+    _In_ PWFP_FILE File,
+    _Inout_ PWFP_FILTER_SNAPSHOT Snapshot)
+{
+    ASSERT(File->Lock.Owner == KeGetCurrentThread());
+    /* Only the file can resolve this number. Never send a kernel address. */
+    do
+    {
+        Snapshot->Id = (ULONG)InterlockedIncrement(&WfpNextSnapshot);
+    } while (!Snapshot->Id || WfpFindSnapshot(File, Snapshot->Id));
+    InsertTailList(&File->Enumerators, &Snapshot->Link);
+    return Snapshot->Id;
+}
+
+static
+BOOLEAN
+WfpValidSelection(
+    _In_reads_bytes_(Length) const WFP_IOCTL_SELECTION *Selection,
+    _In_ ULONG Length)
+{
+    return Length == sizeof(*Selection) && Selection->Kind > WfpObjectFilter && Selection->Kind < WfpObjectKindMax &&
+           !(Selection->Select & ~WFP_SELECT_ALL);
+}
+
+static
+NTSTATUS
+WfpCreateObjectSnapshot(
+    _In_ PWFP_FILE File,
+    _In_ const WFP_IOCTL_SELECTION *Selection,
+    _Out_ PULONG Id)
+{
+    PWFP_FILTER_SNAPSHOT Snapshot;
+    ULONG Length, Count;
+    NTSTATUS Status;
+
+    Status = WfpSnapshotObjects(File->Session, Selection, FIELD_OFFSET(WFP_FILTER_SNAPSHOT, Records),
+                                (PVOID *)&Snapshot, &Length, &Count);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Snapshot->Kind = Selection->Kind;
+    Snapshot->Next = 0;
+    Snapshot->Length = Length;
+    *Id = WfpKeepSnapshot(File, Snapshot);
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+WfpGetObject(
+    _In_ HANDLE Session,
+    _In_ const WFP_IOCTL_SELECTION *Selection,
+    _Out_writes_bytes_(Capacity) PWFP_IOCTL_BLOCK Block,
+    _In_ ULONG Capacity,
+    _Out_ PULONG_PTR Information)
+{
+    const ULONG Header = FIELD_OFFSET(WFP_IOCTL_BLOCK, Data);
+    const ULONG Kind = Selection->Kind;
+    ULONG Length, Count;
+    NTSTATUS Status;
+    PVOID Records;
+
+    if (Capacity < Header)
+        return STATUS_BUFFER_TOO_SMALL;
+    if (!(Selection->Select & (WFP_SELECT_KEY | WFP_SELECT_ID)))
+        return STATUS_INVALID_PARAMETER;
+    Status = WfpSnapshotObjects(Session, Selection, 0, &Records, &Length, &Count);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (!Count)
+    {
+        ExFreePoolWithTag(Records, WFP_TAG);
+        switch (Kind)
+        {
+            case WfpObjectProvider: return STATUS_FWP_PROVIDER_NOT_FOUND;
+            case WfpObjectContext: return STATUS_FWP_PROVIDER_CONTEXT_NOT_FOUND;
+            case WfpObjectSubLayer: return STATUS_FWP_SUBLAYER_NOT_FOUND;
+            case WfpObjectCallout: return STATUS_FWP_CALLOUT_NOT_FOUND;
+            default: return STATUS_FWP_NOT_FOUND;
+        }
+    }
+    Length = ((PWFP_IOCTL_RECORD)Records)->Size;
+    Block->Size = Header + Length;
+    Block->Count = 0;
+    *Information = Header;
+    if (Capacity >= Block->Size)
+    {
+        RtlCopyMemory(Block->Data, Records, Length);
+        Block->Count = 1;
+        *Information = Block->Size;
+    }
+    ExFreePoolWithTag(Records, WFP_TAG);
+    return STATUS_SUCCESS;
+}
+
+static
 NTSTATUS
 WfpCreateSnapshot(
     _In_ PWFP_FILE File,
@@ -192,6 +290,7 @@ WfpCreateSnapshot(
         Status = STATUS_INSUFFICIENT_RESOURCES;
         goto cleanup;
     }
+    Snapshot->Kind = WfpObjectFilter;
     Snapshot->Length = Length;
     Snapshot->Next = 0;
     Cursor = (PUCHAR)Snapshot->Records;
@@ -210,14 +309,7 @@ WfpCreateSnapshot(
         Length -= Size;
     }
     ASSERT(Length == 0);
-
-    /* Only the file can resolve this number. Never send a kernel address. */
-    do
-    {
-        Snapshot->Id = (ULONG)InterlockedIncrement(&WfpNextSnapshot);
-    } while (!Snapshot->Id || WfpFindSnapshot(File, Snapshot->Id));
-    InsertTailList(&File->Enumerators, &Snapshot->Link);
-    *Id = Snapshot->Id;
+    *Id = WfpKeepSnapshot(File, Snapshot);
 cleanup:
     FwpmFreeMemory0((PVOID *)&Filters);
     return Status;
@@ -242,7 +334,7 @@ WfpReadSnapshot(
     if (Capacity < Header)
         return STATUS_BUFFER_TOO_SMALL;
     Snapshot = WfpFindSnapshot(File, Page->Id);
-    if (!Snapshot)
+    if (!Snapshot || Snapshot->Kind != Page->Kind)
         return STATUS_INVALID_HANDLE;
     ASSERT(Snapshot->Next <= Snapshot->Length);
     Data = (PUCHAR)Snapshot->Records;
@@ -251,7 +343,8 @@ WfpReadSnapshot(
     {
         PWFP_FILTER_RESULT Result = (PWFP_FILTER_RESULT)(Data + End);
 
-        ASSERT(Result->Size >= FIELD_OFFSET(WFP_FILTER_RESULT, Filter));
+        ASSERT(Result->Size >= (Snapshot->Kind == WfpObjectFilter ? (ULONG)FIELD_OFFSET(WFP_FILTER_RESULT, Filter)
+                                                                  : (ULONG)sizeof(WFP_IOCTL_RECORD)));
         ASSERT(Result->Size <= Snapshot->Length - End);
         ASSERT(Result->Size % sizeof(UINT64) == 0);
         End += Result->Size;
@@ -318,9 +411,8 @@ WfpDeviceControl(
 {
     PWFP_IOCTL_OBJECT Object = Buffer;
     FWPM_PROVIDER0 Provider;
-    FWPM_SUBLAYER0 SubLayer;
-    FWPM_CALLOUT0 Callout;
-    FWPM_SESSION0 Session;
+    WFP_IOCTL_SELECTION Selection;
+    WFP_OBJECT_COPY New;
     WFP_IOCTL_FILTER_QUERY Query;
     WFP_IOCTL_ENUM_PAGE Page;
     PWFP_FILTER_SNAPSHOT Snapshot;
@@ -334,15 +426,13 @@ WfpDeviceControl(
 
     if (ControlCode == IOCTL_WFP_OPEN)
     {
-        if (InputLength < sizeof(WFP_IOCTL_OPEN) || File->Session != NULL)
+        if (File->Session != NULL || !WfpValidRecord(Buffer, InputLength, WfpObjectSession))
         {
             return STATUS_INVALID_PARAMETER;
         }
 
-        RtlZeroMemory(&Session, sizeof(Session));
-        Session.flags = ((PWFP_IOCTL_OPEN)Buffer)->Flags;
-        Session.txnWaitTimeoutInMSec = ((PWFP_IOCTL_OPEN)Buffer)->TransactionTimeout;
-        return FwpmEngineOpen0(NULL, 0, NULL, &Session, &File->Session);
+        WfpExpandRecord(Buffer, &New);
+        return WfpOpenSession(&New.Session, FALSE, &File->Session);
     }
 
     if (File->Session == NULL)
@@ -388,7 +478,51 @@ WfpDeviceControl(
         case IOCTL_WFP_CONTEXT_DELETE:
             if (InputLength < sizeof(GUID))
                 return STATUS_INVALID_PARAMETER;
-            return WfpDeleteGeneralContext(File->Session, Buffer);
+            return WfpDeleteGeneralContext(File->Session, Buffer, 0);
+
+        case IOCTL_WFP_CONTEXT_DELETE_ID:
+            if (InputLength < sizeof(UINT64))
+                return STATUS_INVALID_PARAMETER;
+            return WfpDeleteGeneralContext(File->Session, NULL, *(PUINT64)Buffer);
+
+        case IOCTL_WFP_OBJECT_GET:
+            if (!WfpValidSelection(Buffer, InputLength))
+                return STATUS_INVALID_PARAMETER;
+            Selection = *(PWFP_IOCTL_SELECTION)Buffer;
+            return WfpGetObject(File->Session, &Selection, Buffer, OutputLength, Information);
+
+        case IOCTL_WFP_OBJECT_ENUM_CREATE:
+            if (OutputLength < sizeof(ULONG))
+                return STATUS_BUFFER_TOO_SMALL;
+            if (!WfpValidSelection(Buffer, InputLength))
+                return STATUS_INVALID_PARAMETER;
+            Status = WfpCreateObjectSnapshot(File, Buffer, &Page.Id);
+            if (NT_SUCCESS(Status))
+            {
+                *(PULONG)Buffer = Page.Id;
+                *Information = sizeof(ULONG);
+            }
+            return Status;
+
+        case IOCTL_WFP_SUBLAYER_ADD:
+            if (!WfpValidRecord(Buffer, InputLength, WfpObjectSubLayer))
+                return STATUS_INVALID_PARAMETER;
+            WfpExpandRecord(Buffer, &New);
+            return FwpmSubLayerAdd0(File->Session, &New.SubLayer, NULL);
+
+        case IOCTL_WFP_CALLOUT_ADD:
+            if (OutputLength < sizeof(UINT32))
+                return STATUS_BUFFER_TOO_SMALL;
+            if (!WfpValidRecord(Buffer, InputLength, WfpObjectCallout))
+                return STATUS_INVALID_PARAMETER;
+            WfpExpandRecord(Buffer, &New);
+            Status = FwpmCalloutAdd0(File->Session, &New.Callout, NULL, &CalloutId);
+            if (NT_SUCCESS(Status))
+            {
+                *(PUINT32)Buffer = CalloutId;
+                *Information = sizeof(UINT32);
+            }
+            return Status;
 
         case IOCTL_WFP_FILTER_ENUM_CREATE:
             if (OutputLength < sizeof(ULONG))
@@ -472,34 +606,8 @@ WfpDeviceControl(
         case IOCTL_WFP_PROVIDER_DELETE:
             return FwpmProviderDeleteByKey0(File->Session, &Object->Key);
 
-        case IOCTL_WFP_SUBLAYER_ADD:
-            RtlZeroMemory(&SubLayer, sizeof(SubLayer));
-            SubLayer.subLayerKey = Object->Key;
-            SubLayer.flags = Object->Flags;
-            SubLayer.weight = Object->Weight;
-            SubLayer.providerKey = Object->HasProvider ? &Object->ProviderKey : NULL;
-            return FwpmSubLayerAdd0(File->Session, &SubLayer, NULL);
-
         case IOCTL_WFP_SUBLAYER_DELETE:
             return FwpmSubLayerDeleteByKey0(File->Session, &Object->Key);
-
-        case IOCTL_WFP_CALLOUT_ADD:
-            if (OutputLength < sizeof(UINT32))
-            {
-                return STATUS_BUFFER_TOO_SMALL;
-            }
-            RtlZeroMemory(&Callout, sizeof(Callout));
-            Callout.calloutKey = Object->Key;
-            Callout.flags = Object->Flags;
-            Callout.applicableLayer = Object->LayerKey;
-            Callout.providerKey = Object->HasProvider ? &Object->ProviderKey : NULL;
-            Status = FwpmCalloutAdd0(File->Session, &Callout, NULL, &CalloutId);
-            if (NT_SUCCESS(Status))
-            {
-                *(PUINT32)Buffer = CalloutId;
-                *Information = sizeof(UINT32);
-            }
-            return Status;
 
         case IOCTL_WFP_CALLOUT_DELETE_KEY:
             return FwpmCalloutDeleteByKey0(File->Session, &Object->Key);

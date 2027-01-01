@@ -6,10 +6,13 @@ spec2def(mpr.dll mpr.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     auth.c
+    dialogs.c
+    lasterror.c
     mpr_main.c
     multinet.c
     nps.c
     pwcache.c
+    resource.c
     wnet.c
     precomp.h
     ${CMAKE_CURRENT_BINARY_DIR}/mpr_stubs.c)

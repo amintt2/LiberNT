@@ -2725,6 +2725,30 @@ BOOL WINAPI CryptHashPublicKeyInfo(HCRYPTPROV_LEGACY hCryptProv, ALG_ID Algid,
     return ret;
 }
 
+#ifdef __LIBERNT__
+/* ECDSA signatures are known only by the CNG name of their hash algorithm */
+static ALG_ID CRYPT_SignatureHashAlgorithm(PCCRYPT_OID_INFO info)
+{
+    static const struct { const WCHAR *name; ALG_ID algid; } hashes[] =
+    {
+        { BCRYPT_SHA1_ALGORITHM, CALG_SHA1 },
+        { BCRYPT_SHA256_ALGORITHM, CALG_SHA_256 },
+        { BCRYPT_SHA384_ALGORITHM, CALG_SHA_384 },
+        { BCRYPT_SHA512_ALGORITHM, CALG_SHA_512 },
+    };
+    unsigned int i;
+
+    if (info->Algid != CALG_OID_INFO_CNG_ONLY)
+        return info->Algid;
+    for (i = 0; info->pwszCNGAlgid && i < ARRAY_SIZE(hashes); i++)
+    {
+        if (!wcscmp(info->pwszCNGAlgid, hashes[i].name))
+            return hashes[i].algid;
+    }
+    return 0;
+}
+#endif
+
 BOOL WINAPI CryptHashToBeSigned(HCRYPTPROV_LEGACY hCryptProv,
  DWORD dwCertEncodingType, const BYTE *pbEncoded, DWORD cbEncoded,
  BYTE *pbComputedHash, DWORD *pcbComputedHash)
@@ -2747,14 +2771,22 @@ BOOL WINAPI CryptHashToBeSigned(HCRYPTPROV_LEGACY hCryptProv,
             hCryptProv = I_CryptGetDefaultCryptProv(0);
         oidInfo = CryptFindOIDInfo(CRYPT_OID_INFO_OID_KEY,
          info->SignatureAlgorithm.pszObjId, 0);
+#ifdef __LIBERNT__
+        if (!oidInfo || !CRYPT_SignatureHashAlgorithm(oidInfo))
+#else
         if (!oidInfo)
+#endif
         {
             SetLastError(NTE_BAD_ALGID);
             ret = FALSE;
         }
         else
         {
+#ifdef __LIBERNT__
+            ret = CryptCreateHash(hCryptProv, CRYPT_SignatureHashAlgorithm(oidInfo), 0, 0, &hHash);
+#else
             ret = CryptCreateHash(hCryptProv, oidInfo->Algid, 0, 0, &hHash);
+#endif
             if (ret)
             {
                 ret = CryptHashData(hHash, info->ToBeSigned.pbData,
@@ -4290,6 +4322,7 @@ const void * WINAPI CertCreateContext(DWORD dwContextType, DWORD dwEncodingType,
     }
 }
 
+#ifndef __LIBERNT__
 BOOL WINAPI CryptSetKeyIdentifierProperty(const CRYPT_HASH_BLOB *pKeyIdentifier, DWORD dwPropId,
     DWORD dwFlags, LPCWSTR pwszComputerName, void *pvReserved, const void *pvData)
 {
@@ -4297,6 +4330,7 @@ BOOL WINAPI CryptSetKeyIdentifierProperty(const CRYPT_HASH_BLOB *pKeyIdentifier,
         debugstr_w(pwszComputerName), pvReserved, pvData);
     return FALSE;
 }
+#endif
 
 #ifdef __LIBERNT__
 BOOL WINAPI CryptExportPublicKeyInfoFromBCryptKeyHandle(BCRYPT_KEY_HANDLE hBCryptKey, DWORD dwCertEncodingType,

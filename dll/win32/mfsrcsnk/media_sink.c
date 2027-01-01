@@ -22,11 +22,33 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
 
+static HRESULT WINAPI file_sink_class_factory_CreateInstance(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
+{
+    struct sink_class_factory *factory = sink_class_factory_from_IClassFactory(iface);
+
+    TRACE("iface %p, outer %p, riid %s, out %p.\n", iface, outer, debugstr_guid(riid), out);
+
+    *out = NULL;
+    if (outer)
+        return CLASS_E_NOAGGREGATION;
+
+    return IMFSinkClassFactory_QueryInterface(&factory->IMFSinkClassFactory_iface, riid, out);
+}
+
+static const IClassFactoryVtbl file_sink_class_factory_vtbl =
+{
+    class_factory_QueryInterface,
+    class_factory_AddRef,
+    class_factory_Release,
+    file_sink_class_factory_CreateInstance,
+    class_factory_LockServer,
+};
+
 static HRESULT WINAPI mp3_sink_factory_CreateMediaSink(IMFSinkClassFactory *iface, IMFByteStream *bytestream,
         IMFMediaType *video_type, IMFMediaType *audio_type, IMFMediaSink **out)
 {
-    FIXME("stub!\n");
-    return E_NOTIMPL;
+    TRACE("iface %p, bytestream %p, video_type %p, audio_type %p, out %p.\n", iface, bytestream, video_type, audio_type, out);
+    return mp3_sink_create(bytestream, audio_type, out);
 }
 
 static const IMFSinkClassFactoryVtbl mp3_sink_factory_vtbl =
@@ -37,24 +59,9 @@ static const IMFSinkClassFactoryVtbl mp3_sink_factory_vtbl =
     mp3_sink_factory_CreateMediaSink,
 };
 
-static HRESULT WINAPI mp3_sink_class_factory_CreateInstance(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
-{
-    static const GUID CLSID_wg_mp3_sink_factory = {0x1f302877,0xaaab,0x40a3,{0xb9,0xe0,0x9f,0x48,0xda,0xf3,0x5b,0xc8}};
-    return CoCreateInstance(&CLSID_wg_mp3_sink_factory, outer, CLSCTX_INPROC_SERVER, riid, out);
-}
-
-static const IClassFactoryVtbl mp3_sink_class_factory_vtbl =
-{
-    class_factory_QueryInterface,
-    class_factory_AddRef,
-    class_factory_Release,
-    mp3_sink_class_factory_CreateInstance,
-    class_factory_LockServer,
-};
-
 struct sink_class_factory mp3_sink_factory =
 {
-    {&mp3_sink_class_factory_vtbl},
+    {&file_sink_class_factory_vtbl},
     {&mp3_sink_factory_vtbl},
 };
 
@@ -75,32 +82,125 @@ static const IMFSinkClassFactoryVtbl mpeg4_sink_factory_vtbl =
     mpeg4_sink_factory_CreateMediaSink,
 };
 
-static HRESULT WINAPI mpeg4_sink_class_factory_CreateInstance(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
-{
-    struct sink_class_factory *factory = sink_class_factory_from_IClassFactory(iface);
-
-    TRACE("iface %p, outer %p, riid %s, out %p.\n", iface, outer, debugstr_guid(riid), out);
-
-    *out = NULL;
-    if (outer)
-        return CLASS_E_NOAGGREGATION;
-
-    return IMFSinkClassFactory_QueryInterface(&factory->IMFSinkClassFactory_iface, riid, out);
-}
-
-static const IClassFactoryVtbl mpeg4_sink_class_factory_vtbl =
-{
-    class_factory_QueryInterface,
-    class_factory_AddRef,
-    class_factory_Release,
-    mpeg4_sink_class_factory_CreateInstance,
-    class_factory_LockServer,
-};
-
 struct sink_class_factory mpeg4_sink_factory =
 {
-    {&mpeg4_sink_class_factory_vtbl},
+    {&file_sink_class_factory_vtbl},
     {&mpeg4_sink_factory_vtbl},
 };
 
 IClassFactory *mpeg4_sink_class_factory = &mpeg4_sink_factory.IClassFactory_iface;
+
+static HRESULT WINAPI threegp_sink_factory_CreateMediaSink(IMFSinkClassFactory *iface, IMFByteStream *bytestream,
+        IMFMediaType *video_type, IMFMediaType *audio_type, IMFMediaSink **out)
+{
+    TRACE("iface %p, bytestream %p, video_type %p, audio_type %p, out %p.\n", iface, bytestream, video_type, audio_type, out);
+    return threegp_sink_create(bytestream, video_type, audio_type, out);
+}
+
+static const IMFSinkClassFactoryVtbl threegp_sink_factory_vtbl =
+{
+    sink_class_factory_QueryInterface,
+    sink_class_factory_AddRef,
+    sink_class_factory_Release,
+    threegp_sink_factory_CreateMediaSink,
+};
+
+static struct sink_class_factory threegp_sink_factory =
+{
+    {&file_sink_class_factory_vtbl},
+    {&threegp_sink_factory_vtbl},
+};
+
+IClassFactory *threegp_sink_class_factory = &threegp_sink_factory.IClassFactory_iface;
+
+static HRESULT WINAPI fragmented_sink_factory_CreateMediaSink(IMFSinkClassFactory *iface, IMFByteStream *bytestream,
+        IMFMediaType *video_type, IMFMediaType *audio_type, IMFMediaSink **out)
+{
+    TRACE("iface %p, bytestream %p, video_type %p, audio_type %p, out %p.\n", iface, bytestream, video_type, audio_type, out);
+    return fragmented_sink_create(bytestream, video_type, audio_type, out);
+}
+
+static const IMFSinkClassFactoryVtbl fragmented_sink_factory_vtbl =
+{
+    sink_class_factory_QueryInterface,
+    sink_class_factory_AddRef,
+    sink_class_factory_Release,
+    fragmented_sink_factory_CreateMediaSink,
+};
+
+static struct sink_class_factory fragmented_sink_factory =
+{
+    {&file_sink_class_factory_vtbl},
+    {&fragmented_sink_factory_vtbl},
+};
+
+IClassFactory *fragmented_sink_class_factory = &fragmented_sink_factory.IClassFactory_iface;
+
+static HRESULT WINAPI avi_sink_factory_CreateMediaSink(IMFSinkClassFactory *iface, IMFByteStream *bytestream,
+        IMFMediaType *video_type, IMFMediaType *audio_type, IMFMediaSink **out)
+{
+    TRACE("iface %p, bytestream %p, video_type %p, audio_type %p, out %p.\n", iface, bytestream, video_type, audio_type, out);
+    return avi_sink_create(bytestream, video_type, audio_type, out);
+}
+
+static const IMFSinkClassFactoryVtbl avi_sink_factory_vtbl =
+{
+    sink_class_factory_QueryInterface,
+    sink_class_factory_AddRef,
+    sink_class_factory_Release,
+    avi_sink_factory_CreateMediaSink,
+};
+
+static struct sink_class_factory avi_sink_factory =
+{
+    {&file_sink_class_factory_vtbl},
+    {&avi_sink_factory_vtbl},
+};
+
+IClassFactory *avi_sink_class_factory = &avi_sink_factory.IClassFactory_iface;
+
+static HRESULT WINAPI ac3_sink_factory_CreateMediaSink(IMFSinkClassFactory *iface, IMFByteStream *bytestream,
+        IMFMediaType *video_type, IMFMediaType *audio_type, IMFMediaSink **out)
+{
+    TRACE("iface %p, bytestream %p, video_type %p, audio_type %p, out %p.\n", iface, bytestream, video_type, audio_type, out);
+    return ac3_sink_create(bytestream, audio_type, out);
+}
+
+static const IMFSinkClassFactoryVtbl ac3_sink_factory_vtbl =
+{
+    sink_class_factory_QueryInterface,
+    sink_class_factory_AddRef,
+    sink_class_factory_Release,
+    ac3_sink_factory_CreateMediaSink,
+};
+
+static struct sink_class_factory ac3_sink_factory =
+{
+    {&file_sink_class_factory_vtbl},
+    {&ac3_sink_factory_vtbl},
+};
+
+IClassFactory *ac3_sink_class_factory = &ac3_sink_factory.IClassFactory_iface;
+
+static HRESULT WINAPI adts_sink_factory_CreateMediaSink(IMFSinkClassFactory *iface, IMFByteStream *bytestream,
+        IMFMediaType *video_type, IMFMediaType *audio_type, IMFMediaSink **out)
+{
+    TRACE("iface %p, bytestream %p, video_type %p, audio_type %p, out %p.\n", iface, bytestream, video_type, audio_type, out);
+    return adts_sink_create(bytestream, audio_type, out);
+}
+
+static const IMFSinkClassFactoryVtbl adts_sink_factory_vtbl =
+{
+    sink_class_factory_QueryInterface,
+    sink_class_factory_AddRef,
+    sink_class_factory_Release,
+    adts_sink_factory_CreateMediaSink,
+};
+
+static struct sink_class_factory adts_sink_factory =
+{
+    {&file_sink_class_factory_vtbl},
+    {&adts_sink_factory_vtbl},
+};
+
+IClassFactory *adts_sink_class_factory = &adts_sink_factory.IClassFactory_iface;

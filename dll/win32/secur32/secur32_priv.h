@@ -66,6 +66,9 @@ void SECUR32_addPackages(SecureProvider *provider, ULONG toAdd,
  */
 SecurePackage *SECUR32_findPackageW(PCWSTR packageName);
 
+/* the package of a credentials or context handle, or NULL when it is not one of ours */
+SecurePackage *SECUR32_handlePackage(const SecHandle *phSec);
+
 /* Tries to find the package named packageName.  (Thunks to _findPackageW)
  */
 SecurePackage *SECUR32_findPackageA(PCSTR packageName);
@@ -88,6 +91,9 @@ typedef struct schan_credentials
     ULONG credential_use;
     DWORD enabled_protocols;
     UINT64 credentials;
+#ifdef __LIBERNT__
+    BOOL manual_validation;
+#endif
 } schan_credentials;
 
 struct session_params

@@ -4,10 +4,12 @@
 extern void func_Asn1Codecs(void);
 extern void func_CatalogFromHash(void);
 extern void func_CatalogV2(void);
+extern void func_CertDialogPolicy(void);
 extern void func_FindCerts(void);
 extern void func_Internals(void);
 extern void func_IssuerConfidence(void);
 extern void func_MsiSip(void);
+extern void func_PeImageFlags(void);
 extern void func_PowerShellSip(void);
 extern void func_Registration(void);
 extern void func_SignedCatalog(void);
@@ -22,10 +24,12 @@ const struct test winetest_testlist[] =
     { "Asn1Codecs", func_Asn1Codecs },
     { "CatalogFromHash", func_CatalogFromHash },
     { "CatalogV2", func_CatalogV2 },
+    { "CertDialogPolicy", func_CertDialogPolicy },
     { "FindCerts", func_FindCerts },
     { "Internals", func_Internals },
     { "IssuerConfidence", func_IssuerConfidence },
     { "MsiSip", func_MsiSip },
+    { "PeImageFlags", func_PeImageFlags },
     { "PowerShellSip", func_PowerShellSip },
     { "Registration", func_Registration },
     { "SignedCatalog", func_SignedCatalog },

@@ -296,6 +296,16 @@ cmake_dependent_option(RDPSERVER_FROM_SOURCE
                        "Build OpenSSL and FreeRDP from the openssl and freerdp feeds instead of using the LiberNT release payload." OFF
                        "ENABLE_RDPSERVER" OFF)
 
+cmake_dependent_option(ENABLE_CURL
+                       "Build curl.exe from the curl feed" ON
+                       "NOT MSVC" OFF)
+cmake_dependent_option(ENABLE_TAR
+                       "Build tar.exe from the libarchive, bzip2, xz and zstd feeds" ON
+                       "NOT MSVC" OFF)
+cmake_dependent_option(ENABLE_UNIXTOOLS
+                       "Build the Unix shell and tools from the busybox-w32 feed" ON
+                       "ARCH STREQUAL i386 OR ARCH STREQUAL amd64 OR ARCH STREQUAL arm64;CMAKE_C_COMPILER_ID STREQUAL Clang;NOT MSVC" OFF)
+
 # TODO: build WinUI 3; its compositor, input and messaging libraries have no LiberNT version
 cmake_dependent_option(ENABLE_WINUI
                        "Whether to take the WinUI 3 source from the winui feed; nothing is built from it yet" OFF

@@ -72,6 +72,12 @@ struct file_queue
     DWORD                flags;
     struct source_media **sources;
     unsigned int         source_count;
+#ifdef __LIBERNT__
+    BOOL                 file_in_use;
+    BOOL                 has_platform;
+    SP_ALTPLATFORM_INFO_V3 platform;
+    WCHAR               *platform_catalog;
+#endif
 };
 
 #define FILE_QUEUE_MAGIC 0x21514653
@@ -475,6 +481,9 @@ BOOL WINAPI SetupCloseFileQueue( HSPFILEQ handle )
         HeapFree( GetProcessHeap(), 0, queue->sources[i] );
     }
     HeapFree( GetProcessHeap(), 0, queue->sources );
+#ifdef __LIBERNT__
+    HeapFree( GetProcessHeap(), 0, queue->platform_catalog );
+#endif
     HeapFree( GetProcessHeap(), 0, queue );
     return TRUE;
 }
@@ -1172,7 +1181,7 @@ static BOOL is_lz_compressed_file( LPCWSTR file )
 #endif
 
 static BOOL do_file_copyW( LPCWSTR source, LPCWSTR target, DWORD style,
-                           PSP_FILE_CALLBACK_W handler, PVOID context )
+                           PSP_FILE_CALLBACK_W handler, PVOID context, BOOL *in_use )
 {
     BOOL rc = FALSE;
     BOOL docopy = TRUE;
@@ -1473,6 +1482,7 @@ static BOOL do_file_copyW( LPCWSTR source, LPCWSTR target, DWORD style,
                 FILEPATHS_W filepaths = { target, source, ERROR_SUCCESS, 0 };
 
                 bDelayed = TRUE;
+                if (in_use) *in_use = TRUE;
                 if (handler)
                     handler(context, SPFILENOTIFY_FILEOPDELAYED, (UINT_PTR)&filepaths, 0);
             }
@@ -1499,10 +1509,11 @@ static BOOL do_file_copyW( LPCWSTR source, LPCWSTR target, DWORD style,
 }
 
 /***********************************************************************
- *            SetupInstallFileA   (SETUPAPI.@)
+ *            SetupInstallFileExA   (SETUPAPI.@)
  */
-BOOL WINAPI SetupInstallFileA( HINF hinf, PINFCONTEXT inf_context, PCSTR source, PCSTR root,
-                               PCSTR dest, DWORD style, PSP_FILE_CALLBACK_A handler, PVOID context )
+BOOL WINAPI SetupInstallFileExA( HINF hinf, PINFCONTEXT inf_context, PCSTR source, PCSTR root,
+                                 PCSTR dest, DWORD style, PSP_FILE_CALLBACK_A handler,
+                                 PVOID context, PBOOL in_use )
 {
     BOOL ret = FALSE;
     struct callback_WtoA_context ctx;
@@ -1531,7 +1542,8 @@ BOOL WINAPI SetupInstallFileA( HINF hinf, PINFCONTEXT inf_context, PCSTR source,
     ctx.orig_context = context;
     ctx.orig_handler = handler;
 
-    ret = SetupInstallFileW( hinf, inf_context, sourceW.Buffer, rootW.Buffer, destW.Buffer, style, QUEUE_callback_WtoA, &ctx );
+    ret = SetupInstallFileExW( hinf, inf_context, sourceW.Buffer, rootW.Buffer, destW.Buffer, style,
+                               handler ? QUEUE_callback_WtoA : NULL, &ctx, in_use );
 
 exit:
     RtlFreeUnicodeString( &sourceW );
@@ -1541,23 +1553,20 @@ exit:
 }
 
 /***********************************************************************
- *            SetupInstallFileExA   (SETUPAPI.@)
+ *            SetupInstallFileA   (SETUPAPI.@)
  */
-#ifdef __LIBERNT__
-BOOL WINAPI SetupInstallFileExA( HINF hinf, PINFCONTEXT inf_context, PCSTR source, PCSTR root,
-                                 PCSTR dest, DWORD style, PSP_FILE_CALLBACK_A handler,
-                                 PVOID context, PBOOL in_use )
+BOOL WINAPI SetupInstallFileA( HINF hinf, PINFCONTEXT inf_context, PCSTR source, PCSTR root,
+                               PCSTR dest, DWORD style, PSP_FILE_CALLBACK_A handler, PVOID context )
 {
-    if (in_use) FIXME("no file in use support\n");
-    return SetupInstallFileA( hinf, inf_context, source, root, dest, style, handler, context );
+    return SetupInstallFileExA( hinf, inf_context, source, root, dest, style, handler, context, NULL );
 }
-#endif
 
 /***********************************************************************
- *            SetupInstallFileW   (SETUPAPI.@)
+ *            SetupInstallFileExW   (SETUPAPI.@)
  */
-BOOL WINAPI SetupInstallFileW( HINF hinf, PINFCONTEXT inf_context, PCWSTR source, PCWSTR root,
-                               PCWSTR dest, DWORD style, PSP_FILE_CALLBACK_W handler, PVOID context )
+BOOL WINAPI SetupInstallFileExW( HINF hinf, PINFCONTEXT inf_context, PCWSTR source, PCWSTR root,
+                                 PCWSTR dest, DWORD style, PSP_FILE_CALLBACK_W handler,
+                                 PVOID context, PBOOL in_use )
 {
     static const WCHAR CopyFiles[] = {'C','o','p','y','F','i','l','e','s',0};
 
@@ -1570,6 +1579,7 @@ BOOL WINAPI SetupInstallFileW( HINF hinf, PINFCONTEXT inf_context, PCWSTR source
 
     dest_path[0] = 0;
     source_path[0] = 0;
+    if (in_use) *in_use = FALSE;
 
     if (hinf)
     {
@@ -1640,7 +1650,7 @@ BOOL WINAPI SetupInstallFileW( HINF hinf, PINFCONTEXT inf_context, PCWSTR source
     strcpyW( p, source );
 
     lstrcatW( dest_path, dest );
-    ret = do_file_copyW( buffer, dest_path, style, handler, context );
+    ret = do_file_copyW( buffer, dest_path, style, handler, context, in_use );
 
     HeapFree( GetProcessHeap(), 0, inf_source );
     HeapFree( GetProcessHeap(), 0, buffer );
@@ -1648,20 +1658,16 @@ BOOL WINAPI SetupInstallFileW( HINF hinf, PINFCONTEXT inf_context, PCWSTR source
 }
 
 /***********************************************************************
- *            SetupInstallFileExW   (SETUPAPI.@)
+ *            SetupInstallFileW   (SETUPAPI.@)
  */
-#ifdef __LIBERNT__
-BOOL WINAPI SetupInstallFileExW( HINF hinf, PINFCONTEXT inf_context, PCWSTR source, PCWSTR root,
-                                 PCWSTR dest, DWORD style, PSP_FILE_CALLBACK_W handler,
-                                 PVOID context, PBOOL in_use )
+BOOL WINAPI SetupInstallFileW( HINF hinf, PINFCONTEXT inf_context, PCWSTR source, PCWSTR root,
+                               PCWSTR dest, DWORD style, PSP_FILE_CALLBACK_W handler, PVOID context )
 {
-    if (in_use) FIXME("no file in use support\n");
-    return SetupInstallFileW( hinf, inf_context, source, root, dest, style, handler, context );
+    return SetupInstallFileExW( hinf, inf_context, source, root, dest, style, handler, context, NULL );
 }
-#endif
 
 static BOOL queue_copy_file( const WCHAR *source, const WCHAR *dest,
-        const struct file_op *op, PSP_FILE_CALLBACK_W handler, void *context )
+        const struct file_op *op, PSP_FILE_CALLBACK_W handler, void *context, BOOL *in_use )
 {
     TRACE("copying file %s -> %s\n", debugstr_w(source), debugstr_w(dest));
 
@@ -1689,7 +1695,7 @@ static BOOL queue_copy_file( const WCHAR *source, const WCHAR *dest,
             return FALSE;
     }
 
-    if (!do_file_copyW(source, dest, op->style, handler, context) && GetLastError() != ERROR_SUCCESS)
+    if (!do_file_copyW(source, dest, op->style, handler, context, in_use) && GetLastError() != ERROR_SUCCESS)
     {
         if (!op->media->tag || !extract_cabinet_file(op->media->tag, op->media->root, op->src_file, dest))
             return FALSE;
@@ -1851,7 +1857,7 @@ BOOL WINAPI SetupCommitFileQueueW( HWND owner, HSPFILEQ handle, PSP_FILE_CALLBAC
                     else if (op_result != FILEOP_DOIT)
                         FIXME("Unhandled return value %#x.\n", op_result);
 
-                    if (queue_copy_file( paths.Source, paths.Target, op, handler, context ))
+                    if (queue_copy_file( paths.Source, paths.Target, op, handler, context, &queue->file_in_use ))
                     {
                         if (path_len > 0 && !op->media->cabinet)
                         {
@@ -1904,7 +1910,7 @@ BOOL WINAPI SetupCommitFileQueueW( HWND owner, HSPFILEQ handle, PSP_FILE_CALLBAC
 
                 while (op_result == FILEOP_DOIT || op_result == FILEOP_NEWPATH)
                 {
-                    if (queue_copy_file( paths.Source, paths.Target, op, handler, context ))
+                    if (queue_copy_file( paths.Source, paths.Target, op, handler, context, &queue->file_in_use ))
                         break;
 
                     paths.Win32Error = GetLastError();
@@ -2059,8 +2065,17 @@ BOOL WINAPI SetupSetFileQueueFlags( HSPFILEQ handle, DWORD mask, DWORD flags )
  */
 BOOL WINAPI SetupSetFileQueueAlternatePlatformA(HSPFILEQ handle, PSP_ALTPLATFORM_INFO platform, PCSTR catalogfile)
 {
-    FIXME("(%p, %p, %s) stub!\n", handle, platform, debugstr_a(catalogfile));
-    return FALSE;
+    WCHAR *catalog = strdupAtoW( catalogfile );
+    BOOL ret;
+
+    if (catalogfile && !catalog)
+    {
+        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+        return FALSE;
+    }
+    ret = SetupSetFileQueueAlternatePlatformW( handle, platform, catalog );
+    HeapFree( GetProcessHeap(), 0, catalog );
+    return ret;
 }
 
 
@@ -2069,8 +2084,36 @@ BOOL WINAPI SetupSetFileQueueAlternatePlatformA(HSPFILEQ handle, PSP_ALTPLATFORM
  */
 BOOL WINAPI SetupSetFileQueueAlternatePlatformW(HSPFILEQ handle, PSP_ALTPLATFORM_INFO platform, PCWSTR catalogfile)
 {
-    FIXME("(%p, %p, %s) stub!\n", handle, platform, debugstr_w(catalogfile));
-    return FALSE;
+    struct file_queue *queue = handle;
+    WCHAR *catalog = NULL;
+
+    TRACE("(%p, %p, %s)\n", handle, platform, debugstr_w(catalogfile));
+
+    if (!queue || handle == INVALID_HANDLE_VALUE || queue->magic != FILE_QUEUE_MAGIC)
+    {
+        SetLastError( ERROR_INVALID_HANDLE );
+        return FALSE;
+    }
+    if (platform && platform->cbSize != sizeof(SP_ALTPLATFORM_INFO_V1) &&
+        platform->cbSize != sizeof(SP_ALTPLATFORM_INFO_V2) && platform->cbSize != sizeof(SP_ALTPLATFORM_INFO_V3))
+    {
+        SetLastError( ERROR_INVALID_USER_BUFFER );
+        return FALSE;
+    }
+    if (catalogfile && !(catalog = strdupW( catalogfile )))
+    {
+        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+        return FALSE;
+    }
+
+    /* TODO: check the signatures of the queued files for this platform; the queue checks no signatures yet */
+    memset( &queue->platform, 0, sizeof(queue->platform) );
+    if (platform) memcpy( &queue->platform, platform, min( platform->cbSize, sizeof(queue->platform) ) );
+    queue->has_platform = platform != NULL;
+    HeapFree( GetProcessHeap(), 0, queue->platform_catalog );
+    queue->platform_catalog = catalog;
+    SetLastError( ERROR_SUCCESS );
+    return TRUE;
 }
 
 
@@ -2142,6 +2185,21 @@ static BOOL media_file_present_a( const char *root, const char *file )
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+static BOOL can_ask_owner( const struct default_callback_context *ctx )
+{
+    return ctx && ctx->owner && IsWindowVisible( ctx->owner );
+}
+
+static UINT prompt_result_to_fileop( UINT result )
+{
+    switch (result)
+    {
+    case DPROMPT_SUCCESS: return FILEOP_DOIT;
+    case DPROMPT_SKIPFILE: return FILEOP_SKIP;
+    default: return FILEOP_ABORT;
+    }
+}
+
 /***********************************************************************
  *            SetupDefaultQueueCallbackA   (SETUPAPI.@)
  */
@@ -2173,9 +2231,10 @@ UINT WINAPI SetupDefaultQueueCallbackA( PVOID context, UINT notification,
         return 0;
     case SPFILENOTIFY_DELETEERROR:
         /*Windows Ignores attempts to delete files / folders which do not exist*/
-        if ((paths->Win32Error != ERROR_FILE_NOT_FOUND) && (paths->Win32Error != ERROR_PATH_NOT_FOUND))
-        SetupDeleteErrorA(ctx->owner, NULL, paths->Target, paths->Win32Error, 0);
-        return FILEOP_SKIP;
+        if (paths->Win32Error == ERROR_FILE_NOT_FOUND || paths->Win32Error == ERROR_PATH_NOT_FOUND ||
+            !can_ask_owner( ctx ))
+            return FILEOP_SKIP;
+        return prompt_result_to_fileop( SetupDeleteErrorA( ctx->owner, NULL, paths->Target, paths->Win32Error, 0 ) );
     case SPFILENOTIFY_STARTRENAME:
         TRACE( "start rename %s -> %s\n", debugstr_a(paths->Source), debugstr_a(paths->Target) );
         return FILEOP_DOIT;
@@ -2183,8 +2242,9 @@ UINT WINAPI SetupDefaultQueueCallbackA( PVOID context, UINT notification,
         TRACE( "end rename %s -> %s\n", debugstr_a(paths->Source), debugstr_a(paths->Target) );
         return 0;
     case SPFILENOTIFY_RENAMEERROR:
-        SetupRenameErrorA(ctx->owner, NULL, paths->Source, paths->Target, paths->Win32Error, 0);
-        return FILEOP_SKIP;
+        if (!can_ask_owner( ctx )) return FILEOP_SKIP;
+        return prompt_result_to_fileop( SetupRenameErrorA( ctx->owner, NULL, paths->Source, paths->Target,
+                                                           paths->Win32Error, 0 ) );
     case SPFILENOTIFY_STARTCOPY:
         TRACE( "start copy %s -> %s\n", debugstr_a(paths->Source), debugstr_a(paths->Target) );
         return FILEOP_DOIT;
@@ -2244,11 +2304,12 @@ UINT WINAPI SetupDefaultQueueCallbackW( PVOID context, UINT notification,
         return 0;
     case SPFILENOTIFY_DELETEERROR:
         /*Windows Ignores attempts to delete files / folders which do not exist*/
-        if ((paths->Win32Error != ERROR_FILE_NOT_FOUND) && (paths->Win32Error != ERROR_PATH_NOT_FOUND))
-            SetupDeleteErrorW(ctx->owner, NULL, paths->Target, paths->Win32Error, 0);
-        return FILEOP_SKIP;
+        if (paths->Win32Error == ERROR_FILE_NOT_FOUND || paths->Win32Error == ERROR_PATH_NOT_FOUND ||
+            !can_ask_owner( ctx ))
+            return FILEOP_SKIP;
+        return prompt_result_to_fileop( SetupDeleteErrorW( ctx->owner, NULL, paths->Target, paths->Win32Error, 0 ) );
     case SPFILENOTIFY_STARTRENAME:
-        SetupRenameErrorW(ctx->owner, NULL, paths->Source, paths->Target, paths->Win32Error, 0);
+        TRACE( "start rename %s -> %s\n", debugstr_w(paths->Source), debugstr_w(paths->Target) );
         return FILEOP_DOIT;
     case SPFILENOTIFY_ENDRENAME:
         TRACE( "end rename %s -> %s\n", debugstr_w(paths->Source), debugstr_w(paths->Target) );
@@ -2256,7 +2317,9 @@ UINT WINAPI SetupDefaultQueueCallbackW( PVOID context, UINT notification,
     case SPFILENOTIFY_RENAMEERROR:
         ERR( "rename error %d %s -> %s\n", paths->Win32Error,
              debugstr_w(paths->Source), debugstr_w(paths->Target) );
-        return FILEOP_SKIP;
+        if (!can_ask_owner( ctx )) return FILEOP_SKIP;
+        return prompt_result_to_fileop( SetupRenameErrorW( ctx->owner, NULL, paths->Source, paths->Target,
+                                                           paths->Win32Error, 0 ) );
     case SPFILENOTIFY_STARTCOPY:
         TRACE( "start copy %s -> %s\n", debugstr_w(paths->Source), debugstr_w(paths->Target) );
         return FILEOP_DOIT;
@@ -2284,81 +2347,78 @@ UINT WINAPI SetupDefaultQueueCallbackW( PVOID context, UINT notification,
     return 0;
 }
 
-/***********************************************************************
- *            SetupDeleteErrorA   (SETUPAPI.@)
- */
-
-UINT WINAPI SetupDeleteErrorA( HWND parent, PCSTR dialogTitle, PCSTR file,
-                               UINT w32error, DWORD style)
+/* Returns ERROR_SUCCESS when the restart was started. The privilege is only enabled for the call. */
+static DWORD restart_system(void)
 {
-    FIXME( "stub: (Error Number %d when attempting to delete %s)\n",
-           w32error, debugstr_a(file) );
-    return DPROMPT_SKIPFILE;
+    TOKEN_PRIVILEGES enable, previous;
+    DWORD size = sizeof(previous), error = ERROR_SUCCESS;
+    HANDLE token;
+
+    if (!OpenProcessToken( GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token )) return GetLastError();
+    enable.PrivilegeCount = 1;
+    enable.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    previous.PrivilegeCount = 0;
+    if (!LookupPrivilegeValueW( NULL, SE_SHUTDOWN_NAME, &enable.Privileges[0].Luid ) ||
+        !AdjustTokenPrivileges( token, FALSE, &enable, sizeof(previous), &previous, &size ))
+        error = GetLastError();
+    else
+    {
+        if (!ExitWindowsEx( EWX_REBOOT, SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_MINOR_INSTALLATION |
+                            SHTDN_REASON_FLAG_PLANNED ))
+        {
+            error = GetLastError();
+            if (error == ERROR_SUCCESS) error = ERROR_GEN_FAILURE;
+        }
+        /* holds an entry only when the state was changed */
+        if (previous.PrivilegeCount) AdjustTokenPrivileges( token, FALSE, &previous, 0, NULL, NULL );
+    }
+    CloseHandle( token );
+    return error;
 }
 
 /***********************************************************************
- *            SetupDeleteErrorW   (SETUPAPI.@)
+ *      SetupPromptReboot(SETUPAPI.@)
  */
-
-UINT WINAPI SetupDeleteErrorW( HWND parent, PCWSTR dialogTitle, PCWSTR file,
-                               UINT w32error, DWORD style)
+INT WINAPI SetupPromptReboot( HSPFILEQ handle, HWND owner, BOOL scan_only )
 {
-    FIXME( "stub: (Error Number %d when attempting to delete %s)\n",
-           w32error, debugstr_w(file) );
-    return DPROMPT_SKIPFILE;
-}
+    struct file_queue *queue = handle;
+    WCHAR text[RC_STRING_MAX_SIZE], caption[RC_STRING_MAX_SIZE];
+    INT flags = SPFILEQ_REBOOT_RECOMMENDED;
 
-/***********************************************************************
- *            SetupRenameErrorA   (SETUPAPI.@)
- */
+    TRACE("%p, %p, %d\n", handle, owner, scan_only);
 
-UINT WINAPI SetupRenameErrorA( HWND parent, PCSTR dialogTitle, PCSTR source,
-                               PCSTR target, UINT w32error, DWORD style)
-{
-    FIXME( "stub: (Error Number %d when attempting to rename %s to %s)\n",
-           w32error, debugstr_a(source), debugstr_a(target));
-    return DPROMPT_SKIPFILE;
-}
+    if (queue)
+    {
+        if (handle == INVALID_HANDLE_VALUE || queue->magic != FILE_QUEUE_MAGIC)
+        {
+            SetLastError( ERROR_INVALID_HANDLE );
+            return -1;
+        }
+        flags = queue->file_in_use ? SPFILEQ_FILE_IN_USE | SPFILEQ_REBOOT_RECOMMENDED : 0;
+    }
+    else if (scan_only)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return -1;
+    }
 
-/***********************************************************************
- *            SetupRenameErrorW   (SETUPAPI.@)
- */
+    if (scan_only || !flags || (GlobalSetupFlags & PSPGF_NONINTERACTIVE)) return flags;
 
-UINT WINAPI SetupRenameErrorW( HWND parent, PCWSTR dialogTitle, PCWSTR source,
-                               PCWSTR target, UINT w32error, DWORD style)
-{
-    FIXME( "stub: (Error Number %d when attempting to rename %s to %s)\n",
-           w32error, debugstr_w(source), debugstr_w(target));
-    return DPROMPT_SKIPFILE;
-}
+    LoadStringW( hInstance, IDS_QUERY_REBOOT_TEXT, text, ARRAY_SIZE(text) );
+    LoadStringW( hInstance, IDS_QUERY_REBOOT_CAPTION, caption, ARRAY_SIZE(caption) );
+    if (MessageBoxW( owner, text, caption, MB_YESNO | MB_ICONQUESTION ) == IDYES)
+    {
+        DWORD error = restart_system();
 
-
-/***********************************************************************
- *            SetupCopyErrorA   (SETUPAPI.@)
- */
-
-UINT WINAPI SetupCopyErrorA( HWND parent, PCSTR dialogTitle, PCSTR diskname,
-                             PCSTR sourcepath, PCSTR sourcefile, PCSTR targetpath,
-                             UINT w32error, DWORD style, PSTR pathbuffer,
-                             DWORD buffersize, PDWORD requiredsize)
-{
-    FIXME( "stub: (Error Number %d when attempting to copy file %s from %s to %s)\n",
-           w32error, debugstr_a(sourcefile), debugstr_a(sourcepath) ,debugstr_a(targetpath));
-    return DPROMPT_SKIPFILE;
-}
-
-/***********************************************************************
- *            SetupCopyErrorW   (SETUPAPI.@)
- */
-
-UINT WINAPI SetupCopyErrorW( HWND parent, PCWSTR dialogTitle, PCWSTR diskname,
-                             PCWSTR sourcepath, PCWSTR sourcefile, PCWSTR targetpath,
-                             UINT w32error, DWORD style, PWSTR pathbuffer,
-                             DWORD buffersize, PDWORD requiredsize)
-{
-    FIXME( "stub: (Error Number %d when attempting to copy file %s from %s to %s)\n",
-           w32error, debugstr_w(sourcefile), debugstr_w(sourcepath) ,debugstr_w(targetpath));
-    return DPROMPT_SKIPFILE;
+        if (error != ERROR_SUCCESS)
+        {
+            ERR( "restart failed, error %lu\n", error );
+            SetLastError( error );
+            return -1;
+        }
+        flags |= SPFILEQ_REBOOT_IN_PROGRESS;
+    }
+    return flags;
 }
 
 /***********************************************************************

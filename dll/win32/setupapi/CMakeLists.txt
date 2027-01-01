@@ -24,13 +24,18 @@ list(APPEND SOURCE
     diskspace.c
     driver.c
     drvstore.c
+    filelog.c
+    hwprofile.c
     infusers.c
+    infverify.c
     install.c
     interface.c
+    miniicon.c
     misc.c
     parser.c
     query.c
     queue.c
+    queueerr.c
     setupcab.c
     stringtable.c
     srclist.c

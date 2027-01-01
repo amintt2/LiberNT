@@ -99,7 +99,7 @@ private:
     static LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR data);
     void FreeCrumbs();
     void Layout();
-    void AnimateChevron(UINT id, BOOL open);
+    void ShowChevron(UINT id, BOOL open);
     void NoteMenuDismiss(UINT id);
     void ShowChildren(int index);
     void ShowOverflow();

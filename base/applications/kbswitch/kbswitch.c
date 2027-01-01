@@ -1164,6 +1164,7 @@ SyncLanguageTrayIcon(HWND hwnd, HKL hKL OPTIONAL)
     if (!hIcon)
         return;
 
+    SetPropW(hwnd, L"LiberNT.InputLanguage", ULongToHandle(wLangID));
     tnid.uCallbackMessage = WM_NOTIFYICONMSG;
     tnid.hIcon = hIcon;
     StringCchCopy(tnid.szTip, _countof(tnid.szTip), szName);

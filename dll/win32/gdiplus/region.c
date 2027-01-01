@@ -514,6 +514,11 @@ GpStatus WINGDIPAPI GdipCreateRegionRectI(GDIPCONST GpRect *rect,
 
     TRACE("%p, %p\n", rect, region);
 
+#ifdef __LIBERNT__
+    if (!rect)
+        return InvalidParameter;
+#endif
+
     set_rect(&rectf, rect->X, rect->Y, rect->Width, rect->Height);
     return GdipCreateRegionRect(&rectf, region);
 }
@@ -798,13 +803,23 @@ GpStatus WINGDIPAPI GdipGetRegionData(GpRegion *region, BYTE *buffer, UINT size,
     return Ok;
 }
 
+#ifdef __LIBERNT__
+static GpStatus read_element(struct memory_buffer *mbuf, GpRegion *region, region_element *node, INT *count, UINT depth)
+#else
 static GpStatus read_element(struct memory_buffer *mbuf, GpRegion *region, region_element *node, INT *count)
+#endif
 {
     GpStatus status;
     const DWORD *type;
 
     type = buffer_read(mbuf, sizeof(*type));
+#ifdef __LIBERNT__
+    /* A node that fails has no children to delete */
+    node->type = RegionDataEmptyRect;
+    if (!type || depth > MAX_REGION_DEPTH) return InvalidParameter;
+#else
     if (!type) return Ok;
+#endif
 
     TRACE("type %#lx\n", *type);
 
@@ -830,6 +845,24 @@ static GpStatus read_element(struct memory_buffer *mbuf, GpRegion *region, regio
             return OutOfMemory;
         }
 
+#ifdef __LIBERNT__
+        node->type = RegionDataEmptyRect;
+        status = read_element(mbuf, region, left, count, depth + 1);
+        if (status == Ok)
+        {
+            status = read_element(mbuf, region, right, count, depth + 1);
+            if (status == Ok)
+            {
+                node->type = *type;
+                node->elementdata.combine.left = left;
+                node->elementdata.combine.right = right;
+                region->num_children += 2;
+                return Ok;
+            }
+            delete_element(right);
+        }
+        delete_element(left);
+#else
         status = read_element(mbuf, region, left, count);
         if (status == Ok)
         {
@@ -842,6 +875,7 @@ static GpStatus read_element(struct memory_buffer *mbuf, GpRegion *region, regio
                 return Ok;
             }
         }
+#endif
 
         free(left);
         free(right);
@@ -881,6 +915,12 @@ static GpStatus read_element(struct memory_buffer *mbuf, GpRegion *region, regio
             ERR("invalid path header magic %#lx\n", path_header->magic);
             return InvalidParameter;
         }
+
+#ifdef __LIBERNT__
+        if (!elements_fit(mbuf->size, mbuf->pos, path_header->count,
+                (path_header->flags & FLAGS_INTPATH ? sizeof(packed_point) : sizeof(GpPointF)) + 1))
+            return InvalidParameter;
+#endif
 
         /* Windows always fails to create an empty path in a region */
         if (!path_header->count)
@@ -1000,7 +1040,11 @@ GpStatus WINGDIPAPI GdipCreateRegionRgnData(GDIPCONST BYTE *data, INT size, GpRe
         return status;
 
     count = 0;
+#ifdef __LIBERNT__
+    status = read_element(&mbuf, *region, &(*region)->node, &count, 0);
+#else
     status = read_element(&mbuf, *region, &(*region)->node, &count);
+#endif
     if (status == Ok && !count)
         status = InvalidParameter;
 

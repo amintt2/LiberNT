@@ -40,6 +40,7 @@
 #define DWM_ROUTINE_PRESENTED    0xfffe001c
 #define DWM_ROUTINE_DCOMP        0xfffe0022
 #define DWM_ROUTINE_CHROME       0xfffe0024
+#define DWM_ROUTINE_THUMBNAIL    0xfffe0026
 #define DWM_ROUTINE_CLOAK        0xfffd005a /* NtUserCallTwoParam(window, cloaked) */
 
 typedef struct _DWM_CHROME_COPY
@@ -343,6 +344,10 @@ typedef struct _DXGK_REDIRECTION_SURFACES_SYNC
 #define DWM_PROP_CAPTION_MINIMIZE     L"LiberNT.Dwm.CaptionMinimize"
 #define DWM_PROP_CAPTION_ROW          L"LiberNT.Dwm.CaptionRow"
 #define DWM_PROP_CAPTION_STATE        L"LiberNT.Dwm.CaptionState"
+/* The WTNCA_* bits that SetWindowThemeAttribute stored */
+#define DWM_PROP_NONCLIENT_OPTIONS    L"LiberNT.UxTheme.NonClientOptions"
+#define DWM_NONCLIENT_NO_TITLE        0x00000001u
+#define DWM_NONCLIENT_NO_ICON         0x00000002u
 #define DWM_CAPTION_PACK(Low, High) \
     ((((ULONG)(Low)) & 0xFFFFu) | ((((ULONG)(High)) & 0xFFFFu) << 16))
 #define DWM_PROP_SHEET_OF_GLASS       L"LiberNT.Dwm.SheetOfGlass"
@@ -360,6 +365,8 @@ typedef struct _DXGK_REDIRECTION_SURFACES_SYNC
 #define DWM_PROP_WINDOW_CORNER_PREFERENCE L"LiberNT.Dwm.WindowCornerPreference"
 #define DWM_PROP_THEMED_FRAME         L"LiberNT.Dwm.ThemedFrame"
 #define DWM_PROP_RESIZE_ONLY_FRAME    L"LiberNT.Dwm.ResizeOnlyFrame"
+#define DWM_RESIZE_ONLY_ALL           1u
+#define DWM_RESIZE_ONLY_BELOW_CAPTION 2u
 #define DWM_PROP_NC_RENDERING_POLICY  L"LiberNT.Dwm.NcRenderingPolicy"
 #define DWM_PROP_CLOAK                L"LiberNT.Dwm.Cloak"
 #define DWM_PROP_TRANSITION           L"LiberNT.Dwm.Transition"
@@ -450,7 +457,7 @@ DwmScaleBlur(ULONG Radius, ULONG_PTR Scale)
 
 #define DWM_NC_RENDERING_DISABLED   1u
 
-#define DWM_CORNER_RADIUS_96        7u
+#define DWM_CORNER_RADIUS_96        8u
 #define DWM_CORNER_RADIUS_SMALL_96  4u
 #define DWM_CORNER_RADIUS_MAX       64u
 
@@ -472,6 +479,7 @@ DwmScaleBlur(ULONG Radius, ULONG_PTR Scale)
 #define DWM_CAPTION_STATE_RESTORE          0x00000200u
 #define DWM_CAPTION_STATE_TOOLWINDOW       0x00000400u
 #define DWM_CAPTION_STATE_RIGHT(Button)    (1u << ((Button) + 11))
+#define DWM_CAPTION_STATE_HELP             0x00004000u /* the minimize button is a help button */
 #define DWM_CAPTION_STATE_VALID            0x80000000u
 
 #define DWM_BACKDROP_REGION_NONCLIENT 1u
@@ -495,6 +503,8 @@ DwmScaleBlur(ULONG Radius, ULONG_PTR Scale)
 #define DWM_CHROME_CLASSIC        0x00000400u
 #define DWM_CHROME_DWM_FRAME      0x00000800u
 #define DWM_CHROME_OPAQUE_PAINT   0x00001000u /* see DWM_PROP_OPAQUE_FRAME_PAINT */
+#define DWM_CHROME_NO_TITLE       0x00002000u /* see DWM_PROP_NONCLIENT_OPTIONS */
+#define DWM_CHROME_NO_ICON        0x00004000u
 
 #define DWM_ANIM_MINIMIZE 1u
 #define DWM_ANIM_RESTORE  2u
@@ -666,6 +676,7 @@ typedef struct _DWM_WIN
     DWM_DX_DIRTY DxDirty;
 } DWM_WIN, *PDWM_WIN;
 
+#define DWM_MAX_GPU_OUTPUTS 4
 #define DWM_MAX_CLOSED_WINDOWS 4u
 
 typedef struct _DWM_CLOSED_WINDOW
@@ -682,6 +693,13 @@ typedef struct _DWM_SHADOW_LAYER
     ULONG Blur;               /* CSS blur radius in px at 96 DPI: Gaussian sigma = Blur / 2 */
     ULONG Alpha;              /* 0..255 */
 } DWM_SHADOW_LAYER, *PDWM_SHADOW_LAYER;
+
+/* A monitor the desktop is on, screen px, and the DwmRefreshRate of its mode */
+typedef struct _DWM_OUTPUT_RATE
+{
+    LONG Left, Top, Right, Bottom;
+    ULONG Rate;
+} DWM_OUTPUT_RATE, *PDWM_OUTPUT_RATE;
 
 typedef struct _DWM_FRAME_HEADER
 {
@@ -721,13 +739,88 @@ typedef struct _DWM_FRAME_HEADER
     ULONGLONG ChromeWindow;
     ULONG Displays;           /* out: displays the desktop is on, each of a duplicated group */
     ULONG ChromeContent;      /* out: DWM_READ_* parts that ChromeRequest wants besides the frame */
+    ULONG ThumbnailCount;     /* out: DWM_THUMBNAIL slots filled */
     ULONG FlipWindow;         /* out: 1 + the DWM_WIN that alone covers the monitor below, 0 = none */
     ULONG FlipDirect;         /* out: a window outside this frame is shown on the monitor below without dwm */
     LONG  FlipL, FlipT;       /* out: that monitor, screen px */
     LONG  FlipR, FlipB;
+    ULONG ReducedMotion;      /* out: animation effects are off, no closing window goes on */
+    ULONG RateCount;          /* out: monitors in Rates, at least 1, the primary one first */
+    DWM_OUTPUT_RATE Rates[DWM_MAX_GPU_OUTPUTS];
 } DWM_FRAME_HEADER, *PDWM_FRAME_HEADER;
 
+#define DWM_REFRESH_RATE_DEFAULT 60u
+#define DWM_REFRESH_RATE_MIN     24u
+#define DWM_REFRESH_RATE_MAX     500u
+
+/* A display driver may report 0 or 1 for the rate the hardware chose */
+static __inline ULONG
+DwmRefreshRate(ULONG Reported)
+{
+    if (Reported < DWM_REFRESH_RATE_MIN)
+        return DWM_REFRESH_RATE_DEFAULT;
+    return Reported > DWM_REFRESH_RATE_MAX ? DWM_REFRESH_RATE_MAX : Reported;
+}
+
+/* The monitor that most of a rectangle is on, or the fastest one it touches; the primary one if it is on none */
+static __inline ULONG
+DwmRateOutput(const DWM_FRAME_HEADER *Frame, LONG Left, LONG Top, LONG Right, LONG Bottom, BOOLEAN Fastest)
+{
+    ULONG Index, Best = 0;
+    LONGLONG Most = 0;
+
+    for (Index = 0; Index < Frame->RateCount && Index < DWM_MAX_GPU_OUTPUTS; ++Index)
+    {
+        const DWM_OUTPUT_RATE *Output = &Frame->Rates[Index];
+        LONGLONG Width = (LONGLONG)(Right < Output->Right ? Right : Output->Right) - (Left > Output->Left ? Left : Output->Left);
+        LONGLONG Height = (LONGLONG)(Bottom < Output->Bottom ? Bottom : Output->Bottom) - (Top > Output->Top ? Top : Output->Top);
+        LONGLONG Value;
+
+        if (Width <= 0 || Height <= 0)
+            continue;
+        Value = Fastest ? (LONGLONG)Output->Rate : Width * Height;
+        if (Value > Most)
+        {
+            Most = Value;
+            Best = Index;
+        }
+    }
+    return Best;
+}
+
 #define DWM_DEFERRED_RETRY_MS 200
+
+#define DWM_MAX_THUMBNAILS             64u
+#define DWM_MAX_PROCESS_THUMBNAILS     256u
+
+#define DWM_THUMBNAIL_VISIBLE          0x00000001u
+#define DWM_THUMBNAIL_CLIENT_ONLY      0x00000002u
+#define DWM_THUMBNAIL_HAS_SOURCE       0x00000004u
+#define DWM_THUMBNAIL_HAS_DESTINATION  0x00000008u
+
+typedef struct _DWM_THUMBNAIL
+{
+    ULONGLONG Destination;
+    ULONGLONG Source;
+    RECTL DestinationRect;    /* client coordinates of the destination window, px */
+    RECTL SourceRect;         /* coordinates of the source window or its client area, px */
+    ULONG Flags;              /* DWM_THUMBNAIL_* */
+    ULONG Opacity;            /* 0..255 */
+} DWM_THUMBNAIL, *PDWM_THUMBNAIL;
+
+#define DWM_THUMBNAIL_REGISTER   0u
+#define DWM_THUMBNAIL_UNREGISTER 1u
+#define DWM_THUMBNAIL_UPDATE     2u
+#define DWM_THUMBNAIL_QUERY      3u
+
+typedef struct _DWM_THUMBNAIL_REQUEST
+{
+    ULONG StructSize;
+    ULONG Operation;
+    ULONG Id;                 /* out for DWM_THUMBNAIL_REGISTER */
+    ULONG Reserved;
+    DWM_THUMBNAIL Thumbnail;  /* out for DWM_THUMBNAIL_QUERY */
+} DWM_THUMBNAIL_REQUEST, *PDWM_THUMBNAIL_REQUEST;
 
 /* DwmEnableBlurBehindWindow exchange. The HRGN is consumed synchronously in
  * the caller's GDI handle table and copied into kernel-owned window state. */
@@ -764,8 +857,6 @@ typedef struct _DWM_ATTACH
  * allocations the attached compositor is allowed to flip directly to the
  * VidPn source scanning that monitor out. Output 0 is the primary monitor.
  * A zero Window unregisters the output. */
-#define DWM_MAX_GPU_OUTPUTS 4
-
 typedef struct _DWM_GPU_OUTPUT
 {
     ULONG StructSize;
@@ -1007,5 +1098,7 @@ typedef struct _DWM_DCOMP_TARGET_DETACHED_RECORD
     (DWM_WINARRAY_BASE + DWM_MAX_WINDOWS * (ULONG)sizeof(DWM_WIN))
 #define DWM_SHAPERECTARRAY_BASE \
     (DWM_BLURRECTARRAY_BASE + DWM_MAX_BLUR_RECTS * (ULONG)sizeof(RECTL))
-#define DWM_FRAME_BYTES \
+#define DWM_THUMBNAILARRAY_BASE \
     (DWM_SHAPERECTARRAY_BASE + DWM_MAX_SHAPE_RECTS * (ULONG)sizeof(RECTL))
+#define DWM_FRAME_BYTES \
+    (DWM_THUMBNAILARRAY_BASE + DWM_MAX_THUMBNAILS * (ULONG)sizeof(DWM_THUMBNAIL))

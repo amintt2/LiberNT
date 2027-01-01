@@ -6,8 +6,10 @@ include_directories(
 spec2def(secur32.dll secur32.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    account.c
     dllmain.c
     lsalpc.c
+    sasl.c
     schannel.c
     sspi.c
     stubs.c

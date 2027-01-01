@@ -372,14 +372,23 @@ LDAP * CDECL ldap_openA( char *hostname, ULONG portnumber )
 {
     LDAP *ld;
     WCHAR *hostnameW = NULL;
+#ifdef __LIBERNT__
+    ULONG err;
+#endif
 
     TRACE( "(%s, %lu)\n", debugstr_a(hostname), portnumber );
 
     if (hostname && !(hostnameW = strAtoW( hostname ))) return NULL;
 
     ld = ldap_openW( hostnameW, portnumber );
+#ifdef __LIBERNT__
+    err = GetLastError();
+#endif
 
     free( hostnameW );
+#ifdef __LIBERNT__
+    if (!ld) SetLastError( err );
+#endif
     return ld;
 }
 
@@ -391,6 +400,9 @@ LDAP * CDECL ldap_openW( WCHAR *hostname, ULONG portnumber )
     LDAP *ld = NULL;
     char *hostnameU = NULL, *url = NULL;
     WCHAR *hostnameW = NULL;
+#ifdef __LIBERNT__
+    ULONG err = WLDAP32_LDAP_NO_MEMORY;
+#endif
 
     TRACE( "(%s, %lu)\n", debugstr_w(hostname), portnumber );
 
@@ -411,8 +423,18 @@ exit:
         ld->ld_host = hostnameW;
     else
         free( hostnameW );
+#ifdef __LIBERNT__
+    if (ld && (err = WLDAP32_ldap_connect( ld, NULL )) != WLDAP32_LDAP_SUCCESS)
+    {
+        WLDAP32_ldap_unbind( ld );
+        ld = NULL;
+    }
+#endif
     free( hostnameU );
     free( url );
+#ifdef __LIBERNT__
+    if (!ld) SetLastError( err );
+#endif
     return ld;
 }
 

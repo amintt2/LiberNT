@@ -31,7 +31,7 @@ void DwmDxScanoutStopped(void);
 void DwmDxSweepSurfaces(const DWM_WIN *Windows, ULONG Count);
 void DwmDxCleanupSurfaces(void);
 void DwmDxReleaseRedirectionMappings(void);
-BOOL DwmDxWaitForVBlank(void);
+BOOL DwmDxWaitForVBlank(ULONG Output, POINT Place);
 
 #ifdef __cplusplus
 }

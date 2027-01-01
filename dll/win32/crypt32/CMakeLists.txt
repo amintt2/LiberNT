@@ -26,9 +26,11 @@ list(APPEND SOURCE
     ctl.c
     ctlusage.c
     decode.c
+    disallowed.c
     encode.c
     filestore.c
     issuancepolicy.c
+    keyid.c
     keysign.c
     main.c
     message.c
@@ -44,10 +46,12 @@ list(APPEND SOURCE
     regstore.c
     rootstore.c
     serialize.c
+    serverocsp.c
     sip.c
     store.c
     str.c
     strongsign.c
+    timestamp.c
     reactos/lntcrypt.c
     reactos/store.c
     reactos/unixlib.c
@@ -74,7 +78,7 @@ set_module_type(crypt32 win32dll)
 target_include_directories(crypt32 PRIVATE ${SYSCATALOG_DIR})
 add_dependencies(crypt32 host-tools)
 target_link_libraries(crypt32 wine ${PSEH_LIB} oldnames)
-add_delay_importlibs(crypt32 cryptnet rpcrt4 bcrypt ncrypt userenv)
+add_delay_importlibs(crypt32 cryptnet rpcrt4 bcrypt ncrypt userenv winhttp)
 add_importlibs(crypt32 user32 advapi32 msvcrt kernel32 ntdll)
 add_pch(crypt32 precomp.h "${PCH_SKIP_SOURCE}")
 add_cd_file(TARGET crypt32 DESTINATION libernt/system32 FOR all)

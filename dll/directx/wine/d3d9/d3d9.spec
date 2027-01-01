@@ -13,3 +13,4 @@
 @ stdcall Direct3DCreate9(long)
 @ stdcall Direct3DCreate9Ex(long ptr)
 @ stdcall Direct3DCreate9On12(long ptr long)
+@ stdcall Direct3DCreate9On12Ex(long ptr long ptr)

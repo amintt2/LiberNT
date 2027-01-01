@@ -15,6 +15,7 @@ add_compile_definitions(
 
 add_library(ucrtbase SHARED
     complex.c
+    except1.c
     printf.c
     scalbf.c
     stubs.c

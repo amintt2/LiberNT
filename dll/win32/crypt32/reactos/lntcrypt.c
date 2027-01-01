@@ -74,6 +74,43 @@ BOOL WINAPI CryptExportPKCS8(HCRYPTPROV hCryptProv, DWORD dwKeySpec, LPSTR pszPr
     return ret;
 }
 
+/* EncryptedPrivateKeyInfo, RFC 5208 section 6: the algorithm and the encrypted key, which the caller decrypts */
+static BYTE *decrypt_pkcs8(const CRYPT_PKCS8_IMPORT_PARAMS *params, DWORD *plainSize)
+{
+    CRYPT_SEQUENCE_OF_ANY *sequence = NULL;
+    CRYPT_ALGORITHM_IDENTIFIER *algorithm = NULL;
+    CRYPT_DATA_BLOB *encrypted = NULL;
+    BYTE *plain = NULL;
+    DWORD size;
+
+    *plainSize = 0;
+    if (!CryptDecodeObjectEx(X509_ASN_ENCODING, X509_SEQUENCE_OF_ANY, params->PrivateKey.pbData,
+                             params->PrivateKey.cbData, CRYPT_DECODE_ALLOC_FLAG, NULL, &sequence, &size))
+        return NULL;
+    if (sequence->cValue != 2)
+        SetLastError(CRYPT_E_ASN1_CORRUPT);
+    else if (CryptDecodeObjectEx(X509_ASN_ENCODING, X509_ALGORITHM_IDENTIFIER, sequence->rgValue[0].pbData,
+                                 sequence->rgValue[0].cbData, CRYPT_DECODE_ALLOC_FLAG, NULL, &algorithm, &size) &&
+             CryptDecodeObjectEx(X509_ASN_ENCODING, X509_OCTET_STRING, sequence->rgValue[1].pbData,
+                                 sequence->rgValue[1].cbData, CRYPT_DECODE_ALLOC_FLAG, NULL, &encrypted, &size) &&
+             params->pDecryptPrivateKeyFunc(*algorithm, *encrypted, NULL, plainSize, params->pVoidDecryptFunc) &&
+             (plain = CryptMemAlloc(*plainSize)))
+    {
+        size = *plainSize;
+        if (!params->pDecryptPrivateKeyFunc(*algorithm, *encrypted, plain, plainSize, params->pVoidDecryptFunc) ||
+            *plainSize > size)
+        {
+            SecureZeroMemory(plain, size);
+            CryptMemFree(plain);
+            plain = NULL;
+        }
+    }
+    LocalFree(encrypted);
+    LocalFree(algorithm);
+    LocalFree(sequence);
+    return plain;
+}
+
 BOOL WINAPI CryptImportPKCS8(CRYPT_PKCS8_IMPORT_PARAMS sPrivateKeyAndParams, DWORD dwFlags,
                              HCRYPTPROV *phCryptProv, void *pvAuxInfo)
 {
@@ -82,6 +119,8 @@ BOOL WINAPI CryptImportPKCS8(CRYPT_PKCS8_IMPORT_PARAMS sPrivateKeyAndParams, DWO
     HCRYPTPROV prov = 0;
     HCRYPTKEY key = 0;
     DWORD size = 0, blobSize = 0;
+    BYTE *plain = NULL;
+    DWORD plainSize = 0;
     BOOL ret = FALSE;
 
     TRACE("%p %lu %#lx %p %p\n", sPrivateKeyAndParams.PrivateKey.pbData, sPrivateKeyAndParams.PrivateKey.cbData,
@@ -97,9 +136,12 @@ BOOL WINAPI CryptImportPKCS8(CRYPT_PKCS8_IMPORT_PARAMS sPrivateKeyAndParams, DWO
     if (!CryptDecodeObjectEx(X509_ASN_ENCODING, PKCS_PRIVATE_KEY_INFO, sPrivateKeyAndParams.PrivateKey.pbData,
                              sPrivateKeyAndParams.PrivateKey.cbData, CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size))
     {
-        if (sPrivateKeyAndParams.pDecryptPrivateKeyFunc)
-            FIXME("encrypted PKCS #8 private keys are not supported\n");
-        return FALSE;
+        if (!sPrivateKeyAndParams.pDecryptPrivateKeyFunc ||
+            !(plain = decrypt_pkcs8(&sPrivateKeyAndParams, &plainSize)))
+            return FALSE;
+        if (!CryptDecodeObjectEx(X509_ASN_ENCODING, PKCS_PRIVATE_KEY_INFO, plain, plainSize, CRYPT_DECODE_ALLOC_FLAG,
+                                 NULL, &info, &size))
+            goto done;
     }
     if (!info->Algorithm.pszObjId || strcmp(info->Algorithm.pszObjId, szOID_RSA_RSA))
     {
@@ -136,50 +178,147 @@ done:
         SecureZeroMemory(blob, blobSize);
         LocalFree(blob);
     }
+    if (plain)
+    {
+        SecureZeroMemory(plain, plainSize);
+        CryptMemFree(plain);
+    }
+    if (info) SecureZeroMemory(info, size);
     LocalFree(info);
     return ret;
 }
 
+typedef struct _ASYNC_PARAMETER
+{
+    struct _ASYNC_PARAMETER *next;
+    LPSTR oid;
+    void *value;
+    PFN_CRYPT_ASYNC_PARAM_FREE_FUNC free;
+    char name[1];
+} ASYNC_PARAMETER;
+
+typedef struct _ASYNC_HANDLE
+{
+    SRWLOCK lock;
+    ASYNC_PARAMETER *parameters;
+} ASYNC_HANDLE;
+
+/* the link to the parameter, or the link at the end of the list */
+static ASYNC_PARAMETER **find_async_param(ASYNC_HANDLE *async, LPCSTR oid)
+{
+    ASYNC_PARAMETER **link = &async->parameters;
+
+    while (*link && (*link)->oid != oid && (IS_INTOID(oid) || IS_INTOID((*link)->oid) || strcmp((*link)->oid, oid)))
+        link = &(*link)->next;
+    return link;
+}
+
+static void free_async_param(ASYNC_PARAMETER *param)
+{
+    if (param->free) param->free(param->oid, param->value);
+    CryptMemFree(param);
+}
+
 BOOL WINAPI CryptCreateAsyncHandle(DWORD dwFlags, PHCRYPTASYNC phAsync)
 {
+    ASYNC_HANDLE *async;
+
     TRACE("(%#lx, %p)\n", dwFlags, phAsync);
 
-    if (!phAsync)
+    if (!phAsync || dwFlags)
     {
         SetLastError(E_INVALIDARG);
         return FALSE;
     }
     *phAsync = NULL;
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    if (!(async = CryptMemAlloc(sizeof(*async)))) return FALSE;
+    InitializeSRWLock(&async->lock);
+    async->parameters = NULL;
+    *phAsync = (HCRYPTASYNC)async;
+    return TRUE;
 }
 
 BOOL WINAPI CryptSetAsyncParam(HCRYPTASYNC hAsync, LPSTR pszParamOid, LPVOID pvParam,
                                PFN_CRYPT_ASYNC_PARAM_FREE_FUNC pfnFree)
 {
+    ASYNC_HANDLE *async = (ASYNC_HANDLE *)hAsync;
+    ASYNC_PARAMETER *param = NULL, *previous, **link;
+    size_t length;
+
     TRACE("(%p, %s, %p, %p)\n", hAsync, debugstr_a(pszParamOid), pvParam, pfnFree);
 
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    if (!async || !pszParamOid)
+    {
+        SetLastError(E_INVALIDARG);
+        return FALSE;
+    }
+    if (pvParam)
+    {
+        length = IS_INTOID(pszParamOid) ? 0 : strlen(pszParamOid);
+        if (!(param = CryptMemAlloc(sizeof(*param) + length))) return FALSE;
+        param->oid = pszParamOid;
+        if (!IS_INTOID(pszParamOid)) param->oid = memcpy(param->name, pszParamOid, length + 1);
+        param->value = pvParam;
+        param->free = pfnFree;
+        param->next = NULL;
+    }
+    AcquireSRWLockExclusive(&async->lock);
+    link = find_async_param(async, pszParamOid);
+    previous = *link;
+    if (param)
+    {
+        if (previous) param->next = previous->next;
+        *link = param;
+    }
+    else if (previous)
+        *link = previous->next;
+    ReleaseSRWLockExclusive(&async->lock);
+    /* the function of the caller runs without the lock: it may use the handle */
+    if (previous) free_async_param(previous);
+    return TRUE;
 }
 
 BOOL WINAPI CryptGetAsyncParam(HCRYPTASYNC hAsync, LPSTR pszParamOid, LPVOID *ppvParam,
                                PFN_CRYPT_ASYNC_PARAM_FREE_FUNC *ppfnFree)
 {
+    ASYNC_HANDLE *async = (ASYNC_HANDLE *)hAsync;
+    ASYNC_PARAMETER *param;
+    BOOL ret;
+
     TRACE("(%p, %s, %p, %p)\n", hAsync, debugstr_a(pszParamOid), ppvParam, ppfnFree);
 
     if (ppvParam) *ppvParam = NULL;
     if (ppfnFree) *ppfnFree = NULL;
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    if (!async || !pszParamOid)
+    {
+        SetLastError(E_INVALIDARG);
+        return FALSE;
+    }
+    AcquireSRWLockShared(&async->lock);
+    param = *find_async_param(async, pszParamOid);
+    ret = param != NULL;
+    if (ret && ppvParam) *ppvParam = param->value;
+    if (ret && ppfnFree) *ppfnFree = param->free;
+    ReleaseSRWLockShared(&async->lock);
+    if (!ret) SetLastError(E_INVALIDARG);
+    return ret;
 }
 
 BOOL WINAPI CryptCloseAsyncHandle(HCRYPTASYNC hAsync)
 {
+    ASYNC_HANDLE *async = (ASYNC_HANDLE *)hAsync;
+    ASYNC_PARAMETER *param;
+
     TRACE("(%p)\n", hAsync);
 
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    if (!async) return TRUE;
+    while ((param = async->parameters))
+    {
+        async->parameters = param->next;
+        free_async_param(param);
+    }
+    CryptMemFree(async);
+    return TRUE;
 }
 
 PCTL_ENTRY WINAPI CertFindSubjectInCTL(DWORD dwEncodingType, DWORD dwSubjectType, void *pvSubject,

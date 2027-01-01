@@ -64,6 +64,7 @@ struct parameter
 struct library_function
 {
     const char *name;
+    struct vkd3d_shader_code dxbc;
     const uint32_t *code;
     uint32_t code_count;
     const uint8_t *rdef;

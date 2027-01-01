@@ -8,6 +8,8 @@
  */
 
 #include "precomp.h"
+#include "tasklayout.h"
+#include "taskbarbutton.h"
 #include <math.h>
 #include <menuglyphs.h>
 #include <commoncontrols.h>
@@ -15,8 +17,10 @@
 #include <regstr.h>
 #include "appbar.h"
 #include "quicklinks.h"
+#include "searchbar.h"
 #include <dwmapi.h>
 #include <libernt/dwmframe.h>
+#include "refreshtick.h"
 #include <libernt/shelltoast.h>
 #include <libernt/windowrefit.h>
 
@@ -28,31 +32,80 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define TWM_SETDOCKPROGRESS   (WM_APP + 0x105)
 #define TWM_HOLDDOCKBAND      (WM_APP + 0x106)
 #define TWM_SETDOCKLUMA       (WM_APP + 0x107)
+#define TWM_AUTOHIDETICK      (WM_APP + 0x10A)
 
 #define TIMER_ID_AUTOHIDE 1
 #define TIMER_ID_MOUSETRACK 2
 #define TIMER_ID_DOCKBAND 3
 #define TIMER_ID_DOCKLUMA 4
-#define DOCK_BAND_MS 320
-#define DOCK_LUMA_MS 420
+#define DOCK_BAND_MS max(1u, ShellMotion(MotionWindowMove).Length)
+#define DOCK_LUMA_MS DOCK_BAND_MS
 #define MOUSETRACK_INTERVAL 100
-#define AUTOHIDE_DELAY_HIDE 2000
-#define AUTOHIDE_DELAY_SHOW 50
+#define AUTOHIDE_DELAY_HIDE MotionTaskbarHideWait
+#define AUTOHIDE_DELAY_SHOW MotionTaskbarShowWait
 #define AUTOHIDE_INTERVAL_ANIMATING 10
-
-#define AUTOHIDE_SPEED_SHOW 10
-#define AUTOHIDE_SPEED_HIDE 1
 
 #define TIMER_ID_STARTLOGO 1
 #define STARTLOGO_INTERVAL 15
-#define STARTLOGO_PRESS_MS 50
-#define STARTLOGO_RELEASE_MS 250
 #define STARTLOGO_PRESSED_SCALE (5.0 / 6.0)
 
 #define AUTOHIDE_HIDDEN 0
 #define AUTOHIDE_SHOWING 1
 #define AUTOHIDE_SHOWN 2
 #define AUTOHIDE_HIDING 3
+
+/* Where the bar was when it began to come or to go, and when that was. It moves on every refresh of its monitor;
+ * the timer waits before that, and ends the movement if the refreshes do not come */
+struct AUTOHIDE_SLIDE
+{
+    SIZE From;
+    LONGLONG Start;
+    REFRESH_TICK *Tick;
+
+    static LONGLONG Now()
+    {
+        LARGE_INTEGER Counter, Frequency;
+
+        QueryPerformanceCounter(&Counter);
+        QueryPerformanceFrequency(&Frequency);
+        return Counter.QuadPart / Frequency.QuadPart * 1000000 + Counter.QuadPart % Frequency.QuadPart * 1000000 / Frequency.QuadPart;
+    }
+
+    void Begin(HWND hWnd, SIZE Offset, UINT Wait)
+    {
+        RefreshTickStop(&Tick);
+        From = Offset;
+        Start = Now() + Wait * 1000LL;
+        SetTimer(hWnd, TIMER_ID_AUTOHIDE, max(Wait, (UINT)AUTOHIDE_INTERVAL_ANIMATING), NULL);
+    }
+
+    /* A hidden bar lies mostly on the next monitor, so the caller names the one it belongs to */
+    BOOL Step(HWND hWnd, HMONITOR Monitor, SIZE To, MOTION_ACTION Action, SIZE *Offset)
+    {
+        LONGLONG Elapsed = max(0LL, Now() - Start);
+        UINT Length = ShellMotion(Action).Length;
+
+        Offset->cx = MotionBetween(From.cx, To.cx, Elapsed, Length * 1000ULL);
+        Offset->cy = MotionBetween(From.cy, To.cy, Elapsed, Length * 1000ULL);
+        if (Elapsed >= Length * 1000LL)
+        {
+            Stop(hWnd);
+            return TRUE;
+        }
+        if (Tick != NULL && Tick->Monitor != Monitor)
+            RefreshTickStop(&Tick);
+        if (Tick == NULL)
+            Tick = RefreshTickStart(hWnd, Monitor, TWM_AUTOHIDETICK);
+        SetTimer(hWnd, TIMER_ID_AUTOHIDE, Tick != NULL ? Length + AUTOHIDE_INTERVAL_ANIMATING : AUTOHIDE_INTERVAL_ANIMATING, NULL);
+        return FALSE;
+    }
+
+    void Stop(HWND hWnd)
+    {
+        RefreshTickStop(&Tick);
+        KillTimer(hWnd, TIMER_ID_AUTOHIDE);
+    }
+};
 
 #define IDHK_RUN 0x1f4
 #define IDHK_MINIMIZE_ALL 0x1f5
@@ -66,7 +119,6 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define IDHK_SYS_PROPERTIES 0x1fd
 #define IDHK_DESKTOP 0x1fe
 #define IDHK_PAGER 0x1ff
-#define IDHK_ACTIVATE_TASK 0x209
 #define IDHK_QUICK_SETTINGS 0x20a
 #define IDHK_SETTINGS 0x20b
 #define IDHK_ACCESSIBILITY 0x20c
@@ -74,6 +126,12 @@ HRESULT TrayWindowCtxMenuCreator(ITrayWindow * TrayWnd, IContextMenu ** ppCtxMen
 #define IDHK_QUICK_LINKS 0x20e
 #define IDHK_CAPTURE_REGION 0x20f
 #define IDHK_CAPTURE_RECORD 0x210
+#define IDHK_FOCUS_TASKS 0x211
+#define IDHK_FOCUS_TASKS_BACK 0x212
+#define IDHK_SEARCH 0x213
+#define IDHK_SEARCH_Q 0x214
+#define IDHK_ACTIVATE_TASK 0x300
+#define IDHK_ACTIVATE_TASK_LAST 0x331
 
 enum { NONE, TILED, CASCADED } g_Arrangement = NONE;
 
@@ -246,6 +304,7 @@ class CStartButton
     BOOL m_bModernTaskbar;
     BOOL m_bWhiteLogo;
     BOOL m_bInitialized;
+    INT m_OrbBox;
     COLORREF m_crMaterial;
 
     HBITMAP m_OrbSource[3];
@@ -269,6 +328,7 @@ public:
           m_bModernTaskbar(FALSE),
           m_bWhiteLogo(FALSE),
           m_bInitialized(FALSE),
+          m_OrbBox(0),
           m_crMaterial(0),
           m_OrbSize(0),
           m_bPressed(FALSE),
@@ -453,13 +513,15 @@ public:
         BOOL bModernTaskbar = ShellGetTaskbarMaterial(&crMaterial);
         BOOL bThemeStyle = Engine && Engine->OpenActiveStyle(0, &ActiveStyle) == S_OK && ActiveStyle;
         BOOL bWhiteLogo = bModernTaskbar && !bThemeStyle && !ShellColorIsLight(crMaterial);
-        BOOL bRebuildImages = (bModernTaskbar != m_bModernTaskbar || bWhiteLogo != m_bWhiteLogo || !m_ImageList);
+        INT OrbBox = ShellScaleForDpi(!bModernTaskbar ? 20 : bThemeStyle ? 42 : 37);
+        BOOL bRebuildImages = (bModernTaskbar != m_bModernTaskbar || bWhiteLogo != m_bWhiteLogo || OrbBox != m_OrbBox || !m_ImageList);
         WCHAR szStartCaption[32];
 
         if (ActiveStyle)
             Engine->CloseStyle(ActiveStyle);
         m_bModernTaskbar = bModernTaskbar;
         m_bWhiteLogo = bWhiteLogo;
+        m_OrbBox = OrbBox;
         m_crMaterial = crMaterial;
         ClosePlasmaStyle();
         if (ShellOpenTaskbarStyle(0, &m_PlasmaStyle) != S_OK)
@@ -468,7 +530,7 @@ public:
         if (bRebuildImages)
         {
             ClearImageList();
-            m_ImageList = CreateStartOrbImageList(ShellScaleForDpi(m_bModernTaskbar ? 42 : 20), m_bWhiteLogo);
+            m_ImageList = CreateStartOrbImageList(m_OrbBox, m_bWhiteLogo);
             if (m_ImageList)
             {
                 const INT Margin = ShellScaleForDpi(1);
@@ -478,7 +540,7 @@ public:
                 SendMessageW(BCM_SETIMAGELIST, 0, (LPARAM)&bil);
                 m_bOrbIcon = TRUE;
                 if (m_bModernTaskbar)
-                    CreateOrbSources(ShellScaleForDpi(42));
+                    CreateOrbSources(m_OrbBox);
             }
             else if (!m_bModernTaskbar)
             {
@@ -569,7 +631,7 @@ public:
         SetCapture();
         m_bPressed = TRUE;
         m_PressTime = GetMessageTime();
-        AnimateLogo(STARTLOGO_PRESSED_SCALE, STARTLOGO_PRESS_MS);
+        AnimateLogo(STARTLOGO_PRESSED_SCALE, ShellMotion(MotionPress).Length);
         return 0;
     }
 
@@ -624,7 +686,7 @@ public:
         if (!m_bPressed)
             return;
         m_bPressed = FALSE;
-        AnimateLogo(1.0, STARTLOGO_RELEASE_MS);
+        AnimateLogo(1.0, ShellMotion(MotionRelease).Length);
     }
 
     VOID AnimateLogo(double Target, UINT Duration)
@@ -633,7 +695,15 @@ public:
         m_AnimTo = Target;
         m_AnimStart = GetTickCount64();
         m_AnimDuration = Duration;
-        SetTimer(TIMER_ID_STARTLOGO, STARTLOGO_INTERVAL, NULL);
+        if (Duration == 0)
+        {
+            m_LogoScale = Target;
+            KillTimer(TIMER_ID_STARTLOGO);
+        }
+        else
+        {
+            SetTimer(TIMER_ID_STARTLOGO, STARTLOGO_INTERVAL, NULL);
+        }
         InvalidateRect(NULL, FALSE);
     }
 
@@ -653,8 +723,7 @@ public:
         }
         else
         {
-            double s = pow((double)Elapsed / m_AnimDuration, 1.0 / 3.0);
-            m_LogoScale = m_AnimFrom + (m_AnimTo - m_AnimFrom) * s * s * (3.0 - 2.0 * s);
+            m_LogoScale = m_AnimFrom + (m_AnimTo - m_AnimFrom) * MotionPosition(Elapsed, m_AnimDuration) / MotionOne;
         }
         InvalidateRect(NULL, FALSE);
         return 0;
@@ -1038,6 +1107,38 @@ public:
 
 #define TRAY_MAX_SECONDARY 7
 
+static VOID
+StripGroup(CTaskbarButton &Search, TASKBAR_GROUP *Group)
+{
+    ZeroMemory(Group, sizeof(*Group));
+    Group->StartWidth = ShellScaleForDpi(g_TaskbarSettings.bCentered ? 44 : 48);
+    Group->CellWidth = ShellScaleForDpi(44);
+    if (Search.m_hWnd && g_TaskbarSettings.SearchMode)
+    {
+        Group->SearchIconWidth = Group->CellWidth;
+        Group->SearchWidth = g_TaskbarSettings.SearchMode == 1 ? Group->CellWidth : Search.PillWidth();
+    }
+}
+
+static VOID
+CreateSearchButton(CTaskbarButton &Search, HWND hwndTray)
+{
+    WCHAR Text[64];
+
+    ShellLoadString(IDS_TASKBAR_SEARCH, L"Search", Text, _countof(Text));
+    Search.Create(hwndTray, Text);
+}
+
+static VOID
+PlaceSearchButton(CTaskbarButton &Search, const TASKBAR_PLACES *Places, INT Height)
+{
+    if (!Search.m_hWnd)
+        return;
+    Search.SetWindowPos(NULL, Places->SearchLeft, 0, Places->SearchWidth, Height,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS |
+                            (Places->SearchWidth ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+}
+
 /* The taskbar of a monitor that does not hold the main taskbar. It shows the main taskbar's task buttons and the
  * clock; its Start button opens the Start menu of the main taskbar. */
 class CSecondaryTrayWindow :
@@ -1065,10 +1166,15 @@ class CSecondaryTrayWindow :
     BOOL m_ClockSplit;
     BOOL m_ClockLeft;
     BOOL m_Placing;
+    BOOL m_StripAligning;
+    INT m_StripTasks;
+    INT m_StripRoom;
+    CTaskbarButton m_Search;
     RECT m_rcPlace;
     DWORD m_Edge;
     UINT m_HideState;
     LONG m_HideOffset;
+    AUTOHIDE_SLIDE m_HideSlide;
     BOOL m_bAutoHide;
     BOOL m_bLowered;
 
@@ -1098,6 +1204,15 @@ class CSecondaryTrayWindow :
                 break;
         }
         return max(0, Reach - GetSystemMetrics(IsEdgeHorizontal() ? SM_CYSIZEFRAME : SM_CXSIZEFRAME));
+    }
+
+    /* NULL when the display has gone or changed: the update that follows closes this taskbar */
+    HMONITOR GetAssignedMonitor() const
+    {
+        HMONITOR hMonitor = MonitorFromRect(&m_rcMonitor, MONITOR_DEFAULTTONULL);
+        MONITORINFO mi = { sizeof(mi) };
+
+        return GetMonitorInfoW(hMonitor, &mi) && EqualRect(&mi.rcMonitor, &m_rcMonitor) ? hMonitor : NULL;
     }
 
     /* A taskbar that hides slides past its edge of the display */
@@ -1163,35 +1278,43 @@ class CSecondaryTrayWindow :
             bOver = TRUE;
         if (bOver && (m_HideState == AUTOHIDE_HIDING || m_HideState == AUTOHIDE_HIDDEN))
         {
-            SetTimer(TIMER_ID_AUTOHIDE, m_HideState == AUTOHIDE_HIDDEN ? AUTOHIDE_DELAY_SHOW : AUTOHIDE_INTERVAL_ANIMATING, NULL);
-            m_HideState = AUTOHIDE_SHOWING;
+            BeginHideSlide(AUTOHIDE_SHOWING, m_HideState == AUTOHIDE_HIDDEN ? AUTOHIDE_DELAY_SHOW : 0);
         }
         else if (!bOver && (m_HideState == AUTOHIDE_SHOWING || m_HideState == AUTOHIDE_SHOWN))
         {
-            SetTimer(TIMER_ID_AUTOHIDE, m_HideState == AUTOHIDE_SHOWN ? AUTOHIDE_DELAY_HIDE : AUTOHIDE_INTERVAL_ANIMATING, NULL);
-            m_HideState = AUTOHIDE_HIDING;
+            BeginHideSlide(AUTOHIDE_HIDING, m_HideState == AUTOHIDE_SHOWN ? AUTOHIDE_DELAY_HIDE : 0);
         }
         if (!bOver)
             KillTimer(TIMER_ID_MOUSETRACK);
     }
 
+    VOID BeginHideSlide(UINT State, UINT Wait)
+    {
+        SIZE Offset = { 0, m_HideOffset };
+
+        m_HideState = State;
+        m_HideSlide.Begin(m_hWnd, Offset, Wait);
+    }
+
+    LRESULT OnAutoHideTick(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        if (RefreshTickTake(m_HideSlide.Tick, lParam))
+            StepAutoHide();
+        return 0;
+    }
+
     VOID StepAutoHide()
     {
-        LONG Limit = GetHideLimit();
+        SIZE Offset = { 0, m_HideOffset }, Hidden = { 0, GetHideLimit() }, Shown = { 0, 0 };
 
         ATLASSERT(m_bAutoHide);
-        if (m_HideState == AUTOHIDE_HIDING)
-            m_HideOffset = min(Limit, m_HideOffset + AUTOHIDE_SPEED_HIDE);
-        else if (m_HideState == AUTOHIDE_SHOWING)
-            m_HideOffset = max(0, m_HideOffset - AUTOHIDE_SPEED_SHOW);
-        if (m_HideState == AUTOHIDE_HIDING && m_HideOffset == Limit)
+        if (m_HideState == AUTOHIDE_HIDING && m_HideSlide.Step(m_hWnd, GetAssignedMonitor(), Hidden, MotionTaskbarHide, &Offset))
             m_HideState = AUTOHIDE_HIDDEN;
-        else if (m_HideState == AUTOHIDE_SHOWING && m_HideOffset == 0)
+        else if (m_HideState == AUTOHIDE_SHOWING && m_HideSlide.Step(m_hWnd, GetAssignedMonitor(), Shown, MotionTaskbarShow, &Offset))
             m_HideState = AUTOHIDE_SHOWN;
+        m_HideOffset = Offset.cy;
         if (m_HideState == AUTOHIDE_HIDDEN || m_HideState == AUTOHIDE_SHOWN)
-            KillTimer(TIMER_ID_AUTOHIDE);
-        else
-            SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
+            m_HideSlide.Stop(m_hWnd);
         PlaceWindow();
         if (m_ClockPanel.m_hWnd != NULL)
             AlignClockPanel();
@@ -1488,6 +1611,30 @@ class CSecondaryTrayWindow :
             ::SendMessageW(m_TaskSwitch, TSWM_UPDATETASKBARPOS, 0, 0);
     }
 
+    BOOL IsTaskStrip()
+    {
+        return m_StartButton.IsModernTaskbar() && IsEdgeHorizontal() && !m_PlasmaStyle;
+    }
+
+    VOID AlignStrip(const RECT *prcClient, INT Room)
+    {
+        TASKBAR_GROUP Group;
+        TASKBAR_PLACES Places;
+
+        StripGroup(m_Search, &Group);
+        m_StripRoom = Room - Group.StartWidth - Group.SearchWidth;
+        m_StripTasks = Group.TasksWidth = TasksWidth();
+        TaskbarPlaceGroup(&Group, g_TaskbarSettings.bCentered, prcClient->right, Room, &Places);
+        m_StartButton.SetWindowPos(NULL, Places.StartLeft, 0, Group.StartWidth, prcClient->bottom,
+                                   SWP_NOZORDER | SWP_NOACTIVATE);
+        PlaceSearchButton(m_Search, &Places, prcClient->bottom);
+        if (m_TaskSwitch != NULL)
+        {
+            ::SetWindowPos(m_TaskSwitch, NULL, Places.TasksLeft, 0, Places.TasksWidth, prcClient->bottom,
+                           SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
     VOID AlignControls()
     {
         RECT rcClient, rcClock;
@@ -1496,6 +1643,8 @@ class CSecondaryTrayWindow :
 
         if (!GetClientRect(&rcClient) || m_StartButton.m_hWnd == NULL)
             return;
+        if (!IsTaskStrip() && m_Search.m_hWnd)
+            m_Search.ShowWindow(SW_HIDE);
         if (m_Dock)
         {
             AlignDock(&rcClient);
@@ -1512,7 +1661,8 @@ class CSecondaryTrayWindow :
                 StartSize.cx = MulDiv(StartSize.cy, 6, 5);
         }
         StartSize.cx = min(StartSize.cx, rcClient.right);
-        m_StartButton.SetWindowPos(NULL, 0, 0, StartSize.cx, StartSize.cy, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!IsTaskStrip())
+            m_StartButton.SetWindowPos(NULL, 0, 0, StartSize.cx, StartSize.cy, SWP_NOZORDER | SWP_NOACTIVATE);
 
         SetRect(&rcClock, rcClient.right, rcClient.bottom, rcClient.right, rcClient.bottom);
         if (m_Clock != NULL)
@@ -1531,7 +1681,15 @@ class CSecondaryTrayWindow :
             ::SetWindowPos(m_Clock, NULL, rcClock.left, rcClock.top, rcClock.right - rcClock.left, rcClock.bottom - rcClock.top,
                            SWP_NOZORDER | SWP_NOACTIVATE | (GetHideClock() ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
         }
-        if (m_TaskSwitch != NULL)
+        if (IsTaskStrip())
+        {
+            m_StripAligning = TRUE;
+            AlignStrip(&rcClient, rcClock.left);
+            if (m_TaskSwitch != NULL)
+                ::SendMessageW(m_TaskSwitch, TSWM_UPDATETASKBARPOS, 0, 0);
+            m_StripAligning = FALSE;
+        }
+        else if (m_TaskSwitch != NULL)
         {
             INT Left = Horizontal ? StartSize.cx + GetSystemMetrics(SM_CXSIZEFRAME) : 0;
             INT Top = Horizontal ? 0 : StartSize.cy + GetSystemMetrics(SM_CYSIZEFRAME);
@@ -1577,9 +1735,14 @@ public:
           m_ClockSplit(FALSE),
           m_ClockLeft(FALSE),
           m_Placing(FALSE),
+          m_StripAligning(FALSE),
+          m_StripTasks(-1),
+          m_StripRoom(0),
+          m_Search(L"search_16_regular", 20),
           m_Edge(ABE_BOTTOM),
           m_HideState(AUTOHIDE_SHOWN),
           m_HideOffset(0),
+          m_HideSlide(),
           m_bAutoHide(FALSE),
           m_bLowered(FALSE)
     {
@@ -1628,6 +1791,12 @@ public:
         return m_Edge == Edge && m_Thickness == Thickness;
     }
 
+    LRESULT OnGetHideShift(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        *(POINT *)lParam = GetHideShift();
+        return TRUE;
+    }
+
     /* The taskbar moved with its display when the displays were laid out again */
     BOOL StaysOnItsDisplay(const RECT *prcMainMonitor, DWORD Edge, LONG Thickness)
     {
@@ -1661,7 +1830,7 @@ public:
             m_bAutoHide = bAutoHide;
             m_HideState = AUTOHIDE_SHOWN;
             m_HideOffset = 0;
-            KillTimer(TIMER_ID_AUTOHIDE);
+            m_HideSlide.Stop(m_hWnd);
             if (bAutoHide)
                 SetTimer(TIMER_ID_MOUSETRACK, MOUSETRACK_INTERVAL, NULL);
             else
@@ -1751,6 +1920,7 @@ public:
         m_Theme = OpenThemeData(m_hWnd, L"TaskBar");
         if (m_StartButton.Create(m_hWnd) == NULL)
             return -1;
+        CreateSearchButton(m_Search, m_hWnd);
         hr = CTaskSwitchWnd_CreateInstance(m_hWnd, this, IID_PPV_ARG(IUnknown, &m_TaskSwitchInstance));
         if (SUCCEEDED(hr))
             hr = IUnknown_GetWindow(m_TaskSwitchInstance, &m_TaskSwitch);
@@ -1763,6 +1933,7 @@ public:
 
     LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
+        m_HideSlide.Stop(m_hWnd);
         if (m_Theme)
             CloseThemeData(m_Theme);
         m_Theme = NULL;
@@ -1874,7 +2045,19 @@ public:
     {
         if (m_Dock && m_TaskSwitch != NULL)
             Place();
+        else if (m_TaskSwitch != NULL && !m_StripAligning && IsTaskStrip() && TasksWidth() != m_StripTasks)
+            AlignControls();
         return 0;
+    }
+
+    LRESULT OnIsTaskStrip(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return IsTaskStrip();
+    }
+
+    LRESULT OnGetTaskRoom(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return m_StripRoom;
     }
 
     LRESULT OnCtlColorBtn(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -1886,6 +2069,15 @@ public:
     LRESULT OnOpenStartMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         ::SendMessageW(m_Primary->GetHWND(), TWM_OPENSTARTMENU, (WPARAM)m_StartButton.m_hWnd, 0);
+        return 0;
+    }
+
+    LRESULT OnCommand(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        if (lParam != 0 && (HWND)lParam == m_Search.m_hWnd && HIWORD(wParam) == BN_CLICKED)
+            PostMessageW(TWM_OPENSTARTMENU, 0, 0);
+        else
+            bHandled = FALSE;
         return 0;
     }
 
@@ -1944,6 +2136,7 @@ public:
     BEGIN_MSG_MAP(CSecondaryTrayWindow)
         MESSAGE_HANDLER(WM_CREATE, OnCreate)
         MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
+        MESSAGE_HANDLER(TWM_AUTOHIDETICK, OnAutoHideTick)
         MESSAGE_HANDLER(WM_SIZE, OnSize)
         MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBackground)
         MESSAGE_HANDLER(WM_THEMECHANGED, OnThemeChanged)
@@ -1953,9 +2146,13 @@ public:
         MESSAGE_HANDLER(WM_TIMECHANGE, OnForwardToChildren)
         MESSAGE_HANDLER(TWM_SETTINGSCHANGED, OnForwardToChildren)
         MESSAGE_HANDLER(TWM_SETZORDER, OnSetZOrder)
+        MESSAGE_HANDLER(WM_COMMAND, OnCommand)
+        MESSAGE_HANDLER(TWM_GETHIDESHIFT, OnGetHideShift)
         MESSAGE_HANDLER(TWM_OPENSTARTMENU, OnOpenStartMenu)
         MESSAGE_HANDLER(TWM_GETDOCKCELL, OnGetDockCell)
         MESSAGE_HANDLER(TWM_DOCKCONTENTCHANGED, OnDockContentChanged)
+        MESSAGE_HANDLER(TWM_ISTASKSTRIP, OnIsTaskStrip)
+        MESSAGE_HANDLER(TWM_GETTASKROOM, OnGetTaskRoom)
         MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
         MESSAGE_HANDLER(WM_TIMER, OnTimer)
     END_MSG_MAP()
@@ -2188,6 +2385,10 @@ class CTrayWindow :
     HLNTSTYLE m_PlasmaStyle;
     BOOL m_Dock;
     BOOL m_DockRelayout;
+    BOOL m_StripAligning;
+    INT m_StripTasks;
+    INT m_StripRoom;
+    CTaskbarButton m_Search;
     BOOL m_TrayPanelDeferred;
     INT m_DockHeight;
     LNT_PANEL_ALIGNMENT m_DockAlign;
@@ -2241,11 +2442,13 @@ class CTrayWindow :
 
     RECT m_TrayRects[4];
     SIZE m_TraySize;
+    BOOL m_WasStrip;
 
     HWND m_RunFileDlgOwner;
 
     UINT m_AutoHideState;
     SIZE m_AutoHideOffset;
+    AUTOHIDE_SLIDE m_AutoHideSlide;
     TRACKMOUSEEVENT m_MouseTrackingInfo;
 
     HDPA m_ShellServices;
@@ -2279,6 +2482,10 @@ public:
         m_PlasmaStyle(NULL),
         m_Dock(FALSE),
         m_DockRelayout(FALSE),
+        m_StripAligning(FALSE),
+        m_StripTasks(-1),
+        m_StripRoom(0),
+        m_Search(L"search_16_regular", 20),
         m_TrayPanelDeferred(FALSE),
         m_DockHeight(0),
         m_DockAlign(LntPanelAlignCenter),
@@ -2328,7 +2535,9 @@ public:
         ZeroMemory(m_SolidHooks, sizeof(m_SolidHooks));
         ZeroMemory(&m_TrayRects, sizeof(m_TrayRects));
         ZeroMemory(&m_TraySize, sizeof(m_TraySize));
+        m_WasStrip = FALSE;
         ZeroMemory(&m_AutoHideOffset, sizeof(m_AutoHideOffset));
+        ZeroMemory(&m_AutoHideSlide, sizeof(m_AutoHideSlide));
         ZeroMemory(&m_MouseTrackingInfo, sizeof(m_MouseTrackingInfo));
     }
 
@@ -2658,7 +2867,7 @@ public:
             HandleHotKey(IDHK_EXPLORE);
             break;
         case QuickLinkSearch:
-            PopupStartMenu(NULL, FALSE);
+            HandleHotKey(IDHK_SEARCH);
             break;
         case QuickLinkRun:
             DisplayRunFileDlg();
@@ -2688,6 +2897,11 @@ public:
         case IDHK_FIND:
             SHFindFiles(NULL, NULL);
             break;
+        case IDHK_SEARCH:
+        case IDHK_SEARCH_Q:
+            HideStartMenu();
+            SearchBar_Toggle(m_hWnd);
+            break;
         case IDHK_FIND_COMPUTER:
             SHFindComputer(NULL, NULL);
             break;
@@ -2699,7 +2913,7 @@ public:
             HWND hwndButton = m_TrayNotify ? FindWindowExW(m_TrayNotify, NULL, L"TrayQuickSettingsButton", NULL) : NULL;
             RECT rc;
 
-            if (!IsThemeActive() && hwndButton && ::GetWindowRect(hwndButton, &rc))
+            if (!IsThemeActive() && ShellTrayShownRect(hwndButton, &rc))
                 TrayQuickSettings_Toggle(hwndButton, &rc);
             else
                 ShellExecuteW(m_hWnd, NULL, L"ms-settings:", NULL, NULL, SW_NORMAL);
@@ -2713,7 +2927,7 @@ public:
             HWND hwndButton = m_TrayNotify ? FindWindowExW(m_TrayNotify, NULL, L"TrayQuickSettingsButton", NULL) : NULL;
             RECT rc;
 
-            if (hwndButton && ::GetWindowRect(hwndButton, &rc))
+            if (ShellTrayShownRect(hwndButton, &rc))
                 TrayQuickSettings_Toggle(hwndButton, &rc);
             break;
         }
@@ -2731,6 +2945,13 @@ public:
             ToggleDesktop();
             break;
         case IDHK_PAGER:
+            ::SendMessageW(m_TrayNotify, TNWM_FOCUSTRAY, 0, 0);
+            RevealForKeyboard();
+            break;
+        case IDHK_FOCUS_TASKS:
+        case IDHK_FOCUS_TASKS_BACK:
+            ::SendMessageW(m_TaskSwitch, TSWM_FOCUSTASKS, id == IDHK_FOCUS_TASKS_BACK, 0);
+            RevealForKeyboard();
             break;
         case IDHK_SCREENSHOT:
             TrayScreenshot_Capture();
@@ -2833,8 +3054,6 @@ public:
                 // TODO:
                 break;
             case TRAYCMD_SWITCH_USER_DIALOG:
-                UpdateWindow();
-                Sleep(100);
                 //DisconnectWindowsDialog(m_DesktopWnd); // FIXME: shell32
                 break;
             case IDM_SEARCH:
@@ -3731,7 +3950,8 @@ ChangePos:
                                        GetSystemMetrics(SM_CYDLGFRAME));
         }
 
-        INT Height = StartSize.cy - GetSystemMetrics(SM_CYEDGE);
+        INT Height = m_StartButton.IsModernTaskbar() && !m_PlasmaStyle ? ShellScaleForDpi(48)
+                                                                       : StartSize.cy - GetSystemMetrics(SM_CYEDGE);
         if (!g_TaskbarSettings.bLock)
             Height += GetSystemMetrics(SM_CYSIZEFRAME);
         return Height;
@@ -3746,6 +3966,12 @@ ChangePos:
     {
         RECT rcScreen, rcOld, rcNew;
 
+        if (IsTaskStrip() && !m_StripAligning && m_TaskSwitch &&
+            (INT)::SendMessageW(m_TaskSwitch, TSWM_GETIDEALWIDTH, 0, 0) != m_StripTasks)
+        {
+            AlignControls(NULL);
+            return 0;
+        }
         if (!m_Dock || m_Position != ABE_BOTTOM || m_DockRelayout)
             return 0;
         m_DockRelayout = TRUE;
@@ -3759,6 +3985,47 @@ ChangePos:
             AlignControls(NULL);
         m_DockRelayout = FALSE;
         return 0;
+    }
+
+    BOOL IsTaskStrip()
+    {
+        return m_StartButton.IsModernTaskbar() && IsPosHorizontal() && !m_PlasmaStyle;
+    }
+
+    LRESULT OnIsTaskStrip(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return IsTaskStrip();
+    }
+
+    LRESULT OnGetTaskRoom(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        return m_StripRoom;
+    }
+
+    static BOOL IsDefaultStripHeight(LONG Height)
+    {
+        static const UINT Scales[] = { 96, 120, 144, 168, 192 };
+
+        for (UINT i = 0; i < _countof(Scales); ++i)
+        {
+            INT Row = max(MulDiv(40, Scales[i], 96), 2 * GetSystemMetricsForDpi(SM_CYCAPTION, Scales[i]));
+
+            if (Height == MulDiv(48, Scales[i], 96) || Height == Row - GetSystemMetricsForDpi(SM_CYEDGE, Scales[i]))
+                return TRUE;
+        }
+        return FALSE;
+    }
+
+    INT GetStripHeight()
+    {
+        INT Default = GetDefaultTrayHeight(), Saved = g_TaskbarSettings.sr.Size.cy;
+
+        if (g_TaskbarSettings.PlacementDpi)
+            Saved = MulDiv(Saved, ShellScaleForDpi(96), g_TaskbarSettings.PlacementDpi);
+        /* Without its scale a default of another scale looks like a chosen height */
+        else if (IsDefaultStripHeight(Saved))
+            Saved = Default;
+        return max(Default, Saved);
     }
 
     LRESULT OnThemeRelayout(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -3775,7 +4042,8 @@ ChangePos:
         /* Reset to the same one-row height used by the original startup
            path. The task band can grow it only when the active theme has
            explicitly requested the modern row height. */
-        m_TraySize.cy = GetDefaultTrayHeight();
+        m_TraySize.cy = m_WasStrip && IsTaskStrip() ? GetStripHeight() : GetDefaultTrayHeight();
+        m_WasStrip = IsTaskStrip();
 
         rcScreen = m_TrayRects[m_Position];
         GetScreenRect(m_Monitor, &rcScreen);
@@ -3787,6 +4055,7 @@ ChangePos:
 
         CheckTrayWndPosition();
         g_TaskbarSettings.sr.Size.cy = m_TraySize.cy;
+        g_TaskbarSettings.PlacementDpi = ShellScaleForDpi(96);
         g_TaskbarSettings.Save();
         return 0;
     }
@@ -3809,6 +4078,7 @@ ChangePos:
 
         if (!g_TaskbarSettings.sr.Size.cx || !g_TaskbarSettings.sr.Size.cy)
         {
+            g_TaskbarSettings.PlacementDpi = 0;
             /* Use the minimum size of the taskbar, we'll use the start
                button as a minimum for now. Make sure we calculate the
                entire window size, not just the client size. However, we
@@ -3846,6 +4116,12 @@ ChangePos:
             WndSize.cx = g_TaskbarSettings.sr.Size.cx;
         if (WndSize.cy < g_TaskbarSettings.sr.Size.cy)
             WndSize.cy = g_TaskbarSettings.sr.Size.cy;
+        m_WasStrip = IsTaskStrip();
+        if (m_WasStrip)
+        {
+            WndSize.cy = g_TaskbarSettings.sr.Size.cy = GetStripHeight();
+            g_TaskbarSettings.PlacementDpi = ShellScaleForDpi(96);
+        }
 
         /* Save the calculated size */
         m_TraySize = WndSize;
@@ -3905,7 +4181,7 @@ ChangePos:
         if (StartSize.cx > rcClient.right)
             StartSize.cx = rcClient.right;
 
-        HWND hwndTaskToolbar = ::GetWindow(m_TaskSwitch, GW_CHILD);
+        HWND hwndTaskToolbar = ::FindWindowExW(m_TaskSwitch, NULL, TOOLBARCLASSNAMEW, NULL);
         if (hwndTaskToolbar)
         {
             DWORD size = SendMessageW(hwndTaskToolbar, TB_GETBUTTONSIZE, 0, 0);
@@ -3919,7 +4195,7 @@ ChangePos:
             StartSize.cy = rcClient.bottom;
             StartSize.cx = MulDiv(StartSize.cy, 6, 5);
         }
-        BOOL Dock = m_Dock && Horizontal;
+        BOOL Dock = m_Dock && Horizontal, Strip = IsTaskStrip();
         INT DockPad = DockInset(), DockCell = DockCellSize(), DockSpacing = DockScale(2);
         INT BarLeft = 0, BarRight = rcClient.right;
         POINT ptStart = { 0, 0 };
@@ -3936,7 +4212,9 @@ ChangePos:
             ptStart.y = (rcClient.bottom - DockCell) / 2;
         }
 
-        if (m_StartButton.m_hWnd != NULL)
+        if (!Strip && m_Search.m_hWnd)
+            m_Search.ShowWindow(SW_HIDE);
+        if (m_StartButton.m_hWnd != NULL && !Strip)
         {
             /* Resize and reposition the button */
             dwp = m_StartButton.DeferWindowPos(dwp,
@@ -3997,6 +4275,30 @@ ChangePos:
             }
         }
 
+        TASKBAR_PLACES Places = { 0 };
+
+        if (Strip)
+        {
+            TASKBAR_GROUP Group;
+
+            StripGroup(m_Search, &Group);
+            m_StripRoom = ptTrayNotify.x - Group.StartWidth - Group.SearchWidth;
+            m_StripTasks = m_TaskSwitch ? (INT)::SendMessageW(m_TaskSwitch, TSWM_GETIDEALWIDTH, 0, 0) : 0;
+            Group.TasksWidth = m_StripTasks;
+            TaskbarPlaceGroup(&Group, g_TaskbarSettings.bCentered, rcClient.right, ptTrayNotify.x, &Places);
+            PlaceSearchButton(m_Search, &Places, rcClient.bottom);
+            if (m_StartButton.m_hWnd != NULL)
+            {
+                dwp = m_StartButton.DeferWindowPos(dwp, NULL, Places.StartLeft, 0, Group.StartWidth, rcClient.bottom,
+                                                   SWP_NOZORDER | SWP_NOACTIVATE);
+                if (dwp == NULL)
+                {
+                    ERR("DeferWindowPos for start button failed. lastErr=%d\n", GetLastError());
+                    return;
+                }
+            }
+        }
+
         /* Resize/Move the rebar control */
         if (m_Rebar != NULL)
         {
@@ -4013,6 +4315,12 @@ ChangePos:
                                            DockBandChrome()
                                          : ptTrayNotify.x - ptRebar.x;
                 szRebar.cy = DockCell;
+            }
+            else if (Strip)
+            {
+                ptRebar.x = Places.TasksLeft;
+                szRebar.cx = Places.TasksWidth + (Places.TasksWidth > 0 ? DockBandChrome() : 0);
+                szRebar.cy = rcClient.bottom;
             }
             else if (Horizontal)
             {
@@ -4040,13 +4348,29 @@ ChangePos:
         if (dwp != NULL)
             EndDeferWindowPos(dwp);
 
+        if (Strip && m_Rebar != NULL && m_TaskSwitch != NULL && Places.TasksWidth > 0)
+        {
+            RECT Tasks, Bar;
+
+            if (::GetClientRect(m_TaskSwitch, &Tasks) && ::GetClientRect(m_Rebar, &Bar) &&
+                Tasks.right != Places.TasksWidth)
+            {
+                ::SetWindowPos(m_Rebar, NULL, 0, 0, Bar.right + Places.TasksWidth - Tasks.right, Bar.bottom,
+                               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+
         if (m_TraySplit && !m_TrayPanelDeferred)
             AlignTrayPanel();
 
         if (m_TaskSwitch != NULL)
         {
+            BOOL Aligning = m_StripAligning;
+
             /* Update the task switch window configuration */
+            m_StripAligning = Strip;
             SendMessage(m_TaskSwitch, TSWM_UPDATETASKBARPOS, 0, 0);
+            m_StripAligning = Aligning;
         }
     }
 
@@ -4227,12 +4551,28 @@ ChangePos:
         CWindow Anchor(hwndAnchor ? hwndAnchor : m_StartButton.m_hWnd);
         RECT rcBtn;
 
-        if (Anchor.GetWindowRect(&rcBtn) &&
+        if (ShellTrayShownRect(Anchor.m_hWnd, &rcBtn) &&
             StartMenu2_Popup(Anchor.GetParent(), &rcBtn, m_Position, bFromClick) == S_OK)
         {
             m_StartAnchor = Anchor.m_hWnd;
             Anchor.SendMessageW(BM_SETSTATE, TRUE, 0);
         }
+    }
+
+    BOOL HasKeyboardFocus()
+    {
+        HWND Focus = ::GetFocus();
+
+        return Focus && GetForegroundWindow() == GetAncestor(Focus, GA_ROOT) &&
+               (IsChild(Focus) || (m_TrayPanel.m_hWnd && m_TrayPanel.IsChild(Focus)));
+    }
+
+    VOID RevealForKeyboard()
+    {
+        if (!IsAutoHideState())
+            return;
+        SetTimer(TIMER_ID_MOUSETRACK, MOUSETRACK_INTERVAL, NULL);
+        ProcessMouseTracking();
     }
 
     void ProcessMouseTracking()
@@ -4244,7 +4584,7 @@ ChangePos:
         GetWindowRect(&rcCurrent);
 
         BOOL over = PtInRect(&rcCurrent, pt);
-        if (m_StartButton.SendMessage(BM_GETSTATE, 0, 0) != BST_UNCHECKED)
+        if (m_StartButton.SendMessage(BM_GETSTATE, 0, 0) != BST_UNCHECKED || HasKeyboardFocus())
             over = TRUE;
 
         UINT state = m_AutoHideState;
@@ -4253,14 +4593,12 @@ ChangePos:
             if (state == AUTOHIDE_HIDING)
             {
                 TRACE("AutoHide cancelling hide.\n");
-                m_AutoHideState = AUTOHIDE_SHOWING;
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
+                BeginAutoHideSlide(AUTOHIDE_SHOWING, 0);
             }
             else if (state == AUTOHIDE_HIDDEN)
             {
                 TRACE("AutoHide starting show.\n");
-                m_AutoHideState = AUTOHIDE_SHOWING;
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_DELAY_SHOW, NULL);
+                BeginAutoHideSlide(AUTOHIDE_SHOWING, AUTOHIDE_DELAY_SHOW);
             }
         }
         else
@@ -4268,127 +4606,48 @@ ChangePos:
             if (state == AUTOHIDE_SHOWING)
             {
                 TRACE("AutoHide cancelling show.\n");
-                m_AutoHideState = AUTOHIDE_HIDING;
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
+                BeginAutoHideSlide(AUTOHIDE_HIDING, 0);
             }
             else if (state == AUTOHIDE_SHOWN)
             {
                 TRACE("AutoHide starting hide.\n");
-                m_AutoHideState = AUTOHIDE_HIDING;
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_DELAY_HIDE, NULL);
+                BeginAutoHideSlide(AUTOHIDE_HIDING, AUTOHIDE_DELAY_HIDE);
             }
 
             KillTimer(TIMER_ID_MOUSETRACK);
         }
     }
 
+    void BeginAutoHideSlide(UINT State, UINT Wait)
+    {
+        m_AutoHideState = State;
+        m_AutoHideSlide.Begin(m_hWnd, m_AutoHideOffset, Wait);
+    }
+
+    LRESULT OnAutoHideTick(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        if (RefreshTickTake(m_AutoHideSlide.Tick, lParam))
+            ProcessAutoHide();
+        return 0;
+    }
+
     void ProcessAutoHide()
     {
-        INT w = m_TraySize.cx - GetSystemMetrics(SM_CXSIZEFRAME);
-        INT h = m_TraySize.cy - GetSystemMetrics(SM_CYSIZEFRAME);
+        LONG w = m_TraySize.cx - GetSystemMetrics(SM_CXSIZEFRAME);
+        LONG h = m_TraySize.cy - GetSystemMetrics(SM_CYSIZEFRAME);
+        SIZE Shown = { 0, 0 };
+        SIZE Hidden = { m_Position == ABE_LEFT ? -w : m_Position == ABE_RIGHT ? w : 0,
+                        m_Position == ABE_TOP ? -h : m_Position == ABE_BOTTOM ? h : 0 };
 
-        switch (m_AutoHideState)
-        {
-        case AUTOHIDE_HIDING:
-            switch (m_Position)
-            {
-            case ABE_LEFT:
-                m_AutoHideOffset.cy = 0;
-                m_AutoHideOffset.cx -= AUTOHIDE_SPEED_HIDE;
-                if (m_AutoHideOffset.cx < -w)
-                    m_AutoHideOffset.cx = w;
-                break;
-            case ABE_TOP:
-                m_AutoHideOffset.cx = 0;
-                m_AutoHideOffset.cy -= AUTOHIDE_SPEED_HIDE;
-                if (m_AutoHideOffset.cy < -h)
-                    m_AutoHideOffset.cy = h;
-                break;
-            case ABE_RIGHT:
-                m_AutoHideOffset.cy = 0;
-                m_AutoHideOffset.cx += AUTOHIDE_SPEED_HIDE;
-                if (m_AutoHideOffset.cx > w)
-                    m_AutoHideOffset.cx = w;
-                break;
-            case ABE_BOTTOM:
-                m_AutoHideOffset.cx = 0;
-                m_AutoHideOffset.cy += AUTOHIDE_SPEED_HIDE;
-                if (m_AutoHideOffset.cy > h)
-                    m_AutoHideOffset.cy = h;
-                break;
-            }
-
-            if (m_AutoHideOffset.cx != w && m_AutoHideOffset.cy != h)
-            {
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
-                break;
-            }
-
-            /* fallthrough */
-        case AUTOHIDE_HIDDEN:
-            switch (m_Position)
-            {
-            case ABE_LEFT:
-                m_AutoHideOffset.cx = -w;
-                m_AutoHideOffset.cy = 0;
-                break;
-            case ABE_TOP:
-                m_AutoHideOffset.cx = 0;
-                m_AutoHideOffset.cy = -h;
-                break;
-            case ABE_RIGHT:
-                m_AutoHideOffset.cx = w;
-                m_AutoHideOffset.cy = 0;
-                break;
-            case ABE_BOTTOM:
-                m_AutoHideOffset.cx = 0;
-                m_AutoHideOffset.cy = h;
-                break;
-            }
-
-            KillTimer(TIMER_ID_AUTOHIDE);
+        if (m_AutoHideState == AUTOHIDE_HIDING && m_AutoHideSlide.Step(m_hWnd, m_Monitor, Hidden, MotionTaskbarHide, &m_AutoHideOffset))
             m_AutoHideState = AUTOHIDE_HIDDEN;
-            break;
-
-        case AUTOHIDE_SHOWING:
-            if (m_AutoHideOffset.cx >= AUTOHIDE_SPEED_SHOW)
-            {
-                m_AutoHideOffset.cx -= AUTOHIDE_SPEED_SHOW;
-            }
-            else if (m_AutoHideOffset.cx <= -AUTOHIDE_SPEED_SHOW)
-            {
-                m_AutoHideOffset.cx += AUTOHIDE_SPEED_SHOW;
-            }
-            else
-            {
-                m_AutoHideOffset.cx = 0;
-            }
-
-            if (m_AutoHideOffset.cy >= AUTOHIDE_SPEED_SHOW)
-            {
-                m_AutoHideOffset.cy -= AUTOHIDE_SPEED_SHOW;
-            }
-            else if (m_AutoHideOffset.cy <= -AUTOHIDE_SPEED_SHOW)
-            {
-                m_AutoHideOffset.cy += AUTOHIDE_SPEED_SHOW;
-            }
-            else
-            {
-                m_AutoHideOffset.cy = 0;
-            }
-
-            if (m_AutoHideOffset.cx != 0 || m_AutoHideOffset.cy != 0)
-            {
-                SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_INTERVAL_ANIMATING, NULL);
-                break;
-            }
-
-            /* fallthrough */
-        case AUTOHIDE_SHOWN:
-            KillTimer(TIMER_ID_AUTOHIDE);
+        else if (m_AutoHideState == AUTOHIDE_SHOWING && m_AutoHideSlide.Step(m_hWnd, m_Monitor, Shown, MotionTaskbarShow, &m_AutoHideOffset))
             m_AutoHideState = AUTOHIDE_SHOWN;
-            break;
-        }
+        else if (m_AutoHideState == AUTOHIDE_HIDDEN)
+            m_AutoHideOffset = Hidden;
+
+        if (m_AutoHideState == AUTOHIDE_HIDDEN || m_AutoHideState == AUTOHIDE_SHOWN)
+            m_AutoHideSlide.Stop(m_hWnd);
 
         SetWindowPos(NULL, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER);
     }
@@ -4602,24 +4861,6 @@ ChangePos:
         return m_DockBand > 0 ? m_DockBand : DockBandTarget();
     }
 
-    static double DockBandEase(double x)
-    {
-        double Low = 0.0, High = 1.0, t = x;
-
-        for (INT i = 0; i < 32; i++)
-        {
-            double Mid = (Low + High) / 2.0, Value = 3.0 * (1.0 - Mid) * (1.0 - Mid) * Mid * 0.1 +
-                                                     3.0 * (1.0 - Mid) * Mid * Mid * 0.2 + Mid * Mid * Mid;
-
-            if (Value < x)
-                Low = Mid;
-            else
-                High = Mid;
-            t = (Low + High) / 2.0;
-        }
-        return 3.0 * (1.0 - t) * (1.0 - t) * t * 0.9 + 3.0 * (1.0 - t) * t * t * 1.0 + t * t * t;
-    }
-
     INT DockRadius(INT Height)
     {
         const SHELL_THEME_ENGINE *Engine = ShellThemeEngine();
@@ -4794,7 +5035,7 @@ ChangePos:
             SettleDockBand();
             return;
         }
-        m_DockBand = m_DockBandFrom + (INT)floor((DockBandTarget() - m_DockBandFrom) * DockBandEase(m_DockProgress) + 0.5);
+        m_DockBand = m_DockBandFrom + MotionBetween(0, DockBandTarget() - m_DockBandFrom, (UINT)(m_DockProgress * MotionOne), MotionOne);
         ApplyDockBand();
     }
 
@@ -5252,6 +5493,7 @@ ChangePos:
 
         /* Create the Start button */
         m_StartButton.Create(m_hWnd);
+        CreateSearchButton(m_Search, m_hWnd);
 
         /* Load the saved tray window settings */
         RegLoadSettings();
@@ -5304,8 +5546,7 @@ ChangePos:
 
         if (IsAutoHideState())
         {
-            m_AutoHideState = AUTOHIDE_HIDING;
-            SetTimer(TIMER_ID_AUTOHIDE, AUTOHIDE_DELAY_HIDE, NULL);
+            BeginAutoHideSlide(AUTOHIDE_HIDING, AUTOHIDE_DELAY_HIDE);
         }
 
         /* Set the initial lock state in the band site */
@@ -5320,6 +5561,8 @@ ChangePos:
             MAKELONG(IDHK_EXPLORE,        MAKEWORD('E', MOD_WIN)),
             MAKELONG(IDHK_FIND,           MAKEWORD('F', MOD_WIN)),
             MAKELONG(IDHK_FIND_COMPUTER,  MAKEWORD('F', MOD_WIN|MOD_CONTROL)),
+            MAKELONG(IDHK_SEARCH,         MAKEWORD('S', MOD_WIN)),
+            MAKELONG(IDHK_SEARCH_Q,       MAKEWORD('Q', MOD_WIN)),
             MAKELONG(IDHK_NEXT_TASK,      MAKEWORD(VK_TAB, MOD_WIN)),
             MAKELONG(IDHK_PREV_TASK,      MAKEWORD(VK_TAB, MOD_WIN|MOD_SHIFT)),
             MAKELONG(IDHK_SYS_PROPERTIES, MAKEWORD(VK_PAUSE, MOD_WIN)),
@@ -5332,6 +5575,8 @@ ChangePos:
             MAKELONG(IDHK_CAPTURE_REGION, MAKEWORD('S', MOD_WIN|MOD_SHIFT)),
             MAKELONG(IDHK_CAPTURE_RECORD, MAKEWORD('R', MOD_WIN|MOD_SHIFT)),
             MAKELONG(IDHK_QUICK_LINKS,    MAKEWORD('X', MOD_WIN)),
+            MAKELONG(IDHK_FOCUS_TASKS,    MAKEWORD('T', MOD_WIN)),
+            MAKELONG(IDHK_FOCUS_TASKS_BACK, MAKEWORD('T', MOD_WIN|MOD_SHIFT)),
         };
         static const UINT taskmods[] =
         {
@@ -5348,7 +5593,7 @@ ChangePos:
             for (UINT i = 0; i < _countof(taskmods); ++i)
             {
                 for (UINT key = '0'; key <= '9'; ++key)
-                    RegisterHotKey(m_hWnd, IDHK_ACTIVATE_TASK, taskmods[i], key);
+                    RegisterHotKey(m_hWnd, IDHK_ACTIVATE_TASK + i * 10 + key - '0', taskmods[i], key);
             }
         }
 
@@ -5399,6 +5644,12 @@ ChangePos:
         return FALSE;
     }
 
+    /* By its place when shown, which is there before the window follows a display change */
+    HMONITOR GetMainMonitor() const
+    {
+        return MonitorFromRect(&m_TrayRects[m_Position], MONITOR_DEFAULTTONEAREST);
+    }
+
     /* A taskbar stays while its display does, so the display's work area never drops it */
     VOID CloseMovedSecondaryTrays(BOOL bShown)
     {
@@ -5411,7 +5662,7 @@ ChangePos:
         for (i = 0; i < m_SecondaryTrayCount; ++i)
         {
             ATLASSERT(m_SecondaryTrays[i] != NULL);
-            if (bShown && GetMonitorInfoW(MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST), &miMain) &&
+            if (bShown && GetMonitorInfoW(GetMainMonitor(), &miMain) &&
                 m_SecondaryTrays[i]->StaysOnItsDisplay(&miMain.rcMonitor, m_Position, Thickness))
                 m_SecondaryTrays[Kept++] = m_SecondaryTrays[i];
             else
@@ -5433,7 +5684,7 @@ ChangePos:
     BOOL AddSecondaryTray(HMONITOR hMonitor)
     {
         MONITORINFO mi = { sizeof(mi) }, miMain = { sizeof(miMain) };
-        HMONITOR hMainMonitor = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
+        HMONITOR hMainMonitor = GetMainMonitor();
         CComObject<CSecondaryTrayWindow> *Tray = NULL;
 
         if (m_SecondaryTrayCount == TRAY_MAX_SECONDARY)
@@ -5495,6 +5746,7 @@ ChangePos:
 
     LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
+        m_AutoHideSlide.Stop(m_hWnd);
         HookDockSolid(FALSE);
         DestroySecondaryTrays();
         TrayFlyouts_Destroy();
@@ -6156,10 +6408,19 @@ HandleTrayContextMenu:
         return TRUE;
     }
 
+    LRESULT OnGetHideShift(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+    {
+        POINT *Shift = (POINT *)lParam;
+
+        Shift->x = m_AutoHideOffset.cx;
+        Shift->y = m_AutoHideOffset.cy;
+        return TRUE;
+    }
+
     LRESULT OnOpenStartMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         if (StartMenu2_IsVisible())
-            HideStartMenu();
+            StartMenu2_Dismiss();
         else
             PopupStartMenu(StartAnchorFor(wParam), wParam != 0);
         return TRUE;
@@ -6170,7 +6431,7 @@ HandleTrayContextMenu:
         RECT rcAnchor;
         if (!m_TrayNotify)
             return FALSE;
-        ::GetWindowRect(m_TrayNotify, &rcAnchor);
+        ShellTrayShownRect(m_TrayNotify, &rcAnchor);
         if (wParam == 1)
             TrayMixer_Open(&rcAnchor);
         else
@@ -6188,7 +6449,7 @@ HandleTrayContextMenu:
         RECT rcAnchor;
         if (!m_TrayNotify)
             return FALSE;
-        ::GetWindowRect(m_TrayNotify, &rcAnchor);
+        ShellTrayShownRect(m_TrayNotify, &rcAnchor);
         TrayNetwork_Toggle(m_hWnd, &rcAnchor);
         return TRUE;
     }
@@ -6198,7 +6459,7 @@ HandleTrayContextMenu:
         RECT rcAnchor;
         if (!m_TrayNotify)
             return FALSE;
-        ::GetWindowRect(m_TrayNotify, &rcAnchor);
+        ShellTrayShownRect(m_TrayNotify, &rcAnchor);
         TrayBluetooth_Toggle(m_hWnd, &rcAnchor);
         return TRUE;
     }
@@ -6208,7 +6469,7 @@ HandleTrayContextMenu:
         RECT rcAnchor;
         if (!m_TrayNotify)
             return FALSE;
-        ::GetWindowRect(m_TrayNotify, &rcAnchor);
+        ShellTrayShownRect(m_TrayNotify, &rcAnchor);
         TrayPower_Toggle(m_hWnd, &rcAnchor);
         return TRUE;
     }
@@ -6222,7 +6483,7 @@ HandleTrayContextMenu:
         hwndClock = FindWindowExW(m_TrayNotify, NULL, L"TrayClockWClass", NULL);
         if (!hwndClock)
             return FALSE;
-        ::GetWindowRect(hwndClock, &rcAnchor);
+        ShellTrayShownRect(hwndClock, &rcAnchor);
         TrayCalendar_Toggle(hwndClock, &rcAnchor);
         return TRUE;
     }
@@ -6279,7 +6540,7 @@ HandleTrayContextMenu:
 
     LRESULT OnHotkey(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
-        if (wParam == IDHK_ACTIVATE_TASK)
+        if (wParam >= IDHK_ACTIVATE_TASK && wParam <= IDHK_ACTIVATE_TASK_LAST)
         {
             UINT key = HIWORD(lParam);
             UINT index = (key == '0') ? 9 : key - '1';
@@ -6450,6 +6711,12 @@ HandleTrayContextMenu:
         if ((HWND) lParam == m_StartButton.m_hWnd)
         {
             return FALSE;
+        }
+        if (lParam != 0 && (HWND)lParam == m_Search.m_hWnd)
+        {
+            if (HIWORD(wParam) == BN_CLICKED)
+                PostMessageW(TWM_OPENSTARTMENU, 0, 0);
+            return 0;
         }
 
         if (m_TrayBandSite == NULL || FAILED_UNEXPECTEDLY(m_TrayBandSite->ProcessMessage(m_hWnd, uMsg, wParam, lParam, &Ret)))
@@ -6668,6 +6935,14 @@ HandleTrayContextMenu:
         /* Adjust taskbar size */
         CheckTrayWndPosition();
 
+        if (newSettings->bCentered != g_TaskbarSettings.bCentered ||
+            newSettings->SearchMode != g_TaskbarSettings.SearchMode)
+        {
+            g_TaskbarSettings.bCentered = newSettings->bCentered;
+            g_TaskbarSettings.SearchMode = newSettings->SearchMode;
+            AlignControls(NULL);
+        }
+
         g_TaskbarSettings.Save();
         UpdateSecondaryTrays();
         return 0;
@@ -6683,6 +6958,7 @@ HandleTrayContextMenu:
         MESSAGE_HANDLER(WM_SIZE, OnSize)
         MESSAGE_HANDLER(WM_CREATE, OnCreate)
         MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
+        MESSAGE_HANDLER(TWM_AUTOHIDETICK, OnAutoHideTick)
         MESSAGE_HANDLER(WM_ENDSESSION, OnEndSession)
         MESSAGE_HANDLER(WM_NCHITTEST, OnNcHitTest)
         MESSAGE_HANDLER(WM_COMMAND, OnCommand)
@@ -6714,6 +6990,8 @@ HandleTrayContextMenu:
         MESSAGE_HANDLER(WM_APP_THEME_RELAYOUT, OnThemeRelayout)
         MESSAGE_HANDLER(TWM_DOCKCONTENTCHANGED, OnDockContentChanged)
         MESSAGE_HANDLER(TWM_GETDOCKCELL, OnGetDockCell)
+        MESSAGE_HANDLER(TWM_ISTASKSTRIP, OnIsTaskStrip)
+        MESSAGE_HANDLER(TWM_GETTASKROOM, OnGetTaskRoom)
         MESSAGE_HANDLER(TWM_UPDATEDOCKSOLID, OnUpdateDockSolid)
         MESSAGE_HANDLER(TWM_SETDOCKPROGRESS, OnSetDockProgress)
         MESSAGE_HANDLER(TWM_HOLDDOCKBAND, OnHoldDockBand)
@@ -6738,6 +7016,7 @@ HandleTrayContextMenu:
         MESSAGE_HANDLER(TWM_WINDOWACTIVATED, OnWindowActivated)
         MESSAGE_HANDLER(TWM_GETTASKSWITCH, OnGetTaskSwitch)
         MESSAGE_HANDLER(TWM_SETZORDER, OnSetZOrder)
+        MESSAGE_HANDLER(TWM_GETHIDESHIFT, OnGetHideShift)
         MESSAGE_HANDLER(TWM_UPDATESECONDARYTRAYS, OnUpdateSecondaryTrays)
     ALT_MSG_MAP(1)
     END_MSG_MAP()
@@ -6890,6 +7169,7 @@ protected:
     {
         g_TaskbarSettings.sr.AutoHide = bAutoHide;
         ZeroMemory(&m_AutoHideOffset, sizeof(m_AutoHideOffset));
+        m_AutoHideSlide.Stop(m_hWnd);
 
         m_AutoHideState = AUTOHIDE_SHOWN;
         if (bAutoHide)

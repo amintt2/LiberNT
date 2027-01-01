@@ -1,3 +1,4 @@
+spec2def(ws2_32_apitest.exe ws2_32_apitest.spec)
 
 list(APPEND SOURCE
     AsyncSelectThreads.c
@@ -22,6 +23,8 @@ list(APPEND SOURCE
     SocketTimeouts.c
     BindSharing.c
     ReuseDelivery.c
+    SelectFailures.c
+    SelectManySockets.c
     addresslistsort.c
     afunix.c
     bind.c
@@ -64,6 +67,10 @@ list(APPEND SOURCE
     udp_connreset.c
     udp_firstsend.c
     udp_queue.c
+    ConnectByName.c
+    NameSpaceApi.c
+    ProviderCatalog.c
+    ServiceClasses.c
     udp_quic.c
     WSAAsync.c
     WSAIoctl.c
@@ -77,10 +84,12 @@ list(APPEND PCH_SKIP_SOURCE
 
 add_executable(ws2_32_apitest
     ${SOURCE}
-    ${PCH_SKIP_SOURCE})
+    ${PCH_SKIP_SOURCE}
+    ${CMAKE_CURRENT_BINARY_DIR}/ws2_32_apitest.def)
+set_target_properties(ws2_32_apitest PROPERTIES ENABLE_EXPORTS TRUE)
 
 target_link_libraries(ws2_32_apitest wine ${PSEH_LIB})
 set_module_type(ws2_32_apitest win32cui)
-add_importlibs(ws2_32_apitest advapi32 iphlpapi user32 ws2_32 msvcrt kernel32 ntdll)
+add_importlibs(ws2_32_apitest advapi32 iphlpapi rpcrt4 user32 ws2_32 msvcrt kernel32 ntdll)
 add_pch(ws2_32_apitest ws2_32.h "${PCH_SKIP_SOURCE}")
 add_rostests_file(TARGET ws2_32_apitest)

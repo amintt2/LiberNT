@@ -11,6 +11,17 @@
 #define NDEBUG
 #include <debug.h>
 
+static const COLORADJUSTMENT gcaDefault =
+{
+    .caSize = sizeof(COLORADJUSTMENT),
+    .caIlluminantIndex = ILLUMINANT_DEVICE_DEFAULT,
+    .caRedGamma = 10000,
+    .caGreenGamma = 10000,
+    .caBlueGamma = 10000,
+    .caReferenceBlack = REFERENCE_BLACK_MIN,
+    .caReferenceWhite = REFERENCE_WHITE_MAX
+};
+
 // FIXME: Windows uses 0x0012009f
 #define DIRTY_DEFAULT DIRTY_CHARSET|DIRTY_BACKGROUND|DIRTY_TEXT|DIRTY_LINE|DIRTY_FILL
 
@@ -352,7 +363,7 @@ DC_vInitDc(
     pdc->dcattr.hColorSpace = hStockColorSpace;
 	pdc->dclevel.pColorSpace = NULL; // FIXME
     pdc->pClrxFormLnk = NULL;
-//	pdc->dclevel.ca =
+    pdc->dclevel.ca = gcaDefault;
 
 	/* Setup font data */
     pdc->hlfntCur = NULL; // FIXME: 2f0a0cf8

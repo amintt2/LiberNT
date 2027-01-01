@@ -95,7 +95,9 @@ static void TestSystem(void)
     LPVOID Drivers[4];
     WCHAR Name[MAX_PATH];
     char NameA[MAX_PATH];
-    PSAPI_WORKING_SET_INFORMATION Small = { 0 }, *Set;
+    PSAPI_WORKING_SET_INFORMATION Small = { 0 }, *Set = NULL;
+    ULONG_PTR Entries;
+    BOOL Queried = FALSE;
     void *Page = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     int Files = 0;
 
@@ -123,18 +125,30 @@ static void TestSystem(void)
     /* A page that was just written is in the working set */
     FAILS(K32QueryWorkingSet(GetCurrentProcess(), &Small, sizeof(Small)), ERROR_BAD_LENGTH);
     ok(Small.NumberOfEntries > 1, "%Iu entries\n", Small.NumberOfEntries);
-    Needed = (Small.NumberOfEntries + 1000) * sizeof(PSAPI_WORKING_SET_BLOCK);
-    Set = HeapAlloc(GetProcessHeap(), 0, Needed);
+    ok(Page != NULL, "error %lu\n", GetLastError());
+    if (!Page) return;
     *(volatile char *)Page = 1;
-    ok(K32QueryWorkingSet(GetCurrentProcess(), Set, Needed), "error %lu\n", GetLastError());
-    for (i = Found = 0; i < Set->NumberOfEntries; i++) Found += Set->WorkingSetInfo[i].VirtualPage == (ULONG_PTR)Page >> 12;
+    /* The set may grow between two calls */
+    for (i = 0, Entries = Small.NumberOfEntries; i < 5 && !Queried; i++, Entries = Set->NumberOfEntries)
+    {
+        if (Set) HeapFree(GetProcessHeap(), 0, Set);
+        Entries += 1000;
+        Needed = FIELD_OFFSET(PSAPI_WORKING_SET_INFORMATION, WorkingSetInfo) + Entries * sizeof(PSAPI_WORKING_SET_BLOCK);
+        Set = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Needed);
+        ok(Set != NULL, "no memory\n");
+        if (!Set) break;
+        Queried = K32QueryWorkingSet(GetCurrentProcess(), Set, Needed) && Set->NumberOfEntries <= Entries;
+        if (!Queried && GetLastError() != ERROR_BAD_LENGTH) break;
+    }
+    ok(Queried, "error %lu\n", GetLastError());
+    for (i = Found = 0; Queried && i < Set->NumberOfEntries; i++) Found += Set->WorkingSetInfo[i].VirtualPage == (ULONG_PTR)Page >> 12;
     ok_int(Found, 1);
     ok_int(IsResident(Page), 1);
     ok(K32EmptyWorkingSet(GetCurrentProcess()), "error %lu\n", GetLastError());
     ok_int(IsResident(Page), 0);
     ok_int(*(volatile char *)Page, 1);
     FAILS(K32EmptyWorkingSet(Wrong), ERROR_INVALID_HANDLE);
-    HeapFree(GetProcessHeap(), 0, Set);
+    if (Set) HeapFree(GetProcessHeap(), 0, Set);
     VirtualFree(Page, 0, MEM_RELEASE);
 
     /* Both character sets have the same page files. Without one this proves nothing. */

@@ -7,6 +7,7 @@ extern void func_database(void);
 extern void func_estimatedsize(void);
 extern void func_exeaction(void);
 extern void func_filesource(void);
+extern void func_inivalues(void);
 extern void func_installend(void);
 extern void func_logfile(void);
 extern void func_logpolicy(void);
@@ -14,6 +15,7 @@ extern void func_msgbox(void);
 extern void func_multisz(void);
 extern void func_protectedfile(void);
 extern void func_reboot(void);
+extern void func_rollbackfile(void);
 extern void func_shareddll(void);
 extern void func_targetdir(void);
 extern void func_textcolor(void);
@@ -27,6 +29,7 @@ const struct test winetest_testlist[] =
     { "estimatedsize", func_estimatedsize },
     { "exeaction", func_exeaction },
     { "filesource", func_filesource },
+    { "inivalues", func_inivalues },
     { "installend", func_installend },
     { "logfile", func_logfile },
     { "logpolicy", func_logpolicy },
@@ -34,6 +37,7 @@ const struct test winetest_testlist[] =
     { "multisz", func_multisz },
     { "protectedfile", func_protectedfile },
     { "reboot", func_reboot },
+    { "rollbackfile", func_rollbackfile },
     { "shareddll", func_shareddll },
     { "targetdir", func_targetdir },
     { "textcolor", func_textcolor },

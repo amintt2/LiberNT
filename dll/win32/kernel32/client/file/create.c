@@ -6,6 +6,7 @@
  */
 
 #include <k32.h>
+#include "../../include/fileops.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -138,17 +139,80 @@ TruncateFile(
     return Status;
 }
 
-HANDLE
-WINAPI
-CreateFileW(
+/* The characters of an NT path up to and including the root directory of its volume or share, 0 when it has none */
+static ULONG
+GetRootLength(
+    _In_ PCUNICODE_STRING Path)
+{
+    static const UNICODE_STRING Prefix = RTL_CONSTANT_STRING(L"\\??\\");
+    static const UNICODE_STRING Unc = RTL_CONSTANT_STRING(L"\\??\\UNC\\");
+    ULONG Index, Separators;
+
+    if (!RtlPrefixUnicodeString(&Prefix, Path, FALSE))
+        return 0;
+
+    /* "C:\", or "UNC\server\share\" */
+    Separators = RtlPrefixUnicodeString(&Unc, Path, TRUE) ? 3 : 1;
+    for (Index = Prefix.Length / sizeof(WCHAR); Index < Path->Length / sizeof(WCHAR); Index++)
+    {
+        if (Path->Buffer[Index] == L'\\' && --Separators == 0)
+            return Index + 1;
+    }
+    return 0;
+}
+
+NTSTATUS
+BasepDisallowRedirects(
+    _Inout_ POBJECT_ATTRIBUTES Attributes,
+    _Out_ PUNICODE_STRING Relative,
+    _Out_ PHANDLE Root)
+{
+    UNICODE_STRING RootName = *Attributes->ObjectName;
+    OBJECT_ATTRIBUTES RootAttributes;
+    IO_STATUS_BLOCK Io;
+    NTSTATUS Status;
+    ULONG Length = GetRootLength(&RootName) * sizeof(WCHAR);
+
+    *Root = NULL;
+
+    /* A device, or the root itself: there is no path below to be redirected */
+    if (Length == 0 || Length == RootName.Length)
+        return STATUS_SUCCESS;
+
+    *Relative = RootName;
+    Relative->Buffer += Length / sizeof(WCHAR);
+    Relative->Length -= Length;
+    Relative->MaximumLength = Relative->Length;
+
+    RootName.Length = RootName.MaximumLength = Length;
+    InitializeObjectAttributes(&RootAttributes, &RootName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(Root, FILE_TRAVERSE | SYNCHRONIZE, &RootAttributes, &Io, FILE_SHARE_ALL,
+                        FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT);
+    if (!NT_SUCCESS(Status))
+    {
+        *Root = NULL;
+        return Status;
+    }
+
+    Attributes->RootDirectory = *Root;
+    Attributes->ObjectName = Relative;
+    Attributes->Attributes |= OBJ_DONT_REPARSE;
+    return Status;
+}
+
+static HANDLE
+CreateFileCommon(
     _In_ LPCWSTR lpFileName,
     _In_ DWORD dwDesiredAccess,
     _In_ DWORD dwShareMode,
     _In_opt_ LPSECURITY_ATTRIBUTES lpSecurityAttributes,
     _In_ DWORD dwCreationDisposition,
     _In_ DWORD dwFlagsAndAttributes,
-    _In_opt_ HANDLE hTemplateFile)
+    _In_opt_ HANDLE hTemplateFile,
+    _In_ BOOL DisallowRedirects)
 {
+    UNICODE_STRING Relative;
+    HANDLE Root = NULL;
     SECURITY_QUALITY_OF_SERVICE Qos;
     OBJECT_ATTRIBUTES Attributes;
     IO_STATUS_BLOCK Io;
@@ -186,10 +250,17 @@ CreateFileW(
     if (Options & FILE_DIRECTORY_FILE)
         FileAttributes |= FILE_ATTRIBUTE_DIRECTORY;
 
+    Status = RtlInitUnicodeStringEx(&Name, lpFileName);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return INVALID_HANDLE_VALUE;
+    }
     Status = RtlDosPathNameToNtPathName_U_WithStatus(lpFileName, &Name, NULL, NULL);
     if (!NT_SUCCESS(Status))
     {
-        SetLastError(Status == STATUS_OBJECT_NAME_INVALID ? ERROR_PATH_NOT_FOUND : RtlNtStatusToDosError(Status));
+        SetLastError(Status == STATUS_OBJECT_NAME_INVALID || Status == STATUS_NAME_TOO_LONG ?
+                     ERROR_PATH_NOT_FOUND : RtlNtStatusToDosError(Status));
         return INVALID_HANDLE_VALUE;
     }
     ASSERT(!(Name.Length & 1));
@@ -214,8 +285,12 @@ CreateFileW(
     }
     SetQualityOfService(&Attributes, &Qos, dwFlagsAndAttributes);
 
-    Status = NtCreateFile(&Handle, dwDesiredAccess, &Attributes, &Io, NULL, FileAttributes, dwShareMode, Disposition,
-                          Options, Ea, EaLength);
+    Status = DisallowRedirects ? BasepDisallowRedirects(&Attributes, &Relative, &Root) : STATUS_SUCCESS;
+    if (NT_SUCCESS(Status))
+        Status = NtCreateFile(&Handle, dwDesiredAccess, &Attributes, &Io, NULL, FileAttributes, dwShareMode,
+                              Disposition, Options, Ea, EaLength);
+    if (Root)
+        NtClose(Root);
     RtlFreeUnicodeString(&Name);
     if (Ea)
         RtlFreeHeap(RtlGetProcessHeap(), 0, Ea);
@@ -247,6 +322,58 @@ CreateFileW(
     else
         SetLastError(ERROR_SUCCESS);
     return Handle;
+}
+
+HANDLE
+WINAPI
+CreateFileW(
+    _In_ LPCWSTR lpFileName,
+    _In_ DWORD dwDesiredAccess,
+    _In_ DWORD dwShareMode,
+    _In_opt_ LPSECURITY_ATTRIBUTES lpSecurityAttributes,
+    _In_ DWORD dwCreationDisposition,
+    _In_ DWORD dwFlagsAndAttributes,
+    _In_opt_ HANDLE hTemplateFile)
+{
+    return CreateFileCommon(lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition,
+                            dwFlagsAndAttributes, hTemplateFile, FALSE);
+}
+
+HANDLE
+WINAPI
+CreateFile3(
+    _In_ LPCWSTR lpFileName,
+    _In_ DWORD dwDesiredAccess,
+    _In_ DWORD dwShareMode,
+    _In_ DWORD dwCreationDisposition,
+    _In_opt_ LPCREATEFILE3_EXTENDED_PARAMETERS pCreateExParams)
+{
+    static const DWORD ValidAttributes =
+        FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE |
+        FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_ENCRYPTED |
+        FILE_ATTRIBUTE_INTEGRITY_STREAM;
+    static const DWORD ValidFlags =
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_NO_BUFFERING | FILE_FLAG_OPEN_NO_RECALL |
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED | FILE_FLAG_POSIX_SEMANTICS | FILE_FLAG_RANDOM_ACCESS |
+        FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_WRITE_THROUGH;
+
+    if (!pCreateExParams)
+        return CreateFileCommon(lpFileName, dwDesiredAccess, dwShareMode, NULL, dwCreationDisposition,
+                                FILE_ATTRIBUTE_NORMAL, NULL, FALSE);
+
+    if (pCreateExParams->dwSize != sizeof(*pCreateExParams))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    /* FILE_FLAG_DISALLOW_PATH_REDIRECTS shares its bit with the security flags, so it goes separately */
+    return CreateFileCommon(lpFileName, dwDesiredAccess, dwShareMode, pCreateExParams->lpSecurityAttributes,
+                            dwCreationDisposition,
+                            (pCreateExParams->dwFileAttributes & ValidAttributes) |
+                                (pCreateExParams->dwFileFlags & ValidFlags) | pCreateExParams->dwSecurityQosFlags,
+                            pCreateExParams->hTemplateFile,
+                            (pCreateExParams->dwFileFlags & FILE_FLAG_DISALLOW_PATH_REDIRECTS) != 0);
 }
 
 HANDLE

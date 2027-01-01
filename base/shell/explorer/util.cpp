@@ -177,11 +177,14 @@ GetVersionInfoString(IN LPCWSTR szFileName,
     PLANGCODEPAGE lpTranslate = NULL;
     DWORD dwLen;
     DWORD dwHandle;
-    UINT cbTranslate;
+    UINT cbTranslate = 0;
     UINT cbLen;
     BOOL bRet = FALSE;
     UINT i;
 
+    if (cbBufLen < sizeof(WCHAR))
+        return FALSE;
+    szBuffer[0] = UNICODE_NULL;
     dwLen = GetFileVersionInfoSizeW(szFileName, &dwHandle);
 
     if (dwLen > 0)
@@ -222,7 +225,7 @@ GetVersionInfoString(IN LPCWSTR szFileName,
                                            (LPVOID*)&lpszLocalBuf,
                                            &cbLen) != 0)
                         {
-                            wcsncpy(szBuffer, lpszLocalBuf, cbBufLen / sizeof(*szBuffer));
+                            lstrcpynW(szBuffer, lpszLocalBuf, cbBufLen / sizeof(WCHAR));
 
                             bRet = TRUE;
                             break;
@@ -240,7 +243,7 @@ GetVersionInfoString(IN LPCWSTR szFileName,
 }
 
 static INT
-TrayPillCoverage(INT x, INT y, INT cx, INT cy, INT r)
+TrayPillCoverage(INT x, INT y, INT cx, INT cy, FLOAT r)
 {
     FLOAT fx, fy, dx, dy, d;
 
@@ -348,6 +351,47 @@ ShellDrawTrayPill(IN HDC hdc, IN const RECT *prc, IN INT iState)
     SelectObject(hdcMem, hbmOld);
     DeleteObject(hbm);
     DeleteDC(hdcMem);
+}
+
+/* A language without the string leaves it empty, also in a build with that language only */
+VOID
+ShellLoadString(IN UINT Id, IN PCWSTR English, OUT PWSTR Text, IN INT Count)
+{
+    if (!LoadStringW(hExplorerInstance, Id, Text, Count))
+        StringCchCopyW(Text, Count, English);
+}
+
+VOID
+ShellBlendRoundRect(IN HDC hdc, IN const RECT *prc, IN FLOAT Radius, IN COLORREF Color, IN BYTE Opacity)
+{
+    BLENDFUNCTION Blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    INT cx = prc->right - prc->left, cy = prc->bottom - prc->top;
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), cx, -cy, 1, 32, BI_RGB } };
+    PULONG pBits = NULL;
+    HBITMAP hbm;
+    HDC hdcMem;
+
+    if (cx <= 0 || cy <= 0)
+        return;
+    hdcMem = CreateCompatibleDC(hdc);
+    hbm = hdcMem ? CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, (PVOID *)&pBits, NULL, 0) : NULL;
+    if (hbm)
+    {
+        HGDIOBJ hbmOld = SelectObject(hdcMem, hbm);
+
+        for (INT i = 0; i < cx * cy; i++)
+        {
+            ULONG Alpha = TrayPillCoverage(i % cx, i / cx, cx, cy, Radius) * Opacity / 256;
+
+            pBits[i] = (Alpha << 24) | ((GetRValue(Color) * Alpha / 255) << 16) |
+                       ((GetGValue(Color) * Alpha / 255) << 8) | (GetBValue(Color) * Alpha / 255);
+        }
+        GdiAlphaBlend(hdc, prc->left, prc->top, cx, cy, hdcMem, 0, 0, cx, cy, Blend);
+        SelectObject(hdcMem, hbmOld);
+        DeleteObject(hbm);
+    }
+    if (hdcMem)
+        DeleteDC(hdcMem);
 }
 
 VOID

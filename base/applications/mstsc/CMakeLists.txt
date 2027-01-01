@@ -4,6 +4,8 @@ list(APPEND SOURCE
     bitmap.c
     bsops.c
     cache.c
+    certdialog.c
+    certificate.c
     channels.c
     connectdialog.c
     iso.c
@@ -21,6 +23,7 @@ list(APPEND SOURCE
     uimain.c
     win32.c
     bsops.h
+    certificate.h
     constants.h
     orders.h
     proto.h

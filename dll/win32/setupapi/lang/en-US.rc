@@ -41,3 +41,16 @@ BEGIN
     IDS_QUERY_REBOOT_CAPTION "Reboot"
     IDS_INF_FILE "Setup Information"
 END
+
+STRINGTABLE
+BEGIN
+    IDS_COPY_ERROR "Copy Error"
+    IDS_DELETE_ERROR "Delete Error"
+    IDS_RENAME_ERROR "Rename Error"
+    IDS_BACKUP_ERROR "Backup Error"
+    IDS_COPY_ERROR_TEXT "The file '%1' cannot be copied to '%2'.%n%n%3"
+    IDS_DELETE_ERROR_TEXT "The file '%1' cannot be deleted.%n%n%3"
+    IDS_RENAME_ERROR_TEXT "The file '%1' cannot be renamed to '%2'.%n%n%3"
+    IDS_BACKUP_ERROR_TEXT "The file '%1' cannot be backed up to '%2'.%n%n%3"
+    IDS_SKIP_WARNING "The product may not work if this file is missing. Skip it?"
+END

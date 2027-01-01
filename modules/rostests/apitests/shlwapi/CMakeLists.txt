@@ -54,6 +54,7 @@ list(APPEND SOURCE
     SHLoadRegUIString.c
     StrCSpnIW.c
     SHPropertyBag.cpp
+    SHRegDeleteUS.c
     StrChrNIW.c
     StrDup.c
     StrCmpLogicalW.c
@@ -66,6 +67,9 @@ list(APPEND SOURCE
     StrToInt.c
     StrCmpNICW.c
     testdata.rc
+    UrlAndPath.c
+    StringsAndColors.c
+    RegistryHelpers.c
     testlist.c)
 
 # Add a dependency from the resource to the dll

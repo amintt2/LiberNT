@@ -6,6 +6,7 @@
  */
 
 #include <ntoskrnl.h>
+#include <libernt/displayunused.h>
 #include <initguid.h>
 #include <batclass.h>
 #define NDEBUG
@@ -1586,7 +1587,7 @@ NtPowerInformation(
                                   TYPE_ALIGNMENT(POWER_PLATFORM_INFORMATION) : sizeof(ULONG));
         }
 
-        switch (PowerInformationLevel)
+        switch ((ULONG)PowerInformationLevel)
         {
             case SystemPowerCapabilities:
                 if (OutputBufferLength < sizeof(Capabilities))
@@ -1652,6 +1653,16 @@ NtPowerInformation(
                 }
 
                 *(PEXECUTION_STATE)OutputBuffer = PopQueryKeptOnState();
+                break;
+
+            case LiberNTDisplayUnusedTime:
+                if (OutputBuffer == NULL || OutputBufferLength != sizeof(ULONG))
+                {
+                    Status = STATUS_INFO_LENGTH_MISMATCH;
+                    break;
+                }
+
+                *(PULONG)OutputBuffer = PopQueryDisplayUnusedTime();
                 break;
 
             case SessionDisplayState:

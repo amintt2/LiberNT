@@ -153,12 +153,7 @@ NetpGetJoinInformation(
 
 done:
     if (PrimaryDomainInfo)
-    {
-        if (PrimaryDomainInfo->Sid)
-            LsaFreeMemory(PrimaryDomainInfo->Sid);
-
         LsaFreeMemory(PrimaryDomainInfo);
-    }
 
     if (PolicyHandle)
         LsaClose(PolicyHandle);

@@ -7,6 +7,7 @@
  */
 
 #include "ndisuio.h"
+#include <wdmsec.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -46,13 +47,15 @@ DriverEntry(PDRIVER_OBJECT DriverObject,
     KeInitializeSpinLock(&GlobalAdapterListLock);
 
     /* Create the NDISUIO device object */
-    Status = IoCreateDevice(DriverObject,
-                            0,
-                            &NtDeviceName,
-                            FILE_DEVICE_SECURE_OPEN,
-                            0,
-                            FALSE,
-                            &GlobalDeviceObject);
+    Status = IoCreateDeviceSecure(DriverObject,
+                                  0,
+                                  &NtDeviceName,
+                                  FILE_DEVICE_NETWORK,
+                                  FILE_DEVICE_SECURE_OPEN,
+                                  FALSE,
+                                  &SDDL_DEVOBJ_SYS_ALL_ADM_ALL,
+                                  NULL,
+                                  &GlobalDeviceObject);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to create device object with status 0x%x\n", Status);

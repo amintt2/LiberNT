@@ -115,6 +115,9 @@ extern GpStatus METAFILE_BeginContainerNoParams(GpMetafile* metafile, DWORD Stac
 extern GpStatus METAFILE_EndContainer(GpMetafile* metafile, DWORD StackIndex);
 extern GpStatus METAFILE_SaveGraphics(GpMetafile* metafile, DWORD StackIndex);
 extern GpStatus METAFILE_RestoreGraphics(GpMetafile* metafile, DWORD StackIndex);
+#ifdef __LIBERNT__
+extern GpStatus METAFILE_Comment(GpMetafile* metafile, UINT size, const BYTE *data);
+#endif
 extern GpStatus METAFILE_GraphicsDeleted(GpMetafile* metafile);
 extern GpStatus METAFILE_DrawImagePointsRect(GpMetafile* metafile, GpImage *image,
      GDIPCONST GpPointF *points, INT count, REAL srcx, REAL srcy, REAL srcwidth,
@@ -431,8 +434,16 @@ typedef struct CGpEffect{
         struct ColorBalanceParams balance;
         struct LevelsParams levels;
         struct ColorCurveParams curve;
+#ifdef __LIBERNT__
+        struct SharpenParams sharpen;
+#endif
     } params;
 } CGpEffect;
+
+#ifdef __LIBERNT__
+extern GpStatus draw_image_effect(GpGraphics *graphics, GpBitmap *bitmap, const GpRectF *src_rect, GpUnit src_unit,
+    GDIPCONST GpMatrix *transform, const CGpEffect *effect, GpImageAttributes *attributes);
+#endif
 
 struct GpImage{
     IWICBitmapDecoder *decoder;
@@ -564,6 +575,12 @@ struct GpImageAttributes{
     struct color_remap_table colorremaptables[ColorAdjustTypeCount];
     BOOL gamma_enabled[ColorAdjustTypeCount];
     REAL gamma[ColorAdjustTypeCount];
+#ifdef __LIBERNT__
+    BOOL threshold_enabled[ColorAdjustTypeCount];
+    REAL threshold[ColorAdjustTypeCount];
+    BOOL channel_enabled[ColorAdjustTypeCount];
+    ColorChannelFlags channel[ColorAdjustTypeCount];
+#endif
     enum imageattr_noop noop[ColorAdjustTypeCount];
 };
 
@@ -654,6 +671,9 @@ static inline void init_memory_buffer(struct memory_buffer *mbuf, const BYTE *bu
 
 static inline const void *buffer_read(struct memory_buffer *mbuf, INT size)
 {
+#ifdef __LIBERNT__
+    if (size < 0) return NULL;
+#endif
     if (mbuf->size - mbuf->pos >= size)
     {
         const void *data = mbuf->buffer + mbuf->pos;
@@ -662,6 +682,16 @@ static inline const void *buffer_read(struct memory_buffer *mbuf, INT size)
     }
     return NULL;
 }
+
+#ifdef __LIBERNT__
+#define MAX_REGION_DEPTH 2048
+
+/* TRUE when count elements of a width fit into size bytes behind the offset */
+static inline BOOL elements_fit(SIZE_T size, SIZE_T offset, SIZE_T count, SIZE_T width)
+{
+    return offset <= size && count <= (size - offset) / width;
+}
+#endif
 
 /* Represents a string section and the font it should use. */
 struct gdip_font_link_section {

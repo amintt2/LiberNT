@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT DirectX Diagnostic Tool
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Rotating LiberNT mark drawn by the Direct3D tests
+ * PURPOSE:     Rotating hexagonal plate drawn by the Direct3D tests
  * COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
  */
 

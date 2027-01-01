@@ -6,7 +6,6 @@
  */
 
 #define _CRT_NO_POSIX_ERROR_CODES
-#define ADNS_JGAA_WIN32
 
 #include <apitest.h>
 #include <winsock2.h>

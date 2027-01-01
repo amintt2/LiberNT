@@ -616,6 +616,7 @@ BOOL WINAPI ChangeWindowMessageFilterEx( HWND hwnd, UINT message, DWORD action, 
 }
 
 //wine/user_main.c
+#ifndef __LIBERNT__
 /***********************************************************************
  *		ShutdownBlockReasonDestroy (USER32.@)
  */
@@ -636,4 +637,5 @@ BOOL WINAPI ShutdownBlockReasonCreate(HWND hwnd, LPCWSTR reason)
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
 }
+#endif
 #endif

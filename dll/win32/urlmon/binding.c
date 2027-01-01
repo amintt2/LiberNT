@@ -334,7 +334,18 @@ static void create_object(Binding *binding)
         return;
     }
 
+#ifdef __LIBERNT__
+    if(SUCCEEDED(find_bctx_media_class(binding->bctx, binding->mime, &clsid))) {
+        clsid_str = malloc(39 * sizeof(WCHAR));
+        if(clsid_str)
+            StringFromGUID2(&clsid, clsid_str, 39);
+    }else {
+        clsid_str = get_mime_clsid(binding->mime, &clsid);
+    }
+    if(clsid_str)
+#else
     if((clsid_str = get_mime_clsid(binding->mime, &clsid)))
+#endif
         IBindStatusCallback_OnProgress(binding->callback, 0, 0, BINDSTATUS_CLASSIDAVAILABLE, clsid_str);
 
     IBindStatusCallback_OnProgress(binding->callback, 0, 0, BINDSTATUS_BEGINSYNCOPERATION, NULL);

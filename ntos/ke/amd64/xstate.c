@@ -429,6 +429,64 @@ KiSaveUserXState(
     return STATUS_SUCCESS;
 }
 
+static
+ULONG
+KiGetUserXStateBlockLength(
+    _Out_ PULONG64 Features,
+    _Out_ PULONG64 Layout)
+{
+    *Features = KiGetUserXStateFeatures();
+    *Layout = SharedUserData->XState.CompactionEnabled ? (*Features | XSTATE_COMPACTION_ENABLE_MASK) : 0;
+    return KiGetUserXStateLength(*Layout, *Features);
+}
+
+/* What KiCaptureUserXState needs, its scratch space included; 0 when the processor has no extended state */
+ULONG
+NTAPI
+KiGetUserXStateStorageLength(VOID)
+{
+    ULONG64 Features, Layout;
+    ULONG Length = KiGetUserXStateBlockLength(&Features, &Layout);
+
+    return Features ? Length + KiGetUserXStateScratchSize() : 0;
+}
+
+/* Stores the user's extended state as a block for user mode and returns the length of the block */
+ULONG
+NTAPI
+KiCaptureUserXState(
+    _Out_ PUCHAR XState)
+{
+    PXSAVE_AREA_HEADER Header = (PXSAVE_AREA_HEADER)XState;
+    ULONG64 Features, Layout;
+    ULONG Length = KiGetUserXStateBlockLength(&Features, &Layout);
+
+    ASSERT(Features != 0);
+
+    /* The whole block goes to user mode, also the parts of features not in use */
+    RtlZeroMemory(XState, Length);
+    Header->Mask = Features;
+    Header->CompactionMask = Layout;
+    KiSaveUserXState(XState, Length, XState + Length);
+    return Length;
+}
+
+/* Describes the state behind a CONTEXT; the CONTEXT_EX follows the CONTEXT directly */
+VOID
+NTAPI
+KiInitializeContextEx(
+    _Out_ PCONTEXT_EX ContextEx,
+    _In_ PVOID XState,
+    _In_ ULONG XStateLength)
+{
+    ContextEx->Legacy.Offset = -(LONG)sizeof(CONTEXT);
+    ContextEx->Legacy.Length = sizeof(CONTEXT);
+    ContextEx->XState.Offset = (LONG)((ULONG_PTR)XState - (ULONG_PTR)ContextEx);
+    ContextEx->XState.Length = XStateLength;
+    ContextEx->All.Offset = -(LONG)sizeof(CONTEXT);
+    ContextEx->All.Length = sizeof(CONTEXT) + ContextEx->XState.Offset + XStateLength;
+}
+
 VOID
 NTAPI
 KiRestoreUserXState(

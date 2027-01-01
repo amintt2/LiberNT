@@ -2114,9 +2114,12 @@ SoftGpuDdiRender(
      * record chain must tile the command exactly, every opcode must be one
      * this engine implements, and every patch location must land inside a
      * record's address field.  A stream that fails here is rejected instead
-     * of being handed to the engine to skip at execution time.
+     * of being handed to the engine to skip at execution time.  The program
+     * can still write pCommand, so only the copy is validated.
      */
-    Command = (CONST UCHAR *)pRender->pCommand;
+    CopyLength = pRender->CommandLength;
+    RtlCopyMemory(pRender->pDmaBuffer, pRender->pCommand, CopyLength);
+    Command = (CONST UCHAR *)pRender->pDmaBuffer;
     for (Offset = 0; Offset < pRender->CommandLength; Records++)
     {
         CONST SOFTGPU_CMD *Cmd;
@@ -2245,8 +2248,6 @@ SoftGpuDdiRender(
     if (ExpectedPatches != pRender->PatchLocationListInSize)
         return STATUS_INVALID_PARAMETER;
 
-    CopyLength = pRender->CommandLength;
-    RtlCopyMemory(pRender->pDmaBuffer, pRender->pCommand, CopyLength);
     for (i = 0; i < pRender->PatchLocationListInSize; ++i)
     {
         CONST D3DDDI_PATCHLOCATIONLIST *Patch =

@@ -1357,7 +1357,9 @@ typedef enum _FILE_INFORMATION_CLASS {
 
 typedef enum _DIRECTORY_NOTIFY_INFORMATION_CLASS {
   DirectoryNotifyInformation = 1,
-  DirectoryNotifyExtendedInformation
+  DirectoryNotifyExtendedInformation,
+  DirectoryNotifyFullInformation,
+  DirectoryNotifyMaximumInformation
 } DIRECTORY_NOTIFY_INFORMATION_CLASS, *PDIRECTORY_NOTIFY_INFORMATION_CLASS;
 
 typedef struct _FILE_POSITION_INFORMATION {

@@ -1,6 +1,8 @@
 
 list(APPEND SOURCE
+    Compression.c
     DamagedCabinets.c
+    FDITruncateCabinet.c
     testlist.c)
 
 add_executable(cabinet_apitest ${SOURCE})

@@ -157,7 +157,7 @@ PaintNoRedirectionCaptionPass(HDC Dc, const DWM_WIN *Window, LONG Width, LONG He
             LeftEdge = max(LeftEdge, Btn.right + ButtonGap);
     }
 
-    if (HasSysMenu && !ToolWindow)
+    if (HasSysMenu && !ToolWindow && !(Window->ChromeFlags & DWM_CHROME_NO_ICON))
     {
         INT IconW = GetSystemMetrics(SM_CXSMICON);
         INT IconH = GetSystemMetrics(SM_CYSMICON);
@@ -195,7 +195,7 @@ PaintNoRedirectionCaptionPass(HDC Dc, const DWM_WIN *Window, LONG Width, LONG He
         }
     }
 
-    if (TitleLen > 0 && RightEdge > LeftEdge)
+    if (TitleLen > 0 && RightEdge > LeftEdge && !(Window->ChromeFlags & DWM_CHROME_NO_TITLE))
     {
         RECT TextRect = {LeftEdge, Top, RightEdge, Bottom};
         HGDIOBJ OldFont = Font != NULL ? SelectObject(Dc, Font) : NULL;
@@ -234,20 +234,12 @@ static COLORREF
 ResolveCaptionTextColor(const DWM_WIN *Window)
 {
     BOOL Active = (Window->LayerFlags & DWM_WINDOW_ACTIVE) != 0;
-    BOOL Dark = (Window->LayerFlags & DWM_WINDOW_DARK) != 0;
 
     if (Window->ChromeFlags & DWM_CHROME_CLASSIC)
         return GetSysColor(Active ? COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT);
     if (Window->TextColor != DWM_COLOR_DEFAULT)
         return (COLORREF)Window->TextColor;
-    if (!Dark && Window->BackdropColor != 0)
-    {
-        COLORREF Bg = (COLORREF)Window->BackdropColor;
-        ULONG Luma = (77u * GetRValue(Bg) + 151u * GetGValue(Bg) + 28u * GetBValue(Bg)) >> 8;
-        if (Luma < 128u)
-            Dark = TRUE;
-    }
-    if (Dark)
+    if (DwmFrameCaptionIsDark(Window))
         return Active ? RGB(255, 255, 255) : RGB(180, 180, 180);
     return Active ? RGB(20, 20, 20) : RGB(115, 115, 115);
 }
@@ -380,7 +372,7 @@ AcquireNoRedirectionCaptionView(const DWM_WIN *Window)
     ULONG LayerKey = Window->LayerFlags & (DWM_WINDOW_ACTIVE | DWM_WINDOW_DARK);
     ULONG ChromeKey = Window->ChromeFlags & (DWM_CHROME_SYSMENU | DWM_CHROME_TOOLWINDOW |
                                              DWM_CHROME_RTL_LAYOUT | DWM_CHROME_MAXIMIZED |
-                                             DWM_CHROME_CLASSIC);
+                                             DWM_CHROME_CLASSIC | DWM_CHROME_NO_TITLE | DWM_CHROME_NO_ICON);
     COLORREF TitleColor = ResolveCaptionTextColor(Window);
     ULONG Oldest = 0;
 
@@ -587,7 +579,7 @@ ResolveCaptionFrameColor(const DWM_WIN *Window)
 {
     if (Window->CaptionColor != DWM_COLOR_DEFAULT)
         return (COLORREF)Window->CaptionColor;
-    if (Window->BackdropColor != 0)
+    if (Window->BackdropType != 0)
         return (COLORREF)Window->BackdropColor;
 
     COLORREF Fill;
@@ -739,7 +731,7 @@ DwmChromeResetResources(void)
 }
 
 extern "C" BOOL
-DwmChromeRenderExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY)
+DwmChromeRenderExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY, BOOL BelowContent)
 {
     if (!DwmGpuInternalIsActive() || Window == NULL)
         return FALSE;
@@ -754,7 +746,10 @@ DwmChromeRenderExtendedButtons(const DWM_WIN *Window, LONG OriginX, LONG OriginY
     BOOL HasExtendedButtons = !HasDwmCaption &&
                               ((Window->LayerFlags & DWM_WINDOW_FRAME_ALPHA) != 0 ||
                                (NoRedirection && (Window->CaptionState & DWM_CAPTION_STATE_VALID) != 0));
-    if (!HasExtendedButtons)
+    COLORREF Fill;
+    BOOL AboveContent = (Window->ChromeFlags & (DWM_CHROME_CLASSIC | DWM_CHROME_OPAQUE_PAINT)) != 0 ||
+                        DwmFrameFillColor(Window, &Fill);
+    if (!HasExtendedButtons || BelowContent == AboveContent)
         return TRUE;
 
     DWM_GPU_WINDOW_GEOMETRY Geometry;

@@ -13601,7 +13601,7 @@ static void test_command_line_parsing(void)
 
     cmd = "P=one\"";
     r = MsiInstallProductA(msifile, cmd);
-    todo_wine ok(r == ERROR_SUCCESS, "Expected ERROR_SUCCESS, got %u\n", r);
+    ok(r == ERROR_SUCCESS, "Expected ERROR_SUCCESS, got %u\n", r);
 
     cmd = "P=\"one\"";
     r = MsiInstallProductA(msifile, cmd);
@@ -13621,7 +13621,7 @@ static void test_command_line_parsing(void)
 
     cmd = "P=\"\"one\"\"";
     r = MsiInstallProductA(msifile, cmd);
-    todo_wine ok(r == ERROR_INVALID_COMMAND_LINE, "Expected ERROR_INVALID_COMMAND_LINE, got %u\n", r);
+    ok(r == ERROR_INVALID_COMMAND_LINE, "Expected ERROR_INVALID_COMMAND_LINE, got %u\n", r);
 
     cmd = "P=\"one two\"";
     r = MsiInstallProductA(msifile, cmd);

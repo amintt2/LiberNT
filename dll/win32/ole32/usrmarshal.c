@@ -37,6 +37,12 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 
+#ifdef __LIBERNT__
+#include "../combase/wirecheck.h"
+#else
+#define check_wire(flags, buffer, size) ((void)0)
+#endif
+
 #define ALIGNED_LENGTH(_Len, _Align) (((_Len)+(_Align))&~(_Align))
 #define ALIGNED_POINTER(_Ptr, _Align) ((LPVOID)ALIGNED_LENGTH((ULONG_PTR)(_Ptr), _Align))
 #define ALIGN_LENGTH(_Len, _Align) _Len = ALIGNED_LENGTH(_Len, _Align)
@@ -213,12 +219,18 @@ unsigned char * __RPC_USER HMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned char 
 
     ALIGN_POINTER(pBuffer, 3);
 
+    check_wire(pFlags, pBuffer, 2 * sizeof(ULONG));
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
+#ifdef __LIBERNT__
+    if (fContext == WDT_INPROC_CALL || fContext == WDT_INPROC64_CALL)
+        check_inproc(pFlags);
+#endif
     if (((fContext == WDT_INPROC_CALL) && (sizeof(*phmf) < 8)) ||
         ((fContext == WDT_INPROC64_CALL) && (sizeof(*phmf) == 8)))
     {
+        check_wire(pFlags, pBuffer, sizeof(*phmf));
         *phmf = *(HMETAFILE *)pBuffer;
         pBuffer += sizeof(*phmf);
     }
@@ -232,6 +244,7 @@ unsigned char * __RPC_USER HMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned char 
         if (handle)
         {
             ULONG size;
+            check_wire(pFlags, pBuffer, 2 * sizeof(ULONG));
             size = *(ULONG *)pBuffer;
             pBuffer += sizeof(ULONG);
             if (size != *(ULONG *)pBuffer)
@@ -240,6 +253,7 @@ unsigned char * __RPC_USER HMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned char 
                 return pBuffer;
             }
             pBuffer += sizeof(ULONG);
+            check_wire(pFlags, pBuffer, size);
             *phmf = SetMetaFileBitsEx(size, pBuffer);
             pBuffer += size;
         }
@@ -409,12 +423,18 @@ unsigned char * __RPC_USER HENHMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned ch
 
     ALIGN_POINTER(pBuffer, 3);
 
+    check_wire(pFlags, pBuffer, 2 * sizeof(ULONG));
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
+#ifdef __LIBERNT__
+    if (fContext == WDT_INPROC_CALL || fContext == WDT_INPROC64_CALL)
+        check_inproc(pFlags);
+#endif
     if (((fContext == WDT_INPROC_CALL) && (sizeof(*phEmf) < 8)) ||
         ((fContext == WDT_INPROC64_CALL) && (sizeof(*phEmf) == 8)))
     {
+        check_wire(pFlags, pBuffer, sizeof(*phEmf));
         *phEmf = *(HENHMETAFILE *)pBuffer;
         pBuffer += sizeof(*phEmf);
     }
@@ -428,6 +448,7 @@ unsigned char * __RPC_USER HENHMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned ch
         if (handle)
         {
             ULONG size;
+            check_wire(pFlags, pBuffer, 2 * sizeof(ULONG));
             size = *(ULONG *)pBuffer;
             pBuffer += sizeof(ULONG);
             if (size != *(ULONG *)pBuffer)
@@ -436,6 +457,7 @@ unsigned char * __RPC_USER HENHMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned ch
                 return pBuffer;
             }
             pBuffer += sizeof(ULONG);
+            check_wire(pFlags, pBuffer, size);
             *phEmf = SetEnhMetaFileBits(size, pBuffer);
             pBuffer += size;
         }
@@ -615,11 +637,17 @@ unsigned char * __RPC_USER HMETAFILEPICT_UserUnmarshal(ULONG *pFlags, unsigned c
 
     ALIGN_POINTER(pBuffer, 3);
 
+    check_wire(pFlags, pBuffer, 2 * sizeof(ULONG));
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
+#ifdef __LIBERNT__
+    if (fContext == WDT_INPROC_CALL || fContext == WDT_INPROC64_CALL)
+        check_inproc(pFlags);
+#endif
     if ((fContext == WDT_INPROC_CALL) || fContext == WDT_INPROC64_CALL)
     {
+        check_wire(pFlags, pBuffer, sizeof(HMETAFILEPICT));
         *phMfp = *(HMETAFILEPICT *)pBuffer;
         pBuffer += sizeof(HMETAFILEPICT);
     }
@@ -635,6 +663,7 @@ unsigned char * __RPC_USER HMETAFILEPICT_UserUnmarshal(ULONG *pFlags, unsigned c
             const remoteMETAFILEPICT *remmfpict;
             ULONG user_marshal_prefix;
 
+            check_wire(pFlags, pBuffer, 4 * sizeof(ULONG));
             remmfpict = (const remoteMETAFILEPICT *)pBuffer;
 
             *phMfp = GlobalAlloc(GMEM_MOVEABLE, sizeof(METAFILEPICT));
@@ -642,6 +671,10 @@ unsigned char * __RPC_USER HMETAFILEPICT_UserUnmarshal(ULONG *pFlags, unsigned c
                 RpcRaiseException(E_OUTOFMEMORY);
 
             mfpict = GlobalLock(*phMfp);
+#ifdef __LIBERNT__
+            /* HMETAFILEPICT_UserFree deletes it when an exception leaves this function */
+            mfpict->hMF = NULL;
+#endif
             mfpict->mm = remmfpict->mm;
             mfpict->xExt = remmfpict->xExt;
             mfpict->yExt = remmfpict->yExt;
@@ -854,6 +887,9 @@ unsigned char * __RPC_USER STGMEDIUM_UserMarshal(ULONG *pFlags, unsigned char *p
 
             TRACE("file name is %s\n", debugstr_w(pStgMedium->lpszFileName));
             memcpy(pBuffer, pStgMedium->lpszFileName, (len + 1) * sizeof(WCHAR));
+#ifdef __LIBERNT__
+            pBuffer += (len + 1) * sizeof(WCHAR);
+#endif
         }
         break;
     case TYMED_ISTREAM:
@@ -929,6 +965,7 @@ unsigned char * __RPC_USER STGMEDIUM_UserUnmarshal(ULONG *pFlags, unsigned char 
 
     TRACE("(%s, %p, %p\n", debugstr_user_flags(pFlags), pBuffer, pStgMedium);
 
+    check_wire(pFlags, pBuffer, 2 * sizeof(DWORD));
     pStgMedium->tymed = *(DWORD *)pBuffer;
     pBuffer += sizeof(DWORD);
     if (pStgMedium->tymed != TYMED_NULL)
@@ -936,6 +973,7 @@ unsigned char * __RPC_USER STGMEDIUM_UserUnmarshal(ULONG *pFlags, unsigned char 
         content = *(DWORD *)pBuffer;
         pBuffer += sizeof(DWORD);
     }
+    check_wire(pFlags, pBuffer, sizeof(DWORD));
     releaseunk = *(DWORD *)pBuffer;
     pBuffer += sizeof(DWORD);
 
@@ -955,6 +993,7 @@ unsigned char * __RPC_USER STGMEDIUM_UserUnmarshal(ULONG *pFlags, unsigned char 
         {
             DWORD conformance;
             DWORD variance;
+            check_wire(pFlags, pBuffer, 3 * sizeof(DWORD));
             conformance = *(DWORD *)pBuffer;
             pBuffer += sizeof(DWORD);
             if (*(DWORD *)pBuffer != 0)
@@ -978,6 +1017,11 @@ unsigned char * __RPC_USER STGMEDIUM_UserUnmarshal(ULONG *pFlags, unsigned char 
                 RpcRaiseException(RPC_S_INVALID_BOUND);
                 return NULL;
             }
+            check_wire(pFlags, pBuffer, (ULONGLONG)conformance * sizeof(WCHAR));
+#ifdef __LIBERNT__
+            if (!conformance || ((const WCHAR *)pBuffer)[conformance - 1])
+                RpcRaiseException(RPC_S_INVALID_BOUND);
+#endif
             pStgMedium->lpszFileName = CoTaskMemAlloc(conformance * sizeof(WCHAR));
             if (!pStgMedium->lpszFileName) RpcRaiseException(ERROR_OUTOFMEMORY);
             TRACE("unmarshalled file name is %s\n", debugstr_wn((const WCHAR *)pBuffer, variance));
@@ -1207,10 +1251,25 @@ unsigned char * __RPC_USER SNB_UserUnmarshal(ULONG *pFlags, unsigned char *pBuff
 {
     USER_MARSHAL_CB *umcb = (USER_MARSHAL_CB*)pFlags;
     struct SNB_wire *wire;
+#ifdef __LIBERNT__
+    ULONG left, count;
+#endif
 
     TRACE("(%s, %p, %p)\n", debugstr_user_flags(pFlags), pBuffer, pSnb);
 
     wire = (struct SNB_wire*)pBuffer;
+#ifdef __LIBERNT__
+    check_wire(pFlags, pBuffer, FIELD_OFFSET(struct SNB_wire, data));
+    check_wire(pFlags, (const unsigned char *)wire->data, (ULONGLONG)wire->datalen * sizeof(WCHAR));
+    /* Every string has to end within the data */
+    for (left = wire->datalen, count = 0; left && count < wire->strcnt; left--)
+    {
+        if (!wire->data[wire->datalen - left])
+            count++;
+    }
+    if (wire->datalen && count != wire->strcnt)
+        RaiseException(RPC_X_BAD_STUB_DATA, 0, 0, NULL);
+#endif
 
     if (*pSnb)
         umcb->pStubMsg->pfnFree(*pSnb);

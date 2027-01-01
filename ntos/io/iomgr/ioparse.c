@@ -505,6 +505,7 @@ IopResolveReparse(
     _In_ PIRP Irp,
     _In_ PFILE_OBJECT FileObject,
     _In_ POPEN_PACKET OpenPacket,
+    _In_ ULONG Attributes,
     _Inout_ PUNICODE_STRING CompleteName)
 {
     PREPARSE_DATA_BUFFER Reparse;
@@ -545,6 +546,12 @@ IopResolveReparse(
     {
         ExFreePool(Reparse);
         return STATUS_IO_REPARSE_TAG_NOT_HANDLED;
+    }
+
+    if (Attributes & OBJ_DONT_REPARSE)
+    {
+        ExFreePool(Reparse);
+        return STATUS_REPARSE_POINT_ENCOUNTERED;
     }
 
     if (OpenPacket->Options & IO_STOP_ON_SYMLINK)
@@ -1006,6 +1013,7 @@ IopCompleteCreate(
     _In_ PFILE_OBJECT FileObject,
     _In_ POPEN_PACKET OpenPacket,
     _In_ NTSTATUS DispatchStatus,
+    _In_ ULONG Attributes,
     _Inout_ PUNICODE_STRING CompleteName,
     _Out_ PVOID *Object)
 {
@@ -1017,7 +1025,7 @@ IopCompleteCreate(
 
     if (Status == STATUS_REPARSE)
     {
-        Status = IopResolveReparse(Irp, FileObject, OpenPacket, CompleteName);
+        Status = IopResolveReparse(Irp, FileObject, OpenPacket, Attributes, CompleteName);
 
         /* The lookup starts over from the top, so nothing it opens next is relative to a file */
         OpenPacket->RelatedFileObject = NULL;
@@ -1242,6 +1250,7 @@ IopDetachLocalFileObjectExtension(
     TxnParameters = IoGetTransactionParameterBlock(FileObject);
     if (TxnParameters != NULL) ObDereferenceObject(TxnParameters->TransactionObject);
 
+    IopReleaseCreateRecord(FileObject->FileObjectExtension);
     ExFreePoolWithTag(FileObject->FileObjectExtension, TAG_IO);
     FileObject->FileObjectExtension = NULL;
     InterlockedAnd((PLONG)&FileObject->Flags, ~FO_FILE_OBJECT_HAS_EXTENSION);
@@ -1403,9 +1412,12 @@ IopParseDeviceEx(
                                        Attributes,
                                        AccessMode,
                                        &Status);
-    if (FileObject != NULL && TxnParameters.TransactionObject != NULL)
+    if (FileObject != NULL)
     {
-        Status = IopAttachCreateTransaction(FileObject, &TxnParameters);
+        /* The transaction goes last: once attached, deleting the file object gives its reference back */
+        Status = IopRecordCreate(FileObject, OpenPacket);
+        if (NT_SUCCESS(Status) && TxnParameters.TransactionObject != NULL)
+            Status = IopAttachCreateTransaction(FileObject, &TxnParameters);
         if (!NT_SUCCESS(Status))
         {
             if (!OpenPacket->QueryOnly && !OpenPacket->DeleteOnly)
@@ -1499,6 +1511,7 @@ IopParseDeviceEx(
                                FileObject,
                                OpenPacket,
                                Status,
+                               Attributes,
                                CompleteName,
                                Object);
 

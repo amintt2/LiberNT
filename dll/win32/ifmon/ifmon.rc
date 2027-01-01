@@ -3,6 +3,7 @@
 
 #include "resource.h"
 #include "interfaceres.h"
+#include "httpres.h"
 
 #define REACTOS_VERSION_DLL
 #define REACTOS_STR_FILE_DESCRIPTION  "LiberNT IF Monitor DLL"
@@ -19,6 +20,7 @@
     #include "lang/en-US.rc"
 #endif
 #include "lang/interface-en-US.rc"
+#include "lang/http-en-US.rc"
 #ifdef LANGUAGE_JA_JP
     #include "lang/ja-JP.rc"
 #endif

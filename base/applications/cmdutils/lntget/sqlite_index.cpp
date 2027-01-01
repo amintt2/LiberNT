@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace lntget
 {
@@ -128,13 +129,11 @@ int TextMatchRank(const std::string &value, const PackageQuery &query)
 
 } // namespace
 
-Status SQLiteIndex::Open(const std::wstring &path)
+Status SQLiteIndex::Open(std::vector<uint8_t> bytes)
 {
     roots_.clear();
     schemas_.clear();
-    Status status = ReadFileBytes(path, data_);
-    if (!status)
-        return status;
+    data_ = std::move(bytes);
     static constexpr char Magic[] = "SQLite format 3\0";
     if (data_.size() < 100 || std::memcmp(data_.data(), Magic, sizeof(Magic) - 1) != 0)
         return Status::Fail(ERROR_BAD_FORMAT, "WinGet index is not a SQLite 3 database");

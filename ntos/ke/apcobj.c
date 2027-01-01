@@ -73,6 +73,14 @@ KiIsApcDeliverableToThread(
            !Thread->ApcState.KernelApcInProgress;
 }
 
+FORCEINLINE
+BOOLEAN
+KiIsSpecialUserApc(
+    _In_ PKAPC Apc)
+{
+    return (Apc->ApcMode == UserMode) && (Apc->SpareByte0 & KI_APC_SPECIAL_USER);
+}
+
 /* PUBLIC FUNCTIONS ***********************************************************/
 
 /*
@@ -172,6 +180,7 @@ KiInsertQueueApc(
     PLIST_ENTRY ListHead, Entry;
     KPROCESSOR_MODE ApcMode = Apc->ApcMode;
     BOOLEAN RequestInterrupt = FALSE;
+    BOOLEAN SpecialUser = KiIsSpecialUserApc(Apc);
 
     ASSERT(KeGetCurrentIrql() >= DISPATCH_LEVEL);
 
@@ -185,7 +194,19 @@ KiInsertQueueApc(
     {
         /* Ending the thread goes ahead of every user APC and does not wait for an alertable wait */
         InsertHeadList(ListHead, &Apc->ApcListEntry);
-        ApcState->UserApcPending = TRUE;
+        ApcState->UserApcPending |= KAPC_STATE_NORMAL_USER_APC_PENDING_MASK;
+    }
+    else if (SpecialUser)
+    {
+        /* Behind a termination and the special user APCs already queued, ahead of every ordinary one */
+        for (Entry = ListHead->Flink; Entry != ListHead; Entry = Entry->Flink)
+        {
+            Queued = CONTAINING_RECORD(Entry, KAPC, ApcListEntry);
+            if (!KiIsSpecialUserApc(Queued) && (Queued->KernelRoutine != KiSchedulerApcTerminate))
+                break;
+        }
+
+        InsertTailList(Entry, &Apc->ApcListEntry);
     }
     else if (Apc->NormalRoutine != NULL)
     {
@@ -222,11 +243,22 @@ KiInsertQueueApc(
      * there; the attach and detach paths notice it when they swap states.
      */
     if (Apc->ApcStateIndex != Thread->ApcStateIndex)
+    {
+        if (SpecialUser)
+            ApcState->UserApcPending |= KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK;
         return;
-
+    }
 
     /* A thread about to wait looks for this APC under the same lock before it commits, so one of the two sees the other */
     KiAcquireThreadLock(Thread);
+
+    if (SpecialUser)
+    {
+        Thread->ApcState.UserApcPending |= KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK;
+
+        /* User-mode code is interrupted; kernel-mode code finds the flag on its way out */
+        RequestInterrupt = (Thread->State == Running);
+    }
 
     if (ApcMode == KernelMode)
     {
@@ -243,9 +275,10 @@ KiInsertQueueApc(
     }
     else if ((Thread->State == Waiting) &&
              (Thread->WaitMode == UserMode) &&
-             (Thread->Alertable || Thread->ApcState.UserApcPending))
+             (Thread->Alertable || (Thread->ApcState.UserApcPending & KAPC_STATE_NORMAL_USER_APC_PENDING_MASK)))
     {
-        Thread->ApcState.UserApcPending = TRUE;
+        if (!SpecialUser)
+            Thread->ApcState.UserApcPending |= KAPC_STATE_NORMAL_USER_APC_PENDING_MASK;
         KiUnwaitThread(Thread, STATUS_USER_APC, PriorityBoost);
     }
 
@@ -436,11 +469,13 @@ KiDeliverApcList(
     PKTHREAD Thread = KeGetCurrentThread();
     PKAPC_STATE State = &Thread->ApcState;
     KLOCK_QUEUE_HANDLE ApcLock;
-    PKAPC Apc;
+    PKAPC Apc, StateApc = NULL;
     PLIST_ENTRY Entry;
     PKKERNEL_ROUTINE KernelRoutine;
     PKNORMAL_ROUTINE NormalRoutine;
     PVOID NormalContext, SystemArgument1, SystemArgument2;
+    BOOLEAN NormalPending;
+    ULONG UserApcFlags = 0;
 
     /* The interrupt may arrive after another path already ran the APCs it was asked for */
     ASSERT(KeGetCurrentIrql() == APC_LEVEL);
@@ -527,10 +562,26 @@ KiDeliverApcList(
         return;
     }
 
+    NormalPending = (State->UserApcPending & KAPC_STATE_NORMAL_USER_APC_PENDING_MASK) != 0;
     State->UserApcPending = FALSE;
 
     Entry = State->ApcListHead[UserMode].Flink;
     Apc = CONTAINING_RECORD(Entry, KAPC, ApcListEntry);
+
+    if (KiIsSpecialUserApc(Apc))
+    {
+        ASSERT(Apc->RundownRoutine != NULL);
+        StateApc = Apc;
+        UserApcFlags = KI_USER_APC_FULL_STATE;
+        if (!NormalPending)
+            UserApcFlags |= KI_USER_APC_NOT_ALERTABLE;
+    }
+    else if (!NormalPending)
+    {
+        /* The special APC was taken back; an ordinary one still waits for the thread to be alertable */
+        KiReleaseApcLock(&ApcLock);
+        return;
+    }
 
     KernelRoutine = Apc->KernelRoutine;
     NormalRoutine = Apc->NormalRoutine;
@@ -548,6 +599,13 @@ KiDeliverApcList(
                   &SystemArgument1,
                   &SystemArgument2);
 
+    /* The kernel routine leaves a special user APC alone: its block has the room for the registers */
+    if ((StateApc != NULL) && ((NormalRoutine == NULL) || (KiArchUserApcStateLength() == 0)))
+    {
+        StateApc->RundownRoutine(StateApc);
+        StateApc = NULL;
+    }
+
     if (NormalRoutine == NULL)
     {
         /* The kernel routine took it back; look for anything else waiting */
@@ -560,7 +618,47 @@ KiDeliverApcList(
                         NormalRoutine,
                         NormalContext,
                         SystemArgument1,
-                        SystemArgument2);
+                        SystemArgument2,
+                        UserApcFlags,
+                        StateApc);
+}
+
+/*
+ * One special user APC is delivered at a time, so that a routine is not
+ * interrupted by the next one before its first instruction. The thread asks
+ * for the rest here, when it continues what the last one interrupted.
+ */
+VOID
+NTAPI
+KiRearmSpecialUserApc(VOID)
+{
+    PKTHREAD Thread = KeGetCurrentThread();
+    PLIST_ENTRY ListHead = &Thread->ApcState.ApcListHead[UserMode];
+    KLOCK_QUEUE_HANDLE ApcLock;
+
+    if (IsListEmpty(ListHead))
+        return;
+
+    KiAcquireApcLockRaiseToSynch(Thread, &ApcLock);
+    if (!IsListEmpty(ListHead) &&
+        KiIsSpecialUserApc(CONTAINING_RECORD(ListHead->Flink, KAPC, ApcListEntry)))
+    {
+        Thread->ApcState.UserApcPending |= KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK;
+    }
+    KiReleaseApcLock(&ApcLock);
+}
+
+/* Leaves the special user APCs queued so far to the next continue of the calling thread */
+VOID
+NTAPI
+KiHoldSpecialUserApcs(VOID)
+{
+    PKTHREAD Thread = KeGetCurrentThread();
+    KLOCK_QUEUE_HANDLE ApcLock;
+
+    KiAcquireApcLockRaiseToSynch(Thread, &ApcLock);
+    Thread->ApcState.UserApcPending &= ~KAPC_STATE_SPECIAL_USER_APC_PENDING_MASK;
+    KiReleaseApcLock(&ApcLock);
 }
 
 VOID

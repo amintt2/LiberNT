@@ -210,6 +210,7 @@ TestStackedBlur(HWND Glass, PCWSTR Class)
 {
     static const POINT Offsets[] = {{-14, -14}, {14, 14}};
     BOOL Off = TRUE;
+    enum DWM_SYSTEMBACKDROP_TYPE Acrylic = DWMSBT_TRANSIENTWINDOW;
     ULONG Index, Edge;
     LONG Distance;
     HWND Lower;
@@ -221,6 +222,7 @@ TestStackedBlur(HWND Glass, PCWSTR Class)
     if (Lower == NULL)
         return;
     DwmSetWindowAttribute(Lower, DWMWA_TRANSITIONS_FORCEDISABLED, &Off, sizeof(Off));
+    ok_hr(DwmSetWindowAttribute(Lower, DWMWA_SYSTEMBACKDROP_TYPE, &Acrylic, sizeof(Acrylic)), S_OK);
     for (Index = 0; Index < ARRAYSIZE(Offsets); ++Index)
     {
         ok(SetWindowPos(Lower, Glass, BACK_X + GLASS_X + Offsets[Index].x, BACK_Y + GLASS_Y + Offsets[Index].y, 0, 0,
@@ -286,6 +288,7 @@ START_TEST(present_damage)
     IDXGIFactory2 *Factory = NULL;
     WNDCLASSW Class = {0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL)};
     BOOL Enabled = FALSE, Off = TRUE;
+    enum DWM_SYSTEMBACKDROP_TYPE Acrylic = DWMSBT_TRANSIENTWINDOW;
     HWND Back, Glass;
     ULONG Index;
     HRESULT hr;
@@ -314,6 +317,7 @@ START_TEST(present_damage)
     if (!Back || !Glass)
         goto Done;
     DwmSetWindowAttribute(Glass, DWMWA_TRANSITIONS_FORCEDISABLED, &Off, sizeof(Off));
+    ok_hr(DwmSetWindowAttribute(Glass, DWMWA_SYSTEMBACKDROP_TYPE, &Acrylic, sizeof(Acrylic)), S_OK);
 
     hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &Device, NULL, &Context);
     ok_hr(hr, S_OK);

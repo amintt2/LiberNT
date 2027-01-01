@@ -129,7 +129,10 @@ KiContinueService(
         KeTestAlertThread(PreviousMode);
 
     if (DeliverApc)
-        Thread->ApcState.UserApcPending = TRUE;
+        Thread->ApcState.UserApcPending |= KAPC_STATE_NORMAL_USER_APC_PENDING_MASK;
+
+    if (PreviousMode != KernelMode)
+        KiRearmSpecialUserApc();
 
     KiLeaveServiceException(Thread, TrapFrame);
     KiExceptionExit(TrapFrame, ExceptionFrame);

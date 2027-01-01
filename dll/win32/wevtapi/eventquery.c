@@ -26,6 +26,9 @@ typedef struct _QUERY_SOURCE
     DWORD Base;
     INT64 LastId;
     BOOL Delivered;
+    DWORD NextRecord;
+    DWORD Seek;
+    DWORD LastRead;
     DWORD Status;
     PBYTE Data;
     DWORD Size;
@@ -41,7 +44,18 @@ struct _EVENT_QUERY
     PQUERY_SOURCE Sources;
     DWORD ReadFlags;
     ULONGLONG Position;
+    HANDLE Change;
+    volatile LONG Cancels;
+    LONG Started;
+    CANCEL_POINT Cancel;
 };
+
+BOOL
+IsCancelled(
+    _In_ const CANCEL_POINT *Point)
+{
+    return Point->Count != NULL && *Point->Count != Point->Start;
+}
 
 const struct channel_path *
 FindChannel(
@@ -158,6 +172,7 @@ OpenEventQuery(
     _In_opt_ PCWSTR Path,
     _In_opt_ PCWSTR Text,
     _In_ DWORD Flags,
+    _In_ const CANCEL_POINT *Cancel,
     _Outptr_ PEVENT_QUERY *Query)
 {
     const BOOL Tolerate = (Flags & EvtQueryTolerateQueryErrors) != 0;
@@ -174,7 +189,7 @@ OpenEventQuery(
     New->ReadFlags |= (Flags & EvtQueryReverseDirection) ? EVENTLOG_BACKWARDS_READ : EVENTLOG_FORWARDS_READ;
     Error = ParseQueryRules(Path, Text, (Flags & EvtQueryFilePath) != 0, Tolerate, &New->Rules);
     for (Rule = New->Rules; Error == ERROR_SUCCESS && Rule != NULL; Rule = Rule->Next)
-        Error = AddSource(New, Channels, Rule, Tolerate);
+        Error = IsCancelled(Cancel) ? ERROR_CANCELLED : AddSource(New, Channels, Rule, Tolerate);
     if (Error != ERROR_SUCCESS)
     {
         CloseEventQuery(New);
@@ -183,6 +198,18 @@ OpenEventQuery(
     ASSERT(New->Sources != NULL);
     *Query = New;
     return ERROR_SUCCESS;
+}
+
+VOID
+SetQueryCancel(
+    _Inout_ PEVENT_QUERY Query,
+    _In_opt_ const CANCEL_POINT *Cancel)
+{
+    static const CANCEL_POINT Never = {NULL, 0};
+
+    AcquireSRWLockExclusive(&Query->Lock);
+    Query->Cancel = Cancel != NULL ? *Cancel : Never;
+    ReleaseSRWLockExclusive(&Query->Lock);
 }
 
 VOID
@@ -207,14 +234,47 @@ CloseEventQuery(
 }
 
 static DWORD
+GetNextRecord(HANDLE Log, PDWORD Oldest, PDWORD Next)
+{
+    DWORD Count;
+
+    if (!GetOldestEventLogRecord(Log, Oldest) || !GetNumberOfEventLogRecords(Log, &Count))
+        return GetLastError();
+    if (Count == 0)
+        *Oldest = 0;
+    *Next = *Oldest + Count;
+    return ERROR_SUCCESS;
+}
+
+static DWORD
+GetLastRecordNumber(const QUERY_SOURCE *Source)
+{
+    const EVENTLOGRECORD *Record;
+    DWORD Offset, Number = 0;
+
+    for (Offset = 0; Offset < Source->Bytes; Offset += Record->Length)
+    {
+        Record = (const EVENTLOGRECORD *)(Source->Data + Offset);
+        if (Source->Bytes - Offset < sizeof(*Record) || Record->Length < sizeof(*Record) ||
+            Record->Length > Source->Bytes - Offset)
+            break;
+        Number = Record->RecordNumber;
+    }
+    return Number;
+}
+
+static DWORD
 ReadBatch(PEVENT_QUERY Query, PQUERY_SOURCE Source)
 {
+    DWORD Flags = Query->ReadFlags;
     DWORD Size = Source->Size != 0 ? Source->Size : FIRST_BATCH_SIZE;
     DWORD Error, Bytes, Needed;
     PBYTE Data;
 
     ASSERT(Source->Offset == Source->Bytes);
 
+    if (Source->Seek != 0)
+        Flags = (Flags & ~EVENTLOG_SEQUENTIAL_READ) | EVENTLOG_SEEK_READ;
     for (;;)
     {
         if (Size != Source->Size)
@@ -227,10 +287,11 @@ ReadBatch(PEVENT_QUERY Query, PQUERY_SOURCE Source)
             Source->Data = Data;
             Source->Size = Size;
         }
-        if (ReadEventLogW(Source->Log, Query->ReadFlags, 0, Source->Data, Source->Size, &Bytes, &Needed))
+        if (ReadEventLogW(Source->Log, Flags, Source->Seek, Source->Data, Source->Size, &Bytes, &Needed))
             break;
         Error = GetLastError();
-        if (Error == ERROR_HANDLE_EOF)
+        /* A record that was not written yet cannot be sought */
+        if (Error == ERROR_HANDLE_EOF || (Source->Seek != 0 && Error == ERROR_INVALID_PARAMETER))
             return ERROR_NO_MORE_ITEMS;
         if (Error != ERROR_INSUFFICIENT_BUFFER || Needed <= Size || Needed > MAX_BATCH_SIZE)
             return Error;
@@ -242,6 +303,8 @@ ReadBatch(PEVENT_QUERY Query, PQUERY_SOURCE Source)
         return ERROR_INVALID_DATA;
     Source->Offset = 0;
     Source->Bytes = Bytes;
+    Source->Seek = 0;
+    Source->LastRead = GetLastRecordNumber(Source);
     return ERROR_SUCCESS;
 }
 
@@ -261,6 +324,8 @@ FindMatch(PEVENT_QUERY Query, PQUERY_SOURCE Source)
 
     while (Source->Match == NULL)
     {
+        if (Query->Cancels != Query->Started || IsCancelled(&Query->Cancel))
+            return ERROR_CANCELLED;
         if (Source->Offset == Source->Bytes)
         {
             Error = ReadBatch(Query, Source);
@@ -376,12 +441,14 @@ ReadQueryEvent(
     _Outptr_ EVENTLOGRECORD **Event,
     _Outptr_opt_ PBOOKMARK *Bookmark)
 {
+    const LONG Cancels = Query->Cancels;
     PBOOKMARK Mark = NULL;
     PQUERY_SOURCE Source;
     DWORD Error;
 
     *Event = NULL;
     AcquireSRWLockExclusive(&Query->Lock);
+    Query->Started = Cancels;
     Error = SelectSource(Query, &Source);
     if (Error == ERROR_SUCCESS && Bookmark != NULL)
         Error = MarkMatch(Query, Source, &Mark);
@@ -448,6 +515,8 @@ RewindQuery(PEVENT_QUERY Query)
             Source->Match = NULL;
             Source->LastId = 0;
             Source->Delivered = FALSE;
+            Source->Seek = 0;
+            Source->LastRead = 0;
         }
         if (Unused != NULL)
             CloseEventLog(Unused);
@@ -549,6 +618,7 @@ SeekEventQuery(
     _In_ DWORD Origin,
     _In_ BOOL Strict)
 {
+    const LONG Cancels = Query->Cancels;
     BOOL Found = TRUE, Reached = FALSE;
     DWORD Error = ERROR_SUCCESS;
 
@@ -557,6 +627,7 @@ SeekEventQuery(
     if ((Origin == EvtSeekRelativeToFirst && Offset < 0) || (Origin == EvtSeekRelativeToLast && Offset > 0))
         return ERROR_INVALID_PARAMETER;
     AcquireSRWLockExclusive(&Query->Lock);
+    Query->Started = Cancels;
     if (Origin == EvtSeekRelativeToFirst)
         Error = RewindQuery(Query);
     else if (Origin == EvtSeekRelativeToLast)
@@ -572,6 +643,169 @@ SeekEventQuery(
     if (Error == ERROR_SUCCESS && Strict && (!Found || !Reached))
         Error = ERROR_NOT_FOUND;
     return Error;
+}
+
+static DWORD
+SkipExistingEvents(PEVENT_QUERY Query)
+{
+    PQUERY_SOURCE Source;
+    DWORD Oldest, Error;
+
+    for (Source = Query->Sources; Source != NULL; Source = Source->Next)
+    {
+        if (Source->Log == NULL)
+            continue;
+        if (IsCancelled(&Query->Cancel))
+            return ERROR_CANCELLED;
+        Error = GetNextRecord(Source->Log, &Oldest, &Source->NextRecord);
+        if (Error != ERROR_SUCCESS)
+            return Error;
+        Source->Seek = Source->NextRecord;
+        Source->LastRead = Source->NextRecord != 0 ? Source->NextRecord - 1 : 0;
+        Source->LastId = (INT64)Source->LastRead - Source->Base;
+    }
+    return ERROR_SUCCESS;
+}
+
+static DWORD
+SkipMarkedEvent(PEVENT_QUERY Query, const BOOKMARK *Bookmark, BOOL Strict)
+{
+    PQUERY_SOURCE Source;
+    BOOL Exact;
+    DWORD Error;
+
+    Error = SkipToBookmark(Query, Bookmark, &Exact);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    if (!Exact)
+        return Strict ? ERROR_NOT_FOUND : ERROR_SUCCESS;
+    Error = SelectSource(Query, &Source);
+    if (Error == ERROR_SUCCESS)
+        PassMatch(Query, Source);
+    return Error;
+}
+
+DWORD
+StartEventQuery(
+    _Inout_ PEVENT_QUERY Query,
+    _In_ DWORD Origin,
+    _In_opt_ const BOOKMARK *Bookmark,
+    _In_ BOOL Strict)
+{
+    DWORD Error = ERROR_SUCCESS;
+
+    ASSERT((Bookmark != NULL) == (Origin == EvtSubscribeStartAfterBookmark));
+
+    AcquireSRWLockExclusive(&Query->Lock);
+    if (Origin == EvtSubscribeToFutureEvents)
+        Error = SkipExistingEvents(Query);
+    else if (Origin == EvtSubscribeStartAfterBookmark)
+        Error = SkipMarkedEvent(Query, Bookmark, Strict);
+    ReleaseSRWLockExclusive(&Query->Lock);
+    return Error;
+}
+
+BOOL
+WatchEventQuery(
+    _Inout_ PEVENT_QUERY Query,
+    _In_ HANDLE Change)
+{
+    PQUERY_SOURCE Source;
+    BOOL Watched = TRUE;
+
+    AcquireSRWLockExclusive(&Query->Lock);
+    Query->Change = Change;
+    for (Source = Query->Sources; Source != NULL; Source = Source->Next)
+    {
+        if (Source->Log != NULL && !Source->File && !NotifyChangeEventLog(Source->Log, Change))
+            Watched = FALSE;
+    }
+    ReleaseSRWLockExclusive(&Query->Lock);
+    return Watched;
+}
+
+/* The numbers start again after a log was cleared, so the reader has to start again too */
+static VOID
+RestartSource(PEVENT_QUERY Query, PQUERY_SOURCE Source)
+{
+    if (ReopenSource(Source) != ERROR_SUCCESS)
+        return;
+    CloseEventLog(Source->Log);
+    Source->Log = Source->Reopened;
+    Source->Reopened = NULL;
+    Source->Offset = 0;
+    Source->Bytes = 0;
+    Source->Match = NULL;
+    Source->LastId = 0;
+    Source->Delivered = FALSE;
+    Source->Seek = 0;
+    Source->LastRead = 0;
+    if (Query->Change != NULL)
+        NotifyChangeEventLog(Source->Log, Query->Change);
+}
+
+VOID
+UpdateEventQuery(
+    _Inout_ PEVENT_QUERY Query,
+    _Out_ PBOOL Changed,
+    _Out_ PBOOL Stale)
+{
+    PQUERY_SOURCE Source;
+    DWORD Oldest, Next;
+
+    *Changed = FALSE;
+    *Stale = FALSE;
+    AcquireSRWLockExclusive(&Query->Lock);
+    for (Source = Query->Sources; Source != NULL; Source = Source->Next)
+    {
+        if (Source->Log == NULL || Source->File || GetNextRecord(Source->Log, &Oldest, &Next) != ERROR_SUCCESS)
+            continue;
+        if (Next <= Source->LastRead || Next < Source->NextRecord)
+        {
+            if (Source->LastRead != 0)
+            {
+                *Stale = TRUE;
+                RestartSource(Query, Source);
+            }
+        }
+        else if (Source->LastRead != 0 && Oldest > Source->LastRead + 1)
+        {
+            *Stale = TRUE;
+            Source->Seek = Oldest;
+        }
+        if (Next != Source->NextRecord)
+            *Changed = TRUE;
+        Source->NextRecord = Next;
+    }
+    ReleaseSRWLockExclusive(&Query->Lock);
+}
+
+BOOL
+HasQueryEvent(
+    _Inout_ PEVENT_QUERY Query)
+{
+    PQUERY_SOURCE Source;
+    DWORD Error;
+
+    AcquireSRWLockExclusive(&Query->Lock);
+    Query->Started = Query->Cancels;
+    Error = SelectSource(Query, &Source);
+    ReleaseSRWLockExclusive(&Query->Lock);
+    return Error == ERROR_SUCCESS;
+}
+
+VOID
+CancelEventQuery(
+    _Inout_ PEVENT_QUERY Query)
+{
+    InterlockedIncrement(&Query->Cancels);
+}
+
+LONG
+GetQueryCancels(
+    _In_ const EVENT_QUERY *Query)
+{
+    return Query->Cancels;
 }
 
 DWORD

@@ -14,7 +14,9 @@ list(APPEND SOURCE
     handle.c
     main.c
     net.c
+    proxy.c
     request.c
+    resolver.c
     session.c
     socket.c
     url.c

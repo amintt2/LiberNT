@@ -8,6 +8,7 @@
 #include "subsystems/win/win32k/user/ntuser/keyboard.c"
 #include <hostrt.h>
 
+PDESKTOP gpdeskInputDesktop;
 static WND ActiveWnd;
 static HDC FakeScreenDc = (HDC)(ULONG_PTR)0x1111;
 static HDC FakeWindowDc = (HDC)(ULONG_PTR)0x2222;

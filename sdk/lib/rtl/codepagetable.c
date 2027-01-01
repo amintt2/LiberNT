@@ -351,7 +351,8 @@ RtlpEncode(
         if (UpperCase)
             return RtlpEncodeUpperUtf8(Destination, DestinationSize, Written, Source, Count);
 
-        return RtlpUtf8Status(RtlUnicodeToUTF8N(Destination, DestinationSize, Written, Source, SourceSize));
+        /* Unlike its callers, this function needs the address of a length */
+        return RtlpUtf8Status(RtlUnicodeToUTF8N(Destination, DestinationSize, Written ? Written : &Total, Source, SourceSize));
     }
 
     while (Count != 0 && Total < DestinationSize)

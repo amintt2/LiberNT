@@ -924,4 +924,7 @@
 #define IDS_NET_DNS                    1054
 #define IDS_NET_INTERNET               1055
 #define IDS_NET_COUNT                  1056
+#define IDS_AUTO_LOCK                  1180
+#define IDS_AUTO_LOCK_DESC             1181
+#define IDS_UPDATE_NO_FEED             1500
 #define IDR_OPENH264_LICENSE           2001

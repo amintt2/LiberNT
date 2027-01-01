@@ -1702,6 +1702,14 @@ static BOOL WINAPI CRYPT_AsnDecodeBitsInternal(DWORD dwCertEncodingType,
 
         if ((ret = CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen)))
         {
+#ifdef __LIBERNT__
+            /* X.690, 8.6.2: the byte with the number of unused bits is always there */
+            if (!dataLen)
+            {
+                SetLastError(CRYPT_E_ASN1_CORRUPT);
+                return FALSE;
+            }
+#endif
             if (dwFlags & CRYPT_DECODE_NOCOPY_FLAG)
                 bytesNeeded = sizeof(CRYPT_BIT_BLOB);
             else

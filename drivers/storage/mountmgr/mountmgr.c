@@ -25,6 +25,7 @@
  */
 
 #include "mntmgr.h"
+#include <wdmsec.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -1941,6 +1942,7 @@ MountMgrCleanup(IN PDEVICE_OBJECT DeviceObject,
 {
     PIRP ListIrp;
     KIRQL OldIrql;
+    LIST_ENTRY CancelList;
     PLIST_ENTRY NextEntry;
     PFILE_OBJECT FileObject;
     PIO_STACK_LOCATION Stack;
@@ -1950,40 +1952,33 @@ MountMgrCleanup(IN PDEVICE_OBJECT DeviceObject,
     Stack = IoGetCurrentIrpStackLocation(Irp);
     FileObject = Stack->FileObject;
 
+    InitializeListHead(&CancelList);
+
+    /* Take the pending IRPs of this file object off the list */
     IoAcquireCancelSpinLock(&OldIrql);
-
-    /* If IRP list if empty, it's OK */
-    if (IsListEmpty(&(DeviceExtension->IrpListHead)))
-    {
-        IoReleaseCancelSpinLock(OldIrql);
-
-        Irp->IoStatus.Status = STATUS_SUCCESS;
-        Irp->IoStatus.Information = 0;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-        return STATUS_SUCCESS;
-    }
-
-    /* Otherwise, cancel all the IRPs */
     NextEntry = DeviceExtension->IrpListHead.Flink;
-    do
+    while (NextEntry != &(DeviceExtension->IrpListHead))
     {
         ListIrp = CONTAINING_RECORD(NextEntry, IRP, Tail.Overlay.ListEntry);
+        NextEntry = NextEntry->Flink;
         if (IoGetCurrentIrpStackLocation(ListIrp)->FileObject == FileObject)
         {
-            ListIrp->Cancel = TRUE;
-            ListIrp->CancelIrql = OldIrql;
-            ListIrp->CancelRoutine = NULL;
-            MountMgrCancel(DeviceObject, ListIrp);
-
-            IoAcquireCancelSpinLock(&OldIrql);
+            IoSetCancelRoutine(ListIrp, NULL);
+            RemoveEntryList(&(ListIrp->Tail.Overlay.ListEntry));
+            InsertTailList(&CancelList, &(ListIrp->Tail.Overlay.ListEntry));
         }
-
-        NextEntry = NextEntry->Flink;
     }
-    while (NextEntry != &(DeviceExtension->IrpListHead));
-
     IoReleaseCancelSpinLock(OldIrql);
+
+    /* And complete them without the lock */
+    while (!IsListEmpty(&CancelList))
+    {
+        NextEntry = RemoveHeadList(&CancelList);
+        ListIrp = CONTAINING_RECORD(NextEntry, IRP, Tail.Overlay.ListEntry);
+        ListIrp->IoStatus.Status = STATUS_CANCELLED;
+        ListIrp->IoStatus.Information = 0;
+        IoCompleteRequest(ListIrp, IO_NO_INCREMENT);
+    }
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;
@@ -2037,19 +2032,23 @@ NTAPI
 DriverEntry(IN PDRIVER_OBJECT DriverObject,
             IN PUNICODE_STRING RegistryPath)
 {
+    /* Everybody may ask for names and letters. The requests that change them need write access */
+    static const UNICODE_STRING Sddl = RTL_CONSTANT_STRING(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;WD)(A;;GRGX;;;RC)");
     NTSTATUS Status;
     PDEVICE_OBJECT DeviceObject;
     PDEVICE_EXTENSION DeviceExtension;
 
     RtlCreateRegistryKey(RTL_REGISTRY_ABSOLUTE, DatabasePath);
 
-    Status = IoCreateDevice(DriverObject,
-                            sizeof(DEVICE_EXTENSION),
-                            &DeviceMount,
-                            FILE_DEVICE_NETWORK,
-                            FILE_DEVICE_SECURE_OPEN,
-                            FALSE,
-                            &DeviceObject);
+    Status = IoCreateDeviceSecure(DriverObject,
+                                  sizeof(DEVICE_EXTENSION),
+                                  &DeviceMount,
+                                  FILE_DEVICE_NETWORK,
+                                  FILE_DEVICE_SECURE_OPEN,
+                                  FALSE,
+                                  &Sddl,
+                                  NULL,
+                                  &DeviceObject);
     if (!NT_SUCCESS(Status))
     {
         return Status;

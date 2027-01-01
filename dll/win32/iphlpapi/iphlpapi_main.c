@@ -73,6 +73,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(iphlpapi);
 #ifdef __LIBERNT__
 #undef interface
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
+BOOL IphlpapiCancelHintChange(HANDLE handle);
 DWORD IphlpapiCancelMibChangeNotify2(HANDLE handle);
 VOID IphlpapiQueryIfErrors(struct nsi_ndis_ifinfo_dynamic *dyn, const struct nsi_ndis_ifinfo_static *stat, DWORD count, MIB_IF_TABLE_LEVEL level);
 DWORD IphlpapiNotifyIpInterfaceChange(ADDRESS_FAMILY family, PIPINTERFACE_CHANGE_CALLBACK callback, PVOID context, BOOLEAN initial, PHANDLE handle);
@@ -189,6 +190,7 @@ BOOL WINAPI CancelIPChangeNotify(LPOVERLAPPED overlapped)
 DWORD WINAPI CancelMibChangeNotify2(HANDLE handle)
 {
 #ifdef __LIBERNT__
+    if (IphlpapiCancelHintChange(handle)) return NO_ERROR;
     return IphlpapiCancelMibChangeNotify2(handle);
 #else
     FIXME("(handle %p): stub\n", handle);
@@ -235,15 +237,13 @@ DWORD WINAPI CreateIpForwardEntry(PMIB_IPFORWARDROW pRoute)
  * RETURNS
  *  Success: NO_ERROR
  *  Failure: error code from winerror.h
- *
- * FIXME
- *  Stub, always returns NO_ERROR.
  */
 DWORD WINAPI CreateIpNetEntry(PMIB_IPNETROW pArpEntry)
 {
-  FIXME("(pArpEntry %p)\n", pArpEntry);
-  /* could use SIOCSARP on systems that support it, not sure I want to */
-  return 0;
+    TRACE("(pArpEntry %p)\n", pArpEntry);
+
+    if (!pArpEntry || pArpEntry->dwType == MIB_IPNET_TYPE_INVALID) return ERROR_INVALID_PARAMETER;
+    return setArpEntry(pArpEntry);
 }
 
 
@@ -472,15 +472,18 @@ DWORD WINAPI DeleteIpForwardEntry(PMIB_IPFORWARDROW pRoute)
  * RETURNS
  *  Success: NO_ERROR
  *  Failure: error code from winerror.h
- *
- * FIXME
- *  Stub, returns NO_ERROR.
  */
 DWORD WINAPI DeleteIpNetEntry(PMIB_IPNETROW pArpEntry)
 {
-  FIXME("(pArpEntry %p): stub\n", pArpEntry);
-  /* could use SIOCDARP on systems that support it, not sure I want to */
-  return 0;
+    MIB_IPNETROW row = {0};
+
+    TRACE("(pArpEntry %p)\n", pArpEntry);
+
+    if (!pArpEntry) return ERROR_INVALID_PARAMETER;
+    row.dwIndex = pArpEntry->dwIndex;
+    row.dwAddr = pArpEntry->dwAddr;
+    row.dwType = MIB_IPNET_TYPE_INVALID;
+    return setArpEntry(&row);
 }
 
 
@@ -546,15 +549,12 @@ DWORD WINAPI EnableRouter(HANDLE * pHandle, OVERLAPPED * pOverlapped)
  * RETURNS
  *  Success: NO_ERROR
  *  Failure: error code from winerror.h
- *
- * FIXME
- *  Stub, returns ERROR_NOT_SUPPORTED.
  */
 DWORD WINAPI FlushIpNetTable(DWORD dwIfIndex)
 {
-  FIXME("(dwIfIndex 0x%08lx): stub\n", dwIfIndex);
-  /* this flushes the arp cache of the given index */
-  return ERROR_NOT_SUPPORTED;
+    TRACE("(dwIfIndex 0x%08lx)\n", dwIfIndex);
+
+    return flushArpTable(dwIfIndex);
 }
 
 /******************************************************************
@@ -3426,6 +3426,43 @@ DWORD WINAPI GetTcpStatisticsEx( MIB_TCPSTATS *stats, DWORD family )
     return err;
 }
 
+#ifdef __LIBERNT__
+/******************************************************************
+ *    GetTcpStatisticsEx2 (IPHLPAPI.@)
+ */
+ULONG WINAPI GetTcpStatisticsEx2( MIB_TCPSTATS2 *stats, ULONG family )
+{
+    struct nsi_tcp_stats_dynamic dyn;
+    struct nsi_tcp_stats_static stat;
+    USHORT key = (USHORT)family;
+    DWORD err;
+
+    if (!stats || !ip_module_id( family )) return ERROR_INVALID_PARAMETER;
+    memset( stats, 0, sizeof(*stats) );
+
+    err = NsiGetAllParameters( 1, &NPI_MS_TCP_MODULEID, NSI_TCP_STATS_TABLE, &key, sizeof(key), NULL, 0,
+                               &dyn, sizeof(dyn), &stat, sizeof(stat) );
+    if (err) return err;
+
+    stats->RtoAlgorithm = stat.rto_algo;
+    stats->dwRtoMin = stat.rto_min;
+    stats->dwRtoMax = stat.rto_max;
+    stats->dwMaxConn = stat.max_conns;
+    stats->dwActiveOpens = dyn.active_opens;
+    stats->dwPassiveOpens = dyn.passive_opens;
+    stats->dwAttemptFails = dyn.attempt_fails;
+    stats->dwEstabResets = dyn.est_rsts;
+    stats->dwCurrEstab = dyn.cur_est;
+    stats->dw64InSegs = dyn.in_segs;
+    stats->dw64OutSegs = dyn.out_segs;
+    stats->dwRetransSegs = dyn.retrans_segs;
+    stats->dwInErrs = dyn.in_errs;
+    stats->dwOutRsts = dyn.out_rsts;
+    stats->dwNumConns = dyn.num_conns;
+    return NO_ERROR;
+}
+#endif
+
 #define TCP_TABLE2 ~0u /* Internal tcp table for GetTcp(6)Table2() */
 
 static DWORD tcp_table_id( ULONG table_class )
@@ -3884,6 +3921,19 @@ DWORD WINAPI GetOwnerModuleFromUdp6Entry(PMIB_UDP6ROW_OWNER_MODULE entry, TCPIP_
     if (!entry) return ERROR_INVALID_PARAMETER;
     return get_owner_module(class, buffer, size, entry->dwOwningPid, entry->OwningModuleInfo[0]);
 }
+
+#ifdef __LIBERNT__
+/******************************************************************
+ *    GetOwnerModuleFromPidAndInfo (IPHLPAPI.@)
+ */
+DWORD GetOwnerModuleFromPidAndInfo( ULONG pid, ULONGLONG *module_info, TCPIP_OWNER_MODULE_INFO_CLASS class,
+                                    void *buffer, DWORD *size )
+{
+    TRACE( "pid %lu, info %p, class %d, buffer %p, size %p.\n", pid, module_info, class, buffer, size );
+
+    return get_owner_module( class, buffer, size, pid, module_info ? module_info[0] : 0 );
+}
+#endif
 #endif
 
 /******************************************************************
@@ -4030,6 +4080,32 @@ DWORD WINAPI GetUdpStatisticsEx( MIB_UDPSTATS *stats, DWORD family )
     stats->dwNumAddrs = dyn.num_addrs;
     return err;
 }
+
+#ifdef __LIBERNT__
+/******************************************************************
+ *    GetUdpStatisticsEx2 (IPHLPAPI.@)
+ */
+ULONG WINAPI GetUdpStatisticsEx2( MIB_UDPSTATS2 *stats, ULONG family )
+{
+    struct nsi_udp_stats_dynamic dyn;
+    USHORT key = (USHORT)family;
+    DWORD err;
+
+    if (!stats || !ip_module_id( family )) return ERROR_INVALID_PARAMETER;
+    memset( stats, 0, sizeof(*stats) );
+
+    err = NsiGetAllParameters( 1, &NPI_MS_UDP_MODULEID, NSI_UDP_STATS_TABLE, &key, sizeof(key), NULL, 0,
+                               &dyn, sizeof(dyn), NULL, 0 );
+    if (err) return err;
+
+    stats->dw64InDatagrams = dyn.in_dgrams;
+    stats->dwNoPorts = dyn.no_ports;
+    stats->dwInErrors = dyn.in_errs;
+    stats->dw64OutDatagrams = dyn.out_dgrams;
+    stats->dwNumAddrs = dyn.num_addrs;
+    return NO_ERROR;
+}
+#endif
 
 /******************************************************************
  *    GetUdpTable (IPHLPAPI.@)
@@ -4434,6 +4510,22 @@ DWORD WINAPI GetUniDirectionalAdapterInfo(PIP_UNIDIRECTIONAL_ADAPTER_ADDRESS pIP
 }
 
 
+static DWORD get_dhcp_adapter_name( PIP_ADAPTER_INDEX_MAP map, WCHAR **name )
+{
+    size_t length, prefix_len = wcslen(device_tcpip);
+    NET_LUID luid;
+    GUID guid;
+
+    if (!map) return ERROR_INVALID_PARAMETER;
+    length = wcsnlen(map->Name, ARRAY_SIZE(map->Name));
+    if (length < prefix_len || length == ARRAY_SIZE(map->Name))
+        return ERROR_INVALID_PARAMETER;
+
+    *name = map->Name + prefix_len;
+    if (ConvertStringToGuidW(*name, &guid)) return ERROR_INVALID_NAME;
+    return ConvertInterfaceGuidToLuid(&guid, &luid);
+}
+
 /******************************************************************
  *    IpReleaseAddress (IPHLPAPI.@)
  *
@@ -4445,18 +4537,13 @@ DWORD WINAPI GetUniDirectionalAdapterInfo(PIP_UNIDIRECTIONAL_ADAPTER_ADDRESS pIP
  * RETURNS
  *  Success: NO_ERROR
  *  Failure: error code from winerror.h
- *
- * NOTES
- *  Since GetAdaptersInfo never returns adapters that have DHCP enabled,
- *  this function does nothing.
- *
- * FIXME
- *  Stub, returns ERROR_NOT_SUPPORTED.
  */
 DWORD WINAPI IpReleaseAddress(PIP_ADAPTER_INDEX_MAP AdapterInfo)
 {
-  FIXME("Stub AdapterInfo %p\n", AdapterInfo);
-  return ERROR_NOT_SUPPORTED;
+    WCHAR *name;
+    DWORD err = get_dhcp_adapter_name( AdapterInfo, &name );
+
+    return err ? err : DhcpReleaseParameters( name );
 }
 
 
@@ -4474,22 +4561,10 @@ DWORD WINAPI IpReleaseAddress(PIP_ADAPTER_INDEX_MAP AdapterInfo)
  */
 DWORD WINAPI IpRenewAddress(PIP_ADAPTER_INDEX_MAP AdapterInfo)
 {
-    size_t length, prefix_len = wcslen(device_tcpip);
-    NET_LUID luid;
     WCHAR *name;
-    GUID guid;
-    DWORD err;
+    DWORD err = get_dhcp_adapter_name( AdapterInfo, &name );
 
-    if (!AdapterInfo) return ERROR_INVALID_PARAMETER;
-    length = wcsnlen(AdapterInfo->Name, ARRAY_SIZE(AdapterInfo->Name));
-    if (length < prefix_len || length == ARRAY_SIZE(AdapterInfo->Name))
-        return ERROR_INVALID_PARAMETER;
-
-    name = AdapterInfo->Name + prefix_len;
-    if (ConvertStringToGuidW(name, &guid)) return ERROR_INVALID_NAME;
-    err = ConvertInterfaceGuidToLuid(&guid, &luid);
-    if (err) return err;
-    return DhcpAcquireParameters(name);
+    return err ? err : DhcpAcquireParameters( name );
 }
 
 
@@ -4559,14 +4634,12 @@ DWORD WINAPI NotifyRouteChange2(ADDRESS_FAMILY family, PIPFORWARD_CHANGE_CALLBAC
  * RETURNS
  *  Success: NO_ERROR
  *  Failure: error code from winerror.h
- *
- * FIXME
- *  Stub, returns ERROR_NOT_SUPPORTED.
  */
 DWORD WINAPI NotifyRouteChange(PHANDLE Handle, LPOVERLAPPED overlapped)
 {
-  FIXME("(Handle %p, overlapped %p): stub\n", Handle, overlapped);
-  return ERROR_NOT_SUPPORTED;
+    TRACE("Handle %p, overlapped %p.\n", Handle, overlapped);
+
+    return NsiRequestChangeNotification(0, &NPI_MS_IPV4_MODULEID, NSI_IP_FORWARD_TABLE, overlapped, Handle);
 }
 
 
@@ -4781,15 +4854,12 @@ DWORD WINAPI SetIpForwardEntry(PMIB_IPFORWARDROW pRoute)
  * RETURNS
  *  Success: NO_ERROR
  *  Failure: error code from winerror.h
- *
- * FIXME
- *  Stub, returns NO_ERROR.
  */
 DWORD WINAPI SetIpNetEntry(PMIB_IPNETROW pArpEntry)
 {
-  FIXME("(pArpEntry %p): stub\n", pArpEntry);
-  /* same as CreateIpNetEntry here, could use SIOCSARP, not sure I want to */
-  return 0;
+    TRACE("(pArpEntry %p)\n", pArpEntry);
+
+    return setArpEntry(pArpEntry);
 }
 
 
@@ -6187,6 +6257,7 @@ DWORD WINAPI Icmp6SendEcho2( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc_ro
 }
 #endif
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *    GetCurrentThreadCompartmentId (IPHLPAPI.@)
  */
@@ -6204,3 +6275,4 @@ DWORD WINAPI SetCurrentThreadCompartmentId( NET_IF_COMPARTMENT_ID id )
     FIXME( "(%x): stub\n", id );
     return ERROR_SUCCESS;
 }
+#endif

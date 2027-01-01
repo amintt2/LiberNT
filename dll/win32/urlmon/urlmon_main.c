@@ -504,6 +504,7 @@ HRESULT WINAPI DllRegisterServerEx(void)
     return E_FAIL;
 }
 
+#ifndef __LIBERNT__
 /**************************************************************************
  *                 IsValidURL (URLMON.@)
  * 
@@ -531,7 +532,9 @@ HRESULT WINAPI IsValidURL(LPBC pBC, LPCWSTR szURL, DWORD dwReserved)
 
     return S_OK;
 }
+#endif
 
+#ifndef __LIBERNT__
 /**************************************************************************
  *                 FaultInIEFeature (URLMON.@)
  *
@@ -543,7 +546,9 @@ HRESULT WINAPI FaultInIEFeature( HWND hwnd, uCLSSPEC * pClassSpec,
     FIXME("%p %p %p %08lx\n", hwnd, pClassSpec, pQuery, flags);
     return E_NOTIMPL;
 }
+#endif
 
+#ifndef __LIBERNT__
 /**************************************************************************
  *                 CoGetClassObjectFromURL (URLMON.@)
  */
@@ -557,6 +562,7 @@ HRESULT WINAPI CoGetClassObjectFromURL( REFCLSID rclsid, LPCWSTR szCodeURL, DWOR
 	debugstr_guid(riid), ppv);
     return E_NOINTERFACE;
 }
+#endif
 
 /***********************************************************************
  *           ReleaseBindInfo (URLMON.@)
@@ -638,6 +644,47 @@ HRESULT WINAPI CopyStgMedium(const STGMEDIUM *src, STGMEDIUM *dst)
             GlobalUnlock(dst_ptr);
         }
         break;
+#ifdef __LIBERNT__
+    case TYMED_GDI:
+        if(dst->hBitmap && !src->pUnkForRelease) {
+            dst->hBitmap = OleDuplicateData(src->hBitmap, CF_BITMAP, 0);
+            if(!dst->hBitmap)
+                dst->hBitmap = OleDuplicateData(src->hBitmap, CF_PALETTE, 0);
+            if(!dst->hBitmap)
+                return E_OUTOFMEMORY;
+        }
+        break;
+    case TYMED_ENHMF:
+        if(dst->hEnhMetaFile && !src->pUnkForRelease) {
+            dst->hEnhMetaFile = CopyEnhMetaFileW(src->hEnhMetaFile, NULL);
+            if(!dst->hEnhMetaFile)
+                return E_OUTOFMEMORY;
+        }
+        break;
+    case TYMED_MFPICT:
+        if(dst->hMetaFilePict && !src->pUnkForRelease) {
+            METAFILEPICT *src_pict, *dst_pict;
+            HMETAFILE metafile = NULL;
+
+            dst->hMetaFilePict = GlobalAlloc(GMEM_MOVEABLE, sizeof(*dst_pict));
+            if(!dst->hMetaFilePict)
+                return E_OUTOFMEMORY;
+            dst_pict = GlobalLock(dst->hMetaFilePict);
+            src_pict = GlobalLock(src->hMetaFilePict);
+            if(src_pict) {
+                *dst_pict = *src_pict;
+                metafile = dst_pict->hMF = CopyMetaFileW(src_pict->hMF, NULL);
+                GlobalUnlock(src->hMetaFilePict);
+            }
+            GlobalUnlock(dst->hMetaFilePict);
+            if(!metafile) {
+                GlobalFree(dst->hMetaFilePict);
+                dst->hMetaFilePict = NULL;
+                return E_OUTOFMEMORY;
+            }
+        }
+        break;
+#endif
     default:
         FIXME("Unimplemented tymed %ld\n", src->tymed);
     }
@@ -712,6 +759,7 @@ HRESULT WINAPI CopyBindInfo(const BINDINFO *pcbiSrc, BINDINFO *pcbiDest)
     return S_OK;
 }
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *           GetClassFileOrMime (URLMON.@)
  *
@@ -725,6 +773,7 @@ HRESULT WINAPI GetClassFileOrMime(LPBC pBC, LPCWSTR pszFilename,
             cbBuffer, debugstr_w(pszMimeType), dwReserved, pclsid);
     return E_NOTIMPL;
 }
+#endif
 
 /***********************************************************************
  * Extract (URLMON.@)
@@ -829,6 +878,7 @@ void WINAPI FlushUrlmonZonesCache(void)
     FIXME("stub\n");
 }
 
+#ifndef __LIBERNT__
 /***********************************************************************
  *            RegisterMediaTypes
  *    Added in IE3, registers known MIME-type strings.
@@ -838,6 +888,7 @@ HRESULT WINAPI RegisterMediaTypes(UINT types, const LPCSTR *szTypes, CLIPFORMAT 
    FIXME("stub: %u %p %p\n", types, szTypes, cfTypes);
    return E_INVALIDARG;
 }
+#endif
 
 /***********************************************************************
  *            ShouldShowIntranetWarningSecband
