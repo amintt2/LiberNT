@@ -15,3 +15,6 @@ host_c_test(NAME msxml3.string_buffer SOURCE t_string_buffer.c
                      ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/wine ${LIBERNT_BINARY_DIR}/sdk/include/wine
                      ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/3rdparty/libxml2/include
                      ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/libernt/libs/libxslt)
+
+host_c_test(NAME msxml3.node_layout SOURCE t_node_layout.c DEFINES LIBXML_STATIC
+            INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/3rdparty/libxml2/include)
