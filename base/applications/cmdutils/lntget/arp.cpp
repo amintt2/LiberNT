@@ -139,22 +139,8 @@ void EnumerateView(bool machine, bool wow64View, std::vector<ArpEntry> &entries)
         if (ReadString(key, L"WinGetInstallerType", installerType) && _wcsicmp(installerType.c_str(), L"portable") == 0)
         {
             entry.portable = true;
-            entry.installDirectoryCreated = ReadDword(key, L"InstallDirectoryCreated") != 0;
-            entry.installDirectoryAddedToPath = ReadDword(key, L"InstallDirectoryAddedToPath") != 0;
-            entry.symlinks = ReadArpMultiString(key, L"LntGetSymlinks");
-            entry.pathEntries = ReadArpMultiString(key, L"LntGetPathEntries");
-            entry.filesTracked = HasValue(key, L"LntGetFiles");
-            entry.files = ReadArpMultiString(key, L"LntGetFiles");
             entry.registration = {Kind::Registration, EntrySubKey(entry), ReadRegistration(key)};
-            for (const std::wstring &line : ReadArpMultiString(key, L"LntGetObjects"))
-            {
-                Object object;
-                if (DecodeObject(line, object))
-                    entry.objects.push_back(object);
-            }
-            std::wstring symlink;
-            if (entry.symlinks.empty() && ReadString(key, L"SymlinkFullPath", symlink))
-                entry.symlinks.push_back(symlink);
+            entry.objects = ReadObjects(key);
         }
         entry.estimatedBytes = static_cast<unsigned long long>(ReadDword(key, L"EstimatedSize")) * 1024;
         RegCloseKey(key);
@@ -364,6 +350,7 @@ Status UpdatePathVariable(bool machine, const std::wstring &directory, bool appe
 
 } // namespace
 
+const wchar_t ObjectsValue[] = L"LntGetObjects";
 const wchar_t RegistrationValue[] = L"LntGetRegistration";
 const wchar_t ArpUninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
 
@@ -397,6 +384,19 @@ std::wstring ReadRegistration(HKEY key)
     ReadString(key, L"InstallLocation", location);
     ReadString(key, L"UninstallString", uninstall);
     return L"old:" + location + L"|" + uninstall;
+}
+
+/* A line that is not understood proves nothing, so what it names stays */
+std::vector<Object> ReadObjects(HKEY key)
+{
+    std::vector<Object> objects;
+    for (const std::wstring &line : ReadArpMultiString(key, ObjectsValue))
+    {
+        Object object;
+        if (DecodeObject(line, object))
+            objects.push_back(object);
+    }
+    return objects;
 }
 
 Status AppendPathVariable(bool machine, const std::wstring &directory, bool *added)

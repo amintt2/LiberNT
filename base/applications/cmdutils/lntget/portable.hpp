@@ -17,7 +17,6 @@ inline constexpr wchar_t AddedKeyPrefix[] = L"LntGetAdd_";
 Status InstallPortable(const PackageRecord &package, const InstallerEntry &installer, const std::wstring &downloadPath,
                        bool machineScope);
 Status UninstallPortable(const ArpEntry &entry);
-Status RemoveRegistration(const ArpEntry &entry);
 std::wstring KnownFolder(int folder);
 std::wstring InstallDate();
 Status SetString(HKEY key, const wchar_t *name, const std::wstring &value);

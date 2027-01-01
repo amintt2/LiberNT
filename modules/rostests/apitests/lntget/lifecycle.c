@@ -560,13 +560,119 @@ UserFileIntact(PCWSTR Path)
     return Read == 8 && !memcmp(Buffer, "settings", 8);
 }
 
+/* Only where nothing is, so that whatever this makes may be removed again */
+static BOOL
+MakeUserFile(PCWSTR Path)
+{
+    HANDLE File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    DWORD Written = 0;
+    BOOL Good;
+
+    if (File == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Good = WriteFile(File, "settings", 8, &Written, NULL) && Written == 8;
+    CloseHandle(File);
+    if (!Good)
+        DeleteFileW(Path);
+    return Good;
+}
+
+static BOOL
+IsFree(PCWSTR Path)
+{
+    return GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES &&
+           (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND);
+}
+
+static PWSTR
+UserPath(void)
+{
+    DWORD Size = 0;
+    PWSTR Value = NULL;
+
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Environment", L"Path", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, NULL, &Size) == ERROR_SUCCESS)
+        Value = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size);
+    if (Value && RegGetValueW(HKEY_CURRENT_USER, L"Environment", L"Path", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, Value, &Size) != ERROR_SUCCESS)
+    {
+        HeapFree(GetProcessHeap(), 0, Value);
+        Value = NULL;
+    }
+    return Value;
+}
+
+/* A file of the user is in the folder of the package, in one of its subfolders, and under the name of its command */
+static void
+TestUserFiles(const UPGRADE_PACKAGE *Package, PCWSTR Directory, PCWSTR Alias)
+{
+    WCHAR UserFile[MAX_PATH], Inner[MAX_PATH], Kept[MAX_PATH], Arguments[512], Version[64], Name[MAX_PATH] = L"";
+    BOOL UserMade, InnerMade = FALSE, AliasMade;
+    PWSTR Before = UserPath(), After;
+    DWORD ExitCode;
+
+    StringCchPrintfW(UserFile, _countof(UserFile), L"%s\\lntget-user.ini", Directory);
+    StringCchPrintfW(Kept, _countof(Kept), L"%s.old", Alias);
+    AliasMade = IsFree(Kept) && MakeUserFile(Alias);
+    if (!AliasMade)
+        skip("the name of the command cannot be taken: %lu\n", GetLastError());
+    if (InstallVersion(Package, Package->OldVersion))
+    {
+        ok(!AliasMade || UserFileIntact(Kept), "the install of %ls removed or changed the file named %ls\n", Package->Id, Alias);
+        UserMade = MakeUserFile(UserFile);
+        ok(UserMade, "cannot create %ls: %lu\n", UserFile, GetLastError());
+        /* fd comes in a folder of its own, which the removal once deleted with everything in it */
+        if (FindFolder(Directory, Inner, _countof(Inner)))
+        {
+            StringCchCatW(Inner, _countof(Inner), L"\\lntget-user.ini");
+            InnerMade = MakeUserFile(Inner);
+            ok(InnerMade, "cannot create %ls: %lu\n", Inner, GetLastError());
+        }
+
+        StringCchPrintfW(Arguments, _countof(Arguments),
+                         L"upgrade --id %s -e --source winget --silent --accept-package-agreements --disable-interactivity", Package->Id);
+        if (RunTool(Arguments, &ExitCode))
+            ok(ExitCode == 0, "upgrade %ls returned 0x%08lx:\n%s\n", Package->Id, ExitCode, Output);
+        ok(InstalledVersion(Package, Version, sizeof(Version)) && wcscmp(Version, Package->OldVersion) != 0,
+           "%ls is version '%ls' after the upgrade\n", Package->Id, Version);
+        ok(!UserMade || UserFileIntact(UserFile), "the upgrade of %ls removed or changed %ls\n", Package->Id, UserFile);
+        ok(!InnerMade || UserFileIntact(Inner), "the upgrade of %ls removed or changed %ls\n", Package->Id, Inner);
+        ok(GetFileAttributesW(Alias) != INVALID_FILE_ATTRIBUTES, "%ls is missing after the upgrade\n", Alias);
+
+        UninstallPackage(Package->Id);
+        ok(!InstalledVersion(Package, Version, sizeof(Version)), "%ls is still installed\n", Package->Id);
+        ok(IsFree(Alias), "%ls remains after the uninstall\n", Alias);
+        ok(!UserMade || UserFileIntact(UserFile), "the uninstall of %ls removed or changed %ls\n", Package->Id, UserFile);
+        ok(!InnerMade || UserFileIntact(Inner), "the uninstall of %ls removed or changed %ls\n", Package->Id, Inner);
+        ok(!AliasMade || UserFileIntact(Kept), "the uninstall of %ls removed or changed %ls\n", Package->Id, Kept);
+        After = UserPath();
+        ok(!Before || (After && !wcsncmp(After, Before, wcslen(Before))), "PATH was '%ls' and is '%ls'\n", Before, After);
+        if (After)
+            HeapFree(GetProcessHeap(), 0, After);
+
+        if (InnerMade)
+        {
+            DeleteFileW(Inner);
+            *wcsrchr(Inner, L'\\') = UNICODE_NULL;
+            ok(RemoveDirectoryW(Inner), "%ls holds more than the user file: %lu\n", Inner, GetLastError());
+        }
+        if (UserMade)
+        {
+            ok(CountEntries(Directory, Name, _countof(Name)) == 1 && !_wcsicmp(Name, L"lntget-user.ini"),
+               "%ls holds more than the user file after the uninstall (first entry '%ls')\n", Directory, Name);
+            DeleteFileW(UserFile);
+            RemoveDirectoryW(Directory);
+        }
+    }
+    if (AliasMade && UserFileIntact(Kept))
+        DeleteFileW(Kept);
+    else if (AliasMade && UserFileIntact(Alias))
+        DeleteFileW(Alias);
+    if (Before)
+        HeapFree(GetProcessHeap(), 0, Before);
+}
+
 START_TEST(portablefiles)
 {
-    WCHAR Directory[MAX_PATH], UserFile[MAX_PATH], Alias[MAX_PATH], Arguments[512], Version[64], Name[MAX_PATH];
-    WCHAR Inner[MAX_PATH];
-    const UPGRADE_PACKAGE *Package;
-    HANDLE File;
-    DWORD ExitCode, Written;
+    WCHAR Directory[MAX_PATH], Alias[MAX_PATH];
     ULONG i;
 
     if (PackagesInstalled())
@@ -579,52 +685,12 @@ START_TEST(portablefiles)
 
     for (i = 0; i < _countof(UpgradePackages); i++)
     {
-        Package = &UpgradePackages[i];
-        if (!InstallVersion(Package, Package->OldVersion))
-            return;
-        ExpandEnvironmentStringsW(Package->Directory, Directory, _countof(Directory));
-        ExpandEnvironmentStringsW(Package->Alias, Alias, _countof(Alias));
-        StringCchPrintfW(UserFile, _countof(UserFile), L"%s\\lntget-user.ini", Directory);
-        File = CreateFileW(UserFile, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-        ok(File != INVALID_HANDLE_VALUE, "cannot create %ls: %lu\n", UserFile, GetLastError());
-        if (File == INVALID_HANDLE_VALUE)
-            return;
-        WriteFile(File, "settings", 8, &Written, NULL);
-        CloseHandle(File);
-        /* fd comes in a folder of its own, which the removal once deleted with everything in it */
-        Inner[0] = UNICODE_NULL;
-        if (FindFolder(Directory, Inner, _countof(Inner)))
-        {
-            StringCchCatW(Inner, _countof(Inner), L"\\lntget-user.ini");
-            ok(CopyFileW(UserFile, Inner, TRUE), "cannot create %ls: %lu\n", Inner, GetLastError());
-        }
-
-        StringCchPrintfW(Arguments, _countof(Arguments),
-                         L"upgrade --id %s -e --source winget --silent --accept-package-agreements --disable-interactivity", Package->Id);
-        if (RunTool(Arguments, &ExitCode))
-            ok(ExitCode == 0, "upgrade %ls returned 0x%08lx:\n%s\n", Package->Id, ExitCode, Output);
-        ok(InstalledVersion(Package, Version, sizeof(Version)) && wcscmp(Version, Package->OldVersion) != 0,
-           "%ls is version '%ls' after the upgrade\n", Package->Id, Version);
-        ok(UserFileIntact(UserFile), "the upgrade of %ls removed or changed %ls\n", Package->Id, UserFile);
-        ok(!Inner[0] || UserFileIntact(Inner), "the upgrade of %ls removed or changed %ls\n", Package->Id, Inner);
-        ok(GetFileAttributesW(Alias) != INVALID_FILE_ATTRIBUTES, "%ls is missing after the upgrade\n", Alias);
-
-        UninstallPackage(Package->Id);
-        ok(!InstalledVersion(Package, Version, sizeof(Version)), "%ls is still installed\n", Package->Id);
-        ok(GetFileAttributesW(Alias) == INVALID_FILE_ATTRIBUTES, "%ls remains after the uninstall\n", Alias);
-        ok(UserFileIntact(UserFile), "the uninstall of %ls removed or changed %ls\n", Package->Id, UserFile);
-        if (Inner[0])
-        {
-            ok(UserFileIntact(Inner), "the uninstall of %ls removed or changed %ls\n", Package->Id, Inner);
-            DeleteFileW(Inner);
-            *wcsrchr(Inner, L'\\') = UNICODE_NULL;
-            ok(RemoveDirectoryW(Inner), "%ls holds more than the user file: %lu\n", Inner, GetLastError());
-        }
-        Name[0] = L'\0';
-        ok(CountEntries(Directory, Name, _countof(Name)) == 1 && !_wcsicmp(Name, L"lntget-user.ini"),
-           "%ls holds more than the user file after the uninstall (first entry '%ls')\n", Directory, Name);
-        DeleteFileW(UserFile);
-        RemoveDirectoryW(Directory);
+        ExpandEnvironmentStringsW(UpgradePackages[i].Directory, Directory, _countof(Directory));
+        ExpandEnvironmentStringsW(UpgradePackages[i].Alias, Alias, _countof(Alias));
+        if (IsFree(Directory) && IsFree(Alias))
+            TestUserFiles(&UpgradePackages[i], Directory, Alias);
+        else
+            skip("%ls or %ls is already there\n", Directory, Alias);
     }
 }
 

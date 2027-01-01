@@ -314,11 +314,6 @@ Status ExtractArchiveInto(const std::wstring &archivePath, const std::wstring &d
     return ExtractArchive(archivePath, destination, made, refuseLinks);
 }
 
-void DeleteDirectoryTree(const std::wstring &directory)
-{
-    DeleteTree(directory);
-}
-
 std::wstring InstallerService::DefaultPackageDirectory(const PackageRecord &package) const
 {
     return JoinPath(JoinPath(JoinPath(TemporaryDirectory(), L"lntget"), SafePathComponent(package.id)), SafePathComponent(package.version));

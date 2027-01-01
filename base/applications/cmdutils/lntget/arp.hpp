@@ -29,12 +29,6 @@ struct ArpEntry : Owned
     bool windowsInstaller = false;
     bool innoSetup = false;
     bool portable = false;
-    bool installDirectoryCreated = false;
-    bool installDirectoryAddedToPath = false;
-    std::vector<std::wstring> symlinks;
-    std::vector<std::wstring> pathEntries;
-    bool filesTracked = false;
-    std::vector<std::wstring> files;
     unsigned long long estimatedBytes = 0;
 
     std::string Identity() const;
@@ -82,10 +76,12 @@ Status AppendPathVariable(bool machine, const std::wstring &directory, bool *add
 Status RemovePathVariable(bool machine, const std::wstring &directory, bool *removed = nullptr);
 /* What tells this registration from another one under the same name */
 std::wstring ReadRegistration(HKEY key);
+std::vector<Object> ReadObjects(HKEY key);
 bool ReadArpString(HKEY key, const wchar_t *name, std::wstring &value);
 std::vector<std::wstring> ReadArpMultiString(HKEY key, const wchar_t *name);
 extern const wchar_t ArpUninstallKey[];
 extern const wchar_t RegistrationValue[];
+extern const wchar_t ObjectsValue[];
 
 Status RunArpSelfTests();
 

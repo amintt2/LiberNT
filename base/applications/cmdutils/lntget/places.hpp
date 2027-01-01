@@ -57,6 +57,8 @@ private:
 Object StagedObject(HANDLE file, const std::wstring &path);
 /* A copy for the work folder, which never replaces */
 Status CopyIntoWork(const std::wstring &source, const std::wstring &target, WorkFolder &work);
+/* A second name for a file of the work folder, or a copy where the file system has no such names */
+Status LinkIntoWork(const std::wstring &source, const std::wstring &target, WorkFolder &work);
 /* The files that this run put into the tree, as paths in it. What others put there is not part of the program. */
 std::vector<std::wstring> StagedFiles(const WorkFolder &work);
 /* The folders and files of the tree as parts of the program in the location */

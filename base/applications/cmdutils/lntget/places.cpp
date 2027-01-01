@@ -27,7 +27,6 @@ namespace
 
 constexpr std::size_t CopyBytes = 64 * 1024;
 constexpr DWORD ShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-constexpr wchar_t ObjectsValue[] = L"LntGetObjects";
 
 class OpenFile
 {
@@ -546,6 +545,17 @@ Status CopyIntoWork(const std::wstring &source, const std::wstring &target, Work
         }
     }
     return error ? Status::Fail(error, "cannot copy " + Utf8FromWide(source) + ": " + WindowsErrorMessage(error)) : Status::Ok();
+}
+
+Status LinkIntoWork(const std::wstring &source, const std::wstring &target, WorkFolder &work)
+{
+    if (!CreateHardLinkW(target.c_str(), source.c_str(), nullptr))
+        return CopyIntoWork(source, target, work);
+    const OpenFile file(target, FILE_READ_ATTRIBUTES, OPEN_EXISTING);
+    if (file.Error())
+        return Status::Fail(file.Error(), "cannot open " + Utf8FromWide(target) + ": " + WindowsErrorMessage(file.Error()));
+    work.owned.objects.push_back(StagedObject(file.Handle(), target));
+    return Status::Ok();
 }
 
 std::vector<std::wstring> StagedFiles(const WorkFolder &work)
