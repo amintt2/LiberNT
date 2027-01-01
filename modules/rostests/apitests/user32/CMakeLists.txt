@@ -135,6 +135,7 @@ list(APPEND SOURCE
     MoveSizeCapture.c
     GuiThreadConversion.c
     KeyboardTypeAhead.c
+    KeysOfOtherDesktop.c
     GetMessageTime.c
     GetPeekMessage.c
     GetPointerDevices.c

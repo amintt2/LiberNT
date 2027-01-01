@@ -65,3 +65,8 @@ host_c_test(NAME win32k.font_match_replay SOURCE t_font_replay.c COMPONENT win32
     OPTIONS -Wno-incompatible-pointer-types)
 
 host_c_test(NAME win32k.wow64_pointer_info SOURCE t_wow64_pointer_info.c COMPONENT wow64win)
+
+host_c_test(NAME win32k.returning_keys SOURCE t_returning_keys.c COMPONENT win32k)
+host_c_test(NAME win32k.typed_keys SOURCE t_typed_keys.c COMPONENT win32k
+            SOURCES ${LIBERNT_HOST_SOURCE_ROOT}/subsystems/win/win32k/user/ntuser/msgqueue.c
+                    ${LIBERNT_HOST_SOURCE_ROOT}/subsystems/win/win32k/user/ntuser/hotkey.c)

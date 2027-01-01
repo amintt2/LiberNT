@@ -1941,6 +1941,7 @@ IntSetInputDesktop(_In_ PDESKTOP pdesk)
 
     /* Set the global state. */
     gpdeskInputDesktop = pdesk;
+    UserForgetTypedKeys();
     IntSetInputDesktopForeground(pdesk);
     IntGetSysCursorInfo()->bClipped = FALSE;
 

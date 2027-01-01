@@ -756,6 +756,56 @@ IntMapVkToChar(WORD wVk, PKBDTABLES pKbdTbl)
     return bDead ? ((UINT)wch | 0x80000000) : (UINT)wch;
 }
 
+/* Keys typed on the lock screen or another desktop are nobody's business on the desktops without the input */
+BOOL FASTCALL
+UserCanReadKeys(
+    _In_opt_ PTHREADINFO pti)
+{
+    return pti && pti->rpdesk && pti->rpdesk == gpdeskInputDesktop;
+}
+
+static BOOL
+IsToggleKey(
+    _In_ UINT Vk)
+{
+    return Vk == VK_CAPITAL || Vk == VK_NUMLOCK || Vk == VK_SCROLL || Vk == VK_KANA || Vk >= VK_DBE_ALPHANUMERIC;
+}
+
+VOID FASTCALL
+UserCopyAsyncKeyState(
+    _In_opt_ PTHREADINFO pti,
+    _Out_writes_bytes_(256 * 2 / 8) PBYTE KeyState)
+{
+    UINT i;
+
+    RtlCopyMemory(KeyState, gafAsyncKeyState, sizeof(gafAsyncKeyState));
+    if (UserCanReadKeys(pti))
+        return;
+    for (i = 0; i < 256; i++)
+    {
+        SET_KEY_DOWN(KeyState, i, FALSE);
+        if (!IsToggleKey(i))
+            SET_KEY_LOCKED(KeyState, i, FALSE);
+    }
+}
+
+/* The next desktop with the input must not learn what was typed on the last one */
+VOID FASTCALL
+UserForgetTypedKeys(VOID)
+{
+    UINT i;
+
+    ASSERT(UserIsEnteredExclusive());
+    RtlZeroMemory(gafAsyncKeyStateRecentDown, sizeof(gafAsyncKeyStateRecentDown));
+    for (i = 0; i < 256; i++)
+    {
+        if (!IsToggleKey(i))
+            SET_KEY_LOCKED(gafAsyncKeyState, i, FALSE);
+    }
+    if (gpdeskInputDesktop)
+        MsqResetKeyStates(gpdeskInputDesktop);
+}
+
 /*
  * NtUserGetAsyncKeyState
  *
@@ -780,6 +830,12 @@ NtUserGetAsyncKeyState(INT Key)
         return (SHORT)0x8000;
 
     UserEnterShared();
+    if (!UserCanReadKeys(PsGetCurrentThreadWin32Thread()))
+    {
+        UserLeave();
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        return 0;
+    }
     BOOLEAN bDom0 = UserDomainLockExclusive(DLT_ASYNCKEYSTATE);
 
     if (IS_KEY_DOWN(gafAsyncKeyState, Key))

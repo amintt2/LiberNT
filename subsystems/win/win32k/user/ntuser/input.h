@@ -234,6 +234,9 @@ extern DWORD gSystemFS;
 extern UINT gSystemCPCharSet; 
 extern PTHREADINFO ptiRawInput;
 extern BYTE gafAsyncKeyState[256 * 2 / 8]; // 2 bits per key
+BOOL FASTCALL UserCanReadKeys(_In_opt_ PTHREADINFO pti);
+VOID FASTCALL UserCopyAsyncKeyState(_In_opt_ PTHREADINFO pti, _Out_writes_bytes_(256 * 2 / 8) PBYTE KeyState);
+VOID FASTCALL UserForgetTypedKeys(VOID);
 
 #define GET_KS_BYTE(vk) ((vk) * 2 / 8)
 #define GET_KS_DOWN_BIT(vk) (1 << (((vk) % 4)*2))

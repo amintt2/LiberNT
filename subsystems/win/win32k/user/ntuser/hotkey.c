@@ -229,6 +229,18 @@ UserIsSecureHotKey(UINT fsModifiers, WORD wVk)
     return pHotKey && pHotKey->pti && UserIsLogonProcess(PsGetThreadProcessId(pHotKey->pti->pEThread));
 }
 
+/* A program on a desktop without the input must not get the keys typed elsewhere, such as on the lock screen */
+static BOOL
+IsHotKeyOnInputDesktop(
+    _In_ PHOT_KEY pHotKey)
+{
+    if (pHotKey->pWnd == PWND_BOTTOM)
+        return TRUE;
+    if (pHotKey->pti == NULL)
+        return pHotKey->pWnd != NULL && pHotKey->pWnd->head.rpdesk == gpdeskInputDesktop;
+    return UserCanReadKeys(pHotKey->pti) || UserIsLogonProcess(PsGetThreadProcessId(pHotKey->pti->pEThread));
+}
+
 /*
  * co_UserProcessHotKeys
  *
@@ -280,7 +292,7 @@ co_UserProcessHotKeys(WORD wVk, BOOL bIsDown, BOOL bIsRepeat, UINT fModifiers)
         }
     }
 
-    if (pHotKey)
+    if (pHotKey && IsHotKeyOnInputDesktop(pHotKey))
     {
         if (bIsRepeat && (pHotKey->fsModifiers & MOD_NOREPEAT))
             return TRUE;

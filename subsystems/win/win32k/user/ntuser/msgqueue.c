@@ -274,11 +274,14 @@ int UserShowCursor(BOOL bShow)
 }
 
 static VOID FASTCALL
-MsqSyncKeyState(PUSER_MESSAGE_QUEUE MessageQueue)
+MsqSyncKeyState(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
 {
    PLIST_ENTRY Entry;
    BOOL bDown, bLocked;
    UINT i;
+
+   if (!UserCanReadKeys(pti))
+      return;
 
    for (Entry = MessageQueue->HardwareMessagesListHead.Flink;
         Entry != &MessageQueue->HardwareMessagesListHead;
@@ -292,7 +295,8 @@ MsqSyncKeyState(PUSER_MESSAGE_QUEUE MessageQueue)
    {
       bDown = IS_KEY_DOWN(gafAsyncKeyState, i);
       bLocked = IS_KEY_LOCKED(gafAsyncKeyState, i);
-      if (bDown == IS_KEY_DOWN(MessageQueue->afKeyStateSync, i) &&
+      if (!MessageQueue->KeyStateReset &&
+          bDown == IS_KEY_DOWN(MessageQueue->afKeyStateSync, i) &&
           bLocked == IS_KEY_LOCKED(MessageQueue->afKeyStateSync, i))
       {
          continue;
@@ -302,6 +306,26 @@ MsqSyncKeyState(PUSER_MESSAGE_QUEUE MessageQueue)
       SET_KEY_DOWN(MessageQueue->afKeyStateSync, i, bDown);
       SET_KEY_LOCKED(MessageQueue->afKeyStateSync, i, bLocked);
    }
+   MessageQueue->KeyStateReset = FALSE;
+}
+
+/* Keys that went up while another desktop had the input left no message in the queues of this one */
+VOID FASTCALL
+MsqResetKeyStates(
+    _In_ PDESKTOP Desktop)
+{
+    PLIST_ENTRY Entry;
+    PTHREADINFO pti;
+
+    ASSERT(UserIsEnteredExclusive());
+    for (Entry = Desktop->PtiList.Flink; Entry != &Desktop->PtiList; Entry = Entry->Flink)
+    {
+        pti = CONTAINING_RECORD(Entry, THREADINFO, PtiLink);
+        if (!pti->MessageQueue)
+            continue;
+        pti->MessageQueue->KeyStateReset = TRUE;
+        MsqSyncKeyState(pti, pti->MessageQueue);
+    }
 }
 
 DWORD FASTCALL
@@ -316,7 +340,7 @@ UserGetKeyState(DWORD dwKey)
 
    if (dwKey < 0x100)
    {
-       MsqSyncKeyState(MessageQueue);
+       MsqSyncKeyState(pti, MessageQueue);
        if (IS_KEY_DOWN(MessageQueue->afKeyState, dwKey))
            dwRet |= 0xFF80; // If down, windows returns 0xFF80.
        if (IS_KEY_LOCKED(MessageQueue->afKeyState, dwKey))
@@ -2469,6 +2493,9 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 
    MsqClearTakenInputBits(pti);
 
+   if (MessageQueue->KeyStateReset)
+      MsqSyncKeyState(pti, MessageQueue);
+
    ListHead = MessageQueue->HardwareMessagesListHead.Flink;
 
    if (IsListEmpty(ListHead)) return FALSE;
@@ -2863,8 +2890,8 @@ MsqInitializeMessageQueue(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
       TRACE("Default cursor hcur %p\n",UserHMGetHandle(MessageQueue->CursorObject));
       UserReferenceObject(MessageQueue->CursorObject);
    }
-   RtlCopyMemory(MessageQueue->afKeyState, gafAsyncKeyState, sizeof(gafAsyncKeyState));
-   RtlCopyMemory(MessageQueue->afKeyStateSync, gafAsyncKeyState, sizeof(gafAsyncKeyState));
+   UserCopyAsyncKeyState(pti, MessageQueue->afKeyState);
+   UserCopyAsyncKeyState(pti, MessageQueue->afKeyStateSync);
    for (i = 0; i < 256; i++)
       SET_KEY_DOWN(MessageQueue->afKeyState, i, FALSE);
    MessageQueue->ptiMouse = pti;
@@ -3333,6 +3360,8 @@ NtUserGetKeyboardState(LPBYTE lpKeyState)
 
    pti = PsGetCurrentThreadWin32Thread();
    MessageQueue = pti->MessageQueue;
+   if (MessageQueue->KeyStateReset)
+      MsqSyncKeyState(pti, MessageQueue);
 
    _SEH2_TRY
    {
@@ -3381,7 +3410,8 @@ NtUserSetKeyboardState(LPBYTE pKeyState)
             SET_KEY_DOWN(MessageQueue->afKeyState, i, pKeyState[i] & KS_DOWN_BIT);
             SET_KEY_LOCKED(MessageQueue->afKeyState, i, pKeyState[i] & KS_LOCK_BIT);
        }
-       RtlCopyMemory(MessageQueue->afKeyStateSync, gafAsyncKeyState, sizeof(gafAsyncKeyState));
+       UserCopyAsyncKeyState(pti, MessageQueue->afKeyStateSync);
+       MessageQueue->KeyStateReset = FALSE;
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {
