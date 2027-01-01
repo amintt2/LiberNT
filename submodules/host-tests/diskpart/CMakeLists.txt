@@ -6,3 +6,14 @@
 host_c_test(NAME diskpart.vdisk_selection SOURCE t_vdisk_selection.c DEFINES UNICODE _UNICODE _WIN32_WINNT=0xA00
     INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/conutils ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/libernt/libs/fmifs
              ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/storageutils)
+
+set(DISKPART ${LIBERNT_HOST_SOURCE_ROOT}/base/system/diskpart)
+set(Sources)
+foreach(File active assign clean convert create delete extend focus format gpt inactive misc partlist remove rescan select setid
+             shrink uniqueid)
+    list(APPEND Sources ${DISKPART}/${File}.c)
+endforeach()
+host_c_test(NAME diskpart.focus SOURCE t_focus.c SOURCES ${Sources}
+    DEFINES UNICODE _UNICODE _WIN32_WINNT=0xA00 _wcstoui64=wcstoul
+    INCLUDES ${DISKPART} ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/conutils ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/libernt/libs/fmifs
+             ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/libernt/libs)

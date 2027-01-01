@@ -21,6 +21,9 @@ inactive_main(
 
     DPRINT("Inactive()\n");
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);

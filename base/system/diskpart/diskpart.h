@@ -440,6 +440,30 @@ filesystems_main(
     _In_ INT argc,
     _In_ PWSTR *argv);
 
+/* focus.c */
+
+/* A command that refuses because its target is not certain: this stops a script */
+#define FOCUS_FAILURE ((EXIT_CODE)E_INVALIDARG)
+
+VOID
+FocusDisk(
+    _In_opt_ PDISKENTRY DiskEntry);
+
+VOID
+FocusPartition(
+    _In_opt_ PPARTENTRY PartEntry);
+
+VOID
+FocusVolume(
+    _In_opt_ PVOLENTRY VolumeEntry);
+
+VOID
+FocusVolumeName(
+    _In_ PCWSTR VolumeName);
+
+BOOL
+IsFocusCertain(VOID);
+
 /* format.c */
 EXIT_CODE
 format_main(
@@ -752,10 +776,6 @@ san_main(
     _In_ PWSTR *argv);
 
 /* select.c */
-VOID
-SelectVolumeEntry(
-    _In_ PVOLENTRY VolumeEntry);
-
 EXIT_CODE
 SelectDisk(
     INT argc,
@@ -794,8 +814,7 @@ PrintResizeSize(
     _In_ ULONGLONG ullBytes);
 
 VOID
-RefreshResizedVolume(
-    _In_ ULONG ulVolumeNumber);
+RefreshResizedVolume(VOID);
 
 /* uniqueid.c */
 EXIT_CODE

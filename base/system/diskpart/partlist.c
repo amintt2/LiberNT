@@ -3087,24 +3087,17 @@ GetVolumeFromPartition(
 VOID
 RefreshVolumeList(VOID)
 {
-    PLIST_ENTRY Entry;
-    PVOLENTRY VolumeEntry;
-    ULONG ulVolumeNumber;
+    WCHAR VolumeName[MAX_PATH] = L"";
 
-    ulVolumeNumber = (CurrentVolume != NULL) ? CurrentVolume->VolumeNumber : MAXULONG;
+    if (CurrentVolume != NULL)
+        wcscpy(VolumeName, CurrentVolume->VolumeName);
 
     DestroyVolumeList();
     CreateVolumeList();
 
-    for (Entry = VolumeListHead.Flink; Entry != &VolumeListHead; Entry = Entry->Flink)
-    {
-        VolumeEntry = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
-        if (VolumeEntry->VolumeNumber == ulVolumeNumber)
-        {
-            CurrentVolume = VolumeEntry;
-            break;
-        }
-    }
+    /* With no volume selected, the selected disk and partition stay */
+    if (VolumeName[0])
+        FocusVolumeName(VolumeName);
 }
 
 

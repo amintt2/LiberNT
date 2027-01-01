@@ -94,6 +94,9 @@ ConvertGPT(
 
     DPRINT("ConvertGPT()\n");
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
@@ -125,6 +128,7 @@ ConvertGPT(
     CreateGUID(&DiskInfo.Gpt.DiskId);
     DiskInfo.Gpt.MaxPartitionCount = 128;
 
+    FocusDisk(CurrentDisk);
     Status = CreateDisk(CurrentDisk->DiskNumber, &DiskInfo);
     if (!NT_SUCCESS(Status))
     {
@@ -155,6 +159,9 @@ ConvertMBR(
 
     DPRINT("ConvertMBR()\n");
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
@@ -177,6 +184,7 @@ ConvertMBR(
     DiskInfo.PartitionStyle = PARTITION_STYLE_MBR;
     CreateSignature(&DiskInfo.Mbr.Signature);
 
+    FocusDisk(CurrentDisk);
     Status = CreateDisk(CurrentDisk->DiskNumber, &DiskInfo);
     if (!NT_SUCCESS(Status))
     {

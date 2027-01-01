@@ -21,6 +21,7 @@ static ULONGLONG _wcstoui64(PCWSTR Text, PWSTR *End, int Base)
 
 #include <initguid.h>
 #include "base/system/diskpart/vdisk.c"
+#include "base/system/diskpart/focus.c"
 #include <hostcheck.h>
 
 #define MB (1024 * 1024ULL)
@@ -87,6 +88,8 @@ VOID DestroyPartitionList(VOID)
         free(CONTAINING_RECORD(RemoveHeadList(&DiskListHead), DISKENTRY, ListEntry));
 }
 
+PVOLENTRY GetVolumeFromPartition(PPARTENTRY PartEntry) { return NULL; }
+PPARTENTRY GetPartitionForVolume(PVOLENTRY VolumeEntry) { return NULL; }
 NTSTATUS CreateVolumeList(VOID) { CurrentVolume = NULL; return STATUS_SUCCESS; }
 VOID DestroyVolumeList(VOID) { CurrentVolume = NULL; }
 

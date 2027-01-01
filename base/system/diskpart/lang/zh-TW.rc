@@ -393,6 +393,7 @@ BEGIN
     IDS_VDISK_DISK "關聯的磁碟編號：%lu\n"
     IDS_VDISK_DISK_UNKNOWN "無法確定所連結的磁碟。\n"
     IDS_VDISK_DESELECTED "沒有選取任何磁碟。\n"
+    IDS_FOCUS_UNCERTAIN "\n所選的磁碟、磁碟分割和磁碟區不一致。未進行任何變更，現在沒有選取任何物件。請重新選取目標。\n\n"
     IDS_VDISK_FILENAME "檔案名稱：%s\n"
     IDS_VDISK_INVALID_ARGS "為這個命令指定的引數無效。\n"
     IDS_VDISK_IS_CHILD "是否為子系：%s\n"

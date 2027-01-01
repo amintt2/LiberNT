@@ -23,6 +23,9 @@ setid_main(
 
     DPRINT("SetId()\n");
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);

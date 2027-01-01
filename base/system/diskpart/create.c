@@ -115,6 +115,12 @@ CreateEfiPartition(
 
     DPRINT1("CreateEfiPartition()\n");
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
+    /* If this fails, a "format" that follows must not find the earlier volume */
+    FocusPartition(NULL);
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
@@ -202,11 +208,11 @@ CreateEfiPartition(
     if (PartEntry == FALSE)
     {
         ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
+        FocusPartition(NULL);
         return EXIT_SUCCESS;
     }
 
-    CurrentPartition = PartEntry;
+    FocusPartition(PartEntry);
     CurrentDisk->Dirty = TRUE;
 
 #ifdef DUMP_PARTITION_LIST
@@ -218,12 +224,13 @@ CreateEfiPartition(
     if (!NT_SUCCESS(Status))
     {
         ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
+        FocusPartition(NULL);
         return EXIT_SUCCESS;
     }
 
     ConResPuts(StdOut, IDS_CREATE_PARTITION_SUCCESS);
-    CurrentVolume = RefreshPartitionVolume(CurrentPartition);
+    RefreshPartitionVolume(CurrentPartition);
+    FocusPartition(CurrentPartition);
 
     return EXIT_SUCCESS;
 }
@@ -245,6 +252,12 @@ CreateExtendedPartition(
     INT i;
     PWSTR pszSuffix = NULL;
     NTSTATUS Status;
+
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
+    /* If this fails, a "format" that follows must not find the earlier volume */
+    FocusPartition(NULL);
 
     if (CurrentDisk == NULL)
     {
@@ -380,7 +393,7 @@ CreateExtendedPartition(
         PartEntry->FormatState = Unformatted;
         PartEntry->FileSystemName[0] = L'\0';
 
-        CurrentPartition = PartEntry;
+        FocusPartition(PartEntry);
         CurrentDisk->Dirty = TRUE;
     }
     else
@@ -393,7 +406,7 @@ CreateExtendedPartition(
             PartEntry->FormatState = Unformatted;
             PartEntry->FileSystemName[0] = L'\0';
 
-            CurrentPartition = PartEntry;
+            FocusPartition(PartEntry);
             CurrentDisk->Dirty = TRUE;
         }
         else if (PartEntry->SectorCount.QuadPart > ullSectorCount)
@@ -422,8 +435,13 @@ CreateExtendedPartition(
 
             InsertTailList(ListEntry, &NewPartEntry->ListEntry);
 
-            CurrentPartition = NewPartEntry;
+            FocusPartition(NewPartEntry);
             CurrentDisk->Dirty = TRUE;
+        }
+        else
+        {
+            ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
+            return EXIT_SUCCESS;
         }
     }
 
@@ -432,7 +450,7 @@ CreateExtendedPartition(
     if (!NT_SUCCESS(Status))
     {
         ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
+        FocusPartition(NULL);
         return EXIT_SUCCESS;
     }
 
@@ -459,6 +477,12 @@ CreateLogicalPartition(
     INT i, length;
     PWSTR pszSuffix = NULL;
     NTSTATUS Status;
+
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
+    /* If this fails, a "format" that follows must not find the earlier volume */
+    FocusPartition(NULL);
 
     if (CurrentDisk == NULL)
     {
@@ -568,7 +592,7 @@ CreateLogicalPartition(
 
     DPRINT1("SectorCount: %I64u\n", ullSectorCount);
 
-    CurrentPartition = NULL;
+    FocusPartition(NULL);
 
     for (ListEntry = CurrentDisk->LogicalPartListHead.Flink;
          ListEntry != &CurrentDisk->LogicalPartListHead;
@@ -586,7 +610,7 @@ CreateLogicalPartition(
             PartEntry->FormatState = Unformatted;
             PartEntry->FileSystemName[0] = L'\0';
 
-            CurrentPartition = PartEntry;
+            FocusPartition(PartEntry);
             CurrentDisk->Dirty = TRUE;
             break;
         }
@@ -600,7 +624,7 @@ CreateLogicalPartition(
                 PartEntry->FormatState = Unformatted;
                 PartEntry->FileSystemName[0] = L'\0';
 
-                CurrentPartition = PartEntry;
+                FocusPartition(PartEntry);
                 CurrentDisk->Dirty = TRUE;
                 break;
             }
@@ -630,7 +654,7 @@ CreateLogicalPartition(
 
                 InsertTailList(ListEntry, &NewPartEntry->ListEntry);
 
-                CurrentPartition = NewPartEntry;
+                FocusPartition(NewPartEntry);
                 CurrentDisk->Dirty = TRUE;
                 break;
             }
@@ -648,12 +672,13 @@ CreateLogicalPartition(
     if (!NT_SUCCESS(Status))
     {
         ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
+        FocusPartition(NULL);
         return EXIT_SUCCESS;
     }
 
     ConResPuts(StdOut, IDS_CREATE_PARTITION_SUCCESS);
-    CurrentVolume = RefreshPartitionVolume(CurrentPartition);
+    RefreshPartitionVolume(CurrentPartition);
+    FocusPartition(CurrentPartition);
 
     return EXIT_SUCCESS;
 }
@@ -675,6 +700,12 @@ CreateMsrPartition(
     NTSTATUS Status;
 
     DPRINT1("CreateMsrPartition()\n");
+
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
+    /* If this fails, a "format" that follows must not find the earlier volume */
+    FocusPartition(NULL);
 
     if (CurrentDisk == NULL)
     {
@@ -763,11 +794,11 @@ CreateMsrPartition(
     if (PartEntry == FALSE)
     {
         ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
+        FocusPartition(NULL);
         return EXIT_SUCCESS;
     }
 
-    CurrentPartition = PartEntry;
+    FocusPartition(PartEntry);
     CurrentDisk->Dirty = TRUE;
 
 #ifdef DUMP_PARTITION_LIST
@@ -779,7 +810,7 @@ CreateMsrPartition(
     if (!NT_SUCCESS(Status))
     {
         ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
+        FocusPartition(NULL);
         return EXIT_SUCCESS;
     }
 
@@ -836,7 +867,7 @@ CreatePrimaryMbrPartition(
 
     DPRINT1("SectorCount: %I64u\n", ullSectorCount);
 
-    CurrentPartition = NULL;
+    FocusPartition(NULL);
 
     for (ListEntry = CurrentDisk->PrimaryPartListHead.Flink;
          ListEntry != &CurrentDisk->PrimaryPartListHead;
@@ -854,7 +885,7 @@ CreatePrimaryMbrPartition(
             PartEntry->FormatState = Unformatted;
             PartEntry->FileSystemName[0] = L'\0';
 
-            CurrentPartition = PartEntry;
+            FocusPartition(PartEntry);
             CurrentDisk->Dirty = TRUE;
             break;
         }
@@ -868,7 +899,7 @@ CreatePrimaryMbrPartition(
                 PartEntry->FormatState = Unformatted;
                 PartEntry->FileSystemName[0] = L'\0';
 
-                CurrentPartition = PartEntry;
+                FocusPartition(PartEntry);
                 CurrentDisk->Dirty = TRUE;
                 break;
             }
@@ -898,7 +929,7 @@ CreatePrimaryMbrPartition(
 
                 InsertTailList(ListEntry, &NewPartEntry->ListEntry);
 
-                CurrentPartition = NewPartEntry;
+                FocusPartition(NewPartEntry);
                 CurrentDisk->Dirty = TRUE;
                 break;
             }
@@ -916,12 +947,13 @@ CreatePrimaryMbrPartition(
     if (!NT_SUCCESS(Status))
     {
         ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
+        FocusPartition(NULL);
         return;
     }
 
     ConResPuts(StdOut, IDS_CREATE_PARTITION_SUCCESS);
-    CurrentVolume = RefreshPartitionVolume(CurrentPartition);
+    RefreshPartitionVolume(CurrentPartition);
+    FocusPartition(CurrentPartition);
 }
 
 
@@ -968,11 +1000,11 @@ CreatePrimaryGptPartition(
     if (PartEntry == FALSE)
     {
         ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
+        FocusPartition(NULL);
         return;
     }
 
-    CurrentPartition = PartEntry;
+    FocusPartition(PartEntry);
     CurrentDisk->Dirty = TRUE;
 
 #ifdef DUMP_PARTITION_LIST
@@ -984,12 +1016,13 @@ CreatePrimaryGptPartition(
     if (!NT_SUCCESS(Status))
     {
         ConResPuts(StdOut, IDS_CREATE_PARTITION_FAIL);
-        CurrentPartition = NULL;
+        FocusPartition(NULL);
         return;
     }
 
     ConResPuts(StdOut, IDS_CREATE_PARTITION_SUCCESS);
-    CurrentVolume = RefreshPartitionVolume(CurrentPartition);
+    RefreshPartitionVolume(CurrentPartition);
+    FocusPartition(CurrentPartition);
 }
 
 
@@ -1006,6 +1039,12 @@ CreatePrimaryPartition(
     INT i;
     PWSTR pszSuffix = NULL;
     PWSTR pszPartitionType = NULL;
+
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
+    /* If this fails, a "format" that follows must not find the earlier volume */
+    FocusPartition(NULL);
 
     if (CurrentDisk == NULL)
     {

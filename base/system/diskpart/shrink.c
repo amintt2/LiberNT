@@ -51,27 +51,18 @@ PrintResizeSize(
 }
 
 VOID
-RefreshResizedVolume(
-    _In_ ULONG ulVolumeNumber)
+RefreshResizedVolume(VOID)
 {
-    PLIST_ENTRY Entry;
-    PVOLENTRY VolumeEntry;
+    WCHAR VolumeName[MAX_PATH];
+
+    wcscpy(VolumeName, CurrentVolume->VolumeName);
 
     DestroyVolumeList();
     DestroyPartitionList();
     CreatePartitionList();
     CreateVolumeList();
 
-    for (Entry = VolumeListHead.Flink; Entry != &VolumeListHead; Entry = Entry->Flink)
-    {
-        VolumeEntry = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
-        if (VolumeEntry->VolumeNumber == ulVolumeNumber)
-        {
-            /* The disk and the partition lists were rebuilt too: take their focus back */
-            SelectVolumeEntry(VolumeEntry);
-            break;
-        }
-    }
+    FocusVolumeName(VolumeName);
 }
 
 EXIT_CODE
@@ -86,6 +77,9 @@ shrink_main(
     PWSTR pszSuffix = NULL;
     NTSTATUS Status;
     INT i;
+
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
 
     if (CurrentVolume == NULL)
     {
@@ -195,6 +189,6 @@ shrink_main(
     }
 
     PrintResizeSize(IDS_SHRINK_SUCCESS, ullReclaim);
-    RefreshResizedVolume(CurrentVolume->VolumeNumber);
+    RefreshResizedVolume();
     return EXIT_SUCCESS;
 }

@@ -22,6 +22,9 @@ gpt_main(
     INT i;
     NTSTATUS Status;
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);

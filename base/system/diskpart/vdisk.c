@@ -307,9 +307,7 @@ AttachVdisk(
      * The commands that follow are meant for the attached disk. Drop the earlier selection first, so that after any
      * failure (which "noerr" lets a script ignore) a "clean" or "format" finds nothing rather than another disk.
      */
-    CurrentDisk = NULL;
-    CurrentPartition = NULL;
-    CurrentVolume = NULL;
+    FocusDisk(NULL);
 
     if (!VdiskPath[0])
         return VdiskFailAttach(argc, argv, IDS_VDISK_NONE_SELECTED, HadSelection);
@@ -332,7 +330,7 @@ AttachVdisk(
     CloseHandle(Handle);
     if (!DiskEntry)
         return VdiskFailAttach(argc, argv, IDS_VDISK_DISK_UNKNOWN, TRUE);
-    CurrentDisk = DiskEntry;
+    FocusDisk(DiskEntry);
     return EXIT_SUCCESS;
 }
 

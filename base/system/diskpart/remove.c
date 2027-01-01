@@ -23,6 +23,9 @@ remove_main(
 
     DPRINT("remove_main()\n");
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
     if (CurrentVolume == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_VOLUME);

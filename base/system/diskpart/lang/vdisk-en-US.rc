@@ -38,4 +38,5 @@ BEGIN
     IDS_VDISK_NO_DISK           "Associated disk#: Not found.\n"
     IDS_VDISK_DISK_UNKNOWN      "The attached disk could not be identified with certainty.\n"
     IDS_VDISK_DESELECTED        "No disk is selected.\n"
+    IDS_FOCUS_UNCERTAIN         "\nThe selected disk, partition and volume do not match. Nothing was changed\nand nothing is selected now. Select the target again.\n\n"
 END

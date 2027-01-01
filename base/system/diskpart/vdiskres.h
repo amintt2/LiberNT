@@ -36,3 +36,4 @@
 #define IDS_VDISK_NO_DISK               5326
 #define IDS_VDISK_DISK_UNKNOWN          5327
 #define IDS_VDISK_DESELECTED            5328
+#define IDS_FOCUS_UNCERTAIN             5329

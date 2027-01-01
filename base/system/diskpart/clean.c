@@ -62,6 +62,9 @@ clean_main(
 
     DPRINT("Clean()\n");
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
@@ -82,6 +85,9 @@ clean_main(
             bAll = TRUE;
         }
     }
+
+    /* The partitions and the volumes go away */
+    FocusDisk(CurrentDisk);
 
     /* Dismount and remove all logical partitions */
     while (!IsListEmpty(&CurrentDisk->LogicalPartListHead))
@@ -122,7 +128,6 @@ clean_main(
         RtlFreeHeap(RtlGetProcessHeap(), 0, PartEntry);
     }
 
-    CurrentPartition = NULL;
 
     /* Initialize the disk entry */
     CurrentDisk->ExtendedPartition = NULL;

@@ -69,6 +69,9 @@ extend_main(
     NTSTATUS Status;
     INT i;
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
     if (CurrentVolume == NULL)
     {
         ConResPuts(StdOut, IDS_SHRINK_NO_VOLUME);
@@ -151,6 +154,6 @@ extend_main(
     }
 
     ConResPuts(StdOut, IDS_EXTEND_SUCCESS);
-    RefreshResizedVolume(CurrentVolume->VolumeNumber);
+    RefreshResizedVolume();
     return EXIT_SUCCESS;
 }

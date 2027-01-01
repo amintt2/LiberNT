@@ -393,6 +393,7 @@ BEGIN
     IDS_VDISK_DISK "关联的磁盘编号：%lu\n"
     IDS_VDISK_DISK_UNKNOWN "无法确定所附加的磁盘。\n"
     IDS_VDISK_DESELECTED "没有选择任何磁盘。\n"
+    IDS_FOCUS_UNCERTAIN "\n所选的磁盘、分区和卷不一致。未进行任何更改，现在没有选择任何对象。请重新选择目标。\n\n"
     IDS_VDISK_FILENAME "文件名：%s\n"
     IDS_VDISK_INVALID_ARGS "为此命令指定的参数无效。\n"
     IDS_VDISK_IS_CHILD "是否为子级：%s\n"

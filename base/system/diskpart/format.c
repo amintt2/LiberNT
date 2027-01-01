@@ -110,6 +110,9 @@ format_main(
     BOOLEAN Success = FALSE;
 
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
     if (CurrentVolume == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_VOLUME);

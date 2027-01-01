@@ -142,7 +142,7 @@ DeleteMbrPartition(
         RtlZeroMemory(CurrentPartition->VolumeLabel, sizeof(CurrentPartition->VolumeLabel));
     }
 
-    CurrentPartition = NULL;
+    FocusPartition(NULL);
 
     UpdateMbrDiskLayout(CurrentDisk);
     Status = WriteMbrPartitions(CurrentDisk);
@@ -250,7 +250,7 @@ DeleteGptPartition(
         RtlZeroMemory(CurrentPartition->VolumeLabel, sizeof(CurrentPartition->VolumeLabel));
     }
 
-    CurrentPartition = NULL;
+    FocusPartition(NULL);
 
 #ifdef DUMP_PARTITION_LIST
     DumpPartitionList(CurrentDisk);
@@ -281,6 +281,9 @@ DeletePartition(
     BOOL bOverride = FALSE;
 
     DPRINT("DeletePartition()\n");
+
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
 
     if (CurrentDisk == NULL)
     {

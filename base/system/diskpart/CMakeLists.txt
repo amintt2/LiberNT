@@ -21,6 +21,7 @@ list(APPEND SOURCE
     expand.c
     extend.c
     filesystems.c
+    focus.c
     format.c
     gpt.c
     guid.c
