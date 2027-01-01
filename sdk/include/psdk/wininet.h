@@ -2950,13 +2950,14 @@ typedef BOOL (WINAPI *pfnInternetInitializeAutoProxyDll)(DWORD, LPSTR, LPSTR, Au
 extern "C" {
 #endif
 
+void WINAPI InternetFreeCookies(INTERNET_COOKIE2 *pCookies, DWORD dwCookieCount);
+DWORD WINAPI InternetGetCookieEx2(PCWSTR pcwszUrl, PCWSTR pcwszCookieName, DWORD dwFlags, INTERNET_COOKIE2 **ppCookies, PDWORD pdwCookieCount);
+DWORD WINAPI InternetSetCookieEx2(PCWSTR pcwszUrl, const INTERNET_COOKIE2 *pCookie, PCWSTR pcwszP3PPolicy, DWORD dwFlags, PDWORD pdwCookieState);
+
 /* TODO: LiberNT does not implement the functions below yet */
 BOOL WINAPI FtpGetFileEx(HINTERNET hFtpSession, LPCSTR lpszRemoteFile, LPCWSTR lpszNewFile, BOOL fFailIfExists, DWORD dwFlagsAndAttributes, DWORD dwFlags, DWORD_PTR dwContext);
 BOOL WINAPI FtpPutFileEx(HINTERNET hFtpSession, LPCWSTR lpszLocalFile, LPCSTR lpszNewRemoteFile, DWORD dwFlags, DWORD_PTR dwContext);
 DWORD HttpIsHostHstsEnabled(PCWSTR pcwszUrl, PBOOL pfIsHsts);
-void InternetFreeCookies(INTERNET_COOKIE2 *pCookies, DWORD dwCookieCount);
-DWORD InternetGetCookieEx2(PCWSTR pcwszUrl, PCWSTR pcwszCookieName, DWORD dwFlags, INTERNET_COOKIE2 **ppCookies, PDWORD pdwCookieCount);
-DWORD InternetSetCookieEx2(PCWSTR pcwszUrl, const INTERNET_COOKIE2 *pCookie, PCWSTR pcwszP3PPolicy, DWORD dwFlags, PDWORD pdwCookieState);
 BOOL ReadUrlCacheEntryStreamEx(HANDLE hUrlCacheStream, DWORDLONG qwLocation, LPVOID lpBuffer, LPDWORD lpdwLen);
 
 #ifdef __cplusplus

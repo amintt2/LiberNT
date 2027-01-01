@@ -5049,7 +5049,11 @@ static void HTTP_InsertCookies(http_request_t *request)
     WCHAR *cookies;
     DWORD res;
 
+#ifdef __LIBERNT__
+    res = get_cookie_header(request->server->name, request->path, request->server->is_https, &cookies);
+#else
     res = get_cookie_header(request->server->name, request->path, &cookies);
+#endif
 #ifdef __LIBERNT__
     if(res == ERROR_NO_MORE_ITEMS) return ERROR_SUCCESS;
 #endif

@@ -8,7 +8,7 @@
 110 stub -noname ImportCookieFileW
 111 stub -noname ExportCookieFileW
 112 stub -noname IsProfilesEnabled
-116 stub -noname IsDomainlegalCookieDomainA
+116 stdcall -noname IsDomainLegalCookieDomainA(str str)
 117 stdcall -noname IsDomainLegalCookieDomainW(wstr wstr)
 118 stub -noname FindP3PPolicySymbol
 120 stub -noname MapResourceToPolicy
@@ -150,7 +150,9 @@
 @ stdcall InternetGetConnectedStateEx(ptr ptr long long) InternetGetConnectedStateExA
 @ stdcall InternetGetConnectedStateExA(ptr ptr long long)
 @ stdcall InternetGetConnectedStateExW(ptr ptr long long)
+@ stdcall InternetFreeCookies(ptr long)
 @ stdcall InternetGetCookieA(str str ptr ptr)
+@ stdcall InternetGetCookieEx2(wstr wstr long ptr ptr)
 @ stdcall InternetGetCookieExA(str str ptr ptr long ptr)
 @ stdcall InternetGetCookieExW(wstr wstr ptr ptr long ptr)
 @ stdcall InternetGetCookieW(wstr wstr ptr ptr)
@@ -183,6 +185,7 @@
 @ stdcall InternetSecurityProtocolToStringW(long ptr ptr long)
 @ stub InternetServerPushParse
 @ stdcall InternetSetCookieA(str str str)
+@ stdcall InternetSetCookieEx2(wstr ptr wstr long ptr)
 @ stdcall InternetSetCookieExA(str str str long long)
 @ stdcall InternetSetCookieExW(wstr wstr wstr long long)
 @ stdcall InternetSetCookieW(wstr wstr wstr)

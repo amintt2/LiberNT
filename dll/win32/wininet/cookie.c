@@ -38,6 +38,10 @@
 #include "wininet.h"
 #include "lmcons.h"
 #include "winerror.h"
+#ifdef __LIBERNT__
+#include "winreg.h"
+#include "shlwapi.h"
+#endif
 
 #include "wine/debug.h"
 #include "internet.h"
@@ -755,6 +759,186 @@ static BOOL cookie_parse_url(const WCHAR *url, substr_t *host, substr_t *path)
     return TRUE;
 }
 
+#ifdef __LIBERNT__
+#include "public_suffix_list.h"
+
+static int compare_public_suffix(const void *key, const void *entry)
+{
+    return strcmp(key, *(const char *const *)entry);
+}
+
+static BOOL has_public_suffix_rule(const char *rule)
+{
+    return bsearch(rule, public_suffixes, ARRAY_SIZE(public_suffixes), sizeof(public_suffixes[0]),
+                   compare_public_suffix) != NULL;
+}
+
+static BOOL is_public_suffix(substr_t domain)
+{
+    char name[2 + 255 * 3 + 1], rule[2 + 255 * 3 + 1];
+    WCHAR lower[256];
+    const char *parent;
+    size_t i;
+    int len;
+
+    if (domain.len >= ARRAY_SIZE(lower))
+        return FALSE;
+    for (i = 0; i < domain.len; i++)
+        lower[i] = towlower(domain.str[i]);
+    len = WideCharToMultiByte(CP_UTF8, 0, lower, domain.len, name + 1, sizeof(name) - 2, NULL, NULL);
+    if (len <= 0)
+        return FALSE;
+    name[0] = '!';
+    name[len + 1] = 0;
+
+    if (has_public_suffix_rule(name))
+        return FALSE;
+    if (has_public_suffix_rule(name + 1))
+        return TRUE;
+    if (!(parent = strchr(name + 1, '.')))
+        return FALSE;
+    rule[0] = '*';
+    strcpy(rule + 1, parent);
+    return has_public_suffix_rule(rule);
+}
+
+static const WCHAR site_decisions_key[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\P3P\\History";
+
+static BOOL is_ip_address(substr_t host)
+{
+    size_t i;
+
+    if (wmemchr(host.str, ':', host.len))
+        return TRUE;
+    for (i = 0; i < host.len; i++)
+        if (host.str[i] != '.' && (host.str[i] < '0' || host.str[i] > '9'))
+            return FALSE;
+    return TRUE;
+}
+
+static BOOL get_minimal_domain(substr_t host, WCHAR *domain, size_t size)
+{
+    const WCHAR *end = host.str + host.len, *ptr = end, *label_end;
+    substr_t minimal = host;
+    size_t i;
+
+    if (!host.len || host.str[host.len - 1] == '.' || wmemchr(host.str, '\\', host.len)
+            || wmemchr(host.str, '/', host.len))
+        return FALSE;
+
+    if (!is_ip_address(host)) {
+        BOOL has_dot = FALSE;
+
+        for (;;) {
+            for (label_end = ptr; ptr > host.str && ptr[-1] != '.'; ptr--);
+            if (ptr == label_end)
+                return FALSE;
+            minimal = substr(ptr, end - ptr);
+            if (ptr == host.str || ptr - 1 == host.str) {
+                if (is_public_suffix(minimal))
+                    return FALSE;
+                break;
+            }
+            if (has_dot && !is_public_suffix(minimal))
+                break;
+            has_dot = TRUE;
+            ptr--;
+        }
+    }
+
+    if (minimal.len >= size)
+        return FALSE;
+    for (i = 0; i < minimal.len; i++)
+        domain[i] = towlower(minimal.str[i]);
+    domain[minimal.len] = 0;
+    return TRUE;
+}
+
+static BOOL is_cookie_decision(DWORD decision)
+{
+    return decision > COOKIE_STATE_UNKNOWN && decision <= COOKIE_STATE_MAX;
+}
+
+static DWORD read_site_decision(HKEY key, const WCHAR *domain, ULONG *decision)
+{
+    DWORD type, value, size = sizeof(value), res;
+    HKEY site;
+
+    if ((res = RegOpenKeyExW(key, domain, 0, KEY_QUERY_VALUE, &site)))
+        return res;
+    res = RegQueryValueExW(site, NULL, NULL, &type, (BYTE *)&value, &size);
+    RegCloseKey(site);
+    if (res)
+        return res;
+    if (type != REG_DWORD || size != sizeof(value) || !is_cookie_decision(value))
+        return ERROR_INVALID_DATA;
+    *decision = value;
+    return ERROR_SUCCESS;
+}
+
+static DWORD get_site_decision(substr_t host, ULONG *decision)
+{
+    WCHAR domain[256];
+    DWORD res;
+    HKEY key;
+
+    if (!get_minimal_domain(host, domain, ARRAY_SIZE(domain)))
+        return ERROR_INVALID_PARAMETER;
+    if ((res = RegOpenKeyExW(HKEY_CURRENT_USER, site_decisions_key, 0, KEY_READ, &key)))
+        return res;
+    res = read_site_decision(key, domain, decision);
+    RegCloseKey(key);
+    return res;
+}
+
+static BOOL is_site_rejected(substr_t host)
+{
+    ULONG decision;
+
+    return !get_site_decision(host, &decision) && decision == COOKIE_STATE_REJECT;
+}
+
+static BOOL is_https_url(const WCHAR *url)
+{
+    URL_COMPONENTSW comp = { sizeof(comp) };
+
+    return InternetCrackUrlW(url, 0, 0, &comp) && comp.nScheme == INTERNET_SCHEME_HTTPS;
+}
+
+static DWORD cookie_query_flags(const WCHAR *url, DWORD flags)
+{
+    flags &= ~INTERNET_COOKIE_IS_SECURE;
+    if (flags & INTERNET_COOKIE_NON_SCRIPT)
+        flags |= INTERNET_COOKIE_HTTPONLY;
+    if (is_https_url(url))
+        flags |= INTERNET_COOKIE_IS_SECURE;
+    return flags;
+}
+
+static BOOL is_cookie_visible(const cookie_t *cookie, substr_t host, DWORD flags)
+{
+    if ((cookie->flags & INTERNET_COOKIE_HTTPONLY) && !(flags & INTERNET_COOKIE_HTTPONLY))
+        return FALSE;
+    if ((cookie->flags & INTERNET_COOKIE_IS_SECURE) && !(flags & INTERNET_COOKIE_IS_SECURE))
+        return FALSE;
+    if ((cookie->flags & (INTERNET_COOKIE_SAME_SITE_STRICT | INTERNET_COOKIE_SAME_SITE_LAX))
+            && (flags & (INTERNET_COOKIE_THIRD_PARTY | INTERNET_COOKIE_SAME_SITE_LEVEL_CROSS_SITE)))
+        return FALSE;
+    if ((cookie->flags & INTERNET_COOKIE_HOST_ONLY)
+            && lstrlenW(cookie->container->domain->domain) != host.len)
+        return FALSE;
+    return !(flags & INTERNET_FLAG_RESTRICTED_ZONE) || (cookie->flags & INTERNET_COOKIE_IS_RESTRICTED);
+}
+
+static BOOL is_attribute(substr_t attribute, const WCHAR *name)
+{
+    while (attribute.len && attribute.str[attribute.len - 1] == ' ')
+        attribute.len--;
+    return attribute.len == lstrlenW(name) && !wcsnicmp(attribute.str, name, attribute.len);
+}
+
+#endif
 typedef struct {
     cookie_t **cookies;
     unsigned cnt;
@@ -771,7 +955,7 @@ static DWORD get_cookie(substr_t host, substr_t path, DWORD flags, cookie_set_t 
     FILETIME tm;
 
 #ifdef __LIBERNT__
-    if(!host.len) return ERROR_NO_MORE_ITEMS;
+    if(!host.len || is_site_rejected(host)) return ERROR_NO_MORE_ITEMS;
     if(!path.len) path = substr(L"/", 1);
 
 #endif
@@ -822,10 +1006,10 @@ static DWORD get_cookie(substr_t host, substr_t path, DWORD flags, cookie_set_t 
                     continue;
                 }
 
-                if((cookie_iter->flags & INTERNET_COOKIE_HTTPONLY) && !(flags & INTERNET_COOKIE_HTTPONLY))
+#ifdef __LIBERNT__
+                if(!is_cookie_visible(cookie_iter, host, flags))
                     continue;
 
-#ifdef __LIBERNT__
                 name_len = wcslen(cookie_iter->name);
                 data_len = wcslen(cookie_iter->data);
                 remaining = MAXDWORD / sizeof(WCHAR) - 1 - res->string_len;
@@ -836,6 +1020,10 @@ static DWORD get_cookie(substr_t host, substr_t path, DWORD flags, cookie_set_t 
                 if(name_len > remaining) goto failed;
                 remaining -= name_len;
                 if(data_len && data_len >= remaining) goto failed;
+
+#else
+                if((cookie_iter->flags & INTERNET_COOKIE_HTTPONLY) && !(flags & INTERNET_COOKIE_HTTPONLY))
+                    continue;
 
 #endif
                 if(!res->size) {
@@ -918,7 +1106,11 @@ static void cookie_set_to_string(const cookie_set_t *cookie_set, WCHAR *str)
     TRACE("%s\n", debugstr_wn(str, ptr-str));
 }
 
+#ifdef __LIBERNT__
+DWORD get_cookie_header(const WCHAR *host, const WCHAR *path, BOOL secure, WCHAR **ret)
+#else
 DWORD get_cookie_header(const WCHAR *host, const WCHAR *path, WCHAR **ret)
+#endif
 {
     cookie_set_t cookie_set = {0};
     DWORD res;
@@ -930,7 +1122,12 @@ DWORD get_cookie_header(const WCHAR *host, const WCHAR *path, WCHAR **ret)
 #endif
     EnterCriticalSection(&cookie_cs);
 
+#ifdef __LIBERNT__
+    res = get_cookie(substrz(host), substrz(path),
+                     INTERNET_COOKIE_HTTPONLY | (secure ? INTERNET_COOKIE_IS_SECURE : 0), &cookie_set);
+#else
     res = get_cookie(substrz(host), substrz(path), INTERNET_COOKIE_HTTPONLY, &cookie_set);
+#endif
     if(res != ERROR_SUCCESS) {
         LeaveCriticalSection(&cookie_cs);
         return res;
@@ -1027,9 +1224,11 @@ BOOL WINAPI InternetGetCookieExW(LPCWSTR lpszUrl, LPCWSTR lpszCookieName,
 
     TRACE("(%s, %s, %p, %p, %lx, %p)\n", debugstr_w(lpszUrl),debugstr_w(lpszCookieName), lpCookieData, lpdwSize, flags, reserved);
 
+#ifndef __LIBERNT__
     if (flags & ~INTERNET_COOKIE_HTTPONLY)
         FIXME("flags 0x%08lx not supported\n", flags);
 
+#endif
 #ifdef __LIBERNT__
     if (!lpszUrl || !lpdwSize)
 #else
@@ -1051,7 +1250,11 @@ BOOL WINAPI InternetGetCookieExW(LPCWSTR lpszUrl, LPCWSTR lpszCookieName,
 
     EnterCriticalSection(&cookie_cs);
 
+#ifdef __LIBERNT__
+    res = get_cookie(host, path, cookie_query_flags(lpszUrl, flags), &cookie_set);
+#else
     res = get_cookie(host, path, flags, &cookie_set);
+#endif
     if(res != ERROR_SUCCESS) {
         LeaveCriticalSection(&cookie_cs);
         SetLastError(res);
@@ -1213,50 +1416,6 @@ BOOL WINAPI InternetGetCookieA(const char *url, const char *name, char *data, DW
     return InternetGetCookieExA(url, name, data, size, 0, NULL);
 }
 
-#ifdef __LIBERNT__
-#include "public_suffix_list.h"
-
-static int compare_public_suffix(const void *key, const void *entry)
-{
-    return strcmp(key, *(const char *const *)entry);
-}
-
-static BOOL has_public_suffix_rule(const char *rule)
-{
-    return bsearch(rule, public_suffixes, ARRAY_SIZE(public_suffixes), sizeof(public_suffixes[0]),
-                   compare_public_suffix) != NULL;
-}
-
-static BOOL is_public_suffix(substr_t domain)
-{
-    char name[2 + 255 * 3 + 1], rule[2 + 255 * 3 + 1];
-    WCHAR lower[256];
-    const char *parent;
-    size_t i;
-    int len;
-
-    if (domain.len >= ARRAY_SIZE(lower))
-        return FALSE;
-    for (i = 0; i < domain.len; i++)
-        lower[i] = towlower(domain.str[i]);
-    len = WideCharToMultiByte(CP_UTF8, 0, lower, domain.len, name + 1, sizeof(name) - 2, NULL, NULL);
-    if (len <= 0)
-        return FALSE;
-    name[0] = '!';
-    name[len + 1] = 0;
-
-    if (has_public_suffix_rule(name))
-        return FALSE;
-    if (has_public_suffix_rule(name + 1))
-        return TRUE;
-    if (!(parent = strchr(name + 1, '.')))
-        return FALSE;
-    rule[0] = '*';
-    strcpy(rule + 1, parent);
-    return has_public_suffix_rule(rule);
-}
-
-#endif
 static BOOL is_domain_legal_for_cookie(substr_t domain, substr_t full_domain)
 {
     const WCHAR *ptr;
@@ -1289,7 +1448,11 @@ static BOOL is_domain_legal_for_cookie(substr_t domain, substr_t full_domain)
  */
 BOOL WINAPI IsDomainLegalCookieDomainW(const WCHAR *domain, const WCHAR *full_domain)
 {
+#ifdef __LIBERNT__
+    TRACE("(%s, %s)\n", debugstr_w(domain), debugstr_w(full_domain));
+#else
     FIXME("(%s, %s) semi-stub\n", debugstr_w(domain), debugstr_w(full_domain));
+#endif
 
     if (!domain || !full_domain) {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -1306,19 +1469,27 @@ static void substr_skip(substr_t *str, size_t len)
     str->len -= len;
 }
 
+#ifdef __LIBERNT__
+static DWORD commit_cookie(substr_t, substr_t, substr_t, substr_t, substr_t, FILETIME, BOOL, DWORD, DWORD);
+
+#endif
 DWORD set_cookie(substr_t domain, substr_t path, substr_t name, substr_t data, DWORD flags)
 {
+#ifdef __LIBERNT__
+    const substr_t host = domain;
+#else
     cookie_container_t *container;
     cookie_t *thisCookie;
+#endif
     substr_t value;
     const WCHAR *end_ptr;
     FILETIME expiry, create;
-    BOOL expired = FALSE, update_persistent = FALSE;
 #ifdef __LIBERNT__
-    DWORD cookie_flags = 0, len, error;
+    BOOL expired = FALSE;
 #else
-    DWORD cookie_flags = 0, len;
+    BOOL expired = FALSE, update_persistent = FALSE;
 #endif
+    DWORD cookie_flags = 0, len;
 
     TRACE("%s %s %s=%s %lx\n", debugstr_wn(domain.str, domain.len), debugstr_wn(path.str, path.len),
           debugstr_wn(name.str, name.len), debugstr_wn(data.str, data.len), flags);
@@ -1338,7 +1509,11 @@ DWORD set_cookie(substr_t domain, substr_t path, substr_t name, substr_t data, D
         static const WCHAR szDomain[] = {'d','o','m','a','i','n','='};
         static const WCHAR szPath[] = {'p','a','t','h','='};
         static const WCHAR szExpires[] = {'e','x','p','i','r','e','s','='};
+#ifdef __LIBERNT__
+        static const WCHAR szSecure[6 + 1] = L"secure";
+#else
         static const WCHAR szSecure[] = {'s','e','c','u','r','e'};
+#endif
         static const WCHAR szHttpOnly[] = {'h','t','t','p','o','n','l','y'};
         static const WCHAR szVersion[] = {'v','e','r','s','i','o','n','='};
         static const WCHAR max_ageW[] = {'m','a','x','-','a','g','e','='};
@@ -1410,9 +1585,19 @@ DWORD set_cookie(substr_t domain, substr_t path, substr_t name, substr_t data, D
                     }
                 }
             }
+#ifdef __LIBERNT__
+        }else if(data.len >= (len = ARRAY_SIZE(szSecure) - 1) && !wcsnicmp(data.str, szSecure, len)) {
+#else
         }else if(data.len >= (len = ARRAY_SIZE(szSecure)) && !wcsnicmp(data.str, szSecure, len)) {
+#endif
+#ifdef __LIBERNT__
+            if(is_attribute(substr(data.str, end_ptr - data.str), szSecure))
+                cookie_flags |= INTERNET_COOKIE_IS_SECURE;
+#endif
             substr_skip(&data, len);
+#ifndef __LIBERNT__
             FIXME("secure not handled\n");
+#endif
         }else if(data.len >= (len = ARRAY_SIZE(szHttpOnly)) && !wcsnicmp(data.str, szHttpOnly, len)) {
             substr_skip(&data, len);
 
@@ -1430,6 +1615,12 @@ DWORD set_cookie(substr_t domain, substr_t path, substr_t name, substr_t data, D
         }else if(data.len >= (len = ARRAY_SIZE(max_ageW)) && !wcsnicmp(data.str, max_ageW, len)) {
             /* Native doesn't support Max-Age attribute. */
             WARN("Max-Age ignored\n");
+#ifdef __LIBERNT__
+        }else if(is_attribute(substr(data.str, end_ptr - data.str), L"samesite=strict")) {
+            cookie_flags |= INTERNET_COOKIE_SAME_SITE_STRICT;
+        }else if(is_attribute(substr(data.str, end_ptr - data.str), L"samesite=lax")) {
+            cookie_flags |= INTERNET_COOKIE_SAME_SITE_LAX;
+#endif
         }else if(data.len) {
             FIXME("Unknown additional option %s\n", debugstr_wn(data.str, data.len));
         }
@@ -1437,6 +1628,26 @@ DWORD set_cookie(substr_t domain, substr_t path, substr_t name, substr_t data, D
         substr_skip(&data, end_ptr - data.str);
     }
 
+#ifdef __LIBERNT__
+    return commit_cookie(host, domain, path, name, value, expiry, expired, cookie_flags, flags);
+}
+
+static DWORD commit_cookie(substr_t host, substr_t domain, substr_t path, substr_t name, substr_t value,
+                           FILETIME expiry, BOOL expired, DWORD cookie_flags, DWORD flags)
+{
+    cookie_container_t *container;
+    cookie_t *thisCookie;
+    BOOL update_persistent = FALSE;
+    FILETIME create;
+    DWORD error;
+
+    if(is_site_rejected(host)) {
+        SetLastError(ERROR_HTTP_COOKIE_DECLINED);
+        return COOKIE_STATE_REJECT;
+    }
+    GetSystemTimeAsFileTime(&create);
+
+#endif
     EnterCriticalSection(&cookie_cs);
 
     load_persistent_cookie(domain, path);
@@ -1520,6 +1731,206 @@ DWORD set_cookie(substr_t domain, substr_t path, substr_t name, substr_t data, D
     return COOKIE_STATE_UNKNOWN;
 }
 
+#ifdef __LIBERNT__
+static BOOL is_cookie_text(const WCHAR *str, BOOL is_name)
+{
+    for (; *str; str++)
+        if (*str < ' ' || *str == 0x7f || *str == ';' || (is_name && *str == '='))
+            return FALSE;
+    return TRUE;
+}
+
+static WCHAR *copy_cookie_text(WCHAR **buffer, substr_t text)
+{
+    WCHAR *ret = *buffer;
+
+    memcpy(ret, text.str, text.len * sizeof(WCHAR));
+    ret[text.len] = 0;
+    *buffer += text.len + 1;
+    return ret;
+}
+
+static DWORD copy_cookies(const cookie_set_t *set, const WCHAR *name, INTERNET_COOKIE2 **ret, DWORD *count)
+{
+    INTERNET_COOKIE2 *cookies;
+    size_t size = 0, len;
+    WCHAR *buffer;
+    DWORD cnt = 0;
+    unsigned i;
+
+    for (i = 0; i < set->cnt; i++) {
+        const cookie_t *cookie = set->cookies[i];
+
+        if (name && wcsicmp(cookie->name, name))
+            continue;
+        len = wcslen(cookie->name) + wcslen(cookie->data) + wcslen(cookie->container->domain->domain)
+              + cookie->container->path.len + 4;
+        len = len * sizeof(WCHAR) + sizeof(*cookies);
+        if (len > (size_t)-1 - size)
+            return ERROR_NOT_ENOUGH_MEMORY;
+        size += len;
+        cnt++;
+    }
+    if (!cnt)
+        return ERROR_NO_MORE_ITEMS;
+    if (!(cookies = calloc(1, size)))
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    buffer = (WCHAR *)(cookies + cnt);
+    *ret = cookies;
+    *count = cnt;
+    for (i = 0; i < set->cnt; i++) {
+        const cookie_t *cookie = set->cookies[i];
+
+        if (name && wcsicmp(cookie->name, name))
+            continue;
+        cookies->pwszName = copy_cookie_text(&buffer, substrz(cookie->name));
+        cookies->pwszValue = copy_cookie_text(&buffer, substrz(cookie->data));
+        cookies->pwszDomain = copy_cookie_text(&buffer, substrz(cookie->container->domain->domain));
+        cookies->pwszPath = copy_cookie_text(&buffer, cookie->container->path);
+        cookies->dwFlags = cookie->flags;
+        if (!(cookie->flags & INTERNET_COOKIE_IS_SESSION)) {
+            cookies->ftExpires = cookie->expiry;
+            cookies->fExpiresSet = TRUE;
+        }
+        cookies++;
+    }
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *           InternetGetCookieEx2 (WININET.@)
+ */
+DWORD WINAPI InternetGetCookieEx2(const WCHAR *url, const WCHAR *name, DWORD flags,
+                                  INTERNET_COOKIE2 **cookies, DWORD *count)
+{
+    cookie_set_t cookie_set = {0};
+    substr_t host, path;
+    DWORD res;
+
+    TRACE("(%s, %s, %lx, %p, %p)\n", debugstr_w(url), debugstr_w(name), flags, cookies, count);
+
+    if (cookies)
+        *cookies = NULL;
+    if (count)
+        *count = 0;
+    if (!url || !cookies || !count)
+        return ERROR_INVALID_PARAMETER;
+    if (!cookie_parse_url(url, &host, &path))
+        return GetLastError() == ERROR_INTERNET_UNRECOGNIZED_SCHEME ? GetLastError() : ERROR_INVALID_PARAMETER;
+
+    EnterCriticalSection(&cookie_cs);
+    res = get_cookie(host, path, cookie_query_flags(url, flags), &cookie_set);
+    if (!res)
+        res = copy_cookies(&cookie_set, name, cookies, count);
+    free(cookie_set.cookies);
+    LeaveCriticalSection(&cookie_cs);
+    return res;
+}
+
+/***********************************************************************
+ *           InternetSetCookieEx2 (WININET.@)
+ */
+DWORD WINAPI InternetSetCookieEx2(const WCHAR *url, const INTERNET_COOKIE2 *cookie, const WCHAR *policy,
+                                  DWORD flags, DWORD *state)
+{
+    static const DWORD stored_flags = INTERNET_COOKIE_IS_SECURE | INTERNET_COOKIE_IS_RESTRICTED
+        | INTERNET_COOKIE_HTTPONLY | INTERNET_COOKIE_SAME_SITE_STRICT | INTERNET_COOKIE_SAME_SITE_LAX;
+    FILETIME expiry = {0}, now;
+    substr_t host, path, domain;
+    const WCHAR *name, *value;
+    BOOL expired = FALSE;
+    DWORD cookie_flags;
+
+    TRACE("(%s, %p, %s, %lx, %p)\n", debugstr_w(url), cookie, debugstr_w(policy), flags, state);
+
+    if (state)
+        *state = COOKIE_STATE_UNKNOWN;
+    if (!url || !cookie || !state)
+        return ERROR_INVALID_PARAMETER;
+
+    name = cookie->pwszName ? cookie->pwszName : L"";
+    value = cookie->pwszValue ? cookie->pwszValue : L"";
+    if ((!*name && !*value) || !is_cookie_text(name, TRUE) || !is_cookie_text(value, FALSE))
+        return ERROR_INVALID_PARAMETER;
+    if (!cookie_parse_url(url, &host, &path))
+        return GetLastError() == ERROR_INTERNET_UNRECOGNIZED_SCHEME ? GetLastError() : ERROR_INVALID_PARAMETER;
+    if (flags & INTERNET_COOKIE_PROMPT_REQUIRED) {
+        FIXME("no cookie prompt\n");
+        return ERROR_NOT_SUPPORTED;
+    }
+
+    cookie_flags = cookie->dwFlags & stored_flags;
+    if ((cookie_flags & INTERNET_COOKIE_HTTPONLY) && !(flags & INTERNET_COOKIE_NON_SCRIPT)) {
+        *state = COOKIE_STATE_REJECT;
+        return ERROR_INVALID_OPERATION;
+    }
+
+    domain = substrz(cookie->pwszDomain ? cookie->pwszDomain : L"");
+    if (domain.len && *domain.str == '.')
+        substr_skip(&domain, 1);
+    if (flags & INTERNET_COOKIE_APPLY_HOST_ONLY) {
+        cookie_flags |= INTERNET_COOKIE_HOST_ONLY_APPLIED;
+        if (!domain.len)
+            cookie_flags |= INTERNET_COOKIE_HOST_ONLY;
+    }
+    if (!domain.len)
+        domain = host;
+    else if ((domain.len != host.len || wcsnicmp(domain.str, host.str, host.len))
+             && !is_domain_legal_for_cookie(domain, host))
+        return ERROR_INVALID_PARAMETER;
+
+    if (cookie->pwszPath && *cookie->pwszPath == '/')
+        path = substrz(cookie->pwszPath);
+
+    if (cookie->fExpiresSet) {
+        GetSystemTimeAsFileTime(&now);
+        expiry = cookie->ftExpires;
+        expired = CompareFileTime(&now, &expiry) > 0;
+    }
+
+    SetLastError(ERROR_SUCCESS);
+    *state = commit_cookie(host, domain, path, substrz(name), substrz(value), expiry, expired, cookie_flags,
+                           flags & INTERNET_COOKIE_NON_SCRIPT ? INTERNET_COOKIE_HTTPONLY : 0);
+    if (*state != COOKIE_STATE_UNKNOWN && *state != COOKIE_STATE_REJECT)
+        return ERROR_SUCCESS;
+    return GetLastError();
+}
+
+/***********************************************************************
+ *           InternetFreeCookies (WININET.@)
+ */
+void WINAPI InternetFreeCookies(INTERNET_COOKIE2 *cookies, DWORD count)
+{
+    TRACE("(%p, %lu)\n", cookies, count);
+
+    free(cookies);
+}
+
+/***********************************************************************
+ *           IsDomainLegalCookieDomainA (WININET.116)
+ */
+BOOL WINAPI IsDomainLegalCookieDomainA(const char *domain, const char *full_domain)
+{
+    WCHAR *domainW = NULL, *full_domainW = NULL;
+    DWORD error;
+    BOOL ret = FALSE;
+
+    if (!domain || !full_domain) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if ((domainW = strdupAtoW(domain)) && (full_domainW = strdupAtoW(full_domain)))
+        ret = IsDomainLegalCookieDomainW(domainW, full_domainW);
+    error = GetLastError();
+    free(domainW);
+    free(full_domainW);
+    SetLastError(error);
+    return ret;
+}
+
+#endif
 /***********************************************************************
  *           InternetSetCookieExW (WININET.@)
  *
@@ -1537,8 +1948,13 @@ DWORD WINAPI InternetSetCookieExW(LPCWSTR lpszUrl, LPCWSTR lpszCookieName,
     TRACE("(%s, %s, %s, %lx, %Ix)\n", debugstr_w(lpszUrl), debugstr_w(lpszCookieName),
           debugstr_w(lpCookieData), flags, reserved);
 
+#ifdef __LIBERNT__
+    if (flags & INTERNET_COOKIE_NON_SCRIPT)
+        flags |= INTERNET_COOKIE_HTTPONLY;
+#else
     if (flags & ~INTERNET_COOKIE_HTTPONLY)
         FIXME("flags %lx not supported\n", flags);
+#endif
 
     if (!lpszUrl || !lpCookieData)
     {
@@ -1669,6 +2085,183 @@ done:
     return r;
 }
 
+#ifdef __LIBERNT__
+/***********************************************************************
+ *           InternetClearAllPerSiteCookieDecisions (WININET.@)
+ */
+BOOL WINAPI InternetClearAllPerSiteCookieDecisions( VOID )
+{
+    DWORD res = SHDeleteKeyW(HKEY_CURRENT_USER, site_decisions_key);
+
+    if (res && res != ERROR_FILE_NOT_FOUND && res != ERROR_PATH_NOT_FOUND) {
+        SetLastError(res);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *           InternetEnumPerSiteCookieDecisionW (WININET.@)
+ */
+BOOL WINAPI InternetEnumPerSiteCookieDecisionW( LPWSTR pszSiteName, ULONG *pcSiteNameSize,
+                                                ULONG *pdwDecision, ULONG dwIndex )
+{
+    WCHAR domain[256];
+    DWORD index, len, res;
+    ULONG decision;
+    HKEY key;
+
+    TRACE("(%p, %p, %p, %lu)\n", pszSiteName, pcSiteNameSize, pdwDecision, dwIndex);
+
+    if (!pszSiteName || !pcSiteNameSize || !pdwDecision) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    res = RegOpenKeyExW(HKEY_CURRENT_USER, site_decisions_key, 0, KEY_READ, &key);
+    if (res) {
+        SetLastError(res == ERROR_FILE_NOT_FOUND ? ERROR_NO_MORE_ITEMS : res);
+        return FALSE;
+    }
+
+    for (index = 0;; index++) {
+        len = ARRAY_SIZE(domain);
+        if ((res = RegEnumKeyExW(key, index, domain, &len, NULL, NULL, NULL, NULL)))
+            break;
+        if (!read_site_decision(key, domain, &decision) && !dwIndex--)
+            break;
+    }
+    RegCloseKey(key);
+
+    if (!res && *pcSiteNameSize <= len) {
+        *pcSiteNameSize = len + 1;
+        res = ERROR_INSUFFICIENT_BUFFER;
+    }
+    if (res) {
+        SetLastError(res);
+        return FALSE;
+    }
+
+    memcpy(pszSiteName, domain, (len + 1) * sizeof(WCHAR));
+    *pcSiteNameSize = len;
+    *pdwDecision = decision;
+    return TRUE;
+}
+
+/***********************************************************************
+ *           InternetEnumPerSiteCookieDecisionA (WININET.@)
+ */
+BOOL WINAPI InternetEnumPerSiteCookieDecisionA( LPSTR pszSiteName, ULONG *pcSiteNameSize,
+                                                ULONG *pdwDecision, ULONG dwIndex )
+{
+    WCHAR domain[256];
+    ULONG size = ARRAY_SIZE(domain), decision;
+    int len;
+
+    if (!pszSiteName || !pcSiteNameSize || !pdwDecision) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!InternetEnumPerSiteCookieDecisionW(domain, &size, &decision, dwIndex))
+        return FALSE;
+    if (!(len = WideCharToMultiByte(CP_ACP, 0, domain, -1, NULL, 0, NULL, NULL)))
+        return FALSE;
+    if (*pcSiteNameSize < len) {
+        *pcSiteNameSize = len;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+
+    WideCharToMultiByte(CP_ACP, 0, domain, -1, pszSiteName, len, NULL, NULL);
+    *pcSiteNameSize = len - 1;
+    *pdwDecision = decision;
+    return TRUE;
+}
+
+/***********************************************************************
+ *           InternetGetPerSiteCookieDecisionW (WININET.@)
+ */
+BOOL WINAPI InternetGetPerSiteCookieDecisionW( LPCWSTR pwchHostName, ULONG *pResult )
+{
+    DWORD res = ERROR_INVALID_PARAMETER;
+
+    TRACE("(%s, %p)\n", debugstr_w(pwchHostName), pResult);
+
+    if (pwchHostName && pResult)
+        res = get_site_decision(substrz(pwchHostName), pResult);
+    if (res)
+        SetLastError(res);
+    return !res;
+}
+
+/***********************************************************************
+ *           InternetGetPerSiteCookieDecisionA (WININET.@)
+ */
+BOOL WINAPI InternetGetPerSiteCookieDecisionA( LPCSTR pwchHostName, ULONG *pResult )
+{
+    WCHAR *host = NULL;
+    DWORD error;
+    BOOL ret;
+
+    if (pwchHostName && !(host = strdupAtoW(pwchHostName)))
+        return FALSE;
+    ret = InternetGetPerSiteCookieDecisionW(host, pResult);
+    error = GetLastError();
+    free(host);
+    SetLastError(error);
+    return ret;
+}
+
+/***********************************************************************
+ *           InternetSetPerSiteCookieDecisionW (WININET.@)
+ */
+BOOL WINAPI InternetSetPerSiteCookieDecisionW( LPCWSTR pchHostName, DWORD dwDecision )
+{
+    WCHAR domain[256];
+    HKEY key, site;
+    DWORD res;
+
+    TRACE("(%s, %lu)\n", debugstr_w(pchHostName), dwDecision);
+
+    if (!pchHostName || !is_cookie_decision(dwDecision)
+            || !get_minimal_domain(substrz(pchHostName), domain, ARRAY_SIZE(domain))) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    res = RegCreateKeyExW(HKEY_CURRENT_USER, site_decisions_key, 0, NULL, 0, KEY_CREATE_SUB_KEY, NULL, &key, NULL);
+    if (!res) {
+        res = RegCreateKeyExW(key, domain, 0, NULL, 0, KEY_SET_VALUE, NULL, &site, NULL);
+        RegCloseKey(key);
+    }
+    if (!res) {
+        res = RegSetValueExW(site, NULL, 0, REG_DWORD, (const BYTE *)&dwDecision, sizeof(dwDecision));
+        RegCloseKey(site);
+    }
+    if (res)
+        SetLastError(res);
+    return !res;
+}
+
+/***********************************************************************
+ *           InternetSetPerSiteCookieDecisionA (WININET.@)
+ */
+BOOL WINAPI InternetSetPerSiteCookieDecisionA( LPCSTR pchHostName, DWORD dwDecision )
+{
+    WCHAR *host = NULL;
+    DWORD error;
+    BOOL ret;
+
+    if (pchHostName && !(host = strdupAtoW(pchHostName)))
+        return FALSE;
+    ret = InternetSetPerSiteCookieDecisionW(host, dwDecision);
+    error = GetLastError();
+    free(host);
+    SetLastError(error);
+    return ret;
+}
+#else
 /***********************************************************************
  *           InternetClearAllPerSiteCookieDecisions (WININET.@)
  *
@@ -1751,6 +2344,7 @@ BOOL WINAPI InternetSetPerSiteCookieDecisionW( LPCWSTR pchHostName, DWORD dwDeci
     FIXME("(%s, 0x%08lx) stub\n", debugstr_w(pchHostName), dwDecision);
     return FALSE;
 }
+#endif
 
 void free_cookie(void)
 {

@@ -14,6 +14,7 @@ extern void func_StatusCodeSize(void);
 extern void func_UrlCacheSyncTime(void);
 extern void func_WriteUnconnected(void);
 extern void func_WinsockUnload(void);
+extern void func_CookieStore(void);
 const struct test winetest_testlist[] =
 {
     { "HeadCache", func_HeadCache },
@@ -28,5 +29,6 @@ const struct test winetest_testlist[] =
     { "UrlCacheSyncTime", func_UrlCacheSyncTime },
     { "WriteUnconnected", func_WriteUnconnected },
     { "WinsockUnload", func_WinsockUnload },
+    { "CookieStore", func_CookieStore },
     { 0, 0 }
 };

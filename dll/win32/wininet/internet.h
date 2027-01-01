@@ -515,7 +515,11 @@ DWORD HTTP_Connect(appinfo_t*,LPCWSTR,
 server_addr_t *GetAddress(const WCHAR*,INTERNET_PORT);
 int create_connect_socket(server_addr_t*,int,DWORD,object_header_t*,DWORD_PTR);
 
+#ifdef __LIBERNT__
+DWORD get_cookie_header(const WCHAR*,const WCHAR*,BOOL,WCHAR**);
+#else
 DWORD get_cookie_header(const WCHAR*,const WCHAR*,WCHAR**);
+#endif
 DWORD set_cookie(substr_t,substr_t,substr_t,substr_t,DWORD);
 
 void INTERNET_SetLastError(DWORD dwError);
