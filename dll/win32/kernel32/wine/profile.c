@@ -688,6 +688,9 @@ static BOOL PROFILE_FlushFile(void)
 {
     HANDLE hFile = NULL;
     FILETIME LastWriteTime;
+#ifdef __LIBERNT__
+    DWORD Attributes;
+#endif
 
     if(!CurProfile)
     {
@@ -697,8 +700,18 @@ static BOOL PROFILE_FlushFile(void)
 
     if (!CurProfile->changed) return TRUE;
 
+#ifdef __LIBERNT__
+    /* A hidden or system file, such as desktop.ini, is only replaced under the attributes it has */
+    Attributes = GetFileAttributesW(CurProfile->filename);
+    if (Attributes == INVALID_FILE_ATTRIBUTES)
+        Attributes = 0;
+    Attributes &= FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    hFile = CreateFileW(CurProfile->filename, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        NULL, CREATE_ALWAYS, Attributes ? Attributes : FILE_ATTRIBUTE_NORMAL, NULL);
+#else
     hFile = CreateFileW(CurProfile->filename, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                         NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+#endif
 
     if (hFile == INVALID_HANDLE_VALUE)
     {
