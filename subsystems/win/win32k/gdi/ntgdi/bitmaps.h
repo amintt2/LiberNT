@@ -35,6 +35,16 @@ GreCreateBitmapEx(
     _In_opt_ PVOID pvBits,
     _In_ FLONG flags);
 
+PSURFACE
+NTAPI
+IntCreateAdjustedSource(
+    _In_ struct _DC *pdcDst,
+    _In_ PSURFACE psurfSrc,
+    _In_ PPALETTE ppalSrc,
+    _In_ COLORREF crSrcBackColor,
+    _Inout_opt_ PRECTL prclSrc,
+    _Inout_ struct _EXLATEOBJ *pexlo);
+
 HBITMAP
 NTAPI
 GreCreateDIBitmapInternal(

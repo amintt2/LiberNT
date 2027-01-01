@@ -34,6 +34,7 @@ list(APPEND SOURCE
     objects/font.c
     objects/gdiobj.c
     objects/icm.c
+    objects/icmprof.c
     objects/linedda.c
     objects/metafile.c
     objects/painting.c

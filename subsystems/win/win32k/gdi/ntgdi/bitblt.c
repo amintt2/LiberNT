@@ -7,6 +7,7 @@
  */
 
 #include <win32k.h>
+#include "gdi/dib/coloradj.h"
 DBG_DEFAULT_CHANNEL(GdiBlt);
 
 #define IntRop3UsesSource(Rop) (((((Rop) << 2) ^ (Rop)) & 0xCC0000) != 0)
@@ -340,6 +341,74 @@ IntIsMirroredDC(
     Mirrored = (pdc->pdcattr->dwLayout & LAYOUT_RTL) != 0;
     DC_UnlockDc(pdc);
     return Mirrored;
+}
+
+/* Replaces the source of a halftone stretch, its rectangle and its translation by an adjusted copy.
+   Without a rectangle the whole surface is copied. */
+PSURFACE
+NTAPI
+IntCreateAdjustedSource(
+    _In_ PDC pdcDst,
+    _In_ PSURFACE psurfSrc,
+    _In_ PPALETTE ppalSrc,
+    _In_ COLORREF crSrcBackColor,
+    _Inout_opt_ PRECTL prclSrc,
+    _Inout_ PEXLATEOBJ pexlo)
+{
+    PPALETTE ppalDst = pdcDst->dclevel.pSurface->ppal, ppalDstDc = pexlo->ppalDstDc;
+    COLORREF crBack = PALETTE_crResolveColor(pdcDst->dclevel.ppal, &gpalBGR, pdcDst->pdcattr->crBackgroundClr);
+    COLORREF crFore = PALETTE_crResolveColor(pdcDst->dclevel.ppal, &gpalBGR, pdcDst->pdcattr->crForegroundClr);
+    RECTL rclSrc = { 0, 0, psurfSrc->SurfObj.sizlBitmap.cx, psurfSrc->SurfObj.sizlBitmap.cy }, rclCopy;
+    COLOR_ADJUSTER Adjuster;
+    EXLATEOBJ exloCopy;
+    PSURFACE psurf;
+    ULONG ulBack;
+    BOOL bCopied;
+    LONG y;
+
+    if (prclSrc)
+    {
+        rclSrc = *prclSrc;
+        RECTL_vMakeWellOrdered(&rclSrc);
+    }
+    ASSERT(rclSrc.left < rclSrc.right);
+    ASSERT(rclSrc.top < rclSrc.bottom);
+    RECTL_vSetRect(&rclCopy, 0, 0, rclSrc.right - rclSrc.left, rclSrc.bottom - rclSrc.top);
+
+    psurf = SURFACE_AllocSurface(STYPE_BITMAP, rclCopy.right, rclCopy.bottom, BMF_32BPP, BMF_TOPDOWN, 0, 0, NULL);
+    if (psurf == NULL)
+        return NULL;
+    SURFACE_vSetPalette(psurf, &gpalBGR);
+
+    /* White pixels of a monochrome source get the background color of the destination */
+    if (ppalSrc->flFlags & PAL_MONOCHROME)
+        crSrcBackColor = crBack;
+
+    EXLATEOBJ_vInitialize(&exloCopy, ppalSrc, &gpalBGR, crSrcBackColor, crBack, crFore);
+    bCopied = IntEngBitBlt(&psurf->SurfObj, &psurfSrc->SurfObj, NULL, NULL, &exloCopy.xlo, &rclCopy, (PPOINTL)&rclSrc,
+                           NULL, NULL, NULL, ROP4_FROM_INDEX(R3_OPINDEX_SRCCOPY));
+    EXLATEOBJ_vCleanup(&exloCopy);
+    if (!bCopied)
+    {
+        GDIOBJ_vDeleteObject(&psurf->BaseObject);
+        return NULL;
+    }
+
+    DIB_InitColorAdjuster(&Adjuster, &pdcDst->dclevel.ca);
+    for (y = 0; y < rclCopy.bottom; y++)
+        DIB_AdjustColors(&Adjuster, (PULONG)((PBYTE)psurf->SurfObj.pvScan0 + (LONG_PTR)y * psurf->SurfObj.lDelta), rclCopy.right);
+
+    /* The color that becomes white in a monochrome destination changes with the pixels */
+    ulBack = RGB(GetBValue(crSrcBackColor), GetGValue(crSrcBackColor), GetRValue(crSrcBackColor));
+    DIB_AdjustColors(&Adjuster, &ulBack, 1);
+
+    EXLATEOBJ_vCleanup(pexlo);
+    EXLATEOBJ_vInitialize(pexlo, &gpalBGR, ppalDst, RGB(GetBValue(ulBack), GetGValue(ulBack), GetRValue(ulBack)), crBack, crFore);
+    pexlo->ppalDstDc = ppalDstDc;
+
+    if (prclSrc)
+        RECTL_vOffsetRect(prclSrc, -rclSrc.left, -rclSrc.top);
+    return psurf;
 }
 
 static
@@ -1717,6 +1786,7 @@ GreStretchBltMask(
     PDC_ATTR pdcattr;
     SURFACE *BitmapDest, *BitmapSrc = NULL;
     SURFACE *BitmapMask = NULL;
+    PSURFACE psurfAdjusted = NULL;
     RECTL DestRect;
     RECTL SourceRect;
     POINTL MaskPoint;
@@ -2004,8 +2074,26 @@ GreStretchBltMask(
                               &BrushOrigin,
                               rop4);
     }
+    else if (UsesSource && !UsesMask && Kind == GdiCopyStretch && pdcattr->jStretchBltMode == HALFTONE &&
+             DIB_IsColorAdjusted(&DCDest->dclevel.ca) &&
+             !(psurfAdjusted = IntCreateAdjustedSource(DCDest,
+                                                       BitmapSrc,
+                                                       BitmapSrc->ppal,
+                                                       PALETTE_crResolveColor(DCSrc->dclevel.ppal,
+                                                                              BitmapSrc->ppal,
+                                                                              dwBackColor == CLR_INVALID ?
+                                                                              DCSrc->pdcattr->crBackgroundClr : dwBackColor),
+                                                       &SourceRect,
+                                                       &exlo)))
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        Status = FALSE;
+    }
     else
     {
+        if (psurfAdjusted)
+            BitmapSrc = psurfAdjusted;
+
         /* Note: StretchBlt does not apply the AND/OR stretch modes the way
            StretchDIBits does (32bpp shrinks point-sample on Windows), so
            the plain COLORONCOLOR path is used here */
@@ -2014,7 +2102,7 @@ GreStretchBltMask(
                               BitmapMask ? &BitmapMask->SurfObj : NULL,
                               (CLIPOBJ *)&DCDest->co,
                               XlateObj,
-                              &DCDest->dclevel.ca,
+                              psurfAdjusted ? NULL : &DCDest->dclevel.ca,
                               &DestRect,
                               &SourceRect,
                               BitmapMask ? &MaskPoint : NULL,
@@ -2024,6 +2112,8 @@ GreStretchBltMask(
                               rop4,
                               FALSE);
     }
+    if (psurfAdjusted)
+        GDIOBJ_vDeleteObject(&psurfAdjusted->BaseObject);
     if (UsesSource)
     {
         EXLATEOBJ_vCleanup(&exlo);

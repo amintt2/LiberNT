@@ -2490,6 +2490,16 @@ BOOL EMFDC_SetICMMode( WINEDC *dc_attr, DWORD mode )
     return emfdc_record( dc_attr->emf, &emr.emr );
 }
 
+BOOL EMFDC_SetColorAdjustment( WINEDC *dc_attr, const COLORADJUSTMENT *ca )
+{
+    EMRSETCOLORADJUSTMENT emr;
+
+    emr.emr.iType = EMR_SETCOLORADJUSTMENT;
+    emr.emr.nSize = sizeof(emr);
+    emr.ColorAdjustment = *ca;
+    return emfdc_record( dc_attr->emf, &emr.emr );
+}
+
 #endif
 BOOL EMFDC_SetViewportExtEx( WINEDC *dc_attr, INT cx, INT cy )
 {

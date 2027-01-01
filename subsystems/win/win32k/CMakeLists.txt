@@ -51,6 +51,7 @@ add_custom_command(
 
 list(APPEND SOURCE
     gdi/dib/alphablend.c
+    gdi/dib/coloradj.c
     gdi/dib/dib1bpp.c
     gdi/dib/dib4bpp.c
     gdi/dib/dib8bpp.c
