@@ -192,11 +192,8 @@ static void test_recent(void)
         { FALSE, OFN_ENABLEHOOK, IDOK, TRUE },
         { FALSE, OFN_ENABLEHOOK | OFN_DONTADDTORECENT, IDOK, FALSE },
     };
-    static const WCHAR advanced[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
-    DWORD track = 1, saved = 0, size = sizeof(saved);
-    LONG had = RegGetValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs", RRF_RT_REG_DWORD, NULL, &saved, &size);
     WCHAR recent[MAX_PATH], paths[2][MAX_PATH], token[FIXTURE_TOKEN];
-    FIXTURE_RECENT storage = {0};
+    FIXTURE_USER user = {0};
     UINT i;
 
     if (!FixtureFolder(NULL, L"FileNameDialog", &recent))
@@ -206,14 +203,14 @@ static void test_recent(void)
     }
     if (!FixtureToken(&token) || FAILED(StringCchPrintfW(paths[0], MAX_PATH, L"%s\\open%s.txt", g_dir, token)) ||
         FAILED(StringCchPrintfW(paths[1], MAX_PATH, L"%s\\save%s.txt", g_dir, token)) ||
-        !FixtureFile(paths[0], NULL, 0, 0) || !FixtureRecentBegin(&storage, recent))
+        !FixtureFile(paths[0], NULL, 0, 0) || !FixtureUserBegin(&user, recent))
     {
         ok(FALSE, "The files of the test could not be made: %lu\n", GetLastError());
-        FixtureRecentEnd(&storage);
+        ok(FixtureUserEnd(&user), "The settings of the test are left\n");
+        DeleteFileW(paths[0]);
         FixtureRemoveFolder(recent);
         return;
     }
-    RegSetKeyValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs", REG_DWORD, &track, sizeof(track));
     for (i = 0; i < ARRAYSIZE(tests); i++)
     {
         WCHAR file[MAX_PATH], title[MAX_PATH];
@@ -229,11 +226,7 @@ static void test_recent(void)
         ok(FixtureIsRecent(recent, path) == tests[i].recent, "Dialog %u %s the file\n", i,
            tests[i].recent ? "did not record" : "recorded");
     }
-    if (had == ERROR_SUCCESS)
-        RegSetKeyValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs", REG_DWORD, &saved, sizeof(saved));
-    else
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, advanced, L"Start_TrackDocs");
-    FixtureRecentEnd(&storage);
+    ok(FixtureUserEnd(&user), "The settings of the test are left\n");
     DeleteFileW(paths[0]);
     FixtureRemoveFolder(recent);
 }
