@@ -641,7 +641,16 @@ static const struct container_ops avi_ops =
     100,
 };
 
+static BOOL has_major_type(IMFMediaType *type, const GUID *major)
+{
+    GUID guid;
+
+    return !type || (SUCCEEDED(IMFMediaType_GetMajorType(type, &guid)) && IsEqualGUID(&guid, major));
+}
+
 HRESULT avi_sink_create(IMFByteStream *bytestream, IMFMediaType *video_type, IMFMediaType *audio_type, IMFMediaSink **out)
 {
+    if (!has_major_type(video_type, &MFMediaType_Video) || !has_major_type(audio_type, &MFMediaType_Audio))
+        return MF_E_INVALIDMEDIATYPE;
     return file_sink_create(&avi_ops, bytestream, video_type, audio_type, out);
 }
