@@ -47,6 +47,7 @@ UserShellFolders[] =
     {L"Local Settings", L"AppData\\Local", TRUE, TRUE, TRUE},
     {L"Local AppData", L"AppData\\Local", TRUE, TRUE, TRUE},
     {L"Temp", L"AppData\\Local\\Temp", FALSE, FALSE, FALSE},
+    {L"WindowsApps", L"AppData\\Local\\Microsoft\\WindowsApps", FALSE, FALSE, FALSE},
     {L"Cache", L"AppData\\Local\\Microsoft\\Windows\\INetCache", FALSE, TRUE, TRUE},
     {L"History", L"AppData\\Local\\Microsoft\\Windows\\History", FALSE, TRUE, TRUE},
     {L"Cookies", L"AppData\\Local\\Microsoft\\Windows\\INetCookies", FALSE, TRUE, TRUE},
