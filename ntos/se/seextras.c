@@ -11,6 +11,7 @@
 #include <debug.h>
 
 #define SEP_IMAGE_CALLBACK_TAG 'cIeS'
+#define SEP_CVE_EVENT_LEVEL 3
 
 typedef struct _SEP_IMAGE_CALLBACK
 {
@@ -74,22 +75,45 @@ SeAccessCheckFromState(
     _Out_ PACCESS_MASK GrantedAccess,
     _Out_ PNTSTATUS AccessStatus)
 {
-    UNREFERENCED_PARAMETER(SecurityDescriptor);
-    UNREFERENCED_PARAMETER(PrimaryTokenInformation);
-    UNREFERENCED_PARAMETER(ClientTokenInformation);
-    UNREFERENCED_PARAMETER(DesiredAccess);
-    UNREFERENCED_PARAMETER(PreviouslyGrantedAccess);
-    UNREFERENCED_PARAMETER(GenericMapping);
-    UNREFERENCED_PARAMETER(AccessMode);
+    SECURITY_SUBJECT_CONTEXT Subject;
+    PTOKEN PrimaryToken = NULL, ClientToken = NULL;
+    BOOLEAN Allowed = FALSE;
+    NTSTATUS Status;
 
     PAGED_CODE();
 
     if (Privileges != NULL)
         *Privileges = NULL;
     *GrantedAccess = 0;
-    /* FIXME: no token can be built from captured access information yet, see SeTokenFromAccessInformation */
-    *AccessStatus = STATUS_NOT_SUPPORTED;
-    return FALSE;
+    if (SecurityDescriptor == NULL || PrimaryTokenInformation == NULL || GenericMapping == NULL)
+    {
+        *AccessStatus = STATUS_INVALID_PARAMETER;
+        return FALSE;
+    }
+
+    Status = SepTokenFromAccessInformation(PrimaryTokenInformation, &PrimaryToken);
+    if (NT_SUCCESS(Status) && ClientTokenInformation != NULL)
+        Status = SepTokenFromAccessInformation(ClientTokenInformation, &ClientToken);
+    if (NT_SUCCESS(Status))
+    {
+        RtlZeroMemory(&Subject, sizeof(Subject));
+        Subject.PrimaryToken = PrimaryToken;
+        Subject.ClientToken = ClientToken;
+        if (ClientTokenInformation != NULL)
+            Subject.ImpersonationLevel = ClientTokenInformation->ImpersonationLevel;
+        Allowed = SeAccessCheck(SecurityDescriptor, &Subject, TRUE, DesiredAccess, PreviouslyGrantedAccess,
+                                Privileges, GenericMapping, AccessMode, GrantedAccess, AccessStatus);
+    }
+    else
+    {
+        *AccessStatus = Status;
+    }
+
+    if (ClientToken != NULL)
+        ObDereferenceObject(ClientToken);
+    if (PrimaryToken != NULL)
+        ObDereferenceObject(PrimaryToken);
+    return Allowed;
 }
 
 NTSTATUS
@@ -460,12 +484,33 @@ SeEtwWriteKMCveEvent(
     _In_ PCUNICODE_STRING CveId,
     _In_opt_ PCUNICODE_STRING AdditionalDetails)
 {
-    UNREFERENCED_PARAMETER(AdditionalDetails);
+    static const GUID AuditCveProvider =
+        { 0x85a62a0d, 0x7e17, 0x485f, { 0x9d, 0x4f, 0x74, 0x9a, 0x28, 0x71, 0x93, 0xa6 } };
+    static const EVENT_DESCRIPTOR CveEvent = { 1, 0, 0, SEP_CVE_EVENT_LEVEL, 0, 0, 0 };
+    static const WCHAR Terminator = UNICODE_NULL;
+    EVENT_DATA_DESCRIPTOR Data[4];
+    REGHANDLE Provider;
+    ULONG Count = 0;
+    NTSTATUS Status;
 
     if (CveId == NULL || CveId->Buffer == NULL || CveId->Length == 0)
         return STATUS_INVALID_PARAMETER;
-    /* TODO: the event is not written to the audit trace provider */
-    return STATUS_SUCCESS;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_INVALID_DEVICE_STATE;
+
+    Status = EtwRegister(&AuditCveProvider, NULL, NULL, &Provider);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    EventDataDescCreate(&Data[Count++], CveId->Buffer, CveId->Length);
+    EventDataDescCreate(&Data[Count++], &Terminator, sizeof(Terminator));
+    if (AdditionalDetails != NULL && AdditionalDetails->Buffer != NULL && AdditionalDetails->Length != 0)
+        EventDataDescCreate(&Data[Count++], AdditionalDetails->Buffer, AdditionalDetails->Length);
+    EventDataDescCreate(&Data[Count++], &Terminator, sizeof(Terminator));
+    ASSERT(Count <= RTL_NUMBER_OF(Data));
+    /* TODO: the channel and the keywords of this event are not published */
+    Status = EtwWrite(Provider, &CveEvent, NULL, Count, Data);
+    EtwUnregister(Provider);
+    return Status;
 }
 
 NTSTATUS

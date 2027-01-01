@@ -848,6 +848,7 @@ list(APPEND KMTEST_SOURCE
     kernel32/PipeClientComputerName_user.c
     kernel32/SecureMemoryCache_user.c
     ntos_se/NtFilterToken.c
+    ntos_se/SeAccessStatePackage_user.c
     ntos_se/SeLowBoxToken.c
     ntos_se/SeLinkedPair_user.c
     ntos_se/SeTokenLayout_user.c

@@ -812,6 +812,16 @@ SepQueryLinkedToken(
     _In_ KPROCESSOR_MODE PreviousMode,
     _Out_ PHANDLE LinkedToken);
 
+/* What TOKEN_ACCESS_INFORMATION.SecurityAttributes points at; the header keeps it opaque */
+typedef struct _SEP_ACCESS_ATTRIBUTES
+{
+    ULONG Signature;
+    ULONG Length;
+    ULONG64 Answer[ANYSIZE_ARRAY];
+} SEP_ACCESS_ATTRIBUTES, *PSEP_ACCESS_ATTRIBUTES;
+
+#define SEP_ACCESS_ATTRIBUTES_SIGNATURE 'tAeS'
+
 NTSTATUS
 SepReadSecurityAttributesAnswer(
     _In_ PVOID Answer,
@@ -894,6 +904,11 @@ SepInitializeTokenImplementation(VOID);
 NTSTATUS
 SepMarkLessPrivilegedAppContainer(
     _Inout_ PTOKEN Token);
+
+NTSTATUS
+SepTokenFromAccessInformation(
+    _In_ PTOKEN_ACCESS_INFORMATION Information,
+    _Out_ PTOKEN *NewToken);
 
 VOID
 SepNoteTokenPrivilegeFlags(
