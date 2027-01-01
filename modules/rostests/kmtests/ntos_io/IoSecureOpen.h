@@ -8,3 +8,4 @@
 #pragma once
 
 #define IOCTL_SECURE_OPEN_TEAR_DOWN 1
+#define IOCTL_SECURE_OPEN_DEFAULTS  2

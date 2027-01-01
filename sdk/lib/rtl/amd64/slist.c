@@ -28,7 +28,6 @@ RtlInitializeSListHead(
 
     SListHead->Alignment = 0;
     SListHead->Region = 0;
-    SListHead->Header16.HeaderType = 1;
 }
 
 PSLIST_ENTRY
