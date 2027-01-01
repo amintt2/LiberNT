@@ -408,8 +408,11 @@ static BOOL wait_for_writers(HANDLE ready)
     return TRUE;
 }
 
-/* No change of one process is lost while another one changes the list */
-static void test_concurrent_writers(void)
+/*
+ * No change of one process is lost while another one changes the list. Call only while 127.0.0.9 is the whole list: the
+ * test deletes its own addresses at the end, and 127.0.0.9 stands for a setting that was there before.
+ */
+static void test_concurrent_writers(BOOL can_start)
 {
     HANDLE start[2], ready[2], shared;
     PROCESS_INFORMATION process[WRITERS];
@@ -419,6 +422,9 @@ static void test_concurrent_writers(void)
     BOOL running;
 
     before = count_listed();
+    ok(before == 1, "got %lu addresses\n", before);
+    if (before != 1)
+        return;
     sprintf(name, "libernt-http-%lx-%lx", GetCurrentProcessId(), GetTickCount());
     for (i = 0; i < 2; i++)
     {
@@ -435,17 +441,18 @@ static void test_concurrent_writers(void)
     winetest_get_mainargs(&argv);
     for (writer = 0; writer < WRITERS; writer++)
     {
-        sprintf(command, "\"%s\" ServiceConfig writer %lu %s", argv[0], writer, name);
+        /* A writer that cannot be started takes the way of an early failure */
+        sprintf(command, "\"%s%s\" ServiceConfig writer %lu %s", argv[0], can_start ? "" : ".missing", writer, name);
         if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process[writer]))
         {
-            ok(FALSE, "the writer was not started, error %lu\n", GetLastError());
+            ok(!can_start, "the writer was not started, error %lu\n", GetLastError());
             break;
         }
         started++;
     }
 
     running = started == WRITERS && wait_for_writers(ready[0]);
-    ok(running, "the writers are not ready\n");
+    ok(running == can_start, "the writers are %sready\n", running ? "" : "not ");
     for (round = 0; running && round < ROUNDS; round++)
     {
         for (step = 0; running && step < 2; step++)
@@ -485,6 +492,7 @@ static void test_concurrent_writers(void)
             change_address(own_address(writer, i), FALSE);
     }
     change_address(SHARED_ADDRESS, FALSE);
+    ok(is_listed(htonl(0x7f000009)) && count_listed() == 1, "the address from before is gone or not alone\n");
     CloseHandle(shared);
     for (i = 0; i < 2; i++)
     {
@@ -530,9 +538,13 @@ static void test_listen_list(void)
     ok(is_listed(address.sin_addr.s_addr), "the address is not listed\n");
     ret = HttpSetServiceConfiguration(NULL, HttpServiceConfigIPListenList, &param, sizeof(param), NULL);
     ok(ret == ERROR_ALREADY_EXISTS, "got %lu\n", ret);
-    test_concurrent_writers();
+    /* These tests add and delete other addresses, which must not belong to anybody */
     if (empty)
+    {
+        test_concurrent_writers(FALSE);
+        test_concurrent_writers(TRUE);
         test_limited_listener();
+    }
     else
         skip("other addresses are listed\n");
     ret = HttpDeleteServiceConfiguration(NULL, HttpServiceConfigIPListenList, &param, sizeof(param), NULL);
