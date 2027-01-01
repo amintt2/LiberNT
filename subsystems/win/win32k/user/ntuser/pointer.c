@@ -1103,53 +1103,40 @@ PointerSinkAtMouse(
     return Sink;
 }
 
-/* Whether a mouse move at Pt would reach the program ppi, and no other one */
-BOOL
-FASTCALL
-PointerMouseGoesTo(
-    _In_ PPROCESSINFO ppi,
-    _In_opt_ PWND TopLevel,
-    _In_opt_ PWND Window,
-    _In_ POINT Pt)
-{
-    PWND Sink, Source;
-    FLOATL Transform[16];
-    HWND hwnd;
-
-    ASSERT(UserIsEnteredExclusive());
-    Sink = PointerSinkAtMouse(TopLevel, Window, Pt, &hwnd, &Source, Transform);
-    if (Sink)
-        Window = Sink;
-    return Window && Window->head.pti->ppi == ppi && DelegateStaysIn(Window, ppi);
-}
-
-/* Hands mouse input to the input sink of the composition visual at the mouse. Returns FALSE if it is for a window. */
-BOOLEAN
+/*
+ * Hands mouse input to the input sink of the composition visual at the mouse. With ppiOnly, input that neither
+ * that sink nor, without one, Window would give to this program is suppressed, and nothing is changed.
+ */
+POINTER_SINK_RESULT
 FASTCALL
 co_PointerMouseToSink(
     _In_opt_ PWND TopLevel,
     _In_opt_ PWND Window,
     _In_ const MSG *Msg,
-    _In_ LONG_PTR ExtraInfo)
+    _In_ LONG_PTR ExtraInfo,
+    _In_opt_ PPROCESSINFO ppiOnly)
 {
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread(), ptiSink;
     WORD Buttons = LOWORD(IntGetSysCursorInfo()->ButtonsDown), Button;
-    PWND Sink, Source;
+    PWND Sink = NULL, Source = NULL, Target;
     FLOATL Transform[16];
     USER_REFERENCE_ENTRY Ref;
     BOOLEAN Down;
-    HWND hwnd;
+    HWND hwnd = NULL;
 
     ASSERT(UserIsEnteredExclusive());
-    if (!gMouseSink.Window && !IntDCompositionHasInputRegions())
-        return FALSE;
+    /* Looked up once: the compositor can take its targets away at any time */
+    if (gMouseSink.Window || IntDCompositionHasInputRegions())
+        Sink = PointerSinkAtMouse(TopLevel, Window, Msg->pt, &hwnd, &Source, Transform);
+    Target = Sink ? Sink : Window;
+    if (ppiOnly && (!Target || Target->head.pti->ppi != ppiOnly))
+        return PointerSinkSuppressed;
 
     PointerMouseButton(Msg, &Button, &Down);
-    Sink = PointerSinkAtMouse(TopLevel, Window, Msg->pt, &hwnd, &Source, Transform);
     if (gMouseSink.Window && (!Sink || gMouseSink.Window != hwnd))
         PointerLeaveSink();
     if (!Sink)
-        return FALSE;
+        return PointerSinkNone;
 
     ptiSink = Sink->head.pti;
     if (gMouseSink.Window != hwnd || !gMouseSink.Held || (Source && UserHMGetHandle(Source) != gMouseSink.Source))
@@ -1188,7 +1175,7 @@ co_PointerMouseToSink(
             UserDerefObjectCo(Source);
         }
     }
-    return TRUE;
+    return PointerSinkTaken;
 }
 
 BOOLEAN

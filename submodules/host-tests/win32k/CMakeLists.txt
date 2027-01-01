@@ -72,6 +72,6 @@ host_c_test(NAME win32k.typed_keys SOURCE t_typed_keys.c COMPONENT win32k
                     ${LIBERNT_HOST_SOURCE_ROOT}/subsystems/win/win32k/user/ntuser/hotkey.c)
 
 host_extract(${CMAKE_CURRENT_BINARY_DIR}/pointer_mouse.inc
-    SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/subsystems/win/win32k/user/ntuser/pointer.c FUNCTIONS PointerSinkAtMouse PointerMouseGoesTo)
+    SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/subsystems/win/win32k/user/ntuser/pointer.c FUNCTIONS PointerSinkAtMouse co_PointerMouseToSink)
 host_c_test(NAME win32k.synthetic_move SOURCE t_synthetic_move.c COMPONENT win32k
     INCLUDES ${CMAKE_CURRENT_BINARY_DIR} SOURCES ${CMAKE_CURRENT_BINARY_DIR}/pointer_mouse.inc)

@@ -863,6 +863,7 @@ co_MsqInsertMouse(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook, PPROC
 //   PDESKTOP pDesk;
    PWND pwnd, pwndDesktop, pwndTop = NULL;
    BOOLEAN ToSink;
+   POINTER_SINK_RESULT SinkResult;
    HDC hdcScreen;
    PTHREADINFO pti;
    PUSER_MESSAGE_QUEUE MessageQueue;
@@ -921,11 +922,10 @@ co_MsqInsertMouse(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook, PPROC
        if (pwnd) Msg->hwnd = UserHMGetHandle(pwnd);
    }
 
-   /* Before anything is left, posted or tracked */
-   if (ppiOnly && !PointerMouseGoesTo(ppiOnly, pwndTop, pwnd, Msg->pt))
+   SinkResult = co_PointerMouseToSink(pwndTop, pwnd, Msg, dwExtraInfo, ppiOnly);
+   if (SinkResult == PointerSinkSuppressed)
        return TRUE;
-
-   ToSink = co_PointerMouseToSink(pwndTop, pwnd, Msg, dwExtraInfo);
+   ToSink = SinkResult == PointerSinkTaken;
    if (ToSink && Msg->hwnd)
    {
        pwnd = ValidateHwndNoErr(Msg->hwnd);

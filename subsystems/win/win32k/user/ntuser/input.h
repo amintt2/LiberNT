@@ -207,8 +207,15 @@ BOOLEAN UserDestroyGestureInfo(PVOID Object);
 VOID FASTCALL UserPostTouchMessage(PWND Wnd, const struct _ROS_TOUCH_POINT *Points, ULONG Count, DWORD Time);
 BOOLEAN FASTCALL UserTrackGesture(PWND Wnd, const POINTER_TOUCH_INFO *Frame, ULONG Count, const POINTER_TOUCH_INFO *Info);
 DWORD_PTR FASTCALL UserTouchRoutine(DWORD_PTR Param1, DWORD_PTR Param2, DWORD Routine);
-BOOL FASTCALL PointerMouseGoesTo(PPROCESSINFO ppi, PWND TopLevel, PWND Window, POINT Pt);
-BOOLEAN FASTCALL co_PointerMouseToSink(PWND TopLevel, PWND Window, const MSG *Msg, LONG_PTR ExtraInfo);
+typedef enum _POINTER_SINK_RESULT
+{
+    PointerSinkNone,
+    PointerSinkTaken,
+    PointerSinkSuppressed
+} POINTER_SINK_RESULT;
+
+POINTER_SINK_RESULT FASTCALL co_PointerMouseToSink(PWND TopLevel, PWND Window, const MSG *Msg, LONG_PTR ExtraInfo,
+                                                   PPROCESSINFO ppiOnly);
 BOOL FASTCALL PointerGetInputTransform(UINT32 PointerId, INPUT_TRANSFORM *Transform);
 BOOLEAN FASTCALL PointerHasFrame(PTHREADINFO pti, UINT32 PointerId);
 BOOLEAN FASTCALL PointerSeenByWindow(PTHREADINFO pti, const MSG *Msg, LONG_PTR ExtraInfo, BOOLEAN Remove);

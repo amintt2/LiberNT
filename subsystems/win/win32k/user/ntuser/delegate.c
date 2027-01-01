@@ -154,15 +154,6 @@ DelegatePointer(PWND Window, const MSG *Msg, LONG_PTR ExtraInfo, const INPUT_MES
     return TRUE;
 }
 
-/* FALSE if mouse or pointer input of the window goes to a thread of another program */
-BOOLEAN
-DelegateStaysIn(PWND Window, PPROCESSINFO ppi)
-{
-    PDELEGATED_INPUT Item = DelegateFindWindow(UserHMGetHandle(Window));
-
-    return !Item || !(Item->Flags & (QS_MOUSEMOVE | QS_POINTER)) || Item->ptiTarget->ppi == ppi;
-}
-
 BOOLEAN
 DelegateWantsPointer(PWND Window)
 {

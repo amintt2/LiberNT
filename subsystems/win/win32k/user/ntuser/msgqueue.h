@@ -305,7 +305,6 @@ BOOL CoreMsgDrainsCompletions(PTHREADINFO pti);
 VOID co_CoreMsgDispatchNotifications(PTHREADINFO pti);
 BOOL CoreMsgHasRecord(VOID);
 VOID DelegateWindowDestroyed(PWND Window);
-BOOLEAN DelegateStaysIn(PWND Window, PPROCESSINFO ppi);
 BOOLEAN DelegateWantsPointer(PWND Window);
 VOID MsqRemovePassedMessage(PTHREADINFO pti, const MSG *Msg, LONG_PTR ExtraInfo);
 BOOLEAN DelegatePointer(PWND Window, const MSG *Msg, LONG_PTR ExtraInfo, const INPUT_MESSAGE_SOURCE *Source);
