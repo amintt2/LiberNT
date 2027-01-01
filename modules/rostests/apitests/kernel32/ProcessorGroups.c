@@ -218,7 +218,7 @@ TestLegacyView(_In_ WORD GroupCount, _In_reads_(GroupCount) const DWORD *GroupSi
 static VOID
 TestVisitEveryProcessor(_In_ WORD GroupCount, _In_reads_(GroupCount) const DWORD *GroupSizes)
 {
-    GROUP_AFFINITY Original = { 0 }, Affinity, Previous, Readback;
+    GROUP_AFFINITY Original = { 0 }, Affinity, Previous, Readback, Untouched;
     PROCESSOR_NUMBER Current;
     DWORD Number, Legacy, Visited = 0;
     WORD Group;
@@ -265,10 +265,23 @@ TestVisitEveryProcessor(_In_ WORD GroupCount, _In_reads_(GroupCount) const DWORD
     ZeroMemory(&Affinity, sizeof(Affinity));
     Affinity.Group = GroupCount;
     Affinity.Mask = 1;
+    FillMemory(&Previous, sizeof(Previous), 0xee);
+    FillMemory(&Untouched, sizeof(Untouched), 0xee);
     SetLastError(0xdeadbeef);
-    Success = SetThreadGroupAffinity(GetCurrentThread(), &Affinity, NULL);
+    Success = SetThreadGroupAffinity(GetCurrentThread(), &Affinity, &Previous);
     ok(!Success && GetLastError() == ERROR_INVALID_PARAMETER,
        "A group that does not exist: %d, error %lu\n", Success, GetLastError());
+    ok(!memcmp(&Previous, &Untouched, sizeof(Previous)),
+       "A group that does not exist: previous (%u, 0x%Ix) written\n", Previous.Group, (size_t)Previous.Mask);
+
+    Affinity.Group = 0;
+    Affinity.Reserved[0] = 1;
+    SetLastError(0xdeadbeef);
+    Success = SetThreadGroupAffinity(GetCurrentThread(), &Affinity, &Previous);
+    ok(!Success && GetLastError() == ERROR_INVALID_PARAMETER,
+       "A reserved member: %d, error %lu\n", Success, GetLastError());
+    ok(!memcmp(&Previous, &Untouched, sizeof(Previous)),
+       "A reserved member: previous (%u, 0x%Ix) written\n", Previous.Group, (size_t)Previous.Mask);
 
     Success = SetThreadGroupAffinity(GetCurrentThread(), &Original, NULL);
     ok(Success, "Restoring the affinity failed: %lu\n", GetLastError());
