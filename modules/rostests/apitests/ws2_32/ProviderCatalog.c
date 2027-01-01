@@ -9,9 +9,11 @@
 
 #include <winreg.h>
 #include <ws2spi.h>
+#include <rpc.h>
+#include <disposable.h>
 
-static GUID TestNameSpace = {0x6d1a0a6e, 0x2b0f, 0x4c0e, {0x9a, 0x11, 0x5e, 0x21, 0x7c, 0x3d, 0x80, 0x01}};
-static GUID TestProtocol = {0x6d1a0a6e, 0x2b0f, 0x4c0e, {0x9a, 0x11, 0x5e, 0x21, 0x7c, 0x3d, 0x80, 0x02}};
+/* New for every run, so that no entry of someone else is changed */
+static GUID TestNameSpace, TestProtocol;
 
 static INT (WSAAPI *pEnumNameSpaces)(LPDWORD, LPWSANAMESPACE_INFOEXW);
 static INT (WSPAPI *pInstallNameSpaceEx)(LPWSTR, LPWSTR, DWORD, DWORD, LPGUID, LPBLOB);
@@ -23,6 +25,15 @@ static INT (WSPAPI *pSetApplicationCategory)(LPCWSTR, DWORD, LPCWSTR, DWORD, DWO
 static INT (WSPAPI *pGetApplicationCategory)(LPCWSTR, DWORD, LPCWSTR, DWORD, DWORD *, LPINT);
 
 static
+BOOL
+CreateIdentifier(GUID *Guid)
+{
+    RPC_STATUS Status = UuidCreate(Guid);
+
+    return Status == RPC_S_OK || Status == RPC_S_UUID_LOCAL_ONLY;
+}
+
+static
 LPWSANAMESPACE_INFOEXW
 GetNameSpaces(INT *Count)
 {
@@ -31,8 +42,10 @@ GetNameSpaces(INT *Count)
 
     ok_dec(pEnumNameSpaces(&Length, NULL), SOCKET_ERROR);
     ok_dec(WSAGetLastError(), WSAEFAULT);
+    *Count = 0;
     Info = HeapAlloc(GetProcessHeap(), 0, Length);
-    *Count = pEnumNameSpaces(&Length, Info);
+    if (Info)
+        *Count = pEnumNameSpaces(&Length, Info);
     ok(*Count > 0, "Count %d, error %d\n", *Count, WSAGetLastError());
     return Info;
 }
@@ -46,8 +59,10 @@ GetProtocols(INT *Count)
     INT Error;
 
     WSCEnumProtocols(NULL, NULL, &Length, &Error);
+    *Count = 0;
     Info = HeapAlloc(GetProcessHeap(), 0, Length);
-    *Count = WSCEnumProtocols(NULL, Info, &Length, &Error);
+    if (Info)
+        *Count = WSCEnumProtocols(NULL, Info, &Length, &Error);
     ok(*Count > 0, "Count %d, error %d\n", *Count, Error);
     return Info;
 }
@@ -66,6 +81,7 @@ TestNameSpaces(VOID)
     if (CountBefore <= 0 || CountBefore >= ARRAYSIZE(Order))
     {
         skip("Unexpected number of name spaces\n");
+        HeapFree(GetProcessHeap(), 0, Before);
         return;
     }
 
@@ -132,6 +148,7 @@ TestProtocols(VOID)
     if (CountBefore <= 0 || CountBefore >= ARRAYSIZE(Order))
     {
         skip("Unexpected number of protocols\n");
+        HeapFree(GetProcessHeap(), 0, Before);
         return;
     }
 
@@ -152,6 +169,13 @@ TestProtocols(VOID)
 
     Info = GetProtocols(&Count);
     ok_dec(Count, CountBefore + 1);
+    if (Count != CountBefore + 1)
+    {
+        ok_dec(WSCDeinstallProvider(&TestProtocol, &Error), 0);
+        HeapFree(GetProcessHeap(), 0, Info);
+        HeapFree(GetProcessHeap(), 0, Before);
+        return;
+    }
     Entry = Info[Count - 1];
     ok_wstr(Entry.szProtocol, L"LiberNT test");
     HeapFree(GetProcessHeap(), 0, Info);
@@ -174,7 +198,8 @@ TestProtocols(VOID)
     ok_dec(Count, CountBefore + 1);
     for (i = 0; i < min(Count, CountBefore + 1); i++)
         ok_dec(Info[i].dwCatalogEntryId, Order[i]);
-    ok_wstr(Info[0].szProtocol, L"LiberNT renamed");
+    if (Count > 0)
+        ok_wstr(Info[0].szProtocol, L"LiberNT renamed");
     HeapFree(GetProcessHeap(), 0, Info);
 
     ok_dec(WSCDeinstallProvider(&TestProtocol, &Error), 0);
@@ -192,32 +217,44 @@ static
 VOID
 TestApplications(VOID)
 {
-    static const WCHAR Path[] = L"%SystemRoot%\\libernt_provider_test.exe";
     static const WCHAR Extra[] = L"-k test";
-    WCHAR Expanded[MAX_PATH], Name[64], Found[MAX_PATH];
-    DWORD Categories = 0, Previous = 0xdeadbeef, Length, i;
+    WCHAR Path[128], Expanded[MAX_PATH], Name[64], Found[MAX_PATH];
+    DWORD Categories = 0, Previous = 0xdeadbeef, Length, PathLength, i;
+    BOOL Removed = FALSE;
+    GUID Guid;
     INT Error = 0;
     HKEY Key;
 
-    ok_dec(pGetApplicationCategory(Path, ARRAYSIZE(Path) - 1, Extra, ARRAYSIZE(Extra) - 1, &Categories, &Error), SOCKET_ERROR);
-    ok_dec(Error, WSASERVICE_NOT_FOUND);
-    if (pSetApplicationCategory(Path, ARRAYSIZE(Path) - 1, Extra, ARRAYSIZE(Extra) - 1, LSP_SYSTEM, &Previous, &Error) != 0)
+    /* No program has this name, so the entry of this path belongs to the test */
+    if (!CreateIdentifier(&Guid))
+        return;
+    swprintf(Path, ARRAYSIZE(Path), L"%%SystemRoot%%\\libernt_provider_test_%08lx%04x%04x.exe", Guid.Data1, Guid.Data2, Guid.Data3);
+    PathLength = (DWORD)wcslen(Path);
+    Error = 0;
+    if (pGetApplicationCategory(Path, PathLength, Extra, ARRAYSIZE(Extra) - 1, &Categories, &Error) != SOCKET_ERROR ||
+        Error != WSASERVICE_NOT_FOUND)
+    {
+        ok(FALSE, "An unknown program has a category or cannot be looked up, error %d\n", Error);
+        return;
+    }
+    if (pSetApplicationCategory(Path, PathLength, Extra, ARRAYSIZE(Extra) - 1, LSP_SYSTEM, &Previous, &Error) != 0)
     {
         skip("The category cannot be set, error %d\n", Error);
         return;
     }
     ok_hex(Previous, 0);
-    ok_dec(pSetApplicationCategory(Path, ARRAYSIZE(Path) - 1, Extra, ARRAYSIZE(Extra) - 1, LSP_REDIRECTOR, &Previous, &Error), 0);
+    ok_dec(pSetApplicationCategory(Path, PathLength, Extra, ARRAYSIZE(Extra) - 1, LSP_REDIRECTOR, &Previous, &Error), 0);
     ok_hex(Previous, LSP_SYSTEM);
-    ok_dec(pGetApplicationCategory(Path, ARRAYSIZE(Path) - 1, Extra, ARRAYSIZE(Extra) - 1, &Categories, &Error), 0);
+    ok_dec(pGetApplicationCategory(Path, PathLength, Extra, ARRAYSIZE(Extra) - 1, &Categories, &Error), 0);
     ok_hex(Categories, LSP_SYSTEM | LSP_REDIRECTOR);
-    ok_dec(pGetApplicationCategory(Path, ARRAYSIZE(Path) - 1, NULL, 0, &Categories, &Error), SOCKET_ERROR);
+    ok_dec(pGetApplicationCategory(Path, PathLength, NULL, 0, &Categories, &Error), SOCKET_ERROR);
     ok_dec(Error, WSASERVICE_NOT_FOUND);
 
     ExpandEnvironmentStringsW(Path, Expanded, ARRAYSIZE(Expanded));
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\WinSock2\\Parameters\\AppId_Catalog",
                       0, KEY_ALL_ACCESS, &Key) != ERROR_SUCCESS)
     {
+        ok(FALSE, "The entry %ls of the test cannot be removed\n", Path);
         return;
     }
     for (i = 0; Length = ARRAYSIZE(Name), RegEnumKeyExW(Key, i, Name, &Length, NULL, NULL, NULL, NULL) == ERROR_SUCCESS; i++)
@@ -226,35 +263,39 @@ TestApplications(VOID)
         if (RegGetValueW(Key, Name, L"AppFullPath", RRF_RT_REG_SZ, NULL, Found, &Length) == ERROR_SUCCESS &&
             !_wcsicmp(Found, Expanded))
         {
-            RegDeleteKeyW(Key, Name);
+            Removed = RegDeleteKeyW(Key, Name) == ERROR_SUCCESS;
             break;
         }
     }
+    ok(Removed, "The entry %ls of the test was not removed\n", Path);
     RegCloseKey(Key);
 }
 
 #ifdef _WIN64
-static GUID Native = {0x6d1a0a6e, 0x2b0f, 0x4c0e, {0x9a, 0x11, 0x5e, 0x21, 0x7c, 0x3d, 0x80, 0x11}};
-static GUID Other = {0x6d1a0a6e, 0x2b0f, 0x4c0e, {0x9a, 0x11, 0x5e, 0x21, 0x7c, 0x3d, 0x80, 0x12}};
-static GUID Both = {0x6d1a0a6e, 0x2b0f, 0x4c0e, {0x9a, 0x11, 0x5e, 0x21, 0x7c, 0x3d, 0x80, 0x13}};
-
 typedef INT (WSPAPI *PENUM_PROTOCOLS)(LPINT, LPWSAPROTOCOL_INFOW, LPDWORD, LPINT);
 typedef INT (WSAAPI *PENUM_NAME_SPACES)(LPDWORD, LPWSANAMESPACE_INFOW);
 
-/* Returns the catalog identifier, or 0 */
+#define CATALOG_UNREADABLE (-1)
+
+/* Returns the catalog identifier, 0 when the provider is missing or CATALOG_UNREADABLE */
 static
-DWORD
+LONG
 FindProtocol(PENUM_PROTOCOLS Enum, LPGUID Provider)
 {
     LPWSAPROTOCOL_INFOW Info;
-    DWORD Length = 0, Id = 0;
+    DWORD Length = 0;
+    LONG Id = CATALOG_UNREADABLE;
     INT Count, Error = 0, i;
 
     ok_dec(Enum(NULL, NULL, &Length, &Error), SOCKET_ERROR);
     ok_dec(Error, WSAENOBUFS);
     Info = HeapAlloc(GetProcessHeap(), 0, Length);
+    if (!Info)
+        return CATALOG_UNREADABLE;
     Count = Enum(NULL, Info, &Length, &Error);
     ok(Count > 0, "Count %d, error %d\n", Count, Error);
+    if (Count > 0)
+        Id = 0;
     for (i = 0; i < Count; i++)
     {
         if (IsEqualGUID(&Info[i].ProviderId, Provider))
@@ -264,20 +305,24 @@ FindProtocol(PENUM_PROTOCOLS Enum, LPGUID Provider)
     return Id;
 }
 
-/* Returns 0 when the provider is missing, 1 when it is disabled and 2 when it is enabled */
+/* Returns 0 when the provider is missing, 1 when it is disabled, 2 when it is enabled or CATALOG_UNREADABLE */
 static
 INT
 FindNameSpace(PENUM_NAME_SPACES Enum, LPGUID Provider)
 {
     LPWSANAMESPACE_INFOW Info;
     DWORD Length = 0;
-    INT Count, Found = 0, i;
+    INT Count, Found = CATALOG_UNREADABLE, i;
 
     ok_dec(Enum(&Length, NULL), SOCKET_ERROR);
     ok_dec(WSAGetLastError(), WSAEFAULT);
     Info = HeapAlloc(GetProcessHeap(), 0, Length);
+    if (!Info)
+        return CATALOG_UNREADABLE;
     Count = Enum(&Length, Info);
     ok(Count > 0, "Count %d, error %d\n", Count, WSAGetLastError());
+    if (Count > 0)
+        Found = 0;
     for (i = 0; i < Count; i++)
     {
         if (IsEqualGUID(&Info[i].NSProviderId, Provider))
@@ -306,15 +351,25 @@ TestBothCatalogs(HMODULE Module)
     INT (WSPAPI *UnInstallNameSpace32)(LPGUID) = (PVOID)GetProcAddress(Module, "WSCUnInstallNameSpace32");
     INT (WSPAPI *EnableNameSpace32)(LPGUID, BOOL) = (PVOID)GetProcAddress(Module, "WSCEnableNSProvider32");
     WSAPROTOCOL_INFOW Entry;
+    GUID Native, Both, Other;
     WCHAR Path[MAX_PATH];
-    INT Error = 0, Length;
-    DWORD Id;
+    INT Error = 0, Length, Result;
+    BOOL In32;
+    LONG Id;
 
     ok(EnumProtocols32 && EnumNameSpaces32 && Deinstall32 && Update32 && GetPath32 && InstallBoth && InstallNameSpace32 &&
        UnInstallNameSpace32 && EnableNameSpace32, "A function for the 32-bit catalog is not exported\n");
     if (!EnumProtocols32 || !EnumNameSpaces32 || !Deinstall32 || !Update32 || !GetPath32 || !InstallBoth ||
         !InstallNameSpace32 || !UnInstallNameSpace32 || !EnableNameSpace32)
     {
+        return;
+    }
+    if (!CreateIdentifier(&Native) || !CreateIdentifier(&Both) || !CreateIdentifier(&Other) ||
+        FindProtocol(WSCEnumProtocols, &Native) || FindProtocol(EnumProtocols32, &Native) ||
+        FindProtocol(WSCEnumProtocols, &Both) || FindProtocol(EnumProtocols32, &Both) ||
+        FindNameSpace(WSAEnumNameSpaceProvidersW, &Other) || FindNameSpace(EnumNameSpaces32, &Other))
+    {
+        skip("The providers of the test are not known to be missing\n");
         return;
     }
 
@@ -324,43 +379,68 @@ TestBothCatalogs(HMODULE Module)
     Entry.iAddressFamily = 0x7FF0;
     wcscpy(Entry.szProtocol, L"LiberNT test");
 
-    if (WSCInstallProvider(&Native, Dll, &Entry, 1, &Error) != 0)
+    Result = WSCInstallProvider(&Native, Dll, &Entry, 1, &Error);
+    ok(Result == 0, "The 64-bit protocol was not installed, error %d\n", Error);
+    if (Result == 0)
     {
-        skip("The protocol cannot be installed, error %d\n", Error);
-        return;
+        ok(FindProtocol(WSCEnumProtocols, &Native) > 0, "Not in the 64-bit catalog\n");
+        ok_dec(FindProtocol(EnumProtocols32, &Native), 0);
+        ok_dec(Deinstall32(&Native, &Error), SOCKET_ERROR);
+        ok_dec(Error, WSAEINVAL);
+        ok_dec(WSCDeinstallProvider(&Native, &Error), 0);
     }
-    ok(FindProtocol(WSCEnumProtocols, &Native) != 0, "Not in the 64-bit catalog\n");
-    ok(FindProtocol(EnumProtocols32, &Native) == 0, "Also in the 32-bit catalog\n");
-    ok_dec(Deinstall32(&Native, &Error), SOCKET_ERROR);
-    ok_dec(Error, WSAEINVAL);
 
-    ok_dec(InstallBoth(&Both, Dll, &Entry, 1, &Error), 0);
-    Id = FindProtocol(WSCEnumProtocols, &Both);
-    ok(Id != 0, "Not in the 64-bit catalog\n");
-    ok_dec(FindProtocol(EnumProtocols32, &Both), Id);
+    Result = InstallBoth(&Both, Dll, &Entry, 1, &Error);
+    ok(Result == 0, "The protocol was not installed in both catalogs, error %d\n", Error);
+    if (Result == 0)
+    {
+        Id = FindProtocol(WSCEnumProtocols, &Both);
+        ok(Id > 0, "Not in the 64-bit catalog\n");
+        ok_dec(FindProtocol(EnumProtocols32, &Both), Id);
+        In32 = TRUE;
 
-    /* A change of the 32-bit entry does not reach the other one */
-    Entry.dwCatalogEntryId = Id;
-    ok_dec(Update32(&Both, Changed, &Entry, 1, &Error), 0);
-    Length = ARRAYSIZE(Path);
-    ok_dec(GetPath32(&Both, Path, &Length, &Error), 0);
-    ok_wstr(Path, Changed);
-    ok_dec(Deinstall32(&Both, &Error), 0);
-    ok(FindProtocol(EnumProtocols32, &Both) == 0, "Still in the 32-bit catalog\n");
-    ok(FindProtocol(WSCEnumProtocols, &Both) != 0, "No longer in the 64-bit catalog\n");
+        /* A change of the 32-bit entry does not reach the other one */
+        if (Id > 0)
+        {
+            Entry.dwCatalogEntryId = Id;
+            ok_dec(Update32(&Both, Changed, &Entry, 1, &Error), 0);
+            Length = ARRAYSIZE(Path);
+            Path[0] = UNICODE_NULL;
+            ok_dec(GetPath32(&Both, Path, &Length, &Error), 0);
+            ok_wstr(Path, Changed);
+            Length = ARRAYSIZE(Path);
+            Path[0] = UNICODE_NULL;
+            ok_dec(WSCGetProviderPath(&Both, Path, &Length, &Error), 0);
+            ok_wstr(Path, Dll);
+            In32 = Deinstall32(&Both, &Error) != 0;
+            ok(!In32, "The 32-bit entry was not removed, error %d\n", Error);
+            ok_dec(FindProtocol(EnumProtocols32, &Both), 0);
+            ok_dec(FindProtocol(WSCEnumProtocols, &Both), Id);
+        }
+        if (In32)
+            Deinstall32(&Both, &Error);
+        ok_dec(WSCDeinstallProvider(&Both, &Error), 0);
+    }
+    else
+    {
+        /* One of the two entries can be left */
+        Deinstall32(&Both, &Error);
+        WSCDeinstallProvider(&Both, &Error);
+    }
 
-    ok_dec(WSCDeinstallProvider(&Both, &Error), 0);
-    ok_dec(WSCDeinstallProvider(&Native, &Error), 0);
-
-    ok_dec(InstallNameSpace32(Name, Dll, NS_EMAIL, 7, &Other), 0);
-    ok_dec(FindNameSpace(EnumNameSpaces32, &Other), 2);
-    ok_dec(FindNameSpace(WSAEnumNameSpaceProvidersW, &Other), 0);
-    ok_dec(WSCEnableNSProvider(&Other, FALSE), SOCKET_ERROR);
-    ok_dec(EnableNameSpace32(&Other, FALSE), 0);
-    ok_dec(FindNameSpace(EnumNameSpaces32, &Other), 1);
-    ok_dec(WSCUnInstallNameSpace(&Other), SOCKET_ERROR);
-    ok_dec(UnInstallNameSpace32(&Other), 0);
-    ok_dec(FindNameSpace(EnumNameSpaces32, &Other), 0);
+    Result = InstallNameSpace32(Name, Dll, NS_EMAIL, 7, &Other);
+    ok(Result == 0, "The 32-bit name space was not installed, error %d\n", WSAGetLastError());
+    if (Result == 0)
+    {
+        ok_dec(FindNameSpace(EnumNameSpaces32, &Other), 2);
+        ok_dec(FindNameSpace(WSAEnumNameSpaceProvidersW, &Other), 0);
+        ok_dec(WSCEnableNSProvider(&Other, FALSE), SOCKET_ERROR);
+        ok_dec(EnableNameSpace32(&Other, FALSE), 0);
+        ok_dec(FindNameSpace(EnumNameSpaces32, &Other), 1);
+        ok_dec(WSCUnInstallNameSpace(&Other), SOCKET_ERROR);
+        ok_dec(UnInstallNameSpace32(&Other), 0);
+        ok_dec(FindNameSpace(EnumNameSpaces32, &Other), 0);
+    }
 }
 #endif
 
@@ -384,6 +464,14 @@ START_TEST(ProviderCatalog)
         return;
     }
 
+    /* The catalogs are those of the machine, and every new process that opens a socket reads them */
+    if (!IsDisposableMachine())
+        return;
+    if (!CreateIdentifier(&TestNameSpace) || !CreateIdentifier(&TestProtocol))
+    {
+        skip("No identifiers for the providers\n");
+        return;
+    }
     ok(WSAStartup(MAKEWORD(2, 2), &Data) == 0, "WSAStartup failed\n");
     TestNameSpaces();
     TestProtocols();
