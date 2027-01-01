@@ -17,61 +17,89 @@
 #define LONG_PATH_COPY 0x80
 #define LONG_PATH_DELETE 0x100
 
+#define LONG_PATH_CLEANUP 0x200
+
 #define LONG_PATH_LEVELS 4
 #define LONG_PATH_PART 90
+#define LONG_PATH_SIZE 700
 
+static
+BOOL
+JoinLongPath(
+    _Out_writes_(LONG_PATH_SIZE) PWSTR Path,
+    _In_ PCWSTR Folder,
+    _In_ PCWSTR Name)
+{
+    return SUCCEEDED(StringCchPrintfW(Path, LONG_PATH_SIZE, L"%s\\%s", Folder, Name));
+}
+
+/* Root is a folder of the caller alone. Only what was created here is removed, through names with a prefix */
 static
 DWORD
 UseLongPaths(
     _In_ PCWSTR Root)
 {
-    WCHAR Prefixed[600], Current[600], Name[600], Other[600], Part[LONG_PATH_PART + 1];
-    PWSTR Plain = Prefixed + 4;
+    WCHAR Folders[LONG_PATH_LEVELS + 1][LONG_PATH_SIZE], File[LONG_PATH_SIZE], Copy[LONG_PATH_SIZE], Mask[LONG_PATH_SIZE];
+    WCHAR Current[LONG_PATH_SIZE], Previous[LONG_PATH_SIZE], Part[LONG_PATH_PART + 1];
+    BOOL HasFile = FALSE, HasCopy = FALSE;
+    DWORD Failures = 0, Level, Created = 0, Length;
     WIN32_FIND_DATAW Data;
-    DWORD Failures = 0, Level;
-    SIZE_T Ends[LONG_PATH_LEVELS + 1];
     HANDLE Handle;
+    PWSTR Plain;
 
     for (Level = 0; Level < LONG_PATH_PART; Level++)
         Part[Level] = L'd';
     Part[LONG_PATH_PART] = UNICODE_NULL;
 
-    lstrcpyW(Prefixed, L"\\\\?\\");
-    lstrcatW(Prefixed, Root);
-    Ends[0] = lstrlenW(Prefixed);
+    Length = GetCurrentDirectoryW(RTL_NUMBER_OF(Previous), Previous);
+    if (!Length || Length >= RTL_NUMBER_OF(Previous) ||
+        FAILED(StringCchPrintfW(Folders[0], LONG_PATH_SIZE, L"\\\\?\\%s", Root)))
+    {
+        return LONG_PATH_SETUP;
+    }
     for (Level = 1; Level <= LONG_PATH_LEVELS; Level++)
     {
-        lstrcatW(Prefixed, L"\\");
-        lstrcatW(Prefixed, Part);
-        Ends[Level] = lstrlenW(Prefixed);
-        if (Level < LONG_PATH_LEVELS && !CreateDirectoryW(Prefixed, NULL))
-            Failures |= LONG_PATH_SETUP;
+        if (!JoinLongPath(Folders[Level], Folders[Level - 1], Part))
+            return LONG_PATH_SETUP;
     }
-    if (Failures)
-        goto Remove;
+    Plain = Folders[LONG_PATH_LEVELS] + 4;
+    if (!JoinLongPath(File, Folders[LONG_PATH_LEVELS], L"file.txt") ||
+        !JoinLongPath(Copy, Folders[LONG_PATH_LEVELS], L"copy.txt") || !JoinLongPath(Mask, Plain, L"*.txt"))
+    {
+        return LONG_PATH_SETUP;
+    }
+
+    while (Created < LONG_PATH_LEVELS - 1)
+    {
+        if (!CreateDirectoryW(Folders[Created + 1], NULL))
+        {
+            Failures = LONG_PATH_SETUP;
+            goto Remove;
+        }
+        Created++;
+    }
 
     if (!CreateDirectoryW(Plain, NULL))
     {
         Failures = LONG_PATH_REFUSED;
-        Prefixed[Ends[LONG_PATH_LEVELS - 1]] = UNICODE_NULL;
-        if (GetFileAttributesW(Plain) != INVALID_FILE_ATTRIBUTES)
+        if (GetFileAttributesW(Folders[LONG_PATH_LEVELS - 1] + 4) != INVALID_FILE_ATTRIBUTES)
             Failures |= LONG_PATH_ATTRIBUTES;
         goto Remove;
     }
+    Created++;
     if (GetFileAttributesW(Plain) == INVALID_FILE_ATTRIBUTES)
         Failures |= LONG_PATH_ATTRIBUTES;
 
-    lstrcpyW(Name, Plain);
-    lstrcatW(Name, L"\\file.txt");
-    Handle = CreateFileW(Name, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    Handle = CreateFileW(File + 4, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
     if (Handle == INVALID_HANDLE_VALUE)
+    {
         Failures |= LONG_PATH_FILE;
-    else
-        CloseHandle(Handle);
+        goto Remove;
+    }
+    HasFile = TRUE;
+    CloseHandle(Handle);
 
-    lstrcpyW(Other, Plain);
-    lstrcatW(Other, L"\\*.txt");
-    Handle = FindFirstFileW(Other, &Data);
+    Handle = FindFirstFileW(Mask, &Data);
     if (Handle == INVALID_HANDLE_VALUE)
     {
         Failures |= LONG_PATH_FIND;
@@ -83,9 +111,12 @@ UseLongPaths(
         FindClose(Handle);
     }
 
-    lstrcpyW(Other, Plain);
-    lstrcatW(Other, L"\\copy.txt");
-    if (!CopyFileW(Name, Other, TRUE) || !DeleteFileW(Other))
+    HasCopy = CopyFileW(File + 4, Copy + 4, TRUE);
+    if (!HasCopy)
+        Failures |= LONG_PATH_COPY;
+    else if (DeleteFileW(Copy + 4))
+        HasCopy = FALSE;
+    else
         Failures |= LONG_PATH_COPY;
 
     if (!SetCurrentDirectoryW(Plain) ||
@@ -98,18 +129,30 @@ UseLongPaths(
     {
         Failures |= LONG_PATH_RELATIVE;
     }
-    SetCurrentDirectoryW(L"C:\\");
+    if (!SetCurrentDirectoryW(Previous))
+        Failures |= LONG_PATH_CLEANUP;
 
-    if (!DeleteFileW(Name) || !RemoveDirectoryW(Plain))
+    if (DeleteFileW(File + 4))
+        HasFile = FALSE;
+    else
         Failures |= LONG_PATH_DELETE;
+    if (!HasFile && !HasCopy)
+    {
+        if (RemoveDirectoryW(Plain))
+            Created--;
+        else
+            Failures |= LONG_PATH_DELETE;
+    }
 
 Remove:
-    lstrcatW(Prefixed, L"\\file.txt");
-    DeleteFileW(Prefixed);
-    for (Level = LONG_PATH_LEVELS; Level > 0; Level--)
+    if (HasCopy && !DeleteFileW(Copy))
+        Failures |= LONG_PATH_CLEANUP;
+    if (HasFile && !DeleteFileW(File))
+        Failures |= LONG_PATH_CLEANUP;
+    for (; Created > 0; Created--)
     {
-        Prefixed[Ends[Level]] = UNICODE_NULL;
-        RemoveDirectoryW(Prefixed);
+        if (!RemoveDirectoryW(Folders[Created]))
+            Failures |= LONG_PATH_CLEANUP;
     }
     return Failures;
 }
