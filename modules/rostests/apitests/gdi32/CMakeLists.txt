@@ -64,6 +64,7 @@ list(APPEND SOURCE
     GetFontResourceInfoW.c
     GetGlyphIndices.c
     GetGlyphOutline.c
+    GetGlyphOutlineContours.c
     GetObject.c
     GetRandomRgn.c
     GetPixel.c
@@ -71,6 +72,7 @@ list(APPEND SOURCE
     GetTextExtentExPoint.c
     GetTextFace.c
     GetTextMetrics.c
+    GlyphOutlineRace.c
     ItemizeOverride.c
     ItemizeSpaces.c
     LongFamilyName.c
@@ -123,6 +125,7 @@ list(APPEND PCH_SKIP_SOURCE
     ScriptIsComplex.c
     ScriptShapeCache.c
     ScriptShapeFirstMark.c
+    ScriptShapeMark.c
     ScriptStringTabs.c
     testlist.c)
 
