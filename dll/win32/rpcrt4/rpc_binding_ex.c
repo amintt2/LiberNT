@@ -475,7 +475,7 @@ struct notification
 {
     struct list entry;
     RpcConnection *connection;
-    ULONG64 call; /* connections and bindings can have several calls; 0 if a thread outside the call subscribed */
+    ULONG64 call; /* connections and bindings can have several calls; never 0 */
     RPC_ASYNC_STATE *async; /* what the routine gets: the asynchronous call, or the binding of a synchronous one */
     RPC_NOTIFICATION_TYPES type;
     RPC_ASYNC_NOTIFICATION_INFO info;
@@ -611,15 +611,17 @@ void RPCRT4_DropCallNotifications(ULONG64 call)
     ReleaseSRWLockExclusive(&notifications_lock);
 }
 
-/* The number of the call that this thread handles, if the binding belongs to it. */
-static ULONG64 get_binding_call(const RpcBinding *binding, RPC_ASYNC_STATE **async)
+/*
+ * Gives the number of the call that this thread dispatches, if the binding belongs to it. Calls of one client share
+ * their binding, so for any other thread it does not tell which call is meant.
+ */
+static RPC_STATUS get_binding_call(const RpcBinding *binding, ULONG64 *call, RPC_ASYNC_STATE **async)
 {
-    ULONG64 call = RPCRT4_GetThreadCurrentCall(async);
-
-    if (call && I_RpcGetCurrentCallHandle() == (RPC_BINDING_HANDLE)binding)
-        return call;
-    *async = NULL;
-    return 0;
+    *call = RPCRT4_GetThreadCurrentCall(async);
+    if (*call && I_RpcGetCurrentCallHandle() == (RPC_BINDING_HANDLE)binding)
+        return RPC_S_OK;
+    FIXME("%p is not the call of this thread\n", binding);
+    return RPC_S_CANNOT_SUPPORT;
 }
 
 static RPC_STATUS set_notification_target(struct notification *notification)
@@ -673,10 +675,9 @@ RPC_STATUS WINAPI RpcServerSubscribeForNotification(RPC_BINDING_HANDLE handle, R
     if (!info || type <= RpcNotificationTypeNone || type > RpcNotificationTypeCallback)
         return RPC_S_INVALID_ARG;
 
-    /* Another thread does not tell which call of the binding it means, and routines get the call. */
-    call = get_binding_call(binding, &async);
-    if (!call && (type == RpcNotificationTypeApc || type == RpcNotificationTypeCallback))
-        return RPC_S_CANNOT_SUPPORT;
+    /* A subscription without its call could neither be found again nor end with the call. */
+    if ((status = get_binding_call(binding, &call, &async)))
+        return status;
 
     if (!(notification = calloc(1, sizeof(*notification))))
         return RPC_S_OUT_OF_MEMORY;
@@ -716,7 +717,7 @@ RPC_STATUS WINAPI RpcServerSubscribeForNotification(RPC_BINDING_HANDLE handle, R
 RPC_STATUS WINAPI RpcServerUnsubscribeForNotification(RPC_BINDING_HANDLE handle, RPC_NOTIFICATIONS event,
                                                       ULONG *queued)
 {
-    struct notification *notification, *found = NULL;
+    struct notification *notification;
     RPC_ASYNC_STATE *async;
     RpcBinding *binding;
     RPC_STATUS status;
@@ -731,30 +732,22 @@ RPC_STATUS WINAPI RpcServerUnsubscribeForNotification(RPC_BINDING_HANDLE handle,
     if (event != RpcNotificationClientDisconnect)
         return RPC_S_CANNOT_SUPPORT;
 
-    call = get_binding_call(binding, &async);
+    if ((status = get_binding_call(binding, &call, &async)))
+        return status;
+
+    status = RPC_S_INVALID_ARG;
     AcquireSRWLockExclusive(&notifications_lock);
     LIST_FOR_EACH_ENTRY(notification, &notifications, struct notification, entry)
     {
-        if (notification->connection != binding->FromConn || (call && notification->call != call))
-            continue;
-        if (found)
+        if (notification->connection == binding->FromConn && notification->call == call)
         {
-            /* Another thread means one of several calls. All of them keep their subscription until they end. */
-            WARN("%p has several calls with subscriptions\n", binding);
-            found = NULL;
-            status = RPC_S_CANNOT_SUPPORT;
+            *queued = notification->queued;
+            list_remove(&notification->entry);
+            free_notification(notification);
+            status = RPC_S_OK;
             break;
         }
-        found = notification;
     }
-    if (found)
-    {
-        *queued = found->queued;
-        list_remove(&found->entry);
-        free_notification(found);
-    }
-    else if (!status)
-        status = RPC_S_INVALID_ARG;
     ReleaseSRWLockExclusive(&notifications_lock);
     return status;
 }

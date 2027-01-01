@@ -23,6 +23,106 @@ static void NeverCalled(PRPC_ASYNC_STATE Async, void *Context, RPC_ASYNC_EVENT E
     ok(0, "event %d for %p\n", Event, Async);
 }
 
+typedef struct _WORKER
+{
+    RPC_BINDING_HANDLE Binding;
+    RPC_NOTIFICATION_TYPES Type;
+    RPC_ASYNC_NOTIFICATION_INFO Info;
+    BOOL Subscribe;
+    RPC_STATUS Status;
+} WORKER;
+
+static DWORD WINAPI WorkerThread(void *Context)
+{
+    WORKER *Worker = Context;
+    unsigned long Queued;
+
+    if (Worker->Subscribe)
+    {
+        Worker->Status = RpcServerSubscribeForNotification(Worker->Binding, RpcNotificationClientDisconnect,
+                                                           Worker->Type, &Worker->Info);
+    }
+    else
+    {
+        Worker->Status = RpcServerUnsubscribeForNotification(Worker->Binding, RpcNotificationClientDisconnect,
+                                                             &Queued);
+    }
+    return 0;
+}
+
+static RPC_STATUS RunWorker(WORKER *Worker)
+{
+    HANDLE Thread;
+
+    Worker->Status = RPC_S_INTERNAL_ERROR;
+    Thread = CreateThread(NULL, 0, WorkerThread, Worker, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    if (Thread)
+    {
+        WaitForSingleObject(Thread, INFINITE);
+        CloseHandle(Thread);
+    }
+    return Worker->Status;
+}
+
+/*
+ * The binding of a call does not tell another thread which of the calls of the client it means. LiberNT refuses such
+ * a request as a whole, so nothing stays behind that the thread of the call cannot remove.
+ */
+static void TestWorker(RPC_BINDING_HANDLE Binding)
+{
+    WORKER Worker = { Binding };
+    unsigned long Queued;
+    RPC_STATUS Status;
+    unsigned int Type;
+    HANDLE Event, Port;
+
+    Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+    for (Type = RpcNotificationTypeEvent; Type <= RpcNotificationTypeCallback; Type++)
+    {
+        memset(&Worker.Info, 0, sizeof(Worker.Info));
+        Worker.Type = Type;
+        Worker.Subscribe = TRUE;
+        switch (Type)
+        {
+        case RpcNotificationTypeEvent:
+            Worker.Info.hEvent = Event;
+            break;
+        case RpcNotificationTypeApc:
+            Worker.Info.APC.NotificationRoutine = NeverCalled;
+            break;
+        case RpcNotificationTypeIoc:
+            Worker.Info.IOC.hIOPort = Port;
+            break;
+        case RpcNotificationTypeHwnd:
+            Worker.Info.HWND.hWnd = GetDesktopWindow();
+            break;
+        default:
+            Worker.Info.NotificationRoutine = NeverCalled;
+            break;
+        }
+        Status = RunWorker(&Worker);
+        ok(Status == RPC_S_CANNOT_SUPPORT, "type %u: the worker got %ld\n", Type, Status);
+        Status = RpcServerUnsubscribeForNotification(Binding, RpcNotificationClientDisconnect, &Queued);
+        ok(Status == RPC_S_INVALID_ARG, "type %u: the worker left a subscription, %ld\n", Type, Status);
+    }
+
+    /* The subscription of the call itself stays out of reach for the worker. */
+    memset(&Worker.Info, 0, sizeof(Worker.Info));
+    Worker.Info.hEvent = Event;
+    Worker.Subscribe = FALSE;
+    Status = RpcServerSubscribeForNotification(Binding, RpcNotificationClientDisconnect, RpcNotificationTypeEvent,
+                                               &Worker.Info);
+    ok(Status == RPC_S_OK, "RpcServerSubscribeForNotification returned %ld\n", Status);
+    Status = RunWorker(&Worker);
+    ok(Status == RPC_S_CANNOT_SUPPORT, "the worker got %ld\n", Status);
+    Status = RpcServerUnsubscribeForNotification(Binding, RpcNotificationClientDisconnect, &Queued);
+    ok(Status == RPC_S_OK, "RpcServerUnsubscribeForNotification returned %ld\n", Status);
+    CloseHandle(Event);
+    CloseHandle(Port);
+}
+
 long s_Inspect(handle_t Binding, long Transport, long Tcp)
 {
     RPC_ASYNC_NOTIFICATION_INFO Info = { { 0 } }, Callback = { { 0 } };
@@ -79,6 +179,7 @@ long s_Inspect(handle_t Binding, long Transport, long Tcp)
     Status = RpcServerUnsubscribeForNotification(NULL, RpcNotificationClientDisconnect, &Queued);
     ok(Status == RPC_S_OK, "RpcServerUnsubscribeForNotification returned %ld\n", Status);
     ok(Queued == 0, "%lu notifications for a present client\n", Queued);
+    TestWorker(Binding);
     return 0x1234;
 }
 
