@@ -9,9 +9,11 @@
 #include <apitest.h>
 
 extern void func_FrameworkInputPane(void);
+extern void func_VirtualDesktopManager(void);
 
 const struct test winetest_testlist[] =
 {
     { "FrameworkInputPane", func_FrameworkInputPane },
+    { "VirtualDesktopManager", func_VirtualDesktopManager },
     { 0, 0 }
 };

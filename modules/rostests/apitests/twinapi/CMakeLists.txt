@@ -1,5 +1,6 @@
 add_executable(twinapi_apitest
     FrameworkInputPane.c
+    VirtualDesktopManager.c
     testlist.c)
 set_module_type(twinapi_apitest win32cui)
 target_include_directories(twinapi_apitest PRIVATE ${LIBERNT_SOURCE_DIR}/dll/win32)
