@@ -12,6 +12,7 @@
 
 #include <rpc.h>
 #include <dsgetdc.h>
+#include <lmwksta.h>
 #include "netdfs_c.h"
 #include "dfsinfo.h"
 
@@ -69,6 +70,60 @@ DfsIsThisComputer(
     return FALSE;
 }
 
+static BOOL
+DfsIsAddress(
+    _In_ PCWSTR Name)
+{
+    ULONG Dots = 0;
+
+    for (; *Name != UNICODE_NULL; Name++)
+    {
+        if (*Name == L'.')
+            Dots++;
+        else if (*Name < L'0' || *Name > L'9')
+            return FALSE;
+    }
+    return Dots == 3;
+}
+
+/*
+ * The name of a domain leads to one of its controllers, which has another name of its own.
+ * A failed search for a domain proves nothing: there may be no locator, or no controller may answer it.
+ */
+static NET_API_STATUS
+DfsConfirmServer(
+    _In_ PCWSTR Name)
+{
+    PDOMAIN_CONTROLLER_INFOW Controller = NULL;
+    PWKSTA_INFO_100 Computer = NULL;
+    NET_API_STATUS Status;
+    SIZE_T Length;
+
+    if (DfsIsThisComputer(Name) || DfsIsAddress(Name))
+        return NERR_Success;
+
+    /* TODO: Ask the domain for a root target of the namespace, its own name is no server */
+    if (DsGetDcNameW(NULL, Name, NULL, NULL, 0, &Controller) == ERROR_SUCCESS)
+    {
+        NetApiBufferFree(Controller);
+        return ERROR_NOT_SUPPORTED;
+    }
+
+    Status = NetWkstaGetInfo((PWSTR)Name, 100, (PBYTE*)&Computer);
+    if (Status != NERR_Success)
+        return Status;
+    Length = min(wcscspn(Name, L"."), MAX_COMPUTERNAME_LENGTH);
+    if (Computer == NULL || Computer->wki100_computername == NULL ||
+        wcslen(Computer->wki100_computername) != Length ||
+        _wcsnicmp(Computer->wki100_computername, Name, Length) != 0)
+    {
+        /* A domain or an alias; the DFS server must not be asked before it is known which */
+        Status = ERROR_NOT_SUPPORTED;
+    }
+    NetApiBufferFree(Computer);
+    return Status;
+}
+
 /* Returns the server to talk to, with its two leading separators */
 static NET_API_STATUS
 DfsFindServer(
@@ -95,12 +150,11 @@ DfsFindServer(
         while (*Name == L'\\')
             Name++;
     }
-    else if (Kind == DfsNameNamespace && !DfsIsThisComputer(Name) &&
-             DsGetDcNameW(NULL, Name, NULL, NULL, 0, &Controller) == ERROR_SUCCESS)
+    else if (Kind == DfsNameNamespace)
     {
-        /* TODO: Ask the domain for a root target of the namespace, its own name is no server */
-        NetApiBufferFree(Controller);
-        return ERROR_NOT_SUPPORTED;
+        Status = DfsConfirmServer(Name);
+        if (Status != NERR_Success)
+            return Status;
     }
 
     Size = (wcslen(Name) + 3) * sizeof(WCHAR);
