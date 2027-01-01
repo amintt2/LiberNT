@@ -13,6 +13,9 @@ extern PUSHORT NLS_OEM_LEAD_BYTE_INFO;
 extern PUSHORT NlsUnicodeToMbOemTable;
 extern USHORT NlsOemDefaultChar;
 extern WCHAR NlsUnicodeDefaultChar;
+extern USHORT NlsOemCodePage;
+
+#define CODE_PAGE_UTF8 65001
 
 WCHAR
 NTAPI
@@ -51,6 +54,14 @@ RtlxOemStringToUnicodeSize(PCOEM_STRING String)
     ULONG Count = String->Length;
     ULONG Index;
 
+    if (NlsOemCodePage == CODE_PAGE_UTF8)
+    {
+        ULONG Bytes = 0;
+
+        if (String->Length)
+            RtlUTF8ToUnicodeN(NULL, 0, &Bytes, String->Buffer, String->Length);
+        return Bytes + sizeof(WCHAR);
+    }
     if (NLS_MB_OEM_CODE_PAGE_TAG)
     {
         for (Index = 0; Index + 1 < String->Length; ++Index)
@@ -83,6 +94,13 @@ RtlxUnicodeStringToOemSize(PCUNICODE_STRING String)
     ULONG Index, Count = String->Length / sizeof(WCHAR);
     ULONG Bytes = Count;
 
+    if (NlsOemCodePage == CODE_PAGE_UTF8)
+    {
+        Bytes = 0;
+        if (String->Length)
+            RtlUnicodeToUTF8N(NULL, 0, &Bytes, String->Buffer, String->Length);
+        return Bytes + 1;
+    }
     if (NLS_MB_OEM_CODE_PAGE_TAG)
     {
         for (Index = 0; Index < Count; ++Index)
@@ -179,6 +197,8 @@ RtlpDidUnicodeToOemWork(PCUNICODE_STRING Source, PCOEM_STRING Result)
 {
     ULONG Index = 0, Offset = 0;
 
+    if (NlsOemCodePage == CODE_PAGE_UTF8)
+        return TRUE;
     while (Offset < Result->Length && Index < Source->Length / sizeof(WCHAR))
     {
         USHORT Code = (UCHAR)Result->Buffer[Offset++];

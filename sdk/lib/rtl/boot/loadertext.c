@@ -78,6 +78,7 @@ BOOLEAN NlsMbOemCodePageTag = FALSE;
 PUSHORT NlsLeadByteInfo = RtlpNoLeadBytes;
 PUSHORT NlsOemLeadByteInfo = RtlpNoLeadBytes;
 PUSHORT NlsUnicodeToMbOemTable = NULL;
+USHORT NlsOemCodePage = 437;
 USHORT NlsOemDefaultChar = UNKNOWN_BYTE;
 WCHAR NlsUnicodeDefaultChar = UNKNOWN_BYTE;
 
