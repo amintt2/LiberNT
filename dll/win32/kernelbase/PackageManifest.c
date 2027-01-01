@@ -650,3 +650,41 @@ ReadPackageManifest(
     *Manifest = Result;
     return ERROR_SUCCESS;
 }
+
+/* Only a framework package serves others, and a resource package holds nothing but the resources of its family */
+BOOL
+IsFrameworkManifest(
+    _In_ const PACKAGE_MANIFEST *Manifest)
+{
+    return (Manifest->Properties & (PACKAGE_PROPERTY_FRAMEWORK | PACKAGE_PROPERTY_RESOURCE)) ==
+           PACKAGE_PROPERTY_FRAMEWORK;
+}
+
+/*
+ * Tells whether a dependency can resolve to the package, which its name does not say: the resource packages of a
+ * family have the same family name. A host runtime need not be a framework. A package that cannot be read serves
+ * nobody; only a lack of memory is an error, because the result would differ the next time.
+ */
+LONG
+CheckDependencyTarget(
+    _In_ PCWSTR FullName,
+    _In_ BOOL HostRuntime,
+    _Out_ PBOOL Suitable)
+{
+    PPACKAGE_MANIFEST Manifest;
+    PWSTR Path;
+    LONG Error;
+
+    *Suitable = FALSE;
+    Error = AppxIndexReadStagedPath(FullName, &Path);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = ReadPackageManifest(Path, &Manifest);
+        AppxIndexFree(Path);
+    }
+    if (Error != ERROR_SUCCESS)
+        return Error == ERROR_NOT_ENOUGH_MEMORY ? Error : ERROR_SUCCESS;
+    *Suitable = HostRuntime ? !(Manifest->Properties & PACKAGE_PROPERTY_RESOURCE) : IsFrameworkManifest(Manifest);
+    FreePackageManifest(Manifest);
+    return ERROR_SUCCESS;
+}
