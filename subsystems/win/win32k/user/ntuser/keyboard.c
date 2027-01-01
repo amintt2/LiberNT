@@ -869,6 +869,10 @@ SnapWindow(HWND hWnd)
 
     TRACE("SnapWindow(%p)\n", hWnd);
 
+    /* The clipboard belongs to the user, who is not there */
+    if (UserIsInputLocked())
+        return;
+
     if (bFullScreen)
     {
         /* Capture the composed screen DC rather than the desktop window's DC,

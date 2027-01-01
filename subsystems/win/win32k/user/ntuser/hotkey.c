@@ -302,6 +302,8 @@ co_UserProcessHotKeys(WORD wVk, BOOL bIsDown, BOOL bIsRepeat, UINT fModifiers)
         if (pHotKey->id == IDHK_WINKEY)
         {
             ASSERT(!bIsDown);
+            if (UserIsInputLocked())
+                return FALSE;
             pWnd = ValidateHwndNoErr(UserGetDisplayInputWindowStation()->ShellWindow);
             if (pWnd)
             {
