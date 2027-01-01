@@ -616,19 +616,20 @@ typedef struct _NtfsLookupSlot
     NtfsIndexEntryTable Table;
 } NtfsLookupSlot, *PNtfsLookupSlot;
 
-/* A piece of the volume some staged writes changed. */
-typedef struct _NtfsStagedBlock
+/* One held write, in whole sectors. */
+typedef struct _NtfsStagedWrite
 {
-    struct _NtfsStagedBlock* Next;
+    /* In the order of the operation. */
+    struct _NtfsStagedWrite* Next;
+    /* The one published before it. */
+    struct _NtfsStagedWrite* Previous;
     ULONGLONG Offset;
     ULONG Length;
-    /* The last write that changed a sector, counted from one; zero if none did. See StagedWrites::RemovesNames. */
-    ULONG LastWrite[8];
-    /* One bit a sector. */
-    UCHAR WrittenSectors;
-    /* Length bytes as they were before the stage, then Length bytes as it leaves them. */
+    ULONG Stage;
+    BOOLEAN Deferred;
+    /* Length bytes as the write leaves them, then Length bytes as it finds them. */
     UCHAR Images[1];
-} NtfsStagedBlock, *PNtfsStagedBlock;
+} NtfsStagedWrite, *PNtfsStagedWrite;
 
 /*
  * Holds back every write one thread makes to a volume, so that an operation
@@ -636,9 +637,11 @@ typedef struct _NtfsStagedBlock
  * changes. Reads of that thread see the held writes; no other thread does.
  * The caller's metadata serialization keeps other writers away.
  *
- * Publishing needs no memory and puts the old contents back when a write
- * fails. That is no transaction: a crash halfway, or a volume that refuses
- * the old contents too, leaves a part of the writes.
+ * They are published one by one, in the order and with the contents the
+ * operation gave them, so nothing reaches the volume before what it refers to.
+ * Publishing needs no memory and takes the writes back when one fails. That is
+ * no transaction: a crash halfway leaves the first writes, and so does a
+ * volume that refuses the old contents too (see Uncertain).
  */
 class StagedWrites
 {
@@ -654,14 +657,20 @@ public:
     NTSTATUS Read(_In_ ULONGLONG Offset, _In_ ULONG Length, _Inout_ PUCHAR Buffer) const;
     NTSTATUS Write(_In_ ULONGLONG Offset, _In_ ULONG Length, _In_ const UCHAR* Buffer);
 
-    /* Writes one stage, and on failure what was there before it. */
+    /* Writes one stage. On failure the volume is as before it, unless Uncertain is set. */
     NTSTATUS Publish(_In_ ULONG Stage);
 
     /* Later writes belong to this stage. */
     void StartRelease();
 
-    /* Writes that only take names away are published after the rest of their stage. */
-    BOOLEAN RemovesNames = FALSE;
+    /*
+     * Writes made while this is set are published after the rest of their
+     * stage: they only take away what the other writes replace.
+     */
+    BOOLEAN DefersWrites = FALSE;
+
+    /* A failed stage could not be taken back: its first writes, and a part of the next one, are on the volume. */
+    BOOLEAN Uncertain = FALSE;
 
     /* The first write that could not be held, kept because some callers only log it. */
     NTSTATUS Failure = STATUS_SUCCESS;
@@ -673,18 +682,18 @@ public:
     struct DataRun* ReleaseRuns = NULL;
 
 private:
-    NTSTATUS GetBlock(_In_ ULONGLONG Offset, _Out_ PNtfsStagedBlock* Block);
-    static const ULONG RemovalFlag = 0x80000000;
-
-    ULONG WriteAt(_In_ ULONG Index) const;
-    NTSTATUS WriteSectors(_Inout_ PNtfsStagedBlock Block, _In_ ULONG Write, _In_ BOOLEAN Restore);
-    void RestoreStage(_In_ ULONG Stage);
+    static void Overlay(_In_ const NtfsStagedWrite* Write,
+                        _In_ ULONGLONG Offset,
+                        _In_ ULONG Length,
+                        _Inout_ PUCHAR Buffer);
+    PNtfsStagedWrite NextToPublish(_In_ ULONG Stage, _In_opt_ PNtfsStagedWrite Write) const;
+    NTSTATUS Prepare(_In_ ULONG Stage);
+    void Undo(_In_ PNtfsStagedWrite Write);
 
     class Volume* DiskVolume;
-    ULONG BlockSize;
     ULONG Stage = NameStage;
-    ULONG WriteCount = 0;
-    PNtfsStagedBlock Blocks[StageCount] = {};
+    PNtfsStagedWrite First = NULL;
+    PNtfsStagedWrite Last = NULL;
 };
 
 typedef class Volume
@@ -2417,12 +2426,14 @@ public:
         _Inout_ PWCHAR OldQuery,
         _Inout_ PWCHAR NewQuery,
         _In_opt_ PCWSTR PreferredShortName = NULL,
-        _In_ ULONG PreferredShortNameLength = 0);
+        _In_ ULONG PreferredShortNameLength = 0,
+        _In_opt_ PFileRecord SourceRecord = NULL);
 
     NTSTATUS
     CreateHardLink(
         _Inout_ PWCHAR ExistingQuery,
-        _Inout_ PWCHAR NewQuery);
+        _Inout_ PWCHAR NewQuery,
+        _In_opt_ PFileRecord SourceRecord = NULL);
 
     NTSTATUS
     ReplaceFile(
@@ -2432,6 +2443,7 @@ public:
         _In_ BOOLEAN ReplaceDirectory,
         _In_opt_ PCWSTR PreferredShortName,
         _In_ ULONG PreferredShortNameLength,
+        _In_opt_ PFileRecord SourceRecord,
         _In_opt_ PFileRecord CanonicalRecord,
         _In_ BOOLEAN KeepUnlinkedRecord,
         _Out_opt_ PBOOLEAN RecordDeleted);
@@ -2655,9 +2667,18 @@ private:
     RestoreStagedState(
         _In_ const StagedState* State);
 
+    void
+    DropStagedState(
+        _In_ const StagedState* State);
+
     static BOOLEAN
     IsCanonicalRecord(
         _In_ PFileRecord CanonicalRecord,
+        _In_ PFileRecord File);
+
+    static void
+    RefreshOpenRecord(
+        _Inout_ PFileRecord OpenRecord,
         _In_ PFileRecord File);
 
     NTSTATUS
@@ -2668,6 +2689,7 @@ private:
         _In_ BOOLEAN ReplaceDirectory,
         _In_opt_ PCWSTR PreferredShortName,
         _In_ ULONG PreferredShortNameLength,
+        _In_opt_ PFileRecord SourceRecord,
         _In_opt_ PFileRecord CanonicalRecord,
         _In_ BOOLEAN KeepUnlinkedRecord,
         _Out_ PBOOLEAN RecordDeleted,

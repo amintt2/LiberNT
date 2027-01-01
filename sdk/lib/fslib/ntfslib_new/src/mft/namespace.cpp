@@ -1226,6 +1226,18 @@ MasterFileTable::IsCanonicalRecord(
            !CanonicalRecord->BaseRecordOwner && !File->BaseRecordOwner;
 }
 
+/* Gives an open record what the volume now holds. Needs neither memory nor a read, so it cannot fail. */
+void
+MasterFileTable::RefreshOpenRecord(
+    _Inout_ PFileRecord OpenRecord,
+    _In_ PFileRecord File)
+{
+    NTSTATUS Status = OpenRecord->RefreshFrom(*File);
+
+    ASSERT(NT_SUCCESS(Status));
+    UNREFERENCED_PARAMETER(Status);
+}
+
 NTSTATUS
 MasterFileTable::DeleteChild(
     _Inout_ PFileRecord Parent,
@@ -1587,7 +1599,8 @@ MasterFileTable::DeleteUnlinkedFile(
 NTSTATUS
 MasterFileTable::CreateHardLink(
     _Inout_ PWCHAR ExistingQuery,
-    _Inout_ PWCHAR NewQuery)
+    _Inout_ PWCHAR NewQuery,
+    _In_opt_ PFileRecord SourceRecord)
 {
     Directory NewParentIndex(DiskVolume);
     PFileRecord OldParent = NULL;
@@ -1625,6 +1638,11 @@ MasterFileTable::CreateHardLink(
         &OldNameLength);
     if (!NT_SUCCESS(Status))
         return Status;
+    if (SourceRecord && !IsCanonicalRecord(SourceRecord, Child))
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Done;
+    }
     if (Child->Header->Flags &
         FR_IS_DIRECTORY)
     {
@@ -1735,6 +1753,8 @@ MasterFileTable::CreateHardLink(
     }
 
 Done:
+    if (NT_SUCCESS(Status) && SourceRecord)
+        RefreshOpenRecord(SourceRecord, Child);
     if (NewParent != OldParent)
         delete NewParent;
     delete Child;
@@ -1801,6 +1821,28 @@ MasterFileTable::RestoreStagedState(
     DiskVolume->ForgetLookupNodes();
 }
 
+/*
+ * The volume holds a part of the staged writes. Nothing cached from before or
+ * after them is known to match it, so none of it may be written there.
+ */
+void
+MasterFileTable::DropStagedState(
+    _In_ const StagedState* State)
+{
+    if (RtlCompareMemory(MFTFile->Data, State->MftRecord, MFTFile->RecordBufferSize) != MFTFile->RecordBufferSize)
+        MFTFile->DurableStateUnknown = TRUE;
+    delete DiskVolume->CachedBitmapFile;
+    DiskVolume->CachedBitmapFile = NULL;
+    DiskVolume->CachedBitmapData = NULL;
+
+    FreeRecordHint = State->FreeRecordHint;
+    DiskVolume->FreeClusterHint = State->FreeClusterHint;
+    DiskVolume->FreeClusterCountKnown = FALSE;
+    DiskVolume->MftZoneStart = State->MftZoneStart;
+    DiskVolume->MftZoneEnd = State->MftZoneEnd;
+    DiskVolume->ForgetLookupNodes();
+}
+
 NTSTATUS
 MasterFileTable::ReserveFileRecords(
     _In_ ULONG Count)
@@ -1828,14 +1870,17 @@ MasterFileTable::ReserveFileRecords(
 
 /*
  * Gives the file at OldQuery the name NewQuery, which another file holds:
- * a rename, or one more link to it. CanonicalRecord is an open record of the
- * file that loses the name; with KeepUnlinkedRecord its last name leaves the
+ * a rename, or one more link to it. SourceRecord is an open record of that
+ * file and CanonicalRecord one of the file that loses the name; both are
+ * refreshed. With KeepUnlinkedRecord the loss of its last name leaves the
  * record allocated, for the caller to delete with its last handle.
  *
  * Everything that can fail runs on staged writes. The new name then reaches
  * the volume before anything of the old file is freed. An error leaves both
- * files and their names as they were, unless the volume also refuses the
- * writes that put the old contents back; even then no data is freed.
+ * files and their names as they were, with one exception: when the volume also
+ * refuses the writes that put the old contents back, the change stays half
+ * done and the error is STATUS_FILE_CORRUPT_ERROR. No data is freed even then,
+ * and the two open records refuse further writes.
  */
 NTSTATUS
 MasterFileTable::ReplaceFile(
@@ -1845,6 +1890,7 @@ MasterFileTable::ReplaceFile(
     _In_ BOOLEAN ReplaceDirectory,
     _In_opt_ PCWSTR PreferredShortName,
     _In_ ULONG PreferredShortNameLength,
+    _In_opt_ PFileRecord SourceRecord,
     _In_opt_ PFileRecord CanonicalRecord,
     _In_ BOOLEAN KeepUnlinkedRecord,
     _Out_opt_ PBOOLEAN RecordDeleted)
@@ -1870,6 +1916,7 @@ MasterFileTable::ReplaceFile(
             ReplaceDirectory,
             PreferredShortName,
             PreferredShortNameLength,
+            SourceRecord,
             CanonicalRecord,
             KeepUnlinkedRecord,
             &Deleted,
@@ -1898,6 +1945,7 @@ MasterFileTable::TryReplaceFile(
     _In_ BOOLEAN ReplaceDirectory,
     _In_opt_ PCWSTR PreferredShortName,
     _In_ ULONG PreferredShortNameLength,
+    _In_opt_ PFileRecord SourceRecord,
     _In_opt_ PFileRecord CanonicalRecord,
     _In_ BOOLEAN KeepUnlinkedRecord,
     _Out_ PBOOLEAN RecordDeleted,
@@ -1905,7 +1953,9 @@ MasterFileTable::TryReplaceFile(
 {
     StagedWrites Writes(DiskVolume);
     StagedState State;
+    PFileRecord SourceParent = NULL;
     PFileRecord Parent = NULL;
+    PFileRecord Source = NULL;
     PFileRecord Target = NULL;
     PWCHAR Name;
     ULONG NameLength;
@@ -1919,15 +1969,13 @@ MasterFileTable::TryReplaceFile(
 
     Status = LookupParentAndChild(
         OldQuery,
-        &Parent,
-        &Target,
+        &SourceParent,
+        &Source,
         &SourceReference,
         &Name,
         &NameLength);
     if (!NT_SUCCESS(Status))
         return Status;
-    delete Target;
-    delete Parent;
     Status = LookupParentAndChild(
         NewQuery,
         &Parent,
@@ -1936,47 +1984,74 @@ MasterFileTable::TryReplaceFile(
         &Name,
         &NameLength);
     if (!NT_SUCCESS(Status))
+    {
+        delete SourceParent;
+        delete Source;
         return Status;
+    }
     if (SourceReference == TargetReference)
         Status = STATUS_OBJECT_NAME_COLLISION;
-    else if (CanonicalRecord && !IsCanonicalRecord(CanonicalRecord, Target))
+    else if ((SourceRecord && !IsCanonicalRecord(SourceRecord, Source)) ||
+             (CanonicalRecord && !IsCanonicalRecord(CanonicalRecord, Target)))
         Status = STATUS_INVALID_PARAMETER;
     if (NT_SUCCESS(Status))
         Status = SaveStagedState(&State);
     if (!NT_SUCCESS(Status))
     {
+        delete SourceParent;
+        delete Source;
         delete Target;
         delete Parent;
         return Status;
     }
 
     Writes.Begin();
-    Writes.RemovesNames = TRUE;
-    Status = DeleteChild(
-        Parent,
-        Target,
-        TargetReference,
-        Name,
+    /*
+     * Data that must leave the record for the new name change the entries of
+     * the old name's directory. That may be the directory of both names, and
+     * this write must not carry the removal of the new one.
+     */
+    Status = EnsureFileNameSpace(
+        Source,
         NameLength,
-        ReplaceDirectory,
-        NULL,
-        FALSE,
-        NULL,
-        TRUE);
+        SourceParent,
+        Parent,
+        !Link && DiskVolume->Generate8dot3Names && !NtfsIsLegalShortName(Name, NameLength) ? 12 : 0);
+    if (Status == STATUS_BUFFER_TOO_SMALL)
+        Status = STATUS_SUCCESS; /* The next step makes an attribute list. */
+    delete SourceParent;
+    if (NT_SUCCESS(Status))
+    {
+        /* The name goes to the new file first; only then may the old one lose it. */
+        Writes.DefersWrites = TRUE;
+        Status = DeleteChild(
+            Parent,
+            Target,
+            TargetReference,
+            Name,
+            NameLength,
+            ReplaceDirectory,
+            NULL,
+            FALSE,
+            NULL,
+            TRUE);
+        Writes.DefersWrites = FALSE;
+    }
     /* The next step loads the parent again, as the first one left it. */
     delete Parent;
     if (NT_SUCCESS(Status))
     {
-        Writes.RemovesNames = FALSE;
         Status = Link
             ? CreateHardLink(
                   OldQuery,
-                  NewQuery)
+                  NewQuery,
+                  Source)
             : RenameFile(
                   OldQuery,
                   NewQuery,
                   PreferredShortName,
-                  PreferredShortNameLength);
+                  PreferredShortNameLength,
+                  Source);
     }
     if (NT_SUCCESS(Status) &&
         Target->Header->HardLinkCount == 0 &&
@@ -2002,19 +2077,30 @@ MasterFileTable::TryReplaceFile(
         Status = Writes.Publish(StagedWrites::NameStage);
     if (!NT_SUCCESS(Status))
     {
-        RestoreStagedState(&State);
+        if (Writes.Uncertain)
+        {
+            DropStagedState(&State);
+            if (SourceRecord)
+                SourceRecord->DurableStateUnknown = TRUE;
+            if (CanonicalRecord)
+                CanonicalRecord->DurableStateUnknown = TRUE;
+            Status = STATUS_FILE_CORRUPT_ERROR;
+        }
+        else
+        {
+            RestoreStagedState(&State);
+        }
+        delete Source;
         delete Target;
         return Status;
     }
 
     /* The names have changed: from here on nothing is an error for the caller. */
+    if (SourceRecord)
+        RefreshOpenRecord(SourceRecord, Source);
     if (CanonicalRecord)
-    {
-        NTSTATUS RefreshStatus = CanonicalRecord->RefreshFrom(*Target);
-
-        ASSERT(NT_SUCCESS(RefreshStatus));
-        UNREFERENCED_PARAMETER(RefreshStatus);
-    }
+        RefreshOpenRecord(CanonicalRecord, Target);
+    delete Source;
     delete Target;
     if (DeleteTarget)
     {
@@ -2028,8 +2114,7 @@ MasterFileTable::TryReplaceFile(
         }
         else
         {
-            DiskVolume->FreeClusterCountKnown = FALSE;
-            DiskVolume->ForgetLookupNodes();
+            DropStagedState(&State);
         }
         if (!NT_SUCCESS(DeleteStatus))
             DPRINT1("The replaced file's space was not all released: 0x%lx.\n", DeleteStatus);
@@ -2303,7 +2388,8 @@ MasterFileTable::RenameFile(
     _Inout_ PWCHAR OldQuery,
     _Inout_ PWCHAR NewQuery,
     _In_opt_ PCWSTR PreferredShortName,
-    _In_ ULONG PreferredShortNameLength)
+    _In_ ULONG PreferredShortNameLength,
+    _In_opt_ PFileRecord SourceRecord)
 {
     Directory OldParentIndex(DiskVolume);
     Directory NewParentIndex(DiskVolume);
@@ -2353,6 +2439,11 @@ MasterFileTable::RenameFile(
         &OldNameLength);
     if (!NT_SUCCESS(Status))
         return Status;
+    if (SourceRecord && !IsCanonicalRecord(SourceRecord, Child))
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Done;
+    }
     OldParentReference =
         MakeFileReference(OldParent);
 
@@ -2587,8 +2678,6 @@ MasterFileTable::RenameFile(
         goto Rollback;
     NewEntryAdded = TRUE;
 
-    if (StagedWrites* Writes = DiskVolume->CurrentStagedWrites())
-        Writes->RemovesNames = TRUE;
     if (!CaseOnly)
     {
         Status =
@@ -2612,9 +2701,6 @@ MasterFileTable::RenameFile(
         if (!NT_SUCCESS(Status))
             goto Rollback;
     }
-
-    if (StagedWrites* Writes = DiskVolume->CurrentStagedWrites())
-        Writes->RemovesNames = FALSE;
 
     /* Drop the old on-record names and settle the link count. */
     Status = RemoveFileNameFromRecord(
@@ -2795,6 +2881,8 @@ Rollback:
     }
 
 Done:
+    if (NT_SUCCESS(Status) && SourceRecord)
+        RefreshOpenRecord(SourceRecord, Child);
     if (NewParent != OldParent)
         delete NewParent;
     delete Child;

@@ -113,9 +113,11 @@ NtfsFileRecordRefresh(
     if (!Fr || !Refreshed)
         return STATUS_INVALID_PARAMETER;
     NTFS_FILE_RECORD_OPERATION(Fr);
-    NTFS_FILE_RECORD_OPERATION(Refreshed);
-    return reinterpret_cast<PFileRecord>(Fr)->RefreshFrom(
+    NTSTATUS Status = reinterpret_cast<PFileRecord>(Fr)->RefreshFrom(
         *reinterpret_cast<PFileRecord>(Refreshed));
+
+    /* The copy of a record nobody knows must not be written either */
+    return NT_SUCCESS(Status) ? reinterpret_cast<PFileRecord>(Fr)->CheckDurableState() : Status;
 }
 
 PAttribute

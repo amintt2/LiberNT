@@ -150,15 +150,28 @@ NtfsTargetLeaf(_Inout_ PUNICODE_STRING Name)
     Name->Length = Name->MaximumLength = (End - Start) * sizeof(WCHAR);
 }
 
-/* Gives the file at OldName the name of a file nobody has open. A failure changes nothing. */
+/* After a replacement that was neither finished nor undone, names have to be looked up on the volume again. */
+static
+VOID
+NtfsForgetUncertainNames(_In_ PVolumeContextBlock VolCB)
+{
+    NtfsEvictAllCachedRecords(VolCB);
+    NtfsForgetAllMissingNames(VolCB);
+}
+
+/*
+ * Gives the file at OldName the name of a file nobody has open. A failure changes nothing, unless it is
+ * STATUS_FILE_CORRUPT_ERROR: then the change could not be undone, and Source refuses to be written.
+ */
 static
 NTSTATUS
 NtfsReplaceClosedTarget(_In_ PVolumeContextBlock VolCB,
+                        _Inout_ PNtfsFileRecord Source,
                         _In_ PCUNICODE_STRING OldName,
                         _In_ PCUNICODE_STRING NewName,
                         _In_ ULONGLONG RecordNumber,
                         _In_ BOOLEAN Link,
-                        _In_ BOOLEAN IsDirectory,
+                        _In_ BOOLEAN ReplaceDirectory,
                         _In_opt_ PCUNICODE_STRING ShortName)
 {
     BOOLEAN RecordDeleted = FALSE;
@@ -170,13 +183,15 @@ NtfsReplaceClosedTarget(_In_ PVolumeContextBlock VolCB,
     Status = NtfsMasterFileTableReplaceFile(NtfsVolumeGetMft(VolCB->DiskVolume),
                                             OldName->Buffer, OldName->Length / sizeof(WCHAR),
                                             NewName->Buffer, NewName->Length / sizeof(WCHAR),
-                                            Link, IsDirectory,
+                                            Link, ReplaceDirectory,
                                             ShortName ? ShortName->Buffer : NULL,
                                             ShortName ? ShortName->Length / sizeof(WCHAR) : 0,
-                                            NULL, FALSE, &RecordDeleted);
+                                            Source, NULL, FALSE, &RecordDeleted);
     ASSERT(NT_SUCCESS(Status) || !RecordDeleted);
     if (RecordDeleted)
         NtfsMarkFileRecordStreamsDeleted(VolCB, RecordNumber);
+    if (Status == STATUS_FILE_CORRUPT_ERROR)
+        NtfsForgetUncertainNames(VolCB);
     NtfsEvictCachedRecord(VolCB, NewName->Buffer, NewName->Length / sizeof(WCHAR), RecordDeleted);
     NtfsEvictCachedRecordsOfFile(VolCB, RecordNumber);
     InterlockedIncrement(&VolCB->DirGeneration);
@@ -202,7 +217,6 @@ NtfsSetLinkInformation(_In_ PVolumeContextBlock VolCB,
     PFILE_OBJECT TargetFileObject;
     PFileContextBlock TargetFileCB = NULL;
     PNtfsFileRecord ExistingRecord = NULL;
-    PNtfsFileRecord RefreshedRecord = NULL;
     UNICODE_STRING ParentName;
     UNICODE_STRING LeafName;
     UNICODE_STRING NewName;
@@ -215,7 +229,6 @@ NtfsSetLinkInformation(_In_ PVolumeContextBlock VolCB,
     BOOLEAN ReplaceIfExists;
     BOOLEAN ExistingIsDirectory;
     BOOLEAN Replace = FALSE;
-    BOOLEAN Refreshed = FALSE;
     ULONG LinkAttributes = 0;
 
     if (BufferLength < FIELD_OFFSET(FILE_LINK_INFORMATION, FileName) || LinkInfo->FileNameLength == 0 ||
@@ -330,8 +343,9 @@ NtfsSetLinkInformation(_In_ PVolumeContextBlock VolCB,
         }
         if (ExistingRecordNumber == NtfsFileRecordGetNumber(FileCB->FileRec))
         {
-            Status = NtfsMasterFileTableRenameFile(Mft, NewName.Buffer, NewName.Length / sizeof(WCHAR),
-                                                   NewName.Buffer, NewName.Length / sizeof(WCHAR));
+            Status = NtfsMasterFileTableRenameFileEx(Mft, NewName.Buffer, NewName.Length / sizeof(WCHAR),
+                                                     NewName.Buffer, NewName.Length / sizeof(WCHAR),
+                                                     NULL, 0, FileCB->FileRec);
             if (NT_SUCCESS(Status))
             {
                 NtfsEvictCachedRecord(VolCB, NewName.Buffer, NewName.Length / sizeof(WCHAR), FALSE);
@@ -358,9 +372,10 @@ NtfsSetLinkInformation(_In_ PVolumeContextBlock VolCB,
             LinkAttributes = LinkBasic.FileAttributes;
     }
     Status = Replace
-        ? NtfsReplaceClosedTarget(VolCB, &FileCB->FileName, &NewName, ExistingRecordNumber, TRUE, FALSE, NULL)
-        : NtfsMasterFileTableCreateHardLink(Mft, FileCB->FileName.Buffer, FileCB->FileName.Length / sizeof(WCHAR),
-                                            NewName.Buffer, NewName.Length / sizeof(WCHAR));
+        ? NtfsReplaceClosedTarget(VolCB, FileCB->FileRec, &FileCB->FileName, &NewName, ExistingRecordNumber,
+                                  TRUE, FALSE, NULL)
+        : NtfsMasterFileTableCreateHardLinkEx(Mft, FileCB->FileName.Buffer, FileCB->FileName.Length / sizeof(WCHAR),
+                                              NewName.Buffer, NewName.Length / sizeof(WCHAR), FileCB->FileRec);
     if (NT_SUCCESS(Status) && NtfsUsnActive(VolCB))
     {
         PNTFS_NATIVE_LCB Lcb = FileCB->NativeCcb.Lcb;
@@ -380,26 +395,11 @@ RefreshRecord:
         NtfsForgetMissingName(VolCB, NewName.Buffer, NewName.Length / sizeof(WCHAR));
         InterlockedIncrement(&VolCB->DirGeneration);
 
-        RemainingNameLength = 0;
-        if (NT_SUCCESS(NtfsMasterFileTableGetFileRecordFromQueryEx(Mft, FileCB->FileName.Buffer,
-                                                                   FileCB->FileName.Length / sizeof(WCHAR), TRUE,
-                                                                   &RemainingNameLength, &RefreshedRecord)) &&
-            RemainingNameLength == 0)
-        {
-            NTSTATUS RefreshStatus = NtfsFileRecordRefresh(FileCB->FileRec, RefreshedRecord);
-
-            /* The link is on the volume, so this is no error for the caller. */
-            Refreshed = NT_SUCCESS(RefreshStatus);
-            if (!Refreshed)
-                DPRINT1("The open record of a linked file was not refreshed: 0x%08lx\n", RefreshStatus);
-        }
-        if (RefreshedRecord)
-            NtfsFileRecordDestroy(RefreshedRecord);
-
-        if (Refreshed && NtfsFileRecordNamesAreOutdated(FileCB->FileRec))
+        if (NtfsFileRecordNamesAreOutdated(FileCB->FileRec))
         {
             NTSTATUS NamesStatus = NtfsFileRecordRefreshNames(FileCB->FileRec);
 
+            /* The link is on the volume, so this is no error for the caller. */
             if (!NT_SUCCESS(NamesStatus))
                 DPRINT1("The listed attributes of a file were not updated: 0x%08lx\n", NamesStatus);
             InterlockedIncrement(&VolCB->DirGeneration);
@@ -1017,6 +1017,7 @@ NtfsCollectReplacementRecordsLocked(_In_ PVolumeContextBlock VolCB,
 static
 NTSTATUS
 NtfsReplaceOpenTarget(_In_ PVolumeContextBlock VolCB,
+                      _Inout_ PNtfsFileRecord Source,
                       _In_ PCUNICODE_STRING OldName,
                       _In_ PCUNICODE_STRING Name,
                       _In_ ULONGLONG RecordNumber,
@@ -1096,8 +1097,11 @@ NtfsReplaceOpenTarget(_In_ PVolumeContextBlock VolCB,
                                                 Name->Buffer, Name->Length / sizeof(WCHAR), FALSE, IsDirectory,
                                                 ShortName ? ShortName->Buffer : NULL,
                                                 ShortName ? ShortName->Length / sizeof(WCHAR) : 0,
-                                                Canonical, TRUE, NULL);
-        for (Index = 0; NT_SUCCESS(Status) && Index < Capacity; Index++)
+                                                Source, Canonical, TRUE, NULL);
+        if (Status == STATUS_FILE_CORRUPT_ERROR)
+            NtfsForgetUncertainNames(VolCB);
+        /* If nobody knows what is on the volume, the other open records learn that too */
+        for (Index = 0; (NT_SUCCESS(Status) || Status == STATUS_FILE_CORRUPT_ERROR) && Index < Capacity; Index++)
         {
             if (Records[Index] && Records[Index] != Canonical)
                 (void)NtfsFileRecordRefresh(Records[Index], Canonical);
@@ -1159,7 +1163,6 @@ NtfsSetRenameInformation(_In_ PVolumeContextBlock VolCB,
 {
     PFILE_OBJECT TargetFileObject;
     PFileContextBlock TargetFileCB = NULL;
-    PNtfsFileRecord RefreshedRecord = NULL;
     PNtfsFileRecord ExistingRecord = NULL;
     UNICODE_STRING ParentName;
     UNICODE_STRING LeafName;
@@ -1453,24 +1456,24 @@ NtfsSetRenameInformation(_In_ PVolumeContextBlock VolCB,
         ExistingRecord = NULL;
     }
 
-    RemainingNameLength = 0;
     NtfsCaptureTunnelName(VolCB, FileCB->FileRec, &FileCB->FileName, &OldTunnel);
     NtfsFindTunnelName(VolCB, NewParent->FileReference, &NewLeaf, IsDirectory, &NewTunnel);
     if (IsDirectory)
         NtfsForgetOpenParent(VolCB, FileCB->StreamCB->FileReference);
     ASSERT(!Replace || ExistingIsDirectory == IsDirectory);
     if (TargetOpen)
-        Status = NtfsReplaceOpenTarget(VolCB, &FileCB->FileName, &NewName, ExistingRecordNumber, IsDirectory,
-                                       NewTunnel.Valid ? &NewTunnel.ShortName : NULL, NewParent, &NewLeaf);
+        Status = NtfsReplaceOpenTarget(VolCB, FileCB->FileRec, &FileCB->FileName, &NewName, ExistingRecordNumber,
+                                       IsDirectory, NewTunnel.Valid ? &NewTunnel.ShortName : NULL, NewParent, &NewLeaf);
     else if (Replace)
-        Status = NtfsReplaceClosedTarget(VolCB, &FileCB->FileName, &NewName, ExistingRecordNumber, FALSE, IsDirectory,
-                                         NewTunnel.Valid ? &NewTunnel.ShortName : NULL);
+        Status = NtfsReplaceClosedTarget(VolCB, FileCB->FileRec, &FileCB->FileName, &NewName, ExistingRecordNumber,
+                                         FALSE, IsDirectory, NewTunnel.Valid ? &NewTunnel.ShortName : NULL);
     else
         Status = NtfsMasterFileTableRenameFileEx(NtfsVolumeGetMft(VolCB->DiskVolume),
                                                  FileCB->FileName.Buffer, FileCB->FileName.Length / sizeof(WCHAR),
                                                  NewName.Buffer, NewName.Length / sizeof(WCHAR),
                                                  NewTunnel.Valid ? NewTunnel.ShortBuffer : NULL,
-                                                 NewTunnel.ShortName.Length / sizeof(WCHAR));
+                                                 NewTunnel.ShortName.Length / sizeof(WCHAR),
+                                                 FileCB->FileRec);
     if (!NT_SUCCESS(Status))
     {
         goto Finish;
@@ -1560,23 +1563,7 @@ NtfsSetRenameInformation(_In_ PVolumeContextBlock VolCB,
     InterlockedIncrement(&VolCB->DirGeneration);
     InterlockedOr((volatile LONG *)&FileObject->Flags, FO_FILE_MODIFIED);
 
-    Status = NtfsMasterFileTableGetFileRecordFromQueryEx(NtfsVolumeGetMft(VolCB->DiskVolume), NewName.Buffer, NewName.Length / sizeof(WCHAR), TRUE, &RemainingNameLength, &RefreshedRecord);
-    if (NT_SUCCESS(Status) && RemainingNameLength == 0)
-    {
-        Status = NtfsFileRecordRefresh(FileCB->FileRec, RefreshedRecord);
-        NtfsFileRecordDestroy(RefreshedRecord);
-        /* The name has changed on the volume, so this is no error for the caller. */
-        if (NT_SUCCESS(Status))
-            NtfsApplyTunnelTime(FileCB->FileRec, &NewTunnel);
-        else
-            DPRINT1("The open record of a renamed file was not refreshed: 0x%08lx\n", Status);
-    }
-    else
-    {
-        if (RefreshedRecord)
-            NtfsFileRecordDestroy(RefreshedRecord);
-        DPRINT1("NtfsSetRenameInformation: renamed file but failed to refresh its record (0x%08lx, remaining %lu)\n", Status, RemainingNameLength);
-    }
+    NtfsApplyTunnelTime(FileCB->FileRec, &NewTunnel);
     NtfsUsnPostChange(VolCB, FileCB, USN_REASON_RENAME_NEW_NAME, NULL);
 
     Status = STATUS_SUCCESS;

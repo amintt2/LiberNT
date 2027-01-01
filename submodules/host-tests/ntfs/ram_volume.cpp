@@ -25,6 +25,10 @@ extern "C" BOOLEAN RamVolumeFailOnce;
 LONG RamVolumeFailPoolAfter = -1;
 BOOLEAN RamVolumeFailOnce;
 
+/* After the write that fails, this many succeed before one more fails. Those after it succeed again. */
+extern "C" LONG RamVolumeFailWriteAgain;
+LONG RamVolumeFailWriteAgain = -1;
+
 static NTSTATUS RamCopy(ULONGLONG Offset, ULONG Length, void *Target, const void *Source)
 {
     if (Offset > RAM_VOLUME_SIZE || Length > RAM_VOLUME_SIZE - Offset)
@@ -163,7 +167,10 @@ extern "C" NTSTATUS NtfsWriteVolumeContext(void *Context, ULONG BytesPerSector, 
     if (RamVolumeFailWriteAfter == 0)
     {
         if (RamVolumeFailOnce)
-            RamVolumeFailWriteAfter = -1;
+        {
+            RamVolumeFailWriteAfter = RamVolumeFailWriteAgain;
+            RamVolumeFailWriteAgain = -1;
+        }
         return STATUS_MEDIA_WRITE_PROTECTED;
     }
     if (RamVolumeFailWriteAfter > 0)

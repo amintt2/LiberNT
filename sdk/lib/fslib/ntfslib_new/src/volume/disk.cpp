@@ -70,28 +70,20 @@ Volume::CurrentStagedWrites() const
     return NtfsReadPointerAcquire(&StagingThread) == NtfsCurrentThread() ? Staged : NULL;
 }
 
-#define STAGED_BLOCK_SIZE 4096
-
 StagedWrites::StagedWrites(_In_ Volume* DiskVolume)
-    : DiskVolume(DiskVolume),
-      BlockSize(DiskVolume->BytesPerSector > STAGED_BLOCK_SIZE ? DiskVolume->BytesPerSector : STAGED_BLOCK_SIZE)
+    : DiskVolume(DiskVolume)
 {
-    ASSERT(BlockSize % DiskVolume->BytesPerSector == 0);
-    ASSERT(BlockSize / DiskVolume->BytesPerSector <= RTL_NUMBER_OF(Blocks[0]->LastWrite));
 }
 
 StagedWrites::~StagedWrites()
 {
     ASSERT(DiskVolume->Staged != this);
-    for (ULONG Index = 0; Index < StageCount; Index++)
+    while (First)
     {
-        while (Blocks[Index])
-        {
-            PNtfsStagedBlock Block = Blocks[Index];
+        PNtfsStagedWrite Write = First;
 
-            Blocks[Index] = Block->Next;
-            delete[] reinterpret_cast<PUCHAR>(Block);
-        }
+        First = Write->Next;
+        delete[] reinterpret_cast<PUCHAR>(Write);
     }
     FreeDataRun(ReleaseRuns);
 }
@@ -112,78 +104,36 @@ StagedWrites::End()
     DiskVolume->Staged = NULL;
 }
 
+/* Puts what a held write leaves over the part of Buffer it covers. */
+void
+StagedWrites::Overlay(_In_ const NtfsStagedWrite* Write,
+                      _In_ ULONGLONG Offset,
+                      _In_ ULONG Length,
+                      _Inout_ PUCHAR Buffer)
+{
+    ULONGLONG Start = Write->Offset > Offset ? Write->Offset : Offset;
+    ULONGLONG Stop = Write->Offset + Write->Length < Offset + Length ? Write->Offset + Write->Length : Offset + Length;
+
+    if (Start < Stop)
+    {
+        RtlCopyMemory(Buffer + (ULONG)(Start - Offset),
+                      Write->Images + (ULONG)(Start - Write->Offset),
+                      (ULONG)(Stop - Start));
+    }
+}
+
 NTSTATUS
 StagedWrites::Read(_In_ ULONGLONG Offset,
                    _In_ ULONG Length,
                    _Inout_ PUCHAR Buffer) const
 {
-    ULONG SectorSize = DiskVolume->BytesPerSector;
     NTSTATUS Status;
 
-    Status = NtfsReadVolumeContext(DiskVolume->IoContext, SectorSize, Offset, Length, Buffer);
+    Status = NtfsReadVolumeContext(DiskVolume->IoContext, DiskVolume->BytesPerSector, Offset, Length, Buffer);
     if (!NT_SUCCESS(Status))
         return Status;
-
-    /* A later stage changed what an earlier one left. */
-    for (ULONG Index = 0; Index < StageCount; Index++)
-    {
-        for (PNtfsStagedBlock Block = Blocks[Index]; Block; Block = Block->Next)
-        {
-            if (Block->Offset >= Offset + Length || Block->Offset + Block->Length <= Offset)
-                continue;
-            for (ULONG Sector = 0; Sector * SectorSize < Block->Length; Sector++)
-            {
-                ULONGLONG Start = Block->Offset + Sector * SectorSize;
-                ULONGLONG Stop = min(Block->Offset + (Sector + 1) * SectorSize, Offset + Length);
-
-                if (Start < Offset)
-                    Start = Offset;
-                if (!Block->LastWrite[Sector] || Start >= Stop)
-                    continue;
-                RtlCopyMemory(Buffer + (ULONG)(Start - Offset),
-                              Block->Images + Block->Length + (ULONG)(Start - Block->Offset),
-                              (ULONG)(Stop - Start));
-            }
-        }
-    }
-    return STATUS_SUCCESS;
-}
-
-NTSTATUS
-StagedWrites::GetBlock(_In_ ULONGLONG Offset,
-                       _Out_ PNtfsStagedBlock* Block)
-{
-    ULONGLONG VolumeBytes = DiskVolume->SectorsInVolume * DiskVolume->BytesPerSector;
-    PNtfsStagedBlock NewBlock;
-    ULONG Length;
-    NTSTATUS Status;
-
-    ASSERT(Offset % BlockSize == 0 && Offset < VolumeBytes);
-    for (*Block = Blocks[Stage]; *Block; *Block = (*Block)->Next)
-    {
-        if ((*Block)->Offset == Offset)
-            return STATUS_SUCCESS;
-    }
-
-    Length = (ULONG)min((ULONGLONG)BlockSize, VolumeBytes - Offset);
-    NewBlock = reinterpret_cast<PNtfsStagedBlock>(
-        new(PagedPool, TAG_STAGED_WRITES) UCHAR[FIELD_OFFSET(NtfsStagedBlock, Images) + 2 * Length]);
-    if (!NewBlock)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    RtlZeroMemory(NewBlock, FIELD_OFFSET(NtfsStagedBlock, Images));
-    NewBlock->Offset = Offset;
-    NewBlock->Length = Length;
-    Status = Read(Offset, Length, NewBlock->Images);
-    if (!NT_SUCCESS(Status))
-    {
-        delete[] reinterpret_cast<PUCHAR>(NewBlock);
-        return Status;
-    }
-    RtlCopyMemory(NewBlock->Images + Length, NewBlock->Images, Length);
-    NewBlock->Next = Blocks[Stage];
-    Blocks[Stage] = NewBlock;
-    *Block = NewBlock;
+    for (PNtfsStagedWrite Write = First; Write; Write = Write->Next)
+        Overlay(Write, Offset, Length, Buffer);
     return STATUS_SUCCESS;
 }
 
@@ -192,138 +142,181 @@ StagedWrites::Write(_In_ ULONGLONG Offset,
                     _In_ ULONG Length,
                     _In_ const UCHAR* Buffer)
 {
-    ULONG Number = ++WriteCount | (RemovesNames ? RemovalFlag : 0);
+    ULONG SectorSize = DiskVolume->BytesPerSector;
+    ULONG SectorOffset = (ULONG)(Offset % SectorSize);
+    ULONG HeldLength;
+    PNtfsStagedWrite NewWrite;
+    NTSTATUS Status = STATUS_SUCCESS;
 
-    while (Length != 0)
+    if (Length == 0)
+        return STATUS_SUCCESS;
+    ASSERT(Length <= MAXULONG / 4 - 2 * SectorSize);
+    HeldLength = ALIGN_UP_BY(SectorOffset + Length, SectorSize);
+
+    NewWrite = reinterpret_cast<PNtfsStagedWrite>(
+        new(PagedPool, TAG_STAGED_WRITES) UCHAR[FIELD_OFFSET(NtfsStagedWrite, Images) + 2 * HeldLength]);
+    if (!NewWrite)
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+    else if (HeldLength != Length)
+        Status = Read(Offset - SectorOffset, HeldLength, NewWrite->Images);
+    if (!NT_SUCCESS(Status))
     {
-        ULONG BlockOffset = (ULONG)(Offset % BlockSize);
-        ULONG Chunk = min(Length, BlockSize - BlockOffset);
-        PNtfsStagedBlock Block;
-        NTSTATUS Status;
-
-        Status = GetBlock(Offset - BlockOffset, &Block);
-        if (!NT_SUCCESS(Status))
-        {
-            if (NT_SUCCESS(Failure))
-                Failure = Status;
-            return Status;
-        }
-
-        ASSERT(Chunk <= Block->Length - BlockOffset);
-        RtlCopyMemory(Block->Images + Block->Length + BlockOffset, Buffer, Chunk);
-        for (ULONG Sector = BlockOffset / DiskVolume->BytesPerSector;
-             Sector * DiskVolume->BytesPerSector < BlockOffset + Chunk;
-             Sector++)
-        {
-            /* With a new name in it, the sector does not wait for the removals. */
-            if (!RemovesNames || !Block->LastWrite[Sector] || (Block->LastWrite[Sector] & RemovalFlag))
-                Block->LastWrite[Sector] = Number;
-        }
-
-        Offset += Chunk;
-        Buffer += Chunk;
-        Length -= Chunk;
+        delete[] reinterpret_cast<PUCHAR>(NewWrite);
+        if (NT_SUCCESS(Failure))
+            Failure = Status;
+        return Status;
     }
+
+    RtlCopyMemory(NewWrite->Images + SectorOffset, Buffer, Length);
+    NewWrite->Next = NULL;
+    NewWrite->Previous = NULL;
+    NewWrite->Offset = Offset - SectorOffset;
+    NewWrite->Length = HeldLength;
+    NewWrite->Stage = Stage;
+    NewWrite->Deferred = DefersWrites;
+    if (Last)
+        Last->Next = NewWrite;
+    else
+        First = NewWrite;
+    Last = NewWrite;
     return STATUS_SUCCESS;
 }
 
 void
 StagedWrites::StartRelease()
 {
-    ASSERT(Stage == NameStage);
+    ASSERT(Stage == NameStage && !DefersWrites);
     Stage = ReleaseStage;
-    RemovesNames = FALSE;
 }
 
-/* The writes in the order they are published: all of them, then once more those that take names away. */
-ULONG
-StagedWrites::WriteAt(_In_ ULONG Index) const
+/* The writes of a stage in the order they are published, from NULL to NULL. */
+PNtfsStagedWrite
+StagedWrites::NextToPublish(_In_ ULONG Stage,
+                            _In_opt_ PNtfsStagedWrite Write) const
 {
-    return Index < WriteCount ? Index + 1 : (Index - WriteCount + 1) | RemovalFlag;
-}
+    BOOLEAN Deferred = Write ? Write->Deferred : FALSE;
 
-/* Writes what one of the held writes changed last, neighbours together. A restore goes on past a failure. */
-NTSTATUS
-StagedWrites::WriteSectors(_Inout_ PNtfsStagedBlock Block,
-                           _In_ ULONG Write,
-                           _In_ BOOLEAN Restore)
-{
-    ULONG SectorSize = DiskVolume->BytesPerSector;
-    ULONG Count = Block->Length / SectorSize;
-    PUCHAR Image = Block->Images + (Restore ? 0 : Block->Length);
-    NTSTATUS Result = STATUS_SUCCESS;
-
-    ASSERT(Write != 0);
-    for (ULONG First = 0; First < Count; First++)
+    Write = Write ? Write->Next : First;
+    for (;;)
     {
-        ULONG Last = First;
+        for (; Write; Write = Write->Next)
+        {
+            if (Write->Stage == Stage && Write->Deferred == Deferred)
+                return Write;
+        }
+        if (Deferred)
+            return NULL;
+        Deferred = TRUE;
+        Write = First;
+    }
+}
+
+/* Settles what every write of the stage finds and leaves. This is all that can fail before the first one. */
+NTSTATUS
+StagedWrites::Prepare(_In_ ULONG Stage)
+{
+    for (PNtfsStagedWrite Write = First; Write; Write = Write->Next)
+    {
+        if (Write->Stage != Stage || !Write->Deferred)
+            continue;
+        /* It goes after these, which the operation made later, and must not take them back. */
+        for (PNtfsStagedWrite Later = Write->Next; Later; Later = Later->Next)
+        {
+            if (Later->Stage == Stage && !Later->Deferred)
+                Overlay(Later, Write->Offset, Write->Length, Write->Images);
+        }
+    }
+
+    for (PNtfsStagedWrite Write = NextToPublish(Stage, NULL); Write; Write = NextToPublish(Stage, Write))
+    {
+        PUCHAR OldImage = Write->Images + Write->Length;
         NTSTATUS Status;
 
-        while (Last < Count && Block->LastWrite[Last] == Write &&
-               (!Restore || (Block->WrittenSectors & (1 << Last))))
-        {
-            /* A failed write may have changed any part of it. */
-            Block->WrittenSectors |= (UCHAR)(1 << Last);
-            Last++;
-        }
-        if (Last == First)
-            continue;
-        Status = NtfsWriteVolumeContext(DiskVolume->IoContext,
-                                        SectorSize,
-                                        Block->Offset + First * SectorSize,
-                                        (Last - First) * SectorSize,
-                                        Image + First * SectorSize);
+        Status = NtfsReadVolumeContext(DiskVolume->IoContext,
+                                       DiskVolume->BytesPerSector,
+                                       Write->Offset,
+                                       Write->Length,
+                                       OldImage);
         if (!NT_SUCCESS(Status))
+            return Status;
+        for (PNtfsStagedWrite Earlier = NextToPublish(Stage, NULL);
+             Earlier != Write;
+             Earlier = NextToPublish(Stage, Earlier))
         {
-            if (!Restore)
-                return Status;
-            if (NT_SUCCESS(Result))
-                Result = Status;
+            Overlay(Earlier, Write->Offset, Write->Length, OldImage);
         }
-        First = Last;
     }
-    return Result;
+    return STATUS_SUCCESS;
 }
 
+/*
+ * Takes the published writes back, the last one first. A write refers only to
+ * what earlier ones put on the volume. So when one cannot be taken back, those
+ * before it have to stay: without them it would name clusters that are free or
+ * hold something else.
+ */
 void
-StagedWrites::RestoreStage(_In_ ULONG Stage)
+StagedWrites::Undo(_In_ PNtfsStagedWrite Write)
 {
-    NTSTATUS Result = STATUS_SUCCESS;
-
-    /* Backwards, so that the new name goes last from where it was put first. */
-    for (ULONG Index = 2 * WriteCount; Index-- != 0;)
+    for (; Write; Write = Write->Previous)
     {
-        for (PNtfsStagedBlock Block = Blocks[Stage]; Block; Block = Block->Next)
-        {
-            NTSTATUS Status = WriteSectors(Block, WriteAt(Index), TRUE);
+        PUCHAR OldImage = Write->Images + Write->Length;
+        NTSTATUS Status;
 
-            if (!NT_SUCCESS(Status))
-                Result = Status;
+        Status = NtfsWriteVolumeContext(DiskVolume->IoContext,
+                                        DiskVolume->BytesPerSector,
+                                        Write->Offset,
+                                        Write->Length,
+                                        OldImage);
+        if (NT_SUCCESS(Status))
+            continue;
+
+        /* The write that failed first may never have reached the volume. */
+        if (NT_SUCCESS(NtfsReadVolumeContext(DiskVolume->IoContext,
+                                             DiskVolume->BytesPerSector,
+                                             Write->Offset,
+                                             Write->Length,
+                                             Write->Images)) &&
+            RtlCompareMemory(Write->Images, OldImage, Write->Length) == Write->Length)
+        {
+            continue;
         }
+        DPRINT1("A failed change could not be undone: 0x%lx. The volume needs a check.\n", Status);
+        Uncertain = TRUE;
+        return;
     }
-    if (!NT_SUCCESS(Result))
-        DPRINT1("A failed change could not be undone: 0x%lx. The volume needs a check.\n", Result);
 }
 
 NTSTATUS
 StagedWrites::Publish(_In_ ULONG Stage)
 {
-    NTSTATUS Status = STATUS_SUCCESS;
+    PNtfsStagedWrite Published = NULL;
+    NTSTATUS Status;
 
     ASSERT(Stage < StageCount && NT_SUCCESS(Failure));
     ASSERT(DiskVolume->Staged != this);
 
-    /*
-     * In the order of the operation, which writes a record after what it
-     * refers to; a sector it changed again waits for its last contents.
-     */
-    for (ULONG Index = 0; NT_SUCCESS(Status) && Index < 2 * WriteCount; Index++)
-    {
-        for (PNtfsStagedBlock Block = Blocks[Stage]; NT_SUCCESS(Status) && Block; Block = Block->Next)
-            Status = WriteSectors(Block, WriteAt(Index), FALSE);
-    }
-
+    Status = Prepare(Stage);
     if (!NT_SUCCESS(Status))
-        RestoreStage(Stage);
-    return Status;
+        return Status;
+
+    for (PNtfsStagedWrite Write = NextToPublish(Stage, NULL); Write; Write = NextToPublish(Stage, Write))
+    {
+        if (RtlCompareMemory(Write->Images, Write->Images + Write->Length, Write->Length) == Write->Length)
+            continue;
+        /* A failed write may have changed any part of it. */
+        Write->Previous = Published;
+        Published = Write;
+        Status = NtfsWriteVolumeContext(DiskVolume->IoContext,
+                                        DiskVolume->BytesPerSector,
+                                        Write->Offset,
+                                        Write->Length,
+                                        Write->Images);
+        if (!NT_SUCCESS(Status))
+        {
+            Undo(Published);
+            return Status;
+        }
+    }
+    return STATUS_SUCCESS;
 }

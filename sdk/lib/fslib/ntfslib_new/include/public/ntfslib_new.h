@@ -1106,15 +1106,18 @@ NtfsMasterFileTableRenameFileEx(
     _In_reads_(NewQueryLength) PWCHAR NewQuery,
     _In_ ULONG NewQueryLength,
     _In_opt_ PCWSTR ShortName,
-    _In_ ULONG ShortNameLength);
+    _In_ ULONG ShortNameLength,
+    _In_opt_ PNtfsFileRecord SourceRecord);
 
 /*
  * Renames or links one file to a name another file holds, as one step: an
- * error leaves both files and their names alone. CanonicalRecord, if given,
- * is an open record of the file that loses the name and is refreshed. With
- * KeepUnlinkedRecord its record outlives its last name, for its open handles.
- * Without a journal, a crash or a volume that also refuses the undo can still
- * leave a part of the change.
+ * error leaves both files and their names alone. SourceRecord and
+ * CanonicalRecord, if given, are open records of that file and of the one that
+ * loses the name; both are refreshed. With KeepUnlinkedRecord the record of
+ * the latter outlives its last name, for its open handles.
+ * Without a journal, a crash can still leave a part of the change. So can a
+ * volume that also refuses the undo: that gives STATUS_FILE_CORRUPT_ERROR, and
+ * the given records are from then on refused, until the file is opened again.
  */
 NTSTATUS
 NtfsMasterFileTableReplaceFile(
@@ -1127,6 +1130,7 @@ NtfsMasterFileTableReplaceFile(
     _In_ BOOLEAN ReplaceDirectory,
     _In_opt_ PCWSTR ShortName,
     _In_ ULONG ShortNameLength,
+    _In_opt_ PNtfsFileRecord SourceRecord,
     _In_opt_ PNtfsFileRecord CanonicalRecord,
     _In_ BOOLEAN KeepUnlinkedRecord,
     _Out_opt_ PBOOLEAN RecordDeleted);
@@ -1143,6 +1147,20 @@ NtfsMasterFileTableCreateHardLink(
     _In_ ULONG ExistingQueryLength,
     _In_reads_(NewQueryLength) PWCHAR NewQuery,
     _In_ ULONG NewQueryLength);
+
+/*
+ * The same for a file that is open. Once the link exists SourceRecord holds
+ * it, and that step cannot fail.
+ */
+NTSTATUS
+NtfsMasterFileTableCreateHardLinkEx(
+    _In_ PNtfsMasterFileTable Mft,
+    _In_reads_(ExistingQueryLength)
+        PWCHAR ExistingQuery,
+    _In_ ULONG ExistingQueryLength,
+    _In_reads_(NewQueryLength) PWCHAR NewQuery,
+    _In_ ULONG NewQueryLength,
+    _In_opt_ PNtfsFileRecord SourceRecord);
 
 NTSTATUS
 NtfsMasterFileTableGetPathFromFileReference(
