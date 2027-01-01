@@ -143,6 +143,36 @@ NtfsReleaseDismountedVolume(
     }
 }
 
+/*
+ * Plug and Play sends a removal to the volume only once VPB_MOUNTED is set.
+ * It decides that under the VPB lock and sets VPB_REMOVE_PENDING there, so
+ * either it finds the volume or this finds the removal. In the second case
+ * nobody else would release the stream file, which keeps the disk open.
+ */
+NTSTATUS
+NtfsPublishMount(
+    _In_ PDEVICE_OBJECT VolumeDeviceObject)
+{
+    PVPB Vpb = VolumeDeviceObject->Vpb;
+    BOOLEAN Removed;
+    KIRQL OldIrql;
+
+    IoAcquireVpbSpinLock(&OldIrql);
+    Removed = (Vpb->Flags & VPB_REMOVE_PENDING) != 0;
+    if (!Removed)
+        Vpb->Flags |= VPB_MOUNTED;
+    IoReleaseVpbSpinLock(OldIrql);
+
+    /* From here on a removal can dismount the volume at any time */
+    if (!Removed)
+        return STATUS_SUCCESS;
+
+    NtfsMarkVolumeRemoved(VolumeDeviceObject,
+                          (PVolumeContextBlock)VolumeDeviceObject->DeviceExtension);
+    NtfsReleaseDismountedVolume(VolumeDeviceObject);
+    return STATUS_VOLUME_DISMOUNTED;
+}
+
 static
 NTSTATUS
 NtfsForwardPnpSynchronously(_In_ PVolumeContextBlock VolCB,

@@ -690,8 +690,8 @@ NtfsMountVolume(IN PDEVICE_OBJECT TargetDeviceObject,
     // Set up storage device in VolCB.
     VolCB->StorageDevice = TargetDeviceObject;
     ASSERT(Vpb->RealDevice != NULL);
-    // The I/O manager sets VPB_MOUNTED when this mount is complete. Until then
-    // no other open and no removal request reaches the volume.
+    // No other open and no removal request reaches the volume before
+    // NtfsPublishMount sets VPB_MOUNTED.
     Vpb->DeviceObject = FSDeviceObject;
     FSDeviceObject->StackSize = VolCB->StorageDevice->StackSize + 1;
 
@@ -713,7 +713,9 @@ NtfsMountVolume(IN PDEVICE_OBJECT TargetDeviceObject,
     // Mount volume.
     FsRtlNotifyVolumeEvent(VolCB->StreamFileObject, FSRTL_VOLUME_MOUNT);
 
-    Status = STATUS_SUCCESS;
+    // This is the last step: a removal may take the volume down right after
+    // it. When it fails, the volume has already been dismounted.
+    return NtfsPublishMount(FSDeviceObject);
 
 Cleanup:
     if (!NT_SUCCESS(Status))

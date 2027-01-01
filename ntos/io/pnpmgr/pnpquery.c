@@ -61,6 +61,7 @@ PiReferenceMountedFileSystem(
     _In_ UCHAR MinorFunction)
 {
     PDEVICE_OBJECT Device, FileSystem = NULL;
+    BOOLEAN Removing = MinorFunction == IRP_MN_REMOVE_DEVICE || MinorFunction == IRP_MN_SURPRISE_REMOVAL;
     KIRQL OldIrql, VpbIrql;
 
     if (MinorFunction != IRP_MN_QUERY_REMOVE_DEVICE && MinorFunction != IRP_MN_CANCEL_REMOVE_DEVICE &&
@@ -70,13 +71,19 @@ PiReferenceMountedFileSystem(
     }
 
     KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
-    for (Device = DeviceObject; Device != NULL && FileSystem == NULL; Device = Device->AttachedDevice)
+    for (Device = DeviceObject; Device != NULL && (Removing || FileSystem == NULL); Device = Device->AttachedDevice)
     {
         IoAcquireVpbSpinLock(&VpbIrql);
-        if (Device->Vpb != NULL && (Device->Vpb->Flags & VPB_MOUNTED) && Device->Vpb->DeviceObject != NULL)
+        if (Device->Vpb != NULL)
         {
-            FileSystem = Device->Vpb->DeviceObject;
-            ObReferenceObject(FileSystem);
+            if (FileSystem == NULL && (Device->Vpb->Flags & VPB_MOUNTED) && Device->Vpb->DeviceObject != NULL)
+            {
+                FileSystem = Device->Vpb->DeviceObject;
+                ObReferenceObject(FileSystem);
+            }
+
+            /* A mount that is not complete yet misses this request, so its file system has to find the removal here */
+            if (Removing) Device->Vpb->Flags |= VPB_REMOVE_PENDING;
         }
         IoReleaseVpbSpinLock(VpbIrql);
     }

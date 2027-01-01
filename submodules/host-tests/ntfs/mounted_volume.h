@@ -36,6 +36,7 @@ static struct
     VOID (*OnPagingRelease)(PStreamContextBlock Stream);
     VOID (*OnContextAllocation)(VOID);
     VOID (*OnReadAhead)(VOID);
+    VOID (*OnStreamFile)(PFILE_OBJECT File);
 } Kernel;
 
 /* The trace: one line for each call that leaves the driver, with the locks held at that point */
@@ -601,7 +602,14 @@ NTSTATUS DeviceIoControl(PDEVICE_OBJECT DeviceObject, ULONG Code, PVOID Input, U
 NTSTATUS NtfsDiskPrepareMountKm(PDEVICE_OBJECT DeviceObject, ULONG SectorBytes) { return STATUS_SUCCESS; }
 VOID NtfsDiskReleaseKm(PDEVICE_OBJECT DeviceObject) { }
 NTSTATUS NtfsDiskFlushVolumeKm(PDEVICE_OBJECT DeviceObject) { return STATUS_SUCCESS; }
-PFILE_OBJECT NTAPI IoCreateStreamFileObject(PFILE_OBJECT File, PDEVICE_OBJECT DeviceObject) { static FILE_OBJECT Object; return &Object; }
+PFILE_OBJECT NTAPI IoCreateStreamFileObject(PFILE_OBJECT File, PDEVICE_OBJECT DeviceObject)
+{
+    static FILE_OBJECT Object;
+
+    if (Kernel.OnStreamFile)
+        Kernel.OnStreamFile(&Object);
+    return &Object;
+}
 
 NTFS_BLOCK_READ *NtfsPrepareBlockReadKm(PDEVICE_OBJECT DeviceObject, ULONGLONG Offset, ULONG Length)
 {
@@ -623,7 +631,13 @@ const VOID *__imp_FsRtlLegalAnsiCharacterArray = &AnsiCharacterArray;
 
 NTSTATUS NtfsPersistPendingSize(PVolumeContextBlock VolCB, PFileContextBlock File, BOOLEAN Last) { return STATUS_SUCCESS; }
 NTSTATUS NtfsApplyPendingArchive(PVolumeContextBlock VolCB, PFileContextBlock File) { return STATUS_SUCCESS; }
-VOID NtfsReleaseDismountedVolume(PDEVICE_OBJECT DeviceObject) { }
+/* A test that builds pnp.c gets the real ones */
+__attribute__((weak)) VOID NtfsReleaseDismountedVolume(PDEVICE_OBJECT DeviceObject) { }
+__attribute__((weak)) NTSTATUS NtfsPublishMount(PDEVICE_OBJECT DeviceObject)
+{
+    DeviceObject->Vpb->Flags |= VPB_MOUNTED;
+    return STATUS_SUCCESS;
+}
 VOID NtfsPagingFileClose(PFileContextBlock File) { }
 
 /* Opens as the I/O manager sends them */

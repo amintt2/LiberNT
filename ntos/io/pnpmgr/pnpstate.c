@@ -1194,6 +1194,27 @@ PiSetStackExtensionFlag(
     KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
 }
 
+/* A device that starts again can be mounted again */
+static
+VOID
+PiClearStackVpbRemovePending(
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject)
+{
+    PDEVICE_OBJECT Device;
+    KIRQL OldIrql, VpbIrql;
+
+    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+
+    for (Device = PhysicalDeviceObject; Device != NULL; Device = Device->AttachedDevice)
+    {
+        IoAcquireVpbSpinLock(&VpbIrql);
+        if (Device->Vpb != NULL) Device->Vpb->Flags &= ~VPB_REMOVE_PENDING;
+        IoReleaseVpbSpinLock(VpbIrql);
+    }
+
+    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+}
+
 static
 NTSTATUS
 PiAttachDeviceDrivers(
@@ -1273,6 +1294,8 @@ PiAttachDeviceDrivers(
 
     /* A bus filter may already hold a PDO filter here; a failed stack of the device's own drivers was removed */
     ASSERT(!NT_SUCCESS(Status) || !PiStackHoldsListedDriver(DeviceNode->PhysicalDeviceObject, &List));
+
+    if (NT_SUCCESS(Status)) PiClearStackVpbRemovePending(DeviceNode->PhysicalDeviceObject);
 
     /* What attaches from here on takes the flag over from the device below it */
     if (NT_SUCCESS(Status) && !*NullDriver && !(DeviceNode->Flags & DNF_HAS_PROBLEM))

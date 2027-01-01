@@ -208,6 +208,9 @@ VOID
 NtfsReleaseDismountedVolume(_In_ PDEVICE_OBJECT VolumeDeviceObject);
 
 NTSTATUS
+NtfsPublishMount(_In_ PDEVICE_OBJECT VolumeDeviceObject);
+
+NTSTATUS
 NtfsLockOrUnlockVolume(_In_ PDEVICE_OBJECT VolumeDeviceObject,
                        _In_ PIO_STACK_LOCATION IrpSp,
                        _In_ BOOLEAN Lock);
