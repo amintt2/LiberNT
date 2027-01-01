@@ -948,6 +948,7 @@ typedef struct
     PCSTR What;
     struct { PCWSTR Name; ULONGLONG Id; } Before[4], After[4];
     struct { NTFS_TXF_KIND Kind; ULONGLONG Id; PCWSTR Name, Source, Physical; BOOLEAN Replaced; } Steps[5];
+    ULONGLONG Written; /* The file that gets the data of the staged one */
 } CHAIN;
 
 /* The number of records that are done, as the log has it on the disk. Older drivers leave it 0. */
@@ -970,6 +971,14 @@ static BOOLEAN ChainIs(const CHAIN *Chain, BOOLEAN After)
         if (Name && !IsStaged(Name) && !Is(Name, After ? Chain->After[Index].Id : Chain->Before[Index].Id))
             return FALSE;
     }
+    for (Index = 0; Chain->Written && Index < ARRAYSIZE(Nodes); Index++)
+    {
+        if (Nodes[Index].Used && Nodes[Index].Id == Chain->Written &&
+            (Nodes[Index].Size != 1 || Nodes[Index].Data[0] != (After ? 's' : 'f')))
+        {
+            return FALSE;
+        }
+    }
     return TRUE;
 }
 
@@ -989,9 +998,8 @@ static VOID CheckNothingLost(const CHAIN *Chain, PCSTR How, ULONG Step)
     }
 }
 
-static PNTFS_TXF_LOG_HEADER SetChain(const CHAIN *Chain, PNTFS_TXF_TRANSACTION Txf, PNTFS_TXF_CHANGE Changes, ULONG State)
+static VOID AddBefore(const CHAIN *Chain)
 {
-    PNTFS_TXF_LOG_HEADER Log;
     ULONG Index;
 
     RtlZeroMemory(Nodes, sizeof(Nodes));
@@ -1000,8 +1008,16 @@ static PNTFS_TXF_LOG_HEADER SetChain(const CHAIN *Chain, PNTFS_TXF_TRANSACTION T
     for (Index = 0; Index < ARRAYSIZE(Chain->Before) && Chain->Before[Index].Name; Index++)
     {
         if (Chain->Before[Index].Id)
-            AddFile(Chain->Before[Index].Name, Chain->Before[Index].Id, 'f');
+            AddFile(Chain->Before[Index].Name, Chain->Before[Index].Id, IsStaged(Chain->Before[Index].Name) ? 's' : 'f');
     }
+}
+
+static PNTFS_TXF_LOG_HEADER SetChain(const CHAIN *Chain, PNTFS_TXF_TRANSACTION Txf, PNTFS_TXF_CHANGE Changes, ULONG State)
+{
+    PNTFS_TXF_LOG_HEADER Log;
+    ULONG Index;
+
+    AddBefore(Chain);
     NtfsTxfFreeString(&Volume.TxfDeviceName);
     NtfsTxfInitializeVolume(&Volume);
     InitializeListHead(&Txf->Changes);
@@ -1097,16 +1113,7 @@ static VOID CheckChain(const CHAIN *Chain, BOOLEAN Commit, BOOLEAN Pool, BOOLEAN
             NODE Saved[ARRAYSIZE(Nodes)];
 
             if (Index)
-            {
-                RtlZeroMemory(Nodes, sizeof(Nodes));
-                AddFile(L"\\", 5, 0);
-                AddFile(STAGING, 6, 0);
-                for (Step = 0; Step < ARRAYSIZE(Chain->Before) && Chain->Before[Step].Name; Step++)
-                {
-                    if (Chain->Before[Step].Id)
-                        AddFile(Chain->Before[Step].Name, Chain->Before[Step].Id, 'f');
-                }
-            }
+                AddBefore(Chain);
             HOST_CHECK(GoneLog.Used);
             if (!Lookup(STAGING))
                 AddFile(STAGING, 6, 0);
@@ -1202,6 +1209,8 @@ static VOID CheckChains(VOID)
         {"a new file for the name of a link", {{L"\\b", 50}, {L"\\l", 0}, {STAGING L"\\1.tmp", 11}}, {{L"\\b", 50}, {L"\\l", 11}},
          {{NtfsTxfLinked, 50, L"\\l", L"\\b"}, {NtfsTxfDeleted, 50, L"\\l"},
           {NtfsTxfCreated, 11, L"\\l", NULL, STAGING L"\\1.tmp"}}},
+        {"new data for a file that is renamed", {{L"\\b", 50}, {L"\\d", 0}, {STAGING L"\\1.tmp", 21}}, {{L"\\b", 0}, {L"\\d", 50}},
+         {{NtfsTxfShadow, 50, L"\\b", NULL, STAGING L"\\1.tmp"}, {NtfsTxfRenamed, 50, L"\\d", L"\\b"}}, .Written = 50},
     };
     ULONG Index;
 

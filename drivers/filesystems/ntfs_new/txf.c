@@ -1248,6 +1248,14 @@ NtfsTxfSameLink(_In_ PVolumeContextBlock VolCB,
     return Status;
 }
 
+/* A disk that does not know the request has no cache to empty */
+static
+NTSTATUS
+NtfsTxfFlushStatus(_In_ NTSTATUS Status)
+{
+    return Status == STATUS_INVALID_DEVICE_REQUEST ? STATUS_SUCCESS : Status;
+}
+
 static
 NTSTATUS
 NtfsTxfCopyData(_In_ PVolumeContextBlock VolCB,
@@ -1318,7 +1326,7 @@ NtfsTxfCopyData(_In_ PVolumeContextBlock VolCB,
     if (NT_SUCCESS(Status))
         Status = ZwSetInformationFile(TargetHandle, &IoStatus, &Basic, sizeof(Basic), FileBasicInformation);
     if (NT_SUCCESS(Status) && IntoExisting)
-        Status = ZwFlushBuffersFile(TargetHandle, &IoStatus);
+        Status = NtfsTxfFlushStatus(ZwFlushBuffersFile(TargetHandle, &IoStatus));
     NtfsTxfFreeString(&TargetPath);
     if (Buffer)
         ExFreePoolWithTag(Buffer, TAG_NTFS_TXF);
@@ -1649,14 +1657,6 @@ NtfsTxfValidLog(_In_reads_bytes_(Size) PNTFS_TXF_LOG_HEADER Header,
            Header->Version == NTFS_TXF_LOG_VERSION &&
            Header->RecordBytes <= Size - NTFS_TXF_LOG_HEADER_SIZE &&
            Header->Checksum == RtlComputeCrc32(0, (PUCHAR)Header + NTFS_TXF_LOG_HEADER_SIZE, Header->RecordBytes);
-}
-
-/* A disk that does not know the request has no cache to empty */
-static
-NTSTATUS
-NtfsTxfFlushStatus(_In_ NTSTATUS Status)
-{
-    return Status == STATUS_INVALID_DEVICE_REQUEST ? STATUS_SUCCESS : Status;
 }
 
 static
