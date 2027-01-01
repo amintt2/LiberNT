@@ -60,8 +60,11 @@ static void TestClasses(void)
     CLSID Classes[] = { ClassA, ClassB }, Class;
     IBindCtx *First, *Second;
     WCHAR KeyName[64], ClassName[40];
+    DWORD Size = sizeof(ClassName);
+    BOOL Known = FALSE;
     CLSID Registered;
-    HRESULT hr, Known;
+    LSTATUS Status;
+    HRESULT hr;
 
     hr = CreateBindCtx(0, &First);
     ok(hr == S_OK, "hr %08lx\n", hr);
@@ -90,29 +93,35 @@ static void TestClasses(void)
     ok(hr == S_OK && IsEqualGUID(&Class, &ClassC), "not replaced, hr %08lx\n", hr);
 
     /* COM looks for a ProgID in the key of the machine, so it has to be one that is there */
-    Known = CLSIDFromProgID(L"htmlfile", &Registered);
-    if (Known == S_OK)
-        StringFromGUID2(&Registered, ClassName, _countof(ClassName));
+    Status = RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Classes\\htmlfile\\CLSID", NULL, RRF_RT_REG_SZ, NULL,
+                          ClassName, &Size);
+    ok(Status == ERROR_SUCCESS || Status == ERROR_FILE_NOT_FOUND, "htmlfile: %ld\n", Status);
+    if (Status == ERROR_SUCCESS)
+    {
+        hr = IIDFromString(ClassName, &Registered);
+        ok(hr == S_OK, "htmlfile has the class %ls: hr %08lx\n", ClassName, hr);
+        Known = hr == S_OK;
+    }
 
     if (!ReplaceRoot(HKEY_CLASSES_ROOT, KeyName))
         goto Cleanup;
     SetClassValue(MIME_KEY, L"CLSID", L"{1C0D5A10-5F2E-4B7A-9101-223344556671}");
     SetClassValue(L".lntmt", NULL, L"htmlfile");
-    if (Known == S_OK)
+    if (Known)
         SetClassValue(L"htmlfile\\CLSID", NULL, ClassName);
 
     hr = GetClassFileOrMime(NULL, NULL, NULL, 0, L"application/x-lnt-media", 0, &Class);
     ok(hr == S_OK && IsEqualGUID(&Class, &ClassA), "registry class, hr %08lx\n", hr);
     hr = GetClassFileOrMime(First, NULL, NULL, 0, L"application/x-lnt-media", 0, &Class);
     ok(hr == S_OK && IsEqualGUID(&Class, &ClassB), "bind context class, hr %08lx\n", hr);
-    if (Known == S_OK)
+    if (Known)
     {
         hr = GetClassFileOrMime(NULL, L"C:\\none\\file.lntmt", NULL, 0, NULL, 0, &Class);
         ok(hr == S_OK && IsEqualGUID(&Class, &Registered), "extension class, hr %08lx\n", hr);
     }
     else
     {
-        skip("The ProgID htmlfile is not registered: %08lx\n", Known);
+        skip("The ProgID htmlfile has no usable class on this machine: %ld\n", Status);
     }
     hr = GetClassFileOrMime(NULL, L"C:\\none\\file.lntnone", NULL, 0, NULL, 0, &Class);
     ok(FAILED(hr), "hr %08lx\n", hr);
