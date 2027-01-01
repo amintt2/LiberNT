@@ -389,22 +389,57 @@ static VOID RunOnNtfsVolume(VOID (*Test)(WCHAR Letter), VOID (*Removed)(VOID))
 static HANDLE RemovedFile, RemovedDirectory, OpenerThread;
 static WCHAR RemovedDevice[MAX_PATH];
 static volatile LONG StopOpening;
+static LONG VolumeOpens, RemovedMounts;
 
-/* Every open of a device without a mounted volume asks the file systems to mount it again */
+/* The file system that answers for the open device: a volume no other file system takes is mounted as RAW */
+static BOOL IsNtfs(HANDLE Handle)
+{
+    union
+    {
+        FILE_FS_ATTRIBUTE_INFORMATION Info;
+        UCHAR Data[sizeof(FILE_FS_ATTRIBUTE_INFORMATION) + 32 * sizeof(WCHAR)];
+    } Buffer;
+    IO_STATUS_BLOCK IoStatus;
+    NTSTATUS Status;
+
+    memset(&Buffer, 0, sizeof(Buffer));
+    Status = NtQueryVolumeInformationFile(Handle, &IoStatus, &Buffer, sizeof(Buffer), FileFsAttributeInformation);
+    /* A removed NTFS volume may refuse the question; only an answer shows that something else is mounted */
+    return !NT_SUCCESS(Status) ||
+           (Buffer.Info.FileSystemNameLength == 4 * sizeof(WCHAR) &&
+            !memcmp(Buffer.Info.FileSystemName, L"NTFS", 4 * sizeof(WCHAR)));
+}
+
+/*
+ * Every open of a device without a mounted volume asks the file systems to
+ * mount it again, unless it asks for nothing but attributes. The disk was
+ * formatted with NTFS, so an open that ends on another file system, or that
+ * has one of the two statuses below, comes from a mount after the removal.
+ */
 static DWORD WINAPI OpenRemovedDevice(PVOID Context)
 {
     OBJECT_ATTRIBUTES Attributes;
     IO_STATUS_BLOCK IoStatus;
     UNICODE_STRING Name;
+    NTSTATUS Status;
     HANDLE Handle;
 
     RtlInitUnicodeString(&Name, RemovedDevice);
     InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
     while (!StopOpening)
     {
-        if (NT_SUCCESS(NtOpenFile(&Handle, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &Attributes, &IoStatus,
-                                  FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT)))
+        Status = NtOpenFile(&Handle, FILE_READ_DATA | SYNCHRONIZE, &Attributes, &IoStatus,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT);
+        if (NT_SUCCESS(Status))
+        {
+            if (IsNtfs(Handle))
+                InterlockedIncrement(&VolumeOpens);
+            else
+                InterlockedIncrement(&RemovedMounts);
             NtClose(Handle);
+        }
+        else if (Status == STATUS_UNRECOGNIZED_VOLUME || Status == STATUS_VOLUME_DISMOUNTED)
+            InterlockedIncrement(&RemovedMounts);
         SwitchToThread();
     }
     return 0;
@@ -413,6 +448,8 @@ static DWORD WINAPI OpenRemovedDevice(PVOID Context)
 static VOID HoldFiles(WCHAR Letter)
 {
     WCHAR Path[] = L"A:\\held.txt", Root[] = L"A:\\", Drive[] = L"A:";
+    LONG MountsBefore = RemovedMounts;
+    ULONG Wait;
 
     Path[0] = Root[0] = Drive[0] = Letter;
     RemovedFile = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
@@ -422,9 +459,16 @@ static VOID HoldFiles(WCHAR Letter)
     ok(RemovedDirectory != INVALID_HANDLE_VALUE, "open %ls: error %lu\n", Root, GetLastError());
 
     StopOpening = FALSE;
+    VolumeOpens = 0;
     ok(QueryDosDeviceW(Drive, RemovedDevice, MAX_PATH) != 0, "no device for %ls: error %lu\n", Drive, GetLastError());
     OpenerThread = CreateThread(NULL, 0, OpenRemovedDevice, NULL, 0, NULL);
     ok(OpenerThread != NULL, "CreateThread: error %lu\n", GetLastError());
+
+    /* The disk goes only once the thread opens the volume */
+    for (Wait = 0; Wait < 300 && !VolumeOpens; Wait++)
+        Sleep(10);
+    ok(VolumeOpens != 0, "the thread did not open the mounted volume\n");
+    ok(RemovedMounts == MountsBefore, "the volume was mounted again before its disk was removed\n");
 }
 
 static VOID CloseHeldFiles(VOID)
@@ -464,6 +508,13 @@ START_TEST(NtfsRemovedVolume)
 {
     ULONG Round;
 
+    RemovedMounts = 0;
+
     for (Round = 0; Round < 5; Round++)
+    {
         RunOnNtfsVolume(HoldFiles, CloseHeldFiles);
+        trace("round %lu: %ld mounts of a removed disk so far\n", Round, RemovedMounts);
+    }
+    /* The time in which a removed device can still be opened is short, so one round alone may miss it */
+    ok(RemovedMounts != 0, "no open tried to mount a removed disk\n");
 }
