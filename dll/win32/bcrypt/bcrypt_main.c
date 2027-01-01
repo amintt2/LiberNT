@@ -526,7 +526,13 @@ void WINAPI BCryptFreeBuffer( void *buffer )
 NTSTATUS WINAPI BCryptRegisterProvider( const WCHAR *provider, ULONG flags, CRYPT_PROVIDER_REG *reg )
 {
     FIXME( "%s, %#lx, %p: stub\n", debugstr_w(provider), flags, reg );
+#ifdef __LIBERNT__
+    /* INFO_NEEDED: no public page names the errors; nothing is registered, so it must not say so */
+    if (!provider || !*provider || !reg) return STATUS_INVALID_PARAMETER;
+    return STATUS_NOT_IMPLEMENTED;
+#else
     return STATUS_SUCCESS;
+#endif
 }
 
 NTSTATUS WINAPI BCryptUnregisterProvider( const WCHAR *provider )
@@ -2003,6 +2009,9 @@ NTSTATUS WINAPI BCryptCreateHash( BCRYPT_ALG_HANDLE handle, BCRYPT_HASH_HANDLE *
 
     if (!alg) return STATUS_INVALID_HANDLE;
     if (!ret_handle) return STATUS_INVALID_PARAMETER;
+#ifdef __LIBERNT__
+    if (object && object_len < builtin_algorithms[alg->id].object_length) return STATUS_BUFFER_TOO_SMALL;
+#endif
 
     if ((status = create_hash( alg, secret, secret_len, flags, &hash ))) return status;
     *ret_handle = hash;
@@ -2026,6 +2035,9 @@ NTSTATUS WINAPI BCryptDuplicateHash( BCRYPT_HASH_HANDLE handle, BCRYPT_HASH_HAND
         static int once;
         if (!once++) FIXME( "ignoring object buffer\n" );
     }
+#ifdef __LIBERNT__
+    if (object && object_len < builtin_algorithms[hash_orig->alg_id].object_length) return STATUS_BUFFER_TOO_SMALL;
+#endif
 
     if (!(hash_copy = malloc( sizeof(*hash_copy) ))) return STATUS_NO_MEMORY;
 
@@ -2159,6 +2171,9 @@ static void finish_hash( struct hash *hash, UCHAR *output )
         SymCryptHashResult( hash->desc, &hash->state, output, hash->len );
 
     if (hash->flags & HASH_FLAG_REUSABLE) prepare_hash( hash );
+#ifdef __LIBERNT__
+    else hash->flags |= HASH_FLAG_FINISHED;
+#endif
 }
 
 NTSTATUS WINAPI BCryptFinishHash( BCRYPT_HASH_HANDLE handle, UCHAR *output, ULONG size, ULONG flags )
@@ -2168,6 +2183,9 @@ NTSTATUS WINAPI BCryptFinishHash( BCRYPT_HASH_HANDLE handle, UCHAR *output, ULON
     TRACE( "%p, %p, %lu, %#lx\n", handle, output, size, flags );
 
     if (!hash) return STATUS_INVALID_HANDLE;
+#ifdef __LIBERNT__
+    if (hash->flags & HASH_FLAG_FINISHED) return STATUS_INVALID_HANDLE;
+#endif
     if (!output || size != hash->len) return STATUS_INVALID_PARAMETER;
 
     finish_hash( hash, output );
@@ -2291,7 +2309,11 @@ static void destroy_key( struct key *key )
     {
         secure_zero( key->s.secret, key->s.secret_len );
         free( key->s.secret );
+#ifdef __LIBERNT__
+        secure_zero( key->s.vector, sizeof(key->s.vector) );
+#else
         secure_zero( key->s.vector, key->s.block_size );
+#endif
         DeleteCriticalSection( &key->s.cs );
     }
     else
@@ -2342,11 +2364,11 @@ static NTSTATUS alloc_aes_key( struct key *key, enum chain_mode mode, ULONG bloc
     memcpy( key->s.secret, secret, secret_len );
     key->s.secret_len = secret_len;
 
-    InitializeCriticalSection( &key->s.cs );
-
 #ifdef __LIBERNT__
     return expand_aes_key( key, mode );
 #else
+    InitializeCriticalSection( &key->s.cs );
+
     switch (mode)
     {
     case CHAIN_MODE_ECB:
@@ -2386,8 +2408,6 @@ static NTSTATUS alloc_legacy_key( struct key *key, enum chain_mode mode, const B
     if (!(key->s.secret = malloc( secret_len ))) return STATUS_NO_MEMORY;
     memcpy( key->s.secret, secret, secret_len );
     key->s.secret_len = secret_len;
-
-    InitializeCriticalSection( &key->s.cs );
 
     switch (key->alg_id)
     {
@@ -2556,6 +2576,9 @@ static NTSTATUS alloc_key( enum alg_id alg_id, ULONG flags, struct key **ret_key
     key->hdr.magic = MAGIC_KEY;
     key->alg_id    = alg_id;
     key->flags     = flags;
+#ifdef __LIBERNT__
+    if (is_symmetric_key( key )) InitializeCriticalSection( &key->s.cs );
+#endif
 
     *ret_key = key;
     return STATUS_SUCCESS;
@@ -2692,6 +2715,9 @@ NTSTATUS WINAPI BCryptGenerateSymmetricKey( BCRYPT_ALG_HANDLE handle, BCRYPT_KEY
     }
 
     if (!alg) return STATUS_INVALID_HANDLE;
+#ifdef __LIBERNT__
+    if (object && object_len < builtin_algorithms[alg->id].object_length) return STATUS_BUFFER_TOO_SMALL;
+#endif
 
     if ((status = generate_symmetric_key( alg, secret, secret_len, &key ))) return status;
     *ret_handle = key;
@@ -5272,7 +5298,6 @@ NTSTATUS WINAPI BCryptDeriveKeyCapi( BCRYPT_HASH_HANDLE handle, BCRYPT_ALG_HANDL
         expand = hash->alg_id != ALG_ID_SHA256 && hash->alg_id != ALG_ID_SHA384 && hash->alg_id != ALG_ID_SHA512;
     if (hash->cmac || ((hash->flags & HASH_FLAG_HMAC) && (expand || keylen > hash->len))) return STATUS_NOT_SUPPORTED;
 
-    if (!(hash->flags & HASH_FLAG_REUSABLE)) hash->flags |= HASH_FLAG_FINISHED;
     finish_hash( hash, buf );
     status = KdfExpandCapi( hash->desc, buf, expand, key, keylen );
     secure_zero( buf, sizeof(buf) );
@@ -5442,6 +5467,7 @@ NTSTATUS WINAPI BCryptDeriveKeyPBKDF2( BCRYPT_ALG_HANDLE handle, UCHAR *pwd, ULO
     if (!iterations) return STATUS_INVALID_PARAMETER;
 
 #ifdef __LIBERNT__
+    if (flags) return STATUS_INVALID_PARAMETER;
     if (!(mac = KdfFindMac( builtin_algorithms[alg->id].name ))) return STATUS_NOT_SUPPORTED;
 #else
     if (!(mac = get_mac_from_alg( alg->id ))) return STATUS_NOT_SUPPORTED;
@@ -5523,6 +5549,7 @@ static NTSTATUS derive_key_raw( const struct secret *secret, UCHAR *output, ULON
     }
 
     len = min( len, output_len );
+    /* FIXME: INFO_NEEDED: which end of the secret Windows 11 returns in a short buffer */
     for (i = 0; i < len; i++) output[i] = secret->derived_key[len - i - 1];
 
     *ret_len = len;

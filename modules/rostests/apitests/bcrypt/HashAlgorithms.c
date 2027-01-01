@@ -119,22 +119,23 @@ static void TestBlockLength(void)
 
 static void TestMultiHashHandles(void)
 {
-    static const struct { PCWSTR Name; ULONG Flags; ULONG_PTR Pseudo; ULONG KeySize; BOOL Accepted; } Cases[] =
+    static const struct { PCWSTR Name; ULONG Flags; ULONG_PTR Pseudo; ULONG KeySize; PCSTR Digest; } Cases[] =
     {
-        { BCRYPT_SHA256_ALGORITHM, 0, (ULONG_PTR)BCRYPT_SHA256_ALG_HANDLE, 0, TRUE },
-        { BCRYPT_SHA512_ALGORITHM, 0, (ULONG_PTR)BCRYPT_SHA512_ALG_HANDLE, 0, TRUE },
-        { BCRYPT_SHA256_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG, (ULONG_PTR)BCRYPT_HMAC_SHA256_ALG_HANDLE, 16, TRUE },
-        { BCRYPT_MD4_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG, (ULONG_PTR)BCRYPT_HMAC_MD4_ALG_HANDLE, 16, FALSE },
-        { BCRYPT_MD2_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG, (ULONG_PTR)BCRYPT_HMAC_MD2_ALG_HANDLE, 16, FALSE },
-        { NULL, 0, (ULONG_PTR)BCRYPT_AES_CBC_ALG_HANDLE, 0, FALSE },
-        { NULL, 0, (ULONG_PTR)BCRYPT_RNG_ALG_HANDLE, 0, FALSE },
+        { BCRYPT_SHA256_ALGORITHM, 0, (ULONG_PTR)BCRYPT_SHA256_ALG_HANDLE, 0, SHA256_EMPTY },
+        { BCRYPT_SHA512_ALGORITHM, 0, (ULONG_PTR)BCRYPT_SHA512_ALG_HANDLE, 0, SHA512_EMPTY },
+        { BCRYPT_SHA256_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG, (ULONG_PTR)BCRYPT_HMAC_SHA256_ALG_HANDLE, 16,
+          HMAC_SHA256_ZERO_KEY_EMPTY },
+        { BCRYPT_MD4_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG, (ULONG_PTR)BCRYPT_HMAC_MD4_ALG_HANDLE, 16 },
+        { BCRYPT_MD2_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG, (ULONG_PTR)BCRYPT_HMAC_MD2_ALG_HANDLE, 16 },
+        { NULL, 0, (ULONG_PTR)BCRYPT_AES_CBC_ALG_HANDLE },
+        { NULL, 0, (ULONG_PTR)BCRYPT_RNG_ALG_HANDLE },
     };
     BCRYPT_ALG_HANDLE Algorithm;
     BCRYPT_HASH_HANDLE Hash;
     UCHAR Key[16] = { 0 }, Digest[64], Expected[64];
     BCRYPT_MULTI_HASH_OPERATION Operation = { 1, BCRYPT_HASH_OPERATION_FINISH_HASH, Digest };
     NTSTATUS Status;
-    ULONG Index, Pass, Size;
+    ULONG Index, Pass;
 
     for (Index = 0; Index < _countof(Cases); Index++)
     {
@@ -147,13 +148,12 @@ static void TestMultiHashHandles(void)
                 continue;
             Status = CreateMultiHash(Algorithm, &Hash, 2, NULL, 0, Cases[Index].KeySize ? Key : NULL,
                                      Cases[Index].KeySize, 0);
-            ok((!Status) == Cases[Index].Accepted && !Hash == !Cases[Index].Accepted, "Case %lu, pass %lu: 0x%08lx\n",
+            ok(!Status == !!Cases[Index].Digest && !Hash == !Cases[Index].Digest, "Case %lu, pass %lu: 0x%08lx\n",
                Index, Pass, Status);
-            if (!Status)
+            if (!Status && Cases[Index].Digest)
             {
-                BCryptGetProperty(Algorithm, BCRYPT_HASH_LENGTH, (PUCHAR)&Operation.cbBuffer, sizeof(ULONG), &Size, 0);
-                BCryptHash(Algorithm, Cases[Index].KeySize ? Key : NULL, Cases[Index].KeySize, Key, 0, Expected,
-                           Operation.cbBuffer);
+                Operation.cbBuffer = FromHex(Cases[Index].Digest, Expected);
+                memset(Digest, 0, sizeof(Digest));
                 Status = ProcessMultiOperations(Hash, BCRYPT_OPERATION_TYPE_HASH, &Operation, sizeof(Operation), 0);
                 ok(Status == STATUS_SUCCESS && !memcmp(Digest, Expected, Operation.cbBuffer),
                    "Case %lu, pass %lu: wrong result, 0x%08lx\n", Index, Pass, Status);
@@ -214,8 +214,8 @@ static void TestMultiHash(void)
     if (!CreateMultiHash || !ProcessMultiOperations)
         return;
 
-    BCryptHash(BCRYPT_SHA256_ALG_HANDLE, NULL, 0, Abc, 3, Expected[0], 32);
-    BCryptHash(BCRYPT_SHA256_ALG_HANDLE, NULL, 0, Abc, 0, Expected[1], 32);
+    FromHex(SHA256_ABC, Expected[0]);
+    FromHex(SHA256_EMPTY, Expected[1]);
 
     Status = BCryptOpenAlgorithmProvider(&Algorithm, BCRYPT_SHA256_ALGORITHM, NULL, BCRYPT_MULTI_FLAG);
     ok(Status == STATUS_SUCCESS, "Open with BCRYPT_MULTI_FLAG: 0x%08lx\n", Status);

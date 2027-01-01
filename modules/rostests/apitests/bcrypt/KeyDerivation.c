@@ -54,6 +54,7 @@ static void Derive(BCRYPT_KEY_HANDLE Key, PCSTR Name, ULONG Flags, PCSTR Expecte
 {
     UCHAR Output[129], Wanted[128];
     ULONG Size = FromHex(Expected, Wanted), Result = 0;
+    BCRYPT_KEY_HANDLE Copy;
     NTSTATUS Status;
 
     memset(Output, 0xcc, sizeof(Output));
@@ -61,6 +62,16 @@ static void Derive(BCRYPT_KEY_HANDLE Key, PCSTR Name, ULONG Flags, PCSTR Expecte
     ok(Status == STATUS_SUCCESS && Result == Size, "%s: status 0x%08lx, size %lu\n", Name, Status, Result);
     ok(!memcmp(Output, Wanted, Size), "%s: wrong key\n", Name);
     ok(Output[Size] == 0xcc, "%s: wrote after the key\n", Name);
+
+    Status = BCryptDuplicateKey(Key, &Copy, NULL, 0, 0);
+    ok(Status == STATUS_SUCCESS, "%s: duplicate returned 0x%08lx\n", Name, Status);
+    if (Status)
+        return;
+    memset(Output, 0, sizeof(Output));
+    Status = BCryptKeyDerivation(Copy, &List, Output, Size, &Result, Flags);
+    ok(Status == STATUS_SUCCESS && !memcmp(Output, Wanted, Size), "%s: copy: 0x%08lx\n", Name, Status);
+    Status = BCryptDestroyKey(Copy);
+    ok(Status == STATUS_SUCCESS, "%s: destroy returned 0x%08lx\n", Name, Status);
 }
 
 static void Refuse(BCRYPT_KEY_HANDLE Key, PCSTR Name, ULONG Size, ULONG Flags)
@@ -379,6 +390,50 @@ static void QuerySecret(BCRYPT_SECRET_HANDLE Secret, PCWSTR Kdf)
     ok(Status == STATUS_SUCCESS && Result == Size, "%S: queried size: 0x%08lx, %lu bytes\n", Kdf, Status, Result);
 }
 
+/* RFC 7518 has the secret in big endian; the raw secret is little endian */
+static void TestRawSecret(BCRYPT_SECRET_HANDLE Secret)
+{
+    static const ULONG Sizes[] = { 32, 40 };
+    UCHAR BigEndian[32], Output[41];
+    ULONG Index, Byte, Wrong, Size, Result;
+    NTSTATUS Status;
+
+    FromHex(JWA_SECRET, BigEndian);
+    for (Index = 0; Index < _countof(Sizes); Index++)
+    {
+        memset(Output, 0xcc, sizeof(Output));
+        Size = min(Sizes[Index], sizeof(BigEndian));
+        Result = 0;
+        Status = BCryptDeriveKey(Secret, BCRYPT_KDF_RAW_SECRET, NULL, Output, Sizes[Index], &Result, 0);
+        ok(Status == STATUS_SUCCESS && Result == Size, "Raw secret, %lu bytes: 0x%08lx, %lu\n", Sizes[Index], Status,
+           Result);
+        for (Byte = 0, Wrong = 0; Byte < Size; Byte++)
+            Wrong += Output[Byte] != BigEndian[sizeof(BigEndian) - 1 - Byte];
+        ok(!Wrong, "Raw secret, %lu bytes: %lu are wrong\n", Sizes[Index], Wrong);
+        ok(Output[Size] == 0xcc, "Raw secret, %lu bytes: wrote after the secret\n", Sizes[Index]);
+    }
+}
+
+/* Learn, BCryptDeriveKeyPBKDF2: dwFlags is reserved and must be zero */
+static void TestPbkdf2Flags(void)
+{
+    UCHAR Output[64], Wanted[64];
+    ULONG Flags, Size = FromHex(PBKDF2_OUTPUT, Wanted);
+    NTSTATUS Status;
+
+    memset(Output, 0xcc, sizeof(Output));
+    Status = BCryptDeriveKeyPBKDF2(BCRYPT_HMAC_SHA256_ALG_HANDLE, (PUCHAR)"passwd", 6, (PUCHAR)"salt", 4, 1, Output,
+                                   Size, 0);
+    ok(Status == STATUS_SUCCESS && !memcmp(Output, Wanted, Size), "RFC 7914: 0x%08lx\n", Status);
+    for (Flags = 1; Flags; Flags <<= 1)
+    {
+        memset(Output, 0xcc, sizeof(Output));
+        Status = BCryptDeriveKeyPBKDF2(BCRYPT_HMAC_SHA256_ALG_HANDLE, (PUCHAR)"passwd", 6, (PUCHAR)"salt", 4, 1, Output,
+                                       Size, Flags);
+        ok(Status == STATUS_INVALID_PARAMETER && Output[0] == 0xcc, "Flags %#lx: 0x%08lx\n", Flags, Status);
+    }
+}
+
 static void TestSecret(void)
 {
     BCRYPT_SECRET_HANDLE Secret = Agree();
@@ -388,6 +443,7 @@ static void TestSecret(void)
 
     if (!Secret)
         return;
+    TestRawSecret(Secret);
     List.cBuffers = 0;
     AddHex(KDF_ALGORITHMID, JWA_ALGORITHM);
     AddHex(KDF_PARTYUINFO, JWA_PARTY_U);
@@ -433,4 +489,5 @@ START_TEST(KeyDerivation)
     TestCapi();
     TestCapiAlgIds();
     TestSecret();
+    TestPbkdf2Flags();
 }
