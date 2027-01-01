@@ -227,7 +227,7 @@ HRESULT WINAPI MFSerializeAttributesToStream(IMFAttributes *attributes, DWORD op
     return hr;
 }
 
-static HRESULT read_unknowns(IStream *stream, IMFAttributes *attributes, DWORD count, BOOL keep)
+static HRESULT read_unknowns(IStream *stream, IMFAttributes *attributes, DWORD count)
 {
     IMFObjectReferenceStream *reference_stream;
     IUnknown *object;
@@ -242,11 +242,9 @@ static HRESULT read_unknowns(IStream *stream, IMFAttributes *attributes, DWORD c
         object = NULL;
         if (reference_stream)
             hr = IMFObjectReferenceStream_LoadReference(reference_stream, &IID_IUnknown, (void **)&object);
-        else if (keep)
-            hr = CoUnmarshalInterface(stream, &IID_IUnknown, (void **)&object);
         else
-            hr = CoReleaseMarshalData(stream);
-        if (SUCCEEDED(hr) && keep)
+            hr = CoUnmarshalInterface(stream, &IID_IUnknown, (void **)&object);
+        if (SUCCEEDED(hr))
             hr = IMFAttributes_SetUnknown(attributes, &key, object);
         if (object)
             IUnknown_Release(object);
@@ -279,13 +277,16 @@ HRESULT WINAPI MFDeserializeAttributesFromStream(IMFAttributes *attributes, DWOR
         return hr;
     if (header.magic != ATTRIBUTE_STREAM_MAGIC)
         return E_UNEXPECTED;
+    /* Even to skip an object, COM loads the class that the stream names. */
+    if (header.unknown_count && !(options & MF_ATTRIBUTE_SERIALIZE_UNKNOWN_BYREF))
+        return E_INVALIDARG;
     if (FAILED(hr = stream_read_blob(stream, header.blob_size, &blob)))
         return hr;
 
     if (SUCCEEDED(hr = MFCreateAttributes(&loaded, 0)))
     {
         if (SUCCEEDED(hr = MFInitAttributesFromBlob(loaded, blob, header.blob_size)))
-            hr = read_unknowns(stream, loaded, header.unknown_count, !!(options & MF_ATTRIBUTE_SERIALIZE_UNKNOWN_BYREF));
+            hr = read_unknowns(stream, loaded, header.unknown_count);
         if (SUCCEEDED(hr) && SUCCEEDED(hr = IMFAttributes_DeleteAllItems(attributes)))
             hr = IMFAttributes_CopyAllItems(loaded, attributes);
         IMFAttributes_Release(loaded);

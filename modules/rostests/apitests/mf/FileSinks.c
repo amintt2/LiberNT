@@ -408,6 +408,49 @@ Done:
     IMFMediaType_Release(Type);
 }
 
+/* The size of a picture in bits does not fit in 32 bits. Only the header is written, there is no picture. */
+static void
+Test_AviImageSize(CREATE_SINK Create, const GUID *Subtype, DWORD Width, DWORD Height, DWORD Expected)
+{
+    IMFMediaType *Type = CreatePictureType();
+    IMFByteStream *Stream = CreateStream();
+    DWORD Size, Header, List, Format;
+    IMFSinkWriter *Writer;
+    IMFMediaSink *Sink;
+    HRESULT hr;
+
+    IMFMediaType_SetGUID(Type, &MF_MT_SUBTYPE, Subtype);
+    IMFMediaType_SetUINT64(Type, &MF_MT_FRAME_SIZE, (UINT64)Width << 32 | Height);
+    IMFMediaType_DeleteItem(Type, &MF_MT_DEFAULT_STRIDE);
+    if (!Stream)
+        goto Done;
+    hr = Create(Stream, Type, NULL, &Sink);
+    ok(hr == S_OK, "%lux%lu: MFCreateAVIMediaSink returned %#lx\n", Width, Height, hr);
+    if (FAILED(hr))
+        goto Done;
+    Writer = StartWriter(Sink, Type, NULL);
+    if (Writer)
+    {
+        hr = IMFSinkWriter_Finalize(Writer);
+        ok(hr == S_OK, "%lux%lu: Finalize returned %#lx\n", Width, Height, hr);
+        IMFSinkWriter_Release(Writer);
+        Size = ReadStream(Stream);
+        Header = FindChunk(12, Size, "LIST", "hdrl");
+        List = Header ? FindChunk(Header + 4, Header + Little(Header - 4), "LIST", "strl") : 0;
+        Format = List ? FindChunk(List + 4, List + Little(List - 4), "strf", NULL) : 0;
+        ok(Format && Little(Format + 4) == Width && Little(Format + 8) == Height, "the format says %lux%lu\n",
+           Little(Format + 4), Little(Format + 8));
+        ok(Format && Little(Format + 20) == Expected, "%lux%lu has %lu bytes, expected %lu\n",
+           Width, Height, Little(Format + 20), Expected);
+    }
+    IMFMediaSink_Shutdown(Sink);
+    IMFMediaSink_Release(Sink);
+Done:
+    if (Stream)
+        IMFByteStream_Release(Stream);
+    IMFMediaType_Release(Type);
+}
+
 static void
 Test_AviStrides(void)
 {
@@ -420,6 +463,10 @@ Test_AviStrides(void)
         Test_AviYuv(Create, &MFVideoFormat_YUY2, 8, 8, 0, 0, 0);
         Test_AviYuv(Create, &MFVideoFormat_NV12, 16, 4, 16, 4, 2);
         Test_AviYuv(Create, &MFVideoFormat_YV12, 16, 4, 8, 2, 4);
+        Test_AviImageSize(Create, &MFVideoFormat_YUY2, 16383, 16384, 536870912);
+        Test_AviImageSize(Create, &MFVideoFormat_YUY2, 32767, 32767, 2147418112);
+        Test_AviImageSize(Create, &MFVideoFormat_NV12, 32767, 32766, 1610514432);
+        Test_AviImageSize(Create, &MFVideoFormat_RGB32, 32767, 32767, 4294705156u);
     }
     if (Module)
         FreeLibrary(Module);
