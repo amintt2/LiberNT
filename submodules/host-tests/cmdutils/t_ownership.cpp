@@ -252,6 +252,7 @@ public:
         Step();
         if (undescribable)
             return Denied;
+        Step(); /* Between two values: the name comes last */
         keys.at(0).named = true;
         return 0;
     }

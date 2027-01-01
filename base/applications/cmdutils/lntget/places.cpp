@@ -636,6 +636,28 @@ bool WriteText(const std::wstring &path, const char *text, DWORD creation = CREA
     return !file.Error() && !WriteAll(file.Handle(), text, static_cast<DWORD>(std::strlen(text)));
 }
 
+/* A rollback while another program has put a file into the work folder */
+const char *TestForeign(Places &places, const std::wstring &root)
+{
+    WorkFolder work;
+    Found found = Found::Nothing;
+    if (!OpenWorkIn(places, root, work))
+        return "no second work folder";
+    const std::wstring tree = work.tree, parts = work.parts, location = work.owned.location, mine = JoinPath(tree, L"mine");
+    Object made;
+    const bool taken = WriteText(NextPart(work) + L".lnk", "mine");
+    work.count = 0;
+    const DWORD error = places.MakeShortcut(NextPart(work) + L".lnk", mine, made);
+    const bool closed = WriteText(mine, "mine") && CloseWork(places, work);
+    const std::wstring shortcut = JoinPath(parts, L"0.lnk");
+    const bool kept = !places.Look(mine, found) && found == Found::File && !places.Look(shortcut, found) && found == Found::File;
+    DeleteFileW(mine.c_str());
+    DeleteFileW(shortcut.c_str());
+    for (const std::wstring &folder : {tree, parts, location})
+        RemoveDirectoryW(folder.c_str());
+    return taken && error == ERROR_FILE_EXISTS && closed && kept ? nullptr : "a file of another program in the work folder is lost";
+}
+
 /* A test that had to be skipped is not a failure, one that could not be prepared is */
 bool CanMakeLinks(DWORD error)
 {
@@ -676,8 +698,16 @@ const char *TestObjects(Places &places, WorkFolder &work)
 
     if (places.MakeFolder(folder, made) || places.MakeFolder(folder, second) != ERROR_ALREADY_EXISTS || !WriteText(JoinPath(folder, L"mine"), "x") ||
         !IsRemoved(places, made, Removal::NotEmpty) || places.Rename(folder, moved) || places.MakeFolder(folder, second) ||
-        !IsRemoved(places, made, Removal::NotOurs) || !IsRemoved(places, second, Removal::Removed))
+        !IsRemoved(places, made, Removal::NotOurs))
         return "a folder is not told apart";
+    {
+        Removal removal = Removal::Removed;
+        const OpenFile held(folder, GENERIC_READ, OPEN_EXISTING);
+        if (held.Error() || places.Remove(second, removal) != ERROR_SHARING_VIOLATION)
+            return "the error of a folder in use is lost";
+    }
+    if (!IsRemoved(places, second, Removal::Removed))
+        return "a folder is not removed after an error";
 
     if (places.MakeShortcut(shortcut, file, made) || places.MakeShortcut(shortcut, file, second) != ERROR_FILE_EXISTS ||
         !IsRemoved(places, made, Removal::Removed))
@@ -706,7 +736,9 @@ Status RunPlacesSelfTests()
         status = FailedOutcome("cannot prepare the self-test in", outcome);
     else
     {
-        const char *const failure = TestObjects(places, work);
+        const char *failure = TestObjects(places, work);
+        if (!failure)
+            failure = TestForeign(places, work.tree);
         if (failure)
             status = Status::Fail(ERROR_ASSERTION_FAILURE, std::string("ownership self-test failed: ") + failure);
         for (const wchar_t *name : {L"file", L"link2", L"moved\\mine"})
