@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     RangeList.c
+    ObjectQuery.c
     testlist.c)
 
 add_executable(cfgmgr32_apitest ${SOURCE})

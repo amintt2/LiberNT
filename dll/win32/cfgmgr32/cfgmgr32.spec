@@ -253,10 +253,10 @@
 @ stdcall DevCloseObjectQuery(ptr)
 @ stdcall DevCreateObjectQuery(long long long ptr long ptr ptr ptr ptr)
 @ stdcall DevCreateObjectQueryEx(long long long ptr long ptr long ptr ptr ptr ptr)
-@ stub DevCreateObjectQueryFromId
-@ stub DevCreateObjectQueryFromIdEx
-@ stub DevCreateObjectQueryFromIds
-@ stub DevCreateObjectQueryFromIdsEx
+@ stdcall DevCreateObjectQueryFromId(long wstr long long ptr long ptr ptr ptr ptr)
+@ stdcall DevCreateObjectQueryFromIdEx(long wstr long long ptr long ptr long ptr ptr ptr ptr)
+@ stdcall DevCreateObjectQueryFromIds(long wstr long long ptr long ptr ptr ptr ptr)
+@ stdcall DevCreateObjectQueryFromIdsEx(long wstr long long ptr long ptr long ptr ptr ptr ptr)
 @ stdcall DevFindProperty(ptr long wstr long ptr)
 @ stdcall DevFreeObjectProperties(long ptr)
 @ stdcall DevFreeObjects(long ptr)
