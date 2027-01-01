@@ -25,9 +25,12 @@ DialogProc(HWND Dialog, UINT Message, WPARAM wParam, LPARAM lParam)
     if (Message == WM_TYPE_KEYS)
     {
         HWND Focus = GetFocus();
+        WCHAR Name[64] = L"";
 
-        ok(Focus == Dialog, "The focus is on %p, the screen is %p\n", Focus, Dialog);
+        /* The chosen option has the focus, so that a screen reader says its name */
+        ok(Focus == Dialog || IsChild(Dialog, Focus), "The focus is on %p, outside the screen %p\n", Focus, Dialog);
         ok(IsWindowVisible(Focus), "The focus is on a hidden window\n");
+        ok(Focus == Dialog || GetWindowTextW(Focus, Name, ARRAYSIZE(Name)) > 0, "The option with the focus has no name\n");
         for (i = 0; i < KeyCount; i++)
             PostMessageW(Focus, WM_KEYDOWN, Keys[i], 0);
         KeyCount = 0;
