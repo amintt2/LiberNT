@@ -392,28 +392,79 @@ inline Outcome AddLinkPart(Places &places, WorkFolder &work, const std::wstring 
     return outcome;
 }
 
-/* What is there and not ours gets a free name beside the new file */
-inline Outcome MakeFree(Places &places, const std::wstring &path)
+/* A free name for what is there, or none if nothing is there */
+inline Outcome FindFreeName(Places &places, const std::wstring &path, std::wstring &kept)
 {
     constexpr unsigned MaximumKeptVersions = 1000;
     Found found = Found::Nothing;
     Outcome outcome{places.Look(path, found), path, 0, std::wstring()};
+    kept.clear();
     if (!outcome || found == Found::Nothing)
         return outcome;
     for (unsigned number = 1; number <= MaximumKeptVersions; ++number)
     {
-        const std::wstring kept = path + L".old" + (number == 1 ? std::wstring() : std::to_wstring(number));
-        outcome = {places.Look(kept, found), kept, 0, std::wstring()};
+        const std::wstring name = path + L".old" + (number == 1 ? std::wstring() : std::to_wstring(number));
+        outcome = {places.Look(name, found), name, 0, std::wstring()};
         if (!outcome)
             return outcome;
         if (found != Found::Nothing)
             continue;
-        outcome = {places.Rename(path, kept), path, 0, std::wstring()};
-        if (outcome)
-            places.Renamed(path, kept);
+        kept = name;
         return outcome;
     }
     return {NameTaken, path, 0, std::wstring()};
+}
+
+/* What is there and not ours gets a free name beside the new file */
+inline Outcome MakeFree(Places &places, const std::wstring &path)
+{
+    std::wstring kept;
+    Outcome outcome = FindFreeName(places, path, kept);
+    if (!outcome || kept.empty())
+        return outcome;
+    outcome = {places.Rename(path, kept), path, 0, std::wstring()};
+    if (outcome)
+        places.Renamed(path, kept);
+    return outcome;
+}
+
+/* The folder of a program is never a link or a file, and that of a new program is not there yet */
+inline bool IsRootTaken(Found found, bool newFolder)
+{
+    return found == Found::File || found == Found::Link || (newFolder && found == Found::Folder);
+}
+
+/* All that can refuse the program is asked before the first change, so that a refusal leaves everything as it was */
+inline Outcome CheckInstall(Places &places, const Owned *previous, const Owned &owned, const std::vector<Part> &plan, bool newFolder)
+{
+    Outcome outcome;
+    for (const std::wstring &root : {owned.location, previous ? previous->location : owned.location})
+    {
+        Found found = Found::Nothing;
+        outcome = {places.Look(root, found), root, 0, std::wstring()};
+        if (outcome && IsRootTaken(found, newFolder))
+            outcome.error = NameTaken;
+        if (!outcome)
+            return outcome;
+    }
+    if (!previous)
+    {
+        KeyState state = KeyState::Other;
+        Object registration = owned.registration;
+        outcome = {places.LookKey(state, registration), registration.path, 0, std::wstring()};
+        if (outcome && state == KeyState::Other)
+            outcome.error = NameTaken;
+    }
+    for (std::size_t index = 0; outcome && index < plan.size(); ++index)
+    {
+        const Object &object = plan[index].object;
+        std::wstring kept;
+        const bool ours = previous && std::any_of(previous->objects.begin(), previous->objects.end(),
+                                                  [&object](const Object &old) { return IsSamePath(old.path, object.path); });
+        if (object.kind != Kind::Folder && !ours)
+            outcome = FindFreeName(places, object.path, kept);
+    }
+    return outcome;
 }
 
 /* A registration that lntget began and did not finish belongs to no program yet */
@@ -450,7 +501,7 @@ inline Outcome PlacePart(Places &places, const Owned &owned, const Part &part, b
     if (object.kind == Kind::Folder)
     {
         Outcome outcome{places.Look(object.path, found), object.path, 0, std::wstring()};
-        if (outcome && root && (found == Found::File || found == Found::Link || (newFolder && found == Found::Folder)))
+        if (outcome && root && IsRootTaken(found, newFolder))
             outcome.error = NameTaken;
         if (!outcome || found == Found::Folder)
             return outcome;
@@ -474,6 +525,9 @@ inline Outcome Install(Places &places, const Owned *previous, Owned &owned, cons
 {
     std::vector<Object> planned, kept;
     Owned old;
+    Outcome outcome = CheckInstall(places, previous, owned, plan, newFolder);
+    if (!outcome)
+        return outcome;
     for (const Part &part : plan)
         planned.push_back(part.object);
     owned.objects = planned;
@@ -487,7 +541,7 @@ inline Outcome Install(Places &places, const Owned *previous, Owned &owned, cons
             (object.kind == Kind::PathEntry || (object.kind == Kind::File && !IsInside(object.path, previous->location)) ? kept : old.objects)
                 .push_back(object);
     }
-    Outcome outcome = previous ? Outcome{places.Save(owned), owned.registration.path, 0, std::wstring()} : Register(places, owned);
+    outcome = previous ? Outcome{places.Save(owned), owned.registration.path, 0, std::wstring()} : Register(places, owned);
     if (!outcome)
         return outcome;
 

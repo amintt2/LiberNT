@@ -317,14 +317,17 @@ Status InstallFromStaging(const PackageRecord &package, const InstallerEntry &in
     if (!status) return status;
     target = JoinPath(owned.location, links[0].target);
     PlanCommands(places, work, links, owned, linksDirectory, plan, commands, pathEntries);
+    ArpEntry previous;
+    const bool installed = PreviousInstallation(owned, machineScope, previous);
+    Outcome outcome = CheckInstall(places, installed ? &previous : nullptr, owned, plan, false);
+    if (!outcome)
+        return FailedOutcome("nothing was changed; cannot install", outcome);
     /* All packages share this entry, so it is not recorded for one of them and stays */
     if (!commands.empty())
         status = AppendPathVariable(machineScope, linksDirectory);
     if (!status) return status;
 
-    ArpEntry previous;
-    const bool installed = PreviousInstallation(owned, machineScope, previous);
-    const Outcome outcome = InstallPackage(places, installed ? &previous : nullptr, owned, plan, pathEntries);
+    outcome = InstallPackage(places, installed ? &previous : nullptr, owned, plan, pathEntries);
     if (!outcome)
         return FailedOutcome("close the application and retry; cannot install", outcome);
     for (const std::wstring &symlink : commands)
@@ -504,6 +507,41 @@ const char *TestUserFiles(const TestPackage &package, unsigned moves)
     return PathExists(root) ? "a folder of the package has something else in it" : nullptr;
 }
 
+/* The user moved the package and left a link. The upgrade is refused, and the command still works. */
+const char *TestRelocated(const TestPackage &package)
+{
+    SystemPlaces places;
+    const std::wstring moved = package.location + L"2", command = JoinPath(package.links, L"a.exe");
+    const auto lines = [&package]() {
+        const Owned saved = package.Saved();
+        std::wstring text = saved.registration.record;
+        for (const Object &object : saved.objects)
+            text += L"\n" + EncodeObject(object);
+        return text;
+    };
+    if (!InstallTestVersion(package, "one", false))
+        return "the version to move is not installed";
+    const bool linked = PathExists(command);
+    const std::wstring before = lines();
+    if (!MoveFileW(package.location.c_str(), moved.c_str()))
+        return "the package is not moved";
+    const bool link = CreateSymbolicLinkW(package.location.c_str(), moved.c_str(),
+                                          SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE);
+    if (!link && !WriteText(package.location, "mine"))
+        return "there is nothing in the place of the package";
+    const bool upgraded = InstallTestVersion(package, "two", true);
+    const bool same = lines() == before && PathExists(command) == linked && HoldsText(JoinPath(moved, L"a.txt"), "one") &&
+                      (!link || !linked || HoldsText(command, "one"));
+    if (!(link ? RemoveDirectoryW(package.location.c_str()) : DeleteFileW(package.location.c_str())) ||
+        !MoveFileW(moved.c_str(), package.location.c_str()))
+        return "the package is not moved back";
+    if (upgraded || !same)
+        return "a refused upgrade changed something";
+    if (!Uninstall(places, package.Saved()) || PathExists(command) || PathExists(package.location))
+        return "the records do not fit after a refused upgrade";
+    return nullptr;
+}
+
 Status TestPackages()
 {
     SystemPlaces places;
@@ -519,6 +557,7 @@ Status TestPackages()
         package.key = L"Software\\lntget-test" + work.owned.location.substr(work.owned.location.rfind(L'-'));
         for (const unsigned moves : {~0u, 0u, 1u, 3u})
             failure = failure ? failure : TestUserFiles(package, moves);
+        failure = failure ? failure : TestRelocated(package);
     }
     CloseWorkFolder(places, work);
     return failure ? Status::Fail(ERROR_ASSERTION_FAILURE, std::string("portable package self-test failed: ") + failure) : Status::Ok();

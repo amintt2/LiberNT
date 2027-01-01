@@ -170,30 +170,6 @@ Status EnsureDirectoryTree(const std::wstring &root, const std::wstring &relativ
     return Status::Ok();
 }
 
-void DeleteTree(const std::wstring &directory)
-{
-    WIN32_FIND_DATAW data{};
-    HANDLE find = FindFirstFileW(JoinPath(directory, L"*").c_str(), &data);
-    if (find != INVALID_HANDLE_VALUE)
-    {
-        do
-        {
-            const std::wstring name = data.cFileName;
-            if (name == L"." || name == L"..") continue;
-            const std::wstring child = JoinPath(directory, name);
-            if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
-                DeleteTree(child);
-            else
-            {
-                SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
-                DeleteFileW(child.c_str());
-            }
-        } while (FindNextFileW(find, &data));
-        FindClose(find);
-    }
-    RemoveDirectoryW(directory.c_str());
-}
-
 bool IsArchiveLink(const unz_file_info64 &information)
 {
     constexpr unsigned long UnixHost = 3, UnixTypeMask = 0170000, UnixLink = 0120000;

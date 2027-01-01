@@ -368,7 +368,7 @@ Add(Memory &memory, const std::wstring &)
 }
 
 static Outcome
-InstallVersion(Memory &memory, const std::wstring &version)
+InstallWith(Memory &memory, const std::wstring &version, const wchar_t *more)
 {
     WorkFolder work;
     Owned owned, previous;
@@ -379,9 +379,17 @@ InstallVersion(Memory &memory, const std::wstring &version)
     Outcome outcome = Stage(memory, work, version, owned, plan);
     if (outcome)
         outcome = AddLinkPart(memory, work, Command, At(L"a.exe"), plan);
+    if (outcome && more)
+        outcome = AddLinkPart(memory, work, At(more), At(L"a.exe"), plan);
     if (outcome)
         outcome = InstallPackage(memory, installed ? &previous : nullptr, owned, plan, {Location});
     return Close(memory, work, outcome);
+}
+
+static Outcome
+InstallVersion(Memory &memory, const std::wstring &version)
+{
+    return InstallWith(memory, version, nullptr);
 }
 
 static Outcome
@@ -675,6 +683,60 @@ TestCollisions(void)
     }
 }
 
+/* What is refused leaves every file, link and record and PATH as they were, also in an upgrade */
+static void
+TestRefusals(void)
+{
+    enum { Taken, Unreadable, UnreadableFile, NoFreeName, TakenKey, Cases };
+    static const wchar_t *const Names[] = {L"package folder", L"unreadable package folder", L"unreadable file", L"no free name", L"registration"};
+    const auto all = [](const Memory &memory) {
+        std::wstring text;
+        for (const auto &node : memory.nodes)
+            text += node.first + L"|" + std::to_wstring(node.second.id) + L"|" + std::to_wstring(static_cast<int>(node.second.kind)) + L"\n";
+        for (const auto &key : memory.keys)
+        {
+            text += key.token + (key.named ? L" named" : L"") + (key.finished ? L" finished\n" : L"\n");
+            for (const std::wstring &line : key.lines)
+                text += line + L"\n";
+        }
+        for (const auto &entry : memory.variable)
+            text += entry.first + (entry.second ? L" user\n" : L"\n");
+        return text;
+    };
+    for (const bool upgrade : {false, true})
+    {
+        for (const Found kind : {Found::File, Found::Link})
+        {
+            for (int refusal = Taken; refusal < Cases; ++refusal)
+            {
+                Memory memory;
+                g_Case = std::wstring(L"24 refused, ") + Names[refusal] + (upgrade ? L", upgrade" : L"");
+                if (upgrade)
+                    CHECK(InstallVersion(memory, L"one") && (refusal != Taken || !memory.Rename(Location, L"C:\\P\\Moved")));
+                if (refusal == Taken)
+                    memory.User(Location, kind);
+                else if (refusal == Unreadable)
+                    memory.unreadable = Location;
+                else if (refusal == UnreadableFile)
+                    memory.unreadable = At(L"new.txt");
+                else if (refusal == TakenKey && upgrade)
+                    continue;
+                else if (refusal == TakenKey)
+                    memory.keys.emplace_back();
+                else
+                {
+                    if (!upgrade)
+                        memory.User(Location, Found::Folder);
+                    for (unsigned number = 0; number <= 1000; ++number)
+                        memory.User(At(L"new.txt") + (number ? L".old" : L"") + (number > 1 ? std::to_wstring(number) : L""), kind);
+                }
+                const std::wstring before = all(memory);
+                CHECK(!InstallWith(memory, L"two", L"new.txt") && all(memory) == before && memory.renamed.empty());
+            }
+        }
+    }
+}
+
 /* What is in PATH before is never recorded, so that nothing removes it */
 static void
 TestPathEntry(void)
@@ -909,6 +971,7 @@ main(void)
     TestRemoval(Package);
     TestErrors();
     TestCollisions();
+    TestRefusals();
     TestPathEntry();
     for (const bool changing : {false, true})
     {
