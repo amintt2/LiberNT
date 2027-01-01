@@ -270,6 +270,83 @@ static void TestUnixShell(void)
        settings.Profiles.front().Name.c_str());
 }
 
+static bool WriteText(const std::wstring &path, const char *text)
+{
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD written = 0;
+
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    WriteFile(file, text, (DWORD)strlen(text), &written, NULL);
+    CloseHandle(file);
+    return written == strlen(text);
+}
+
+static void TestUnixShellFiles(void)
+{
+    std::wstring folder = Base + L"\\UnixTools";
+
+    ok(!SettingsStore::HasUnixShell(std::wstring()), "found a Unix shell with no folder\n");
+    ok(!SettingsStore::HasUnixShell(folder), "found a Unix shell in a missing folder\n");
+    ok(MakeDirectory(folder), "cannot create %ls\n", folder.c_str());
+    ok(MakeFile(folder + L"\\sh.exe"), "cannot create sh.exe\n");
+    ok(!SettingsStore::HasUnixShell(folder), "found a Unix shell without busybox.exe\n");
+    ok(MakeDirectory(folder + L"\\busybox.exe"), "cannot create a folder\n");
+    ok(!SettingsStore::HasUnixShell(folder), "took a folder for busybox.exe\n");
+    RemoveDirectoryW((folder + L"\\busybox.exe").c_str());
+    ok(MakeFile(folder + L"\\busybox.exe"), "cannot create busybox.exe\n");
+    ok(SettingsStore::HasUnixShell(folder), "did not find the Unix shell\n");
+    DeleteFileW((folder + L"\\sh.exe").c_str());
+    ok(!SettingsStore::HasUnixShell(folder), "found a Unix shell without sh.exe\n");
+}
+
+static void TestLoad(void)
+{
+    static const struct
+    {
+        const char *Text;
+        bool UnixShell;
+        const wchar_t *Default;
+        const wchar_t *First;
+        bool HasShell;
+    } Files[] =
+    {
+        { NULL, true, L"Unix Shell", L"Unix Shell", true },
+        { NULL, false, L"Command Prompt", L"Command Prompt", false },
+        { "{ \"theme\": \"dark\" }", true, L"Command Prompt", L"Command Prompt", true },
+        { "{ \"theme\": \"dark\" }", false, L"Command Prompt", L"Command Prompt", false },
+        { "{ \"profiles\": [ { \"name\": \"Mine\", \"commandline\": \"mine.exe\" } ] }", true, L"Command Prompt", L"Mine", true },
+        { "{ \"defaultProfile\": \"Mine\", \"profiles\": [ { \"name\": \"Mine\", \"commandline\": \"mine.exe\" } ] }", true,
+          L"Mine", L"Mine", true },
+        { "{ \"defaultProfile\": \"Unix Shell\" }", true, L"Unix Shell", L"Command Prompt", true },
+        { "not JSON", true, L"Command Prompt", L"Command Prompt", true },
+    };
+    std::wstring path = Base + L"\\settings.json";
+
+    for (size_t i = 0; i < sizeof(Files) / sizeof(Files[0]); i++)
+    {
+        DetectedPrograms found;
+        Settings settings;
+        bool hasShell = false;
+
+        found.UnixShell = Files[i].UnixShell;
+        DeleteFileW(path.c_str());
+        if (Files[i].Text)
+            ok(WriteText(path, Files[i].Text), "%u: cannot write the settings\n", (unsigned)i);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            settings = SettingsStore::LoadFrom(path, found, NULL);
+            ok(settings.DefaultProfile == Files[i].Default, "%u: the default is %ls\n", (unsigned)i, settings.DefaultProfile.c_str());
+            ok(settings.Profiles.front().Name == Files[i].First, "%u: the first profile is %ls\n", (unsigned)i,
+               settings.Profiles.front().Name.c_str());
+        }
+        for (const Profile &profile : settings.Profiles)
+            hasShell = hasShell || profile.Name == L"Unix Shell";
+        ok(hasShell == Files[i].HasShell, "%u: Unix Shell is %s\n", (unsigned)i, hasShell ? "listed" : "missing");
+    }
+    DeleteFileW(path.c_str());
+}
+
 static void TestSchemes(void)
 {
     Settings settings = SettingsStore::Defaults();
@@ -307,6 +384,8 @@ START_TEST(Profiles)
     TestRoots();
     TestMerge();
     TestUnixShell();
+    TestUnixShellFiles();
+    TestLoad();
     TestSchemes();
     RemoveTree(Base);
 }

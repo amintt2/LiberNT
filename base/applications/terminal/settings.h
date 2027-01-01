@@ -135,13 +135,18 @@ namespace SettingsStore
 std::wstring FilePath();
 std::vector<std::wstring> PowerShellRoots();
 std::wstring FindPowerShell(const std::vector<std::wstring> &roots);
+/* The shell needs both its launcher and busybox.exe. */
+bool HasUnixShell(const std::wstring &folder);
 DetectedPrograms DetectPrograms();
 void MergeDetectedProfiles(Settings &settings, const Profile &base, const DetectedPrograms &found);
 void ChooseDefaultProfile(Settings &settings);
 Settings Defaults();
-/* Loads the settings file, creating it with the defaults when it does not exist. */
+Settings Defaults(const DetectedPrograms &found);
+/* Loads the settings file, creating it with the defaults when it does not exist. Only then the Unix shell becomes the default. */
 Settings Load(std::wstring *error);
+Settings LoadFrom(const std::wstring &path, const DetectedPrograms &found, std::wstring *error);
 bool Save(const Settings &settings, std::wstring *error);
+bool SaveTo(const std::wstring &path, const Settings &settings, std::wstring *error);
 FILETIME LastWrite();
 
 std::wstring ActionName(Action command);

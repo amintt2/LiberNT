@@ -214,16 +214,6 @@ bool FileExistsInSystem(const wchar_t *name)
     return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
-bool UnixShellExists()
-{
-    wchar_t path[MAX_PATH];
-    UINT length = GetSystemWindowsDirectoryW(path, MAX_PATH);
-
-    if (!length || length >= MAX_PATH || wcscat_s(path, MAX_PATH, L"\\UnixTools\\sh.exe"))
-        return false;
-    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
-}
-
 std::wstring ExpandText(const wchar_t *text)
 {
     DWORD length = ExpandEnvironmentStringsW(text, NULL, 0);
@@ -524,12 +514,26 @@ FindPowerShell(const std::vector<std::wstring> &roots)
     return best;
 }
 
+static std::wstring UnixToolsFolder()
+{
+    wchar_t path[MAX_PATH];
+    UINT length = GetSystemWindowsDirectoryW(path, MAX_PATH);
+
+    return length && length < MAX_PATH ? std::wstring(path) + L"\\UnixTools" : std::wstring();
+}
+
+bool
+HasUnixShell(const std::wstring &folder)
+{
+    return !folder.empty() && IsFile(folder + L"\\sh.exe") && IsFile(folder + L"\\busybox.exe");
+}
+
 DetectedPrograms
 DetectPrograms()
 {
     DetectedPrograms found;
 
-    found.UnixShell = UnixShellExists();
+    found.UnixShell = HasUnixShell(UnixToolsFolder());
     found.WindowsPowerShell = FileExistsInSystem(L"WindowsPowerShell\\v1.0\\powershell.exe");
     found.PowerShell = FindPowerShell(PowerShellRoots());
     found.Ubuntu = FileExistsInSystem(L"lxterm.exe");
@@ -601,6 +605,12 @@ ChooseDefaultProfile(Settings &settings)
 Settings
 Defaults()
 {
+    return Defaults(DetectPrograms());
+}
+
+Settings
+Defaults(const DetectedPrograms &found)
+{
     Settings settings;
     Profile cmd;
 
@@ -610,8 +620,8 @@ Defaults()
     cmd.ColorScheme = L"LiberNT Dark";
     cmd.FontFace = L"Lucida Console";
     settings.Profiles.push_back(cmd);
-    MergeDetectedProfiles(settings, cmd, DetectPrograms());
-    ChooseDefaultProfile(settings);
+    MergeDetectedProfiles(settings, cmd, found);
+    settings.DefaultProfile = cmd.Name;
 
     for (const SchemeSource &source : BuiltInSchemes)
         settings.Schemes.push_back(SchemeFromSource(source));
@@ -702,8 +712,13 @@ static void CreateParentDirectories(const std::wstring &path)
 Settings
 Load(std::wstring *error)
 {
-    Settings defaults = Defaults(), settings;
-    std::wstring path = FilePath();
+    return LoadFrom(FilePath(), DetectPrograms(), error);
+}
+
+Settings
+LoadFrom(const std::wstring &path, const DetectedPrograms &found, std::wstring *error)
+{
+    Settings defaults = Defaults(found), settings;
     std::string text;
     Json::Value root;
     int line = 0;
@@ -712,7 +727,9 @@ Load(std::wstring *error)
         error->clear();
     if (!ReadFileText(path, text))
     {
-        Save(defaults, NULL);
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
+            ChooseDefaultProfile(defaults);
+        SaveTo(path, defaults, NULL);
         return defaults;
     }
     if (!Json::Parse(text, root, &line) || !root.IsObject())
@@ -769,7 +786,7 @@ Load(std::wstring *error)
             }
             if (settings.Profiles.empty())
                 settings.Profiles = defaults.Profiles;
-            MergeDetectedProfiles(settings, base, DetectPrograms());
+            MergeDetectedProfiles(settings, base, found);
         }
     }
 
@@ -830,11 +847,17 @@ Load(std::wstring *error)
 bool
 Save(const Settings &settings, std::wstring *error)
 {
+    return SaveTo(FilePath(), settings, error);
+}
+
+bool
+SaveTo(const std::wstring &path, const Settings &settings, std::wstring *error)
+{
     Json::Value root = Json::Value::MakeObject();
     Json::Value profiles = Json::Value::MakeArray();
     Json::Value schemes = Json::Value::MakeArray();
     Json::Value actions = Json::Value::MakeArray();
-    std::wstring path = FilePath(), temporary;
+    std::wstring temporary;
     std::string text;
     HANDLE file;
     DWORD written = 0;
