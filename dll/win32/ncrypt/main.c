@@ -881,7 +881,7 @@ SECURITY_STATUS WINAPI NCryptFinalizeKey(NCRYPT_KEY_HANDLE handle, DWORD flags)
 #ifdef __LIBERNT__
     if (object->key.imported)
     {
-        if (object->key.finalized) return NTE_BAD_KEY_STATE;
+        if (object->key.finalized) return NTE_INVALID_HANDLE;
         if (object->key.name && (ret = keystore_save(object, !!(object->key.flags & NCRYPT_OVERWRITE_KEY_FLAG)))) return ret;
         object->key.finalized = TRUE;
         return ERROR_SUCCESS;
