@@ -31,24 +31,41 @@ typedef struct
     ULONG ThreadId;
 } REPORT;
 
+typedef union { TOKEN_USER User; BYTE Space[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } USER_BUFFER;
+
+/* Read before any impersonation: a thread that only identifies its client cannot open the process token */
+static USER_BUFFER ProcessUser;
+
+static BOOL
+ReadProcessUser(VOID)
+{
+    HANDLE Token;
+    DWORD Size;
+    BOOL Result;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return FALSE;
+    Result = GetTokenInformation(Token, TokenUser, &ProcessUser, sizeof(ProcessUser), &Size);
+    CloseHandle(Token);
+    return Result;
+}
+
 static ULONG
 QueryThreadToken(PULONG Level, PULONG SameUser)
 {
-    union { TOKEN_USER User; BYTE Space[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } Mine, Client;
+    USER_BUFFER Client;
     SECURITY_IMPERSONATION_LEVEL Found;
-    HANDLE Token, Process;
+    HANDLE Token;
     DWORD Size;
 
     if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token))
         return GetLastError();
     if (Level && GetTokenInformation(Token, TokenImpersonationLevel, &Found, sizeof(Found), &Size))
         *Level = Found;
-    if (SameUser && OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Process))
+    if (SameUser)
     {
         *SameUser = GetTokenInformation(Token, TokenUser, &Client, sizeof(Client), &Size) &&
-                    GetTokenInformation(Process, TokenUser, &Mine, sizeof(Mine), &Size) &&
-                    EqualSid(Client.User.User.Sid, Mine.User.User.Sid);
-        CloseHandle(Process);
+                    EqualSid(Client.User.User.Sid, ProcessUser.User.User.Sid);
     }
     CloseHandle(Token);
     return ERROR_SUCCESS;
@@ -198,6 +215,12 @@ START_TEST(ImpersonationErrors)
     REPORT Report;
     RPC_STATUS Status;
     ULONG Index, Other, Reused = 0, Threads[20];
+
+    if (!ReadProcessUser())
+    {
+        ok(FALSE, "the user of the process: %lu\n", GetLastError());
+        return;
+    }
 
     /* An error without a status of its own must not look like success */
     ok_hex(I_RpcMapWin32Status(RPC_S_SEC_PKG_ERROR), (LONG)0xc0000001); /* STATUS_UNSUCCESSFUL */
