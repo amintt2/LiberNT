@@ -1,52 +1,8 @@
 /*
-App Software Licence
---------------------
-This package includes software which is copyright (c) L. Patrick.
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in the
-   documentation and/or other materials provided with the distribution.
-3. You may not sell this software package.
-4. You may include this software in a distribution of other software,
-   and you may charge a nominal fee for the media used.
-5. You may sell derivative programs, providing that such programs
-   simply use this software in a compiled form.
-6. You may sell derivative programs which use a compiled, modified
-   version of this software, provided that you have attempted as
-   best as you can to propagate all modifications made to the source
-   code files of this software package back to the original author(s)
-   of this package.
-
-THIS SOFTWARE IS PROVIDED BY THE AUTHORS AND CONTRIBUTORS AS IS, AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHORS OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
-OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
-HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
-OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
-SUCH DAMAGE.
-*/
-/* Copyright (c) L. Patrick
-
-   This file is part of the App cross-platform programming package.
-   You may redistribute it and/or modify it under the terms of the
-   App Software License. See the file LICENSE.TXT for details.
-
-   http://enchantia.com/software/graphapp/
-   http://www.it.usyd.edu.au/~graphapp/
-*/
-/*
-    Modified for ReactOS
+ * PROJECT:     LiberNT win32k
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Ellipses, arcs, pies, chords and round rectangles, described in docs/win32k/ellipses.md
+ * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
 #include <win32k.h>
@@ -54,1470 +10,749 @@ SUCH DAMAGE.
 #define NDEBUG
 #include <debug.h>
 
+#define MAX_ROW_SPANS 4
 
-#define DEGREES_TO_RADIANS(deg) ((deg)*2*M_PI/360)
-
-typedef struct _Rect
+typedef struct _COLUMNS
 {
-    int x, y;		/* Top-left point inside rect */
-    int width, height;	/* Width and height of rect */
-} Rect, *PRect;
+    LONG64 Left;
+    LONG64 Right;
+} COLUMNS, *PCOLUMNS;
 
-int FASTCALL IntFillRect(DC *dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush, BOOL Pen);
-//int FASTCALL app_fill_rect(DC *dc, Rect r, PBRUSH pbrush, BOOL Pen);
+/* A box whose corners are the quarters of an ellipse */
+typedef struct _SHAPE
+{
+    LONG Width;
+    LONG Height;
+    LONG CornerWidth;
+    LONG CornerHeight;
+    LONG CornerRows;
+    ULONG AxisX;
+    ULONG AxisY;
+    BOOL IsLarge;
+    ULONG LastX;
+    ULONG RowY;
+    ULONG64 AxisX2;
+    ULONG64 AxisY2;
+    ULONG64 RowLimit;
+    ULONG64 NextLimit;
+} SHAPE, *PSHAPE;
+
+/* The points with A * X >= B * Y + C, measured from the center pixel */
+typedef struct _HALFPLANE
+{
+    LONG64 A;
+    LONG64 B;
+    LONG64 C;
+} HALFPLANE, *PHALFPLANE;
+
+/* A pixel is allowed by all lines, or with AnyLine by one of them */
+typedef struct _LIMITS
+{
+    BOOL AnyLine;
+    ULONG Count;
+    HALFPLANE Lines[3];
+} LIMITS, *PLIMITS;
+
+typedef struct _PAINTER
+{
+    PDC pdc;
+    BRUSHOBJ *pbo;
+    ROP4 Rop4;
+    LONG64 Left;
+    LONG64 Top;
+    RECTL Bounds;
+    RECTL Pending[MAX_ROW_SPANS];
+    ULONG Count;
+} PAINTER, *PPAINTER;
+
+/* ELLIPSE GEOMETRY **********************************************************/
 
 static
-POINT
-NTAPI
-app_new_point(int x, int y)
+VOID
+Multiply128(
+    _In_ ULONG64 A,
+    _In_ ULONG64 B,
+    _Out_ PULONG64 High,
+    _Out_ PULONG64 Low)
 {
-    POINT p;
-    p.x = x;
-    p.y = y;
-    return p;
+    ULONG64 LowLow = (ULONG64)(ULONG)A * (ULONG)B;
+    ULONG64 LowHigh = (ULONG64)(ULONG)A * (ULONG)(B >> 32);
+    ULONG64 HighLow = (ULONG64)(ULONG)(A >> 32) * (ULONG)B;
+    ULONG64 Middle = (LowLow >> 32) + (ULONG)LowHigh + (ULONG)HighLow;
+
+    *Low = (Middle << 32) | (ULONG)LowLow;
+    *High = (ULONG64)(ULONG)(A >> 32) * (ULONG)(B >> 32) + (LowHigh >> 32) + (HighLow >> 32) + (Middle >> 32);
 }
-#define pt(x,y)       app_new_point((x),(y))
 
+/* X * X * AxisY2 + Y * Y * AxisX2 <= AxisX2 * AxisY2 */
 static
-Rect
-NTAPI
-rect(int x, int y, int width, int height)
+BOOL
+IsInsideLarge(
+    _In_ const SHAPE *Shape,
+    _In_ ULONG X,
+    _In_ ULONG Y)
 {
-    Rect r;
-    r.x = x;
-    r.y = y;
-    r.width = width;
-    r.height = height;
-    return r;
+    ULONG64 LeftHigh, LeftLow, RightHigh, RightLow;
+
+    Multiply128((ULONG64)X * X, Shape->AxisY2, &LeftHigh, &LeftLow);
+    Multiply128(Shape->AxisX2, Shape->AxisY2 - (ULONG64)Y * Y, &RightHigh, &RightLow);
+    return LeftHigh < RightHigh || (LeftHigh == RightHigh && LeftLow <= RightLow);
 }
 
-
-/*
- *  app_window_fill_rect:
- *
- *  Fill a rectangle with colour, in a window.
- *
- *  This function implements client-side clipping, so that
- *  we never rely on the GDI system to do clipping, except if
- *  the destination is a window which is partially obscured.
- *  In that situation we must rely on the GDI system because there
- *  is no way for the program to know which portions of the
- *  window are currently obscured.
- */
-#define app_fill_rect( dc, r, BrushObj, Pen) \
-        IntFillRect(dc, r.x, r.y, r.width, r.height, BrushObj, Pen)
-
-/*
- *  Drawing an ellipse with a certain line thickness.
- *  Use an inner and and outer ellipse and fill the spaces between.
- *  The inner ellipse uses all UPPERCASE letters, the outer lowercase.
- *
- *  This algorithm is based on the fill_ellipse algorithm presented
- *  above, but uses two ellipse calculations, and some fix-up code
- *  to avoid pathological cases where the inner ellipse is almost
- *  the same size as the outer (in which case the border of the
- *  elliptical curve might otherwise have appeared broken).
- */
 static
-int
-NTAPI
-app_draw_ellipse(DC *g, Rect r, PBRUSH pbrush)
+VOID
+SetRow(
+    _Inout_ PSHAPE Shape,
+    _In_ ULONG Y)
 {
-    /* Outer ellipse: e(x,y) = b*b*x*x + a*a*y*y - a*a*b*b */
+    ULONG Next = Y ? Y - 1 : 0;
 
-    int a = r.width / 2;
-    int b = r.height / 2;
-    int x = 0;
-    int y = b;
-    long a2 = a*a;
-    long b2 = b*b;
-    long xcrit = (3 * a2 / 4) + 1;
-    long ycrit = (3 * b2 / 4) + 1;
-    long t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
-    long dxt = b2*(3+x+x);
-    long dyt = a2*(3-y-y);
-    int d2xt = b2+b2;
-    int d2yt = a2+a2;
+    Shape->RowY = Y;
+    if (Shape->IsLarge)
+        return;
+    Shape->RowLimit = Shape->AxisX2 * (Shape->AxisY2 - (ULONG64)Y * Y);
+    Shape->NextLimit = Shape->AxisX2 * (Shape->AxisY2 - (ULONG64)Next * Next);
+}
 
-    int w = pbrush->lWidth;
+static
+BOOL
+IsCovered(
+    _In_ const SHAPE *Shape,
+    _In_ ULONG X)
+{
+    ULONG Next = X ? X - 1 : 0;
 
-    /* Inner ellipse: E(X,Y) = B*B*X*X + A*A*Y*Y - A*A*B*B */
-
-    int A = a-w > 0 ? a-w : 0;
-    int B = b-w > 0 ? b-w : 0;
-    int X = 0;
-    int Y = B;
-    long A2 = A*A;
-    long B2 = B*B;
-    long XCRIT = (3 * A2 / 4) + 1;
-    long YCRIT = (3 * B2 / 4) + 1;
-    long T = B2 + A2 - 2*A2*B;	/* T = E(X+1,Y-1) */
-    long DXT = B2*(3+X+X);
-    long DYT = A2*(3-Y-Y);
-    int D2XT = B2+B2;
-    int D2YT = A2+A2;
-
-    int movedown, moveout;
-    int innerX = 0, prevx, prevy, W;
-    Rect r1, r2;
-    int result = 1;
-
-    if ((r.width <= 2) || (r.height <= 2))
-        return app_fill_rect(g, r, pbrush, TRUE);
-
-    r1.x = r.x + a;
-    r1.y = r.y;
-    r1.width = r.width & 1; /* i.e. if width is odd */
-    r1.height = 1;
-
-    r2 = r1;
-    r2.y = r.y + r.height - 1;
-
-    prevx = r1.x;
-    prevy = r1.y;
-
-    while (y > 0)
+    if (X == 0)
+        return TRUE;
+    if (Shape->IsLarge)
     {
-        while (Y == y)
-        {
-            innerX = X;
-
-            if (T + A2*Y < XCRIT) /* E(X+1,Y-1/2) <= 0 */
-            {
-                /* Move outwards to encounter edge */
-                X += 1;
-                T += DXT;
-                DXT += D2XT;
-            }
-            else if (T - B2*X >= YCRIT) /* e(x+1/2,y-1) > 0 */
-            {
-                /* Drop down one line */
-                Y -= 1;
-                T += DYT;
-                DYT += D2YT;
-            }
-            else
-            {
-                /* Drop diagonally down and out */
-                X += 1;
-                Y -= 1;
-                T += DXT + DYT;
-                DXT += D2XT;
-                DYT += D2YT;
-            }
-        }
-
-        movedown = moveout = 0;
-
-        W = x - innerX;
-        if (r1.x + W < prevx)
-            W = prevx - r1.x;
-        if (W < w)
-            W = w;
-
-        if (t + a2*y < xcrit) /* e(x+1,y-1/2) <= 0 */
-        {
-            /* Move outwards to encounter edge */
-            x += 1;
-            t += dxt;
-            dxt += d2xt;
-
-            moveout = 1;
-        }
-        else if (t - b2*x >= ycrit) /* e(x+1/2,y-1) > 0 */
-        {
-            /* Drop down one line */
-            y -= 1;
-            t += dyt;
-            dyt += d2yt;
-
-            movedown = 1;
-        }
-        else
-        {
-            /* Drop diagonally down and out */
-            x += 1;
-            y -= 1;
-            t += dxt + dyt;
-            dxt += d2xt;
-            dyt += d2yt;
-
-            movedown = 1;
-            moveout = 1;
-        }
-
-        if (movedown)
-        {
-            if (r1.width == 0)
-            {
-                r1.x -= 1;
-                r1.width += 2;
-                r2.x -= 1;
-                r2.width += 2;
-                moveout = 0;
-            }
-
-            if (r1.x < r.x)
-                r1.x = r2.x = r.x;
-            if (r1.width > r.width)
-                r1.width = r2.width = r.width;
-            if (r1.y == r2.y-1)
-            {
-                r1.x = r2.x = r.x;
-                r1.width = r2.width = r.width;
-            }
-
-            if ((r1.y < r.y+w) || (r1.x+W >= r1.x+r1.width-W))
-            {
-                result &= app_fill_rect(g, r1, pbrush, TRUE);
-                result &= app_fill_rect(g, r2, pbrush, TRUE);
-
-                prevx = r1.x;
-                prevy = r1.y;
-            }
-            else if (r1.y+r1.height < r2.y)
-            {
-                /* Draw distinct rectangles */
-                result &= app_fill_rect(g, rect(r1.x,r1.y,
-                                                W,1), pbrush, TRUE);
-                result &= app_fill_rect(g, rect(
-                                            r1.x+r1.width-W,r1.y,W,1), pbrush, TRUE);
-                result &= app_fill_rect(g, rect(r2.x,
-                                                r2.y,W,1), pbrush, TRUE);
-                result &= app_fill_rect(g, rect(
-                                            r2.x+r2.width-W,r2.y,W,1), pbrush, TRUE);
-
-                prevx = r1.x;
-                prevy = r1.y;
-            }
-
-            /* Move down */
-            r1.y += 1;
-            r2.y -= 1;
-        }
-
-        if (moveout)
-        {
-            /* Move outwards */
-            r1.x -= 1;
-            r1.width += 2;
-            r2.x -= 1;
-            r2.width += 2;
-        }
+        return IsInsideLarge(Shape, Next, Shape->RowY) ||
+               IsInsideLarge(Shape, X, Shape->RowY ? Shape->RowY - 1 : 0);
     }
-    if ((x <= a) && (prevy < r2.y))
-    {
-        /* Draw final line */
-        r1.height = r1.y+r1.height-r2.y;
-        r1.y = r2.y;
-
-        W = w;
-        if (r.x + W != prevx)
-            W = prevx - r.x;
-        if (W < w)
-            W = w;
-
-        if (W+W >= r.width)
-        {
-            result &= app_fill_rect(g, rect(r.x, r1.y,
-                                            r.width, r1.height), pbrush, TRUE);
-            return result;
-        }
-
-        result &= app_fill_rect(g, rect(r.x, r1.y, W, r1.height), pbrush, TRUE);
-        result &= app_fill_rect(g, rect(r.x+r.width-W, r1.y,
-                                        W, r1.height), pbrush, TRUE);
-    }
-    return result;
+    return (ULONG64)Next * Next * Shape->AxisY2 <= Shape->RowLimit ||
+           (ULONG64)X * X * Shape->AxisY2 <= Shape->NextLimit;
 }
 
-/*
- *  Draw an arc of an ellipse from start_angle anti-clockwise to
- *  end_angle. If the angles coincide, draw nothing; if they
- *  differ by 360 degrees or more, draw a full ellipse.
- *  The shape is drawn with the current line thickness,
- *  completely within the bounding rectangle. The shape is also
- *  axis-aligned, so that the ellipse would be horizontally and
- *  vertically symmetric is it was complete.
- *
- *  The draw_arc algorithm is based on draw_ellipse, but unlike
- *  that algorithm is not symmetric in the general case, since
- *  an angular portion is clipped from the shape.
- *  This clipping is performed by keeping track of two hypothetical
- *  lines joining the centre point to the enclosing rectangle,
- *  at the angles start_angle and end_angle, using a line-intersection
- *  algorithm. Essentially the algorithm just fills the spaces
- *  which are within the arc and also between the angles, going
- *  in an anti-clockwise direction from start_angle to end_angle.
- *  In the top half of the ellipse, this amounts to drawing
- *  to the left of the start_angle line and to the right of
- *  the end_angle line, while in the bottom half of the ellipse,
- *  it involves drawing to the right of the start_angle and to
- *  the left of the end_angle.
- */
-
-/*
- *  Fill a rectangle within an arc, given the centre point p0,
- *  and the two end points of the lines corresponding to the
- *  start_angle and the end_angle. This function takes care of
- *  the logic needed to swap the fill direction below
- *  the central point, and also performs the calculations
- *  needed to intersect the current Y value with each line.
- */
 static
-int
-FASTCALL
-app_fill_arc_rect(DC *g,
-                  Rect r,   // top, left, width, height
-                  POINT p0, // Center
-                  POINT p1, // Start
-                  POINT p2, // End
-                  int start_angle,
-                  int end_angle,
-                  PBRUSH pbrush,
-                  BOOL Pen)
+VOID
+InitShape(
+    _Out_ PSHAPE Shape,
+    _In_ LONG Width,
+    _In_ LONG Height,
+    _In_ LONG CornerWidth,
+    _In_ LONG CornerHeight)
 {
-    int x1, x2;
-    int start_above, end_above;
-    long rise1, run1, rise2, run2;
+    CornerWidth = min(CornerWidth, Width);
+    CornerHeight = min(CornerHeight, Height);
+    if (CornerWidth <= 0 || CornerHeight <= 0)
+        CornerWidth = CornerHeight = 1;
 
-    rise1 = p1.y - p0.y;
-    run1  = p1.x - p0.x;
-    rise2 = p2.y - p0.y;
-    run2  = p2.x - p0.x;
+    Shape->Width = Width;
+    Shape->Height = Height;
+    Shape->CornerWidth = CornerWidth;
+    Shape->CornerHeight = CornerHeight;
+    Shape->CornerRows = CornerHeight / 2;
+    Shape->AxisX = (ULONG)CornerWidth & ~1;
+    Shape->AxisY = (ULONG)CornerHeight & ~1;
+    Shape->AxisX2 = (ULONG64)Shape->AxisX * Shape->AxisX;
+    Shape->AxisY2 = (ULONG64)Shape->AxisY * Shape->AxisY;
+    Shape->IsLarge = (Shape->AxisX | Shape->AxisY) > 0xFFFF;
+    Shape->LastX = 0;
+}
 
-    if (r.y <= p0.y) //
+/* Number of pixels missing at each end of a row */
+static
+LONG
+GetRowInset(
+    _Inout_ PSHAPE Shape,
+    _In_ LONG Row)
+{
+    ULONG X = Shape->LastX, Step = 2;
+
+    if (Row >= Shape->Height - Shape->CornerRows)
+        Row = Shape->Height - 1 - Row;
+    if (Row >= Shape->CornerRows - !(Shape->CornerHeight & 1))
+        return 0;
+    SetRow(Shape, Shape->AxisY - 2 * (ULONG)Row);
+
+    /* Neighbouring rows end close to each other: search outwards from the last result */
+    if (IsCovered(Shape, X))
     {
-        /* In top half of arc ellipse */
-
-        if (p1.y <= r.y)
+        while (Shape->AxisX - X >= Step && IsCovered(Shape, X + Step))
         {
-            /* Start_line is in the top half and is */
-            /* intersected by the current Y scan line */
-            if (rise1 == 0)
-                x1 = p1.x;
-            else
-                x1 = p0.x + (r.y-p0.y)*run1/rise1;
-            start_above = 1;
-        }
-        else if ((start_angle >= 0) && (start_angle <= 180))
-        {
-            /* Start_line is above middle */
-            x1 = p1.x;
-            start_above = 1;
-        }
-        else
-        {
-            /* Start_line is below middle */
-            x1 = r.x + r.width;
-            start_above = 0;
-        }
-        if (x1 < r.x)
-            x1 = r.x;
-        if (x1 > r.x+r.width)
-            x1 = r.x+r.width;
-
-        if (p2.y <= r.y)
-        {
-            /* end_line is in the top half and is */
-            /* intersected by the current Y scan line */
-            if (rise2 == 0)
-                x2 = p2.x;
-            else
-                x2 = p0.x + (r.y-p0.y)*run2/rise2;
-            end_above = 1;
-        }
-        else if ((end_angle >= 0) && (end_angle <= 180))
-        {
-            /* end_line is above middle */
-            x2 = p2.x;
-            end_above = 1;
-        }
-        else
-        {
-            /* end_line is below middle */
-            x2 = r.x;
-            end_above = 0;
-        }
-
-        if (x2 < r.x) x2 = r.x;
-
-        if (x2 > r.x+r.width) x2 = r.x+r.width;
-
-        if (start_above && end_above)
-        {
-            if (start_angle > end_angle)
-            {
-                /* Fill outsides of wedge */
-                if (! app_fill_rect(g, rect(r.x, r.y,
-                                            x1-r.x, r.height), pbrush, Pen))
-                    return 0;
-                return app_fill_rect(g, rect(x2, r.y,
-                                             r.x+r.width-x2, r.height), pbrush, Pen);
-            }
-            else
-            {
-                /* Fill inside of wedge */
-                r.width = x1-x2;
-                r.x = x2;
-                return app_fill_rect(g, r, pbrush, Pen);
-            }
-        }
-        else if (start_above)
-        {
-            /* Fill to the left of the start_line */
-            r.width = x1-r.x;
-            return app_fill_rect(g, r, pbrush, Pen);
-        }
-        else if (end_above)
-        {
-            /* Fill right of end_line */
-            r.width = r.x+r.width-x2;
-            r.x = x2;
-            return app_fill_rect(g, r, pbrush, Pen);
-        }
-        else
-        {
-            if (start_angle > end_angle)
-                return app_fill_rect(g,r, pbrush, Pen);
-            else
-                return 1;
+            X += Step;
+            if (Step < 0x40000000)
+                Step *= 2;
         }
     }
     else
     {
-        /* In lower half of arc ellipse */
-
-        if (p1.y >= r.y)
+        do
         {
-            /* start_line is in the lower half and is */
-            /* intersected by the current Y scan line */
-            if (rise1 == 0)
-                x1 = p1.x;
-            else
-                x1 = p0.x + (r.y-p0.y)*run1/rise1;
-            start_above = 0;
-        }
-        else if ((start_angle >= 180) && (start_angle <= 360))
-        {
-            /* start_line is below middle */
-            x1 = p1.x;
-            start_above = 0;
-        }
-        else
-        {
-            /* start_line is above middle */
-            x1 = r.x;
-            start_above = 1;
-        }
-        if (x1 < r.x)
-            x1 = r.x;
-        if (x1 > r.x+r.width)
-            x1 = r.x+r.width;
-
-        if (p2.y >= r.y)
-        {
-            /* end_line is in the lower half and is */
-            /* intersected by the current Y scan line */
-            if (rise2 == 0)
-                x2 = p2.x;
-            else
-                x2 = p0.x + (r.y-p0.y)*run2/rise2;
-            end_above = 0;
-        }
-        else if ((end_angle >= 180) && (end_angle <= 360))
-        {
-            /* end_line is below middle */
-            x2 = p2.x;
-            end_above = 0;
-        }
-        else
-        {
-            /* end_line is above middle */
-            x2 = r.x + r.width;
-            end_above = 1;
-        }
-        if (x2 < r.x)
-            x2 = r.x;
-        if (x2 > r.x+r.width)
-            x2 = r.x+r.width;
-
-        if (start_above && end_above)
-        {
-            if (start_angle > end_angle)
-                return app_fill_rect(g,r, pbrush, Pen);
-            else
-                return 1;
-        }
-        else if (start_above)
-        {
-            /* Fill to the left of end_line */
-            r.width = x2-r.x;
-            return app_fill_rect(g,r, pbrush, Pen);
-        }
-        else if (end_above)
-        {
-            /* Fill right of start_line */
-            r.width = r.x+r.width-x1;
-            r.x = x1;
-            return app_fill_rect(g,r, pbrush, Pen);
-        }
-        else
-        {
-            if (start_angle > end_angle)
-            {
-                /* Fill outsides of wedge */
-                if (! app_fill_rect(g, rect(r.x, r.y,
-                                            x2-r.x, r.height), pbrush, Pen))
-                    return 0;
-                return app_fill_rect(g, rect(x1, r.y,
-                                             r.x+r.width-x1, r.height), pbrush, Pen);
-            }
-            else
-            {
-                /* Fill inside of wedge */
-                r.width = x2-x1;
-                r.x = x1;
-                return app_fill_rect(g, r, pbrush, Pen);
-            }
-        }
+            X -= min(Step, X);
+            if (Step < 0x40000000)
+                Step *= 2;
+        } while (!IsCovered(Shape, X));
     }
+    for (Step /= 2; Step >= 2; Step /= 2)
+    {
+        if (Shape->AxisX - X >= Step && IsCovered(Shape, X + Step))
+            X += Step;
+    }
+
+    Shape->LastX = X;
+    return min((LONG)((Shape->AxisX - X) / 2), (Shape->CornerWidth - 1) / 2);
 }
 
-/*
- *  To fill an axis-aligned ellipse, we use a scan-line algorithm.
- *  We walk downwards from the top Y co-ordinate, calculating
- *  the width of the ellipse using incremental integer arithmetic.
- *  To save calculation, we observe that the top and bottom halves
- *  of the ellipsoid are mirror-images, therefore we can draw the
- *  top and bottom halves by reflection. As a result, this algorithm
- *  draws rectangles inwards from the top and bottom edges of the
- *  bounding rectangle.
- *
- *  To save rendering time, draw as few rectangles as possible.
- *  Other ellipse-drawing algorithms assume we want to draw each
- *  line, using a draw_pixel operation, or a draw_horizontal_line
- *  operation. This approach is slower than it needs to be in
- *  circumstances where a fill_rect operation is more efficient
- *  (such as in X-Windows, where there is a communication overhead
- *  to the X-Server). For this reason, the algorithm accumulates
- *  rectangles on adjacent lines which have the same width into a
- *  single larger rectangle.
- *
- *  This algorithm forms the basis of the later, more complex,
- *  draw_ellipse algorithm, which renders the rectangular spaces
- *  between an outer and inner ellipse, and also the draw_arc and
- *  fill_arc operations which additionally clip drawing between
- *  a start_angle and an end_angle.
- *
- */
+/* LIMITS OF ARCS ************************************************************/
+
+/* -1, 0 or 1, as A * B is less than, equal to or greater than C * D */
 static
-int
-FASTCALL
-app_fill_ellipse(DC *g, Rect r, PBRUSH pbrush)
+LONG
+CompareProducts(
+    _In_ LONG64 A,
+    _In_ LONG64 B,
+    _In_ LONG64 C,
+    _In_ LONG64 D)
 {
-    /* e(x,y) = b*b*x*x + a*a*y*y - a*a*b*b */
+    LONG First = (A && B) ? (((A < 0) == (B < 0)) ? 1 : -1) : 0;
+    LONG Second = (C && D) ? (((C < 0) == (D < 0)) ? 1 : -1) : 0;
+    ULONG64 FirstHigh, FirstLow, SecondHigh, SecondLow;
 
-    int a = r.width / 2;
-    int b = r.height / 2;
-    int x = 0;
-    int y = b;
-    long a2 = a*a;
-    long b2 = b*b;
-    long xcrit = (3 * a2 / 4) + 1;
-    long ycrit = (3 * b2 / 4) + 1;
-    long t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
-    long dxt = b2*(3+x+x);
-    long dyt = a2*(3-y-y);
-    int d2xt = b2+b2;
-    int d2yt = a2+a2;
-    Rect r1, r2;
-    int result = 1;
+    if (First != Second)
+        return (First > Second) ? 1 : -1;
 
-    if ((r.width <= 2) || (r.height <= 2))
-        return app_fill_rect(g, r, pbrush, FALSE);
-
-    r1.x = r.x + a;
-    r1.y = r.y;
-    r1.width = r.width & 1; /* i.e. if width is odd */
-    r1.height = 1;
-
-    r2 = r1;
-    r2.y = r.y + r.height - 1;
-
-    while (y > 0)
-    {
-        if (t + a2*y < xcrit)   /* e(x+1,y-1/2) <= 0 */
-        {
-            /* Move outwards to encounter edge */
-            x += 1;
-            t += dxt;
-            dxt += d2xt;
-
-            /* Move outwards */
-            r1.x -= 1;
-            r1.width += 2;
-            r2.x -= 1;
-            r2.width += 2;
-        }
-        else if (t - b2*x >= ycrit)   /* e(x+1/2,y-1) > 0 */
-        {
-            /* Drop down one line */
-            y -= 1;
-            t += dyt;
-            dyt += d2yt;
-
-            /* Enlarge rectangles */
-            r1.height += 1;
-            r2.height += 1;
-            r2.y -= 1;
-        }
-        else
-        {
-            /* Drop diagonally down and out */
-            x += 1;
-            y -= 1;
-            t += dxt + dyt;
-            dxt += d2xt;
-            dyt += d2yt;
-
-            if ((r1.width > 0) && (r1.height > 0))
-            {
-                /* Draw rectangles first */
-
-                if (r1.y+r1.height < r2.y)
-                {
-                    /* Distinct rectangles */
-                    result &= app_fill_rect(g, r1, pbrush, FALSE);
-                    result &= app_fill_rect(g, r2, pbrush, FALSE);
-                }
-
-                /* Move down */
-                r1.y += r1.height;
-                r1.height = 1;
-                r2.y -= 1;
-                r2.height = 1;
-            }
-            else
-            {
-                /* Skipped pixels on initial diagonal */
-
-                /* Enlarge, rather than moving down */
-                r1.height += 1;
-                r2.height += 1;
-                r2.y -= 1;
-            }
-
-            /* Move outwards */
-            r1.x -= 1;
-            r1.width += 2;
-            r2.x -= 1;
-            r2.width += 2;
-        }
-    }
-    if (r1.y < r2.y)
-    {
-        /* Overlap */
-        r1.x = r.x;
-        r1.width = r.width;
-        r1.height = r2.y+r2.height-r1.y;
-        result &= app_fill_rect(g, r1, pbrush, FALSE);
-    }
-    else if (x <= a)
-    {
-        /* Crossover, draw final line */
-        r1.x = r.x;
-        r1.width = r.width;
-        r1.height = r1.y+r1.height-r2.y;
-        r1.y = r2.y;
-        result &= app_fill_rect(g, r1, pbrush, FALSE);
-    }
-    return result;
+    Multiply128(A < 0 ? 0 - (ULONG64)A : A, B < 0 ? 0 - (ULONG64)B : B, &FirstHigh, &FirstLow);
+    Multiply128(C < 0 ? 0 - (ULONG64)C : C, D < 0 ? 0 - (ULONG64)D : D, &SecondHigh, &SecondLow);
+    if (FirstHigh == SecondHigh && FirstLow == SecondLow)
+        return 0;
+    return (FirstHigh > SecondHigh || (FirstHigh == SecondHigh && FirstLow > SecondLow)) ? First : -First;
 }
 
 static
-POINT
-FASTCALL
-app_boundary_point(Rect r, int angle)
+LONG64
+FloorDivide(
+    _In_ LONG64 Dividend,
+    _In_ LONG64 Divisor)
 {
-    int cx, cy;
-    double tangent;
+    LONG64 Quotient = Dividend / Divisor;
 
-    cx = r.width;
-    cx /= 2;
-    cx += r.x;
-
-    cy = r.height;
-    cy /= 2;
-    cy += r.y;
-
-    if (angle == 0)
-        return pt(r.x+r.width, cy);
-    else if (angle == 45)
-        return pt(r.x+r.width, r.y);
-    else if (angle == 90)
-        return pt(cx, r.y);
-    else if (angle == 135)
-        return pt(r.x, r.y);
-    else if (angle == 180)
-        return pt(r.x, cy);
-    else if (angle == 225)
-        return pt(r.x, r.y+r.height);
-    else if (angle == 270)
-        return pt(cx, r.y+r.height);
-    else if (angle == 315)
-        return pt(r.x+r.width, r.y+r.height);
-
-    tangent = tan(DEGREES_TO_RADIANS(angle));
-
-    if ((angle > 45) && (angle < 135))
-        return pt((int)(cx+r.height/tangent/2), r.y);
-    else if ((angle > 225) && (angle < 315))
-        return pt((int)(cx-r.height/tangent/2), r.y+r.height);
-    else if ((angle > 135) && (angle < 225))
-        return pt(r.x, (int)(cy+r.width*tangent/2));
-    else
-        return pt(r.x+r.width, (int)(cy-r.width*tangent/2));
+    return (Dividend % Divisor < 0) ? Quotient - 1 : Quotient;
 }
 
-int
-FASTCALL
-app_fill_arc(DC *g, Rect r, int start_angle, int end_angle, PBRUSH pbrush, BOOL Chord)
+/* Columns of a row, counted from the left edge of the shape, that the line allows */
+static
+COLUMNS
+GetAllowedColumns(
+    _In_ const HALFPLANE *Line,
+    _In_ const SHAPE *Shape,
+    _In_ LONG Row)
 {
-    /* e(x,y) = b*b*x*x + a*a*y*y - a*a*b*b */
+    COLUMNS Span = { 0, Shape->Width };
+    LONG CenterX = Shape->Width / 2;
+    LONG64 Value = Line->B * ((LONG64)Row - Shape->Height / 2) + Line->C;
 
-    int a = r.width / 2;
-    int b = r.height / 2;
-    int x = 0;
-    int y = b;
-    long a2 = a*a;
-    long b2 = b*b;
-    long xcrit = (3 * a2 / 4) + 1;
-    long ycrit = (3 * b2 / 4) + 1;
-    long t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
-    long dxt = b2*(3+x+x);
-    long dyt = a2*(3-y-y);
-    int d2xt = b2+b2;
-    int d2yt = a2+a2;
-    Rect r1, r2;
-    int movedown, moveout;
-    int result = 1;
+    if (Line->A > 0)
+        Span.Left = max(0, CenterX - FloorDivide(-Value, Line->A));
+    else if (Line->A < 0)
+        Span.Right = min(Shape->Width, CenterX + FloorDivide(-Value, -Line->A) + 1);
+    else if (Value > 0)
+        Span.Right = 0;
+    return Span;
+}
 
-    /* Line descriptions */
-    POINT p0, p1, p2;
+/* A line allows the left end of a row, the right end, all of it or nothing */
+static
+ULONG
+GetLimitSpans(
+    _In_ const LIMITS *Limits,
+    _In_ const SHAPE *Shape,
+    _In_ LONG Row,
+    _Out_writes_(2) PCOLUMNS Spans)
+{
+    COLUMNS Common = { 0, Shape->Width };
+    LONG64 LeftEnd = 0, RightEnd = Shape->Width;
+    ULONG i;
 
-    /* If angles differ by 360 degrees or more, close the shape */
-    if ((start_angle + 360 <= end_angle) ||
-            (start_angle - 360 >= end_angle))
+    for (i = 0; i < Limits->Count; i++)
     {
-        return app_fill_ellipse(g, r, pbrush);
+        COLUMNS Span = GetAllowedColumns(&Limits->Lines[i], Shape, Row);
+
+        Common.Left = max(Common.Left, Span.Left);
+        Common.Right = min(Common.Right, Span.Right);
+        if (Span.Left >= Span.Right)
+            continue;
+        if (Span.Left == 0)
+            LeftEnd = max(LeftEnd, Span.Right);
+        else
+            RightEnd = min(RightEnd, Span.Left);
     }
 
-    /* Make start_angle >= 0 and <= 360 */
-    while (start_angle < 0)
-        start_angle += 360;
-    start_angle %= 360;
-
-    /* Make end_angle >= 0 and <= 360 */
-    while (end_angle < 0)
-        end_angle += 360;
-    end_angle %= 360;
-
-    /* Draw nothing if the angles are equal */
-    if (start_angle == end_angle)
+    if (!Limits->AnyLine || LeftEnd >= RightEnd)
+    {
+        Spans[0].Left = Limits->AnyLine ? 0 : Common.Left;
+        Spans[0].Right = Limits->AnyLine ? Shape->Width : Common.Right;
         return 1;
-
-    /* Find arc wedge line end points */
-    p1 = app_boundary_point(r, start_angle);
-    p2 = app_boundary_point(r, end_angle);
-    if (Chord)
-        p0 = pt((p1.x+p2.x)/2,(p1.y+p2.y)/2);
-    else
-        p0 = pt(r.x + r.width/2, r.y + r.height/2);
-
-    /* Initialise rectangles to be drawn */
-    r1.x = r.x + a;
-    r1.y = r.y;
-    r1.width = r.width & 1; /* i.e. if width is odd */
-    r1.height = 1;
-
-    r2 = r1;
-    r2.y = r.y + r.height - 1;
-
-    while (y > 0)
-    {
-        moveout = movedown = 0;
-
-        if (t + a2*y < xcrit)   /* e(x+1,y-1/2) <= 0 */
-        {
-            /* Move outwards to encounter edge */
-            x += 1;
-            t += dxt;
-            dxt += d2xt;
-
-            moveout = 1;
-        }
-        else if (t - b2*x >= ycrit)   /* e(x+1/2,y-1) > 0 */
-        {
-            /* Drop down one line */
-            y -= 1;
-            t += dyt;
-            dyt += d2yt;
-
-            movedown = 1;
-        }
-        else
-        {
-            /* Drop diagonally down and out */
-            x += 1;
-            y -= 1;
-            t += dxt + dyt;
-            dxt += d2xt;
-            dyt += d2yt;
-
-            moveout = 1;
-            movedown = 1;
-        }
-
-        if (movedown)
-        {
-            if (r1.width == 0)
-            {
-                r1.x -= 1;
-                r1.width += 2;
-                r2.x -= 1;
-                r2.width += 2;
-                moveout = 0;
-            }
-
-            if (r1.x < r.x)
-                r1.x = r2.x = r.x;
-            if (r1.width > r.width)
-                r1.width = r2.width = r.width;
-            if (r1.y == r2.y-1)
-            {
-                r1.x = r2.x = r.x;
-                r1.width = r2.width = r.width;
-            }
-
-            if ((r1.width > 0) && (r1.y+r1.height < r2.y))
-            {
-                /* Distinct rectangles */
-                result &= app_fill_arc_rect(g, r1,
-                                            p0, p1, p2,
-                                            start_angle, end_angle, pbrush, FALSE);
-                result &= app_fill_arc_rect(g, r2,
-                                            p0, p1, p2,
-                                            start_angle, end_angle, pbrush, FALSE);
-            }
-
-            /* Move down */
-            r1.y += 1;
-            r2.y -= 1;
-        }
-
-        if (moveout)
-        {
-            /* Move outwards */
-            r1.x -= 1;
-            r1.width += 2;
-            r2.x -= 1;
-            r2.width += 2;
-        }
     }
-    if (r1.y < r2.y)
-    {
-        /* Overlap */
-        r1.x = r.x;
-        r1.width = r.width;
-        r1.height = r2.y+r2.height-r1.y;
-        while (r1.height > 0)
-        {
-            result &= app_fill_arc_rect(g,
-                                        rect(r1.x, r1.y, r1.width, 1),
-                                        p0, p1, p2, start_angle, end_angle, pbrush, FALSE);
-            r1.y += 1;
-            r1.height -= 1;
-        }
-    }
-    else if (x <= a)
-    {
-        /* Crossover, draw final line */
-        r1.x = r.x;
-        r1.width = r.width;
-        r1.height = r1.y+r1.height-r2.y;
-        r1.y = r2.y;
-        while (r1.height > 0)
-        {
-            result &= app_fill_arc_rect(g,
-                                        rect(r1.x, r1.y, r1.width, 1),
-                                        p0, p1, p2, start_angle, end_angle, pbrush, FALSE);
-            r1.y += 1;
-            r1.height -= 1;
-        }
-    }
-    return result;
+    Spans[0].Left = 0;
+    Spans[0].Right = LeftEnd;
+    Spans[1].Left = RightEnd;
+    Spans[1].Right = Shape->Width;
+    return 2;
 }
 
-int app_draw_arc(DC *g, Rect r, int start_angle, int end_angle, PBRUSH pbrushPen, BOOL Chord)
+/* Point of the curve in the direction of the vector, in units of 1 / Scale pixel */
+static
+VOID
+MoveToEllipse(
+    _In_ const SHAPE *Shape,
+    _In_ LONG Scale,
+    _Inout_ LONG64 *X,
+    _Inout_ LONG64 *Y)
 {
-    /* Outer ellipse: e(x,y) = b*b*x*x + a*a*y*y - a*a*b*b */
+    double RatioX = (double)*X / max(Shape->Width / 2, 1);
+    double RatioY = (double)*Y / max(Shape->Height / 2, 1);
+    double Length = sqrt(RatioX * RatioX + RatioY * RatioY);
 
-    int a = r.width / 2;
-    int b = r.height / 2;
-    int x = 0;
-    int y = b;
-    long a2 = a*a;
-    long b2 = b*b;
-    long xcrit = (3 * a2 / 4) + 1;
-    long ycrit = (3 * b2 / 4) + 1;
-    long t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
-    long dxt = b2*(3+x+x);
-    long dyt = a2*(3-y-y);
-    int d2xt = b2+b2;
-    int d2yt = a2+a2;
-
-    int w = pbrushPen->lWidth;
-
-    /* Inner ellipse: E(X,Y) = B*B*X*X + A*A*Y*Y - A*A*B*B */
-
-    int A = a-w > 0 ? a-w : 0;
-    int B = b-w > 0 ? b-w : 0;
-    int X = 0;
-    int Y = B;
-    long A2 = A*A;
-    long B2 = B*B;
-    long XCRIT = (3 * A2 / 4) + 1;
-    long YCRIT = (3 * B2 / 4) + 1;
-    long T = B2 + A2 - 2*A2*B;	/* T = E(X+1,Y-1) */
-    long DXT = B2*(3+X+X);
-    long DYT = A2*(3-Y-Y);
-    int D2XT = B2+B2;
-    int D2YT = A2+A2;
-
-    /* Arc rectangle calculations */
-    int movedown, moveout;
-    int innerX = 0, prevx, prevy, W;
-    Rect r1, r2;
-    int result = 1;
-
-    /* Line descriptions */
-    POINT p0, p1, p2;
-
-    /* If angles differ by 360 degrees or more, close the shape */
-    if ((start_angle + 360 <= end_angle) ||
-            (start_angle - 360 >= end_angle))
-    {
-        return app_draw_ellipse(g, r, pbrushPen);
-    }
-
-    /* Make start_angle >= 0 and <= 360 */
-    while (start_angle < 0)
-        start_angle += 360;
-    start_angle %= 360;
-
-    /* Make end_angle >= 0 and <= 360 */
-    while (end_angle < 0)
-        end_angle += 360;
-    end_angle %= 360;
-
-    /* Draw nothing if the angles are equal */
-    if (start_angle == end_angle)
-        return 1;
-
-    /* Find arc wedge line end points */
-    p1 = app_boundary_point(r, start_angle);
-    p2 = app_boundary_point(r, end_angle);
-    if (Chord)
-        p0 = pt((p1.x+p2.x)/2,(p1.y+p2.y)/2);
-    else
-        p0 = pt(r.x + r.width/2, r.y + r.height/2);
-
-    /* Determine ellipse rectangles */
-    r1.x = r.x + a;
-    r1.y = r.y;
-    r1.width = r.width & 1; /* i.e. if width is odd */
-    r1.height = 1;
-
-    r2 = r1;
-    r2.y = r.y + r.height - 1;
-
-    prevx = r1.x;
-    prevy = r1.y;
-
-    while (y > 0)
-    {
-        while (Y == y)
-        {
-            innerX = X;
-
-            if (T + A2*Y < XCRIT) /* E(X+1,Y-1/2) <= 0 */
-            {
-                /* Move outwards to encounter edge */
-                X += 1;
-                T += DXT;
-                DXT += D2XT;
-            }
-            else if (T - B2*X >= YCRIT) /* e(x+1/2,y-1) > 0 */
-            {
-                /* Drop down one line */
-                Y -= 1;
-                T += DYT;
-                DYT += D2YT;
-            }
-            else
-            {
-                /* Drop diagonally down and out */
-                X += 1;
-                Y -= 1;
-                T += DXT + DYT;
-                DXT += D2XT;
-                DYT += D2YT;
-            }
-        }
-
-        movedown = moveout = 0;
-
-        W = x - innerX;
-        if (r1.x + W < prevx)
-            W = prevx - r1.x;
-        if (W < w)
-            W = w;
-
-        if (t + a2*y < xcrit) /* e(x+1,y-1/2) <= 0 */
-        {
-            /* Move outwards to encounter edge */
-            x += 1;
-            t += dxt;
-            dxt += d2xt;
-
-            moveout = 1;
-        }
-        else if (t - b2*x >= ycrit) /* e(x+1/2,y-1) > 0 */
-        {
-            /* Drop down one line */
-            y -= 1;
-            t += dyt;
-            dyt += d2yt;
-
-            movedown = 1;
-        }
-        else
-        {
-            /* Drop diagonally down and out */
-            x += 1;
-            y -= 1;
-            t += dxt + dyt;
-            dxt += d2xt;
-            dyt += d2yt;
-
-            movedown = 1;
-            moveout = 1;
-        }
-
-        if (movedown)
-        {
-            if (r1.width == 0)
-            {
-                r1.x -= 1;
-                r1.width += 2;
-                r2.x -= 1;
-                r2.width += 2;
-                moveout = 0;
-            }
-
-            if (r1.x < r.x)
-                r1.x = r2.x = r.x;
-            if (r1.width > r.width)
-                r1.width = r2.width = r.width;
-            if (r1.y == r2.y-1)
-            {
-                r1.x = r2.x = r.x;
-                r1.width = r2.width = r.width;
-            }
-
-            if ((r1.y < r.y+w) || (r1.x+W >= r1.x+r1.width-W))
-            {
-                result &= app_fill_arc_rect(g, r1,
-                                            p0, p1, p2,
-                                            start_angle, end_angle, pbrushPen, TRUE);
-                result &= app_fill_arc_rect(g, r2,
-                                            p0, p1, p2,
-                                            start_angle, end_angle, pbrushPen, TRUE);
-
-                prevx = r1.x;
-                prevy = r1.y;
-            }
-            else if (r1.y+r1.height < r2.y)
-            {
-                /* Draw distinct rectangles */
-                result &= app_fill_arc_rect(g, rect(
-                                                r1.x,r1.y,W,1),
-                                            p0, p1, p2,
-                                            start_angle, end_angle, pbrushPen, TRUE);
-                result &= app_fill_arc_rect(g, rect(
-                                                r1.x+r1.width-W,r1.y,W,1),
-                                            p0, p1, p2,
-                                            start_angle, end_angle, pbrushPen, TRUE);
-                result &= app_fill_arc_rect(g, rect(
-                                                r2.x,r2.y,W,1),
-                                            p0, p1, p2,
-                                            start_angle, end_angle, pbrushPen, TRUE);
-                result &= app_fill_arc_rect(g, rect(
-                                                r2.x+r2.width-W,r2.y,W,1),
-                                            p0, p1, p2,
-                                            start_angle, end_angle, pbrushPen, TRUE);
-
-                prevx = r1.x;
-                prevy = r1.y;
-            }
-
-            /* Move down */
-            r1.y += 1;
-            r2.y -= 1;
-        }
-
-        if (moveout)
-        {
-            /* Move outwards */
-            r1.x -= 1;
-            r1.width += 2;
-            r2.x -= 1;
-            r2.width += 2;
-        }
-    }
-    if ((x <= a) && (prevy < r2.y))
-    {
-        /* Draw final lines */
-        r1.height = r1.y+r1.height-r2.y;
-        r1.y = r2.y;
-
-        W = w;
-        if (r.x + W != prevx)
-            W = prevx - r.x;
-        if (W < w)
-            W = w;
-
-        if (W+W >= r.width)
-        {
-            while (r1.height > 0)
-            {
-                result &= app_fill_arc_rect(g, rect(r.x,
-                                                    r1.y, r.width, 1), p0, p1, p2,
-                                            start_angle, end_angle, pbrushPen, TRUE);
-                r1.y += 1;
-                r1.height -= 1;
-            }
-            return result;
-        }
-
-        while (r1.height > 0)
-        {
-            result &= app_fill_arc_rect(g, rect(r.x, r1.y,
-                                                W, 1), p0, p1, p2,
-                                        start_angle, end_angle, pbrushPen, TRUE);
-            result &= app_fill_arc_rect(g, rect(r.x+r.width-W,
-                                                r1.y, W, 1), p0, p1, p2,
-                                        start_angle, end_angle, pbrushPen, TRUE);
-            r1.y += 1;
-            r1.height -= 1;
-        }
-    }
-
-    return result;
+    *X = (LONG64)floor((double)*X / Length * Scale + 0.5);
+    *Y = (LONG64)floor((double)*Y / Length * Scale + 0.5);
 }
 
-/* ReactOS Interface *********************************************************/
-
-int
-FASTCALL
-IntFillRect( DC *dc,
-             INT XLeft,
-             INT YLeft,
-             INT Width,
-             INT Height,
-             PBRUSH pbrush,
-             BOOL Pen)
+/* The line between both ends of the curve, as the third limit */
+static
+VOID
+AddChord(
+    _Inout_ PLIMITS Limits,
+    _In_ const SHAPE *Shape,
+    _In_ LONG64 StartX,
+    _In_ LONG64 StartY,
+    _In_ LONG64 EndX,
+    _In_ LONG64 EndY)
 {
-    DWORD ROP = ROP4_FROM_INDEX(R3_OPINDEX_PATCOPY);
-    RECTL DestRect;
-    SURFACE *psurf;
-    POINTL BrushOrigin;
-    BOOL Ret = TRUE;
-    PDC_ATTR pdcattr;
+    LONG Scale = 0x40000000 / max(max(Shape->Width, Shape->Height), 2);
+    PHALFPLANE Line = &Limits->Lines[Limits->Count++];
+    LONG64 LineX, LineY;
 
-    ASSERT(pbrush);
-    ASSERT_DC_PREPARED(dc);
+    Scale = max(Scale, 1);
+    MoveToEllipse(Shape, Scale, &StartX, &StartY);
+    MoveToEllipse(Shape, Scale, &EndX, &EndY);
+    LineX = EndX - StartX;
+    LineY = EndY - StartY;
+    Line->A = -LineY;
+    Line->B = -LineX;
+    if (LineX || LineY)
+        Line->C = -FloorDivide(LineY * StartX - LineX * StartY, Scale);
+    else
+        Line->C = Limits->AnyLine ? 0 : 1;
+}
 
-    psurf = dc->dclevel.pSurface;
-    if (psurf == NULL)
+/* The y axis points down. Counterclockwise from a vector (X, Y) are the points with Y * Px >= X * Py. */
+static
+VOID
+InitLimits(
+    _Out_ PLIMITS Limits,
+    _In_ const SHAPE *Shape,
+    _In_ INT Left,
+    _In_ INT Top,
+    _In_ const POINTL *Start,
+    _In_ const POINTL *End,
+    _In_ BOOL Chord)
+{
+    LONG64 StartX = (LONG64)Start->x - Left - Shape->Width / 2;
+    LONG64 StartY = (LONG64)Start->y - Top - Shape->Height / 2;
+    LONG64 EndX = (LONG64)End->x - Left - Shape->Width / 2;
+    LONG64 EndY = (LONG64)End->y - Top - Shape->Height / 2;
+    LONG Turn;
+
+    RtlZeroMemory(Limits, sizeof(*Limits));
+
+    if (!StartX && !StartY)
+        StartX = 1;
+    if (!EndX && !EndY)
+        EndX = 1;
+
+    Turn = CompareProducts(StartY, EndX, StartX, EndY);
+    if (Turn == 0 && (StartX > 0) == (EndX > 0) && (StartY > 0) == (EndY > 0))
+        return;
+
+    Limits->AnyLine = (Turn < 0);
+    Limits->Count = 2;
+    Limits->Lines[0].A = StartY;
+    Limits->Lines[0].B = StartX;
+    Limits->Lines[1].A = -EndY;
+    Limits->Lines[1].B = -EndX;
+    if (Chord && Turn)
+        AddChord(Limits, Shape, StartX, StartY, EndX, EndY);
+}
+
+/* PAINTING ******************************************************************/
+
+static
+BOOL
+InitPainter(
+    _Out_ PPAINTER Painter,
+    _In_ PDC pdc,
+    _In_ INT Left,
+    _In_ INT Top,
+    _In_ BOOL Pen)
+{
+    ASSERT_DC_PREPARED(pdc);
+
+    if (!pdc->dclevel.pSurface)
     {
         EngSetLastError(ERROR_INVALID_HANDLE);
-        return 0;
+        return FALSE;
     }
 
-    if (!(pbrush->flAttrs & BR_IS_NULL))
+    Painter->pdc = pdc;
+    Painter->pbo = Pen ? &pdc->eboLine.BrushObject : &pdc->eboFill.BrushObject;
+    Painter->Rop4 = ROP4_FROM_INDEX(pdc->pdcattr->jROP2 == R2_XORPEN ? R3_OPINDEX_PATINVERT : R3_OPINDEX_PATCOPY);
+    Painter->Left = Left;
+    Painter->Top = Top;
+    Painter->Bounds = pdc->co.rclBounds;
+    Painter->Count = 0;
+    return TRUE;
+}
+
+static
+BOOL
+FlushRows(
+    _Inout_ PPAINTER Painter)
+{
+    BOOL Ret = TRUE;
+    ULONG i;
+
+    for (i = 0; i < Painter->Count && Ret; i++)
     {
-        pdcattr = dc->pdcattr;
+        POINTL BrushOrigin = Painter->pdc->ptlFillOrigin;
 
-        /* Fix negative spaces */
-        if (Width < 0)
-        {
-            XLeft += Width;
-            Width = 0 - Width;
-        }
-        if (Height < 0)
-        {
-            YLeft += Height;
-            Height = 0 - Height;
-        }
+        Ret = IntEngBitBlt(&Painter->pdc->dclevel.pSurface->SurfObj,
+                           NULL,
+                           NULL,
+                           (CLIPOBJ *)&Painter->pdc->co,
+                           NULL,
+                           &Painter->Pending[i],
+                           NULL,
+                           NULL,
+                           Painter->pbo,
+                           &BrushOrigin,
+                           Painter->Rop4);
+    }
+    Painter->Count = 0;
+    return Ret;
+}
 
-        DestRect.left = XLeft;
-        DestRect.right = XLeft + Width;
+static
+BOOL
+PaintRows(
+    _Inout_ PPAINTER Painter,
+    _In_ LONG Row,
+    _In_ LONG RowCount,
+    _In_reads_(SpanCount) const COLUMNS *Spans,
+    _In_ ULONG SpanCount)
+{
+    RECTL Rects[MAX_ROW_SPANS];
+    ULONG Count = 0, i;
+    BOOL Same;
 
-        DestRect.top = YLeft;
-        DestRect.bottom = YLeft + Height;
+    for (i = 0; i < SpanCount; i++)
+    {
+        LONG64 Left = max(Painter->Left + Spans[i].Left, Painter->Bounds.left);
+        LONG64 Right = min(Painter->Left + Spans[i].Right, Painter->Bounds.right);
 
-        BrushOrigin = dc->ptlFillOrigin;
-
-        if (pdcattr->jROP2 == R2_XORPEN)
-            ROP = ROP4_FROM_INDEX(R3_OPINDEX_PATINVERT);
-
-        Ret = IntEngBitBlt(
-                  &psurf->SurfObj,
-                  NULL,
-                  NULL,
-                  (CLIPOBJ *)&dc->co,
-                  NULL,
-                  &DestRect,
-                  NULL,
-                  NULL,
-                  Pen ? &dc->eboLine.BrushObject : &dc->eboFill.BrushObject,
-                  &BrushOrigin,
-                  ROP);
+        if (Left >= Right)
+            continue;
+        Rects[Count].left = (LONG)Left;
+        Rects[Count].right = (LONG)Right;
+        Rects[Count].top = (LONG)(Painter->Top + Row);
+        Rects[Count].bottom = Rects[Count].top + RowCount;
+        Count++;
     }
 
-    return (int)Ret;
+    Same = (Count == Painter->Count);
+    for (i = 0; i < Count && Same; i++)
+    {
+        Same = Rects[i].left == Painter->Pending[i].left &&
+               Rects[i].right == Painter->Pending[i].right &&
+               Rects[i].top == Painter->Pending[i].bottom;
+    }
+    if (Same)
+    {
+        for (i = 0; i < Count; i++)
+            Painter->Pending[i].bottom = Rects[i].bottom;
+        return TRUE;
+    }
+
+    if (!FlushRows(Painter))
+        return FALSE;
+    for (i = 0; i < Count; i++)
+        Painter->Pending[i] = Rects[i];
+    Painter->Count = Count;
+    return TRUE;
+}
+
+/* PenWidth 0 paints the area, any other value the outline */
+static
+BOOL
+PaintShape(
+    _Inout_ PPAINTER Painter,
+    _In_ const SHAPE *Box,
+    _In_ LONG PenWidth,
+    _In_opt_ const LIMITS *Limits)
+{
+    SHAPE Outer = *Box, Hole;
+    LONG64 FirstRow = max(Painter->Bounds.top - Painter->Top, 0);
+    LONG64 EndRow = min(Painter->Bounds.bottom - Painter->Top, Box->Height);
+    BOOL HasHole = PenWidth > 0 && PenWidth <= (Box->Width - 1) / 2 && PenWidth <= (Box->Height - 1) / 2;
+    LONG Row, RowCount, Above, Inset, Below;
+
+    if (FirstRow >= EndRow)
+        return TRUE;
+
+    if (HasHole)
+    {
+        LONG Less = 2 * PenWidth;
+
+        InitShape(&Hole,
+                  Box->Width - Less,
+                  Box->Height - Less,
+                  Box->CornerWidth - Less,
+                  Box->CornerHeight - Less);
+    }
+
+    Inset = (FirstRow > 0) ? GetRowInset(&Outer, (LONG)FirstRow - 1) : 0;
+    Below = GetRowInset(&Outer, (LONG)FirstRow);
+    for (Row = (LONG)FirstRow; Row < EndRow; Row += RowCount)
+    {
+        COLUMNS Parts[2], Spans[MAX_ROW_SPANS], Allowed[2];
+        ULONG PartCount = 1, SpanCount = 0, AllowedCount = 1, i, j;
+
+        Above = Inset;
+        Inset = Below;
+        RowCount = 1;
+        Parts[0].Left = Inset;
+        Parts[0].Right = (LONG64)Box->Width - Inset;
+        if (Row < Box->Height - 1)
+            Below = GetRowInset(&Outer, Row + 1);
+        if (HasHole && Row >= PenWidth && Row < Box->Height - PenWidth)
+        {
+            LONG HoleInset = PenWidth + GetRowInset(&Hole, Row - PenWidth);
+
+            HoleInset = max(HoleInset, max((Row < Box->Height / 2) ? Above : Below, Inset + 1));
+            if (HoleInset < Box->Width - HoleInset)
+            {
+                Parts[1].Left = (LONG64)Box->Width - HoleInset;
+                Parts[1].Right = Parts[0].Right;
+                Parts[0].Right = HoleInset;
+                PartCount = 2;
+            }
+        }
+
+        if (Limits)
+        {
+            AllowedCount = GetLimitSpans(Limits, Box, Row, Allowed);
+        }
+        else
+        {
+            LONG64 Start = (LONG64)max(Box->CornerRows, PenWidth) + 1;
+            LONG64 End = min(Box->Height - Start, EndRow);
+
+            Allowed[0].Left = 0;
+            Allowed[0].Right = Box->Width;
+            if (Row >= Start && Row < End)
+            {
+                RowCount = (LONG)(End - Row);
+                if (End < Box->Height - 1)
+                    Below = GetRowInset(&Outer, (LONG)End);
+            }
+        }
+
+        for (i = 0; i < PartCount; i++)
+        {
+            for (j = 0; j < AllowedCount; j++)
+            {
+                Spans[SpanCount].Left = max(Parts[i].Left, Allowed[j].Left);
+                Spans[SpanCount].Right = min(Parts[i].Right, Allowed[j].Right);
+                if (Spans[SpanCount].Left < Spans[SpanCount].Right)
+                    SpanCount++;
+            }
+        }
+        if (!PaintRows(Painter, Row, RowCount, Spans, SpanCount))
+            return FALSE;
+    }
+    return FlushRows(Painter);
+}
+
+static
+BOOL
+DrawShape(
+    _In_ PDC pdc,
+    _In_ INT Left,
+    _In_ INT Top,
+    _In_ const SHAPE *Shape,
+    _In_ PBRUSH pbrush,
+    _In_ BOOL Pen,
+    _In_opt_ const LIMITS *Limits)
+{
+    PAINTER Painter;
+
+    if (!InitPainter(&Painter, pdc, Left, Top, Pen))
+        return FALSE;
+    if (pbrush->flAttrs & BR_IS_NULL)
+        return TRUE;
+    return PaintShape(&Painter, Shape, Pen ? max(pbrush->lWidth, 1) : 0, Limits);
+}
+
+/* INTERFACE *****************************************************************/
+
+static
+BOOL
+DrawArc(
+    _In_ PDC pdc,
+    _In_ INT Left,
+    _In_ INT Top,
+    _In_ INT Width,
+    _In_ INT Height,
+    _In_ const POINTL *Start,
+    _In_ const POINTL *End,
+    _In_ BOOL Chord,
+    _In_ PBRUSH pbrush,
+    _In_ BOOL Pen)
+{
+    BOOL Clockwise = (pdc->dclevel.flPath & DCPATH_CLOCKWISE) != 0;
+    LIMITS Limits;
+    SHAPE Shape;
+
+    if (Width <= 0 || Height <= 0)
+        return TRUE;
+
+    InitShape(&Shape, Width, Height, Width, Height);
+    InitLimits(&Limits, &Shape, Left, Top, Clockwise ? End : Start, Clockwise ? Start : End, Chord);
+    return DrawShape(pdc, Left, Top, &Shape, pbrush, Pen, &Limits);
 }
 
 BOOL
 FASTCALL
-IntFillArc( PDC dc,
-            INT XLeft,
-            INT YLeft,
-            INT Width,
-            INT Height,
-            double StartArc, // FIXME: don't use floating point!
-            double EndArc,
-            ARCTYPE arctype)
+IntFillArc(
+    PDC dc,
+    INT XLeft,
+    INT YLeft,
+    INT Width,
+    INT Height,
+    const POINTL *Start,
+    const POINTL *End,
+    ARCTYPE arctype)
 {
-    PDC_ATTR pdcattr;
     PBRUSH pbrush;
-    int Start = (int)ceil(StartArc);
-    int End   = (int)ceil(EndArc);
-    BOOL Chord = (arctype == GdiTypeChord), ret;
+    BOOL Ret;
 
-    pdcattr = dc->pdcattr;
-
-    pbrush = BRUSH_ShareLockBrush(pdcattr->hbrush);
+    pbrush = BRUSH_ShareLockBrush(dc->pdcattr->hbrush);
     if (!pbrush)
     {
-        DPRINT1("FillArc Fail\n");
+        DPRINT1("No brush for the arc\n");
         EngSetLastError(ERROR_INTERNAL_ERROR);
         return FALSE;
     }
-    // Sort out alignment here.
-    ret = app_fill_arc(dc, rect( XLeft, YLeft, Width, Height),
-                       (dc->dclevel.flPath & DCPATH_CLOCKWISE) ? -End : -Start,
-                       (dc->dclevel.flPath & DCPATH_CLOCKWISE) ? -Start : -End,
-                       pbrush, Chord);
-
+    Ret = DrawArc(dc, XLeft, YLeft, Width, Height, Start, End, arctype == GdiTypeChord, pbrush, FALSE);
     BRUSH_ShareUnlockBrush(pbrush);
-    return ret;
+    return Ret;
 }
 
 BOOL
 FASTCALL
-IntDrawArc( PDC dc,
-            INT XLeft,
-            INT YLeft,
-            INT Width,
-            INT Height,
-            double StartArc, // FIXME: don't use floating point!
-            double EndArc,
-            ARCTYPE arctype,
-            PBRUSH pbrush)
+IntDrawArc(
+    PDC dc,
+    INT XLeft,
+    INT YLeft,
+    INT Width,
+    INT Height,
+    const POINTL *Start,
+    const POINTL *End,
+    PBRUSH pbrush)
 {
-    int Start = (int)ceil(StartArc);
-    int End   = (int)ceil(EndArc);
-    BOOL Chord = (arctype == GdiTypeChord);
-    // Sort out alignment here.
-    return app_draw_arc(dc, rect( XLeft, YLeft, Width, Height),
-                        (dc->dclevel.flPath & DCPATH_CLOCKWISE) ? -End : -Start,
-                        (dc->dclevel.flPath & DCPATH_CLOCKWISE) ? -Start : -End,
-                        pbrush, Chord);
+    return DrawArc(dc, XLeft, YLeft, Width, Height, Start, End, FALSE, pbrush, TRUE);
+}
+
+static
+BOOL
+DrawBox(
+    _In_ PDC pdc,
+    _In_ INT Left,
+    _In_ INT Top,
+    _In_ LONG64 Width,
+    _In_ LONG64 Height,
+    _In_ INT CornerWidth,
+    _In_ INT CornerHeight,
+    _In_ PBRUSH pbrush,
+    _In_ BOOL Pen)
+{
+    SHAPE Shape;
+
+    if (Width <= 0 || Height <= 0)
+        return TRUE;
+
+    if (Width > MAXLONG || Height > MAXLONG)
+    {
+        EngSetLastError(ERROR_ARITHMETIC_OVERFLOW);
+        return FALSE;
+    }
+
+    InitShape(&Shape, (LONG)Width, (LONG)Height, CornerWidth, CornerHeight);
+    return DrawShape(pdc, Left, Top, &Shape, pbrush, Pen, NULL);
 }
 
 BOOL
 FASTCALL
-IntDrawEllipse( PDC dc,
-                INT XLeft,
-                INT YLeft,
-                INT Width,
-                INT Height,
-                PBRUSH pbrush)
+IntDrawEllipse(
+    PDC dc,
+    INT XLeft,
+    INT YLeft,
+    INT Width,
+    INT Height,
+    PBRUSH pbrush)
 {
-    return (BOOL)app_draw_ellipse(dc, rect( XLeft, YLeft, Width, Height), pbrush);
+    return DrawBox(dc, XLeft, YLeft, Width, Height, Width, Height, pbrush, TRUE);
 }
 
 BOOL
 FASTCALL
-IntFillEllipse( PDC dc,
-                INT XLeft,
-                INT YLeft,
-                INT Width,
-                INT Height,
-                PBRUSH pbrush)
+IntFillEllipse(
+    PDC dc,
+    INT XLeft,
+    INT YLeft,
+    INT Width,
+    INT Height,
+    PBRUSH pbrush)
 {
-    return (BOOL)app_fill_ellipse(dc, rect( XLeft, YLeft, Width, Height), pbrush);
+    return DrawBox(dc, XLeft, YLeft, Width, Height, Width, Height, pbrush, FALSE);
 }
 
 BOOL
 FASTCALL
-IntFillRoundRect( PDC dc,
-                  INT Left,
-                  INT Top,
-                  INT Right,
-                  INT Bottom,
-                  INT Wellipse,
-                  INT Hellipse,
-                  PBRUSH pbrush)
+IntFillRoundRect(
+    PDC dc,
+    INT Left,
+    INT Top,
+    INT Right,
+    INT Bottom,
+    INT Wellipse,
+    INT Hellipse,
+    PBRUSH pbrush)
 {
-    Rect r;
-    int rx, ry; /* Radius in x and y directions */
-
-    //           x    y          Width          Height
-    r = rect( Left, Top, abs(Right-Left), abs(Bottom-Top));
-    rx = Wellipse/2;
-    ry = Hellipse/2;
-
-    if (Wellipse > r.width)
-    {
-        if (Hellipse > r.height) // > W > H
-            app_fill_ellipse(dc, r, pbrush);
-        else // > W < H
-        {
-            app_fill_arc(dc, rect( r.x, r.y, r.width - 1, Hellipse),
-                         0, 180, pbrush,FALSE);
-            app_fill_arc(dc, rect(r.x, Bottom - Hellipse - 1, r.width - 1, Hellipse),
-                         180, 360, pbrush, FALSE);
-        }
-    }
-    else if(Hellipse > r.height) // < W > H
-    {
-        app_fill_arc(dc, rect(r.x, r.y, Wellipse, r.height - 1),
-                     90, 270, pbrush, FALSE);
-        app_fill_arc(dc, rect(Right - Wellipse - 1, r.y, Wellipse, r.height - 1),
-                     270, 90, pbrush,FALSE);
-    }
-    else // < W < H
-    {
-        app_fill_arc(dc, rect(r.x, r.y, rx+rx, ry+ry),
-                     90, 180, pbrush, FALSE);
-
-        app_fill_arc(dc, rect(r.x, r.y+r.height-ry-ry, rx+rx, ry+ry),
-                     180, 270, pbrush, FALSE);
-
-        app_fill_arc(dc, rect(r.x+r.width-rx-rx, r.y+r.height-ry-ry, rx+rx, ry+ry),
-                     270, 360, pbrush,FALSE);
-
-        app_fill_arc(dc, rect(r.x+r.width-rx-rx, r.y, rx+rx, ry+ry),
-                     0, 90, pbrush,FALSE);
-    }
-    if (Wellipse < r.width)
-    {
-        app_fill_rect(dc, rect(r.x+rx, r.y, r.width-rx-rx, ry+1), pbrush, FALSE);
-        app_fill_rect(dc, rect(r.x+rx, r.y+r.height-ry+1, r.width-rx-rx, ry-1), pbrush, FALSE);
-    }
-    if (Hellipse < r.height)
-    {
-        app_fill_rect(dc, rect(r.x, r.y+ry+1, r.width, r.height-ry-ry), pbrush, FALSE);
-    }
-
-    return TRUE;
+    return DrawBox(dc, Left, Top, (LONG64)Right - Left, (LONG64)Bottom - Top, Wellipse, Hellipse, pbrush, FALSE);
 }
-
 
 BOOL
 FASTCALL
-IntDrawRoundRect( PDC dc,
-                  INT Left,
-                  INT Top,
-                  INT Right,
-                  INT Bottom,
-                  INT Wellipse,
-                  INT Hellipse,
-                  PBRUSH pbrushPen)
+IntDrawRoundRect(
+    PDC dc,
+    INT Left,
+    INT Top,
+    INT Right,
+    INT Bottom,
+    INT Wellipse,
+    INT Hellipse,
+    PBRUSH pbrush)
 {
-    Rect r;
-    int rx, ry; /* Radius in x and y directions */
-    int hw, hh; /* Corner span consumed by the arcs on each side */
-    int w = pbrushPen->lWidth;
-
-    r = rect( Left, Top, abs(Right-Left), abs(Bottom-Top));
-    rx = Wellipse/2;
-    ry = Hellipse/2;
-    hw = max(rx, 1);
-    hh = max(ry, 1);
-
-    if (Wellipse > r.width)
-    {
-        if (Hellipse > r.height) // > W > H
-            app_draw_ellipse(dc, r, pbrushPen);
-        else // > W < H
-        {
-            app_draw_arc(dc, rect( r.x, r.y, r.width - 1, Hellipse - 1),
-                         0, 180, pbrushPen, FALSE);
-            app_draw_arc(dc, rect(r.x, Bottom - Hellipse, r.width - 1, Hellipse - 1),
-                         180, 360, pbrushPen, FALSE);
-        }
-    }
-    else if(Hellipse > r.height) // < W > H
-    {
-        app_draw_arc(dc, rect(r.x, r.y, Wellipse - 1, r.height - 1),
-                     90, 270, pbrushPen, FALSE);
-        app_draw_arc(dc, rect(Right - Wellipse, r.y, Wellipse - 1, r.height - 1),
-                     270, 90, pbrushPen, FALSE);
-    }
-    else // < W < H
-    {
-        app_draw_arc(dc, rect(r.x, r.y, rx+rx, ry+ry),
-                     90, 180, pbrushPen, FALSE);
-
-        app_draw_arc(dc, rect(r.x,r.y+r.height-ry-ry,rx+rx,ry+ry),
-                     180, 270, pbrushPen, FALSE);
-
-        app_draw_arc(dc, rect(r.x+r.width-rx-rx, r.y+r.height-ry-ry, rx+rx, ry+ry),
-                     270, 360, pbrushPen, FALSE);
-
-        app_draw_arc(dc, rect(r.x+r.width-rx-rx,r.y,rx+rx,ry+ry),
-                     0, 90, pbrushPen, FALSE);
-    }
-    if ( Hellipse < r.height)
-    {
-        /* The straight edges span between the corner arcs on both sides */
-        app_fill_rect(dc, rect(r.x, r.y+hh, w, r.height-hh-hh), pbrushPen, TRUE);
-
-        app_fill_rect(dc, rect(r.x+r.width-w, r.y+hh, w, r.height-hh-hh),
-                      pbrushPen, TRUE);
-    }
-    if ( Wellipse < r.width)
-    {
-        app_fill_rect(dc, rect(r.x+hw, r.y+r.height-w, r.width-hw-hw, w),
-                      pbrushPen, TRUE);
-
-        app_fill_rect(dc, rect(r.x+hw, r.y, r.width-hw-hw, w), pbrushPen, TRUE);
-    }
-    return TRUE;
+    return DrawBox(dc, Left, Top, (LONG64)Right - Left, (LONG64)Bottom - Top, Wellipse, Hellipse, pbrush, TRUE);
 }
-

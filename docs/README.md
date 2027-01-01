@@ -11,6 +11,7 @@ The website publishes them in the [LiberNT wiki](https://libernt.com/wiki/).
 - [Service start order](services/README.md)
 - [Release checklist](release-checklist.md)
 - [Third-party parts of the image](third-party.md)
+- [win32k](win32k/README.md)
 
 ## How to write a page
 
