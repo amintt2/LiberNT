@@ -54,6 +54,13 @@ struct transform
 {
     struct object hdr;
     cmsHTRANSFORM cmstransform;
+#ifdef __LIBERNT__
+    cmsHTRANSFORM to_lab, to_device, from_device;
+    cmsColorSpaceSignature input, output;
+    DWORD         input_format;
+    double        tolerance;
+    BOOL          wcs;
+#endif
 };
 
 extern HANDLE alloc_handle( struct object *obj );
@@ -76,3 +83,12 @@ extern BOOL get_tag_data( const struct profile *, TAGTYPE, DWORD, void *, DWORD 
 extern BOOL set_tag_data( const struct profile *, TAGTYPE, DWORD, const void *, DWORD * );
 extern void get_profile_header( const struct profile *, PROFILEHEADER * );
 extern void set_profile_header( const struct profile *, const PROFILEHEADER * );
+
+#ifdef __LIBERNT__
+extern BOOL save_profile( cmsHPROFILE, BYTE ** );
+extern void reload_profile( struct profile * );
+extern void convert_space( const LOGCOLORSPACEA *, LOGCOLORSPACEW * );
+extern cmsHPROFILE open_space_profile( const LOGCOLORSPACEW * );
+extern HKEY wcs_open_default_key( WCS_PROFILE_MANAGEMENT_SCOPE, PCWSTR, BOOL );
+extern BOOL get_standard_space( DWORD, WCHAR[MAX_PATH] );
+#endif

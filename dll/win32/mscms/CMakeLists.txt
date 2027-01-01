@@ -2,13 +2,17 @@
 spec2def(mscms.dll mscms.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    convert.c
+    create.c
     display.c
     handle.c
     icc.c
     mscms_main.c
+    pixels.c
     profile.c
+    settings.c
     stub.c
-    transform.c
+    tags.c
     ${CMAKE_CURRENT_BINARY_DIR}/mscms_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/mscms.def)
 
@@ -16,7 +20,7 @@ add_library(mscms MODULE ${SOURCE} version.rc)
 target_sources(mscms PRIVATE rsrc.rc)
 set_module_type(mscms win32dll ENTRYPOINT DllMain 12)
 target_link_libraries(mscms lcms2 wine wine_dll_canunload msvcrtex)
-add_importlibs(mscms shlwapi user32 advapi32 ucrtbase kernel32 ntdll)
+add_importlibs(mscms shlwapi user32 gdi32 advapi32 ucrtbase kernel32 ntdll)
 add_cd_file(TARGET mscms DESTINATION libernt/system32 FOR all)
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/srgb2014.icc DESTINATION libernt/system32/spool/drivers/color NAME_ON_CD "sRGB Color Space Profile.icm" FOR all)
 set_wine_module_FIXME(mscms) # CORE-5743: No ARRAY_SIZE macro
