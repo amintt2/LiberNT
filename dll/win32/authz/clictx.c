@@ -560,6 +560,7 @@ AuthzpCopyContext(
         Error = AuthzpAppendSids(&Context->CapabilitySids, Source->CapabilitySids.Items, Source->CapabilitySids.Count);
     if (Error == ERROR_SUCCESS)
         Error = AuthzpCopyAttributes(&Context->LocalAttributes, &Source->LocalAttributes);
+    Context->LocalAttributesUnknown = Source->LocalAttributesUnknown;
     if (Error == ERROR_SUCCESS)
         Error = AuthzpCopyAttributes(&Context->UserClaims, &Source->UserClaims);
     if (Error == ERROR_SUCCESS)
@@ -691,7 +692,143 @@ AuthzpCopyTokenClaims(
     return Error;
 }
 
-/* TODO: the local security attributes of a token are not copied */
+/* The kernel counts the text of TokenSecurityAttributes, the claims of winnt.h end with a zero */
+typedef struct _AUTHZP_TOKEN_ATTRIBUTE
+{
+    UNICODE_STRING Name;
+    USHORT ValueType;
+    USHORT Reserved;
+    ULONG Flags;
+    ULONG ValueCount;
+    PVOID Values;
+} AUTHZP_TOKEN_ATTRIBUTE, *PAUTHZP_TOKEN_ATTRIBUTE;
+
+typedef struct _AUTHZP_TOKEN_ATTRIBUTES
+{
+    USHORT Version;
+    USHORT Reserved;
+    ULONG AttributeCount;
+    PAUTHZP_TOKEN_ATTRIBUTE Attributes;
+} AUTHZP_TOKEN_ATTRIBUTES, *PAUTHZP_TOKEN_ATTRIBUTES;
+
+typedef struct _AUTHZP_TOKEN_FQBN
+{
+    ULONG64 Version;
+    UNICODE_STRING Name;
+} AUTHZP_TOKEN_FQBN, *PAUTHZP_TOKEN_FQBN;
+
+static
+DWORD
+AuthzpReadTokenValue(
+    _In_ PAUTHZP_TOKEN_ATTRIBUTE Source,
+    _In_ ULONG Index,
+    _Out_ PAUTHZP_VALUE Value)
+{
+    PAUTHZ_SECURITY_ATTRIBUTE_OCTET_STRING_VALUE Octets;
+    PUNICODE_STRING Text;
+
+    ZeroMemory(Value, sizeof(*Value));
+    if (Source->Values == NULL)
+        return ERROR_INVALID_DATA;
+
+    switch (Source->ValueType)
+    {
+        case AUTHZ_SECURITY_ATTRIBUTE_TYPE_INT64:
+        case AUTHZ_SECURITY_ATTRIBUTE_TYPE_UINT64:
+        case AUTHZ_SECURITY_ATTRIBUTE_TYPE_BOOLEAN:
+            Value->Integer = ((PULONG64)Source->Values)[Index];
+            return ERROR_SUCCESS;
+
+        case AUTHZ_SECURITY_ATTRIBUTE_TYPE_STRING:
+            Text = &((PUNICODE_STRING)Source->Values)[Index];
+            break;
+
+        case AUTHZ_SECURITY_ATTRIBUTE_TYPE_FQBN:
+            Value->Integer = ((PAUTHZP_TOKEN_FQBN)Source->Values)[Index].Version;
+            Text = &((PAUTHZP_TOKEN_FQBN)Source->Values)[Index].Name;
+            break;
+
+        case AUTHZ_SECURITY_ATTRIBUTE_TYPE_SID:
+        case AUTHZ_SECURITY_ATTRIBUTE_TYPE_OCTET_STRING:
+            Octets = &((PAUTHZ_SECURITY_ATTRIBUTE_OCTET_STRING_VALUE)Source->Values)[Index];
+            Value->Data = Octets->pValue;
+            Value->Length = Octets->ValueLength;
+            return Value->Data == NULL && Value->Length != 0 ? ERROR_INVALID_DATA : ERROR_SUCCESS;
+
+        default:
+            return ERROR_INVALID_DATA;
+    }
+
+    if (Text->Buffer == NULL && Text->Length != 0)
+        return ERROR_INVALID_DATA;
+    Value->Data = Text->Buffer != NULL ? Text->Buffer : L"";
+    Value->Length = Text->Length;
+    return ERROR_SUCCESS;
+}
+
+static
+DWORD
+AuthzpCopyTokenAttribute(
+    _Inout_ PAUTHZP_ATTRIBUTES List,
+    _In_ PAUTHZP_TOKEN_ATTRIBUTE Source)
+{
+    PAUTHZP_ATTRIBUTE Attribute;
+    AUTHZP_VALUE Value;
+    DWORD Error;
+    ULONG Index;
+    PWSTR Name;
+
+    if (Source->Name.Buffer == NULL || Source->Name.Length == 0)
+        return ERROR_INVALID_DATA;
+    Name = LocalAlloc(LPTR, Source->Name.Length + sizeof(WCHAR));
+    if (Name == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    CopyMemory(Name, Source->Name.Buffer, Source->Name.Length);
+    if (wcslen(Name) * sizeof(WCHAR) != Source->Name.Length)
+        Error = ERROR_INVALID_DATA;
+    else
+        Error = AuthzpNewAttribute(List, Name, Source->ValueType, Source->Flags, &Attribute);
+    LocalFree(Name);
+
+    for (Index = 0; Index < Source->ValueCount && Error == ERROR_SUCCESS; Index++)
+    {
+        Error = AuthzpReadTokenValue(Source, Index, &Value);
+        if (Error == ERROR_SUCCESS)
+            Error = AuthzpAddValue(Attribute, &Value);
+        if (Error == ERROR_ALREADY_EXISTS)
+            Error = ERROR_SUCCESS;
+    }
+    return Error;
+}
+
+/* Attributes that cannot be read are unknown, which is not the same as absent */
+static
+DWORD
+AuthzpCopyTokenAttributes(
+    _Inout_ PAUTHZ_CLIENT_CONTEXT Context,
+    _In_ HANDLE Token)
+{
+    PAUTHZP_TOKEN_ATTRIBUTES Information;
+    DWORD Error = AuthzpQueryToken(Token, TokenSecurityAttributes, (PVOID *)&Information);
+    ULONG Index;
+
+    if (Error == ERROR_SUCCESS &&
+        (Information == NULL || Information->Version != AUTHZ_SECURITY_ATTRIBUTES_INFORMATION_VERSION_V1 ||
+         (Information->AttributeCount != 0 && Information->Attributes == NULL)))
+    {
+        Error = ERROR_INVALID_DATA;
+    }
+    for (Index = 0; Error == ERROR_SUCCESS && Index < Information->AttributeCount; Index++)
+        Error = AuthzpCopyTokenAttribute(&Context->LocalAttributes, &Information->Attributes[Index]);
+    LocalFree(Information);
+
+    if (Error == ERROR_SUCCESS || Error == ERROR_NOT_ENOUGH_MEMORY)
+        return Error;
+    AuthzpFreeAttributes(&Context->LocalAttributes);
+    Context->LocalAttributesUnknown = TRUE;
+    return ERROR_SUCCESS;
+}
+
 static
 DWORD
 AuthzpReadToken(
@@ -723,6 +860,8 @@ AuthzpReadToken(
         Error = AuthzpCopyTokenClaims(Token, TokenUserClaimAttributes, &Context->UserClaims);
     if (Error == ERROR_SUCCESS)
         Error = AuthzpCopyTokenClaims(Token, TokenDeviceClaimAttributes, &Context->DeviceClaims);
+    if (Error == ERROR_SUCCESS)
+        Error = AuthzpCopyTokenAttributes(Context, Token);
     if (Error == ERROR_SUCCESS && Privileges)
         Error = AuthzpQueryToken(Token, TokenPrivileges, (PVOID *)&Context->Privileges);
     if (Error != ERROR_SUCCESS)
@@ -1313,11 +1452,22 @@ AuthzModifySecurityAttributes(
     _In_opt_ PAUTHZ_SECURITY_ATTRIBUTES_INFORMATION pAttributes)
 {
     PAUTHZ_CLIENT_CONTEXT Context = (PAUTHZ_CLIENT_CONTEXT)hAuthzClientContext;
+    DWORD Error;
 
     if (Context == NULL)
         return AuthzpResult(ERROR_INVALID_PARAMETER);
     VALIDATE_CLIENTCTX_HANDLE(hAuthzClientContext);
-    return AuthzpResult(AuthzpModifyAttributes(&Context->LocalAttributes, pOperations, pAttributes));
+
+    /* Only a complete replacement says something about attributes that are not known */
+    if (Context->LocalAttributesUnknown && pOperations != NULL &&
+        pOperations[0] != AUTHZ_SECURITY_ATTRIBUTE_OPERATION_REPLACE_ALL)
+    {
+        return AuthzpResult(ERROR_NOT_SUPPORTED);
+    }
+    Error = AuthzpModifyAttributes(&Context->LocalAttributes, pOperations, pAttributes);
+    if (Error == ERROR_SUCCESS)
+        Context->LocalAttributesUnknown = FALSE;
+    return AuthzpResult(Error);
 }
 
 BOOL
@@ -1585,6 +1735,8 @@ AuthzGetInformationFromContext(
             break;
 
         case AuthzContextInfoSecurityAttributes:
+            if (Context->LocalAttributesUnknown)
+                return AuthzpResult(ERROR_NOT_SUPPORTED);
             AuthzpWriteAttributes(&Writer, &Context->LocalAttributes);
             break;
 
