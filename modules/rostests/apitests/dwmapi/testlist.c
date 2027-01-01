@@ -9,9 +9,13 @@
 #include <apitest.h>
 
 extern void func_Attributes(void);
+extern void func_Thumbnail(void);
+extern void func_ThumbnailPlace(void);
 
 const struct test winetest_testlist[] =
 {
     { "Attributes", func_Attributes },
+    { "Thumbnail", func_Thumbnail },
+    { "ThumbnailPlace", func_ThumbnailPlace },
     { 0, 0 }
 };

@@ -1,4 +1,4 @@
-add_executable(dwmapi_apitest Attributes.c testlist.c)
+add_executable(dwmapi_apitest Attributes.c Thumbnail.c ThumbnailPlace.c testlist.c)
 set_module_type(dwmapi_apitest win32cui)
 target_link_libraries(dwmapi_apitest wine)
 add_importlibs(dwmapi_apitest dwmapi advapi32 gdi32 user32 msvcrt kernel32)
