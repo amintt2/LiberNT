@@ -187,6 +187,10 @@ static BOOL session_query_option( struct object_header *hdr, DWORD option, void 
     }
 }
 
+#ifdef __LIBERNT__
+#define SECURE_DEFAULT_PROTOCOLS (WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3)
+#endif
+
 static BOOL session_set_option( struct object_header *hdr, DWORD option, void *buffer, DWORD buflen )
 {
     struct session *session = (struct session *)hdr;
@@ -244,6 +248,13 @@ static BOOL session_set_option( struct object_header *hdr, DWORD option, void *b
             SetLastError( ERROR_INSUFFICIENT_BUFFER );
             return FALSE;
         }
+#ifdef __LIBERNT__
+        if (session->secure_defaults && *(DWORD *)buffer & ~SECURE_DEFAULT_PROTOCOLS)
+        {
+            SetLastError( ERROR_ACCESS_DENIED );
+            return FALSE;
+        }
+#endif
         EnterCriticalSection( &session->cs );
         session->secure_protocols = *(DWORD *)buffer;
         LeaveCriticalSection( &session->cs );
@@ -450,6 +461,9 @@ HINTERNET WINAPI WinHttpOpen( LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWST
     HINTERNET handle = NULL;
 
     TRACE( "%s, %lu, %s, %s, %#lx\n", debugstr_w(agent), access, debugstr_w(proxy), debugstr_w(bypass), flags );
+#ifdef __LIBERNT__
+    if ((flags & WINHTTP_FLAG_SECURE_DEFAULTS) != WINHTTP_FLAG_SECURE_DEFAULTS)
+#endif
     if (flags & ~WINHTTP_FLAG_ASYNC) FIXME( "flags %#lx not supported\n", flags );
 
 #ifdef __LIBERNT__
@@ -459,6 +473,11 @@ HINTERNET WINAPI WinHttpOpen( LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWST
     if (!(session = calloc( 1, sizeof(*session) ))) return NULL;
 #ifdef __LIBERNT__
     session->id = InterlockedIncrement( &last_id );
+    if ((flags & WINHTTP_FLAG_SECURE_DEFAULTS) == WINHTTP_FLAG_SECURE_DEFAULTS)
+    {
+        session->secure_defaults = TRUE;
+        session->secure_protocols = SECURE_DEFAULT_PROTOCOLS;
+    }
 #endif
 #ifdef __LIBERNT__
     winsock_init();
@@ -506,6 +525,9 @@ HINTERNET WINAPI WinHttpOpen( LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWST
         if (proxy && !(session->proxy_server = wcsdup( proxy ))) goto end;
         if (bypass && !(session->proxy_bypass = wcsdup( bypass ))) goto end;
     }
+#ifdef __LIBERNT__
+    else if (access == WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY) session->access = access;
+#endif
 
     handle = alloc_handle( &session->hdr );
 

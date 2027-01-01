@@ -223,6 +223,7 @@ DWORD read_proxy_info( const WINHTTP_PROXY_INFO *info, DWORD size, struct proxy_
     switch (info->dwAccessType)
     {
     case WINHTTP_ACCESS_TYPE_NO_PROXY:
+    case WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY:
         ret = copy_proxy_config( config, info->dwAccessType, NULL, NULL );
         break;
     case WINHTTP_ACCESS_TYPE_NAMED_PROXY:
@@ -317,6 +318,49 @@ static DWORD select_target( struct request *request )
     return set_target( request, request->connect->hostname, get_request_port( request ), FALSE );
 }
 
+static BOOL is_loopback( const WCHAR *host )
+{
+    return !wcsicmp( host, L"localhost" ) || !wcsicmp( host, L"loopback" ) || !wcsncmp( host, L"127.", 4 ) ||
+           !wcscmp( host, L"::1" ) || !wcscmp( host, L"[::1]" );
+}
+
+/* A request that finds no usable proxy goes to its host */
+static DWORD find_automatic_proxies( struct request *request )
+{
+    WINHTTP_AUTOPROXY_OPTIONS options = { WINHTTP_AUTOPROXY_ALLOW_AUTOCONFIG | WINHTTP_AUTOPROXY_ALLOW_STATIC };
+    BOOL secure = !!(request->hdr.flags & WINHTTP_FLAG_SECURE);
+    const WCHAR *host = request->connect->hostname, *path = secure ? L"/" : request->path;
+    BOOL brackets = wcschr( host, ':' ) && *host != '[';
+    WINHTTP_PROXY_RESULT_ENTRY *entries;
+    size_t len = wcslen( host ) + wcslen( path ) + ARRAY_SIZE(L"https://[]:65535");
+    DWORD ret, count, i;
+    WCHAR *url;
+
+    if (is_loopback( host )) return ERROR_SUCCESS;
+    if (!(url = malloc( len * sizeof(WCHAR) ))) return ERROR_OUTOFMEMORY;
+    swprintf( url, len, L"%s://%s%s%s:%u%s", secure ? L"https" : L"http", brackets ? L"[" : L"", host,
+              brackets ? L"]" : L"", get_request_port( request ), path );
+    ret = resolve_proxies( url, &options, &entries, &count );
+    free( url );
+    if (ret)
+    {
+        WARN( "no proxy settings, error %lu\n", ret );
+        return ret == ERROR_NOT_ENOUGH_MEMORY ? ERROR_OUTOFMEMORY : ERROR_SUCCESS;
+    }
+    for (i = 0; i < count; i++)
+    {
+        if (entries[i].fProxy && entries[i].ProxyScheme == INTERNET_SCHEME_SOCKS)
+        {
+            /* TODO: connect through SOCKS proxies */
+            FIXME( "SOCKS proxy %s is skipped\n", debugstr_w(entries[i].pwszProxy) );
+            free( entries[i].pwszProxy );
+        }
+        else entries[request->num_proxies++] = entries[i];
+    }
+    request->proxies = entries;
+    return ERROR_SUCCESS;
+}
+
 DWORD set_request_target( struct request *request )
 {
     BOOL secure = !!(request->hdr.flags & WINHTTP_FLAG_SECURE);
@@ -342,7 +386,8 @@ DWORD set_request_target( struct request *request )
     request->num_proxies = request->proxy_index = 0;
 
     ret = ERROR_SUCCESS;
-    if (config.server && !match_bypass_list( config.bypass, request->connect->hostname ))
+    if (config.access == WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY) ret = find_automatic_proxies( request );
+    else if (config.server && !match_bypass_list( config.bypass, request->connect->hostname ))
         ret = parse_proxy_list( config.server, secure, &request->proxies, &request->num_proxies );
     free_proxy_config( &config );
     return ret ? ret : select_target( request );
