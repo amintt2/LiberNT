@@ -4311,6 +4311,10 @@ IntSetThreadDesktop(IN HDESK hDesktop,
         pti->pDeskInfo = pti->rpdesk->pDeskInfo;
         pti->pcti = pctiNew;
 
+        /* The queue is made before the thread has a desktop, and without one it may not see the keys */
+        if (pdeskOld == NULL && pti->MessageQueue && pti->MessageQueue->cThreads == 1)
+            MsqInitKeyStates(pti, pti->MessageQueue);
+
         pci->ulClientDelta = DesktopHeapGetUserDelta();
         pci->pDeskInfo = (PVOID)((ULONG_PTR)pti->pDeskInfo - pci->ulClientDelta);
         pci->pClientThreadInfo = (PVOID)((ULONG_PTR)pti->pcti - pci->ulClientDelta);

@@ -357,5 +357,6 @@ co_IntWaitMessage( PWND Window,
 VOID FASTCALL
 MsqReleaseModifierKeys(PUSER_MESSAGE_QUEUE MessageQueue);
 VOID FASTCALL MsqResetKeyStates(_In_ struct _DESKTOP *Desktop);
+VOID FASTCALL MsqInitKeyStates(_In_ PTHREADINFO pti, _Inout_ PUSER_MESSAGE_QUEUE MessageQueue);
 
 /* EOF */
