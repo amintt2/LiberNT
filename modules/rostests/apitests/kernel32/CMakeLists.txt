@@ -390,6 +390,7 @@ list(APPEND SOURCE
     LocaleDisplayName.c
     ProcessPowerThrottling.c
     TimerPeriodRequests.c
+    TimeGetTimeSource.c
     TimerResolutionSleep.c
     ThreadContextInCallback.c
     TransactedFileApis.c
