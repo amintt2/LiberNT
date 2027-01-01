@@ -351,6 +351,13 @@ DesktopHeapAddressToUser(PVOID lpMem)
     return NULL;
 }
 
+/* The lock screen or the Ctrl+Alt+Del screen of Winlogon has the input */
+FORCEINLINE BOOL
+UserIsInputLocked(VOID)
+{
+    return gpdeskInputDesktop && (gpdeskInputDesktop->rpwinstaParent->Flags & WSS_LOCKED);
+}
+
 PWND FASTCALL IntGetThreadDesktopWindow(PTHREADINFO);
 PWND FASTCALL co_GetDesktopWindow(PWND);
 BOOL FASTCALL IntPaintDesktop(HDC);
