@@ -59,6 +59,12 @@ NTAPI
 RtlpRestoreContextInternal(
     _In_ PCONTEXT ContextRecord);
 
+BOOLEAN
+NTAPI
+RtlpIsMachineFrame(
+    _In_ ULONG64 ImageBase,
+    _In_ PRUNTIME_FUNCTION FunctionEntry);
+
 PVOID
 RtlpCallConsolidateCallback(
     _Inout_ PCONTEXT ContextRecord,
@@ -177,6 +183,26 @@ RtlpUnwindFrame(
     Context->Rip = *(PULONG64)Context->Rsp;
     Context->Rsp += sizeof(ULONG64);
     return TRUE;
+}
+
+/*
+ * Tells whether the frame in Dispatcher has no caller. A return address of 0
+ * ends the stack, but a trap at address 0 is a call of a null pointer, whose
+ * caller is still on the stack.
+ */
+static
+BOOLEAN
+RtlpIsLastFrame(
+    _In_ PDISPATCHER_CONTEXT Dispatcher,
+    _In_ PCONTEXT Unwound,
+    _Inout_ PSTACK_BOUNDS Stack)
+{
+    if (Unwound->Rip != 0)
+        return FALSE;
+
+    return Dispatcher->FunctionEntry == NULL ||
+           !RtlpIsMachineFrame(Dispatcher->ImageBase, Dispatcher->FunctionEntry) ||
+           !RtlpIsFrameOnStack(Stack, Unwound->Rsp);
 }
 
 VOID
@@ -310,7 +336,7 @@ RtlDispatchException(
             Dispatcher.ContextRecord = &Unwound;
             Dispatcher.HistoryTable = &History;
         }
-    } while (!Handled && Unwound.Rip != 0);
+    } while (!Handled && !RtlpIsLastFrame(&Dispatcher, &Unwound, &Stack));
 
     RtlCallVectoredContinueHandlers(ExceptionRecord, ContextRecord);
     return Handled;
@@ -393,7 +419,7 @@ RtlUnwindEx(
         if (Target != 0 && Dispatcher.EstablisherFrame == Target)
             break;
 
-        if (Unwound.Rip == 0)
+        if (RtlpIsLastFrame(&Dispatcher, &Unwound, &Stack))
         {
             if (Target != 0 || TargetIp == NULL)
                 RtlRaiseStatus(ZwRaiseException(ExceptionRecord, ContextRecord, FALSE));

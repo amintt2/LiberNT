@@ -689,6 +689,31 @@ RtlpUndoProlog(
     return FALSE;
 }
 
+/* Tells whether the frame of a function was entered by a trap instead of a call */
+BOOLEAN
+NTAPI
+RtlpIsMachineFrame(
+    _In_ ULONG64 ImageBase,
+    _In_ PRUNTIME_FUNCTION FunctionEntry)
+{
+    PX64_UNWIND_RECORD Record;
+    ULONG Index, Links;
+
+    for (Links = 0; Links <= UNWIND_CHAIN_LIMIT; Links++)
+    {
+        Record = UNWIND_RECORD(ImageBase, FunctionEntry);
+        for (Index = 0; Index < Record->SlotCount; Index += RtlpGetSlotCount(Record->Slots[Index]))
+        {
+            if (Record->Slots[Index].Operation == UnwindMachineFrame)
+                return TRUE;
+        }
+        if (!(Record->Flags & UNW_FLAG_CHAININFO))
+            break;
+        FunctionEntry = UNWIND_RECORD_TAIL(Record);
+    }
+    return FALSE;
+}
+
 PEXCEPTION_ROUTINE
 NTAPI
 RtlVirtualUnwind(

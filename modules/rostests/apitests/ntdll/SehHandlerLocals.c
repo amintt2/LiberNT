@@ -87,6 +87,77 @@ Exit:
     return Status;
 }
 
+static
+DECLSPEC_NOINLINE
+NTSTATUS
+CallAddress(
+    _In_ VOID (* volatile *Function)(VOID),
+    _Inout_ volatile ULONG *Returned)
+{
+    volatile NTSTATUS Status = STATUS_SUCCESS;
+
+    _SEH2_TRY
+    {
+        (*Function)();
+        (*Returned)++;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
+static
+LONG
+CallNullInFilter(
+    _In_ VOID (* volatile *Function)(VOID),
+    _Inout_ volatile ULONG *Returned,
+    _Out_ NTSTATUS *InnerStatus)
+{
+    *InnerStatus = CallAddress(Function, Returned);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+/* A called null pointer has no code and no unwind data, its caller is found through the return address */
+static
+VOID
+TestNullCall(VOID)
+{
+    VOID (* volatile Function)(VOID) = NULL;
+    volatile ULONG Returned = 0, Finally = 0;
+    volatile NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS InnerStatus = STATUS_SUCCESS;
+
+    ok_hex(CallAddress(&Function, &Returned), STATUS_ACCESS_VIOLATION);
+
+    _SEH2_TRY
+    {
+        _SEH2_TRY
+        {
+            Function();
+            Returned++;
+        }
+        _SEH2_FINALLY
+        {
+            Finally++;
+        }
+        _SEH2_END;
+    }
+    _SEH2_EXCEPT(CallNullInFilter(&Function, &Returned, &InnerStatus))
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    ok_hex(Status, STATUS_ACCESS_VIOLATION);
+    ok_hex(InnerStatus, STATUS_ACCESS_VIOLATION);
+    ok_int(Finally, 1);
+    ok_int(Returned, 0);
+}
+
 START_TEST(SehHandlerLocals)
 {
     SEH_LOCALS Locals;
@@ -108,4 +179,6 @@ START_TEST(SehHandlerLocals)
     ok_size_t(Locals.Third, 6);
     ok_int(Locals.HandlerRuns, 1);
     ok_int(Locals.Cleanups, 1);
+
+    TestNullCall();
 }

@@ -65,6 +65,7 @@ static const ENCODED_ITEM Invalid[] =
     { "unused bits without bits", X509_BITS, 3, CRYPT_E_ASN1_CORRUPT, { 0x03, 0x01, 0x07 } },
     { "eight unused bits", X509_BITS, 4, CRYPT_E_ASN1_CORRUPT, { 0x03, 0x02, 0x08, 0xff } },
     { "32 unused bits", X509_BITS, 4, CRYPT_E_ASN1_CORRUPT, { 0x03, 0x02, 0x20, 0xff } },
+    { "certificate without items", X509_CERT, 2, CRYPT_E_ASN1_CORRUPT, { 0x30, 0x00 } },
     { "signature without content", X509_CERT, 13, CRYPT_E_ASN1_CORRUPT,
       { 0x30, 0x0b, 0x30, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x04, 0x03, 0x00 } },
     { "key without content", X509_PUBLIC_KEY_INFO, 11, CRYPT_E_ASN1_CORRUPT,

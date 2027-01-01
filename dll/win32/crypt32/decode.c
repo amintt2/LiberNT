@@ -481,7 +481,8 @@ static BOOL CRYPT_AsnDecodeSequenceItems(struct AsnDecodeSequenceItem items[],
         {
             TRACE("not enough bytes for item %ld, failing\n", i);
 #ifdef __LIBERNT__
-            SetLastError(CRYPT_E_ASN1_EOD);
+            /* Windows reports the end of the data only when it looks for one certain tag */
+            SetLastError(items[i].tag ? CRYPT_E_ASN1_EOD : CRYPT_E_ASN1_CORRUPT);
 #else
             SetLastError(CRYPT_E_ASN1_CORRUPT);
 #endif
