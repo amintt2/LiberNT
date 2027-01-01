@@ -2021,6 +2021,18 @@ struct AsnDecodeSequenceItem
 
 
 #ifdef __LIBERNT__
+/* The size of an item of a sequence. Windows 11 keeps the data after the structures in blocks of eight bytes,
+ * also with 32 bits, where a structure by itself may end between two blocks.
+ */
+static inline DWORD CRYPT_AlignItemSize(DWORD size, DWORD minSize)
+{
+#ifdef _WIN64
+    return ALIGN_DWORD_PTR(size);
+#else
+    return minSize + ((size - minSize + 7) & ~7);
+#endif
+}
+
 /* A tag with the wrong kind of content belongs to the item, too */
 static BOOL CRYPT_AsnIsTag(BYTE tag, BYTE expected)
 {
@@ -2078,7 +2090,7 @@ static BOOL CRYPT_AsnDecodeSequenceItems(DWORD dwCertEncodingType,
             return FALSE;
         items[i].size = max(items[i].size, items[i].minSize);
         if (items[i].size > items[i].minSize)
-            items[i].size = ALIGN_DWORD_PTR(items[i].size);
+            items[i].size = CRYPT_AlignItemSize(items[i].size, items[i].minSize);
         if (nextData && items[i].hasPointer)
             nextData += items[i].size - items[i].minSize;
         ptr += next.total;

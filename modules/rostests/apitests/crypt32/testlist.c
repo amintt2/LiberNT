@@ -31,6 +31,7 @@ extern void func_CryptStringToBinaryHex(void);
 extern void func_CryptStringToBinaryHexDump(void);
 extern void func_CtlAndLinks(void);
 extern void func_CutItems(void);
+extern void func_DecodedSize(void);
 extern void func_DerLength(void);
 extern void func_Disallowed(void);
 extern void func_EncryptionOids(void);
@@ -90,6 +91,7 @@ const struct test winetest_testlist[] =
     { "CryptStringToBinaryHexDump", func_CryptStringToBinaryHexDump },
     { "CtlAndLinks", func_CtlAndLinks },
     { "CutItems", func_CutItems },
+    { "DecodedSize", func_DecodedSize },
     { "DerLength", func_DerLength },
     { "Disallowed", func_Disallowed },
     { "EncryptionOids", func_EncryptionOids },
