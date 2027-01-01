@@ -20,6 +20,8 @@
 #define NTFS_TXF_LOG_COMMITTED 2
 #define NTFS_TXF_LOG_HEADER_SIZE 512
 #define NTFS_TXF_LOG_MAX_SIZE (64 * 1024 * 1024)
+/* The next record takes the name this one deletes. A driver that does not know the flag makes the two one by one. */
+#define NTFS_TXF_LOG_REPLACED 1
 
 typedef enum _NTFS_TXF_KIND
 {
@@ -44,6 +46,7 @@ typedef struct _NTFS_TXF_CHANGE
     LIST_ENTRY Link;
     NTFS_TXF_KIND Kind;
     BOOLEAN Directory;
+    BOOLEAN Replaced; /* Deleted only: the next change gives the name to another file, and both are one step */
     ULONGLONG FileReference;
     ULONGLONG Identity;
     UNICODE_STRING Name;
@@ -69,7 +72,7 @@ typedef struct _NTFS_TXF_LOG_RECORD
     USHORT NameLength;
     USHORT SourceLength;
     USHORT PhysicalLength;
-    USHORT Reserved;
+    USHORT Flags; /* Zero in the logs of older drivers */
 } NTFS_TXF_LOG_RECORD, *PNTFS_TXF_LOG_RECORD;
 
 typedef struct _NTFS_TXF_READER
@@ -497,23 +500,21 @@ NtfsTxfFindPhysicalLocked(_In_ PNTFS_TXF_TRANSACTION Txf,
 
 static
 NTSTATUS
-NtfsTxfRecord(_In_ PNTFS_TXF_TRANSACTION Txf,
-              _In_ NTFS_TXF_KIND Kind,
-              _In_ PCUNICODE_STRING Name,
-              _In_opt_ PCUNICODE_STRING Source,
-              _In_opt_ PCUNICODE_STRING Physical,
-              _In_ ULONGLONG FileReference,
-              _In_ ULONGLONG Identity,
-              _In_ BOOLEAN Directory,
-              _Out_opt_ PNTFS_TXF_CHANGE* Result)
+NtfsTxfNewChange(_In_ NTFS_TXF_KIND Kind,
+                 _In_ PCUNICODE_STRING Name,
+                 _In_opt_ PCUNICODE_STRING Source,
+                 _In_opt_ PCUNICODE_STRING Physical,
+                 _In_ ULONGLONG FileReference,
+                 _In_ ULONGLONG Identity,
+                 _In_ BOOLEAN Directory,
+                 _Out_ PNTFS_TXF_CHANGE* Result)
 {
     PNTFS_TXF_CHANGE Change;
     NTSTATUS Status;
 
     ASSERT(FileReference == 0 || (FileReference >> 48) != 0);
     ASSERT(Identity == 0 || (Identity >> 48) != 0);
-    if (Result)
-        *Result = NULL;
+    *Result = NULL;
     Change = ExAllocatePoolZero(PagedPool, sizeof(*Change), TAG_NTFS_TXF);
     if (!Change)
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -531,13 +532,53 @@ NtfsTxfRecord(_In_ PNTFS_TXF_TRANSACTION Txf,
         NtfsTxfFreeChange(Change);
         return Status;
     }
+    *Result = Change;
+    return STATUS_SUCCESS;
+}
+
+/* Adds one change, or two that belong together: the transaction gets both or none. On failure they stay the caller's. */
+static
+NTSTATUS
+NtfsTxfAddChanges(_In_ PNTFS_TXF_TRANSACTION Txf,
+                  _In_opt_ PNTFS_TXF_CHANGE First,
+                  _In_ PNTFS_TXF_CHANGE Second)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
 
     ExAcquireFastMutex(&Txf->VolCB->TxfMutex);
     if (Txf->Ending)
         Status = STATUS_TRANSACTION_NOT_ACTIVE;
     else
-        InsertTailList(&Txf->Changes, &Change->Link);
+    {
+        if (First)
+            InsertTailList(&Txf->Changes, &First->Link);
+        InsertTailList(&Txf->Changes, &Second->Link);
+    }
     ExReleaseFastMutex(&Txf->VolCB->TxfMutex);
+    return Status;
+}
+
+static
+NTSTATUS
+NtfsTxfRecord(_In_ PNTFS_TXF_TRANSACTION Txf,
+              _In_ NTFS_TXF_KIND Kind,
+              _In_ PCUNICODE_STRING Name,
+              _In_opt_ PCUNICODE_STRING Source,
+              _In_opt_ PCUNICODE_STRING Physical,
+              _In_ ULONGLONG FileReference,
+              _In_ ULONGLONG Identity,
+              _In_ BOOLEAN Directory,
+              _Out_opt_ PNTFS_TXF_CHANGE* Result)
+{
+    PNTFS_TXF_CHANGE Change;
+    NTSTATUS Status;
+
+    if (Result)
+        *Result = NULL;
+    Status = NtfsTxfNewChange(Kind, Name, Source, Physical, FileReference, Identity, Directory, &Change);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = NtfsTxfAddChanges(Txf, NULL, Change);
     if (!NT_SUCCESS(Status))
     {
         NtfsTxfFreeChange(Change);
@@ -756,11 +797,13 @@ NTSTATUS
 NtfsTxfSetName(_In_ PVolumeContextBlock VolCB,
                _In_ PCUNICODE_STRING Existing,
                _In_ PCUNICODE_STRING NewName,
-               _In_ BOOLEAN Link)
+               _In_ BOOLEAN Link,
+               _In_ BOOLEAN Replace)
 {
     PFILE_RENAME_INFORMATION Rename;
     IO_STATUS_BLOCK IoStatus;
     UNICODE_STRING Parent, Leaf;
+    FILE_INFORMATION_CLASS Class = Link ? FileLinkInformation : FileRenameInformation;
     HANDLE Handle, ParentHandle;
     ULONG Size;
     USHORT Index;
@@ -776,7 +819,8 @@ NtfsTxfSetName(_In_ PVolumeContextBlock VolCB,
     Leaf.Buffer = NewName->Buffer + Index;
     Leaf.Length = Leaf.MaximumLength = NewName->Length - Index * sizeof(WCHAR);
 
-    Size = FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + Leaf.Length;
+    /* The I/O manager takes nothing shorter than the structure, which a name of one character is */
+    Size = max(sizeof(*Rename), FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + Leaf.Length);
     Rename = ExAllocatePoolZero(PagedPool, Size, TAG_NTFS_TXF);
     if (!Rename)
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -786,7 +830,13 @@ NtfsTxfSetName(_In_ PVolumeContextBlock VolCB,
         ExFreePoolWithTag(Rename, TAG_NTFS_TXF);
         return Status;
     }
-    Rename->ReplaceIfExists = FALSE;
+    if (Replace && !Link)
+    {
+        Class = FileRenameInformationEx;
+        Rename->Flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_IGNORE_READONLY_ATTRIBUTE;
+    }
+    else
+        Rename->ReplaceIfExists = Replace;
     Rename->RootDirectory = ParentHandle;
     Rename->FileNameLength = Leaf.Length;
     RtlCopyMemory(Rename->FileName, Leaf.Buffer, Leaf.Length);
@@ -795,8 +845,7 @@ NtfsTxfSetName(_In_ PVolumeContextBlock VolCB,
                          FILE_OPEN_REPARSE_POINT, &Handle);
     if (NT_SUCCESS(Status))
     {
-        Status = ZwSetInformationFile(Handle, &IoStatus, Rename, Size,
-                                      Link ? FileLinkInformation : FileRenameInformation);
+        Status = ZwSetInformationFile(Handle, &IoStatus, Rename, Size, Class);
         ZwClose(Handle);
     }
     ZwClose(ParentHandle);
@@ -827,6 +876,36 @@ NtfsTxfDeleteOne(_In_ PVolumeContextBlock VolCB,
         Basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
         if (NT_SUCCESS(ZwSetInformationFile(Handle, &IoStatus, &Basic, sizeof(Basic), FileBasicInformation)))
             Status = ZwSetInformationFile(Handle, &IoStatus, &Disposition, sizeof(Disposition), FileDispositionInformation);
+    }
+    ZwClose(Handle);
+    return Status;
+}
+
+/* STATUS_ACCESS_DENIED if the file was not read-only */
+static
+NTSTATUS
+NtfsTxfClearReadOnly(_In_ PVolumeContextBlock VolCB,
+                     _In_ PCUNICODE_STRING Path)
+{
+    FILE_BASIC_INFORMATION Basic;
+    IO_STATUS_BLOCK IoStatus;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    Status = NtfsTxfOpen(VolCB, Path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, 0, FILE_OPEN,
+                         FILE_OPEN_REPARSE_POINT, &Handle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = ZwQueryInformationFile(Handle, &IoStatus, &Basic, sizeof(Basic), FileBasicInformation);
+    if (NT_SUCCESS(Status) && !(Basic.FileAttributes & FILE_ATTRIBUTE_READONLY))
+        Status = STATUS_ACCESS_DENIED;
+    if (NT_SUCCESS(Status))
+    {
+        ULONG Attributes = Basic.FileAttributes & ~FILE_ATTRIBUTE_READONLY;
+
+        RtlZeroMemory(&Basic, sizeof(Basic));
+        Basic.FileAttributes = Attributes ? Attributes : FILE_ATTRIBUTE_NORMAL;
+        Status = ZwSetInformationFile(Handle, &IoStatus, &Basic, sizeof(Basic), FileBasicInformation);
     }
     ZwClose(Handle);
     return Status;
@@ -1468,6 +1547,7 @@ NtfsTxfBuildLog(_In_ PNTFS_TXF_TRANSACTION Txf)
             Record->NameLength = Change->Name.Length;
             Record->SourceLength = Change->Source.Length;
             Record->PhysicalLength = Change->Physical.Length;
+            Record->Flags = Change->Replaced ? NTFS_TXF_LOG_REPLACED : 0;
             Strings = (PUCHAR)(Record + 1);
             RtlCopyMemory(Strings, Change->Name.Buffer, Change->Name.Length);
             Strings += Change->Name.Length;
@@ -1600,7 +1680,7 @@ NtfsTxfApplyStep(_In_ PVolumeContextBlock VolCB,
             if (!NT_SUCCESS(Status))
                 return NtfsTxfNotFound(Status) ? STATUS_SUCCESS : Status;
             if (Kind == NtfsTxfCreated)
-                Status = NtfsTxfSetName(VolCB, Physical, Name, FALSE);
+                Status = NtfsTxfSetName(VolCB, Physical, Name, FALSE, FALSE);
             else
             {
                 Status = NtfsTxfCopyData(VolCB, Physical, NULL, Identity, TRUE);
@@ -1628,7 +1708,7 @@ NtfsTxfApplyStep(_In_ PVolumeContextBlock VolCB,
             if (Kind == NtfsTxfDeleted)
                 Status = NtfsTxfDeleteOne(VolCB, Name);
             else
-                Status = NtfsTxfSetName(VolCB, Source, Name, Kind == NtfsTxfLinked);
+                Status = NtfsTxfSetName(VolCB, Source, Name, Kind == NtfsTxfLinked, FALSE);
             break;
 
         case NtfsTxfLocked:
@@ -1642,13 +1722,71 @@ NtfsTxfApplyStep(_In_ PVolumeContextBlock VolCB,
     return Status;
 }
 
+/*
+ * A rename or a link that takes the name of the file Replaced. The file system does both in one operation, so the
+ * volume has the old file or the new one under Name, never neither. A recovery may come here again after any part.
+ */
+static
+NTSTATUS
+NtfsTxfApplyReplace(_In_ PVolumeContextBlock VolCB,
+                    _In_ NTFS_TXF_KIND Kind,
+                    _In_ ULONGLONG Replaced,
+                    _In_ ULONGLONG Identity,
+                    _In_ PCUNICODE_STRING Name,
+                    _In_ PCUNICODE_STRING Source,
+                    _In_ PCUNICODE_STRING Physical)
+{
+    NTFS_TXF_INFO Info;
+    NTSTATUS Status;
+    BOOLEAN Link = Kind == NtfsTxfLinked;
+
+    ASSERT(Kind == NtfsTxfRenamed || Kind == NtfsTxfLinked);
+    Status = NtfsTxfQuery(VolCB, Name, &Info);
+    if (!NT_SUCCESS(Status) && !NtfsTxfNotFound(Status))
+        return Status;
+    if (!NT_SUCCESS(Status) || !NtfsTxfSameFile(Info.FileReference, Replaced))
+        return NtfsTxfApplyStep(VolCB, Kind, Identity, Name, Source, Physical);
+    if (Link && Replaced == Identity)
+        return STATUS_SUCCESS;
+
+    /* The old file keeps its name if there is none to take its place */
+    Status = NtfsTxfQuery(VolCB, Source, &Info);
+    if (!NT_SUCCESS(Status))
+        return NtfsTxfNotFound(Status) ? STATUS_SUCCESS : Status;
+    if (!NtfsTxfSameFile(Info.FileReference, Identity))
+        return STATUS_SUCCESS;
+
+    if (Replaced == Identity)
+    {
+        /* A rename to another name of the same file, which the file system does not replace. Source keeps the file. */
+        Status = NtfsTxfDeleteOne(VolCB, Name);
+        if (NT_SUCCESS(Status))
+            Status = NtfsTxfSetName(VolCB, Source, Name, FALSE, FALSE);
+    }
+    else
+    {
+        Status = NtfsTxfSetName(VolCB, Source, Name, Link, TRUE);
+        /* TODO: ignore the attribute as the rename does, once the driver has FileLinkInformationEx */
+        if (Status == STATUS_ACCESS_DENIED && Link)
+        {
+            Status = NtfsTxfClearReadOnly(VolCB, Name);
+            if (NT_SUCCESS(Status))
+                Status = NtfsTxfSetName(VolCB, Source, Name, TRUE, TRUE);
+        }
+    }
+    if (NT_SUCCESS(Status))
+        Status = NtfsFlushVolume(VolCB, FALSE);
+    return Status;
+}
+
 static
 NTSTATUS
 NtfsTxfReplayLog(_In_ PVolumeContextBlock VolCB,
                  _In_ PNTFS_TXF_LOG_HEADER Header)
 {
     PNTFS_TXF_LOG_RECORD Record;
-    UNICODE_STRING Name, Source, Physical;
+    PNTFS_TXF_LOG_RECORD Replaced = NULL;
+    UNICODE_STRING Name, Source, Physical, ReplacedName;
     ULONG Offset = NTFS_TXF_LOG_HEADER_SIZE;
     ULONG Index;
     NTSTATUS Status;
@@ -1662,11 +1800,26 @@ NtfsTxfReplayLog(_In_ PVolumeContextBlock VolCB,
             (Source.Length && (Source.Buffer[0] != L'\\' || NtfsTxfIsStaging(&Source))) ||
             ((Record->Kind == NtfsTxfRenamed || Record->Kind == NtfsTxfLinked) && Source.Length == 0) ||
             ((Record->Kind == NtfsTxfCreated || Record->Kind == NtfsTxfShadow) &&
-             !NtfsTxfUnder(&NtfsTxfStagingRoot, &Physical)))
+             !NtfsTxfUnder(&NtfsTxfStagingRoot, &Physical)) ||
+            ((Record->Flags & NTFS_TXF_LOG_REPLACED) &&
+             (Record->Kind != NtfsTxfDeleted || Index + 1 == Header->Count)) ||
+            (Replaced && ((Record->Kind != NtfsTxfRenamed && Record->Kind != NtfsTxfLinked) ||
+                          !NtfsTxfEqual(&Name, &ReplacedName))))
         {
             return STATUS_FILE_CORRUPT_ERROR;
         }
-        Status = NtfsTxfApplyStep(VolCB, Record->Kind, Record->Identity, &Name, &Source, &Physical);
+        if (Record->Flags & NTFS_TXF_LOG_REPLACED)
+        {
+            Replaced = Record;
+            ReplacedName = Name;
+            continue;
+        }
+        if (Replaced)
+            Status = NtfsTxfApplyReplace(VolCB, Record->Kind, Replaced->Identity, Record->Identity, &Name, &Source,
+                                         &Physical);
+        else
+            Status = NtfsTxfApplyStep(VolCB, Record->Kind, Record->Identity, &Name, &Source, &Physical);
+        Replaced = NULL;
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("TxF: replay of %wZ failed with 0x%08lx\n", &Name, Status);
@@ -1930,6 +2083,7 @@ BOOLEAN
 NtfsTxfApply(_In_ PNTFS_TXF_TRANSACTION Txf)
 {
     PVolumeContextBlock VolCB = Txf->VolCB;
+    PNTFS_TXF_CHANGE Replaced = NULL;
     PLIST_ENTRY Entry;
     NTSTATUS Status;
 
@@ -1948,8 +2102,18 @@ NtfsTxfApply(_In_ PNTFS_TXF_TRANSACTION Txf)
     {
         PNTFS_TXF_CHANGE Change = CONTAINING_RECORD(Entry, NTFS_TXF_CHANGE, Link);
 
-        Status = NtfsTxfApplyStep(VolCB, Change->Kind, Change->Identity, &Change->Name, &Change->Source,
-                                  &Change->Physical);
+        if (Change->Replaced)
+        {
+            Replaced = Change;
+            continue;
+        }
+        if (Replaced)
+            Status = NtfsTxfApplyReplace(VolCB, Change->Kind, Replaced->Identity, Change->Identity, &Change->Name,
+                                         &Change->Source, &Change->Physical);
+        else
+            Status = NtfsTxfApplyStep(VolCB, Change->Kind, Change->Identity, &Change->Name, &Change->Source,
+                                      &Change->Physical);
+        Replaced = NULL;
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("TxF: commit of %wZ failed with 0x%08lx, left to recovery\n", &Change->Name, Status);
@@ -3183,13 +3347,13 @@ NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
 {
     UNICODE_STRING OldName, Stream, Parent, Leaf, NewName, Source, TargetPhysical, NewLogical;
     PNTFS_TXF_TRANSACTION Txf = FileCB->Txf;
-    PNTFS_TXF_CHANGE Shadow;
+    PNTFS_TXF_CHANGE Shadow, Deleted = NULL, Renamed = NULL;
     NTFS_TXF_VIEW View;
     NTFS_TXF_INFO Target;
     ULONGLONG TargetIdentity;
     NTSTATUS Status;
     BOOLEAN Directory = FileCB->FileRec && (NtfsFileRecordGetHeader(FileCB->FileRec)->Flags & FR_IS_DIRECTORY);
-    BOOLEAN Exists, Reserved, Locked, Staged;
+    BOOLEAN Exists = FALSE, Reserved, Locked, Staged;
 
     if (Txf->Ending)
         return STATUS_TRANSACTION_NOT_ACTIVE;
@@ -3219,9 +3383,14 @@ NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
     }
 
     Status = NtfsTxfResolve(Txf, &NewName, &View, &TargetPhysical);
-    Exists = NT_SUCCESS(Status) &&
-             (View == NtfsTxfViewMapped || View == NtfsTxfViewCommitted) &&
-             NT_SUCCESS(NtfsTxfQuery(VolCB, &TargetPhysical, &Target));
+    if (NT_SUCCESS(Status) && (View == NtfsTxfViewMapped || View == NtfsTxfViewCommitted))
+    {
+        /* Only a name that is not there is free. The commit could not take one that merely was not looked up. */
+        Status = NtfsTxfQuery(VolCB, &TargetPhysical, &Target);
+        Exists = NT_SUCCESS(Status);
+        if (NtfsTxfNotFound(Status))
+            Status = STATUS_SUCCESS;
+    }
     if (NT_SUCCESS(Status) && View == NtfsTxfViewHiddenParent)
         Status = STATUS_OBJECT_PATH_NOT_FOUND;
     if (NT_SUCCESS(Status) && Exists && !(!Link && NtfsTxfEqual(&NewName, &OldName)))
@@ -3248,29 +3417,43 @@ NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
             else if (TargetIdentity && NtfsTxfSectionKeepsFile(VolCB, TargetIdentity))
                 Status = STATUS_ACCESS_DENIED;
             else
-                Status = NtfsTxfRecord(Txf, NtfsTxfDeleted, &NewName, NULL, NULL,
-                                       Staged ? 0 : Target.FileReference, TargetIdentity, FALSE, NULL);
+                Status = NtfsTxfNewChange(NtfsTxfDeleted, &NewName, NULL, NULL,
+                                          Staged ? 0 : Target.FileReference, TargetIdentity, FALSE, &Deleted);
         }
     }
     NtfsTxfFreeString(&TargetPhysical);
 
+    /* Everything that can fail comes before the transaction gets the first of the changes */
+    NewLogical.Buffer = NULL;
     Source = FileCB->FileName;
     if (NT_SUCCESS(Status))
     {
         UNICODE_STRING SourceName, SourceStream;
 
         NtfsTxfSplitStream(&Source, &SourceName, &SourceStream);
-        Status = NtfsTxfRecord(Txf, Link ? NtfsTxfLinked : NtfsTxfRenamed, &NewName, &OldName, &SourceName,
-                               NtfsTxfCommittedReference(FileCB), NtfsTxfIdentity(FileCB), Directory, NULL);
+        Status = NtfsTxfNewChange(Link ? NtfsTxfLinked : NtfsTxfRenamed, &NewName, &OldName, &SourceName,
+                                  NtfsTxfCommittedReference(FileCB), NtfsTxfIdentity(FileCB), Directory, &Renamed);
     }
     if (NT_SUCCESS(Status) && !Link)
-    {
         Status = NtfsTxfCopy(&NewLogical, &NewName);
-        if (NT_SUCCESS(Status))
-        {
-            NtfsTxfFreeString(&FileCB->TxfLogicalName);
-            FileCB->TxfLogicalName = NewLogical;
-        }
+    if (NT_SUCCESS(Status))
+    {
+        if (Deleted)
+            Deleted->Replaced = TRUE;
+        Status = NtfsTxfAddChanges(Txf, Deleted, Renamed);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        if (Deleted)
+            NtfsTxfFreeChange(Deleted);
+        if (Renamed)
+            NtfsTxfFreeChange(Renamed);
+        NtfsTxfFreeString(&NewLogical);
+    }
+    else if (!Link)
+    {
+        NtfsTxfFreeString(&FileCB->TxfLogicalName);
+        FileCB->TxfLogicalName = NewLogical;
     }
     NtfsTxfFreeString(&NewName);
     return Status;

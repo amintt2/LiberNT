@@ -16,7 +16,7 @@
 /* One name of a file, or a directory */
 typedef struct
 {
-    BOOLEAN Used, Directory;
+    BOOLEAN Used, Directory, ReadOnly, Opened;
     WCHAR Path[48];
     ULONGLONG Id;
     ULONG Size;
@@ -248,6 +248,7 @@ NTSTATUS NTAPI ZwQueryInformationFile(HANDLE Handle, PIO_STATUS_BLOCK Io, PVOID 
             ((PFILE_INTERNAL_INFORMATION)Data)->IndexNumber.QuadPart = Node->Id;
             break;
         case FileBasicInformation:
+            ((PFILE_BASIC_INFORMATION)Data)->FileAttributes = Node->ReadOnly ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL;
             break;
         case FileStreamInformation:
             Io->Information = 0;
@@ -262,20 +263,30 @@ NTSTATUS NTAPI ZwQueryInformationFile(HANDLE Handle, PIO_STATUS_BLOCK Io, PVOID 
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS SetName(NODE *Node, PFILE_RENAME_INFORMATION Rename, BOOLEAN Link)
+/* As the driver does it: the old file goes and the new one comes in one operation, or nothing happens */
+static NTSTATUS SetName(NODE *Node, PFILE_RENAME_INFORMATION Rename, BOOLEAN Link, BOOLEAN Replace, BOOLEAN IgnoreReadOnly)
 {
+    NODE *Existing;
     PCWSTR Parent = ((OPEN *)Rename->RootDirectory)->Node->Path;
     WCHAR Buffer[ARRAYSIZE(Node->Path)] = { 0 };
     UNICODE_STRING Path = { 0, sizeof(Buffer), Buffer };
     UNICODE_STRING Leaf = { (USHORT)Rename->FileNameLength, (USHORT)Rename->FileNameLength, Rename->FileName };
 
-    HOST_CHECK(!Rename->ReplaceIfExists);
     RtlAppendUnicodeToString(&Path, Parent);
     if (Parent[1])
         RtlAppendUnicodeToString(&Path, L"\\");
     RtlAppendUnicodeStringToString(&Path, &Leaf);
-    if (Find(&Path))
-        return STATUS_OBJECT_NAME_COLLISION;
+    Existing = Find(&Path);
+    if (Existing)
+    {
+        if (!Replace || (!Link && Existing->Id == Node->Id))
+            return STATUS_OBJECT_NAME_COLLISION;
+        if (Existing->Id == Node->Id)
+            return STATUS_SUCCESS;
+        if (Existing->Directory || Existing->Opened || (Existing->ReadOnly && !IgnoreReadOnly))
+            return STATUS_ACCESS_DENIED;
+        Existing->Used = FALSE;
+    }
     if (Link)
         Add(&Path, Node->Id, FALSE);
     else
@@ -287,6 +298,8 @@ NTSTATUS NTAPI ZwSetInformationFile(HANDLE Handle, PIO_STATUS_BLOCK Io, PVOID Da
                                     FILE_INFORMATION_CLASS Class)
 {
     OPEN *Open = Handle;
+    PFILE_RENAME_INFORMATION Rename = Data;
+    ULONG Index;
 
     if (Fails())
         return FAILURE;
@@ -296,15 +309,29 @@ NTSTATUS NTAPI ZwSetInformationFile(HANDLE Handle, PIO_STATUS_BLOCK Io, PVOID Da
     switch (Class)
     {
         case FileDispositionInformation:
+            if (Open->Node->ReadOnly)
+                return STATUS_CANNOT_DELETE;
             Open->Delete = ((PFILE_DISPOSITION_INFORMATION)Data)->DeleteFile;
             return STATUS_SUCCESS;
         case FileRenameInformation:
+        case FileRenameInformationEx:
         case FileLinkInformation:
-            return SetName(Open->Node, Data, Class == FileLinkInformation);
+            /* The I/O manager's check */
+            if (Length < sizeof(*Rename))
+                return STATUS_INFO_LENGTH_MISMATCH;
+            if (Class == FileRenameInformationEx)
+                return SetName(Open->Node, Rename, FALSE, !!(Rename->Flags & FILE_RENAME_REPLACE_IF_EXISTS),
+                               !!(Rename->Flags & FILE_RENAME_IGNORE_READONLY_ATTRIBUTE));
+            return SetName(Open->Node, Rename, Class == FileLinkInformation, Rename->ReplaceIfExists, FALSE);
         case FileEndOfFileInformation:
             Open->Node->Size = ((PFILE_END_OF_FILE_INFORMATION)Data)->EndOfFile.LowPart;
             return STATUS_SUCCESS;
         case FileBasicInformation:
+            for (Index = 0; Index < ARRAYSIZE(Nodes); Index++)
+            {
+                if (Nodes[Index].Id == Open->Node->Id && ((PFILE_BASIC_INFORMATION)Data)->FileAttributes)
+                    Nodes[Index].ReadOnly = !!(((PFILE_BASIC_INFORMATION)Data)->FileAttributes & FILE_ATTRIBUTE_READONLY);
+            }
             return STATUS_SUCCESS;
         default:
             HostFail("set class %u", Class);
@@ -395,12 +422,26 @@ static VOID Change(PNTFS_TXF_TRANSACTION Txf, PNTFS_TXF_CHANGE Entry, NTFS_TXF_K
     InsertTailList(&Txf->Changes, &Entry->Link);
 }
 
+static PNTFS_TXF_LOG_HEADER SaveLog(PNTFS_TXF_TRANSACTION Txf, ULONG State)
+{
+    NODE *Log = AddFile(LOG, 41, 'g');
+
+    HOST_CHECK(Txf->LogSize <= sizeof(Log->Data));
+    RtlCopyMemory(Log->Data, Txf->Log, Txf->LogSize);
+    Log->Size = Txf->LogSize;
+    ExFreePoolWithTag(Txf->Log, TAG_NTFS_TXF);
+    Txf->Log = NULL;
+    ((PNTFS_TXF_LOG_HEADER)Log->Data)->State = State;
+    FailCall = 0;
+    Unwritten = StartTransaction = FALSE;
+    return (PNTFS_TXF_LOG_HEADER)Log->Data;
+}
+
 /* The volume as a crash leaves it: a log of one change of each kind and the staged files it names */
 static PNTFS_TXF_LOG_HEADER Crash(ULONG State)
 {
     NTFS_TXF_TRANSACTION Txf = { .VolCB = &Volume };
     NTFS_TXF_CHANGE Changes[6];
-    NODE *Log;
 
     RtlZeroMemory(Nodes, sizeof(Nodes));
     AddFile(L"\\", 5, 0);
@@ -424,15 +465,7 @@ static PNTFS_TXF_LOG_HEADER Crash(ULONG State)
     Change(&Txf, &Changes[4], NtfsTxfLinked, 15, L"\\link", L"\\file", NULL);
     Change(&Txf, &Changes[5], NtfsTxfLocked, 15, L"\\file", NULL, NULL);
     HOST_CHECK(NtfsTxfBuildLog(&Txf) == STATUS_SUCCESS && Txf.Log->Count == (ULONG)__builtin_popcount(LoggedKinds & ~(1u << NtfsTxfLocked)));
-    Log = AddFile(LOG, 41, 'g');
-    HOST_CHECK(Txf.LogSize <= sizeof(Log->Data));
-    RtlCopyMemory(Log->Data, Txf.Log, Txf.LogSize);
-    Log->Size = Txf.LogSize;
-    ExFreePoolWithTag(Txf.Log, TAG_NTFS_TXF);
-    ((PNTFS_TXF_LOG_HEADER)Log->Data)->State = State;
-    FailCall = 0;
-    Unwritten = StartTransaction = FALSE;
-    return (PNTFS_TXF_LOG_HEADER)Log->Data;
+    return SaveLog(&Txf, State);
 }
 
 static NTSTATUS Recover(VOID)
@@ -554,6 +587,187 @@ static VOID Checksum(PNTFS_TXF_LOG_HEADER Log)
     Log->Checksum = RtlComputeCrc32(0, (PUCHAR)Log + NTFS_TXF_LOG_HEADER_SIZE, Log->RecordBytes);
 }
 
+/* A rename or a link that takes the name of another file */
+typedef struct
+{
+    PCSTR What;
+    NTFS_TXF_KIND Kind;
+    PCWSTR Name;
+    ULONGLONG Old; /* The file the name has before; 51 is the source itself */
+    BOOLEAN ReadOnly, Unpaired;
+} PAIR;
+
+static VOID SetPair(const PAIR *Pair, PNTFS_TXF_TRANSACTION Txf, PNTFS_TXF_CHANGE Changes)
+{
+    RtlZeroMemory(Nodes, sizeof(Nodes));
+    AddFile(L"\\", 5, 0);
+    AddFile(STAGING, 6, 0);
+    AddFile(Pair->Name, Pair->Old, 'o')->ReadOnly = Pair->ReadOnly;
+    AddFile(L"\\source", 51, 'n');
+    NtfsTxfFreeString(&Volume.TxfDeviceName);
+    NtfsTxfInitializeVolume(&Volume);
+    InitializeListHead(&Txf->Changes);
+    Change(Txf, &Changes[0], NtfsTxfDeleted, Pair->Old, Pair->Name, NULL, NULL);
+    Change(Txf, &Changes[1], Pair->Kind, 51, Pair->Name, L"\\source", NULL);
+    Changes[0].Replaced = !Pair->Unpaired;
+}
+
+static PNTFS_TXF_LOG_HEADER CrashPair(const PAIR *Pair, ULONG State)
+{
+    NTFS_TXF_TRANSACTION Txf = { .VolCB = &Volume };
+    NTFS_TXF_CHANGE Changes[2];
+
+    SetPair(Pair, &Txf, Changes);
+    HOST_CHECK(NtfsTxfBuildLog(&Txf) == STATUS_SUCCESS && Txf.Log->Count == 2);
+    return SaveLog(&Txf, State);
+}
+
+static BOOLEAN PairBefore(const PAIR *Pair)
+{
+    return Is(Pair->Name, Pair->Old) && Is(L"\\source", 51);
+}
+
+static BOOLEAN PairAfter(const PAIR *Pair)
+{
+    return Is(Pair->Name, 51) && Is(L"\\source", Pair->Kind == NtfsTxfLinked ? 51 : 0);
+}
+
+/* The system stops at each call, or has no memory at each allocation. Commit: in the commit itself, not in a replay */
+static VOID CheckPair(const PAIR *Pair, BOOLEAN Pool, BOOLEAN Commit)
+{
+    ULONG Step, Failed = 0;
+    BOOLEAN Hit;
+
+    for (Step = 0, Hit = TRUE; Hit; Step++)
+    {
+        NTSTATUS Status;
+
+        HOST_CHECK(Step < 200);
+        CrashPair(Pair, NTFS_TXF_LOG_COMMITTED);
+        if (Commit)
+        {
+            UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(DEVICE);
+            NTFS_TXF_TRANSACTION Txf = { .VolCB = &Volume, .Prepared = TRUE };
+            NTFS_TXF_CHANGE Changes[2];
+            NODE Log = *Lookup(LOG);
+
+            SetPair(Pair, &Txf, Changes);
+            Nodes[ARRAYSIZE(Nodes) - 1] = Log;
+            HOST_CHECK(NtfsTxfCopy(&Volume.TxfDeviceName, &DeviceName) == STATUS_SUCCESS);
+            Calls = 0;
+            if (Pool)
+                HostPoolFailAfter = Step;
+            else
+                FailCall = Step + 1;
+            Locked = TRUE;
+            Volume.TxfRecoveryThread = PsGetCurrentThread();
+            Status = NtfsTxfApply(&Txf) ? STATUS_SUCCESS : FAILURE;
+            Volume.TxfRecoveryThread = NULL;
+            Locked = FALSE;
+            FailCall = 0;
+            PoolFailed = HostPoolFailAfter == -1;
+            HostPoolFailAfter = -1;
+        }
+        else
+        {
+            if (Pool)
+                HostPoolFailAfter = Step;
+            else
+                FailCall = Step + 1;
+            Status = Recover();
+        }
+        Hit = Pool ? PoolFailed : Calls > Step;
+        /* A name of the source itself is the one thing the driver does in two steps. The source is there meanwhile. */
+        HOST_CHECK_MSG(PairBefore(Pair) || PairAfter(Pair) || (Pair->Old == 51 && Is(L"\\source", 51)),
+                       "%s, %s, %s %u: the old file is lost and the new one is not there", Pair->What,
+                       Commit ? "commit" : "replay", Pool ? "allocation" : "call", Step);
+        if (NT_SUCCESS(Status))
+            HOST_CHECK_MSG(PairAfter(Pair), "%s, step %u: success, but not done", Pair->What, Step);
+        Failed += !NT_SUCCESS(Status);
+        HOST_CHECK_MSG(Recover() == STATUS_SUCCESS && !Volume.TxfRecoveryPending && PairAfter(Pair) && Is(LOG, 0),
+                       "%s, step %u: the next start does not finish it", Pair->What, Step);
+    }
+    HOST_CHECK(Failed != 0);
+}
+
+static VOID CheckPairs(VOID)
+{
+    static const PAIR Pairs[] =
+    {
+        {"rename", NtfsTxfRenamed, L"\\target", 50},
+        {"link", NtfsTxfLinked, L"\\target", 50},
+        {"rename over a read-only file", NtfsTxfRenamed, L"\\target", 50, TRUE},
+        {"link over a read-only file", NtfsTxfLinked, L"\\target", 50, TRUE},
+        {"rename to one character", NtfsTxfRenamed, L"\\t", 50},
+        {"link of one character", NtfsTxfLinked, L"\\t", 50},
+        {"rename to another name of the file", NtfsTxfRenamed, L"\\target", 51},
+        {"link to another name of the file", NtfsTxfLinked, L"\\target", 51},
+    };
+    static const PAIR Old = {"a log of an older driver", NtfsTxfRenamed, L"\\target", 50, .Unpaired = TRUE};
+    PNTFS_TXF_LOG_HEADER Log;
+    PNTFS_TXF_LOG_RECORD First, Next;
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Pairs); Index++)
+    {
+        const PAIR *Pair = &Pairs[Index];
+
+        CheckPair(Pair, FALSE, FALSE);
+        CheckPair(Pair, TRUE, FALSE);
+        CheckPair(Pair, FALSE, TRUE);
+        CheckPair(Pair, TRUE, TRUE);
+
+        CrashPair(Pair, NTFS_TXF_LOG_PREPARED);
+        HOST_CHECK_MSG(Recover() == STATUS_SUCCESS && PairBefore(Pair) && Is(LOG, 0), "%s: not committed", Pair->What);
+
+        /* No source to take the place, or another file there: the old file stays. Another file in its place does, too. */
+        CrashPair(Pair, NTFS_TXF_LOG_COMMITTED);
+        Lookup(L"\\source")->Used = FALSE;
+        HOST_CHECK_MSG(Recover() == STATUS_SUCCESS && Is(Pair->Name, Pair->Old), "%s: no source", Pair->What);
+        CrashPair(Pair, NTFS_TXF_LOG_COMMITTED);
+        Lookup(L"\\source")->Id = 99;
+        HOST_CHECK_MSG(Recover() == STATUS_SUCCESS && Is(Pair->Name, Pair->Old) && Is(L"\\source", 99),
+                       "%s: another source", Pair->What);
+        CrashPair(Pair, NTFS_TXF_LOG_COMMITTED);
+        Lookup(Pair->Name)->Id = 98;
+        Recover();
+        HOST_CHECK_MSG(Is(Pair->Name, 98) && Is(L"\\source", 51), "%s: another target", Pair->What);
+
+        /* Somebody has the old file open: nothing is done until it is closed */
+        if (Pair->Old != 51)
+        {
+            CrashPair(Pair, NTFS_TXF_LOG_COMMITTED);
+            Lookup(Pair->Name)->Opened = TRUE;
+            HOST_CHECK_MSG(Recover() == STATUS_ACCESS_DENIED && Volume.TxfRecoveryPending && PairBefore(Pair),
+                           "%s: open", Pair->What);
+            if (Lookup(Pair->Name))
+                Lookup(Pair->Name)->Opened = FALSE;
+            HOST_CHECK_MSG(Recover() == STATUS_SUCCESS && PairAfter(Pair), "%s: closed", Pair->What);
+        }
+    }
+
+    CrashPair(&Old, NTFS_TXF_LOG_COMMITTED);
+    HOST_CHECK(Recover() == STATUS_SUCCESS && PairAfter(&Old) && Is(LOG, 0));
+
+    for (Index = 0; Index < 4; Index++)
+    {
+        Log = CrashPair(&Pairs[0], NTFS_TXF_LOG_COMMITTED);
+        First = (PNTFS_TXF_LOG_RECORD)((PUCHAR)Log + NTFS_TXF_LOG_HEADER_SIZE);
+        Next = (PNTFS_TXF_LOG_RECORD)((PUCHAR)First + ALIGN_UP_BY(sizeof(*First) + First->NameLength, sizeof(ULONGLONG)));
+        HOST_CHECK(Next->Kind == NtfsTxfRenamed && Next->Identity == 51);
+        if (Index == 0)
+            Log->Count = 1;
+        else if (Index == 1)
+            Next->Kind = NtfsTxfDeleted;
+        else if (Index == 2)
+            ((PWCHAR)(Next + 1))[1] = L'#';
+        else
+            Next->Flags = First->Flags;
+        Checksum(Log);
+        HOST_CHECK_MSG(Recover() == STATUS_FILE_CORRUPT_ERROR && PairBefore(&Pairs[0]) && Is(LOG, 41), "half a pair, %u", Index);
+    }
+}
+
 int main(void)
 {
     PNTFS_TXF_LOG_HEADER Log;
@@ -650,6 +864,8 @@ int main(void)
     wcscpy(Lookup(LOG)->Path, STAGING L"\\2.log");
     HOST_CHECK(Recover() == STATUS_SUCCESS && !Volume.TxfRecoveryPending && After() && StagingIsEmpty());
     LoggedKinds = 0x3F;
+
+    CheckPairs();
 
     /* Recovery waits for running transactions, also for one that starts before it has the lock */
     Crash(NTFS_TXF_LOG_COMMITTED);

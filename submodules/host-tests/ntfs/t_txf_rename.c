@@ -47,6 +47,8 @@ typedef struct
 static VolumeContextBlock Volume;
 static PNtfsVolume Disk = (PNtfsVolume)&Nodes;
 static ULONG Handles, Records;
+static LONG FailAfter = -1; /* The allocation of the request that fails */
+static BOOLEAN PoolFailed;
 static SE_EXPORTS Exports;
 PSE_EXPORTS SeExports = &Exports;
 
@@ -252,6 +254,7 @@ static VOID Run(const REQUEST *Request, BOOLEAN Link)
 
     Flags = Request->Flags | (Request->Keep ? 0 : FILE_RENAME_REPLACE_IF_EXISTS);
     Stack.FileObject = &Object;
+    HostPoolFailAfter = FailAfter;
     if (Link)
     {
         Buffer.Link.ReplaceIfExists = !Request->Keep;
@@ -268,16 +271,24 @@ static VOID Run(const REQUEST *Request, BOOLEAN Link)
         Status = NtfsSetRenameInformation(&Volume, &File, &Object, &Stack, &Buffer.Rename, sizeof(Buffer), Mode);
     }
 
-    HOST_CHECK_MSG(Status == Request->Status, "%s, %s: 0x%x", Link ? "link" : "rename", Request->What, (unsigned)Status);
-    if (NT_SUCCESS(Request->Status))
+    PoolFailed = FailAfter != -1 && HostPoolFailAfter == -1;
+    HostPoolFailAfter = -1;
+    HOST_CHECK_MSG(Status == (PoolFailed ? STATUS_INSUFFICIENT_RESOURCES : Request->Status), "%s, %s, allocation %d: 0x%x",
+                   Link ? "link" : "rename", Request->What, (int)FailAfter, (unsigned)Status);
+    if (NT_SUCCESS(Request->Status) && !PoolFailed)
     {
         HOST_CHECK_MSG(Count(&Txf, NtfsTxfDeleted, NewPath) == 1 &&
                        Count(&Txf, Link ? NtfsTxfLinked : NtfsTxfRenamed, NewPath) == 1 &&
                        Count(&Txf, 0, NULL) == Before + 2, "%s: the changes", Request->What);
+        /* The commit makes the two in one step */
+        HOST_CHECK(CONTAINING_RECORD(Txf.Changes.Blink->Blink, NTFS_TXF_CHANGE, Link)->Replaced &&
+                   !CONTAINING_RECORD(Txf.Changes.Blink, NTFS_TXF_CHANGE, Link)->Replaced);
+        HOST_CHECK(File.TxfLogicalName.Length == (Link ? OldName.Length : NewName.Length));
     }
     else
     {
-        HOST_CHECK_MSG(Count(&Txf, 0, NULL) == Before, "%s: refused, but the transaction changed", Request->What);
+        HOST_CHECK_MSG(Count(&Txf, 0, NULL) == Before, "%s, %s, allocation %d: refused, but the transaction changed",
+                       Link ? "link" : "rename", Request->What, (int)FailAfter);
         HOST_CHECK(File.TxfLogicalName.Length == OldName.Length);
     }
     HOST_CHECK(!Handles && !Records);
@@ -289,6 +300,17 @@ static VOID Run(const REQUEST *Request, BOOLEAN Link)
     NtfsTxfFreeString(&File.TxfLogicalName);
     ExReleaseResourceLite(&Volume.MetadataResource);
     HOST_CHECK(HostPoolAllocations - HostPoolFrees == Outstanding);
+}
+
+/* Without memory for any part of it, the transaction keeps the old file and the source where they are */
+static VOID RunWithoutMemory(const REQUEST *Request, BOOLEAN Link)
+{
+    FailAfter = 0;
+    do
+        Run(Request, Link);
+    while (PoolFailed && ++FailAfter < 100);
+    HOST_CHECK_MSG(FailAfter > 4 && FailAfter < 100, "%s: %d allocations", Request->What, (int)FailAfter);
+    FailAfter = -1;
 }
 
 int main(void)
@@ -344,6 +366,11 @@ int main(void)
     {
         Run(&Both[Index], FALSE);
         Run(&Both[Index], TRUE);
+        if (NT_SUCCESS(Both[Index].Status))
+        {
+            RunWithoutMemory(&Both[Index], FALSE);
+            RunWithoutMemory(&Both[Index], TRUE);
+        }
     }
     for (Index = 0; Index < ARRAYSIZE(Rename); Index++)
         Run(&Rename[Index], FALSE);
