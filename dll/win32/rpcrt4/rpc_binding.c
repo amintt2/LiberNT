@@ -378,10 +378,11 @@ RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
   if (!Binding->server) {
      RpcIdentity identity;
 
-     RPCRT4_GetBindingIdentity(Binding, &identity);
 #ifdef __LIBERNT__
+     /* First: without its server the handle has no association, which the identity needs */
      if (Binding->fast && !Binding->bound) return RPC_S_INVALID_BINDING;
 #endif
+     RPCRT4_GetBindingIdentity(Binding, &identity);
      return RpcAssoc_GetClientConnection(Binding->Assoc, InterfaceId,
 #ifdef __LIBERNT__
          TransferSyntax, &identity, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Binding->ServerPid, Connection, from_cache);

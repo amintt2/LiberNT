@@ -1791,6 +1791,10 @@ RPC_STATUS WINAPI I_RpcNegotiateTransferSyntax(PRPC_MESSAGE pMsg)
     RPC_CLIENT_INTERFACE *cif = pMsg->RpcInterfaceInformation;
     if (!cif) return RPC_S_INTERFACE_NOT_FOUND;
 
+#ifdef __LIBERNT__
+    /* Only RpcBindingBind gives a fast handle its server */
+    if (bind->fast && !bind->bound) return RPC_S_INVALID_BINDING;
+#endif
     if (!bind->Endpoint || !bind->Endpoint[0])
     {
       TRACE("automatically resolving partially bound binding\n");
