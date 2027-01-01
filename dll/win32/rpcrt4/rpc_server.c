@@ -1110,7 +1110,13 @@ exit:
   /* After a failed way back in is_known_user nothing may run as the client, also no routine and no rundown of the server */
   if (!RevertToSelf())
     RaiseException(ERROR_CANNOT_IMPERSONATE, EXCEPTION_NONCONTINUABLE, 0, NULL);
-  if (!conn->read_closed) RPCRT4_NotifyClientDisconnect(conn);
+  if (!conn->read_closed)
+  {
+    RPCRT4_NotifyClientDisconnect(conn);
+    /* Its routines can impersonate too, and the last reference runs down the contexts */
+    if (!RevertToSelf())
+      RaiseException(ERROR_CANNOT_IMPERSONATE, EXCEPTION_NONCONTINUABLE, 0, NULL);
+  }
 #endif
   RPCRT4_ReleaseConnection(conn);
   return 0;
