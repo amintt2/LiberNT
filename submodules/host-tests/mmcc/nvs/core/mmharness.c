@@ -351,6 +351,7 @@ WorldDestroy(TEST_WORLD *World)
 
     MiFlushStaleViews(&World->System.SystemSpace);
     MiVadFlushCache(&World->System.SystemSpace);
+    CHECK(MI_ATOMIC_READ64(&World->System.ResidentCachePages) == 0);
 
     MachineDestroy(&World->Machine);
     free(World->PfnArray);

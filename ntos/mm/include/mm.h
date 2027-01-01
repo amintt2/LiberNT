@@ -147,6 +147,8 @@ typedef struct _MI_SYSTEM
     volatile LONG64 CommittedPages;
     LONG64 CommitLimit;
     volatile LONG64 AwePages;
+    volatile LONG64 ResidentCachePages;
+    volatile LONG64 SystemDirectPages;
     struct _MI_PAGEFILE *PageFile;
     struct _MI_SYSTEM_PTES *SystemPtes;
     struct _MI_SYSTEM_IMAGES *SystemImages;
@@ -952,6 +954,7 @@ BOOLEAN MiTrimPrototypePage(_Inout_ PMI_ADDRESS_SPACE Space, _In_ PMI_VAD Vad, _
                             _Inout_ PMI_PTE Slot, _In_ ULONG TableFrame);
 NTSTATUS MiWritePrototypePage(_Inout_ struct _MI_SYSTEM *System, _In_ ULONG Frame);
 
+VOID MiQuerySystemWorkingSet(_In_ PMI_SYSTEM System, _Out_ PULONG64 CachePages, _Out_ PULONG64 TotalPages);
 ULONG MiTrimAddressSpace(_Inout_ PMI_ADDRESS_SPACE Space, _In_ ULONG PageTarget, _In_ BOOLEAN Aggressive);
 LONG MiVisitSegmentViews(_Inout_ PMI_ADDRESS_SPACE Space, _In_ PMI_SEGMENT Segment, _In_ ULONG64 Offset,
                          _In_ ULONG64 Length, _In_ BOOLEAN Release);

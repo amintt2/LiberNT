@@ -244,8 +244,8 @@ ExpKdbgExtVm(
               Counts[MiPageModified] + Counts[MI_PFN_LIST_MODIFIED_FILE], Counts[MiPageBad]);
     KdbpPrint("committed %I64d limit %I64d repurposed %I64d processes %lu\n", MiSystem.CommittedPages,
               MiSystem.CommitLimit, MiSystem.Pfn.Repurposed, MiProcessManager.ProcessCount);
-    KdbpPrint("system space: resident %I64d page tables %I64d faults %I64d\n", MiSystem.SystemSpace.ResidentPages,
-              MiSystem.SystemSpace.PageTablePages, MiSystem.SystemSpace.Faults);
+    KdbpPrint("system space: resident %I64d direct %I64d page tables %I64d faults %I64d\n", MiSystem.SystemSpace.ResidentPages,
+              MiSystem.SystemDirectPages, MiSystem.SystemSpace.PageTablePages, MiSystem.SystemSpace.Faults);
 
     if (MiSystem.SystemPtes != NULL)
     {
