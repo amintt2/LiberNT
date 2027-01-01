@@ -382,8 +382,9 @@ NtOpenPrivateNamespace(
     Namespace = ObpFindPrivateNamespace(Boundary);
     if (Namespace)
     {
-        Directory = Namespace->Directory;
-        ObReferenceObject(Directory);
+        /* The last handle can be gone already, and the deletion waits for the lock to take it from the list */
+        if (ObReferenceObjectSafe(Namespace->Directory))
+            Directory = Namespace->Directory;
     }
     ObpUnlockPrivateNamespaces();
 
