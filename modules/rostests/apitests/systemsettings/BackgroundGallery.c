@@ -11,9 +11,10 @@
 #include <ntstatus.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
+#include <libernt/version.h>
 
 #define DIP(x) MulDiv((x), (int)Dpi, 96)
-#define GALLERY L"LiberNT wallpapers"
+#define GALLERY LIBERNT_BRAND_NAME_W L" wallpapers"
 #define CELL 121
 #define MAX_IMAGES 48
 
