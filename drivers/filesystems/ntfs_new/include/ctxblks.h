@@ -44,6 +44,8 @@ typedef struct _VolumeContextBlock
     LONG UnlockedVolumeHandleCount;
     PFILE_OBJECT VolumeLockOwner;
     PVPB DismountVpb;
+    /* Goes to the storage device when that is removed, allocated ahead because a removal cannot fail */
+    PVPB RemovalVpb;
     PFILE_OBJECT ShrinkOwner;
     ULONGLONG ShrinkVolumeSectors;
     BOOLEAN Dismounting;
@@ -204,6 +206,9 @@ NtfsFlushVolume(_In_ PVolumeContextBlock VolCB,
 
 VOID
 NtfsReleaseDismountedVolume(_In_ PDEVICE_OBJECT VolumeDeviceObject);
+
+NTSTATUS
+NtfsPublishMount(_In_ PDEVICE_OBJECT VolumeDeviceObject);
 
 NTSTATUS
 NtfsLockOrUnlockVolume(_In_ PDEVICE_OBJECT VolumeDeviceObject,
@@ -534,6 +539,17 @@ NtfsGetFileContext(_In_opt_ PFILE_OBJECT FileObject)
 {
     if (!FileObject)
         return NULL;
+
+#if DBG
+    /* NTFS leaves the node type zero, FAT and CDFS do not */
+    if (FileObject->FsContext && ((PFSRTL_COMMON_FCB_HEADER)FileObject->FsContext)->NodeTypeCode)
+    {
+        DbgPrint("NTFS: foreign file object %p device %p vpb %p vpb device %p context %p type %04x\n",
+                 FileObject, FileObject->DeviceObject, FileObject->Vpb,
+                 FileObject->Vpb ? FileObject->Vpb->DeviceObject : NULL,
+                 FileObject->FsContext, ((PFSRTL_COMMON_FCB_HEADER)FileObject->FsContext)->NodeTypeCode);
+    }
+#endif
 
     return (PFileContextBlock)(FileObject->FsContext2 ? FileObject->FsContext2 : FileObject->FsContext);
 }

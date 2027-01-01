@@ -9,13 +9,22 @@
 #include <hostrt.h>
 
 PDEVICE_OBJECT NtfsDiskFileSystemDeviceObject;
-static DEVICE_OBJECT Device, Storage;
+static DEVICE_OBJECT Device, Storage, OtherVolume;
 static VolumeContextBlock Volume;
 static FILE_OBJECT Stream, Owner;
-static VPB Vpb;
+static VPB Vpb, SpareVpb;
 static NTSTATUS FlushStatus, LowerStatus;
 static ULONG Flushes, Forwards, Dismounts, Releases;
-static BOOLEAN SpinHeld;
+static VPB OtherVpb;
+static BOOLEAN SpinHeld, MountDuringRemoval;
+
+/* A file system names its volume in the VPB of the device before it knows the disk, as FAT does */
+static VOID TryOtherFileSystem(VOID)
+{
+    HOST_CHECK(Storage.Vpb->RealDevice == &Storage);
+    HOST_CHECK(!(Storage.Vpb->Flags & VPB_MOUNTED));
+    Storage.Vpb->DeviceObject = &OtherVolume;
+}
 
 VOID NTAPI IoAcquireVpbSpinLock(PKIRQL Irql)
 {
@@ -62,6 +71,8 @@ BOOLEAN NTAPI IoForwardIrpSynchronously(PDEVICE_OBJECT Target, PIRP Irp)
     HOST_CHECK(Target == &Storage);
     HOST_CHECK(!SpinHeld && !Volume.VolumeStateMutex.Owner);
     Forwards++;
+    if (MountDuringRemoval)
+        TryOtherFileSystem();
     if (Irp->CurrentLocation == 1)
         return FALSE;
     HOST_CHECK(Irp->IoStatus.Status == STATUS_SUCCESS);
@@ -93,7 +104,13 @@ int main(void)
 {
     Device.DeviceExtension = &Volume;
     Device.Vpb = &Vpb;
+    Vpb.Type = IO_TYPE_VPB;
+    Vpb.Size = sizeof(VPB);
     Vpb.Flags = VPB_MOUNTED;
+    Vpb.DeviceObject = &Device;
+    Vpb.RealDevice = &Storage;
+    Storage.Vpb = &Vpb;
+    Volume.RemovalVpb = &SpareVpb;
     Volume.StreamFileObject = &Stream;
     Volume.StorageDevice = &Storage;
     ExInitializeFastMutex(&Volume.VolumeStateMutex);
@@ -122,12 +139,34 @@ int main(void)
     HOST_CHECK(Flushes == 4 && Forwards == 6);
     Volume.VolumeLockOwner = NULL;
     Vpb.Flags &= ~VPB_LOCKED;
+    HOST_CHECK(Storage.Vpb == &Vpb && Volume.RemovalVpb == &SpareVpb);
     Volume.OpenHandleCount = 1;
+    Vpb.Flags |= VPB_REMOVE_PENDING;
+
+    MountDuringRemoval = TRUE;
     Send(IRP_MN_SURPRISE_REMOVAL, 2, STATUS_NOT_SUPPORTED, STATUS_SUCCESS, NULL);
     HOST_CHECK(Volume.Dismounted && !(Vpb.Flags & VPB_MOUNTED));
+    /* No file is open yet, but the volume device points to this VPB: the I/O manager must not free it */
+    HOST_CHECK(Vpb.ReferenceCount == 0 && (Vpb.Flags & VPB_PERSISTENT));
+    /* The open file keeps its way to this volume whoever tries the device next */
+    HOST_CHECK(Vpb.DeviceObject == &Device && Vpb.RealDevice == &Storage);
+    HOST_CHECK(Storage.Vpb == &SpareVpb && Volume.RemovalVpb == NULL);
+    HOST_CHECK(SpareVpb.Type == IO_TYPE_VPB && SpareVpb.Size == sizeof(VPB));
+    HOST_CHECK(SpareVpb.Flags == VPB_REMOVE_PENDING && SpareVpb.ReferenceCount == 0);
     Send(IRP_MN_REMOVE_DEVICE, 2, STATUS_NOT_SUPPORTED, STATUS_SUCCESS, NULL);
+    HOST_CHECK(Vpb.DeviceObject == &Device && Storage.Vpb == &SpareVpb);
+    /* The VPB of the device is no longer ours, whoever put it there */
+    OtherVpb.Flags = VPB_MOUNTED;
+    Storage.Vpb = &OtherVpb;
+    MountDuringRemoval = FALSE;
+    Send(IRP_MN_REMOVE_DEVICE, 2, STATUS_NOT_SUPPORTED, STATUS_SUCCESS, NULL);
+    HOST_CHECK(Storage.Vpb == &OtherVpb && OtherVpb.Flags == VPB_MOUNTED);
+    /* Nor does a removal touch a device that is gone with its own VPB */
+    Vpb.RealDevice = NULL;
+    Send(IRP_MN_REMOVE_DEVICE, 2, STATUS_NOT_SUPPORTED, STATUS_SUCCESS, NULL);
+    Vpb.RealDevice = &Storage;
     HOST_CHECK(Volume.StreamFileObject == &Stream);
-    HOST_CHECK(Dismounts != 0 && Flushes == 4 && Forwards == 8);
+    HOST_CHECK(Dismounts != 0 && Flushes == 4 && Forwards == 10);
     HOST_CHECK(Releases == 0);
 
     ObReferenceObject(&Stream);

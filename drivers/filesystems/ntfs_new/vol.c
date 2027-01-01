@@ -620,9 +620,17 @@ NtfsMountVolume(IN PDEVICE_OBJECT TargetDeviceObject,
     VolCB = (PVolumeContextBlock)FSDeviceObject->DeviceExtension;
     RtlZeroMemory(VolCB, sizeof(VolumeContextBlock));
     ExInitializePushLock(&VolCB->MetadataGate.Value);
+    VolCB->RemovalVpb = ExAllocatePoolZero(NonPagedPoolNx, sizeof(VPB), TAG_NTFS);
+    if (!VolCB->RemovalVpb)
+    {
+        IoDeleteDevice(FSDeviceObject);
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
+    }
     Status = ExInitializeResourceLite(&VolCB->MetadataResource);
     if (!NT_SUCCESS(Status))
     {
+        ExFreePoolWithTag(VolCB->RemovalVpb, TAG_NTFS);
         IoDeleteDevice(FSDeviceObject);
         goto Cleanup;
     }
@@ -682,8 +690,9 @@ NtfsMountVolume(IN PDEVICE_OBJECT TargetDeviceObject,
     // Set up storage device in VolCB.
     VolCB->StorageDevice = TargetDeviceObject;
     ASSERT(Vpb->RealDevice != NULL);
+    // No other open and no removal request reaches the volume before
+    // NtfsPublishMount sets VPB_MOUNTED.
     Vpb->DeviceObject = FSDeviceObject;
-    Vpb->Flags |= VPB_MOUNTED;
     FSDeviceObject->StackSize = VolCB->StorageDevice->StackSize + 1;
 
     // Tell IO manager we are done initializing.
@@ -701,10 +710,9 @@ NtfsMountVolume(IN PDEVICE_OBJECT TargetDeviceObject,
                                       FSDeviceObject->Vpb->VolumeLabel,
                                       &FSDeviceObject->Vpb->VolumeLabelLength);
 
-    // Mount volume.
-    FsRtlNotifyVolumeEvent(VolCB->StreamFileObject, FSRTL_VOLUME_MOUNT);
-
-    Status = STATUS_SUCCESS;
+    // Mount volume. This is the last step: a removal may take the volume down
+    // right after it. When it fails, the volume has already been dismounted.
+    return NtfsPublishMount(FSDeviceObject);
 
 Cleanup:
     if (!NT_SUCCESS(Status))

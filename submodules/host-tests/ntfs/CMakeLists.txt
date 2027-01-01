@@ -104,3 +104,11 @@ target_compile_definitions(ntfs_name_matcher PRIVATE ${matcher_defines})
 host_c_test(NAME ntfs.file_information SOURCE t_file_information.c COMPONENT ntfs
     SOURCES ${ntfs_volume_sources} ${ntfs_control_sources} ${ntfs_driver}/dismount.c ${ntfs_driver}/ea.c ${ntfs_driver}/flushvolume.c
             ${ntfs_driver}/fsctrl.c $<TARGET_OBJECTS:ntfs_ram_volume> $<TARGET_OBJECTS:ntfs_name_matcher>)
+add_library(ntfs_mount_manager OBJECT
+    ${LIBERNT_HOST_SOURCE_ROOT}/ntos/io/iomgr/iovolume.c ${LIBERNT_HOST_SOURCE_ROOT}/ntos/io/pnpmgr/pnpquery.c)
+hostwdk_flags(ntfs_mount_manager)
+target_include_directories(ntfs_mount_manager BEFORE PRIVATE ${matcher_includes})
+target_compile_definitions(ntfs_mount_manager PRIVATE ${matcher_defines})
+host_c_test(NAME ntfs.mount_removal SOURCE t_mount_removal.c COMPONENT ntfs
+    SOURCES ${ntfs_volume_sources} ${ntfs_driver}/pnp.c
+            $<TARGET_OBJECTS:ntfs_ram_volume> $<TARGET_OBJECTS:ntfs_mount_manager>)

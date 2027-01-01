@@ -26,6 +26,13 @@
 #include "drivers/filesystems/ntfs_new/filesizes.c"
 #include "drivers/filesystems/ntfs_new/ntfsinit.c"
 #include "drivers/filesystems/ntfs_new/vol.c"
+
+NTSTATUS NtfsPublishMount(PDEVICE_OBJECT DeviceObject)
+{
+    DeviceObject->Vpb->Flags |= VPB_MOUNTED;
+    return STATUS_SUCCESS;
+}
+
 #include <hostrt.h>
 
 #define FILE_REFERENCE 0x1000000000040ull

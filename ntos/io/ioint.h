@@ -385,7 +385,8 @@ VOID IopNotifyAlreadyRegisteredFileSystems(_In_ PLIST_ENTRY ListHead,
                                            _In_ PDRIVER_FS_NOTIFICATION Routine,
                                            _In_ BOOLEAN SkipRaw);
 NTSTATUS IopMountInitializeVpb(_In_ PDEVICE_OBJECT DeviceObject,
-                               _In_ BOOLEAN Raw);
+                               _In_ BOOLEAN Raw,
+                               _Out_ PVPB *MountedVpb);
 BOOLEAN IopReferenceVerifyVpb(_In_ PDEVICE_OBJECT DeviceObject,
                               _Out_ PDEVICE_OBJECT *FileSystemDeviceObject,
                               _Out_ PVPB *Vpb);
