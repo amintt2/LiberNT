@@ -78,7 +78,8 @@ struct AUTOHIDE_SLIDE
         SetTimer(hWnd, TIMER_ID_AUTOHIDE, max(Wait, (UINT)AUTOHIDE_INTERVAL_ANIMATING), NULL);
     }
 
-    BOOL Step(HWND hWnd, SIZE To, MOTION_ACTION Action, SIZE *Offset)
+    /* A hidden bar lies mostly on the next monitor, so the caller names the one it belongs to */
+    BOOL Step(HWND hWnd, HMONITOR Monitor, SIZE To, MOTION_ACTION Action, SIZE *Offset)
     {
         LONGLONG Elapsed = max(0LL, Now() - Start);
         UINT Length = ShellMotion(Action).Length;
@@ -90,8 +91,10 @@ struct AUTOHIDE_SLIDE
             Stop(hWnd);
             return TRUE;
         }
+        if (Tick != NULL && Tick->Monitor != Monitor)
+            RefreshTickStop(&Tick);
         if (Tick == NULL)
-            Tick = RefreshTickStart(hWnd, TWM_AUTOHIDETICK);
+            Tick = RefreshTickStart(hWnd, Monitor, TWM_AUTOHIDETICK);
         SetTimer(hWnd, TIMER_ID_AUTOHIDE, Tick != NULL ? Length + AUTOHIDE_INTERVAL_ANIMATING : AUTOHIDE_INTERVAL_ANIMATING, NULL);
         return FALSE;
     }
@@ -1200,6 +1203,15 @@ class CSecondaryTrayWindow :
         return max(0, Reach - GetSystemMetrics(IsEdgeHorizontal() ? SM_CYSIZEFRAME : SM_CXSIZEFRAME));
     }
 
+    /* NULL when the display has gone or changed: the update that follows closes this taskbar */
+    HMONITOR GetAssignedMonitor() const
+    {
+        HMONITOR hMonitor = MonitorFromRect(&m_rcMonitor, MONITOR_DEFAULTTONULL);
+        MONITORINFO mi = { sizeof(mi) };
+
+        return GetMonitorInfoW(hMonitor, &mi) && EqualRect(&mi.rcMonitor, &m_rcMonitor) ? hMonitor : NULL;
+    }
+
     /* A taskbar that hides slides past its edge of the display */
     POINT GetHideShift() const
     {
@@ -1293,9 +1305,9 @@ class CSecondaryTrayWindow :
         SIZE Offset = { 0, m_HideOffset }, Hidden = { 0, GetHideLimit() }, Shown = { 0, 0 };
 
         ATLASSERT(m_bAutoHide);
-        if (m_HideState == AUTOHIDE_HIDING && m_HideSlide.Step(m_hWnd, Hidden, MotionTaskbarHide, &Offset))
+        if (m_HideState == AUTOHIDE_HIDING && m_HideSlide.Step(m_hWnd, GetAssignedMonitor(), Hidden, MotionTaskbarHide, &Offset))
             m_HideState = AUTOHIDE_HIDDEN;
-        else if (m_HideState == AUTOHIDE_SHOWING && m_HideSlide.Step(m_hWnd, Shown, MotionTaskbarShow, &Offset))
+        else if (m_HideState == AUTOHIDE_SHOWING && m_HideSlide.Step(m_hWnd, GetAssignedMonitor(), Shown, MotionTaskbarShow, &Offset))
             m_HideState = AUTOHIDE_SHOWN;
         m_HideOffset = Offset.cy;
         if (m_HideState == AUTOHIDE_HIDDEN || m_HideState == AUTOHIDE_SHOWN)
@@ -4612,9 +4624,9 @@ ChangePos:
         SIZE Hidden = { m_Position == ABE_LEFT ? -w : m_Position == ABE_RIGHT ? w : 0,
                         m_Position == ABE_TOP ? -h : m_Position == ABE_BOTTOM ? h : 0 };
 
-        if (m_AutoHideState == AUTOHIDE_HIDING && m_AutoHideSlide.Step(m_hWnd, Hidden, MotionTaskbarHide, &m_AutoHideOffset))
+        if (m_AutoHideState == AUTOHIDE_HIDING && m_AutoHideSlide.Step(m_hWnd, m_Monitor, Hidden, MotionTaskbarHide, &m_AutoHideOffset))
             m_AutoHideState = AUTOHIDE_HIDDEN;
-        else if (m_AutoHideState == AUTOHIDE_SHOWING && m_AutoHideSlide.Step(m_hWnd, Shown, MotionTaskbarShow, &m_AutoHideOffset))
+        else if (m_AutoHideState == AUTOHIDE_SHOWING && m_AutoHideSlide.Step(m_hWnd, m_Monitor, Shown, MotionTaskbarShow, &m_AutoHideOffset))
             m_AutoHideState = AUTOHIDE_SHOWN;
         else if (m_AutoHideState == AUTOHIDE_HIDDEN)
             m_AutoHideOffset = Hidden;

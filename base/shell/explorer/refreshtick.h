@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT Explorer
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Posts a message on every refresh of a window's monitor while something moves
+ * PURPOSE:     Posts a message on every refresh of a monitor while something moves
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -12,6 +12,7 @@
 struct REFRESH_TICK
 {
     HWND Window;
+    HMONITOR Monitor;
     UINT Message;
     WCHAR Device[CCHDEVICENAME];
     volatile LONG References;
@@ -42,7 +43,13 @@ RefreshTickThread(LPVOID Parameter)
     }
     while (!Tick->Stopped)
     {
-        if (Wait.hAdapter == 0 || D3DKMTWaitForVerticalBlankEvent(&Wait) < 0)
+        /* A wait that ran out is no error code, but the display gave no refresh either */
+        if (Wait.hAdapter != 0 && D3DKMTWaitForVerticalBlankEvent(&Wait) != 0)
+        {
+            D3DKMTCloseAdapter(&Close);
+            Wait.hAdapter = Close.hAdapter = 0;
+        }
+        if (Wait.hAdapter == 0)
             Sleep(USER_TIMER_MINIMUM);
         /* A window that is behind gets one message, not one for each refresh it missed */
         if (!Tick->Stopped && !InterlockedExchange(&Tick->Posted, TRUE) &&
@@ -55,22 +62,24 @@ RefreshTickThread(LPVOID Parameter)
     return 0;
 }
 
+/* NULL when the monitor has gone */
 static inline REFRESH_TICK *
-RefreshTickStart(HWND Window, UINT Message)
+RefreshTickStart(HWND Window, HMONITOR Monitor, UINT Message)
 {
-    MONITORINFOEXW Monitor;
+    MONITORINFOEXW Info;
     REFRESH_TICK *Tick;
 
-    Monitor.cbSize = sizeof(Monitor);
-    if (!GetMonitorInfoW(MonitorFromWindow(Window, MONITOR_DEFAULTTONEAREST), (LPMONITORINFO)&Monitor))
+    Info.cbSize = sizeof(Info);
+    if (!GetMonitorInfoW(Monitor, (LPMONITORINFO)&Info))
         return NULL;
     Tick = (REFRESH_TICK *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Tick));
     if (Tick == NULL)
         return NULL;
     Tick->Window = Window;
+    Tick->Monitor = Monitor;
     Tick->Message = Message;
     Tick->References = 2;
-    lstrcpynW(Tick->Device, Monitor.szDevice, _countof(Tick->Device));
+    lstrcpynW(Tick->Device, Info.szDevice, _countof(Tick->Device));
     if (!QueueUserWorkItem(RefreshTickThread, Tick, WT_EXECUTELONGFUNCTION))
     {
         HeapFree(GetProcessHeap(), 0, Tick);

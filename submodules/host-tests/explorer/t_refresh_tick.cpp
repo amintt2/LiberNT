@@ -23,8 +23,7 @@ extern "C" {
 HANDLE WINAPI GetProcessHeap(void) { return (HANDLE)1; }
 LPVOID WINAPI HeapAlloc(HANDLE, DWORD, SIZE_T Size) { HOST_CHECK(Size == sizeof(Memory)); memset(Memory, 0, Size); return Memory; }
 BOOL WINAPI HeapFree(HANDLE, DWORD, LPVOID) { ++Freed; return TRUE; }
-HMONITOR WINAPI MonitorFromWindow(HWND, DWORD) { return (HMONITOR)2; }
-BOOL WINAPI GetMonitorInfoW(HMONITOR, LPMONITORINFO Info) { ((MONITORINFOEXW *)Info)->szDevice[0] = 'S'; ((MONITORINFOEXW *)Info)->szDevice[1] = 0; return TRUE; }
+BOOL WINAPI GetMonitorInfoW(HMONITOR Monitor, LPMONITORINFO Info) { if (Monitor != (HMONITOR)2) return FALSE; ((MONITORINFOEXW *)Info)->szDevice[0] = 'S'; ((MONITORINFOEXW *)Info)->szDevice[1] = 0; return TRUE; }
 LPWSTR WINAPI lstrcpynW(LPWSTR To, LPCWSTR From, int Count) { for (int i = 0; i < Count && (To[i] = From[i]) != 0; ++i); return To; }
 
 BOOL WINAPI QueueUserWorkItem(LPTHREAD_START_ROUTINE Function, PVOID Parameter, ULONG)
@@ -83,7 +82,7 @@ static void Slide(BOOL VBlank, ULONG Every, ULONG Stop)
     HasVBlank = VBlank;
     Busy = Every;
     StopAfter = Stop;
-    Current = RefreshTickStart((HWND)5, WM_APP);
+    Current = RefreshTickStart((HWND)5, (HMONITOR)2, WM_APP);
     HOST_CHECK(Current != NULL && Freed == 0);
     Work(WorkParameter);
     HOST_CHECK(Opened == 0);
@@ -91,6 +90,7 @@ static void Slide(BOOL VBlank, ULONG Every, ULONG Stop)
 
 int main(void)
 {
+    HOST_CHECK(RefreshTickStart((HWND)5, (HMONITOR)3, WM_APP) == NULL);
     Slide(TRUE, 1, 36);
     HOST_CHECK_MSG(Refreshes == 36 && Messages == 36 && Sleeps == 0, "%lu messages in %lu refreshes", (unsigned long)Messages, (unsigned long)Refreshes);
     HOST_CHECK(Freed == 1 && Current == NULL);
