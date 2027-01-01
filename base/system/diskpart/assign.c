@@ -19,7 +19,8 @@ assign_main(
     PWSTR pszSuffix = NULL;
     WCHAR DriveLetter = UNICODE_NULL;
     INT i, nExclusive = 0;
-    BOOL bResult;
+    BOOL bResult, bRemoved = FALSE;
+    NTSTATUS Status;
 
     DPRINT1("assign_main()\n");
 
@@ -29,20 +30,7 @@ assign_main(
     if (CurrentVolume == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_VOLUME);
-        return EXIT_SUCCESS;
-    }
-
-    for (i = 1; i < argc; i++)
-    {
-        if (_wcsicmp(argv[i], L"noerr") == 0)
-        {
-            /* noerr */
-            DPRINT("NoErr\n", pszSuffix);
-            ConPuts(StdOut, L"The NOERR option is not supported yet!\n");
-#if 0
-            bNoErr = TRUE;
-#endif
-        }
+        return FOCUS_FAILURE;
     }
 
     for (i = 1; i < argc; i++)
@@ -56,8 +44,7 @@ assign_main(
             }
             else
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS; 
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
         }
         else if (HasPrefix(argv[i], L"mount=", &pszSuffix))
@@ -68,25 +55,22 @@ assign_main(
         }
         else if (_wcsicmp(argv[i], L"noerr") == 0)
         {
-            /* noerr - Already handled above */
+            /* noerr - See InterpretCmd() */
         }
         else
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
     if (CurrentVolume->IsBoot || CurrentVolume->IsSystem)
     {
-        ConResPuts(StdOut, IDS_ASSIGN_SYSTEM_VOLUME);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_ASSIGN_SYSTEM_VOLUME);
     }
 
     if (nExclusive > 1)
     {
-        ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_ERROR_INVALID_ARGS);
     }
 
     DPRINT1("VolumeName: %S\n", CurrentVolume->VolumeName);
@@ -99,8 +83,7 @@ assign_main(
 
         if ((DriveLetter < L'C') || (DriveLetter > L'Z'))
         {
-            ConResPuts(StdOut, IDS_ASSIGN_INVALID_LETTER);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ASSIGN_INVALID_LETTER);
         }
 
         if (DriveLetter == CurrentVolume->DriveLetter)
@@ -112,16 +95,24 @@ assign_main(
 
     if (CurrentVolume->DriveLetter != UNICODE_NULL)
     {
-        /* Remove the current drive letter */
+        /* Remove the current drive letter, but only if it is still this volume's */
+        Status = VerifyDriveLetter(CurrentVolume, CurrentVolume->DriveLetter);
+        if (!NT_SUCCESS(Status))
+            return FailVolumeChange(Status, IDS_ASSIGN_FAIL);
+
         bResult = DeleteDriveLetter(CurrentVolume->DriveLetter);
         if (bResult == FALSE)
         {
-            ConResPuts(StdOut, IDS_ASSIGN_FAIL);
-            return EXIT_SUCCESS;
+            return FailVolumeChange(STATUS_UNSUCCESSFUL, IDS_ASSIGN_FAIL);
         }
 
         CurrentVolume->DriveLetter = UNICODE_NULL;
+        bRemoved = TRUE;
     }
+
+    Status = VerifyVolume(CurrentVolume);
+    if (!NT_SUCCESS(Status))
+        return FailVolumeChange(bRemoved ? STATUS_UNSUCCESSFUL : Status, IDS_ASSIGN_FAIL);
 
     if (DriveLetter != UNICODE_NULL)
     {
@@ -130,8 +121,7 @@ assign_main(
                                     DriveLetter);
         if (bResult == FALSE)
         {
-            ConResPuts(StdOut, IDS_ASSIGN_FAIL);
-            return EXIT_SUCCESS;
+            return FailVolumeChange(STATUS_UNSUCCESSFUL, IDS_ASSIGN_FAIL);
         }
 
         CurrentVolume->DriveLetter = DriveLetter;
@@ -142,14 +132,12 @@ assign_main(
                                         &CurrentVolume->DriveLetter);
         if (bResult == FALSE)
         {
-            ConResPuts(StdOut, IDS_ASSIGN_FAIL);
-            return EXIT_SUCCESS;
+            return FailVolumeChange(STATUS_UNSUCCESSFUL, IDS_ASSIGN_FAIL);
         }
 
         if (CurrentVolume->DriveLetter == UNICODE_NULL)
         {
-            ConResPuts(StdOut, IDS_ASSIGN_NO_MORE_LETTER);
-            return EXIT_SUCCESS;
+            return FailVolumeChange(STATUS_UNSUCCESSFUL, IDS_ASSIGN_NO_MORE_LETTER);
         }
     }
 

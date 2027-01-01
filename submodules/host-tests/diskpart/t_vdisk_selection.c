@@ -101,13 +101,16 @@ static void Said(UINT Id)
     SaidDeselected |= Id == IDS_VDISK_DESELECTED;
 }
 
+/* The file is missing, can't be opened or can't be created */
+static BOOL NoFile, NoOpen, NoCreate;
+
 INT __cdecl ConResPuts(PCON_STREAM Stream, UINT Id) { Said(Id); return 0; }
 INT __cdecl ConResPrintf(PCON_STREAM Stream, UINT Id, ...) { Said(Id); return 0; }
 
 VOID WINAPI Sleep(DWORD Milliseconds) { Sleeps++; }
 HMODULE WINAPI GetModuleHandleW(PCWSTR Name) { return NULL; }
 INT WINAPI LoadStringW(HINSTANCE Instance, UINT Id, PWSTR Buffer, INT Count) { return 0; }
-DWORD WINAPI GetFileAttributesW(PCWSTR Path) { return FILE_ATTRIBUTE_NORMAL; }
+DWORD WINAPI GetFileAttributesW(PCWSTR Path) { return NoFile ? INVALID_FILE_ATTRIBUTES : FILE_ATTRIBUTE_NORMAL; }
 
 BOOL WINAPI
 CloseHandle(HANDLE Handle)
@@ -121,6 +124,8 @@ DWORD WINAPI
 OpenVirtualDisk(PVIRTUAL_STORAGE_TYPE Type, PCWSTR Path, VIRTUAL_DISK_ACCESS_MASK Mask, OPEN_VIRTUAL_DISK_FLAG Flags,
                 POPEN_VIRTUAL_DISK_PARAMETERS Parameters, PHANDLE Handle)
 {
+    if (NoOpen)
+        return ERROR_FILE_CORRUPT;
     StringCchCopyW(OpenedPath, ARRAYSIZE(OpenedPath), Path);
     *Handle = VDISK;
     OpenHandles++;
@@ -132,6 +137,8 @@ CreateVirtualDisk(PVIRTUAL_STORAGE_TYPE Type, PCWSTR Path, VIRTUAL_DISK_ACCESS_M
                   CREATE_VIRTUAL_DISK_FLAG Flags, ULONG ProviderFlags, PCREATE_VIRTUAL_DISK_PARAMETERS Parameters,
                   LPOVERLAPPED Overlapped, PHANDLE Handle)
 {
+    if (NoCreate)
+        return ERROR_DISK_FULL;
     *Handle = VDISK;
     OpenHandles++;
     return ERROR_SUCCESS;
@@ -197,7 +204,7 @@ static void Reset(void)
     LaterPath[0] = OpenedPath[0] = UNICODE_NULL;
     AttachError = DetachError = InfoError = ERROR_SUCCESS;
     Scans = Sleeps = PathQueries = ScansBeforeArrival = 0;
-    Attached = FALSE;
+    Attached = NoFile = NoOpen = NoCreate = FALSE;
     AddEntries();
     CurrentDisk = CONTAINING_RECORD(DiskListHead.Flink, DISKENTRY, ListEntry);
     CurrentPartition = &OldPartition;
@@ -309,10 +316,49 @@ static void TestCreate(void)
     HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == 2);
 }
 
+/* C:\\new.vhd was selected first. When the next file can't be used, an attach must not take the first one. */
+static void TestForgotten(void)
+{
+    ULONG Case;
+
+    for (Case = 0; Case < 7; Case++)
+    {
+        EXIT_CODE Result = FOCUS_FAILURE;
+        PCWSTR NoErr = Case & 1 ? L"noerr" : L"wrong";
+
+        Reset();
+        OpenedPath[0] = UNICODE_NULL;
+        switch (Case / 2)
+        {
+            case 0: NoFile = TRUE; Result = Run(SelectVdisk, L"file=C:\\gone.vhd", NULL); break;
+            case 1: NoCreate = TRUE; Result = Run(CreateVdisk, L"file=C:\\full.vhd", NoErr); break;
+            case 2: Result = Run(SelectVdisk, L"flie=C:\\other.vhd", NULL); break;
+            case 3: ForgetVdisk(); break;
+        }
+        HOST_CHECK_MSG(Result != EXIT_SUCCESS || (Case / 2 == 1 && (Case & 1)), "case %u reported success", Case);
+        NoFile = NoOpen = NoCreate = FALSE;
+        HOST_CHECK_MSG(Run(AttachVdisk, NULL, NULL) != EXIT_SUCCESS && !Attached && !OpenedPath[0] && !SaidAttached,
+                       "case %u attached the file that was selected before", Case);
+        HOST_CHECK_MSG(NothingSelected() && !OpenHandles, "case %u: something is selected", Case);
+    }
+
+    Reset();
+    NoFile = TRUE;
+    {
+        PWSTR Words[] = { L"select", L"vdisk", L"file=C:\\gone.vhd", L"noerr" };
+
+        HOST_CHECK(SelectVdisk(ARRAYSIZE(Words), Words) == EXIT_SUCCESS);
+    }
+    NoFile = FALSE;
+    OpenedPath[0] = UNICODE_NULL;
+    HOST_CHECK(Run(AttachVdisk, L"noerr", NULL) == EXIT_SUCCESS && !Attached && !OpenedPath[0] && NothingSelected());
+}
+
 int main(void)
 {
     TestAttach();
     TestDetach();
     TestCreate();
+    TestForgotten();
     return HOST_CHECK_DONE();
 }

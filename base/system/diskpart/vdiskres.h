@@ -37,3 +37,7 @@
 #define IDS_VDISK_DISK_UNKNOWN          5327
 #define IDS_VDISK_DESELECTED            5328
 #define IDS_FOCUS_UNCERTAIN             5329
+#define IDS_CHANGE_PARTIAL              5330
+#define IDS_TARGET_CHANGED              5331
+#define IDS_VOLUME_PARTIAL              5332
+#define IDS_UNKNOWN_COMMAND             5333

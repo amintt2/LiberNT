@@ -39,4 +39,8 @@ BEGIN
     IDS_VDISK_DISK_UNKNOWN      "The attached disk could not be identified with certainty.\n"
     IDS_VDISK_DESELECTED        "No disk is selected.\n"
     IDS_FOCUS_UNCERTAIN         "\nThe selected disk, partition and volume do not match. Nothing was changed\nand nothing is selected now. Select the target again.\n\n"
+    IDS_CHANGE_PARTIAL          "\nThe disk could not be written completely. Its partition table may be partly\nchanged. Nothing is selected now. Check the disk before you use it.\n\n"
+    IDS_TARGET_CHANGED          "\nThe selected disk or volume is no longer the one that was selected, or this\ncannot be confirmed. Nothing was written and nothing is selected now.\nRun RESCAN, then select the target again.\n\n"
+    IDS_VOLUME_PARTIAL          "\nThe change could not be completed. The volume, its file system or its drive\nletter may be partly changed. Nothing is selected now. Check the volume\nbefore you use it.\n\n"
+    IDS_UNKNOWN_COMMAND         "\nThis command is not known. Nothing was changed and nothing is selected now.\n\n"
 END

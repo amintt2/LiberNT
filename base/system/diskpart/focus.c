@@ -40,7 +40,7 @@ GetOnlyVolume(
 {
     PVOLENTRY VolumeEntry = GetVolumeFromPartition(PartEntry);
 
-    return (VolumeEntry && VolumeEntry->pExtents->NumberOfDiskExtents == 1) ? VolumeEntry : NULL;
+    return (VolumeEntry && VolumeEntry->pExtents && VolumeEntry->pExtents->NumberOfDiskExtents == 1) ? VolumeEntry : NULL;
 }
 
 

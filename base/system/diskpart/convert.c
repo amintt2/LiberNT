@@ -13,40 +13,18 @@
 
 NTSTATUS
 CreateDisk(
-    _In_ ULONG DiskNumber,
+    _In_ PDISKENTRY DiskEntry,
     _In_ PCREATE_DISK DiskInfo)
 {
-    WCHAR DstPath[MAX_PATH];
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    UNICODE_STRING Name;
-    HANDLE FileHandle = NULL;
+    HANDLE FileHandle;
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
 
-    DPRINT("CreateDisk(%lu %p)\n", DiskNumber, DiskInfo);
+    DPRINT("CreateDisk(%lu %p)\n", DiskEntry->DiskNumber, DiskInfo);
 
-    StringCchPrintfW(DstPath, ARRAYSIZE(DstPath),
-                     L"\\Device\\Harddisk%lu\\Partition0",
-                     CurrentDisk->DiskNumber);
-    RtlInitUnicodeString(&Name, DstPath);
-
-    InitializeObjectAttributes(&ObjectAttributes,
-                               &Name,
-                               OBJ_CASE_INSENSITIVE,
-                               NULL,
-                               NULL);
-
-    Status = NtOpenFile(&FileHandle,
-                        GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
-                        &ObjectAttributes,
-                        &Iosb,
-                        0,
-                        FILE_SYNCHRONOUS_IO_NONALERT);
+    Status = OpenVerifiedDisk(DiskEntry, GENERIC_READ | GENERIC_WRITE, 0, &FileHandle);
     if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("NtOpenFile() failed (Status %lx)\n", Status);
-        goto done;
-    }
+        return Status;
 
     Status = NtDeviceIoControlFile(FileHandle,
                                    NULL,
@@ -65,20 +43,24 @@ CreateDisk(
     }
 
     /* Free the layout buffer */
-    if (CurrentDisk->LayoutBuffer)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, CurrentDisk->LayoutBuffer);
+    if (DiskEntry->LayoutBuffer)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, DiskEntry->LayoutBuffer);
 
-    CurrentDisk->LayoutBuffer = NULL;
-    CurrentDisk->ExtendedPartition = NULL;
-    CurrentDisk->Dirty = FALSE;
-    CurrentDisk->NewDisk = TRUE;
-    CurrentDisk->PartitionStyle = DiskInfo->PartitionStyle;
+    DiskEntry->LayoutBuffer = NULL;
+    DiskEntry->ExtendedPartition = NULL;
+    DiskEntry->Dirty = FALSE;
+    DiskEntry->NewDisk = TRUE;
+    DiskEntry->PartitionStyle = DiskInfo->PartitionStyle;
 
-    ReadLayoutBuffer(FileHandle, CurrentDisk);
+    /* The new table has to be there, and it is what the next change is checked against */
+    ReadLayoutBuffer(FileHandle, DiskEntry);
+    if (!NT_SUCCESS(IdentifyDisk(FileHandle, DiskEntry)) ||
+        !DiskEntry->Identity.Layout ||
+        DiskEntry->Identity.Layout->PartitionStyle != DiskInfo->PartitionStyle)
+        Status = STATUS_UNSUCCESSFUL;
 
 done:
-    if (FileHandle)
-        NtClose(FileHandle);
+    NtClose(FileHandle);
 
     return Status;
 }
@@ -100,7 +82,7 @@ ConvertGPT(
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_GPT)
@@ -111,8 +93,7 @@ ConvertGPT(
 
     if (GetPrimaryPartitionCount(CurrentDisk) != 0)
     {
-        ConResPuts(StdOut, IDS_CONVERT_GPT_NOT_EMPTY);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_CONVERT_GPT_NOT_EMPTY);
     }
 
 #if 0
@@ -129,12 +110,9 @@ ConvertGPT(
     DiskInfo.Gpt.MaxPartitionCount = 128;
 
     FocusDisk(CurrentDisk);
-    Status = CreateDisk(CurrentDisk->DiskNumber, &DiskInfo);
+    Status = CreateDisk(CurrentDisk, &DiskInfo);
     if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("CreateDisk() failed!\n");
-        return EXIT_SUCCESS;
-    }
+        return FailChange(Status, 0);
 
     CurrentDisk->StartSector.QuadPart = AlignDown(CurrentDisk->LayoutBuffer->Gpt.StartingUsableOffset.QuadPart / CurrentDisk->BytesPerSector,
                                                   CurrentDisk->SectorAlignment) + (ULONGLONG)CurrentDisk->SectorAlignment;
@@ -165,7 +143,7 @@ ConvertMBR(
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if ((CurrentDisk->PartitionStyle == PARTITION_STYLE_MBR) ||
@@ -177,20 +155,16 @@ ConvertMBR(
 
     if (GetPrimaryPartitionCount(CurrentDisk) != 0)
     {
-        ConResPuts(StdOut, IDS_CONVERT_MBR_NOT_EMPTY);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_CONVERT_MBR_NOT_EMPTY);
     }
 
     DiskInfo.PartitionStyle = PARTITION_STYLE_MBR;
     CreateSignature(&DiskInfo.Mbr.Signature);
 
     FocusDisk(CurrentDisk);
-    Status = CreateDisk(CurrentDisk->DiskNumber, &DiskInfo);
+    Status = CreateDisk(CurrentDisk, &DiskInfo);
     if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("CreateDisk() failed!\n");
-        return EXIT_SUCCESS;
-    }
+        return FailChange(Status, 0);
 
     CurrentDisk->StartSector.QuadPart = (ULONGLONG)CurrentDisk->SectorAlignment;
     CurrentDisk->EndSector.QuadPart = min(CurrentDisk->SectorCount.QuadPart, 0x100000000) - 1;

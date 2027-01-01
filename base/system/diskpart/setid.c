@@ -29,23 +29,13 @@ setid_main(
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentPartition == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_PARTITION);
-        return EXIT_SUCCESS;
-    }
-
-    for (i = 1; i < argc; i++)
-    {
-        if (_wcsicmp(argv[i], L"noerr") == 0)
-        {
-            /* noerr */
-            DPRINT("NOERR\n");
-            ConPuts(StdOut, L"The NOERR option is not supported yet!\n");
-        }
+        return FOCUS_FAILURE;
     }
 
     for (i = 1; i < argc; i++)
@@ -58,7 +48,7 @@ setid_main(
         }
         else if (_wcsicmp(argv[i], L"noerr") == 0)
         {
-            /* noerr - Already handled above */
+            /* noerr - See InterpretCmd() */
         }
         else if (_wcsicmp(argv[i], L"override") == 0)
         {
@@ -68,26 +58,27 @@ setid_main(
         }
         else
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
+    if (pszId == NULL)
+        return RefuseChange(IDS_ERROR_INVALID_ARGS);
+
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_GPT)
     {
-        if (!StringToGUID(&CurrentPartition->Gpt.PartitionType, pszId))
-        {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
-        }
+        GUID TypeId;
 
+        if (!StringToGUID(&TypeId, pszId))
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
+
+        CurrentPartition->Gpt.PartitionType = TypeId;
         CurrentDisk->Dirty = TRUE;
         UpdateGptDiskLayout(CurrentDisk, FALSE);
         Status = WriteGptPartitions(CurrentDisk);
         if (!NT_SUCCESS(Status))
         {
-            ConResPuts(StdOut, IDS_SETID_FAIL);
-            return EXIT_SUCCESS;
+            return FailChange(Status, IDS_SETID_FAIL);
         }
     }
     else if (CurrentDisk->PartitionStyle == PARTITION_STYLE_MBR)
@@ -97,27 +88,24 @@ setid_main(
         length = wcslen(pszId);
         if (length == 0)
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
 
         if (length > 2)
         {
-            ConResPuts(StdErr, IDS_SETID_INVALID_FORMAT);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_SETID_INVALID_FORMAT);
         }
 
-        PartitionType = (UCHAR)wcstoul(pszSuffix, NULL, 16);
-        if ((PartitionType == 0) && (errno == ERANGE))
+        PartitionType = (UCHAR)wcstoul(pszId, NULL, 16);
+        if (!IsHexString(pszId))
         {
-            ConResPuts(StdErr, IDS_SETID_INVALID_FORMAT);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_SETID_INVALID_FORMAT);
         }
 
-        if (PartitionType == 0x42)
+        /* A partition of type 0 is no longer in the table */
+        if (PartitionType == PARTITION_ENTRY_UNUSED || PartitionType == 0x42)
         {
-            ConResPuts(StdErr, IDS_SETID_INVALID_TYPE);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_SETID_INVALID_TYPE);
         }
 
         CurrentPartition->Mbr.PartitionType = PartitionType;
@@ -126,8 +114,7 @@ setid_main(
         Status = WriteMbrPartitions(CurrentDisk);
         if (!NT_SUCCESS(Status))
         {
-            ConResPuts(StdOut, IDS_SETID_FAIL);
-            return EXIT_SUCCESS;
+            return FailChange(Status, IDS_SETID_FAIL);
         }
     }
 

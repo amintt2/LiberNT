@@ -34,7 +34,7 @@ DeleteDisk(
 
 
 static
-VOID
+EXIT_CODE
 DeleteMbrPartition(
     _In_ BOOL bOverride)
 {
@@ -57,8 +57,7 @@ DeleteMbrPartition(
 
     if ((bOverride == FALSE) && (IsKnownPartition(CurrentPartition) == FALSE))
     {
-        ConResPuts(StdOut, IDS_DELETE_PARTITION_FAIL);
-        return;
+        return RefuseChange(IDS_DELETE_PARTITION_FAIL);
     }
 
     /* Check which type of partition (primary/logical or extended) is being deleted */
@@ -71,7 +70,8 @@ DeleteMbrPartition(
             LogicalPartEntry = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
 
             /* Dismount the logical partition */
-            DismountVolume(LogicalPartEntry);
+            if (DismountVolume(LogicalPartEntry) == STATUS_TARGET_CHANGED)
+                return FailChange(STATUS_TARGET_CHANGED, IDS_DELETE_PARTITION_FAIL);
 
             /* Delete it */
             RtlFreeHeap(RtlGetProcessHeap(), 0, LogicalPartEntry);
@@ -82,7 +82,8 @@ DeleteMbrPartition(
     else
     {
         /* A primary partition is being deleted: dismount it */
-        DismountVolume(CurrentPartition);
+        if (DismountVolume(CurrentPartition) == STATUS_TARGET_CHANGED)
+            return FailChange(STATUS_TARGET_CHANGED, IDS_DELETE_PARTITION_FAIL);
     }
 
     /* Adjust the unpartitioned disk space entries */
@@ -147,18 +148,17 @@ DeleteMbrPartition(
     UpdateMbrDiskLayout(CurrentDisk);
     Status = WriteMbrPartitions(CurrentDisk);
     if (!NT_SUCCESS(Status))
-    {
-        ConResPuts(StdOut, IDS_DELETE_PARTITION_FAIL);
-        return;
-    }
+        return FailChange(Status, IDS_DELETE_PARTITION_FAIL);
 
     RefreshVolumeList();
     ConResPuts(StdOut, IDS_DELETE_PARTITION_SUCCESS);
+
+    return EXIT_SUCCESS;
 }
 
 
 static
-VOID
+EXIT_CODE
 DeleteGptPartition(
     _In_ BOOL bOverride)
 {
@@ -179,8 +179,7 @@ DeleteGptPartition(
         ((memcmp(&CurrentPartition->Gpt.PartitionType, &PARTITION_SYSTEM_GUID, sizeof(GUID)) == 0) ||
          (memcmp(&CurrentPartition->Gpt.PartitionType, &PARTITION_MSFT_RESERVED_GUID, sizeof(GUID)) == 0)))
     {
-        ConResPuts(StdOut, IDS_DELETE_PARTITION_FAIL);
-        return;
+        return RefuseChange(IDS_DELETE_PARTITION_FAIL);
     }
 
 #ifdef DUMP_PARTITION_LIST
@@ -188,7 +187,8 @@ DeleteGptPartition(
 #endif
 
     /* Dismount the partition */
-    DismountVolume(CurrentPartition);
+    if (DismountVolume(CurrentPartition) == STATUS_TARGET_CHANGED)
+        return FailChange(STATUS_TARGET_CHANGED, IDS_DELETE_PARTITION_FAIL);
 
     /* Adjust the unpartitioned disk space entries */
 
@@ -263,13 +263,12 @@ DeleteGptPartition(
 #endif
     Status = WriteGptPartitions(CurrentDisk);
     if (!NT_SUCCESS(Status))
-    {
-        ConResPuts(StdOut, IDS_DELETE_PARTITION_FAIL);
-        return;
-    }
+        return FailChange(Status, IDS_DELETE_PARTITION_FAIL);
 
     RefreshVolumeList();
     ConResPuts(StdOut, IDS_DELETE_PARTITION_SUCCESS);
+
+    return EXIT_SUCCESS;
 }
 
 
@@ -289,33 +288,20 @@ DeletePartition(
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentPartition == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_PARTITION);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     for (i = 2; i < argc; i++)
     {
         if (_wcsicmp(argv[i], L"noerr") == 0)
         {
-            /* noerr */
-            DPRINT("NOERR\n");
-            ConPuts(StdOut, L"The NOERR option is not supported yet!\n");
-#if 0
-            bNoErr = TRUE;
-#endif
-        }
-    }
-
-    for (i = 2; i < argc; i++)
-    {
-        if (_wcsicmp(argv[i], L"noerr") == 0)
-        {
-            /* noerr - Already handled above */
+            /* noerr - Handled by the interpreter */
         }
         else if (_wcsicmp(argv[i], L"override") == 0)
         {
@@ -325,24 +311,22 @@ DeletePartition(
         }
         else
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
     if (CurrentPartition->IsBoot || CurrentPartition->IsSystem)
     {
-        ConResPuts(StdOut, IDS_DELETE_PARTITION_SYSTEM);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_DELETE_PARTITION_SYSTEM);
     }
 
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_MBR)
     {
-        DeleteMbrPartition(bOverride);
+        return DeleteMbrPartition(bOverride);
     }
     else if (CurrentDisk->PartitionStyle == PARTITION_STYLE_GPT)
     {
-        DeleteGptPartition(bOverride);
+        return DeleteGptPartition(bOverride);
     }
 
     return EXIT_SUCCESS;

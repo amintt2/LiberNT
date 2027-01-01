@@ -7,6 +7,7 @@
  */
 
 #include "diskpart.h"
+#include "vdiskres.h"
 
 #include <fslib/volresize.h>
 
@@ -84,7 +85,7 @@ shrink_main(
     if (CurrentVolume == NULL)
     {
         ConResPuts(StdOut, IDS_SHRINK_NO_VOLUME);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     for (i = 1; i < argc; i++)
@@ -93,8 +94,7 @@ shrink_main(
         {
             if (!IsDecString(pszSuffix))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
             ullDesired = _wcstoui64(pszSuffix, NULL, 10);
             bDesired = TRUE;
@@ -103,8 +103,7 @@ shrink_main(
         {
             if (!IsDecString(pszSuffix))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
             ullMinimum = _wcstoui64(pszSuffix, NULL, 10);
             bMinimum = TRUE;
@@ -116,22 +115,27 @@ shrink_main(
         else if (_wcsicmp(argv[i], L"nowait") != 0 &&
                  _wcsicmp(argv[i], L"noerr") != 0)
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
+
+    /* Without a place on a disk, nothing tells this volume from another one */
+    if (CurrentVolume->pExtents == NULL || CurrentVolume->pExtents->NumberOfDiskExtents == 0)
+        return RefuseChange(IDS_TARGET_CHANGED);
+
+    Status = VerifyVolume(CurrentVolume);
+    if (!NT_SUCCESS(Status))
+        return FailVolumeChange(Status, 0);
 
     RtlInitUnicodeString(&VolumePath, CurrentVolume->DeviceName);
     Status = VolResizeQuery(&VolumePath, &Info);
     if (Status == STATUS_NOT_SUPPORTED)
     {
-        ConResPuts(StdOut, IDS_SHRINK_FS_NOT_SUPPORTED);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_SHRINK_FS_NOT_SUPPORTED);
     }
     if (!NT_SUCCESS(Status))
     {
-        ConResPuts(StdOut, IDS_RESIZE_INVALID_PARAMETER);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_RESIZE_INVALID_PARAMETER);
     }
 
     if (bQueryMax)
@@ -143,8 +147,7 @@ shrink_main(
     if ((bDesired && ullDesired > Info.PartitionBytes / SIZE_1MB) ||
         (bMinimum && ullMinimum > Info.PartitionBytes / SIZE_1MB))
     {
-        ConResPuts(StdOut, IDS_RESIZE_INVALID_PARAMETER);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_RESIZE_INVALID_PARAMETER);
     }
 
     if (bDesired)
@@ -156,8 +159,7 @@ shrink_main(
 
     if ((bDesired || bMinimum) && ullReclaim == 0)
     {
-        ConResPuts(StdOut, IDS_SHRINK_TOO_SMALL);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_SHRINK_TOO_SMALL);
     }
 
     if (ullReclaim > Info.MaxReclaimableBytes)
@@ -168,24 +170,25 @@ shrink_main(
         }
         else
         {
-            ConResPuts(StdOut, IDS_SHRINK_TOO_BIG);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_SHRINK_TOO_BIG);
         }
     }
 
     if (ullReclaim == 0)
     {
-        ConResPuts(StdOut, IDS_SHRINK_TOO_SMALL);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_SHRINK_TOO_SMALL);
     }
 
     ullReclaim -= ullReclaim % Info.BytesPerSector;
+    Status = VerifyVolume(CurrentVolume);
+    if (!NT_SUCCESS(Status))
+        return FailVolumeChange(Status, 0);
+
     Status = VolResizeShrink(&VolumePath, ullReclaim, NULL, NULL);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("VolResizeShrink failed 0x%08lx\n", Status);
-        ConResPuts(StdOut, IDS_SHRINK_TOO_BIG);
-        return EXIT_SUCCESS;
+        return FailVolumeChange(STATUS_UNSUCCESSFUL, IDS_SHRINK_TOO_BIG);
     }
 
     PrintResizeSize(IDS_SHRINK_SUCCESS, ullReclaim);

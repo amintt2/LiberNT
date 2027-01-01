@@ -74,7 +74,7 @@ SelectDisk(
     {
         FocusDisk(NULL);
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (argc == 2)
@@ -90,9 +90,11 @@ SelectDisk(
     {
         FocusDisk(GetSystemDisk());
         if (CurrentDisk == NULL)
+        {
             ConResPuts(StdErr, IDS_SELECT_DISK_INVALID);
-        else
-            ConResPrintf(StdOut, IDS_SELECT_DISK, CurrentDisk->DiskNumber);
+            return FOCUS_FAILURE;
+        }
+        ConResPrintf(StdOut, IDS_SELECT_DISK, CurrentDisk->DiskNumber);
         return EXIT_SUCCESS;
     }
     else if (!_wcsicmp(argv[2], L"next"))
@@ -101,7 +103,7 @@ SelectDisk(
         {
             FocusDisk(NULL);
             ConResPuts(StdErr, IDS_SELECT_DISK_ENUM_NO_START);
-            return EXIT_SUCCESS;
+            return FOCUS_FAILURE;
         }
 
         Entry = CurrentDisk->ListEntry.Flink;
@@ -109,7 +111,7 @@ SelectDisk(
         {
             FocusDisk(NULL);
             ConResPuts(StdErr, IDS_SELECT_DISK_ENUM_FINISHED);
-            return EXIT_SUCCESS;
+            return FOCUS_FAILURE;
         }
 
         FocusDisk(CONTAINING_RECORD(Entry, DISKENTRY, ListEntry));
@@ -122,7 +124,7 @@ SelectDisk(
     if (!ParseNumber(argv[2], &ulValue))
     {
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     for (Entry = DiskListHead.Flink; Entry != &DiskListHead; Entry = Entry->Flink)
@@ -137,7 +139,7 @@ SelectDisk(
     }
 
     ConResPuts(StdErr, IDS_SELECT_DISK_INVALID);
-    return EXIT_SUCCESS;
+    return FOCUS_FAILURE;
 }
 
 
@@ -196,13 +198,13 @@ SelectPartition(
     if (argc > 3)
     {
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_PARTITION_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (argc == 2)
@@ -217,7 +219,7 @@ SelectPartition(
     if (!ParseNumber(argv[2], &ulValue))
     {
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_MBR)
@@ -285,7 +287,7 @@ SelectPartition(
     }
 
     ConResPuts(StdErr, IDS_SELECT_PARTITION_INVALID);
-    return EXIT_SUCCESS;
+    return FOCUS_FAILURE;
 }
 
 
@@ -305,7 +307,7 @@ SelectVolume(
     if (argc > 3)
     {
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (argc == 2)
@@ -334,13 +336,13 @@ SelectVolume(
         }
 
         ConResPuts(StdErr, IDS_SELECT_VOLUME_INVALID);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (!ParseNumber(argv[2], &ulValue))
     {
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     Entry = VolumeListHead.Flink;
@@ -359,5 +361,5 @@ SelectVolume(
     }
 
     ConResPuts(StdErr, IDS_SELECT_VOLUME_INVALID);
-    return EXIT_SUCCESS;
+    return FOCUS_FAILURE;
 }

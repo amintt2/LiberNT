@@ -24,8 +24,8 @@
 #define DISKS 4
 #define PARTS 8
 #define VOLUMES 16
-#define DISK_HANDLE 0x100
-#define VOLUME_HANDLE 0x200
+#define HANDLES 16
+#define FIRST_HANDLE 0x100
 #define OTHER_HANDLE 0x300
 #define NONE (-1)
 
@@ -38,28 +38,59 @@ VOID HostUseProcessorBlock(PVOID Block);
 typedef struct _FAKE_DISK
 {
     PARTITION_STYLE Style;
+    ULONG Device;       /* The number in the name of its device object, which is never used twice */
+    CHAR Serial;
+    ULONG Signature;
+    GUID DiskId;
     PARTITION_INFORMATION_EX Parts[PARTS];
-    ULONG Writes, Wipes;
+    ULONG Writes, Wipes, Dismounts;
 } FAKE_DISK;
 
 typedef struct _FAKE_VOLUME
 {
     BOOL Present;
     ULONG Id;
+    ULONG Device;       /* The number in \Device\HarddiskVolume, which another volume can get later */
+    ULONG Instance;
     ULONG Extents;
     DISK_EXTENT Extent[2];
     WCHAR Letter;
-    ULONG Formats, Resizes;
+    ULONG Formats, Resizes, Letters;
 } FAKE_VOLUME;
+
+typedef enum { FREE_HANDLE, DISK_HANDLE, PARTITION_HANDLE, VOLUME_HANDLE } HANDLE_KIND;
+
+typedef struct _FAKE_HANDLE
+{
+    HANDLE_KIND Kind;
+    ULONG Number, Partition;
+    ULONG Instance;     /* The device that was opened, and not its number */
+} FAKE_HANDLE;
 
 static FAKE_DISK Disks[DISKS];
 static FAKE_VOLUME Volumes[VOLUMES];
-static ULONG DiskCount, NextVolumeId;
+static FAKE_HANDLE Handles[HANDLES];
+static ULONG DiskCount, NextVolumeId, NextInstance, WritesLeft;
 static int SystemVolume, OtherSystemVolume;
-static BOOL WriteFails, FormatFails, NoNewVolumes;
+static BOOL WriteFails, WriteStops, FormatFails, NoNewVolumes, NoNewDevices;
 static DWORD LastError;
+static LONGLONG LastDismount;   /* Where the partition starts, in MB */
 static UINT Messages[64];
 static ULONG MessageCount;
+
+/* What another program or person does to the machine, just before one of the requests of a command */
+typedef BOOL (*EVENT_ROUTINE)(void);
+static EVENT_ROUTINE Event;
+static ULONG EventStep;
+static BOOL EventOnlyAtOpen;
+
+/* TRUE: this request fails */
+static BOOL Step(BOOL IsOpen)
+{
+    if (!EventStep || (EventOnlyAtOpen && !IsOpen) || --EventStep)
+        return FALSE;
+    return Event();
+}
 
 static BOOL IsVolumePartition(const FAKE_DISK *Disk, const PARTITION_INFORMATION_EX *Part)
 {
@@ -68,6 +99,21 @@ static BOOL IsVolumePartition(const FAKE_DISK *Disk, const PARTITION_INFORMATION
     if (Disk->Style == PARTITION_STYLE_MBR)
         return Part->Mbr.PartitionType && Part->Mbr.PartitionType != 0x42 && !IsContainerPartition(Part->Mbr.PartitionType);
     return !IsEqualGUID(&Part->Gpt.PartitionType, &PARTITION_MSFT_RESERVED_GUID);
+}
+
+static ULONG FreeVolumeDevice(void)
+{
+    ULONG Device = 0, Index;
+
+    for (Index = 0; Index < VOLUMES; Index++)
+    {
+        if (Volumes[Index].Present && Volumes[Index].Device == Device)
+        {
+            Device++;
+            Index = (ULONG)-1;
+        }
+    }
+    return Device;
 }
 
 /* What the mount manager does when a disk layout changes. A new volume gets the first free place in the list. */
@@ -83,7 +129,8 @@ static void UpdateVolumes(ULONG Number)
         for (Part = 0; Part < PARTS; Part++)
         {
             if (IsVolumePartition(Disk, &Disk->Parts[Part]) &&
-                Disk->Parts[Part].StartingOffset.QuadPart == Volumes[Index].Extent[0].StartingOffset.QuadPart)
+                Disk->Parts[Part].StartingOffset.QuadPart == Volumes[Index].Extent[0].StartingOffset.QuadPart &&
+                Disk->Parts[Part].PartitionLength.QuadPart == Volumes[Index].Extent[0].ExtentLength.QuadPart)
                 break;
         }
         if (Part == PARTS)
@@ -107,8 +154,10 @@ static void UpdateVolumes(ULONG Number)
             continue;
         HOST_CHECK(Free != NONE);
         memset(&Volumes[Free], 0, sizeof(Volumes[Free]));
-        Volumes[Free].Present = TRUE;
         Volumes[Free].Id = NextVolumeId++;
+        Volumes[Free].Device = FreeVolumeDevice();
+        Volumes[Free].Present = TRUE;
+        Volumes[Free].Instance = NextInstance++;
         Volumes[Free].Extents = 1;
         Volumes[Free].Extent[0].DiskNumber = Number;
         Volumes[Free].Extent[0].StartingOffset = Disk->Parts[Part].StartingOffset;
@@ -127,7 +176,11 @@ static void AddPart(ULONG Disk, ULONG Index, LONGLONG Start, LONGLONG Length, UC
     if (Disks[Disk].Style == PARTITION_STYLE_MBR)
         Part->Mbr.PartitionType = Type;
     else
+    {
         Part->Gpt.PartitionType = PARTITION_BASIC_DATA_GUID;
+        Part->Gpt.PartitionId.Data1 = 0xA000 + Disk * 16 + Index;
+        StringCchPrintfW(Part->Gpt.Name, ARRAYSIZE(Part->Gpt.Name), L"Name %lu", Index);
+    }
 }
 
 static int VolumeAt(ULONG Disk, LONGLONG Start)
@@ -219,31 +272,133 @@ static BOOL ReadNumber(PCWSTR *Text, PCWSTR Prefix, ULONG *Number)
     return TRUE;
 }
 
+static FAKE_VOLUME *VolumeWithDevice(ULONG Device)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < VOLUMES; Index++)
+    {
+        if (Volumes[Index].Present && Volumes[Index].Device == Device)
+            return &Volumes[Index];
+    }
+    return NULL;
+}
+
+static PARTITION_INFORMATION_EX *PartWithNumber(ULONG Disk, ULONG Number)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < PARTS; Index++)
+    {
+        if (Disks[Disk].Parts[Index].PartitionLength.QuadPart && Disks[Disk].Parts[Index].PartitionNumber == Number)
+            return &Disks[Disk].Parts[Index];
+    }
+    return NULL;
+}
+
+static HANDLE NewHandle(HANDLE_KIND Kind, ULONG Number, ULONG Partition, ULONG Instance)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < HANDLES - 1 && Handles[Index].Kind != FREE_HANDLE; Index++)
+        ;
+    HOST_CHECK(Handles[Index].Kind == FREE_HANDLE);
+    Handles[Index].Kind = Kind;
+    Handles[Index].Number = Number;
+    Handles[Index].Partition = Partition;
+    Handles[Index].Instance = Instance;
+    return UlongToHandle(FIRST_HANDLE + Index * 4);
+}
+
+static FAKE_HANDLE *OpenHandle(HANDLE Handle)
+{
+    ULONG Index = (HandleToUlong(Handle) - FIRST_HANDLE) / 4;
+    static FAKE_HANDLE Bad;
+
+    HOST_CHECK_MSG(Index < HANDLES && Handles[Index].Kind != FREE_HANDLE, "request on handle %x", HandleToUlong(Handle));
+    return Index < HANDLES ? &Handles[Index] : &Bad;
+}
+
+static ULONG OpenHandles(void)
+{
+    ULONG Index, Count = 0;
+
+    for (Index = 0; Index < HANDLES; Index++)
+        Count += Handles[Index].Kind != FREE_HANDLE;
+    return Count;
+}
+
 NTSTATUS NTAPI
 NtOpenFile(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes, PIO_STATUS_BLOCK Iosb, ULONG Share, ULONG Options)
 {
     PCWSTR Name = Attributes->ObjectName->Buffer;
-    ULONG Number, Part;
+    ULONG Number, Part, Index;
+    FAKE_VOLUME *Volume;
 
+    if (Step(TRUE))
+        return STATUS_SHARING_VIOLATION;
     if (ReadNumber(&Name, L"\\Device\\HarddiskVolume", &Number))
     {
-        if (*Name)
+        Volume = VolumeWithDevice(Number);
+        if (*Name || !Volume)
             return STATUS_UNRECOGNIZED_VOLUME;
-        *Handle = UlongToHandle(VOLUME_HANDLE + Number);
+        *Handle = NewHandle(VOLUME_HANDLE, Number, 0, Volume->Instance);
         return STATUS_SUCCESS;
     }
-    if (!ReadNumber(&Name, L"\\Device\\Harddisk", &Number) || !ReadNumber(&Name, L"\\Partition", &Part) || Number >= DiskCount)
+    if (!ReadNumber(&Name, L"\\Device\\Harddisk", &Number) || !ReadNumber(&Name, L"\\Partition", &Part) || Number >= DiskCount ||
+        (Part && !PartWithNumber(Number, Part)))
         return STATUS_OBJECT_NAME_NOT_FOUND;
-    *Handle = UlongToHandle(Part ? OTHER_HANDLE : DISK_HANDLE + Number);
+
+    /* Without sharing, nobody else has the disk open */
+    for (Index = 0; Index < HANDLES && !Part && !Share; Index++)
+        HOST_CHECK(Handles[Index].Kind != DISK_HANDLE || Handles[Index].Number != Number);
+    *Handle = NewHandle(Part ? PARTITION_HANDLE : DISK_HANDLE, Number, Part, Disks[Number].Device);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS NTAPI NtClose(HANDLE Handle) { return STATUS_SUCCESS; }
+NTSTATUS NTAPI NtClose(HANDLE Handle)
+{
+    OpenHandle(Handle)->Kind = FREE_HANDLE;
+    return STATUS_SUCCESS;
+}
+
+/* The disk of a handle, or NULL when it is gone: another disk with its number does not get the request */
+static FAKE_DISK *DiskOf(HANDLE Handle, HANDLE_KIND Kind)
+{
+    FAKE_HANDLE *Open = OpenHandle(Handle);
+
+    HOST_CHECK_MSG(Open->Kind == Kind, "disk request on a handle of kind %u", Open->Kind);
+    return Open->Number < DiskCount && Disks[Open->Number].Device == Open->Instance ? &Disks[Open->Number] : NULL;
+}
+
+NTSTATUS NTAPI
+NtQueryObject(HANDLE Handle, OBJECT_INFORMATION_CLASS Class, PVOID Buffer, ULONG Size, PULONG Returned)
+{
+    POBJECT_NAME_INFORMATION Name = Buffer;
+    PWSTR Text = (PWSTR)(Name + 1);
+    FAKE_HANDLE *Open = OpenHandle(Handle);
+
+    HOST_CHECK(Class == ObjectNameInformation && Open->Kind == DISK_HANDLE);
+    if (Step(FALSE))
+        return STATUS_UNSUCCESSFUL;
+    StringCbPrintfW(Text, Size - sizeof(*Name), L"\\Device\\Harddisk%lu\\DR%lu", Open->Number, Open->Instance);
+    RtlInitUnicodeString(&Name->Name, Text);
+    return STATUS_SUCCESS;
+}
 
 NTSTATUS NTAPI
 NtFsControlFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Apc, PVOID Context, PIO_STATUS_BLOCK Iosb, ULONG Code, PVOID In,
                 ULONG InSize, PVOID Out, ULONG OutSize)
 {
+    FAKE_DISK *Disk = DiskOf(Handle, PARTITION_HANDLE);
+
+    if (!Disk)
+        return STATUS_NO_SUCH_DEVICE;
+    if (Code == FSCTL_DISMOUNT_VOLUME)
+    {
+        Disk->Dismounts++;
+        LastDismount = PartWithNumber((ULONG)(Disk - Disks), OpenHandle(Handle)->Partition)->StartingOffset.QuadPart / MB;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -253,21 +408,15 @@ NtQueryVolumeInformationFile(HANDLE Handle, PIO_STATUS_BLOCK Iosb, PVOID Buffer,
     return STATUS_UNRECOGNIZED_VOLUME;
 }
 
-static FAKE_DISK *DiskOf(HANDLE Handle)
-{
-    ULONG Number = HandleToUlong(Handle) - DISK_HANDLE;
-
-    HOST_CHECK_MSG(Number < DiskCount, "disk request on handle %x", HandleToUlong(Handle));
-    return &Disks[Number];
-}
-
 NTSTATUS NTAPI
 NtReadFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Apc, PVOID Context, PIO_STATUS_BLOCK Iosb, PVOID Buffer, ULONG Length,
            PLARGE_INTEGER Offset, PULONG Key)
 {
-    FAKE_DISK *Disk = DiskOf(Handle);
+    FAKE_DISK *Disk;
     PUCHAR Sector = Buffer;
 
+    if (Step(FALSE) || !(Disk = DiskOf(Handle, DISK_HANDLE)))
+        return STATUS_NO_SUCH_DEVICE;
     memset(Buffer, 0, Length);
     if (Disk->Style == PARTITION_STYLE_RAW)
         return STATUS_SUCCESS;
@@ -281,9 +430,14 @@ NTSTATUS NTAPI
 NtWriteFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Apc, PVOID Context, PIO_STATUS_BLOCK Iosb, PVOID Buffer, ULONG Length,
             PLARGE_INTEGER Offset, PULONG Key)
 {
-    if (WriteFails)
+    FAKE_DISK *Disk;
+
+    if (Step(FALSE) || !(Disk = DiskOf(Handle, DISK_HANDLE)))
+        return STATUS_NO_SUCH_DEVICE;
+    if (WriteFails || !WritesLeft)
         return STATUS_IO_DEVICE_ERROR;
-    DiskOf(Handle)->Wipes++;
+    WritesLeft--;
+    Disk->Wipes++;
     return STATUS_SUCCESS;
 }
 
@@ -291,12 +445,19 @@ NTSTATUS NTAPI
 NtDeviceIoControlFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Apc, PVOID Context, PIO_STATUS_BLOCK Iosb, ULONG Code,
                       PVOID In, ULONG InSize, PVOID Out, ULONG OutSize)
 {
-    FAKE_DISK *Disk = DiskOf(Handle);
-    ULONG Number = (ULONG)(Disk - Disks), Index, Used = 0;
+    FAKE_DISK *Disk;
+    ULONG Number, Index, Other, Used = 0;
+    PARTITION_INFORMATION_EX *Entry, *Part, Old[PARTS];
     PDRIVE_LAYOUT_INFORMATION_EX Layout;
+    PSTORAGE_DEVICE_DESCRIPTOR Descriptor;
     PDISK_GEOMETRY Geometry;
+    PCREATE_DISK Create;
 
-    if (WriteFails && (Code == IOCTL_DISK_SET_DRIVE_LAYOUT_EX || Code == IOCTL_DISK_CREATE_DISK))
+    if (Step(FALSE) || !(Disk = DiskOf(Handle, Code == IOCTL_DISK_GET_PARTITION_INFO_EX ? PARTITION_HANDLE : DISK_HANDLE)))
+        return STATUS_NO_SUCH_DEVICE;
+    Number = (ULONG)(Disk - Disks);
+    if (WriteFails && (Code == IOCTL_DISK_SET_DRIVE_LAYOUT_EX || Code == IOCTL_DISK_CREATE_DISK ||
+                       Code == IOCTL_DISK_DELETE_DRIVE_LAYOUT))
         return STATUS_IO_DEVICE_ERROR;
     switch (Code)
     {
@@ -314,7 +475,23 @@ NtDeviceIoControlFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Apc, PVOID Co
             return STATUS_SUCCESS;
 
         case IOCTL_STORAGE_QUERY_PROPERTY:
-            return STATUS_NOT_SUPPORTED;
+            Descriptor = Out;
+            HOST_CHECK(OutSize >= sizeof(*Descriptor) + 8);
+            memset(Out, 0, OutSize);
+            Descriptor->Version = sizeof(*Descriptor);
+            Descriptor->Size = sizeof(*Descriptor) + 8;
+            Descriptor->BusType = BusTypeSata;
+            Descriptor->SerialNumberOffset = sizeof(*Descriptor);
+            ((PCHAR)Out)[sizeof(*Descriptor)] = Disk->Serial;
+            Iosb->Information = Descriptor->Size;
+            return STATUS_SUCCESS;
+
+        case IOCTL_DISK_GET_PARTITION_INFO_EX:
+            Part = PartWithNumber(Number, OpenHandle(Handle)->Partition);
+            if (!Part)
+                return STATUS_NO_SUCH_DEVICE;
+            *(PPARTITION_INFORMATION_EX)Out = *Part;
+            return STATUS_SUCCESS;
 
         case IOCTL_DISK_GET_LENGTH_INFO:
             ((PGET_LENGTH_INFORMATION)Out)->Length.QuadPart = 200 * MB;
@@ -323,8 +500,9 @@ NtDeviceIoControlFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Apc, PVOID Co
         case IOCTL_DISK_GET_DRIVE_LAYOUT_EX:
             for (Index = 0; Index < PARTS; Index++)
             {
+                /* The entries of a GPT come without the empty ones between them */
                 if (Disk->Parts[Index].PartitionLength.QuadPart)
-                    Used = Index + 1;
+                    Used = Disk->Style == PARTITION_STYLE_GPT ? Used + 1 : Index + 1;
             }
             if (Disk->Style == PARTITION_STYLE_MBR)
                 Used = (Used + 3) / 4 * 4;
@@ -339,27 +517,82 @@ NtDeviceIoControlFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Apc, PVOID Co
                 Layout->Gpt.StartingUsableOffset.QuadPart = 34 * 512;
                 Layout->Gpt.UsableLength.QuadPart = 200 * MB - 67 * 512;
                 Layout->Gpt.MaxPartitionCount = 128;
+                Layout->Gpt.DiskId = Disk->DiskId;
+                for (Index = Used = 0; Index < PARTS; Index++)
+                {
+                    if (Disk->Parts[Index].PartitionLength.QuadPart)
+                        Layout->PartitionEntry[Used++] = Disk->Parts[Index];
+                }
+                return STATUS_SUCCESS;
             }
+            Layout->Mbr.Signature = Disk->Signature;
             memcpy(Layout->PartitionEntry, Disk->Parts, Used * sizeof(Disk->Parts[0]));
             return STATUS_SUCCESS;
 
         case IOCTL_DISK_SET_DRIVE_LAYOUT_EX:
             Layout = In;
             HOST_CHECK(Layout->PartitionCount <= PARTS);
+            HOST_CHECK(Layout->PartitionStyle == Disk->Style);
             Disk->Writes++;
+            memcpy(Old, Disk->Parts, sizeof(Old));
             memset(Disk->Parts, 0, sizeof(Disk->Parts));
+
+            /* As partmgr does it: a partition that stays keeps its number, and a new one gets the lowest free number */
             for (Index = 0; Index < Layout->PartitionCount; Index++)
             {
-                if (!Layout->PartitionEntry[Index].PartitionLength.QuadPart)
-                    continue;
-                Layout->PartitionEntry[Index].PartitionNumber = ++Used;
-                Disk->Parts[Index] = Layout->PartitionEntry[Index];
+                Entry = &Layout->PartitionEntry[Index];
+                Entry->PartitionNumber = 0;
+                for (Other = 0; Other < PARTS && Entry->PartitionLength.QuadPart; Other++)
+                {
+                    if (Old[Other].StartingOffset.QuadPart == Entry->StartingOffset.QuadPart &&
+                        Old[Other].PartitionLength.QuadPart == Entry->PartitionLength.QuadPart &&
+                        (Disk->Style == PARTITION_STYLE_MBR ||
+                         IsEqualGUID(&Old[Other].Gpt.PartitionId, &Entry->Gpt.PartitionId)))
+                        Entry->PartitionNumber = Old[Other].PartitionNumber;
+                }
             }
+            for (Index = 0; Index < Layout->PartitionCount; Index++)
+            {
+                Entry = &Layout->PartitionEntry[Index];
+                if (Entry->PartitionNumber || NoNewDevices ||
+                    (Disk->Style == PARTITION_STYLE_MBR &&
+                     (!Entry->Mbr.PartitionType || IsContainerPartition(Entry->Mbr.PartitionType))))
+                    continue;
+                for (Used = 1, Other = 0; Other < Layout->PartitionCount; Other++)
+                {
+                    if (Layout->PartitionEntry[Other].PartitionNumber == Used)
+                    {
+                        Used++;
+                        Other = (ULONG)-1;
+                    }
+                }
+                Entry->PartitionNumber = Used;
+            }
+
+            /* As fstub does it: the number says the place in a GPT, and without one the index does */
+            for (Index = 0; Index < Layout->PartitionCount; Index++)
+            {
+                Entry = &Layout->PartitionEntry[Index];
+                Used = Disk->Style == PARTITION_STYLE_GPT && Entry->PartitionNumber ? Entry->PartitionNumber - 1 : Index;
+                HOST_CHECK(Used < PARTS);
+                Disk->Parts[Used] = *Entry;
+                if (WriteStops)
+                    break;
+            }
+            if (Disk->Style == PARTITION_STYLE_GPT)
+                Disk->DiskId = Layout->Gpt.DiskId;
+            else
+                Disk->Signature = Layout->Mbr.Signature;
             UpdateVolumes(Number);
-            return STATUS_SUCCESS;
+            return WriteStops ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
 
         case IOCTL_DISK_CREATE_DISK:
-            Disk->Style = ((PCREATE_DISK)In)->PartitionStyle;
+            Create = In;
+            Disk->Style = Create->PartitionStyle;
+            if (Disk->Style == PARTITION_STYLE_GPT)
+                Disk->DiskId = Create->Gpt.DiskId;
+            else
+                Disk->Signature = Create->Mbr.Signature;
             /* Fall through */
         case IOCTL_DISK_DELETE_DRIVE_LAYOUT:
             if (Code == IOCTL_DISK_DELETE_DRIVE_LAYOUT)
@@ -376,21 +609,8 @@ NtDeviceIoControlFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE Apc, PVOID Co
     return STATUS_INVALID_DEVICE_REQUEST;
 }
 
-static BOOL NextVolume(int From, PWSTR Name)
-{
-    for (; From < VOLUMES; From++)
-    {
-        if (Volumes[From].Present)
-        {
-            StringCchPrintfW(Name, MAX_PATH, L"\\\\?\\Volume{%lu-0000}\\", Volumes[From].Id);
-            return TRUE;
-        }
-    }
-    LastError = ERROR_NO_MORE_FILES;
-    return FALSE;
-}
-
-static int VolumeNamed(PCWSTR Name)
+/* NONE: this volume is not there any more */
+static int FindVolume(PCWSTR Name)
 {
     PCWSTR Brace = wcschr(Name, L'{');
     int Index;
@@ -400,46 +620,130 @@ static int VolumeNamed(PCWSTR Name)
         if (Volumes[Index].Present && Volumes[Index].Id == wcstoul(Brace + 1, NULL, 10))
             return Index;
     }
-    HOST_CHECK_MSG(FALSE, "unknown volume");
-    return 0;
+    return NONE;
 }
 
-static WCHAR Found[MAX_PATH];
-
-HANDLE WINAPI FindFirstVolumeW(PWSTR Name, DWORD Size)
+static int VolumeNamed(PCWSTR Name)
 {
-    if (!NextVolume(0, Name))
-        return INVALID_HANDLE_VALUE;
-    wcscpy(Found, Name);
-    return UlongToHandle(OTHER_HANDLE);
+    int Index = FindVolume(Name);
+
+    HOST_CHECK_MSG(Index != NONE, "unknown volume");
+    return Index == NONE ? 0 : Index;
 }
+
+static ULONG FindPosition;
 
 BOOL WINAPI FindNextVolumeW(HANDLE Handle, PWSTR Name, DWORD Size)
 {
-    if (!NextVolume(VolumeNamed(Found) + 1, Name))
-        return FALSE;
-    wcscpy(Found, Name);
-    return TRUE;
+    while (FindPosition < VOLUMES)
+    {
+        if (Volumes[FindPosition++].Present)
+        {
+            StringCchPrintfW(Name, Size, L"\\\\?\\Volume{%lu-0000}\\", Volumes[FindPosition - 1].Id);
+            return TRUE;
+        }
+    }
+    LastError = ERROR_NO_MORE_FILES;
+    return FALSE;
+}
+
+HANDLE WINAPI FindFirstVolumeW(PWSTR Name, DWORD Size)
+{
+    FindPosition = 0;
+    return FindNextVolumeW(NULL, Name, Size) ? UlongToHandle(OTHER_HANDLE) : INVALID_HANDLE_VALUE;
 }
 
 BOOL WINAPI FindVolumeClose(HANDLE Handle) { return TRUE; }
 
+static FAKE_VOLUME *VolumeWithLetter(WCHAR Letter)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < VOLUMES; Index++)
+    {
+        if (Volumes[Index].Present && Volumes[Index].Letter == Letter)
+            return &Volumes[Index];
+    }
+    return NULL;
+}
+
 DWORD WINAPI QueryDosDeviceW(PCWSTR Name, PWSTR Target, DWORD Size)
 {
-    StringCchPrintfW(Target, Size, L"\\Device\\HarddiskVolume%d", VolumeNamed(Name));
+    FAKE_VOLUME *Volume;
+    int Index;
+
+    if (Step(FALSE))
+        return 0;
+    if (Name[1] == L':' && !Name[2])
+    {
+        Volume = VolumeWithLetter(Name[0]);
+    }
+    else
+    {
+        HOST_CHECK(!wcsncmp(Name, L"Volume{", 7) && Name[wcslen(Name) - 1] == L'}');
+        Index = FindVolume(Name);
+        Volume = Index == NONE ? NULL : &Volumes[Index];
+    }
+    if (!Volume)
+        return 0;
+    StringCchPrintfW(Target, Size, L"\\Device\\HarddiskVolume%lu", Volume->Device);
     return 1;
+}
+
+static FAKE_VOLUME *DeviceVolume(PCWSTR Name)
+{
+    FAKE_VOLUME *Volume = NULL;
+    ULONG Number;
+
+    if (ReadNumber(&Name, L"\\Device\\HarddiskVolume", &Number))
+        Volume = VolumeWithDevice(Number);
+    HOST_CHECK(Volume);
+    return Volume ? Volume : &Volumes[0];
+}
+
+/* The mount manager takes a letter away from whoever has it */
+BOOL DeleteDriveLetter(WCHAR Letter)
+{
+    FAKE_VOLUME *Volume = VolumeWithLetter(Letter);
+
+    if (!Volume)
+        return FALSE;
+    Volume->Letter = 0;
+    Volume->Letters++;
+    return TRUE;
+}
+
+BOOL AssignDriveLetter(PWSTR DeviceName, WCHAR Letter)
+{
+    FAKE_VOLUME *Volume = DeviceVolume(DeviceName);
+
+    if (VolumeWithLetter(Letter))
+        return FALSE;
+    Volume->Letter = Letter;
+    Volume->Letters++;
+    return TRUE;
+}
+
+BOOL AssignNextDriveLetter(PWSTR DeviceName, PWCHAR Letter)
+{
+    *Letter = L'R';
+    return AssignDriveLetter(DeviceName, L'R');
 }
 
 BOOL WINAPI
 DeviceIoControl(HANDLE Handle, DWORD Code, LPVOID In, DWORD InSize, LPVOID Out, DWORD OutSize, LPDWORD Returned,
                 LPOVERLAPPED Overlapped)
 {
-    FAKE_VOLUME *Volume = &Volumes[HandleToUlong(Handle) - VOLUME_HANDLE];
+    FAKE_HANDLE *Open = OpenHandle(Handle);
+    FAKE_VOLUME *Volume;
     PVOLUME_DISK_EXTENTS Extents = Out;
 
-    HOST_CHECK(Code == IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS && HandleToUlong(Handle) - VOLUME_HANDLE < VOLUMES);
+    HOST_CHECK(Code == IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS && Open->Kind == VOLUME_HANDLE);
     LastError = ERROR_INVALID_FUNCTION;
-    if (!Volume->Extents)
+    if (Step(FALSE))
+        return FALSE;
+    Volume = VolumeWithDevice(Open->Number);
+    if (!Volume || Volume->Instance != Open->Instance || !Volume->Extents)
         return FALSE;
     Extents->NumberOfDiskExtents = Volume->Extents;
     LastError = ERROR_MORE_DATA;
@@ -460,12 +764,12 @@ GetVolumeInformationW(LPCWSTR Root, LPWSTR Name, DWORD NameSize, LPDWORD Serial,
 
 BOOL WINAPI GetVolumePathNamesForVolumeNameW(LPCWSTR Name, LPWSTR Paths, DWORD Size, PDWORD Length)
 {
-    FAKE_VOLUME *Volume = &Volumes[VolumeNamed(Name)];
+    int Index = FindVolume(Name);
 
     memset(Paths, 0, 5 * sizeof(WCHAR));
-    if (Volume->Letter)
+    if (Index != NONE && Volumes[Index].Letter)
     {
-        Paths[0] = Volume->Letter;
+        Paths[0] = Volumes[Index].Letter;
         Paths[1] = L':';
         Paths[2] = L'\\';
     }
@@ -493,7 +797,7 @@ LONG WINAPI RegQueryValueExW(HKEY Key, LPCWSTR Name, LPDWORD Reserved, LPDWORD T
     if (OtherSystemVolume != NONE)
         wcscpy((PWSTR)Data, L"\\Device\\HarddiskVolume");
     else
-        StringCchPrintfW((PWSTR)Data, 64, L"\\Device\\HarddiskVolume%d", SystemVolume);
+        StringCchPrintfW((PWSTR)Data, 64, L"\\Device\\HarddiskVolume%lu", Volumes[SystemVolume].Device);
     return ERROR_SUCCESS;
 }
 
@@ -514,15 +818,6 @@ FakeFormat(PUNICODE_STRING Root, PFMIFSCALLBACK Callback, BOOLEAN Quick, BOOLEAN
 HMODULE WINAPI LoadLibraryW(LPCWSTR Name) { return (HMODULE)1; }
 BOOL WINAPI FreeLibrary(HMODULE Module) { return TRUE; }
 FARPROC WINAPI GetProcAddress(HMODULE Module, LPCSTR Name) { return (FARPROC)FakeFormat; }
-
-static FAKE_VOLUME *DeviceVolume(PCUNICODE_STRING Path)
-{
-    PCWSTR Name = Path->Buffer;
-    ULONG Number;
-
-    HOST_CHECK(ReadNumber(&Name, L"\\Device\\HarddiskVolume", &Number) && Number < VOLUMES && Volumes[Number].Present);
-    return &Volumes[Number];
-}
 
 /* Sets the size of a volume and of its partition. The other volumes move in the list, as after a new enumeration. */
 static void Resize(FAKE_VOLUME *Volume, LONGLONG Bytes)
@@ -546,7 +841,7 @@ static void Resize(FAKE_VOLUME *Volume, LONGLONG Bytes)
 NTSTATUS NTAPI VolResizeQuery(PCUNICODE_STRING Path, PVOLRESIZE_INFO Info)
 {
     memset(Info, 0, sizeof(*Info));
-    Info->PartitionBytes = DeviceVolume(Path)->Extent[0].ExtentLength.QuadPart;
+    Info->PartitionBytes = DeviceVolume(Path->Buffer)->Extent[0].ExtentLength.QuadPart;
     Info->MaxReclaimableBytes = 20 * MB;
     Info->BytesPerSector = 512;
     return STATUS_SUCCESS;
@@ -554,15 +849,38 @@ NTSTATUS NTAPI VolResizeQuery(PCUNICODE_STRING Path, PVOLRESIZE_INFO Info)
 
 NTSTATUS NTAPI VolResizeShrink(PCUNICODE_STRING Path, ULONGLONG Bytes, PVOLRESIZE_PROGRESS Progress, PVOID Context)
 {
-    Resize(DeviceVolume(Path), -(LONGLONG)Bytes);
+    Resize(DeviceVolume(Path->Buffer), -(LONGLONG)Bytes);
     return STATUS_SUCCESS;
 }
 
 NTSTATUS NTAPI VolResizeExtend(PCUNICODE_STRING Path, ULONGLONG Bytes, BOOLEAN FileSystem)
 {
-    Resize(DeviceVolume(Path), Bytes);
+    Resize(DeviceVolume(Path->Buffer), Bytes);
     return STATUS_SUCCESS;
 }
+
+/* Commands that change nothing on a disk. The ones for virtual disks have their own test. */
+static ULONG VdisksForgotten;
+#define OTHER_COMMAND(Name) EXIT_CODE Name(INT argc, PWSTR *argv) { return EXIT_SUCCESS; }
+OTHER_COMMAND(automount_main)
+OTHER_COMMAND(filesystems_main)
+OTHER_COMMAND(help_main)
+OTHER_COMMAND(DetailDisk)
+OTHER_COMMAND(DetailPartition)
+OTHER_COMMAND(DetailVolume)
+OTHER_COMMAND(DetailVdisk)
+OTHER_COMMAND(DumpDisk)
+OTHER_COMMAND(DumpPartition)
+OTHER_COMMAND(ListDisk)
+OTHER_COMMAND(ListPartition)
+OTHER_COMMAND(ListVolume)
+OTHER_COMMAND(AttachVdisk)
+OTHER_COMMAND(CreateVdisk)
+OTHER_COMMAND(DetachVdisk)
+OTHER_COMMAND(SelectVdisk)
+EXIT_CODE HelpCommand(PCOMMAND Command) { return EXIT_SUCCESS; }
+VOID HelpCommandList(VOID) { }
+VOID ForgetVdisk(VOID) { VdisksForgotten++; }
 
 /* THE CHECKS *****************************************************************/
 
@@ -624,6 +942,7 @@ static EXIT_CODE Run(EXIT_CODE (*Command)(INT, PWSTR *), ...)
     MessageCount = 0;
     Result = Command(Count, (PWSTR *)Words);
     CheckRule(Words);
+    HOST_CHECK_MSG(!OpenHandles(), "a handle stays open");
     return Result;
 }
 
@@ -640,7 +959,9 @@ static BOOL Selected(int Disk, int Start, int Volume)
         return FALSE;
     if ((CurrentPartition ? (int)(CurrentPartition->StartSector.QuadPart / 2048) : NONE) != Start)
         return FALSE;
-    return (CurrentVolume ? VolumeNamed(CurrentVolume->VolumeName) : NONE) == Volume;
+    if (!CurrentVolume)
+        return Volume == NONE;
+    return Volume != NONE && FindVolume(CurrentVolume->VolumeName) == Volume;
 }
 
 static ULONG Changes(void)
@@ -650,7 +971,7 @@ static ULONG Changes(void)
     for (Index = 0; Index < DISKS; Index++)
         Count += Disks[Index].Writes + Disks[Index].Wipes;
     for (Index = 0; Index < VOLUMES; Index++)
-        Count += Volumes[Index].Formats + Volumes[Index].Resizes;
+        Count += Volumes[Index].Formats + Volumes[Index].Resizes + Volumes[Index].Letters;
     return Count;
 }
 
@@ -670,13 +991,20 @@ static void Reset(void)
     }
     memset(Disks, 0, sizeof(Disks));
     memset(Volumes, 0, sizeof(Volumes));
+    memset(Handles, 0, sizeof(Handles));
     DiskCount = DISKS;
+    EventStep = VdisksForgotten = 0;
+    WritesLeft = (ULONG)-1;
+    NextInstance = 1;
     NextVolumeId = 100;
     SystemVolume = OtherSystemVolume = NONE;
-    WriteFails = FormatFails = NoNewVolumes = FALSE;
+    WriteFails = WriteStops = FormatFails = NoNewVolumes = NoNewDevices = FALSE;
     for (Index = 0; Index < DISKS; Index++)
     {
         Disks[Index].Style = Index == 2 ? PARTITION_STYLE_GPT : PARTITION_STYLE_MBR;
+        Disks[Index].Device = NextInstance++;
+        Disks[Index].Serial = 'A' + Index;
+        Disks[Index].Signature = Disks[Index].DiskId.Data1 = 0x1000 * (Index + 1);
         AddPart(Index, 0, 1, 50, Index == 3 ? 0x42 : 7);
         if (Index != 2)
             AddPart(Index, 1, 51, 40, Index == 3 ? 0x42 : 7);
@@ -684,6 +1012,10 @@ static void Reset(void)
     }
     Volumes[5].Present = Volumes[6].Present = TRUE;
     Volumes[5].Id = 200;
+    Volumes[5].Device = 5;
+    Volumes[6].Device = 6;
+    Volumes[5].Instance = NextInstance++;
+    Volumes[6].Instance = NextInstance++;
     Volumes[6].Id = 201;
     Volumes[5].Extents = 2;
     for (Index = 0; Index < 2; Index++)
@@ -880,7 +1212,7 @@ static void TestCreate(void)
                 Case == 2 ? L"size=5000" : Case == 3 ? L"wrong" : L"size=20", NULL);
             if (Case == 1 || Case == 2 || Case == 3)
             {
-                HOST_CHECK_MSG(Selected(Disk, NONE, NONE), "create %u case %d", Index, Case);
+                HOST_CHECK_MSG(Selected(NONE, NONE, NONE), "create %u case %d", Index, Case);
                 WriteFails = FALSE;
                 NothingToHit("create that failed");
                 continue;
@@ -920,11 +1252,11 @@ static void TestDelete(void)
         HOST_CHECK(Selected(1, 1, 2));
         WriteFails = Case;
         DELETE_PARTITION();
-        HOST_CHECK(Selected(1, NONE, NONE) && Disks[1].Writes == !Case);
+        HOST_CHECK(Selected(Case ? NONE : 1, NONE, NONE) && Disks[1].Writes == !Case);
         WriteFails = FALSE;
         NothingToHit("delete partition");
         DELETE_PARTITION();
-        HOST_CHECK(Disks[1].Writes == !Case && WasSaid(IDS_SELECT_NO_PARTITION));
+        HOST_CHECK(Disks[1].Writes == !Case && WasSaid(Case ? IDS_SELECT_NO_DISK : IDS_SELECT_NO_PARTITION));
         HOST_CHECK(!Disks[0].Writes && !Disks[2].Writes);
     }
 
@@ -955,7 +1287,7 @@ static void TestWholeDisk(void)
         SELECT(Volume, L"2");
         WriteFails = Case;
         CLEAN();
-        HOST_CHECK(Selected(1, NONE, NONE) && !!Disks[1].Wipes == !Case && !Disks[0].Wipes);
+        HOST_CHECK(Selected(Case ? NONE : 1, NONE, NONE) && !!Disks[1].Wipes == !Case && !Disks[0].Wipes);
         WriteFails = FALSE;
         NothingToHit("clean");
 
@@ -980,7 +1312,7 @@ static void TestWholeDisk(void)
             Run(ConvertGPT, L"convert", L"gpt", NULL);
         else
             Run(ConvertMBR, L"convert", L"mbr", NULL);
-        HOST_CHECK(Selected(1, NONE, NONE) && Disks[1].Writes == !(Case & 1) && Changes() == Disks[1].Writes);
+        HOST_CHECK(Selected(Case & 1 ? NONE : 1, NONE, NONE) && Disks[1].Writes == !(Case & 1) && Changes() == Disks[1].Writes);
         WriteFails = FALSE;
         NothingToHit("convert");
     }
@@ -1006,13 +1338,14 @@ static void TestNewLists(void)
     memmove(&Volumes[1], &Volumes[0], 7 * sizeof(Volumes[0]));
     Volumes[0] = Volumes[7];
     Volumes[0].Id = 300;
+    Volumes[0].Device = 20;
     FORMAT();
     HOST_CHECK(Volumes[2].Formats == 1 && Selected(0, 51, 2) && CurrentVolume->VolumeNumber == 2);
     FORMAT();
     HOST_CHECK(Volumes[2].Formats == 2 && Changes() == 2);
     FormatFails = TRUE;
     FORMAT();
-    HOST_CHECK(Selected(0, 51, 2) && WasSaid(IDS_FORMAT_FAIL));
+    HOST_CHECK(Selected(NONE, NONE, NONE) && WasSaid(IDS_FORMAT_FAIL) && WasSaid(IDS_VOLUME_PARTIAL));
 
     /* The selected volume is gone from the new list */
     Victim();
@@ -1037,7 +1370,7 @@ static void TestUncertain(void)
 {
     static const struct { COMMAND_ROUTINE Routine; PCWSTR Words[4]; } Commands[] =
     {
-        { active_main, { L"active" } }, { inactive_main, { L"inactive" } }, { setid_main, { L"set", L"id", L"id=07" } },
+        { active_main, { L"active" } }, { inactive_main, { L"inactive" } }, { setid_main, { L"setid", L"id=07" } },
         { UniqueIdDisk, { L"uniqueid", L"disk", L"id=12345678" } }, { gpt_main, { L"gpt", L"attributes=0" } },
         { format_main, { L"format", L"quick" } }, { assign_main, { L"assign", L"letter=Q" } },
         { remove_main, { L"remove", L"all" } }, { extend_main, { L"extend" } }, { shrink_main, { L"shrink" } },
@@ -1083,6 +1416,476 @@ static void TestUncertain(void)
     }
 }
 
+/* The disk that the changing commands below work on, and how often something else happened to it */
+static ULONG Target;
+static BOOL Twin, Happened;
+
+/* The disk is taken out, and another one gets its number. A twin is a copy with the same signature and serial number. */
+static BOOL SwapDisk(void)
+{
+    ULONG Index;
+
+    Happened = TRUE;
+    Disks[Target].Device = NextInstance++;
+    Disks[Target].Writes = Disks[Target].Wipes = Disks[Target].Dismounts = 0;
+    if (!Twin)
+    {
+        Disks[Target].Serial = 'Z';
+        Disks[Target].Signature = Disks[Target].DiskId.Data1 = 0x77777777;
+    }
+    for (Index = 0; Index < VOLUMES; Index++)
+    {
+        if (!Volumes[Index].Present || Volumes[Index].Extents != 1 || Volumes[Index].Extent[0].DiskNumber != Target)
+            continue;
+        Volumes[Index].Instance = NextInstance++;
+        Volumes[Index].Formats = Volumes[Index].Resizes = Volumes[Index].Letters = 0;
+        if (!Twin)
+            Volumes[Index].Id = NextVolumeId++;
+    }
+    return FALSE;
+}
+
+static BOOL FailOnce(void)
+{
+    Happened = TRUE;
+    return TRUE;
+}
+
+static ULONG TargetChanges(void)
+{
+    ULONG Index, Count = Disks[Target].Writes + Disks[Target].Wipes + Disks[Target].Dismounts;
+
+    for (Index = 0; Index < VOLUMES; Index++)
+    {
+        if (Volumes[Index].Present && Volumes[Index].Extents == 1 && Volumes[Index].Extent[0].DiskNumber == Target)
+            Count += Volumes[Index].Formats + Volumes[Index].Resizes + Volumes[Index].Letters;
+    }
+    return Count;
+}
+
+typedef struct _CHANGE
+{
+    COMMAND_ROUTINE Routine;
+    ULONG Disk;
+    enum { WHOLE, EMPTY, EXTENDED, VOLUME, LETTER } Kind;
+    PCWSTR Words[5];
+} CHANGE;
+
+/* Every command that changes something, with a disk or a volume on which it works */
+static const CHANGE AllChanges[] =
+{
+    { active_main, 1, VOLUME, { L"active" } },
+    { inactive_main, 1, VOLUME, { L"inactive" } },
+    { setid_main, 1, VOLUME, { L"setid", L"id=0B" } },
+    { gpt_main, 2, VOLUME, { L"gpt", L"attributes=1" } },
+    { UniqueIdDisk, 1, WHOLE, { L"uniqueid", L"disk", L"id=12345678" } },
+    { UniqueIdDisk, 2, WHOLE, { L"uniqueid", L"disk", L"id=12345678-1234-1234-1234-123456789012" } },
+    { format_main, 1, VOLUME, { L"format", L"fs=ntfs", L"quick" } },
+    { assign_main, 1, VOLUME, { L"assign", L"letter=Q" } },
+    { assign_main, 1, VOLUME, { L"assign" } },
+    { assign_main, 1, LETTER, { L"assign", L"letter=Q" } },
+    { remove_main, 1, LETTER, { L"remove" } },
+    { extend_main, 1, VOLUME, { L"extend", L"size=10" } },
+    { shrink_main, 1, VOLUME, { L"shrink", L"desired=10" } },
+    { clean_main, 1, WHOLE, { L"clean" } },
+    { clean_main, 2, WHOLE, { L"clean" } },
+    { ConvertGPT, 1, EMPTY, { L"convert", L"gpt" } },
+    { ConvertMBR, 2, EMPTY, { L"convert", L"mbr" } },
+    { CreatePrimaryPartition, 1, WHOLE, { L"create", L"partition", L"primary", L"size=10" } },
+    { CreatePrimaryPartition, 2, WHOLE, { L"create", L"partition", L"primary", L"size=10" } },
+    { CreateExtendedPartition, 1, WHOLE, { L"create", L"partition", L"extended" } },
+    { CreateLogicalPartition, 1, EXTENDED, { L"create", L"partition", L"logical", L"size=10" } },
+    { CreateEfiPartition, 2, WHOLE, { L"create", L"partition", L"efi", L"size=10" } },
+    { CreateMsrPartition, 2, WHOLE, { L"create", L"partition", L"msr", L"size=10" } },
+    { DeletePartition, 1, VOLUME, { L"delete", L"partition", L"override" } },
+    { DeletePartition, 2, VOLUME, { L"delete", L"partition", L"override" } }
+};
+
+/* Volume 3 (the second partition of disk 1) or volume 4 (disk 2) is selected, or the whole disk */
+static void Prepare(const CHANGE *Change)
+{
+    Target = Change->Disk;
+    Happened = FALSE;
+    Reset();
+    if (Change->Kind == LETTER)
+        Volumes[3].Letter = L'E';
+    Disks[1].Parts[1].Mbr.BootIndicator = Change->Routine == inactive_main;
+    if (Change->Kind == EMPTY)
+    {
+        memset(Disks[Target].Parts, 0, sizeof(Disks[Target].Parts));
+        UpdateVolumes(Target);
+    }
+    if (Change->Kind == EXTENDED)
+        AddExtended();
+    RESCAN();
+    if (Change->Kind == VOLUME || Change->Kind == LETTER)
+        SELECT(Volume, Target == 1 ? L"3" : L"4");
+    else
+        SELECT(Disk, Target == 1 ? L"1" : L"2");
+    HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == Target);
+    Disks[Target].Writes = 0;
+}
+
+static EXIT_CODE RunChange(const CHANGE *Change)
+{
+    return Run(Change->Routine, Change->Words[0], Change->Words[1], Change->Words[2], Change->Words[3], NULL);
+}
+
+/* Whatever request it is before which the disk is replaced, the new disk is never changed */
+static void TestReplacedDisk(void)
+{
+    ULONG Index, Moment, Refused, Late;
+
+    for (Index = 0; Index < ARRAYSIZE(AllChanges); Index++)
+    {
+        const CHANGE *Change = &AllChanges[Index];
+
+        Prepare(Change);
+        HOST_CHECK_MSG(RunChange(Change) == EXIT_SUCCESS && TargetChanges(), "change %u does not work", Index);
+
+        for (Twin = FALSE; Twin <= TRUE; Twin++)
+        {
+            /* Between the selection and the command */
+            Prepare(Change);
+            SwapDisk();
+            HOST_CHECK_MSG(RunChange(Change) == FOCUS_FAILURE, "change %u took another disk (twin %d)", Index, Twin);
+            HOST_CHECK_MSG(WasSaid(IDS_TARGET_CHANGED) && !WasSaid(IDS_CHANGE_PARTIAL), "change %u did not say it", Index);
+            HOST_CHECK_MSG(!TargetChanges() && Selected(NONE, NONE, NONE), "change %u, twin %d", Index, Twin);
+            NothingToHit("replaced disk");
+
+            /* During the command */
+            for (Moment = 1, Refused = Late = 0; ; Moment++)
+            {
+                Prepare(Change);
+                Event = SwapDisk;
+                EventOnlyAtOpen = FALSE;
+                EventStep = Moment;
+                if (RunChange(Change) == FOCUS_FAILURE)
+                {
+                    Refused++;
+                    HOST_CHECK_MSG(Selected(NONE, NONE, NONE), "change %u, request %u: still selected", Index, Moment);
+                }
+                EventStep = 0;
+                if (!Happened)
+                    break;
+
+                /*
+                 * The mount manager takes a letter by its name alone. So the new disk loses it if it comes, and gets the
+                 * same letter and volume number, during the very last check. That is the only request where it can happen.
+                 */
+                if (Change->Kind == LETTER && TargetChanges() && !Late++)
+                {
+                    HOST_CHECK(!Disks[Target].Writes && !Disks[Target].Wipes && !Disks[Target].Dismounts);
+                    continue;
+                }
+                HOST_CHECK_MSG(!TargetChanges(), "change %u, request %u, twin %d: the new disk was changed", Index, Moment, Twin);
+            }
+            HOST_CHECK_MSG(Refused, "change %u never noticed it", Index);
+        }
+    }
+}
+
+/* The same partitions with the same numbers, types and names. The flag that asks for a write does not count. */
+static BOOL SameParts(const PARTITION_INFORMATION_EX *Old, const PARTITION_INFORMATION_EX *New, ULONG Count)
+{
+    for (; Count; Count--, Old++, New++)
+    {
+        if (!Old->PartitionLength.QuadPart && !New->PartitionLength.QuadPart)
+            continue;
+        if (Old->StartingOffset.QuadPart != New->StartingOffset.QuadPart || Old->PartitionNumber != New->PartitionNumber ||
+            Old->PartitionLength.QuadPart != New->PartitionLength.QuadPart || memcmp(&Old->Gpt, &New->Gpt, sizeof(Old->Gpt)))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* One request fails: the command says so or has done its work, and no later command writes what was given up */
+static void TestFailedRequest(void)
+{
+    PARTITION_INFORMATION_EX Before[PARTS];
+    ULONG Index, Moment, Writes;
+    EXIT_CODE Result;
+
+    for (Index = 0; Index < ARRAYSIZE(AllChanges); Index++)
+    {
+        const CHANGE *Change = &AllChanges[Index];
+
+        for (Moment = 1; ; Moment++)
+        {
+            Prepare(Change);
+            Event = FailOnce;
+            EventOnlyAtOpen = FALSE;
+            EventStep = Moment;
+            Result = RunChange(Change);
+            EventStep = 0;
+            if (!Happened)
+                break;
+            HOST_CHECK_MSG(Result == EXIT_SUCCESS || Selected(NONE, NONE, NONE), "change %u, request %u", Index, Moment);
+            HOST_CHECK_MSG(Result != EXIT_SUCCESS || TargetChanges(), "change %u, request %u: nothing done", Index, Moment);
+            if (Result == EXIT_SUCCESS || Change->Kind == EMPTY || Disks[Target].Style == PARTITION_STYLE_RAW)
+                continue;
+            HOST_CHECK(WasSaid(IDS_TARGET_CHANGED) || WasSaid(IDS_CHANGE_PARTIAL) || WasSaid(IDS_VOLUME_PARTIAL));
+
+            /* Another change on the same disk leaves every partition as it is now */
+            memcpy(Before, Disks[Target].Parts, sizeof(Before));
+            Writes = Disks[Target].Writes;
+            if (SELECT(Disk, Target == 1 ? L"1" : L"2") != EXIT_SUCCESS)
+                continue;
+            if (Target == 1)
+                Run(UniqueIdDisk, L"uniqueid", L"disk", L"id=0BADCAFE", NULL);
+            else
+                Run(UniqueIdDisk, L"uniqueid", L"disk", L"id=0BADCAFE-1234-1234-1234-123456789012", NULL);
+            HOST_CHECK_MSG(Disks[Target].Writes == Writes + 1, "change %u, request %u: no second change", Index, Moment);
+            HOST_CHECK_MSG(SameParts(Before, Disks[Target].Parts, PARTS),
+                           "change %u, request %u: a later command finished it", Index, Moment);
+        }
+        HOST_CHECK(Moment > 2);
+    }
+}
+
+/* The same, without a rescan between the commands */
+static void TestGivenUp(void)
+{
+    PARTITION_INFORMATION_EX Before[PARTS];
+
+    /* The disk can't be opened to write, or does not take the table. Partition A must survive a change to B. */
+    for (WriteFails = FALSE; ; WriteFails = TRUE)
+    {
+        BOOL Writing = WriteFails;
+
+        Reset();
+        AddPart(2, 1, 51, 20, 0);
+        UpdateVolumes(2);
+        RESCAN();
+        memcpy(Before, Disks[2].Parts, sizeof(Before));
+        SELECT(Disk, L"2");
+        SELECT(Partition, L"1");
+        Event = FailOnce;
+        EventOnlyAtOpen = TRUE;
+        EventStep = Writing ? 0 : 3;    /* The first two are for the volume that is dismounted */
+        WriteFails = Writing;
+        HOST_CHECK(DELETE_PARTITION() == FOCUS_FAILURE && Selected(NONE, NONE, NONE) && !Disks[2].Writes);
+        WriteFails = FALSE;
+        EventStep = 0;
+        NothingToHit("delete that failed");
+        SELECT(Disk, L"2");
+        SELECT(Partition, L"2");
+        HOST_CHECK(Selected(2, 51, VolumeAt(2, 51)));
+        HOST_CHECK(Run(gpt_main, L"gpt", L"attributes=1", NULL) == EXIT_SUCCESS);
+        HOST_CHECK(Disks[2].Writes == 1 && Disks[2].Parts[1].Gpt.Attributes == 1);
+        HOST_CHECK(SameParts(Before, Disks[2].Parts, 1));
+        if (Writing)
+            break;
+    }
+
+    /* A clean that could not start does not make create set up a new, empty table */
+    Victim();
+    SELECT(Disk, L"1");
+    WriteFails = TRUE;
+    HOST_CHECK(CLEAN() == FOCUS_FAILURE && WasSaid(IDS_CHANGE_PARTIAL) && Selected(NONE, NONE, NONE));
+    WriteFails = FALSE;
+    SELECT(Disk, L"1");
+    HOST_CHECK(Run(CreatePrimaryPartition, L"create", L"partition", L"primary", L"size=10", NULL) == EXIT_SUCCESS);
+    HOST_CHECK(Disks[1].Writes == 1 && PartWithNumber(1, 1) && PartWithNumber(1, 2) && PartWithNumber(1, 3));
+
+    /* The first part of the disk is erased and the last one is not */
+    Victim();
+    SELECT(Disk, L"1");
+    WritesLeft = 1;
+    HOST_CHECK(CLEAN() == FOCUS_FAILURE && Disks[1].Wipes == 1);
+    HOST_CHECK(WasSaid(IDS_CHANGE_PARTIAL) && Selected(NONE, NONE, NONE));
+
+    /* The disk takes a part of the table */
+    Victim();
+    SELECT(Disk, L"1");
+    WriteStops = TRUE;
+    HOST_CHECK(Run(CreatePrimaryPartition, L"create", L"partition", L"primary", L"size=10", NULL) == FOCUS_FAILURE);
+    HOST_CHECK(WasSaid(IDS_CHANGE_PARTIAL) && Selected(NONE, NONE, NONE));
+
+    /* The table is written, but the system makes no device for the new partition */
+    Victim();
+    SELECT(Disk, L"2");
+    NoNewDevices = TRUE;
+    HOST_CHECK(Run(CreatePrimaryPartition, L"create", L"partition", L"primary", L"size=10", NULL) == FOCUS_FAILURE);
+    HOST_CHECK(Disks[2].Writes == 1 && WasSaid(IDS_CHANGE_PARTIAL) && Selected(NONE, NONE, NONE));
+
+    /* Commands that refuse before they start: nothing stays selected for a format */
+    Victim();
+    Run(DeletePartition, L"delete", L"partition", L"wrong", NULL);
+    HOST_CHECK(!Changes() && Selected(NONE, NONE, NONE));
+    NothingToHit("delete that refused");
+}
+
+/* Another program changes the table, or the signature, of the disk that stays */
+static void TestChangedTable(void)
+{
+    ULONG Index, State;
+
+    for (Index = 0; Index < ARRAYSIZE(AllChanges); Index++)
+    {
+        const CHANGE *Change = &AllChanges[Index];
+
+        for (State = 0; State < 3; State++)
+        {
+            if (State == 2 && Change->Kind == EMPTY)
+                continue;
+            Prepare(Change);
+            if (State == 0)
+                Disks[Target].Signature = Disks[Target].DiskId.Data1 = 0x66666666;
+            else if (State == 1)
+                AddPart(Target, 7, 180, 5, 7);
+            else
+                Disks[Target].Parts[0].PartitionLength.QuadPart -= MB;
+            HOST_CHECK_MSG(RunChange(Change) == FOCUS_FAILURE && !TargetChanges() && WasSaid(IDS_TARGET_CHANGED) &&
+                           Selected(NONE, NONE, NONE), "change %u, state %u", Index, State);
+        }
+    }
+}
+
+/* Letter E moves from the selected volume 3 to volume 1 */
+static BOOL MoveLetter(void)
+{
+    Happened = TRUE;
+    Volumes[3].Letter = 0;
+    Volumes[1].Letter = L'E';
+    return FALSE;
+}
+
+static void TestMovedLetter(void)
+{
+    ULONG Index, Moment;
+
+    for (Index = 0; Index < ARRAYSIZE(AllChanges); Index++)
+    {
+        if (AllChanges[Index].Kind != LETTER)
+            continue;
+        for (Moment = 0; ; Moment++)
+        {
+            Prepare(&AllChanges[Index]);
+            Event = MoveLetter;
+            EventOnlyAtOpen = FALSE;
+            EventStep = Moment;
+            if (!Moment)
+                MoveLetter();
+            RunChange(&AllChanges[Index]);
+            EventStep = 0;
+            if (!Happened)
+                break;
+            HOST_CHECK_MSG(Volumes[1].Letter == L'E' && !Volumes[1].Letters, "change %u, request %u took the letter", Index, Moment);
+            HOST_CHECK(Moment || (WasSaid(IDS_TARGET_CHANGED) && Selected(NONE, NONE, NONE)));
+        }
+        HOST_CHECK(Moment > 1);
+    }
+}
+
+/* Selects the partition of disk 2 that starts there */
+static void SelectStart(int Start)
+{
+    WCHAR Number[2] = L"1";
+
+    SELECT(Disk, L"2");
+    for (; Number[0] <= L'8' && !Selected(2, Start, VolumeAt(2, Start)); Number[0]++)
+        SELECT(Partition, Number);
+    HOST_CHECK(Selected(2, Start, VolumeAt(2, Start)));
+}
+
+static BOOL IsPart(ULONG Slot, LONGLONG Start, PCWSTR Name)
+{
+    PARTITION_INFORMATION_EX *Part = &Disks[2].Parts[Slot];
+
+    return Part->StartingOffset.QuadPart == Start * MB && Part->PartitionNumber == Slot + 1 && !wcscmp(Part->Gpt.Name, Name) &&
+           Part->Gpt.PartitionId.Data1 == 0xA000 + 2 * 16 + Slot;
+}
+
+/* A, B and C have names. The ones that stay keep them, and their numbers and places in the table. */
+static void TestGptSurvivors(void)
+{
+    int Rescan, Devices;
+
+    for (Rescan = 0; Rescan < 2; Rescan++)
+    {
+        for (Devices = 0; Devices < 2; Devices++)
+        {
+            Reset();
+            AddPart(2, 1, 51, 20, 0);
+            AddPart(2, 2, 71, 20, 0);
+            UpdateVolumes(2);
+            RESCAN();
+            NoNewDevices = Devices;
+
+            SelectStart(1);
+            HOST_CHECK(DELETE_PARTITION() == EXIT_SUCCESS && LastDismount == 1);
+            HOST_CHECK(!Disks[2].Parts[0].PartitionLength.QuadPart && IsPart(1, 51, L"Name 1") && IsPart(2, 71, L"Name 2"));
+            if (Rescan)
+                RESCAN();
+
+            SelectStart(71);
+            HOST_CHECK(DELETE_PARTITION() == EXIT_SUCCESS && LastDismount == 71);
+            HOST_CHECK(IsPart(1, 51, L"Name 1") && !Disks[2].Parts[2].PartitionLength.QuadPart);
+            if (Rescan)
+                RESCAN();
+
+            SelectStart(51);
+            HOST_CHECK(DELETE_PARTITION() == EXIT_SUCCESS && LastDismount == 51);
+            HOST_CHECK(Disks[2].Writes == 3 && Disks[2].Dismounts == 3 && !PartWithNumber(2, 1) && !PartWithNumber(2, 2));
+        }
+    }
+
+    /* A new partition takes the free number, and the others stay */
+    Reset();
+    AddPart(2, 1, 51, 20, 0);
+    AddPart(2, 2, 71, 20, 0);
+    UpdateVolumes(2);
+    RESCAN();
+    SelectStart(51);
+    DELETE_PARTITION();
+    HOST_CHECK(Run(CreatePrimaryPartition, L"create", L"partition", L"primary", L"size=10", NULL) == EXIT_SUCCESS);
+    HOST_CHECK(IsPart(0, 1, L"Name 0") && IsPart(2, 71, L"Name 2"));
+    HOST_CHECK(Disks[2].Parts[1].PartitionNumber == 2 && Disks[2].Parts[1].PartitionLength.QuadPart == 10 * MB);
+    FORMAT();
+    HOST_CHECK(Changes() == 3 && !Volumes[VolumeAt(2, 1)].Formats && !Volumes[VolumeAt(2, 71)].Formats);
+}
+
+static EXIT_CODE Script(PCWSTR Line)
+{
+    WCHAR Buffer[64];
+
+    StringCchCopyW(Buffer, ARRAYSIZE(Buffer), Line);
+    MessageCount = 0;
+    return InterpretScript(Buffer);
+}
+
+/* A wrong word stops a script. With noerr it goes on with nothing selected. */
+static void TestWrongWord(void)
+{
+    static const PCWSTR Lines[] =
+    {
+        L"select diks 2", L"selekt disk 2", L"select 2", L"create partitoin primary", L"attach vdisc", L"clean2", L"convert gtp"
+    };
+    WCHAR Line[64];
+    ULONG Index;
+
+    for (Index = 0; Index < ARRAYSIZE(Lines); Index++)
+    {
+        Victim();
+        HOST_CHECK(Script(L"select disk 1") == EXIT_SUCCESS && Selected(1, NONE, NONE));
+        HOST_CHECK_MSG(Script(Lines[Index]) == FOCUS_FAILURE && WasSaid(IDS_UNKNOWN_COMMAND), "line %u", Index);
+        HOST_CHECK(Selected(NONE, NONE, NONE) && VdisksForgotten == 1);
+        NothingToHit("wrong word");
+
+        Victim();
+        StringCchPrintfW(Line, ARRAYSIZE(Line), L"%ls noerr", Lines[Index]);
+        HOST_CHECK(Script(Line) == EXIT_SUCCESS && Selected(NONE, NONE, NONE) && VdisksForgotten == 1);
+        HOST_CHECK(Script(L"clean") == FOCUS_FAILURE && !Changes());
+    }
+
+    /* A command that fails with noerr does not leave its target either */
+    Victim();
+    HOST_CHECK(Script(L"select disk 9 noerr") != EXIT_EXIT && Selected(NONE, NONE, NONE));
+    Victim();
+    HOST_CHECK(Script(L"select") == EXIT_SUCCESS && Selected(0, 51, 1) && !VdisksForgotten);
+}
+
 int main(void)
 {
     HostUseProcessorBlock(&Teb);
@@ -1093,5 +1896,12 @@ int main(void)
     TestWholeDisk();
     TestNewLists();
     TestUncertain();
+    TestReplacedDisk();
+    TestFailedRequest();
+    TestGivenUp();
+    TestChangedTable();
+    TestMovedLetter();
+    TestGptSurvivors();
+    TestWrongWord();
     return HOST_CHECK_DONE();
 }

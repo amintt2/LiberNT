@@ -26,6 +26,7 @@ list(APPEND SOURCE
     gpt.c
     guid.c
     help.c
+    identity.c
     import.c
     inactive.c
     interpreter.c

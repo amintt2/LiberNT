@@ -48,13 +48,10 @@ clean_main(
     PLIST_ENTRY Entry;
     PPARTENTRY PartEntry;
     PVOLENTRY VolumeEntry;
-    BOOL bAll = FALSE;
+    BOOL bAll = FALSE, Written = FALSE;
     PUCHAR SectorsBuffer = NULL;
-    ULONG LayoutBufferSize, Size;
+    ULONG Size;
     INT i;
-    WCHAR Buffer[MAX_PATH];
-    UNICODE_STRING Name;
-    OBJECT_ATTRIBUTES ObjectAttributes;
     IO_STATUS_BLOCK IoStatusBlock;
     HANDLE FileHandle = NULL;
     LARGE_INTEGER Offset, Count, MaxCount;
@@ -68,23 +65,27 @@ clean_main(
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     /* Do not allow to clean the disk holding the system or boot volume */
     if (IsSystemOrBootDisk(CurrentDisk))
-    {
-        ConResPuts(StdOut, IDS_CLEAN_SYSTEM);
-        return EXIT_SUCCESS;
-    }
+        return RefuseChange(IDS_CLEAN_SYSTEM);
 
     for (i = 1; i < argc; i++)
     {
-        if (_wcsicmp(argv[1], L"all") == 0)
-        {
+        if (_wcsicmp(argv[i], L"all") == 0)
             bAll = TRUE;
-        }
+        else if (_wcsicmp(argv[i], L"noerr") != 0)
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
     }
+
+    /* Is it still this disk? Ask before anything is dismounted, and again on the handle that writes. */
+    Status = OpenVerifiedDisk(CurrentDisk, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &FileHandle);
+    if (!NT_SUCCESS(Status))
+        return FailChange(Status, IDS_CLEAN_FAIL);
+    NtClose(FileHandle);
+    FileHandle = NULL;
 
     /* The partitions and the volumes go away */
     FocusDisk(CurrentDisk);
@@ -98,7 +99,8 @@ clean_main(
         /* Dismount the logical partition */
         if (PartEntry->Mbr.PartitionType != 0)
         {
-            DismountVolume(PartEntry);
+            if (DismountVolume(PartEntry) == STATUS_TARGET_CHANGED)
+                Status = STATUS_TARGET_CHANGED;
             VolumeEntry = GetVolumeFromPartition(PartEntry);
             if (VolumeEntry)
                 RemoveVolume(VolumeEntry);
@@ -118,7 +120,8 @@ clean_main(
         if ((PartEntry->Mbr.PartitionType != 0) &&
             (IsContainerPartition(PartEntry->Mbr.PartitionType) == FALSE))
         {
-            DismountVolume(PartEntry);
+            if (DismountVolume(PartEntry) == STATUS_TARGET_CHANGED)
+                Status = STATUS_TARGET_CHANGED;
             VolumeEntry = GetVolumeFromPartition(PartEntry);
             if (VolumeEntry)
                 RemoveVolume(VolumeEntry);
@@ -138,18 +141,11 @@ clean_main(
     /* Wipe the layout buffer */
     RtlFreeHeap(RtlGetProcessHeap(), 0, CurrentDisk->LayoutBuffer);
 
-    LayoutBufferSize = sizeof(DRIVE_LAYOUT_INFORMATION_EX) +
-                       ((4 - ANYSIZE_ARRAY) * sizeof(PARTITION_INFORMATION_EX));
-    CurrentDisk->LayoutBuffer = RtlAllocateHeap(RtlGetProcessHeap(),
-                                                HEAP_ZERO_MEMORY,
-                                                LayoutBufferSize);
-    if (CurrentDisk->LayoutBuffer == NULL)
-    {
-        DPRINT1("Failed to allocate the disk layout buffer!\n");
-        return EXIT_SUCCESS;
-    }
+    CurrentDisk->LayoutBuffer = NULL;
 
-    CurrentDisk->LayoutBuffer->PartitionStyle = PARTITION_STYLE_RAW;
+    /* A partition was not on this disk any more */
+    if (!NT_SUCCESS(Status))
+        return FailChange(Status, IDS_CLEAN_FAIL);
 
     /* Allocate a 1MB sectors buffer */
     SectorsBuffer = RtlAllocateHeap(RtlGetProcessHeap(),
@@ -158,36 +154,19 @@ clean_main(
     if (SectorsBuffer == NULL)
     {
         DPRINT1("Failed to allocate the sectors buffer!\n");
-        goto done;
+        return FailChange(STATUS_TARGET_CHANGED, IDS_CLEAN_FAIL);
     }
 
     /* Open the disk for writing */
-    StringCchPrintfW(Buffer, ARRAYSIZE(Buffer),
-                     L"\\Device\\Harddisk%d\\Partition0",
-                     CurrentDisk->DiskNumber);
-
-    RtlInitUnicodeString(&Name, Buffer);
-
-    InitializeObjectAttributes(&ObjectAttributes,
-                               &Name,
-                               OBJ_CASE_INSENSITIVE,
-                               NULL,
-                               NULL);
-
-    Status = NtOpenFile(&FileHandle,
-                        GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
-                        &ObjectAttributes,
-                        &IoStatusBlock,
-                        0,
-                        FILE_SYNCHRONOUS_IO_NONALERT);
+    Status = OpenVerifiedDisk(CurrentDisk, GENERIC_READ | GENERIC_WRITE, 0, &FileHandle);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to open the disk! (Status 0x%08lx)\n", Status);
-        ConResPuts(StdOut, IDS_CLEAN_FAIL);
         goto done;
     }
 
     /* Clean sectors */
+    Written = TRUE;
     if (bAll)
     {
         MaxCount.QuadPart = (CurrentDisk->SectorCount.QuadPart * CurrentDisk->BytesPerSector) / (1024 * 1024);
@@ -206,15 +185,14 @@ clean_main(
             if (!NT_SUCCESS(Status))
             {
                 DPRINT1("Failed to write MB! (Status 0x%08lx)\n", Status);
-                ConResPuts(StdOut, IDS_CLEAN_FAIL);
                 goto done;
             }
         }
 
-        Size = (ULONG)(CurrentDisk->SectorCount.QuadPart * CurrentDisk->BytesPerSector) % (1024 * 1024);
+        Size = (ULONG)((CurrentDisk->SectorCount.QuadPart * CurrentDisk->BytesPerSector) % (1024 * 1024));
         if (Size != 0)
         {
-            Offset.QuadPart += (1024 * 1024);
+            Offset.QuadPart = MaxCount.QuadPart * (1024 * 1024);
             Status = NtWriteFile(FileHandle,
                                  NULL,
                                  NULL,
@@ -227,7 +205,6 @@ clean_main(
             if (!NT_SUCCESS(Status))
             {
                 DPRINT1("Failed to write the last part! (Status 0x%08lx)\n", Status);
-                ConResPuts(StdOut, IDS_CLEAN_FAIL);
                 goto done;
             }
         }
@@ -248,7 +225,6 @@ clean_main(
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Failed to write the first MB! (Status 0x%08lx)\n", Status);
-            ConResPuts(StdOut, IDS_CLEAN_FAIL);
             goto done;
         }
 
@@ -266,7 +242,6 @@ clean_main(
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Failed to write the last MB! (Status 0x%08lx)\n", Status);
-            ConResPuts(StdOut, IDS_CLEAN_FAIL);
             goto done;
         }
     }
@@ -284,18 +259,29 @@ clean_main(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to delete the drive layout! (Status 0x%08lx)\n", Status);
-        ConResPuts(StdOut, IDS_CLEAN_FAIL);
         goto done;
     }
 
-    ConResPuts(StdOut, IDS_CLEAN_SUCCESS);
+    /* Nothing may be left, and the empty disk is what the next change is checked against */
+    ReadLayoutBuffer(FileHandle, CurrentDisk);
+    Status = IdentifyDisk(FileHandle, CurrentDisk);
+    if (NT_SUCCESS(Status) && CurrentDisk->LayoutBuffer == NULL)
+        Status = STATUS_NO_MEMORY;
+    for (i = 0; NT_SUCCESS(Status) && i < (INT)CurrentDisk->LayoutBuffer->PartitionCount; i++)
+    {
+        if (CurrentDisk->LayoutBuffer->PartitionEntry[i].PartitionLength.QuadPart != 0)
+            Status = STATUS_UNSUCCESSFUL;
+    }
 
 done:
     if (FileHandle != NULL)
         NtClose(FileHandle);
 
-    if (SectorsBuffer != NULL)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, SectorsBuffer);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, SectorsBuffer);
 
+    if (!NT_SUCCESS(Status))
+        return FailChange(Written && Status == STATUS_TARGET_CHANGED ? STATUS_UNSUCCESSFUL : Status, IDS_CLEAN_FAIL);
+
+    ConResPuts(StdOut, IDS_CLEAN_SUCCESS);
     return EXIT_SUCCESS;
 }

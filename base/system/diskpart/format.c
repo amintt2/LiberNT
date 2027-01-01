@@ -7,6 +7,7 @@
  */
 
 #include "diskpart.h"
+#include "vdiskres.h"
 
 #include <fmifs/fmifs.h>
 
@@ -108,6 +109,7 @@ format_main(
 //    FMIFS_MEDIA_FLAG MediaType = FMIFS_HARDDISK;
     INT i;
     BOOLEAN Success = FALSE;
+    NTSTATUS Status = STATUS_UNSUCCESSFUL;
 
 
     if (!IsFocusCertain())
@@ -116,20 +118,7 @@ format_main(
     if (CurrentVolume == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_VOLUME);
-        return EXIT_SUCCESS;
-    }
-
-    for (i = 1; i < argc; i++)
-    {
-        if (_wcsicmp(argv[i], L"noerr") == 0)
-        {
-            /* noerr */
-            DPRINT("NoErr\n", pszSuffix);
-            ConPuts(StdOut, L"The NOERR option is not supported yet!\n");
-#if 0
-            bNoErr = TRUE;
-#endif
-        }
+        return FOCUS_FAILURE;
     }
 
     for (i = 1; i < argc; i++)
@@ -155,8 +144,7 @@ format_main(
             ulClusterSize = wcstoul(pszSuffix, NULL, 0);
             if ((ulClusterSize == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                goto done;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
         }
         else if (_wcsicmp(argv[i], L"recommended") == 0)
@@ -191,12 +179,11 @@ format_main(
         }
         else if (_wcsicmp(argv[i], L"noerr") == 0)
         {
-            /* noerr - Already handled above */
+            /* noerr - See InterpretCmd() */
         }
         else
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
@@ -230,7 +217,12 @@ format_main(
     DPRINT("Quick: %d\n", bQuickFormat);
     DPRINT("ClusterSize: %lu\n", ulClusterSize);
 
-    RtlDosPathNameToNtPathName_U(CurrentVolume->VolumeName, &usDriveRoot, NULL, NULL);
+    /* Without a place on a disk, nothing tells this volume from another one */
+    if (CurrentVolume->pExtents == NULL || CurrentVolume->pExtents->NumberOfDiskExtents == 0)
+        return RefuseChange(IDS_TARGET_CHANGED);
+
+    if (!RtlDosPathNameToNtPathName_U(CurrentVolume->VolumeName, &usDriveRoot, NULL, NULL))
+        return RefuseChange(IDS_FORMAT_FAIL);
 
     /* Remove trailing backslash */
     if (usDriveRoot.Buffer[(usDriveRoot.Length / sizeof(WCHAR)) - 1] == L'\\')
@@ -259,35 +251,40 @@ format_main(
     if (!GetFsModule(pszFileSystem, &hModule))
     {
         DPRINT1("GetFsModule() failed\n");
-        goto done;
+        RtlFreeUnicodeString(&usDriveRoot);
+        return RefuseChange(IDS_FORMAT_FAIL);
     }
 
     pFormat = (PULIB_FORMAT)GetProcAddress(hModule, "Format");
     if (pFormat)
     {
-        Success = (pFormat)(&usDriveRoot,
-                            FormatCallback,
-                            bQuickFormat,
-                            bBackwardCompatible,
-                            FixedMedia,
-                            &LabelString,
-                            ulClusterSize);
+        /* The formatter takes a name, and not a handle: nothing may come between this and the call */
+        Status = VerifyVolume(CurrentVolume);
+        if (NT_SUCCESS(Status))
+        {
+            Success = (pFormat)(&usDriveRoot,
+                                FormatCallback,
+                                bQuickFormat,
+                                bBackwardCompatible,
+                                FixedMedia,
+                                &LabelString,
+                                ulClusterSize);
+            if (!Success)
+                Status = STATUS_UNSUCCESSFUL;
+        }
     }
 
-done:
-    ConPuts(StdOut, L"\n");
-    if (Success)
-    {
-        RefreshVolumeList();
-        ConResPrintf(StdOut, IDS_FORMAT_SUCCESS);
-    }
-    else
-        ConResPrintf(StdOut, IDS_FORMAT_FAIL);
-
-    if (hModule)
-        FreeLibrary(hModule);
-
+    FreeLibrary(hModule);
     RtlFreeUnicodeString(&usDriveRoot);
 
+    ConPuts(StdOut, L"\n");
+    if (!pFormat)
+        return RefuseChange(IDS_FORMAT_FAIL);
+    if (!Success)
+        return FailVolumeChange(Status, IDS_FORMAT_FAIL);
+
+    /* The formatter can also change the partition's type, so the disk has to be listed again */
+    RefreshResizedVolume();
+    ConResPrintf(StdOut, IDS_FORMAT_SUCCESS);
     return EXIT_SUCCESS;
 }

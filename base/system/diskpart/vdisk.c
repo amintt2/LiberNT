@@ -18,6 +18,12 @@
 
 static WCHAR VdiskPath[MAX_PATH];
 
+VOID
+ForgetVdisk(VOID)
+{
+    VdiskPath[0] = UNICODE_NULL;
+}
+
 static const GUID VdiskVendorMicrosoft =
     { 0xec984aec, 0xa0f9, 0x47e9, { 0x90, 0x1f, 0x71, 0x41, 0x5a, 0x66, 0x34, 0x5b } };
 
@@ -257,6 +263,9 @@ SelectVdisk(
     HANDLE Handle;
     DWORD Attributes;
 
+    /* If this fails, an "attach vdisk" that follows must not get the file selected before */
+    ForgetVdisk();
+
     if (!VdiskOption(argc, argv, L"file", Path, ARRAYSIZE(Path)))
         return VdiskFail(argc, argv, IDS_VDISK_INVALID_ARGS);
     Attributes = GetFileAttributesW(Path);
@@ -453,6 +462,9 @@ CreateVdisk(
     HANDLE Handle;
     DWORD Error;
 
+    /* If this fails, an "attach vdisk" that follows must not get the file selected before */
+    ForgetVdisk();
+
     if (!VdiskOption(argc, argv, L"file", Path, ARRAYSIZE(Path)) || !VdiskStorageType(Path, &Type))
         return VdiskFail(argc, argv, IDS_VDISK_INVALID_ARGS);
     HasParent = VdiskOption(argc, argv, L"parent", Parent, ARRAYSIZE(Parent));
@@ -483,7 +495,6 @@ CreateVdisk(
         return VdiskFail(argc, argv, IDS_VDISK_CREATE_FAILED);
     CloseHandle(Handle);
 
-    /* An "attach vdisk" that follows must not attach, and then select, a file selected before this one */
     StringCchCopyW(VdiskPath, ARRAYSIZE(VdiskPath), Path);
     ConResPuts(StdOut, IDS_VDISK_CREATED);
     return EXIT_SUCCESS;

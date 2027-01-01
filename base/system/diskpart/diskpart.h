@@ -125,6 +125,7 @@ typedef struct _GPT_PARTITION_DATA
     GUID PartitionType;
     GUID PartitionId;
     DWORD64 Attributes;
+    WCHAR Name[36];
 } GPT_PARTITION_DATA, *PGPT_PARTITION_DATA;
 
 typedef struct _PARTENTRY
@@ -185,6 +186,18 @@ typedef struct _BIOSDISKENTRY
 } BIOSDISKENTRY, *PBIOSDISKENTRY;
 
 
+/* What tells a disk from every other one, as it was when it was listed. See identity.c. */
+typedef struct _DISK_IDENTITY
+{
+    WCHAR DeviceName[64];
+    ULONGLONG Length;
+    ULONG BytesPerSector;
+    ULONG DescriptorSize;
+    BYTE Descriptor[1024];
+    PDRIVE_LAYOUT_INFORMATION_EX Layout;
+} DISK_IDENTITY, *PDISK_IDENTITY;
+
+
 typedef struct _DISKENTRY
 {
     LIST_ENTRY ListEntry;
@@ -232,6 +245,9 @@ typedef struct _DISKENTRY
     LIST_ENTRY LogicalPartListHead;
 
     BOOL IsBoot;
+
+    BOOL Identified;
+    DISK_IDENTITY Identity;
 
 } DISKENTRY, *PDISKENTRY;
 
@@ -336,7 +352,7 @@ compact_main(
 /* convert.c */
 NTSTATUS
 CreateDisk(
-    _In_ ULONG DiskNumber,
+    _In_ PDISKENTRY DiskEntry,
     _In_ PCREATE_DISK DiskInfo);
 
 EXIT_CODE
@@ -715,6 +731,11 @@ NTSTATUS
 DismountVolume(
     _In_ PPARTENTRY PartEntry);
 
+VOID
+GetVolumeExtents(
+    _In_ HANDLE VolumeHandle,
+    _In_ PVOLENTRY VolumeEntry);
+
 PVOLENTRY
 GetVolumeFromPartition(
     _In_ PPARTENTRY PartEntry);
@@ -816,11 +837,68 @@ PrintResizeSize(
 VOID
 RefreshResizedVolume(VOID);
 
+/* identity.c */
+/* The disk or volume is not the one that was listed, or nobody can tell. Nothing was written to it. */
+#define STATUS_TARGET_CHANGED STATUS_WRONG_VOLUME
+
+NTSTATUS
+ReadDriveLayout(
+    _In_ HANDLE DiskHandle,
+    _Out_ PDRIVE_LAYOUT_INFORMATION_EX *Layout);
+
+VOID
+FreeDiskIdentity(
+    _Inout_ PDISK_IDENTITY Identity);
+
+NTSTATUS
+IdentifyDisk(
+    _In_ HANDLE DiskHandle,
+    _Inout_ PDISKENTRY DiskEntry);
+
+NTSTATUS
+OpenVerifiedDisk(
+    _In_ PDISKENTRY DiskEntry,
+    _In_ ACCESS_MASK Access,
+    _In_ ULONG ShareAccess,
+    _Out_ PHANDLE DiskHandle);
+
+NTSTATUS
+ConfirmDiskLayout(
+    _In_ HANDLE DiskHandle,
+    _Inout_ PDISKENTRY DiskEntry);
+
+NTSTATUS
+VerifyVolume(
+    _In_ PVOLENTRY VolumeEntry);
+
+NTSTATUS
+VerifyDriveLetter(
+    _In_ PVOLENTRY VolumeEntry,
+    _In_ WCHAR DriveLetter);
+
+EXIT_CODE
+RefuseChange(
+    _In_ UINT MessageId);
+
+EXIT_CODE
+FailChange(
+    _In_ NTSTATUS Status,
+    _In_ UINT MessageId);
+
+EXIT_CODE
+FailVolumeChange(
+    _In_ NTSTATUS Status,
+    _In_ UINT MessageId);
+
 /* uniqueid.c */
 EXIT_CODE
 UniqueIdDisk(
     _In_ INT argc,
     _In_ PWSTR *argv);
+
+/* vdisk.c */
+VOID
+ForgetVdisk(VOID);
 
 EXIT_CODE
 SelectVdisk(

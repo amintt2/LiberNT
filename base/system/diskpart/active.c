@@ -27,13 +27,13 @@ active_main(
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentPartition == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_PARTITION);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_MBR)
@@ -48,18 +48,13 @@ active_main(
         CurrentDisk->Dirty = TRUE;
         UpdateMbrDiskLayout(CurrentDisk);
         Status = WriteMbrPartitions(CurrentDisk);
-        if (NT_SUCCESS(Status))
-        {
-            ConResPuts(StdOut, IDS_ACTIVE_SUCCESS);
-        }
-        else
-        {
-            ConResPuts(StdOut, IDS_ACTIVE_FAIL);
-        }
+        if (!NT_SUCCESS(Status))
+            return FailChange(Status, IDS_ACTIVE_FAIL);
+        ConResPuts(StdOut, IDS_ACTIVE_SUCCESS);
     }
     else
     {
-        ConResPuts(StdOut, IDS_ACTIVE_NO_MBR);
+        return RefuseChange(IDS_ACTIVE_NO_MBR);
     }
 
     return EXIT_SUCCESS;
