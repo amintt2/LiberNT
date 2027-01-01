@@ -149,6 +149,10 @@ static BOOL replace_path( OBJECT_ATTRIBUTES *attr, ULONG prefix_len, const WCHAR
     match_len = wcslen( match );
     replace_len = wcslen( replace_dir );
     if (replace_name) replace_len += wcslen( replace_name );
+#ifdef __LIBERNT__
+    /* a longer path does not fit a UNICODE_STRING with its terminator */
+    if (len + replace_len - match_len >= UNICODE_STRING_MAX_CHARS) return FALSE;
+#endif
     str.Length = (len + replace_len - match_len) * sizeof(WCHAR);
     str.MaximumLength = str.Length + sizeof(WCHAR);
     if (!(p = str.Buffer = Wow64AllocateTemp( str.MaximumLength ))) return FALSE;
@@ -224,6 +228,9 @@ BOOL get_file_redirect( OBJECT_ATTRIBUTES *attr )
 
             /* redirect everything else */
             syswow64dir = get_machine_wow64_dir( current_machine );
+#ifdef __LIBERNT__
+            if (wcslen(syswow64dir) + 1 + len >= UNICODE_STRING_MAX_CHARS) return FALSE;
+#endif
             redir.Length = (wcslen(syswow64dir) + 1 + len) * sizeof(WCHAR);
             redir.MaximumLength = redir.Length + sizeof(WCHAR);
             if (!(redir.Buffer = Wow64AllocateTemp( redir.MaximumLength ))) return FALSE;
@@ -921,7 +928,43 @@ NTSTATUS WINAPI wow64_NtSetInformationFile( UINT *args )
             FILE_RENAME_INFORMATION32 *info32 = ptr;
             FILE_RENAME_INFORMATION *info;
             ULONG size;
+#ifdef __LIBERNT__
+            ULONG name_len = info32->FileNameLength;
+            const WCHAR *name_ptr = info32->FileName;
+            FILE_RENAME_INFORMATION refused;
 
+            if (!name_len || name_len % sizeof(WCHAR) ||
+                name_len > len - offsetof( FILE_RENAME_INFORMATION32, FileName ))
+            {
+                /* the native call refuses this length, after its own checks of the handle */
+                memset( &refused, 0, sizeof(refused) );
+                refused.Flags          = info32->Flags;
+                refused.RootDirectory  = LongToHandle( info32->RootDirectory );
+                refused.FileNameLength = name_len;
+                status = NtSetInformationFile( handle, iosb_32to64( &io, io32 ), &refused, sizeof(refused), class );
+                break;
+            }
+
+            InitializeObjectAttributes( &attr, &name, 0, LongToHandle( info32->RootDirectory ), 0 );
+            /* a name that does not fit a UNICODE_STRING is passed on as it is */
+            if (name_len <= UNICODE_STRING_MAX_BYTES)
+            {
+                name.Buffer = info32->FileName;
+                name.Length = name.MaximumLength = name_len;
+                if (get_file_redirect( &attr ))
+                {
+                    name_ptr = name.Buffer;
+                    name_len = name.Length;
+                }
+            }
+            /* the native structure has room for two characters, and is never shorter */
+            size = max( sizeof(*info), offsetof( FILE_RENAME_INFORMATION, FileName ) + name_len );
+            if (!(info = Wow64AllocateTemp( size ))) return STATUS_NO_MEMORY;
+            info->Flags           = info32->Flags;
+            info->RootDirectory   = attr.RootDirectory;
+            info->FileNameLength  = name_len;
+            memcpy( info->FileName, name_ptr, name_len );
+#else
             name.Buffer = info32->FileName;
             name.Length = info32->FileNameLength;
             InitializeObjectAttributes( &attr, &name, 0, LongToHandle( info32->RootDirectory ), 0 );
@@ -932,6 +975,7 @@ NTSTATUS WINAPI wow64_NtSetInformationFile( UINT *args )
             info->RootDirectory   = attr.RootDirectory;
             info->FileNameLength  = name.Length;
             memcpy( info->FileName, name.Buffer, info->FileNameLength );
+#endif
             status = NtSetInformationFile( handle, iosb_32to64( &io, io32 ), info, size, class );
         }
         else status = io.Status = STATUS_INVALID_PARAMETER_3;

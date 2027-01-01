@@ -10,6 +10,7 @@
 #define WIN32_NO_STATUS
 #include <winbase.h>
 #include <ndk/iofuncs.h>
+#include <strsafe.h>
 
 static WCHAR Folder[MAX_PATH], Source[MAX_PATH];
 
@@ -66,6 +67,15 @@ Set(FILE_INFORMATION_CLASS Class, BOOL WithFolder, ULONG Room, ULONG NameLength,
     if (Root)
         CloseHandle(Root);
     CloseHandle(File);
+
+    /* a link stays when the file it was made from is deleted */
+    if (Class == FileLinkInformation && NT_SUCCESS(Status))
+    {
+        WCHAR Link[MAX_PATH];
+
+        StringCchPrintfW(Link, _countof(Link), L"%s\\%.*s", Folder, (int)(NameLength / sizeof(WCHAR)), L"qqqq");
+        ok(DeleteFileW(Link), "DeleteFileW failed: %lu\n", GetLastError());
+    }
 }
 
 START_TEST(NtSetInformationFile_Rename)
@@ -84,6 +94,9 @@ START_TEST(NtSetInformationFile_Rename)
 
     for (WithFolder = 0; WithFolder <= 1; WithFolder++)
     {
+        /* the buffer is never shorter than the structure, which has room for two characters */
+        Set(FileRenameInformation, WithFolder, 4, 2, STATUS_SUCCESS);
+        Set(FileLinkInformation, WithFolder, 4, 2, STATUS_SUCCESS);
         Set(FileRenameInformation, WithFolder, 8, 8, STATUS_SUCCESS);
         Set(FileRenameInformation, WithFolder, 20, 8, STATUS_SUCCESS);
         Set(FileRenameInformation, WithFolder, 510, 510, STATUS_SUCCESS);
@@ -95,6 +108,9 @@ START_TEST(NtSetInformationFile_Rename)
             Set(Classes[i], WithFolder, 8, 7, STATUS_INVALID_PARAMETER);
             Set(Classes[i], WithFolder, 8, 1, STATUS_INVALID_PARAMETER);
             Set(Classes[i], WithFolder, 8, 0, STATUS_INVALID_PARAMETER);
+            Set(Classes[i], WithFolder, 8, 0x10000, STATUS_INVALID_PARAMETER);
+            Set(Classes[i], WithFolder, 8, 0x10002, STATUS_INVALID_PARAMETER);
+            Set(Classes[i], WithFolder, 8, 0x10008, STATUS_INVALID_PARAMETER);
         }
     }
     RemoveDirectoryW(Folder);
