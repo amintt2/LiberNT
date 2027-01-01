@@ -2,6 +2,8 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_SetupErrorDialogs(void);
+extern void func_SetupFileLog(void);
 extern void func_DiskSpaceSections(void);
 extern void func_ClassAddProperty(void);
 extern void func_AcpiDeviceCapabilities(void);
@@ -100,6 +102,8 @@ extern void func_WineFakeDlls(void);
 extern void func_ClassPropertyAndLog(void);
 const struct test winetest_testlist[] =
 {
+    { "SetupErrorDialogs", func_SetupErrorDialogs },
+    { "SetupFileLog", func_SetupFileLog },
     { "DiskSpaceSections", func_DiskSpaceSections },
     { "ClassAddProperty", func_ClassAddProperty },
     { "AcpiDeviceCapabilities", func_AcpiDeviceCapabilities },

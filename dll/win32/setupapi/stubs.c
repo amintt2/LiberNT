@@ -30,40 +30,6 @@ BOOL WINAPI pSetupRegistryDelnode(DWORD x, DWORD y)
 }
 
 /***********************************************************************
- *      SetupPromptReboot(SETUPAPI.@)
- */
-INT WINAPI SetupPromptReboot( HSPFILEQ file_queue, HWND owner, BOOL scan_only )
-{
-    FIXME("%p, %p, %d\n", file_queue, owner, scan_only);
-    return 0;
-}
-
-/***********************************************************************
- *              SetupLogFileW  (SETUPAPI.@)
- */
-BOOL WINAPI SetupLogFileW(HSPFILELOG file_log, PCWSTR section, PCWSTR source, PCWSTR target,
-                          DWORD checksum, PCWSTR tag, PCWSTR description, PCWSTR other, DWORD flags)
-{
-    FIXME("(%p, %s, '%s', '%s', %lu, %s, %s, %s, %lu): stub\n", file_log,
-          debugstr_w(section), debugstr_w(source), debugstr_w(target), checksum,
-          debugstr_w(tag), debugstr_w(description), debugstr_w(other), flags);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
-}
-
-/***********************************************************************
- *              SetupLogFileA  (SETUPAPI.@)
- */
-BOOL WINAPI SetupLogFileA(HSPFILELOG file_log, PCSTR section, PCSTR source, PCSTR target,
-                          DWORD checksum, PCSTR tag, PCSTR description, PCSTR other, DWORD flags)
-{
-    FIXME("(%p, %p, '%s', '%s', %lu, %p, %p, %p, %lu): stub\n", file_log,
-          section, source, target, checksum, tag, description, other, flags);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
-}
-
-/***********************************************************************
  *              SetupDiDrawMiniIcon  (SETUPAPI.@)
  */
 INT WINAPI SetupDiDrawMiniIcon(HDC hdc, RECT rect, INT index, DWORD flags)

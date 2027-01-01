@@ -274,47 +274,23 @@ static BOOL store_user_dirid( HINF hinf, int id, WCHAR *str )
 }
 
 
+static void remove_user_dirid( int id )
+{
+    int i;
+
+    for (i = 0; i < nb_user_dirids; i++) if (user_dirids[i].id == id) break;
+    if (i == nb_user_dirids) return;
+    free( user_dirids[i].str );
+    user_dirids[i] = user_dirids[--nb_user_dirids];
+}
+
+
 /***********************************************************************
  *		SetupSetDirectoryIdA    (SETUPAPI.@)
  */
 BOOL WINAPI SetupSetDirectoryIdA( HINF hinf, DWORD id, PCSTR dir )
 {
-    UNICODE_STRING dirW;
-#ifdef __LIBERNT__
-    WCHAR *str;
-#endif
-    int i;
-
-    if (!id)  /* clear everything */
-    {
-        for (i = 0; i < nb_user_dirids; i++) free( user_dirids[i].str );
-        nb_user_dirids = 0;
-        return TRUE;
-    }
-    if (id < DIRID_USER)
-    {
-        SetLastError( ERROR_INVALID_PARAMETER );
-        return FALSE;
-    }
-
-    /* duplicate the string */
-    if (!RtlCreateUnicodeStringFromAsciiz( &dirW, dir ))
-    {
-        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
-        return FALSE;
-    }
-#ifdef __LIBERNT__
-    str = wcsdup( dirW.Buffer );
-    RtlFreeUnicodeString( &dirW );
-    if (!str)
-    {
-        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
-        return FALSE;
-    }
-    return store_user_dirid( hinf, id, str );
-#else
-    return store_user_dirid( hinf, id, dirW.Buffer );
-#endif
+    return SetupSetDirectoryIdExA( hinf, id, dir, SETDIRID_NOT_FULL_PATH, 0, NULL );
 }
 
 
@@ -323,24 +299,69 @@ BOOL WINAPI SetupSetDirectoryIdA( HINF hinf, DWORD id, PCSTR dir )
  */
 BOOL WINAPI SetupSetDirectoryIdW( HINF hinf, DWORD id, PCWSTR dir )
 {
-    int i, len;
-    WCHAR *str;
+    return SetupSetDirectoryIdExW( hinf, id, dir, SETDIRID_NOT_FULL_PATH, 0, NULL );
+}
 
-    if (!id)  /* clear everything */
+
+/***********************************************************************
+ *		SetupSetDirectoryIdExA    (SETUPAPI.@)
+ */
+BOOL WINAPI SetupSetDirectoryIdExA( HINF hinf, DWORD id, PCSTR dir, DWORD flags, DWORD reserved1, PVOID reserved2 )
+{
+    WCHAR *dirW = strdupAtoW( dir );
+    BOOL ret;
+
+    if (dir && !dirW)
     {
-        for (i = 0; i < nb_user_dirids; i++) free( user_dirids[i].str );
-        nb_user_dirids = 0;
-        return TRUE;
+        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+        return FALSE;
     }
-    if (id < DIRID_USER)
+    ret = SetupSetDirectoryIdExW( hinf, id, dirW, flags, reserved1, reserved2 );
+    HeapFree( GetProcessHeap(), 0, dirW );
+    return ret;
+}
+
+
+/***********************************************************************
+ *		SetupSetDirectoryIdExW    (SETUPAPI.@)
+ */
+BOOL WINAPI SetupSetDirectoryIdExW( HINF hinf, DWORD id, PCWSTR dir, DWORD flags, DWORD reserved1, PVOID reserved2 )
+{
+    WCHAR *str;
+    DWORD len;
+
+    if (reserved1 || reserved2 || (flags & ~SETDIRID_NOT_FULL_PATH))
     {
         SetLastError( ERROR_INVALID_PARAMETER );
         return FALSE;
     }
+    if (!id)  /* clear everything */
+    {
+        while (nb_user_dirids) free( user_dirids[--nb_user_dirids].str );
+        return TRUE;
+    }
+    if (id < DIRID_USER || id == DIRID_ABSOLUTE_16BIT)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (!dir)
+    {
+        remove_user_dirid( id );
+        return TRUE;
+    }
 
-    /* duplicate the string */
-    len = (lstrlenW(dir)+1) * sizeof(WCHAR);
-    if (!(str = malloc( len ))) return FALSE;
-    memcpy( str, dir, len );
-    return store_user_dirid( hinf, id, str );
+    if (flags & SETDIRID_NOT_FULL_PATH) str = wcsdup( dir );
+    else
+    {
+        if (!(len = GetFullPathNameW( dir, 0, NULL, NULL ))) return FALSE;
+        if ((str = malloc( len * sizeof(WCHAR) ))) GetFullPathNameW( dir, len, str, NULL );
+    }
+    if (!str || !store_user_dirid( hinf, id, str ))
+    {
+        free( str );
+        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+        return FALSE;
+    }
+    return TRUE;
 }
