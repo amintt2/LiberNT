@@ -588,7 +588,10 @@ static HRESULT module_parse(struct library_module *module)
                 || !(function->name = read_string(header->code, header->size, entry[1])))
             hr = E_FAIL;
         else
-            hr = function_parse(function, &desc.sections[i].data);
+        {
+            function->dxbc = desc.sections[i].data;
+            hr = function_parse(function, &function->dxbc);
+        }
         ++count;
     }
 
