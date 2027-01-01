@@ -24,11 +24,10 @@ EvtArchiveExportedLog(
 
     UNREFERENCED_PARAMETER(Locale);
 
-    if (Session != NULL)
-        Error = ERROR_INVALID_HANDLE;
-    else if (LogFilePath == NULL || *LogFilePath == UNICODE_NULL || Flags != 0)
+    Error = CheckSession(Session);
+    if (Error == ERROR_SUCCESS && (LogFilePath == NULL || *LogFilePath == UNICODE_NULL || Flags != 0))
         Error = ERROR_INVALID_PARAMETER;
-    else
+    else if (Error == ERROR_SUCCESS)
         Error = OpenLogFile(LogFilePath, &FullPath, NULL, &Log);
     if (Error == ERROR_SUCCESS)
     {

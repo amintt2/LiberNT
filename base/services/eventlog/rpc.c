@@ -280,6 +280,7 @@ ElfDeleteEventLogHandle(PIELF_HANDLE LogHandle)
     RemoveEntryList(&pLogHandle->LogHandleListEntry);
     LeaveCriticalSection(&LogHandleListCs);
 
+    UnwatchLogFile(pLogHandle);
     LogfClose(pLogHandle->LogFile, FALSE);
 
     HeapFree(GetProcessHeap(), 0, pLogHandle);
@@ -442,8 +443,13 @@ ElfrChangeNotify(
     RPC_CLIENT_ID ClientId,
     ULONG Event)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    PLOGHANDLE pLogHandle;
+
+    pLogHandle = ElfGetLogHandleEntryByHandle(LogHandle);
+    if (!pLogHandle || (pLogHandle->Flags & LOG_HANDLE_BACKUP_FILE))
+        return STATUS_INVALID_HANDLE;
+
+    return WatchLogFile(pLogHandle, ClientId.UniqueProcess, Event);
 }
 
 

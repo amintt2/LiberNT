@@ -174,6 +174,21 @@ NTSTATUS InitLogPort(VOID);
 
 NTSTATUS ProcessPortMessage(VOID);
 
+/* notify.c */
+NTSTATUS
+WatchLogFile(
+    _In_ PLOGHANDLE LogHandle,
+    _In_ ULONG ProcessId,
+    _In_ ULONG ClientEvent);
+
+VOID
+UnwatchLogFile(
+    _In_ PLOGHANDLE LogHandle);
+
+VOID
+SignalLogChange(
+    _In_ PLOGFILE LogFile);
+
 /* rpc.c */
 DWORD WINAPI RpcThreadRoutine(LPVOID lpParameter);
 
