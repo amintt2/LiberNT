@@ -24,6 +24,10 @@ host_extract(${CMAKE_CURRENT_BINARY_DIR}/admin_result.h SOURCE ${LIBERNT_HOST_SO
     FUNCTIONS EnableTargetAdministrator)
 host_c_test(NAME setup.admin_result SOURCE t_admin_result.c COMPONENT syssetup INCLUDES ${CMAKE_CURRENT_BINARY_DIR}
     SOURCES ${CMAKE_CURRENT_BINARY_DIR}/admin_result.h)
+host_extract(${CMAKE_CURRENT_BINARY_DIR}/target_drive.h SOURCE ${LIBERNT_HOST_SOURCE_ROOT}/dll/win32/syssetup/target.c
+    FUNCTIONS QueryRootName CheckTargetDrive)
+host_c_test(NAME setup.target_drive SOURCE t_target_drive.c COMPONENT syssetup INCLUDES ${CMAKE_CURRENT_BINARY_DIR}
+    SOURCES ${CMAKE_CURRENT_BINARY_DIR}/target_drive.h)
 host_c_test(NAME setup.system_profile_owner SOURCE t_system_profile_owner.c COMPONENT userenv)
 host_c_test(NAME setup.legacy_admin_profile SOURCE t_legacy_admin_profile.c COMPONENT userenv)
 host_c_test(NAME setup.inf_detach SOURCE t_inf_detach.c COMPONENT setupapi)
