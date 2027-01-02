@@ -30,7 +30,7 @@ PFN_COUNT MiUsedSwapPages;
 UCHAR MmDisablePagingExecutive = 1;
 
 static PMI_NT_PAGEFILE MiPagingFile;
-static KGUARDED_MUTEX MiPagingFileCreationLock;
+static EX_PUSH_LOCK MiPagingFileCreationLock;
 static BOOLEAN MiPagingFileLockReady;
 static WORK_QUEUE_ITEM MiPagingFileExtendItem;
 static KEVENT MiPagingFileExtendEvent;
@@ -55,7 +55,7 @@ VOID
 MiPageFileCreationInitialize(VOID)
 {
     ASSERT(!MiPagingFileLockReady);
-    KeInitializeGuardedMutex(&MiPagingFileCreationLock);
+    ExInitializePushLock(&MiPagingFileCreationLock);
     MiPagingFileLockReady = TRUE;
 }
 
@@ -528,11 +528,13 @@ NtCreatePagingFile(
         return STATUS_INVALID_PARAMETER_2;
     }
 
-    KeAcquireGuardedMutex(&MiPagingFileCreationLock);
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&MiPagingFileCreationLock);
 
     if (MI_ATOMIC_READ_POINTER(&MiPagingFile) != NULL)
     {
-        KeReleaseGuardedMutex(&MiPagingFileCreationLock);
+        ExReleasePushLockExclusive(&MiPagingFileCreationLock);
+        KeLeaveCriticalRegion();
         ExFreePoolWithTag(Buffer, 'nPmM');
         return STATUS_TOO_MANY_PAGING_FILES;
     }
@@ -540,7 +542,8 @@ NtCreatePagingFile(
     PagingFile = ExAllocatePoolWithTag(NonPagedPool, sizeof(*PagingFile), 'fPmM');
     if (PagingFile == NULL)
     {
-        KeReleaseGuardedMutex(&MiPagingFileCreationLock);
+        ExReleasePushLockExclusive(&MiPagingFileCreationLock);
+        KeLeaveCriticalRegion();
         ExFreePoolWithTag(Buffer, 'nPmM');
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -595,7 +598,8 @@ NtCreatePagingFile(
 
         ExFreePoolWithTag(PagingFile, 'fPmM');
         ExFreePoolWithTag(Buffer, 'nPmM');
-        KeReleaseGuardedMutex(&MiPagingFileCreationLock);
+        ExReleasePushLockExclusive(&MiPagingFileCreationLock);
+        KeLeaveCriticalRegion();
         return Status;
     }
 
@@ -622,7 +626,8 @@ NtCreatePagingFile(
     DbgPrint("Paging file %wZ created, %I64u MB, maximum %I64u MB\n", &PagingFile->Name,
              MiPageFileSlotCount(&PagingFile->Core) >> (20 - PAGE_SHIFT), PagingFile->MaximumSlots >> (20 - PAGE_SHIFT));
 
-    KeReleaseGuardedMutex(&MiPagingFileCreationLock);
+    ExReleasePushLockExclusive(&MiPagingFileCreationLock);
+    KeLeaveCriticalRegion();
 
     if (PagingFile->FileObject->DeviceObject->Flags & DO_SYSTEM_BOOT_PARTITION)
         IoInitializeCrashDump(PagingFile->FileHandle);

@@ -544,6 +544,38 @@ IopAnswerFromFileObject(
     return STATUS_SUCCESS;
 }
 
+/*
+ * Sends a request whose event and status block are on the stack of the caller. The completion APC would reach them too
+ * late where special kernel APCs are held back, so a request the driver did not pend is finished here.
+ */
+NTSTATUS
+IopSendLocalRequest(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PIRP Irp)
+{
+    PIO_STATUS_BLOCK IoStatusBlock = Irp->UserIosb;
+    PKEVENT Event = Irp->UserEvent;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    ASSERT(Irp->RequestorMode == KernelMode);
+    ASSERT(Irp->Flags & IRP_SYNCHRONOUS_API);
+
+    /* An error the driver returns at once leaves the status block as it is */
+    IoStatusBlock->Information = 0;
+    Irp->Flags |= IRP_DEFER_IO_COMPLETION;
+    Status = IoCallDriver(DeviceObject, Irp);
+    if (Status != STATUS_PENDING)
+    {
+        Irp->UserEvent = NULL;
+        return IopCompleteDeferredIrp(Irp, FileObject);
+    }
+
+    KeWaitForSingleObject(Event, Executive, KernelMode, FALSE, NULL);
+    return IoStatusBlock->Status;
+}
+
 NTSTATUS
 IopQueryDeviceInformation(
     _In_ PFILE_OBJECT FileObject,
@@ -600,12 +632,7 @@ IopQueryDeviceInformation(
             (FS_INFORMATION_CLASS)InformationClass;
     }
 
-    Status = IoCallDriver(DeviceObject, Irp);
-    if (Status == STATUS_PENDING)
-    {
-        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
-        Status = IoStatusBlock.Status;
-    }
+    Status = IopSendLocalRequest(DeviceObject, FileObject, Irp);
 
     if (ReturnedLength != NULL)
     {
@@ -920,12 +947,7 @@ IoSetInformation(
     StackPtr->Parameters.SetFile.Length = Length;
     StackPtr->Parameters.SetFile.FileInformationClass = FileInformationClass;
 
-    Status = IoCallDriver(DeviceObject, Irp);
-    if (Status == STATUS_PENDING)
-    {
-        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
-        Status = IoStatusBlock.Status;
-    }
+    Status = IopSendLocalRequest(DeviceObject, FileObject, Irp);
 
     return Status;
 }

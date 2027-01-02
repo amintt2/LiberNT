@@ -23,6 +23,11 @@
 /* The next record takes the name this one deletes. A driver that does not know the flag makes the two one by one. */
 #define NTFS_TXF_LOG_REPLACED 1
 
+/* Recovery that fails with a temporary error: tries at once, then waits of 1, 2, 4 ... seconds, about 2 minutes in all */
+#define NTFS_TXF_RECOVERY_TRIES_AT_ONCE 4
+#define NTFS_TXF_RECOVERY_TRIES 12
+#define NTFS_TXF_RECOVERY_WAIT (1000ULL * 10000)
+
 typedef enum _NTFS_TXF_KIND
 {
     NtfsTxfCreated,
@@ -943,6 +948,7 @@ NtfsTxfClearReadOnly(_In_ PVolumeContextBlock VolCB,
     return Status;
 }
 
+/* With ChildrenOnly, which empties the staging directory, new transactions do not use the numbers of names that stay. */
 static
 NTSTATUS
 NtfsTxfDeleteTree(_In_ PVolumeContextBlock VolCB,
@@ -951,10 +957,11 @@ NtfsTxfDeleteTree(_In_ PVolumeContextBlock VolCB,
 {
     PFILE_DIRECTORY_INFORMATION Entry;
     IO_STATUS_BLOCK IoStatus;
-    UNICODE_STRING Child;
+    UNICODE_STRING Child, Leaf;
     HANDLE Handle;
     PUCHAR Buffer;
     NTSTATUS Status;
+    ULONG Id;
     BOOLEAN Restart = TRUE;
 
     Status = NtfsTxfOpen(VolCB, Path, FILE_LIST_DIRECTORY, 0, FILE_OPEN,
@@ -985,9 +992,13 @@ NtfsTxfDeleteTree(_In_ PVolumeContextBlock VolCB,
         }
         if (!NT_SUCCESS(NtfsTxfChild(&Child, Path, Entry->FileName, (USHORT)Entry->FileNameLength)))
             break;
-        NtfsTxfDeleteTree(VolCB, &Child, FALSE);
+        Leaf.Buffer = Entry->FileName;
+        Leaf.Length = Leaf.MaximumLength = (USHORT)Entry->FileNameLength;
+        /* A name that stays, such as one whose file is gone after a power cut, must not be found first again */
+        Restart = NT_SUCCESS(NtfsTxfDeleteTree(VolCB, &Child, FALSE));
         NtfsTxfFreeString(&Child);
-        Restart = TRUE;
+        if (!Restart && ChildrenOnly && NT_SUCCESS(RtlUnicodeStringToInteger(&Leaf, 10, &Id)))
+            VolCB->TxfNextId = max(VolCB->TxfNextId, Id);
     }
     ExFreePoolWithTag(Buffer, TAG_NTFS_TXF);
     ZwClose(Handle);
@@ -2087,17 +2098,24 @@ NTSTATUS
 NtfsTxfRecoverOneLog(_In_ PVolumeContextBlock VolCB,
                      _In_ HANDLE Staging,
                      _Inout_ PUCHAR Buffer,
+                     _In_ ULONG Skip,
                      _Out_ PBOOLEAN Found)
 {
     PNTFS_TXF_LOG_HEADER Log;
     UNICODE_STRING Path;
     HANDLE Handle;
-    ULONG LogSize;
+    ULONG LogSize, Index;
     NTSTATUS Status;
 
-    Status = NtfsTxfNextLog(Staging, Buffer, TRUE, &Path, Found);
-    if (!NT_SUCCESS(Status) || !*Found)
-        return Status;
+    for (Index = 0;; Index++)
+    {
+        Status = NtfsTxfNextLog(Staging, Buffer, Index == 0, &Path, Found);
+        if (!NT_SUCCESS(Status) || !*Found)
+            return Status;
+        if (Index == Skip)
+            break;
+        NtfsTxfFreeString(&Path);
+    }
     Status = NtfsTxfReadLog(VolCB, &Path, &Log, &LogSize);
     if (NT_SUCCESS(Status))
     {
@@ -2123,10 +2141,42 @@ NtfsTxfRecoverOneLog(_In_ PVolumeContextBlock VolCB,
     }
     if (Log)
         ExFreePoolWithTag(Log, TAG_NTFS_TXF);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("TxF: the log %wZ stays with its staged files: 0x%08lx\n", &Path, Status);
     NtfsTxfFreeString(&Path);
     return Status;
 }
 
+/* Whether the same step can succeed a little later. All other errors come from what the volume holds. */
+static
+BOOLEAN
+NtfsTxfIsTemporary(_In_ NTSTATUS Status)
+{
+    switch (Status)
+    {
+        case STATUS_INSUFFICIENT_RESOURCES:
+        case STATUS_NO_MEMORY:
+        case STATUS_WORKING_SET_QUOTA:
+        case STATUS_IO_DEVICE_ERROR:
+        case STATUS_UNEXPECTED_IO_ERROR:
+        case STATUS_IO_TIMEOUT:
+        case STATUS_DEVICE_BUSY:
+        case STATUS_DEVICE_NOT_READY:
+        case STATUS_VERIFY_REQUIRED:
+        case STATUS_ACCESS_DENIED: /* A file to replace is open */
+        case STATUS_SHARING_VIOLATION:
+        case STATUS_FILE_LOCK_CONFLICT:
+        case STATUS_USER_MAPPED_FILE:
+        case STATUS_CANNOT_DELETE:
+        case STATUS_DELETE_PENDING:
+        case STATUS_DISK_FULL:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+/* A log that cannot be finished is kept and does not hold up the others: what two logs change is never the same. */
 static
 NTSTATUS
 NtfsTxfRecoverStaging(_In_ PVolumeContextBlock VolCB)
@@ -2134,7 +2184,8 @@ NtfsTxfRecoverStaging(_In_ PVolumeContextBlock VolCB)
     HANDLE Staging;
     PUCHAR Buffer;
     BOOLEAN Found;
-    NTSTATUS Status;
+    ULONG Kept = 0;
+    NTSTATUS Status, KeptStatus = STATUS_SUCCESS;
 
     ASSERT(!ReadAcquire(&VolCB->TxfActiveCount));
     Status = NtfsTxfOpenStaging(VolCB, FALSE, &Staging);
@@ -2146,13 +2197,22 @@ NtfsTxfRecoverStaging(_In_ PVolumeContextBlock VolCB)
         ZwClose(Staging);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    do
+    for (;;)
     {
-        Status = NtfsTxfRecoverOneLog(VolCB, Staging, Buffer, &Found);
-    } while (NT_SUCCESS(Status) && Found);
+        Status = NtfsTxfRecoverOneLog(VolCB, Staging, Buffer, Kept, &Found);
+        if (!Found || NtfsTxfIsTemporary(Status))
+            break;
+        if (!NT_SUCCESS(Status))
+        {
+            Kept++;
+            KeptStatus = Status;
+        }
+    }
     ExFreePoolWithTag(Buffer, TAG_NTFS_TXF);
     ZwClose(Staging);
 
+    if (NT_SUCCESS(Status))
+        Status = KeptStatus;
     if (NT_SUCCESS(Status))
         Status = NtfsTxfDeleteTree(VolCB, &NtfsTxfStagingRoot, TRUE);
     if (NT_SUCCESS(Status))
@@ -2273,12 +2333,40 @@ NtfsTxfReadUnfinished(_In_ PVolumeContextBlock VolCB)
     NtfsTxfSetUnfinished(VolCB, Unfinished, Unknown || !NT_SUCCESS(Status));
 }
 
+/* A temporary error is tried again at later opens, at first at once and then after a growing wait. */
+static
+VOID
+NtfsTxfRecoveryFailed(_In_ PVolumeContextBlock VolCB,
+                      _In_ NTSTATUS Status)
+{
+    BOOLEAN LastTry = ++VolCB->TxfRecoveryFailures >= NTFS_TXF_RECOVERY_TRIES;
+    BOOLEAN Park = LastTry || !NtfsTxfIsTemporary(Status);
+
+    VolCB->TxfRecoveryStatus = Status;
+    /* The list of a failed commit still has the files of logs that are finished by now */
+    if ((Park || VolCB->TxfUnfinishedUnknown) && VolCB->TxfDeviceName.Buffer)
+        NtfsTxfReadUnfinished(VolCB);
+    /* While the files of the logs are not known, all files of the volume are guarded */
+    if (Park && (LastTry || !VolCB->TxfUnfinishedUnknown))
+    {
+        VolCB->TxfRecoveryParked = TRUE;
+        DPRINT1("TxF: recovery of %wZ stopped after %lu tries with 0x%08lx. The volume stays in use without new "
+                "transactions. Finished steps stay, the others wait in %wZ for the next mount\n",
+                &VolCB->TxfDeviceName, VolCB->TxfRecoveryFailures, Status, &NtfsTxfStagingRoot);
+    }
+    else if (VolCB->TxfRecoveryFailures > NTFS_TXF_RECOVERY_TRIES_AT_ONCE)
+    {
+        VolCB->TxfRecoveryRetryTime = KeQueryInterruptTime() +
+            (NTFS_TXF_RECOVERY_WAIT << (VolCB->TxfRecoveryFailures - NTFS_TXF_RECOVERY_TRIES_AT_ONCE - 1));
+    }
+}
+
 static
 NTSTATUS
 NtfsTxfRecoverIfPending(_In_ PVolumeContextBlock VolCB,
                         _In_ PDEVICE_OBJECT VolumeDeviceObject)
 {
-    NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS Status;
 
     if (!ReadAcquire(&VolCB->TxfRecoveryPending) ||
         VolCB->TxfRecoveryThread == PsGetCurrentThread() ||
@@ -2289,7 +2377,15 @@ NtfsTxfRecoverIfPending(_In_ PVolumeContextBlock VolCB,
 
     KeEnterCriticalRegion();
     ExfAcquirePushLockExclusive(&VolCB->TxfStagingLock);
-    if (ReadAcquire(&VolCB->TxfRecoveryPending) && !ReadAcquire(&VolCB->TxfActiveCount))
+    if (!ReadAcquire(&VolCB->TxfRecoveryPending) || ReadAcquire(&VolCB->TxfActiveCount))
+    {
+        Status = STATUS_SUCCESS;
+    }
+    else if (VolCB->TxfRecoveryParked || KeQueryInterruptTime() < VolCB->TxfRecoveryRetryTime)
+    {
+        Status = VolCB->TxfRecoveryStatus;
+    }
+    else
     {
         VolCB->TxfRecoveryThread = PsGetCurrentThread();
         VolCB->TxfBootVolume = VolumeDeviceObject->Vpb && VolumeDeviceObject->Vpb->RealDevice &&
@@ -2299,8 +2395,8 @@ NtfsTxfRecoverIfPending(_In_ PVolumeContextBlock VolCB,
             Status = NtfsTxfRecoverStaging(VolCB);
         if (NT_SUCCESS(Status))
             NtfsTxfSetUnfinished(VolCB, NULL, FALSE);
-        else if (VolCB->TxfUnfinishedUnknown && VolCB->TxfDeviceName.Buffer)
-            NtfsTxfReadUnfinished(VolCB);
+        else
+            NtfsTxfRecoveryFailed(VolCB, Status);
         VolCB->TxfRecoveryThread = NULL;
     }
     ExfReleasePushLockExclusive(&VolCB->TxfStagingLock);
@@ -2441,6 +2537,16 @@ NtfsTxfDiscard(_In_ PNTFS_TXF_TRANSACTION Txf)
 
 static
 VOID
+NtfsTxfResetRecovery(_Inout_ PVolumeContextBlock VolCB)
+{
+    VolCB->TxfRecoveryFailures = 0;
+    VolCB->TxfRecoveryStatus = STATUS_SUCCESS;
+    VolCB->TxfRecoveryRetryTime = 0;
+    VolCB->TxfRecoveryParked = FALSE;
+}
+
+static
+VOID
 NtfsTxfEnd(_In_ PNTFS_TXF_TRANSACTION Txf,
            _In_ BOOLEAN Commit)
 {
@@ -2474,6 +2580,8 @@ NtfsTxfEnd(_In_ PNTFS_TXF_TRANSACTION Txf,
         /* Its files are never free in between, and an open that finds no transaction sees that recovery is pending */
         NtfsTxfReference(Txf);
         InsertTailList(&VolCB->TxfUnfinished, &Txf->Link);
+        /* No recovery runs while this transaction is active */
+        NtfsTxfResetRecovery(VolCB);
         WriteRelease(&VolCB->TxfRecoveryPending, TRUE);
     }
     InterlockedDecrement(&VolCB->TxfActiveCount);
@@ -2769,6 +2877,7 @@ NtfsTxfInitializeVolume(_Inout_ PVolumeContextBlock VolCB)
     InitializeListHead(&VolCB->TxfUnfinished);
     VolCB->TxfUnfinishedUnknown = FALSE;
     VolCB->TxfBootVolume = FALSE;
+    NtfsTxfResetRecovery(VolCB);
     if (!NtfsTxfVolumeSupported(VolCB))
         return;
 
@@ -3004,7 +3113,7 @@ NtfsTxfPrepareCreate(_In_ PDEVICE_OBJECT VolumeDeviceObject,
 
     Status = NtfsTxfRecoverIfPending(VolCB, VolumeDeviceObject);
     if (!NT_SUCCESS(Status) && TxnParameters)
-        return Status;
+        return NtfsTxfIsTemporary(Status) ? Status : STATUS_RM_METADATA_CORRUPT;
     NtfsTxfSplitStream(&FileObject->FileName, &Name, &Stream);
     while (Name.Length > sizeof(WCHAR) && Name.Buffer[Name.Length / sizeof(WCHAR) - 1] == L'\\')
         Name.Length -= sizeof(WCHAR);

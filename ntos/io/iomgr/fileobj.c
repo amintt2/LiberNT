@@ -702,12 +702,7 @@ IopGetSetSecurityObject(
             SecurityDescriptor;
     }
 
-    Status = IoCallDriver(DeviceObject, Irp);
-    if (Status == STATUS_PENDING)
-    {
-        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
-        Status = IoStatusBlock.Status;
-    }
+    Status = IopSendLocalRequest(DeviceObject, FileObject, Irp);
 
     if (Status == STATUS_INVALID_DEVICE_REQUEST)
     {
