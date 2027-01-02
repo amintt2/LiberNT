@@ -657,6 +657,42 @@ NTSTATUS WINAPI wow64_NtQueryVirtualMemory( UINT *args )
         break;
     }
 
+#ifdef __LIBERNT__
+    case MemoryWorkingSetInformation:  /* count, then that many entries of page address and flags */
+    {
+        ULONG *info32 = ptr;
+        ULONG_PTR *info;
+        const SIZE_T max_size = 0x100000 + 1;  /* all pages below 4 GB, and the count */
+        SIZE_T i, size = 1024, count = 0, room = len / sizeof(*info32) - 1;
+
+        if (len < 2 * sizeof(*info32)) return STATUS_INFO_LENGTH_MISMATCH;
+
+        /* All pages below 4 GB are needed for the count, and there may be more of them at each try. The list is
+         * sorted by address, so a short one has them all when it ends above 4 GB or has room for every such page. */
+        for (;;)
+        {
+            if (!(info = Wow64AllocateTemp( size * sizeof(*info) ))) return STATUS_NO_MEMORY;
+            status = NtQueryVirtualMemory( handle, addr, class, info, size * sizeof(*info), NULL );
+            if (status != STATUS_INFO_LENGTH_MISMATCH) break;
+            if (info[size - 1] > MAXDWORD || size == max_size) break;
+            size = min( max( size * 2, info[0] + info[0] / 4 + 64 ), max_size );
+        }
+        if (status && status != STATUS_INFO_LENGTH_MISMATCH) return status;
+
+        /* flags are in the same bits; pages above 4 GB have no 32-bit address and are left out */
+        for (i = 1; i <= info[0] && i < size; i++)
+        {
+            if (info[i] > MAXDWORD) continue;
+            if (count < room) info32[count + 1] = info[i];
+            count++;
+        }
+        status = count > room ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
+        info32[0] = count;
+        res_len = (min( count, room ) + 1) * sizeof(*info32);
+        break;
+    }
+#endif
+
     case MemoryWorkingSetExInformation:  /* MEMORY_WORKING_SET_EX_INFORMATION */
     {
         MEMORY_WORKING_SET_EX_INFORMATION32 *info32 = ptr;
