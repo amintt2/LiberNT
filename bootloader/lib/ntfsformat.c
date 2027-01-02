@@ -134,6 +134,25 @@ NvFillUpCase(
     }
 }
 
+/* The CRC-64 of RtlCrc64, which the loader does not have */
+static
+ULONGLONG
+NvChecksum(
+    _In_reads_bytes_(Length) const UCHAR *Data,
+    _In_ ULONG Length)
+{
+    ULONGLONG Crc = ~0ULL;
+    ULONG i, Bit;
+
+    for (i = 0; i < Length; i++)
+    {
+        Crc ^= Data[i];
+        for (Bit = 0; Bit < 8; Bit++)
+            Crc = (Crc >> 1) ^ ((Crc & 1) ? 0x9A6C9329AC4BC9B5ULL : 0);
+    }
+    return ~Crc;
+}
+
 static
 PNV_FILE
 NvStartSystemFile(
@@ -444,6 +463,7 @@ NvMakeVolume(
     ULONGLONG UpCaseClusters = NV_UPCASE_CHARS * 2 / NV_FORMAT_CLUSTER;
     ULONGLONG MftBytes = NV_FORMAT_RECORDS * NV_FORMAT_RECORD;
     ULONGLONG MftBits, Definitions, UpCase, Bitmap, Log, Cluster;
+    UCHAR UpCaseInfo[32] = {0};
     PNV_FILE File;
     ULONG Length, i;
     NTSTATUS Status;
@@ -556,8 +576,14 @@ NvMakeVolume(
     for (i = 0; i < NV_UPCASE_CHARS; i++)
         NvPut(Base + UpCase * NV_FORMAT_CLUSTER + i * 2, 2, Volume->UpCase[i]);
     File = NvStartSystemFile(Format, NV_RECORD_UPCASE, 0, Format->ReadOnlyId);
-    if (!NvAddPlaced(File, NV_TYPE_DATA, NULL, UpCase, UpCaseClusters, NV_UPCASE_CHARS * 2, NV_UPCASE_CHARS * 2))
+    /* By this stream chkdsk knows the table is intact; the version of the system that made it stays zero */
+    NvPut(UpCaseInfo, 4, sizeof(UpCaseInfo));
+    NvPut(UpCaseInfo + 8, 8, NvChecksum(Base + UpCase * NV_FORMAT_CLUSTER, NV_UPCASE_CHARS * 2));
+    if (!NvAddPlaced(File, NV_TYPE_DATA, NULL, UpCase, UpCaseClusters, NV_UPCASE_CHARS * 2, NV_UPCASE_CHARS * 2) ||
+        !NvAddAttr(File, NV_TYPE_DATA, "$Info", UpCaseInfo, sizeof(UpCaseInfo)))
+    {
         return STATUS_NO_MEMORY;
+    }
     Status = NvFinishSystemFile(File, Format->Root, "$UpCase", NV_SPACE_BOTH);
     if (!NT_SUCCESS(Status))
         return Status;

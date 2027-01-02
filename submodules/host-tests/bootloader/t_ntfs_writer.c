@@ -440,6 +440,50 @@ static uint32_t CheckIndex(uint32_t n, const char* name)
 }
 
 /* Lost clusters, lost records and an old size in a folder are the only traces an interrupted write may leave */
+/* chkdsk of Windows 11 wants $Info to hold the checksum of the table, which is the one of RtlCrc64 */
+static uint64_t Crc64(const uint8_t* data, uint64_t size)
+{
+    uint64_t crc = ~0ull;
+    int i;
+
+    while (size--)
+    {
+        crc ^= *data++;
+        for (i = 0; i < 8; i++)
+            crc = crc & 1 ? crc >> 1 ^ 0x9A6C9329AC4BC9B5ull : crc >> 1;
+    }
+    return ~crc;
+}
+
+static void CheckUpCase(void)
+{
+    static const uint8_t none[16];
+    STREAM table, info;
+    uint32_t i;
+
+    if (Crc64((const uint8_t*)"123456789", 9) != 0xAE8B14860A799888ull)
+        bad("the checksum of the test is wrong");
+    if (!LoadStream(10, 0x80, "", &table, 0) || table.Size != 65536 * 2)
+        bad("$UpCase has no table");
+    else
+    {
+        for (i = 0; i < 65536 && Le(table.Data + i * 2, 2) == Up(i); i++)
+            ;
+        if (i != 65536)
+            bad("$UpCase differs at %x", i);
+        if (!LoadStream(10, 0x80, "$Info", &info, 0) || info.Size != 32)
+            bad("$UpCase has no $Info");
+        else
+        {
+            if (Le(info.Data, 8) != 32 || memcmp(info.Data + 16, none, 16) ||
+                Le(info.Data + 8, 8) != Crc64(table.Data, table.Size))
+                bad("$UpCase:$Info does not describe the table");
+            free(info.Data);
+        }
+    }
+    free(table.Data);
+}
+
 static int CheckVolume(int allowlost)
 {
     uint8_t* r = calloc(1, 1024);
@@ -492,6 +536,7 @@ static int CheckVolume(int allowlost)
         }
     }
     NamesFound = calloc(4, Records);
+    CheckUpCase();
     LoadStream(0, 0xB0, "", &bits, 0);
     LoadStream(6, 0x80, "", &bitmap, 0);
     if (bitmap.Size * 8 < Clusters || bits.Size * 8 < Records)
