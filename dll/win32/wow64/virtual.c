@@ -662,18 +662,20 @@ NTSTATUS WINAPI wow64_NtQueryVirtualMemory( UINT *args )
     {
         ULONG *info32 = ptr;
         ULONG_PTR *info;
+        const SIZE_T max_size = 0x100000 + 1;  /* all pages below 4 GB, and the count */
         SIZE_T i, size = 1024, count = 0, room = len / sizeof(*info32) - 1;
-        unsigned int tries = 0;
 
         if (len < 2 * sizeof(*info32)) return STATUS_INFO_LENGTH_MISMATCH;
 
-        /* the whole list is needed to count the entries a 32-bit program can have, and it may grow meanwhile */
+        /* All pages below 4 GB are needed for the count, and there may be more of them at each try. The list is
+         * sorted by address, so a short one has them all when it ends above 4 GB or has room for every such page. */
         for (;;)
         {
             if (!(info = Wow64AllocateTemp( size * sizeof(*info) ))) return STATUS_NO_MEMORY;
             status = NtQueryVirtualMemory( handle, addr, class, info, size * sizeof(*info), NULL );
-            if (status != STATUS_INFO_LENGTH_MISMATCH || ++tries == 8) break;
-            size = info[0] + info[0] / 4 + 64;
+            if (status != STATUS_INFO_LENGTH_MISMATCH) break;
+            if (info[size - 1] > MAXDWORD || size == max_size) break;
+            size = min( max( size * 2, info[0] + info[0] / 4 + 64 ), max_size );
         }
         if (status && status != STATUS_INFO_LENGTH_MISMATCH) return status;
 
@@ -684,8 +686,7 @@ NTSTATUS WINAPI wow64_NtQueryVirtualMemory( UINT *args )
             if (count < room) info32[count + 1] = info[i];
             count++;
         }
-        if (status) count = max( info[0], room + 1 );  /* never complete: ask for a larger buffer */
-        else if (count > room) status = STATUS_INFO_LENGTH_MISMATCH;
+        status = count > room ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
         info32[0] = count;
         res_len = (min( count, room ) + 1) * sizeof(*info32);
         break;

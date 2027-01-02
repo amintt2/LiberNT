@@ -30,7 +30,8 @@ ULONG_PTR highest_user_address = 0x7ffeffff;
 USHORT native_machine = IMAGE_FILE_MACHINE_TARGET_HOST, current_machine = IMAGE_FILE_MACHINE_I386;
 
 static void *Pointers[3], *Blocks[64];
-static ULONG BlockCount, Calls, Pages, HighPages, Growth;
+static ULONG BlockCount, Calls, Pages, HighPages;
+static enum { STEADY, HIGH_GROWS, LOW_GROWS, ALWAYS_SHORT } Growth;
 static BOOL NoMemory;
 static NTSTATUS Failure;
 
@@ -47,8 +48,11 @@ void *WINAPI Wow64AllocateTemp(SIZE_T Bytes)
 
 static ULONG_PTR Entry(ULONG Index)
 {
-    return (0x10000 + (ULONG_PTR)Index * 0x1000) | (Index % 0x200);
+    return ((ULONG_PTR)Index * 0x1000) | (Index % 0x200);
 }
+
+/* The working set at each call: too large for a buffer with a quarter more room than the call before needed */
+static const ULONG Totals[] = { 1024, 1400, 1900, 2500, 3200, 4100, 5200, 6700 };
 
 /* What the kernel does: the low pages come first, and the count is right even when the buffer is too small */
 NTSTATUS WINAPI NtQueryVirtualMemory(HANDLE Process, LPCVOID Address, MEMORY_INFORMATION_CLASS Class, PVOID Buffer, SIZE_T Length, SIZE_T *Returned)
@@ -60,11 +64,20 @@ NTSTATUS WINAPI NtQueryVirtualMemory(HANDLE Process, LPCVOID Address, MEMORY_INF
     Calls++;
     if (Failure)
         return Failure;
+    Total = Totals[min(Calls, RTL_NUMBER_OF(Totals)) - 1];
+    if (Growth == HIGH_GROWS)
+        HighPages = Total - Pages;
+    else if (Growth == LOW_GROWS)
+        Pages = Total;
+    else if (Growth == ALWAYS_SHORT)
+    {
+        Pages = min(Capacity + 1, 0x100000);
+        HighPages = Capacity + 1 - Pages;
+    }
     Total = Pages + HighPages;
     for (Index = 0; Index < min(Total, Capacity); Index++)
         List[Index + 1] = Index < Pages ? Entry(Index) : HIGH_PAGE + (Index - Pages) * 0x1000;
     List[0] = Total;
-    Pages += Growth;
     if (Returned)
         *Returned = (min(Total, Capacity) + 1) * sizeof(*List);
     return Total > Capacity ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
@@ -88,13 +101,18 @@ static NTSTATUS Ask(ULONG *List, ULONG Length, ULONG *Returned)
 
 static void Check(ULONG Low, ULONG High, ULONG Room)
 {
-    ULONG *List = malloc((Room + 1) * sizeof(ULONG)), Returned = UNTOUCHED, Index, Filled = min(Low, Room);
+    ULONG *List = malloc((Room + 1) * sizeof(ULONG)), Returned = UNTOUCHED, Index, Filled;
     NTSTATUS Status;
 
     memset(List, 0xCC, (Room + 1) * sizeof(ULONG));
     Pages = Low;
     HighPages = High;
     Status = Ask(List, (Room + 1) * sizeof(ULONG), &Returned);
+    HOST_CHECK(Calls < 16);
+    /* What the last call saw */
+    Low = Pages;
+    High = HighPages;
+    Filled = min(Low, Room);
     HOST_CHECK_MSG(Status == (Low > Room ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS), "%u+%u in %u: status %x", Low, High, Room, Status);
     HOST_CHECK_MSG(List[0] == Low, "%u+%u in %u: count %u", Low, High, Room, List[0]);
     HOST_CHECK_MSG(Returned == (Filled + 1) * sizeof(ULONG), "%u+%u in %u: length %u", Low, High, Room, Returned);
@@ -120,17 +138,23 @@ int main(void)
     }
 
     /* The working set grows while it is read */
-    Growth = 100;
-    Pages = 2000;
-    HighPages = 0;
-    HOST_CHECK(Ask(List, sizeof(List), NULL) == STATUS_INFO_LENGTH_MISMATCH && List[0] >= 2000 && Calls > 1);
-    Growth = 100000;
-    Pages = 2000;
-    HOST_CHECK(Ask(List, sizeof(List), NULL) == STATUS_INFO_LENGTH_MISMATCH && List[0] >= 2000 && Calls < 64);
-    Growth = 0;
+    for (Room = 1; Room < RTL_NUMBER_OF(Counts); Room++)
+    {
+        for (Growth = HIGH_GROWS; Growth <= ALWAYS_SHORT; Growth++)
+        {
+            Check(1024, 0, Counts[Room]);
+            Check(1024, 0, 2048);
+            Check(1024, 0, 8192);
+        }
+    }
+    Growth = ALWAYS_SHORT;
+    Check(0, 0, 0x100000);
+    HOST_CHECK(Pages == 0x100000);
+    Growth = STEADY;
 
     /* Too short for one entry, no memory, and an error of the kernel */
     Pages = 2;
+    HighPages = 0;
     for (Room = 0; Room < 2 * sizeof(ULONG); Room++)
         HOST_CHECK(Ask(List, Room, NULL) == STATUS_INFO_LENGTH_MISMATCH && Calls == 0);
     memset(List, 0xCC, sizeof(List));
