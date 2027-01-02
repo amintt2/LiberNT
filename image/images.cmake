@@ -479,8 +479,8 @@ if(PREINSTALL_EXTRA_FILE_LIST)
     list(APPEND _preinstall_overlay_deps "${_preinstall_extra_file_list}")
 endif()
 
-# Disk image size configuration (in MiB). The 1.5-GiB default provides a
-# 1471-MiB NTFS partition after the 1-MiB alignment gap and 64-MiB FAT boot
+# Disk image size configuration (in MiB). The 2-GiB default provides a
+# 1983-MiB NTFS partition after the 1-MiB alignment gap and 64-MiB FAT boot
 # partition.
 # TODO: grow the NTFS system partition to the whole medium at first boot; a fixed image size only defers running out of space
 set(PREINSTALL_IMAGE_SIZE_MB 2048 CACHE STRING "Disk image size in MB, including the alignment gap, boot partition, and system partition")
