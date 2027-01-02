@@ -948,6 +948,7 @@ NtfsTxfClearReadOnly(_In_ PVolumeContextBlock VolCB,
     return Status;
 }
 
+/* With ChildrenOnly, which empties the staging directory, new transactions do not use the numbers of names that stay. */
 static
 NTSTATUS
 NtfsTxfDeleteTree(_In_ PVolumeContextBlock VolCB,
@@ -956,10 +957,11 @@ NtfsTxfDeleteTree(_In_ PVolumeContextBlock VolCB,
 {
     PFILE_DIRECTORY_INFORMATION Entry;
     IO_STATUS_BLOCK IoStatus;
-    UNICODE_STRING Child;
+    UNICODE_STRING Child, Leaf;
     HANDLE Handle;
     PUCHAR Buffer;
     NTSTATUS Status;
+    ULONG Id;
     BOOLEAN Restart = TRUE;
 
     Status = NtfsTxfOpen(VolCB, Path, FILE_LIST_DIRECTORY, 0, FILE_OPEN,
@@ -990,9 +992,13 @@ NtfsTxfDeleteTree(_In_ PVolumeContextBlock VolCB,
         }
         if (!NT_SUCCESS(NtfsTxfChild(&Child, Path, Entry->FileName, (USHORT)Entry->FileNameLength)))
             break;
-        NtfsTxfDeleteTree(VolCB, &Child, FALSE);
+        Leaf.Buffer = Entry->FileName;
+        Leaf.Length = Leaf.MaximumLength = (USHORT)Entry->FileNameLength;
+        /* A name that stays, such as one whose file is gone after a power cut, must not be found first again */
+        Restart = NT_SUCCESS(NtfsTxfDeleteTree(VolCB, &Child, FALSE));
         NtfsTxfFreeString(&Child);
-        Restart = TRUE;
+        if (!Restart && ChildrenOnly && NT_SUCCESS(RtlUnicodeStringToInteger(&Leaf, 10, &Id)))
+            VolCB->TxfNextId = max(VolCB->TxfNextId, Id);
     }
     ExFreePoolWithTag(Buffer, TAG_NTFS_TXF);
     ZwClose(Handle);

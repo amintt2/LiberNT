@@ -14,11 +14,13 @@
 #define FAILURE FailStatus
 
 static NTSTATUS FailStatus = STATUS_IO_DEVICE_ERROR;
+static ULONG LostOpens;
 
 /* One name of a file, or a directory */
 typedef struct
 {
     BOOLEAN Used, Directory, ReadOnly, Opened;
+    BOOLEAN NoFile; /* The directory lists the name, but its file is gone */
     WCHAR Path[48];
     PCWSTR Long; /* The long name, if this is only the short one of the same link */
     ULONGLONG Id;
@@ -331,6 +333,13 @@ NTSTATUS NTAPI IoCreateFile(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUT
     HOST_CHECK(NtfsTxfRecoverIfPending(&Volume, &Device) == STATUS_SUCCESS);
     Path.Buffer += Prefix.Length / sizeof(WCHAR);
     Path.Length -= Prefix.Length;
+    if (Find(&Path) && Find(&Path)->NoFile)
+    {
+        HOST_CHECK_MSG(++LostOpens < 100, "the same name is opened for ever");
+        if (LostOpens == 100)
+            exit(HOST_CHECK_DONE());
+        return STATUS_FILE_CORRUPT_ERROR;
+    }
     return OpenNode(Find(&Path), Options, Handle);
 }
 
@@ -1470,6 +1479,19 @@ static ULONG OpenMany(ULONGLONG Wait, NTSTATUS Expected)
     return Tries;
 }
 
+/* A power cut can leave names in the staging directory whose files are gone */
+static VOID CheckNamesThatStay(VOID)
+{
+    Crash(NTFS_TXF_LOG_COMMITTED);
+    Volume.TxfNextId = 0;
+    AddFile(STAGING L"\\5-1", 51, 'x')->NoFile = TRUE;
+    AddFile(STAGING L"\\7-2", 52, 'x')->NoFile = TRUE;
+    AddFile(STAGING L"\\8-1", 53, 'x');
+    HOST_CHECK(Recover() == STATUS_SUCCESS && !Volume.TxfRecoveryPending && After());
+    HOST_CHECK(Lookup(STAGING L"\\5-1") && Lookup(STAGING L"\\7-2") && !Lookup(STAGING L"\\8-1"));
+    HOST_CHECK_MSG(Volume.TxfNextId == 7, "a new transaction would use the name of an old one: %u", Volume.TxfNextId);
+}
+
 static VOID CheckParked(VOID)
 {
     static const NTSTATUS Lasting[] = { STATUS_OBJECT_NAME_COLLISION, STATUS_FILE_CORRUPT_ERROR };
@@ -1670,6 +1692,7 @@ int main(void)
     CheckChains();
     CheckGuard();
     CheckParked();
+    CheckNamesThatStay();
 
     /* Recovery waits for running transactions, also for one that starts before it has the lock */
     Crash(NTFS_TXF_LOG_COMMITTED);
