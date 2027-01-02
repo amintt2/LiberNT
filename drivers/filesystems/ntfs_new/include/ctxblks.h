@@ -129,6 +129,11 @@ typedef struct _VolumeContextBlock
     LIST_ENTRY TxfUnfinished;
     BOOLEAN TxfUnfinishedUnknown; /* The logs found at the mount were not all read yet */
     BOOLEAN TxfBootVolume;
+    /* Under TxfStagingLock: how often recovery failed since there was something new to recover, and when it may try again */
+    ULONG TxfRecoveryFailures;
+    NTSTATUS TxfRecoveryStatus;
+    ULONGLONG TxfRecoveryRetryTime;
+    BOOLEAN TxfRecoveryParked; /* Only the next mount tries again */
 } VolumeContextBlock, *PVolumeContextBlock;
 
 #define NTFS_MAX_MISSING_NAMES 256

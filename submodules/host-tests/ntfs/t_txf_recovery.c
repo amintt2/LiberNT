@@ -11,7 +11,9 @@
 #define DEVICE L"\\Device\\Disk"
 #define STAGING NTFS_TXF_STAGING_ROOT
 #define LOG STAGING L"\\1.log"
-#define FAILURE STATUS_IO_DEVICE_ERROR
+#define FAILURE FailStatus
+
+static NTSTATUS FailStatus = STATUS_IO_DEVICE_ERROR;
 
 /* One name of a file, or a directory */
 typedef struct
@@ -64,6 +66,9 @@ static BOOLEAN Tracking;
 static NODE LastNodes[ARRAYSIZE(Nodes)], Media[ARRAYSIZE(Nodes)];
 static ULONG MediaWrite[ARRAYSIZE(Nodes)]; /* The number of the write each one on the disk is from */
 static NTSTATUS MediaStatus = STATUS_SUCCESS;
+
+static PTXN_PARAMETER_BLOCK Transaction;
+PTXN_PARAMETER_BLOCK NTAPI IoGetTransactionParameterBlock(PFILE_OBJECT FileObject) { return Transaction; }
 
 static VOID StartTracking(VOID)
 {
@@ -1411,15 +1416,157 @@ static VOID CheckGuard(VOID)
     Log = CrashShadow(NTFS_TXF_LOG_COMMITTED);
     Log->Checksum++;
     HOST_CHECK(Recover() == STATUS_FILE_CORRUPT_ERROR && WRITABLE(SHADOW) && WRITABLE(OTHER));
-    /* but by a good one behind it */
+    /* but a good one behind it is done */
     Second = *Lookup((CrashShadow(NTFS_TXF_LOG_COMMITTED), LOG));
     Log = CrashShadow(NTFS_TXF_LOG_COMMITTED);
     Log->Checksum++;
     *AddFile(STAGING L"\\2.log", 42, 'g') = Second;
     wcscpy(Nodes[Lookup(LOG) - Nodes + 1].Path, STAGING L"\\2.log");
-    HOST_CHECK(Recover() == STATUS_FILE_CORRUPT_ERROR && WRITABLE(OTHER));
     CheckGuarded("the second log");
+    HOST_CHECK(Recover() == STATUS_FILE_CORRUPT_ERROR && WRITABLE(OTHER) && WRITABLE(SHADOW));
+    HOST_CHECK(Lookup(L"\\shadow")->Data[0] == 'n' && Is(LOG, 41) && Is(STAGING L"\\2.log", 0));
     NtfsTxfSetUnfinished(&Volume, NULL, FALSE);
+}
+
+/* An open in a transaction */
+static NTSTATUS OpenTransacted(VOID)
+{
+    TXN_PARAMETER_BLOCK Parameters = { .Length = sizeof(Parameters), .TransactionObject = &Parameters };
+    IO_SECURITY_CONTEXT Security = { .DesiredAccess = FILE_READ_DATA };
+    FILE_OBJECT File = { 0 };
+    DEVICE_OBJECT VolumeDevice = { .Vpb = &Vpb, .DeviceExtension = &Volume };
+    DECLSPEC_ALIGN(16) UCHAR Buffer[sizeof(IRP) + sizeof(IO_STACK_LOCATION)] = { 0 };
+    PIRP Irp = (PIRP)Buffer;
+    NTFS_TXF_OPEN Txf = { 0 };
+
+    Transaction = &Parameters;
+    RtlInitUnicodeString(&File.FileName, L"\\any");
+    Irp->Tail.Overlay.CurrentStackLocation = (PIO_STACK_LOCATION)(Irp + 1);
+    IoGetCurrentIrpStackLocation(Irp)->FileObject = &File;
+    IoGetCurrentIrpStackLocation(Irp)->Parameters.Create.SecurityContext = &Security;
+    IoGetCurrentIrpStackLocation(Irp)->Parameters.Create.Options = FILE_OPEN << 24;
+    return NtfsTxfPrepareCreate(&VolumeDevice, Irp, &Txf);
+}
+
+static VOID NextMount(VOID)
+{
+    NtfsTxfSetUnfinished(&Volume, NULL, FALSE);
+    NtfsTxfFreeString(&Volume.TxfDeviceName);
+    NtfsTxfInitializeVolume(&Volume);
+    HOST_CHECK(Volume.TxfRecoveryPending);
+}
+
+/* Opens files for a long time. Returns how many of the opens tried to recover. */
+static ULONG OpenMany(ULONGLONG Wait, NTSTATUS Expected)
+{
+    ULONG Index, Tries = 0;
+
+    for (Index = 0; Index < 500; Index++)
+    {
+        HostSetInterruptTime(KeQueryInterruptTime() + Wait);
+        HOST_CHECK_MSG(Recover() == Expected && Volume.TxfRecoveryPending, "open %u", Index);
+        Tries += Calls != 0;
+    }
+    return Tries;
+}
+
+static VOID CheckParked(VOID)
+{
+    static const NTSTATUS Lasting[] = { STATUS_OBJECT_NAME_COLLISION, STATUS_FILE_CORRUPT_ERROR };
+    static NODE Second;
+    PNTFS_TXF_LOG_HEADER Log;
+    ULONG Index, Step, Tries, Parked;
+    NTSTATUS Status;
+    BOOLEAN Hit;
+
+    /* Another file has the name that the log gives to one of its files, and behind this log is a good one */
+    LoggedKinds = 1u << NtfsTxfDeleted;
+    Second = *Lookup((Crash(NTFS_TXF_LOG_COMMITTED), LOG));
+    LoggedKinds = 0x3F & ~(1u << NtfsTxfDeleted);
+    Crash(NTFS_TXF_LOG_COMMITTED);
+    LoggedKinds = 0x3F;
+    *AddFile(STAGING L"\\2.log", 42, 'g') = Second;
+    wcscpy(Lookup(LOG)->Path, STAGING L"\\2.log");
+    AddFile(L"\\renamed", 77, 'z');
+    HOST_CHECK(OpenMany(10000000, STATUS_OBJECT_NAME_COLLISION) == 1);
+    HOST_CHECK_MSG(Is(LOG, 0) && Is(L"\\gone", 0), "the good log waits for the other");
+    HOST_CHECK_MSG(Is(STAGING L"\\2.log", 41) && Is(L"\\old", 14) && Is(L"\\renamed", 77) && Is(L"\\link", 0),
+                   "the log or a file it names is lost");
+    HOST_CHECK(WRITABLE(OTHER) && Open(OTHER, FILE_READ_DATA, FILE_OPEN) == STATUS_SUCCESS);
+    HOST_CHECK(OpenTransacted() == STATUS_RM_METADATA_CORRUPT);
+    NextMount();
+    HOST_CHECK(OpenMany(10000000, STATUS_OBJECT_NAME_COLLISION) == 1);
+    Lookup(L"\\renamed")->Used = FALSE;
+    NextMount();
+    HOST_CHECK(Recover() == STATUS_SUCCESS && !Volume.TxfRecoveryPending && After() && StagingIsEmpty());
+
+    /* A log that is not valid. Its staged files stay too. */
+    Log = Crash(NTFS_TXF_LOG_COMMITTED);
+    Log->Checksum++;
+    HOST_CHECK(OpenMany(10000000, STATUS_FILE_CORRUPT_ERROR) == 1 && Before() && WRITABLE(SHADOW) && WRITABLE(OTHER));
+    HOST_CHECK(Is(LOG, 41) && Is(STAGING L"\\1.tmp", 11) && Is(STAGING L"\\2.tmp", 21));
+
+    /* Any call fails once with such an error, and nothing tries again until the next mount */
+    for (Index = 0; Index < ARRAYSIZE(Lasting); Index++)
+    {
+        for (Step = 1, Hit = TRUE, Parked = 0; Hit; Step++)
+        {
+            Crash(NTFS_TXF_LOG_COMMITTED);
+            FailStatus = Lasting[Index];
+            FailCall = Step;
+            Status = Recover();
+            Hit = Calls >= Step;
+            FailStatus = STATUS_IO_DEVICE_ERROR;
+            if (!Volume.TxfRecoveryParked)
+            {
+                /* The name of the volume or the files of the logs are not known yet */
+                HOST_CHECK(NT_SUCCESS(Status) || (Volume.TxfUnfinishedUnknown && Recover() == STATUS_SUCCESS));
+                continue;
+            }
+            Parked++;
+            HOST_CHECK_MSG(OpenMany(10000000, Status) == 0 && (Is(LOG, 41) || After()), "call %u: 0x%08x", Step, Status);
+            NextMount();
+            HOST_CHECK_MSG(Recover() == STATUS_SUCCESS && After() && StagingIsEmpty(), "call %u: the next mount does not finish", Step);
+        }
+        HOST_CHECK_MSG(Parked > 10, "only %u calls stopped recovery", Parked);
+    }
+
+    /* The disk does not answer: a few tries at once, more after a while, then no more */
+    Crash(NTFS_TXF_LOG_COMMITTED);
+    for (Index = Tries = 0; Index < 500; Index++)
+    {
+        FailCall = 1;
+        FailOn = TRUE;
+        HOST_CHECK(Recover() == STATUS_IO_DEVICE_ERROR);
+        Tries += Calls != 0;
+        if (Index == 499)
+            HOST_CHECK_MSG(Tries == NTFS_TXF_RECOVERY_TRIES_AT_ONCE + 1, "%u tries without a wait", Tries);
+    }
+    for (Index = 0; Index < 500; Index++)
+    {
+        HostSetInterruptTime(KeQueryInterruptTime() + 10000000);
+        FailCall = 1;
+        HOST_CHECK(Recover() == STATUS_IO_DEVICE_ERROR);
+        Tries += Calls != 0;
+    }
+    HOST_CHECK_MSG(Tries == NTFS_TXF_RECOVERY_TRIES && Volume.TxfRecoveryParked, "%u tries", Tries);
+    HOST_CHECK(!WRITABLE(OTHER) && Open(OTHER, FILE_READ_DATA, FILE_OPEN) == STATUS_SUCCESS && Is(LOG, 41));
+    FailOn = FALSE;
+    NextMount();
+    HOST_CHECK(Recover() == STATUS_SUCCESS && After() && StagingIsEmpty());
+
+    /* It answers again after some time */
+    Crash(NTFS_TXF_LOG_COMMITTED);
+    FailOn = TRUE;
+    for (Index = 0; Index < 20; Index++)
+    {
+        FailCall = 1;
+        HOST_CHECK(Recover() == STATUS_IO_DEVICE_ERROR);
+    }
+    FailOn = FALSE;
+    HOST_CHECK(Recover() == STATUS_IO_DEVICE_ERROR && !Calls);
+    HostSetInterruptTime(KeQueryInterruptTime() + 10000000);
+    HOST_CHECK(Recover() == STATUS_SUCCESS && !Volume.TxfRecoveryPending && After() && StagingIsEmpty());
 }
 
 int main(void)
@@ -1522,6 +1669,7 @@ int main(void)
     CheckPairs();
     CheckChains();
     CheckGuard();
+    CheckParked();
 
     /* Recovery waits for running transactions, also for one that starts before it has the lock */
     Crash(NTFS_TXF_LOG_COMMITTED);
