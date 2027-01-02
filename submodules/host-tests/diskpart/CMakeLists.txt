@@ -3,10 +3,6 @@
 # PURPOSE:     DiskPart command tests
 # COPYRIGHT:   Copyright 2027 LiberNT
 
-host_c_test(NAME diskpart.vdisk_selection SOURCE t_vdisk_selection.c DEFINES UNICODE _UNICODE _WIN32_WINNT=0xA00
-    INCLUDES ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/conutils ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/libernt/libs/fmifs
-             ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/storageutils)
-
 set(DISKPART ${LIBERNT_HOST_SOURCE_ROOT}/base/system/diskpart)
 set(Sources)
 foreach(File active assign clean convert create delete extend focus format gpt identity inactive interpreter misc partlist protect remove
@@ -23,6 +19,10 @@ foreach(Name ${Names})
     string(APPEND Header "${Name}")
 endforeach()
 file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/diskpart_msg.h CONTENT "${Header}")
+
+host_c_test(NAME diskpart.vdisk_selection SOURCE t_vdisk_selection.c DEFINES UNICODE _UNICODE _WIN32_WINNT=0xA00
+    INCLUDES ${CMAKE_CURRENT_BINARY_DIR}/generated ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/conutils ${LIBERNT_HOST_SOURCE_ROOT}/sdk/include/libernt/libs/fmifs
+             ${LIBERNT_HOST_SOURCE_ROOT}/sdk/lib/storageutils)
 
 host_c_test(NAME diskpart.focus SOURCE t_focus.c SOURCES ${Sources}
     DEFINES UNICODE _UNICODE _WIN32_WINNT=0xA00 _wcstoui64=wcstoul
