@@ -657,6 +657,41 @@ NTSTATUS WINAPI wow64_NtQueryVirtualMemory( UINT *args )
         break;
     }
 
+#ifdef __LIBERNT__
+    case MemoryWorkingSetInformation:  /* count, then that many entries of page address and flags */
+    {
+        ULONG *info32 = ptr;
+        ULONG_PTR *info;
+        SIZE_T i, size = 1024, count = 0, room = len / sizeof(*info32) - 1;
+        unsigned int tries = 0;
+
+        if (len < 2 * sizeof(*info32)) return STATUS_INFO_LENGTH_MISMATCH;
+
+        /* the whole list is needed to count the entries a 32-bit program can have, and it may grow meanwhile */
+        for (;;)
+        {
+            if (!(info = Wow64AllocateTemp( size * sizeof(*info) ))) return STATUS_NO_MEMORY;
+            status = NtQueryVirtualMemory( handle, addr, class, info, size * sizeof(*info), NULL );
+            if (status != STATUS_INFO_LENGTH_MISMATCH || ++tries == 8) break;
+            size = info[0] + info[0] / 4 + 64;
+        }
+        if (status && status != STATUS_INFO_LENGTH_MISMATCH) return status;
+
+        /* flags are in the same bits; pages above 4 GB have no 32-bit address and are left out */
+        for (i = 1; i <= info[0] && i < size; i++)
+        {
+            if (info[i] > MAXDWORD) continue;
+            if (count < room) info32[count + 1] = info[i];
+            count++;
+        }
+        if (status) count = max( info[0], room + 1 );  /* never complete: ask for a larger buffer */
+        else if (count > room) status = STATUS_INFO_LENGTH_MISMATCH;
+        info32[0] = count;
+        res_len = (min( count, room ) + 1) * sizeof(*info32);
+        break;
+    }
+#endif
+
     case MemoryWorkingSetExInformation:  /* MEMORY_WORKING_SET_EX_INFORMATION */
     {
         MEMORY_WORKING_SET_EX_INFORMATION32 *info32 = ptr;

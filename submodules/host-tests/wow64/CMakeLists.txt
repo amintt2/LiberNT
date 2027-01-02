@@ -5,3 +5,5 @@
 
 host_c_test(NAME wow64.rename_length SOURCE t_rename_length.c COMPONENT wow64
     OPTIONS -fsanitize=address -fno-omit-frame-pointer LIBS -fsanitize=address)
+host_c_test(NAME wow64.working_set_list SOURCE t_working_set_list.c COMPONENT wow64
+    OPTIONS -fsanitize=address -fno-omit-frame-pointer LIBS -fsanitize=address)
