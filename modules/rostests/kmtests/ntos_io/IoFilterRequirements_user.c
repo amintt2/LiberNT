@@ -684,6 +684,7 @@ typedef struct _APP_HOLDER
     HANDLE Heard;
     DWORD Codes[8];
     LONG Count;
+    LONG Returned;
 } APP_HOLDER, *PAPP_HOLDER;
 
 static APP_HOLDER AppHolder;
@@ -830,7 +831,13 @@ static DWORD CALLBACK CmHolderCallback(HCMNOTIFICATION Notify, PVOID Context, CM
     SetEvent(AppHolder.Heard);
 
     if (Action != CM_NOTIFY_ACTION_DEVICEQUERYREMOVE)
+    {
+        /* Still running when the registration is removed */
+        Sleep(100);
+        InterlockedIncrement(&AppHolder.Returned);
         return ERROR_SUCCESS;
+    }
+    InterlockedIncrement(&AppHolder.Returned);
     if (AppHolder.Deny)
         return ERROR_CANCELLED;
     CloseHandle(AppHolder.File);
@@ -882,7 +889,11 @@ static VOID CheckCmHolder(DEVINST Bus, DEVINST Child, BOOL Deny)
     }
 
     if (Notify != NULL)
+    {
         ok_once(CM_Unregister_Notification(Notify), (ULONG)CR_SUCCESS);
+        ok(AppHolder.Returned == AppHolder.Count, "%ld of %ld callbacks had returned after the registration was removed\n",
+           AppHolder.Returned, AppHolder.Count);
+    }
     if (AppHolder.File != INVALID_HANDLE_VALUE)
         CloseHandle(AppHolder.File);
     CloseHandle(AppHolder.Heard);
