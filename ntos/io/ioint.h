@@ -197,6 +197,7 @@ VOID IopDisassociateThreadIrp(VOID);
 VOID NTAPI IopFreeIrpKernelApc(_In_ PKAPC Apc);
 VOID NTAPI IopAbortIrpKernelApc(_In_ PKAPC Apc);
 NTSTATUS IopCompleteDeferredIrp(_In_ PIRP Irp, _In_opt_ PFILE_OBJECT FileObject);
+NTSTATUS IopSendLocalRequest(_In_ PDEVICE_OBJECT DeviceObject, _In_ PFILE_OBJECT FileObject, _In_ PIRP Irp);
 NTSTATUS IopSetDeviceResources(_Inout_ PDEVICE_NODE DeviceNode, _In_ PCM_RESOURCE_LIST Raw);
 BOOLEAN NTAPI WmiInitialize(VOID);
 VOID IopFreeReserveIrp(_In_ CCHAR PriorityBoost);
