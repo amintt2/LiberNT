@@ -122,6 +122,20 @@ MmQueryPageListCounts(
     Counts->Bad = (PFN_NUMBER)MiPfnListCount(&MiSystem.Pfn, MiPageBad);
 }
 
+VOID
+NTAPI
+MmQuerySystemCachePages(
+    _Out_ PPFN_NUMBER ResidentPages,
+    _Out_ PPFN_NUMBER TotalPages)
+{
+    ULONG64 Cache;
+    ULONG64 Total;
+
+    MiQuerySystemWorkingSet(&MiSystem, &Cache, &Total);
+    *ResidentPages = (PFN_NUMBER)Cache;
+    *TotalPages = (PFN_NUMBER)Total;
+}
+
 NTSTATUS
 MiReferenceProcessHandleForQuery(
     _In_ HANDLE ProcessHandle,

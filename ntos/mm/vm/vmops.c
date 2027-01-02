@@ -2243,6 +2243,8 @@ MiQueryWorkingSetList(
         ULONG64 Va = MI_VAD_START(Vad);
 
         ASSERT(End > *Address);
+        if (MI_VAD_IS_DIRECT(Vad))
+            continue;
         if (Va < *Address)
             Va = MI_PAGE_ALIGN_DOWN(*Address);
 
@@ -2257,13 +2259,6 @@ MiQueryWorkingSetList(
                 Va = MiCfgBitmapRegionEndLocked(Space, Va, FALSE);
                 if (Va >= End)
                     break;
-            }
-            if (Vad->Type == MiVadLarge)
-            {
-                MiWorkingSetPageLocked(Space, Vad, Va, &Ws);
-                if (MiWorkingSetListAppend(Entries, Capacity, &Found, Va, &Ws, Address, More))
-                    Va += PAGE_SIZE;
-                continue;
             }
 
             Slot = MiPtLookup(Space, Va, &TableFrame);

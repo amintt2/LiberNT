@@ -383,7 +383,7 @@ MiSystemCommitPages(
         return Status;
     }
 
-    MI_ATOMIC_ADD64(&Space->ResidentPages, Count);
+    MI_ATOMIC_ADD64(&System->SystemDirectPages, Count);
     return STATUS_SUCCESS;
 }
 
@@ -401,7 +401,7 @@ MiSystemDecommitPages(
     MI_RW_RELEASE_EXCLUSIVE(&Space->Lock);
 
     MiReturnCommit(Space, Freed);
-    MI_ATOMIC_ADD64(&Space->ResidentPages, -(LONG64)Freed);
+    MI_ATOMIC_ADD64(&System->SystemDirectPages, -(LONG64)Freed);
 }
 
 ULONG64
@@ -519,7 +519,7 @@ MiSystemCommitPinned(
 
     MI_ASSERT(i == Count);
     MiAssertOwnedSystemRange(System, VirtualAddress, Count);
-    MI_ATOMIC_ADD64(&Space->ResidentPages, Count);
+    MI_ATOMIC_ADD64(&System->SystemDirectPages, Count);
     return STATUS_SUCCESS;
 }
 
@@ -534,5 +534,5 @@ MiSystemDecommitPinned(
     MiAssertOwnedSystemRange(System, VirtualAddress, Count);
     MiSystemUnmap(System, VirtualAddress, Count, TRUE);
     MiReturnCommit(Space, Count);
-    MI_ATOMIC_ADD64(&Space->ResidentPages, -(LONG64)Count);
+    MI_ATOMIC_ADD64(&System->SystemDirectPages, -(LONG64)Count);
 }

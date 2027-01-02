@@ -7,6 +7,7 @@
  */
 
 #include "diskpart.h"
+#include "vdiskres.h"
 
 #include <fslib/volresize.h>
 
@@ -66,13 +67,17 @@ extend_main(
     ULONGLONG ullSize = 0, ullFree, ullAdd;
     BOOL bSize = FALSE, bFileSystem = FALSE, bNtfs, bRaw;
     PWSTR pszSuffix = NULL;
+    HANDLE DiskHandle;
     NTSTATUS Status;
     INT i;
+
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
 
     if (CurrentVolume == NULL)
     {
         ConResPuts(StdOut, IDS_SHRINK_NO_VOLUME);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     for (i = 1; i < argc; i++)
@@ -81,8 +86,7 @@ extend_main(
         {
             if (!IsDecString(pszSuffix))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
             ullSize = _wcstoui64(pszSuffix, NULL, 10);
             bSize = TRUE;
@@ -94,8 +98,7 @@ extend_main(
         else if (!HasPrefix(argv[i], L"disk=", NULL) &&
                  _wcsicmp(argv[i], L"noerr") != 0)
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
@@ -109,21 +112,27 @@ extend_main(
         bNtfs = TRUE;
     if (!bNtfs && !bRaw)
     {
-        ConResPuts(StdOut, IDS_EXTEND_FS_NOT_SUPPORTED);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_EXTEND_FS_NOT_SUPPORTED);
     }
+
+    /* Without a place on a disk, nothing tells this volume from another one */
+    if (CurrentVolume->pExtents == NULL || CurrentVolume->pExtents->NumberOfDiskExtents == 0)
+        return RefuseChange(IDS_TARGET_CHANGED);
 
     RtlInitUnicodeString(&VolumePath, CurrentVolume->DeviceName);
 
     if (bFileSystem)
     {
-        Status = VolResizeExtend(&VolumePath, 0, TRUE);
+        Status = OpenDiskOfVolume(CurrentVolume, &DiskHandle);
         if (!NT_SUCCESS(Status))
-        {
-            ConResPuts(StdOut, IDS_RESIZE_INVALID_PARAMETER);
-            return EXIT_SUCCESS;
-        }
+            return FailVolumeChange(Status, 0);
+
+        Status = VolResizeExtendOnDisk(&VolumePath, DiskHandle, 0, TRUE);
+        NtClose(DiskHandle);
+        if (!NT_SUCCESS(Status))
+            return FailVolumeChange(STATUS_UNSUCCESSFUL, IDS_RESIZE_INVALID_PARAMETER);
         ConResPuts(StdOut, IDS_EXTEND_FS_SUCCESS);
+        RefreshResizedVolume();
         return EXIT_SUCCESS;
     }
 
@@ -131,26 +140,28 @@ extend_main(
     ullFree -= ullFree % SIZE_1MB;
     if (ullFree == 0)
     {
-        ConResPuts(StdOut, IDS_EXTEND_NO_SPACE);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_EXTEND_NO_SPACE);
     }
 
     ullAdd = bSize ? ullSize * SIZE_1MB : ullFree;
     if (ullAdd == 0 || ullAdd > ullFree)
     {
-        ConResPuts(StdOut, IDS_EXTEND_NOT_ENOUGH);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_EXTEND_NOT_ENOUGH);
     }
 
-    Status = VolResizeExtend(&VolumePath, ullAdd, bNtfs);
+    Status = OpenDiskOfVolume(CurrentVolume, &DiskHandle);
+    if (!NT_SUCCESS(Status))
+        return FailVolumeChange(Status, 0);
+
+    Status = VolResizeExtendOnDisk(&VolumePath, DiskHandle, ullAdd, bNtfs);
+    NtClose(DiskHandle);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("VolResizeExtend failed 0x%08lx\n", Status);
-        ConResPuts(StdOut, IDS_EXTEND_NOT_ENOUGH);
-        return EXIT_SUCCESS;
+        return FailVolumeChange(STATUS_UNSUCCESSFUL, IDS_EXTEND_NOT_ENOUGH);
     }
 
     ConResPuts(StdOut, IDS_EXTEND_SUCCESS);
-    RefreshResizedVolume(CurrentVolume->VolumeNumber);
+    RefreshResizedVolume();
     return EXIT_SUCCESS;
 }

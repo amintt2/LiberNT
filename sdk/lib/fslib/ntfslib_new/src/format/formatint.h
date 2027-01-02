@@ -59,6 +59,16 @@
 #define NTFS_UPCASE_LENGTH 65536
 #define NTFS_UPCASE_SIZE (NTFS_UPCASE_LENGTH * sizeof(WCHAR))
 
+/* The $Info stream of $UpCase, by which chkdsk knows the table is intact */
+typedef struct UpCaseInfo
+{
+    ULONG Length;
+    ULONG Reserved;
+    ULONGLONG Crc;
+    ULONG Version[4];  /* Of the system that made the table; zero: not stated */
+} UpCaseInfo;
+C_ASSERT(sizeof(UpCaseInfo) == 32);
+
 /* 15 defined attribute types plus a zeroed terminator entry. */
 #define NTFS_ATTRDEF_ENTRIES 16
 #define NTFS_ATTRDEF_SIZE (NTFS_ATTRDEF_ENTRIES * sizeof(AttrDefEntry))
@@ -122,6 +132,7 @@ typedef struct FormatContext
     ULONGLONG LogFileLcn,   LogFileClusters;
     ULONGLONG BitmapLcn,    BitmapClusters;
     ULONGLONG UpCaseLcn,    UpCaseClusters;
+    ULONGLONG UpCaseCrc;
     ULONGLONG AttrDefLcn,   AttrDefClusters;
     ULONGLONG RootIndexLcn, RootIndexClusters;
     ULONGLONG MftMirrLcn,   MftMirrClusters;
@@ -286,6 +297,10 @@ FormatCommitFixupBuffer(
 void
 FormatBuildUpCaseTable(
     _Out_ PWCHAR Table);
+
+ULONGLONG
+FormatUpCaseCrc(
+    _In_ const WCHAR* Table);
 
 void
 FormatBuildAttrDefTable(

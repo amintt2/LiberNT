@@ -21,10 +21,12 @@ list(APPEND SOURCE
     expand.c
     extend.c
     filesystems.c
+    focus.c
     format.c
     gpt.c
     guid.c
     help.c
+    identity.c
     import.c
     inactive.c
     interpreter.c
@@ -35,6 +37,7 @@ list(APPEND SOURCE
     offline.c
     online.c
     partlist.c
+    protect.c
     recover.c
     remove.c
     repair.c

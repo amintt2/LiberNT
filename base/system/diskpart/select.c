@@ -13,6 +13,52 @@
 
 /* FUNCTIONS ******************************************************************/
 
+static
+BOOL
+ParseNumber(
+    _In_ PWSTR Text,
+    _Out_ PULONG Value)
+{
+    if (!IsDecString(Text))
+        return FALSE;
+
+    /* An earlier command can have left an error here */
+    errno = 0;
+    *Value = wcstoul(Text, NULL, 10);
+    return errno != ERANGE;
+}
+
+
+/* The disk with the system partition, only if exactly one disk has one */
+static
+PDISKENTRY
+GetSystemDisk(VOID)
+{
+    PLIST_ENTRY Entry, PartListEntry, ListHeads[2];
+    PDISKENTRY DiskEntry, SystemDisk = NULL;
+    INT i;
+
+    for (Entry = DiskListHead.Flink; Entry != &DiskListHead; Entry = Entry->Flink)
+    {
+        DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
+        ListHeads[0] = &DiskEntry->PrimaryPartListHead;
+        ListHeads[1] = &DiskEntry->LogicalPartListHead;
+        for (i = 0; i < ARRAYSIZE(ListHeads); i++)
+        {
+            for (PartListEntry = ListHeads[i]->Flink; PartListEntry != ListHeads[i]; PartListEntry = PartListEntry->Flink)
+            {
+                if (!CONTAINING_RECORD(PartListEntry, PARTENTRY, ListEntry)->IsSystem)
+                    continue;
+                if (SystemDisk && SystemDisk != DiskEntry)
+                    return NULL;
+                SystemDisk = DiskEntry;
+            }
+        }
+    }
+    return SystemDisk;
+}
+
+
 EXIT_CODE
 SelectDisk(
     _In_ INT argc,
@@ -26,8 +72,9 @@ SelectDisk(
 
     if (argc > 3)
     {
+        FocusDisk(NULL);
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (argc == 2)
@@ -41,13 +88,12 @@ SelectDisk(
 
     if (!_wcsicmp(argv[2], L"system"))
     {
-        CurrentDisk = NULL;
-
-        Entry = DiskListHead.Flink;
-        DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
-
-        CurrentDisk = DiskEntry;
-        CurrentPartition = NULL;
+        FocusDisk(GetSystemDisk());
+        if (CurrentDisk == NULL)
+        {
+            ConResPuts(StdErr, IDS_SELECT_DISK_INVALID);
+            return FOCUS_FAILURE;
+        }
         ConResPrintf(StdOut, IDS_SELECT_DISK, CurrentDisk->DiskNumber);
         return EXIT_SUCCESS;
     }
@@ -55,86 +101,45 @@ SelectDisk(
     {
         if (CurrentDisk == NULL)
         {
-            CurrentPartition = NULL;
+            FocusDisk(NULL);
             ConResPuts(StdErr, IDS_SELECT_DISK_ENUM_NO_START);
-            return EXIT_SUCCESS;
-        }
-
-        if (CurrentDisk->ListEntry.Flink == &DiskListHead)
-        {
-            CurrentDisk = NULL;
-            CurrentPartition = NULL;
-            ConResPuts(StdErr, IDS_SELECT_DISK_ENUM_FINISHED);
-            return EXIT_SUCCESS;
+            return FOCUS_FAILURE;
         }
 
         Entry = CurrentDisk->ListEntry.Flink;
+        if (Entry == &DiskListHead)
+        {
+            FocusDisk(NULL);
+            ConResPuts(StdErr, IDS_SELECT_DISK_ENUM_FINISHED);
+            return FOCUS_FAILURE;
+        }
 
-        DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
-
-        CurrentDisk = DiskEntry;
-        CurrentPartition = NULL;
+        FocusDisk(CONTAINING_RECORD(Entry, DISKENTRY, ListEntry));
         ConResPrintf(StdOut, IDS_SELECT_DISK, CurrentDisk->DiskNumber);
         return EXIT_SUCCESS;
     }
-    else if (IsDecString(argv[2]))
-    {
-        ulValue = wcstoul(argv[2], NULL, 10);
-        if ((ulValue == 0) && (errno == ERANGE))
-        {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
-        }
 
-        CurrentDisk = NULL;
-
-        Entry = DiskListHead.Flink;
-        while (Entry != &DiskListHead)
-        {
-            DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
-
-            if (DiskEntry->DiskNumber == ulValue)
-            {
-                CurrentDisk = DiskEntry;
-                CurrentPartition = NULL;
-                ConResPrintf(StdOut, IDS_SELECT_DISK, CurrentDisk->DiskNumber);
-                return EXIT_SUCCESS;
-            }
-
-            Entry = Entry->Flink;
-        }
-    }
-    else
+    /* A selection that fails selects nothing, so that the next command can't change the earlier disk */
+    FocusDisk(NULL);
+    if (!ParseNumber(argv[2], &ulValue))
     {
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
+    }
+
+    for (Entry = DiskListHead.Flink; Entry != &DiskListHead; Entry = Entry->Flink)
+    {
+        DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
+        if (DiskEntry->DiskNumber == ulValue)
+        {
+            FocusDisk(DiskEntry);
+            ConResPrintf(StdOut, IDS_SELECT_DISK, CurrentDisk->DiskNumber);
+            return EXIT_SUCCESS;
+        }
     }
 
     ConResPuts(StdErr, IDS_SELECT_DISK_INVALID);
-    return EXIT_SUCCESS;
-}
-
-
-VOID
-SelectVolumeEntry(
-    _In_ PVOLENTRY VolumeEntry)
-{
-    PDISKENTRY DiskEntry;
-    PPARTENTRY PartEntry;
-
-    CurrentVolume = VolumeEntry;
-
-    if (VolumeEntry->pExtents == NULL ||
-        VolumeEntry->pExtents->NumberOfDiskExtents != 1)
-        return;
-
-    DiskEntry = GetDiskForVolume(VolumeEntry);
-    PartEntry = GetPartitionForVolume(VolumeEntry);
-    if (DiskEntry == NULL || PartEntry == NULL)
-        return;
-
-    CurrentDisk = DiskEntry;
-    CurrentPartition = PartEntry;
+    return FOCUS_FAILURE;
 }
 
 
@@ -188,16 +193,18 @@ SelectPartition(
 
     DPRINT("Select Partition()\n");
 
+    if (argc != 2)
+        FocusPartition(NULL);
     if (argc > 3)
     {
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_PARTITION_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (argc == 2)
@@ -209,17 +216,10 @@ SelectPartition(
         return EXIT_SUCCESS;
     }
 
-    if (!IsDecString(argv[2]))
+    if (!ParseNumber(argv[2], &ulValue))
     {
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
-    }
-
-    ulValue = wcstoul(argv[2], NULL, 10);
-    if ((ulValue == 0) && (errno == ERANGE))
-    {
-        ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_MBR)
@@ -233,8 +233,7 @@ SelectPartition(
             {
                 if (PartNumber == ulValue)
                 {
-                    CurrentPartition = PartEntry;
-                    CurrentVolume = GetVolumeFromPartition(PartEntry);
+                    FocusPartition(PartEntry);
                     ConResPrintf(StdOut, IDS_SELECT_PARTITION, PartNumber);
                     return EXIT_SUCCESS;
                 }
@@ -254,8 +253,7 @@ SelectPartition(
             {
                 if (PartNumber == ulValue)
                 {
-                    CurrentPartition = PartEntry;
-                    CurrentVolume = GetVolumeFromPartition(PartEntry);
+                    FocusPartition(PartEntry);
                     ConResPrintf(StdOut, IDS_SELECT_PARTITION, PartNumber);
                     return EXIT_SUCCESS;
                 }
@@ -276,8 +274,7 @@ SelectPartition(
             {
                 if (PartNumber == ulValue)
                 {
-                    CurrentPartition = PartEntry;
-                    CurrentVolume = GetVolumeFromPartition(PartEntry);
+                    FocusPartition(PartEntry);
                     ConResPrintf(StdOut, IDS_SELECT_PARTITION, PartNumber);
                     return EXIT_SUCCESS;
                 }
@@ -290,7 +287,7 @@ SelectPartition(
     }
 
     ConResPuts(StdErr, IDS_SELECT_PARTITION_INVALID);
-    return EXIT_SUCCESS;
+    return FOCUS_FAILURE;
 }
 
 
@@ -305,10 +302,12 @@ SelectVolume(
 
     DPRINT("SelectVolume()\n");
 
+    if (argc != 2)
+        FocusVolume(NULL);
     if (argc > 3)
     {
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (argc == 2)
@@ -324,38 +323,27 @@ SelectVolume(
         (argv[2][1] == UNICODE_NULL ||
          (argv[2][1] == L':' && argv[2][2] == UNICODE_NULL)))
     {
-        CurrentVolume = NULL;
-
         for (Entry = VolumeListHead.Flink; Entry != &VolumeListHead; Entry = Entry->Flink)
         {
             VolumeEntry = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
 
             if (towupper(VolumeEntry->DriveLetter) == towupper(argv[2][0]))
             {
-                SelectVolumeEntry(VolumeEntry);
+                FocusVolume(VolumeEntry);
                 ConResPrintf(StdOut, IDS_SELECT_VOLUME, CurrentVolume->VolumeNumber);
                 return EXIT_SUCCESS;
             }
         }
 
         ConResPuts(StdErr, IDS_SELECT_VOLUME_INVALID);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
-    if (!IsDecString(argv[2]))
+    if (!ParseNumber(argv[2], &ulValue))
     {
         ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
-
-    ulValue = wcstoul(argv[2], NULL, 10);
-    if ((ulValue == 0) && (errno == ERANGE))
-    {
-        ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
-    }
-
-    CurrentVolume = NULL;
 
     Entry = VolumeListHead.Flink;
     while (Entry != &VolumeListHead)
@@ -364,7 +352,7 @@ SelectVolume(
 
         if (VolumeEntry->VolumeNumber == ulValue)
         {
-            SelectVolumeEntry(VolumeEntry);
+            FocusVolume(VolumeEntry);
             ConResPrintf(StdOut, IDS_SELECT_VOLUME, CurrentVolume->VolumeNumber);
             return EXIT_SUCCESS;
         }
@@ -373,5 +361,5 @@ SelectVolume(
     }
 
     ConResPuts(StdErr, IDS_SELECT_VOLUME_INVALID);
-    return EXIT_SUCCESS;
+    return FOCUS_FAILURE;
 }

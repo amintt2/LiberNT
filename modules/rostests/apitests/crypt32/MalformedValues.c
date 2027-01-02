@@ -65,8 +65,10 @@ Decode(PCSTR Type, const BYTE *Data, DWORD Size, DWORD Flags, PVOID *Decoded)
                                Flags | CRYPT_DECODE_ALLOC_FLAG, NULL, Decoded, &Length);
 }
 
-/* ITU-T X.690, 8.6.2, wants a first byte with the number of unused bits; Windows takes a string without it as empty
-   when it stands alone */
+#define ANY_COUNT MAXDWORD
+
+/* ITU-T X.690, 8.6.2, wants a first byte with the number of unused bits; Windows takes a string without it as empty.
+   8.6.2.3 wants that number to be zero in an empty string; Windows 11 takes one with seven unused bits as well */
 static void
 CheckBitStrings(void)
 {
@@ -77,13 +79,14 @@ CheckBitStrings(void)
         BOOL Valid;
         DWORD Count;
         BYTE Last;
+        BOOL Todo;
     } Tests[] = {
         { { 3, 0 }, 2, TRUE, 0 },
         { { 3, 0x81, 0 }, 3, TRUE, 0 },
         { { 3, 1, 0 }, 3, TRUE, 0 },
         { { 3, 2, 0, 0xff }, 4, TRUE, 1, 0xff },
         { { 3, 2, 7, 0xff }, 4, TRUE, 1, 0x80 },
-        { { 3, 1, 7 }, 3, FALSE },
+        { { 3, 1, 7 }, 3, TRUE, ANY_COUNT, 0, TRUE },
         { { 3, 2, 8, 0xff }, 4, FALSE },
         { { 3, 2, 0x20, 0xff }, 4, FALSE },
     };
@@ -97,12 +100,13 @@ CheckBitStrings(void)
         for (j = 0; j < ARRAYSIZE(Flags); j++)
         {
             Ret = Decode(X509_BITS, Tests[i].Data, Tests[i].Size, Flags[j], (PVOID *)&Bits);
+            todo_if(is_reactos() && Tests[i].Todo)
             ok(Ret == Tests[i].Valid, "Bit string %lu, flags %lx: returned %d, error %#lx\n", i, Flags[j], Ret,
                GetLastError());
             if (!Ret)
                 ok(GetLastError() == CRYPT_E_ASN1_CORRUPT, "Bit string %lu, flags %lx: error %#lx\n", i, Flags[j],
                    GetLastError());
-            if (Ret && Tests[i].Valid)
+            if (Ret && Tests[i].Valid && Tests[i].Count != ANY_COUNT)
                 ok(Bits->cbData == Tests[i].Count && (Flags[j] || !Bits->cbData || Bits->pbData[0] == Tests[i].Last),
                    "Bit string %lu, flags %lx: %lu bytes\n", i, Flags[j], Bits->cbData);
             LocalFree(Bits);
@@ -110,7 +114,7 @@ CheckBitStrings(void)
     }
 }
 
-/* As the signature and the key of a certificate a bit string needs its first byte */
+/* Windows 11 takes the same empty bit strings as the signature and the key of a certificate */
 static void
 CheckEmptySignature(void)
 {
@@ -119,11 +123,12 @@ CheckEmptySignature(void)
         BYTE Bits[4];
         BYTE Size;
         BOOL Valid;
+        BOOL Todo;
     } Tests[] = {
-        { { 3, 0 }, 2, FALSE },
-        { { 3, 0x81, 0 }, 3, FALSE },
+        { { 3, 0 }, 2, TRUE },
+        { { 3, 0x81, 0 }, 3, TRUE },
         { { 3, 1, 0 }, 3, TRUE },
-        { { 3, 1, 7 }, 3, FALSE },
+        { { 3, 1, 7 }, 3, TRUE, TRUE },
         { { 3, 2, 8, 0xff }, 4, FALSE },
         { { 3, 2, 0x20, 0xff }, 4, FALSE },
         { { 3, 2, 0, 0xff }, 4, TRUE },
@@ -144,10 +149,12 @@ CheckEmptySignature(void)
         for (j = 0; j < ARRAYSIZE(Flags); j++)
         {
             Ret = Decode(X509_CERT, Signed, sizeof(Signed) - 4 + Tests[i].Size, Flags[j], &Decoded);
+            todo_if(is_reactos() && Tests[i].Todo)
             ok(Ret == Tests[i].Valid && (Ret || GetLastError() == CRYPT_E_ASN1_CORRUPT),
                "Signature %lu, flags %lx: returned %d, error %#lx\n", i, Flags[j], Ret, GetLastError());
             LocalFree(Decoded);
             Ret = Decode(X509_PUBLIC_KEY_INFO, Key, sizeof(Key) - 4 + Tests[i].Size, Flags[j], &Decoded);
+            todo_if(is_reactos() && Tests[i].Todo)
             ok(Ret == Tests[i].Valid && (Ret || GetLastError() == CRYPT_E_ASN1_CORRUPT),
                "Key %lu, flags %lx: returned %d, error %#lx\n", i, Flags[j], Ret, GetLastError());
             LocalFree(Decoded);

@@ -44,7 +44,6 @@ CcUnmapIdleViews(
 VOID
 NTAPI
 CcNtQueryCachePages(
-    _Out_ PULONG MappedPages,
     _Out_ PULONG MaximumPages);
 
 VOID

@@ -22,22 +22,24 @@ gpt_main(
     INT i;
     NTSTATUS Status;
 
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
+
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentPartition == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_PARTITION);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (CurrentDisk->PartitionStyle != PARTITION_STYLE_GPT)
     {
-        ConResPuts(StdOut, IDS_CREATE_PARTITION_INVALID_STYLE);
-        return EXIT_SUCCESS;
+        return RefuseChange(IDS_CREATE_PARTITION_INVALID_STYLE);
     }
 
     for (i = 1; i < argc; i++)
@@ -50,14 +52,12 @@ gpt_main(
             ullAttributes = _wcstoui64(pszSuffix, NULL, 0);
             if ((ullAttributes == 0) && (errno == ERANGE))
             {
-                ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-                return EXIT_SUCCESS;
+                return RefuseChange(IDS_ERROR_INVALID_ARGS);
             }
         }
-       else
+        else if (_wcsicmp(argv[i], L"noerr") != 0)
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
@@ -69,8 +69,7 @@ gpt_main(
     Status = WriteGptPartitions(CurrentDisk);
     if (!NT_SUCCESS(Status))
     {
-        ConResPuts(StdOut, IDS_GPT_FAIL);
-        return EXIT_SUCCESS;
+        return FailChange(Status, IDS_GPT_FAIL);
     }
 
     ConResPuts(StdOut, IDS_GPT_SUCCESS);

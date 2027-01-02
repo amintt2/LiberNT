@@ -51,4 +51,25 @@ VolResizeExtend(
     _In_ ULONGLONG AddBytes,
     _In_ BOOLEAN ExtendFileSystem);
 
+/*
+ * The same, for a caller that has checked which disk it means. Disk is open for reading and writing and is the one whose
+ * partition table is written. If it does not have the volume, nothing changes and the status is STATUS_WRONG_VOLUME.
+ */
+NTSTATUS
+NTAPI
+VolResizeShrinkOnDisk(
+    _In_ PCUNICODE_STRING VolumePath,
+    _In_opt_ HANDLE Disk,
+    _In_ ULONGLONG ReclaimBytes,
+    _In_opt_ PVOLRESIZE_PROGRESS Progress,
+    _In_opt_ PVOID ProgressContext);
+
+NTSTATUS
+NTAPI
+VolResizeExtendOnDisk(
+    _In_ PCUNICODE_STRING VolumePath,
+    _In_opt_ HANDLE Disk,
+    _In_ ULONGLONG AddBytes,
+    _In_ BOOLEAN ExtendFileSystem);
+
 #endif /* __VOLRESIZE_H */

@@ -8,6 +8,7 @@
  */
 
 #include "diskpart.h"
+#include "vdiskres.h"
 #include "diskpart_msg.h"
 
 
@@ -116,6 +117,8 @@ InterpretCmd(
     PCOMMAND cmdptr1 = NULL;
     PCOMMAND cmdptr2 = NULL;
     PCOMMAND cmdptr3 = NULL;
+    EXIT_CODE Result;
+    INT Words, i;
 
     /* If no args provided */
     if (argc < 1)
@@ -133,13 +136,15 @@ InterpretCmd(
     for (cmdptr = cmds; cmdptr->cmd1; cmdptr++)
     {
         if ((cmdptr1 == NULL) &&
-            (cmdptr->cmd1 != NULL) && (_wcsicmp(argv[0], cmdptr->cmd1) == 0))
+            (cmdptr->cmd1 != NULL) && (_wcsicmp(argv[0], cmdptr->cmd1) == 0) &&
+            (cmdptr->cmd2 == NULL))
             cmdptr1 = cmdptr;
 
         if ((cmdptr2 == NULL) &&
             (argc >= 2) &&
             (cmdptr->cmd1 != NULL) && (_wcsicmp(argv[0], cmdptr->cmd1) == 0) &&
-            (cmdptr->cmd2 != NULL) && (_wcsicmp(argv[1], cmdptr->cmd2) == 0))
+            (cmdptr->cmd2 != NULL) && (_wcsicmp(argv[1], cmdptr->cmd2) == 0) &&
+            (cmdptr->cmd3 == NULL))
             cmdptr2 = cmdptr;
 
         if ((cmdptr3 == NULL) &&
@@ -150,31 +155,45 @@ InterpretCmd(
             cmdptr3 = cmdptr;
     }
 
-    if (cmdptr3 != NULL)
+    /* The longest match, and how many words of the line it has */
+    cmdptr = cmdptr3 ? cmdptr3 : cmdptr2 ? cmdptr2 : cmdptr1;
+    Words = cmdptr3 ? 3 : cmdptr2 ? 2 : cmdptr1 ? 1 : 0;
+
+    if (cmdptr && cmdptr->func)
     {
-        if (cmdptr3->func == NULL)
-            return HelpCommand(cmdptr3);
-        else
-            return cmdptr3->func(argc, argv);
+        Result = cmdptr->func(argc, argv);
     }
-    else if (cmdptr2 != NULL)
+    else if (cmdptr && argc == Words)
     {
-        if (cmdptr2->func == NULL)
-            return HelpCommand(cmdptr2);
-        else
-            return cmdptr2->func(argc, argv);
+        return HelpCommand(cmdptr);
     }
-    else if (cmdptr1 != NULL)
+    else
     {
-        if (cmdptr1->func == NULL)
-            return HelpCommand(cmdptr1);
+        /*
+         * A word is wrong, such as in "select diks 2". The commands that follow are meant for what this line
+         * was to select or create, and not for what was selected before.
+         */
+        FocusDisk(NULL);
+        ForgetVdisk();
+        if (cmdptr)
+            HelpCommand(cmdptr);
         else
-            return cmdptr1->func(argc, argv);
+            HelpCommandList();
+        ConResPuts(StdErr, IDS_UNKNOWN_COMMAND);
+        Result = FOCUS_FAILURE;
     }
 
-    HelpCommandList();
+    /* With noerr a script goes on after an error. Nothing is selected then. */
+    for (i = 1; Result == FOCUS_FAILURE && i < argc; i++)
+    {
+        if (_wcsicmp(argv[i], L"noerr") == 0)
+        {
+            FocusDisk(NULL);
+            Result = EXIT_SUCCESS;
+        }
+    }
 
-    return EXIT_SUCCESS;
+    return Result;
 }
 
 
@@ -208,7 +227,7 @@ InterpretScript(
         }
         else
         {
-            if ((bWhiteSpace != FALSE) && (bQuote == FALSE) && (args_count < MAX_ARGS_COUNT))
+            if ((bWhiteSpace != FALSE) && (args_count < MAX_ARGS_COUNT))
             {
                 args_vector[args_count] = ptr;
                 args_count++;
@@ -268,7 +287,7 @@ InterpretMain(VOID)
             }
             else
             {
-                if ((bWhiteSpace != FALSE) && (bQuote == FALSE) && (args_count < MAX_ARGS_COUNT))
+                if ((bWhiteSpace != FALSE) && (args_count < MAX_ARGS_COUNT))
                 {
                     args_vector[args_count] = ptr;
                     args_count++;

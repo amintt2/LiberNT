@@ -114,6 +114,15 @@ NtfsReleaseMutex(PFAST_MUTEX Mutex)
     UNREFERENCED_PARAMETER(Mutex);
 }
 
+/* One lock is held around every call into the library, so every caller is the same one. */
+void*
+NtfsCurrentThread(void)
+{
+    static char Identity;
+
+    return &Identity;
+}
+
 void*
 NtfsReadPointerAcquire(void* const volatile* Source)
 {

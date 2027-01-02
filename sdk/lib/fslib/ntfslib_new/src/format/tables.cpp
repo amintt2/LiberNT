@@ -107,6 +107,24 @@ FormatBuildUpCaseTable(_Out_ PWCHAR Table)
     }
 }
 
+/* The CRC-64 of RtlCrc64, which the portable build does not have */
+ULONGLONG
+FormatUpCaseCrc(_In_ const WCHAR* Table)
+{
+    const UCHAR* Bytes = (const UCHAR*)Table;
+    ULONGLONG Crc = ~0ULL;
+    ULONG Index, Bit;
+
+    for (Index = 0; Index < NTFS_UPCASE_SIZE; Index++)
+    {
+        Crc ^= Bytes[Index];
+        for (Bit = 0; Bit < 8; Bit++)
+            Crc = (Crc >> 1) ^ ((Crc & 1) ? 0x9A6C9329AC4BC9B5ULL : 0);
+    }
+
+    return ~Crc;
+}
+
 typedef struct FormatAttrDefTemplate
 {
     PCWSTR Label;

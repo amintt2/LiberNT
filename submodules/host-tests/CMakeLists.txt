@@ -58,6 +58,7 @@ option(HOST_TEST_JSCRIPT "Build native JScript engine tests" ON)
 option(HOST_TEST_MSRLE32 "Build native run length video codec tests" ON)
 option(HOST_TEST_POWERSHELL "Build native Windows PowerShell launcher tests" ON)
 option(HOST_TEST_WSHTCPIP "Build native TCP/IP Winsock helper tests" ON)
+option(HOST_TEST_WOW64 "Build native WoW64 call conversion tests" ON)
 option(HOST_TEST_NSI "Build native network store interface tests" ON)
 option(HOST_TEST_TDILIB "Build native TDI helper library tests" ON)
 option(HOST_TEST_LNTEXPAND "Build native storage expander tests" ON)
@@ -229,6 +230,7 @@ option(HOST_TEST_WS2_32 "Build native Windows Sockets library tests" ON)
 option(HOST_TEST_AFD "Build native socket driver tests" ON)
 option(HOST_TEST_SYSSETUP "Build native system setup tests" ON)
 option(HOST_TEST_INTL "Build native regional settings panel tests" ON)
+option(HOST_TEST_OB "Build native object manager tests" ON)
 option(HOST_TEST_PS "Build native process manager tests" ON)
 
 if(BUILD_TESTING AND HOST_TEST_EVENTLOG)
@@ -719,6 +721,10 @@ if(BUILD_TESTING AND HOST_TEST_MSRLE32)
 endif()
 
 if(BUILD_TESTING)
+    add_subdirectory(diskpart)
+endif()
+
+if(BUILD_TESTING)
     add_subdirectory(ifmon)
 endif()
 
@@ -729,6 +735,10 @@ endif()
 if(BUILD_TESTING AND HOST_TEST_POWERSHELL)
     add_subdirectory(powershell)
     add_subdirectory(qmgr)
+endif()
+
+if(BUILD_TESTING AND HOST_TEST_WOW64)
+    add_subdirectory(wow64)
 endif()
 
 if(BUILD_TESTING AND HOST_TEST_WSHTCPIP)
@@ -1010,6 +1020,10 @@ endif()
 
 if(BUILD_TESTING AND HOST_TEST_INTL)
     add_subdirectory(intl)
+endif()
+
+if(BUILD_TESTING AND HOST_TEST_OB)
+    add_subdirectory(ob)
 endif()
 
 if(BUILD_TESTING AND HOST_TEST_PS)

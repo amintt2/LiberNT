@@ -19,6 +19,16 @@ static ULONGLONG RamClock = 0x01DC000000000000ULL;
 extern "C" LONG RamVolumeFailWriteAfter, RamVolumeFailReadAfter, RamVolumeFailedReads, RamVolumeBlocks;
 LONG RamVolumeFailWriteAfter = -1, RamVolumeFailReadAfter = -1, RamVolumeFailedReads, RamVolumeBlocks;
 
+/* The library's pool has its own countdown. With RamVolumeFailOnce only the first read or write fails. */
+extern "C" LONG RamVolumeFailPoolAfter;
+extern "C" BOOLEAN RamVolumeFailOnce;
+LONG RamVolumeFailPoolAfter = -1;
+BOOLEAN RamVolumeFailOnce;
+
+/* After the write that fails, this many succeed before one more fails. Those after it succeed again. */
+extern "C" LONG RamVolumeFailWriteAgain;
+LONG RamVolumeFailWriteAgain = -1;
+
 static NTSTATUS RamCopy(ULONGLONG Offset, ULONG Length, void *Target, const void *Source)
 {
     if (Offset > RAM_VOLUME_SIZE || Length > RAM_VOLUME_SIZE - Offset)
@@ -66,6 +76,11 @@ extern "C" NTSTATUS RamVolumeFormat(void)
     return NtfsVolumeFormat(&Parameters);
 }
 
+/* Keeps the volume, and brings it back with the next mount */
+static UCHAR SavedVolume[RAM_VOLUME_SIZE];
+extern "C" void RamVolumeSave(void) { memcpy(SavedVolume, RamVolume, sizeof(RamVolume)); }
+extern "C" void RamVolumeRestore(void) { memcpy(RamVolume, SavedVolume, sizeof(RamVolume)); }
+
 extern "C" void RamVolumeSetReadOnly(PNtfsVolume DiskVolume, BOOLEAN ReadOnly)
 {
     reinterpret_cast<PVolume>(DiskVolume)->IsReadOnly = ReadOnly;
@@ -88,6 +103,8 @@ extern "C" void *NtfsAllocatePoolWithTag(POOL_TYPE PoolType, size_t Size, ULONG 
 {
     UNREFERENCED_PARAMETER(PoolType);
     UNREFERENCED_PARAMETER(Tag);
+    if (RamVolumeFailPoolAfter >= 0 && RamVolumeFailPoolAfter-- == 0)
+        return NULL;
     RamVolumeBlocks++;
     return malloc(Size ? Size : 1);
 }
@@ -101,6 +118,13 @@ extern "C" void NtfsFreePool(void *Object)
 extern "C" void NtfsInitializeMutex(PFAST_MUTEX Mutex) { ExInitializeFastMutex(Mutex); }
 extern "C" void NtfsAcquireMutex(PFAST_MUTEX Mutex) { ExAcquireFastMutex(Mutex); }
 extern "C" void NtfsReleaseMutex(PFAST_MUTEX Mutex) { ExReleaseFastMutex(Mutex); }
+
+extern "C" void *NtfsCurrentThread(void)
+{
+    static thread_local char Identity;
+
+    return &Identity;
+}
 
 extern "C" void *NtfsReadPointerAcquire(void *const volatile *Source)
 {
@@ -126,6 +150,8 @@ extern "C" NTSTATUS NtfsReadVolumeContext(void *Context, ULONG BytesPerSector, U
     if (RamVolumeFailReadAfter == 0)
     {
         RamVolumeFailedReads++;
+        if (RamVolumeFailOnce)
+            RamVolumeFailReadAfter = -1;
         return STATUS_DISK_CORRUPT_ERROR;
     }
     if (RamVolumeFailReadAfter > 0)
@@ -139,7 +165,14 @@ extern "C" NTSTATUS NtfsWriteVolumeContext(void *Context, ULONG BytesPerSector, 
     UNREFERENCED_PARAMETER(Context);
     UNREFERENCED_PARAMETER(BytesPerSector);
     if (RamVolumeFailWriteAfter == 0)
+    {
+        if (RamVolumeFailOnce)
+        {
+            RamVolumeFailWriteAfter = RamVolumeFailWriteAgain;
+            RamVolumeFailWriteAgain = -1;
+        }
         return STATUS_MEDIA_WRITE_PROTECTED;
+    }
     if (RamVolumeFailWriteAfter > 0)
         RamVolumeFailWriteAfter--;
     return RamCopy(Offset, Length, RamVolume + Offset, Buffer);

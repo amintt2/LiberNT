@@ -71,6 +71,42 @@ TestQueryMapping(PVOID Address, SIZE_T Length, ULONG Protection)
           Information.AllocationProtect, Information.Type);
 }
 
+static VOID
+TestWorkingSetExcludesMapping(PVOID Address)
+{
+    PMEMORY_WORKING_SET_LIST List;
+    SIZE_T Size = 4 * 1024 * 1024;
+    struct
+    {
+        PVOID VirtualAddress;
+        ULONG_PTR Attributes;
+    } Extended;
+    ULONG_PTR Index, Listed = 0;
+    NTSTATUS Status;
+
+    List = VirtualAlloc(NULL, Size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    ok(List != NULL, "Cannot allocate the working set list: %lu\n", GetLastError());
+    if (List == NULL)
+        return;
+    *(volatile ULONG *)Address;
+    Status = NtQueryVirtualMemory(NtCurrentProcess(), NULL, MemoryWorkingSetList, List, Size, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        for (Index = 0; Index < List->NumberOfPages; Index++)
+            Listed += (List->WorkingSetList[Index] & ~((ULONG_PTR)PAGE_SIZE - 1)) == ALIGN_DOWN_BY(Address, PAGE_SIZE);
+        ok(Listed == 0, "The locked MDL mapping is in the working set (not measured on Windows)\n");
+    }
+    VirtualFree(List, 0, MEM_RELEASE);
+
+    RtlZeroMemory(&Extended, sizeof(Extended));
+    Extended.VirtualAddress = Address;
+    Status = NtQueryVirtualMemory(NtCurrentProcess(), NULL, MemoryWorkingSetExList, &Extended,
+                                  sizeof(Extended), NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(Extended.Attributes & 1, "The locked MDL mapping is not valid (not measured on Windows)\n");
+}
+
 static NTSTATUS
 TestUnmapAddress(PVOID Address, NTSTATUS ExpectedStatus, ULONG State, ULONG Type)
 {
@@ -286,6 +322,8 @@ START_TEST(MmMapLockedPagesSpecifyCache)
     ok_eq_int(QueryBuffer.Length, BufferLength);
     ok(QueryBuffer.Buffer != NULL, "Buffer is NULL\n");
     TestQueryMapping(QueryBuffer.Buffer, BufferLength, PAGE_READWRITE);
+    if (QueryBuffer.Buffer != NULL)
+        TestWorkingSetExcludesMapping(QueryBuffer.Buffer);
     CHECK_ALLOC(QueryBuffer.Buffer, BufferLength);
 
     Length = 0;

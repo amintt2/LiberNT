@@ -468,6 +468,146 @@ CcmmFaultableCopy(void)
 
 static
 void
+CcmmResidentPages(void)
+{
+    static TEST_WORLD World;
+    static CCMM_FILE File;
+    CC_CACHE Cache;
+    const ULONG64 Size = 4 << 20;
+    LONG64 Before, Resident;
+    ULONG64 Offset;
+    UCHAR Byte;
+
+    WorldCreate(&World, 4096, 1, 1000000);
+    WorldAttach(&World, 0, NULL);
+    CHECK(NT_SUCCESS(CcCacheInitialize(&Cache, CC_MIN_VIEWS, 100000)));
+    CcmmFileCreate(&File, &World, &Cache, Size);
+    Before = MI_ATOMIC_READ64(&World.System.SystemSpace.ResidentPages);
+    CHECK(MI_ATOMIC_READ64(&World.System.ResidentCachePages) == 0);
+
+    for (Offset = 0; Offset < Size; Offset += CC_VIEW_SIZE)
+        CHECK(NT_SUCCESS(CachedRead(&File, 0, Offset, &Byte, 1)));
+    Resident = MI_ATOMIC_READ64(&World.System.ResidentCachePages);
+    CHECK(Resident >= (LONG64)(Size / CC_VIEW_SIZE));
+    CHECK(Resident < File.Views * (LONG64)CC_VIEW_PAGES);
+    CHECK(Resident == MI_ATOMIC_READ64(&World.System.SystemSpace.ResidentPages) - Before);
+
+    CHECK(NT_SUCCESS(CachedRead(&File, 0, 0, &Byte, 1)));
+    CHECK(MI_ATOMIC_READ64(&World.System.ResidentCachePages) == Resident);
+    CHECK(MiTrimAddressSpace(&World.System.SystemSpace, 4, TRUE) != 0);
+    CHECK(MI_ATOMIC_READ64(&World.System.ResidentCachePages) < Resident);
+    CHECK(MI_ATOMIC_READ64(&World.System.ResidentCachePages) ==
+          MI_ATOMIC_READ64(&World.System.SystemSpace.ResidentPages) - Before);
+
+    CHECK(CcMapDetachViews(&File.Map, 0, (ULONG64)-1));
+    CHECK(MI_ATOMIC_READ64(&World.System.ResidentCachePages) == 0);
+    CcmmFileDestroy(&File);
+    CcCacheUninitialize(&Cache);
+    WorldDestroy(&World);
+}
+
+typedef enum _CCMM_SAMPLE_MOVE
+{
+    CcmmMoveNone,
+    CcmmTrimBefore,
+    CcmmTrimAfter,
+    CcmmFaultBefore,
+    CcmmFaultAfter,
+    CcmmMoveCount
+} CCMM_SAMPLE_MOVE;
+
+static _Thread_local CCMM_SAMPLE_MOVE SampleMove;
+static _Thread_local TEST_WORLD *SampleWorld;
+static _Thread_local ULONG64 SampleBase;
+ULONG64 __real_MiPfnListCount(PMI_PFN_DATABASE Db, UCHAR State);
+
+#define CCMM_SAMPLE_PAGES 8
+
+static
+void
+CcmmTouchSystemView(TEST_WORLD *World, ULONG64 Base)
+{
+    ULONG Index;
+    UCHAR Byte;
+
+    for (Index = 0; Index < CCMM_SAMPLE_PAGES; Index++)
+        CHECK(NT_SUCCESS(MachineAccessMemory(&World->Machine, 0, Base + Index * PAGE_SIZE, &Byte, 1, MachineRead,
+                                             FALSE)));
+}
+
+ULONG64
+__wrap_MiPfnListCount(PMI_PFN_DATABASE Db, UCHAR State)
+{
+    CCMM_SAMPLE_MOVE Move = SampleMove;
+    ULONG64 Count;
+
+    SampleMove = CcmmMoveNone;
+    if (Move == CcmmTrimBefore)
+        CHECK(MiTrimAddressSpace(&SampleWorld->System.SystemSpace, CCMM_SAMPLE_PAGES, TRUE) == CCMM_SAMPLE_PAGES);
+    if (Move == CcmmFaultBefore)
+        CcmmTouchSystemView(SampleWorld, SampleBase);
+    Count = __real_MiPfnListCount(Db, State);
+    if (Move == CcmmTrimAfter)
+        CHECK(MiTrimAddressSpace(&SampleWorld->System.SystemSpace, CCMM_SAMPLE_PAGES, TRUE) == CCMM_SAMPLE_PAGES);
+    if (Move == CcmmFaultAfter)
+        CcmmTouchSystemView(SampleWorld, SampleBase);
+    return Count;
+}
+
+static
+void
+CcmmSystemWorkingSet(void)
+{
+    static TEST_WORLD World;
+    TEST_FILE File;
+    PMI_SEGMENT Segment;
+    ULONG64 Base = 0, Size = CCMM_SAMPLE_PAGES * PAGE_SIZE;
+    ULONG64 Cache, Total, Expected;
+    LONG64 Resident;
+    CCMM_SAMPLE_MOVE Move;
+
+    WorldCreate(&World, 4096, 1, 1000000);
+    FileCreate(&File, Size);
+    WorldAttach(&World, 0, &World.System.SystemSpace);
+    CHECK(NT_SUCCESS(MiSegmentCreate(&World.System, MiSegmentDataFile, Size, MI_PROT_READWRITE, &TestFileOps, &File,
+                                     NULL, 0, &Segment)));
+    CHECK(NT_SUCCESS(MiMapView(&World.System.SystemSpace, Segment, &Base, 0, &Size, MI_PROT_READWRITE, 0)));
+    MiQuerySystemWorkingSet(&World.System, &Cache, &Expected);
+    Resident = MI_ATOMIC_READ64(&World.System.SystemSpace.ResidentPages);
+    CHECK(Resident == 0);
+    CcmmTouchSystemView(&World, Base);
+    CHECK(MI_ATOMIC_READ64(&World.System.SystemSpace.ResidentPages) == CCMM_SAMPLE_PAGES);
+    MiQuerySystemWorkingSet(&World.System, &Cache, &Total);
+    CHECK(Cache == 0 && Total == Expected + CCMM_SAMPLE_PAGES);
+    Expected = Total;
+
+    SampleWorld = &World;
+    SampleBase = Base;
+    for (Move = CcmmMoveNone; Move < CcmmMoveCount; Move++)
+    {
+        BOOLEAN Fault = (BOOLEAN)(Move == CcmmFaultBefore || Move == CcmmFaultAfter);
+
+        CcmmTouchSystemView(&World, Base);
+        if (Fault)
+            CHECK(MiTrimAddressSpace(&World.System.SystemSpace, CCMM_SAMPLE_PAGES, TRUE) == CCMM_SAMPLE_PAGES);
+        SampleMove = Move;
+        MiQuerySystemWorkingSet(&World.System, &Cache, &Total);
+        CHECK(SampleMove == CcmmMoveNone);
+        CHECK(Total <= Expected && Total + CCMM_SAMPLE_PAGES >= Expected);
+        MiQuerySystemWorkingSet(&World.System, &Cache, &Total);
+        CHECK(Total == Expected);
+    }
+
+    CHECK(NT_SUCCESS(MiUnmapView(&World.System.SystemSpace, Base)));
+    CHECK(MI_ATOMIC_READ64(&World.System.SystemSpace.ResidentPages) == 0);
+    MiSegmentDereference(Segment);
+    WorldAttach(&World, 0, NULL);
+    WorldDestroy(&World);
+    FileDestroy(&File);
+}
+
+static
+void
 CcmmBasic(void)
 {
     static TEST_WORLD World;
@@ -3602,6 +3742,8 @@ TestCcOnMm(void)
     CcmmCachedReopen(FALSE);
     CcmmCachedReopen(TRUE);
     CcmmClosedWithoutFrames();
+    CcmmResidentPages();
+    CcmmSystemWorkingSet();
     CcmmBasic();
     CcmmGrow();
     CcmmNtClose(0, FALSE, FALSE);

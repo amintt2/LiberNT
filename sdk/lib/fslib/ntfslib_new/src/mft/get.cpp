@@ -101,7 +101,8 @@ AreFileRecordAttributesValid(_In_ PFileRecord File)
 // NOTE: This function will search $MFTMirr automatically if needed.
 NTSTATUS
 MasterFileTable::GetFileRecord(_In_   ULONG FileRecordNumber,
-                               _Out_  PFileRecord* File)
+                               _Out_  PFileRecord* File,
+                               _In_   BOOLEAN EvenIfFree)
 {
     NTSTATUS Status;
     ULONG BytesToRead;
@@ -111,6 +112,12 @@ MasterFileTable::GetFileRecord(_In_   ULONG FileRecordNumber,
     *File = new(PagedPool, TAG_MFT) FileRecord(DiskVolume, FileRecordSize);
     if (!*File)
         return STATUS_INSUFFICIENT_RESOURCES;
+    if (!(*File)->Data)
+    {
+        delete *File;
+        *File = NULL;
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     BytesToRead = FileRecordSize;
 
@@ -153,7 +160,7 @@ MasterFileTable::GetFileRecord(_In_   ULONG FileRecordNumber,
         goto Failed;
     }
 
-    if (!IsRecordInUse)
+    if (!IsRecordInUse && !EvenIfFree)
     {
         DPRINT1("File record is not in use!\n");
         Status = STATUS_NOT_FOUND;
@@ -405,6 +412,12 @@ MasterFileTable::GetFileRecordFromMFTMirr(_In_   ULONG FileRecordNumber,
     *File = new(PagedPool, TAG_MFT) FileRecord(DiskVolume, FileRecordSize);
     if (!*File)
         return STATUS_INSUFFICIENT_RESOURCES;
+    if (!(*File)->Data)
+    {
+        delete *File;
+        *File = NULL;
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     BytesToRead = FileRecordSize;
 

@@ -125,6 +125,15 @@ typedef struct _VolumeContextBlock
     UNICODE_STRING TxfDeviceName;
     LONG TxfRecoveryPending;
     PETHREAD TxfRecoveryThread;
+    /* Transactions recovery still has to finish. The files it writes into stay as they are until then. */
+    LIST_ENTRY TxfUnfinished;
+    BOOLEAN TxfUnfinishedUnknown; /* The logs found at the mount were not all read yet */
+    BOOLEAN TxfBootVolume;
+    /* Under TxfStagingLock: how often recovery failed since there was something new to recover, and when it may try again */
+    ULONG TxfRecoveryFailures;
+    NTSTATUS TxfRecoveryStatus;
+    ULONGLONG TxfRecoveryRetryTime;
+    BOOLEAN TxfRecoveryParked; /* Only the next mount tries again */
 } VolumeContextBlock, *PVolumeContextBlock;
 
 #define NTFS_MAX_MISSING_NAMES 256
@@ -1122,12 +1131,30 @@ NtfsTxfSetDisposition(_In_ PVolumeContextBlock VolCB,
                       _Out_ PBOOLEAN Handled);
 
 NTSTATUS
+NtfsTxfRenameParent(_In_ PFileContextBlock FileCB,
+                    _Out_ PUNICODE_STRING Physical);
+
+NTSTATUS
 NtfsTxfRename(_In_ PVolumeContextBlock VolCB,
               _Inout_ PFileContextBlock FileCB,
               _In_opt_ PFileContextBlock TargetFileCB,
               _In_ PCUNICODE_STRING LeafName,
               _In_ BOOLEAN ReplaceIfExists,
-              _In_ BOOLEAN Link);
+              _In_ BOOLEAN Link,
+              _In_ ULONG RenameFlags,
+              _In_ KPROCESSOR_MODE AccessMode);
+
+BOOLEAN
+NtfsIsFileRecordOpen(_In_ PVolumeContextBlock VolCB,
+                     _In_ ULONGLONG RecordNumber);
+
+NTSTATUS
+NtfsCheckReplacedFile(_In_ PVolumeContextBlock VolCB,
+                      _In_ PUNICODE_STRING ParentName,
+                      _In_opt_ PFileContextBlock RenamedFile,
+                      _In_ PNtfsFileRecord ReplacedFile,
+                      _In_ ULONG RenameFlags,
+                      _In_ KPROCESSOR_MODE AccessMode);
 
 NTSTATUS
 NtfsTxfCheckNewName(_In_ PVolumeContextBlock VolCB,

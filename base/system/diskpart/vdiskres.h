@@ -34,3 +34,17 @@
 #define IDS_VDISK_PARENT                5324
 #define IDS_VDISK_DISK                  5325
 #define IDS_VDISK_NO_DISK               5326
+#define IDS_VDISK_DISK_UNKNOWN          5327
+#define IDS_VDISK_DESELECTED            5328
+#define IDS_FOCUS_UNCERTAIN             5329
+#define IDS_CHANGE_PARTIAL              5330
+#define IDS_TARGET_CHANGED              5331
+#define IDS_VOLUME_PARTIAL              5332
+#define IDS_UNKNOWN_COMMAND             5333
+#define IDS_FORMAT_SYSTEM               5334
+#define IDS_PROTECTION_UNKNOWN          5335
+#define IDS_CLEAN_DAMAGED               5336
+#define IDS_CONVERT_SYSTEM              5337
+#define IDS_VDISK_CHANGED               5338
+#define IDS_LOADER_UNKNOWN              5339
+#define IDS_VOLUME_LIST_PARTIAL         5340

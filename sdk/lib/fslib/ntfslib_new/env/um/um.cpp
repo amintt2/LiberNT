@@ -130,6 +130,12 @@ NtfsReleaseMutex(_Inout_ PVOID Mutex)
 }
 
 void*
+NtfsCurrentThread(void)
+{
+    return NtCurrentTeb();
+}
+
+void*
 NtfsReadPointerAcquire(_In_ void* const volatile* Source)
 {
     return ReadPointerAcquire(Source);

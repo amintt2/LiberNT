@@ -348,6 +348,20 @@ struct AsnDecodeSequenceItem
 #define MEMBERSIZE(s, member, nextmember) \
     (offsetof(s, nextmember) - offsetof(s, member))
 
+#ifdef __LIBERNT__
+/* The size of an item of a sequence. Windows 11 keeps the data after the structures in blocks of eight bytes,
+ * also with 32 bits, where a structure by itself may end between two blocks.
+ */
+static inline DWORD CRYPT_AlignItemSize(DWORD size, DWORD minSize)
+{
+#ifdef _WIN64
+    return ALIGN_DWORD_PTR(size);
+#else
+    return minSize + ((size - minSize + 7) & ~7);
+#endif
+}
+#endif
+
 /* Decodes the items in a sequence, where the items are described in items,
  * the encoded data are in pbEncoded with length cbEncoded.  Decodes into
  * pvStructInfo.  nextData is a pointer to the memory location at which the
@@ -411,7 +425,11 @@ static BOOL CRYPT_AsnDecodeSequenceItems(struct AsnDecodeSequenceItem items[],
                             else if (items[i].size > items[i].minSize)
                             {
                                 /* Account for alignment padding */
+#ifdef __LIBERNT__
+                                items[i].size = CRYPT_AlignItemSize(items[i].size, items[i].minSize);
+#else
                                 items[i].size = ALIGN_DWORD_PTR(items[i].size);
+#endif
                             }
                             TRACE("item %ld size: %ld\n", i, items[i].size);
                             if (nextData && items[i].hasPointer &&

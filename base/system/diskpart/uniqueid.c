@@ -22,11 +22,15 @@ UniqueIdDisk(
     PWSTR pszSuffix, pszId = NULL;
     INT i;
     ULONG ulValue;
+    NTSTATUS Status;
+
+    if (!IsFocusCertain())
+        return FOCUS_FAILURE;
 
     if (CurrentDisk == NULL)
     {
         ConResPuts(StdOut, IDS_SELECT_NO_DISK);
-        return EXIT_SUCCESS;
+        return FOCUS_FAILURE;
     }
 
     if (argc == 2)
@@ -43,25 +47,9 @@ UniqueIdDisk(
         return EXIT_SUCCESS;
     }
 
-    if (argc != 3)
+    for (i = 2; i < argc; i++)
     {
-        ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-        return EXIT_SUCCESS;
-    }
-
-    for (i = 1; i < argc; i++)
-    {
-        if (_wcsicmp(argv[i], L"noerr") == 0)
-        {
-            /* noerr */
-            DPRINT("NOERR\n");
-            ConPuts(StdOut, L"The NOERR option is not supported yet!\n");
-        }
-    }
-
-    for (i = 1; i < argc; i++)
-    {
-        if (HasPrefix(argv[2], L"id=", &pszSuffix))
+        if (HasPrefix(argv[i], L"id=", &pszSuffix))
         {
             /* id=<Byte>|<GUID> */
             DPRINT("ID : %s\n", pszSuffix);
@@ -69,26 +57,25 @@ UniqueIdDisk(
         }
         else if (_wcsicmp(argv[i], L"noerr") == 0)
         {
-            /* noerr - Already handled above */
+            /* noerr - See InterpretCmd() */
         }
         else
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
     }
 
     if (CurrentDisk->PartitionStyle == PARTITION_STYLE_GPT)
     {
-        if (!StringToGUID(&CurrentDisk->LayoutBuffer->Gpt.DiskId, pszId))
-        {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
-        }
+        GUID DiskId;
 
+        if (pszId == NULL || !StringToGUID(&DiskId, pszId))
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
+
+        CurrentDisk->LayoutBuffer->Gpt.DiskId = DiskId;
         CurrentDisk->Dirty = TRUE;
         UpdateGptDiskLayout(CurrentDisk, FALSE);
-        WriteGptPartitions(CurrentDisk);
+        Status = WriteGptPartitions(CurrentDisk);
     }
     else if (CurrentDisk->PartitionStyle == PARTITION_STYLE_MBR)
     {
@@ -96,27 +83,28 @@ UniqueIdDisk(
             (wcslen(pszId) != 8) ||
             (IsHexString(pszId) == FALSE))
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
 
         ulValue = wcstoul(pszId, NULL, 16);
         if ((ulValue == 0) && (errno == ERANGE))
         {
-            ConResPuts(StdErr, IDS_ERROR_INVALID_ARGS);
-            return EXIT_SUCCESS;
+            return RefuseChange(IDS_ERROR_INVALID_ARGS);
         }
 
         DPRINT("New Signature: 0x%08lx\n", ulValue);
         CurrentDisk->LayoutBuffer->Mbr.Signature = ulValue;
         CurrentDisk->Dirty = TRUE;
         UpdateMbrDiskLayout(CurrentDisk);
-        WriteMbrPartitions(CurrentDisk);
+        Status = WriteMbrPartitions(CurrentDisk);
     }
     else
     {
-        ConResPuts(StdOut, IDS_UNIQUID_DISK_INVALID_STYLE);
+        return RefuseChange(IDS_UNIQUID_DISK_INVALID_STYLE);
     }
+
+    if (!NT_SUCCESS(Status))
+        return FailChange(Status, 0);
 
     return EXIT_SUCCESS;
 }

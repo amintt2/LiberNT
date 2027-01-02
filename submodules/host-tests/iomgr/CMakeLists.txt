@@ -7,3 +7,4 @@ host_c_test(NAME iomgr.irp_lookaside SOURCE t_irp_lookaside.c COMPONENT ntoskrnl
 host_c_test(NAME iomgr.create_information SOURCE t_create_information.c COMPONENT ntoskrnl)
 host_c_test(NAME iomgr.csq SOURCE t_csq.c COMPONENT ntoskrnl)
 host_c_test(NAME iomgr.mount_removal SOURCE t_mount_removal.c COMPONENT ntoskrnl)
+host_c_test(NAME iomgr.local_request SOURCE t_local_request.c COMPONENT ntoskrnl)

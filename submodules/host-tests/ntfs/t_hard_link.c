@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT host-native tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Create a hard link while the file record cannot be read again
+ * PURPOSE:     A hard link brings the open record up to date without another look at the volume
  * COPYRIGHT:   Copyright 2026 LiberNT
  */
 
@@ -9,9 +9,10 @@
 #include <hostrt.h>
 #include "drivers/filesystems/ntfs_new/fileinfo.c"
 
-static NTSTATUS RereadStatus, RefreshStatus;
+static ULONGLONG OpenRecord;
+static NTSTATUS LinkStatus;
 static BOOLEAN RecordKnowsLink;
-static ULONG LinksCreated, NamesWritten, StaleNamesWritten;
+static ULONG Lookups, LinksCreated, NamesWritten, StaleNamesWritten;
 
 PNtfsMasterFileTable NtfsVolumeGetMft(PNtfsVolume Volume) { return NULL; }
 PFileRecordHeader NtfsFileRecordGetHeader(PNtfsFileRecord File) { static FileRecordHeader Header; return &Header; }
@@ -41,29 +42,21 @@ NTSTATUS NtfsCheckRecordAccess(PNtfsFileRecord File, PSECURITY_SUBJECT_CONTEXT S
 NTSTATUS NtfsMasterFileTableGetFileRecordFromQueryEx(PNtfsMasterFileTable Table, PWCHAR Name, ULONG Length,
                                                      BOOLEAN Follow, PULONG Remaining, PNtfsFileRecord *Record)
 {
-    static ULONGLONG Reread;
-
+    /* Only the new name is looked up: nothing that can fail follows the link */
+    HOST_CHECK(Name[Length - 1] == L'n' && !LinksCreated);
+    Lookups++;
     *Record = NULL;
     *Remaining = 0;
-    if (Name[Length - 1] == L'n')
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-    if (Name[Length - 1] == L'o' && !NT_SUCCESS(RereadStatus))
-        return RereadStatus;
-    *Record = (PNtfsFileRecord)&Reread;
-    return STATUS_SUCCESS;
+    return STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
-NTSTATUS NtfsMasterFileTableCreateHardLink(PNtfsMasterFileTable Table, PWCHAR Target, ULONG TargetLength, PWCHAR Link,
-                                           ULONG LinkLength)
+NTSTATUS NtfsMasterFileTableCreateHardLinkEx(PNtfsMasterFileTable Table, PWCHAR Target, ULONG TargetLength, PWCHAR Link,
+                                             ULONG LinkLength, PNtfsFileRecord Record)
 {
+    HOST_CHECK(Record == (PNtfsFileRecord)&OpenRecord);
     LinksCreated++;
-    return STATUS_SUCCESS;
-}
-
-NTSTATUS NtfsFileRecordRefresh(PNtfsFileRecord File, PNtfsFileRecord From)
-{
-    RecordKnowsLink = NT_SUCCESS(RefreshStatus);
-    return RefreshStatus;
+    RecordKnowsLink = NT_SUCCESS(LinkStatus);
+    return LinkStatus;
 }
 
 BOOLEAN NtfsFileRecordNamesAreOutdated(PNtfsFileRecord File) { return TRUE; }
@@ -75,42 +68,39 @@ NTSTATUS NtfsFileRecordRefreshNames(PNtfsFileRecord File)
     return STATUS_SUCCESS;
 }
 
-static VOID Link(NTSTATUS Reread, NTSTATUS Refresh)
+static VOID Link(NTSTATUS Expected)
 {
     static WCHAR OldName[] = { L'\\', L'o' };
     static VolumeContextBlock Volume;
     static FileContextBlock File;
     static StreamContextBlock Stream;
-    static ULONGLONG Record, Disk;
+    static ULONGLONG Disk;
     union { FILE_LINK_INFORMATION Link; UCHAR Bytes[64]; } Buffer = {{{ 0 }}};
     IO_STACK_LOCATION Stack = { 0 };
-    ULONG Written = NT_SUCCESS(Reread) && NT_SUCCESS(Refresh);
 
     memset(&Volume, 0, sizeof(Volume));
     memset(&File, 0, sizeof(File));
     Volume.DiskVolume = (PNtfsVolume)&Disk;
     ExInitializeResourceLite(&Volume.MetadataResource);
-    File.FileRec = (PNtfsFileRecord)&Record;
+    File.FileRec = (PNtfsFileRecord)&OpenRecord;
     File.StreamCB = &Stream;
     File.FileName.Buffer = OldName;
     File.FileName.Length = File.FileName.MaximumLength = sizeof(OldName);
     Buffer.Link.FileNameLength = sizeof(WCHAR);
     Buffer.Link.FileName[0] = L'n';
-    RereadStatus = Reread;
-    RefreshStatus = Refresh;
+    LinkStatus = Expected;
     RecordKnowsLink = FALSE;
-    LinksCreated = NamesWritten = StaleNamesWritten = 0;
+    Lookups = LinksCreated = NamesWritten = StaleNamesWritten = 0;
 
-    HOST_CHECK(NtfsSetLinkInformation(&Volume, &File, &Stack, &Buffer.Link, sizeof(Buffer), 0) == Refresh);
-    HOST_CHECK(LinksCreated == 1);
+    HOST_CHECK(NtfsSetLinkInformation(&Volume, &File, &Stack, &Buffer.Link, sizeof(Buffer), 0) == Expected);
+    HOST_CHECK(Lookups == 1 && LinksCreated == 1);
     HOST_CHECK(StaleNamesWritten == 0);
-    HOST_CHECK(NamesWritten == Written);
+    HOST_CHECK(NamesWritten == !!NT_SUCCESS(Expected));
 }
 
 int main(void)
 {
-    Link(STATUS_SUCCESS, STATUS_SUCCESS);
-    Link(STATUS_INSUFFICIENT_RESOURCES, STATUS_SUCCESS);
-    Link(STATUS_SUCCESS, STATUS_INSUFFICIENT_RESOURCES);
+    Link(STATUS_SUCCESS);
+    Link(STATUS_INSUFFICIENT_RESOURCES);
     return HOST_CHECK_DONE();
 }
