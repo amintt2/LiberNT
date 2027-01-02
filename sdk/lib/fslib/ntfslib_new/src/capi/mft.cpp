@@ -820,6 +820,53 @@ NtfsMasterFileTableGetFileRecordByReference(
 }
 
 NTSTATUS
+NtfsMasterFileTableGetListedFile(
+    _In_ PNtfsMasterFileTable Mft,
+    _In_ ULONGLONG FileReference,
+    _In_ ULONGLONG ParentReference,
+    _In_ PUNICODE_STRING Name,
+    _Out_ PBOOLEAN Allocated,
+    _Out_ PNtfsFileRecord* File)
+{
+    PMasterFileTable Table = reinterpret_cast<PMasterFileTable>(Mft);
+    ULONGLONG Number = FileReference & 0x0000FFFFFFFFFFFFULL;
+    PFileRecord Record = NULL;
+    UNICODE_STRING LinkName;
+    NTSTATUS Status;
+
+    if (!Mft || !Name || !Allocated || !File || Number > MAXULONG)
+        return STATUS_INVALID_PARAMETER;
+    *File = NULL;
+    Status = Table->IsFileRecordNumberInUse((ULONG)Number, Allocated);
+    if (NT_SUCCESS(Status))
+        Status = Table->GetFileRecord((ULONG)Number, &Record, TRUE);
+    if (!NT_SUCCESS(Status))
+        return Status == STATUS_FILE_DELETED ? STATUS_FILE_CORRUPT_ERROR : Status;
+    if (!(Record->Header->Flags & FR_IN_USE) || Record->Header->BaseFileRecord != 0 ||
+        Record->Header->SequenceNumber != (USHORT)(FileReference >> 48))
+    {
+        Status = STATUS_FILE_DELETED;
+    }
+    else
+    {
+        /* A new file can get the record with the same sequence number */
+        Status = Table->GetLinkName(Record, ParentReference, Name, &LinkName);
+        /* With an attribute list, the name can also be in another record that cannot be read */
+        if (Status == STATUS_NOT_FOUND && !Record->GetAttribute(TypeAttributeList, NULL))
+            Status = STATUS_FILE_DELETED;
+        else if (Status == STATUS_FILE_DELETED)
+            Status = STATUS_FILE_CORRUPT_ERROR;
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        delete Record;
+        return Status;
+    }
+    *File = reinterpret_cast<PNtfsFileRecord>(Record);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
 NtfsMasterFileTableGetLinkName(
     _In_ PNtfsMasterFileTable Mft,
     _In_ PNtfsFileRecord File,

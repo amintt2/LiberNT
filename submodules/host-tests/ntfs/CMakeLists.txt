@@ -90,6 +90,8 @@ foreach(source close create createaccess createhandle createlookup createname cr
 endforeach()
 host_c_test(NAME ntfs.create_volume SOURCE t_create_volume.c COMPONENT ntfs
     SOURCES ${ntfs_volume_sources} $<TARGET_OBJECTS:ntfs_ram_volume>)
+host_c_test(NAME ntfs.listed_file SOURCE t_listed_file.c COMPONENT ntfs
+    SOURCES ${ntfs_volume_sources} $<TARGET_OBJECTS:ntfs_ram_volume>)
 host_c_test(NAME ntfs.replace_order SOURCE t_replace_order.c COMPONENT ntfs
     SOURCES ${ntfs_volume_sources} $<TARGET_OBJECTS:ntfs_ram_volume>)
 set(expand_core ${LIBERNT_HOST_SOURCE_ROOT}/base/applications/cmdutils/lntexpandstorage)

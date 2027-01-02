@@ -2322,7 +2322,8 @@ public:
     // ./get.cpp
     NTSTATUS
     GetFileRecord(_In_   ULONG FileRecordNumber,
-                  _Out_  PFileRecord* File);
+                  _Out_  PFileRecord* File,
+                  _In_   BOOLEAN EvenIfFree = FALSE);
 
     /* Resolves one component inside a directory whose record the caller
      * already holds, so a repeat open in a known directory does not walk the

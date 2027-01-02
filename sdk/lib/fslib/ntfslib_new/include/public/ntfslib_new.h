@@ -824,6 +824,20 @@ NtfsMasterFileTableGetFileRecordByReference(
     _In_ ULONGLONG FileReference,
     _Out_ PNtfsFileRecord* File);
 
+/*
+ * Reads the file an entry of a directory belongs to, also when $MFT:$BITMAP says that its record is free.
+ * STATUS_FILE_DELETED means the record was read and is no longer the file of this entry. All other errors say nothing
+ * about the file.
+ */
+NTSTATUS
+NtfsMasterFileTableGetListedFile(
+    _In_ PNtfsMasterFileTable Mft,
+    _In_ ULONGLONG FileReference,
+    _In_ ULONGLONG ParentReference,
+    _In_ PUNICODE_STRING Name,
+    _Out_ PBOOLEAN Allocated,
+    _Out_ PNtfsFileRecord* File);
+
 NTSTATUS
 NtfsMasterFileTableGetLinkName(
     _In_ PNtfsMasterFileTable Mft,
