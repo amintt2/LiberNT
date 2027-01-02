@@ -215,6 +215,13 @@ static EXIT_CODE Run(EXIT_CODE (*Command)(INT, PWSTR *), PCWSTR Option, PCWSTR S
     return Command(Option ? (Second ? 6 : 3) : 2, Arguments);
 }
 
+static void SelectOld(void)
+{
+    CurrentDisk = CONTAINING_RECORD(DiskListHead.Flink, DISKENTRY, ListEntry);
+    CurrentPartition = &OldPartition;
+    CurrentVolume = &OldVolume;
+}
+
 /* Disk 0 and disk 1 are there, and disk 0 is selected with a partition and a volume. Disk 2 comes with the attach. */
 static void Reset(void)
 {
@@ -238,12 +245,10 @@ static void Reset(void)
     memset(&Identifier, 1, sizeof(Identifier));
     memset(&File, 2, sizeof(File));
     AddEntries();
-    CurrentDisk = CONTAINING_RECORD(DiskListHead.Flink, DISKENTRY, ListEntry);
-    CurrentPartition = &OldPartition;
-    CurrentVolume = &OldVolume;
     HOST_CHECK(!OpenHandles);
     HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS);
-    HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == 0 && CurrentVolume == &OldVolume);
+    PathQueries = Scans = 0;
+    SelectOld();
 }
 
 static BOOL NothingSelected(void) { return !CurrentDisk && !CurrentPartition && !CurrentVolume; }
@@ -345,10 +350,60 @@ static void TestCreate(void)
 {
     Reset();
     HOST_CHECK(Run(CreateVdisk, L"file=C:\\created.vhd", L"noerr") == EXIT_SUCCESS);
-    HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == 0 && CurrentVolume == &OldVolume);
+    HOST_CHECK(NothingSelected() && SaidDeselected && !OpenHandles);
     HOST_CHECK(Run(AttachVdisk, NULL, NULL) == EXIT_SUCCESS);
     HOST_CHECK(!_wcsicmp(OpenedPath, L"C:\\created.vhd"));
     HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == 2);
+}
+
+/* A "clean" after "select vdisk" must get the disk of that file or none, never the disk selected before */
+static void TestSelect(void)
+{
+    ULONG Case;
+
+    /* Measured on Windows 11: the disk of an attached file is selected, without partition and volume */
+    Reset();
+    Attached = TRUE;
+    HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS);
+    HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == 2 && !CurrentPartition && !CurrentVolume);
+    HOST_CHECK(!SaidUnknown && !SaidDeselected && !OpenHandles);
+
+    /* The same when a partition of that very disk is selected */
+    CurrentPartition = &OldPartition;
+    CurrentVolume = &OldVolume;
+    HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS);
+    HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == 2 && !CurrentPartition && !CurrentVolume && !OpenHandles);
+
+    /* Not attached: nothing is selected, but the file can be attached */
+    Reset();
+    HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS);
+    HOST_CHECK(NothingSelected() && SaidDeselected && !SaidUnknown && !OpenHandles);
+    HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS && NothingSelected() && !SaidDeselected);
+    HOST_CHECK(Run(AttachVdisk, NULL, NULL) == EXIT_SUCCESS && CurrentDisk && CurrentDisk->DiskNumber == 2);
+
+    /* Only a volume is selected, such as an optical disc */
+    Reset();
+    CurrentDisk = NULL;
+    CurrentPartition = NULL;
+    HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS && NothingSelected() && SaidDeselected);
+
+    /* Attached, but nobody can tell which disk it is */
+    for (Case = 0; Case < 5; Case++)
+    {
+        Reset();
+        Attached = TRUE;
+        switch (Case)
+        {
+            case 0: Disks[2].Present = FALSE; break;
+            case 1: Disks[2].Size = 100 * MB; break;
+            case 2: Disks[2].BusType = BusTypeSata; break;
+            case 3: Disks[3] = Disks[2]; break;
+            case 4: StringCchCopyW(PhysicalPath, ARRAYSIZE(PhysicalPath), L"\\\\.\\PhysicalDrive7"); break;
+        }
+        HOST_CHECK_MSG(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS, "case %u: failed", Case);
+        HOST_CHECK_MSG(NothingSelected(), "case %u: something is selected", Case);
+        HOST_CHECK_MSG(SaidUnknown && SaidDeselected && !OpenHandles, "case %u: not said", Case);
+    }
 }
 
 /* C:\\new.vhd was selected first. When the next file can't be used, an attach must not take the first one. */
@@ -438,6 +493,7 @@ int main(void)
     TestAttach();
     TestDetach();
     TestCreate();
+    TestSelect();
     TestForgotten();
     TestSwappedFile();
     return HOST_CHECK_DONE();

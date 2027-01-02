@@ -356,6 +356,31 @@ VdiskFindDisk(
     return NULL;
 }
 
+/*
+ * The commands that follow are meant for the virtual disk selected or created now. Select its disk, or nothing when it
+ * is not attached or its disk is not known for sure, but never keep the disk that was selected before.
+ */
+static
+VOID
+VdiskFocus(
+    _In_opt_ HANDLE Handle)
+{
+    BOOL HadSelection = CurrentDisk || CurrentVolume;
+    PDISKENTRY DiskEntry = NULL;
+    ULONG Number;
+
+    FocusDisk(NULL);
+    if (Handle && VdiskDiskNumber(Handle, &Number))
+    {
+        DiskEntry = VdiskFindDisk(Handle);
+        if (!DiskEntry)
+            ConResPuts(StdErr, IDS_VDISK_DISK_UNKNOWN);
+    }
+    FocusDisk(DiskEntry);
+    if (HadSelection && !DiskEntry)
+        ConResPuts(StdOut, IDS_VDISK_DESELECTED);
+}
+
 EXIT_CODE
 SelectVdisk(
     _In_ INT argc,
@@ -384,10 +409,14 @@ SelectVdisk(
         return VdiskFail(argc, argv, IDS_VDISK_OPEN_FAILED);
     }
     Remembered = VdiskRemember(Handle, Path);
-    CloseHandle(Handle);
     if (!Remembered)
+    {
+        CloseHandle(Handle);
         return VdiskFail(argc, argv, IDS_VDISK_OPEN_FAILED);
+    }
     ConResPuts(StdOut, IDS_VDISK_SELECTED);
+    VdiskFocus(Handle);
+    CloseHandle(Handle);
     return EXIT_SUCCESS;
 }
 
@@ -592,5 +621,6 @@ CreateVdisk(
     if (!Remembered)
         return VdiskFail(argc, argv, IDS_VDISK_OPEN_FAILED);
     ConResPuts(StdOut, IDS_VDISK_CREATED);
+    VdiskFocus(NULL);
     return EXIT_SUCCESS;
 }
