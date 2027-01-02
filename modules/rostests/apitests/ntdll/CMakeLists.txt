@@ -189,6 +189,7 @@ list(APPEND SOURCE
     NtKeHandoff.c
     NtKeyedEvent.c
     ChildDeviceMap.c
+    DeviceMapLinks.c
     ${LIBERNT_SOURCE_DIR}/dll/win32/syssetup/childproc.c
     NtProcessDeviceMap.c
     NtQueryDirectoryObject.c

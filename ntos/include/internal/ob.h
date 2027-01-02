@@ -584,6 +584,26 @@ BOOLEAN
 NTAPI
 ObInitSystem(VOID);
 
+/* The drive letters a device map can define */
+#define OBP_DRIVE_COUNT 26
+
+VOID
+NTAPI
+ObpPublishDirectoryLinks(
+    _In_ POBJECT_DIRECTORY Directory,
+    _Inout_ PDEVICE_MAP DeviceMap,
+    _Out_writes_(OBP_DRIVE_COUNT) POBJECT_SYMBOLIC_LINK *Links);
+
+VOID
+NTAPI
+ObpSettleDriveTypes(
+    _In_reads_(OBP_DRIVE_COUNT) POBJECT_SYMBOLIC_LINK *Links);
+
+VOID
+NTAPI
+ObpRetireDriveLetters(
+    _Inout_ PDEVICE_MAP DeviceMap);
+
 VOID
 NTAPI
 ObpCreateSymbolicLinkName(
