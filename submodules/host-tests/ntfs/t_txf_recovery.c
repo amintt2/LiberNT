@@ -21,6 +21,9 @@ typedef struct
 {
     BOOLEAN Used, Directory, ReadOnly, Opened;
     BOOLEAN NoFile; /* The directory lists the name, but its file is gone */
+    BOOLEAN Free; /* The record is as it was, but free in the bitmap, so no open finds it */
+    BOOLEAN Unreadable; /* The record cannot be read */
+    PCWSTR Reused; /* Another file has the record, and an open of this name gets that file */
     WCHAR Path[48];
     PCWSTR Long; /* The long name, if this is only the short one of the same link */
     ULONGLONG Id;
@@ -47,6 +50,7 @@ static ULONG Calls, FailCall;
 static BOOLEAN FailOn; /* All calls after FailCall fail too, as if the system had stopped there */
 static NODE GoneLog; /* The log as it was deleted */
 static BOOLEAN LogUnwritten;
+static BOOLEAN BadIndex; /* The staging directory cannot be listed */
 static BOOLEAN Locked, Unwritten, StartTransaction, PoolFailed;
 /* The changes the log has, and what is wrong with the names of one of them */
 static ULONG LoggedKinds = 0x3F;
@@ -281,6 +285,59 @@ NTSTATUS NtfsMasterFileTableGetFileRecordFromQueryEx(PNtfsMasterFileTable Mft, P
     return *Record ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
+NTSTATUS NtfsMasterFileTableGetListedFile(PNtfsMasterFileTable Mft, ULONGLONG Reference, ULONGLONG Parent,
+                                          PUNICODE_STRING Name, PBOOLEAN Allocated, PNtfsFileRecord *Record)
+{
+    ULONG Index;
+
+    *Record = NULL;
+    *Allocated = FALSE;
+    if (Fails())
+        return FAILURE;
+    for (Index = 0; Index < ARRAYSIZE(Nodes); Index++)
+    {
+        NODE *Node = &Nodes[Index];
+        PWCHAR Leaf = wcsrchr(Node->Path, L'\\');
+        UNICODE_STRING Path, Listed;
+
+        if (!Node->Used || Node->Id != Reference || !Leaf)
+            continue;
+        RtlInitUnicodeString(&Listed, Leaf + 1);
+        Path.Buffer = Node->Path;
+        Path.Length = Path.MaximumLength = (USHORT)((Leaf - Node->Path) * sizeof(WCHAR));
+        if (!RtlEqualUnicodeString(&Listed, Name, TRUE) || !Find(&Path) || Find(&Path)->Id != Parent)
+            continue;
+        *Allocated = !Node->Free && !Node->NoFile;
+        if (Node->Unreadable)
+            return STATUS_FILE_CORRUPT_ERROR;
+        if (Node->NoFile || Node->Reused)
+            return STATUS_FILE_DELETED;
+        *Record = (PVOID)Node;
+        return STATUS_SUCCESS;
+    }
+    HostFail("no entry of a directory has the file 0x%llx", Reference);
+}
+
+PAttribute NtfsFileRecordGetAttribute(NtfsFileRecord *Record, AttributeType Type, PWSTR Name)
+{
+    static Attribute Data;
+
+    HOST_CHECK(Type == TypeData && !Name);
+    Data.Resident.DataLength = ((NODE *)Record)->Size;
+    return &Data;
+}
+
+NTSTATUS NtfsFileRecordCopyData(NtfsFileRecord *Record, AttributeType Type, PWSTR Name, PUCHAR Buffer, PULONG Length,
+                                ULONGLONG Offset)
+{
+    HOST_CHECK(Type == TypeData && !Name && !Offset && *Length <= ((NODE *)Record)->Size);
+    if (Fails())
+        return FAILURE;
+    RtlCopyMemory(Buffer, ((NODE *)Record)->Data, *Length);
+    *Length = 0;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS NtfsFlushVolume(PVolumeContextBlock VolCB, BOOLEAN Purge)
 {
     HOST_CHECK(!Purge);
@@ -333,13 +390,17 @@ NTSTATUS NTAPI IoCreateFile(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUT
     HOST_CHECK(NtfsTxfRecoverIfPending(&Volume, &Device) == STATUS_SUCCESS);
     Path.Buffer += Prefix.Length / sizeof(WCHAR);
     Path.Length -= Prefix.Length;
-    if (Find(&Path) && Find(&Path)->NoFile)
+    if (Find(&Path) && Find(&Path)->NoFile && !Find(&Path)->Free)
     {
         HOST_CHECK_MSG(++LostOpens < 100, "the same name is opened for ever");
         if (LostOpens == 100)
             exit(HOST_CHECK_DONE());
         return STATUS_FILE_CORRUPT_ERROR;
     }
+    if (Find(&Path) && (Find(&Path)->Free || Find(&Path)->Unreadable))
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (Find(&Path) && Find(&Path)->Reused)
+        return OpenNode(Lookup(Find(&Path)->Reused), Options, Handle);
     return OpenNode(Find(&Path), Options, Handle);
 }
 
@@ -557,16 +618,20 @@ NTSTATUS NTAPI ZwQueryDirectoryFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE
                                     BOOLEAN Single, PUNICODE_STRING Pattern, BOOLEAN Restart)
 {
     PFILE_DIRECTORY_INFORMATION Entry = Data;
+    PFILE_ID_BOTH_DIR_INFORMATION IdEntry = Data;
     OPEN *Open = Handle;
     ULONG Parent = wcslen(Open->Node->Path);
     PCWSTR Name = NULL;
 
-    HOST_CHECK(Class == FileDirectoryInformation && Single && !Pattern && Open->Node->Directory);
+    HOST_CHECK((Class == FileDirectoryInformation || Class == FileIdBothDirectoryInformation) && Single && !Pattern &&
+               Open->Node->Directory);
     if (Fails())
         return FAILURE;
+    if (BadIndex)
+        return STATUS_FILE_CORRUPT_ERROR;
     if (Restart)
         Open->Cursor = 0;
-    RtlZeroMemory(Entry, sizeof(*Entry));
+    RtlZeroMemory(Data, Class == FileDirectoryInformation ? sizeof(*Entry) : sizeof(*IdEntry));
     while (!Name && Open->Cursor < ARRAYSIZE(Nodes) + 2)
     {
         NODE *Node = &Nodes[Open->Cursor - 2];
@@ -575,7 +640,12 @@ NTSTATUS NTAPI ZwQueryDirectoryFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE
             Name = Open->Cursor ? L".." : L".";
         else if (Node->Used && !_wcsnicmp(Node->Path, Open->Node->Path, Parent) && Node->Path[Parent] == L'\\' &&
                  !wcschr(Node->Path + Parent + 1, L'\\'))
+        {
             Name = Node->Path + Parent + 1;
+            if (Class == FileIdBothDirectoryInformation)
+                IdEntry->FileId.QuadPart = Node->Id;
+        }
+        /* Both classes have the attributes and the length at the same place */
         if (Name)
             Entry->FileAttributes = Open->Cursor < 2 || Node->Directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
         Open->Cursor++;
@@ -583,7 +653,7 @@ NTSTATUS NTAPI ZwQueryDirectoryFile(HANDLE Handle, HANDLE Event, PIO_APC_ROUTINE
     if (!Name)
         return STATUS_NO_MORE_FILES;
     Entry->FileNameLength = wcslen(Name) * sizeof(WCHAR);
-    RtlCopyMemory(Entry->FileName, Name, Entry->FileNameLength);
+    RtlCopyMemory(Class == FileDirectoryInformation ? Entry->FileName : IdEntry->FileName, Name, Entry->FileNameLength);
     return STATUS_SUCCESS;
 }
 
@@ -1492,6 +1562,108 @@ static VOID CheckNamesThatStay(VOID)
     HOST_CHECK_MSG(Volume.TxfNextId == 7, "a new transaction would use the name of an old one: %u", Volume.TxfNextId);
 }
 
+/* The disk as a power cut leaves it, with one log whose name is there but whose file is not, or not for certain */
+typedef enum { Gone, GoneFree, FreeFinished, FreePrepared, FreeInvalid, FreeTiny, ReusedFile, ReusedDirectory, DeadKinds,
+               FreeUnfinished = DeadKinds, UnreadableRecord, DamagedIndex, EntryKinds } ENTRY_KIND;
+
+static NODE *CrashEntry(ENTRY_KIND Kind)
+{
+    PNTFS_TXF_LOG_HEADER Log = CrashShadow(Kind == FreePrepared ? NTFS_TXF_LOG_PREPARED : NTFS_TXF_LOG_COMMITTED);
+    NODE *Node = Lookup(LOG);
+
+    Volume.TxfNextId = 0;
+    BadIndex = Kind == DamagedIndex;
+    wcscpy(Lookup(L"\\file")->Path, L"\\other");
+    LostOpens = 0;
+    Node->NoFile = Kind == Gone || Kind == GoneFree;
+    Node->Free = Kind >= GoneFree && Kind <= FreeTiny;
+    Node->Free |= Kind == FreeUnfinished;
+    Node->Unreadable = Kind == UnreadableRecord;
+    if (Kind == FreeFinished)
+        Log->Applied = Log->Count;
+    else if (Kind == FreeInvalid)
+        Log->Checksum++;
+    else if (Kind == FreeTiny)
+        Node->Size = 1;
+    else if (Kind == ReusedFile)
+        Node->Reused = L"\\other";
+    else if (Kind == ReusedDirectory)
+        Node->Reused = AddFile(L"\\folder", 99, 0)->Path;
+    return Node;
+}
+
+static VOID CheckEntries(VOID)
+{
+    static NODE Good;
+    ENTRY_KIND Kind;
+    ULONG Step;
+    NTSTATUS Status;
+    BOOLEAN Hit;
+
+    for (Kind = Gone; Kind < DeadKinds; Kind++)
+    {
+        /* Only the name is left: the volume is as if it were not there, and a new log does not get the name */
+        CrashEntry(Kind);
+        Status = Recover();
+        HOST_CHECK_MSG(Status == STATUS_SUCCESS && !Volume.TxfRecoveryPending, "entry %u: 0x%08x", Kind, Status);
+        HOST_CHECK_MSG(WRITABLE(OTHER) && WRITABLE(SHADOW), "entry %u: the volume cannot be written", Kind);
+        HOST_CHECK_MSG(Lookup(LOG) && Volume.TxfNextId == 1, "entry %u: next number %u", Kind, Volume.TxfNextId);
+        HOST_CHECK_MSG(Is(L"\\other", 15) && Lookup(L"\\shadow")->Data[0] == 'o' && Is(L"\\gone", 13), "entry %u: a file changed", Kind);
+        HOST_CHECK(Kind != ReusedDirectory || Is(L"\\folder", 99));
+
+        /* A real log behind it is done, and until then its file keeps its data, whichever call fails */
+        Good = *Lookup((CrashShadow(NTFS_TXF_LOG_COMMITTED), LOG));
+        for (Step = 1, Hit = TRUE; Hit; Step++)
+        {
+            CrashEntry(Kind);
+            *AddFile(STAGING L"\\2.log", 42, 'g') = Good;
+            wcscpy(Nodes[Lookup(LOG) - Nodes + (Kind == ReusedDirectory ? 2 : 1)].Path, STAGING L"\\2.log");
+            Lookup(STAGING L"\\2.log")->Id = 42;
+            FailCall = Step;
+            Status = Recover();
+            Hit = Calls >= Step;
+            if (!NT_SUCCESS(Status) && Lookup(STAGING L"\\2.log") &&
+                ((PNTFS_TXF_LOG_HEADER)Lookup(STAGING L"\\2.log")->Data)->Applied == 0)
+            {
+                CheckGuarded("a real log behind a dead one");
+                HOST_CHECK_MSG(WRITABLE(OTHER) == (Step > 1), "entry %u, call %u", Kind, Step);
+            }
+            Status = Recover();
+            HOST_CHECK_MSG(Status == STATUS_SUCCESS && !Volume.TxfRecoveryPending && WRITABLE(SHADOW) && WRITABLE(OTHER) &&
+                           Lookup(L"\\shadow")->Data[0] == 'n' && Is(L"\\gone", 0) && Is(STAGING L"\\2.log", 0),
+                           "entry %u, call %u: the real log is not done: 0x%08x", Kind, Step, Status);
+        }
+        HOST_CHECK(Step > 10);
+    }
+
+    /* A committed log that still has steps to do keeps its files and the files it writes into, and only these */
+    CrashEntry(FreeUnfinished);
+    HOST_CHECK(!NT_SUCCESS(Recover()));
+    CheckGuarded("an unfinished log in a free record");
+    HOST_CHECK(WRITABLE(OTHER) && Lookup(LOG) && Is(STAGING L"\\2.tmp", 21) && Lookup(L"\\shadow")->Data[0] == 'o');
+
+    /* The log is not known, so it can have any file, but the system still starts */
+    for (Kind = UnreadableRecord; Kind < EntryKinds; Kind++)
+    {
+        CrashEntry(Kind);
+        HOST_CHECK(!NT_SUCCESS(Recover()));
+        CheckGuarded("an unknown log");
+        HOST_CHECK(!WRITABLE(OTHER) && Lookup(LOG) && Is(STAGING L"\\2.tmp", 21));
+        Disk.Flags = DO_SYSTEM_BOOT_PARTITION;
+        NextMount();
+        HOST_CHECK(!NT_SUCCESS(Recover()) && WRITABLE(OTHER) && Open(OTHER, FILE_READ_DATA, FILE_OPEN) == STATUS_SUCCESS);
+        Disk.Flags = 0;
+    }
+    BadIndex = FALSE;
+    NtfsTxfSetUnfinished(&Volume, NULL, FALSE);
+
+    /* The cleanup of staged files does not delete a file that has the record of one by now */
+    Crash(NTFS_TXF_LOG_COMMITTED);
+    AddFile(L"\\mine", 98, 'm');
+    AddFile(STAGING L"\\5-1", 98, 'x')->Reused = L"\\mine";
+    HOST_CHECK(Recover() == STATUS_SUCCESS && After() && Is(L"\\mine", 98) && Lookup(STAGING L"\\5-1"));
+}
+
 static VOID CheckParked(VOID)
 {
     static const NTSTATUS Lasting[] = { STATUS_OBJECT_NAME_COLLISION, STATUS_FILE_CORRUPT_ERROR };
@@ -1693,6 +1865,7 @@ int main(void)
     CheckGuard();
     CheckParked();
     CheckNamesThatStay();
+    CheckEntries();
 
     /* Recovery waits for running transactions, also for one that starts before it has the lock */
     Crash(NTFS_TXF_LOG_COMMITTED);

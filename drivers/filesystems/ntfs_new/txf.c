@@ -948,6 +948,76 @@ NtfsTxfClearReadOnly(_In_ PVolumeContextBlock VolCB,
     return Status;
 }
 
+/*
+ * Looks at the file an entry of a directory belongs to. A power cut can leave an entry whose record is free or belongs to
+ * another file by now, and opening the name does not always tell. STATUS_FILE_DELETED: the record was read, and the file
+ * is gone. No other error says that. Data gets the content of a file whose record is there but is free in $MFT:$BITMAP,
+ * which cannot be opened. It is NULL if the size is not between the two limits.
+ */
+static
+NTSTATUS
+NtfsTxfReadEntry(_In_ PVolumeContextBlock VolCB,
+                 _In_ HANDLE Directory,
+                 _In_ PFILE_ID_BOTH_DIR_INFORMATION Entry,
+                 _Out_ PBOOLEAN Allocated,
+                 _Outptr_opt_result_maybenull_ PVOID* Data,
+                 _Inout_opt_ PULONG DataSize)
+{
+    FILE_INTERNAL_INFORMATION Parent;
+    IO_STATUS_BLOCK IoStatus;
+    UNICODE_STRING Name;
+    PNtfsFileRecord File = NULL;
+    PAttribute Attribute;
+    ULONGLONG Size;
+    ULONG Left;
+    NTSTATUS Status;
+
+    *Allocated = FALSE;
+    if (Data)
+        *Data = NULL;
+    Status = ZwQueryInformationFile(Directory, &IoStatus, &Parent, sizeof(Parent), FileInternalInformation);
+    if (!NT_SUCCESS(Status))
+        return Status == STATUS_FILE_DELETED ? STATUS_DISK_CORRUPT_ERROR : Status;
+    Name.Buffer = Entry->FileName;
+    Name.Length = Name.MaximumLength = (USHORT)Entry->FileNameLength;
+
+    KeEnterCriticalRegion();
+    NtfsAcquireMetadata(VolCB);
+    Status = NtfsMasterFileTableGetListedFile(NtfsVolumeGetMft(VolCB->DiskVolume), (ULONGLONG)Entry->FileId.QuadPart,
+                                              (ULONGLONG)Parent.IndexNumber.QuadPart, &Name, Allocated, &File);
+    if (NT_SUCCESS(Status) && !*Allocated && Data)
+    {
+        Attribute = NtfsFileRecordGetAttribute(File, TypeData, NULL);
+        if (!Attribute)
+        {
+            Status = STATUS_DISK_CORRUPT_ERROR;
+        }
+        else
+        {
+            Size = Attribute->IsNonResident ? Attribute->NonResident.DataSize : Attribute->Resident.DataLength;
+            if (Size >= NTFS_TXF_LOG_HEADER_SIZE && Size <= NTFS_TXF_LOG_MAX_SIZE)
+            {
+                *DataSize = Left = (ULONG)Size;
+                *Data = ExAllocatePoolZero(PagedPool, (SIZE_T)Size, TAG_NTFS_TXF);
+                Status = *Data ? NtfsFileRecordCopyData(File, TypeData, NULL, *Data, &Left, 0) : STATUS_INSUFFICIENT_RESOURCES;
+                if (Status == STATUS_FILE_DELETED || (NT_SUCCESS(Status) && Left))
+                    Status = STATUS_DISK_CORRUPT_ERROR;
+            }
+        }
+    }
+    if (File)
+        NtfsFileRecordDestroy(File);
+    NtfsReleaseMetadata(VolCB);
+    KeLeaveCriticalRegion();
+
+    if (!NT_SUCCESS(Status) && Data && *Data)
+    {
+        ExFreePoolWithTag(*Data, TAG_NTFS_TXF);
+        *Data = NULL;
+    }
+    return Status;
+}
+
 /* With ChildrenOnly, which empties the staging directory, new transactions do not use the numbers of names that stay. */
 static
 NTSTATUS
@@ -955,14 +1025,14 @@ NtfsTxfDeleteTree(_In_ PVolumeContextBlock VolCB,
                   _In_ PCUNICODE_STRING Path,
                   _In_ BOOLEAN ChildrenOnly)
 {
-    PFILE_DIRECTORY_INFORMATION Entry;
+    PFILE_ID_BOTH_DIR_INFORMATION Entry;
     IO_STATUS_BLOCK IoStatus;
     UNICODE_STRING Child, Leaf;
     HANDLE Handle;
     PUCHAR Buffer;
     NTSTATUS Status;
     ULONG Id;
-    BOOLEAN Restart = TRUE;
+    BOOLEAN Allocated, Restart = TRUE;
 
     Status = NtfsTxfOpen(VolCB, Path, FILE_LIST_DIRECTORY, 0, FILE_OPEN,
                          FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, &Handle);
@@ -980,10 +1050,10 @@ NtfsTxfDeleteTree(_In_ PVolumeContextBlock VolCB,
     for (;;)
     {
         Status = ZwQueryDirectoryFile(Handle, NULL, NULL, NULL, &IoStatus, Buffer, PAGE_SIZE,
-                                      FileDirectoryInformation, TRUE, NULL, Restart);
+                                      FileIdBothDirectoryInformation, TRUE, NULL, Restart);
         if (!NT_SUCCESS(Status))
             break;
-        Entry = (PFILE_DIRECTORY_INFORMATION)Buffer;
+        Entry = (PFILE_ID_BOTH_DIR_INFORMATION)Buffer;
         Restart = FALSE;
         if ((Entry->FileNameLength == sizeof(WCHAR) && Entry->FileName[0] == L'.') ||
             (Entry->FileNameLength == 2 * sizeof(WCHAR) && Entry->FileName[0] == L'.' && Entry->FileName[1] == L'.'))
@@ -994,8 +1064,12 @@ NtfsTxfDeleteTree(_In_ PVolumeContextBlock VolCB,
             break;
         Leaf.Buffer = Entry->FileName;
         Leaf.Length = Leaf.MaximumLength = (USHORT)Entry->FileNameLength;
-        /* A name that stays, such as one whose file is gone after a power cut, must not be found first again */
-        Restart = NT_SUCCESS(NtfsTxfDeleteTree(VolCB, &Child, FALSE));
+        /*
+         * A name that stays, such as one whose file is gone after a power cut, must not be found first again.
+         * To delete it can delete another file that has the record now.
+         */
+        Restart = NT_SUCCESS(NtfsTxfReadEntry(VolCB, Handle, Entry, &Allocated, NULL, NULL)) && Allocated &&
+                  NT_SUCCESS(NtfsTxfDeleteTree(VolCB, &Child, FALSE));
         NtfsTxfFreeString(&Child);
         if (!Restart && ChildrenOnly && NT_SUCCESS(RtlUnicodeStringToInteger(&Leaf, 10, &Id)))
             VolCB->TxfNextId = max(VolCB->TxfNextId, Id);
@@ -2027,17 +2101,17 @@ NtfsTxfReadLog(_In_ PVolumeContextBlock VolCB,
     *LogSize = 0;
     Status = NtfsTxfOpen(VolCB, Path, FILE_READ_DATA, 0, FILE_OPEN, FILE_NON_DIRECTORY_FILE, &Handle);
     if (!NT_SUCCESS(Status))
-        return Status;
+        return Status == STATUS_FILE_CORRUPT_ERROR ? STATUS_DISK_CORRUPT_ERROR : Status;
     Status = ZwQueryInformationFile(Handle, &IoStatus, &Standard, sizeof(Standard), FileStandardInformation);
-    if (NT_SUCCESS(Status) &&
-        (Standard.EndOfFile.QuadPart < NTFS_TXF_LOG_HEADER_SIZE || Standard.EndOfFile.QuadPart > NTFS_TXF_LOG_MAX_SIZE))
-    {
-        Status = STATUS_FILE_CORRUPT_ERROR;
-    }
     if (!NT_SUCCESS(Status))
     {
         ZwClose(Handle);
-        return Status;
+        return Status == STATUS_FILE_CORRUPT_ERROR ? STATUS_DISK_CORRUPT_ERROR : Status;
+    }
+    if (Standard.EndOfFile.QuadPart < NTFS_TXF_LOG_HEADER_SIZE || Standard.EndOfFile.QuadPart > NTFS_TXF_LOG_MAX_SIZE)
+    {
+        ZwClose(Handle);
+        return STATUS_FILE_CORRUPT_ERROR;
     }
     Buffer = ExAllocatePoolZero(PagedPool, (SIZE_T)Standard.EndOfFile.QuadPart, TAG_NTFS_TXF);
     if (!Buffer)
@@ -2048,8 +2122,11 @@ NtfsTxfReadLog(_In_ PVolumeContextBlock VolCB,
     Offset.QuadPart = 0;
     Status = ZwReadFile(Handle, NULL, NULL, NULL, &IoStatus, Buffer, (ULONG)Standard.EndOfFile.QuadPart, &Offset, NULL);
     ZwClose(Handle);
-    if (NT_SUCCESS(Status) && IoStatus.Information != (ULONG_PTR)Standard.EndOfFile.QuadPart)
-        Status = STATUS_FILE_CORRUPT_ERROR;
+    if (Status == STATUS_FILE_CORRUPT_ERROR ||
+        (NT_SUCCESS(Status) && IoStatus.Information != (ULONG_PTR)Standard.EndOfFile.QuadPart))
+    {
+        Status = STATUS_DISK_CORRUPT_ERROR;
+    }
     if (!NT_SUCCESS(Status))
     {
         ExFreePoolWithTag(Buffer, TAG_NTFS_TXF);
@@ -2068,7 +2145,7 @@ NtfsTxfNextLog(_In_ HANDLE Staging,
                _Out_ PUNICODE_STRING Path,
                _Out_ PBOOLEAN Found)
 {
-    PFILE_DIRECTORY_INFORMATION Entry = (PFILE_DIRECTORY_INFORMATION)Buffer;
+    PFILE_ID_BOTH_DIR_INFORMATION Entry = (PFILE_ID_BOTH_DIR_INFORMATION)Buffer;
     IO_STATUS_BLOCK IoStatus;
     NTSTATUS Status;
 
@@ -2076,7 +2153,7 @@ NtfsTxfNextLog(_In_ HANDLE Staging,
     for (;;)
     {
         Status = ZwQueryDirectoryFile(Staging, NULL, NULL, NULL, &IoStatus, Buffer, PAGE_SIZE,
-                                      FileDirectoryInformation, TRUE, NULL, Restart);
+                                      FileIdBothDirectoryInformation, TRUE, NULL, Restart);
         Restart = FALSE;
         if (Status == STATUS_NO_MORE_FILES || Status == STATUS_NO_SUCH_FILE)
             return STATUS_SUCCESS;
@@ -2093,20 +2170,61 @@ NtfsTxfNextLog(_In_ HANDLE Staging,
     return NtfsTxfChild(Path, &NtfsTxfStagingRoot, Entry->FileName, (USHORT)Entry->FileNameLength);
 }
 
+/*
+ * Reads the log NtfsTxfNextLog left in Buffer. Dead is set, without an error, if only its name is left and no step of it
+ * still has to be done: the record is read and no longer holds this log, or it is free and the log in it did not commit
+ * or has all steps done. A log that cannot be read is never dead, and its error is never STATUS_FILE_CORRUPT_ERROR, which
+ * stands for a log that was read and is not valid.
+ */
+static
+NTSTATUS
+NtfsTxfReadListedLog(_In_ PVolumeContextBlock VolCB,
+                     _In_ HANDLE Staging,
+                     _In_ PUCHAR Buffer,
+                     _In_ PCUNICODE_STRING Path,
+                     _Out_ PBOOLEAN Dead,
+                     _Out_ PBOOLEAN Allocated,
+                     _Outptr_result_maybenull_ PNTFS_TXF_LOG_HEADER* Log,
+                     _Out_ PULONG LogSize)
+{
+    NTSTATUS Status;
+
+    *LogSize = 0;
+    Status = NtfsTxfReadEntry(VolCB, Staging, (PFILE_ID_BOTH_DIR_INFORMATION)Buffer, Allocated, (PVOID*)Log, LogSize);
+    *Dead = Status == STATUS_FILE_DELETED ||
+            (NT_SUCCESS(Status) && !*Allocated &&
+             (!*Log || !NtfsTxfValidLog(*Log, *LogSize) || (*Log)->State != NTFS_TXF_LOG_COMMITTED ||
+              (*Log)->Applied >= (*Log)->Count));
+    if (*Dead)
+    {
+        DPRINT1("TxF: only the name of the log %wZ is left\n", Path);
+        if (*Log)
+            ExFreePoolWithTag(*Log, TAG_NTFS_TXF);
+        *Log = NULL;
+        return STATUS_SUCCESS;
+    }
+    if (!NT_SUCCESS(Status))
+        return Status == STATUS_FILE_CORRUPT_ERROR ? STATUS_DISK_CORRUPT_ERROR : Status;
+    return *Allocated ? NtfsTxfReadLog(VolCB, Path, Log, LogSize) : STATUS_SUCCESS;
+}
+
 static
 NTSTATUS
 NtfsTxfRecoverOneLog(_In_ PVolumeContextBlock VolCB,
                      _In_ HANDLE Staging,
                      _Inout_ PUCHAR Buffer,
                      _In_ ULONG Skip,
-                     _Out_ PBOOLEAN Found)
+                     _Out_ PBOOLEAN Found,
+                     _Out_ PBOOLEAN Dead)
 {
     PNTFS_TXF_LOG_HEADER Log;
     UNICODE_STRING Path;
     HANDLE Handle;
     ULONG LogSize, Index;
     NTSTATUS Status;
+    BOOLEAN Allocated;
 
+    *Dead = FALSE;
     for (Index = 0;; Index++)
     {
         Status = NtfsTxfNextLog(Staging, Buffer, Index == 0, &Path, Found);
@@ -2116,10 +2234,11 @@ NtfsTxfRecoverOneLog(_In_ PVolumeContextBlock VolCB,
             break;
         NtfsTxfFreeString(&Path);
     }
-    Status = NtfsTxfReadLog(VolCB, &Path, &Log, &LogSize);
-    if (NT_SUCCESS(Status))
+    Status = NtfsTxfReadListedLog(VolCB, Staging, Buffer, &Path, Dead, &Allocated, &Log, &LogSize);
+    if (NT_SUCCESS(Status) && !*Dead)
     {
-        if (!NtfsTxfValidLog(Log, LogSize) ||
+        /* The steps of a log in a free record cannot be marked as done */
+        if (!Allocated || !NtfsTxfValidLog(Log, LogSize) ||
             (Log->State != NTFS_TXF_LOG_PREPARED && Log->State != NTFS_TXF_LOG_COMMITTED))
         {
             Status = STATUS_FILE_CORRUPT_ERROR;
@@ -2183,7 +2302,7 @@ NtfsTxfRecoverStaging(_In_ PVolumeContextBlock VolCB)
 {
     HANDLE Staging;
     PUCHAR Buffer;
-    BOOLEAN Found;
+    BOOLEAN Found, Dead;
     ULONG Kept = 0;
     NTSTATUS Status, KeptStatus = STATUS_SUCCESS;
 
@@ -2199,14 +2318,13 @@ NtfsTxfRecoverStaging(_In_ PVolumeContextBlock VolCB)
     }
     for (;;)
     {
-        Status = NtfsTxfRecoverOneLog(VolCB, Staging, Buffer, Kept, &Found);
+        Status = NtfsTxfRecoverOneLog(VolCB, Staging, Buffer, Kept, &Found, &Dead);
         if (!Found || NtfsTxfIsTemporary(Status))
             break;
-        if (!NT_SUCCESS(Status))
-        {
+        if (Dead || !NT_SUCCESS(Status))
             Kept++;
+        if (!NT_SUCCESS(Status))
             KeptStatus = Status;
-        }
     }
     ExFreePoolWithTag(Buffer, TAG_NTFS_TXF);
     ZwClose(Staging);
@@ -2224,6 +2342,8 @@ NtfsTxfRecoverStaging(_In_ PVolumeContextBlock VolCB)
 static
 NTSTATUS
 NtfsTxfCollectLogged(_In_ PVolumeContextBlock VolCB,
+                     _In_ HANDLE Staging,
+                     _In_ PUCHAR Buffer,
                      _In_ PCUNICODE_STRING Path,
                      _Inout_ PNTFS_TXF_TRANSACTION Unfinished)
 {
@@ -2234,9 +2354,10 @@ NtfsTxfCollectLogged(_In_ PVolumeContextBlock VolCB,
     ULONG Offset = NTFS_TXF_LOG_HEADER_SIZE;
     ULONG LogSize, Index;
     NTSTATUS Status;
+    BOOLEAN Dead, Allocated;
 
-    Status = NtfsTxfReadLog(VolCB, Path, &Log, &LogSize);
-    if (!NT_SUCCESS(Status))
+    Status = NtfsTxfReadListedLog(VolCB, Staging, Buffer, Path, &Dead, &Allocated, &Log, &LogSize);
+    if (!NT_SUCCESS(Status) || Dead)
         return Status == STATUS_FILE_CORRUPT_ERROR ? STATUS_SUCCESS : Status;
     if (NtfsTxfValidLog(Log, LogSize) && Log->State == NTFS_TXF_LOG_COMMITTED)
     {
@@ -2314,7 +2435,7 @@ NtfsTxfReadUnfinished(_In_ PVolumeContextBlock VolCB)
             if (!NT_SUCCESS(Status) || !Found)
                 break;
             Restart = FALSE;
-            LogStatus = NtfsTxfCollectLogged(VolCB, &Path, Unfinished);
+            LogStatus = NtfsTxfCollectLogged(VolCB, Staging, Buffer, &Path, Unfinished);
             if (!NT_SUCCESS(LogStatus))
             {
                 DPRINT1("TxF: cannot read the log %wZ: 0x%08lx\n", &Path, LogStatus);
