@@ -14,7 +14,7 @@
 static DECLSPEC_ALIGN(PAGE_SIZE) UCHAR Disk[DISK_PAGES * PAGE_SIZE];
 static DEVICE_OBJECT VolumeDevice;
 static FILE_OBJECT PagingFileObject;
-static ULONG Armed, Closes, Writes;
+static ULONG Armed, Closes, Writes, GuardedRegions;
 static BOOLEAN WriteFails, ArmedWithOldDump;
 POBJECT_TYPE IoFileObjectType;
 MI_SYSTEM MiSystem;
@@ -85,12 +85,17 @@ PVOID NTAPI ExAllocatePoolWithTag(POOL_TYPE Type, SIZE_T Bytes, ULONG Tag)
     return Block;
 }
 
+/* A guarded mutex holds back the special kernel APCs that finish requests */
+VOID FASTCALL KeAcquireGuardedMutex(PKGUARDED_MUTEX Mutex) { GuardedRegions++; }
+VOID FASTCALL KeReleaseGuardedMutex(PKGUARDED_MUTEX Mutex) { GuardedRegions--; }
+
 KPROCESSOR_MODE NTAPI (ExGetPreviousMode)(VOID) { return KernelMode; }
 
 NTSTATUS NTAPI IoCreateFile(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes, PIO_STATUS_BLOCK Io,
                             PLARGE_INTEGER Size, ULONG FileAttributes, ULONG Share, ULONG Disposition, ULONG Options, PVOID Ea,
                             ULONG EaLength, CREATE_FILE_TYPE Type, PVOID Parameters, ULONG CreateOptions)
 {
+    HOST_CHECK_MSG(!GuardedRegions, "the file system opens the paging file without its completion APCs");
     *Handle = (HANDLE)(ULONG_PTR)4;
     Io->Information = FILE_CREATED;
     return STATUS_SUCCESS;
@@ -153,6 +158,7 @@ int main(void)
     HOST_CHECK_MSG(Armed == 0 && MmNumberOfPagingFiles == 0, "a paging file that still holds an old dump is in use");
     HOST_CHECK_MSG(Closes == 1 && HostObjectReferences == References, "the refused paging file stays open");
     HOST_CHECK_MSG((LONG)(HostPoolAllocations - HostPoolFrees) == Allocations, "the refused paging file leaks memory");
+    HOST_CHECK_MSG(!KeAreApcsDisabled(), "the refused paging file leaves a critical region behind");
     if (!NT_SUCCESS(Status))
     {
         LeaveOldDump();
@@ -165,5 +171,6 @@ int main(void)
     HOST_CHECK_MSG(Writes == 1, "the new paging file was written %u times", Writes);
     HOST_CHECK_MSG(IsFilledWith(Disk, PAGE_SIZE, 0), "the first page is not all zeros");
     HOST_CHECK_MSG(IsFilledWith(Disk + PAGE_SIZE, sizeof(Disk) - PAGE_SIZE, 0x5A), "more than the first page was cleared");
+    HOST_CHECK(NtCreatePagingFile(&Name, &Size, &Size, 0) == STATUS_TOO_MANY_PAGING_FILES && !KeAreApcsDisabled());
     return HOST_CHECK_DONE();
 }
