@@ -227,7 +227,7 @@ InterpretScript(
         }
         else
         {
-            if ((bWhiteSpace != FALSE) && (bQuote == FALSE) && (args_count < MAX_ARGS_COUNT))
+            if ((bWhiteSpace != FALSE) && (args_count < MAX_ARGS_COUNT))
             {
                 args_vector[args_count] = ptr;
                 args_count++;
@@ -287,7 +287,7 @@ InterpretMain(VOID)
             }
             else
             {
-                if ((bWhiteSpace != FALSE) && (bQuote == FALSE) && (args_count < MAX_ARGS_COUNT))
+                if ((bWhiteSpace != FALSE) && (args_count < MAX_ARGS_COUNT))
                 {
                     args_vector[args_count] = ptr;
                     args_count++;

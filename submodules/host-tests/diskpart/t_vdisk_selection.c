@@ -22,6 +22,7 @@ static ULONGLONG _wcstoui64(PCWSTR Text, PWSTR *End, int Base)
 #include <initguid.h>
 #include "base/system/diskpart/vdisk.c"
 #include "base/system/diskpart/focus.c"
+#include "base/system/diskpart/interpreter.c"
 #include <hostcheck.h>
 
 #define MB (1024 * 1024ULL)
@@ -163,6 +164,7 @@ CreateVirtualDisk(PVIRTUAL_STORAGE_TYPE Type, PCWSTR Path, VIRTUAL_DISK_ACCESS_M
 {
     if (NoCreate)
         return ERROR_DISK_FULL;
+    StringCchCopyW(OpenedPath, ARRAYSIZE(OpenedPath), Path);
     *Handle = VDISK;
     OpenHandles++;
     return ERROR_SUCCESS;
@@ -207,12 +209,58 @@ GetVirtualDiskInformation(HANDLE Handle, PULONG Size, PGET_VIRTUAL_DISK_INFO Inf
     return Attached ? InfoError : ERROR_SUCCESS;
 }
 
+/* The commands of the other files */
+#define OTHER_COMMAND(Name) EXIT_CODE Name(INT argc, PWSTR *argv) { HOST_CHECK(FALSE); return EXIT_SUCCESS; }
+OTHER_COMMAND(ConvertGPT)
+OTHER_COMMAND(ConvertMBR)
+OTHER_COMMAND(CreateEfiPartition)
+OTHER_COMMAND(CreateExtendedPartition)
+OTHER_COMMAND(CreateLogicalPartition)
+OTHER_COMMAND(CreateMsrPartition)
+OTHER_COMMAND(CreatePrimaryPartition)
+OTHER_COMMAND(DeletePartition)
+OTHER_COMMAND(DetailDisk)
+OTHER_COMMAND(DetailPartition)
+OTHER_COMMAND(DetailVolume)
+OTHER_COMMAND(DumpDisk)
+OTHER_COMMAND(DumpPartition)
+OTHER_COMMAND(ListDisk)
+OTHER_COMMAND(ListPartition)
+OTHER_COMMAND(ListVolume)
+OTHER_COMMAND(SelectDisk)
+OTHER_COMMAND(SelectPartition)
+OTHER_COMMAND(SelectVolume)
+OTHER_COMMAND(UniqueIdDisk)
+OTHER_COMMAND(active_main)
+OTHER_COMMAND(assign_main)
+OTHER_COMMAND(automount_main)
+OTHER_COMMAND(clean_main)
+OTHER_COMMAND(extend_main)
+OTHER_COMMAND(filesystems_main)
+OTHER_COMMAND(format_main)
+OTHER_COMMAND(gpt_main)
+OTHER_COMMAND(help_main)
+OTHER_COMMAND(inactive_main)
+OTHER_COMMAND(remove_main)
+OTHER_COMMAND(rescan_main)
+OTHER_COMMAND(setid_main)
+OTHER_COMMAND(shrink_main)
+EXIT_CODE HelpCommand(PCOMMAND Command) { return EXIT_SUCCESS; }
+VOID HelpCommandList(VOID) { }
+
 static EXIT_CODE Run(EXIT_CODE (*Command)(INT, PWSTR *), PCWSTR Option, PCWSTR Second)
 {
     PWSTR Arguments[] = { L"verb", L"vdisk", (PWSTR)Option, (PWSTR)Second, L"maximum=200", L"type=expandable" };
 
     SaidAttached = SaidDetached = SaidUnknown = SaidDeselected = SaidChanged = FALSE;
     return Command(Option ? (Second ? 6 : 3) : 2, Arguments);
+}
+
+static void SelectOld(void)
+{
+    CurrentDisk = CONTAINING_RECORD(DiskListHead.Flink, DISKENTRY, ListEntry);
+    CurrentPartition = &OldPartition;
+    CurrentVolume = &OldVolume;
 }
 
 /* Disk 0 and disk 1 are there, and disk 0 is selected with a partition and a volume. Disk 2 comes with the attach. */
@@ -238,12 +286,10 @@ static void Reset(void)
     memset(&Identifier, 1, sizeof(Identifier));
     memset(&File, 2, sizeof(File));
     AddEntries();
-    CurrentDisk = CONTAINING_RECORD(DiskListHead.Flink, DISKENTRY, ListEntry);
-    CurrentPartition = &OldPartition;
-    CurrentVolume = &OldVolume;
     HOST_CHECK(!OpenHandles);
     HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS);
-    HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == 0 && CurrentVolume == &OldVolume);
+    PathQueries = Scans = 0;
+    SelectOld();
 }
 
 static BOOL NothingSelected(void) { return !CurrentDisk && !CurrentPartition && !CurrentVolume; }
@@ -345,10 +391,60 @@ static void TestCreate(void)
 {
     Reset();
     HOST_CHECK(Run(CreateVdisk, L"file=C:\\created.vhd", L"noerr") == EXIT_SUCCESS);
-    HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == 0 && CurrentVolume == &OldVolume);
+    HOST_CHECK(NothingSelected() && SaidDeselected && !OpenHandles);
     HOST_CHECK(Run(AttachVdisk, NULL, NULL) == EXIT_SUCCESS);
     HOST_CHECK(!_wcsicmp(OpenedPath, L"C:\\created.vhd"));
     HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == 2);
+}
+
+/* A "clean" after "select vdisk" must get the disk of that file or none, never the disk selected before */
+static void TestSelect(void)
+{
+    ULONG Case;
+
+    /* Measured on Windows 11: the disk of an attached file is selected, without partition and volume */
+    Reset();
+    Attached = TRUE;
+    HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS);
+    HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == 2 && !CurrentPartition && !CurrentVolume);
+    HOST_CHECK(!SaidUnknown && !SaidDeselected && !OpenHandles);
+
+    /* The same when a partition of that very disk is selected */
+    CurrentPartition = &OldPartition;
+    CurrentVolume = &OldVolume;
+    HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS);
+    HOST_CHECK(CurrentDisk && CurrentDisk->DiskNumber == 2 && !CurrentPartition && !CurrentVolume && !OpenHandles);
+
+    /* Not attached: nothing is selected, but the file can be attached */
+    Reset();
+    HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS);
+    HOST_CHECK(NothingSelected() && SaidDeselected && !SaidUnknown && !OpenHandles);
+    HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS && NothingSelected() && !SaidDeselected);
+    HOST_CHECK(Run(AttachVdisk, NULL, NULL) == EXIT_SUCCESS && CurrentDisk && CurrentDisk->DiskNumber == 2);
+
+    /* Only a volume is selected, such as an optical disc */
+    Reset();
+    CurrentDisk = NULL;
+    CurrentPartition = NULL;
+    HOST_CHECK(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS && NothingSelected() && SaidDeselected);
+
+    /* Attached, but nobody can tell which disk it is */
+    for (Case = 0; Case < 5; Case++)
+    {
+        Reset();
+        Attached = TRUE;
+        switch (Case)
+        {
+            case 0: Disks[2].Present = FALSE; break;
+            case 1: Disks[2].Size = 100 * MB; break;
+            case 2: Disks[2].BusType = BusTypeSata; break;
+            case 3: Disks[3] = Disks[2]; break;
+            case 4: StringCchCopyW(PhysicalPath, ARRAYSIZE(PhysicalPath), L"\\\\.\\PhysicalDrive7"); break;
+        }
+        HOST_CHECK_MSG(Run(SelectVdisk, L"file=C:\\new.vhd", NULL) == EXIT_SUCCESS, "case %u: failed", Case);
+        HOST_CHECK_MSG(NothingSelected(), "case %u: something is selected", Case);
+        HOST_CHECK_MSG(SaidUnknown && SaidDeselected && !OpenHandles, "case %u: not said", Case);
+    }
 }
 
 /* C:\\new.vhd was selected first. When the next file can't be used, an attach must not take the first one. */
@@ -433,11 +529,116 @@ static void TestSwappedFile(void)
     }
 }
 
+static EXIT_CODE Script(PCWSTR Line)
+{
+    WCHAR Buffer[MAX_STRING_SIZE];
+
+    StringCchCopyW(Buffer, ARRAYSIZE(Buffer), Line);
+    return InterpretScript(Buffer);
+}
+
+/*
+ * C:\\fp\\data.vhd is attached as disk 2. A line that names "data.vhd backup.vhd" without quotes, or that has anything
+ * else a command does not know, must not use data.vhd or the file selected before.
+ */
+static void TestExtraWords(void)
+{
+    static const PCWSTR Refused[] =
+    {
+        L"select vdisk file=C:\\fp\\data.vhd backup.vhd",
+        L"select vdisk file=C:\\fp\\data.vhd \"backup.vhd\"",
+        L"select vdisk file=C:\\fp\\data.vhd \"backup copy.vhd\"",
+        L"select vdisk file=\"C:\\fp\\data.vhd\" backup.vhd",
+        L"select vdisk file=\"C:\\fp\\data.vhd\"backup.vhd",
+        L"select vdisk file=\"C:\\fp\\data.vhd\" \"",
+        L"select vdisk backup.vhd file=C:\\fp\\data.vhd",
+        L"select vdisk file=C:\\fp\\data.vhd file=C:\\fp\\backup.vhd",
+        L"select vdisk file=C:\\fp\\data.vhd FILE=C:\\fp\\data.vhd",
+        L"select vdisk file=C:\\fp\\data.vhd readonly",
+        L"select vdisk file= C:\\fp\\data.vhd",
+        L"select vdisk file=\"\"",
+        L"select vdisk \"file=C:\\fp\\data.vhd\"",
+        L"create vdisk file=C:\\fp\\data.vhd backup.vhd maximum=200",
+        L"create vdisk file=C:\\fp\\data.vhd \"backup.vhd\" maximum=200",
+        L"create vdisk file=C:\\fp\\data.vhd file=C:\\fp\\backup.vhd maximum=200",
+        L"create vdisk file=C:\\fp\\new.vhd parent=C:\\fp\\data.vhd backup.vhd",
+        L"create vdisk file=C:\\fp\\new.vhd source=C:\\fp\\data.vhd backup.vhd",
+        L"create vdisk file=C:\\fp\\new.vhd maximum=200 parent=",
+        L"create vdisk file=C:\\fp\\new.vhd maximum=200 source=\"\"",
+        L"create vdisk file=C:\\fp\\new.vhd maximum=20 0",
+        L"attach vdisk file=C:\\fp\\data.vhd",
+        L"attach vdisk \"backup.vhd\"",
+        L"attach vdisk readonly readonly",
+        L"detach vdisk file=C:\\fp\\data.vhd",
+    };
+    static const PCWSTR Accepted[][2] =
+    {
+        { L"select vdisk file=C:\\fp\\data.vhd", L"C:\\fp\\data.vhd" },
+        { L"select vdisk noerr file=C:\\fp\\data.vhd", L"C:\\fp\\data.vhd" },
+        { L"SELECT VDISK FILE=\"C:\\fp\\data.vhd backup.vhd\" NOERR\n", L"C:\\fp\\data.vhd backup.vhd" },
+        { L"create vdisk file=\"C:\\fp\\a b.vhd\" maximum=200 type=fixed noerr", L"C:\\fp\\a b.vhd" },
+        { L"create vdisk file=C:\\a.vhd parent=\"C:\\fp\\a b.vhd\" sd=\"O:BA G:BA\"", L"C:\\a.vhd" },
+        { L"create vdisk file=C:\\a.vhd source=\"C:\\fp\\a b.vhd\" maximum=200 type=expandable", L"C:\\a.vhd" },
+        { L"attach vdisk readonly noerr", L"C:\\new.vhd" },
+        { L"attach vdisk usefilesd", L"C:\\new.vhd" },
+        { L"attach vdisk sd=\"O:BA G:BA\"", L"C:\\new.vhd" },
+        { L"detach vdisk noerr", L"C:\\new.vhd" },
+    };
+    WCHAR Line[MAX_STRING_SIZE];
+    ULONG Case, Index, NoErr;
+
+    for (Case = 0; Case < ARRAYSIZE(Refused) + 1; Case++)
+    {
+        for (NoErr = 0; NoErr < 2; NoErr++)
+        {
+            EXIT_CODE Result;
+
+            if (Case < ARRAYSIZE(Refused))
+            {
+                StringCchPrintfW(Line, ARRAYSIZE(Line), L"%ls%ls", Refused[Case], NoErr ? L" noerr" : L"");
+            }
+            else
+            {
+                /* A parent that is too long must not give a disk without a parent */
+                StringCchCopyW(Line, ARRAYSIZE(Line), L"create vdisk file=C:\\a.vhd maximum=200 parent=C:\\");
+                for (Index = 0; Index < MAX_PATH; Index++)
+                    StringCchCatW(Line, ARRAYSIZE(Line), L"p");
+                if (NoErr)
+                    StringCchCatW(Line, ARRAYSIZE(Line), L" noerr");
+            }
+
+            Reset();
+            Attached = TRUE;
+            OpenedPath[0] = UNICODE_NULL;
+            Result = Script(Line);
+            /* An open quote takes the noerr with it */
+            if (!NoErr)
+                HOST_CHECK_MSG(Result != EXIT_SUCCESS, "line %u: not refused", Case);
+            HOST_CHECK_MSG(NothingSelected() && !OpenedPath[0] && !OpenHandles && Attached, "line %u: a file is used", Case);
+
+            Attached = FALSE;
+            HOST_CHECK_MSG(Script(L"attach vdisk") != EXIT_SUCCESS && !Attached && !OpenedPath[0] && NothingSelected(),
+                           "line %u: a file can still be attached", Case);
+        }
+    }
+
+    for (Case = 0; Case < ARRAYSIZE(Accepted); Case++)
+    {
+        Reset();
+        Attached = Accepted[Case][0][0] != L'a';
+        OpenedPath[0] = UNICODE_NULL;
+        HOST_CHECK_MSG(Script(Accepted[Case][0]) == EXIT_SUCCESS && !OpenHandles, "line %u: refused", Case);
+        HOST_CHECK_MSG(!_wcsicmp(OpenedPath, Accepted[Case][1]), "line %u: other file", Case);
+    }
+}
+
 int main(void)
 {
+    TestExtraWords();
     TestAttach();
     TestDetach();
     TestCreate();
+    TestSelect();
     TestForgotten();
     TestSwappedFile();
     return HOST_CHECK_DONE();

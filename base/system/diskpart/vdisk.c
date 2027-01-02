@@ -92,6 +92,63 @@ VdiskOption(
     return FALSE;
 }
 
+/* An option of a command. One with a value has the size of its buffer. */
+typedef struct _VDISK_OPTION
+{
+    PCWSTR Name;
+    SIZE_T Count;
+} VDISK_OPTION;
+
+/*
+ * A file name with spaces but without quotes arrives as several words, and its first word can be the name of another
+ * virtual disk. So a word that is no option of the command, an option that is there twice and a value that can't be
+ * used are errors. They must never be left out.
+ */
+static
+BOOL
+VdiskCheckOptions(
+    _In_ INT argc,
+    _In_ PWSTR *argv,
+    _In_reads_(OptionCount) const VDISK_OPTION *Options,
+    _In_ ULONG OptionCount)
+{
+    ULONG Option, Seen = 0;
+    SIZE_T Length;
+    PCWSTR Text;
+    INT Index;
+
+    for (Index = 2; Index < argc; Index++)
+    {
+        if (!_wcsicmp(argv[Index], L"noerr"))
+            continue;
+        for (Option = 0; Option < OptionCount; Option++)
+        {
+            Length = wcslen(Options[Option].Name);
+            if (!_wcsnicmp(argv[Index], Options[Option].Name, Length) &&
+                argv[Index][Length] == (Options[Option].Count ? L'=' : UNICODE_NULL))
+            {
+                break;
+            }
+        }
+        if (Option == OptionCount || (Seen & (1 << Option)))
+            return FALSE;
+        Seen |= 1 << Option;
+        if (!Options[Option].Count)
+            continue;
+
+        Text = argv[Index] + Length + 1;
+        Length = wcslen(Text);
+        if (Length >= 2 && Text[0] == L'"' && Text[Length - 1] == L'"')
+        {
+            Text++;
+            Length -= 2;
+        }
+        if (!Length || Length >= Options[Option].Count || wcscspn(Text, L"\"") < Length)
+            return FALSE;
+    }
+    return TRUE;
+}
+
 static
 PCWSTR
 VdiskString(
@@ -356,11 +413,37 @@ VdiskFindDisk(
     return NULL;
 }
 
+/*
+ * The commands that follow are meant for the virtual disk selected or created now. Select its disk, or nothing when it
+ * is not attached or its disk is not known for sure, but never keep the disk that was selected before.
+ */
+static
+VOID
+VdiskFocus(
+    _In_opt_ HANDLE Handle)
+{
+    BOOL HadSelection = CurrentDisk || CurrentVolume;
+    PDISKENTRY DiskEntry = NULL;
+    ULONG Number;
+
+    FocusDisk(NULL);
+    if (Handle && VdiskDiskNumber(Handle, &Number))
+    {
+        DiskEntry = VdiskFindDisk(Handle);
+        if (!DiskEntry)
+            ConResPuts(StdErr, IDS_VDISK_DISK_UNKNOWN);
+    }
+    FocusDisk(DiskEntry);
+    if (HadSelection && !DiskEntry)
+        ConResPuts(StdOut, IDS_VDISK_DESELECTED);
+}
+
 EXIT_CODE
 SelectVdisk(
     _In_ INT argc,
     _In_ PWSTR *argv)
 {
+    static const VDISK_OPTION Options[] = { { L"file", MAX_PATH } };
     WCHAR Path[MAX_PATH];
     VIRTUAL_STORAGE_TYPE Type;
     HANDLE Handle;
@@ -370,8 +453,11 @@ SelectVdisk(
     /* If this fails, an "attach vdisk" that follows must not get the file selected before */
     ForgetVdisk();
 
-    if (!VdiskOption(argc, argv, L"file", Path, ARRAYSIZE(Path)))
+    if (!VdiskCheckOptions(argc, argv, Options, ARRAYSIZE(Options)) ||
+        !VdiskOption(argc, argv, L"file", Path, ARRAYSIZE(Path)))
+    {
         return VdiskFail(argc, argv, IDS_VDISK_INVALID_ARGS);
+    }
     Attributes = GetFileAttributesW(Path);
     if (Attributes == INVALID_FILE_ATTRIBUTES || (Attributes & FILE_ATTRIBUTE_DIRECTORY) ||
         !VdiskStorageType(Path, &Type))
@@ -384,10 +470,14 @@ SelectVdisk(
         return VdiskFail(argc, argv, IDS_VDISK_OPEN_FAILED);
     }
     Remembered = VdiskRemember(Handle, Path);
-    CloseHandle(Handle);
     if (!Remembered)
+    {
+        CloseHandle(Handle);
         return VdiskFail(argc, argv, IDS_VDISK_OPEN_FAILED);
+    }
     ConResPuts(StdOut, IDS_VDISK_SELECTED);
+    VdiskFocus(Handle);
+    CloseHandle(Handle);
     return EXIT_SUCCESS;
 }
 
@@ -396,6 +486,7 @@ AttachVdisk(
     _In_ INT argc,
     _In_ PWSTR *argv)
 {
+    static const VDISK_OPTION Options[] = { { L"readonly" }, { L"usefilesd" }, { L"sd", MAX_STRING_SIZE } };
     BOOL ReadOnly = VdiskHasOption(argc, argv, L"readonly");
     ATTACH_VIRTUAL_DISK_FLAG Flags = ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME;
     BOOL HadSelection = CurrentDisk || CurrentVolume;
@@ -409,6 +500,12 @@ AttachVdisk(
      */
     FocusDisk(NULL);
 
+    /* A file name here is not the file that would be attached */
+    if (!VdiskCheckOptions(argc, argv, Options, ARRAYSIZE(Options)))
+    {
+        ForgetVdisk();
+        return VdiskFailSelection(argc, argv, IDS_VDISK_INVALID_ARGS, HadSelection);
+    }
     if (!VdiskPath[0])
         return VdiskFailSelection(argc, argv, IDS_VDISK_NONE_SELECTED, HadSelection);
     if (ReadOnly)
@@ -445,6 +542,11 @@ DetachVdisk(
     ULONG Number;
     DWORD Error;
 
+    if (!VdiskCheckOptions(argc, argv, NULL, 0))
+    {
+        ForgetVdisk();
+        return VdiskFail(argc, argv, IDS_VDISK_INVALID_ARGS);
+    }
     if (!VdiskPath[0])
         return VdiskFail(argc, argv, IDS_VDISK_NONE_SELECTED);
     Error = VdiskOpen(VIRTUAL_DISK_ACCESS_DETACH | VIRTUAL_DISK_ACCESS_GET_INFO, &Handle);
@@ -547,6 +649,11 @@ CreateVdisk(
     _In_ INT argc,
     _In_ PWSTR *argv)
 {
+    static const VDISK_OPTION Options[] =
+    {
+        { L"file", MAX_PATH }, { L"parent", MAX_PATH }, { L"source", MAX_PATH }, { L"maximum", 64 }, { L"type", 64 },
+        { L"sd", MAX_STRING_SIZE }
+    };
     CREATE_VIRTUAL_DISK_PARAMETERS Parameters;
     WCHAR Path[MAX_PATH], Text[64], Parent[MAX_PATH], Source[MAX_PATH];
     CREATE_VIRTUAL_DISK_FLAG Flags = CREATE_VIRTUAL_DISK_FLAG_NONE;
@@ -559,8 +666,11 @@ CreateVdisk(
     /* If this fails, an "attach vdisk" that follows must not get the file selected before */
     ForgetVdisk();
 
-    if (!VdiskOption(argc, argv, L"file", Path, ARRAYSIZE(Path)) || !VdiskStorageType(Path, &Type))
+    if (!VdiskCheckOptions(argc, argv, Options, ARRAYSIZE(Options)) ||
+        !VdiskOption(argc, argv, L"file", Path, ARRAYSIZE(Path)) || !VdiskStorageType(Path, &Type))
+    {
         return VdiskFail(argc, argv, IDS_VDISK_INVALID_ARGS);
+    }
     HasParent = VdiskOption(argc, argv, L"parent", Parent, ARRAYSIZE(Parent));
     HasSource = VdiskOption(argc, argv, L"source", Source, ARRAYSIZE(Source));
     if (VdiskOption(argc, argv, L"maximum", Text, ARRAYSIZE(Text)))
@@ -592,5 +702,6 @@ CreateVdisk(
     if (!Remembered)
         return VdiskFail(argc, argv, IDS_VDISK_OPEN_FAILED);
     ConResPuts(StdOut, IDS_VDISK_CREATED);
+    VdiskFocus(NULL);
     return EXIT_SUCCESS;
 }
