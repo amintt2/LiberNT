@@ -226,6 +226,76 @@ OpenTargetView(
     return ERROR_SUCCESS;
 }
 
+/* Asks the system which device the root of a volume is really on */
+static NTSTATUS
+QueryRootName(
+    _In_ PCWSTR Prefix,
+    _In_ PCWSTR Volume,
+    _Out_writes_bytes_(cbName) POBJECT_NAME_INFORMATION Name,
+    _In_ ULONG cbName)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    UNICODE_STRING RootName;
+    WCHAR Root[MAX_PATH + 8];
+    HANDLE hRoot;
+    NTSTATUS Status;
+
+    if (FAILED(StringCchPrintfW(Root, ARRAYSIZE(Root), L"%s%s\\", Prefix, Volume)))
+        return STATUS_NAME_TOO_LONG;
+
+    RtlInitUnicodeString(&RootName, Root);
+    InitializeObjectAttributes(&ObjectAttributes, &RootName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&hRoot,
+                        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NtQueryObject(hRoot, ObjectNameInformation, Name, cbName, NULL);
+    NtClose(hRoot);
+    return Status;
+}
+
+/* Everything after this writes through the drive letter, so it has to lead to the target and not to the running system */
+static DWORD
+CheckTargetDrive(
+    _In_ PTARGET_SETTINGS Settings)
+{
+    union
+    {
+        OBJECT_NAME_INFORMATION Info;
+        UCHAR Buffer[sizeof(OBJECT_NAME_INFORMATION) + (MAX_PATH + 8) * sizeof(WCHAR)];
+    } Drive, Volume;
+    NTSTATUS Status;
+
+    if (_wcsnicmp(Settings->SystemRoot, Settings->SystemDrive, 2) != 0 || Settings->SystemRoot[2] != L'\\')
+    {
+        DPRINT1("%S is not on %S\n", Settings->SystemRoot, Settings->SystemDrive);
+        return ERROR_INVALID_DRIVE;
+    }
+
+    Status = QueryRootName(L"\\??\\", Settings->SystemDrive, &Drive.Info, sizeof(Drive));
+    if (NT_SUCCESS(Status))
+        Status = QueryRootName(L"", Settings->SystemVolume, &Volume.Info, sizeof(Volume));
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Cannot tell which volume %S is (Status 0x%08lx)\n", Settings->SystemDrive, Status);
+        return RtlNtStatusToDosError(Status);
+    }
+
+    if (Drive.Info.Name.Length == 0 || !RtlEqualUnicodeString(&Drive.Info.Name, &Volume.Info.Name, TRUE))
+    {
+        DPRINT1("%S leads to %wZ and not to the target %wZ\n", Settings->SystemDrive, &Drive.Info.Name, &Volume.Info.Name);
+        return ERROR_INVALID_DRIVE;
+    }
+
+    return ERROR_SUCCESS;
+}
+
 static DWORD
 MapTargetDrive(
     _In_ PTARGET_SETTINGS Settings)
@@ -253,7 +323,7 @@ MapTargetDrive(
     if (!NT_SUCCESS(Status))
         return RtlNtStatusToDosError(Status);
 
-    return ERROR_SUCCESS;
+    return CheckTargetDrive(Settings);
 }
 
 static VOID
@@ -1215,10 +1285,6 @@ ConfigureTargetSystem(
     if (Error != ERROR_SUCCESS)
         return Error;
 
-    Error = MapTargetDrive(Settings);
-    if (Error != ERROR_SUCCESS)
-        return Error;
-
     SetEnvironmentVariableW(L"SystemDrive", Settings->SystemDrive);
     SetEnvironmentVariableW(L"SystemRoot", Settings->SystemRoot);
     SetEnvironmentVariableW(L"windir", Settings->SystemRoot);
@@ -1346,6 +1412,14 @@ InstallTargetSystem(VOID)
 
     if (!ReadTargetSettings(&Settings))
         return ERROR_INVALID_PARAMETER;
+
+    /* Nothing is written before the drive letter is known to lead to the target */
+    Error = MapTargetDrive(&Settings);
+    if (Error != ERROR_SUCCESS)
+    {
+        SecureZeroMemory(Settings.Password, sizeof(Settings.Password));
+        return Error;
+    }
 
     if (!Settings.Upgrade)
         Saved = SaveLiveSecurityHives();

@@ -1841,14 +1841,25 @@ NTSTATUS WINAPI wow64_NtSetInformationProcess( UINT *args )
         }
 
     case ProcessDeviceMap:  /* PROCESS_DEVICEMAP_INFORMATION */
+#ifdef __LIBERNT__
+        /* setting takes the directory handle alone, the rest of the union is for queries */
+        if (len != sizeof(((PROCESS_DEVICEMAP_INFORMATION32 *)0)->Set)) return STATUS_INFO_LENGTH_MISMATCH;
+#else
         if (len < sizeof(PROCESS_DEVICEMAP_INFORMATION32)) return STATUS_INFO_LENGTH_MISMATCH;
+#endif
         {
             PROCESS_DEVICEMAP_INFORMATION32 info32;
             PROCESS_DEVICEMAP_INFORMATION info;
 
+#ifdef __LIBERNT__
+            memcpy( &info32.Set, ptr, sizeof(info32.Set) );
+            info.Set.DirectoryHandle = LongToHandle( info32.Set.DirectoryHandle );
+            return NtSetInformationProcess( handle, class, &info.Set, sizeof(info.Set) );
+#else
             memcpy( &info32, ptr, sizeof(info32) );
             info.Set.DirectoryHandle = LongToHandle( info32.Set.DirectoryHandle );
             return NtSetInformationProcess( handle, class, &info, sizeof(info) );
+#endif
         }
 
     case ProcessEnableAlignmentFaultFixup:  /* BOOLEAN */

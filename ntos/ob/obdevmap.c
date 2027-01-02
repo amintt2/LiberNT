@@ -112,8 +112,9 @@ ObpAttachMapToDirectory(
     _Outptr_ PDEVICE_MAP *Map)
 {
     POBJECT_DIRECTORY Directory, GlobalDirectory;
+    POBJECT_SYMBOLIC_LINK Links[OBP_DRIVE_COUNT];
     PDEVICE_MAP Fresh, Chosen;
-    BOOLEAN Permanent;
+    BOOLEAN Permanent, Attached = FALSE;
     NTSTATUS Status;
 
     PAGED_CODE();
@@ -145,6 +146,7 @@ ObpAttachMapToDirectory(
         Directory->DeviceMap = Fresh;
         Chosen = Fresh;
         Fresh = NULL;
+        Attached = TRUE;
     }
     else
     {
@@ -165,7 +167,12 @@ ObpAttachMapToDirectory(
         Permanent = TRUE;
     }
 
+    /* Links made before the map was there have to answer for their letters too */
+    if (Attached) ObpPublishDirectoryLinks(Directory, Chosen, Links);
+
     KeReleaseGuardedMutex(&ObpDeviceMapLock);
+
+    if (Attached) ObpSettleDriveTypes(Links);
 
     /* The map outlives the handle it was set up through, and so must its
      * directory, whose only other anchor is that handle */
@@ -610,6 +617,7 @@ ObfDereferenceDeviceMap(
 
     Directory = DeviceMap->DosDevicesDirectory;
     Directory->DeviceMap = NULL;
+    ObpRetireDriveLetters(DeviceMap);
 
     KeReleaseGuardedMutex(&ObpDeviceMapLock);
 
